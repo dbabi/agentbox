@@ -22,8 +22,9 @@
 #          #18   a POST /v1/messages from a task succeeds with the injected key, and the keys nft drop counters stay
 #                at 0 for the whole run; no credential in a task (env, HOME, /tmp, the workspace, its socket dirs, no
 #                /run/credentials); URL images, URL PDFs, mcp_servers and an http image_url each get 403 in the
-#                vendor envelope and reach no vendor; Claude Code and Codex tasks run with 0 rejections and their
-#                requests reach the vendor with the key (their bodies go to the replay corpus, TestReplay), and with
+#                vendor envelope and reach no vendor; Claude Code and Codex tasks each take one tool turn (the
+#                stand-in answers the first request with a tool call), run with 0 rejections, and their requests
+#                reach the vendor with the key (their bodies go to the replay corpus, TestReplay), and with
 #                HTTPS_PROXY and NO_PROXY set they send the proxy no request (C-G3: none for 127.0.0.1); a beta
 #                that keys refuses (AGENTBOX_TEST_KEYS_DENY_BETA) gets capability_rejected, Claude Code retries
 #                without it and the task completes; the key echoed in a 400, an SSE event, split across chunks,
