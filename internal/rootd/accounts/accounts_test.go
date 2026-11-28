@@ -81,6 +81,14 @@ func TestFull(t *testing.T) {
 			t.Errorf("ValidName(%q)", n)
 		}
 	}
+	for _, n := range []string{"common", "service", "app-", "app-1"} {
+		if _, err := Add(db, n, time.Now()); err == nil || !Reserved(n) {
+			t.Errorf("Add(%q) of a reserved egress list name: %v", n, err)
+		}
+	}
+	if Reserved("commons") || Reserved("apps") || Reserved("services") {
+		t.Error("Reserved is wider than common, service and app-*")
+	}
 	if !ValidName(strings.Repeat("a", 29)) {
 		t.Error("a 29-character name (32 with ag-) is valid")
 	}

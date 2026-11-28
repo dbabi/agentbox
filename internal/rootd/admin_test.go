@@ -113,10 +113,15 @@ func TestAgentOps(t *testing.T) {
 		recs[1]["type"] != "RESULT" || recs[1]["status"] != "executed" || recs[1]["opId"] != recs[0]["opId"] || applied != 1 {
 		t.Fatalf("records %v, applied %d", recs, applied)
 	}
-	for _, bad := range []string{`{"name":"A"}`, `{"name":"a","diskBytes":1}`, `{"name":"a","extra":1}`, `{}`} {
+	// #330: common, service and app-* are the reserved egress list names, refused before any INTENT
+	for _, bad := range []string{`{"name":"A"}`, `{"name":"a","diskBytes":1}`, `{"name":"a","extra":1}`, `{}`,
+		`{"name":"common"}`, `{"name":"service"}`, `{"name":"app-x"}`} {
 		if rep := call("agent.add", bad); rep["ok"] != false {
 			t.Errorf("add %s: %v", bad, rep)
 		}
+	}
+	if len(recs) != 2 {
+		t.Fatalf("a refused agent.add was audited: %v", recs[2:])
 	}
 	call("agent.add", `{"name":"b"}`)
 	b := accounts.Agent{N: 2, Name: "b"}

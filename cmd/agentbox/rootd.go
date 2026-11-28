@@ -166,7 +166,7 @@ func cmdAgent(args []string) error {
 	fs := flag.NewFlagSet("agent "+args[0], flag.ContinueOnError)
 	switch args[0] {
 	case "add", "remove":
-		name := fs.String("name", "", "agent name: [a-z][a-z0-9-]{0,28}; the user is ag-<name>")
+		name := fs.String("name", "", "agent name: [a-z][a-z0-9-]{0,28}, not common, service or app-*; the user is ag-<name>")
 		var disk *uint64
 		if args[0] == "add" {
 			disk = fs.Uint64("disk-bytes", 0, "the agent's qgroup 1/N exclusive limit (default: a quarter of the pool)")
