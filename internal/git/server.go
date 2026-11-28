@@ -45,7 +45,7 @@ type Server struct {
 	Audit    Auditor
 	Rootd    Rootd
 	GitHub   *GitHub
-	Pusher   Pusher
+	Pusher   Remote
 	// Peer is a connection's SO_PEERCRED uid; nil: peerUID (Linux).
 	Peer func(net.Conn) (uint32, error)
 	Now  func() time.Time
@@ -652,8 +652,9 @@ func Wants(b []byte, enc string) ([]string, bool) {
 		if err != nil {
 			return nil, false
 		}
-		b, err = io.ReadAll(io.LimitReader(zr, maxWantBody))
-		if err != nil {
+		// one byte past the cap: a longer decoded body may want anything after it, as a longer plain one may
+		b, err = io.ReadAll(io.LimitReader(zr, maxWantBody+1))
+		if err != nil || len(b) > maxWantBody {
 			return nil, false
 		}
 	} else if enc != "" {

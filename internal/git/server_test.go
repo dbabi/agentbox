@@ -190,6 +190,21 @@ func TestWants(t *testing.T) {
 			t.Errorf("%s: parsed", name)
 		}
 	}
+	// #331: a gzip body whose first 16 MiB decoded are clean wants, then one more: it may want anything
+	pad := pkt("want " + a + "\n")
+	big := bytes.Repeat([]byte(pad), maxWantBody/len(pad))
+	big = append(big, bytes.Repeat([]byte("0000"), (maxWantBody-len(big))/4)...)
+	var zb bytes.Buffer
+	zw = gzip.NewWriter(&zb)
+	zw.Write(big)
+	zw.Write([]byte(pkt("want " + b + "\n")))
+	zw.Close()
+	if len(big) != maxWantBody {
+		t.Fatalf("padding is %d bytes", len(big))
+	}
+	if w, ok := Wants(zb.Bytes(), "gzip"); ok {
+		t.Errorf("a gzip body over %d decoded bytes parsed: %d wants, the last %s", maxWantBody, len(w), w[len(w)-1])
+	}
 	if _, ok := Wants([]byte(v0), "br"); ok {
 		t.Error("an unknown encoding parsed")
 	}

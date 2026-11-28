@@ -55,10 +55,24 @@ func (s *Server) exec(r ctlReq) map[string]any {
 	repo := Repo(s.Root, r.Agent, b.Project)
 	switch r.Name {
 	case "repo.push":
+		out := map[string]any{"remote": b.Remote, "oid": b.OID}
 		if err := s.Pusher.Push(ctx, repo, b.URL, b.OID, b.Ref); err != nil {
+			// the update may have landed before the error (a timeout or reset after receive-pack applied it): only a
+			// ref that reads back and differs is a known failure; an unreadable one is unknown, for rootd to reconcile
+			cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			oid, rerr := s.Pusher.RemoteRef(cctx, repo, b.URL, b.Ref)
+			ccancel()
+			switch {
+			case rerr == nil && oid == b.OID:
+				return ok("outputs", out)
+			case rerr != nil:
+				m := refused(err)
+				m["unknown"] = true
+				return m
+			}
 			return refused(err)
 		}
-		return ok("outputs", map[string]any{"remote": b.Remote, "oid": b.OID})
+		return ok("outputs", out)
 	case "gh.pr.create":
 		owner, name, err := ParseRemoteURL(b.URL)
 		if err != nil {

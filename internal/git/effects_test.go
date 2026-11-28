@@ -302,3 +302,42 @@ func TestStore(t *testing.T) {
 		t.Fatalf("second start: %v", err)
 	}
 }
+
+// fakeRemote is a Remote whose push fails after it may have moved the ref (#331).
+type fakeRemote struct {
+	moved  bool  // the push moves the ref before it fails
+	refErr error // the read-back fails
+	ref    string
+}
+
+func (f *fakeRemote) Push(_ context.Context, _, _, oid, _ string) error {
+	if f.moved {
+		f.ref = oid
+	}
+	return &APIError{What: "unreachable", Detail: "git push: signal: killed"}
+}
+
+func (f *fakeRemote) RemoteRef(context.Context, string, string, string) (string, error) {
+	return f.ref, f.refErr
+}
+
+// A repo.push whose git push errors (#331): a ref that reads back at the bound OID is executed, an unreadable one is
+// unknown, so rootd reconciles it, and only a ref that reads back and differs is REMOTE_REJECTED.
+func TestPushOutcome(t *testing.T) {
+	b := newHTTPBox(t)
+	oid := strings.Repeat("a", 40)
+	push := func(f *fakeRemote) map[string]any {
+		b.s.Pusher = f
+		return execLine(b.s, map[string]any{"call": "exec", "id": ids.New(ids.Pending), "name": "repo.push", "agent": "claude",
+			"bound": Bound{Remote: "origin", URL: "https://github.com/acme/app", Project: "app", OID: oid, Ref: "refs/heads/agent/claude/x"}})
+	}
+	if r := push(&fakeRemote{moved: true}); r["ok"] != true || r["outputs"].(map[string]any)["oid"] != oid {
+		t.Errorf("the ref moved before the error: %v", r)
+	}
+	if r := push(&fakeRemote{moved: true, refErr: errors.New("reset")}); r["ok"] != false || r["unknown"] != true {
+		t.Errorf("the read-back failed: %v", r)
+	}
+	if r := push(&fakeRemote{ref: strings.Repeat("b", 40)}); r["ok"] != false || r["unknown"] != nil || r["what"] != "unreachable" {
+		t.Errorf("the ref did not move: %v", r)
+	}
+}
