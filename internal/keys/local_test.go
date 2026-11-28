@@ -1,7 +1,9 @@
 package keys
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -146,5 +148,65 @@ func TestLocal(t *testing.T) {
 	}
 	if ran["hold"] != 2 || ran["clean"] != 3 || ran["tainted"] != 3 || strings.Join(order, ",") != "clean,tainted" {
 		t.Errorf("instances %v, served %v: want the holder on 2, the clean caller on a fresh 3, then the tainted one", ran, order)
+	}
+}
+
+// A failed llm.recycle while the picked clean waiter leaves (#332): dispatch removes that waiter, not whichever one
+// now sits at its old index, so it neither panics with the lock held nor drops another waiter unsignaled.
+func TestLocalRecycleFailsWaiterLeaves(t *testing.T) {
+	started, fail := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int64
+	l := &Local{Recycle: func() error {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-fail
+			return errors.New("llm.recycle: unavailable")
+		}
+		return nil
+	}}
+	l.dirty, l.busy = true, true // a tainted request holds the instance while the waiters queue
+	queued := func(n int) {
+		for {
+			l.mu.Lock()
+			k := len(l.waiting)
+			l.mu.Unlock()
+			if k == n {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	got := map[string]chan error{}
+	ctxA, cancelA := context.WithCancel(context.Background())
+	for i, w := range []struct {
+		agent   string
+		tainted bool
+		ctx     context.Context
+	}{{"t", true, context.Background()}, {"a", false, ctxA}, {"b", false, context.Background()}} {
+		c := make(chan error, 1)
+		got[w.agent] = c
+		go func() { c <- l.acquire(w.ctx, w.agent, w.tainted) }()
+		queued(i + 1)
+	}
+	go l.release() // the tainted request ends: a is picked and gets a recycle first
+	<-started
+	cancelA()
+	if err := <-got["a"]; !errors.Is(err, context.Canceled) {
+		t.Fatalf("a: %v", err)
+	}
+	close(fail)
+	for _, agent := range []string{"b", "t"} {
+		select {
+		case err := <-got[agent]:
+			if err != nil {
+				t.Fatalf("%s: %v", agent, err)
+			}
+			l.release()
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s was never served", agent)
+		}
+	}
+	if n := calls.Load(); n != 2 {
+		t.Errorf("%d recycles, want 2: the failed one, then b's", n)
 	}
 }

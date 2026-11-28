@@ -2,6 +2,7 @@ package keys
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -118,6 +119,45 @@ func TestValidate(t *testing.T) {
 		func(f string) bool { return f == "web_search" })
 	if r != nil || len(c.server) != 1 || c.server[0] != "web_search" {
 		t.Errorf("allowed web_search: %v %+v", c.server, r)
+	}
+	// #332: the next turn replays the server tool's own blocks and citations, with their vendor-made URLs. They pass when
+	// the policy names the family, and are refused when it does not; a url key outside them is refused either way.
+	ws := func(f string) bool { return f == "web_search" }
+	turn2 := `{"model":"claude-opus-5-5","max_tokens":1,"tools":[{"type":"web_search_20260209","name":"web_search"}],"messages":[
+		{"role":"user","content":"news?"},
+		{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"news"}},
+			{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.com/a",
+				"title":"A","encrypted_content":"e","page_age":"1 day"}]},
+			{"type":"text","text":"A happened.","citations":[{"type":"web_search_result_location","url":"https://example.com/a",
+				"title":"A","encrypted_index":"i","cited_text":"A"}]}]},
+		{"role":"user","content":"more?"}]}`
+	oa2 := `{"model":"gpt-5.5","tools":[{"type":"web_search"}],"input":[{"role":"user","content":"news?"},
+		{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"news","sources":[{"type":"url","url":"https://example.com/a"}]}},
+		{"type":"message","role":"assistant","content":[{"type":"output_text","text":"A happened.","annotations":[{"type":"url_citation",
+			"url":"https://example.com/a","title":"A","start_index":0,"end_index":1}]}]},
+		{"role":"user","content":"more?"}]}`
+	for name, c := range map[string]struct {
+		ep   endpoint
+		body string
+	}{"anthropic": {msgs, turn2}, "openai": {resp, oa2}} {
+		if ck, r := validate(c.ep, []byte(c.body), ws); r != nil || !slices.Equal(ck.server, []string{"web_search"}) {
+			t.Errorf("%s turn 2, web_search allowed: %+v %v", name, r, ck.server)
+		}
+		if _, r := validate(c.ep, []byte(c.body), nil); r == nil {
+			t.Errorf("%s turn 2, no policy: passed", name)
+		}
+		if _, r := validate(c.ep, []byte(c.body), func(f string) bool { return f == "web_fetch" }); r == nil {
+			t.Errorf("%s turn 2, only web_fetch allowed: passed", name)
+		}
+	}
+	for name, b := range map[string]string{
+		"a url beside the result blocks":                         strings.Replace(turn2, `"text":"A happened."`, `"text":"A happened.","url":"https://x.example"`, 1),
+		"a server_tool_use of a family the policy does not name": strings.Replace(turn2, `"name":"web_search","input"`, `"name":"web_fetch","input"`, 1),
+		"an extra key in a result block":                         strings.Replace(turn2, `"tool_use_id":"srvtoolu_1","content"`, `"tool_use_id":"srvtoolu_1","mcp_servers":[],"content"`, 1),
+	} {
+		if _, r := validate(msgs, []byte(b), ws); r == nil {
+			t.Errorf("%s: passed", name)
+		}
 	}
 	// OpenAI's store goes out false, whatever the request said
 	for _, b := range []string{`{"model":"gpt-5.5","input":"hi","store":true}`, `{"model":"gpt-5.5","input":"hi"}`} {
