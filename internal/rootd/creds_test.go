@@ -238,3 +238,25 @@ func TestUnitCredentials(t *testing.T) {
 		}
 	}
 }
+
+// A restart that fails after the write (#330): the store holds the new value, which the unit's next start loads, so
+// the RESULT says changed:true with a detail that says the unit did not restart, and the reply says the value is
+// stored and the unit still runs the old one.
+func TestSecretSetRestartFails(t *testing.T) {
+	dir := t.TempDir()
+	var recs []map[string]any
+	s := &server{cfg: Config{CredStore: dir,
+		Encrypt: func(name, value string) ([]byte, error) { return []byte("ENC:" + value), nil },
+		Restart: func(unit string, ifRunning bool) error { return fmt.Errorf("unit %s failed", unit) }},
+		audit: func(r map[string]any) error { recs = append(recs, r); return nil }}
+	rep := s.secretSet(request{Op: "secret.set", Name: "anthropic-api-key", Value: ptr("sk-ant-api03-NEWVALUE")})
+	if e, _ := rep["error"].(string); rep["ok"] != false || rep["changed"] != true || rep["restarted"] != false || !strings.HasPrefix(e, "stored; agentbox-keys did not restart") || strings.Contains(e, "NEWVALUE") {
+		t.Fatalf("reply %v", rep)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "keys", "anthropic-api-key")); string(b) != "ENC:sk-ant-api03-NEWVALUE" {
+		t.Errorf("stored %q", b)
+	}
+	if d, _ := recs[len(recs)-1]["detail"].(string); len(recs) != 2 || recs[1]["status"] != "failed" || recs[1]["changed"] != true || !strings.Contains(d, "did not restart") {
+		t.Errorf("RESULT %v", recs)
+	}
+}

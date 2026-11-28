@@ -147,19 +147,24 @@ func (s *server) secretSet(r request) reply {
 	// one secret.set at a time, through its restart: the unit loads the value this call stored, which its reply reports
 	s.credMu.Lock()
 	err := s.writeCred(r.Name, *r.Value)
-	restarted := false
-	if err == nil {
-		err = s.restartUnit("agentbox-"+svc+".service", true)
-		restarted = err == nil
+	stored, restarted := err == nil, false
+	if stored {
+		if rerr := s.restartUnit("agentbox-"+svc+".service", true); rerr != nil {
+			// the new value is in the store, so the unit's next start loads it; until then it runs the old one
+			err = fmt.Errorf("stored; agentbox-%s did not restart and still runs the old value: %v", svc, rerr)
+		} else {
+			restarted = true
+		}
 	}
 	s.credMu.Unlock()
 	status, detail := "executed", ""
 	if err != nil {
 		status, detail = "failed", err.Error()
 	}
-	aerr := s.audit(map[string]any{"type": "RESULT", "opId": id, "status": status, "detail": detail, "changed": err == nil})
+	// auditd takes only the fixed RESULT keys, so the detail is what says the unit did not restart
+	aerr := s.audit(map[string]any{"type": "RESULT", "opId": id, "status": status, "detail": detail, "changed": stored})
 	if err != nil {
-		return reply{"ok": false, "error": err.Error()}
+		return reply{"ok": false, "error": err.Error(), "changed": stored, "restarted": false}
 	}
 	log.Printf("secret.set %s: stored for agentbox-%s, which restarted", r.Name, svc)
 	if aerr != nil {

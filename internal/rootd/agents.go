@@ -28,6 +28,9 @@ func (s *server) agentOp(r request) reply {
 	if !accounts.ValidName(name) {
 		return reply{"ok": false, "error": "args /name: expected [a-z][a-z0-9-]{0,28}"}
 	}
+	if r.Op == "agent.add" && accounts.Reserved(name) {
+		return reply{"ok": false, "error": "args /name: common, service and app-* are reserved egress list names"}
+	}
 	var limit uint64
 	if n, ok := args["diskBytes"].(json.Number); ok {
 		v, err := strconv.ParseUint(n.String(), 10, 64)

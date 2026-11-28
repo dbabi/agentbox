@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"agentbox/internal/budgets"
@@ -50,6 +51,12 @@ var nameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,28}$`)
 
 // ValidName reports whether name can be an agent name.
 func ValidName(name string) bool { return nameRe.MatchString(name) }
+
+// Reserved reports whether agent.add must refuse name: an agent's egress list is <name>.list beside the reserved
+// common.list, service.list and app-<m>.list (§6.2), so an agent of one of those names would edit a shared list.
+func Reserved(name string) bool {
+	return name == "common" || name == "service" || strings.HasPrefix(name, "app-")
+}
 
 var (
 	ErrFull     = errors.New("accounts: all 999 agent ids are used; ids are never reused")
@@ -111,6 +118,9 @@ func (a Agent) Archive() string { return quota.Data + "/archive/agent-" + strcon
 func Add(db *sql.DB, name string, now time.Time) (Agent, error) {
 	if !ValidName(name) {
 		return Agent{}, fmt.Errorf("accounts: bad agent name %q", name)
+	}
+	if Reserved(name) {
+		return Agent{}, fmt.Errorf("accounts: %q is a reserved egress list name (common, service, app-*)", name)
 	}
 	tx, err := db.Begin()
 	if err != nil {
