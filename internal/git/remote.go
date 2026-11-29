@@ -12,6 +12,12 @@ import (
 	"agentbox/internal/dial"
 )
 
+// Remote is what an effect needs of a remote: Pusher, or a test's stand-in.
+type Remote interface {
+	Push(ctx context.Context, repo, url, oid, ref string) error
+	RemoteRef(ctx context.Context, repo, url, ref string) (string, error)
+}
+
 // Pusher runs git against a remote over https only, with pinned dialing (§6.3 step 4): rootd resolves github.com on
 // Sock (dial.Resolve), and http.curloptResolve hands libcurl those addresses, so libcurl does no lookup of its own.
 // The token reaches git only through the credential helper, never argv or the environment.
