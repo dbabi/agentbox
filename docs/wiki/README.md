@@ -36,8 +36,8 @@ Two words mark the state of each part:
 
 ## Status
 
-At the time of writing (2026-11-27), milestones 1, 2 and 4 of 9 are built. Milestone 3, the checks for agent requests, is built and its VM tests passed. Its 24-hour fuzz run is still pending.
-Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built.
+At the time of writing (2026-11-29), milestones 1, 2 and 4 of 9 are built. Milestone 3, the checks for agent requests, is built and its VM tests passed. Its 24-hour fuzz run is still pending.
+Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run is pending, and so are the runs with a real API key, a real GitHub token and the public registries, which need the owner (issue #336).
 The real-hardware test has not run yet.
 
 Built:
@@ -65,7 +65,7 @@ Built:
 Not built yet:
 
 - Policy, signed approvals, the agent bus and shared memory.
-- A run against a real model vendor or GitHub. The brokers' tests use stand-ins for them.
+- A run against a real model vendor, GitHub or the public package registries. The brokers' tests use stand-ins for them.
 - Automatic security updates. Today an admin runs `os plan` and `os apply` by hand.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
 

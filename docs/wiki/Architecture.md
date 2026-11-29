@@ -1,6 +1,6 @@
 # Architecture
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: tasks can't reach a model. Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), agent accounts, task containers and interactive sessions. Milestone 3, the operation registry and the request checks, is built; its 24-hour fuzz run is pending. The rest of the agent runtime on this page is designed, not built.
+> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), agent accounts, task containers and interactive sessions. Milestone 3, the operation registry and the request checks, is built; its 24-hour fuzz run is pending. Milestone 5's brokers are built and tested against stand-ins; its 24-hour fuzz run and the runs with real credentials are pending. The rest of the agent runtime on this page is designed, not built.
 
 This page explains the target design of agentbox for newcomers.
 The full design is in [`docs/design/`](../design/).
@@ -673,7 +673,15 @@ Other task sockets serve 8, but npm keeps up to 15 open to one registry.
 
 #### Setting the keys
 
-Run these as root on the box. The binary is not on `PATH`, so give its full path. Each command asks for the key without showing it, or reads it from standard input, so the key never lands in your shell history:
+Run these as root on the box. The binary is not on `PATH`, so give its full path.
+First let the keys broker reach the vendors. rootd resolves these names for it, and it can reach no other address:
+
+```sh
+sudo /var/lib/agentbox/current/bin/agentbox egress allow --svc keys --entry api.anthropic.com:443
+sudo /var/lib/agentbox/current/bin/agentbox egress allow --svc keys --entry api.openai.com:443
+```
+
+Then store the keys. Each command asks for the key without showing it, or reads it from standard input, so the key never lands in your shell history:
 
 ```sh
 sudo /var/lib/agentbox/current/bin/agentbox secret set --name anthropic-api-key

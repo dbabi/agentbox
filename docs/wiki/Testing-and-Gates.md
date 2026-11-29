@@ -1,7 +1,7 @@
 How agentbox is tested, what each test proves, and what it does not. For an overview, start at [Home](README.md).
 
 agentbox is early alpha. Every gate on this page runs in a QEMU virtual machine. No real hardware has run agentbox yet.
-The tests cover the installer, the OS layer, the milestone 2 host services (the firewall, the audit daemon, the root daemon skeleton, disk quotas and ntfy) the milestone 3 request checks, the milestone 4 agent accounts, task containers and interactive sessions, and in milestone 5 the egress proxy, the keys broker and the connection code they share, which reaches only addresses the root daemon checked. The git service, policy, approvals, agent bus and memory are not built, so no test covers them yet.
+The tests cover the installer, the OS layer, the milestone 2 host services (the firewall, the audit daemon, the root daemon skeleton, disk quotas and ntfy) the milestone 3 request checks, the milestone 4 agent accounts, task containers and interactive sessions, and in milestone 5 the egress proxy and its Go module cache, the keys broker, the git service and the connection code they share, which reaches only addresses the root daemon checked. Policy, approvals, the agent bus and memory are not built, so no test covers them yet.
 
 ## Two kinds of tests
 
@@ -9,7 +9,7 @@ The tests cover the installer, the OS layer, the milestone 2 host services (the 
 - **Fuzz tests** are Go fuzz tests. Each one feeds random inputs to one parser for as long as you let it run. They need no VM.
 - **Gates** are shell scripts in `hack/`. A gate installs Ubuntu into a QEMU VM, boots it, and checks the result. Each check prints one `PASS` or `FAIL` line. A gate passes only if every check passes.
 
-The build plan also uses the word "gate" for the set of tests that ends a milestone (see [Roadmap](Roadmap.md)). The scripts on this page run the tests for milestones 1-4, and the first part of milestone 5.
+The build plan also uses the word "gate" for the set of tests that ends a milestone (see [Roadmap](Roadmap.md)). The scripts on this page run the tests for milestones 1-5.
 
 ## At a glance
 
@@ -120,7 +120,7 @@ caffeinate -i hack/fuzz-all.sh 24h
 ```
 
 - The script runs the fuzz tests at low priority, `FUZZ_JOBS` at a time, each for the full duration. A crash stops only that test; the rest still run. Then it writes `summary.txt` under `.fuzz/<start time>/`, or under `$OUT`, which must not hold an earlier run. It exits 1 if any test fails.
-- `FUZZ_JOBS` defaults to what half the RAM holds, at most one per CPU. So 62 tests at 12 jobs take 6 times the duration: a 24 h run takes 6 days.
+- `FUZZ_JOBS` defaults to what half the RAM holds, at most one per CPU. So 63 tests at 12 jobs take 6 times the duration: a 24 h run takes 6 days.
 - Each `go test` process and each fuzz worker gets `GOMEMLIMIT=$FUZZ_MEM` (default `1GiB`). `FUZZ_PARALLEL` sets the workers per test (default 1).
 - It records the commit the run started on, and each test's CPU seconds (`cpu_s`, the build included).
 - Go keeps each test's corpus in `$(go env GOCACHE)/fuzz`, so the next run starts from it. `go clean -fuzzcache` deletes it.
@@ -128,7 +128,7 @@ caffeinate -i hack/fuzz-all.sh 24h
 - A crash input lands in its package's `testdata/fuzz/<test>/`. Commit it with the fix, so it stays a regression test.
 - On a Mac, `caffeinate -i` keeps the machine from idle sleep. Keep it on power with the lid open.
 
-The `fuzz` workflow in CI runs each fuzz test for 3 hours, every night, in its own job, 9 jobs at a time. So 62 tests take about 23 hours. A run that is still going when the next night starts makes that run wait, so two runs never hold runners at once. A crash fails that job and uploads the crash input. Each job restores its test's corpus from the last run, and saves it at the end. Its log shows the corpus size at the start and the end, and the CPU seconds.
+The `fuzz` workflow in CI runs each fuzz test for 3 hours, every night, in its own job, 9 jobs at a time. So 63 tests take about 23 hours. A run that is still going when the next night starts makes that run wait, so two runs never hold runners at once. A crash fails that job and uploads the crash input. Each job restores its test's corpus from the last run, and saves it at the end. Its log shows the corpus size at the start and the end, and the CPU seconds.
 
 ### The 24 h gate
 
@@ -138,6 +138,8 @@ PLAN milestone row 4 asks for "24 h of fuzzing, no crash". It passes at a commit
 - No run at that commit crashed.
 
 Runs that count are `hack/fuzz-all.sh` runs whose `summary.txt` names the commit, with no `-dirty` suffix, and nightly `fuzz` jobs at the commit. A nightly job runs 4 workers for 3 hours, about 12 CPU-hours. A local run with one worker per test adds about 1 CPU-hour per hour.
+
+A job that fails with `context deadline exceeded` and writes no crash input is not a crash, but today it fails the night's run (issue #337).
 
 No commit has met the gate yet.
 
@@ -689,7 +691,7 @@ The `unit` job runs as an unprivileged user, so the `internal/audit` tests that 
 
 ## Results at the time of writing
 
-2026-11-26. The "Tested at" column names the commit on `main` each result comes from. Most milestone 1 results come from `e2e53af`, after the review fixes. A later rerun of six suites at `61acfc7`, which changes only `hack/vm.sh`'s install timeout, also passed. The milestone 2 results come from `fb89de4`, the last milestone 2 code commit. The milestone 3 results come from `ac68bc8`, the last milestone 3 code commit, and from the registry gate fix that merged as `8c9a5fc`. The milestone 4 results come from the regression after the milestone 4 review fixes, at `deb0ef9`, `7394cd9` (which adds the task env gate) and `8b2a87c` (the `rootd.db` fix). The milestone 4 follow-up results come from each pull request's branch before it merged. The results after the code review of `d7a5e8d` come from the regressions after its fixes, at `befd781`, `6998ef4` and `de7dbd6`. One `m4-tasks` rerun is at `7f96516`. The last full regression ran at `0c6bc1b`, with one `m4-accounts` rerun at `0431ff1`. A later commit can change a result, so rerun a gate before you rely on it.
+2026-11-29. The "Tested at" column names the commit on `main` each result comes from. Most milestone 1 results come from `e2e53af`, after the review fixes. A later rerun of six suites at `61acfc7`, which changes only `hack/vm.sh`'s install timeout, also passed. The milestone 2 results come from `fb89de4`, the last milestone 2 code commit. The milestone 3 results come from `ac68bc8`, the last milestone 3 code commit, and from the registry gate fix that merged as `8c9a5fc`. The milestone 4 results come from the regression after the milestone 4 review fixes, at `deb0ef9`, `7394cd9` (which adds the task env gate) and `8b2a87c` (the `rootd.db` fix). The milestone 4 follow-up results come from each pull request's branch before it merged. The results after the code review of `d7a5e8d` come from the regressions after its fixes, at `befd781`, `6998ef4` and `de7dbd6`. One `m4-tasks` rerun is at `7f96516`. A full regression ran at `0c6bc1b`, with one `m4-accounts` rerun at `0431ff1`. The milestone 5 results come from each pull request's branch before it merged, and from the last full regression, at `05f6077`, after the fixes of two reviews. A later commit can change a result, so rerun a gate before you rely on it.
 
 The raw logs stay in the maintainer's local evidence store, not in the repo.
 
@@ -809,6 +811,9 @@ The regression after the review fixes. Every VM gate ran on a fresh `none`-mode 
 | Fuzz tests for the Go module cache (issue #21) | On macOS, 10 minutes each with 2 workers, all four at once: `FuzzRequest`, `FuzzInfo`, `FuzzZip` and `FuzzSumdb`. No crash. | `b99f6b4`, on the branch for issue #21, before it merged |
 | Regression for pull request #305 | Each on a fresh `none`-mode install, arm64 UEFI, Secure Boot on, whose install step passed 56. `m4-tasks` 92 and `m4-taskenv` 44 PASS, 0 FAIL: their exact listings of a fresh task's home now include the canary's decoy files. `m4-cli` failed one check, 25 PASS and 1 FAIL: its pinned list of Claude Code's tools predates the keys broker, whose tasks turn Claude Code's experimental betas off, and with them tool search (issue #306). With the pin fixed, `m4-cli` passed: 26 PASS, 0 FAIL. | `0022a1e`; `m4-cli` again at `5cd013f` |
 | `m5-dial` and `w3-rootd` again (issue #314) | Each passed on a fresh `none`-mode install, arm64 UEFI, Secure Boot on, whose install step passed 56. `m5-dial`: 61 PASS, 0 FAIL, in 13 min with the install. Eight checks are new: the box took a SLAAC address under a prefix the router announced off-link, with no route for that prefix, and rootd refused a neighbor in it as `own_prefix`; it also refused the box's own IPv4 and an on-link IPv4 neighbor inside NAT64 addresses. `w3-rootd`: 118 PASS, 0 FAIL, in 12 min with the install, after its own IPv6 moved out of a test name's /64. | `bb94f71`, on the branch for issue #314, before it merged |
+| Code review of `main` at `dfbc4bd` (issues #313 to #317) | The review covered `secret set`, the resolver, the keys broker, the git service and the Go module cache's tests. Pull requests #318 to #322 fixed every finding, each with a test or a gate check. Pull requests #324, #326 and #328 fixed four races in unit tests (issues #323, #325, #327 and #329). | reviewed at `dfbc4bd`; fixes on `main` by `00ce56f` |
+| Review of the brokers after those fixes (issues #330 to #332) | 7 findings, in rootd's `secret set` and agent names, the git service's fetch taint and push outcome, and the keys broker's local model, server tools and replay corpus. Pull requests #333 to #335 fixed all 7, each with a test that fails on the old code. On their branches, `m4-accounts` 52 and `m5-keys` 75 PASS, 0 FAIL, and `m5-git` passed every check. The keys gate's stand-in now answers each CLI's first request with a tool call, so the replay corpus holds a tool turn of Claude Code and of Codex. | the branches of pull requests #333 to #335, before they merged |
+| Regression at `05f6077`, after both reviews | Every suite passed, each VM gate on a fresh arm64 UEFI install with Secure Boot on. The mode was `tpm2+tang` for `gates-tpm2-tang-down-typed-recovery`, `tpm2` for the two `os-apply` suites and `m5-keys-tpm2`, and `none` for the rest. Each install step passed 56, or 66 in `tpm2`. Milestone 5: `m5-dial` 61, `m5-proxy` 84, `m5-gocache` 77 (and `m5-proxy` `checks` 83 on the same box), `m5-keys` 75, `m5-keys-tpm2` 76 and `m5-git` 44 PASS, 0 FAIL. Milestone 4: `m4-accounts` 52, `m4-tasks` 92, `m4-attach` 51, `m4-taskenv` 44, `m4-cli` 26 and `m4-image` 17 PASS, 0 FAIL. Milestones 2 and 3: `w3-firewall` 79, `w3-auditd` 118, `w3-rootd` 118, `w3-quota-ntfy` 62, `w4-registry` 12, `w4-agentboxd` 30 and `w4-sockets` 38 PASS, 0 FAIL. Milestone 1: `gates-none` 56, `gates-tpm2-tang-down-typed-recovery` 71, `os-apply-cycles-tpm2` 104 and `os-apply-breaks-tpm2` 113 PASS, 0 FAIL, and `zero-touch-iso` passed. The amd64 host gates in CI run 46257885364: install 55, sockets 38, registry 11, agentboxd 29, firewall 78, audit 62, rootd 118 and quota-ntfy 61 PASS, 0 FAIL. | `05f6077` |
 
 ## Troubleshooting
 

@@ -30,7 +30,7 @@ agentbox aims to be an OS where AI agents can work safely. The design rests on f
 
 ## Status
 
-The installer, safe OS updates, the first host services (firewall, audit log, root daemon), the checks for agent requests, agent accounts, sealed task containers, the egress proxy and its Go module cache, the LLM keys broker and the git service are built. The request checks still need one 24-hour fuzz run. The keys broker has run only against a stand-in for the vendors, the git service only against a stand-in for GitHub, and the Go module cache only against a stand-in for the Go module proxy. agentbox has run only in QEMU virtual machines, never on real hardware. Everything after the OS layer has been tested only in unencrypted VMs. Agent accounts and tasks ran on arm64 UEFI only; the host services and request checks also ran on amd64 BIOS.
+The installer, safe OS updates, the first host services (firewall, audit log, root daemon), the checks for agent requests, agent accounts, sealed task containers, the egress proxy and its Go module cache, the LLM keys broker and the git service are built. The request checks and the brokers still need their 24-hour fuzz run. The keys broker has run only against a stand-in for the vendors, the git service only against a stand-in for GitHub, and the proxy and its Go module cache only against stand-ins for the package registries. Runs with a real API key, a real GitHub token and the public registries need the owner, and have not happened yet. agentbox has run only in QEMU virtual machines, never on real hardware. Everything after the OS layer has been tested only in unencrypted VMs. Agent accounts and tasks ran on arm64 UEFI only; the host services and request checks also ran on amd64 BIOS.
 
 **Works today**, in VMs on an Apple Silicon Mac:
 
@@ -43,7 +43,7 @@ The installer, safe OS updates, the first host services (firewall, audit log, ro
 **Not yet:**
 
 - Policy, signed approvals, the agent bus and memory. All of them are designed. None of them is built.
-- A model request with a real API key, or a push to GitHub itself. The brokers' tests use stand-ins for the vendors and GitHub.
+- A model request with a real API key, a push to GitHub itself, or a download from the public package registries. The brokers' tests use stand-ins for all of them.
 - Real hardware. amd64 UEFI has not run anywhere.
 - Automatic security updates.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
@@ -305,7 +305,7 @@ agentbox is built in milestones, in this order. Each one ends with tests that mu
 2. **Firewall and audit log: done.** Outbound limits for agentbox services, an audit log you can verify, disk limits and local notifications. Tested in VMs only.
 3. **Checks for agent requests: in progress.** Built and tested in VMs. Each agent request is checked against one list of allowed operations before anything privileged runs. A 24-hour fuzz run is the last step.
 4. **Isolated tasks: done.** Agent accounts, one disposable container per task with no network, and interactive sessions. Tested in VMs only.
-5. **Brokers: in progress.** The egress proxy, the keys broker and the git service are built and tested in VMs. They connect only to addresses the root daemon checked. LLM API keys stay outside tasks, in the keys broker, and the GitHub token in the git service. The proxy also keeps a read-only Go module cache for each agent.
+5. **Brokers: in progress.** The egress proxy, the keys broker and the git service are built, and their tests passed in VMs against stand-ins. They connect only to addresses the root daemon checked. LLM API keys stay outside tasks, in the keys broker, and the GitHub token in the git service. The proxy also keeps a read-only Go module cache for each agent. Left: a 24-hour fuzz run of the brokers' parsers, and runs with a real LLM API key, a real GitHub token and the public registries, which wait on the owner.
 6. **Signed approvals: planned.** Risky actions will need your SSH signature. A phone passkey will cover low-risk requests.
 7. **Apps and OS updates by agents: planned.** Agents will request app installs, file changes and package updates. OS changes will build offline into new generations.
 8. **Agent bus and shared memory: planned.** Tasks will hand work to each other. Facts from untrusted sources will stay marked.

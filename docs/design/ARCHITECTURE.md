@@ -1110,6 +1110,9 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 - The input chain accepts all of `tailscale0` (§6.1): once Tailscale runs, every listener on the box is open to every tailnet device.
 - With no `--ssh-from`, the SSH sources are the private ranges, `100.64.0.0/10` and `fe80::/10`, on every interface. `100.64.0.0/10` is also carrier-grade NAT space, so on such an uplink other customers can reach SSH (#219).
 - One duplicate `gh.*` comment or PR, if a human re-approves an indeterminate op whose first POST landed late.
+- Since systemd 259, any privileged local service can answer lookups for systemd-resolved through a socket in `/run/systemd/resolve.hook/`. rootd refuses hook answers for the brokers (Appendix B), but other programs on the box still take them, and nothing alerts on a new hook (#297).
+- The proxy's own refusals go only to its journal: they leave no DENY record (§9), so the audit log has no entry for the denial id a task reports (#284).
+- rootd's quota fence (§4.1) freezes the agents and `agentbox-proxy`, but not `agentbox-git`, which writes `git/`: a push it already received, or a write a human approves, can still add data while the fence is up (#311).
 - Jev egress when enabled.
 - Approximate metering for subscription sessions.
 - Until `osbuild-fetch@` lands (weeks 11–12), `agentbox os plan` runs apt as root on the host. It clears apt's update hooks (§2), but it still prints `apt-get update` and `--download-only` output raw to the admin's terminal, and a closure-mismatch error embeds raw `apt-get -s` output. The approval listing itself quotes every origin.
@@ -1123,7 +1126,8 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 - blklogwrites once left a 15.7 MiB hole in a 9.9 GB virtio install log; the root cause is unknown. `replay-log`, `check` and `boot` fail loudly at a hole.
 - Power-cut replay needs a plain btrfs partition, so encrypted disks are not replayed. `vm.sh cut` (a QMP reset) models only a disk with no volatile write cache. Power-cut suites run in `tpm2` mode only.
 - The milestone 4 (weeks 5–6) gates use stand-in brokers: restart, outage and retry checks run against stubs that bind the same per-task sockets. A skill's frontmatter hook needs a model reply to fire, so the tasks gate checks only `disableAllHooks`.
-- The VM's network is `hack/vmnet`: libslirp with the host loopback cut off. The guest reaches the Mac's `127.0.0.1` only on Tang's and release-serve's ports, forwarded as `10.0.2.2`; `gate.sh` checks that a loopback listener with no forward sees nothing, also from raw frames that guest root sends to the host's loopback and unspecified addresses, which libslirp 4.9.1 would connect to as given (vmnet drops them). The guest still reaches the Mac's LAN.
+- The milestone 5 (weeks 7–8) gates use stand-in upstreams: the LLM vendors, GitHub, the npm and PyPI registries and proxy.golang.org are test servers, reached through a NAT rule of the gate's own after rootd's checks. No gate used a real API key or GitHub token, or reached a public service; the local LLM behind keys is a stand-in too (#336, #287, #309).
+- The VM's network is `hack/vmnet`: libslirp with the host loopback cut off. The guest reaches the Mac's `127.0.0.1` only on Tang's and release-serve's ports, and for one boot on a broker gate's test upstream port, forwarded as `10.0.2.2`; `gate.sh` checks that a loopback listener with no forward sees nothing, also from raw frames that guest root sends to the host's loopback and unspecified addresses, which libslirp 4.9.1 would connect to as given (vmnet drops them). The guest still reaches the Mac's LAN.
 - The arm64 VM tests softdog only; the i6300esb path runs on amd64. x86 watchdog detection is unit-tested only.
 - HVF guests stop while the Mac sleeps, and their clocks fall behind. Long gates need AC power and an open lid. `vm.sh` no longer counts sleep against the install timeout.
 
