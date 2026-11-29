@@ -16,6 +16,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -329,13 +330,18 @@ func (s *state) reply(w http.ResponseWriter, r *http.Request, vendor, p string, 
 	}
 }
 
-// call is the tool call a CLI's first turn gets: its name, its namespace (Codex), and its JSON arguments.
-type call struct{ name, namespace, args string }
+// call is the tool call a CLI's turn gets: its name, its namespace (Codex), and its arguments (JSON, or a custom
+// tool's raw input).
+type call struct {
+	name, namespace, args string
+	custom                bool
+}
 
-// toolTurn is the tool call for a streamed CLI request that offers a shell tool and has no tool output yet: Claude
-// Code's Bash, after a thinking block with a signature; Codex's exec_command, shell_command or shell. The CLI runs it
-// (or refuses it) and sends the output back, so its next request holds the tool_use, tool_result, thinking or
-// function_call and function_call_output shapes. It is nil for anything else: the gate's own requests get text.
+// toolTurn is the tool call for a streamed CLI request that offers the tools below and has no output of that call
+// yet: Claude Code's Bash, after a thinking block with a signature; Codex 0.171's custom exec (code mode), then its
+// function wait, or, for a Codex with plain function tools, exec_command, shell_command or shell. The CLI runs each
+// (or refuses it) and sends the output back, so its next request holds the tool_use, tool_result and thinking, or the
+// custom_tool_call, function_call and their outputs. It is nil for anything else: the gate's own requests get text.
 func toolTurn(vendor, p string, body []byte, mode string) *call {
 	var req struct {
 		Stream   bool              `json:"stream"`
@@ -362,9 +368,6 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 			}
 		}
 	case vendor == "openai" && p == "/v1/responses":
-		if strings.Contains(string(req.Input), `"function_call_output"`) || strings.Contains(string(req.Input), `"custom_tool_call_output"`) {
-			return nil
-		}
 		// Codex 0.171 sends its tools in an additional_tools input item, grouped in namespaces
 		var items []struct {
 			Tools []json.RawMessage `json:"tools"`
@@ -374,7 +377,6 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 		for _, it := range items {
 			all = append(all, it.Tools)
 		}
-		args := map[string]string{"exec_command": `{"cmd":"echo hi"}`, "shell_command": `{"command":"echo hi"}`, "shell": `{"command":["echo","hi"]}`}
 		var found []call
 		var walk func(ts []json.RawMessage, ns string)
 		walk = func(ts []json.RawMessage, ns string) {
@@ -388,19 +390,41 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 				}
 				if d.Type == "namespace" {
 					walk(d.Tools, d.Name)
-				} else if a, ok := args[d.Name]; ok && d.Type == "function" {
-					found = append(found, call{name: d.Name, namespace: ns, args: a})
+				} else {
+					found = append(found, call{name: d.Name, namespace: ns, custom: d.Type == "custom"})
 				}
 			}
 		}
 		for _, ts := range all {
 			walk(ts, "")
 		}
-		for _, n := range []string{"exec_command", "shell_command", "shell"} {
+		var in bytes.Buffer
+		json.Compact(&in, req.Input)
+		ran := func(kind string) bool { return strings.Contains(in.String(), `"type":"`+kind+`"`) }
+		pick := func(name string, custom bool, args string) *call {
 			for _, f := range found {
-				if f.name == n {
+				if f.name == name && f.custom == custom {
+					f.args = args
 					return &f
 				}
+			}
+			return nil
+		}
+		if c := pick("exec", true, `text("hi")`); c != nil { // code mode: exec, then a wait on a cell that is no more
+			switch {
+			case !ran("custom_tool_call_output"):
+				return c
+			case !ran("function_call_output"):
+				return pick("wait", false, `{"cell_id":"1","yield_time_ms":1000}`)
+			}
+			return nil
+		}
+		if ran("function_call_output") {
+			return nil
+		}
+		for n, a := range map[string]string{"exec_command": `{"cmd":"echo hi"}`, "shell_command": `{"command":"echo hi"}`, "shell": `{"command":["echo","hi"]}`} {
+			if c := pick(n, false, a); c != nil {
+				return c
 			}
 		}
 	}
@@ -515,17 +539,21 @@ func (s *state) responses(w http.ResponseWriter, model string, stream bool, n in
 	}
 	ev("response.created", map[string]any{"response": resp("in_progress", []any{}, nil)})
 	if tool != nil {
-		fc := map[string]any{"id": "fc_gate", "type": "function_call", "status": "completed", "call_id": "call_gate", "name": tool.name, "arguments": tool.args}
-		if tool.namespace != "" {
-			fc["namespace"] = tool.namespace
+		typ, field, delta := "function_call", "arguments", "response.function_call_arguments"
+		if tool.custom {
+			typ, field, delta = "custom_tool_call", "input", "response.custom_tool_call_input"
 		}
-		added := map[string]any{"id": "fc_gate", "type": "function_call", "status": "in_progress", "call_id": "call_gate", "name": tool.name, "arguments": ""}
-		if tool.namespace != "" {
-			added["namespace"] = tool.namespace
+		item := func(status, v string) map[string]any {
+			m := map[string]any{"id": "fc_gate_" + tool.name, "type": typ, "status": status, "call_id": "call_gate_" + tool.name, "name": tool.name, field: v}
+			if tool.namespace != "" {
+				m["namespace"] = tool.namespace
+			}
+			return m
 		}
-		ev("response.output_item.added", map[string]any{"output_index": 0, "item": added})
-		ev("response.function_call_arguments.delta", map[string]any{"item_id": "fc_gate", "output_index": 0, "delta": tool.args})
-		ev("response.function_call_arguments.done", map[string]any{"item_id": "fc_gate", "output_index": 0, "arguments": tool.args})
+		fc := item("completed", tool.args)
+		ev("response.output_item.added", map[string]any{"output_index": 0, "item": item("in_progress", "")})
+		ev(delta+".delta", map[string]any{"item_id": fc["id"], "output_index": 0, "delta": tool.args})
+		ev(delta+".done", map[string]any{"item_id": fc["id"], "output_index": 0, field: tool.args})
 		ev("response.output_item.done", map[string]any{"output_index": 0, "item": fc})
 		ev("response.completed", map[string]any{"response": resp("completed", []any{fc}, usage)})
 		return

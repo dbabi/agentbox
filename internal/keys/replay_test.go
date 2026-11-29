@@ -100,7 +100,7 @@ func TestReplay(t *testing.T) {
 		// #332: the keys gate's stand-in answers each CLI's first turn with a tool call, so the corpus holds the turn after
 		var flat bytes.Buffer
 		json.Compact(&flat, body)
-		for _, typ := range []string{"tool_use", "tool_result", "thinking", "function_call", "function_call_output"} {
+		for _, typ := range []string{"tool_use", "tool_result", "thinking", "custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"} {
 			if strings.Contains(flat.String(), `"type":"`+typ+`"`) {
 				clis[typ]++
 			}
@@ -109,7 +109,7 @@ func TestReplay(t *testing.T) {
 	if clis["claude-cli"] == 0 || clis["codex_cli_rs"]+clis["codex_exec"] == 0 {
 		t.Errorf("the corpus needs both CLIs: %v", clis)
 	}
-	for _, typ := range []string{"tool_use", "tool_result", "thinking", "function_call", "function_call_output"} {
+	for _, typ := range []string{"tool_use", "tool_result", "thinking", "custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"} {
 		if clis[typ] == 0 {
 			t.Errorf("the corpus has no request with a %s block or item: record it again from a keys gate run whose CLIs took a tool turn", typ)
 		}
