@@ -212,21 +212,13 @@ var (
 		"thinking":          {"type": nil, "thinking": str, "signature": str},
 		"redacted_thinking": {"type": nil, "data": str},
 	}
-	content = strOr(list(tagged("block_type", blocks)))
+	// a server tool's own blocks, which a later turn replays (§6.3): they pass only when the policy names the family
+	serverUse    = obj{"type": nil, "id": str, "name": str, "input": nil, "cache_control": cacheControl}
+	serverResult = obj{"type": nil, "tool_use_id": str, "content": nil, "cache_control": cacheControl}
 	// a role:"system" entry mid-conversation (Claude Code sends them, code.claude.com/docs/en/llm-gateway-protocol):
 	// text only, and an output_config with effort alone for the per-turn effort entry
 	sysContent = strOr(list(tagged("block_type", map[string]obj{"text": textBlock})))
 	effort     = oneOf("low", "medium", "high", "xhigh", "max")
-	message    = func(v any, p path) *rej {
-		m, _ := v.(map[string]any)
-		switch m["role"] {
-		case "user", "assistant":
-			return obj{"role": nil, "content": content}.check(v, p)
-		case "system":
-			return obj{"role": nil, "content": sysContent, "output_config": obj{"effort": effort}.spec(), "cache_control": cacheControl}.check(v, p)
-		}
-		return &rej{what: "field", ptr: p.key("role").ptr(), wording: p.key("role").at("Input should be 'user', 'assistant' or 'system'")}
-	}
 	toolChoice = obj{"type": oneOf("auto", "any", "tool", "none"), "name": str, "disable_parallel_tool_use": boolean}.spec()
 	thinking   = obj{"type": oneOf("adaptive", "enabled", "disabled", "between_tools"), "budget_tokens": num,
 		"display": oneOf("summarized", "omitted", "updates")}.spec()
@@ -240,6 +232,54 @@ var (
 	metadata = obj{"user_id": str}.spec()
 	system   = strOr(list(tagged("block_type", map[string]obj{"text": textBlock})))
 )
+
+// message is one messages entry; its content may replay the blocks of the server tools allowed says the policy names.
+func message(allowed func(string) bool) spec {
+	block := tagged("block_type", blocks)
+	content := strOr(list(func(v any, p path) *rej {
+		if m, ok := v.(map[string]any); ok && allowedResult(m, allowed) {
+			if m["type"] == "server_tool_use" {
+				return serverUse.check(m, p)
+			}
+			return serverResult.check(m, p)
+		}
+		return block(v, p)
+	}))
+	return func(v any, p path) *rej {
+		m, _ := v.(map[string]any)
+		switch m["role"] {
+		case "user", "assistant":
+			return obj{"role": nil, "content": content}.check(v, p)
+		case "system":
+			return obj{"role": nil, "content": sysContent, "output_config": obj{"effort": effort}.spec(), "cache_control": cacheControl}.check(v, p)
+		}
+		return &rej{what: "field", ptr: p.key("role").ptr(), wording: p.key("role").at("Input should be 'user', 'assistant' or 'system'")}
+	}
+}
+
+// resultFamily is the server-tool family whose own output m replays: Anthropic's server_tool_use and
+// <family>_tool_result blocks and <family>_result_location citations, OpenAI's <family>_call items and url_citation
+// annotations. It is "" for anything else.
+func resultFamily(m map[string]any) string {
+	t, _ := m["type"].(string)
+	switch {
+	case t == "server_tool_use":
+		n, _ := m["name"].(string)
+		return serverFamily(n)
+	case t == "url_citation":
+		return "web_search"
+	case strings.HasSuffix(t, "_tool_result"), strings.HasSuffix(t, "_call"), strings.HasSuffix(t, "_result_location"):
+		return serverFamily(t)
+	}
+	return ""
+}
+
+// allowedResult reports whether m replays the output of a server tool the policy names. Those blocks hold
+// vendor-made URLs (search results, citations) that ask the vendor to fetch nothing; the URL scan skips them.
+func allowedResult(m map[string]any, allowed func(string) bool) bool {
+	f := resultFamily(m)
+	return f != "" && allowed != nil && allowed(f)
+}
 
 // never are request fields refused whatever their value (§6.3): each makes the vendor reach out, or keep state a
 // later request could name. They get 403 like the other closed-list refusals, not the 400 of an unknown field.
@@ -266,32 +306,39 @@ func opaque(p path) bool {
 }
 
 // urlScan refuses a URL-bearing key anywhere outside the opaque subtrees.
-func urlScan(v any, p path) *rej {
+func urlScan(v any, p path) *rej { return urlScanAllowed(v, p, nil) }
+
+// urlScanAllowed is urlScan that also skips, outside any tools list, the replayed output of a server tool the policy
+// names (allowedResult).
+func urlScanAllowed(v any, p path, allowed func(string) bool) *rej {
 	if opaque(p) {
 		return nil
 	}
 	switch x := v.(type) {
 	case map[string]any:
+		if !slices.Contains(p, "tools") && allowedResult(x, allowed) {
+			return nil
+		}
 		for _, k := range sortedKeys(x) {
 			if slices.Contains(urlKeys, k) {
 				if s, ok := x[k].(string); ok && (k == "url" || k == "image_url") && strings.HasPrefix(s, "data:") {
 					continue
 				}
 				if _, ok := x[k].(map[string]any); ok && k == "image_url" {
-					if r := urlScan(x[k], p.key(k)); r != nil {
+					if r := urlScanAllowed(x[k], p.key(k), allowed); r != nil {
 						return r
 					}
 					continue
 				}
 				return &rej{what: "url_field", ptr: p.key(k).ptr()}
 			}
-			if r := urlScan(x[k], p.key(k)); r != nil {
+			if r := urlScanAllowed(x[k], p.key(k), allowed); r != nil {
 				return r
 			}
 		}
 	case []any:
 		for i, e := range x {
-			if r := urlScan(e, p.idx(i)); r != nil {
+			if r := urlScanAllowed(e, p.idx(i), allowed); r != nil {
 				return r
 			}
 		}
@@ -341,7 +388,7 @@ var anthropicClientTool = obj{"type": nil, "name": str, "description": str, "inp
 	"strict": boolean, "eager_input_streaming": boolean}
 
 func anthropicBody(countTokens bool, allowed func(string) bool, used *[]string) obj {
-	o := obj{"model": str, "messages": list(message), "system": system, "tools": tools(map[string]obj{"": anthropicClientTool,
+	o := obj{"model": str, "messages": list(message(allowed)), "system": system, "tools": tools(map[string]obj{"": anthropicClientTool,
 		"custom": anthropicClientTool}, allowed, used), "tool_choice": toolChoice, "thinking": thinking, "output_config": outputConfig,
 		"cache_control": cacheControl, "context_management": contextManagement}
 	if !countTokens {
@@ -372,6 +419,9 @@ var (
 		"reasoning": {"type": nil, "id": str, "summary": list(obj{"type": oneOf("summary_text"), "text": str}.spec()),
 			"content": list(obj{"type": oneOf("reasoning_text"), "text": str}.spec()), "encrypted_content": str, "status": str},
 	}
+	// a server tool's output item (web_search_call, file_search_call, ...), as the vendor sent it
+	serverCall = obj{"type": nil, "id": str, "status": str, "action": nil, "queries": nil, "results": nil, "code": nil,
+		"container_id": nil, "outputs": nil, "result": nil}
 	openaiTool = obj{"type": nil, "name": str, "description": str, "parameters": nil, "strict": boolean}
 	customTool = obj{"type": nil, "name": str, "description": str, "format": nil}
 	textConfig = obj{"format": obj{"type": oneOf("text", "json_schema", "json_object"), "name": str, "schema": nil, "strict": boolean,
@@ -432,8 +482,12 @@ func responsesBody(allowed func(string) bool, used *[]string) obj {
 	// Codex's own item for its tools (codex 0.171, which sends x-openai-internal-codex-responses-lite)
 	items["additional_tools"] = obj{"type": nil, "id": str, "role": oneOf("developer", "system", "user"), "tools": responsesTools(allowed, used)}
 	inputItem := func(v any, p path) *rej {
-		if m, ok := v.(map[string]any); ok && m["type"] == nil && m["role"] != nil {
+		m, ok := v.(map[string]any)
+		if ok && m["type"] == nil && m["role"] != nil {
 			return items["message"].check(m, p) // an easy message: role and content, no type
+		}
+		if ok && allowedResult(m, allowed) {
+			return serverCall.check(m, p) // a server tool's own call item, replayed since store is false
 		}
 		return tagged("block_type", items)(v, p)
 	}
@@ -551,7 +605,7 @@ func validate(ep endpoint, body []byte, allowed func(string) bool) (checked, *re
 			return c, &rej{what: "field", ptr: path{k}.ptr()}
 		}
 	}
-	if r := urlScan(top, root()); r != nil {
+	if r := urlScanAllowed(top, root(), allowed); r != nil {
 		return c, r
 	}
 	var schema obj

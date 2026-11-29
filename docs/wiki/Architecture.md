@@ -650,6 +650,8 @@ Other task sockets serve 8, but npm keeps up to 15 open to one registry.
 - Vendor-side web tools are blocked unless policy allows them.
   An allowed one taints the task before the request leaves.
   For now that policy is a file, `/var/lib/agentbox/control/keys/server-tools`, with one tool name per line (`web_search`, `web_fetch`).
+  Later turns send the tool's own results back, with the vendor's URLs in them.
+  Keys accepts those blocks only for a tool the policy allows.
 - It strips the client's auth and adds the real key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
 - Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.

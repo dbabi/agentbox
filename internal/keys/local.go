@@ -212,7 +212,9 @@ func (l *Local) dispatch() {
 		err := l.Recycle() // the queue drained: busy was false, so nothing runs on the instance now
 		l.mu.Lock()
 		if err != nil {
-			l.waiting = slices.Delete(l.waiting, pick, pick+1)
+			if i := slices.Index(l.waiting, w); i >= 0 { // w, or another waiter, may have left during the restart
+				l.waiting = slices.Delete(l.waiting, i, i+1)
+			}
 			l.busy = false
 			l.mu.Unlock()
 			w.ready <- err

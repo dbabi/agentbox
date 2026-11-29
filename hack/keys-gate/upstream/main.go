@@ -3,7 +3,8 @@
 // AGENTBOX_VM_FWD). It answers the keys broker's endpoints with well-formed replies (SSE when asked), checks the
 // injected key on every request, and logs each request with that verdict, never the key. Under /_ctl/<token>/ the
 // gate sets the keys it accepts (a rotation revokes the old one) and reads the log. A GATE-MODE:<mode> marker in a
-// request body picks a hostile reply instead (see reply). Test fixture: never shipped.
+// request body picks a hostile reply instead (see reply). A CLI's first turn gets a tool call (see toolTurn), so the
+// replay corpus holds a tool turn of each CLI. Test fixture: never shipped.
 //
 //	upstream -listen 127.0.0.1:7901 -token HEX -out DIR [-keys anthropic=K1,openai=K2] [-record FILE]   over TLS
 //	upstream -listen 127.0.0.1:7901 -plain [-record FILE]                                             plain HTTP
@@ -15,6 +16,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -310,21 +312,123 @@ func (s *state) reply(w http.ResponseWriter, r *http.Request, vendor, p string, 
 	if mode == "echo-sse" {
 		text = "sse " + key
 	}
+	tool := toolTurn(vendor, p, body, mode)
 	switch {
 	case vendor == "anthropic" && p == "/v1/messages/count_tokens":
 		json.NewEncoder(w).Encode(map[string]int{"input_tokens": len(body)/4 + 1})
 	case vendor == "anthropic" && p == "/v1/messages":
-		s.anthropic(w, req.Model, req.Stream, len(body), text, mode, key)
+		s.anthropic(w, req.Model, req.Stream, len(body), text, mode, key, tool)
 	case vendor == "openai" && p == "/v1/models" && r.Method == http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"object":"list","data":[{"id":"gpt-5.5","object":"model","created":0,"owned_by":"openai"}]}`)
 	case vendor == "openai" && p == "/v1/responses":
-		s.responses(w, req.Model, req.Stream, len(body), text, mode, key)
+		s.responses(w, req.Model, req.Stream, len(body), text, mode, key, tool)
 	case vendor == "openai" && p == "/v1/chat/completions":
 		chat(w, req.Model, len(body), text)
 	default:
 		apiError(w, vendor, http.StatusNotFound, "not_found_error", "no such endpoint")
 	}
+}
+
+// call is the tool call a CLI's turn gets: its name, its namespace (Codex), and its arguments (JSON, or a custom
+// tool's raw input).
+type call struct {
+	name, namespace, args string
+	custom                bool
+}
+
+// toolTurn is the tool call for a streamed CLI request that offers the tools below and has no output of that call
+// yet: Claude Code's Bash, after a thinking block with a signature; Codex 0.171's custom exec (code mode), then its
+// function wait, or, for a Codex with plain function tools, exec_command, shell_command or shell. The CLI runs each
+// (or refuses it) and sends the output back, so its next request holds the tool_use, tool_result and thinking, or the
+// custom_tool_call, function_call and their outputs. It is nil for anything else: the gate's own requests get text.
+func toolTurn(vendor, p string, body []byte, mode string) *call {
+	var req struct {
+		Stream   bool              `json:"stream"`
+		Tools    []json.RawMessage `json:"tools"`
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+		Input json.RawMessage `json:"input"`
+	}
+	if mode != "" || json.Unmarshal(body, &req) != nil || !req.Stream {
+		return nil
+	}
+	switch {
+	case vendor == "anthropic" && p == "/v1/messages":
+		for _, m := range req.Messages {
+			if strings.Contains(string(m.Content), `"tool_result"`) {
+				return nil
+			}
+		}
+		for _, t := range req.Tools {
+			var d struct{ Name string }
+			if json.Unmarshal(t, &d) == nil && d.Name == "Bash" {
+				return &call{name: "Bash", args: `{"command":"echo hi","description":"Say hi"}`}
+			}
+		}
+	case vendor == "openai" && p == "/v1/responses":
+		// Codex 0.171 sends its tools in an additional_tools input item, grouped in namespaces
+		var items []struct {
+			Tools []json.RawMessage `json:"tools"`
+		}
+		json.Unmarshal(req.Input, &items)
+		all := [][]json.RawMessage{req.Tools}
+		for _, it := range items {
+			all = append(all, it.Tools)
+		}
+		var found []call
+		var walk func(ts []json.RawMessage, ns string)
+		walk = func(ts []json.RawMessage, ns string) {
+			for _, t := range ts {
+				var d struct {
+					Type, Name string
+					Tools      []json.RawMessage
+				}
+				if json.Unmarshal(t, &d) != nil {
+					continue
+				}
+				if d.Type == "namespace" {
+					walk(d.Tools, d.Name)
+				} else {
+					found = append(found, call{name: d.Name, namespace: ns, custom: d.Type == "custom"})
+				}
+			}
+		}
+		for _, ts := range all {
+			walk(ts, "")
+		}
+		var in bytes.Buffer
+		json.Compact(&in, req.Input)
+		ran := func(kind string) bool { return strings.Contains(in.String(), `"type":"`+kind+`"`) }
+		pick := func(name string, custom bool, args string) *call {
+			for _, f := range found {
+				if f.name == name && f.custom == custom {
+					f.args = args
+					return &f
+				}
+			}
+			return nil
+		}
+		if c := pick("exec", true, `text("hi")`); c != nil { // code mode: exec, then a wait on a cell that is no more
+			switch {
+			case !ran("custom_tool_call_output"):
+				return c
+			case !ran("function_call_output"):
+				return pick("wait", false, `{"cell_id":"1","yield_time_ms":1000}`)
+			}
+			return nil
+		}
+		if ran("function_call_output") {
+			return nil
+		}
+		for n, a := range map[string]string{"exec_command": `{"cmd":"echo hi"}`, "shell_command": `{"command":"echo hi"}`, "shell": `{"command":["echo","hi"]}`} {
+			if c := pick(n, false, a); c != nil {
+				return c
+			}
+		}
+	}
+	return nil
 }
 
 // sse writes events, flushing each; split sends the key in two halves 200 ms apart, late puts 64 KiB first.
@@ -350,7 +454,7 @@ func start(w http.ResponseWriter) sse {
 	return e
 }
 
-func (s *state) anthropic(w http.ResponseWriter, model string, stream bool, n int, text, mode, key string) {
+func (s *state) anthropic(w http.ResponseWriter, model string, stream bool, n int, text, mode, key string, tool *call) {
 	in, out := n/4+1, len(text)/4+1
 	usage := map[string]any{"input_tokens": in, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": out}
 	if !stream && mode != "big" {
@@ -363,6 +467,24 @@ func (s *state) anthropic(w http.ResponseWriter, model string, stream bool, n in
 	e.event("message_start", map[string]any{"type": "message_start", "message": map[string]any{"id": "msg_gate", "type": "message",
 		"role": "assistant", "model": model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil,
 		"usage": map[string]any{"input_tokens": in, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 1}}})
+	if tool != nil {
+		block := func(i int, start map[string]any, delta map[string]any, sig string) {
+			e.event("content_block_start", map[string]any{"type": "content_block_start", "index": i, "content_block": start})
+			e.event("content_block_delta", map[string]any{"type": "content_block_delta", "index": i, "delta": delta})
+			if sig != "" {
+				e.event("content_block_delta", map[string]any{"type": "content_block_delta", "index": i, "delta": map[string]any{"type": "signature_delta", "signature": sig}})
+			}
+			e.event("content_block_stop", map[string]any{"type": "content_block_stop", "index": i})
+		}
+		block(0, map[string]any{"type": "thinking", "thinking": "", "signature": ""}, map[string]any{"type": "thinking_delta", "thinking": "Run echo."},
+			base64.StdEncoding.EncodeToString([]byte("agentbox keys gate signature")))
+		block(1, map[string]any{"type": "tool_use", "id": "toolu_gate", "name": tool.name, "input": map[string]any{}},
+			map[string]any{"type": "input_json_delta", "partial_json": tool.args}, "")
+		e.event("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "tool_use", "stop_sequence": nil},
+			"usage": map[string]any{"output_tokens": 20}})
+		e.event("message_stop", map[string]any{"type": "message_stop"})
+		return
+	}
 	e.event("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 	e.event("ping", map[string]any{"type": "ping"})
 	delta := func(t string) {
@@ -393,7 +515,7 @@ func (s *state) anthropic(w http.ResponseWriter, model string, stream bool, n in
 	e.event("message_stop", map[string]any{"type": "message_stop"})
 }
 
-func (s *state) responses(w http.ResponseWriter, model string, stream bool, n int, text, mode, key string) {
+func (s *state) responses(w http.ResponseWriter, model string, stream bool, n int, text, mode, key string, tool *call) {
 	in, out := n/4+1, len(text)/4+1
 	msg := map[string]any{"id": "msg_gate", "type": "message", "status": "completed", "role": "assistant",
 		"content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}}}
@@ -416,6 +538,26 @@ func (s *state) responses(w http.ResponseWriter, model string, stream bool, n in
 		e.event(name, v)
 	}
 	ev("response.created", map[string]any{"response": resp("in_progress", []any{}, nil)})
+	if tool != nil {
+		typ, field, delta := "function_call", "arguments", "response.function_call_arguments"
+		if tool.custom {
+			typ, field, delta = "custom_tool_call", "input", "response.custom_tool_call_input"
+		}
+		item := func(status, v string) map[string]any {
+			m := map[string]any{"id": "fc_gate_" + tool.name, "type": typ, "status": status, "call_id": "call_gate_" + tool.name, "name": tool.name, field: v}
+			if tool.namespace != "" {
+				m["namespace"] = tool.namespace
+			}
+			return m
+		}
+		fc := item("completed", tool.args)
+		ev("response.output_item.added", map[string]any{"output_index": 0, "item": item("in_progress", "")})
+		ev(delta+".delta", map[string]any{"item_id": fc["id"], "output_index": 0, "delta": tool.args})
+		ev(delta+".done", map[string]any{"item_id": fc["id"], "output_index": 0, field: tool.args})
+		ev("response.output_item.done", map[string]any{"output_index": 0, "item": fc})
+		ev("response.completed", map[string]any{"response": resp("completed", []any{fc}, usage)})
+		return
+	}
 	ev("response.output_item.added", map[string]any{"output_index": 0, "item": map[string]any{"id": "msg_gate", "type": "message",
 		"status": "in_progress", "role": "assistant", "content": []any{}}})
 	ev("response.content_part.added", map[string]any{"item_id": "msg_gate", "output_index": 0, "content_index": 0,
