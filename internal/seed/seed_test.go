@@ -9,12 +9,14 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -178,12 +180,13 @@ func TestRenderModes(t *testing.T) {
 					t.Error("the disk guard must be early-commands[0]")
 				}
 				// firstboot: capped downloads, the sha256 pin, then minisign, and only then does anything unpack or install.
-				// It starts the firewall and the rest after reconcile, and is done only once they run (#218).
+				// It starts the firewall and the health timer before reconcile, the rest after it, and is done only once
+				// they run (#218).
 				last := -1
 				for _, step := range []string{"--max-filesize 64M", `h=$(sha256sum "$D/ab.tgz")`, `[ "$h" = "$AGENTBOX_RELEASE_SHA256" ] || {`,
 					`minisign -Vm "$D/ab.tgz" -P "$AGENTBOX_MINISIGN_PUBKEY" || {`, `tar -xzf "$D/ab.tgz"`, `"$D/x/install.sh" --from-firstboot`,
-					"systemctl start agentbox-reconcile.service", "os mark-last-good",
-					"systemctl start agentbox-firewall.service agentbox-rootd.service\n",
+					"systemctl start agentbox-firewall.service agentbox-health.timer\n",
+					"systemctl start agentbox-reconcile.service", "os mark-last-good", "systemctl start agentbox-rootd.service\n",
 					"systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target\n",
 					"touch /var/lib/agentbox/.firstboot-done", "'AGENTBOX_RELEASE_SHA256=" + testSHA + "'"} {
 					i := strings.Index(s, step)
@@ -562,6 +565,71 @@ func TestBootDeadline(t *testing.T) {
 	}
 }
 
+// TestFirstbootFirewallFirst runs the rendered agentbox-firstboot under dash, with fakes for the box's commands. The
+// firewall and the health timer need nothing reconcile writes, so they start right after install.sh: a failing
+// reconcile or mark-last-good ends the run under set -e, and firstboot then retries every 60 s with no reboot, so a
+// later start would leave the box with no input chain and no fwcheck all that time (#218).
+func TestFirstbootFirewallFirst(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	out, err := Render(validConfig(t, EncNone, "uefi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)<<'FB'\n(.*?)\n      FB\n`).FindSubmatch(out)
+	if m == nil {
+		t.Fatal("agentbox-firstboot heredoc not found")
+	}
+	start := []string{"install.sh --from-firstboot", "systemctl start agentbox-firewall.service agentbox-health.timer",
+		"systemctl start agentbox-reconcile.service", "agentbox os mark-last-good", "systemctl start agentbox-rootd.service",
+		"systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target"}
+	for _, tc := range []struct {
+		fail string
+		want []string
+	}{{"reconcile", start[:3]}, {"mark-last-good", start[:4]}, {"", start}} {
+		root := t.TempDir()
+		script := strings.NewReplacer("/etc/agentbox-firstboot.env", root+"/etc/agentbox-firstboot.env",
+			"D=/run/agentbox-firstboot", "D="+root+"/run/agentbox-firstboot", "/var/lib/agentbox/", root+"/var/lib/agentbox/").
+			Replace(string(regexp.MustCompile(`(?m)^      `).ReplaceAll(m[1], nil)))
+		for _, p := range []string{"/etc/", "/run/", "/var/"} { // the run below must write only under root
+			if strings.Contains(strings.ReplaceAll(script, root+"/", "@"), p) {
+				t.Fatalf("firstboot names %s outside the paths moved into the temp dir", p)
+			}
+		}
+		for _, d := range []string{"bin", "etc", "run/agentbox-firstboot", "var/lib/agentbox/current/bin"} {
+			os.MkdirAll(filepath.Join(root, d), 0o755)
+		}
+		os.WriteFile(filepath.Join(root, "etc/agentbox-firstboot.env"), []byte("AGENTBOX_RELEASE_URL=https://releases.example.com/ab.tgz\n"+
+			"AGENTBOX_RELEASE_SHA256="+testSHA+"\nAGENTBOX_MINISIGN_PUBKEY=RWQ"+strings.Repeat("A", 53)+"\n"), 0o644)
+		for name, body := range map[string]string{
+			"bin/findmnt": "echo /dev/vda3", "bin/mount": ":", "bin/umount": ":", "bin/minisign": ":",
+			"bin/curl":      `for a; do [ "$p" = -o ] && : > "$a"; p=$a; done`,
+			"bin/sha256sum": "echo '" + testSHA + "  '\"$1\"",
+			"bin/tar":       `for a; do [ "$p" = -C ] && d=$a; p=$a; done; printf '#!/bin/sh\necho "install.sh $*" >> "$TRACE"\n' > "$d/install.sh" && chmod 0755 "$d/install.sh"`,
+			"bin/systemctl": `echo "systemctl $*" >> "$TRACE"; [ "$*" != "start agentbox-reconcile.service" ] || [ "$FAIL" != reconcile ]`,
+			// the release's binary, at the path firstboot runs it from
+			"var/lib/agentbox/current/bin/agentbox": `echo "agentbox $*" >> "$TRACE"; [ "$FAIL" != mark-last-good ]`,
+		} {
+			os.WriteFile(filepath.Join(root, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
+		}
+		c := exec.Command(dash, "-c", script)
+		c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"), "TRACE="+root+"/trace", "FAIL="+tc.fail)
+		got, err := c.CombinedOutput()
+		if (err == nil) != (tc.fail == "") {
+			t.Fatalf("%s failing: firstboot exit %v\n%s", tc.fail, err, got)
+		}
+		b, _ := os.ReadFile(filepath.Join(root, "trace"))
+		if trace := strings.Split(strings.TrimSpace(string(b)), "\n"); !slices.Equal(trace, tc.want) {
+			t.Errorf("%s failing: firstboot ran\n%s\nwant\n%s", tc.fail, b, strings.Join(tc.want, "\n"))
+		}
+		if _, err := os.Stat(filepath.Join(root, "var/lib/agentbox/.firstboot-done")); (err == nil) != (tc.fail == "") {
+			t.Errorf("%s failing: .firstboot-done: %v", tc.fail, err)
+		}
+	}
+}
+
 func TestWriteNoCloudAndISO(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "seed")
 	c := validConfig(t, EncNone, "uefi")
@@ -630,6 +698,72 @@ func TestWriteNoCloudAndISO(t *testing.T) {
 		if !bytes.Contains(out, []byte(w)) {
 			t.Fatalf("iso missing %q:\n%s", w, out)
 		}
+	}
+}
+
+// TestWriteNoCloudRefusesSharedDir: a local user who can write to the output dir, or to a directory above it, could
+// swap user-data before the ISO is built, so WriteNoCloud refuses those dirs and writes nothing (#218).
+func TestWriteNoCloudRefusesSharedDir(t *testing.T) {
+	c := validConfig(t, EncNone, "uefi")
+	write := func(t *testing.T, dir, why string) {
+		t.Helper()
+		err := WriteNoCloud(c, dir, time.Unix(0, 0))
+		if why == "" && err != nil {
+			t.Errorf("WriteNoCloud(%s): %v", dir, err)
+		}
+		if why != "" && (err == nil || !strings.Contains(err.Error(), why)) {
+			t.Errorf("WriteNoCloud(%s): %v, want it refused: %s", dir, err, why)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "user-data")); (err == nil) != (why == "") {
+			t.Errorf("WriteNoCloud(%s): user-data %v", dir, err)
+		}
+	}
+	mkdir := func(t *testing.T, dir string, mode os.FileMode) string {
+		t.Helper()
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, mode); err != nil { // past the umask
+			t.Fatal(err)
+		}
+		r, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, m := range []os.FileMode{0o777, 0o770, 0o702} {
+		d := filepath.Join(t.TempDir(), "seed")
+		mkdir(t, d, m)
+		write(t, d, d+" is writable by others")
+	}
+	link := filepath.Join(t.TempDir(), "seed")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	write(t, link, "not a directory")
+	// anyone can rename a fresh dir away from a parent everyone can write to, but not from a sticky one, as /tmp is.
+	// Group write above it is let through: macOS volumes often come group-writable.
+	shared := mkdir(t, filepath.Join(t.TempDir(), "shared"), 0o777)
+	write(t, filepath.Join(shared, "seed"), shared+" is writable by others")
+	write(t, filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "sticky"), 0o777|os.ModeSticky), "seed"), "")
+	write(t, filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "group"), 0o775), "seed"), "")
+	// another owner, of the dir itself or of a directory above it
+	euid = func() int { return os.Geteuid() + 1 }
+	defer func() { euid = os.Geteuid }()
+	top, err := os.MkdirTemp("/tmp", "agentbox-seed-test-") // its parents are root's, so only the dir itself is not
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(top)
+	write(t, top, fmt.Sprintf("%s is owned by uid %d", top, os.Geteuid()))
+	if os.Geteuid() != 0 { // a dir above it that root owns passes
+		d := filepath.Join(t.TempDir(), "seed")
+		r, err := filepath.EvalSymlinks(filepath.Dir(d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, d, fmt.Sprintf("%s is owned by uid %d", r, os.Geteuid()))
 	}
 }
 

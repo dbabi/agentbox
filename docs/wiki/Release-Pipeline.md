@@ -187,10 +187,11 @@ The seed installs `agentbox-firstboot.service` into generation 1. The unit runs 
 3. It checks the tarball's SHA-256 against the seed's pin.
 4. It checks the minisign signature with the seed's public key.
 5. It unpacks the tarball and runs `install.sh --from-firstboot`.
-6. It starts `agentbox-reconcile.service`.
-7. It runs `agentbox os mark-last-good`. This confirms generation 1 as the committed generation.
-8. It starts the units a boot starts: the firewall and rootd, then auditd, agentboxd, ntfy, the sockets and the health timer. The boot planned its units before `install.sh` enabled these, so without this step they would wait for the next reboot.
-9. It writes `/var/lib/agentbox/.firstboot-done`.
+6. It starts the firewall and the health timer. They need nothing from the next steps. If a later step fails, the box still has its inbound firewall, and the health timer checks it, while firstboot retries.
+7. It starts `agentbox-reconcile.service`.
+8. It runs `agentbox os mark-last-good`. This confirms generation 1 as the committed generation.
+9. It starts the rest of the units a boot starts: rootd, then auditd, agentboxd, the keys broker, ntfy, the sockets and the timers. The boot planned its units before `install.sh` enabled these, so without steps 6 and 9 they would wait for the next reboot.
+10. It writes `/var/lib/agentbox/.firstboot-done`.
 
 If the check in step 3 or step 4 fails, firstboot installs nothing. It logs one of these lines:
 
@@ -214,16 +215,16 @@ These unit settings control when firstboot runs:
 | Setting | Effect |
 |---|---|
 | `After=network-online.target`, `Wants=network-online.target` | It waits for the network. |
-| `ConditionPathExists=!/var/lib/agentbox/.firstboot-done` | It never runs again after step 9. |
+| `ConditionPathExists=!/var/lib/agentbox/.firstboot-done` | It never runs again after step 10. |
 | `Restart=on-failure`, `RestartSec=60`, `StartLimitIntervalSec=0` | After a failure, it tries again every 60 seconds, with no limit. |
-| `WantedBy=multi-user.target` | Until step 8, it also runs at every boot. |
+| `WantedBy=multi-user.target` | Until step 10, it also runs at every boot. |
 | `TimeoutStartSec=45min` | One attempt can take up to 45 minutes. |
 | `RuntimeDirectory=agentbox-firstboot`, `RuntimeDirectoryMode=0700` | Each attempt starts in a fresh, empty, root-only directory, `/run/agentbox-firstboot`. systemd removes it when the attempt ends. |
 | `PrivateMounts=yes` | Its mount of the btrfs top level stays private to the unit. |
 
 ### When firstboot fails
 
-The health timer ships in the release. Until firstboot installs it, nothing else reports a failing firstboot. The failure shows on the console and in these commands on the box:
+The health timer ships in the release. Until firstboot installs and starts it, nothing else reports a failing firstboot. The failure shows on the console and in these commands on the box:
 
 ```sh
 sudo systemctl status agentbox-firstboot
@@ -256,7 +257,7 @@ It works in this order:
 6. It runs `systemctl daemon-reload`. Then it enables every shipped unit that has an `[Install]` section: the services, their sockets and the health timer. Firstboot starts them.
 7. It syncs again. A power cut then cannot leave firstboot marked done with empty unit files.
 
-`install.sh` is safe to re-run. The same version with the same content changes nothing. Its package step holds service starts back with its own `/usr/sbin/policy-rc.d`. A run that a power cut or a kill stops there leaves that file, so the next run removes it and lets `dpkg --configure -a` finish the cut-off package step first. Any other `policy-rc.d` stops the package step. `install.sh` refuses the same version with different content:
+`install.sh` is safe to re-run. The same version with the same content changes nothing. Its package step holds service starts back with its own `/usr/sbin/policy-rc.d`, which it syncs to disk before the step starts. A run that a power cut or a kill stops there leaves that whole file, so the next run removes it and lets `dpkg --configure -a` finish the cut-off package step first. Any other `policy-rc.d` stops the package step. `install.sh` refuses the same version with different content:
 
 ```
 install.sh: release <ver> is already installed with different content

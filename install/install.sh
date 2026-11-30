@@ -74,7 +74,8 @@ rcd() { printf '#!/bin/sh\n# agentbox install.sh: no service starts during its a
 if rcd | cmp -s - "$RCD"; then rm -f "$RCD"; fi
 if [ -n "$need" ]; then
   [ ! -e "$RCD" ] || die "$RCD exists; remove it and rerun"
-  rcd > "$RCD" && chmod 0755 "$RCD"
+  # synced before the apt step, the long one: a cut there leaves the whole file, which a rerun removes, not 0 bytes
+  rcd > "$RCD" && chmod 0755 "$RCD" && sync
   trap 'rm -f "$RCD"' EXIT
   trap 'exit 1' HUP INT TERM # dash runs no EXIT trap for a signal that kills it, such as systemd's TERM at a stop
   apt() { DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 --no-install-recommends "$@"; }

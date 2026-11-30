@@ -328,7 +328,7 @@ The flags:
 | `--ssh-from` | the private LAN ranges, `100.64.0.0/10` and link-local | An IPv4 or IPv6 prefix the firewall takes SSH from, such as `192.168.1.0/24`. Repeat the flag for more. Prefixes may not overlap. SSH over Tailscale works whatever you set. |
 | `--hostname` | `agentbox` | A lowercase RFC 1123 label |
 | `--admin` | `boxadmin` | The admin user name. The seed refuses names that the Ubuntu installer reserves, such as `root` and `admin`, and names that already exist in the installed system. |
-| `--out` | required | The output directory |
+| `--out` | required | The output directory. It must be yours, with no group or other write. Each directory above it must be yours or root's, and not writable by everyone unless it is sticky, as `/tmp` is. |
 | `--iso` | none | Also writes the seed ISO, with the volume label `cidata`. Needs `xorriso`. Give a file path. The seed refuses a device, such as a USB stick. |
 
 Do not use `--dev`. It is for the QEMU test VM only.

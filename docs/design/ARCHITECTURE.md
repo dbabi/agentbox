@@ -197,16 +197,17 @@ taskrun's Go module filter (§6.2) listens on `127.0.0.1:8083` inside the contai
   1. Clean the top level.
   2. Check the release's SHA-256 against the seed's pin, then verify it with minisign. The pin comes first: minisign alone accepts any older signed release.
   3. Install it with `install.sh --from-firstboot` to `/var/lib/agentbox/releases/<ver>/{bin/agentbox,systemd/}`. The release is staged, synced, then renamed into place, and `current` and `previous` switch by rename. Unit files are copied to `/etc/systemd/system`, because PID 1 loads units before `@var_lib_agentbox` is mounted. Every shipped unit with an `[Install]` section is enabled.
-  4. Run `agentbox-reconcile`.
-  5. Mark gen-1 last-good.
-  6. Start what a boot starts: the firewall and rootd, then auditd, agentboxd, agentbox-keys, ntfy, the sockets and the timers. The boot's transaction was built before `install.sh` enabled them, so nothing else starts them until a reboot. rootd comes first because ntfy's `fwcheck` compares the sets rootd refills before READY=1.
-  7. Write `.firstboot-done`.
+  4. Start the firewall and the health timer. They need nothing reconcile writes. Steps 5–7 can fail, and firstboot then retries every 60 s with no reboot, so the input chain, the `ssh-from` limit and `fwcheck` come up first (#218).
+  5. Run `agentbox-reconcile`.
+  6. Mark gen-1 last-good.
+  7. Start the rest of what a boot starts: rootd, then auditd, agentboxd, agentbox-keys, ntfy, the sockets and the timers. The boot's transaction was built before `install.sh` enabled them, so nothing else starts them until a reboot. rootd comes first because ntfy's `fwcheck` compares the sets rootd refills before READY=1.
+  8. Write `.firstboot-done`.
   - It runs from `RuntimeDirectory=agentbox-firstboot` (root-only, fresh on every start, removed when the unit stops) with `PrivateMounts=yes`, so the `subvolid=5` mount never leaks.
   - curl uses timeouts, 5 retries, `--proto-redir =https` and `--max-filesize 64M`: both files land in tmpfs `/run`, and `make release` refuses a bigger tarball. The unit has `TimeoutStartSec=45min`.
-  - Every step is idempotent, so `install.sh --from-firstboot` MUST be safe to re-run. Its apt step blocks service starts with its own `/usr/sbin/policy-rc.d`, removed by a trap on exit, `HUP`, `INT` and `TERM`. A power cut or `SIGKILL` leaves it, so a rerun removes a `policy-rc.d` with exactly its bytes and refuses any other one. Then `dpkg --configure -a` finishes what a cut-off apt step unpacked, before apt runs again.
+  - Every step is idempotent, so `install.sh --from-firstboot` MUST be safe to re-run. Its apt step blocks service starts with its own `/usr/sbin/policy-rc.d`, synced to disk before apt runs and removed by a trap on exit, `HUP`, `INT` and `TERM`. A power cut or `SIGKILL` during the apt step leaves the whole file, so a rerun removes a `policy-rc.d` with exactly its bytes and refuses any other one. Then `dpkg --configure -a` finishes what a cut-off apt step unpacked, before apt runs again.
   - On failure the unit retries every 60 s with no start limit (`Restart=on-failure`, `RestartSec=60`, `StartLimitIntervalSec=0`). A reboot retries too: the unit stays enabled until `.firstboot-done` exists.
-  - **Seed and release come from one commit (decided 2026-11-29, #99).** Step 6 names the units of the seed's own commit, so a seed installs only the release built from that commit. For a published release, that means `agentbox seed` from a checkout of its tag. A seed from another commit can name a unit that release lacks: main's seed names `agentbox-keys.service`, and v0.1.0 ships none. Firstboot then fails after `install.sh` and retries forever. Compatibility across commits is neither promised nor tested.
-  - The health check ships in the release, so it can't see this unit. Until `.firstboot-done` exists, a failing firstboot shows only in `systemctl status agentbox-firstboot` (`activating (auto-restart)`), `journalctl -u agentbox-firstboot` and the console.
+  - **Seed and release come from one commit (decided 2026-11-29, #99).** Steps 4 and 7 name the units of the seed's own commit, so a seed installs only the release built from that commit. For a published release, that means `agentbox seed` from a checkout of its tag. A seed from another commit can name a unit that release lacks: main's seed names `agentbox-keys.service`, and v0.1.0 ships none. Firstboot then fails after `install.sh` and retries forever. Compatibility across commits is neither promised nor tested.
+  - The health check ships in the release, so it can't see a failure before step 4. Until `.firstboot-done` exists, a failing firstboot shows in `systemctl status agentbox-firstboot` (`activating (auto-restart)`), `journalctl -u agentbox-firstboot` and the console. From step 4 on, `journalctl -u agentbox-health` also names the unfinished boot.
   - **Built in weeks 1–2:** `make release`, `install.sh`, `agentbox-reconcile.service` and `agentbox os mark-last-good`.
     - The tarball is reproducible (sorted entries, fixed mtime, root:root), so anyone can recompute a seed's pin. One tarball carries linux/arm64 and linux/amd64; `install.sh` picks by `dpkg --print-architecture`. Versions match `[0-9A-Za-z][0-9A-Za-z._~-]{0,63}`.
     - `agentbox-reconcile.service` is `Type=oneshot` with `RemainAfterExit=yes`. Beyond the defaults it is ordered `Before=ntfy.service`, and `After=systemd-networkd.service` so it can reload networkd for its PREF64 drop-ins (Appendix B check 2). It is never ordered `After=multi-user.target` or `agentbox-firstboot`, which would deadlock firstboot's nested start. `systemd-analyze verify` can't catch that hazard.
@@ -1560,7 +1561,7 @@ autoinstall:
       chroot /mnt/new update-grub
       grep -qF -- "--id 'agentbox-gen-1-$KV'" /mnt/new/boot/grub/grub.cfg # an unknown saved_entry silently boots entry 0
       chroot /mnt/new grub-editenv /boot/grub/grubenv set saved_entry="agentbox-gen-1-$KV"
-      # 5. firstboot: cleanup -> verify (sha256 pin, then minisign) -> install -> reconcile -> last-good -> start -> done
+      # 5. firstboot: cleanup -> verify (sha256 pin, then minisign) -> install -> firewall -> reconcile -> last-good -> start -> done
       install -m 0755 /dev/stdin /mnt/new/usr/local/sbin/agentbox-firstboot <<'FB'
       #!/bin/sh
       set -eu
@@ -1579,12 +1580,16 @@ autoinstall:
       minisign -Vm "$D/ab.tgz" -P "$AGENTBOX_MINISIGN_PUBKEY" || { echo "agentbox-firstboot: release signature does not verify with the seed's minisign key; nothing installed" >&2; exit 1; }
       mkdir "$D/x" && tar -xzf "$D/ab.tgz" -C "$D/x"
       "$D/x/install.sh" --from-firstboot
+      # this boot's transaction came before install.sh enabled the units: start what a boot starts, or the box runs
+      # with none of them until its first reboot (#218). The firewall and the health timer's fwcheck need nothing
+      # reconcile writes: they start first, so a failing reconcile or mark-last-good, which ends this run and retries
+      # it every 60 s, still leaves the input chain up and checked
+      systemctl start agentbox-firewall.service agentbox-health.timer
       systemctl start agentbox-reconcile.service
       /var/lib/agentbox/current/bin/agentbox os mark-last-good
-      # this boot's transaction came before install.sh enabled the units: start what a boot starts, or the box runs
-      # with no firewall, rootd, ntfy or health timer until its first reboot (#218). The firewall and rootd first:
-      # rootd's READY=1 waits for the sets that ntfy's fwcheck compares, and for the credentials agentbox-keys loads
-      systemctl start agentbox-firewall.service agentbox-rootd.service
+      # rootd before the rest: its READY=1 waits for the sets that ntfy's fwcheck compares, and for the credentials
+      # agentbox-keys loads
+      systemctl start agentbox-rootd.service
       systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target
       touch /var/lib/agentbox/.firstboot-done
       FB

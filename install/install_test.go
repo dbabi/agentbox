@@ -41,7 +41,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 	}
 	s = strings.NewReplacer("A=/var/lib/agentbox\n", "A="+box+"/var/lib/agentbox\n", "ETC=/etc\n", "ETC="+box+"/etc\n",
 		"L=/usr/lib\n", "L="+box+"/usr/lib\n", "RCD=/usr/sbin/policy-rc.d\n", "RCD="+box+"/policy-rc.d\n").Replace(s)
-	for name, body := range map[string]string{"install.sh": s, "bin/linux-arm64/agentbox": "#!/bin/sh\necho 1.0.0\n",
+	for name, body := range map[string]string{"install.sh": s, "bin/linux-arm64/agentbox": "#!/bin/sh\n[ \"$1\" = version ] && echo 1.0.0 || echo \"agentbox $*\" >> \"$TRACE\"\n",
 		"systemd/agentbox-x.service": "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n",
 		"sysusers.d/agentbox.conf":   "u agentbox-x -\n", "tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n",
 		"gen/cedar.schema": "namespace Agentbox {}\n", "seccomp/seccomp-task.json": "{}\n", "git-hooks/pre-receive": "#!/bin/sh\n",
@@ -52,7 +52,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 	for _, d := range []string{"etc/systemd/system", "usr/lib/sysusers.d", "usr/lib/tmpfiles.d"} {
 		os.MkdirAll(filepath.Join(box, d), 0o755)
 	}
-	fakes := map[string]string{"id": "echo 0", "dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo arm64`, "systemctl": ":", "sync": `echo sync >> "$TRACE"`,
+	fakes := map[string]string{"id": "echo 0", "dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo arm64`, "systemctl": `echo "systemctl $*" >> "$TRACE"`, "sync": `echo sync >> "$TRACE"`,
 		"systemd-sysusers": `echo "sysusers $*" >> "$TRACE"`, "systemd-tmpfiles": `echo "tmpfiles $*" >> "$TRACE"`,
 		"systemd-creds": `echo "creds $*" >> "$TRACE"`,
 		"getent":        ":", "apt-get": "exit 1",
@@ -84,9 +84,19 @@ func TestSyncBeforeRename(t *testing.T) {
 	if i := slices.Index(got, "mv "+r+".1.0.0.new "+r+"1.0.0"); i < 1 || got[i-1] != "sync" || got[len(got)-1] != "sync" {
 		t.Errorf("want a sync right before the release dir's rename, and a sync last; got:\n%s", b)
 	}
-	// the users and dirs the units name exist before systemctl enable; the copies are the release's
-	if !slices.Contains(got, "sysusers "+box+"/usr/lib/sysusers.d/agentbox.conf") || !slices.Contains(got, "tmpfiles --create "+box+"/usr/lib/tmpfiles.d/agentbox.conf") {
-		t.Errorf("want systemd-sysusers and systemd-tmpfiles --create on the installed copies; got:\n%s", b)
+	// the users and dirs the units name exist, and the ruleset that names them passes nft -c, before the units are
+	// loaded and enabled; sysusers and tmpfiles run on the installed copies
+	var at []int
+	for _, w := range []string{"sysusers " + box + "/usr/lib/sysusers.d/agentbox.conf", "tmpfiles --create " + box + "/usr/lib/tmpfiles.d/agentbox.conf",
+		"agentbox fw load -c", "systemctl daemon-reload", "systemctl enable agentbox-x.service"} {
+		if i := slices.Index(got, w); i < 0 {
+			t.Errorf("want %q; got:\n%s", w, b)
+		} else {
+			at = append(at, i)
+		}
+	}
+	if !slices.IsSorted(at) {
+		t.Errorf("want sysusers, tmpfiles --create and fw load -c before daemon-reload and enable; got:\n%s", b)
 	}
 	if !slices.Contains(got, "creds setup") { // #108: the host key rootd encrypts the brokers' credentials with in none mode
 		t.Errorf("want systemd-creds setup; got:\n%s", b)
@@ -156,6 +166,21 @@ func TestPolicyRCD(t *testing.T) {
 			}
 		})
 	}
+	// A power cut can leave the file with none of its data on disk: 0 bytes, not install.sh's own, so every rerun would
+	// refuse it. The write is synced before the apt step, whose download and unpack take the longest (#218).
+	t.Run("synced before the apt step", func(t *testing.T) {
+		c, box, trace := stage(t, map[string]string{"dpkg": noNtfy, "apt-get": apt,
+			"sync": `if cmp -s "$BOX/policy-rc.d" "$BOX/own"; then echo "sync policy-rc.d" >> "$TRACE"; else echo sync >> "$TRACE"; fi`})
+		os.WriteFile(filepath.Join(box, "own"), []byte(own), 0o644)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("install.sh: %v\n%s", err, out)
+		}
+		b, _ := os.ReadFile(trace)
+		got := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if i := slices.Index(got, "dpkg --configure -a"); i < 1 || got[i-1] != "sync policy-rc.d" {
+			t.Errorf("want a sync with install.sh's policy-rc.d in place right before the apt step; got:\n%s", b)
+		}
+	})
 	t.Run("TERM during the apt step", func(t *testing.T) {
 		c, box, _ := stage(t, map[string]string{"dpkg": noNtfy, "apt-get": `touch "$BOX/apt"; exec sleep 30`})
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
