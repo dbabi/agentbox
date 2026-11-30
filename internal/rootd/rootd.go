@@ -285,7 +285,9 @@ func Run(cfg Config) error {
 	}
 	go s.reconcileBrokers() // the rows agentbox-git must inspect; it starts after rootd
 	s.refresh(ctx)          // ntfy_dst at start, then on the timer
+	s.agentMu.Lock()
 	s.refreshShares()
+	s.agentMu.Unlock()
 	t := time.NewTicker(cfg.RefillInterval)
 	defer t.Stop()
 	sweep := cfg.SweepInterval
@@ -338,7 +340,7 @@ type server struct {
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)
 	audit func(map[string]any) error
 
-	agentMu sync.Mutex // one agent.add or agent.remove at a time
+	agentMu sync.Mutex // one agent.add, agent.remove or budget.set at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
 	nested  func(subvol string) ([]string, error)
 	// applyOS runs accounts.Reconcile in agentbox-accounts.service: rootd's ProtectSystem=strict keeps /etc read-only here
@@ -372,7 +374,7 @@ type server struct {
 	llm    llm        // llm.recycle (creds.go)
 	credMu sync.Mutex // secret.set and the placeholders: one credential write and its unit restart at a time
 
-	alertMu sync.Mutex // taskAlert: one decision at a time
+	alertMu sync.Mutex // taskAlert and cacheAlert: one decision at a time
 }
 
 // drainTimeout bounds the wait at stop for requests in flight, below the unit's TimeoutStopSec=90s.
@@ -505,7 +507,7 @@ type request struct {
 	AckRestart        bool   `json:"ackRestart,omitempty"`
 	// go.private.set (§5.3)
 	Patterns *string `json:"patterns,omitempty"`
-	// budget.set (§5.3): the whole budgets.toml
+	// budget.set (§5.3): the whole budgets.toml, which rootd parses into the op's budgets arg, an integer per key
 	Budgets *string `json:"budgets,omitempty"`
 	// secret.set (#108): the value, which rootd encrypts and never logs or audits
 	Value *string `json:"value,omitempty"`

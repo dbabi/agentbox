@@ -124,6 +124,8 @@ func (s *server) cacheAlert(r request) reply {
 	if err := s.audit(map[string]any{"type": "ALERT", "source": "cache", "agent": r.Agent, "reason": r.Reason}); err != nil {
 		log.Printf("cache.alert %s %s: ALERT not audited: %v", r.Agent, r.Reason, err)
 	}
+	s.alertMu.Lock() // the proxy sends each alert on its own goroutine: a burst sends one and keeps every count
+	defer s.alertMu.Unlock()
 	now := time.Now()
 	var sent int64
 	var raw string
@@ -189,7 +191,8 @@ func (s *server) sweepCaches() {
 }
 
 // budgetSet is the admin op budget.set{budgets}: the whole budgets.toml, checked (known keys, integers, explicit day
-// shares no more than the box cap), INTENT, then the file, the caches' limits and the day shares, RESULT.
+// shares no more than the box cap), INTENT, then the file, the caches' limits and the day shares, RESULT. The INTENT
+// logs the values it parsed, an integer per key, not the file's text, which can pass the sink's 1 KiB keep cap.
 func (s *server) budgetSet(r request) reply {
 	if r.Budgets == nil {
 		return reply{"ok": false, "error": "budget.set needs budgets"}
@@ -198,18 +201,20 @@ func (s *server) budgetSet(r request) reply {
 	if err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
+	s.agentMu.Lock() // the day shares follow the last file, whatever agent.add or agent.remove runs beside it
+	defer s.agentMu.Unlock()
 	id := newDenyID()
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "budget.set", "origin": "admin",
-		"args": map[string]string{"budgets": *r.Budgets}}); err != nil {
+		"args": map[string]any{"budgets": b}}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
 	}
 	err = gens.WriteAtomic(s.budgetsPath(), []byte(b.Render()), 0o644)
 	if err == nil {
-		err = s.applyBudgets()
+		err = s.applyBudgets(b)
 	}
 	status, detail := "executed", ""
 	if err != nil {
-		status, detail = "failed", err.Error()
+		status, detail = "failed", trunc(err.Error(), 1024)
 	}
 	aerr := s.audit(map[string]any{"type": "RESULT", "opId": id, "status": status, "detail": detail})
 	if err != nil {
@@ -235,12 +240,9 @@ func (s *server) sharesPath() string {
 	return budgets.SharesPath
 }
 
-// applyBudgets re-applies budgets.toml: each active agent's cache limit, and the day shares keys reads.
-func (s *server) applyBudgets() error {
-	b, err := budgets.Read(s.budgetsPath())
-	if err != nil {
-		return err
-	}
+// applyBudgets applies b, the budgets.toml just written: each active agent's cache limit, and the day shares keys
+// reads. The caller holds agentMu.
+func (s *server) applyBudgets(b budgets.Budgets) error {
 	all, err := accounts.List(s.db)
 	if err != nil {
 		return err
@@ -274,7 +276,8 @@ func (s *server) writeShares(b budgets.Budgets, all []accounts.Agent) error {
 	return gens.WriteAtomic(s.sharesPath(), sh.JSON(), 0o644)
 }
 
-// refreshShares is writeShares from the files, after an agent.add or agent.remove.
+// refreshShares is writeShares from the files, at rootd start and after an agent.add or agent.remove. The caller holds
+// agentMu, so no budget.set writes the file in between.
 func (s *server) refreshShares() {
 	b, err := budgets.Read(s.budgetsPath())
 	if err == nil {

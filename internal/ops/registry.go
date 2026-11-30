@@ -207,7 +207,7 @@ var Registry = withAskFields([]Op{
 	}(),
 	coord("bus.task.update", "Update the state, messages or artifacts of a task you execute.", task, "taskId",
 		str("taskId"), str("state"), obj("message").opt(), list("artifacts").opt()),
-	admin("budget.set", SigNone, str("budgets")),
+	admin("budget.set", SigNone, obj("budgets")), // an integer per key: rootd parses the CLI's budgets.toml, and audit logs the values
 	admin("cache.purge", SigNone, str("agent")),
 	rd("disk.usage", "Show disk usage and quotas.", host, ""),
 	{Name: "file.write", Desc: "Write a file under /srv/<your app>/.", Class: Live, Group: GSideEffect, Resource: []string{"Path"}, ResourceFrom: "path",

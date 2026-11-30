@@ -334,7 +334,7 @@
       "type": "object",
       "properties": {
         "budgets": {
-          "type": "string",
+          "type": "object",
           "x-agentbox-audit": "keep"
         }
       },
