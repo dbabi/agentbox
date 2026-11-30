@@ -97,7 +97,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
-		cacheAlertSchema, gitSchema} {
+		taskAlertSchema, cacheAlertSchema, gitSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -371,6 +371,8 @@ type server struct {
 
 	llm    llm        // llm.recycle (creds.go)
 	credMu sync.Mutex // secret.set and the placeholders: one credential write and its unit restart at a time
+
+	alertMu sync.Mutex // taskAlert: one decision at a time
 }
 
 // drainTimeout bounds the wait at stop for requests in flight, below the unit's TimeoutStopSec=90s.
@@ -752,13 +754,14 @@ func (s *server) lineFrom(name string, p peer, b []byte) []byte {
 // replyTimeout bounds a reply's write: a client that never reads can't hold up the drain. A var: tests shorten it.
 var replyTimeout = 5 * time.Second
 
-// answer handles one request line from c and writes its reply. The seal socket is outside the drain: auditd's seal
-// calls carry no INTENT, and a RESULT in flight may need one. Any other line that comes once rootd is stopping gets
-// the stopping refusal. One in flight writes its reply before it lets the drain end, so rootd can't exit first.
+// answer handles one request line from c and writes its reply. The seal socket and the brokers' resolve sockets are
+// outside the drain: their lines run no effect, and one in flight may need them (a RESULT its seal, an approved push
+// the address of github.com, F2.13). A gate or admin line that comes once rootd is stopping gets the stopping refusal.
+// One in flight writes its reply before it lets the drain end, so rootd can't exit first.
 func (s *server) answer(c net.Conn, name string, p peer, line []byte) error {
 	var out []byte
 	switch {
-	case name == sockSeal:
+	case name == sockSeal || strings.HasPrefix(name, "resolve-"):
 		out = s.lineFrom(name, p, line)
 	case !s.reqs.TryRLock(): // only drain's Lock makes it fail
 		var r request
@@ -774,14 +777,11 @@ func (s *server) answer(c net.Conn, name string, p peer, line []byte) error {
 	return err
 }
 
-// stopped is the reply to a request that comes while rootd stops: nothing ran, and the client may send it again once
-// rootd is back. A broker gets its own unavailable (§6.2); a task op gets BUSY, a typed denial that agentboxd relays
-// and that never names its reason (§5.6).
+// stopped is the reply to a gate or admin request that comes while rootd stops: nothing ran, and the client may send it
+// again once rootd is back. A task op gets BUSY, a typed denial that agentboxd relays and that never names its reason
+// (§5.6).
 func stopped(name string, r request) reply {
-	switch {
-	case strings.HasPrefix(name, "resolve-"):
-		return fail(resolve.Unavailable)
-	case name == sockGate && r.Op == "task.op":
+	if name == sockGate && r.Op == "task.op" {
 		rep := deny(floor(ops.Busy, "", r.Name), "floor.stopping")
 		rep["reason"] = "stopping"
 		return rep

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 )
 
@@ -14,24 +15,72 @@ const alertSchema = `CREATE TABLE IF NOT EXISTS alert_outbox(id INTEGER PRIMARY 
   queued_at INTEGER NOT NULL) STRICT;`
 
 // alertMax bounds the outbox: rootd.db is control state outside 2/0, so alerts piling up while ntfy is down must not
-// eat the disk reserve.
-const alertMax = 256
+// eat the disk reserve. Its last alertReserve rows take only canary and firewall alerts (reserved), so a pile of other
+// alerts can't keep those out (F3.13).
+const alertMax, alertReserve = 256, 64
 
 // alertRetry is how often rootd sends the queued alerts again.
 const alertRetry = 10 * time.Second
 
+// reserved reports whether an alert may take the outbox's reserve: rootd's canary hits and fwcheck's firewall alert.
+func reserved(title string) bool {
+	return strings.HasPrefix(title, "agentbox: canary, task ") || title == "agentbox: firewall"
+}
+
 // QueueAlert puts one alert in rootd.db's outbox. rootd sends it and deletes it once ntfy took it.
 func QueueAlert(db *sql.DB, title, msg string) error {
+	limit := alertMax - alertReserve
+	if reserved(title) {
+		limit = alertMax
+	}
 	r, err := db.Exec(`INSERT INTO alert_outbox(title, msg, queued_at) SELECT ?, ?, ? WHERE (SELECT count(*) FROM alert_outbox) < ?`,
-		title, msg, time.Now().UnixMilli(), alertMax)
+		title, msg, time.Now().UnixMilli(), limit)
 	if err != nil {
 		return err
 	}
 	n, err := r.RowsAffected()
 	if err == nil && n == 0 {
-		err = fmt.Errorf("the alert outbox already holds %d alerts", alertMax)
+		err = fmt.Errorf("the alert outbox already holds %d alerts", limit)
 	}
 	return err
+}
+
+// taskAlertSchema rate-limits the alerts a task's own pushes raise (taskAlert), across rootd restarts.
+const taskAlertSchema = `CREATE TABLE IF NOT EXISTS task_alerts(task TEXT NOT NULL, reason TEXT NOT NULL, sent_at INTEGER NOT NULL,
+  held INTEGER NOT NULL, PRIMARY KEY(task, reason)) STRICT;`
+
+// taskAlertEvery is how often one task's alert for one reason goes out.
+const taskAlertEvery = time.Hour
+
+// taskAlert queues an alert that task's own action raised (a push with credential patterns, a canary hit) at most once
+// per taskAlertEvery for each reason, so a task that repeats it can't fill the outbox (F3.13). It counts the ones it
+// holds back, and the next one that goes out says how many. The journal and audit keep each one.
+func (s *server) taskAlert(task, reason, title, msg string) {
+	if s.cfg.Alert == nil {
+		return
+	}
+	s.alertMu.Lock() // two at once send one
+	defer s.alertMu.Unlock()
+	now := time.Now().UnixMilli()
+	var sent, held int64
+	err := s.db.QueryRow(`SELECT sent_at, held FROM task_alerts WHERE task=? AND reason=?`, task, reason).Scan(&sent, &held)
+	if err == nil && now-sent < taskAlertEvery.Milliseconds() {
+		if _, err := s.db.Exec(`UPDATE task_alerts SET held=held+1 WHERE task=? AND reason=?`, task, reason); err != nil {
+			log.Printf("task %s: %s alert not counted: %v", task, reason, err)
+		}
+		return
+	}
+	if held > 0 {
+		msg += fmt.Sprintf(" (%d more since the last alert)", held)
+	}
+	if err := s.cfg.Alert(title, msg); err != nil {
+		log.Printf("alert not queued: %v", err)
+		return
+	}
+	if _, err := s.db.Exec(`INSERT INTO task_alerts VALUES(?,?,?,0) ON CONFLICT(task, reason) DO UPDATE SET sent_at=excluded.sent_at, held=0`,
+		task, reason, now); err != nil {
+		log.Printf("task %s: %s alert sent, its time not stored: %v", task, reason, err)
+	}
 }
 
 // outbox sends the queued alerts with send (ntfy.Publish).
