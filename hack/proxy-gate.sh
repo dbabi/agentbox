@@ -394,8 +394,11 @@ check "a refused CONNECT taints nothing and opens no tunnel: no TAINT from the p
 check "without the proxy the task reaches nothing: TCP and UDP, IPv4 and IPv6, each ENETUNREACH in under 1 s" '
   [ "$(grep -c "^direct " $G/attacks.out)" = 9 ] && grep "^direct " $G/attacks.out | awk "\$5 != \"ENETUNREACH\" || \$6 >= 1000 {bad = 1} END {exit bad}"'
 check "without the proxy the task has no DNS, and curl --noproxy fails" 'want dns failed && want noproxy failed'
-check "the in-task forwarder logged the denials: agentbox why shows them with by=proxy" '
-  want log 13 10 && grep -q "^EGRESS_WRONG_ROUTE next=fix by=proxy id=dn_" $G/attacks.out && grep -q "^EGRESS_NOT_ALLOWLISTED next=human by=proxy id=dn_" $G/attacks.out'
+check "the in-task forwarder logged the denials: agentbox why shows them with by=proxy, and with the proxy's what and remedy (#223)" '
+  want log 13 10 && grep -q "^EGRESS_WRONG_ROUTE{plain_http} next=fix by=proxy id=dn_" $G/attacks.out &&
+  grep -q "^EGRESS_WRONG_ROUTE{llm_vendor} next=fix by=proxy id=dn_.* host=api.anthropic.com:443" $G/attacks.out &&
+  grep -A2 "^EGRESS_NOT_ALLOWLISTED{deputy_host} next=human by=proxy id=dn_.* host=proxy.golang.org:443" $G/attacks.out |
+    grep -qx "  remedy: human (a human runs: agentbox egress allow)"'
 cat > $WS/$PB/.pg/other.sh <<'SH'
 cd /workspace/.pg
 curl -sS --cacert ca.pem https://reg.gate.test/hello
@@ -658,9 +661,10 @@ check "#115 #285 the task's proxy socket serves 64 tunnels at once, and a 65th C
   grep -qx "held 64" $G/caps.out && probe raw65 429 CAP_REACHED connections 0 1000 && grep -q "^raw65 .* limit=64 next=retry " $G/caps.out'
 check "  ... through the forwarder, a 65th CONNECT gets its tunnel once a held one closes after 2 s, within 5 s" '
   probe fwd_freed 200 - - 1500 5000 && grep -qx "fwd_hold ok" $G/caps.out'
-check "  ... with every tunnel held, it gets 429 CAP_REACHED{connections} after the forwarder's 5 s, and the task logs that one refusal" '
+check "  ... with every tunnel held, it gets 429 CAP_REACHED{connections} after the forwarder's 5 s, and the task logs that one refusal with the proxy's cap and remedy (#223)" '
   probe fwd_full 429 CAP_REACHED connections 5000 8000 && grep -qx "logged 1" $G/caps.out &&
-  grep -qE "^CAP_REACHED(\{connections\})? next=retry by=proxy id=dn_" $G/caps.out'
+  grep -A2 "^CAP_REACHED{connections} next=retry by=proxy id=dn_" $G/caps.out > $G/caps-why &&
+  grep -qx "  This request is over a cap of 64." $G/caps-why && grep -qx "  remedy: retry after 1000 ms" $G/caps-why'
 check "  ... the registry saw only the 65 served tunnels' TLS hellos, and the proxy logged a DENY for each cap it refused" '
   [ "$(grep -c " conn " $G/rlog-caps)" = 65 ] && [ "$(pdeny header_bytes)" = 1 ] && [ "$(pdeny header_timeout)" = 1 ] && [ "$(pdeny connections)" -ge 3 ]'
 

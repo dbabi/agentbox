@@ -256,21 +256,27 @@ func FuzzParseDenial(f *testing.F) {
 	})
 }
 
-// FuzzDenialHeader: a parsed header names a table code, one of the six next moves and a denial or pending id, and
-// DenialHeader round-trips it.
+// FuzzDenialHeader: a parsed header names a table code, one of the six next moves, a denial or pending id, and a what
+// and a limit that Deny keeps for that code (so a forwarder's Deny loses none of it), and DenialHeader round-trips it.
 func FuzzDenialHeader(f *testing.F) {
-	d := Deny(BrokerUnavailable, "llm", Slots{By: "forwarder"})
-	f.Add(DenialHeader(d))
+	lim := int64(64)
+	f.Add(DenialHeader(Deny(BrokerUnavailable, "llm", Slots{By: "forwarder"})))
+	f.Add(DenialHeader(Deny(CapReached, "connections", Slots{By: "proxy", Limit: &lim})))
+	f.Add(DenialHeader(Deny(EgressNotAllowlisted, "deputy_host", Slots{By: "proxy"})))
 	f.Add("v1 code=NOPE next=retry id=dn_00000000000000000000000000")
+	f.Add("v1 code=TASK_ENDED next=stop id=dn_00000000000000000000000000 what=connections limit=64")
 	f.Fuzz(func(t *testing.T, v string) {
-		c, next, id, ok := ParseDenialHeader(v)
+		c, h, ok := ParseDenialHeader(v)
 		if !ok {
 			return
 		}
-		if _, known := LookupCode(c.String()); !known || !ids.Valid(id) {
-			t.Fatalf("%q parsed to %v %v %v", v, c, next, id)
+		if _, known := LookupCode(c.String()); !known || h.Code != c.String() || !ids.Valid(h.ID) {
+			t.Fatalf("%q parsed to %v %+v", v, c, h)
 		}
-		if got := DenialHeader(Denial{Code: c.String(), Next: next, ID: id}); got != v {
+		if d := Deny(c, h.What, Slots{Limit: h.Limit}); d.What != h.What || (d.Limit == nil) != (h.Limit == nil) {
+			t.Fatalf("%q: Deny keeps what %q limit %v of %+v", v, d.What, d.Limit, h)
+		}
+		if got := DenialHeader(h); got != v {
 			t.Fatalf("%q does not round-trip: %q", v, got)
 		}
 	})

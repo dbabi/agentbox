@@ -40,8 +40,8 @@ var capStatus = map[string]int{"body_bytes": http.StatusRequestEntityTooLarge, "
 // the task's socket serves its cap of connections already, and a slot frees when one of them closes. taskrun's own
 // clients of the proxy socket retry it.
 func Full(resp *http.Response) bool {
-	c, next, _, ok := ParseDenialHeader(resp.Header.Get(DenialHeaderName))
-	return ok && c == CapReached && next == Retry && resp.StatusCode == http.StatusTooManyRequests
+	c, h, ok := ParseDenialHeader(resp.Header.Get(DenialHeaderName))
+	return ok && c == CapReached && h.Next == Retry && resp.StatusCode == http.StatusTooManyRequests
 }
 
 // ConnectReply is the proxy's whole CONNECT refusal: the status with the reason phrase `agentbox <CODE> (run: agentbox
