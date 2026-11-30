@@ -135,7 +135,7 @@ func TestMidDaySplit(t *testing.T) {
 		{"ga", 50, morning, 56 * h, 57 * h, "ok"},
 		{"gb", 50, removed, 60 * h, 61 * h, "ok"},
 		{"gb", 1, removed, 60 * h, 61 * h, "agent"},
-		// day 4: rootd restarts at 12:00 and writes the same shares again; nothing changes
+		// day 4: a split at 12:00 that promises no more than the cap has left (here the same shares) changes nothing
 		{"ga", 20, morning, 80 * h, 81 * h, "ok"},
 		{"ga", 30, morning, 84 * h, 85 * h, "ok"},
 		{"ga", 1, morning, 84 * h, 85 * h, "agent"},

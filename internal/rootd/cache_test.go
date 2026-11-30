@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,6 +159,29 @@ func TestBudgetSet(t *testing.T) {
 	x.s.refreshShares()
 	if sh, _ = budgets.ReadShares(x.s.cfg.Shares); sh.Agents["gb"] != 150 || sh.Agents["gd"] != 150 || sh.Agents["ga"] != 700 || sh.At < t0 {
 		t.Fatalf("after agent.add: %+v", sh)
+	}
+	// the same shares written again, by a rootd start or a budget.set that leaves them alone, are no new split: the
+	// time stays, or keys would share out the cap's rest again from that moment's spend, and one agent's spend after
+	// the split would move another's share
+	sh.At = 1
+	if err := os.WriteFile(x.s.cfg.Shares, sh.JSON(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	x.s.refreshShares()
+	same := "keys.day_cap_cents = 1000\nkeys.agent_day_share.ga = 700\ncache.agent_max_bytes = 2147483648\n"
+	if rep := x.s.budgetSet(request{Budgets: &same}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	if got, _ := budgets.ReadShares(x.s.cfg.Shares); got.At != 1 || !maps.Equal(got.Agents, sh.Agents) {
+		t.Fatalf("the same shares again: %+v, want %+v", got, sh)
+	}
+	t0 = time.Now().UnixMilli()
+	moved := "keys.day_cap_cents = 1000\nkeys.agent_day_share.ga = 600\n"
+	if rep := x.s.budgetSet(request{Budgets: &moved}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	if got, _ := budgets.ReadShares(x.s.cfg.Shares); got.Agents["ga"] != 600 || got.At < t0 {
+		t.Fatalf("a new split: %+v", got)
 	}
 }
 
