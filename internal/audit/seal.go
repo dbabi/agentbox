@@ -62,15 +62,17 @@ func (fs *Files) Seal(seg uint64, lastHash string) error {
 		return err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
+	data, err := readSeg(f)
 	if err != nil {
 		return err
 	}
-	data := make([]byte, fi.Size())
-	if _, err := f.ReadAt(data, 0); err != nil && fi.Size() > 0 {
-		return err
-	}
 	s, err := ScanSegment(data, "", 0, false)
+	if err == nil && seg > 1 { // so rootd never seals a segment that verify must reject
+		var prev []byte
+		if prev, err = fs.read(seg - 1); err == nil {
+			_, err = follows(prev, data, s)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("audit.seal %s: %w", SegName(seg), err)
 	}
@@ -131,6 +133,28 @@ func (fs *Files) createSeg(n uint64) error {
 		}
 	}
 	return syncDir(fs.Dir)
+}
+
+// read reads segment n through openSeg.
+func (fs *Files) read(n uint64) ([]byte, error) {
+	f, err := openSeg(filepath.Join(fs.Dir, SegName(n)), os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readSeg(f)
+}
+
+func readSeg(f *os.File) ([]byte, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	data := make([]byte, fi.Size())
+	if _, err := f.ReadAt(data, 0); err != nil && fi.Size() > 0 {
+		return nil, err
+	}
+	return data, nil
 }
 
 // openSeg opens a segment as root without following a symlink, and refuses anything but a regular file with one

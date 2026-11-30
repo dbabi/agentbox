@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -27,7 +28,13 @@ CREATE TABLE IF NOT EXISTS ops(op_id TEXT PRIMARY KEY, producer TEXT NOT NULL, n
 CREATE TRIGGER IF NOT EXISTS taint_never_deleted BEFORE DELETE ON taint BEGIN SELECT RAISE(ABORT, 'taint rows are never deleted'); END;
 `
 
-func openTaintDB(path string) (*sql.DB, error) {
+// openTaintDB opens taint.db, and makes it on a box with no chain yet. Beside a chain it must exist and hold its
+// tables: a new one would clear every taint the chain records, so auditd does not start (fail closed).
+func openTaintDB(path string, chain bool) (*sql.DB, error) {
+	lost := errors.New("taint.db is missing or empty beside the audit chain: restore taint.db together with its chain; auditd does not start with every taint cleared")
+	if _, err := os.Stat(path); chain && err != nil {
+		return nil, fmt.Errorf("%w (%v)", lost, err)
+	}
 	q := url.Values{}
 	for _, p := range []string{"journal_mode(WAL)", "synchronous(FULL)", "busy_timeout(5000)", "foreign_keys(ON)"} {
 		q.Add("_pragma", p)
@@ -46,6 +53,15 @@ func openTaintDB(path string) (*sql.DB, error) {
 	if err := db.QueryRow("PRAGMA synchronous").Scan(&sync); err != nil || sync != 2 {
 		db.Close()
 		return nil, fmt.Errorf("taint.db: synchronous %d, want 2 (FULL): %v", sync, err)
+	}
+	var tables int // counted before the schema: a zero-byte file opens as an empty database
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master").Scan(&tables); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("taint.db: %v", err)
+	}
+	if chain && tables == 0 {
+		db.Close()
+		return nil, lost
 	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()

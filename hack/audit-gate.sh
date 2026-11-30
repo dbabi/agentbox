@@ -166,7 +166,7 @@ date -u -s "@$((m - 30))" >/dev/null
 check "clock stepped back to 23:59:30 UTC: ACK, a clock_step with a negative delta, the same segment" '
   send "{\"type\":\"TAINT\",\"subject\":\"task:clk2\",\"source\":\"s\"}" && [ "$(newest)" = "$s0" ] && grep -F "\"type\":\"clock_step\"" $D/$s0 | grep -q "\"delta_ms\":-"'
 date -u -s "@$(( now + 5 ))" >/dev/null; timedatectl set-ntp true >/dev/null 2>&1 || :
-check "audit verify after the clock steps; segments are named by sequence only" 'verify && [ -z "$(ls $D | grep -v -e "^seg-[0-9]\{6\}\.jsonl$" -e "^taint\.db" -e "^\.reserve$")" ]'
+check "audit verify after the clock steps; segments are named by sequence only" 'verify && [ -z "$(ls $D | grep -v -e "^seg-[0-9]\{6,\}\.jsonl$" -e "^taint\.db" -e "^\.reserve$")" ]'
 
 # Crash mid-seal: SIGKILL at each seal step, with 4 KiB segments so records rotate them
 mkdir -p /run/systemd/system/agentbox-auditd.service.d /run/systemd/system/agentbox-rootd.service.d

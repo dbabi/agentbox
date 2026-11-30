@@ -1001,8 +1001,9 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 
 ## 9. Audit
 - **Writer:** `agentbox-auditd`, with one socket per producer and SO_PEERCRED attribution.
-- **Format:** hash-chained JSONL segments `audit/seg-NNNNNN.jsonl`, named by sequence number, never by date. Each record has `seq`, `prev` (SHA-256 of the previous record's line), `ts_wall` (CLOCK_REALTIME), `ts_boot` (CLOCK_BOOTTIME) and `boot_id`. Order comes from `seq` and `prev`, never from time.
+- **Format:** hash-chained JSONL segments `audit/seg-NNNNNN.jsonl`, named by sequence number (six digits or more), never by date. Each record has `seq`, `prev` (SHA-256 of the previous record's line), `ts_wall` (CLOCK_REALTIME), `ts_boot` (CLOCK_BOOTTIME) and `boot_id`. Order comes from `seq` and `prev`, never from time.
 - **Durability.** auditd ACKs only after `fdatasync`, and after `taint.db` commits with `synchronous=FULL`. Every effect is: INTENT → ACK → effect → RESULT → ACK.
+  - **`taint.db` goes with its chain.** auditd does not start when `taint.db` is missing or empty beside a chain, because a new one would clear every taint. Restore `taint.db` together with its chain.
   - **The exceptions only remove capability.** `task.stop` (§4.2) never waits for an ACK. rootd keeps its records in rootd.db and sends them when auditd is back, reconciled by op ID. `attach.rescan` stops a session that outlived a rootd restart before its INTENT (§4.2).
 - **Read taint.** Taint moves on read, not only through the proxy. A service that delivers bytes from a tainted source first sends READ-INTENT{reader, source} to auditd. auditd sets taint(reader) |= taint(source) in `taint.db`, bumps the reader's epoch (and its workspace's, §5.2), and ACKs after the commit. Bytes go out only after the ACK. An op evaluated before the raise then fails its epoch check. If the reader is already tainted, or the source is not tainted, no call is made. If auditd is down, these reads fail closed. Producers:
   - the proxy tunnel and the Go module cache (§6.2): one record per task at its first valid cache request, ACKed before any lookup
@@ -1025,11 +1026,14 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
   - rootd starts after auditd (`After=agentbox-auditd.service`), so a stop of both stops rootd first, and the RESULTs it drains still reach auditd. So auditd's start calls rootd for nothing: the first segment, the seal that a crash or a new boot left, and the open after it wait until after READY=1, and nothing is ACKed before them (#273).
   - To rotate, auditd stops ACKing, appends `close{seq, last_hash}`, runs `fdatasync` and closes its fd. It then calls rootd `audit.seal{seg, last_hash}`. rootd verifies the chain through `close`, sets `+i`, and creates the next segment with `+a`. auditd's first record there is `open{prev = hash(close)}`. Then ACKs resume.
   - `audit.seal` is idempotent. After a crash, auditd finds `close` as the last record and calls it again. rootd finishes whichever step is missing.
+  - `audit.create` is idempotent too. A start that finds seg 1 with no record asks for it again before the open, so a create that stopped before `+a` finishes.
+  - auditd's start checks that the newest segment follows the `close` before it, as `audit verify` does, and rootd's seal checks the segment it seals the same way. auditd does not start on a segment that doesn't follow, and rootd does not seal one.
   - **Torn tail.** On start, if the open segment doesn't end in `\n`, auditd appends `\n`, then `torn{offset, len, sha256, prev = hash of the last complete record}`. Nothing is truncated, so `+a` is never removed. The torn bytes were never ACKed, so no effect depended on them. `audit verify` skips exactly the declared byte range and reports it.
   - **Failed `fdatasync`.** The record is not ACKed. Linux reports a writeback error once and can mark the pages clean, so a later `fdatasync` succeeds without them. Before the next record or seal, auditd drops the segment's cached pages and reads it again from the disk. Bytes that did not reach the disk are declared torn, and the chain goes on from the last record that did.
   - **Clock steps.** auditd compares the wall-clock and CLOCK_BOOTTIME deltas between records. If they differ by more than 1 s, it logs `clock_step{delta}`. A `clock_step` never comes before a segment's `open`, or between torn bytes and their `torn` record.
 - **Disk-full mode.** At start, auditd keeps `audit/.reserve` (512 MiB, `fallocate`).
   - On `ENOSPC`, or when free space falls below the reserve, it deletes the reserve, raises a critical alert and enters disk-full mode.
+  - An alert raised while the chain can take no record, as at start, goes into the chain before the next record.
   - In that mode it ACKs only INTENTs for admin ops from `rootd-admin.sock`, such as `taint.clear` and `agent.remove`. Every other INTENT is refused, so those effects fail closed.
   - The ACK rule doesn't change: `fdatasync` plus the `taint.db` commit.
   - When free space is back above the reserve plus 1 GiB, auditd recreates the reserve and leaves the mode.

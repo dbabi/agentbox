@@ -61,12 +61,13 @@ type clockStepBody struct {
 	DeltaMs int64 `json:"delta_ms"` // wall-clock delta minus CLOCK_BOOTTIME delta since the previous record
 }
 
-var segRe = regexp.MustCompile(`^seg-([0-9]{6})\.jsonl$`)
+var segRe = regexp.MustCompile(`^seg-([0-9]{6,})\.jsonl$`)
 
-// SegName is the file name of segment n: named by sequence, never by date (§9).
+// SegName is the file name of segment n: named by sequence, never by date (§9), in six digits or more.
 func SegName(n uint64) string { return fmt.Sprintf("seg-%06d.jsonl", n) }
 
-// Segments lists the segment numbers in dir, ascending.
+// Segments lists the segment numbers in dir, ascending. A name that SegName does not give (more zeros, or a number
+// past uint64) is no segment, so no file can alias one.
 func Segments(dir string) ([]uint64, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -75,8 +76,9 @@ func Segments(dir string) ([]uint64, error) {
 	var ns []uint64
 	for _, e := range ents {
 		if m := segRe.FindStringSubmatch(e.Name()); m != nil && e.Type().IsRegular() {
-			n, _ := strconv.ParseUint(m[1], 10, 64)
-			ns = append(ns, n)
+			if n, err := strconv.ParseUint(m[1], 10, 64); err == nil && SegName(n) == e.Name() {
+				ns = append(ns, n)
+			}
 		}
 	}
 	sort.Slice(ns, func(i, j int) bool { return ns[i] < ns[j] })
@@ -170,6 +172,24 @@ func ScanSegment(data []byte, prev string, seq uint64, anchor bool) (*Scan, erro
 		pos = next
 	}
 	return s, nil
+}
+
+// follows checks that a segment, read as data and scanned as sc (unanchored), follows prev, the bytes of the segment
+// before it, as VerifyDir reads them: prev ends in close, and a scan anchored to that close finds the same records. A
+// segment that starts a chain of its own finds none that way. It returns prev's scan.
+func follows(prev, data []byte, sc *Scan) (*Scan, error) {
+	p, err := ScanSegment(prev, "", 0, false)
+	if err == nil && !p.Closed {
+		err = errors.New("it does not end in close")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the segment before it: %w", err)
+	}
+	a, err := ScanSegment(data, p.LastHash, p.Last.Seq, true)
+	if err == nil && (a.Records != sc.Records || a.End != sc.End) {
+		err = errors.New("its records do not chain to the close of the segment before it")
+	}
+	return p, err
 }
 
 // SegReport is one segment's result in a verify report.
