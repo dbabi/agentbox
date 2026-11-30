@@ -95,21 +95,23 @@ The gate builds `bin/agentbox` again by itself. You need it now for the dry run 
 A *seed* is the pair of autoinstall files, `user-data` and `meta-data`, that drives the unattended install. The gate renders its own seed. This dry run renders one by hand. In about a minute, it checks `minisign`, `make release`, `agentbox seed` and the seed checker before the long VM run.
 
 ```sh
-mkdir -p /tmp/agentbox-try
-minisign -G -W -p /tmp/agentbox-try/minisign.pub -s /tmp/agentbox-try/minisign.key
-SHA=$(make -s release VERSION=0.0.1-try MINISIGN_KEY=/tmp/agentbox-try/minisign.key DIST=/tmp/agentbox-try | sed -n 's/.*--release-sha256 //p')
-ssh-keygen -q -t ed25519 -N "" -C agentbox-try -f /tmp/agentbox-try/id
+T=$(mktemp -d) && echo "$T"
+minisign -G -W -p "$T/minisign.pub" -s "$T/minisign.key"
+SHA=$(make -s release VERSION=0.0.1-try MINISIGN_KEY="$T/minisign.key" DIST="$T" | sed -n 's/.*--release-sha256 //p')
+ssh-keygen -q -t ed25519 -N "" -C agentbox-try -f "$T/id"
 ./bin/agentbox seed \
   --disk-serial QEMU_NVMe_Ctrl_QM00001_1 \
   --encryption none \
-  --ssh-key "$(cat /tmp/agentbox-try/id.pub)" \
+  --ssh-key "$(cat "$T/id.pub")" \
   --password-hash '$y$j9T$agentboxgatesalt0000$nVjZH1ZaNBH.vEdKjhLQLZVUy6bJDJKQOxEO8qRil23' \
-  --minisign-pubkey "$(sed -n 2p /tmp/agentbox-try/minisign.pub)" \
+  --minisign-pubkey "$(sed -n 2p "$T/minisign.pub")" \
   --dev --release-url http://10.0.2.2:7600/agentbox-0.0.1-try.tgz \
   --release-sha256 "$SHA" \
-  --out /tmp/agentbox-try/seed
-uv run --with pyyaml python3 -I hack/verify-seed.py /tmp/agentbox-try/seed/user-data
+  --out "$T/seed"
+uv run --with pyyaml python3 -I hack/verify-seed.py "$T/seed/user-data"
 ```
+
+`mktemp -d` makes a new private scratch directory, and `echo` prints its path. `seed` refuses an output directory that another user could change.
 
 | Flag | Value here | What it means |
 |---|---|---|
@@ -122,13 +124,13 @@ uv run --with pyyaml python3 -I hack/verify-seed.py /tmp/agentbox-try/seed/user-
 
 What you should see:
 
-- `seed` prints `wrote /tmp/agentbox-try/seed/user-data and /tmp/agentbox-try/seed/meta-data (0600: ...)`.
+- `seed` prints `wrote $T/seed/user-data and $T/seed/meta-data (0600: ...)`, with the scratch directory's path in place of `$T`.
 - It also prints `warning: --encryption=none: anyone who takes the disk can read everything on it`. That is expected.
 - `verify-seed.py` prints lines that start with `ok`. The last one is `ok   no private keys, no failure suppression`.
 
 If an input is wrong, `seed` lists every problem at once, writes nothing, and exits 1.
 
-To run the dry run again, delete `/tmp/agentbox-try` first. `minisign` refuses to overwrite its key, and `ssh-keygen` asks before it overwrites.
+To run the dry run again, run the same commands. `mktemp -d` makes a fresh directory each time, so `minisign` and `ssh-keygen` find no old key to overwrite.
 
 ### Step 6: run the gate
 
@@ -244,10 +246,14 @@ sudo poweroff
 
 ### Step 9: clean up
 
+These commands delete the VM's disk and state, and the scratch directory of step 5 with everything in it.
+
 ```sh
 hack/vm.sh reset
-rm -rf /tmp/agentbox-try
+rm -rf "$T"
 ```
+
+In a new shell, first set `T` to the path that step 5 printed.
 
 `hack/vm.sh reset` deletes the VM disk, the UEFI variables and the TPM state. It keeps the ISOs and the firmware. You do not download the ISO again, and the next install does not fetch the firmware again. It refuses while a VM runs. Stop the VM first: `sudo poweroff` inside it, or `pkill -F .vm/qemu.pid -f qemu-system`.
 
