@@ -95,7 +95,7 @@ ip link set dgl1 up
 ip route add default via 100.127.200.1
 ip -6 route add default via fe80::ff:fe00:201 dev dgl1
 # counts what reaches 192.88.96.3:443, where nothing listens, so a dialer that tries it leaves a count (resets)
-echo 'table inet dg { chain input { type filter hook input priority 0; ip daddr 192.88.96.3 tcp dport 443 counter; } }' | nft -f -
+echo 'table inet dg { chain input { type filter hook input priority 0; ip daddr 192.88.96.3 tcp dport 443 counter; }; }' | nft -f -
 EOF
   ip route add default via 100.127.200.2 dev dgl0 metric 1
   ip -6 route add default via fe80::64:1 dev dgl0 metric 1
@@ -154,7 +154,7 @@ S
     systemctl is-active -q agentbox-keys.service'
   check "api.anthropic.com:443 on service.list for keys and api.github.com:443 for git; agent dg" '
     $A egress allow --svc keys --entry api.anthropic.com:443 >/dev/null && $A egress allow --svc git --entry api.github.com:443 >/dev/null &&
-    { $A agent add --name dg >/dev/null || $A agent list | grep -q "\"name\":\"dg\""; } && u=$(id -u ag-dg) &&
+    { $A agent add --name dg >/dev/null || $A agent list | grep -q "\"name\":\"dg\",\"active\":true"; } && u=$(id -u ag-dg) &&
     i=0 && until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
   nft list chain inet agentbox output > $D/output-chain.txt
   ;;
@@ -261,6 +261,8 @@ main)
 cleanup)
   for n in $NAMES; do $A egress remove --svc keys --entry $n.dial.test:443 >/dev/null 2>&1; done
   $A egress remove --svc keys --entry api.anthropic.com:443 >/dev/null 2>&1; $A egress remove --svc git --entry api.github.com:443 >/dev/null 2>&1
+  # agent dg goes too: a real agent's user@ follows every rootd restart (Requires=), which a later gate on this box makes
+  $A agent remove --name dg >/dev/null 2>&1
   systemctl stop dg-dns.service dg-up.service dg-answer.service dg-wrong.service 2>/dev/null
   systemctl reset-failed dg-dns.service dg-up.service dg-answer.service dg-wrong.service 2>/dev/null
   # the units as the release runs them
@@ -271,8 +273,9 @@ cleanup)
   ip link del dgl0 2>/dev/null; ip link del dgo0 2>/dev/null; ip netns del dg-up 2>/dev/null
   sed -i '/dial.test/d' /etc/hosts
   check "the uplink is the default route again" '[ "$(ip -o route show default | awk "{print \$5; exit}")" = "$(cat $D/uplink)" ]'
-  check "agentboxd, agentbox-keys and agentbox-git run with no drop-in of the gate's" '
-    ! systemctl cat agentboxd.service agentbox-keys.service agentbox-git.service | grep -q dial-gate && systemctl is-active -q agentboxd.service agentbox-keys.service'
+  check "agentboxd, agentbox-keys and agentbox-git run with no drop-in of the gate's, and agent dg is removed" '
+    ! systemctl cat agentboxd.service agentbox-keys.service agentbox-git.service | grep -q dial-gate && systemctl is-active -q agentboxd.service agentbox-keys.service &&
+    ! $A agent list | grep -q "\"name\":\"dg\",\"active\":true"'
   check "no failed units"                         '[ -z "$(systemctl --failed --no-legend --plain)" ]'
   ;;
 esac
