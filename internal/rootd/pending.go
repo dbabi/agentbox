@@ -429,7 +429,10 @@ func (s *server) pendingAdmin(r request, signer string) reply {
 		return reply{"ok": true, "pending": p}
 	case "pending.deny":
 		res, err := s.db.Exec(`UPDATE pending SET state='denied', reason='ASK_DENIED', signer=? WHERE id=? AND state IN ('pending','approved')`, signer, r.ID)
-		if n, _ := res.RowsAffected(); err != nil || n != 1 {
+		if err != nil { // a failed UPDATE has no Result to count
+			return reply{"ok": false, "error": err.Error()}
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
 			return reply{"ok": false, "error": "no open ask " + r.ID}
 		}
 		s.finalize(r.ID)
@@ -471,7 +474,10 @@ func (s *server) approve(id, signer string) reply {
 		}
 		res, err := tx.Exec(`UPDATE pending SET state='approved', signer=?, approved_at=? WHERE id=? AND state='pending' AND expires_at > ?`,
 			signer, now, id, now)
-		if n, _ := res.RowsAffected(); err != nil || n != 1 {
+		if err != nil {
+			return reply{"ok": false, "error": err.Error()}
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
 			return reply{"ok": false, "reason": "approval_stale", "error": "approval_stale: the ask expired or is no longer pending"}
 		}
 	} else if state == "executing" {
@@ -493,20 +499,34 @@ func (s *server) approve(id, signer string) reply {
 }
 
 // finish moves an executing or approved row to its final state, with its reason code and result, and applies the
-// audit classes to P (§5.2 Plaintext lifetime).
+// audit classes to P (§5.2 Plaintext lifetime). An empty reason or a nil result keeps the row's own: recovery from
+// auditd's RESULT knows only the status, and keep stored the rest before that RESULT.
 func (s *server) finish(id, state, reason string, result map[string]any) {
-	var res any
-	if result != nil {
-		res = string(canonJSON(result))
-	}
-	var rs any
-	if reason != "" {
-		rs = reason
-	}
-	if _, err := s.db.Exec(`UPDATE pending SET state=?, reason=?, result=? WHERE id=?`, state, rs, res, id); err != nil {
+	rs, res := outcome(reason, result)
+	if _, err := s.db.Exec(`UPDATE pending SET state=?, reason=coalesce(?, reason), result=coalesce(?, result) WHERE id=?`, state, rs, res, id); err != nil {
 		log.Printf("pending %s: %s: %v", id, state, err)
 	}
 	s.finalize(id)
+}
+
+// keep stores an executing row's reason code and result before its RESULT goes to auditd, so a crash after the ACK
+// loses neither: recovery takes the state from auditd and the rest from the row.
+func (s *server) keep(id, reason string, result map[string]any) {
+	rs, res := outcome(reason, result)
+	if _, err := s.db.Exec(`UPDATE pending SET reason=?, result=? WHERE id=? AND state='executing'`, rs, res, id); err != nil {
+		log.Printf("pending %s: outcome not stored: %v", id, err)
+	}
+}
+
+// outcome is a reason code and a result as rootd.db stores them, NULL when empty.
+func outcome(reason string, result map[string]any) (rs, res any) {
+	if reason != "" {
+		rs = reason
+	}
+	if result != nil {
+		res = string(canonJSON(result))
+	}
+	return rs, res
 }
 
 // finalize replaces a final row's hash-class args with {sha256, len} and drops its drop-class ones.
@@ -542,35 +562,42 @@ type querier interface {
 }
 
 // expireAsks ends the asks of task (of every task if "") that are past their window (§5.4 Expiry): pending at or
-// after expires_at, or approved and not executing approvalTTL after the approval. Each keeps its P only as a final
-// row does. q is the caller's BEGIN IMMEDIATE, so what it decides next counts no stale ask as open.
+// after expires_at, or approved and not executing approvalTTL after the approval. q is the caller's BEGIN IMMEDIATE,
+// so what it decides next counts no stale ask as open.
 func expireAsks(q querier, task string, now int64) error {
 	where, args := `((state='pending' AND expires_at <= ?) OR (state='approved' AND approved_at <= ?))`, []any{now, now - approvalTTL.Milliseconds()}
 	if task != "" {
 		where, args = where+` AND task=?`, append(args, task)
 	}
+	return endAsks(q, "expired", "", where, args...)
+}
+
+// endAsks moves the rows that match where to state, with reason unless it is "", in q, the caller's BEGIN IMMEDIATE.
+// Each keeps its P only as a final row does (§5.2 Plaintext lifetime), from the same UPDATE on.
+func endAsks(q querier, state, reason, where string, args ...any) error {
 	rows, err := q.Query(`SELECT id, op FROM pending WHERE `+where, args...)
 	if err != nil {
 		return err
 	}
-	stale := map[string]string{}
+	ended := map[string]string{}
 	for rows.Next() {
 		var id, op string
 		if err := rows.Scan(&id, &op); err != nil {
 			rows.Close()
 			return err
 		}
-		stale[id] = op
+		ended[id] = op
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for id, op := range stale {
+	rs, _ := outcome(reason, nil)
+	for id, op := range ended {
 		if f, ok := finalOp(op); ok {
 			op = f
 		}
-		if _, err := q.Exec(`UPDATE pending SET state='expired', op=? WHERE id=?`, op, id); err != nil {
+		if _, err := q.Exec(`UPDATE pending SET state=?, reason=coalesce(?, reason), op=? WHERE id=?`, state, rs, op, id); err != nil {
 			return err
 		}
 	}
@@ -608,8 +635,11 @@ func (s *server) refusal(id string, d ops.Denial, why string) reply {
 func (s *server) execute(id string) reply {
 	now := time.Now().UnixMilli()
 	res, err := s.db.Exec(`UPDATE pending SET state='executing' WHERE id=? AND state='approved' AND approved_at > ?`, id, now-approvalTTL.Milliseconds())
-	if n, _ := res.RowsAffected(); err != nil || n != 1 {
-		s.db.Exec(`UPDATE pending SET state='expired' WHERE id=? AND state='approved'`, id)
+	if err != nil { // the row stays approved, so the next approve within its window runs it
+		return reply{"ok": false, "id": id, "error": err.Error()}
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		s.expireAll() // an approved row the claim missed is past its window: it ends expired, its P kept as a final row's
 		return reply{"ok": false, "id": id, "state": "expired", "error": "the approval is older than 15 min, or the op is not approved"}
 	}
 	s.inflight.Store(id, true)
@@ -667,7 +697,10 @@ func (s *server) execute(id string) reply {
 	}
 	if err := s.audit(intent); err != nil {
 		var nack *auditNACK
-		if errors.As(err, &nack) && nack.code == audit.CodeStale {
+		if !errors.As(err, &nack) {
+			return s.intentLost(id, p.Name, err)
+		}
+		if nack.code == audit.CodeStale {
 			return stale("taint_moved", "a taint epoch moved since the op was bound")
 		}
 		return s.refusal(id, floor(ops.AuditUnavailable, "", p.Name), "INTENT not ACKed: "+err.Error())
@@ -704,6 +737,25 @@ func (s *server) execute(id string) reply {
 	return s.result(id, p, "executed", ops.Denial{}, out, "")
 }
 
+// intentLost settles an INTENT whose ACK never came back (§5.2): the effect never ran, but auditd may hold the INTENT.
+// With none there, the row ends refused. With one, RESULT failed AUDIT_UNAVAILABLE closes it first. If auditd can't
+// say, or doesn't ACK that RESULT, the row stays executing: recovery settles it by inspection, never by running it.
+func (s *server) intentLost(id, op string, err error) reply {
+	d, why := floor(ops.AuditUnavailable, "", op), "INTENT not ACKed: "+err.Error()
+	intent, _, qerr := s.opState(id)
+	if qerr == nil && !intent {
+		return s.refusal(id, d, why)
+	}
+	if qerr == nil {
+		s.keep(id, d.Code, nil)
+		if qerr = s.audit(map[string]any{"type": "RESULT", "opId": id, "status": "failed", "errorCode": d.Code}); qerr == nil {
+			return s.refusal(id, d, why+"; auditd holds it, and its RESULT says failed")
+		}
+	}
+	log.Printf("pending %s: %s; auditd's view is unknown (%v): left executing for recovery", id, why, qerr)
+	return reply{"ok": false, "id": id, "state": "executing", "reason": d.Code, "error": why + "; left executing: recovery settles it and never runs it"}
+}
+
 // whatOf is the REMOTE_REJECTED what agentbox-git named, or def.
 func whatOf(rep map[string]any, def string) string {
 	if w := str(rep, "what"); w != "" {
@@ -728,6 +780,7 @@ func (s *server) result(id string, p pendingP, status string, d ops.Denial, out 
 	if out != nil {
 		rec["outputs"] = ops.Classify(o.Out, out)
 	}
+	s.keep(id, reason, out)
 	if err := s.audit(rec); err != nil {
 		log.Printf("pending %s: the effect ended %s, but RESULT was not ACKed: %v; reconcile writes it at the next start", id, status, err)
 		return reply{"ok": false, "id": id, "state": "executing", "error": "the effect ended " + status + ", but auditd did not ACK its RESULT"}
@@ -967,7 +1020,8 @@ var reRule = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
 
 // canaryHit records a task that tried to send its canary out (#105): the task is tainted (ACKed), an ALERT goes to
 // auditd and ntfy. The hook calls it on resolve-git.sock and keys on resolve-keys.sock (op llm, #291); rootd's own gh.*
-// binder calls it directly.
+// binder calls it directly. ok only once the TAINT is ACKed: keys forgets a hit it was refused, so its next request
+// that carries the canary reports it again.
 func (s *server) canaryHit(task, op string) reply {
 	agent, _, _, err := s.taskAgent(task)
 	if err != nil || agent == "" {
@@ -976,20 +1030,27 @@ func (s *server) canaryHit(task, op string) reply {
 	if !reRule.MatchString(strings.ReplaceAll(op, ".", "-")) {
 		op = "unknown"
 	}
-	if err := s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "canary:" + op}); err != nil {
-		log.Printf("canary hit task %s: TAINT: %v", task, err)
+	terr := s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "canary:" + op})
+	if terr != nil {
+		log.Printf("canary hit task %s: TAINT: %v", task, terr)
 	}
 	what := "tried to send its canary credential out through " + op + "; the request was refused"
 	if op == "llm" { // keys only alerts: the model request went on to the vendor
 		what = "sent its canary credential to the LLM vendor in a model request; keys let the request through"
 	}
 	msg := fmt.Sprintf("task %s (agent %s) %s, and the task is tainted", task, agent, what)
+	if terr != nil {
+		msg = fmt.Sprintf("task %s (agent %s) %s, but auditd did not record its taint: the task is not tainted yet", task, agent, what)
+	}
 	log.Printf("ALERT %s", msg)
 	go s.audit(map[string]any{"type": "ALERT", "reason": "exfil_canary", "task": task, "op": op})
 	if s.cfg.Alert != nil {
 		if err := s.cfg.Alert("agentbox: canary, task "+task, msg); err != nil {
 			log.Printf("alert not queued: %v", err)
 		}
+	}
+	if terr != nil {
+		return fail("unavailable")
 	}
 	return reply{"ok": true}
 }

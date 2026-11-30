@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/audit"
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
 )
@@ -90,6 +92,20 @@ func TestSecretSet(t *testing.T) {
 	// the value on stdin, the ciphertext on stdout: rootd writes the file itself (#313)
 	if a := encryptArgs("github-token", ct); !slices.Equal(a, []string{"encrypt", "--name=github-token", "--with-key=tpm2", "--tpm2-pcrs=", "-", "-"}) {
 		t.Errorf("argv %q", a)
+	}
+}
+
+// An INTENT auditd refuses (F1.26, #362): secret.set encrypts nothing, stores nothing and restarts nothing.
+func TestSecretSetIntentRefused(t *testing.T) {
+	dir := t.TempDir()
+	var enc, restarts int
+	s := &server{cfg: Config{CredStore: dir,
+		Encrypt: func(string, string) ([]byte, error) { enc++; return []byte("ENC"), nil },
+		Restart: func(string, bool) error { restarts++; return nil }},
+		audit: func(map[string]any) error { return &auditNACK{audit.CodeDiskFull, ""} }}
+	rep := s.secretSet(request{Op: "secret.set", Name: "github-token", Value: ptr("not-a-real-token")})
+	if _, err := os.Stat(filepath.Join(dir, "git", "github-token")); rep["ok"] != false || enc != 0 || restarts != 0 || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("secret.set with its INTENT NACKed: %v, %d encryptions, %d restarts, stored %v", rep, enc, restarts, err)
 	}
 }
 
