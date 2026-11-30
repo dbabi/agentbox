@@ -123,13 +123,14 @@ caffeinate -i hack/fuzz-all.sh 24h
 - The script runs the fuzz tests at low priority, `FUZZ_JOBS` at a time, each for the full duration. A crash stops only that test; the rest still run. Then it writes `summary.txt` under `.fuzz/<start time>/`, or under `$OUT`, which must not hold an earlier run. It exits 1 if any test fails.
 - `FUZZ_JOBS` defaults to what half the RAM holds, at most one per CPU. So 63 tests at 12 jobs take 6 times the duration: a 24 h run takes 6 days.
 - Each `go test` process and each fuzz worker gets `GOMEMLIMIT=$FUZZ_MEM` (default `1GiB`). `FUZZ_PARALLEL` sets the workers per test (default 1).
+- `FUZZ_ONLY` runs only the tests whose `<package> <test>` line, as `-l` prints it, matches this extended regular expression. Then `summary.txt` names the expression and lists only those tests.
 - It records the commit the run started on, and each test's CPU seconds (`cpu_s`, the build included).
 - Go keeps each test's corpus in `$(go env GOCACHE)/fuzz`, so the next run starts from it. `go clean -fuzzcache` deletes it.
 - It fails, rather than listing nothing, if a package's tests don't build.
 - A crash input lands in its package's `testdata/fuzz/<test>/`. Commit it with the fix, so it stays a regression test.
 - On a Mac, `caffeinate -i` keeps the machine from idle sleep. Keep it on power with the lid open.
 
-The `fuzz` workflow in CI runs every fuzz test every night, each in its own job. The jobs run in rounds of 9, and the rounds share the day. Each test fuzzes for 24 hours divided by the number of rounds, less 15 minutes, and at most 5 h 30 min. So 63 tests run in 7 rounds of 3 h 10 min, about 22 hours. When a new test adds a round, every test gets less time, and a run still fits in a day. The `targets` job's log shows the minutes. A manual run can set the minutes per test. A run that is still going when the next night starts makes that run wait, so two runs never hold runners at once. A crash fails that job and uploads the crash input. Each job restores its test's corpus from the last run, and saves it at the end. Its log shows the corpus size at the start and the end, and the CPU seconds.
+The `fuzz` workflow in CI runs every fuzz test every night, each in its own job. The jobs run in rounds of 9, and the rounds share the day. Each test fuzzes for 24 hours divided by the number of rounds, less 15 minutes, and at most 5 h 30 min. So 63 tests run in 7 rounds of 3 h 10 min, about 22 hours. When a new test adds a round, every test gets less time, and a run still fits in a day. The `targets` job's log shows the minutes. A manual run can set the minutes per test. A run that is still going when the next night starts makes that run wait, so two runs never hold runners at once. Each job runs `hack/fuzz-job.sh`. A crash fails that job and uploads the crash input. Each job restores its test's corpus from the last run, and saves it at the end. Its log shows the corpus size at the start and the end, and the CPU seconds, even when the fuzz test fails.
 
 ### The 24 h gate
 
@@ -140,7 +141,9 @@ PLAN milestone row 4 asks for "24 h of fuzzing, no crash". It passes at a commit
 
 Runs that count are `hack/fuzz-all.sh` runs whose `summary.txt` names the commit, with no `-dirty` suffix, and nightly `fuzz` jobs at the commit. A nightly job runs 4 workers. At 63 tests, a test that keeps them busy gets about 12.5 CPU-hours a night, so two nights at one commit meet the gate for it. At 64 to 72 tests, each test gets 2 h 45 min, about 11 CPU-hours, so a busy test needs three nights. Up to 90 tests, three nights give a busy test its 24 CPU-hours. A unit test fails CI before a 91st test would make it four. Six tests keep their workers busy only part of the time, so they get less: `FuzzHandle`, `FuzzZip`, `FuzzRequest` in `internal/rootd`, `FuzzCheckRelease`, `FuzzCheck` and `FuzzCheckParts` (Milestone 5 results). They need 3 to 7 nights at 63 tests, and 3 to 8 at 64 to 72, `FuzzHandle` the most. Each of the six writes files for each input, but that alone does not slow a test: `FuzzFindRoots` does too, and keeps its workers busy (issue #368). A local run with one worker per test adds about 1 CPU-hour per hour, so local runs at the same commit can make up the rest.
 
-A job that fails with `context deadline exceeded` and writes no crash input is not a crash, but today it fails the night's run (issue #337).
+A job that fails with `context deadline exceeded` and writes no crash input is not a crash, and its CPU time counts. Go 1.26.11's fuzzer can end a run with that error when the fuzz time runs out (golang/go#75804). So `hack/fuzz-job.sh` passes such a job with a warning. A job that ends this way but wrote or logged a crash input fails, as a crash does (issue #337).
+
+A worker hang (`fuzzing process hung or terminated unexpectedly`) fails its job and uploads its input, as a crash does. Until its cause is found, a hang counts as a crash for the gate, and its CPU time does not count (issue #367).
 
 No commit has met the gate yet.
 
