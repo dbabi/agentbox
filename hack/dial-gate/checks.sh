@@ -229,26 +229,26 @@ main)
   dgdns -a api.anthropic.com=192.88.96.3,192.88.96.1; mark; r0=$(resets)
   check "rootd answers api.anthropic.com with 192.88.96.3, which resets, then 192.88.96.1" '[ "$(pres api.anthropic.com:443)" = "addrs 192.88.96.3 192.88.96.1" ]'
   check "  ... a task's POST /v1/messages through agentbox-keys gets 200: keys' SYN met .3's reset first, then .1 answered, SNI and Host api.anthropic.com" '
-    set -- $(post) && [ "$1" = 200 ] && [ "$(resets)" -gt "$r0" ] && up_log | grep -qxF "post 192.88.96.1:443 sni=api.anthropic.com host=api.anthropic.com"'
+    set -- $(post) && echo "reply $*" && [ "$1" = 200 ] && [ "$(resets)" -gt "$r0" ] && up_log | grep -qxF "post 192.88.96.1:443 sni=api.anthropic.com host=api.anthropic.com"'
   dgdns -a api.anthropic.com=2600:ffff:96::1; mark
   check "an IPv6-only answer: keys reaches [2600:ffff:96::1]:443 over IPv6, through keys_dst6, SNI and Host api.anthropic.com" '
-    set -- $(post) && [ "$1" = 200 ] && up_log | grep -qxF "post [2600:ffff:96::1]:443 sni=api.anthropic.com host=api.anthropic.com" &&
+    set -- $(post) && echo "reply $*" && [ "$1" = 200 ] && up_log | grep -qxF "post [2600:ffff:96::1]:443 sni=api.anthropic.com host=api.anthropic.com" &&
     nft list set inet agentbox keys_dst6 | grep -qF "2600:ffff:96::1 . 443"'
   dgdns -a api.anthropic.com=192.88.96.4; mark
   check "192.88.96.4 drops the SYN: 504 KEYS_UPSTREAM{timeout} after the 10 s budget, within 11 s" '
-    set -- $(post) && [ "$1" = 504 ] && secs "$2" 9.5 11 && logs agentbox-keys.service | grep -q " code=KEYS_UPSTREAM what=timeout "'
+    set -- $(post) && echo "reply $*" && [ "$1" = 504 ] && secs "$2" 9.5 11 && logs agentbox-keys.service | grep -q " code=KEYS_UPSTREAM what=timeout "'
   dgdns -a api.anthropic.com=192.88.96.4,192.88.96.1; mark
   check "192.88.96.4, then 192.88.96.1: the first gets half the budget, and .1 answers 200 after 5 s, within 6 s" '
-    set -- $(post) && [ "$1" = 200 ] && secs "$2" 4.5 6 && up_log | grep -qxF "post 192.88.96.1:443 sni=api.anthropic.com host=api.anthropic.com"'
+    set -- $(post) && echo "reply $*" && [ "$1" = 200 ] && secs "$2" 4.5 6 && up_log | grep -qxF "post 192.88.96.1:443 sni=api.anthropic.com host=api.anthropic.com"'
   echo '192.88.96.2 api.anthropic.com # dial.test' >> /etc/hosts
   dgdns -a api.anthropic.com=192.88.96.1; mark
   check "/etc/hosts gives the system resolver 192.88.96.2 for api.anthropic.com, DNS 192.88.96.1: keys reaches .1, and nothing reaches .2" '
-    [ "$(getent hosts api.anthropic.com | awk "{print \$1}")" = 192.88.96.2 ] && set -- $(post) && [ "$1" = 200 ] &&
+    [ "$(getent hosts api.anthropic.com | awk "{print \$1}")" = 192.88.96.2 ] && set -- $(post) && echo "reply $*" && [ "$1" = 200 ] &&
     up_log | grep -qxF "post 192.88.96.1:443 sni=api.anthropic.com host=api.anthropic.com" && ! up_log | grep -q "192.88.96.2:443"'
   sed -i '/ api.anthropic.com /d' /etc/hosts
   dgdns -a api.anthropic.com=192.88.96.5; mark
   check "192.88.96.5's certificate, which keys trusts, names other.dial.test: 502 KEYS_UPSTREAM{unreachable}, and no request reached its handler" '
-    set -- $(post) && [ "$1" = 502 ] && logs agentbox-keys.service | grep -q "certificate is valid for other.dial.test, not api.anthropic.com" &&
+    set -- $(post) && echo "reply $*" && [ "$1" = 502 ] && logs agentbox-keys.service | grep -q "certificate is valid for other.dial.test, not api.anthropic.com" &&
     logs dg-wrong.service | grep -qx "accept 192.88.96.5:443" && ! logs dg-wrong.service | grep -q "^post "'
   check "  ... and through those six requests no drop counter that names keys moved: no lookup, no dial outside keys_dst" '[ "$(kd)" = "$k0" ]'
   dgdns -a api.github.com=192.88.96.1; mark
