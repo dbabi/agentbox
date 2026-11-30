@@ -31,7 +31,7 @@ func TestStreamCutKeepsReservation(t *testing.T) {
 	text := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ALLTHETEXT\"}}\n\n"
 	delta := "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":20}}\n\n"
 	p := models["anthropic"]["claude-opus-5-5"]
-	reserved := p.reserve(128000, int64(len(body)))
+	reserved := p.reserve(128000, int64(len(body)), 0)
 	for _, c := range []struct {
 		name  string
 		vend  func(w http.ResponseWriter, r *http.Request)

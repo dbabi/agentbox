@@ -368,8 +368,9 @@ func serverFamily(t string) string {
 	return ""
 }
 
-// tools is a tools list: client tools by client's schema, and server tools the policy allows, collected in used.
-func tools(client map[string]obj, allowed func(string) bool, used *[]string) spec {
+// tools is a tools list: client tools by client's schema, and server tools the policy allows, which c collects: their
+// families, and the web searches they let the vendor run.
+func tools(client map[string]obj, allowed func(string) bool, c *checked) spec {
 	return list(func(v any, p path) *rej {
 		m, ok := v.(map[string]any)
 		if !ok {
@@ -385,8 +386,11 @@ func tools(client map[string]obj, allowed func(string) bool, used *[]string) spe
 				r.wording = ""
 				return r
 			}
-			if !slices.Contains(*used, f) {
-				*used = append(*used, f)
+			if !slices.Contains(c.server, f) {
+				c.server = append(c.server, f)
+			}
+			if f == "web_search" {
+				c.searches = min(c.searches+maxUses(m["max_uses"]), maxSearches)
 			}
 			return nil // its own config: the URL scan still ran over it
 		}
@@ -394,12 +398,26 @@ func tools(client map[string]obj, allowed func(string) bool, used *[]string) spe
 	})
 }
 
+// maxUses is how many searches a web search tool lets the vendor run: its max_uses, or searchesUncapped when it names
+// none the vendor takes.
+func maxUses(v any) int64 {
+	n, ok := v.(json.Number)
+	if !ok {
+		return searchesUncapped
+	}
+	i, err := n.Int64()
+	if err != nil || i < 0 {
+		return searchesUncapped
+	}
+	return min(i, maxSearches)
+}
+
 var anthropicClientTool = obj{"type": nil, "name": str, "description": str, "input_schema": nil, "cache_control": cacheControl,
 	"strict": boolean, "eager_input_streaming": boolean}
 
-func anthropicBody(countTokens bool, allowed func(string) bool, used *[]string) obj {
+func anthropicBody(countTokens bool, allowed func(string) bool, c *checked) obj {
 	o := obj{"model": str, "messages": list(message(allowed)), "system": system, "tools": tools(map[string]obj{"": anthropicClientTool,
-		"custom": anthropicClientTool}, allowed, used), "tool_choice": toolChoice, "thinking": thinking, "output_config": outputConfig,
+		"custom": anthropicClientTool}, allowed, c), "tool_choice": toolChoice, "thinking": thinking, "output_config": outputConfig,
 		"cache_control": cacheControl, "context_management": contextManagement}
 	if !countTokens {
 		for k, s := range map[string]spec{"max_tokens": num, "metadata": metadata, "stop_sequences": list(str), "stream": boolean,
@@ -487,17 +505,17 @@ var (
 
 // responsesTools are a Responses tools list: client tools, server tools the policy allows, and namespaces of either,
 // as Codex groups its tools.
-func responsesTools(allowed func(string) bool, used *[]string) spec {
+func responsesTools(allowed func(string) bool, c *checked) spec {
 	ns := obj{"type": nil, "name": str, "description": str}
-	t := tools(map[string]obj{"function": openaiTool, "custom": customTool, "namespace": ns}, allowed, used)
+	t := tools(map[string]obj{"function": openaiTool, "custom": customTool, "namespace": ns}, allowed, c)
 	ns["tools"] = t
 	return t
 }
 
-func responsesBody(allowed func(string) bool, used *[]string) obj {
+func responsesBody(allowed func(string) bool, c *checked) obj {
 	items := maps.Clone(inputItems)
 	// Codex's own item for its tools (codex 0.171, which sends x-openai-internal-codex-responses-lite)
-	items["additional_tools"] = obj{"type": nil, "id": str, "role": oneOf("developer", "system", "user"), "tools": responsesTools(allowed, used)}
+	items["additional_tools"] = obj{"type": nil, "id": str, "role": oneOf("developer", "system", "user"), "tools": responsesTools(allowed, c)}
 	inputItem := func(v any, p path) *rej {
 		m, ok := v.(map[string]any)
 		if ok && m["type"] == nil && m["role"] != nil {
@@ -509,7 +527,7 @@ func responsesBody(allowed func(string) bool, used *[]string) obj {
 		return tagged("block_type", items)(v, p)
 	}
 	return obj{"model": str, "instructions": strOr(list(inputItem)), "input": strOr(list(inputItem)),
-		"tools": responsesTools(allowed, used), "client_metadata": strMap,
+		"tools": responsesTools(allowed, c), "client_metadata": strMap,
 		"tool_choice": toolChoiceAny, "parallel_tool_calls": boolean, "reasoning": reasoning, "store": boolean, "stream": boolean,
 		"stream_options": obj{"include_obfuscation": boolean}.spec(), "include": list(oneOf("reasoning.encrypted_content", "message.output_text.logprobs")),
 		"prompt_cache_key": str, "prompt_cache_retention": oneOf("in-memory", "24h"), "text": textConfig, "max_output_tokens": num,
@@ -517,10 +535,10 @@ func responsesBody(allowed func(string) bool, used *[]string) obj {
 		"user": str, "safety_identifier": str, "service_tier": oneOf("auto", "default")}
 }
 
-func chatBody(allowed func(string) bool, used *[]string) obj {
+func chatBody(allowed func(string) bool, c *checked) obj {
 	return obj{"model": str, "messages": list(chatMessage), "max_tokens": num, "max_completion_tokens": num, "temperature": num,
 		"top_p": num, "stop": strOr(list(str)), "stream": boolean, "stream_options": obj{"include_usage": boolean, "include_obfuscation": boolean}.spec(),
-		"tools": tools(map[string]obj{"function": chatTool}, allowed, used), "tool_choice": toolChoiceAny, "parallel_tool_calls": boolean,
+		"tools": tools(map[string]obj{"function": chatTool}, allowed, c), "tool_choice": toolChoiceAny, "parallel_tool_calls": boolean,
 		"response_format":  obj{"type": oneOf("text", "json_object", "json_schema"), "json_schema": nil}.spec(),
 		"reasoning_effort": reasoningEffort, "store": boolean, "user": str, "seed": num,
 		"frequency_penalty": num, "presence_penalty": num, "logprobs": boolean, "top_logprobs": num, "n": one, "metadata": strMap,
@@ -589,12 +607,14 @@ func checkBetas(vals []string, allow []string) *rej {
 
 // checked is a request that passed: what keys bills and forwards.
 type checked struct {
-	model  string
-	maxOut int64    // the max output tokens the request may use: its own, or the model's cap
-	stream bool     // the reply streams (SSE)
-	server []string // the server-tool families it uses, which the policy allows and which taint the task
-	body   []byte   // what goes upstream: the request's own bytes, except OpenAI's with store forced to false
-	price  price
+	model     string
+	maxOut    int64    // the max output tokens the request may use: its own, or the model's cap
+	stream    bool     // the reply streams (SSE)
+	server    []string // the server-tool families it uses, which the policy allows and which taint the task
+	searches  int64    // the web searches it lets the vendor run, which its reservation holds
+	dropUsage bool     // keys asked for a Chat Completions stream's usage chunk, which the client did not
+	body      []byte   // what goes upstream: the request's own bytes, except OpenAI's with store forced to false
+	price     price
 }
 
 // validate is §6.3's check of one request body for ep. allowed says whether the policy names a server-tool family.
@@ -628,11 +648,11 @@ func validate(ep endpoint, body []byte, allowed func(string) bool) (checked, *re
 	var schema obj
 	switch {
 	case ep.vendor == "anthropic":
-		schema = anthropicBody(ep.countTokens, allowed, &c.server)
+		schema = anthropicBody(ep.countTokens, allowed, &c)
 	case ep.path == "/v1/responses":
-		schema = responsesBody(allowed, &c.server)
+		schema = responsesBody(allowed, &c)
 	default:
-		schema = chatBody(allowed, &c.server)
+		schema = chatBody(allowed, &c)
 	}
 	if r := schema.check(top, root()); r != nil {
 		return c, r
@@ -659,8 +679,26 @@ func validate(ep endpoint, body []byte, allowed func(string) bool) (checked, *re
 		}
 		c.maxOut = i
 	}
-	if ep.vendor == "openai" && top["store"] != false {
-		top["store"] = false // §6.3: nothing kept on the vendor's side for a later request to name
+	if ep.vendor != "openai" {
+		return c, nil
+	}
+	// OpenAI's web search takes no max_uses; max_tool_calls caps every built-in tool call of the response
+	if n, ok := top["max_tool_calls"].(json.Number); ok && c.searches > 0 {
+		if i, err := n.Int64(); err == nil && i >= 0 {
+			c.searches = min(i, maxSearches)
+		}
+	}
+	rewrite := top["store"] != false
+	top["store"] = false // §6.3: nothing kept on the vendor's side for a later request to name
+	// a Chat Completions stream carries usage only when asked: keys asks, to bill it, and drops the chunk the client
+	// did not ask for (#364)
+	if so, _ := top["stream_options"].(map[string]any); ep.path == "/v1/chat/completions" && c.stream && so["include_usage"] != true {
+		if so == nil {
+			so = map[string]any{}
+		}
+		so["include_usage"], top["stream_options"], c.dropUsage, rewrite = true, so, true, true
+	}
+	if rewrite {
 		c.body = encodeJSON(top)
 	}
 	return c, nil

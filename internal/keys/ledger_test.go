@@ -103,14 +103,15 @@ func TestUsage(t *testing.T) {
 	if u, ok := fromJSON("openai", []byte(`{"usage":{"prompt_tokens":9,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":4}}}`)); !ok || u != (usage{in: 5, cacheRead: 4, out: 2, known: true}) {
 		t.Errorf("chat: %+v", u)
 	}
-	if u, _ := fromJSON("anthropic", []byte(`{"usage":{"input_tokens":1,"cache_creation_input_tokens":8,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":5},"output_tokens":2}}`)); u.cacheWrite5m != 3 || u.cacheWrite1h != 5 {
+	if u, _ := fromJSON("anthropic", []byte(`{"usage":{"input_tokens":1,"cache_creation_input_tokens":8,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":5},"output_tokens":2}}`)); u.cacheWrite != 8 || u.cacheWriteLong != 5 {
 		t.Errorf("cache writes: %+v", u)
 	}
 	p := models["anthropic"]["claude-opus-5-5"]
 	if c := p.cost(usage{in: 1_000_000}); c != 4000*1_000_000 {
 		t.Errorf("$4 per million input tokens: %d nanodollars", c)
 	}
-	if r := p.reserve(1000, 3000); r != p.cost(usage{in: 1000, out: 1000}) {
+	// 1000 input tokens as 1 h cache writes (2x), 1000 output tokens and 2 web searches
+	if r := p.reserve(1000, 3000, 2); r != 1000*8000+1000*20000+2*10_000_000 {
 		t.Errorf("reserve %d", r)
 	}
 }

@@ -662,7 +662,15 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
 - Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
   The daily cap is split among the agents, so one agent's spending never blocks another.
   Over either limit, it answers `429` with `x-should-retry: false`.
+  The worst case prices the request's input as a prompt-cache write, the costliest input rate.
+  It also counts the web searches the request allows.
+  A web search costs $10 per 1,000.
+  A tool's `max_uses`, or OpenAI's `max_tool_calls`, caps them; with neither, keys counts 10.
+  Keys then bills what the vendor reports: tokens at each model's own cache rates, and each web search.
+  On a streamed Chat Completions request, it asks OpenAI for usage.
+  It drops that usage chunk if the task did not ask for it.
   A stream that ends before its final usage count, because the task or the vendor hung up, is billed the full reservation.
+  A request that never left the box costs nothing, for example when rootd refused the name or no address answered.
 - It checks every reply for the key: as sent, base64-encoded or URL-encoded, even when the key is split across chunks.
   A reply with the key never reaches the task. Keys answers `502` instead, or cuts the stream, and raises an alert.
 - It checks every request for the task's canary, in the body and the headers it forwards.
