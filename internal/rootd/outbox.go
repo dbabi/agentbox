@@ -3,10 +3,15 @@ package rootd
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"time"
+
+	"agentbox/internal/audit"
+	"agentbox/internal/rootd/attach"
 )
 
 // alertSchema is the alert outbox (ARCHITECTURE.md §11, #220): every rootd alert, and each one fwcheck or agentbox os
@@ -43,6 +48,84 @@ func QueueAlert(db *sql.DB, title, msg string) error {
 		err = fmt.Errorf("the alert outbox already holds %d alerts", limit)
 	}
 	return err
+}
+
+// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222): its records never wait for auditd, so each waits here,
+// in order, until auditd ACKs it, across auditd and rootd restarts.
+const auditOutboxSchema = `CREATE TABLE IF NOT EXISTS audit_outbox(id INTEGER PRIMARY KEY, rec TEXT NOT NULL CHECK(json_valid(rec)),
+  queued_at INTEGER NOT NULL) STRICT;`
+
+// auditMax bounds the audit outbox, as alertMax does the alert outbox: agentboxd can repeat task.stop{probe} while
+// auditd is down. WRITER_DEL is never refused: it comes once per task, from the transaction that ends its row.
+const auditMax = 1024
+
+// queueAudit puts rec in the audit outbox; x is a transaction when rec goes with the change it makes.
+func queueAudit(x attach.Execer, rec map[string]any) error {
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	r, err := x.Exec(`INSERT INTO audit_outbox(rec, queued_at) SELECT ?, ? WHERE ? OR (SELECT count(*) FROM audit_outbox) < ?`,
+		string(b), time.Now().UnixMilli(), rec["type"] == "WRITER_DEL", auditMax)
+	if err != nil {
+		return err
+	}
+	if n, err := r.RowsAffected(); err != nil || n == 0 {
+		return fmt.Errorf("the audit outbox already holds %d records: %v", auditMax, err)
+	}
+	return nil
+}
+
+// auditLater sends one of task.stop's records: queued, then sent with no wait. One the outbox can't take is sent once.
+func (t *tasks) auditLater(rec map[string]any) {
+	if err := queueAudit(t.db, rec); err != nil {
+		log.Printf("audit outbox: %v: the %v record is sent once, not kept", err, rec["type"])
+		go t.audit(rec)
+		return
+	}
+	go t.drainAudit()
+}
+
+// drainAudit sends the queued records, oldest first, and deletes each one auditd ACKs. auditd down ends the drain. A
+// record auditd refuses for now (disk-full mode, a failed commit) stays, and the ones after it still go: WRITER_DEL
+// passes disk-full mode. One auditd refuses for good is dropped, and logged.
+func (t *tasks) drainAudit() {
+	t.outMu.Lock()
+	defer t.outMu.Unlock()
+	type queued struct {
+		id  int64
+		rec map[string]any
+	}
+	rows, err := t.db.Query(`SELECT id, rec FROM audit_outbox ORDER BY id`)
+	if err != nil {
+		log.Printf("audit outbox: %v", err)
+		return
+	}
+	var q []queued
+	for rows.Next() {
+		var x queued
+		var b string
+		if rows.Scan(&x.id, &b) == nil && json.Unmarshal([]byte(b), &x.rec) == nil {
+			q = append(q, x)
+		}
+	}
+	rows.Close() // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
+	for _, x := range q {
+		err := t.audit(x.rec)
+		var nack *auditNACK
+		switch {
+		case err != nil && !errors.As(err, &nack):
+			log.Printf("audit outbox: auditd is down, the records stay queued: %v", err)
+			return
+		case nack != nil && (nack.code == audit.CodeDiskFull || nack.code == audit.CodeUnavailable):
+			continue
+		case nack != nil:
+			log.Printf("audit outbox: auditd refused the %v record: %v; dropped", x.rec["type"], err)
+		}
+		if _, err := t.db.Exec(`DELETE FROM audit_outbox WHERE id=?`, x.id); err != nil {
+			log.Printf("audit outbox: %v", err)
+		}
+	}
 }
 
 // taskAlertSchema rate-limits the alerts a task's own pushes raise (taskAlert), across rootd restarts.
