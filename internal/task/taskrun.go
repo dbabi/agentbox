@@ -69,13 +69,14 @@ type Runner struct {
 
 // Call sends one JSON-RPC request on the gate socket and decodes the result into out. Every call retries on ECONNREFUSED
 // and ENOENT with capped backoff (1 s to 30 s) until 60 s before the deadline (§4.2): a gate that restarts rebinds its
-// socket in the same dir, and the bind mount sees the new one.
+// socket in the same dir, and the bind mount sees the new one. CAP_REACHED{connections} is retried the same way: the
+// task's own processes hold every connection the gate serves it at once (#115).
 func (r *Runner) Call(method string, params, out any) error {
 	req := request(method, params)
 	wait := time.Second
 	for {
 		err := r.call(req, out)
-		if err == nil || !(errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)) {
+		if err == nil || !(errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) || errors.Is(err, errBusy)) {
 			return err
 		}
 		if r.Now().Add(wait).After(r.Deadline.Add(-60 * time.Second)) {
@@ -85,6 +86,9 @@ func (r *Runner) Call(method string, params, out any) error {
 		wait = min(2*wait, 30*time.Second)
 	}
 }
+
+// errBusy is the gate's CAP_REACHED{connections}: every connection it serves this task at once is taken.
+var errBusy = errors.New("gate: CAP_REACHED{connections}")
 
 // request is the JSON-RPC line Call sends, without its newline.
 func request(method string, params any) []byte {
@@ -111,10 +115,16 @@ func (r *Runner) call(req []byte, out any) error {
 		Error  *struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
+			Data    struct {
+				What string `json:"what"`
+			} `json:"data"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(line, &rep); err != nil {
 		return fmt.Errorf("gate reply: %v", err)
+	}
+	if e := rep.Error; e != nil && e.Code == ops.RPCDenial && e.Message == "CAP_REACHED" && e.Data.What == "connections" {
+		return errBusy
 	}
 	if rep.Error != nil {
 		return fmt.Errorf("gate: %d %s", rep.Error.Code, rep.Error.Message)

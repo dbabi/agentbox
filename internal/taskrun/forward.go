@@ -171,20 +171,36 @@ func (f *Forwarder) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cc.Close()
-	uc, err := f.dial(r.Context())
-	if err != nil {
+	unavailable := func() {
 		d := ops.Deny(ops.BrokerUnavailable, f.Ch.Name, ops.Slots{By: "forwarder"})
 		f.Rec.Record(d)
 		cc.Write(ops.ConnectReply(d))
-		return
+	}
+	var uc net.Conn
+	var ubuf *bufio.Reader
+	var resp *http.Response
+	// a full proxy socket (#115) gets the same f.Retry as a restarting one, asked again from 100 ms to 1 s apart: a slot
+	// frees as a tunnel closes, such as go's extra HTTP/2 dials or an npm that exits. Then the client gets the 429, or
+	// 503 if the proxy closed with no reply (its refusals past 64 at once, a restart).
+	for end, wait := time.Now().Add(f.Retry), 100*time.Millisecond; ; wait = min(2*wait, time.Second) {
+		if uc, err = f.dial(r.Context()); err != nil {
+			unavailable()
+			return
+		}
+		fmt.Fprintf(uc, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", r.Host, r.Host)
+		ubuf = bufio.NewReader(uc)
+		resp, err = http.ReadResponse(ubuf, r)
+		if err == nil && (!ops.Full(resp) || time.Now().After(end)) {
+			break
+		}
+		uc.Close()
+		if time.Now().After(end) {
+			unavailable()
+			return
+		}
+		time.Sleep(wait)
 	}
 	defer uc.Close()
-	fmt.Fprintf(uc, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", r.Host, r.Host)
-	ubuf := bufio.NewReader(uc)
-	resp, err := http.ReadResponse(ubuf, r)
-	if err != nil {
-		return
-	}
 	f.saw(resp.Header, sub)
 	head := resp.Proto + " " + resp.Status + "\r\n"
 	if resp.StatusCode != http.StatusOK {

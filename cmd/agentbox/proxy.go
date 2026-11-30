@@ -49,7 +49,7 @@ func cmdProxy(args []string) error {
 		return errors.New("proxy: want exactly the svc-proxy socket from systemd")
 	}
 	send := func(rec map[string]any) error { return audit.Send(proxyAuditSock, rec) }
-	s := &gate.Server{Dir: proxyDir, Name: "proxy", Conns: proxy.MaxConns,
+	s := &gate.Server{Dir: proxyDir, Name: "proxy", Conns: proxy.MaxConns, Busy: proxy.Busy,
 		AgentIDs: func(a string) (uint32, uint32, error) { return uidOf("ag-" + a) }}
 	key := gocache.SumKey
 	if k := os.Getenv("AGENTBOX_TEST_SUMDB"); k != "" { // a gate's fake checksum database; test VMs only

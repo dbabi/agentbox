@@ -415,29 +415,54 @@ func (f *fakeCache) Serve(w io.Writer, task, agent string, req *http.Request) {
 
 func (f *fakeCache) log() []string { f.mu.Lock(); defer f.mu.Unlock(); return slices.Clone(f.calls) }
 
-// Allowlists that don't load (a bad line) fail closed, before rootd; a head over 16 KiB, or one cut short, gets no
-// answer.
+// Allowlists that don't load (a bad line) fail closed, before rootd. A head over 16 KiB gets 431
+// CAP_REACHED{header_bytes}, one that doesn't finish in time 408 CAP_REACHED{header_timeout} (#115); a head cut short
+// is no request and gets no answer.
 func TestFailClosed(t *testing.T) {
 	r := newRig(t, map[string]string{"common.list": "registry.example.com:443 extra\n"})
 	resp, _, _ := r.do(t, "ga", connect("registry.example.com:443"))
 	if d := denied(t, resp, 502, "EGRESS_RESOLVE_FAILED"); d.What != "unavailable" || r.dial.n() != 0 {
 		t.Fatalf("%+v, %d dials", d, r.dial.n())
 	}
-	for _, head := range []string{"CONNECT registry.example.com:443 HTTP/1.1\r\nX: " + strings.Repeat("a", maxHead) + "\r\n\r\n",
-		"CONNECT registry.example.com:443 HTTP/1.1\r\n"} {
-		c, s := pair(t)
+	defer func(d time.Duration) { headTimeout = d }(headTimeout)
+	headTimeout = 300 * time.Millisecond
+	for _, c := range []struct {
+		head, what string
+		status     int
+		closeWrite bool
+	}{
+		{"CONNECT registry.example.com:443 HTTP/1.1\r\nX: " + strings.Repeat("a", 4*maxHead) + "\r\n\r\n", "header_bytes", 431, false},
+		{"CONNECT registry.example.com:443 HTTP/1.1\r\nX: a\r\n", "header_timeout", 408, false},
+		{"CONNECT registry.example.com:443 HTTP/1.1\r\n", "", 0, true},
+	} {
+		cl, s := pair(t)
 		done := make(chan struct{})
 		go func() { r.s.Serve(tid, "ga", s); close(done) }()
-		io.WriteString(c, head)
-		c.(*net.TCPConn).CloseWrite()
+		go func() {
+			io.WriteString(cl, c.head)
+			if c.closeWrite {
+				cl.(*net.TCPConn).CloseWrite()
+			}
+		}()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
 			t.Fatal("Serve waited past the head limit")
 		}
-		c.SetReadDeadline(time.Now().Add(time.Second))
-		if b, _ := io.ReadAll(c); len(b) != 0 {
-			t.Fatalf("an answer to a bad head: %q", b)
+		cl.SetReadDeadline(time.Now().Add(time.Second))
+		b, _ := io.ReadAll(cl)
+		if c.what == "" {
+			if len(b) != 0 {
+				t.Fatalf("an answer to a head cut short: %q", b)
+			}
+			continue
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(b)), &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			t.Fatalf("%s: %v (%q)", c.what, err, b)
+		}
+		if d := denied(t, resp, c.status, "CAP_REACHED"); d.What != c.what || d.Limit == nil || r.dial.n() != 0 {
+			t.Fatalf("%s: %+v, %d dials", c.what, d, r.dial.n())
 		}
 	}
 }

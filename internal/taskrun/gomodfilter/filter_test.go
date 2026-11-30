@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"agentbox/internal/ops"
 )
 
 // testCert is a self-signed certificate for names and the pool that trusts it.
@@ -48,12 +50,16 @@ func testCert(t *testing.T, names ...string) (tls.Certificate, *x509.CertPool) {
 // fakeProxy is a task's proxy socket: CONNECT proxy.golang.org:443 tunnels to upstream, GET /_cache/go/... answers
 // from files; it logs every request target.
 type fakeProxy struct {
-	sock     string
-	upstream string
-	files    map[string]string // request target -> body; anything else 404
-	mu       sync.Mutex
-	log      []string
-	connects atomic.Int32
+	sock       string
+	upstream   string
+	files      map[string]string // request target -> body; anything else 404
+	mu         sync.Mutex
+	log        []string
+	connects   atomic.Int32
+	full       atomic.Int32  // refuse this many more connections with 429 CAP_REACHED{connections}, unread
+	refused    atomic.Int32  // connections refused so
+	open, peak atomic.Int32  // cache requests open at once
+	hold       chan struct{} // non-nil: a cache reply waits for it to close
 }
 
 func (p *fakeProxy) seen() []string {
@@ -76,6 +82,12 @@ func (p *fakeProxy) serve(t *testing.T) {
 			}
 			go func() {
 				defer c.Close()
+				if p.full.Add(-1) >= 0 { // the proxy at the task's connection cap (#115)
+					p.refused.Add(1)
+					c.Write(ops.ConnectReply(ops.Deny(ops.CapReached, "connections", ops.Slots{By: "proxy"})))
+					return
+				}
+				p.full.Store(0)
 				br := bufio.NewReader(c)
 				req, err := http.ReadRequest(br)
 				if err != nil {
@@ -95,6 +107,13 @@ func (p *fakeProxy) serve(t *testing.T) {
 					go io.Copy(up, br)
 					io.Copy(c, up)
 					return
+				}
+				n := p.open.Add(1)
+				defer p.open.Add(-1)
+				for m := p.peak.Load(); n > m && !p.peak.CompareAndSwap(m, n); m = p.peak.Load() {
+				}
+				if p.hold != nil {
+					<-p.hold
 				}
 				body, ok := p.files[req.RequestURI]
 				if !ok {
@@ -338,5 +357,54 @@ func TestPrivateAll(t *testing.T) {
 		if _, st := Request(r, "", []string{"mod"}, ""); st != 0 {
 			t.Errorf("%s with no private patterns: %d", p, st)
 		}
+	}
+}
+
+// #115: the proxy socket at the task's connection cap answers 429 CAP_REACHED{connections} at once. The filter asks
+// again, so a live check and a cache request still succeed; it gives up after FullRetry (404, and go falls back); and
+// it keeps at most MaxCache cache requests open, whatever go sends at once.
+func TestFilterFull(t *testing.T) {
+	x := newFixture(t, true)
+	x.p.full.Store(3)
+	if st, b := x.get(t, "/example.com/m/@v/v1.0.0.zip"); st != 200 || b != "zipbytes" || x.p.refused.Load() != 3 {
+		t.Fatalf("past 3 refusals: %d %q, %d refused", st, b, x.p.refused.Load())
+	}
+	defer func(d time.Duration) { FullRetry = d }(FullRetry)
+	FullRetry = 300 * time.Millisecond
+	x.p.full.Store(1 << 30)
+	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 404 || x.p.refused.Load() < 5 {
+		t.Fatalf("a socket that stays full: %d, %d refused", st, x.p.refused.Load())
+	}
+	n, start := x.p.refused.Load(), time.Now()
+	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 404 || x.p.refused.Load() != n+1 || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("after a give-up: %d, %d more refused in %v; want one try", st, x.p.refused.Load()-n, time.Since(start))
+	}
+	x.p.full.Store(0)
+	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 200 {
+		t.Fatalf("a socket with room again: %d", st)
+	}
+	x.p.full.Store(1)
+	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 200 || x.p.refused.Load() != n+2 {
+		t.Fatalf("one refusal after a served reply: %d, want it asked again", st)
+	}
+	x.p.hold = make(chan struct{})
+	var wg sync.WaitGroup
+	for range 3 * MaxCache {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if st, b := x.get(t, "/example.com/m/@v/v1.0.0.zip"); st != 200 || b != "zipbytes" {
+				t.Errorf("%d %q", st, b)
+			}
+		}()
+	}
+	for end := time.Now().Add(5 * time.Second); x.p.open.Load() < MaxCache && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(x.p.hold)
+	wg.Wait()
+	if p := x.p.peak.Load(); p != MaxCache {
+		t.Fatalf("%d cache requests open at once, want %d", p, MaxCache)
 	}
 }

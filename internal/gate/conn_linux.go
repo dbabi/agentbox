@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -124,9 +125,32 @@ func capped(c *net.UnixConn, what string, limit int64) {
 	c.Write(append(denied(nil, d), '\n'))
 }
 
-// MaxConns is how many connections one task's socket serves at once; more wait in the listen backlog. So a task can't
-// fill agentboxd's fd table, which would fail every other task's accept and its dials to rootd.sock.
+// MaxConns is how many connections one task's socket serves at once; a connection past it gets CAP_REACHED{connections}
+// and is closed (#115). So a task can't fill agentboxd's fd table, which would fail every other task's accept and its
+// dials to rootd.sock.
 const MaxConns = 8
+
+// refusing bounds the goroutines that answer connections past a cap, across every task; past it one is just closed.
+var refusing = make(chan struct{}, 64)
+
+// busy is a connection past the cap: the Busy surface or the gate's line, then a moment for the client to finish its
+// request, so its write doesn't fail before it reads the answer (at most 1 s or MaxRequest bytes).
+func (s *Server) busy(t *task, c *net.UnixConn, limit int64) {
+	defer c.Close()
+	if s.Busy != nil {
+		s.Busy(t.id, &fdFree{UnixConn: c}, limit)
+		return
+	}
+	d := ops.Deny(ops.CapReached, "connections", ops.Slots{By: "gate", Limit: &limit})
+	log.Printf("DENY by=gate task=%s code=%s what=connections id=%s", t.id, d.Code, d.ID)
+	c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Write(append(denied(nil, d), '\n')); err != nil {
+		return
+	}
+	c.CloseWrite()
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	io.Copy(io.Discard, io.LimitReader(&fdFree{UnixConn: c}, MaxRequest+1))
+}
 
 // acceptRetry is l.Accept, but it waits out a failure for want of a descriptor or kernel memory (EMFILE, ENFILE,
 // ENOBUFS, ENOMEM), backing off from 5 ms to 1 s as net/http does, so a full fd table never ends a listener for good.
@@ -142,9 +166,9 @@ func acceptRetry(l net.Listener, name string) (net.Conn, error) {
 }
 
 func (s *Server) accept(t *task) {
-	slots := make(chan struct{}, cmp.Or(s.Conns, MaxConns))
+	n := cmp.Or(s.Conns, MaxConns)
+	slots := make(chan struct{}, n)
 	for {
-		slots <- struct{}{} // revoke closes every connection, so a full set always drains
 		c, err := acceptRetry(t.ln, "task "+t.id)
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
@@ -152,21 +176,33 @@ func (s *Server) accept(t *task) {
 			}
 			return
 		}
-		go func() {
-			defer func() { <-slots }()
-			s.serve(t, c.(*net.UnixConn))
-		}()
+		uc := c.(*net.UnixConn)
+		if uid, err := peerUID(uc); err != nil || uid != t.uid { // only that task's agent uid (§2.1)
+			log.Printf("task %s: refused peer uid %d (want %d): %v", t.id, uid, t.uid, err)
+			uc.Close()
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+			go func() {
+				defer func() { <-slots }()
+				s.serve(t, uc)
+			}()
+			continue
+		default:
+		}
+		select {
+		case refusing <- struct{}{}:
+			go func() { defer func() { <-refusing }(); s.busy(t, uc, int64(n)) }()
+		default:
+			uc.Close()
+		}
 	}
 }
 
-// serve is one task connection: only that task's agent uid (§2.1), tagged with the task so revoke closes it.
+// serve is one task connection, past the peer check, tagged with the task so revoke closes it.
 func (s *Server) serve(t *task, c *net.UnixConn) {
 	defer c.Close()
-	uid, err := peerUID(c)
-	if err != nil || uid != t.uid {
-		log.Printf("task %s: refused peer uid %d (want %d): %v", t.id, uid, t.uid, err)
-		return
-	}
 	t.mu.Lock()
 	if t.ended {
 		t.mu.Unlock()

@@ -12,7 +12,8 @@
 #          effect; a floor denial's rule is only in rootd's journal, under its id. With AGENTBOX_TEST_AUDIT_RAW=1 rootd
 #          sends the body unhashed: auditd NACKs the INTENT and no effect runs. An INTENT carrying a secret (secret.set's
 #          drop-class value) or an unhashed gh.* body is NACKed too, and no RESULT can follow it. No refused value is
-#          in the audit dir. Revoke removes the socket. The chain verifies.
+#          in the audit dir. A task that holds its gate socket's 8 connections gets CAP_REACHED{connections} at once
+#          for a ninth, and another task's socket still answers (#115). Revoke removes the socket. The chain verifies.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -132,6 +133,61 @@ rm -f $D/50-gate-test.conf; systemctl daemon-reload
 check "rootd back without the test hooks" 'systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service'
 check "  ... and without an effect a valid file.write is FLOOR_NEVER (rule floor.not_built), no INTENT" 'denied FLOOR_NEVER "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"file.write\",\"params\":{\"path\":\"/srv/gt/a\",\"content\":\"x\"}}" &&
   logged floor.not_built'
+# --- #115: a task's gate socket at its connection cap ---
+cat > /tmp/gate-conns.py <<'PY'
+# gate-conns.py SOCK OTHER: 8 served connections held on SOCK, then a ninth; then one on OTHER, another task's socket
+import json, socket, sys, time
+def conn(p):
+    c = socket.socket(socket.AF_UNIX)
+    c.settimeout(5)
+    c.connect(p)
+    return c
+def line(c):
+    b = b""
+    while not b.endswith(b"\n"):
+        try:
+            d = c.recv(4096)
+        except OSError:
+            break
+        if not d:
+            break
+        b += d
+    return b
+held = []
+for i in range(8):
+    c = conn(sys.argv[1])
+    c.sendall(b"not json\n")
+    if not line(c):
+        print("held", i, "not served")
+        sys.exit(1)
+    held.append(c)
+t0 = time.monotonic()
+c = conn(sys.argv[1])
+c.sendall(b"not json\n")
+r = line(c)
+ms = int((time.monotonic() - t0) * 1000)
+try:
+    rest = c.recv(1)
+except OSError:
+    rest = b"?"
+e = json.loads(r or b"{}")
+err = e.get("error") or {}
+d = err.get("data") or {}
+print("ninth", ms, "id=%s" % json.dumps(e.get("id")), "code=%s" % err.get("code"), d.get("code"), d.get("what"),
+      "limit=%s" % d.get("limit"), "by=%s" % d.get("by"), "next=%s" % d.get("next"), "closed" if rest == b"" else "open")
+o = conn(sys.argv[2])
+o.sendall(b"not json\n")
+print("other", "served" if line(o) else "none")
+PY
+chmod 0644 /tmp/gate-conns.py
+install -d -o agentbox -g ag-gt -m 2750 /run/agentbox-gate/t/G2
+check "register G2 (agent gt): another task's gate socket" '$B gate register --task G2 --agent gt --chain G0'
+check "#115 a task that holds 8 gate connections gets CAP_REACHED{connections} at once for a ninth (id null, limit 8, next retry), which then closes; another task's socket still answers" '
+  runuser -u ag-gt -- python3 /tmp/gate-conns.py $S /run/agentbox-gate/t/G2/gate.sock > /tmp/gate-conns; cat /tmp/gate-conns
+  awk "\$1 == \"ninth\" && \$2 < 1000 && \$3 == \"id=null\" && \$4 == \"code=-32010\" && \$5 == \"CAP_REACHED\" && \$6 == \"connections\" && \$7 == \"limit=8\" && \$8 == \"by=gate\" && \$9 == \"next=retry\" && \$10 == \"closed\" {ok = 1} END {exit !ok}" /tmp/gate-conns &&
+  grep -qx "other served" /tmp/gate-conns'
+check "  ... and agentboxd logged DENY by=gate task=G1 code=CAP_REACHED what=connections" 'journalctl -b -u $U -o cat | grep -q "DENY by=gate task=G1 code=CAP_REACHED what=connections id=dn_"'
+$B gate revoke --task G2 >/dev/null 2>&1; rm -rf /run/agentbox-gate/t/G2
 check "revoke G1: the socket is gone and a connect fails" '$B gate revoke --task G1 && [ ! -e $S ] && ! call "{}"'
 check "the audit chain verifies" '$B audit verify'
 systemctl start multi-user.target

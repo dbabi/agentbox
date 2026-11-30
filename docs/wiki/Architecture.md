@@ -330,6 +330,7 @@ Each service runs as its own Linux user, with only the access it needs.
   A fourth socket reaches the gate in agentboxd.
   rootd creates these sockets for this task only, and revokes them when the task ends.
 - If a broker restarts, the forwarders retry for up to 5 s, then answer `503 BROKER_UNAVAILABLE`.
+  A CONNECT that the proxy refuses as full gets the same 5 s.
 - The task has no DNS: its `resolv.conf` names only `127.0.0.1`, so a direct lookup fails in under 1 s.
 - Go's settings follow the agent's allowlist. npm and pip skip their update checks, and npm skips its audit.
 - `agentbox why`, run inside the task, explains a recent denial and what would unblock it.
@@ -616,8 +617,12 @@ rootd re-checks the agent's list and resolves the name.
 A private, special-purpose or LAN answer refuses the whole name.
 The proxy dials only rootd's addresses, within one 10 s budget, and auditd acknowledges the task's taint before the tunnel opens.
 A plain HTTP request is refused.
-Each task's proxy socket serves 64 connections at once.
-Other task sockets serve 8, but npm keeps up to 15 open to one registry.
+Each task's proxy socket serves 64 connections at once, because npm alone keeps up to 15 open to one registry.
+The gate socket serves 8 connections, and the keys and git sockets 16.
+One more connection gets a `CAP_REACHED` refusal at once, so no client waits on a full socket.
+taskrun's forwarder and Go module filter ask again for 5 s first, so a burst from go or several npm installs passes.
+The filter sends at most 16 module requests at once.
+A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHED` refusal too.
 
 ### The Go module cache
 

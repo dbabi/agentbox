@@ -280,14 +280,12 @@ func (s *Server) Refuse(w http.ResponseWriter, d ops.Denial, status int) {
 
 // Cap is the CAP_REACHED denial a broker (by) gives for an admission limit (#115), and its HTTP status.
 func Cap(by, what string, limit int64) (ops.Denial, int) {
-	st := map[string]int{"body_bytes": http.StatusRequestEntityTooLarge, "decoded_bytes": http.StatusRequestEntityTooLarge,
-		"header_bytes": http.StatusRequestHeaderFieldsTooLarge, "header_timeout": http.StatusRequestTimeout,
-		"read_timeout": http.StatusRequestTimeout, "connections": http.StatusTooManyRequests}[what]
 	var lp *int64
 	if limit > 0 {
 		lp = &limit
 	}
-	return ops.Deny(ops.CapReached, what, ops.Slots{By: by, Limit: lp}), st
+	d := ops.Deny(ops.CapReached, what, ops.Slots{By: by, Limit: lp})
+	return d, ops.Status(d)
 }
 
 // raw is a whole HTTP/1.1 response for d, for a connection refused before net/http reads it.
