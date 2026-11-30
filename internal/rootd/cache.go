@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -272,6 +273,12 @@ func (s *server) writeShares(b budgets.Budgets, all []accounts.Agent) error {
 	sh, err := b.Shares(active)
 	if err != nil {
 		return err
+	}
+	// keys keeps each agent's spend before a split made during the day (#364). The same shares again (a rootd start, a
+	// budget.set that leaves them alone) are no new split, so they keep its time.
+	sh.At = time.Now().UnixMilli()
+	if old, err := budgets.ReadShares(s.sharesPath()); err == nil && old.CapCents == sh.CapCents && maps.Equal(old.Agents, sh.Agents) {
+		sh.At = old.At
 	}
 	return gens.WriteAtomic(s.sharesPath(), sh.JSON(), 0o644)
 }

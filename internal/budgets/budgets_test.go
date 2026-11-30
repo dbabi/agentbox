@@ -2,6 +2,7 @@ package budgets
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +33,45 @@ func TestParse(t *testing.T) {
 	}
 	if r, err := Parse(b.Render()); err != nil || len(r) != len(b) {
 		t.Fatalf("Render does not parse back: %v %v", r, err)
+	}
+}
+
+// #364: each key has its own range, so no reader's arithmetic wraps. Cents stay countable in keys' nanodollars
+// (922337203685 cents is the int64 limit over 1e7), idle days stay within 100 years, and sizes and counts stay at or
+// below 2^50.
+func TestRanges(t *testing.T) {
+	for _, ok := range []string{
+		"keys.day_cap_cents = 922337203685\nkeys.agent_day_share.ga = 922337203685",
+		"keys.trace_cents = 922337203685",
+		"cache.max_idle_days = 36500",
+		"disk.reserve_bytes = 1125899906842624", // 2^50: the gocache gate's "below the reserve, nothing fills"
+		"cache.task_fill_max_files = 1125899906842624",
+	} {
+		if _, err := Parse(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		"keys.day_cap_cents = 1000000000000", // $10 billion: keys' nanodollar share wrapped negative and refused all
+		"keys.trace_cents = 922337203686",
+		"keys.day_cap_cents = 100\nkeys.agent_day_share.ga = 4611686018427387904\nkeys.agent_day_share.gb = 4611686018427387904", // the sum wrapped
+		"cache.max_idle_days = 36501",
+		"cache.max_idle_days = 1000000", // the eviction cutoff wrapped into the future and emptied the cache
+		"cache.agent_max_bytes = 1125899906842625",
+		"cache.task_fill_max_files = 1125899906842625",
+		"git.push_bytes_day = 2000000000000000000",
+	} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+	if _, err := Parse("cache.max_idle_days = 36501"); err == nil || !strings.Contains(err.Error(), "36500") {
+		t.Errorf("the error names no limit: %v", err)
+	}
+	// the shares' sum is checked before each add, so even values Parse refuses can't wrap it below the cap
+	b := Budgets{"keys.day_cap_cents": 100, SharePrefix + "ga": 1 << 62, SharePrefix + "gb": 1 << 62}
+	if _, err := b.Shares([]string{"ga", "gb"}); err == nil || !strings.Contains(err.Error(), "above keys.day_cap_cents") {
+		t.Errorf("two 2^62 shares under a 100 cent cap: %v", err)
 	}
 }
 

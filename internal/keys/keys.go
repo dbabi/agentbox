@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"regexp"
@@ -563,5 +564,14 @@ var CredName = map[string]string{"anthropic": "anthropic-api-key", "openai": "op
 // LocalMaxTokens is the local LLM's max_tokens cap, and what a request that names none gets.
 const LocalMaxTokens = 8192
 
-// Cents is a budget in cents as nanodollars, the ledger's unit.
-func Cents(c int64) int64 { return c * nanosPerCent }
+// Cents is a budget in cents as nanodollars, the ledger's unit. Past the int64 range it saturates: a wrapped limit
+// would refuse every request, or turn its cap off (#364).
+func Cents(c int64) int64 {
+	switch {
+	case c > math.MaxInt64/nanosPerCent:
+		return math.MaxInt64
+	case c < math.MinInt64/nanosPerCent:
+		return math.MinInt64
+	}
+	return c * nanosPerCent
+}

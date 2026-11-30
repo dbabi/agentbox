@@ -95,19 +95,28 @@ func credential(dir, name string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// keysLimits are one request's caps (§6.3): the agent's day share and the box cap from the shares rootd writes, and the
-// trace budget from budgets.toml.
+// keysLimits are one request's caps (§6.3): the agent's day share and the box cap from the shares rootd writes, with
+// every agent's share and when rootd split the cap, and the trace budget from budgets.toml.
 func keysLimits(agent string) (keys.Limits, error) {
-	sh, err := budgets.ReadShares(budgets.SharesPath)
+	return limitsFrom(budgets.SharesPath, budgets.Path, agent)
+}
+
+func limitsFrom(shares, budgetsFile, agent string) (keys.Limits, error) {
+	sh, err := budgets.ReadShares(shares)
 	if err != nil {
 		return keys.Limits{}, err
 	}
-	b, err := budgets.Read(budgets.Path)
+	b, err := budgets.Read(budgetsFile)
 	if err != nil {
 		return keys.Limits{}, err
 	}
 	share, capped := sh.Of(agent)
-	return keys.Limits{Agent: keys.Cents(share), Capped: capped, Trace: keys.Cents(b.Get("keys.trace_cents")), Box: keys.Cents(sh.CapCents)}, nil
+	lim := keys.Limits{Agent: keys.Cents(share), Capped: capped, Trace: keys.Cents(b.Get("keys.trace_cents")), Box: keys.Cents(sh.CapCents),
+		Split: map[string]int64{}, SplitAt: sh.At}
+	for a, c := range sh.Agents {
+		lim.Split[a] = keys.Cents(c)
+	}
+	return lim, nil
 }
 
 // readList is a file's non-comment lines; a missing file is none.
