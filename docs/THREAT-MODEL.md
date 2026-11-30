@@ -67,7 +67,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | The attach output filter passes a charset switch (`ESC %`), after which some terminals obey control codes it doesn't see, such as a clipboard write. Of the terminal report requests, it drops only `CSI c`, `n` and `t`: a version query still gets an answer | Issue #210 |
 | Root can always remove confinement: after a root-level flush, brokers are unconfined for up to 60 s, until the next `fwcheck` | |
 | The host firewall accepts everything on `tailscale0`: once Tailscale runs, every listener on the box is open to every device on the tailnet | |
-| With no `--ssh-from`, SSH is open on every interface to the private ranges, `100.64.0.0/10` and IPv6 link-local. ISPs also use `100.64.0.0/10` for carrier-grade NAT, so on such an uplink other customers can reach SSH | `--ssh-from` with your LAN only; issue #219 |
+| With no `--ssh-from`, SSH is open on every interface to the private ranges and IPv6 link-local: any device on the LAN can reach it | `--ssh-from` with your LAN only |
 | One duplicate `gh.*` comment or PR, if a human re-approves an indeterminate op whose first POST landed late | |
 | One GitHub token serves every agent, and GitHub's rate limit is per account: reads by many agents, or the account's own use, can reach it, and writes then wait too | Per-agent `git.gh_reads_hour`, and reads stop while fewer than 500 requests are left; v2: one token or GitHub App installation per agent |
 | Until laptop signatures land, approving a remote write, a merge or a PR is an `agentbox-admin` call on `rootd-admin.sock`: anyone with the admin login approves, and nothing binds the approval to what the human read | Issue #24: SSHSIG approvals over H |

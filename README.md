@@ -290,7 +290,7 @@ Known limits of what is built today:
 - In `tpm2+tang` mode, an attacker who stays on your LAN with physical access can unlock it too.
 - A signed but malicious package in a plan you approve runs as root at the trial boot. Fallback covers crashes, not hostile code.
 - The admin account is root-equivalent. The seed holds its password hash, so keep the seed private.
-- The host firewall takes SSH only from the address ranges in the seed. By default those are the private LAN ranges, the Tailscale range and link-local. Do not give the box a public IP address.
+- The host firewall takes SSH only from the address ranges in the seed. By default those are the private LAN ranges and link-local. Do not give the box a public IP address.
 - Rootful Docker is unsupported. The ports it publishes bypass the host firewall.
 - There are no automatic security updates.
 - All tasks share the host kernel. A kernel exploit escapes the container.
