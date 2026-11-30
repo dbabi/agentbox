@@ -214,7 +214,8 @@ func (s *server) bind(name, task, agent, id string, args map[string]any) (bindin
 
 // submit stores P for one of pendingOps (§5.2) and answers NEEDS_SIGNATURE at receipt + 2 s. An open ask with the
 // same match key in this task comes back instead of a new one; a key a human denied stays denied in this task; an
-// executed remote write returns its stored result (§5.4 step 5).
+// executed remote write returns its stored result, and a failed one its stored code unless that code's next is retry
+// (§5.4 step 5). An ask past its window is expired, not open.
 func (s *server) submit(o ops.Op, r request, args map[string]any, receipt time.Time) reply {
 	agent, live, _, err := s.taskAgent(r.Task)
 	if err != nil || !live || agent != r.Agent {
@@ -257,6 +258,10 @@ func (s *server) submit(o ops.Op, r request, args map[string]any, receipt time.T
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
 	defer tx.Rollback()
+	// this task's asks past their window end first: neither the match key nor the open count sees them (§5.4 Expiry)
+	if err := expireAsks(tx, r.Task, now); err != nil {
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
+	}
 	// one match key (§5.4 step 5), against this task's rows
 	var prev, pstate string
 	var preason, presult sql.NullString
@@ -266,11 +271,19 @@ func (s *server) submit(o ops.Op, r request, args map[string]any, receipt time.T
 	if err == nil {
 		switch pstate {
 		case "pending", "approved", "executing":
-			tx.Rollback()
+			tx.Commit() // the sweep alone: needsSig then counts the open asks this transaction saw
 			return floorAt(s.needsSig(o.Name, prev, tainted, pexp, true, r.Task), receipt)
 		case "denied":
 			if preason.String == "ASK_DENIED" {
 				return deny(ops.Deny(ops.AskDenied, "", ops.Slots{Op: o.Name, By: "floor", Pending: prev}), "floor.ask_denied")
+			}
+		case "failed":
+			// the write failed: its stored code again, unless that code's next is retry, which allows a new ask
+			code, what, _ := strings.Cut(preason.String, ":")
+			if c, ok := ops.LookupCode(code); ok {
+				if d := ops.Deny(c, what, ops.Slots{Op: o.Name, By: "floor", Pending: prev}); d.Next != ops.Retry {
+					return deny(d, "floor.failed")
+				}
 			}
 		case "executed":
 			var res map[string]any
@@ -438,9 +451,19 @@ func (s *server) approve(id, signer string) reply {
 		return reply{"ok": false, "error": err.Error()}
 	}
 	defer tx.Rollback()
+	// an ask or approval past its window ends expired here too, not only at the task's next ask (§5.4 Expiry)
+	if err := expireAsks(tx, "", now); err != nil {
+		return reply{"ok": false, "error": err.Error()}
+	}
 	var state, nonce string
 	if err := tx.QueryRow(`SELECT state, nonce FROM pending WHERE id=?`, id).Scan(&state, &nonce); err != nil {
 		return reply{"ok": false, "error": "no pending op " + id}
+	}
+	if state == "expired" {
+		if err := tx.Commit(); err != nil {
+			return reply{"ok": false, "error": err.Error()}
+		}
+		return reply{"ok": false, "id": id, "state": state, "reason": "approval_stale", "error": "approval_stale: the ask or its approval expired"}
 	}
 	if state == "pending" {
 		if _, err := tx.Exec(`INSERT INTO used_nonces(nonce, used_at) VALUES(?,?)`, nonce, now); err != nil {
@@ -492,16 +515,81 @@ func (s *server) finalize(id string) {
 	if s.db.QueryRow(`SELECT op FROM pending WHERE id=?`, id).Scan(&op) != nil {
 		return
 	}
+	if f, ok := finalOp(op); ok {
+		s.db.Exec(`UPDATE pending SET op=? WHERE id=?`, f, id)
+	}
+}
+
+// finalOp is P as a final row keeps it (§5.2 Plaintext lifetime): its args with the audit classes applied. false: op
+// does not parse as P.
+func finalOp(op string) (string, bool) {
 	var p pendingP
 	if json.Unmarshal([]byte(op), &p) != nil {
-		return
+		return "", false
 	}
 	o, ok := ops.Lookup(p.Name)
 	if !ok {
-		return
+		return "", false
 	}
 	p.Args = ops.Classify(o.Args, p.Args)
-	s.db.Exec(`UPDATE pending SET op=? WHERE id=?`, string(canonJSON(p)), id)
+	return string(canonJSON(p)), true
+}
+
+// querier is a *sql.DB or a *sql.Tx.
+type querier interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+// expireAsks ends the asks of task (of every task if "") that are past their window (§5.4 Expiry): pending at or
+// after expires_at, or approved and not executing approvalTTL after the approval. Each keeps its P only as a final
+// row does. q is the caller's BEGIN IMMEDIATE, so what it decides next counts no stale ask as open.
+func expireAsks(q querier, task string, now int64) error {
+	where, args := `((state='pending' AND expires_at <= ?) OR (state='approved' AND approved_at <= ?))`, []any{now, now - approvalTTL.Milliseconds()}
+	if task != "" {
+		where, args = where+` AND task=?`, append(args, task)
+	}
+	rows, err := q.Query(`SELECT id, op FROM pending WHERE `+where, args...)
+	if err != nil {
+		return err
+	}
+	stale := map[string]string{}
+	for rows.Next() {
+		var id, op string
+		if err := rows.Scan(&id, &op); err != nil {
+			rows.Close()
+			return err
+		}
+		stale[id] = op
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, op := range stale {
+		if f, ok := finalOp(op); ok {
+			op = f
+		}
+		if _, err := q.Exec(`UPDATE pending SET state='expired', op=? WHERE id=?`, op, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// expireAll is expireAsks over the whole box, in its own transaction: at start and on the refill timer, so
+// pending.list shows no ask past its window either.
+func (s *server) expireAll() {
+	tx, err := s.db.Begin()
+	if err == nil {
+		defer tx.Rollback()
+		if err = expireAsks(tx, "", time.Now().UnixMilli()); err == nil {
+			err = tx.Commit()
+		}
+	}
+	if err != nil {
+		log.Printf("ask expiry: %v", err)
+	}
 }
 
 // refusal is an execution that stops before its effect: the row ends refused with code, and the admin sees why.
@@ -692,9 +780,7 @@ func (s *server) opState(id string) (intent bool, status string, err error) {
 // every executing row with no INTENT is refused (nothing ran), and one with a RESULT takes its state. A row with an
 // INTENT and no RESULT needs agentbox-git, which starts after rootd, so reconcileBrokers finishes it.
 func (s *server) reconcileStart() {
-	now := time.Now().UnixMilli()
-	s.db.Exec(`UPDATE pending SET state='expired' WHERE (state='approved' AND approved_at <= ?) OR (state='pending' AND expires_at <= ?)`,
-		now-approvalTTL.Milliseconds(), now)
+	s.expireAll()
 	for _, id := range s.pendingIDs("executing") {
 		intent, status, err := s.opState(id)
 		switch {

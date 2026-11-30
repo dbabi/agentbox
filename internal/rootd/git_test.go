@@ -387,6 +387,142 @@ func TestGitRecheckAndCaps(t *testing.T) {
 	}
 }
 
+// §5.4 Expiry (F1.17, #362; #349 keeps this test): an ask past expires_at, or an approval that did not start executing
+// within 15 min, is expired, not open. Expired asks hold no open slot, so after 3 a 4th still asks; a resubmission of
+// one is a new ask; approve answers approval_stale and ends the row expired; the box-wide sweep (at start and on the
+// refill timer) takes stale asks off pending.list. An expired row keeps its body only as a hash.
+func TestGitAskExpiry(t *testing.T) {
+	g := newGitRig(t)
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
+	ask := func(n int) ops.Denial {
+		args := map[string]any{"remote": "origin", "number": n, "body": "words that expire"}
+		return denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))
+	}
+	// age moves the clocks of the rows that match 16 min back, past both windows
+	age := func(where string, args ...any) {
+		const d = 16 * 60 * 1000
+		if _, err := g.s.db.Exec(`UPDATE pending SET created_at=created_at-?, expires_at=expires_at-?, approved_at=approved_at-? WHERE `+where,
+			append([]any{d, d, d}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expired := func(ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			var st, op string
+			g.s.db.QueryRow(`SELECT state, op FROM pending WHERE id=?`, id).Scan(&st, &op)
+			if st != "expired" || strings.Contains(op, "words that expire") || !strings.Contains(op, `"sha256"`) {
+				t.Errorf("%s: %s %s", id, st, op)
+			}
+		}
+	}
+	left := func(d ops.Denial) int64 {
+		if d.Code != "NEEDS_SIGNATURE" || d.AsksLeft == nil {
+			return -1
+		}
+		return *d.AsksLeft
+	}
+	var old []string
+	for n := 1; n <= 3; n++ {
+		old = append(old, ask(n).ID)
+	}
+	// two expire: the open one asked again comes back, and its asksLeft counts only itself open
+	age("id IN (?,?)", old[0], old[1])
+	if d := ask(3); d.ID != old[2] || left(d) != 2 {
+		t.Fatalf("the open ask, with 2 expired beside it: %s", d.JSON())
+	}
+	age("id=?", old[2])
+	d4 := ask(4)
+	if left(d4) != 2 {
+		t.Fatalf("a 4th ask after 3 expired ones: %s", d4.JSON())
+	}
+	d1 := ask(1)
+	if left(d1) != 1 || d1.ID == old[0] {
+		t.Fatalf("a resubmission of an expired ask: %s, the expired one %s", d1.JSON(), old[0])
+	}
+	expired(old...)
+	// approve, with no ask in between: the ask is past its window, so approval_stale, and the row ends expired
+	age("id=?", d4.ID)
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d4.ID}, "boxadmin:admin"); ap["reason"] != "approval_stale" || g.execs() != 0 {
+		t.Fatalf("approve of an expired ask: %v, %d execs", ap, g.execs())
+	}
+	expired(d4.ID)
+	// an approval that never started executing, and another task's stale ask: the sweep at start expires both, as the
+	// refill timer does, so pending.list shows neither
+	g.s.db.Exec(`UPDATE pending SET state='approved', signer='boxadmin:admin', approved_at=? WHERE id=?`, time.Now().UnixMilli(), d1.ID)
+	age("id=?", d1.ID)
+	mine := g.task
+	g.task, _ = g.startTask(t)
+	d5 := ask(5)
+	age("id=?", d5.ID)
+	g.task = mine
+	g.s.reconcileStart()
+	if l, _ := g.s.pendingAdmin(request{Op: "pending.list"}, "")["pending"].([]pendingRow); len(l) != 0 {
+		t.Fatalf("pending.list after the sweep: %v", l)
+	}
+	expired(d1.ID, d5.ID)
+}
+
+// §5.4 step 5 (F1.57, #362; #349 keeps this test): a resubmission of a write that failed gets the stored code back, by
+// the floor, with no new ask and no alert, unless that code's next is retry: then it is a new ask, counted against
+// the caps. One case per REMOTE_REJECTED what, plus a STALE and a code with no what.
+func TestGitFailedResubmission(t *testing.T) {
+	g := newGitRig(t)
+	cases := []struct {
+		fail   map[string]any // agentbox-git's exec reply, besides ok:false
+		reason string
+		next   ops.Next
+	}{
+		{map[string]any{"what": "pr_exists"}, "REMOTE_REJECTED:pr_exists", ops.Fix},
+		{map[string]any{"what": "no_commits"}, "REMOTE_REJECTED:no_commits", ops.Fix},
+		{map[string]any{"what": "ruleset"}, "REMOTE_REJECTED:ruleset", ops.Stop},
+		{map[string]any{"what": "not_found"}, "REMOTE_REJECTED:not_found", ops.Human},
+		{map[string]any{"what": "other"}, "REMOTE_REJECTED:other", ops.Human},
+		{map[string]any{"what": "rate_limited"}, "REMOTE_REJECTED:rate_limited", ops.Retry},
+		{map[string]any{"what": "unreachable"}, "REMOTE_REJECTED:unreachable", ops.Retry},
+		{map[string]any{"stale": "ref_moved"}, "STALE:ref_moved", ops.Fix},
+		{map[string]any{}, "EFFECT_FAILED", ops.Human},
+	}
+	pr := map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"}
+	for _, c := range cases {
+		g.task, _ = g.startTask(t) // a fresh task, with its own budget of 3
+		g.gitFn = func(m map[string]any) (map[string]any, error) {
+			if m["call"] != "exec" {
+				return g.fakeGit(m)
+			}
+			rep := map[string]any{"ok": false, "detail": "POST: 422 github-text"}
+			for k, v := range c.fail {
+				rep[k] = v
+			}
+			return rep, nil
+		}
+		d := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
+		if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "failed" || ap["reason"] != c.reason {
+			t.Fatalf("%s: approve: %v", c.reason, ap)
+		}
+		alerts := len(g.alerts)
+		again := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
+		var used, rows int
+		g.s.db.QueryRow(`SELECT asks_used FROM task_registry WHERE task=?`, g.task).Scan(&used)
+		g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=?`, g.task).Scan(&rows)
+		code, what, _ := strings.Cut(c.reason, ":")
+		if c.next == ops.Retry {
+			if again.Code != "NEEDS_SIGNATURE" || again.ID == d.ID || used != 2 || rows != 2 || len(g.alerts) != alerts+1 {
+				t.Errorf("%s: the resubmission: %s, %d asks used, %d rows, %d alerts (was %d)", c.reason, again.JSON(), used, rows, len(g.alerts), alerts)
+			}
+			continue
+		}
+		if again.Code != code || again.What != what || again.Next != c.next || again.By != "floor" || code == "STALE" && again.Pending != d.ID ||
+			used != 1 || rows != 1 || len(g.alerts) != alerts || strings.Contains(string(again.JSON()), "github-text") {
+			t.Errorf("%s: the resubmission: %s, %d asks used, %d rows, %d alerts (was %d)", c.reason, again.JSON(), used, rows, len(g.alerts), alerts)
+		}
+	}
+	// each failure's DENY record goes out on its own goroutine: let them land before auditd closes
+	for i := 0; i < 100 && strings.Count(g.chain(), `"type":"DENY"`) < len(cases); i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // push.report (§6.3): a tainted task's push taints the refs it updates before git moves them; a clean one taints
 // nothing; an ended task gets task_ended.
 func TestPushReport(t *testing.T) {
@@ -520,7 +656,9 @@ func TestGitUnknownReconciled(t *testing.T) {
 	if err := g.s.db.QueryRow(`SELECT id FROM pending WHERE task=? AND state='pending'`, g.task).Scan(&re); err != nil {
 		t.Fatalf("no re-offer: %v", err)
 	}
-	g.s.db.Exec(`UPDATE pending SET state='expired' WHERE id=?`, re)
+	// the re-offer's 15 min pass with rootd running (the task's rows age together, so their order holds): the
+	// resubmission finds it expired
+	g.s.db.Exec(`UPDATE pending SET created_at=created_at-960000, expires_at=expires_at-960000 WHERE task=?`, g.task)
 	d2 := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))
 	var bound string
 	g.s.db.QueryRow(`SELECT bound FROM pending WHERE id=?`, d2.ID).Scan(&bound)

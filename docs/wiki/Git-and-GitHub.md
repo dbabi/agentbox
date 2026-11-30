@@ -85,6 +85,7 @@ A task can have 3 asks open at once, and its ask budget (3 by default) counts ev
   If rootd restarts while a write is in flight, it asks the git service to find the write on GitHub by that marker, or the branch by its commit, and records the result. It never sends the write again.
   If nothing is found, the operation becomes `indeterminate`, and a new pending operation with the same marker waits for you.
 - **GitHub's own answers stay out of tasks.** A refusal reaches the task as `REMOTE_REJECTED` with a short reason, such as `pr_exists`. GitHub's text goes only to the audit log.
+  The same request sent again gets the same answer and no new ask, unless GitHub was unreachable or rate limited.
 
 ## Taint and git
 
