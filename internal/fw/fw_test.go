@@ -68,7 +68,11 @@ func TestRender(t *testing.T) {
 	for _, w := range []string{"tcp dport 43000-45999 ct state new meta skuid . tcp dport @port_allow accept",
 		"ct direction original ct state established accept", "1879048192-2013265919", "::ffff:0:0/96, 64:ff9b:1::/48",
 		"type filter hook input priority filter; policy drop;", "tcp dport 22 ip saddr @ssh_from4 accept",
-		"set ssh_from6  { typeof ip6 saddr; flags interval; elements = { fc00::/7, fe80::/10 } }"} {
+		"set ssh_from6  { typeof ip6 saddr; flags interval; elements = { fc00::/7, fe80::/10 } }",
+		// the default SSH sources leave out 100.64.0.0/10, which ISPs also use for carrier-grade NAT; the tailnet's
+		// addresses come from it, but its traffic arrives on tailscale0 (#219)
+		"set ssh_from4  { typeof ip saddr; flags interval; elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } }",
+		`iifname "tailscale0" accept`} {
 		if !strings.Contains(r, w) {
 			t.Errorf("ruleset lacks %q", w)
 		}
