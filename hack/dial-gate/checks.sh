@@ -62,8 +62,10 @@ ended() { $A task list | python3 -c 'import json,sys; sys.exit(not [t for t in j
 # which agentbox-keys sends on to api.anthropic.com; prints the reply's status and curl's total seconds
 post() { rm -f $WS/dg/.dg-out; $A task new --agent dg --cli sh --deadline 5m < $D/post.sh > $D/new.out || { cat $D/new.out; return 1; }
   t=$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $D/new.out)
-  i=0; until [ -e $WS/dg/.dg-out ]; do i=$((i+1)); [ $i -lt 3000 ] || { echo "task $t: no result" >&2; return 1; }; sleep 0.1; done
-  i=0; until ended "$t"; do i=$((i+1)); [ $i -lt 300 ] || break; sleep 0.1; done
+  i=0; until [ -e $WS/dg/.dg-out ]; do i=$((i+1)); [ $i -lt 1500 ] || { echo "task $t: no result" >&2; return 1; }
+    # a task that ended without writing it (it never started, say) fails the step now, not after the wait
+    [ $((i % 10)) != 0 ] || ! ended "$t" || [ -e $WS/dg/.dg-out ] || { echo "task $t ended with no result" >&2; return 1; }; sleep 0.2; done
+  i=0; until ended "$t"; do i=$((i+1)); [ $i -lt 150 ] || break; sleep 0.2; done
   cat $WS/dg/.dg-out; }
 # resets: the packets that reached 192.88.96.3:443, where nothing listens: a dialer's SYN there gets a reset
 resets() { ip netns exec dg-up nft list chain inet dg input | sed -n 's/.*counter packets \([0-9]*\) .*/\1/p'; }
