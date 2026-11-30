@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -56,16 +57,21 @@ func (b *box) up() {
 	if b.s != nil {
 		b.s.Close()
 	}
+	b.s = b.server()
+	if err := b.s.Start(); err != nil {
+		b.t.Fatalf("Start: %v", err)
+	}
+}
+
+// server is a new auditd process on the box's directory, not started yet.
+func (b *box) server() *Server {
 	var files Sealer = &Files{Dir: b.dir, UID: os.Getuid(), GID: os.Getgid(), Crash: b.hook}
 	if b.sealer != nil {
 		files = b.sealer(files)
 	}
-	b.s = &Server{Dir: b.dir, Seal: files, SegmentBytes: 2048, ReserveBytes: 1 << 20, Crash: b.hook, BootID: b.bootID,
+	return &Server{Dir: b.dir, Seal: files, SegmentBytes: 2048, ReserveBytes: 1 << 20, Crash: b.hook, BootID: b.bootID,
 		Wall: func() int64 { b.wall += 10; return b.wall }, Boot: func() int64 { b.boot += 10; return b.boot },
 		Avail: func() (uint64, error) { return b.avail, nil }, Logf: b.t.Logf}
-	if err := b.s.Start(); err != nil {
-		b.t.Fatalf("Start: %v", err)
-	}
 }
 
 // settle is the daemon's Settle after READY=1: an error only logs, as each record tries again.
@@ -1212,4 +1218,217 @@ func TestSnapshotUndoRecords(t *testing.T) {
 		t.Fatalf("restored workspace: want the snapshot's taint at a new epoch, got %+v", r)
 	}
 	b.verify()
+}
+
+// fill sends records from p until segment n is the newest.
+func (b *box) fill(p, rec string, n uint64) {
+	b.t.Helper()
+	for i := 0; b.newest() < n; i++ {
+		if i > 200 {
+			b.t.Fatalf("no rotation into %s: the newest is %s", SegName(n), SegName(b.newest()))
+		}
+		b.ok(p, rec)
+	}
+}
+
+// alerts is the reason of each alert record in the chain, in chain order.
+func (b *box) alerts() []string {
+	b.t.Helper()
+	ns, err := Segments(b.dir)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	var out []string
+	for _, n := range ns {
+		data, err := os.ReadFile(filepath.Join(b.dir, SegName(n)))
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		for _, l := range strings.Split(string(data), "\n") {
+			var r Record
+			var a struct{ Reason string }
+			if json.Unmarshal([]byte(l), &r) == nil && r.Type == TypeAlert && json.Unmarshal(r.Body, &a) == nil {
+				out = append(out, a.Reason)
+			}
+		}
+	}
+	return out
+}
+
+// #211 R84: segment numbers outgrow six digits. seg-1000000.jsonl follows seg-999999.jsonl, and a name SegName does not
+// give (more zeros, fewer digits, a number past uint64) is no segment, so it cannot alias one.
+func TestSegmentsPastSixDigits(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"seg-999999.jsonl", "seg-1000000.jsonl", "seg-0000001.jsonl", "seg-00001.jsonl", "seg-99999999999999999999.jsonl"} {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ns, err := Segments(dir); err != nil || !slices.Equal(ns, []uint64{999999, 1000000}) {
+		t.Fatalf("Segments: %v %v, want [999999 1000000]", ns, err)
+	}
+	// a chain numbered up to seg-999999 rotates into seg-1000000, and a restart goes on in it
+	b := newBox(t)
+	rec := `{"type":"TAINT","subject":"task:T1","source":"s"}`
+	b.fill("proxy", rec, 2)
+	b.s.Close()
+	for i, n := range []uint64{999998, 999999} {
+		p := filepath.Join(b.dir, SegName(uint64(i+1)))
+		unlock(t, p) // +i and +a forbid the rename
+		if err := os.Rename(p, filepath.Join(b.dir, SegName(n))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.start()
+	b.fill("proxy", rec, 1000000)
+	seq := b.ok("proxy", rec).Seq
+	b.start()
+	if r := b.ok("proxy", rec); r.Seq != seq+1 {
+		t.Fatalf("after the restart: seq %d, want %d", r.Seq, seq+1)
+	}
+	if rep := b.verify(); rep[len(rep)-1].Seg != 1000000 || rep[len(rep)-1].Closed {
+		t.Fatalf("want the chain to end in an open %s: %+v", SegName(1000000), rep)
+	}
+}
+
+// #211 R86: rootd stopped after it renamed seg-000001 into place, before +a, or its +a failed. A start that finds seg 1
+// with no record asks for audit.create again (it is idempotent, and sets the +a) before it writes the open.
+func TestEmptyFirstSegmentCreatedAgain(t *testing.T) {
+	b := newBox(t)
+	b.dir = tempDir(t)
+	down, calls := true, 0
+	b.sealer = func(s Sealer) Sealer { return rootdDown{s, &down, &calls} }
+	b.up() // a box's first start: it makes taint.db, and seg 1 waits for rootd
+	b.s.Close()
+	p := filepath.Join(b.dir, SegName(1))
+	if err := os.WriteFile(p, nil, 0o640); err != nil { // what createSeg leaves when it stops after the rename
+		t.Fatal(err)
+	}
+	down, calls = false, 0
+	b.start()
+	if calls != 1 {
+		t.Fatalf("rootd calls in a start on an empty seg 1: %d, want 1 (audit.create)", calls)
+	}
+	b.ok("proxy", `{"type":"TAINT","subject":"task:T1","source":"s"}`)
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl, err := getFlags(f)
+	f.Close()
+	if runtime.GOOS == "linux" && (err != nil || fl&flagAppend == 0) {
+		t.Fatalf("seg 1 takes records without +a: flags %#x (%v)", fl, err)
+	}
+	b.verify()
+}
+
+// #211 R87: taint.db holds the taint the chain records. auditd does not start when taint.db is missing or empty beside
+// a chain, which would clear every taint; restored with its chain, it starts and the taint is still there.
+func TestTaintDBMissingBesideChain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lose func(db string) error
+	}{
+		{"missing", os.Remove},
+		{"zero bytes", func(db string) error { return os.Truncate(db, 0) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBox(t)
+			b.ok("proxy", `{"type":"TAINT","subject":"workspace:alice#1","source":"x"}`)
+			b.s.Close() // the last connection's close checkpoints the WAL into taint.db
+			db := filepath.Join(b.dir, "taint.db")
+			saved, err := os.ReadFile(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range []string{"-wal", "-shm"} {
+				if err := os.Remove(db + x); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+			}
+			if err := tc.lose(db); err != nil {
+				t.Fatal(err)
+			}
+			s := b.server()
+			err = s.Start()
+			s.Close()
+			if err == nil || !strings.Contains(err.Error(), "restore taint.db together with its chain") {
+				t.Fatalf("Start with taint.db %s beside a chain: %v, want a refusal", tc.name, err)
+			}
+			if err := os.WriteFile(db, saved, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			b.start()
+			if r := b.taint("workspace:alice#1"); !r.Tainted || r.Epoch != 1 {
+				t.Fatalf("after the restore: %+v, want tainted at epoch 1", r)
+			}
+		})
+	}
+}
+
+// #211 R88: an alert raised while the chain can take no record waits for it, then goes in ahead of the next record:
+// disk-full mode found at start, and disk_ok while a new boot's seal waits for rootd.
+func TestAlertsWaitForTheChain(t *testing.T) {
+	b := newBox(t)
+	b.ok("proxy", `{"type":"TAINT","subject":"task:T1","source":"s"}`)
+	b.avail = 1000 // below the reserve when auditd starts again
+	b.start()
+	if got := b.alerts(); !slices.Equal(got, []string{"disk_full"}) {
+		t.Fatalf("alerts after a start in disk-full mode: %q, want [disk_full]", got)
+	}
+	b.ok(rootdProducer, `{"type":"INTENT","opId":"op-r","name":"agent.remove","origin":"admin","signer":"boxadmin:ssh","args":{"name":"bob"}}`)
+	b.bootID = "boot-2"
+	down, calls := true, 0
+	b.sealer = func(s Sealer) Sealer { return rootdDown{s, &down, &calls} }
+	b.up() // a new boot: the start writes close, and the seal waits for rootd
+	b.avail = 10 << 30
+	b.nack("proxy", `{"type":"TAINT","subject":"task:T2","source":"s"}`, CodeUnavailable)
+	down = false
+	b.ok("proxy", `{"type":"TAINT","subject":"task:T2","source":"s"}`)
+	if got := b.alerts(); !slices.Equal(got, []string{"disk_full", "disk_full", "disk_ok"}) {
+		t.Fatalf("alerts: %q, want [disk_full disk_full disk_ok]", got)
+	}
+	b.verify()
+}
+
+// #211 R89: the newest segment must follow the close of the one before it, as verify reads them. auditd does not start
+// on another chain's segment in its place, sealed or open, and rootd does not seal one.
+func TestNewestFollowsTheClose(t *testing.T) {
+	other := newBox(t) // another box: its chain is consistent on its own
+	other.fill("proxy", `{"type":"TAINT","subject":"task:O1","source":"o"}`, 2)
+	other.s.Close()
+	for _, n := range []uint64{1, 2} { // the other chain's sealed seg 1, and its open seg 2
+		foreign, err := os.ReadFile(filepath.Join(other.dir, SegName(n)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := newBox(t)
+		b.fill("proxy", `{"type":"TAINT","subject":"task:T1","source":"s"}`, 2)
+		b.s.Close()
+		p := filepath.Join(b.dir, SegName(2))
+		unlock(t, p)
+		if err := os.WriteFile(p, foreign, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		s := b.server()
+		err = s.Start()
+		s.Close()
+		if err == nil {
+			t.Fatalf("auditd started with the other chain's %s as its newest segment", SegName(n))
+		}
+		t.Logf("other chain's %s: %v", SegName(n), err)
+		if n != 1 {
+			continue
+		}
+		sc, err := ScanSegment(foreign, "", 0, false)
+		if err != nil || !sc.Closed {
+			t.Fatalf("%v %+v", err, sc)
+		}
+		if err := (&Files{Dir: b.dir, UID: os.Getuid(), GID: os.Getgid()}).Seal(2, sc.LastHash); err == nil {
+			t.Fatal("rootd sealed a segment that does not follow the close before it")
+		}
+		if _, err := os.Stat(filepath.Join(b.dir, SegName(3))); err == nil {
+			t.Fatal("the refused seal created the next segment")
+		}
+	}
 }
