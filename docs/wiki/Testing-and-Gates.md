@@ -141,7 +141,7 @@ caffeinate -i hack/fuzz-all.sh 24h
 - A crash input lands in its package's `testdata/fuzz/<test>/`. Commit it with the fix, so it stays a regression test.
 - On a Mac, `caffeinate -i` keeps the machine from idle sleep. Keep it on power with the lid open.
 
-The `fuzz` workflow in CI runs every fuzz test every night, each in its own job. The jobs run in rounds of 9, and the rounds share the day. Each test fuzzes for 24 hours divided by the number of rounds, less 15 minutes, and at most 5 h 30 min. So 63 tests run in 7 rounds of 3 h 10 min, about 22 hours. When a new test adds a round, every test gets less time, and a run still fits in a day. The `targets` job's log shows the minutes. A manual run can set the minutes per test. A run that is still going when the next night starts makes that run wait, so two runs never hold runners at once. Each job runs `hack/fuzz-job.sh`. A crash fails that job and uploads the crash input. Each job restores its test's corpus from the last run, and saves it at the end. Its log shows the corpus size at the start and the end, and the CPU seconds, even when the fuzz test fails.
+The `fuzz` workflow in CI runs every fuzz test every night, each in its own job. The jobs run in rounds of 9, and the rounds share the day. Each test fuzzes for 24 hours divided by the number of rounds, less 15 minutes, and at most 5 h 30 min. So 63 tests run in 7 rounds of 3 h 10 min, about 22 hours. When a new test adds a round, every test gets less time, and a run still fits in a day. The `targets` job's log shows the minutes. A manual run can set the minutes per test. A run that is still going when the next night starts makes that run wait, so two runs never hold runners at once. Each job runs `hack/fuzz-job.sh`. Its name is its test and package dir, such as `FuzzRequest (internal/rootd)`, because two packages can have fuzz tests of the same name. A crash fails that job. The job then runs the test once more on each new input, alone, and its log says whether the input failed again (a crash) or passed (a hang). Then it uploads the package's `testdata/fuzz/<test>/` as the artifact `crasher-<dir>-<test>`, with each `/` in the dir as `-`. Each job restores its test's corpus from the last run, and saves it at the end. Its log shows the corpus size at the start and the end, and the CPU seconds, even when the fuzz test fails.
 
 ### The 24 h gate
 
@@ -154,7 +154,7 @@ Runs that count are `hack/fuzz-all.sh` runs whose `summary.txt` names the commit
 
 A job that fails with `context deadline exceeded` and writes no crash input is not a crash, and its CPU time counts. Go 1.26.11's fuzzer can end a run with that error when the fuzz time runs out (golang/go#75804). So `hack/fuzz-job.sh` passes such a job with a warning. A job that ends this way but wrote or logged a crash input fails, as a crash does (issue #337).
 
-A worker hang (`fuzzing process hung or terminated unexpectedly`) fails its job and uploads its input, as a crash does. Until its cause is found, a hang counts as a crash for the gate, and its CPU time does not count (issue #367).
+A worker hang (`fuzzing process hung or terminated unexpectedly`) fails its job and uploads its input, as a crash does. A fuzz worker exits when one call runs for over 10 seconds, and Go records the input it was on. Replayed alone, a hang's input passes, so the job's log tells a hang from a crash. Until its cause is found, a hang counts as a crash for the gate, and its CPU time does not count (issue #367).
 
 No commit has met the gate yet.
 

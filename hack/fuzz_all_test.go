@@ -1,9 +1,12 @@
 package hack
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -260,20 +263,105 @@ func TestFuzzWorkflowDay(t *testing.T) {
 			t.Errorf("a dispatch's %q minutes passed", in)
 		}
 	}
-	n := 0
-	filepath.WalkDir("..", func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() && strings.HasPrefix(d.Name(), ".") && p != ".." {
-			return filepath.SkipDir
-		}
-		if strings.HasSuffix(p, "_test.go") {
-			b, _ := os.ReadFile(p)
-			n += len(regexp.MustCompile(`(?m)^func Fuzz\w*\(\w+ \*testing\.F\)`).FindAll(b, -1))
-		}
-		return nil
-	})
+	l, _ := fuzzTargets(t)
+	n := len(l)
 	mins, _, err := minutes(n, "")
 	t.Logf("%d targets, %d at a time: %d min each a night", n, par, mins)
 	if n == 0 || err != nil || mins < 125 {
 		t.Fatalf("%d targets, %d at a time get %d min each a night, so three nights give under 24 CPU-hours: %v", n, par, mins, err)
+	}
+}
+
+// fuzzTargets reads the repo's fuzz tests from the source, as the "<package> <target>" lines hack/fuzz-all.sh -l prints,
+// and each one's package dir in the repo.
+func fuzzTargets(t *testing.T) (l, dirs []string) {
+	filepath.WalkDir("..", func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() && p != ".." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata") {
+			return filepath.SkipDir
+		}
+		if strings.HasSuffix(p, "_test.go") {
+			b, _ := os.ReadFile(p)
+			dir := filepath.ToSlash(filepath.Dir(strings.TrimPrefix(p, "../")))
+			for _, m := range regexp.MustCompile(`(?m)^func (Fuzz\w*)\(\w+ \*testing\.F\)`).FindAllSubmatch(b, -1) {
+				l, dirs = append(l, path.Join("agentbox", dir)+" "+string(m[1])), append(dirs, dir)
+			}
+		}
+		return nil
+	})
+	if len(l) == 0 {
+		t.Fatal("no fuzz tests found")
+	}
+	return l, dirs
+}
+
+// Two pairs of fuzz tests share a name: FuzzRequest in internal/rootd and internal/taskrun/gomodfilter, FuzzValidate
+// in internal/keys and internal/seed. The fuzz workflow names each job and crasher artifact after the test and its
+// package dir, so no two collide (upload-artifact refuses a second artifact of the same name), and the artifact holds
+// only that package's testdata/fuzz/<test>/. The list step runs as GitHub does (bash -e), on the repo's own tests.
+func TestFuzzWorkflowNames(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	y, err := os.ReadFile("../.github/workflows/fuzz.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(re string) []string {
+		m := regexp.MustCompile(re).FindStringSubmatch(string(y))
+		if m == nil {
+			t.Fatalf("fuzz.yml has no match for %s", re)
+		}
+		return m[1:]
+	}
+	script := regexp.MustCompile(`(?m)^ {10}`).ReplaceAllString(find(`(?m)^      - id: list\n        run: \|.*\n((?:          .*\n)+)`)[0], "")
+	job := find(`(?m)^  fuzz:\n(?:    .*\n)*?    name: (.+?)(?: #.*)?\n`)[0]
+	art := find(`(?m)^        uses: actions/upload-artifact@.*\n        with:\n          name: (.+)\n          path: (.+)\n`)
+	targets, dirs := fuzzTargets(t)
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "hack"), 0o755)
+	os.WriteFile(filepath.Join(dir, "hack", "fuzz-all.sh"), []byte("#!/bin/sh\n[ \"$1\" = -l ] && exec cat list\n"), 0o755)
+	os.WriteFile(filepath.Join(dir, "list"), []byte(strings.Join(targets, "\n")+"\n"), 0o644)
+	cmd := exec.Command(bash, "-e", "-c", script)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+filepath.Join(dir, "out"))
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the list step: %v\n%s", err, b)
+	}
+	out, _ := os.ReadFile(filepath.Join(dir, "out"))
+	var matrix []map[string]string
+	if err := json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(out), []byte("matrix=")), &matrix); err != nil || len(matrix) != len(targets) {
+		t.Fatalf("the list step's matrix for %d tests: %v\n%s", len(targets), err, out)
+	}
+	// render fills in a ${{ matrix.<key> }} template as GitHub does
+	re := regexp.MustCompile(`\$\{\{ matrix\.(\w+) \}\}`)
+	render := func(s string, e map[string]string) string {
+		return re.ReplaceAllStringFunc(strings.Trim(s, `'"`), func(k string) string {
+			v, ok := e[re.FindStringSubmatch(k)[1]]
+			if !ok {
+				t.Fatalf("%s: the matrix has no %s", s, k)
+			}
+			return v
+		})
+	}
+	seen := map[string]string{}
+	for i, e := range matrix {
+		pkg, target, _ := strings.Cut(targets[i], " ")
+		if e["pkg"] != pkg || e["target"] != target {
+			t.Fatalf("matrix entry %d is %v, want %s", i, e, targets[i])
+		}
+		if p, want := render(art[1], e), dirs[i]+"/testdata/fuzz/"+target+"/"; p != want {
+			t.Errorf("%s uploads %s, want %s", targets[i], p, want)
+		}
+		a := render(art[0], e)
+		if strings.ContainsAny(a, "\"/:<>|*?\\\r\n") {
+			t.Errorf("%s: upload-artifact refuses the name %q", targets[i], a)
+		}
+		for _, n := range []string{"job " + render(job, e), "artifact " + a} {
+			if other, ok := seen[n]; ok {
+				t.Errorf("%s and %s share the %s", other, targets[i], n)
+			}
+			seen[n] = targets[i]
+		}
 	}
 }
