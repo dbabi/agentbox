@@ -444,7 +444,7 @@ func TestResolveAndRefill(t *testing.T) {
 			}
 			return ""
 		},
-		Flows: func(a netip.Addr, p uint16) (int, error) { cut = append(cut, a.String()); return 1, nil },
+		Flows: func(a netip.Addr, p uint16, _ uint32) (int, error) { cut = append(cut, a.String()); return 1, nil },
 		Deny:  func(svc, entry, reason, detail string) { denied = append(denied, svc+" "+entry+" "+reason+" "+detail) },
 	}
 	resolve := func(svc, host string) (string, []netip.Addr) {
@@ -579,7 +579,7 @@ func TestResolveOwnNetworks(t *testing.T) {
 		"sixto4own.example.com": {a("2002:5db8:d763::1")}, "nat64pub.example.com": {a("64:ff9b::808:808")}}
 	var denied []string
 	s := &Service{DB: db, Dir: dir, Now: time.Now, Clock: fixedClock, Timeout: 10 * time.Minute, Nft: &fakeNft{map[string]map[string]bool{}},
-		Resolver: dns, Flows: func(netip.Addr, uint16) (int, error) { return 0, nil },
+		Resolver: dns, Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil },
 		Own: func() ([]netip.Prefix, error) {
 			return []netip.Prefix{netip.MustParsePrefix("2600:ffff:200::abcd/64"), netip.MustParsePrefix("2600:ffff:300::5/128"),
 				netip.PrefixFrom(own4, 32), netip.MustParsePrefix("127.0.0.1/8"), netip.MustParsePrefix("::1/128"),
@@ -669,7 +669,7 @@ func TestRevocationRetriedAndSlack(t *testing.T) {
 	var cut []string
 	s := &Service{DB: db, Dir: dir, Now: func() time.Time { return now }, Clock: fixedClock, Timeout: 10 * time.Minute, Nft: nft,
 		Resolver: fakeDNS{"a.example.com": {a1}, "b.example.com": {a2}, "ipv4only.arpa": wka}, Route: func(netip.Addr) string { return "" }, Own: noOwn,
-		Flows: func(a netip.Addr, p uint16) (int, error) {
+		Flows: func(a netip.Addr, p uint16, _ uint32) (int, error) {
 			if flowsFail > 0 {
 				flowsFail--
 				return 0, errors.New("conntrack: injected failure")
@@ -716,6 +716,61 @@ func TestRevocationRetriedAndSlack(t *testing.T) {
 	}
 }
 
+// A revocation cuts only the revoked service's flows (#219 R153). keys and git list names that answer one CDN address.
+// Removing one of keys' two entries cuts nothing: the other still answers the address in keys_dst4. Removing the last
+// cuts the address's flows with keys' mark only, and git keeps its element; git's own removal then cuts with git's mark.
+func TestRevocationCutsOnlyItsService(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(Schema); err != nil {
+		t.Fatal(err)
+	}
+	cdn := netip.MustParseAddr("93.184.215.14")
+	type cut struct {
+		addr string
+		port uint16
+		mark uint32
+	}
+	var cuts []cut
+	nft := &fakeNft{map[string]map[string]bool{}}
+	s := &Service{DB: db, Dir: dir, Now: func() time.Time { return time.UnixMilli(1_800_000_000_000) }, Clock: fixedClock,
+		Timeout: 10 * time.Minute, Nft: nft, Route: func(netip.Addr) string { return "" }, Own: noOwn,
+		Resolver: fakeDNS{"a.example.com": {cdn}, "b.example.com": {cdn}, "g.example.com": {cdn}, "ipv4only.arpa": wka},
+		Flows: func(a netip.Addr, p uint16, m uint32) (int, error) {
+			cuts = append(cuts, cut{a.String(), p, m})
+			return 1, nil
+		}}
+	for _, x := range [][2]string{{"keys", "a.example.com"}, {"keys", "b.example.com"}, {"git", "g.example.com"}} {
+		EditList(dir, x[0], Entry{x[1], 443}, true)
+		if _, _, err := s.Resolve(context.Background(), x[0], "", Entry{x[1], 443}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	el := cdn.String() + " . 443"
+	EditList(dir, "keys", Entry{"a.example.com", 443}, false)
+	if res, err := s.Refill(); err != nil || res.Revoked != 0 || len(cuts) != 0 || !nft.sets["keys_dst4"][el] {
+		t.Fatalf("one of keys' two entries removed: %+v %v cuts=%v", res, err, cuts)
+	}
+	EditList(dir, "keys", Entry{"b.example.com", 443}, false)
+	keys := cut{cdn.String(), 443, fw.DstMark("keys_dst4")}
+	if res, err := s.Refill(); err != nil || res.Revoked != 1 || !slices.Equal(cuts, []cut{keys}) {
+		t.Fatalf("keys' last entry removed: %+v %v cuts=%v, want %v", res, err, cuts, keys)
+	}
+	if nft.sets["keys_dst4"][el] || !nft.sets["git_dst4"][el] {
+		t.Fatalf("after keys' removal: %v", nft.sets)
+	}
+	EditList(dir, "git", Entry{"g.example.com", 443}, false)
+	git := cut{cdn.String(), 443, fw.DstMark("git_dst4")}
+	if res, err := s.Refill(); err != nil || res.Revoked != 1 || !slices.Equal(cuts, []cut{keys, git}) || keys.mark == git.mark || git.mark == 0 {
+		t.Fatalf("git's entry removed: %+v %v cuts=%v, want %v then %v", res, err, cuts, keys, git)
+	}
+}
+
 // A wall step moves Now but not the kernel's element timeouts: rootd rebases the rows by the step (same boot only), so
 // a forward step neither expires live elements early nor makes fwcheck see them as alterations, and a backward step
 // never asks nft for an expiry past the timeout.
@@ -736,7 +791,7 @@ func TestRebaseOnClockStep(t *testing.T) {
 	s := &Service{DB: db, Dir: dir, Now: func() time.Time { return now }, Clock: func() (string, int64) { return boot, off },
 		Timeout: 10 * time.Minute, Nft: nft, Resolver: fakeDNS{"a.example.com": {netip.MustParseAddr("93.184.215.14")},
 			"ipv4only.arpa": wka}, Route: func(netip.Addr) string { return "" }, Own: noOwn,
-		Flows: func(netip.Addr, uint16) (int, error) { return 0, nil }}
+		Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil }}
 	EditList(dir, "keys", Entry{"a.example.com", 443}, true)
 	if _, _, err := s.Resolve(context.Background(), "keys", "", Entry{"a.example.com", 443}); err != nil {
 		t.Fatal(err)
