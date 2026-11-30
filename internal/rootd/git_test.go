@@ -1,14 +1,17 @@
 package rootd
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -675,5 +678,307 @@ func TestGitUnknownReconciled(t *testing.T) {
 	g.mu.Unlock()
 	if a, _ := last["args"].(map[string]any); last["call"] != "exec" || a["body"] != "again"+git.Marker(d.ID) {
 		t.Errorf("the exec of the resubmission: %v", last)
+	}
+}
+
+// record is the chain line of id's record of type typ, or "".
+func (g *gitRig) record(typ, id string) string {
+	for _, l := range strings.Split(g.chain(), "\n") {
+		if strings.Contains(l, `"type":"`+typ+`"`) && strings.Contains(l, `"opId":"`+id+`"`) {
+			return l
+		}
+	}
+	return ""
+}
+
+// §5.2 recovery (F1.24, #362): rootd crashes right after auditd ACKs a RESULT, before the row's final state. The
+// restart takes the state from auditd's RESULT, and the row keeps what the effect returned: an executed PR's number
+// and URL, which a resubmission's result comes from, and a failed write's code, which a resubmission gets back.
+func TestGitRecoveryKeepsOutcome(t *testing.T) {
+	g := newGitRig(t)
+	var crash sync.Map // op ids whose RESULT ACK rootd does not live past
+	ack := g.s.audit
+	g.s.audit = func(r map[string]any) error {
+		err := ack(r)
+		if r["type"] == "RESULT" && err == nil {
+			if _, ok := crash.LoadAndDelete(r["opId"]); ok {
+				runtime.Goexit() // the crash: nothing after the ACK runs
+			}
+		}
+		return err
+	}
+	approveCrashing := func(id string) {
+		crash.Store(id, true)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
+		}()
+		<-done
+		var st string
+		if g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st); st != "executing" || g.record("RESULT", id) == "" {
+			t.Fatalf("%s at the crash: %s, RESULT %q", id, st, g.record("RESULT", id))
+		}
+	}
+	pr := map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"}
+	// executed, then the restart's first pass finds the RESULT
+	d := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
+	approveCrashing(d.ID)
+	g.s.reconcileStart()
+	var st string
+	var res sql.NullString
+	g.s.db.QueryRow(`SELECT state, result FROM pending WHERE id=?`, d.ID).Scan(&st, &res)
+	if st != "executed" || !strings.Contains(res.String, `"number":7`) || !strings.Contains(res.String, `"url":"https://github.com/acme/app/pull/7"`) {
+		t.Errorf("after the restart: %s, result %q", st, res.String)
+	}
+	if r := g.op("gh.pr.create", pr); r["ok"] != true || fmt.Sprint(r["result"]) != "map[headOid:"+oidA+" remote:origin]" {
+		t.Errorf("the resubmission after the restart: %v", r)
+	}
+	// failed: a human's approve of the executing row finds the RESULT
+	g.task, _ = g.startTask(t)
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "exec" {
+			return map[string]any{"ok": false, "what": "pr_exists", "detail": "POST: 422 github-text"}, nil
+		}
+		return g.fakeGit(m)
+	}
+	d = denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
+	approveCrashing(d.ID)
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "failed" {
+		t.Errorf("approve of the executing row: %v", ap)
+	}
+	var reason sql.NullString
+	g.s.db.QueryRow(`SELECT reason FROM pending WHERE id=?`, d.ID).Scan(&reason)
+	if again := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr)); reason.String != "REMOTE_REJECTED:pr_exists" ||
+		again.Code != "REMOTE_REJECTED" || again.What != "pr_exists" || again.By != "floor" {
+		t.Errorf("after recovery: reason %q, the resubmission %s", reason.String, again.JSON())
+	}
+	for i := 0; i < 100 && !strings.Contains(g.chain(), `"type":"DENY"`); i++ {
+		time.Sleep(20 * time.Millisecond) // the failure's DENY record goes out on its own goroutine
+	}
+}
+
+// R53 (#222), F2.37: a failed UPDATE (SQLITE_FULL, an I/O error) gives database/sql a nil Result and the error.
+// pending.deny, approve and the execution claim answer an error, rootd does not panic, and nothing runs: the row
+// stays approved after a failed claim, so the next approve runs it once.
+func TestGitFailedUpdate(t *testing.T) {
+	g := newGitRig(t)
+	push := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
+	d := denialOf(t, "repo.push", push, g.op("repo.push", push))
+	call := func(what, op string) (rep reply) {
+		t.Helper()
+		defer func() {
+			if p := recover(); p != nil {
+				t.Errorf("%s with a failing UPDATE: panic: %v", what, p)
+				rep = reply{"panic": p}
+			}
+		}()
+		return g.s.pendingAdmin(request{Op: op, ID: d.ID}, "boxadmin:admin")
+	}
+	state := func() (st string) {
+		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, d.ID).Scan(&st)
+		return st
+	}
+	trigger := func(when string) {
+		g.s.db.Exec(`DROP TRIGGER IF EXISTS full`)
+		if when != "" {
+			if _, err := g.s.db.Exec(`CREATE TRIGGER full BEFORE UPDATE ON pending ` + when + ` BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	trigger("FOR EACH ROW")
+	for _, op := range []string{"pending.deny", "pending.approve"} {
+		if rep := call(op, op); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "disk is full") || state() != "pending" {
+			t.Errorf("%s: %v, row %s", op, rep, state())
+		}
+	}
+	trigger("WHEN NEW.state = 'executing'") // only the claim fails
+	if rep := call("the execution claim", "pending.approve"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "disk is full") ||
+		state() != "approved" || g.execs() != 0 {
+		t.Errorf("the claim: %v, row %s, %d execs", rep, state(), g.execs())
+	}
+	trigger("")
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "executed" || g.execs() != 1 {
+		t.Errorf("approve once the disk has room: %v, %d execs", ap, g.execs())
+	}
+}
+
+// An INTENT auditd doesn't ACK at execution (§5.2, F1.21 and F1.26, #362). NACKed, or never received: nothing ran, and
+// the row ends refused AUDIT_UNAVAILABLE. ACK lost: auditd holds the INTENT, so rootd closes it with RESULT failed
+// AUDIT_UNAVAILABLE and ends the row refused. ACK lost and that RESULT not ACKed either: the row stays executing, and
+// recovery settles it by inspection, never by running it. A submit whose taint.get fails makes no row.
+func TestGitIntentNotAcked(t *testing.T) {
+	g := newGitRig(t)
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
+	var mu sync.Mutex
+	mode := ""
+	ack := g.s.audit
+	g.s.audit = func(r map[string]any) error {
+		mu.Lock()
+		m := mode
+		mu.Unlock()
+		switch {
+		case r["type"] == "INTENT" && m == "nack":
+			return &auditNACK{audit.CodeDiskFull, ""}
+		case r["type"] == "INTENT" && m == "gone":
+			return errors.New("dial unix /run/agentbox-audit/rootd.sock: connect: connection refused")
+		case r["type"] == "INTENT" && (m == "lost" || m == "lost, down"):
+			if err := ack(r); err != nil {
+				t.Errorf("INTENT: %v", err)
+			}
+			return errors.New("no ACK: EOF")
+		case r["type"] == "RESULT" && m == "lost, down":
+			return errors.New("dial unix /run/agentbox-audit/rootd.sock: connect: connection refused")
+		}
+		return ack(r)
+	}
+	set := func(m string) { mu.Lock(); mode = m; mu.Unlock() }
+	ask := func(ref string) string {
+		push := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/" + ref, "oid": oidA}
+		return denialOf(t, "repo.push", push, g.op("repo.push", push)).ID
+	}
+	row := func(id string) (st, reason string) {
+		var r sql.NullString
+		g.s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, id).Scan(&st, &r)
+		return st, r.String
+	}
+	for _, c := range []struct{ mode, result string }{{"nack", ""}, {"gone", ""}, {"lost", "failed"}} {
+		id := ask(c.mode)
+		set(c.mode)
+		ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
+		set("")
+		st, reason := row(id)
+		intent, status, err := g.s.opState(id)
+		if ap["state"] != "refused" || ap["reason"] != "AUDIT_UNAVAILABLE" || st != "refused" || reason != "AUDIT_UNAVAILABLE" || g.execs() != 0 ||
+			err != nil || intent != (c.mode == "lost") || status != c.result {
+			t.Errorf("%s: %v, row %s %s, %d execs, op.get %v %q %v", c.mode, ap, st, reason, g.execs(), intent, status, err)
+		}
+		if c.result != "" && !strings.Contains(g.record("RESULT", id), `"errorCode":"AUDIT_UNAVAILABLE"`) {
+			t.Errorf("%s: RESULT %q", c.mode, g.record("RESULT", id))
+		}
+	}
+	id := ask("down")
+	set("lost, down")
+	ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
+	set("")
+	if st, _ := row(id); ap["ok"] != false || ap["state"] != "executing" || st != "executing" || g.execs() != 0 {
+		t.Fatalf("an INTENT and its RESULT not ACKed: %v, row %s, %d execs", ap, st, g.execs())
+	}
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "reconcile" {
+			return map[string]any{"ok": true, "found": false}, nil
+		}
+		return g.fakeGit(m)
+	}
+	g.s.reconcileStart()
+	g.s.reconcileBrokers()
+	if st, _ := row(id); st != "indeterminate" || g.execs() != 0 || !strings.Contains(g.record("RESULT", id), `"status":"indeterminate"`) {
+		t.Errorf("recovery: row %s, %d execs, RESULT %q", st, g.execs(), g.record("RESULT", id))
+	}
+	// submit: with taint.get failing, AUDIT_UNAVAILABLE, and no row, ask or alert
+	var rows, used int
+	count := func() {
+		g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&rows)
+		g.s.db.QueryRow(`SELECT asks_used FROM task_registry WHERE task=?`, g.task).Scan(&used)
+	}
+	count()
+	r0, u0, a0 := rows, used, len(g.alerts)
+	q := g.s.tasks.query
+	g.s.tasks.query = func(map[string]any) (*auditReply, error) { return nil, errors.New("auditd down") }
+	c := map[string]any{"remote": "origin", "number": 1, "body": "z"}
+	d := denialOf(t, "gh.pr.comment", c, g.op("gh.pr.comment", c))
+	g.s.tasks.query = q
+	count()
+	if d.Code != "AUDIT_UNAVAILABLE" || rows != r0 || used != u0 || len(g.alerts) != a0 {
+		t.Errorf("submit with taint.get failing: %s, %d rows (was %d), %d asks used (was %d), %d alerts (was %d)", d.JSON(), rows, r0, used, u0, len(g.alerts), a0)
+	}
+}
+
+// §5.2 Plaintext lifetime (F1.42, F1.61, #362): every move to a final state keeps P's hash-class args only as
+// {sha256, len}: an approval whose window passes before its claim expires, a human's deny, a refusal at the re-check,
+// an executed write, and the asks a task that ends other than completed leaves open or approved.
+func TestGitFinalRowsHashed(t *testing.T) {
+	g := newGitRig(t)
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
+	const text = "words that must not stay"
+	ask := func(n int) string {
+		args := map[string]any{"remote": "origin", "number": n, "body": text}
+		return denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
+	}
+	approved := func(id string, at time.Time) {
+		g.s.db.Exec(`UPDATE pending SET state='approved', signer='boxadmin:admin', approved_at=? WHERE id=?`, at.UnixMilli(), id)
+	}
+	hashed := func(id, state, reason string) {
+		t.Helper()
+		var st, op string
+		var r sql.NullString
+		g.s.db.QueryRow(`SELECT state, reason, op FROM pending WHERE id=?`, id).Scan(&st, &r, &op)
+		if st != state || r.String != reason || strings.Contains(op, text) || !strings.Contains(op, `"sha256"`) {
+			t.Errorf("%s: %s %q %s", id, st, r.String, op)
+		}
+	}
+	// execute's own expiry: the window passed between the approval and the claim
+	d1 := ask(1)
+	approved(d1, time.Now().Add(-16*time.Minute))
+	if rep := g.s.execute(d1); rep["state"] != "expired" || g.execs() != 0 {
+		t.Errorf("execute past the window: %v, %d execs", rep, g.execs())
+	}
+	hashed(d1, "expired", "")
+	d2 := ask(2)
+	if r := g.s.pendingAdmin(request{Op: "pending.deny", ID: d2}, "boxadmin:admin"); r["state"] != "denied" {
+		t.Fatalf("deny: %v", r)
+	}
+	hashed(d2, "denied", "ASK_DENIED")
+	// refused at the re-check, and executed
+	d5, d6 := ask(5), ask(6)
+	g.node = "R_other"
+	g.s.pendingAdmin(request{Op: "pending.approve", ID: d5}, "boxadmin:admin")
+	g.node = "R_1"
+	g.s.pendingAdmin(request{Op: "pending.approve", ID: d6}, "boxadmin:admin")
+	hashed(d5, "refused", "STALE:remote_changed")
+	hashed(d6, "executed", "")
+	// the task ends canceled: its open ask and its approved one
+	d3, d4 := ask(3), ask(4)
+	approved(d4, time.Now())
+	if n, err := g.s.tasks.end(g.task, "claude", "canceled", false); n != 1 || err != nil {
+		t.Fatalf("end: %d %v", n, err)
+	}
+	hashed(d3, "denied", "TASK_ENDED")
+	hashed(d4, "denied", "TASK_ENDED")
+}
+
+// canary.hit (#105, F1.18, #362): rootd answers ok only once auditd ACKed the task's TAINT, and its alert says tainted
+// only then. keys forgets a hit rootd did not record, so its next request with the canary taints the task.
+func TestKeysCanaryHitNotAcked(t *testing.T) {
+	g := newGitRig(t)
+	var down atomic.Bool
+	down.Store(true)
+	ack := g.s.audit
+	g.s.audit = func(r map[string]any) error {
+		if r["type"] == "TAINT" && down.Load() {
+			return &auditNACK{audit.CodeUnavailable, "taint.db: disk I/O error"}
+		}
+		return ack(r)
+	}
+	tainted := func() bool {
+		tt, _, err := g.s.effectiveTaint(g.task)
+		return err == nil && tt
+	}
+	if r := g.s.handle("resolve-keys", peer{}, request{Op: "canary.hit", Task: g.task}); r["ok"] != false || r["reason"] != "unavailable" || tainted() {
+		t.Errorf("canary.hit, its TAINT NACKed: %v, tainted %v", r, tainted())
+	}
+	if len(g.alerts) != 1 || strings.Contains(g.alerts[0], "the task is tainted") || !strings.Contains(g.alerts[0], "not tainted") {
+		t.Errorf("alerts %v", g.alerts)
+	}
+	down.Store(false)
+	if r := g.s.handle("resolve-keys", peer{}, request{Op: "canary.hit", Task: g.task}); r["ok"] != true || !tainted() {
+		t.Errorf("canary.hit with auditd back: %v, tainted %v", r, tainted())
+	}
+	if len(g.alerts) != 2 || !strings.Contains(g.alerts[1], "the task is tainted") {
+		t.Errorf("alerts %v", g.alerts)
+	}
+	for i := 0; i < 100 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 2; i++ {
+		time.Sleep(20 * time.Millisecond) // the ALERT records go out on their own goroutines
 	}
 }

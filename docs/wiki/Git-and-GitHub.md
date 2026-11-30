@@ -107,6 +107,8 @@ A hit refuses the request with `EXFIL_CANARY`, taints the task, writes an audit 
 The keys broker looks for it too, in each model request a task sends: the body and the headers it passes on to the vendor.
 A hit there taints the task and alerts you once for that task, but the request still goes to the vendor.
 The vendor gets no real credential that way, and refusing would break a task whose conversation merely quotes its own environment.
+If the audit service can't record the taint, the alert says the task is not tainted yet.
+The task's next hit tries again.
 
 The hook also runs the credential rules of the workspace scan on every pushed file.
 A match alerts you, but the push still lands: only the canary is sure proof of an exfiltration attempt.
