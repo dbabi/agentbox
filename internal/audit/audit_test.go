@@ -1,8 +1,11 @@
 package audit
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -482,6 +485,60 @@ func TestPeerCred(t *testing.T) {
 	c.Write([]byte(`{"type":"TAINT","subject":"task:T1","source":"x"}` + "\n"))
 	if err := json.NewDecoder(c).Decode(&rep); err != nil || !rep.OK {
 		t.Fatalf("own uid: %+v %v", rep, err)
+	}
+}
+
+// A refused peer reads NOT_ALLOWED however its write races auditd's reply: auditd reads the request before it closes,
+// so the write never meets a closed socket (EPIPE) and the client then reads the queued NACK (#170). The refusal comes
+// before any record, so an unstarted Server serves it and the test runs without chattr, under -race too.
+func TestRefusedPeerReadsNack(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "p.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go new(Server).Serve(l, Producer{"proxy", uint32(os.Getuid()) + 1})
+	rec := []byte(`{"type":"TAINT","subject":"task:T1","source":"x"}` + "\n")
+	dial := func() (net.Conn, *bufio.Reader) {
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		return c, bufio.NewReader(c)
+	}
+	nack := func(br *bufio.Reader) error {
+		line, err := br.ReadBytes('\n')
+		var rep Reply
+		if err != nil || json.Unmarshal(line, &rep) != nil || rep.OK || rep.Code != CodeNotAllowed {
+			return fmt.Errorf("reply %q (%v), want NOT_ALLOWED", line, err)
+		}
+		return nil
+	}
+	// the race's losing order, every time: the request comes after the NACK and the end of auditd's side
+	c, br := dial()
+	if err := nack(br); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := br.ReadByte(); err != io.EOF {
+		t.Fatalf("after the NACK: %v, want EOF", err)
+	}
+	if _, err := c.Write(rec); err != nil {
+		t.Errorf("a write after the NACK: %v", err)
+	}
+	c.Close()
+	// as every client does it: write, then read the reply
+	for i := range 2000 {
+		c, br := dial()
+		_, err := c.Write(rec)
+		if err == nil {
+			err = nack(br)
+		}
+		c.Close()
+		if err != nil {
+			t.Fatalf("try %d of 2000: %v", i+1, err)
+		}
 	}
 }
 
