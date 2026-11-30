@@ -23,8 +23,10 @@ import (
 
 	"agentbox/internal/broker"
 	"agentbox/internal/canary"
+	"agentbox/internal/dial"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/resolve"
 )
 
 // Caps on what passes through (#115): a request body as sent and decoded, and a reply keys holds whole to check it.
@@ -257,7 +259,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 	id := ids.New(ids.Denial)[3:] // a ULID for the ledger row, never shown to the task
 	reserved := int64(0)
 	if !ep.free {
-		reserved = c.price.reserve(c.maxOut, int64(len(c.body)))
+		reserved = c.price.reserve(c.maxOut, int64(len(c.body)), c.searches)
 		if !s.reserve(w, t, id, c.model, reserved) {
 			return
 		}
@@ -302,6 +304,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 			what = "timeout"
 		}
 		log.Printf("task %s: %s %s: %v", t.ID, ep.vendor, ep.path, err)
+		var refused *resolve.Refused
+		var unreached *dial.Error
+		if errors.As(err, &refused) || errors.As(err, &unreached) {
+			settle(0) // the dial failed before any connection: no byte of the request reached the vendor (#364)
+		}
 		if r.Context().Err() == nil {
 			s.upstreamFail(w, t, what)
 		}
@@ -499,6 +506,16 @@ func (s *Server) relay(w http.ResponseWriter, t *broker.Task, ep endpoint, c che
 	rc := http.NewResponseController(w)
 	rc.Flush()
 	us := &sseUsage{vendor: ep.vendor}
+	var drop *usageChunks
+	if c.dropUsage {
+		drop = &usageChunks{}
+	}
+	pass := func(b []byte) []byte {
+		if drop == nil {
+			return b
+		}
+		return drop.feed(b)
+	}
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := resp.Body.Read(buf)
@@ -509,7 +526,7 @@ func (s *Server) relay(w http.ResponseWriter, t *broker.Task, ep endpoint, c che
 				reflected("stream")
 				panic(http.ErrAbortHandler) // the task sees a cut stream, never the bytes that held the key
 			}
-			if len(out) > 0 {
+			if out = pass(out); len(out) > 0 {
 				if _, werr := w.Write(out); werr != nil {
 					break
 				}
@@ -523,7 +540,10 @@ func (s *Server) relay(w http.ResponseWriter, t *broker.Task, ep endpoint, c che
 			break
 		}
 	}
-	w.Write(m.rest())
+	w.Write(pass(m.rest()))
+	if drop != nil {
+		w.Write(drop.rest())
+	}
 	rc.Flush()
 	if us.final {
 		return c.price.cost(us.u)
