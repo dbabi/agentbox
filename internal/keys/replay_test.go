@@ -31,7 +31,7 @@ type replayed struct {
 
 // keep are the keys whose string values the schema reads; every other string becomes "x".
 var keep = []string{"type", "role", "model", "effort", "display", "ttl", "detail", "verbosity", "summary", "generate_summary",
-	"service_tier", "truncation", "tool_choice", "include", "prompt_cache_retention", "status", "mode"}
+	"service_tier", "truncation", "tool_choice", "include", "prompt_cache_retention", "status", "mode", "phase"}
 
 func scrub(v any, parent string) any {
 	switch x := v.(type) {
@@ -105,6 +105,21 @@ func TestReplay(t *testing.T) {
 				clis[typ]++
 			}
 		}
+		// #364: the stand-in answers as a reasoning model and has Codex spawn a sub-agent, so the corpus holds what Codex
+		// sends back from that: reasoning items with "content": null, phased messages, and the agents' mail
+		var in struct{ Input []map[string]any }
+		json.Unmarshal(body, &in)
+		for _, it := range in.Input {
+			c, ok := it["content"]
+			switch {
+			case it["type"] == "reasoning" && ok && c == nil:
+				clis["a reasoning item with content null"]++
+			case it["type"] == "message" && it["phase"] != nil:
+				clis["a message with a phase"]++
+			case it["type"] == "agent_message":
+				clis["an agent_message item"]++
+			}
+		}
 	}
 	if clis["claude-cli"] == 0 || clis["codex_cli_rs"]+clis["codex_exec"] == 0 {
 		t.Errorf("the corpus needs both CLIs: %v", clis)
@@ -112,6 +127,11 @@ func TestReplay(t *testing.T) {
 	for _, typ := range []string{"tool_use", "tool_result", "thinking", "custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"} {
 		if clis[typ] == 0 {
 			t.Errorf("the corpus has no request with a %s block or item: record it again from a keys gate run whose CLIs took a tool turn", typ)
+		}
+	}
+	for _, k := range []string{"a reasoning item with content null", "a message with a phase", "an agent_message item"} {
+		if clis[k] == 0 {
+			t.Errorf("the corpus has no Codex request with %s: record it again from a keys gate run whose stand-in answered as a reasoning model, and in which Codex spawned a sub-agent", k)
 		}
 	}
 }

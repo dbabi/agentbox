@@ -154,6 +154,16 @@ func list(each spec) spec {
 	}
 }
 
+// nullOr is JSON null, or else s: Codex sends null back for an optional field the vendor left out (#364).
+func nullOr(s spec) spec {
+	return func(v any, p path) *rej {
+		if v == nil {
+			return nil
+		}
+		return s(v, p)
+	}
+}
+
 // strOr is a string, or else s.
 func strOr(s spec) spec {
 	return func(v any, p path) *rej {
@@ -411,13 +421,19 @@ var (
 	}
 	parts      = strOr(list(tagged("block_type", inputPart)))
 	inputItems = map[string]obj{
-		"message":                 {"type": nil, "id": str, "role": oneOf("user", "assistant", "system", "developer"), "content": parts, "status": str},
+		// phase labels an assistant message (gpt-5.3-codex on), and Codex sends it back
+		"message": {"type": nil, "id": str, "role": oneOf("user", "assistant", "system", "developer"), "content": parts, "status": str,
+			"phase": oneOf("commentary", "partial_answer", "final_answer")},
 		"function_call":           {"type": nil, "id": str, "call_id": str, "name": str, "arguments": str, "status": str, "namespace": str},
 		"function_call_output":    {"type": nil, "id": str, "call_id": str, "output": parts, "status": str},
 		"custom_tool_call":        {"type": nil, "id": str, "call_id": str, "name": str, "input": str, "status": str, "namespace": str},
 		"custom_tool_call_output": {"type": nil, "id": str, "call_id": str, "output": parts},
+		// Codex sends null back for the content (or encrypted content) the vendor left out
 		"reasoning": {"type": nil, "id": str, "summary": list(obj{"type": oneOf("summary_text"), "text": str}.spec()),
-			"content": list(obj{"type": oneOf("reasoning_text"), "text": str}.spec()), "encrypted_content": str, "status": str},
+			"content": nullOr(list(obj{"type": oneOf("reasoning_text"), "text": str}.spec())), "encrypted_content": nullOr(str), "status": str},
+		// Codex's multi-agent v2 mail between a task's agents: a sub-agent's task, and its answer to its parent
+		"agent_message": {"type": nil, "id": str, "author": str, "recipient": str, "content": list(tagged("block_type", map[string]obj{
+			"input_text": {"type": nil, "text": str}, "encrypted_content": {"type": nil, "encrypted_content": str}}))},
 	}
 	// a server tool's output item (web_search_call, file_search_call, ...), as the vendor sent it
 	serverCall = obj{"type": nil, "id": str, "status": str, "action": nil, "queries": nil, "results": nil, "code": nil,
@@ -432,7 +448,8 @@ var (
 		}
 		return obj{"type": oneOf("function", "custom", "allowed_tools"), "name": str, "mode": oneOf("auto", "required"), "tools": list(anyv)}.check(v, p)
 	}
-	reasoning = obj{"effort": oneOf("none", "minimal", "low", "medium", "high", "xhigh"), "summary": oneOf("auto", "concise", "detailed", "none"),
+	reasoningEffort = oneOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
+	reasoning       = obj{"effort": reasoningEffort, "summary": oneOf("auto", "concise", "detailed", "none"),
 		"generate_summary": oneOf("auto", "concise", "detailed"), "context": str}.spec()
 	strMap = func(v any, p path) *rej {
 		m, ok := v.(map[string]any)
@@ -505,7 +522,7 @@ func chatBody(allowed func(string) bool, used *[]string) obj {
 		"top_p": num, "stop": strOr(list(str)), "stream": boolean, "stream_options": obj{"include_usage": boolean, "include_obfuscation": boolean}.spec(),
 		"tools": tools(map[string]obj{"function": chatTool}, allowed, used), "tool_choice": toolChoiceAny, "parallel_tool_calls": boolean,
 		"response_format":  obj{"type": oneOf("text", "json_object", "json_schema"), "json_schema": nil}.spec(),
-		"reasoning_effort": oneOf("none", "minimal", "low", "medium", "high", "xhigh"), "store": boolean, "user": str, "seed": num,
+		"reasoning_effort": reasoningEffort, "store": boolean, "user": str, "seed": num,
 		"frequency_penalty": num, "presence_penalty": num, "logprobs": boolean, "top_logprobs": num, "n": one, "metadata": strMap,
 		"service_tier": oneOf("auto", "default"), "prompt_cache_key": str, "safety_identifier": str, "verbosity": oneOf("low", "medium", "high")}
 }

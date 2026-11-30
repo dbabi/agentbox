@@ -447,6 +447,32 @@
     "type": "message"
    },
    {
+    "content": null,
+    "encrypted_content": "x",
+    "id": "x",
+    "summary": [
+     {
+      "text": "x",
+      "type": "summary_text"
+     }
+    ],
+    "type": "reasoning"
+   },
+   {
+    "content": [
+     {
+      "annotations": [],
+      "text": "x",
+      "type": "output_text"
+     }
+    ],
+    "id": "x",
+    "phase": "commentary",
+    "role": "assistant",
+    "status": "completed",
+    "type": "message"
+   },
+   {
     "call_id": "x",
     "id": "x",
     "input": "x",
