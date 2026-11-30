@@ -864,6 +864,7 @@ The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. 
 | agentboxd is down | Running tasks keep running. A task's result still arrives if agentboxd returns before the task's deadline. | Designed |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Designed |
 | auditd is down | No effect runs, and no tainted read is delivered. | Built for rootd and the test producer |
+| `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
 | The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
 | The disk is nearly full | New task dispatch pauses at 92% used. Audit and control state keep a reserve, so admin operations still run. | auditd's disk-full mode and the `2/0` reserve are built. Dispatch is designed. |
 

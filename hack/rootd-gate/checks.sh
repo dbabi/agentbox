@@ -276,12 +276,12 @@ EOF'
   check "audit.seal checks the chain, sets +i, creates seg-000002 (+a)" 'seal 1 $H1 | grep -q "\"ok\":true" && lsattr $S1 | cut -c1-22 | grep -q i && [ "$(stat -c %U:%a $D/seg-000002.jsonl)" = agentbox-audit:640 ] && lsattr $D/seg-000002.jsonl | cut -c1-22 | grep -q a'
   check "a sealed segment takes no more records, and can't be removed" '! as agentbox-audit sh -c "echo x >> $S1" && ! rm -f $S1 && [ "$(wc -l < $S1)" = 4 ]'
   check "audit.seal is idempotent"                'seal 1 $H1 | grep -q "\"ok\":true"'
-  H2=$(as agentbox-audit $RG chain $D/seg-000002.jsonl "$H1" 2 close)
+  H2=$(as agentbox-audit $RG chain $D/seg-000002.jsonl $S1 2 close)
   chattr +i $D/seg-000002.jsonl # a crash mid-seal: +i set, seg-000003 not yet created
   check "crash mid-seal: auditd's repeated audit.seal creates the missing next segment" 'seal 2 $H2 | grep -q "\"ok\":true" && [ -e $D/seg-000003.jsonl ] && lsattr $D/seg-000003.jsonl | cut -c1-22 | grep -q a'
-  H3=$(as agentbox-audit $RG chain $D/seg-000003.jsonl "$H2" 2 torn)
+  H3=$(as agentbox-audit $RG chain $D/seg-000003.jsonl $D/seg-000002.jsonl 2 torn)
   check "a torn tail (declared by a torn record) still seals" 'seal 3 $H3 | grep -q "\"ok\":true" && [ -e $D/seg-000004.jsonl ]'
-  H4=$(as agentbox-audit $RG chain $D/seg-000004.jsonl "$H3" 2 broken)
+  H4=$(as agentbox-audit $RG chain $D/seg-000004.jsonl $D/seg-000003.jsonl 2 broken)
   check "a broken chain (a record whose prev is not the line before it) is refused" 'seal 4 $H4 | grep -q "\"ok\":false" && ! lsattr $D/seg-000004.jsonl | cut -c1-22 | grep -q i && [ ! -e $D/seg-000005.jsonl ]'
   check "only the newest segment, or the one before it, can be sealed" 'seal 2 $H2 | grep -q "\"ok\":false"'
 

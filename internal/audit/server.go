@@ -76,6 +76,9 @@ type Server struct {
 	// a crash: that seal is done again before the newest gets its open
 	create bool
 	reseal string
+
+	created bool     // this process's audit.create succeeded, so seg 1 has its +a even with no record yet
+	alerts  []string // alert reasons raised while the chain could take no record: ready writes them first
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -124,7 +127,11 @@ func (s *Server) Start() error {
 			return strconv.Atoi(u.Uid)
 		}
 	}
-	db, err := openTaintDB(filepath.Join(s.Dir, "taint.db"))
+	ns, err := Segments(s.Dir)
+	if err != nil {
+		return err
+	}
+	db, err := openTaintDB(filepath.Join(s.Dir, "taint.db"), len(ns) > 0)
 	if err != nil {
 		return err
 	}
@@ -169,19 +176,25 @@ func (s *Server) openChain() error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", SegName(n), err)
 	}
+	if n == 1 && sc.Records == 0 && !s.created {
+		s.create = true // rootd's audit.create may have stopped before +a: ready asks again (it is idempotent) first
+		return nil
+	}
+	var p *Scan
+	if n > 1 { // as verify reads it: the newest follows the close before it, or auditd would extend a chain verify rejects
+		pdata, err := os.ReadFile(filepath.Join(s.Dir, SegName(n-1)))
+		if err == nil {
+			p, err = follows(pdata, data, sc)
+		}
+		if err != nil {
+			return fmt.Errorf("%s, the newest segment: %w", SegName(n), err)
+		}
+	}
 	s.seg, s.seq, s.last, s.end = n, 0, ZeroHash, sc.End
 	if sc.Records > 0 {
 		s.seq, s.last = sc.Last.Seq, sc.LastHash
 	} else if n > 1 {
 		// the seal created this segment, and a crash came before (or during) its open: chain to the close before it
-		pdata, err := os.ReadFile(filepath.Join(s.Dir, SegName(n-1)))
-		if err != nil {
-			return err
-		}
-		p, err := ScanSegment(pdata, "", 0, false)
-		if err != nil || !p.Closed {
-			return fmt.Errorf("%s: newest segment is empty and the one before it does not end in close: %v", SegName(n), err)
-		}
 		s.reseal = p.LastHash // the seal is idempotent: it may have stopped before +i; ready asks rootd for it again
 		s.seq, s.last = p.Last.Seq, p.LastHash
 		if p.Last.BootID == s.BootID { // so writeOpen logs a clock step since that close
@@ -356,7 +369,7 @@ func (s *Server) ready() error {
 		if err := s.Seal.Create(1); err != nil {
 			return err
 		}
-		s.create = false
+		s.create, s.created = false, true
 		if err := s.openChain(); err != nil {
 			s.unsynced = err // reopen reads the chain again before the next record
 			return err
@@ -389,9 +402,11 @@ func (s *Server) ready() error {
 		}
 	}
 	if s.end >= s.SegmentBytes || s.Boot()-s.openBoot >= s.SegmentAgeMs {
-		return s.rotate()
+		if err := s.rotate(); err != nil {
+			return err
+		}
 	}
-	return nil
+	return s.writeAlerts()
 }
 
 // append writes one record with a single write on the O_APPEND fd, then fdatasync. A wall-clock step against
@@ -507,15 +522,28 @@ func (s *Server) enterDiskFull(why string) {
 	s.alert("disk_full")
 }
 
-// alert writes a critical alert record when the chain can take it; the journal line above is the fallback.
+// alert writes a critical alert record. While the chain can take no record (at start, or while a seal waits for
+// rootd), the alert waits, and ready writes it before the next record; the journal line above is the fallback.
 func (s *Server) alert(reason string) {
+	s.alerts = append(s.alerts, reason)
 	if (s.unsynced != nil && s.reopen() != nil) || s.f == nil || s.sealing || s.reseal != "" || (s.torn && s.repairTail() != nil) || (s.needOpen && s.writeOpen() != nil) {
 		return
 	}
-	b, _ := json.Marshal(map[string]string{"reason": reason})
-	if _, err := s.append(TypeAlert, "auditd", uint32(os.Getuid()), 0, b); err != nil {
-		s.logf("audit: alert %s not recorded: %v", reason, err)
+	if err := s.writeAlerts(); err != nil {
+		s.logf("audit: alert %s not recorded yet: %v", reason, err)
 	}
+}
+
+// writeAlerts appends the alerts that wait, oldest first.
+func (s *Server) writeAlerts() error {
+	for len(s.alerts) > 0 {
+		b, _ := json.Marshal(map[string]string{"reason": s.alerts[0]})
+		if _, err := s.append(TypeAlert, "auditd", uint32(os.Getuid()), 0, b); err != nil {
+			return err
+		}
+		s.alerts = s.alerts[1:]
+	}
+	return nil
 }
 
 // Reply is auditd's answer to one request line. An INTENT is ACKed only with OK.

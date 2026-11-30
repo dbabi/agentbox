@@ -1136,7 +1136,7 @@ func TestSinkCheck(t *testing.T) {
 // #95: name-keyed workspace rows from earlier releases move to the agent that holds the name now; a name with no agent
 // keeps its row, and the move runs once.
 func TestRekeyWorkspaces(t *testing.T) {
-	db, err := openTaintDB(filepath.Join(t.TempDir(), "taint.db"))
+	db, err := openTaintDB(filepath.Join(t.TempDir(), "taint.db"), false)
 	if err != nil {
 		t.Fatal(err)
 	}

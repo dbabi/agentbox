@@ -17,7 +17,8 @@
 #   rg.py sendfd SOCK                        sends a request with an SCM_RIGHTS fd; exit 0 if rootd closed without a reply
 #                                            (not if it went silent)
 #   rg.py chain SEG PREV N [close|torn|broken] appends N records in auditd's record format to SEG (O_APPEND): an open
-#                                            chained to PREV (zeros if "") when SEG is empty, then intents; close adds
+#                                            when SEG is empty, chained to the last record of PREV, the segment before
+#                                            it (its seq and hash; seq 1 after zeros if ""), then intents; close adds
 #                                            close{seq, last_hash}; torn first writes a partial line, "\n" and its
 #                                            torn{offset, len, sha256}; broken adds a record whose prev is wrong. Prints
 #                                            the hash of the last record.
@@ -88,11 +89,13 @@ def last_record(path):
 
 def chain(seg, prev, n, mode):
     r, lh = last_record(seg)
-    seq = (r["seq"] + 1) if r else 1
     if r:
-        prev = lh
-    elif not prev:
-        prev = "0" * 64
+        seq, prev = r["seq"] + 1, lh
+    elif prev:  # a new segment's open follows the close of the one before it, as audit verify reads them
+        p, prev = last_record(prev)
+        seq = p["seq"] + 1
+    else:
+        seq, prev = 1, "0" * 64
     fd = os.open(seg, os.O_WRONLY | os.O_APPEND)
     def put(typ, body, link=None):
         nonlocal prev, seq
