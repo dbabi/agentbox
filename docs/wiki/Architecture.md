@@ -330,7 +330,7 @@ Each service runs as its own Linux user, with only the access it needs.
   A fourth socket reaches the gate in agentboxd.
   rootd creates these sockets for this task only, and revokes them when the task ends.
 - If a broker restarts, the forwarders retry for up to 5 s, then answer `503 BROKER_UNAVAILABLE`.
-  A CONNECT that the proxy refuses as full gets the same 5 s.
+  A CONNECT that the proxy refuses because the task's socket is full gets the same 5 s.
 - The task has no DNS: its `resolv.conf` names only `127.0.0.1`, so a direct lookup fails in under 1 s.
 - Go's settings follow the agent's allowlist. npm and pip skip their update checks, and npm skips its audit.
 - `agentbox why`, run inside the task, explains a recent denial and what would unblock it.
