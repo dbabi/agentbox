@@ -12,10 +12,11 @@ import (
 )
 
 // C-G3's CONNECT format, for every code and what a proxy can return: a status line curl and git print whole (a reason
-// phrase of at most 64 printable ASCII bytes), the Agentbox-Denial header, an {error, agentbox} body whose denial
-// passes the in-task parser, and Connection: close. A dial refused or blocked is 502, a timeout 504.
+// phrase of at most 64 printable ASCII bytes), the Agentbox-Denial header, which gives back the denial's code, next,
+// id, what and limit (#223), an {error, agentbox} body whose denial passes the in-task parser, and Connection: close.
+// A dial refused or blocked is 502, a timeout 504.
 func TestConnectReply(t *testing.T) {
-	sub := Subject{Host: "registry.npmjs.org", Port: 443}
+	sub, lim := Subject{Host: "registry.npmjs.org", Port: 443}, int64(64)
 	for _, def := range CodeTable {
 		c, _ := LookupCode(def.Name)
 		whats := []string{""}
@@ -23,7 +24,7 @@ func TestConnectReply(t *testing.T) {
 			whats = append(whats, w.Name)
 		}
 		for _, what := range whats {
-			d := Deny(c, what, Slots{By: "proxy", Subject: sub, Pending: "pnd_01JD8K3V0000000000000000AA", Op: "repo.push"})
+			d := Deny(c, what, Slots{By: "proxy", Subject: sub, Pending: "pnd_01JD8K3V0000000000000000AA", Op: "repo.push", Limit: &lim})
 			if r := ConnectReason(d); len(r) > 64 || !printable([]byte(r)) {
 				t.Errorf("%s: reason phrase %q", d.Code, r)
 			}
@@ -38,12 +39,12 @@ func TestConnectReply(t *testing.T) {
 			}
 			json.Unmarshal(b, &body)
 			got, perr := ParseDenial(body.Agentbox)
-			hc, hn, hid, hok := ParseDenialHeader(resp.Header.Get(DenialHeaderName))
+			hc, h, hok := ParseDenialHeader(resp.Header.Get(DenialHeaderName))
 			if Full(resp) != (d.Code == "CAP_REACHED" && what == "connections") {
 				t.Errorf("%s %s: Full %v", d.Code, what, Full(resp))
 			}
 			if resp.StatusCode != Status(d) || resp.Status[4:] != ConnectReason(d) || !resp.Close ||
-				perr != nil || got.ID != d.ID || body.Error != d.Msg || !hok || hc.String() != d.Code || hn != d.Next || hid != d.ID {
+				perr != nil || got.ID != d.ID || body.Error != d.Msg || !hok || hc.String() != d.Code || DenialHeader(h) != DenialHeader(d) {
 				t.Errorf("%s %s: status %q close %v header %q body %s: %v", d.Code, what, resp.Status, resp.Close,
 					resp.Header.Get(DenialHeaderName), b, perr)
 			}

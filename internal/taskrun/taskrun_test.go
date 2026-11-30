@@ -395,3 +395,111 @@ func TestConnectFull(t *testing.T) {
 		t.Fatalf("no reply: %q", line)
 	}
 }
+
+// R193: a client that hangs up or times out before the broker answers leaves no BROKER_UNAVAILABLE in the log and no
+// witness line: the broker was up, and no reply reached the client. A client that drops mid-body is the same case, since
+// the forwarder's request to the broker carries the client's own context.
+func TestClientGone(t *testing.T) {
+	f, sock, rec := setup(t, "llm", 2*time.Second)
+	fd, err := syscall.Open(rec.Witness, syscall.O_RDWR|syscall.O_NONBLOCK, 0) // rootd's read end
+	if err != nil {
+		t.Fatal(err)
+	}
+	wit := os.NewFile(uintptr(fd), "w")
+	defer wit.Close()
+	defer broker(t, sock, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(3 * time.Second) // up, but slower than the client waits
+		io.WriteString(w, "pong")
+	}))()
+	h, done := f.Handler(), make(chan struct{}, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r); done <- struct{}{} }))
+	defer srv.Close()
+	if _, err := (&http.Client{Timeout: 500 * time.Millisecond}).Post(srv.URL+"/v1/messages", "application/json", strings.NewReader("{}")); err == nil {
+		t.Fatal("a reply before the client's timeout")
+	}
+	c, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(c, "POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{\"model\":")
+	time.Sleep(100 * time.Millisecond) // the forwarder is sending the body on
+	c.Close()
+	for range 2 {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the forwarder still serves a client that left")
+		}
+	}
+	if ds := Recent(rec.Log, 10); len(ds) != 0 {
+		t.Fatalf("logged for clients that left: %+v", ds)
+	}
+	wit.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if b, _ := io.ReadAll(wit); len(b) != 0 {
+		t.Fatalf("witness lines for clients that left: %q", b)
+	}
+}
+
+// R194: the forwarder logs a broker's denial as the broker built it. It reads code, what, limit and id from the header
+// and renders msg and remedy from its own registry, so agentbox why shows the broker's remedy and cap: a deputy host's
+// remedy is a human's, a missing name's a fix, and a cap names its limit. The forwarder names its own request as the
+// subject (TestConnect).
+func TestBrokerDenialLogged(t *testing.T) {
+	head, conns := int64(16384), int64(64)
+	for _, c := range []struct {
+		ch, target string
+		d          ops.Denial
+	}{
+		{"egress", "proxy.golang.org:443", ops.Deny(ops.EgressNotAllowlisted, "deputy_host", ops.Slots{By: "proxy", Subject: ops.Subject{Host: "proxy.golang.org", Port: 443}})},
+		{"egress", "nx.example:443", ops.Deny(ops.EgressResolveFailed, "no_such_name", ops.Slots{By: "proxy", Subject: ops.Subject{Host: "nx.example", Port: 443}})},
+		{"egress", "big.example:443", ops.Deny(ops.CapReached, "header_bytes", ops.Slots{By: "proxy", Limit: &head})},
+		{"egress", "full.example:443", ops.Deny(ops.CapReached, "connections", ops.Slots{By: "proxy", Limit: &conns})}, // asked again, then logged once
+		{"llm", "", ops.Deny(ops.KeysUpstream, "auth", ops.Slots{By: "keys"})},
+	} {
+		f, sock, rec := setup(t, c.ch, 300*time.Millisecond)
+		stop := broker(t, sock, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c.ch == "llm" {
+				ops.KeysHeaders(w.Header(), c.d, time.Now())
+				w.WriteHeader(ops.Status(c.d))
+				w.Write(ops.KeysBody(c.d))
+				return
+			}
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conn.Write(ops.ConnectReply(c.d))
+			conn.Close()
+		}))
+		srv := httptest.NewServer(f.Handler())
+		if c.ch == "llm" {
+			resp, err := http.Post(srv.URL+"/v1/messages", "application/json", strings.NewReader("{}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		} else {
+			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", c.target, c.target)
+			io.Copy(io.Discard, conn)
+			conn.Close()
+		}
+		srv.Close()
+		stop()
+		ds := Recent(rec.Log, 10)
+		if len(ds) != 1 {
+			t.Fatalf("%s %s: logged %+v", c.ch, c.d.Code, ds)
+		}
+		got, want := ds[0], c.d
+		got.Subject, want.Subject = nil, nil
+		if !bytes.Equal(got.JSON(), want.JSON()) {
+			t.Errorf("%s: logged %s\n  the broker sent %s", c.ch, got.JSON(), want.JSON())
+		}
+	}
+}

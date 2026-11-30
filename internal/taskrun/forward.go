@@ -114,7 +114,13 @@ func (f *Forwarder) Handler() http.Handler {
 			f.saw(resp.Header, ops.Subject{})
 			return nil
 		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) { f.unavailable(w) },
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// r carries the client's context: a client that hung up or timed out got no reply, and the broker may be
+			// up, so nothing is logged (#223)
+			if r.Context().Err() == nil {
+				f.unavailable(w)
+			}
+		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect && f.Ch.Name == "egress" {
@@ -125,15 +131,15 @@ func (f *Forwarder) Handler() http.Handler {
 	})
 }
 
-// saw logs a broker denial from its response head only: code, next and id from the header, and the subject from the
-// forwarder's own request. Msg and remedy come from this binary's registry, so no broker byte reaches the log.
+// saw logs a broker denial from its response head only: code, what, limit and id from the header, and the subject from
+// the forwarder's own request. Next, msg and remedy come from this binary's registry, so no broker byte reaches the log.
 func (f *Forwarder) saw(h http.Header, sub ops.Subject) {
-	c, next, id, ok := ops.ParseDenialHeader(h.Get(ops.DenialHeaderName))
+	c, hd, ok := ops.ParseDenialHeader(h.Get(ops.DenialHeaderName))
 	if !ok {
 		return
 	}
-	d := ops.Deny(c, "", ops.Slots{By: f.Ch.By, Subject: sub})
-	d.ID, d.Next = id, next
+	d := ops.Deny(c, hd.What, ops.Slots{By: f.Ch.By, Subject: sub, Limit: hd.Limit})
+	d.ID = hd.ID
 	f.Rec.Record(d)
 }
 

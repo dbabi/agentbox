@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strconv"
 )
 
 // The HTTP surfaces of a denial (§5.6 Surfaces): the proxy's CONNECT reply, keys' vendor error envelope and git's
@@ -12,26 +13,46 @@ import (
 // DenialHeaderName is the response header every broker denial carries; forwarders read only the response head.
 const DenialHeaderName = "Agentbox-Denial"
 
-// DenialHeader is the header value: `v1 code=<c> next=<n> id=<id>`.
+// DenialHeader is the header value: `v1 code=<c> next=<n> id=<id>`, then ` what=<w>` and ` limit=<n>` when the denial
+// has them, so a forwarder renders the broker's remedy and cap (#223).
 func DenialHeader(d Denial) string {
-	return "v1 code=" + d.Code + " next=" + string(d.Next) + " id=" + d.ID
+	v := "v1 code=" + d.Code + " next=" + string(d.Next) + " id=" + d.ID
+	if d.What != "" {
+		v += " what=" + d.What
+	}
+	if d.Limit != nil {
+		v += " limit=" + strconv.FormatInt(*d.Limit, 10)
+	}
+	return v
 }
 
-var reHeader = regexp.MustCompile(`^v1 code=([A-Z][A-Z_]{1,40}) next=([a-z]{3,5}) id=((?:dn|pnd)_[0-7][0-9A-HJKMNP-TV-Z]{25})$`)
+var reHeader = regexp.MustCompile(`^v1 code=([A-Z][A-Z_]{1,40}) next=([a-z]{3,5}) id=((?:dn|pnd)_[0-7][0-9A-HJKMNP-TV-Z]{25})` +
+	`(?: what=([a-z][a-z0-9_]{1,40}))?(?: limit=(0|[1-9][0-9]{0,18}))?$`)
 
 // ParseDenialHeader reads a DenialHeader value strictly: a code in the table, one of the six next moves, a denial or
-// pending id.
-func ParseDenialHeader(v string) (c Code, next Next, id string, ok bool) {
+// pending id, and a what and a limit only where Deny keeps them. h holds just those fields; Deny renders the rest.
+func ParseDenialHeader(v string) (c Code, h Denial, ok bool) {
 	m := reHeader.FindStringSubmatch(v)
 	if m == nil {
-		return Code{}, "", "", false
+		return Code{}, Denial{}, false
 	}
 	c, ok = LookupCode(m[1])
-	next = Next(m[2])
-	if !ok || !slices.Contains([]Next{Fix, Wait, Ask, Retry, Human, Stop}, next) {
-		return Code{}, "", "", false
+	h = Denial{Code: m[1], Next: Next(m[2]), ID: m[3], What: m[4]}
+	if m[5] != "" {
+		n, err := strconv.ParseInt(m[5], 10, 64)
+		if err != nil {
+			return Code{}, Denial{}, false
+		}
+		h.Limit = &n
 	}
-	return c, next, m[3], true
+	if !ok || !slices.Contains([]Next{Fix, Wait, Ask, Retry, Human, Stop}, h.Next) {
+		return Code{}, Denial{}, false
+	}
+	// a broker's header comes from a Deny result, so a what or limit that Deny drops is not a broker's
+	if d := Deny(c, h.What, Slots{Limit: h.Limit}); d.What != h.What || (d.Limit == nil) != (h.Limit == nil) {
+		return Code{}, Denial{}, false
+	}
+	return c, h, true
 }
 
 // ConnectReason is the CONNECT reply's reason phrase, at most 64 bytes: curl and git show only the status line.

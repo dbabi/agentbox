@@ -126,15 +126,15 @@ func connect(target string) string {
 	return "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"
 }
 
-// denied checks a §5.6 CONNECT refusal end to end and returns its denial: status, reason phrase, header, body that
-// passes the strict parser, Connection: close, then EOF.
+// denied checks a §5.6 CONNECT refusal end to end and returns its denial: status, reason phrase, a header that gives
+// back the body's code, next, id, what and limit, a body that passes the strict parser, Connection: close, then EOF.
 func denied(t *testing.T, resp *http.Response, status int, code string) ops.Denial {
 	t.Helper()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != status || resp.Status != fmt.Sprintf("%d agentbox %s (run: agentbox why)", status, code) {
 		t.Fatalf("status %q, want %d %s; body %s", resp.Status, status, code, body)
 	}
-	c, next, id, ok := ops.ParseDenialHeader(resp.Header.Get(ops.DenialHeaderName))
+	c, h, ok := ops.ParseDenialHeader(resp.Header.Get(ops.DenialHeaderName))
 	var b struct {
 		Error    string          `json:"error"`
 		Agentbox json.RawMessage `json:"agentbox"`
@@ -143,7 +143,7 @@ func denied(t *testing.T, resp *http.Response, status int, code string) ops.Deni
 		t.Fatalf("header %q, body %s", resp.Header.Get(ops.DenialHeaderName), body)
 	}
 	d, err := ops.ParseDenial(b.Agentbox)
-	if err != nil || d.ID != id || d.Next != next || d.By != "proxy" || b.Error != d.Msg || !resp.Close {
+	if err != nil || ops.DenialHeader(h) != ops.DenialHeader(d) || d.By != "proxy" || b.Error != d.Msg || !resp.Close {
 		t.Fatalf("denial %s: %v (close %v)", b.Agentbox, err, resp.Close)
 	}
 	return d
