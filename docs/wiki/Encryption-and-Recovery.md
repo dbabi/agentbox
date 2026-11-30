@@ -207,7 +207,8 @@ Run this on your operator machine, from the repo root.
 | `recovery.pub` | The public key, PKIX PEM | Pass it to the seed. |
 
 - keygen refuses to overwrite either file.
-- It refuses a directory that other users can write.
+- It refuses a directory that is not yours, or that others can write. It also refuses one inside a directory that another user owns, or that everyone can write to and is not sticky, as `/tmp` is. Another user who could change the directory could swap `recovery.pub` before the seed reads it.
+- It prints `recovery.pub`'s SHA-256, the value `shasum -a 256` gives. Keep it for step 2.
 - Store `recovery.key` offline, for example on a USB stick in a safe place. Keep a second copy somewhere else.
 
 ### 2. Put the public key in the seed
@@ -219,6 +220,9 @@ Add this flag to your `agentbox seed` command:
 ```
 
 The seed accepts only an RSA key of at least 4096 bits.
+It prints `recovery.pub`'s SHA-256 again.
+Check that it matches the value keygen printed.
+If it does not, someone replaced `recovery.pub`. Do not use that seed: make a new key pair and render the seed again.
 
 ### 3. Copy recovery.bin off the box, after the first boot
 
@@ -236,24 +240,28 @@ Do this on your operator machine, never on the box.
 From the repo root, run:
 
 ```sh
-./bin/agentbox recovery decrypt --key /path/to/recovery.key --in ~/agentbox-keys/recovery.bin --out ~/agentbox-keys/luks.key
+./bin/agentbox recovery decrypt --key /path/to/recovery.key --in ~/agentbox-keys/recovery.bin --out -
 ```
 
 - Replace `/path/to/recovery.key` with the path to your offline copy.
-- `luks.key` gets the 48 digits, with no newline, mode 0600.
-- The command refuses to overwrite an existing `luks.key`.
+- On a terminal, `--out -` prints the 48 digits in groups of 8. It writes no file.
+- Into a pipe, it writes the 48 digits alone, with no newline. [Unlock from rescue media](#unlock-from-rescue-media) uses this.
+- `--out <file>` writes them to a new file instead, mode 0600. It refuses to overwrite one.
+
+Avoid the file if you can.
+`rm` deletes it, but not the copies that Time Machine, APFS snapshots or other backups may already hold.
 
 No agentbox binary at hand?
-`recovery.bin` is plain RSA-OAEP with SHA-256, so OpenSSL can decrypt it too:
+`recovery.bin` is plain RSA-OAEP with SHA-256, so OpenSSL can decrypt it too.
+This prints the digits in groups of 8, and writes no file:
 
 ```sh
-(umask 077 && openssl pkeyutl -decrypt -inkey /path/to/recovery.key -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in ~/agentbox-keys/recovery.bin -out ~/agentbox-keys/luks.key)
+openssl pkeyutl -decrypt -inkey /path/to/recovery.key -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in ~/agentbox-keys/recovery.bin | fold -w 8; echo
 ```
 
 At the time of writing, this works with OpenSSL 4.1 and with the LibreSSL that ships with macOS.
 
-The 48 digits open the disk.
-Keep `luks.key` private, and delete it after step 5.
+The 48 digits open the disk. Keep them private.
 
 ### 5. Type the key at the prompt
 
@@ -263,23 +271,14 @@ At boot, the box's console shows a prompt like this:
 Please enter passphrase for disk <disk name> (croot):
 ```
 
-To read the digits in groups of 8, run this on your operator machine:
+At the box's console:
 
-```sh
-fold -w 8 ~/agentbox-keys/luks.key; echo
-```
-
-Then, at the box's console:
-
-1. Type all 48 digits as one string, with no spaces.
+1. Type the 48 digits from step 4 as one string, with no spaces.
 2. Press Enter.
 
 The boot goes on as usual.
-Then delete the key file on your operator machine:
-
-```sh
-rm ~/agentbox-keys/luks.key
-```
+The digits stay in your terminal's scrollback on the operator machine. Clear it: in the macOS Terminal, press Command-K.
+If you wrote a key file in step 4, delete it too.
 
 - The prompt waits 300 seconds. If it times out, the box reboots and asks again. See [When Tang is down](#when-tang-is-down).
 - You need a keyboard and a screen on the box. A serial console shows the prompt only if the install stick added `console=ttyS0` (or your port) as the third argument of `hack/remaster-iso.sh`. Only the VM gates have done this.
@@ -291,9 +290,8 @@ rm ~/agentbox-keys/luks.key
 
 Use this to reach your data from another Linux system, for example a live USB stick with `cryptsetup`.
 Not tested: nobody has run these steps yet.
-The gates check only that `luks.key` opens LUKS, with `cryptsetup open --test-passphrase` on the running box.
+The gates check only that the decrypted key opens LUKS, with `cryptsetup open --test-passphrase` on the running box.
 
-Copy `luks.key` to that system first.
 Never copied `recovery.bin`? [Read it from the disk](#never-copied-recoverybin) first.
 
 1. List the partitions:
@@ -303,7 +301,12 @@ Never copied `recovery.bin`? [Read it from the disk](#never-copied-recoverybin) 
    On the agentbox disk, partition 2 is `ext4` (`/bootpart`). Partition 3 is `crypto_LUKS`.
 2. Open partition 3. Replace `<root partition>` with its name, for example `nvme0n1p3` or `sda3`:
    ```sh
-   sudo cryptsetup open --key-file luks.key /dev/<root partition> croot
+   sudo cryptsetup open /dev/<root partition> croot
+   ```
+   At its passphrase prompt, type the 48 digits from [step 4](#4-decrypt-recoverybin-when-you-need-the-key), with no spaces.
+   If the disk is attached to your Linux operator machine, you can pipe the key in instead. Run this from the repo root:
+   ```sh
+   ./bin/agentbox recovery decrypt --key /path/to/recovery.key --in ~/agentbox-keys/recovery.bin --out - | sudo cryptsetup open --key-file - /dev/<root partition> croot
    ```
 3. Mount a subvolume read-only. This example mounts `@home`:
    ```sh
@@ -314,7 +317,6 @@ Never copied `recovery.bin`? [Read it from the disk](#never-copied-recoverybin) 
    sudo umount /mnt
    sudo cryptsetup close croot
    ```
-5. Delete `luks.key` from that system.
 
 Other subvolumes include `/srv` (`@srv`), `/var/lib/agentbox` (`@var_lib_agentbox`), `/var/lib/agentbox/data` (`@var_lib_agentbox_data`) and `/var/log` (`@var_log`).
 Each OS generation is a subvolume named `@gen-N`.

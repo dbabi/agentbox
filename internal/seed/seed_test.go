@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/pem"
-	"fmt"
 	"io"
 	"math/big"
 	"os"
@@ -31,7 +30,7 @@ var testPub = sync.OnceValues(func() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, pub, err := recovery.GenerateKey(dir)
+	_, pub, _, err := recovery.GenerateKey(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -748,23 +747,7 @@ func TestWriteNoCloudRefusesSharedDir(t *testing.T) {
 	write(t, filepath.Join(shared, "seed"), shared+" is writable by others")
 	write(t, filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "sticky"), 0o777|os.ModeSticky), "seed"), "")
 	write(t, filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "group"), 0o775), "seed"), "")
-	// another owner, of the dir itself or of a directory above it
-	euid = func() int { return os.Geteuid() + 1 }
-	defer func() { euid = os.Geteuid }()
-	top, err := os.MkdirTemp("/tmp", "agentbox-seed-test-") // its parents are root's, so only the dir itself is not
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(top)
-	write(t, top, fmt.Sprintf("%s is owned by uid %d", top, os.Geteuid()))
-	if os.Geteuid() != 0 { // a dir above it that root owns passes
-		d := filepath.Join(t.TempDir(), "seed")
-		r, err := filepath.EvalSymlinks(filepath.Dir(d))
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(t, d, fmt.Sprintf("%s is owned by uid %d", r, os.Geteuid()))
-	}
+	// recovery.PrivateDir makes the check; its tests cover a dir, or a directory above it, that another user owns
 }
 
 // TestInstallerOpenSSLLine runs the seed's own openssl line and opens the result with `agentbox recovery decrypt`'s code.
@@ -777,7 +760,7 @@ func TestInstallerOpenSSLLine(t *testing.T) {
 		t.Skip("LibreSSL lacks OAEP-SHA256")
 	}
 	dir := t.TempDir()
-	priv, pub, err := recovery.GenerateKey(dir)
+	priv, pub, _, err := recovery.GenerateKey(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

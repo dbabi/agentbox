@@ -112,7 +112,7 @@ go build -o bin/agentbox ./cmd/agentbox
 
 - `version` prints `dev` for a plain build.
 - Run every later operator command from the top of the checkout.
-- git ignores `bin/`, `dist/`, `seed/`, `*.iso` and `luks.key`, the files this page makes in the checkout.
+- git ignores `bin/`, `dist/`, `seed/` and `*.iso`, the files this page makes in the checkout.
 
 ## Step 2: make your keys
 
@@ -122,7 +122,8 @@ minisign -G -p ~/agentbox-keys/minisign.pub -s ~/agentbox-keys/minisign.key
 ```
 
 - `recovery keygen` writes `recovery.key` (an RSA-4096 private key, mode 0600) and `recovery.pub`. Only the encrypted modes use them.
-- It refuses to overwrite either file. It also refuses a directory that anyone else can write.
+- It refuses to overwrite either file. It also refuses a directory that another user could change, by the same rule as the seed's `--out` in step 8.
+- It prints `recovery.pub`'s SHA-256. Keep it: the seed prints it again in step 8, and the two must match.
 - The seed needs only `recovery.pub`. Move `recovery.key` offline. You need it again only to unlock the disk by hand, and once after the install to test it.
 - `minisign -G` asks for a password for the signing key.
 
@@ -337,9 +338,12 @@ What you should see:
 
 ```
 wrote seed/user-data and seed/meta-data (0600: user-data holds the admin password hash, keep it private)
+recovery.pub SHA-256: <64 hex digits> (check that it matches what recovery keygen printed)
 wrote seed.iso (volume label cidata)
 ```
 
+- Check that the SHA-256 matches the one `recovery keygen` printed in step 2. If it does not, someone replaced `recovery.pub`. Do not use this seed: make a new key pair and render the seed again.
+- `none` prints no `recovery.pub` line.
 - `tpm2` and `none` also print a warning about what they do not protect. That is expected.
 - If a flag value is invalid, the seed lists every problem at once, writes nothing and exits 1. A misspelled flag exits 2. The seed checks the `--iso` path last, after it writes `seed/`.
 - A password hash in double quotes fails. The shell expands its `$` parts, and the seed refuses the result. Use `"$HASH"` from step 6, or put the hash in single quotes.
@@ -476,13 +480,10 @@ scp boxadmin@<box-ip>:/bootpart/agentbox/recovery.bin ~/agentbox-keys/
 Then test it on the machine that holds `recovery.key`:
 
 ```sh
-./bin/agentbox recovery decrypt --key ~/agentbox-keys/recovery.key --in ~/agentbox-keys/recovery.bin --out luks.key
-wc -c < luks.key
-rm luks.key
+./bin/agentbox recovery decrypt --key ~/agentbox-keys/recovery.key --in ~/agentbox-keys/recovery.bin --out - | wc -c
 ```
 
-- `wc -c` prints `48`. The disk key is 48 digits.
-- `luks.key` unlocks the disk. Delete it after the test.
+- `wc -c` prints `48`. The disk key is 48 digits. `--out -` writes it to the pipe and to no file.
 - To unlock the disk by hand, see [Encryption and Recovery](Encryption-and-Recovery.md).
 
 6. Optional: try one OS change with `os plan` and `os apply`. At the time of writing, `os apply` has passed its VM tests on arm64 UEFI. On amd64 it has passed once, in the BIOS VM, on a fix branch before that branch merged. First, make a plan:

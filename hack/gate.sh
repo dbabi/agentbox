@@ -257,9 +257,10 @@ else echo "FAIL the seed takes --admin${took:- (read no users from the box)}"; f
 if [ "$ENC" != none ]; then # the offline recovery path: recovery.bin -> key -> opens LUKS
   W=$(mktemp -d "$VM/recov.XXXX")
   hack/vm.sh ssh cat /bootpart/agentbox/recovery.bin > "$W/recovery.bin"
-  ./bin/agentbox recovery decrypt --key "$VM/keys/recovery.key" --in "$W/recovery.bin" --out "$W/luks.key" >/dev/null
+  # the documented path, --out -: into a pipe or a file it writes the bare digits (cryptsetup --key-file - keeps a newline)
+  (umask 077 && ./bin/agentbox recovery decrypt --key "$VM/keys/recovery.key" --in "$W/recovery.bin" --out - >"$W/luks.key")
   # tr -dc 0-9 | head -c 48 ran under the live installer's uutils: the key must be exactly 48 digits, typeable at the prompt
-  if grep -qxE '[0-9]{48}' "$W/luks.key"; then echo "PASS the LUKS key is 48 digits"; else echo "FAIL the LUKS key is not 48 digits"; fi | tee -a "$OUT"
+  if grep -qxE '[0-9]{48}' "$W/luks.key" && [ "$(wc -c <"$W/luks.key")" -eq 48 ]; then echo "PASS the LUKS key is 48 digits, with no newline"; else echo "FAIL the LUKS key is not 48 digits alone"; fi | tee -a "$OUT"
   # PASS/FAIL from the exit status, printed here: a failed ssh or sudo can't drop the line, and the key file goes either way
   if { echo x; cat "$W/luks.key"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "umask 077; head -c 48 > /run/rk.key; d=\$(cryptsetup status croot | awk \"/device:/{print \\\$2}\"); cryptsetup open --test-passphrase --key-file /run/rk.key \$d; r=\$?; shred -u /run/rk.key; exit \$r"'; then echo "PASS recovery key opens LUKS"; else echo "FAIL recovery key opens LUKS"; fi | tee -a "$OUT"
   # the key goes on stdin, never on a command line: no file the installer or the box wrote may hold it (THREAT-MODEL 7)

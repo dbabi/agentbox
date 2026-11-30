@@ -6,9 +6,11 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -33,7 +35,7 @@ const usage = `usage:
                 --encryption tpm2 --recovery-pub recovery.pub | --encryption none
                 [--boot uefi|bios] [--hostname agentbox] [--admin boxadmin] [--ssh-from CIDR ...] [--iso seed.iso] [--dev]
   agentbox recovery keygen --out DIR
-  agentbox recovery decrypt --key recovery.key --in recovery.bin --out luks.key
+  agentbox recovery decrypt --key recovery.key --in recovery.bin --out -   (or --out FILE: a new 0600 file)
   agentbox os plan --install PKG[=VER] [--install ...] [--remove PKG] [--reinstall]   (on the box, as root)
   agentbox os apply --approve SHA256 [--no-reboot]
   agentbox os health | mark-last-good | status
@@ -261,6 +263,9 @@ func cmdSeed(args []string) error {
 		return err
 	}
 	fmt.Printf("wrote %s/user-data and %s/meta-data (0600: user-data holds the admin password hash, keep it private)\n", out, out)
+	if len(c.RecoveryPubPEM) > 0 { // the bytes just validated and embedded, never a second read of the file
+		fmt.Printf("recovery.pub SHA-256: %x (check that it matches what recovery keygen printed)\n", sha256.Sum256(c.RecoveryPubPEM))
+	}
 	if iso != "" {
 		if err := seed.BuildCidataISO(out, iso); err != nil {
 			return err
@@ -331,16 +336,17 @@ func cmdRecovery(args []string) error {
 		if *out == "" {
 			return errors.New("recovery keygen: --out is required")
 		}
-		priv, pub, err := recovery.GenerateKey(*out)
+		priv, pub, sum, err := recovery.GenerateKey(*out)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("wrote %s (0600: keep it offline; it unlocks the box's disk)\nwrote %s (pass to `agentbox seed --recovery-pub`)\n", priv, pub)
+		fmt.Printf("wrote %s (0600: keep it offline; it unlocks the box's disk)\nwrote %s (pass to `agentbox seed --recovery-pub`)\n"+
+			"recovery.pub SHA-256: %s (agentbox seed prints it again: check that they match)\n", priv, pub, sum)
 		return nil
 	case "decrypt":
 		key := fs.String("key", "", "recovery.key")
 		in := fs.String("in", "", "recovery.bin copied from /bootpart/agentbox/")
-		out := fs.String("out", "", "where to write the LUKS keyfile (0600)")
+		out := fs.String("out", "", "- for standard output: groups of 8 on a terminal, the 48 digits alone into a pipe (cryptsetup --key-file -); or a new file (0600)")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
@@ -356,14 +362,25 @@ func cmdRecovery(args []string) error {
 			return err
 		}
 		pt, err := recovery.Decrypt(privPEM, ct)
+		clear(privPEM) // shortcut: Go can't scrub the parsed key's big.Int limbs
 		if err != nil {
 			return err
+		}
+		if *out == "-" { // no file: rm does not remove the copies a backup or an APFS snapshot keeps
+			fi, err := os.Stdout.Stat()
+			tty := err == nil && fi.Mode()&os.ModeCharDevice != 0 // a terminal (or /dev/null), never a pipe or a file
+			if err := writeKey(os.Stdout, pt, tty); err != nil || !tty {
+				return err
+			}
+			fmt.Fprintln(os.Stderr, "type the 48 digits, without the spaces, at the box's disk passphrase prompt")
+			return nil
 		}
 		f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
+			clear(pt)
 			return err
 		}
-		_, err = f.Write(pt)
+		err = writeKey(f, pt, false)
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
@@ -371,8 +388,29 @@ func cmdRecovery(args []string) error {
 			os.Remove(*out) // never leave a partial LUKS key behind
 			return err
 		}
-		fmt.Printf("wrote %s: type its 48 digits at the box's disk passphrase prompt, or from rescue media run: cryptsetup open --key-file %s /dev/<root partition> croot\n", *out, *out)
+		fmt.Printf("wrote %s: type its 48 digits at the box's disk passphrase prompt, or from rescue media run: cryptsetup open --key-file %s /dev/<root partition> croot\n"+
+			"delete it after use: rm does not remove backup or snapshot copies, and --out - writes no file\n", *out, *out)
 		return nil
 	}
 	return fmt.Errorf("recovery: unknown subcommand %q", args[0])
+}
+
+// writeKey writes the LUKS key pt to w, then zeroes it. On a terminal it prints groups of 8 for typing at the box's
+// prompt. Anywhere else it writes the 48 digits alone: `cryptsetup open --key-file -` keeps every byte, a newline too.
+func writeKey(w io.Writer, pt []byte, tty bool) error {
+	defer clear(pt)
+	if !tty {
+		_, err := w.Write(pt)
+		return err
+	}
+	g := make([]byte, 0, len(pt)+len(pt)/8+1)
+	for i, c := range pt {
+		if i > 0 && i%8 == 0 {
+			g = append(g, ' ')
+		}
+		g = append(g, c)
+	}
+	_, err := w.Write(append(g, '\n'))
+	clear(g[:cap(g)])
+	return err
 }

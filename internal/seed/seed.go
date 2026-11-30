@@ -27,7 +27,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"text/template"
 	"time"
 
@@ -320,7 +319,7 @@ func WriteNoCloud(c *Config, dir string, now time.Time) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := privateDir(dir); err != nil {
+	if err := recovery.PrivateDir(dir); err != nil {
 		return err
 	}
 	md := fmt.Sprintf("instance-id: agentbox-%s-%d\n", c.Hostname, now.Unix())
@@ -344,54 +343,6 @@ func WriteNoCloud(c *Config, dir string, now time.Time) error {
 		}
 	}
 	return nil
-}
-
-// euid is os.Geteuid; tests stand in another owner.
-var euid = os.Geteuid
-
-// privateDir refuses an output dir that another local user could change before the seed or its ISO is read back (#218).
-// dir must be a real directory of the caller's with no group or other write. Each directory above it, with symlinks
-// resolved, must be root's or the caller's, and not writable by everyone unless it is sticky, as /tmp is: whoever can
-// write there can rename dir away and put another in its place.
-// shortcut: group write above dir is let through, because macOS volumes often come group-writable (staff); so are
-// macOS ACLs and a symlink on dir's path that another user can swap. Tighten it if seed must run on shared machines.
-func privateDir(dir string) error {
-	bad := func(p string, fi os.FileInfo, self bool) error {
-		u, m := int(fi.Sys().(*syscall.Stat_t).Uid), fi.Mode()
-		if u != euid() && (self || u != 0) {
-			return fmt.Errorf("--out %s: %s is owned by uid %d, not by you or root: use a directory of your own (mktemp -d makes one)", dir, p, u)
-		}
-		if (self && m.Perm()&0o022 != 0) || (!self && m.Perm()&0o002 != 0 && m&os.ModeSticky == 0) {
-			return fmt.Errorf("--out %s: %s is writable by others (%v): use a directory of your own (mktemp -d makes one)", dir, p, m)
-		}
-		return nil
-	}
-	fi, err := os.Lstat(filepath.Clean(dir))
-	if err != nil {
-		return err
-	}
-	if !fi.IsDir() {
-		return fmt.Errorf("--out %s: not a directory (a symlink to one is refused too)", dir)
-	}
-	res, err := filepath.Abs(dir)
-	if err == nil {
-		res, err = filepath.EvalSymlinks(res)
-	}
-	if err != nil {
-		return err
-	}
-	for p := filepath.Dir(res); ; p = filepath.Dir(p) {
-		pi, err := os.Lstat(p)
-		if err != nil {
-			return err
-		}
-		if err := bad(p, pi, false); err != nil {
-			return err
-		}
-		if p == filepath.Dir(p) {
-			return bad(dir, fi, true)
-		}
-	}
 }
 
 // BuildCidataISO packs dir (user-data, meta-data) into a NoCloud "cidata" ISO with xorriso.

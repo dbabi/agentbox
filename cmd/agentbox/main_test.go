@@ -3,11 +3,13 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -42,9 +44,13 @@ func TestFlagParsing(t *testing.T) {
 	}
 }
 
-func TestDecryptRefusesExistingOutput(t *testing.T) {
+const testLUKSKey = "012345678901234567890123456789012345678901234567" // installer keyfile: 48 digits, no newline
+
+// recoveryBin makes a recovery key pair in a new dir and a recovery.bin that holds testLUKSKey, as the installer does.
+func recoveryBin(t *testing.T) (priv, bin string) {
+	t.Helper()
 	dir := t.TempDir()
-	priv, pub, err := recovery.GenerateKey(dir)
+	priv, pub, _, err := recovery.GenerateKey(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,15 +59,106 @@ func TestDecryptRefusesExistingOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ct, _ := recovery.Encrypt(pk, []byte("012345678901234567890123456789012345678901234567"))
-	bin, existing := filepath.Join(dir, "recovery.bin"), filepath.Join(dir, "luks.key")
-	os.WriteFile(bin, ct, 0o600)
+	ct, err := recovery.Encrypt(pk, []byte(testLUKSKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin = filepath.Join(dir, "recovery.bin")
+	if err := os.WriteFile(bin, ct, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return priv, bin
+}
+
+// stdout runs f with os.Stdout on a pipe and returns what f wrote there.
+func stdout(t *testing.T, f func() error) ([]byte, error) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	got := make(chan []byte)
+	go func() { b, _ := io.ReadAll(r); got <- b }()
+	old := os.Stdout
+	os.Stdout = w
+	err = f()
+	os.Stdout = old
+	w.Close()
+	return <-got, err
+}
+
+func TestDecryptRefusesExistingOutput(t *testing.T) {
+	priv, bin := recoveryBin(t)
+	existing := filepath.Join(filepath.Dir(bin), "luks.key")
 	os.WriteFile(existing, []byte("keep"), 0o600)
 	if err := run([]string{"recovery", "decrypt", "--key", priv, "--in", bin, "--out", existing}); err == nil {
 		t.Fatal("decrypt overwrote an existing file")
 	}
 	if b, _ := os.ReadFile(existing); string(b) != "keep" {
 		t.Fatal("existing file changed")
+	}
+}
+
+// TestDecryptToStdout: `--out -` puts the key on standard output and in no file. Into a pipe it writes the 48 digits
+// alone, for `| cryptsetup open --key-file -`, which keeps every byte it reads, a newline included (#215).
+func TestDecryptToStdout(t *testing.T) {
+	priv, bin := recoveryBin(t)
+	t.Chdir(t.TempDir())
+	got, err := stdout(t, func() error { return run([]string{"recovery", "decrypt", "--key", priv, "--in", bin, "--out", "-"}) })
+	if err != nil || string(got) != testLUKSKey {
+		t.Fatalf("decrypt --out - into a pipe printed %q, %v; want the 48 digits alone", got, err)
+	}
+	if entries, _ := os.ReadDir("."); len(entries) != 0 {
+		t.Fatalf("decrypt --out - wrote %v", entries)
+	}
+}
+
+// TestWriteKey: on a terminal the key comes in groups of 8, for typing at the box's prompt; anywhere else, the digits
+// alone. The key's bytes, and the grouped copy, are zeroed once written (#215).
+func TestWriteKey(t *testing.T) {
+	for tty, want := range map[bool]string{false: testLUKSKey, true: "01234567 89012345 67890123 45678901 23456789 01234567\n"} {
+		pt := []byte(testLUKSKey)
+		var w keptWrites
+		if err := writeKey(&w, pt, tty); err != nil || w.String() != want {
+			t.Errorf("tty=%v: wrote %q, %v; want %q", tty, w.String(), err, want)
+		}
+		for _, b := range append(w.kept, pt) {
+			if strings.Trim(string(b), "\x00") != "" {
+				t.Errorf("tty=%v: %q is still in memory after the write", tty, b)
+			}
+		}
+	}
+}
+
+// keptWrites records each write and keeps the caller's slice, to check that it is zeroed after the write.
+type keptWrites struct {
+	strings.Builder
+	kept [][]byte
+}
+
+func (w *keptWrites) Write(p []byte) (int, error) {
+	w.kept = append(w.kept, p)
+	return w.Builder.Write(p)
+}
+
+// TestRecoveryPubSHA256: keygen prints recovery.pub's SHA-256, the value `shasum -a 256` gives, and seed prints it
+// again when it embeds the key, so an operator sees a recovery.pub that another user swapped in between (#215).
+func TestRecoveryPubSHA256(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "keys")
+	got, err := stdout(t, func() error { return run([]string{"recovery", "keygen", "--out", dir}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := os.ReadFile(filepath.Join(dir, "recovery.pub"))
+	line := fmt.Sprintf("recovery.pub SHA-256: %x ", sha256.Sum256(pub))
+	if !strings.Contains(string(got), line) {
+		t.Fatalf("keygen printed %q, want a line that starts %q", got, line)
+	}
+	args := seedArgs(t, filepath.Join(dir, "recovery.pub"), filepath.Join(t.TempDir(), "seed"))
+	got, err = stdout(t, func() error { return run(args) })
+	if err != nil || !strings.Contains(string(got), line) {
+		t.Fatalf("seed printed %q, %v; want a line that starts %q", got, err, line)
 	}
 }
 
@@ -79,26 +176,30 @@ func edLine(t *testing.T) string {
 	return "ssh-ed25519 " + base64.StdEncoding.EncodeToString(append(str([]byte("ssh-ed25519")), str(pub)...)) + " k@laptop"
 }
 
+// seedArgs is a seed command line in the default mode, tpm2+tang. args[4] and args[6] are its two admin keys.
+func seedArgs(t *testing.T, pub, out string) []string {
+	return []string{"seed", "--disk-serial", "QEMU_NVMe_Ctrl_QM00001_1", "--ssh-key", edLine(t), "--ssh-key", edLine(t),
+		"--password-hash", "$y$j9T$agentboxgatesalt0000$nVjZH1ZaNBH.vEdKjhLQLZVUy6bJDJKQOxEO8qRil23", "--minisign-pubkey", "RWQ" + strings.Repeat("A", 53),
+		"--release-url", "https://releases.example.com/a.tgz", "--tang-url", "http://192.168.1.10:7500",
+		"--tang-thp", "_OsIk0T-E2l6qjfdDiwVmidoZjA", "--recovery-pub", pub, "--out", out, "--release-sha256", strings.Repeat("0a", 32)}
+}
+
 // The default flags must render an installable seed: this is the case that would have caught the reserved `admin`.
 func TestSeedDefaultsRender(t *testing.T) {
-	_, pub, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	k1, k2 := edLine(t), edLine(t)
 	out := filepath.Join(t.TempDir(), "seed")
-	err = run([]string{"seed", "--disk-serial", "QEMU_NVMe_Ctrl_QM00001_1", "--ssh-key", k1, "--ssh-key", k2,
-		"--password-hash", "$y$j9T$agentboxgatesalt0000$nVjZH1ZaNBH.vEdKjhLQLZVUy6bJDJKQOxEO8qRil23", "--minisign-pubkey", "RWQ" + strings.Repeat("A", 53),
-		"--release-url", "https://releases.example.com/a.tgz", "--tang-url", "http://192.168.1.10:7500",
-		"--tang-thp", "_OsIk0T-E2l6qjfdDiwVmidoZjA", "--recovery-pub", pub, "--out", out, "--release-sha256", strings.Repeat("0a", 32)})
-	if err != nil {
+	args := seedArgs(t, pub, out)
+	if err := run(args); err != nil {
 		t.Fatal(err)
 	}
 	ud, err := os.ReadFile(filepath.Join(out, "user-data"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range []string{`username: "boxadmin"`, k1, k2, "# encryption=tpm2+tang boot=uefi"} {
+	for _, w := range []string{`username: "boxadmin"`, args[4], args[6], "# encryption=tpm2+tang boot=uefi"} {
 		if !strings.Contains(string(ud), w) {
 			t.Errorf("default seed lacks %q", w)
 		}
