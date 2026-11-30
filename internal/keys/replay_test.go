@@ -27,6 +27,9 @@ type replayed struct {
 	Query string          `json:"query"`
 	Beta  []string        `json:"beta"`
 	Body  json.RawMessage `json:"body"`
+	// Compaction is the stand-in's tag for Codex's local compaction (#295): "request" for the compaction request,
+	// "after" for a request that holds the summary. The scrub removes the text that says so.
+	Compaction string `json:"compaction,omitempty"`
 }
 
 // keep are the keys whose string values the schema reads; every other string becomes "x".
@@ -120,6 +123,13 @@ func TestReplay(t *testing.T) {
 				clis["an agent_message item"]++
 			}
 		}
+		// #295: the stand-in has a Codex task fill its context window, so the corpus holds Codex's local compaction
+		switch r.Compaction {
+		case "request":
+			clis["a compaction request"]++
+		case "after":
+			clis["a request after a compaction"]++
+		}
 	}
 	if clis["claude-cli"] == 0 || clis["codex_cli_rs"]+clis["codex_exec"] == 0 {
 		t.Errorf("the corpus needs both CLIs: %v", clis)
@@ -132,6 +142,11 @@ func TestReplay(t *testing.T) {
 	for _, k := range []string{"a reasoning item with content null", "a message with a phase", "an agent_message item"} {
 		if clis[k] == 0 {
 			t.Errorf("the corpus has no Codex request with %s: record it again from a keys gate run whose stand-in answered as a reasoning model, and in which Codex spawned a sub-agent", k)
+		}
+	}
+	for _, k := range []string{"a compaction request", "a request after a compaction"} {
+		if clis[k] == 0 {
+			t.Errorf("the corpus has no Codex request tagged as %s: record it again from a keys gate run whose Codex task compacted", k)
 		}
 	}
 }
@@ -149,9 +164,9 @@ func writeReplay(t *testing.T, dir string) {
 	n := 0
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		var rec struct {
-			Path, Query string
-			Headers     map[string]string
-			Body        json.RawMessage
+			Path, Query, Compaction string
+			Headers                 map[string]string
+			Body                    json.RawMessage
 		}
 		if json.Unmarshal([]byte(l), &rec) != nil {
 			continue
@@ -167,7 +182,7 @@ func writeReplay(t *testing.T, dir string) {
 		if v := rec.Headers["anthropic-beta"]; v != "" {
 			beta = []string{v}
 		}
-		out, _ := json.MarshalIndent(replayed{CLI: m[1] + " " + m[2], Path: rec.Path, Query: rec.Query, Beta: beta, Body: sb}, "", " ")
+		out, _ := json.MarshalIndent(replayed{CLI: m[1] + " " + m[2], Path: rec.Path, Query: rec.Query, Beta: beta, Body: sb, Compaction: rec.Compaction}, "", " ")
 		n++
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d-%s.json", n, m[1])), append(out, '\n'), 0o644); err != nil {
 			t.Fatal(err)

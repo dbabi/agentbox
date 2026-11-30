@@ -5,7 +5,9 @@
 // gate sets the keys it accepts (a rotation revokes the old one) and reads the log. A GATE-MODE:<mode> marker in a
 // request body picks a hostile reply instead (see reply). A CLI's first turn gets a tool call (see toolTurn), so the
 // replay corpus holds a tool turn of each CLI; OpenAI replies come as a reasoning model's (see responses), and Codex
-// spawns a sub-agent, so the corpus also holds what Codex sends back from those. Test fixture: never shipped.
+// spawns a sub-agent, so the corpus also holds what Codex sends back from those. A GATE-COMPACT marker in a request
+// makes its reply report a full context window, so Codex compacts before its next request (see compaction). Test
+// fixture: never shipped.
 //
 //	upstream -listen 127.0.0.1:7901 -token HEX -out DIR [-keys anthropic=K1,openai=K2] [-record FILE]   over TLS
 //	upstream -listen 127.0.0.1:7901 -plain [-record FILE]                                             plain HTTP
@@ -161,6 +163,30 @@ func (s *state) control() http.Handler {
 
 var modeRe = regexp.MustCompile(`GATE-MODE:([a-z0-9-]+)`)
 
+// Codex's local compaction (#295), which the pinned Codex runs for a provider without remote compaction: one more
+// /v1/responses request, the history and then Codex's summary prompt, and from then on a history that holds the
+// summary after Codex's summary prefix (both from codex-rs/prompts/templates/compact at rust-v0.171.0).
+const (
+	compactMarker = "GATE-COMPACT"
+	compactPrompt = "You are performing a CONTEXT CHECKPOINT COMPACTION."
+	compactPrefix = "Another language model started to solve this problem and produced a summary of its thinking process."
+	// fullWindow is the input a reply to a GATE-COMPACT request reports: past where the pinned Codex compacts for its
+	// default model (gpt-6.2-sol: 90% of a 500,000-token window), inside the window
+	fullWindow = 490_000
+)
+
+// compaction is where a request stands in a compaction: "request" for the compaction request, "after" for a request
+// that holds the summary, "" otherwise.
+func compaction(body []byte) string {
+	switch {
+	case bytes.Contains(body, []byte(compactPrompt)):
+		return "request"
+	case bytes.Contains(body, []byte(compactPrefix)):
+		return "after"
+	}
+	return ""
+}
+
 // vendor serves both vendors' endpoints. On the box the path is the vendor's own; a -plain run is the base URL a CLI
 // was given, so the /anthropic and /openai prefixes of the in-task forwarder are stripped.
 func (s *state) vendor(plain bool) http.Handler {
@@ -184,7 +210,7 @@ func (s *state) vendor(plain bool) http.Handler {
 		sum := sha256.Sum256(body)
 		e := map[string]any{"method": r.Method, "path": p, "query": r.URL.RawQuery, "vendor": vendor, "auth": auth, "mode": mode,
 			"beta": r.Header.Values("anthropic-beta"), "authorization": r.Header.Get("Authorization") != "", "len": len(body),
-			"sha256": hex.EncodeToString(sum[:]), "headers": names(r.Header)}
+			"sha256": hex.EncodeToString(sum[:]), "headers": names(r.Header), "compaction": compaction(body)}
 		s.mu.Lock()
 		s.seq++
 		e["n"] = s.seq
@@ -197,7 +223,8 @@ func (s *state) vendor(plain bool) http.Handler {
 					hs[lk] = strings.Join(r.Header.Values(k), ", ")
 				}
 			}
-			rec, _ := json.Marshal(map[string]any{"method": r.Method, "path": r.URL.Path, "query": r.URL.RawQuery, "headers": hs, "body": json.RawMessage(orNull(body))})
+			rec, _ := json.Marshal(map[string]any{"method": r.Method, "path": r.URL.Path, "query": r.URL.RawQuery, "headers": hs, "body": json.RawMessage(orNull(body)),
+				"compaction": compaction(body)}) // the corpus scrubs the text that says it
 			s.record.Write(append(rec, '\n'))
 		}
 		s.mu.Unlock()
@@ -323,7 +350,8 @@ func (s *state) reply(w http.ResponseWriter, r *http.Request, vendor, p string, 
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"object":"list","data":[{"id":"gpt-5.5","object":"model","created":0,"owned_by":"openai"}]}`)
 	case vendor == "openai" && p == "/v1/responses":
-		s.responses(w, req.Model, req.Stream, len(body), text, mode, key, tool)
+		full := bytes.Contains(body, []byte(compactMarker)) && compaction(body) == ""
+		s.responses(w, req.Model, req.Stream, len(body), text, mode, key, tool, full)
 	case vendor == "openai" && p == "/v1/chat/completions":
 		chat(w, req.Model, len(body), text)
 	default:
@@ -344,7 +372,8 @@ type call struct {
 // plain function tools, exec_command, shell_command or shell. The CLI runs each (or refuses it) and sends the output
 // back, so its next request holds the tool_use, tool_result and thinking, or the custom_tool_call, function_call and
 // their outputs; the sub-agent's request holds its task, and the parent's last request the sub-agent's answer, as
-// agent_message items. It is nil for anything else: the gate's own requests, and the sub-agent, get text.
+// agent_message items. It is nil for anything else: the gate's own requests, the sub-agent, a compaction request and
+// the requests after it get text.
 func toolTurn(vendor, p string, body []byte, mode string) *call {
 	var req struct {
 		Stream   bool              `json:"stream"`
@@ -354,7 +383,7 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 		} `json:"messages"`
 		Input json.RawMessage `json:"input"`
 	}
-	if mode != "" || json.Unmarshal(body, &req) != nil || !req.Stream {
+	if mode != "" || compaction(body) != "" || json.Unmarshal(body, &req) != nil || !req.Stream {
 		return nil
 	}
 	switch {
@@ -528,9 +557,12 @@ func (s *state) anthropic(w http.ResponseWriter, model string, stream bool, n in
 
 // responses answers as a reasoning model does: a reasoning item first, with a summary and encrypted content but no
 // content, which Codex sends back with "content": null; then a message with a phase (commentary before a tool call,
-// final_answer otherwise), which Codex sends back with it.
-func (s *state) responses(w http.ResponseWriter, model string, stream bool, n int, text, mode, key string, tool *call) {
+// final_answer otherwise), which Codex sends back with it. full reports a full context window's input.
+func (s *state) responses(w http.ResponseWriter, model string, stream bool, n int, text, mode, key string, tool *call, full bool) {
 	in, out := n/4+1, len(text)/4+1
+	if full {
+		in = fullWindow
+	}
 	rs := map[string]any{"id": "rs_gate", "type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "Answer."}},
 		"encrypted_content": base64.StdEncoding.EncodeToString([]byte("agentbox keys gate reasoning"))}
 	message := func(id, phase, t string) map[string]any {

@@ -135,6 +135,9 @@ func TestValidate(t *testing.T) {
 			"internal_chat_message_metadata_passthrough":{}}]}`, resp, "field", "/input/0/internal_chat_message_metadata_passthrough",
 			"input.0.internal_chat_message_metadata_passthrough: Extra inputs are not permitted"},
 		{"Codex's ultra, which it resolves before it sends", `{"model":"gpt-6.2-sol","input":"hi","reasoning":{"effort":"ultra"}}`, resp, "field", "/reasoning/effort", ""},
+		// #295: remote compaction's trigger, and the vendor's encrypted summary it would replay; tasks' Codex compacts locally
+		{"a remote compaction trigger", `{"model":"gpt-6.2-sol","input":[{"role":"user","content":"hi"},{"type":"compaction_trigger"}]}`, resp, "block_type", "/input/1/type", ""},
+		{"a remote compaction summary", `{"model":"gpt-6.2-sol","input":[{"type":"compaction","encrypted_content":"gAAA"}]}`, resp, "block_type", "/input/0/type", ""},
 	} {
 		_, r := validate(c.ep, []byte(c.body), nil)
 		if r == nil {

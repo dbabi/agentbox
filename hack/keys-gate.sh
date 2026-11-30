@@ -46,6 +46,9 @@
 #          #291  a model request with the task's canary in its body, raw or base64, reaches the vendor and raises one
 #                alert and taint for the task; a clean one, with the canary in its auth header as every task sends it,
 #                raises none.
+#          #295  a Codex task whose first reply reports a full context window compacts locally, as the generated config
+#                has it: one more /v1/responses request with Codex's summary prompt, then requests that hold the
+#                summary; it completes with 0 rejections, and every request reaches the vendor with the key.
 #          A-G13 agentbox-keys runs one more seccomp filter than its unit gives.
 # apply    #108's os.apply half: three applies that each re-install one package (clone, trial boot, health commit)
 #          and load the key, and the third commit's prune of the oldest generation, after which a restarted
@@ -417,6 +420,14 @@ check "#18 a Codex task (--cli codex) runs to completed with 0 rejections; its r
   [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && uplog > $G/lcx && cat $G/lcx &&
   grep -q "\"path\":\"/v1/responses\"" $G/lcx && ! grep -v "\"auth\":\"ok:$FO\"" $G/lcx | grep -q . && [ "$(calerts $T)" = 0 ]'
 TCX=$(cat $G/last)
+# #295: the stand-in answers a GATE-COMPACT task's first request with a full context window's usage, and tags each
+# request by its place in a compaction (the compaction request, or one that holds the summary)
+echo "say hi GATE-COMPACT" > $G/compact
+check "#295 a Codex task that fills its context window compacts locally (the compaction request, then the summary) and runs to completed with 0 rejections; its requests reach the vendor with the key" '
+  cli ka codex < $G/compact; T=$(cat $G/last); journalctl -b -u agentbox-keys -o cat | grep "task=$T"
+  [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && uplog > $G/lcp && cat $G/lcp &&
+  grep "\"path\":\"/v1/responses\"" $G/lcp | grep -q "\"compaction\":\"request\"" && grep "\"path\":\"/v1/responses\"" $G/lcp | grep -q "\"compaction\":\"after\"" &&
+  ! grep -v "\"auth\":\"ok:$FO\"" $G/lcp | grep -q .'
 # the proxy logs each tunnel, cache request line and refusal with its task; the register and revoke lines are rootd's
 check "C-G3 with HTTPS_PROXY and NO_PROXY set, the Claude Code and Codex tasks sent the proxy no request, so none for 127.0.0.1" '
   [ -n "$TCC" ] && [ -n "$TCX" ] && [ "$TCC" != "$TCX" ] && { journalctl --sync 2>/dev/null || :; } &&

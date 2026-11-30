@@ -128,8 +128,9 @@ func TestPolicyFiles(t *testing.T) {
 		}
 	}
 	c := Exports["codex-config.toml"]
+	// #295: Codex compacts locally; remote compaction sends a compaction_trigger item, which keys refuses
 	for _, want := range []string{"\nmodel_provider = \"agentbox\"\nweb_search = \"disabled\"\n", "\n[analytics]\nenabled = false\n", "\nexporter = \"none\"\n",
-		"\n[model_providers.agentbox]\nname = \"agentbox\"\nbase_url = \"http://127.0.0.1:8081/openai/v1\"\n"} {
+		"\n[model_providers.agentbox]\nname = \"agentbox\"\nbase_url = \"http://127.0.0.1:8081/openai/v1\"\ncapabilities = { remote_compaction = \"unsupported\" }\n"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("codex-config.toml lacks %q", want)
 		}
