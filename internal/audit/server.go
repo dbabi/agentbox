@@ -534,7 +534,8 @@ func (s *Server) alert(reason string) {
 	}
 }
 
-// writeAlerts appends the alerts that wait, oldest first.
+// writeAlerts appends the alerts that wait, oldest first. One whose append fails waits again, even if its bytes reached
+// the disk before a failed fdatasync: a second copy of an alert beats a lost one.
 func (s *Server) writeAlerts() error {
 	for len(s.alerts) > 0 {
 		b, _ := json.Marshal(map[string]string{"reason": s.alerts[0]})
