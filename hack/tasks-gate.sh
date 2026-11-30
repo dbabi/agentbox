@@ -8,7 +8,11 @@
 #          rootd-admin.sock, dispatched by agentboxd, launched by rootd; prompts reach the task on stdin and run as sh
 #          scripts (AGENTBOX_TEST_CLI=sh on agentboxd). A prompt of gate.MaxPrompt bytes as JSON counts it, full of '<'
 #          and newlines, reaches the task whole; one byte more, the CLI refuses (#213). A task whose output is 16 KiB of
-#          ESC bytes, 96 KiB as JSON, still posts its result and completes (#223). Each gate item of #13 and #14:
+#          ESC bytes, 96 KiB as JSON, still posts its result and completes (#223). A task's mounts are task.Argv's
+#          fixed list and the ones podman adds, each from its own source (hack/task-secret-scan.sh, run in the task); a
+#          volume in a containers.conf drop-in fails that check. The same scan, given a needle the task plants raw in
+#          /dev/shm, as base64 in HOME, as hex in /tmp and in a process's environ, finds it there and nowhere else (PLAN.md
+#          row 7-8: no credential of any kind inside a task). Each gate item of #13 and #14:
 #          - a task plants Claude, Codex and opencode hooks, settings and MCP config, in HOME and in the workspace,
 #            and a SKILL.md frontmatter hook: the next task's HOME holds only the generated configs and hooks are off.
 #            The real Claude Code CLI (linux-arm64, pinned in hack/SHA256SUMS, as in attach-gate.sh) run without the
@@ -100,6 +104,7 @@ checks)
   claude_pkg
   up
   hack/vm.sh ssh 'cat > /tmp/claude.tgz' < "$VM/claude/$CC" || die "copying the CLI to the VM failed"
+  hack/vm.sh ssh 'cat > /tmp/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the scan to the VM failed"
   guest <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
@@ -179,6 +184,34 @@ check "  ... read-only root, HOME a 4g tmpfs owned by the agent, /tmp a tmpfs" '
   grep -q "^tmpfs /home/agent tmpfs .*size=4194304k" $W/t1.mounts && grep -q "^tmpfs /tmp tmpfs" $W/t1.mounts'
 check "  ... stopped: container, unit cgroup, socket dirs and registrations gone" 'clean $T1 && socks_gone $T1 && ! pod container exists task-$T1 &&
   ! $B gate list | grep -q $T1'
+
+# --- no credential of any kind inside a task (PLAN.md row 7-8): hack/task-secret-scan.sh, run in a task ---
+# This gate holds no box secret, so it runs the mount half, with a containers.conf volume as the control, and checks
+# the needle half with a needle the task plants itself. The keys and git gates pass their real secrets as needles.
+install -m 0644 /tmp/task-secret-scan.sh $W/.tss.sh
+echo 'sh /workspace/.tss.sh > /workspace/tss.out 2>&1; echo "exit $?" >> /workspace/tss.out' > /tmp/tg-p
+check "no other mount reaches a task: its mountinfo is task.Argv's fixed list and podman's own mounts, each from its source" 'rm -f $W/tss.out &&
+  T=$(new 2m < /tmp/tg-p) && wait_end $T 60 && cat $W/tss.out && [ "$(tail -1 $W/tss.out)" = "exit 0" ] && grep -q "^clean: [0-9]* mounts" $W/tss.out'
+# every podman run reads the containers.conf drop-ins in /etc (the agent's user manager pins only storage.conf)
+mkdir -p /tmp/tg-cred /etc/containers/containers.conf.d && echo fake > /tmp/tg-cred/token &&
+  printf '[containers]\nvolumes = ["/tmp/tg-cred:/run/secrets:ro"]\n' > /etc/containers/containers.conf.d/99-tg.conf
+check "  ... control: a containers.conf drop-in's volume reaches the next task, and the scan names that mount" 'rm -f $W/tss.out &&
+  T=$(new 2m < /tmp/tg-p) && wait_end $T 60 && cat $W/tss.out && [ "$(tail -1 $W/tss.out)" = "exit 1" ] &&
+  grep -q "^mount /run/secrets .*: not one of the task.s mounts$" $W/tss.out'
+rm -rf /etc/containers/containers.conf.d/99-tg.conf /tmp/tg-cred; rmdir /etc/containers/containers.conf.d 2>/dev/null || :
+NEEDLE=gate-needle-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+printf '%s\n' "$NEEDLE" > $W/.tss-needles && chmod 0444 $W/.tss-needles
+cat > /tmp/tg-p <<'P'
+n=$(cat /workspace/.tss-needles)
+printf '%s' "$n" > /dev/shm/n; printf 'x%s' "$n" | base64 -w0 > $HOME/.n64; printf '%s' "$n" | od -An -tx1 | tr -d ' \n' > /tmp/nhex
+N=$n sleep 600 &
+sh /workspace/.tss.sh /workspace/.tss-needles > /workspace/tss.out 2>&1; echo "exit $?" >> /workspace/tss.out; kill $!
+P
+check "  ... a needle the task plants is found raw in /dev/shm, as base64 in HOME, as hex in /tmp and in a process's environ, and nowhere else" '
+  rm -f $W/tss.out && T=$(new 5m < /tmp/tg-p) && wait_end $T 280 && cat $W/tss.out && [ "$(tail -1 $W/tss.out)" = "exit 1" ] &&
+  [ "$(grep "^hit " $W/tss.out | sed "s|^hit /proc/[0-9]*/|hit /proc/N/|" | LC_ALL=C sort | tr "\n" " ")" = "hit /dev/shm/n hit /home/agent/.n64 hit /proc/N/environ hit /tmp/nhex " ] &&
+  grep -qx "FAIL: 4 findings" $W/tss.out && ! grep -qF "$NEEDLE" $W/tss.out'
+rm -f $W/.tss.sh $W/.tss-needles $W/tss.out
 
 # #213: the prompt limit (gate.MaxPrompt, 64512 bytes) counts a prompt as JSON carries it, '<' 1 byte, a newline 2. One
 # at the limit passes rootd-admin.sock and svc-gate.sock and reaches the task whole; one byte more, the CLI refuses.
