@@ -2,6 +2,8 @@ package keys
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -66,6 +68,105 @@ func TestLedger(t *testing.T) {
 	}
 	if err := l.Settle("a2", 0); err == nil {
 		t.Error("a restart left a2 open")
+	}
+}
+
+// #364: a budget past what int64 nanodollars hold saturates instead of wrapping. A $10 billion share came out
+// negative, so every request got KEYS_BUDGET{agent}, and a 2^62 cent cap came out 0, which is no cap.
+func TestCentsSaturate(t *testing.T) {
+	if c := Cents(922337203685); c != 922337203685*nanosPerCent { // budgets.toml's largest cents value
+		t.Errorf("Cents(922337203685) = %d", c)
+	}
+	for _, c := range []int64{922337203686, 1_000_000_000_000, 1 << 62, math.MaxInt64} {
+		if n := Cents(c); n != math.MaxInt64 {
+			t.Errorf("Cents(%d) = %d", c, n)
+		}
+	}
+	if n := Cents(-1_000_000_000_000); n != math.MinInt64 {
+		t.Errorf("Cents(-1e12) = %d", n)
+	}
+	l, err := OpenLedger(filepath.Join(t.TempDir(), "spend.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	big := Cents(1_000_000_000_000)
+	if err := l.Reserve("r1", "ga", "trace_1", "task_1", "m", Cents(1), Limits{Agent: big, Capped: true, Trace: big, Box: big}, time.Now()); err != nil {
+		t.Errorf("a 1 cent request under $10 billion caps: %v", err)
+	}
+	if err := l.Reserve("r2", "ga", "trace_1", "task_1", "m", Cents(1), Limits{Trace: Cents(1 << 62)}, time.Now()); err != nil {
+		t.Errorf("a 2^62 cent trace budget: %v", err)
+	}
+}
+
+// #364: a split rootd makes during the day (agent.add, agent.remove, budget.set) keeps each agent's spend before it.
+// Each agent's share is then that spend plus its unspent share, and the unspent shares are scaled down together when
+// they come to more than the cap has left. So no agent is stopped by the box backstop below its own share, and a split
+// that promises no more than is left changes nothing.
+func TestMidDaySplit(t *testing.T) {
+	l, err := OpenLedger(filepath.Join(t.TempDir(), "spend.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	const h = time.Hour
+	d0 := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	morning := map[string]int64{"ga": 50, "gb": 50}
+	added := map[string]int64{"ga": 33, "gb": 33, "gc": 33} // gc added: 100 / 3 each
+	removed := map[string]int64{"gb": 100}                  // ga removed
+	for i, s := range []struct {
+		agent        string
+		nanos        int64
+		split        map[string]int64
+		splitAt, now time.Duration
+		want         string
+	}{
+		{"ga", 50, morning, 8 * h, 9 * h, "ok"},
+		{"gb", 10, morning, 8 * h, 9 * h, "ok"},
+		// gc is added at 12:00: 60 of the cap's 100 are spent and the unspent shares (gb 23, gc 33) come to 56, so
+		// each gets 40/56 of its own; before, gb could reach 33 and gc then hit the backstop at 23
+		{"ga", 1, added, 12 * h, 13 * h, "agent"},
+		{"gb", 16, added, 12 * h, 13 * h, "ok"}, // 10 + 23*40/56
+		{"gb", 7, added, 12 * h, 13 * h, "agent"},
+		{"gc", 23, added, 12 * h, 13 * h, "ok"}, // 33*40/56
+		{"gc", 10, added, 12 * h, 13 * h, "agent"},
+		{"gc", 33, added, 12 * h, 25 * h, "ok"}, // the next UTC day: the split's own shares
+		// day 3: ga spends its 50 and is removed at 12:00; gb's share is the cap, half of which ga spent
+		{"ga", 50, morning, 56 * h, 57 * h, "ok"},
+		{"gb", 50, removed, 60 * h, 61 * h, "ok"},
+		{"gb", 1, removed, 60 * h, 61 * h, "agent"},
+		// day 4: rootd restarts at 12:00 and writes the same shares again; nothing changes
+		{"ga", 20, morning, 80 * h, 81 * h, "ok"},
+		{"ga", 30, morning, 84 * h, 85 * h, "ok"},
+		{"ga", 1, morning, 84 * h, 85 * h, "agent"},
+		{"gb", 50, morning, 84 * h, 85 * h, "ok"},
+	} {
+		lim := Limits{Agent: s.split[s.agent], Capped: true, Box: 100, Split: s.split, SplitAt: d0.Add(s.splitAt).UnixMilli()}
+		got := "ok"
+		var o *Over
+		if err := l.Reserve(fmt.Sprint("r", i), s.agent, "trace_"+s.agent, "task_1", "m", s.nanos, lim, d0.Add(s.now)); errors.As(err, &o) {
+			got = o.What
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got != s.want {
+			t.Errorf("step %d, %s reserves %d at %v: %s, want %s", i, s.agent, s.nanos, s.now, got, s.want)
+		}
+	}
+	// near the int64 limit the scaling doesn't overflow: on day 5 ga spends 2^62 of a MaxInt64 cap, then a split
+	// gives gb all of it
+	day5 := func(d time.Duration) time.Time { return d0.Add(96*h + d) }
+	lim := Limits{Agent: math.MaxInt64, Capped: true, Box: math.MaxInt64, Split: map[string]int64{"ga": math.MaxInt64}, SplitAt: day5(h).UnixMilli()}
+	if err := l.Reserve("b1", "ga", "trace_b", "task_1", "m", 1<<62, lim, day5(2*h)); err != nil {
+		t.Fatal(err)
+	}
+	lim.Split, lim.SplitAt = map[string]int64{"gb": math.MaxInt64}, day5(3*h).UnixMilli()
+	if err := l.Reserve("b2", "gb", "trace_c", "task_1", "m", math.MaxInt64-1<<62, lim, day5(4*h)); err != nil {
+		t.Errorf("gb's share is what ga left: %v", err)
+	}
+	var o *Over
+	if err := l.Reserve("b3", "gb", "trace_c", "task_1", "m", 1, lim, day5(4*h)); !errors.As(err, &o) || o.What != "agent" {
+		t.Errorf("gb past what ga left: %v", err)
 	}
 }
 

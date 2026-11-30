@@ -663,7 +663,9 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
 - It strips the client's auth and adds the real key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
 - Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
-  The daily cap is split among the agents, so one agent's spending never blocks another.
+  The daily cap is split among the agents, and each agent is refused only past its own share.
+  Adding or removing an agent, or changing the budgets, splits the cap again.
+  A split during the day keeps what each agent already spent and shares out only the rest of the cap.
   Over either limit, it answers `429` with `x-should-retry: false`.
   The worst case prices the request's input as a prompt-cache write, the costliest input rate.
   It also counts the web searches the request allows.

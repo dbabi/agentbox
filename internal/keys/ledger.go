@@ -3,6 +3,7 @@ package keys
 import (
 	"database/sql"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"time"
@@ -47,10 +48,13 @@ func OpenLedger(path string) (*Ledger, error) {
 func (l *Ledger) Close() error { return l.db.Close() }
 
 // Limits are a request's caps in nanodollars; 0 is none. Box is the backstop: day shares sum to at most the box cap,
-// so only a bug or a hand-edited shares file reaches it.
+// so only a bug or a hand-edited shares file reaches it. Split is every active agent's day share, and SplitAt the
+// Unix ms when rootd made that split: on that UTC day each agent keeps its spend before it (see share).
 type Limits struct {
 	Agent, Trace, Box int64
 	Capped            bool // the box has a day cap, so the agent's share applies (0 is a share of nothing)
+	Split             map[string]int64
+	SplitAt           int64
 }
 
 // Over is a reservation that a limit refuses: which one.
@@ -84,8 +88,14 @@ func (l *Ledger) Reserve(id, agent, trace, task, model string, nanos int64, lim 
 	if err != nil {
 		return err
 	}
-	if lim.Capped && a+nanos > lim.Agent {
-		return &Over{"agent"}
+	if lim.Capped {
+		s, err := share(tx, agent, lim, day)
+		if err != nil {
+			return err
+		}
+		if a+nanos > s {
+			return &Over{"agent"}
+		}
 	}
 	if lim.Trace > 0 {
 		t, err := sum(`trace = ?`, trace)
@@ -110,6 +120,43 @@ func (l *Ledger) Reserve(id, agent, trace, task, model string, nanos int64, lim 
 		return err
 	}
 	return tx.Commit()
+}
+
+// share is the agent's day share (§6.3). On the UTC day rootd split the cap (agent.add, agent.remove, budget.set),
+// each agent keeps what it spent before the split, and the cap's rest goes to the agents' unspent shares, all scaled
+// down by one factor when they come to more than that rest. So the shares never sum past the cap, the backstop stops
+// no agent below its own share, and nothing spent after the split moves another agent's share (#364).
+func share(tx *sql.Tx, agent string, lim Limits, day int64) (int64, error) {
+	if lim.Split == nil || dayOf(time.UnixMilli(lim.SplitAt)) != day {
+		return lim.Agent, nil
+	}
+	rows, err := tx.Query(`SELECT agent, SUM(COALESCE(spent, reserved)) FROM spend WHERE day = ? AND at <= ? GROUP BY agent`, day, lim.SplitAt)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	before, rest := map[string]int64{}, lim.Box
+	for rows.Next() {
+		var a string
+		var n int64
+		if err := rows.Scan(&a, &n); err != nil {
+			return 0, err
+		}
+		before[a], rest = n, rest-n
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	left := func(a string, s int64) int64 { return max(max(s, 0)-before[a], 0) }
+	unspent := new(big.Int) // big: up to MaxInt64 per share, and their product with rest below
+	for a, s := range lim.Split {
+		unspent.Add(unspent, big.NewInt(left(a, s)))
+	}
+	mine := left(agent, lim.Agent)
+	if rest = max(rest, 0); unspent.Cmp(big.NewInt(rest)) > 0 {
+		mine = new(big.Int).Quo(new(big.Int).Mul(big.NewInt(mine), big.NewInt(rest)), unspent).Int64()
+	}
+	return before[agent] + mine, nil
 }
 
 // Settle records what id spent. A request whose reply carried no usage settles at its reservation.

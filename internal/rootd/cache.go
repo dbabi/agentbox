@@ -273,6 +273,7 @@ func (s *server) writeShares(b budgets.Budgets, all []accounts.Agent) error {
 	if err != nil {
 		return err
 	}
+	sh.At = time.Now().UnixMilli() // keys keeps each agent's spend before a split made during the day (#364)
 	return gens.WriteAtomic(s.sharesPath(), sh.JSON(), 0o644)
 }
 

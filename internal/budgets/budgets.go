@@ -1,13 +1,14 @@
 // Package budgets is control/budgets.toml (ARCHITECTURE.md App. E): the box's caps, which the admin op budget.set
 // replaces as a whole, and the per-agent LLM day shares rootd derives from it (§6.3). rootd, the proxy and keys read
-// it. It takes a strict subset of TOML: one `key = <non-negative integer>` per line, `#` comments and blank lines,
-// and only keys this release knows.
+// it. It takes a strict subset of TOML: one `key = <non-negative integer>` per line, each within its key's range,
+// `#` comments and blank lines, and only keys this release knows.
 package budgets
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -40,7 +41,17 @@ var Defaults = map[string]int64{
 // SharePrefix keys an explicit day share: keys.agent_day_share.<agent>, in cents.
 const SharePrefix = "keys.agent_day_share."
 
-const maxValue = 1 << 62
+// most is key's largest value, so no reader's arithmetic wraps (#364): keys counts cents as nanodollars (1e7 a cent)
+// in an int64, the proxy turns idle days into a time.Duration, and sizes and counts stop at 2^50.
+func most(key string) int64 {
+	switch {
+	case strings.HasPrefix(key, "keys."):
+		return math.MaxInt64 / 10_000_000
+	case key == "cache.max_idle_days":
+		return 36500
+	}
+	return 1 << 50
+}
 
 var (
 	reLine  = regexp.MustCompile(`^([a-z][a-z0-9_]*(?:\.[a-z0-9_-]+)+)[ \t]*=[ \t]*([0-9]{1,19})$`)
@@ -68,8 +79,8 @@ func Parse(s string) (Budgets, error) {
 			return nil, fmt.Errorf("budgets: line %d: unknown key %s", i+1, k)
 		}
 		v, err := strconv.ParseInt(m[2], 10, 64)
-		if err != nil || v > maxValue {
-			return nil, fmt.Errorf("budgets: line %d: %s is out of range", i+1, k)
+		if err != nil || v > most(k) {
+			return nil, fmt.Errorf("budgets: line %d: %s is out of range: at most %d", i+1, k, most(k))
 		}
 		if _, dup := b[k]; dup {
 			return nil, fmt.Errorf("budgets: line %d: %s is set twice", i+1, k)
@@ -119,31 +130,36 @@ func (b Budgets) Render() string {
 	return w.String()
 }
 
-// explicit are the explicit day shares; their sum, whatever agents exist, must not pass the box cap.
+// explicit are the explicit day shares; their sum, whatever agents exist, must not pass the box cap. Each share is
+// checked against what the cap has left before it is added, so the sum can't wrap (#364).
 func (b Budgets) explicit() (map[string]int64, error) {
-	s := map[string]int64{}
-	var sum int64
+	s, c := map[string]int64{}, b.Get("keys.day_cap_cents")
+	left := c
 	for k, v := range b {
 		if a, ok := strings.CutPrefix(k, SharePrefix); ok {
+			if c > 0 {
+				if v > left {
+					return nil, fmt.Errorf("budgets: day shares sum above keys.day_cap_cents %d", c)
+				}
+				left -= v
+			}
 			s[a] = v
-			sum += v
 		}
-	}
-	if c := b.Get("keys.day_cap_cents"); c > 0 && sum > c {
-		return nil, fmt.Errorf("budgets: day shares sum to %d cents, above keys.day_cap_cents %d", sum, c)
 	}
 	return s, nil
 }
 
-// Shares are the per-agent LLM day shares (§6.3), in cents per UTC day. CapCents 0 means no box cap.
+// Shares are the per-agent LLM day shares (§6.3), in cents per UTC day. CapCents 0 means no box cap. At is when rootd
+// split the cap, in Unix ms: on that UTC day keys keeps each agent's spend before it (#364).
 type Shares struct {
 	CapCents int64            `json:"capCents"`
 	Agents   map[string]int64 `json:"agents"`
+	At       int64            `json:"at"`
 }
 
 // Shares splits the box day cap among the active agents: an explicit share where budget.set gave one, and the rest
 // equally among the others. So one agent's spend never moves another's share; rootd recomputes them at agent.add,
-// agent.remove and budget.set.
+// agent.remove and budget.set, and keys keeps the spend before a split made during the day.
 func (b Budgets) Shares(active []string) (Shares, error) {
 	c := b.Get("keys.day_cap_cents")
 	sh := Shares{CapCents: c, Agents: map[string]int64{}}
