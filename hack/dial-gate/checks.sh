@@ -9,8 +9,8 @@
 # under the broker units' sandbox (no resolved Varlink or D-Bus, ARCHITECTURE.md §6.1). The real units dial too (#296):
 # a sh task's model request goes through the release's agentbox-keys, and `remote set` through agentbox-git, to the
 # upstreams for api.anthropic.com and api.github.com, which dg-dns answers afresh for each step. The units trust the
-# upstreams' certificates by SSL_CERT_FILE drop-ins that cleanup removes. The fake key and token stay set: secret.set
-# has no unset.
+# upstreams' certificates by SSL_CERT_FILE drop-ins; cleanup removes them and agent dg. The fake key and token stay
+# set: secret.set has no unset.
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 set -u
 A=/var/lib/agentbox/current/bin/agentbox
