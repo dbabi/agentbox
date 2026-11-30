@@ -176,13 +176,20 @@ func TestUndo(t *testing.T) {
 		t.Fatalf("pre-restore holds %q", b)
 	}
 	var names []string
-	var restore map[string]any
+	var restore, snapIntent map[string]any
 	for _, m := range r.recs() {
 		n, _ := m["name"].(string)
 		names = append(names, m["type"].(string)+" "+n)
-		if m["name"] == "workspace.restore" {
+		switch m["name"] {
+		case "workspace.restore":
 			restore = m
+		case "workspace.snapshot":
+			snapIntent = m
 		}
+	}
+	// #222 R180: the pre-restore snapshot is part of the admin's undo, so auditd takes it in disk-full mode too
+	if snapIntent["origin"] != "admin" {
+		t.Fatalf("pre-restore snapshot INTENT %v, want origin admin", snapIntent)
 	}
 	want := []string{"SUBJECT_ADD ", "INTENT workspace.snapshot", "RESULT ", "INTENT workspace.restore", "RESULT "}
 	if !slices.Equal(names, want) || restore["signer"] != "rootd-admin:root" || restore["origin"] != "admin" || restore["agent"] != "claude" ||

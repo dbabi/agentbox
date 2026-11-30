@@ -11,10 +11,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type box struct {
@@ -325,26 +328,47 @@ func TestTaintWriteRules(t *testing.T) {
 	if r := b.taint("workspace:alice#1"); !r.Tainted || r.Epoch != 1 {
 		t.Fatalf("want tainted at epoch 1, got %+v", r)
 	}
-	b.ok("keys", `{"type":"TAINT","subject":"workspace:alice#1","source":"other","tainted":1}`) // re-taint: no epoch move
+	b.ok("keys", `{"type":"TAINT","subject":"workspace:alice#1","source":"other"}`) // re-taint: no epoch move
 	if r := b.taint("workspace:alice#1"); r.Epoch != 1 {
 		t.Fatalf("re-taint moved the epoch: %+v", r)
 	}
+	v0 := len(b.reasons(TypeViolation))
+	recs := []string{
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":0}`,
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":false}`,
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","epoch":7}`,
+		`{"type":"INTENT","opId":"op-p","name":"taint.clear","origin":"admin","args":{"subject":"workspace:alice#1","contentId":"S1"},"taintEpochs":{"workspace:alice#1":1}}`,
+		`{"type":"RESULT","opId":"op-p","name":"taint.clear","status":"executed"}`,
+		`{"type":"WRITER_DEL","holder":"task:T1"}`,
+		// #211 R93: a producer never supplies tainted, whatever the value (§9)
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":-0}`,
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":0e0}`,
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":0.00}`,
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":"false"}`,
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":1}`,
+		// #211 R92: the rule comes before the other checks, in any case, so none of them hides a violation
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","EPOCH":7}`,
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","Tainted":0}`,
+		`{"type":"INTENT","opId":"op-e","name":"app.start","epoch":1}`,
+		`{"type":"RESULT","opId":"op-e","status":"executed","tainted":0}`,
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","epoch":7,"Holder":"task:T1"}`,
+		`{"type":"TAINT","subject":"workspace:alice#1","source":"` + strings.Repeat("x", 1025) + `","epoch":7}`,
+		`{"type":"TAINT","subject":5,"source":"x","epoch":7}`,
+	}
 	for _, p := range []string{"agentboxd", "proxy", "keys", "git"} {
-		for _, rec := range []string{
-			`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":0}`,
-			`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":false}`,
-			`{"type":"TAINT","subject":"workspace:alice#1","source":"x","epoch":7}`,
-			`{"type":"INTENT","opId":"op-` + p + `","name":"taint.clear","origin":"admin","args":{"subject":"workspace:alice#1","contentId":"S1"},"taintEpochs":{"workspace:alice#1":1}}`,
-			`{"type":"RESULT","opId":"op-` + p + `","name":"taint.clear","status":"executed"}`,
-			`{"type":"WRITER_DEL","holder":"task:T1"}`,
-		} {
+		for _, rec := range recs {
 			b.nack(p, rec, CodeViolation)
 		}
+	}
+	if n := len(b.reasons(TypeViolation)) - v0; n != 4*len(recs) {
+		t.Fatalf("%d violation records for %d violations", n, 4*len(recs))
 	}
 	if r := b.taint("workspace:alice#1"); !r.Tainted || r.Epoch != 1 {
 		t.Fatalf("a clear from a non-rootd socket changed the subject: %+v", r)
 	}
-	b.nack(rootdProducer, `{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":0}`, CodeBadRecord)
+	for _, f := range []string{`"tainted":0`, `"tainted":1`, `"Epoch":2`} {
+		b.nack(rootdProducer, `{"type":"TAINT","subject":"workspace:alice#1","source":"x",`+f+`}`, CodeBadRecord)
+	}
 	clr := `{"type":"INTENT","opId":"op-1","name":"taint.clear","origin":"admin","signer":"boxadmin:ssh","args":{"subject":"workspace:alice#1","contentId":"S1"},"taintEpochs":{"workspace:alice#1":%d}}`
 	r := b.nack(rootdProducer, strings.Replace(clr, "%d", "0", 1), CodeStale)
 	if r.Moved["workspace:alice#1"] != 1 {
@@ -454,6 +478,18 @@ func TestDiskFull(t *testing.T) {
 	if r := b.taint("workspace:alice#1"); r.Tainted {
 		t.Fatal("taint.clear did not run in disk-full mode")
 	}
+	// #222 R180: task undo is an admin op, so its records go in too, as rootd sends them: the workspace joins the task's
+	// subjects, the pre-restore snapshot (INTENT, its taint, RESULT), then the signed restore. A task start's records
+	// are still refused, so no task starts.
+	const ws, pre = "workspace:alice#1", "snap_01M835M8X3M3NJE9SMNZESK3EZ"
+	b.ok(rootdProducer, `{"type":"SUBJECT_ADD","task":"task:T9","subject":"`+ws+`"}`)
+	b.ok(rootdProducer, `{"type":"INTENT","opId":"`+pre+`","name":"workspace.snapshot","origin":"admin","agent":"alice","task":"task_T9","taintEpochs":{"`+ws+`":2}}`)
+	b.ok(rootdProducer, `{"type":"TAINT","subject":"snap:`+pre+`","source":"`+ws+`"}`)
+	b.ok(rootdProducer, `{"type":"RESULT","opId":"`+pre+`","status":"executed","detail":""}`)
+	b.ok(rootdProducer, `{"type":"INTENT","opId":"op-u","name":"workspace.restore","origin":"admin","signer":"rootd-admin:root","agent":"alice","workspace":"`+ws+`","args":{"id":"snap_01M835M8X3M3NJE9SMNZESK3EY"}}`)
+	b.ok(rootdProducer, `{"type":"RESULT","opId":"op-u","status":"executed","detail":""}`)
+	b.nack(rootdProducer, `{"type":"WRITER_ADD","holder":"task:T8","workspace":"`+ws+`"}`, CodeDiskFull)
+	b.nack(rootdProducer, `{"type":"INTENT","opId":"snap_01M835M8X3M3NJE9SMNZESK3F0","name":"workspace.snapshot","origin":"rootd","agent":"alice","task":"task_T8","taintEpochs":{"`+ws+`":3}}`, CodeDiskFull)
 	b.avail = 1<<20 + 1<<30 - 1 // not yet above reserve + 1 GiB
 	b.nack("proxy", `{"type":"TAINT","subject":"task:T1","source":"x"}`, CodeDiskFull)
 	b.avail = 10 << 30
@@ -1231,8 +1267,8 @@ func (b *box) fill(p, rec string, n uint64) {
 	}
 }
 
-// alerts is the reason of each alert record in the chain, in chain order.
-func (b *box) alerts() []string {
+// reasons is the reason of each record of type typ (alert, violation) in the chain, in chain order.
+func (b *box) reasons(typ string) []string {
 	b.t.Helper()
 	ns, err := Segments(b.dir)
 	if err != nil {
@@ -1247,7 +1283,7 @@ func (b *box) alerts() []string {
 		for _, l := range strings.Split(string(data), "\n") {
 			var r Record
 			var a struct{ Reason string }
-			if json.Unmarshal([]byte(l), &r) == nil && r.Type == TypeAlert && json.Unmarshal(r.Body, &a) == nil {
+			if json.Unmarshal([]byte(l), &r) == nil && r.Type == typ && json.Unmarshal(r.Body, &a) == nil {
 				out = append(out, a.Reason)
 			}
 		}
@@ -1373,7 +1409,7 @@ func TestAlertsWaitForTheChain(t *testing.T) {
 	b.ok("proxy", `{"type":"TAINT","subject":"task:T1","source":"s"}`)
 	b.avail = 1000 // below the reserve when auditd starts again
 	b.start()
-	if got := b.alerts(); !slices.Equal(got, []string{"disk_full"}) {
+	if got := b.reasons(TypeAlert); !slices.Equal(got, []string{"disk_full"}) {
 		t.Fatalf("alerts after a start in disk-full mode: %q, want [disk_full]", got)
 	}
 	b.ok(rootdProducer, `{"type":"INTENT","opId":"op-r","name":"agent.remove","origin":"admin","signer":"boxadmin:ssh","args":{"name":"bob"}}`)
@@ -1385,7 +1421,7 @@ func TestAlertsWaitForTheChain(t *testing.T) {
 	b.nack("proxy", `{"type":"TAINT","subject":"task:T2","source":"s"}`, CodeUnavailable)
 	down = false
 	b.ok("proxy", `{"type":"TAINT","subject":"task:T2","source":"s"}`)
-	if got := b.alerts(); !slices.Equal(got, []string{"disk_full", "disk_full", "disk_ok"}) {
+	if got := b.reasons(TypeAlert); !slices.Equal(got, []string{"disk_full", "disk_full", "disk_ok"}) {
 		t.Fatalf("alerts: %q, want [disk_full disk_full disk_ok]", got)
 	}
 	b.verify()
@@ -1431,4 +1467,176 @@ func TestNewestFollowsTheClose(t *testing.T) {
 			t.Fatal("the refused seal created the next segment")
 		}
 	}
+}
+
+// #211 R91: a best-effort record type comes only from the producers §9 names: WITNESS, GATE_MISMATCH, PAD_OVERRUN,
+// PAUSE_PID_STALE and QUOTE from rootd, ALERT from rootd and keys, cache records from the proxy, LLM from keys, and
+// DENY and DENY_FLOOD from all five. Any other sender is refused NOT_ALLOWED, with a journal line.
+func TestBestEffortProducers(t *testing.T) {
+	b := newBox(t)
+	var logged []string
+	b.s.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+	all := []string{rootdProducer, "agentboxd", "proxy", "keys", "git"}
+	const deny = `{"type":"DENY","id":"dn_01JF0000000000000000000000","code":"BUSY","by":"floor","count":1,"first":1,"last":1}`
+	for rec, from := range map[string][]string{
+		`{"type":"WITNESS","task":"task:T1","lines":1,"dropped":0}`:          {rootdProducer},
+		`{"type":"GATE_MISMATCH","task":"task:T1","kinds":["forged"]}`:       {rootdProducer},
+		`{"type":"PAD_OVERRUN","op":"ask.quote","code":"BUSY","ms":3}`:       {rootdProducer},
+		`{"type":"PAUSE_PID_STALE","agent":"alice","reason":"wrong_userns"}`: {rootdProducer},
+		`{"type":"QUOTE","task":"task:T1","agent":"alice","items":[]}`:       {rootdProducer},
+		`{"type":"ALERT","reason":"reflect","task":"task:T1"}`:               {rootdProducer, "keys"},
+		`{"type":"CACHE","event":"fill","agent":"alice","bytes":3}`:          {"proxy"},
+		`{"type":"LLM","task":"task:T1","agent":"alice","vendor":"x"}`:       {"keys"},
+		deny: all, `{"type":"DENY_FLOOD","by":"gate","count":7}`: all,
+	} {
+		for _, p := range all {
+			if slices.Contains(from, p) {
+				b.ok(p, rec)
+				continue
+			}
+			n := len(logged)
+			b.nack(p, rec, CodeNotAllowed)
+			if len(logged) == n {
+				t.Errorf("%s from %s: refused with no journal line", rec, p)
+			}
+		}
+	}
+	b.verify()
+}
+
+// #211 R205: an INTENT comes from the producer that logs its op: agentboxd for an op it alone executes, rootd for every
+// other (admin ops, ops that reach rootd, its own edits); the proxy, keys and git log none, and only rootd sends an
+// origin. Each other sender is logged as a violation. A RESULT comes from its INTENT's producer.
+func TestOpProducers(t *testing.T) {
+	b := newBox(t)
+	v0 := len(b.reasons(TypeViolation))
+	const rm = `{"type":"INTENT","opId":"op-x","name":"agent.remove","origin":"admin","signer":"boxadmin:ssh","args":{"name":"bob"}}`
+	const ack = `{"type":"INTENT","opId":"op-a","name":"bus.inbox.ack","args":{"messageId":"m1"}}`
+	n := 0
+	for _, p := range []string{"agentboxd", "proxy", "keys", "git", rootdProducer} {
+		recs := []string{rm, `{"type":"RESULT","opId":"op-x","name":"agent.remove","status":"executed"}`,
+			`{"type":"INTENT","opId":"op-x","name":"app.start"}`,                                                // reaches rootd
+			`{"type":"INTENT","opId":"op-x","name":"egress.allow","args":{"svc":"keys","entry":"example.com"}}`, // rootd's own edit
+			`{"type":"INTENT","opId":"op-x","name":"no.such.op"}`,
+			`{"type":"TAINT","subject":"task:T1","source":"x","origin":"admin"}`}
+		switch p {
+		case "agentboxd":
+			recs = append(recs, strings.Replace(ack, `"args"`, `"origin":"gate","args"`, 1)) // its own op, with an origin
+		case rootdProducer:
+			recs = []string{ack} // agentboxd's op
+		default:
+			recs = append(recs, ack)
+		}
+		for _, rec := range recs {
+			b.nack(p, rec, CodeViolation)
+			n++
+		}
+	}
+	b.ok("agentboxd", ack)
+	b.nack(rootdProducer, `{"type":"RESULT","opId":"op-a","status":"executed"}`, CodeUnknownOp) // agentboxd's op
+	b.ok("agentboxd", `{"type":"RESULT","opId":"op-a","status":"executed"}`)
+	b.ok(rootdProducer, rm)
+	b.nack("proxy", `{"type":"RESULT","opId":"op-x","status":"executed"}`, CodeUnknownOp) // rootd's op
+	b.ok(rootdProducer, `{"type":"RESULT","opId":"op-x","status":"executed"}`)
+	if got := len(b.reasons(TypeViolation)) - v0; got != n {
+		t.Fatalf("%d violation records for %d violations", got, n)
+	}
+	for _, r := range b.reasons(TypeViolation) {
+		if strings.Contains(r, "no.such.op") {
+			t.Fatalf("a violation logs an op name the registry lacks: %q", r)
+		}
+	}
+	b.verify()
+}
+
+// #211 R206: a RESULT's status is executed, failed or indeterminate and its errorCode a §5.6 code, so op.get never
+// hands rootd's reconcile a status it doesn't know.
+func TestResultStatusAndCode(t *testing.T) {
+	b := newBox(t)
+	for i, ok := range []string{`"status":"executed"`, `"status":"failed","errorCode":"EFFECT_FAILED"`, `"status":"indeterminate","errorCode":"INDETERMINATE"`} {
+		op := fmt.Sprint("op-", i)
+		b.ok(rootdProducer, `{"type":"INTENT","opId":"`+op+`","name":"app.start"}`)
+		for _, bad := range []string{`"status":"bogus"`, `"status":"Executed"`, `"status":""`, `"status":"failed","errorCode":"NOT_A_CODE"`,
+			`"status":"failed","errorCode":"effect_failed"`} {
+			if r := b.nack(rootdProducer, `{"type":"RESULT","opId":"`+op+`",`+bad+`}`, CodeBadRecord); strings.Contains(r.Detail, "bogus") || strings.Contains(r.Detail, "NOT_A") {
+				t.Errorf("%s: the detail echoes the value: %q", bad, r.Detail)
+			}
+		}
+		b.ok(rootdProducer, `{"type":"RESULT","opId":"`+op+`",`+ok+`}`)
+		st, _, _ := strings.Cut(strings.TrimPrefix(ok, `"status":"`), `"`)
+		if rep := b.ok(rootdProducer, `{"type":"op.get","opId":"`+op+`"}`); rep.Op == nil || rep.Op.Status != st {
+			t.Fatalf("op.get %s: %+v, want status %s", op, rep.Op, st)
+		}
+	}
+}
+
+// #211 R85: a producer socket refuses descriptor passing (§2.1). A valid record sent with SCM_RIGHTS gets no reply and
+// its connection closes, and auditd closes the descriptor the kernel put in its process; the same record with no
+// descriptor is ACKed. fakeServer needs no chattr, so the unprivileged run covers it too.
+func TestFDPassingRefused(t *testing.T) {
+	s := fakeServer(t, t.TempDir(), 1<<20)
+	sock := filepath.Join(t.TempDir(), "p.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go s.Serve(l, Producer{"proxy", uint32(os.Getuid())})
+	f, err := os.CreateTemp(t.TempDir(), "passed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rec := []byte(`{"type":"TAINT","subject":"task:T1","source":"x"}` + "\n")
+	dial := func() *net.UnixConn {
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		return c.(*net.UnixConn)
+	}
+	c := dial()
+	if _, _, err := c.WriteMsgUnix(rec, unix.UnixRights(int(f.Fd())), nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := io.ReadAll(c); err != nil || len(b) > 0 {
+		t.Fatalf("a record with a descriptor: reply %q (%v), want none, then EOF", b, err)
+	}
+	if n := openOn(t, f); n != 1 {
+		t.Fatalf("%d descriptors open on the passed file, want only the test's own", n)
+	}
+	c = dial()
+	c.Write(rec)
+	var rep Reply
+	if err := json.NewDecoder(c).Decode(&rep); err != nil || !rep.OK {
+		t.Fatalf("the same record with no descriptor: %+v %v, want an ACK", rep, err)
+	}
+}
+
+// openOn counts this process's descriptors open on f's file, from /dev/fd (Linux and darwin).
+func openOn(t *testing.T, f *os.File) int {
+	t.Helper()
+	var want unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &want); err != nil {
+		t.Fatal(err)
+	}
+	d, err := os.Open("/dev/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fds, err := d.Readdirnames(-1) // names only: a stat through /dev/fd fails on some descriptors (darwin's kqueue)
+	d.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, name := range fds {
+		var st unix.Stat_t
+		if fd, err := strconv.Atoi(name); err == nil && unix.Fstat(fd, &st) == nil && st.Dev == want.Dev && st.Ino == want.Ino {
+			n++
+		}
+	}
+	return n
 }

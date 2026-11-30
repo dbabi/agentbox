@@ -12,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -563,7 +564,7 @@ type Reply struct {
 const (
 	CodeStale       = "STALE"       // an epoch in taintEpochs moved (STALE{taint_moved}, §5.2)
 	CodeDiskFull    = "DISK_FULL"   // disk-full mode: only admin ops from rootd
-	CodeViolation   = "VIOLATION"   // a taint write rule was broken; logged
+	CodeViolation   = "VIOLATION"   // a taint write rule or an op's producer rule was broken; logged
 	CodeNotAllowed  = "NOT_ALLOWED" // this producer may not send this
 	CodeBadRecord   = "BAD_RECORD"
 	CodeUnknownOp   = "UNKNOWN_OP"
@@ -592,6 +593,7 @@ type request struct {
 	Holder    string          `json:"holder"`
 	Workspace string          `json:"workspace"`
 	Task      string          `json:"task"`
+	ErrorCode string          `json:"errorCode"`
 }
 
 type opView struct {
@@ -602,17 +604,34 @@ type opView struct {
 	Status    string `json:"status,omitempty"`
 }
 
-// Who may send what. Every producer may raise taint and log its own effects; only rootd registers writers and
-// subjects, clears, restores, and reads op state.
+// Who may send what (§9). Every producer may raise taint; only rootd registers writers and subjects and reads op state;
+// each op's INTENT comes from the one producer that logs it (sender).
 var (
-	// LLM is keys' record of each model request (§6.3: INTENT is ACKed before forwarding): it has no registry op, so
-	// it is logged like the other records here, and keys forwards only after the ACK
-	bestEffort = map[string]bool{"DENY": true, "DENY_FLOOD": true, "WITNESS": true, "GATE_MISMATCH": true,
-		"PAD_OVERRUN": true, "QUOTE": true, "ALERT": true, "CACHE": true, "PAUSE_PID_STALE": true, "LLM": true}
-	rootdOnly   = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true}
-	rootdOnlyOp = map[string]bool{"taint.clear": true, "workspace.restore": true}
-	queryFrom   = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get
+	// bestEffort are the types that are only logged, each with the producers that send it (nil: all five). LLM is
+	// keys' record of each model request (§6.3: INTENT is ACKed before forwarding): it has no registry op, so it is
+	// logged like the other records here, and keys forwards only after the ACK
+	bestEffort = map[string][]string{"DENY": nil, "DENY_FLOOD": nil, "WITNESS": {rootdProducer}, "GATE_MISMATCH": {rootdProducer},
+		"PAD_OVERRUN": {rootdProducer}, "QUOTE": {rootdProducer}, "PAUSE_PID_STALE": {rootdProducer},
+		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}}
+	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true}
+	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get
 )
+
+// sender is the one producer that may send r, or "" when any may. An INTENT, and a RESULT that names its op, come from
+// the producer that logs the op: agentboxd for one it alone executes, rootd for every other (admin ops, ops that reach
+// rootd, its own edits). The proxy, keys and git log no op. A RESULT also needs its INTENT's producer (apply).
+func sender(r *request) string {
+	switch {
+	case rootdOnly[r.Type]:
+		return rootdProducer
+	case r.Type != "INTENT" && (r.Type != "RESULT" || r.Name == ""):
+		return ""
+	}
+	if o, ok := ops.Lookup(r.Name); ok && !o.Rootd && o.Class != ops.Admin {
+		return "agentboxd"
+	}
+	return rootdProducer
+}
 
 // Handle processes one request line from producer p (uid and pid from SO_PEERCRED) and returns the reply.
 func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
@@ -623,6 +642,17 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	v, derr := ops.Decode(line) // no duplicate key at any depth: the checked copy is the stored one
 	if derr != nil || json.Unmarshal(line, &raw) != nil || json.Unmarshal(raw["type"], &r.Type) != nil {
 		return Reply{Code: CodeBadRecord, Detail: "not a JSON object with unique keys"}
+	}
+	isRootd := p == rootdProducer
+	// Taint write rules (§9): a producer names a subject and a source, never tainted or an epoch, in any case (Go's
+	// decoding ignores it). First, so no other refusal hides a violation.
+	for k := range raw {
+		if strings.EqualFold(k, "tainted") || strings.EqualFold(k, "epoch") {
+			if isRootd {
+				return Reply{Code: CodeBadRecord, Detail: "tainted and epoch are set by auditd; a clear is a taint.clear RESULT"}
+			}
+			return s.violation(p, uid, pid, line, "a tainted or epoch field")
+		}
 	}
 	// A DENY's subject is an object (§9), not a taint subject; CheckDenyRecord checks its schema below.
 	if r.Type != "DENY" && json.Unmarshal(line, &r) != nil {
@@ -635,16 +665,15 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		return Reply{Code: CodeBadRecord, Detail: err.Error()}
 	}
 	delete(raw, "type")
-	isRootd := p == rootdProducer
-	// Taint write rules (§9): a producer names a subject and a source, never tainted=0 or an epoch.
-	if _, ok := raw["epoch"]; ok || (raw["tainted"] != nil && isFalsy(raw["tainted"])) {
-		if isRootd {
-			return Reply{Code: CodeBadRecord, Detail: "tainted and epoch are set by auditd; a clear is a taint.clear RESULT"}
+	if f := sender(&r); f != "" && f != p {
+		what := r.Type
+		if _, ok := ops.Lookup(r.Name); ok || adminEdits[r.Name].Args != nil {
+			what += " " + r.Name // only a name auditd knows: a made-up one may hold anything
 		}
-		return s.violation(p, uid, pid, line, "taint record with tainted=0 or an epoch field")
+		return s.violation(p, uid, pid, line, what+" is "+f+"'s only")
 	}
-	if !isRootd && (rootdOnly[r.Type] || ((r.Type == "INTENT" || r.Type == "RESULT") && rootdOnlyOp[r.Name])) {
-		return s.violation(p, uid, pid, line, r.Type+" "+r.Name+" is rootd's only")
+	if r.Origin != "" && !isRootd { // "admin" says rootd took the op on rootd-admin.sock
+		return s.violation(p, uid, pid, line, "origin is rootd's only")
 	}
 	switch r.Type {
 	case "taint.get":
@@ -681,8 +710,14 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		return Reply{OK: true, Op: &o}
 	case "INTENT", "RESULT", "TAINT", "READ_INTENT", "WRITER_ADD", "WRITER_DEL", "SUBJECT_ADD":
 	default:
-		if !bestEffort[r.Type] {
+		from, ok := bestEffort[r.Type]
+		if !ok {
 			return Reply{Code: CodeBadRecord, Detail: fmt.Sprintf("unknown record type %q", r.Type)}
+		}
+		if from != nil && !slices.Contains(from, p) {
+			why := r.Type + " comes only from " + strings.Join(from, " and ")
+			s.logf("audit: %s.sock refused: %s", p, why)
+			return Reply{Code: CodeNotAllowed, Detail: why}
 		}
 	}
 	body, _ := json.Marshal(raw)
@@ -736,7 +771,8 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 }
 
 // admitDiskFull: in disk-full mode only INTENTs (and their RESULTs) of admin ops that rootd took on rootd-admin.sock
-// are ACKed, plus writer removal, which only drops capability.
+// are ACKed, `task undo` included, plus rootd's records that only add taint or drop capability: TAINT, SUBJECT_ADD
+// and writer removal. WRITER_ADD stays refused, so no task or attach starts.
 func (s *Server) admitDiskFull(isRootd bool, r *request) bool {
 	if !isRootd {
 		return false
@@ -748,7 +784,7 @@ func (s *Server) admitDiskFull(isRootd bool, r *request) bool {
 		var origin sql.NullString
 		s.db.QueryRow("SELECT origin FROM ops WHERE op_id=?", r.OpID).Scan(&origin)
 		return origin.String == "admin"
-	case "WRITER_DEL":
+	case "WRITER_DEL", "TAINT", "SUBJECT_ADD":
 		return true
 	}
 	return false
@@ -835,8 +871,13 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 		if rs.Valid {
 			return Reply{Code: CodeDuplicate}, nil, nil
 		}
-		if r.Status == "" {
-			return bad("RESULT needs status")
+		switch r.Status { // op.get hands it to rootd's reconcile
+		case "executed", "failed", "indeterminate":
+		default:
+			return bad("RESULT status must be executed, failed or indeterminate")
+		}
+		if _, ok := ops.LookupCode(r.ErrorCode); r.ErrorCode != "" && !ok {
+			return bad("RESULT errorCode must be a §5.6 code")
 		}
 		if err := sinkCheck(name, r.Outputs, "/outputs", true); err != nil {
 			s.logf("audit: RESULT from %s NACKed: %v", p, err)
@@ -929,9 +970,9 @@ var recordKeys = map[string]map[string]bool{
 	"RESULT": keySet("type", "opId", "name", "status", "errorCode", "outputs", "detail", "changed"),
 }
 
-// readKeys are the record keys auditd acts on: request's JSON names plus the taint fields producers may not send.
+// readKeys are the record keys auditd acts on: request's JSON names. Handle refuses tainted and epoch before it.
 var readKeys = func() map[string]bool {
-	m := keySet("epoch", "tainted")
+	m := map[string]bool{}
 	t := reflect.TypeOf(request{})
 	for i := range t.NumField() {
 		m[strings.Split(t.Field(i).Tag.Get("json"), ",")[0]] = true
@@ -989,12 +1030,8 @@ func sinkCheck(name string, raw json.RawMessage, at string, out bool) error {
 	return ops.CheckAudit(fs, v, at)
 }
 
-func isFalsy(v json.RawMessage) bool {
-	s := strings.TrimSpace(string(v))
-	return s == "0" || s == "false" || s == "0.0" || s == `"0"` || s == "null"
-}
-
-// violation logs a broken taint write rule, without the record's content (it may hold anything), and refuses it.
+// violation logs a broken taint write rule or op producer rule, without the record's content (it may hold anything),
+// and refuses it.
 func (s *Server) violation(p string, uid uint32, pid int32, line []byte, why string) Reply {
 	s.logf("audit: violation from %s (uid %d, pid %d): %s", p, uid, pid, why)
 	if !s.diskFull && s.ready() == nil {
