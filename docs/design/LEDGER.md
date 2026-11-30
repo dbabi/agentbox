@@ -266,7 +266,8 @@ The follow-up gates and a review of the merged follow-ups found these. Each is f
 | taskrun (#168) | `TestReverseProxyRetryAndUnavailable` got an immediate 503: `DisableKeepAlives` sent `Connection: close`, so a Go broker that answered before it read the body hung up, and the body write's `EPIPE` beat its answer out of `RoundTrip` | #271: `MaxIdleConnsPerHost: -1` (a fresh dial per request, no `Connection: close`); `TestReverseProxyEarlyAnswer` | `review/test/issue-168-race-flake/` |
 | accounts gate (#276) | A remove whose stop caught the agent's user manager in its `ExecStartPre` failed `user@<uid>`, and nothing reset it, so the box stayed `degraded` until a reboot | #278: `teardown` runs `systemctl reset-failed` after the stop; `TestStopCmds`; a gate check holds `ExecStartPre` during a remove | `review/test/issue-276/` |
 | accounts regression run (#277) | `JobRunningTimeoutSec=3min` sat in `[Service]`, so systemd ignored it, and a start job that never saw `READY=1` still ran for good (#256) | #279: the line is in `[Unit]`; `TestRootdUnitStop` checks each line's section; a rootd gate check reads `JobRunningTimeoutUSec` | `review/test/issue-277/` |
-| CI, audit gate | Flakes: `TestVMInstallSleep` (#171), an `EPIPE` before `NOT_ALLOWED` (#170) | Not fixed: each filed | |
+| CI | Flake: `TestVMInstallSleep` (#171) | Not fixed: filed | |
+| audit gate (#170) | auditd closed a refused peer's connection without reading its request, so a late write got `EPIPE` and the client never read the queued `NOT_ALLOWED` | #371: auditd reads the request off before it closes; `TestRefusedPeerReadsNack` | `m5/test/L7/` |
 
 ## Found in weeks 7–8 (not in the round-5 counts)
 The weeks 7–8 gates, two reviews of the merged brokers (#313 to #317, #330 to #332) and the regression found these. Each is fixed on `main` with a test or a gate check, except where the row says otherwise.
