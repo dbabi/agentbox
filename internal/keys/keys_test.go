@@ -433,6 +433,39 @@ func TestCanaryAlert(t *testing.T) {
 	f3.do(t, "POST", "/anthropic/v1/messages", body(c))
 }
 
+// #364: a canary that a tool result folds across lines, or base64 wraps at 76 columns as GNU base64 does, is found:
+// keys reads each JSON string as it decodes too. In the body's bytes every line break is a \n escape, and the scan
+// keeps the n, so the needle never came out whole.
+func TestCanaryFolded(t *testing.T) {
+	c := canary.Mint()
+	wrap := func(s string, n int) string {
+		var b strings.Builder
+		for ; len(s) > n; s = s[n:] {
+			b.WriteString(s[:n] + "\n")
+		}
+		return b.String() + s
+	}
+	result := func(text string) string {
+		b, _ := json.Marshal(map[string]any{"model": "claude-opus-5-5", "max_tokens": 10, "messages": []any{
+			map[string]any{"role": "user", "content": "show me the netrc"},
+			map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": map[string]any{"command": "base64 ~/.netrc"}}}},
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "toolu_1", "content": text}}}}})
+		return string(b)
+	}
+	for name, text := range map[string]string{
+		"base64 wrapped at 76 columns": wrap(base64.StdEncoding.EncodeToString([]byte("machine api.anthropic.com password "+c+"\n")), 76),
+		"folded across lines":          wrap("ANTHROPIC_API_KEY="+c, 40),
+	} {
+		f := newFixture(t, sseReply(stream...))
+		f.t.Canary = c
+		n := 0
+		f.s.CanaryHit = func(string) error { n++; return nil }
+		if resp, b := f.do(t, "POST", "/anthropic/v1/messages", result(text)); resp.StatusCode != 200 || n != 1 || f.vendor.count() != 1 {
+			t.Errorf("%s: %d %s, %d canary hits", name, resp.StatusCode, b, n)
+		}
+	}
+}
+
 // OpenAI: the Bearer key, store forced to false, and no key at all is KEYS_UPSTREAM{auth} before any upstream byte.
 func TestOpenAI(t *testing.T) {
 	f := newFixture(t, func(w http.ResponseWriter, r *http.Request, body []byte) {

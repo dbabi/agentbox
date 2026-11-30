@@ -651,6 +651,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
 - It checks every request against a closed schema.
   It rejects fields that make the vendor fetch something or keep state, such as `mcp_servers`, `container`, image or PDF URLs, file IDs and `previous_response_id`.
   It forces OpenAI's `store` to `false`.
+  It changes no other byte, so Structured Outputs still write fields in the schema's order.
 - It allows a fixed list of beta features.
   For any other beta value, or a field outside the schema, it answers `400` in the vendor's own wording, so Claude Code retries without it.
 - Tasks set `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1` and `CLAUDE_CODE_AUTO_MODE_SERVER=0`.
@@ -660,6 +661,9 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   For now that policy is a file, `/var/lib/agentbox/control/keys/server-tools`, with one tool name per line (`web_search`, `web_fetch`).
   Later turns send the tool's own results back, with the vendor's URLs in them.
   Keys accepts those blocks only for a tool the policy allows.
+  From the `_20260209` versions on, web search and web fetch filter their results in code execution that the vendor runs for them.
+  Keys accepts that code execution's blocks with the web tool.
+  Code execution as a tool of its own still needs the policy to name it.
 - It strips the client's auth and adds the real key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
 - Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
@@ -678,13 +682,16 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   A request that never left the box costs nothing, for example when rootd refused the name or no address answered.
 - It checks every reply for the key: as sent, base64-encoded or URL-encoded, even when the key is split across chunks.
   A reply with the key never reaches the task. Keys answers `502` instead, or cuts the stream, and raises an alert.
-- It checks every request for the task's canary, in the body and the headers it forwards.
+- It checks every request for the task's canary: in the body, as sent and as decoded, and in the headers it forwards.
+  So a canary that a tool result folds across lines, or base64-encodes in wrapped lines, is found too.
   A request with the canary still goes to the vendor, but the task is tainted and you get one alert for it.
 - A vendor's `401` or `403` becomes keys' own `502`, with no vendor bytes.
 - It caps each request: the header size and time, the body size, before and after `gzip`, and 16 open connections per task.
   A body must keep arriving at 256 KiB/s after its first 2 s.
   Its JSON may nest at most 64 levels and hold at most 262144 values.
   Keys reads and checks at most 6 bodies at once, 2 per agent, so one agent's slow requests never hold up another's.
+  An agent's 2 stay taken until the vendor has the body.
+  Keys keeps no copy of a request once it has sent it.
 - It also fronts the local model.
   It rebuilds the request from a short field list and names the fields it dropped.
   An instance that served a tainted request serves only tainted requests, until rootd restarts it.
