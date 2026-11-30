@@ -382,7 +382,7 @@ Details:
 - **Boot-chain updates.** Updates to the shared boot chain are not A/B, and no gate covers them.
 - **The watchdog firing.** The gates check that PID 1 arms the watchdog. No gate hangs the kernel to make it fire.
 - **Lost write caches.** `hack/vm.sh cut` keeps every write QEMU already handed to the Mac. `hack/powercut.sh` covers flush points (next section).
-- **Coverage at the time of writing.** The `cuts` scenario has run in `tpm2` mode only. On amd64, `os.apply` has one passing BIOS run, made on a fix branch before it merged.
+- **Coverage at the time of writing.** The `cuts` scenario has run in `tpm2` mode only. The initrd gate's refusal of a bad build has run in the encrypted modes only. On amd64, `os.apply` has one passing BIOS run, made on a fix branch before it merged.
 
 ## Power-cut testing
 

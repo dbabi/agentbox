@@ -557,7 +557,7 @@ At the time of writing, in QEMU VMs:
 - One `os apply`, trial and commit was logged and replayed one write at a time. After each of more than 1,000 writes to `/bootpart`, a reader that skips the journal, as GRUB does, found a bootable entry with its kernel and initrd.
 - The newest harness also boots the disk at each point where GRUB and Linux read different `grubenv` values. Each one settled on the committed entry. Those runs passed on development branches before they merged.
 - The `breaks` scenario breaks trials on purpose: in GRUB, in the initrd, in fstab, and with a unit that blocks boot forever. Each one fell back with no console input.
-- In `tpm2` mode, the initrd gate refused a build that made its own initrd without clevis. It sent one alert and left nothing of the new generation.
+- In `tpm2` and `tpm2+tang` modes, the initrd gate refused a build that made its own initrd without clevis. It sent one alert and left nothing of the new generation.
 - The `cycles` scenario removes a kernel, then upgrades it back together with systemd, and a third cycle prunes the oldest generation. The initrd built inside the container unlocked LUKS.
 - A separate suite logs a VM's disk writes and runs `btrfs check --readonly` on the disk as it was at each flush (`none` mode only). None failed.
 
