@@ -261,7 +261,7 @@ main)
 cleanup)
   for n in $NAMES; do $A egress remove --svc keys --entry $n.dial.test:443 >/dev/null 2>&1; done
   $A egress remove --svc keys --entry api.anthropic.com:443 >/dev/null 2>&1; $A egress remove --svc git --entry api.github.com:443 >/dev/null 2>&1
-  # agent dg goes too: a real agent's user@ follows every rootd restart (Requires=), which a later gate on this box makes
+  # agent dg goes too, so a rerun of checks on this box starts from an agent's first task again
   $A agent remove --name dg >/dev/null 2>&1
   systemctl stop dg-dns.service dg-up.service dg-answer.service dg-wrong.service 2>/dev/null
   systemctl reset-failed dg-dns.service dg-up.service dg-answer.service dg-wrong.service 2>/dev/null
