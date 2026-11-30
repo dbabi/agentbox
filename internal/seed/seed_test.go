@@ -2,6 +2,7 @@ package seed
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
@@ -16,12 +17,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"agentbox/internal/recovery"
+	"agentbox/internal/rootd/gens"
 )
 
 // One RSA-4096 key per test binary: generating one per subtest made TestValidateRejects take ~10 s.
@@ -479,7 +482,7 @@ func TestGrub09(t *testing.T) {
 	if strings.Join(order, " ") != want {
 		t.Fatalf("entries %v, want %s", order, want)
 	}
-	if !bytes.Contains(got, []byte(`if [ "${saved_entry}" = "agentbox-gen-10-7.0.0-43-generic" ]; then set fallback=5; fi; fi`)) {
+	if !bytes.Contains(got, []byte(`if [ "${saved_entry}" = "agentbox-gen-10-7.0.0-43-generic" ]; then set agentbox_known=1; if [ -n "${boot_once}" ]; then set fallback=5; fi; fi`)) {
 		t.Fatalf("missing numeric fallback for index 5:\n%s", got)
 	}
 	if bytes.Contains(got, []byte("rd.luks.uuid")) || bytes.Contains(got, []byte("set default")) {
@@ -498,8 +501,45 @@ func TestGrub09(t *testing.T) {
 	if n := bytes.Count(got, []byte(" rootflags=subvol=@")); n != 6 || bytes.Count(got, []byte(" rd.luks.uuid=40c5699d-54cf-46bb-a07e-4adf9e3629c7 rootflags=subvol=@")) != n {
 		t.Fatalf("every entry needs rd.luks.uuid:\n%s", got)
 	}
-	if !bytes.HasSuffix(got, []byte(`if [ -z "${boot_once}" ]; then if [ -z "${saved_entry}" ]; then set default="agentbox-gen-2-7.0.0-44-generic"; fi; fi`+"\n")) {
+	if !bytes.HasPrefix(got, []byte("set agentbox_known=\n")) || !bytes.HasSuffix(got, []byte(`if [ -z "${boot_once}" ]; then if [ -z "${agentbox_known}" ]; then set default="agentbox-gen-2-7.0.0-44-generic"; fi; fi`+"\n")) {
 		t.Fatalf("missing the committed fallback:\n%s", got)
+	}
+	// What GRUB boots with these lines, modelled under dash: 00_header (GRUB_DEFAULT=saved) loads every grubenv value,
+	// then sets default to next_entry (a one-shot boot) or to saved_entry. An id no entry has boots entry 0. A
+	// saved_entry that names no entry, damaged or a deleted generation's, must boot the committed entry, as an empty one
+	// does: on entry 0 the boot deadline reboots into entry 0 again, forever (#215).
+	cfg := regexp.MustCompile(`(?ms)^menuentry .*?^\}\n`).ReplaceAll(got, nil)  // the entries' bodies
+	cfg = regexp.MustCompile(`\bset ([a-z_]+)=`).ReplaceAll(cfg, []byte("$1=")) // GRUB's set is an sh assignment
+	const committed, trial = "agentbox-gen-2-7.0.0-44-generic", "agentbox-gen-10-7.0.0-44-generic"
+	for _, tc := range []struct {
+		grubenv        []string
+		boot, fallback string
+	}{
+		{nil, committed, ""}, // an empty or lost grubenv
+		{[]string{"saved_entry=" + committed}, committed, ""},
+		{[]string{"saved_entry=agentbox-gen-1-7.0.0-43-generic"}, "agentbox-gen-1-7.0.0-43-generic", ""},
+		{[]string{"saved_entry=agentbox-gen-2-7.0.0-44-generi"}, committed, ""},  // damaged
+		{[]string{"saved_entry=agentbox-gen-3-7.0.0-44-generic"}, committed, ""}, // a deleted generation
+		{[]string{"saved_entry=x", "agentbox_known=1"}, committed, ""},           // load_env loads any name
+		{[]string{"next_entry=" + trial, "saved_entry=" + committed}, trial, committed},
+	} {
+		c = exec.Command(dash, "-c", `if [ -n "${next_entry}" ]; then default=$next_entry boot_once=true; else default=$saved_entry; fi`+
+			"\n"+string(cfg)+`echo "$default"; echo "$fallback"`)
+		c.Env = append([]string{"PATH=" + os.Getenv("PATH")}, tc.grubenv...)
+		b, err := c.Output()
+		if err != nil {
+			t.Fatalf("grubenv %q: %v", tc.grubenv, err)
+		}
+		v, boot, fallback := strings.Split(string(b), "\n"), order[0], ""
+		if slices.Contains(order, v[0]) {
+			boot = v[0]
+		}
+		if i, err := strconv.Atoi(v[1]); err == nil {
+			fallback = order[i]
+		}
+		if boot != tc.boot || fallback != tc.fallback {
+			t.Errorf("grubenv %q: GRUB boots %s (fallback %q), want %s (fallback %q)", tc.grubenv, boot, fallback, tc.boot, tc.fallback)
+		}
 	}
 	for _, bad := range []string{"", "Ubuntu\n", "agentbox-gen-2-7.0'x\n"} {
 		os.WriteFile(filepath.Join(root, "bp/agentbox/committed"), []byte(bad), 0o644)
@@ -567,7 +607,8 @@ func TestBootDeadline(t *testing.T) {
 // TestFirstbootFirewallFirst runs the rendered agentbox-firstboot under dash, with fakes for the box's commands. The
 // firewall and the health timer need nothing reconcile writes, so they start right after install.sh: a failing
 // reconcile or mark-last-good ends the run under set -e, and firstboot then retries every 60 s with no reboot, so a
-// later start would leave the box with no input chain and no fwcheck all that time (#218).
+// later start would leave the box with no input chain and no fwcheck all that time (#218). A pending os apply trial
+// is health's to commit, after its checks: mark-last-good would commit it with none (#215).
 func TestFirstbootFirewallFirst(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -585,10 +626,16 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 		"systemctl start agentbox-reconcile.service", "agentbox os mark-last-good", "systemctl start agentbox-rootd.service",
 		"systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target"}
 	for _, tc := range []struct {
-		fail string
-		want []string
-	}{{"reconcile", start[:3]}, {"mark-last-good", start[:4]}, {"", start}} {
+		fail    string
+		pending bool
+		want    []string
+	}{{"reconcile", false, start[:3]}, {"mark-last-good", false, start[:4]}, {"", false, start},
+		{"", true, slices.Delete(slices.Clone(start), 3, 4)}} {
 		root := t.TempDir()
+		if tc.pending { // where os apply records its trial
+			os.MkdirAll(filepath.Join(root, gens.StateDir), 0o700)
+			os.WriteFile(filepath.Join(root, gens.StateDir, "pending.json"), []byte("{}\n"), 0o600)
+		}
 		script := strings.NewReplacer("/etc/agentbox-firstboot.env", root+"/etc/agentbox-firstboot.env",
 			"D=/run/agentbox-firstboot", "D="+root+"/run/agentbox-firstboot", "/var/lib/agentbox/", root+"/var/lib/agentbox/").
 			Replace(string(regexp.MustCompile(`(?m)^      `).ReplaceAll(m[1], nil)))
@@ -621,7 +668,7 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 		}
 		b, _ := os.ReadFile(filepath.Join(root, "trace"))
 		if trace := strings.Split(strings.TrimSpace(string(b)), "\n"); !slices.Equal(trace, tc.want) {
-			t.Errorf("%s failing: firstboot ran\n%s\nwant\n%s", tc.fail, b, strings.Join(tc.want, "\n"))
+			t.Errorf("%s failing, trial pending %v: firstboot ran\n%s\nwant\n%s", tc.fail, tc.pending, b, strings.Join(tc.want, "\n"))
 		}
 		if _, err := os.Stat(filepath.Join(root, "var/lib/agentbox/.firstboot-done")); (err == nil) != (tc.fail == "") {
 			t.Errorf("%s failing: .firstboot-done: %v", tc.fail, err)
@@ -820,6 +867,90 @@ func TestSSHRSAKeySize(t *testing.T) {
 		c.SSHKeys = []string{sshRSALine(t, tc.bits)}
 		if err := c.Validate(); (err == nil) != tc.ok {
 			t.Errorf("ssh-rsa %d bits: err=%v, want ok=%v", tc.bits, err, tc.ok)
+		}
+	}
+}
+
+// sshWire concatenates fields as SSH wire strings (RFC 4251 §5: a uint32 length, then the bytes).
+func sshWire(fields ...[]byte) []byte {
+	var b []byte
+	for _, f := range fields {
+		b = binary.BigEndian.AppendUint32(b, uint32(len(f)))
+		b = append(b, f...)
+	}
+	return b
+}
+
+// TestSSHKeyBlobs feeds Validate key lines whose blob sshd refuses as an authorized key (#215). Each bad blob here
+// failed `ssh-keygen -l` (OpenSSH 10.5p1): a field longer than the bytes left, bytes left over, a key field that is
+// wrong for the type. With only such a key, the box has no SSH login (allow-pw: false).
+func TestSSHKeyBlobs(t *testing.T) {
+	ed, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := map[string][]byte{}
+	for name, c := range map[string]ecdh.Curve{"nistp256": ecdh.P256(), "nistp384": ecdh.P384(), "nistp521": ecdh.P521()} {
+		k, err := c.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		point[name] = k.PublicKey().Bytes() // uncompressed: 0x04, x, y
+	}
+	p := point["nistp256"]
+	offCurve := append(slices.Clone(p[:64]), p[64]^1)
+	compressed := append([]byte{2 | p[64]&1}, p[1:33]...)
+	e, n := []byte{1, 0, 1}, append([]byte{0}, bytes.Repeat([]byte{0xc5}, 384)...) // 65537 and a 3072-bit modulus
+	sk, rsaT := []byte("sk-ssh-ed25519@openssh.com"), []byte("ssh-rsa")
+	edBlob := sshWire([]byte("ssh-ed25519"), ed)
+	ecBlob := func(curve string, pt []byte) []byte { return sshWire([]byte("ecdsa-sha2-"+curve), []byte(curve), pt) }
+	line := func(blob []byte) string {
+		return string(blob[4:4+binary.BigEndian.Uint32(blob)]) + " " + base64.StdEncoding.EncodeToString(blob) + " you@laptop"
+	}
+	good := map[string][]byte{
+		"ssh-ed25519":    edBlob,
+		"sk-ssh-ed25519": sshWire(sk, ed, []byte("ssh:")),
+		"ecdsa nistp256": ecBlob("nistp256", p),
+		"ecdsa nistp384": ecBlob("nistp384", point["nistp384"]),
+		"ecdsa nistp521": ecBlob("nistp521", point["nistp521"]),
+		"ssh-rsa 3072":   sshWire(rsaT, e, n),
+		// sshd reads a C string (a NUL only at the end) and an mpint of up to 16384 bits in up to 2049 bytes
+		"sk-ssh-ed25519, application ending in a NUL": sshWire(sk, ed, []byte("ssh:\x00")),
+		"ssh-rsa 16384 bits in 2049 bytes":            sshWire(rsaT, e, append([]byte{0}, bytes.Repeat([]byte{0xc5}, 2048)...)),
+	}
+	for name, blob := range good {
+		c := validConfig(t, EncNone, "uefi")
+		c.SSHKeys = []string{line(blob)}
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	bad := map[string][]byte{
+		"ed25519 key length 31, 32 bytes follow": append(sshWire([]byte("ssh-ed25519")), append([]byte{0, 0, 0, 31}, ed...)...),
+		"ed25519 key length 0xffffffff":          append(sshWire([]byte("ssh-ed25519")), append([]byte{0xff, 0xff, 0xff, 0xff}, ed...)...),
+		"ed25519, then 4 more bytes":             append(slices.Clone(edBlob), 0, 0, 0, 0),
+		"ecdsa without a point":                  sshWire([]byte("ecdsa-sha2-nistp256"), []byte("nistp256")),
+		"ecdsa type, then 1 junk byte":           append(sshWire([]byte("ecdsa-sha2-nistp256")), 0),
+		"ecdsa nistp256 naming nistp384":         sshWire([]byte("ecdsa-sha2-nistp256"), []byte("nistp384"), point["nistp384"]),
+		"ecdsa nistp256 with a nistp384 point":   ecBlob("nistp256", point["nistp384"]),
+		"ecdsa point off the curve":              ecBlob("nistp256", offCurve),
+		"ecdsa compressed point":                 ecBlob("nistp256", compressed),
+		"ecdsa, then 1 more byte":                append(ecBlob("nistp256", p), 0),
+		"sk-ed25519 type, then 3 junk bytes":     append(sshWire(sk), 1, 2, 3),
+		"sk-ed25519 without an application":      sshWire(sk, ed),
+		"sk-ed25519 application with a NUL":      sshWire(sk, ed, []byte("ssh\x00:")),
+		"sk-ed25519, then 4 more bytes":          append(sshWire(sk, ed, []byte("ssh:")), 0, 0, 0, 0),
+		"rsa, then 1 more byte":                  append(sshWire(rsaT, e, n), 0),
+		"rsa negative modulus":                   sshWire(rsaT, e, n[1:]),
+		"rsa negative exponent":                  sshWire(rsaT, []byte{0x81, 0, 1}, n),
+		"rsa modulus over 16384 bits":            sshWire(rsaT, e, append([]byte{1}, bytes.Repeat([]byte{0xc5}, 2048)...)),
+		"rsa modulus in 2050 bytes":              sshWire(rsaT, e, append([]byte{0, 0}, bytes.Repeat([]byte{0xc5}, 2048)...)),
+	}
+	for name, blob := range bad {
+		c := validConfig(t, EncNone, "uefi")
+		c.SSHKeys = []string{line(blob)}
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ssh key") {
+			t.Errorf("%s: accepted (%v)", name, err)
 		}
 	}
 }

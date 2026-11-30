@@ -118,14 +118,16 @@ It runs before Ubuntu's `10_linux`, so its entries come first in the menu.
 - An entry needs both `vmlinuz-<kernel>` and `initrd.img-<kernel>`. A kernel name with any character outside `[0-9A-Za-z.+~_-]` is skipped.
 - Each entry boots `root=UUID=<btrfs uuid> ro`, then the GRUB command line, then `rd.luks.uuid=<uuid>` in the encrypted modes, then `rootflags=subvol=@gen-N`.
 
-Two extra kinds of line make fallback work with no input:
+Three extra kinds of line make fallback work with no input:
 
-- After each entry: on a one-time boot, if `saved_entry` names this entry, GRUB's `fallback` is set to its position. GRUB's `fallback` takes only numbers, so the script counts the entries.
-- At the end: if this is not a one-time boot and `saved_entry` is empty, the default is the committed entry. The script reads its id from `/bootpart/agentbox/committed` each time `grub.cfg` is made.
+- First: `agentbox_known` is cleared. GRUB loads every value in `grubenv` before this script's lines run, so a stray value can't count.
+- After each entry: if `saved_entry` names this entry, `agentbox_known` is set. On a one-time boot, GRUB's `fallback` is also set to the entry's position. GRUB's `fallback` takes only numbers, so the script counts the entries.
+- At the end: if this is not a one-time boot and `saved_entry` named no entry, the default is the committed entry. That covers an empty `saved_entry` and a damaged one. The script reads the committed id from `/bootpart/agentbox/committed` each time `grub.cfg` is made.
 
 The generated part of `grub.cfg` looks like this. Values in angle brackets vary, and the second entry is shortened:
 
 ```
+set agentbox_known=
 menuentry 'agentbox gen-1 <kernel>' --id 'agentbox-gen-1-<kernel>' {
  insmod part_gpt
  insmod ext2
@@ -134,12 +136,12 @@ menuentry 'agentbox gen-1 <kernel>' --id 'agentbox-gen-1-<kernel>' {
  linux /agentbox/gens/gen-1/vmlinuz-<kernel> root=UUID=<btrfs uuid> ro <kernel args> rootflags=subvol=@gen-1
  initrd /agentbox/gens/gen-1/initrd.img-<kernel>
 }
-if [ -n "${boot_once}" ]; then if [ "${saved_entry}" = "agentbox-gen-1-<kernel>" ]; then set fallback=0; fi; fi
+if [ "${saved_entry}" = "agentbox-gen-1-<kernel>" ]; then set agentbox_known=1; if [ -n "${boot_once}" ]; then set fallback=0; fi; fi
 menuentry 'agentbox gen-2 <kernel>' --id 'agentbox-gen-2-<kernel>' {
  ...
 }
-if [ -n "${boot_once}" ]; then if [ "${saved_entry}" = "agentbox-gen-2-<kernel>" ]; then set fallback=1; fi; fi
-if [ -z "${boot_once}" ]; then if [ -z "${saved_entry}" ]; then set default="agentbox-gen-2-<kernel>"; fi; fi
+if [ "${saved_entry}" = "agentbox-gen-2-<kernel>" ]; then set agentbox_known=1; if [ -n "${boot_once}" ]; then set fallback=1; fi; fi
+if [ -z "${boot_once}" ]; then if [ -z "${agentbox_known}" ]; then set default="agentbox-gen-2-<kernel>"; fi; fi
 ```
 
 `<kernel args>` includes `panic=10 rd.emergency=reboot rd.shell=0 rd.timeout=600`, plus `ip=dhcp rd.neednet=1` in `tpm2+tang` mode and `rd.luks.uuid=<uuid>` in the encrypted modes.
@@ -153,9 +155,10 @@ The seed sets `GRUB_DEFAULT=saved`.
 | State | GRUB boots |
 |---|---|
 | `next_entry` is set | That entry, once. GRUB clears `next_entry` before it boots. |
-| `saved_entry` is set | That entry, normally the committed one. |
+| `saved_entry` names an entry | That entry, normally the committed one. |
 | `grubenv` is empty or lost | The committed entry, through the last line of 09_agentbox. |
-| `saved_entry` names no entry in `grub.cfg` | Entry 0: the oldest generation's newest kernel, never the newest trial. |
+| `saved_entry` names no entry in `grub.cfg`, for example a damaged value | The committed entry, through the last line of 09_agentbox. |
+| Neither `saved_entry` nor the committed id names an entry | Entry 0: the oldest generation's newest kernel, never the newest trial. |
 
 To see the values:
 
@@ -168,7 +171,7 @@ cat /bootpart/agentbox/committed
 
 All `os` commands run on the box, as root.
 The `agentbox` binary is at `/var/lib/agentbox/current/bin/agentbox`. It is not on `PATH`.
-Firstboot installs it from the agentbox release. Until firstboot succeeds, there is no `os` command and no health timer.
+Firstboot installs it from the agentbox release and starts the health timer. Before that step, there is no `os` command and no health timer.
 
 ### Step 1: make a plan
 
@@ -499,6 +502,7 @@ sudo /var/lib/agentbox/current/bin/agentbox os mark-last-good
 ```
 
 `os mark-last-good` re-asserts the booted entry as committed. Firstboot runs it once, on generation 1.
+Firstboot skips it while an `os apply` trial is pending, so the health timer commits the trial only after its checks.
 It refuses when the booted entry is not the committed one and no trial is pending.
 It also refuses while a trial is pending and not yet booted, for example right after `os apply --no-reboot`. The error reads `trial <entry> is pending but <entry> is booted`.
 On a booted trial, it commits the trial at once, without the health checks.

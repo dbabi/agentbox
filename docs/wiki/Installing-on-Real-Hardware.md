@@ -318,7 +318,7 @@ The flags:
 |---|---|---|
 | `--disk-serial` | required | The exact udev `ID_SERIAL`. Letters, digits and `._:#+=@-`, 1 to 128 characters. |
 | `--boot` | `uefi` | `uefi` or `bios`. It must match how the firmware booted the installer. |
-| `--ssh-key` | at least one | One OpenSSH public key line. Repeat the flag for more keys. Types: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-rsa` of 3072 bits or more. The key comment may use only letters, digits and `@._+-`. |
+| `--ssh-key` | at least one | One OpenSSH public key line. Repeat the flag for more keys. Types: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-rsa` of 3072 bits or more. The key data must be whole and valid for its type, as sshd reads it: a key cut short or with bytes added is refused. The key comment may use only letters, digits and `@._+-`. |
 | `--password-hash` | required | yescrypt, or sha512-crypt with `rounds=100000` or more |
 | `--minisign-pubkey` | required | Line 2 of `minisign.pub`: 56 characters that start with `RW` |
 | `--release-url` | required | `https://host[:port]/path`, port 1 to 65535, no query string |

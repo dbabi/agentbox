@@ -100,7 +100,8 @@ autoinstall:
       case $LUKS in *[!0-9a-f-]*) echo "09_agentbox: bad croot UUID in /etc/crypttab" >&2; exit 1 ;; esac
       ARGS="root=UUID=$ROOTUUID ro ${GRUB_CMDLINE_LINUX} ${GRUB_CMDLINE_LINUX_DEFAULT}${LUKS:+ rd.luks.uuid=$LUKS}"
       i=0 # top-level menu index: 00_header and 05_debian_theme emit no entries
-      for d in $(printf '%s\n' $BP/agentbox/gens/gen-*/ | sort -V); do g=$(basename "$d") # oldest first: an unknown saved_entry boots entry 0, never the newest trial
+      printf 'set agentbox_known=\n' # cleared, since 00_header's load_env loads every name in grubenv; 1 once saved_entry names an entry
+      for d in $(printf '%s\n' $BP/agentbox/gens/gen-*/ | sort -V); do g=$(basename "$d") # oldest first: a default that names no entry boots entry 0, never the newest trial
         case ${g#gen-} in ''|*[!0-9]*) continue ;; esac
         for k in $(ls "$d" | sed -n 's/^vmlinuz-//p' | sort -rV); do
           case $k in *[!0-9A-Za-z.+~_-]*) continue ;; esac # file names come from packages: keep them from breaking grub.cfg quoting
@@ -108,15 +109,16 @@ autoinstall:
           printf "menuentry 'agentbox %s %s' --id 'agentbox-%s-%s' {\n insmod part_gpt\n insmod ext2\n insmod gzio\n search --no-floppy --fs-uuid --set=root %s\n linux /agentbox/gens/%s/vmlinuz-%s %s rootflags=subvol=@%s\n initrd /agentbox/gens/%s/initrd.img-%s\n}\n" \
             "$g" "$k" "$g" "$k" "$BOOTUUID" "$g" "$k" "$ARGS" "$g" "$g" "$k"
           # GRUB 'fallback' takes numeric indexes only: a one-shot trial that fails inside GRUB boots the committed entry
-          printf 'if [ -n "${boot_once}" ]; then if [ "${saved_entry}" = "agentbox-%s-%s" ]; then set fallback=%s; fi; fi\n' "$g" "$k" "$i"
+          printf 'if [ "${saved_entry}" = "agentbox-%s-%s" ]; then set agentbox_known=1; if [ -n "${boot_once}" ]; then set fallback=%s; fi; fi\n' "$g" "$k" "$i"
           i=$((i+1))
         done
       done
-      # an empty or lost grubenv has no saved_entry: boot the committed generation, not entry 0 (§3.3 step 8)
+      # a saved_entry that is empty (an emptied or lost grubenv) or names none of these entries boots the committed
+      # generation, not entry 0, whose boot deadline would reboot into entry 0 again (§3.3 step 8)
       if [ -f $BP/agentbox/committed ]; then C=$(cat $BP/agentbox/committed)
         case $C in agentbox-gen-[0-9]*) ;; *) echo "09_agentbox: $BP/agentbox/committed holds no entry id" >&2; exit 1 ;; esac
         case $C in *[!0-9A-Za-z.+~_-]*) echo "09_agentbox: bad id in $BP/agentbox/committed" >&2; exit 1 ;; esac
-        printf 'if [ -z "${boot_once}" ]; then if [ -z "${saved_entry}" ]; then set default="%s"; fi; fi\n' "$C"
+        printf 'if [ -z "${boot_once}" ]; then if [ -z "${agentbox_known}" ]; then set default="%s"; fi; fi\n' "$C"
       fi
       G9
       chmod 0755 $G/etc/grub.d/09_agentbox
@@ -180,7 +182,7 @@ autoinstall:
 {{- end}}
       printf '%s\n' "agentbox-gen-1-$KV" > /mnt/new/bootpart/agentbox/committed # read by 09_agentbox (§3.3 step 8)
       chroot /mnt/new update-grub
-      grep -qF -- "--id 'agentbox-gen-1-$KV'" /mnt/new/boot/grub/grub.cfg # an unknown saved_entry silently boots entry 0
+      grep -qF -- "--id 'agentbox-gen-1-$KV'" /mnt/new/boot/grub/grub.cfg # an unknown id silently boots entry 0
       chroot /mnt/new grub-editenv /boot/grub/grubenv set saved_entry="agentbox-gen-1-$KV"
       # 5. firstboot: cleanup -> verify (sha256 pin, then minisign) -> install -> firewall -> reconcile -> last-good -> start -> done
       install -m 0755 /dev/stdin /mnt/new/usr/local/sbin/agentbox-firstboot <<'FB'
@@ -207,7 +209,8 @@ autoinstall:
       # it every 60 s, still leaves the input chain up and checked
       systemctl start agentbox-firewall.service agentbox-health.timer
       systemctl start agentbox-reconcile.service
-      /var/lib/agentbox/current/bin/agentbox os mark-last-good
+      # a pending os apply trial is health's to commit, after its checks: mark-last-good would commit it with none
+      [ -e /var/lib/agentbox/os/pending.json ] || /var/lib/agentbox/current/bin/agentbox os mark-last-good
       # rootd before the rest: its READY=1 waits for the sets that ntfy's fwcheck compares, and for the credentials
       # agentbox-keys loads
       systemctl start agentbox-rootd.service

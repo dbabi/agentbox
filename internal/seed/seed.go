@@ -10,6 +10,8 @@ package seed
 
 import (
 	"bytes"
+	"crypto/ecdh"
+	"crypto/ed25519"
 	"crypto/x509"
 	_ "embed"
 	"encoding/base64"
@@ -165,38 +167,54 @@ func portOK(u string) bool {
 	return p.Port() == "" || err == nil && n > 0
 }
 
-// sshKeyOK checks the key blob's wire format: its type string must equal the line's key type.
+// sshKeyOK checks the key blob as sshd reads an authorized key (OpenSSH sshkey_from_blob), so a seed never installs a
+// box whose only keys sshd ignores (allow-pw is false): every field fits its declared length, no byte is left over,
+// the type string equals the line's key type, and the key fields are valid for that type.
 func sshKeyOK(line string) bool {
 	f := strings.Fields(line)
 	b, err := base64.StdEncoding.DecodeString(f[1])
-	if err != nil || len(b) < 4 {
+	if err != nil {
 		return false
 	}
-	n := int(binary.BigEndian.Uint32(b))
-	if n > len(b)-4 || string(b[4:4+n]) != f[0] {
-		return false
-	}
-	switch f[0] {
-	case "ssh-ed25519":
-		return len(b) == 4+n+4+32
-	case "ssh-rsa": // wire format: string type, mpint e, mpint n; refuse moduli under 3072 bits
-		rest := b[4+n:]
-		for i := 0; i < 2; i++ {
-			if len(rest) < 4 {
-				return false
-			}
-			l := int(binary.BigEndian.Uint32(rest))
-			if l > len(rest)-4 {
-				return false
-			}
-			if i == 1 {
-				return new(big.Int).SetBytes(rest[4:4+l]).BitLen() >= 3072
-			}
-			rest = rest[4+l:]
+	var w [][]byte // every field of these types is a string or an mpint: a uint32 length, then the bytes (RFC 4251 §5)
+	for len(b) > 0 {
+		if len(b) < 4 || uint64(binary.BigEndian.Uint32(b)) > uint64(len(b)-4) {
+			return false
 		}
+		n := 4 + int(binary.BigEndian.Uint32(b))
+		w, b = append(w, b[4:n]), b[n:]
+	}
+	if len(w) == 0 || string(w[0]) != f[0] {
 		return false
 	}
-	return len(b) > 4+n
+	switch k := w[1:]; f[0] {
+	case "ssh-ed25519": // string key
+		return len(k) == 1 && len(k[0]) == ed25519.PublicKeySize
+	case "sk-ssh-ed25519@openssh.com": // string key, string application: a C string, with a NUL only at its end
+		return len(k) == 2 && len(k[0]) == ed25519.PublicKeySize && !bytes.Contains(bytes.TrimSuffix(k[1], []byte{0}), []byte{0})
+	case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521": // string curve, string point
+		if len(k) != 2 || "ecdsa-sha2-"+string(k[0]) != f[0] {
+			return false
+		}
+		// shortcut: sshd also refuses a point with a coordinate of at most half the order's bits, or of order-1 or more;
+		// no generated key has one (odds below 2^-120), so add those checks only if one ever shows up
+		curve := map[string]ecdh.Curve{"nistp256": ecdh.P256(), "nistp384": ecdh.P384(), "nistp521": ecdh.P521()}[string(k[0])]
+		_, err := curve.NewPublicKey(k[1]) // uncompressed, on the curve, not the identity
+		return err == nil
+	case "ssh-rsa": // mpint e, mpint n; refuse moduli under 3072 bits
+		return len(k) == 2 && mpintBits(k[0]) >= 0 && mpintBits(k[1]) >= 3072
+	}
+	return false
+}
+
+// mpintBits returns the bit length of the mpint m, or -1 where sshd refuses it (sshbuf_get_bignum2_bytes_direct):
+// negative, longer than 2049 bytes, or over 16384 bits.
+func mpintBits(m []byte) int {
+	n := new(big.Int).SetBytes(m).BitLen()
+	if len(m) > 2049 || len(m) > 0 && m[0] >= 0x80 || n > 16384 {
+		return -1
+	}
+	return n
 }
 
 type view struct {
