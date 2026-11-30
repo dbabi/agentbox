@@ -13,6 +13,8 @@
 //	                                 comma-separated NAMES, written to DIR/ca.pem. It answers "pinned LOCAL", and /moved
 //	                                 with a redirect. Logs "accept LOCAL" for every TCP connection and "get LOCAL
 //	                                 sni=SNI host=HOST" for every request on stdout
+//	probe answer SOCK ADDR           a stand-in rootd on SOCK (mode 0666) that answers every resolve with ADDR, so a
+//	                                 dial goes to an address rootd never put in a set
 //	probe ra IFACE PREFIX [offlink]  one router advertisement out of IFACE to ff02::1: router lifetime 0 (no default
 //	                                 route) and a prefix option for PREFIX (a /64, on-link and autonomous), which SLAAC
 //	                                 configures; offlink clears the on-link flag, so the box gets no route for PREFIX
@@ -21,6 +23,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -104,12 +107,14 @@ func main() {
 		}
 	case len(a) >= 4 && a[0] == "serve":
 		serve(a[1], strings.Split(a[2], ","), a[3:])
+	case len(a) == 3 && a[0] == "answer":
+		answer(a[1], netip.MustParseAddr(a[2]))
 	case (len(a) == 3 || len(a) == 4 && a[3] == "offlink") && a[0] == "ra":
 		if err := ra(a[1], a[2], len(a) == 4); err != nil {
 			log.Fatal(err)
 		}
 	default:
-		log.Fatal("usage: probe resolve SOCK HOST:PORT | dial SOCK HOST:PORT | get SOCK URL CA | serve DIR NAMES ADDR... | ra IFACE PREFIX [offlink]")
+		log.Fatal("usage: probe resolve SOCK HOST:PORT | dial SOCK HOST:PORT | get SOCK URL CA | serve DIR NAMES ADDR... | answer SOCK ADDR | ra IFACE PREFIX [offlink]")
 	}
 }
 
@@ -167,6 +172,31 @@ func serve(dir string, names, addrs []string) {
 		go func() { log.Fatal(srv.ServeTLS(ln, "", "")) }()
 	}
 	select {}
+}
+
+// answer is a stand-in rootd: every request line on sock gets one reply that names addr and nothing else.
+func answer(sock string, addr netip.Addr) {
+	os.Remove(sock)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.Chmod(sock, 0o666); err != nil { // the probe dials as a broker user
+		log.Fatal(err)
+	}
+	reply := fmt.Sprintf("{\"ok\":true,\"addrs\":[%q]}\n", addr)
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			log.Fatal(err)
+		}
+		go func() {
+			defer c.Close()
+			if _, err := bufio.NewReader(c).ReadBytes('\n'); err == nil {
+				io.WriteString(c, reply)
+			}
+		}()
+	}
 }
 
 func ra(iface, prefix string, offlink bool) error {

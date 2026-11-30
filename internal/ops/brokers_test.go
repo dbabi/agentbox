@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +61,20 @@ func TestConnectReply(t *testing.T) {
 		"read_timeout": 408, "connections": 429} {
 		if st := Status(Deny(CapReached, what, Slots{By: "proxy"})); st != want {
 			t.Errorf("CAP_REACHED{%s}: %d, want %d", what, st, want)
+		}
+	}
+}
+
+// docs/denials.md gives each code one status, so a what with another status is named in the code's Note with that
+// status (#290: EGRESS_DIAL_FAILED's 502 for refused and blocked, KEYS_UPSTREAM's 504 for timeout).
+func TestStatusInNote(t *testing.T) {
+	for _, def := range CodeTable {
+		c, _ := LookupCode(def.Name)
+		for _, w := range def.Whats {
+			st := Status(Deny(c, w.Name, Slots{}))
+			if st != def.HTTP && !(strings.Contains(def.Note, "`"+w.Name+"`") && strings.Contains(def.Note, strconv.Itoa(st))) {
+				t.Errorf("%s{%s} is %d, and its Note does not say so", def.Name, w.Name, st)
+			}
 		}
 	}
 }

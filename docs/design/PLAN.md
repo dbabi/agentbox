@@ -41,7 +41,7 @@
 | v5.3: A-G9 | done, except the attach and app socket clause: neither has an egress socket yet (#90, #27) | `m5-gocache` 77 (`05f6077`) |
 | v5.3: A-G13 | done: one more `Seccomp_filters` in agentboxd, auditd, the proxy, keys and git; `EOPNOTSUPP` with high cmd bits; the hourly sweep reports a nested subvolume | `m5-gocache` 77 (`05f6077`) |
 | v5.3: A-G14 | **open: pending.** 63 fuzz targets on `main`; no commit has 24 CPU-hours on each. The cache's four ran 10 min each, no crash. Nightly runs: `7048a97` passed; `00ce56f` failed one job with no crash input (#337); `05f6077` queued | nightly `fuzz` (#309) |
-| v5.3: C-G3 | done; the dial-timeout clause gives `EGRESS_DIAL_FAILED{timeout}` after the 10 s budget (`blocked` vs timeout: #290, needs you) | `m5-gocache` 77, `m5-proxy` 84, `m5-keys` 75 (`05f6077`) |
+| v5.3: C-G3 | done; the dial-timeout clause gives 504 `EGRESS_DIAL_FAILED{timeout}` after the 10 s budget, the kind §6.1 documents for a SYN that nft drops (#290) | `m5-gocache` 77, `m5-proxy` 84, `m5-keys` 75 (`05f6077`) |
 | v5.3: C-G4 | done against the stand-ins, including the fake GitHub's 422 as `REMOTE_REJECTED` | `m5-keys` 75, `m5-git` 44 (`05f6077`) |
 | Weeks 1–6 still pass | done: `gates-none` 56, `gates-tpm2-tang-down-typed-recovery` 71, `os-apply-cycles-tpm2` 104, `os-apply-breaks-tpm2` 113, `zero-touch-iso`; `w3-firewall` 79, `w3-auditd` 118, `w3-rootd` 118, `w3-quota-ntfy` 62, `w4-registry` 12, `w4-agentboxd` 30, `w4-sockets` 38; `m4-accounts` 52, `m4-tasks` 92, `m4-attach` 51, `m4-taskenv` 44, `m4-cli` 26, `m4-image` 17; amd64 host gates (CI run 46257885364) 452 | as listed (`05f6077`) |
 
@@ -50,7 +50,7 @@
 - A-G14 and row 4's 24 h fuzz: pending on the nightly runs (#337). Since #294 the targets share the day: two nights at one commit give 56 of the 63 targets 24 CPU-hours, and the six slow ones need 3 to 7 (#368).
 - The local LLM instance is not shipped (#287); its gate checks run against a stand-in.
 - Other modes: the weeks 7–8 gates ran in `none` on arm64 UEFI; keys also in `tpm2`. Not `tpm2+tang`, not amd64 BIOS.
-- Decisions: `blocked` vs timeout for a dropped TCP dial in §6.1 (#290). Decided: a connection past a per-task socket's cap gets `CAP_REACHED{connections}` at once on all four sockets, taskrun's forwarder and Go module filter ask again for 5 s, and the proxy answers its head caps with 431 and 408 (#115, #285).
+- Decisions: none open. Decided: a TCP dial that nft drops is a timeout, which §6.1 and `docs/denials.md` now say; `blocked` stays, for a connect the kernel fails at once, and nft gets no reject rule (#290). A connection past a per-task socket's cap gets `CAP_REACHED{connections}` at once on all four sockets, taskrun's forwarder and Go module filter ask again for 5 s, and the proxy answers its head caps with 431 and 408 (#115, #285).
 - Follow-ups: #115 (fuzz and memory checks of the admission caps), #284 (broker DENY records), #288 (`gh.*.read`), #289 (canary in the credential scan), #295 (Codex compaction), #296 (the dialing gate under the real units), #297 (resolve hook alert), #304 (chunked push over the cap), #310, #311 (quota fence and git), #283.
 - The SKILL.md frontmatter clause of row 5–6 is still checked through the setting only.
 
@@ -245,7 +245,6 @@ The week-2 extras also passed: `secureboot-off-direct-kernel-none` and `zero-tou
    1. Real LLM keys: `egress allow --svc keys` for both vendors, `secret set` for `anthropic-api-key` and `openai-api-key`, then one Claude Code and one Codex task with a tool turn. Expect 0 keys refusals, the keys drop counters at 0, no canary alert, and no key in audit or the journal.
    2. A real GitHub repo: a fine-grained token for one test repo and a ruleset that limits it to `agent/**`, `secret set --name github-token`, `remote set`, then a task's `repo.push` and `gh.pr.create` approved with `agentbox approve`. Expect the branch at the bound commit, the op marker in the PR body, a second PR refused as `REMOTE_REJECTED`, the git drop counters at 0, and no token in audit or the journal.
    3. The public registries: npm and PyPI fetched through the proxy from a task, and #309's live `proxy.golang.org` checks (A-G3).
-   4. Decide #290 (`blocked` vs timeout, §6.1).
 
 ## Before weeks 5–6
 - Done (#40): the VM runs on `hack/vmnet`, libslirp with `disable_host_loopback`, so the guest no longer reaches the Mac's `127.0.0.1` through `10.0.2.2`. Only Tang's and release-serve's ports are forwarded. `restrict=on` was not used: it also cuts the internet that the install and the egress gates need.
