@@ -310,6 +310,7 @@ func Run(cfg Config) error {
 				log.Printf("timer refill: %+v", res)
 			}
 			s.refresh(ctx)
+			s.expireAll()
 			go s.checkQuota()
 		}
 	}
