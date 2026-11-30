@@ -4,18 +4,22 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestKeygenEncryptDecryptRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	privPath, pubPath, err := GenerateKey(dir)
+	privPath, pubPath, sum, err := GenerateKey(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,6 +27,9 @@ func TestKeygenEncryptDecryptRoundTrip(t *testing.T) {
 		t.Fatalf("private key mode %v, want 0600", fi.Mode().Perm())
 	}
 	pubPEM, _ := os.ReadFile(pubPath)
+	if want := fmt.Sprintf("%x", sha256.Sum256(pubPEM)); sum != want { // what `shasum -a 256 recovery.pub` prints
+		t.Fatalf("GenerateKey returned SHA-256 %s, recovery.pub has %s", sum, want)
+	}
 	pub, err := ParsePublic(pubPEM)
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +47,7 @@ func TestKeygenEncryptDecryptRoundTrip(t *testing.T) {
 	if !bytes.Equal(got, secret) {
 		t.Fatal("round trip mismatch")
 	}
-	if _, _, err := GenerateKey(dir); err == nil {
+	if _, _, _, err := GenerateKey(dir); err == nil {
 		t.Fatal("GenerateKey overwrote an existing key")
 	}
 }
@@ -58,6 +65,15 @@ func TestParsePublicRejectsWeakAndJunk(t *testing.T) {
 	if _, err := ParsePublic(append(weak, []byte("trailing")...)); err == nil {
 		t.Fatal("accepted trailing data")
 	}
+	// one bit over the cap: 2^16384+5 is odd and divisible by 3, so without the cap the prime check passes it at once
+	huge := &rsa.PublicKey{N: new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 16384), big.NewInt(5)), E: 65537}
+	der, err := x509.MarshalPKIXPublicKey(huge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParsePublic(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})); err == nil || !strings.Contains(err.Error(), "16384-bit cap") {
+		t.Fatalf("a 16385-bit key: %v, want the 16384-bit cap", err)
+	}
 }
 
 // TestOpenSSLInterop proves the installer's exact openssl invocation decrypts
@@ -68,7 +84,7 @@ func TestOpenSSLInterop(t *testing.T) {
 		t.Skip("openssl not installed")
 	}
 	dir := t.TempDir()
-	privPath, pubPath, err := GenerateKey(dir)
+	privPath, pubPath, _, err := GenerateKey(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,13 +144,13 @@ func TestParsePublicRejectsInvertibleKeys(t *testing.T) {
 
 func TestGenerateKeyKeepsPublicKey(t *testing.T) {
 	dir := t.TempDir()
-	priv, pub, err := GenerateKey(dir)
+	priv, pub, _, err := GenerateKey(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(pub)
 	os.Remove(priv) // the operator moved recovery.key offline
-	if _, _, err := GenerateKey(dir); err == nil {
+	if _, _, _, err := GenerateKey(dir); err == nil {
 		t.Fatal("GenerateKey replaced recovery.pub")
 	}
 	if after, _ := os.ReadFile(pub); !bytes.Equal(before, after) {
@@ -145,18 +161,109 @@ func TestGenerateKeyKeepsPublicKey(t *testing.T) {
 	}
 }
 
+// TestGenerateKeyRefusesSharedDir: a local user who can change the --out dir, or a directory above it, could swap
+// recovery.pub before `agentbox seed` embeds it, so GenerateKey refuses those dirs and writes nothing (#215).
 func TestGenerateKeyRefusesSharedDir(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "keys")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	gen := func(t *testing.T, dir, why string) {
+		t.Helper()
+		_, _, _, err := GenerateKey(dir)
+		if why == "" && err != nil {
+			t.Errorf("GenerateKey(%s): %v", dir, err)
+		}
+		if why != "" && (err == nil || !strings.Contains(err.Error(), why)) {
+			t.Errorf("GenerateKey(%s): %v, want it refused: %s", dir, err, why)
+		}
+		want := 2 // recovery.key and recovery.pub
+		if why != "" {
+			want = 0
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != want {
+			t.Errorf("GenerateKey(%s) left %d files, want %d", dir, len(entries), want)
+		}
+	}
+	mkdir := func(t *testing.T, dir string, mode os.FileMode) string {
+		t.Helper()
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, mode); err != nil { // past the umask
+			t.Fatal(err)
+		}
+		r, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, m := range []os.FileMode{0o777, 0o770, 0o702} {
+		d := mkdir(t, filepath.Join(t.TempDir(), "keys"), m)
+		gen(t, d, d+" is writable by others")
+	}
+	// a symlink to a private dir, also with a trailing slash, which makes Lstat follow it
+	link := filepath.Join(t.TempDir(), "keys")
+	if err := os.Symlink(mkdir(t, filepath.Join(t.TempDir(), "private"), 0o700), link); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o777); err != nil {
+	gen(t, link, "not a directory")
+	gen(t, link+"/", "not a directory")
+	// anyone can rename a fresh dir away from a parent everyone can write to, but not from a sticky one, as /tmp is.
+	// Group write above it is let through: macOS volumes often come group-writable.
+	shared := mkdir(t, filepath.Join(t.TempDir(), "shared"), 0o777)
+	gen(t, filepath.Join(shared, "keys"), shared+" is writable by others")
+	gen(t, filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "sticky"), 0o777|os.ModeSticky), "keys"), "")
+	gen(t, filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "group"), 0o775), "keys"), "")
+	// another owner, of the dir itself or of a directory above it
+	euid = func() int { return os.Geteuid() + 1 }
+	defer func() { euid = os.Geteuid }()
+	top, err := os.MkdirTemp("/tmp", "agentbox-recovery-test-") // its parents are root's, so only the dir itself is not
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := GenerateKey(dir); err == nil {
-		t.Fatal("GenerateKey accepted a world-writable directory")
+	defer os.RemoveAll(top)
+	gen(t, top, fmt.Sprintf("%s is owned by uid %d", top, os.Geteuid()))
+	if os.Geteuid() != 0 { // a dir above it that root owns passes
+		d := filepath.Join(t.TempDir(), "keys")
+		r, err := filepath.EvalSymlinks(filepath.Dir(d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gen(t, d, fmt.Sprintf("%s is owned by uid %d", r, os.Geteuid()))
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-		t.Fatal("GenerateKey wrote into the shared directory")
+}
+
+// TestGenerateKeySyncs: recovery.key and its directory entry reach the disk before recovery.pub exists, and then
+// recovery.pub and its entry, so a crash can't leave a recovery.pub for seed to embed without the key that opens its
+// recovery.bin. A failed sync leaves neither file, so a retry is not refused (#215).
+func TestGenerateKeySyncs(t *testing.T) {
+	defer func() { syncFile = (*os.File).Sync }()
+	dir := t.TempDir()
+	var got []string
+	syncFile = func(f *os.File) error {
+		_, err := os.Lstat(filepath.Join(dir, "recovery.pub"))
+		got = append(got, fmt.Sprintf("%s pub=%v", filepath.Base(f.Name()), err == nil))
+		return f.Sync()
+	}
+	if _, _, _, err := GenerateKey(dir); err != nil {
+		t.Fatal(err)
+	}
+	d := filepath.Base(dir)
+	if want := []string{"recovery.key pub=false", d + " pub=false", "recovery.pub pub=true", d + " pub=true"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("syncs %q, want %q", got, want)
+	}
+	for i := range len(got) {
+		dir := t.TempDir()
+		n := 0
+		syncFile = func(f *os.File) error {
+			if n++; n == i+1 {
+				return errors.New("injected sync failure")
+			}
+			return f.Sync()
+		}
+		if _, _, _, err := GenerateKey(dir); err == nil || !strings.Contains(err.Error(), "injected sync failure") {
+			t.Errorf("sync %d failing: GenerateKey returned %v", i+1, err)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("sync %d failing: GenerateKey left %v", i+1, entries)
+		}
 	}
 }
