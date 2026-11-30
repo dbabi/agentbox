@@ -88,7 +88,11 @@ func (t *tasks) snapshot(acct Account, holder, task, kind string) (string, error
 		return "", err
 	}
 	id := ids.New(ids.Snap)
-	if err := t.audit(map[string]any{"type": "INTENT", "opId": id, "name": "workspace.snapshot", "origin": "rootd", "agent": acct.Name,
+	origin := "rootd"
+	if kind == "pre-restore" { // part of an admin's undo, which auditd takes in disk-full mode too (#222)
+		origin = "admin"
+	}
+	if err := t.audit(map[string]any{"type": "INTENT", "opId": id, "name": "workspace.snapshot", "origin": origin, "agent": acct.Name,
 		"task": task, "taintEpochs": map[string]int64{ws: cur.Epoch}}); err != nil {
 		return "", fmt.Errorf("audit: the snapshot INTENT was not ACKed: %v", err)
 	}
