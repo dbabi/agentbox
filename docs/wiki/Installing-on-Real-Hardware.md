@@ -36,7 +36,7 @@ These parts of the path have not run in any test:
 - Booting from physical USB sticks. The VM tests attach the images as virtual disks. Two one-off probes booted the amd64 image as an emulated USB stick, under legacy BIOS and under UEFI, but did not install.
 - A hardware TPM. The encrypted VM tests use a software TPM (swtpm).
 - A real Tang server. The `tpm2+tang` tests use a throwaway Tang container.
-- The first-boot download over HTTPS. The VM tests serve the release over plain `http` with `--dev`, a flag for the VM only.
+- An install over HTTPS, and any download from a host of your own. The release gate downloads from GitHub over HTTPS at first boot, but has not yet installed a release that way. The other VM tests serve the release over plain `http` with `--dev`, a flag for the VM only.
 
 Know these limits before the box joins your network:
 
@@ -145,6 +145,7 @@ seed flags: --release-url https://<host>/<path>/agentbox-0.0.1.tgz --release-sha
 - Save the 64 hex digits. The seed pins this SHA-256.
 - Upload both files side by side to one HTTPS URL, with a CA-trusted certificate and no query string. Firstboot fetches `<url>` and `<url>.minisig`.
 - Details: [Release Pipeline](Release-Pipeline.md).
+- To use an official release instead, render the seed with an `agentbox` built from that release's tag, and do not use v0.1.0. See [The release key](Release-Pipeline.md#the-release-key).
 
 No release host yet? Any well-formed `https://` URL and SHA-256 still let the OS install finish. Firstboot then fails and retries every 60 seconds. `os plan` and `os apply` are not available either, because the box gets its `agentbox` binary from the release.
 

@@ -17,6 +17,12 @@
 # distinct IDs and separate checkouts.
 # SEED_SSH_FROM: space-separated prefixes for the seed's --ssh-from (hack/fw-gate.sh); unset, the box takes fw's default.
 # Test seeds only: the admin password is "x"; the recovery and release-signing keys live in .vm/keys. Never use them for a real box.
+# RELEASE_TAG=<tag> (#99): the published GitHub release <tag> instead of test releases, from a checkout of <tag>: seed,
+# checks and release come from one commit, because firstboot starts the units its own commit's release ships. No make
+# release and no release-serve. The seed is not --dev: the asset URL over HTTPS, keys/release-minisign.pub, and a wrong
+# pin, so that firstboot refuses it; another key is refused too, with nothing installed. Then the env gets the pin from
+# the release's SHA256SUMS and the release installs in a real boot. From any other commit the gate stops after the
+# refusals. The install.sh link-switch and loopback-probe checks need release-serve; the --dev gate runs them.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -30,6 +36,8 @@ die() { echo "gate.sh: $*" >&2; exit 1; }
 case ${AGENTBOX_VM_ID:-0} in [0-9]) ;; *) die "AGENTBOX_VM_ID must be 0-9" ;; esac
 TANG_URL=http://10.0.2.2:$((7500 + ${AGENTBOX_VM_ID:-0})) # vm.sh tang up serves this instance on 127.0.0.1:7500+ID
 RPORT=$((7600 + ${AGENTBOX_VM_ID:-0})) LPORT=$((7700 + ${AGENTBOX_VM_ID:-0})) REL="$VM/release" V=0.0.1-gate V0=0.0.0-gate
+RTAG=${RELEASE_TAG:-}
+[ -z "$RTAG" ] || [ "$MODE" != dup-serial ] || die "RELEASE_TAG does not apply to dup-serial"
 command -v minisign >/dev/null || die "minisign not installed (brew install minisign)"
 # vm.sh's default disk per boot mode, the factor for the waits below, and the watchdog the seed must find: vm.sh gives
 # only the amd64 VM an i6300esb, so the arm64 one boots the softdog fallback
@@ -60,14 +68,37 @@ verdict() { ! grep -q '^FAIL' "$OUT" || die "gate $TAG failed; see $OUT"
   echo "gate $TAG: all checks passed"; }
 
 go build -o bin/agentbox ./cmd/agentbox
-go build -o bin/release-serve ./hack/release-serve
 [ -f "$VM/id_vm" ] || ssh-keygen -q -t ed25519 -N "" -C agentbox-vm -f "$VM/id_vm"
 [ -f "$VM/keys/recovery.pub" ] || ./bin/agentbox recovery keygen --out "$VM/keys" >/dev/null
 [ -f "$VM/keys/minisign.key" ] || minisign -G -W -p "$VM/keys/minisign.pub" -s "$VM/keys/minisign.key" >/dev/null
 
+sha() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
+[ -d "$REL" ] && rm -r "$REL"
+SRV='' LSN=''
+cleanup() {
+  [ -z "$SRV" ] || kill "$SRV" 2>/dev/null || :
+  [ -z "$LSN" ] || kill "$LSN" 2>/dev/null || :
+  [ "$ENC" != tpm2+tang ] || hack/vm.sh tang down >/dev/null 2>&1 || :
+}
+trap cleanup EXIT
+if [ -n "$RTAG" ]; then
+  # the published release, checked here first so that a draft or a bad tag fails in seconds, not after the install
+  U=https://github.com/${AGENTBOX_REPO:-dbabi/agentbox}/releases/download/$RTAG
+  mkdir -p "$REL"
+  get() { curl -fsSL --proto =https --proto-redir =https --retry 3 -o "$REL/$1" "$U/$1" || die "could not fetch $U/$1"; }
+  get BUILDINFO; get SHA256SUMS
+  V=$(sed -n 's/^version //p' "$REL/BUILDINFO") RC=$(sed -n 's/^commit //p' "$REL/BUILDINFO")
+  [ "v$V" = "$RTAG" ] && [ -n "$RC" ] && [ "$RC" = "$(git rev-parse -q --verify "$RTAG^{commit}")" ] || die "BUILDINFO names $V at $RC, not $RTAG at the tag's commit"
+  SHA=$(awk -v f="agentbox-$V.tgz" '$2 == f {print $1}' "$REL/SHA256SUMS")
+  get "agentbox-$V.tgz"; get "agentbox-$V.tgz.minisig"
+  [ "$(sha "$REL/agentbox-$V.tgz")" = "$SHA" ] || die "agentbox-$V.tgz does not match $RTAG's SHA256SUMS"
+  minisign -Vqm "$REL/agentbox-$V.tgz" -p keys/release-minisign.pub || die "$RTAG is not signed with keys/release-minisign.pub"
+  minisign -G -W -p "$REL/other.pub" -s "$REL/other.key" >/dev/null
+  URL=$U/agentbox-$V.tgz KEY=$(sed -n 2p keys/release-minisign.pub) NOPIN=$(printf '%064d' 0)
+else
+go build -o bin/release-serve ./hack/release-serve
 # Test releases: V under test; V0, older and validly signed (a rollback that only the sha256 pin refuses); a tampered
 # V whose install.sh would leave a marker; and V signed by another key.
-[ -d "$REL" ] && rm -r "$REL"
 mkdir -p "$REL/www/r" "$REL/x"
 make -s release VERSION=$V0 MINISIGN_KEY="$VM/keys/minisign.key" DIST="$REL" >/dev/null
 SHA=$(make -s release VERSION=$V MINISIGN_KEY="$VM/keys/minisign.key" DIST="$REL" | sed -n 's/.*--release-sha256 //p')
@@ -80,17 +111,9 @@ tar -czf "$REL/tampered.tgz" -C "$REL/x" .
 minisign -G -W -p "$REL/other.pub" -s "$REL/other.key" >/dev/null
 minisign -S -s "$REL/other.key" -m "$REL/agentbox-$V.tgz" -x "$REL/other.minisig" -t "agentbox $V" >/dev/null
 cp "$REL/agentbox-$V0.tgz" "$REL/agentbox-$V.tgz" "$REL/www/r/" # fetched by the current/previous check
-sha() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 # serve <tgz> <minisig>: what the VM gets at the seed's release URL
 serve() { cp "$1" "$REL/www/.t" && cp "$2" "$REL/www/.m" && mv "$REL/www/.t" "$REL/www/agentbox-$V.tgz" && mv "$REL/www/.m" "$REL/www/agentbox-$V.tgz.minisig"; }
 serve "$REL/tampered.tgz" "$REL/agentbox-$V.tgz.minisig" # firstboot's first attempt at boot gets the tampered tarball
-SRV='' LSN=''
-cleanup() {
-  [ -z "$SRV" ] || kill "$SRV" 2>/dev/null || :
-  [ -z "$LSN" ] || kill "$LSN" 2>/dev/null || :
-  [ "$ENC" != tpm2+tang ] || hack/vm.sh tang down >/dev/null 2>&1 || :
-}
-trap cleanup EXIT
 bin/release-serve -dir "$REL/www" -port "$RPORT" 2>"$REL/serve.log" &
 SRV=$!
 i=0; until curl -sf -o /dev/null "http://127.0.0.1:$RPORT/agentbox-$V.tgz.minisig"; do i=$((i+1)); [ $i -lt 20 ] || die "release-serve not answering on 127.0.0.1:$RPORT; see $REL/serve.log"; sleep 0.5; done
@@ -112,12 +135,13 @@ LSN=$!
 i=0; until [ "$(probes)" -ge 2 ]; do
   curl -s -m 1 -o /dev/null "http://127.0.0.1:$LPORT/" "http://[::1]:$LPORT/" || :
   i=$((i+1)); [ $i -lt 20 ] || die "loopback probe not answering on 127.0.0.1 and ::1 port $LPORT; see $REL/probe.err"; sleep 0.5; done
+fi
 
 SEED="$VM/gate-seed-$TAG"
 [ -d "$SEED" ] && rm -r "$SEED"
-set -- --disk-serial "$SER" --boot "$BOOT" --ssh-key "$(cat "$VM/id_vm.pub")" \
-  --password-hash "$PW" --minisign-pubkey "$(sed -n 2p "$VM/keys/minisign.pub")" \
-  --dev --release-url "http://10.0.2.2:$RPORT/agentbox-$V.tgz" --release-sha256 "$SHA" --encryption "$ENC" --out "$SEED"
+set -- --disk-serial "$SER" --boot "$BOOT" --ssh-key "$(cat "$VM/id_vm.pub")" --password-hash "$PW" --encryption "$ENC" --out "$SEED"
+if [ -n "$RTAG" ]; then set -- "$@" --minisign-pubkey "$KEY" --release-url "$URL" --release-sha256 "$NOPIN"
+else set -- "$@" --minisign-pubkey "$(sed -n 2p "$VM/keys/minisign.pub")" --dev --release-url "http://10.0.2.2:$RPORT/agentbox-$V.tgz" --release-sha256 "$SHA"; fi
 [ "$ENC" = none ] || set -- "$@" --recovery-pub "$VM/keys/recovery.pub"
 for p in ${SEED_SSH_FROM:-}; do set -- "$@" --ssh-from "$p"; done
 if [ "$ENC" = tpm2+tang ]; then
@@ -249,26 +273,41 @@ vm_check() {
   if vmroot >>"$VM/gate-$TAG.log" 2>&1; then r=PASS; else r=FAIL; fi
   echo "$r $1" | tee -a "$OUT"
 }
-# refused <what> <tgz> <minisig> <journal line>: a firstboot attempt on that release logs the line, installs nothing and
-# leaves nothing in /run (systemd removes the RuntimeDirectory before the restart job returns; the next try is 60 s off)
+# refused <what> <tgz> <minisig> <journal line> [<box shell>]: a firstboot attempt on that release logs the line, installs
+# nothing and leaves nothing in /run (systemd removes the RuntimeDirectory before the restart job returns; the next try
+# is 60 s off). RELEASE_TAG serves nothing: the box shell rewrites the firstboot env instead
 refused() {
-  serve "$2" "$3"
+  [ -n "$RTAG" ] || serve "$2" "$3"
   vm_check "firstboot refuses $1" <<EOF
 t=\$(date +%s)
+${5:-}
 if timeout $((300 * SLOW)) systemctl restart agentbox-firstboot.service; then exit 1; fi # returns when this attempt ends
 journalctl -u agentbox-firstboot.service --since @\$t -o cat | grep -F "$4" &&
   [ ! -e /var/lib/agentbox/releases ] && [ ! -e /var/lib/agentbox/current ] && [ ! -e /etc/systemd/system/agentbox-reconcile.service ] && [ ! -e /run/agentbox-tampered-ran ] &&
   ! ls -d /run/agentbox-firstboot* 2>/dev/null
 EOF
 }
-refused "a tampered tarball" "$REL/tampered.tgz" "$REL/agentbox-$V.tgz.minisig" "release sha256 $(sha "$REL/tampered.tgz") does not match"
-refused "an older signed release (sha256 pin)" "$REL/agentbox-$V0.tgz" "$REL/agentbox-$V0.tgz.minisig" "release sha256 $(sha "$REL/agentbox-$V0.tgz") does not match"
-refused "a signature by another key" "$REL/agentbox-$V.tgz" "$REL/other.minisig" "release signature does not verify"
+# fbenv <pin> <key>: the box shell that points firstboot at the published release with that pin and key
+fbenv() { printf '%s\n' "printf '%s\\n' 'AGENTBOX_RELEASE_URL=$URL' 'AGENTBOX_RELEASE_SHA256=$1' 'AGENTBOX_MINISIGN_PUBKEY=$2' > /etc/agentbox-firstboot.env"; }
+if [ -n "$RTAG" ]; then
+  refused "$RTAG over HTTPS with the seed's wrong pin" - - "release sha256 $SHA does not match the seed's $NOPIN"
+  refused "$RTAG over HTTPS with another key" - - "release signature does not verify" "$(fbenv "$SHA" "$(sed -n 2p "$REL/other.pub")")"
+  # firstboot starts the units its own commit's release ships: only a checkout of the tag may install it. An untracked
+  # file outside hack/ counts too: go build compiled it into the agentbox that rendered the seed
+  if [ "$(git rev-parse HEAD)" != "$RC" ] || [ -n "$(git status --porcelain --untracked-files=normal -- . ':!hack')" ]; then
+    vm_off; verdict 1 >/dev/null
+    die "the refusals passed; installing $RTAG needs a checkout of it ($RC) with no changes outside hack/"
+  fi
+else
+  refused "a tampered tarball" "$REL/tampered.tgz" "$REL/agentbox-$V.tgz.minisig" "release sha256 $(sha "$REL/tampered.tgz") does not match"
+  refused "an older signed release (sha256 pin)" "$REL/agentbox-$V0.tgz" "$REL/agentbox-$V0.tgz.minisig" "release sha256 $(sha "$REL/agentbox-$V0.tgz") does not match"
+  refused "a signature by another key" "$REL/agentbox-$V.tgz" "$REL/other.minisig" "release signature does not verify"
+fi
 
 # The good release, in a real boot: firstboot's nested `systemctl start agentbox-reconcile.service` runs inside the boot
 # transaction, so a reconcile unit ordered after multi-user.target or firstboot would keep the boot from finishing.
 echo 'systemctl stop agentbox-firstboot.service' | vmroot # no retry before the reboot
-serve "$REL/agentbox-$V.tgz" "$REL/agentbox-$V.tgz.minisig"
+if [ -n "$RTAG" ]; then fbenv "$SHA" "$KEY" | vmroot; else serve "$REL/agentbox-$V.tgz" "$REL/agentbox-$V.tgz.minisig"; fi
 reboot_vm
 { cat <<EOF; } | vmroot | tee -a "$OUT"
 fails=0
@@ -289,6 +328,7 @@ check "no failed units"                  '[ -z "\$(systemctl --failed --no-legen
 check "nothing rewrote grubenv during this boot" '[ "\$(stat -c %Y /boot/grub/grubenv)" -lt "\$(awk "/^btime/{print \\\$2}" /proc/stat)" ]'
 echo "fails=\$fails"
 EOF
+if [ -z "$RTAG" ]; then
 vm_check "install.sh switches current/previous by rename, reruns cleanly, refuses changed content" <<EOF
 systemctl stop agentbox-firstboot.service # its retries would run install.sh at the same time
 A=/var/lib/agentbox x=\$(mktemp -d)
@@ -354,6 +394,7 @@ m=$(probes); curl -s -m 2 -o /dev/null "http://127.0.0.1:$LPORT/" || :
 i=0; while [ "$(probes)" -le "$m" ] && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
 if [ "$m" = "$n" ] && kill -0 "$LSN" 2>/dev/null && [ "$(probes)" = $((m + 1)) ]; then echo "PASS the host's loopback probe saw nothing from the guest, and still answers"
 else echo "FAIL the guest reached the host's loopback probe on $LPORT, or the probe is down:"; tail -n +$((n + 1)) "$REL/probe.log"; fi | tee -a "$OUT"
+fi
 # #218: the health timer firstboot started runs 1 min later, so no run sees firstboot's own boot unfinished (os health
 # would call that unhealthy and alert)
 vm_check "the health timer's first run, 1 min after firstboot started it, saw the boot finished" <<'EOF'

@@ -36,7 +36,7 @@ The installer, safe OS updates, the first host services (firewall, audit log, ro
 
 - Unattended install of Ubuntu Server 26.04.1 from one seed, with disk encryption and a recovery key. Zero-touch installs work on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS.
 - A/B OS generations: a package change builds offline, boots once, and stays only if healthy.
-- Releases you build and sign yourself with `make release`. First boot checks them against a pinned SHA-256 and your minisign key. There is no official release yet.
+- Releases you build and sign yourself with `make release`. First boot checks them against a pinned SHA-256 and your minisign key. Do not install the only official release so far, v0.1.0: it has no inbound firewall rules. See [Release pipeline][rel].
 - A host firewall that limits each agentbox service to its allowed destinations. Inbound, it drops new connections except SSH from the seed's address ranges and Tailscale traffic.
 - Agent accounts and sealed tasks. `agentbox task new` runs each task in a disposable container with no network and a fresh home. Its HTTPS goes only through the egress proxy, to the hosts on its agent's allowlist. It pushes to its agent's own git repos on the box, and each write to GitHub waits for your approval. `agentbox attach` opens a filtered interactive session.
 

@@ -75,6 +75,8 @@ jobs:
             echo
             echo "Seed flags: \`--release-url $url --release-sha256 $sum\`"
             echo
+            echo "Render the seed with \`bin/agentbox\` built from this tag (\`git checkout $GITHUB_REF_NAME\`): firstboot starts the units that its own commit's release ships."
+            echo
             echo "Built from \`$GITHUB_SHA\` with $gover. Check the provenance with \`gh attestation verify agentbox-$v.tgz -R $GITHUB_REPOSITORY\`."
           } > notes.md
           gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "dist/agentbox-$v.tgz" dist/SHA256SUMS dist/BUILDINFO \
