@@ -1,0 +1,51 @@
+# #99: the latest published release, installed the way its users install it. The seed, the checks and the release all
+# come from that tag: hack/gate.sh's RELEASE_TAG mode, with the GitHub asset URL over HTTPS, the pin from the release's
+# SHA256SUMS and keys/release-minisign.pub. Weekly, so a change in the Ubuntu archive, GitHub's redirects or the CA
+# bundle shows up; run it by hand after signing a release. A workflow of its own, so that a latest tag from before the
+# mode fails here and not in ci.
+name: release-gate
+on:
+  schedule:
+    - cron: '41 4 * * 3' # Wednesday, away from the ci, host-gates and fuzz runs
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  none-bios:
+    runs-on: ubuntu-26.04 # 24.04's swtpm 0.7 has no --ctrl terminate, which vm.sh uses
+    timeout-minutes: 120
+    steps:
+      - id: tag
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: t=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName) && test -n "$t" && echo "tag=$t" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: '${{ steps.tag.outputs.tag }}'}
+      # a tag from before #99 has no RELEASE_TAG mode: its gate.sh would run the --dev gate and prove nothing here
+      - run: grep -q RELEASE_TAG hack/gate.sh || { echo "::error::$TAG predates hack/gate.sh's RELEASE_TAG mode (#99); sign a newer release"; exit 1; }
+        env: {TAG: '${{ steps.tag.outputs.tag }}'}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf # hack/vmnet
+      # vm.sh falls back to TCG with only a warning; without KVM this job must fail, not run a 70-min TCG gate
+      - run: sudo chmod 666 /dev/kvm && test -w /dev/kvm
+      # .vm stays in the checkout: swtpm's AppArmor profile lets it write only under $HOME
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc && df -h .
+      - run: |
+          f=ubuntu-26.04.1-live-server-amd64.iso
+          mkdir -p .vm
+          curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
+            curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
+      # AGENTBOX_REPO: download from the repo whose latest release this is, a fork's too
+      - run: hack/gate.sh none bios
+        env: {RELEASE_TAG: '${{ steps.tag.outputs.tag }}', AGENTBOX_REPO: '${{ github.repository }}'}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-gate-none-bios
+          retention-days: 14
+          include-hidden-files: true # .vm is a dot dir; only these logs go up, never .vm/keys, .vm/id_vm or .vm/release
+          path: |
+            .vm/gate-*.txt
+            .vm/gate-*.log
+            .vm/install.log
+            .vm/boot-*.log
