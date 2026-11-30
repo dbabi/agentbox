@@ -17,6 +17,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 |---|---|---|---|
 | Unit tests | `go vet ./... && go test ./...` | macOS or Linux | about 1 min |
 | Install gate | `hack/gate.sh none\|tpm2\|tpm2+tang [uefi\|bios]` | Apple Silicon Mac | about 9-17 min; `tpm2+tang` about 20 min (18-24 in the recorded runs); `bios` about 60-80 min. Longer when several VMs install at once. |
+| Release gate | `RELEASE_TAG=<tag> hack/gate.sh none [uefi\|bios]`, in a checkout of `<tag>` | Apple Silicon Mac, or the weekly `release-gate` workflow | like the install gate |
 | Disk guard gate | `hack/gate.sh dup-serial` | Apple Silicon Mac | about 1.5 min |
 | `os.apply` gates | `hack/apply-gate.sh none\|tpm2\|tpm2+tang [uefi\|bios] [scenario ...]` | Apple Silicon Mac | about 90 min for all five scenarios on arm64 |
 | Power-cut replay | `hack/powercut.sh <command>` | Apple Silicon Mac with a podman machine | depends on the log |
@@ -225,6 +226,23 @@ After the normal checks, the gate stops Tang and boots three more times:
 - The results go to `.vm/gate-<tag>.txt`. The tag is the mode, with `-bios` added on BIOS: `gate-none.txt`, `gate-tpm2-bios.txt`, `gate-tpm2+tang.txt`, `gate-dup-serial.txt`.
 - Trust the exit status. If a run stops before its first check, for example in the install, the results file from an earlier run stays in place.
 
+### Published release: `RELEASE_TAG`
+
+```sh
+git checkout v<ver>
+RELEASE_TAG=v<ver> hack/gate.sh none bios
+```
+
+This installs a published release from GitHub by the real path. Run it in a checkout of that tag, so the seed, the checks and the release come from one commit. The gate:
+
+1. Downloads the release's `BUILDINFO`, `SHA256SUMS`, tarball and `.minisig` from GitHub over HTTPS. It stops unless `BUILDINFO` names the tag's commit, the tarball matches `SHA256SUMS`, and the signature verifies with `keys/release-minisign.pub`.
+2. Renders a seed without `--dev`: the release's GitHub URL, `keys/release-minisign.pub` and a SHA-256 of zeros. Firstboot downloads the release and must refuse it, with nothing installed.
+3. Gives firstboot the right SHA-256 and another key. Firstboot must refuse the release again, with nothing installed.
+4. Checks the checkout. Unless it is the tag's commit, with no change outside `hack/` (untracked files included), the gate powers the VM off and exits 1 with `the refusals passed; installing <tag> needs a checkout of it`. That is how a run from `main` ends: it tests the refusals, but never installs a release from another commit.
+5. Gives firstboot the SHA-256 from `SHA256SUMS` and `keys/release-minisign.pub`, reboots, and runs the normal install checks.
+
+It skips the two checks that need `release-serve`: the `install.sh` link switch and the loopback probe. The normal install gate runs both. The `release-gate` workflow runs this gate every week on the latest release, in the amd64 VM.
+
 ### Disk guard gate: `hack/gate.sh dup-serial`
 
 ```sh
@@ -252,7 +270,7 @@ In the VM you ran, they prove:
 
 - **Real hardware.** The firmware, disks and network card are QEMU's. The TPM is `swtpm`, a software TPM. [Installing on Real Hardware](Installing-on-Real-Hardware.md) covers the first real run, which has not happened yet.
 - **amd64 UEFI.** The UEFI VM is arm64, and the amd64 VM boots legacy BIOS only. No amd64 UEFI install has run anywhere.
-- **A real release host.** Gate seeds use `--dev`, which accepts a plain-http URL on the Mac. Firstboot still checks the SHA-256 pin and the signature. The HTTPS download from a real host is not tested.
+- **A release host of your own.** The normal install gates use `--dev`, which accepts a plain-http URL on the Mac. Firstboot still checks the SHA-256 pin and the signature. The release gate downloads over HTTPS from GitHub only, and has not yet installed a release that way.
 - **A real Tang server.** The gate's Tang is a container on the Mac's loopback.
 - **The install's other stops.** No gate makes the Ubuntu archive unreachable or removes the TPM. Unit tests only check that the rendered seed contains those checks.
 - **A long-running box.** A gate runs a fresh box for minutes or hours.
@@ -677,6 +695,7 @@ Share only the `.txt` and `.log` files. `.vm/keys`, `.vm/id_vm` and `.vm/gate-se
 - **`test`** passes only if both `unit` runs passed. It is the check that branch protection requires.
 - **`bios`** runs after `test` passes, on pushes to `main` only. It runs `hack/gate.sh none bios` and `hack/gate.sh tpm2 bios` under KVM, with a 120-minute limit. If `/dev/kvm` is missing, the job fails instead of falling back to slow software emulation.
 - **`host-gates`** (`.github/workflows/host-gates.yml`) runs every Saturday, on manual dispatch, and on a pull request that changes it. On `ubuntu-26.04` under KVM, it installs one amd64 BIOS box with `hack/sockets-gate.sh bios install check`. The install seeds the `--ssh-from` prefixes that the firewall gate's checks expect, the ones `hack/fw-gate.sh` seeds itself. Then it runs the registry, agentboxd, firewall, audit, rootd and quota-ntfy gates' checks on that box. A failing gate does not stop the next one. It uploads `.vm/*-gate.txt` and `.vm/*-gate.log` as the `host-gates-amd64-bios` artifact.
+- **`release-gate`** (`.github/workflows/release-gate.yml`) runs every Wednesday and on manual dispatch. It checks out the latest published release's tag and runs `RELEASE_TAG=<tag> hack/gate.sh none bios` under KVM. It fails at once if that tag's `hack/gate.sh` has no `RELEASE_TAG` mode. v0.1.0 has none, so the job fails until a later release is out. It uploads the gate's logs as the `release-gate-none-bios` artifact.
 - **`fuzz`** (`.github/workflows/fuzz.yml`) runs every night and on manual dispatch. Each fuzz test runs in its own job, at most 9 jobs at a time, so pull request CI still gets runners. The tests share the day (see Fuzz tests above), so a run fits in a day however many tests there are. A manual dispatch can set the minutes per test, at most 330. A concurrency group makes a late run wait for the one before it. Each job carries its test's corpus to the next night in the Actions cache. A crash fails that job and uploads the crash input as an artifact.
 - The `ci` and `fuzz` jobs cache Go modules and builds, keyed on `go.sum`. The release build and `host-gates` start from a clean module download.
 - `bios` uploads `.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log` and `.vm/boot-*.log` as artifacts named `gate-<mode>-bios`, kept for 14 days. It never uploads `.vm/keys` or `.vm/id_vm`.
@@ -704,6 +723,7 @@ The raw logs stay in the maintainer's local evidence store, not in the repo.
 | Disk guard: `dup-serial` | Passed | `e2e53af` |
 | Install, amd64 BIOS: `none`, `tpm2` | Passed on the Mac (TCG) at `c4ecfa6`. Passed in CI under KVM on every push to `main` from `3cdcca5` to `ad5338c`. | `c4ecfa6`, `ad5338c` |
 | Install, amd64 BIOS: `tpm2+tang` | Not run | |
+| Release gate, `RELEASE_TAG=v0.1.0 hack/gate.sh none` from `main`, arm64 UEFI, Secure Boot on (issue #99) | Stopped by the commit guard after the refusals, as it must on a commit other than the tag's. The first check block passed, 34 PASS, 0 FAIL, and so did the taken-names check. Firstboot downloaded v0.1.0 from GitHub over HTTPS and refused it twice, with nothing installed: its SHA-256 against the seed's zero pin, and the right pin with another key. The guard then powered the VM off. No release has been installed this way yet: that waits for the first signed release after this mode. | `0f0fa82`, on the branch for issue #99, before it merged |
 | `os.apply` on arm64 UEFI: `cycles` (`tpm2`, `tpm2+tang`), `breaks` (`tpm2`) | Passed | `e2e53af` |
 | `os.apply` on arm64 UEFI: `breaks` (`none`, `tpm2+tang`) | Passed | `9aa64ef`, then a fix branch before it merged |
 | `os.apply` on arm64 UEFI: `cuts` (`tpm2`) | Passed | `c4ecfa6`. The cut right after `os apply` returns ran on a fix branch before it merged. |

@@ -2,7 +2,7 @@ The release pipeline packs the `agentbox` binary, its installer and its systemd 
 
 > **Early alpha. Not for production use.** agentbox runs no AI agents yet. It has run only in QEMU virtual machines, never on real hardware.
 
-No official agentbox release exists yet. There is no release host and no project signing key. You build, sign and host your own release.
+The project signs its own releases and publishes them on GitHub. Do not install the only one so far, v0.1.0: [The release key](#the-release-key) says why. Until the next one, you build, sign and host your own release.
 
 ## How the pieces fit
 
@@ -19,7 +19,7 @@ One seed installs exactly one release. There is no way yet to update the release
 | `make release` | Built. Run on macOS only. |
 | Firstboot checks and install | Built. Proven in QEMU VM gates. |
 | `install.sh` link switch and re-run | Built. Proven in QEMU VM gates. |
-| Release download over HTTPS | Built, not tested. The gates serve releases over plain HTTP with `--dev`. |
+| Release download over HTTPS | Built. The release gate downloads releases from GitHub at first boot, but has not yet installed one that way. See [Testing and Gates](Testing-and-Gates.md). |
 | Release update on an installed box | Not built. A new release means a reinstall. |
 | Real hardware | Not run. |
 
@@ -146,9 +146,9 @@ The host must meet these rules:
 | Each file is at most 64 MiB. | curl on the box stops a bigger download. |
 | The box can reach the host at first boot. | Firstboot downloads both files then. |
 
-GitHub release asset URLs, such as `https://github.com/dbabi/agentbox/releases/download/<tag>/agentbox-0.0.1.tgz`, meet the URL rules if the tag uses only letters, digits, `.`, `_`, `~` and `-`. At the time of writing, they redirect to an `https` download URL with a query string. That is fine: only the URL in the seed must have none. No one has tested them with firstboot yet.
+GitHub release asset URLs, such as `https://github.com/dbabi/agentbox/releases/download/<tag>/agentbox-0.0.1.tgz`, meet the URL rules if the tag uses only letters, digits, `.`, `_`, `~` and `-`. At the time of writing, they redirect to an `https` download URL with a query string. That is fine: only the URL in the seed must have none. In the release gate, firstboot downloads them through that redirect.
 
-No gate has downloaded a release over HTTPS yet. Treat your first real install as that test.
+The release gate downloads only from GitHub. Treat your first install from a host of your own as the test of that host.
 
 ## 4. Pin the release in the seed
 
@@ -407,6 +407,7 @@ A release is made in two halves. CI builds it, and the owner signs it. The minis
 
    Then it uploads `agentbox-<ver>.tgz.minisig` and publishes the release.
 4. The script prints the seed flags: `--release-url https://github.com/dbabi/agentbox/releases/download/v<ver>/agentbox-<ver>.tgz --release-sha256 <sum>`.
+5. Run the `release-gate` workflow by hand with `gh workflow run release-gate.yml -R dbabi/agentbox`, or wait for its weekly run. It installs the latest release in the amd64 VM, from that release's own tag, as [Testing and Gates](Testing-and-Gates.md) describes.
 
 `MINISIGN_KEY` defaults to `~/agentbox-keys/minisign.key`. It must be the secret half of `keys/release-minisign.pub`. A draft stays unsigned, and a seed refuses it, until step 3 runs.
 
@@ -438,3 +439,7 @@ Pass it to the seed with `--minisign-pubkey RWRAEdEyO7QWbdF1dnHQ3YdfMIDTWPP1KF4Z
 ```sh
 minisign -Vm agentbox-<ver>.tgz -P RWRAEdEyO7QWbdF1dnHQ3YdfMIDTWPP1KF4ZoQB22/ICPAqWLI6Z5e1f
 ```
+
+Render the seed with an `agentbox` built from the release's tag, not from `main`: in your checkout, run `git checkout v<ver>`, then `go build -o bin/agentbox ./cmd/agentbox`. The seed's firstboot starts the units that the release of its own commit ships. A seed from another commit can name a unit that the release lacks, and firstboot then fails and retries forever. For example, a seed from `main` names `agentbox-keys.service`, which v0.1.0 does not ship.
+
+> **Do not install v0.1.0.** Its firewall has no inbound rules, so anything that listens on the box, SSH included, is open to the network. Its first boot also starts none of the services it installs, so they stay off until the box reboots. Wait for a later release, or build your own.
