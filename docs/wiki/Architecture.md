@@ -592,11 +592,12 @@ Rootful Docker is unsupported: it publishes ports through the forward hook, whic
 - The broker dials only those addresses.
   TLS still checks the original hostname.
 - Removing an allowlist entry takes its answers out of the broker's set and cuts that broker's open connections to them at once.
-  The firewall marks each connection with the set that let it out, so another broker's connections and the box's own to the same address keep working.
+  The firewall marks each connection with the broker whose set allowed it.
+  So another broker's connections to the same address keep working, and so do the box's own.
 
 Built today (milestone 2): the resolver, through systemd-resolved's Varlink socket, with every refusal rule above, NAT64 prefixes included.
 rootd keeps its answers in `rootd.db`, refills the sets at start (before `READY=1`) and on a timer, and `agentbox egress list|refill|allow|remove` edits the allowlists.
-Built in milestone 5: the refusals of the box's own addresses and of hook answers, and the dialer the brokers share (`internal/dial`).
+Built in milestone 5: the refusals of the box's own addresses and of hook answers, the connection marks, and the dialer the brokers share (`internal/dial`).
 It asks rootd, dials only rootd's addresses, in order, within one 10 s budget, and follows no redirect.
 The proxy, the keys broker and the git service use it. For a push, the git service hands rootd's addresses to git with `http.curloptResolve`, so git looks nothing up either.
 
