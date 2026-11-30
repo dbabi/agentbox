@@ -16,6 +16,7 @@
 #          resolve hook answers it; rootd reads the box's addresses at each resolution. A broker uid under the broker
 #          units' sandbox dials only rootd's addresses, in order, within one 10 s budget, with SNI, the certificate check
 #          and Host on the name; never the /etc/hosts answer, no lookup (the keys drop counters stay still), no redirect.
+#          A dial to an address in no set (a stand-in rootd's answer) fails timeout after the budget: nft drops it (#290).
 # The test network is inside the VM (a veth LAN and a netns that holds the upstreams), so the host needs no internet
 # for the checks. Checks print PASS/FAIL to .vm/dial-gate.txt; exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR
 # pass through to vm.sh and gate.sh. Test VMs only (password "x").

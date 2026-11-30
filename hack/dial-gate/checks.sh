@@ -96,6 +96,8 @@ EOF
   # the upstreams, with one certificate for the names that answer 192.88.96.1 or .2 (wrong.dial.test is not among them)
   systemd-run -q --unit=dg-up ip netns exec dg-up $P serve $D pub.dial.test,pub6.dial.test,alt.dial.test,two.dial.test,hook.dial.test \
     192.88.96.1:443 '[2600:ffff:96::1]:443' 192.88.96.2:443
+  # a stand-in rootd that answers every name with 192.88.96.3, so the dialer can be sent to an address in no set
+  systemd-run -q --unit=dg-answer $P answer $D/answer.sock 192.88.96.3
   sleep 2
   check "gate-dns answers through resolved" 'resolvectl query -4 alt.dial.test | grep -q 192.88.96.2'
   check "the upstreams answer root over IPv4 and IPv6 (curl, unconfined)" 'curl -fsSk https://192.88.96.1/ | grep -qx "pinned 192.88.96.1:443" && curl -fsSk "https://[2600:ffff:96::1]/" | grep -qxF "pinned [2600:ffff:96::1]:443"'
@@ -160,6 +162,11 @@ main)
   check "two.dial.test: rootd answers 192.88.96.3 (it resets) before 192.88.96.1, and the dialer goes on to 192.88.96.1" '[ "$(pres two.dial.test:443)" = "addrs 192.88.96.3 192.88.96.1" ] && [ "$(pdial two.dial.test:443)" = "connected 192.88.96.1:443" ]'
   check "dead.dial.test (192.88.96.3 resets): failed refused, in under 2 s" 'set -- $(pdial dead.dial.test:443); [ "$1 $2" = "failed refused" ] && [ "$3" -lt 2000 ]'
   check "drop.dial.test (192.88.96.4 drops the SYN): failed timeout, after the 10 s budget and within 11 s" 'set -- $(pdial drop.dial.test:443); [ "$1 $2" = "failed timeout" ] && [ "$3" -ge 9500 ] && [ "$3" -le 11000 ]'
+  # an address in no set: dg-answer answers 192.88.96.3, whose port 8443 resets, and keys_dst4 holds only its 443.
+  # nft's catch-all drop is a timeout, never EPERM or blocked: TCP resends the SYN it dropped (#290)
+  note "SYN retries without a dial budget (git push's libcurl, §6.1): tcp_syn_retries $(sysctl -n net.ipv4.tcp_syn_retries), tcp_syn_linear_timeouts $(sysctl -n net.ipv4.tcp_syn_linear_timeouts)"
+  check "root gets 192.88.96.3:8443's reset at once" 'curl -sS --connect-timeout 3 -o /dev/null https://192.88.96.3:8443/; [ $? = 7 ]'
+  check "the dialer to 192.88.96.3:8443, in no set: failed timeout after the 10 s budget, and keys' drop counter moved" 'k1=$(kd); set -- $(broker $P dial $D/answer.sock any.dial.test:8443); [ "$1 $2" = "failed timeout" ] && [ "$3" -ge 9500 ] && [ "$3" -le 11000 ] && [ "$(kd)" -gt "$k1" ] && ! in_sets "192.88.96.3 . 8443"'
   check "wrong.dial.test answers 192.88.96.1, whose certificate does not name it: the TLS check fails" 'pget https://wrong.dial.test/ | grep -q "certificate is valid for .*, not wrong.dial.test"'
   check "a redirect is not followed: rootd is never asked for its target" '[ "$(pget https://pub.dial.test/moved)" = redirect ] && ! logs agentbox-rootd.service | grep -q "entry=moved.dial.test"'
   check "the port is part of the entry: pub.dial.test:8443 is refused not_allowlisted" '[ "$(pdial pub.dial.test:8443)" = "refused not_allowlisted" ]'
@@ -167,7 +174,7 @@ main)
 
 cleanup)
   for n in $NAMES; do $A egress remove --svc keys --entry $n.dial.test:443 >/dev/null 2>&1; done
-  systemctl stop dg-dns.service dg-up.service 2>/dev/null; systemctl reset-failed dg-dns.service dg-up.service 2>/dev/null
+  systemctl stop dg-dns.service dg-up.service dg-answer.service 2>/dev/null; systemctl reset-failed dg-dns.service dg-up.service dg-answer.service 2>/dev/null
   rm -f $HOOK /run/systemd/resolved.conf.d/90-dial-gate.conf; systemctl restart systemd-resolved.service
   ip route del default via 100.127.200.2 dev dgl0 metric 1 2>/dev/null; ip -6 route del default via fe80::64:1 dev dgl0 metric 1 2>/dev/null
   ip link del dgl0 2>/dev/null; ip link del dgo0 2>/dev/null; ip netns del dg-up 2>/dev/null
