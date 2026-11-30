@@ -6,7 +6,11 @@
 # route for both families, ahead of the uplink's. dg-up also holds the test upstreams, TLS servers on public-looking
 # addresses (/run/dg/probe serve). gate-dns answers the dial.test names for resolved, and is also a resolve hook.
 # /run/dg/probe stands in for a broker: it dials through internal/dial on rootd's resolve-keys.sock, as agentbox-keys
-# under the broker units' sandbox (no resolved Varlink or D-Bus, ARCHITECTURE.md §6.1).
+# under the broker units' sandbox (no resolved Varlink or D-Bus, ARCHITECTURE.md §6.1). The real units dial too (#296):
+# a sh task's model request goes through the release's agentbox-keys, and `remote set` through agentbox-git, to the
+# upstreams for api.anthropic.com and api.github.com, which dg-dns answers afresh for each step. The units trust the
+# upstreams' certificates by SSL_CERT_FILE drop-ins that cleanup removes. The fake key and token stay set: secret.set
+# has no unset.
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 set -u
 A=/var/lib/agentbox/current/bin/agentbox
@@ -14,6 +18,8 @@ D=/run/dg
 P=$D/probe
 S=/run/agentbox-rootd/resolve-keys.sock
 HOOK=/run/systemd/resolve.hook/dial-gate
+RS=/run/systemd/system
+WS=/var/lib/agentbox/data/workspaces
 SLAAC=2600:ffff:200::ff:fe00:201 # EUI-64 of dgl0's MAC 02:00:00:00:02:01 under the LAN prefix 2600:ffff:200::/64
 OFFL=2600:ffff:201::ff:fe00:201  # the same under 2600:ffff:201::/64, which the router announces off-link
 NAMES="pub pub6 alt two dead drop wrong hook own4 ownif slaac dad lan6 lan4 nat64 sixto4 e hosts offlink nat64own nat64lan"
@@ -38,6 +44,31 @@ up_log() { logs dg-up.service; }
 # private6 drops, and keys' own catch-all). A lookup attempt lands here (§6.3), and so does a dial outside keys_dst.
 kd() { u=$(id -u agentbox-keys); nft list chain inet agentbox output | grep -E "agentbox-keys|[ {]${u}[ ,}]" | grep -E 'counter packets [0-9]+ bytes [0-9]+ drop' |
   grep -o 'packets [0-9]*' | awk '{s += $2} END {print s + 0}'; }
+# dgdns [ARG...]: dg-dns afresh, gate-dns with the dial.test records and ARGs (more -a records, the hook); resolved then
+# forgets what it cached, so the next lookup asks the new one (hack/proxy-gate.sh's dns())
+dgdns() { systemctl stop dg-dns.service 2>/dev/null; systemctl reset-failed dg-dns.service 2>/dev/null
+  systemd-run -q --unit=dg-dns $D/gate-dns -listen 127.0.0.153:53 -upstream 10.0.2.3:53 -zone dial.test \
+    -a pub.dial.test=192.88.96.1,2600:ffff:96::1 -a pub6.dial.test=2600:ffff:96::1 -a alt.dial.test=192.88.96.2 \
+    -a two.dial.test=192.88.96.3,192.88.96.1 -a dead.dial.test=192.88.96.3 -a drop.dial.test=192.88.96.4 \
+    -a wrong.dial.test=192.88.96.1 -a hook.dial.test=192.88.96.2 -a own4.dial.test=192.88.95.15 \
+    -a ownif.dial.test=192.88.95.16 -a slaac.dial.test=$SLAAC -a dad.dial.test=2600:ffff:95::77 \
+    -a lan6.dial.test=2600:ffff:200::99 -a lan4.dial.test=192.168.1.10 -a nat64.dial.test=64:ff9b::c0a8:10a \
+    -a sixto4.dial.test=2002:c0a8:10a::1 -a e.dial.test=240.0.0.1 -a ipv4only.arpa=192.0.0.170,192.0.0.171 \
+    -a offlink.dial.test=2600:ffff:201::99 -a nat64own.dial.test=64:ff9b::c058:5f0f -a nat64lan.dial.test=64:ff9b::c058:6102 \
+    "$@" || return 1
+  for n in $(seq 50); do resolvectl flush-caches; resolvectl query -4 alt.dial.test >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
+ended() { $A task list | python3 -c 'import json,sys; sys.exit(not [t for t in json.load(sys.stdin)["tasks"] if t["task"]==sys.argv[1] and t.get("end_reason")])' "$1"; }
+# post: one sh task of agent dg sends a model request through its keys.sock (the in-task forwarder on 127.0.0.1:8081),
+# which agentbox-keys sends on to api.anthropic.com; prints the reply's status and curl's total seconds
+post() { rm -f $WS/dg/.dg-out; $A task new --agent dg --cli sh --deadline 5m < $D/post.sh > $D/new.out || { cat $D/new.out; return 1; }
+  t=$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $D/new.out)
+  i=0; until [ -e $WS/dg/.dg-out ]; do i=$((i+1)); [ $i -lt 3000 ] || { echo "task $t: no result" >&2; return 1; }; sleep 0.1; done
+  i=0; until ended "$t"; do i=$((i+1)); [ $i -lt 300 ] || break; sleep 0.1; done
+  cat $WS/dg/.dg-out; }
+# resets: the packets that reached 192.88.96.3:443, where nothing listens: a dialer's SYN there gets a reset
+resets() { ip netns exec dg-up nft list chain inet dg input | sed -n 's/.*counter packets \([0-9]*\) .*/\1/p'; }
+# secs T MIN MAX: MIN <= T <= MAX, in seconds
+secs() { awk -v t="$1" -v a="$2" -v b="$3" 'BEGIN {exit !(t >= a && t <= b)}'; }
 
 case $1 in
 setup)
@@ -56,11 +87,13 @@ ip link set lo up
 ip addr add 100.127.200.2/30 dev dgl1
 ip -6 addr add fe80::64:1/64 dev dgl1 nodad
 ip -6 addr add 2600:ffff:200::1/64 dev dgl1 nodad
-for a in 192.88.96.1 192.88.96.2 192.88.96.3; do ip addr add $a/32 dev lo; done
+for a in 192.88.96.1 192.88.96.2 192.88.96.3 192.88.96.5; do ip addr add $a/32 dev lo; done
 ip -6 addr add 2600:ffff:96::1/128 dev lo
 ip link set dgl1 up
 ip route add default via 100.127.200.1
 ip -6 route add default via fe80::ff:fe00:201 dev dgl1
+# counts what reaches 192.88.96.3:443, where nothing listens, so a dialer that tries it leaves a count (resets)
+echo 'table inet dg { chain input { type filter hook input priority 0; ip daddr 192.88.96.3 tcp dport 443 counter; } }' | nft -f -
 EOF
   ip route add default via 100.127.200.2 dev dgl0 metric 1
   ip -6 route add default via fe80::64:1 dev dgl0 metric 1
@@ -78,24 +111,18 @@ EOF
   ip addr add 192.88.95.15/32 dev dgl0
   ip link add dgo0 type dummy && ip link set dgo0 up && ip addr add 192.88.95.16/32 dev dgo0
   grep -q dial.test /etc/hosts || printf '192.168.1.10 hosts.dial.test\n192.88.96.2 pub.dial.test\n' >> /etc/hosts
-  mkdir -p /run/systemd/resolve.hook
-  # gate-dns answers *.dial.test and relays everything else to slirp's DNS; resolved uses only it for this boot. Its hook
-  # answers hook.dial.test with 192.88.96.1, where an upstream listens; DNS has 192.88.96.2 for that name.
-  systemd-run -q --unit=dg-dns $D/gate-dns -listen 127.0.0.153:53 -upstream 10.0.2.3:53 -zone dial.test \
-    -a pub.dial.test=192.88.96.1,2600:ffff:96::1 -a pub6.dial.test=2600:ffff:96::1 -a alt.dial.test=192.88.96.2 \
-    -a two.dial.test=192.88.96.3,192.88.96.1 -a dead.dial.test=192.88.96.3 -a drop.dial.test=192.88.96.4 \
-    -a wrong.dial.test=192.88.96.1 -a hook.dial.test=192.88.96.2 -a own4.dial.test=192.88.95.15 \
-    -a ownif.dial.test=192.88.95.16 -a slaac.dial.test=$SLAAC -a dad.dial.test=2600:ffff:95::77 \
-    -a lan6.dial.test=2600:ffff:200::99 -a lan4.dial.test=192.168.1.10 -a nat64.dial.test=64:ff9b::c0a8:10a \
-    -a sixto4.dial.test=2002:c0a8:10a::1 -a e.dial.test=240.0.0.1 -a ipv4only.arpa=192.0.0.170,192.0.0.171 \
-    -a offlink.dial.test=2600:ffff:201::99 -a nat64own.dial.test=64:ff9b::c058:5f0f -a nat64lan.dial.test=64:ff9b::c058:6102 \
-    -hook $HOOK -hook-a hook.dial.test=192.88.96.1
-  mkdir -p /run/systemd/resolved.conf.d
+  mkdir -p /run/systemd/resolve.hook /run/systemd/resolved.conf.d
   printf '[Resolve]\nDNS=127.0.0.153\nDomains=~.\n' > /run/systemd/resolved.conf.d/90-dial-gate.conf
   systemctl restart systemd-resolved.service
+  # gate-dns answers *.dial.test and relays everything else to slirp's DNS; resolved uses only it for this boot. Its hook
+  # answers hook.dial.test with 192.88.96.1, where an upstream listens; DNS has 192.88.96.2 for that name.
+  dgdns -hook $HOOK -hook-a hook.dial.test=192.88.96.1
   # the upstreams, with one certificate for the names that answer 192.88.96.1 or .2 (wrong.dial.test is not among them)
-  systemd-run -q --unit=dg-up ip netns exec dg-up $P serve $D pub.dial.test,pub6.dial.test,alt.dial.test,two.dial.test,hook.dial.test \
+  # and the real units' API names; 192.88.96.5's certificate names only other.dial.test
+  systemd-run -q --unit=dg-up ip netns exec dg-up $P serve $D pub.dial.test,pub6.dial.test,alt.dial.test,two.dial.test,hook.dial.test,api.anthropic.com,api.github.com \
     192.88.96.1:443 '[2600:ffff:96::1]:443' 192.88.96.2:443
+  mkdir -p $D/wrong
+  systemd-run -q --unit=dg-wrong ip netns exec dg-up $P serve $D/wrong other.dial.test 192.88.96.5:443
   # a stand-in rootd that answers every name with 192.88.96.3, so the dialer can be sent to an address in no set
   systemd-run -q --unit=dg-answer $P answer $D/answer.sock 192.88.96.3
   sleep 2
@@ -103,6 +130,30 @@ EOF
   check "the upstreams answer root over IPv4 and IPv6 (curl, unconfined)" 'curl -fsSk https://192.88.96.1/ | grep -qx "pinned 192.88.96.1:443" && curl -fsSk "https://[2600:ffff:96::1]/" | grep -qxF "pinned [2600:ffff:96::1]:443"'
   for n in $NAMES; do $A egress allow --svc keys --entry $n.dial.test:443 >/dev/null; done
   check "the 21 dial.test names are on keys' allowlist" '[ "$(grep -c "^keys .*\.dial\.test:443$" /var/lib/agentbox/control/egress/service.list)" = 21 ]'
+  # the real units (#296): agent dg's sh tasks (AGENTBOX_TEST_CLI=sh, as hack/keys-gate.sh has it) send a model request
+  # through agentbox-keys, which trusts the upstreams' certificate and 192.88.96.5's; agentbox-git does too. A fake key
+  # and token, so each broker dials: with none, keys answers KEYS_UPSTREAM{auth} and git makes no REST call
+  cat > $D/post.sh <<'S'
+curl -sS -o /dev/null -w '%{http_code} %{time_total}\n' -H 'x-api-key: agentbox-placeholder' -H 'anthropic-version: 2023-06-01' \
+  -H 'content-type: application/json' -d '{"model":"claude-haiku-5-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}' \
+  http://127.0.0.1:8081/anthropic/v1/messages > /workspace/.dg-tmp 2>&1
+mv /workspace/.dg-tmp /workspace/.dg-out
+S
+  mkdir -p $RS/agentbox-keys.service.d $RS/agentbox-git.service.d $RS/agentboxd.service.d
+  for u in agentbox-keys agentbox-git; do printf '[Service]\nEnvironment=SSL_CERT_FILE=%s/units-ca.pem\n' $D > $RS/$u.service.d/50-dial-gate.conf; done
+  printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-dial-gate.conf
+  systemctl daemon-reload
+  check "the real units trust the upstreams' certificate and 192.88.96.5's (SSL_CERT_FILE), and agentboxd runs sh tasks" '
+    cat $D/ca.pem $D/wrong/ca.pem > $D/units-ca.pem && [ "$(grep -c "BEGIN CERTIFICATE" $D/units-ca.pem)" = 2 ] &&
+    systemctl restart agentboxd.service && systemctl is-active -q agentboxd.service'
+  check "secret set, on stdin, stores a fake anthropic-api-key and github-token, and restarts agentbox-keys (and agentbox-git if it runs)" '
+    { printf dialgate-fake-key-; od -An -N24 -tx1 /dev/urandom | tr -d " \n"; echo; } | $A secret set --name anthropic-api-key | grep -q "\"restarted\":true" &&
+    { printf dialgate-fake-token-; od -An -N24 -tx1 /dev/urandom | tr -d " \n"; echo; } | $A secret set --name github-token | grep -q "\"restarted\":true" &&
+    systemctl is-active -q agentbox-keys.service'
+  check "api.anthropic.com:443 on service.list for keys and api.github.com:443 for git; agent dg" '
+    $A egress allow --svc keys --entry api.anthropic.com:443 >/dev/null && $A egress allow --svc git --entry api.github.com:443 >/dev/null &&
+    { $A agent add --name dg >/dev/null || $A agent list | grep -q "\"name\":\"dg\""; } && u=$(id -u ag-dg) &&
+    i=0 && until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
   nft list chain inet agentbox output > $D/output-chain.txt
   ;;
 
@@ -170,16 +221,56 @@ main)
   check "wrong.dial.test answers 192.88.96.1, whose certificate does not name it: the TLS check fails" 'pget https://wrong.dial.test/ | grep -q "certificate is valid for .*, not wrong.dial.test"'
   check "a redirect is not followed: rootd is never asked for its target" '[ "$(pget https://pub.dial.test/moved)" = redirect ] && ! logs agentbox-rootd.service | grep -q "entry=moved.dial.test"'
   check "the port is part of the entry: pub.dial.test:8443 is refused not_allowlisted" '[ "$(pdial pub.dial.test:8443)" = "refused not_allowlisted" ]'
+
+  echo "== the real units (#296): agentbox-keys for a task, and agentbox-git for remote set, dial only rootd's answers"
+  k0=$(kd)
+  dgdns -a api.anthropic.com=192.88.96.3,192.88.96.1; mark; r0=$(resets)
+  check "rootd answers api.anthropic.com with 192.88.96.3, which resets, then 192.88.96.1" '[ "$(pres api.anthropic.com:443)" = "addrs 192.88.96.3 192.88.96.1" ]'
+  check "  ... a task's POST /v1/messages through agentbox-keys gets 200: keys' SYN met .3's reset first, then .1 answered, SNI and Host api.anthropic.com" '
+    set -- $(post) && [ "$1" = 200 ] && [ "$(resets)" -gt "$r0" ] && up_log | grep -qxF "post 192.88.96.1:443 sni=api.anthropic.com host=api.anthropic.com"'
+  dgdns -a api.anthropic.com=2600:ffff:96::1; mark
+  check "an IPv6-only answer: keys reaches [2600:ffff:96::1]:443 over IPv6, through keys_dst6, SNI and Host api.anthropic.com" '
+    set -- $(post) && [ "$1" = 200 ] && up_log | grep -qxF "post [2600:ffff:96::1]:443 sni=api.anthropic.com host=api.anthropic.com" &&
+    nft list set inet agentbox keys_dst6 | grep -qF "2600:ffff:96::1 . 443"'
+  dgdns -a api.anthropic.com=192.88.96.4; mark
+  check "192.88.96.4 drops the SYN: 504 KEYS_UPSTREAM{timeout} after the 10 s budget, within 11 s" '
+    set -- $(post) && [ "$1" = 504 ] && secs "$2" 9.5 11 && logs agentbox-keys.service | grep -q " code=KEYS_UPSTREAM what=timeout "'
+  dgdns -a api.anthropic.com=192.88.96.4,192.88.96.1; mark
+  check "192.88.96.4, then 192.88.96.1: the first gets half the budget, and .1 answers 200 after 5 s, within 6 s" '
+    set -- $(post) && [ "$1" = 200 ] && secs "$2" 4.5 6 && up_log | grep -qxF "post 192.88.96.1:443 sni=api.anthropic.com host=api.anthropic.com"'
+  echo '192.88.96.2 api.anthropic.com # dial.test' >> /etc/hosts
+  dgdns -a api.anthropic.com=192.88.96.1; mark
+  check "/etc/hosts gives the system resolver 192.88.96.2 for api.anthropic.com, DNS 192.88.96.1: keys reaches .1, and nothing reaches .2" '
+    [ "$(getent hosts api.anthropic.com | awk "{print \$1}")" = 192.88.96.2 ] && set -- $(post) && [ "$1" = 200 ] &&
+    up_log | grep -qxF "post 192.88.96.1:443 sni=api.anthropic.com host=api.anthropic.com" && ! up_log | grep -q "192.88.96.2:443"'
+  sed -i '/ api.anthropic.com /d' /etc/hosts
+  dgdns -a api.anthropic.com=192.88.96.5; mark
+  check "192.88.96.5's certificate, which keys trusts, names other.dial.test: 502 KEYS_UPSTREAM{unreachable}, and no request reached its handler" '
+    set -- $(post) && [ "$1" = 502 ] && logs agentbox-keys.service | grep -q "certificate is valid for other.dial.test, not api.anthropic.com" &&
+    logs dg-wrong.service | grep -qx "accept 192.88.96.5:443" && ! logs dg-wrong.service | grep -q "^post "'
+  check "  ... and through those six requests no drop counter that names keys moved: no lookup, no dial outside keys_dst" '[ "$(kd)" = "$k0" ]'
+  dgdns -a api.github.com=192.88.96.1; mark
+  check "agentbox-git follows no redirect: remote set of a repo whose GitHub answer redirects fails, and rootd is never asked for the target" '
+    ! $A remote set --id dg-moved --agent dg --project moved --url https://github.com/acme/moved > $D/moved.out 2>&1 && cat $D/moved.out &&
+    grep -q "redirect not followed" $D/moved.out && up_log | grep -qxF "get 192.88.96.1:443 sni=api.github.com host=api.github.com" &&
+    ! logs agentbox-rootd.service | grep -q "entry=moved.dial.test"'
   ;;
 
 cleanup)
   for n in $NAMES; do $A egress remove --svc keys --entry $n.dial.test:443 >/dev/null 2>&1; done
-  systemctl stop dg-dns.service dg-up.service dg-answer.service 2>/dev/null; systemctl reset-failed dg-dns.service dg-up.service dg-answer.service 2>/dev/null
+  $A egress remove --svc keys --entry api.anthropic.com:443 >/dev/null 2>&1; $A egress remove --svc git --entry api.github.com:443 >/dev/null 2>&1
+  systemctl stop dg-dns.service dg-up.service dg-answer.service dg-wrong.service 2>/dev/null
+  systemctl reset-failed dg-dns.service dg-up.service dg-answer.service dg-wrong.service 2>/dev/null
+  # the units as the release runs them
+  rm -f $RS/agentbox-keys.service.d/50-dial-gate.conf $RS/agentbox-git.service.d/50-dial-gate.conf $RS/agentboxd.service.d/50-dial-gate.conf
+  systemctl daemon-reload; systemctl restart agentboxd.service agentbox-keys.service; systemctl try-restart agentbox-git.service
   rm -f $HOOK /run/systemd/resolved.conf.d/90-dial-gate.conf; systemctl restart systemd-resolved.service
   ip route del default via 100.127.200.2 dev dgl0 metric 1 2>/dev/null; ip -6 route del default via fe80::64:1 dev dgl0 metric 1 2>/dev/null
   ip link del dgl0 2>/dev/null; ip link del dgo0 2>/dev/null; ip netns del dg-up 2>/dev/null
   sed -i '/dial.test/d' /etc/hosts
   check "the uplink is the default route again" '[ "$(ip -o route show default | awk "{print \$5; exit}")" = "$(cat $D/uplink)" ]'
+  check "agentboxd, agentbox-keys and agentbox-git run with no drop-in of the gate's" '
+    ! systemctl cat agentboxd.service agentbox-keys.service agentbox-git.service | grep -q dial-gate && systemctl is-active -q agentboxd.service agentbox-keys.service'
   check "no failed units"                         '[ -z "$(systemctl --failed --no-legend --plain)" ]'
   ;;
 esac

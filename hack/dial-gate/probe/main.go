@@ -1,6 +1,6 @@
-// Command probe is hack/dial-gate.sh's helper inside the test VM, built for the guest. It stands in for a broker until
-// the brokers land: resolve, dial and get use internal/dial, the brokers' pinned dialing, on a rootd resolve socket.
-// Test fixture: never shipped.
+// Command probe is hack/dial-gate.sh's helper inside the test VM, built for the guest. It stands in for a broker:
+// resolve, dial and get use internal/dial, the brokers' pinned dialing, on a rootd resolve socket. Its serve mode is
+// also the upstream of the real agentbox-keys and agentbox-git units. Test fixture: never shipped.
 //
 //	probe resolve SOCK HOST:PORT     dial.Resolve as the calling uid. Prints "addrs ADDR..." in rootd's order, or
 //	                                 "refused REASON"
@@ -10,9 +10,11 @@
 //	                                 BODY", "redirect" for a redirect it did not follow, "error ERR", or what dial
 //	                                 prints for a refusal or a failed dial
 //	probe serve DIR NAMES ADDR...    a TLS server on each ADDR (host:port) with a new self-signed certificate for the
-//	                                 comma-separated NAMES, written to DIR/ca.pem. It answers "pinned LOCAL", and /moved
-//	                                 with a redirect. Logs "accept LOCAL" for every TCP connection and "get LOCAL
-//	                                 sni=SNI host=HOST" for every request on stdout
+//	                                 comma-separated NAMES, written to DIR/ca.pem. HTTP/1.1, one request per connection,
+//	                                 so each of a broker's requests is a new dial. It answers "pinned LOCAL", a path
+//	                                 that ends in /moved with a redirect, and POST /v1/messages with a minimal
+//	                                 Anthropic message. Logs "accept LOCAL" for every TCP connection and "METHOD LOCAL
+//	                                 sni=SNI host=HOST" (get, post) for every request on stdout
 //	probe answer SOCK ADDR           a stand-in rootd on SOCK (mode 0666) that answers every resolve with ADDR, so a
 //	                                 dial goes to an address rootd never put in a set
 //	probe ra IFACE PREFIX [offlink]  one router advertisement out of IFACE to ff02::1: router lifetime 0 (no default
@@ -162,13 +164,21 @@ func serve(dir string, names, addrs []string) {
 			}
 		}, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			local := r.Context().Value(http.LocalAddrContextKey)
-			fmt.Printf("get %s sni=%s host=%s\n", local, r.TLS.ServerName, r.Host)
-			if r.URL.Path == "/moved" {
+			fmt.Printf("%s %s sni=%s host=%s\n", strings.ToLower(r.Method), local, r.TLS.ServerName, r.Host)
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/moved"): // GitHub's answer for a repo that moved is a redirect
 				http.Redirect(w, r, "https://moved.dial.test/", http.StatusFound)
-				return
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/messages":
+				io.Copy(io.Discard, r.Body) // the whole request, so the client's body write never meets a closed conn
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"id":"msg_dial_gate","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"pinned %s"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}`, local)
+			default:
+				fmt.Fprintf(w, "pinned %s\n", local)
 			}
-			fmt.Fprintf(w, "pinned %s\n", local)
 		})}
+		srv.Protocols = new(http.Protocols)
+		srv.Protocols.SetHTTP1(true)
+		srv.SetKeepAlivesEnabled(false) // a pooled connection would skip the next request's dial
 		go func() { log.Fatal(srv.ServeTLS(ln, "", "")) }()
 	}
 	select {}
