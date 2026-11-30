@@ -19,6 +19,10 @@
 #          - a broker uid reaches only the address and port in its own dst set (dropped for the rest, private ranges and
 #            DNS included); a confined uid reaches nothing
 #          - a keys flow survives its element's expiry (conntrack), while a new connection is refused
+#          - git_dst4 and git_dst6 on the success path: agentbox-git reaches a network-namespace peer's public-looking
+#            address through each with no git drop counter moving, and one in neither set is dropped and counted
+#          - a revocation cuts only its own broker's flows (conntrack marks, #219): keys and git list names that answer
+#            one address; removing keys' entry cuts keys' flows to it, while git's and root's keep working
 #          - `nft flush ruleset`: within 60 s the health timer's fwcheck alerts and the table is back, sets refilled; the
 #            alert reaches ntfy's agentbox-alerts topic once, with fixed text (#213)
 #          - inbound (issue #80), with network-namespace peers on a LAN link (lan0) and on tailscale0: a listener on
@@ -299,6 +303,87 @@ check "keys_dst4's element for $IP:80 expired (5 s); a new keys connection is dr
 wait $FP || :
 check "the keys flow opened before the expiry still gets its HTTP answer (ct established)" 'grep -q "^HTTP/1.1 " /var/tmp/flow.out'
 $A egress remove --svc keys --entry ports.ubuntu.com:80 >>$L 2>&1
+
+# git_dst4 and git_dst6 on the success path, and a revocation that cuts only its own broker's flows (#219). A network
+# namespace peer (fwup) answers on public-looking addresses, so for a broker only a dst set can admit them. keys and git
+# each list a name that answers 192.88.96.30 and 2600:ffff:96::30, as two names on one CDN do.
+ip netns add fwup; ip link add fwup0 type veth peer name eth0 netns fwup
+ip addr add 198.51.100.1/24 dev fwup0; ip addr add fd00:96::1/64 dev fwup0 nodad; ip link set fwup0 up
+ip -n fwup addr add 198.51.100.2/24 dev eth0; ip -n fwup addr add fd00:96::2/64 dev eth0 nodad
+for a in 192.88.96.30/32 192.88.96.31/32 2600:ffff:96::30/128 2600:ffff:96::31/128; do ip -n fwup addr add $a dev lo; done
+ip -n fwup link set lo up; ip -n fwup link set eth0 up
+ip route add 192.88.96.0/24 via 198.51.100.2 dev fwup0; ip -6 route add 2600:ffff:96::/64 via fd00:96::2 dev fwup0
+# the peer pushes a line every 0.5 s on each connection: after a cut, its next packet finds no conntrack entry, and the
+# input chain drops it
+cat > /var/tmp/push.py <<'P'
+import socket, threading, time
+def push(c):
+    try:
+        for i in range(240):
+            c.sendall(b"%d\n" % i)
+            time.sleep(0.5)
+    except OSError:
+        pass
+    c.close()
+s = socket.socket(socket.AF_INET6)
+s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("::", 443))
+s.listen(64)
+while True:
+    threading.Thread(target=push, args=(s.accept()[0],), daemon=True).start()
+P
+# hold HOST: one connection to HOST:443; prints "<time> ok" for each push, and "<time> cut ..." once none came for 3 s
+cat > /var/tmp/hold.py <<'P'
+import socket, sys, time
+s = socket.create_connection((sys.argv[1], 443), timeout=5)
+s.settimeout(3)
+try:
+    while s.recv(64):
+        print("%.1f ok" % time.time(), flush=True)
+    print("%.1f cut closed" % time.time())
+except OSError as e:
+    print("%.1f cut %s" % (time.time(), type(e).__name__))
+P
+ip netns exec fwup python3 /var/tmp/push.py 2>>$L & UPP=$!; sleep 1
+gu=$(id -u agentbox-git)
+# gdrops: packets the output chain dropped in the rules that name agentbox-git (nft prints the uid as a number), the
+# shared private-range and local-address rules included
+gdrops() { nft list chain inet agentbox output | grep -E "meta skuid (${gu} |\{[^}]*[{ ]${gu}[ ,}])" |
+  sed -n 's/.* counter packets \([0-9]*\) .* drop$/\1/p' | awk '{n += $1} END {print n + 0}'; }
+# gdial HOST ok|TimeoutError: what an agentbox-git connect to HOST:443 gets; ok must leave the git drop counters
+# still, a drop must raise them
+gdial() { b=$(gdrops); r=$(as agentbox-git "$1" 443); a=$(gdrops); echo "agentbox-git $1:443 -> $r, git drop counters $b -> $a"
+  [ "$r" = "$2" ] && if [ "$2" = ok ]; then [ "$a" = "$b" ]; else [ "$a" -gt "$b" ]; fi; }
+$A egress allow --svc keys --entry keys.fw.test:443 >>$L 2>&1; $A egress allow --svc git --entry git.fw.test:443 >>$L 2>&1
+sql "INSERT INTO set_answers VALUES ('keys keys.fw.test:443', 'keys_dst4', '192.88.96.30 . 443', $(nowms) + 600000),
+  ('keys keys.fw.test:443', 'keys_dst6', '2600:ffff:96::30 . 443', $(nowms) + 600000), ('git git.fw.test:443', 'git_dst4', '192.88.96.30 . 443', $(nowms) + 600000),
+  ('git git.fw.test:443', 'git_dst6', '2600:ffff:96::30 . 443', $(nowms) + 600000);"
+check "keys and git each list a name that answers 192.88.96.30 and 2600:ffff:96::30: rootd's refill puts them in keys_dst4/6 and git_dst4/6; fwcheck passes; the peer listens" '$A egress refill >/dev/null &&
+  [ -n "$(ip netns exec fwup ss -Hltn "sport = :443")" ] && for s in keys git; do nft get element inet agentbox ${s}_dst4 "{ 192.88.96.30 . 443 }" && nft get element inet agentbox ${s}_dst6 "{ 2600:ffff:96::30 . 443 }" || exit 1; done && $A fwcheck'
+check "agentbox-git reaches 192.88.96.30:443 through git_dst4, and no git drop counter moves" 'gdial 192.88.96.30 ok'
+check "agentbox-git reaches [2600:ffff:96::30]:443 through git_dst6, and no git drop counter moves" 'gdial 2600:ffff:96::30 ok'
+check "agentbox-git can't reach 192.88.96.31:443 or [2600:ffff:96::31]:443 (in neither set; the peer listens): dropped and counted" 'gdial 192.88.96.31 TimeoutError && gdial 2600:ffff:96::31 TimeoutError'
+HP=''; rm -f /var/tmp/hold-*.log
+for a in 192.88.96.30 2600:ffff:96::30; do
+  for u in agentbox-keys agentbox-git root; do
+    setpriv --reuid=$u --regid="$(id -g $u)" --clear-groups python3 /var/tmp/hold.py $a > "/var/tmp/hold-$u-$a.log" 2>&1 & HP="$HP $!"
+  done
+done
+sleep 3
+check "keys, git and root each hold a connection to 192.88.96.30:443 and [2600:ffff:96::30]:443, and the peer's pushes arrive" '[ "$(ls /var/tmp/hold-*.log | wc -l)" = 6 ] &&
+  for f in /var/tmp/hold-*.log; do grep -q " ok$" $f && ! grep -q " cut " $f || { echo "$f: $(tail -n 1 $f)"; exit 1; }; done'
+tr=$(date +%s); rep=$($A egress remove --svc keys --entry keys.fw.test:443 2>&1); echo "egress remove keys: $rep" >>$L
+sleep 8
+check "removing keys' entry revokes its two elements and deletes only the two conntrack entries with keys' mark; git_dst4/6 keep theirs" 'echo "$rep" | grep -q "\"Revoked\":2," &&
+  echo "$rep" | grep -q "\"Flows\":2}" && ! nft get element inet agentbox keys_dst4 "{ 192.88.96.30 . 443 }" && ! nft get element inet agentbox keys_dst6 "{ 2600:ffff:96::30 . 443 }" &&
+  nft get element inet agentbox git_dst4 "{ 192.88.96.30 . 443 }" && nft get element inet agentbox git_dst6 "{ 2600:ffff:96::30 . 443 }"'
+check "  ... which cuts keys' connections, IPv4 and IPv6" 'for a in 192.88.96.30 2600:ffff:96::30; do grep -q " cut " /var/tmp/hold-agentbox-keys-$a.log || exit 1; done'
+check "  ... while git's and root's connections to the same address and port keep getting the pushes" 'for f in /var/tmp/hold-agentbox-git-*.log /var/tmp/hold-root-*.log; do
+  ! grep -q " cut " $f && [ "$(awk -v t=$((tr + 5)) "\$1 > t && \$2 == \"ok\"" $f | wc -l)" -ge 3 ] || { echo "$f: $(tail -n 2 $f)"; exit 1; }; done'
+check "  ... and a new agentbox-git connection to 192.88.96.30:443 still works, a new agentbox-keys one is dropped; fwcheck passes" 'gdial 192.88.96.30 ok && dropped agentbox-keys 192.88.96.30 443 && $A fwcheck'
+# shellcheck disable=SC2086 # the pids split on purpose
+kill $HP $UPP 2>/dev/null; $A egress remove --svc git --entry git.fw.test:443 >>$L 2>&1; ip netns del fwup
 
 # nft flush ruleset: the health timer's fwcheck alerts and restores within 60 s. A started timer first runs 1 min later
 # (OnActiveSec, #218), so the gate runs the check once by hand: the timer's next run comes a whole period (50 s) after

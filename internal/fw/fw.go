@@ -129,7 +129,23 @@ var (
 	// and ntfy's :43200. rootd records them at start (RecordFixed); app tuples come with the apps.
 	FixedPortAllow = []string{"0 . 43100", "0 . 43200"}
 	DstSets        = []string{"proxy_dst4", "proxy_dst6", "keys_dst4", "keys_dst6", "git_dst4", "git_dst6", "ntfy_dst4", "ntfy_dst6"}
+	// dstMarks are the conntrack marks of the dst sets' accept rules, by service (agentbox.nft)
+	dstMarks = map[string]uint32{"proxy": 1, "keys": 2, "git": 3, "ntfy": 4}
 )
+
+// DstMark is the conntrack mark that the accept rule of dst set gives a new flow, one per service (Appendix B): a
+// revocation cuts only the flows with the revoked set's mark, so another broker's or the host's flow to the same
+// address and port stays up. 0 for any other set.
+func DstMark(set string) uint32 {
+	svc, ok := strings.CutSuffix(set, "_dst4")
+	if !ok {
+		svc, ok = strings.CutSuffix(set, "_dst6")
+	}
+	if !ok {
+		return 0
+	}
+	return dstMarks[svc]
+}
 
 //go:embed agentbox.nft
 var ruleset string

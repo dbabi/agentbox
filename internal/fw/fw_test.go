@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -92,6 +93,82 @@ func TestRender(t *testing.T) {
 				t.Errorf("ruleset statement %q in %q: drops must stay silent", w, l)
 			}
 		}
+	}
+}
+
+// Each dst set's accept gives the new flow its service's conntrack mark, and a revocation cuts by that mark (#219
+// R153): the marks are nonzero, one per service and the same for both families, and no other rule sets a mark, so a
+// flow that another rule admits, or the host's, carries none. The fixture, nft's own listing, has them too.
+func TestDstMarks(t *testing.T) {
+	r := string(Render(defaultSSH(t)))
+	svcOf := map[uint32]string{}
+	for _, set := range DstSets {
+		svc, fam, _ := strings.Cut(set, "_dst")
+		m := DstMark(set)
+		if o, ok := svcOf[m]; m == 0 || ok && o != svc {
+			t.Errorf("%s: mark %d, which %q has too", set, m, o)
+		}
+		svcOf[m] = svc
+		user, ip := "agentbox-"+svc, map[string]string{"4": "ip", "6": "ip6"}[fam]
+		if svc == "ntfy" {
+			user = "_ntfy"
+		}
+		if w := fmt.Sprintf("meta skuid %q %s daddr . tcp dport @%s ct mark set %d accept", user, ip, set, m); !strings.Contains(r, w) {
+			t.Errorf("ruleset lacks %q", w)
+		}
+	}
+	if n := strings.Count(r, "ct mark set"); n != len(DstSets) {
+		t.Errorf("%d mark statements, want one per dst set (%d)", n, len(DstSets))
+	}
+	for _, s := range []string{"port_allow", "allow_private4", "private6", "keys", "x_dst4", "keys_dst"} {
+		if m := DstMark(s); m != 0 {
+			t.Errorf("DstMark(%q) = %d, want 0", s, m)
+		}
+	}
+	var doc struct {
+		Nftables []struct {
+			Rule *struct {
+				Expr []map[string]json.RawMessage `json:"expr"`
+			} `json:"rule"`
+		} `json:"nftables"`
+	}
+	if err := json.Unmarshal(fixture(t), &doc); err != nil {
+		t.Fatal(err)
+	}
+	marked := map[string]uint32{}
+	for _, o := range doc.Nftables {
+		if o.Rule == nil {
+			continue
+		}
+		set, mark := "", uint32(0)
+		for _, e := range o.Rule.Expr {
+			var m struct {
+				Right any `json:"right"`
+			}
+			var g struct {
+				Key   map[string]map[string]string `json:"key"`
+				Value uint32                       `json:"value"`
+			}
+			if json.Unmarshal(e["match"], &m) == nil {
+				if s, ok := m.Right.(string); ok && strings.HasPrefix(s, "@") {
+					set = s[1:]
+				}
+			}
+			if json.Unmarshal(e["mangle"], &g) == nil && g.Key["ct"]["key"] == "mark" {
+				mark = g.Value
+			}
+		}
+		if mark != 0 {
+			marked[set] = mark
+		}
+	}
+	for _, set := range DstSets {
+		if marked[set] != DstMark(set) {
+			t.Errorf("fixture: the accept for %s sets mark %d, want %d", set, marked[set], DstMark(set))
+		}
+	}
+	if len(marked) != len(DstSets) {
+		t.Errorf("fixture: marks %v, want one per dst set", marked)
 	}
 }
 

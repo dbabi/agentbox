@@ -1685,17 +1685,17 @@ table inet agentbox {                    # declarative block = add: creates miss
     meta skuid . ip6 daddr . tcp dport @allow_private6 accept
     meta skuid { "agentbox-proxy", "agentbox-keys", "agentbox-git", "_ntfy" } ip daddr @private4 counter drop
     meta skuid { "agentbox-proxy", "agentbox-keys", "agentbox-git", "_ntfy" } ip6 daddr @private6 counter drop
-    meta skuid "_ntfy" ip daddr . tcp dport @ntfy_dst4 accept
-    meta skuid "_ntfy" ip6 daddr . tcp dport @ntfy_dst6 accept
+    meta skuid "_ntfy" ip daddr . tcp dport @ntfy_dst4 ct mark set 4 accept   # each dst set's conntrack mark: Revocation below
+    meta skuid "_ntfy" ip6 daddr . tcp dport @ntfy_dst6 ct mark set 4 accept
     meta skuid "_ntfy" counter drop
-    meta skuid "agentbox-proxy" ip daddr . tcp dport @proxy_dst4 accept
-    meta skuid "agentbox-proxy" ip6 daddr . tcp dport @proxy_dst6 accept
+    meta skuid "agentbox-proxy" ip daddr . tcp dport @proxy_dst4 ct mark set 1 accept
+    meta skuid "agentbox-proxy" ip6 daddr . tcp dport @proxy_dst6 ct mark set 1 accept
     meta skuid "agentbox-proxy" counter drop
-    meta skuid "agentbox-keys" ip daddr . tcp dport @keys_dst4 accept
-    meta skuid "agentbox-keys" ip6 daddr . tcp dport @keys_dst6 accept
+    meta skuid "agentbox-keys" ip daddr . tcp dport @keys_dst4 ct mark set 2 accept
+    meta skuid "agentbox-keys" ip6 daddr . tcp dport @keys_dst6 ct mark set 2 accept
     meta skuid "agentbox-keys" counter drop
-    meta skuid "agentbox-git" ip daddr . tcp dport @git_dst4 accept
-    meta skuid "agentbox-git" ip6 daddr . tcp dport @git_dst6 accept
+    meta skuid "agentbox-git" ip daddr . tcp dport @git_dst4 ct mark set 3 accept
+    meta skuid "agentbox-git" ip6 daddr . tcp dport @git_dst6 ct mark set 3 accept
     meta skuid "agentbox-git" counter drop
     meta skuid { "agentbox", "agentbox-audit", "agentbox-approve", "agentbox-llm", "agentbox-llm-decide", "agentbox-ingress" } oif "lo" accept
     meta skuid { "agentbox", "agentbox-audit", "agentbox-approve", "agentbox-llm", "agentbox-llm-decide", "agentbox-ingress" } counter drop
@@ -1724,7 +1724,9 @@ table inet agentbox {                    # declarative block = add: creates miss
   4. The address is one of the box's own, on any interface, as `RTM_GETADDR` lists them at that resolution. Check 3 refuses most of them as local routes. But an IPv6 address still in duplicate address detection has no local route yet, and with no prefix route either (SLAAC under a prefix the router marks off-link), the default route carries it.
 - Approved `allow_private` tuples skip these checks and go only into `allow_private4` or `allow_private6`.
 - **Element timeout** is 10 min. Broker sets are refreshed when a broker re-resolves (§6.3), and `ntfy_dst` by rootd's 5-min timer (§6.1). Every add uses `timeout 10m expires 10m` without `NLM_F_EXCL`: re-adding an element with an unchanged timeout and no expiration doesn't reset its expiry ✓.
-- **Revocation.** When an allowlist entry is removed, rootd deletes its set elements and the matching conntrack entries (tcp, original dst `addr . port`) over NETLINK_NETFILTER. The cut takes effect at once.
+- **Revocation.** When an allowlist entry is removed, rootd deletes its set elements and the matching conntrack entries (tcp, original dst `addr . port`, the set's conntrack mark) over NETLINK_NETFILTER. The cut takes effect at once.
+  - Each dst set's accept rule gives the new flow its service's conntrack mark: 1 proxy, 2 keys, 3 git, 4 ntfy. No other rule sets a mark. So a revocation cuts only the flows that the revoked set's service opened. Another broker's flows and the host's to the same `addr . port` stay up (#219): two allowlisted names on one CDN can share an address.
+  - A delete names its entry by the original tuple and the dump's `CTA_ID`. An entry that took the same tuple after the dump is not deleted.
 - **Set definition changes.** If a release changes a set's type or flags, `add set` fails and the load fails closed. That release's migration runs `destroy set` for the changed set, and rootd refills it from rootd.db.
 
 ## Appendix C: per-agent and per-task runtime (agent `claude`, N=1, task T42)

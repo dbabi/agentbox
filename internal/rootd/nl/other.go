@@ -14,4 +14,6 @@ func CheckRoute(netip.Addr) string { return "route_lookup: not linux" }
 func Do(int, []byte, bool) ([]Msg, error) { return nil, errors.New("netlink: not linux") }
 
 // DeleteFlows is Linux only.
-func DeleteFlows(netip.Addr, uint16) (int, error) { return 0, errors.New("conntrack: not linux") }
+func DeleteFlows(netip.Addr, uint16, uint32) (int, error) {
+	return 0, errors.New("conntrack: not linux")
+}

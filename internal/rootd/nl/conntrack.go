@@ -11,6 +11,8 @@ const (
 	ctGet        = 1<<8 | 1
 	ctDelete     = 1<<8 | 2
 	ctaTupleOrig = 1
+	ctaMark      = 8
+	ctaID        = 12
 	ctaZone      = 18
 	ctaTupleIP   = 1
 	ctaTupleProt = 2
@@ -26,9 +28,11 @@ func nfgen(a netip.Addr) []byte { return []byte{family(a), 0, 0, 0} }
 // CTDumpReq dumps the conntrack table of a's family.
 func CTDumpReq(seq uint32, a netip.Addr) []byte { return Encode(ctGet, FRequest|FDump, seq, nfgen(a)) }
 
-// CTDeleteReqs returns one delete request per TCP entry whose original direction goes to dst:port: the revocation
-// that cuts an established broker flow (Appendix B).
-func CTDeleteReqs(seq uint32, msgs []Msg, dst netip.Addr, port uint16) ([][]byte, error) {
+// CTDeleteReqs returns one delete request per TCP entry whose original direction goes to dst:port with conntrack mark
+// mark: the revocation that cuts one broker's established flows (Appendix B). Another broker's flow to the same
+// address carries its own mark and the host's none, so they stay. A request names its entry by tuple and id, so an
+// entry that took the tuple after the dump is not deleted.
+func CTDeleteReqs(seq uint32, msgs []Msg, dst netip.Addr, port uint16, mark uint32) ([][]byte, error) {
 	var out [][]byte
 	for _, m := range msgs {
 		if m.Type != ctNew {
@@ -60,15 +64,28 @@ func CTDeleteReqs(seq uint32, msgs []Msg, dst netip.Addr, port uint16) ([][]byte
 		}
 		got, ok := netip.AddrFromSlice(d)
 		if !ok || got != dst || len(pr[ctaProtoNum]) != 1 || pr[ctaProtoNum][0] != ipprotoTCP ||
-			len(pr[ctaDstPort]) != 2 || binary.BigEndian.Uint16(pr[ctaDstPort]) != port {
+			len(pr[ctaDstPort]) != 2 || binary.BigEndian.Uint16(pr[ctaDstPort]) != port || !hasMark(top, mark) {
 			continue
 		}
 		b := Nest(nfgen(dst), ctaTupleOrig, orig)
 		if z, ok := top[ctaZone]; ok {
 			b = Attr(b, ctaZone, z)
 		}
+		if id, ok := top[ctaID]; ok {
+			b = Attr(b, ctaID, id)
+		}
 		seq++
 		out = append(out, Encode(ctDelete, FRequest|FAck, seq, b))
 	}
 	return out, nil
+}
+
+// hasMark reports whether an entry's CTA_MARK (big-endian) is mark. A dump always carries it; an entry without one has
+// mark 0.
+func hasMark(top map[uint16][]byte, mark uint32) bool {
+	v, ok := top[ctaMark]
+	if !ok {
+		return mark == 0
+	}
+	return len(v) == 4 && binary.BigEndian.Uint32(v) == mark
 }

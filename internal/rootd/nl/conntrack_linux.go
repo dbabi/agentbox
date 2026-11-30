@@ -8,14 +8,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// DeleteFlows deletes every TCP conntrack entry whose original destination is dst:port and returns how many went.
-// An entry that is already gone (it closed meanwhile) is not an error.
-func DeleteFlows(dst netip.Addr, port uint16) (int, error) {
+// DeleteFlows deletes every TCP conntrack entry whose original destination is dst:port with conntrack mark mark, and
+// returns how many went. An entry that is already gone (it closed meanwhile) is not an error.
+func DeleteFlows(dst netip.Addr, port uint16, mark uint32) (int, error) {
 	msgs, err := Do(unix.NETLINK_NETFILTER, CTDumpReq(1, dst), true)
 	if err != nil {
 		return 0, err
 	}
-	reqs, err := CTDeleteReqs(1, msgs, dst, port)
+	reqs, err := CTDeleteReqs(1, msgs, dst, port, mark)
 	if err != nil {
 		return 0, err
 	}
