@@ -303,6 +303,9 @@ func TestFuzzWorkflowNames(t *testing.T) {
 	if err != nil {
 		t.Skip("bash not installed")
 	}
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not installed")
+	}
 	y, err := os.ReadFile("../.github/workflows/fuzz.yml")
 	if err != nil {
 		t.Fatal(err)
