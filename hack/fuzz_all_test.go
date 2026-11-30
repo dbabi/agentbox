@@ -1,6 +1,7 @@
 package hack
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -157,9 +158,17 @@ esac`,
 	}
 }
 
-// #185: the nightly fuzz run fits in a day, so runs don't overlap: ceil(targets / max-parallel) waves of the default
-// FUZZTIME plus 15 min each for the build and queueing, and a concurrency group queues a run that is late anyway.
+// #185, #294: the nightly fuzz run fits in a day however many targets there are, so runs don't overlap and every job
+// starts within 24 h of the run (GitHub cancels a self-hosted job queued for 24 h; we assume hosted jobs alike): the
+// time step gives each of the ceil(targets / max-parallel) waves 24 h / waves, less 15 min for the build and
+// queueing, at most 330 min, and a concurrency group queues a run that is late anyway. At main's count each target
+// gets at least 125 min, so three nights give a target that keeps its 4 workers busy the 24 CPU-hours of the 24 h
+// gate (docs/wiki/Testing-and-Gates.md).
 func TestFuzzWorkflowDay(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
 	y, err := os.ReadFile("../.github/workflows/fuzz.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -175,11 +184,56 @@ func TestFuzzWorkflowDay(t *testing.T) {
 		t.Fatal("no fuzz concurrency group")
 	}
 	par, _ := strconv.Atoi(find(`(?m)^\s+max-parallel: (\d+)`))
-	def := find(`(?m)^\s+default: (\d+h)$`)
-	if env := find(`FUZZTIME: \$\{\{ inputs\.fuzztime \|\| '(\d+h)' \}\}`); env != def {
-		t.Fatalf("FUZZTIME default %s, input default %s", env, def)
+	if par < 1 {
+		t.Fatal("max-parallel is 0")
 	}
-	hours, _ := strconv.Atoi(strings.TrimSuffix(def, "h"))
+	if env := find(`(?m)^\s+PAR: (\d+)\b`); env != strconv.Itoa(par) {
+		t.Fatalf("the time step's PAR is %s, max-parallel %d", env, par)
+	}
+	// the fuzz jobs take their time and timeout from the time step
+	if find(`(?m)^    timeout-minutes: (.+?)(?: #.*)?$`) != "${{ fromJSON(needs.targets.outputs.timeout) }}" ||
+		find(`(?m)^\s+FUZZTIME: (.+)$`) != "${{ needs.targets.outputs.minutes }}m" {
+		t.Fatal("the fuzz job's timeout-minutes or FUZZTIME is not the time step's")
+	}
+	m := regexp.MustCompile(`(?m)^      - id: time\n(?:        .*\n)*?        run: \|\n((?:          .*\n)+)`).FindSubmatch(y)
+	if m == nil {
+		t.Fatal("fuzz.yml has no time step")
+	}
+	script := regexp.MustCompile(`(?m)^ {10}`).ReplaceAllString(string(m[1]), "")
+	// minutes runs the step as GitHub does (bash -e) for n targets, with the dispatch input in
+	minutes := func(n int, in string) (mins, timeout int, err error) {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "targets"), []byte(strings.Repeat("x/a FuzzA\n", n)), 0o644)
+		cmd := exec.Command(bash, "-e", "-c", script)
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+filepath.Join(dir, "out"), "PAR="+strconv.Itoa(par), "MINUTES="+in)
+		b, err := cmd.CombinedOutput()
+		if err != nil {
+			return 0, 0, fmt.Errorf("%v: %s", err, b)
+		}
+		out, _ := os.ReadFile(filepath.Join(dir, "out"))
+		if _, err := fmt.Sscanf(string(out), "minutes=%d\ntimeout=%d\n", &mins, &timeout); err != nil {
+			return 0, 0, fmt.Errorf("output %q: %v", out, err)
+		}
+		// the log shows them too: GitHub does not log what a step writes to $GITHUB_OUTPUT
+		if want := fmt.Sprintf("%d targets, %d at a time: %d min each, timeout %d min\n", n, par, mins, timeout); !strings.Contains(string(b), want) {
+			return 0, 0, fmt.Errorf("the step's log lacks %q: %q", want, b)
+		}
+		return mins, timeout, nil
+	}
+	for n := 1; n <= 256; n += par { // one count for each number of waves; a matrix makes at most 256 jobs
+		mins, timeout, err := minutes(n, "")
+		if waves := (n + par - 1) / par; err != nil || mins < 1 || mins > 330 || timeout != mins+20 || waves*(mins+15) > 24*60 {
+			t.Fatalf("%d targets, %d at a time: %d min each, timeout %d, %v", n, par, mins, timeout, err)
+		}
+	}
+	if mins, _, err := minutes(63, "10"); err != nil || mins != 10 {
+		t.Errorf("a dispatch's 10 minutes gave %d: %v", mins, err)
+	}
+	for _, in := range []string{"0", "010", "1h", "-5", "331", "3 0"} {
+		if _, _, err := minutes(63, in); err == nil {
+			t.Errorf("a dispatch's %q minutes passed", in)
+		}
+	}
 	n := 0
 	filepath.WalkDir("..", func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() && strings.HasPrefix(d.Name(), ".") && p != ".." {
@@ -191,9 +245,9 @@ func TestFuzzWorkflowDay(t *testing.T) {
 		}
 		return nil
 	})
-	waves := (n + par - 1) / par
-	t.Logf("%d targets, %d at a time, %d h each: %d waves", n, par, hours, waves)
-	if n == 0 || par == 0 || waves*(hours*60+15) > 24*60 {
-		t.Fatalf("%d targets, %d at a time, %d h each: %d waves take over 24 h", n, par, hours, waves)
+	mins, _, err := minutes(n, "")
+	t.Logf("%d targets, %d at a time: %d min each a night", n, par, mins)
+	if n == 0 || err != nil || mins < 125 {
+		t.Fatalf("%d targets, %d at a time get %d min each a night, so three nights give under 24 CPU-hours: %v", n, par, mins, err)
 	}
 }
