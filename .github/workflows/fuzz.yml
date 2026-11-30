@@ -87,11 +87,9 @@ jobs:
           FUZZTIME: ${{ needs.targets.outputs.minutes }}m
           DIR: ${{ steps.corpus.outputs.dir }}
           GOMEMLIMIT: 3GiB # a standard runner has 16 GB: go test plus its 4 workers stay under it
-        run: |
-          echo "corpus at start: $(find "$DIR" -type f 2>/dev/null | wc -l) entries"
-          go test -run='^$' -fuzz="^${TARGET}\$" -fuzztime="$FUZZTIME" "$PKG"
-          echo "corpus at end: $(find "$DIR" -type f | wc -l) entries; the second line is go test's CPU time (user, sys):"
-          times # not in a pipeline: a subshell has no children to count
+        # logs the corpus size and go test's CPU time even on a failure; go1.26.11's "context deadline exceeded" with no
+        # failing input passes with a warning (issue #337)
+        run: hack/fuzz-job.sh
       - if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

@@ -12,10 +12,11 @@ import (
 	"testing"
 )
 
-// TestFuzzAll runs fuzz-all.sh under dash with a fake go: every listed target runs at nice 10 for the given time, under
-// GOMEMLIMIT, one at a time with FUZZ_JOBS=1; a crash fails the run, and the summary names the crasher and each
-// target's CPU seconds. A crash does not end its lane: the targets after it still run (#216). Without FUZZ_JOBS, the
-// run picks at least one job and at most one per CPU.
+// TestFuzzAll runs fuzz-all.sh under dash with a fake go: every listed target runs at the test's own nice value plus 10
+// (#310) for the given time, under GOMEMLIMIT, one at a time with FUZZ_JOBS=1; a crash fails the run, and the summary
+// names the crasher and each target's CPU seconds. A crash does not end its lane: the targets after it still run
+// (#216). Without FUZZ_JOBS, the run picks at least one job and at most one per CPU. FUZZ_ONLY runs and sums only the
+// targets whose "<package> <target>" line matches it.
 func TestFuzzAll(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -39,11 +40,17 @@ case "$1 $2" in
 esac
 `), 0o755)
 	// fuzz runs fuzz-all.sh 3s one target at a time; CRASH names the target that crashes
-	fuzz := func(out, crash string) ([]byte, error) {
+	fuzz := func(out, crash string, env ...string) ([]byte, error) {
 		cmd := exec.Command(dash, filepath.Join(root, "hack", "fuzz-all.sh"), "3s")
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OUT="+out, "FUZZ_JOBS=1", "FUZZ_MEM=300MiB", "CRASH="+crash)
+		cmd.Env = append(append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OUT="+out, "FUZZ_JOBS=1", "FUZZ_MEM=300MiB", "CRASH="+crash, "FUZZ_ONLY="), env...)
 		return cmd.CombinedOutput()
 	}
+	// nice -n 10 adds 10 to the nice it starts at, up to the system's cap: 19 on Linux, 20 on macOS
+	n, err := exec.Command("nice", "-n", "10", "sh", "-c", "ps -o nice= -p $$").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nice := strings.TrimSpace(string(n))
 	out := filepath.Join(t.TempDir(), "out")
 	b, err := fuzz(out, "FuzzB")
 	if err == nil {
@@ -57,7 +64,7 @@ esac
 			t.Errorf("summary lacks %q:\n%s", want, sum)
 		}
 	}
-	for _, re := range []string{`test -run=\^\$ -fuzz=\^FuzzA\$ -fuzztime=3s -parallel=1 x/a nice=10 mem=300MiB start`, `-fuzz=\^FuzzB\$ -fuzztime=3s -parallel=1 x/b nice=10 mem=300MiB start`} {
+	for _, re := range []string{`test -run=\^\$ -fuzz=\^FuzzA\$ -fuzztime=3s -parallel=1 x/a nice=` + nice + ` mem=300MiB start`, `-fuzz=\^FuzzB\$ -fuzztime=3s -parallel=1 x/b nice=` + nice + ` mem=300MiB start`} {
 		if !regexp.MustCompile(re).Match(calls) {
 			t.Errorf("no call matching %s:\n%s", re, calls)
 		}
@@ -95,6 +102,25 @@ esac
 	}
 	if again, _ := os.ReadFile(filepath.Join(out, "calls")); string(again) != string(calls) {
 		t.Errorf("a run into a used OUT ran targets:\n%s", again)
+	}
+	// FUZZ_ONLY: only the targets whose "<package> <target>" line matches the ERE run, and the summary lists only them
+	out = filepath.Join(t.TempDir(), "out")
+	if b, err = fuzz(out, "none", "FUZZ_ONLY=^x/b Fuzz"); err != nil {
+		t.Fatalf("FUZZ_ONLY=^x/b Fuzz: %v\n%s", err, b)
+	}
+	sum, _ = os.ReadFile(filepath.Join(out, "summary.txt"))
+	calls, _ = os.ReadFile(filepath.Join(out, "calls"))
+	if !strings.Contains(string(sum), "GOMEMLIMIT=300MiB, FUZZ_ONLY=^x/b Fuzz, commit ") || !strings.Contains(string(sum), "\ntargets=1 fails=0\nPASS x/b FuzzB execs=42 cpu_s=0\n") ||
+		strings.Contains(string(sum)+string(calls), "FuzzA") {
+		t.Errorf("FUZZ_ONLY=^x/b Fuzz: summary or calls:\n%s\n%s\n%s", sum, calls, b)
+	}
+	// one that matches no target fails, runs nothing and says why
+	out = filepath.Join(t.TempDir(), "out")
+	if b, err = fuzz(out, "none", "FUZZ_ONLY=FuzzC"); err == nil || !strings.Contains(string(b), "fuzz-all: no target matches FUZZ_ONLY=FuzzC") {
+		t.Errorf("FUZZ_ONLY=FuzzC: %v\n%s", err, b)
+	}
+	if _, err := os.Stat(filepath.Join(out, "calls")); err == nil {
+		t.Errorf("FUZZ_ONLY=FuzzC ran targets")
 	}
 	cmd := exec.Command(dash, filepath.Join(root, "hack", "fuzz-all.sh"), "1s")
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OUT="+filepath.Join(t.TempDir(), "out2"), "FUZZ_JOBS=")
