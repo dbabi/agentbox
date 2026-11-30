@@ -1,6 +1,6 @@
-# PLAN milestone row 4: fuzzers for every parser. Nightly, each target fuzzes 3 h in its own job; a crash fails that job
-# and uploads the crasher. Commit it to the package's testdata/fuzz/<target>/ with the fix. Each job restores the
-# target's corpus from the last run and saves it again, so the nights add up toward the 24 h gate
+# PLAN milestone row 4: fuzzers for every parser. Nightly, each target fuzzes in its own job for its share of the day; a
+# crash fails that job and uploads the crasher. Commit it to the package's testdata/fuzz/<target>/ with the fix. Each job
+# restores the target's corpus from the last run and saves it again, so the nights add up toward the 24 h gate
 # (docs/wiki/Testing-and-Gates.md, "The 24 h gate").
 name: fuzz
 on:
@@ -8,9 +8,9 @@ on:
     - cron: '41 1 * * *'
   workflow_dispatch:
     inputs:
-      fuzztime:
-        description: go test -fuzztime per target
-        default: 3h
+      minutes:
+        description: go test -fuzztime per target, in minutes; empty is the day's share
+        default: ''
 # a run that outlasts a day must not overlap the next one: that would hold twice the runners (hack TestFuzzWorkflowDay)
 concurrency:
   group: fuzz
@@ -22,6 +22,8 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       matrix: ${{ steps.list.outputs.matrix }}
+      minutes: ${{ steps.time.outputs.minutes }}
+      timeout: ${{ steps.time.outputs.timeout }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -31,15 +33,34 @@ jobs:
         run: | # the list goes to a file first: inside $() a failing fuzz-all.sh would not fail the step
           hack/fuzz-all.sh -l > "$RUNNER_TEMP/targets"
           echo "matrix=$(jq -Rnc '[inputs | split(" ") | {pkg: .[0], target: .[1]}]' < "$RUNNER_TEMP/targets")" >> "$GITHUB_OUTPUT"
+      # the ceil(targets / PAR) waves share the day: each target fuzzes 24 h / waves, less 15 min for its build and
+      # queueing, and at most 330 min, under a hosted job's 6 h. So a run fits in a day however many targets there are,
+      # and every job starts within 24 h of the run: GitHub cancels a self-hosted job queued for 24 h, and we assume it
+      # does the same to a hosted one (hack TestFuzzWorkflowDay)
+      - id: time
+        env:
+          PAR: 9 # the fuzz job's max-parallel
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          n=$(wc -l < "$RUNNER_TEMP/targets")
+          waves=$(((n + PAR - 1) / PAR))
+          m=$((1440 / waves - 15))
+          [ "$m" -le 330 ] || m=330
+          m=${MINUTES:-$m}
+          case $m in *[!0-9]* | 0*) echo "fuzz: minutes must be a positive integer, not $m" >&2; exit 1 ;; esac
+          [ "$m" -le 330 ] || { echo "fuzz: at most 330 minutes, under a hosted job's 6 h" >&2; exit 1; }
+          echo "fuzz: $n targets, $PAR at a time: $m min each, timeout $((m + 20)) min"
+          echo "minutes=$m" >> "$GITHUB_OUTPUT"
+          echo "timeout=$((m + 20))" >> "$GITHUB_OUTPUT"
   fuzz:
     needs: targets
     name: ${{ matrix.target }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 200 # 3 h of fuzzing plus the build
+    timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeout) }} # the fuzz time plus 20 min for the build and cache
     strategy:
       fail-fast: false
-      # a Free plan runs 20 hosted jobs at once; 62 fuzz jobs would hold PR CI back for hours. ceil(targets / 9) waves of
-      # FUZZTIME plus the build fit in 24 h (hack TestFuzzWorkflowDay)
+      # a Free plan runs 20 hosted jobs at once. 9 leaves 11 for ci, CodeQL and Dependabot, so a pull request's CI
+      # still starts within minutes (docs/wiki/Testing-and-Gates.md, issue #294)
       max-parallel: 9
       matrix:
         include: ${{ fromJSON(needs.targets.outputs.matrix) }}
@@ -63,7 +84,7 @@ jobs:
         env:
           PKG: ${{ matrix.pkg }}
           TARGET: ${{ matrix.target }}
-          FUZZTIME: ${{ inputs.fuzztime || '3h' }}
+          FUZZTIME: ${{ needs.targets.outputs.minutes }}m
           DIR: ${{ steps.corpus.outputs.dir }}
           GOMEMLIMIT: 3GiB # a standard runner has 16 GB: go test plus its 4 workers stay under it
         run: |

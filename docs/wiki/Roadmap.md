@@ -78,7 +78,7 @@ Every milestone 3 gate ran on a fresh `none`-mode install, arm64 UEFI, Secure Bo
 - The audit log refuses a record with an unhashed body or a secret, and the operation does not run. No refused value is left in the audit directory.
 - The sockets and their directories on the box match the inventory in code, before and after a reboot. A wrong mode, a wrong owner and a stray file are each reported.
 - Fuzz tests cover the parsers for seeds, keys, apt and GRUB output, firewall sets, audit records, agent requests, denials and more. Short runs on macOS found bugs. A longer run found one more: rootd's reader for the firewall's sets accepted an IPv6 address with a `%` zone suffix. All are fixed, and each crash input is kept as a test.
-- The nightly fuzz job runs the fuzz tests on Linux, 3 hours each. No run has crashed so far.
+- The nightly fuzz job runs every fuzz test on Linux, and the tests share the day, so each gets about 3 hours. No run has crashed so far.
 
 ## Milestone 3: what has not run
 
