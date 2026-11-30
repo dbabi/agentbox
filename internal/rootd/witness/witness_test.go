@@ -6,6 +6,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -110,5 +111,83 @@ func TestWitnessFloodCounted(t *testing.T) {
 		if r.Dropped == 0 || name == "END lines" && r.End != strings.Repeat("a", 64) {
 			t.Errorf("%s: %+v", name, r)
 		}
+	}
+}
+
+// #222 R188: once one line is past MaxKept, every later line only counts in Dropped, also one that would still fit the
+// bytes left, so no choice of line length keeps rootd parsing past the budget.
+func TestWitnessPastBudget(t *testing.T) {
+	root := t.TempDir()
+	w, err := Create(root, "task_5", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Repeat("x", 254) + "\n" // a bad line, within maxLine
+	f := writer(t, root, "task_5")
+	// MaxKept/len(line) lines fit with 1 byte to spare; the next one doesn't, and then a 1-byte line would
+	if _, err := f.WriteString(strings.Repeat(line, MaxKept/len(line)+1) + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	r := w.Drain()
+	w.Remove()
+	if r.Bad != MaxKept/len(line) || r.Dropped != 2 {
+		t.Fatalf("bad %d, dropped %d; want %d and 2", r.Bad, r.Dropped, MaxKept/len(line))
+	}
+}
+
+// #222 R188: past MaxKept a flood costs rootd one read(2) per 64 KiB and no pattern match per line. 64 MiB of 2-byte
+// lines take rootd's reader not much longer than a reader that only copies them out of a FIFO; 256-byte reads and a
+// match per line took over 50 times as long. Every line still counts, and the END line after the flood is kept.
+func TestWitnessFloodCheap(t *testing.T) {
+	root := t.TempDir()
+	chunk := []byte(strings.Repeat("x\n", 32<<10))
+	flood := func(task string) time.Duration { // the pipe holds 64 KiB: the writes end once the reader took nearly all
+		f := writer(t, root, task)
+		defer f.Close()
+		t0 := time.Now()
+		for i := 0; i < 1024; i++ {
+			if _, err := f.Write(chunk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		took := time.Since(t0)
+		f.WriteString("END " + strings.Repeat("b", 64) + "\n")
+		return took
+	}
+	if err := os.Mkdir(filepath.Join(root, "copy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(root, "copy", "witness"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := syscall.Open(filepath.Join(root, "copy", "witness"), syscall.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := os.NewFile(uintptr(fd), "copy")
+	go func() {
+		buf := make([]byte, 64<<10)
+		for {
+			if _, err := cf.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	floor := flood("copy")
+	cf.Close()
+	w, err := Create(root, "task_6", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	took := flood("task_6")
+	r := w.Drain()
+	w.Remove()
+	if lines := 1024 * 32 << 10; r.Bad != MaxKept/2 || r.Dropped != lines-MaxKept/2 || r.End != strings.Repeat("b", 64) || len(r.Lines) != 0 {
+		t.Fatalf("bad %d, dropped %d, end %q", r.Bad, r.Dropped, r.End)
+	}
+	t.Logf("64 MiB: rootd's reader %v, a copy %v", took, floor)
+	if took > 8*floor+100*time.Millisecond {
+		t.Fatalf("64 MiB of lines past MaxKept took rootd's reader %v, a reader that only copies them %v", took, floor)
 	}
 }

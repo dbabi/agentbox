@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -129,6 +130,7 @@ type tasks struct {
 	fenced  func() bool // the qgroup fence (fence.go); nil: none
 	witMu   sync.Mutex
 	wit     map[string]*witness.W // the live tasks' witnesses, by task id
+	outMu   sync.Mutex            // one drain of audit_outbox at a time
 	scans   sync.Map              // workspace subject -> *sync.Mutex: one credential scan at a time per workspace
 	undos   sync.Map              // agent -> the hold of the undo of it running in this process (attach rescan keeps it)
 }
@@ -262,6 +264,18 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 			return "agent_blocked"
 		}
 		return "attach_blocked"
+	}
+	if si.parent.Valid {
+		// provenance's checks again, in this transaction: a parent's task.stop (end) or the delegation's expiry since
+		// then refuses the child. BEGIN IMMEDIATE on rootd.db's one connection orders this against end() (#222)
+		var x int
+		if tx.QueryRow(`SELECT 1 FROM task_registry WHERE task=? AND ended_at IS NULL`, si.parent.String).Scan(&x) != nil {
+			return "parent_ended"
+		}
+		if tx.QueryRow(`SELECT 1 FROM delegations WHERE task=? AND parent=? AND executor=? AND expires_at > ?`,
+			id, si.parent.String, acct.Name, t.now()).Scan(&x) != nil {
+			return "no_delegation"
+		}
 	}
 	if si.request != "" {
 		res, err := tx.Exec(`UPDATE task_requests SET task=? WHERE id=? AND task IS NULL`, id, si.request)
@@ -437,7 +451,7 @@ func (t *tasks) probeFailed(id, check string) {
 	}
 	msg := fmt.Sprintf("task %s (agent %s): %s: the %s check failed inside the task; it stopped before the CLI started", id, agent, taskrun.ProbeFailed, check)
 	log.Printf("ALERT %s", msg)
-	go t.audit(map[string]any{"type": "ALERT", "reason": taskrun.ProbeFailed, "task": id, "check": check})
+	t.auditLater(map[string]any{"type": "ALERT", "reason": taskrun.ProbeFailed, "task": id, "check": check})
 	if t.alert != nil {
 		if err := t.alert("agentbox: task "+agent, msg); err != nil {
 			log.Printf("alert not queued: %v", err)
@@ -460,7 +474,8 @@ func (t *tasks) stopLock(id string) *sync.Mutex {
 	return m
 }
 
-// stop is task.stop{task, reason} (§4.2), each step idempotent and none waiting for auditd.
+// stop is task.stop{task, reason} (§4.2), each step idempotent and none waiting for auditd: its records wait in rootd.db's
+// audit_outbox until auditd ACKs them.
 func (t *tasks) stop(id, reason string) reply {
 	if !endReasons[reason] || !ids.Is(ids.Task, id) {
 		return fail("bad_request")
@@ -499,7 +514,7 @@ func (t *tasks) stop(id, reason string) reply {
 		}
 		msg := fmt.Sprintf("task %s: its cgroup is not empty 10 s after cgroup.kill: agent %s gets no more tasks (agentbox attach status)", id, agent)
 		log.Printf("ALERT %s", msg)
-		go t.audit(map[string]any{"type": "ALERT", "reason": "task_not_empty", "task": id})
+		t.auditLater(map[string]any{"type": "ALERT", "reason": "task_not_empty", "task": id})
 		if t.alert != nil {
 			if err := t.alert("agentbox: task "+agent, msg); err != nil {
 				log.Printf("alert not queued: %v", err)
@@ -531,30 +546,37 @@ func (t *tasks) stop(id, reason string) reply {
 		log.Printf("task %s: registry: %v", id, err)
 		return reply{"ok": false, "reason": "registry", "task": id, "empty": empty}
 	}
-	go t.audit(map[string]any{"type": "WRITER_DEL", "holder": "task:" + id}) // never waited for (§4.2)
+	go t.drainAudit() // the WRITER_DEL end queued, never waited for (§4.2)
 	if n == 1 {
 		log.Printf("task %s stopped (%s) in %d ms", id, reason, time.Since(t0).Milliseconds())
 	}
 	// 7: children
-	rows, err := t.db.Query(`SELECT task FROM task_registry WHERE parent=? AND ended_at IS NULL`, id)
-	if err == nil {
-		var kids []string
-		for rows.Next() {
-			var k string
-			if rows.Scan(&k) == nil {
-				kids = append(kids, k)
-			}
-		}
-		rows.Close()
-		for _, k := range kids {
-			t.stop(k, "parent_stopped")
-		}
-	}
+	t.stopKids(`SELECT task FROM task_registry WHERE parent=? AND ended_at IS NULL`, id)
 	return reply{"ok": true, "task": id, "stopped": n == 1, "empty": empty}
 }
 
-// end is stop step 5 in one transaction: a leftover task's block, ended_at, and the task's delegations expired. It
-// reports whether this call ended the row.
+// stopKids stops each task query selects as parent_stopped; stop goes on to their children.
+func (t *tasks) stopKids(query string, args ...any) {
+	rows, err := t.db.Query(query, args...)
+	if err != nil {
+		log.Printf("task registry: %v", err)
+		return
+	}
+	var kids []string
+	for rows.Next() {
+		var k string
+		if rows.Scan(&k) == nil {
+			kids = append(kids, k)
+		}
+	}
+	rows.Close() // before the stops: rootd.db has one connection
+	for _, k := range kids {
+		t.stop(k, "parent_stopped")
+	}
+}
+
+// end is stop step 5 in one transaction: a leftover task's block, ended_at, the task's delegations expired and, from
+// the call that ends the row, its WRITER_DEL queued in the audit outbox. It reports whether this call ended the row.
 func (t *tasks) end(id, agent, reason string, leftover bool) (int64, error) {
 	tx, err := t.db.Begin()
 	if err != nil {
@@ -577,6 +599,11 @@ func (t *tasks) end(id, agent, reason string, leftover bool) (int64, error) {
 	}
 	if _, err := tx.Exec(`DELETE FROM task_canaries WHERE task=?`, id); err != nil {
 		return 0, err
+	}
+	if n == 1 {
+		if err := queueAudit(tx, map[string]any{"type": "WRITER_DEL", "holder": "task:" + id}); err != nil {
+			return 0, err
+		}
 	}
 	// §4.2 step 6: open asks stay until they expire only if the task completed. Only the stop that ends the row
 	// decides: a later one (the unit's cgroup emptying) carries no end reason of the task's own
@@ -670,8 +697,11 @@ func (t *tasks) list() reply {
 	return reply{"ok": true, "tasks": out}
 }
 
-// resume watches every live task again after a rootd restart; a task whose cgroup is gone is stopped as failed.
+// resume runs after a rootd restart. It sends the task.stop records auditd has not ACKed and watches every live task
+// again; a task whose cgroup is gone is stopped as failed. A rootd killed in a parent's task.stop between steps 5 and 7
+// left its children live: each live child of an ended parent is stopped as parent_stopped (#222).
 func (t *tasks) resume() {
+	go t.drainAudit()
 	l, err := t.live()
 	if err != nil {
 		log.Printf("task registry: %v", err)
@@ -680,6 +710,8 @@ func (t *tasks) resume() {
 	for _, r := range l {
 		t.watchTask(r.Task, r.uid, r.dl)
 	}
+	go t.stopKids(`SELECT c.task FROM task_registry c JOIN task_registry p ON p.task = c.parent
+		WHERE c.ended_at IS NULL AND p.ended_at IS NOT NULL`)
 }
 
 // watchTask stops the task when its unit's cgroup empties (the task exited, or RuntimeMaxSec stopped it) and, as a
@@ -722,8 +754,10 @@ func DefaultTaskConfig() TaskConfig {
 		EnsureImage: ensureImage,
 		Launch:      func(argv []string) error { return runFor(30*time.Second, argv...) },
 		RunAs: func(uid uint32, env []string, argv ...string) error {
-			// a system unit as the agent uid: no login session, and podman's pause process ends with the unit
-			a := []string{"systemd-run", "--uid=" + strconv.Itoa(int(uid)), "--wait", "--collect", "--quiet", "-p", "TimeoutStartSec=4"}
+			// a system unit as the agent uid: no login session, and podman's pause process ends with the unit. systemd
+			// stops it at RuntimeMaxSec, SIGKILL 1 s after the SIGTERM, also when runFor kills this client first: a
+			// simple unit counts as started at its fork, so TimeoutStartSec would bound nothing (#222)
+			a := []string{"systemd-run", "--uid=" + strconv.Itoa(int(uid)), "--wait", "--collect", "--quiet", "-p", "RuntimeMaxSec=4", "-p", "TimeoutStopSec=1"}
 			for _, e := range env {
 				a = append(a, "-E", e)
 			}
@@ -768,9 +802,27 @@ func svcCall(svc string, req map[string]any) (map[string]any, error) {
 	return svcCallFor(svc, req, 60*time.Second) // dispatch waits for task.start
 }
 
+// svcDir holds the svc-<svc>.sock sockets (§2.1). A var: tests point it at a temp dir.
+var svcDir = "/run/agentbox-rootd"
+
+// maxReply bounds a reply line from a service or auditd, its newline included, so a peer that misbehaves can't fill
+// rootd's memory (#222).
+const maxReply = 1 << 20
+
+var errReplyOver = errors.New("reply over 1 MiB")
+
+// readReply reads one reply line from c, at most maxReply bytes of it.
+func readReply(c net.Conn) ([]byte, error) {
+	line, err := bufio.NewReader(io.LimitReader(c, maxReply)).ReadBytes('\n')
+	if err == io.EOF && len(line) == maxReply {
+		return nil, errReplyOver
+	}
+	return line, err
+}
+
 // svcCallFor is svcCall with the caller's timeout for the whole call.
 func svcCallFor(svc string, req map[string]any, timeout time.Duration) (map[string]any, error) {
-	p := "/run/agentbox-rootd/svc-" + svc + ".sock"
+	p := svcDir + "/svc-" + svc + ".sock"
 	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNoSvc
 	}
@@ -783,7 +835,7 @@ func svcCallFor(svc string, req map[string]any, timeout time.Duration) (map[stri
 	if _, err := c.Write(svcLine(req)); err != nil {
 		return nil, err
 	}
-	line, err := bufio.NewReader(c).ReadBytes('\n')
+	line, err := readReply(c)
 	if err != nil {
 		return nil, fmt.Errorf("no reply: %v", err)
 	}

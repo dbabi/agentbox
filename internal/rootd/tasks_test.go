@@ -419,7 +419,8 @@ func TestTaskWitness(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	for _, m := range r.recs() {
-		if m["type"] == "WITNESS" && m["task"] == id && m["incomplete"] == true && slices.Equal(m["lines"].([]string), []string{line}) {
+		l, _ := m["lines"].([]any) // the record comes back as JSON from rootd.db's audit outbox
+		if m["type"] == "WITNESS" && m["task"] == id && m["incomplete"] == true && len(l) == 1 && l[0] == line {
 			return
 		}
 	}

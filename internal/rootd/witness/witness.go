@@ -6,6 +6,7 @@ package witness
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -22,10 +23,20 @@ import (
 // Root is /run/agentbox-witness/t (tmpfiles, §2.1); a task's FIFO is <Root>/<task>/witness.
 const Root = "/run/agentbox-witness/t"
 
-// MaxKept is how many bytes of lines rootd keeps per task; every later line only counts in Dropped.
+// MaxKept is how many bytes of lines rootd keeps per task. Once one line is past it, every later line only counts in
+// Dropped.
 const MaxKept = 64 << 10
 
 const maxLine = 256 // longer than any witness line: the rest of it counts as one bad line
+
+// readSize is the reader's buffer: one read(2) takes up to a full pipe, not one line's worth (#222).
+const readSize = 64 << 10
+
+var (
+	nl     = []byte("\n")
+	endTag = []byte("END ")
+	nlEnd  = []byte("\nEND ")
+)
 
 var reTask = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
@@ -107,18 +118,22 @@ func open(dir string, incomplete bool) (*W, error) {
 
 func (w *W) read() {
 	defer close(w.done)
-	br := bufio.NewReaderSize(w.f, maxLine)
+	br := bufio.NewReaderSize(w.f, readSize)
 	for {
+		if w.r.Dropped > 0 { // past MaxKept: the whole lines buffered go in bulk
+			if err := w.skim(br); err != nil {
+				return
+			}
+		}
 		line, err := br.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			n := len(line)
+		if n := len(line); n > maxLine || errors.Is(err, bufio.ErrBufferFull) {
 			for errors.Is(err, bufio.ErrBufferFull) { // skip the rest of an over-long line, but count every byte of it
 				line, err = br.ReadSlice('\n')
 				n += len(line)
 			}
 			w.add(nil, n)
-		} else if len(line) > 0 { // also a last line with no newline when Drain stops the read
-			w.add(line, len(line))
+		} else if n > 0 { // also a last line with no newline when Drain stops the read
+			w.add(line, n)
 		}
 		if err != nil {
 			return
@@ -126,14 +141,69 @@ func (w *W) read() {
 	}
 }
 
+// skim takes the whole lines buffered in br once a line was past MaxKept (#222). Each only counts in Dropped now, so it
+// counts their newlines at once and parses only the END lines: a flood costs rootd a read(2) per 64 KiB and no pattern
+// match per line. It returns once br holds no whole line.
+func (w *W) skim(br *bufio.Reader) error {
+	for {
+		if _, err := br.Peek(1); err != nil { // one read(2) when the buffer is empty
+			return err
+		}
+		b, _ := br.Peek(br.Buffered())
+		i := bytes.LastIndexByte(b, '\n')
+		if i < 0 {
+			return nil // part of one line: read takes it
+		}
+		b = b[:i+1]
+		n := bytes.Count(b, nl)
+		w.mu.Lock()
+		if bytes.HasPrefix(b, endTag) || bytes.Contains(b, nlEnd) {
+			if e := lastEnd(b); e != "" {
+				if w.r.End == "" {
+					n-- // the first END never counts
+				}
+				w.r.End = e
+			}
+		}
+		w.r.Dropped += n
+		w.mu.Unlock()
+		br.Discard(i + 1)
+	}
+}
+
+// lastEnd is the sha256 of the last well-formed END line among b's whole lines, parsed from the back, so a run of END
+// lines costs one pattern match.
+func lastEnd(b []byte) string {
+	for s := len(b); s > 0; {
+		j := bytes.LastIndex(b[:s], nlEnd) + 1 // 0: none after b's first line
+		if j == 0 && !bytes.HasPrefix(b, endTag) {
+			return ""
+		}
+		e := j + bytes.IndexByte(b[j:], '\n')
+		if e-j < maxLine { // a longer line counts as over-long, never as END
+			if x, err := ops.ParseWitness(string(b[j:e])); err == nil && x.End != "" {
+				return x.End
+			}
+		}
+		s = j
+	}
+	return ""
+}
+
 // add counts one line of n bytes; b is nil for an over-long line. Every line counts against MaxKept but the first END,
-// so no stream of END lines or of bytes with no newline gets past the budget without raising Dropped.
+// so no stream of END lines or of bytes with no newline gets past the budget without raising Dropped. Once one line
+// is past MaxKept, every later one is too, and only an END line is parsed.
 func (w *W) add(b []byte, n int) {
 	long := b == nil
 	line := strings.TrimSuffix(string(b), "\n")
-	e, err := ops.ParseWitness(line)
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	past := w.r.Dropped > 0
+	if past && !strings.HasPrefix(line, "END ") {
+		w.r.Dropped++
+		return
+	}
+	e, err := ops.ParseWitness(line)
 	end := !long && err == nil && e.End != ""
 	if end {
 		first := w.r.End == ""
@@ -142,7 +212,7 @@ func (w *W) add(b []byte, n int) {
 			return
 		}
 	}
-	if w.kept+n > MaxKept {
+	if past || w.kept+n > MaxKept {
 		w.r.Dropped++
 		return
 	}

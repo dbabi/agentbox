@@ -94,3 +94,22 @@ func TestDenyRecordSchema(t *testing.T) {
 		t.Errorf("an IP literal reached the subject: %v", got[3]["subject"])
 	}
 }
+
+// #222 R229: a window's last refusal can read an earlier wall clock than its first: after a backward clock step, or when
+// two resolves read the clock in one order and queue in the other. last is first plus the span on the monotonic clock,
+// never below first, so auditd's sink check takes the repeat record.
+func TestDenyLastNotBeforeFirst(t *testing.T) {
+	first := time.UnixMilli(1_800_000_000_000)
+	k := denyKey{"proxy", "not_allowlisted", "evil.example:443"}
+	rec := denyRecord(k, &denyWin{id: newDenyID(), n: 3, first: first, last: first.Add(-time.Hour), detail: "x"})
+	delete(rec, "type")
+	b, _ := json.Marshal(rec)
+	if err := ops.CheckDenyRecord("DENY", b); err != nil || rec["last"] != rec["first"] {
+		t.Fatalf("a last refusal 1 h before the first on the wall clock: %s: %v", b, err)
+	}
+	now := time.Now() // a monotonic reading: the span comes from it
+	rec = denyRecord(k, &denyWin{id: newDenyID(), n: 2, first: now, last: now.Add(1500 * time.Millisecond), detail: "x"})
+	if rec["last"].(int64)-rec["first"].(int64) != 1500 {
+		t.Fatalf("a 1.5 s window: first %v, last %v", rec["first"], rec["last"])
+	}
+}

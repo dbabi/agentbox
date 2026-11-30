@@ -5,7 +5,6 @@
 package rootd
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
@@ -97,7 +96,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
-		taskAlertSchema, cacheAlertSchema, gitSchema} {
+		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -313,6 +312,7 @@ func Run(cfg Config) error {
 			}
 			s.refresh(ctx)
 			s.expireAll()
+			go s.tasks.drainAudit() // task.stop's records auditd has not ACKed yet
 			go s.checkQuota()
 		}
 	}
@@ -416,7 +416,7 @@ func auditQuery(sock string, rec map[string]any) (*auditReply, error) {
 	if _, err := c.Write(append(b, '\n')); err != nil {
 		return nil, err
 	}
-	line, err := bufio.NewReader(c).ReadBytes('\n')
+	line, err := readReply(c)
 	if err != nil {
 		return nil, err
 	}
@@ -436,7 +436,7 @@ func auditSend(sock string, rec map[string]any) error {
 	if _, err := c.Write(append(b, '\n')); err != nil {
 		return err
 	}
-	line, err := bufio.NewReader(c).ReadBytes('\n')
+	line, err := readReply(c)
 	var rep audit.Reply
 	if err != nil || json.Unmarshal(line, &rep) != nil {
 		return fmt.Errorf("no ACK: %v %s", err, bytes.TrimSpace(line))

@@ -53,8 +53,9 @@ func (t *tasks) openWitness(task string, gid uint32) error {
 	return nil
 }
 
-// closeWitness is task.stop's (Stop steps 2a and 4): once the task's cgroup is empty, drain, send WITNESS without
-// waiting for the ACK, and remove the dir. The kept lines are checked against task_denials in weeks 9-10.
+// closeWitness is task.stop's (Stop steps 2a and 4): once the task's cgroup is empty, drain, queue WITNESS in the audit
+// outbox, which sends it without waiting for the ACK, and remove the dir. The kept lines are checked against
+// task_denials in weeks 9-10.
 func (t *tasks) closeWitness(task string) (witness.Result, bool) {
 	t.witMu.Lock()
 	w := t.wit[task]
@@ -67,13 +68,8 @@ func (t *tasks) closeWitness(task string) (witness.Result, bool) {
 	if err := w.Remove(); err != nil {
 		log.Printf("witness %s: %v", task, err)
 	}
-	rec := map[string]any{"type": "WITNESS", "task": task, "lines": res.Lines, "bad": res.Bad, "dropped": res.Dropped,
-		"end": res.End, "incomplete": res.Incomplete}
-	go func() {
-		if err := t.audit(rec); err != nil {
-			log.Printf("WITNESS %s not audited: %v", task, err)
-		}
-	}()
+	t.auditLater(map[string]any{"type": "WITNESS", "task": task, "lines": res.Lines, "bad": res.Bad, "dropped": res.Dropped,
+		"end": res.End, "incomplete": res.Incomplete})
 	return res, true
 }
 

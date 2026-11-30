@@ -1,9 +1,12 @@
 package rootd
 
 import (
+	"bufio"
 	"bytes"
 	"database/sql"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -318,5 +321,239 @@ func TestTaskAdminUnknownUID(t *testing.T) {
 	var human string
 	if r.db.QueryRow(`SELECT human FROM task_requests`).Scan(&human); human != "root" {
 		t.Fatalf("uid 0 recorded as %q", human)
+	}
+}
+
+// #222 R182: register checks the parent and the delegation again in the transaction that inserts the child, so a
+// parent's task.stop, or the delegation's expiry, between provenance and register refuses the child.
+func TestRegisterRechecksParent(t *testing.T) {
+	r := newRig(t)
+	acct, _ := r.t.cfg.Accounts.Lookup("claude")
+	p := ids.New(ids.Task)
+	if rep := r.t.start(p, "claude", "daemon"); rep["ok"] != true {
+		t.Fatalf("parent: %v", rep)
+	}
+	child := func() (string, startInfo) {
+		c := ids.New(ids.Task)
+		r.db.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version) VALUES(?,?,?,'[]',?,1)`, c, p, "claude", int64(1_900_000_000_000))
+		si, why := r.t.provenance(c, "claude", "parent:"+p)
+		if why != "" {
+			t.Fatalf("provenance: %s", why)
+		}
+		return c, si
+	}
+	c, si := child()
+	r.db.Exec(`UPDATE delegations SET expires_at=? WHERE task=?`, r.t.now(), c)
+	if why := r.t.register(c, acct, si); why != "no_delegation" {
+		t.Fatalf("register after the delegation expired: %q", why)
+	}
+	c, si = child()
+	if _, err := r.t.end(p, "claude", "canceled", false); err != nil { // the parent's task.stop lands here
+		t.Fatal(err)
+	}
+	if why := r.t.register(c, acct, si); why != "parent_ended" {
+		t.Fatalf("register after the parent ended: %q", why)
+	}
+	var n int
+	if r.db.QueryRow(`SELECT count(*) FROM task_registry WHERE parent=?`, p).Scan(&n); n != 0 {
+		t.Fatalf("%d children registered", n)
+	}
+}
+
+// #222 R185: a rootd killed in a parent's task.stop between step 5 (the row ends) and step 7 (its children) leaves the
+// children live. After the restart, resume stops each live child of an ended parent as parent_stopped, and stop takes
+// that child's children with it.
+func TestResumeStopsOrphans(t *testing.T) {
+	r := newRig(t)
+	p, c, g := ids.New(ids.Task), ids.New(ids.Task), ids.New(ids.Task)
+	if rep := r.t.start(p, "claude", "daemon"); rep["ok"] != true {
+		t.Fatalf("parent: %v", rep)
+	}
+	for _, k := range [][2]string{{c, p}, {g, c}} {
+		r.db.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version) VALUES(?,?,?,'[]',?,1)`, k[0], k[1], "claude", int64(1_900_000_000_000))
+		if rep := r.t.start(k[0], "claude", "parent:"+k[1]); rep["ok"] != true {
+			t.Fatalf("child: %v", rep)
+		}
+	}
+	if _, err := r.t.end(p, "claude", "canceled", false); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &tasks{cfg: r.t.cfg, db: r.db, audit: r.t.audit, query: r.t.query, noWatch: true}
+	restarted.resume()
+	for _, k := range []string{c, g} {
+		var why sql.NullString
+		for i := 0; i < 100 && !why.Valid; i++ {
+			time.Sleep(50 * time.Millisecond)
+			r.db.QueryRow(`SELECT end_reason FROM task_registry WHERE task=?`, k).Scan(&why)
+		}
+		if why.String != "parent_stopped" {
+			t.Fatalf("%s 5 s after resume: end_reason %q, want parent_stopped", k, why.String)
+		}
+	}
+}
+
+// #222 R184: task.stop's records wait in rootd.db until auditd ACKs them. With auditd down at the stop none is lost: a
+// restarted rootd sends them in order once auditd is back, each once. A record auditd refuses for now (disk-full mode)
+// stays and doesn't hold back the ones after it; one it refuses for good is dropped.
+func TestStopRecordsKept(t *testing.T) {
+	r := newRig(t)
+	id := ids.New(ids.Task)
+	if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
+		t.Fatalf("start: %v", rep)
+	}
+	up := func(b bool) { r.mu.Lock(); r.auditUp = b; r.mu.Unlock() }
+	up(false)
+	r.reset()
+	r.t.probeFailed(id, "route") // agentboxd's task.stop{probe}
+	if rep := r.t.stop(id, "failed"); rep["ok"] != true {
+		t.Fatalf("stop: %v", rep)
+	}
+	time.Sleep(200 * time.Millisecond) // the sends, which fail
+	up(true)
+	restarted := &tasks{cfg: r.t.cfg, db: r.db, audit: r.t.audit, query: r.t.query, noWatch: true}
+	restarted.resume()
+	want := []string{"ALERT", "WITNESS", "WRITER_DEL"}
+	for i := 0; i < 100 && len(r.recs()) < len(want); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	recs := r.recs()
+	if !slices.Equal(r.types(), want) || recs[0]["reason"] != "TASK_ISOLATION_PROBE" || recs[1]["task"] != id || recs[2]["holder"] != "task:"+id {
+		t.Fatalf("records after the restart: %v", recs)
+	}
+	restarted.resume()
+	time.Sleep(200 * time.Millisecond)
+	if got := r.types(); len(got) != len(want) {
+		t.Fatalf("sent again: %v", got)
+	}
+
+	// disk-full mode refuses the ALERT and the WITNESS for now, and a bad record for good; the WRITER_DEL behind them goes
+	r.reset()
+	nack := map[string]string{"ALERT": "DISK_FULL", "WITNESS": "DISK_FULL", "BOGUS": "BAD_RECORD"}
+	restarted.audit = func(m map[string]any) error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if c := nack[m["type"].(string)]; c != "" {
+			return &auditNACK{c, ""}
+		}
+		r.records = append(r.records, m)
+		return nil
+	}
+	id = ids.New(ids.Task)
+	if rep := restarted.start(id, "claude", "daemon"); rep["ok"] != true {
+		t.Fatalf("start: %v", rep)
+	}
+	restarted.auditLater(map[string]any{"type": "BOGUS"})
+	restarted.probeFailed(id, "route")
+	restarted.stop(id, "failed")
+	queued := func() (n int) { r.db.QueryRow(`SELECT count(*) FROM audit_outbox`).Scan(&n); return }
+	for i := 0; i < 100 && (len(r.recs()) < 3 || queued() > 2); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := r.types(); !slices.Equal(got, []string{"WRITER_ADD", "TAINT", "WRITER_DEL"}) || queued() != 2 {
+		t.Fatalf("in disk-full mode: sent %v, %d queued", got, queued())
+	}
+	r.mu.Lock()
+	nack = nil // auditd has room again
+	r.mu.Unlock()
+	restarted.resume()
+	for i := 0; i < 100 && queued() > 0; i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := r.types(); !slices.Equal(got, []string{"WRITER_ADD", "TAINT", "WRITER_DEL", "ALERT", "WITNESS"}) {
+		t.Fatalf("after disk-full mode: %v", got)
+	}
+}
+
+// #222 R186: task.stop's podman rm backup runs in a unit that systemd stops by itself. RuntimeMaxSec bounds it: a simple
+// unit counts as started right after its fork, so TimeoutStartSec never did. TimeoutStopSec=1 sends the SIGKILL 1 s
+// after the SIGTERM, not 90 s. Killing the systemd-run client alone would leave the unit running.
+func TestRunAsBounded(t *testing.T) {
+	bin := t.TempDir()
+	out := filepath.Join(bin, "argv")
+	if err := os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >'"+out+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := DefaultTaskConfig().RunAs(70001, []string{"HOME=/h"}, "podman", "rm", "task-x"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--uid=70001 --wait --collect --quiet -p RuntimeMaxSec=4 -p TimeoutStopSec=1 -E HOME=/h podman rm task-x"
+	if got := strings.Join(strings.Fields(string(b)), " "); got != want {
+		t.Fatalf("systemd-run %s\nwant         %s", got, want)
+	}
+}
+
+// #222 R187: rootd reads at most 1 MiB of a reply line, its newline included, from a service and from auditd. A longer
+// one fails the call at once with "reply over 1 MiB": it is never read whole, and the call doesn't wait for its deadline.
+func TestReplyCap(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "rd") // short: a socket path holds 104 bytes on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	old := svcDir
+	svcDir = dir
+	t.Cleanup(func() { svcDir = old })
+	sock := filepath.Join(dir, "svc-x.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	var size atomic.Int64 // the next reply line's length, its newline not included
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				if _, err := bufio.NewReader(c).ReadBytes('\n'); err != nil {
+					return
+				}
+				head, tail := `{"ok":true,"pad":"`, `"}`
+				c.Write([]byte(head + strings.Repeat("a", int(size.Load())-len(head)-len(tail)) + tail + "\n"))
+				io.Copy(io.Discard, c) // the connection stays open: only the cap ends the read
+			}()
+		}
+	}()
+	calls := map[string]func() error{
+		"svcCallFor": func() error { _, err := svcCallFor("x", map[string]any{"call": "list"}, 10*time.Second); return err },
+		"auditSend":  func() error { return auditSend(sock, map[string]any{"type": "WRITER_DEL", "holder": "task:x"}) },
+		"auditQuery": func() error { _, err := auditQuery(sock, map[string]any{"type": "taint.get"}); return err },
+		"auditCall":  func() error { _, err := auditCall(sock, map[string]any{"type": "op.get"}); return err },
+	}
+	for name, call := range calls {
+		size.Store(1<<20 - 1)
+		if err := call(); err != nil {
+			t.Errorf("%s: a reply line of 1 MiB - 1: %v", name, err)
+		}
+		size.Store(1<<20 + 1)
+		t0 := time.Now()
+		if err := call(); err == nil || !strings.Contains(err.Error(), "reply over 1 MiB") || time.Since(t0) > 2*time.Second {
+			t.Errorf("%s: a reply line of 1 MiB + 1: %v after %v", name, err, time.Since(t0))
+		}
+	}
+}
+
+// #222 R184: the audit outbox is bounded, as the alert outbox is, so task.stop{probe} repeated while auditd is down
+// can't fill rootd.db. A WRITER_DEL always goes in: it comes once per task, with the end of its row.
+func TestAuditOutboxBounded(t *testing.T) {
+	r := newRig(t)
+	for i := 0; i < auditMax; i++ {
+		if err := queueAudit(r.db, map[string]any{"type": "ALERT", "reason": "TASK_ISOLATION_PROBE"}); err != nil {
+			t.Fatalf("record %d of %d: %v", i+1, auditMax, err)
+		}
+	}
+	if err := queueAudit(r.db, map[string]any{"type": "ALERT", "reason": "TASK_ISOLATION_PROBE"}); err == nil {
+		t.Fatal("a full audit outbox took another ALERT")
+	}
+	if err := queueAudit(r.db, map[string]any{"type": "WRITER_DEL", "holder": "task:x"}); err != nil {
+		t.Fatalf("a full audit outbox refused a WRITER_DEL: %v", err)
 	}
 }

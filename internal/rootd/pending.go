@@ -1007,8 +1007,12 @@ func auditCall(sock string, rec map[string]any) (map[string]any, error) {
 	if _, err := c.Write(append(b, '\n')); err != nil {
 		return nil, err
 	}
+	line, err := readReply(c)
+	if err != nil {
+		return nil, err
+	}
 	var m map[string]any
-	if err := json.NewDecoder(c).Decode(&m); err != nil {
+	if err := json.Unmarshal(line, &m); err != nil {
 		return nil, err
 	}
 	return m, nil

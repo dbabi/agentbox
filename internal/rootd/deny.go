@@ -128,7 +128,10 @@ var resolveCodes = map[string][2]string{
 }
 
 // denyRecord is the DENY record for one window (§9): the broker is the enforcer, the entry is the subject (fields that
-// fail their grammar are dropped, so auditd's schema check passes), and the address and check stay in detail.
+// fail their grammar are dropped, so auditd's schema check passes), and the address and check stay in detail. last is
+// first plus the window's span on the monotonic clock, never less: a backward clock step, or two refusals that read the
+// clock in one order and queue in the other, can give the last refusal an earlier wall clock, and auditd refuses a
+// record whose last is before its first (#222).
 func denyRecord(k denyKey, w *denyWin) map[string]any {
 	c, ok := resolveCodes[k.code]
 	if !ok {
@@ -137,7 +140,7 @@ func denyRecord(k denyKey, w *denyWin) map[string]any {
 	host, port, _ := strings.Cut(k.entry, ":")
 	p, _ := strconv.ParseInt(port, 10, 64)
 	r := map[string]any{"type": "DENY", "id": w.id, "by": k.svc, "code": c[0], "detail": trunc(w.detail, 1024),
-		"count": w.n, "first": w.first.UnixMilli(), "last": w.last.UnixMilli()}
+		"count": w.n, "first": w.first.UnixMilli(), "last": w.first.UnixMilli() + max(0, w.last.Sub(w.first).Milliseconds())}
 	if c[1] != "" {
 		r["what"] = c[1]
 	}
