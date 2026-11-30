@@ -57,6 +57,25 @@ func TestValidate(t *testing.T) {
 			{"type":"function_call","call_id":"c1","name":"wait","namespace":"functions","arguments":"{}"}]}`},
 		{"responses input_file with file_data", resp, `{"model":"gpt-5.5","input":[{"role":"user","content":[{"type":"input_file","file_data":"data:application/pdf;base64,JVBE","filename":"a.pdf"},
 			{"type":"input_image","image_url":"data:image/png;base64,iVBO"}]}]}`},
+		// #364: what Codex 0.171 sends back from a reasoning model's turn. A reasoning item that came without content
+		// (or encrypted content) goes back with null there; models from gpt-5.3-codex on give assistant messages a
+		// phase, which Codex keeps; and multi-agent v2 mail (a sub-agent's task, its final answer) is an agent_message.
+		{"Codex 0.171 replays reasoning items that came without content or encrypted content", resp, `{"model":"gpt-6.2-sol","stream":true,"store":false,
+			"reasoning":{"effort":"low","context":"all_turns"},"include":["reasoning.encrypted_content"],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},
+			{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"Run it."}],"content":null,"encrypted_content":"gAAA"},
+			{"type":"custom_tool_call","id":"ctc_1","call_id":"c1","name":"exec","namespace":"functions","input":"text(\"hi\")","status":"completed"},
+			{"type":"custom_tool_call_output","call_id":"c1","output":"hi"},{"type":"reasoning","summary":[],"content":null,"encrypted_content":null}]}`},
+		{"Codex 0.171 replays phased assistant messages", resp, `{"model":"gpt-6.2-sol","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},
+			{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Running it.","annotations":[]}],"phase":"commentary"},
+			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"So far."}],"phase":"partial_answer"},
+			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}],"phase":"final_answer"}]}`},
+		{"Codex multi-agent v2 mail: a sub-agent's task, plain and encrypted, and its final answer to the parent", resp, `{"model":"gpt-6.2-sol","input":[
+			{"type":"agent_message","author":"/root","recipient":"/root/worker","content":[{"type":"input_text","text":"Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\nsay hi"}]},
+			{"type":"agent_message","id":"am_1","author":"/root","recipient":"/root/worker","content":[{"type":"input_text","text":"Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\n"},
+			{"type":"encrypted_content","encrypted_content":"gAAA"}]},
+			{"type":"agent_message","author":"/root/worker","recipient":"/root","content":[{"type":"input_text","text":"Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/worker\nPayload:\nhi"}]}]}`},
+		{"reasoning effort max", resp, `{"model":"gpt-6.2-sol","input":"hi","reasoning":{"effort":"max"}}`},
+		{"chat reasoning_effort max", chat, `{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"max"}`},
 	} {
 		if _, r := validate(c.ep, []byte(c.body), nil); r != nil {
 			t.Errorf("%s: refused: %+v", c.name, *r)
@@ -104,6 +123,18 @@ func TestValidate(t *testing.T) {
 			"/output_config/speed", "output_config.speed: Extra inputs are not permitted"},
 		{"a repeated key", `{"model":"claude-opus-5-5","model":"x","max_tokens":1,"messages":[]}`, msgs, "field", "/", ""},
 		{"n above 1", `{"model":"gpt-5.4-mini","messages":[],"n":4}`, chat, "field", "/n", "n: only 1 is allowed"},
+		{"a phase outside the vocabulary", `{"model":"gpt-5.5","input":[{"type":"message","role":"assistant","content":[],"phase":"draft"}]}`, resp, "field",
+			"/input/0/phase", "input.0.phase: Input should be commentary, partial_answer, final_answer"},
+		{"reasoning content that is no list", `{"model":"gpt-5.5","input":[{"type":"reasoning","summary":[],"content":"x"}]}`, resp, "field", "/input/0/content",
+			"input.0.content: Input should be a valid list"},
+		{"an agent_message part outside its two types", `{"model":"gpt-5.5","input":[{"type":"agent_message","author":"/root","recipient":"/root/w",
+			"content":[{"type":"input_image","image_url":"data:image/png;base64,iVBO"}]}]}`, resp, "block_type", "/input/0/content/0/type", ""},
+		{"a URL in an agent_message", `{"model":"gpt-5.5","input":[{"type":"agent_message","author":"/root","recipient":"/root/w",
+			"content":[{"type":"input_text","text":"x","url":"https://x.example"}]}]}`, resp, "url_field", "/input/0/content/0/url", ""},
+		{"an agent_message key outside its schema", `{"model":"gpt-5.5","input":[{"type":"agent_message","author":"/root","recipient":"/root/w","content":[],
+			"internal_chat_message_metadata_passthrough":{}}]}`, resp, "field", "/input/0/internal_chat_message_metadata_passthrough",
+			"input.0.internal_chat_message_metadata_passthrough: Extra inputs are not permitted"},
+		{"Codex's ultra, which it resolves before it sends", `{"model":"gpt-6.2-sol","input":"hi","reasoning":{"effort":"ultra"}}`, resp, "field", "/reasoning/effort", ""},
 	} {
 		_, r := validate(c.ep, []byte(c.body), nil)
 		if r == nil {

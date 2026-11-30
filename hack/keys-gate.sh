@@ -24,7 +24,10 @@
 #                /run/credentials); URL images, URL PDFs, mcp_servers and an http image_url each get 403 in the
 #                vendor envelope and reach no vendor; Claude Code and Codex tasks each take one tool turn (the
 #                stand-in answers the first request with a tool call), run with 0 rejections, and their requests
-#                reach the vendor with the key (their bodies go to the replay corpus, TestReplay), and with
+#                reach the vendor with the key (their bodies go to the replay corpus, TestReplay); the stand-in
+#                answers Codex as a reasoning model (a reasoning item without content, phased messages) and has it
+#                spawn a sub-agent, and keys passes what Codex sends back: the reasoning items with "content": null,
+#                the phases, and the sub-agent's task and answer as agent_message items (#364); and with
 #                HTTPS_PROXY and NO_PROXY set they send the proxy no request (C-G3: none for 127.0.0.1); a beta
 #                that keys refuses (AGENTBOX_TEST_KEYS_DENY_BETA) gets capability_rejected, Claude Code retries
 #                without it and the task completes; the key echoed in a 400, an SSE event, split across chunks,
@@ -551,6 +554,13 @@ check "the audit chain verifies" '$B audit verify'
 check "no task is left live" '[ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ]'
 echo "fails=$fails"
 EOF
+  # #364: the stand-in records only what keys forwarded; Codex serializes an agent_message's author before its recipient
+  if grep -qF '"content":null' "$K/requests.jsonl" && grep -qF '"phase":"commentary"' "$K/requests.jsonl" &&
+    grep -qF '"author":"/root","recipient":"/root/worker"' "$K/requests.jsonl" && grep -qF '"author":"/root/worker","recipient":"/root"' "$K/requests.jsonl"; then
+    log "PASS #18 through keys, Codex sent back reasoning items with content null and phased messages, and its sub-agent got its task and answered as agent_message items"
+  else
+    log "FAIL #18 the vendor got no Codex request with a reasoning item with content null, a phased message, or the sub-agent's task or answer (see $K/requests.jsonl)"
+  fi
   reboot_vm
   guest <<'EOF'
 fails=0

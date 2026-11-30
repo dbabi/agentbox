@@ -4,7 +4,8 @@
 // injected key on every request, and logs each request with that verdict, never the key. Under /_ctl/<token>/ the
 // gate sets the keys it accepts (a rotation revokes the old one) and reads the log. A GATE-MODE:<mode> marker in a
 // request body picks a hostile reply instead (see reply). A CLI's first turn gets a tool call (see toolTurn), so the
-// replay corpus holds a tool turn of each CLI. Test fixture: never shipped.
+// replay corpus holds a tool turn of each CLI; OpenAI replies come as a reasoning model's (see responses), and Codex
+// spawns a sub-agent, so the corpus also holds what Codex sends back from those. Test fixture: never shipped.
 //
 //	upstream -listen 127.0.0.1:7901 -token HEX -out DIR [-keys anthropic=K1,openai=K2] [-record FILE]   over TLS
 //	upstream -listen 127.0.0.1:7901 -plain [-record FILE]                                             plain HTTP
@@ -339,9 +340,11 @@ type call struct {
 
 // toolTurn is the tool call for a streamed CLI request that offers the tools below and has no output of that call
 // yet: Claude Code's Bash, after a thinking block with a signature; Codex 0.171's custom exec (code mode), then its
-// function wait, or, for a Codex with plain function tools, exec_command, shell_command or shell. The CLI runs each
-// (or refuses it) and sends the output back, so its next request holds the tool_use, tool_result and thinking, or the
-// custom_tool_call, function_call and their outputs. It is nil for anything else: the gate's own requests get text.
+// function wait, then a sub-agent (multi-agent v2 spawn_agent) and a wait_agent for its mail, or, for a Codex with
+// plain function tools, exec_command, shell_command or shell. The CLI runs each (or refuses it) and sends the output
+// back, so its next request holds the tool_use, tool_result and thinking, or the custom_tool_call, function_call and
+// their outputs; the sub-agent's request holds its task, and the parent's last request the sub-agent's answer, as
+// agent_message items. It is nil for anything else: the gate's own requests, and the sub-agent, get text.
 func toolTurn(vendor, p string, body []byte, mode string) *call {
 	var req struct {
 		Stream   bool              `json:"stream"`
@@ -400,7 +403,9 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 		}
 		var in bytes.Buffer
 		json.Compact(&in, req.Input)
-		ran := func(kind string) bool { return strings.Contains(in.String(), `"type":"`+kind+`"`) }
+		has := func(s string) bool { return strings.Contains(in.String(), s) }
+		ran := func(kind string) bool { return has(`"type":"` + kind + `"`) }
+		called := func(name string) bool { return has(`"call_id":"call_gate_` + name + `"`) }
 		pick := func(name string, custom bool, args string) *call {
 			for _, f := range found {
 				if f.name == name && f.custom == custom {
@@ -412,10 +417,16 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 		}
 		if c := pick("exec", true, `text("hi")`); c != nil { // code mode: exec, then a wait on a cell that is no more
 			switch {
+			case has(`"recipient":"/root/`): // a sub-agent's thread: its text answer goes to its parent as mail
+				return nil
 			case !ran("custom_tool_call_output"):
 				return c
-			case !ran("function_call_output"):
+			case !called("wait"):
 				return pick("wait", false, `{"cell_id":"1","yield_time_ms":1000}`)
+			case !called("spawn_agent"): // a sub-agent with a task and none of this thread's turns
+				return pick("spawn_agent", false, `{"task_name":"worker","message":"Say hi.","fork_turns":"none"}`)
+			case !ran("agent_message") && !called("wait_agent"): // its answer comes back as mail
+				return pick("wait_agent", false, `{"timeout_ms":30000}`)
 			}
 			return nil
 		}
@@ -515,10 +526,18 @@ func (s *state) anthropic(w http.ResponseWriter, model string, stream bool, n in
 	e.event("message_stop", map[string]any{"type": "message_stop"})
 }
 
+// responses answers as a reasoning model does: a reasoning item first, with a summary and encrypted content but no
+// content, which Codex sends back with "content": null; then a message with a phase (commentary before a tool call,
+// final_answer otherwise), which Codex sends back with it.
 func (s *state) responses(w http.ResponseWriter, model string, stream bool, n int, text, mode, key string, tool *call) {
 	in, out := n/4+1, len(text)/4+1
-	msg := map[string]any{"id": "msg_gate", "type": "message", "status": "completed", "role": "assistant",
-		"content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}}}
+	rs := map[string]any{"id": "rs_gate", "type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "Answer."}},
+		"encrypted_content": base64.StdEncoding.EncodeToString([]byte("agentbox keys gate reasoning"))}
+	message := func(id, phase, t string) map[string]any {
+		return map[string]any{"id": id, "type": "message", "status": "completed", "role": "assistant", "phase": phase,
+			"content": []any{map[string]any{"type": "output_text", "text": t, "annotations": []any{}}}}
+	}
+	msg := message("msg_gate", "final_answer", text)
 	usage := map[string]any{"input_tokens": in, "input_tokens_details": map[string]any{"cached_tokens": 0}, "output_tokens": out,
 		"output_tokens_details": map[string]any{"reasoning_tokens": 0}, "total_tokens": in + out}
 	resp := func(status string, output []any, u any) map[string]any {
@@ -527,7 +546,7 @@ func (s *state) responses(w http.ResponseWriter, model string, stream bool, n in
 	}
 	if !stream {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(resp("completed", []any{msg}, usage))
+		json.NewEncoder(w).Encode(resp("completed", []any{rs, msg}, usage))
 		return
 	}
 	e := start(w)
@@ -538,7 +557,12 @@ func (s *state) responses(w http.ResponseWriter, model string, stream bool, n in
 		e.event(name, v)
 	}
 	ev("response.created", map[string]any{"response": resp("in_progress", []any{}, nil)})
+	ev("response.output_item.added", map[string]any{"output_index": 0, "item": map[string]any{"id": "rs_gate", "type": "reasoning", "summary": []any{}}})
+	ev("response.output_item.done", map[string]any{"output_index": 0, "item": rs})
 	if tool != nil {
+		pre := message("msg_gate_pre", "commentary", "Calling "+tool.name+".")
+		ev("response.output_item.added", map[string]any{"output_index": 1, "item": pre})
+		ev("response.output_item.done", map[string]any{"output_index": 1, "item": pre})
 		typ, field, delta := "function_call", "arguments", "response.function_call_arguments"
 		if tool.custom {
 			typ, field, delta = "custom_tool_call", "input", "response.custom_tool_call_input"
@@ -551,28 +575,28 @@ func (s *state) responses(w http.ResponseWriter, model string, stream bool, n in
 			return m
 		}
 		fc := item("completed", tool.args)
-		ev("response.output_item.added", map[string]any{"output_index": 0, "item": item("in_progress", "")})
-		ev(delta+".delta", map[string]any{"item_id": fc["id"], "output_index": 0, "delta": tool.args})
-		ev(delta+".done", map[string]any{"item_id": fc["id"], "output_index": 0, field: tool.args})
-		ev("response.output_item.done", map[string]any{"output_index": 0, "item": fc})
-		ev("response.completed", map[string]any{"response": resp("completed", []any{fc}, usage)})
+		ev("response.output_item.added", map[string]any{"output_index": 2, "item": item("in_progress", "")})
+		ev(delta+".delta", map[string]any{"item_id": fc["id"], "output_index": 2, "delta": tool.args})
+		ev(delta+".done", map[string]any{"item_id": fc["id"], "output_index": 2, field: tool.args})
+		ev("response.output_item.done", map[string]any{"output_index": 2, "item": fc})
+		ev("response.completed", map[string]any{"response": resp("completed", []any{rs, pre, fc}, usage)})
 		return
 	}
-	ev("response.output_item.added", map[string]any{"output_index": 0, "item": map[string]any{"id": "msg_gate", "type": "message",
-		"status": "in_progress", "role": "assistant", "content": []any{}}})
-	ev("response.content_part.added", map[string]any{"item_id": "msg_gate", "output_index": 0, "content_index": 0,
+	ev("response.output_item.added", map[string]any{"output_index": 1, "item": map[string]any{"id": "msg_gate", "type": "message",
+		"status": "in_progress", "role": "assistant", "phase": "final_answer", "content": []any{}}})
+	ev("response.content_part.added", map[string]any{"item_id": "msg_gate", "output_index": 1, "content_index": 0,
 		"part": map[string]any{"type": "output_text", "text": "", "annotations": []any{}}})
 	if mode == "echo-split" {
 		half := len(key) / 2
-		e.raw(`event: response.output_text.delta` + "\n" + `data: {"type":"response.output_text.delta","item_id":"msg_gate","output_index":0,"content_index":0,"delta":"split ` + key[:half])
+		e.raw(`event: response.output_text.delta` + "\n" + `data: {"type":"response.output_text.delta","item_id":"msg_gate","output_index":1,"content_index":0,"delta":"split ` + key[:half])
 		time.Sleep(200 * time.Millisecond)
 		e.raw(key[half:] + `"}` + "\n\n")
 	} else {
-		ev("response.output_text.delta", map[string]any{"item_id": "msg_gate", "output_index": 0, "content_index": 0, "delta": text})
+		ev("response.output_text.delta", map[string]any{"item_id": "msg_gate", "output_index": 1, "content_index": 0, "delta": text})
 	}
-	ev("response.output_text.done", map[string]any{"item_id": "msg_gate", "output_index": 0, "content_index": 0, "text": text})
-	ev("response.output_item.done", map[string]any{"output_index": 0, "item": msg})
-	ev("response.completed", map[string]any{"response": resp("completed", []any{msg}, usage)})
+	ev("response.output_text.done", map[string]any{"item_id": "msg_gate", "output_index": 1, "content_index": 0, "text": text})
+	ev("response.output_item.done", map[string]any{"output_index": 1, "item": msg})
+	ev("response.completed", map[string]any{"response": resp("completed", []any{rs, msg}, usage)})
 }
 
 func chat(w http.ResponseWriter, model string, n int, text string) {
