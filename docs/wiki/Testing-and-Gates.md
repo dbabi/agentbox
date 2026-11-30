@@ -57,7 +57,7 @@ What they check:
 |---|---|
 | `internal/seed` | The seed's input rules: what it accepts and what it refuses. The rendered seed for every mode and boot type. The seed's shell pieces, run under `dash` with fake tools: the disk guard, the GRUB script `09_agentbox`, the commit deadline, driver detection, the kernel swap. The seeds for all three modes and both boot types pass `hack/verify-seed.py`. |
 | `internal/recovery` | Recovery key generation: it refuses an output directory that another user could change, syncs `recovery.key` and its directory entry before it creates `recovery.pub`, and leaves no file when a write or sync fails. Weak, malformed and over-16384-bit public keys are refused. Encryption and decryption round-trip, including through `openssl`. |
-| `internal/rootd/gens` | Generation logic: numbering, GRUB entries and grubenv, kernel order, retention, the fstab rewrite, initrd checks, plan parsing and the plan hash. |
+| `internal/rootd/gens` | Generation logic: numbering, GRUB entries and grubenv, kernel order, retention, the fstab rewrite, initrd checks, plan parsing and the plan hash. The initrd gate's mode comes from the open LUKS root, never from `/etc/crypttab`. A plan moves into its directory only under the `os` lock, so a plan of the same change keeps the first copy. |
 | `internal/fw` | The rendered ruleset, the table hash and the per-set comparisons that `fwcheck` makes, the refill script, the reserved-ports check, a wall-clock step between writes, and that each broker unit, once it exists, hides systemd-resolved. |
 | `internal/audit` | auditd: the hash chain, segment rotation and sealing, torn tails, clock steps, crashes at each seal step, disk-full mode, taint epochs and write rules, which producer may send each record, refused descriptor passing, the checks on denial records and audit classes, and `audit verify`. On Linux, the tests that need `chattr` skip unless they run with `CAP_LINUX_IMMUTABLE`. |
 | `internal/rootd`, `internal/rootd/resolve`, `internal/rootd/quota`, `internal/rootd/nl` | rootd: audited egress edits, one at a time and matched on the parsed entry, the fixed port pairs and throttled denial records; the resolver's refusal rules (private, special-purpose and NAT64-wrapped answers, the route check); the quota limits and `btrfs qgroup show` parsing; the netlink messages for sets and conntrack. Task start and stop, the rule that an attach and a task of one agent exclude each other, the task block that survives a restart, and `rootd.db`'s mode and STRICT tables. The alert queue: an alert ntfy refused survives a restart and goes out later, one that keeps failing doesn't hold back the rest, and the queue is bounded. |
@@ -326,14 +326,16 @@ The first argument is the encryption mode. `uefi` or `bios` may come next. Then 
 | `install` | Runs the install gate (`hack/gate.sh`) for the same mode and VM. Copies its check lines. |
 | `setup` | Sets the commit deadline to `DEADLINE` seconds for later boots. Then checks the boot mode and what firstboot left: the release, the health timer, the committed generation, the armed deadline. |
 | `cycles` | Three real applies. Generation 2 removes the newest kernel. Generation 3 brings it back with systemd upgraded, and its initrd is built inside the offline container. Generation 4 prunes generation 1. Once Linux has freed it, health has rootd check the disk quota counts, and a writer in a test quota group gets `EDQUOT` at its limit right away. Then the current generation cold-boots, the previous one boots once, and the deadline returns the box to current. Health prints its alert at each run on the previous generation, and sends it to ntfy once. |
-| `breaks` | Six broken trials and an emptied grubenv (list below). Each must fall back with no console input. |
+| `breaks` | A build that the initrd gate must refuse, six broken trials and an emptied grubenv (list below). Each trial must fall back with no console input. |
 | `cuts` | Power cuts during an apply, a split grubenv, a failed `next_entry` write, then one apply replayed write by write (list below). Needs the podman machine. |
 
 Every `os plan` in these gates also checks that apt ran none of the box's update hooks.
 
 Before `cycles` upgrades systemd, the gate moves every installed systemd binary one archive version back, in place. That is a test fixture, so that the gate has a real upgrade to apply. `os apply` itself never downgrades.
 
-The `breaks` scenario builds each trial with `os apply`, then breaks it:
+The `breaks` scenario first has the build itself make a bad initrd. A dracut setting in the running generation, which the build copies, leaves clevis out (btrfs, in `none` mode). A kernel reinstall then rebuilds the initrd in the offline container. The running `/etc/crypttab` separates the `croot` fields with a tab, which crypttab allows. The initrd gate must refuse the build. `os apply` must fail, name the missing files and alert once. It must leave no subvolume, boot directory, `grub.cfg` entry, `next_entry` or pending trial.
+
+Then it builds each trial with `os apply`, and breaks it:
 
 1. **GRUB.** The trial's kernel is deleted. GRUB boots the committed entry in the same boot. Health then drops the broken entry from `grub.cfg`. Next, `os apply` must refuse to prune a generation that a kept fstab still binds, and delete nothing.
 2. **initrd.** clevis is removed from the trial's initrd (btrfs, in `none` mode). The boot fails in the initramfs, and the box reboots.
@@ -368,6 +370,7 @@ Details:
 
 - The whole `os.apply` path works on an installed Ubuntu box: plan, offline build, initrd gate, one-time boot, health commit, retention.
 - A kernel and systemd change commits. Its initrd is built inside the offline container, and LUKS unlocks from it.
+- The initrd gate refuses a build whose own initrd lacks clevis, or btrfs in `none` mode, before any reboot.
 - Each injected break falls back to the committed generation with no console input. The failed trial is recorded.
 - A power cut at any of these six moments leaves a box that boots the committed generation, or the complete trial: five points during `os apply`, plus one right after it returns.
 - In the logged apply, every write to `/bootpart` left GRUB a bootable entry.

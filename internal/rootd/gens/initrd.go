@@ -8,7 +8,7 @@ import (
 
 // Mode is what the initrd gate requires of every initrd in a new generation (§3.3 step 4).
 type Mode struct {
-	Encrypted bool     // root on LUKS (crypttab has croot)
+	Encrypted bool     // root on LUKS (croot is open)
 	Tang      bool     // the clevis binding has a tang pin, under sss with the tpm2 pin (tpm2+tang mode)
 	Drivers   []string // add_drivers and force_drivers recorded at install, unless built into this kernel (file base names)
 }
@@ -18,7 +18,7 @@ func InitrdProblems(list, crypttab string, m Mode) []string {
 	var miss []string
 	need := []string{"btrfs.ko"}
 	if m.Encrypted {
-		if !hasLinePrefix(crypttab, "croot ") {
+		if !hasCroot(crypttab) {
 			miss = append(miss, "etc/crypttab has no croot line")
 		}
 		// both encrypted modes bind a tpm2 pin: alone, or with a tang pin under sss
@@ -56,9 +56,11 @@ func initrdFiles(list string) map[string]bool {
 	return have
 }
 
-func hasLinePrefix(s, p string) bool {
-	for _, l := range strings.Split(s, "\n") {
-		if strings.HasPrefix(l, p) {
+// hasCroot says whether a crypttab has a croot line. crypttab(5) splits fields on any whitespace, and a # line or a
+// blank one has no croot field.
+func hasCroot(crypttab string) bool {
+	for _, l := range strings.Split(crypttab, "\n") {
+		if f := strings.Fields(l); len(f) > 0 && f[0] == "croot" {
 			return true
 		}
 	}

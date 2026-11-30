@@ -1,10 +1,13 @@
 package gens
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 )
 
@@ -246,5 +249,58 @@ func TestPlanHash(t *testing.T) {
 	inner[0].Version = "14ubuntu6.4"
 	if SameActions(inner, acts) || SameActions(acts[1:], acts) {
 		t.Error("SameActions accepted a different closure")
+	}
+}
+
+// TestPublishWaitsForTheLock: plan B of the same closure read the plan dir's slot before plan A renamed its dir there,
+// and removed it after: A's dir, printed for approval and perhaps under an apply, was gone (#215). publish holds the
+// os lock from that read to its rename, so B waits for A and then keeps A's copy.
+func TestPublishWaitsForTheLock(t *testing.T) {
+	d := t.TempDir()
+	saved := lockPath
+	t.Cleanup(func() { lockPath = saved })
+	lockPath = filepath.Join(d, "os", "lock")
+	b := []byte("{\"baseGen\": \"gen-1\"}\n")
+	work := func(name string) string { // a finished work dir: plan.json and one .deb named for its plan
+		w := filepath.Join(d, name)
+		if err := os.MkdirAll(filepath.Join(w, "debs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(w, "plan.json"), b, 0o644)
+		os.WriteFile(filepath.Join(w, "debs", name+".deb"), nil, 0o644)
+		return w
+	}
+	dst := filepath.Join(d, "debs", Hash(b))
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	if err := publish(work("first"), dst, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "debs", "first.deb")); err != nil {
+		t.Fatalf("a first plan is not in its dir: %v", err)
+	}
+	os.RemoveAll(dst)
+
+	wA, wB := work("a"), work("b")
+	unlock, err := Lock(true) // plan A, between its read and its rename
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- publish(wB, dst, b) }()
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("plan B published while plan A held the os lock (%v)", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := os.Rename(wA, dst); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "debs", "a.deb")); err != nil {
+		t.Errorf("plan B removed the dir plan A published: %v", err)
 	}
 }

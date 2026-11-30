@@ -248,7 +248,7 @@ It prints one progress line per step:
 | `os: nspawn: apt-get install` | apt installs the approved `.deb` files, checked again by SHA-256. The container has no network and a fixed private user-ID range. It sees the new generation's root and boot directory; the `.deb` files and package lists are read-only. Service starts are blocked, and `update-grub` and `grub-install` are diverted to no-ops. |
 | `os: scaffolding check` | Those blockers must be gone. The installed packages must equal the plan's end state. |
 | `os: name check` | Every file name in the new boot directory must match `[0-9A-Za-z.+~_-]`. |
-| `os: initrd gate` | Every kernel's initrd must hold `btrfs.ko` and the disk and watchdog drivers recorded at install. The encrypted modes also need the `croot` line in `etc/crypttab`, `clevis-luks-askpass`, `systemd-cryptsetup` and `clevis-decrypt-tpm2`. `tpm2+tang` also needs `clevis-decrypt-sss` and `clevis-decrypt-tang`. Each must be a file of that name. A module may have a compression suffix, such as `.zst`. A systemd unit or a link of the same name does not count. |
+| `os: initrd gate` | Every kernel's initrd must hold `btrfs.ko` and the disk and watchdog drivers recorded at install. The box is in an encrypted mode while its root's LUKS mapping, `croot`, is open, whatever `/etc/crypttab` says. Those modes also need a `croot` line in the initrd's `etc/crypttab`, `clevis-luks-askpass`, `systemd-cryptsetup` and `clevis-decrypt-tpm2`. `tpm2+tang` also needs `clevis-decrypt-sss` and `clevis-decrypt-tang`. Each must be a file of that name. A module may have a compression suffix, such as `.zst`. A systemd unit or a link of the same name does not count. |
 | `os: update-grub` | `grub.cfg` is regenerated and must list the new entry. It is made from the running generation's GRUB settings, so the trial boots with those. |
 | `os: boot once: <entry>` | Everything is flushed to disk, the pending trial is recorded, and `next_entry` is set. |
 
@@ -287,7 +287,7 @@ Errors you may see. Each one starts with `agentbox: `.
 | `ALERT: retention refused: kept gen-K's fstab still binds /bootpart/agentbox/gens/gen-D` | A kept generation's fstab still mounts a boot directory that retention would delete. Nothing was deleted. Remove the extra line that mounts that boot directory. If gen-K is the running generation, its fstab is `/etc/fstab`. For any other generation, its fstab is `etc/fstab` inside the `@gen-K` subvolume, which is not mounted on the box. Do not delete a `/boot` line: it must point at gen-K's own boot directory, `/bootpart/agentbox/gens/gen-K`. Then run `os apply` again. |
 | `... <entry> stays pending: the next boot tries it once or falls back` | Setting `next_entry` failed after the new value may have reached the disk. The trial stays pending. |
 
-`os apply` and `os mark-last-good` wait while another `os` command holds the lock.
+`os apply` and `os mark-last-good` wait while another `os` command holds the lock. So does `os plan`, but only for its last step: moving the finished plan into its directory.
 
 ### Step 3: the trial boot
 
@@ -372,7 +372,7 @@ No path back needs console input.
 
 Times are from QEMU VMs, at the time of writing. The gates shorten the commit deadline to 300 s.
 The amd64 BIOS VM runs under software emulation and took longer, for example 70 s for the GRUB case.
-The initrd gate stops a build whose initrd lacks these files, before any reboot. The gates break an initrd on purpose, after the build, to test these paths.
+The initrd gate stops a build whose initrd lacks these files, before any reboot. The gates break an initrd on purpose, after the build, to test these paths. They also have a build make an initrd without clevis, or without btrfs in `none` mode, and check that the gate refuses it.
 
 The watchdog driver is detected at install. A box with no hardware watchdog uses `softdog`, which cannot recover from every kernel hang.
 
@@ -557,6 +557,7 @@ At the time of writing, in QEMU VMs:
 - One `os apply`, trial and commit was logged and replayed one write at a time. After each of more than 1,000 writes to `/bootpart`, a reader that skips the journal, as GRUB does, found a bootable entry with its kernel and initrd.
 - The newest harness also boots the disk at each point where GRUB and Linux read different `grubenv` values. Each one settled on the committed entry. Those runs passed on development branches before they merged.
 - The `breaks` scenario breaks trials on purpose: in GRUB, in the initrd, in fstab, and with a unit that blocks boot forever. Each one fell back with no console input.
+- In `tpm2` mode, the initrd gate refused a build that made its own initrd without clevis. It sent one alert and left nothing of the new generation.
 - The `cycles` scenario removes a kernel, then upgrades it back together with systemd, and a third cycle prunes the oldest generation. The initrd built inside the container unlocked LUKS.
 - A separate suite logs a VM's disk writes and runs `btrfs check --readonly` on the disk as it was at each flush (`none` mode only). None failed.
 

@@ -10,12 +10,14 @@
 #          change whose initrd dracut builds inside the nspawn), gen-4 prunes gen-1; then current cold-boots and previous
 #          boots once, where health alerts ntfy once though it runs more than once (#213). (Run again on a used box, the
 #          generation numbers are higher and the oldest one is pruned.)
-# breaks   a trial broken in GRUB, in the initrd (clevis removed; btrfs in none mode), in fstab (/boot bound to the
-#          parent's dir; a /boot device that never appears), by a unit that blocks boot forever, and by its own GRUB
-#          settings (a grub.d snippet that adds a kernel argument, which health must not commit): each falls back to
-#          the committed generation with no console input. After the GRUB break, health drops the kernel-less entry
-#          and retention refuses to prune while a kept fstab binds the trial. Then a clean apply commits, and an
-#          emptied grubenv boots that committed generation, not entry 0.
+# breaks   first a build whose own initrd lacks clevis (btrfs in none mode): the initrd gate refuses it before any
+#          reboot, with one alert and nothing of the new generation left. Then a trial broken in GRUB, in the initrd
+#          (clevis removed; btrfs in none mode), in fstab (/boot bound to the parent's dir; a /boot device that never
+#          appears), by a unit that blocks boot forever, and by its own GRUB settings (a grub.d snippet that adds a
+#          kernel argument, which health must not commit): each falls back to the committed generation with no console
+#          input. After the GRUB break, health drops the kernel-less entry and retention refuses to prune while a kept
+#          fstab binds the trial. Then a clean apply commits, and an emptied grubenv boots that committed generation,
+#          not entry 0.
 # cuts     QMP power cuts (vm.sh cut) at five points of an apply and right after it returns, then the grubenv a cut can
 #          leave split between GRUB and Linux, a next_entry write that fails after its rename, and a clean apply that
 #          commits and discards every interrupted build. At "boot once" a grub-editenv first on the apply's PATH holds
@@ -269,6 +271,37 @@ EOF
 
 sc_breaks() {
   up
+  # the build makes the bad initrd itself (#215): a dracut conf in the committed generation, which the build clones,
+  # leaves clevis out (btrfs in none mode), and a kernel reinstall has the nspawn's dracut rebuild initrd.img-K. The
+  # initrd gate must refuse it before update-grub, alert once and leave nothing of the new generation. The running
+  # crypttab splits croot's fields with a tab, as crypttab(5) allows: the mode comes from the open croot, not that line.
+  K=$(vssh uname -r) C=$(committed)
+  plan --reinstall --install "linux-image-$K"
+  GC='omit_dracutmodules+=" clevis clevis-pin-null clevis-pin-sss clevis-pin-tang clevis-pin-tpm2 "'
+  case $ENC in
+    none) GC='omit_drivers+=" btrfs "' WANT="no btrfs.ko" ;;
+    tpm2) WANT="no clevis-luks-askpass; no clevis-decrypt-tpm2" ;;
+    *) WANT="no clevis-luks-askpass; no clevis-decrypt-tpm2; no clevis-decrypt-sss; no clevis-decrypt-tang" ;;
+  esac
+  root >>"$LOG" 2>&1 <<EOF || die "initrd gate refusal: could not set up the bad initrd"
+set -e
+printf '%s\n' '$GC' > /etc/dracut.conf.d/99-gate.conf
+[ ! -e /etc/crypttab ] || sed -i 's/^croot /croot\t/' /etc/crypttab
+EOF
+  R=0; echo "$A os apply --approve $H --no-reboot" | root >"$VM/apply.out" 2>&1 || R=$?
+  cat "$VM/apply.out" >>"$LOG"
+  root >>"$LOG" 2>&1 <<'EOF' || die "initrd gate refusal: could not undo the setup"
+set -e
+rm /etc/dracut.conf.d/99-gate.conf
+[ ! -e /etc/crypttab ] || sed -i 's/^croot\t/croot /' /etc/crypttab
+EOF
+  [ "$R" != 0 ] || die "initrd gate refusal: os apply built a trial from an initrd with $WANT"
+  M=$(sed -n 's/^os: clone gen-[0-9]* -> \(gen-[0-9]*\)$/\1/p' "$VM/apply.out")
+  [ -n "$M" ] || die "initrd gate refusal: no 'os: clone' line in the apply output"
+  check "initrd gate refusal: os apply discarded $M for initrd.img-$K ($WANT)" 'grep -qxF "agentbox: ALERT: build $M discarded: initrd gate: initrd.img-$K: $WANT" "$VM/apply.out"'
+  check "initrd gate refusal: one ALERT, sent to ntfy once" '[ "$(grep -c "^agentbox: ALERT:" "$VM/apply.out")" = 1 ] && [ "$(grep -cF "agentbox: alert sent: os apply discarded the generation it was building" "$VM/apply.out")" = 1 ]'
+  check "initrd gate refusal: no subvolume, boot dir, grub.cfg entry, next_entry or pending.json for $M; $C still committed and booted" 'echo "! btrfs subvolume list / | grep -qw @$M && test ! -e /bootpart/agentbox/gens/$M && ! grep -qF agentbox-$M- /boot/grub/grub.cfg && ! grub-editenv /boot/grub/grubenv list | grep -q \"^next_entry=.\" && test ! -e /var/lib/agentbox/os/pending.json" | root && [ "$(committed)" = "$C" ] && [ "$(booted)" = "$C" ]'
+  status
   plan --reinstall --install base-files
   build
   echo "rm /bootpart/agentbox/gens/$M/vmlinuz-$K" | root >>"$LOG" 2>&1 || die "could not delete vmlinuz-$K"

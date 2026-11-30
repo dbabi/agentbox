@@ -237,7 +237,7 @@ taskrun's Go module filter (§6.2) listens on `127.0.0.1:8083` inside the contai
 
 **As built in weeks 1–2.** `internal/rootd/gens` and `agentbox os plan|apply|health|mark-last-good|status` run the phases below, with these stand-ins until rootd lands:
 - The approval is the plan's SHA-256. The plan is stored at `cas/debs/<sha256 of plan.json>/`, `--approve` must equal that hash, and nothing is re-resolved.
-- `/var/lib/agentbox/os/pending.json` (with the build's boot id) plus a flock stand in for `os_lock`. `failed/gen-M.json` records each failed trial.
+- `/var/lib/agentbox/os/pending.json` (with the build's boot id) plus a flock stand in for `os_lock`. `failed/gen-M.json` records each failed trial. `os plan` takes the flock only to move its finished dir into `cas/debs/`: unlocked, a plan of the same closure could delete the dir another one had just printed for approval (#215).
 - `os plan` runs apt as root on the host, not in `osbuild-fetch@` (§2). There is no protected floor, binding admission or service-state snapshot yet.
 - Every os command runs in a private mount namespace and binds `/bootpart` over itself non-recursively. `/bootpart` is a shared mount, so the booted `/boot/grub` and `/boot/efi` binds also appear inside `gens/<booted>/`; a recursive copy or delete there could reach the ESP.
 - The nspawn runs with `SYSTEMD_NSPAWN_LOCK=0`: its image lock files would land on the btrfs top level, which must hold only `@*`. The os commands are serialized by the lock anyway.
@@ -267,7 +267,8 @@ Its phases:
    - The build refuses any file name in `gens/gen-M/` outside `[0-9A-Za-z.+~_-]`.
    - Nothing touches the ESP or `/bootpart/grub`.
 4. **Initrd gate (host, read-only).** For each `K` with a `vmlinuz-K` in `gens/gen-M/`, rootd runs `lsinitrd` on `initrd.img-K`:
-   - `-f etc/crypttab` has a `croot ` line.
+   - The mode is the running box's: encrypted while `croot` is open (`/dev/mapper/croot`), whatever `/etc/crypttab` says, so an edited crypttab can't turn the gate to `none` (#215). `tpm2+tang` if croot's clevis binding has a tang pin.
+   - `-f etc/crypttab` has a line whose first field is `croot`: crypttab(5) splits fields on any whitespace.
    - The file list has `clevis-luks-askpass`, `/systemd-cryptsetup`, `btrfs.ko` and each pin's `clevis-decrypt-*` binary: `tpm2`, plus `sss` and `tang` in `tpm2+tang` mode. `none` mode checks only `btrfs.ko`. Each must be a regular file of that name, a module with any compression suffix: a unit, a generator, a link or a name in dracut's module list doesn't count (#215).
    - Every mode also checks each recorded `add_drivers` and `force_drivers` module, unless it is built into K (`modules.builtin`). A recorded driver that K lacks fails the gate, as does an unreadable `90-agentbox.conf` or `modules.builtin`. There is no `modules.alias` lookup, so a renamed driver fails too.
    - The gate doesn't check K's Secure Boot signature. §3.1's signed-kernel step keeps every installed kernel signed.
