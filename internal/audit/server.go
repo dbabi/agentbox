@@ -996,6 +996,11 @@ func (s *Server) conn(c *net.UnixConn, p Producer) {
 		s.logf("audit: %s.sock: refused peer uid %d pid %d (want uid %d): %v", p.Name, uid, pid, p.UID, err)
 		b, _ := json.Marshal(Reply{Code: CodeNotAllowed, Detail: "peer uid is not this socket's producer"})
 		c.Write(append(b, '\n'))
+		// read the request off before closing, so the peer's write cannot meet a closed socket (EPIPE) and it reads
+		// the NACK (#170); the deadline and the cap bound what a refused peer can hold
+		c.CloseWrite()
+		c.SetReadDeadline(time.Now().Add(time.Second))
+		io.CopyN(io.Discard, fdFree{c}, maxRecord+1)
 		return
 	}
 	br := bufio.NewReaderSize(fdFree{c}, 64<<10)
