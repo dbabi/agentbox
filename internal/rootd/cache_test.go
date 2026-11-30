@@ -1,10 +1,14 @@
 package rootd
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,6 +152,96 @@ func TestBudgetSet(t *testing.T) {
 	x.s.refreshShares()
 	if sh, _ = budgets.ReadShares(x.s.cfg.Shares); sh.Agents["gb"] != 150 || sh.Agents["gd"] != 150 || sh.Agents["ga"] != 700 {
 		t.Fatalf("after agent.add: %+v", sh)
+	}
+}
+
+// F2.25+F2.36 (#362): budget.set's INTENT logs the values it parsed, not the file's text, so a valid budgets.toml over
+// 1 KiB applies. Its RESULT detail is cut to 1 KiB, so auditd ACKs a long failure too.
+func TestBudgetSetAuditsValues(t *testing.T) {
+	g := newGitRig(t)
+	g.s.cfg.Budgets, g.s.cfg.Shares = filepath.Join(g.dir, "budgets.toml"), filepath.Join(g.dir, "day-shares.json")
+	text := "# the box's caps: no audit record keeps this line\nkeys.day_cap_cents = 100000\n"
+	for i := range 40 {
+		text += fmt.Sprintf("# agent-%02d's share\nkeys.agent_day_share.agent-%02d = 500\n", i, i)
+	}
+	if rep := g.s.budgetSet(request{Budgets: &text}); rep["ok"] != true || len(text) < 2048 {
+		t.Fatalf("a valid %d-byte file: %v", len(text), rep)
+	}
+	if b, err := budgets.Read(g.s.cfg.Budgets); err != nil || len(b) != 41 || b.Get("keys.agent_day_share.agent-39") != 500 {
+		t.Fatalf("budgets.toml: %v %v", b, err)
+	}
+	if c := g.chain(); strings.Contains(c, "no audit record keeps") || !strings.Contains(c, `"args":{"budgets":{"keys.agent_day_share.agent-00":500,`) ||
+		!strings.Contains(c, `"keys.day_cap_cents":100000}}`) || !strings.Contains(c, `"status":"executed"`) {
+		t.Fatalf("the INTENT and its RESULT: %s", c)
+	}
+	g.s.limitCache = func(string, uint64) error { return errors.New(strings.Repeat("x", 2000)) }
+	if rep := g.s.budgetSet(request{Budgets: &text}); rep["ok"] != false {
+		t.Fatalf("a failed cache limit: %v", rep)
+	}
+	if c := g.chain(); !strings.Contains(c, `"detail":"claude: `+strings.Repeat("x", 1016)+`","opId":`) {
+		t.Fatalf("no RESULT with the failure's first 1 KiB: %s", c[max(0, len(c)-3000):])
+	}
+}
+
+// F2.40 (#362): budget.set, agent.add and agent.remove run one at a time, and each writes the day shares from the file
+// and the agents it leaves, so keys never enforces a cap or a list of agents that budgets.toml and rootd.db no longer
+// hold.
+func TestBudgetSetSerialized(t *testing.T) {
+	x := newCacheFix(t)
+	x.s.tasks = nil // no task scan at agent.add
+	x.s.store, x.s.applyOS = func(accounts.Agent, uint64) error { return nil }, func() error { return nil }
+	var mu sync.Mutex
+	x.s.audit = func(r map[string]any) error { mu.Lock(); defer mu.Unlock(); x.recs = append(x.recs, r); return nil }
+	held, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	x.s.limitCache = func(string, uint64) error {
+		if calls.Add(1) == 1 { // the first budget.set, after its file and its read of the agents
+			close(held)
+			<-release
+		}
+		return nil
+	}
+	first, second := "keys.day_cap_cents = 1000\n", "keys.day_cap_cents = 100\n"
+	done := make(chan reply, 3)
+	go func() { done <- x.s.budgetSet(request{Budgets: &first}) }()
+	<-held
+	go func() { done <- x.s.budgetSet(request{Budgets: &second}) }()
+	go func() { done <- x.s.agentOp(request{Op: "agent.add", Args: json.RawMessage(`{"name":"gd"}`)}) }()
+	time.Sleep(300 * time.Millisecond) // run at once, both would end here
+	close(release)
+	for range 3 {
+		if rep := <-done; rep["ok"] != true {
+			t.Fatal(rep)
+		}
+	}
+	b, _ := budgets.Read(x.s.cfg.Budgets)
+	sh, err := budgets.ReadShares(x.s.cfg.Shares)
+	if c := b.Get("keys.day_cap_cents"); err != nil || sh.CapCents != c || len(sh.Agents) != 3 || sh.Agents["gd"] != c/3 || sh.Agents["ga"] != c/3 {
+		t.Fatalf("budgets.toml's cap is %d for ga, gb and gd, but keys reads %+v %v", c, sh, err)
+	}
+}
+
+// F1.23 (#362): cache.alerts the proxy sends at once for one agent queue one ntfy alert, and the rest keep their count.
+func TestCacheAlertConcurrent(t *testing.T) {
+	x := newCacheFix(t)
+	var mu sync.Mutex
+	x.s.audit = func(r map[string]any) error { mu.Lock(); defer mu.Unlock(); x.recs = append(x.recs, r); return nil }
+	x.s.cfg.Alert = func(title, msg string) error {
+		time.Sleep(5 * time.Millisecond) // the outbox insert's fsync
+		mu.Lock()
+		defer mu.Unlock()
+		x.alerts = append(x.alerts, msg)
+		return nil
+	}
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() { x.s.cacheAlert(request{Agent: "ga", Reason: "sum_mismatch"}) })
+	}
+	wg.Wait()
+	var counts string
+	x.s.db.QueryRow(`SELECT counts FROM cache_alerts WHERE agent='ga'`).Scan(&counts)
+	if len(x.alerts) != 1 || counts != `{"sum_mismatch":9}` {
+		t.Fatalf("10 alerts at once: %d ntfy alerts %q, and %s held", len(x.alerts), x.alerts, counts)
 	}
 }
 

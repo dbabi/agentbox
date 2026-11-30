@@ -100,8 +100,8 @@ func TestAuditClasses(t *testing.T) {
 			}
 		}
 	}
-	want = "agent.skills.set.skills attach.rescan.tasks bus.message.send.parts bus.task.send.skills bus.task.send.message bus.task.update.message " +
-		"bus.task.update.artifacts os.pkg.install.packages os.pkg.remove.packages pending.deny.strike"
+	want = "agent.skills.set.skills attach.rescan.tasks budget.set.budgets bus.message.send.parts bus.task.send.skills bus.task.send.message " +
+		"bus.task.update.message bus.task.update.artifacts os.pkg.install.packages os.pkg.remove.packages pending.deny.strike"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("keep-class arrays and objects:\n got %s\nwant %s", g, want)
 	}
