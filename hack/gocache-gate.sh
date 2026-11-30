@@ -29,12 +29,13 @@
 #          GOPROXY=off and a 404 with no taint for an agent without the entry; the same go test output and taint
 #          without the filter entry. A-G8: an altered upstream zip is refused (sum_mismatch); a blob altered with its
 #          row makes go stop with or without a go.sum line; a flipped byte is refilled; a hostile proxy's forged lists,
-#          @latest and .info never reach go; a withdrawn version gets 404. A-G9: another agent's miss is its own
-#          upstream fetch and touches nothing of the first agent's store. A-G10: the task file and byte caps, the day
-#          cap and the disk reserve stop fills while go still works; eviction keeps the store under its limit and the
-#          newest entries; a write past the kernel limit as agentbox-proxy gets EDQUOT; budget.set reaches the running
-#          proxy. A-G11: no request naming a GOPRIVATE path reaches the cache path, the checksum client or the
-#          upstream. A-G12: agent.remove deletes the store;
+#          @latest and .info never reach go; a withdrawn version gets 404. #115: a cold go mod download with
+#          GOMAXPROCS=128 fills every file through the cache, and the proxy refuses none of its connections. A-G9:
+#          another agent's miss is its own upstream fetch and touches nothing of the first agent's store. A-G10: the
+#          task file and byte caps, the day cap and the disk reserve stop fills while go still works; eviction keeps the
+#          store under its limit and the newest entries; a write past the kernel limit as agentbox-proxy gets EDQUOT;
+#          budget.set reaches the running proxy. A-G11: no request naming a GOPRIVATE path reaches the cache path, the
+#          checksum client or the upstream. A-G12: agent.remove deletes the store;
 #          cache.purge empties one agent's only; a proxy killed mid-fill leaves no temp file, orphan blob or row without
 #          blob; a revoked task's fill inserts no row. A-G13: agentboxd, auditd, the proxy, keys and git run one more
 #          seccomp filter than their units give; BTRFS_IOC_SUBVOL_CREATE gets EOPNOTSUPP under it as agentbox-proxy,
@@ -436,8 +437,16 @@ check "A-G8 (b) a blob altered with its row: go stops with a checksum error and 
   grep -q "^with_sum=[1-9]" $G/b8 && grep -q "^no_sum=[1-9]" $G/b8 && grep -q "^no_sum_build=[1-9]" $G/b8 &&
   [ "$(grep -ci "checksum mismatch\|security error\|verifying" $G/b8)" -ge 2 ]'
 $B cache purge --agent $A1 >/dev/null
+# #115: the refill is go's GOMAXPROCS-wide burst on a cold store, 128 requests at once against a far upstream. The
+# filter sends at most 16 of them to the proxy socket, which serves 64 at once
+ctl "slow?ms=300&rate=2000000"
+task $A1 'cd fx && GOMAXPROCS=128 go mod download && echo filled' > $G/c128 2>&1; T=$(cat $G/last); cat $G/c128
+ctl "slow?ms=0&rate=0"
+check "#115 a cold go mod download with GOMAXPROCS=128 passes, each file filled through the cache (64 .mod, 64 .zip), and the proxy refuses no connection" '
+  grep -qx filled $G/c128 && [ "$(arec CACHE event=fill task=$T | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.mod\"")" = 64 ] &&
+  [ "$(arec CACHE event=fill task=$T | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.zip\"")" = 64 ] &&
+  [ -z "$(pj | grep "^DENY by=proxy task=$T " | grep "what=connections")" ]'
 # (c): one byte of a blob alone
-task $A1 'cd fx && go mod download && echo filled' >/dev/null
 python3 - "$C/$A1" <<'PY'
 import sqlite3, sys
 d = sys.argv[1]

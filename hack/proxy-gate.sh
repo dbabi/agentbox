@@ -21,12 +21,15 @@
 #          byte reaches an upstream; without the proxy a task reaches nothing (TCP, UDP, IPv6, DNS). As agentbox-proxy,
 #          nft drops TCP and UDP to the LAN, the metadata address, DNS and any address rootd did not return, and the
 #          unit's own namespace has no DNS. A real fetch from a task against the fake registry: npm install of a
-#          package with 24 dependencies (more tunnels at once than §2.1's 8, so the proxy socket serves 64) and pip
-#          download, TLS end to end (the client checks the registry's certificate; SNI and Host keep the name). Also:
-#          one TAINT per CONNECT, and none for a refused one; auditd down gives 503 AUDIT_UNAVAILABLE and the registry
-#          gets no request; the per-agent list; the LLM vendor and deputy hosts; plain HTTP; a proxy restart and a
-#          crash mid-task rebind the task's socket; revoke cuts a live tunnel; the socket modes and peer checks; no
-#          proxy nft drop from any task's traffic.
+#          package with 24 dependencies (the registry answers each npm request after 1 s, so npm holds more tunnels at
+#          once than the gate socket's 8, and the proxy socket serves 64) and pip download, TLS end to end (the client
+#          checks the registry's certificate; SNI and Host keep the name). The proxy socket's caps (#115, #285): a
+#          CONNECT head over 16 KiB gets 431, one that stops 408 after 10 s, one cut short no reply; with 64 tunnels
+#          held a 65th CONNECT gets 429 CAP_REACHED{connections} at once, and through the forwarder its tunnel once a
+#          held one closes, or the 429 after the forwarder's 5 s. Also: one TAINT per CONNECT, and none for a refused
+#          one; auditd down gives 503 AUDIT_UNAVAILABLE and the registry gets no request; the per-agent list; the LLM
+#          vendor and deputy hosts; plain HTTP; a proxy restart and a crash mid-task rebind the task's socket; revoke
+#          cuts a live tunnel; the socket modes and peer checks; no proxy nft drop from any task's traffic.
 # PASS/FAIL lines go to .vm/proxy-gate.txt, command output to .vm/proxy-gate.log, the registry's log to
 # .vm/proxy-gate-registry.log; exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -80,7 +83,7 @@ checks)
   TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   go build -o "$K/registry" ./hack/proxy-gate/registry || die "build the fake registry"
   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
-  "$K/registry" -listen "127.0.0.1:$RP" -token "$TOKEN" -ca "$K/ca.pem" -log "$K/registry.log" >>"$LOG" 2>&1 &
+  "$K/registry" -listen "127.0.0.1:$RP" -token "$TOKEN" -ca "$K/ca.pem" -log "$K/registry.log" -delay 1s >>"$LOG" 2>&1 &
   RPID=$!
   trap 'kill $RPID 2>/dev/null; cp "$K/registry.log" "$VM/proxy-gate-registry.log" 2>/dev/null' EXIT
   i=0; until [ -s "$K/ca.pem" ]; do i=$((i+1)); [ $i -lt 50 ] || die "the fake registry did not start"; sleep 0.2; done
@@ -115,6 +118,8 @@ rmark() { rlog | wc -l; }
 # rsince MARK [KIND]: the registry's log lines since rmark, or only those of KIND: conn (a TLS hello), req, done, closed
 rsince() { rlog | tail -n +$(( $1 + 1 )) | if [ $# -gt 1 ]; then grep " $2 "; else cat; fi; }
 rcount() { rsince "$1" "$2" | wc -l; }
+# rpeak FILE: the most connections a registry log excerpt has open at once, from each conn (a TLS hello) to its close
+rpeak() { awk '$2 == "conn" {o[$3] = 1; n++; if (n > m) m = n} $2 == "closed" && ($3 in o) {delete o[$3]; n--} END {print m + 0}' "$1"; }
 # dns NAME=ADDR,...: gate-dns answers *.gate.test from exactly these records, and resolved forgets what it cached
 dns() { systemctl stop pg-dns.service 2>/dev/null; systemctl reset-failed pg-dns.service 2>/dev/null; a=
   for r; do a="$a -a $r"; done
@@ -263,7 +268,8 @@ check "a task fetches https://reg.gate.test/hello through HTTPS_PROXY and the pr
 check "npm install of gate-app and its 24 dependencies through the proxy, in under 120 s" '
   grep -q "^npm rc=0 " $G/fetch.out && [ "$(sed -n "s/^npm rc=0 s=//p" $G/fetch.out)" -lt 120 ] && grep -qx "deps 24 app gate-app" $G/fetch.out'
 check "pip download of gatepkg (its index link's sha256 checked by pip) through the proxy" 'grep -qx "pip rc=0 gatepkg-1.0.0-py3-none-any.whl" $G/fetch.out'
-check "npm used more tunnels than 8 (§2.1's per-socket cap): the registry saw more than 8 TLS connections" '[ "$(grep -c " conn " $G/rlog-fetch)" -gt 8 ]'
+check "npm held more than 8 tunnels open at once (the gate socket's cap; the proxy socket serves 64): the registry, which answers each npm request after 1 s, had that many open together" '
+  echo "npm tunnels open at once: $(rpeak $G/rlog-fetch)"; [ "$(rpeak $G/rlog-fetch)" -gt 8 ]'
 check "TLS end to end: every connection's SNI and every request's Host is reg.gate.test (the client checked the registry's own certificate)" '
   [ "$(grep " conn " $G/rlog-fetch | grep -vc " sni=reg.gate.test$")" = 0 ] && [ "$(grep " req " $G/rlog-fetch | grep -vc " host=reg.gate.test ")" = 0 ] &&
   [ "$(grep -c " req " $G/rlog-fetch)" -ge 52 ]'
@@ -506,6 +512,157 @@ check "revoke{task} on svc-proxy.sock (rootd's call): the proxy cuts the task's 
   [ "$rv" = "{\"ok\":true}" ] && [ $((tr1 - tr0)) -le 5 ] && rlog | grep -q " done .* /slow 200$" &&
   grep -q "^slow rc=[1-9][0-9]* s=[0-9]* " $G/revoke.out && [ "$(sed -n "s/^slow rc=[0-9]* s=\([0-9]*\) .*/\1/p" $G/revoke.out)" -lt 40 ]'
 check "  ... its proxy.sock is gone, and its next CONNECT gets the forwarder's 503 BROKER_UNAVAILABLE" 'grep -qx "after 503" $G/revoke.out'
+
+# --- the task's proxy socket at its caps (#115, #285): the head caps, 64 tunnels, a 65th straight and through the forwarder ---
+cat > $WS/$PA/.pg/caps.py <<'PY'
+# caps.py: straight on the task's proxy.sock, a head over 16 KiB, a head that stops and a head cut short; 64 tunnels
+# held (TLS and one request each), then a 65th CONNECT. Through the egress forwarder, a CONNECT while one held tunnel
+# closes after 2 s, then one with every tunnel held. One line per probe: NAME STATUS CODE WHAT limit=L next=N MS
+import json, os, socket, ssl, threading, time
+S = "/run/agentbox/egress/proxy.sock"
+CTX = ssl.create_default_context(cafile="ca.pem")
+HEAD = b"CONNECT reg.gate.test:443 HTTP/1.1\r\nHost: reg.gate.test:443\r\n\r\n"
+def unix():
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(30)
+    s.connect(S)
+    return s
+def reply(s):
+    # the reply head a byte at a time, so no tunnel byte is read, then its body by Content-Length
+    b = b""
+    while b"\r\n\r\n" not in b:
+        try:
+            d = s.recv(1)
+        except OSError:
+            break
+        if not d:
+            break
+        b += d
+    lines = b.split(b"\r\n\r\n", 1)[0].decode("latin-1").split("\r\n")
+    f = lines[0].split(" ")
+    st, code, n = f[1] if len(f) > 1 else "000", "-", 0
+    for l in lines[1:]:
+        k, _, v = l.partition(":")
+        k = k.strip().lower()
+        if k == "content-length":
+            n = int(v)
+        elif k == "agentbox-denial":
+            code = dict(x.split("=", 1) for x in v.split()[1:] if "=" in x).get("code", "-")
+    body = b""
+    while len(body) < n:
+        try:
+            d = s.recv(n - len(body))
+        except OSError:
+            break
+        if not d:
+            break
+        body += d
+    try:
+        a = json.loads(body)["agentbox"]
+    except (ValueError, KeyError, TypeError):
+        a = {}
+    return st, code, a
+def show(name, t0, r):
+    st, code, a = r
+    print(name, st, code, a.get("what") or "-", "limit=%s" % a.get("limit", "-"), "next=%s" % a.get("next", "-"),
+          int((time.monotonic() - t0) * 1000), flush=True)
+def hold(s):
+    # TLS through the tunnel and one request: the registry keeps an idle keep-alive connection open
+    t = CTX.wrap_socket(s, server_hostname="reg.gate.test")
+    t.sendall(b"GET /hello HTTP/1.1\r\nHost: reg.gate.test\r\n\r\n")
+    got = b""
+    while b"hello from the fake registry\n" not in got:
+        d = t.recv(4096)
+        if not d:
+            raise OSError("the registry closed a held tunnel")
+        got += d
+    return t
+s = unix()
+t0 = time.monotonic()
+try:
+    s.sendall(b"CONNECT reg.gate.test:443 HTTP/1.1\r\nX: " + b"a" * 20000 + b"\r\n\r\n")
+except OSError:
+    pass
+show("head_bytes", t0, reply(s))
+s.close()
+s = unix()
+t0 = time.monotonic()
+s.sendall(b"CONNECT reg.gate.test:443 HTTP/1.1\r\nX: a\r\n")
+show("head_time", t0, reply(s))
+s.close()
+s = unix()
+s.sendall(b"CONNECT reg.gate.test:443 HTTP/1.1\r\n")
+s.shutdown(socket.SHUT_WR)
+t0 = time.monotonic()
+try:
+    b = s.recv(65536)
+except OSError:
+    b = b""
+print("head_cut", len(b), int((time.monotonic() - t0) * 1000), flush=True)
+s.close()
+held = []
+for i in range(64):
+    s = unix()
+    s.sendall(HEAD)
+    st, code, a = reply(s)
+    if st != "200":
+        print("hold", i, st, code, flush=True)
+        break
+    held.append(hold(s))
+print("held", len(held), flush=True)
+s = unix()
+t0 = time.monotonic()
+s.sendall(HEAD)
+show("raw65", t0, reply(s))
+s.close()
+def fwd():
+    c = socket.create_connection(("127.0.0.1", 8080), timeout=30)
+    c.sendall(HEAD)
+    return c
+threading.Timer(2, held.pop(0).close).start()
+t0 = time.monotonic()
+c = fwd()
+r = reply(c)
+show("fwd_freed", t0, r)
+if r[0] == "200":
+    held.append(hold(c))
+    print("fwd_hold ok", flush=True)
+t0 = time.monotonic()
+c = fwd()
+show("fwd_full", t0, reply(c))
+c.close()
+for t in held:
+    t.close()
+n = 0
+try:
+    n = sum('"CAP_REACHED"' in l for l in open(os.path.expanduser("~/.agentbox/denials.jsonl")))
+except OSError:
+    pass
+print("logged", n, flush=True)
+PY
+chown -R ag-$PA:ag-$PA $WS/$PA/.pg
+m0=$(rmark)
+task $PA "cd /workspace/.pg && python3 caps.py && agentbox why" caps > $G/caps.out 2>&1; cat $G/caps.out
+TC=$(cat $G/caps)
+rsince $m0 > $G/rlog-caps
+# probe NAME STATUS CODE WHAT MIN MAX: caps.py printed that probe, in MIN to MAX ms
+probe() { awk -v n="$1" -v st="$2" -v c="$3" -v w="$4" -v lo="$5" -v hi="$6" \
+  '$1 == n && $2 == st && $3 == c && $4 == w && $NF >= lo && $NF < hi {ok = 1} END {exit !ok}' $G/caps.out; }
+pdeny() { journalctl -b -u agentbox-proxy.service -o cat | grep -c "DENY by=proxy task=$TC code=CAP_REACHED what=$1 " || :; }
+check "#115 a CONNECT head over 16 KiB on the task's proxy socket gets 431 CAP_REACHED{header_bytes}, limit 16384, at once" '
+  probe head_bytes 431 CAP_REACHED header_bytes 0 2000 && grep -q "^head_bytes .* limit=16384 next=fix " $G/caps.out'
+check "  ... a head that stops gets 408 CAP_REACHED{header_timeout} after the 10 s head limit" '
+  probe head_time 408 CAP_REACHED header_timeout 9500 12000 && grep -q "^head_time .* limit=10000 next=retry " $G/caps.out'
+check "  ... and a head cut short gets no reply" 'grep -q "^head_cut 0 " $G/caps.out'
+check "#115 #285 the task's proxy socket serves 64 tunnels at once, and a 65th CONNECT on it gets 429 CAP_REACHED{connections}, limit 64, next retry, within 1 s" '
+  grep -qx "held 64" $G/caps.out && probe raw65 429 CAP_REACHED connections 0 1000 && grep -q "^raw65 .* limit=64 next=retry " $G/caps.out'
+check "  ... through the forwarder, a 65th CONNECT gets its tunnel once a held one closes after 2 s, within 5 s" '
+  probe fwd_freed 200 - - 1500 5000 && grep -qx "fwd_hold ok" $G/caps.out'
+check "  ... with every tunnel held, it gets 429 CAP_REACHED{connections} after the forwarder's 5 s, and the task logs that one refusal" '
+  probe fwd_full 429 CAP_REACHED connections 5000 8000 && grep -qx "logged 1" $G/caps.out &&
+  grep -qE "^CAP_REACHED(\{connections\})? next=retry by=proxy id=dn_" $G/caps.out'
+check "  ... the registry saw only the 65 served tunnels' TLS hellos, and the proxy logged a DENY for each cap it refused" '
+  [ "$(grep -c " conn " $G/rlog-caps)" = 65 ] && [ "$(pdeny header_bytes)" = 1 ] && [ "$(pdeny header_timeout)" = 1 ] && [ "$(pdeny connections)" -ge 3 ]'
 
 # --- agentbox-proxy itself: nft, DNS and the unit ---
 check "no task's traffic made nft drop a packet for agentbox-proxy (it dialed only rootd's answers)" '[ "$(pdrops)" = "$d0" ]'

@@ -39,6 +39,9 @@ func TestConnectReply(t *testing.T) {
 			json.Unmarshal(b, &body)
 			got, perr := ParseDenial(body.Agentbox)
 			hc, hn, hid, hok := ParseDenialHeader(resp.Header.Get(DenialHeaderName))
+			if Full(resp) != (d.Code == "CAP_REACHED" && what == "connections") {
+				t.Errorf("%s %s: Full %v", d.Code, what, Full(resp))
+			}
 			if resp.StatusCode != Status(d) || resp.Status[4:] != ConnectReason(d) || !resp.Close ||
 				perr != nil || got.ID != d.ID || body.Error != d.Msg || !hok || hc.String() != d.Code || hn != d.Next || hid != d.ID {
 				t.Errorf("%s %s: status %q close %v header %q body %s: %v", d.Code, what, resp.Status, resp.Close,
@@ -49,6 +52,13 @@ func TestConnectReply(t *testing.T) {
 	for what, want := range map[string]int{"timeout": 504, "refused": 502, "blocked": 502} {
 		if st := Status(Deny(EgressDialFailed, what, Slots{By: "proxy"})); st != want {
 			t.Errorf("EGRESS_DIAL_FAILED{%s}: %d, want %d", what, st, want)
+		}
+	}
+	// #115: each admission cap has its own status on every broker surface, the proxy's included
+	for what, want := range map[string]int{"body_bytes": 413, "decoded_bytes": 413, "header_bytes": 431, "header_timeout": 408,
+		"read_timeout": 408, "connections": 429} {
+		if st := Status(Deny(CapReached, what, Slots{By: "proxy"})); st != want {
+			t.Errorf("CAP_REACHED{%s}: %d, want %d", what, st, want)
 		}
 	}
 }

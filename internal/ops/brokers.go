@@ -16,7 +16,7 @@ import (
 // use them for their own BROKER_UNAVAILABLE; the proxy, keys and git use the same functions.
 
 // Status is the denial's HTTP status on the proxy, keys and git surfaces: the code's, except that a dial refused or
-// blocked is 502 (§6.2 step 3) and an upstream timeout is 504 (§6.3).
+// blocked is 502 (§6.2 step 3), an upstream timeout is 504 (§6.3), and an admission cap (#115) has its what's status.
 func Status(d Denial) int {
 	c, _ := LookupCode(d.Code)
 	switch {
@@ -24,8 +24,24 @@ func Status(d Denial) int {
 		return http.StatusBadGateway
 	case d.Code == "KEYS_UPSTREAM" && d.What == "timeout":
 		return http.StatusGatewayTimeout
+	case d.Code == "CAP_REACHED":
+		if st, ok := capStatus[d.What]; ok {
+			return st
+		}
 	}
 	return HTTPStatus(c)
+}
+
+var capStatus = map[string]int{"body_bytes": http.StatusRequestEntityTooLarge, "decoded_bytes": http.StatusRequestEntityTooLarge,
+	"header_bytes": http.StatusRequestHeaderFieldsTooLarge, "header_timeout": http.StatusRequestTimeout,
+	"read_timeout": http.StatusRequestTimeout}
+
+// Full reports a broker's 429 CAP_REACHED{connections} (#115), the only CAP_REACHED whose status is 429 and next retry:
+// the task's socket serves its cap of connections already, and a slot frees when one of them closes. taskrun's own
+// clients of the proxy socket retry it.
+func Full(resp *http.Response) bool {
+	c, next, _, ok := ParseDenialHeader(resp.Header.Get(DenialHeaderName))
+	return ok && c == CapReached && next == Retry && resp.StatusCode == http.StatusTooManyRequests
 }
 
 // ConnectReply is the proxy's whole CONNECT refusal: the status with the reason phrase `agentbox <CODE> (run: agentbox

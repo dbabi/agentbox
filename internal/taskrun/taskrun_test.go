@@ -312,3 +312,86 @@ func TestWhy(t *testing.T) {
 		}
 	}
 }
+
+// #115: the proxy socket at the task's connection cap answers 429 CAP_REACHED{connections} at once. The forwarder asks
+// again within Retry, so a CONNECT past a short burst still gets its tunnel and logs nothing; one that stays full gets
+// the proxy's 429 after Retry, logged once.
+func TestConnectFull(t *testing.T) {
+	f, sock, rec := setup(t, "egress", 300*time.Millisecond)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var full, refused atomic.Int32
+	var closeAll atomic.Bool
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				if closeAll.Load() {
+					return
+				}
+				if full.Add(-1) >= 0 {
+					refused.Add(1)
+					c.Write(ops.ConnectReply(ops.Deny(ops.CapReached, "connections", ops.Slots{By: "proxy"})))
+					return
+				}
+				full.Store(0)
+				br := bufio.NewReader(c)
+				if _, err := http.ReadRequest(br); err != nil {
+					return
+				}
+				io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
+				io.Copy(c, br) // echo
+			}(c)
+		}
+	}()
+	srv := httptest.NewServer(f.Handler())
+	defer srv.Close()
+	connect := func() (net.Conn, *bufio.Reader, string) {
+		c, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(c, "CONNECT ok.example:443 HTTP/1.1\r\nHost: ok.example:443\r\n\r\n")
+		br := bufio.NewReader(c)
+		line, _ := br.ReadString('\n')
+		return c, br, line
+	}
+	full.Store(2)
+	c, br, line := connect()
+	if !strings.HasPrefix(line, "HTTP/1.1 200") || refused.Load() != 2 {
+		t.Fatalf("past 2 refusals: %q, %d refused", line, refused.Load())
+	}
+	br.ReadString('\n')
+	io.WriteString(c, "ping\n")
+	if got, _ := br.ReadString('\n'); got != "ping\n" {
+		t.Fatalf("echo %q", got)
+	}
+	c.Close()
+	if ds := Recent(rec.Log, 10); len(ds) != 0 {
+		t.Fatalf("a refusal asked again was logged: %+v", ds)
+	}
+	full.Store(1 << 30)
+	start := time.Now()
+	c, _, line = connect()
+	c.Close()
+	if line != "HTTP/1.1 429 agentbox CAP_REACHED (run: agentbox why)\r\n" || time.Since(start) < 300*time.Millisecond {
+		t.Fatalf("a socket that stays full: %q after %v", line, time.Since(start))
+	}
+	if ds := Recent(rec.Log, 10); len(ds) != 1 || ds[0].Code != "CAP_REACHED" {
+		t.Fatalf("log: %+v", ds)
+	}
+	// a proxy that closes with no reply, as it does past 64 refusals at once: asked again, then the forwarder's own 503
+	closeAll.Store(true)
+	c, _, line = connect()
+	c.Close()
+	if line != "HTTP/1.1 503 agentbox BROKER_UNAVAILABLE (run: agentbox why)\r\n" {
+		t.Fatalf("no reply: %q", line)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The packages npm and pip check: gate-app names its 24 dependencies, every tarball matches its sha512 integrity
@@ -93,5 +94,37 @@ func TestRegistry(t *testing.T) {
 	if !strings.Contains(string(lg), "sni=reg.gate.test") || !strings.Contains(string(lg), "host=reg.gate.test GET /simple/gatepkg/") ||
 		strings.Contains(string(lg), "ctl.") || strings.Contains(string(lg), "/_log/wrong") {
 		t.Fatalf("log:\n%s", lg)
+	}
+}
+
+// -delay holds each npm request open that long, so npm's fetches overlap (#285); nothing else waits.
+func TestDelay(t *testing.T) {
+	r, caPEM, err := New("reg.gate.test", "0123456789abcdef0123", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.delay = 300 * time.Millisecond
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go r.Serve(l)
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(caPEM)
+	c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "reg.gate.test"},
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "tcp", l.Addr().String())
+		}}}
+	for path, slow := range map[string]bool{"/npm/gate-app": true, "/npm/gate-dep-01/-/gate-dep-01-1.0.0.tgz": true, "/hello": false} {
+		start := time.Now()
+		resp, err := c.Get("https://reg.gate.test" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if took := time.Since(start); resp.StatusCode != 200 || (took >= r.delay) != slow {
+			t.Fatalf("%s: %d after %v", path, resp.StatusCode, took)
+		}
 	}
 }

@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"agentbox/internal/ops"
 )
 
 // The filter's fixed values (§6.2 Task-side filter).
@@ -25,7 +27,15 @@ const (
 	CheckTimeout = 10 * time.Second // per live check
 	RetryAfter   = 60 * time.Second // a failed live check is asked again after this, never cached longer
 	CachePrefix  = "/_cache/go"     // the proxy's cache path on the task's proxy socket
+	// MaxCache is how many cache requests the filter has open on the task's proxy socket at once; go's next ones wait
+	// here. go sends GOMAXPROCS at once, the socket serves 64 connections in all (#115), and the agent's 8 fill slots
+	// bound the misses anyway.
+	MaxCache = 16
 )
+
+// FullRetry is how long the filter retries the proxy's 429 CAP_REACHED{connections}, as the forwarders do; a var for
+// tests.
+var FullRetry = 5 * time.Second
 
 // Filter serves one task. Taint and Dial are required.
 type Filter struct {
@@ -43,6 +53,9 @@ type Filter struct {
 	h2     atomic.Bool       // a tunnel negotiated HTTP/2
 	h1     atomic.Bool       // HTTP/2 over the tunnel failed once: HTTP/1.1 keep-alive for the rest of the task
 	client *http.Client
+	slots  chan struct{} // MaxCache
+	freed  chan struct{} // a cache request closed its connection: one waiting open tries again at once
+	full   atomic.Bool   // an open found the proxy socket full for FullRetry: one try each, until a reply that isn't
 }
 
 // check is one version's live check; done is closed when it has an outcome.
@@ -215,23 +228,45 @@ func (f *Filter) liveClient() *http.Client {
 	return f.client
 }
 
+// open sends head on a new connection to the task's proxy socket and reads the reply head, within ctx's deadline. The
+// proxy's 429 CAP_REACHED{connections} (#115) is asked again for FullRetry while ctx lasts: when one of the filter's
+// own cache requests closes, else from 100 ms to 1 s apart. Once one open gave up, the others try once each until a
+// reply that isn't full, so go's queue behind MaxCache gets its 404s at once.
+func (f *Filter) open(ctx context.Context, head, method string) (net.Conn, *bufio.Reader, *http.Response, error) {
+	_, freed := f.cache()
+	for end, wait := time.Now().Add(FullRetry), 100*time.Millisecond; ; wait = min(2*wait, time.Second) {
+		c, err := f.Dial(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		dl, _ := ctx.Deadline()
+		c.SetDeadline(dl)
+		br := bufio.NewReader(c)
+		// a refusal can come, and the socket close, before the head is read: then the write fails, the reply doesn't
+		io.WriteString(c, head)
+		resp, err := http.ReadResponse(br, &http.Request{Method: method})
+		if err == nil && (!ops.Full(resp) || f.full.Load() || time.Now().After(end)) {
+			f.full.Store(ops.Full(resp))
+			return c, br, resp, nil
+		}
+		c.Close()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, nil, ctx.Err()
+		case <-freed: // a slot of the filter's own, before its next request can take it
+		case <-time.After(wait):
+		}
+	}
+}
+
 // tunnel opens CONNECT proxy.golang.org:443 on the task's proxy socket and TLS over it.
 func (f *Filter) tunnel(ctx context.Context, protos []string) (net.Conn, error) {
-	c, err := f.Dial(ctx)
-	if err != nil {
-		return nil, err
-	}
-	dl, _ := ctx.Deadline()
-	c.SetDeadline(dl)
 	target := Upstream + ":443"
-	if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target); err != nil {
-		c.Close()
-		return nil, err
-	}
-	br := bufio.NewReader(c)
-	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	c, br, resp, err := f.open(ctx, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n", http.MethodConnect)
 	if err != nil {
-		c.Close()
 		return nil, err
 	}
 	resp.Body.Close()
@@ -259,24 +294,39 @@ type bufConn struct {
 
 func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 
-// serveCache is step 4 for .mod and .zip: GET /_cache/go/... on the task's proxy socket, built from the checked file.
-// A 200 body streams through unchanged; any other reply becomes 404, and go falls back.
+// cache is the filter's MaxCache slots and its freed signal.
+func (f *Filter) cache() (slots, freed chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.slots == nil {
+		f.slots, f.freed = make(chan struct{}, MaxCache), make(chan struct{})
+	}
+	return f.slots, f.freed
+}
+
+// serveCache is step 4 for .mod and .zip: GET /_cache/go/... on the task's proxy socket, built from the checked file,
+// at most MaxCache at once. A 200 body streams through unchanged; any other reply becomes 404, and go falls back.
 func (f *Filter) serveCache(w http.ResponseWriter, ctx context.Context, file File) {
-	c, err := f.Dial(ctx)
+	slots, freed := f.cache()
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		notFound(w)
+		return
+	}
+	c, _, resp, err := f.open(ctx, "GET "+CachePrefix+file.Escaped()+" HTTP/1.1\r\nHost: proxy\r\nConnection: close\r\n\r\n", http.MethodGet)
 	if err != nil {
 		notFound(w)
 		return
 	}
-	defer c.Close()
-	if _, err := fmt.Fprintf(c, "GET %s%s HTTP/1.1\r\nHost: proxy\r\nConnection: close\r\n\r\n", CachePrefix, file.Escaped()); err != nil {
-		notFound(w)
-		return
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodGet})
-	if err != nil {
-		notFound(w)
-		return
-	}
+	defer func() {
+		c.Close()
+		select {
+		case freed <- struct{}{}:
+		default:
+		}
+	}()
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || resp.ContentLength < 0 {
 		notFound(w)

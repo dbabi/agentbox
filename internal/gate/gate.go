@@ -62,6 +62,9 @@ type Server struct {
 	Conn func(task, agent string, c net.Conn)
 	// Conns is how many connections one task's socket serves at once; 0 is MaxConns.
 	Conns int
+	// Busy, if set, answers a connection past Conns in the Conn handler's surface; unset, it gets the gate's
+	// CAP_REACHED{connections} line (#115).
+	Busy func(task string, c net.Conn, limit int64)
 	// CLIs are the agent CLIs dispatch accepts.
 	CLIs []string
 	// Taint sends one record on agentboxd's auditd producer socket and returns nil only on its ACK (task.taint_self).

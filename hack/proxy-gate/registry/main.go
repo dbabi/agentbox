@@ -3,9 +3,10 @@
 // makes at start, and synthetic packages only: npm (gate-app and its 24 dependencies, under /npm/), a PyPI simple index
 // (gatepkg, under /simple/ and /files/), /hello, and /slow, which sends a byte every 500 ms for a minute. It logs every
 // connection with its TLS server name, every request, and every close. The gate reads the log as root on the box at
-// https://ctl.NAME/_log/TOKEN; that name's connections are not logged. Test fixture: never shipped.
+// https://ctl.NAME/_log/TOKEN; that name's connections are not logged. With -delay, each npm request waits that long
+// before its answer, so npm's parallel fetches hold their tunnels at once (#285). Test fixture: never shipped.
 //
-//	registry -listen 127.0.0.1:7900 -name reg.gate.test -token T -ca FILE -log FILE
+//	registry -listen 127.0.0.1:7900 -name reg.gate.test -token T -ca FILE -log FILE [-delay 1s]
 package main
 
 import (
@@ -41,8 +42,8 @@ import (
 	"time"
 )
 
-// Deps is how many dependencies gate-app has: more than one per-task socket's 8 connections (§2.1), so npm's parallel
-// fetches need more connections than that at once.
+// Deps is how many dependencies gate-app has: more than the gate socket's 8 connections (§2.1), so npm's parallel
+// fetches, each held open by -delay, need more tunnels than that at once.
 const Deps = 24
 
 func main() {
@@ -51,6 +52,7 @@ func main() {
 	token := flag.String("token", "", "the secret path part of the log URL")
 	caFile := flag.String("ca", "", "write the CA certificate (PEM) here")
 	logFile := flag.String("log", "", "the connection and request log")
+	delay := flag.Duration("delay", 0, "how long each npm request (under /npm/) waits before its answer")
 	flag.Parse()
 	if ap, err := netip.ParseAddrPort(*listen); err != nil || !ap.Addr().IsLoopback() || len(*token) < 16 || *caFile == "" ||
 		*logFile == "" || flag.NArg() > 0 {
@@ -64,6 +66,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	r.delay = *delay
 	if err := os.WriteFile(*caFile, caPEM, 0o644); err != nil {
 		log.Fatal(err)
 	}
@@ -78,6 +81,7 @@ func main() {
 // Registry is the fake registry's state: its packages and its log.
 type Registry struct {
 	name, token string
+	delay       time.Duration // how long each npm request waits before its answer
 	cert        tls.Certificate
 	files       map[string][]byte // path -> body
 	types       map[string]string // path -> content type
@@ -311,6 +315,13 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		return
+	}
+	if r.delay > 0 && strings.HasPrefix(req.URL.Path, "/npm/") {
+		select {
+		case <-req.Context().Done():
+			return
+		case <-time.After(r.delay):
+		}
 	}
 	b, ok := r.files[req.URL.Path]
 	if !ok {

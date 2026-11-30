@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,11 +54,12 @@ const MaxConns = 64
 const (
 	maxHead = 16 << 10
 	maxBody = 1 << 20 // read off a refused request first, so the refusal is what the client reads (#168)
-	// a request head must arrive within headTimeout; rootd's resolution (at most 10 s, plus the socket's slack) and
-	// dial.Budget fit in connectTimeout
-	headTimeout    = 30 * time.Second
+	// rootd's resolution (at most 10 s, plus the socket's slack) and dial.Budget fit in connectTimeout
 	connectTimeout = 30 * time.Second
 )
+
+// headTimeout is how long a request head may take to arrive, the keys broker's (#115); a var for tests.
+var headTimeout = 10 * time.Second
 
 // Serve answers one connection on task's proxy.sock: one request, then a tunnel or a refusal.
 func (s *Server) Serve(task, agent string, c net.Conn) {
@@ -67,7 +69,13 @@ func (s *Server) Serve(task, agent string, c net.Conn) {
 	c.SetReadDeadline(time.Now().Add(headTimeout))
 	req, err := http.ReadRequest(br)
 	if err != nil {
-		return // no request: nothing to answer
+		switch { // a head cut short or that doesn't parse is no request: nothing to answer
+		case lr.N == 0:
+			capped(c, task, "header_bytes", maxHead)
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			capped(c, task, "header_timeout", headTimeout.Milliseconds())
+		}
+		return
 	}
 	if req.Method != http.MethodConnect {
 		lr.N = maxBody
@@ -147,6 +155,25 @@ func (s *Server) check(c net.Conn, task, agent, target string) (resolve.Entry, b
 	}
 	return e, true
 }
+
+// capped is the CONNECT refusal for an admission cap (#115): CAP_REACHED{what} with its limit and status, written to
+// a request still unread, then a moment for the client to finish sending (#168), at most 1 s or maxBody bytes.
+func capped(c net.Conn, task, what string, limit int64) {
+	d := ops.Deny(ops.CapReached, what, ops.Slots{By: "proxy", Limit: &limit})
+	log.Printf("DENY by=proxy task=%s code=%s what=%s entry=- id=%s", task, d.Code, d.What, d.ID)
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Write(ops.ConnectReply(d)); err != nil {
+		return
+	}
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		cw.CloseWrite()
+	}
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	io.Copy(io.Discard, io.LimitReader(c, maxBody))
+}
+
+// Busy answers a connection past MaxConns on task's proxy.sock: CAP_REACHED{connections} (gate.Server.Busy).
+func Busy(task string, c net.Conn, limit int64) { capped(c, task, "connections", limit) }
 
 // deputy is EGRESS_NOT_ALLOWLISTED's what: a deputy host gets next human, since only a human adds one (§6.2).
 func deputy(e resolve.Entry) string {
