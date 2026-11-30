@@ -46,7 +46,7 @@ type Service struct {
 		Run(string) error
 		List(string) ([]string, error)
 	}
-	Flows   func(netip.Addr, uint16) (int, error) // nl.DeleteFlows
+	Flows   func(netip.Addr, uint16, uint32) (int, error) // nl.DeleteFlows: the TCP flows to addr:port with a conntrack mark
 	Now     func() time.Time
 	Clock   func() (string, int64) // fw.Clock
 	Timeout time.Duration          // set element timeout: 10 min (Appendix B)
@@ -298,13 +298,14 @@ func answerElems(tx *sql.Tx, where string, args ...any) (map[string]bool, error)
 }
 
 // Refill makes the dst sets match rootd.db and the allowlists. An entry that no list names any more is revoked: its
-// elements leave the sets and their conntrack entries are deleted, which cuts established flows at once, even flows
-// whose element already expired. Expired answers stay AnswerRetention for that, but leave set_elements (the kernel
-// already dropped them; established flows survive expiry). Every live element is re-added with its remaining expiry,
-// and any element the kernel holds that rootd.db does not is removed. The row changes commit only after nft and every
-// conntrack cut succeeded: until then rootd.db still names the revoked answers, so a failed or interrupted refill is
-// retried in full and fwcheck never sees an element whose row is gone. rootd runs it before READY=1, on its timer and
-// on an admin notify.
+// elements leave the sets and the conntrack entries that carry their set's mark (fw.DstMark) are deleted, which cuts
+// the service's established flows at once, even flows whose element already expired. Another broker's and the host's
+// flows to the same address and port carry another mark or none, and stay. Expired answers stay AnswerRetention for
+// that, but leave set_elements (the kernel already dropped them; established flows survive expiry). Every live element
+// is re-added with its remaining expiry, and any element the kernel holds that rootd.db does not is removed. The row
+// changes commit only after nft and every conntrack cut succeeded: until then rootd.db still names the revoked
+// answers, so a failed or interrupted refill is retried in full and fwcheck never sees an element whose row is gone.
+// rootd runs it before READY=1, on its timer and on an admin notify.
 func (s *Service) Refill() (RefillResult, error) {
 	var res RefillResult
 	l, err := LoadLists(s.Dir)
@@ -356,7 +357,7 @@ func (s *Service) Refill() (RefillResult, error) {
 			return res, err
 		}
 	}
-	kept, err := answerElems(tx, ``) // a still-listed entry answers the same addr . port: it stays reachable
+	kept, err := answerElems(tx, ``) // a still-listed entry answers the same addr . port in the set: it stays reachable
 	if err != nil {
 		return res, err
 	}
@@ -427,7 +428,7 @@ func (s *Service) Refill() (RefillResult, error) {
 	}
 	var errs []error
 	for _, el := range cut {
-		n, err := s.Flows(el.Addr, el.Port)
+		n, err := s.Flows(el.Addr, el.Port, fw.DstMark(el.Set))
 		res.Flows += n
 		if err != nil {
 			errs = append(errs, fmt.Errorf("conntrack delete %s: %v", el.Key(), err))

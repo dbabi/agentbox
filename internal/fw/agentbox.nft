@@ -46,17 +46,19 @@ table inet agentbox {
     meta skuid . ip6 daddr . tcp dport @allow_private6 accept
     meta skuid { "agentbox-proxy", "agentbox-keys", "agentbox-git", "_ntfy" } ip daddr @private4 counter drop
     meta skuid { "agentbox-proxy", "agentbox-keys", "agentbox-git", "_ntfy" } ip6 daddr @private6 counter drop
-    meta skuid "_ntfy" ip daddr . tcp dport @ntfy_dst4 accept
-    meta skuid "_ntfy" ip6 daddr . tcp dport @ntfy_dst6 accept
+    # each dst set's accept marks the new flow with its service's conntrack mark (fw.DstMark): a revocation cuts only
+    # the flows of the revoked set's service, never another broker's or the host's to the same address
+    meta skuid "_ntfy" ip daddr . tcp dport @ntfy_dst4 ct mark set 4 accept
+    meta skuid "_ntfy" ip6 daddr . tcp dport @ntfy_dst6 ct mark set 4 accept
     meta skuid "_ntfy" counter drop
-    meta skuid "agentbox-proxy" ip daddr . tcp dport @proxy_dst4 accept
-    meta skuid "agentbox-proxy" ip6 daddr . tcp dport @proxy_dst6 accept
+    meta skuid "agentbox-proxy" ip daddr . tcp dport @proxy_dst4 ct mark set 1 accept
+    meta skuid "agentbox-proxy" ip6 daddr . tcp dport @proxy_dst6 ct mark set 1 accept
     meta skuid "agentbox-proxy" counter drop
-    meta skuid "agentbox-keys" ip daddr . tcp dport @keys_dst4 accept
-    meta skuid "agentbox-keys" ip6 daddr . tcp dport @keys_dst6 accept
+    meta skuid "agentbox-keys" ip daddr . tcp dport @keys_dst4 ct mark set 2 accept
+    meta skuid "agentbox-keys" ip6 daddr . tcp dport @keys_dst6 ct mark set 2 accept
     meta skuid "agentbox-keys" counter drop
-    meta skuid "agentbox-git" ip daddr . tcp dport @git_dst4 accept
-    meta skuid "agentbox-git" ip6 daddr . tcp dport @git_dst6 accept
+    meta skuid "agentbox-git" ip daddr . tcp dport @git_dst4 ct mark set 3 accept
+    meta skuid "agentbox-git" ip6 daddr . tcp dport @git_dst6 ct mark set 3 accept
     meta skuid "agentbox-git" counter drop
     meta skuid { "agentbox", "agentbox-audit", "agentbox-approve", "agentbox-llm", "agentbox-llm-decide", "agentbox-ingress" } oif "lo" accept
     meta skuid { "agentbox", "agentbox-audit", "agentbox-approve", "agentbox-llm", "agentbox-llm-decide", "agentbox-ingress" } counter drop
