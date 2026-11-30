@@ -510,7 +510,8 @@ execute: BEGIN IMMEDIATE; UPDATE pending SET state='executing' WHERE id=? AND st
 recovery: before rootd listens on any socket (§2.1), it reconciles every 'approved' or 'executing' row with auditd by op id:
        RESULT → 'executed' or 'failed'; 'executing' without INTENT → 'refused' (nothing ran); 'approved' past the 15 min
        window → 'expired'; INTENT without RESULT → inspect state (gh.*: find the op marker, §5.3), never re-run;
-       state not found → 'indeterminate' (only a human `op.resolve` moves it on; for gh.* rootd also offers a new pending P)
+       state not found → 'indeterminate' (only a human `op.resolve` moves it on; for gh.* rootd also offers a new pending P,
+       unless the task ended other than completed)
 ```
 `quotes` = {taskItems, taskDeny, traceItems, traceDeny}: this task's and this trace's quote counters at bind time. Every P carries it. `batch` = {id, idx, n} for a batch member; absent otherwise. The renderer's tripwire line shows the trace totals: `quotes by this trace: <N> items, <D> deny`.
 
@@ -616,8 +617,8 @@ The table below is generated from the registry. Defaults equal the floor; Cedar 
   1. At bind time, rootd rejects any body that already contains `agentbox-op:`. Then it appends `\n<!-- agentbox-op:<op-id> -->` to the body, before JCS canonicalization.
   2. On INTENT without RESULT, the git service lists candidates: comments via `GET /repos/{o}/{r}/issues/{n}/comments?since=<INTENT time − 60 s>&per_page=100`, all pages; PRs via `GET /repos/{o}/{r}/pulls?head=<owner>:<ref>&base=<base>&state=all`.
   3. A candidate matches only if `user.login` is the git service token's login and the body ends with the marker.
-  4. Match → RESULT with the URL. No match → list again after 30 s, because listings can lag.
-  5. Still no match → `indeterminate`, plus a new pending P with a fresh nonce and the same marker. It is never re-run automatically.
+  4. Match → RESULT with the URL. No match → list again after 30 s, because listings can lag. A listing GitHub refuses for good (a gone repo or item, a refused token: `not_found`, `other`) counts as no match. One that can't reach GitHub or is rate limited ends the try: the row stays `executing`, and the next approve or start tries again (each start tries every row once per pass, 61 passes at most, 10 s apart).
+  5. Still no match → `indeterminate`, plus a new pending P with a fresh nonce, the same marker and the task's taint epochs as they are then. A task that ended other than `completed` gets no new P. It is never re-run automatically.
   - `repo.push` needs no marker: reconcile compares the remote ref with the bound OID.
 - **Admin trust.** Admin ops are authorized by `SO_PEERCRED` membership in `agentbox-admin`. The admin user (default `boxadmin`, `--admin`) is root-equivalent anyway, because subiquity puts it in `sudo` ✓. Signatures protect against confined principals (agents, apps, agentboxd, approvald) and against drift between review and execution. They don't protect against a compromised admin account (§10). `taint.clear`, `memory.review`, `memory.purge` and `passkey.confirm` also need an approver signature over their bound inputs.
 - **Revocation.** `approver.remove` sets the approver's `revoked_at`; `passkey.revoke` sets `revoked_at` on that one credential. rootd refuses to remove the last approver with an unrevoked SSH key. In the same immediate transaction, every P in state `approved` whose `signer` is the revoked key or credential moves to `denied`. Revoked keys never verify again, and the execution claim (§5.2) also checks the signer.
@@ -1151,7 +1152,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 | Failure | Behavior |
 |---|---|
 | agentboxd down | Running tasks continue. Gate calls fail closed and retry (§4.2). A result is delivered if agentboxd returns before the task's `RuntimeMaxSec`, because sockets are re-bound from rootd `task.list_live` (§2.1). Otherwise the task is marked failed on restart (§7). rootd still runs `task.stop` on unit exit, timeout or deadline, and humans can stop a task via `rootd-admin.sock`. |
-| rootd down | Ops fail closed. At a stop, rootd answers each new request with a typed `stopping` refusal (a task op gets `BUSY`) and waits up to 60 s for the requests in flight. The SIGTERM reaches rootd alone (`KillMode=mixed`), so the helpers those requests wait for keep running, and rootd stops before auditd. So an op past its INTENT ACK gets its effect and RESULT. An attach session is not waited for, and its block stays. Planned: recovery reconciles by op ID before rootd listens again; today no op has an executing row (§10). Witness lines written during the outage are lost; those witnesses are marked incomplete and raise no alert. |
+| rootd down | Ops fail closed. At a stop, rootd answers each new gate or admin request with a typed `stopping` refusal (a task op gets `BUSY`) and waits up to 60 s for the requests in flight. It still answers the brokers' `resolve-*` sockets and auditd's seal socket: those lines run no effect, and a request in flight may need them (an approved push resolves github.com). The SIGTERM reaches rootd alone (`KillMode=mixed`), so the helpers those requests wait for keep running, and rootd stops before auditd. So an op past its INTENT ACK gets its effect and RESULT. An attach session is not waited for, and its block stays. Planned: recovery reconciles by op ID before rootd listens again; today no op has an executing row (§10). Witness lines written during the outage are lost; those witnesses are marked incomplete and raise no alert. |
 | auditd down | No effect executes and no tainted read is delivered; INTENT and READ-INTENT are never ACKed. `task.stop` still runs (§9). No workspace-bound fact is returned, and memory writes are quarantined. Ops, quotes and brokers answer `AUDIT_UNAVAILABLE`; `ask.status` still answers, with `taint.tainted` = true. Every proxy cache request gets 503, like CONNECT. |
 | Audit disk below reserve | auditd enters disk-full mode: only admin ops execute; alert (§9). |
 | Torn audit tail (crash mid-append) | auditd appends a `torn` record and restarts without human action. |
@@ -1176,7 +1177,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 | depcheck fails or times out | Every changed dependency file is high-risk, and the report says why. |
 | A tool ignores the proxy | Its lookup fails in under 1 s, or `connect()` gets `ENETUNREACH`; `agentbox why --errno` explains. |
 | A batch member is refused or fails | Later members become `refused` with `BATCH_ABORTED`; earlier effects stay (for example a pushed branch with no PR); the batch row takes that member's state. The agent may re-ask the rest. |
-| An alert can't be delivered (ntfy down) | It waits in rootd.db's `alert_outbox`. Every rootd alert goes there first, and so does each one `fwcheck` or `agentbox os` could not send. rootd sends its own alerts at once, and tries every queued alert again every 10 s until ntfy takes it. The outbox holds at most 256 alerts (#220). |
+| An alert can't be delivered (ntfy down) | It waits in rootd.db's `alert_outbox`. Every rootd alert goes there first, and so does each one `fwcheck` or `agentbox os` could not send. rootd sends its own alerts at once, and tries every queued alert again every 10 s until ntfy takes it. The outbox holds at most 256 alerts (#220), and only canary and firewall alerts may take its last 64 places. A task's own alerts (a push with credential patterns, a canary hit) go out at most once an hour for each task, and the next one counts those held back; audit records each one. |
 
 ## 12. Layout
 ```
@@ -1954,6 +1955,8 @@ CREATE TABLE os_lock(id INTEGER PRIMARY KEY CHECK(id = 1), plan TEXT NOT NULL, g
 CREATE TABLE set_elements(set_name TEXT NOT NULL, element TEXT NOT NULL, expires_at INTEGER, PRIMARY KEY(set_name, element)) STRICT;  -- nft refill source (§6.1)
 CREATE TABLE clock(id INTEGER PRIMARY KEY CHECK(id = 1), boot_id TEXT NOT NULL, offset_ms INTEGER NOT NULL) STRICT;  -- wall minus CLOCK_MONOTONIC when the dst expiries were last written; a change within the boot is a wall step: rootd rebases the expiries by it, fwcheck its now
 CREATE TABLE alert_outbox(id INTEGER PRIMARY KEY, title TEXT NOT NULL, msg TEXT NOT NULL, queued_at INTEGER NOT NULL) STRICT;  -- alerts ntfy has not taken yet; rootd deletes each one once ntfy answers 200 (§11)
+CREATE TABLE task_alerts(task TEXT NOT NULL, reason TEXT NOT NULL, sent_at INTEGER NOT NULL, held INTEGER NOT NULL,
+                         PRIMARY KEY(task, reason)) STRICT;  -- a task's own alerts (a push with credential patterns, a canary hit): one an hour per (task, reason); held counts the rest since (§11)
 -- taint.db (auditd, synchronous=FULL)
 -- subject: 'task:<id>' | 'session:<id>' | 'workspace:<agent>#<N>' | 'ref:<repo>:<ref>' | 'snap:<id>' | 'fact:<id>'
 -- content_id: for workspace: the clean-baseline snapshot; for ref: the cleared OID; for fact: the cleared body hash

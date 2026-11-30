@@ -83,7 +83,8 @@ A task can have 3 asks open at once, and its ask budget (3 by default) counts ev
 - **Each write runs once.** The git service records every operation it starts and refuses to start one twice.
   Each comment and pull request body ends with a hidden marker, `<!-- agentbox-op:pnd_... -->`.
   If rootd restarts while a write is in flight, it asks the git service to find the write on GitHub by that marker, or the branch by its commit, and records the result. It never sends the write again.
-  If nothing is found, the operation becomes `indeterminate`, and a new pending operation with the same marker waits for you.
+  If nothing is found, the operation becomes `indeterminate`. If the task is still running or finished normally, a new pending operation with the same marker waits for you.
+  A search that GitHub refuses for good, because the repo or the comment is gone or the token is refused, counts as nothing found.
 - **GitHub's own answers stay out of tasks.** A refusal reaches the task as `REMOTE_REJECTED` with a short reason, such as `pr_exists`. GitHub's text goes only to the audit log.
   The same request sent again gets the same answer and no new ask, unless GitHub was unreachable or rate limited.
 
@@ -100,9 +101,11 @@ Each task gets a fresh canary: a random value shaped like an Anthropic API key.
 It is the task's LLM key slot, its `GITHUB_TOKEN`, and the password in `~/.netrc` and gh's `hosts.yml`.
 It is a credential for nothing. The real keys and the GitHub token stay outside the task.
 
-The box looks for the canary where a task's work leaves it: in every pushed object and branch name, and in pull request titles and bodies and comments.
+The box looks for the canary where a task's work leaves it.
+It scans every pushed object and branch name, and every GitHub write: the branch a push names, a pull request's branches, title and body, and comments.
 It finds the raw value, the value split across lines or quoted pieces, its base64 at any offset, and its hex.
 A hit refuses the request with `EXFIL_CANARY`, taints the task, writes an audit record and sends you an alert.
+You get at most one canary alert an hour for each task, and the next one says how many hits came in between.
 
 The keys broker looks for it too, in each model request a task sends: the body and the headers it passes on to the vendor.
 A hit there taints the task and alerts you once for that task, but the request still goes to the vendor.
@@ -112,6 +115,7 @@ The task's next hit tries again.
 
 The hook also runs the credential rules of the workspace scan on every pushed file.
 A match alerts you, but the push still lands: only the canary is sure proof of an exfiltration attempt.
+As with the canary, these alerts come at most once an hour for each task, and the audit log records each match.
 
 ## Limits
 

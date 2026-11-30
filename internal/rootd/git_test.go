@@ -42,8 +42,10 @@ const oidA, oidB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb
 
 func newGitRig(t *testing.T) *gitRig {
 	t.Helper()
-	sigFloor, missFloor, reconcileGap = 0, 0, 0
-	t.Cleanup(func() { sigFloor, missFloor, reconcileGap = 2*time.Second, 200*time.Millisecond, 30*time.Second })
+	sigFloor, missFloor, reconcileGap, reconcileRetry = 0, 0, 0, 0
+	t.Cleanup(func() {
+		sigFloor, missFloor, reconcileGap, reconcileRetry = 2*time.Second, 200*time.Millisecond, 30*time.Second, 10*time.Second
+	})
 	g := &gitRig{dir: t.TempDir(), node: "R_1", headOID: oidA}
 	g.a = &audit.Server{Dir: g.dir, Seal: plainSeal{g.dir}, ReserveBytes: 1 << 20, Logf: t.Logf}
 	if err := g.a.Start(); err != nil {
@@ -240,8 +242,12 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 	if d := denialOf(t, "gh.issue.comment", miss, g.op("gh.issue.comment", miss)); d.Code != "EXFIL_CANARY" {
 		t.Fatalf("canary to a missing remote: %s", d.JSON())
 	}
-	if len(g.alerts) != 2 || !strings.Contains(g.alerts[0], "canary") {
-		t.Fatalf("alerts %v", g.alerts)
+	// one alert for the task's two hits: the second waits out the hour (F3.13), and audit records each
+	for i := 0; i < 50 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 2; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "canary") || strings.Count(g.chain(), `"reason":"exfil_canary"`) != 2 {
+		t.Errorf("alerts %v", g.alerts)
 	}
 	pr := map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b64 " + g.c}
 	if d := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr)); d.Code != "EXFIL_CANARY" {
@@ -278,6 +284,27 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 	g.s.db.QueryRow(`SELECT op FROM pending WHERE id=?`, d.ID).Scan(&op)
 	if strings.Contains(op, "LGTM") || !strings.Contains(op, `"sha256"`) {
 		t.Fatalf("final P still holds the body: %s", op)
+	}
+	// every string arg that leaves the box is scanned, for every remote write (F1.1, F2.21): a pushed ref, a pull
+	// request's head, base and title. Each is EXFIL_CANARY, taints its task and makes no row.
+	for _, c := range []struct{ op, arg, pre string }{{"repo.push", "ref", "refs/heads/agent/claude/"},
+		{"gh.pr.create", "head", "refs/heads/agent/claude/"}, {"gh.pr.create", "base", ""}, {"gh.pr.create", "title", "key "}} {
+		g.task, g.c = g.startTask(t)
+		args := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
+		if c.op == "gh.pr.create" {
+			args = map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"}
+		}
+		args[c.arg] = c.pre + g.c
+		d := denialOf(t, c.op, args, g.op(c.op, args))
+		tainted, _, err := g.s.effectiveTaint(g.task)
+		var rows int
+		g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=?`, g.task).Scan(&rows)
+		if d.Code != "EXFIL_CANARY" || !tainted || err != nil || rows != 0 {
+			t.Errorf("the canary in the %s of %s: %s, tainted %v %v, %d rows", c.arg, c.op, d.JSON(), tainted, err, rows)
+		}
+	}
+	for i := 0; i < 50 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 7; i++ {
+		time.Sleep(20 * time.Millisecond) // the ALERT records go out on their own goroutines
 	}
 }
 
@@ -980,5 +1007,259 @@ func TestKeysCanaryHitNotAcked(t *testing.T) {
 	}
 	for i := 0; i < 100 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 2; i++ {
 		time.Sleep(20 * time.Millisecond) // the ALERT records go out on their own goroutines
+	}
+}
+
+// F3.13 (#362): a task can't fill the alert outbox with the alerts its own pushes raise. A push with credential
+// patterns and a canary hit each alert at most once an hour per task, and the next alert counts the ones held back.
+// Audit keeps every one, and every canary hit still taints. The outbox keeps its last rows for canary and firewall
+// alerts, so a canary alert still queues once other alerts filled the rest.
+func TestTaskAlertsThrottled(t *testing.T) {
+	g := newGitRig(t)
+	g.s.cfg.Alert = func(title, msg string) error { return QueueAlert(g.s.db, title, msg) } // Run's outbox, with ntfy down
+	push := request{Task: g.task, Repo: "claude/app", Refs: []string{"refs/heads/agent/claude/x"}, Secrets: []string{"aws-access-token"}}
+	for i := 0; i < 300; i++ {
+		if r := g.s.pushReport(push); r["ok"] != true {
+			t.Fatalf("push %d: %v", i, r)
+		}
+	}
+	for i := 0; i < 50; i++ {
+		if r := g.s.canaryHit(g.task, "repo.push"); r["ok"] != true {
+			t.Fatalf("canary hit %d: %v", i, r)
+		}
+	}
+	q := queued(t, g.s.db)
+	if tainted, _, _ := g.s.effectiveTaint(g.task); len(q) != 2 || !strings.Contains(q[0], "credential patterns (aws-access-token)") ||
+		!strings.Contains(q[1], "agentbox: canary, task "+g.task) || !tainted {
+		t.Fatalf("300 pushes and 50 canary hits: tainted %v, %d queued: %.300q", tainted, len(q), q)
+	}
+	// an hour later, the next of each goes out, with the count of the ones held back
+	g.s.db.Exec(`UPDATE task_alerts SET sent_at=sent_at-3600000`)
+	g.s.pushReport(push)
+	g.s.canaryHit(g.task, "repo.push")
+	if q = queued(t, g.s.db); len(q) != 4 || !strings.Contains(q[2], "(299 more since the last alert)") || !strings.Contains(q[3], "(49 more since the last alert)") {
+		t.Fatalf("an hour later: %q", q)
+	}
+	count := func() (int, int) {
+		return strings.Count(g.chain(), `"reason":"push_secret"`), strings.Count(g.chain(), `"reason":"exfil_canary"`)
+	}
+	for i := 0; i < 250; i++ {
+		if n, m := count(); n == 301 && m == 51 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond) // the ALERT records go out on their own goroutines
+	}
+	if n, m := count(); n != 301 || m != 51 {
+		t.Fatalf("ALERT records: %d push_secret, %d exfil_canary", n, m)
+	}
+	// other alerts fill the outbox up to its reserve: another task's canary alert still queues
+	for QueueAlert(g.s.db, "agentbox: ask from claude", "x") == nil {
+	}
+	other, _ := g.startTask(t)
+	n := len(queued(t, g.s.db))
+	g.s.canaryHit(other, "gh.pr.comment")
+	if q := queued(t, g.s.db); len(q) != n+1 || !strings.Contains(q[n], "agentbox: canary, task "+other) {
+		t.Fatalf("a canary alert with the outbox full of others: %d queued, then %d", n, len(q))
+	}
+	for i := 0; i < 50 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 52; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// F3.16 (#362): a reconcile whose listing GitHub refuses for good (a 404, a 410, a revoked token's 401: not_found or
+// other) is a try that found nothing. Two make the row indeterminate, and the gh.* write's re-offer is refused at its
+// re-check, with nothing run.
+func TestGitReconcileRefused(t *testing.T) {
+	g := newGitRig(t)
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
+	refuse, gone := "", "" // the what GitHub refuses the reconcile listing with, and the repo at the re-check
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		switch {
+		case m["call"] == "exec":
+			return map[string]any{"ok": false, "unknown": true, "what": "unreachable", "detail": "POST: 502 Bad Gateway"}, nil
+		case m["call"] == "reconcile":
+			return map[string]any{"ok": false, "what": refuse, "detail": "GET /repos/acme/app/issues/7/comments: refused"}, nil
+		case m["call"] == "remote.lookup" && gone != "":
+			return map[string]any{"ok": false, "what": gone, "detail": "GET /repos/acme/app: refused"}, nil
+		}
+		return g.fakeGit(m)
+	}
+	for i, w := range []string{"not_found", "other"} {
+		args := map[string]any{"remote": "origin", "number": 1 + i, "body": "hi"}
+		id := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
+		refuse = w
+		ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
+		var st, re string
+		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st)
+		if ap["state"] != "indeterminate" || st != "indeterminate" {
+			t.Fatalf("%s: a listing refused for good: %v, row %s", w, ap, st)
+		}
+		if err := g.s.db.QueryRow(`SELECT id FROM pending WHERE task=? AND state='pending' AND bound LIKE ?`, g.task, `%"marker":"`+id+`"%`).Scan(&re); err != nil {
+			t.Fatalf("%s: no re-offer: %v", w, err)
+		}
+		gone = w
+		runs := g.execs()
+		if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: re}, "boxadmin:admin"); ap["state"] != "refused" ||
+			ap["reason"] != "REMOTE_REJECTED:"+w || g.execs() != runs {
+			t.Errorf("%s: approving the re-offer: %v, %d execs (was %d)", w, ap, g.execs(), runs)
+		}
+		gone = ""
+	}
+}
+
+// F3.16 (#362): a reconcile listing that can't reach GitHub or is rate limited, or one whose answer agentbox-git
+// couldn't read, leaves the row executing for a later try. reconcileBrokers tries each waiting row once a pass, so a
+// row that keeps failing holds up no other, and it stops trying one after 61 tries.
+func TestGitReconcileBrokersPasses(t *testing.T) {
+	g := newGitRig(t)
+	refuse := map[string]map[string]any{} // pending id: the reply its reconcile listing gets; none: found
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		switch m["call"] {
+		case "exec":
+			return map[string]any{"ok": false, "unknown": true, "what": "unreachable", "detail": "POST: 502 Bad Gateway"}, nil
+		case "reconcile":
+			if rep := refuse[str(m, "id")]; rep != nil {
+				return rep, nil
+			}
+		}
+		return g.fakeGit(m)
+	}
+	state := func(id string) (st string) {
+		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st)
+		return st
+	}
+	var stuck []string
+	for i, rep := range []map[string]any{{"what": "unreachable"}, {"what": "rate_limited"}, {"what": "other", "unknown": true}} {
+		time.Sleep(5 * time.Millisecond) // created_at orders the rows reconcileBrokers takes
+		args := map[string]any{"remote": "origin", "number": 1 + i, "body": "hi"}
+		id := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
+		rep["ok"], rep["detail"] = false, "GET /repos/acme/app/issues/7/comments: no listing"
+		refuse[id] = rep
+		if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executing" || ap["retry"] != true ||
+			state(id) != "executing" {
+			t.Fatalf("%v: %v, row %s", rep, ap, state(id))
+		}
+		stuck = append(stuck, id)
+	}
+	// at the next start GitHub finds the second write, while the first one's listing keeps failing
+	delete(refuse, stuck[1])
+	g.mu.Lock()
+	mark := len(g.calls)
+	g.mu.Unlock()
+	g.s.reconcileBrokers()
+	g.mu.Lock()
+	var order []string
+	for _, c := range g.calls[mark:] {
+		if c["call"] == "reconcile" {
+			order = append(order, str(c, "id"))
+		}
+	}
+	g.mu.Unlock()
+	tries := 0
+	for _, id := range order {
+		if id == stuck[0] {
+			tries++
+		}
+	}
+	if state(stuck[1]) != "executed" || state(stuck[0]) != "executing" || state(stuck[2]) != "executing" || tries != 61 || slices.Index(order, stuck[1]) != 1 {
+		t.Errorf("reconcileBrokers: rows %s %s %s, %d tries of the first failing row, the found one tried at %d of %d",
+			state(stuck[0]), state(stuck[1]), state(stuck[2]), tries, slices.Index(order, stuck[1]), len(order))
+	}
+}
+
+// F3.29 (#362): the re-offer of an indeterminate gh.* write binds the task's taint epochs as they are at the
+// re-offer. The task was tainted after the first bind (one proxy CONNECT does it), so a re-offer with the first
+// bind's epochs would be refused STALE{taint_moved} at its INTENT. This one runs.
+func TestGitReofferFreshEpochs(t *testing.T) {
+	g := newGitRig(t)
+	args := map[string]any{"remote": "origin", "number": 7, "body": "hello"}
+	d := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		switch m["call"] {
+		case "exec": // the task is tainted while its POST is in flight, and GitHub's answer doesn't settle the POST
+			if err := g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + g.task, "source": "connect:example.com:443"}); err != nil {
+				t.Errorf("TAINT: %v", err)
+			}
+			return map[string]any{"ok": false, "unknown": true, "what": "unreachable", "detail": "POST: 504 Gateway Timeout"}, nil
+		case "reconcile":
+			return map[string]any{"ok": true, "found": false}, nil
+		}
+		return g.fakeGit(m)
+	}
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "indeterminate" {
+		t.Fatalf("approve: %v", ap)
+	}
+	var re string
+	if err := g.s.db.QueryRow(`SELECT id FROM pending WHERE task=? AND state='pending'`, g.task).Scan(&re); err != nil {
+		t.Fatalf("no re-offer: %v", err)
+	}
+	g.gitFn = g.fakeGit
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: re}, "boxadmin:admin"); ap["state"] != "executed" || g.execs() != 2 {
+		t.Fatalf("approving the re-offer: %v, %d execs", ap, g.execs())
+	}
+}
+
+// F3.38 (#362): a gh.* write that ends indeterminate after its task ended other than completed is not re-offered and
+// raises no alert, since such a task keeps no ask (§4.2 step 6). One whose task completed is re-offered. And the
+// execution re-check refuses an approved write of a task that ended other than completed, with TASK_ENDED and no run.
+func TestGitReofferEndedTask(t *testing.T) {
+	g := newGitRig(t)
+	args := map[string]any{"remote": "origin", "number": 7, "body": "hello"}
+	for _, reason := range []string{"failed", "completed"} {
+		g.task, _ = g.startTask(t)
+		d := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))
+		g.gitFn = func(m map[string]any) (map[string]any, error) {
+			switch m["call"] {
+			case "exec": // the task ends while its POST is in flight, and GitHub's answer doesn't settle the POST
+				if _, err := g.s.tasks.end(g.task, "claude", reason, false); err != nil {
+					t.Errorf("end: %v", err)
+				}
+				return map[string]any{"ok": false, "unknown": true, "what": "unreachable", "detail": "POST: 504 Gateway Timeout"}, nil
+			case "reconcile":
+				return map[string]any{"ok": true, "found": false}, nil
+			}
+			return g.fakeGit(m)
+		}
+		alerts := len(g.alerts)
+		ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin")
+		var n int
+		g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=? AND state='pending'`, g.task).Scan(&n)
+		want := 0
+		if reason == "completed" {
+			want = 1
+		}
+		if ap["state"] != "indeterminate" || n != want || len(g.alerts) != alerts+want {
+			t.Errorf("the task ended %s: %v, %d re-offers, alerts %q", reason, ap, n, g.alerts[alerts:])
+		}
+	}
+	g.task, _ = g.startTask(t)
+	g.gitFn = g.fakeGit
+	d := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))
+	g.s.db.Exec(`UPDATE task_registry SET ended_at=?, end_reason='failed' WHERE task=?`, time.Now().UnixMilli(), g.task)
+	runs := g.execs()
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "refused" || ap["reason"] != "TASK_ENDED" || g.execs() != runs {
+		t.Fatalf("approving an ask of a task that failed: %v, %d execs (was %d)", ap, g.execs(), runs)
+	}
+}
+
+// F2.14 (#362): a task that ends while its ask is being bound gets TASK_ENDED. submit checks that the task is live
+// inside the transaction that would insert the row, so no ask stays open for an ended task, and no alert asks a
+// human to approve one.
+func TestGitSubmitWhileTaskEnds(t *testing.T) {
+	g := newGitRig(t)
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "repo.check" { // bind's lookup, before the transaction
+			if _, err := g.s.tasks.end(g.task, "claude", "failed", false); err != nil {
+				t.Errorf("end: %v", err)
+			}
+		}
+		return g.fakeGit(m)
+	}
+	push := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
+	d := denialOf(t, "repo.push", push, g.op("repo.push", push))
+	var rows int
+	g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=?`, g.task).Scan(&rows)
+	if d.Code != "TASK_ENDED" || rows != 0 || len(g.alerts) != 0 {
+		t.Fatalf("an ask bound while its task ended: %s, %d rows, alerts %q", d.JSON(), rows, g.alerts)
 	}
 }

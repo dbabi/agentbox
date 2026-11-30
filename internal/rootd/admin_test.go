@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -221,19 +223,27 @@ type countSeal struct{ n *int }
 func (c countSeal) Create(uint64) error       { *c.n++; return nil }
 func (c countSeal) Seal(uint64, string) error { *c.n++; return nil }
 
-// #273: while rootd drains, it still answers. A new request line gets the typed stopping refusal at once and runs
-// nothing: a task op gets the BUSY denial agentboxd relays, a resolve the broker's unavailable. The seal socket is
-// served as before, since a RESULT in flight may need a seal. A request in flight writes its reply before the drain
-// ends, and a client that never reads holds the drain up only until the write deadline.
+// #273: while rootd drains, it still answers. A new gate or admin request line gets the typed stopping refusal at once
+// and runs nothing: a task op gets the BUSY denial agentboxd relays. The seal socket and the brokers' resolve sockets
+// are served as before: they run no effect, and one in flight may need them, a RESULT its seal, an approved push the
+// address of github.com (F2.13). A request in flight writes its reply before the drain ends, and a client that never
+// reads holds the drain up only until the write deadline.
 func TestDrainAnswers(t *testing.T) {
-	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "service.list"), []byte("git github.com:443\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenDB(filepath.Join(dir, "rootd.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	entered, release := make(chan struct{}), make(chan struct{})
 	seals := 0
-	s := &server{db: db, seal: countSeal{&seals}, inconsistent: func() (bool, error) { close(entered); <-release; return false, nil }}
+	s := &server{db: db, seal: countSeal{&seals}, inconsistent: func() (bool, error) { close(entered); <-release; return false, nil },
+		svc: &resolve.Service{DB: db, Dir: dir, Resolver: stubResolver{}, Route: func(netip.Addr) string { return "" },
+			Own: func() ([]netip.Prefix, error) { return nil, nil }, Nft: stubNft{}, Flows: func(netip.Addr, uint16) (int, error) { return 0, nil },
+			Now: time.Now, Clock: func() (string, int64) { return "boot", 0 }, Timeout: 10 * time.Minute}}
 	// send writes line to name on a fresh connection and returns the client end; answer's error goes to done
 	send := func(name, line string, done chan<- error) net.Conn {
 		c, r := net.Pipe()
@@ -267,7 +277,7 @@ func TestDrainAnswers(t *testing.T) {
 	if d, _ := rep["denial"].(map[string]any); rep["ok"] != false || d["code"] != "BUSY" || d["op"] != "file.write" {
 		t.Fatalf("task op during the drain: %v", rep)
 	}
-	if rep := read(send("resolve-proxy", `{"op":"resolve","host":"example.com","port":443}`, done)); rep["reason"] != resolve.Unavailable {
+	if rep := read(send("resolve-git", `{"op":"resolve","host":"github.com","port":443}`, done)); rep["ok"] != true || fmt.Sprint(rep["addrs"]) != "[93.184.215.14]" {
 		t.Fatalf("resolve during the drain: %v", rep)
 	}
 	if rep := read(send(sockSeal, `{"call":"audit.seal","seg":1,"last_hash":"h"}`, done)); rep["ok"] != true || seals != 1 {

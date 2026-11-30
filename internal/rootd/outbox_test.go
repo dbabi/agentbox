@@ -28,7 +28,8 @@ func queued(t *testing.T, db *sql.DB) []string {
 }
 
 // #220: an alert ntfy doesn't take stays in rootd.db, across a rootd restart, until a later drain sends it. One that
-// keeps failing doesn't hold back the others, and the outbox is bounded.
+// keeps failing doesn't hold back the others, and the outbox is bounded. Its last alertReserve rows take only canary
+// and firewall alerts, so other alerts piling up while ntfy is down can't keep those out (F3.13).
 func TestAlertOutbox(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "rootd.db")
 	db, err := OpenDB(p)
@@ -61,12 +62,24 @@ func TestAlertOutbox(t *testing.T) {
 	if err := o.drain(); err == nil || !slices.Equal(sent, []string{"agentbox: t: a", "agentbox: t: c"}) || !slices.Equal(queued(t, db), []string{"agentbox: t: b"}) {
 		t.Fatalf("ntfy back, b refused: drain %v, sent %q, queued %q", err, sent, queued(t, db))
 	}
-	for i := 1; i < alertMax; i++ {
+	for i := 1; i < alertMax-alertReserve; i++ {
 		if err := QueueAlert(db, "agentbox: t", "x"); err != nil {
-			t.Fatalf("alert %d of %d: %v", i+1, alertMax, err)
+			t.Fatalf("alert %d of %d: %v", i+1, alertMax-alertReserve, err)
 		}
 	}
-	if err := QueueAlert(db, "agentbox: t", "x"); err == nil || len(queued(t, db)) != alertMax {
+	if err := QueueAlert(db, "agentbox: t", "x"); err == nil || len(queued(t, db)) != alertMax-alertReserve {
+		t.Fatalf("an outbox full but for its reserve took another alert: %v, %d queued", err, len(queued(t, db)))
+	}
+	for i := alertMax - alertReserve; i < alertMax; i++ {
+		title := "agentbox: firewall" // fwcheck's
+		if i%2 == 0 {
+			title = "agentbox: canary, task tsk_x" // canaryHit's
+		}
+		if err := QueueAlert(db, title, "x"); err != nil {
+			t.Fatalf("%s, alert %d of %d: %v", title, i+1, alertMax, err)
+		}
+	}
+	if err := QueueAlert(db, "agentbox: firewall", "x"); err == nil || len(queued(t, db)) != alertMax {
 		t.Fatalf("a full outbox took one more: %v, %d queued", err, len(queued(t, db)))
 	}
 }

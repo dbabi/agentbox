@@ -98,8 +98,8 @@ func num(m map[string]any, k string) int64 {
 // sha is the hex SHA-256 of s.
 func sha(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
-// bind runs op's binder (§5.2, §5.3): owner-scoped lookups, the namespace and OID checks, the canary check of a gh.*
-// body (#105), and the op marker appended to it. A non-nil reply refuses the op.
+// bind runs op's binder (§5.2, §5.3): owner-scoped lookups, the namespace and OID checks, the canary check of every
+// string that leaves the box (#105), and the op marker appended to a gh.* body. A non-nil reply refuses the op.
 func (s *server) bind(name, task, agent, id string, args map[string]any) (binding, reply) {
 	b := binding{args: map[string]any{}, key: map[string]any{}}
 	for k, v := range args {
@@ -108,12 +108,12 @@ func (s *server) bind(name, task, agent, id string, args map[string]any) (bindin
 			b.key[k] = v // structural: not the agent's free text
 		}
 	}
-	// the canary first (#105): an attempt to send it out counts whatever else is wrong with the request
-	if strings.HasPrefix(name, "gh.") {
-		if c := s.canaryOf(task); canary.Scan([]byte(str(args, "title")+"\n"+str(args, "body")), c) {
-			s.canaryHit(task, name)
-			return b, deny(ops.Deny(ops.ExfilCanary, "", ops.Slots{Op: name, By: "floor"}), "floor.canary")
-		}
+	// the canary first (#105): an attempt to send it out counts whatever else is wrong with the request. The args that
+	// reach GitHub: a pushed ref, a pull request's branches, title and body, a comment's body (F1.1).
+	out := strings.Join([]string{str(args, "ref"), str(args, "head"), str(args, "base"), str(args, "title"), str(args, "body")}, "\n")
+	if c := s.canaryOf(task); canary.Scan([]byte(out), c) {
+		s.canaryHit(task, name)
+		return b, deny(ops.Deny(ops.ExfilCanary, "", ops.Slots{Op: name, By: "floor"}), "floor.canary")
 	}
 	miss := func() reply { return floorDeny(ops.NotFoundOrNotOwned, "", name, ops.Subject{}, "") }
 	var rem remoteRow
@@ -258,6 +258,12 @@ func (s *server) submit(o ops.Op, r request, args map[string]any, receipt time.T
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
 	defer tx.Rollback()
+	// the task is still live in this transaction (F2.14): one that ended while bind ran keeps no ask (§4.2 step 6)
+	var budget, used, granted, open int
+	if err := tx.QueryRow(`SELECT asks_budget, asks_used, asks_granted FROM task_registry WHERE task=? AND ended_at IS NULL`, r.Task).
+		Scan(&budget, &used, &granted); err != nil {
+		return deny(floor(ops.TaskEnded, "", o.Name), "floor.task")
+	}
 	// this task's asks past their window end first: neither the match key nor the open count sees them (§5.4 Expiry)
 	if err := expireAsks(tx, r.Task, now); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
@@ -290,10 +296,6 @@ func (s *server) submit(o ops.Op, r request, args map[string]any, receipt time.T
 			json.Unmarshal([]byte(presult.String), &res)
 			return reply{"ok": true, "opId": prev, "result": agentboxOutputs(res)}
 		}
-	}
-	var budget, used, granted, open int
-	if err := tx.QueryRow(`SELECT asks_budget, asks_used, asks_granted FROM task_registry WHERE task=?`, r.Task).Scan(&budget, &used, &granted); err != nil {
-		return deny(floor(ops.TaskEnded, "", o.Name), "floor.task")
 	}
 	var openIDs []string
 	rows, err := tx.Query(`SELECT id FROM pending WHERE task=? AND state IN ('pending','approved','executing') ORDER BY created_at`, r.Task)
@@ -865,25 +867,33 @@ func (s *server) pendingIDs(state string) []string {
 }
 
 // reconcileBrokers is recovery's second pass, once rootd is ready: each executing row's effect is found through
-// agentbox-git, waiting for the service if it is not up yet, and the RESULT written.
+// agentbox-git, waiting for the service if it is not up yet, and the RESULT written. Each pass tries every row that
+// still waits once, so one that keeps failing holds up no other (F3.16), and a row gets at most 61 tries.
 func (s *server) reconcileBrokers() {
-	for _, id := range s.pendingIDs("executing") {
-		for try := 0; ; try++ {
-			rep := s.reconcileRow(id)
-			if rep["retry"] != true || try == 60 {
-				break
-			}
-			time.Sleep(10 * time.Second)
+	left := s.pendingIDs("executing")
+	for try := 0; try <= 60 && len(left) > 0; try++ {
+		if try > 0 {
+			time.Sleep(reconcileRetry)
 		}
+		var again []string
+		for _, id := range left {
+			if s.reconcileRow(id)["retry"] == true {
+				again = append(again, id)
+			}
+		}
+		left = again
 	}
 }
 
-// reconcileGap is how long reconcile waits before it lists again: GitHub's listings can lag (§5.3 step 4).
-var reconcileGap = 30 * time.Second
+// reconcileGap is how long reconcile waits before it lists again: GitHub's listings can lag (§5.3 step 4). reconcileRetry
+// is the pause between reconcileBrokers' passes. Vars, so tests can shorten them.
+var reconcileGap, reconcileRetry = 30 * time.Second, 10 * time.Second
 
 // reconcileRow inspects one executing row: a RESULT already in the chain gives its state; else agentbox-git looks
 // for the effect, twice, reconcileGap apart. Found: RESULT executed. Not found: indeterminate, and for gh.* a new
-// pending P with a fresh nonce and the same marker. It never runs the effect.
+// pending P with a fresh nonce and the same marker. A look GitHub refuses for good (the repo or the item is gone, the
+// token is refused) found nothing; one that can't reach GitHub, or is rate limited, is tried again later (F3.16). It
+// never runs the effect.
 func (s *server) reconcileRow(id string) reply {
 	intent, status, err := s.opState(id)
 	if err != nil {
@@ -909,6 +919,13 @@ func (s *server) reconcileRow(id string) reply {
 			time.Sleep(reconcileGap)
 		}
 		rep, err := s.git(map[string]any{"call": "reconcile", "id": id, "name": p.Name, "agent": p.Agent, "args": p.Args, "bound": b, "since": since}, 10*time.Minute)
+		if w := str(rep, "what"); err == nil && rep["ok"] != true && rep["unknown"] != true && w != "" &&
+			ops.Deny(ops.RemoteRejected, w, ops.Slots{}).Next != ops.Retry {
+			// GitHub refused the look for good, so it found nothing. Not a refusal: no reply, no GitHub, rate limited,
+			// or an answer agentbox-git couldn't read
+			log.Printf("pending %s: reconcile refused (%s), counted as not found: %s", id, w, trunc(str(rep, "detail"), 1024))
+			continue
+		}
 		if err != nil || rep["ok"] != true {
 			log.Printf("pending %s: reconcile: %v %v", id, err, rep)
 			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": fmt.Sprintf("agentbox-git: %v %v", err, rep["detail"])}
@@ -928,7 +945,9 @@ func (s *server) reconcileRow(id string) reply {
 }
 
 // reoffer is §5.3 step 5's new pending P after an indeterminate gh.* write: the same op and marker, a fresh nonce and
-// expiry. It uses no ask budget.
+// expiry, and the task's taint epochs as they are now, so a taint since the first bind doesn't refuse its INTENT
+// (F3.29). It uses no ask budget. A task that ended other than completed keeps no ask (§4.2 step 6), so it gets none
+// (F3.38).
 func (s *server) reoffer(row pendingRow) {
 	id := ids.New(ids.Pending)
 	now := time.Now().UnixMilli()
@@ -937,13 +956,36 @@ func (s *server) reoffer(row pendingRow) {
 	rand.Read(nb)
 	nonce := hex.EncodeToString(nb)
 	var p pendingP
-	json.Unmarshal(row.Op, &p)
-	h := sha(string(canonJSON(map[string]any{"op": json.RawMessage(row.Op), "bound": json.RawMessage(row.Bound), "nonce": nonce, "expiresAt": exp})))
+	json.Unmarshal(row.Op, &p) // row was read before finalize hashed the stored body, so P keeps the bytes rootd bound
+	if _, epochs, err := s.effectiveTaint(row.Task); err == nil {
+		p.TaintEpochs = epochs
+	} else {
+		log.Printf("pending %s: the re-offer keeps the first bind's taint epochs: taint.get: %v", row.ID, err)
+	}
+	h := sha(string(canonJSON(map[string]any{"op": p, "bound": json.RawMessage(row.Bound), "nonce": nonce, "expiresAt": exp})))
+	tx, err := s.db.Begin()
+	if err != nil {
+		log.Printf("pending %s: re-offer: %v", row.ID, err)
+		return
+	}
+	defer tx.Rollback()
+	// in the transaction that inserts it: tasks.end denies a task's open asks in its own
 	var key string
-	s.db.QueryRow(`SELECT match_key FROM pending WHERE id=?`, row.ID).Scan(&key)
-	// row was read before finalize hashed the stored body, so the re-offer keeps the bytes rootd bound
-	if _, err := s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at)
-		VALUES(?,?,?,?,?,?,?,'pending',?,?,?)`, id, row.Task, row.Agent, string(row.Op), string(row.Bound), h, nonce, key, exp, now); err != nil {
+	if err := tx.QueryRow(`SELECT p.match_key FROM pending p JOIN task_registry t ON t.task = p.task WHERE p.id=? AND
+		(t.ended_at IS NULL OR t.end_reason='completed')`, row.ID).Scan(&key); err != nil {
+		why := err.Error()
+		if errors.Is(err, sql.ErrNoRows) {
+			why = "its task ended other than completed"
+		}
+		log.Printf("pending %s: indeterminate; not re-offered: %s", row.ID, why)
+		return
+	}
+	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at)
+		VALUES(?,?,?,?,?,?,?,'pending',?,?,?)`, id, row.Task, row.Agent, string(canonJSON(p)), string(row.Bound), h, nonce, key, exp, now); err != nil {
+		log.Printf("pending %s: re-offer: %v", row.ID, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		log.Printf("pending %s: re-offer: %v", row.ID, err)
 		return
 	}
@@ -1009,9 +1051,7 @@ func (s *server) pushReport(r request) reply {
 			strings.Join(rules, ", "), project)
 		log.Printf("ALERT %s", msg)
 		go s.audit(map[string]any{"type": "ALERT", "reason": "push_secret", "task": r.Task, "rules": rules})
-		if s.cfg.Alert != nil {
-			s.cfg.Alert("agentbox: credential in a push", msg)
-		}
+		s.taskAlert(r.Task, "push_secret", "agentbox: credential in a push", msg)
 	}
 	return reply{"ok": true, "tainted": tainted}
 }
@@ -1044,11 +1084,11 @@ func (s *server) canaryHit(task, op string) reply {
 	}
 	log.Printf("ALERT %s", msg)
 	go s.audit(map[string]any{"type": "ALERT", "reason": "exfil_canary", "task": task, "op": op})
-	if s.cfg.Alert != nil {
-		if err := s.cfg.Alert("agentbox: canary, task "+task, msg); err != nil {
-			log.Printf("alert not queued: %v", err)
-		}
+	reason := "exfil_canary" // a hit whose taint auditd didn't record has its own alert, so the next one that taints alerts too
+	if terr != nil {
+		reason += " untainted"
 	}
+	s.taskAlert(task, reason, "agentbox: canary, task "+task, msg)
 	if terr != nil {
 		return fail("unavailable")
 	}
