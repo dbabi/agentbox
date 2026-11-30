@@ -242,7 +242,7 @@ func TestDrainAnswers(t *testing.T) {
 	seals := 0
 	s := &server{db: db, seal: countSeal{&seals}, inconsistent: func() (bool, error) { close(entered); <-release; return false, nil },
 		svc: &resolve.Service{DB: db, Dir: dir, Resolver: stubResolver{}, Route: func(netip.Addr) string { return "" },
-			Own: func() ([]netip.Prefix, error) { return nil, nil }, Nft: stubNft{}, Flows: func(netip.Addr, uint16) (int, error) { return 0, nil },
+			Own: func() ([]netip.Prefix, error) { return nil, nil }, Nft: stubNft{}, Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil },
 			Now: time.Now, Clock: func() (string, int64) { return "boot", 0 }, Timeout: 10 * time.Minute}}
 	// send writes line to name on a fresh connection and returns the client end; answer's error goes to done
 	send := func(name, line string, done chan<- error) net.Conn {
