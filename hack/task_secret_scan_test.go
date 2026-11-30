@@ -44,20 +44,32 @@ func TestTaskSecretScanMounts(t *testing.T) {
 	a := task.Argv(task.Spec{Task: "task_01TEST", Agent: "gt", UID: 70001, GID: 70001, Runtime: time.Minute, Workspace: "/ws",
 		Seccomp: "/s.json", Image: "img", HostUsr: usr, Witness: "/w"})
 	got := map[string]string{}
-	for i, v := range a {
-		switch {
-		case v == "--read-only":
+	flags := []string{"-v", "--volume", "--tmpfs", "--mount"}
+	for i := 0; i < len(a); i++ {
+		v, val := a[i], ""
+		if k, x, ok := strings.Cut(v, "="); ok && slices.Contains(flags, k) { // --volume=SRC:DST and the like
+			v, val = k, x
+		} else if slices.Contains(flags, v) && i+1 < len(a) {
+			i++
+			val = a[i]
+		}
+		switch v {
+		case "--read-only":
 			got["/"] = "ro"
-		case v == "--tmpfs":
-			got[strings.Split(a[i+1], ":")[0]] = "rw"
-		case v == "--mount":
-			for _, o := range strings.Split(a[i+1], ",") {
-				if d, ok := strings.CutPrefix(o, "destination="); ok {
-					got[d] = "rw"
+		case "--tmpfs":
+			got[strings.Split(val, ":")[0]] = "rw"
+		case "--mount":
+			d, mode := "", "rw"
+			for _, o := range strings.Split(val, ",") {
+				if k, x, _ := strings.Cut(o, "="); slices.Contains([]string{"destination", "dst", "target"}, k) {
+					d = x
+				} else if o == "ro" || o == "readonly" || o == "readonly=true" {
+					mode = "ro"
 				}
 			}
-		case v == "-v":
-			f := strings.Split(a[i+1], ":")
+			got[d] = mode
+		case "-v", "--volume":
+			f := strings.Split(val, ":")
 			mode := "rw"
 			if len(f) == 3 && f[2] == "ro" {
 				mode = "ro"
