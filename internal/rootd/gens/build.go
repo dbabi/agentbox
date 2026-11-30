@@ -166,18 +166,29 @@ func MakePlan(req []string, reinstall bool) (*Plan, string, error) {
 	if err := os.WriteFile(filepath.Join(w, "plan.json"), b, 0o644); err != nil {
 		return nil, "", err
 	}
-	dst := filepath.Join(DebsDir, h)
+	return p, h, publish(w, filepath.Join(DebsDir, h), b)
+}
+
+// publish moves the finished work dir w to dst, its content address, under the os lock. Unlocked, a plan of the same
+// closure could read dst before another one's rename and RemoveAll it after: the dir that one printed for approval
+// would be gone, maybe under an apply (#215). Only this step holds the lock: health skips a run while it is busy.
+func publish(w, dst string, b []byte) error {
+	unlock, err := Lock(true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if old, err := os.ReadFile(filepath.Join(dst, "plan.json")); err == nil && bytes.Equal(old, b) {
-		return p, h, nil // the same closure planned again: content-addressed, keep the first copy
+		return nil // the same closure planned again: content-addressed, keep the first copy
 	}
 	if err := os.RemoveAll(dst); err != nil {
-		return nil, "", err
+		return err
 	}
 	syscall.Sync() // the dir shows under its hash only once every file in it is on disk
 	if err := os.Rename(w, dst); err != nil {
-		return nil, "", err
+		return err
 	}
-	return p, h, syncDir(DebsDir)
+	return syncDir(filepath.Dir(dst))
 }
 
 // Print shows the plan for approval: every action, every .deb with its SHA-256, the base and the plan hash. Origins are
@@ -486,14 +497,15 @@ func build(p *Plan, hash, root, boot, m string, sums []string) (*Pending, error)
 	return pend, nil
 }
 
-// bootMode reads what the initrds must carry from the running box: LUKS root from /etc/crypttab, a tang pin from
-// the clevis binding.
+// crootDev exists while the LUKS root is open; a variable so the tests can take it off the box.
+var crootDev = "/dev/mapper/croot"
+
+// bootMode reads what the initrds must carry from the running box: a LUKS root while croot is open, whatever
+// /etc/crypttab says (an edit there must not turn the gate to none mode, #215), and croot's clevis binding.
 func bootMode() (Mode, error) {
-	ct, err := os.ReadFile("/etc/crypttab")
-	if errors.Is(err, fs.ErrNotExist) || (err == nil && !hasLinePrefix(string(ct), "croot ")) {
+	if _, err := os.Stat(crootDev); errors.Is(err, fs.ErrNotExist) {
 		return Mode{}, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return Mode{}, err
 	}
 	st, err := run("cryptsetup", "status", "croot")
@@ -510,5 +522,11 @@ func bootMode() (Mode, error) {
 	if err != nil {
 		return Mode{}, err
 	}
-	return Mode{Encrypted: true, Tang: bytes.Contains(bind, []byte(`"tang"`))}, nil
+	return luksMode(string(bind)), nil
+}
+
+// luksMode is bootMode's rule for an open croot: its initrds need clevis and the tpm2 pin, and sss and tang too if
+// its clevis binding (`clevis luks list`) has a tang pin.
+func luksMode(clevisList string) Mode {
+	return Mode{Encrypted: true, Tang: strings.Contains(clevisList, `"tang"`)}
 }

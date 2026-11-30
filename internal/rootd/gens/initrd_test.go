@@ -1,6 +1,9 @@
 package gens
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -50,6 +53,11 @@ func TestInitrdProblems(t *testing.T) {
 	}{
 		{"clevis removed", without("clevis"), crypttab, tang, []string{"no clevis-luks-askpass", "no clevis-decrypt-tpm2", "no clevis-decrypt-sss", "no clevis-decrypt-tang"}},
 		{"crypttab dropped (dracut could not see the disk)", initrdList, "", tang, []string{"etc/crypttab has no croot line"}},
+		// crypttab(5) splits fields on any whitespace and skips blank and # lines (#215)
+		{"croot's fields split by a tab", initrdList, strings.ReplaceAll(crypttab, "croot ", "croot\t"), tang, nil},
+		{"croot indented, after a comment and a blank line", initrdList, "# root\n\n  " + crypttab, tang, nil},
+		{"croot only in a comment", initrdList, "# " + crypttab, tang, []string{"etc/crypttab has no croot line"}},
+		{"another name that starts with croot", initrdList, "croot2" + strings.TrimPrefix(crypttab, "croot"), tang, []string{"etc/crypttab has no croot line"}},
 		{"no systemd-cryptsetup", without("systemd-cryptsetup"), crypttab, tpm2, []string{"no systemd-cryptsetup"}},
 		{"tpm2 pin missing, tpm2 mode", without("clevis-decrypt-tpm2"), crypttab, tpm2, []string{"no clevis-decrypt-tpm2"}},
 		{"tpm2 pin missing, tpm2+tang mode", without("clevis-decrypt-tpm2"), crypttab, tang, []string{"no clevis-decrypt-tpm2"}},
@@ -65,6 +73,50 @@ func TestInitrdProblems(t *testing.T) {
 		if got := InitrdProblems(tc.list, tc.crypttab, tc.m); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestLuksMode: an open croot's initrds need clevis and the tpm2 pin, and sss and tang too if its clevis binding has a
+// tang pin. The lines are `clevis luks list` on the tpm2 and tpm2+tang VMs.
+func TestLuksMode(t *testing.T) {
+	for _, tc := range []struct {
+		list string
+		want Mode
+	}{
+		{`1: tpm2 '{"hash":"sha256","key":"ecc"}'` + "\n", Mode{Encrypted: true}},
+		{`1: sss '{"t":2,"pins":{"tang":[{"url":"http://10.0.2.2:7507"}],"tpm2":[{"hash":"sha256","key":"ecc"}]}}'` + "\n", Mode{Encrypted: true, Tang: true}},
+		{"", Mode{Encrypted: true}}, // no binding: the recovery key alone unlocks it
+	} {
+		if got := luksMode(tc.list); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("luksMode(%q) = %+v, want %+v", tc.list, got, tc.want)
+		}
+	}
+}
+
+// TestBootMode: the mode comes from the open croot, never from /etc/crypttab (#215), and the clevis binding read is
+// that of the device cryptsetup reports for croot. Stand-ins for cryptsetup and clevis answer only those calls.
+func TestBootMode(t *testing.T) {
+	bin := t.TempDir()
+	for name, script := range map[string]string{
+		"cryptsetup": `[ "$*" = "status croot" ] && printf '%s\n' '/dev/mapper/croot is active and is in use.' '  type:    LUKS2' '  device:  /dev/vda3'`,
+		"clevis":     `[ "$*" = "luks list -d /dev/vda3" ] && echo "1: sss '{\"t\":2,\"pins\":{\"tang\":[{\"url\":\"http://10.0.2.2:7507\"}],\"tpm2\":[{\"hash\":\"sha256\",\"key\":\"ecc\"}]}}'"`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	saved := crootDev
+	t.Cleanup(func() { crootDev = saved })
+	crootDev = filepath.Join(t.TempDir(), "croot")
+	if m, err := bootMode(); err != nil || !reflect.DeepEqual(m, Mode{}) {
+		t.Errorf("croot closed: bootMode() = %+v, %v; want none mode", m, err)
+	}
+	if err := os.WriteFile(crootDev, nil, 0o600); err != nil { // croot open
+		t.Fatal(err)
+	}
+	if m, err := bootMode(); err != nil || !reflect.DeepEqual(m, Mode{Encrypted: true, Tang: true}) {
+		t.Errorf("croot open: bootMode() = %+v, %v; want tpm2+tang mode", m, err)
 	}
 }
 
