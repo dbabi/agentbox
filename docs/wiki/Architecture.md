@@ -585,7 +585,9 @@ An agent's user manager comes back with its next task or attach.
 An input chain drops inbound traffic by default.
 It accepts loopback, replies to the box's own connections, the `tailscale0` interface, Tailscale's direct UDP port 41641, IPv6 neighbor discovery and DHCP replies.
 It accepts SSH only from the prefixes in `/etc/agentbox/ssh-from`, which the seed's `--ssh-from` writes.
-Without that file, the defaults are the private LAN ranges, `100.64.0.0/10` (Tailscale) and link-local.
+Without that file, the defaults are the private LAN ranges and link-local.
+They leave out `100.64.0.0/10`, which ISPs also use for carrier-grade NAT.
+Tailscale's addresses come from that range, but its traffic arrives on `tailscale0`, which the chain accepts.
 `fwcheck` covers the input chain and the SSH prefixes like the rest of the table.
 An enabled `ufw` can only drop more: a packet must pass every input hook.
 Rootful Docker is unsupported: it publishes ports through the forward hook, which this table does not filter.

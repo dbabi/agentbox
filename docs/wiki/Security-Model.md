@@ -74,7 +74,7 @@ A trust boundary is a place where data or control passes between parts that trus
 | Running generation to a new generation | Package changes | An offline build in `systemd-nspawn`, with a private user-ID range and no network. One trial boot, then a commit only if the health check passes. |
 | OS generation to persistent data | `/home`, `/var/log`, `/srv`, `/var/lib/agentbox` | This data lives outside the generations. A fallback does not roll it back. |
 | Disk to thief | The disk, or the whole machine | LUKS2, unlocked by clevis with the TPM 2.0 chip, or with the TPM plus Tang |
-| LAN to box | SSH, and Tang requests during boot | SSH accepts keys only. The host firewall drops inbound traffic by default. From the LAN it accepts SSH only from the seed's `--ssh-from` ranges. The default is the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), `100.64.0.0/10` and IPv6 link-local (`fe80::/10`). `100.64.0.0/10` is Tailscale's range, and ISPs also use it for carrier-grade NAT. From any address, the firewall accepts replies to the box's own connections and Tailscale's UDP port 41641. The same goes for DHCP replies (DHCPv6 only from link-local), IPv6 neighbor discovery and multicast listener queries. A port that a service opens stays closed to the LAN. `fwcheck` checks the input chain and the SSH ranges like the rest of the table. |
+| LAN to box | SSH, and Tang requests during boot | SSH accepts keys only. The host firewall drops inbound traffic by default. From the LAN it accepts SSH only from the seed's `--ssh-from` ranges. The default is the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) and IPv6 link-local (`fe80::/10`). It leaves out `100.64.0.0/10`, which ISPs also use for carrier-grade NAT. Tailscale's addresses come from that range, but its traffic arrives on `tailscale0`. From any address, the firewall accepts replies to the box's own connections and Tailscale's UDP port 41641. The same goes for DHCP replies (DHCPv6 only from link-local), IPv6 neighbor discovery and multicast listener queries. A port that a service opens stays closed to the LAN. `fwcheck` checks the input chain and the SSH ranges like the rest of the table. |
 | Tailnet to box | Everything that arrives on the `tailscale0` interface | The host firewall accepts all of it, on every port. agentbox does not install Tailscale yet. |
 | agentbox service users to the network | Outbound connections from the broker uids and `_ntfy` | The `inet agentbox` nftables table: each uid reaches only the address and port pairs in its own set. Private and special-purpose ranges are dropped unless that exact uid, address and port is on an allow list. Only rootd fills the sets, from names it resolved. `fwcheck` restores an altered table within 60 s, and agent units can't start while it fails. |
 | Producers to the audit log | Audit records | One socket per producer, checked with `SO_PEERCRED`. auditd takes each record type, and each operation's records, only from the service that sends them. It acknowledges a record only after it is on disk, and the effect waits for that. rootd seals each finished segment immutable. |
@@ -214,7 +214,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 - agentbox confines only tasks and interactive sessions. Any other program you run on the box is a normal Linux process.
 - Outbound, the host firewall (milestone 2) filters only agentbox's own service users. It does not filter your admin account or root.
 - Inbound, it accepts everything that arrives on `tailscale0`. Once Tailscale runs, every port that a service opens is reachable from every device on your tailnet.
-- The default `--ssh-from` ranges hold every private LAN range and `100.64.0.0/10`, so any device on your LAN can reach SSH. ISPs also use `100.64.0.0/10` for carrier-grade NAT, so on such an uplink other customers can reach SSH too. Narrow the ranges with `--ssh-from` when you make the seed.
+- The default `--ssh-from` ranges hold every private LAN range, so any device on your LAN can reach SSH. Narrow the ranges with `--ssh-from` when you make the seed.
 - UDP port 41641 is open from any address, for Tailscale's direct connections.
 - Rootful Docker is unsupported. The ports it publishes go through the forward hook, which the host firewall does not filter.
 - While the disk is full, auditd refuses best-effort records such as denials, so those leave no audit record.
@@ -313,7 +313,7 @@ After the install:
    ```
 
 6. Remove the install stick and the seed stick. Keep any copies of `user-data` and `seed.iso` private.
-7. Keep the box on a network you trust. The host firewall accepts SSH from every private LAN range and `100.64.0.0/10` unless you narrow `--ssh-from`, and everything from your tailnet once Tailscale runs.
+7. Keep the box on a network you trust. The host firewall accepts SSH from every private LAN range unless you narrow `--ssh-from`, and everything from your tailnet once Tailscale runs.
 8. Apply updates yourself, and read every plan before you approve it. `os plan` takes package names. It has no option yet to plan every pending update at once. `os apply` reboots into the trial generation unless you pass `--no-reboot`:
 
    ```sh

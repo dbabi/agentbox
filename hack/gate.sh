@@ -331,6 +331,16 @@ check "no failed units"                  '[ -z "\$(systemctl --failed --no-legen
 check "nothing rewrote grubenv during this boot" '[ "\$(stat -c %Y /boot/grub/grubenv)" -lt "\$(awk "/^btime/{print \\\$2}" /proc/stat)" ]'
 echo "fails=\$fails"
 EOF
+# #219: a seed with no --ssh-from writes no ssh-from file, and the box takes SSH from the private LAN ranges and
+# link-local only. 100.64.0.0/10 is not among them: ISPs also use it for carrier-grade NAT, and the tailnet's traffic
+# arrives on tailscale0. tr joins the lines that nft may wrap a set's elements onto
+if [ -z "${SEED_SSH_FROM:-}" ]; then
+vm_check "no --ssh-from: no ssh-from file; ssh_from4/6 hold the private LAN ranges and link-local, not 100.64.0.0/10" <<'EOF'
+e() { nft list set inet agentbox "$1" | tr -s ' \t\n' ' ' | grep -o 'elements = {[^}]*}'; }
+[ ! -e /etc/agentbox/ssh-from ] && [ "$(e ssh_from4)" = "elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }" ] &&
+  [ "$(e ssh_from6)" = "elements = { fc00::/7, fe80::/10 }" ]
+EOF
+fi
 if [ -z "$RTAG" ]; then
 vm_check "install.sh switches current/previous by rename, reruns cleanly, refuses changed content" <<EOF
 systemctl stop agentbox-firstboot.service # its retries would run install.sh at the same time

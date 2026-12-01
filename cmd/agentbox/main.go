@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"agentbox/internal/fw"
 	"agentbox/internal/git"
 	"agentbox/internal/ntfy"
 	"agentbox/internal/recovery"
@@ -232,7 +233,7 @@ func cmdSeed(args []string) error {
 	fs.StringVar(&c.AdminUser, "admin", "boxadmin", "admin user name (installer-reserved names such as admin are refused)")
 	fs.StringVar(&c.AdminPasswordHash, "password-hash", "", "yescrypt hash (mkpasswd -m yescrypt), or sha512-crypt with rounds=100000 or more; console and sudo only")
 	fs.Var(&keys, "ssh-key", "admin OpenSSH public key line (repeatable)")
-	fs.Var(&sshFrom, "ssh-from", "prefix the firewall accepts SSH from, e.g. 192.168.1.0/24 (repeatable; default: the private LAN ranges, 100.64.0.0/10 and link-local)")
+	fs.Var(&sshFrom, "ssh-from", "prefix the firewall accepts SSH from, e.g. 192.168.1.0/24 (repeatable; default: "+strings.Join(fw.DefaultSSHFrom, ", ")+")")
 	fs.StringVar(&c.DiskSerial, "disk-serial", "", "install disk udev ID_SERIAL; on the target run: udevadm info --query=property --property=ID_SERIAL --value /dev/DISK (lsblk SERIAL is the short form and never matches)")
 	fs.StringVar(&c.Boot, "boot", "uefi", "uefi or bios")
 	fs.StringVar(&c.Encryption, "encryption", seed.EncTPM2Tang, "tpm2+tang (recommended), tpm2 (disk-removal only), none")

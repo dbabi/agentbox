@@ -57,9 +57,11 @@ var (
 		"5f00::/16", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8"}
 )
 
-// DefaultSSHFrom is the input chain's SSH sources on a box whose seed named none: the private LAN ranges, the tailnet's
-// CGNAT range and link-local, so a box that gets the input chain in an update keeps its LAN SSH.
-var DefaultSSHFrom = []string{"10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"}
+// DefaultSSHFrom is the input chain's SSH sources on a box whose seed named none: the private LAN ranges and
+// link-local, so a box that gets the input chain in an update keeps its LAN SSH. It leaves out 100.64.0.0/10: ISPs also
+// use it for carrier-grade NAT, and the tailnet's addresses come from it but its traffic arrives on tailscale0, which
+// the input chain accepts by name (#219).
+var DefaultSSHFrom = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"}
 
 // ParseSSHFrom reads the ssh-from format: one prefix per line, blank lines and # comments skipped. It returns the
 // canonical prefixes and refuses an empty list (no SSH but the console and tailscale0) and overlapping prefixes, which
