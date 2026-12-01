@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"agentbox/internal/proxy/gocache/goproxytest"
 )
 
@@ -636,5 +638,227 @@ func TestNightly(t *testing.T) {
 	}
 	if rows, blobs := x.stats(t, "ga"); rows != 0 || blobs != 0 || len(x.up.Log()) != 0 {
 		t.Fatalf("after 31 idle days: %d rows, %d blobs", rows, blobs)
+	}
+}
+
+// §6.2 Fill's caps count the fills in flight: concurrent misses from one task can't pass its file or byte cap, nor two
+// tasks the agent's day cap, and the fills a cap refused give back what they held, so one more file fits a cap raised
+// by one file, and no more.
+func TestConcurrentMissesShareTheCaps(t *testing.T) {
+	lines := []string{zipA, zipA1, "GET /_cache/go/example.com/b/@v/v1.0.0.zip", "GET /_cache/go/example.com/b/@v/v1.1.0.zip"}
+	for _, tc := range []struct {
+		name  string
+		room  func(l *Limits, files int, bytes int64) // the cap that lets files files in, the last after bytes stored
+		tasks []string
+	}{
+		{"task files", func(l *Limits, files int, _ int64) { l.TaskFillMaxFiles = files }, []string{"T1"}},
+		{"task bytes", func(l *Limits, _ int, bytes int64) { l.TaskFillMaxBytes = bytes + 1 }, []string{"T1"}},
+		{"agent day bytes", func(l *Limits, _ int, bytes int64) { l.AgentFillDayBytes = bytes + 1 }, []string{"T1", "T2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newFixture(t)
+			tc.room(&x.lim, 1, 0)
+			x.up.Slow(300*time.Millisecond, 0) // every miss is in flight before the first one stores its file
+			var wg sync.WaitGroup
+			for i, l := range lines {
+				wg.Add(1)
+				go func() { defer wg.Done(); x.do(t, tc.tasks[i%len(tc.tasks)], "ga", l) }()
+			}
+			wg.Wait()
+			fills := x.records("CACHE", "fill")
+			if len(fills) != 1 {
+				t.Fatalf("%d concurrent misses stored %d files past a cap of one, want 1", len(lines), len(fills))
+			}
+			x.up.Slow(0, 0)
+			tc.room(&x.lim, 2, fills[0]["bytes"].(int64))
+			var rest []string // the misses a cap refused
+			for _, l := range lines {
+				if m, v, _ := strings.Cut(strings.TrimPrefix(l, "GET /_cache/go/"), "/@v/"); "go:"+m+"@"+v != fills[0]["key"] {
+					rest = append(rest, l)
+				}
+			}
+			if st, _ := x.do(t, tc.tasks[0], "ga", rest[0]); st != 200 {
+				t.Errorf("one more file under a cap raised by one: %d", st)
+			}
+			if st, _ := x.do(t, tc.tasks[len(tc.tasks)-1], "ga", rest[1]); st != 404 {
+				t.Errorf("a second file under a cap raised by one: %d", st)
+			}
+		})
+	}
+}
+
+// A fill that waited for its slot checks the caps again before it asks upstream: the cap that the fill ahead of it
+// reached stops it with no request.
+func TestCapsAgainAfterTheSlot(t *testing.T) {
+	x := newFixture(t)
+	x.lim.Slots, x.lim.TaskFillMaxBytes = 1, 1 // the store takes its slots when it opens
+	s, _ := x.c.store("ga")
+	x.up.Slow(200*time.Millisecond, 0)
+	first := make(chan int)
+	go func() { st, _ := x.do(t, "T1", "ga", zipA); first <- st }()
+	for i := 0; len(s.slots) == 0; i++ {
+		if i == 200 {
+			t.Fatal("the first fill never took the slot")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st, _ := x.do(t, "T1", "ga", zipA1); st != 404 {
+		t.Errorf("a fill past the cap the fill ahead of it reached: %d", st)
+	}
+	if st := <-first; st != 200 {
+		t.Fatalf("the first fill: %d", st)
+	}
+	for _, l := range x.up.Log() {
+		if strings.Contains(l, "v1.1.0") {
+			t.Errorf("a fill past the cap asked upstream: %s", l)
+		}
+	}
+}
+
+// A fill makes room before its first byte, from the reply's Content-Length: after budget.set lowers
+// cache.agent_max_bytes below what the store holds, eviction, not the kernel limit on the store, which counts every
+// byte, must be what lets the next fill in.
+func TestRoomBeforeTheFirstByte(t *testing.T) {
+	x := newFixture(t)
+	for _, l := range []string{zipA, zipA1, "GET /_cache/go/example.com/b/@v/v1.0.0.zip"} {
+		if st, _ := x.do(t, "T1", "ga", l); st != 200 {
+			t.Fatalf("%s: %d", l, st)
+		}
+		time.Sleep(2 * time.Millisecond) // filled_at orders them
+	}
+	s, _ := x.c.store("ga")
+	z := int64(len(x.up.Zip("example.com/a", "v1.0.0")))
+	x.lim.AgentMaxBytes = 2*z + s.overhead() // below the three zips the store holds
+	x.up.Slow(0, 64<<10)                     // the body takes over a second
+	done := make(chan int)
+	go func() { st, _ := x.do(t, "T1", "ga", "GET /_cache/go/example.com/b/@v/v1.1.0.zip"); done <- st }()
+	for i := 0; ; i++ {
+		if ents, _ := os.ReadDir(filepath.Join(x.root, "ga", tmpDir)); len(ents) > 0 {
+			break
+		}
+		if i == 400 {
+			t.Fatal("the fill made no temp file")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if u, _ := s.usage(); u+z > x.lim.AgentMaxBytes {
+		t.Errorf("the fill's temp file exists while the blobs hold %d bytes: no room for its %d under the limit %d", u, z, x.lim.AgentMaxBytes)
+	}
+	if st := <-done; st != 200 {
+		t.Errorf("the fill after the lower limit: %d", st)
+	}
+}
+
+// Eviction counts a fill's file once, though it sits in tmp/ when the fill checks the store again for its real size:
+// a fill that fits under 90% with the store's other entry evicts nothing.
+func TestEvictionCountsTheFillOnce(t *testing.T) {
+	x := newFixture(t)
+	if st, _ := x.do(t, "T1", "ga", zipA); st != 200 {
+		t.Fatal(st)
+	}
+	s, _ := x.c.store("ga")
+	z := int64(len(x.up.Zip("example.com/a", "v1.0.0")))
+	x.lim.AgentMaxBytes = (2*z + s.overhead() + z/2) * 10 / 9 // two zips stay under 90% with z/2 to spare; three don't
+	if st, _ := x.do(t, "T1", "ga", zipA1); st != 200 {
+		t.Fatal(st)
+	}
+	if _, ok := s.row("go:example.com/a@v1.0.0.zip"); !ok {
+		t.Error("a fill that fits evicted the store's other entry")
+	}
+}
+
+// A store whose start sweep fails is closed again: each request for its agent opens it anew, and nothing leaks.
+func TestStoreSweepFailureCloses(t *testing.T) {
+	x := newFixture(t)
+	if err := os.MkdirAll(filepath.Join(x.root, "ga", blobsDir, "not-a-blob", "x"), 0o700); err != nil { // the sweep can't delete it
+		t.Fatal(err)
+	}
+	fds := func() (n int) {
+		for fd := range 4096 {
+			if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err == nil {
+				n++
+			}
+		}
+		return n
+	}
+	n0 := fds()
+	for range 20 {
+		if _, err := x.c.store("ga"); err == nil {
+			t.Fatal("a store whose sweep failed opened")
+		}
+	}
+	if n := fds(); n > n0+2 {
+		t.Errorf("%d descriptors open after 20 failed opens, %d before", n, n0)
+	}
+}
+
+// The sumdb_security stop is on disk: a proxy restart (a new Cache over the same stores) keeps the agent's fills
+// stopped, with no upstream request, until cache.purge, and a purge that fails keeps it too; hits still work.
+func TestChecksumStopSurvivesRestart(t *testing.T) {
+	x := newFixture(t)
+	restart := func() {
+		cfg := x.c.cfg
+		x.c.Close()
+		x.c = New(cfg)
+		t.Cleanup(x.c.Close)
+	}
+	if st, _ := x.do(t, "T1", "ga", zipA); st != 200 {
+		t.Fatal(st)
+	}
+	x.up.Fork()
+	if st, _ := x.do(t, "T1", "ga", zipA1); st != 404 || len(x.records("CACHE", "sumdb_security")) != 1 {
+		t.Fatalf("a forked log: %d, records %v", st, x.recs)
+	}
+	restart()
+	x.up.Log()
+	if st, _ := x.do(t, "T1", "ga", "GET /_cache/go/example.com/b/@v/v1.0.0.mod"); st != 404 {
+		t.Errorf("a fill after the stop and a restart: %d", st)
+	}
+	if l := x.up.Log(); len(l) != 0 {
+		t.Errorf("a fill after the stop and a restart asked upstream %v", l)
+	}
+	if st, _ := x.do(t, "T1", "ga", zipA); st != 200 {
+		t.Errorf("a hit after the stop and a restart: %d", st)
+	}
+	if os.Geteuid() != 0 { // root unlinks beneath a 0500 dir
+		locked := filepath.Join(x.root, "ga", blobsDir, "locked")
+		os.MkdirAll(filepath.Join(locked, "x"), 0o700)
+		os.Chmod(locked, 0o500)
+		if err := x.c.Purge("ga"); err == nil {
+			t.Error("a purge that can't empty blobs/ succeeded")
+		}
+		os.Chmod(locked, 0o700)
+		if st, _ := x.do(t, "T1", "ga", zipA1); st != 404 || len(x.up.Log()) != 0 {
+			t.Errorf("a fill after a failed purge: %d, or it asked upstream", st)
+		}
+	}
+	if err := x.c.Purge("ga"); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	if st, _ := x.do(t, "T1", "ga", zipA1); st != 200 {
+		t.Errorf("after cache.purge and a restart: %d", st)
+	}
+}
+
+// Large cache.max_idle_days and cache.agent_max_bytes values don't wrap the eviction math: a day count past a
+// time.Duration keeps a row used just now, and a limit past max*9 evicts nothing.
+func TestEvictionLimitsDontWrap(t *testing.T) {
+	x := newFixture(t)
+	x.lim.AgentMaxBytes = 2e18
+	for _, l := range []string{zipA, zipA1} {
+		if st, _ := x.do(t, "T1", "ga", l); st != 200 {
+			t.Fatalf("%s: %d", l, st)
+		}
+	}
+	if rows, _ := x.stats(t, "ga"); rows != 2 {
+		t.Errorf("cache.agent_max_bytes = 2e18: %d rows left of 2", rows)
+	}
+	x.lim.MaxIdleDays = 1000000
+	if err := x.c.Nightly("ga"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, blobs := x.stats(t, "ga"); rows != 2 || blobs != 2 {
+		t.Errorf("cache.max_idle_days = 1000000: %d rows and %d blobs left of 2", rows, blobs)
 	}
 }
