@@ -1,0 +1,141 @@
+package hack
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// TestCISkipGate: ci.yml's skip gate (hack/ciskips) reads a go test run that ran every test, not one that replays
+// cached results: a cached pass or skip from before a tool left the runner would hide that the tool is gone (#212).
+// The step runs in bash, whose -o pipefail fails it when go test fails.
+func TestCISkipGate(t *testing.T) {
+	y, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, step := range regexp.MustCompile(`(?m)^      - .*\n(?:        .*\n)*`).FindAllString(string(y), -1) {
+		cmd, _, ok := strings.Cut(step, "| go run ./hack/ciskips ")
+		if !ok {
+			continue
+		}
+		n++
+		i := strings.LastIndex(cmd, "go test ")
+		if i < 0 || !strings.Contains(cmd[i:], " -count=1 ") || !strings.Contains(cmd[i:], " -json ") {
+			t.Errorf("the skip gate reads go test without -count=1 and -json:\n%s", step)
+		}
+		if !regexp.MustCompile(`(?m)^        shell: bash( |$)`).MatchString(step) {
+			t.Errorf("the skip gate's step does not run in bash, so a failing go test passes it:\n%s", step)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no ci.yml step pipes go test into hack/ciskips")
+	}
+}
+
+// TestCodesGolden runs ci.yml's codes.golden step as GitHub does (bash -e) in a shallow clone, as actions/checkout
+// leaves it. Codes are append-only, and an admin can push to main past the pull request rule (#212). So the step runs
+// on a pull request, against its base branch, and on a push, against the commit before it. It skips only a push that
+// made the branch, which has no commit before it, and it fails when there is no base or it cannot fetch the base.
+func TestCodesGolden(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	y, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^      - name: codes\.golden.*\n((?:        .*\n)+)`).FindStringSubmatch(string(y))
+	if m == nil {
+		t.Fatal("ci.yml has no codes.golden step")
+	}
+	for _, want := range []string{
+		"        if: github.event_name == 'pull_request' || github.event_name == 'push'\n",
+		`        env: {BASE: "${{ github.event_name == 'push' && github.event.before || github.base_ref }}"}` + "\n",
+	} {
+		if !strings.Contains(m[1], want) {
+			t.Errorf("the codes.golden step lacks %s", strings.TrimSpace(want))
+		}
+	}
+	_, script, ok := strings.Cut(m[1], "        run: |\n")
+	if !ok {
+		t.Fatal("the codes.golden step has no run: | block")
+	}
+	script = regexp.MustCompile(`(?m)^ {10}`).ReplaceAllString(script, "")
+
+	env := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	git := func(dir string, args ...string) string {
+		c := exec.Command("git", args...)
+		c.Dir, c.Env = dir, env
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	dir := t.TempDir()
+	src, origin, work := filepath.Join(dir, "src"), filepath.Join(dir, "origin.git"), filepath.Join(dir, "work")
+	git(dir, "init", "-q", "-b", "main", src)
+	if err := os.MkdirAll(filepath.Join(src, "gen"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "gen", "codes.golden"), []byte("A\nB\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(src, "add", ".")
+	git(src, "commit", "-qm", "before")
+	before := git(src, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(src, "x"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(src, "add", ".")
+	git(src, "commit", "-qm", "pushed") // so the commit before the push is no branch's tip
+	git(dir, "clone", "-q", "--bare", src, origin)
+	git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true") // as GitHub: a fetch by commit id
+	git(dir, "clone", "-q", "--depth=1", "file://"+origin, work)         // the pushed commit only
+	for _, c := range []struct {
+		name, base, golden string
+		ok                 bool
+	}{
+		{"a push that appends", before, "A\nB\nC\n", true},
+		{"a push that changes a line", before, "A\nX\nC\n", false},
+		{"a push that drops a line", before, "A\n", false},
+		{"a pull request that appends", "main", "A\nB\nC\n", true},
+		{"a pull request that changes a line", "main", "X\nB\n", false},
+		{"a push that made the branch", strings.Repeat("0", 40), "X\n", true},
+		{"a base the remote lacks", strings.Repeat("1", 40), "A\nB\n", false},
+		{"no base", "", "A\nB\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(work, "gen", "codes.golden"), []byte(c.golden), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(bash, "-e", "-c", script)
+			cmd.Dir, cmd.Env = work, append(env, "BASE="+c.base, "RUNNER_TEMP="+t.TempDir())
+			if b, err := cmd.CombinedOutput(); (err == nil) != c.ok {
+				t.Errorf("the step exited %v, want ok=%v:\n%s", err, c.ok, b)
+			}
+		})
+	}
+}
+
+// TestWikiSyncMain: the wiki workflow pushes docs/wiki to the GitHub wiki and deletes the pages docs/wiki lacks, so a
+// manual dispatch on another branch must not run its job (#212).
+func TestWikiSyncMain(t *testing.T) {
+	y, err := os.ReadFile("../.github/workflows/wiki.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^  sync:\n(?:    .*\n)*?    if: github\.ref == 'refs/heads/main'\n`).Match(y) {
+		t.Error("wiki.yml's sync job runs on any ref; want if: github.ref == 'refs/heads/main' on it")
+	}
+}

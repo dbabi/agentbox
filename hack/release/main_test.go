@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -79,10 +81,16 @@ func TestBuild(t *testing.T) {
 	level := map[string]string{"bin/linux-amd64/agentbox": "GOAMD64=v1", "bin/linux-arm64/agentbox": "GOARM64=v8.0"}
 	mode := map[string]int64{"bin/linux-amd64/agentbox": 0o755, "bin/linux-arm64/agentbox": 0o755, "install.sh": 0o755, "git-hooks/pre-receive": 0o755}
 	want := "bin/linux-amd64/agentbox bin/linux-arm64/agentbox git-hooks/pre-receive install.sh"
-	units, _ := filepath.Glob("systemd/*") // sorted, and every unit in the repo ships
-	sysusers, _ := filepath.Glob("sysusers.d/*")
-	tmpfiles, _ := filepath.Glob("tmpfiles.d/*")
-	units = append(append(units, sysusers...), tmpfiles...)
+	in, err := inputs() // every file git tracks in systemd/, sysusers.d/ and tmpfiles.d/ ships
+	if err != nil {
+		t.Fatal(err)
+	}
+	var units []string
+	for _, f := range in {
+		if f.name != "install.sh" && f.name != "git-hooks/pre-receive" {
+			units = append(units, f.name)
+		}
+	}
 	for _, g := range ops.Shipped { // exactly these, whatever else sits in gen/
 		units = append(units, "gen/"+g)
 	}
@@ -127,6 +135,39 @@ func TestBuild(t *testing.T) {
 	if got := strings.Join(names, " "); got != want {
 		t.Errorf("entries: %s, want %s", got, want)
 	}
+	// Release-Pipeline.md's table gives the layout: every entry is a path it names or sits in a dir/ it names, and every
+	// path it names is in the tarball
+	doc, err := os.ReadFile("docs/wiki/Release-Pipeline.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, layout, _ := strings.Cut(string(doc), "The tarball holds these entries:\n\n")
+	layout, _, _ = strings.Cut(layout, "\n\n")
+	listed := map[string]bool{}
+	for _, row := range regexp.MustCompile("(?m)^[|] ([^|]*) [|]").FindAllStringSubmatch(layout, -1) {
+		for _, p := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(row[1], -1) {
+			listed[p[1]] = false
+		}
+	}
+	if len(listed) == 0 {
+		t.Fatal(`docs/wiki/Release-Pipeline.md has no table of paths after "The tarball holds these entries:"`)
+	}
+	for _, n := range names {
+		found := false
+		for p := range listed {
+			if n == p || strings.HasSuffix(p, "/") && strings.HasPrefix(n, p) {
+				listed[p], found = true, true
+			}
+		}
+		if !found {
+			t.Errorf("docs/wiki/Release-Pipeline.md does not list the tarball entry %s", n)
+		}
+	}
+	for p, found := range listed {
+		if !found {
+			t.Errorf("docs/wiki/Release-Pipeline.md lists %s, which the tarball does not hold", p)
+		}
+	}
 	// SHA256SUMS lists every other entry, and the task image is task.Archive and passes rootd's check (#102)
 	sums := content["SHA256SUMS"]
 	delete(content, "SHA256SUMS")
@@ -155,5 +196,62 @@ func TestBuild(t *testing.T) {
 	maxTarball = int64(len(data)) - 1
 	if _, _, err := build("1.2.3-test", key, out, true); err == nil || !strings.Contains(err.Error(), "--max-filesize") {
 		t.Errorf("a release 1 byte over the cap was built: %v", err)
+	}
+}
+
+// TestInputs: the release takes install.sh, the pre-receive hook and the files in systemd/, sysusers.d/ and tmpfiles.d/
+// from git (#212). It refuses an untracked file there, even where git config hides those, and an ignored file, a change
+// or a staged file that is not committed, a symlink, and an input that git does not track. A change elsewhere in the
+// tree is not its business.
+func TestInputs(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	for k, v := range map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+		"GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"} {
+		t.Setenv(k, v)
+	}
+	sh := func(t *testing.T, dir, script string) {
+		c := exec.Command("sh", "-ec", script)
+		c.Dir = dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", script, err, out)
+		}
+	}
+	want := []file{{"git-hooks/pre-receive", "git-hooks/pre-receive", 0o755}, {"install.sh", "install/install.sh", 0o755},
+		{"systemd/a.service", "systemd/a.service", 0o644}, {"sysusers.d/agentbox.conf", "sysusers.d/agentbox.conf", 0o644},
+		{"tmpfiles.d/agentbox.conf", "tmpfiles.d/agentbox.conf", 0o644}}
+	for _, c := range []struct{ name, change, refused string }{
+		{"committed files", "", ""},
+		{"a change elsewhere", "echo x > README && echo x >> cmd/main.go && echo x > git-hooks/post-receive", ""},
+		{"an untracked unit", "echo x > systemd/b.service", "systemd/b.service"},
+		{"an untracked dot file", "echo x > systemd/.hidden", "systemd/.hidden"},
+		{"an untracked file, with git config hiding them", "git config status.showUntrackedFiles no && echo x > sysusers.d/b.conf", "sysusers.d/b.conf"},
+		{"an ignored file", "echo x > systemd/zz.iso", "systemd/zz.iso"},
+		{"a changed unit", "echo x >> systemd/a.service", "systemd/a.service"},
+		{"a changed install.sh", "echo x >> install/install.sh", "install/install.sh"},
+		{"a staged file", "echo x > tmpfiles.d/b.conf && git add tmpfiles.d/b.conf", "tmpfiles.d/b.conf"},
+		{"a committed symlink", "ln -s a.service systemd/l.service && git add systemd && git commit -qm l", "systemd/l.service"},
+		{"an input git does not track", "git rm -q git-hooks/pre-receive && git commit -qm rm", "git-hooks/pre-receive"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			sh(t, dir, "git init -q && mkdir cmd install git-hooks systemd sysusers.d tmpfiles.d && echo '*.iso' > .gitignore && "+
+				"echo 'package main' > cmd/main.go && echo '#!/bin/sh' > install/install.sh && echo '#!/bin/sh' > git-hooks/pre-receive && "+
+				"echo '[Unit]' > systemd/a.service && echo 'u x' > sysusers.d/agentbox.conf && echo 'd /x' > tmpfiles.d/agentbox.conf && "+
+				"git add . && git commit -qm base")
+			sh(t, dir, c.change)
+			t.Chdir(dir)
+			got, err := inputs()
+			if c.refused == "" {
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("inputs() = %v, %v; want %v", got, err, want)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.refused) {
+				t.Errorf("inputs() = %v, %v; want an error naming %s", got, err, c.refused)
+			}
+		})
 	}
 }

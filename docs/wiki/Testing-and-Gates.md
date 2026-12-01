@@ -694,7 +694,7 @@ Share only the `.txt` and `.log` files. `.vm/keys`, `.vm/id_vm` and `.vm/gate-se
 
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. The `unit` job runs twice, on `ubuntu-26.04` (amd64) and `ubuntu-26.04-arm` (arm64), because the release ships both. The other jobs use `ubuntu-26.04`.
 
-- **`unit`** installs `minisign`, `xorriso`, `python3-yaml` and `qemu-utils`, then runs `go vet ./...` and `go test -json ./...` through `hack/ciskips`. GitHub sets `CI=true`. So if `minisign`, `dash` or PyYAML were missing, `TestBuild` and `TestRenderedSeedsVerify` would fail instead of skipping.
+- **`unit`** installs `minisign`, `xorriso`, `python3-yaml` and `qemu-utils`, then runs `go vet ./...` and `go test -count=1 -json ./...` through `hack/ciskips`. With `-count=1`, every test runs again: no result comes from the test cache. GitHub sets `CI=true`. So if `minisign`, `dash` or PyYAML were missing, `TestBuild` and `TestRenderedSeedsVerify` would fail instead of skipping.
 - **`unit`** fails if any test skips that `hack/testdata/ci-skips.txt` does not list. A new test that skips in CI fails until someone lists it, with the reason. The `internal/audit` line covers that package's tests only. Its fuzz tests must not skip, because the nightly `fuzz` jobs also run them without root. `TestGateUnwritten` needs `qemu-img` and `qemu-io`, so it runs in CI.
 - **`unit`** then runs `go test -v ./internal/audit/...` again as root (`sudo env PATH=... GOTOOLCHAIN=...`). The unprivileged run skips the `chattr` tests, because `chattr +a` needs `CAP_LINUX_IMMUTABLE`. The root run covers them, and fails if any test still skips.
 - **`unit`** then runs `TestTasksGatePIDTakeover` as root. It runs the tasks gate's PID takeover check in a new PID namespace, with a slow `setpriv`. The unprivileged run skips it, and the root step fails unless it passes.
@@ -707,7 +707,7 @@ Share only the `.txt` and `.log` files. `.vm/keys`, `.vm/id_vm` and `.vm/gate-se
 - The `ci` and `fuzz` jobs cache Go modules and builds, keyed on `go.sum`. The release build, `host-gates` and `release-gate` start from a clean module download.
 - `bios` uploads `.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log` and `.vm/boot-*.log` as artifacts named `gate-<mode>-bios`, kept for 14 days. It never uploads `.vm/keys` or `.vm/id_vm`.
 
-The `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) also runs on every push and pull request. `bios` runs on every push to `main`, weekly and on manual dispatch.
+The `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) also runs on every push and pull request. Its last step fails if `gen/codes.golden` changes or drops a line of its base. The base is a pull request's base branch, or the commit before a push to `main`. `bios` runs on every push to `main`, weekly and on manual dispatch.
 
 CI cannot run the arm64 UEFI gates as written, because they need HVF on macOS. The milestone 2 and 3 host-service gates and the pinned dialing gate run on amd64 BIOS in `host-gates` instead. Each takes `uefi` (the default) or `bios` as its first argument, which picks the box `install` makes. `hack/powercut.sh` also assumes a podman machine.
 

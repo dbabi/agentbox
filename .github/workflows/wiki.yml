@@ -10,6 +10,8 @@ permissions:
 concurrency: {group: wiki, cancel-in-progress: false}
 jobs:
   sync:
+    # a dispatch runs on the ref it names, and sync deletes the wiki pages that ref's docs/wiki lacks: main only
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
