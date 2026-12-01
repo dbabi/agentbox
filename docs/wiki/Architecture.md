@@ -601,6 +601,8 @@ Rootful Docker is unsupported: it publishes ports through the forward hook, whic
 - For an IPv6 answer that wraps an IPv4 address (NAT64 or 6to4), the same checks also run on that IPv4 address.
 - It also rejects a name that a resolve hook answered instead of DNS.
   Since systemd 259, any privileged local service can answer lookups that way.
+  The health timer's `fwcheck` sends one ntfy alert when a hook other than systemd-networkd's or systemd-machined's appears, and the next only after it is gone.
+  The `agentbox: ALERT:` line in the journal names the hook sockets.
 - rootd adds the answers to the broker's address set, with a timeout, and returns them.
 - The broker dials only those addresses.
   TLS still checks the original hostname.

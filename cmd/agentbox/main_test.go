@@ -417,6 +417,84 @@ func TestFWCheckRepair(t *testing.T) {
 	}
 }
 
+// #297: fwcheck --repair alerts on a resolve hook that is not systemd's own: once while it stays, none once it is gone,
+// and again for a new one. A hook never fails fwcheck or restarts the firewall, and fwcheck without --repair skips them.
+func TestFWCheckResolveHooks(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "hooks") // sun_path is 104 bytes on macOS: t.TempDir is too long
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	check, ctl, marks, sock, tok, db, hooks := fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, resolveHookDir
+	defer func() {
+		fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, resolveHookDir = check, ctl, marks, sock, tok, db, hooks
+	}()
+	alertSock, alertToken, alertDir = filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token"), filepath.Join(dir, "alerts")
+	alertDB, resolveHookDir = filepath.Join(dir, "rootd.db"), filepath.Join(dir, "resolve.hook")
+	if err := os.WriteFile(alertToken, []byte("tk_x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fwCheck = func() ([]string, error) { return nil, nil }
+	systemctl = func(args ...string) ([]byte, error) {
+		if args[0] == "is-failed" {
+			return nil, errors.New("exit status 1")
+		}
+		t.Errorf("systemctl %q for a resolve hook", args)
+		return nil, nil
+	}
+	var mu sync.Mutex
+	var got []string
+	l, err := net.Listen("unix", alertSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		got = append(got, r.Header.Get("Title")+": "+string(b))
+		mu.Unlock()
+	})}
+	go srv.Serve(l)
+	defer srv.Close()
+	// plant binds a hook socket as a service would; closing the listener removes it
+	plant := func(name string) net.Listener {
+		l, err := net.Listen("unix", filepath.Join(resolveHookDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	run := func(step string, want int, args ...string) {
+		t.Helper()
+		if err := cmdFWCheck(args); err != nil {
+			t.Fatalf("%s: fwcheck %q: %v", step, args, err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(got) != want || slices.ContainsFunc(got, func(a string) bool { return !strings.HasPrefix(a, "agentbox: resolve hook: ") }) {
+			t.Fatalf("%s: alerts %q, want %d resolve hook alerts", step, got, want)
+		}
+	}
+	run("no hook dir", 0, "--repair")
+	if err := os.Mkdir(resolveHookDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer plant("io.systemd.Network").Close()
+	defer plant("io.systemd.Machine").Close()
+	run("systemd's own hooks: networkd's and machined's", 0, "--repair")
+	h := plant("dial-gate")
+	run("a planted hook, fwcheck without --repair", 0)
+	run("a planted hook", 1, "--repair")
+	run("the next run, the hook still there", 1, "--repair")
+	h.Close()
+	run("the run after the hook is gone", 1, "--repair")
+	if _, err := os.Stat(filepath.Join(alertDir, "resolve-hook")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the hook is gone, the condition is not cleared: %v", err)
+	}
+	defer plant("other").Close()
+	run("a new hook", 2, "--repair")
+}
+
 // #256: a start check's refusal exits with rootd.ExitRefused, which agentbox-rootd.service lists in
 // RestartPreventExitStatus=, so the start ends as failed instead of under a start job that never ends. Any other
 // start error still exits 1, and systemd restarts rootd; #273: JobRunningTimeoutSec= then ends its start job.
