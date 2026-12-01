@@ -84,10 +84,13 @@ func newFake(t *testing.T, name string, reply func(map[string]any) map[string]an
 				br := bufio.NewReader(c)
 				for {
 					line, err := br.ReadBytes('\n')
+					if err != nil {
+						return
+					}
 					f.mu.Lock()
 					reply, maxLine := f.reply, f.maxLine
 					f.mu.Unlock()
-					if err != nil || maxLine > 0 && len(line) > maxLine {
+					if maxLine > 0 && len(line) > maxLine {
 						return
 					}
 					var m map[string]any
