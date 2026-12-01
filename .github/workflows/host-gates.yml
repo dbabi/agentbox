@@ -1,6 +1,6 @@
-# The milestone 2-3 host-service gates on amd64: one BIOS install under KVM, then each gate's checks on that box. The
-# arm64 runs are on the Mac VM (HVF); this is the only place amd64 runs them. Weekly, so a change that breaks them on
-# amd64 shows up within days.
+# The milestone 2-3 host-service gates and milestone 5's pinned dialing gate on amd64: one BIOS install under KVM, then
+# each gate's checks on that box. The arm64 runs are on the Mac VM (HVF); this is the only place amd64 runs them.
+# Weekly, so a change that breaks them on amd64 shows up within days.
 name: host-gates
 on:
   schedule:
@@ -30,7 +30,8 @@ jobs:
           curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
             curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
       # the sockets gate installs (hack/gate.sh none bios); every later gate runs its checks on that box, so one
-      # failing gate still lets the rest run. The order puts the gates that reboot or fill the disk last.
+      # failing gate still lets the rest run. The order puts the gates that reboot or fill the disk last, and after
+      # them the dialing gate, the only one that adds an agent: quota-ntfy's checks expect a box with none.
       - run: hack/sockets-gate.sh bios install check
         env: # the firewall gate's checks need the box seeded with its --ssh-from prefixes, SSH_FROM in hack/fw-gate.sh
           SEED_SSH_FROM: '10.0.2.0/24 192.0.2.0/25 fd00:ab::/112'
@@ -46,6 +47,8 @@ jobs:
         run: hack/rootd-gate.sh bios checks
       - if: '!cancelled()'
         run: hack/quota-ntfy-gate.sh bios quota ntfy
+      - if: '!cancelled()'
+        run: hack/dial-gate.sh bios checks
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -56,6 +59,7 @@ jobs:
             .vm/*-gate.txt
             .vm/*-gate.log
             .vm/rootd-gate-flow.txt
+            .vm/dial-gate-journal.txt
             .vm/gate-*.txt
             .vm/install.log
             .vm/boot-*.log

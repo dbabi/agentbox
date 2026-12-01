@@ -17,9 +17,15 @@
 #          units' sandbox dials only rootd's addresses, in order, within one 10 s budget, with SNI, the certificate check
 #          and Host on the name; never the /etc/hosts answer, no lookup (the keys drop counters stay still), no redirect.
 #          A dial to an address in no set (a stand-in rootd's answer) fails timeout after the budget: nft drops it (#290).
+#          The real units too (#296): a sh task's model request through the release's agentbox-keys, with
+#          api.anthropic.com answering a reset then a good address, only IPv6, a dropped SYN (KEYS_UPSTREAM{timeout}
+#          after the budget), a dropped SYN then a good address (half the budget each), a conflicting /etc/hosts line,
+#          and a certificate for another name; and agentbox-git's REST client, which follows no redirect.
 # The test network is inside the VM (a veth LAN and a netns that holds the upstreams), so the host needs no internet
-# for the checks. Checks print PASS/FAIL to .vm/dial-gate.txt; exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR
-# pass through to vm.sh and gate.sh. Test VMs only (password "x").
+# for the checks. Checks print PASS/FAIL to .vm/dial-gate.txt; exit 1 on any FAIL. checks runs on any none-mode box
+# that hack/gate.sh installed, on either arch (it reads .vm/arch): host-gates.yml runs `hack/dial-gate.sh bios checks`
+# on its shared amd64 box. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only
+# (password "x"; a fake key and token).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -71,7 +77,7 @@ for stage; do
     CHECKED=1
     phase setup
     phase main
-    echo 'cat /run/dg/check.log; cat /run/dg/output-chain.txt; journalctl -b -u agentbox-rootd.service -u dg-dns.service -u dg-up.service -o short-precise --no-pager' | vmroot > "$VM/dial-gate-journal.txt" 2>&1 || :
+    echo 'cat /run/dg/check.log; cat /run/dg/output-chain.txt; journalctl -b -u agentbox-rootd.service -u agentbox-keys.service -u agentbox-git.service -u dg-dns.service -u dg-up.service -u dg-wrong.service -o short-precise --no-pager' | vmroot > "$VM/dial-gate-journal.txt" 2>&1 || :
     phase cleanup
     ;;
   *) die "unknown stage $stage (install, release, checks)" ;;
