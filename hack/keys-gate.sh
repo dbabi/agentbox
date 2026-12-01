@@ -600,12 +600,14 @@ echo "proxy $(curl -s -o /dev/null -w "%{http_connect}" -x http://127.0.0.1:8080
 curl -s -o /dev/null -w "keys %{http_code}\n" -H "x-api-key: agentbox-placeholder" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" -d @hello.json http://127.0.0.1:8081/anthropic/v1/messages >> after
 touch done; exit
 IN
-CS0=$(find /var/lib/agentbox/data/cache/ks 2>/dev/null | sort | xargs -r ls -ld --time-style=+%s 2>/dev/null | sha256sum)
+# store: ks's Go module cache store as files, sizes and times (ks.list names proxy.golang.org, so it may have one)
+store() { find /var/lib/agentbox/data/cache/ks 2>/dev/null | sort | xargs -r ls -ld --time-style=+%s 2>/dev/null | sha256sum; }
+CS0=$(store)
 rm -f $AT/ready $AT/go $AT/done; uplog > /dev/null
 { sleep 3; cat $G/at-in; } | at $G/at4 --cli bash &
 AP=$!
 for i in $(seq 600); do [ -e $AT/ready ] && break; sleep 0.2; done
-S4=$(ses)
+S4=$(ses) CS1=$(store) # after the session's /_cache/ requests, before the proxy restart below sweeps the stores
 check "#90 a session gets the proxy's and keys' socket dirs, made as a task's (owner, group ag-ks, 2750), and both brokers hold it; no gate or git dir" '
   echo "session $S4"; [ -e $AT/ready ] && [ "$(stat -c "%U:%G %a" /run/agentbox-proxy/t/$S4 /run/agentbox-keys/t/$S4)" = "agentbox-proxy:ag-ks 2750
 agentbox-keys:ag-ks 2750" ] && [ ! -e /run/agentbox-gate/t/$S4 ] && [ ! -e /run/agentbox-git/t/$S4 ] && svcl proxy | grep -q "$S4" && svcl keys | grep -q "$S4"'
@@ -649,7 +651,7 @@ check "  ... the proxy never tunneled, resolved, tainted or reached the cache fo
   ! echo "$j" | grep -q "task $S4 CONNECT" && ! journalctl -b -u agentbox-rootd -o cat | grep "DENY by=rootd svc=proxy" | grep -q "gate.test" &&
   [ "$(cat $A/seg-*.jsonl | grep "\"type\":\"TAINT\"" | grep -c "\"subject\":\"session:$S4\"")" = 1 ] &&
   cat $A/seg-*.jsonl | grep "\"type\":\"TAINT\"" | grep "\"subject\":\"session:$S4\"" | grep -q "\"source\":\"attach\"" &&
-  [ "$(find /var/lib/agentbox/data/cache/ks 2>/dev/null | sort | xargs -r ls -ld --time-style=+%s 2>/dev/null | sha256sum)" = "$CS0" ]'
+  [ "$CS1" = "$CS0" ]'
 # rootd killed mid-attach: a crash restart (RestartMode=direct) leaves the session running, and rootd's start revokes it
 printf 'touch /workspace/.at/ready5; sleep 600\n' > $G/at-in5
 rm -f $AT/ready5
