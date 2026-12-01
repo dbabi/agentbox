@@ -1,14 +1,19 @@
 package resolve
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -85,6 +90,35 @@ func TestNAT64Prefixes(t *testing.T) {
 	down := func(context.Context, string) ([]netip.Addr, error) { return nil, &Refused{Unavailable, "down"} }
 	if _, err := NAT64Prefixes(context.Background(), down, nil); err == nil {
 		t.Fatal("a failed ipv4only.arpa lookup must not read as no DNS64")
+	}
+}
+
+// #219 R148, RFC 7050 §3: an answer that carries a well-known address at more than one RFC 6052 position is read at
+// the one where another answer under the same prefix carries the other well-known address. Both cases share the
+// answer 2a01:5c0:c000:aa::c000:aa, which carries 192.0.0.170 at /32 and at /96. Its prefix is the /96 when the other
+// answer carries .171 at /96, and the /32 when it carries .171 at /32 (the /32's suffix, which RFC 6052 says SHOULD be
+// zero, holds .170). With no answer to settle it, discovery fails, and Resolve refuses every name unavailable.
+func TestNAT64PrefixesRFC7050(t *testing.T) {
+	a := netip.MustParseAddr
+	for _, c := range []struct {
+		other string
+		want  netip.Prefix
+	}{{"2a01:5c0:c000:aa::c000:ab", netip.MustParsePrefix("2a01:5c0:c000:aa::/96")},
+		{"2a01:5c0:c000:ab::c000:aa", netip.MustParsePrefix("2a01:5c0::/32")}} {
+		dns := fakeDNS{"ipv4only.arpa": {wka[0], wka[1], a("2a01:5c0:c000:aa::c000:aa"), a(c.other)}}
+		got, err := NAT64Prefixes(context.Background(), dns.ResolveHostname, nil)
+		if err != nil || !slices.Equal(got, []netip.Prefix{c.want, c.want}) {
+			t.Errorf("with %s: %v %v, want %v for each answer", c.other, got, err, c.want)
+		}
+	}
+	// under the /32, 2a01:5c0:c0a8:101:: wraps 192.168.1.1
+	dns := fakeDNS{"ipv4only.arpa": {a("2a01:5c0:c000:aa::c000:aa"), a("2a01:5c0:c000:ab::c000:aa")}}
+	if nsp, _ := NAT64Prefixes(context.Background(), dns.ResolveHostname, nil); CheckPrefix(a("2a01:5c0:c0a8:101::"), nsp...) != "nat64_private" {
+		t.Errorf("2a01:5c0:c0a8:101:: under %v passes check 2", nsp)
+	}
+	alone := fakeDNS{"ipv4only.arpa": {wka[0], wka[1], a("2a01:5c0:c000:aa::c000:aa")}}
+	if got, err := NAT64Prefixes(context.Background(), alone.ResolveHostname, nil); err == nil {
+		t.Errorf("an answer that carries 192.0.0.170 twice, alone: %v, want an error", got)
 	}
 }
 
@@ -356,6 +390,72 @@ func TestParseVarlinkFlags(t *testing.T) {
 	}
 }
 
+// #219 R155: a Varlink reply is read up to a cap, its NUL included: 1 MiB for resolved's answer for one name, and 16 MiB,
+// sd-varlink's own message cap, for networkd's Describe, which lists every link. A longer reply, or one with no NUL
+// within the cap, is an error at the cap: ResolveHostname refuses unavailable and Pref64 fails, so Resolve refuses.
+func TestVarlinkReplyCap(t *testing.T) {
+	dir, err := os.MkdirTemp("", "vl") // short: a socket path holds 104 bytes on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	n := 0
+	// serve answers each call on a new socket with reply, then keeps the connection until the caller hangs up
+	serve := func(reply []byte) string {
+		n++
+		p := filepath.Join(dir, strconv.Itoa(n))
+		ln, err := net.Listen("unix", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer c.Close()
+					if _, err := bufio.NewReader(c).ReadBytes(0); err == nil {
+						c.Write(reply)
+						io.Copy(io.Discard, c)
+					}
+				}()
+			}
+		}()
+		return p
+	}
+	// reply is a well-formed reply of size bytes, its NUL included
+	reply := func(params string, size int) []byte {
+		b := fmt.Appendf(nil, `{"parameters":%s,"pad":"`, params)
+		return append(append(b, bytes.Repeat([]byte{'x'}, size-len(b)-3)...), '"', '}', 0)
+	}
+	// ctx is a fresh context for each call: one reply held past its deadline must not fail the next
+	ctx := func() context.Context {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		t.Cleanup(cancel)
+		return c
+	}
+	addr := `{"addresses":[{"family":2,"address":[93,184,215,14]}],"flags":0}`
+	if as, err := (Varlink{serve(reply(addr, 1<<20))}).ResolveHostname(ctx(), "a.example.com"); err != nil || len(as) != 1 {
+		t.Fatalf("a 1 MiB reply: %v %v", as, err)
+	}
+	for name, r := range map[string][]byte{"1 MiB and 1 byte": reply(addr, 1<<20+1), "no NUL": bytes.Repeat([]byte{'x'}, 2<<20)} {
+		as, err := (Varlink{serve(r)}).ResolveHostname(ctx(), "a.example.com")
+		if f, ok := err.(*Refused); !ok || f.Reason != Unavailable || !strings.Contains(f.Detail, "reply over 1048576 bytes") {
+			t.Errorf("%s: %v %v, want unavailable: reply over 1048576 bytes", name, as, err)
+		}
+	}
+	ifs := `{"Interfaces":[]}`
+	if ps, err := (Networkd{serve(reply(ifs, 2<<20))}).Pref64(ctx()); err != nil || len(ps) != 0 {
+		t.Fatalf("a 2 MiB Describe reply: %v %v", ps, err)
+	}
+	if ps, err := (Networkd{serve(reply(ifs, 16<<20+1))}).Pref64(ctx()); err == nil || !strings.Contains(err.Error(), "reply over 16777216 bytes") {
+		t.Fatalf("a Describe reply of 16 MiB and 1 byte: %v %v, want reply over 16777216 bytes", ps, err)
+	}
+}
+
 // fakes for the resolver's dependencies
 func fixedClock() (string, int64) { return "boot-1", 0 }
 
@@ -579,7 +679,8 @@ func TestResolveOwnNetworks(t *testing.T) {
 		"slaac.example.com": {a("2600:ffff:200::abcd")}, "lan6.example.com": {a("2600:ffff:200::99")},
 		"dhcp6.example.com": {a("2600:ffff:300::77")}, "pub6.example.com": {a("2600:ffff:201::99")},
 		"nat64own.example.com": {a("64:ff9b::5db8:d763")}, "nat64lan.example.com": {a("64:ff9b::5db8:d807")},
-		"sixto4own.example.com": {a("2002:5db8:d763::1")}, "nat64pub.example.com": {a("64:ff9b::808:808")}}
+		"sixto4own.example.com": {a("2002:5db8:d763::1")}, "sixto4lan.example.com": {a("2002:5db8:d807::1")},
+		"nat64pub.example.com": {a("64:ff9b::808:808")}}
 	var denied []string
 	s := &Service{DB: db, Dir: dir, Now: time.Now, Clock: fixedClock, Timeout: 10 * time.Minute, Nft: &fakeNft{map[string]map[string]bool{}},
 		Resolver: dns, Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil },
@@ -618,6 +719,7 @@ func TestResolveOwnNetworks(t *testing.T) {
 		"nat64own.example.com":  "64:ff9b::5db8:d763: wraps 93.184.215.99 route_not_unicast",
 		"nat64lan.example.com":  "64:ff9b::5db8:d807: wraps 93.184.216.7 route_on_link",
 		"sixto4own.example.com": "2002:5db8:d763::1: wraps 93.184.215.99 route_not_unicast",
+		"sixto4lan.example.com": "2002:5db8:d807::1: wraps 93.184.216.7 route_on_link",
 	} {
 		if got := resolve(h); !strings.HasPrefix(got, NonPublic+" "+want+" (answers ") {
 			t.Errorf("%s: %q, want non_public %s", h, got, want)
@@ -635,7 +737,7 @@ func TestResolveOwnNetworks(t *testing.T) {
 	if got := resolve("nat64own.example.com"); !strings.HasPrefix(got, NonPublic+" 64:ff9b::5db8:d763: wraps 93.184.215.99 route_not_unicast") {
 		t.Errorf("nat64own.example.com with no IPv4 default route: %s", got)
 	}
-	if len(denied) != 7 {
+	if len(denied) != 8 {
 		t.Errorf("denials %q", denied)
 	}
 }
