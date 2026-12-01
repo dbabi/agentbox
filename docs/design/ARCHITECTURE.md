@@ -148,7 +148,7 @@ taskrun's Go module filter (§6.2) listens on `127.0.0.1:8083` inside the contai
   - **Zero-touch.** `hack/remaster-iso.sh` adds `autoinstall ds=nocloud` before ` ---` on every casper linux line of the pinned ISO's `grub.cfg`. It changes only that file and its `md5sum.txt` line, and refuses an ISO that doesn't match `hack/SHA256SUMS`. The stock 30 s GRUB timeout stays as an abort window. With the stock ISO instead, press `e` at its GRUB menu and add `autoinstall` before `---`; otherwise subiquity waits for a typed "yes". Never put USB first in the boot order: with both sticks in, every boot reinstalls.
   - **Network.** The install needs wired network access to the Ubuntu mirror: `archive.ubuntu.com` on amd64, `ports.ubuntu.com` on arm64. Ten seed packages in the encrypted modes (five in `none`) are not on the ISO: minisign, podman, crun, systemd-container and systemd-zram-generator, plus clevis, clevis-luks, clevis-tpm2, clevis-dracut and tpm2-tools and their dependencies ✓ (B10). The seed sets `apt: {fallback: abort}`, and `early-commands` probes the mirror for the running architecture, so an offline box stops before any disk write.
   - **No plaintext secrets.** The seed holds:
-    - the admin SSH key
+    - the admin SSH key. `agentbox seed` refuses a key line whose data sshd would not read: each field must fit its declared length, no bytes may follow, and the key must be valid for its type, as `sshkey_from_blob` checks (#215). With SSH password auth off, such a key alone would leave no SSH login.
     - the admin's password hash: yescrypt (`mkpasswd -m yescrypt`), or sha512-crypt with `rounds=100000` or more. `openssl passwd -6` (5000 rounds) is refused. It is for the console and `sudo` only; SSH password auth is off. **Treat the seed as private.** `agentbox seed` writes `user-data` as 0600.
     - the minisign release key
     - the RSA-4096 recovery public key
@@ -191,7 +191,7 @@ taskrun's Go module filter (§6.2) listens on `127.0.0.1:8083` inside the contai
   4. Write gen-1's fstab binds (`gens/gen-1`→`/boot`, `/bootpart/grub`→`/boot/grub`, ESP→`/boot/efi`).
   5. Write gen-1's boot policy: the GRUB defaults and cmdline, zram, the emergency/rescue reboot drop-ins, the watchdog config, the commit-deadline unit (§3.3), and the masks for `apt-daily.timer`, `apt-daily-upgrade.timer`, `nftables.service`, snapd (§3.3 Updates), `secureboot-db.service`, `grub2-common.service` and `grub-initrd-fallback.service` (§3.3 step 8). Purge `kdump-tools` (§3.3).
      - **Signed kernels only.** curtin purges the ISO's kernel image, but `linux-main-modules-zfs-K` still needs one, so apt pulls in `linux-image-unsigned-K`. shim refuses it under Secure Boot, and a trial of that kernel never boots. So late-commands install the signed `linux-image-K` for each unsigned one (the two Conflict). The gate checks that `is-not-revoked` accepts every installed kernel.
-  6. Install `09_agentbox`. It lists generations oldest first, skips names outside `gen-<digits>` and kernel names outside `[0-9A-Za-z.+~_-]`, and maps `saved_entry` to GRUB's numeric `fallback` for one-shot trials.
+  6. Install `09_agentbox`. It lists generations oldest first, skips names outside `gen-<digits>` and kernel names outside `[0-9A-Za-z.+~_-]`, and maps `saved_entry` to GRUB's numeric `fallback` for one-shot trials. A `saved_entry` that names none of its entries counts as empty (§3.3 step 8).
   7. Mount gen-1 exactly as the booted system sees it. `/bootpart` is made `private` and the `dev proc sys run` rbinds `rslave` before use, so the final `umount -R /mnt/new` never propagates into the live installer or `/target`.
   8. Write `agentbox-gen-1-<kver>` to `/bootpart/agentbox/committed`. Run `update-grub`, check that `grub.cfg` has `--id 'agentbox-gen-1-<kver>'` (an unknown id silently boots entry 0), then `grub-editenv … saved_entry=agentbox-gen-1-<kver>`.
 - **Swap.** No swapfile: `storage: {swap: {size: 0}}` ✓ (B3). `systemd-zram-generator` ✓ with `[zram0]`.
@@ -201,7 +201,7 @@ taskrun's Go module filter (§6.2) listens on `127.0.0.1:8083` inside the contai
   3. Install it with `install.sh --from-firstboot` to `/var/lib/agentbox/releases/<ver>/{bin/agentbox,systemd/}`. The release is staged, synced, then renamed into place, and `current` and `previous` switch by rename. Unit files are copied to `/etc/systemd/system`, because PID 1 loads units before `@var_lib_agentbox` is mounted. Every shipped unit with an `[Install]` section is enabled.
   4. Start the firewall and the health timer. They need nothing reconcile writes. Steps 5–7 can fail, and firstboot then retries every 60 s with no reboot, so the input chain, the `ssh-from` limit and `fwcheck` come up first (#218).
   5. Run `agentbox-reconcile`.
-  6. Mark gen-1 last-good.
+  6. Mark the booted generation last-good (gen-1 on the first boot), unless an `os apply` trial is pending. Health commits a trial only after its checks; `mark-last-good` would commit it with none (#215).
   7. Start the rest of what a boot starts: rootd, then auditd, agentboxd, agentbox-keys, ntfy, the sockets and the timers. The boot's transaction was built before `install.sh` enabled them, so nothing else starts them until a reboot. rootd comes first because ntfy's `fwcheck` compares the sets rootd refills before READY=1.
   8. Write `.firstboot-done`.
   - It runs from `RuntimeDirectory=agentbox-firstboot` (root-only, fresh on every start, removed when the unit stops) with `PrivateMounts=yes`, so the `subvolid=5` mount never leaks.
@@ -306,7 +306,7 @@ Its phases:
    - **GRUB-safe replace.** rootd writes `grubenv.new` (a copy, then `grub-editenv grubenv.new set next_entry=<id>` or `saved_entry=<id>`) and fsyncs it. It then checkpoints the ext4 journal (`EXT4_IOC_CHECKPOINT`, Linux 5.13), hard-links the old file to `grubenv.agentbox-old`, renames, fsyncs the directory, checkpoints again and removes the link. `grub.cfg` gets the same replace.
    - Why: GRUB reads ext4 without replaying the journal, so it sees each metadata block as it last reached its home location. fsync plus rename is atomic for Linux only. In the power-cut gate it once left GRUB a 0-byte `grub.cfg`, and the box stopped at `grub>`. The first checkpoint puts the new inode home before any directory entry names it. The link keeps the old inode and its blocks allocated until the rename is home. `hack/powercut.sh grub` checks this write by write.
    - Ubuntu's `grub2-common.service` and `grub-initrd-fallback.service` run `grub-editenv` at every boot, which rewrites grubenv in place, only to clear 10_linux's `recordfail` and `initrdfail`. 09_agentbox entries set neither, so gen-1 masks both units. GRUB's own boot-time `save_env` still rewrites the 1024-byte block in place; that is upstream behavior.
-   - **Fallback.** `09_agentbox` reads `/bootpart/agentbox/committed` at `update-grub` time and emits `set default=<committed id>` when `saved_entry` is empty and this is not a one-shot boot. An empty or lost grubenv then boots the committed generation, not entry 0.
+   - **Fallback.** `09_agentbox` reads `/bootpart/agentbox/committed` at `update-grub` time and emits `set default=<committed id>` when `saved_entry` names none of its entries and this is not a one-shot boot. Each entry's line sets `agentbox_known` when `saved_entry` names it, and the script clears that variable first, because 00_header's `load_env` loads every name grubenv holds. An empty or lost grubenv, or a `saved_entry` that is damaged or names a deleted generation, then boots the committed generation, not entry 0. On entry 0 the commit deadline would reboot into entry 0 again, every 15 minutes (#215).
    - Generations are listed oldest first, so entry 0 is never the newest trial. This is the second safety net, and it is already in the template.
 
 - **Unattended fallback.** Every generation carries all four. Nothing waits for console input.
@@ -1500,7 +1500,8 @@ autoinstall:
       case $LUKS in *[!0-9a-f-]*) echo "09_agentbox: bad croot UUID in /etc/crypttab" >&2; exit 1 ;; esac
       ARGS="root=UUID=$ROOTUUID ro ${GRUB_CMDLINE_LINUX} ${GRUB_CMDLINE_LINUX_DEFAULT}${LUKS:+ rd.luks.uuid=$LUKS}"
       i=0 # top-level menu index: 00_header and 05_debian_theme emit no entries
-      for d in $(printf '%s\n' $BP/agentbox/gens/gen-*/ | sort -V); do g=$(basename "$d") # oldest first: an unknown saved_entry boots entry 0, never the newest trial
+      printf 'set agentbox_known=\n' # cleared, since 00_header's load_env loads every name in grubenv; 1 once saved_entry names an entry
+      for d in $(printf '%s\n' $BP/agentbox/gens/gen-*/ | sort -V); do g=$(basename "$d") # oldest first: a default that names no entry boots entry 0, never the newest trial
         case ${g#gen-} in ''|*[!0-9]*) continue ;; esac
         for k in $(ls "$d" | sed -n 's/^vmlinuz-//p' | sort -rV); do
           case $k in *[!0-9A-Za-z.+~_-]*) continue ;; esac # file names come from packages: keep them from breaking grub.cfg quoting
@@ -1508,15 +1509,16 @@ autoinstall:
           printf "menuentry 'agentbox %s %s' --id 'agentbox-%s-%s' {\n insmod part_gpt\n insmod ext2\n insmod gzio\n search --no-floppy --fs-uuid --set=root %s\n linux /agentbox/gens/%s/vmlinuz-%s %s rootflags=subvol=@%s\n initrd /agentbox/gens/%s/initrd.img-%s\n}\n" \
             "$g" "$k" "$g" "$k" "$BOOTUUID" "$g" "$k" "$ARGS" "$g" "$g" "$k"
           # GRUB 'fallback' takes numeric indexes only: a one-shot trial that fails inside GRUB boots the committed entry
-          printf 'if [ -n "${boot_once}" ]; then if [ "${saved_entry}" = "agentbox-%s-%s" ]; then set fallback=%s; fi; fi\n' "$g" "$k" "$i"
+          printf 'if [ "${saved_entry}" = "agentbox-%s-%s" ]; then set agentbox_known=1; if [ -n "${boot_once}" ]; then set fallback=%s; fi; fi\n' "$g" "$k" "$i"
           i=$((i+1))
         done
       done
-      # an empty or lost grubenv has no saved_entry: boot the committed generation, not entry 0 (§3.3 step 8)
+      # a saved_entry that is empty (an emptied or lost grubenv) or names none of these entries boots the committed
+      # generation, not entry 0, whose boot deadline would reboot into entry 0 again (§3.3 step 8)
       if [ -f $BP/agentbox/committed ]; then C=$(cat $BP/agentbox/committed)
         case $C in agentbox-gen-[0-9]*) ;; *) echo "09_agentbox: $BP/agentbox/committed holds no entry id" >&2; exit 1 ;; esac
         case $C in *[!0-9A-Za-z.+~_-]*) echo "09_agentbox: bad id in $BP/agentbox/committed" >&2; exit 1 ;; esac
-        printf 'if [ -z "${boot_once}" ]; then if [ -z "${saved_entry}" ]; then set default="%s"; fi; fi\n' "$C"
+        printf 'if [ -z "${boot_once}" ]; then if [ -z "${agentbox_known}" ]; then set default="%s"; fi; fi\n' "$C"
       fi
       G9
       chmod 0755 $G/etc/grub.d/09_agentbox
@@ -1572,7 +1574,7 @@ autoinstall:
       shred -u /run/agentbox-luks.key
       printf '%s\n' "agentbox-gen-1-$KV" > /mnt/new/bootpart/agentbox/committed # read by 09_agentbox (§3.3 step 8)
       chroot /mnt/new update-grub
-      grep -qF -- "--id 'agentbox-gen-1-$KV'" /mnt/new/boot/grub/grub.cfg # an unknown saved_entry silently boots entry 0
+      grep -qF -- "--id 'agentbox-gen-1-$KV'" /mnt/new/boot/grub/grub.cfg # an unknown id silently boots entry 0
       chroot /mnt/new grub-editenv /boot/grub/grubenv set saved_entry="agentbox-gen-1-$KV"
       # 5. firstboot: cleanup -> verify (sha256 pin, then minisign) -> install -> firewall -> reconcile -> last-good -> start -> done
       install -m 0755 /dev/stdin /mnt/new/usr/local/sbin/agentbox-firstboot <<'FB'
@@ -1599,7 +1601,8 @@ autoinstall:
       # it every 60 s, still leaves the input chain up and checked
       systemctl start agentbox-firewall.service agentbox-health.timer
       systemctl start agentbox-reconcile.service
-      /var/lib/agentbox/current/bin/agentbox os mark-last-good
+      # a pending os apply trial is health's to commit, after its checks: mark-last-good would commit it with none
+      [ -e /var/lib/agentbox/os/pending.json ] || /var/lib/agentbox/current/bin/agentbox os mark-last-good
       # rootd before the rest: its READY=1 waits for the sets that ntfy's fwcheck compares, and for the credentials
       # agentbox-keys loads
       systemctl start agentbox-rootd.service

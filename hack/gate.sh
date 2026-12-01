@@ -191,7 +191,7 @@ check "/boot/grub is shared /grub"       '[ "\$(findmnt -n -o FSROOT /boot/grub)
 check "agent data has its own subvol"    '[ "\$(findmnt -n -o FSROOT /var/lib/agentbox/data)" = /@var_lib_agentbox_data ]'
 check "saved_entry is gen-1"             'grub-editenv /boot/grub/grubenv list | grep -q "^saved_entry=agentbox-gen-1-"'
 check "committed names the booted gen-1" '[ "\$(cat /bootpart/agentbox/committed)" = "agentbox-gen-1-\$(uname -r)" ]'
-check "grub.cfg boots committed on an empty grubenv" 'grep -qF "then set default=\"agentbox-gen-1-\$(uname -r)\"; fi" /boot/grub/grub.cfg'
+check "grub.cfg boots committed on an empty or unknown saved_entry" 'grep -qxF "set agentbox_known=" /boot/grub/grub.cfg && grep -qF "agentbox_known}\" ]; then set default=\"agentbox-gen-1-\$(uname -r)\"; fi; fi" /boot/grub/grub.cfg'
 check "boot deadline armed"              'systemctl is-active agentbox-boot-deadline.service'
 # subiquity writes usr/ and var/ into the top level after late-commands; agentbox-firstboot removes them, so allow it 180 s * SLOW
 check "top level holds only @* (firstboot cleanup)" 'mkdir -p /run/chk && mount -o subvolid=5 "\$(findmnt -n -v -o SOURCE /)" /run/chk || exit 1; i=0; while ls -A /run/chk | grep -qv "^@"; do i=\$((i+1)); [ \$i -lt $((36 * SLOW)) ] || { umount /run/chk; exit 1; }; sleep 5; done; umount /run/chk'
