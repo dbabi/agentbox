@@ -184,6 +184,42 @@ func TestLiveFacts(t *testing.T) {
 		t.Errorf("HTTP/2 through the tunnel: %s, ALPN %q", resp.Proto, protos)
 	}
 
+	// PROBE (temporary): what the live service answers on its checksum database paths
+	probe := func(c *http.Client, u string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Logf("probe: %s: %v", u, err)
+			return
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		t.Logf("probe: %s: %s %s %v %.300q", u, resp.Proto, resp.Status, resp.Header, b)
+	}
+	h1 := &http.Client{Transport: &http.Transport{ForceAttemptHTTP2: false, MaxConnsPerHost: 1,
+		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			c := x.sock("T9")
+			io.WriteString(c, "CONNECT "+Upstream+":443 HTTP/1.1\r\nHost: "+Upstream+":443\r\n\r\n")
+			if _, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect}); err != nil {
+				return nil, err
+			}
+			tc := tls.Client(c, &tls.Config{ServerName: Upstream, NextProtos: []string{"http/1.1"}})
+			return tc, tc.HandshakeContext(ctx)
+		}}}
+	for _, p := range []string{"/sumdb/sum.golang.org/supported", "/sumdb/sum.golang.org/latest",
+		"/sumdb/sum.golang.org/lookup/golang.org/x/text@v0.3.0", "/sumdb/sum.golang.org/tile/8/0/000",
+		"/sumdb/sum.golang.org/lookup/github.com/spf13/cobra@v1.8.0", "/golang.org/x/text/@v/v0.3.0.info",
+		"/github.com/boltdb-go/bolt/@v/v1.3.1.mod", "/github.com/boltdb-go/bolt/@v/list"} {
+		probe(client, "https://"+Upstream+p)
+	}
+	probe(h1, "https://"+Upstream+"/sumdb/sum.golang.org/lookup/golang.org/x/text@v0.3.0")
+	for _, u := range []string{"https://sum.golang.org/lookup/golang.org/x/text@v0.3.0", "https://sum.golang.org/latest",
+		"https://sum.golang.org/lookup/github.com/boltdb-go/bolt@v1.3.1"} {
+		probe(http.DefaultClient, u)
+	}
+
 	gone := gomodfilter.File{Path: goneMod, Version: goneVer, Ext: "info"}
 	resp, b = get(gone)
 	t.Logf("gofacts: %s, taken down: %s %.200q", gone.Key(), resp.Status, bytes.TrimSpace(b))
