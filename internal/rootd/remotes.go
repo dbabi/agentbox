@@ -97,7 +97,8 @@ func (s *server) remoteSet(r request) reply {
 	case !git.ValidProject(project):
 		return reply{"ok": false, "error": "remote.set: a project is [a-z0-9][a-z0-9_-], at most 64 bytes"}
 	}
-	if a, err := accounts.Lookup(s.db, agent); err != nil || !a.Active {
+	a, err := accounts.Lookup(s.db, agent)
+	if err != nil || !a.Active {
 		return reply{"ok": false, "error": "remote.set: no active agent " + agent}
 	}
 	var other string
@@ -111,12 +112,12 @@ func (s *server) remoteSet(r request) reply {
 	}
 	node, _ := rep["nodeId"].(string)
 	vis, _ := rep["visibility"].(string)
-	// the repo and the row are made under agent.remove's lock for an agent still active: a removal while GitHub answered
-	// leaves neither for a new agent of the same name (#363)
+	// the repo and the row are made under agent.remove's lock for the same agent, still active: a removal while GitHub
+	// answered leaves neither for a new agent of the same name, also one added since (#363)
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
-	if _, err := accounts.Lookup(s.db, agent); err != nil {
-		return reply{"ok": false, "error": "remote.set: no active agent " + agent}
+	if now, err := accounts.Lookup(s.db, agent); err != nil || now.N != a.N {
+		return reply{"ok": false, "error": "remote.set: agent " + agent + " was removed while GitHub answered; nothing changed"}
 	}
 	opID := ids.New(ids.Op)
 	in := map[string]any{"id": id, "agent": agent, "project": project, "url": url}

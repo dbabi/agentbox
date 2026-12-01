@@ -813,7 +813,7 @@ func agentRig(t *testing.T) (*gitRig, string) {
 	s.store, s.applyOS = func(accounts.Agent, uint64) error { return nil }, func() error { return nil }
 	s.nested = func(string) ([]string, error) { return nil, nil }
 	s.svc = &resolve.Service{DB: s.db, Dir: s.cfg.EgressDir, TaskAgent: s.tasks.agentOf}
-	s.tasks.cfg.Accounts, s.tasks.cfg.SecretScan = idsAccounts{s.db}, func(Account) ([]secrets.Hit, error) { return nil, nil }
+	s.tasks.cfg.Accounts, s.tasks.cfg.SecretScan = idsAccounts{s.db}, func(Account, []string) ([]secrets.Hit, int, error) { return nil, 0, nil }
 	os.MkdirAll(s.cfg.EgressDir, 0o755)
 	os.WriteFile(filepath.Join(s.cfg.EgressDir, "claude.list"), []byte("proxy.golang.org:443\nregistry.npmjs.org:443\n"), 0o644)
 	os.WriteFile(filepath.Join(s.cfg.EgressDir, "claude.goprivate"), []byte("corp.example/*\n"), 0o644)
@@ -926,7 +926,7 @@ func TestAgentRemoveLeavesNothing(t *testing.T) {
 }
 
 // #363: a remote.set whose GitHub lookup runs while agent.remove retires its agent writes no row and makes no repo, so
-// a new agent of the same name gets neither.
+// a new agent of the same name gets neither, also one added before GitHub answers.
 func TestRemoteSetDuringRemove(t *testing.T) {
 	g, _ := agentRig(t)
 	in, out := make(chan struct{}), make(chan struct{})
@@ -942,8 +942,10 @@ func TestRemoteSetDuringRemove(t *testing.T) {
 		done <- g.s.remoteSet(request{Args: json.RawMessage(`{"id":"web","agent":"claude","project":"web","url":"https://github.com/acme/web"}`)})
 	}()
 	<-in
-	if rep := agentCall(g.s, "agent.remove", "claude"); rep["ok"] != true {
-		t.Fatalf("remove: %v", rep)
+	for _, op := range []string{"agent.remove", "agent.add"} {
+		if rep := agentCall(g.s, op, "claude"); rep["ok"] != true {
+			t.Fatalf("%s: %v", op, rep)
+		}
 	}
 	close(out)
 	rep := <-done
