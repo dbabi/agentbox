@@ -1,6 +1,7 @@
 #!/bin/sh
 # os.apply gates (PLAN.md week 1 day 4, ARCHITECTURE.md §3.3 and the §15 row 1-2) on the local QEMU VM.
-#   hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts ...]   default: all five, in order
+#   hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed ...]
+#   default: the first five, in order; proposed runs only when named
 # uefi (default) is the arm64 VM, bios the amd64 one under TCG (hack/gate.sh's boot modes).
 # install  hack/gate.sh's unattended install and install checks.
 # setup    checks what firstboot left (gate.sh's release as /var/lib/agentbox/current, agentbox-health.timer enabled,
@@ -25,6 +26,15 @@
 #          bad moment for GRUB only by chance, so one more apply, trial and commit runs logged (hack/powercut.sh log),
 #          and powercut.sh grub reads /bootpart as GRUB does after every write to it. Each split it lists (GRUB reads
 #          the old grubenv, Linux the new) then boots, and health must settle it. Needs the podman machine.
+# proposed dracut's pending update from resolute-proposed (#111), whose initrd has busybox applets in place of
+#          coreutils. The running generation gets a deb822 source for the pocket (the archive the seed checks) and an
+#          apt pin that blocks all of it but dracut's binaries and busybox-initramfs. os plan upgrades every installed
+#          dracut binary and busybox-initramfs to the newest version that leaves, and must take nothing else from the
+#          pocket; the trial boots and commits on those versions, its initrd has busybox, and clevis unlocks LUKS from
+#          it. A second apply from that generation reinstalls the kernel, so that dracut builds the initrd and its
+#          lsinitrd lists it for the initrd gate; that trial boots and unlocks too. tpm2+tang then boots once with Tang
+#          down: no unlock and a reboot once the LUKS prompt times out, then an unlock with no input once Tang is back.
+#          Rerun it when the pocket moves (#111).
 # Every plan also checks that apt ran none of the box's update hooks: update-success-stamp stays as it was.
 # Checks print PASS/FAIL to .vm/apply-gate-<mode>[-bios].txt, command output goes to .vm/apply-gate-<mode>[-bios].log;
 # exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -32,7 +42,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-ENC=${1:?usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts ...]}
+ENC=${1:?usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed ...]}
 case "$ENC" in none|tpm2|tpm2+tang) ;; *) echo "usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [scenario ...]" >&2; exit 2 ;; esac
 shift
 BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
@@ -103,10 +113,11 @@ EOF
 }
 # stamp: the mtime of the file apt's 15update-stamp hook touches after every successful apt-get update
 stamp() { echo 'stat -c %Y /var/lib/apt/periodic/update-success-stamp 2>/dev/null || :' | root; }
-# plan ARGS: plans on the VM, logs the plan, sets H. Planning runs none of the running generation's apt hooks.
+# plan ARGS: plans on the VM, logs the plan and keeps it in plan.out, sets H. Planning runs none of the running
+# generation's apt hooks.
 plan() {
   s=$(stamp)
-  H=$(echo "$A os plan $* 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | sed -n 's/^plan sha256: //p')
+  H=$(echo "$A os plan $* 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | tee "$VM/plan.out" | sed -n 's/^plan sha256: //p')
   [ -n "$H" ] || die "os plan $* failed: $(echo 'tail -5 /tmp/gate-plan.err' | root)"
   check "plan $*: apt ran no update hook on the running generation" '[ "$(stamp)" = "$s" ]'
 }
@@ -491,11 +502,88 @@ sc_cuts() {
   check "logged apply: a cut at each split ($S) boots clean and settles on the committed generation (powercut.sh boot)" '[ -n "$S" ] && hack/powercut.sh boot $S'
 }
 
+# dracut_bins: an --install for every installed binary built from source dracut
+dracut_bins() { root <<'EOF'
+dpkg-query -W -f '${binary:Package} ${source:Package} ${db:Status-Abbrev}\n' | awk '$2 == "dracut" && $3 == "ii" {printf "--install %s ", $1}'
+EOF
+}
+# pvers: the version of every installed binary built from source dracut (one line when they agree), then
+# busybox-initramfs's
+pvers() { root <<'EOF'
+dpkg-query -W -f '${source:Package} ${Version} ${db:Status-Abbrev}\n' | awk '$1 == "dracut" && $3 == "ii" {print $2}' | sort -u
+dpkg-query -W -f '${Version} ${db:Status-Abbrev}\n' busybox-initramfs | awk '$2 == "ii" {print $1}'
+EOF
+}
+# taken: the packages the last plan takes from the pocket PRO
+taken() { awk -v p="/$PRO" '$1 == "Inst" && index($0, p) {print $2}' "$VM/plan.out"; }
+# initrd_busybox: the booted kernel's initrd has busybox as a file and cat as a link to it (dracut's busybox module runs
+# before its base module, so the applet links take the place of coreutils)
+initrd_busybox() { root <<'EOF'
+l=$(lsinitrd "/boot/initrd.img-$(uname -r)") || exit 1
+printf '%s\n' "$l" | grep -e '/busybox$' -e '/cat$' -e '/cat -> '
+printf '%s\n' "$l" | awk '$1 ~ /^-/ && $NF ~ /(^|\/)busybox$/ {b = 1} NF > 2 && $(NF-1) == "->" && $(NF-2) ~ /(^|\/)cat$/ && $NF ~ /(^|\/)busybox$/ {c = 1} END {exit !(b && c)}'
+EOF
+}
+# initrd_ok NAME: the booted trial's initrd has busybox, and clevis unlocked LUKS from it
+initrd_ok() {
+  check "$1: its initrd has busybox, and cat there is a link to it" 'initrd_busybox'
+  [ "$ENC" = none ] || check "$1: LUKS unlocked by clevis from that initrd" "vssh 'journalctl -b -o cat' | grep -q 'Finished systemd-cryptsetup@croot.service' && echo 'journalctl -b -t clevis-luks-askpass -o cat' | root | grep -q '^Unlocked '"
+}
+# seen TEXT N SECONDS: until the console log S has N lines with TEXT
+seen() { end=$(( $(date +%s) + $3 )); until [ "$(grep -ac "$1" "$S")" -ge "$2" ]; do [ "$(date +%s)" -lt $end ] || return 1; sleep 2; done; }
+
+sc_proposed() {
+  up
+  PRO=resolute-proposed ALLOW='dracut dracut-core dracut-install dracut-network busybox-initramfs'
+  root >>"$LOG" 2>&1 <<EOF || die "proposed: could not add $PRO"
+set -e
+M=http://archive.ubuntu.com/ubuntu; [ "\$(dpkg --print-architecture)" = amd64 ] || M=http://ports.ubuntu.com/ubuntu-ports
+printf '%s\n' 'Types: deb' "URIs: \$M" 'Suites: $PRO' 'Components: main' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/gate-proposed.sources
+printf '%s\n' 'Package: *' 'Pin: release a=$PRO' 'Pin-Priority: -1' '' 'Package: $ALLOW' 'Pin: release a=$PRO' 'Pin-Priority: 500' > /etc/apt/preferences.d/gate-proposed
+EOF
+  P0=$(vssh findmnt -no FSROOT /); P0=${P0#/@}
+  plan "$(dracut_bins)--install busybox-initramfs"
+  DV=$(sed -n 's/^  Inst dracut-core [^ ]* -> \([^ ]*\) .*/\1/p' "$VM/plan.out")
+  BV=$(sed -n 's/^  Inst busybox-initramfs \([^ ]* -> \)\{0,1\}\([^ ]*\) \[.*/\2/p' "$VM/plan.out")
+  [ -n "$DV" ] && [ -n "$BV" ] || die "proposed: the plan upgrades no dracut-core or installs no busybox-initramfs"
+  log "proposed: the plan takes $(taken | xargs) from $PRO"
+  check "proposed: the plan takes nothing from $PRO but $ALLOW" 'for p in $(taken); do case " $ALLOW " in *" $p "*) ;; *) exit 1 ;; esac; done'
+  build
+  check "proposed: dracut $DV re-made initrd.img-$K in the nspawn (newer than $P0's)" 'echo "test /bootpart/agentbox/gens/$M/initrd.img-$K -nt /bootpart/agentbox/gens/$P0/initrd.img-$K" | root'
+  trial "proposed: dracut $DV, busybox-initramfs $BV"
+  check "proposed: every installed dracut binary at $DV, busybox-initramfs at $BV" '[ "$(pvers | xargs)" = "$DV $BV" ]'
+  initrd_ok proposed
+  # the initrd gate of this build runs the lsinitrd of dracut $DV, which the running generation now has
+  M1=$M
+  plan --reinstall --install "linux-image-$K"
+  build
+  check "second apply from $M1: dracut $DV rebuilt initrd.img-$K in the nspawn, and its lsinitrd listed it for the initrd gate" 'echo "test /bootpart/agentbox/gens/$M/initrd.img-$K -nt /bootpart/agentbox/gens/$M1/initrd.img-$K" | root'
+  trial "second apply from $M1"
+  initrd_ok "second apply"
+  [ "$ENC" = tpm2+tang ] || return 0
+  # one Tang-down boot of that initrd, as hack/gate.sh does it: clevis cannot unlock, so the prompt waits out crypttab's
+  # timeout=300s and dracut's rd.retry, and rd.emergency=reboot reboots; Tang back while the next prompt waits, clevis
+  # unlocks with no input
+  echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
+  while running; do sleep 2; done
+  hack/vm.sh tang down >>"$LOG" 2>&1
+  last=$(ls -t "$VM"/boot-*.log | head -n 1)
+  hack/vm.sh boot >>"$LOG" 2>&1 &
+  i=0; until S=$(ls -t "$VM"/boot-*.log | head -n 1) && [ "$S" != "$last" ]; do i=$((i+1)); [ $i -lt 60 ] || die "Tang down: the VM did not boot"; sleep 1; done
+  t1=0 t2=0
+  seen 'Please enter passphrase for disk' 1 900 && t1=$(date +%s) && seen 'reboot: Restarting system' 1 900 && t2=$(date +%s)
+  d=$((t2 - t1))
+  check "Tang down: no unlock; the box rebooted $d s after the LUKS prompt (timeout=300s, then rd.retry)" '[ "$t1" -gt 0 ] && [ "$d" -ge 300 ] && grep -aq "Could not boot" "$S"'
+  seen 'Please enter passphrase for disk' 2 900 && hack/vm.sh tang up >>"$LOG"
+  wait_boot none 900 || die "Tang back: no SSH (see $S)"
+  check "Tang back while the LUKS prompt waits: clevis unlocks with no input, no reboot" 'echo "journalctl -b -t clevis-luks-askpass -o cat" | root | grep -q "^Unlocked " && [ "$(grep -ac "reboot: Restarting system" "$S")" = 1 ]'
+}
+
 : >"$LOG"
 [ "$1" != install ] || : >"$OUT"
 [ "$ENC" != tpm2+tang ] || trap 'hack/vm.sh tang down >/dev/null 2>&1 || :' EXIT
 for s; do
-  case "$s" in install|setup|cycles|breaks|cuts) log "== $s ($TAG)"; "sc_$s" ;; *) die "unknown scenario $s" ;; esac
+  case "$s" in install|setup|cycles|breaks|cuts|proposed) log "== $s ($TAG)"; "sc_$s" ;; *) die "unknown scenario $s" ;; esac
 done
 { echo "== journal: agentbox-health, agentbox-boot-deadline (every boot; @var_log persists across generations)"
   echo 'journalctl --no-pager -o short-iso -u agentbox-health.service -u agentbox-boot-deadline.service | grep -v -e "Starting agentbox-health" -e "Deactivated successfully" -e "Finished agentbox-health"' | root
