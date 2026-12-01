@@ -80,7 +80,7 @@ for stage; do
     CHECKED=1
     phase setup
     phase main
-    echo 'cat /run/dg/check.log; cat /run/dg/output-chain.txt; journalctl -b -u agentbox-rootd.service -u agentbox-keys.service -u agentbox-git.service -u dg-dns.service -u dg-up.service -u dg-wrong.service -o short-precise --no-pager' | vmroot > "$VM/dial-gate-journal.txt" 2>&1 || :
+    echo 'cat /run/dg/check.log; cat /run/dg/output-chain.txt; journalctl -b -u agentbox-rootd.service -u agentbox-keys.service -u agentbox-git.service -u agentbox-health.service -u dg-dns.service -u dg-up.service -u dg-wrong.service -o short-precise --no-pager' | vmroot > "$VM/dial-gate-journal.txt" 2>&1 || :
     phase cleanup
     ;;
   *) die "unknown stage $stage (install, release, checks)" ;;
