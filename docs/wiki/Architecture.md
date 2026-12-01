@@ -667,7 +667,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   The proxy taints the task too, before the first cache byte.
 - The proxy stores a file only if it matches Go's signed checksum database, and `go` checks it again.
 - Nothing is shared between agents. `agentbox cache purge --agent <name>` empties one agent's store, and removing an agent deletes it.
-  `agentbox goprivate set` keeps an agent's private module paths out of it.
+  `agentbox goprivate set --agent <name> --patterns '<globs>'` keeps an agent's private module paths out of it, and `--patterns ''` clears them.
 - Fills stop at per-task, per-day and disk-reserve limits, which `agentbox budget set` changes. `go` then downloads through the tunnel.
 - Each agentbox service that does not run as root refuses the btrfs call that creates a subvolume, so none can make one in the cache.
 - To turn the cache on for one agent today, add `proxy.golang.org:443` to that agent's own allowlist.

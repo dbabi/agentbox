@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"os"
 	"strconv"
@@ -106,10 +105,8 @@ func cmdBrokerStub(args []string) error {
 		Handle: func(t string, _ []byte) []byte {
 			return []byte(`{"ok":true,"svc":"` + *svc + `","task":"` + t + `","pid":` + pid + `}`)
 		}}
-	if l, err := lineCall("/run/agentbox-rootd/resolve-"+*svc+".sock", map[string]any{"op": "task.list_live"}, 10*time.Second); err != nil {
-		log.Printf("task.list_live: %v", err)
-	} else if err := s.Rebind(l); err != nil {
-		log.Print(err)
+	if err := rebindLive("/run/agentbox-rootd/resolve-"+*svc+".sock", 10*time.Second, s.Rebind); err != nil {
+		return err
 	}
 	sdNotify("READY=1")
 	return s.ServeControl(ctl)

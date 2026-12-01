@@ -74,10 +74,8 @@ func cmdKeys(args []string) error {
 	}
 	s := &broker.Server{Name: "keys", Dir: keysDir, By: "keys", Handler: ks.Handler, Format: ks.Format,
 		AgentIDs: func(a string) (uint32, uint32, error) { return uidOf("ag-" + a) }}
-	if l, err := lineCall(keysResolveSock, map[string]any{"op": "task.list_live"}, 10*time.Second); err != nil {
-		log.Printf("task.list_live: %v: no task sockets rebound", err)
-	} else if err := s.Rebind(l); err != nil {
-		log.Print(err)
+	if err := rebindLive(keysResolveSock, 10*time.Second, s.Rebind); err != nil {
+		return err
 	}
 	for v, n := range keys.CredName {
 		log.Printf("keys: %s key %s", v, map[bool]string{true: "set", false: "not set (agentbox secret set --name " + n + ")"}[credential(creds, n) != ""])

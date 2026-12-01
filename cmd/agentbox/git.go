@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"os"
 	"os/exec"
@@ -62,8 +61,8 @@ func cmdGit(args []string) error {
 	if err := s.Open(); err != nil {
 		return err
 	}
-	if err := s.Rebind(); err != nil {
-		log.Printf("task.list_live: %v: no task sockets rebound", err)
+	if err := s.Rebind(); err != nil { // before READY=1, as rebindLive
+		return fmt.Errorf("task.list_live: %v", err)
 	}
 	sdNotify("READY=1")
 	return s.ServeControl(ctl)

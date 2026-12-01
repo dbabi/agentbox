@@ -23,6 +23,11 @@ func cmdGoPrivate(args []string) error {
 	if *agent == "" {
 		return errors.New("goprivate set: --agent is required")
 	}
+	given := false // rootd takes "" as a clear, so a missing --patterns must not send it (#213)
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "patterns" })
+	if !given {
+		return errors.New("goprivate set: --patterns is required (--patterns '' clears them)")
+	}
 	return adminCall(map[string]any{"op": "go.private.set", "agent": *agent, "patterns": *patterns}, "goprivate")
 }
 

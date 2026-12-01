@@ -21,8 +21,8 @@ import (
 	"agentbox/internal/task"
 )
 
-// AdminSocket is rootd-admin.sock (§2.1): root and agentbox-admin members.
-const AdminSocket = "/run/agentbox-rootd/rootd-admin.sock"
+// AdminSocket is rootd-admin.sock (§2.1): root and agentbox-admin members. Tests point it at a stand-in.
+var AdminSocket = "/run/agentbox-rootd/rootd-admin.sock"
 
 // cmdRootd is agentbox-rootd.service.
 func cmdRootd(args []string) error {
