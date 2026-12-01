@@ -486,11 +486,7 @@ func (s *Server) handler(t *task) http.Handler {
 			{"uploadpack.allowTipSHA1InWant", "false"},
 			{"uploadpack.allowRefInWant", "false"},
 		}
-		kv = append(kv, fsyncConfig...)
-		env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(len(kv)))
-		for i, x := range kv {
-			env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, x[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, x[1]))
-		}
+		env = append(env, configEnv(append(kv, fsyncConfig...))...)
 		// http-backend speaks the protocol the read taint below is judged by: net/http/cgi maps a Git_Protocol header to
 		// HTTP_GIT_PROTOCOL as well, and the last value set wins
 		proto := strings.Join(r.Header.Values("Git-Protocol"), ", ")
