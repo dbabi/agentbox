@@ -209,7 +209,7 @@ func Run(cfg Config) error {
 	go da.run(ctx)
 	svc := &resolve.Service{
 		DB: db, Dir: cfg.EgressDir, Resolver: resolve.Varlink{Path: resolve.ResolvedSocket},
-		Route: nl.CheckRoute, Own: resolve.OwnAddrs, Nft: resolve.Nft{Path: "nft"}, Flows: nl.DeleteFlows,
+		Route: nl.CheckRoute, Own: resolve.OwnAddrs, Nft: resolve.Nft{Path: "nft"}, Flows: nl.DeleteFlows, TCPFlows: nl.TCPFlows,
 		Now: time.Now, Clock: fw.Clock, Timeout: cfg.ElementTimeout, Pref64: resolve.Networkd{Path: resolve.NetworkdSocket}.Pref64,
 		Deny: func(svc, entry, reason, detail string) {
 			log.Printf("DENY by=rootd svc=%s entry=%s code=%s detail=%q", svc, entry, reason, detail)
@@ -222,7 +222,7 @@ func Run(cfg Config) error {
 		return fmt.Errorf("port_allow rows: %v", err)
 	}
 	res, err := refill(db, svc)
-	if err != nil {
+	if err = startRefill(err, cfg.Alert); err != nil {
 		return fmt.Errorf("sets do not match rootd.db: %v", err)
 	}
 	log.Printf("sets match rootd.db: %d live elements re-added, %d revoked, %d expired, %d unknown removed",
@@ -316,6 +316,24 @@ func Run(cfg Config) error {
 			go s.checkQuota()
 		}
 	}
+}
+
+// startRefill returns the refill error that stops rootd's start. A COMMIT that failed after nft ran (a full control
+// state) left the kernel a subset of rootd.db's rows, which fwcheck accepts: rootd alerts and starts, and its timer
+// refill retries (#219 R154).
+func startRefill(err error, alert func(title, msg string) error) error {
+	if !errors.Is(err, resolve.ErrNotRecorded) {
+		return err
+	}
+	log.Printf("ALERT refill at start: %v; rootd starts with the sets nft holds, and its timer refill retries", err)
+	if alert != nil {
+		const msg = "rootd.db could not record the refill at start, so the firewall sets hold a subset of its answers. " +
+			"rootd started anyway, and its timer refill retries."
+		if err := alert("agentbox: rootd.db", msg); err != nil {
+			log.Printf("alert not queued: %v", err)
+		}
+	}
+	return nil
 }
 
 // refill makes every set rootd fills match rootd.db: the exact sets (fw.Refill), then the dst sets.

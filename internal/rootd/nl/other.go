@@ -17,3 +17,6 @@ func Do(int, []byte, bool) ([]Msg, error) { return nil, errors.New("netlink: not
 func DeleteFlows(netip.Addr, uint16, uint32) (int, error) {
 	return 0, errors.New("conntrack: not linux")
 }
+
+// TCPFlows is Linux only.
+func TCPFlows() (map[Flow]bool, error) { return nil, errors.New("conntrack: not linux") }
