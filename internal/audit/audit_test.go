@@ -1648,3 +1648,25 @@ func openOn(t *testing.T, f *os.File) int {
 	}
 	return n
 }
+
+// #288, §5.3 read taint rule: the INTENT of a task's taintsOutput read taints the task, and the workspace it writes, in
+// the INTENT's own transaction, so its ACK is the taint commit. A gate INTENT of one names its task; a human's (origin
+// admin) has no task and taints nothing; a write's INTENT taints nothing.
+func TestReadIntentTaints(t *testing.T) {
+	b := newBox(t)
+	b.ok(rootdProducer, `{"type":"WRITER_ADD","holder":"task:T1","workspace":"workspace:alice#1"}`)
+	b.ok(rootdProducer, `{"type":"INTENT","opId":"r1","name":"gh.issue.read","origin":"gate","agent":"alice","task":"T1","args":{"remote":"origin","number":7}}`)
+	var source string
+	b.s.db.QueryRow("SELECT source FROM taint WHERE subject='task:T1'").Scan(&source)
+	if !b.taint("task:T1").Tainted || source != "read:gh.issue.read" || !b.taint("workspace:alice#1").Tainted {
+		t.Fatalf("the read's INTENT is ACKed, and the task (source %q) or its workspace is clean", source)
+	}
+	if r := b.nack(rootdProducer, `{"type":"INTENT","opId":"r2","name":"gh.pr.read","origin":"gate","args":{"remote":"origin","number":7}}`, CodeBadRecord); !strings.Contains(r.Detail, "names its task") {
+		t.Fatalf("a gate read with no task: %+v", r)
+	}
+	b.ok(rootdProducer, `{"type":"INTENT","opId":"r3","name":"app.logs","origin":"admin","args":{"app":"a"}}`)
+	b.ok(rootdProducer, `{"type":"INTENT","opId":"r4","name":"repo.create","origin":"gate","agent":"alice","task":"T2","args":{"name":"app"}}`)
+	if b.taint("task:T2").Tainted {
+		t.Fatal("a write's INTENT tainted its task")
+	}
+}

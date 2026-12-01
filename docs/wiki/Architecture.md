@@ -760,6 +760,8 @@ A subscription login stays in `session-home`, for interactive sessions only.
   `agentbox secret set --name github-token` stores it encrypted, as for the LLM keys (see [Setting the keys](#setting-the-keys)).
 - Agents write to GitHub only through registry operations: `repo.push`, `gh.pr.create`, `gh.pr.comment` and `gh.issue.comment`.
   Each one waits for a human. rootd stores it with the remote's URL and GitHub id and the commits it names, re-checks them at approval, and has the git service run it once.
+- Agents read issues and pull requests on their own remotes with `gh.issue.read` and `gh.pr.read`.
+  The read taints the task before the git service asks GitHub, and the audit keeps only a hash of the text.
 - Each comment and pull request body ends with a hidden marker. After a restart, rootd finds an interrupted write on GitHub by that marker and never sends it twice.
   So does a write whose answer leaves it unclear whether GitHub stored it, such as a timeout or a `502`.
 - By default, a push is capped at 512 MiB, and each agent at 4 GiB of pushes per day (`git.push_bytes_day` in the box's budgets).

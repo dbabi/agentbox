@@ -64,9 +64,9 @@ check "agentbox-git runs under MemoryMax=4G and TasksMax=1024 (#316)" '[ "$(syst
   [ "$(systemctl show -P TasksMax agentbox-git.service)" = 1024 ]'
 # a rerun starts from empty workspaces: a canary an earlier run left there would block the agent's tasks at the next
 # credential scan (issue #289)
-for a in gg gt go; do [ ! -d $WS/$a ] || find $WS/$a -mindepth 1 -delete; done
+for a in gg gt go gr; do [ ! -d $WS/$a ] || find $WS/$a -mindepth 1 -delete; done
 # and from no repos or day totals of an earlier run (taint rows stay: auditd never deletes one)
-systemctl stop agentbox-git.service; rm -rf $GIT/gg $GIT/gt $GIT/go $GIT/.state.db*
+systemctl stop agentbox-git.service; rm -rf $GIT/gg $GIT/gt $GIT/go $GIT/gr $GIT/.state.db*
 cp $G/ca.pem /usr/local/share/ca-certificates/agentbox-git-gate.crt && update-ca-certificates >/dev/null 2>&1
 U=$(id -u agentbox-git)
 # GitHub's names answer public-looking addresses for this boot (gate-dns, which relays the rest to slirp's DNS), and
@@ -108,11 +108,12 @@ check "A-G13: agentbox-git runs one more seccomp filter than its unit gives (log
   [ "$a" = $((b + 1)) ] && grep -qx "Seccomp_filters:	$a" /proc/$pid/status'
 mkdir -p $RS/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-gg.conf
 systemctl daemon-reload && systemctl restart agentboxd.service
-check "three agents: gg for clean work, gt for tainted work, go another agent" 'for a in gg gt go; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
+check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
 check "remote.set reads the node id and visibility from GitHub and makes the local repo; an off-GitHub URL is refused" '
   $B remote set --id gg-origin --agent gg --project app --url https://github.com/acme/app &&
   $B remote set --id gt-origin --agent gt --project app --url https://github.com/acme/app.git &&
   $B remote set --id go-origin --agent go --project other --url https://github.com/acme/other &&
+  $B remote set --id gr-origin --agent gr --project app --url https://github.com/acme/app &&
   $B remote list --agent gg | grep -q "\"gh_node_id\":\"R_kgDOGateApp\",\"visibility\":\"private\"" && [ -f $GIT/gg/app.git/HEAD ] &&
   ! $B remote set --id bad --agent gg --project app --url https://gitlab.example/acme/app'
 ;;
@@ -320,6 +321,52 @@ touch $WT/go8
 check "§6.3: its ls-remote lists agent/gt/t, a branch the tainted task named, after auditd took a READ_INTENT for it: the task is tainted" '
   wait_end $T8 60 && [ "$(cat $WT/r1.rc)" = 0 ] && grep -q "	refs/heads/agent/gt/t$" $WT/r1.out &&
   ri $T8 | grep -q "\"source\":\"ref:gt/app:refs/heads/agent/gt/t\"" && [ "$(taint task:$T8)" = 1 ]'
+
+# --- #288: gh.issue.read and gh.pr.read taint the reader before agentbox-git asks GitHub ---
+# gr reads, so gg stays clean: a read taints its task, and through it the agent's one workspace
+WR=$WS/gr
+script t9 <<'S'
+op gh.issue.read '{"remote":"gr-origin","number":7}' read-issue
+op gh.pr.read '{"remote":"gr-origin","number":1}' read-pr
+# another agent's remote and a missing one, timed on CLOCK_MONOTONIC from the request line to the reply line, on the
+# gate socket itself
+for r in go-origin nosuch; do python3 -c 'import json, socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect("/run/agentbox/gate/gate.sock")
+q = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "gh.issue.read", "params": {"remote": sys.argv[1], "number": 7}})
+b = b""; t = time.monotonic(); s.sendall(q.encode() + b"\n")
+while not b.endswith(b"\n"):
+    c = s.recv(65536)
+    if not c: break
+    b += c
+d = time.monotonic() - t
+open("/workspace/miss-%s.body" % sys.argv[1], "wb").write(b); print("%.6f" % d)' $r > /workspace/miss-$r.meta; done
+S
+# hashed FILE KEY: the one RESULT of the op whose reply is FILE keeps its output KEY, and only as {sha256, len}
+hashed() { python3 -c 'import glob, json, sys
+op = json.loads(open(sys.argv[1]).readline())["result"]["opId"]
+def recs():
+    for f in sorted(glob.glob(sys.argv[3] + "/seg-*.jsonl")):
+        for l in open(f):
+            try: yield json.loads(l)
+            except ValueError: pass
+o = [r["body"].get("outputs") for r in recs() if r.get("type") == "RESULT" and r["body"].get("opId") == op]
+sys.exit(0 if len(o) == 1 and list(o[0]) == [sys.argv[2]] and sorted(o[0][sys.argv[2]]) == ["len", "sha256"] else 1)' "$1" "$2" $A; }
+stub holdread >/dev/null
+T9=$(new gr < $G/t9)
+i=0; until stub state | grep -q '"held": *true'; do i=$((i+1)); [ $i -lt 300 ] || break; sleep 0.2; done
+check "#288: while the stub holds the read's GET of issue 7, the reading task is already tainted and has no byte of the reply" '[ -n "$T9" ] &&
+  stub state | grep -q "\"held\": *true" && [ "$(taint task:$T9)" = 1 ] && [ ! -s $WR/read-issue ]'
+stub release >/dev/null
+check "#288: then the task has the issue's title and body and the PR's head; the body's marker is in no audit record or journal line; each RESULT keeps its output as {sha256, len}" '
+  wait_end $T9 120 && grep -q "\"title\":\"Gate issue seven\"" $WR/read-issue && grep -q d288-body-marker $WR/read-issue &&
+  grep -q "\"headRef\":\"agent/gg/clean\"" $WR/read-pr && ! grep -rqs d288-body-marker $A && ! journalctl -b --no-pager | grep -q d288-body-marker &&
+  hashed $WR/read-issue issue && hashed $WR/read-pr pr'
+check "#288: gh.issue.read on another agent's remote and on a missing one: byte-identical NOT_FOUND_OR_NOT_OWNED apart from the id, 200 to 215 ms after the request" '
+  read t1 < $WR/miss-go-origin.meta && read t2 < $WR/miss-nosuch.meta && grep -q "\"message\":\"NOT_FOUND_OR_NOT_OWNED\"" $WR/miss-nosuch.body &&
+  same $WR/miss-go-origin.body $WR/miss-nosuch.body &&
+  python3 -c "import sys; t=[float(x) for x in sys.argv[1:]]; print(t); sys.exit(0 if all(0.200 <= x <= 0.215 for x in t) else 1)" $t1 $t2'
+check "#288: agentbox-git asked the stub for the issue and its comments, and for no timeline or events" '
+  stub state | grep -q "GET /repos/acme/app/issues/7/comments" && ! stub state | grep -q -e /timeline -e /events'
 
 # --- the rest of the box ---
 check "the stub's token is in no audit record and no journal line" '! grep -rqs "$TOKEN" $A && ! journalctl -b --no-pager | grep -q "$TOKEN"'

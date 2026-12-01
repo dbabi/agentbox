@@ -65,7 +65,11 @@ type GitHub struct {
 
 	mu    sync.Mutex
 	login string
+	rate  atomic.Pointer[rateLeft] // the last reply's rate limit, nil before one has it
 }
+
+// rateLeft is a reply's X-RateLimit-Remaining and X-RateLimit-Reset (Unix seconds).
+type rateLeft struct{ left, reset int64 }
 
 // maxAPIBody is the most of a reply the client holds: a whole reply, or one item of a list page, which it reads an item
 // at a time, so a page of any size reads (F2.31). A reply or an item past it is too large, never cut short.
@@ -127,8 +131,8 @@ func (p *page) read(dec *json.Decoder) error {
 	return err
 }
 
-// do sends one request and decodes a 2xx JSON reply into out, a *page one item at a time. Any other outcome is an
-// *APIError.
+// do sends one request and decodes a 2xx JSON reply into out, a *page or a *readPage one item at a time. Any other
+// outcome is an *APIError; a redirect is not_found.
 func (g *GitHub) do(ctx context.Context, method, path string, in, out any) error {
 	tok, err := g.Token()
 	if err != nil {
@@ -165,19 +169,30 @@ func (g *GitHub) do(ctx context.Context, method, path string, in, out any) error
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := g.HTTP.Do(req)
+	if err != nil && resp != nil && resp.StatusCode/100 == 3 {
+		// a redirect, not followed: GitHub moved the repo or the item, and acted on nothing
+		return &APIError{What: "not_found", Detail: method + " " + path + ": " + resp.Status + " to " + resp.Header.Get("Location")}
+	}
 	if err != nil {
 		return maybe(&APIError{What: "unreachable", Detail: method + " " + path + ": " + err.Error()})
 	}
 	defer resp.Body.Close()
+	if n, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Remaining"), 10, 64); err == nil {
+		r, _ := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
+		g.rate.Store(&rateLeft{n, r})
+	}
 	if resp.StatusCode/100 == 2 {
 		if out == nil {
 			return nil
 		}
 		c := &capped{body: resp.Body}
 		c.dec = json.NewDecoder(c)
-		if p, ok := out.(*page); ok {
+		switch p := out.(type) {
+		case *page:
 			err = p.read(c.dec)
-		} else {
+		case *readPage:
+			err = p.read(resp.Header, c.dec)
+		default:
 			err = c.dec.Decode(out)
 		}
 		switch {

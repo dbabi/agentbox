@@ -4,7 +4,8 @@
 // names and certificates as it would against GitHub. github.com is git smart HTTP over bare repos (git http-backend),
 // behind Basic auth with -token; api.github.com is the REST subset agentbox-git uses, behind Bearer -token. /_gate/
 // is the gate's own control: the state, a comment POST held after it is stored (so the gate can kill rootd between
-// the POST and its RESULT), and a forced 422 for the next pull request. Test fixture: never shipped.
+// the POST and its RESULT), a read of issue 7 held (so the gate can see the reader tainted first), a forced 422 for the
+// next pull request, and every REST path asked. Test fixture: never shipped.
 package main
 
 import (
@@ -59,6 +60,8 @@ type stub struct {
 	comments                   map[string][]item // owner/repo#n
 	posts                      int
 	hold                       bool          // hold the next comment POST's reply after storing it
+	holdRead                   bool          // hold the next GET of issue 7
+	paths                      []string      // every REST request: method and path
 	held                       chan struct{} // closed by /_gate/release
 	heldNow                    bool
 	fail422                    string // the body of a forced 422 for the next pull request
@@ -66,6 +69,11 @@ type stub struct {
 }
 
 var repos = map[string]string{"acme/app": "R_kgDOGateApp", "acme/other": "R_kgDOGateOther"}
+
+// issue7 is acme/app's one issue (#288's read): the gate looks for its body's marker in the reading task's file, and
+// in no audit record or journal line.
+var issue7 = map[string]any{"number": 7, "title": "Gate issue seven", "state": "open", "body": "An issue body, d288-body-marker, for a task to read.",
+	"user": map[string]string{"login": "reporter"}, "labels": []map[string]string{{"name": "bug"}}}
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:7900", "loopback address:port")
@@ -218,6 +226,9 @@ var (
 	rePulls    = regexp.MustCompile(`^/repos/(acme/[a-z]+)/pulls$`)
 	reComments = regexp.MustCompile(`^/repos/(acme/[a-z]+)/issues/([0-9]+)/comments$`)
 	reRepo     = regexp.MustCompile(`^/repos/(acme/[a-z]+)$`)
+	reIssue    = regexp.MustCompile(`^/repos/acme/app/issues/7$`)
+	rePull     = regexp.MustCompile(`^/repos/(acme/[a-z]+)/pulls/([0-9]+)$`)
+	rePullList = regexp.MustCompile(`^/repos/acme/[a-z]+/pulls/[0-9]+/(reviews|comments)$`)
 )
 
 func (s *stub) api(w http.ResponseWriter, r *http.Request) {
@@ -226,6 +237,9 @@ func (s *stub) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := r.URL.Path
+	s.mu.Lock()
+	s.paths = append(s.paths, r.Method+" "+p)
+	s.mu.Unlock()
 	switch {
 	case p == "/user" && r.Method == "GET":
 		reply(w, 200, map[string]string{"login": s.login})
@@ -250,6 +264,37 @@ func (s *stub) api(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 		reply(w, 200, out)
+	case reIssue.MatchString(p) && r.Method == "GET":
+		s.mu.Lock()
+		hold, ch := s.holdRead, s.held
+		if hold {
+			s.holdRead, s.heldNow = false, true
+		}
+		s.mu.Unlock()
+		if hold {
+			log.Printf("holding a read of issue 7")
+			select {
+			case <-ch:
+			case <-time.After(40 * time.Second): // agentbox-git gives a read 45 s
+			}
+			s.mu.Lock()
+			s.heldNow = false
+			s.mu.Unlock()
+		}
+		reply(w, 200, issue7)
+	case rePull.MatchString(p) && r.Method == "GET":
+		m := rePull.FindStringSubmatch(p)
+		n, _ := strconv.Atoi(m[2])
+		s.mu.Lock()
+		l := s.prs[m[1]]
+		s.mu.Unlock()
+		if n < 1 || n > len(l) {
+			reply(w, 404, map[string]string{"message": "Not Found"})
+			return
+		}
+		reply(w, 200, l[n-1])
+	case rePullList.MatchString(p) && r.Method == "GET":
+		reply(w, 200, []item{})
 	case reComments.MatchString(p) && r.Method == "POST":
 		m := reComments.FindStringSubmatch(p)
 		s.comment(w, r, m[1], m[2])
@@ -362,9 +407,12 @@ func (s *stub) control(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		reply(w, 200, map[string]any{"prs": s.prs, "comments": s.comments, "posts": s.posts, "refs": refs, "held": s.heldNow})
+		reply(w, 200, map[string]any{"prs": s.prs, "comments": s.comments, "posts": s.posts, "refs": refs, "held": s.heldNow, "paths": s.paths})
 	case "/_gate/hold":
 		s.hold, s.held = true, make(chan struct{})
+		reply(w, 200, map[string]bool{"ok": true})
+	case "/_gate/holdread":
+		s.holdRead, s.held = true, make(chan struct{})
 		reply(w, 200, map[string]bool{"ok": true})
 	case "/_gate/release":
 		if s.held != nil {

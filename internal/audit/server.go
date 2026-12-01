@@ -851,6 +851,16 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 				return Reply{}, nil, err
 			}
 		}
+		// §5.3 read taint rule: a task's taintsOutput read taints the task in its INTENT's own transaction, so the ACK is
+		// the taint commit and no output comes before it. Only a gate INTENT has a task: a human's read has none (#288).
+		if o, ok := ops.Lookup(r.Name); ok && o.TaintsOutput && r.Origin == "gate" {
+			if !validSubject("task:" + r.Task) {
+				return bad(r.Name + ": a tainting read's INTENT from the gate names its task")
+			}
+			if err := raise(tx, "task:"+r.Task, "read:"+r.Name, now); err != nil {
+				return Reply{}, nil, err
+			}
+		}
 		return Reply{}, func(seq int64) error {
 			_, err := tx.Exec("INSERT INTO ops(op_id, producer, name, origin, signer, target, content_id, epochs, intent_seq) VALUES(?,?,?,?,?,?,?,?,?)",
 				r.OpID, p, r.Name, r.Origin, r.Signer, target, content, epochsJSON(r.TaintEpochs), seq)

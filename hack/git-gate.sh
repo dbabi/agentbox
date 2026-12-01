@@ -14,7 +14,7 @@
 #          addresses, a NAT rule with a counter that sends only agentbox-git's https connections to those addresses to
 #          the stub, and an allow_private4 tuple for it in rootd.db; github.com:443 and api.github.com:443 on
 #          service.list; the stub's
-#          fake token through secret set; agents gg, gt and go and their remotes (remote.set). Tasks run as sh
+#          fake token through secret set; agents gg, gt, go and gr and their remotes (remote.set). Tasks run as sh
 #          scripts (AGENTBOX_TEST_CLI=sh) and talk to the real git.sock through the in-task forwarder on :8082 and to
 #          the gate with `agentbox gate call`. Covers:
 #          #19: remote writes only through registry ops and only to the agent's own remotes (a direct push fails, a
@@ -36,8 +36,12 @@
 #          installs the service seccomp filter. §6.3 read taint: with gt's workspace taint cleared as rootd's
 #          taint.clear does (every task of an agent mounts its one workspace), gt's next task starts clean; its fetch
 #          whose ref listing names no tainted branch leaves it clean, and its ls-remote, which lists the tainted task's
-#          branch, taints it first (READ_INTENT). Then: the stub's token in no audit record or journal line, the audit
-#          chain, sockets, fwcheck, no failed units.
+#          branch, taints it first (READ_INTENT). #288: gr's task that reads issue 7 is tainted while the stub still
+#          holds the read's GET of it, and has no byte of the reply; then it has the issue and gh.pr.read's PR, the
+#          body's marker is in no audit record or journal line, and each RESULT keeps its output as {sha256, len};
+#          gh.issue.read on another agent's remote and a missing one give byte-identical NOT_FOUND_OR_NOT_OWNED 200 to
+#          215 ms after the request; the stub was asked for no timeline or events. Then: the stub's token in no audit
+#          record or journal line, the audit chain, sockets, fwcheck, no failed units.
 # Not covered: a real GitHub repo and token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").

@@ -980,6 +980,7 @@
           "exposure_443",
           "field",
           "gate",
+          "gh_reads_hour",
           "git",
           "header_bytes",
           "header_timeout",
