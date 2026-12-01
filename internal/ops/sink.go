@@ -37,7 +37,7 @@ type denyFlood struct {
 const maxKeep = 1024 // §9: a keep string over 1 KiB is NACKed
 
 // CheckDenyRecord is auditd's sink check of a DENY or DENY_FLOOD body (the record minus its type): the closed schema,
-// a known code and what, and a known op. Other types pass.
+// a known code, one of its whats and one of its enforcers, and a known op. Other types pass.
 func CheckDenyRecord(typ string, body []byte) error {
 	switch typ {
 	case "DENY_FLOOD":
@@ -74,8 +74,8 @@ func CheckDenyRecord(typ string, body []byte) error {
 		return fmt.Errorf("what %q is not in %s's list", r.What, r.Code)
 	case !ids.Is(ids.Denial, r.ID) && !ids.Is(ids.Pending, r.ID):
 		return errors.New("id is not dn_ or pnd_ ULID")
-	case !slices.Contains(enforcers, r.By):
-		return fmt.Errorf("unknown enforcer %q", r.By)
+	case !slices.Contains(def.By, r.By):
+		return fmt.Errorf("enforcer %q is not one of %s's", r.By, r.Code)
 	case r.Task != "" && !ids.Is(ids.Task, r.Task), r.Agent != "" && !reAgent.MatchString(r.Agent):
 		return errors.New("bad task or agent")
 	case r.Subject != nil && *r.Subject != r.Subject.clean():

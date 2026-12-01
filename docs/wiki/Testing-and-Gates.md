@@ -707,7 +707,7 @@ Share only the `.txt` and `.log` files. `.vm/keys`, `.vm/id_vm` and `.vm/gate-se
 - The `ci` and `fuzz` jobs cache Go modules and builds, keyed on `go.sum`. The release build, `host-gates` and `release-gate` start from a clean module download.
 - `bios` uploads `.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log` and `.vm/boot-*.log` as artifacts named `gate-<mode>-bios`, kept for 14 days. It never uploads `.vm/keys` or `.vm/id_vm`.
 
-The `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) also runs on every push and pull request. Its last step fails if `gen/codes.golden` changes or drops a line of its base. The base is a pull request's base branch, or the commit before a push to `main`. `bios` runs on every push to `main`, weekly and on manual dispatch.
+The `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) also runs on every push and pull request. Its last step fails if `gen/codes.golden` drops a line of its base, or changes one other than by adding to its end. Each line is a denial code and its `next`, then the code's `what` values, each with its own `next`. The base is a pull request's base branch, or the commit before a push to `main`. `bios` runs on every push to `main`, weekly and on manual dispatch.
 
 CI cannot run the arm64 UEFI gates as written, because they need HVF on macOS. The milestone 2 and 3 host-service gates and the pinned dialing gate run on amd64 BIOS in `host-gates` instead. Each takes `uefi` (the default) or `bios` as its first argument, which picks the box `install` makes. `hack/powercut.sh` also assumes a podman machine.
 

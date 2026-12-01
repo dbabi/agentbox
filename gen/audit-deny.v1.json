@@ -3,6 +3,737 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "DENY": {
     "additionalProperties": false,
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "INVALID_ARGS"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "gate",
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "UNKNOWN_OP"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "gate"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "TASK_ENDED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "gate",
+                "cedar",
+                "floor",
+                "proxy",
+                "keys",
+                "git",
+                "forwarder"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "NOT_FOUND_OR_NOT_OWNED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "gate",
+                "cedar",
+                "floor",
+                "git"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "DENIED_POLICY"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "cedar"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "POLICY_ERROR"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "cedar"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "MEMORY_QUARANTINED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "gate"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "CAP_REACHED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "gate",
+                "floor",
+                "git",
+                "keys",
+                "proxy"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "BUS_REFUSED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "gate"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "LEASE_HELD"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "gate"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "NEEDS_SIGNATURE"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "ASK_DENIED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "ASK_EXPIRED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "ASK_CAP"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "STALE"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "BUSY"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "ADMISSION_REJECTED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "FLOOR_NEVER"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "HUMAN_ONLY"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "REF_OUTSIDE_NAMESPACE"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor",
+                "git"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "OID_NOT_IN_REMOTE_REPO"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "REMOTE_REJECTED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "EFFECT_FAILED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "INDETERMINATE"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "BATCH_ABORTED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "NESTED_SUBVOLUME"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "AUDIT_UNAVAILABLE"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "floor",
+                "proxy",
+                "keys",
+                "git"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "EGRESS_NOT_ALLOWLISTED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "proxy",
+                "keys",
+                "git"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "EGRESS_WRONG_ROUTE"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "proxy"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "EGRESS_NAME_REJECTED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "proxy",
+                "keys",
+                "git"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "EGRESS_RESOLVE_FAILED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "proxy",
+                "keys",
+                "git"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "EGRESS_DIAL_FAILED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "proxy"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "KEYS_REQUEST_REJECTED"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "keys"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "KEYS_BUDGET"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "keys"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "KEYS_UPSTREAM"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "keys"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "BROKER_UNAVAILABLE"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "forwarder"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "code": {
+              "const": "EXFIL_CANARY"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "by": {
+              "enum": [
+                "git",
+                "floor",
+                "gate"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      }
+    ],
     "properties": {
       "agent": {
         "pattern": "^[a-z][a-z0-9-]{0,31}$",

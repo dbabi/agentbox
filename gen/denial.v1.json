@@ -785,7 +785,9 @@
     },
     "EGRESS_NAME_REJECTED": {
       "by": [
-        "proxy"
+        "proxy",
+        "keys",
+        "git"
       ],
       "http": 403,
       "msg": "This name does not resolve to a public address.",
@@ -802,7 +804,9 @@
     },
     "EGRESS_NOT_ALLOWLISTED": {
       "by": [
-        "proxy"
+        "proxy",
+        "keys",
+        "git"
       ],
       "http": 403,
       "msg": "This host:port is not on your egress list.",
@@ -819,7 +823,9 @@
     },
     "EGRESS_RESOLVE_FAILED": {
       "by": [
-        "proxy"
+        "proxy",
+        "keys",
+        "git"
       ],
       "http": 502,
       "msg": "The name could not be resolved.",

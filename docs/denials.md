@@ -1,7 +1,7 @@
 <!-- Code generated from internal/ops/registry.go by go generate; DO NOT EDIT. -->
 # Denial codes
 
-Every code an agent can see, from `internal/ops/codes.go` (ARCHITECTURE.md §5.6). This is also the `agentbox why` text. Codes are append-only.
+Every code an agent can see, from `internal/ops/codes.go` (ARCHITECTURE.md §5.6). This is also the `agentbox why` text. Codes, and each code's whats, are append-only.
 
 | Code | next | By | HTTP | Message | what (next) | Remedy | Notes |
 |---|---|---|---|---|---|---|---|
@@ -32,10 +32,10 @@ Every code an agent can see, from `internal/ops/codes.go` (ARCHITECTURE.md §5.6
 | `BATCH_ABORTED` | ask | floor | 409 | An earlier member of the batch failed or was refused; {op} never ran. |  | op |  |
 | `NESTED_SUBVOLUME` | human | floor | 409 | The workspace holds a nested subvolume, so {op} is refused. |  | human{agentbox workspace check} | name kept from §4.1 |
 | `AUDIT_UNAVAILABLE` | retry | floor, proxy, keys, git | 503 | The audit log is unavailable; retry after {afterMs} ms. |  | retry | auditd down or in disk-full mode |
-| `EGRESS_NOT_ALLOWLISTED` | ask | proxy | 403 | This host:port is not on your egress list. | `deputy_host` (human) | op | remedy `net.allow_domain{host, port}`, CLI; for a deputy host, `human{agentbox egress allow}` |
+| `EGRESS_NOT_ALLOWLISTED` | ask | proxy, keys, git | 403 | This host:port is not on your egress list. | `deputy_host` (human) | op | remedy `net.allow_domain{host, port}`, CLI; for a deputy host, `human{agentbox egress allow}` |
 | `EGRESS_WRONG_ROUTE` | fix | proxy | 400 | Wrong route for this request. | `llm_vendor` (fix), `plain_http` (fix) | fix | `llm_vendor` (use `:8081`), `plain_http` |
-| `EGRESS_NAME_REJECTED` | stop | proxy | 403 | This name does not resolve to a public address. | `non_public` (stop) | none | `non_public` only; no IP, no check name |
-| `EGRESS_RESOLVE_FAILED` | retry | proxy | 502 | The name could not be resolved. | `no_such_name` (fix), `unavailable` (retry) | retry |  |
+| `EGRESS_NAME_REJECTED` | stop | proxy, keys, git | 403 | This name does not resolve to a public address. | `non_public` (stop) | none | `non_public` only; no IP, no check name |
+| `EGRESS_RESOLVE_FAILED` | retry | proxy, keys, git | 502 | The name could not be resolved. | `no_such_name` (fix), `unavailable` (retry) | retry |  |
 | `EGRESS_DIAL_FAILED` | retry | proxy | 504 | The connection to the host failed; retry after {afterMs} ms. | `timeout` (retry), `refused` (retry), `blocked` (retry) | retry | 504 for `timeout`, 502 for `refused` (a reset) and `blocked` (any other failure, such as no route, an ICMP unreachable or prohibited reply, or a local refusal). A SYN that nft drops is a `timeout` after the 10 s budget, never `blocked`: TCP sends it again (#290) |
 | `KEYS_REQUEST_REJECTED` | human | keys | 403 | The LLM request has a field this box does not allow. | `max_tokens` (fix), `server_tool` (fix), `dropped_field` (fix), `endpoint` (human), `field` (human), `block_type` (human), `tool_type` (human), `url_field` (human), `source_type` (human), `beta_header` (human), `model` (human) | human{agentbox task show} | 400 with the vendor's wording for `beta_header` (`capability_rejected: beta_header:<value>`) and a `field` outside the schema, so Claude Code retries without them (#18) |
 | `KEYS_BUDGET` | human | keys | 429 | Your LLM budget is spent. | `agent` (human), `trace` (human) | human{agentbox budget set} | own day share or trace only |

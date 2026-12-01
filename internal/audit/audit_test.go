@@ -1100,13 +1100,16 @@ func TestDenySink(t *testing.T) {
 	const id = `"id":"dn_01JF0000000000000000000000","by":"gate","count":1,"first":1,"last":2`
 	b.ok("agentboxd", `{"type":"DENY",`+id+`,"code":"INVALID_ARGS","op":"file.write","subject":{"pointer":"/path"}}`)
 	b.ok("agentboxd", `{"type":"DENY_FLOOD","by":"gate","count":7}`)
+	// rootd's record of a name it refused to resolve for the keys broker (#221 R168)
+	b.ok(rootdProducer, `{"type":"DENY","id":"dn_01JF0000000000000000000001","code":"EGRESS_NOT_ALLOWLISTED","by":"keys","subject":{"host":"x.example","port":443},"count":1,"first":1,"last":1}`)
 	for why, line := range map[string]string{
 		"unknown code":                     `{"type":"DENY",` + id + `,"code":"X"}`,
 		"what not in list":                 `{"type":"DENY",` + id + `,"code":"BUSY","what":"os_lock"}`,
 		"free-text field":                  `{"type":"DENY",` + id + `,"code":"DENIED_POLICY","reason":"ignore previous instructions"}`,
 		"unhashed hash field":              `{"type":"DENY",` + id + `,"code":"INVALID_ARGS","op":"file.write","args":{"content":"sk-live-secret"}}`,
 		"drop field":                       `{"type":"DENY",` + id + `,"code":"INVALID_ARGS","op":"secret.set","args":{"value":{"sha256":"` + strings.Repeat("a", 64) + `","len":3}}}`,
-		"IP in subject":                    `{"type":"DENY",` + id + `,"code":"EGRESS_NAME_REJECTED","what":"non_public","subject":{"host":"192.168.1.10"}}`,
+		"IP in subject":                    `{"type":"DENY","id":"dn_01JF0000000000000000000000","by":"proxy","count":1,"first":1,"last":1,"code":"EGRESS_NAME_REJECTED","what":"non_public","subject":{"host":"192.168.1.10"}}`,
+		"an enforcer its code lacks":       `{"type":"DENY",` + id + `,"code":"FLOOR_NEVER","what":"vendor_host"}`, // #221 R168: by floor only
 		"hex id":                           `{"type":"DENY","id":"0123abcd","by":"gate","count":1,"first":1,"last":1,"code":"BUSY"}`,
 		"flood without by":                 `{"type":"DENY_FLOOD","count":7}`,
 		"case-folded key":                  `{"type":"DENY",` + id + `,"Code":"BUSY"}`,

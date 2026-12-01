@@ -187,6 +187,8 @@ func FuzzDenyRecord(f *testing.F) {
 	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"INVALID_ARGS","by":"gate","op":"memory.write","args":{"title":"MY SECRET TITLE","title":` + h + `},"count":1,"first":1,"last":1}`))
 	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","subject":{"host":"free text secret!","host":"a.example"},"count":1,"first":1,"last":1}`))
 	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"BUSY","code":"BUSY","by":"floor","count":1,"first":1,"last":1}`))
+	// an enforcer its code does not list: FLOOR_NEVER is by floor only (#221 R168)
+	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"FLOOR_NEVER","by":"proxy","count":1,"first":1,"last":1}`))
 	for _, s := range hostile {
 		f.Add([]byte(s))
 	}
@@ -198,7 +200,7 @@ func FuzzDenyRecord(f *testing.F) {
 		if err := exactDecode(b, &r); err != nil {
 			t.Fatalf("accepted %s: %v", b, err)
 		}
-		if _, ok := codeDefs[r.Code]; !ok || len(r.Detail) > maxKeep || noDupKeys(b) != nil {
+		if def, ok := codeDefs[r.Code]; !ok || !slices.Contains(def.By, r.By) || len(r.Detail) > maxKeep || noDupKeys(b) != nil {
 			t.Fatalf("accepted %s", b)
 		}
 		// what auditd stores reads back as the record that was checked
