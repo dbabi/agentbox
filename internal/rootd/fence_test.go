@@ -18,7 +18,7 @@ import (
 
 // #79: inconsistent qgroups freeze every agent slice and refuse writing ops BUSY with one alert; a failed rescan keeps
 // the fence; only a rescan that leaves the flag at 0 thaws, and reads still pass while it is up. #311: agentbox-git
-// freezes too, and the admin ops that wait on it, an approval and remote.set, are BUSY with no call to it.
+// freezes too, and the admin ops whose effect runs in it, an approval and remote.set, are BUSY with no call to it.
 func TestQuotaFence(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -80,7 +80,7 @@ func TestQuotaFence(t *testing.T) {
 	if d, _ := s.taskOp(request{Op: "task.op", Name: "disk.usage", Task: "T1", Agent: "claude", Args: json.RawMessage(`{}`)})["denial"].(ops.Denial); d.Code != "FLOOR_NEVER" {
 		t.Fatalf("a read must pass the fence (and stop at not_built): %+v", d)
 	}
-	// #311: an approval's effect and remote.set's lookup run in agentbox-git, which is frozen: no admin call waits on it
+	// #311: an approval and remote.set run in the frozen agentbox-git, so both are refused instead of waiting
 	approve := request{Op: "pending.approve", ID: ids.New(ids.Pending)}
 	set := request{Op: "remote.set", Args: json.RawMessage(`{"id":"up","agent":"claude","project":"web","url":"https://github.com/acme/web"}`)}
 	if !busy(s.admin(approve, peer{})) || !busy(s.admin(set, peer{})) || len(gitCalls) != 0 {

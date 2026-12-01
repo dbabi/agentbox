@@ -92,7 +92,7 @@ func (s *server) moveLimit() {
 // services that write inside 2/0: the proxy, which fills data/cache (§6.2), and agentbox-git, which writes git/ (#311).
 // A unit with no cgroup has nothing running. shortcut: a service that starts or restarts while the fence is up (its
 // socket, a secret.set, a firewall repair) runs unfrozen until the next check; the tasks that feed it are frozen, and
-// rootd refuses the admin ops that call agentbox-git, so it has nothing to write meanwhile.
+// rootd refuses the admin ops that write through it, so it has nothing to write meanwhile.
 func (s *server) freeze(on bool) {
 	all, err := accounts.List(s.db)
 	if err != nil {

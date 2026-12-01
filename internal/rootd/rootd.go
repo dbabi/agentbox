@@ -687,7 +687,7 @@ func (s *server) admin(r request, p peer) reply {
 	case "budget.set":
 		return s.budgetSet(r)
 	case "remote.set":
-		if rep := s.fenceDeny(r.Op); rep != nil { // its lookup and repo.create run in agentbox-git, frozen by the fence (#311)
+		if rep := s.fenceDeny(r.Op); rep != nil { // its lookup and repo.create run in agentbox-git, which the fence freezes
 			return rep
 		}
 		return s.remoteSet(r)
@@ -697,7 +697,7 @@ func (s *server) admin(r request, p peer) reply {
 		if s.tasks == nil {
 			return fail("bad_request")
 		}
-		if rep := s.fenceDeny(r.Op); r.Op == "pending.approve" && rep != nil { // the effect runs in the frozen agentbox-git
+		if rep := s.fenceDeny(r.Op); r.Op == "pending.approve" && rep != nil { // its effect runs in the frozen agentbox-git
 			return rep
 		}
 		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
