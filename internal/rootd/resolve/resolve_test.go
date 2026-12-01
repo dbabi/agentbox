@@ -742,6 +742,56 @@ func TestResolveOwnNetworks(t *testing.T) {
 	}
 }
 
+// rootd checks a proxy resolution again against the lists of the task's own agent, whatever the proxy checked (§6.2):
+// an entry only another agent's list names, and a task rootd doesn't know, get not_allowlisted and reach no set.
+func TestProxyResolutionChecksTaskAgent(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(Schema); err != nil {
+		t.Fatal(err)
+	}
+	for n, b := range map[string]string{"ga.list": "a.example.com:443\n", "gb.list": "b.example.com:443\n", "common.list": "c.example.com:443\n"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := netip.MustParseAddr
+	nft := &fakeNft{map[string]map[string]bool{}}
+	s := &Service{DB: db, Dir: dir, Now: time.Now, Clock: fixedClock, Timeout: 10 * time.Minute, Nft: nft, Own: noOwn,
+		Resolver: fakeDNS{"a.example.com": {a("93.184.215.1")}, "b.example.com": {a("93.184.215.2")}, "c.example.com": {a("93.184.215.3")},
+			"ipv4only.arpa": wka},
+		Route: func(netip.Addr) string { return "" }, Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil },
+		TaskAgent: func(task string) (string, bool) {
+			ag, ok := map[string]string{"T1": "ga", "T2": "gb"}[task]
+			return ag, ok
+		}}
+	for _, c := range []struct{ task, host, want string }{
+		{"T2", "a.example.com", NotAllowlisted + " "}, {"T1", "b.example.com", NotAllowlisted + " "},
+		{"T9", "a.example.com", NotAllowlisted + " no live task T9"},
+		{"T1", "a.example.com", "ok"}, {"T2", "b.example.com", "ok"}, {"T1", "c.example.com", "ok"}, {"T2", "c.example.com", "ok"},
+	} {
+		got := "ok"
+		if _, _, err := s.Resolve(context.Background(), "proxy", c.task, Entry{c.host, 443}); err != nil {
+			r, ok := err.(*Refused)
+			if !ok {
+				t.Fatal(err)
+			}
+			got = r.Reason + " " + r.Detail
+		}
+		if got != c.want {
+			t.Errorf("task %s, %s: %q, want %q", c.task, c.host, got, c.want)
+		}
+		if c.want != "ok" && len(nft.sets["proxy_dst4"]) != 0 {
+			t.Fatalf("task %s, %s: a refused name reached proxy_dst4: %v", c.task, c.host, nft.sets)
+		}
+	}
+}
+
 type failNft struct {
 	*fakeNft
 	fail bool

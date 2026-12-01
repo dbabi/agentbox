@@ -27,9 +27,10 @@
 #          none still leaves the task tainted first; auditd down gives 503 with no body, for a hit and a miss;
 #          agentboxd down leaves go to CONNECT; a vendored build makes no cache request and ends clean. A-G7:
 #          GOPROXY=off and a 404 with no taint for an agent without the entry; the same go test output and taint
-#          without the filter entry. A-G8: an altered upstream zip is refused (sum_mismatch); a blob altered with its
-#          row makes go stop with or without a go.sum line; a flipped byte is refilled; a hostile proxy's forged lists,
-#          @latest and .info never reach go; a withdrawn version gets 404. #115: a cold go mod download with
+#          without the filter entry. A-G8: an upstream zip that is no zip, and a well-formed zip and go.mod with other
+#          content, are refused (sum_mismatch, no row, no blob); a blob altered with its row makes go stop with or
+#          without a go.sum line; a flipped byte is refilled; a hostile proxy's forged lists, @latest and .info never
+#          reach go; a withdrawn version gets 404. #115: a cold go mod download with
 #          GOMAXPROCS=128 fills every file through the cache, and the proxy refuses none of its connections. A-G9:
 #          another agent's miss is its own upstream fetch and touches nothing of the first agent's store. A-G10: the
 #          task file and byte caps, the day cap and the disk reserve stop fills while go still works, and a fill that
@@ -170,6 +171,10 @@ print(len(rows), len(blobs), os.listdir(d + "/tmp"))
 sys.exit(not (rows == blobs and not os.listdir(d + "/tmp")))
 PY
 }
+# mismatched AGENT TASK KEY: TASK's fill of KEY was refused sum_mismatch, and left no row and no blob in AGENT's store
+mismatched() { h=$(arec CACHE event=sum_mismatch agent=$1 task=$2 key=go:$3 | sed -n 's/.*"sha256": "\([0-9a-f]*\)".*/\1/p') &&
+  echo "$3: $h" && [ -n "$h" ] && [ ! -e $C/$1/blobs/$h ] &&
+  ! python3 -c "import sqlite3,sys; sys.exit(not sqlite3.connect(\"file:$C/$1/index.db?mode=ro\", uri=True).execute(\"select 1 from entries where key=?\", (\"go:$3\",)).fetchone())"; }
 # pj: the release's proxy's journal this boot, once journald has taken in what it was sent, without the log package's
 # date and time, so each line starts with what the proxy logged
 pj() { journalctl --sync 2>/dev/null || :; journalctl -b -u agentbox-proxy.service -o cat | sed 's|^[0-9]*/[0-9]*/[0-9]* [0-9:]* ||'; }
@@ -408,11 +413,16 @@ check "A-G7 without the filter entry, go test gives the same result and the task
 uplog > /dev/null
 ctl "alter?mod=example.com/m&v=v1.2.0&ext=zip&on=1"
 task $A1 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/example.com/m/@v/v1.2.0.zip' > $G/a8; T=$(cat $G/last)
-check "A-G8 (a) an upstream zip that differs from the signed record is refused: sum_mismatch, no row, no blob" '
-  grep -qx 404 $G/a8 && arec CACHE event=sum_mismatch agent=$A1 | grep -q "example.com/m@v1.2.0.zip" &&
-  ! python3 -c "import sqlite3,sys; sys.exit(not sqlite3.connect(\"file:$C/$A1/index.db?mode=ro\", uri=True).execute(\"select 1 from entries where key like \x27%example.com/m@v1.2.0%\x27\").fetchone())" &&
-  arec ALERT source=cache agent=$A1 reason=sum_mismatch | grep -q .'
+check "A-G8 (a) an upstream zip that differs from the signed record, and is no zip any more, is refused: sum_mismatch, no row, no blob" '
+  grep -qx 404 $G/a8 && mismatched $A1 $T example.com/m@v1.2.0.zip && arec ALERT source=cache agent=$A1 reason=sum_mismatch | grep -q .'
 ctl "alter?mod=example.com/m&v=v1.2.0&ext=zip&on=0"
+# well-formed, with other code and another requirement: the go command's own checks pass both, so only the h1
+# comparison refuses them
+for e in mod zip; do ctl "alter?mod=example.com/m&v=v1.2.0&ext=$e&kind=content&on=1"; done
+task $A1 'for e in mod zip; do curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/example.com/m/@v/v1.2.0.$e; done' > $G/a8c; T=$(cat $G/last)
+for e in mod zip; do ctl "alter?mod=example.com/m&v=v1.2.0&ext=$e&kind=content&on=0"; done
+check "A-G8 (a) a well-formed upstream zip and go.mod with other content are refused: sum_mismatch, no row, no blob, for both" '
+  [ "$(grep -cx 404 $G/a8c)" = 2 ] && mismatched $A1 $T example.com/m@v1.2.0.mod && mismatched $A1 $T example.com/m@v1.2.0.zip && consistent $A1'
 # (b): a blob and its row changed together, for example.com/w/m05's zip
 python3 - "$C/$A1" <<'PY'
 import hashlib, os, sqlite3, sys
@@ -468,7 +478,7 @@ testbuild -hostile
 task $A1 'cp -r /workspace/mg /tmp/mg && cd /tmp/mg && export GOSUMDB=$(cat /workspace/.vkey); go list -m -json example.com/m@v1.1.0 | grep -E "\"(Version|Time)\""; go get example.com/m 2>&1 | tail -1' > $G/d1
 cat $G/d0 $G/d1
 check "A-G8 (d) a hostile proxy that forges every /_cache/ list, @latest, .info and sumdb reply: it sees only .mod and .zip GETs, and go list and go get give the same version and time as with no cache" '
-  [ -s $G/d0 ] && diff $G/d0 $G/d1 >/dev/null && tail -n +$((hl + 1)) $P | grep " GET /_cache/" > $G/hreq; cat $G/hreq; [ -s $G/hreq ] && ! grep -v "\.\(mod\|zip\)$" $G/hreq'
+  [ -s $G/d0 ] && diff $G/d0 $G/d1 && tail -n +$((hl + 1)) $P | grep " GET /_cache/" > $G/hreq && cat $G/hreq && ! grep -v "\.\(mod\|zip\)$" $G/hreq'
 real
 task $A1 'for e in mod zip; do curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/example.com/m/@v/v1.0.0.$e; done' > $G/e0
 ctl "gone?mod=example.com/m&v=v1.0.0&on=1"
@@ -579,7 +589,8 @@ import os; u=sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(\"$
 k={r[0] for r in c.execute(\"select key from entries\")}; print(u, len(k))
 sys.exit(not (u <= 4194304 and \"go:example.com/w/m64@v1.0.0.zip\" in k and \"go:example.com/w/m01@v1.0.0.zip\" not in k))"'
 check "A-G10 a direct write past the kernel limit as agentbox-proxy gets EDQUOT" '
-  ! setpriv --reuid agentbox-proxy --regid agentbox-proxy --clear-groups dd if=/dev/urandom of=$C/$A4/tmp/big bs=1M count=8 conv=fsync 2> $G/dq; cat $G/dq; grep -q "Disk quota exceeded" $G/dq; rm -f $C/$A4/tmp/big'
+  setpriv --reuid agentbox-proxy --regid agentbox-proxy --clear-groups dd if=/dev/urandom of=$C/$A4/tmp/big bs=1M count=8 conv=fsync 2> $G/dq; r=$?
+  rm -f $C/$A4/tmp/big; cat $G/dq; [ $r != 0 ] && grep -q "Disk quota exceeded" $G/dq'
 # budget.set below what the store holds (#365): the kernel limit then refuses every write in the store, so the next
 # fill must evict before its first byte, and free blobs before it writes the index
 sbytes() { python3 -c "import os; print(sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(\"$C/$1\") for f in fs))"; }

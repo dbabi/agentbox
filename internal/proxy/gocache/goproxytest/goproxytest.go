@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,8 +35,9 @@ type Module struct {
 }
 
 type built struct {
-	mod, zip  []byte
-	h1, modH1 string
+	mod, zip       []byte
+	h1, modH1      string
+	altMod, altZip []byte // AlterContent's files
 }
 
 // Server serves the modules and their checksum database. Its knobs may change while it serves.
@@ -47,13 +49,14 @@ type Server struct {
 	mods map[string]*built // path@version
 	vers map[string][]string
 
-	mu    sync.Mutex
-	sum   http.Handler
-	alter map[string]bool // path@version.ext: served with one byte changed
-	gone  map[string]bool // path@version: 410 for every file
-	delay time.Duration   // before each module file reply
-	rate  int64           // bytes per second of a module file reply; 0: no limit
-	log   []string
+	mu      sync.Mutex
+	sum     http.Handler
+	alter   map[string]bool // path@version.ext: served with one byte changed
+	content map[string]bool // path@version.ext: served well-formed with other content
+	gone    map[string]bool // path@version: 410 for every file
+	delay   time.Duration   // before each module file reply
+	rate    int64           // bytes per second of a module file reply; 0: no limit
+	log     []string
 }
 
 // New builds mods and signs their go.sum lines with a new test key named name.
@@ -63,7 +66,7 @@ func New(name string, mods []Module) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{Name: name, VKey: vkey, Time: "2026-01-02T03:04:05Z", skey: skey, mods: map[string]*built{}, vers: map[string][]string{},
-		alter: map[string]bool{}, gone: map[string]bool{}}
+		alter: map[string]bool{}, content: map[string]bool{}, gone: map[string]bool{}}
 	for _, m := range mods {
 		b, err := build(m)
 		if err != nil {
@@ -113,24 +116,36 @@ func (i memInfo) ModTime() time.Time { return time.Time{} }
 func (i memInfo) IsDir() bool        { return false }
 func (i memInfo) Sys() any           { return nil }
 
-func build(m Module) (*built, error) {
-	var files []modzip.File
-	names := make([]string, 0, len(m.Files))
-	for n := range m.Files {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		files = append(files, memFile{n, []byte(m.Files[n])})
+// zipOf is m's module zip with files in it, in name order, so every run serves the same bytes.
+func zipOf(m Module, files map[string]string) ([]byte, error) {
+	var zf []modzip.File
+	for _, n := range slices.Sorted(maps.Keys(files)) {
+		zf = append(zf, memFile{n, []byte(files[n])})
 	}
 	var z bytes.Buffer
-	if err := modzip.Create(&z, module.Version{Path: m.Path, Version: m.Version}, files); err != nil {
+	err := modzip.Create(&z, module.Version{Path: m.Path, Version: m.Version}, zf)
+	return z.Bytes(), err
+}
+
+func build(m Module) (*built, error) {
+	zip, err := zipOf(m, m.Files)
+	if err != nil {
 		return nil, err
 	}
-	b := &built{mod: []byte(m.Files["go.mod"]), zip: z.Bytes()}
+	b := &built{mod: []byte(m.Files["go.mod"]), zip: zip}
 	if _, ok := m.Files["go.mod"]; !ok { // a +incompatible version: go synthesizes its go.mod, and so does the proxy
 		b.mod = []byte("module " + m.Path + "\n")
 	}
+	alt := maps.Clone(m.Files) // AlterContent's: a line more in each .go file, a requirement more in go.mod
+	for n := range alt {
+		if strings.HasSuffix(n, ".go") {
+			alt[n] += "\n// altered\n"
+		}
+	}
+	if b.altZip, err = zipOf(m, alt); err != nil {
+		return nil, err
+	}
+	b.altMod = append(slices.Clone(b.mod), "require evil.example/x v1.0.0\n"...)
 	tmp, err := os.CreateTemp("", "goproxytest-*.zip")
 	if err != nil {
 		return nil, err
@@ -165,6 +180,14 @@ func (s *Server) Alter(path, version, ext string, on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.alter[path+"@"+version+"."+ext] = on
+}
+
+// AlterContent serves path@version.ext well-formed with other content, or as built again: the zip with a line more in
+// each .go file, the go.mod with a requirement more. Only a hash comparison tells them from the signed files.
+func (s *Server) AlterContent(path, version, ext string, on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.content[path+"@"+version+"."+ext] = on
 }
 
 // Gone answers 410 for every file of path@version (a takedown), or serves it again.
@@ -236,7 +259,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ext := file[i+1:]
 	b := s.mods[mod+"@"+v]
 	s.mu.Lock()
-	gone, alter := s.gone[mod+"@"+v], s.alter[mod+"@"+v+"."+ext]
+	gone, alter, content := s.gone[mod+"@"+v], s.alter[mod+"@"+v+"."+ext], s.content[mod+"@"+v+"."+ext]
 	s.mu.Unlock()
 	switch {
 	case err != nil || b == nil:
@@ -246,9 +269,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case ext == "info":
 		s.writeInfo(w, mod, v)
 	case ext == "mod" || ext == "zip":
-		data := b.zip
+		data, alt := b.zip, b.altZip
 		if ext == "mod" {
-			data = b.mod
+			data, alt = b.mod, b.altMod
+		}
+		if content {
+			data = alt
 		}
 		if alter {
 			data = slices.Clone(data)

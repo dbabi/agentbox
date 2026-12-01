@@ -163,13 +163,17 @@ func writeOut(dir string, up *goproxytest.Server, caPEM []byte) error {
 	return nil
 }
 
-// control is the gate's handle on the upstream: POST /alter, /gone, /slow, /fork; GET /log returns the request lines
-// since the last read.
+// control is the gate's handle on the upstream: POST /alter (kind=content: well-formed with other content), /gone,
+// /slow, /fork; GET /log returns the request lines since the last read.
 func control(up *goproxytest.Server) http.Handler {
 	m := http.NewServeMux()
 	on := func(r *http.Request) bool { return r.FormValue("on") == "1" }
 	m.HandleFunc("POST /alter", func(w http.ResponseWriter, r *http.Request) {
-		up.Alter(r.FormValue("mod"), r.FormValue("v"), r.FormValue("ext"), on(r))
+		alter := up.Alter
+		if r.FormValue("kind") == "content" {
+			alter = up.AlterContent
+		}
+		alter(r.FormValue("mod"), r.FormValue("v"), r.FormValue("ext"), on(r))
 	})
 	m.HandleFunc("POST /gone", func(w http.ResponseWriter, r *http.Request) { up.Gone(r.FormValue("mod"), r.FormValue("v"), on(r)) })
 	m.HandleFunc("POST /slow", func(w http.ResponseWriter, r *http.Request) {
