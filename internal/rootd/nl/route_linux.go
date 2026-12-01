@@ -17,18 +17,20 @@ func CheckRoute(a netip.Addr) string {
 	if err != nil {
 		return "route_dump: " + err.Error()
 	}
+	def, ok := Default(all)
+	if !ok {
+		return NoDefaultRoute
+	}
+	// the default routes Default took, at its metric, that name only a nexthop object get their paths from it
 	nh := func(id uint32) ([]Msg, error) { return Do(unix.NETLINK_ROUTE, GetNexthopReq(3, id), false) }
 	for i := range all {
-		if IsDefault(all[i]) {
+		if IsDefault(all[i]) && all[i].Prio == def.Prio {
 			if err := all[i].FillHops(nh); err != nil {
 				return "nexthop_lookup: " + err.Error()
 			}
 		}
 	}
-	def, ok := Default(all)
-	if !ok {
-		return NoDefaultRoute
-	}
+	def, _ = Default(all)
 	msgs, err = Do(unix.NETLINK_ROUTE, GetRouteReq(1, a), false)
 	if err != nil {
 		return "route_lookup: " + err.Error()
