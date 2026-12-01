@@ -1,5 +1,6 @@
 #!/bin/sh
-# docs-lint.sh: check reader-facing docs against docs/STYLE.md. Prints file:line: rule for each problem.
+# docs-lint.sh: check reader-facing docs against docs/STYLE.md. Prints file:line: rule for each problem, and
+# file: missing or unreadable for a page it can't read.
 # Usage: hack/docs-lint.sh [file.md ...]
 # With no files it checks the pages STYLE.md covers, plus the privacy rules on docs/design/.
 # These are regression guards: they catch known jargon and broken links, not bad prose.
@@ -74,6 +75,7 @@ links() {
 }
 
 for f do
+	[ -f "$f" ] && [ -r "$f" ] || { echo "$f: missing or unreadable"; bad=1; continue; }
 	case $f in
 	*Testing-and-Gates.md) check "$f" "all private" ;;
 	*) check "$f" "all private evidence" ;;
@@ -81,6 +83,7 @@ for f do
 	links "$f"
 done
 for f in $design; do
+	[ -f "$f" ] && [ -r "$f" ] || { echo "$f: missing or unreadable"; bad=1; continue; }
 	check "$f" private
 done
 exit $bad
