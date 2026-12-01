@@ -878,7 +878,7 @@ func TestEvictionLimitsDontWrap(t *testing.T) {
 // §6.2 Fill and Audit: a fill that fails sends one best-effort CACHE fill record, result failed, with its task, its
 // key and why, and the task gets the bare 404 also when auditd refuses that record. A hit, and a miss that waited on
 // another miss's fill of its key, send none. A task can fail fills as fast as it asks, so past 500 its failures only
-// count, and its revoke sends one fill_flood record with the count.
+// count, and its revoke sends one fill_flood record with the count; a fill still running then sends its own record.
 func TestFailedFillsAudited(t *testing.T) {
 	x := newFixture(t)
 	n := 0
@@ -1015,5 +1015,41 @@ func TestFailedFillsAudited(t *testing.T) {
 		"result": "failed", "reason": "lookup"}
 	if f := y.fills("failed"); len(f) != 2 || !reflect.DeepEqual(f[1], w) {
 		t.Errorf("failed fill records %v, want %v last", f, w)
+	}
+
+	// a fill still running at the revoke of a task past 500 failures sends its record: the revoke already sent the count
+	y.c.cfg.Free = func(string) (int64, error) { return 0, nil }
+	for range 500 {
+		if st, _ := y.do(t, "T3", "ga", zipA1); st != 404 {
+			t.Fatalf("below the reserve: %d", st)
+		}
+	}
+	y.c.cfg.Free = func(string) (int64, error) { return 100 << 30, nil }
+	y.up.Slow(time.Second, 0)
+	go func() { st, _ := y.do(t, "T3", "ga", zipA1); slow <- st }()
+	for i := 0; len(s.slots) == 0; i++ {
+		if i == 200 {
+			t.Fatal("the slow fill never took the slot")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	y.mu.Lock()
+	y.live["T3"] = false
+	y.mu.Unlock()
+	y.c.Revoke("T3")
+	if st := <-slow; st != 404 {
+		t.Errorf("a fill revoked past 500 failures: %d", st)
+	}
+	var t3 []map[string]any
+	for _, r := range y.fills("failed") {
+		if r["task"] == "T3" {
+			t3 = append(t3, r)
+		}
+	}
+	if len(t3) != 501 || t3[500]["reason"] != "gone" {
+		t.Errorf("%d failed fill records of T3, want 501, the last the revoked fill's with reason gone", len(t3))
+	}
+	if f := y.records("CACHE", "fill_flood"); len(f) != 0 {
+		t.Errorf("fill_flood records %v for a task with no record skipped", f)
 	}
 }

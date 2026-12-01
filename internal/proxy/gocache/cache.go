@@ -104,7 +104,9 @@ type taskState struct {
 	bytes  int64 // with files: the task's stored fills and what its fills in flight hold (hold)
 	files  int
 	failed int // the task's failed fills: the first maxFailRecords sent a record each
-	client *http.Client
+	// Revoke sent the count past maxFailRecords: a fill still running then sends its own record
+	revoked bool
+	client  *http.Client
 }
 
 // maxFailRecords is how many failed fills of one task get a record each. A task can fail fills as fast as it asks, so
@@ -294,13 +296,13 @@ func (c *Cache) fill(ts *taskState, task string, s *store, f gomodfilter.File) e
 }
 
 // failed is §6.2 Fill's audit of a failure: a best-effort CACHE record with result failed and why, while the task has
-// sent fewer than maxFailRecords.
+// sent fewer than maxFailRecords or once its revoke sent the count.
 func (c *Cache) failed(ts *taskState, task, agent, key, why string) {
 	ts.mu.Lock()
 	ts.failed++
-	n := ts.failed
+	send := ts.failed <= maxFailRecords || ts.revoked // at most one per connection the task still has after its revoke
 	ts.mu.Unlock()
-	if n <= maxFailRecords {
+	if send {
 		c.record(agent, map[string]any{"event": "fill", "task": task, "key": key, "result": "failed", "reason": why})
 	}
 }
@@ -647,6 +649,7 @@ func (c *Cache) Revoke(task string) {
 		ts.client.CloseIdleConnections()
 	}
 	skipped := ts.failed - maxFailRecords
+	ts.revoked = true
 	ts.mu.Unlock()
 	if skipped > 0 { // a revoke never waits on auditd
 		go c.record(ts.agent, map[string]any{"event": "fill_flood", "task": task, "count": skipped})
