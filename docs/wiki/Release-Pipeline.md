@@ -28,7 +28,7 @@ One seed installs exactly one release. There is no way yet to update the release
 - Go 1.26 or later.
 - `make`.
 - `minisign`. On a Mac, run `brew install minisign`. On Debian or Ubuntu, run `sudo apt install minisign`.
-- A checkout of the repo. Run the build commands from the repo root.
+- `git`, and a git checkout of the repo. Run the build commands from the repo root.
 
 ## 1. Make a signing key (once)
 
@@ -78,23 +78,28 @@ What `make release` does:
 
 1. It builds `agentbox` for linux/amd64 and linux/arm64, with the version built in. The binaries are static (`CGO_ENABLED=0`) and target baseline CPUs (`GOAMD64=v1`, `GOARM64=v8.0`).
 2. It keeps your own Go settings out of the build, such as `GOFLAGS` and values set with `go env -w`. It still uses the Go version you run.
-3. It packs one tarball. Every entry is a regular file owned by root. The entries are sorted and share one fixed timestamp.
-4. It refuses a tarball over 64 MiB, because firstboot downloads no more than that. At the time of writing, the tarball is about 5 MB.
-5. It signs the tarball with minisign. The signature also covers the trusted comment `agentbox <ver>`.
-6. It prints the seed flags.
+3. It takes `install/install.sh`, `git-hooks/pre-receive` and the files in `systemd/`, `sysusers.d/` and `tmpfiles.d/` from git, so only committed files ship. It stops if `git status` shows anything in those paths, even an ignored file. It also stops at a symlink there, or at anything else that is not a regular file.
+4. It packs one tarball. Every entry is a regular file owned by root. The entries are sorted and share one fixed timestamp.
+5. It refuses a tarball over 64 MiB, because firstboot downloads no more than that. At the time of writing, the tarball is about 14 MB.
+6. It signs the tarball with minisign. The signature also covers the trusted comment `agentbox <ver>`.
+7. It prints the seed flags.
 
-A rebuild with the same `VERSION` replaces both files in `DIST`. Any new commit gives a new hash, even one that changes only docs. So does any uncommitted change, or any new file in the tree that git does not ignore. A box that was seeded with the old hash refuses the new file.
+A rebuild with the same `VERSION` replaces both files in `DIST`. Any new commit gives a new hash, even one that changes only docs. Outside the paths in step 3, any uncommitted change also gives a new hash, and so does any new file that git does not ignore. A box that was seeded with the old hash refuses the new file.
 
-The tarball holds these files:
+The tarball holds these entries:
 
-```
-bin/linux-amd64/agentbox
-bin/linux-arm64/agentbox
-install.sh
-systemd/agentbox-health.service
-systemd/agentbox-health.timer
-systemd/agentbox-reconcile.service
-```
+| Entry | What it is |
+|---|---|
+| `bin/linux-amd64/agentbox`, `bin/linux-arm64/agentbox` | The `agentbox` binary for each architecture |
+| `install.sh` | The installer that firstboot runs |
+| `git-hooks/pre-receive` | The hook that the box's local git repos run on every push |
+| `systemd/` | Every file that git tracks in the repo's `systemd/`: the services, sockets and timers |
+| `sysusers.d/agentbox.conf` | The users and groups that the services run as |
+| `tmpfiles.d/agentbox.conf` | The runtime and state directories that systemd creates at boot |
+| `gen/` | The files generated from the [operation registry](Architecture.md#the-operation-registry), which rootd checks at start |
+| `seccomp/seccomp-task.json` | The seccomp profile for tasks |
+| `image/linux-amd64/task.oci.tar`, `image/linux-arm64/task.oci.tar` | The task image for each architecture |
+| `SHA256SUMS` | The SHA-256 of every other entry |
 
 One tarball holds both architectures because the seed has only one release URL. `install.sh` picks the binary that matches the box.
 

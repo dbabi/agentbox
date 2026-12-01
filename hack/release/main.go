@@ -3,11 +3,13 @@
 // registry's generated gen/ files, the task seccomp profile, the task image per architecture, SHA256SUMS of all of
 // these, agentbox for linux/arm64 and linux/amd64) and agentbox-<ver>.tgz.minisig. The
 // tarball is reproducible (sorted entries, fixed mtime, root:root), so anyone can rebuild a commit with the same Go
-// version and compare the hash a seed pins with --release-sha256.
+// version and compare the hash a seed pins with --release-sha256. It takes the repo files it packs from git, so it
+// ships only committed regular files.
 package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"errors"
@@ -19,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"agentbox/internal/image"
@@ -71,17 +74,15 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 			return "", nil, errors.New("minisign not installed (brew install minisign / apt install minisign)")
 		}
 	}
+	files, err := inputs()
+	if err != nil {
+		return "", nil, err
+	}
 	tmp, err := os.MkdirTemp("", "agentbox-release-")
 	if err != nil {
 		return "", nil, err
 	}
 	defer os.RemoveAll(tmp)
-	type file struct {
-		name, src string
-		mode      int64
-	}
-	// the local repos' pre-receive hook: agentbox-git points core.hooksPath at its dir in the release (§6.3)
-	files := []file{{"install.sh", "install/install.sh", 0o755}, {"git-hooks/pre-receive", "git-hooks/pre-receive", 0o755}}
 	for _, arch := range []string{"arm64", "amd64"} {
 		bin := filepath.Join(tmp, arch)
 		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version, "-o", bin, "./cmd/agentbox")
@@ -95,16 +96,6 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 			return "", nil, fmt.Errorf("go build linux/%s: %w", arch, err)
 		}
 		files = append(files, file{"bin/linux-" + arch + "/agentbox", bin, 0o755})
-	}
-	units, _ := filepath.Glob("systemd/*")
-	if len(units) == 0 {
-		return "", nil, errors.New("no systemd/* units: run from the repo root")
-	}
-	sysusers, _ := filepath.Glob("sysusers.d/*")
-	tmpfiles, _ := filepath.Glob("tmpfiles.d/*")
-	units = append(append(units, sysusers...), tmpfiles...)
-	for _, u := range units {
-		files = append(files, file{u, u, 0o644})
 	}
 	// Ship exactly the op registry's generated files, checked as rootd checks them at start against the registry these
 	// binaries were built from, so a stray or stale file in gen/ fails here and not as a rootd restart loop on the box.
@@ -212,4 +203,62 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 		return "", nil, fmt.Errorf("minisign: %w", err)
 	}
 	return tgz, h.Sum(nil), nil
+}
+
+// file is one tarball entry: its name, the file it is read from and its mode.
+type file struct {
+	name, src string
+	mode      int64
+}
+
+// inputs lists the repo files that the release packs as they are: install.sh, the local repos' pre-receive hook
+// (agentbox-git points core.hooksPath at its dir in the release, §6.3), and every file in systemd/, sysusers.d/ and
+// tmpfiles.d/. It takes them from git and refuses anything git status shows there, so a release holds only committed
+// files: no untracked, ignored or changed one. It also refuses a symlink or any other input that is not a regular file.
+func inputs() ([]file, error) {
+	paths := []string{"install/install.sh", "git-hooks/pre-receive", "systemd", "sysusers.d", "tmpfiles.d"}
+	// --error-unmatch: every path must hold a tracked file, so this also fails outside the repo root
+	ls, err := git(append([]string{"ls-files", "-z", "--error-unmatch", "--"}, paths...)...)
+	if err != nil {
+		return nil, fmt.Errorf("%w\nrun make release from the repo root of a git checkout", err)
+	}
+	// --untracked-files=all overrides a status.showUntrackedFiles=no in git config.
+	// shortcut: git status cannot see a change to a file marked assume-unchanged or skip-worktree; refuse those (git
+	// ls-files -v) if a release builder ever sets them.
+	st, err := git(append([]string{"status", "--porcelain", "--untracked-files=all", "--ignored", "--"}, paths...)...)
+	if err != nil {
+		return nil, err
+	}
+	if len(st) > 0 {
+		return nil, fmt.Errorf("the release packs only committed files; commit, move or remove these first:\n%s", bytes.TrimRight(st, "\n"))
+	}
+	var files []file
+	for _, p := range strings.Split(strings.TrimSuffix(string(ls), "\x00"), "\x00") {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return nil, err
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file (%v): the release packs only regular files", p, fi.Mode())
+		}
+		f := file{p, p, 0o644}
+		switch p {
+		case "install/install.sh":
+			f = file{"install.sh", p, 0o755}
+		case "git-hooks/pre-receive":
+			f.mode = 0o755
+		}
+		files = append(files, f)
+	}
+	return files, nil
+}
+
+// git runs git in the current directory. Its error carries what git printed on stderr.
+func git(args ...string) ([]byte, error) {
+	out, err := exec.Command("git", args...).Output()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, bytes.TrimSpace(ee.Stderr))
+	}
+	return out, err
 }

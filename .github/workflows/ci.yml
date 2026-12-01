@@ -24,8 +24,9 @@ jobs:
         with: {go-version-file: go.mod} # caches modules and builds, keyed on go.sum
       # GitHub sets CI=true, so the tests that need these tools fail instead of skipping
       - run: sudo apt-get update && sudo apt-get install -y minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf # podman: the amd64 seccomp compat test; libslirp: TestVMNetLoopback
-      # a skip fails the step unless hack/testdata/ci-skips.txt lists it, so a tool missing from the runner shows up
-      - run: go vet ./... && go test -json ./... | go run ./hack/ciskips hack/testdata/ci-skips.txt
+      # a skip fails the step unless hack/testdata/ci-skips.txt lists it, so a tool missing from the runner shows up;
+      # -count=1, so no result replays from the test cache, which setup-go restores
+      - run: go vet ./... && go test -count=1 -json ./... | go run ./hack/ciskips hack/testdata/ci-skips.txt
         shell: bash # bash, not the default bash -e: -o pipefail, so a failing go test fails the step
       # the unprivileged run skips the chattr tests; root has CAP_LINUX_IMMUTABLE, so here a skip is a failure
       - name: go test internal/audit as root
@@ -71,14 +72,17 @@ jobs:
       # docs/STYLE.md: planning jargon, evidence outside Testing-and-Gates.md, private paths, broken relative links
       - run: hack/docs-lint.sh
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-      # §5.1: denial codes are append-only. opsgen refuses a rename locally; this catches a hand edit of the golden list
-      - name: codes.golden only appends to the base branch's
-        if: github.event_name == 'pull_request'
-        env: {BASE: '${{ github.base_ref }}'}
+      # §5.1: denial codes are append-only. opsgen refuses a rename locally; this catches a hand edit of the golden list.
+      # The base is a pull request's base branch, or the commit before a push: an admin can push to main past the PR
+      # rule. A push that made the branch has no commit before it (all zeros).
+      - name: codes.golden only appends to its base
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env: {BASE: "${{ github.event_name == 'push' && github.event.before || github.base_ref }}"}
         run: |
-          git fetch -q --depth=1 origin "$BASE"
-          if git show FETCH_HEAD:gen/codes.golden > /tmp/base.golden 2>/dev/null; then
-            head -n "$(wc -l < /tmp/base.golden)" gen/codes.golden | cmp - /tmp/base.golden
+          [ "$BASE" != 0000000000000000000000000000000000000000 ] || exit 0
+          git fetch -q --depth=1 origin "${BASE:?no base to compare with}"
+          if git show FETCH_HEAD:gen/codes.golden > "$RUNNER_TEMP/base.golden" 2>/dev/null; then
+            head -n "$(wc -l < "$RUNNER_TEMP/base.golden")" gen/codes.golden | cmp - "$RUNNER_TEMP/base.golden"
           fi
   bios:
     needs: test
