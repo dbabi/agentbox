@@ -870,9 +870,9 @@ func TestManifestImportNames(t *testing.T) {
 }
 
 // #193: a file a git config includes is a control path, as git opens it: include.path and each includeIf whatever its
-// condition, in a git dir's config or config.worktree, from the dir of the name git opened the including file by (a
-// linked config's own dir), through further includes and the links on the way, into git's refs, %(prefix) in the
-// image's /usr and ~/ in session-home. Once acked, an edit to a nested included file alone is a change. An include
+// condition, in a git dir's config or config.worktree (not a hook or a branch named config), from the dir of the name
+// git opened the including file by (a linked config's own dir), through further includes and the links on the way,
+// into git's refs, %(prefix) in the image's /usr and ~/ in session-home. Once acked, an edit to a nested included file alone is a change. An include
 // into session-home without it, /proc or another user's home, a config git can't parse and includes nested too deep
 // refuse.
 func TestManifestGitIncludes(t *testing.T) {
@@ -887,8 +887,9 @@ func TestManifestGitIncludes(t *testing.T) {
 		"repo/.git/config": "[core]\n\tbare = false\n[include]\n\tpath = ../../inc/x.cfg\n[includeIf \"gitdir:/workspace/\"]\n\tpath = refs/y.cfg\n" +
 			"[include]\n\tpath = %(prefix)/../workspace/q.cfg\n\tpath = %(prefix)//workspace/p.cfg\n\tpath = %(prefix)/share/git-core/x\n",
 		"repo/.git/refs/y.cfg": "[alias]\n", "repo/.git/refs/heads/main": "0123\n", "repo/.git/refs/heads/config": "0123456789abcdef\n", // a branch named config
-		"inc/x.cfg":        "[INCLUDE]\n\tPath = deeper/z.cfg ; nested\n[include]path = ../lnk/w.cfg\n[include]\n\tpath = fifo\n",
-		"inc/deeper/z.cfg": "[alias]\n\tz = !true\n", "other/w.cfg": "", "q.cfg": "", "p.cfg": "", "unrelated.cfg": "",
+		"repo/.git/hooks/config": "a hook's file, no git config\n",
+		"inc/x.cfg":              "[INCLUDE]\n\tPath = deeper/z.cfg ; nested\n[include]path = ../lnk/w.cfg\n[include]\n\tpath = fifo\n",
+		"inc/deeper/z.cfg":       "[alias]\n\tz = !true\n", "other/w.cfg": "", "q.cfg": "", "p.cfg": "", "unrelated.cfg": "",
 		"wt/.git": "gitdir: ../meta\n", "meta/HEAD": "", "meta/config.worktree": "[includeIf.X]\n\tpath = \"../wt one.cfg\"\n", "wt one.cfg": "",
 		"repo2/.git/HEAD": "", "cfgs/real.cfg": "[include]\n\tpath = ../l2.cfg\n", "repo2/l2.cfg": "", "l2.cfg": ""})
 	os.Symlink("other", filepath.Join(ws, "lnk"))
@@ -900,7 +901,7 @@ func TestManifestGitIncludes(t *testing.T) {
 	}
 	got := slices.Sorted(maps.Keys(m))
 	want := []string{"cfgs/real.cfg", "inc/deeper/z.cfg", "inc/fifo", "inc/x.cfg", "lnk", "meta/config.worktree", "other/w.cfg", "p.cfg", "q.cfg",
-		"repo/.git/config", "repo/.git/refs/y.cfg", "repo2/.git/config", "repo2/l2.cfg", "wt one.cfg", "wt/.git"}
+		"repo/.git/config", "repo/.git/hooks/config", "repo/.git/refs/y.cfg", "repo2/.git/config", "repo2/l2.cfg", "wt one.cfg", "wt/.git"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("manifest %q, want %q", got, want)
 	}

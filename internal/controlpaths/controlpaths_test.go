@@ -252,9 +252,11 @@ func TestRootsGitFiles(t *testing.T) {
 			t.Errorf("%s: %q %v, want %q", c.name, r.GitDirs, err, c.git)
 		}
 	}
-	// #193: a git config in a git dir, a link included, outside its inert parts; not a branch named config
-	r, err := FindRoots(write(map[string]string{".git/config": "", ".git/modules/s/config": "", ".git/worktrees/w/config.worktree": "", "b/HEAD": "",
-		"b/objects/ab": "", "b/refs/heads/config": "", "b/config": "", ".git/refs/heads/config": "", "src/config": "", "cfg/x": ""}))
+	// #193: each git dir's config and config.worktree, a submodule's and a worktree's included; not a hook, a branch or
+	// any other file of that name
+	r, err := FindRoots(write(map[string]string{".git/config": "", ".git/modules/s/HEAD": "", ".git/modules/s/objects/ab": "", ".git/modules/s/refs/heads/main": "",
+		".git/modules/s/config": "", ".git/worktrees/w/HEAD": "", ".git/worktrees/w/commondir": "../..", ".git/worktrees/w/config.worktree": "",
+		".git/hooks/config": "x", "b/HEAD": "", "b/objects/ab": "", "b/refs/heads/config": "", "b/config": "", ".git/refs/heads/config": "", "src/config": "", "cfg/x": ""}))
 	slices.Sort(r.Configs)
 	if want := []string{".git/config", ".git/modules/s/config", ".git/worktrees/w/config.worktree", "b/config"}; err != nil || !slices.Equal(r.Configs, want) {
 		t.Errorf("configs %q %v, want %q", r.Configs, err, want)

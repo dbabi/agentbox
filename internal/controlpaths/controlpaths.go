@@ -61,7 +61,7 @@ func Changed(changed []string) []string {
 // name, the workspace root included), each git dir a .git file or link or a commondir file leads to, and each bare repo
 // (a dir holding HEAD and either objects and refs or a commondir, links counted). They are workspace-relative; "." is
 // the root. Links is every symlink in the workspace (path: target), Docs every regular .md file and Configs every
-// git config in a git dir outside its inert parts (a file or link named config or config.worktree), for the callers
+// git config (the config and config.worktree, a file or a link, of each .git dir and each of GitDirs), for the callers
 // that follow links, imports and git's includes from control paths.
 type Roots struct {
 	Venvs, GitDirs []string
@@ -163,7 +163,7 @@ func FindRoots(ws string) (Roots, error) {
 		case link && (e.Name == ".git" || e.Name == "commondir" || e.Name == "pyvenv.cfg"):
 			linked = append(linked, e.Rel)
 		case (e.Mode.IsRegular() || link) && (e.Name == "config" || e.Name == "config.worktree"):
-			r.Configs = append(r.Configs, e.Rel) // only those in a git dir, below
+			r.Configs = append(r.Configs, e.Rel) // only a git dir's, below
 		case !e.Mode.IsRegular():
 		case strings.HasSuffix(e.Name, ".md"):
 			r.Docs = append(r.Docs, e.Rel)
@@ -250,8 +250,9 @@ func FindRoots(ws string) (Roots, error) {
 	}
 	slices.Sort(r.GitDirs)
 	r.GitDirs = slices.Compact(r.GitDirs)
+	// git reads a git dir's config and config.worktree, not a hook or a branch of that name
 	r.Configs = slices.DeleteFunc(r.Configs, func(c string) bool {
-		return r.GitDir(c) == "" && !slices.Contains(strings.Split(c, "/"), ".git") || r.Inert(c) // a branch named config
+		return path.Base(path.Dir(c)) != ".git" && !slices.Contains(r.GitDirs, path.Dir(c))
 	})
 	return r, nil
 }
