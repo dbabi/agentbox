@@ -297,7 +297,7 @@ func TestGitFsyncs(t *testing.T) {
 		return p
 	}
 	b := newHTTPBox(t)
-	b.s.Backend = traced(b.s.Backend) // http-backend and the receive-pack and unpack-objects it starts
+	b.s.Backend = traced(b.s.Backend) // http-backend and the receive-pack and index-pack it starts
 	env := []string{"GIT_TERMINAL_PROMPT=0"}
 	w := work(t, "a.txt", "a\n")
 	gitIn(t, w, "checkout", "-q", "-b", "side")
@@ -357,7 +357,7 @@ func TestGitFsyncs(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"receive-pack", "unpack-objects", "merge-tree", "commit-tree", "update-ref"} {
+	for _, name := range []string{"receive-pack", "index-pack", "merge-tree", "commit-tree", "update-ref"} {
 		if !seen[name] {
 			t.Errorf("no git %s traced", name)
 		}

@@ -740,7 +740,7 @@ A subscription login stays in `session-home`, for interactive sessions only.
 - By default, a push is capped at 512 MiB, and each agent at 4 GiB of pushes per day (`git.push_bytes_day` in the box's budgets).
 - Each task socket has the keys broker's caps: 16 open connections, and a size and time limit on the request header.
   A request body must keep arriving at 256 KiB/s after its first 2 s.
-  Each agent spools at most 2 large pushes at once, and the service runs under a memory and process limit.
+  Each agent spools at most 2 pushes at once, and the service runs under a memory and process limit.
 - Taint follows commits.
   A tainted push taints the refs it updates and records its commits, a fetch that may deliver a tainted ref taints the fetcher, and a merge carries taint into the target branch.
 - Each task carries a canary, a fake credential. A push or a GitHub write that holds it is refused, the task is tainted, and you get an alert.

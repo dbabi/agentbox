@@ -480,6 +480,8 @@ func (s *Server) handler(t *task) http.Handler {
 		kv := [][2]string{
 			{"core.hooksPath", s.Hooks},
 			{"receive.maxInputSize", strconv.FormatInt(s.MaxPush, 10)},
+			// a push stays the pack it came as: unpacked, a delta pack takes each object in full before the hook sizes it
+			{"receive.unpackLimit", "1"},
 			{"receive.fsckObjects", "true"},
 			{"uploadpack.allowAnySHA1InWant", "false"},
 			{"uploadpack.allowReachableSHA1InWant", "false"},
@@ -491,8 +493,17 @@ func (s *Server) handler(t *task) http.Handler {
 		// HTTP_GIT_PROTOCOL as well, and the last value set wins
 		proto := strings.Join(r.Header.Values("Git-Protocol"), ", ")
 		env = append(env, "HTTP_GIT_PROTOCOL="+proto)
-		chunked := r.Method == http.MethodPost && (r.ContentLength < 0 || len(r.TransferEncoding) > 0)
-		if chunked {
+		// a push's body reaches http-backend whole, from the spool, decoded here and within the cap: http-backend never
+		// inflates one, whatever header CGI would map to HTTP_CONTENT_ENCODING, and it never sees one end early, which
+		// leaves it waiting for the rest without end, spinning (#438)
+		push, limit := m[2] == "git-receive-pack", s.MaxPush+spoolSlack
+		enc := strings.Join(r.Header.Values("Content-Encoding"), ", ")
+		gz := push && (enc == "gzip" || enc == "x-gzip")
+		if push {
+			env = append(env, "HTTP_CONTENT_ENCODING=")
+		}
+		spooled := r.Method == http.MethodPost && (push || r.ContentLength < 0 || len(r.TransferEncoding) > 0)
+		if spooled {
 			release, ok := s.spoolSlot(r.Context(), t.agent)
 			if !ok {
 				return
@@ -507,12 +518,8 @@ func (s *Server) handler(t *task) http.Handler {
 				io.Closer
 			}{broker.Paced(w, r), r.Body}
 		}
-		if chunked {
-			done, err := s.spool(r, s.MaxPush+spoolSlack)
-			if errors.Is(err, errSpoolFull) {
-				http.Error(w, "agentbox-git: the push is over receive.maxInputSize", http.StatusRequestEntityTooLarge)
-				return
-			}
+		if spooled {
+			done, over, err := s.spool(r, limit, gz)
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				s.readTimedOut(w, t)
 				return
@@ -522,6 +529,19 @@ func (s *Server) handler(t *task) http.Handler {
 				return
 			}
 			defer done()
+			// a plain push over the limit goes on cut to its first limit+1 bytes. More than MaxPush of them are pack,
+			// unless its ref updates take more than spoolSlack, so receive.maxInputSize refuses it with git's own
+			// message (#304). Any other body over the limit is refused here
+			if over && (gz || !push) {
+				what := "body_bytes"
+				if gz {
+					what = "decoded_bytes"
+				}
+				d, st := broker.Cap("git", what, limit)
+				s.denyOnce(d, t, "")
+				writeStatus(w, d, st)
+				return
+			}
 		}
 		auditDown := func(err error) { // no read taint, so none of the reply goes out
 			d := ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "git"})
@@ -578,36 +598,46 @@ func (s *Server) handler(t *task) http.Handler {
 // spoolSlack is what a push request holds beyond its pack: the ref update lines and pkt-line framing.
 const spoolSlack = 1 << 20
 
-var errSpoolFull = errors.New("request body over the limit")
-
-// spool makes a chunked request body plain: net/http/cgi refuses a chunked body, and git sends one for every POST over
-// http.postBuffer. The body goes to a file in git/.spool, so it counts against git/'s quota, of at most limit bytes,
-// and r gets it with its length. done removes the file.
-// shortcut: a push over the limit gets 413, not receive.maxInputSize's own message (#304).
-func (s *Server) spool(r *http.Request, limit int64) (func(), error) {
+// spool makes a request body plain: net/http/cgi refuses a chunked body, and git sends one for every POST over
+// http.postBuffer. The body goes to a file in git/.spool, so it counts against git/'s quota, gzip-decoded first if gz,
+// and r gets it with its length. The file holds at most limit+1 bytes. over is true when the body had more: then the
+// rest is read and dropped at the body's pace, so the client has sent all of it before any reply, and its write can't
+// fail before it reads the reply. done removes the file.
+func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over bool, err error) {
 	dir := filepath.Join(s.Root, ".spool")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	f, err := os.CreateTemp(dir, "body-")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	done := func() { f.Close(); os.Remove(f.Name()) }
-	n, err := io.Copy(f, io.LimitReader(r.Body, limit+1))
+	done = func() { f.Close(); os.Remove(f.Name()) }
+	var src io.Reader = r.Body
+	if gz {
+		zr, err := gzip.NewReader(r.Body)
+		if err != nil {
+			done()
+			return nil, false, err
+		}
+		zr.Multistream(false) // one member, as http-backend inflates it
+		src = zr
+	}
+	n, err := io.Copy(f, io.LimitReader(src, limit+1))
 	if err == nil && n > limit {
-		err = errSpoolFull
+		over = true
+		_, err = io.Copy(io.Discard, r.Body)
 	}
 	if err == nil {
 		_, err = f.Seek(0, io.SeekStart)
 	}
 	if err != nil {
 		done()
-		return nil, err
+		return nil, false, err
 	}
 	r.Body, r.ContentLength, r.TransferEncoding = f, n, nil
 	r.Header.Del("Transfer-Encoding")
-	return done, nil
+	return done, over, nil
 }
 
 // readTaint applies read taint before the first byte of an upload-pack reply (§6.3, §9). A protocol v2 ls-refs lists
