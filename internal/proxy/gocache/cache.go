@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -100,7 +101,7 @@ type taskState struct {
 	tainted bool
 
 	mu     sync.Mutex
-	bytes  int64
+	bytes  int64 // with files: the task's stored fills and what its fills in flight hold (hold)
 	files  int
 	client *http.Client
 }
@@ -288,12 +289,18 @@ func (c *Cache) doFill(ctx context.Context, ts *taskState, task string, s *store
 	if err != nil {
 		return err
 	}
-	ts.mu.Lock()
-	over := ts.bytes >= lim.TaskFillMaxBytes || ts.files >= lim.TaskFillMaxFiles
-	ts.mu.Unlock()
-	if over || s.dayBytes(c.now()) >= lim.AgentFillDayBytes {
-		return errCap
+	// the caps count fills in flight: this one holds its file from here and its size once the reply names it, and
+	// gives both back unless it inserts its row
+	if err := c.hold(ts, s, lim, 1, 0); err != nil {
+		return err
 	}
+	var held int64
+	inserted := false
+	defer func() {
+		if !inserted {
+			c.release(ts, s, 1, held)
+		}
+	}()
 	if free, err := c.free(s.dir); err != nil || free <= lim.ReserveBytes {
 		return errReserve
 	}
@@ -307,9 +314,27 @@ func (c *Cache) doFill(ctx context.Context, ts *taskState, task string, s *store
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if err := c.hold(ts, s, lim, 0, 0); err != nil { // other fills stored files while this one waited for its slot
+		return err
+	}
 	max := int64(modzip.MaxZipFile)
 	if f.Ext == "mod" {
 		max = modzip.MaxGoMod
+	}
+	client := c.client(ts, task)
+	resp, size, err := get(ctx, client, "https://"+Upstream+f.Escaped(), max)
+	if err != nil {
+		return fmt.Errorf("download: %w", err)
+	}
+	defer resp.Body.Close()
+	// the caps and the eviction count the file before its first byte: after budget.set lowers
+	// cache.agent_max_bytes below what the store holds, eviction, not the kernel limit, must be what makes its room
+	if err := c.hold(ts, s, lim, 0, size); err != nil {
+		return err
+	}
+	held = size
+	if err := s.makeRoom(size, lim.AgentMaxBytes); err != nil {
+		return err
 	}
 	tmp, name, err := s.newTemp()
 	if err != nil {
@@ -322,8 +347,8 @@ func (c *Cache) doFill(ctx context.Context, ts *taskState, task string, s *store
 			os.Remove(tmp.Name())
 		}
 	}()
-	client := c.client(ts, task)
-	n, digest, err := download(ctx, client, "https://"+Upstream+f.Escaped(), tmp, max)
+	n, digest, err := save(tmp, resp.Body, max)
+	resp.Body.Close()
 	if err != nil {
 		return fmt.Errorf("download: %w", err)
 	}
@@ -336,7 +361,8 @@ func (c *Cache) doFill(ctx context.Context, ts *taskState, task string, s *store
 		c.alert(s.agent, "sum_mismatch")
 		return fmt.Errorf("sum_mismatch: %s, want %s: %v", got, h1, err)
 	}
-	if err := s.makeRoom(n, lim.AgentMaxBytes); err != nil {
+	// again for the real size and the store as other fills left it; overhead counts the file, in tmp/ until the rename
+	if err := s.makeRoom(0, lim.AgentMaxBytes); err != nil {
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
@@ -350,7 +376,6 @@ func (c *Cache) doFill(ctx context.Context, ts *taskState, task string, s *store
 	s.mu.Lock()
 	s.pending[digest]++
 	s.mu.Unlock()
-	inserted := false
 	defer func() {
 		s.mu.Lock()
 		if s.pending[digest]--; s.pending[digest] == 0 {
@@ -383,11 +408,48 @@ func (c *Cache) doFill(ctx context.Context, ts *taskState, task string, s *store
 		return err
 	}
 	inserted = true
+	s.dayHeld -= held // fill_days counts the file now
 	ts.mu.Lock()
-	ts.bytes += n
-	ts.files++
+	ts.bytes += n - held
 	ts.mu.Unlock()
 	return nil
+}
+
+// hold is §6.2 Fill's caps for one fill, with the fills in flight counted (concurrent misses): unless the task's fills,
+// stored and in flight, reach its byte cap or would pass its file cap, or the agent's today reach its day cap, the fill
+// takes files more files and bytes more bytes of them. release gives them back.
+func (c *Cache) hold(ts *taskState, s *store, lim Limits, files int, bytes int64) error {
+	ts.mu.Lock()
+	ok := ts.bytes < lim.TaskFillMaxBytes && ts.files+files <= lim.TaskFillMaxFiles
+	if ok {
+		ts.files, ts.bytes = ts.files+files, ts.bytes+bytes
+	}
+	ts.mu.Unlock()
+	if !ok {
+		return errCap
+	}
+	s.mu.Lock()
+	ok = s.dayBytes(c.now())+s.dayHeld < lim.AgentFillDayBytes
+	if ok {
+		s.dayHeld += bytes
+	}
+	s.mu.Unlock()
+	if !ok {
+		ts.mu.Lock()
+		ts.files, ts.bytes = ts.files-files, ts.bytes-bytes
+		ts.mu.Unlock()
+		return errCap
+	}
+	return nil
+}
+
+func (c *Cache) release(ts *taskState, s *store, files int, bytes int64) {
+	ts.mu.Lock()
+	ts.files, ts.bytes = ts.files-files, ts.bytes-bytes
+	ts.mu.Unlock()
+	s.mu.Lock()
+	s.dayHeld -= bytes
+	s.mu.Unlock()
 }
 
 func (c *Cache) free(dir string) (int64, error) {
@@ -436,22 +498,34 @@ func (c *Cache) client(ts *taskState, task string) *http.Client {
 
 var errRedirect = errors.New("redirect refused")
 
-// download GETs url into w, at most max bytes, and returns the size and SHA-256 of what it wrote.
-func download(ctx context.Context, client *http.Client, url string, w io.Writer, max int64) (int64, string, error) {
+// get GETs url and returns a 200 reply before its body, with the file's size: its Content-Length, or max with none.
+func get(ctx context.Context, client *http.Client, url string, max int64) (*http.Response, int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return 0, "", err
+		return nil, 0, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, "", err
+		return nil, 0, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return 0, "", fmt.Errorf("%s", resp.Status)
+	switch {
+	case resp.StatusCode != http.StatusOK:
+		err = fmt.Errorf("%s", resp.Status)
+	case resp.ContentLength > max:
+		err = fmt.Errorf("over %d bytes", max)
+	case resp.ContentLength < 0:
+		return resp, max, nil
+	default:
+		return resp, resp.ContentLength, nil
 	}
+	resp.Body.Close()
+	return nil, 0, err
+}
+
+// save copies body into w, at most max bytes, and returns the size and SHA-256 of what it wrote.
+func save(w io.Writer, body io.Reader, max int64) (int64, string, error) {
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(resp.Body, max+1))
+	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(body, max+1))
 	if err != nil {
 		return 0, "", err
 	}
@@ -473,6 +547,10 @@ func (c *Cache) lookup(ctx context.Context, s *store, client *http.Client, f gom
 		s.mu.Lock()
 		s.stopped = true
 		s.mu.Unlock()
+		// on disk before the alert: a proxy restart keeps the stop until cache.purge
+		if err := writeFile(filepath.Join(s.dir, stopFile), []byte("sumdb_security\n")); err != nil {
+			log.Printf("gocache: agent %s: the sumdb_security stop is not on disk, a restart lifts it: %v", s.agent, err)
+		}
 		detail := "inconsistent checksum log"
 		if msg != nil {
 			detail, _, _ = strings.Cut(*msg, "\n") // the proof goes to audit as the record's event, not to the log
@@ -552,7 +630,8 @@ func (c *Cache) Purge(agent string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.wipe()
-	s.purging, s.stopped = false, false
+	s.purging = false
+	s.stopped = s.stopped && err != nil // a purge that failed keeps the checksum state, and the stop with it
 	c.record(agent, map[string]any{"event": "purge", "bytes": rows})
 	return err
 }

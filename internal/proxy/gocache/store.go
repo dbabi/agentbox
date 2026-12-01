@@ -24,6 +24,7 @@ const (
 	blobsDir = "blobs"
 	sumdbDir = "sumdb"
 	tmpDir   = "tmp"
+	stopFile = "stopped" // sumdb_security: there until cache.purge, so a proxy restart keeps the stop
 )
 
 // schema is App. E's index. sha256, size and h1 never change after insert; used_at moves at most once an hour.
@@ -56,6 +57,7 @@ type store struct {
 	wg      sync.WaitGroup     // the fills in flight
 	fills   map[string]*fill   // coalesced by key
 	pending map[string]int     // blobs a fill renamed in and has no row for yet: no cleanup deletes them
+	dayHeld int64              // the bytes of fills in flight, counted with fill_days against the agent's day cap
 	purging bool
 	stopped bool // sumdb_security: no fills until cache.purge
 
@@ -114,7 +116,13 @@ func openStore(root, agent string, slots int) (*store, error) {
 		return nil, err
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	return s, s.sweep()
+	_, err = os.Lstat(filepath.Join(dir, stopFile))
+	s.stopped = !errors.Is(err, os.ErrNotExist) // a marker it can't read stops fills too
+	if err := s.sweep(); err != nil {
+		s.close()
+		return nil, err
+	}
+	return s, nil
 }
 
 // storeID is the random id in the store's id file, made if create is set and there is none. A subvolume made again
@@ -316,26 +324,48 @@ func (s *store) overhead() int64 {
 
 // makeRoom is §6.2's eviction: before a fill of n bytes would pass 90% of max, it deletes least-recently-used rows
 // until usage is under 80%, then each blob no row names. Usage is the blobs plus the overhead, so the kernel limit,
-// which counts every byte of the store, is never what stops a fill. An open stream keeps its file.
+// which counts every byte of the store, is never what stops a fill. The blobs that only evicted rows name go before
+// the rows: after budget.set lowers the kernel limit below what a store holds, the store can write its index only
+// once they're gone. A crash in between leaves rows with no blob, which a hit or the start sweep deletes. An open
+// stream keeps its file.
 func (s *store) makeRoom(n, max int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, err := s.usage()
 	o := s.overhead()
-	if err != nil || u+o+n <= max*9/10 {
+	if err != nil || u+o+n <= max/10*9 {
 		return err
 	}
-	for u+o+n > max*8/10 {
-		var k string
-		if err := s.db.QueryRow(`SELECT key FROM entries ORDER BY used_at, filled_at LIMIT 1`).Scan(&k); err != nil {
-			break // no rows left
+	const lru = `FROM entries ORDER BY used_at, filled_at, key`
+	rows, err := s.db.Query(`SELECT sha256, size, COUNT(*) OVER (PARTITION BY sha256) ` + lru)
+	if err != nil {
+		return err
+	}
+	evict, seen := 0, map[string]int{}
+	for u+o+n > max/10*8 && rows.Next() {
+		var d string
+		var size int64
+		var named int
+		if err = rows.Scan(&d, &size, &named); err != nil {
+			break
 		}
-		if _, err := s.db.Exec(`DELETE FROM entries WHERE key=?`, k); err != nil {
-			return err
+		evict++
+		if seen[d]++; seen[d] == named {
+			u -= size
+			if s.pending[d] == 0 && reDigest.MatchString(d) {
+				os.Remove(filepath.Join(s.dir, blobsDir, d))
+			}
 		}
-		if u, err = s.usage(); err != nil {
-			return err
-		}
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM entries WHERE key IN (SELECT key `+lru+` LIMIT ?)`, evict); err != nil {
+		return err
 	}
 	s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`) // the WAL counts against the limit too
 	return s.dropUnnamed(nil)
@@ -345,6 +375,7 @@ func (s *store) makeRoom(n, max int64) error {
 func (s *store) evictIdle(now time.Time, days int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	days = min(days, 36500) // budgets.Parse's own bound: a time.Duration holds 292 years
 	if _, err := s.db.Exec(`DELETE FROM entries WHERE used_at < ?`, now.Add(-time.Duration(days)*24*time.Hour).UnixMilli()); err != nil {
 		return err
 	}
@@ -381,7 +412,8 @@ func (s *store) insert(r row, task string, now time.Time) error {
 	return tx.Commit()
 }
 
-// wipe is a purge's delete: every row, blob, temp file and the checksum database state. The day's fill bytes stay.
+// wipe is a purge's delete: every row, blob, temp file and the checksum database state, and last the sumdb_security
+// stop. The day's fill bytes stay.
 func (s *store) wipe() (rows int64, err error) {
 	res, err := s.db.Exec(`DELETE FROM entries`)
 	if err != nil {
@@ -392,6 +424,9 @@ func (s *store) wipe() (rows int64, err error) {
 		if err := emptyDir(filepath.Join(s.dir, d)); err != nil {
 			return rows, err
 		}
+	}
+	if err := os.Remove(filepath.Join(s.dir, stopFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return rows, err
 	}
 	return rows, nil
 }

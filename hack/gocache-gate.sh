@@ -32,10 +32,11 @@
 #          @latest and .info never reach go; a withdrawn version gets 404. #115: a cold go mod download with
 #          GOMAXPROCS=128 fills every file through the cache, and the proxy refuses none of its connections. A-G9:
 #          another agent's miss is its own upstream fetch and touches nothing of the first agent's store. A-G10: the
-#          task file and byte caps, the day cap and the disk reserve stop fills while go still works; eviction keeps the
-#          store under its limit and the newest entries; a write past the kernel limit as agentbox-proxy gets EDQUOT;
-#          budget.set reaches the running proxy. A-G11: no request naming a GOPRIVATE path reaches the cache path, the
-#          checksum client or the upstream. A-G12: agent.remove deletes the store;
+#          task file and byte caps, the day cap and the disk reserve stop fills while go still works; six misses at once
+#          fill no more than the file cap; eviction keeps the store under its limit and the newest entries; a write past
+#          the kernel limit as agentbox-proxy gets EDQUOT; after budget.set lowers the limit below what the store holds,
+#          the next miss evicts and fills; budget.set reaches the running proxy. A-G11: no request naming a GOPRIVATE
+#          path reaches the cache path, the checksum client or the upstream. A-G12: agent.remove deletes the store;
 #          cache.purge empties one agent's only; a proxy killed mid-fill leaves no temp file, orphan blob or row without
 #          blob; a revoked task's fill inserts no row. A-G13: agentboxd, auditd, the proxy, keys and git run one more
 #          seccomp filter than their units give; BTRFS_IOC_SUBVOL_CREATE gets EOPNOTSUPP under it as agentbox-proxy,
@@ -506,13 +507,17 @@ check "A-G12 cache.purge{$A2} on the running proxy empties $A2's store, audited,
   $B cache purge --agent $A2 >/dev/null && [ "$(store $A2)" = "0 0 0" ] &&
   arec INTENT name=cache.purge | grep -q $A2 && arec CACHE event=purge agent=$A2 producer=proxy | grep -q . &&
   task $A1 "curl -sf -o /dev/null http://127.0.0.1:8083/example.com/w/m03/@v/v1.0.0.zip" && T=$(cat $G/last) && [ -z "$(arec CACHE event=fill task=$T)" ]'
-ctl "slow?ms=4000&rate=0"
+# a fill makes room before its first byte, so its temp file exists from the reply's headers to its end: the replies end
+# slowly (the pseudo zip's few hundred bytes at 100 B/s, m41's 97 KiB at 16 KiB/s), and the kill and the stop land
+# while it exists
+ctl "slow?ms=0&rate=100"
 rm -f $G/last
 task $A1 'curl -s -o /dev/null -m 30 http://127.0.0.1:8083/example.com/pseudo/@v/v0.0.0-20260101000000-abcdefabcdef.zip; true' >/dev/null &
 tp=$!; for i in $(seq 100); do ls $C/$A1/tmp 2>/dev/null | grep -q . && break; sleep 0.1; done
 pp=$(systemctl show -P MainPID agentbox-proxy.service); systemctl kill -s KILL agentbox-proxy.service
 for i in $(seq 100); do q=$(systemctl show -P MainPID agentbox-proxy.service); [ "$q" != 0 ] && [ "$q" != "$pp" ] && systemctl is-active -q agentbox-proxy.service && break; sleep 0.1; done; wait $tp
 check "A-G12 the proxy killed mid-fill: after its restart no temp file, no orphan blob and no row without a blob" 'sleep 1 && consistent $A1'
+ctl "slow?ms=0&rate=16384"
 rm -f $WS/$A2/started $G/last
 task $A2 'touch /workspace/started; curl -s -o /dev/null -m 30 http://127.0.0.1:8083/example.com/w/m41/@v/v1.0.0.zip; true' >/dev/null &
 tp=$!; for i in $(seq 100); do ls $C/$A2/tmp 2>/dev/null | grep -q . && break; sleep 0.1; done; T=$(cat $G/last)
@@ -538,6 +543,12 @@ printf 'cache.task_fill_max_files = 3\n' | $B budget set >/dev/null
 task $A5 'for i in $(seq -w 41 46); do curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/example.com/w/m$i/@v/v1.0.0.mod; done' > $G/c10; T=$(cat $G/last); cat $G/c10
 check "A-G10 past cache.task_fill_max_files (3) new misses get 404, with no proxy restart since budget.set" '[ "$(head -3 $G/c10 | grep -cx 200)" = 3 ] && [ "$(tail -3 $G/c10 | grep -cx 404)" = 3 ] &&
   [ "$(arec CACHE event=fill task=$T | wc -l)" = 3 ] && [ "$(systemctl show -P MainPID agentbox-proxy.service)" = "$P0" ]'
+# the caps count the fills in flight (#365): six misses at once, with the upstream slowed so all six are in flight
+ctl "slow?ms=300&rate=0"
+task $A5 'for i in $(seq 52 57); do curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/example.com/w/m$i/@v/v1.0.0.mod & done; wait' > $G/c10p; T=$(cat $G/last); cat $G/c10p
+ctl "slow?ms=0&rate=0"
+check "A-G10 six misses at once past cache.task_fill_max_files (3): three fill, three get 404" '[ "$(grep -cx 200 $G/c10p)" = 3 ] &&
+  [ "$(grep -cx 404 $G/c10p)" = 3 ] && [ "$(arec CACHE event=fill task=$T | wc -l)" = 3 ]'
 cp -r $K/fixture $WS/$A5/fx && chown -R ag-$A5:ag-$A5 $WS/$A5/fx
 check "  ... and go test still passes, over CONNECT" 'task $A5 "cd fx && go test ./... 2>&1" | grep -q "^ok[[:space:]]*example.com/fx"'
 # the byte cap (#317): a task's first fill may pass it, and none after; two modules no earlier check stored for this agent
@@ -562,6 +573,14 @@ k={r[0] for r in c.execute(\"select key from entries\")}; print(u, len(k))
 sys.exit(not (u <= 4194304 and \"go:example.com/w/m64@v1.0.0.zip\" in k and \"go:example.com/w/m01@v1.0.0.zip\" not in k))"'
 check "A-G10 a direct write past the kernel limit as agentbox-proxy gets EDQUOT" '
   ! setpriv --reuid agentbox-proxy --regid agentbox-proxy --clear-groups dd if=/dev/urandom of=$C/$A4/tmp/big bs=1M count=8 conv=fsync 2> $G/dq; cat $G/dq; grep -q "Disk quota exceeded" $G/dq; rm -f $C/$A4/tmp/big'
+# budget.set below what the store holds (#365): the kernel limit then refuses every write in the store, so the next
+# fill must evict before its first byte, and free blobs before it writes the index
+sbytes() { python3 -c "import os; print(sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(\"$C/$1\") for f in fs))"; }
+u0=$(sbytes $A4); printf 'cache.agent_max_bytes = 2097152\n' | $B budget set >/dev/null
+task $A4 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/example.com/w/m01/@v/v1.0.0.zip' > $G/c10m; T=$(cat $G/last); echo "store $u0 bytes before"; cat $G/c10m
+check "A-G10 after budget.set lowers cache.agent_max_bytes below what the store holds, the next miss evicts, fills, and leaves the store under the new limit" '
+  [ "$u0" -gt 2097152 ] && grep -qx 200 $G/c10m && arec CACHE event=fill task=$T | grep -q "example.com/w/m01@v1.0.0.zip" &&
+  consistent $A4 && u=$(sbytes $A4) && echo "store $u bytes after" && [ "$u" -le 2097152 ]'
 : | $B budget set >/dev/null
 
 # --- C-G3: the proxy's refusals, as a task's clients see them (gc: 50 entries, no deputy host) ---
