@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -455,6 +456,27 @@ func noObjects(t *testing.T, repo, ref, label string) {
 	}
 }
 
+// denyRecord waits for the DENY record of what that the service sends auditd, and fails t unless auditd's schema check
+// passes it.
+func denyRecord(t *testing.T, b *httpBox, what string) {
+	t.Helper()
+	for range 100 {
+		for _, r := range b.audit.seen("type", "DENY") {
+			if r["what"] == what {
+				rec := maps.Clone(r)
+				delete(rec, "type") // as auditd checks it
+				raw, _ := json.Marshal(rec)
+				if err := ops.CheckDenyRecord("DENY", raw); err != nil || r["by"] != "git" || r["task"] != b.t.id {
+					t.Errorf("the DENY for %s: %v: %s", what, err, raw)
+				}
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Errorf("no DENY record for %s", what)
+}
+
 // forwarder registers a task as rootd does, and returns the URL of a task forwarder to its git.sock: the path a task's
 // git takes.
 func forwarder(t *testing.T, b *httpBox) string {
@@ -522,6 +544,7 @@ func TestServePushCap(t *testing.T) {
 		d.What != "body_bytes" || d.Limit == nil || *d.Limit != b.s.MaxPush+spoolSlack {
 		t.Errorf("a fetch body over the spool limit: %d %q", r.StatusCode, r.Header.Get(ops.DenialHeaderName))
 	}
+	denyRecord(t, b, "body_bytes")
 }
 
 // A push body that ends before its Content-Length never reaches http-backend, which would wait for the rest without
@@ -612,6 +635,7 @@ func TestServeGzipPush(t *testing.T) {
 	if !strings.HasPrefix(out, "agentbox CAP_REACHED: ") {
 		t.Fatalf("refusal body %q", out)
 	}
+	denyRecord(t, b, "decoded_bytes")
 	if _, err := gitTry(repo, nil, "rev-parse", "-q", "--verify", "refs/heads/agent/claude/bomb"); err == nil {
 		t.Fatal("the push past the cap was stored")
 	}
