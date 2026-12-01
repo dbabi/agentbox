@@ -576,11 +576,15 @@ check "#90 attach --cli codex -- exec: the session's requests reach the vendor t
   at $G/at2 --cli codex -- exec --skip-git-repo-check "say hi" </dev/null; cat $G/at2; uplog > $G/lat2; cat $G/lat2; ses > $G/s2
   grep -qF "[agentbox] session ended; token scan: clean, tasks may start" $G/at2 && [ "$(cat $G/s2)" != "$(cat $G/s1)" ] &&
   grep -q "\"path\":\"/v1/responses\"" $G/lat2 && ! grep -v "\"auth\":\"ok:$FO\"" $G/lat2 | grep -q . && llm "$(cat $G/s2)"'
+# /exit ends Claude Code; a second Ctrl-C only counts within about a second of the first
 check "#90 an interactive Claude turn, typed into the session's terminal, reaches the vendor through keys with no refusal" '
-  { sleep 12; printf "say hi"; sleep 1; printf "\r"; sleep 30; for i in 1 2 3; do printf "\003"; sleep 1; done; sleep 5; } | at $G/at3 --cli claude
-  tail -c 3000 $G/at3 | cat -v; uplog > $G/lat3; cat $G/lat3; ses > $G/s3
+  { sleep 12; printf "say hi"; sleep 1; printf "\r"; sleep 30; printf "/exit"; sleep 1; printf "\r"; sleep 5; printf "\003"; sleep 0.3; printf "\003"; sleep 5; } |
+    at $G/at3 --cli claude; tail -c 3000 $G/at3 | cat -v; uplog > $G/lat3; cat $G/lat3; ses > $G/s3
   grep -qF "[agentbox] session ended" $G/at3 && [ "$(cat $G/s3)" != "$(cat $G/s2)" ] && grep -q "\"path\":\"/v1/messages\"" $G/lat3 &&
   ! grep -v "\"auth\":\"ok:$F1\"" $G/lat3 | grep -q . && ! grep -q "\"authorization\":true" $G/lat3 && llm "$(cat $G/s3)"'
+# a session that is still running blocks the next attach: stop it, so its failure above is the only one
+systemctl --user -M ag-ks@ stop "agentbox-attach-$(cat $G/s3).service" 2>/dev/null || :
+for i in $(seq 100); do $B attach status | grep -q "\"agent\":\"ks\"" || break; sleep 0.2; done
 # a bash session: what it reaches, then the brokers restart under it
 cat > $G/at-in <<'IN'
 cd /workspace/.at
