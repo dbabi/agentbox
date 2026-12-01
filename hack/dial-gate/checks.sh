@@ -68,6 +68,10 @@ post() { rm -f $WS/dg/.dg-out; $A task new --agent dg --cli sh --deadline 5m < $
     [ $((i % 10)) != 0 ] || ! ended "$t" || [ -e $WS/dg/.dg-out ] || { echo "task $t ended with no result" >&2; return 1; }; sleep 0.2; done
   i=0; until ended "$t"; do i=$((i+1)); [ $i -lt 150 ] || break; sleep 0.2; done
   cat $WS/dg/.dg-out; }
+# hookalerts: the resolve hook alerts in ntfy's cache since setup planted the gate's hook (#297). A health run
+# (systemctl start agentbox-health.service) runs fwcheck --repair, and never alongside the timer's own run.
+hookalerts() { python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True)
+print(c.execute("select count(*) from messages where topic=? and title=? and time>=?", ("agentbox-alerts", "agentbox: resolve hook", int(sys.argv[1]))).fetchone()[0])' "$(cat $D/hook-t0)"; }
 # resets: the packets that reached 192.88.96.3:443, where nothing listens: a dialer's SYN there gets a reset
 resets() { ip netns exec dg-up nft list chain inet dg input | sed -n 's/.*counter packets \([0-9]*\) .*/\1/p'; }
 # secs T MIN MAX: MIN <= T <= MAX, in seconds
@@ -123,6 +127,12 @@ EOF
   mkdir -p /run/systemd/resolve.hook /run/systemd/resolved.conf.d
   printf '[Resolve]\nDNS=127.0.0.153\nDomains=~.\n' > /run/systemd/resolved.conf.d/90-dial-gate.conf
   systemctl restart systemd-resolved.service
+  # #297: fwcheck --repair alerts on a resolve hook that is not systemd's own; the box's own hooks raise none
+  note "resolve hooks before the gate's: $(ls -A /run/systemd/resolve.hook | tr '\n' ' ')"
+  check "a health run raises no resolve hook alert for the box's own hooks" '
+    systemctl start agentbox-health.service && mark && systemctl start agentbox-health.service &&
+    [ ! -e /run/agentbox-alerts/resolve-hook ] && ! logs agentbox-health.service | grep -F "ALERT: resolve hook"'
+  date +%s > $D/hook-t0
   # gate-dns answers *.dial.test and relays everything else to slirp's DNS; resolved uses only it for this boot. Its hook
   # answers hook.dial.test with 192.88.96.1, where an upstream listens; DNS has 192.88.96.2 for that name.
   dgdns -hook $HOOK -hook-a hook.dial.test=192.88.96.1
@@ -206,8 +216,17 @@ main)
   check "  ... rootd's detail names the hook" 'den hook.dial.test "from_hook (answers [192.88.96.1])"'
   check "  ... resolved asked the hook, and never asked DNS" 'q=$(logs dg-dns.service); echo "$q" | grep -q " hook hook.dial.test$" && ! echo "$q" | grep -q "query hook.dial.test$"'
   check "  ... and no upstream saw a connection" '! up_log | grep -q "^accept"'
+  # #297: the health timer's fwcheck --repair alerts on the gate's hook once, however many runs see it. Both runs below
+  # start after the plant: a timer run that one of them joins started seconds ago, and setup planted the hook minutes ago.
+  check "fwcheck --repair alerts on the gate's hook: two more health runs name it, and ntfy got one resolve hook alert in all" '
+    systemctl start agentbox-health.service && systemctl start agentbox-health.service && sleep 1 &&
+    [ "$(journalctl -u agentbox-health.service --since "@$(cat $D/hook-t0)" -o cat | grep -F "ALERT: resolve hooks the box does not expect" | grep -cF "[\"dial-gate\"]")" -ge 2 ] &&
+    i=0 && until [ "$(hookalerts)" -ge 1 ]; do i=$((i+1)); [ $i -lt 20 ] || exit 1; sleep 1; done && [ "$(hookalerts)" = 1 ]'
   rm -f $HOOK
   check "with the hook gone, the same name resolves over DNS, and a GET reaches DNS's 192.88.96.2" '[ "$(pget https://hook.dial.test/)" = "status 200 pinned 192.88.96.2:443" ]'
+  check "  ... and a health run raises no resolve hook alert, and fwcheck clears the condition" '
+    systemctl start agentbox-health.service && mark && systemctl start agentbox-health.service &&
+    [ ! -e /run/agentbox-alerts/resolve-hook ] && ! logs agentbox-health.service | grep -F "ALERT: resolve hook" && [ "$(hookalerts)" = 1 ]'
 
   echo "== pinned dialing: rootd's addresses, in order, and nothing else"
   mark

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,15 +43,17 @@ func cmdFW(args []string) error {
 
 // cmdFWCheck is fwcheck: every ExecStartPre=+ of a unit that needs the firewall, and agentbox-health.service with
 // --repair, which alerts and restarts agentbox-firewall.service (Requires= restarts rootd, the brokers and the agents),
-// then starts the units that an earlier failed load stopped.
+// then starts the units that an earlier failed load stopped. --repair also alerts on a resolve hook the box does not
+// expect (#297).
 func cmdFWCheck(args []string) error {
 	fs := flag.NewFlagSet("fwcheck", flag.ContinueOnError)
-	repair := fs.Bool("repair", false, "on a mismatch or a failed agentbox-firewall.service: alert, restart it, start the units that need it, check again")
+	repair := fs.Bool("repair", false, "on a mismatch or a failed agentbox-firewall.service: alert, restart it, start the units that need it, check again; alert on a resolve hook the box does not expect")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	bad, err := fwCheck()
 	if *repair {
+		checkResolveHooks()
 		// a failed load stopped every unit that Requires= the firewall; a table that checks out would leave them down (#218)
 		if _, e := systemctl("is-failed", "--quiet", "agentbox-firewall.service"); e == nil {
 			bad = append(bad, "agentbox-firewall.service failed")
@@ -107,6 +110,35 @@ var fwCheck = func() ([]string, error) {
 }
 
 var systemctl = func(args ...string) ([]byte, error) { return exec.Command("systemctl", args...).CombinedOutput() }
+
+// resolveHookDir holds systemd 259's resolve hooks: resolved asks the service behind each socket there before DNS
+// (#145). A var so tests can stand in for the box.
+var resolveHookDir = "/run/systemd/resolve.hook"
+
+// shortcut: names only, so a hook bound under one of these names passes; check the socket's owner if that matters.
+var stockHooks = []string{"io.systemd.Network", "io.systemd.Machine"} // networkd's and machined's
+
+// checkResolveHooks alerts once while resolveHookDir holds anything but the stock hooks (#297). A hook never restarts
+// the firewall: rootd refuses hook answers for the brokers (#145), and the rest of the box is the human's call.
+func checkResolveHooks() {
+	ents, err := os.ReadDir(resolveHookDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "agentbox: resolve hooks not checked: %v\n", err)
+		return
+	}
+	var odd []string
+	for _, e := range ents {
+		if !slices.Contains(stockHooks, e.Name()) {
+			odd = append(odd, e.Name())
+		}
+	}
+	if len(odd) == 0 {
+		alertClear("resolve-hook")
+		return
+	}
+	fmt.Fprintf(os.Stderr, "agentbox: ALERT: resolve hooks the box does not expect in %s: %q\n", resolveHookDir, odd)
+	alert("resolve-hook", "agentbox: resolve hook", "a resolve hook the box does not expect is in /run/systemd/resolve.hook/: programs other than the brokers take its answers in place of DNS. journalctl -u agentbox-health.service names it")
+}
 
 // alertDir holds one empty file per standing condition whose alert went out or was queued. It is on tmpfs, so each
 // boot alerts again.

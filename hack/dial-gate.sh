@@ -14,9 +14,11 @@
 #          link, or under a prefix the router announces off-link), an address a second LAN router routes (IPv4 and
 #          IPv6), 192.168.x, NAT64-wrapped 192.168.x, the box's own or
 #          an on-link IPv4 inside a NAT64 address, 240.0.0.1, when only /etc/hosts names it, and when a systemd 259
-#          resolve hook answers it; rootd reads the box's addresses at each resolution. A broker uid under the broker
-#          units' sandbox dials only rootd's addresses, in order, within one 10 s budget, with SNI, the certificate check
-#          and Host on the name; never the /etc/hosts answer, no lookup (the keys drop counters stay still), no redirect.
+#          resolve hook answers it; rootd reads the box's addresses at each resolution. The health timer's fwcheck
+#          sends one ntfy alert for that hook over two runs, none for systemd's own hooks, and none once it is gone
+#          (#297). A broker uid under the broker units' sandbox dials only rootd's addresses, in order, within one
+#          10 s budget, with SNI, the certificate check and Host on the name; never the /etc/hosts answer, no lookup
+#          (the keys drop counters stay still), no redirect.
 #          A dial to an address in no set (a stand-in rootd's answer) fails timeout after the budget: nft drops it (#290).
 #          The real units too (#296): a sh task's model request through the release's agentbox-keys, with
 #          api.anthropic.com answering a reset then a good address, only IPv6, a dropped SYN (KEYS_UPSTREAM{timeout}
