@@ -6,6 +6,7 @@ package ntfy
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,13 +37,14 @@ const (
 	TmpfilesPath = sockets.NtfyTmpfiles
 	Socket       = "/run/ntfy/ntfy.sock"
 	TokenPath    = "/var/lib/agentbox/control/ntfy/notify.token"
+	TopicPath    = "/var/lib/agentbox/control/ntfy/alerts.topic" // the box's alert topic, root-only like the token
 	authFile     = "/var/lib/ntfy/user.db"
 	agentboxBin  = "/var/lib/agentbox/current/bin/agentbox"
 )
 
 // ServerYML is /etc/ntfy/server.yml. listen-http "-" turns off ntfy's default :80 on every interface; deny-all needs
 // auth-file to mean anything; upstream-base-url (the iOS push relay, which gets only SHA-256(base-url/topic) and the
-// message id) needs base-url, or ntfy refuses to start.
+// message id, and publishes them openly: hence alertPrefix) needs base-url, or ntfy refuses to start.
 func ServerYML(baseURL string) string {
 	return `# Written by agentbox-reconcile (ARCHITECTURE.md §2); local edits are replaced at the next boot.
 base-url: "` + baseURL + `"
@@ -57,7 +60,7 @@ upstream-base-url: "https://ntfy.sh"
 
 // BaseURL is the tailscale serve URL that fronts 127.0.0.1:43200 (§5.4 Origin isolation: ntfy on --https=8443).
 // shortcut: the box's hostname stands in for <box>.<tailnet>.ts.net until rootd writes the serve config (weeks 9-10);
-// only the iOS push upstream hash depends on it.
+// only the iOS push upstream hash depends on it. Neither name is a secret (a ts.net name is in public CT logs).
 func BaseURL(host string) string { return "https://" + host + ":8443" }
 
 // tmpfiles: the ntfy dirs of the socket inventory (§2.1); the setgid /run/ntfy gives the socket its group.
@@ -65,7 +68,8 @@ var tmpfiles = "# Written by agentbox-reconcile (ARCHITECTURE.md §2).\n" + sock
 
 // dropIn: the packaged unit orders only After=network.target, so without it ntfy starts outside the firewall gate.
 // It starts after rootd's READY=1 too, which waits for the refill its fwcheck compares (§6.1, #220). No start limit,
-// as rootd's own unit: systemd's default (5 starts in 10 s) left ntfy failed after six rootd restarts (#257).
+// as rootd's own unit: systemd's default (5 starts in 10 s) left ntfy failed after six rootd restarts (#257). The
+// packaged unit has no file-system sandbox either, so the drop-in adds the one fwcheck checks (sandbox, #220).
 const dropIn = `# Written by agentbox-reconcile (ARCHITECTURE.md §2).
 [Unit]
 Requires=agentbox-firewall.service agentbox-rootd.service
@@ -77,6 +81,13 @@ StartLimitIntervalSec=0
 ExecStartPre=+` + agentboxBin + ` fwcheck
 # with no start limit, a failing ntfy restarts every 2 s, not every 100 ms
 RestartSec=2s
+# _ntfy writes only its state (a subvolume with its own limit) and its socket dir; /tmp and /var/tmp are a private
+# tmpfs, not the host's /var/tmp on the pool. fwcheck fails without these.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ntfy /run/ntfy
+PrivateTmp=disconnected
+ProtectHome=yes
+NoNewPrivileges=yes
 `
 
 func run(name string, args ...string) ([]byte, error) {
@@ -153,13 +164,16 @@ func Setup() error {
 
 // ntfyCLI runs the ntfy CLI as _ntfy, so user.db stays owned by the uid that serves it.
 func ntfyCLI(env []string, args ...string) ([]byte, error) {
-	return ntfyRun(append([]string{"env"}, append(env, append([]string{"ntfy"}, args...)...)...)...)
+	return ntfyRun(env, append([]string{"ntfy"}, args...)...)
 }
 
-func ntfyRun(args ...string) ([]byte, error) {
+// ntfyRun runs args as _ntfy with env added to its environment: runuser keeps it (all but HOME, SHELL, USER and
+// LOGNAME), and only its uid can read it in /proc. A secret never goes in args, which any uid can read and the error
+// repeats (#220).
+func ntfyRun(env []string, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
 	c := exec.Command("runuser", append([]string{"-u", User, "--"}, args...)...)
-	c.Env = append(os.Environ(), "LC_ALL=C")
+	c.Env = append(append(os.Environ(), "LC_ALL=C"), env...)
 	c.Stderr = &stderr
 	c.Dir = "/"
 	out, err := c.Output()
@@ -171,13 +185,50 @@ func ntfyRun(args ...string) ([]byte, error) {
 
 var tokenRE = regexp.MustCompile(`\btk_[0-9A-Za-z]{29}\b`)
 
+// tokenFileRE is a whole token file: one token and nothing else.
+var tokenFileRE = regexp.MustCompile(`^tk_[0-9A-Za-z]{29}$`)
+
+// tokenListed says the token file holds one token and nothing else, and `ntfy token list` lists that token. Publish
+// sends the whole file as the bearer token, so any other file (a list line, say) is replaced with a new token (#220).
+func tokenListed(file, list []byte) bool {
+	t := strings.TrimSpace(string(file))
+	return tokenFileRE.MatchString(t) && slices.Contains(tokenRE.FindAllString(string(list), -1), t)
+}
+
+// alertPrefix is the alert topic's fixed half, under NotifyUser's Topics. ntfy.sh publishes each alert's poll request
+// openly on SHA-256(base-url/topic), and a host name is no secret (a ts.net one is in public CT logs), so the other
+// half is: crypto/rand's Text, 26 base32 characters (128 bits, #220).
+const alertPrefix = "agentbox-alerts-"
+
+var topicRE = regexp.MustCompile(`^` + alertPrefix + `[A-Z2-7]{26}$`)
+
+// readTopic is the alert topic in path.
+func readTopic(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if t := strings.TrimSpace(string(b)); topicRE.MatchString(t) {
+		return t, nil
+	}
+	return "", fmt.Errorf("ntfy: %s holds no alert topic", path)
+}
+
+// ensureTopic keeps the alert topic in path, or writes a new one, mode 0600, if path holds none.
+func ensureTopic(path string) error {
+	if _, err := readTopic(path); err == nil {
+		return nil
+	}
+	return gens.WriteAtomic(path, []byte(alertPrefix+rand.Text()+"\n"), 0o600)
+}
+
 // setupACL gives NotifyUser write-only access to Topics and nothing else (deny-all covers everyone else), and keeps
 // one access token for it in TokenPath (root-only; agentbox-notify publishes with it over the socket).
 func setupACL() error {
 	// the CLI refuses a missing auth-file ("start the server at least once"); an empty one gets the schema. ntfy
 	// must not serve before its ACLs exist, so create it here.
 	if _, err := os.Stat(authFile); errors.Is(err, os.ErrNotExist) {
-		if _, err := ntfyRun("touch", authFile); err != nil {
+		if _, err := ntfyRun(nil, "touch", authFile); err != nil {
 			return err
 		}
 	}
@@ -205,12 +256,18 @@ func setupACL() error {
 	if _, err := ntfyCLI(nil, "access", cfg, NotifyUser, Topics, "write-only"); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(TokenPath), 0o700); err != nil {
+		return err
+	}
+	if err := ensureTopic(TopicPath); err != nil {
+		return err
+	}
 	tok, _ := os.ReadFile(TokenPath)
 	list, err := ntfyCLI(nil, "token", cfg, "list", NotifyUser)
 	if err != nil && !strings.Contains(err.Error(), "no tokens") {
 		return err
 	}
-	if t := strings.TrimSpace(string(tok)); t != "" && tokenRE.MatchString(t) && strings.Contains(string(list), t) {
+	if tokenListed(tok, list) {
 		return nil
 	}
 	out, err = ntfyCLI(nil, "token", cfg, "add", NotifyUser)
@@ -221,22 +278,28 @@ func setupACL() error {
 	if t == nil {
 		return fmt.Errorf("ntfy token add printed no token: %q", out)
 	}
-	if err := os.MkdirAll(filepath.Dir(TokenPath), 0o700); err != nil {
-		return err
-	}
 	_, err = writeIfChanged(TokenPath, string(t)+"\n", 0o600)
 	return err
 }
 
-// CheckUser is fwcheck's ntfy assertion (§6.1): the unit runs as _ntfy, the uid the ruleset names, and a running
-// ntfy has exactly that uid. Anything else fails closed, so a packaging change can't leave ntfy unconfined.
+// sandbox is the drop-in's file-system sandbox as `systemctl show` names it. fwcheck fails without each value, so a
+// package or drop-in change can't weaken it (Debian's later unit sets PrivateTmp=yes, the host's /var/tmp, #220).
+var sandbox = []struct{ prop, want string }{{"ProtectSystem", "strict"}, {"ReadWritePaths", "/var/lib/ntfy /run/ntfy"},
+	{"PrivateTmpEx", "disconnected"}, {"ProtectHome", "yes"}, {"NoNewPrivileges", "yes"}}
+
+// CheckUser is fwcheck's ntfy assertion (§6.1): the unit runs as _ntfy, the uid the ruleset names, in its sandbox, and
+// a running ntfy has exactly that uid. Anything else fails closed, so a packaging change can't leave ntfy unconfined.
 func CheckUser() error {
-	out, err := run("systemctl", "show", "-P", "User", Unit)
+	args := []string{"show", "-p", "User"}
+	for _, s := range sandbox {
+		args = append(args, "-p", s.prop)
+	}
+	out, err := run("systemctl", append(args, Unit)...)
 	if err != nil {
 		return err
 	}
-	if u := strings.TrimSpace(string(out)); u != User {
-		return fmt.Errorf("fwcheck: %s runs as user %q, not %s", Unit, u, User)
+	if err := checkUnit(string(out)); err != nil {
+		return err
 	}
 	u, err := user.Lookup(User)
 	if err != nil {
@@ -254,6 +317,25 @@ func CheckUser() error {
 		st, err := os.ReadFile("/proc/" + pid + "/status")
 		return string(st), err
 	}, u.Uid, 10, 100*time.Millisecond)
+}
+
+// checkUnit checks the unit's user and sandbox in `systemctl show -p User -p <prop> ...` output. systemctl prints an
+// empty property it was asked for, and no line for one its systemd doesn't have: either fails.
+func checkUnit(show string) error {
+	p := map[string]string{}
+	for _, l := range strings.Split(show, "\n") {
+		k, v, _ := strings.Cut(l, "=")
+		p[k] = v
+	}
+	if p["User"] != User {
+		return fmt.Errorf("fwcheck: %s runs as user %q, not %s", Unit, p["User"], User)
+	}
+	for _, s := range sandbox {
+		if p[s.prop] != s.want {
+			return fmt.Errorf("fwcheck: %s has %s=%s, not %s", Unit, s.prop, p[s.prop], s.want)
+		}
+	}
+	return nil
 }
 
 // settleUID checks one process's uids, again up to tries times: systemd forks ntfy as root and drops to _ntfy just
@@ -290,8 +372,14 @@ func checkStatusUID(status, uid string) error {
 	return errors.New("fwcheck: no Uid line in ntfy's /proc status")
 }
 
-// AlertTopic is where box alerts go (§4.2's token-scan hit, and later alerts).
-const AlertTopic = "agentbox-alerts"
+// Alert publishes one box alert (§4.2's token-scan hit, and later alerts) on the topic in topicPath (TopicPath).
+func Alert(sock, tokenPath, topicPath, title, msg string) error {
+	topic, err := readTopic(topicPath)
+	if err != nil {
+		return err
+	}
+	return Publish(sock, tokenPath, topic, title, msg)
+}
 
 // Publish posts one message to topic on ntfy's Unix socket with NotifyUser's token. The caller must reach the socket
 // (root, or the agentbox-notify group).

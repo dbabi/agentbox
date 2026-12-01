@@ -65,7 +65,7 @@ func cmdRootd(args []string) error {
 		}
 	}
 	cfg.Alert = func(title, msg string) error {
-		return ntfy.Publish(ntfy.Socket, ntfy.TokenPath, ntfy.AlertTopic, title, msg)
+		return ntfy.Alert(ntfy.Socket, ntfy.TokenPath, ntfy.TopicPath, title, msg)
 	}
 	return rootd.Run(cfg)
 }

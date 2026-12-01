@@ -144,9 +144,9 @@ func checkResolveHooks() {
 // boot alerts again.
 var alertDir = "/run/agentbox-alerts"
 
-// alertSock and alertToken are ntfy's socket and agentbox's token for it, and alertDB the rootd.db whose outbox takes
-// an alert ntfy doesn't; tests point them at a stand-in.
-var alertSock, alertToken, alertDB = ntfy.Socket, ntfy.TokenPath, fw.RootdDB
+// alertSock, alertToken and alertTopic are ntfy's socket, agentbox's token for it and the file with the box's alert
+// topic, and alertDB the rootd.db whose outbox takes an alert ntfy doesn't; tests point them at a stand-in.
+var alertSock, alertToken, alertTopic, alertDB = ntfy.Socket, ntfy.TokenPath, ntfy.TopicPath, fw.RootdDB
 
 // alert sends an ALERT on to the human through ntfy, as rootd does, with fixed text: the caller printed the details
 // for the journal. A keyed alert names a condition the 50 s health timer sees at each run: it goes out once, and again
@@ -159,7 +159,7 @@ func alert(key, title, msg string) {
 			return
 		}
 	}
-	if err := ntfy.Publish(alertSock, alertToken, ntfy.AlertTopic, title, msg); err == nil {
+	if err := ntfy.Alert(alertSock, alertToken, alertTopic, title, msg); err == nil {
 		fmt.Fprintln(os.Stderr, "agentbox: alert sent:", msg)
 	} else if qerr := queueAlert(title, msg); qerr == nil {
 		fmt.Fprintf(os.Stderr, "agentbox: alert not sent: %v; queued for rootd to send: %s\n", err, msg)

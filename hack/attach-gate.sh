@@ -226,8 +226,8 @@ check "  ... the block names notes.json, the packfile git gc wrote, a loose obje
   B=$B sh /tmp/gate-blocked.sh token_in_workspace && grep -q "notes.json" /tmp/gate-st && grep -q "\.git/objects/pack/pack-[0-9a-f]*\.pack" /tmp/gate-st &&
   grep -q "\.git/objects/[0-9a-f][0-9a-f]/" /tmp/gate-st && grep -q "mid.json" /tmp/gate-st && ! grep -qF "$TOK" /tmp/gate-st && ! grep -qF "$MID" /tmp/gate-st &&
   ! journalctl -b -o cat | grep -qF -e "$TOK" -e "$MID" && ! grep -rqF -e "$TOK" -e "$MID" /var/lib/agentbox/audit'
-check "  ... an ntfy alert went out on agentbox-alerts" 'sent ".* hold a session-home token" &&
-  python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\",uri=True); sys.exit(0 if c.execute(\"select count(*) from messages where topic=\x27agentbox-alerts\x27 and message like \x27%token%\x27\").fetchone()[0] else 1)"'
+check "  ... an ntfy alert went out on the alert topic" 'sent ".* hold a session-home token" &&
+  python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\",uri=True); sys.exit(0 if c.execute(\"select count(*) from messages where topic=\x27$(cat /var/lib/agentbox/control/ntfy/alerts.topic)\x27 and message like \x27%token%\x27\").fetchone()[0] else 1)"'
 check "  ... a later attach is refused while the block stands" '! attach --cli bash </dev/null >/tmp/gate-a4 2>&1 && grep -q "not cleared" /tmp/gate-a4'
 check "rescan keeps the block while the token is in the workspace" '$B attach rescan --agent at | grep -q "\"blocked\":true"'
 as rm -f $W/notes.json $W/mid.json
