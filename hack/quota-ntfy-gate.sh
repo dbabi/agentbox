@@ -9,7 +9,8 @@
 #          control state and generations outside it, the CAS cap; reconcile is idempotent. 1 GiB written outside 2/0
 #          lowers its limit by 1 GiB at the next reconcile, and removing it gives the space back at rootd's next check
 #          (#209). An agent-data writer at its 1/N quota gets EDQUOT while system state keeps writing; so does a writer
-#          that fills 2/0 itself (its limit lowered for the test), and the next reconcile restores the limit.
+#          that fills 2/0 itself (its limit lowered for the test), and the next reconcile restores the limit. ntfy's
+#          own subvolume is outside 2/0 with a 256 MiB limit of its own, and _ntfy filling it gets EDQUOT (#220).
 # ntfy     ntfy is up behind the release's agentbox-firewall.service. The gate enables the shipped agent stand-in
 #          (agentbox-agent-stub.service: Requires= the firewall and rootd, ExecStartPre=+fwcheck, as an agent's user@
 #          drop-in) and reboots: ntfy runs as _ntfy from the packaged unit with the drop-in, ss shows only its Unix
@@ -19,8 +20,14 @@
 #          ntfy_dst element rootd didn't add, fwcheck fails and it can't start. With ntfy stopped, the alert of a
 #          `fwcheck --repair` waits in rootd.db's outbox, through the rootd restart the repair makes, and reaches ntfy
 #          once ntfy is back (#220). ntfy has no start limit: after 8 rootd restarts in a row, the first 6 within 10 s,
-#          it is up, and an alert queued in rootd.db after them reaches it (#257).
-# PASS/FAIL lines go to .vm/quota-ntfy-gate.txt, command output to .vm/quota-ntfy-gate.log; exit 1 on any FAIL.
+#          it is up, and an alert queued in rootd.db after them reaches it (#257). #220: alerts go to the box's own
+#          topic, agentbox-alerts- and 26 random base32 characters, root-only beside the token; reconcile keeps both,
+#          and replaces a token file that holds more than the token. The drop-in sandboxes ntfy: in its mount
+#          namespace _ntfy can't write the pool outside its own dirs, /tmp and /var/tmp are a private tmpfs, and with
+#          PrivateTmp=yes fwcheck fails. A publish reaches ntfy.sh as ntfy's own poll request, with the message id and
+#          not the text, which a stream on ntfy.sh watches for; a box that can't open that stream logs ENV for it.
+# PASS/FAIL/ENV lines go to .vm/quota-ntfy-gate.txt, command output to .vm/quota-ntfy-gate.log; exit 3 on an ENV line
+# (ntfy.sh unreachable: rerun when it answers), else 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,10 +51,10 @@ wait_boot() {
 }
 up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; }
 reboot_vm() { old=$(bootid); echo 'systemctl reboot' | root >/dev/null 2>&1 || :; wait_boot "$old" 900 || die "no SSH after reboot"; }
-# guest: run the check script on stdin as root; its PASS/FAIL lines land in OUT, a missing "fails=0" counts as a FAIL
+# guest: run the check script on stdin as root; its PASS/FAIL/ENV lines land in OUT, a missing "fails=" counts as a FAIL
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
-  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  while IFS= read -r l; do case $l in PASS*|FAIL*|ENV*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
 # The guest-side helpers every check block starts with. qg ID FIELD reads one qgroup field from btrfs's JSON.
@@ -78,6 +85,12 @@ for p in state memory cas git data data/images /srv; do case $p in /*) ;; *) p=$
 done
 for p in $M /; do check "$p (control state / the generation) is outside 2/0" '! qg "$(qid $p)" parents | tr , "\n" | grep -qx 2/0'; done
 check "cas/ max exclusive = 10% of the pool ($((S / 10)))" '[ "$(qg "$(qid $M/cas)" max_exclusive)" = $((S / 10)) ]'
+# #220: ntfy's own state stays outside 2/0, so alerts go out when 2/0 is full, and has an exclusive limit of its own
+check "#220 /var/lib/ntfy (ntfy's own subvolume) is outside 2/0, with a 256 MiB exclusive limit" '[ "$(stat -c %i /var/lib/ntfy)" = 256 ] &&
+  ! qg "$(qid /var/lib/ntfy)" parents | tr , "\n" | grep -qx 2/0 && [ "$(qg "$(qid /var/lib/ntfy)" max_exclusive)" = $((256 << 20)) ]'
+check "  ... _ntfy writing 300 MiB there gets EDQUOT" 'e=$(runuser -u _ntfy -- dd if=/dev/urandom of=/var/lib/ntfy/gate-fill bs=1M count=300 conv=fsync 2>&1)
+  echo "$e" | grep -aq "Disk quota exceeded" && [ $(stat -c %s /var/lib/ntfy/gate-fill) -le $((256 << 20)) ]'
+rm -f /var/lib/ntfy/gate-fill && btrfs filesystem sync $M
 check "reconcile is idempotent: a rerun changes no limit or parent" 'a=$(limits) && $A reconcile && [ "$(limits)" = "$a" ]'
 # #209: usage outside 2/0 comes out of 2/0's share, not out of the reserve
 mkdir -p $M/audit && L0=$(qg 2/0 max_referenced) && dd if=/dev/urandom of=$M/audit/gate-out bs=1M count=1024 conv=fsync 2>/dev/null && btrfs filesystem sync $M
@@ -121,6 +134,16 @@ for f in /etc/ntfy/server.yml /etc/tmpfiles.d/agentbox-ntfy.conf /etc/systemd/sy
   check "$f is root:root 0644" '[ "$(stat -c "%U:%G %a" $f)" = "root:root 644" ]'; done
 check "server.yml: no HTTP listener, Unix socket 0660, deny-all with an auth-file, upstream with a base-url" 'f=/etc/ntfy/server.yml; grep -qx "listen-http: \"-\"" $f && grep -qx "listen-unix: /run/ntfy/ntfy.sock" $f && grep -qx "listen-unix-mode: 0660" $f && grep -qx "auth-default-access: deny-all" $f && grep -qx "auth-file: /var/lib/ntfy/user.db" $f && grep -qx "upstream-base-url: \"https://ntfy.sh\"" $f && grep -q "^base-url: \"https://" $f'
 check "agentbox-notify group; notify token root-only" 'getent group agentbox-notify && [ "$(stat -c "%U %a" $M/control/ntfy/notify.token)" = "root 600" ]'
+check "#220 the alert topic is agentbox-alerts- and 26 random base32 characters, root-only beside the token" '[ "$(stat -c "%U %a" $M/control/ntfy)" = "root 700" ] &&
+  [ "$(stat -c "%U %a" $M/control/ntfy/alerts.topic)" = "root 600" ] && grep -Eqx "agentbox-alerts-[A-Z2-7]{26}" $M/control/ntfy/alerts.topic'
+check "  ... reconcile keeps the topic and the token" 'a=$(cat $M/control/ntfy/alerts.topic $M/control/ntfy/notify.token) && $A reconcile &&
+  [ "$(cat $M/control/ntfy/alerts.topic $M/control/ntfy/notify.token)" = "$a" ]'
+check "#220 a token file that holds a token list line, not just the token, gets a new token at the next reconcile" 'T0=$(cat $M/control/ntfy/notify.token) &&
+  echo "- $T0, never expires" > $M/control/ntfy/notify.token && $A reconcile && T1=$(cat $M/control/ntfy/notify.token) &&
+  [ "$T1" != "$T0" ] && echo "$T1" | grep -Eqx "tk_[0-9A-Za-z]{29}"'
+check "#220 the drop-in sandboxes ntfy: ProtectSystem=strict, ReadWritePaths=/var/lib/ntfy /run/ntfy, PrivateTmp=disconnected, ProtectHome, NoNewPrivileges" '
+  [ "$(systemctl show -P ProtectSystem ntfy)" = strict ] && [ "$(systemctl show -P ReadWritePaths ntfy)" = "/var/lib/ntfy /run/ntfy" ] &&
+  [ "$(systemctl show -P PrivateTmpEx ntfy)" = disconnected ] && [ "$(systemctl show -P ProtectHome ntfy)" = yes ] && [ "$(systemctl show -P NoNewPrivileges ntfy)" = yes ]'
 echo "fails=$fails"
 EOF
   # the shipped agent stand-in starts at boot, like an agent's user manager
@@ -135,6 +158,16 @@ check "ss: ntfy has no TCP or UDP listener" '! ss -Htulnp | grep -q "\"ntfy\""'
 check "ss: ntfy's only listener is /run/ntfy/ntfy.sock" '[ "$(ss -Hxlp | grep "\"ntfy\"" | awk "{print \$5}")" = /run/ntfy/ntfy.sock ]'
 check "socket dir _ntfy:agentbox-notify 2750, socket 0660 with the dir's group" '[ "$(stat -c "%U:%G %a" /run/ntfy)" = "_ntfy:agentbox-notify 2750" ] && [ "$(stat -c "%U:%G %a %F" /run/ntfy/ntfy.sock)" = "_ntfy:agentbox-notify 660 socket" ]'
 check "/var/lib/ntfy _ntfy:_ntfy 0750, user.db owned by _ntfy" '[ "$(stat -c "%U:%G %a" /var/lib/ntfy)" = "_ntfy:_ntfy 750" ] && [ "$(stat -c %U /var/lib/ntfy/user.db)" = _ntfy ]'
+# #220: ns runs a command as _ntfy in ntfy's mount namespace. $M/gate-rw is a 1777 dir on the pool, which _ntfy can
+# write outside that namespace, as it can the host's /var/tmp. The namespace's mounts go to the log.
+p=$(systemctl show -P MainPID ntfy) u=$(id -u _ntfy) g=$(id -g _ntfy)
+ns() { nsenter -t $p -m -S $u -G $g -- "$@"; }
+mkdir -m 1777 $M/gate-rw; nsenter -t $p -m cat /proc/self/mountinfo | sed "s/^/ntfy mountinfo: /"
+check "#220 in ntfy's mount namespace the pool is read-only: _ntfy can't write a 1777 dir there that it writes outside" '[ "$p" -gt 0 ] &&
+  runuser -u _ntfy -- touch $M/gate-rw/host && ! ns touch $M/gate-rw/ns 2>/tmp/gate-ns.err && grep -q "Read-only file system" /tmp/gate-ns.err && [ ! -e $M/gate-rw/ns ]'
+check "  ... it writes its own state dir, and /tmp and /var/tmp are a private tmpfs, not the host's" 'ns touch /var/lib/ntfy/gate-ns /tmp/gate-ns /var/tmp/gate-ns 2>>/tmp/gate-ns.err &&
+  [ ! -e /tmp/gate-ns ] && [ ! -e /var/tmp/gate-ns ] && [ "$(nsenter -t $p -m stat -f -c %T /tmp)" = tmpfs ] && [ "$(nsenter -t $p -m stat -f -c %T /var/tmp)" = tmpfs ]'
+sed "s/^/ntfy namespace touch: /" /tmp/gate-ns.err; rm -rf $M/gate-rw /var/lib/ntfy/gate-ns
 check "a uid outside agentbox-notify can't connect to the socket" '! runuser -u nobody -- curl -s -m 5 --unix-socket /run/ntfy/ntfy.sock http://localhost/v1/health'
 T=$(cat $M/control/ntfy/notify.token)
 c() { curl -s -o /dev/null -w "%{http_code}" -m 10 --unix-socket /run/ntfy/ntfy.sock "$@"; }
@@ -142,6 +175,23 @@ check "ACL: anonymous publish refused (deny-all)" '[ "$(c -d gate http://localho
 check "ACL: agentbox-notify publishes to agentbox-*" '[ "$(c -H "Authorization: Bearer $T" -d gate http://localhost/agentbox-gate)" = 200 ]'
 check "ACL: agentbox-notify can't publish outside agentbox-*" '[ "$(c -H "Authorization: Bearer $T" -d gate http://localhost/other)" = 403 ]'
 check "ACL: agentbox-notify is write-only (no read)" '[ "$(c -H "Authorization: Bearer $T" "http://localhost/agentbox-gate/json?poll=1")" = 403 ]'
+# #220: ntfy forwards each publish to ntfy.sh as a poll request (the iOS push relay), on the topic SHA-256(base-url/
+# topic), with the message id and not the text. ntfy.sh keeps no copy, so a stream that opened first watches for it.
+U=/tmp/gate-upstream; : > $U.json; tu=$(date +%s)
+H=$(printf %s "$(sed -n 's/^base-url: "\(.*\)"$/\1/p' /etc/ntfy/server.yml)/agentbox-gate" | sha256sum | cut -c1-64)
+curl -sSN -m 120 "https://ntfy.sh/$H/json" > $U.json 2> $U.err & up=$!
+for i in $(seq 75); do grep -q '"event":"open"' $U.json && break; sleep 0.2; done
+if grep -q '"event":"open"' $U.json; then
+  id=$(curl -s -m 10 --unix-socket /run/ntfy/ntfy.sock -H "Authorization: Bearer $T" -d gate-upstream http://localhost/agentbox-gate |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+  for i in $(seq 100); do grep -qF "\"poll_id\":\"$id\"" $U.json && break; sleep 0.2; done
+  check "#220 a publish reaches ntfy.sh as ntfy's own poll request on SHA-256(base-url/topic), with the message id and not the text" '[ -n "$id" ] &&
+    grep -F "\"poll_id\":\"$id\"" $U.json | grep -qF "\"event\":\"poll_request\"" && ! grep -q gate-upstream $U.json'
+  check "  ... and ntfy logged no failed poll request" '! journalctl -u ntfy --since @$tu -o cat | grep -q "Unable to publish poll request"'
+else
+  echo "ENV ntfy.sh:443 unreachable from the box: no stream opened in 15 s: $(head -c 300 $U.err | tr '\n' ' ')"
+fi
+kill $up 2>/dev/null; wait $up 2>/dev/null
 check "rootd recorded its ntfy.sh:443 answers in rootd.db (set_answers)" 'python3 -c "import sqlite3; c=sqlite3.connect(\"file:$M/rootd.db?mode=ro\", uri=True); exit(0 if c.execute(\"select count(*) from set_answers where entry=\x27ntfy ntfy.sh:443\x27\").fetchone()[0] else 1)"'
 check "ntfy_dst4/6 hold exactly resolved's ntfy.sh A (and with an IPv6 default route, AAAA) answers on :443, each with a 10 min timeout" 'systemctl restart agentbox-rootd.service && sleep 5 &&
   want=$({ resolvectl query --legend=no -t A ntfy.sh; resolvectl query --legend=no -t AAAA ntfy.sh; } | awk -v v6="$(ip -6 route show default)" "\$2 == \"IN\" && (v6 != \"\" || \$3 == \"A\") {print \$4}" | sort) && [ -n "$want" ] &&
@@ -161,12 +211,19 @@ check "  ... and the agent unit can't start" '! systemctl restart agentbox-agent
 check "  ... and ntfy itself can't start" '! systemctl restart ntfy && [ "$(systemctl show -P MainPID ntfy)" = 0 ]'
 rm /run/systemd/system/ntfy.service.d/90-gate.conf; systemctl daemon-reload; systemctl reset-failed
 check "  ... back to _ntfy: ntfy and the agent unit start" 'systemctl restart ntfy && systemctl restart agentbox-agent-stub'
+# #220: Debian's later unit sets PrivateTmp=yes, the host's /var/tmp on the pool; a package upgrade must not bring it in
+printf "[Service]\nPrivateTmp=yes\n" > /run/systemd/system/ntfy.service.d/90-gate.conf && systemctl daemon-reload
+check "#220 ntfy's unit with PrivateTmp=yes: fwcheck fails" '$A fwcheck 2>&1 | grep -q "ntfy.service has PrivateTmpEx=.*, not disconnected"'
+check "  ... and the agent unit can't start" '! systemctl restart agentbox-agent-stub'
+check "  ... and ntfy itself can't start" '! systemctl restart ntfy && [ "$(systemctl show -P MainPID ntfy)" = 0 ]'
+rm /run/systemd/system/ntfy.service.d/90-gate.conf; systemctl daemon-reload; systemctl reset-failed
+check "  ... back to disconnected: ntfy and the agent unit start" 'systemctl restart ntfy && systemctl restart agentbox-agent-stub'
 # #220: an alert ntfy can't take waits in rootd.db's outbox. The health timer stays off, so only this repair alerts.
 systemctl stop agentbox-health.timer
 for i in $(seq 120); do [ "$(systemctl show -P ActiveState agentbox-health.service)" != activating ] && break; sleep 1; done
 systemctl stop ntfy.service; t0=$(date +%s); sleep 1
 outbox() { python3 -c "import sqlite3; print(sqlite3.connect(\"file:$M/rootd.db?mode=ro\", uri=True).execute(\"select count(*) from alert_outbox\").fetchone()[0])"; }
-fwalerts() { python3 -c "import sqlite3; print(sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\", uri=True).execute(\"select count(*) from messages where topic=\x27agentbox-alerts\x27 and title=\x27agentbox: firewall\x27 and time >= $t0\").fetchone()[0])"; }
+fwalerts() { python3 -c "import sqlite3; print(sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\", uri=True).execute(\"select count(*) from messages where topic=\x27$(cat $M/control/ntfy/alerts.topic)\x27 and title=\x27agentbox: firewall\x27 and time >= $t0\").fetchone()[0])"; }
 check "#220 ntfy stopped, the ruleset flushed: fwcheck --repair can't send its alert, so it queues it in rootd.db" 'nft flush ruleset && $A fwcheck --repair > /tmp/gate-q.log 2>&1; cat /tmp/gate-q.log;
   grep -q "agentbox: alert not sent: .*; queued for rootd to send: the firewall was altered at runtime" /tmp/gate-q.log && grep -q "agentbox: firewall restored" /tmp/gate-q.log'
 check "  ... the repair restarted rootd and started ntfy, and rootd sent the alert: once in ntfy's cache, the outbox empty" 'systemctl is-active -q ntfy &&
@@ -183,7 +240,7 @@ check "  ... 8 rootd restarts in a row, the first 6 within 10 s: ntfy is up afte
   [ $((t6 - t1)) -lt 10000000000 ] && systemctl is-active -q ntfy'
 # an alert in rootd.db's outbox, as fwcheck or agentbox os leave one that ntfy didn't take (rootd.QueueAlert)
 queue_alert() { python3 -c "import sqlite3,time; c=sqlite3.connect(\"$M/rootd.db\", timeout=10); c.execute(\"insert into alert_outbox(title, msg, queued_at) values (?, ?, ?)\", (\"agentbox: gate\", \"queued after 8 rootd restarts\", int(time.time() * 1000))); c.commit()"; }
-gatealerts() { python3 -c "import sqlite3; print(sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\", uri=True).execute(\"select count(*) from messages where topic=\x27agentbox-alerts\x27 and title=\x27agentbox: gate\x27 and time >= $t0\").fetchone()[0])"; }
+gatealerts() { python3 -c "import sqlite3; print(sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\", uri=True).execute(\"select count(*) from messages where topic=\x27$(cat $M/control/ntfy/alerts.topic)\x27 and title=\x27agentbox: gate\x27 and time >= $t0\").fetchone()[0])"; }
 check "  ... and rootd sends an alert queued in rootd.db after them: once in ntfy's cache, the outbox empty" 'queue_alert &&
   for i in $(seq 30); do [ "$(gatealerts)" = 1 ] && [ "$(outbox)" = 0 ] && break; sleep 1; done; echo "ntfy has $(gatealerts), the outbox $(outbox)"
   [ "$(gatealerts)" = 1 ] && [ "$(outbox)" = 0 ]'
@@ -198,6 +255,7 @@ esac; done
 # the stand-in goes back off at boot, as shipped: a gate run next on this disk crashes rootd on purpose
 echo 'rm -f /etc/systemd/system/multi-user.target.wants/agentbox-agent-stub.service; systemctl poweroff' | root >/dev/null 2>&1 || :
 while running; do sleep 2; done # a gate run next on this disk must not find the box still shutting down
+grep -q '^[0-9:]* ENV' "$OUT" && { echo "quota-ntfy gate: ENV (network): rerun when ntfy.sh answers; see $OUT"; exit 3; }
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "quota-ntfy gate: FAIL; see $OUT"; exit 1; }
 grep -q 'ABORT' "$OUT" && exit 1
 echo "quota-ntfy gate: all checks passed"

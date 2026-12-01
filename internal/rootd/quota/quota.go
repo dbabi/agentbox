@@ -29,6 +29,11 @@ const (
 	// slack is how far 2/0's limit may drift before Refresh moves it. The limit is set slack below its bound, so a
 	// drift never eats into the reserve.
 	slack = 64 << 20
+	// ntfyDir is ntfy's own subvolume, @var_lib_ntfy, outside 2/0: alerts must still go out when 2/0 is full. Its
+	// own exclusive limit keeps a compromised _ntfy from filling the pool: its sandbox lets it write nothing else
+	// there (#220).
+	ntfyDir = "/var/lib/ntfy"
+	ntfyMax = 256 << 20
 )
 
 // Fillable are the nested subvolumes this package creates (cas/ may already exist: `os plan` creates it too).
@@ -175,6 +180,18 @@ func Ensure() error {
 			return err
 		}
 	}
+	if err := ensureSubvol(ntfyDir); err != nil { // rootid names the subvolume of any path: never limit @gen-N
+		return err
+	}
+	ntfy, err := rootID(ntfyDir)
+	if err != nil {
+		return err
+	}
+	if qs[ntfy].MaxExcl != ntfyMax {
+		if _, err := run("btrfs", "qgroup", "limit", "-e", strconv.FormatUint(ntfyMax, 10), ntfy, Agentbox); err != nil {
+			return err
+		}
+	}
 	// an assign can leave the numbers inconsistent until the rescan it scheduled finishes; Refresh needs them right
 	if _, err := run("btrfs", "quota", "rescan", "-W", Agentbox); err != nil {
 		return err
@@ -265,6 +282,13 @@ func Verify() error {
 	}
 	if qs[cas].MaxExcl != CASMax(size) {
 		return fmt.Errorf("quota: cas %s max exclusive %d, want %d", cas, qs[cas].MaxExcl, CASMax(size))
+	}
+	ntfy, err := rootID(ntfyDir)
+	if err != nil {
+		return err
+	}
+	if qs[ntfy].MaxExcl != ntfyMax {
+		return fmt.Errorf("quota: %s %s max exclusive %d, want %d", ntfyDir, ntfy, qs[ntfy].MaxExcl, ntfyMax)
 	}
 	return nil
 }

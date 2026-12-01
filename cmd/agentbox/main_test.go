@@ -297,10 +297,16 @@ func TestAlert(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	sock, tok, marks, db := alertSock, alertToken, alertDir, alertDB
-	defer func() { alertSock, alertToken, alertDir, alertDB = sock, tok, marks, db }()
+	sock, tok, topic, marks, db := alertSock, alertToken, alertTopic, alertDir, alertDB
+	defer func() { alertSock, alertToken, alertTopic, alertDir, alertDB = sock, tok, topic, marks, db }()
 	alertSock, alertToken, alertDir = filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token"), filepath.Join(dir, "alerts")
 	if err := os.WriteFile(alertToken, []byte("tk_x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// #220: the box's own alert topic, which reconcile mints
+	const box = "agentbox-alerts-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	alertTopic = filepath.Join(dir, "alerts.topic")
+	if err := os.WriteFile(alertTopic, []byte(box+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	alertDB = filepath.Join(alertToken, "rootd.db") // under a file: it can't be opened
@@ -352,7 +358,7 @@ func TestAlert(t *testing.T) {
 	alert("firewall", "agentbox: firewall", "altered")
 	mu.Lock()
 	defer mu.Unlock()
-	f, o := "/agentbox-alerts Bearer tk_x agentbox: firewall: altered", "/agentbox-alerts Bearer tk_x agentbox: os apply: discarded"
+	f, o := "/"+box+" Bearer tk_x agentbox: firewall: altered", "/"+box+" Bearer tk_x agentbox: os apply: discarded"
 	if want := []string{f, o, o, f}; !slices.Equal(got, want) {
 		t.Fatalf("sent %q, want %q", got, want)
 	}
@@ -426,12 +432,18 @@ func TestFWCheckResolveHooks(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	check, ctl, marks, sock, tok, db, hooks := fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, resolveHookDir
+	topic := alertTopic
 	defer func() {
 		fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, resolveHookDir = check, ctl, marks, sock, tok, db, hooks
+		alertTopic = topic
 	}()
 	alertSock, alertToken, alertDir = filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token"), filepath.Join(dir, "alerts")
 	alertDB, resolveHookDir = filepath.Join(dir, "rootd.db"), filepath.Join(dir, "resolve.hook")
+	alertTopic = filepath.Join(dir, "alerts.topic")
 	if err := os.WriteFile(alertToken, []byte("tk_x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(alertTopic, []byte("agentbox-alerts-ABCDEFGHIJKLMNOPQRSTUVWXYZ\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fwCheck = func() ([]string, error) { return nil, nil }

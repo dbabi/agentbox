@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -35,6 +36,135 @@ func TestServerYML(t *testing.T) {
 	}
 	if !strings.Contains(tmpfiles, "d /run/ntfy 2750 _ntfy agentbox-notify -\n") {
 		t.Error("tmpfiles lost the setgid socket dir")
+	}
+	// #220: the packaged unit has no file-system sandbox; the drop-in sets what fwcheck then checks
+	for _, l := range []string{"ProtectSystem=strict", "ReadWritePaths=/var/lib/ntfy /run/ntfy", "PrivateTmp=disconnected",
+		"ProtectHome=yes", "NoNewPrivileges=yes"} {
+		if !strings.Contains("\n"+svc, "\n"+l+"\n") {
+			t.Errorf("drop-in has no %s in [Service]", l)
+		}
+	}
+}
+
+// #220: fwcheck fails unless the unit runs as _ntfy inside the drop-in's sandbox, so a package or drop-in change that
+// weakens it (Debian's later unit sets PrivateTmp=yes, the host's /var/tmp on disk) fails closed.
+func TestCheckUnit(t *testing.T) {
+	good := "User=_ntfy\nNoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\n" +
+		"ReadWritePaths=/var/lib/ntfy /run/ntfy\nPrivateTmpEx=disconnected\n"
+	if err := checkUnit(good); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ from, to, msg string }{
+		{"User=_ntfy", "User=nobody", `ntfy.service runs as user "nobody", not _ntfy`},
+		{"User=_ntfy", "", `ntfy.service runs as user "", not _ntfy`},
+		{"PrivateTmpEx=disconnected", "PrivateTmpEx=connected", "ntfy.service has PrivateTmpEx=connected, not disconnected"},
+		{"PrivateTmpEx=disconnected", "", "ntfy.service has PrivateTmpEx=, not disconnected"}, // a systemd without it
+		{"ProtectSystem=strict", "ProtectSystem=full", "ntfy.service has ProtectSystem=full, not strict"},
+		{"ReadWritePaths=/var/lib/ntfy /run/ntfy", "ReadWritePaths=/var/lib/ntfy /run/ntfy /var/tmp",
+			"ntfy.service has ReadWritePaths=/var/lib/ntfy /run/ntfy /var/tmp, not /var/lib/ntfy /run/ntfy"},
+		{"ProtectHome=yes", "ProtectHome=no", "ntfy.service has ProtectHome=no, not yes"},
+		{"NoNewPrivileges=yes", "NoNewPrivileges=no", "ntfy.service has NoNewPrivileges=no, not yes"},
+	} {
+		show := strings.Replace(good, c.from+"\n", c.to+"\n", 1)
+		if err := checkUnit(show); err == nil || err.Error() != "fwcheck: "+c.msg {
+			t.Errorf("%q: %v, want %q", show, err, c.msg)
+		}
+	}
+	// the drop-in sets each value checkUnit wants
+	for _, s := range sandbox {
+		if !strings.Contains(dropIn, "\n"+strings.TrimSuffix(s.prop, "Ex")+"="+s.want+"\n") {
+			t.Errorf("drop-in does not set %s=%s", s.prop, s.want)
+		}
+	}
+}
+
+// #220: the alert topic is agentbox-alerts- and 26 random base32 characters, kept once written. ntfy.sh publishes each
+// alert's poll request openly on SHA-256(base-url/topic), and a host name is no secret, so the entropy is in the topic.
+func TestTopic(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "alerts.topic")
+	if _, err := readTopic(p); err == nil {
+		t.Fatal("no topic file, but a topic")
+	}
+	if err := ensureTopic(p); err != nil {
+		t.Fatal(err)
+	}
+	a, err := readTopic(p)
+	if err != nil || !regexp.MustCompile(`^agentbox-alerts-[A-Z2-7]{26}$`).MatchString(a) {
+		t.Fatalf("minted %q, %v", a, err)
+	}
+	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("topic file: %v, %v", fi.Mode(), err)
+	}
+	if err := ensureTopic(p); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := readTopic(p); b != a {
+		t.Fatalf("a second ensureTopic changed %q to %q", a, b)
+	}
+	for _, bad := range []string{"agentbox-alerts\n", "agentbox-gate\n", a + "X\n", a[:len(a)-1] + "\n",
+		"agentbox-alerts-" + strings.ToLower(a[16:]) + "\n", "../" + a + "\n"} {
+		os.WriteFile(p, []byte(bad), 0o600)
+		if got, err := readTopic(p); err == nil {
+			t.Errorf("%q read as the topic %q", bad, got)
+		}
+		if err := ensureTopic(p); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readTopic(p); err != nil || got == a || strings.TrimSpace(bad) == got {
+			t.Errorf("%q: ensureTopic left %q, %v", bad, got, err)
+		}
+	}
+}
+
+// #220: setupACL keeps the token file only when it is one token and nothing else, and `ntfy token list` lists that
+// token. Publish sends the whole file as the bearer token, so a list line in the file would lose every alert.
+func TestTokenListed(t *testing.T) {
+	tok, other := "tk_"+strings.Repeat("a", 29), "tk_"+strings.Repeat("b", 29)
+	list := "- " + tok + ", never expires, accessed from 0.0.0.0 at 01 Dec 26 10:00 UTC\n"
+	for _, c := range []struct {
+		file, list string
+		keep       bool
+	}{
+		{tok + "\n", list, true},
+		{tok, list, true},
+		{other + "\n", list, false},              // not ntfy's token
+		{tok + "\n", "", false},                  // ntfy lists no token
+		{"- " + tok + "\n", list, false},         // a list line's head
+		{tok + ", never expires\n", list, false}, // a token with more after it
+		{tok + "\n" + other + "\n", list, false}, // two tokens
+		{"", list, false},
+		{tok[:31] + "\n", "- " + tok[:31] + "\n", false}, // too short to be a token
+	} {
+		if got := tokenListed([]byte(c.file), []byte(c.list)); got != c.keep {
+			t.Errorf("tokenListed(%q, %q) = %v", c.file, c.list, got)
+		}
+	}
+}
+
+// #220: the agentbox-notify password goes to ntfy in runuser's environment, never on a command line (which any uid
+// reads in /proc) or in the error a failed command returns (which reconcile prints to the journal).
+func TestNtfyCLIEnv(t *testing.T) {
+	dir := t.TempDir()
+	// runuser as a failing ntfy would make it: argv and the password it got, and an error
+	fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + dir + "/argv\nprintf %s \"$NTFY_PASSWORD\" > " + dir + "/env\n" +
+		"echo 'user.db is locked' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "runuser"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const pw = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	_, err := ntfyCLI([]string{"NTFY_PASSWORD=" + pw}, "user", "--config="+ConfigPath, "add", "--role=user", NotifyUser)
+	argv, _ := os.ReadFile(filepath.Join(dir, "argv"))
+	env, _ := os.ReadFile(filepath.Join(dir, "env"))
+	if err == nil || strings.Contains(err.Error(), pw) || !strings.Contains(err.Error(), "user.db is locked") {
+		t.Errorf("error %v", err)
+	}
+	if strings.Contains(string(argv), pw) || !strings.HasPrefix(string(argv), "-u\n_ntfy\n--\nntfy\nuser\n") {
+		t.Errorf("runuser's argv %q", argv)
+	}
+	if string(env) != pw {
+		t.Errorf("ntfy got the password %q from its environment, want %q", env, pw)
 	}
 }
 
@@ -88,11 +218,18 @@ func TestPublish(t *testing.T) {
 		}
 	}))
 	defer ln.Close()
-	if err := Publish(sock, tok, AlertTopic, "t", "m"); err != nil {
+	// #220: an alert goes to the box's own topic, read from its file; with none, nothing is sent
+	topic := filepath.Join(dir, "alerts.topic")
+	if err := Alert(sock, tok, topic, "t", "m"); err == nil {
+		t.Fatal("an alert with no topic file went out")
+	}
+	const a = "agentbox-alerts-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	os.WriteFile(topic, []byte(a+"\n"), 0o600)
+	if err := Alert(sock, tok, topic, "t", "m"); err != nil {
 		t.Fatal(err)
 	}
 	// close=true: no keep-alive, so no idle connection outlives the call (#220: rootd's outbox retries every 10 s)
-	if g := <-got; g != "POST /agentbox-alerts Bearer tk_test t m close=true" {
+	if g := <-got; g != "POST /"+a+" Bearer tk_test t m close=true" {
 		t.Fatalf("request: %q", g)
 	}
 	if err := Publish(sock, tok, "denied", "t", "m"); err == nil {

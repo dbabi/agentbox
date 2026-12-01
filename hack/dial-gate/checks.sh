@@ -71,7 +71,8 @@ post() { rm -f $WS/dg/.dg-out; $A task new --agent dg --cli sh --deadline 5m < $
 # hookalerts: the resolve hook alerts in ntfy's cache since setup planted the gate's hook (#297). A health run
 # (systemctl start agentbox-health.service) runs fwcheck --repair, and never alongside the timer's own run.
 hookalerts() { python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True)
-print(c.execute("select count(*) from messages where topic=? and title=? and time>=?", ("agentbox-alerts", "agentbox: resolve hook", int(sys.argv[1]))).fetchone()[0])' "$(cat $D/hook-t0)"; }
+print(c.execute("select count(*) from messages where topic=? and title=? and time>=?", (sys.argv[2], "agentbox: resolve hook", int(sys.argv[1]))).fetchone()[0])' \
+  "$(cat $D/hook-t0)" "$(cat /var/lib/agentbox/control/ntfy/alerts.topic)"; }
 # resets: the packets that reached 192.88.96.3:443, where nothing listens: a dialer's SYN there gets a reset
 resets() { ip netns exec dg-up nft list chain inet dg input | sed -n 's/.*counter packets \([0-9]*\) .*/\1/p'; }
 # secs T MIN MAX: MIN <= T <= MAX, in seconds

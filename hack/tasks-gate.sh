@@ -472,7 +472,7 @@ check "  ... an abstract socket bound in the task's network namespace (a broker'
 rm -f /run/tg-break $W/.tg-break.sh /tmp/tg-b-*; umount /usr/bin/podman; sleep 2; rm -rf /usr/local/bin/tg-podman /usr/local/bin/podman-real /tmp/tg-sib
 check "  ... each one is an ALERT in auditd's chain naming its check, and an ntfy alert" 'sleep 2; cat /var/lib/agentbox/audit/seg-*.jsonl > /tmp/tg-audit &&
   [ "$(wc -l < /tmp/tg-brk)" = 4 ] && while read -r T c; do grep "\"reason\":\"TASK_ISOLATION_PROBE\"" /tmp/tg-audit | grep "\"task\":\"$T\"" | grep -q "\"check\":\"$c\"" || exit 1; done < /tmp/tg-brk &&
-  python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\",uri=True); sys.exit(0 if c.execute(\"select count(*) from messages where topic=\x27agentbox-alerts\x27 and message like \x27%TASK_ISOLATION_PROBE%\x27\").fetchone()[0] >= 4 else 1)"'
+  python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\",uri=True); sys.exit(0 if c.execute(\"select count(*) from messages where topic=\x27$(cat /var/lib/agentbox/control/ntfy/alerts.topic)\x27 and message like \x27%TASK_ISOLATION_PROBE%\x27\").fetchone()[0] >= 4 else 1)"'
 check "  ... with the wrapper gone, a normal task passes the probe and runs its prompt" 'rm -f $W/tb-ran && echo "touch /workspace/tb-ran" > /tmp/tg-p && T=$(new 2m < /tmp/tg-p) && wait_end $T 60 &&
   [ "$(field $T end_reason)" = completed ] && [ -e $W/tb-ran ]'
 cat > /tmp/tg-p <<'P'
