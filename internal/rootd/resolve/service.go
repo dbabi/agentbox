@@ -16,9 +16,9 @@ import (
 )
 
 // Schema is the resolver's part of rootd.db (Appendix E). set_elements is the refill source and what fwcheck reads:
-// every element any dst set may hold, with the latest expiry. set_answers says which entry each element answers, so a
-// removed entry revokes exactly its elements; an element two entries share stays until both are gone. clock is the
-// fw.Clock the expiries are on (see rebase).
+// every element any dst set may hold, with the latest expiry; an expired one keeps its row while its answers stay.
+// set_answers says which entry each element answers, so a removed entry revokes exactly its elements; an element two
+// entries share stays until both are gone. clock is the fw.Clock the expiries are on (see rebase).
 const Schema = `
 CREATE TABLE IF NOT EXISTS set_elements(set_name TEXT NOT NULL, element TEXT NOT NULL, expires_at INTEGER,
   PRIMARY KEY(set_name, element)) STRICT;
@@ -57,6 +57,9 @@ type Service struct {
 	TaskAgent func(task string) (string, bool)
 	// Pref64 lists the NAT64 prefixes networkd learned (Networkd.Pref64); nil skips that source.
 	Pref64 func(context.Context) ([]netip.Prefix, error)
+	// TCPFlows lists the destination and mark of every TCP conntrack entry (nl.TCPFlows), for the answers past
+	// AnswerRetention.
+	TCPFlows func() (map[nl.Flow]bool, error)
 
 	mu sync.Mutex
 }
@@ -175,7 +178,7 @@ func (s *Service) Resolve(ctx context.Context, svc, task string, e Entry) ([]net
 		return nil, time.Time{}, s.deny(svc, e, Unavailable, err.Error())
 	}
 	defer tx.Rollback()
-	if err := s.rebase(tx); err != nil {
+	if err := s.rebase(tx, now.UnixMilli()); err != nil {
 		return nil, time.Time{}, s.deny(svc, e, Unavailable, err.Error())
 	}
 	for _, a := range addrs {
@@ -187,7 +190,7 @@ func (s *Service) Resolve(ctx context.Context, svc, task string, e Entry) ([]net
 		add = append(add, Timed{el, s.Timeout})
 	}
 	// the row before the element (§6.1): fwcheck and refill trust rootd.db, never the kernel
-	if err := syncElements(tx, now.UnixMilli()); err != nil {
+	if err := syncElements(tx); err != nil {
 		return nil, time.Time{}, s.deny(svc, e, Unavailable, err.Error())
 	}
 	if err := tx.Commit(); err != nil {
@@ -202,7 +205,9 @@ func (s *Service) Resolve(ctx context.Context, svc, task string, e Entry) ([]net
 // rebase moves every dst expiry by the wall step since the clock row (same boot), so the rows stay in step with the
 // kernel's element timeouts, which a wall step does not move; then it records the current clock. Without it a forward
 // step makes fwcheck read live elements as alterations, and a backward one makes refill add expiries past the timeout.
-func (s *Service) rebase(tx *sql.Tx) error {
+// It writes the clock row only when it moved (#219 R154). A step across boots it can't see, such as a boot with the
+// clock behind: Resolve never writes an expiry past now+Timeout, so a later one is capped there (#219 R152).
+func (s *Service) rebase(tx *sql.Tx, now int64) error {
 	boot, off := s.Clock()
 	var b string
 	var o int64
@@ -210,30 +215,39 @@ func (s *Service) rebase(tx *sql.Tx) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if d := off - o; err == nil && b == boot && d != 0 {
-		in, args := inSets()
-		if _, err := tx.Exec(`UPDATE set_answers SET expires_at = expires_at + ?`, d); err != nil {
-			return err
+	same := err == nil && b == boot
+	if d := off - o; !same || d < -1 || d > 1 { // 1 ms is fw.Clock's own rounding, not a step
+		if same {
+			in, args := inSets()
+			if _, err := tx.Exec(`UPDATE set_answers SET expires_at = expires_at + ?`, d); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE set_elements SET expires_at = expires_at + ? WHERE set_name IN `+in, append([]any{d}, args...)...); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.Exec(`UPDATE set_elements SET expires_at = expires_at + ? WHERE set_name IN `+in, append([]any{d}, args...)...); err != nil {
+		if _, err := tx.Exec(`INSERT INTO clock VALUES(1, ?, ?) ON CONFLICT DO UPDATE SET boot_id = excluded.boot_id,
+			offset_ms = excluded.offset_ms`, boot, off); err != nil {
 			return err
 		}
 	}
-	_, err = tx.Exec(`INSERT INTO clock VALUES(1, ?, ?) ON CONFLICT DO UPDATE SET boot_id = excluded.boot_id,
-		offset_ms = excluded.offset_ms`, boot, off)
+	last := now + s.Timeout.Milliseconds()
+	_, err = tx.Exec(`UPDATE set_answers SET expires_at = ? WHERE expires_at > ?`, last, last)
 	return err
 }
 
-// syncElements recomputes set_elements from the set_answers that are unexpired, or expired within fw.ElementSlack:
-// the kernel element outlives its row's expiry by a moment, and fwcheck must still find the row.
-func syncElements(tx *sql.Tx, now int64) error {
-	now -= fw.ElementSlack.Milliseconds()
+// syncElements makes set_elements name each element of set_answers with its latest expiry, and writes only the rows
+// that differ (#219 R154): a refill with nothing to change writes nothing. An expiry is no change: the row stays while
+// its answers do, and fwcheck judges expires_at itself (fw.Compare).
+func syncElements(tx *sql.Tx) error {
 	in, args := inSets()
-	if _, err := tx.Exec(`DELETE FROM set_elements WHERE set_name IN `+in, args...); err != nil {
+	if _, err := tx.Exec(`DELETE FROM set_elements WHERE set_name IN `+in+` AND NOT EXISTS (SELECT 1 FROM set_answers a
+		WHERE a.set_name = set_elements.set_name AND a.element = set_elements.element)`, args...); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO set_elements SELECT set_name, element, MAX(expires_at) FROM set_answers
-		WHERE expires_at > ? GROUP BY set_name, element`, now)
+	_, err := tx.Exec(`INSERT INTO set_elements SELECT set_name, element, MAX(expires_at) FROM set_answers WHERE true
+		GROUP BY set_name, element ON CONFLICT DO UPDATE SET expires_at = excluded.expires_at
+		WHERE set_elements.expires_at IS NOT excluded.expires_at`)
 	return err
 }
 
@@ -277,8 +291,13 @@ type RefillResult struct {
 }
 
 // AnswerRetention is how long an expired answer is kept: its element is gone, but a flow that began while it was live
-// survives expiry (Appendix B), and removing the entry must still find and cut that flow.
+// survives expiry (Appendix B), and removing the entry must still find and cut that flow. An answer past it stays while
+// its broker still has a TCP flow to it (#219 R151).
 const AnswerRetention = 7 * 24 * time.Hour
+
+// ErrNotRecorded is a refill whose COMMIT failed after nft ran and every cut succeeded: rootd.db keeps the rows it had,
+// and the kernel holds a subset of them, which fwcheck accepts. The next refill does it all again.
+var ErrNotRecorded = errors.New("rootd.db did not record the refill")
 
 func answerElems(tx *sql.Tx, where string, args ...any) (map[string]bool, error) {
 	rows, err := tx.Query(`SELECT set_name, element FROM set_answers `+where, args...)
@@ -300,27 +319,30 @@ func answerElems(tx *sql.Tx, where string, args ...any) (map[string]bool, error)
 // Refill makes the dst sets match rootd.db and the allowlists. An entry that no list names any more is revoked: its
 // elements leave the sets and the conntrack entries that carry their set's mark (fw.DstMark) are deleted, which cuts
 // the service's established flows at once, even flows whose element already expired. Another broker's and the host's
-// flows to the same address and port carry another mark or none, and stay. Expired answers stay AnswerRetention for
-// that, but leave set_elements (the kernel already dropped them; established flows survive expiry). Every live element
-// is re-added with its remaining expiry, and any element the kernel holds that rootd.db does not is removed. The row
+// flows to the same address and port carry another mark or none, and stay. A list that fails to load names no entry,
+// so every broker entry is revoked. Expired answers stay AnswerRetention for that, and longer while a flow to them is
+// up (the kernel already dropped their elements; established flows survive expiry). Every live element is re-added
+// with its remaining expiry, and any element the kernel holds that is no live rootd.db answer is removed. The row
 // changes commit only after nft and every conntrack cut succeeded: until then rootd.db still names the revoked
 // answers, so a failed or interrupted refill is retried in full and fwcheck never sees an element whose row is gone.
 // rootd runs it before READY=1, on its timer and on an admin notify.
 func (s *Service) Refill() (RefillResult, error) {
 	var res RefillResult
-	l, err := LoadLists(s.Dir)
-	if err != nil {
-		return res, err
-	}
-	s.mu.Lock()
+	s.mu.Lock() // before the lists: a Resolve between their read and the lock would be revoked (#219 R150)
 	defer s.mu.Unlock()
+	l, lerr := LoadLists(s.Dir)
+	if lerr != nil {
+		// fail closed (#219 R149): ntfy's entry is rootd's own and reads no list, so it stays
+		l = &Lists{}
+		lerr = fmt.Errorf("the allowlists do not load, so every broker entry was revoked: %w", lerr)
+	}
 	now := s.Now().UnixMilli()
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return res, err
 	}
 	defer tx.Rollback()
-	if err := s.rebase(tx); err != nil {
+	if err := s.rebase(tx, now); err != nil {
 		return res, err
 	}
 	before, err := elements(tx)
@@ -357,17 +379,40 @@ func (s *Service) Refill() (RefillResult, error) {
 			return res, err
 		}
 	}
+	// an answer past AnswerRetention goes, unless its broker still has a flow to it: removing the entry later must still
+	// find and cut that flow (#219 R151)
+	aged := now - AnswerRetention.Milliseconds()
+	old, err := answerElems(tx, `WHERE expires_at <= ?`, aged)
+	if err != nil {
+		return res, err
+	}
+	if len(old) > 0 {
+		flows, err := s.TCPFlows()
+		if err != nil {
+			return res, fmt.Errorf("conntrack dump: %v", err)
+		}
+		for k := range old {
+			el, err := splitKey(k)
+			if err != nil {
+				return res, err
+			}
+			if flows[nl.Flow{Dst: el.Addr, Port: el.Port, Mark: fw.DstMark(el.Set)}] {
+				continue
+			}
+			if _, err := tx.Exec(`DELETE FROM set_answers WHERE set_name=? AND element=? AND expires_at <= ?`,
+				el.Set, el.Key(), aged); err != nil {
+				return res, err
+			}
+		}
+	}
 	kept, err := answerElems(tx, ``) // a still-listed entry answers the same addr . port in the set: it stays reachable
 	if err != nil {
 		return res, err
 	}
-	if _, err := tx.Exec(`DELETE FROM set_answers WHERE expires_at <= ?`, now-AnswerRetention.Milliseconds()); err != nil {
+	if err := syncElements(tx); err != nil {
 		return res, err
 	}
-	if err := syncElements(tx, now); err != nil {
-		return res, err
-	}
-	live, err := elements(tx)
+	named, err := elements(tx)
 	if err != nil {
 		return res, err
 	}
@@ -384,7 +429,7 @@ func (s *Service) Refill() (RefillResult, error) {
 		cut = append(cut, el)
 	}
 	for k := range before {
-		if _, ok := live[k]; !ok && !cutKeys[k] {
+		if _, ok := named[k]; !ok && !cutKeys[k] {
 			el, err := splitKey(k)
 			if err != nil {
 				return res, err
@@ -394,7 +439,7 @@ func (s *Service) Refill() (RefillResult, error) {
 	}
 	res.Revoked, res.Expired = len(cut), len(gone)
 	var add []Timed
-	for k, exp := range live {
+	for k, exp := range named {
 		el, err := splitKey(k)
 		if err != nil {
 			return res, err
@@ -403,22 +448,29 @@ func (s *Service) Refill() (RefillResult, error) {
 			add = append(add, Timed{el, left})
 		}
 	}
-	// elements the kernel holds that rootd.db doesn't: rootd never added them, so they go too
+	// elements the kernel holds that are no live answer: past their row's expiry, or never added by rootd. One
+	// within fw.ElementSlack of its expiry stays, as fwcheck accepts it.
 	for _, set := range Sets {
 		keys, err := s.Nft.List(set)
 		if err != nil {
 			return res, err
 		}
 		for _, k := range keys {
-			if _, ok := live[set+"\x00"+k]; !ok {
-				el, err := ParseElem(set, k)
-				if err != nil {
-					return res, err
-				}
-				if !slices.Contains(cut, el) && !slices.Contains(gone, el) {
+			exp, ok := named[set+"\x00"+k]
+			if ok && exp > now-fw.ElementSlack.Milliseconds() {
+				continue
+			}
+			el, err := ParseElem(set, k)
+			if err != nil {
+				return res, err
+			}
+			if !slices.Contains(cut, el) && !slices.Contains(gone, el) {
+				if ok {
+					res.Expired++
+				} else {
 					res.Extra++
-					gone = append(gone, el)
 				}
+				gone = append(gone, el)
 			}
 		}
 	}
@@ -437,7 +489,14 @@ func (s *Service) Refill() (RefillResult, error) {
 	if err := errors.Join(errs...); err != nil {
 		return res, err
 	}
-	return res, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		// only with the lists loaded: a load error stops rootd's start, as it did before this refill revoked
+		if lerr == nil {
+			err = fmt.Errorf("%w: %v", ErrNotRecorded, err)
+		}
+		return res, errors.Join(lerr, err)
+	}
+	return res, lerr
 }
 
 // Entries lists the elements rootd.db holds for set (fwcheck's expected state).

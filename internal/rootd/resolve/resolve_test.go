@@ -517,15 +517,18 @@ func TestResolveAndRefill(t *testing.T) {
 		t.Fatalf("after refill: %v", nft.sets)
 	}
 
-	// expiry: the element leaves set_elements, but its answer is kept so a removal still cuts the flow
+	// expiry: the element leaves the set, but its answer and its row are kept so a removal still cuts the flow. An
+	// expiry writes nothing: fwcheck judges expires_at itself (#219 R154)
 	now = now.Add(10 * time.Minute)
 	if res, err := s.Refill(); err != nil || res.Added != 0 || res.Expired != 2 {
 		t.Fatalf("refill after expiry: %+v %v", res, err)
 	}
 	var n int
 	db.QueryRow(`SELECT count(*) FROM set_elements WHERE set_name != 'port_allow'`).Scan(&n)
-	if n != 0 {
-		t.Fatalf("%d expired rows in set_elements", n)
+	rows, err := fw.ReadRows(db)
+	live := map[string][]string{"port_allow": {"0 . 43100"}, "keys_dst4": {"93.184.215.14 . 443"}}
+	if bad := fw.Compare(live, rows, now); n != 2 || err != nil || len(bad) != 1 {
+		t.Fatalf("%d expired rows in set_elements (%v); fwcheck with their element in the set: %v", n, err, bad)
 	}
 	if db.QueryRow(`SELECT count(*) FROM set_elements WHERE set_name = 'port_allow'`).Scan(&n); n != 1 {
 		t.Fatal("the refill dropped fw's port_allow row")
@@ -650,7 +653,8 @@ func (n *failNft) Run(script string) error {
 }
 
 // A revocation whose nft run or conntrack cut fails (or is interrupted) keeps its rows, so the next refill cuts again;
-// and a row stays in set_elements for fw.ElementSlack past its expiry, as long as fwcheck accepts its kernel element.
+// and fwcheck accepts a kernel element for fw.ElementSlack past its row's expiry, and no longer. The row stays: an
+// expiry writes nothing (#219 R154).
 func TestRevocationRetriedAndSlack(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "rootd.db"))
@@ -704,15 +708,22 @@ func TestRevocationRetriedAndSlack(t *testing.T) {
 	EditList(dir, "keys", Entry{"a.example.com", 443}, true)
 	EditList(dir, "keys", Entry{"b.example.com", 443}, true)
 	s.Resolve(context.Background(), "keys", "", Entry{"a.example.com", 443})
+	fwcheck := func() []string {
+		rs, err := fw.ReadRows(db)
+		if err != nil || rows(`SELECT count(*) FROM set_elements WHERE element = '93.184.215.14 . 443'`) != 1 {
+			t.Fatalf("the expired row left set_elements: %v", err)
+		}
+		return fw.Compare(map[string][]string{"keys_dst4": {"93.184.215.14 . 443"}}, rs, now)
+	}
 	now = now.Add(10*time.Minute + 2*time.Second)
 	s.Resolve(context.Background(), "keys", "", Entry{"b.example.com", 443})
-	if rows(`SELECT count(*) FROM set_elements WHERE element = '93.184.215.14 . 443'`) != 1 {
-		t.Fatal("a row 2 s past its expiry left set_elements while fwcheck may still see its element")
+	if bad := fwcheck(); len(bad) != 0 {
+		t.Fatalf("2 s past its row's expiry, fwcheck refuses an element nft may still hold: %v", bad)
 	}
 	now = now.Add(4 * time.Second)
 	s.Resolve(context.Background(), "keys", "", Entry{"b.example.com", 443})
-	if rows(`SELECT count(*) FROM set_elements WHERE element = '93.184.215.14 . 443'`) != 0 {
-		t.Fatal("a row past the slack stayed")
+	if bad := fwcheck(); len(bad) != 1 {
+		t.Fatalf("past the slack, fwcheck takes the element: %v", bad)
 	}
 }
 

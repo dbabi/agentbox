@@ -31,3 +31,22 @@ func DeleteFlows(dst netip.Addr, port uint16, mark uint32) (int, error) {
 	}
 	return n, nil
 }
+
+// TCPFlows dumps the conntrack table once per family and returns its TCP entries.
+func TCPFlows() (map[Flow]bool, error) {
+	m := map[Flow]bool{}
+	for _, a := range []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()} {
+		msgs, err := Do(unix.NETLINK_NETFILTER, CTDumpReq(1, a), true)
+		if err != nil {
+			return nil, err
+		}
+		fs, err := CTFlows(msgs)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range fs {
+			m[f] = true
+		}
+	}
+	return m, nil
+}

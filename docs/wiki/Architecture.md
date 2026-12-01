@@ -595,6 +595,8 @@ Rootful Docker is unsupported: it publishes ports through the forward hook, whic
 - Removing an allowlist entry takes its answers out of the broker's set and cuts that broker's open connections to them at once.
   The firewall marks each connection with the broker whose set allowed it.
   So another broker's connections to the same address keep working, and so do the box's own.
+- A list with a line rootd can't read allows nothing.
+  rootd then takes every broker's answers out of their sets and cuts their connections, and `agentbox egress refill` names the bad line.
 
 Built today (milestone 2): the resolver, through systemd-resolved's Varlink socket, with every refusal rule above, NAT64 prefixes included.
 rootd keeps its answers in `rootd.db`, refills the sets at start (before `READY=1`) and on a timer, and `agentbox egress list|refill|allow|remove` edits the allowlists.

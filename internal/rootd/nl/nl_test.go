@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -121,5 +122,28 @@ func TestCTDeleteReqs(t *testing.T) {
 		if reqs, err := CTDeleteReqs(7, msgs, dst, 443, 0); err != nil || len(reqs) != 2 {
 			t.Errorf("%s: mark 0: %d deletes, %v", dst, len(reqs), err)
 		}
+	}
+}
+
+// #219 R151: CTFlows reads a conntrack dump's TCP entries, IPv4 and IPv6, each with its original destination and its
+// mark (0 with no CTA_MARK). UDP, and an entry whose mark is not 4 bytes, give none.
+func TestCTFlows(t *testing.T) {
+	be := func(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
+	src4, src6 := netip.MustParseAddr("10.0.2.15"), netip.MustParseAddr("fd00:96::1")
+	d4, d6 := netip.MustParseAddr("192.88.96.30"), netip.MustParseAddr("2600:ffff:96::30")
+	msgs := []Msg{{Type: typeDone}}
+	for _, e := range []struct {
+		src, dst netip.Addr
+		proto    byte
+		dport    uint16
+		mark     []byte
+	}{{src4, d4, ipprotoTCP, 443, be(2)}, {src6, d6, ipprotoTCP, 443, be(3)}, {src4, d4, ipprotoTCP, 80, nil},
+		{src4, d4, 17, 53, be(2)}, {src4, d4, ipprotoTCP, 22, []byte{2}}} {
+		m, _ := ctEntry(e.src, e.dst, e.proto, 40001, e.dport, e.mark, 1, nil)
+		msgs = append(msgs, m)
+	}
+	want := []Flow{{d4, 443, 2}, {d6, 443, 3}, {d4, 80, 0}}
+	if got, err := CTFlows(msgs); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("%v %v, want %v", got, err, want)
 	}
 }

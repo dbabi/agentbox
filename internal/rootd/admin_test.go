@@ -336,3 +336,26 @@ func TestStartRefusals(t *testing.T) {
 		t.Fatalf("no agentbox-audit user: %v", err)
 	}
 }
+
+// #219 R154: at start, a refill whose COMMIT failed after nft ran is an alert, not an exit: the kernel then holds a
+// subset of rootd.db's rows, which fwcheck accepts, and the timer refill retries. Any other refill error stops rootd.
+func TestStartRefill(t *testing.T) {
+	var alerts []string
+	alert := func(title, msg string) error {
+		alerts = append(alerts, title+": "+msg)
+		return errors.New("outbox full")
+	}
+	if err := startRefill(fmt.Errorf("refill: %w", resolve.ErrNotRecorded), alert); err != nil || len(alerts) != 1 ||
+		!strings.HasPrefix(alerts[0], "agentbox: rootd.db: ") {
+		t.Fatalf("a commit that failed after nft ran: %v, alerts %q", err, alerts)
+	}
+	for _, e := range []error{errors.New("nft: injected failure"),
+		errors.Join(errors.New("service.list:1: bad line"), errors.New("database is locked"))} {
+		if err := startRefill(e, alert); err != e || len(alerts) != 1 {
+			t.Errorf("%v: %v, alerts %q", e, err, alerts)
+		}
+	}
+	if err := startRefill(nil, alert); err != nil || len(alerts) != 1 {
+		t.Fatalf("no error: %v, alerts %q", err, alerts)
+	}
+}
