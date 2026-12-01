@@ -30,6 +30,7 @@ import (
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/taskrun"
 )
 
 // MaxRequest is the longest request line a task may send; rootd.sock takes the same.
@@ -109,7 +110,8 @@ type task struct {
 	conns     map[net.Conn]bool
 	ended     bool
 	// probed: taskrun said the isolation probe passed, so the CLI may be running and a probe failure now is forged.
-	// A task rebound after an agentboxd restart starts false: an alert is not lost to a restart mid-probe.
+	// rootd keeps it on the task's registry row, and a task rebound after an agentboxd restart takes it from
+	// task.list_live: a restart mid-probe loses no alert, and one after the probe lets none be forged (#221).
 	probed bool
 }
 
@@ -134,7 +136,7 @@ func (s *Server) Control(line []byte) map[string]any {
 	}
 	switch r.Call {
 	case "register":
-		if err := s.register(r.Task, r.Agent, r.Chain, r.Canary); err != nil {
+		if err := s.register(r.Task, r.Agent, r.Chain, r.Canary, false); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
 		return map[string]any{"ok": true, "socket": s.sockPath(r.Task)}
@@ -206,8 +208,8 @@ func (s *Server) dispatch(req, agent, cli, prompt string) map[string]any {
 
 // register checks the dir rootd made (§2.1: a real dir, agentboxd's uid, group ag-<agent>, mode 2750), replaces only
 // this service's own stale socket in it, and binds gate.sock 0660. A task registered again with the same agent,
-// chain and canary keeps its socket.
-func (s *Server) register(id, agent string, chain []string, c string) error {
+// chain and canary keeps its socket. probed is task.list_live's, for a task rebound after a restart.
+func (s *Server) register(id, agent string, chain []string, c string, probed bool) error {
 	if !taskRe.MatchString(id) || !agentRe.MatchString(agent) || c != "" && !canary.Valid(c) {
 		return errors.New("bad task, agent or canary")
 	}
@@ -259,7 +261,7 @@ func (s *Server) register(id, agent string, chain []string, c string) error {
 		os.Remove(p)
 		return err
 	}
-	t := &task{id: id, agent: agent, canary: c, chain: chain, uid: uid, ln: ln, path: p, conns: map[net.Conn]bool{}}
+	t := &task{id: id, agent: agent, canary: c, chain: chain, uid: uid, ln: ln, path: p, conns: map[net.Conn]bool{}, probed: probed}
 	s.tasks[id] = t
 	go s.accept(t)
 	log.Printf("task %s (agent %s) registered: %s", id, agent, p)
@@ -408,9 +410,9 @@ func (s *Server) call(t *task, line []byte) []byte {
 }
 
 // taskCall is taskrun's own calls, outside the op registry (§4.2): task.fetch returns the job, task.probed says the
-// isolation probe passed, just before the CLI starts, and task.result ends the task through rootd's task.stop
-// (completed for exit 0, failed otherwise) before it answers. A failed isolation probe goes on to rootd, which audits it
-// and alerts, unless it comes after task.probed: then the CLI sent it, and the task just fails.
+// isolation probe passed, just before the CLI starts, and goes on to rootd, and task.result ends the task through
+// rootd's task.stop (completed for exit 0, failed otherwise) before it answers. A failed isolation probe goes on to
+// rootd, which audits it and alerts, unless it comes after task.probed: then the CLI sent it, and the task just fails.
 //
 // shortcut: the result is only logged, with the sha256 of its params, which taskrun wrote to the witness as END (§5.6);
 // the bus result rows of weeks 7-8 keep it.
@@ -441,6 +443,17 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 		t.mu.Lock()
 		t.probed = true
 		t.mu.Unlock()
+		// rootd keeps it, for an agentboxd that restarts, and alerts on no probe failure after it (#221). Not kept, the
+		// call fails, and taskrun stops before the CLI.
+		rep, err := s.Forward(map[string]any{"op": "task.probed", "task": t.id})
+		var rr struct{ OK bool }
+		if err == nil && (json.Unmarshal(rep, &rr) != nil || !rr.OK) {
+			err = fmt.Errorf("refused: %s", bytes.TrimSpace(rep))
+		}
+		if err != nil {
+			log.Printf("task %s: task.probed: rootd: %v", t.id, err)
+			return rpcError(r.ID, -32001, "probe state not recorded", nil)
+		}
 		return ok(map[string]any{})
 	}
 	if r.Method == "task.taint_self" {
@@ -478,39 +491,44 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 		reason = "failed"
 	}
 	stop := map[string]any{"op": "task.stop", "task": t.id, "reason": reason}
-	if res.Probe != "" {
+	probe := res.Probe // the task's own text: only a check taskrun runs is logged or passed on, as rootd alerts (#214)
+	if probe != "" && !slices.Contains(taskrun.ProbeChecks, probe) {
+		probe = "unknown"
+	}
+	if probe != "" {
 		reason, stop["reason"] = "failed", "failed"
 		t.mu.Lock()
 		forged := t.probed
 		t.mu.Unlock()
 		if forged {
-			log.Printf("task %s: a probe failure %q after task.probed: not forwarded", t.id, res.Probe)
+			log.Printf("task %s: a probe failure %q after task.probed: not forwarded", t.id, probe)
 		} else {
-			stop["probe"] = res.Probe
+			stop["probe"] = probe
 		}
 	}
 	log.Printf("task %s result: exit %d, %d output bytes, %d denials, sha256 %x, isolation probe %d ms %q", t.id, res.Exit,
-		res.OutputLen, len(res.Denials), sha256.Sum256(r.Params), res.ProbeMS, res.Probe)
+		res.OutputLen, len(res.Denials), sha256.Sum256(r.Params), res.ProbeMS, probe)
 	if _, err := s.Forward(stop); err != nil {
 		log.Printf("task %s: task.stop: %v", t.id, err) // rootd still stops it on unit exit
 	}
 	return ok(map[string]any{"stopped": reason})
 }
 
-// Rebind registers every live task rootd lists (task.list_live), after a restart.
+// Rebind registers every live task rootd lists (task.list_live), after a restart, with its probe state.
 func (s *Server) Rebind(list []byte) error {
 	var r struct {
 		OK    bool `json:"ok"`
 		Tasks []struct {
 			Task, Agent, Canary string
 			Chain               []string
+			Probed              bool
 		} `json:"tasks"`
 	}
 	if err := json.Unmarshal(list, &r); err != nil || !r.OK {
 		return fmt.Errorf("task.list_live: %s", bytes.TrimSpace(list))
 	}
 	for _, t := range r.Tasks {
-		if err := s.register(t.Task, t.Agent, t.Chain, t.Canary); err != nil {
+		if err := s.register(t.Task, t.Agent, t.Chain, t.Canary, t.Probed); err != nil {
 			log.Printf("task %s: rebind: %v", t.Task, err)
 		}
 	}

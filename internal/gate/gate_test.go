@@ -224,12 +224,14 @@ func TestPurgeLiveRevoked(t *testing.T) {
 	}
 }
 
-// register refuses a dir rootd didn't make the §2.1 way, and a symlink in its place.
+// register refuses a dir rootd didn't make the §2.1 way, and a symlink in its place, even one to a dir that passes
+// every other check: T1's, which newServer registered (the control).
 func TestRegisterChecksDir(t *testing.T) {
-	dir := t.TempDir()
-	s := &Server{Dir: dir, AgentIDs: func(string) (uint32, uint32, error) { return 0, uint32(os.Getgid()), nil }}
-	os.MkdirAll(filepath.Join(dir, "t", "A"), 0o755)
-	os.Symlink(filepath.Join(dir, "t", "A"), filepath.Join(dir, "t", "B"))
+	s, tk := newServer(t, nil)
+	os.MkdirAll(filepath.Join(s.Dir, "t", "A"), 0o755)
+	if err := os.Symlink(filepath.Dir(tk.path), filepath.Join(s.Dir, "t", "B")); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []string{`{"call":"register","task":"A","agent":"claude"}`, `{"call":"register","task":"B","agent":"claude"}`,
 		`{"call":"register","task":"../x","agent":"claude"}`, `{"call":"register","task":"A","agent":"Root"}`, `{"call":"nope"}`} {
 		if rep := s.Control([]byte(c)); rep["ok"] != false {
@@ -318,9 +320,11 @@ func TestDispatchFetchResult(t *testing.T) {
 }
 
 // #223: task.result takes the denials taskrun sends, and the log names the sha256 of the params as sent: the END line
-// taskrun wrote to the witness.
+// taskrun wrote to the witness. #214: the probe name comes from the task, so one taskrun has no check for is logged
+// and passed on as "unknown", as rootd alerts it.
 func TestResultLog(t *testing.T) {
-	s, tk := newServer(t, func(map[string]any) ([]byte, error) { return []byte(`{"ok":true}`), nil })
+	var stop map[string]any
+	s, tk := newServer(t, func(r map[string]any) ([]byte, error) { stop = r; return []byte(`{"ok":true}`), nil })
 	var lb strings.Builder
 	log.SetOutput(&lb)
 	defer log.SetOutput(os.Stderr)
@@ -330,6 +334,53 @@ func TestResultLog(t *testing.T) {
 	}
 	if want := fmt.Sprintf(", 2 output bytes, 2 denials, sha256 %x, ", sha256.Sum256([]byte(p))); !strings.Contains(lb.String(), want) {
 		t.Fatalf("log %q lacks %q", lb.String(), want)
+	}
+	fake := `{"jsonrpc":"2.0","id":2,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probe":"FAKE-SECRET-not-a-check","probeMs":1}}`
+	if r := call(t, s, tk, fake); r.Error != nil || r.Result["stopped"] != "failed" || stop["probe"] != "unknown" {
+		t.Fatalf("a made-up probe name: %+v, task.stop %v", r, stop)
+	}
+	call(t, s, tk, `{"jsonrpc":"2.0","id":3,"method":"task.probed","params":{}}`)
+	call(t, s, tk, fake) // after task.probed: not passed on, and logged the same way
+	if strings.Contains(lb.String(), "FAKE-SECRET") || !strings.Contains(lb.String(), `isolation probe 1 ms "unknown"`) ||
+		!strings.Contains(lb.String(), `a probe failure "unknown" after task.probed`) {
+		t.Fatalf("log %q", lb.String())
+	}
+}
+
+// #221: task.probed goes on to rootd, which keeps it on the task's registry row and lists it in task.list_live. A task
+// rebound after an agentboxd restart takes it from that list, so a probe failure the CLI sends then is still not passed
+// on, and one sent before the probe passed still is. A task.probed rootd did not record is an error: taskrun stops
+// before the CLI.
+func TestProbedRebind(t *testing.T) {
+	var sent []map[string]any
+	reply := `{"ok":true}`
+	s, tk := newServer(t, func(r map[string]any) ([]byte, error) { sent = append(sent, r); return []byte(reply), nil })
+	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"task.probed","params":{}}`); r.Error != nil {
+		t.Fatalf("task.probed: %+v", r)
+	}
+	if len(sent) != 1 || len(sent[0]) != 2 || sent[0]["op"] != "task.probed" || sent[0]["task"] != "T1" {
+		t.Fatalf("sent to rootd: %v", sent)
+	}
+	reply = `{"ok":false,"reason":"no_task"}`
+	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":2,"method":"task.probed","params":{}}`); r.Error == nil {
+		t.Fatal("a task.probed rootd refused answered as recorded")
+	}
+	s.Forward = func(map[string]any) ([]byte, error) { return nil, errors.New("connect: no such file") }
+	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":3,"method":"task.probed","params":{}}`); r.Error == nil {
+		t.Fatal("a task.probed with rootd down answered as recorded")
+	}
+	s.Forward = func(r map[string]any) ([]byte, error) { sent = append(sent, r); return []byte(`{"ok":true}`), nil }
+	for probed, fwd := range map[string]bool{`,"probed":true`: false, ``: true} {
+		s.revoke("T1")
+		if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["T0"]` + probed + `}]}`)); err != nil {
+			t.Fatal(err)
+		}
+		sent = nil
+		r := call(t, s, s.tasks["T1"], `{"jsonrpc":"2.0","id":4,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probe":"route","probeMs":3}}`)
+		if r.Error != nil || r.Result["stopped"] != "failed" || len(sent) != 1 || sent[0]["op"] != "task.stop" || sent[0]["reason"] != "failed" ||
+			(sent[0]["probe"] == "route") != fwd {
+			t.Fatalf("rebound with %q: %+v, sent %v", probed, r, sent)
+		}
 	}
 }
 

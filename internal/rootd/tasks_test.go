@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -460,6 +461,47 @@ func TestProbeFailedAlert(t *testing.T) {
 		}
 		if m := <-records; m["type"] != "ALERT" || m["reason"] != "TASK_ISOLATION_PROBE" || m["task"] != id || m["check"] != want {
 			t.Fatalf("audit %v", m)
+		}
+	}
+}
+
+// #221: agentboxd passes task.probed on once the task's probe passed, and rootd keeps it on the registry row, so
+// task.list_live gives it to an agentboxd that restarted. A probe failure after it raises no alert, even if agentboxd
+// sends one, and the task still stops failed. Only a live task takes it.
+func TestProbedState(t *testing.T) {
+	r := newRig(t)
+	s := &server{db: r.db, tasks: r.t}
+	id := ids.New(ids.Task)
+	if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	listed := func() string {
+		b, _ := json.Marshal(s.handle(sockGate, peer{}, request{Op: "task.list_live"}))
+		return string(b)
+	}
+	if l := listed(); !strings.Contains(l, id) || strings.Contains(l, `"probed"`) {
+		t.Fatalf("task.list_live before task.probed: %s", l)
+	}
+	if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: id}); rep["ok"] != true {
+		t.Fatalf("task.probed: %v", rep)
+	}
+	if l := listed(); !strings.Contains(l, `"probed":true`) {
+		t.Fatalf("task.list_live after task.probed: %s", l)
+	}
+	var alerts []string
+	r.t.alert = func(_, m string) error { alerts = append(alerts, m); return nil }
+	r.reset()
+	if rep := s.handle(sockGate, peer{}, request{Op: "task.stop", Task: id, Reason: "failed", Probe: "route"}); rep["ok"] != true || rep["stopped"] != true {
+		t.Fatalf("task.stop with a probe failure: %v", rep)
+	}
+	var queued int
+	r.db.QueryRow(`SELECT count(*) FROM audit_outbox WHERE rec LIKE '%"ALERT"%'`).Scan(&queued)
+	if len(alerts) != 0 || queued != 0 || slices.Contains(r.types(), "ALERT") {
+		t.Fatalf("a probe failure after task.probed: alerts %q, %d queued, sent %v", alerts, queued, r.types())
+	}
+	for _, x := range []string{id, ids.New(ids.Task)} { // ended, never registered
+		if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: x}); rep["ok"] == true {
+			t.Fatalf("task.probed for %s: %v", x, rep)
 		}
 	}
 }

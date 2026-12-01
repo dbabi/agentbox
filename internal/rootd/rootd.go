@@ -604,6 +604,8 @@ func (s *server) handle(sock string, p peer, r request) reply {
 			return rep
 		}
 		return s.tasks.start(r.Task, r.Agent, r.Origin)
+	case sock == sockGate && r.Op == "task.probed":
+		return s.tasks.probed(r.Task)
 	case sock == sockGate && r.Op == "task.stop":
 		if r.Probe != "" {
 			s.tasks.probeFailed(r.Task, r.Probe)
