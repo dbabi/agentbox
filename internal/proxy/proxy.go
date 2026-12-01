@@ -3,7 +3,7 @@
 // the agent's allowlist is resolved by rootd, dialed only at rootd's answers, recorded as taint on the task with an
 // auditd ACK before any byte flows, and then tunneled as bytes: no TLS interception, no redirects. An origin-form
 // /_cache/ request is the Go module cache's (internal/proxy/gocache). Anything else gets a §5.6 refusal in the CONNECT
-// format.
+// format. An attach session's socket only refuses (#90): no allowlist applies to it, and /_cache/ gets a bare 404.
 package proxy
 
 import (
@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"agentbox/internal/dial"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/resolve"
 )
@@ -39,8 +40,8 @@ type Server struct {
 	Dial   Dialer
 	// Taint sends one record on auditd's proxy.sock and returns nil only on its ACK (audit.Send).
 	Taint func(rec map[string]any) error
-	// Cache answers every origin-form /_cache/ request on a task's proxy.sock (gocache.Cache.Serve); nil: a bare 404,
-	// or 405 for another method, so go falls back to CONNECT.
+	// Cache answers every origin-form /_cache/ request on a task's proxy.sock (gocache.Cache.Serve). nil, and on an
+	// attach session's socket: a bare 404, or 405 for another method, so go falls back to CONNECT.
 	Cache interface {
 		Serve(w io.Writer, task, agent string, req *http.Request)
 	}
@@ -126,8 +127,8 @@ func (s *Server) Serve(task, agent string, c net.Conn) {
 	log.Printf("task %s CONNECT %s: tunnel closed, %d bytes up, %d down", task, e, sent, got)
 }
 
-// check is §6.2 step 1, before any rootd call: the CONNECT target canonicalized, the LLM vendor list, the agent's
-// allowlist. A miss is refused here and names no other entry.
+// check is §6.2 step 1, before any rootd call: the CONNECT target canonicalized, the LLM vendor list, an attach
+// session's socket, the agent's allowlist. A miss is refused here and names no other entry.
 func (s *Server) check(c net.Conn, task, agent, target string) (resolve.Entry, bool) {
 	host, _, _ := net.SplitHostPort(target)
 	sub := ops.Subject{Host: strings.ToLower(host)} // Deny drops a host that is no A-label, an IP literal among them
@@ -137,6 +138,10 @@ func (s *Server) check(c net.Conn, task, agent, target string) (resolve.Entry, b
 	}
 	if slices.Contains(resolve.VendorHosts, strings.TrimSuffix(sub.Host, ".")) {
 		refuse(c, task, ops.EgressWrongRoute, "llm_vendor", sub, "use :8081")
+		return resolve.Entry{}, false
+	}
+	if ids.Is(ids.Session, task) { // an attach session reaches only keys (#90): no list applies to its socket
+		refuse(c, task, ops.EgressNotAllowlisted, "session", sub, "")
 		return resolve.Entry{}, false
 	}
 	if err != nil {
@@ -191,7 +196,7 @@ func (s *Server) notConnect(c net.Conn, task, agent string, req *http.Request) {
 		return
 	}
 	log.Printf("task %s %s %q", task, req.Method, req.RequestURI) // the cache logs no hit; this line is its trace
-	if s.Cache != nil {
+	if s.Cache != nil && !ids.Is(ids.Session, task) {
 		s.Cache.Serve(c, task, agent, req)
 		return
 	}

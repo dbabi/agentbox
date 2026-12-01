@@ -25,7 +25,7 @@ INDETERMINATE human
 BATCH_ABORTED ask
 NESTED_SUBVOLUME human
 AUDIT_UNAVAILABLE retry
-EGRESS_NOT_ALLOWLISTED ask deputy_host:human
+EGRESS_NOT_ALLOWLISTED ask deputy_host:human session:stop
 EGRESS_WRONG_ROUTE fix llm_vendor:fix plain_http:fix
 EGRESS_NAME_REJECTED stop non_public:stop
 EGRESS_RESOLVE_FAILED retry no_such_name:fix unavailable:retry

@@ -284,9 +284,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		}
 	}
 	defer settle(reserved) // any path that didn't settle from usage is billed in full
-	// §6.3: vendor web tools taint the task, and INTENT is ACKed before forwarding
+	// §6.3: vendor web tools taint the task, or the attach session (#90), and INTENT is ACKed before forwarding
+	subject := "task:" + t.ID
+	if ids.Is(ids.Session, t.ID) {
+		subject = "session:" + t.ID
+	}
 	for _, f := range c.server {
-		if err := s.Audit(map[string]any{"type": "TAINT", "subject": "task:" + t.ID, "source": "keys:" + f}); err != nil {
+		if err := s.Audit(map[string]any{"type": "TAINT", "subject": subject, "source": "keys:" + f}); err != nil {
 			log.Printf("task %s: TAINT keys:%s not ACKed: %v", t.ID, f, err)
 			settle(0)
 			s.auditDown(w, t)

@@ -481,6 +481,7 @@
         "remote_changed",
         "ruleset",
         "server_tool",
+        "session",
         "signer_revoked",
         "source_type",
         "stale_base",
@@ -818,7 +819,8 @@
         "what"
       ],
       "whats": {
-        "deputy_host": "human"
+        "deputy_host": "human",
+        "session": "stop"
       }
     },
     "EGRESS_RESOLVE_FAILED": {

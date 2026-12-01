@@ -423,6 +423,30 @@ func TestAuditFirst(t *testing.T) {
 	}
 }
 
+// #90: an attach session's socket (a ses_ id) is served as a task's is: the box's key with no client auth upstream, an
+// LLM record that names the session and its trace, and the closed endpoint list. A server tool the policy allows
+// taints session:<id>, the session's own subject.
+func TestSession(t *testing.T) {
+	f := newFixture(t, sseReply(stream...))
+	f.t.ID = "ses_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	f.s.ServerTools = func() []string { return []string{"web_search"} }
+	ws := `{"model":"claude-opus-5-5","max_tokens":10,"messages":[],"tools":[{"type":"web_search_20260209","name":"web_search"}]}`
+	if resp, b := f.do(t, "POST", "/anthropic/v1/messages", ws); resp.StatusCode != 200 || len(f.audits) != 2 || f.audits[0]["type"] != "TAINT" ||
+		f.audits[0]["subject"] != "session:"+f.t.ID || f.audits[0]["source"] != "keys:web_search" || f.audits[1]["type"] != "LLM" ||
+		f.audits[1]["task"] != f.t.ID || f.audits[1]["trace"] != f.t.Trace {
+		t.Fatalf("web_search: %d %s %v", resp.StatusCode, b, f.audits)
+	}
+	if r := f.vendor.reqs[0]; r.Header.Get("X-Api-Key") != fakeKey || r.Header.Get("Authorization") != "" {
+		t.Errorf("upstream auth %v", r.Header)
+	}
+	if day, trace, _ := f.s.Ledger.Spent("ga", f.t.Trace, time.Now()); day == 0 || trace == 0 {
+		t.Errorf("the session's request billed day %d, trace %d", day, trace)
+	}
+	if resp, b := f.do(t, "POST", "/anthropic/v1/files", `{}`); resp.StatusCode != 403 || f.vendor.count() != 1 {
+		t.Errorf("/v1/files: %d %s, %d reached the vendor", resp.StatusCode, b, f.vendor.count())
+	}
+}
+
 // #291: a model request that carries the task's canary, raw or base64 in the body or in a forwarded header, still
 // goes to the vendor and tells rootd once for the task; a clean one doesn't, though its auth headers hold the canary,
 // as every task's do. A canary.hit rootd didn't record is sent again with the next such request.
