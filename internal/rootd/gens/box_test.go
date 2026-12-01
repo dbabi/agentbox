@@ -122,7 +122,8 @@ func TestStillBound(t *testing.T) {
 }
 
 // TestLockBusy: Lock(false) under another os command's lock fails with ErrLocked, which os health skips a run for
-// (#213). Any other failure, such as a state dir that can't be made, is not ErrLocked: health must fail on it.
+// (#213). Any other failure, such as a state dir that can't be made or a lock path that is a directory, is not
+// ErrLocked: health must fail on it.
 func TestLockBusy(t *testing.T) {
 	saved := lockPath
 	t.Cleanup(func() { lockPath = saved })
@@ -144,8 +145,10 @@ func TestLockBusy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(d, "file"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lockPath = filepath.Join(d, "file", "os", "lock")
-	if _, err := Lock(false); err == nil || errors.Is(err, ErrLocked) {
-		t.Errorf("a state dir under a file: %v, want an error that is not ErrLocked", err)
+	for _, p := range []string{filepath.Join(d, "file", "os", "lock"), filepath.Join(d, "os")} {
+		lockPath = p
+		if _, err := Lock(false); err == nil || errors.Is(err, ErrLocked) {
+			t.Errorf("lock path %s: %v, want an error that is not ErrLocked", p, err)
+		}
 	}
 }
