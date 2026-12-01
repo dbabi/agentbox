@@ -151,6 +151,34 @@ func TestLocal(t *testing.T) {
 	}
 }
 
+// Only POST /local/v1/chat/completions reaches the local LLM (§6.3): llama-server's paths that read or change its
+// state, its slots among them, each get 403 KEYS_REQUEST_REJECTED{endpoint}, and the instance sees no request. Against
+// the stand-in: the real instance's half waits for #287.
+func TestLocalPaths(t *testing.T) {
+	l, fl := newLocal(t, nil)
+	srv := httptest.NewServer((&Server{Local: l}).Handler(&broker.Task{ID: "task_01JCLEANBBBBBBBBBBBBBBBBBB", Agent: "gb", Trace: "trace_01JBBBBBBBBBBBBBBBBBBBBBBB"}))
+	defer srv.Close()
+	for _, p := range []string{"/local/slots", "/local/slots/0?action=save", "/local/props", "/local/lora-adapters", "/local/tokenize", "/local/apply-template"} {
+		for _, m := range []string{"GET", "POST"} {
+			req, _ := http.NewRequest(m, srv.URL+p, strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if code, _, _ := denial(t, resp, b); resp.StatusCode != 403 || code != "KEYS_REQUEST_REJECTED{endpoint}" {
+				t.Errorf("%s %s: %d %s", m, p, resp.StatusCode, code)
+			}
+		}
+	}
+	select {
+	case got := <-fl.bodies:
+		t.Errorf("the instance got a request: %v", got)
+	default:
+	}
+}
+
 // A failed llm.recycle while the picked clean waiter leaves (#332): dispatch removes that waiter, not whichever one
 // now sits at its old index, so it neither panics with the lock held nor drops another waiter unsignaled.
 func TestLocalRecycleFailsWaiterLeaves(t *testing.T) {

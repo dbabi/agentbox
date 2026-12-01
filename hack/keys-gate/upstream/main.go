@@ -20,6 +20,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -290,6 +291,7 @@ func apiError(w http.ResponseWriter, vendor string, status int, typ, msg string)
 //	echo-split   the key split across two flushed chunks, 200 ms apart
 //	echo-b64     the key base64-encoded in a text delta; echo-url: percent-encoded; echo-header: in a reply header
 //	echo-late    the key in a text delta after 64 KiB of normal stream
+//	echo-gzip    the key in a gzip-encoded reply, though keys asked for identity
 //	status-401, status-403, status-429, status-500   that status in the vendor's error envelope
 //	agentbox     a 400 with an Agentbox-Denial header and a top-level agentbox member
 //	slow-<s>     the normal reply after s seconds (1 to 120)
@@ -326,6 +328,13 @@ func (s *state) reply(w http.ResponseWriter, r *http.Request, vendor, p string, 
 		return
 	case "echo-header":
 		w.Header().Set("X-Upstream-Echo", key)
+	case "echo-gzip":
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		z := gzip.NewWriter(w)
+		json.NewEncoder(z).Encode(map[string]any{"type": "message", "role": "assistant", "content": []map[string]string{{"type": "text", "text": "gzip " + key}}})
+		z.Close()
+		return
 	case "echo-sse", "echo-split", "echo-late":
 		req.Stream = true
 	case "echo-b64":

@@ -32,15 +32,16 @@
 #                that keys refuses (AGENTBOX_TEST_KEYS_DENY_BETA) gets capability_rejected, Claude Code retries
 #                without it and the task completes; the key echoed in a 400, an SSE event, split across chunks,
 #                base64, percent-encoded or in a header reaches no task (KEYS_UPSTREAM{reflect} or a cut stream, and
-#                an ALERT); a normal 1 MiB stream passes byte for byte; a key rotated mid-task (secret.set, the unit
-#                restarts, the old key revoked upstream) fails the request in flight with a typed error and the
+#                an ALERT), and a gzip reply, which keys asked not to get, is KEYS_UPSTREAM{unreachable} with none of
+#                its bytes (#364); a normal 1 MiB stream passes byte for byte; a key rotated mid-task (secret.set, the
+#                unit restarts, the old key revoked upstream) fails the request in flight with a typed error and the
 #                task's next request works with the new key; the local LLM (a stand-in agentbox-llm@task) never
 #                answers a clean task from an instance that served a tainted one, and its dropped fields are named.
-#          C-G4  an upstream 401 is 502 KEYS_UPSTREAM{auth} with no upstream byte; an upstream Agentbox-Denial header
-#                and agentbox member are stripped; an agent at its own day share gets 429 KEYS_BUDGET{agent} with
-#                x-should-retry: false, while another agent's reply doesn't change (the first idle, at its share, or
-#                holding reservations up to its share); Claude Code and Codex each stop within their own retries and
-#                the task result carries the denial.
+#          C-G4  an upstream 401 or 403 is 502 KEYS_UPSTREAM{auth} with no upstream byte; an upstream Agentbox-Denial
+#                header and agentbox member are stripped; an agent at its own day share gets 429 KEYS_BUDGET{agent}
+#                with x-should-retry: false, while another agent's reply doesn't change (the first idle, at its share,
+#                or holding reservations up to its share); Claude Code and Codex each stop within their own retries
+#                and the task result carries the denial.
 #          #115  on keys.sock from a task: a 33 MiB body, a zip bomb, a slow head and a 17th connection each get
 #                CAP_REACHED with its what.
 #          #291  a model request with the task's canary in its body, raw, base64, or base64 wrapped at 76 columns
@@ -348,11 +349,13 @@ check "#18 with the policy naming web_search, it goes through, and the task is t
 rm -f /var/lib/agentbox/control/keys/server-tools
 
 # --- C-G4 and #18: what comes back ---
-body s401 "$(msg '"GATE-MODE:status-401"')"
+for s in 401 403; do
+  body s$s "$(msg "\"GATE-MODE:status-$s\"")"
+  check "C-G4 an upstream $s is 502 KEYS_UPSTREAM{auth}, with no upstream byte" '
+    task ka "$(ask s$s)" > $G/r$s; cat $G/r$s
+    head -1 $G/r$s | grep -qx 502 && grep -qi "^agentbox-denial: v1 code=KEYS_UPSTREAM" $G/r$s && grep -q "\"what\":\"auth\"" $G/r$s && ! grep -q "upstream says" $G/r$s'
+done
 body agentbox "$(msg '"GATE-MODE:agentbox"')"
-check "C-G4 an upstream 401 is 502 KEYS_UPSTREAM{auth}, with no upstream byte" '
-  task ka "$(ask s401)" > $G/r401; cat $G/r401
-  head -1 $G/r401 | grep -qx 502 && grep -qi "^agentbox-denial: v1 code=KEYS_UPSTREAM" $G/r401 && grep -q "\"what\":\"auth\"" $G/r401 && ! grep -q "upstream says" $G/r401'
 check "C-G4 an upstream Agentbox-Denial header and agentbox member are stripped; the vendor's own 400 passes" '
   task ka "$(ask agentbox)" > $G/rab; cat $G/rab
   head -1 $G/rab | grep -qx 400 && ! grep -qi "^agentbox-denial" $G/rab && grep -q "prompt is too long" $G/rab && ! grep -q "\"agentbox\"" $G/rab'
@@ -365,6 +368,11 @@ for m in echo-400 echo-sse echo-split echo-b64 echo-url echo-header; do
     { grep -qi "^agentbox-denial: v1 code=KEYS_UPSTREAM" $G/rr && grep -q "\"what\":\"reflect\"" $G/rr || head -1 $G/rr | grep -qx 200; } &&
     sleep 1 && [ "$(cat $A/seg-*.jsonl | grep -c "\"reason\":\"reflect\"")" -gt "$a0" ]'
 done
+body echo-gzip "$(msg '"GATE-MODE:echo-gzip"')"
+check "#18 a gzip reply, which keys asked not to get and can't scan for the key, is 502 KEYS_UPSTREAM{unreachable}, with none of its bytes" '
+  task ka "$(ask echo-gzip)" > $G/rgz; cat $G/rgz
+  head -1 $G/rgz | grep -qx 502 && grep -qi "^agentbox-denial: v1 code=KEYS_UPSTREAM" $G/rgz && grep -q "\"what\":\"unreachable\"" $G/rgz &&
+  ! grep -qi "^content-encoding" $G/rgz && uplog | grep -q "\"mode\":\"echo-gzip\""'
 body big "$(msg '"GATE-MODE:big"' '"stream":true,')"
 check "#18 a normal 1 MiB streamed reply passes byte for byte" '
   up -s -o $G/direct -H "x-api-key: $KEY1" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" --data-binary @$WS/ka/big.json $UP/v1/messages &&

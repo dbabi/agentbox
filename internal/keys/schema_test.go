@@ -307,16 +307,21 @@ func TestBetas(t *testing.T) {
 }
 
 // FuzzValidate: no body panics the check, and nothing it passes holds a refused field or a URL-bearing key outside
-// the client's own tool arguments and schemas.
+// the client's own tool arguments and schemas and the replayed results of the server tools the policy names.
 func FuzzValidate(f *testing.F) {
 	f.Add(`{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"x"}}]}]}`, 0)
 	f.Add(`{"model":"gpt-5.5","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:x"}]}],"tools":[{"type":"function","name":"f","parameters":{"url":1}}]}`, 2)
 	f.Add(`{"model":"gpt-5.4-mini","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:,x"}}]}]}`, 3)
+	// the next turn of an allowed web search replays the vendor's own result, URLs and all (#332)
+	f.Add(`{"model":"claude-opus-5-5","max_tokens":1,"tools":[{"type":"web_search_20260209","name":"web_search"}],"messages":[{"role":"user","content":"q"},
+		{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"q"}},{"type":"web_search_tool_result",
+		"tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.com/a","title":"A","encrypted_content":"e"}]}]},{"role":"user","content":"more?"}]}`, 0)
 	eps := []endpoint{endpoints["/anthropic/v1/messages"], endpoints["/anthropic/v1/messages/count_tokens"], endpoints["/openai/v1/responses"],
 		endpoints["/openai/v1/chat/completions"]}
+	all := func(string) bool { return true }
 	f.Fuzz(func(t *testing.T, body string, n int) {
 		ep := eps[(n%len(eps)+len(eps))%len(eps)]
-		c, r := validate(ep, []byte(body), func(string) bool { return true })
+		c, r := validate(ep, []byte(body), all)
 		if r != nil {
 			return
 		}
@@ -330,7 +335,7 @@ func FuzzValidate(f *testing.F) {
 				t.Fatalf("passed %s", k)
 			}
 		}
-		if r := urlScan(top, nil); r != nil {
+		if r := urlScanAllowed(top, nil, all); r != nil {
 			t.Fatalf("passed a URL key at %s", r.ptr)
 		}
 		if ep.vendor == "openai" && top["store"] != false {
