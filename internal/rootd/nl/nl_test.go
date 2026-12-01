@@ -63,7 +63,9 @@ func rtMsg(fam, dstLen, typ byte, attrs ...[]byte) Msg {
 	return Msg{rtmNewRoute, append(rt, bytes.Join(attrs, nil)...)}
 }
 
-func u32(typ uint16, v uint32) []byte { return Attr(nil, typ, binary.NativeEndian.AppendUint32(nil, v)) }
+func u32(typ uint16, v uint32) []byte {
+	return Attr(nil, typ, binary.NativeEndian.AppendUint32(nil, v))
+}
 
 func gwAttr(a string) []byte { return Attr(nil, rtaGateway, netip.MustParseAddr(a).AsSlice()) }
 
@@ -130,7 +132,9 @@ func TestRouteCheckPaths(t *testing.T) {
 }
 
 // nhMsg is one RTM_NEWNEXTHOP: a struct nhmsg, then its attributes.
-func nhMsg(attrs ...[]byte) Msg { return Msg{rtmNewNh, append(make([]byte, 8), bytes.Join(attrs, nil)...)} }
+func nhMsg(attrs ...[]byte) Msg {
+	return Msg{rtmNewNh, append(make([]byte, 8), bytes.Join(attrs, nil)...)}
+}
 
 // #219 R146: a route that names only a nexthop object (RTA_NH_ID, with net.ipv4.nexthop_compat_mode=0) takes its
 // paths from the object: its NHA_OIF and NHA_GATEWAY, or each member's for a group (NHA_GROUP).

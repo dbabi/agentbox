@@ -17,6 +17,14 @@ func CheckRoute(a netip.Addr) string {
 	if err != nil {
 		return "route_dump: " + err.Error()
 	}
+	nh := func(id uint32) ([]Msg, error) { return Do(unix.NETLINK_ROUTE, GetNexthopReq(3, id), false) }
+	for i := range all {
+		if IsDefault(all[i]) {
+			if err := all[i].FillHops(nh); err != nil {
+				return "nexthop_lookup: " + err.Error()
+			}
+		}
+	}
 	def, ok := Default(all)
 	if !ok {
 		return NoDefaultRoute
@@ -29,16 +37,8 @@ func CheckRoute(a netip.Addr) string {
 	if err != nil || len(got) != 1 {
 		return "route_lookup: no single route"
 	}
-	for _, r := range []*Route{&got[0], &def} {
-		if r.NhID != 0 && !r.Gateway {
-			msgs, err := Do(unix.NETLINK_ROUTE, GetNexthopReq(3, r.NhID), false)
-			if err != nil {
-				return "nexthop_lookup: " + err.Error()
-			}
-			if r.Gateway, err = NhGateway(msgs); err != nil {
-				return "nexthop_lookup: " + err.Error()
-			}
-		}
+	if err := got[0].FillHops(nh); err != nil {
+		return "nexthop_lookup: " + err.Error()
 	}
 	return RouteCheck(got[0], def, ok)
 }

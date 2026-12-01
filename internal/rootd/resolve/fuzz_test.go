@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -154,9 +155,10 @@ func FuzzLoadLists(f *testing.F) {
 		if err != nil {
 			return
 		}
+		// every common entry is the proxy's, but an LLM vendor host never is, from any list (§6.2)
 		for _, e := range l.Common {
-			if !l.Allowed("proxy", "", e) {
-				t.Fatalf("common entry %v not allowed", e)
+			if ok := l.Allowed("proxy", "", e); ok == slices.Contains(VendorHosts, e.Host) {
+				t.Fatalf("common entry %v: Allowed = %v", e, ok)
 			}
 		}
 	})
