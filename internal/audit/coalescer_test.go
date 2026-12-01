@@ -186,6 +186,31 @@ func TestCoalescerCap(t *testing.T) {
 	}
 }
 
+// An attach session's socket (#90) refuses under the session's id: its refusals have their own windows and cap, and
+// Flush at the session's end sends their count and DENY_FLOOD, but no record names the session as its task, which the
+// sink takes only as a task id.
+func TestCoalescerSession(t *testing.T) {
+	c := &Coalescer{}
+	ses := ids.New(ids.Session)
+	r := ops.DenyRecord{ID: ids.New(ids.Denial), Code: "EGRESS_NOT_ALLOWLISTED", What: "session", By: "proxy", Task: ses,
+		Agent: "ga", Subject: &ops.Subject{Host: "registry.example.com", Port: 443}}
+	c.Deny(r)
+	c.Deny(r)
+	c.groups[denyGroup{ses, "proxy"}].sent = denyCap
+	r.Subject = &ops.Subject{Host: "other.example.com", Port: 443}
+	c.Deny(r)
+	c.Flush(ses)
+	q := queued(t, c)
+	if len(q) != 3 || q[1]["count"] != int64(2) || q[2]["type"] != "DENY_FLOOD" || q[2]["count"] != 1 {
+		t.Fatalf("records %v, want the refusal, its count and a DENY_FLOOD of 1", q)
+	}
+	for _, rec := range q {
+		if _, ok := rec["task"]; ok {
+			t.Errorf("%v names the session as its task", rec)
+		}
+	}
+}
+
 // auditd ACKs what the proxy's coalescer sends on proxy.sock: a refusal, its window's count and a DENY_FLOOD.
 func TestCoalescerAuditd(t *testing.T) {
 	b := newBox(t)

@@ -310,8 +310,17 @@ func TestDenyRecords(t *testing.T) {
 		}
 	}
 	r.auditDown(false)
+	// an attach session's socket (#90): its id goes to Deny, which keys the session's windows and cap by it
+	const sid = "ses_01JD000000000000000000000Z"
+	n := len(r.denies())
+	resp, _, _ := r.doAs(t, sid, "ga", connect("registry.example.com:443"))
+	d := denied(t, resp, 403, "EGRESS_NOT_ALLOWLISTED")
+	want := ops.DenyRecord{ID: d.ID, Code: "EGRESS_NOT_ALLOWLISTED", What: "session", By: "proxy", Task: sid, Agent: "ga", Subject: sub}
+	if got := r.denies()[n:]; len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("an attach session's refusal: Deny got %+v, want one %+v", got, want)
+	}
 	bad := newRig(t, map[string]string{"common.list": "registry.example.com:443 extra\n"}) // allowlists that don't load
-	resp, _, _ := bad.do(t, "ga", connect("registry.example.com:443"))
+	resp, _, _ = bad.do(t, "ga", connect("registry.example.com:443"))
 	denied(t, resp, 502, "EGRESS_RESOLVE_FAILED")
 	if got := bad.denies(); len(got) != 1 || got[0].What != "unavailable" || !strings.HasPrefix(got[0].Detail, "allowlists: ") {
 		t.Errorf("allowlists that don't load: Deny got %+v", got)
@@ -333,7 +342,7 @@ func TestDenyRecords(t *testing.T) {
 	// the admission caps: a head that stops (408), and a connection past the socket's (429, from the gate's Busy)
 	defer func(d time.Duration) { headTimeout = d }(headTimeout)
 	headTimeout = 200 * time.Millisecond
-	n := len(r.denies())
+	n = len(r.denies())
 	cl, s := pair(t)
 	go r.s.Serve(tid, "ga", s)
 	io.WriteString(cl, "CONNECT registry.example.com:443 HTTP/1.1\r\nX: a\r\n")
@@ -341,7 +350,7 @@ func TestDenyRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := denied(t, resp, 408, "CAP_REACHED")
+	d = denied(t, resp, 408, "CAP_REACHED")
 	cl, s = pair(t)
 	go r.s.Busy(tid, s, MaxConns)
 	resp, err = http.ReadResponse(bufio.NewReader(cl), &http.Request{Method: http.MethodConnect})
@@ -349,10 +358,10 @@ func TestDenyRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	d2 := denied(t, resp, 429, "CAP_REACHED")
-	want := []ops.DenyRecord{{ID: d.ID, Code: "CAP_REACHED", What: "header_timeout", By: "proxy", Task: tid, Agent: "ga"},
+	caps := []ops.DenyRecord{{ID: d.ID, Code: "CAP_REACHED", What: "header_timeout", By: "proxy", Task: tid, Agent: "ga"},
 		{ID: d2.ID, Code: "CAP_REACHED", What: "connections", By: "proxy", Task: tid}} // Busy has no agent
-	if got := r.denies()[n:]; !reflect.DeepEqual(got, want) {
-		t.Errorf("the caps' records %+v, want %+v", got, want)
+	if got := r.denies()[n:]; !reflect.DeepEqual(got, caps) {
+		t.Errorf("the caps' records %+v, want %+v", got, caps)
 	}
 }
 

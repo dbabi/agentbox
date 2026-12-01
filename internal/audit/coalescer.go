@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
 
@@ -20,9 +21,9 @@ const (
 
 // Coalescer is a producer's DENY sender (ARCHITECTURE.md §9, #284). It sends one record per refusal per minute: a
 // repeat in that window gets the first one's id and sends nothing, and when the window ends one more record under
-// that id gives the count. A group, the records of one task by one enforcer, sends at most 500; past that it only
-// counts, and sends the count as one DENY_FLOOD{task, by, count} at Flush (the task's end) or at the end of each
-// Period. Records go out best-effort from Run's one goroutine, so a refusal never waits on auditd.
+// that id gives the count. A group, the records of one task (or attach session) by one enforcer, sends at most 500;
+// past that it only counts, and sends the count as one DENY_FLOOD{task, by, count} at Flush (the task's end) or at the
+// end of each Period. Records go out best-effort from Run's one goroutine, so a refusal never waits on auditd.
 //
 // shortcut: a refusal that races Flush, such as a CONNECT still dialing at its task's revoke, starts a group that
 // only a restart clears; drop a flushed task's late groups if revokes ever leave many.
@@ -175,7 +176,7 @@ func (c *Coalescer) end(k denyKey, w *denyWin) {
 func (c *Coalescer) flood(g denyGroup) {
 	if n := c.groups[g]; n.skipped > 0 {
 		rec := map[string]any{"type": "DENY_FLOOD", "by": g.by, "count": n.skipped}
-		if g.task != "" {
+		if ids.Is(ids.Task, g.task) {
 			rec["task"] = g.task
 		}
 		c.queue(rec)
@@ -192,15 +193,19 @@ func (c *Coalescer) queue(rec map[string]any) {
 }
 
 // record is the window's DENY record. last is first plus the window's span on the monotonic clock, never less: a
-// wall-clock step can't put it before first, which auditd refuses (#222).
+// wall-clock step can't put it before first, which auditd refuses (#222). The sink takes only a task id as the task, so
+// an attach session's refusal (#90) names none.
 func (w *denyWin) record() map[string]any {
 	first := w.first.UnixMilli()
 	rec := map[string]any{"type": "DENY", "id": w.r.ID, "code": w.r.Code, "by": w.r.By, "count": w.r.Count, "first": first,
 		"last": first + max(0, w.last.Sub(w.first).Milliseconds())}
-	for k, v := range map[string]string{"what": w.r.What, "task": w.r.Task, "agent": w.r.Agent, "op": w.r.Op, "detail": w.r.Detail} {
+	for k, v := range map[string]string{"what": w.r.What, "agent": w.r.Agent, "op": w.r.Op, "detail": w.r.Detail} {
 		if v != "" {
 			rec[k] = v
 		}
+	}
+	if ids.Is(ids.Task, w.r.Task) {
+		rec["task"] = w.r.Task
 	}
 	if w.r.Subject != nil {
 		rec["subject"] = *w.r.Subject
