@@ -87,7 +87,7 @@ The arm64 UEFI gates use macOS's hypervisor (HVF), so they run only on a Mac.
 
 ### Linux
 
-CI runs on GitHub Actions on Ubuntu 26.04: `lint` and `test` on every push and pull request, and the amd64 BIOS gates under KVM on every push to `main`, weekly and on manual dispatch.
+CI runs on GitHub Actions on Ubuntu 26.04. `lint` and `test` run on pushes to `main`, on pull requests, weekly and on manual dispatch. The amd64 BIOS gates run under KVM on the same events, except pull requests.
 
 For the unit tests:
 
@@ -116,7 +116,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 | Path | What it holds |
 |---|---|
-| `cmd/agentbox/` | The `agentbox` CLI. `main.go` has `seed`, `recovery`, `version` and `reconcile`. `os.go` has the `os` commands, `fw.go` the firewall commands, `audit.go` `auditd` and `audit`, and `rootd.go` `rootd` and `egress`. All but `seed` and `recovery` run on the box. |
+| `cmd/agentbox/` | The `agentbox` CLI. `main.go` has `seed`, `recovery`, `version`, `reconcile` and `quota`. `os.go` has the `os` commands, `fw.go` the firewall commands, `audit.go` `auditd` and `audit`, and `rootd.go` `rootd`, `egress`, `agent` and `accounts`. `agentboxd.go` has `agentboxd` and `gate`, `sockets.go` `sockets`, `attach.go` `attach`, `task.go` `task`, `taskrun`, `secretscan` and `broker-stub`, and `tasks.go` `goprivate`, `cache`, `budget` and `why`. `proxy.go` has `proxy`, `keys.go` `keys` and `secret`, and `git.go` `git`, `git-hook`, `git-credential`, `remote`, `pending` and `approve`. All but `seed` and `recovery` run on the box. |
 | `internal/seed/` | The seed generator. `user-data.tmpl` is the autoinstall template. It holds the installer's shell steps and the firstboot script. `reserved.go` lists admin names the seed refuses. |
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
 | `internal/rootd/gens/` | A/B generations: `os plan`, the offline build, the fstab rewrite, the initrd gate, commit, failed trials and retention. |
@@ -124,14 +124,18 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/fw/` | The nftables ruleset (`agentbox.nft`), `fw load` and `fwcheck`. |
 | `internal/audit/` | `agentbox-auditd`: segments, the hash chain, the taint database, sealing and `audit verify`. |
 | `internal/ntfy/` | ntfy's config, ACLs, unit drop-in and fwcheck's ntfy check. |
+| `internal/ops/`, `gen/` | The operation registry, the denial codes table, and the files generated from them: the Cedar schema, the JSON schemas and the MCP tool list. |
+| `internal/gate/`, `internal/ids/`, `internal/sockets/` | agentboxd's task gate, the `<kind>_<ULID>` ids, and the socket inventory with its generated tmpfiles.d and `.socket` units. |
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent accounts, the task container and its seccomp profile, and interactive sessions. |
+| `internal/controlpaths/`, `internal/wsfs/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, the walker every root-side reader of a workspace uses, the workspace credential scan, and the task image check before `podman load`. |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/`, `image/task/` | The task environment, the in-task forwarders and `agentbox why`, the witness pipe, and the test task image. |
 | `internal/proxy/`, `internal/dial/` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share, which asks the root daemon and dials only its addresses. |
 | `internal/keys/`, `internal/broker/`, `internal/budgets/` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server it runs on, and the agents' daily shares. |
 | `internal/proxy/gocache/`, `internal/taskrun/gomodfilter/` | The Go module cache the proxy keeps for each agent, and its in-task filter. |
+| `internal/git/`, `internal/canary/` | The git service: local repos, the push hook, the remotes, GitHub writes and their reconcile, and taint. Each task's canary and the scan that finds it. |
 | `sysusers.d/`, `tmpfiles.d/` | The service users and runtime directories the release installs under `/usr/lib`. |
 | `install/install.sh` | The release installer. Firstboot runs it with `--from-firstboot`. |
-| `systemd/` | The units in the release: health and reconcile, the firewall, auditd and its sockets, rootd and its sockets, the proxy and its socket, the keys broker and its socket, and the agent stand-in the gates use. |
+| `systemd/` | The units in the release: health and reconcile, accounts, the firewall, auditd and its sockets, rootd and its sockets, agentboxd and its socket, the proxy, the keys broker and the git service with their sockets, and the agent stand-in the gates use. |
 | `hack/` | Build and test tools. See the next table. |
 | `docs/THREAT-MODEL.md` | The one-page threat model. |
 | `.github/workflows/ci.yml` | CI. |
@@ -156,7 +160,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 ### Go
 
-- Prefer the standard library. `go.mod` requires only `golang.org/x/sys` and `modernc.org/sqlite`. Open an issue before you add a module.
+- Prefer the standard library. `go.mod` requires only `golang.org/x/sys`, `golang.org/x/mod` and `modernc.org/sqlite`. Open an issue before you add a module.
 - `gofmt -l .` must print nothing, and `go vet ./...` must pass.
 - agentbox is one binary. Add a command to `cmd/agentbox`, not a new binary. Tools under `hack/` are the exception.
 - Keep decisions in pure functions that a unit test can call. Keep the code that runs commands thin. In `internal/rootd/gens`, `gens.go` parses and decides, and `box.go` runs the commands.
@@ -317,6 +321,8 @@ Then run the gate that covers what you changed:
 | `internal/dial/` | `hack/dial-gate.sh`, then `hack/proxy-gate.sh` and `hack/keys-gate.sh` |
 | `internal/keys/`, `internal/broker/`, `cmd/agentbox/keys.go`, `secret.set` in `internal/rootd/` | `hack/keys-gate.sh`, and `AGENTBOX_KEYS_MODE=tpm2 hack/keys-gate.sh` if it touches the credentials |
 | `internal/proxy/gocache/`, `internal/taskrun/gomodfilter/` | `hack/gocache-gate.sh`, then `hack/proxy-gate.sh` |
+| `internal/git/`, `cmd/agentbox/git.go`, the git service's ops in `internal/rootd/` | `hack/git-gate.sh` |
+| `internal/canary/` | `hack/git-gate.sh` and `hack/keys-gate.sh` |
 | `hack/release/`, `install/install.sh` | `hack/gate.sh none`. Every install gate builds test releases, and firstboot installs one. |
 | `systemd/` | `hack/apply-gate.sh tpm2 install setup cycles`. The health timer commits each trial. |
 | `hack/vm.sh`, `hack/remaster-iso.sh`, `hack/SHA256SUMS` | `hack/gate.sh none`. Add `hack/gate.sh none bios` if the change touches the amd64 VM. |
@@ -430,7 +436,7 @@ How the docs relate to the design:
 When you change docs:
 
 - The README and the wiki describe what is built. Mark anything planned as designed, and name its milestone.
-- Mark numbers that will change, such as versions and timings, with "at the time of writing". The test counts in [Testing and Gates](Testing-and-Gates.md) are the exception: `hack/docs-lint.sh` counts the tests in the code and fails until the page matches, so a change that adds or removes a test updates them.
+- Mark numbers that will change, such as versions and timings, with "at the time of writing". The test counts in [Testing and Gates](Testing-and-Gates.md) are the exception: `hack/docs-lint.sh` counts the tests in the code and fails until the page matches, so a change that adds or removes a test updates them. It also fails until every package with tests has a row in that page's unit-test table.
 - If your change affects what agentbox protects, who it defends against, or a risk it accepts, update `docs/THREAT-MODEL.md` in the same pull request.
 - If your change alters a flag, a message or a command's output, update the README and the `docs/wiki/*.md` pages in the same pull request. The GitHub wiki is generated from `docs/wiki/` whenever a push to `main` changes it, and edits made on the wiki itself are overwritten.
 - Write in plain language: short sentences, active voice, one idea per sentence.

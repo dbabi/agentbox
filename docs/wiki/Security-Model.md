@@ -11,7 +11,7 @@ This page uses the two status words from [Home](README.md):
 - **Built:** the code exists and has passed its tests in QEMU VMs.
 - **Designed:** the design in [`docs/design/`](../design/ARCHITECTURE.md) describes it, but there is no code yet.
 
-Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). Milestones 1, 2 and 4 are built. Milestone 3 is built and waits only for its 24-hour fuzz run. Milestone 5 is built and tested against stand-ins. It waits for its 24-hour fuzz run and for runs with a real API key, a real GitHub token and the public registries. v1 is the first release, and v2 is the version after it. Facts on this page describe the `main` branch at the time of writing.
+Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). Milestones 1, 2 and 4 are built. Milestone 3 is built and waits only for its 24-hour fuzz run. Milestone 5 is built and tested against stand-ins. It waits for its 24-hour fuzz run, for runs with a real API key, a real GitHub token and the public registries, and for fixes in its [open issues](https://github.com/dbabi/agentbox/milestone/5). v1 is the first release, and v2 is the version after it. Facts on this page describe the `main` branch at the time of writing.
 
 Contents:
 
@@ -54,7 +54,7 @@ Everything else depends on parts that are designed, not built.
 
 | Attacker | Way in | Defense today | Planned |
 |---|---|---|---|
-| Prompt injection, the most likely attacker | Web pages, package READMEs, issues and pull requests, logs, other agents' messages, shared memory | Tasks are sealed: no network, and nothing but the workspace carries over to the next task, apart from the agent's read-only Go module cache. A task reaches the internet only through the egress proxy, to its agent's allowlist, and a model only through the keys broker. The proxy taints each task it connects. A task pushes only to its agent's repos on the box, and every write to GitHub waits for an admin's approval. An agent you run outside a task is not confined. | Policy and signed approvals (milestones 6-8) |
+| Prompt injection, the most likely attacker | Web pages, package READMEs, issues and pull requests, logs, other agents' messages, shared memory | Tasks are sealed: no network, and nothing but the workspace carries over to the next task, apart from the agent's git repos on the box and its read-only Go module cache. A task reaches the internet only through the egress proxy, to its agent's allowlist, and a model only through the keys broker. The proxy taints each task it connects. A task pushes only to its agent's repos on the box, and every write to GitHub waits for an admin's approval. An agent you run outside a task is not confined. | Policy and signed approvals (milestones 6-8) |
 | A compromised agent CLI or dependency | Code that runs inside a task | One disposable rootless container per task, with no network, no capabilities and a seccomp profile. **Built.** All tasks share the host kernel. | microVM tasks (v2) |
 | A thief | The disk alone, or the whole powered-off machine | Disk encryption. **Built.** | A signed PCR 11 policy for `tpm2` mode (v2) |
 | Someone on your LAN or Tailscale network | Open ports, the approval page | SSH accepts keys only. The host firewall drops inbound traffic by default. From the LAN it accepts SSH only from the seed's `--ssh-from` ranges. Besides SSH and replies to the box's own connections, it lets in only DHCP replies, IPv6 neighbor discovery and multicast listener queries, and Tailscale's UDP port 41641. It accepts everything that arrives over Tailscale. Tailscale and the approval page are not installed or built. | The approval page comes in milestone 6. Each approval needs a passkey, and the page handles low-risk operations only. |
@@ -196,11 +196,11 @@ The design sets seven rules, and tests must prove each one. Most of them depend 
 | # | Rule | Status |
 |---|---|---|
 | 1 | Tasks have no network. | **Built** and gate-proven for task containers (milestone 4) and for the proxy, the keys broker and the git service (milestone 5). The firewall that confines the brokers is built (milestone 2). |
-| 2 | No credential exists inside a task. | **Built** and gate-proven for the LLM API keys and the GitHub token (milestone 5): a task holds only a fake key, its canary, and the brokers add the real credentials. A task that sends its canary out raises an alert. |
+| 2 | No credential exists inside a task. | **Built** and gate-proven for the LLM API keys and the GitHub token (milestone 5): a task holds only a fake key, its canary, and the brokers add the real credentials. A task that sends its canary in a model request, a push or a GitHub write raises an alert. Nothing scans a proxy tunnel. |
 | 3 | Agents never change the running OS. OS changes are built offline into a new generation, and committed only after a health check. | The generation mechanism is **built** and gate-proven. Agents and their path to it are designed. |
 | 4 | rootd runs only the stored operation a human signed. | Designed. Today, root approves a plan by passing its SHA-256 to `os apply`. |
 | 5 | Taint is sticky. Only a human clears it. | The ledger is **built** (milestone 2): a clear from any socket but rootd's admin path is rejected, and the row stays with its epoch moved on. A tainted task taints its workspace, and the next task there starts tainted (milestone 4). The proxy taints each task it connects or serves from the Go module cache, and the keys broker taints a task that uses a vendor web tool (milestone 5). The git service taints the branches a tainted task pushes, and a merge carries their taint into `main` (milestone 5). The rest of what sets taint is designed. |
-| 6 | Nothing persists between tasks except the tainted workspace. | **Built** and gate-proven for task containers (milestone 4). The one other store that outlives a task is each agent's Go module cache (milestone 5). Tasks can't write it, it holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
+| 6 | Nothing persists between tasks except the tainted workspace. | **Built** and gate-proven for task containers (milestone 4). Two more stores outlive a task (milestone 5). Each agent's git repos on the box keep what its tasks push, and taint follows their branches. Each agent's Go module cache is read-only to tasks, holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
 | 7 | The seed and logs contain no plaintext secrets. | **Built** and gate-proven. The seed holds the password hash, so keep it private. |
 
 ## Residual risks
@@ -235,9 +235,9 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 **Brokers**
 
-- The milestone 5 gates ran against stand-ins for the LLM vendors, GitHub and the package registries, never the real services. They ran in `none` mode on arm64 UEFI; the keys gate also ran in `tpm2` mode.
+- The milestone 5 gates ran against stand-ins for the LLM vendors, GitHub and the package registries, never the real services. They ran in `none` mode on arm64 UEFI; the keys gate also ran in `tpm2` mode, and the pinned dialing gate on amd64 BIOS.
 - Since systemd 259, a local service can answer name lookups for systemd-resolved through a socket, a resolve hook. rootd refuses hook answers for the brokers. Other programs on the box still get them, and nothing alerts you when a hook appears (issue #297).
-- The keys broker's own refusals go only to its journal. They leave no audit record, so the audit log has no entry for a keys denial id. The git service records one refusal per task, code and kind a minute. A repeat in that minute carries that record's id, but nothing counts the repeats (issue #428).
+- The keys broker's own refusals go only to its journal. They leave no audit record, so the audit log has no entry for a keys denial id. The git service records one refusal per task, code and kind a minute. A repeat in that minute carries that record's id, but nothing counts the repeats (issue #428). The gate, keys and git task sockets' caps on connections and on a request's head or line also refuse in the journal only (issue #457).
 
 **Updates**
 

@@ -37,7 +37,7 @@ Two words mark the state of each part:
 ## Status
 
 At the time of writing (2026-11-29), milestones 1, 2 and 4 of 9 are built. Milestone 3, the checks for agent requests, is built and its VM tests passed. Its 24-hour fuzz run is still pending.
-Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run is pending, and so are the runs with a real API key, a real GitHub token and the public registries, which need the owner (issue #336).
+Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run is pending, and so are the runs with a real API key, a real GitHub token and the public registries, which need the owner (issue #336). The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) list the rest, such as the Go module cache, which stores nothing from the real Go module proxy yet (issue #445).
 The real-hardware test has not run yet.
 
 Built:
@@ -56,7 +56,7 @@ Built:
 - Request checks in `agentboxd` (milestone 3). Each task gets its own socket. A request with bad arguments, a forged caller or an operation no agent may call is refused with a stable denial code. The audit log refuses a record that holds a secret or an unhashed body, and then nothing runs.
 - The socket layout as code (milestone 3). `agentbox sockets check` compares every socket and directory on the box with it.
 - Agent accounts (milestone 4). `agentbox agent add` makes one Linux account per agent, with its own uid, sub-id range, disk quota and limits.
-- Task containers (milestone 4). `agentbox task new` runs each task in a disposable rootless podman container with no network, no capabilities, a seccomp profile and a fresh home. Nothing but the workspace reaches the next task.
+- Task containers (milestone 4). `agentbox task new` runs each task in a disposable rootless podman container with no network, no capabilities, a seccomp profile and a fresh home. Nothing but the workspace, the agent's git repos on the box and its read-only Go module cache reaches the next task.
 - Interactive sessions (milestone 4). `agentbox attach` opens a session with a separate, persistent home. Planted hooks don't run in it, and its output is filtered.
 - The egress proxy (milestone 5). It carries a task's HTTPS to the hosts on its agent's allowlist, holds no secrets, and dials only the addresses rootd checked.
 - The LLM keys broker (milestone 5). It holds the API keys, encrypted on disk, and checks every model request against a closed list of fields and the agent's budget.
@@ -73,7 +73,7 @@ Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on CI's amd64 
 Most gates ran on an arm64 UEFI VM with Secure Boot on.
 Some gates also ran on an amd64 legacy BIOS VM.
 The milestone 2 and 3 gates ran in `none` mode only: on arm64 UEFI, and on amd64 BIOS in a weekly CI job.
-The milestone 4 and 5 gates ran in `none` mode on arm64 UEFI. The keys broker's also ran in `tpm2` mode.
+The milestone 4 and 5 gates ran in `none` mode on arm64 UEFI. The keys broker's also ran in `tpm2` mode, and the pinned dialing gate also on amd64 BIOS, in CI.
 No amd64 UEFI install has run yet.
 No real machine has run agentbox yet.
 

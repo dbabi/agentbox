@@ -3,7 +3,8 @@
 # file: missing or unreadable for a page it can't read.
 # Usage: hack/docs-lint.sh [file.md ...]
 # With no files it checks the pages STYLE.md covers, plus the privacy rules on docs/design/.
-# These are regression guards: they catch known jargon, broken links and stale test counts, not bad prose.
+# These are regression guards: they catch known jargon, broken links, stale test counts and unlisted test packages,
+# not bad prose.
 set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 2
@@ -35,7 +36,7 @@ EOF
 tab=$(printf '\t')
 bad=0 tests='' fuzz=''
 tmp=$(mktemp) || exit 2
-trap 'rm -f "$tmp" "$tmp.links" "$tmp.counts"' EXIT
+trap 'rm -f "$tmp" "$tmp.links" "$tmp.counts" "$tmp.rows" "$tmp.pkgs"' EXIT
 
 # check <file> <scopes>: run the rules whose scope is in <scopes>
 check() {
@@ -96,10 +97,32 @@ counts() {
 	done < "$tmp.counts"
 }
 
+# gopkgs: each directory under $root that holds a test file, as go test finds them (gofuncs' rules), one per line
+gopkgs() {
+	(cd "$root" && find . \( -name '.?*' -o -name '_*' -o -name testdata -o -name vendor \) -prune -o -type f -name '*_test.go' -print) |
+		sed -e 's|/[^/]*$||' -e 's|^\./||' | LC_ALL=C sort -u
+}
+
+# unitrows <file>: on a page with a "## Unit tests" section, the first column of its table names each package with tests
+# (#456)
+unitrows() {
+	grep -q '^## Unit tests[[:space:]]*$' "$tmp" || return 0
+	awk '/^##? / { u = ($0 ~ /^## Unit tests[[:space:]]*$/) }
+		u && /^\|/ { split($0, c, "|"); s = c[2]; while (match(s, /`[^`]+`/)) { print substr(s, RSTART + 1, RLENGTH - 2); s = substr(s, RSTART + RLENGTH) } }' \
+		"$tmp" > "$tmp.rows"
+	gopkgs > "$tmp.pkgs"
+	while IFS= read -r p; do
+		grep -qxF -e "$p" "$tmp.rows" && continue
+		echo "$1: unit-row $p"
+		bad=1
+	done < "$tmp.pkgs"
+	rm -f "$tmp.rows" "$tmp.pkgs"
+}
+
 for f do
 	[ -f "$f" ] && [ -r "$f" ] || { echo "$f: missing or unreadable"; bad=1; continue; }
 	case $f in
-	*Testing-and-Gates.md) check "$f" "all private" ;;
+	*Testing-and-Gates.md) check "$f" "all private"; unitrows "$f" ;;
 	*) check "$f" "all private evidence" ;;
 	esac
 	links "$f"
