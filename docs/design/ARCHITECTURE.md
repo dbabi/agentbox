@@ -1735,7 +1735,7 @@ table inet agentbox {                    # declarative block = add: creates miss
 - Approved `allow_private` tuples skip these checks and go only into `allow_private4` or `allow_private6`.
 - **Element timeout** is 10 min. Broker sets are refreshed when a broker re-resolves (§6.3), and `ntfy_dst` by rootd's 5-min timer (§6.1). Every add uses `timeout 10m expires 10m` without `NLM_F_EXCL`: re-adding an element with an unchanged timeout and no expiration doesn't reset its expiry ✓.
 - **Revocation.** When an allowlist entry is removed, rootd deletes its set elements and the matching conntrack entries (tcp, original dst `addr . port`, the set's conntrack mark) over NETLINK_NETFILTER. The cut takes effect at once.
-  - rootd reads the allowlists under the lock its resolutions hold. So a refill can't revoke an answer that a resolution added after the refill read the lists (#219).
+  - A refill reads the allowlists under the lock its resolutions take. So no resolution can add an answer between that read and the refill's revocations (#219).
   - A list that fails to load revokes every broker entry, and the refill reports it. rootd's own `ntfy.sh:443` entry reads no list, so it stays (#219).
   - An expired answer stays in rootd.db for 7 days, so a removal can still find and cut a flow that outlived its element. Past that, rootd dumps conntrack, and an answer stays while a flow with its set's mark is up (#219).
   - Each dst set's accept rule gives the new flow its service's conntrack mark: 1 proxy, 2 keys, 3 git, 4 ntfy. No other rule sets a mark. So a revocation cuts only the flows that the revoked set's service opened. Another broker's flows and the host's to the same `addr . port` stay up (#219): two allowlisted names on one CDN can share an address.
