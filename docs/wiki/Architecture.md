@@ -624,6 +624,9 @@ The proxy, the keys broker and the git service use it. For a push, the git servi
 - For each connection, the proxy checks the allowlist, gets addresses from rootd and connects.
   It records the connection with auditd before any byte flows.
 - It follows no redirects, and it does not intercept TLS.
+- An open connection lasts only while the agent's lists allow its host.
+  Every 5 s the proxy reads the lists again.
+  It then closes an agent's connections to a host its own list dropped, even if another agent's list still names it.
 - All traffic through the proxy taints the task.
   That includes npm, PyPI, crates.io and GitHub's web pages.
 - LLM API traffic never goes through the proxy.

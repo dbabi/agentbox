@@ -32,8 +32,8 @@ const (
 // task's proxy.sock. It installs the service btrfs seccomp filter first (§2 Common hardening). svc-proxy.sock comes
 // from its .socket unit; on rootd's register it binds the task's proxy.sock in the dir rootd made, on revoke it also
 // cancels the task's cache fills and ends the task's DENY records (§9: its DENY_FLOOD), and cache.purge{agent} empties
-// that agent's store. At start it sweeps the stores and rebinds rootd's live tasks, so a running task survives a
-// proxy restart (§2.1).
+// that agent's store. Every 5 s it closes the tunnels whose agent's lists dropped their entry (§6.2). At start it
+// sweeps the stores and rebinds rootd's live tasks, so a running task survives a proxy restart (§2.1).
 func cmdProxy(args []string) error {
 	if err := parse(flag.NewFlagSet("proxy", flag.ContinueOnError), args); err != nil {
 		return err
@@ -96,6 +96,11 @@ func cmdProxy(args []string) error {
 	if err := cache.Open(cacheAgents()...); err != nil { // the start sweep
 		log.Printf("cache: %v", err)
 	}
+	go func() { // rootd cuts no flow of an entry another agent's list still names
+		for range time.Tick(proxy.RecheckEvery) {
+			ps.Recheck()
+		}
+	}()
 	go func() { // idle eviction: local work, no network
 		for {
 			if err := cache.Nightly(cacheAgents()...); err != nil {

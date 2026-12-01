@@ -478,6 +478,71 @@ func TestTunnelEndsWithTask(t *testing.T) {
 	}
 }
 
+// A tunnel lasts only while its agent's lists allow its entry (#365). rootd's refill cuts an entry's flows only once no
+// list names it, so Recheck closes the tunnel of an agent whose list dropped an entry that another agent's list still
+// names, and keeps the other agent's; a list that doesn't load allows nothing, as at CONNECT.
+func TestRecheckClosesLostEntries(t *testing.T) {
+	r := newRig(t, map[string]string{"ga.list": "registry.example.com:443\n", "gb.list": "registry.example.com:443\n"})
+	dial, _ := upstream(t)
+	r.dial.set(dial)
+	type tun struct {
+		br *bufio.Reader
+		c  net.Conn
+	}
+	open := func(id, agent string) tun {
+		t.Helper()
+		resp, br, c := r.doAs(t, id, agent, connect("registry.example.com:443"))
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: CONNECT: %s", agent, resp.Status)
+		}
+		if l, err := br.ReadString('\n'); err != nil || l != "hello\n" {
+			t.Fatalf("%s: upstream's first bytes: %q %v", agent, l, err)
+		}
+		return tun{br, c}
+	}
+	up := func(u tun) bool {
+		u.c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		io.WriteString(u.c, "ping\n")
+		l, err := u.br.ReadString('\n')
+		return err == nil && l == "ping\n"
+	}
+	a, b := open(tid, "ga"), open("task_01JD000000000000000000001Z", "gb")
+	r.s.Recheck()
+	if !up(a) || !up(b) {
+		t.Fatal("a recheck with the lists unchanged closed a tunnel")
+	}
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(r.s.Egress, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ga.list", "other.example.com:443\n")
+	r.s.Recheck()
+	if up(a) {
+		t.Error("ga's tunnel outlived the entry ga's list dropped")
+	}
+	if !up(b) {
+		t.Error("gb's tunnel closed with ga's entry, which gb's list still names")
+	}
+	write("common.list", "registry.example.com:443 extra\n")
+	r.s.Recheck()
+	if up(b) {
+		t.Error("a tunnel outlived lists that don't load")
+	}
+	for i := 0; ; i++ { // each closed tunnel left the proxy's table
+		r.s.mu.Lock()
+		n := len(r.s.tunnels)
+		r.s.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if i == 200 {
+			t.Fatalf("%d closed tunnels still in the table", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // Requests that are not CONNECT: plain HTTP is refused; an origin-form /_cache/ request is the cache's, or with no cache a
 // bare miss, which go needs to fall back; an absolute-form one is plain HTTP.
 func TestNotConnect(t *testing.T) {
