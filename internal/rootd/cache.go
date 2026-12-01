@@ -34,6 +34,9 @@ const cacheAlertEvery = 24 * time.Hour
 // ProxyUnit is the proxy's service: stopped, rootd itself empties a store for a purge.
 const ProxyUnit = "agentbox-proxy.service"
 
+// GitUnit is the git service, which writes git/ inside 2/0: the quota fence freezes it with the proxy (§4.1, #311).
+const GitUnit = "agentbox-git.service"
+
 // errPurgeFailed is CACHE_PURGE_FAILED, a human CLI reply (§5.6): a running proxy didn't confirm the purge.
 var errPurgeFailed = errors.New("CACHE_PURGE_FAILED")
 

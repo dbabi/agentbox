@@ -3,6 +3,7 @@ package rootd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,7 +17,8 @@ import (
 )
 
 // #79: inconsistent qgroups freeze every agent slice and refuse writing ops BUSY with one alert; a failed rescan keeps
-// the fence; only a rescan that leaves the flag at 0 thaws, and reads still pass while it is up.
+// the fence; only a rescan that leaves the flag at 0 thaws, and reads still pass while it is up. #311: agentbox-git
+// freezes too, and the admin ops that wait on it, an approval and remote.set, are BUSY with no call to it.
 func TestQuotaFence(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -33,24 +35,33 @@ func TestQuotaFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	proxy := filepath.Join(cg, "system.slice", ProxyUnit) // the proxy fills data/cache (§6.2), so it freezes too
-	if err := os.MkdirAll(proxy, 0o755); err != nil || os.WriteFile(filepath.Join(proxy, "cgroup.freeze"), []byte("0"), 0o644) != nil {
-		t.Fatal(err)
+	gitcg := filepath.Join(cg, "system.slice", GitUnit)   // and agentbox-git writes git/ (#311)
+	for _, d := range []string{proxy, gitcg} {
+		if err := os.MkdirAll(d, 0o755); err != nil || os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("0"), 0o644) != nil {
+			t.Fatal(err)
+		}
 	}
 	frozen := func() string {
 		b, _ := os.ReadFile(filepath.Join(slice, "cgroup.freeze"))
-		if p, _ := os.ReadFile(filepath.Join(proxy, "cgroup.freeze")); string(p) != string(b) {
-			return "slice " + string(b) + ", proxy " + string(p)
+		p, _ := os.ReadFile(filepath.Join(proxy, "cgroup.freeze"))
+		if g, _ := os.ReadFile(filepath.Join(gitcg, "cgroup.freeze")); string(p) != string(b) || string(g) != string(b) {
+			return "slice " + string(b) + ", proxy " + string(p) + ", git " + string(g)
 		}
 		return string(b)
 	}
 	flag, rescanErr, rescans, limits := true, errors.New("no space"), 0, 0
 	var alerts atomic.Int32
+	var gitCalls []any
 	s := &server{db: db, tasks: &tasks{}, cfg: Config{Tasks: TaskConfig{Cgroup: cg}, Alert: func(_, _ string) error { alerts.Add(1); return nil },
 		Effects: map[string]Effect{"file.write": func(string, map[string]any) (map[string]any, error) { return nil, nil }}},
 		audit:        func(map[string]any) error { return nil },
 		inconsistent: func() (bool, error) { return flag, nil },
 		qrescan:      func() error { rescans++; return rescanErr },
-		qlimit:       func() error { limits++; return nil }}
+		qlimit:       func() error { limits++; return nil },
+		git: func(m map[string]any, _ time.Duration) (map[string]any, error) {
+			gitCalls = append(gitCalls, m["call"])
+			return map[string]any{"ok": true, "nodeId": "R_1", "visibility": "private"}, nil
+		}}
 	// a BUSY that passes the denial schema and names no reason (§5.6 leak rule 6)
 	busy := func(rep reply) bool {
 		d, ok := rep["denial"].(ops.Denial)
@@ -68,6 +79,12 @@ func TestQuotaFence(t *testing.T) {
 	}
 	if d, _ := s.taskOp(request{Op: "task.op", Name: "disk.usage", Task: "T1", Agent: "claude", Args: json.RawMessage(`{}`)})["denial"].(ops.Denial); d.Code != "FLOOR_NEVER" {
 		t.Fatalf("a read must pass the fence (and stop at not_built): %+v", d)
+	}
+	// #311: an approval's effect and remote.set's lookup run in agentbox-git, which is frozen: no admin call waits on it
+	approve := request{Op: "pending.approve", ID: ids.New(ids.Pending)}
+	set := request{Op: "remote.set", Args: json.RawMessage(`{"id":"up","agent":"claude","project":"web","url":"https://github.com/acme/web"}`)}
+	if !busy(s.admin(approve, peer{})) || !busy(s.admin(set, peer{})) || len(gitCalls) != 0 {
+		t.Fatalf("pending.approve and remote.set not refused BUSY while fenced: agentbox-git calls %v", gitCalls)
 	}
 	s.checkQuota()
 	if rescans != 2 || alerts.Load() != 1 {
@@ -88,8 +105,15 @@ func TestQuotaFence(t *testing.T) {
 	if rep := s.taskOp(write); rep["ok"] != true {
 		t.Fatalf("after the thaw: %v", rep)
 	}
-	os.WriteFile(filepath.Join(slice, "cgroup.freeze"), []byte("1"), 0o644) // someone else's freeze: a consistent check keeps it
-	os.WriteFile(filepath.Join(proxy, "cgroup.freeze"), []byte("1"), 0o644)
+	if rep := s.admin(approve, peer{}); busy(rep) || rep["reason"] == "quota_fence" {
+		t.Fatalf("pending.approve after the thaw: %v", rep)
+	}
+	if rep := s.admin(set, peer{}); rep["ok"] != true || fmt.Sprint(gitCalls) != "[remote.lookup repo.create]" {
+		t.Fatalf("remote.set after the thaw: %v, agentbox-git calls %v", rep, gitCalls)
+	}
+	for _, d := range []string{slice, proxy, gitcg} { // someone else's freeze: a consistent check keeps it
+		os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("1"), 0o644)
+	}
 	s.checkQuota()
 	if frozen() != "1" || alerts.Load() != 1 || limits != 2 {
 		t.Fatalf("consistent check: freeze %q, %d alerts, %d limit moves", frozen(), alerts.Load(), limits)

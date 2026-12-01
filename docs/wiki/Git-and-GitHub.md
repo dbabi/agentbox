@@ -69,6 +69,9 @@ A remote that is not private is flagged.
 
 If an operation shows `executing` and nothing is running it, for example after the git service was down, `agentbox approve` on it looks for the write on GitHub and records what it finds. It never sends the write again.
 
+While rootd repairs the disk quota counts, it pauses the git service and refuses `agentbox approve` and `agentbox remote set` with `BUSY` and the reason `quota_fence`.
+Run them again once `agentbox quota check` reports `"fenced":false`.
+
 An ask expires 15 minutes after the task made it.
 A task can have 3 asks open at once, and its ask budget (3 by default) counts every ask.
 

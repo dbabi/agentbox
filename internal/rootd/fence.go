@@ -88,9 +88,11 @@ func (s *server) moveLimit() {
 	}
 }
 
-// freeze sets cgroup.freeze on every active agent's user slice (its user manager, tasks and attach) and on the
-// proxy's service, which fills data/cache (§6.2). A unit with no cgroup has nothing running. shortcut: the git broker
-// joins here once it writes git/.
+// freeze sets cgroup.freeze on every active agent's user slice (its user manager, tasks and attach) and on the two
+// services that write inside 2/0: the proxy, which fills data/cache (§6.2), and agentbox-git, which writes git/ (#311).
+// A unit with no cgroup has nothing running. shortcut: a service that starts or restarts while the fence is up (its
+// socket, a secret.set, a firewall repair) runs unfrozen until the next check; the tasks that feed it are frozen, and
+// rootd refuses the admin ops that call agentbox-git, so it has nothing to write meanwhile.
 func (s *server) freeze(on bool) {
 	all, err := accounts.List(s.db)
 	if err != nil {
@@ -101,7 +103,8 @@ func (s *server) freeze(on bool) {
 	if on {
 		v = []byte("1")
 	}
-	cgs := []string{filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", ProxyUnit, "cgroup.freeze")}
+	cgs := []string{filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", ProxyUnit, "cgroup.freeze"),
+		filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", GitUnit, "cgroup.freeze")}
 	for _, a := range all {
 		if a.Active {
 			cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice", "cgroup.freeze"))
