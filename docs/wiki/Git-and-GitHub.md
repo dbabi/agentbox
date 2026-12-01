@@ -91,7 +91,9 @@ A task can have 3 asks open at once, and its ask budget (3 by default) counts ev
 ## Taint and git
 
 - A push from a tainted task taints every branch it updates, and the hook records the commits it brings in as tainted.
-- A fetch that may deliver a tainted branch taints the fetching task first.
+- A fetch, a clone or `git ls-remote` that names a tainted branch, or may deliver its commits, taints the task first.
+  A tainted task chose that branch's name. Fetching only clean branches, by name, doesn't taint.
+- A push sees every branch's name first, so pushing to a repo with a tainted branch taints the task too.
 - `repo.merge` carries taint into `main`: merging a tainted branch, or a commit a tainted task pushed, taints `main` before `main` moves.
   Approving the merge doesn't clear that taint.
 

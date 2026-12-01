@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -243,6 +246,121 @@ func TestMergeEffect(t *testing.T) {
 	main := gitIn(t, bare, "rev-parse", "refs/heads/main")
 	if r := merge(k1, main); r["failed"] != true || gitIn(t, bare, "rev-parse", "refs/heads/main") != main {
 		t.Fatalf("conflicting merge: %v", r)
+	}
+}
+
+// repo.merge answers only once refs/heads is synced with main moved in it: git fsyncs a ref's file, not its rename into
+// the dir, and rootd records RESULT executed on the answer. A sync that fails leaves the effect's fate to reconcile.
+func TestMergeSyncsMain(t *testing.T) {
+	b := newHTTPBox(t)
+	bare := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.txt", "a\n")
+	src := gitIn(t, w, "rev-parse", "HEAD")
+	gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/x")
+	merge := func(src, dst string) map[string]any {
+		return execLine(b.s, map[string]any{"call": "exec", "id": ids.New(ids.Pending), "name": "repo.merge", "agent": "claude", "task": b.t.id,
+			"bound": Bound{Project: "app", SrcOID: src, DstOID: dst}})
+	}
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	var synced []string // each synced dir, with main's commit when it was synced
+	syncDir = func(dir string) error {
+		synced = append(synced, dir+" "+gitIn(t, bare, "rev-parse", "-q", "--verify", "refs/heads/main"))
+		return nil
+	}
+	if r := merge(src, ""); r["ok"] != true || fmt.Sprint(synced) != "["+filepath.Join(bare, "refs", "heads")+" "+src+"]" {
+		t.Fatalf("merge: %v, synced %v", r, synced)
+	}
+	// the sync fails: main has moved, so the answer is unknown, and reconcile finds the merge
+	next := commit(t, w, "b.txt", "b\n")
+	gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/x")
+	syncDir = func(string) error { return errors.New("input/output error") }
+	if r := merge(next, src); r["ok"] == true || r["unknown"] != true {
+		t.Fatalf("merge with a failed sync: %v", r)
+	}
+	rc := execLine(b.s, map[string]any{"call": "reconcile", "name": "repo.merge", "agent": "claude", "bound": Bound{Project: "app", SrcOID: next, DstOID: src}})
+	if out, _ := rc["outputs"].(map[string]any); rc["found"] != true || out["oid"] != next {
+		t.Fatalf("reconcile: %v", rc)
+	}
+}
+
+// Every git the service runs writes its objects and refs to disk before it reports them written
+// (core.fsync=committed,reference, core.fsyncMethod=fsync; git's default syncs packs only): git's own trace2 fsync
+// counters, for each git that writes behind a push over smart HTTP and an approved repo.merge.
+func TestGitFsyncs(t *testing.T) {
+	trace := t.TempDir()
+	traced := func(bin string) string { // bin, with each git process's trace2 events in a file of its own under trace
+		p := filepath.Join(t.TempDir(), filepath.Base(bin))
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nGIT_TRACE2_EVENT='"+trace+"' exec '"+bin+"' \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	b := newHTTPBox(t)
+	b.s.Backend = traced(b.s.Backend) // http-backend and the receive-pack and unpack-objects it starts
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	w := work(t, "a.txt", "a\n")
+	gitIn(t, w, "checkout", "-q", "-b", "side")
+	src := commit(t, w, "b.txt", "b\n")
+	gitIn(t, w, "checkout", "-q", "main")
+	dst := commit(t, w, "c.txt", "c\n")
+	for _, ref := range []string{"main:refs/heads/agent/claude/m", "side:refs/heads/agent/claude/s"} {
+		if out, err := gitTry(w, env, "push", b.url+"/app", ref); err != nil {
+			t.Fatalf("push %s: %v\n%s", ref, err, out)
+		}
+	}
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(traced(real))+string(os.PathListSeparator)+os.Getenv("PATH")) // the service's own git calls
+	for _, m := range [][2]string{{dst, ""}, {src, dst}} {                                      // main made, then a two-parent merge into it
+		if r := execLine(b.s, map[string]any{"call": "exec", "id": ids.New(ids.Pending), "name": "repo.merge", "agent": "claude", "task": b.t.id,
+			"bound": Bound{Project: "app", SrcOID: m[0], DstOID: m[1]}}); r["ok"] != true {
+			t.Fatalf("merge %v: %v", m, r)
+		}
+	}
+	files, _ := os.ReadDir(trace)
+	seen := map[string]bool{}
+	for _, f := range files {
+		data, err := os.ReadFile(filepath.Join(trace, f.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var name, argv string
+		n := 0
+		for _, l := range strings.Split(string(data), "\n") {
+			var e struct {
+				Event, Name, Category string
+				Argv                  []string
+				Count                 int
+			}
+			if json.Unmarshal([]byte(l), &e) != nil {
+				continue
+			}
+			switch {
+			case e.Event == "start":
+				argv = strings.Join(e.Argv, " ")
+			case e.Event == "cmd_name":
+				name = e.Name
+			case e.Event == "counter" && e.Category == "fsync":
+				n += e.Count
+			}
+		}
+		switch {
+		case name == "receive-pack" && strings.Contains(argv, "--http-backend-info-refs"), name == "receive-pack" && strings.Contains(argv, "--advertise-refs"):
+			// the listing a push starts with writes nothing
+		case name == "receive-pack" || name == "unpack-objects" || name == "index-pack" || name == "merge-tree" || name == "commit-tree" || name == "update-ref":
+			seen[name] = true
+			if n == 0 {
+				t.Errorf("no fsync in a git that writes: %s", argv)
+			}
+		}
+	}
+	for _, name := range []string{"receive-pack", "unpack-objects", "merge-tree", "commit-tree", "update-ref"} {
+		if !seen[name] {
+			t.Errorf("no git %s traced", name)
+		}
 	}
 }
 

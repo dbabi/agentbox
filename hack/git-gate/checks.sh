@@ -276,6 +276,34 @@ sleep 3; systemctl restart agentbox-git.service; sleep 2; touch $WT/go7
 check "after a git service restart mid-task, the task's push reaches it on the same socket, and its canary is still refused" 'wait_end $T7 90 &&
   grep -q "^remote: agentbox EXFIL_CANARY: " $WT/after.out'
 
+# --- §6.3 read taint: a clean task lists the repo whose branch names a tainted task wrote ---
+# every task of an agent mounts the agent's one workspace, which T4 tainted, so gt's next task would start tainted:
+# clear the workspace as rootd's taint.clear does (an admin INTENT bound to its epoch, then RESULT executed). The
+# branches stay tainted.
+WSG="workspace:gt#$(( $(id -u ag-gt) - 70000 ))"
+asend() { $B audit send --socket /run/agentbox-audit/rootd.sock "$1"; }
+ri() { grep -h '"type":"READ_INTENT"' $A/seg-*.jsonl | grep "\"reader\":\"task:$1\""; } # task $1's READ_INTENTs
+check "§6.3: gt's workspace taint is cleared as rootd's taint.clear clears it; its branch agent/gt/t stays tainted" '
+  E=$(sq $TDB "select epoch from taint where subject=?" "$WSG") && [ -n "$E" ] &&
+  asend "{\"type\":\"INTENT\",\"opId\":\"gg-clear-$T7\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"$WSG\",\"contentId\":\"gate\"},\"taintEpochs\":{\"$WSG\":$E}}" &&
+  asend "{\"type\":\"RESULT\",\"opId\":\"gg-clear-$T7\",\"status\":\"executed\"}" &&
+  [ "$(taint "$WSG")" = 0 ] && [ "$(taint ref:gt/app:refs/heads/agent/gt/t)" = 1 ]'
+script t8 <<'S'
+repo; git fetch -q http://127.0.0.1:8082/app refs/heads/agent/gt/nosuch > /workspace/r0.out 2>&1; echo $? > /workspace/r0.rc
+i=0; while [ ! -e /workspace/go8 ] && [ $i -lt 450 ]; do i=$((i+1)); sleep 0.2; done
+git ls-remote http://127.0.0.1:8082/app > /workspace/r1.out 2>&1; echo $? > /workspace/r1.rc
+S
+rm -f $WT/go8 $WT/r0.rc $WT/r1.rc
+T8=$(new gt < $G/t8)
+check "§6.3: gt's next task starts clean" '[ -n "$T8" ] && grep -q "\"tainted\":false" $G/new.out'
+wait_file $WT/r0.rc 60
+check "§6.3: its fetch whose ref listing names no tainted branch sends no READ_INTENT, and it stays clean" '[ "$(cat $WT/r0.rc)" != 0 ] &&
+  [ -z "$(ri $T8)" ] && [ "$(taint task:$T8)" != 1 ]'
+touch $WT/go8
+check "§6.3: its ls-remote lists agent/gt/t, a branch the tainted task named, after auditd took a READ_INTENT for it: the task is tainted" '
+  wait_end $T8 60 && [ "$(cat $WT/r1.rc)" = 0 ] && grep -q "	refs/heads/agent/gt/t$" $WT/r1.out &&
+  ri $T8 | grep -q "\"source\":\"ref:gt/app:refs/heads/agent/gt/t\"" && [ "$(taint task:$T8)" = 1 ]'
+
 # --- the rest of the box ---
 check "the stub's token is in no audit record and no journal line" '! grep -rqs "$TOKEN" $A && ! journalctl -b --no-pager | grep -q "$TOKEN"'
 check "the git nft drop counters are still 0" '[ "$(drops)" = 0 ]'

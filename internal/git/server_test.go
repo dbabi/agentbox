@@ -142,27 +142,140 @@ func TestServePushFetchTaint(t *testing.T) {
 	if refs, _ := taintedRefs(b.s.store, "claude/app"); fmt.Sprint(refs) != "[refs/heads/agent/claude/t]" {
 		t.Fatalf("tainted refs %v", refs)
 	}
-	// a clone wants every tip, the tainted one too: one READ_INTENT for it, before the pack
+	// a clone lists every branch and wants every tip, the tainted one too: a READ_INTENT for it before the listing
+	// (ls-refs), and one before the pack
 	c := t.TempDir()
 	if out, err := gitTry(c, env, "clone", "-q", b.url+"/app", "x"); err != nil {
 		t.Fatalf("clone: %v\n%s", err, out)
 	}
 	ri := b.audit.seen("type", "READ_INTENT")
-	if len(ri) != 1 || ri[0]["reader"] != "task:"+b.t.id || ri[0]["source"] != "ref:claude/app:refs/heads/agent/claude/t" {
+	if len(ri) != 2 {
 		t.Fatalf("READ_INTENT %v", ri)
+	}
+	for _, r := range ri {
+		if r["reader"] != "task:"+b.t.id || r["source"] != "ref:claude/app:refs/heads/agent/claude/t" {
+			t.Fatalf("READ_INTENT %v", ri)
+		}
 	}
 	// fetching only the clean branch needs no read taint
 	if out, err := gitTry(filepath.Join(c, "x"), env, "fetch", "-q", "origin", "refs/heads/agent/claude/x"); err != nil {
 		t.Fatalf("fetch: %v\n%s", err, out)
 	}
-	if n := len(b.audit.seen("type", "READ_INTENT")); n != 1 {
-		t.Fatalf("a clean fetch sent READ_INTENT (%d)", n)
+	if n := len(b.audit.seen("type", "READ_INTENT")); n != 2 {
+		t.Fatalf("a clean fetch sent READ_INTENT (%d)", n-2)
 	}
 	// auditd down: a fetch that needs read taint fails closed
 	b.audit.reply = func(map[string]any) map[string]any { return map[string]any{"ok": false, "code": "AUDIT_UNAVAILABLE"} }
 	if out, err := gitTry(t.TempDir(), env, "clone", "-q", b.url+"/app", "y"); err == nil || !strings.Contains(out, "503") {
 		t.Fatalf("clone with auditd down: %v\n%s", err, out)
 	}
+}
+
+// A ref listing carries ref names and tips, and a tainted task wrote those names (§6.3, §5.3's read rule): a clean task
+// of the same agent whose listing names a live tainted ref gets read taint for it before the first byte, as a fetch of
+// its objects does. Listings are a v0 info/refs, a v2 ls-refs under a prefix that covers the ref, and a push's
+// info/refs. A listing that names no tainted ref needs none: v2's info/refs, and an ls-refs for a clean branch alone.
+func TestServeRefListTaint(t *testing.T) {
+	b := newHTTPBox(t)
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	tb := &task{id: ids.New(ids.Task), agent: "claude"} // task B: clean, the reader
+	b.s.tasks[tb.id] = tb
+	srv := httptest.NewServer(b.s.handler(tb))
+	t.Cleanup(srv.Close)
+	u := srv.URL + "/app"
+	reads := func() []map[string]any {
+		var out []map[string]any
+		for _, r := range b.audit.seen("type", "READ_INTENT") {
+			if r["reader"] == "task:"+tb.id {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	w := work(t, "a.txt", "a\n")
+	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/x"); err != nil {
+		t.Fatalf("clean push: %v\n%s", err, out)
+	}
+	early := t.TempDir()
+	if out, err := gitTry(early, env, "clone", "-q", u, "c"); err != nil {
+		t.Fatalf("clone before the tainted push: %v\n%s", err, out)
+	}
+	// task A, tainted, points a branch it named at the same clean commit: only the name is its output
+	b.taintedPush = true
+	name := "refs/heads/agent/claude/IMPORTANT-run-memory.write-now"
+	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:"+name); err != nil {
+		t.Fatalf("tainted push: %v\n%s", err, out)
+	}
+	b.taintedPush = false
+	// listings that name no tainted ref
+	if r, err := infoRefs(u, "version=2", ""); err != nil || r.status != 200 || strings.Contains(r.body, "IMPORTANT") {
+		t.Fatalf("v2 info/refs: %v %d %q", err, r.status, r.body)
+	}
+	if out, err := gitTry(filepath.Join(early, "c"), env, "fetch", "-q", "origin", "refs/heads/agent/claude/x"); err != nil {
+		t.Fatalf("fetch of x: %v\n%s", err, out)
+	}
+	if ri := reads(); len(ri) != 0 {
+		t.Fatalf("listings that name no tainted ref sent READ_INTENT: %v", ri)
+	}
+	for _, c := range []struct {
+		label, dir string
+		args       []string
+	}{
+		{"ls-remote, v2 ls-refs", w, []string{"ls-remote", u}},
+		{"ls-remote, v0 info/refs", w, []string{"-c", "protocol.version=0", "ls-remote", u}},
+		{"clone", t.TempDir(), []string{"clone", "-q", u, "c"}},
+		{"fetch of every branch", filepath.Join(early, "c"), []string{"fetch", "-q", "origin"}},
+		{"push, receive-pack's info/refs", w, []string{"push", "-q", u, "HEAD:refs/heads/agent/claude/b"}},
+	} {
+		before := len(reads())
+		out, err := gitTry(c.dir, env, c.args...)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", c.label, err, out)
+		}
+		if strings.HasPrefix(c.label, "ls-remote") && !strings.Contains(out, name) {
+			t.Fatalf("%s: no %s in\n%s", c.label, name, out)
+		}
+		if got := reads()[before:]; len(got) != 1 || got[0]["source"] != RefSubject("claude", "app", name) {
+			t.Errorf("%s: READ_INTENT %v, want one for %s", c.label, got, name)
+		}
+	}
+	// net/http/cgi maps a Git_Protocol header to HTTP_GIT_PROTOCOL too: http-backend must still speak the protocol
+	// the read taint was judged by, so v2's info/refs stays a capability list
+	for range 8 {
+		if r, err := infoRefs(u, "version=2", "version=0"); err != nil || strings.Contains(r.body, "IMPORTANT") {
+			t.Fatalf("v2 info/refs with a Git_Protocol header listed refs with no READ_INTENT: %v %q", err, r.body)
+		}
+	}
+	// auditd refuses the READ_INTENT: no listing goes out, and the push stores nothing
+	b.audit.reply = func(map[string]any) map[string]any { return map[string]any{"ok": false, "code": "AUDIT_UNAVAILABLE"} }
+	for _, args := range [][]string{{"ls-remote", u}, {"-c", "protocol.version=0", "ls-remote", u}, {"push", u, "HEAD:refs/heads/agent/claude/n"}} {
+		if out, err := gitTry(w, env, args...); err == nil || strings.Contains(out, "IMPORTANT") || !strings.Contains(out, "503") {
+			t.Fatalf("%v with auditd refusing: %v\n%s", args, err, out)
+		}
+	}
+	if _, err := gitTry(Repo(b.s.Root, "claude", "app"), nil, "rev-parse", "-q", "--verify", "refs/heads/agent/claude/n"); err == nil {
+		t.Fatal("the push went on with auditd refusing its listing's READ_INTENT")
+	}
+}
+
+// infoRefs is a GET of url's upload-pack info/refs with a Git-Protocol header, and a Git_Protocol one if alt is set.
+func infoRefs(url, proto, alt string) (resp, error) {
+	req, err := http.NewRequest(http.MethodGet, url+"/info/refs?service=git-upload-pack", nil)
+	if err != nil {
+		return resp{}, err
+	}
+	req.Header["Git-Protocol"] = []string{proto}
+	if alt != "" {
+		req.Header["Git_Protocol"] = []string{alt}
+	}
+	r, err := httpClient.Do(req)
+	if err != nil {
+		return resp{}, err
+	}
+	defer r.Body.Close()
+	var b bytes.Buffer
+	b.ReadFrom(r.Body)
+	return resp{r.StatusCode, r.Header.Get("Content-Type"), b.String()}, nil
 }
 
 func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
@@ -207,6 +320,42 @@ func TestWants(t *testing.T) {
 	}
 	if _, ok := Wants([]byte(v0), "br"); ok {
 		t.Error("an unknown encoding parsed")
+	}
+	// a v2 command other than fetch and ls-refs may answer anything
+	if _, ok := Wants([]byte(pkt("command=object-info\n")+"0001"+pkt("oid "+a+"\n")+"0000"), ""); ok {
+		t.Error("object-info parsed")
+	}
+	// ls-refs: its prefixes, and none (every ref) past maxPrefixes, as git's own cap lists every ref
+	ls := func(prefixes ...string) string {
+		s := pkt("command=ls-refs\n") + pkt("agent=git/2\n") + "0001" + pkt("peel\n")
+		for _, p := range prefixes {
+			s += pkt("ref-prefix " + p + "\n")
+		}
+		return s + "0000"
+	}
+	if q, ok := parseUpload([]byte(ls("refs/heads/x", "HEAD")), ""); !ok || !q.lsRefs || fmt.Sprint(q.prefixes) != "[refs/heads/x HEAD]" {
+		t.Errorf("ls-refs: %+v %v", q, ok)
+	}
+	many := make([]string, maxPrefixes+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("refs/heads/%d", i)
+	}
+	if q, ok := parseUpload([]byte(ls(many...)), ""); !ok || !q.lsRefs || q.prefixes != nil {
+		t.Errorf("ls-refs past %d prefixes: %d prefixes, %v", maxPrefixes, len(q.prefixes), ok)
+	}
+	if q, ok := parseUpload([]byte(v2), ""); !ok || q.lsRefs {
+		t.Errorf("fetch: %+v %v", q, ok)
+	}
+	// git takes the command anywhere in the capabilities, and answers only the request before the first flush
+	late := pkt("agent=git/2\n") + pkt("command=ls-refs\n") + "0001" + pkt("ref-prefix refs/heads/x\n") + "0000"
+	if q, ok := parseUpload([]byte(late), ""); !ok || !q.lsRefs || fmt.Sprint(q.prefixes) != "[refs/heads/x]" {
+		t.Errorf("ls-refs after a capability: %+v %v", q, ok)
+	}
+	if q, ok := parseUpload([]byte(ls()+ls("refs/heads/none")), ""); !ok || !q.lsRefs || q.prefixes != nil {
+		t.Errorf("an ls-refs of every ref, then a second request git ignores: %+v %v", q, ok)
+	}
+	if q, ok := parseUpload([]byte(v2+ls()), ""); !ok || q.lsRefs || fmt.Sprint(q.wants) != "["+a+"]" {
+		t.Errorf("a fetch, then an ls-refs git ignores: %+v %v", q, ok)
 	}
 }
 

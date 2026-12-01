@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -38,6 +39,10 @@ type opArgs struct {
 
 // errStale is an effect whose bound state moved (STALE{ref_moved}).
 var errStale = errors.New("ref_moved")
+
+// errUnsynced is a merge that moved main but couldn't sync it to disk: it may not survive a power cut, so rootd
+// reconciles it.
+var errUnsynced = errors.New("main moved, not synced")
 
 // exec runs one approved op's effect, once: rootd has the INTENT ACKed and sends the stored P's args and bound inputs.
 func (s *Server) exec(r ctlReq) map[string]any {
@@ -97,6 +102,9 @@ func (s *Server) exec(r ctlReq) map[string]any {
 		oid, tainted, err := s.merge(r.Task, r.Agent, b, r.ID)
 		if errors.Is(err, errStale) {
 			return map[string]any{"ok": false, "stale": "ref_moved"}
+		}
+		if errors.Is(err, errUnsynced) {
+			return map[string]any{"ok": false, "unknown": true, "detail": err.Error()}
 		}
 		if err != nil {
 			return map[string]any{"ok": false, "failed": true, "detail": err.Error()}
@@ -169,6 +177,10 @@ func (s *Server) merge(task, agent string, b Bound, id string) (string, bool, er
 	}
 	if err := MoveRef(repo, "refs/heads/main", commit, b.DstOID); err != nil {
 		return "", false, errStale
+	}
+	// git synced main's file, not its rename into refs/heads: that goes to disk before rootd records RESULT executed
+	if err := syncDir(filepath.Join(repo, "refs", "heads")); err != nil {
+		return "", false, fmt.Errorf("%w: refs/heads: %v", errUnsynced, err)
 	}
 	return commit, tainted, nil
 }

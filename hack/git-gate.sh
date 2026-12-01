@@ -32,10 +32,12 @@
 #          (budget set git.push_bytes_day) prints CAP_REACHED{push_bytes_day} and stores no objects; a missing repo and another agent's give
 #          byte-identical 404s 200 ms or more after receipt; a fake 422 gives REMOTE_REJECTED and its text reaches no
 #          task byte. #108: the token is ciphertext at rest, and only agentbox-git reads it. A-G13: agentbox-git
-#          installs the service seccomp filter. Then: the stub's token in no audit record or journal line, the audit
+#          installs the service seccomp filter. §6.3 read taint: with gt's workspace taint cleared as rootd's
+#          taint.clear does (every task of an agent mounts its one workspace), gt's next task starts clean; its fetch
+#          whose ref listing names no tainted branch leaves it clean, and its ls-remote, which lists the tainted task's
+#          branch, taints it first (READ_INTENT). Then: the stub's token in no audit record or journal line, the audit
 #          chain, sockets, fwcheck, no failed units.
-# Not covered: a real GitHub repo and token, and the task's read taint on fetch (go test covers it: every task of an
-# agent shares one workspace, so the box has no clean task once one is tainted).
+# Not covered: a real GitHub repo and token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
