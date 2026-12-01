@@ -345,7 +345,7 @@ If Tang does not answer, every boot goes like this:
 | after the reboot | A new boot starts, with a new prompt. |
 
 One cycle takes about 8 minutes.
-In the VM gates, the reboot came 487 to 493 seconds after the prompt appeared.
+In the VM gates, the reboot came 487 to 507 seconds after the prompt appeared.
 Nothing on the box answers the whole time: SSH does not start.
 
 The loop ends in one of three ways:
@@ -389,7 +389,7 @@ It covers the install, unattended unlock, Tang down, a typed recovery key, and T
 hack/gate.sh tpm2+tang
 ```
 
-At the time of writing, it takes about 20 minutes (18-24 in the recorded runs).
+At the time of writing, it takes about 20-30 minutes on an idle Mac, and up to about 50 when several VMs run at once.
 [Testing and Gates](Testing-and-Gates.md) lists what it needs and what each check means.
 
 ## See also

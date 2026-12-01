@@ -21,7 +21,8 @@ import (
 
 // BaselineSchema is the control-path state the admin last accepted for each agent's workspace (§4.2: rootd refuses
 // agent.attach while control paths changed since the last reviewed state). No row is the empty workspace.
-// shortcut: a manifest in rootd.db, not a reviewed snapshot; use the snapshot pair once workspace snapshots land.
+// shortcut: a manifest in rootd.db, not a reviewed snapshot; workspace snapshots landed (#176), so the snapshot pair
+// replaces it (#453).
 const BaselineSchema = `
 CREATE TABLE IF NOT EXISTS attach_baseline(agent TEXT PRIMARY KEY, manifest TEXT NOT NULL CHECK(json_valid(manifest))) STRICT;
 `

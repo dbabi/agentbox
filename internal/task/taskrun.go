@@ -32,7 +32,7 @@ const GateSock = "/run/agentbox/gate/gate.sock"
 // MaxResultOutput is how much of the CLI's stdout taskrun keeps: the tail. fit cuts it further when JSON escaping would
 // push the post past one gate line.
 //
-// shortcut: the 50 MB output cap needs the bus result rows of weeks 7-8; until then the result carries the last 16 KiB.
+// shortcut: the 50 MB output cap needs the bus result rows of weeks 13-14; until then the result carries the last 16 KiB.
 const MaxResultOutput = 16 << 10
 
 // MaxResultDenials is how many logged denials the result carries (§4.2 Inside the container, step 5).

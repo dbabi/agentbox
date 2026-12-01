@@ -45,11 +45,11 @@ agentbox is the operating system of a dedicated machine. Its goal is to let agen
 | Runs on | Your workstation or a hosted dev service | A dedicated machine that agentbox installs from scratch |
 | Covers | One project's tools | The whole OS: install, disk encryption, OS changes, automatic fallback |
 | Network in the container | Usually full access | None (built) |
-| Credentials in the container | Whatever you mount or forward | None. Brokers outside the container hold them (planned) |
-| Effects outside the container | Whatever its network and mounts allow | Only typed operations. The request checks and the audit log are built. Policy and the operations themselves are planned. |
+| Credentials in the container | Whatever you mount or forward | None. Brokers outside the container hold them (built) |
+| Effects outside the container | Whatever its network and mounts allow | Only typed operations. The request checks, the audit log and the git service's GitHub writes, each approved by an admin on the box, are built. Policy and the other operations are planned. |
 | OS package changes | Rebuild the image | Built offline into a new OS generation, kept only if it boots healthy (built) |
 
-Inside its task container, an agent runs without permission prompts. It can write to its workspace and to a temporary home directory. The container is thrown away when the task ends. This part is built, but no task can reach a model yet.
+Inside its task container, an agent runs without permission prompts. It can write to its workspace and to a temporary home directory. The container is thrown away when the task ends. This part is built. A task reaches a model only through the keys broker, which has not run with a real API key yet.
 
 ## Design choices
 

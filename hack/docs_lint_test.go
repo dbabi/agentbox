@@ -140,6 +140,68 @@ func TestDocsLintUnreadable(t *testing.T) {
 	}
 }
 
+// TestDocsLintTestCount: a page's "<n> top-level tests and <m> fuzz tests" must be what go test finds in the code, so
+// the count in Testing and Gates can't go stale (#214). Functions in files that aren't _test.go, in testdata, vendor,
+// dot and underscore dirs, TestMain, a lowercase letter after Test and methods don't count; an unnamed parameter and
+// a bare Test do. A count in a code block is not a claim.
+func TestDocsLintTestCount(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	src, err := os.ReadFile("docs-lint.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	for f, b := range map[string]string{
+		"hack/docs-lint.sh": string(src),
+		"a/a_test.go": "package a\n\nfunc TestOne(t *testing.T) {}\nfunc Test_two(t *testing.T) {}\nfunc Test(t *testing.T) {}\n" +
+			"func TestUnnamed(*testing.T) {}\nfunc TestMain(m *testing.M) {}\nfunc Testlower(t *testing.T) {}\n" +
+			"func (s *suite) TestMethod(t *testing.T) {}\nfunc FuzzOne(f *testing.F) {}\n",
+		"a/b/b_test.go":        "package b\n\nfunc TestThree(tt *testing.T) {}\nfunc FuzzTwo(f *testing.F) {}\n",
+		"a/c.go":               "package a\n\nfunc TestNotInATestFile(t *testing.T) {}\n",
+		"a/testdata/x_test.go": "func TestInTestdata(t *testing.T) {}\n",
+		"a/.hidden/x_test.go":  "func TestInDotDir(t *testing.T) {}\n",
+		"a/_skip/x_test.go":    "func TestInUnderscoreDir(t *testing.T) {}\n",
+		"a/.x_test.go":         "func TestInDotFile(t *testing.T) {}\n",
+		"vendor/v/x_test.go":   "func TestVendored(t *testing.T) {}\n",
+		"README.md":            "",
+		"SECURITY.md":          "",
+		"docs/THREAT-MODEL.md": "",
+		"mascot/README.md":     "",
+		"docs/design/PLAN.md":  "",
+		"docs/wiki/Home.md":    "",
+	} {
+		os.MkdirAll(filepath.Join(root, filepath.Dir(f)), 0o755)
+		if err := os.WriteFile(filepath.Join(root, f), []byte(b), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := "docs/wiki/Testing-and-Gates.md"
+	for _, c := range []struct{ line, want string }{
+		{"There are 5 top-level tests and 2 fuzz tests.", ""},
+		{"There are 435 top-level tests and 2 fuzz tests.", page + ":3: test-count (the code has 5 top-level tests and 2 fuzz tests)"},
+		{"At the time of writing there are 5 top-level tests and 63 fuzz tests.", page + ":3: test-count (the code has 5 top-level tests and 2 fuzz tests)"},
+		{"```\nThere are 9 top-level tests and 9 fuzz tests.\n```", ""},
+	} {
+		os.WriteFile(filepath.Join(root, page), []byte("# Testing\n\n"+c.line+"\n"), 0o644)
+		out, err := exec.Command(dash, filepath.Join(root, "hack/docs-lint.sh")).Output()
+		if got := strings.TrimSpace(string(out)); got != c.want || (err == nil) != (c.want == "") {
+			t.Errorf("%q: %v, findings %q; want %q", c.line, err, got, c.want)
+		}
+	}
+
+	// named as an argument and run from elsewhere, the page is still checked against the script's own tree
+	os.WriteFile(filepath.Join(root, page), []byte("# Testing\n\nThere are 4 top-level tests and 2 fuzz tests.\n"), 0o644)
+	cmd := exec.Command(dash, filepath.Join(root, "hack/docs-lint.sh"), filepath.Join(root, page))
+	cmd.Dir = t.TempDir()
+	out, err := cmd.Output()
+	if want := filepath.Join(root, page) + ":3: test-count (the code has 5 top-level tests and 2 fuzz tests)"; err == nil || strings.TrimSpace(string(out)) != want {
+		t.Errorf("as an argument from another dir: %v, findings %q; want %q", err, out, want)
+	}
+}
+
 // TestDocsLintRepo: the docs in this checkout pass.
 func TestDocsLintRepo(t *testing.T) {
 	if got := runDocsLint(t); got != nil {

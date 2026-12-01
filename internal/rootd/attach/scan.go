@@ -147,9 +147,10 @@ func (s *Seen) Watch(home string, every time.Duration, stop <-chan struct{}) err
 type Hit struct{ Path string }
 
 // Scan looks for any of tokens in the workspace entries that changed since start (ctime: a session can't set it back):
-// whole file bodies, symlink targets, and the name of every entry (changed or not), including loose git objects,
-// which hold a committed file zlib-compressed, and every object in a git packfile (git gc moves loose objects there).
-// Symlinks are not followed.
+// the first 256 MiB of each file body (scanCap, #174), symlink targets, and the name of every entry (changed or not),
+// including loose git objects, which hold a committed file zlib-compressed, and every object in a git packfile (git gc
+// moves loose objects there), up to 1 GiB of what a file's git objects inflate to (inflateCap). Symlinks are not
+// followed.
 // shortcut: a deltified pack object is scanned as its delta's inserted bytes, not rebuilt from its base; a token
 // spliced from copies of base bytes is missed, as an encoded one is anyway. The review diff (§7) is the backstop.
 func Scan(ws string, start time.Time, tokens []string) ([]Hit, error) {
