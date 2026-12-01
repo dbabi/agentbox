@@ -91,67 +91,6 @@ func CheckDenyRecord(typ string, body []byte) error {
 	return nil
 }
 
-// CheckAuditArgs checks an op's args as logged (§9 Enforcement at the sink): no drop field, every hash field in
-// {sha256, len} form, no keep string over 1 KiB, no field the op doesn't declare. A members-class array's items are
-// checked against their own op's classes.
-func CheckAuditArgs(op string, args []byte) error {
-	o, ok := opDef(op)
-	if !ok {
-		return fmt.Errorf("unknown op %q", op)
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(args, &m); err != nil {
-		return errors.New("args: not an object")
-	}
-	if err := noDupKeys(args); err != nil {
-		return err
-	}
-	for k, raw := range m {
-		i := slices.IndexFunc(o.Args, func(f Field) bool { return f.Name == k })
-		if i < 0 {
-			return fmt.Errorf("%s.%s: not a declared arg", op, k)
-		}
-		f := o.Args[i]
-		switch f.Audit {
-		case Drop:
-			return fmt.Errorf("%s.%s: a drop field is never logged", op, k)
-		case Hash:
-			var h struct {
-				SHA256 string `json:"sha256"`
-				Len    *int64 `json:"len"`
-			}
-			if exactDecode(raw, &h) != nil || len(h.SHA256) != 64 || !reOID.MatchString(h.SHA256) || h.Len == nil || *h.Len < 0 {
-				return fmt.Errorf("%s.%s: a hash field must be {sha256, len}", op, k)
-			}
-		case Keep:
-			if len(raw) > maxKeep+2 {
-				return fmt.Errorf("%s.%s: keep value over 1 KiB", op, k)
-			}
-		case Members:
-			var items []json.RawMessage
-			if json.Unmarshal(raw, &items) != nil {
-				return fmt.Errorf("%s.%s: not a member list", op, k)
-			}
-			for _, b := range items {
-				var it memberArg
-				if exactDecode(b, &it) != nil || !memberOK(o, it.Name) {
-					return fmt.Errorf("%s.%s: a member is exactly {name, args} of a quotable op", op, k)
-				}
-				if err := CheckAuditArgs(it.Name, it.Args); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// memberArg is one item of a members-class array.
-type memberArg struct {
-	Name string          `json:"name"`
-	Args json.RawMessage `json:"args"`
-}
-
 // memberOK: a member of container op c is a quotable op, and an ask.batch member also joins a batch shape (§5.1).
 func memberOK(c Op, name string) bool {
 	mo, ok := opDef(name)

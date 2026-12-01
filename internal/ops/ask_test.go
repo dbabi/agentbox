@@ -172,6 +172,22 @@ func TestStatusReply(t *testing.T) {
 			t.Errorf("result with %s passes", extra)
 		}
 	}
+	// #221: an ask row's op is one an agent may submit, never an admin or Human-only op, in the check and in the
+	// shipped schema's enum alike
+	var doc any
+	json.Unmarshal(askSchema(Registry), &doc)
+	for _, k := range []string{"ask.status", "properties", "ask", "properties", "op", "enum"} {
+		doc = doc.(map[string]any)[k]
+	}
+	for _, o := range Registry {
+		row, _ := json.Marshal(StatusReply{Asks: asks1, Open: []string{}, Ask: &AskRow{ID: p, Op: o.Name, State: "pending", Channel: channelOf(o),
+			ExpiresAt: 1_800_000_000_000}})
+		_, err := CheckStatusReply(row)
+		agent, inEnum := o.Group != "" && !o.Human, slices.Contains(doc.([]any), any(o.Name))
+		if (err == nil) != agent || inEnum != agent {
+			t.Errorf("%s: an ask row passes %v and is in the schema enum %v, but an agent may submit it: %v", o.Name, err == nil, inEnum, agent)
+		}
+	}
 }
 
 // D-G2: the reply schemas hold no free text and no agent-wide field. Every string in them is an enum or an id

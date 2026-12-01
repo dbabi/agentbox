@@ -442,7 +442,13 @@ func rebuild(c Code, d Denial) Denial {
 	}
 	x := Deny(c, d.What, s)
 	x.ID = d.ID
-	render(&x, codeDefs[x.Code], s.Expect)
+	kept := "" // the expect Deny kept from the closed list: d's own text would round-trip (#221)
+	for _, r := range x.Remedy {
+		if r.Kind == RemFix {
+			kept = r.Expect
+		}
+	}
+	render(&x, codeDefs[x.Code], kept)
 	return x
 }
 

@@ -295,6 +295,7 @@ func CheckStatusReply(b []byte) ([]byte, error) {
 	}
 	if a := r.Ask; a != nil {
 		o, ok := opDef(a.Op)
+		ok = ok && o.Group != "" && !o.Human // a row's op is one an agent may submit, never an admin or Human-only op (#221)
 		if !ids.Is(ids.Pending, a.ID) || !ok || !slices.Contains(askStates, a.State) || a.Channel != channelOf(o) || a.ExpiresAt < minMs || a.ExpiresAt > maxMs {
 			return nil, errors.New("bad ask row")
 		}
