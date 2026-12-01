@@ -208,7 +208,7 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 | Broker network setup | Resolves the allowed destinations for the brokers. Refuses private and special-purpose addresses. |
 | Egress proxy | Carries each task's HTTPS to the hosts on its agent's allowlist. It holds no secrets, dials only the addresses the root daemon checked, and records taint on the task before any byte flows. |
 | Go module cache | Keeps each agent's downloaded Go modules, so its next Go task skips the downloads. Only the proxy writes it, and only with files that match Go's signed checksum database. Each use taints the task first, as a download would. |
-| Keys broker | Holds the LLM API keys, encrypted on disk, and adds them to each task's model requests. It checks every request against a closed list of fields and against the agent's budget. A reply that carries the key back never reaches the task. |
+| Keys broker | Holds the LLM API keys, encrypted on disk, and adds them to the model requests of each task and interactive session. It checks every request against a closed list of fields and against the agent's budget. A reply that carries the key back never reaches the task. |
 | Git service | Hosts each agent's git repos on the box. A root-owned hook keeps pushes in the agent's own branches and under a daily cap. Each write to GitHub waits for an admin's approval, and runs once. It holds the GitHub token, encrypted on disk. See [Git and GitHub][git]. |
 | Disk limits | Caps the disk space agent data can use, and keeps a reserve for system services. |
 | Notifications | The Ubuntu `ntfy` package. It takes only local requests, and can reach only `ntfy.sh`. |
