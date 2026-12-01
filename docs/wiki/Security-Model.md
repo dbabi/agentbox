@@ -238,7 +238,6 @@ These are the known risks. They are listed so you can decide where agentbox fits
 - The milestone 5 gates ran against stand-ins for the LLM vendors, GitHub and the package registries, never the real services. They ran in `none` mode on arm64 UEFI; the keys gate also ran in `tpm2` mode.
 - Since systemd 259, a local service can answer name lookups for systemd-resolved through a socket, a resolve hook. rootd refuses hook answers for the brokers. Other programs on the box still get them, and nothing alerts you when a hook appears (issue #297).
 - The proxy's own refusals, such as an unlisted host or a raw IP address, go only to its journal. They leave no audit record, so the audit log has no entry for the denial id a task reports (issue #284).
-- While btrfs repairs its quota counts, rootd pauses the agents and the proxy, but not the git service. A push it has already received, or a write a human approves, can still add data then (issue #311).
 
 **Updates**
 

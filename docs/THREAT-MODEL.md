@@ -73,7 +73,6 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | In `none` mode, the host key that encrypts the brokers' credentials (the LLM API keys and the GitHub token) sits on the same unencrypted disk | Use a `tpm2` mode |
 | Since systemd 259, any privileged local service can answer lookups for systemd-resolved through a resolve hook socket. rootd refuses hook answers for the brokers, but other programs on the box still take them, and nothing alerts on a new hook | Issue #297: fwcheck alerts on an unexpected hook socket |
 | The proxy's own refusals (an unlisted name, an IP literal, a wrong route, a failed dial, auditd down) go only to its journal: they leave no DENY record, so the audit log has no entry for the denial id a task reports | Issue #284: a DENY sender the brokers share |
-| rootd's quota fence freezes the agents and the proxy while btrfs repairs its quota counts, but not `agentbox-git`, which writes `git/`: a push it already received, or a write a human approves, can still add data then | Issue #311 |
 | Jev egress when enabled | |
 | Approximate metering for subscription sessions | |
 | Until `osbuild-fetch@` lands, `agentbox os plan` runs apt as root on the host; apt's update hooks are cleared, but `apt-get update` and download output, and a closure-mismatch error, reach the admin's terminal raw (the approval listing quotes every origin) | Weeks 11–12: `osbuild-fetch@` |
