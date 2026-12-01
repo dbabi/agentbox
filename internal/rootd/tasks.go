@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS task_registry(task TEXT PRIMARY KEY, parent TEXT, age
                            asks_used INTEGER NOT NULL DEFAULT 0, asks_granted INTEGER NOT NULL DEFAULT 0,
                            asks_created INTEGER NOT NULL DEFAULT 0,
                            quote_items INTEGER NOT NULL DEFAULT 0 CHECK(quote_items >= 0), quote_deny INTEGER NOT NULL DEFAULT 0,
+                           probed INTEGER NOT NULL DEFAULT 0 CHECK(probed IN (0,1)),
                            CHECK(asks_used + asks_granted <= asks_budget)) STRICT;
 CREATE INDEX IF NOT EXISTS task_registry_parent ON task_registry(parent, ended_at);
 CREATE TABLE IF NOT EXISTS delegations(task TEXT PRIMARY KEY, parent TEXT NOT NULL, executor TEXT NOT NULL, allowed_transitions TEXT NOT NULL CHECK(json_valid(allowed_transitions)),
@@ -439,14 +440,20 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 
 // probeFailed records a task whose isolation probe found a way out (taskrun.Probe): an ALERT to auditd and ntfy. The
 // check name comes from the task, so only a known one is passed on. The id goes into the alert text, so only a task in
-// the registry alerts (#222).
+// the registry alerts (#222). After task.probed the CLI may be running, so a probe failure then is forged: no alert,
+// whatever agentboxd sent (#221).
 func (t *tasks) probeFailed(id, check string) {
 	if !slices.Contains(taskrun.ProbeChecks, check) {
 		check = "unknown"
 	}
 	var agent string
-	if !ids.Is(ids.Task, id) || t.db.QueryRow(`SELECT agent FROM task_registry WHERE task=?`, id).Scan(&agent) != nil {
+	var probed bool
+	if !ids.Is(ids.Task, id) || t.db.QueryRow(`SELECT agent, probed FROM task_registry WHERE task=?`, id).Scan(&agent, &probed) != nil {
 		log.Printf("task.stop: an isolation probe failure for an id that is no registered task: no alert")
+		return
+	}
+	if probed {
+		log.Printf("task %s: an isolation probe failure after task.probed: no alert", id)
 		return
 	}
 	msg := fmt.Sprintf("task %s (agent %s): %s: the %s check failed inside the task; it stopped before the CLI started", id, agent, taskrun.ProbeFailed, check)
@@ -457,6 +464,19 @@ func (t *tasks) probeFailed(id, check string) {
 			log.Printf("alert not queued: %v", err)
 		}
 	}
+}
+
+// probed is agentboxd's task.probed (§4.2): the task's isolation probe passed, and its CLI may run. The registry row
+// keeps it, so task.list_live gives it to a restarted agentboxd, and probeFailed alerts on nothing after it (#221).
+func (t *tasks) probed(id string) reply {
+	res, err := t.db.Exec(`UPDATE task_registry SET probed=1 WHERE task=? AND ended_at IS NULL`, id)
+	if err != nil {
+		return fail("registry")
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fail("no_task")
+	}
+	return reply{"ok": true}
 }
 
 // stopLock is id's task.stop mutex: one stop at a time, and none while task.start is between register and launch's end.
@@ -625,12 +645,13 @@ type liveRow struct {
 	Chain  []string `json:"chain"`
 	Trace  string   `json:"trace"` // keys bills the trace (§6.3); the other services ignore it
 	Canary string   `json:"canary,omitempty"`
+	Probed bool     `json:"probed,omitempty"` // the gate's: the probe passed (§4.2); the other services ignore it
 	uid    uint32
 	dl     int64
 }
 
 func (t *tasks) live() ([]liveRow, error) {
-	rows, err := t.db.Query(`SELECT r.task, r.agent, r.chain, r.trace, r.uid, r.deadline, coalesce(c.canary, '') FROM task_registry r
+	rows, err := t.db.Query(`SELECT r.task, r.agent, r.chain, r.trace, r.uid, r.deadline, coalesce(c.canary, ''), r.probed FROM task_registry r
 		LEFT JOIN task_canaries c ON c.task = r.task WHERE r.ended_at IS NULL ORDER BY r.task`)
 	if err != nil {
 		return nil, err
@@ -640,7 +661,7 @@ func (t *tasks) live() ([]liveRow, error) {
 	for rows.Next() {
 		var r liveRow
 		var c string
-		if err := rows.Scan(&r.Task, &r.Agent, &c, &r.Trace, &r.uid, &r.dl, &r.Canary); err != nil {
+		if err := rows.Scan(&r.Task, &r.Agent, &c, &r.Trace, &r.uid, &r.dl, &r.Canary, &r.Probed); err != nil {
 			return nil, err
 		}
 		json.Unmarshal([]byte(c), &r.Chain)

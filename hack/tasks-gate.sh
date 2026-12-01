@@ -44,8 +44,9 @@
 #          - taskrun's isolation probe: a network interface, a default route, a sibling task's socket dir and an
 #            abstract socket, each added on its own through a wrapper over podman, stop the task with
 #            TASK_ISOLATION_PROBE before the CLI runs, with an audit ALERT and an ntfy alert; a normal task passes it in
-#            under 100 ms (#106); a probe failure the CLI posts itself fails its task with no alert (#183); with the
-#            bonding and ipip modules loaded, a task sees bonding_masters and a down tunl0 and still passes (#223);
+#            under 100 ms (#106); a probe failure the CLI posts itself fails its task with no alert (#183), also after
+#            agentboxd restarts, since rootd keeps the probe state (#221); with the bonding and ipip modules loaded, a
+#            task sees bonding_masters and a down tunl0 and still passes (#223);
 #          - every task start takes a read-only snapshot of the workspace in qgroup 1/N; after a task runs
 #            rm -rf /workspace/*, agentbox task undo restores a tree with the same digest, keeping the taint the
 #            snapshot had; 7 tasks later 5 task-start snapshots are left, and no clean-baseline or pre-restore one is
@@ -479,6 +480,14 @@ agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":
 P
 check "  ... a probe failure the CLI posts itself, after the probe passed, fails the task with no ALERT (#183)" 'T=$(new 2m < /tmp/tg-p) && wait_end $T 60 &&
   [ "$(field $T end_reason)" = failed ] && journalctl -b -u agentboxd -o cat | grep -q "task $T: a probe failure \"netdev\" after task.probed: not forwarded" &&
+  sleep 2 && ! journalctl -b -u agentbox-rootd -o cat | grep -q "ALERT task $T" && ! grep -h "\"task\":\"$T\"" /var/lib/agentbox/audit/seg-*.jsonl | grep -q TASK_ISOLATION_PROBE'
+cat > /tmp/tg-p <<'P'
+touch /workspace/tg-pr.up; while [ ! -e /workspace/tg-pr.go ]; do sleep 0.2; done
+agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":1,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probe":"netdev","probeMs":1}}'
+P
+check "  ... also when agentboxd restarted after the probe: the new agentboxd gets the probe state from rootd (#221)" 'rm -f $W/tg-pr.*; T=$(new 2m < /tmp/tg-p) &&
+  wait_file $W/tg-pr.up 60 && systemctl restart agentboxd && touch $W/tg-pr.go && wait_end $T 60 && [ "$(field $T end_reason)" = failed ] &&
+  journalctl -b -u agentboxd -o cat | grep -q "task $T: a probe failure \"netdev\" after task.probed: not forwarded" &&
   sleep 2 && ! journalctl -b -u agentbox-rootd -o cat | grep -q "ALERT task $T" && ! grep -h "\"task\":\"$T\"" /var/lib/agentbox/audit/seg-*.jsonl | grep -q TASK_ISOLATION_PROBE'
 check "  ... and every task that passed it took under 100 ms in the probe" 'journalctl -b -u agentboxd -o cat | sed -n "s/.* result: .*isolation probe \([0-9]*\) ms \"\"$/\1/p" > /tmp/tg-pms &&
   cat /tmp/tg-pms | tr "\n" " " && [ "$(wc -l < /tmp/tg-pms)" -ge 10 ] && [ "$(sort -n /tmp/tg-pms | tail -1)" -lt 100 ]'
