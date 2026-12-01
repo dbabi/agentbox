@@ -104,6 +104,42 @@ func TestDocsLintFirstReadme(t *testing.T) {
 	}
 }
 
+// TestDocsLintUnreadable: a page the lint can't read is a finding, not a pass. A missing file, a directory and a file
+// with mode 000 each print one line and exit 1, whether named as an argument or found under docs/design.
+func TestDocsLintUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	os.Mkdir(filepath.Join(dir, "dir.md"), 0o755)
+	os.WriteFile(filepath.Join(dir, "mode000.md"), nil, 0)
+	for _, name := range []string{"missing.md", "dir.md", "mode000.md"} {
+		if name == "mode000.md" && os.Geteuid() == 0 {
+			continue // root reads it
+		}
+		f := filepath.Join(dir, name)
+		if got := runDocsLint(t, f); strings.Join(got, "\n") != f+": missing or unreadable" {
+			t.Errorf("%s: findings %q, want one missing-or-unreadable line", name, got)
+		}
+	}
+
+	// with no arguments: the pages STYLE.md covers are there, and one design page is a directory
+	src, err := os.ReadFile("docs-lint.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	for _, f := range []string{"README.md", "SECURITY.md", "docs/THREAT-MODEL.md", "docs/wiki/Home.md", "mascot/README.md", "docs/design/PLAN.md"} {
+		os.MkdirAll(filepath.Join(root, filepath.Dir(f)), 0o755)
+		os.WriteFile(filepath.Join(root, f), nil, 0o644)
+	}
+	os.Mkdir(filepath.Join(root, "docs/design/x.md"), 0o755)
+	os.Mkdir(filepath.Join(root, "hack"), 0o755)
+	os.WriteFile(filepath.Join(root, "hack/docs-lint.sh"), src, 0o755)
+	dash, _ := exec.LookPath("dash") // runDocsLint skipped the test if it is missing
+	out, err := exec.Command(dash, filepath.Join(root, "hack/docs-lint.sh")).Output()
+	if want := "docs/design/x.md: missing or unreadable\n"; err == nil || string(out) != want {
+		t.Errorf("no arguments: %v, findings %q; want exit 1 and %q", err, out, want)
+	}
+}
+
 // TestDocsLintRepo: the docs in this checkout pass.
 func TestDocsLintRepo(t *testing.T) {
 	if got := runDocsLint(t); got != nil {

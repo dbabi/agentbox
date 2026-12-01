@@ -43,7 +43,7 @@ check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else e
 A=/var/lib/agentbox/current/bin/agentbox
 booted() { [ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager; }
 # reports WANT: sockets check fails and prints the line WANT
-reports() { ! $A sockets check >/tmp/sc.out 2>&1; cat /tmp/sc.out; grep -qxF "$1" /tmp/sc.out; }
+reports() { ! $A sockets check >/tmp/sc.out 2>&1 && grep -qxF "$1" /tmp/sc.out; r=$?; cat /tmp/sc.out; return $r; }
 '
 # the checks that hold after install and after every boot
 MATCH='booted
