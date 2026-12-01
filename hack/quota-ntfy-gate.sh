@@ -158,14 +158,16 @@ check "ss: ntfy has no TCP or UDP listener" '! ss -Htulnp | grep -q "\"ntfy\""'
 check "ss: ntfy's only listener is /run/ntfy/ntfy.sock" '[ "$(ss -Hxlp | grep "\"ntfy\"" | awk "{print \$5}")" = /run/ntfy/ntfy.sock ]'
 check "socket dir _ntfy:agentbox-notify 2750, socket 0660 with the dir's group" '[ "$(stat -c "%U:%G %a" /run/ntfy)" = "_ntfy:agentbox-notify 2750" ] && [ "$(stat -c "%U:%G %a %F" /run/ntfy/ntfy.sock)" = "_ntfy:agentbox-notify 660 socket" ]'
 check "/var/lib/ntfy _ntfy:_ntfy 0750, user.db owned by _ntfy" '[ "$(stat -c "%U:%G %a" /var/lib/ntfy)" = "_ntfy:_ntfy 750" ] && [ "$(stat -c %U /var/lib/ntfy/user.db)" = _ntfy ]'
-# #220: a 1777 dir on the pool that _ntfy can write outside ntfy's mount namespace, as it can /var/tmp
-mkdir -m 1777 $M/gate-rw
-check "#220 in ntfy's mount namespace _ntfy can't write the pool outside its own dirs, and /tmp and /var/tmp are a private tmpfs" 'p=$(systemctl show -P MainPID ntfy) && [ "$p" -gt 0 ] &&
-  ns() { nsenter -t $p -m -S $(id -u _ntfy) -G $(id -g _ntfy) -- "$@"; } && runuser -u _ntfy -- touch $M/gate-rw/host &&
-  ! ns touch $M/gate-rw/ns 2>/tmp/gate-ns.err && grep -q "Read-only file system" /tmp/gate-ns.err && [ ! -e $M/gate-rw/ns ] &&
-  ns touch /var/lib/ntfy/gate-ns /tmp/gate-ns /var/tmp/gate-ns && [ ! -e /tmp/gate-ns ] && [ ! -e /var/tmp/gate-ns ] &&
-  [ "$(nsenter -t $p -m findmnt -no FSTYPE /tmp)" = tmpfs ] && [ "$(nsenter -t $p -m findmnt -no FSTYPE /var/tmp)" = tmpfs ]'
-rm -rf $M/gate-rw /var/lib/ntfy/gate-ns
+# #220: ns runs a command as _ntfy in ntfy's mount namespace. $M/gate-rw is a 1777 dir on the pool, which _ntfy can
+# write outside that namespace, as it can the host's /var/tmp. The namespace's mounts go to the log.
+p=$(systemctl show -P MainPID ntfy) u=$(id -u _ntfy) g=$(id -g _ntfy)
+ns() { nsenter -t $p -m -S $u -G $g -- "$@"; }
+mkdir -m 1777 $M/gate-rw; nsenter -t $p -m cat /proc/self/mountinfo | sed "s/^/ntfy mountinfo: /"
+check "#220 in ntfy's mount namespace the pool is read-only: _ntfy can't write a 1777 dir there that it writes outside" '[ "$p" -gt 0 ] &&
+  runuser -u _ntfy -- touch $M/gate-rw/host && ! ns touch $M/gate-rw/ns 2>/tmp/gate-ns.err && grep -q "Read-only file system" /tmp/gate-ns.err && [ ! -e $M/gate-rw/ns ]'
+check "  ... it writes its own state dir, and /tmp and /var/tmp are a private tmpfs, not the host's" 'ns touch /var/lib/ntfy/gate-ns /tmp/gate-ns /var/tmp/gate-ns 2>>/tmp/gate-ns.err &&
+  [ ! -e /tmp/gate-ns ] && [ ! -e /var/tmp/gate-ns ] && [ "$(nsenter -t $p -m stat -f -c %T /tmp)" = tmpfs ] && [ "$(nsenter -t $p -m stat -f -c %T /var/tmp)" = tmpfs ]'
+sed "s/^/ntfy namespace touch: /" /tmp/gate-ns.err; rm -rf $M/gate-rw /var/lib/ntfy/gate-ns
 check "a uid outside agentbox-notify can't connect to the socket" '! runuser -u nobody -- curl -s -m 5 --unix-socket /run/ntfy/ntfy.sock http://localhost/v1/health'
 T=$(cat $M/control/ntfy/notify.token)
 c() { curl -s -o /dev/null -w "%{http_code}" -m 10 --unix-socket /run/ntfy/ntfy.sock "$@"; }
