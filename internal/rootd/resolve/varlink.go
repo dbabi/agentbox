@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"time"
@@ -41,6 +42,13 @@ const (
 	Unavailable    = "unavailable"
 )
 
+// The Varlink reply caps, the NUL included: resolved's answer for one name, and networkd's Describe, which lists every
+// link. 16 MiB is sd-varlink's own message cap (#219).
+const (
+	maxResolveReply  = 1 << 20
+	maxDescribeReply = 16 << 20
+)
+
 // Refused is a resolution refusal: Reason goes to the broker, Detail only to audit.
 type Refused struct{ Reason, Detail string }
 
@@ -51,15 +59,17 @@ type Varlink struct{ Path string }
 
 // ResolveHostname returns every address resolved answers for name, in its order.
 func (v Varlink) ResolveHostname(ctx context.Context, name string) ([]netip.Addr, error) {
-	msg, err := varlinkCall(ctx, v.Path, "io.systemd.Resolve.ResolveHostname", map[string]any{"name": name, "flags": ResolveFlags})
+	msg, err := varlinkCall(ctx, v.Path, "io.systemd.Resolve.ResolveHostname", map[string]any{"name": name, "flags": ResolveFlags},
+		maxResolveReply)
 	if err != nil {
 		return nil, &Refused{Unavailable, err.Error()}
 	}
 	return parseVarlink(msg)
 }
 
-// varlinkCall sends one method call on the Varlink socket at path and returns its one reply.
-func varlinkCall(ctx context.Context, path, method string, params map[string]any) ([]byte, error) {
+// varlinkCall sends one method call on the Varlink socket at path and returns its one reply, of at most limit bytes
+// with its NUL: a longer reply, or one with no NUL within the limit, is an error, so a peer can't fill rootd's memory.
+func varlinkCall(ctx context.Context, path, method string, params map[string]any, limit int) ([]byte, error) {
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
@@ -75,7 +85,10 @@ func varlinkCall(ctx context.Context, path, method string, params map[string]any
 	if _, err := c.Write(append(req, 0)); err != nil {
 		return nil, err
 	}
-	msg, err := bufio.NewReader(c).ReadBytes(0)
+	msg, err := bufio.NewReader(io.LimitReader(c, int64(limit))).ReadBytes(0)
+	if err == io.EOF && len(msg) == limit {
+		return nil, fmt.Errorf("%s: reply over %d bytes", method, limit)
+	}
 	if err != nil {
 		return nil, err
 	}

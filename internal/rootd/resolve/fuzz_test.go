@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -141,6 +142,8 @@ func FuzzCheckPrefix(f *testing.F) {
 func FuzzLoadLists(f *testing.F) {
 	f.Add([]byte("keys api.anthropic.com:443 # comment\ngit github.com:443\n"), []byte("pypi.org:443\n"), []byte("proxy.golang.org:443\n"))
 	f.Add([]byte("nope x.y:1\n"), []byte("a b\n"), []byte(strings.Repeat("x", 70000)))
+	// a vendor host written into common.list by hand loads, and no proxy list admits it (#219 F1.55)
+	f.Add([]byte(""), []byte("api.anthropic.com:443\npypi.org:443\n"), []byte("api.openai.com:443\n"))
 	f.Fuzz(func(t *testing.T, svc, common, agent []byte) {
 		dir := t.TempDir()
 		for name, b := range map[string][]byte{"service.list": svc, "common.list": common, "agent-a.list": agent} {
@@ -152,9 +155,10 @@ func FuzzLoadLists(f *testing.F) {
 		if err != nil {
 			return
 		}
+		// every common entry is the proxy's, but an LLM vendor host never is, from any list (§6.2)
 		for _, e := range l.Common {
-			if !l.Allowed("proxy", "", e) {
-				t.Fatalf("common entry %v not allowed", e)
+			if ok := l.Allowed("proxy", "", e); ok == slices.Contains(VendorHosts, e.Host) {
+				t.Fatalf("common entry %v: Allowed = %v", e, ok)
 			}
 		}
 	})

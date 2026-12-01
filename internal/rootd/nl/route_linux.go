@@ -21,6 +21,16 @@ func CheckRoute(a netip.Addr) string {
 	if !ok {
 		return NoDefaultRoute
 	}
+	// the default routes Default took, at its metric, that name only a nexthop object get their paths from it
+	nh := func(id uint32) ([]Msg, error) { return Do(unix.NETLINK_ROUTE, GetNexthopReq(3, id), false) }
+	for i := range all {
+		if IsDefault(all[i]) && all[i].Prio == def.Prio {
+			if err := all[i].FillHops(nh); err != nil {
+				return "nexthop_lookup: " + err.Error()
+			}
+		}
+	}
+	def, _ = Default(all)
 	msgs, err = Do(unix.NETLINK_ROUTE, GetRouteReq(1, a), false)
 	if err != nil {
 		return "route_lookup: " + err.Error()
@@ -29,16 +39,8 @@ func CheckRoute(a netip.Addr) string {
 	if err != nil || len(got) != 1 {
 		return "route_lookup: no single route"
 	}
-	for _, r := range []*Route{&got[0], &def} {
-		if r.NhID != 0 && !r.Gateway {
-			msgs, err := Do(unix.NETLINK_ROUTE, GetNexthopReq(3, r.NhID), false)
-			if err != nil {
-				return "nexthop_lookup: " + err.Error()
-			}
-			if r.Gateway, err = NhGateway(msgs); err != nil {
-				return "nexthop_lookup: " + err.Error()
-			}
-		}
+	if err := got[0].FillHops(nh); err != nil {
+		return "nexthop_lookup: " + err.Error()
 	}
 	return RouteCheck(got[0], def, ok)
 }
