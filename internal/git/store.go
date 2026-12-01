@@ -2,9 +2,11 @@ package git
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -14,12 +16,14 @@ import (
 // per UTC day (the daily cap). tainted_refs and tainted_commits are what tainted pushes and merges brought in (§6.3): a
 // fetch that may deliver them gets read taint first, and repo.merge carries them to main. A row is never deleted, so a
 // cleared or deleted ref only costs a READ_INTENT that auditd finds clean. ops is every effect op id the service
-// started, so rootd's one-shot capability runs once.
+// started, so rootd's one-shot capability runs once, and op_outcomes is the reply each one ended with, for rootd's
+// reconcile when it lost that reply (a table of its own, so a store from before it needs no migration).
 const storeSchema = `
 CREATE TABLE IF NOT EXISTS push_days(day_start INTEGER NOT NULL, agent TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(day_start, agent)) STRICT;
 CREATE TABLE IF NOT EXISTS tainted_refs(repo TEXT NOT NULL, ref TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY(repo, ref)) STRICT;
 CREATE TABLE IF NOT EXISTS tainted_commits(repo TEXT NOT NULL, oid TEXT NOT NULL, task TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY(repo, oid)) STRICT;
 CREATE TABLE IF NOT EXISTS ops(id TEXT PRIMARY KEY, name TEXT NOT NULL, started_at INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS op_outcomes(id TEXT PRIMARY KEY, outcome TEXT NOT NULL, ended_at INTEGER NOT NULL) STRICT;
 `
 
 // OpenStore opens (and creates) dir/.state.db with WAL and synchronous=FULL. The hook opens the same file while the
@@ -147,4 +151,32 @@ func startOp(db *sql.DB, id, name string, now int64) error {
 		return errOpSeen
 	}
 	return nil
+}
+
+// keepOutcome records the reply op id's effect ended with.
+func keepOutcome(db *sql.DB, id string, out map[string]any, now int64) error {
+	b, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`INSERT OR IGNORE INTO op_outcomes(id, outcome, ended_at) VALUES(?,?,?)`, id, string(b), now)
+	return err
+}
+
+// keptOutcome is the reply op id's effect ended with; ok is false if none was kept.
+func keptOutcome(db *sql.DB, id string) (out map[string]any, ok bool, err error) {
+	var b string
+	err = db.QueryRow(`SELECT outcome FROM op_outcomes WHERE id=?`, id).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	d := json.NewDecoder(strings.NewReader(b))
+	d.UseNumber() // a comment id as GitHub gave it, not as a float64
+	if err := d.Decode(&out); err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }

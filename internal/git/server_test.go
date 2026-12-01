@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -98,6 +99,28 @@ func TestServe404Floor(t *testing.T) {
 	}
 	if !strings.HasPrefix(bodies[0], "agentbox NOT_FOUND_OR_NOT_OWNED: ") || !strings.Contains(bodies[0], "\nagentbox-denial/v1 {") {
 		t.Fatalf("body %q", bodies[0])
+	}
+}
+
+// The service sends one DENY record a minute for each task, code and what (F1.62). A repeat in that minute carries the
+// record's id, so every denial id a task sees names a record auditd holds.
+func TestDenyRepeatID(t *testing.T) {
+	b := newHTTPBox(t)
+	var got []string
+	for range 3 {
+		r, err := httpGet(b.url + "/nosuch/info/refs?service=git-upload-pack")
+		if err != nil || r.status != 404 {
+			t.Fatalf("%v %d", err, r.status)
+		}
+		got = append(got, reID.FindString(r.body))
+	}
+	for i := 0; i < 100 && len(b.audit.seen("type", "DENY")) == 0; i++ {
+		time.Sleep(20 * time.Millisecond) // the record goes out on its own goroutine
+	}
+	time.Sleep(100 * time.Millisecond)
+	recs := b.audit.seen("type", "DENY")
+	if got[0] == "" || got[1] != got[0] || got[2] != got[0] || len(recs) != 1 || recs[0]["id"] != got[0] {
+		t.Fatalf("three 404s in a minute carry ids %v; auditd has %d DENY records: %v", got, len(recs), recs)
 	}
 }
 
@@ -261,6 +284,50 @@ func TestServeRefListTaint(t *testing.T) {
 	}
 	if _, err := gitTry(Repo(b.s.Root, "claude", "app"), nil, "rev-parse", "-q", "--verify", "refs/heads/agent/claude/n"); err == nil {
 		t.Fatal("the push went on with auditd refusing its listing's READ_INTENT")
+	}
+}
+
+// Read taint for a fetch's wants (F3.14). tainted_refs keeps a row for each ref a tainted push ever moved, a deleted
+// one too, and each READ_INTENT is an fsynced audit record. A fetch that wants only tips of live refs delivers only
+// what they reach, so it gets a READ_INTENT for each live tainted ref, and none for a deleted one. Protocol v2 serves
+// any object the repo holds, a deleted ref's commit too, so a want no live ref points at gets one for every row.
+func TestReadTaintLiveRefs(t *testing.T) {
+	b := newHTTPBox(t)
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	w := work(t, "a.txt", "a\n")
+	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/x"); err != nil {
+		t.Fatalf("clean push: %v\n%s", err, out)
+	}
+	b.taintedPush = true
+	for _, ref := range []string{"gone", "live"} { // two branches off x: no live ref reaches gone's commit
+		gitIn(t, w, "checkout", "-q", "-b", ref, "main")
+		commit(t, w, ref+".txt", ref+"\n")
+		if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/"+ref); err != nil {
+			t.Fatalf("tainted push to %s: %v\n%s", ref, err, out)
+		}
+	}
+	gone := gitIn(t, w, "rev-parse", "gone")
+	b.taintedPush = false
+	gitIn(t, Repo(b.s.Root, "claude", "app"), "update-ref", "-d", "refs/heads/agent/claude/gone")
+	sources := func(from int) (l []string) {
+		for _, r := range b.audit.seen("type", "READ_INTENT")[from:] {
+			l = append(l, strings.TrimPrefix(r["source"].(string), "ref:claude/app:refs/heads/agent/claude/"))
+		}
+		return l
+	}
+	c, n := t.TempDir(), len(b.audit.seen("type", "READ_INTENT"))
+	if out, err := gitTry(c, env, "clone", "-q", b.url+"/app", "c"); err != nil {
+		t.Fatalf("clone: %v\n%s", err, out)
+	}
+	if got := sources(n); fmt.Sprint(got) != "[live live]" {
+		t.Errorf("a clone, which wants every live tip: READ_INTENT for %v, want live's before the listing and the pack", got)
+	}
+	n = len(b.audit.seen("type", "READ_INTENT"))
+	if out, err := gitTry(filepath.Join(c, "c"), env, "-c", "protocol.version=2", "fetch", "-q", "origin", gone); err != nil {
+		t.Fatalf("fetch of the deleted ref's commit: %v\n%s", err, out)
+	}
+	if got := sources(n); !slices.Contains(got, "gone") || !slices.Contains(got, "live") {
+		t.Errorf("a fetch of a commit no live ref points at: READ_INTENT for %v, want every tainted ref", got)
 	}
 }
 

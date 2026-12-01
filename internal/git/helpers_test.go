@@ -48,12 +48,14 @@ func shortDir(t *testing.T) string {
 	return d
 }
 
-// fake is a line server on a Unix socket that records each request and answers with reply.
+// fake is a line server on a Unix socket that records each request and answers with reply. maxLine, if set, is
+// rootd's line cap: a longer line closes the connection unanswered, as rootd's serve does.
 type fake struct {
-	mu    sync.Mutex
-	reqs  []map[string]any
-	reply func(map[string]any) map[string]any
-	path  string
+	mu      sync.Mutex
+	reqs    []map[string]any
+	reply   func(map[string]any) map[string]any
+	path    string
+	maxLine int
 }
 
 func newFake(t *testing.T, name string, reply func(map[string]any) map[string]any) *fake {
@@ -75,7 +77,7 @@ func newFake(t *testing.T, name string, reply func(map[string]any) map[string]an
 				br := bufio.NewReader(c)
 				for {
 					line, err := br.ReadBytes('\n')
-					if err != nil {
+					if err != nil || f.maxLine > 0 && len(line) > f.maxLine {
 						return
 					}
 					var m map[string]any

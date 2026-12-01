@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -153,7 +154,8 @@ func execLine(s *Server, m map[string]any) map[string]any {
 	return s.Control(b)
 }
 
-// exec runs an op once; reconcile finds it again by its marker, and finds nothing for an op that never ran.
+// exec runs an op once, and keeps its outcome, which a reconcile of the op answers. With no outcome kept (the service
+// stopped while the write ran), reconcile finds it by its marker, and finds nothing for an op that never ran.
 func TestExecReconcileComment(t *testing.T) {
 	f, g := newGitHub(t)
 	b := newHTTPBox(t)
@@ -170,15 +172,19 @@ func TestExecReconcileComment(t *testing.T) {
 	if r := execLine(b.s, req); r["ok"] == true || f.posts != 1 {
 		t.Fatalf("a second exec of the same op ran: %v, %d posts", r, f.posts)
 	}
-	rc := execLine(b.s, map[string]any{"call": "reconcile", "id": id, "name": "gh.pr.comment", "agent": "claude", "bound": bound,
-		"since": time.Now().UnixMilli()})
-	ro, _ := rc["outputs"].(map[string]any)
-	if rc["found"] != true || ro["url"] != out["url"] || fmt.Sprint(ro["id"]) != fmt.Sprint(out["id"]) {
-		t.Fatalf("reconcile: %v (exec gave %v)", rc, out)
+	reconcile := func(id string) map[string]any {
+		return execLine(b.s, map[string]any{"call": "reconcile", "id": id, "name": "gh.pr.comment", "agent": "claude", "bound": bound,
+			"since": time.Now().UnixMilli()})
+	}
+	for _, c := range []struct{ label, id, key string }{{"the outcome exec kept", id, "done"}, {"the marked comment", ids.New(ids.Pending), "found"}} {
+		rc := reconcile(c.id)
+		ro, _ := rc["outputs"].(map[string]any)
+		if rc["ok"] != true || rc[c.key] != true || ro["url"] != out["url"] || fmt.Sprint(ro["id"]) != fmt.Sprint(out["id"]) {
+			t.Fatalf("reconcile, %s: %v (exec gave %v)", c.label, rc, out)
+		}
 	}
 	bound.Marker = ids.New(ids.Pending)
-	if rc := execLine(b.s, map[string]any{"call": "reconcile", "id": id, "name": "gh.pr.comment", "agent": "claude", "bound": bound,
-		"since": time.Now().UnixMilli()}); rc["ok"] != true || rc["found"] != false {
+	if rc := reconcile(bound.Marker); rc["ok"] != true || rc["found"] != false {
 		t.Fatalf("reconcile of an op that never ran: %v", rc)
 	}
 	// GitHub's refusal: the what for the task, GitHub's text for humans only
@@ -457,5 +463,176 @@ func TestPushOutcome(t *testing.T) {
 	}
 	if r := push(&fakeRemote{ref: strings.Repeat("b", 40)}); r["ok"] != false || r["unknown"] != nil || r["what"] != "unreachable" {
 		t.Errorf("the ref did not move: %v", r)
+	}
+}
+
+// A repo.push whose git never ran (F3.15): rootd's resolver is down, so Push fails before git starts, and the
+// read-back can't resolve github.com either. Nothing left the box, so the push failed: REMOTE_REJECTED{unreachable},
+// not an unknown outcome for rootd to reconcile.
+func TestPushNeverRan(t *testing.T) {
+	b := newHTTPBox(t)
+	b.s.Pusher = Pusher{Sock: filepath.Join(shortDir(t), "none.sock")}
+	r := execLine(b.s, map[string]any{"call": "exec", "id": ids.New(ids.Pending), "name": "repo.push", "agent": "claude",
+		"bound": Bound{Remote: "origin", URL: "https://github.com/acme/app", Project: "app", OID: strings.Repeat("a", 40), Ref: "refs/heads/agent/claude/x"}})
+	if r["ok"] != false || r["unknown"] != nil || r["what"] != "unreachable" {
+		t.Fatalf("a push whose git never ran: %v", r)
+	}
+}
+
+// heldRemote is a Remote whose Push waits for release, then moves the ref to oid, or fails with fail. RemoteRef
+// reads the ref, or fails with refErr.
+type heldRemote struct {
+	started, release chan struct{}
+	fail             error
+	mu               sync.Mutex
+	ref              string
+	refErr           error
+}
+
+func (f *heldRemote) Push(_ context.Context, _, _, oid, _ string) error {
+	close(f.started)
+	<-f.release
+	if f.fail != nil {
+		return f.fail
+	}
+	f.set(oid)
+	return nil
+}
+
+func (f *heldRemote) RemoteRef(context.Context, string, string, string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ref, f.refErr
+}
+
+func (f *heldRemote) set(oid string) {
+	f.mu.Lock()
+	f.ref, f.refErr = oid, nil
+	f.mu.Unlock()
+}
+
+// A rootd restart while agentbox-git runs a push (F2.12): the new rootd's reconcile must not read the remote ref
+// before the push ends. While the exec runs, reconcile answers retry (ok false, no what), so rootd asks again later.
+// Once it ends, reconcile answers the outcome the exec kept: executed, though a later push has moved the ref on
+// since, or the refusal, though the ref now reads differently. An unknown outcome is looked for on the remote.
+func TestReconcileRunningPush(t *testing.T) {
+	b := newHTTPBox(t)
+	a, c := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	bound := Bound{Remote: "origin", URL: "https://github.com/acme/app", Project: "app", OID: a, Ref: "refs/heads/agent/claude/x"}
+	run := func(fail, refErr error, after func(*heldRemote)) (id string, exec, running, ended map[string]any) {
+		t.Helper()
+		f := &heldRemote{started: make(chan struct{}), release: make(chan struct{}), fail: fail, refErr: refErr}
+		b.s.Pusher = f
+		id = ids.New(ids.Pending)
+		done := make(chan map[string]any)
+		go func() {
+			done <- execLine(b.s, map[string]any{"call": "exec", "id": id, "name": "repo.push", "agent": "claude", "bound": bound})
+		}()
+		<-f.started
+		rc := func() map[string]any {
+			return execLine(b.s, map[string]any{"call": "reconcile", "id": id, "name": "repo.push", "agent": "claude", "bound": bound})
+		}
+		running = rc()
+		close(f.release)
+		exec = <-done
+		after(f)
+		return id, exec, running, rc()
+	}
+	_, ex, running, ended := run(nil, nil, func(f *heldRemote) { f.set(c) })
+	if running["ok"] != false || running["what"] != nil || running["found"] != nil || running["unknown"] != nil {
+		t.Errorf("reconcile of a running push: %v", running)
+	}
+	if out, _ := ended["outputs"].(map[string]any); ex["ok"] != true || ended["ok"] != true || ended["done"] != true || out["oid"] != a {
+		t.Errorf("reconcile of the push that ended: %v (exec gave %v)", ended, ex)
+	}
+	refusal := &APIError{What: "ruleset", Detail: "git push: GH013 github-text"}
+	_, ex, _, ended = run(refusal, nil, func(f *heldRemote) { f.set(a) })
+	if ex["what"] != "ruleset" || ended["ok"] != false || ended["done"] != true || ended["what"] != "ruleset" || ended["detail"] != ex["detail"] {
+		t.Errorf("reconcile of the push that was refused: %v (exec gave %v)", ended, ex)
+	}
+	// the push failed and its read-back too: unknown, so reconcile reads the remote ref, which the push had moved
+	_, ex, _, ended = run(&APIError{What: "unreachable", Detail: "git push: signal: killed"}, errors.New("reset"), func(f *heldRemote) { f.set(a) })
+	if ex["unknown"] != true || ended["found"] != true || ended["done"] != nil {
+		t.Errorf("a push whose outcome was unknown: exec %v, reconcile %v", ex, ended)
+	}
+}
+
+// repo.merge's compare-and-swap (F3.17): only a main that moved is STALE{ref_moved}. A swap git refuses for another
+// reason, here a main.lock left behind, is EFFECT_FAILED with git's text in the detail, and main stays.
+func TestMergeSwapFails(t *testing.T) {
+	b := newHTTPBox(t)
+	bare := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.txt", "a\n")
+	src := gitIn(t, w, "rev-parse", "HEAD")
+	gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/x")
+	next := commit(t, w, "b.txt", "b\n")
+	gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/x")
+	gitIn(t, bare, "update-ref", "refs/heads/main", src)
+	lock := filepath.Join(bare, "refs", "heads", "main.lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := execLine(b.s, map[string]any{"call": "exec", "id": ids.New(ids.Pending), "name": "repo.merge", "agent": "claude", "task": b.t.id,
+		"bound": Bound{Project: "app", SrcOID: next, DstOID: src}})
+	if r["ok"] != false || r["stale"] != nil || r["failed"] != true || !strings.Contains(fmt.Sprint(r["detail"]), "main.lock") {
+		t.Fatalf("a swap git refused for a lock: %v", r)
+	}
+	if got := gitIn(t, bare, "rev-parse", "refs/heads/main"); got != src {
+		t.Fatalf("main moved to %s", got)
+	}
+}
+
+// Two approved merges into the same main (F3.17): each was bound at main X, and the tainted one taints main before it
+// swaps. Each repo's merges run one at a time from the main check to the swap, so the one that comes second finds
+// main moved before it taints anything: main is tainted only if it holds the tainted commit. Here the tainted merge
+// waits in its TAINT while the clean one comes.
+func TestMergeConcurrent(t *testing.T) {
+	b := newHTTPBox(t)
+	bare := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.txt", "a\n")
+	x := gitIn(t, w, "rev-parse", "HEAD")
+	gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/base")
+	gitIn(t, bare, "update-ref", "refs/heads/main", x)
+	gitIn(t, w, "checkout", "-q", "-b", "t")
+	tc := commit(t, w, "t.txt", "t\n")
+	gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/t")
+	gitIn(t, w, "checkout", "-q", "-b", "c", x)
+	cc := commit(t, w, "c.txt", "c\n")
+	gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/c")
+	markTainted(b.s.store, "claude/app", b.t.id, []string{"refs/heads/agent/claude/t"}, []string{tc}, 1)
+	inTaint, release := make(chan struct{}), make(chan struct{})
+	b.audit.reply = func(m map[string]any) map[string]any {
+		if m["type"] == "TAINT" {
+			close(inTaint)
+			<-release
+		}
+		return map[string]any{"ok": true}
+	}
+	merge := func(src string, out chan<- map[string]any) {
+		out <- execLine(b.s, map[string]any{"call": "exec", "id": ids.New(ids.Pending), "name": "repo.merge", "agent": "claude", "task": b.t.id,
+			"bound": Bound{Project: "app", SrcOID: src, DstOID: x}})
+	}
+	tr, cr := make(chan map[string]any, 1), make(chan map[string]any, 1)
+	go merge(tc, tr)
+	<-inTaint
+	go merge(cc, cr)
+	var c1 map[string]any
+	select { // without the lock the clean merge doesn't wait for the tainted one, and moves main
+	case c1 = <-cr:
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(release)
+	t1 := <-tr
+	if c1 == nil {
+		c1 = <-cr
+	}
+	main := gitIn(t, bare, "rev-parse", "refs/heads/main")
+	refs, _ := taintedRefs(b.s.store, "claude/app")
+	_, err := gitTry(bare, nil, "merge-base", "--is-ancestor", tc, main)
+	if slices.Contains(refs, "refs/heads/main") && err != nil {
+		t.Fatalf("main %s is tainted but doesn't hold the tainted commit: tainted merge %v, clean merge %v", main, t1, c1)
+	}
+	if t1["ok"] != true || c1["stale"] != "ref_moved" {
+		t.Fatalf("tainted merge %v, clean merge %v", t1, c1)
 	}
 }
