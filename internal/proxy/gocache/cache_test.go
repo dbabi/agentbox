@@ -29,6 +29,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"agentbox/internal/proxy/gocache/goproxytest"
+	"agentbox/internal/taskrun/gomodfilter"
 )
 
 func testCert(t *testing.T) (tls.Certificate, *x509.CertPool) {
@@ -411,15 +412,42 @@ func TestByteCapAndSlotWait(t *testing.T) {
 	}
 }
 
-// A-G8 (a): upstream bytes that differ from the signed record are refused: sum_mismatch, an alert, no row, no blob;
-// (c) a blob changed on disk is deleted and filled again.
+// A-G8 (a): upstream bytes that differ from the signed record are refused: sum_mismatch, an alert, no row, no blob.
+// So is a zip that is no zip any more, and a well-formed zip and go.mod with other content, which only the h1
+// comparison catches. (c) a blob changed on disk is deleted and filled again.
 func TestMismatchAndCorrupt(t *testing.T) {
 	x := newFixture(t)
 	x.up.Alter("example.com/a", "v1.0.0", "zip", true)
-	if st, _ := x.do(t, "T1", "ga", zipA); st != 404 {
-		t.Fatalf("an altered zip: %d", st)
+	x.up.AlterContent("example.com/a", "v1.1.0", "zip", true)
+	x.up.AlterContent("example.com/a", "v1.0.0", "mod", true)
+	h := func(f gomodfilter.File, b []byte) string { // the go command's checks and hash of a file
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "f")
+		os.WriteFile(p, b, 0o600)
+		got, err := hash(f, p)
+		if err != nil {
+			t.Fatalf("%s: %v", f.Key(), err)
+		}
+		return got
 	}
-	if len(x.records("CACHE", "sum_mismatch")) != 1 || len(x.fills("stored")) != 0 {
+	// the other content is well-formed: it passes those checks with another h1
+	for _, f := range []gomodfilter.File{{Path: "example.com/a", Version: "v1.1.0", Ext: "zip"}, {Path: "example.com/a", Version: "v1.0.0", Ext: "mod"}} {
+		signed := x.up.Zip(f.Path, f.Version)
+		if f.Ext == "mod" {
+			signed = x.up.Mod(f.Path, f.Version)
+		}
+		w := httptest.NewRecorder()
+		x.up.ServeHTTP(w, httptest.NewRequest(http.MethodGet, f.Escaped(), nil))
+		if h(f, w.Body.Bytes()) == h(f, signed) {
+			t.Fatalf("%s: the upstream serves the signed file", f.Key())
+		}
+	}
+	for _, l := range []string{zipA, zipA1, modA} {
+		if st, _ := x.do(t, "T1", "ga", l); st != 404 {
+			t.Fatalf("%s altered: %d", l, st)
+		}
+	}
+	if len(x.records("CACHE", "sum_mismatch")) != 3 || len(x.fills("stored")) != 0 {
 		t.Fatalf("records %v", x.recs)
 	}
 	if rows, blobs := x.stats(t, "ga"); rows != 0 || blobs != 0 {
@@ -447,13 +475,13 @@ func TestMismatchAndCorrupt(t *testing.T) {
 	time.Sleep(10 * time.Millisecond) // alerts go out on their own goroutine
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if strings.Join(x.alerts, ",") != "ga sum_mismatch,ga blob_corrupt" {
+	if strings.Join(x.alerts, ",") != "ga sum_mismatch,ga sum_mismatch,ga sum_mismatch,ga blob_corrupt" {
 		t.Errorf("alerts %q", x.alerts)
 	}
 }
 
 // A version the checksum database doesn't hold is a plain 404, not an alert. An inconsistent log is sumdb_security:
-// the agent's fills stop until cache.purge, and another agent's don't.
+// the agent's fills stop until cache.purge, with no upstream request, and another agent's don't.
 func TestChecksumDatabase(t *testing.T) {
 	x := newFixture(t)
 	if st, _ := x.do(t, "T1", "ga", "GET /_cache/go/example.com/a/@v/v9.0.0.zip"); st != 404 || len(x.alerts) != 0 {
@@ -466,8 +494,12 @@ func TestChecksumDatabase(t *testing.T) {
 	if st, _ := x.do(t, "T1", "ga", zipA1); st != 404 || len(x.records("CACHE", "sumdb_security")) != 1 {
 		t.Fatalf("a forked log: %d, records %v", st, x.recs)
 	}
+	x.up.Log()
 	if st, _ := x.do(t, "T1", "ga", "GET /_cache/go/example.com/b/@v/v1.0.0.mod"); st != 404 {
 		t.Fatalf("fills after sumdb_security: %d", st)
+	}
+	if l := x.up.Log(); len(l) != 0 { // the stop refused it, not the forked log once more
+		t.Fatalf("a fill after sumdb_security asked upstream %v", l)
 	}
 	if st, _ := x.do(t, "T2", "gb", zipA1); st != 200 { // gb's own tree state never saw the old log
 		t.Fatalf("another agent: %d", st)
@@ -477,6 +509,48 @@ func TestChecksumDatabase(t *testing.T) {
 	}
 	if st, _ := x.do(t, "T1", "ga", zipA1); st != 200 {
 		t.Fatalf("after cache.purge: %d", st)
+	}
+}
+
+// A fill follows no redirect and keeps no cookie (the task's upstream client): a redirect to a file upstream holds
+// is a failed fill that never asks for that file, and a cookie upstream sets never comes back on the task's next fill.
+func TestFillNoRedirectNoCookie(t *testing.T) {
+	x := newFixture(t)
+	cert, pool := testCert(t)
+	var mu sync.Mutex
+	var cookies []string
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cookies = append(cookies, r.Header.Values("Cookie")...)
+		mu.Unlock()
+		http.SetCookie(w, &http.Cookie{Name: "upstream", Value: "1", Path: "/"})
+		if r.URL.Path == "/example.com/a/@v/v1.1.0.zip" {
+			http.Redirect(w, r, "/example.com/a/@v/v1.0.0.zip", http.StatusFound)
+			return
+		}
+		x.up.ServeHTTP(w, r)
+	}))
+	srv.EnableHTTP2 = true
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	x.c.cfg.Roots = pool
+	x.c.cfg.Upstream = func(ctx context.Context, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}
+	if st, _ := x.do(t, "T1", "ga", zipA1); st != 404 {
+		t.Errorf("a fill upstream redirects: %d", st)
+	}
+	if l := x.up.Log(); len(l) != 0 {
+		t.Errorf("the fill followed the redirect: %v", l)
+	}
+	if st, _ := x.do(t, "T1", "ga", zipA); st != 200 {
+		t.Fatalf("the task's next fill: %d", st)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(cookies) != 0 {
+		t.Errorf("upstream got its cookie back: %q", cookies)
 	}
 }
 

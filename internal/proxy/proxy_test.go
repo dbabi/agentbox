@@ -365,7 +365,8 @@ func TestDenyRecords(t *testing.T) {
 	}
 }
 
-// upstream is a TCP server that records every byte it gets and answers "hello" at once, then echoes.
+// upstream is a TCP server that records every byte it gets and answers "hello" at once, then echoes, and "bye" only
+// once it reads EOF.
 func upstream(t *testing.T) (dial func(resolve.Entry) (net.Conn, error), got func() string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -392,6 +393,7 @@ func upstream(t *testing.T) (dial func(resolve.Entry) (net.Conn, error), got fun
 					mu.Unlock()
 					c.Write(buf[:n])
 					if err != nil {
+						c.Write([]byte("bye\n"))
 						return
 					}
 				}
@@ -432,9 +434,9 @@ func TestTaintBeforeTunnel(t *testing.T) {
 	if l, err := br.ReadString('\n'); err != nil || l != "early bytes\n" {
 		t.Fatalf("echo: %q %v", l, err)
 	}
-	// a half-close reaches the upstream, and its answer still comes back
+	// a half-close reaches the upstream, and the answer it sends only then still comes back
 	c.(*net.TCPConn).CloseWrite()
-	if rest, err := io.ReadAll(br); err != nil || string(rest) != "" {
+	if rest, err := io.ReadAll(br); err != nil || string(rest) != "bye\n" {
 		t.Fatalf("after the half-close: %q %v", rest, err)
 	}
 	if g := got(); g != "early bytes\n" {
