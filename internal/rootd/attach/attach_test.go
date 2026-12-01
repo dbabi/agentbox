@@ -872,9 +872,9 @@ func TestManifestImportNames(t *testing.T) {
 // #193: a file a git config includes is a control path, as git opens it: include.path and each includeIf whatever its
 // condition, in a git dir's config or config.worktree (not a hook or a branch named config), from the dir of the name
 // git opened the including file by (a linked config's own dir), through further includes and the links on the way,
-// into git's refs, %(prefix) in the image's /usr and ~/ in session-home. Once acked, an edit to a nested included file alone is a change. An include
-// into session-home without it, /proc or another user's home, a config git can't parse and includes nested too deep
-// refuse.
+// into git's refs, %(prefix) in the image's /usr and ~/ in session-home. Once acked, an edit to a nested included file
+// alone is a change. An include into session-home without it, /proc or another user's home, a config git can't parse,
+// one with more than maxExtra includes and includes nested too deep refuse.
 func TestManifestGitIncludes(t *testing.T) {
 	write := func(dir string, files map[string]string) {
 		for f, b := range files {
@@ -924,10 +924,11 @@ func TestManifestGitIncludes(t *testing.T) {
 		t.Errorf("an include in session-home: %q %v", slices.Sorted(maps.Keys(m)), err)
 	}
 	for cfg, why := range map[string]string{"[include]\n\tpath = ~/h.cfg\n": "session-home", "[include]\n\tpath = /proc/self/cwd/x.cfg\n": "/proc",
-		"[include]\n\tpath = ~root/x.cfg\n": "home dir", "[core]\n\tbare = false\n[include\n\tpath = x.cfg\n": "line 3"} {
+		"[include]\n\tpath = ~root/x.cfg\n": "home dir", "[core]\n\tbare = false\n[include\n\tpath = x.cfg\n": "line 3",
+		"[include]\n" + strings.Repeat("\tpath = x.cfg\n", maxExtra+1): "more than 1000 includes"} {
 		write(ws, map[string]string{".git/config": cfg})
 		if _, err := Manifest(ws); err == nil || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), ".git/config") {
-			t.Errorf("%q: %v, want a refusal naming .git/config and %s", cfg, err, why)
+			t.Errorf("%.80q: %v, want a refusal naming .git/config and %s", cfg, err, why)
 		}
 	}
 	// a chain of includes deeper than maxRounds, each found only in the round after the one that names it

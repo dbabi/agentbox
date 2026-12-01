@@ -181,10 +181,26 @@ func controls(ws, home string) (map[string]string, error) {
 			}
 		}
 	}
+	// read returns the include paths in the git config at rel in tree t, at most maxExtra
+	read := func(t int, rel string) ([]string, error) {
+		b, err := wsfs.ReadFile(dirs[t], rel, hashCap)
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, wsfs.ErrNotRegular):
+			return nil, nil // git includes nothing from a missing file, a dir, FIFO or device
+		case err != nil:
+			return nil, fmt.Errorf("can't be read in full, so what it includes is not known: %v", err)
+		}
+		ps, err := controlpaths.GitIncludes(b)
+		if len(ps) > maxExtra {
+			return nil, fmt.Errorf("more than %d includes", maxExtra)
+		}
+		return ps, err
+	}
 	// include records what the git config that git opens as n includes (#193), and keeps each name for the next round:
-	// git's includes nest. It reads nothing in the session's image, which is read-only and keeps nothing a session
-	// writes, nor over GitConfigs in session-home, where the session reads the empty config Prepare binds.
-	incs := map[string]bool{}
+	// git's includes nest. Each file is read once, whatever name it is opened by. Nothing is read in the session's
+	// image, which is read-only and keeps nothing a session writes, nor over GitConfigs in session-home, where the
+	// session reads the empty config Prepare binds.
+	incs, parsed := map[string]bool{}, map[string][]string{}
 	include := func(n string) error {
 		t, rel, _, err := controlpaths.Resolve(n, trees)
 		switch {
@@ -193,18 +209,13 @@ func controls(ws, home string) (map[string]string, error) {
 		case t < 0 || trees[t].Opaque || t == controlpaths.TreeHome && slices.Contains(GitConfigs, rel):
 			return nil // add, or the link check for a linked config, refuses an opaque tree
 		}
-		b, err := wsfs.ReadFile(dirs[t], rel, hashCap)
-		switch {
-		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, wsfs.ErrNotRegular):
-			return nil // git includes nothing from a missing file, a dir, FIFO or device
-		case err != nil:
-			return fmt.Errorf("%q can't be read in full, so what it includes is not known: %v", n, err)
+		at := trees[t].Abs(rel)
+		if _, ok := parsed[at]; !ok {
+			if parsed[at], err = read(t, rel); err != nil {
+				return fmt.Errorf("%q: %v", n, err)
+			}
 		}
-		ps, err := controlpaths.GitIncludes(b)
-		if err != nil {
-			return fmt.Errorf("%q: %v", n, err)
-		}
-		for _, p := range ps {
+		for _, p := range parsed[at] {
 			name, err := includeName(n, p)
 			if err != nil {
 				return fmt.Errorf("%q includes %q: %v", n, p, err)
