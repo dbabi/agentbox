@@ -38,6 +38,8 @@ const (
 	askChanged     = "Asks (1 of your task's ask budget) when the manifest or exposure changes or this task is tainted; laptop CLI only."
 	askAlwaysPhone = "Always asks (1 of your task's ask budget); CLI or phone."
 	askPush        = "Asks unless a standing push policy covers this private remote and the task is clean; CLI only. Send it with its PR as one ask.batch."
+	// memory.write: agentboxd carries out its Ask as quarantine, released by memory review, never as an ask (§8).
+	askQuarantine = "Never uses your task's ask budget; a tainted or shared-scope write may be quarantined until a human reviews it."
 )
 
 // The rollback coverage a reversible op needs (§5.1 Reversible check).
@@ -240,6 +242,8 @@ func askLine(o Op) string {
 		return askPush
 	case o.Sig == SigChanged:
 		return askChanged
+	case o.Name == "memory.write":
+		return askQuarantine
 	case o.Reversible && o.Sig == SigAlways:
 		return askAlwaysPhone
 	case o.Reversible:

@@ -366,7 +366,12 @@
     "bus.inbox.read": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
-      "properties": {},
+      "properties": {
+        "raise": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        }
+      },
       "additionalProperties": false
     },
     "bus.lease.acquire": {
@@ -486,6 +491,10 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
+        "raise": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        },
         "taskId": {
           "type": "string",
           "x-agentbox-audit": "keep"
@@ -765,6 +774,10 @@
       "properties": {
         "query": {
           "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "raise": {
+          "type": "boolean",
           "x-agentbox-audit": "keep"
         },
         "scope": {

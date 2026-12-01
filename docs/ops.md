@@ -26,14 +26,14 @@ Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args a
 | `budget.set` | admin | n/a |  | budgets |  | none | n/a | n/a |  |  |  | yes |  |
 | `bus.agents.list` | read | Read | Host |  |  | none | n/a | n/a |  |  |  |  |  |
 | `bus.inbox.ack` | coordination | Coordination | Inbox | messageId |  | none | n/a | none |  |  |  |  |  |
-| `bus.inbox.read` | read | Coordination | Inbox |  |  | none | n/a | n/a |  |  |  |  |  |
+| `bus.inbox.read` | read | Coordination | Inbox | raise? |  | none | n/a | n/a |  |  |  |  |  |
 | `bus.lease.acquire` | coordination | Coordination | Lease from `resource` | resource, ttlMs |  | none | n/a | none |  |  |  |  |  |
 | `bus.lease.heartbeat` | coordination | Coordination | Lease from `resource` | resource, epoch, ttlMs |  | none | n/a | none |  |  |  |  |  |
 | `bus.lease.release` | coordination | Coordination | Lease from `resource` | resource, epoch |  | none | n/a | none |  |  |  |  |  |
 | `bus.message.send` | coordination | Coordination | Inbox from `to` | to, taskId?, parts |  | none | n/a | none |  |  |  |  |  |
 | `bus.task.cancel` | coordination | Coordination | Task from `taskId` | taskId |  | none | n/a | none |  |  |  |  |  |
 | `bus.task.claim` | coordination | Coordination | Task from `taskId` | taskId |  | none | n/a | none |  |  |  | yes |  |
-| `bus.task.get` | read | Coordination | Task from `taskId` | taskId |  | none | n/a | n/a |  |  |  |  |  |
+| `bus.task.get` | read | Coordination | Task from `taskId` | taskId, raise? |  | none | n/a | n/a |  |  |  |  |  |
 | `bus.task.send` | coordination | Coordination | Agent from `to` | to?, skills?, message, deadline?, asks? |  | none | n/a | none |  |  |  | yes |  |
 | `bus.task.update` | coordination | Coordination | Task from `taskId` | taskId, state, message?, artifacts? |  | none | n/a | none |  |  |  |  |  |
 | `cache.purge` | admin | n/a |  | agent |  | none | n/a | n/a |  |  |  | yes |  |
@@ -47,7 +47,7 @@ Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args a
 | `go.private.set` | admin | n/a |  | agent, patterns |  | none | n/a | n/a |  |  |  | yes |  |
 | `memory.forget` | agentboxd | SideEffect | MemoryScope from `factId` | factId |  | if tainted | fact ID | logical | yes |  | yes |  | quotable; always exact |
 | `memory.purge` | admin | n/a |  | factId |  | always | fact ID; body hash | none |  |  |  | yes |  |
-| `memory.read` | read | Read | MemoryScope from `scope` | scope, query? |  | none | n/a | n/a |  |  |  |  |  |
+| `memory.read` | read | Read | MemoryScope from `scope` | scope, query?, raise? |  | none | n/a | n/a |  |  |  |  |  |
 | `memory.review` | admin | n/a |  | factId, decision, bodyHash |  | always | fact ID; body hash | none |  |  |  | yes |  |
 | `memory.write` | agentboxd | SideEffect | MemoryScope from `scope` | scope, title (hash), body (hash), ttlDays? |  | if tainted | body hash | logical | yes |  | yes |  | quotable; always exact |
 | `net.allow_domain` | live | SideEffect | Domain from `host` | host, port, reason, agent? |  | always | host:port; agent | none |  |  |  | yes | quotable; always exact |
