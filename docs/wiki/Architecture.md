@@ -418,9 +418,12 @@ Each service runs as its own Linux user, with only the access it needs.
   - what the shells and tools in a session read at startup: bash's startup files, `~/.inputrc`, vim's, nano's, less's, tmux's and screen's config, the Python user site, `~/bin`, `~/.ssh`, `~/.config/git/attributes` and `~/.config/go/env`.
 - The workspace's control files include `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md` at any depth, every git dir, bare repos and the dir a `commondir` file names among them, and every Python venv, the workspace root included.
 - What a control file leads to is a control file too: the target of a symlink at or under one, each symlink on the way, and each file a `CLAUDE.md` imports with `@path`.
+  So is each file that a repo's git config pulls in with `include.path` or `includeIf`, whatever its condition, and each file that one pulls in.
+  The path is read as git reads it, from the including file's dir, with `~/` as `session-home`.
   A git dir in `session-home` refuses the attach, whether a `.git` file, a `.git` symlink or a relative path leads there, since a session could change it unseen.
   So does a `.git` or `commondir` file over 1 MiB, or one whose path git and other tools could read differently, such as one with a space at either end.
-  So does a control file's symlink or import that leads through `/proc` or `/dev`.
+  So does a control file's symlink, import or git include that leads through `/proc` or `/dev`.
+  So does a repo's git config that git can't parse.
   Tasks and sessions run git with `safe.bareRepository=explicit`, so git finds no bare repo by itself.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.

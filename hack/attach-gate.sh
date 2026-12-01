@@ -24,7 +24,9 @@
 #          padded past 4 KiB and of one planted in .git/refs, and the attach lists both; a .git file over git's 1 MiB
 #          limit refuses the attach. A CLAUDE.md symlink, its target and the file that
 #          target imports, CLAUDE.local.md and AGENTS.override.md are each listed; once acked, an edit to the
-#          imported file alone refuses the next attach.
+#          imported file alone refuses the next attach. So are a file the repo's git config includes and a file that one
+#          includes (#193); git reads an alias from the second, and once acked, an edit to it alone refuses the next
+#          attach.
 #          The session can't write, remove or move session-home's settings, which stay byte-for-byte unchanged. The
 #          output filter drops OSC 52, DCS and CSI report requests and keeps SGR. Tasks are blocked while an attach is
 #          live, and task.start refuses. A session that copies its token into the workspace (into a file, a commit that
@@ -299,6 +301,18 @@ check "  ... once acked, an edit to the imported file alone refuses the next att
   grep -qF "[agentbox] session ended" /tmp/gate-l2 && as sh -c "echo spaces > $W/docs/style.md" && ! attach --cli bash </dev/null >/tmp/gate-l3 2>&1;
   cat /tmp/gate-l3; grep -qF "changed since the last accepted state: \"docs/style.md\";" /tmp/gate-l3'
 as rm -rf $W/CLAUDE.md $W/docs $W/CLAUDE.local.md $W/AGENTS.override.md
+# #193: a file a git config includes is one too, as git opens it, and so is what that file includes
+cp -p $W/.git/config /tmp/gate-gitconfig
+as sh -c "cd $W && mkdir -p inc && printf '[includeIf \"gitdir:/\"]\n\tpath = ../inc/a.cfg\n' >> .git/config &&
+  printf '[include]\n\tpath = b.cfg\n' > inc/a.cfg && printf '[alias]\n\tgi = !echo gate-inc\n' > inc/b.cfg"
+check "#193 (the control) git reads an alias through two includes: the repo config names a file that names another" '[ "$(as git -C $W gi)" = gate-inc ]'
+check "  ... and the attach lists .git/config and both included files" '! attach --cli bash </dev/null >/tmp/gate-i1 2>&1; cat /tmp/gate-i1;
+  for p in .git/config inc/a.cfg inc/b.cfg; do grep -qE "(: |, )\"$p\"(, |;)" /tmp/gate-i1 || exit 1; done'
+check "  ... once acked, an edit to the nested included file alone refuses the next attach, naming only it" '
+  typed /tmp/gate-l-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-i1) >/tmp/gate-i2 2>&1; cat -v /tmp/gate-i2;
+  grep -qF "[agentbox] session ended" /tmp/gate-i2 && as sh -c "echo \"[alias]\" > $W/inc/b.cfg" && ! attach --cli bash </dev/null >/tmp/gate-i3 2>&1;
+  cat /tmp/gate-i3; grep -qF "changed since the last accepted state: \"inc/b.cfg\";" /tmp/gate-i3'
+cp -p /tmp/gate-gitconfig $W/.git/config && as rm -rf $W/inc
 # #107: a hostile workspace and session-home. Every root-side reader refuses or caps: none blocks or reads outside.
 # OTOK is only outside the tree, behind links, and in one plain workspace file: a reader that followed a link to it
 # would make the scan hit that file. The session touches the fixture, so the end-of-attach scan reads all of it, for

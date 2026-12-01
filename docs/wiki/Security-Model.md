@@ -225,7 +225,6 @@ These are the known risks. They are listed so you can decide where agentbox fits
 - All tasks share the host kernel. A kernel exploit escapes the container. The v2 plan is microVM tasks.
 - The token scan after a session looks for each token as written, in the first 256 MiB of each file and in at most 1 GiB of what a file's git objects inflate to. An encoded token, one spliced together inside a git delta, or one past those limits is missed. So is a token version that the CLI replaced before rootd read it.
 - The session output filter passes a charset switch (`ESC %`), after which some terminals obey control codes the filter does not see, such as a clipboard write. It also passes report requests other than the ones it drops, such as a terminal version query (issue #210).
-- A file that a workspace git config pulls in with `include.path` is not a control path. After you acknowledge the include line, that file can change with no new acknowledgement (issue #193).
 - Only listed files in `session-home` are control paths: the CLIs' instruction files and what the shells, editors, pagers, Python, ssh, git and go read at startup.
   Another tool's per-user config, or a cache that a tool trusts, is not. A session can plant one, and a later attach runs it when you use that tool.
 - The milestone 4 gates ran in `none` mode on arm64 UEFI only, with stand-in brokers.

@@ -2,6 +2,7 @@ package controlpaths
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -251,6 +252,13 @@ func TestRootsGitFiles(t *testing.T) {
 			t.Errorf("%s: %q %v, want %q", c.name, r.GitDirs, err, c.git)
 		}
 	}
+	// #193: a git config in a git dir, a link included, outside its inert parts; not a branch named config
+	r, err := FindRoots(write(map[string]string{".git/config": "", ".git/modules/s/config": "", ".git/worktrees/w/config.worktree": "", "b/HEAD": "",
+		"b/objects/ab": "", "b/refs/heads/config": "", "b/config": "", ".git/refs/heads/config": "", "src/config": "", "cfg/x": ""}))
+	slices.Sort(r.Configs)
+	if want := []string{".git/config", ".git/modules/s/config", ".git/worktrees/w/config.worktree", "b/config"}; err != nil || !slices.Equal(r.Configs, want) {
+		t.Errorf("configs %q %v, want %q", r.Configs, err, want)
+	}
 	over := strings.Repeat("\n", gitFileCap)
 	for name, files := range map[string]map[string]string{
 		"a .git file over 1 MiB": {"p/.git": "gitdir: ../gd" + over}, "a commondir over 1 MiB": {"r/.git/HEAD": "", "r/.git/commondir": "../../shared" + over},
@@ -262,5 +270,65 @@ func TestRootsGitFiles(t *testing.T) {
 		if _, err := FindRoots(write(files)); err == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+}
+
+// #193: GitIncludes reads a git config as git's own parser does: both header forms, any case, quotes, escapes, line
+// continuations, comments, CR LF and a BOM; only include.path and includeIf.<condition>.path count, whatever the
+// condition. Whatever git refuses fails, and so does a NUL. Where git is installed, it agrees on each case.
+func TestGitIncludes(t *testing.T) {
+	for _, c := range []struct {
+		cfg  string
+		want []string // nil: an error
+	}{
+		{"[include]\n\tpath = a\n", []string{"a"}},
+		{"[Include]\n\tPATH = b\n[INCLUDEIF \"GitDir/i:~/W/\"]\n\tpath = c\n", []string{"b", "c"}},
+		{"[includeIf.x]\npath=d\n[includeif \"\"]path = e", []string{"d", "e"}}, // the old dotted form; a key after the header
+		{"[include \"x\"]\n\tpath = n1\n[include.x]\n\tpath = n2\n[includeIf]\n\tpath = n3\n[core]\n\tpath = n4\npathx = n5\n", []string{}},
+		{"path = n6\n[includeIf \"gitdir:/\"]\n\tpathname = n7\n\tpath\n", []string{}}, // a key before any section; no value
+		{"[include]\n\tpath = \"a b\" c\\\\d\\\"e ; comment\n\tpath = \"f#g;h\"\n", []string{`a b c\d"e`, "f#g;h"}},
+		{"[include]\n\tpath = x\\\n  y\n\tpath = t\\tn\\nb\\b\n\tpath =\n\tpath = \" q \" \t\n", []string{"x  y", "t\tn\nb\b", "", " q "}},
+		{"# [include]\n; path = n8\n[include] # c\n\tpath = f # g\n", []string{"f"}},
+		{"[core]\n\tx = a\\\n[include]\n\tpath = n9\n", []string{}}, // the continuation makes "[include]" part of core.x
+		{"\ufeff[include]\r\n\tpath = k\r\n\tpath = l\r", []string{"k", "l"}},
+		{"[includeIf \"a\\\"b\\\\c\"]\npath = m\n[ \"x\"]\n[a.b \"c\"]\n", []string{"m"}},
+		{"", []string{}},
+		{"[include\n\tpath = a\n", nil}, {"[]\n", nil}, {"[include] ]\n", nil}, {"[include]\n\tpath = \"open\n", nil},
+		{"[include]\n\tpath = a\\qb\n", nil}, {"[include]\n\tpa th = x\n", nil}, {"[include]\n\t9path = x\n", nil},
+		{"[include \"x\" ]\n", nil}, {"[include \"x\nmore\"]\n", nil}, {"\xef\xbb[include]\n", nil}, {"[include]\n\tpath # c\n", nil},
+		{"[include]\n\tpath = x\r = y\n", []string{"x\r = y"}}, {"[include]\n\tpath\r = x\n", nil}, {"[inc lude]\n", nil}, {"[incl;ude]\n", nil},
+		{"[include]\n\tpath = a\x00b\n", nil}, {"# \x00\n", nil},
+	} {
+		got, err := GitIncludes([]byte(c.cfg))
+		if c.want == nil {
+			if err == nil {
+				t.Errorf("%q: %q, want an error", c.cfg, got)
+			}
+		} else if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%q: %q %v, want %q", c.cfg, got, err, c.want)
+		}
+		if strings.Contains(c.cfg, "\x00") {
+			continue // git reads a NUL in a value as its end, so GitIncludes refuses one anywhere
+		}
+		if git, err := exec.LookPath("git"); err == nil {
+			f := filepath.Join(t.TempDir(), "config")
+			os.WriteFile(f, []byte(c.cfg), 0o644)
+			cmd := exec.Command(git, "config", "--file", f, "--no-includes", "--list", "-z")
+			cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+			out, err := cmd.Output()
+			var vals []string
+			for _, e := range strings.Split(string(out), "\x00") {
+				k, v, ok := strings.Cut(e, "\n")
+				if sub, inc := strings.CutPrefix(k, "includeif."); ok && (k == "include.path" || inc && strings.HasSuffix(sub, ".path")) {
+					vals = append(vals, v)
+				}
+			}
+			if (err != nil) != (c.want == nil) || err == nil && !slices.Equal(vals, c.want) {
+				t.Errorf("%q: git reads %q (%v), want %q", c.cfg, vals, err, c.want)
+			}
+		}
+	}
+	if _, err := GitIncludes([]byte("[core]\n\tx = 1\n[include\n")); err == nil || !strings.Contains(err.Error(), "line 3") {
+		t.Errorf("the error names no line: %v", err)
 	}
 }

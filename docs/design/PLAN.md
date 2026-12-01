@@ -109,7 +109,7 @@
 - Task image checks (#258, `befd781`; #102, #109): `m4-image` 17 PASS, 0 FAIL on the last commit; `m4-tasks` 89, `m4-attach` 51, `m4-taskenv` 43 and `gates-none` 56. App images moved to #173.
 
 **Follow-ups still open:**
-- New, from the follow-ups: #193 (git include targets, a THREAT-MODEL residual), #165 (taint clear and control paths), #164 (opencode), and test flakes #168, #169, #170, #171.
+- New, from the follow-ups: #165 (taint clear and control paths), #164 (opencode), and test flakes #168, #169, #170, #171.
 - Evidence is in the maintainer's local evidence store, under `m4h/`.
 
 **Week 4 (milestone row 4) is built and merged on `main`. Every gate item passed except 24 h of fuzzing, which is pending.** The work landed as squash merges: `d07154e` (PR #53: the op registry, #7, plus the v5.3 week-4 items, #11), `d256bc6` (#9, socket inventory), `3b4c438` (#47, the chattr audit tests as root in CI), `19d65a3` (#8, the agentboxd gate) and `ac68bc8` (#10, 45 fuzz targets, `hack/fuzz-all.sh` and the nightly `fuzz` workflow). Regression round 1 ran all 11 suites (the 3 week-4 VM gates, the 4 week-3 gates and the 4 weeks 1–2 smoke suites) at `ac68bc8`: 10 passed, and `w4-registry` failed one check because the gate's own file list was stale (#66). The fix merged as `8c9a5fc` (#67), and the rerun passed. `go vet ./...` and `go test ./...` pass at `ac68bc8` (`week4/regress-r1/go-vet-test-ac68bc8.txt`). Regression round 2, all 11 suites at `8c9a5fc`, was started on 2026-11-21 and has no results yet (`week4/regress-r2/results.txt`). Evidence is in the maintainer's local evidence store, not in the repo.
