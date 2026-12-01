@@ -36,7 +36,20 @@ func TestValidateArgs(t *testing.T) {
 		{"ask.quote", `{"ops":[{"NAME":"file.write","Args":{"path":"p","content":"c"}}]}`, "/ops/0/name", "valid"},
 		{"ask.quote", `{"ops":[{"name":"secret.set","args":{"name":"n","value":"v"}}]}`, "/ops/0/name", "valid"},
 		{"ask.quote", `{"ops":[{"name":"ask.quote","args":{"ops":[]}}]}`, "/ops/0/name", "valid"},
-		{"ask.quote", `{"ops":[{"name":"file.write","args":{"path":"p"}}]}`, "/ops/0/args/content", "present"},
+		// #221: a quote's member args may be partial (§5.2 Quotes); every other check still holds. A batch member's may not.
+		{"ask.quote", `{"ops":[{"name":"file.write","args":{"path":"p"}}]}`, "", ""},
+		{"ask.quote", `{"ops":[{"name":"repo.push","args":{"remote":"r"}}]}`, "", ""},
+		{"ask.quote", `{"ops":[{"name":"repo.push","args":{}}]}`, "", ""},
+		{"ask.quote", `{"ops":[{"name":"repo.push","args":{"ref":7}}]}`, "/ops/0/args/ref", "string"},
+		{"ask.quote", `{"ops":[{"name":"repo.push","args":{"remote":"r","token":"t"}}]}`, "/ops/0/args/token", "absent"},
+		{"ask.quote", `{"ops":[{"name":"gh.pr.comment","args":{"body":"x agentbox-op: y"}}]}`, "/ops/0/args/body", "valid"},
+		{"ask.quote", `{"ops":[{"name":"repo.push","args":null}]}`, "/ops/0/args", "object"},
+		{"ask.quote", `{}`, "/ops", "present"},
+		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"repo.push","args":{"remote":"o","oid":"x"}}]}`, "/ops/0/args/ref", "present"},
+		// #221: the keep cap covers object keys too
+		{"bus.task.send", `{"message":{"` + strings.Repeat("k", MaxKeep+1) + `":"x"}}`, "/message", "valid"},
+		{"bus.task.send", `{"message":{"` + strings.Repeat("k", MaxKeep) + `":"x"}}`, "", ""},
+		{"ask.quote", `{"ops":[{"name":"os.pkg.install","args":{"packages":[{"` + strings.Repeat("k", MaxKeep+1) + `":1}]}}]}`, "/ops/0/args/packages", "valid"},
 		// #221: a member is an op the quote check prices (§5.1), and an ask.batch member also has a batch shape
 		{"ask.quote", `{"ops":[{"name":"app.logs","args":{"app":"a"}}]}`, "/ops/0/name", "valid"},
 		{"ask.quote", `{"ops":[{"name":"ask.status","args":{}}]}`, "/ops/0/name", "valid"},
@@ -107,7 +120,7 @@ func TestClassifyPassesSink(t *testing.T) {
 			raw := sample(fs)
 			b, _ := json.Marshal(Classify(fs, raw))
 			v, _ := Decode(b)
-			if err := CheckAudit(fs, v, ""); err != nil {
+			if err := CheckAudit(o, fs, v, ""); err != nil {
 				t.Errorf("%s: classified %s fails the sink: %v", o.Name, b, err)
 			}
 			secret := false
@@ -121,7 +134,7 @@ func TestClassifyPassesSink(t *testing.T) {
 			}
 			b, _ = json.Marshal(raw)
 			v, _ = Decode(b)
-			if err := CheckAudit(fs, v, ""); secret && err == nil {
+			if err := CheckAudit(o, fs, v, ""); secret && err == nil {
 				t.Errorf("%s: unclassified %s passes the sink", o.Name, b)
 			}
 		}
@@ -156,7 +169,10 @@ func TestCheckKeepDeep(t *testing.T) {
 	for _, c := range []struct {
 		v        any
 		at, want string
-	}{{big, "/a", "/a/1/1/1"}, {map[string]any{"k": []any{big}}, "", "/k/0/1/1/1"}, {strings.Repeat("b", MaxKeep+1), "", "/"}} {
+	}{{big, "/a", "/a/1/1/1"}, {map[string]any{"k": []any{big}}, "", "/k/0/1/1/1"}, {strings.Repeat("b", MaxKeep+1), "", "/"},
+		// #221: a key is a keep string too
+		{map[string]any{strings.Repeat("k", MaxKeep+1): "x"}, "", "/~x"},
+		{map[string]any{"a": []any{"ok", map[string]any{strings.Repeat("k", MaxKeep+1): 1}}}, "/packages", "/packages/a/1/~x"}} {
 		if err := CheckKeep(c.v, c.at); err == nil || err.Error() != c.want+": keep-class string over 1024 bytes" {
 			t.Errorf("CheckKeep at %q: %v, want the pointer %s", c.at, err, c.want)
 		}

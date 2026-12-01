@@ -220,7 +220,7 @@ func askSchema(reg []Op) []byte {
 	status := js{"type": "object", "additionalProperties": false, "required": []string{"asks", "taint", "open"}, "properties": js{
 		"asks": asks, "taint": taintSch, "open": js{"type": "array", "maxItems": 3, "items": idPnd},
 		"ask": js{"type": "object", "additionalProperties": false, "required": []string{"id", "op", "state", "channel", "expiresAt"},
-			"properties": js{"id": idPnd, "op": enum(names(cedarOps(reg))), "state": enum(states), "code": enum(codeNames(CodeTable)),
+			"properties": js{"id": idPnd, "op": enum(names(mcpOps(reg))), "state": enum(states), "code": enum(codeNames(CodeTable)),
 				"channel": enum([]string{"cli", "cli_or_phone"}), "expiresAt": js{"type": "integer", "minimum": minMs, "maximum": maxMs},
 				"result": js{"type": "object", "additionalProperties": false, "description": "agentbox-generated outputs only (§5.3), and only those its op makes",
 					"x-agentbox-result-fields": resultFieldsDoc(reg),

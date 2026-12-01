@@ -126,7 +126,7 @@
 **Week 4 open, with the reason:**
 - 24 h fuzzing: pending (above). The 12 min runs were on macOS; the nightly jobs fuzz on Linux, so Linux-only code paths count too.
 - No Go code reads the release tarball or BUILDINFO (`install.sh` and `sign-release.sh` handle them in shell), so no Go fuzzer covers them. The Go checks on those inputs are fuzzed (`FuzzVersion`, `FuzzValidate`).
-- The gate's and the floor's args check is `ValidateArgs` alone, and every gate and floor denial comes from `ops.Deny`: `CheckArgs` and `internal/denial` are gone (#221). The sink still has two args checks: `CheckAudit`, which auditd runs, and `CheckAuditArgs`, which only tests call.
+- The gate's and the floor's args check is `ValidateArgs` alone, and every gate and floor denial comes from `ops.Deny`: `CheckArgs` and `internal/denial` are gone (#221). The sink's args check is `CheckAudit` alone, the one auditd runs: `CheckAuditArgs` is gone too (#221).
 - Other modes: the week-4 gates ran in `none` on arm64 UEFI only, like week 3's. The week-4 code doesn't touch unlock or boot.
 - C-G1 and D-G2 clauses that need later weeks (above).
 

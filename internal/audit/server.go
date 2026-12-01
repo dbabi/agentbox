@@ -1027,7 +1027,7 @@ func sinkCheck(name string, raw json.RawMessage, at string, out bool) error {
 	if out {
 		fs = o.Out
 	}
-	return ops.CheckAudit(fs, v, at)
+	return ops.CheckAudit(o, fs, v, at)
 }
 
 // violation logs a broken taint write rule or op producer rule, without the record's content (it may hold anything),

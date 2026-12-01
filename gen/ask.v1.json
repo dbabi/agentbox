@@ -416,7 +416,6 @@
               "os.rollback",
               "os.unit.disable",
               "os.unit.enable",
-              "os.update",
               "pkg.search",
               "repo.create",
               "repo.merge",

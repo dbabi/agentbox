@@ -81,16 +81,17 @@ func DecodeLimited(raw []byte, depth, values int) (any, error) {
 // of o, no other field, each of its declared type, and no keep-class string over MaxKeep (the sink would NACK it). A
 // body field may not hold the op marker, which only rootd appends (§5.3). A members field holds 1 to 8 {name, args}
 // items: each name an op memberOK allows (a quotable op; for ask.batch, one with a batch shape), each args checked
-// against that op's own schema. The decoded args come back with numbers as json.Number.
+// against that op's own schema. An ask.quote member's args may be partial (§5.2 Quotes): a missing field passes, every
+// other check holds. The decoded args come back with numbers as json.Number.
 func (o Op) ValidateArgs(raw []byte) (map[string]any, *ArgError) {
 	v, err := decode(raw)
 	if err != nil {
 		return nil, &ArgError{"", "object"}
 	}
-	return checkFields(o, v, "", true)
+	return checkFields(o, v, "", true, false)
 }
 
-func checkFields(o Op, v any, at string, nested bool) (map[string]any, *ArgError) {
+func checkFields(o Op, v any, at string, nested, partial bool) (map[string]any, *ArgError) {
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil, &ArgError{at, "object"}
@@ -104,7 +105,7 @@ func checkFields(o Op, v any, at string, nested bool) (map[string]any, *ArgError
 		x, ok := m[f.Name]
 		p := at + "/" + f.Name
 		if !ok {
-			if !f.Opt {
+			if !f.Opt && !partial {
 				return nil, &ArgError{p, "present"}
 			}
 			continue
@@ -167,7 +168,7 @@ func checkType(o Op, f Field, x any, p string, nested bool) *ArgError {
 				return &ArgError{ip + "/name", "valid"}
 			}
 			mo, _ := Lookup(name)
-			if _, e := checkFields(mo, mm["args"], ip+"/args", false); e != nil {
+			if _, e := checkFields(mo, mm["args"], ip+"/args", false, o.Name == "ask.quote"); e != nil {
 				return e
 			}
 		}
@@ -238,10 +239,11 @@ func Classify(fs []Field, m map[string]any) map[string]any {
 
 var hexSHA = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// CheckAudit is auditd's sink check of one record's args or outputs against fs (§9): it fails on a drop-class field,
-// a hash-class field not in {sha256, len} form, an undeclared field (its class is unknown), or a string over MaxKeep.
-// The error names the field's pointer, never its value.
-func CheckAudit(fs []Field, v any, at string) error {
+// CheckAudit is auditd's sink check of one record's args or outputs against fs, the fields of op o (§9): it fails on a
+// drop-class field, a hash-class field not in {sha256, len} form, an undeclared field (its class is unknown), or a
+// string or key over MaxKeep. A members-class item is exactly {name, args}: name an op memberOK allows in o, args an
+// object checked against that op's own fields. The error names the field's pointer, never its value.
+func CheckAudit(o Op, fs []Field, v any, at string) error {
 	if v == nil {
 		return nil
 	}
@@ -276,11 +278,12 @@ func CheckAudit(fs []Field, v any, at string) error {
 				ip := p + "/" + strconv.Itoa(i)
 				mm, ok := it.(map[string]any)
 				name, _ := mm["name"].(string)
-				mo, found := Lookup(name)
-				if !ok || !found || len(mm) != 2 {
-					return fmt.Errorf("%s: not {name, args} of a registry op", ip)
+				args, aok := mm["args"].(map[string]any)
+				if !ok || len(mm) != 2 || !aok || !memberOK(o, name) {
+					return fmt.Errorf("%s: not {name, args} of an op %s may hold", ip, o.Name)
 				}
-				if err := CheckAudit(mo.Args, mm["args"], ip+"/args"); err != nil {
+				mo, _ := Lookup(name)
+				if err := CheckAudit(mo, mo.Args, args, ip+"/args"); err != nil {
 					return err
 				}
 			}
@@ -293,8 +296,8 @@ func CheckAudit(fs []Field, v any, at string) error {
 	return nil
 }
 
-// CheckKeep fails on any string in v longer than MaxKeep bytes. It builds the pointer only for a string that fails:
-// a pointer per level would cost O(depth^2) bytes, and a task chooses the depth.
+// CheckKeep fails on any string or object key in v longer than MaxKeep bytes. It builds the pointer only for one that
+// fails: a pointer per level would cost O(depth^2) bytes, and a task chooses the depth.
 func CheckKeep(v any, at string) error {
 	path := overKeep(v)
 	if path == nil {
@@ -304,7 +307,7 @@ func CheckKeep(v any, at string) error {
 	return fmt.Errorf("%s: keep-class string over %d bytes", orRoot(at+strings.Join(path, "")), MaxKeep)
 }
 
-// overKeep returns the pointer segments of a string over MaxKeep in v, innermost first, or nil if there is none.
+// overKeep returns the pointer segments of a string or key over MaxKeep in v, innermost first, or nil if there is none.
 func overKeep(v any) []string {
 	switch x := v.(type) {
 	case string:
@@ -319,6 +322,9 @@ func overKeep(v any) []string {
 		}
 	case map[string]any:
 		for k, e := range x {
+			if len(k) > MaxKeep {
+				return []string{"/" + Escape(k)}
+			}
 			if p := overKeep(e); p != nil {
 				return append(p, "/"+Escape(k))
 			}
