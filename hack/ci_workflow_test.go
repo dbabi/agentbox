@@ -149,6 +149,51 @@ func TestCodesGolden(t *testing.T) {
 	}
 }
 
+// TestGofactsWorkflow: gofacts.yml runs the Go module cache's live tests against the real proxy.golang.org (#309).
+// Only their build tag compiles them, so a renamed tag or test would pass the job as "no tests to run": the job's
+// step must check that each test passed. ci.yml's lint job vets the tagged file, so a change to the cache can't leave
+// the live tests broken until the next dispatch.
+func TestGofactsWorkflow(t *testing.T) {
+	src, err := os.ReadFile("../internal/proxy/gocache/live_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf, err := os.ReadFile("../.github/workflows/gofacts.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := regexp.MustCompile(`(?m)\A//go:build (\w+)\n`).FindSubmatch(src)
+	tests := regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\) \{$`).FindAllSubmatch(src, -1)
+	if tag == nil || len(tests) == 0 {
+		t.Fatal("live_test.go has no //go:build tag on its first line, or no test")
+	}
+	for _, want := range []string{
+		"\npermissions:\n  contents: read\n",
+		"\n  workflow_dispatch:\n",
+		"\n        shell: bash ", // -o pipefail: a failing go test fails the step
+		"go test -tags " + string(tag[1]) + " -count=1 -v -run '^TestLive' ./internal/proxy/gocache/ 2>&1 | tee live.log\n",
+	} {
+		if !strings.Contains(string(wf), want) {
+			t.Errorf("gofacts.yml lacks %q", want)
+		}
+	}
+	for _, m := range tests {
+		if !strings.HasPrefix(string(m[1]), "TestLive") {
+			t.Errorf("%s: the job runs only ^TestLive", m[1])
+		}
+		if !strings.Contains(string(wf), "grep -q -- '--- PASS: "+string(m[1])+" ' live.log\n") {
+			t.Errorf("gofacts.yml does not check that %s passed", m[1])
+		}
+	}
+	if !strings.Contains(string(ci), "go vet -tags "+string(tag[1])+" ./internal/proxy/gocache/\n") {
+		t.Error("ci.yml does not vet live_test.go with its tag")
+	}
+}
+
 // TestWikiSyncMain: the wiki workflow pushes docs/wiki to the GitHub wiki and deletes the pages docs/wiki lacks, so a
 // manual dispatch on another branch must not run its job (#212).
 func TestWikiSyncMain(t *testing.T) {
