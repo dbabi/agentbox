@@ -287,6 +287,9 @@ func bootID() (string, error) { return readTrim("/proc/sys/kernel/random/boot_id
 // lockPath is the flock that Lock takes; a variable so the tests can take it off the box.
 var lockPath = filepath.Join(StateDir, "lock")
 
+// ErrLocked is Lock's error with wait=false while another os command holds the lock.
+var ErrLocked = errors.New("busy: another agentbox os command is running")
+
 // Lock serializes os commands on the box. With wait=false a held lock fails at once.
 func Lock(wait bool) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {

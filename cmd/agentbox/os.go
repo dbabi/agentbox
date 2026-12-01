@@ -161,26 +161,47 @@ func mountTop() (string, error) {
 	return top, gens.Mounts(top)
 }
 
+// healthBox is what osHealth reads and changes on the box: gens' functions, which the tests replace with stand-ins.
+var healthBox = struct {
+	lock      func(wait bool) (func(), error)
+	settle    func() (*gens.Pending, error)
+	health    func() []string
+	booted    func() (gen, k string, err error)
+	committed func() (string, error)
+	commit    func(p *gens.Pending) error
+	fixGrub   func() error
+}{gens.Lock, gens.Settle, gens.Health, gens.Booted, gens.CommittedEntry, commitTrial, gens.FixGrub}
+
+// commitTrial commits the booted trial p (gens.Commit) on the mounted btrfs top level.
+func commitTrial(p *gens.Pending) error {
+	top, err := mountTop()
+	if err != nil {
+		return err
+	}
+	return gens.Commit(p, top)
+}
+
 // osHealth runs from agentbox-health.timer. On the booted trial it commits once healthy, and otherwise waits: the
 // boot deadline falls back. On the committed generation it drops deleted generations from grub.cfg (gens.FixGrub).
 // It exits 0 unless it can't run, so a not-yet-healthy trial never fails a unit.
 func osHealth() error {
-	unlock, err := gens.Lock(false)
+	b := healthBox
+	unlock, err := b.lock(false)
 	if err != nil {
 		fmt.Println(err) // an apply is running; the timer comes back
 		return nil
 	}
 	defer unlock()
-	p, err := gens.Settle()
+	p, err := b.settle()
 	if err != nil {
 		return err
 	}
-	bad := gens.Health()
-	for _, b := range bad {
-		fmt.Fprintln(os.Stderr, "agentbox: health:", b)
+	bad := b.health()
+	for _, x := range bad {
+		fmt.Fprintln(os.Stderr, "agentbox: health:", x)
 	}
 	if p != nil {
-		gen, k, err := gens.Booted()
+		gen, k, err := b.booted()
 		if err != nil {
 			return err
 		}
@@ -191,17 +212,13 @@ func osHealth() error {
 			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s not committed yet; the boot deadline falls back unless it gets healthy\n", p.Entry)
 			return nil
 		}
-		top, err := mountTop()
-		if err != nil {
-			return err
-		}
-		return gens.Commit(p, top)
+		return b.commit(p)
 	}
-	gen, k, err := gens.Booted()
+	gen, k, err := b.booted()
 	if err != nil {
 		return err
 	}
-	if c, err := gens.CommittedEntry(); err != nil || c != gens.Entry(gen, k) {
+	if c, err := b.committed(); err != nil || c != gens.Entry(gen, k) {
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: booted %s is not the committed %q (%v); the boot deadline returns to it\n", gens.Entry(gen, k), c, err)
 		alert("uncommitted-boot", "agentbox: health", "the box booted a generation that is not the committed one: the boot deadline reboots into the committed one")
 		return nil // update-grub runs only the committed generation's grub.d
@@ -213,7 +230,7 @@ func osHealth() error {
 	} else {
 		alertClear("unhealthy")
 	}
-	return gens.FixGrub()
+	return b.fixGrub()
 }
 
 func osStatus() error {

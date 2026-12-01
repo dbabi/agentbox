@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -21,12 +23,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"agentbox/internal/canary"
 	"agentbox/internal/gate"
 	"agentbox/internal/recovery"
 	"agentbox/internal/rootd"
+	"agentbox/internal/rootd/gens"
 	"agentbox/internal/secrets"
 )
 
@@ -241,6 +245,61 @@ func TestOSArgs(t *testing.T) {
 	}
 }
 
+// #213: os health skips a run only while another os command holds the lock (gens.ErrLocked). Any other lock error fails
+// agentbox-health.service, so a health check that can never run shows. While a trial waits for its boot (os apply
+// --no-reboot), the committed generation still gets its checks: the ALERT, then the grub.cfg repair. Only the booted
+// trial commits, and only once healthy.
+func TestOSHealth(t *testing.T) {
+	saved, marks, sock, tok, db := healthBox, alertDir, alertSock, alertToken, alertDB
+	defer func() { healthBox, alertDir, alertSock, alertToken, alertDB = saved, marks, sock, tok, db }()
+	dir := t.TempDir()
+	// ntfy is not there, so rootd.db's outbox takes each alert, and the condition's mark shows it went out
+	alertSock, alertToken, alertDB = filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token"), filepath.Join(dir, "rootd.db")
+	const k = "7.0.0-44-generic"
+	trial := &gens.Pending{Gen: "gen-3", Kernel: k, Entry: gens.Entry("gen-3", k)}
+	rofs := &fs.PathError{Op: "mkdir", Path: "/var/lib/agentbox/os", Err: syscall.EROFS}
+	for i, tc := range []struct {
+		name    string
+		lock    error
+		pending *gens.Pending
+		booted  string
+		bad     []string
+		err     error  // errors.Is
+		want    string // the steps taken
+	}{
+		{"another os command holds the lock", gens.ErrLocked, nil, "gen-2", nil, nil, ""},
+		{"the lock's dir is on a read-only /var", rofs, nil, "gen-2", nil, syscall.EROFS, ""},
+		{"the committed generation, unhealthy", nil, nil, "gen-2", []string{"x"}, nil, "settle fixGrub unlock alerted"},
+		{"a trial waits for its boot, the committed generation unhealthy", nil, trial, "gen-2", []string{"x"}, nil, "settle fixGrub unlock alerted"},
+		{"a trial waits for its boot, the committed generation healthy", nil, trial, "gen-2", nil, nil, "settle fixGrub unlock"},
+		{"the booted trial, unhealthy", nil, trial, "gen-3", []string{"x"}, nil, "settle unlock"},
+		{"the booted trial, healthy", nil, trial, "gen-3", nil, nil, "settle commit gen-3 unlock"},
+	} {
+		alertDir = filepath.Join(dir, "alerts"+strconv.Itoa(i))
+		var steps []string
+		step := func(s string) { steps = append(steps, s) }
+		healthBox.lock = func(bool) (func(), error) {
+			if tc.lock != nil {
+				return nil, tc.lock
+			}
+			return func() { step("unlock") }, nil
+		}
+		healthBox.settle = func() (*gens.Pending, error) { step("settle"); return tc.pending, nil }
+		healthBox.health = func() []string { return tc.bad }
+		healthBox.booted = func() (string, string, error) { return tc.booted, k, nil }
+		healthBox.committed = func() (string, error) { return gens.Entry("gen-2", k), nil }
+		healthBox.commit = func(p *gens.Pending) error { step("commit " + p.Gen); return nil }
+		healthBox.fixGrub = func() error { step("fixGrub"); return nil }
+		err := osHealth()
+		if _, serr := os.Stat(filepath.Join(alertDir, "unhealthy")); serr == nil {
+			step("alerted")
+		}
+		if got := strings.Join(steps, " "); !errors.Is(err, tc.err) || got != tc.want {
+			t.Errorf("%s: %v, steps %q; want %v, %q", tc.name, err, got, tc.err, tc.want)
+		}
+	}
+}
+
 // A gate request near MaxRequest full of '<' stays within rootd.sock's line: forwarded args are copied, not escaped.
 func TestEncodeLineCopiesArgs(t *testing.T) {
 	args := json.RawMessage(`{"path":"/srv/a/x","content":"` + strings.Repeat("<", gate.MaxRequest-100) + `"}`)
@@ -303,6 +362,55 @@ func TestSecretscanCanaries(t *testing.T) {
 		if err != nil || json.Unmarshal(out, &rep) != nil || len(rep.Hits) != tc.hits || rep.Canaries != tc.canaries || string(left) != tc.left {
 			t.Fatalf("secretscan %v: %s, %v; stdin left %q", tc.flags, out, err, left)
 		}
+	}
+}
+
+// #213: goprivate set needs --patterns. Without it the CLI sent "", which rootd takes as a clear, so the agent's
+// GOPRIVATE patterns were gone with no word. An empty --patterns still clears them.
+func TestGoPrivateNeedsPatterns(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "admin") // sun_path is 104 bytes on macOS: t.TempDir is too long
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	saved := AdminSocket
+	defer func() { AdminSocket = saved }()
+	AdminSocket = filepath.Join(dir, "admin.sock")
+	l, err := net.Listen("unix", AdminSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var mu sync.Mutex
+	var got []string
+	go func() { // rootd-admin.sock: one request a connection
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			mu.Lock()
+			got = append(got, strings.TrimSpace(line))
+			mu.Unlock()
+			c.Write([]byte(`{"changed":true,"ok":true}` + "\n"))
+			c.Close()
+		}
+	}()
+	_, err = stdout(t, func() error { return run([]string{"goprivate", "set", "--agent", "foo"}) })
+	if err == nil || err.Error() != "goprivate set: --patterns is required (--patterns '' clears them)" {
+		t.Errorf("no --patterns: %v", err)
+	}
+	for _, p := range []string{"", "corp.example/*"} {
+		if _, err := stdout(t, func() error { return run([]string{"goprivate", "set", "--agent", "foo", "--patterns", p}) }); err != nil {
+			t.Errorf("--patterns %q: %v", p, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{`{"agent":"foo","op":"go.private.set","patterns":""}`, `{"agent":"foo","op":"go.private.set","patterns":"corp.example/*"}`}
+	if !slices.Equal(got, want) {
+		t.Errorf("rootd got %q, want %q", got, want)
 	}
 }
 
