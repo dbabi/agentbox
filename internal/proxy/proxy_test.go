@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"agentbox/internal/dial"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/resolve"
 )
@@ -71,11 +73,13 @@ func (f *fakeDial) log() []string { f.mu.Lock(); defer f.mu.Unlock(); return sli
 func (f *fakeDial) n() int        { return len(f.log()) }
 
 type rig struct {
-	s     *Server
-	dial  *fakeDial
-	mu    sync.Mutex
-	taint []map[string]any
-	down  bool // auditd NACKs
+	s      *Server
+	dial   *fakeDial
+	mu     sync.Mutex
+	taint  []map[string]any
+	deny   []ops.DenyRecord // what the proxy gave Deny
+	denyID string           // if set, the id Deny returns, as audit.Coalescer does for a repeat
+	down   bool             // auditd NACKs
 }
 
 func newRig(t *testing.T, lists map[string]string) *rig {
@@ -94,6 +98,14 @@ func newRig(t *testing.T, lists map[string]string) *rig {
 		}
 		r.taint = append(r.taint, rec)
 		return nil
+	}, Deny: func(d ops.DenyRecord) string {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.deny = append(r.deny, d)
+		if r.denyID != "" {
+			return r.denyID
+		}
+		return d.ID
 	}}
 	return r
 }
@@ -104,6 +116,11 @@ func (r *rig) taints() []map[string]any {
 	return slices.Clone(r.taint)
 }
 func (r *rig) auditDown(v bool) { r.mu.Lock(); r.down = v; r.mu.Unlock() }
+func (r *rig) denies() []ops.DenyRecord {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.deny)
+}
 
 // do sends one request head on a task connection for agent and reads the reply head; c stays open for a tunnel.
 func (r *rig) do(t *testing.T, agent, head string) (*http.Response, *bufio.Reader, net.Conn) {
@@ -244,6 +261,107 @@ func TestRootdAndDialRefusals(t *testing.T) {
 	}
 	if l := r.dial.log(); len(l) == 0 || l[0] != tid+" registry.example.com:443" {
 		t.Fatalf("dial calls %v: each names the task and the canonical entry", l)
+	}
+}
+
+// #284: every refusal the proxy makes itself goes to Deny, the DENY sender (audit.Coalescer): its code and what, the
+// task and agent, the subject the reply names, and in detail what failed (the dial, rootd when it could not be asked,
+// auditd, the allowlists). The reply carries the id Deny returns, so a repeat names the first refusal's record.
+func TestDenyRecords(t *testing.T) {
+	r := newRig(t, map[string]string{"ga.list": "registry.example.com:443\n"})
+	up, _ := upstream(t)
+	sub := &ops.Subject{Host: "registry.example.com", Port: 443}
+	refused := &dial.Error{What: dial.Refused, Err: opErr(syscall.ECONNREFUSED)}
+	gone := &resolve.Refused{Reason: resolve.Unavailable, Detail: "dial unix /run/agentbox-rootd/resolve-proxy.sock: connect: no such file or directory"}
+	for _, c := range []struct {
+		head   string
+		dial   func(resolve.Entry) (net.Conn, error)
+		status int
+		want   ops.DenyRecord
+	}{
+		{connect("169.254.169.254:80"), nil, 403, ops.DenyRecord{Code: "EGRESS_NOT_ALLOWLISTED"}},
+		{connect("unlisted.example.com:443"), nil, 403,
+			ops.DenyRecord{Code: "EGRESS_NOT_ALLOWLISTED", Subject: &ops.Subject{Host: "unlisted.example.com", Port: 443}}},
+		{connect("proxy.golang.org:443"), nil, 403,
+			ops.DenyRecord{Code: "EGRESS_NOT_ALLOWLISTED", What: "deputy_host", Subject: &ops.Subject{Host: "proxy.golang.org", Port: 443}}},
+		{connect("api.anthropic.com:443"), nil, 400,
+			ops.DenyRecord{Code: "EGRESS_WRONG_ROUTE", What: "llm_vendor", Subject: &ops.Subject{Host: "api.anthropic.com", Port: 443}}},
+		{"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", nil, 400, ops.DenyRecord{Code: "EGRESS_WRONG_ROUTE", What: "plain_http"}},
+		{connect("registry.example.com:443"), func(resolve.Entry) (net.Conn, error) { return nil, refused }, 502,
+			ops.DenyRecord{Code: "EGRESS_DIAL_FAILED", What: "refused", Subject: sub, Detail: refused.Err.Error()}},
+		{connect("registry.example.com:443"), func(resolve.Entry) (net.Conn, error) { return nil, errors.New("no route") }, 502,
+			ops.DenyRecord{Code: "EGRESS_DIAL_FAILED", What: "blocked", Subject: sub, Detail: "no route"}},
+		{connect("registry.example.com:443"), func(resolve.Entry) (net.Conn, error) { return nil, &resolve.Refused{Reason: resolve.NonPublic} }, 403,
+			ops.DenyRecord{Code: "EGRESS_NAME_REJECTED", What: "non_public", Subject: sub}},
+		{connect("registry.example.com:443"), func(resolve.Entry) (net.Conn, error) { return nil, gone }, 502,
+			ops.DenyRecord{Code: "EGRESS_RESOLVE_FAILED", What: "unavailable", Subject: sub, Detail: gone.Detail}},
+		{connect("registry.example.com:443"), up, 503, ops.DenyRecord{Code: "AUDIT_UNAVAILABLE", Subject: sub, Detail: "auditd down"}},
+	} {
+		if c.dial != nil {
+			r.dial.set(c.dial)
+		}
+		r.auditDown(c.want.Code == "AUDIT_UNAVAILABLE")
+		n := len(r.denies())
+		resp, _, _ := r.do(t, "ga", c.head)
+		d := denied(t, resp, c.status, c.want.Code)
+		c.want.ID, c.want.By, c.want.Task, c.want.Agent = d.ID, "proxy", tid, "ga"
+		if got := r.denies()[n:]; len(got) != 1 || !reflect.DeepEqual(got[0], c.want) {
+			t.Errorf("%q: Deny got %+v, want one %+v", c.head, got, c.want)
+		}
+	}
+	r.auditDown(false)
+	// an attach session's socket (#90): its id goes to Deny, which keys the session's windows and cap by it
+	const sid = "ses_01JD000000000000000000000Z"
+	n := len(r.denies())
+	resp, _, _ := r.doAs(t, sid, "ga", connect("registry.example.com:443"))
+	d := denied(t, resp, 403, "EGRESS_NOT_ALLOWLISTED")
+	want := ops.DenyRecord{ID: d.ID, Code: "EGRESS_NOT_ALLOWLISTED", What: "session", By: "proxy", Task: sid, Agent: "ga", Subject: sub}
+	if got := r.denies()[n:]; len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("an attach session's refusal: Deny got %+v, want one %+v", got, want)
+	}
+	bad := newRig(t, map[string]string{"common.list": "registry.example.com:443 extra\n"}) // allowlists that don't load
+	resp, _, _ = bad.do(t, "ga", connect("registry.example.com:443"))
+	denied(t, resp, 502, "EGRESS_RESOLVE_FAILED")
+	if got := bad.denies(); len(got) != 1 || got[0].What != "unavailable" || !strings.HasPrefix(got[0].Detail, "allowlists: ") {
+		t.Errorf("allowlists that don't load: Deny got %+v", got)
+	}
+
+	// the reply carries Deny's id: a repeat's is the window's
+	id := ids.New(ids.Denial)
+	r.mu.Lock()
+	r.denyID = id
+	r.mu.Unlock()
+	resp, _, _ = r.do(t, "ga", connect("10.0.0.1:443"))
+	if d := denied(t, resp, 403, "EGRESS_NOT_ALLOWLISTED"); d.ID != id {
+		t.Errorf("the reply's id is %s, not the one Deny returned (%s)", d.ID, id)
+	}
+	r.mu.Lock()
+	r.denyID = ""
+	r.mu.Unlock()
+
+	// the admission caps: a head that stops (408), and a connection past the socket's (429, from the gate's Busy)
+	defer func(d time.Duration) { headTimeout = d }(headTimeout)
+	headTimeout = 200 * time.Millisecond
+	n = len(r.denies())
+	cl, s := pair(t)
+	go r.s.Serve(tid, "ga", s)
+	io.WriteString(cl, "CONNECT registry.example.com:443 HTTP/1.1\r\nX: a\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(cl), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = denied(t, resp, 408, "CAP_REACHED")
+	cl, s = pair(t)
+	go r.s.Busy(tid, s, MaxConns)
+	resp, err = http.ReadResponse(bufio.NewReader(cl), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2 := denied(t, resp, 429, "CAP_REACHED")
+	caps := []ops.DenyRecord{{ID: d.ID, Code: "CAP_REACHED", What: "header_timeout", By: "proxy", Task: tid, Agent: "ga"},
+		{ID: d2.ID, Code: "CAP_REACHED", What: "connections", By: "proxy", Task: tid}} // Busy has no agent
+	if got := r.denies()[n:]; !reflect.DeepEqual(got, caps) {
+		t.Errorf("the caps' records %+v, want %+v", got, caps)
 	}
 }
 
