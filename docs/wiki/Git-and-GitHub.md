@@ -32,8 +32,10 @@ The task gets `NEEDS_SIGNATURE` with the pending id 2 s after it asks, and can g
 You need: the box set up, an agent (`agentbox agent add`), and root on the box.
 Run the commands below as root on the box. The `agentbox` binary is not on `PATH`, so they give its full path.
 
-1. On GitHub, make a fine-grained personal access token, or a GitHub App installation token, for only the repos you will register.
+1. On GitHub, make a fine-grained personal access token for only the repos you will register.
    Give it contents read and write, pull requests read and write, and issues read and write.
+   A classic personal access token with the `repo` scope also works, but it reaches every repo your account can.
+   A GitHub App installation token does not work here: it expires after one hour, and `secret set` in step 2 refuses one.
 2. On the box, store the token. The command asks for it without showing it, or reads it from standard input, so the token never lands in your shell history.
    rootd encrypts it with `systemd-creds` and restarts `agentbox-git`. Only that service can read the plaintext, from its own memory-only credentials directory.
    ```sh

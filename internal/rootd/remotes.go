@@ -121,9 +121,16 @@ func (s *server) remoteSet(r request) reply {
 	if _, cerr := s.gitOK(map[string]any{"call": "repo.create", "agent": agent, "project": project}, time.Minute); cerr != nil {
 		err = cerr
 	} else {
-		_, err = s.db.Exec(`INSERT INTO remotes(id, project, owner, remote_url, gh_node_id, visibility, created_at) VALUES(?,?,?,?,?,?,?)
+		// only the owner's row is replaced: another agent's remote.set may have taken the id since the check above (F2.39)
+		var ins sql.Result
+		ins, err = s.db.Exec(`INSERT INTO remotes(id, project, owner, remote_url, gh_node_id, visibility, created_at) VALUES(?,?,?,?,?,?,?)
 			ON CONFLICT(id) DO UPDATE SET project=excluded.project, remote_url=excluded.remote_url, gh_node_id=excluded.gh_node_id,
-			visibility=excluded.visibility`, id, project, agent, url, node, vis, time.Now().UnixMilli())
+			visibility=excluded.visibility WHERE remotes.owner=excluded.owner`, id, project, agent, url, node, vis, time.Now().UnixMilli())
+		if err == nil {
+			if n, _ := ins.RowsAffected(); n == 0 {
+				err = errors.New("remote id " + id + " belongs to another agent; pick another id")
+			}
+		}
 	}
 	res := map[string]any{"type": "RESULT", "opId": opID, "status": "executed", "outputs": map[string]any{"nodeId": node, "visibility": vis}}
 	if err != nil {

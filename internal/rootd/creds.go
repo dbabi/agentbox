@@ -139,6 +139,11 @@ func (s *server) secretSet(r request) reply {
 	if v := *r.Value; v == "" || len(v) > MaxSecret || strings.ContainsAny(v, "\x00\r\n") {
 		return reply{"ok": false, "error": fmt.Sprintf("secret.set: the value must be 1 to %d bytes on one line", MaxSecret)}
 	}
+	// reconcile reads the token's own user (GET /user), which an installation token can't, and it expires in 1 h (F1.59);
+	// trimmed as agentbox-git reads it
+	if r.Name == "github-token" && strings.HasPrefix(strings.TrimSpace(*r.Value), "ghs_") {
+		return reply{"ok": false, "error": "secret.set: github-token takes a personal access token, not a GitHub App installation token (ghs_): one expires after 1 h and can't read its own user"}
+	}
 	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "secret.set", "origin": "admin",
 		"args": map[string]string{"name": r.Name}}); err != nil {

@@ -66,6 +66,14 @@ func TestSecretSet(t *testing.T) {
 			t.Errorf("%s accepted: %v", r.Name, rep)
 		}
 	}
+	// a GitHub App installation token expires after 1 h and can't read its own user, which reconcile needs (F1.59);
+	// agentbox-git trims the value, so a pasted space doesn't get one past
+	for _, v := range []string{"ghs_", " ghs_"} {
+		if rep := s.secretSet(request{Name: "github-token", Value: ptr(v + strings.Repeat("A", 36))}); rep["ok"] != false ||
+			!strings.Contains(fmt.Sprint(rep["error"]), "installation token") || strings.Contains(fmt.Sprint(rep["error"]), "AAAA") {
+			t.Errorf("an installation token %q...: %v", v, rep)
+		}
+	}
 	if len(recs) != 2 || len(enc) != 1 {
 		t.Errorf("a refused secret.set still ran: %d records, %d encryptions", len(recs), len(enc))
 	}
