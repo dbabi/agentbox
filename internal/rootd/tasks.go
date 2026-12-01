@@ -135,6 +135,8 @@ type tasks struct {
 	outMu   sync.Mutex            // one drain of audit_outbox at a time
 	scans   sync.Map              // workspace subject -> *sync.Mutex: one credential scan at a time per workspace
 	undos   sync.Map              // agent -> the hold of the undo of it running in this process (attach rescan keeps it)
+	// sessions is ses_<ULID> -> liveRow: the attach sessions whose proxy and keys sockets this process holds (#90)
+	sessions sync.Map
 }
 
 type auditReply struct {
@@ -686,8 +688,9 @@ func (t *tasks) agentOf(task string) (string, bool) {
 }
 
 // listLive answers task.list_live (§2.1): a restarted service rebinds these tasks' sockets. Only the gate, git and keys
-// get each task's canary (#105).
-func (t *tasks) listLive(withCanary bool) reply {
+// get each task's canary (#105). withSessions adds the attach sessions rootd holds, with their traces and no canary:
+// the proxy and keys serve them too (#90).
+func (t *tasks) listLive(withCanary, withSessions bool) reply {
 	l, err := t.live()
 	if err != nil {
 		return fail("registry")
@@ -696,6 +699,9 @@ func (t *tasks) listLive(withCanary bool) reply {
 		for i := range l {
 			l[i].Canary = ""
 		}
+	}
+	if withSessions {
+		t.sessions.Range(func(_, v any) bool { l = append(l, v.(liveRow)); return true })
 	}
 	return reply{"ok": true, "tasks": l}
 }

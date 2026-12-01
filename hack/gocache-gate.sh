@@ -50,9 +50,9 @@
 # Test builds: A-G6's proxy that writes no taint record and A-G8's hostile proxy are hack/gocache-gate/standin (the
 # real cache behind each task's proxy.sock, its own CONNECT to the fake upstream through the allow_private4 tuple),
 # run under a unit of its own while the release's proxy and its socket unit are stopped.
-# Not here: A-G3's live proxy.golang.org facts (this network can't reach it), A-G9's attach and app egress sockets
-# (neither exists yet), A-G14's 24 h fuzz (the nightly fuzz workflow), and C-G3's replayed CLI sessions
-# (hack/keys-gate.sh runs the real CLIs).
+# Not here: A-G3's live proxy.golang.org facts (this network can't reach it), A-G9's attach socket (hack/keys-gate.sh's
+# #90 attach section) and app egress sockets (none exists yet), A-G14's 24 h fuzz (the nightly fuzz workflow), and
+# C-G3's replayed CLI sessions (hack/keys-gate.sh runs the real CLIs).
 # PASS/FAIL lines go to .vm/gocache-gate.txt, command output to .vm/gocache-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu

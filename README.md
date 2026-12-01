@@ -208,7 +208,7 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 | Broker network setup | Resolves the allowed destinations for the brokers. Refuses private and special-purpose addresses. |
 | Egress proxy | Carries each task's HTTPS to the hosts on its agent's allowlist. It holds no secrets, dials only the addresses the root daemon checked, and records taint on the task before any byte flows. |
 | Go module cache | Keeps each agent's downloaded Go modules, so its next Go task skips the downloads. Only the proxy writes it, and only with files that match Go's signed checksum database. Each use taints the task first, as a download would. |
-| Keys broker | Holds the LLM API keys, encrypted on disk, and adds them to each task's model requests. It checks every request against a closed list of fields and against the agent's budget. A reply that carries the key back never reaches the task. |
+| Keys broker | Holds the LLM API keys, encrypted on disk, and adds them to the model requests of each task and interactive session. It checks every request against a closed list of fields and against the agent's budget. A reply that carries the key back never reaches the task. |
 | Git service | Hosts each agent's git repos on the box. A root-owned hook keeps pushes in the agent's own branches and under a daily cap. Each write to GitHub waits for an admin's approval, and runs once. It holds the GitHub token, encrypted on disk. See [Git and GitHub][git]. |
 | Disk limits | Caps the disk space agent data can use, and keeps a reserve for system services. |
 | Notifications | The Ubuntu `ntfy` package. It takes only local requests, and can reach only `ntfy.sh`. |
@@ -216,7 +216,7 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 | Agent accounts | `agentbox agent add` makes one Linux account per agent, with its own uid, sub-id range, disk quota and limits. A removed agent's ids are never reused. |
 | Task containers | `agentbox task new` runs each task in a disposable rootless podman container: no network, no capabilities, a read-only root, a seccomp profile and a fresh home. Leftover processes are killed at the end. Each task start snapshots the workspace, and `agentbox task undo` puts it back. |
 | Task environment | Each task gets no DNS, quiet package managers and Go settings that follow its allowlist. `agentbox why` explains a recent denial. |
-| Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a container, with a separate persistent home. Planted hooks don't run, the output is filtered, and tasks wait for a token scan. |
+| Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a container, with a separate persistent home. It reaches its model only through the keys broker, like a task. Planted hooks don't run, the output is filtered, and tasks wait for a token scan. |
 | Request checks | `agentboxd` gives each task its own socket. It checks each request's caller and arguments before anything privileged runs. A refused request gets a stable denial code, never the raw input. |
 | Socket layout | Every service socket and directory, with its owner and mode, is defined in code. `agentbox sockets check` compares the box with it. |
 | Test harness | Checks installs, OS changes, power cuts and the host services in throwaway QEMU VMs. See [Testing and gates][tests]. |

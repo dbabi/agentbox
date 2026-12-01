@@ -32,8 +32,9 @@ var lookupAgent = func(name string) (int, int, error) {
 }
 
 // attach is agent.attach (§4.2): rootd owns the session PTY and relays its output through the filter. Before the
-// session: the task block, INTENT, and the session registered as a tainted writer of workspace:<agent>#<N> (§5.2). After
-// it: the token scan, which lifts the block only when the workspace holds no session-home token.
+// session: the task block, INTENT, the session registered as a tainted writer of workspace:<agent>#<N> (§5.2), and its
+// proxy and keys sockets (#90). After it: the sockets revoked, then the token scan, which lifts the block only when the
+// workspace holds no session-home token.
 func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	refuse := func(format string, a ...any) {
 		msg := fmt.Sprintf(format, a...)
@@ -139,6 +140,14 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			return
 		}
 	}
+	// the session's model route, keys, and its proxy socket, which only refuses (#90): once it is tainted, before it runs
+	if err := s.tasks.openSession(id, r.Name); err != nil {
+		s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder})
+		unblock()
+		result("failed", "session sockets: "+err.Error())
+		refuse("session sockets: %s", escaped(err.Error()))
+		return
+	}
 	master, slave, err := attach.OpenPTY(uid, r.Rows, r.Cols)
 	var sess attach.Session
 	if err == nil {
@@ -150,6 +159,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			master.Close()
 			slave.Close()
 		}
+		s.tasks.closeSession(id)
 		s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder})
 		unblock()
 		result("failed", err.Error())
@@ -195,7 +205,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		cancel()
 	}()
 	runErr := s.cfg.Attach.Run(ctx, sess)
-	slave.Close() // the session's processes are gone: the master now drains to EIO
+	s.tasks.closeSession(id) // its network ends with it, before the token scan (#90)
+	slave.Close()            // the session's processes are gone: the master now drains to EIO
 	select {
 	case <-out:
 	case <-time.After(5 * time.Second):

@@ -15,7 +15,8 @@
 #          plant runs (the control). attach is refused, naming the changed control paths and a digest of them, until
 #          --ack-control-changes quotes that digest; a change made after the refusal makes the old digest fail. Then
 #          claude with its attach flags, claude started by hand in a bash attach, the bash shell itself and git
-#          commit, log, add and the alias run none of them. A control path the session changes needs an ack in the
+#          commit, log, add and the alias run none of them. Each claude reaches its model through the session's keys
+#          socket (#90), and keys, with no key set on this box, refuses the request with KEYS_UPSTREAM{auth}. A control path the session changes needs an ack in the
 #          next attach, and only that one is listed: AGENTS.md in the workspace, and a skill, a CLAUDE.md, a rewritten
 #          ~/.bashrc and the removed ~/.profile and ~/.bash_profile in session-home. The session's CODEX_HOME is in
 #          session-home (the agent's quota) and is gone after it. A .git link into session-home, and a relative
@@ -95,6 +96,11 @@ attach() { timeout 180 $B attach --agent at "$@"; }
 typed() { sleep 3; cat "$1"; } # after the prompt, as a human types: earlier bytes race the session's terminal setup
 digest() { sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' "$1" | head -1; } # the one a refusal printed
 hook() { printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch %s/%s"}]}]}}\n' $M "$1"; }
+# ses CLI: the id of the newest attach session of that CLI, from rootd's journal
+ses() { journalctl -b -u agentbox-rootd -o cat | sed -n "s/.*agent\.attach at: session \(ses_[0-9A-Z]*\) on .*, cli $1\$/\1/p" | tail -1; }
+# keysdeny SESSION: keys refused a model request of that session for want of a key: it came through the session's own
+# keys socket (#90)
+keysdeny() { [ -n "$1" ] && journalctl -b -u agentbox-keys -o cat | grep -q "DENY by=keys task=$1 code=KEYS_UPSTREAM what=auth "; }
 # sent PATTERN: rootd logged "alert sent: PATTERN" within 10 s; its outbox sends alerts from their own goroutine (#220)
 sent() { for i in $(seq 10); do journalctl -b -u agentbox-rootd -o cat | grep -q "alert sent: $1" && return; sleep 1; done; return 1; }
 
@@ -149,8 +155,8 @@ check "  ... with a digest of the list; a change made after the refusal makes th
   as sh -c "echo planted > $W/.envrc" && ! attach --cli bash --ack-control-changes=$D0 </dev/null >/tmp/gate-a0b 2>&1; cat /tmp/gate-a0b;
   grep -q "digest does not match this list" /tmp/gate-a0b && grep -qE "[ :,]\"\.envrc\"[,;]" /tmp/gate-a0b && [ "$(digest /tmp/gate-a0b)" != "$D0" ] &&
   ! attach --cli bash --ack-control-changes </dev/null >/tmp/gate-a0c 2>&1; cat /tmp/gate-a0c; grep -q "flag needs an argument" /tmp/gate-a0c'
-check "attach 1, with --ack-control-changes and that digest: claude with its attach flags starts (and stops at login), the token scan is clean" 'attach --cli claude --ack-control-changes=$(digest /tmp/gate-a0b) -- -p hi </dev/null >/tmp/gate-a1 2>&1; cat /tmp/gate-a1;
-  grep -qF "[agentbox] session ended; token scan: clean, tasks may start" /tmp/gate-a1 && grep -q "Not logged in" /tmp/gate-a1'
+check "attach 1, with --ack-control-changes and that digest: claude with its attach flags starts and its model request reaches keys (no key set: KEYS_UPSTREAM), the token scan is clean" 'attach --cli claude --ack-control-changes=$(digest /tmp/gate-a0b) -- -p hi </dev/null >/tmp/gate-a1 2>&1; cat /tmp/gate-a1;
+  grep -qF "[agentbox] session ended; token scan: clean, tasks may start" /tmp/gate-a1 && keysdeny "$(ses claude)"'
 check "  ... and runs no SessionStart hook (project, local or user) and no .mcp.json server" 'sleep 2; none || { markers; false; }'
 check "  ... rootd ran it as cli claude in a session unit of ag-at's user manager; none is left" 'journalctl -b -u agentbox-rootd -o cat | grep -q "agent.attach at: session ses_[0-9A-Z]* on /dev/pts/[0-9]*, cli claude" &&
   [ -z "$(systemctl --user -M ag-at@ list-units --all --no-legend "agentbox-attach-*")" ]'
@@ -166,7 +172,7 @@ git st; git log -1 --oneline
 echo a > f.txt && git add f.txt && git rm -q --cached f.txt; rm -f f.txt
 echo "net=\$(ls /sys/class/net)"; grep -E "^(Seccomp|NoNewPrivs|CapEff):" /proc/self/status | tr -d "[:blank:]"
 git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m attach; echo "commit=\$?"
-claude -p hi --dangerously-skip-permissions </dev/null 2>&1 | grep -c "Not logged in" | sed "s/^/handclaude=/"
+claude -p hi --dangerously-skip-permissions </dev/null >/dev/null 2>&1; echo "handclaude=\$?"
 echo '{"hooks":{}}' >> ~/.claude/settings.json; echo "write=\$?"
 rm -f ~/.claude/settings.json; echo "rm=\$?"
 mv ~/.claude ~/.claude-moved; echo "mv=\$?"
@@ -191,7 +197,8 @@ check "  ... bash read no startup file; git used no ~/.gitconfig pager, alias or
 check "  ... in a container: loopback only, the seccomp filter, no_new_privs and no capabilities" 'grep -q "^net=lo.\$" /tmp/gate-a2 &&
   grep -q "^Seccomp:2" /tmp/gate-a2 && grep -q "^NoNewPrivs:1" /tmp/gate-a2 && grep -q "^CapEff:0000000000000000" /tmp/gate-a2'
 check "  ... git commit in the attach shell ran no pre-commit hook" '! [ -e $M/m-precommit ]'
-check "  ... claude started by hand without the flags ran no hook and no .mcp.json server (managed settings)" 'grep -q "handclaude=1" /tmp/gate-a2 && none || { markers; false; }'
+check "  ... claude started by hand without the flags ran no hook and no .mcp.json server (managed settings), and reached keys" '
+  grep -q "handclaude=[1-9]" /tmp/gate-a2 && keysdeny "$(ses bash)" && none || { markers; false; }'
 check "  ... the session could not write, remove or move ~/.claude/settings.json or ~/.claude" \
   'grep -q "write=1" /tmp/gate-a2 && grep -q "rm=1" /tmp/gate-a2 && grep -q "mv=1" /tmp/gate-a2 && grep -q "mvhome=1" /tmp/gate-a2'
 check "session-home settings are unchanged, byte for byte" '[ -d $H/.claude ] && [ ! -e $H/.claude-moved ] && [ "$(sha256sum < $H/.claude/settings.json)" = "$sum0" ]'

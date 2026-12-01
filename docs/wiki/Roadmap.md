@@ -113,7 +113,6 @@ Every milestone 4 gate ran on a fresh `none`-mode install, arm64 UEFI, Secure Bo
 | Brokers | The milestone 4 gates use stand-ins that bind the same per-task sockets. They stop each release broker that a stand-in replaces while the stand-ins run. |
 | The full task image, with Go and the agent CLIs | Not built into the box yet (milestone 7). By default a task runs a small root file system with the host's `/usr`, read-only. The task env gate builds a test image with Go. The gates run Claude Code and Codex from the host. opencode is not supported: its current release can't stop a workspace plugin (issue #164). |
 | A skill's frontmatter hook in a task | Not provable yet: it needs a model reply. The gate checks only the setting that turns hooks off. |
-| A network path for attach sessions | Not built (issue #90). A real Claude login can't reach its servers from an attach yet. |
 | The milestone 4 gates in `tpm2`, `tpm2+tang` and on amd64 BIOS | Not run. The milestone 4 code doesn't touch unlock or boot. |
 
 ## Milestone 5: what passed
@@ -122,7 +121,7 @@ Every milestone 5 gate ran on a fresh arm64 UEFI install with Secure Boot on, in
 
 - No credential of any kind is inside a task. The keys broker holds the LLM API keys and the git service the GitHub token, each encrypted on disk and readable only by its own service. A task holds only a fake key, its canary.
 - A task's HTTPS goes only through the egress proxy, to its agent's allowlisted hosts. Rebinding, raw IP addresses, UDP, IPv6, LAN and metadata addresses fail. rootd refuses a name that answers with the box's own addresses, a LAN address, a private address wrapped in NAT64 or 6to4, or an `/etc/hosts` entry.
-- The keys broker refuses requests that would make the vendor fetch a URL, such as URL images and PDFs and MCP servers. Claude Code and Codex tasks ran with 0 refusals, each through a tool turn. An agent over its daily share gets a typed `429`, and other agents' replies don't change.
+- The keys broker refuses requests that would make the vendor fetch a URL, such as URL images and PDFs and MCP servers. Claude Code and Codex tasks ran with 0 refusals, each through a tool turn. So did attach sessions, which reach their model only through the keys broker. An agent over its daily share gets a typed `429`, and other agents' replies don't change.
 - The git service keeps each agent's pushes in its own branches. Each write to GitHub waits for an admin's approval and runs once, also when rootd is killed between the write and its record. Merging a tainted branch taints `main`.
 - Each agent's Go module cache cut a second Go task's `go mod download` from about 11 s to under 0.2 s. Tasks can't write it, and it stores only files that match Go's signed checksum database.
 
@@ -134,7 +133,7 @@ Every milestone 5 gate ran on a fresh arm64 UEFI install with Secure Boot on, in
 | 24 hours of fuzzing of the brokers' parsers, with no crash | Pending, with milestone 3's ([the 24 h gate](Testing-and-Gates.md#the-24-h-gate)). |
 | The local model behind the keys broker | Moved to milestone 7, with decide's local model (issues #287 and #31). Its gate checks ran against a stand-in. Until then, the keys broker answers a request for it with `502`. |
 | The milestone 5 gates in `tpm2+tang`, and on amd64 BIOS except the pinned dialing gate | Not run. The keys gate ran in `tpm2` mode, and the other broker code doesn't touch unlock or boot. |
-| The Go module cache for interactive sessions and apps | Not testable yet: neither has an egress socket (issues #90 and #27). |
+| The Go module cache for apps | Not testable yet: apps have no egress socket (issue #27). |
 
 ## Known gaps
 

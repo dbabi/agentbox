@@ -226,7 +226,7 @@ func TestKeysTrace(t *testing.T) {
 	if rep["ok"] != true || !slices.Equal(regs, []string{"gate - canary", "proxy - -", "keys trace canary", "git - canary"}) {
 		t.Fatalf("start %v, registers %v", rep, regs)
 	}
-	b, _ := json.Marshal(r.t.listLive(false))
+	b, _ := json.Marshal(r.t.listLive(false, false))
 	if !strings.Contains(string(b), `"trace":"`+rep["trace"].(string)+`"`) {
 		t.Errorf("task.list_live: %s", b)
 	}

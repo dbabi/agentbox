@@ -253,6 +253,7 @@ func Run(cfg Config) error {
 	svc.TaskAgent = s.tasks.agentOf // before the accept loops start, so every resolve request sees it
 	s.tasks.reopenWitnesses()
 	s.tasks.resume()
+	s.tasks.sweepSessions()
 	if s.cfg.Attach == nil {
 		t := s.tasks.cfg
 		s.cfg.Attach = attach.Podman{Seccomp: t.Seccomp, Image: t.Image, HostUsr: t.HostUsr, Ensure: func(agent string) error {
@@ -613,7 +614,8 @@ func (s *server) handle(sock string, p peer, r request) reply {
 		}
 		return s.tasks.stop(r.Task, r.Reason)
 	case (sock == sockGate || strings.HasPrefix(sock, "resolve-")) && r.Op == "task.list_live":
-		return s.tasks.listLive(sock == sockGate || sock == "resolve-git" || sock == "resolve-keys") // the proxy gets no canary
+		// the proxy gets no canary; the gate and git get no attach session, which has no socket of theirs (#90)
+		return s.tasks.listLive(sock == sockGate || sock == "resolve-git" || sock == "resolve-keys", sock == "resolve-proxy" || sock == "resolve-keys")
 	case sock == "resolve-keys" && r.Op == "task.tainted":
 		return s.taskTainted(r.Task)
 	}

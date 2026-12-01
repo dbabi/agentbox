@@ -32,7 +32,7 @@ Policy and signed approvals come in milestone 6, and the agent bus and shared me
 
 ### Can tasks use my Claude or ChatGPT subscription?
 
-No. Tasks use API keys only, which the keys broker holds and adds to each request. A subscription login, including the one-year token from `claude setup-token`, is not supported in tasks. Codex tasks also use an OpenAI API key. opencode is not supported (see above). An interactive session can keep its own login in `session-home`.
+No. Tasks use API keys only, which the keys broker holds and adds to each request. A subscription login, including the one-year token from `claude setup-token`, is not supported in tasks. Codex tasks also use an OpenAI API key. opencode is not supported (see above). Interactive sessions use the same API keys, through the keys broker. A Claude `setup-token` login for them is planned (issue #370).
 
 ### How is it different from a dev container?
 
