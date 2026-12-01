@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/ops"
 	"agentbox/internal/proxy"
 	"agentbox/internal/rootd/resolve"
 	"agentbox/internal/taskrun/gomodfilter"
@@ -76,7 +77,8 @@ func newLive(t *testing.T) *live {
 		Live:    func(string) bool { return true },
 	})
 	t.Cleanup(x.c.Close)
-	x.srv = &proxy.Server{Egress: egress, Dial: x, Taint: x.audit, Cache: x.c}
+	x.srv = &proxy.Server{Egress: egress, Dial: x, Taint: x.audit, Cache: x.c,
+		Deny: func(d ops.DenyRecord) string { t.Errorf("the proxy refused: %+v", d); return d.ID }}
 	return x
 }
 
