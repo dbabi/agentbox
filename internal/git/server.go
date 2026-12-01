@@ -486,10 +486,15 @@ func (s *Server) handler(t *task) http.Handler {
 			{"uploadpack.allowTipSHA1InWant", "false"},
 			{"uploadpack.allowRefInWant", "false"},
 		}
+		kv = append(kv, fsyncConfig...)
 		env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(len(kv)))
 		for i, x := range kv {
 			env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, x[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, x[1]))
 		}
+		// http-backend speaks the protocol the read taint below is judged by: net/http/cgi maps a Git_Protocol header to
+		// HTTP_GIT_PROTOCOL as well, and the last value set wins
+		proto := strings.Join(r.Header.Values("Git-Protocol"), ", ")
+		env = append(env, "HTTP_GIT_PROTOCOL="+proto)
 		chunked := r.Method == http.MethodPost && (r.ContentLength < 0 || len(r.TransferEncoding) > 0)
 		if chunked {
 			release, ok := s.spoolSlot(r.Context(), t.agent)
@@ -522,6 +527,11 @@ func (s *Server) handler(t *task) http.Handler {
 			}
 			defer done()
 		}
+		auditDown := func(err error) { // no read taint, so none of the reply goes out
+			d := ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "git"})
+			s.denyOnce(d, t, "read taint: "+err.Error())
+			writeDenial(w, d)
+		}
 		switch {
 		case m[2] == "git-receive-pack":
 			dir, err := os.MkdirTemp("", "agentbox-push-")
@@ -551,12 +561,17 @@ func (s *Server) handler(t *task) http.Handler {
 				return
 			}
 			if err != nil {
-				d := ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "git"})
-				s.denyOnce(d, t, "fetch read taint: "+err.Error())
-				writeDenial(w, d)
+				auditDown(err)
 				return
 			}
 			r.Body = body
+		case m[2] == "info/refs" && (svc == "git-receive-pack" || proto != "version=2"):
+			// info/refs lists every ref, name and tip: a push's, and a v0 or v1 fetch's. Protocol v2's is its capability
+			// list only, and its refs come in an ls-refs POST, which readTaint judges
+			if err := s.readRefs(t, project, nil); err != nil {
+				auditDown(err)
+				return
+			}
 		}
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/" + project + ".git/" + m[2] // the name http-backend finds under GIT_PROJECT_ROOT
@@ -599,9 +614,10 @@ func (s *Server) spool(r *http.Request, limit int64) (func(), error) {
 	return done, nil
 }
 
-// readTaint applies read taint before the first pack byte (§6.3, §9): when the fetch may deliver objects of a tainted
-// ref, auditd gets a READ_INTENT for each of the repo's tainted refs and ACKs it first. A fetch whose wants are all
-// tips of clean refs needs none. It returns the body to pass on.
+// readTaint applies read taint before the first byte of an upload-pack reply (§6.3, §9). A protocol v2 ls-refs lists
+// refs, so each live tainted ref it lists gets a READ_INTENT (readRefs). A fetch may deliver objects of a tainted ref,
+// so auditd gets a READ_INTENT for each of the repo's tainted refs and ACKs it first; a fetch whose wants are all tips
+// of clean refs needs none. It returns the body to pass on.
 func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadCloser, error) {
 	tainted, err := taintedRefs(s.store, RepoName(t.agent, project))
 	if err != nil {
@@ -615,76 +631,155 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 	if len(tainted) == 0 {
 		return body, nil
 	}
-	wants, ok := Wants(buf, r.Header.Get("Content-Encoding"))
+	q, ok := parseUpload(buf, r.Header.Get("Content-Encoding"))
 	if ok && len(buf) <= maxWantBody {
-		tips, err := Tips(Repo(s.Root, t.agent, project))
-		if err != nil {
-			return nil, err
-		}
-		clean := map[string]bool{}
-		for ref, oid := range tips {
-			if !slices.Contains(tainted, ref) {
-				clean[oid] = true
+		if q.lsRefs {
+			if err := s.readRefs(t, project, q.prefixes); err != nil {
+				return nil, err
 			}
 		}
-		all := true
-		for _, w := range wants {
-			all = all && clean[w]
+		all := true // every want is a clean ref's tip; with none, no objects go out
+		if len(q.wants) > 0 {
+			tips, err := Tips(Repo(s.Root, t.agent, project))
+			if err != nil {
+				return nil, err
+			}
+			clean := map[string]bool{}
+			for ref, oid := range tips {
+				if !slices.Contains(tainted, ref) {
+					clean[oid] = true
+				}
+			}
+			for _, w := range q.wants {
+				all = all && clean[w]
+			}
 		}
 		if all {
 			return body, nil
 		}
 	}
 	for _, ref := range tainted {
-		if err := s.Audit.Send(map[string]any{"type": "READ_INTENT", "reader": "task:" + t.id, "source": RefSubject(t.agent, project, ref)}); err != nil {
+		if err := s.readIntent(t, project, ref); err != nil {
 			return nil, err
 		}
 	}
 	return body, nil
 }
 
-// Wants parses an upload-pack request body (protocol v0 or v2 pkt-lines, gzip if enc says so) and returns the
-// object ids it wants. ok is false when the body doesn't parse, or asks for a ref by name (want-ref): then a caller
-// must assume it wants anything.
-func Wants(b []byte, enc string) ([]string, bool) {
+// readRefs applies read taint before a ref listing (§6.3): its ref names and tips are the output of whoever pushed
+// them, so each live tainted ref it lists gets a READ_INTENT first. prefixes are an ls-refs request's: it lists the
+// refs under one of them, HEAD (main's symref) included, and every ref when there are none, as info/refs does.
+func (s *Server) readRefs(t *task, project string, prefixes []string) error {
+	tainted, err := taintedRefs(s.store, RepoName(t.agent, project))
+	if err != nil || len(tainted) == 0 {
+		return err
+	}
+	tips, err := Tips(Repo(s.Root, t.agent, project))
+	if err != nil {
+		return err
+	}
+	listed := func(ref string) bool {
+		for _, p := range prefixes {
+			if strings.HasPrefix(ref, p) || ref == "refs/heads/main" && strings.HasPrefix("HEAD", p) {
+				return true
+			}
+		}
+		return len(prefixes) == 0
+	}
+	for _, ref := range tainted {
+		if _, live := tips[ref]; live && listed(ref) {
+			if err := s.readIntent(t, project, ref); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// readIntent has auditd raise the task by ref's taint (READ_INTENT), and returns once it ACKs.
+func (s *Server) readIntent(t *task, project, ref string) error {
+	return s.Audit.Send(map[string]any{"type": "READ_INTENT", "reader": "task:" + t.id, "source": RefSubject(t.agent, project, ref)})
+}
+
+// maxPrefixes is how many ls-refs prefixes the service matches: past it, it takes the request to list every ref, as
+// git's ls-refs does itself past 65536.
+const maxPrefixes = 1024
+
+// upload is what an upload-pack request asks for: the objects it wants, or, for protocol v2's ls-refs, a ref listing
+// under prefixes.
+type upload struct {
+	wants    []string
+	lsRefs   bool
+	prefixes []string // none: every ref
+}
+
+// parseUpload parses an upload-pack request body (protocol v0 or v2 pkt-lines, gzip if enc says so). git answers one
+// request per POST, the body up to its first flush, so the v2 command and its ls-refs prefixes come from there only;
+// wants come from the whole body. ok is false when the body doesn't parse, asks for a ref by name (want-ref), or
+// names a v2 command other than fetch and ls-refs: then a caller must assume it wants anything.
+func parseUpload(b []byte, enc string) (upload, bool) {
+	var q upload
 	if enc == "gzip" || enc == "x-gzip" {
 		zr, err := gzip.NewReader(bytes.NewReader(b))
 		if err != nil {
-			return nil, false
+			return q, false
 		}
 		// one byte past the cap: a longer decoded body may want anything after it, as a longer plain one may
 		b, err = io.ReadAll(io.LimitReader(zr, maxWantBody+1))
 		if err != nil || len(b) > maxWantBody {
-			return nil, false
+			return q, false
 		}
 	} else if enc != "" {
-		return nil, false
+		return q, false
 	}
-	var out []string
+	first, cmd := true, "" // in the first request; its command
 	for len(b) >= 4 {
 		n, err := strconv.ParseUint(string(b[:4]), 16, 16)
 		if err != nil {
-			return nil, false
+			return q, false
 		}
 		if n < 4 { // flush, delim or response-end
+			first = first && n != 0
 			b = b[4:]
 			continue
 		}
 		if int(n) > len(b) {
-			return nil, false
+			return q, false
 		}
 		line := strings.TrimRight(string(b[4:n]), "\n")
 		b = b[n:]
+		if c, found := strings.CutPrefix(line, "command="); found && first && cmd == "" {
+			if c != "fetch" && c != "ls-refs" {
+				return q, false
+			}
+			cmd, q.lsRefs = c, c == "ls-refs"
+		}
 		if strings.HasPrefix(line, "want-ref ") {
-			return nil, false
+			return q, false
 		}
 		if w, found := strings.CutPrefix(line, "want "); found {
 			oid, _, _ := strings.Cut(w, " ")
 			if !ValidOID(oid) {
-				return nil, false
+				return q, false
 			}
-			out = append(out, oid)
+			q.wants = append(q.wants, oid)
+		}
+		if p, found := strings.CutPrefix(line, "ref-prefix "); found && first && len(q.prefixes) <= maxPrefixes {
+			q.prefixes = append(q.prefixes, p)
 		}
 	}
-	return out, len(b) == 0
+	if len(q.prefixes) > maxPrefixes {
+		q.prefixes = nil
+	}
+	return q, len(b) == 0
+}
+
+// Wants parses an upload-pack request body (protocol v0 or v2 pkt-lines, gzip if enc says so) and returns the
+// object ids it wants. ok is false as for parseUpload: then a caller must assume it wants anything.
+func Wants(b []byte, enc string) ([]string, bool) {
+	q, ok := parseUpload(b, enc)
+	if !ok {
+		return nil, false
+	}
+	return q.wants, true
 }

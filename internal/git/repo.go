@@ -21,11 +21,19 @@ func Env(extra ...string) []string {
 	return append(env, extra...)
 }
 
+// fsyncConfig is set for every git the service runs: objects and refs are on disk before git reports them written
+// (git's default syncs packs only), so a power cut can't leave a ref or object file that git wrote empty.
+var fsyncConfig = [][2]string{{"core.fsync", "committed,reference"}, {"core.fsyncMethod", "fsync"}}
+
 // run runs git with args in repo and returns stdout. A non-zero exit is an error that carries git's stderr, for the
 // service's own log only.
 func run(ctx context.Context, repo string, env []string, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
-	c := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	pre := []string{"-C", repo}
+	for _, x := range fsyncConfig {
+		pre = append(pre, "-c", x[0]+"="+x[1])
+	}
+	c := exec.CommandContext(ctx, "git", append(pre, args...)...)
 	c.Env, c.Stderr = Env(env...), &stderr
 	out, err := c.Output()
 	if err != nil {
@@ -173,6 +181,16 @@ func MergeCommit(repo, src, dst, msg string, when time.Time) (string, error) {
 		return "", fmt.Errorf("commit-tree gave %q", c)
 	}
 	return c, nil
+}
+
+// syncDir fsyncs dir, so the names renamed into it survive a power cut. A var, for the merge test.
+var syncDir = func(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }
 
 // MoveRef sets ref to oid only if it is still old ("" for a ref that must not exist yet): a compare-and-swap.
