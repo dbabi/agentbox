@@ -56,6 +56,13 @@ func TestValidateArgs(t *testing.T) {
 		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"repo.push","args":{"remote":"o","ref":"refs/heads/agent/a/x","oid":"x"}}]}`, "", ""},
 		{"ask.batch", `{"shape":"x","ops":[{"name":"os.pkg.install","args":{"packages":["x"]}}]}`, "/ops/0/name", "valid"},
 		{"ask.batch", `{"shape":"x","ops":[{"name":"memory.write","args":{"scope":"s","title":"t","body":"b"}}]}`, "/ops/0/name", "valid"},
+		// #221: a clean reader opts in to tainted rows with raise: true (§5.3)
+		{"memory.read", `{"scope":"agent/a","raise":true}`, "", ""},
+		{"memory.read", `{"scope":"agent/a"}`, "", ""},
+		{"bus.inbox.read", `{"raise":false}`, "", ""},
+		{"bus.task.get", `{"taskId":"t","raise":true}`, "", ""},
+		{"bus.task.get", `{"taskId":"t","raise":"yes"}`, "/raise", "boolean"},
+		{"bus.inbox.ack", `{"messageId":"m","raise":true}`, "/raise", "absent"},
 	} {
 		o, _ := Lookup(c.op)
 		_, e := o.ValidateArgs([]byte(c.args))

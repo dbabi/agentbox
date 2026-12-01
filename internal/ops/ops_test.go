@@ -59,6 +59,10 @@ func TestGoldenSets(t *testing.T) {
 		{"signed unless inside the update delta", func(o Op) bool { return o.Sig == SigDelta }, "os.update"},
 		{"Cedar but no MCP tool", func(o Op) bool { return o.Group != "" && !slices.Contains(names(mcpOps(Registry)), o.Name) }, "os.update"},
 		{"remote writes", func(o Op) bool { return o.Rollback == CovExternal || o.Name == "repo.push" }, "gh.issue.comment gh.pr.comment gh.pr.create repo.push"},
+		// #221: a clean reader skips tainted rows unless it passes raise: true (§5.3), and the tool says so
+		{"clean reader's raise", func(o Op) bool {
+			return slices.Contains(o.Args, flag("raise").opt()) && strings.Contains(o.Desc, "raise: true")
+		}, "bus.inbox.read bus.task.get memory.read"},
 	} {
 		if got := strings.Join(set(Registry, c.keep), " "); got != c.want {
 			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
@@ -108,8 +112,11 @@ func TestAuditClasses(t *testing.T) {
 }
 
 func TestAskLines(t *testing.T) {
-	for name, want := range map[string]string{"app.status": askNever, "bus.task.send": askNever, "file.write": askPhone, "memory.write": askPhone,
-		"workspace.restore": askAlwaysPhone, "app.deploy": askChanged, "gh.pr.create": askAlways, "ask.batch": askAlways, "repo.push": askPush} {
+	// #221: agentboxd carries out memory.write's Ask as quarantine, released by memory review, never as an ask (§8)
+	quarantine := "Never uses your task's ask budget; a tainted or shared-scope write may be quarantined until a human reviews it."
+	for name, want := range map[string]string{"app.status": askNever, "bus.task.send": askNever, "file.write": askPhone, "memory.forget": askPhone,
+		"memory.write": quarantine, "workspace.restore": askAlwaysPhone, "app.deploy": askChanged, "gh.pr.create": askAlways, "ask.batch": askAlways,
+		"repo.push": askPush} {
 		i := slices.IndexFunc(Registry, func(o Op) bool { return o.Name == name })
 		if got := askLine(Registry[i]); got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)

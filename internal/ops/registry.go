@@ -184,8 +184,8 @@ var Registry = withAskFields([]Op{
 	agentboxd(rd("bus.agents.list", "List the agents on this box and their skills.", host, "")),
 	agentboxd(Op{Name: "bus.inbox.ack", Desc: "Acknowledge a message in your inbox.", Class: Coord, Group: GCoord, Resource: inbox,
 		Args: fields(str("messageId")), Sig: SigNone, Rollback: CovNone}),
-	agentboxd(Op{Name: "bus.inbox.read", Desc: "Read your inbox. Tainted messages taint this task first.", Class: Read, Group: GCoord, Resource: inbox,
-		Sig: SigNone, Rollback: CovNA}),
+	agentboxd(Op{Name: "bus.inbox.read", Desc: "Read your inbox. Tainted messages taint this task first, so a clean task skips them unless it passes raise: true.",
+		Class: Read, Group: GCoord, Resource: inbox, Args: fields(flag("raise").opt()), Sig: SigNone, Rollback: CovNA}),
 	coord("bus.lease.acquire", "Acquire an advisory lease (repo:<p>:main).", lease, "resource", str("resource"), num("ttlMs")),
 	coord("bus.lease.heartbeat", "Extend a lease you hold.", lease, "resource", str("resource"), num("epoch"), num("ttlMs")),
 	coord("bus.lease.release", "Release a lease you hold.", lease, "resource", str("resource"), num("epoch")),
@@ -197,8 +197,9 @@ var Registry = withAskFields([]Op{
 		o.Rootd = true // rootd records the delegation capability at a skills: claim (§7)
 		return o
 	}(),
-	agentboxd(Op{Name: "bus.task.get", Desc: "Get a task you execute or originated. A tainted child result taints this task first.", Class: Read,
-		Group: GCoord, Resource: task, ResourceFrom: "taskId", Args: fields(str("taskId")), Sig: SigNone, Rollback: CovNA}),
+	agentboxd(Op{Name: "bus.task.get", Desc: "Get a task you execute or originated. A tainted child result taints this task first, so a clean task " +
+		"skips it unless it passes raise: true.", Class: Read, Group: GCoord, Resource: task, ResourceFrom: "taskId",
+		Args: fields(str("taskId"), flag("raise").opt()), Sig: SigNone, Rollback: CovNA}),
 	func() Op {
 		o := coord("bus.task.send", "Delegate a task to an agent (to) or to the skills board (skills).", []string{"Agent"}, "to",
 			str("to").opt(), list("skills").opt(), obj("message"), num("deadline").opt(), num("asks").opt())
@@ -231,7 +232,8 @@ var Registry = withAskFields([]Op{
 	agentboxd(Op{Name: "memory.forget", Desc: "Forget a fact you could read now.", Class: Agentboxd, Group: GSideEffect, Resource: mscope, ResourceFrom: "factId",
 		Args: fields(str("factId")), Bound: []string{"fact ID"}, Sig: SigTainted, Rollback: CovLogical, Reversible: true, WorkspaceBindable: true}),
 	admin("memory.purge", SigAlways, str("factId")).signed(CovNone, "fact ID", "body hash"),
-	agentboxd(rd("memory.read", "Read facts from a memory scope. Tainted facts taint this task first.", mscope, "scope", str("scope"), str("query").opt())),
+	agentboxd(rd("memory.read", "Read facts from a memory scope. Tainted facts taint this task first, so a clean task skips them unless it passes "+
+		"raise: true.", mscope, "scope", str("scope"), str("query").opt(), flag("raise").opt())),
 	admin("memory.review", SigAlways, str("factId"), str("decision"), str("bodyHash")).signed(CovNone, "fact ID", "body hash"),
 	agentboxd(Op{Name: "memory.write", Desc: "Write a fact to a memory scope.", Class: Agentboxd, Group: GSideEffect, Resource: mscope, ResourceFrom: "scope",
 		Args: fields(str("scope"), str("title").hash(), str("body").hash(), num("ttlDays").opt()), Bound: []string{"body hash"},
