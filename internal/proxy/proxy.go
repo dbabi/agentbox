@@ -48,6 +48,15 @@ type Server struct {
 	Cache interface {
 		Serve(w io.Writer, task, agent string, req *http.Request)
 	}
+
+	mu      sync.Mutex
+	tunnels map[net.Conn]tunnelOf // each open tunnel's task end, for Recheck
+}
+
+// tunnelOf is what Recheck needs of an open tunnel: its task, the task's agent and the CONNECT's entry.
+type tunnelOf struct {
+	task, agent string
+	e           resolve.Entry
 }
 
 // MaxConns is how many connections, so tunnels, one task's proxy.sock serves at once. §2.1's 8 for a per-task socket
@@ -64,6 +73,9 @@ const (
 
 // headTimeout is how long a request head may take to arrive, the keys broker's (#115); a var for tests.
 var headTimeout = 10 * time.Second
+
+// RecheckEvery is how often agentbox-proxy runs Recheck.
+const RecheckEvery = 5 * time.Second
 
 // Serve answers one connection on task's proxy.sock: one request, then a tunnel or a refusal.
 func (s *Server) Serve(task, agent string, c net.Conn) {
@@ -123,12 +135,38 @@ func (s *Server) Serve(task, agent string, c net.Conn) {
 		return
 	}
 	log.Printf("task %s CONNECT %s: tunnel to %s", task, e, up.RemoteAddr())
+	s.mu.Lock()
+	if s.tunnels == nil {
+		s.tunnels = map[net.Conn]tunnelOf{}
+	}
+	s.tunnels[c] = tunnelOf{task, agent, e}
+	s.mu.Unlock()
+	defer func() { s.mu.Lock(); delete(s.tunnels, c); s.mu.Unlock() }()
 	if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		return
 	}
 	lr.N = 1<<63 - 1 // the head limit is lifted: from here on these are tunnel bytes
 	sent, got := tunnel(c, br, up)
 	log.Printf("task %s CONNECT %s: tunnel closed, %d bytes up, %d down", task, e, sent, got)
+}
+
+// Recheck closes each open tunnel whose agent's lists no longer allow its entry. rootd's refill cuts an entry's flows
+// only once no list names it (Appendix B), so without this an agent whose list drops an entry that another agent's
+// list still names keeps its tunnels to it. Lists that don't load allow nothing, as at step 1.
+func (s *Server) Recheck() {
+	l, err := resolve.LoadLists(s.Egress)
+	if err != nil {
+		log.Printf("recheck: allowlists: %v: every tunnel closes", err)
+		l = &resolve.Lists{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c, t := range s.tunnels {
+		if !l.Allowed("proxy", t.agent, t.e) {
+			log.Printf("task %s CONNECT %s: agent %s's lists no longer allow it: the tunnel closes", t.task, t.e, t.agent)
+			c.Close()
+		}
+	}
 }
 
 // check is §6.2 step 1, before any rootd call: the CONNECT target canonicalized, the LLM vendor list, an attach

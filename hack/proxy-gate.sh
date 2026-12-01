@@ -30,8 +30,9 @@
 #          one; each refusal is the proxy's DENY record under the denial id the task got (#284): the 8 raw-IP CONNECTs
 #          share one, and the task's end sends their count; auditd down gives 503 AUDIT_UNAVAILABLE and the registry
 #          gets no request; the per-agent list; the LLM vendor and deputy hosts; plain HTTP; a proxy restart and a
-#          crash mid-task rebind the task's socket; revoke cuts a live tunnel; the socket modes and peer checks; no
-#          proxy nft drop from any task's traffic.
+#          crash mid-task rebind the task's socket; revoke cuts a live tunnel; an agent whose own list drops an entry
+#          that the other agent's list still names loses its live tunnel to it within 7 s, and the other agent keeps
+#          its own (#365); the socket modes and peer checks; no proxy nft drop from any task's traffic.
 # PASS/FAIL lines go to .vm/proxy-gate.txt, command output to .vm/proxy-gate.log, the registry's log to
 # .vm/proxy-gate-registry.log; exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -563,6 +564,41 @@ check "revoke{task} on svc-proxy.sock (rootd's call): the proxy cuts the task's 
   [ "$rv" = "{\"ok\":true}" ] && [ $((tr1 - tr0)) -le 5 ] && rlog | grep -q " done .* /slow 200$" &&
   grep -q "^slow rc=[1-9][0-9]* s=[0-9]* " $G/revoke.out && [ "$(sed -n "s/^slow rc=[0-9]* s=\([0-9]*\) .*/\1/p" $G/revoke.out)" -lt 40 ]'
 check "  ... its proxy.sock is gone, and its next CONNECT gets the forwarder's 503 BROKER_UNAVAILABLE" 'grep -qx "after 503" $G/revoke.out'
+
+# --- an agent whose list drops an entry that another agent's list still names loses its tunnels (#365) ---
+# reg.gate.test moves from common.list to both agents' own lists. rootd keeps its answers while any list names it, so
+# only the proxy's recheck, every 5 s, can cut $PA's tunnel once $PA's list drops it. The edits are renames: a list
+# read half-written allows nothing
+echo reg.gate.test:443 > $E/$PB.list && chmod 0644 $E/$PB.list
+{ cat $E/$PA.list; echo reg.gate.test:443; } > $E/.pg-pa && chmod 0644 $E/.pg-pa && mv $E/.pg-pa $E/$PA.list
+check "#365 setup: reg.gate.test:443 is on both agents' own lists, and egress remove takes it off common.list" '
+  $B egress remove --svc proxy --entry reg.gate.test:443 >/dev/null && ! grep -qx reg.gate.test:443 $E/common.list'
+cat > $WS/$PA/.pg/lost.sh <<'SH'
+cd /workspace/.pg
+t0=$(date +%s); curl -sS -m 90 --cacert ca.pem -o /tmp/slow https://reg.gate.test/slow; r=$?; echo "slow rc=$r s=$(( $(date +%s) - t0 )) bytes=$(wc -c < /tmp/slow)"
+SH
+cp $WS/$PA/.pg/lost.sh $WS/$PB/.pg/lost.sh
+chown -R ag-$PA:ag-$PA $WS/$PA/.pg; chown -R ag-$PB:ag-$PB $WS/$PB/.pg
+lm=$(rmark)
+task $PA "sh .pg/lost.sh" lostA > $G/lostA.out 2>&1 &
+ta=$!
+task $PB "sh .pg/lost.sh" lostB > $G/lostB.out 2>&1 &
+tb=$!
+for i in $(seq 1800); do [ "$(rsince $lm req | grep -c " GET /slow$")" -ge 2 ] && break; sleep 0.1; done
+sleep 2
+grep -vx reg.gate.test:443 $E/$PA.list > $E/.pg-pa; chmod 0644 $E/.pg-pa; mv $E/.pg-pa $E/$PA.list
+lc0=$(date +%s)
+for i in $(seq 150); do [ "$(rsince $lm done | grep -c " /slow 200$")" -ge 1 ] && break; sleep 0.1; done
+lc1=$(date +%s)
+wait $ta; wait $tb; cat $G/lostA.out $G/lostB.out
+check "#365: dropping reg.gate.test:443 from $PA's list cuts $PA's live tunnel within 7 s, by the proxy's recheck" '
+  [ $((lc1 - lc0)) -le 7 ] && grep -q "^slow rc=[1-9][0-9]* " $G/lostA.out &&
+  journalctl -b -u agentbox-proxy.service -o cat | grep -q "^task $(cat $G/lostA) CONNECT reg.gate.test:443: agent $PA.s lists no longer allow it: the tunnel closes$"'
+check "  ... while $PB, whose list still names it, keeps its tunnel to the end of its minute-long download" '
+  grep -qx "slow rc=0 s=[0-9]* bytes=120" $G/lostB.out && ! journalctl -b -u agentbox-proxy.service -o cat | grep -q "^task $(cat $G/lostB) CONNECT .*: the tunnel closes$"'
+check "  ... and egress allow puts reg.gate.test:443 back on common.list" '
+  $B egress allow --svc proxy --entry reg.gate.test:443 >/dev/null && grep -qx reg.gate.test:443 $E/common.list'
+rm -f $E/$PB.list
 
 # --- the task's proxy socket at its caps (#115, #285): the head caps, 64 tunnels, a 65th straight and through the forwarder ---
 cat > $WS/$PA/.pg/caps.py <<'PY'

@@ -103,8 +103,13 @@ type taskState struct {
 	mu     sync.Mutex
 	bytes  int64 // with files: the task's stored fills and what its fills in flight hold (hold)
 	files  int
+	failed int // the task's failed fills: the first maxFailRecords sent a record each
 	client *http.Client
 }
+
+// maxFailRecords is how many failed fills of one task get a record each. A task can fail fills as fast as it asks, so
+// past it they only count, and the task's revoke sends the count, as DENY records do (§9).
+const maxFailRecords = 500
 
 // New returns a cache over cfg.
 func New(cfg Config) *Cache {
@@ -241,18 +246,20 @@ func (c *Cache) serveHit(w io.Writer, s *store, f gomodfilter.File) bool {
 	return true
 }
 
-// fill makes one key's fill happen once per agent at a time: a concurrent miss of the same key waits for it.
+// fill makes one key's fill happen once per agent at a time: a concurrent miss of the same key waits for it, and a
+// fill that fails sends its record.
 func (c *Cache) fill(ts *taskState, task string, s *store, f gomodfilter.File) error {
 	key := f.Key()
 	s.mu.Lock()
 	if s.stopped || s.purging {
 		s.mu.Unlock()
+		c.failed(ts, task, s.agent, key, "stopped")
 		return errStopped
 	}
 	if fl := s.fills[key]; fl != nil {
 		s.mu.Unlock()
 		<-fl.done
-		return fl.err
+		return fl.err // the filling miss sent the record
 	}
 	fl := &fill{done: make(chan struct{})}
 	s.fills[key] = fl
@@ -271,16 +278,47 @@ func (c *Cache) fill(ts *taskState, task string, s *store, f gomodfilter.File) e
 	stop := context.AfterFunc(sctx, cancel) // a purge cancels it too
 	defer stop()
 	fl.err = c.doFill(ctx, ts, task, s, gen, f)
+	if fl.err != nil {
+		why := "internal" // the limits, the store's files or the fill record's ACK
+		for e, r := range reasons {
+			if errors.Is(fl.err, e) {
+				why = r
+			}
+		}
+		if ctx.Err() != nil { // the task's revoke or a purge cancelled it, whatever failed then
+			why = "gone"
+		}
+		c.failed(ts, task, s.agent, key, why)
+	}
 	return fl.err
 }
 
+// failed is §6.2 Fill's audit of a failure: a best-effort CACHE record with result failed and why, while the task has
+// sent fewer than maxFailRecords.
+func (c *Cache) failed(ts *taskState, task, agent, key, why string) {
+	ts.mu.Lock()
+	ts.failed++
+	n := ts.failed
+	ts.mu.Unlock()
+	if n <= maxFailRecords {
+		c.record(agent, map[string]any{"event": "fill", "task": task, "key": key, "result": "failed", "reason": why})
+	}
+}
+
 var (
-	errStopped = errors.New("fills stopped for this agent (sumdb_security) or a purge is running")
-	errCap     = errors.New("over a fill cap")
-	errReserve = errors.New("pool free space at or below disk.reserve_bytes")
-	errBusy    = errors.New("no fill slot within the wait")
-	errGone    = errors.New("the task or the store changed during the fill")
+	errStopped  = errors.New("fills stopped for this agent (sumdb_security) or a purge is running")
+	errCap      = errors.New("over a fill cap")
+	errReserve  = errors.New("pool free space at or below disk.reserve_bytes")
+	errBusy     = errors.New("no fill slot within the wait")
+	errGone     = errors.New("the task or the store changed during the fill")
+	errDownload = errors.New("download")
+	errLookup   = errors.New("checksum database")
+	errMismatch = errors.New("sum_mismatch")
 )
+
+// reasons are a failed fill's record reasons, by the error that ended it.
+var reasons = map[error]string{errStopped: "stopped", errCap: "cap", errReserve: "reserve", errBusy: "busy",
+	errGone: "gone", errDownload: "download", errLookup: "lookup", errMismatch: "sum_mismatch"}
 
 // doFill is §6.2 Fill: preconditions, the download into tmp/, the checksum database check, then the blob, its audit
 // record's ACK, and the row, but only while the filling task is registered and no purge ran.
@@ -324,7 +362,7 @@ func (c *Cache) doFill(ctx context.Context, ts *taskState, task string, s *store
 	client := c.client(ts, task)
 	resp, size, err := get(ctx, client, "https://"+Upstream+f.Escaped(), max)
 	if err != nil {
-		return fmt.Errorf("download: %w", err)
+		return fmt.Errorf("%w: %w", errDownload, err)
 	}
 	defer resp.Body.Close()
 	// the caps and the eviction count the file before its first byte: after budget.set lowers
@@ -350,7 +388,7 @@ func (c *Cache) doFill(ctx context.Context, ts *taskState, task string, s *store
 	n, digest, err := save(tmp, resp.Body, max)
 	resp.Body.Close()
 	if err != nil {
-		return fmt.Errorf("download: %w", err)
+		return fmt.Errorf("%w: %w", errDownload, err)
 	}
 	h1, err := c.lookup(ctx, s, client, f)
 	if err != nil {
@@ -359,7 +397,7 @@ func (c *Cache) doFill(ctx context.Context, ts *taskState, task string, s *store
 	if got, err := hash(f, tmp.Name()); err != nil || got != h1 {
 		c.record(s.agent, map[string]any{"event": "sum_mismatch", "task": task, "key": f.Key(), "sha256": digest, "h1": h1, "bytes": n})
 		c.alert(s.agent, "sum_mismatch")
-		return fmt.Errorf("sum_mismatch: %s, want %s: %v", got, h1, err)
+		return fmt.Errorf("%w: %s, want %s: %v", errMismatch, got, h1, err)
 	}
 	// again for the real size and the store as other fills left it; overhead counts the file, in tmp/ until the rename
 	if err := s.makeRoom(0, lim.AgentMaxBytes); err != nil {
@@ -561,14 +599,14 @@ func (c *Cache) lookup(ctx context.Context, s *store, client *http.Client, f gom
 		return "", errStopped
 	}
 	if err != nil {
-		return "", fmt.Errorf("checksum database: %w", err) // a version the log doesn't hold: a plain 404
+		return "", fmt.Errorf("%w: %w", errLookup, err) // a version the log doesn't hold: a plain 404
 	}
 	for _, l := range lines {
 		if fs := strings.Fields(l); len(fs) == 3 && fs[0] == f.Path && fs[1] == vers && strings.HasPrefix(fs[2], "h1:") {
 			return fs[2], nil
 		}
 	}
-	return "", fmt.Errorf("checksum database: no h1 line for %s %s", f.Path, vers)
+	return "", fmt.Errorf("%w: no h1 line for %s %s", errLookup, f.Path, vers)
 }
 
 // hash is the go command's own hash of a downloaded file: a .zip must pass zip.CheckZip and HashZip; a .mod is hashed
@@ -594,6 +632,7 @@ func (c *Cache) record(agent string, rec map[string]any) {
 func (c *Cache) alert(agent, reason string) { go c.cfg.Alert(agent, reason) }
 
 // Revoke ends task's state: its fills in flight are cancelled (they insert no row) and its upstream connections close.
+// If its failed fills passed maxFailRecords, one fill_flood record counts the rest.
 func (c *Cache) Revoke(task string) {
 	c.mu.Lock()
 	ts := c.tasks[task]
@@ -607,7 +646,11 @@ func (c *Cache) Revoke(task string) {
 	if ts.client != nil {
 		ts.client.CloseIdleConnections()
 	}
+	skipped := ts.failed - maxFailRecords
 	ts.mu.Unlock()
+	if skipped > 0 { // a revoke never waits on auditd
+		go c.record(ts.agent, map[string]any{"event": "fill_flood", "task": task, "count": skipped})
+	}
 }
 
 // Purge is cache.purge{agent} (§6.2): it cancels the agent's fills in flight, waits for them to stop, then deletes the

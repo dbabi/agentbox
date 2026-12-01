@@ -32,10 +32,11 @@
 #          @latest and .info never reach go; a withdrawn version gets 404. #115: a cold go mod download with
 #          GOMAXPROCS=128 fills every file through the cache, and the proxy refuses none of its connections. A-G9:
 #          another agent's miss is its own upstream fetch and touches nothing of the first agent's store. A-G10: the
-#          task file and byte caps, the day cap and the disk reserve stop fills while go still works; six misses at once
-#          fill no more than the file cap; eviction keeps the store under its limit and the newest entries; a write past
-#          the kernel limit as agentbox-proxy gets EDQUOT; after budget.set lowers the limit below what the store holds,
-#          the next miss evicts and fills; budget.set reaches the running proxy. A-G11: no request naming a GOPRIVATE
+#          task file and byte caps, the day cap and the disk reserve stop fills while go still works, and a fill that
+#          a task cap or the reserve stopped is a failed fill record with that reason; six misses at once fill no more
+#          than the file cap; eviction keeps the store under its limit and the newest entries; a write past the kernel
+#          limit as agentbox-proxy gets EDQUOT; after budget.set lowers the limit below what the store holds, the next
+#          miss evicts and fills; budget.set reaches the running proxy. A-G11: no request naming a GOPRIVATE
 #          path reaches the cache path, the checksum client or the upstream. A-G12: agent.remove deletes the store;
 #          cache.purge empties one agent's only; a proxy killed mid-fill leaves no temp file, orphan blob or row without
 #          blob; a revoked task's fill inserts no row. A-G13: agentboxd, auditd, the proxy, keys and git run one more
@@ -287,8 +288,8 @@ for i in $(seq 50); do pj | grep -q "^task $T2 CONNECT proxy.golang.org:443: tun
 pj | grep "^task $T2 " | grep -v '^task [^ ]* GET "/_cache/' || :
 check "A-G4 a 64-module fixture: both tasks pass go test" 'grep -q "^ok[[:space:]]*example.com/fx" $G/w1 && grep -q "^ok[[:space:]]*example.com/fx" $G/w2'
 check "A-G4 the first task's fills: one ACKed fill record per file (64 .mod, 64 .zip)" '
-  [ "$(arec CACHE event=fill task=$T1 | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.mod\"")" = 64 ] &&
-  [ "$(arec CACHE event=fill task=$T1 | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.zip\"")" = 64 ]'
+  [ "$(arec CACHE event=fill result=stored task=$T1 | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.mod\"")" = 64 ] &&
+  [ "$(arec CACHE event=fill result=stored task=$T1 | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.zip\"")" = 64 ]'
 check "A-G4 the second task opens exactly one CONNECT to proxy.golang.org (the live-check tunnel), under 2 MiB down, and fills nothing" '
   [ "$(pj | grep -c "^task $T2 CONNECT proxy.golang.org:443: tunnel to $PUB:443$")" = 1 ] && [ "$(pj | grep -c "^task $T2 CONNECT ")" = 2 ] &&
   down=$(pj | sed -n "s/^task $T2 CONNECT proxy.golang.org:443: tunnel closed, [0-9]* bytes up, \([0-9]*\) down$/\1/p") &&
@@ -444,8 +445,8 @@ ctl "slow?ms=300&rate=2000000"
 task $A1 'cd fx && GOMAXPROCS=128 go mod download && echo filled' > $G/c128 2>&1; T=$(cat $G/last); cat $G/c128
 ctl "slow?ms=0&rate=0"
 check "#115 a cold go mod download with GOMAXPROCS=128 passes, each file filled through the cache (64 .mod, 64 .zip), and the proxy refuses no connection" '
-  grep -qx filled $G/c128 && [ "$(arec CACHE event=fill task=$T | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.mod\"")" = 64 ] &&
-  [ "$(arec CACHE event=fill task=$T | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.zip\"")" = 64 ] &&
+  grep -qx filled $G/c128 && [ "$(arec CACHE event=fill result=stored task=$T | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.mod\"")" = 64 ] &&
+  [ "$(arec CACHE event=fill result=stored task=$T | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.zip\"")" = 64 ] &&
   [ -z "$(pj | grep "^DENY by=proxy task=$T " | grep "what=connections")" ]'
 # (c): one byte of a blob alone
 python3 - "$C/$A1" <<'PY'
@@ -459,7 +460,7 @@ PY
 task $A1 'cd fx && go clean -modcache && go test ./... 2>&1' > $G/c8; T=$(cat $G/last)
 check "A-G8 (c) one flipped byte in a blob: the entry is deleted and filled again, and the task passes" '
   grep -q "^ok[[:space:]]*example.com/fx" $G/c8 && arec CACHE event=blob_corrupt agent=$A1 | grep -q "example.com/w/m07@v1.0.0.zip" &&
-  arec CACHE event=fill task=$T | grep -q "example.com/w/m07@v1.0.0.zip"'
+  arec CACHE event=fill result=stored task=$T | grep -q "example.com/w/m07@v1.0.0.zip"'
 mkdir -p $WS/$A1/mg && printf 'module example.com/mg\n\ngo 1.21\n' > $WS/$A1/mg/go.mod && printf 'package mg\n\nimport _ "example.com/m"\n' > $WS/$A1/mg/mg.go && chown -R ag-$A1:ag-$A1 $WS/$A1/mg
 task $A1 'cp -r /workspace/mg /tmp/mg && cd /tmp/mg && export GOSUMDB=$(cat /workspace/.vkey) GOPROXY=https://proxy.golang.org,direct; go list -m -json example.com/m@v1.1.0 | grep -E "\"(Version|Time)\""; go get example.com/m 2>&1 | tail -1' > $G/d0
 testbuild -hostile
@@ -484,7 +485,7 @@ wp=$!; sleep 1
 task $A2 't0=$(date +%s%N); curl -sf -o /dev/null http://127.0.0.1:8083/example.com/w/m01/@v/v1.0.0.zip; echo ms=$(( ($(date +%s%N)-t0)/1000000 ))' > $G/i9; T=$(cat $G/last)
 wait $wp; cat $G/watch $G/i9
 check "A-G9 agent $A2's miss of a module only $A1 holds is a real upstream fetch under $A2, as slow as a cold fill, and touches nothing of $A1's store" '
-  arec CACHE event=fill agent=$A2 task=$T | grep -q "example.com/w/m01@v1.0.0.zip" && uplog | grep -qx "GET /example.com/w/m01/@v/v1.0.0.zip" &&
+  arec CACHE event=fill result=stored agent=$A2 task=$T | grep -q "example.com/w/m01@v1.0.0.zip" && uplog | grep -qx "GET /example.com/w/m01/@v/v1.0.0.zip" &&
   grep -qx "events 0" $G/watch && [ "$(sed -n "s/^ms=//p" $G/i9)" -ge 300 ]'
 ctl "slow?ms=0&rate=0"
 
@@ -542,25 +543,31 @@ proxyup; P0=$(systemctl show -P MainPID agentbox-proxy.service)
 printf 'cache.task_fill_max_files = 3\n' | $B budget set >/dev/null
 task $A5 'for i in $(seq -w 41 46); do curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/example.com/w/m$i/@v/v1.0.0.mod; done' > $G/c10; T=$(cat $G/last); cat $G/c10
 check "A-G10 past cache.task_fill_max_files (3) new misses get 404, with no proxy restart since budget.set" '[ "$(head -3 $G/c10 | grep -cx 200)" = 3 ] && [ "$(tail -3 $G/c10 | grep -cx 404)" = 3 ] &&
-  [ "$(arec CACHE event=fill task=$T | wc -l)" = 3 ] && [ "$(systemctl show -P MainPID agentbox-proxy.service)" = "$P0" ]'
+  [ "$(arec CACHE event=fill result=stored task=$T | wc -l)" = 3 ] && [ "$(systemctl show -P MainPID agentbox-proxy.service)" = "$P0" ]'
+check "  ... and each of the three refused fills is a failed fill record in the audit log, reason cap (#365)" '
+  [ "$(arec CACHE event=fill result=failed reason=cap agent=$A5 task=$T producer=proxy | grep -c "\"key\": \"go:example.com/w/m4[456]@v1.0.0.mod\"")" = 3 ]'
 # the caps count the fills in flight (#365): six misses at once, with the upstream slowed so all six are in flight
 ctl "slow?ms=300&rate=0"
 task $A5 'for i in $(seq 52 57); do curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/example.com/w/m$i/@v/v1.0.0.mod & done; wait' > $G/c10p; T=$(cat $G/last); cat $G/c10p
 ctl "slow?ms=0&rate=0"
 check "A-G10 six misses at once past cache.task_fill_max_files (3): three fill, three get 404" '[ "$(grep -cx 200 $G/c10p)" = 3 ] &&
-  [ "$(grep -cx 404 $G/c10p)" = 3 ] && [ "$(arec CACHE event=fill task=$T | wc -l)" = 3 ]'
+  [ "$(grep -cx 404 $G/c10p)" = 3 ] && [ "$(arec CACHE event=fill result=stored task=$T | wc -l)" = 3 ] &&
+  [ "$(arec CACHE event=fill result=failed reason=cap task=$T | wc -l)" = 3 ]'
 cp -r $K/fixture $WS/$A5/fx && chown -R ag-$A5:ag-$A5 $WS/$A5/fx
 check "  ... and go test still passes, over CONNECT" 'task $A5 "cd fx && go test ./... 2>&1" | grep -q "^ok[[:space:]]*example.com/fx"'
 # the byte cap (#317): a task's first fill may pass it, and none after; two modules no earlier check stored for this agent
 printf 'cache.task_fill_max_bytes = 1\n' | $B budget set >/dev/null
 task $A5 'for p in example.com/inc/@v/v2.0.0+incompatible.mod example.com/pseudo/@v/v0.0.0-20260101000000-abcdefabcdef.mod; do curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/$p; done' > $G/c10b; T=$(cat $G/last); cat $G/c10b
 check "A-G10 past cache.task_fill_max_bytes (1 byte) the task's next miss gets 404, with no proxy restart since budget.set" '[ "$(tr "\n" " " < $G/c10b)" = "200 404 " ] &&
-  [ "$(arec CACHE event=fill task=$T | wc -l)" = 1 ] && [ "$(systemctl show -P MainPID agentbox-proxy.service)" = "$P0" ]'
+  [ "$(arec CACHE event=fill result=stored task=$T | wc -l)" = 1 ] && [ "$(arec CACHE event=fill result=failed reason=cap task=$T | wc -l)" = 1 ] &&
+  [ "$(systemctl show -P MainPID agentbox-proxy.service)" = "$P0" ]'
 check "  ... and go test still passes, over CONNECT" 'task $A5 "cd fx && go test ./... 2>&1" | grep -q "^ok[[:space:]]*example.com/fx"'
 printf 'cache.agent_fill_day_bytes = 1\n' | $B budget set >/dev/null
 check "A-G10 past the agent's cache.agent_fill_day_bytes, a miss gets 404" 'task $A5 "curl -s -o /dev/null -w \"%{http_code}\n\" http://127.0.0.1:8083/example.com/w/m50/@v/v1.0.0.zip" | grep -qx 404'
 printf 'disk.reserve_bytes = 1125899906842624\n' | $B budget set >/dev/null
-check "A-G10 below disk.reserve_bytes, nothing fills" 'task $A4 "curl -s -o /dev/null -w \"%{http_code}\n\" http://127.0.0.1:8083/example.com/w/m51/@v/v1.0.0.zip" | grep -qx 404'
+check "A-G10 below disk.reserve_bytes, nothing fills, and the miss is a failed fill record, reason reserve" '
+  task $A4 "curl -s -o /dev/null -w \"%{http_code}\n\" http://127.0.0.1:8083/example.com/w/m51/@v/v1.0.0.zip" | grep -qx 404 &&
+  arec CACHE event=fill result=failed reason=reserve task=$(cat $G/last) | grep -q "\"key\": \"go:example.com/w/m51@v1.0.0.zip\""'
 printf 'cache.agent_max_bytes = 4194304\n' | $B budget set >/dev/null
 check "A-G10 budget.set re-applies cache.agent_max_bytes to each store's qgroup" 'id=$(btrfs inspect-internal rootid $C/$A4) &&
   btrfs --format=json qgroup show -e /var/lib/agentbox | python3 -c "import json,sys; q={r[\"qgroupid\"]: r for r in json.load(sys.stdin)[\"qgroup-show\"]}[\"0/$id\"]; sys.exit(str(q[\"max_exclusive\"]) != \"4194304\")"'
@@ -579,7 +586,7 @@ sbytes() { python3 -c "import os; print(sum(os.path.getsize(os.path.join(d, f)) 
 u0=$(sbytes $A4); printf 'cache.agent_max_bytes = 2097152\n' | $B budget set >/dev/null
 task $A4 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/example.com/w/m01/@v/v1.0.0.zip' > $G/c10m; T=$(cat $G/last); echo "store $u0 bytes before"; cat $G/c10m
 check "A-G10 after budget.set lowers cache.agent_max_bytes below what the store holds, the next miss evicts, fills, and leaves the store under the new limit" '
-  [ "$u0" -gt 2097152 ] && grep -qx 200 $G/c10m && arec CACHE event=fill task=$T | grep -q "example.com/w/m01@v1.0.0.zip" &&
+  [ "$u0" -gt 2097152 ] && grep -qx 200 $G/c10m && arec CACHE event=fill result=stored task=$T | grep -q "example.com/w/m01@v1.0.0.zip" &&
   consistent $A4 && u=$(sbytes $A4) && echo "store $u bytes after" && [ "$u" -le 2097152 ]'
 : | $B budget set >/dev/null
 

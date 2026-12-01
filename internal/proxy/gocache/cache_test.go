@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -156,6 +157,17 @@ func (x *fixture) records(typ, event string) []map[string]any {
 	return r
 }
 
+// fills are the CACHE fill records with result result: stored, or failed.
+func (x *fixture) fills(result string) []map[string]any {
+	var r []map[string]any
+	for _, rec := range x.records("CACHE", "fill") {
+		if rec["result"] == result {
+			r = append(r, rec)
+		}
+	}
+	return r
+}
+
 func (x *fixture) moduleGets() int {
 	n := 0
 	for _, l := range x.up.Log() {
@@ -200,7 +212,7 @@ func TestFillAndHit(t *testing.T) {
 	if r := x.records("TAINT", ""); r[0]["subject"] != "task:T1" || r[0]["source"] != "cache:go" {
 		t.Fatalf("taint record %v", r[0])
 	}
-	fills := x.records("CACHE", "fill")
+	fills := x.fills("stored")
 	if len(fills) != 2 || fills[0]["key"] != "go:example.com/a@v1.0.0.mod" || fills[1]["agent"] != "ga" || fills[1]["task"] != "T1" {
 		t.Fatalf("fill records %v", fills)
 	}
@@ -299,7 +311,7 @@ func TestTaintFirst(t *testing.T) {
 	if n := len(x.records("TAINT", "")); n != 1 {
 		t.Errorf("%d taint records for 20 parallel first requests, want 1", n)
 	}
-	if n := len(x.records("CACHE", "fill")); n != 2 {
+	if n := len(x.fills("stored")); n != 2 {
 		t.Errorf("%d fills for 2 keys asked 10 times each, want 2", n)
 	}
 }
@@ -407,7 +419,7 @@ func TestMismatchAndCorrupt(t *testing.T) {
 	if st, _ := x.do(t, "T1", "ga", zipA); st != 404 {
 		t.Fatalf("an altered zip: %d", st)
 	}
-	if len(x.records("CACHE", "sum_mismatch")) != 1 || len(x.records("CACHE", "fill")) != 0 {
+	if len(x.records("CACHE", "sum_mismatch")) != 1 || len(x.fills("stored")) != 0 {
 		t.Fatalf("records %v", x.recs)
 	}
 	if rows, blobs := x.stats(t, "ga"); rows != 0 || blobs != 0 {
@@ -420,7 +432,7 @@ func TestMismatchAndCorrupt(t *testing.T) {
 	if st, _ := x.do(t, "T1", "ga", zipA); st != 200 {
 		t.Fatal(st)
 	}
-	d := x.records("CACHE", "fill")[0]["sha256"].(string)
+	d := x.fills("stored")[0]["sha256"].(string)
 	p := filepath.Join(x.root, "ga", blobsDir, d)
 	b, _ := os.ReadFile(p)
 	b[10] ^= 1
@@ -429,7 +441,7 @@ func TestMismatchAndCorrupt(t *testing.T) {
 	if st, got := x.do(t, "T2", "ga", zipA); st != 200 || !bytes.Equal(got, x.up.Zip("example.com/a", "v1.0.0")) {
 		t.Fatalf("after a flipped byte: %d", st)
 	}
-	if len(x.records("CACHE", "blob_corrupt")) != 1 || len(x.records("CACHE", "fill")) != 2 {
+	if len(x.records("CACHE", "blob_corrupt")) != 1 || len(x.fills("stored")) != 2 {
 		t.Fatalf("records %v", x.recs)
 	}
 	time.Sleep(10 * time.Millisecond) // alerts go out on their own goroutine
@@ -665,7 +677,7 @@ func TestConcurrentMissesShareTheCaps(t *testing.T) {
 				go func() { defer wg.Done(); x.do(t, tc.tasks[i%len(tc.tasks)], "ga", l) }()
 			}
 			wg.Wait()
-			fills := x.records("CACHE", "fill")
+			fills := x.fills("stored")
 			if len(fills) != 1 {
 				t.Fatalf("%d concurrent misses stored %d files past a cap of one, want 1", len(lines), len(fills))
 			}
@@ -860,5 +872,148 @@ func TestEvictionLimitsDontWrap(t *testing.T) {
 	}
 	if rows, blobs := x.stats(t, "ga"); rows != 2 || blobs != 2 {
 		t.Errorf("cache.max_idle_days = 1000000: %d rows and %d blobs left of 2", rows, blobs)
+	}
+}
+
+// §6.2 Fill and Audit: a fill that fails sends one best-effort CACHE fill record, result failed, with its task, its
+// key and why, and the task gets the bare 404 also when auditd refuses that record. A hit, and a miss that waited on
+// another miss's fill of its key, send none. A task can fail fills as fast as it asks, so past 500 its failures only
+// count, and its revoke sends one fill_flood record with the count.
+func TestFailedFillsAudited(t *testing.T) {
+	x := newFixture(t)
+	n := 0
+	want := func(task, key, reason string) {
+		t.Helper()
+		f := x.fills("failed")
+		if len(f) != n+1 {
+			t.Fatalf("%s: %d failed fill records, want %d: %v", reason, len(f), n+1, f)
+		}
+		n++
+		w := map[string]any{"type": "CACHE", "event": "fill", "agent": "ga", "task": task, "key": "go:" + key,
+			"result": "failed", "reason": reason}
+		if !reflect.DeepEqual(f[n-1], w) {
+			t.Errorf("the failed fill record %v, want %v", f[n-1], w)
+		}
+	}
+	miss := func(task, line string) {
+		t.Helper()
+		if st, _ := x.do(t, task, "ga", line); st != 404 {
+			t.Fatalf("%s: %d, want 404", line, st)
+		}
+	}
+	if st, _ := x.do(t, "T1", "ga", modA); st != 200 {
+		t.Fatal(st)
+	}
+	if st, _ := x.do(t, "T1", "ga", modA); st != 200 || len(x.fills("failed")) != 0 {
+		t.Fatalf("a fill and a hit: %d, records %v", st, x.recs)
+	}
+	miss("T1", "GET /_cache/go/example.com/a/@v/v1.9.0.zip") // upstream has no such version
+	want("T1", "example.com/a@v1.9.0.zip", "download")
+	x.up.Alter("example.com/a", "v1.0.0", "zip", true)
+	miss("T1", zipA)
+	want("T1", "example.com/a@v1.0.0.zip", "sum_mismatch")
+	x.up.Alter("example.com/a", "v1.0.0", "zip", false)
+	x.lim.TaskFillMaxFiles = 1
+	miss("T1", zipA)
+	want("T1", "example.com/a@v1.0.0.zip", "cap")
+	x.lim.TaskFillMaxFiles = 100
+	x.c.cfg.Free = func(string) (int64, error) { return 0, nil }
+	miss("T1", zipA)
+	want("T1", "example.com/a@v1.0.0.zip", "reserve")
+	x.c.cfg.Free = func(string) (int64, error) { return 100 << 30, nil }
+	limits := x.c.cfg.Limits
+	x.c.cfg.Limits = func() (Limits, error) { return Limits{}, errors.New("budgets.toml: line 3: bad value") }
+	miss("T1", zipA)
+	want("T1", "example.com/a@v1.0.0.zip", "internal")
+	x.c.cfg.Limits = limits
+
+	// two misses of one key at once: one fill and one record; a record auditd refuses still leaves a bare 404
+	x.up.Alter("example.com/a", "v1.1.0", "zip", true)
+	x.up.Slow(300*time.Millisecond, 0)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { miss("T1", zipA1) })
+	}
+	wg.Wait()
+	want("T1", "example.com/a@v1.1.0.zip", "sum_mismatch")
+	x.up.Slow(0, 0)
+	x.nack["CACHE"] = true
+	miss("T1", zipA1)
+	x.nack["CACHE"] = false
+	x.up.Alter("example.com/a", "v1.1.0", "zip", false)
+
+	// the task's revoke during the download
+	x.up.Slow(time.Second, 0)
+	done := make(chan int)
+	go func() { st, _ := x.do(t, "T2", "ga", zipA); done <- st }()
+	time.Sleep(300 * time.Millisecond)
+	x.mu.Lock()
+	x.live["T2"] = false
+	x.mu.Unlock()
+	x.c.Revoke("T2")
+	if st := <-done; st != 404 {
+		t.Fatalf("a revoked fill: %d", st)
+	}
+	want("T2", "example.com/a@v1.0.0.zip", "gone")
+	x.up.Slow(0, 0)
+
+	// an inconsistent checksum log stops the agent's fills: the one that found it, and the next one before any request
+	x.up.Fork()
+	miss("T1", "GET /_cache/go/example.com/b/@v/v1.0.0.mod")
+	want("T1", "example.com/b@v1.0.0.mod", "stopped")
+	miss("T1", "GET /_cache/go/example.com/b/@v/v1.1.0.mod")
+	want("T1", "example.com/b@v1.1.0.mod", "stopped")
+
+	// past 500 a task's failures only count; its revoke sends the count
+	for range 503 {
+		miss("T3", zipA)
+	}
+	if got := len(x.fills("failed")) - n; got != 500 {
+		t.Errorf("503 failures of one task sent %d records, want 500", got)
+	}
+	x.c.Revoke("T3")
+	w := map[string]any{"type": "CACHE", "event": "fill_flood", "agent": "ga", "task": "T3", "count": 3}
+	for i := 0; len(x.records("CACHE", "fill_flood")) == 0 && i < 200; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if f := x.records("CACHE", "fill_flood"); len(f) != 1 || !reflect.DeepEqual(f[0], w) {
+		t.Errorf("fill_flood records %v, want one %v", f, w)
+	}
+
+	// no fill slot within the wait
+	y := newFixture(t)
+	y.lim.Slots, y.lim.SlotWait = 1, 100*time.Millisecond // the store takes its slots when it opens
+	s, _ := y.c.store("ga")
+	y.up.Slow(time.Second, 0)
+	slow := make(chan int)
+	go func() { st, _ := y.do(t, "T1", "ga", zipA); slow <- st }()
+	for i := 0; len(s.slots) == 0; i++ {
+		if i == 200 {
+			t.Fatal("the slow fill never took the slot")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st, _ := y.do(t, "T1", "ga", modA); st != 404 {
+		t.Errorf("a fill with no slot within the wait: %d", st)
+	}
+	if st := <-slow; st != 200 {
+		t.Errorf("the slow fill: %d", st)
+	}
+	w = map[string]any{"type": "CACHE", "event": "fill", "agent": "ga", "task": "T1", "key": "go:example.com/a@v1.0.0.mod",
+		"result": "failed", "reason": "busy"}
+	if f := y.fills("failed"); len(f) != 1 || !reflect.DeepEqual(f[0], w) {
+		t.Errorf("failed fill records %v, want one %v", f, w)
+	}
+
+	// a checksum database lookup that fails (its notes don't verify with this key), in a store with no tree state yet
+	y.up.Slow(0, 0)
+	y.c.cfg.Key = SumKey
+	if st, _ := y.do(t, "T2", "gb", zipA1); st != 404 {
+		t.Errorf("a failed lookup: %d", st)
+	}
+	w = map[string]any{"type": "CACHE", "event": "fill", "agent": "gb", "task": "T2", "key": "go:example.com/a@v1.1.0.zip",
+		"result": "failed", "reason": "lookup"}
+	if f := y.fills("failed"); len(f) != 2 || !reflect.DeepEqual(f[1], w) {
+		t.Errorf("failed fill records %v, want %v last", f, w)
 	}
 }
