@@ -255,17 +255,47 @@ func TestMergeEffect(t *testing.T) {
 	markTainted(b.s.store, "claude/app", b.t.id, []string{"refs/heads/agent/claude/t"}, []string{tc}, 1)
 	gitIn(t, bare, "update-ref", "refs/heads/main", gitIn(t, w, "rev-parse", "HEAD"))
 	dst := gitIn(t, bare, "rev-parse", "refs/heads/main")
+	// auditd NACKs the merge's TAINT (F1.27): the merge fails, and main neither moves nor is recorded tainted
+	b.audit.set(func(m map[string]any) map[string]any {
+		if m["type"] == "TAINT" {
+			return map[string]any{"ok": false, "code": "AUDIT_UNAVAILABLE"}
+		}
+		return map[string]any{"ok": true}
+	}, 0)
+	r = merge(tc, dst)
+	refs, _ := taintedRefs(b.s.store, "claude/app")
+	if r["ok"] != false || r["failed"] != true || gitIn(t, bare, "rev-parse", "refs/heads/main") != dst || slices.Contains(refs, "refs/heads/main") {
+		t.Fatalf("a merge whose TAINT auditd NACKed: %v; main %s, tainted refs %v", r, gitIn(t, bare, "rev-parse", "refs/heads/main"), refs)
+	}
+	// ACKed, the TAINT comes while main is still at dst: no fetch sees the merged main untainted
+	var mu sync.Mutex
+	var atTaint []string // main's commit as auditd takes each TAINT
+	b.audit.set(func(m map[string]any) map[string]any {
+		if m["type"] == "TAINT" {
+			out, _ := gitTry(bare, nil, "rev-parse", "refs/heads/main")
+			mu.Lock()
+			atTaint = append(atTaint, strings.TrimSpace(out))
+			mu.Unlock()
+		}
+		return map[string]any{"ok": true}
+	}, 0)
 	r = merge(tc, dst)
 	out, _ := r["outputs"].(map[string]any)
 	if r["ok"] != true || out["tainted"] != true {
 		t.Fatalf("tainted merge: %v", r)
 	}
+	mu.Lock()
+	seen := fmt.Sprint(atTaint)
+	mu.Unlock()
+	if seen != "["+dst+"]" {
+		t.Fatalf("main at each TAINT: %s, want only %s, from before it moved", seen, dst)
+	}
 	parents := strings.Fields(gitIn(t, bare, "rev-list", "--parents", "-n", "1", "refs/heads/main"))
 	if len(parents) != 3 || parents[0] != out["oid"] || parents[1] != dst || parents[2] != tc {
 		t.Fatalf("merge commit %v", parents)
 	}
-	ta := b.audit.seen("type", "TAINT")
-	if len(ta) != 1 || ta[0]["subject"] != "ref:claude/app:refs/heads/main" {
+	ta := b.audit.seen("type", "TAINT") // the NACKed one, then this one
+	if len(ta) != 2 || ta[1]["subject"] != "ref:claude/app:refs/heads/main" || ta[1]["source"] != "merge:"+tc {
 		t.Fatalf("TAINT %v", ta)
 	}
 	if refs, _ := taintedRefs(b.s.store, "claude/app"); !strings.Contains(fmt.Sprint(refs), "refs/heads/main") {
@@ -282,6 +312,45 @@ func TestMergeEffect(t *testing.T) {
 	main := gitIn(t, bare, "rev-parse", "refs/heads/main")
 	if r := merge(k1, main); r["failed"] != true || gitIn(t, bare, "rev-parse", "refs/heads/main") != main {
 		t.Fatalf("conflicting merge: %v", r)
+	}
+}
+
+// srcTainted's two kinds of taint (§6.3 Merge taint, F1.27), each alone: a tainted commit the merge brings into main
+// that is not the source's tip, and a source at the tip of a ref a tainted push updated with no new commit. Either
+// taints main, with a TAINT; a clean source does neither.
+func TestMergeSrcTaint(t *testing.T) {
+	for _, c := range []struct {
+		label         string
+		ancestor, tip bool
+	}{{"clean", false, false}, {"a tainted ancestor", true, false}, {"the tip of a tainted ref", false, true}} {
+		b := newHTTPBox(t)
+		bare := Repo(b.s.Root, "claude", "app")
+		w := work(t, "a.txt", "a\n")
+		base := gitIn(t, w, "rev-parse", "HEAD")
+		gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/base")
+		gitIn(t, bare, "update-ref", "refs/heads/main", base)
+		mid := commit(t, w, "b.txt", "b\n")
+		src := commit(t, w, "c.txt", "c\n")
+		gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/x")
+		var refs, commits []string
+		if c.ancestor {
+			commits = []string{mid}
+		}
+		if c.tip {
+			refs = []string{"refs/heads/agent/claude/x"}
+		}
+		if err := markTainted(b.s.store, "claude/app", b.t.id, refs, commits, 1); err != nil {
+			t.Fatal(err)
+		}
+		r := execLine(b.s, map[string]any{"call": "exec", "id": ids.New(ids.Pending), "name": "repo.merge", "agent": "claude", "task": b.t.id,
+			"bound": Bound{Project: "app", SrcOID: src, DstOID: base}})
+		want, taints := c.ancestor || c.tip, len(b.audit.seen("type", "TAINT"))
+		out, _ := r["outputs"].(map[string]any)
+		mainRefs, _ := taintedRefs(b.s.store, "claude/app")
+		if r["ok"] != true || out["oid"] != src || out["tainted"] != want || (taints == 1) != want || taints > 1 ||
+			slices.Contains(mainRefs, "refs/heads/main") != want {
+			t.Errorf("%s: %v; %d TAINTs, tainted refs %v", c.label, r, taints, mainRefs)
+		}
 	}
 }
 

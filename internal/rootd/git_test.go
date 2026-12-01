@@ -34,9 +34,10 @@ type gitRig struct {
 	calls   []map[string]any
 	alerts  []string
 	gitFn   func(m map[string]any) (map[string]any, error)
-	node    string // what GitHub says the repo's node id is
-	vis     string // and its visibility
-	headOID string // the remote head ref, for gh.pr.create
+	node    string              // what GitHub says the repo's node id is
+	vis     string              // and its visibility
+	headOID string              // the remote head ref, for gh.pr.create
+	repos   map[string][]string // each project's commits in a branch of the agent's local repo, its tip first (F2.19)
 }
 
 const oidA, oidB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -47,7 +48,7 @@ func newGitRig(t *testing.T) *gitRig {
 	sig, miss, gap, retry := sigFloor, missFloor, reconcileGap, reconcileRetry
 	sigFloor, missFloor, reconcileGap, reconcileRetry = 0, 0, 0, 0
 	t.Cleanup(func() { sigFloor, missFloor, reconcileGap, reconcileRetry = sig, miss, gap, retry })
-	g := &gitRig{dir: t.TempDir(), node: "R_1", vis: "private", headOID: oidA}
+	g := &gitRig{dir: t.TempDir(), node: "R_1", vis: "private", headOID: oidA, repos: map[string][]string{"app": {oidA, oidB}}}
 	g.a = &audit.Server{Dir: g.dir, Seal: plainSeal{g.dir}, ReserveBytes: 1 << 20, Logf: t.Logf}
 	if err := g.a.Start(); err != nil {
 		t.Fatal(err)
@@ -118,7 +119,12 @@ func (g *gitRig) startTask(t *testing.T) (string, string) {
 func (g *gitRig) fakeGit(m map[string]any) (map[string]any, error) {
 	switch m["call"] {
 	case "repo.check":
-		return map[string]any{"ok": true, "exists": true, "contains": m["oid"] == oidA || m["oid"] == oidB, "tip": oidA}, nil
+		l, ok := g.repos[str(m, "project")]
+		rep := map[string]any{"ok": true, "exists": ok, "contains": ok && slices.Contains(l, str(m, "oid")), "tip": ""}
+		if len(l) > 0 {
+			rep["tip"] = l[0]
+		}
+		return rep, nil
 	case "remote.lookup":
 		return map[string]any{"ok": true, "nodeId": g.node, "visibility": g.vis}, nil
 	case "remote.ref":
@@ -222,6 +228,46 @@ func TestGitPushPendingFlow(t *testing.T) {
 			t.Errorf("%v: %s, want %s", c.args, d.Code, c.code)
 		}
 	}
+	// the OID is checked in the remote's own project's repo (F2.19): project app's commit through the agent's remote of
+	// project lib, and lib's through app's, are OID_NOT_IN_REMOTE_REPO; lib's own commit through lib's asks
+	oidD := strings.Repeat("d", 40)
+	g.repos["lib"] = []string{oidD}
+	g.s.db.Exec(`INSERT INTO remotes VALUES('lib','lib','claude','https://github.com/acme/lib','R_3','private',1)`)
+	for _, c := range []struct{ remote, oid, code string }{{"lib", oidA, "OID_NOT_IN_REMOTE_REPO"}, {"origin", oidD, "OID_NOT_IN_REMOTE_REPO"},
+		{"lib", oidD, "NEEDS_SIGNATURE"}} {
+		args := map[string]any{"remote": c.remote, "ref": "refs/heads/agent/claude/x", "oid": c.oid}
+		if d := denialOf(t, "repo.push", args, g.op("repo.push", args)); d.Code != c.code {
+			t.Errorf("%s's commit through %s: %s, want %s", c.oid[:1], c.remote, d.Code, c.code)
+		}
+	}
+}
+
+// gh.* writes are owner-scoped as repo.push is (§5.2, §5.6 leak rule 3): for each of gh.pr.create, gh.pr.comment and
+// gh.issue.comment, another agent's remote and a missing one get one NOT_FOUND_OR_NOT_OWNED, the same bytes apart from
+// the denial id. Neither makes an ask, asks agentbox-git anything or alerts.
+func TestGitGhWritesOwnerScoped(t *testing.T) {
+	g := newGitRig(t)
+	g.s.db.Exec(`INSERT INTO remotes VALUES('theirs','x','other','https://github.com/acme/x','R_2','private',1)`)
+	for _, op := range []string{"gh.pr.create", "gh.pr.comment", "gh.issue.comment"} {
+		var got []string
+		for _, r := range []string{"theirs", "nosuch"} {
+			args := map[string]any{"remote": r, "number": 7, "body": "b"}
+			if op == "gh.pr.create" {
+				args = map[string]any{"remote": r, "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"}
+			}
+			d := denialOf(t, op, args, g.op(op, args))
+			d.ID = "" // the one field that may differ
+			got = append(got, string(d.JSON()))
+		}
+		if !strings.Contains(got[0], `"code":"NOT_FOUND_OR_NOT_OWNED"`) || got[0] != got[1] {
+			t.Errorf("%s: another agent's remote gives %s, a missing one %s", op, got[0], got[1])
+		}
+	}
+	var rows int
+	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&rows)
+	if rows != 0 || len(g.calls) != 0 || len(g.alerts) != 0 {
+		t.Fatalf("misses made %d asks, %d agentbox-git calls, %d alerts", rows, len(g.calls), len(g.alerts))
+	}
 }
 
 // gh.* (§5.3, #105): the body gets the op marker before H; a body with the canary is refused with EXFIL_CANARY and
@@ -280,6 +326,20 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, "secret-github-text") ||
 		strings.Contains(ch, "LGTM") {
 		t.Fatalf("chain: %s", ch)
+	}
+	// the task asks again (F2.18): the stored REMOTE_REJECTED{not_found}, and no new ask; GitHub's text is in no byte of
+	// the reply
+	var rows int
+	g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=?`, g.task).Scan(&rows)
+	again := g.op("gh.pr.comment", ok)
+	if da := denialOf(t, "gh.pr.comment", ok, again); da.Code != "REMOTE_REJECTED" || da.What != "not_found" ||
+		strings.Contains(fmt.Sprint(again)+string(da.JSON()), "secret-github-text") {
+		t.Fatalf("a resubmission after GitHub refused: %v", again)
+	}
+	var after int
+	g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=?`, g.task).Scan(&after)
+	if after != rows {
+		t.Fatalf("the resubmission made %d asks", after-rows)
 	}
 	// the final row keeps the body only as a hash
 	g.s.db.QueryRow(`SELECT op FROM pending WHERE id=?`, d.ID).Scan(&op)
@@ -403,6 +463,19 @@ func TestGitRecheckAndCaps(t *testing.T) {
 		t.Fatalf("made public: %v", ap)
 	}
 	g.vis = "private"
+	// the remotes row replaced since the bind, as remote.set replaces it (F3.24): another URL, another node id, the other
+	// visibility. GitHub's answer still matches what was bound, so the row's own check refuses each, in a task of its own
+	for _, c := range []struct{ col, val string }{{"remote_url", "https://github.com/acme/other"}, {"gh_node_id", "R_9"}, {"visibility", "public"}} {
+		g.task, _ = g.startTask(t)
+		dr := denialOf(t, "repo.push", push, g.op("repo.push", push))
+		g.s.db.Exec(`UPDATE remotes SET `+c.col+`=? WHERE id='origin'`, c.val)
+		ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: dr.ID}, "boxadmin:admin")
+		g.s.db.Exec(`UPDATE remotes SET remote_url='https://github.com/acme/app', gh_node_id='R_1', visibility='private' WHERE id='origin'`)
+		if ap["reason"] != "STALE:remote_changed" || g.execs() != 0 {
+			t.Errorf("the row's %s replaced: %v, %d execs", c.col, ap, g.execs())
+		}
+	}
+	g.task = mine
 	pr := map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"}
 	dp := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
 	g.headOID = oidB

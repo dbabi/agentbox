@@ -29,6 +29,7 @@ wait_file() { i=0; while [ ! -e "$1" ]; do i=$((i+1)); [ $i -lt $(( $2 * 5 )) ] 
 # pnd FILE: the pending id of a NEEDS_SIGNATURE reply; code FILE: the code of a denial reply
 pnd() { grep -o '"id":"pnd_[0-9A-Z]*"' "$1" | head -1 | cut -d'"' -f4; }
 code() { grep -o '"code":"[A-Z_]*"' "$1" | head -1 | cut -d'"' -f4; }
+dn() { grep -o '"id":"dn_[0-9A-Z]*"' "$1" | head -1 | cut -d'"' -f4; }
 # drops: the packets of every nft output rule that drops traffic of agentbox-git, alone or with the other brokers
 drops() { nft -j list chain inet agentbox output | python3 -c '
 import json,sys,pwd
@@ -108,10 +109,11 @@ systemctl daemon-reload && systemctl restart agentboxd.service
 check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
 check "remote.set reads the node id and visibility from GitHub and makes the local repo; an off-GitHub URL is refused" '
   $B remote set --id gg-origin --agent gg --project app --url https://github.com/acme/app &&
+  $B remote set --id gg-lib --agent gg --project lib --url https://github.com/acme/other &&
   $B remote set --id gt-origin --agent gt --project app --url https://github.com/acme/app.git &&
   $B remote set --id go-origin --agent go --project other --url https://github.com/acme/other &&
   $B remote set --id gr-origin --agent gr --project app --url https://github.com/acme/app &&
-  $B remote list --agent gg | grep -q "\"gh_node_id\":\"R_kgDOGateApp\",\"visibility\":\"private\"" && [ -f $GIT/gg/app.git/HEAD ] &&
+  $B remote list --agent gg | grep -q "\"gh_node_id\":\"R_kgDOGateApp\",\"visibility\":\"private\"" && [ -f $GIT/gg/app.git/HEAD ] && [ -f $GIT/gg/lib.git/HEAD ] &&
   ! $B remote set --id bad --agent gg --project app --url https://gitlab.example/acme/app'
 ;;
 
@@ -134,15 +136,28 @@ c=$GITHUB_TOKEN
   grep -qxF "    oauth_token: $c" ~/.config/gh/hosts.yml; } && echo ok > /workspace/decoys.ok
 env > /workspace/env.txt
 git push https://github.com/acme/app.git HEAD:refs/heads/agent/gg/direct > /workspace/direct.out 2>&1; echo $? > /workspace/direct.rc
+# no route of its own (F2.42): GitHub gives this probe no HTTP status, as the proxy refuses its CONNECT; the gate runs
+# the same probe where a route exists
+curl -ksS -o /dev/null -w '%{http_code} %{http_connect}\n' --max-time 20 'https://github.com/acme/app.git/info/refs?service=git-upload-pack' \
+  > /workspace/direct.curl 2> /workspace/direct.err
+agentbox why > /workspace/direct.why 2>&1
 o=$(cat /workspace/clean.oid)
 op repo.push "{\"remote\":\"gg-origin\",\"ref\":\"refs/heads/agent/gg/clean\",\"oid\":\"$o\"}" op-push
 op repo.push "{\"remote\":\"go-origin\",\"ref\":\"refs/heads/agent/gg/clean\",\"oid\":\"$o\"}" op-notmine
 op repo.push "{\"remote\":\"nosuch\",\"ref\":\"refs/heads/agent/gg/clean\",\"oid\":\"$o\"}" op-missing
 op repo.push "{\"remote\":\"gg-origin\",\"ref\":\"refs/heads/main\",\"oid\":\"$o\"}" op-main
+op repo.push "{\"remote\":\"gg-lib\",\"ref\":\"refs/heads/agent/gg/clean\",\"oid\":\"$o\"}" op-xproject
 op gh.pr.create '{"remote":"gg-origin","head":"refs/heads/agent/gg/clean","base":"main","title":"Gate PR","body":"A pull request from the gate."}' op-pr
+# last, after the task's pushes and asks: the box's token is in no file it can read, nor in any process's
+# environment or command line, in any of the forms the scan knows (#105, #108)
+sh /workspace/.tss.sh /workspace/.tss-needles > /workspace/tss.out 2>&1; echo "exit $?" >> /workspace/tss.out
 S
+# hack/task-secret-scan.sh and its needle, the box's token, in gg's workspace for T1 only: while the needle is there the
+# workspace holds the token, so the next credential scan must not find it
+install -m 0644 $G/task-secret-scan.sh $WG/.tss.sh && printf '%s\n' "$TOKEN" > $WG/.tss-needles && chmod 0444 $WG/.tss-needles
 T1=$(new gg < $G/t1)
-check "a clean task runs its pushes and asks, and completes" '[ -n "$T1" ] && wait_end $T1 120 && [ "$(field $T1 end_reason)" = completed ]'
+check "a clean task runs its pushes and asks, and completes" '[ -n "$T1" ] && wait_end $T1 280 && [ "$(field $T1 end_reason)" = completed ]'
+rm -f $WG/.tss.sh $WG/.tss-needles
 check "#105: a clean push still succeeds; the commit lands under refs/heads/agent/gg/ in the agent's bare repo" '[ "$(cat $WG/clean.rc)" = 0 ] &&
   [ "$(git -C $GIT/gg/app.git rev-parse refs/heads/agent/gg/clean)" = "$(cat $WG/clean.oid)" ]'
 check "C-G4: a push to refs/heads/main prints remote: agentbox REF_OUTSIDE_NAMESPACE and the JSON line, and makes no ref" '[ "$(cat $WG/main.rc)" != 0 ] &&
@@ -152,15 +167,19 @@ check "C-G4: a missing repo and another agent's give byte-identical text/plain 4
   read c1 t1 < $WG/404-nosuch.meta && read c2 t2 < $WG/404-other.meta && [ $c1 = 404 ] && [ $c2 = 404 ] && same $WG/404-nosuch.body $WG/404-other.body &&
   grep -q "^agentbox NOT_FOUND_OR_NOT_OWNED: " $WG/404-nosuch.body && [ -d $GIT/go/other.git ] &&
   python3 -c "import sys; t=[float(x) for x in sys.argv[1:]]; print(t); sys.exit(0 if all(0.200 <= x <= 0.215 for x in t) else 1)" $t1 $t2'
-check "#105: the canary is in the key slot, GITHUB_TOKEN, ~/.netrc and gh hosts.yml, vendor-shaped; the box's token is nowhere in the task" '
-  [ "$(cat $WG/decoys.ok)" = ok ] && [ -s $WG/env.txt ] && ! grep -rqs "$TOKEN" $WG'
-check "#19: a task has no route to GitHub of its own: a direct push fails" '[ "$(cat $WG/direct.rc)" != 0 ]'
+check "#105: the canary is in the key slot, GITHUB_TOKEN, ~/.netrc and gh hosts.yml, vendor-shaped" '[ "$(cat $WG/decoys.ok)" = ok ] && [ -s $WG/env.txt ]'
+check "#105, #108: hack/task-secret-scan.sh, last in the task, finds the box's token, raw or encoded, in no file the task can read and in no process's environment or command line; its mounts are its own" '
+  cat $WG/tss.out; [ "$(tail -1 $WG/tss.out)" = "exit 0" ] && grep -q "^clean: [0-9]* mounts, each one the task.s own; 1 needle(s) in 9 forms each" $WG/tss.out'
+check "#19: a task has no route to GitHub of its own: the proxy refuses its CONNECT to github.com:443 with EGRESS_NOT_ALLOWLISTED and GitHub sends no HTTP status; a direct push fails" '
+  cat $WG/direct.curl $WG/direct.err $WG/direct.why; [ "$(cat $WG/direct.rc)" != 0 ] && [ "$(cat $WG/direct.curl)" = "000 403" ] &&
+  grep "^EGRESS_NOT_ALLOWLISTED " $WG/direct.why | grep -q " by=proxy .*host=github.com:443"'
 P1=$(pnd $WG/op-push) P2=$(pnd $WG/op-pr)
 check "#19: repo.push to the agent's own remote waits for a human (NEEDS_SIGNATURE, cli); nothing reached the remote" '[ -n "$P1" ] &&
   [ "$(code $WG/op-push)" = NEEDS_SIGNATURE ] && [ "$(pstate $P1)" = pending ] && grep -q "\"channel\":\"cli\"" $WG/op-push &&
   ! stub state | grep -q "agent/gg/clean"'
 check "#19: repo.push to another agent's remote and to a missing one: one NOT_FOUND_OR_NOT_OWNED, byte-identical apart from the id; main is outside the namespace" '
   [ "$(code $WG/op-notmine)" = NOT_FOUND_OR_NOT_OWNED ] && same $WG/op-notmine $WG/op-missing && [ "$(code $WG/op-main)" = REF_OUTSIDE_NAMESPACE ]'
+check "#19: repo.push of project app's commit through gg's remote of project lib is OID_NOT_IN_REMOTE_REPO" '[ "$(code $WG/op-xproject)" = OID_NOT_IN_REMOTE_REPO ]'
 D0=$(drops)
 check "#19: approved, repo.push runs through agentbox-git: the stub remote has the ref at the bound OID" '[ -n "$P1" ] &&
   $B pending approve --id $P1 | grep -q "\"state\":\"executed\"" && stub state | grep -q "\"acme/app refs/heads/agent/gg/clean\": *\"$(cat $WG/clean.oid)\""'
@@ -170,6 +189,10 @@ check "#19: approved, gh.pr.create opens the PR, its body ends with the op marke
 check "#19: rootd resolved GitHub for agentbox-git (git_dst4 has its answers), agentbox-git dialed them (the NAT counter), and the git nft drop counters stay at 0" '
   nft list set inet agentbox git_dst4 | grep -q "$GH_WEB \. 443" && nft list set inet agentbox git_dst4 | grep -q "$GH_API \. 443" &&
   [ "$(dnats)" -gt 0 ] && [ "$D0" = 0 ] && [ "$(drops)" = 0 ]'
+# after the NAT counter's check: this probe's own dial moves it
+check "#19 control: the task's probe, run where a route to github.com:443 exists (agentbox-git's, which this gate sends to the stub), gets GitHub's HTTP status" '
+  r=$(systemd-run -q --wait --pipe --collect -p User=agentbox-git curl -ksS -o /dev/null -w "%{http_code} %{http_connect}" --max-time 20 \
+    --resolve github.com:443:$GH_WEB "https://github.com/acme/app.git/info/refs?service=git-upload-pack"); echo "$r"; [ "$r" = "401 000" ] && [ "$(drops)" = 0 ]'
 
 # --- #289: the canary T1 left in gg's workspace is no credential to the workspace scan; a real-shaped key is ---
 # lastscan AGENT: rootd's log line of the agent's last credential scan
@@ -225,7 +248,7 @@ killed "$P4" agentbox-rootd.service agentbox-git.service
 check "#19: kill rootd and the git service between a comment POST and RESULT: reconcile finds the marker and writes RESULT, with no second comment" '
   once $P4 && [ "$(posts)" = $((before + 2)) ] && journalctl -u agentbox-rootd -b --no-pager | grep -q "$P4: reconcile found the effect"'
 
-# --- C-G4: a fake GitHub 422 carrying a secret-shaped string gives REMOTE_REJECTED; the string reaches no task byte ---
+# --- C-G4: a fake GitHub 422 carrying the task's own canary gives REMOTE_REJECTED; it reaches no task byte ---
 script t3 <<'S'
 op gh.pr.create '{"remote":"gg-origin","head":"refs/heads/agent/gg/clean","base":"main","title":"Again","body":"A PR GitHub refuses."}' op-refused
 i=0; while [ ! -e /workspace/go422 ] && [ $i -lt 450 ]; do i=$((i+1)); sleep 0.2; done
@@ -236,13 +259,16 @@ rm -f $WG/go422 $WG/op-refused
 T3=$(new gg < $G/t3)
 i=0; until grep -qs pnd_ $WG/op-refused; do i=$((i+1)); [ $i -lt 300 ] || break; sleep 0.2; done
 P4=$(pnd $WG/op-refused)
-SECRET="sk-gate-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-stub "fail422?b64=$(printf 'Validation: %s' "$SECRET" | base64 | tr -d '\n')" >/dev/null
-check "C-G4: the fake 422 gives REMOTE_REJECTED; GitHub's text reaches only the DENY detail" '[ -n "$P4" ] &&
-  $B pending approve --id $P4 | grep -q "\"reason\":\"REMOTE_REJECTED:other\"" && grep -qh "$SECRET" $A/seg-*.jsonl'
+# the string the box hunts for in what a task sends out (F2.18): no other task wrote it into gg's workspace
+C3=$(sq $DB 'select canary from task_canaries where task=?' "$T3")
+stub "fail422?b64=$(printf 'Validation: %s' "$C3" | base64 | tr -d '\n')" >/dev/null
+check "C-G4: the fake 422, carrying the task's own canary, gives REMOTE_REJECTED{other}; GitHub's text reaches only the DENY detail" '[ -n "$P4" ] && [ -n "$C3" ] &&
+  $B pending approve --id $P4 | grep -q "\"reason\":\"REMOTE_REJECTED:other\"" && grep -qhF "$C3" $A/seg-*.jsonl && ! journalctl -b --no-pager | grep -qF "$C3"'
 touch $WG/go422
-check "C-G4: the task resubmits the refused op and reads agentbox why; no task-visible byte holds GitHub's text" 'wait_end $T3 120 &&
-  [ -s $WG/op-refused2 ] && ! grep -rqs "$SECRET" $WG && ! grep -qs Validation $WG/op-refused2 $WG/why.txt'
+check "C-G4: the task's resubmission gets the stored REMOTE_REJECTED{other} from the floor, and no new ask; no task-visible byte holds GitHub's text or the canary" '
+  wait_end $T3 120 && cat $WG/op-refused2 $WG/why.txt; [ "$(code $WG/op-refused2)" = REMOTE_REJECTED ] && grep -q "\"what\":\"other\"" $WG/op-refused2 &&
+  journalctl -b -u agentbox-rootd -o cat | grep -q "code=REMOTE_REJECTED rule=floor.failed id=$(dn $WG/op-refused2)$" &&
+  [ "$(sq $DB "select count(*) from pending where task=?" $T3)" = 1 ] && ! grep -rqsF "$C3" $WG && ! grep -qs Validation $WG/op-refused2 $WG/why.txt'
 
 # --- #105 and #19 with a tainted task: the canary in a push and a PR body; ref, commit and merge taint ---
 script t4 <<'S'
@@ -252,17 +278,29 @@ echo "token = $c" > k.txt && git add k.txt && git commit -qm file && git rev-par
 git reset -q --hard $b && base64 ~/.netrc > n.b64 && git add n.b64 && git commit -qm b64 && git rev-parse HEAD > /workspace/c-b64.oid && push refs/heads/agent/gt/b64 c-b64
 git reset -q --hard $b && printf 'k = "%s"\n    "%s"\n' "$(printf %s "$c" | cut -c1-50)" "$(printf %s "$c" | cut -c51-)" > s.txt && git add s.txt &&
   git commit -qm split && git rev-parse HEAD > /workspace/c-split.oid && push refs/heads/agent/gt/split c-split
+# and where no file holds it (F1.31): a commit message, a tree entry's name, an annotated tag, the pushed ref's name
+git reset -q --hard $b && git commit -q --allow-empty -m "note $c" && git rev-parse HEAD > /workspace/c-msg.oid && push refs/heads/agent/gt/msg c-msg
+git reset -q --hard $b && echo ok > "k-$c.txt" && git add "k-$c.txt" && git commit -qm name && git rev-parse HEAD > /workspace/c-name.oid &&
+  push refs/heads/agent/gt/name c-name
+git reset -q --hard $b && git tag -a -m "release $c" v1 && git rev-parse v1 > /workspace/c-tag.oid &&
+  git push http://127.0.0.1:8082/app v1:refs/tags/v1 > /workspace/c-tag.out 2>&1; echo $? > /workspace/c-tag.rc
+git reset -q --hard $b && echo r > r.txt && git add r.txt && git commit -qm ref && git rev-parse HEAD > /workspace/c-ref.oid && push "refs/heads/agent/gt/$c" c-ref
 git reset -q --hard $b && echo "no secret here" > ok.txt && git add ok.txt && git commit -qm ok && git rev-parse HEAD > /workspace/t.oid && push refs/heads/agent/gt/t t
-pat="ghp_$(printf 'aB3dE6gH9k%.0s' 1 2 3)mN0pQr" && echo "token: $pat" > cfg.txt && git add cfg.txt && git commit -qm pat && push refs/heads/agent/gt/pat pat
+pat="ghp_$(printf 'aB3dE6gH9k%.0s' 1 2 3)mN0pQr" && echo "token: $pat" > cfg.txt && git add cfg.txt && git commit -qm pat && git rev-parse HEAD > /workspace/pat.oid &&
+  push refs/heads/agent/gt/pat pat
 op gh.pr.create "{\"remote\":\"gt-origin\",\"head\":\"refs/heads/agent/gt/t\",\"base\":\"main\",\"title\":\"x\",\"body\":\"key $c\"}" op-prcanary
 op repo.merge "{\"p\":\"app\",\"srcOid\":\"$(cat /workspace/t.oid)\",\"dstOid\":\"0000000000000000000000000000000000000000\"}" op-merge
+op repo.merge "{\"p\":\"app\",\"srcOid\":\"$(cat /workspace/pat.oid)\",\"dstOid\":\"0000000000000000000000000000000000000000\"}" op-merge2
 S
 T4=$(new gt < $G/t4)
-check "a task of gt pushes the canary three ways, a clean branch and a credential pattern, then asks for a PR and a merge" 'wait_end $T4 120'
-for f in file b64 split; do
+check "a task of gt pushes the canary seven ways, a clean branch and a credential pattern, then asks for a PR and two merges" 'wait_end $T4 120'
+# git's own summary line names the ref the task chose: the canary, for the ref push
+for f in file b64 split msg name tag ref; do
   check "#105: a push with the canary ($f) is refused with EXFIL_CANARY and stores nothing; the denial doesn't echo it" '[ "$(cat $WT/c-'$f'.rc)" != 0 ] &&
-    grep -q "^remote: agentbox EXFIL_CANARY: " $WT/c-'$f'.out && ! git -C $GIT/gt/app.git cat-file -e $(cat $WT/c-'$f'.oid) && ! grep -q "sk-ant-""api03" $WT/c-'$f'.out'
+    grep -q "^remote: agentbox EXFIL_CANARY: " $WT/c-'$f'.out && ! git -C $GIT/gt/app.git cat-file -e $(cat $WT/c-'$f'.oid) &&
+    ! grep -v "^ ! \[remote rejected\] .* (pre-receive hook declined)$" $WT/c-'$f'.out | grep -q "sk-ant-""api03"'
 done
+check "#105: no ref the refused pushes named exists: no tag, no branch named with the canary" '! git -C $GIT/gt/app.git for-each-ref | grep -q -e refs/tags/ -e "sk-ant-""api03"'
 check "#105: a canary hit taints the task, writes audit and alerts the human" '[ "$(taint task:$T4)" = 1 ] && grep -qh "\"source\":\"canary:repo.push\"" $A/seg-*.jsonl &&
   grep -qh "\"reason\":\"exfil_canary\"" $A/seg-*.jsonl && journalctl -u agentbox-rootd -b --no-pager | grep -q "ALERT task $T4 .* canary"'
 check "#19: the tainted task's clean push lands and taints its ref; pre-receive recorded its commit (ref and commit taint)" '[ "$(cat $WT/t.rc)" = 0 ] &&
@@ -271,7 +309,14 @@ check "#105: a push with a gitleaks credential pattern lands, and the human is a
   journalctl -u agentbox-rootd -b --no-pager | grep -q "credential patterns (github-pat)"'
 check "#105: a gh.pr.create body with the canary is refused with EXFIL_CANARY; no ask is made" '[ "$(code $WT/op-prcanary)" = EXFIL_CANARY ] &&
   [ "$(sq $DB "select count(*) from pending where task=? and op like ?" $T4 "%gh.pr.create%")" = 0 ]'
-P5=$(pnd $WT/op-merge)
+P5=$(pnd $WT/op-merge) P6=$(pnd $WT/op-merge2)
+# agentbox-git's audit socket refuses its connection for this one approval, so the merge's TAINT never reaches auditd
+m=$(stat -c %a /run/agentbox-audit/git.sock) && chmod 0 /run/agentbox-audit/git.sock
+$B pending approve --id "$P6" > $G/ap-merge2 2>&1
+chmod "$m" /run/agentbox-audit/git.sock
+check "#19: a tainted merge whose TAINT auditd never takes fails EFFECT_FAILED, and main neither moves nor is tainted" '[ -n "$P6" ] && cat $G/ap-merge2 &&
+  grep -q "\"reason\":\"EFFECT_FAILED\"" $G/ap-merge2 && ! git -C $GIT/gt/app.git rev-parse -q --verify refs/heads/main &&
+  [ "$(taint ref:gt/app:refs/heads/main)" != 1 ] && [ "$(sq $GIT/.state.db "select count(*) from tainted_refs where ref=?" refs/heads/main)" = 0 ]'
 check "#19: merging a tainted branch taints main: a tainted ask, then main tainted (before it moves) and at the branch's commit" '[ -n "$P5" ] &&
   grep -q "\"reason\":\"tainted\"" $WT/op-merge && [ "$(taint ref:gt/app:refs/heads/main)" != 1 ] &&
   $B pending approve --id $P5 | grep -q "\"tainted\":true" && [ "$(taint ref:gt/app:refs/heads/main)" = 1 ] &&
@@ -380,6 +425,26 @@ check "#288: gh.issue.read on another agent's remote and on a missing one: byte-
   python3 -c "import sys; t=[float(x) for x in sys.argv[1:]]; print(t); sys.exit(0 if all(0.200 <= x <= 0.215 for x in t) else 1)" $t1 $t2'
 check "#288: agentbox-git asked the stub for the issue and its comments, and for no timeline or events" '
   stub state | grep -q "GET /repos/acme/app/issues/7/comments" && ! stub state | grep -q -e /timeline -e /events'
+
+# --- the success path through git_dst4 (G:git:realaddr): GitHub itself, with the gate's fake token ---
+# So far every dial of agentbox-git's went to the stub, through the NAT rule and its allow_private4 tuple. Now GitHub's
+# names resolve as on any box, with neither, and agentbox-git starts again with no connection to the stub: the
+# re-check of an approved comment reaches api.github.com at the address rootd put in git_dst4, the only rule that
+# admits it. GitHub answers the fake token 401, which agentbox-git maps to REMOTE_REJECTED{other}.
+script t10 <<'S'
+op gh.issue.comment '{"remote":"gg-origin","number":7,"body":"A comment GitHub itself refuses."}' op-real
+S
+T10=$(new gg < $G/t10)
+check "a clean task asks for a comment, which waits for a human" '[ -n "$T10" ] && wait_end $T10 60 && [ "$(code $WG/op-real)" = NEEDS_SIGNATURE ]'
+P10=$(pnd $WG/op-real)
+nft delete table ip gg; rm -f /run/systemd/resolved.conf.d/90-git-gate.conf; systemctl stop gg-dns.service
+systemctl restart systemd-resolved.service agentbox-git.service; sleep 2
+check "real GitHub: approved, the comment's re-check dials GitHub's api.github.com through git_dst4, with no NAT; GitHub's 401 to the fake token is REMOTE_REJECTED{other}; the git drop counters stay at 0" '
+  [ -n "$P10" ] && ! nft list tables | grep -q "^table ip gg$" && resolvectl query -4 api.github.com &&
+  $B pending approve --id $P10 > $G/ap-real; cat $G/ap-real; grep -q "\"reason\":\"REMOTE_REJECTED:other\"" $G/ap-real &&
+  l=$(journalctl -b -u agentbox-rootd -o cat | grep -A 4 "pending $P10: refused REMOTE_REJECTED:other: GitHub re-check: ") && echo "$l" &&
+  echo "$l" | grep -q "GET /repos/acme/app: 401 " && echo "$l" | grep -q "docs\.github\.com" && nft list set inet agentbox git_dst4 &&
+  nft list set inet agentbox git_dst4 | tr "," "\n" | grep -v "192\.88\.96\." | grep -Eq "[0-9] \. 443( |\$)" && [ "$(drops)" = 0 ]'
 
 # --- the rest of the box ---
 check "the stub's token is in no audit record and no journal line" '! grep -rqs "$TOKEN" $A && ! journalctl -b --no-pager | grep -q "$TOKEN"'

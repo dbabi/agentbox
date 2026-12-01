@@ -118,6 +118,46 @@ func TestHookNamespaceAndCanary(t *testing.T) {
 	}
 }
 
+// The canary in what a push carries besides file contents (F1.31): a commit message, a tree entry's name, an annotated
+// tag's message, and the name of the ref pushed, which is in no object. Each push is refused with EXFIL_CANARY before
+// any other check, a tag outside the namespace too, and stores nothing; no remote: line echoes the canary.
+func TestHookCanaryInMetadata(t *testing.T) {
+	c := canary.Mint()
+	b := newPushBox(t, budgets.Defaults[DayCapKey], c)
+	for _, k := range []string{"commit message", "tree entry name", "annotated tag", "ref name"} {
+		w := work(t, "ok.txt", "clean "+k+"\n")
+		src, ref := "HEAD", "refs/heads/agent/claude/x"
+		switch k {
+		case "commit message":
+			gitIn(t, w, "commit", "-q", "--allow-empty", "-m", "note "+c)
+		case "tree entry name":
+			commit(t, w, "k-"+c+".txt", "clean\n")
+		case "annotated tag":
+			gitIn(t, w, "tag", "-a", "-m", "release "+c, "v1")
+			src, ref = "v1", "refs/tags/v1"
+		case "ref name":
+			ref = "refs/heads/agent/claude/" + c
+		}
+		oid := gitIn(t, w, "rev-parse", src) // the tag's own object for the tag
+		out, err := gitTry(w, []string{HookEnv + "=" + b.req}, "push", b.bare, src+":"+ref)
+		if err == nil || !strings.Contains(out, "remote: agentbox EXFIL_CANARY: ") {
+			t.Fatalf("the canary in a %s: %v\n%s", k, err, out)
+		}
+		if b.has(t, oid) {
+			t.Fatalf("the canary in a %s: %s was stored", k, oid)
+		}
+		if strings.Contains(remoteLines(out), c[:40]) {
+			t.Fatalf("the canary in a %s: the denial echoes it", k)
+		}
+	}
+	if refs := gitIn(t, b.bare, "for-each-ref"); refs != "" {
+		t.Fatalf("refs after refused pushes: %s", refs)
+	}
+	if n := len(b.rootd.seen("op", "canary.hit")); n != 4 {
+		t.Fatalf("rootd heard %d canary hits, want 4", n)
+	}
+}
+
 func TestHookDayCap(t *testing.T) {
 	b := newPushBox(t, 200, "")
 	w := work(t, "big.bin", strings.Repeat("0123456789abcdef", 4096)) // the pack is well over 200 bytes
