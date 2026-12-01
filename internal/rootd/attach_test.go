@@ -77,10 +77,11 @@ func TestSessionSockets(t *testing.T) {
 	}
 	s := &server{db: r.db, tasks: r.t}
 	id := ids.New(ids.Session)
-	if err := r.t.openSession(id, "claude", 70001); err != nil {
+	if err := r.t.openSession(id, "claude"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{task.SockDir("proxy", id) + " agentbox-proxy 70001", task.SockDir("keys", id) + " agentbox-keys 70001"}; !slices.Equal(dirs, want) {
+	g := os.Getgid() // fakeAccounts' gid for claude
+	if want := []string{fmt.Sprintf("%s agentbox-proxy %d", task.SockDir("proxy", id), g), fmt.Sprintf("%s agentbox-keys %d", task.SockDir("keys", id), g)}; !slices.Equal(dirs, want) {
 		t.Fatalf("dirs %q, want %q", dirs, want)
 	}
 	if want := []string{"proxy register " + id, "keys register " + id}; !slices.Equal(f.log(), want) {
@@ -112,7 +113,7 @@ func TestSessionSockets(t *testing.T) {
 	f.reset()
 	f.refuse = "keys"
 	id = ids.New(ids.Session)
-	if err := r.t.openSession(id, "claude", 70001); err == nil || !strings.Contains(err.Error(), "keys register: refused: refused by the test") {
+	if err := r.t.openSession(id, "claude"); err == nil || !strings.Contains(err.Error(), "keys register: refused: refused by the test") {
 		t.Fatalf("a refused register: %v", err)
 	}
 	if want := []string{"proxy register " + id, "keys register " + id, "proxy revoke " + id, "keys revoke " + id}; !slices.Equal(f.log(), want) {
@@ -125,11 +126,16 @@ func TestSessionSockets(t *testing.T) {
 	f.reset()
 	f.refuse, f.noSvc = "", "proxy"
 	id = ids.New(ids.Session)
-	if err := r.t.openSession(id, "claude", 70001); err != nil {
+	if err := r.t.openSession(id, "claude"); err != nil {
 		t.Fatalf("no proxy on the box: %v", err)
 	}
 	if want := []string{"keys register " + id}; !slices.Equal(f.log(), want) || len(listed(t, s, "resolve-keys")) != 1 {
 		t.Fatalf("calls %q, want %q", f.log(), want)
+	}
+	// the dirs' group is the agent's account's, as a task's: an agent rootd has no account for gets none
+	f.reset()
+	if err := r.t.openSession(ids.New(ids.Session), "nobody"); err == nil || len(f.log()) != 0 || len(listed(t, s, "resolve-keys")) != 1 {
+		t.Fatalf("an agent with no account: %v, calls %q", err, f.log())
 	}
 }
 

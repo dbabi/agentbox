@@ -153,17 +153,22 @@ func (s *server) rescanTask(b attach.BlockRow, ack bool) reply {
 }
 
 // openSession gives attach session id of agent the proxy's and keys' socket dirs and registers it with both (§2.1,
-// §4.2, #90), as task.start does a task: keys gets a trace rootd mints, so the session has its own trace cap. It is in
-// the live set before the registers, so a broker that restarts meanwhile rebinds it (task.list_live). A service that is
-// not installed is skipped, its dir still made. A failure closes the session's sockets again.
-func (t *tasks) openSession(id, agent string, gid uint32) error {
+// §4.2, #90), as task.start does a task: the dirs' group is the agent's account's, and keys gets a trace rootd mints, so
+// the session has its own trace cap. It is in the live set before the registers, so a broker that restarts meanwhile
+// rebinds it (task.list_live). A service that is not installed is skipped, its dir still made. A failure closes the
+// session's sockets again.
+func (t *tasks) openSession(id, agent string) error {
 	if t == nil {
 		return nil // no task registry (tests): no broker either
+	}
+	acct, err := t.cfg.Accounts.Lookup(agent)
+	if err != nil {
+		return fmt.Errorf("agent %s: %v", agent, err)
 	}
 	l := liveRow{Task: id, Agent: agent, Trace: ids.New(ids.Trace)}
 	t.sessions.Store(id, l)
 	for _, svc := range attach.Svcs {
-		if err := t.cfg.MakeDir(task.SockDir(svc, id), task.SvcUser[svc], gid); err != nil {
+		if err := t.cfg.MakeDir(task.SockDir(svc, id), task.SvcUser[svc], acct.GID); err != nil {
 			t.closeSession(id)
 			return fmt.Errorf("%s: %v", task.SockDir(svc, id), err)
 		}

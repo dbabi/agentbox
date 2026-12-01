@@ -141,7 +141,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		}
 	}
 	// the session's model route, keys, and its proxy socket, which only refuses (#90): once it is tainted, before it runs
-	if err := s.tasks.openSession(id, r.Name, uint32(gid)); err != nil {
+	if err := s.tasks.openSession(id, r.Name); err != nil {
 		s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder})
 		unblock()
 		result("failed", "session sockets: "+err.Error())

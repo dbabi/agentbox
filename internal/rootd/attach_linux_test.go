@@ -271,7 +271,8 @@ func TestAttachSessionSockets(t *testing.T) {
 	os.MkdirAll(p.Workspace, 0o755)
 	os.MkdirAll(p.SessionHome, 0o700)
 	f := &fakeSvcs{}
-	tk := &tasks{db: db, cfg: TaskConfig{Svc: f.call, MakeDir: func(string, string, uint32) error { return nil }}}
+	tk := &tasks{db: db, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())}, Svc: f.call,
+		MakeDir: func(string, string, uint32) error { return nil }}}
 	fr := &fakeRunner{}
 	s := &server{db: db, tasks: tk, cfg: Config{AttachRoot: root, Attach: fr},
 		audit: func(r map[string]any) error {
@@ -328,6 +329,11 @@ func TestAttachSessionSockets(t *testing.T) {
 		t.Fatalf("events %q, want %q", ev, want)
 	}
 }
+
+// anyAccount is the one account every agent name resolves to.
+type anyAccount Account
+
+func (a anyAccount) Lookup(string) (Account, error) { return Account(a), nil }
 
 func pair(t *testing.T) (cli, srv *net.UnixConn) {
 	t.Helper()
