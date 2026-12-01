@@ -317,9 +317,10 @@ These gates test OS generations: `os plan`, `os apply`, the trial boot, the heal
 hack/apply-gate.sh tpm2                                    # all five scenarios, arm64 UEFI
 hack/apply-gate.sh none install setup breaks               # only these scenarios, in this order
 hack/apply-gate.sh tpm2 bios install setup cycles breaks   # on the amd64 BIOS VM
+hack/apply-gate.sh tpm2+tang install setup proposed        # dracut's pending update (issue #111)
 ```
 
-The first argument is the encryption mode. `uefi` or `bios` may come next. Then come the scenarios, which run in the order given. With no scenarios, it runs all five: `install setup cycles breaks cuts`.
+The first argument is the encryption mode. `uefi` or `bios` may come next. Then come the scenarios, which run in the order given. With no scenarios, it runs these five: `install setup cycles breaks cuts`. `proposed` runs only when you name it.
 
 | Scenario | What it does |
 |---|---|
@@ -328,6 +329,7 @@ The first argument is the encryption mode. `uefi` or `bios` may come next. Then 
 | `cycles` | Three real applies. Generation 2 removes the newest kernel. Generation 3 brings it back with systemd upgraded, and its initrd is built inside the offline container. Generation 4 prunes generation 1. Once Linux has freed it, health has rootd check the disk quota counts, and a writer in a test quota group gets `EDQUOT` at its limit right away. Then the current generation cold-boots, the previous one boots once, and the deadline returns the box to current. Health prints its alert at each run on the previous generation, and sends it to ntfy once. |
 | `breaks` | A build that the initrd gate must refuse, six broken trials and an emptied grubenv (list below). Each trial must fall back with no console input. |
 | `cuts` | Power cuts during an apply, a split grubenv, a failed `next_entry` write, then one apply replayed write by write (list below). Needs the podman machine. |
+| `proposed` | dracut's pending update from Ubuntu's `resolute-proposed` pocket, which puts busybox in the initrd in place of coreutils (list below). Two real applies and their trial boots, and in `tpm2+tang` one boot with Tang down. |
 
 Every `os plan` in these gates also checks that apt ran none of the box's update hooks.
 
@@ -356,6 +358,15 @@ The `cuts` scenario runs these steps:
 
 At the one-time boot point, the gate holds the `next_entry` write back. The cut then lands with the trial recorded but `next_entry` not yet written. Health must mark that trial failed.
 
+The `proposed` scenario tests dracut's pending update before Ubuntu releases it (issue #111). It adds the `resolute-proposed` pocket to the running generation, from the archive the seed uses: `ports.ubuntu.com` on arm64, `archive.ubuntu.com` on amd64. An apt pin blocks the whole pocket except `dracut`, `dracut-core`, `dracut-install`, `dracut-network` and `busybox-initramfs`. Then it runs these steps:
+
+1. A plan upgrades each installed dracut package and `busybox-initramfs` to the newest version the pin leaves. It must take nothing else from the pocket.
+2. The build's new dracut rebuilds the newest kernel's initrd. The trial boots and commits. It must run the planned versions. Its initrd must hold busybox, with `cat` linked to it. LUKS must unlock by clevis from that initrd.
+3. A second apply from that generation reinstalls the kernel. The new dracut builds the initrd there, and the initrd gate reads it with the new `lsinitrd`. That trial must boot, commit and unlock the same way.
+4. In `tpm2+tang` mode, the box then boots once with Tang down. clevis cannot unlock, so the box must reboot once the LUKS prompt times out. Tang comes back while the next prompt waits, and clevis must unlock with no input.
+
+The pocket and the pin stay in the generations the scenario builds. The scenario tests whatever the pocket holds on the day it runs, so rerun it when the pocket gets a new dracut.
+
 Details:
 
 - `DEADLINE` (default `300`) is the commit deadline for the gate, in seconds. A real box uses 900 s.
@@ -383,6 +394,7 @@ Details:
 - **The watchdog firing.** The gates check that PID 1 arms the watchdog. No gate hangs the kernel to make it fire.
 - **Lost write caches.** `hack/vm.sh cut` keeps every write QEMU already handed to the Mac. `hack/powercut.sh` covers flush points (next section).
 - **Coverage at the time of writing.** The `cuts` scenario has run in `tpm2` mode only. The initrd gate's refusal of a bad build has run in the encrypted modes only. On amd64, `os.apply` has one passing BIOS run, made on a fix branch before it merged.
+- **Later dracut updates.** The `proposed` scenario proves only the versions the pocket held on the day it ran.
 
 ## Power-cut testing
 
