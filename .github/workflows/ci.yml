@@ -66,6 +66,8 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
+      # the Go module cache's live tests: only gofacts.yml runs them, against the real proxy.golang.org
+      - run: go vet -tags livegoproxy ./internal/proxy/gocache/
       - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./... # 2026.2.2
       # warning and up: the info-level SC2016 hits are check strings that gate.sh and apply-gate.sh eval on purpose
       - run: shellcheck -S warning hack/*.sh install/*.sh
