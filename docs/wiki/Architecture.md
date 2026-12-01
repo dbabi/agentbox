@@ -387,6 +387,11 @@ Each service runs as its own Linux user, with only the access it needs.
   Remove the file, or start the task with `agentbox task new --ack-secrets <n>`, where `<n>` is the number of hits the refusal reported.
 - The scan stops at 1000 hits. Files after that are not read, so the list is not complete and `--ack-secrets` can't acknowledge it.
   Tasks stay blocked until the workspace holds fewer.
+- A task's [canary](Git-and-GitHub.md#the-canary) looks like an Anthropic key, but it is no credential.
+  rootd keeps the SHA-256 of every canary an agent's tasks were given, for as long as the agent's workspace exists.
+  The scan counts each copy apart, as no hit. So a task that saves its environment to a file blocks nothing.
+  The count is in rootd's log, and in the reply to a refused task or an egress grant.
+  A task that starts while a scan runs, and copies its canary in at once, is a hit for that one scan (issue #421).
 - `agentbox egress allow` is refused while a workspace holds a credential that works against the host. The refusal names each one.
   A grant reaches running tasks at once, so a running task could use that credential.
   Remove the credentials, or grant with `--ack-secrets <n>`, where `<n>` is the number the refusal reported.

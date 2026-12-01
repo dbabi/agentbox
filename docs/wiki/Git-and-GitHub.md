@@ -135,6 +135,8 @@ It scans every pushed object and branch name, and every GitHub write: the branch
 It finds the raw value, the value split across lines or quoted pieces, its base64 at any offset, and its hex.
 A hit refuses the request with `EXFIL_CANARY`, taints the task, writes an audit record and sends you an alert.
 You get at most one canary alert an hour for each task, and the next one says how many hits came in between.
+A canary left in the workspace blocks nothing.
+The workspace credential scan knows every canary the agent's tasks were given, and counts copies apart from credentials.
 
 The keys broker looks for it too, in each model request a task sends: the body as sent and as decoded, and the headers it passes on to the vendor.
 So a canary that a tool result folds across lines, or base64-encodes in wrapped lines, is found there too.
@@ -155,7 +157,7 @@ As with the canary, these alerts come at most once an hour for each task, and th
   All agents share one token, and GitHub counts its rate limit for the token's whole account. So many busy agents can still reach it.
   Reads stop while fewer than 500 of the hour's requests are left, to keep those for writes. Past the limit, reads and writes get `REMOTE_REJECTED` with `rate_limited` until it resets.
 - The canary is a detection aid, not a guarantee. A task can encode it in a way the scan doesn't cover, and tunnels through the proxy are not scanned.
-- A canary that a task writes into its workspace looks like a key to the workspace credential scan, which then blocks the agent's next task until you acknowledge it (issue #289).
+- The push hook's credential rules don't know earlier tasks' canaries. A pushed copy of one alerts you as a credential pattern (issue #420).
 - In `--encryption none` mode, the key that encrypts the stored token is a file on the same disk, so the encryption only hides the token from a casual look. The [Security Model](Security-Model.md) explains it.
 
 ## See also

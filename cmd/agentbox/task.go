@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -116,17 +117,28 @@ func cmdBrokerStub(args []string) error {
 
 // cmdSecretscan is the credential scan's entry in its transient unit (#104): rootd binds the workspace at --dir and reads
 // the JSON report on stdout. It names the network interfaces it can see, so rootd can refuse a scan that had a network.
+// With --canaries-stdin it first reads the SHA-256 of each canary the workspace's tasks were given (#289): a match that
+// is one of them is counted, not a hit.
 func cmdSecretscan(args []string) error {
 	fs := flag.NewFlagSet("secretscan", flag.ContinueOnError)
 	dir := fs.String("dir", "", "the tree to scan")
+	fromStdin := fs.Bool("canaries-stdin", false, "first read canary SHA-256s from stdin, one hex line each: a match that is one is no hit")
 	if err := parse(fs, args); err != nil {
 		return err
+	}
+	var canaries map[[sha256.Size]byte]bool
+	if *fromStdin {
+		c, err := secrets.ReadCanaries(os.Stdin)
+		if err != nil {
+			return err
+		}
+		canaries = c
 	}
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return err
 	}
-	r, err := secrets.Scan(*dir)
+	r, err := secrets.Scan(*dir, canaries)
 	if err != nil {
 		return err
 	}

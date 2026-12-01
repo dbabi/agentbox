@@ -638,6 +638,7 @@ func (s *server) admin(r request, p peer) reply {
 		// §9: INTENT, its ACK, the effect, RESULT. auditd down means the list stays as it is.
 		// shortcut: rootd logs the edit as an admin op itself; weeks 9-10's net.allow_domain flow replaces this.
 		var found []map[string]any
+		var canaries map[string]int // #289: per agent, the copies of its tasks' canaries the scan counted apart
 		grant := r.Op == "egress.allow" && s.tasks != nil
 		var agents []string
 		if grant {
@@ -645,9 +646,12 @@ func (s *server) admin(r request, p peer) reply {
 				return reply{"ok": false, "reason": SecretScanFailed, "error": "nothing changed: no agent list, so no workspace credential scan: " + err.Error()}
 			}
 			var failed []string
-			found, failed = s.tasks.grantScan(agents, e.Host) // #104: a workspace token for this host
+			found, failed, canaries = s.tasks.grantScan(agents, e.Host) // #104: a workspace token for this host
 			// the grant reaches running tasks at once, so a credential for host refuses it unless acknowledged (#222)
 			if rep := grantRefusal(found, failed, r.AckSecrets, e.Host); rep != nil {
+				if len(canaries) > 0 {
+					rep["canaries"] = canaries
+				}
 				return rep
 			}
 		}
@@ -682,6 +686,9 @@ func (s *server) admin(r request, p peer) reply {
 		}
 		rep := s.refill(r) // even with no RESULT ACK: a removal must still revoke
 		rep["changed"] = changed
+		if len(canaries) > 0 {
+			rep["canaries"] = canaries
+		}
 		if len(found) > 0 {
 			rep["secrets"], rep["warning"] = found, "with "+e.Host+" allowed, a task can use "+grantWarning(found)+
 				". Tasks running now can use it at once; the agent's next task is refused until it is removed or acknowledged again (--ack-secrets)"

@@ -29,6 +29,9 @@
 #          base64-encoded or split across two lines is refused with EXFIL_CANARY and stores nothing, taints the task,
 #          writes audit and alerts; a gh.pr.create body with it is refused; a clean push still succeeds; a gitleaks
 #          credential pattern in a push alerts; a git service restart mid-task keeps the task's socket and canary.
+#          #289: a task's env, its canary twice in it, stays in the workspace: the next egress grant's credential scan
+#          names no credential and counts the canary apart, a real-shaped key beside it still refuses the grant, and
+#          with that key gone the agent's next task starts.
 #          C-G4: a push to refs/heads/main prints REF_OUTSIDE_NAMESPACE and the JSON line; a push over the daily cap
 #          (budget set git.push_bytes_day) prints CAP_REACHED{push_bytes_day} and stores no objects; a missing repo and another agent's give
 #          byte-identical 404s 200 ms or more after receipt; a fake 422 gives REMOTE_REJECTED and its text reaches no

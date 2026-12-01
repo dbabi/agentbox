@@ -2,13 +2,16 @@ package rootd
 
 import (
 	"errors"
+	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"agentbox/internal/canary"
 	"agentbox/internal/ids"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/resolve"
@@ -22,7 +25,7 @@ func TestSecretGate(t *testing.T) {
 	var hits []secrets.Hit
 	var scanErr error
 	scans := 0
-	r.t.cfg.SecretScan = func(Account) ([]secrets.Hit, error) { scans++; return hits, scanErr }
+	r.t.cfg.SecretScan = func(Account, []string) ([]secrets.Hit, int, error) { scans++; return hits, 0, scanErr }
 	acct, _ := r.t.cfg.Accounts.Lookup("claude")
 	start := func() reply {
 		req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
@@ -46,7 +49,7 @@ func TestSecretGate(t *testing.T) {
 	if rep := start(); rep["ok"] != true || scans != n {
 		t.Fatalf("after the ack: %v, scans %d -> %d (want no new scan)", rep, n, scans)
 	}
-	found, failed := r.t.grantScan([]string{"claude"}, "api.github.com")
+	found, failed, _ := r.t.grantScan([]string{"claude"}, "api.github.com")
 	if len(failed) != 0 || len(found) != 1 || found[0]["type"] != "github-pat" || found[0]["path"] != gh.Path {
 		t.Fatalf("grant scan: %v %v", found, failed)
 	}
@@ -61,7 +64,7 @@ func TestSecretGate(t *testing.T) {
 	if rep := r.t.secretGate(acct, 1); rep != nil {
 		t.Fatalf("--ack-secrets 1 after the grant: %v", rep)
 	}
-	if found, _ := r.t.grantScan([]string{"claude"}, "pypi.org"); len(found) != 0 {
+	if found, _, _ := r.t.grantScan([]string{"claude"}, "pypi.org"); len(found) != 0 {
 		t.Fatalf("a grant for another host named it: %v", found)
 	}
 	if err := r.t.dropAcks([]string{"claude"}, "pypi.org"); err != nil {
@@ -81,7 +84,7 @@ func TestSecretGate(t *testing.T) {
 	// #208: a scan that fails at a grant leaves the workspace unchecked, so the next task scans again, and a failed
 	// scan blocks it
 	scanErr = errors.New("boom")
-	if _, failed := r.t.grantScan([]string{"claude"}, "api.github.com"); !slices.Equal(failed, []string{"claude"}) {
+	if _, failed, _ := r.t.grantScan([]string{"claude"}, "api.github.com"); !slices.Equal(failed, []string{"claude"}) {
 		t.Fatalf("a failed grant scan: %v", failed)
 	}
 	n = scans
@@ -95,7 +98,7 @@ func TestSecretGate(t *testing.T) {
 			t.Fatalf("a truncated scan, --ack-secrets %d: %v", ack, rep)
 		}
 	}
-	if found, failed := r.t.grantScan([]string{"claude"}, "api.github.com"); !slices.Equal(failed, []string{"claude"}) || len(found) != 1 {
+	if found, failed, _ := r.t.grantScan([]string{"claude"}, "api.github.com"); !slices.Equal(failed, []string{"claude"}) || len(found) != 1 {
 		t.Fatalf("a truncated scan at a grant: %v %v", found, failed)
 	}
 	scanErr = nil
@@ -129,7 +132,7 @@ func TestEgressGrantRefused(t *testing.T) {
 	}
 	gh := secrets.Hit{Path: "notes/token.txt", Rule: "github-pat", Line: 3}
 	var scanErr error
-	r.t.cfg.SecretScan = func(Account) ([]secrets.Hit, error) { return []secrets.Hit{gh}, scanErr }
+	r.t.cfg.SecretScan = func(Account, []string) ([]secrets.Hit, int, error) { return []secrets.Hit{gh}, 0, scanErr }
 	acct, _ := r.t.cfg.Accounts.Lookup("claude")
 	if rep := r.t.secretGate(acct, 1); rep != nil {
 		t.Fatal(rep)
@@ -208,6 +211,77 @@ func TestEgressGrantRefused(t *testing.T) {
 	}
 }
 
+// #289: rootd keeps the SHA-256 of each task's canary by its workspace, past the task's end, and gives every later
+// scan of that workspace the list. A copy the task left there is counted apart: the next grant names no credential and
+// says how many canaries it counted, and the next task starts. A real-shaped key beside it still refuses both. The list
+// is keyed by the workspace subject, so a new agent of the same name (another N) starts with none.
+func TestSecretScanCanaries(t *testing.T) {
+	r := newRig(t)
+	if _, err := accounts.Add(r.db, "claude", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	var given []string
+	// the scan unit's half, as agentbox secretscan --canaries-stdin runs it on the lines rootd sends
+	r.t.cfg.SecretScan = func(_ Account, canaries []string) ([]secrets.Hit, int, error) {
+		given = canaries
+		set, err := secrets.ReadCanaries(strings.NewReader(strings.Join(canaries, "\n")))
+		if err != nil {
+			return nil, 0, err
+		}
+		rep, err := secrets.Scan(ws, set)
+		return rep.Hits, rep.Canaries, err
+	}
+	start := func() reply {
+		req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
+		return r.t.start(ids.New(ids.Task), "claude", "admin:"+req)
+	}
+	rep := start()
+	if rep["ok"] != true || len(given) != 0 {
+		t.Fatalf("the first task: %v, canaries given %v", rep, given)
+	}
+	id := rep["task"].(string)
+	var c string
+	if err := r.db.QueryRow(`SELECT canary FROM task_canaries WHERE task=?`, id).Scan(&c); err != nil {
+		t.Fatal(err)
+	}
+	if rep := r.t.stop(id, "completed"); rep["ok"] != true {
+		t.Fatalf("stop: %v", rep)
+	}
+	os.WriteFile(filepath.Join(ws, "env.txt"), []byte("ANTHROPIC_API_KEY="+c+"\nGITHUB_TOKEN="+c+"\n"), 0o644) // the task's env
+	dir := r.t.cfg.EgressDir
+	os.MkdirAll(dir, 0o700)
+	s := &server{db: r.db, tasks: r.t, cfg: Config{EgressDir: dir}, svc: &resolve.Service{DB: r.db, Dir: dir}, audit: r.t.audit}
+	grant := func() reply {
+		return s.admin(request{Op: "egress.allow", Svc: "proxy", Entry: "console.anthropic.com:443"}, peer{})
+	}
+	counted := func(rep reply) bool {
+		m, _ := rep["canaries"].(map[string]int)
+		return maps.Equal(m, map[string]int{"claude": 2})
+	}
+	if rep := grant(); rep["changed"] != true || rep["secrets"] != nil || !counted(rep) || !slices.Equal(given, []string{sha(c)}) {
+		t.Fatalf("a grant with the ended task's canary in the workspace: %v, canaries given %v", rep, given)
+	}
+	if rep := start(); rep["ok"] != true || !slices.Equal(given, []string{sha(c)}) {
+		t.Fatalf("the next task, which scans again after the grant: %v, canaries given %v", rep, given)
+	}
+	key := canary.Mint() // a key of the canary's shape that no task of this workspace was given: a real one, to the scan
+	os.WriteFile(filepath.Join(ws, "real.env"), []byte("ANTHROPIC_API_KEY="+key+"\n"), 0o644)
+	if rep := grant(); rep["reason"] != SecretsInWorkspace || !strings.Contains(rep["error"].(string), "a anthropic-api-key in claude's workspace (real.env:1)") ||
+		strings.Contains(rep["error"].(string), "env.txt") || !counted(rep) || len(given) != 2 || given[1] != sha(c) {
+		t.Fatalf("a grant with a real-shaped key beside the canary: %v, canaries given %v (both tasks', newest first)", rep, given)
+	}
+	if rep := start(); rep["reason"] != SecretsInWorkspace || !strings.Contains(rep["error"].(string), "real.env:1 (anthropic-api-key)") ||
+		strings.Contains(rep["error"].(string), "env.txt") || rep["canaries"] != 2 {
+		t.Fatalf("a task with a real-shaped key beside the canary: %v", rep)
+	}
+	acct, _ := r.t.cfg.Accounts.Lookup("claude")
+	acct.UID++ // a new agent of the same name: another N, another workspace subject
+	if _, n, _ := r.t.rescan(acct, 0, false); n != 0 || len(given) != 0 {
+		t.Fatalf("a new agent of the same name was given the old workspace's canaries: %d counted, %v given", n, given)
+	}
+}
+
 // #224: scans of one workspace run one at a time, so an older, slower scan can't save its result over a newer one's.
 func TestSecretScanSerial(t *testing.T) {
 	r := newRig(t)
@@ -216,7 +290,7 @@ func TestSecretScanSerial(t *testing.T) {
 	began, release := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	calls := 0
-	r.t.cfg.SecretScan = func(Account) ([]secrets.Hit, error) {
+	r.t.cfg.SecretScan = func(Account, []string) ([]secrets.Hit, int, error) {
 		mu.Lock()
 		calls++
 		c := calls
@@ -224,9 +298,9 @@ func TestSecretScanSerial(t *testing.T) {
 		if c == 1 { // a task's scan, slow, that read the workspace before .env was written
 			close(began)
 			<-release
-			return nil, nil
+			return nil, 0, nil
 		}
-		return []secrets.Hit{key}, nil // the grant's, after it
+		return []secrets.Hit{key}, 0, nil // the grant's, after it
 	}
 	task := make(chan reply)
 	go func() { task <- r.t.secretGate(acct, 0) }()
@@ -254,6 +328,7 @@ func TestCheckReport(t *testing.T) {
 		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "../x", Rule: "github-pat", Line: 1}}},
 		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a\x1b[2J", Rule: "github-pat", Line: 1}}},
 		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a", Rule: "made-up", Line: 1}}},
+		{Netdevs: []string{"lo"}, Canaries: -1},
 	} {
 		if checkReport(bad) == nil {
 			t.Errorf("accepted %+v", bad)
@@ -265,7 +340,7 @@ func TestCheckReport(t *testing.T) {
 func TestScanArgv(t *testing.T) {
 	a := strings.Join(scanArgv("/r", "/bin/agentbox", "/w"), " ")
 	for _, p := range []string{"-p DynamicUser=yes", "-p PrivateNetwork=yes", "-p CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "-p NoNewPrivileges=yes",
-		"-p RootDirectory=/r", "-p BindReadOnlyPaths=/w:/ws", "-p BindReadOnlyPaths=/bin/agentbox:/agentbox", " /agentbox secretscan --dir /ws"} {
+		"-p RootDirectory=/r", "-p BindReadOnlyPaths=/w:/ws", "-p BindReadOnlyPaths=/bin/agentbox:/agentbox", " /agentbox secretscan --dir /ws --canaries-stdin"} {
 		if !strings.Contains(a, p) {
 			t.Errorf("argv lacks %q: %s", p, a)
 		}

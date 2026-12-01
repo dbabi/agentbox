@@ -62,10 +62,7 @@ check "svc-git.sock listens from boot and starts agentbox-git, as agentbox-git (
   [ "$(stat -c "%U %a" /var/lib/agentbox/current/git-hooks/pre-receive)" = "root 755" ] && git --version'
 check "agentbox-git runs under MemoryMax=4G and TasksMax=1024 (#316)" '[ "$(systemctl show -P MemoryMax agentbox-git.service)" = 4294967296 ] &&
   [ "$(systemctl show -P TasksMax agentbox-git.service)" = 1024 ]'
-# a rerun starts from empty workspaces: a canary an earlier run left there would block the agent's tasks at the next
-# credential scan (issue #289)
-for a in gg gt go gr; do [ ! -d $WS/$a ] || find $WS/$a -mindepth 1 -delete; done
-# and from no repos or day totals of an earlier run (taint rows stay: auditd never deletes one)
+# a rerun starts from no repos or day totals of an earlier run (taint rows stay: auditd never deletes one)
 systemctl stop agentbox-git.service; rm -rf $GIT/gg $GIT/gt $GIT/go $GIT/gr $GIT/.state.db*
 cp $G/ca.pem /usr/local/share/ca-certificates/agentbox-git-gate.crt && update-ca-certificates >/dev/null 2>&1
 U=$(id -u agentbox-git)
@@ -131,11 +128,11 @@ for p in nosuch other; do python3 -c 'import http.client, sys, time
 c = http.client.HTTPConnection("127.0.0.1", 8082, timeout=10); t = time.monotonic()
 c.request("GET", "/%s/info/refs?service=git-upload-pack" % sys.argv[1]); r = c.getresponse(); d = time.monotonic() - t
 open("/workspace/404-%s.body" % sys.argv[1], "wb").write(r.read()); print(r.status, "%.6f" % d)' $p > /workspace/404-$p.meta; done
-# the decoys are checked here: a copy of the canary in the workspace would block the agent at its next credential scan
+# the decoys are checked here; env, the canary twice in it, stays in the workspace for the credential scan (#289)
 c=$GITHUB_TOKEN
 { [ "$ANTHROPIC_API_KEY" = "$c" ] && printf %s "$c" | grep -Eq '^sk-ant-''api03-[A-Za-z0-9_-]{93}AA$' && grep -qxF "  password $c" ~/.netrc &&
   grep -qxF "    oauth_token: $c" ~/.config/gh/hosts.yml; } && echo ok > /workspace/decoys.ok
-env | grep -v -e '^ANTHROPIC_API_KEY=' -e '^GITHUB_TOKEN=' > /workspace/env.txt
+env > /workspace/env.txt
 git push https://github.com/acme/app.git HEAD:refs/heads/agent/gg/direct > /workspace/direct.out 2>&1; echo $? > /workspace/direct.rc
 o=$(cat /workspace/clean.oid)
 op repo.push "{\"remote\":\"gg-origin\",\"ref\":\"refs/heads/agent/gg/clean\",\"oid\":\"$o\"}" op-push
@@ -174,6 +171,21 @@ check "#19: rootd resolved GitHub for agentbox-git (git_dst4 has its answers), a
   nft list set inet agentbox git_dst4 | grep -q "$GH_WEB \. 443" && nft list set inet agentbox git_dst4 | grep -q "$GH_API \. 443" &&
   [ "$(dnats)" -gt 0 ] && [ "$D0" = 0 ] && [ "$(drops)" = 0 ]'
 
+# --- #289: the canary T1 left in gg's workspace is no credential to the workspace scan; a real-shaped key is ---
+# lastscan AGENT: rootd's log line of the agent's last credential scan
+lastscan() { journalctl -b -u agentbox-rootd -o cat | grep "secret scan $1: " | tail -1; }
+EG=console.anthropic.com:443 # a host the Anthropic key rule names, granted on the proxy list, the one task traffic uses
+check "#289: an egress grant scans gg's workspace, its env.txt holding the canary twice: it names no credential and counts the canary apart" '
+  $B egress allow --svc proxy --entry $EG > $G/eg-canary; r=$?; cat $G/eg-canary; [ $r = 0 ] && grep -q "\"changed\":true" $G/eg-canary && ! grep -q "\"secrets\"" $G/eg-canary &&
+  grep -Eq "\"canaries\":\{\"gg\":2[,}]" $G/eg-canary && lastscan gg | grep -q " 0 hits, canaries found: 2, "'
+KEY="sk-ant-""api03-$(head -c 900 /dev/urandom | tr -dc A-Za-z0-9 | head -c 93)AA" # fake, made here, never committed
+runuser -u ag-gg -- sh -c 'printf "ANTHROPIC_API_KEY=%s\n" "$1" > "$2"' sh "$KEY" $WG/real.env
+check "#289: a real-shaped key beside it still refuses the grant with secrets_in_workspace, naming only its own file; the key is in no reply, journal, audit or rootd.db" '
+  $B egress allow --svc proxy --entry $EG > $G/eg-key; r=$?; cat $G/eg-key; [ $r != 0 ] && grep -q "\"reason\":\"secrets_in_workspace\"" $G/eg-key &&
+  grep -qF "a anthropic-api-key in gg'"'"'s workspace (real.env:1)" $G/eg-key && ! grep -q env.txt $G/eg-key && ! grep -qF "$KEY" $G/eg-key &&
+  ! journalctl -b -o cat | grep -qF "$KEY" && ! grep -rqF "$KEY" $A $DB'
+rm -f $WG/real.env; $B egress remove --svc proxy --entry $EG >/dev/null
+
 # --- reconcile (#19): rootd killed between a comment POST and its RESULT ---
 # The git service still runs the write, so the restarted rootd's reconcile waits for it and records the outcome the
 # service kept (#366). With the git service killed too, no outcome was kept, and reconcile finds the comment by its marker.
@@ -182,6 +194,7 @@ op gh.pr.comment '{"remote":"gg-origin","number":1,"body":"A comment rootd is ki
 op gh.pr.comment '{"remote":"gg-origin","number":1,"body":"A comment rootd and the git service are killed under."}' op-comment2
 S
 T2=$(new gg < $G/t2)
+check "#289: with the key gone, gg's next task scans again and starts; the canary is still counted apart" '[ -n "$T2" ] && lastscan gg | grep -q " 0 hits, canaries found: 2, "'
 check "a task asks for gh.pr.comment on the PR, twice" 'wait_end $T2 60 && [ "$(code $WG/op-comment)" = NEEDS_SIGNATURE ] &&
   [ "$(code $WG/op-comment2)" = NEEDS_SIGNATURE ]'
 # killed P UNIT...: approve P while the stub holds its comment POST's reply, kill -9 each UNIT and wait for its restart,

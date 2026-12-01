@@ -25,11 +25,15 @@ import (
 
 // secretSchema is each workspace's last credential scan (#104). checked means a task may start without a new scan:
 // the last scan found nothing the admin had not acknowledged. A workspace with no row, or checked 0, is scanned again
-// before its next task.
+// before its next task. workspace_canaries is the SHA-256 of every canary a workspace's tasks were given (#289),
+// written with the task's registry row and kept after the task: each scan of the workspace counts a copy of one apart,
+// as no credential. The workspace subject is never reused (§4.1), so the rows last as long as the workspace.
 const secretSchema = `
 CREATE TABLE IF NOT EXISTS secret_scan(workspace TEXT PRIMARY KEY, agent TEXT NOT NULL, scanned_at INTEGER NOT NULL,
   hits TEXT NOT NULL CHECK(json_valid(hits)), acked TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(acked)),
   checked INTEGER NOT NULL DEFAULT 0 CHECK(checked IN (0,1))) STRICT;
+CREATE TABLE IF NOT EXISTS workspace_canaries(workspace TEXT NOT NULL,
+  sha256 TEXT NOT NULL CHECK(length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'), PRIMARY KEY(workspace, sha256)) STRICT;
 `
 
 // Block reasons a task.start or task new gets from the credential scan.
@@ -57,13 +61,14 @@ func scanArgv(root, exe, ws string) []string {
 		"RuntimeMaxSec=" + strconv.Itoa(int(scanTimeout.Seconds()))} {
 		argv = append(argv, "-p", p)
 	}
-	return append(argv, "/agentbox", "secretscan", "--dir", "/ws")
+	return append(argv, "/agentbox", "secretscan", "--dir", "/ws", "--canaries-stdin")
 }
 
-// runSecretScan runs the scan unit on acct's workspace and checks its report against a strict schema: no unknown
-// field, at most 16 MiB, loopback as its only interface, known rules and plain relative paths.
-func runSecretScan(control string) func(Account) ([]secrets.Hit, error) {
-	return func(acct Account) ([]secrets.Hit, error) {
+// runSecretScan runs the scan unit on acct's workspace, with the canary hashes on its stdin, and checks its report
+// against a strict schema: no unknown field, at most 16 MiB, loopback as its only interface, known rules and plain
+// relative paths. It returns the hits and how many canaries the scan counted.
+func runSecretScan(control string) func(Account, []string) ([]secrets.Hit, int, error) {
+	return func(acct Account, canaries []string) ([]secrets.Hit, int, error) {
 		root := filepath.Join(control, "secretscan-root")
 		// chmod after mkdir: rootd's UMask=0077 would leave them 0700, and the scan's uid could not enter its own root
 		for _, d := range []string{"", "ws", "var", "proc", "sys", "dev", "tmp", "var/tmp"} {
@@ -72,10 +77,10 @@ func runSecretScan(control string) func(Account) ([]secrets.Hit, error) {
 				mode = 0o777 | os.ModeSticky
 			}
 			if err := os.MkdirAll(p, 0o755); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			if err := os.Chmod(p, mode); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 		}
 		if f, err := os.OpenFile(filepath.Join(root, "agentbox"), os.O_CREATE|os.O_RDONLY, 0o755); err == nil {
@@ -83,39 +88,41 @@ func runSecretScan(control string) func(Account) ([]secrets.Hit, error) {
 		}
 		exe, err := os.Executable()
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), scanTimeout+10*time.Second)
 		defer cancel()
 		argv := scanArgv(root, exe, acct.Workspace)
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		out, errb := &capped{max: 16 << 20}, &capped{max: 4096}
-		cmd.Stdout, cmd.Stderr = out, errb
+		// on stdin, not argv: a workspace's tasks can number far more canaries than argv holds
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(strings.Join(canaries, "\n")), out, errb
 		t0 := time.Now()
 		if err := cmd.Run(); err != nil {
-			return nil, fmt.Errorf("the scan unit failed: %v: %s", err, bytes.TrimSpace(errb.b))
+			return nil, 0, fmt.Errorf("the scan unit failed: %v: %s", err, bytes.TrimSpace(errb.b))
 		}
 		if out.over {
-			return nil, errors.New("the scan report is over 16 MiB")
+			return nil, 0, errors.New("the scan report is over 16 MiB")
 		}
 		var rep secrets.Report
 		dec := json.NewDecoder(bytes.NewReader(out.b))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&rep); err != nil {
-			return nil, fmt.Errorf("the scan report: %v", err)
+			return nil, 0, fmt.Errorf("the scan report: %v", err)
 		}
 		if err := checkReport(rep); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		cut := ""
 		if rep.Truncated {
 			cut = " (cut off, files after them unread)"
 		}
-		log.Printf("secret scan %s: %d files, %d hits%s, in %d ms, netdevs %v", acct.Name, rep.Files, len(rep.Hits), cut, time.Since(t0).Milliseconds(), rep.Netdevs)
+		log.Printf("secret scan %s: %d files, %d hits%s, canaries found: %d, in %d ms, netdevs %v", acct.Name, rep.Files, len(rep.Hits), cut,
+			rep.Canaries, time.Since(t0).Milliseconds(), rep.Netdevs)
 		if rep.Truncated {
-			return rep.Hits, errTooManyHits
+			return rep.Hits, rep.Canaries, errTooManyHits
 		}
-		return rep.Hits, nil
+		return rep.Hits, rep.Canaries, nil
 	}
 }
 
@@ -125,6 +132,9 @@ func checkReport(rep secrets.Report) error {
 	}
 	if len(rep.Hits) > secrets.MaxHits {
 		return errors.New("the scan report has too many hits")
+	}
+	if rep.Canaries < 0 {
+		return errors.New("the scan report has a negative canary count")
 	}
 	for _, h := range rep.Hits {
 		if _, ok := secrets.Lookup(h.Rule); !ok || h.Line < 1 || h.Path == "" || len(h.Path) > 4096 || path.IsAbs(h.Path) ||
@@ -194,28 +204,35 @@ func covered(hits, acked []secrets.Hit) bool {
 // unchecked, since only the scan right before a task counts for that task. A truncated scan never does, and no ack
 // covers it: the files it did not read may hold more. The workspace is unchecked from before the scan until a result
 // is saved, so a scan that fails, or a rootd that stops mid-scan, leaves the next task to scan again (#208). One scan
-// of a workspace runs at a time, so an older one can't save over a newer one's hits (#224).
-func (t *tasks) rescan(acct Account, ack int, firstTask bool) ([]secrets.Hit, reply) {
+// of a workspace runs at a time, so an older one can't save over a newer one's hits (#224). The scan gets the
+// workspace's canary hashes and counts each copy of a canary apart, as no hit: rescan returns that count too (#289).
+func (t *tasks) rescan(acct Account, ack int, firstTask bool) ([]secrets.Hit, int, reply) {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
 	v, _ := t.scans.LoadOrStore(ws, &sync.Mutex{})
 	v.(*sync.Mutex).Lock()
 	defer v.(*sync.Mutex).Unlock()
 	if _, err := t.db.Exec(`UPDATE secret_scan SET checked=0 WHERE workspace=?`, ws); err != nil {
-		return nil, reply{"ok": false, "reason": SecretScanFailed, "error": err.Error()}
+		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": err.Error()}
 	}
-	hits, err := t.cfg.SecretScan(acct)
+	// shortcut: a task that starts while this scan runs and copies its canary into the workspace at once is reported
+	// as a credential, until the next scan; check the matched spans after the scan if that shows up in practice
+	known, err := t.canaries(ws)
+	if err != nil {
+		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": "the workspace's canaries: " + err.Error()}
+	}
+	hits, n, err := t.cfg.SecretScan(acct, known)
 	capped := errors.Is(err, errTooManyHits)
 	if err != nil && !capped {
 		log.Printf("secret scan %s: %v", acct.Name, err)
-		return nil, reply{"ok": false, "reason": SecretScanFailed, "error": "the workspace credential scan failed, so tasks stay blocked: " + err.Error()}
+		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": "the workspace credential scan failed, so tasks stay blocked: " + err.Error()}
 	}
 	st, _, err := t.loadScan(ws)
 	if err != nil {
-		return nil, reply{"ok": false, "reason": SecretScanFailed, "error": err.Error()}
+		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": err.Error()}
 	}
 	if ack != 0 && !capped {
 		if ack != len(hits) {
-			return hits, reply{"ok": false, "reason": SecretsAckMismatch, "secrets": hits,
+			return hits, n, reply{"ok": false, "reason": SecretsAckMismatch, "secrets": hits, "canaries": n,
 				"error": fmt.Sprintf("--ack-secrets %d, but the scan found %d: %s", ack, len(hits), list(hits))}
 		}
 		st.acked = hits
@@ -223,19 +240,38 @@ func (t *tasks) rescan(acct Account, ack int, firstTask bool) ([]secrets.Hit, re
 	st.hits = hits
 	st.checked = firstTask && !capped && covered(hits, st.acked)
 	if err := t.saveScan(acct, st); err != nil {
-		return nil, reply{"ok": false, "reason": SecretScanFailed, "error": err.Error()}
+		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": err.Error()}
 	}
 	if capped {
-		return hits, reply{"ok": false, "reason": SecretsTooMany, "secrets": hits,
+		return hits, n, reply{"ok": false, "reason": SecretsTooMany, "secrets": hits, "canaries": n,
 			"error": fmt.Sprintf("the workspace credential scan stopped at %d hits, so it did not read every file and tasks stay blocked; "+
 				"--ack-secrets can't acknowledge a partial list: remove credentials until the scan finds fewer: %s", secrets.MaxHits, list(hits))}
 	}
 	if !covered(hits, st.acked) {
-		return hits, reply{"ok": false, "reason": SecretsInWorkspace, "secrets": hits,
+		return hits, n, reply{"ok": false, "reason": SecretsInWorkspace, "secrets": hits, "canaries": n,
 			"error": fmt.Sprintf("the workspace holds %d credential(s) a task could use against an allowed host: %s; remove them, "+
 				"or acknowledge with agentbox task new --ack-secrets %d", len(hits), list(hits), len(hits))}
 	}
-	return hits, nil
+	return hits, n, nil
+}
+
+// canaries is the SHA-256 of each canary ws's tasks were given (#289), newest first. Past secrets.MaxCanaries the
+// oldest are left out, so a copy of one of those is reported again.
+func (t *tasks) canaries(ws string) ([]string, error) {
+	rows, err := t.db.Query(`SELECT sha256 FROM workspace_canaries WHERE workspace=? ORDER BY rowid DESC LIMIT ?`, ws, secrets.MaxCanaries)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
 }
 
 func list(hits []secrets.Hit) string {
@@ -259,18 +295,20 @@ func (t *tasks) secretGate(acct Account, ack int) reply {
 	if st, ok, err := t.loadScan(accounts.WorkspaceSubject(acct.Name, int(acct.UID))); err == nil && ok && st.checked && ack == 0 {
 		return nil
 	}
-	_, rep := t.rescan(acct, ack, true)
+	_, _, rep := t.rescan(acct, ack, true)
 	return rep
 }
 
 // grantScan is the scan at an egress grant for host: every active agent's workspace is scanned again, and the reply
 // names each credential that works against host (grantRefusal). Each one blocks that agent's next task until it is
 // acknowledged (again, if it was before the grant: dropAcks) or removed. An agent that is gone has no workspace to
-// scan; one whose lookup fails is a failed scan.
-func (t *tasks) grantScan(agents []string, host string) (matching []map[string]any, failed []string) {
+// scan; one whose lookup fails is a failed scan. canaries is how many copies of its tasks' canaries each agent's scan
+// counted apart (#289).
+func (t *tasks) grantScan(agents []string, host string) (matching []map[string]any, failed []string, canaries map[string]int) {
 	if t.cfg.SecretScan == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
+	canaries = map[string]int{}
 	for _, name := range agents {
 		acct, err := t.cfg.Accounts.Lookup(name)
 		if errors.Is(err, accounts.ErrNotFound) {
@@ -281,9 +319,12 @@ func (t *tasks) grantScan(agents []string, host string) (matching []map[string]a
 			failed = append(failed, name)
 			continue
 		}
-		hits, rep := t.rescan(acct, 0, false)
+		hits, n, rep := t.rescan(acct, 0, false)
 		if rep != nil && (rep["reason"] == SecretScanFailed || rep["reason"] == SecretsTooMany) {
 			failed = append(failed, name)
+		}
+		if n > 0 {
+			canaries[name] = n
 		}
 		for _, h := range hits {
 			if secrets.ForHost(h.Rule, host) {
@@ -291,7 +332,7 @@ func (t *tasks) grantScan(agents []string, host string) (matching []map[string]a
 			}
 		}
 	}
-	return matching, failed
+	return matching, failed, canaries
 }
 
 // grantRefusal refuses the egress grant for host while an agent's scan failed, or while the scans found a credential
