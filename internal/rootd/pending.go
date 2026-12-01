@@ -720,6 +720,12 @@ func (s *server) execute(id string) reply {
 		log.Printf("pending %s: exec: outcome unknown (%v): reconciling", id, trunc(fmt.Sprint(rep["detail"]), 1024))
 		return s.reconcileRow(id)
 	}
+	return s.effectEnd(id, p, rep)
+}
+
+// effectEnd records the outcome agentbox-git answered for an effect it ran: executed with its outputs, or failed with
+// the denial its refusal maps to. The exec's reply, or the outcome agentbox-git kept for a reconcile (done).
+func (s *server) effectEnd(id string, p pendingP, rep map[string]any) reply {
 	if rep["ok"] != true {
 		var d ops.Denial
 		switch {
@@ -919,6 +925,11 @@ func (s *server) reconcileRow(id string) reply {
 			time.Sleep(reconcileGap)
 		}
 		rep, err := s.git(map[string]any{"call": "reconcile", "id": id, "name": p.Name, "agent": p.Agent, "args": p.Args, "bound": b, "since": since}, 10*time.Minute)
+		if err == nil && rep["done"] == true && rep["unknown"] != true {
+			// agentbox-git ran the effect and kept the outcome the lost exec reply held (F2.12)
+			log.Printf("pending %s: reconcile got the outcome agentbox-git kept", id)
+			return s.effectEnd(id, p, rep)
+		}
 		if w := str(rep, "what"); err == nil && rep["ok"] != true && rep["unknown"] != true && w != "" &&
 			ops.Deny(ops.RemoteRejected, w, ops.Slots{}).Next != ops.Retry {
 			// GitHub refused the look for good, so it found nothing. Not a refusal: no reply, no GitHub, rate limited,

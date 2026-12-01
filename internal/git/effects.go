@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"agentbox/internal/ids"
@@ -45,6 +47,8 @@ var errStale = errors.New("ref_moved")
 var errUnsynced = errors.New("main moved, not synced")
 
 // exec runs one approved op's effect, once: rootd has the INTENT ACKed and sends the stored P's args and bound inputs.
+// The op counts as running until its outcome is kept in the store (F2.12): a reconcile after a rootd restart answers
+// retry while it runs, then that outcome, which rootd's lost exec reply held.
 func (s *Server) exec(r ctlReq) map[string]any {
 	var b Bound
 	var a opArgs
@@ -52,9 +56,27 @@ func (s *Server) exec(r ctlReq) map[string]any {
 		!reAgent.MatchString(r.Agent) || !ValidProject(b.Project) {
 		return bad(errors.New("bad exec request"))
 	}
-	if err := startOp(s.store, r.ID, r.Name, s.Now().UnixMilli()); err != nil {
+	s.opMu.Lock()
+	err := startOp(s.store, r.ID, r.Name, s.Now().UnixMilli())
+	if err == nil {
+		s.running[r.ID] = true
+	}
+	s.opMu.Unlock()
+	if err != nil {
 		return bad(err)
 	}
+	out := s.effect(r, b, a)
+	if err := keepOutcome(s.store, r.ID, out, s.Now().UnixMilli()); err != nil {
+		log.Printf("op %s: its outcome was not kept, so a reconcile looks for it: %v", r.ID, err)
+	}
+	s.opMu.Lock()
+	delete(s.running, r.ID)
+	s.opMu.Unlock()
+	return out
+}
+
+// effect is exec's effect, by op name.
+func (s *Server) effect(r ctlReq, b Bound, a opArgs) map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	repo := Repo(s.Root, r.Agent, b.Project)
@@ -62,6 +84,9 @@ func (s *Server) exec(r ctlReq) map[string]any {
 	case "repo.push":
 		out := map[string]any{"remote": b.Remote, "oid": b.OID}
 		if err := s.Pusher.Push(ctx, repo, b.URL, b.OID, b.Ref); err != nil {
+			if errors.Is(err, errNotSent) {
+				return refused(err) // git never ran, so the remote ref can't have moved
+			}
 			// the update may have landed before the error (a timeout or reset after receive-pack applied it): only a
 			// ref that reads back and differs is a known failure; an unreadable one is unknown, for rootd to reconcile
 			cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -144,9 +169,20 @@ func (s *Server) srcTainted(agent string, b Bound) (bool, error) {
 
 // merge is repo.merge's effect (§5.3, §6.3): compare-and-swap of main from dstOid to the merge of srcOid. Merge taint
 // comes first: taint(main) |= taint(src at srcOid), ACKed by auditd before main moves, so no fetch sees the merged
-// main untainted. A merge signature doesn't clear taint.
+// main untainted. A merge signature doesn't clear taint. Only merge moves main, and a repo's merges run one at a time
+// from the check of main to the swap (F3.17), so a merge that finds main moved taints nothing. A swap git refuses
+// because main is elsewhere is STALE{ref_moved}; any other refusal fails the merge, git's text in the detail.
 func (s *Server) merge(task, agent string, b Bound, id string) (string, bool, error) {
 	repo := Repo(s.Root, agent, b.Project)
+	s.opMu.Lock()
+	l := s.merges[repo]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.merges[repo] = l // one per repo, kept: repos are few
+	}
+	s.opMu.Unlock()
+	l.Lock()
+	defer l.Unlock()
 	main, err := Tip(repo, "refs/heads/main")
 	if err != nil {
 		return "", false, err
@@ -176,7 +212,7 @@ func (s *Server) merge(task, agent string, b Bound, id string) (string, bool, er
 		}
 	}
 	if err := MoveRef(repo, "refs/heads/main", commit, b.DstOID); err != nil {
-		return "", false, errStale
+		return "", false, err
 	}
 	// git synced main's file, not its rename into refs/heads: that goes to disk before rootd records RESULT executed
 	if err := syncDir(filepath.Join(repo, "refs", "heads")); err != nil {
@@ -186,12 +222,28 @@ func (s *Server) merge(task, agent string, b Bound, id string) (string, bool, er
 }
 
 // reconcile finds an effect whose INTENT has no RESULT, after a rootd restart (§5.2 recovery, §5.3), and never runs
-// it again: repo.push compares the remote ref with the bound OID; gh.* lists candidates and matches the token user's
-// item that ends with the op marker; repo.merge checks main.
+// it again. An effect that exec still runs answers retry (ok false, no what). One that ended answers the outcome exec
+// kept, with done, which rootd records as the exec's reply. Else reconcile looks: repo.push compares the remote ref
+// with the bound OID; gh.* lists candidates and matches the token user's item that ends with the op marker;
+// repo.merge checks main.
 func (s *Server) reconcile(r ctlReq) map[string]any {
 	var b Bound
 	if json.Unmarshal(r.Bound, &b) != nil || !reAgent.MatchString(r.Agent) || !ValidProject(b.Project) {
 		return bad(errors.New("bad reconcile request"))
+	}
+	s.opMu.Lock()
+	running := s.running[r.ID]
+	s.opMu.Unlock()
+	if running {
+		return map[string]any{"ok": false, "detail": "the effect is still running"}
+	}
+	out, kept, err := keptOutcome(s.store, r.ID)
+	if err != nil {
+		return bad(err)
+	}
+	if kept && out["unknown"] != true { // an unknown outcome is for the look below
+		out["done"] = true
+		return out
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

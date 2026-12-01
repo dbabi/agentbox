@@ -22,7 +22,8 @@
 #          nothing reaches the stub before an approval); repo.push and gh.pr.create succeed once approved, the PR body
 #          ends with the op marker, agentbox-git dialed only rootd's answers, and the git nft drop counters stay at 0
 #          and rise for a dial of another address; rootd killed between a comment POST and
-#          its RESULT: reconcile finds the marker and writes RESULT, with no second comment; a tainted task's push
+#          its RESULT: reconcile writes RESULT from the outcome the git service kept, and with the git service killed
+#          too it finds the marker, either way with no second comment; a tainted task's push
 #          taints its ref and its commit; merging the tainted branch taints main, merging a clean one doesn't.
 #          #105: the canary in the key slot, GITHUB_TOKEN, ~/.netrc and gh hosts.yml; a push with it in a file,
 #          base64-encoded or split across two lines is refused with EXFIL_CANARY and stores nothing, taints the task,

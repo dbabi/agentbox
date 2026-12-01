@@ -48,12 +48,21 @@ func shortDir(t *testing.T) string {
 	return d
 }
 
-// fake is a line server on a Unix socket that records each request and answers with reply.
+// fake is a line server on a Unix socket that records each request and answers with reply. maxLine, if set, is
+// rootd's line cap: a longer line closes the connection unanswered, as rootd's serve does.
 type fake struct {
-	mu    sync.Mutex
-	reqs  []map[string]any
-	reply func(map[string]any) map[string]any
-	path  string
+	mu      sync.Mutex
+	reqs    []map[string]any
+	reply   func(map[string]any) map[string]any
+	path    string
+	maxLine int
+}
+
+// set replaces reply and maxLine while the fake serves: under its lock, which its connections take to read them.
+func (f *fake) set(reply func(map[string]any) map[string]any, maxLine int) {
+	f.mu.Lock()
+	f.reply, f.maxLine = reply, maxLine
+	f.mu.Unlock()
 }
 
 func newFake(t *testing.T, name string, reply func(map[string]any) map[string]any) *fake {
@@ -78,12 +87,18 @@ func newFake(t *testing.T, name string, reply func(map[string]any) map[string]an
 					if err != nil {
 						return
 					}
+					f.mu.Lock()
+					reply, maxLine := f.reply, f.maxLine
+					f.mu.Unlock()
+					if maxLine > 0 && len(line) > maxLine {
+						return
+					}
 					var m map[string]any
 					json.Unmarshal(line, &m)
 					f.mu.Lock()
 					f.reqs = append(f.reqs, m)
 					f.mu.Unlock()
-					b, _ := json.Marshal(f.reply(m))
+					b, _ := json.Marshal(reply(m))
 					c.Write(append(b, '\n'))
 				}
 			}()

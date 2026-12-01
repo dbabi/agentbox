@@ -237,7 +237,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 - The milestone 5 gates ran against stand-ins for the LLM vendors, GitHub and the package registries, never the real services. They ran in `none` mode on arm64 UEFI; the keys gate also ran in `tpm2` mode.
 - Since systemd 259, a local service can answer name lookups for systemd-resolved through a socket, a resolve hook. rootd refuses hook answers for the brokers. Other programs on the box still get them, and nothing alerts you when a hook appears (issue #297).
-- The keys broker's own refusals go only to its journal. They leave no audit record, so the audit log has no entry for a keys denial id. The git service records one refusal per task, code and kind a minute, so a repeat's denial id has no record either (issue #428).
+- The keys broker's own refusals go only to its journal. They leave no audit record, so the audit log has no entry for a keys denial id. The git service records one refusal per task, code and kind a minute. A repeat in that minute carries that record's id, but nothing counts the repeats (issue #428).
 
 **Updates**
 

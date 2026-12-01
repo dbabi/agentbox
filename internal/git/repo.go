@@ -200,12 +200,16 @@ var syncDir = func(dir string) error {
 	return f.Sync()
 }
 
-// MoveRef sets ref to oid only if it is still old ("" for a ref that must not exist yet): a compare-and-swap.
+// MoveRef sets ref to oid only if it is still old ("" for a ref that must not exist yet): a compare-and-swap. A ref
+// that is elsewhere is errStale; any other refusal (a lock, the disk) is git's error.
 func MoveRef(repo, ref, oid, old string) error {
 	if old == "" {
 		old = strings.Repeat("0", len(oid))
 	}
 	_, err := git(repo, "update-ref", ref, oid, old)
+	if err != nil && (strings.Contains(err.Error(), " but expected ") || strings.Contains(err.Error(), ": reference already exists")) {
+		return fmt.Errorf("%w: %v", errStale, err)
+	}
 	return err
 }
 

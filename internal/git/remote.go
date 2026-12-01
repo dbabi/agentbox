@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -75,20 +76,26 @@ func pushError(err error, stderr []byte) *APIError {
 	return &APIError{What: "other", Detail: d}
 }
 
+// errNotSent marks a Push error from before git ran: nothing left the box, so the remote ref can't have moved.
+var errNotSent = errors.New("git did not run")
+
 // Push pushes oid from repo to ref of the remote at url (`git push --porcelain <url> <oid>:<ref>`), never forced: a
-// ref that moved on the remote refuses it.
+// ref that moved on the remote refuses it. An error from before git ran wraps errNotSent.
 func (p Pusher) Push(ctx context.Context, repo, url, oid, ref string) error {
 	env, err := p.env(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNotSent, err)
 	}
-	var stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	c := exec.CommandContext(ctx, "git", "-C", repo, "push", "--porcelain", "--no-verify", url+".git", oid+":"+ref)
-	c.Env, c.Stderr = Env(env...), &stderr
-	out, err := c.Output()
-	if err != nil {
-		return pushError(err, append(out, stderr.Bytes()...))
+	c.Env, c.Stdout, c.Stderr = Env(env...), &stdout, &stderr
+	if err := c.Start(); err != nil {
+		return fmt.Errorf("%w: %w", errNotSent, pushError(err, nil))
 	}
+	if err := c.Wait(); err != nil {
+		return pushError(err, append(stdout.Bytes(), stderr.Bytes()...))
+	}
+	out := stdout.Bytes()
 	// porcelain: "!" flags a rejected ref even when git exits 0 for others
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {

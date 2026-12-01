@@ -56,7 +56,17 @@ type Server struct {
 	tasks  map[string]*task
 	spools map[string]chan struct{} // AgentSpools per agent
 	denyMu sync.Mutex
-	denied map[string]int64 // task and code: when its DENY record went out, so a loop sends one a minute
+	denied map[string]denyWin // task, code and what: the record of this minute's first refusal, so a loop sends one a minute
+
+	opMu    sync.Mutex
+	running map[string]bool        // the effect ops exec runs now
+	merges  map[string]*sync.Mutex // each repo's repo.merge, from its check of main to its swap
+}
+
+// denyWin is a DENY record that went out: when, and its id, which a repeat in its minute carries.
+type denyWin struct {
+	at int64
+	id string
 }
 
 // AgentSpools is how many chunked request bodies one agent's tasks spool into git/ at once; another waits. With the
@@ -104,7 +114,8 @@ func (s *Server) Open() error {
 	s.store = db
 	s.tasks = map[string]*task{}
 	s.spools = map[string]chan struct{}{}
-	s.denied = map[string]int64{}
+	s.denied = map[string]denyWin{}
+	s.running, s.merges = map[string]bool{}, map[string]*sync.Mutex{}
 	s.adm = &broker.Server{By: "git", Peer: s.Peer, Format: func(h http.Header, d ops.Denial, _ int) []byte {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 		return ops.GitBody(d)
@@ -394,19 +405,24 @@ func (s *Server) Rebind() error {
 	return nil
 }
 
-// denyOnce sends a DENY record for d unless one for the same task and code went out in the last minute (§9).
-// shortcut: repeats in the window are not counted.
-func (s *Server) denyOnce(d ops.Denial, t *task, detail string) {
+// denyOnce sends a DENY record for d unless one for the same task and code went out in the last minute (§9). It
+// returns d as the reply carries it: a repeat in that minute gets the record's id, so every id a task sees has one.
+// shortcut: repeats in the window are not counted (#428 moves this onto audit.Coalescer).
+func (s *Server) denyOnce(d ops.Denial, t *task, detail string) ops.Denial {
 	k, now := t.id+" "+d.Code+" "+d.What, s.Now().UnixMilli()
 	s.denyMu.Lock()
-	last, seen := s.denied[k]
-	if !seen || now-last >= time.Minute.Milliseconds() {
-		s.denied[k] = now
+	w, seen := s.denied[k]
+	fresh := !seen || now-w.at >= time.Minute.Milliseconds()
+	if fresh {
+		s.denied[k] = denyWin{now, d.ID}
+	} else {
+		d.ID = w.id
 	}
 	s.denyMu.Unlock()
-	if !seen || now-last >= time.Minute.Milliseconds() {
+	if fresh {
 		go s.Audit.Deny(d, t.id, t.agent, detail)
 	}
+	return d
 }
 
 // writeDenial writes a smart-HTTP refusal (§5.6 Surfaces): text/plain, msg then the denial JSON, 404 for
@@ -429,8 +445,7 @@ func writeStatus(w http.ResponseWriter, d ops.Denial, status int) {
 // readTimedOut is a request body that fell below broker.Paced's pace: CAP_REACHED{read_timeout}, as keys answers it.
 func (s *Server) readTimedOut(w http.ResponseWriter, t *task) {
 	d, st := broker.Cap("git", "read_timeout", 0)
-	s.denyOnce(d, t, "")
-	writeStatus(w, d, st)
+	writeStatus(w, s.denyOnce(d, t, ""), st)
 }
 
 // spoolSlot waits for one of agent's AgentSpools; release gives it back. ok is false when the client went away.
@@ -469,8 +484,7 @@ func (s *Server) handler(t *task) http.Handler {
 		okReq := m != nil && Exists(s.Root, t.agent, m[1]) && (m[2] == "info/refs" && r.Method == http.MethodGet &&
 			(svc == "git-upload-pack" || svc == "git-receive-pack") || m[2] != "info/refs" && r.Method == http.MethodPost)
 		if !okReq {
-			d := ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "repo.push", By: "git"})
-			s.denyOnce(d, t, "")
+			d := s.denyOnce(ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "repo.push", By: "git"}), t, "")
 			time.Sleep(time.Until(receipt.Add(notFoundDelay)))
 			writeDenial(w, d)
 			return
@@ -538,15 +552,12 @@ func (s *Server) handler(t *task) http.Handler {
 					what = "decoded_bytes"
 				}
 				d, st := broker.Cap("git", what, limit)
-				s.denyOnce(d, t, "")
-				writeStatus(w, d, st)
+				writeStatus(w, s.denyOnce(d, t, ""), st)
 				return
 			}
 		}
 		auditDown := func(err error) { // no read taint, so none of the reply goes out
-			d := ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "git"})
-			s.denyOnce(d, t, "read taint: "+err.Error())
-			writeDenial(w, d)
+			writeDenial(w, s.denyOnce(ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "git"}), t, "read taint: "+err.Error()))
 		}
 		switch {
 		case m[2] == "git-receive-pack":
@@ -642,8 +653,10 @@ func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over
 
 // readTaint applies read taint before the first byte of an upload-pack reply (§6.3, §9). A protocol v2 ls-refs lists
 // refs, so each live tainted ref it lists gets a READ_INTENT (readRefs). A fetch may deliver objects of a tainted ref,
-// so auditd gets a READ_INTENT for each of the repo's tainted refs and ACKs it first; a fetch whose wants are all tips
-// of clean refs needs none. It returns the body to pass on.
+// so auditd gets a READ_INTENT for each such ref and ACKs it first: a fetch whose wants are all tips of clean refs
+// needs none, and one whose wants are all tips of live refs needs one for each live tainted ref (F3.14). Protocol v2
+// serves any object the repo holds, a deleted ref's too, so any other fetch needs one for each ref a tainted push ever
+// moved. It returns the body to pass on.
 func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadCloser, error) {
 	tainted, err := taintedRefs(s.store, RepoName(t.agent, project))
 	if err != nil {
@@ -664,23 +677,35 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 				return nil, err
 			}
 		}
-		all := true // every want is a clean ref's tip; with none, no objects go out
-		if len(q.wants) > 0 {
-			tips, err := Tips(Repo(s.Root, t.agent, project))
-			if err != nil {
-				return nil, err
-			}
-			clean := map[string]bool{}
-			for ref, oid := range tips {
-				if !slices.Contains(tainted, ref) {
-					clean[oid] = true
-				}
-			}
-			for _, w := range q.wants {
-				all = all && clean[w]
+		if len(q.wants) == 0 { // no objects go out
+			return body, nil
+		}
+		tips, err := Tips(Repo(s.Root, t.agent, project))
+		if err != nil {
+			return nil, err
+		}
+		live, clean := map[string]bool{}, map[string]bool{}
+		for ref, oid := range tips {
+			live[oid] = true
+			if !slices.Contains(tainted, ref) {
+				clean[oid] = true
 			}
 		}
-		if all {
+		allClean, allLive := true, true
+		for _, w := range q.wants {
+			allClean, allLive = allClean && clean[w], allLive && live[w]
+		}
+		if allClean {
+			return body, nil
+		}
+		if allLive {
+			for _, ref := range tainted {
+				if _, ok := tips[ref]; ok {
+					if err := s.readIntent(t, project, ref); err != nil {
+						return nil, err
+					}
+				}
+			}
 			return body, nil
 		}
 	}

@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"agentbox/internal/budgets"
@@ -170,6 +173,71 @@ func TestHookTaintAndSecrets(t *testing.T) {
 	}
 	if ok, _ := anyTaintedCommit(db, "claude/app", []string{head}); !ok {
 		t.Fatal("the tainted push's commit is not recorded")
+	}
+}
+
+// A push of many refs (F3.18): rootd reads a resolve-git.sock line of at most 128 KiB, and 700 branch names of 224
+// bytes take 159 KB. The hook reports them in batches that each fit, so the push lands and rootd hears every ref. A
+// batch rootd answered clean is reported again once a later one answers tainted, so rootd taints every ref the push
+// moves, as one report would.
+func TestHookManyRefs(t *testing.T) {
+	w := work(t, "a.txt", "a\n")
+	head := gitIn(t, w, "rev-parse", "HEAD")
+	var refs, cmds strings.Builder
+	for i := range 700 {
+		name := fmt.Sprintf("%0200d", i)
+		fmt.Fprintf(&cmds, "create refs/heads/b/%s %s\n", name, head)
+		refs.WriteString("refs/heads/agent/claude/" + name + "\n")
+	}
+	up := exec.Command("git", "-C", w, "update-ref", "--stdin")
+	up.Stdin = strings.NewReader(cmds.String())
+	if out, err := up.CombinedOutput(); err != nil {
+		t.Fatalf("update-ref: %v\n%s", err, out)
+	}
+	want := strings.Fields(refs.String())
+	for _, flip := range []bool{false, true} {
+		b := newPushBox(t, budgets.Defaults[DayCapKey], "")
+		var reports atomic.Int32
+		b.rootd.set(func(m map[string]any) map[string]any {
+			if m["op"] != "push.report" {
+				return map[string]any{"ok": true}
+			}
+			return map[string]any{"ok": true, "tainted": flip && reports.Add(1) > 1}
+		}, 128<<10)
+		out, err := gitTry(w, []string{HookEnv + "=" + b.req}, "push", b.bare, "refs/heads/b/*:refs/heads/agent/claude/*")
+		if err != nil {
+			t.Fatalf("tainted after the first batch %v: a push of %d refs: %v\n%s", flip, len(want), err, remoteLines(out))
+		}
+		var got []string
+		for _, r := range b.rootd.seen("op", "push.report") {
+			for _, x := range r["refs"].([]any) {
+				got = append(got, x.(string))
+			}
+		}
+		slices.Sort(got)
+		if flip { // the first batch, reported again
+			got = slices.Compact(got)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("tainted after the first batch %v: rootd heard %d refs in %d reports, want the %d pushed", flip, len(got),
+				len(b.rootd.seen("op", "push.report")), len(want))
+		}
+		if !flip {
+			continue
+		}
+		db, err := OpenStore(b.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr, _ := taintedRefs(db, "claude/app")
+		db.Close()
+		if !slices.Equal(tr, want) {
+			t.Fatalf("%d refs recorded tainted, want %d", len(tr), len(want))
+		}
+		first := b.rootd.seen("op", "push.report")[0]["refs"]
+		if again := b.rootd.seen("op", "push.report"); fmt.Sprint(again[len(again)-1]["refs"]) != fmt.Sprint(first) {
+			t.Fatal("the batch rootd answered clean was not reported again")
+		}
 	}
 }
 

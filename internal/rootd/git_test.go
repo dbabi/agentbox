@@ -1107,6 +1107,52 @@ func TestGitReconcileRefused(t *testing.T) {
 	}
 }
 
+// F2.12 (#366): rootd lost an exec's reply, and agentbox-git kept the outcome the effect ended with. reconcile answers
+// it with done, and rootd records it as that reply: a refusal ends the row failed with its code, an effect that ran
+// ends it executed with its outputs. Neither is indeterminate or re-offered, and nothing runs twice.
+func TestGitReconcileKeptOutcome(t *testing.T) {
+	g := newGitRig(t)
+	for i, c := range []struct {
+		kept          map[string]any
+		state, reason string
+	}{
+		{map[string]any{"ok": false, "done": true, "what": "ruleset", "detail": "git push: GH013 github-text"}, "failed", "REMOTE_REJECTED:ruleset"},
+		{map[string]any{"ok": false, "done": true, "failed": true, "detail": "git update-ref: lock"}, "failed", "EFFECT_FAILED"},
+		{map[string]any{"ok": true, "done": true, "outputs": map[string]any{"remote": "origin", "oid": oidA}}, "executed", ""},
+	} {
+		push := map[string]any{"remote": "origin", "ref": fmt.Sprintf("refs/heads/agent/claude/k%d", i), "oid": oidA}
+		d := denialOf(t, "repo.push", push, g.op("repo.push", push))
+		g.gitFn = func(m map[string]any) (map[string]any, error) {
+			switch m["call"] {
+			case "exec":
+				return nil, errors.New("connection reset by peer") // the reply never came back
+			case "reconcile":
+				return c.kept, nil
+			}
+			return g.fakeGit(m)
+		}
+		runs := g.execs()
+		ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin")
+		var st string
+		var reason sql.NullString
+		g.s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, d.ID).Scan(&st, &reason)
+		if ap["state"] != c.state || st != c.state || reason.String != c.reason || g.execs() != runs+1 {
+			t.Errorf("%v: %v, row %s %q, %d execs (was %d)", c.kept, ap, st, reason.String, g.execs(), runs)
+		}
+		if l := g.record("RESULT", d.ID); !strings.Contains(l, `"status":"`+c.state+`"`) {
+			t.Errorf("%v: RESULT %s", c.kept, l)
+		}
+		var n int
+		g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=? AND state='pending'`, g.task).Scan(&n)
+		if n != 0 {
+			t.Errorf("%v: %d re-offers", c.kept, n)
+		}
+	}
+	if strings.Contains(g.chain(), `"status":"indeterminate"`) {
+		t.Errorf("the chain: %s", g.chain())
+	}
+}
+
 // F3.16 (#362): a reconcile listing that can't reach GitHub or is rate limited, or one whose answer agentbox-git
 // couldn't read, leaves the row executing for a later try. reconcileBrokers tries each waiting row once a pass, so a
 // row that keeps failing holds up no other, and it stops trying one after 61 tries.

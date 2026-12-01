@@ -42,6 +42,11 @@ type RefUpdate struct{ Old, New, Ref string }
 // maxRefUpdates bounds one push: a push of more refs than this is refused, not read without end.
 const maxRefUpdates = 4096
 
+// reportRefs is how many refs one push.report names (F3.18). rootd reads a resolve-git.sock line of at most 128 KiB
+// (internal/rootd maxLine), and a ref that InNamespace passed is at most 250 bytes with nothing for JSON to escape, so
+// 256 of them take at most 65 KB.
+const reportRefs = 256
+
 // ParseRefUpdates reads pre-receive's stdin ("<old> <new> <ref>" lines). A line the hook can't parse fails the push.
 func ParseRefUpdates(r io.Reader) ([]RefUpdate, error) {
 	var out []RefUpdate
@@ -283,16 +288,42 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 	if used+size > req.DayCap {
 		return refuse(capDenial(req.DayCap, now), fmt.Sprintf("push of %d bytes, %d used today", size, used))
 	}
-	rep, err := rd.Call(map[string]any{"op": "push.report", "task": req.Task, "repo": RepoName(req.Agent, req.Project), "refs": refs,
-		"secrets": scan.Secrets}, 30*time.Second)
-	if err != nil {
-		if rep != nil && rep["reason"] == "task_ended" {
-			return refuse(ops.Deny(ops.TaskEnded, "", ops.Slots{Op: "repo.push", By: "git"}), "")
+	// the refs go to rootd reportRefs at a time, the first batch with the secrets. A batch rootd answered clean goes
+	// again once a later one answers tainted: the task's taint only rises, so rootd then taints its refs too
+	var tainted bool
+	var clean [][]string // the batches rootd answered clean
+	report := func(batch, secrets []string) int {
+		rep, err := rd.Call(map[string]any{"op": "push.report", "task": req.Task, "repo": RepoName(req.Agent, req.Project), "refs": batch,
+			"secrets": secrets}, 30*time.Second)
+		if err != nil {
+			if rep != nil && rep["reason"] == "task_ended" {
+				return refuse(ops.Deny(ops.TaskEnded, "", ops.Slots{Op: "repo.push", By: "git"}), "")
+			}
+			// without rootd's answer the push's taint is unknown: fail closed
+			return refuse(ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "repo.push", By: "git"}), "push.report: "+err.Error())
 		}
-		// without rootd's answer the push's taint is unknown: fail closed
-		return refuse(ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "repo.push", By: "git"}), "push.report: "+err.Error())
+		if rep["tainted"] == true {
+			tainted = true
+		} else {
+			clean = append(clean, batch)
+		}
+		return 0
 	}
-	if rep["tainted"] == true {
+	for i := 0; i == 0 || i < len(refs); i += reportRefs {
+		secrets := scan.Secrets
+		if i > 0 {
+			secrets = nil
+		}
+		if rc := report(refs[i:min(i+reportRefs, len(refs))], secrets); rc != 0 {
+			return rc
+		}
+	}
+	if tainted {
+		for _, batch := range clean {
+			if rc := report(batch, nil); rc != 0 {
+				return rc
+			}
+		}
 		if err := markTainted(db, RepoName(req.Agent, req.Project), req.Task, refs, scan.Commits, now.UnixMilli()); err != nil {
 			return fail("the tainted refs were not recorded")
 		}
