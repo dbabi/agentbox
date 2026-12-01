@@ -23,6 +23,14 @@ A human approves every write to GitHub.
 | `gh.pr.create` | Opens a pull request from a pushed `agent/<name>/` branch | A human's approval |
 | `gh.pr.comment`, `gh.issue.comment` | Comments on a pull request or an issue | A human's approval |
 | `repo.merge` | Merges a commit into a local repo's `main` | A human's approval |
+| `gh.issue.read`, `gh.pr.read` | Reads an issue, or a pull request with its reviews and review comments, on one of the agent's remotes | Nothing. The task is tainted before GitHub is asked |
+
+Until `agentbox mcp` comes (issue #101), a task asks with `agentbox gate call`, which sends one JSON-RPC request to the task's gate socket.
+For example, inside a task, to read issue 7 of the agent's remote `claude-origin`:
+
+```sh
+agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":1,"method":"gh.issue.read","params":{"remote":"claude-origin","number":7}}'
+```
 
 An operation that needs approval waits as a pending operation.
 The task gets `NEEDS_SIGNATURE` with the pending id 2 s after it asks, and can go on with other work.
@@ -97,6 +105,9 @@ A task can have 3 asks open at once, and its ask budget (3 by default) counts ev
   If the git service stopped while the write ran, it kept no result, so it looks for the write on GitHub by that marker, or for the branch by its commit. rootd records the result and never sends the write again.
   If nothing is found, the operation becomes `indeterminate`. If the task is still running or finished normally, a new pending operation with the same marker waits for you.
   A search that GitHub refuses for good, because the repo or the comment is gone or the token is refused, counts as nothing found.
+- **Reads:** the remote must still be the repo you registered, with the same GitHub id. Only the issue or pull request and its comments are read, never its timeline, which quotes other repos' issues.
+  Each list keeps at most its newest 300 items, within 256 KiB, and each text at most 64 KiB. The reply says `truncated` when a limit cut something.
+  The box's token never appears in what the task gets, and the audit log keeps only a hash of the text.
 - **GitHub's own answers stay out of tasks.** A refusal reaches the task as `REMOTE_REJECTED` with a short reason, such as `pr_exists`. GitHub's text goes only to the audit log.
   The same request sent again gets the same answer and no new ask, unless GitHub was unreachable or rate limited.
 
@@ -107,6 +118,8 @@ A task can have 3 asks open at once, and its ask budget (3 by default) counts ev
   A tainted task chose that branch's name. Fetching only clean branches, by name, doesn't taint.
   A deleted branch doesn't taint a fetch of live branches. A fetch of a commit by its id gets the taint of every branch a tainted task ever pushed, since git serves any commit the repo holds, a deleted branch's too.
 - A push sees every branch's name first, so pushing to a repo with a tainted branch taints the task too.
+- Reading an issue or a pull request taints the task before the box asks GitHub for it, so a read that GitHub refuses taints it too.
+  After that, every write the task asks for needs your approval, as for any tainted task, and an ask it made while still clean is refused at approval with `STALE`.
 - `repo.merge` carries taint into `main`: merging a tainted branch, or a commit a tainted task pushed, taints `main` before `main` moves.
   Approving the merge doesn't clear that taint.
   Merges into one repo run one at a time. A merge whose `main` moved since it was asked fails with `STALE` and taints nothing.
@@ -138,6 +151,9 @@ As with the canary, these alerts come at most once an hour for each task, and th
 
 - Until signed approvals land, an approval is a call on the box by a member of `agentbox-admin`. Anyone who can log in as the admin can approve.
 - There is no standing push policy yet, so every `repo.push` asks.
+- Each agent can make 100 reads an hour (`git.gh_reads_hour` in the box's budgets).
+  All agents share one token, and GitHub counts its rate limit for the token's whole account. So many busy agents can still reach it.
+  Reads stop while fewer than 500 of the hour's requests are left, to keep those for writes. Past the limit, reads and writes get `REMOTE_REJECTED` with `rate_limited` until it resets.
 - The canary is a detection aid, not a guarantee. A task can encode it in a way the scan doesn't cover, and tunnels through the proxy are not scanned.
 - A canary that a task writes into its workspace looks like a key to the workspace credential scan, which then blocks the agent's next task until you acknowledge it (issue #289).
 - In `--encryption none` mode, the key that encrypts the stored token is a file on the same disk, so the encryption only hides the token from a casual look. The [Security Model](Security-Model.md) explains it.

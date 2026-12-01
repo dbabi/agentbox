@@ -152,6 +152,8 @@ type ctlReq struct {
 	Args    json.RawMessage `json:"args"`
 	Bound   json.RawMessage `json:"bound"`
 	Since   int64           `json:"since"`
+	Number  int64           `json:"number"` // gh.read: the issue or pull request
+	NodeID  string          `json:"nodeId"` // gh.read: the remotes row's node id
 }
 
 func ok(kv ...any) map[string]any {
@@ -228,6 +230,8 @@ func (s *Server) Control(line []byte) map[string]any {
 		return s.exec(r)
 	case "reconcile":
 		return s.reconcile(r)
+	case "gh.read":
+		return s.read(r)
 	}
 	return bad(errors.New("unknown call"))
 }
@@ -372,9 +376,9 @@ func (s *Server) ServeControl(l net.Listener) error {
 					return
 				}
 				if len(bytes.TrimSpace(line)) > 0 {
-					b, _ := json.Marshal(s.Control(line))
+					b := replyLine(s.Control(line))
 					c.SetWriteDeadline(time.Now().Add(30 * time.Second))
-					if _, werr := c.Write(append(b, '\n')); werr != nil {
+					if _, werr := c.Write(b); werr != nil {
 						return
 					}
 				}
@@ -384,6 +388,16 @@ func (s *Server) ServeControl(l net.Listener) error {
 			}
 		}()
 	}
+}
+
+// replyLine is v as one svc-git.sock reply line: JSON with no HTML escaping. json.Marshal writes each <, > and & as
+// 6 bytes, so GitHub text in a read's projection, which counts these bytes, could pass the 1 MiB rootd reads (#288).
+func replyLine(v any) []byte {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	e.Encode(v) // Encode ends the line with '\n'
+	return b.Bytes()
 }
 
 // Rebind registers every live task rootd lists (task.list_live, §2.1) after a restart, with its canary.

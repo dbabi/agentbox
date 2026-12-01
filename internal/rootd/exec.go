@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -78,6 +79,12 @@ func (s *server) taskOp(r request) reply {
 		return s.submit(o, r, args, receipt) // a remote write or merge waits for a human (§5.3)
 	}
 	eff := s.cfg.Effects[o.Name]
+	if eff == nil && o.TaintsOutput && strings.HasPrefix(o.Name, "gh.") && s.tasks != nil {
+		var rep reply
+		if eff, rep = s.ghRead(o, r, args, receipt); rep != nil {
+			return rep
+		}
+	}
 	if eff == nil && o.Name == "repo.create" && s.tasks != nil {
 		if name, _ := args["name"].(string); !git.ValidProject(name) {
 			return deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: o.Name, By: "floor", Subject: ops.Subject{Pointer: "/name"}, Expect: "valid"}), "floor.repo_name")
@@ -106,9 +113,13 @@ func (s *server) taskOp(r request) reply {
 	}
 	out, err := eff(id, args)
 	res := map[string]any{"type": "RESULT", "opId": id, "status": "executed"}
+	var ed *effectDenial
 	if err != nil {
 		log.Printf("%s %s task %s: effect failed: %v", id, o.Name, r.Task, err)
 		res["status"], res["errorCode"] = "failed", ops.EffectFailed.String()
+		if errors.As(err, &ed) {
+			res["errorCode"], res["detail"] = ed.d.Code, ed.detail
+		}
 	} else if out != nil {
 		res["outputs"] = ops.Classify(o.Out, out)
 	}
@@ -118,6 +129,9 @@ func (s *server) taskOp(r request) reply {
 		// line until weeks 9-10's executing rows do it at restart.
 		log.Printf("%s %s task %s: effect ran (err %v) but RESULT not ACKed: %v", id, o.Name, r.Task, err, aerr)
 		return deny(floor(ops.EffectFailed, "", o.Name), "audit.result_unacked")
+	}
+	if ed != nil {
+		return deny(ed.d, "floor.effect")
 	}
 	if err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.effect")

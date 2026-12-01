@@ -128,7 +128,7 @@ var CodeTable = []CodeDef{
 	{Name: "CAP_REACHED", Next: Human, By: []string{"gate", "floor", "git", "keys", "proxy"}, HTTP: 429, Msg: "{op} is over a cap of {limit}.",
 		Whats: cat(ws(Human, "memory_writes_task", "memory_rows", "memory_bytes", "bus_messages", "artifacts", "push_bytes_day"),
 			ws(Stop, "quote_items_task", "quote_items_trace"), ws(Fix, "body_bytes", "decoded_bytes", "header_bytes"),
-			ws(Retry, "header_timeout", "read_timeout", "connections")),
+			ws(Retry, "header_timeout", "read_timeout", "connections"), ws(Human, "gh_reads_hour")),
 		Slots: []string{slotWhat, slotLimit, slotResetsAt}, Remedy: rhuman,
 		WhatRemedy: map[string][]RemedyKind{"quote_items_task": rnone, "quote_items_trace": rnone, "body_bytes": rfix, "decoded_bytes": rfix,
 			"header_bytes": rfix, "header_timeout": rretry, "read_timeout": rretry, "connections": rretry},

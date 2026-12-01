@@ -352,6 +352,7 @@ type server struct {
 	// inflight is every pending id whose execution runs in this process: an approve of an executing row reconciles it
 	// only when it is not one of these
 	inflight sync.Map
+	reads    ghReads // gh.*.read per agent per UTC hour
 	db       *sql.DB
 	svc      *resolve.Service
 	seal     audit.Sealer
