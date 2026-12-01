@@ -1,6 +1,8 @@
 package secrets
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -8,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"agentbox/internal/canary"
 )
 
 // tok builds a token of rule shape at run time, so no token-shaped literal sits in the repo.
@@ -28,13 +32,58 @@ func TestFind(t *testing.T) {
 	ant := tok("sk-ant-"+"api03-", 93, alnum+"_-") + "AA"
 	body := "x = 1\nGH_TOKEN=" + gh + "\n\nkey: " + aws + "\nANTHROPIC_API_KEY=" + ant + "\n" +
 		"low = gh" + "p_" + strings.Repeat("a", 36) + "\n" // one repeated letter: under the entropy floor
-	got := Find("a/.env", []byte(body))
+	got, n := Find("a/.env", []byte(body), nil)
 	want := []Hit{{"a/.env", "github-pat", 2}, {"a/.env", "aws-access-token", 4}, {"a/.env", "anthropic-api-key", 5}}
-	if !slices.Equal(got, want) {
+	if !slices.Equal(got, want) || n != 0 {
 		t.Fatalf("Find = %v, want %v", got, want)
 	}
 	if strings.Contains(got[0].String(), gh) {
 		t.Fatal("a hit carries the token")
+	}
+}
+
+// #289: a match whose SHA-256 is one of the workspace's task canaries is counted apart, not a hit. A real-shaped key
+// beside it is still a hit, and so is a canary not in the set (a key the box never minted).
+func TestFindCanaries(t *testing.T) {
+	c, other := canary.Mint(), canary.Mint()
+	gh := tok("gh"+"p_", 36, alnum)
+	set := map[[sha256.Size]byte]bool{sha256.Sum256([]byte(c)): true}
+	body := "ANTHROPIC_API_KEY=" + c + "\nGITHUB_TOKEN=" + c + "\nGH_TOKEN=" + gh + "\nKEY=" + other + "\n"
+	want := []Hit{{"env.txt", "github-pat", 3}, {"env.txt", "anthropic-api-key", 4}}
+	if hits, n := Find("env.txt", []byte(body), set); n != 2 || !slices.Equal(hits, want) {
+		t.Fatalf("Find = %v, %d canaries; want %v, 2", hits, n, want)
+	}
+	ws := t.TempDir()
+	os.WriteFile(filepath.Join(ws, "env.txt"), []byte(body), 0o644)
+	os.WriteFile(filepath.Join(ws, "netrc"), []byte("machine github.com\n  password "+c+"\n"), 0o644)
+	if r, err := Scan(ws, set); err != nil || r.Canaries != 3 || !slices.Equal(r.Hits, want) {
+		t.Fatalf("Scan = %+v, %v; want 3 canaries and %v", r, err, want)
+	}
+	if r, err := Scan(ws, nil); err != nil || r.Canaries != 0 || len(r.Hits) != 5 {
+		t.Fatalf("with no canaries given, every copy is a hit: %+v, %v", r, err)
+	}
+}
+
+// The scan reads the canary hashes rootd sends on stdin: one SHA-256 in hex a line, at most MaxCanaries lines.
+// Anything else fails it, so a bad list never passes for an empty one.
+func TestReadCanaries(t *testing.T) {
+	a, b := sha256.Sum256([]byte("a")), sha256.Sum256([]byte("b"))
+	ha, hb := hex.EncodeToString(a[:]), hex.EncodeToString(b[:])
+	for _, in := range []string{ha + "\n" + hb + "\n", ha + "\n" + hb} {
+		if set, err := ReadCanaries(strings.NewReader(in)); err != nil || len(set) != 2 || !set[a] || !set[b] {
+			t.Fatalf("ReadCanaries(%q) = %v, %v", in, set, err)
+		}
+	}
+	if set, err := ReadCanaries(strings.NewReader("")); err != nil || len(set) != 0 {
+		t.Fatalf("no hashes: %v, %v", set, err)
+	}
+	for _, bad := range []string{"\n", ha[:63] + "\n", ha + "0\n", strings.Repeat("g", 64) + "\n", ha + " \n", ha + "\n" + strings.Repeat("a", 1<<20)} {
+		if _, err := ReadCanaries(strings.NewReader(bad)); err == nil {
+			t.Errorf("ReadCanaries(%.80q) accepted", bad)
+		}
+	}
+	if _, err := ReadCanaries(strings.NewReader(strings.Repeat(ha+"\n", MaxCanaries+1))); err == nil {
+		t.Errorf("%d lines accepted", MaxCanaries+1)
 	}
 }
 
@@ -65,7 +114,7 @@ func TestScan(t *testing.T) {
 	f.Truncate(2 << 30)
 	f.WriteAt([]byte(gh), 1<<30) // past FileCap: missed by design
 	f.Close()
-	r, err := Scan(ws)
+	r, err := Scan(ws, nil)
 	if err != nil || r.Files != 2 || !slices.Equal(r.Hits, []Hit{{"src/.git/config", "github-oauth", 2}}) {
 		t.Fatalf("Scan = %+v, %v", r, err)
 	}
@@ -96,12 +145,12 @@ func TestScanTruncated(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(ws, "aaa-fixtures.txt"), []byte(b.String()), 0o644)
 	os.WriteFile(filepath.Join(ws, "zzz.env"), []byte(tok("gh"+"o_", 36, alnum)), 0o644)
-	r, err := Scan(ws)
+	r, err := Scan(ws, nil)
 	if err != nil || !r.Truncated || len(r.Hits) != MaxHits || r.Files != 1 {
 		t.Fatalf("Scan = files %d, hits %d, truncated %v, %v", r.Files, len(r.Hits), r.Truncated, err)
 	}
 	os.Remove(filepath.Join(ws, "zzz.env"))
-	if r, err := Scan(ws); err != nil || r.Truncated || len(r.Hits) != MaxHits {
+	if r, err := Scan(ws, nil); err != nil || r.Truncated || len(r.Hits) != MaxHits {
 		t.Fatalf("exactly MaxHits, nothing unread: truncated %v, hits %d, %v", r.Truncated, len(r.Hits), err)
 	}
 }

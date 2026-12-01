@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -22,9 +23,11 @@ import (
 	"sync"
 	"testing"
 
+	"agentbox/internal/canary"
 	"agentbox/internal/gate"
 	"agentbox/internal/recovery"
 	"agentbox/internal/rootd"
+	"agentbox/internal/secrets"
 )
 
 func TestFlagParsing(t *testing.T) {
@@ -268,6 +271,37 @@ func TestTaskNewPromptLimit(t *testing.T) {
 		r.Close()
 		if over := err != nil && strings.Contains(err.Error(), "over 64512 bytes as JSON"); over != tc.over || err == nil {
 			t.Fatalf("a prompt of %d bytes as JSON: %v", gate.PromptLen(tc.prompt), err)
+		}
+	}
+}
+
+// #289: secretscan --canaries-stdin first reads the canary hashes rootd sends on stdin: a copy of a canary is counted,
+// not a hit, and a key of the same shape beside it still is. Without the flag it reads nothing from stdin.
+func TestSecretscanCanaries(t *testing.T) {
+	ws := t.TempDir()
+	c, key := canary.Mint(), canary.Mint()
+	os.WriteFile(filepath.Join(ws, "env.txt"), []byte("ANTHROPIC_API_KEY="+c+"\nKEY="+key+"\n"), 0o644)
+	h := sha256.Sum256([]byte(c))
+	line := hex.EncodeToString(h[:]) + "\n"
+	stdin := os.Stdin
+	defer func() { os.Stdin = stdin }()
+	for _, tc := range []struct {
+		flags          []string
+		hits, canaries int
+		left           string
+	}{{[]string{"--canaries-stdin"}, 1, 1, ""}, {nil, 2, 0, line}} {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { w.WriteString(line); w.Close() }()
+		os.Stdin = r
+		out, err := stdout(t, func() error { return run(append([]string{"secretscan", "--dir", ws}, tc.flags...)) })
+		left, _ := io.ReadAll(r)
+		r.Close()
+		var rep secrets.Report
+		if err != nil || json.Unmarshal(out, &rep) != nil || len(rep.Hits) != tc.hits || rep.Canaries != tc.canaries || string(left) != tc.left {
+			t.Fatalf("secretscan %v: %s, %v; stdin left %q", tc.flags, out, err, left)
 		}
 	}
 }

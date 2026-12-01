@@ -109,8 +109,9 @@ type TaskConfig struct {
 	EgressDir   string // control/egress: the allowlists and go.private patterns the task env comes from; rootd's own if ""
 	WitnessRoot string // /run/agentbox-witness/t (§5.6 Witness)
 	Btrfs       Btrfs  // the task-start snapshot and undo; nil: none (tests)
-	// SecretScan runs the offline credential scan of a workspace (#104); nil: none (tests)
-	SecretScan func(Account) ([]secrets.Hit, error)
+	// SecretScan runs the offline credential scan of a workspace (#104), given the SHA-256 (hex) of each canary its
+	// tasks were given, and returns the hits and how many matches were one of those canaries (#289); nil: none (tests)
+	SecretScan func(Account, []string) ([]secrets.Hit, int, error)
 	Seccomp    string
 	Image      string
 	HostUsr    []string
@@ -296,6 +297,12 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 	if si.canary != "" {
 		if _, err := tx.Exec(`INSERT INTO task_canaries(task, canary) VALUES(?,?)`, id, si.canary); err != nil {
 			log.Printf("task.start %s: canary: %v", id, err)
+			return "registry"
+		}
+		// its hash outlives the task, so the workspace credential scan counts a copy the task leaves there apart (#289)
+		ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
+		if _, err := tx.Exec(`INSERT INTO workspace_canaries(workspace, sha256) VALUES(?,?)`, ws, sha(si.canary)); err != nil {
+			log.Printf("task.start %s: workspace canary: %v", id, err)
 			return "registry"
 		}
 	}

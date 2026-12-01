@@ -189,7 +189,8 @@ func scanPush(repo string, env, news []string, c string, extra []byte) (pushScan
 			serr = err
 			break
 		}
-		for _, h := range secrets.Find(f[0], keep) {
+		hits, _ := secrets.Find(f[0], keep, nil) // no canary set: Hook refuses a push with the task's canary first
+		for _, h := range hits {
 			found[h.Rule] = true
 		}
 	}

@@ -17,7 +17,7 @@ func TestMint(t *testing.T) {
 		t.Fatalf("minted %q fails Valid", c)
 	}
 	// shaped like a real Anthropic key: the gitleaks rule that the workspace scan uses flags it too
-	if h := secrets.Find("k.txt", []byte(`ANTHROPIC_API_KEY="`+c+`"`)); len(h) != 1 || h[0].Rule != "anthropic-api-key" {
+	if h, _ := secrets.Find("k.txt", []byte(`ANTHROPIC_API_KEY="`+c+`"`), nil); len(h) != 1 || h[0].Rule != "anthropic-api-key" {
 		t.Fatalf("gitleaks rules: %v", h)
 	}
 	if a, b := Mint(), Mint(); a == b {
