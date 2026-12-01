@@ -14,19 +14,29 @@
 #          addresses, a NAT rule with a counter that sends only agentbox-git's https connections to those addresses to
 #          the stub, and an allow_private4 tuple for it in rootd.db; github.com:443 and api.github.com:443 on
 #          service.list; the stub's
-#          fake token through secret set; agents gg, gt, go and gr and their remotes (remote.set). Tasks run as sh
+#          fake token through secret set; agents gg (with a second project, lib), gt, go and gr and their remotes
+#          (remote.set); hack/task-secret-scan.sh in /run/gg. Tasks run as sh
 #          scripts (AGENTBOX_TEST_CLI=sh) and talk to the real git.sock through the in-task forwarder on :8082 and to
 #          the gate with `agentbox gate call`. Covers:
-#          #19: remote writes only through registry ops and only to the agent's own remotes (a direct push fails, a
+#          #19: remote writes only through registry ops and only to the agent's own remotes (the proxy refuses a task's
+#          CONNECT to github.com:443, so GitHub sends it no HTTP status, while the same probe from agentbox-git, which
+#          the gate routes to the stub, gets one; a direct push fails; a
 #          local push reaches no remote, another agent's remote and a missing one are one NOT_FOUND_OR_NOT_OWNED,
+#          project app's commit through the agent's remote of project lib is OID_NOT_IN_REMOTE_REPO,
 #          nothing reaches the stub before an approval); repo.push and gh.pr.create succeed once approved, the PR body
 #          ends with the op marker, agentbox-git dialed only rootd's answers, and the git nft drop counters stay at 0
 #          and rise for a dial of another address; rootd killed between a comment POST and
 #          its RESULT: reconcile writes RESULT from the outcome the git service kept, and with the git service killed
 #          too it finds the marker, either way with no second comment; a tainted task's push
-#          taints its ref and its commit; merging the tainted branch taints main, merging a clean one doesn't.
-#          #105: the canary in the key slot, GITHUB_TOKEN, ~/.netrc and gh hosts.yml; a push with it in a file,
-#          base64-encoded or split across two lines is refused with EXFIL_CANARY and stores nothing, taints the task,
+#          taints its ref and its commit; a tainted merge whose TAINT auditd can't take fails and leaves main as it
+#          was; merging the tainted branch taints main, merging a clean one doesn't; last, with the NAT rule and
+#          gate-dns gone, an approved comment's re-check reaches api.github.com itself through git_dst4, and GitHub's
+#          401 to the fake token is REMOTE_REJECTED{other}, with no git drop.
+#          #105: the canary in the key slot, GITHUB_TOKEN, ~/.netrc and gh hosts.yml; hack/task-secret-scan.sh in a
+#          task finds the box's token in no file the task can read and in no process's environment or command line,
+#          raw or encoded; a push with the canary in a file, base64-encoded, split across two lines, in a commit
+#          message, a tree entry's name, an annotated tag or the pushed ref's name is refused with EXFIL_CANARY and
+#          stores nothing, taints the task,
 #          writes audit and alerts; a gh.pr.create body with it is refused; a clean push still succeeds; a gitleaks
 #          credential pattern in a push alerts; a git service restart mid-task keeps the task's socket and canary.
 #          #289: a task's env, its canary twice in it, stays in the workspace: the next egress grant's credential scan
@@ -34,8 +44,9 @@
 #          with that key gone the agent's next task starts.
 #          C-G4: a push to refs/heads/main prints REF_OUTSIDE_NAMESPACE and the JSON line; a push over the daily cap
 #          (budget set git.push_bytes_day) prints CAP_REACHED{push_bytes_day} and stores no objects; a missing repo and another agent's give
-#          byte-identical 404s 200 ms or more after receipt; a fake 422 gives REMOTE_REJECTED and its text reaches no
-#          task byte. #108: the token is ciphertext at rest, and only agentbox-git reads it. A-G13: agentbox-git
+#          byte-identical 404s 200 ms or more after receipt; a fake 422 that carries the task's own canary gives
+#          REMOTE_REJECTED{other}, the task's resubmission gets it again with no new ask, and neither GitHub's text nor
+#          the canary reaches a task byte or the journal. #108: the token is ciphertext at rest, and only agentbox-git reads it. A-G13: agentbox-git
 #          installs the service seccomp filter. §6.3 read taint: with gt's workspace taint cleared as rootd's
 #          taint.clear does (every task of an agent mounts its one workspace), gt's next task starts clean; its fetch
 #          whose ref listing names no tainted branch leaves it clean, and its ls-remote, which lists the tainted task's
@@ -45,7 +56,7 @@
 #          gh.issue.read on another agent's remote and a missing one give byte-identical NOT_FOUND_OR_NOT_OWNED 200 to
 #          215 ms after the request; the stub was asked for no timeline or events. Then: the stub's token in no audit
 #          record or journal line, the audit chain, sockets, fwcheck, no failed units.
-# Not covered: a real GitHub repo and token.
+# Not covered: a real GitHub repo and token: the one request to GitHub itself carries the stub's fake token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -115,6 +126,7 @@ checks)
   up
   { echo x; cat "$K/stub/ca.pem"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/gg && cat > /run/gg/ca.pem"' || die "copy the CA"
   { echo x; cat "$K/gate-dns"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/gate-dns && chmod 0755 /run/gg/gate-dns"' || die "copy gate-dns"
+  { echo x; cat hack/task-secret-scan.sh; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/task-secret-scan.sh"' || die "copy the task secret scan"
   CHECKED=1
   guest setup
   ! grep -q '^[0-9:]* FAIL' "$OUT" || { journal; die "the box setup failed; see $OUT and $VM/git-gate-journal.txt"; }

@@ -74,23 +74,58 @@ func newHTTPBox(t *testing.T) *httpBox {
 
 var reID = regexp.MustCompile(`dn_[0-9A-Z]{26}`)
 
-// The git 404 floor (C-G4): a missing repo and another agent's give the same text/plain body apart from the id, both
-// 200 ms or more after receipt.
+// stamped records when its handler writes the status line.
+type stamped struct {
+	http.ResponseWriter
+	at time.Time
+}
+
+func (s *stamped) WriteHeader(code int) {
+	if s.at.IsZero() {
+		s.at = time.Now()
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+// The git 404 floor (C-G4): a missing repo and another agent's give the same text/plain body apart from the id, sent
+// 200 to 205 ms after receipt, and as long after it as each other (F2.18). The delay is the server's, from the request
+// reaching the handler to its status line. Each request is held to the floor; each path's fastest of 3 is held to the
+// ceiling and compared, so a loaded host's late wakeup fails nothing, and work that only one path does still shows.
 func TestServe404Floor(t *testing.T) {
 	b := newHTTPBox(t)
+	took := make(chan time.Duration, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sw, t0 := &stamped{ResponseWriter: w}, time.Now()
+		b.s.handler(b.t).ServeHTTP(sw, r)
+		took <- sw.at.Sub(t0)
+	}))
+	t.Cleanup(srv.Close)
 	var bodies []string
-	for _, p := range []string{"/nosuch/info/refs?service=git-upload-pack", "/secret/info/refs?service=git-upload-pack", "/app/HEAD",
-		"/app/objects/info/packs", "/app/info/refs", "/../other/secret.git/info/refs?service=git-upload-pack"} {
-		t0 := time.Now()
-		resp, err := httpGet(b.url + p)
-		if err != nil {
-			t.Fatal(err)
+	fastest := map[string]time.Duration{}
+	paths := []string{"/nosuch/info/refs?service=git-upload-pack", "/secret/info/refs?service=git-upload-pack", "/app/HEAD",
+		"/app/objects/info/packs", "/app/info/refs", "/../other/secret.git/info/refs?service=git-upload-pack"}
+	const floor = 200 * time.Millisecond // §5.6 leak rule 3, not notFoundDelay: a lower floor fails here
+	for _, p := range paths {
+		for range 3 {
+			resp, err := httpGet(srv.URL + p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := <-took
+			if resp.status != 404 || resp.ctype != "text/plain; charset=utf-8" || d < floor {
+				t.Fatalf("%s: %d %q after %v", p, resp.status, resp.ctype, d)
+			}
+			if f, ok := fastest[p]; !ok || d < f {
+				fastest[p] = d
+			}
+			bodies = append(bodies, reID.ReplaceAllString(resp.body, "dn_X"))
 		}
-		d := time.Since(t0)
-		if resp.status != 404 || resp.ctype != "text/plain; charset=utf-8" || d < 200*time.Millisecond {
-			t.Fatalf("%s: %d %q after %v", p, resp.status, resp.ctype, d)
+		if fastest[p] > floor+5*time.Millisecond {
+			t.Errorf("%s: sent %v after receipt at the fastest, over the 205 ms ceiling", p, fastest[p])
 		}
-		bodies = append(bodies, reID.ReplaceAllString(resp.body, "dn_X"))
+	}
+	if d := fastest[paths[0]] - fastest[paths[1]]; d < -2*time.Millisecond || d > 2*time.Millisecond {
+		t.Errorf("a missing repo's 404 came %v after receipt, another agent's %v", fastest[paths[0]], fastest[paths[1]])
 	}
 	for _, x := range bodies[1:] {
 		if x != bodies[0] {
@@ -124,6 +159,32 @@ func TestDenyRepeatID(t *testing.T) {
 	}
 }
 
+// repo.check answers for the one repo it names (F2.19): a commit pushed to the agent's project app is in no branch of
+// its project lib, nor of another agent's repo, so rootd's binder refuses it through those remotes with
+// OID_NOT_IN_REMOTE_REPO.
+func TestRepoCheckProjects(t *testing.T) {
+	b := newHTTPBox(t)
+	if err := CreateRepo(b.s.Root, "claude", "lib"); err != nil {
+		t.Fatal(err)
+	}
+	w := work(t, "a.txt", "a\n")
+	oid := gitIn(t, w, "rev-parse", "HEAD")
+	if out, err := gitTry(w, []string{"GIT_TERMINAL_PROMPT=0"}, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/x"); err != nil {
+		t.Fatalf("push: %v\n%s", err, out)
+	}
+	check := func(agent, project string) map[string]any {
+		return execLine(b.s, map[string]any{"call": "repo.check", "agent": agent, "project": project, "oid": oid, "ref": "refs/heads/agent/claude/x"})
+	}
+	if r := check("claude", "app"); r["ok"] != true || r["exists"] != true || r["contains"] != true || r["tip"] != oid {
+		t.Fatalf("the project pushed to: %v", r)
+	}
+	for _, p := range [][2]string{{"claude", "lib"}, {"other", "secret"}} {
+		if r := check(p[0], p[1]); r["ok"] != true || r["exists"] != true || r["contains"] != false || r["tip"] != "" {
+			t.Errorf("%s/%s: %v", p[0], p[1], r)
+		}
+	}
+}
+
 var httpClient = &http.Client{Timeout: 10 * time.Second}
 
 type resp struct {
@@ -147,6 +208,7 @@ func httpGet(u string) (resp, error) {
 func TestServePushFetchTaint(t *testing.T) {
 	b := newHTTPBox(t)
 	w := work(t, "a.txt", "a\n")
+	x0 := gitIn(t, w, "rev-parse", "HEAD")
 	env := []string{"GIT_TERMINAL_PROMPT=0"}
 	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/x"); err != nil {
 		t.Fatalf("push: %v\n%s", err, out)
@@ -186,12 +248,20 @@ func TestServePushFetchTaint(t *testing.T) {
 			t.Fatalf("READ_INTENT %v", ri)
 		}
 	}
-	// fetching only the clean branch needs no read taint
+	// fetching only the clean branch needs no read taint, though the fetch wants a commit (F3.40): x moves on to a new
+	// clean commit, and the clone fetches it
+	gitIn(t, w, "checkout", "-q", "-b", "next", x0)
+	x1 := commit(t, w, "n.txt", "n\n")
+	gitIn(t, w, "push", "-q", Repo(b.s.Root, "claude", "app"), "HEAD:refs/heads/agent/claude/x")
+	before := len(b.audit.seen("type", "READ_INTENT"))
 	if out, err := gitTry(filepath.Join(c, "x"), env, "fetch", "-q", "origin", "refs/heads/agent/claude/x"); err != nil {
 		t.Fatalf("fetch: %v\n%s", err, out)
 	}
-	if n := len(b.audit.seen("type", "READ_INTENT")); n != 2 {
-		t.Fatalf("a clean fetch sent READ_INTENT (%d)", n-2)
+	if _, err := gitTry(filepath.Join(c, "x"), nil, "cat-file", "-e", x1); err != nil {
+		t.Fatal("the fetch of x did not bring its new commit")
+	}
+	if n := len(b.audit.seen("type", "READ_INTENT")); n != before {
+		t.Fatalf("a clean fetch sent READ_INTENT (%d)", n-before)
 	}
 	// auditd down: a fetch that needs read taint fails closed
 	b.audit.reply = func(map[string]any) map[string]any { return map[string]any{"ok": false, "code": "AUDIT_UNAVAILABLE"} }

@@ -662,7 +662,7 @@ func (s *server) execute(id string) reply {
 	}
 	if p.Name != "repo.merge" {
 		rem, ok := s.remote(b.Remote, p.Agent)
-		if !ok || rem.URL != b.URL || rem.NodeID != b.NodeID || rem.Project != b.Project {
+		if !ok || rem.URL != b.URL || rem.NodeID != b.NodeID || rem.Project != b.Project || rem.Visibility != b.Visibility {
 			return stale("remote_changed", "the remotes row changed since the op was bound")
 		}
 		rep, err := s.gitOK(map[string]any{"call": "remote.lookup", "url": b.URL}, 2*time.Minute)
