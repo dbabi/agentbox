@@ -358,7 +358,7 @@ The `cuts` scenario runs these steps:
 
 At the one-time boot point, the gate holds the `next_entry` write back. The cut then lands with the trial recorded but `next_entry` not yet written. Health must mark that trial failed.
 
-The `proposed` scenario tests dracut's pending update before Ubuntu releases it (issue #111). It adds the `resolute-proposed` pocket to the running generation, from the archive the seed uses: `ports.ubuntu.com` on arm64, `archive.ubuntu.com` on amd64. An apt pin blocks the whole pocket except `dracut`, `dracut-core`, `dracut-install`, `dracut-network` and `busybox-initramfs`. Then it runs these steps:
+The `proposed` scenario tests dracut's pending update before Ubuntu releases it (issue #111). It adds the `resolute-proposed` pocket, where Ubuntu holds updates under test, to the running generation. It takes the pocket from the archive the seed uses: `ports.ubuntu.com` on arm64, `archive.ubuntu.com` on amd64. An apt pin blocks the whole pocket except `dracut`, `dracut-core`, `dracut-install`, `dracut-network` and `busybox-initramfs`. Then it runs these steps:
 
 1. A plan upgrades each installed dracut package and `busybox-initramfs` to the newest version the pin leaves. It must take nothing else from the pocket.
 2. The build's new dracut rebuilds the newest kernel's initrd. The trial boots and commits. It must run the planned versions. Its initrd must hold busybox, with `cat` linked to it. LUKS must unlock by clevis from that initrd.
@@ -385,6 +385,7 @@ Details:
 - Each injected break falls back to the committed generation with no console input. The failed trial is recorded.
 - A power cut at any of these six moments leaves a box that boots the committed generation, or the complete trial: five points during `os apply`, plus one right after it returns.
 - In the logged apply, every write to `/bootpart` left GRUB a bootable entry.
+- dracut's pending update, which puts busybox in the initrd, builds initrds that boot and unlock LUKS by clevis in `tpm2` and `tpm2+tang` mode. The initrd gate reads them with dracut's old and new `lsinitrd`. With Tang down, the box still reboots once the LUKS prompt times out, and unlocks once Tang is back.
 
 ### What they do not prove
 
@@ -394,7 +395,7 @@ Details:
 - **The watchdog firing.** The gates check that PID 1 arms the watchdog. No gate hangs the kernel to make it fire.
 - **Lost write caches.** `hack/vm.sh cut` keeps every write QEMU already handed to the Mac. `hack/powercut.sh` covers flush points (next section).
 - **Coverage at the time of writing.** The `cuts` scenario has run in `tpm2` mode only. The initrd gate's refusal of a bad build has run in the encrypted modes only. On amd64, `os.apply` has one passing BIOS run, made on a fix branch before it merged.
-- **Later dracut updates.** The `proposed` scenario proves only the versions the pocket held on the day it ran.
+- **Later dracut updates.** The `proposed` scenario proves only the versions the pocket held on the day it ran. It has run on arm64 UEFI only, in `tpm2` and `tpm2+tang` mode.
 
 ## Power-cut testing
 
@@ -747,6 +748,7 @@ The raw logs stay in the maintainer's local evidence store, not in the repo.
 | `os.apply` on arm64 UEFI: `breaks` (`none`, `tpm2+tang`) | Passed | `9aa64ef`, then a fix branch before it merged |
 | `os.apply` on arm64 UEFI: `cuts` (`tpm2`) | Passed | `c4ecfa6`. The cut right after `os apply` returns ran on a fix branch before it merged. |
 | `os.apply` on amd64 BIOS: `cycles` and `breaks` in `tpm2` | Passed once | a fix branch before it merged |
+| `os.apply` on arm64 UEFI: `proposed` in `tpm2` and `tpm2+tang`, with dracut 110-11ubuntu0.2 and busybox-initramfs 1:1.37.0-7ubuntu1.1 from `resolute-proposed` (issue #111) | Passed on 2026-11-30. `tpm2`: 89 PASS, 0 FAIL (67 install, 4 setup, 18 `proposed`). `tpm2+tang`: 96 PASS, 0 FAIL (72 install, 4 setup, 20 `proposed`). In each, the plan took only those five packages from the pocket. Both trials booted an initrd with busybox in it and unlocked by clevis. With Tang down, the box rebooted 489 s after the LUKS prompt, and unlocked with no input once Tang was back. | the branch for issue #111, before it merged |
 | Power-cut fidelity, `none` | Passed: 1026 flushes checked, 0 failed. 4 replayed disks booted, 0 failed. | `9aa64ef` |
 | Logged apply in `cuts` | Passed: each run replayed more than 1,000 writes to `/bootpart`, and none left GRUB without a bootable entry. Each of the 4 splits found also booted clean. | `c4ecfa6`. The split boots ran on a fix branch before it merged. |
 | Several gates at once | Passed: four VMs at once, one per worktree | `e2e53af` |
