@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/task"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -362,12 +364,25 @@ func TestPrepare(t *testing.T) {
 	if fi, err := os.Lstat(filepath.Join(p.SessionHome, ".claude", "settings.json")); err != nil || !fi.Mode().IsRegular() {
 		t.Fatalf("the bind target: %v %v", fi, err)
 	}
-	want := []string{"claude", "--setting-sources", "user", "--strict-mcp-config", "--settings", Exports + "/" + SettingsFile, "-p", "hi"}
+	// #90: PID 1 is agentbox attachrun (the probe and the forwarders), and the CLI its child
+	want := []string{"/usr/local/bin/agentbox", "attachrun", "--session", "ses_1", "--",
+		"claude", "--setting-sources", "user", "--strict-mcp-config", "--settings", Exports + "/" + SettingsFile, "-p", "hi"}
 	if !slices.Equal(s.Argv, want) {
 		t.Fatalf("argv %q", s.Argv)
 	}
 	if !slices.Contains(s.Mounts, Mount{Src: filepath.Join(p.Exports, SettingsFile), Dst: Home + "/.claude/settings.json", RO: true}) {
 		t.Fatalf("no read-only settings bind: %+v", s.Mounts)
+	}
+	// #90: two of a task's socket dirs, read-only where a task has them: the proxy's and keys'; no gate, no git
+	for _, m := range []Mount{{Src: "/run/agentbox-proxy/t/ses_1", Dst: "/run/agentbox/egress", RO: true}, {Src: "/run/agentbox-keys/t/ses_1", Dst: "/run/agentbox/llm", RO: true}} {
+		if !slices.Contains(s.Mounts, m) {
+			t.Errorf("no %s bind: %+v", m.Dst, s.Mounts)
+		}
+	}
+	for _, m := range s.Mounts {
+		if strings.Contains(m.Src, "agentbox-gate") || strings.Contains(m.Src, "agentbox-git") || strings.HasPrefix(m.Dst, "/run/agentbox/gate") || strings.HasPrefix(m.Dst, "/run/agentbox/git") {
+			t.Errorf("a gate or git socket in the session: %+v", m)
+		}
 	}
 	for _, g := range GitConfigs { // an empty read-only git config over session-home's, with a regular file to bind over
 		if fi, err := os.Lstat(filepath.Join(p.SessionHome, g)); err != nil || !fi.Mode().IsRegular() ||
@@ -375,9 +390,18 @@ func TestPrepare(t *testing.T) {
 			t.Fatalf("~/%s: %v %v %+v", g, fi, err, s.Mounts)
 		}
 	}
-	for _, e := range append(append(GitEnv, sessionEnv...), "TERM=screen", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CODEX_HOME="+CodexHome, "DISABLE_UPDATES=1") {
+	// #90: the model route is keys, as a task's: the placeholder token (no approval prompt, no saved login sent), the
+	// task's ClaudeKeys, and the task proxy env with GOPROXY=off
+	for _, e := range append(append(append(GitEnv, sessionEnv...), task.ClaudeKeys...), "TERM=screen", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CODEX_HOME="+CodexHome,
+		"DISABLE_UPDATES=1", "ANTHROPIC_BASE_URL=http://127.0.0.1:8081/anthropic", "ANTHROPIC_AUTH_TOKEN=agentbox-placeholder",
+		"HTTPS_PROXY=http://127.0.0.1:8080", "https_proxy=http://127.0.0.1:8080", "NO_PROXY=127.0.0.1,localhost,::1", "GOPROXY=off", "GOTOOLCHAIN=local") {
 		if !slices.Contains(s.Env, e) {
 			t.Errorf("env lacks %s", e)
+		}
+	}
+	for _, e := range s.Env {
+		if strings.HasPrefix(e, "ANTHROPIC_API_KEY=") || strings.HasPrefix(e, "GOPRIVATE=") || strings.HasPrefix(e, "HTTP_PROXY=") {
+			t.Errorf("env has %s", e)
 		}
 	}
 	var set map[string]any
@@ -392,8 +416,9 @@ func TestPrepare(t *testing.T) {
 			t.Errorf("%s: the session uid can't read it: %v %v", f, fi, err)
 		}
 	}
-	if l, _ := os.Readlink(filepath.Join(p.Codex, "auth.json")); l != Home+"/.codex/auth.json" {
-		t.Fatalf("codex auth link %q", l)
+	// #90: Codex's model provider is keys, and nothing in CODEX_HOME comes from session-home: no auth.json link
+	if _, err := os.Lstat(filepath.Join(p.Codex, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("codex auth.json in CODEX_HOME: %v", err)
 	}
 	// CODEX_HOME is in session-home, under the agent's own quota (#210), and it is the session's own: no bind
 	if fi, err := os.Lstat(p.Codex); err != nil || !fi.IsDir() || filepath.Dir(p.Codex) != p.SessionHome || CodexHome != Home+"/"+CodexDir {
@@ -404,7 +429,9 @@ func TestPrepare(t *testing.T) {
 			t.Fatalf("a CODEX_HOME bind: %+v", m)
 		}
 	}
-	if c, _ := os.ReadFile(filepath.Join(p.Codex, "config.toml")); strings.Contains(string(c), "[projects") || !strings.Contains(string(c), "\nweb_search = \"disabled\"\n") {
+	if c, _ := os.ReadFile(filepath.Join(p.Codex, "config.toml")); strings.Contains(string(c), "[projects") || !strings.Contains(string(c), "\nweb_search = \"disabled\"\n") ||
+		!strings.Contains(string(c), "\nmodel_provider = \"agentbox\"\n") || !strings.Contains(string(c), "\n[model_providers.agentbox]\nname = \"agentbox\"\nbase_url = \"http://127.0.0.1:8081/openai/v1\"\n") ||
+		!strings.Contains(string(c), "\ncapabilities = { remote_compaction = \"unsupported\" }\n") || strings.Index(string(c), "model_provider =") > strings.Index(string(c), "\n[") {
 		t.Fatalf("codex config %s", c)
 	}
 	RemoveRun(p)

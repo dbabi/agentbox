@@ -60,6 +60,7 @@ const usage = `usage:
   agentbox task stop --task T | list   (admin, on the box)
   agentbox task undo --task T   (admin: restore the workspace from the snapshot taken when that task started)
   agentbox taskrun   (the task container's PID 1)
+  agentbox attachrun --session S -- CLI [ARGS...]   (an attach session container's PID 1)
   agentbox secretscan --dir D   (rootd's workspace credential scan, in its no-network unit: a JSON report on stdout)
   agentbox proxy   (agentbox-proxy.service: the tasks' CONNECT egress, on the box)
   agentbox keys   (agentbox-keys.service: the LLM broker, on the box)
@@ -189,6 +190,8 @@ func run(args []string) error {
 		return cmdSecretscan(args[1:])
 	case "taskrun":
 		return cmdTaskrun(args[1:])
+	case "attachrun":
+		return cmdAttachrun(args[1:])
 	case "proxy":
 		return cmdProxy(args[1:])
 	case "keys":

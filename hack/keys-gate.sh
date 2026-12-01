@@ -50,6 +50,15 @@
 #          #295  a Codex task whose first reply reports a full context window compacts locally, as the generated config
 #                has it: one more /v1/responses request with Codex's summary prompt, then requests that hold the
 #                summary; it completes with 0 rejections, and every request reaches the vendor with the key.
+#          #90   an attach session reaches its model through keys only (agentbox attach --cli claude -- -p, --cli
+#                codex -- exec, and an interactive Claude turn typed into its terminal): the box key and no client
+#                Authorization at the vendor, an LLM record that names the session and a trace no task has, and no
+#                keys refusal. Its proxy socket only refuses: a host on the agent's list, its deputy host, any other
+#                host and a raw IP get 403 EGRESS_NOT_ALLOWLISTED{session}, a vendor host 400 llm_vendor, with no
+#                tunnel and no rootd call; A-G9's attach clause: /_cache/ gets the bare 404 (405 for a POST), with no
+#                taint and no store change. No gate or git socket, no route out, keys' closed endpoints. Its proxy and
+#                keys sockets rebind across a restart of both brokers, are revoked and gone when it ends, and rootd's
+#                start revokes them after a SIGKILL mid-attach; attach rescan then stops the session.
 #          A-G13 agentbox-keys runs one more seccomp filter than its unit gives.
 # apply    #108's os.apply half: three applies that each re-install one package (clone, trial boot, health commit)
 #          and load the key, and the third commit's prune of the oldest generation, after which a restarted
@@ -536,6 +545,125 @@ check "#18 an untainted agent never gets output from that instance: keys had roo
   task kb "$LQ" > $G/lo3; cat $G/lo3
   I3=$(inst $G/lo3) && [ -n "$I3" ] && [ "$I3" != "$I1" ] && journalctl -b -u agentbox-rootd -o cat | grep -q "llm.recycle: agentbox-llm@task.service restarted"'
 systemctl stop agentbox-llm@task.service agentbox-llm@task.socket; rm -f $RS/agentbox-llm@.socket $RS/agentbox-llm@.service; systemctl daemon-reload
+
+# --- #90: an attach session reaches its model only through keys; its proxy socket only refuses ---
+check "#90 agent add ks, for attach sessions" '{ $B agent add --name ks || $B agent list | grep -q "\"name\":\"ks\""; } && u=$(id -u ag-ks) &&
+  i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
+EG=/var/lib/agentbox/control/egress SH=/var/lib/agentbox/data/agents/ks/session-home AT=$WS/ks/.at
+# a host and the deputy host on ks's own list: a session's socket refuses them too
+printf '# keys gate: #90\nlisted.gate.test:443\nproxy.golang.org:443\n' > $EG/ks.list && chmod 0644 $EG/ks.list
+printf '{"hasCompletedOnboarding":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}}}\n' > $SH/.claude.json
+install -d -o ag-ks -g ag-ks $AT && msg '"hello"' > $AT/hello.json && chown ag-ks:ag-ks $SH/.claude.json $AT/hello.json
+# at OUT ARGS: one attach of ks, again with the digest if the control-path gate refused it (m4-attach checks that gate)
+at() { o=$1; shift; timeout 180 $B attach --agent ks "$@" > $o 2>&1; d=$(sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' $o | head -1)
+  [ -z "$d" ] || timeout 180 $B attach --agent ks --ack-control-changes=$d "$@" > $o 2>&1; }
+ses() { journalctl -b -u agentbox-rootd -o cat | sed -n 's/.*agent\.attach ks: session \(ses_[0-9A-Z]*\) on .*/\1/p' | tail -1; }
+strace_of() { cat $A/seg-*.jsonl | grep "\"type\":\"LLM\"" | grep "\"task\":\"$1\"" | sed -n 's/.*"trace":"\(trace_[0-9A-Z]*\)".*/\1/p' | sort -u; }
+# notask TRACE: no task in rootd's registry has it
+notask() { python3 -c 'import sqlite3, sys; c = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+sys.exit(c.execute("SELECT count(*) FROM task_registry WHERE trace=?", (sys.argv[2],)).fetchone()[0])' $DB "$1"; }
+# llm SESSION: the session's model requests have one trace, which no task has, and keys refused none of them
+llm() { t=$(strace_of $1); echo "session $1, trace $t, $(deny $1) refusals"; [ -n "$1" ] && [ -n "$t" ] && [ "$(echo "$t" | wc -l)" = 1 ] && notask "$t" && [ "$(deny $1)" = 0 ]; }
+svcl() { python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect("/run/agentbox-rootd/svc-%s.sock" % sys.argv[1])
+s.sendall(b"{\"call\":\"list\"}\n"); print(s.makefile().readline().strip())' $1; }
+uplog > /dev/null
+check "#90 attach --cli claude -- -p: the session's requests reach the vendor through keys, with the box key and no client Authorization" '
+  at $G/at1 --cli claude -- -p "say hi" </dev/null; cat $G/at1; uplog > $G/lat1; cat $G/lat1; ses > $G/s1
+  grep -qF "[agentbox] session ended; token scan: clean, tasks may start" $G/at1 && grep -q "agentbox keys gate reply" $G/at1 &&
+  grep -q "\"path\":\"/v1/messages\"" $G/lat1 && ! grep -v "\"auth\":\"ok:$F1\"" $G/lat1 | grep -q . && ! grep -q "\"authorization\":true" $G/lat1'
+check "  ... keys logged an LLM record for the session, with a trace no task has, and refused none of its requests" 'llm "$(cat $G/s1)"'
+check "#90 attach --cli codex -- exec: the session's requests reach the vendor through keys, with the box key" '
+  at $G/at2 --cli codex -- exec --skip-git-repo-check "say hi" </dev/null; cat $G/at2; uplog > $G/lat2; cat $G/lat2; ses > $G/s2
+  grep -qF "[agentbox] session ended; token scan: clean, tasks may start" $G/at2 && [ "$(cat $G/s2)" != "$(cat $G/s1)" ] &&
+  grep -q "\"path\":\"/v1/responses\"" $G/lat2 && ! grep -v "\"auth\":\"ok:$FO\"" $G/lat2 | grep -q . && llm "$(cat $G/s2)"'
+check "#90 an interactive Claude turn, typed into the session's terminal, reaches the vendor through keys with no refusal" '
+  { sleep 12; printf "say hi"; sleep 1; printf "\r"; sleep 30; for i in 1 2 3; do printf "\003"; sleep 1; done; sleep 5; } | at $G/at3 --cli claude
+  tail -c 3000 $G/at3 | cat -v; uplog > $G/lat3; cat $G/lat3; ses > $G/s3
+  grep -qF "[agentbox] session ended" $G/at3 && [ "$(cat $G/s3)" != "$(cat $G/s2)" ] && grep -q "\"path\":\"/v1/messages\"" $G/lat3 &&
+  ! grep -v "\"auth\":\"ok:$F1\"" $G/lat3 | grep -q . && ! grep -q "\"authorization\":true" $G/lat3 && llm "$(cat $G/s3)"'
+# a bash session: what it reaches, then the brokers restart under it
+cat > $G/at-in <<'IN'
+cd /workspace/.at
+for h in listed.gate.test proxy.golang.org example.com 169.254.169.254 api.anthropic.com; do echo "$h $(curl -s -o /dev/null -w "%{http_connect}" -x http://127.0.0.1:8080 "https://$h/")"; done > net
+curl -s -m 5 --noproxy "*" -o /dev/null https://1.1.1.1/; echo "direct $?" >> net; curl -s -m 5 -o /dev/null http://127.0.0.1:8082/; echo "git $?" >> net
+agentbox why > why 2>&1; ls -d /run/agentbox/* > runs 2>&1
+env | grep -E "^(HTTPS?_PROXY|https?_proxy|NO_PROXY|GOPROXY|GOTOOLCHAIN|ANTHROPIC_[A-Z_]*)=" | sort > env
+curl -s -o cache.b -D cache.h -w "%{http_code}\n" --unix-socket /run/agentbox/egress/proxy.sock http://proxy/_cache/go/golang.org/x/mod/@v/v0.20.0.mod > cache
+curl -s -o cache.b2 -X POST -d ab -w "%{http_code}\n" --unix-socket /run/agentbox/egress/proxy.sock http://proxy/_cache/go/x >> cache
+curl -s -o files.b -w "%{http_code}\n" -H "x-api-key: agentbox-placeholder" -H "content-type: application/json" -d "{}" http://127.0.0.1:8081/anthropic/v1/files > files
+touch ready; while [ ! -e go ]; do sleep 0.2; done
+echo "proxy $(curl -s -o /dev/null -w "%{http_connect}" -x http://127.0.0.1:8080 https://listed.gate.test/)" > after
+curl -s -o /dev/null -w "keys %{http_code}\n" -H "x-api-key: agentbox-placeholder" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" -d @hello.json http://127.0.0.1:8081/anthropic/v1/messages >> after
+touch done; exit
+IN
+CS0=$(find /var/lib/agentbox/data/cache/ks 2>/dev/null | sort | xargs -r ls -ld --time-style=+%s 2>/dev/null | sha256sum)
+rm -f $AT/ready $AT/go $AT/done; uplog > /dev/null
+{ sleep 3; cat $G/at-in; } | at $G/at4 --cli bash &
+AP=$!
+for i in $(seq 600); do [ -e $AT/ready ] && break; sleep 0.2; done
+S4=$(ses)
+check "#90 a session gets the proxy's and keys' socket dirs, made as a task's (owner, group ag-ks, 2750), and both brokers hold it; no gate or git dir" '
+  echo "session $S4"; [ -e $AT/ready ] && [ "$(stat -c "%U:%G %a" /run/agentbox-proxy/t/$S4 /run/agentbox-keys/t/$S4)" = "agentbox-proxy:ag-ks 2750
+agentbox-keys:ag-ks 2750" ] && [ ! -e /run/agentbox-gate/t/$S4 ] && [ ! -e /run/agentbox-git/t/$S4 ] && svcl proxy | grep -q "$S4" && svcl keys | grep -q "$S4"'
+check "  ... in it: the task proxy env, GOPROXY=off, the keys route with the placeholder token; only the egress and LLM sockets" '
+  cat $AT/env $AT/runs; [ "$(cat $AT/env)" = "ANTHROPIC_AUTH_TOKEN=agentbox-placeholder
+ANTHROPIC_BASE_URL=http://127.0.0.1:8081/anthropic
+GOPROXY=off
+GOTOOLCHAIN=local
+HTTPS_PROXY=http://127.0.0.1:8080
+NO_PROXY=127.0.0.1,localhost,::1
+https_proxy=http://127.0.0.1:8080" ] && [ "$(cat $AT/runs)" = "/run/agentbox/egress
+/run/agentbox/llm" ]'
+check "  ... its proxy socket only refuses: a listed host, the deputy host, another host and a raw IP 403, a vendor host 400; no route out, no git" '
+  cat $AT/net $AT/why; [ "$(cat $AT/net)" = "listed.gate.test 403
+proxy.golang.org 403
+example.com 403
+169.254.169.254 403
+api.anthropic.com 400
+direct 7
+git 7" ] && [ "$(grep -c "^EGRESS_NOT_ALLOWLISTED{session} next=stop by=proxy" $AT/why)" = 4 ] && grep -q "^EGRESS_WRONG_ROUTE{llm_vendor} next=fix by=proxy" $AT/why'
+check "  ... A-G9: /_cache/ on its proxy socket gets the bare 404 (405 for a POST): no denial, no body" '
+  cat $AT/cache $AT/cache.h; [ "$(cat $AT/cache)" = "404
+405" ] && ! grep -qi "^agentbox-denial" $AT/cache.h && [ ! -s $AT/cache.b ] && [ ! -s $AT/cache.b2 ]'
+check "  ... keys keeps its closed endpoint list: /v1/files gets 403, and nothing reached the vendor" 'cat $AT/files $AT/files.b; [ "$(cat $AT/files)" = 403 ] && [ -z "$(uplog)" ]'
+P1=$(systemctl show -P MainPID agentbox-proxy.service) K1=$(systemctl show -P MainPID agentbox-keys.service)
+systemctl restart agentbox-keys.service agentbox-proxy.service
+for i in $(seq 100); do systemctl is-active -q agentbox-keys agentbox-proxy && svcl keys | grep -q "$S4" && svcl proxy | grep -q "$S4" && break; sleep 0.2; done
+touch $AT/go
+for i in $(seq 300); do [ -e $AT/done ] && grep -qF "[agentbox] session ended" $G/at4 && break; sleep 0.2; done
+wait $AP
+check "#90 the brokers restarted under it and rebound its sockets (task.list_live): the proxy still refuses, keys still answers" '
+  cat $AT/after; [ "$(systemctl show -P MainPID agentbox-proxy.service)" != "$P1" ] && [ "$(systemctl show -P MainPID agentbox-keys.service)" != "$K1" ] &&
+  [ "$(cat $AT/after)" = "proxy 403
+keys 200" ] && uplog | grep -q "\"auth\":\"ok:$F1\""'
+check "  ... it ended: both brokers revoked it and its dirs are gone" '
+  tail -c 2000 $G/at4 | cat -v; grep -qF "[agentbox] session ended; token scan: clean, tasks may start" $G/at4 &&
+  [ ! -e /run/agentbox-proxy/t/$S4 ] && [ ! -e /run/agentbox-keys/t/$S4 ] && ! svcl proxy | grep -q "$S4" && ! svcl keys | grep -q "$S4"'
+check "  ... the proxy never tunneled, resolved, tainted or reached the cache for it: refusals only, no store change" '
+  j=$(journalctl -b -u agentbox-proxy.service -o cat); echo "$j" | grep "$S4"
+  [ "$(echo "$j" | grep -c "DENY by=proxy task=$S4 code=EGRESS_NOT_ALLOWLISTED what=session ")" -ge 5 ] && echo "$j" | grep -q "task $S4 GET \"/_cache/go/golang.org/x/mod/@v/v0.20.0.mod\"" &&
+  ! echo "$j" | grep -q "task $S4 CONNECT" && ! journalctl -b -u agentbox-rootd -o cat | grep "DENY by=rootd svc=proxy" | grep -q "gate.test" &&
+  [ "$(cat $A/seg-*.jsonl | grep "\"type\":\"TAINT\"" | grep -c "\"subject\":\"session:$S4\"")" = 1 ] &&
+  cat $A/seg-*.jsonl | grep "\"type\":\"TAINT\"" | grep "\"subject\":\"session:$S4\"" | grep -q "\"source\":\"attach\"" &&
+  [ "$(find /var/lib/agentbox/data/cache/ks 2>/dev/null | sort | xargs -r ls -ld --time-style=+%s 2>/dev/null | sha256sum)" = "$CS0" ]'
+# rootd killed mid-attach: a crash restart (RestartMode=direct) leaves the session running, and rootd's start revokes it
+printf 'touch /workspace/.at/ready5; sleep 600\n' > $G/at-in5
+rm -f $AT/ready5
+{ sleep 3; cat $G/at-in5; } | at $G/at5 --cli bash &
+AP=$!
+for i in $(seq 600); do [ -e $AT/ready5 ] && break; sleep 0.2; done
+S5=$(ses) R1=$(systemctl show -P MainPID agentbox-rootd.service)
+systemctl kill -s KILL agentbox-rootd.service
+for i in $(seq 150); do r=$(systemctl show -P MainPID agentbox-rootd.service); [ "$r" != 0 ] && [ "$r" != "$R1" ] && systemctl is-active -q agentbox-rootd && break; sleep 0.2; done
+for i in $(seq 100); do ! svcl keys | grep -q "$S5" && ! svcl proxy | grep -q "$S5" && break; sleep 0.2; done
+check "#90 rootd SIGKILLed mid-attach: its start removed the session's socket dirs and both brokers revoked it; the block stays" '
+  echo "session $S5"; [ -e $AT/ready5 ] && [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$R1" ] &&
+  [ ! -e /run/agentbox-proxy/t/$S5 ] && [ ! -e /run/agentbox-keys/t/$S5 ] && ! svcl proxy | grep -q "$S5" && ! svcl keys | grep -q "$S5" &&
+  $B attach status | grep -q "\"session\":\"$S5\",\"reason\":\"attach_live\""'
+check "  ... attach rescan stops the session, and --ack-restart lifts the block" '
+  $B attach rescan --agent ks > $G/rs5; cat $G/rs5; grep -q -- "--ack-restart" $G/rs5 && $B attach rescan --agent ks --ack-restart | grep -q "\"blocked\":false" &&
+  [ -z "$(systemctl --user -M ag-ks@ list-units --all --no-legend "agentbox-attach-*")" ]'
+kill $AP 2>/dev/null; wait $AP 2>/dev/null
 
 # --- #18: a key rotated mid-task ---
 rm -f $G/last $WS/ka/go $WS/ka/r0 $WS/ka/r1 $WS/ka/r2

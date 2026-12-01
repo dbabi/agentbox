@@ -3,14 +3,17 @@ package rootd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/task"
@@ -66,6 +69,7 @@ func (s *server) rescan(agent string, ack bool) reply {
 		// rootd stopped mid-attach: its session must not outlive the scan. Like task.stop, this only removes
 		// capability (the end of that agent.attach), so it doesn't wait for an ACK.
 		s.cfg.Attach.Stop(agent, b.Session)
+		s.tasks.closeSession(b.Session) // and its sockets, which rootd's start sweep may not have revoked yet (#90)
 	}
 	p := attach.AgentPaths(s.attachRoot(), agent, b.Session)
 	seen := s.agentSeen(agent)
@@ -146,6 +150,85 @@ func (s *server) rescanTask(b attach.BlockRow, ack bool) reply {
 		}
 		return map[string]any{"tasks": done}, after()
 	})
+}
+
+// openSession gives attach session id of agent the proxy's and keys' socket dirs and registers it with both (§2.1,
+// §4.2, #90), as task.start does a task: keys gets a trace rootd mints, so the session has its own trace cap. It is in
+// the live set before the registers, so a broker that restarts meanwhile rebinds it (task.list_live). A service that is
+// not installed is skipped, its dir still made. A failure closes the session's sockets again.
+func (t *tasks) openSession(id, agent string, gid uint32) error {
+	if t == nil {
+		return nil // no task registry (tests): no broker either
+	}
+	l := liveRow{Task: id, Agent: agent, Trace: ids.New(ids.Trace)}
+	t.sessions.Store(id, l)
+	for _, svc := range attach.Svcs {
+		if err := t.cfg.MakeDir(task.SockDir(svc, id), task.SvcUser[svc], gid); err != nil {
+			t.closeSession(id)
+			return fmt.Errorf("%s: %v", task.SockDir(svc, id), err)
+		}
+		req := map[string]any{"call": "register", "task": id, "agent": agent}
+		if svc == "keys" {
+			req["trace"] = l.Trace
+		}
+		rep, err := t.cfg.Svc(svc, req)
+		if errors.Is(err, ErrNoSvc) {
+			continue
+		}
+		if err == nil && rep["ok"] != true {
+			err = fmt.Errorf("refused: %v", rep["error"])
+		}
+		if err != nil {
+			t.closeSession(id)
+			return fmt.Errorf("%s register: %v", svc, err)
+		}
+	}
+	return nil
+}
+
+// closeSession revokes attach session id's sockets and removes their dirs (§2.1 Revocation), each step idempotent. It
+// leaves the live set first, so no broker that restarts meanwhile rebinds it.
+func (t *tasks) closeSession(id string) {
+	if t == nil {
+		return
+	}
+	t.sessions.Delete(id)
+	for _, svc := range attach.Svcs {
+		if _, err := t.cfg.Svc(svc, map[string]any{"call": "revoke", "task": id}); err != nil && !errors.Is(err, ErrNoSvc) {
+			log.Printf("attach session %s: %s revoke: %v", id, svc, err)
+		}
+		if err := os.RemoveAll(task.SockDir(svc, id)); err != nil {
+			log.Printf("attach session %s: %v", id, err)
+		}
+	}
+}
+
+// sweepSessions is rootd's start (#90): an attach_live session is one this process doesn't hold, so its socket dirs go
+// at once, before READY=1, and no new connection reaches them. The revokes, which close what a broker still serves of
+// it, run on: a broker that isn't running orders after rootd, so a call before READY=1 would wait for it.
+func (t *tasks) sweepSessions() {
+	bs, err := attach.List(t.db)
+	if err != nil {
+		log.Printf("attach sessions: %v: no stale socket swept", err)
+		return
+	}
+	var stale []string
+	for _, b := range bs {
+		if b.Reason != attach.Live {
+			continue
+		}
+		stale = append(stale, b.Session)
+		for _, svc := range attach.Svcs {
+			if err := os.RemoveAll(task.SockDir(svc, b.Session)); err != nil {
+				log.Printf("attach session %s: %v", b.Session, err)
+			}
+		}
+	}
+	go func() {
+		for _, id := range stale {
+			t.closeSession(id)
+		}
+	}()
 }
 
 // audited runs change, attach.rescan's change to agent's task block, as an admin op (§9): INTENT, its ACK, change,

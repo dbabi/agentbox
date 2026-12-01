@@ -402,8 +402,10 @@ Each service runs as its own Linux user, with only the access it needs.
 ### Interactive sessions
 
 - `agentbox attach --agent <name>` opens an interactive Claude Code, Codex or bash session.
-  It runs in the agent's rootless podman with a task's hardening, but with loopback only instead of the brokers.
-- The session uses a persistent `session-home`, which may hold subscription logins.
+  It runs in the agent's rootless podman with a task's hardening and no network of its own.
+  Like a task, it reaches its model only through the keys broker, with the box's API key, under the agent's daily share and a trace budget of its own.
+  Its egress proxy socket refuses every host, so the session reaches nothing else.
+- The session uses a persistent `session-home`. A login the CLIs saved there is not used.
   `session-home` is never mounted into automated tasks.
 - Hooks, MCP servers and git hooks don't run in a session, and a bash session reads no shell startup file.
   Claude's Bash tool still reads `~/.bashrc`, so the startup files are control files (below).
@@ -433,7 +435,7 @@ Each service runs as its own Linux user, with only the access it needs.
   After a rootd restart, the token versions rootd saw are gone, so it lifts the block only with `--ack-restart`, once you have checked the workspace by hand.
   Each rescan that changes a block is audited: it records the ack and the number of hits, never a file name.
   If the audit service is down, the block stays.
-- A session has no network yet, so a real login can't reach its servers (issue #90).
+- A subscription login can't be used in a session yet. A Claude `setup-token` login through the keys broker is planned (issue #370).
 
 ### Apps
 
@@ -758,7 +760,8 @@ With `--encryption none`, it is a file on the same disk, so the encryption only 
 
 Tasks use API keys only.
 `claude setup-token` and other subscription logins don't work in tasks, and Codex tasks use an OpenAI API key.
-A subscription login stays in `session-home`, for interactive sessions only.
+Interactive sessions use these keys too, through the same broker.
+No subscription login is used yet (issue #370).
 
 ### The git broker
 
@@ -790,7 +793,7 @@ A subscription login stays in `session-home`, for interactive sessions only.
 |---|---|---|
 | LUKS disk key | Unlocked through clevis: the TPM, plus Tang in `tpm2+tang`. The 48-digit install key opens its own key slot. It is kept only in `recovery.bin`, encrypted to your offline recovery key. | Built |
 | LLM API keys | `agentbox-keys` only, encrypted on disk with `systemd-creds` (see [Setting the keys](#setting-the-keys)) | Built |
-| Subscription logins | `session-home`, for interactive sessions only | Built. A login can't reach its servers from an attach yet (issue #90). |
+| Subscription logins | Not used: interactive sessions use the LLM API keys through `agentbox-keys` | Planned for Claude's `setup-token` (issue #370) |
 | GitHub token | `agentbox-git` only, scoped to registered repos, encrypted on disk with `systemd-creds` | Built |
 | Approval keys | Your laptop (SSH key) and your phone (passkey). Never on the box. | Designed |
 

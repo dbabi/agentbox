@@ -8,12 +8,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"agentbox/internal/ids"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/task"
 )
 
 // fakeRunner stands in for the container: it is the session, writing to and reading from the PTY slave rootd made.
@@ -246,6 +249,83 @@ func TestAttach(t *testing.T) {
 	}
 	if _, ok, _ := attach.Blocked(db, "at"); ok {
 		t.Fatal("a refused attach left a block")
+	}
+}
+
+// #90: the session's proxy and keys sockets exist for exactly its lifetime. rootd registers them once the session's
+// TAINT is ACKed and before it runs; the container mounts them where a task has them, under agentbox attachrun; the
+// proxy and keys get the session from task.list_live while it runs; and its end revokes them before the WRITER_DEL. A
+// refused register refuses the attach: no session runs and no block is left.
+func TestAttachSessionSockets(t *testing.T) {
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no /dev/ptmx")
+	}
+	root := t.TempDir()
+	db, err := OpenDB(filepath.Join(root, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	lookupAgent = func(string) (int, int, error) { return os.Getuid(), os.Getgid(), nil }
+	p := attach.AgentPaths(root, "at", "x")
+	os.MkdirAll(p.Workspace, 0o755)
+	os.MkdirAll(p.SessionHome, 0o700)
+	f := &fakeSvcs{}
+	tk := &tasks{db: db, cfg: TaskConfig{Svc: f.call, MakeDir: func(string, string, uint32) error { return nil }}}
+	fr := &fakeRunner{}
+	s := &server{db: db, tasks: tk, cfg: Config{AttachRoot: root, Attach: fr},
+		audit: func(r map[string]any) error {
+			st, _ := r["status"].(string)
+			f.add(strings.TrimSpace("audit " + r["type"].(string) + " " + st))
+			return nil
+		}}
+	var during []liveRow
+	fr.run = func(sess attach.Session) error {
+		if !slices.Equal(sess.Argv[:5], []string{"/usr/local/bin/agentbox", "attachrun", "--session", sess.ID, "--"}) ||
+			!slices.Contains(sess.Mounts, attach.Mount{Src: task.SockDir("keys", sess.ID), Dst: "/run/agentbox/llm", RO: true}) ||
+			!slices.Contains(sess.Mounts, attach.Mount{Src: task.SockDir("proxy", sess.ID), Dst: "/run/agentbox/egress", RO: true}) {
+			t.Errorf("session %+v", sess)
+		}
+		during = listed(t, s, "resolve-keys")
+		if l := listed(t, s, sockGate); len(l) != 0 {
+			t.Errorf("the gate gets the session: %+v", l)
+		}
+		f.add("run")
+		return nil
+	}
+	cli, srv := pair(t)
+	done := make(chan struct{})
+	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
+	out, _ := io.ReadAll(cli)
+	<-done
+	if !strings.Contains(string(out), "token scan: clean") || len(during) != 1 || !ids.Is(ids.Session, during[0].Task) || !ids.Is(ids.Trace, during[0].Trace) {
+		t.Fatalf("output %q; listed while it ran: %+v", out, during)
+	}
+	id := during[0].Task
+	if want := []string{"audit INTENT", "audit WRITER_ADD", "audit TAINT", "proxy register " + id, "keys register " + id, "run",
+		"proxy revoke " + id, "keys revoke " + id, "audit WRITER_DEL", "audit RESULT executed"}; !slices.Equal(f.log(), want) {
+		t.Fatalf("events %q, want %q", f.log(), want)
+	}
+	if l := listed(t, s, "resolve-proxy"); len(l) != 0 {
+		t.Fatalf("listed after it ended: %+v", l)
+	}
+
+	f.reset()
+	f.refuse = "keys"
+	fr.run = func(attach.Session) error { t.Error("a session ran without its keys socket"); return nil }
+	cli, srv = pair(t)
+	go s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil)
+	if l, _ := bufio.NewReader(cli).ReadString('\n'); !strings.Contains(l, `"ok":false`) || !strings.Contains(l, "session sockets: keys register: refused") {
+		t.Fatalf("a refused register: %s", l)
+	}
+	if _, ok, _ := attach.Blocked(db, "at"); ok {
+		t.Fatal("a refused attach left a block")
+	}
+	ev := f.log()
+	id, _ = strings.CutPrefix(f.log()[min(3, len(ev)-1)], "proxy register ")
+	if want := []string{"audit INTENT", "audit WRITER_ADD", "audit TAINT", "proxy register " + id, "keys register " + id,
+		"proxy revoke " + id, "keys revoke " + id, "audit WRITER_DEL", "audit RESULT failed"}; !ids.Is(ids.Session, id) || !slices.Equal(ev, want) {
+		t.Fatalf("events %q, want %q", ev, want)
 	}
 }
 

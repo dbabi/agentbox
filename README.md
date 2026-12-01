@@ -216,7 +216,7 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 | Agent accounts | `agentbox agent add` makes one Linux account per agent, with its own uid, sub-id range, disk quota and limits. A removed agent's ids are never reused. |
 | Task containers | `agentbox task new` runs each task in a disposable rootless podman container: no network, no capabilities, a read-only root, a seccomp profile and a fresh home. Leftover processes are killed at the end. Each task start snapshots the workspace, and `agentbox task undo` puts it back. |
 | Task environment | Each task gets no DNS, quiet package managers and Go settings that follow its allowlist. `agentbox why` explains a recent denial. |
-| Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a container, with a separate persistent home. Planted hooks don't run, the output is filtered, and tasks wait for a token scan. |
+| Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a container, with a separate persistent home. It reaches its model only through the keys broker, like a task. Planted hooks don't run, the output is filtered, and tasks wait for a token scan. |
 | Request checks | `agentboxd` gives each task its own socket. It checks each request's caller and arguments before anything privileged runs. A refused request gets a stable denial code, never the raw input. |
 | Socket layout | Every service socket and directory, with its owner and mode, is defined in code. `agentbox sockets check` compares the box with it. |
 | Test harness | Checks installs, OS changes, power cuts and the host services in throwaway QEMU VMs. See [Testing and gates][tests]. |

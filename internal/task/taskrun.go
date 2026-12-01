@@ -247,6 +247,39 @@ func Taskrun() int {
 	return code
 }
 
+// Attachrun is an attach session's PID 1 (§4.2, #90): the task env cleaned, the egress and LLM forwarders to the
+// session's proxy and keys sockets (it has no git socket), a task's isolation probe, then the CLI in the foreground of
+// the session's terminal. A probe failure ends the session before the CLI starts, on the admin's screen. As PID 1 it
+// passes SIGTERM, SIGINT and SIGHUP on to the CLI's process group, reaps every orphan, and returns the CLI's exit code.
+func Attachrun(session string, argv []string) int {
+	taskenv.Clean()
+	// no witness: rootd reads no attach session's denial lines; the log is for agentbox why
+	if err := taskrun.Start(context.Background(), taskrun.Channels[:2], &taskrun.Recorder{Log: taskrun.LogPath()}); err != nil {
+		fmt.Fprintln(os.Stderr, "agentbox attachrun: forwarders:", err)
+		return 1
+	}
+	if _, err := (&taskrun.Probe{Root: "/", Task: session}).Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "agentbox attachrun:", err)
+		return 1
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// its own process group, the terminal's foreground one (Ctty 0, its stdin): the terminal's signals reach the CLI
+	cmd.SysProcAttr = &syscall.SysProcAttr{Foreground: true}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP) // else Go's PID 1 exits on them
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, "agentbox attachrun:", err)
+		return 127
+	}
+	go func() {
+		for s := range sig {
+			syscall.Kill(-cmd.Process.Pid, s.(syscall.Signal))
+		}
+	}()
+	return reap(cmd.Process.Pid)
+}
+
 // goFilter is the task's Go module filter (§6.2): the agent's go.private patterns from the launch env, one taint call
 // on the gate socket with no retry (a gate that is down means no cache, and go falls back to CONNECT), and the task's
 // proxy socket.

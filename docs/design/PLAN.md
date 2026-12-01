@@ -84,15 +84,13 @@
 **Weeks 5–6 open, with the reason:**
 - The SKILL.md frontmatter clause: partial (above). It needs a model turn.
 - Brokers are stand-ins until weeks 7–8: `agentbox broker-stub` in `m4-tasks`, a small svc stub in `m4-taskenv`. No task reaches a model or the internet.
-- No agent CLI is in the task image yet: the task image is a root skeleton plus the host's `/usr`, read-only, and the gates install the Claude Code and Codex CLIs on the host. `hack/cli-gate.sh` runs both in tasks and Codex in an attach, against stand-in brokers that answer every model request with an error. opencode is dropped (#77). Attach sessions don't get the task env.
-- Attach sessions have no network path (#90), so a real Claude login can't reach its servers from an attach.
+- No agent CLI is in the task image yet: the task image is a root skeleton plus the host's `/usr`, read-only, and the gates install the Claude Code and Codex CLIs on the host. `hack/cli-gate.sh` runs both in tasks and Codex in an attach, against stand-in brokers that answer every model request with an error. opencode is dropped (#77). Attach sessions get the task proxy env with `GOPROXY=off`, and reach their model through keys (#90).
 - Marked shortcuts: all four filed ones are fixed (#154, #153, #155, #95; below). The others in the weeks 5–6 code, each with its trigger:
   - The attach control-path baseline is a manifest in `rootd.db`, not a reviewed snapshot (`attach/control.go`). Its trigger, workspace snapshots, fired with #176: #453.
   - A task's result carries the last 16 KiB of its output until the bus result rows (`task/taskrun.go`; row 13–14).
   - The task image is a root skeleton plus the host's `/usr` until `osbuild-image@` builds it with the CLIs (`task/task.go`, `image/task/Containerfile`; row 11–12).
   - A snapshot's `tree_digest` stays empty until a restore approval binds one, and `task undo`'s signer is the admin's uid until SSHSIG approvals (`rootd/snapshots.go`; rows 9–10 and 11–12).
   - The image check's link walk costs a name's length times its depth: bound the names before app images come (`image/image.go`; #173).
-  - A Codex token refreshed by rename is lost at the end of an attach, if the real CLI does that (`attach/session.go`).
   - Bounds with no trigger: an `@path` import past a file's first 64 MiB (`attach/control.go`), and the token scan's caps and its delta bytes (`attach/scan.go`), both THREAT-MODEL residuals.
 - Other modes: the weeks 5–6 gates ran in `none` on arm64 UEFI only. The weeks 5–6 code doesn't touch unlock or boot.
 - The kill test (below) needs you: no real box has run agentbox.
