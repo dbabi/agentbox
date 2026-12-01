@@ -2,6 +2,7 @@ package keys
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -213,16 +214,17 @@ func TestRefusals(t *testing.T) {
 }
 
 // What comes back from the vendor (§6.3, #18): a 401 or 403 is KEYS_UPSTREAM{auth} with no upstream byte; another error
-// passes with its agentbox member and Agentbox-* headers stripped; a reply that holds the key is refused before its
-// head, or cut mid-stream with an ALERT, raw, base64, URL-encoded or split across chunks.
+// passes with its agentbox member and Agentbox-* headers stripped; a compressed reply, which keys can't scan, is
+// KEYS_UPSTREAM{unreachable} with none of its bytes; a reply that holds the key is refused before its head, or cut
+// mid-stream, raw, base64, URL-encoded or split across chunks, each with an ALERT.
 func TestUpstreamReplies(t *testing.T) {
 	var modeV atomic.Value
 	setMode := func(m string) { modeV.Store(m) }
 	f := newFixture(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		mode := modeV.Load().(string)
 		switch mode {
-		case "401":
-			w.WriteHeader(401)
+		case "401", "403":
+			w.WriteHeader(map[string]int{"401": 401, "403": 403}[mode])
 			io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key: UPSTREAM-CANARY"}}`)
 		case "400":
 			w.Header().Set("Agentbox-Denial", "v1 code=KEYS_BUDGET next=human id=dn_00000000000000000000000000")
@@ -235,6 +237,12 @@ func TestUpstreamReplies(t *testing.T) {
 		case "echo-header":
 			w.Header().Set("X-Echo", r.Header.Get("X-Api-Key"))
 			w.WriteHeader(200)
+		case "echo-gzip": // keys asked for identity; the key in gzip bytes is what no scan of the reply would see
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			z := gzip.NewWriter(w)
+			io.WriteString(z, `{"type":"message","content":[{"type":"text","text":"`+r.Header.Get("X-Api-Key")+`"}]}`)
+			z.Close()
 		case "echo-sse", "echo-split", "echo-b64", "echo-url":
 			k := r.Header.Get("X-Api-Key")
 			if mode == "echo-b64" {
@@ -250,28 +258,71 @@ func TestUpstreamReplies(t *testing.T) {
 			sseReply(ev...)(w, r, body)
 		}
 	})
-	setMode("401")
-	resp, b := f.do(t, "POST", "/anthropic/v1/messages", ccBody)
-	if code, _, _ := denial(t, resp, b); resp.StatusCode != 502 || code != "KEYS_UPSTREAM{auth}" || bytes.Contains(b, []byte("UPSTREAM-CANARY")) {
-		t.Errorf("401: %d %s", resp.StatusCode, b)
+	// keys sends its ALERT unwaited; here each comes late, as on a loaded -race runner, so no check below may rely on
+	// one having arrived by a fixed time, or on an earlier case's having arrived before the next case starts (#364)
+	audit := f.s.Audit
+	f.s.Audit = func(r map[string]any) error {
+		if r["type"] == "ALERT" {
+			time.Sleep(100 * time.Millisecond)
+		}
+		return audit(r)
+	}
+	// reflects waits up to 5 s for the case's reflect ALERT, then returns the records audited since reset, as
+	// type/where
+	reflects := func(where string) []string {
+		for i := 0; ; i++ {
+			f.mu.Lock()
+			var got []string
+			n := 0
+			for _, a := range f.audits {
+				got = append(got, fmt.Sprint(a["type"], "/", a["where"]))
+				if a["type"] == "ALERT" && a["reason"] == "reflect" && a["where"] == where {
+					n++
+				}
+			}
+			f.mu.Unlock()
+			if n > 0 || i == 500 {
+				return got
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	reset := func() {
+		f.mu.Lock()
+		f.audits = nil
+		f.mu.Unlock()
+	}
+	for _, m := range []string{"401", "403"} {
+		setMode(m)
+		resp, b := f.do(t, "POST", "/anthropic/v1/messages", ccBody)
+		if code, _, _ := denial(t, resp, b); resp.StatusCode != 502 || code != "KEYS_UPSTREAM{auth}" || bytes.Contains(b, []byte("UPSTREAM-CANARY")) {
+			t.Errorf("%s: %d %s", m, resp.StatusCode, b)
+		}
 	}
 	setMode("400")
-	resp, b = f.do(t, "POST", "/anthropic/v1/messages", ccBody)
+	resp, b := f.do(t, "POST", "/anthropic/v1/messages", ccBody)
 	if resp.StatusCode != 400 || resp.Header.Get("Agentbox-Denial") != "" || string(b) != `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long"}}` {
 		t.Errorf("400: %d %v %s", resp.StatusCode, resp.Header, b)
 	}
-	for _, m := range []string{"echo-400", "echo-header"} {
-		setMode(m)
+	setMode("echo-gzip")
+	resp, b = f.do(t, "POST", "/anthropic/v1/messages", ccBody)
+	if code, _, _ := denial(t, resp, b); resp.StatusCode != 502 || code != "KEYS_UPSTREAM{unreachable}" || bytes.Contains(b, []byte(fakeKey)) {
+		t.Errorf("echo-gzip: %d %s", resp.StatusCode, b)
+	}
+	for _, c := range []struct{ mode, where string }{{"echo-400", "body"}, {"echo-header", "header x-echo"}} {
+		setMode(c.mode)
+		reset()
 		resp, b = f.do(t, "POST", "/anthropic/v1/messages", ccBody)
 		if code, _, _ := denial(t, resp, b); resp.StatusCode != 502 || code != "KEYS_UPSTREAM{reflect}" || bytes.Contains(b, []byte(fakeKey)) {
-			t.Errorf("%s: %d %s", m, resp.StatusCode, b)
+			t.Errorf("%s: %d %s", c.mode, resp.StatusCode, b)
+		}
+		if got := reflects(c.where); strings.Join(got, ",") != "LLM/<nil>,ALERT/"+c.where {
+			t.Errorf("%s: audits %v", c.mode, got)
 		}
 	}
 	for _, m := range []string{"echo-sse", "echo-split", "echo-b64", "echo-url"} {
 		setMode(m)
-		f.mu.Lock()
-		f.audits = nil
-		f.mu.Unlock()
+		reset()
 		req, _ := http.NewRequest("POST", f.srv.URL+"/anthropic/v1/messages", strings.NewReader(ccBody))
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -282,12 +333,8 @@ func TestUpstreamReplies(t *testing.T) {
 		if rerr == nil || bytes.Contains(b, []byte(fakeKey[:40])) || bytes.Contains(b, []byte(fakeKey[40:])) || bytes.Contains(b, []byte("message_stop")) {
 			t.Errorf("%s: the stream was not cut before the key (err %v): %q", m, rerr, b)
 		}
-		time.Sleep(50 * time.Millisecond) // the ALERT goes out unwaited
-		f.mu.Lock()
-		alerted := len(f.audits) == 2 && f.audits[1]["type"] == "ALERT" && f.audits[1]["reason"] == "reflect"
-		f.mu.Unlock()
-		if !alerted {
-			t.Errorf("%s: audits %v", m, f.audits)
+		if got := reflects("stream"); strings.Join(got, ",") != "LLM/<nil>,ALERT/stream" {
+			t.Errorf("%s: audits %v", m, got)
 		}
 	}
 }

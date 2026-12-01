@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -148,7 +149,8 @@ func (s *Server) Lookup(id string) (*Task, bool) {
 
 // register checks the dir rootd made (§2.1: a real dir, this service's uid, group ag-<agent>, mode 2750), replaces
 // only this service's own stale socket in it, and binds <Name>.sock 0660. A task without a trace has no budget to
-// bill (§6.3), so it is refused. A canary, when rootd sends one, must have the minted shape.
+// bill (§6.3), so it is refused. A canary, when rootd sends one, must have the minted shape. A task registered again
+// with the same agent, trace, canary and chain keeps its socket.
 func (s *Server) register(t Task) error {
 	if !taskRe.MatchString(t.ID) || !agentRe.MatchString(t.Agent) || !ids.Is(ids.Trace, t.Trace) || t.Canary != "" && !canary.Valid(t.Canary) {
 		return errors.New("bad task, agent, trace or canary")
@@ -168,7 +170,12 @@ func (s *Server) register(t Task) error {
 	if s.tasks == nil {
 		s.tasks = map[string]*task{}
 	}
-	if _, ok := s.tasks[t.ID]; ok {
+	if lt, ok := s.tasks[t.ID]; ok {
+		if o := lt.Task; o.Agent == t.Agent && o.Trace == t.Trace && o.Canary == t.Canary && o.UID == t.UID && slices.Equal(o.Chain, t.Chain) {
+			// rootd's register starts this service, whose start-up Rebind can take the task first: the same
+			// registration again keeps that socket
+			return nil
+		}
 		return errors.New("task already registered")
 	}
 	p := s.sockPath(t.ID)

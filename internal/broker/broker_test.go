@@ -15,8 +15,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"agentbox/internal/canary"
 	"agentbox/internal/ops"
@@ -329,6 +332,92 @@ func TestRegisterCanary(t *testing.T) {
 			t.Errorf("%s: %+v %v", id, tk, ok)
 		}
 		s.Control([]byte(`{"call":"revoke","task":"` + id + `"}`))
+	}
+}
+
+// rootd's register starts a socket-activated keys, whose start-up Rebind can take the task first (#364): the same
+// registration then answers ok, with the one socket and listener the Rebind bound; a different one is refused and
+// leaves the first in place.
+func TestRebindThenRegister(t *testing.T) {
+	s, dir := newServer(t, Limits{}, func(*Task) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	})
+	const id, trace = "task_01JGGGGGGGGGGGGGGGGGGGGGGG", "trace_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	d := filepath.Join(dir, "t", id)
+	os.MkdirAll(d, 0o755)
+	os.Chown(d, -1, os.Getgid())
+	os.Chmod(d, os.ModeSetgid|0o750)
+	c := canary.Mint()
+	l, _ := json.Marshal(map[string]any{"ok": true, "tasks": []map[string]any{{"task": id, "agent": "ga", "trace": trace, "canary": c,
+		"chain": []string{"human:root", "agent:ga"}}}})
+	if err := s.Rebind(l); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Control([]byte(`{"call":"revoke","task":"` + id + `"}`)) })
+	s.mu.Lock()
+	ln := s.tasks[id].ln
+	s.mu.Unlock()
+	reg := func(agent, trace, c, chain string) map[string]any {
+		return s.Control([]byte(`{"call":"register","task":"` + id + `","agent":"` + agent + `","trace":"` + trace + `","canary":"` + c + `","chain":` + chain + `}`))
+	}
+	if rep := reg("ga", trace, c, `["human:root","agent:ga"]`); rep["ok"] != true || rep["socket"] != filepath.Join(d, "keys.sock") {
+		t.Fatalf("rootd's register after the Rebind: %v", rep)
+	}
+	for _, r := range []map[string]any{
+		reg("gb", trace, c, `["human:root","agent:gb"]`),
+		reg("ga", "trace_01JBBBBBBBBBBBBBBBBBBBBBBB", c, `["human:root","agent:ga"]`),
+		reg("ga", trace, canary.Mint(), `["human:root","agent:ga"]`),
+		reg("ga", trace, "", `["human:root","agent:ga"]`),
+		reg("ga", trace, c, `["human:root"]`),
+	} {
+		if r["ok"] != false {
+			t.Errorf("a different registration of the task: %v", r)
+		}
+	}
+	s.mu.Lock()
+	n, same := len(s.tasks), s.tasks[id] != nil && s.tasks[id].ln == ln
+	s.mu.Unlock()
+	if tk, ok := s.Lookup(id); n != 1 || !same || !ok || tk.Agent != "ga" || tk.Trace != trace || tk.Canary != c {
+		t.Errorf("%d tasks, the Rebind's listener kept: %v, the task %+v", n, same, tk)
+	}
+	conn := dial(t, filepath.Join(d, "keys.sock"))
+	io.WriteString(conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+	if st, _ := reply(t, conn); st != 200 {
+		t.Errorf("the socket after both registers: %d", st)
+	}
+}
+
+// A request that brings a descriptor (SCM_RIGHTS) is refused (§2.1): its connection closes with no reply, the handler
+// sees nothing, and the descriptor is closed, so the broker holds nothing of the task's. A request without one is served.
+func TestDescriptorRefused(t *testing.T) {
+	var served atomic.Int64
+	s, dir := newServer(t, Limits{}, func(*Task) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { served.Add(1); w.Write([]byte("ok")) })
+	})
+	sock := addTask(t, s, dir, "task_01JHHHHHHHHHHHHHHHHHHHHHHH")
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	c := dial(t, sock).(*net.UnixConn)
+	_, _, err = c.WriteMsgUnix([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), unix.UnixRights(int(pw.Fd())), nil)
+	pw.Close() // the copy that went with the request is the pipe's only write end now
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, err := c.Read(make([]byte, 64)); n != 0 || err == nil {
+		t.Errorf("a request with a descriptor got %d bytes back: %v", n, err)
+	}
+	pr.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := pr.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("the broker kept the descriptor open: %v", err)
+	}
+	conn := dial(t, sock)
+	io.WriteString(conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+	if st, _ := reply(t, conn); st != 200 || served.Load() != 1 {
+		t.Errorf("a request without one: %d, %d served", st, served.Load())
 	}
 }
 

@@ -272,7 +272,9 @@ func TestSecretSetRestartFails(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "keys", "anthropic-api-key")); string(b) != "ENC:sk-ant-api03-NEWVALUE" {
 		t.Errorf("stored %q", b)
 	}
-	if d, _ := recs[len(recs)-1]["detail"].(string); len(recs) != 2 || recs[1]["status"] != "failed" || recs[1]["changed"] != true || !strings.Contains(d, "did not restart") {
+	// auditd takes only its fixed RESULT keys, so the detail is the record's restarted:false
+	if d, _ := recs[len(recs)-1]["detail"].(string); len(recs) != 2 || recs[1]["status"] != "failed" || recs[1]["changed"] != true ||
+		!strings.HasPrefix(d, "stored; agentbox-keys did not restart and still runs the old value: ") || strings.Contains(d, "NEWVALUE") {
 		t.Errorf("RESULT %v", recs)
 	}
 }
