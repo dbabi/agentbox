@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,12 +15,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
+	"agentbox/internal/ops"
+	"agentbox/internal/taskrun"
 )
 
 func backend(t *testing.T) string {
@@ -422,6 +428,259 @@ func TestServeChunkedPush(t *testing.T) {
 	b.s.store.QueryRow(`SELECT bytes FROM push_days WHERE agent='claude'`).Scan(&n)
 	if n < 3<<20 {
 		t.Fatalf("day total %d, want the 3 MiB pack counted", n)
+	}
+}
+
+// remoteLines is git's output from the far side: the lines it prints with "remote: ".
+func remoteLines(out string) string {
+	var l []string
+	for _, s := range strings.Split(out, "\n") {
+		if strings.HasPrefix(s, "remote: ") {
+			l = append(l, s)
+		}
+	}
+	return strings.Join(l, "\n")
+}
+
+// noObjects fails t if the bare repo holds an object, a quarantine or ref.
+func noObjects(t *testing.T, repo, ref, label string) {
+	t.Helper()
+	if _, err := gitTry(repo, nil, "rev-parse", "-q", "--verify", ref); err == nil {
+		t.Errorf("%s: %s was stored", label, ref)
+	}
+	if c := gitIn(t, repo, "count-objects", "-v"); !strings.Contains(c, "count: 0\n") || !strings.Contains(c, "in-pack: 0\n") {
+		t.Errorf("%s: objects stored:\n%s", label, c)
+	}
+	if q, _ := filepath.Glob(filepath.Join(repo, "objects", "incoming-*")); len(q) != 0 {
+		t.Errorf("%s: quarantine left: %v", label, q)
+	}
+}
+
+// denyRecord waits for the DENY record of what that the service sends auditd, and fails t unless auditd's schema check
+// passes it.
+func denyRecord(t *testing.T, b *httpBox, what string) {
+	t.Helper()
+	for range 100 {
+		for _, r := range b.audit.seen("type", "DENY") {
+			if r["what"] == what {
+				rec := maps.Clone(r)
+				delete(rec, "type") // as auditd checks it
+				raw, _ := json.Marshal(rec)
+				if err := ops.CheckDenyRecord("DENY", raw); err != nil || r["by"] != "git" || r["task"] != b.t.id {
+					t.Errorf("the DENY for %s: %v: %s", what, err, raw)
+				}
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Errorf("no DENY record for %s", what)
+}
+
+// forwarder registers a task as rootd does, and returns the URL of a task forwarder to its git.sock: the path a task's
+// git takes.
+func forwarder(t *testing.T, b *httpBox) string {
+	t.Helper()
+	_, sock := regTask(t, b)
+	d := t.TempDir()
+	f := &taskrun.Forwarder{Ch: taskrun.Channel{Name: "git", Socket: sock, By: "git"}, Retry: taskrun.BrokerRetry,
+		Rec: &taskrun.Recorder{Log: filepath.Join(d, "denials.log"), Witness: filepath.Join(d, "witness")}}
+	srv := httptest.NewServer(f.Handler())
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// A push over the cap gets git's own receive.maxInputSize refusal as remote: lines and its ref's status, however git
+// sends it (#304): one under the spool limit (MaxPush + spoolSlack) that git sends chunked, one over it chunked, one
+// over it with a Content-Length, and one far over it through the task's forwarder to git.sock, which closes each
+// connection after its reply: that reply comes whole only once the client has sent all of the body. Each exits
+// non-zero, and none stores an object or the ref, or leaves a spool file.
+func TestServePushCap(t *testing.T) {
+	b := newHTTPBox(t)
+	b.s.MaxPush = 64 << 10
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	repo, ref := Repo(b.s.Root, "claude", "app"), "refs/heads/agent/claude/big"
+	var first string
+	for _, c := range []struct {
+		label      string
+		size       int
+		postBuffer string // git sends a body over it chunked, and one under it with a Content-Length
+		url        string
+	}{
+		{"chunked, under the spool limit", 1 << 20, "65536", b.url},
+		{"chunked, over the spool limit", 2 << 20, "65536", b.url},
+		{"Content-Length, over the spool limit", 2 << 20, "4194304", b.url},
+		{"chunked, far over the spool limit, through the forwarder", 8 << 20, "65536", forwarder(t, b)},
+	} {
+		big := make([]byte, c.size)
+		if _, err := rand.Read(big); err != nil {
+			t.Fatal(err)
+		}
+		w := work(t, "big.bin", string(big))
+		out, err := gitTry(w, env, "-c", "http.postBuffer="+c.postBuffer, "push", c.url+"/app", "HEAD:"+ref)
+		got := remoteLines(out)
+		if err == nil || !strings.Contains(got, "remote: fatal: pack exceeds maximum allowed size") ||
+			!strings.Contains(out, "! [remote rejected] HEAD -> agent/claude/big (unpacker error)") {
+			t.Errorf("%s: %v\n%s", c.label, err, out)
+		}
+		if first == "" {
+			first = got
+		} else if got != first {
+			t.Errorf("%s: remote lines\n%s\nwant\n%s", c.label, got, first)
+		}
+		noObjects(t, repo, ref, c.label)
+		if l, _ := os.ReadDir(filepath.Join(b.s.Root, ".spool")); len(l) != 0 {
+			t.Errorf("%s: spool files left: %v", c.label, l)
+		}
+	}
+	// any other body over the spool limit is refused here, in the git surface: a fetch's, of no length, so sent chunked
+	r, err := httpClient.Post(b.url+"/app/git-upload-pack", "application/x-git-upload-pack-request",
+		io.MultiReader(bytes.NewReader(make([]byte, b.s.MaxPush+spoolSlack+1))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if c, d, ok := ops.ParseDenialHeader(r.Header.Get(ops.DenialHeaderName)); r.StatusCode != 413 || !ok || c != ops.CapReached ||
+		d.What != "body_bytes" || d.Limit == nil || *d.Limit != b.s.MaxPush+spoolSlack {
+		t.Errorf("a fetch body over the spool limit: %d %q", r.StatusCode, r.Header.Get(ops.DenialHeaderName))
+	}
+	denyRecord(t, b, "body_bytes")
+}
+
+// A push body that ends before its Content-Length never reaches http-backend, which would wait for the rest without
+// end, spinning (#438): the request ends with the body's error, and no CGI runs.
+func TestServeShortPush(t *testing.T) {
+	b := newHTTPBox(t)
+	body := pkt(strings.Repeat("0", 40)+" "+strings.Repeat("1", 40)+" refs/heads/agent/claude/s\x00report-status\n") + "0000PACK"
+	req := httptest.NewRequest(http.MethodPost, "/app/git-receive-pack", io.MultiReader(strings.NewReader(body), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	req.ContentLength = 100000
+	req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { b.s.handler(b.t).ServeHTTP(rec, req); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		exec.Command("pkill", "-P", strconv.Itoa(os.Getpid()), "-f", "git-http-backend").Run()
+		t.Fatal("a push body that ended early is still being served: http-backend waits for the rest")
+	}
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("a push body that ended early: %d %q", rec.Code, rec.Body.String())
+	}
+	if l, _ := os.ReadDir(filepath.Join(b.s.Root, ".spool")); len(l) != 0 {
+		t.Fatalf("spool files left: %v", l)
+	}
+}
+
+// pushBody is a receive-pack request, as git sends one, that creates ref at w's HEAD: the command, extra after it,
+// a flush, then the pack of every object the commit needs.
+func pushBody(t *testing.T, w, ref, extra string) []byte {
+	t.Helper()
+	oid := gitIn(t, w, "rev-parse", "HEAD")
+	c := exec.Command("git", "pack-objects", "--stdout", "--revs", "-q")
+	c.Dir, c.Stdin = w, strings.NewReader(oid+"\n")
+	pack, err := c.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append([]byte(pkt(strings.Repeat("0", 40)+" "+oid+" "+ref+"\x00report-status\n")+extra+"0000"), pack...)
+}
+
+// postGzip POSTs body to url's git-receive-pack gzip-encoded, as no git client does, with the encoding in header
+// hdr, and returns the reply.
+func postGzip(t *testing.T, url, hdr string, body []byte) (*http.Response, string) {
+	t.Helper()
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write(body)
+	zw.Close()
+	req, _ := http.NewRequest(http.MethodPost, url+"/git-receive-pack", &gz)
+	req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+	req.Header[hdr] = []string{"gzip"}
+	r, err := httpClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	var out bytes.Buffer
+	out.ReadFrom(r.Body)
+	return r, out.String()
+}
+
+// A gzip push body is decoded by the service, under the same cap as a plain one, so http-backend never inflates one
+// without end for receive-pack to read (#366): a small push is stored, and one that decodes past MaxPush + spoolSlack
+// gets 413 CAP_REACHED{decoded_bytes}, and none of it reaches git.
+func TestServeGzipPush(t *testing.T) {
+	b := newHTTPBox(t)
+	b.s.MaxPush = 64 << 10
+	repo := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.txt", "a\n")
+	r, out := postGzip(t, b.url+"/app", "Content-Encoding", pushBody(t, w, "refs/heads/agent/claude/gz", ""))
+	if r.StatusCode != 200 || !strings.Contains(out, "ok refs/heads/agent/claude/gz") {
+		t.Fatalf("gzip push: %d %q", r.StatusCode, out)
+	}
+	if got := gitIn(t, repo, "rev-parse", "refs/heads/agent/claude/gz"); got != gitIn(t, w, "rev-parse", "HEAD") {
+		t.Fatalf("gzip push stored %s", got)
+	}
+	// ref update lines that compress well: 20,000 deletes of one ref, 2.3 MB decoded from a few KB
+	pushes := len(b.rd.seen("op", "push.report"))
+	del := strings.Repeat(pkt(strings.Repeat("1", 40)+" "+strings.Repeat("0", 40)+" refs/heads/agent/claude/del\n"), 20000)
+	commit(t, w, "b.txt", "b\n")
+	bomb := pushBody(t, w, "refs/heads/agent/claude/bomb", del)
+	r, out = postGzip(t, b.url+"/app", "Content-Encoding", bomb)
+	if c, d, ok := ops.ParseDenialHeader(r.Header.Get(ops.DenialHeaderName)); r.StatusCode != 413 || !ok || c != ops.CapReached ||
+		d.What != "decoded_bytes" || d.Limit == nil || *d.Limit != b.s.MaxPush+spoolSlack {
+		t.Fatalf("a gzip push that decodes past the cap: %d %q %.200q", r.StatusCode, r.Header.Get(ops.DenialHeaderName), out)
+	}
+	if !strings.HasPrefix(out, "agentbox CAP_REACHED: ") {
+		t.Fatalf("refusal body %q", out)
+	}
+	denyRecord(t, b, "decoded_bytes")
+	if _, err := gitTry(repo, nil, "rev-parse", "-q", "--verify", "refs/heads/agent/claude/bomb"); err == nil {
+		t.Fatal("the push past the cap was stored")
+	}
+	if n := len(b.rd.seen("op", "push.report")); n != pushes {
+		t.Fatalf("git ran the push past the cap: %d more push.report", n-pushes)
+	}
+	if l, _ := os.ReadDir(filepath.Join(b.s.Root, ".spool")); len(l) != 0 {
+		t.Fatalf("spool files left: %v", l)
+	}
+	// net/http/cgi maps a Content_Encoding header to HTTP_CONTENT_ENCODING too: http-backend still never inflates a push
+	r, out = postGzip(t, b.url+"/app", "Content_Encoding", bomb)
+	if strings.Contains(out, "agent/claude/del") {
+		t.Fatalf("http-backend inflated a push with a Content_Encoding header: %d %.200q", r.StatusCode, out)
+	}
+	if _, err := gitTry(repo, nil, "rev-parse", "-q", "--verify", "refs/heads/agent/claude/bomb"); err == nil {
+		t.Fatal("the push with a Content_Encoding header was stored")
+	}
+}
+
+// A push of near-identical blobs comes as one blob and deltas, and git keeps it as that pack (receive.unpackLimit=1):
+// the quarantine the day cap sizes holds about the wire's bytes, not each blob in full (#366).
+func TestServeDeltaPush(t *testing.T) {
+	b := newHTTPBox(t)
+	base := make([]byte, 256<<10)
+	if _, err := rand.Read(base); err != nil {
+		t.Fatal(err)
+	}
+	w := work(t, "f00.bin", string(base))
+	for i := 1; i < 20; i++ {
+		if err := os.WriteFile(filepath.Join(w, fmt.Sprintf("f%02d.bin", i)), append(base, byte(i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, w, "add", ".")
+	gitIn(t, w, "commit", "-q", "-m", "copies")
+	if out, err := gitTry(w, []string{"GIT_TERMINAL_PROMPT=0"}, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/d"); err != nil {
+		t.Fatalf("push: %v\n%s", err, out)
+	}
+	var n int64
+	b.s.store.QueryRow(`SELECT bytes FROM push_days WHERE agent='claude'`).Scan(&n)
+	if n == 0 || n > 1<<20 {
+		t.Errorf("the quarantine held %d bytes for a pack of about 256 KiB (20 blobs of it in full: 5 MiB)", n)
+	}
+	if c := gitIn(t, Repo(b.s.Root, "claude", "app"), "count-objects", "-v"); !strings.Contains(c, "count: 0\n") {
+		t.Errorf("loose objects stored:\n%s", c)
 	}
 }
 
