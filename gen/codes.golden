@@ -1,37 +1,37 @@
-INVALID_ARGS
-UNKNOWN_OP
-TASK_ENDED
-NOT_FOUND_OR_NOT_OWNED
-DENIED_POLICY
-POLICY_ERROR
-MEMORY_QUARANTINED
-CAP_REACHED
-BUS_REFUSED
-LEASE_HELD
-NEEDS_SIGNATURE
-ASK_DENIED
-ASK_EXPIRED
-ASK_CAP
-STALE
-BUSY
-ADMISSION_REJECTED
-FLOOR_NEVER
-HUMAN_ONLY
-REF_OUTSIDE_NAMESPACE
-OID_NOT_IN_REMOTE_REPO
-REMOTE_REJECTED
-EFFECT_FAILED
-INDETERMINATE
-BATCH_ABORTED
-NESTED_SUBVOLUME
-AUDIT_UNAVAILABLE
-EGRESS_NOT_ALLOWLISTED
-EGRESS_WRONG_ROUTE
-EGRESS_NAME_REJECTED
-EGRESS_RESOLVE_FAILED
-EGRESS_DIAL_FAILED
-KEYS_REQUEST_REJECTED
-KEYS_BUDGET
-KEYS_UPSTREAM
-BROKER_UNAVAILABLE
-EXFIL_CANARY
+INVALID_ARGS fix
+UNKNOWN_OP stop
+TASK_ENDED stop
+NOT_FOUND_OR_NOT_OWNED stop
+DENIED_POLICY stop
+POLICY_ERROR human
+MEMORY_QUARANTINED human
+CAP_REACHED human memory_writes_task:human memory_rows:human memory_bytes:human bus_messages:human artifacts:human push_bytes_day:human quote_items_task:stop quote_items_trace:stop body_bytes:fix decoded_bytes:fix header_bytes:fix header_timeout:retry read_timeout:retry connections:retry
+BUS_REFUSED stop hop:stop children:stop cycle:stop deadline:stop parent_ended:stop not_cancelable:stop
+LEASE_HELD retry
+NEEDS_SIGNATURE wait
+ASK_DENIED stop
+ASK_EXPIRED ask
+ASK_CAP human task_open:wait task_budget:human agent_24h:human agent_ops_24h:human
+STALE human ref_moved:fix cas_changed:fix stale_base:fix policy_changed:ask signer_revoked:ask approval_expired:ask taint_moved:wait remote_changed:human
+BUSY retry
+ADMISSION_REJECTED fix closure_too_large:fix context_too_large:fix own_cas_pending:wait batch_shape:fix batch_remote_not_private:fix batch_text_cap:fix batch_member_open:fix batch_open:wait
+FLOOR_NEVER stop protected_package:stop protected_unit:stop exposure_443:stop vendor_host:stop never_available:stop
+HUMAN_ONLY human deputy_host:human
+REF_OUTSIDE_NAMESPACE fix
+OID_NOT_IN_REMOTE_REPO fix
+REMOTE_REJECTED human pr_exists:fix no_commits:fix ruleset:stop not_found:human other:human rate_limited:retry unreachable:retry
+EFFECT_FAILED human
+INDETERMINATE human
+BATCH_ABORTED ask
+NESTED_SUBVOLUME human
+AUDIT_UNAVAILABLE retry
+EGRESS_NOT_ALLOWLISTED ask deputy_host:human
+EGRESS_WRONG_ROUTE fix llm_vendor:fix plain_http:fix
+EGRESS_NAME_REJECTED stop non_public:stop
+EGRESS_RESOLVE_FAILED retry no_such_name:fix unavailable:retry
+EGRESS_DIAL_FAILED retry timeout:retry refused:retry blocked:retry
+KEYS_REQUEST_REJECTED human max_tokens:fix server_tool:fix dropped_field:fix endpoint:human field:human block_type:human tool_type:human url_field:human source_type:human beta_header:human model:human
+KEYS_BUDGET human agent:human trace:human
+KEYS_UPSTREAM retry unreachable:retry timeout:retry auth:human reflect:human
+BROKER_UNAVAILABLE retry gate:retry egress:retry llm:retry git:retry
+EXFIL_CANARY human

@@ -24,16 +24,6 @@ func TestCodesTable(t *testing.T) {
 	if err != nil || !bytes.Equal(g, golden(CodeTable)) {
 		t.Fatalf("gen/codes.golden is not the table (%v)", err)
 	}
-	if AppendOnly(g, append(bytes.Clone(g), "NEW_CODE\n"...)) != nil {
-		t.Error("appending a code is refused")
-	}
-	renamed := bytes.Replace(g, []byte("BUSY\n"), []byte("BUSY_NOW\n"), 1)
-	removed := bytes.Replace(g, []byte("BUSY\n"), nil, 1)
-	for name, n := range map[string][]byte{"renamed": renamed, "removed": removed, "emptied": nil} {
-		if AppendOnly(g, n) == nil {
-			t.Errorf("a %s code passes the append-only check", name)
-		}
-	}
 	// a table row with no generated constant fails the startup check, and so does a constant with no row
 	if errs := validateCodes(append(CodeTable[:len(CodeTable):len(CodeTable)], CodeDef{Name: "NEW_CODE", Next: Stop, By: floorOnly,
 		Msg: "x.", Remedy: rnone}), genCodes); len(errs) == 0 {
@@ -41,6 +31,56 @@ func TestCodesTable(t *testing.T) {
 	}
 	if errs := validateCodes(CodeTable[1:], genCodes); len(errs) == 0 {
 		t.Error("a code missing from the table passes")
+	}
+}
+
+// #221 R167: the golden list pins each code's next and each of its whats with its next, so opsgen and CI refuse a
+// what renamed, removed or moved, or a next changed, as they refuse a code renamed. A new code goes at the end of the
+// table, and a new what at the end of its code's list.
+func TestGoldenAppendOnly(t *testing.T) {
+	g := golden(CodeTable)
+	edit := func(f func(t []CodeDef) []CodeDef) []byte {
+		t := slices.Clone(CodeTable)
+		for i := range t {
+			t[i].Whats = slices.Clone(t[i].Whats)
+		}
+		return golden(f(t))
+	}
+	c := slices.IndexFunc(CodeTable, func(d CodeDef) bool { return d.Name == "CAP_REACHED" })
+	for name, x := range map[string]struct {
+		new []byte
+		ok  bool
+	}{
+		"a code appended": {edit(func(t []CodeDef) []CodeDef { return append(t, CodeDef{Name: "NEW_CODE", Next: Stop}) }), true},
+		"a what appended": {edit(func(t []CodeDef) []CodeDef { t[c].Whats = append(t[c].Whats, w("new_cap", Human)); return t }), true},
+		"a code renamed":  {edit(func(t []CodeDef) []CodeDef { t[c].Name = "CAP_REACHED_NOW"; return t }), false},
+		"a code removed":  {edit(func(t []CodeDef) []CodeDef { return slices.Delete(t, c, c+1) }), false},
+		"a code's next":   {edit(func(t []CodeDef) []CodeDef { t[c].Next = Stop; return t }), false},
+		"a what renamed":  {edit(func(t []CodeDef) []CodeDef { t[c].Whats[1].Name = "memory_row"; return t }), false},
+		"a what's next":   {edit(func(t []CodeDef) []CodeDef { t[c].Whats[1].Next = Stop; return t }), false},
+		"a what removed":  {edit(func(t []CodeDef) []CodeDef { t[c].Whats = slices.Delete(t[c].Whats, 1, 2); return t }), false},
+		"a what moved up": {edit(func(t []CodeDef) []CodeDef { t[c].Whats[0], t[c].Whats[1] = t[c].Whats[1], t[c].Whats[0]; return t }), false},
+		"a what put first": {edit(func(t []CodeDef) []CodeDef {
+			t[c].Whats = slices.Insert(t[c].Whats, 0, w("new_cap", Human))
+			return t
+		}), false},
+		"emptied": {nil, false},
+	} {
+		if err := AppendOnly(g, x.new); (err == nil) != x.ok {
+			t.Errorf("%s: %v, want ok=%v", name, err, x.ok)
+		}
+	}
+	// the list before it held nexts and whats, one code name a line, begins each line of this one
+	var names []byte
+	for _, c := range CodeTable {
+		names = append(names, c.Name+"\n"...)
+	}
+	if err := AppendOnly(names, g); err != nil {
+		t.Errorf("the code-names-only list: %v", err)
+	}
+	// fields, not bytes: a what that only extends an old one's text is another what
+	if AppendOnly([]byte("A fix x:fix\n"), []byte("A fix x:fixed\n")) == nil {
+		t.Error("x:fix to x:fixed passes")
 	}
 }
 
@@ -144,6 +184,19 @@ func schemaErr(s map[string]any, v any, at string) string {
 	if c, ok := s["const"]; ok && !reflect.DeepEqual(c, v) {
 		return at + " const"
 	}
+	all, _ := s["allOf"].([]any) // audit-deny.v1.json's tie of by to code: one if/then per code
+	for _, x := range all {
+		sub := x.(map[string]any)
+		if cond, ok := sub["if"].(map[string]any); ok {
+			if schemaErr(cond, v, at) != "" {
+				continue
+			}
+			sub = sub["then"].(map[string]any)
+		}
+		if e := schemaErr(sub, v, at); e != "" {
+			return e
+		}
+	}
 	if e, ok := s["enum"].([]any); ok && !slices.ContainsFunc(e, func(x any) bool { return reflect.DeepEqual(x, v) }) {
 		return at + " enum"
 	}
@@ -203,8 +256,47 @@ func schemaErr(s map[string]any, v any, at string) string {
 				return e
 			}
 		}
+	case nil: // an if or then: only the properties v has
+		m, _ := v.(map[string]any)
+		props, _ := s["properties"].(map[string]any)
+		for k, p := range props {
+			if x, ok := m[k]; ok {
+				if e := schemaErr(p.(map[string]any), x, at+"/"+k); e != "" {
+					return e
+				}
+			}
+		}
 	}
 	return ""
+}
+
+// #221 R168: a DENY record's by is one of its code's enforcers (§5.6), at auditd's sink and in audit-deny.v1.json.
+// rootd's resolver refuses names for each broker, and its DENY record names the broker that asked.
+func TestDenyRecordBy(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(denySchema(Registry, CodeTable), &doc); err != nil {
+		t.Fatal(err)
+	}
+	deny := doc["DENY"].(map[string]any)
+	for _, c := range CodeTable {
+		for _, by := range enforcers {
+			b := fmt.Appendf(nil, `{"id":"dn_01JF0000000000000000000000","code":%q,"by":%q,"count":1,"first":1,"last":1}`, c.Name, by)
+			var v any
+			json.Unmarshal(b, &v)
+			want := slices.Contains(c.By, by)
+			if err := CheckDenyRecord("DENY", b); (err == nil) != want {
+				t.Errorf("sink: %s by %s: %v, want ok=%v", c.Name, by, err, want)
+			}
+			if e := schemaErr(deny, v, ""); (e == "") != want {
+				t.Errorf("audit-deny.v1.json: %s by %s: %q, want ok=%v", c.Name, by, e, want)
+			}
+		}
+	}
+	for _, code := range []string{"EGRESS_NOT_ALLOWLISTED", "EGRESS_NAME_REJECTED", "EGRESS_RESOLVE_FAILED"} {
+		if by := codeDefs[code].By; !slices.Equal(by, []string{"proxy", "keys", "git"}) {
+			t.Errorf("%s is by %v; rootd's resolver refuses names for the proxy, keys and git", code, by)
+		}
+	}
 }
 
 func whatNames(c CodeDef) []string {

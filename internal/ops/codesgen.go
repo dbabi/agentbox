@@ -52,20 +52,39 @@ func codesGo(t []CodeDef) []byte {
 	return out
 }
 
+// golden is gen/codes.golden: a line per code in table order, with the code's name and next, then each what in its
+// list order as what:next.
 func golden(t []CodeDef) []byte {
 	var b bytes.Buffer
 	for _, c := range t {
-		b.WriteString(c.Name + "\n")
+		b.WriteString(c.Name + " " + string(c.Next))
+		for _, x := range c.Whats {
+			b.WriteString(" " + x.Name + ":" + string(x.Next))
+		}
+		b.WriteString("\n")
 	}
 	return b.Bytes()
 }
 
-// AppendOnly checks that the new golden list only appends to the old one: codes are never renamed, removed or
-// reordered (§5.1).
+// AppendOnly checks that the new golden list only appends to the old one (§5.1): each old line begins the same line
+// of the new list, field by field. So codes and each code's whats are never renamed, removed or reordered, and keep
+// their next: a new code is a new last line, and a new what goes at the end of its code's line. ci.yml runs the same
+// check against the base.
 func AppendOnly(old, new []byte) error {
-	o, n := strings.Fields(string(old)), strings.Fields(string(new))
-	if len(n) < len(o) || !slices.Equal(n[:len(o)], o) {
-		return errors.New("codes are append-only: gen/codes.golden must stay a prefix of the codes table")
+	var o, n [][]string
+	for l := range strings.Lines(string(old)) {
+		o = append(o, strings.Fields(l))
+	}
+	for l := range strings.Lines(string(new)) {
+		n = append(n, strings.Fields(l))
+	}
+	if len(n) < len(o) {
+		return errors.New("codes are append-only: the codes table has fewer codes than gen/codes.golden")
+	}
+	for i, f := range o {
+		if len(n[i]) < len(f) || !slices.Equal(n[i][:len(f)], f) {
+			return fmt.Errorf("codes and their whats are append-only: line %d of gen/codes.golden (%s) must begin the same line of the new list", i+1, f[0])
+		}
 	}
 	return nil
 }
@@ -168,9 +187,13 @@ func denialSchema(reg []Op, t []CodeDef) []byte {
 
 func denySchema(reg []Op, t []CodeDef) []byte {
 	keep1k := js{"type": "string", "maxLength": 1024}
+	var byCode []js // by is one of the code's enforcers (§5.6), as CheckDenyRecord checks
+	for _, c := range t {
+		byCode = append(byCode, js{"if": js{"properties": js{"code": js{"const": c.Name}}}, "then": js{"properties": js{"by": enum(c.By)}}})
+	}
 	doc := js{
 		"$schema": "https://json-schema.org/draft/2020-12/schema", "$comment": header + " ARCHITECTURE.md §9: what auditd's sink accepts.",
-		"DENY": js{"type": "object", "additionalProperties": false, "required": []string{"id", "code", "by", "count", "first", "last"},
+		"DENY": js{"type": "object", "additionalProperties": false, "required": []string{"id", "code", "by", "count", "first", "last"}, "allOf": byCode,
 			"properties": js{"id": js{"type": "string", "pattern": `^(dn|pnd)_[0-7][0-9A-HJKMNP-TV-Z]{25}$`}, "code": enum(codeNames(t)),
 				"what": enum(allWhats(t)), "by": enum(enforcers), "task": js{"type": "string", "pattern": `^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$`},
 				"agent": js{"type": "string", "pattern": reAgent.String()}, "op": enum(names(sorted(reg))), "subject": subjectSchema,
@@ -242,7 +265,7 @@ func askSchema(reg []Op) []byte {
 
 func denialDocs(t []CodeDef) []byte {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "<!-- %s -->\n# Denial codes\n\nEvery code an agent can see, from `internal/ops/codes.go` (ARCHITECTURE.md §5.6). This is also the `agentbox why` text. Codes are append-only.\n\n", header)
+	fmt.Fprintf(&b, "<!-- %s -->\n# Denial codes\n\nEvery code an agent can see, from `internal/ops/codes.go` (ARCHITECTURE.md §5.6). This is also the `agentbox why` text. Codes, and each code's whats, are append-only.\n\n", header)
 	b.WriteString("| Code | next | By | HTTP | Message | what (next) | Remedy | Notes |\n|---|---|---|---|---|---|---|---|\n")
 	for _, c := range t {
 		var wh []string

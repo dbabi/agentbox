@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"agentbox/internal/ops"
 )
 
 // TestCISkipGate: ci.yml's skip gate (hack/ciskips) reads a go test run that ran every test, not one that replays
@@ -41,6 +43,8 @@ func TestCISkipGate(t *testing.T) {
 // leaves it. Codes are append-only, and an admin can push to main past the pull request rule (#212). So the step runs
 // on a pull request, against its base branch, and on a push, against the commit before it. It skips only a push that
 // made the branch, which has no commit before it, and it fails when there is no base or it cannot fetch the base.
+// Each line holds a code, its next, and its whats with their nexts. The step passes only if each line of the base
+// begins the same line here, field by field, which is the check opsgen runs (ops.AppendOnly, #221 R167).
 func TestCodesGolden(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -92,13 +96,18 @@ func TestCodesGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	git(src, "add", ".")
-	git(src, "commit", "-qm", "before")
+	git(src, "commit", "-qm", "before") // a list from before the lines held nexts and whats
 	before := git(src, "rev-parse", "HEAD")
+	const tip = "A fix\nB stop x:fix\n"
+	if err := os.WriteFile(filepath.Join(src, "gen", "codes.golden"), []byte(tip), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(src, "x"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	git(src, "add", ".")
 	git(src, "commit", "-qm", "pushed") // so the commit before the push is no branch's tip
+	bases := map[string]string{before: "A\nB\n", "main": tip}
 	git(dir, "clone", "-q", "--bare", src, origin)
 	git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true") // as GitHub: a fetch by commit id
 	git(dir, "clone", "-q", "--depth=1", "file://"+origin, work)         // the pushed commit only
@@ -107,10 +116,19 @@ func TestCodesGolden(t *testing.T) {
 		ok                 bool
 	}{
 		{"a push that appends", before, "A\nB\nC\n", true},
+		{"a push that adds nexts and whats", before, "A fix\nB stop x:fix\n", true},
 		{"a push that changes a line", before, "A\nX\nC\n", false},
 		{"a push that drops a line", before, "A\n", false},
-		{"a pull request that appends", "main", "A\nB\nC\n", true},
-		{"a pull request that changes a line", "main", "X\nB\n", false},
+		{"a pull request that appends", "main", tip + "C fix\n", true},
+		{"a pull request that appends a what", "main", "A fix\nB stop x:fix y:retry\n", true},
+		{"a pull request that changes a line", "main", "X fix\nB stop x:fix\n", false},
+		{"a pull request that changes a code's next", "main", "A human\nB stop x:fix\n", false},
+		{"a pull request that renames a what", "main", "A fix\nB stop y:fix\n", false},
+		{"a pull request that changes a what's next", "main", "A fix\nB stop x:stop\n", false},
+		{"a pull request that drops a what", "main", "A fix\nB stop\n", false},
+		{"a pull request that puts a what first", "main", "A fix\nB stop y:fix x:fix\n", false},
+		{"a pull request that extends a what's text", "main", "A fix\nB stop x:fixed\n", false},
+		{"a pull request that drops a line", "main", "A fix\n", false},
 		{"a push that made the branch", strings.Repeat("0", 40), "X\n", true},
 		{"a base the remote lacks", strings.Repeat("1", 40), "A\nB\n", false},
 		{"no base", "", "A\nB\n", false},
@@ -123,6 +141,9 @@ func TestCodesGolden(t *testing.T) {
 			cmd.Dir, cmd.Env = work, append(env, "BASE="+c.base, "RUNNER_TEMP="+t.TempDir())
 			if b, err := cmd.CombinedOutput(); (err == nil) != c.ok {
 				t.Errorf("the step exited %v, want ok=%v:\n%s", err, c.ok, b)
+			}
+			if base, ok := bases[c.base]; ok && (ops.AppendOnly([]byte(base), []byte(c.golden)) == nil) != c.ok {
+				t.Errorf("opsgen's check disagrees with the step: want ok=%v", c.ok)
 			}
 		})
 	}

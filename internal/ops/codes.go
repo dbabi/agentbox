@@ -1,7 +1,8 @@
 package ops
 
-// The denial codes table (ARCHITECTURE.md §5.6). Append-only: gen/codes.golden pins the order, and opsgen refuses to
-// rewrite it unless the old list is a prefix of the new one. A bad early name gets an alias row, never a rename.
+// The denial codes table (ARCHITECTURE.md §5.6). Append-only, and so is each code's what list: gen/codes.golden pins
+// both, with each next, and opsgen refuses to rewrite it unless each old line begins the same new line. A new what goes
+// at the end of its code's list. A bad early name gets an alias row, never a rename.
 
 // Code is a denial code. Its one field is unexported, so the generated values in codes_gen.go are the only codes that
 // exist and Deny can take no other.
@@ -100,6 +101,7 @@ func cat(l ...[]What) []What {
 var (
 	gateFloor = []string{"gate", "floor"}
 	floorOnly = []string{"floor"}
+	resolveBy = []string{"proxy", "keys", "git"} // rootd refuses names for each broker, and its DENY names the one (§9)
 	anyBy     = enforcers
 	rnone     = []RemedyKind{RemNone}
 	rhuman    = []RemedyKind{RemHuman}
@@ -187,15 +189,15 @@ var CodeTable = []CodeDef{
 	{Name: "AUDIT_UNAVAILABLE", Next: Retry, By: []string{"floor", "proxy", "keys", "git"}, HTTP: 503,
 		Msg: "The audit log is unavailable; retry after {afterMs} ms.", Slots: []string{slotAfterMs}, Remedy: rretry, AfterMs: 30000,
 		Note: "auditd down or in disk-full mode"},
-	{Name: "EGRESS_NOT_ALLOWLISTED", Next: Ask, By: []string{"proxy"}, HTTP: 403, Msg: "This host:port is not on your egress list.",
+	{Name: "EGRESS_NOT_ALLOWLISTED", Next: Ask, By: resolveBy, HTTP: 403, Msg: "This host:port is not on your egress list.",
 		Whats: []What{w("deputy_host", Human)}, Slots: []string{slotWhat}, Remedy: rop,
 		WhatRemedy: map[string][]RemedyKind{"deputy_host": rhuman}, Admin: "agentbox egress allow",
 		Note: "remedy `net.allow_domain{host, port}`, CLI; for a deputy host, `human{agentbox egress allow}`"},
 	{Name: "EGRESS_WRONG_ROUTE", Next: Fix, By: []string{"proxy"}, HTTP: 400, Msg: "Wrong route for this request.",
 		Whats: ws(Fix, "llm_vendor", "plain_http"), Slots: []string{slotWhat, slotExpect}, Remedy: rfix, Note: "`llm_vendor` (use `:8081`), `plain_http`"},
-	{Name: "EGRESS_NAME_REJECTED", Next: Stop, By: []string{"proxy"}, HTTP: 403, Msg: "This name does not resolve to a public address.",
+	{Name: "EGRESS_NAME_REJECTED", Next: Stop, By: resolveBy, HTTP: 403, Msg: "This name does not resolve to a public address.",
 		Whats: ws(Stop, "non_public"), Slots: []string{slotWhat}, Remedy: rnone, Note: "`non_public` only; no IP, no check name"},
-	{Name: "EGRESS_RESOLVE_FAILED", Next: Retry, By: []string{"proxy"}, HTTP: 502, Msg: "The name could not be resolved.",
+	{Name: "EGRESS_RESOLVE_FAILED", Next: Retry, By: resolveBy, HTTP: 502, Msg: "The name could not be resolved.",
 		Whats: []What{w("no_such_name", Fix), w("unavailable", Retry)}, Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry,
 		WhatRemedy: map[string][]RemedyKind{"no_such_name": rfix}, AfterMs: 10000},
 	{Name: "EGRESS_DIAL_FAILED", Next: Retry, By: []string{"proxy"}, HTTP: 504, Msg: "The connection to the host failed; retry after {afterMs} ms.",

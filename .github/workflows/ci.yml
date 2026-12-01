@@ -72,9 +72,11 @@ jobs:
       # docs/STYLE.md: planning jargon, evidence outside Testing-and-Gates.md, private paths, broken relative links
       - run: hack/docs-lint.sh
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-      # §5.1: denial codes are append-only. opsgen refuses a rename locally; this catches a hand edit of the golden list.
-      # The base is a pull request's base branch, or the commit before a push: an admin can push to main past the PR
-      # rule. A push that made the branch has no commit before it (all zeros).
+      # §5.1: denial codes and each code's whats are append-only. opsgen refuses a rename locally; this catches a hand
+      # edit of the golden list. Its check (ops.AppendOnly): each line of the base's list, a code with its next and its
+      # whats with theirs, begins the same line here, field by field. The base is a pull request's base branch, or the
+      # commit before a push: an admin can push to main past the PR rule. A push that made the branch has no commit
+      # before it (all zeros).
       - name: codes.golden only appends to its base
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         env: {BASE: "${{ github.event_name == 'push' && github.event.before || github.base_ref }}"}
@@ -82,7 +84,9 @@ jobs:
           [ "$BASE" != 0000000000000000000000000000000000000000 ] || exit 0
           git fetch -q --depth=1 origin "${BASE:?no base to compare with}"
           if git show FETCH_HEAD:gen/codes.golden > "$RUNNER_TEMP/base.golden" 2>/dev/null; then
-            head -n "$(wc -l < "$RUNNER_TEMP/base.golden")" gen/codes.golden | cmp - "$RUNNER_TEMP/base.golden"
+            awk 'FILENAME == ARGV[1] { n = FNR; nf[n] = NF; for (i = 1; i <= NF; i++) f[n, i] = $i; next }
+              FNR <= n { for (i = 1; i <= nf[FNR]; i++) if ($i != f[FNR, i]) bad = 1 }
+              END { exit bad || NR - n < n }' "$RUNNER_TEMP/base.golden" gen/codes.golden
           fi
   bios:
     needs: test

@@ -81,9 +81,10 @@ check "socket mode: agentbox-proxy cannot connect to rootd.sock" '! psend agentb
 check "every producer gets an ACK on its own socket" 'for up in root:rootd agentbox:agentboxd agentbox-proxy:proxy agentbox-keys:keys agentbox-git:git; do
   psend ${up%%:*} ${up#*:} "{\"type\":\"DENY\",\"id\":\"dn_01JF0000000000000000000000\",\"code\":\"BUSY\",\"by\":\"floor\",\"count\":1,\"first\":1,\"last\":1}" || exit 1; done'
 # C-G1: auditd checks DENY records against the schema generated from the codes table
-check "a DENY with an unknown code, a free-text field, an unhashed hash field or a repeated key is NACKed BAD_RECORD" '
+check "a DENY with an unknown code, an enforcer its code lacks, a free-text field, an unhashed hash field or a repeated key is NACKed BAD_RECORD" '
   d="\"type\":\"DENY\",\"id\":\"dn_01JF0000000000000000000000\",\"by\":\"gate\",\"count\":1,\"first\":1,\"last\":1"
   nack BAD_RECORD agentbox agentboxd "{$d,\"code\":\"X\"}" &&
+  nack BAD_RECORD agentbox agentboxd "{$d,\"code\":\"FLOOR_NEVER\"}" &&
   nack BAD_RECORD agentbox agentboxd "{$d,\"code\":\"DENIED_POLICY\",\"reason\":\"free text\"}" &&
   nack BAD_RECORD agentbox agentboxd "{$d,\"code\":\"INVALID_ARGS\",\"op\":\"file.write\",\"args\":{\"content\":\"sk-secret\"}}" &&
   nack BAD_RECORD agentbox agentboxd "{$d,\"code\":\"EGRESS_NOT_ALLOWLISTED\",\"subject\":{\"host\":\"sk-dup secret\",\"host\":\"a.example\"}}" &&
