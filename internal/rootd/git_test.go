@@ -35,6 +35,7 @@ type gitRig struct {
 	alerts  []string
 	gitFn   func(m map[string]any) (map[string]any, error)
 	node    string // what GitHub says the repo's node id is
+	vis     string // and its visibility
 	headOID string // the remote head ref, for gh.pr.create
 }
 
@@ -42,11 +43,11 @@ const oidA, oidB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb
 
 func newGitRig(t *testing.T) *gitRig {
 	t.Helper()
+	// the values it found come back after the test, so TestGitReplyFloors sees pending.go's own floors
+	sig, miss, gap, retry := sigFloor, missFloor, reconcileGap, reconcileRetry
 	sigFloor, missFloor, reconcileGap, reconcileRetry = 0, 0, 0, 0
-	t.Cleanup(func() {
-		sigFloor, missFloor, reconcileGap, reconcileRetry = 2*time.Second, 200*time.Millisecond, 30*time.Second, 10*time.Second
-	})
-	g := &gitRig{dir: t.TempDir(), node: "R_1", headOID: oidA}
+	t.Cleanup(func() { sigFloor, missFloor, reconcileGap, reconcileRetry = sig, miss, gap, retry })
+	g := &gitRig{dir: t.TempDir(), node: "R_1", vis: "private", headOID: oidA}
 	g.a = &audit.Server{Dir: g.dir, Seal: plainSeal{g.dir}, ReserveBytes: 1 << 20, Logf: t.Logf}
 	if err := g.a.Start(); err != nil {
 		t.Fatal(err)
@@ -119,7 +120,7 @@ func (g *gitRig) fakeGit(m map[string]any) (map[string]any, error) {
 	case "repo.check":
 		return map[string]any{"ok": true, "exists": true, "contains": m["oid"] == oidA || m["oid"] == oidB, "tip": oidA}, nil
 	case "remote.lookup":
-		return map[string]any{"ok": true, "nodeId": g.node, "visibility": "private"}, nil
+		return map[string]any{"ok": true, "nodeId": g.node, "visibility": g.vis}, nil
 	case "remote.ref":
 		return map[string]any{"ok": true, "oid": g.headOID}, nil
 	case "repo.create":
@@ -381,8 +382,9 @@ func TestGitReconcile(t *testing.T) {
 	}
 }
 
-// The re-checks at execution (§5.2, §5.3): a repo whose node id moved on GitHub, a remotes row replaced, a head ref
-// that moved on the remote are refused before any INTENT. A denied key stays denied; caps hold.
+// The re-checks at execution (§5.2, §5.3): a repo whose node id moved on GitHub or that GitHub now shows as public, a
+// remotes row replaced, a head ref that moved on the remote are refused before any INTENT. A denied key stays denied;
+// caps hold: the task budget, and in a task with asks to spare the 3 open asks.
 func TestGitRecheckAndCaps(t *testing.T) {
 	g := newGitRig(t)
 	push := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
@@ -392,6 +394,15 @@ func TestGitRecheckAndCaps(t *testing.T) {
 		t.Fatalf("moved node: %v", ap)
 	}
 	g.node = "R_1"
+	// the visibility half of that re-check, asked in a second task so this one keeps its budget for the caps below
+	mine := g.task
+	g.task, _ = g.startTask(t)
+	dv := denialOf(t, "repo.push", push, g.op("repo.push", push))
+	g.vis, g.task = "public", mine
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: dv.ID}, "boxadmin:admin"); ap["reason"] != "STALE:remote_changed" {
+		t.Fatalf("made public: %v", ap)
+	}
+	g.vis = "private"
 	pr := map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"}
 	dp := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
 	g.headOID = oidB
@@ -414,6 +425,54 @@ func TestGitRecheckAndCaps(t *testing.T) {
 	}
 	if d := denialOf(t, "gh.pr.comment", c, g.op("gh.pr.comment", c)); d.Code != "ASK_DENIED" {
 		t.Fatalf("after deny: %s", d.JSON())
+	}
+	// a task started with --asks 10: after 3 open asks a 4th is ASK_CAP{task_open}, which lists the task's own open
+	// ids, makes no row, uses no budget and sends no alert (§5.4)
+	g.task, _ = g.startTask(t)
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
+	comment := func(n int) ops.Denial {
+		c := map[string]any{"remote": "origin", "number": n, "body": "z"}
+		return denialOf(t, "gh.pr.comment", c, g.op("gh.pr.comment", c))
+	}
+	open := []string{comment(1).ID, comment(2).ID, comment(3).ID}
+	alerts := len(g.alerts)
+	d4 := comment(4)
+	var used, rows int
+	g.s.db.QueryRow(`SELECT asks_used, (SELECT count(*) FROM pending WHERE task=?) FROM task_registry WHERE task=?`, g.task, g.task).
+		Scan(&used, &rows)
+	slices.Sort(open)
+	if d4.Code != "ASK_CAP" || d4.What != "task_open" || !slices.Equal(slices.Sorted(slices.Values(d4.Open)), open) ||
+		used != 3 || rows != 3 || len(g.alerts) != alerts {
+		t.Fatalf("a 4th open ask: %s, %d asks used, %d rows, %d new alerts", d4.JSON(), used, rows, len(g.alerts)-alerts)
+	}
+}
+
+// §5.6 leak rules 3 and 5 (#362): the reply floors, which the other tests here zero. Every NEEDS_SIGNATURE, a
+// resubmission's too, leaves at least 2 s after receipt, and a miss, through another agent's remote or one that
+// doesn't exist, at least 200 ms after.
+func TestGitReplyFloors(t *testing.T) {
+	sig, miss := sigFloor, missFloor // pending.go's floors, before newGitRig zeroes them
+	g := newGitRig(t)
+	sigFloor, missFloor = sig, miss
+	g.s.db.Exec(`INSERT INTO remotes VALUES('theirs','x','other','https://github.com/acme/x','R_2','private',1)`)
+	timed := func(remote string) (ops.Denial, time.Duration) {
+		args := map[string]any{"remote": remote, "ref": "refs/heads/agent/claude/x", "oid": oidA}
+		start := time.Now()
+		rep := g.op("repo.push", args)
+		took := time.Since(start)
+		return denialOf(t, "repo.push", args, rep), took
+	}
+	d, took := timed("origin")
+	if d.Code != "NEEDS_SIGNATURE" || took < 2*time.Second {
+		t.Errorf("a new ask: %s after %v", d.Code, took)
+	}
+	if again, took := timed("origin"); again.Code != "NEEDS_SIGNATURE" || again.ID != d.ID || took < 2*time.Second {
+		t.Errorf("a resubmission: %s %s after %v, the first ask %s", again.Code, again.ID, took, d.ID)
+	}
+	for _, r := range []string{"theirs", "nosuch"} {
+		if d, took := timed(r); d.Code != "NOT_FOUND_OR_NOT_OWNED" || took < 200*time.Millisecond {
+			t.Errorf("a miss through %s: %s after %v", r, d.Code, took)
+		}
 	}
 }
 

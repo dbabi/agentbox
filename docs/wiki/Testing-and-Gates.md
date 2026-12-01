@@ -88,7 +88,7 @@ What they check:
 | `hack/ciskips`, `hack/image-fixtures`, `hack/proxy-gate/registry` | The CI skip check: a skip that `hack/testdata/ci-skips.txt` doesn't list fails. The image gate's planted images are each refused with the code the gate expects. The proxy gate's fake registry serves packages that match their checksums, and its log records no request of its own. |
 | `hack` | The test harness itself. The QEMU command line is right even from a path with spaces, commas and glob characters. The ISO pin check, the UEFI firmware download with its fallback to the Ubuntu archive, and `remaster-iso.sh` work. The `dup-serial` disk check works on real qcow2 images. No `apply-gate.sh` check runs a value from the VM as code on the host. `powercut.sh boot` puts the VM disk back whether its checks pass or fail. The task secret scan expects exactly the mounts the task launch gives a task. On a fake task tree it finds each planted value raw, as hex and as base64 at each offset, in files and in a process's environment or command line. It skips its own list of values and never puts one on a command line. |
 
-There are 591 top-level tests and 63 fuzz tests. `hack/docs-lint.sh` counts them in the code and fails until this line matches.
+There are 592 top-level tests and 63 fuzz tests. `hack/docs-lint.sh` counts them in the code and fails until this line matches.
 
 Some tests need outside tools: `dash`, `sha256sum`, `xorriso`, `openssl`, `minisign`, `qemu-img` and `qemu-io`, `uv` (or `python3` with PyYAML), and the `agentbox-powercut` image in the podman machine.
 
