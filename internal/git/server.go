@@ -154,6 +154,7 @@ type ctlReq struct {
 	Since   int64           `json:"since"`
 	Number  int64           `json:"number"` // gh.read: the issue or pull request
 	NodeID  string          `json:"nodeId"` // gh.read: the remotes row's node id
+	N       int             `json:"n"`      // agent.retire: the removed agent's N
 }
 
 func ok(kv ...any) map[string]any {
@@ -212,6 +213,12 @@ func (s *Server) Control(line []byte) map[string]any {
 		return ok()
 	case "repo.check":
 		return s.check(r)
+	case "agent.retire":
+		moved, err := s.retire(r.Agent, r.N)
+		if err != nil {
+			return bad(err)
+		}
+		return ok("moved", moved)
 	case "remote.lookup":
 		owner, repo, err := ParseRemoteURL(r.URL)
 		if err != nil {
@@ -258,6 +265,51 @@ func (s *Server) check(r ctlReq) map[string]any {
 		out["tip"] = tip
 	}
 	return out
+}
+
+// RetiredName is where agent.retire moves agent n's repos, under the root: .retired/<agent>#<n>, a name no agent can
+// have.
+func RetiredName(agent string, n int) string { return ".retired/" + agent + "#" + strconv.Itoa(n) }
+
+// retire answers agent.retire{agent, n} from rootd's agent.remove (§4.1 Removal): git/<agent> moves to RetiredName with
+// its push_days, tainted_refs and tainted_commits rows, so a new agent of the same name starts with none of them. The
+// move is synced before the rows commit: after a crash the rows still name the repos or follow them, so no repo is left
+// without its taint rows, and a second call finishes the move. moved says whether git/<agent> was there.
+func (s *Server) retire(agent string, n int) (moved bool, err error) {
+	if !reAgent.MatchString(agent) || n < 1 || n > 999 {
+		return false, errors.New("bad agent or n")
+	}
+	to := RetiredName(agent, n)
+	tx, err := s.store.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE push_days SET agent=? WHERE agent=?`, to, agent); err != nil {
+		return false, err
+	}
+	for _, t := range []string{"tainted_refs", "tainted_commits"} { // repo is RepoName: <agent>/<project>
+		if _, err := tx.Exec(`UPDATE `+t+` SET repo=?||substr(repo, ?) WHERE substr(repo, 1, ?)=?`, to, len(agent)+1, len(agent)+1, agent+"/"); err != nil {
+			return false, err
+		}
+	}
+	src, dst := filepath.Join(s.Root, agent), filepath.Join(s.Root, to)
+	if _, err := os.Lstat(src); err == nil {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return false, err
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return false, err
+		}
+		if err := errors.Join(syncDir(s.Root), syncDir(filepath.Dir(dst))); err != nil {
+			return false, err
+		}
+		moved = true
+		log.Printf("agent %s (n %d) retired: git/%s moved to git/%s", agent, n, agent, to)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return moved, tx.Commit()
 }
 
 func (s *Server) sockPath(id string) string { return filepath.Join(s.TaskDir, "t", id, "git.sock") }

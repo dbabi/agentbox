@@ -270,6 +270,54 @@ func TestServePushFetchTaint(t *testing.T) {
 	}
 }
 
+// agent.retire (§4.1 Removal, #363): a removed agent's repos move to .retired/<agent>#<n> with their push_days,
+// tainted_refs and tainted_commits rows, so a new agent of the same name fetches NOT_FOUND_OR_NOT_OWNED and starts with
+// no pushed bytes or taint rows of the old one. Another agent's repo stays; a second call finds nothing to move; a bad
+// name or n is refused.
+func TestAgentRetire(t *testing.T) {
+	b := newHTTPBox(t)
+	b.taintedPush = true
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	if out, err := gitTry(work(t, "a.txt", "a\n"), env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/x"); err != nil {
+		t.Fatalf("push: %v\n%s", err, out)
+	}
+	rows := func(name string) string {
+		var p, r, c int
+		b.s.store.QueryRow(`SELECT count(*) FROM push_days WHERE agent=?`, name).Scan(&p)
+		b.s.store.QueryRow(`SELECT count(*) FROM tainted_refs WHERE repo=?`, name+"/app").Scan(&r)
+		b.s.store.QueryRow(`SELECT count(*) FROM tainted_commits WHERE repo=?`, name+"/app").Scan(&c)
+		return fmt.Sprintf("push_days %d, tainted_refs %d, tainted_commits %d", p, r, c)
+	}
+	const one, none = "push_days 1, tainted_refs 1, tainted_commits 1", "push_days 0, tainted_refs 0, tainted_commits 0"
+	if got := rows("claude"); got != one {
+		t.Fatalf("after a tainted push: %s", got)
+	}
+	if rep := b.s.Control([]byte(`{"call":"agent.retire","agent":"claude","n":1}`)); rep["ok"] != true || rep["moved"] != true {
+		t.Fatalf("agent.retire: %v", rep)
+	}
+	if got, moved := rows("claude"), rows(".retired/claude#1"); got != none || moved != one {
+		t.Fatalf("rows: claude %s; .retired/claude#1 %s", got, moved)
+	}
+	if !Exists(b.s.Root, "other", "secret") || Exists(b.s.Root, "claude", "app") {
+		t.Fatal("agent.retire moved another agent's repo, or left claude's")
+	}
+	if fi, err := os.Stat(filepath.Join(b.s.Root, ".retired", "claude#1", "app.git", "HEAD")); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("the moved repo: %v", err)
+	}
+	// a task of a new agent named claude: the old project is one miss
+	if r, err := httpGet(b.url + "/app/info/refs?service=git-upload-pack"); err != nil || r.status != 404 || !strings.Contains(r.body, "NOT_FOUND_OR_NOT_OWNED") {
+		t.Fatalf("a fetch of the old project: %v %d %q", err, r.status, r.body)
+	}
+	if rep := b.s.Control([]byte(`{"call":"agent.retire","agent":"claude","n":1}`)); rep["ok"] != true || rep["moved"] != false {
+		t.Fatalf("a second agent.retire: %v", rep)
+	}
+	for _, bad := range []string{`{"call":"agent.retire","agent":"../x","n":1}`, `{"call":"agent.retire","agent":"other","n":0}`, `{"call":"agent.retire","agent":"other"}`} {
+		if rep := b.s.Control([]byte(bad)); rep["ok"] != false || !Exists(b.s.Root, "other", "secret") {
+			t.Errorf("%s: %v", bad, rep)
+		}
+	}
+}
+
 // A ref listing carries ref names and tips, and a tainted task wrote those names (§6.3, §5.3's read rule): a clean task
 // of the same agent whose listing names a live tainted ref gets read taint for it before the first byte, as a fetch of
 // its objects does. Listings are a v0 info/refs, a v2 ls-refs under a prefix that covers the ref, and a push's

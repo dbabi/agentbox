@@ -42,7 +42,7 @@ func newCacheFix(t *testing.T) *cacheFix {
 			t.Fatal(err)
 		}
 	}
-	accounts.Retire(db, "gc", time.Now())
+	accounts.Retire(db, "gc", time.Now(), nil)
 	x := &cacheFix{limits: map[string]uint64{}, nested: map[string][]string{}}
 	x.s = &server{db: db, cfg: Config{Budgets: filepath.Join(dir, "budgets.toml"), Shares: filepath.Join(dir, "day-shares.json"),
 		Alert: func(title, msg string) error { x.alerts = append(x.alerts, title+": "+msg); return nil }},

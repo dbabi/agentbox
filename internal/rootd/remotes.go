@@ -111,6 +111,13 @@ func (s *server) remoteSet(r request) reply {
 	}
 	node, _ := rep["nodeId"].(string)
 	vis, _ := rep["visibility"].(string)
+	// the repo and the row are made under agent.remove's lock for an agent still active: a removal while GitHub answered
+	// leaves neither for a new agent of the same name (#363)
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	if _, err := accounts.Lookup(s.db, agent); err != nil {
+		return reply{"ok": false, "error": "remote.set: no active agent " + agent}
+	}
 	opID := ids.New(ids.Op)
 	in := map[string]any{"id": id, "agent": agent, "project": project, "url": url}
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": opID, "name": "remote.set", "origin": "admin", "args": ops.Classify(o.Args, in),

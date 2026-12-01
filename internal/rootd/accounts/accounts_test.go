@@ -38,7 +38,7 @@ func TestNeverReused(t *testing.T) {
 	if again, err := Add(db, "b", now); err != nil || again != b {
 		t.Fatalf("re-adding an active agent: %+v %v", again, err)
 	}
-	if _, err := Retire(db, "b", now); err != nil {
+	if _, err := Retire(db, "b", now, nil); err != nil {
 		t.Fatal(err)
 	}
 	c, _ := Add(db, "c", now)
@@ -46,11 +46,18 @@ func TestNeverReused(t *testing.T) {
 	if c.N != 3 || b2.N != 4 || c.UID() == b.UID() || c.SubID() == b.SubID() {
 		t.Fatalf("after removing b: c %+v, b again %+v", c, b2)
 	}
-	if _, err := Retire(db, "b", now); err != nil {
+	if _, err := Retire(db, "b", now, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Retire(db, "b", now); err != ErrNotFound {
+	if _, err := Retire(db, "b", now, nil); err != ErrNotFound {
 		t.Fatalf("retiring twice: %v", err)
+	}
+	// also runs in the retire's transaction (#363): its error leaves the agent active
+	if _, err := Retire(db, "c", now, func(*sql.Tx) error { return fmt.Errorf("boom") }); err == nil || err.Error() != "boom" {
+		t.Fatalf("a retire whose also fails: %v", err)
+	}
+	if a, err := Lookup(db, "c"); err != nil || a.N != 3 {
+		t.Fatalf("after a failed retire, c is %+v %v", a, err)
 	}
 	for _, q := range []string{`DELETE FROM ids WHERE n=2`, `UPDATE ids SET state='active' WHERE n=2`, `UPDATE ids SET n=9 WHERE n=1`,
 		`UPDATE ids SET name='z' WHERE n=1`} {

@@ -52,6 +52,7 @@ type Config struct {
 	Tasks          TaskConfig        // task.start and task.stop (§4.2)
 	Attach         attach.Runner     // runs agent.attach sessions; nil: attach.Podman with the task image
 	AttachRoot     string            // /var/lib/agentbox (attach.Root) unless a test sets it
+	ArchiveDir     string            // the removed agents' archives (the dir of accounts.Agent.Archive) unless a test sets it
 	Alert          func(title, msg string) error
 	QuotaHold      string        // AGENTBOX_TEST_QUOTA_HOLD: while this file exists, a qgroup repair waits before its rescan (test VMs only)
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep (§4.1: hourly); 0: an hour
@@ -641,7 +642,9 @@ func (s *server) admin(r request, p peer) reply {
 		// shortcut: rootd logs the edit as an admin op itself; weeks 9-10's net.allow_domain flow replaces this.
 		var found []map[string]any
 		var canaries map[string]int // #289: per agent, the copies of its tasks' canaries the scan counted apart
-		grant := r.Op == "egress.allow" && s.tasks != nil
+		// only the proxy's lists reach tasks: the keys and git brokers' hosts are theirs alone, and they never pass a
+		// task's credential, so a grant there scans nothing and keeps the acks (#363)
+		grant := r.Op == "egress.allow" && r.Svc == "proxy" && s.tasks != nil
 		var agents []string
 		if grant {
 			if agents, err = s.activeAgents(); err != nil {

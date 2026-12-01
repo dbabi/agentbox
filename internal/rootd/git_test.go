@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,9 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/resolve"
+	"agentbox/internal/secrets"
+	"agentbox/internal/taskenv"
 )
 
 // gitRig is rootd with the real auditd, the task registry and a fake agentbox-git.
@@ -131,6 +135,8 @@ func (g *gitRig) fakeGit(m map[string]any) (map[string]any, error) {
 		return map[string]any{"ok": true, "oid": g.headOID}, nil
 	case "repo.create":
 		return map[string]any{"ok": true}, nil
+	case "agent.retire":
+		return map[string]any{"ok": true, "moved": true}, nil
 	case "exec":
 		switch m["name"] {
 		case "repo.push":
@@ -794,6 +800,160 @@ func TestRemoteSet(t *testing.T) {
 	}
 	if rr, _ := g.s.remote("new", "codex"); rr.URL != "https://github.com/codex/cy" || rr.Project != "cy" {
 		t.Errorf("codex's replaced row: %+v", rr)
+	}
+}
+
+// agentRig is the gitRig with agent.add and agent.remove's stores, OS half and egress dirs faked, the agent's own list
+// and go.private patterns written, and the calls to agentbox-git kept.
+func agentRig(t *testing.T) (*gitRig, string) {
+	g := newGitRig(t)
+	dir := t.TempDir()
+	s := g.s
+	s.cfg.EgressDir, s.cfg.ArchiveDir = filepath.Join(dir, "egress"), filepath.Join(dir, "archive")
+	s.store, s.applyOS = func(accounts.Agent, uint64) error { return nil }, func() error { return nil }
+	s.nested = func(string) ([]string, error) { return nil, nil }
+	s.svc = &resolve.Service{DB: s.db, Dir: s.cfg.EgressDir, TaskAgent: s.tasks.agentOf}
+	s.tasks.cfg.Accounts, s.tasks.cfg.SecretScan = idsAccounts{s.db}, func(Account) ([]secrets.Hit, error) { return nil, nil }
+	os.MkdirAll(s.cfg.EgressDir, 0o755)
+	os.WriteFile(filepath.Join(s.cfg.EgressDir, "claude.list"), []byte("proxy.golang.org:443\nregistry.npmjs.org:443\n"), 0o644)
+	os.WriteFile(filepath.Join(s.cfg.EgressDir, "claude.goprivate"), []byte("corp.example/*\n"), 0o644)
+	return g, dir
+}
+
+func agentCall(s *server, op, name string) reply {
+	return s.admin(request{Op: op, Args: json.RawMessage(`{"name":"` + name + `"}`)}, peer{})
+}
+
+// retires is each agent.retire call agentbox-git got, as "agent#n".
+func (g *gitRig) retires() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for _, c := range g.calls {
+		if c["call"] == "agent.retire" {
+			out = append(out, fmt.Sprint(c["agent"], "#", c["n"]))
+		}
+	}
+	return out
+}
+
+// #363 (F1.7, F2.8, F2.17, F2.26, F2.35): agent.remove leaves nothing keyed by the name for a new agent of that name.
+// Its list and go.private patterns move into its archive; its remotes rows go and its open asks end denied in the
+// retire's transaction; agentbox-git moves its repos (agent.retire), and the removal fails if it can't. The new agent's
+// first task then gets GOPROXY=off, EGRESS_NOT_ALLOWLISTED for the old entries and NOT_FOUND_OR_NOT_OWNED for a push to
+// the old remote. agent.add of a removed agent's name deletes its leftover list and has agentbox-git move its leftover
+// repos first, and refuses while agentbox-git can't.
+func TestAgentRemoveLeavesNothing(t *testing.T) {
+	g, dir := agentRig(t)
+	s := g.s
+	args := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
+	ask := denialOf(t, "repo.push", args, g.op("repo.push", args)).ID
+	if rep := agentCall(s, "agent.remove", "claude"); rep["ok"] != true || !slices.Equal(g.retires(), []string{"claude#1"}) {
+		t.Fatalf("remove: %v, agent.retire calls %v", rep, g.retires())
+	}
+	var state, reason string
+	var remotes int
+	s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, ask).Scan(&state, &reason)
+	s.db.QueryRow(`SELECT count(*) FROM remotes WHERE owner='claude'`).Scan(&remotes)
+	if state != "denied" || reason != "TASK_ENDED" || remotes != 0 {
+		t.Fatalf("after the removal: the open ask %s %s, %d remotes rows of claude", state, reason, remotes)
+	}
+	for f, want := range map[string]string{"claude.list": "proxy.golang.org:443\nregistry.npmjs.org:443\n", "claude.goprivate": "corp.example/*\n"} {
+		b, err := os.ReadFile(filepath.Join(dir, "archive", "agent-1", "egress", f))
+		if _, gone := os.Stat(filepath.Join(s.cfg.EgressDir, f)); string(b) != want || err != nil || !errors.Is(gone, os.ErrNotExist) {
+			t.Fatalf("%s: archived %q %v; still in the egress dir: %v", f, b, err, gone)
+		}
+	}
+	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || rep["agent"].(map[string]any)["n"] != 2 {
+		t.Fatalf("add claude again: %v", rep)
+	}
+	task := ids.New(ids.Task)
+	if _, err := s.db.Exec(`INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, started_at, asks_budget)
+		VALUES(?,'claude',70002,'["human:boxadmin","agent:claude"]','admin:y',?,?,?,3)`, task, ids.New(ids.Trace),
+		time.Now().Add(time.Hour).UnixMilli(), time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	env, err := taskenv.ForAgent(s.cfg.EgressDir, "claude")
+	if err != nil || !slices.Contains(env, "GOPROXY=off") || slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "GOPRIVATE=") }) {
+		t.Fatalf("the new claude's task env: %v %v", env, err)
+	}
+	for _, e := range []resolve.Entry{{Host: "proxy.golang.org", Port: 443}, {Host: "registry.npmjs.org", Port: 443}} {
+		var rf *resolve.Refused
+		if _, _, err := s.svc.Resolve(context.Background(), "proxy", task, e); !errors.As(err, &rf) || rf.Reason != resolve.NotAllowlisted {
+			t.Fatalf("the new claude's task resolves %s: %v", e, err)
+		}
+	}
+	b, _ := json.Marshal(args)
+	push := s.taskOp(request{Op: "task.op", Name: "repo.push", Task: task, Agent: "claude", Chain: []string{"human:boxadmin", "agent:claude"}, Args: b})
+	if d := denialOf(t, "repo.push", args, push); d.Code != "NOT_FOUND_OR_NOT_OWNED" {
+		t.Fatalf("the new claude's push to the old remote: %s", d.JSON())
+	}
+	// a rerun of agent.add repairs the active claude: its own list stays, and agentbox-git is not asked
+	os.WriteFile(filepath.Join(s.cfg.EgressDir, "claude.list"), []byte("pypi.org:443\n"), 0o644)
+	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || len(g.retires()) != 2 {
+		t.Fatalf("a rerun of add: %v, agent.retire calls %v", rep, g.retires())
+	}
+	if l, err := os.ReadFile(filepath.Join(s.cfg.EgressDir, "claude.list")); string(l) != "pypi.org:443\n" {
+		t.Fatalf("a rerun of add changed the active claude's list: %q %v", l, err)
+	}
+	// agentbox-git down: the removal fails, saying so; a list a crash left after the retire goes at the next add of the
+	// name, which refuses while agentbox-git can't move the old repos, and allocates no N
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "agent.retire" {
+			return nil, errors.New("connect: connection refused")
+		}
+		return g.fakeGit(m)
+	}
+	if rep := agentCall(s, "agent.remove", "claude"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "git/claude was not moved") ||
+		!strings.Contains(g.chain(), `"status":"failed"`) {
+		t.Fatalf("remove with agentbox-git down: %v", rep)
+	}
+	os.WriteFile(filepath.Join(s.cfg.EgressDir, "claude.list"), []byte("proxy.golang.org:443\n"), 0o644)
+	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "git/claude was not moved") {
+		t.Fatalf("add with agentbox-git down: %v", rep)
+	}
+	if _, err := accounts.Lookup(s.db, "claude"); !errors.Is(err, accounts.ErrNotFound) {
+		t.Fatalf("a refused add allocated claude: %v", err)
+	}
+	g.gitFn = g.fakeGit
+	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || rep["agent"].(map[string]any)["n"] != 3 ||
+		!slices.Equal(g.retires(), []string{"claude#1", "claude#1", "claude#2", "claude#2", "claude#2"}) {
+		t.Fatalf("add with agentbox-git back: %v, agent.retire calls %v", rep, g.retires())
+	}
+	if _, err := os.Stat(filepath.Join(s.cfg.EgressDir, "claude.list")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the leftover list: %v", err)
+	}
+}
+
+// #363: a remote.set whose GitHub lookup runs while agent.remove retires its agent writes no row and makes no repo, so
+// a new agent of the same name gets neither.
+func TestRemoteSetDuringRemove(t *testing.T) {
+	g, _ := agentRig(t)
+	in, out := make(chan struct{}), make(chan struct{})
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "remote.lookup" {
+			close(in)
+			<-out
+		}
+		return g.fakeGit(m)
+	}
+	done := make(chan reply)
+	go func() {
+		done <- g.s.remoteSet(request{Args: json.RawMessage(`{"id":"web","agent":"claude","project":"web","url":"https://github.com/acme/web"}`)})
+	}()
+	<-in
+	if rep := agentCall(g.s, "agent.remove", "claude"); rep["ok"] != true {
+		t.Fatalf("remove: %v", rep)
+	}
+	close(out)
+	rep := <-done
+	var n int
+	g.s.db.QueryRow(`SELECT count(*) FROM remotes WHERE owner='claude'`).Scan(&n)
+	g.mu.Lock()
+	last := g.calls[len(g.calls)-1]["call"]
+	g.mu.Unlock()
+	if rep["ok"] != false || n != 0 || last != "agent.retire" {
+		t.Fatalf("remote.set: %v; %d remotes rows of claude; the last agentbox-git call %v", rep, n, last)
 	}
 }
 
