@@ -197,14 +197,13 @@ func TestHookManyRefs(t *testing.T) {
 	want := strings.Fields(refs.String())
 	for _, flip := range []bool{false, true} {
 		b := newPushBox(t, budgets.Defaults[DayCapKey], "")
-		b.rootd.maxLine = 128 << 10
 		var reports atomic.Int32
-		b.rootd.reply = func(m map[string]any) map[string]any {
+		b.rootd.set(func(m map[string]any) map[string]any {
 			if m["op"] != "push.report" {
 				return map[string]any{"ok": true}
 			}
 			return map[string]any{"ok": true, "tainted": flip && reports.Add(1) > 1}
-		}
+		}, 128<<10)
 		out, err := gitTry(w, []string{HookEnv + "=" + b.req}, "push", b.bare, "refs/heads/b/*:refs/heads/agent/claude/*")
 		if err != nil {
 			t.Fatalf("tainted after the first batch %v: a push of %d refs: %v\n%s", flip, len(want), err, remoteLines(out))

@@ -88,7 +88,7 @@ A task can have 3 asks open at once, and its ask budget (3 by default) counts ev
 - **Each write runs once.** The git service records every operation it starts and refuses to start one twice.
   Each comment and pull request body ends with a hidden marker, `<!-- agentbox-op:pnd_... -->`.
   If rootd restarts while a write is in flight, it asks the git service for the result. While the write still runs, rootd asks again later. Once it has ended, the git service gives the result it kept.
-  If the git service stopped while the write ran, it looks for the write on GitHub by that marker, or the branch by its commit. rootd records the result and never sends the write again.
+  If the git service stopped while the write ran, it kept no result, so it looks for the write on GitHub by that marker, or for the branch by its commit. rootd records the result and never sends the write again.
   If nothing is found, the operation becomes `indeterminate`. If the task is still running or finished normally, a new pending operation with the same marker waits for you.
   A search that GitHub refuses for good, because the repo or the comment is gone or the token is refused, counts as nothing found.
 - **GitHub's own answers stay out of tasks.** A refusal reaches the task as `REMOTE_REJECTED` with a short reason, such as `pr_exists`. GitHub's text goes only to the audit log.
@@ -99,7 +99,7 @@ A task can have 3 asks open at once, and its ask budget (3 by default) counts ev
 - A push from a tainted task taints every branch it updates, and the hook records the commits it brings in as tainted.
 - A fetch, a clone or `git ls-remote` that names a tainted branch, or may deliver its commits, taints the task first.
   A tainted task chose that branch's name. Fetching only clean branches, by name, doesn't taint.
-  A deleted branch doesn't taint a fetch of live branches. A fetch of a commit by its id is tainted by every branch a tainted task ever pushed: git serves any commit the repo holds, a deleted branch's too.
+  A deleted branch doesn't taint a fetch of live branches. A fetch of a commit by its id gets the taint of every branch a tainted task ever pushed, since git serves any commit the repo holds, a deleted branch's too.
 - A push sees every branch's name first, so pushing to a repo with a tainted branch taints the task too.
 - `repo.merge` carries taint into `main`: merging a tainted branch, or a commit a tainted task pushed, taints `main` before `main` moves.
   Approving the merge doesn't clear that taint.
