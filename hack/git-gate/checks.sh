@@ -174,25 +174,42 @@ check "#19: rootd resolved GitHub for agentbox-git (git_dst4 has its answers), a
   [ "$(dnats)" -gt 0 ] && [ "$D0" = 0 ] && [ "$(drops)" = 0 ]'
 
 # --- reconcile (#19): rootd killed between a comment POST and its RESULT ---
+# The git service still runs the write, so the restarted rootd's reconcile waits for it and records the outcome the
+# service kept (#366). With the git service killed too, no outcome was kept, and reconcile finds the comment by its marker.
 script t2 <<'S'
 op gh.pr.comment '{"remote":"gg-origin","number":1,"body":"A comment rootd is killed under."}' op-comment
+op gh.pr.comment '{"remote":"gg-origin","number":1,"body":"A comment rootd and the git service are killed under."}' op-comment2
 S
 T2=$(new gg < $G/t2)
-check "a task asks for gh.pr.comment on the PR" 'wait_end $T2 60 && [ "$(code $WG/op-comment)" = NEEDS_SIGNATURE ]'
-P3=$(pnd $WG/op-comment)
+check "a task asks for gh.pr.comment on the PR, twice" 'wait_end $T2 60 && [ "$(code $WG/op-comment)" = NEEDS_SIGNATURE ] &&
+  [ "$(code $WG/op-comment2)" = NEEDS_SIGNATURE ]'
+# killed P UNIT...: approve P while the stub holds its comment POST's reply, kill -9 each UNIT and wait for its restart,
+# then let the reply go and wait for P's RESULT
+killed() {
+  stub hold >/dev/null
+  ( $B pending approve --id "$1" > "$G/ap-$1.out" 2>&1 & )
+  i=0; until stub state | grep -q '"held": *true'; do i=$((i+1)); [ $i -lt 150 ] || break; sleep 0.2; done
+  p=$1; shift
+  for u in "$@"; do
+    pid=$(systemctl show -P MainPID "$u")
+    kill -9 "$pid"
+    i=0; until [ "$(systemctl show -P MainPID "$u")" != "$pid" ] && systemctl is-active -q "$u"; do i=$((i+1)); [ $i -lt 150 ] || break; sleep 0.2; done
+  done
+  stub release >/dev/null
+  i=0; until [ "$(pstate "$p")" = executed ]; do i=$((i+1)); [ $i -lt 450 ] || break; sleep 0.2; done
+}
+# once P: P executed with its comment's URL, GitHub has one comment with P's marker, and auditd its INTENT and RESULT
+once() { [ "$(pstate "$1")" = executed ] && presult "$1" | grep -q issuecomment &&
+  stub state | python3 -c "import json,sys; c=[x for x in json.load(sys.stdin)['comments']['acme/app#1'] if 'agentbox-op:'+sys.argv[1] in x['body']]; sys.exit(len(c)!=1)" "$1" &&
+  [ "$(cat $A/seg-*.jsonl | grep -c "\"opId\":\"$1\"")" = 2 ]; }
+P3=$(pnd $WG/op-comment) P4=$(pnd $WG/op-comment2)
 before=$(posts)
-stub hold >/dev/null
-( $B pending approve --id "$P3" > $G/ap3.out 2>&1 & )
-i=0; until stub state | grep -q '"held": *true'; do i=$((i+1)); [ $i -lt 150 ] || break; sleep 0.2; done
-pid=$(systemctl show -P MainPID agentbox-rootd.service)
-kill -9 "$pid"
-i=0; until [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$pid" ] && systemctl is-active -q agentbox-rootd.service; do i=$((i+1)); [ $i -lt 150 ] || break; sleep 0.2; done
-stub release >/dev/null
-i=0; until [ "$(pstate $P3)" = executed ]; do i=$((i+1)); [ $i -lt 450 ] || break; sleep 0.2; done
-check "#19: kill rootd between a comment POST and RESULT: reconcile finds the marker and writes RESULT, with no second comment" '
-  [ "$(pstate $P3)" = executed ] && presult $P3 | grep -q issuecomment && [ "$(posts)" = $((before + 1)) ] &&
-  stub state | python3 -c "import json,sys; c=[x for x in json.load(sys.stdin)[\"comments\"][\"acme/app#1\"] if \"agentbox-op:$P3\" in x[\"body\"]]; sys.exit(len(c)!=1)" &&
-  [ "$(cat $A/seg-*.jsonl | grep -c "\"opId\":\"$P3\"")" = 2 ] && journalctl -u agentbox-rootd -b --no-pager | grep -q "$P3: reconcile found the effect"'
+killed "$P3" agentbox-rootd.service
+check "#19: kill rootd between a comment POST and RESULT: reconcile gets the outcome the git service kept and writes RESULT, with no second comment" '
+  once $P3 && [ "$(posts)" = $((before + 1)) ] && journalctl -u agentbox-rootd -b --no-pager | grep -q "$P3: reconcile got the outcome agentbox-git kept"'
+killed "$P4" agentbox-rootd.service agentbox-git.service
+check "#19: kill rootd and the git service between a comment POST and RESULT: reconcile finds the marker and writes RESULT, with no second comment" '
+  once $P4 && [ "$(posts)" = $((before + 2)) ] && journalctl -u agentbox-rootd -b --no-pager | grep -q "$P4: reconcile found the effect"'
 
 # --- C-G4: a fake GitHub 422 carrying a secret-shaped string gives REMOTE_REJECTED; the string reaches no task byte ---
 script t3 <<'S'
