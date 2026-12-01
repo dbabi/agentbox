@@ -32,7 +32,7 @@ Every code an agent can see, from `internal/ops/codes.go` (ARCHITECTURE.md §5.6
 | `BATCH_ABORTED` | ask | floor | 409 | An earlier member of the batch failed or was refused; {op} never ran. |  | op |  |
 | `NESTED_SUBVOLUME` | human | floor | 409 | The workspace holds a nested subvolume, so {op} is refused. |  | human{agentbox workspace check} | name kept from §4.1 |
 | `AUDIT_UNAVAILABLE` | retry | floor, proxy, keys, git | 503 | The audit log is unavailable; retry after {afterMs} ms. |  | retry | auditd down or in disk-full mode |
-| `EGRESS_NOT_ALLOWLISTED` | ask | proxy, keys, git | 403 | This host:port is not on your egress list. | `deputy_host` (human) | op | remedy `net.allow_domain{host, port}`, CLI; for a deputy host, `human{agentbox egress allow}` |
+| `EGRESS_NOT_ALLOWLISTED` | ask | proxy, keys, git | 403 | This host:port is not on your egress list. | `deputy_host` (human), `session` (stop) | op | remedy `net.allow_domain{host, port}`, CLI; for a deputy host, `human{agentbox egress allow}`; `session`: a CONNECT on an attach session's socket to any host but an LLM vendor's, with no remedy (#90) |
 | `EGRESS_WRONG_ROUTE` | fix | proxy | 400 | Wrong route for this request. | `llm_vendor` (fix), `plain_http` (fix) | fix | `llm_vendor` (use `:8081`), `plain_http` |
 | `EGRESS_NAME_REJECTED` | stop | proxy, keys, git | 403 | This name does not resolve to a public address. | `non_public` (stop) | none | `non_public` only; no IP, no check name |
 | `EGRESS_RESOLVE_FAILED` | retry | proxy, keys, git | 502 | The name could not be resolved. | `no_such_name` (fix), `unavailable` (retry) | retry |  |

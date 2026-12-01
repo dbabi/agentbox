@@ -108,8 +108,14 @@ func (r *rig) auditDown(v bool) { r.mu.Lock(); r.down = v; r.mu.Unlock() }
 // do sends one request head on a task connection for agent and reads the reply head; c stays open for a tunnel.
 func (r *rig) do(t *testing.T, agent, head string) (*http.Response, *bufio.Reader, net.Conn) {
 	t.Helper()
+	return r.doAs(t, tid, agent, head)
+}
+
+// doAs is do on the socket rootd registered for id, a task or an attach session.
+func (r *rig) doAs(t *testing.T, id, agent, head string) (*http.Response, *bufio.Reader, net.Conn) {
+	t.Helper()
 	c, s := pair(t)
-	go r.s.Serve(tid, agent, s)
+	go r.s.Serve(id, agent, s)
 	if _, err := io.WriteString(c, head); err != nil {
 		t.Fatal(err)
 	}
@@ -414,6 +420,59 @@ func (f *fakeCache) Serve(w io.Writer, task, agent string, req *http.Request) {
 }
 
 func (f *fakeCache) log() []string { f.mu.Lock(); defer f.mu.Unlock(); return slices.Clone(f.calls) }
+
+// #90: an attach session's socket only refuses, before any rootd call and whatever the agent's lists hold. A vendor
+// host gets llm_vendor; any other CONNECT, to a listed host or a listed deputy host too, EGRESS_NOT_ALLOWLISTED{session}
+// with next stop and no remedy. /_cache/ gets the bare 404 or 405, and the cache never sees it. Nothing dials or
+// taints, and the same agent's task socket still tunnels and reaches the cache.
+func TestSession(t *testing.T) {
+	const sid = "ses_01JD000000000000000000000Z"
+	r := newRig(t, map[string]string{"common.list": "registry.example.com:443\n", "ga.list": "proxy.golang.org:443\nchatgpt.com:443\n"})
+	dial, _ := upstream(t)
+	r.dial.set(dial)
+	fc := &fakeCache{}
+	r.s.Cache = fc
+	for _, c := range []struct {
+		target     string
+		status     int
+		code, what string
+		next       ops.Next
+	}{
+		{"registry.example.com:443", 403, "EGRESS_NOT_ALLOWLISTED", "session", ops.Stop},
+		{"proxy.golang.org:443", 403, "EGRESS_NOT_ALLOWLISTED", "session", ops.Stop},
+		{"chatgpt.com:443", 403, "EGRESS_NOT_ALLOWLISTED", "session", ops.Stop},
+		{"example.com:443", 403, "EGRESS_NOT_ALLOWLISTED", "session", ops.Stop},
+		{"169.254.169.254:80", 403, "EGRESS_NOT_ALLOWLISTED", "session", ops.Stop},
+		{"api.anthropic.com:443", 400, "EGRESS_WRONG_ROUTE", "llm_vendor", ops.Fix},
+	} {
+		resp, _, _ := r.doAs(t, sid, "ga", connect(c.target))
+		d := denied(t, resp, c.status, c.code)
+		if d.What != c.what || d.Next != c.next || c.what == "session" && (len(d.Remedy) != 1 || d.Remedy[0].Kind != ops.RemNone) {
+			t.Errorf("%s: what %q next %q remedy %+v", c.target, d.What, d.Next, d.Remedy)
+		}
+	}
+	for _, c := range []struct {
+		head   string
+		status int
+	}{
+		{"GET /_cache/go/golang.org/x/mod/@v/v0.20.0.mod HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 404},
+		{"POST /_cache/go/x HTTP/1.1\r\nHost: proxy\r\nContent-Length: 2\r\n\r\nab", 405},
+	} {
+		resp, _, _ := r.doAs(t, sid, "ga", c.head)
+		if b, _ := io.ReadAll(resp.Body); resp.StatusCode != c.status || resp.Header.Get(ops.DenialHeaderName) != "" || len(b) != 0 {
+			t.Errorf("%q: %s %v %q, want a bare %d", c.head, resp.Status, resp.Header, b, c.status)
+		}
+	}
+	if r.dial.n() != 0 || len(r.taints()) != 0 || len(fc.log()) != 0 {
+		t.Fatalf("the session's socket dialed %v, tainted %v or reached the cache %v", r.dial.log(), r.taints(), fc.log())
+	}
+	if resp, _, _ := r.do(t, "ga", connect("registry.example.com:443")); resp.StatusCode != 200 || len(r.taints()) != 1 {
+		t.Errorf("the agent's task: CONNECT %s, taints %v", resp.Status, r.taints())
+	}
+	if resp, _, _ := r.do(t, "ga", "GET /_cache/go/golang.org/x/mod/@v/v0.20.0.mod HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n"); resp.StatusCode != 299 {
+		t.Errorf("the agent's task: /_cache/ %s, want the cache's 299", resp.Status)
+	}
+}
 
 // Allowlists that don't load (a bad line) fail closed, before rootd. A head over 16 KiB gets 431
 // CAP_REACHED{header_bytes}, one that doesn't finish in time 408 CAP_REACHED{header_timeout} (#115); a head cut short
