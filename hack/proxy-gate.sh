@@ -593,9 +593,9 @@ lc1=$(date +%s)
 wait $ta; wait $tb; cat $G/lostA.out $G/lostB.out
 check "#365: dropping reg.gate.test:443 from $PA's list cuts $PA's live tunnel within 7 s, by the proxy's recheck" '
   [ $((lc1 - lc0)) -le 7 ] && grep -q "^slow rc=[1-9][0-9]* " $G/lostA.out &&
-  journalctl -b -u agentbox-proxy.service -o cat | grep -q "^task $(cat $G/lostA) CONNECT reg.gate.test:443: agent $PA.s lists no longer allow it: the tunnel closes$"'
+  journalctl -b -u agentbox-proxy.service -o cat | grep -q " task $(cat $G/lostA) CONNECT reg.gate.test:443: agent $PA.s lists no longer allow it: the tunnel closes$"'
 check "  ... while $PB, whose list still names it, keeps its tunnel to the end of its minute-long download" '
-  grep -qx "slow rc=0 s=[0-9]* bytes=120" $G/lostB.out && ! journalctl -b -u agentbox-proxy.service -o cat | grep -q "^task $(cat $G/lostB) CONNECT .*: the tunnel closes$"'
+  grep -qx "slow rc=0 s=[0-9]* bytes=120" $G/lostB.out && ! journalctl -b -u agentbox-proxy.service -o cat | grep -q " task $(cat $G/lostB) CONNECT .*: the tunnel closes$"'
 check "  ... and egress allow puts reg.gate.test:443 back on common.list" '
   $B egress allow --svc proxy --entry reg.gate.test:443 >/dev/null && grep -qx reg.gate.test:443 $E/common.list'
 rm -f $E/$PB.list
