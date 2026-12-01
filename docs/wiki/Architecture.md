@@ -255,10 +255,10 @@ Each service runs as its own Linux user, with only the access it needs.
 | `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Policy, the agent bus, memory and decide are designed (milestones 6-8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels task traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5) |
-| `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is not packaged yet. |
+| `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it comes in milestone 7. |
 | `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Approvals are made on the box until milestone 6. [Git and GitHub](Git-and-GitHub.md) |
 | `agentbox-approvald` | `agentbox-approve` | Serves the phone approval page. Holds no keys. | Designed (milestone 6) |
-| `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Designed (milestones 5 and 7) |
+| `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Designed (milestone 7) |
 | ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: designed. |
 
 - rootd is the only agentbox service that runs as root.
@@ -695,9 +695,11 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   Keys reads and checks at most 6 bodies at once, 2 per agent, so one agent's slow requests never hold up another's.
   An agent's 2 stay taken until the vendor has the body.
   Keys keeps no copy of a request once it has sent it.
-- It also fronts the local model.
+- It also fronts the local model, which no release ships yet (milestone 7).
   It rebuilds the request from a short field list and names the fields it dropped.
   An instance that served a tainted request serves only tainted requests, until rootd restarts it.
+  Today keys forgets that the instance served a tainted request when keys itself restarts.
+  The fix comes with the local model.
 
 #### Setting the keys
 
