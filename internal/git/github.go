@@ -67,9 +67,68 @@ type GitHub struct {
 	login string
 }
 
+// maxAPIBody is the most of a reply the client holds: a whole reply, or one item of a list page, which it reads an item
+// at a time, so a page of any size reads (F2.31). A reply or an item past it is too large, never cut short.
 const maxAPIBody = 8 << 20
 
-// do sends one request and decodes a 2xx JSON reply into out. Any other outcome is an *APIError.
+var errTooLarge = errors.New("reply too large: a reply or a list item over 8 MiB")
+
+// capped is a 2xx reply's body as its decoder reads it: the decoder never holds more than maxAPIBody bytes past the
+// value it decodes, so a value over maxAPIBody fails with errTooLarge. err is a read error of the body itself.
+type capped struct {
+	body io.Reader
+	dec  *json.Decoder
+	read int64
+	err  error
+}
+
+func (c *capped) Read(p []byte) (int, error) {
+	room := maxAPIBody - (c.read - c.dec.InputOffset())
+	if room <= 0 {
+		return 0, errTooLarge
+	}
+	n, err := c.body.Read(p[:min(int64(len(p)), room)])
+	c.read += int64(n)
+	if err != nil && err != io.EOF {
+		c.err = err
+	}
+	return n, err
+}
+
+// page is one page of a GitHub list, read an item at a time: n counts its items, and it keeps the first that match
+// takes, so the client holds one item and the match.
+type page struct {
+	match func(Item) bool
+	n     int
+	it    Item
+	found bool
+}
+
+func (p *page) read(dec *json.Decoder) error {
+	t, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if t != json.Delim('[') {
+		return errors.New("not a list")
+	}
+	for dec.More() {
+		var it Item
+		if err := dec.Decode(&it); err != nil {
+			return err
+		}
+		p.n++
+		if p.match(it) {
+			p.it, p.found = it, true
+			return nil
+		}
+	}
+	_, err = dec.Token()
+	return err
+}
+
+// do sends one request and decodes a 2xx JSON reply into out, a *page one item at a time. Any other outcome is an
+// *APIError.
 func (g *GitHub) do(ctx context.Context, method, path string, in, out any) error {
 	tok, err := g.Token()
 	if err != nil {
@@ -110,18 +169,30 @@ func (g *GitHub) do(ctx context.Context, method, path string, in, out any) error
 		return maybe(&APIError{What: "unreachable", Detail: method + " " + path + ": " + err.Error()})
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIBody))
-	if err != nil {
-		return maybe(&APIError{What: "unreachable", Detail: method + " " + path + ": " + err.Error()})
-	}
 	if resp.StatusCode/100 == 2 {
 		if out == nil {
 			return nil
 		}
-		if err := json.Unmarshal(b, out); err != nil {
-			return maybe(&APIError{What: "other", Detail: method + " " + path + ": a 2xx reply that is not JSON"})
+		c := &capped{body: resp.Body}
+		c.dec = json.NewDecoder(c)
+		if p, ok := out.(*page); ok {
+			err = p.read(c.dec)
+		} else {
+			err = c.dec.Decode(out)
 		}
-		return nil
+		switch {
+		case err == nil:
+			return nil
+		case c.err != nil:
+			return maybe(&APIError{What: "unreachable", Detail: method + " " + path + ": " + c.err.Error()})
+		case errors.Is(err, errTooLarge):
+			return maybe(&APIError{What: "other", Detail: method + " " + path + ": " + err.Error()})
+		}
+		return maybe(&APIError{What: "other", Detail: method + " " + path + ": a 2xx reply that is not JSON"})
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIBody))
+	if err != nil {
+		return maybe(&APIError{What: "unreachable", Detail: method + " " + path + ": " + err.Error()})
 	}
 	e := apiError(method+" "+path, resp, b)
 	if resp.StatusCode >= 500 {
@@ -233,49 +304,32 @@ const maxPages = 50
 // FindComment lists issue n's comments since since, every page (§5.3 step 2), and returns the token user's comment
 // that ends with id's marker.
 func (g *GitHub) FindComment(ctx context.Context, owner, repo string, n int64, since time.Time, id string) (Item, bool, error) {
-	login, err := g.Login(ctx)
-	if err != nil {
-		return Item{}, false, err
-	}
-	q := url.Values{"since": {since.UTC().Format(time.RFC3339)}, "per_page": {"100"}}
-	for page := 1; page <= maxPages; page++ {
-		q.Set("page", strconv.Itoa(page))
-		var l []Item
-		if err := g.do(ctx, http.MethodGet, "/repos/"+owner+"/"+repo+"/issues/"+strconv.FormatInt(n, 10)+"/comments?"+q.Encode(), nil, &l); err != nil {
-			return Item{}, false, err
-		}
-		for _, it := range l {
-			if mine(it, login, id) {
-				return it, true, nil
-			}
-		}
-		if len(l) < 100 {
-			break
-		}
-	}
-	return Item{}, false, nil
+	return g.find(ctx, "/repos/"+owner+"/"+repo+"/issues/"+strconv.FormatInt(n, 10)+"/comments", url.Values{"since": {since.UTC().Format(time.RFC3339)}}, id)
 }
 
 // FindPR lists the pull requests from head to base in every state (§5.3 step 2) and returns the token user's that
 // ends with id's marker.
 func (g *GitHub) FindPR(ctx context.Context, owner, repo, head, base, id string) (Item, bool, error) {
+	return g.find(ctx, "/repos/"+owner+"/"+repo+"/pulls", url.Values{"head": {owner + ":" + head}, "base": {base}, "state": {"all"}}, id)
+}
+
+// find lists path with q, 100 items a page up to maxPages, and returns the token user's item that ends with id's marker.
+func (g *GitHub) find(ctx context.Context, path string, q url.Values, id string) (Item, bool, error) {
 	login, err := g.Login(ctx)
 	if err != nil {
 		return Item{}, false, err
 	}
-	q := url.Values{"head": {owner + ":" + head}, "base": {base}, "state": {"all"}, "per_page": {"100"}}
-	for page := 1; page <= maxPages; page++ {
-		q.Set("page", strconv.Itoa(page))
-		var l []Item
-		if err := g.do(ctx, http.MethodGet, "/repos/"+owner+"/"+repo+"/pulls?"+q.Encode(), nil, &l); err != nil {
+	q.Set("per_page", "100")
+	for n := 1; n <= maxPages; n++ {
+		q.Set("page", strconv.Itoa(n))
+		p := &page{match: func(it Item) bool { return mine(it, login, id) }}
+		if err := g.do(ctx, http.MethodGet, path+"?"+q.Encode(), nil, p); err != nil {
 			return Item{}, false, err
 		}
-		for _, it := range l {
-			if mine(it, login, id) {
-				return it, true, nil
-			}
+		if p.found {
+			return p.it, true, nil
 		}
-		if len(l) < 100 {
+		if p.n < 100 {
 			break
 		}
 	}

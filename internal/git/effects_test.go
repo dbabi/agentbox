@@ -121,6 +121,36 @@ func TestGitHubClient(t *testing.T) {
 	if _, found, _ := g.FindComment(ctx, "acme", "app", 7, time.Now(), ids.New(ids.Pending)); found {
 		t.Fatal("an unmarked op was found")
 	}
+	// a page over 8 MiB reads, one item at a time: the marked comment is its last of 100 (F2.31)
+	for i := range 100 {
+		it := Item{ID: int64(i), Body: strings.Repeat("x", 90<<10)}
+		it.User.Login = "bot"
+		if i == 99 {
+			it.Body += Marker(id)
+		}
+		f.comments[8] = append(f.comments[8], it)
+	}
+	if it, found, err := g.FindComment(ctx, "acme", "app", 8, time.Now(), id); err != nil || !found || it.ID != 99 {
+		t.Fatalf("find comment on a 9 MiB page: %d %v %v", it.ID, found, err)
+	}
+	// one item, or a whole reply, over 8 MiB is too large, never cut short; a POST's may have been stored
+	f.comments[9] = []Item{{ID: 1, Body: strings.Repeat("x", 9<<20)}}
+	f.fail = func(r *http.Request) (int, string) {
+		if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/comments") {
+			return 0, ""
+		}
+		return 200, `{"node_id":"R_1","visibility":"private","body":"` + strings.Repeat("x", 9<<20) + `"}`
+	}
+	_, _, err1 := g.FindComment(ctx, "acme", "app", 9, time.Now(), id)
+	_, err2 := g.Repo(ctx, "acme", "app")
+	_, err3 := g.Comment(ctx, "acme", "app", 9, "b")
+	for i, err := range []error{err1, err2, err3} {
+		var ae *APIError
+		if !errors.As(err, &ae) || ae.What != "other" || !strings.Contains(ae.Detail, "too large") || ae.Unknown != (i == 2) {
+			t.Errorf("a reply over 8 MiB, %d: %+v", i, err)
+		}
+	}
+	f.fail = nil
 	for _, c := range []struct {
 		st   int
 		body string

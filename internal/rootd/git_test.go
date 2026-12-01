@@ -694,6 +694,34 @@ func TestRemoteSet(t *testing.T) {
 	if _, ok := g.s.remote("up", "other"); ok {
 		t.Fatal("another agent reads the row")
 	}
+	// two agents' remote.set calls for one new id race (F2.39): codex's lands while claude's asks GitHub, so claude's
+	// write must fail, and codex's row keep its own repo
+	if _, err := accounts.Add(g.s.db, "codex", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	raced := false
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "remote.lookup" && !raced {
+			raced = true
+			if r := set(map[string]any{"id": "new", "agent": "codex", "project": "cx", "url": "https://github.com/codex/cx"}); r["ok"] != true {
+				t.Errorf("codex's remote.set: %v", r)
+			}
+		}
+		return g.fakeGit(m)
+	}
+	if r := set(map[string]any{"id": "new", "agent": "claude", "project": "web", "url": "https://github.com/acme/web"}); r["ok"] == true {
+		t.Errorf("claude's remote.set wrote codex's row: %v", r)
+	}
+	if rr, ok := g.s.remote("new", "codex"); !ok || rr.URL != "https://github.com/codex/cx" || rr.Project != "cx" {
+		t.Errorf("codex's row after the race: %+v %v", rr, ok)
+	}
+	// the owner still replaces its own row
+	if r := set(map[string]any{"id": "new", "agent": "codex", "project": "cy", "url": "https://github.com/codex/cy"}); r["ok"] != true {
+		t.Errorf("codex replacing its own row: %v", r)
+	}
+	if rr, _ := g.s.remote("new", "codex"); rr.URL != "https://github.com/codex/cy" || rr.Project != "cy" {
+		t.Errorf("codex's replaced row: %+v", rr)
+	}
 }
 
 var _ = git.Bound{}

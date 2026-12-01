@@ -477,7 +477,7 @@ Its phases:
 |---|---|---|
 | LLM API keys (brokered, default) | `agentbox-keys` only. Tasks get `ANTHROPIC_BASE_URL=http://127.0.0.1:8081/anthropic` with a placeholder key, and Codex gets `model_providers.agentbox.base_url=…/openai/v1`. | all tasks |
 | Subscription OAuth | `session-home` only | interactive sessions only (`taskrun` refuses it). Workspace hooks, MCP servers and git hooks never run in attach (§4.2). A session can't persist this token into memory as a readable fact: session `memory.write` is quarantined (§8), so no later task reads it, and a human sees it at review. |
-| GitHub token | `agentbox-git` only: a fine-grained token (or a GitHub App installation) scoped to exactly the repos in `remotes` | `gh.*` registry ops and git transport. **No PAT or GitHub credential in any task.** `github-mcp-server` is not bundled. |
+| GitHub token | `agentbox-git` only: a fine-grained personal access token scoped to exactly the repos in `remotes`. A classic one also works, with a broader scope. Not a GitHub App installation token: it expires after 1 h, `secret.set` stores one static value, and it can't call `GET /user`, which §5.3 step 3 needs, so `secret.set` refuses a `ghs_` value | `gh.*` registry ops and git transport. **No PAT or GitHub credential in any task.** `github-mcp-server` is not bundled. |
 
 ## 5. Control plane
 ### 5.1 Operation registry
@@ -625,7 +625,7 @@ The table below is generated from the registry. Defaults equal the floor; Cedar 
 - **Remote re-check:** at execution, `agentbox-git` reads the repo through GitHub REST (`GET /repos/{owner}/{repo}`). If `node_id` or `visibility` differs from the bound row, the op is refused.
 - **`gh.*` writes are at-most-once.** GitHub has no idempotency key for these endpoints. So rootd makes each effect findable:
   1. At bind time, rootd rejects any body that already contains `agentbox-op:`. Then it appends `\n<!-- agentbox-op:<op-id> -->` to the body, before JCS canonicalization.
-  2. On INTENT without RESULT, the git service lists candidates: comments via `GET /repos/{o}/{r}/issues/{n}/comments?since=<INTENT time − 60 s>&per_page=100`, all pages; PRs via `GET /repos/{o}/{r}/pulls?head=<owner>:<ref>&base=<base>&state=all`.
+  2. On INTENT without RESULT, the git service lists candidates: comments via `GET /repos/{o}/{r}/issues/{n}/comments?since=<INTENT time − 60 s>&per_page=100`; PRs via `GET /repos/{o}/{r}/pulls?head=<owner>:<ref>&base=<base>&state=all&per_page=100`. It reads up to 50 pages, each one item at a time, at most 8 MiB an item, so a page of any size reads; a reply or an item over 8 MiB is `other` (#366).
   3. A candidate matches only if `user.login` is the git service token's login and the body ends with the marker.
   4. Match → RESULT with the URL. No match → list again after 30 s, because listings can lag. A listing GitHub refuses for good (a gone repo or item, a refused token: `not_found`, `other`) counts as no match. One that can't reach GitHub or is rate limited ends the try: the row stays `executing`, and the next approve or start tries again (each start tries every row once per pass, 61 passes at most, 10 s apart).
   5. Still no match → `indeterminate`, plus a new pending P with a fresh nonce, the same marker and the task's taint epochs as they are then. A task that ended other than `completed` gets no new P. It is never re-run automatically.
