@@ -35,7 +35,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 3. **Agents never mutate the running OS.** Changes are built offline into a new generation and committed only after a health check.
 4. **rootd executes only the stored operation a human signed**, bound to its immutable inputs and re-checked at execution.
 5. **Taint is sticky.** Only a human clears it, after reviewing the diff, with control files called out first.
-6. **Nothing persists between tasks** except the sticky-tainted workspace, and each agent's read-only Go module cache. Only the proxy writes the cache, with public module files that the Go checksum database binds to their version, and a task can read it only once it is tainted.
+6. **Nothing persists between tasks** except the sticky-tainted workspace, each agent's git repos on the box, whose tainted branches taint every later task that reads them, and each agent's read-only Go module cache. Only the proxy writes the cache, with public module files that the Go checksum database binds to their version, and a task can read it only once it is tainted.
 7. **The seed and logs contain no plaintext secrets.** The seed holds the admin password hash (yescrypt, e.g. from `mkpasswd -m yescrypt`, or sha512-crypt with 100000+ rounds): keep it private. The LUKS key exists only in installer tmpfs and in `recovery.bin`, encrypted to the owner's offline RSA key.
 
 ## Accepted residuals (v1)
@@ -46,7 +46,8 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | An attacker who stays on your LAN with physical access (`tpm2+tang`) | |
 | Boot-chain package updates aren't A/B | |
 | A signed but malicious package in an approved closure runs as root at the trial boot: it can read the LUKS key and rewrite `/bootpart` and the ESP (A/B fallback covers crashes, not hostile code) | v2: UKI + PCR 11 measured trial boot |
-| CDN fronting, and write-capable hosts you allowlist | |
+| CDN fronting, write-capable hosts you allowlist, and deputy hosts you allowlist: an agent with `proxy.golang.org` or `sum.golang.org` can send data out in module paths, tainted or not | v2: a GET-only package broker that still taints and takes registry and GitHub hosts off CONNECT lists; a private module proxy as the Go cache upstream |
+| Each agent's Go module cache outlives its tasks: a tainted task can see which public module versions it holds, until the next clear. A task that turns Go's checksum checks off (`GOSUMDB=off`, `GONOSUMDB`) trusts a compromised proxy's `.mod` and `.zip` bytes | v2: a clean path for lockfile-pinned files once workspace taint is narrower |
 | Root tampering with on-box audit | Ship audit off-box |
 | Misleading phone page for *reversible* ops | |
 | Model labels can bias a reviewer (bounded: P's deterministic rendering always comes first, §5.5) | |
@@ -72,7 +73,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | The per-task canary is a detection aid: a task can send it out encoded in a way the scan doesn't cover, or through a proxy tunnel. In a model request it only alerts, and the request still reaches the vendor. Bus messages and memory writes aren't scanned for it yet. A credential pattern in a push only alerts | Issue #292: bus and memory refuse it (milestone 8) |
 | In `none` mode, the host key that encrypts the brokers' credentials (the LLM API keys and the GitHub token) sits on the same unencrypted disk | Use a `tpm2` mode |
 | Since systemd 259, any privileged local service can answer lookups for systemd-resolved through a resolve hook socket. rootd refuses hook answers for the brokers, but other programs on the box still take them, and nothing alerts on a new hook | Issue #297: fwcheck alerts on an unexpected hook socket |
-| The keys broker's own refusals go only to its journal: they leave no DENY record, so the audit log has no entry for a keys denial id. The git service sends one DENY per task, code and kind a minute. A repeat in that minute carries that record's id, but nothing counts the repeats, and a flood has no cap | Issue #428: keys and git on the proxy's DENY sender |
+| The keys broker's own refusals go only to its journal: they leave no DENY record, so the audit log has no entry for a keys denial id. The git service sends one DENY per task, code and kind a minute. A repeat in that minute carries that record's id, but nothing counts the repeats, and a flood has no cap. The admission caps of the gate, keys and git task sockets (`CAP_REACHED` for too many connections, or a request head or line past its size or time cap) also refuse in the journal only | Issue #428: keys and git on the proxy's DENY sender; issue #457: the admission caps too |
 | Jev egress when enabled | |
 | Approximate metering for subscription sessions | |
 | Until `osbuild-fetch@` lands, `agentbox os plan` runs apt as root on the host; apt's update hooks are cleared, but `apt-get update` and download output, and a closure-mismatch error, reach the admin's terminal raw (the approval listing quotes every origin) | Weeks 11–12: `osbuild-fetch@` |
@@ -90,6 +91,6 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | The test VM's network (`hack/vmnet`) still reaches the Mac's LAN | It reaches the Mac's `127.0.0.1` only on the Tang and release-serve ports, and for one boot on the port of a broker gate's test upstream. `gate.sh` checks that a loopback listener with no forward sees nothing, even from frames that root in the VM writes by hand. |
 | The arm64 VM has no hardware watchdog | arm64 tests softdog only; the i6300esb path runs on amd64. Watchdog detection on real x86 hardware is unit-tested only (the old-PC gate checks it). |
 | The milestone 4 gates use stand-in brokers | Broker restart, outage and retry checks run against stubs that bind the same per-task sockets. |
-| The milestone 5 gates use stand-in upstreams | The LLM vendors, GitHub, the npm and PyPI registries and the Go module proxy are test servers on the Mac or in the VM, reached through a NAT rule of the gate's own. No gate used a real API key or GitHub token, or reached a public service. The local model behind the keys broker is a stand-in too. |
+| The milestone 5 gates use stand-in upstreams | The LLM vendors, GitHub, the npm and PyPI registries and the Go module proxy are test servers: on the Mac, reached through a NAT rule of the gate's own, or in the VM behind a test router for the dialing gate. No VM gate used a real API key or GitHub token, or reached a public service. Only the `gofacts` CI job reaches the real `proxy.golang.org`, from a GitHub runner, not from a box. The local model behind the keys broker is a stand-in too. |
 | A skill's frontmatter hook needs a model reply to fire | The tasks gate checks only the setting that turns hooks off. |
 | HVF guests stop while the Mac sleeps | Long gates need AC power and an open lid; `vm.sh` does not count sleep against the install timeout. |

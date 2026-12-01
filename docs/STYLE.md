@@ -57,7 +57,7 @@ Wiki pages link to each other by file name, for example `[Roadmap](Roadmap.md)`.
 
 ## How it is checked
 
-`hack/docs-lint.sh` runs in CI. It fails on known planning jargon, evidence outside `Testing-and-Gates.md`, private paths and keys, relative links that do not resolve, and a count of top-level tests and fuzz tests that does not match the code.
+`hack/docs-lint.sh` runs in CI. It fails on known planning jargon, evidence outside `Testing-and-Gates.md`, private paths and keys, relative links that do not resolve, a count of top-level tests and fuzz tests that does not match the code, and a package with tests that has no row in the unit-test table of `Testing-and-Gates.md`.
 It is a regression guard, not a judge of prose. People (and the docs-review skill in `.claude/skills/docs-review/`) check claims, relevance and wording.
 
 ## Review checklist

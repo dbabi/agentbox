@@ -23,7 +23,7 @@ Website: https://dbabi.github.io/agentbox-web/. It is also a terminal app, and i
 
 agentbox aims to be an OS where AI agents can work safely. The design rests on four rules. Three are built today:
 
-- **No credentials in tasks (built).** LLM API keys stay in the keys broker, and the GitHub token in the git service. A task holds only a fake key, and sending it out raises an alert.
+- **No credentials in tasks (built).** LLM API keys stay in the keys broker, and the GitHub token in the git service. A task holds only a fake key. Sending it in a model request, a push or a GitHub write raises an alert. Nothing scans what a task sends through the egress proxy.
 - **No network for agents (built).** Each task runs in a disposable container with no network. Traffic leaves only through the brokers: the egress proxy, the keys broker and the git service.
 - **A human signs risky actions (designed).** The box will run a risky operation only after you sign it. The signature will cover its exact inputs, such as commit IDs and package hashes. Until then, each write to GitHub waits for an admin's approval on the box.
 - **OS changes fall back on failure (built).** An OS change builds offline into a new generation. The box keeps it only if it boots healthy. Otherwise it boots the last good generation.
@@ -268,7 +268,7 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 +------------------------------------------------------------------+
 ```
 
-All agentbox services are subcommands of one Go binary, `agentbox`. Today it prepares installs, manages OS generations, checks audit logs, checks agent requests and runs task containers. The [Architecture][arch] page walks through the design part by part.
+All agentbox services are subcommands of one Go binary, `agentbox`. Today it prepares installs, manages OS generations, checks audit logs, checks agent requests, and runs task containers and the brokers. The [Architecture][arch] page walks through the design part by part.
 
 ## Security model
 
@@ -281,7 +281,7 @@ The design treats prompt injection as the most likely attack. It also plans for 
 | 3. Agents never change the running OS. Changes build offline into a new generation, which commits only after a health check. | Generations built and tested. The agent side is designed. |
 | 4. Privileged operations run only with the exact inputs a human signed. | Designed |
 | 5. Taint is sticky. Work that touched untrusted content stays marked until a human clears it. | Partly built. A tainted task taints its workspace, and the next task there starts tainted. Every connection through the egress proxy taints its task, and so do a use of the Go module cache and a model request that uses a vendor web tool. A tainted task's push taints the branches it updates, and a merge carries that taint into `main`. |
-| 6. Nothing persists between tasks except the tainted workspace. | Built and tested. The one other store that outlives a task is each agent's Go module cache. Tasks can't write it, it holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
+| 6. Nothing persists between tasks except the tainted workspace. | Built and tested. Two more stores outlive a task. Each agent's git repos on the box keep what its tasks push, and taint follows their branches. Each agent's Go module cache is read-only to tasks. It holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
 | 7. The seed and logs hold no plaintext secrets. | Built and tested |
 
 Known limits of what is built today:
@@ -305,7 +305,7 @@ agentbox is built in milestones, in this order. Each one ends with tests that mu
 2. **Firewall and audit log: done.** Outbound limits for agentbox services, an audit log you can verify, disk limits and local notifications. Tested in VMs only.
 3. **Checks for agent requests: in progress.** Built and tested in VMs. Each agent request is checked against one list of allowed operations before anything privileged runs. A 24-hour fuzz run is the last step.
 4. **Isolated tasks: done.** Agent accounts, one disposable container per task with no network, and interactive sessions. Tested in VMs only.
-5. **Brokers: in progress.** The egress proxy, the keys broker and the git service are built, and their tests passed in VMs against stand-ins. They connect only to addresses the root daemon checked. LLM API keys stay outside tasks, in the keys broker, and the GitHub token in the git service. The proxy also keeps a read-only Go module cache for each agent. Left: a 24-hour fuzz run of the brokers' parsers, and runs with a real LLM API key, a real GitHub token and the public registries, which wait on the owner.
+5. **Brokers: in progress.** The egress proxy, the keys broker and the git service are built, and their tests passed in VMs against stand-ins. They connect only to addresses the root daemon checked. LLM API keys stay outside tasks, in the keys broker, and the GitHub token in the git service. The proxy also keeps a read-only Go module cache for each agent. Left: a 24-hour fuzz run of the brokers' parsers, and runs with a real LLM API key, a real GitHub token and the public registries, which wait on the owner. The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) hold the rest. Among them, the Go module cache stores nothing from the real Go module proxy yet (issue #445).
 6. **Signed approvals: planned.** Risky actions will need your SSH signature. A phone passkey will cover low-risk requests.
 7. **Apps and OS updates by agents: planned.** Agents will request app installs, file changes and package updates. OS changes will build offline into new generations.
 8. **Agent bus and shared memory: planned.** Tasks will hand work to each other. Facts from untrusted sources will stay marked.

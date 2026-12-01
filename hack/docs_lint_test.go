@@ -202,6 +202,55 @@ func TestDocsLintTestCount(t *testing.T) {
 	}
 }
 
+// TestDocsLintUnitRows: on a page with a "## Unit tests" section, every package that go test finds a test in has a row
+// in the first column of its table, so a new package can't go unlisted in Testing and Gates (#456). testdata, vendor,
+// dot and underscore dirs don't count, and neither does a name outside that column, in a code block or outside the
+// section. A page with no such section is not checked.
+func TestDocsLintUnitRows(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	src, err := os.ReadFile("docs-lint.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	for f, b := range map[string]string{
+		"hack/docs-lint.sh":    string(src),
+		"a/a_test.go":          "package a\n",
+		"a/b/b_test.go":        "package b\n",
+		"c/c.go":               "package c\n",
+		"a/testdata/x_test.go": "package x\n",
+		"a/.hidden/x_test.go":  "package x\n",
+		"a/_skip/x_test.go":    "package x\n",
+		"vendor/v/x_test.go":   "package v\n",
+	} {
+		os.MkdirAll(filepath.Join(root, filepath.Dir(f)), 0o755)
+		if err := os.WriteFile(filepath.Join(root, f), []byte(b), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := filepath.Join(root, "docs/wiki/Testing-and-Gates.md")
+	os.MkdirAll(filepath.Dir(page), 0o755)
+	head := "# Testing\n\n## Unit tests\n\n| Package | Its tests check |\n|---|---|\n"
+	for _, c := range []struct{ text, want string }{
+		{head + "| `a`, `a/b` | both |\n", ""},
+		{head + "| `a` | one |\n", page + ": unit-row a/b"},
+		{head + "| `a` | names `a/b` in the second column |\n", page + ": unit-row a/b"},
+		{head + "| `a` | one |\n```\n| `a/b` | in a code block |\n```\n", page + ": unit-row a/b"},
+		{head + "| `a` | one |\n\n## Fuzz tests\n\n| `a/b` | another table |\n", page + ": unit-row a/b"},
+		{"# Testing\n\n| `a`, `a/b` | before the section |\n\n## Unit tests\n", page + ": unit-row a\n" + page + ": unit-row a/b"},
+		{"# Testing\n\nNo unit test section.\n", ""},
+	} {
+		os.WriteFile(page, []byte(c.text), 0o644)
+		out, err := exec.Command(dash, filepath.Join(root, "hack/docs-lint.sh"), page).Output()
+		if got := strings.TrimSpace(string(out)); got != c.want || (err == nil) != (c.want == "") {
+			t.Errorf("%q: %v, findings %q; want %q", c.text, err, got, c.want)
+		}
+	}
+}
+
 // TestDocsLintRepo: the docs in this checkout pass.
 func TestDocsLintRepo(t *testing.T) {
 	if got := runDocsLint(t); got != nil {

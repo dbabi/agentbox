@@ -11,7 +11,7 @@ No. It is early alpha. Do not use it for production, or for data you cannot affo
 At the time of writing:
 
 - Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (a firewall, an audit daemon and a root daemon), agent accounts and task containers. Milestone 3, the request checks, waits for its 24-hour fuzz run.
-- Milestone 5, the brokers, is built and its VM tests passed against stand-ins. It waits for its 24-hour fuzz run and for runs with a real API key and a real GitHub token.
+- Milestone 5, the brokers, is built and its VM tests passed against stand-ins. It waits for its 24-hour fuzz run, for runs with a real API key and a real GitHub token, and for fixes in its [open issues](https://github.com/dbabi/agentbox/milestone/5).
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key.
 - It has run only in QEMU virtual machines. No real hardware has run it.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed and Tailscale traffic (everything on `tailscale0`, and UDP port 41641 from any address). By default the SSH ranges are the private LAN ranges, `100.64.0.0/10` (Tailscale's range) and IPv6 link-local. [Security Model](Security-Model.md) lists the other exceptions.
@@ -20,15 +20,15 @@ At the time of writing:
 
 ### Which agents run in it?
 
-None yet. Tasks can start an agent CLI, but no task can reach a model until the brokers are built.
+None yet for real work. A task reaches a model only through the keys broker. That path has run only against a stand-in for the vendors, never with a real API key.
 
-Tasks run two agent CLIs: Claude Code and Codex. opencode is not supported: its current release can't stop a workspace plugin from running. The plan for running them:
+Tasks run two agent CLIs: Claude Code and Codex. opencode is not supported: its current release can't stop a workspace plugin from running. How they run:
 
 - Each task runs in its own disposable podman container. The container has no network and a temporary home directory. This part is built.
-- No credential exists inside a task. Broker services outside the container hold the LLM API keys and the GitHub token.
-- Every action that touches the host, secrets, the network, other agents or shared memory is a typed operation. Policy checks it, and the audit log records it. Risky operations wait for your approval.
+- No credential exists inside a task. Broker services outside the container hold the LLM API keys and the GitHub token. This part is built.
+- Each write to GitHub is a typed operation that waits for your approval on the box, and the audit log records it. This part is built. In the design, every action that touches the host, secrets, the network, other agents or shared memory is such an operation, and policy checks each one.
 
-The rest comes in milestones 5 to 8 (see [Roadmap](Roadmap.md)). Milestones 2 to 4 built what it relies on: the firewall, the audit daemon, the root daemon's resolver, the request checks and the task containers.
+Policy and signed approvals come in milestone 6, and the agent bus and shared memory in milestone 8 (see [Roadmap](Roadmap.md)). Milestones 2 to 5 built what they rely on: the firewall, the audit daemon, the root daemon's resolver, the request checks, the task containers and the brokers.
 
 ### Can tasks use my Claude or ChatGPT subscription?
 
@@ -126,17 +126,18 @@ So far, agentbox has run only in QEMU VMs: on an Apple Silicon Mac, and under KV
 
 ### Does it need the internet?
 
-Yes, for the install and for package changes. The first boot also needs your release URL. Apart from package changes and ntfy's link to `ntfy.sh`, agentbox itself needs no internet after first boot. No test has run a box offline yet.
+Yes, for the install and for package changes. The first boot also needs your release URL. After first boot, agentbox needs the internet for package changes, ntfy's link to `ntfy.sh`, and the hosts its brokers reach for tasks. No test has run a box offline yet.
 
 | When | What it must reach |
 |---|---|
 | Install | Wired Ethernet with DHCP, and HTTP access to the Ubuntu archive. At the time of writing (Ubuntu 26.04.1), the installer downloads from `archive.ubuntu.com` (or a country mirror it picks, such as `<country>.archive.ubuntu.com`) and `security.ubuntu.com`, on both amd64 and arm64. On arm64, agentbox's pre-install check also contacts `ports.ubuntu.com`. Several required packages are not on the ISO. If the archive does not answer when the install starts, the install stops before it writes to any disk (not yet tested in a VM). If the connection drops later, the install fails on a disk it has already wiped. |
 | First boot | The release URL from the seed, over HTTPS, and the Ubuntu archive: the release's `install.sh` installs the `ntfy` package. Firstboot retries 60 seconds after each failure, with no limit. |
 | After first boot | ntfy reaches `ntfy.sh` on port 443, for phone push. The firewall lets `_ntfy` reach only the addresses rootd resolved for that name. |
+| A task's work | The hosts you allow for the brokers: the LLM vendors for the keys broker, GitHub for the git service, and each agent's allowlisted hosts for the egress proxy. The firewall lets each broker reach only the addresses rootd resolved for its names. |
 | `agentbox os plan` | The Ubuntu archive, to download the packages for the change. `agentbox os apply` then installs them with no network. |
 | Disk unlock at each boot | `tpm2+tang`: the Tang server on your LAN. `tpm2` and `none`: nothing. |
 
 Two more points:
 
 - A new generation commits only if the box has an IPv4 default route. That is part of the health check.
-- Agent tasks get no network at all (built). In the design, brokers reach allowlisted hosts for them, so agents that use hosted LLM APIs will still need the internet.
+- Agent tasks get no network at all (built). The brokers reach allowlisted hosts for them (built), so agents that use hosted LLM APIs still need the internet.

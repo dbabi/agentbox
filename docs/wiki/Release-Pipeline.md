@@ -1,6 +1,6 @@
 The release pipeline packs the `agentbox` binary, its installer and its systemd units into one signed tarball. At first boot, the box downloads that release, checks it, and installs it.
 
-> **Early alpha. Not for production use.** agentbox runs no AI agents yet. It has run only in QEMU virtual machines, never on real hardware.
+> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet. It has run only in QEMU virtual machines, never on real hardware.
 
 The project signs its own releases and publishes them on GitHub. Do not install the only one so far, v0.1.0: [The release key](#the-release-key) says why. Until the next one, you build, sign and host your own release.
 

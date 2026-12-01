@@ -1,6 +1,6 @@
 This page takes you from a fresh Apple Silicon Mac to a passing install gate in a QEMU VM. Part 2 then shows a first install on a real PC with the zero-touch USB stick.
 
-> **Early alpha. Not for production use.** agentbox runs no AI agents yet: no task can reach a model. Today it is an installer and an OS layer: an unattended Ubuntu Server 26.04.1 install with optional disk encryption and btrfs A/B generations. It also has the first host services (a firewall, an audit daemon and a root daemon), the checks for agent requests, agent accounts and sealed task containers. It has been tested in QEMU VMs only. No real hardware has run it yet.
+> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Today it is an installer and an OS layer: an unattended Ubuntu Server 26.04.1 install with optional disk encryption and btrfs A/B generations. It also has the first host services (a firewall, an audit daemon and a root daemon), the checks for agent requests, agent accounts, sealed task containers, and the brokers: the egress proxy, the LLM keys broker and the git service. It has been tested in QEMU VMs only. No real hardware has run it yet.
 
 A *gate* is a test script. It installs agentbox in a VM, boots it, and checks the result. `hack/gate.sh none` is the shortest gate that installs a whole box. It installs with no disk encryption.
 
