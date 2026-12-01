@@ -26,8 +26,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/mod/sumdb"
-
 	"agentbox/internal/proxy"
 	"agentbox/internal/rootd/resolve"
 	"agentbox/internal/taskrun/gomodfilter"
@@ -39,7 +37,7 @@ const (
 	liveZipH1        = "h1:g61tztE5qeGQ89tm6NTjjM9VPIm088od1l6aSorWRWg="
 	liveModH1        = "h1:NqM8EUOU14njkJ3fqMW+pc6Ldnwhi/IjpwHt7yyuwOQ="
 	// a version the Go team took down from proxy.golang.org: a backdoored typosquat of github.com/boltdb/bolt
-	// (GO-2025-3451). TestLiveFacts checks that the signed checksum log holds it, so the proxy once served it.
+	// (GO-2025-3451). TestLiveFacts checks that sum.golang.org's log holds it, so the proxy once served it.
 	goneMod, goneVer = "github.com/boltdb-go/bolt", "v1.3.1"
 )
 
@@ -132,9 +130,10 @@ func (x *live) tunnel(ctx context.Context, task string) (*tls.Conn, error) {
 }
 
 // TestLiveFacts is A-G3's three facts about the live proxy.golang.org (#309 Gate item 1), through the proxy's CONNECT
-// tunnel, as the filter's live check makes it: a .zip answers 200, not a redirect; a version the Go team took down
-// answers 404 or 410 on .info; HTTP/2 works through the tunnel. If either of the first two fails, rootd must stop
-// setting the filter GOPROXY (ARCHITECTURE.md §6.2).
+// tunnel, as the filter's live check makes it: a .zip answers 200, not a redirect; HTTP/2 works through the tunnel;
+// a version the Go team took down never answers 200 on .info, the one answer that passes the live check (ARCHITECTURE.md
+// §6.2). It answers 403 for a module the proxy holds to be malicious; 404 or 410 would refuse it too. If the .zip or the
+// takedown fact fails, rootd must stop setting the filter GOPROXY.
 func TestLiveFacts(t *testing.T) {
 	x := newLive(t)
 	var alpn []string
@@ -149,29 +148,30 @@ func TestLiveFacts(t *testing.T) {
 			return tc, err
 		}}
 	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	get := func(f gomodfilter.File) (*http.Response, []byte) {
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := &http.Client{Transport: tr, CheckRedirect: noRedirect}
+	get := func(c *http.Client, url string) (*http.Response, []byte) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+Upstream+f.Escaped(), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp, err := client.Do(req)
+		resp, err := c.Do(req)
 		if err != nil {
-			t.Fatalf("GET %s: %v", f.Escaped(), err)
+			t.Fatalf("GET %s: %v", url, err)
 		}
 		defer resp.Body.Close()
 		b, err := io.ReadAll(resp.Body)
 		if err != nil {
-			t.Fatalf("GET %s: %v", f.Escaped(), err)
+			t.Fatalf("GET %s: %v", url, err)
 		}
 		return resp, b
 	}
 
 	zip := gomodfilter.File{Path: liveMod, Version: liveVer, Ext: "zip"}
-	resp, b := get(zip)
+	resp, b := get(client, "https://"+Upstream+zip.Escaped())
 	t.Logf("gofacts: %s: %s over %s, %d bytes, Location %q", zip.Key(), resp.Status, resp.Proto, len(b), resp.Header.Get("Location"))
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Location") != "" {
 		t.Errorf("a .zip answers %s with Location %q, want 200 and no redirect", resp.Status, resp.Header.Get("Location"))
@@ -184,59 +184,19 @@ func TestLiveFacts(t *testing.T) {
 		t.Errorf("HTTP/2 through the tunnel: %s, ALPN %q", resp.Proto, protos)
 	}
 
-	// PROBE (temporary): what the live service answers on its checksum database paths
-	probe := func(c *http.Client, u string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		resp, err := c.Do(req)
-		if err != nil {
-			t.Logf("probe: %s: %v", u, err)
-			return
-		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
-		t.Logf("probe: %s: %s %s %v %.300q", u, resp.Proto, resp.Status, resp.Header, b)
-	}
-	h1 := &http.Client{Transport: &http.Transport{ForceAttemptHTTP2: false, MaxConnsPerHost: 1,
-		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			c := x.sock("T9")
-			io.WriteString(c, "CONNECT "+Upstream+":443 HTTP/1.1\r\nHost: "+Upstream+":443\r\n\r\n")
-			if _, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect}); err != nil {
-				return nil, err
-			}
-			tc := tls.Client(c, &tls.Config{ServerName: Upstream, NextProtos: []string{"http/1.1"}})
-			return tc, tc.HandshakeContext(ctx)
-		}}}
-	for _, p := range []string{"/sumdb/sum.golang.org/supported", "/sumdb/sum.golang.org/latest",
-		"/sumdb/sum.golang.org/lookup/golang.org/x/text@v0.3.0", "/sumdb/sum.golang.org/tile/8/0/000",
-		"/sumdb/sum.golang.org/lookup/github.com/spf13/cobra@v1.8.0", "/golang.org/x/text/@v/v0.3.0.info",
-		"/github.com/boltdb-go/bolt/@v/v1.3.1.mod", "/github.com/boltdb-go/bolt/@v/list"} {
-		probe(client, "https://"+Upstream+p)
-	}
-	probe(h1, "https://"+Upstream+"/sumdb/sum.golang.org/lookup/golang.org/x/text@v0.3.0")
-	for _, u := range []string{"https://sum.golang.org/lookup/golang.org/x/text@v0.3.0", "https://sum.golang.org/latest",
-		"https://sum.golang.org/lookup/github.com/boltdb-go/bolt@v1.3.1"} {
-		probe(http.DefaultClient, u)
-	}
-
 	gone := gomodfilter.File{Path: goneMod, Version: goneVer, Ext: "info"}
-	resp, b = get(gone)
+	resp, b = get(client, "https://"+Upstream+gone.Escaped())
 	t.Logf("gofacts: %s, taken down: %s %.200q", gone.Key(), resp.Status, bytes.TrimSpace(b))
-	if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusGone {
-		t.Errorf("a version the Go team took down answers %s on .info, want 404 or 410", resp.Status)
+	if !slices.Contains([]int{http.StatusForbidden, http.StatusNotFound, http.StatusGone}, resp.StatusCode) {
+		t.Errorf("a version the Go team took down answers %s on .info, want 403, 404 or 410", resp.Status)
 	}
-	// the cache's own checksum database client, with the pinned key: the log holds the version, so it was published
-	s, err := x.c.store("go1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	lines, err := sumdb.NewClient(&sumOps{s: s, key: SumKey, ctx: ctx, client: client}).Lookup(goneMod, goneVer)
-	t.Logf("gofacts: the checksum log holds %s@%s: %q, %v", goneMod, goneVer, lines, err)
-	if err != nil || len(lines) == 0 {
-		t.Errorf("the signed checksum log does not hold %s@%s, so it proves no takedown: %v", goneMod, goneVer, err)
+	// sum.golang.org's log holds the version, so the proxy once served it: it was taken down, not never published.
+	// Asked directly: proxy.golang.org doesn't serve the checksum database (#445).
+	lookup := "https://sum.golang.org/lookup/" + goneMod + "@" + goneVer
+	resp, b = get(&http.Client{CheckRedirect: noRedirect}, lookup)
+	t.Logf("gofacts: %s: %s %.200q", lookup, resp.Status, b)
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(b, []byte("\n"+goneMod+" "+goneVer+" h1:")) {
+		t.Errorf("sum.golang.org's log does not hold %s@%s, so it proves no takedown", goneMod, goneVer)
 	}
 	if tunnels, dials := x.counts("T0"); tunnels == 0 || dials != 0 {
 		t.Errorf("%d tunnels and %d cache dials, want the tunnel only", tunnels, dials)
@@ -245,7 +205,8 @@ func TestLiveFacts(t *testing.T) {
 
 // TestLiveFill is #309 Gate item 2 outside the box: a Go task's first requests fill the agent's cache from the live
 // proxy.golang.org, checked against the pinned sum.golang.org key, and the next task gets the same bytes from the
-// store with no upstream request: its one tunnel is the filter's live check.
+// store with no upstream request: its one tunnel is the filter's live check. It fails until #445: the cache reads the
+// checksum database under proxy.golang.org/sumdb/, which the live service answers 404.
 func TestLiveFill(t *testing.T) {
 	x := newLive(t)
 	var first map[string][]byte
