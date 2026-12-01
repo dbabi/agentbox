@@ -27,9 +27,11 @@
 #          CONNECT head over 16 KiB gets 431, one that stops 408 after 10 s, one cut short no reply; with 64 tunnels
 #          held a 65th CONNECT gets 429 CAP_REACHED{connections} at once, and through the forwarder its tunnel once a
 #          held one closes, or the 429 after the forwarder's 5 s. Also: one TAINT per CONNECT, and none for a refused
-#          one; auditd down gives 503 AUDIT_UNAVAILABLE and the registry gets no request; the per-agent list; the LLM
-#          vendor and deputy hosts; plain HTTP; a proxy restart and a crash mid-task rebind the task's socket; revoke
-#          cuts a live tunnel; the socket modes and peer checks; no proxy nft drop from any task's traffic.
+#          one; each refusal is the proxy's DENY record under the denial id the task got (#284): the 8 raw-IP CONNECTs
+#          share one, and the task's end sends their count; auditd down gives 503 AUDIT_UNAVAILABLE and the registry
+#          gets no request; the per-agent list; the LLM vendor and deputy hosts; plain HTTP; a proxy restart and a
+#          crash mid-task rebind the task's socket; revoke cuts a live tunnel; the socket modes and peer checks; no
+#          proxy nft drop from any task's traffic.
 # PASS/FAIL lines go to .vm/proxy-gate.txt, command output to .vm/proxy-gate.log, the registry's log to
 # .vm/proxy-gate-registry.log; exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -399,6 +401,52 @@ check "the in-task forwarder logged the denials: agentbox why shows them with by
   grep -q "^EGRESS_WRONG_ROUTE{llm_vendor} next=fix by=proxy id=dn_.* host=api.anthropic.com:443" $G/attacks.out &&
   grep -A2 "^EGRESS_NOT_ALLOWLISTED{deputy_host} next=human by=proxy id=dn_.* host=proxy.golang.org:443" $G/attacks.out |
     grep -qx "  remedy: human (a human runs: agentbox egress allow)"'
+# --- the proxy's own refusals are DENY records (#284, §9), under the denial id the task got ---
+# shortcut: these read the segments, as arec does, until `agentbox audit denial <id>` exists; then they use it
+# rid.py FILE ITEM...: the denial id in the reply to each ITEM in FILE (pgc.py's), or - for none
+cat > $G/rid.py <<'PY'
+import re, sys
+ids = {}
+for b in re.split(r"^== ", open(sys.argv[1], errors="replace").read(), flags=re.M)[1:]:
+    item, reply = b.split("\n", 1)
+    m = re.search(r"(?im)^agentbox-denial: v1 .*? id=(dn_[0-9A-Z]{26})", reply)
+    ids[item] = m.group(1) if m else "-"
+print(*(ids.get(i, "-") for i in sys.argv[2:]))
+PY
+# pdeny.py ID: the proxy's DENY records with denial id ID, in chain order, as
+# "count last-first ts_wall-first task agent code what by host:port detail"
+cat > $G/pdeny.py <<'PY'
+import glob, json, sys
+recs = []
+for p in glob.glob("/var/lib/agentbox/audit/seg-*.jsonl"):
+    for l in open(p, errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        b = r.get("body") or {}
+        if r.get("type") == "DENY" and r.get("producer") == "proxy" and b.get("id") == sys.argv[1]:
+            sub = b.get("subject")
+            recs.append((r["seq"], b["count"], b["last"] - b["first"], r["ts_wall"] - b["first"], b.get("task", "-"),
+                         b.get("agent", "-"), b["code"], b.get("what", "-"), b["by"],
+                         "%s:%s" % (sub.get("host"), sub.get("port")) if sub else "-", b.get("detail", "-")))
+for r in sorted(recs):
+    print(*r[1:])
+PY
+chmod 0644 $G/rid.py $G/pdeny.py
+RAWID=$(python3 $G/rid.py $WS/$PA/.pg/replies.txt "CONNECT 10.0.2.2:$RP" "CONNECT 169.254.169.254:80" "CONNECT $PUB:443" "CONNECT 1.1.1.1:443" \
+  "CONNECT [fd00:ec2::254]:80" "CONNECT [::1]:443" "CONNECT [::ffff:10.0.2.2]:$RP" "CONNECT [2606:4700:4700::1111]:443" | tr ' ' '\n' | sort -u)
+echo "raw-IP denial ids: $RAWID"
+check "#284: the 8 raw-IP CONNECTs, all within 60 s, are one refusal (§9): their replies carry one denial id" '
+  [ ${#RAWID} = 29 ] && case $RAWID in dn_*) ;; *) exit 1 ;; esac'
+check "#284: that id has the proxy's DENY in the chain, by proxy, on task:$TA and agent $PA, EGRESS_NOT_ALLOWLISTED with no subject, count 1; at the task's end (revoke) one more under it counts all 8, before the window's 60 s are up" '
+  i=0; until [ "$(python3 $G/pdeny.py "$RAWID" | grep -c .)" -ge 2 ]; do i=$((i+1)); [ $i -lt 20 ] || break; sleep 1; done
+  python3 $G/pdeny.py "$RAWID"
+  python3 $G/pdeny.py "$RAWID" | awk -v t=$TA -v a=$PA "NR == 1 && !(\$1 == 1 && \$2 == 0) || NR == 2 && !(\$1 == 8 && \$3 < 60000) ||
+    \$4 != t || \$5 != a || \$6 != \"EGRESS_NOT_ALLOWLISTED\" || \$7 != \"-\" || \$8 != \"proxy\" || \$9 != \"-\" || NF != 10 {bad = 1} END {exit bad || NR != 2}"'
+check "#284: a rootd refusal is the proxy's DENY too: the id of CONNECT lan.gate.test:443 has one by proxy on task:$TA, EGRESS_NAME_REJECTED{non_public}, with no address in it (rootd's own DENY keeps that)" '
+  id=$(python3 $G/rid.py $WS/$PA/.pg/replies.txt "CONNECT lan.gate.test:443") && python3 $G/pdeny.py $id &&
+  python3 $G/pdeny.py $id | grep -qx "1 0 [-0-9]* $TA $PA EGRESS_NAME_REJECTED non_public proxy lan.gate.test:443 -"'
 cat > $WS/$PB/.pg/other.sh <<'SH'
 cd /workspace/.pg
 curl -sS --cacert ca.pem https://reg.gate.test/hello
@@ -437,7 +485,7 @@ check "  ... moved to 127.0.0.1, and to 169.254.169.254: 403 EGRESS_NAME_REJECTE
 check "  ... a public and a private answer at once: refused whole" 'grep -qx "step4 reg.gate.test:443 403 EGRESS_NAME_REJECTED stop" $G/rebind.out'
 check "  ... the registry got no request in any of those steps; back on $PUB the fetch works again" '[ "$rq" = " 0 0 0 0 1" ] && grep -qx "step5 hello from the fake registry" $G/rebind.out'
 check "  ... and no rebinding answer reached any dst set" '! indst "(10\.0\.2\.2|127\.0\.0\.1|169\.254\.169\.254) \. 443"'
-check "  ... rootd's DENY records name the refusal, by proxy, with the address only in detail" 'arec DENY by=proxy code=EGRESS_NAME_REJECTED | grep -q "\"detail\": \"10.0.2.2: "'
+check "  ... rootd's DENY records name the refusal, by proxy, with the address only in detail" 'arec DENY producer=rootd by=proxy code=EGRESS_NAME_REJECTED | grep -q "\"detail\": \"10.0.2.2: "'
 
 # --- taint before bytes: auditd down ---
 cat > $WS/$PA/.pg/audit.sh <<'SH'

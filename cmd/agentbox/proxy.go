@@ -31,8 +31,9 @@ const (
 // cmdProxy is agentbox-proxy.service (§2, §6.2): the CONNECT egress of every task, and the Go module cache behind each
 // task's proxy.sock. It installs the service btrfs seccomp filter first (§2 Common hardening). svc-proxy.sock comes
 // from its .socket unit; on rootd's register it binds the task's proxy.sock in the dir rootd made, on revoke it also
-// cancels the task's cache fills, and cache.purge{agent} empties that agent's store. At start it sweeps the stores and
-// rebinds rootd's live tasks, so a running task survives a proxy restart (§2.1).
+// cancels the task's cache fills and ends the task's DENY records (§9: its DENY_FLOOD), and cache.purge{agent} empties
+// that agent's store. At start it sweeps the stores and rebinds rootd's live tasks, so a running task survives a
+// proxy restart (§2.1).
 func cmdProxy(args []string) error {
 	if err := parse(flag.NewFlagSet("proxy", flag.ContinueOnError), args); err != nil {
 		return err
@@ -49,7 +50,9 @@ func cmdProxy(args []string) error {
 		return errors.New("proxy: want exactly the svc-proxy socket from systemd")
 	}
 	send := func(rec map[string]any) error { return audit.Send(proxyAuditSock, rec) }
-	s := &gate.Server{Dir: proxyDir, Name: "proxy", Conns: proxy.MaxConns, Busy: proxy.Busy,
+	deny := &audit.Coalescer{Send: send}
+	go deny.Run(context.Background())
+	s := &gate.Server{Dir: proxyDir, Name: "proxy", Conns: proxy.MaxConns,
 		AgentIDs: func(a string) (uint32, uint32, error) { return uidOf("ag-" + a) }}
 	key := gocache.SumKey
 	if k := os.Getenv("AGENTBOX_TEST_SUMDB"); k != "" { // a gate's fake checksum database; test VMs only
@@ -87,8 +90,9 @@ func cmdProxy(args []string) error {
 			return p
 		},
 	})
-	s.Conn = (&proxy.Server{Egress: resolve.EgressDir, Dial: proxy.Pinned(proxyResolveSock), Taint: send, Cache: cache}).Serve
-	s.Purge, s.Revoked = cache.Purge, cache.Revoke
+	ps := &proxy.Server{Egress: resolve.EgressDir, Dial: proxy.Pinned(proxyResolveSock), Taint: send, Cache: cache, Deny: deny.Deny}
+	s.Conn, s.Busy, s.Purge = ps.Serve, ps.Busy, cache.Purge
+	s.Revoked = func(task string) { cache.Revoke(task); deny.Flush(task) }
 	if err := cache.Open(cacheAgents()...); err != nil { // the start sweep
 		log.Printf("cache: %v", err)
 	}

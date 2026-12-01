@@ -1,0 +1,222 @@
+package audit
+
+import (
+	"context"
+	"log"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"agentbox/internal/ops"
+)
+
+// §9's DENY producer rule.
+const (
+	denyWindow = time.Minute // one record per refusal per window; a repeat in it gets the first one's id
+	denyCap    = 500         // records per group; past it, only DENY_FLOOD's count
+	denyQueue  = 1024        // records waiting for Run, a whole group's window ends among them; more are dropped
+)
+
+// Coalescer is a producer's DENY sender (ARCHITECTURE.md §9, #284). It sends one record per refusal per minute: a
+// repeat in that window gets the first one's id and sends nothing, and when the window ends one more record under
+// that id gives the count. A group, the records of one task by one enforcer, sends at most 500; past that it only
+// counts, and sends the count as one DENY_FLOOD{task, by, count} at Flush (the task's end) or at the end of each
+// Period. Records go out best-effort from Run's one goroutine, so a refusal never waits on auditd.
+//
+// shortcut: a refusal that races Flush, such as a CONNECT still dialing at its task's revoke, starts a group that
+// only a restart clears; drop a flushed task's late groups if revokes ever leave many.
+type Coalescer struct {
+	Send   func(rec map[string]any) error // one record on the producer's auditd socket; an error is only logged
+	Period time.Duration                  // how often every group's count ends; 0: only at Flush
+	Now    func() time.Time               // nil: time.Now
+
+	mu     sync.Mutex
+	q      chan map[string]any
+	wins   map[denyKey]*denyWin
+	groups map[denyGroup]*denyCount
+	period time.Time // the current period's start
+}
+
+// denyKey is a refusal but its id, detail and times: §9's (task, code, what, subject), and the enforcer, agent and op.
+type denyKey struct {
+	code, what, by, task, agent, op string
+	sub                             ops.Subject
+}
+
+type denyGroup struct{ task, by string }
+
+type denyCount struct{ sent, skipped int }
+
+type denyWin struct {
+	r           ops.DenyRecord
+	first, last time.Time
+}
+
+// Deny records one refusal and returns the id its reply carries: r.ID, or the id of the open window r repeats. r has
+// every field but count and times; a detail is cut to the sink's 1 KiB.
+func (c *Coalescer) Deny(r ops.DenyRecord) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.init()
+	now := c.now()
+	k := denyKey{code: r.Code, what: r.What, by: r.By, task: r.Task, agent: r.Agent, op: r.Op}
+	if r.Subject != nil {
+		k.sub = *r.Subject
+	}
+	if w := c.wins[k]; w != nil {
+		if now.Sub(w.first) < denyWindow {
+			w.r.Count++
+			w.last = now
+			return w.r.ID
+		}
+		c.end(k, w) // past its window, though Run's tick has not ended it yet
+	}
+	g := denyGroup{r.Task, r.By}
+	n := c.groups[g]
+	if n == nil {
+		n = &denyCount{}
+		c.groups[g] = n
+	}
+	if n.sent >= denyCap {
+		n.skipped++
+		return r.ID
+	}
+	n.sent++
+	r.Count, r.Detail = 1, cut(r.Detail, 1024)
+	w := &denyWin{r: r, first: now, last: now}
+	c.wins[k] = w
+	c.queue(w.record())
+	return r.ID
+}
+
+// Flush ends task's windows, sending each one's count, then its groups: one DENY_FLOOD per enforcer that skipped
+// records.
+func (c *Coalescer) Flush(task string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.init()
+	for k, w := range c.wins {
+		if k.task == task {
+			c.end(k, w)
+		}
+	}
+	for g := range c.groups {
+		if g.task == task {
+			c.flood(g)
+		}
+	}
+}
+
+// Run sends the queued records one at a time, and ends windows (and periods) every 10 s, until ctx ends.
+func (c *Coalescer) Run(ctx context.Context) {
+	c.mu.Lock()
+	c.init()
+	q := c.q
+	c.mu.Unlock()
+	t := time.NewTicker(denyWindow / 6)
+	defer t.Stop()
+	for {
+		select {
+		case rec := <-q:
+			if err := c.Send(rec); err != nil {
+				log.Printf("%s not audited: %v", rec["type"], err) // the producer's journal line stays
+			}
+		case <-t.C:
+			c.tick()
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// tick ends the windows a minute old and, at a Period's end, every group's count.
+func (c *Coalescer) tick() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.init()
+	now := c.now()
+	for k, w := range c.wins {
+		if now.Sub(w.first) >= denyWindow {
+			c.end(k, w)
+		}
+	}
+	if c.Period > 0 && now.Sub(c.period) >= c.Period {
+		for g := range c.groups {
+			c.flood(g)
+		}
+		c.period = now
+	}
+}
+
+func (c *Coalescer) init() {
+	if c.q == nil {
+		c.q, c.period = make(chan map[string]any, denyQueue), c.now()
+		c.wins, c.groups = map[denyKey]*denyWin{}, map[denyGroup]*denyCount{}
+	}
+}
+
+func (c *Coalescer) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+// end closes a window: one with repeats sends their count under its id.
+func (c *Coalescer) end(k denyKey, w *denyWin) {
+	if w.r.Count > 1 {
+		c.queue(w.record())
+	}
+	delete(c.wins, k)
+}
+
+// flood closes a group: one that skipped records sends their number.
+func (c *Coalescer) flood(g denyGroup) {
+	if n := c.groups[g]; n.skipped > 0 {
+		rec := map[string]any{"type": "DENY_FLOOD", "by": g.by, "count": n.skipped}
+		if g.task != "" {
+			rec["task"] = g.task
+		}
+		c.queue(rec)
+	}
+	delete(c.groups, g)
+}
+
+func (c *Coalescer) queue(rec map[string]any) {
+	select {
+	case c.q <- rec:
+	default:
+		log.Printf("%s not audited: queue full", rec["type"])
+	}
+}
+
+// record is the window's DENY record. last is first plus the window's span on the monotonic clock, never less: a
+// wall-clock step can't put it before first, which auditd refuses (#222).
+func (w *denyWin) record() map[string]any {
+	first := w.first.UnixMilli()
+	rec := map[string]any{"type": "DENY", "id": w.r.ID, "code": w.r.Code, "by": w.r.By, "count": w.r.Count, "first": first,
+		"last": first + max(0, w.last.Sub(w.first).Milliseconds())}
+	for k, v := range map[string]string{"what": w.r.What, "task": w.r.Task, "agent": w.r.Agent, "op": w.r.Op, "detail": w.r.Detail} {
+		if v != "" {
+			rec[k] = v
+		}
+	}
+	if w.r.Subject != nil {
+		rec["subject"] = *w.r.Subject
+	}
+	return rec
+}
+
+// cut keeps at most n bytes of valid UTF-8: a cut rune or an invalid byte would come back from JSON as U+FFFD, 3
+// bytes, and push the detail over the sink's 1 KiB.
+func cut(s string, n int) string {
+	s = strings.ToValidUTF8(s, "?")
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}

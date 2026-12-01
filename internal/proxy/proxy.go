@@ -40,6 +40,9 @@ type Server struct {
 	Dial   Dialer
 	// Taint sends one record on auditd's proxy.sock and returns nil only on its ACK (audit.Send).
 	Taint func(rec map[string]any) error
+	// Deny records one of the proxy's own refusals as a DENY (audit.Coalescer.Deny, §9) and returns the id its reply
+	// carries: a repeat's is the first refusal's.
+	Deny func(r ops.DenyRecord) string
 	// Cache answers every origin-form /_cache/ request on a task's proxy.sock (gocache.Cache.Serve). nil, and on an
 	// attach session's socket: a bare 404, or 405 for another method, so go falls back to CONNECT.
 	Cache interface {
@@ -72,9 +75,9 @@ func (s *Server) Serve(task, agent string, c net.Conn) {
 	if err != nil {
 		switch { // a head cut short or that doesn't parse is no request: nothing to answer
 		case lr.N == 0:
-			capped(c, task, "header_bytes", maxHead)
+			s.capped(c, task, agent, "header_bytes", maxHead)
 		case errors.Is(err, os.ErrDeadlineExceeded):
-			capped(c, task, "header_timeout", headTimeout.Milliseconds())
+			s.capped(c, task, agent, "header_timeout", headTimeout.Milliseconds())
 		}
 		return
 	}
@@ -95,18 +98,19 @@ func (s *Server) Serve(task, agent string, c net.Conn) {
 	sub := ops.Subject{Host: e.Host, Port: int64(e.Port)}
 	up, err := s.Dial.Dial(ctx, task, e)
 	if err != nil {
+		// rootd's own refusals carry no detail: rootd's DENY for one keeps the addresses and the failed check
 		var rf *resolve.Refused
 		switch {
 		case !errors.As(err, &rf):
-			refuse(c, task, ops.EgressDialFailed, dialWhat(err), sub, "")
+			s.refuse(c, task, agent, ops.EgressDialFailed, dialWhat(err), sub, "", dialDetail(err))
 		case rf.Reason == resolve.NotAllowlisted: // removed from the list since step 1, or the task ended
-			refuse(c, task, ops.EgressNotAllowlisted, deputy(e), sub, "")
+			s.refuse(c, task, agent, ops.EgressNotAllowlisted, deputy(e), sub, "", rf.Detail)
 		case rf.Reason == resolve.NonPublic:
-			refuse(c, task, ops.EgressNameRejected, "non_public", sub, "")
+			s.refuse(c, task, agent, ops.EgressNameRejected, "non_public", sub, "", rf.Detail)
 		case rf.Reason == resolve.NoSuchName:
-			refuse(c, task, ops.EgressResolveFailed, "no_such_name", sub, "")
+			s.refuse(c, task, agent, ops.EgressResolveFailed, "no_such_name", sub, "", rf.Detail)
 		default: // unavailable, or a reason this proxy doesn't know
-			refuse(c, task, ops.EgressResolveFailed, "unavailable", sub, "")
+			s.refuse(c, task, agent, ops.EgressResolveFailed, "unavailable", sub, "", rf.Detail)
 		}
 		return
 	}
@@ -115,7 +119,7 @@ func (s *Server) Serve(task, agent string, c net.Conn) {
 	// doesn't, never reach it.
 	if err := s.Taint(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "proxy:" + e.String()}); err != nil {
 		log.Printf("task %s CONNECT %s: taint not ACKed: %v", task, e, err)
-		refuse(c, task, ops.AuditUnavailable, "", sub, "")
+		s.refuse(c, task, agent, ops.AuditUnavailable, "", sub, "", err.Error())
 		return
 	}
 	log.Printf("task %s CONNECT %s: tunnel to %s", task, e, up.RemoteAddr())
@@ -137,25 +141,25 @@ func (s *Server) check(c net.Conn, task, agent, target string) (resolve.Entry, b
 		sub.Port = int64(e.Port) // a port only from a target that parsed, so a remedy never names another spelling
 	}
 	if slices.Contains(resolve.VendorHosts, strings.TrimSuffix(sub.Host, ".")) {
-		refuse(c, task, ops.EgressWrongRoute, "llm_vendor", sub, "use :8081")
+		s.refuse(c, task, agent, ops.EgressWrongRoute, "llm_vendor", sub, "use :8081", "")
 		return resolve.Entry{}, false
 	}
 	if ids.Is(ids.Session, task) { // an attach session reaches only keys (#90): no list applies to its socket
-		refuse(c, task, ops.EgressNotAllowlisted, "session", sub, "")
+		s.refuse(c, task, agent, ops.EgressNotAllowlisted, "session", sub, "", "")
 		return resolve.Entry{}, false
 	}
-	if err != nil {
-		refuse(c, task, ops.EgressNotAllowlisted, "", sub, "")
+	if err != nil { // not err's text: it quotes the target, which the task chose
+		s.refuse(c, task, agent, ops.EgressNotAllowlisted, "", sub, "", "")
 		return resolve.Entry{}, false
 	}
 	l, err := resolve.LoadLists(s.Egress)
 	if err != nil {
 		log.Printf("task %s CONNECT %s: allowlists: %v", task, e, err)
-		refuse(c, task, ops.EgressResolveFailed, "unavailable", sub, "")
+		s.refuse(c, task, agent, ops.EgressResolveFailed, "unavailable", sub, "", "allowlists: "+err.Error())
 		return resolve.Entry{}, false
 	}
 	if !l.Allowed("proxy", agent, e) {
-		refuse(c, task, ops.EgressNotAllowlisted, deputy(e), sub, "")
+		s.refuse(c, task, agent, ops.EgressNotAllowlisted, deputy(e), sub, "", "")
 		return resolve.Entry{}, false
 	}
 	return e, true
@@ -163,9 +167,8 @@ func (s *Server) check(c net.Conn, task, agent, target string) (resolve.Entry, b
 
 // capped is the CONNECT refusal for an admission cap (#115): CAP_REACHED{what} with its limit and status, written to
 // a request still unread, then a moment for the client to finish sending (#168), at most 1 s or maxBody bytes.
-func capped(c net.Conn, task, what string, limit int64) {
-	d := ops.Deny(ops.CapReached, what, ops.Slots{By: "proxy", Limit: &limit})
-	log.Printf("DENY by=proxy task=%s code=%s what=%s entry=- id=%s", task, d.Code, d.What, d.ID)
+func (s *Server) capped(c net.Conn, task, agent, what string, limit int64) {
+	d := s.deny(task, agent, ops.Deny(ops.CapReached, what, ops.Slots{By: "proxy", Limit: &limit}), "")
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := c.Write(ops.ConnectReply(d)); err != nil {
 		return
@@ -178,7 +181,9 @@ func capped(c net.Conn, task, what string, limit int64) {
 }
 
 // Busy answers a connection past MaxConns on task's proxy.sock: CAP_REACHED{connections} (gate.Server.Busy).
-func Busy(task string, c net.Conn, limit int64) { capped(c, task, "connections", limit) }
+func (s *Server) Busy(task string, c net.Conn, limit int64) {
+	s.capped(c, task, "", "connections", limit)
+}
 
 // deputy is EGRESS_NOT_ALLOWLISTED's what: a deputy host gets next human, since only a human adds one (§6.2).
 func deputy(e resolve.Entry) string {
@@ -192,7 +197,7 @@ func deputy(e resolve.Entry) string {
 // other one is plain HTTP, which never leaves the box.
 func (s *Server) notConnect(c net.Conn, task, agent string, req *http.Request) {
 	if !strings.HasPrefix(req.RequestURI, "/_cache/") {
-		refuse(c, task, ops.EgressWrongRoute, "plain_http", ops.Subject{}, "use CONNECT")
+		s.refuse(c, task, agent, ops.EgressWrongRoute, "plain_http", ops.Subject{}, "use CONNECT", "")
 		return
 	}
 	log.Printf("task %s %s %q", task, req.Method, req.RequestURI) // the cache logs no hit; this line is its trace
@@ -210,10 +215,16 @@ func (s *Server) notConnect(c net.Conn, task, agent string, req *http.Request) {
 
 // refuse writes the §5.6 CONNECT refusal (ops.ConnectReply: the status, 502 for a dial refused or blocked, the reason
 // phrase, the Agentbox-Denial header and the {error, agentbox} body), then the connection closes. Only the requested
-// host:port is named, and only if it passes the A-label grammar.
-func refuse(c net.Conn, task string, code ops.Code, what string, sub ops.Subject, expect string) {
-	d := ops.Deny(code, what, ops.Slots{By: "proxy", Subject: sub, Expect: expect})
-	c.Write(ops.ConnectReply(d))
+// host:port is named, and only if it passes the A-label grammar. detail, what failed, goes only to the DENY record.
+func (s *Server) refuse(c net.Conn, task, agent string, code ops.Code, what string, sub ops.Subject, expect, detail string) {
+	c.Write(ops.ConnectReply(s.deny(task, agent, ops.Deny(code, what, ops.Slots{By: "proxy", Subject: sub, Expect: expect}), detail)))
+}
+
+// deny records d as a DENY (§9) and logs its journal line. It returns d with the id the record holds, which the reply
+// carries.
+func (s *Server) deny(task, agent string, d ops.Denial, detail string) ops.Denial {
+	d.ID = s.Deny(ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Task: task, Agent: agent, Subject: d.Subject,
+		Detail: detail})
 	entry := "-"
 	if d.Subject != nil && d.Subject.Port != 0 {
 		entry = d.Subject.Host + ":" + strconv.FormatInt(d.Subject.Port, 10)
@@ -221,6 +232,7 @@ func refuse(c net.Conn, task string, code ops.Code, what string, sub ops.Subject
 		entry = d.Subject.Host
 	}
 	log.Printf("DENY by=proxy task=%s code=%s what=%s entry=%s id=%s", task, d.Code, d.What, entry, d.ID)
+	return d
 }
 
 // tunnel relays both ways until both are done, and returns the bytes sent up and down. An EOF half-closes the other
@@ -265,4 +277,13 @@ func dialWhat(err error) string {
 		return de.What
 	}
 	return dial.Blocked
+}
+
+// dialDetail is a failed dial's DENY detail: the *dial.Error's last address's failure, or any other error's text.
+func dialDetail(err error) string {
+	var de *dial.Error
+	if errors.As(err, &de) {
+		return de.Err.Error()
+	}
+	return err.Error()
 }
