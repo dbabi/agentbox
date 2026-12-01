@@ -39,7 +39,7 @@
 | v5.3: A-G3 | partial: the task image's Go source matches each fact the filter relies on. Live `proxy.golang.org` (`.zip` 200 with no redirect, a withdrawn version 404 or 410, HTTP/2 through CONNECT): open, needs a network that reaches it (#309) | `m5-gocache` 77 (`05f6077`) |
 | v5.3: A-G4 | done against the fake upstream: one tunnel, second `go mod download` 125–132 ms against 11.4 s, one audit record per file | `m5-gocache` 77 (`05f6077`) |
 | v5.3: A-G5–A-G8, A-G10–A-G12 | done against the fake upstream | `m5-gocache` 77 (`05f6077`) |
-| v5.3: A-G9 | done, except the attach and app socket clause: neither has an egress socket yet (#90, #27) | `m5-gocache` 77 (`05f6077`) |
+| v5.3: A-G9 | done, except the app socket clause: apps have no egress socket yet (#27). The attach clause: an attach session's socket gets the bare 404 for `/_cache/`, with no taint and no store change (#90) | `m5-gocache` 77 (`05f6077`); `m5-keys` 95 (`33a506f`) |
 | v5.3: A-G13 | done: one more `Seccomp_filters` in agentboxd, auditd, the proxy, keys and git; `EOPNOTSUPP` with high cmd bits; the hourly sweep reports a nested subvolume | `m5-gocache` 77 (`05f6077`) |
 | v5.3: A-G14 | **open: pending.** 63 fuzz targets on `main`; no commit has 24 CPU-hours on each. The cache's four ran 10 min each, no crash. Nightly runs: `7048a97` passed; `00ce56f` failed one job with no crash input (#337); `05f6077` queued | nightly `fuzz` (#309) |
 | v5.3: C-G3 | done; the dial-timeout clause gives 504 `EGRESS_DIAL_FAILED{timeout}` after the 10 s budget, the kind §6.1 documents for a SYN that nft drops (#290) | `m5-gocache` 77, `m5-proxy` 84, `m5-keys` 75 (`05f6077`) |
