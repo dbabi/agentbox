@@ -139,6 +139,7 @@ check "agent add $QB: the next N" 'ag add --name $QB && [ "$(f n)" = $((NA + 1))
 NB=$(f n); UB=$((70000 + NB)); BB=$((0x70000000 + NB * 65536))
 # #363: $QB's own list and go.private patterns, and a repo dir in git/, which agentbox-git owns
 EG=$M/control/egress GD=$M/git
+install -d -m 0755 $EG # rootd makes it at the first egress edit, and this box has had none
 printf 'pypi.org:443\n' > $EG/$QB.list && printf 'corp.example/*\n' > $EG/$QB.goprivate && install -d -o agentbox-git -g agentbox-git -m 0700 $GD/$QB $GD/$QB/app.git
 check "agent remove $QB (the newest): ok, retired" 'ag remove --name $QB && [ "$(f active)" = False ]'
 check "  ... ag-$QB, its group, sub-ids, linger, drop-ins and processes are gone" '! getent passwd ag-$QB && ! getent group ag-$QB &&
