@@ -107,7 +107,8 @@ It finds the raw value, the value split across lines or quoted pieces, its base6
 A hit refuses the request with `EXFIL_CANARY`, taints the task, writes an audit record and sends you an alert.
 You get at most one canary alert an hour for each task, and the next one says how many hits came in between.
 
-The keys broker looks for it too, in each model request a task sends: the body and the headers it passes on to the vendor.
+The keys broker looks for it too, in each model request a task sends: the body as sent and as decoded, and the headers it passes on to the vendor.
+So a canary that a tool result folds across lines, or base64-encodes in wrapped lines, is found there too.
 A hit there taints the task and alerts you once for that task, but the request still goes to the vendor.
 The vendor gets no real credential that way, and refusing would break a task whose conversation merely quotes its own environment.
 If the audit service can't record the taint, the alert says the task is not tainted yet.

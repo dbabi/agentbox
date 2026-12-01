@@ -83,7 +83,7 @@ func (l *Local) rebuild(body []byte) ([]byte, []string, *rej) {
 		return nil, nil, r
 	}
 	if r := (obj{"messages": list(chatMessage), "max_tokens": num, "temperature": num, "top_p": num, "stop": strOr(list(str)),
-		"tools": tools(map[string]obj{"function": chatTool}, nil, new(checked)), "tool_choice": toolChoiceAny}).check(out, root()); r != nil {
+		"tools": tools(map[string]obj{"function": chatTool}, nil, new(checked)), "tool_choice": chatToolChoice}).check(out, root()); r != nil {
 		return nil, nil, r
 	}
 	if n, ok := out["max_tokens"].(json.Number); ok {

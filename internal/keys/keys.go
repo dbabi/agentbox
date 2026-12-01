@@ -68,15 +68,18 @@ type Server struct {
 // at most 64 MiB of body (MaxBody as sent and decoded) and a check's peak: about 110 MiB for a MaxBody of MaxValues
 // strings, the costliest shape measured. So the slots stay near 1 GiB, half the unit's MemoryMax=, and its
 // GOMEMLIMIT= has the runtime collect garbage before that. AgentBodies of them at most go to one agent, so one agent's
-// slow senders never starve another's requests; broker.ReadBody cuts a body that trickles in.
+// slow senders never starve another's requests; broker.ReadBody cuts a body that trickles in. An agent's slot stays
+// taken until its body has gone upstream, and keys keeps no copy after that (#364): so an agent holds at most
+// AgentBodies bodies however long the replies run.
 const (
 	MaxBodies   = 6
 	AgentBodies = 2
 )
 
-// slot takes one of the agent's AgentBodies, then one of the box's MaxBodies; release gives both back. ok is false
+// slot takes one of the agent's AgentBodies, then one of the box's MaxBodies. free gives the box's back, once the body
+// is read and checked; sent gives the agent's back, once the body has gone upstream too. Each runs once. ok is false
 // when the client went away while it waited.
-func (s *Server) slot(ctx context.Context, agent string) (release func(), ok bool) {
+func (s *Server) slot(ctx context.Context, agent string) (free, sent func(), ok bool) {
 	s.once.Do(func() { s.bodies = make(chan struct{}, MaxBodies) })
 	s.mu.Lock()
 	a := s.agents[agent]
@@ -91,15 +94,15 @@ func (s *Server) slot(ctx context.Context, agent string) (release func(), ok boo
 	select {
 	case a <- struct{}{}:
 	case <-ctx.Done():
-		return nil, false
+		return nil, nil, false
 	}
 	select {
 	case s.bodies <- struct{}{}:
 	case <-ctx.Done():
 		<-a
-		return nil, false
+		return nil, nil, false
 	}
-	return func() { <-s.bodies; <-a }, true
+	return sync.OnceFunc(func() { <-s.bodies }), sync.OnceFunc(func() { <-a }), true
 }
 
 // Format is keys' denial surface for internal/broker (§5.6 Surfaces): the vendor's error envelope with the
@@ -202,23 +205,27 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		s.refuse(w, t, d, http.StatusForbidden, "")
 		return
 	}
-	release, ok := s.slot(r.Context(), t.Agent)
+	free, sent, ok := s.slot(r.Context(), t.Agent)
 	if !ok {
 		return
 	}
+	defer sent()
 	body, err := broker.ReadBody(w, r, MaxBody)
 	var c checked
 	var rj *rej
 	var local []byte
 	var dropped []string
+	hit := false
 	switch {
 	case err != nil:
 	case ep.vendor == "local":
 		local, dropped, rj = s.Local.rebuild(body) // it builds the same tree as validate, so it holds the slot too
 	default:
 		c, rj = validate(ep, body, s.allowed)
+		hit = rj == nil && carriesCanary(r, t, c.body, c.tree) // while the slot holds the tree it reads
+		c.tree = nil
 	}
-	release()
+	free()
 	var capped *broker.Capped
 	switch {
 	case errors.As(err, &capped):
@@ -232,6 +239,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		return // the client went away
 	}
 	if ep.vendor == "local" {
+		sent() // a local request may wait long for its turn on the instance: its body holds no slot then
 		if rj != nil {
 			s.reject(w, t, rj)
 			return
@@ -285,7 +293,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 			return
 		}
 	}
-	if carriesCanary(r, t, c.body) {
+	if hit {
 		s.canaryHit(t)
 	}
 	sum := sha256.Sum256(c.body)
@@ -297,7 +305,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		s.auditDown(w, t)
 		return
 	}
-	resp, err := s.send(r, ep, c, key)
+	out := c.body
+	c.body = nil // the request takes the bytes, and lets go of them once sent; relay needs only the price (#364)
+	resp, err := s.send(r, ep, out, key, sent)
 	if err != nil {
 		what := "unreachable"
 		var ne net.Error
@@ -319,9 +329,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 	settle(s.relay(w, t, ep, c, key, resp, reserved))
 }
 
-// carriesCanary is #105's check of what leaves for the vendor: the forwarded headers and the checked body. Never the
+// carriesCanary is #105's check of what leaves for the vendor: the forwarded headers, the checked body, and each
+// string of tree, the body decoded. A canary that a tool result folds across lines, or base64 wraps at 76 columns, is
+// whole only there: in the body's bytes each line break is a \n escape, whose n the scan keeps (#364). Never the
 // client's auth headers: the canary is the task's key slot, so they always hold it, and they never leave.
-func carriesCanary(r *http.Request, t *broker.Task, body []byte) bool {
+func carriesCanary(r *http.Request, t *broker.Task, body []byte, tree any) bool {
 	sc := canary.New(t.Canary)
 	if sc == nil {
 		return false
@@ -332,7 +344,28 @@ func carriesCanary(r *http.Request, t *broker.Task, body []byte) bool {
 		}
 	}
 	sc.Write(body)
+	scanStrings(sc, tree)
 	return sc.Hit()
+}
+
+// scanStrings writes every string in v to sc, keys and values as they decode, each with a newline after it.
+func scanStrings(sc *canary.Scanner, v any) {
+	switch x := v.(type) {
+	case string:
+		for ; len(x) > 0 && !sc.Hit(); x = x[min(len(x), 64<<10):] {
+			sc.Write([]byte(x[:min(len(x), 64<<10)])) // in pieces: a long string costs no copy of its whole size
+		}
+		sc.Write([]byte{'\n'})
+	case map[string]any:
+		for k, e := range x {
+			scanStrings(sc, k)
+			scanStrings(sc, e)
+		}
+	case []any:
+		for _, e := range x {
+			scanStrings(sc, e)
+		}
+	}
 }
 
 // canaryHit has rootd record t's canary hit, once per task. keys only alerts (#105): the request still goes to the
@@ -397,15 +430,20 @@ var (
 	reVersion = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 )
 
-// send is the upstream request: the checked body, the forwarded headers and the injected key.
-func (s *Server) send(r *http.Request, ep endpoint, c checked, key string) (*http.Response, error) {
+// send is the upstream request: the checked body b, the forwarded headers and the injected key. sent runs once the
+// transport has read all of b, which keys then holds no more, or at once for a request with no body.
+func (s *Server) send(r *http.Request, ep endpoint, b []byte, key string, sent func()) (*http.Response, error) {
 	u := s.Upstream[ep.vendor] + ep.path
 	if r.URL.RawQuery != "" {
 		u += "?" + r.URL.RawQuery // only beta=true reaches here
 	}
+	var ub *upBody
 	var body io.Reader
 	if ep.method == http.MethodPost {
-		body = strings.NewReader(string(c.body))
+		ub = &upBody{b: b, sent: sent}
+		body = &upReader{b: b, u: ub}
+	} else {
+		sent()
 	}
 	req, err := http.NewRequestWithContext(r.Context(), ep.method, u, body)
 	if err != nil {
@@ -425,11 +463,50 @@ func (s *Server) send(r *http.Request, ep endpoint, c checked, key string) (*htt
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	req.Header.Set("Accept-Encoding", "identity") // the reply is scanned for the key as sent: no compressed bytes
-	req.ContentLength = int64(len(c.body))
-	if ep.method != http.MethodPost {
-		req.ContentLength = 0
+	if ub != nil {
+		req.ContentLength, req.GetBody = int64(len(b)), ub.rewind
 	}
 	return s.Transport.RoundTrip(req)
+}
+
+// upBody is a request body that keys lets go of once the transport has read it all (#364): a reply that streams for
+// minutes, or one the vendor sends only when it is done, holds no copy of the request then. Until that, rewind is the
+// request's GetBody, which the transport's retry of a refused stream or a stale connection needs.
+type upBody struct {
+	mu   sync.Mutex
+	b    []byte
+	sent func() // gives the agent's body slot back
+}
+
+func (u *upBody) rewind() (io.ReadCloser, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.b == nil {
+		return nil, errors.New("keys: the request body was sent and dropped")
+	}
+	return io.NopCloser(&upReader{b: u.b, u: u}), nil
+}
+
+// upReader reads its upBody's bytes once, and drops them, and the upBody's, at the end.
+type upReader struct {
+	b []byte
+	u *upBody
+}
+
+func (r *upReader) Read(p []byte) (int, error) {
+	if r.b == nil {
+		return 0, io.EOF
+	}
+	n := copy(p, r.b)
+	if r.b = r.b[n:]; len(r.b) > 0 {
+		return n, nil
+	}
+	r.b = nil
+	r.u.mu.Lock()
+	r.u.b = nil
+	r.u.mu.Unlock()
+	r.u.sent()
+	return n, io.EOF
 }
 
 // hopHeaders never pass from the vendor to the task.

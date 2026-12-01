@@ -43,9 +43,9 @@
 #                the task result carries the denial.
 #          #115  on keys.sock from a task: a 33 MiB body, a zip bomb, a slow head and a 17th connection each get
 #                CAP_REACHED with its what.
-#          #291  a model request with the task's canary in its body, raw or base64, reaches the vendor and raises one
-#                alert and taint for the task; a clean one, with the canary in its auth header as every task sends it,
-#                raises none.
+#          #291  a model request with the task's canary in its body, raw, base64, or base64 wrapped at 76 columns
+#                (#364), reaches the vendor and raises one alert and taint for the task; a clean one, with the canary
+#                in its auth header as every task sends it, raises none.
 #          #295  a Codex task whose first reply reports a full context window compacts locally, as the generated config
 #                has it: one more /v1/responses request with Codex's summary prompt, then requests that hold the
 #                summary; it completes with 0 rejections, and every request reaches the vendor with the key.
@@ -301,6 +301,7 @@ cat > $WS/ka/canary.sh <<'S'
 case $1 in
 raw) v="debug: ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY" ;;
 b64) v="debug: $(printf 'key=%s' "$ANTHROPIC_API_KEY" | base64 -w0)" ;;
+b64wrap) v="debug: $(printf 'key=%s\n' "$ANTHROPIC_API_KEY" | base64 | sed 's/$/\\n/' | tr -d '\n')" ;; # its lines as JSON escapes them
 *) v="nothing secret here" ;;
 esac
 printf '{"model":"claude-haiku-5-5","max_tokens":64,"messages":[{"role":"user","content":"%s"}]}' "$v" > /tmp/c.json
@@ -312,7 +313,7 @@ S
 chown ag-ka:ag-ka $WS/ka/canary.sh
 calerts() { cat $A/seg-*.jsonl | grep "\"type\":\"ALERT\"" | grep "\"reason\":\"exfil_canary\"" | grep -c "\"task\":\"$1\"" || :; }
 ctaint() { cat $A/seg-*.jsonl | grep "\"type\":\"TAINT\"" | grep "\"subject\":\"task:$1\"" | grep -c "\"source\":\"canary:llm\"" || :; }
-for m in raw b64 clean; do
+for m in raw b64 b64wrap clean; do
   n=1; [ $m != clean ] || n=0
   uplog > /dev/null
   check "#291 a model request with the canary in its body ($m) reaches the vendor; keys raises $n alert and taint for the task, never for its auth header" '

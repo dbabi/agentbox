@@ -215,16 +215,19 @@ var (
 	docBlock   = obj{"type": nil, "source": source, "cache_control": cacheControl, "title": str, "context": str,
 		"citations": obj{"enabled": boolean}.spec()}
 	resultContent = strOr(list(tagged("block_type", map[string]obj{"text": textBlock, "image": imageBlock, "document": docBlock})))
-	blocks        = map[string]obj{
+	// caller is what called a tool, which every tool-use block the vendor sends names: the model ({type: direct}) or a
+	// code execution run ({type, tool_id}), as dynamic filtering's searches are (#364)
+	caller = obj{"type": str, "tool_id": str}.spec()
+	blocks = map[string]obj{
 		"text": textBlock, "image": imageBlock, "document": docBlock,
-		"tool_use":          {"type": nil, "id": str, "name": str, "input": nil, "cache_control": cacheControl},
+		"tool_use":          {"type": nil, "id": str, "name": str, "input": nil, "cache_control": cacheControl, "caller": caller},
 		"tool_result":       {"type": nil, "tool_use_id": str, "content": resultContent, "is_error": boolean, "cache_control": cacheControl},
 		"thinking":          {"type": nil, "thinking": str, "signature": str},
 		"redacted_thinking": {"type": nil, "data": str},
 	}
 	// a server tool's own blocks, which a later turn replays (§6.3): they pass only when the policy names the family
-	serverUse    = obj{"type": nil, "id": str, "name": str, "input": nil, "cache_control": cacheControl}
-	serverResult = obj{"type": nil, "tool_use_id": str, "content": nil, "cache_control": cacheControl}
+	serverUse    = obj{"type": nil, "id": str, "name": str, "input": nil, "cache_control": cacheControl, "caller": caller}
+	serverResult = obj{"type": nil, "tool_use_id": str, "content": nil, "cache_control": cacheControl, "caller": caller}
 	// a role:"system" entry mid-conversation (Claude Code sends them, code.claude.com/docs/en/llm-gateway-protocol):
 	// text only, and an output_config with effort alone for the per-turn effort entry
 	sysContent = strOr(list(tagged("block_type", map[string]obj{"text": textBlock})))
@@ -285,10 +288,15 @@ func resultFamily(m map[string]any) string {
 }
 
 // allowedResult reports whether m replays the output of a server tool the policy names. Those blocks hold
-// vendor-made URLs (search results, citations) that ask the vendor to fetch nothing; the URL scan skips them.
+// vendor-made URLs (search results, citations) that ask the vendor to fetch nothing; the URL scan skips them. From
+// _20260209 on, a web tool searches or fetches from code execution the vendor provisions for it (dynamic filtering),
+// so that code execution's blocks come with the web tools (#364).
 func allowedResult(m map[string]any, allowed func(string) bool) bool {
 	f := resultFamily(m)
-	return f != "" && allowed != nil && allowed(f)
+	if f == "" || allowed == nil {
+		return false
+	}
+	return allowed(f) || f == "code_execution" && (allowed("web_search") || allowed("web_fetch"))
 }
 
 // never are request fields refused whatever their value (§6.3): each makes the vendor reach out, or keep state a
@@ -495,7 +503,17 @@ var (
 	}, "name": str, "tool_call_id": str, "refusal": anyv, "tool_calls": list(obj{"id": str, "type": oneOf("function"),
 		"function": obj{"name": str, "arguments": str}.spec()}.spec())}.spec()
 	chatTool = obj{"type": nil, "function": obj{"name": str, "description": str, "parameters": nil, "strict": boolean}.spec()}
-	one      = func(v any, p path) *rej {
+	// Chat Completions names the tool it forces inside function or custom, and the tools it allows in allowed_tools;
+	// the Responses API names them flat (toolChoiceAny)
+	chatToolChoice = func(v any, p path) *rej {
+		if s, ok := v.(string); ok {
+			return oneOf("auto", "none", "required")(s, p)
+		}
+		named := obj{"name": str}.spec()
+		return tagged("field", map[string]obj{"function": {"type": nil, "function": named}, "custom": {"type": nil, "custom": named},
+			"allowed_tools": {"type": nil, "allowed_tools": obj{"mode": oneOf("auto", "required"), "tools": list(anyv)}.spec()}})(v, p)
+	}
+	one = func(v any, p path) *rej {
 		if n, ok := v.(json.Number); !ok || n.String() != "1" {
 			return &rej{what: "field", ptr: p.ptr(), wording: p.at("only 1 is allowed")}
 		}
@@ -538,7 +556,7 @@ func responsesBody(allowed func(string) bool, c *checked) obj {
 func chatBody(allowed func(string) bool, c *checked) obj {
 	return obj{"model": str, "messages": list(chatMessage), "max_tokens": num, "max_completion_tokens": num, "temperature": num,
 		"top_p": num, "stop": strOr(list(str)), "stream": boolean, "stream_options": obj{"include_usage": boolean, "include_obfuscation": boolean}.spec(),
-		"tools": tools(map[string]obj{"function": chatTool}, allowed, c), "tool_choice": toolChoiceAny, "parallel_tool_calls": boolean,
+		"tools": tools(map[string]obj{"function": chatTool}, allowed, c), "tool_choice": chatToolChoice, "parallel_tool_calls": boolean,
 		"response_format":  obj{"type": oneOf("text", "json_object", "json_schema"), "json_schema": nil}.spec(),
 		"reasoning_effort": reasoningEffort, "store": boolean, "user": str, "seed": num,
 		"frequency_penalty": num, "presence_penalty": num, "logprobs": boolean, "top_logprobs": num, "n": one, "metadata": strMap,
@@ -613,8 +631,11 @@ type checked struct {
 	server    []string // the server-tool families it uses, which the policy allows and which taint the task
 	searches  int64    // the web searches it lets the vendor run, which its reservation holds
 	dropUsage bool     // keys asked for a Chat Completions stream's usage chunk, which the client did not
-	body      []byte   // what goes upstream: the request's own bytes, except OpenAI's with store forced to false
-	price     price
+	// body is what goes upstream: the request's own bytes, except OpenAI's with store forced to false, and stream
+	// usage asked for
+	body  []byte
+	tree  map[string]any // the decoded body, for the canary scan while the body slot holds it
+	price price
 }
 
 // validate is §6.3's check of one request body for ep. allowed says whether the policy names a server-tool family.
@@ -637,6 +658,7 @@ func validate(ep endpoint, body []byte, allowed func(string) bool) (checked, *re
 	if !ok {
 		return c, &rej{what: "field", ptr: "/", wording: "the request body must be a JSON object"}
 	}
+	c.tree = top
 	for _, k := range never {
 		if _, ok := top[k]; ok {
 			return c, &rej{what: "field", ptr: path{k}.ptr()}
@@ -688,18 +710,22 @@ func validate(ep endpoint, body []byte, allowed func(string) bool) (checked, *re
 			c.searches = min(i, maxSearches)
 		}
 	}
-	rewrite := top["store"] != false
-	top["store"] = false // §6.3: nothing kept on the vendor's side for a later request to name
+	set := map[string]any{}
+	if top["store"] != false {
+		set["store"] = false // §6.3: nothing kept on the vendor's side for a later request to name
+	}
 	// a Chat Completions stream carries usage only when asked: keys asks, to bill it, and drops the chunk the client
 	// did not ask for (#364)
 	if so, _ := top["stream_options"].(map[string]any); ep.path == "/v1/chat/completions" && c.stream && so["include_usage"] != true {
 		if so == nil {
 			so = map[string]any{}
 		}
-		so["include_usage"], top["stream_options"], c.dropUsage, rewrite = true, so, true, true
+		so["include_usage"], set["stream_options"], c.dropUsage = true, so, true
 	}
-	if rewrite {
-		c.body = encodeJSON(top)
+	if len(set) > 0 {
+		if c.body = setMembers(body, set); c.body == nil { // decodeJSON took it as one object: never
+			return c, &rej{what: "field", ptr: "/", wording: "the request body must be a JSON object"}
+		}
 	}
 	return c, nil
 }

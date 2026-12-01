@@ -8,8 +8,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,6 +198,130 @@ func TestBodySlotsPerAgent(t *testing.T) {
 	json.Unmarshal(b, &env)
 	if el := time.Since(t0); resp.StatusCode != 408 || env.Agentbox.Code != "CAP_REACHED" || env.Agentbox.What != "read_timeout" || el < broker.BodyGrace || el > broker.BodyGrace+3*time.Second {
 		t.Errorf("a trickling body: %d %s after %v", resp.StatusCode, b, el)
+	}
+}
+
+// #364: a request body leaves keys once it has gone upstream. Two copies of each stayed alive for the whole reply, so
+// 8 streams of 4 MiB images held 64 MiB however long they ran, outside the body slots of #315. And an agent's bodies
+// stay within its AgentBodies slots until the vendor has them: while it takes no byte, the agent's third request waits.
+func TestBodiesInFlight(t *testing.T) {
+	const head = `{"model":"claude-haiku-5-5","max_tokens":1,"stream":true,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"`
+	const tail = `"}}]}]}`
+	task := &broker.Task{ID: "task_01JAAAAAAAAAAAAAAAAAAAAAAA", Agent: "ga", Trace: "trace_01JBBBBBBBBBBBBBBBBBBBBBBB"}
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	keysFor := func(vendor http.HandlerFunc) *httptest.Server {
+		up := httptest.NewServer(vendor)
+		t.Cleanup(up.Close)
+		l, err := OpenLedger(filepath.Join(t.TempDir(), "spend.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		s := &Server{Ledger: l, Transport: tr, Upstream: map[string]string{"anthropic": up.URL}, Key: func(string) string { return fakeKey },
+			Audit: func(map[string]any) error { return nil }, Limits: func(string) (Limits, error) { return Limits{}, nil }}
+		srv := httptest.NewServer(s.Handler(task))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	// post sends a request whose image data is data, read as it goes: the client keeps no copy of the body
+	post := func(srv *httptest.Server, data string) (*http.Response, error) {
+		req, _ := http.NewRequest("POST", srv.URL+"/anthropic/v1/messages", io.MultiReader(strings.NewReader(head), strings.NewReader(data), strings.NewReader(tail)))
+		req.ContentLength = int64(len(head) + len(data) + len(tail))
+		return http.DefaultClient.Do(req)
+	}
+
+	// the vendor reads no body byte until gate closes; 24 MiB is more than the sockets' buffers take
+	var reached atomic.Int64
+	gate := make(chan struct{})
+	srv := keysFor(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		<-gate
+		io.Copy(io.Discard, r.Body)
+		sseReply(stream...)(w, r, nil)
+	})
+	big := strings.Repeat("A", 24<<20)
+	done := make(chan int, 3)
+	for range 3 {
+		go func() {
+			resp, err := post(srv, big)
+			if err != nil {
+				done <- 0
+				return
+			}
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			done <- resp.StatusCode
+		}()
+	}
+	for i := 0; reached.Load() < AgentBodies; i++ {
+		if i == 1000 {
+			t.Fatalf("%d requests reached the vendor", reached.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(500 * time.Millisecond) // the third request, had it left its slot, would reach the vendor by now
+	if n := reached.Load(); n != AgentBodies {
+		t.Errorf("%d of the agent's requests reached a vendor that read none of their bodies, want %d", n, AgentBodies)
+	}
+	close(gate)
+	for range 3 {
+		if st := <-done; st != 200 {
+			t.Errorf("a request once the vendor reads: %d", st)
+		}
+	}
+	runtime.KeepAlive(big)
+
+	// 8 streams held open after the vendor read each body
+	hold := make(chan struct{})
+	started := make(chan struct{}, 8)
+	srv = keysFor(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body) // unlike fakeVendor, which keeps each body
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		io.WriteString(w, stream[0])
+		w.(http.Flusher).Flush()
+		<-hold
+		io.WriteString(w, strings.Join(stream[1:], ""))
+	})
+	data := strings.Repeat("A", 4<<20)
+	heap := func() uint64 {
+		runtime.GC()
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	base := heap()
+	streams := make(chan int, 8)
+	for range 8 {
+		go func() {
+			resp, err := post(srv, data)
+			if err != nil {
+				started <- struct{}{}
+				streams <- 0
+				return
+			}
+			bufio.NewReader(resp.Body).ReadString('\n') // the first event: the request went upstream
+			started <- struct{}{}
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			streams <- resp.StatusCode
+		}()
+	}
+	for range 8 {
+		<-started
+	}
+	held := int64(heap()) - int64(base)
+	close(hold)
+	for range 8 {
+		if st := <-streams; st != 200 {
+			t.Errorf("a stream: %d", st)
+		}
+	}
+	runtime.KeepAlive(data)
+	if held > 16<<20 {
+		t.Errorf("8 streams of 4 MiB requests hold %d MiB in keys, want their bodies gone", held>>20)
 	}
 }
 

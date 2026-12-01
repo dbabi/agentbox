@@ -76,6 +76,15 @@ func TestValidate(t *testing.T) {
 			{"type":"agent_message","author":"/root/worker","recipient":"/root","content":[{"type":"input_text","text":"Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/worker\nPayload:\nhi"}]}]}`},
 		{"reasoning effort max", resp, `{"model":"gpt-6.2-sol","input":"hi","reasoning":{"effort":"max"}}`},
 		{"chat reasoning_effort max", chat, `{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"max"}`},
+		// #364: Chat Completions names the tool it forces inside function, custom or allowed_tools (LangChain's
+		// with_structured_output sends the first); /v1/responses names it flat
+		{"chat forces a function", chat, `{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}],
+			"tool_choice":{"type":"function","function":{"name":"f"}}}`},
+		{"chat allows some tools", chat, `{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f"}}],
+			"tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"required","tools":[{"type":"function","function":{"name":"f"}}]}}}`},
+		{"chat forces a custom tool", chat, `{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"tool_choice":{"type":"custom","custom":{"name":"g"}}}`},
+		{"chat tool_choice none", chat, `{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"tool_choice":"none"}`},
+		{"responses forces a function by name", resp, `{"model":"gpt-5.5","input":"hi","tools":[{"type":"function","name":"f"}],"tool_choice":{"type":"function","name":"f"}}`},
 	} {
 		if _, r := validate(c.ep, []byte(c.body), nil); r != nil {
 			t.Errorf("%s: refused: %+v", c.name, *r)
@@ -138,6 +147,14 @@ func TestValidate(t *testing.T) {
 		// #295: remote compaction's trigger, and the vendor's encrypted summary it would replay; tasks' Codex compacts locally
 		{"a remote compaction trigger", `{"model":"gpt-6.2-sol","input":[{"role":"user","content":"hi"},{"type":"compaction_trigger"}]}`, resp, "block_type", "/input/1/type", ""},
 		{"a remote compaction summary", `{"model":"gpt-6.2-sol","input":[{"type":"compaction","encrypted_content":"gAAA"}]}`, resp, "block_type", "/input/0/type", ""},
+		{"a chat tool_choice in the Responses shape", `{"model":"gpt-5.5","messages":[],"tool_choice":{"type":"function","name":"f"}}`, chat, "field",
+			"/tool_choice/name", "tool_choice.name: Extra inputs are not permitted"},
+		{"a chat tool_choice key outside its schema", `{"model":"gpt-5.5","messages":[],"tool_choice":{"type":"function","function":{"name":"f","arguments":"{}"}}}`, chat, "field",
+			"/tool_choice/function/arguments", "tool_choice.function.arguments: Extra inputs are not permitted"},
+		{"a Responses tool_choice in the chat shape", `{"model":"gpt-5.5","input":"hi","tool_choice":{"type":"function","function":{"name":"f"}}}`, resp, "field",
+			"/tool_choice/function", "tool_choice.function: Extra inputs are not permitted"},
+		{"a caller key outside its schema", `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":{},
+			"caller":{"type":"direct","via":"x"}}]}]}`, msgs, "field", "/messages/0/content/0/caller/via", "messages.0.content.0.caller.via: Extra inputs are not permitted"},
 	} {
 		_, r := validate(c.ep, []byte(c.body), nil)
 		if r == nil {
@@ -193,6 +210,42 @@ func TestValidate(t *testing.T) {
 			t.Errorf("%s: passed", name)
 		}
 	}
+	// #364: from web_search_20260209 on, the vendor runs the search from code execution it provisions itself (dynamic
+	// filtering, the default). Turn 2 sends back that code execution's blocks with the search's, and each search
+	// block names its caller, as every tool-use block does, a client tool_use's included. They pass when the policy
+	// names the web tool; code execution itself still needs the policy to name it.
+	df := `{"model":"claude-opus-5-5","max_tokens":1,"tools":[{"type":"web_search_20260209","name":"web_search"},{"name":"f","input_schema":{"type":"object"}}],"messages":[
+		{"role":"user","content":"news?"},
+		{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"code_execution","input":{"code":"r = await web_search({'query': 'news'})"},"caller":{"type":"direct"}},
+			{"type":"server_tool_use","id":"srvtoolu_2","name":"web_search","input":{"query":"news"},"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_1"}},
+			{"type":"web_search_tool_result","tool_use_id":"srvtoolu_2","caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_1"},
+				"content":[{"type":"web_search_result","url":"https://example.com/a","title":"A","encrypted_content":"e"}]},
+			{"type":"code_execution_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"code_execution_result","stdout":"A","stderr":"","return_code":0,"content":[]}},
+			{"type":"text","text":"A happened."},
+			{"type":"tool_use","id":"toolu_1","name":"f","input":{},"caller":{"type":"direct"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}]}`
+	if ck, r := validate(msgs, []byte(df), ws); r != nil || !slices.Equal(ck.server, []string{"web_search"}) {
+		t.Errorf("dynamic filtering's turn 2, web_search allowed: %+v %v", r, ck.server)
+	}
+	if _, r := validate(msgs, []byte(df), func(f string) bool { return f == "web_search" || f == "code_execution" }); r != nil {
+		t.Errorf("dynamic filtering's turn 2, web_search and code_execution allowed: %+v", r)
+	}
+	wf := `{"model":"claude-opus-5-5","max_tokens":1,"tools":[{"type":"web_fetch_20260209","name":"web_fetch"}],"messages":[{"role":"user","content":"read it"},
+		{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"code_execution","input":{"code":"r = await web_fetch({'url': 'https://example.com/a'})"}},
+			{"type":"server_tool_use","id":"srvtoolu_2","name":"web_fetch","input":{"url":"https://example.com/a"},"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_1"}},
+			{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_2","caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_1"},
+				"content":{"type":"web_fetch_result","url":"https://example.com/a","content":{"type":"document","source":{"type":"text","media_type":"text/plain","data":"A"}}}},
+			{"type":"code_execution_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"code_execution_result","stdout":"A","stderr":"","return_code":0,"content":[]}}]}]}`
+	if _, r := validate(msgs, []byte(wf), func(f string) bool { return f == "web_fetch" }); r != nil {
+		t.Errorf("web_fetch's dynamic filtering, web_fetch allowed: %+v", r)
+	}
+	if _, r := validate(msgs, []byte(df), nil); r == nil {
+		t.Error("dynamic filtering's turn 2, no policy: passed")
+	}
+	if _, r := validate(msgs, []byte(`{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tools":[{"type":"code_execution_20260120","name":"code_execution"}]}`),
+		ws); r == nil || r.what != "server_tool" {
+		t.Errorf("a code execution tool, only web_search allowed: %+v", r)
+	}
 	// OpenAI's store goes out false, whatever the request said
 	for _, b := range []string{`{"model":"gpt-5.5","input":"hi","store":true}`, `{"model":"gpt-5.5","input":"hi"}`} {
 		c, r := validate(resp, []byte(b), nil)
@@ -200,6 +253,33 @@ func TestValidate(t *testing.T) {
 		if r != nil || json.Unmarshal(c.body, &out) != nil || out["store"] != false {
 			t.Errorf("%s: forwarded %s (%+v)", b, c.body, r)
 		}
+	}
+	// #364: and nothing else changes. A Structured Outputs schema's key order is the order the model writes the
+	// fields in, so a body encoded again from its tree, keys sorted, made it answer before it reasoned.
+	for _, c := range []struct {
+		ep      endpoint
+		in, out string
+	}{
+		{resp, `{"model":"gpt-5.5","input":"hi","text":{"format":{"type":"json_schema","name":"r","strict":true,"schema":{"type":"object",
+			"properties":{"reasoning":{"type":"string"},"answer":{"type":"string"}},"required":["reasoning","answer"]}}},"temperature":1.0E0}`,
+			`{"model":"gpt-5.5","input":"hi","text":{"format":{"type":"json_schema","name":"r","strict":true,"schema":{"type":"object",
+			"properties":{"reasoning":{"type":"string"},"answer":{"type":"string"}},"required":["reasoning","answer"]}}},"temperature":1.0E0,"store":false}`},
+		{resp, `{"model":"gpt-5.5","store":true,"input":"hi"}`, `{"model":"gpt-5.5","store":false,"input":"hi"}`},
+		{resp, `{ "model" : "gpt-5.5" , "input":"hi" } `, `{ "model" : "gpt-5.5" , "input":"hi","store":false } `},
+		{chat, `{"stream":true,"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"json_schema","json_schema":{"name":"r",
+			"schema":{"properties":{"z":{},"a":{}}}}},"stream_options":{"include_obfuscation":false},"store":false}`,
+			`{"stream":true,"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"json_schema","json_schema":{"name":"r",
+			"schema":{"properties":{"z":{},"a":{}}}}},"stream_options":{"include_obfuscation":false,"include_usage":true},"store":false}`},
+		{chat, `{"model":"gpt-5.5","stream":true,"messages":[]}`, `{"model":"gpt-5.5","stream":true,"messages":[],"store":false,"stream_options":{"include_usage":true}}`},
+	} {
+		if ck, r := validate(c.ep, []byte(c.in), nil); r != nil || string(ck.body) != c.out {
+			t.Errorf("%s: forwarded %s (%+v)", c.in, ck.body, r)
+		}
+	}
+	// the local LLM's chat route takes the chat tool_choice too
+	if out, _, r := (&Local{MaxTokens: LocalMaxTokens}).rebuild([]byte(`{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f"}}],
+		"tool_choice":{"type":"function","function":{"name":"f"}}}`)); r != nil || !strings.Contains(string(out), `"tool_choice":{"function":{"name":"f"},"type":"function"}`) {
+		t.Errorf("local, a forced function: %s %+v", out, r)
 	}
 	// Anthropic's bytes go out as sent: preserved thinking and the attribution block need the request as Claude Code built it
 	if c, _ := validate(msgs, []byte(cc), nil); string(c.body) != cc {
@@ -252,6 +332,9 @@ func FuzzValidate(f *testing.F) {
 		}
 		if r := urlScan(top, nil); r != nil {
 			t.Fatalf("passed a URL key at %s", r.ptr)
+		}
+		if ep.vendor == "openai" && top["store"] != false {
+			t.Fatalf("store goes out %v", top["store"])
 		}
 		if strings.Contains(c.model, "\n") {
 			t.Fatal("a model with a newline")
