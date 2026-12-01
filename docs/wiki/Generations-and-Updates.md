@@ -201,8 +201,11 @@ What `os plan` does:
 It needs the network to reach the Ubuntu archive. The build in step 2 does not.
 
 Example output. Hashes are shortened here; the real output prints all 64 hex digits. Versions will differ.
+The `os:` progress lines and apt's own output go to stderr, and the plan goes to stdout. apt's output is left out here.
 
 ```
+os: plan: apt-get update
+os: plan: download 2 .debs
 base: gen-1, dpkg status sha256 aa9d42cb...
   Inst base-files 14ubuntu6.2 -> 14ubuntu6.3 [arm64] ("Ubuntu:26.04/resolute-updates")
   Inst motd-news-config 14ubuntu6.2 -> 14ubuntu6.3 [all] ("Ubuntu:26.04/resolute-updates")
@@ -336,7 +339,7 @@ agentbox: ALERT: not committing agentbox-gen-M-<kernel>: with its own GRUB setti
 It sends one ntfy alert per boot. `grub.cfg` and `grubenv` stay as they were, and the commit deadline falls back.
 Step 1 compares only the trial's command line. Other GRUB settings, such as `GRUB_DEFAULT`, are not checked.
 
-If a check fails, health logs the problem and tries again a minute later:
+If a check fails, health logs the problem and tries again 50 seconds after the last run started:
 
 ```
 agentbox: health: system is starting, not running (boot unfinished or a unit failed)

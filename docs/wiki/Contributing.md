@@ -95,13 +95,13 @@ For the unit tests:
 2. Install the test tools:
 
    ```sh
-   sudo apt-get update && sudo apt-get install -y dash openssl minisign xorriso python3-yaml qemu-utils
+   sudo apt-get update && sudo apt-get install -y dash openssl minisign xorriso python3-yaml qemu-utils libslirp-dev libglib2.0-dev pkgconf gcc
    ```
 
 For the amd64 BIOS gates:
 
 ```sh
-sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign make curl
+sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign make curl libslirp-dev libglib2.0-dev pkgconf gcc
 test -w /dev/kvm && echo "kvm ok"
 ```
 
@@ -334,7 +334,7 @@ Times are from one Apple Silicon Mac, at the time of writing.
 |---|---|---|
 | `hack/gate.sh dup-serial` | Mac | about 1.5 min |
 | `hack/gate.sh none`, `hack/gate.sh tpm2` | Mac | about 9-17 min |
-| `hack/gate.sh tpm2+tang` | Mac, podman machine | about 20 min (18-24 in the recorded runs) |
+| `hack/gate.sh tpm2+tang` | Mac, podman machine | about 20-30 min on an idle Mac, up to about 50 when several VMs run at once |
 | `hack/gate.sh none bios`, `hack/gate.sh tpm2 bios` | amd64 ISO. A Mac runs the amd64 VM in software emulation. | about 60-80 min |
 | `hack/apply-gate.sh tpm2 install setup cycles` | Mac | about 25-35 min |
 | `hack/apply-gate.sh tpm2` (all five scenarios) | Mac, podman machine | about 90 min |
@@ -430,9 +430,9 @@ How the docs relate to the design:
 When you change docs:
 
 - The README and the wiki describe what is built. Mark anything planned as designed, and name its milestone.
-- Mark numbers that will change, such as versions, timings and test counts, with "at the time of writing".
+- Mark numbers that will change, such as versions and timings, with "at the time of writing". The test counts in [Testing and Gates](Testing-and-Gates.md) are the exception: `hack/docs-lint.sh` counts the tests in the code and fails until the page matches, so a change that adds or removes a test updates them.
 - If your change affects what agentbox protects, who it defends against, or a risk it accepts, update `docs/THREAT-MODEL.md` in the same pull request.
-- If your change alters a flag, a message or a command's output, update the README in the same pull request. The wiki is a separate repository, so list the wiki pages that need an update in the pull request.
+- If your change alters a flag, a message or a command's output, update the README and the `docs/wiki/*.md` pages in the same pull request. The GitHub wiki is generated from `docs/wiki/` whenever a push to `main` changes it, and edits made on the wiki itself are overwritten.
 - Write in plain language: short sentences, active voice, one idea per sentence.
 
 ## Commit messages

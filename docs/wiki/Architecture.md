@@ -70,7 +70,7 @@ In the diagram, everything above the OS layer is designed, with these exceptions
 `agentbox-auditd`, the host firewall, and a skeleton of `agentbox-rootd` (its name resolver, the brokers' firewall sets and audit-segment sealing), built in milestone 2;
 the task gate in `agentboxd`, built in milestone 3;
 the task container, with rootd's agent accounts, task start and stop, and attach sessions, built in milestone 4;
-and the proxy, built in milestone 5.
+and the proxy, the keys broker and the git service, built in milestone 5.
 None of the other services exists yet.
 
 ## Principles
@@ -413,8 +413,9 @@ Each service runs as its own Linux user, with only the access it needs.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.
   The filter drops terminal escape sequences that could write to your clipboard or inject input.
-- When the session ends, rootd scans the workspace for every login token the session held.
-  rootd watches the login files during the session, so a token the CLI rotated away counts too, and the scan reads git objects and packfiles.
+- When the session ends, rootd scans the workspace for the login tokens the session held.
+  rootd re-reads the login files on every change and every 2 seconds, so most token versions the CLI rotates away count too; one it replaces before rootd reads it is missed.
+  The scan reads git objects and packfiles.
   Tasks stay blocked until the scan is clean, and a hit sends an alert.
   A login file the scan can't read, such as a symlink, refuses the attach.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
@@ -524,7 +525,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - An ask expires 15 minutes after it is created.
 - An approval is single use, and it must start running within 15 minutes.
 - rootd allows at most 3 open asks per task, and 20 per agent in any 24 hours.
-- The benchmark target is at most 5 asks per 100 tasks.
+- The benchmark target is at most 1 ask per delivered change (a push and its pull request batched into one signature), plus 1 per new egress host.
   Nothing has measured this yet, because the runtime is not built.
 
 ### decide
@@ -835,8 +836,11 @@ It decides when a task's actions need a human signature.
 
 - Memory has three kinds of scope: `agent/<name>`, `project/<p>` and `procedural`.
 - An agent's trusted writes to its own scope commit directly.
-- Writes to a shared scope, and any tainted write, go into quarantine.
+- Writes to a shared scope, and tainted writes from an interactive session, go into quarantine.
   No task can read a quarantined fact.
+- A task's tainted write to its own scope binds to its workspace's current taint epoch instead, at most 50 per epoch and within 7 days of the taint.
+  Only tasks that hold the workspace at that epoch can read a bound fact, and the next epoch move (a `taint.clear` or a signed restore) quarantines it.
+  Every other tainted write goes into quarantine.
 - A human releases a quarantined fact with a signed `memory.review`.
   Release never clears the fact's taint.
 - Policy checks every read, per scope.

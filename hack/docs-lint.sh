@@ -3,11 +3,12 @@
 # file: missing or unreadable for a page it can't read.
 # Usage: hack/docs-lint.sh [file.md ...]
 # With no files it checks the pages STYLE.md covers, plus the privacy rules on docs/design/.
-# These are regression guards: they catch known jargon and broken links, not bad prose.
+# These are regression guards: they catch known jargon, broken links and stale test counts, not bad prose.
 set -u
 
+root=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 if [ $# -eq 0 ]; then
-	cd "$(dirname "$0")/.." || exit 2
+	cd "$root" || exit 2
 	set -- README.md SECURITY.md docs/THREAT-MODEL.md docs/wiki/*.md mascot/README.md
 	design=$(find docs/design -name '*.md' | sort)
 else
@@ -32,9 +33,9 @@ gate-count	i	evidence	(^|[^[:alnum:]_])[0-9]+(/[0-9]+)?[[:space:]]+(gate[[:space
 EOF
 )
 tab=$(printf '\t')
-bad=0
+bad=0 tests='' fuzz=''
 tmp=$(mktemp) || exit 2
-trap 'rm -f "$tmp"' EXIT
+trap 'rm -f "$tmp" "$tmp.links" "$tmp.counts"' EXIT
 
 # check <file> <scopes>: run the rules whose scope is in <scopes>
 check() {
@@ -74,6 +75,27 @@ links() {
 	rm -f "$tmp.links"
 }
 
+# gofuncs <prefix> <type>: how many top-level tests of one kind the code under $root has, as go test finds them:
+# func <prefix>X(*testing.<type>), X not starting lowercase, in _test.go files outside testdata, vendor and . or _ names
+gofuncs() {
+	(cd "$root" && find . \( -name '.?*' -o -name '_*' -o -name testdata -o -name vendor \) -prune -o -type f -name '*_test.go' \
+		-exec env LC_ALL=C grep -h -E "^func $1([A-Z0-9_][[:alnum:]_]*)?\(([[:alnum:]_]+ )?\*testing\.$2\)" {} +) | awk 'END { print NR }'
+}
+
+# counts <file>: each "<n> top-level tests and <m> fuzz tests" outside code blocks must be the code's two counts (#214)
+counts() {
+	awk 'match($0, /[0-9]+ top-level tests and [0-9]+ fuzz tests/) { split(substr($0, RSTART, RLENGTH), w, " "); print NR "\t" w[1] "\t" w[5] }' \
+		"$tmp" > "$tmp.counts"
+	if [ -s "$tmp.counts" ] && [ -z "$tests" ]; then
+		tests=$(gofuncs Test T) fuzz=$(gofuncs Fuzz F)
+	fi
+	while IFS=$tab read -r n t z; do
+		[ "$t" = "$tests" ] && [ "$z" = "$fuzz" ] && continue
+		echo "$1:$n: test-count (the code has $tests top-level tests and $fuzz fuzz tests)"
+		bad=1
+	done < "$tmp.counts"
+}
+
 for f do
 	[ -f "$f" ] && [ -r "$f" ] || { echo "$f: missing or unreadable"; bad=1; continue; }
 	case $f in
@@ -81,6 +103,7 @@ for f do
 	*) check "$f" "all private evidence" ;;
 	esac
 	links "$f"
+	counts "$f"
 done
 for f in $design; do
 	[ -f "$f" ] && [ -r "$f" ] || { echo "$f: missing or unreadable"; bad=1; continue; }
