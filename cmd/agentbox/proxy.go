@@ -109,10 +109,8 @@ func cmdProxy(args []string) error {
 			time.Sleep(24 * time.Hour)
 		}
 	}()
-	if l, err := lineCall(proxyResolveSock, map[string]any{"op": "task.list_live"}, proxyListLiveWait); err != nil {
-		log.Printf("task.list_live: %v: no task sockets rebound", err)
-	} else if err := s.Rebind(l); err != nil {
-		log.Print(err)
+	if err := rebindLive(proxyResolveSock, proxyListLiveWait, s.Rebind); err != nil {
+		return err
 	}
 	sdNotify("READY=1")
 	return s.ServeControl(ctl)

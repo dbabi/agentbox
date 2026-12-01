@@ -306,7 +306,7 @@ func Lock(wait bool) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), how); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errors.New("busy: another agentbox os command is running")
+			return nil, ErrLocked
 		}
 		return nil, err
 	}

@@ -182,14 +182,18 @@ func commitTrial(p *gens.Pending) error {
 }
 
 // osHealth runs from agentbox-health.timer. On the booted trial it commits once healthy, and otherwise waits: the
-// boot deadline falls back. On the committed generation it drops deleted generations from grub.cfg (gens.FixGrub).
-// It exits 0 unless it can't run, so a not-yet-healthy trial never fails a unit.
+// boot deadline falls back. On the committed generation it drops deleted generations from grub.cfg (gens.FixGrub), also
+// while a trial waits for its boot (os apply --no-reboot). It exits 0 unless it can't run, so a not-yet-healthy trial
+// never fails a unit. A run while another os command holds the lock is skipped, with exit 0.
 func osHealth() error {
 	b := healthBox
 	unlock, err := b.lock(false)
-	if err != nil {
+	if errors.Is(err, gens.ErrLocked) {
 		fmt.Println(err) // an apply is running; the timer comes back
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	defer unlock()
 	p, err := b.settle()
@@ -200,23 +204,16 @@ func osHealth() error {
 	for _, x := range bad {
 		fmt.Fprintln(os.Stderr, "agentbox: health:", x)
 	}
-	if p != nil {
-		gen, k, err := b.booted()
-		if err != nil {
-			return err
-		}
-		if p.Entry != gens.Entry(gen, k) { // built in this boot, not booted yet
-			return nil
-		}
+	gen, k, err := b.booted()
+	if err != nil {
+		return err
+	}
+	if p != nil && p.Entry == gens.Entry(gen, k) {
 		if len(bad) > 0 {
 			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s not committed yet; the boot deadline falls back unless it gets healthy\n", p.Entry)
 			return nil
 		}
 		return b.commit(p)
-	}
-	gen, k, err := b.booted()
-	if err != nil {
-		return err
 	}
 	if c, err := b.committed(); err != nil || c != gens.Entry(gen, k) {
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: booted %s is not the committed %q (%v); the boot deadline returns to it\n", gens.Entry(gen, k), c, err)

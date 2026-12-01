@@ -349,6 +349,7 @@ agentbox: health: trial agentbox-gen-17-<kernel> not committed yet; the boot dea
 On the committed generation, health only alerts: `agentbox: ALERT: the committed generation is unhealthy (see above)`.
 It sends one ntfy alert, and the next only after the generation is healthy again or the box reboots.
 It also regenerates `grub.cfg` if it lists an entry whose kernel or initrd is gone.
+The same holds while a trial built with `os apply --no-reboot` waits for its boot.
 
 These checks are a first version. Before them, `agentbox-health.service` runs `agentbox fwcheck --repair`, which restores an altered firewall table. Checks for agentbox services, DNS and Tailscale are designed, not built.
 
@@ -491,6 +492,7 @@ os: prune gen-10
 ```
 
 If another `os` command holds the lock when the timer fires, health prints `busy: another agentbox os command is running` and skips that run.
+Any other error on the lock, such as a read-only `/var`, fails `agentbox-health.service`.
 
 To see when health runs next:
 

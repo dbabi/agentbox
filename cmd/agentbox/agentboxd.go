@@ -65,13 +65,23 @@ func cmdAgentboxd(args []string) error {
 	if os.Getenv("AGENTBOX_TEST_CLI") == "sh" {
 		s.CLIs = append(s.CLIs, "sh") // test boxes only: the prompt runs as a shell script in the task
 	}
-	if l, err := lineCall(*rootdSock, map[string]any{"op": "task.list_live"}, 10*time.Second); err != nil {
-		log.Printf("task.list_live: %v: no task sockets rebound", err)
-	} else if err := s.Rebind(l); err != nil {
-		log.Print(err)
+	if err := rebindLive(*rootdSock, 10*time.Second, s.Rebind); err != nil {
+		return err
 	}
 	sdNotify("READY=1")
 	return s.ServeControl(ctl)
+}
+
+// rebindLive is a service's last start step (§2.1): it asks rootd for its live tasks (task.list_live) and registers
+// each again. A list it can't get, or that rootd refuses, fails the start before READY=1, and the unit's
+// Restart=always starts it again: rootd registers a task only at task.start, so a start that went on would leave every
+// live task without its socket (#213).
+func rebindLive(sock string, wait time.Duration, rebind func([]byte) error) error {
+	l, err := lineCall(sock, map[string]any{"op": "task.list_live"}, wait)
+	if err != nil {
+		return fmt.Errorf("task.list_live: %v", err)
+	}
+	return rebind(l)
 }
 
 // serviceFilter installs the service btrfs filter (§2 Common hardening) before a non-root service does anything else.
@@ -171,6 +181,9 @@ func cmdGate(args []string) error {
 		}
 		if *sock == "" || fs.NArg() == 0 {
 			return errors.New("gate call: --socket and at least one JSON-RPC request are required")
+		}
+		if err := oneLineEach("gate call", fs.Args()); err != nil {
+			return err
 		}
 		c, err := net.DialTimeout("unix", *sock, 10*time.Second)
 		if err != nil {

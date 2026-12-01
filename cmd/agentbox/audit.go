@@ -196,6 +196,9 @@ func cmdAudit(args []string) error {
 // auditSend is a producer: it sends each record and waits for its reply, which it prints. It fails unless every reply
 // is an ACK, so `agentbox audit send ... && <effect>` runs the effect only after a durable ACK.
 func auditSend(sock string, timeout time.Duration, recs []string) error {
+	if err := oneLineEach("audit send", recs); err != nil {
+		return err
+	}
 	c, err := net.DialTimeout("unix", sock, timeout)
 	if err != nil {
 		return fmt.Errorf("%s: %w", audit.CodeUnavailable, err)
@@ -215,6 +218,18 @@ func auditSend(sock string, timeout time.Duration, recs []string) error {
 		var rep audit.Reply
 		if err := json.Unmarshal(line, &rep); err != nil || !rep.OK {
 			return fmt.Errorf("NACK: %s", strings.TrimSpace(string(line)))
+		}
+	}
+	return nil
+}
+
+// oneLineEach refuses an argument with a newline inside it: the peer answers each line, so the replies would no longer
+// match the arguments. The reply read for the last one could be an earlier line's ACK, with a NACK after it never read
+// (#213).
+func oneLineEach(cmd string, args []string) error {
+	for i, a := range args {
+		if strings.Contains(strings.TrimSpace(a), "\n") {
+			return fmt.Errorf("%s: argument %d has a newline inside it: give each one as one line", cmd, i+1)
 		}
 	}
 	return nil
