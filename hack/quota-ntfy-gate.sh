@@ -19,7 +19,7 @@
 #          its fwcheck passes the first time (#220). The stand-in starts; with ntfy's unit set to any other user, or a
 #          ntfy_dst element rootd didn't add, fwcheck fails and it can't start. With ntfy stopped, the alert of a
 #          `fwcheck --repair` waits in rootd.db's outbox, through the rootd restart the repair makes, and reaches ntfy
-#          once ntfy is back (#220). ntfy has no start limit: after 8 rootd restarts in a row, the first 6 within 10 s,
+#          once ntfy is back (#220); no line of the failed send names the topic (#473). ntfy has no start limit: after 8 rootd restarts in a row, the first 6 within 10 s,
 #          it is up, and an alert queued in rootd.db after them reaches it (#257). #220: alerts go to the box's own
 #          topic, agentbox-alerts- and 26 random base32 characters, root-only beside the token; reconcile keeps both,
 #          and replaces a token file that holds more than the token. The drop-in sandboxes ntfy: in its mount
@@ -239,6 +239,9 @@ check "#220 ntfy stopped, the ruleset flushed: fwcheck --repair can't send its a
 check "  ... the repair restarted rootd and started ntfy, and rootd sent the alert: once in ntfy's cache, the outbox empty" 'systemctl is-active -q ntfy &&
   for i in $(seq 30); do [ "$(fwalerts)" = 1 ] && [ "$(outbox)" = 0 ] && break; sleep 1; done; echo "ntfy has $(fwalerts), the outbox $(outbox)";
   [ "$(fwalerts)" = 1 ] && [ "$(outbox)" = 0 ] && journalctl -u agentbox-rootd -o cat --since @$t0 | grep -q "alert sent: the firewall was altered at runtime"'
+# #473: the topic is the secret half of the hash ntfy.sh publishes for each alert, so no failed send's line names it
+check "#473 fwcheck's failed send, and rootd's and agentbox-health's journals since ntfy stopped, hold no part of the alert topic" 'tp=$(cut -c17- $M/control/ntfy/alerts.topic) &&
+  [ ${#tp} = 26 ] && grep -q "alert not sent: " /tmp/gate-q.log && ! grep -qF "$tp" /tmp/gate-q.log && ! journalctl -u agentbox-rootd -u agentbox-health --since @$t0 -o cat | grep -qF "$tp"'
 # #257: each rootd restart restarts ntfy (Requires=). systemd's default start limit, 5 starts in 10 s, left ntfy failed
 # at the 6th, and alerts waited in rootd.db until a reboot. reset-failed starts ntfy's count from 0. The stand-in keeps
 # that limit, as an agent's user@ does, so it sits the restarts out.

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -403,7 +404,13 @@ func Publish(sock, tokenPath, topic, title, msg string) error {
 	req.Header.Set("Priority", "high")
 	resp, err := c.Do(req)
 	if err != nil {
-		return err
+		// net/http's *url.Error quotes the URL, and so the topic, which the journal must not get (#473): keep its
+		// cause, which names the socket
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("ntfy publish: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
