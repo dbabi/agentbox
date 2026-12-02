@@ -215,11 +215,12 @@ func (s *Server) serve(t *task, c *net.UnixConn) {
 		s.Conn(t.id, t.agent, &fdFree{UnixConn: c})
 		return
 	}
+	idle := cmp.Or(s.Idle, 10*time.Minute)
 	if s.Handle != nil {
-		lines(c, 10*time.Minute, func(l []byte) []byte { return s.Handle(t.id, l) })
+		lines(c, idle, func(l []byte) []byte { return s.Handle(t.id, l) })
 		return
 	}
-	lines(c, 10*time.Minute, func(l []byte) []byte { return s.call(t, l) })
+	lines(c, idle, func(l []byte) []byte { return s.call(t, l) })
 }
 
 // ServeControl serves svc-gate.sock: rootd's register and revoke, uid 0 only (§2.1).

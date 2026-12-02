@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"agentbox/internal/ops"
+	"agentbox/internal/proxy"
 	"golang.org/x/sys/unix"
 )
 
@@ -260,6 +263,146 @@ func TestConnHandler(t *testing.T) {
 	if _, err := c3.Read(make([]byte, 1)); err == nil {
 		t.Fatal("the connection outlived revoke")
 	}
+}
+
+// allocs is how many bytes the whole process allocates while f runs.
+func allocs(f func()) uint64 {
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	f()
+	runtime.ReadMemStats(&m1)
+	return m1.TotalAlloc - m0.TotalAlloc
+}
+
+// flooded is how many goroutines and how many bytes of live heap the process added since g0 and m0.
+func flooded(g0 int, m0 *runtime.MemStats) (int, int64) {
+	var m1 runtime.MemStats
+	g := runtime.NumGoroutine() - g0
+	runtime.GC()
+	runtime.ReadMemStats(&m1)
+	return g, int64(m1.HeapAlloc) - int64(m0.HeapAlloc)
+}
+
+// #115: the gate socket's caps hold with bounded memory. A line of 16 MiB, 256 times MaxRequest, gets
+// CAP_REACHED{body_bytes} for under 8 times MaxRequest of allocation, not the line. A task holds its MaxConns connections,
+// each with a line that stops partway, and opens 100 more, each with a line partway too: each of those gets
+// CAP_REACHED{connections} at once or, past the 64 goroutines that answer refused connections, a close. The flood adds
+// no more goroutines than the served connections and that pool, and under 1 MiB of heap.
+func TestConnCapMemory(t *testing.T) {
+	_, tk := newServer(t, nil)
+	fill := bytes.Repeat([]byte("x"), 64<<10)
+	c := dial(t, tk.path)
+	var d ops.Denial
+	var ok bool
+	n := allocs(func() {
+		for range 256 { // until the gate hangs up
+			if _, err := c.Write(fill); err != nil {
+				break
+			}
+		}
+		d, ok = capReply(t, c)
+	})
+	if !ok || d.Code != "CAP_REACHED" || d.What != "body_bytes" || d.Limit == nil || *d.Limit != MaxRequest || n > 8*MaxRequest {
+		t.Errorf("a 16 MiB line: %+v, %d KiB allocated", d, n>>10)
+	}
+	t.Logf("a 16 MiB line: %s{%s}, %d KiB allocated", d.Code, d.What, n>>10)
+	var m0 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	g0 := runtime.NumGoroutine()
+	var held []net.Conn
+	for range MaxConns {
+		h := dial(t, tk.path)
+		if !served(t, h, 5*time.Second) {
+			t.Fatalf("connection %d of %d not served", len(held)+1, MaxConns)
+		}
+		h.Write([]byte(`{"jsonrpc":"2.0"`))
+		held = append(held, h)
+	}
+	flood := make([]net.Conn, 100)
+	for i := range flood { // lines partway too, which would each hold a slot and its buffers if they got one
+		flood[i] = dial(t, tk.path)
+		flood[i].Write([]byte(`{"jsonrpc":"2.0"`))
+	}
+	time.Sleep(100 * time.Millisecond) // the gate accepts them all
+	g, heap := flooded(g0, &m0)
+	if g > MaxConns+64+8 || heap > 1<<20 {
+		t.Errorf("%d held connections and 100 more: %d more goroutines, %d KiB more heap", MaxConns, g, heap>>10)
+	}
+	answered := 0
+	for _, c := range flood {
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		line, err := bufio.NewReader(c).ReadBytes('\n')
+		if err != nil {
+			continue // past the pool: closed unanswered
+		}
+		var rep struct{ Error struct{ Data ops.Denial } }
+		if json.Unmarshal(line, &rep) != nil || rep.Error.Data.Code != "CAP_REACHED" || rep.Error.Data.What != "connections" {
+			t.Errorf("a connection past the cap: %q", line)
+		}
+		answered++
+		c.Close()
+	}
+	if answered == 0 {
+		t.Error("no connection past the cap got CAP_REACHED{connections}")
+	}
+	t.Logf("%d held connections and 100 more: %d more goroutines, %d KiB more heap; %d answered", len(held), g, heap>>10, answered)
+}
+
+// #115, #285: the proxy socket's connection cap holds with bounded memory. A task holds its proxy.MaxConns connections,
+// each with a CONNECT head that stops partway, and opens 100 more: each of those gets 429 CAP_REACHED{connections}
+// (limit 64, from the proxy's Busy) at once or, past the 64 goroutines that answer refused connections, a close. The
+// 164 connections add no more goroutines than the served ones and that pool, and under 2 MiB of heap.
+func TestProxyConnCapMemory(t *testing.T) {
+	px := &proxy.Server{Deny: func(r ops.DenyRecord) string { return r.ID }}
+	_, tk := newServer(t, nil, func(s *Server) { s.Name, s.Conns, s.Conn, s.Busy = "proxy", proxy.MaxConns, px.Serve, px.Busy })
+	head := "CONNECT reg.example.com:443 HTTP/1.1\r\nX: a\r\n" // the proxy waits 10 s for the rest of it
+	var m0 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	g0 := runtime.NumGoroutine()
+	for range proxy.MaxConns {
+		io.WriteString(dial(t, tk.path), head)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		tk.mu.Lock()
+		n := len(tk.conns)
+		tk.mu.Unlock()
+		if n == proxy.MaxConns {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d of %d connections served", n, proxy.MaxConns)
+		}
+	}
+	flood := make([]net.Conn, 100)
+	for i := range flood {
+		flood[i] = dial(t, tk.path)
+		io.WriteString(flood[i], head)
+	}
+	time.Sleep(100 * time.Millisecond) // the gate accepts them all
+	g, heap := flooded(g0, &m0)
+	if g > 2*proxy.MaxConns+8 || heap > 2<<20 {
+		t.Errorf("%d held connections and 100 more: %d more goroutines, %d KiB more heap", proxy.MaxConns, g, heap>>10)
+	}
+	answered := 0
+	for _, c := range flood {
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			continue // past the pool: closed unanswered
+		}
+		_, h, ok := ops.ParseDenialHeader(resp.Header.Get(ops.DenialHeaderName))
+		if resp.StatusCode != 429 || !ok || h.Code != "CAP_REACHED" || h.What != "connections" || h.Limit == nil || *h.Limit != proxy.MaxConns {
+			t.Errorf("a connection past the cap: %s %s", resp.Status, resp.Header.Get(ops.DenialHeaderName))
+		}
+		answered++
+		c.Close()
+	}
+	if answered == 0 {
+		t.Error("no connection past the cap got CAP_REACHED{connections}")
+	}
+	t.Logf("%d held connections and 100 more: %d more goroutines, %d KiB more heap; %d answered", proxy.MaxConns, g, heap>>10, answered)
 }
 
 // #115: a line over MaxRequest, and a line that stops partway past the idle deadline, each get a typed CAP_REACHED

@@ -26,6 +26,7 @@ import (
 	"slices"
 	"sync"
 	"syscall"
+	"time"
 
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
@@ -63,6 +64,9 @@ type Server struct {
 	Conn func(task, agent string, c net.Conn)
 	// Conns is how many connections one task's socket serves at once; 0 is MaxConns.
 	Conns int
+	// Idle is how long a line-protocol task connection may send nothing before it closes, after
+	// CAP_REACHED{read_timeout} if a line is partway (#115); 0 is 10 minutes.
+	Idle time.Duration
 	// Busy, if set, answers a connection past Conns in the Conn handler's surface; unset, it gets the gate's
 	// CAP_REACHED{connections} line (#115).
 	Busy func(task string, c net.Conn, limit int64)
