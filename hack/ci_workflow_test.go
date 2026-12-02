@@ -205,3 +205,36 @@ func TestWikiSyncMain(t *testing.T) {
 		t.Error("wiki.yml's sync job runs on any ref; want if: github.ref == 'refs/heads/main' on it")
 	}
 }
+
+// TestPowercutWorkflow: TestPowercutCheck needs root, so the unprivileged run skips it and ci-skips.txt allows that.
+// ci.yml's root step then builds the image and fails unless the test passed, so the skip never hides it (#127).
+// powercut.yml runs both power-cut suites under KVM: vm.sh cut needs nc, and powercut.sh writes needs Go.
+func TestPowercutWorkflow(t *testing.T) {
+	ci, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := os.ReadFile("../.github/workflows/powercut.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"          sudo podman build -q -t agentbox-powercut hack/powercut\n",
+		` go test -count=1 -v -run '^TestPowercutCheck$' ./hack/ > powercut-root.log 2>&1 || { cat powercut-root.log; exit 1; }` + "\n",
+		"          grep -q -- '--- PASS: TestPowercutCheck' powercut-root.log\n",
+	} {
+		if !strings.Contains(string(ci), want) {
+			t.Errorf("ci.yml lacks %q", strings.TrimSpace(want))
+		}
+	}
+	for _, want := range []string{
+		"\npermissions:\n  contents: read\n", "\n  workflow_dispatch:\n", "\n  schedule:\n", " netcat-openbsd podman\n",
+		"uses: actions/setup-go@", "sudo chmod 666 /dev/kvm && test -w /dev/kvm\n", "hack/gate.sh none bios\n",
+		"hack/powercut.sh writes 100 | tee ", "hack/powercut.sh check 0 ", "hack/powercut.sh boot $(",
+		"hack/apply-gate.sh tpm2 bios install setup cuts\n",
+	} {
+		if !strings.Contains(string(pc), want) {
+			t.Errorf("powercut.yml lacks %q", strings.TrimSpace(want))
+		}
+	}
+}

@@ -3,16 +3,29 @@ package hack
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-// TestPowercutBoot runs powercut.sh boot under dash with fake podman and vm.sh. The disk the logged run left is set
-// aside while each replayed image boots, and it is back in place whether the checks pass, fail or the replay fails.
-func TestPowercutBoot(t *testing.T) {
+// pcFake is a checkout for hack/powercut.sh on VM 3: the script, an empty replay.sh, a fake hack/vm.sh, fakes on the
+// PATH, and the work dir with a log and a base disk. Every fake appends its argv to the file in $CALLS.
+//   - uname answers $FAKE_UNAME (Darwin unless set); sudo runs the rest of its argv;
+//   - podman: `run ... image <entry>` writes the replayed image and "$WANT saved_entry $GG" (the entry GRUB boots and
+//     GRUB's agentbox_powercut) to the dir mounted at /w; `run ... marks` prints $MARKS; $FAIL_REPLAY fails a run;
+//   - df reports $DF_AVAIL KiB free; go build -o <file> writes "ELF-$GOARCH" there;
+//   - vm.sh boot records the disk it got and runs until poweroff (with AGENTBOX_BLKLOG set it returns at once);
+//     vm.sh ssh answers true and `uname -m` ($VMARCH), and keeps the command and stdin of any other call in
+//     ssh.<n>.cmd and ssh.<n>.in, answering $CHECKS to a root script.
+type pcFake struct{ dash, root, bin, tmp, vm, pc, calls string }
+
+func newPCFake(t *testing.T) *pcFake {
+	t.Helper()
 	dash, err := exec.LookPath("dash")
 	if err != nil {
 		t.Skip("dash not installed")
@@ -21,57 +34,139 @@ func TestPowercutBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, bin, tmp := t.TempDir(), t.TempDir(), t.TempDir()
-	vm, pc := filepath.Join(root, ".vm"), filepath.Join(tmp, "agentbox-powercut-3")
-	for _, d := range []string{filepath.Join(root, "hack", "powercut"), vm, pc} {
-		os.MkdirAll(d, 0o755)
+	f := &pcFake{dash: dash, root: t.TempDir(), bin: t.TempDir(), tmp: t.TempDir()}
+	f.vm, f.pc, f.calls = filepath.Join(f.root, ".vm"), filepath.Join(f.tmp, "agentbox-powercut-3"), filepath.Join(f.tmp, "calls")
+	for _, d := range []string{filepath.Join(f.root, "hack", "powercut"), f.vm, f.pc} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	os.WriteFile(filepath.Join(root, "hack", "powercut.sh"), src, 0o755)
-	os.WriteFile(filepath.Join(root, "hack", "powercut", "replay.sh"), nil, 0o644)
-	os.WriteFile(filepath.Join(pc, "log.bin"), nil, 0o644)
-	os.WriteFile(filepath.Join(pc, "base.qcow2"), nil, 0o644)
-	// podman run ... image <entry>: write the replayed image and the entry GRUB boots on it, into the dir mounted at /w
-	os.WriteFile(filepath.Join(bin, "podman"), []byte(`#!/bin/sh
-case " $* " in *" run "*" image "*) ;; *) exit 0 ;; esac
+	for p, s := range map[string]string{filepath.Join(f.root, "hack", "powercut.sh"): string(src),
+		filepath.Join(f.root, "hack", "powercut", "replay.sh"): "", filepath.Join(f.pc, "log.bin"): "", filepath.Join(f.pc, "base.qcow2"): ""} {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakes := map[string]string{
+		filepath.Join(f.bin, "uname"): `echo "${FAKE_UNAME:-Darwin}"`,
+		filepath.Join(f.bin, "sudo"):  `echo "sudo $*" >> "$CALLS"; exec "$@"`,
+		filepath.Join(f.bin, "df"): `echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+echo "/dev/fake 999999999 1 $DF_AVAIL 1% /"`,
+		filepath.Join(f.bin, "go"): `echo "go $* GOOS=$GOOS GOARCH=$GOARCH CGO_ENABLED=$CGO_ENABLED" >> "$CALLS"
+while [ $# -gt 1 ]; do [ "$1" != -o ] || printf 'ELF-%s' "$GOARCH" > "$2"; shift; done`,
+		filepath.Join(f.bin, "podman"): `echo "podman $*" >> "$CALLS"
+case " $* " in *" run "*) ;; *) exit 0 ;; esac
 [ -z "$FAIL_REPLAY" ] || exit 1
 for a; do case $a in *:/w) w=${a%:/w} ;; esac; done
-echo image > "$w/image.qcow2"; echo "$WANT saved_entry" > "$w/image.expect"
-`), 0o755)
-	// vm.sh boot records the disk it got and runs until poweroff; vm.sh ssh answers for the VM
-	os.WriteFile(filepath.Join(root, "hack", "vm.sh"), []byte(`#!/bin/sh
-VM=$(cd "$(dirname "$0")/../.vm" && pwd)
+case " $* " in
+*" image "*) echo image > "$w/image.qcow2"; echo "$WANT saved_entry $GG" > "$w/image.expect" ;;
+*" marks "*) printf '%b\n' "$MARKS" ;;
+esac`,
+		filepath.Join(f.root, "hack", "vm.sh"): `VM=$(cd "$(dirname "$0")/../.vm" && pwd)
+echo "vm.sh $*" >> "$CALLS"
 case $1 in
-boot) readlink "$VM/disk.qcow2" >> "$VM/booted"; until [ -e "$VM/off" ]; do sleep 0.1; done; rm "$VM/off" ;;
-ssh) [ "$2" = true ] && exit 0; s=$(cat); case $s in *poweroff*) touch "$VM/off" ;; *) printf '%b\n' "$CHECKS" ;; esac ;;
-esac
-`), 0o755)
+boot) [ -z "$AGENTBOX_BLKLOG" ] || exit 0
+  readlink "$VM/disk.qcow2" >> "$VM/booted"; until [ -e "$VM/off" ]; do sleep 0.1; done; rm "$VM/off" ;;
+ssh) shift; case $* in
+  true) ;;
+  "uname -m") echo "$VMARCH" ;;
+  *) n=$(ls "$VM" | grep -c '^ssh\..*\.in$'); printf '%s\n' "$*" > "$VM/ssh.$n.cmd"; cat > "$VM/ssh.$n.in"
+    case $* in *" sh -s") if grep -q poweroff "$VM/ssh.$n.in"; then touch "$VM/off"; else printf '%b\n' "$CHECKS"; fi ;; esac ;;
+  esac ;;
+esac`,
+	}
+	for p, s := range fakes {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+s+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+// run runs powercut.sh with the fakes and the given env on top of passing defaults; calls starts empty.
+func (f *pcFake) run(env []string, args ...string) (string, error) {
+	os.Remove(f.calls)
+	c := exec.Command(f.dash, append([]string{filepath.Join(f.root, "hack", "powercut.sh")}, args...)...)
+	c.Env = append(os.Environ(), "PATH="+f.bin+":"+os.Getenv("PATH"), "TMPDIR="+f.tmp, "AGENTBOX_VM_ID=3", "CALLS="+f.calls,
+		"PODMAN=", "FAKE_UNAME=", "FAIL_REPLAY=", "WANT=agentbox-gen-1-7.0.0-43-generic", "GG=5", "CHECKS=PASS boots\\nfails=0",
+		"MARKS=", "DF_AVAIL="+fmt.Sprint(100<<20), "VMARCH=x86_64")
+	c.Env = append(c.Env, env...)
+	out, err := c.CombinedOutput()
+	return string(out), err
+}
+
+func (f *pcFake) read(p string) string { b, _ := os.ReadFile(p); return string(b) }
+
+// sshIn: the stdin of the vm.sh ssh calls whose command contains cmd, in order
+func (f *pcFake) sshIn(cmd string) []string {
+	var in []string
+	for n := 0; ; n++ {
+		c, err := os.ReadFile(filepath.Join(f.vm, fmt.Sprintf("ssh.%d.cmd", n)))
+		if err != nil {
+			return in
+		}
+		if strings.Contains(string(c), cmd) {
+			in = append(in, f.read(filepath.Join(f.vm, fmt.Sprintf("ssh.%d.in", n))))
+		}
+	}
+}
+
+// head: the first two lines of the first script, which carry the values the host passes
+func head(s []string) string {
+	if len(s) == 0 {
+		return ""
+	}
+	l := strings.SplitN(s[0], "\n", 3)
+	return strings.Join(l[:min(2, len(l))], "\n")
+}
+
+func (f *pcFake) clearSSH() {
+	ms, _ := filepath.Glob(filepath.Join(f.vm, "ssh.*"))
+	for _, m := range ms {
+		os.Remove(m)
+	}
+}
+
+// TestPowercutBoot runs powercut.sh boot under dash with fake podman and vm.sh. The disk the logged run left is set
+// aside while each replayed image boots, and it is back in place whether the checks pass, fail or the replay fails.
+// The VM's checks get GRUB's agentbox_powercut from the replayed disk as a number, or "-" (#216 R136).
+func TestPowercutBoot(t *testing.T) {
+	f := newPCFake(t)
 	run := func(env ...string) (string, error) {
-		os.WriteFile(filepath.Join(vm, "disk.qcow2"), []byte("run disk"), 0o644)
-		os.Remove(filepath.Join(vm, "booted"))
-		c := exec.Command(dash, filepath.Join(root, "hack", "powercut.sh"), "boot", "7", "9")
-		c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+tmp, "AGENTBOX_VM_ID=3",
-			"WANT=agentbox-gen-1-7.0.0-43-generic", "CHECKS=PASS boots\\nfails=0", "FAIL_REPLAY=")
-		c.Env = append(c.Env, env...)
-		out, err := c.CombinedOutput()
-		if b, _ := os.ReadFile(filepath.Join(vm, "disk.qcow2")); string(b) != "run disk" {
+		os.WriteFile(filepath.Join(f.vm, "disk.qcow2"), []byte("run disk"), 0o644)
+		os.Remove(filepath.Join(f.vm, "booted"))
+		f.clearSSH()
+		out, err := f.run(env, "boot", "7", "9")
+		if b := f.read(filepath.Join(f.vm, "disk.qcow2")); b != "run disk" {
 			t.Errorf("the run's disk is not back in place: %q", b)
 		}
-		if fi, err := os.Lstat(filepath.Join(vm, "disk.qcow2")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		if fi, err := os.Lstat(filepath.Join(f.vm, "disk.qcow2")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 			t.Errorf("disk.qcow2 after boot: %v %v", fi, err)
 		}
-		for _, f := range []string{filepath.Join(vm, "disk.qcow2.powercut"), filepath.Join(pc, "image.qcow2")} {
-			if _, err := os.Stat(f); err == nil {
-				t.Errorf("%s left behind", f)
+		for _, p := range []string{filepath.Join(f.vm, "disk.qcow2.powercut"), filepath.Join(f.pc, "image.qcow2")} {
+			if _, err := os.Stat(p); err == nil {
+				t.Errorf("%s left behind", p)
 			}
 		}
-		return string(out), err
+		return out, err
 	}
 
 	out, err := run()
-	booted, _ := os.ReadFile(filepath.Join(vm, "booted"))
+	booted := f.read(filepath.Join(f.vm, "booted"))
 	if err != nil || !strings.Contains(out, "boot: 2 entries, 0 failed") ||
-		string(booted) != strings.Repeat(filepath.Join(pc, "image.qcow2")+"\n", 2) {
+		booted != strings.Repeat(filepath.Join(f.pc, "image.qcow2")+"\n", 2) {
 		t.Errorf("passing boot: %v, booted %q\n%s", err, booted, out)
+	}
+	if s := f.sshIn(" sh -s"); len(s) == 0 || !strings.HasPrefix(s[0], "x\nwant=agentbox-gen-1-7.0.0-43-generic from=saved_entry gg=5\n") {
+		t.Errorf("the VM's checks do not get GRUB's agentbox_powercut: %q", head(s))
+	}
+	for _, gg := range []string{"$(reboot)", "", "5x"} {
+		if _, err := run("GG=" + gg); err != nil {
+			t.Errorf("GG=%q: %v", gg, err)
+		}
+		if s := f.sshIn(" sh -s"); len(s) == 0 || !strings.HasPrefix(s[0], "x\nwant=agentbox-gen-1-7.0.0-43-generic from=saved_entry gg=-\n") {
+			t.Errorf("GRUB's agentbox_powercut %q reaches the VM as other than -: %q", gg, head(s))
+		}
 	}
 	if out, err := run("CHECKS=FAIL boots\\nfails=1"); err == nil || !strings.Contains(out, "boot: 2 entries, 2 failed") {
 		t.Errorf("failing checks accepted: %v\n%s", err, out)
@@ -86,38 +181,137 @@ esac
 		t.Errorf("a failed replay accepted:\n%s", out)
 	}
 	// a disk that a killed run set aside is never overwritten
-	os.WriteFile(filepath.Join(vm, "disk.qcow2.powercut"), []byte("set aside"), 0o644)
-	c := exec.Command(dash, filepath.Join(root, "hack", "powercut.sh"), "boot", "7")
-	c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+tmp, "AGENTBOX_VM_ID=3")
-	if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "move it back") {
+	os.WriteFile(filepath.Join(f.vm, "disk.qcow2.powercut"), []byte("set aside"), 0o644)
+	if out, err := f.run(nil, "boot", "7"); err == nil || !strings.Contains(out, "move it back") {
 		t.Errorf("boot ran over a set-aside disk: %v\n%s", err, out)
 	}
-	if b, _ := os.ReadFile(filepath.Join(vm, "disk.qcow2.powercut")); string(b) != "set aside" {
+	if b := f.read(filepath.Join(f.vm, "disk.qcow2.powercut")); b != "set aside" {
 		t.Errorf("set-aside disk changed: %q", b)
 	}
 	// each bad argument is refused by its own check: without it the script still fails later, so only the reason
 	// tells. The set-aside disk goes, or boot would stop at aside whatever the entry.
-	os.Remove(filepath.Join(vm, "disk.qcow2.powercut"))
-	for args, why := range map[string]string{"boot 7x": "not a number: 7x", "check 0 10 0": "every must be 1 or more", "grub 0 1x": "not a number: 1x"} {
-		c := exec.Command(dash, append([]string{filepath.Join(root, "hack", "powercut.sh")}, strings.Fields(args)...)...)
-		c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+tmp, "AGENTBOX_VM_ID=3")
-		if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), why) {
+	os.Remove(filepath.Join(f.vm, "disk.qcow2.powercut"))
+	for args, why := range map[string]string{"boot 7x": "not a number: 7x", "check 0 10 0": "every must be 1 or more",
+		"grub 0 1x": "not a number: 1x", "window 0 1x": "not a number: 1x", "window 0 10 0": "n must be 1 or more"} {
+		if out, err := f.run(nil, strings.Fields(args)...); err == nil || !strings.Contains(out, why) {
 			t.Errorf("powercut.sh %s: %v, want %q:\n%s", args, err, why, out)
+		}
+	}
+}
+
+// TestPowercutPodman: replays run as root in the agentbox-powercut container, through the podman machine's root
+// connection on a Mac, under sudo podman on Linux, or with $PODMAN (#127). On Linux the container's root owns what it
+// writes to the work dir, and QEMU opens the replayed image read-write as the caller: after each replay the work dir
+// goes back to the caller.
+func TestPowercutPodman(t *testing.T) {
+	f := newPCFake(t)
+	chown := fmt.Sprintf("sudo chown -R %d:%d %s\n", os.Getuid(), os.Getgid(), f.pc)
+	for _, c := range []struct{ name, os, podman, want, not string }{
+		{"Mac", "Darwin", "", "\npodman --connection podman-machine-default-root run ", "sudo"},
+		{"Linux", "Linux", "", "\nsudo podman run ", "podman --connection"},
+		{"PODMAN on Linux", "Linux", "podman --connection other", "\npodman --connection other run ", "sudo podman"},
+	} {
+		if out, err := f.run([]string{"FAKE_UNAME=" + c.os, "PODMAN=" + c.podman, "MARKS=entries 3"}, "marks"); err != nil {
+			t.Fatalf("%s: powercut.sh marks: %v\n%s", c.name, err, out)
+		}
+		calls := "\n" + f.read(f.calls)
+		run, back := strings.Index(calls, c.want), strings.Index(calls, chown)
+		if run < 0 || strings.Contains(calls, c.not) {
+			t.Errorf("%s: want %q and no %q:%s", c.name, c.want, c.not, calls)
+		}
+		if (back > run) != (c.os == "Linux") {
+			t.Errorf("%s: the work dir goes back to the caller after the replay: %v, want %v:%s", c.name, back > run, c.os == "Linux", calls)
+		}
+	}
+}
+
+// TestPowercutLogSpace: log refuses to start, before it touches the log or the disk, when the work dir's file system
+// has less than 25 GiB free (#127): the run copies the disk as its base, the log grows with every write, and each
+// replay writes a whole disk.
+func TestPowercutLogSpace(t *testing.T) {
+	f := newPCFake(t)
+	os.WriteFile(filepath.Join(f.pc, "log.bin"), []byte("old log"), 0o644)
+	out, err := f.run([]string{"DF_AVAIL=" + fmt.Sprint(25<<20-1)}, "log", "boot")
+	if err == nil || !strings.Contains(out, "has 24 GiB free") || f.read(filepath.Join(f.pc, "log.bin")) != "old log" ||
+		strings.Contains(f.read(f.calls), "vm.sh") {
+		t.Errorf("log with 24 GiB free: %v, log.bin %q:\n%s\n%s", err, f.read(filepath.Join(f.pc, "log.bin")), out, f.read(f.calls))
+	}
+	if out, err := f.run([]string{"DF_AVAIL=" + fmt.Sprint(25<<20)}, "log", "boot"); err != nil ||
+		!strings.Contains(f.read(f.calls), "vm.sh boot\n") || f.read(filepath.Join(f.pc, "log.bin")) != "" {
+		t.Errorf("log with 25 GiB free: %v:\n%s\n%s", err, out, f.read(f.calls))
+	}
+}
+
+// TestPowercutWrites: writes replaces grubenv with the box's own code (#216 R136). It builds hack/powercut/grubenv for
+// the VM's architecture, copies it into the VM's /run, and each round of the root script runs it where a copy of the
+// replace used to run.
+func TestPowercutWrites(t *testing.T) {
+	f := newPCFake(t)
+	for arch, goarch := range map[string]string{"x86_64": "amd64", "aarch64": "arm64"} {
+		f.clearSSH()
+		if out, err := f.run([]string{"VMARCH=" + arch}, "writes", "3"); err != nil {
+			t.Fatalf("%s: writes: %v\n%s", arch, err, out)
+		}
+		if b := "go build -o " + filepath.Join(f.pc, "grubenv") + " ./hack/powercut/grubenv GOOS=linux GOARCH=" + goarch + " CGO_ENABLED=0\n"; !strings.Contains(f.read(f.calls), b) {
+			t.Errorf("%s: no %q:\n%s", arch, b, f.read(f.calls))
+		}
+		if up := f.sshIn("/run/agentbox-grubenv"); len(up) != 1 || up[0] != "x\nELF-"+goarch {
+			t.Errorf("%s: the helper copied to the VM: %q", arch, up)
+		}
+		s := f.sshIn(" sh -s")
+		if len(s) != 1 || !strings.HasPrefix(s[0], "x\nR=3\n") || !strings.Contains(s[0], "\n  /run/agentbox-grubenv agentbox_powercut $i") ||
+			strings.Contains(s[0], "grub-editenv") {
+			t.Errorf("%s: the root script does not set agentbox_powercut through the helper: %q", arch, head(s))
+		}
+	}
+	if out, err := f.run([]string{"VMARCH=riscv64"}, "writes"); err == nil || !strings.Contains(out, "no Go build for the VM's riscv64") {
+		t.Errorf("writes on riscv64: %v\n%s", err, out)
+	}
+}
+
+// TestPowercutWindow: at prints where the next log entry goes, in 512-byte log sectors, and window picks n flushes
+// spread over the entries logged between two such points (#216 R137: apply-gate.sh boots the disk at flushes during
+// a failed trial's Settle and during task starts that snapshot and prune).
+func TestPowercutWindow(t *testing.T) {
+	f := newPCFake(t)
+	os.WriteFile(filepath.Join(f.pc, "log.bin"), make([]byte, 21*512), 0o644)
+	if out, err := f.run(nil, "at"); err != nil || out != "21\n" {
+		t.Errorf("at on a log of 21 sectors: %v %q", err, out)
+	}
+	marks := "MARKS=entries 12\\nflush 2 5\\nfua 3 7\\nflush 4 9\\nflush 6 14\\nflush 8 20\\nflush 10 21"
+	for _, c := range []struct {
+		args, want string
+		ok         bool
+	}{
+		{"window 6 21 2", "6 8\n", true},
+		{"window 6 21", "4 6 8\n", true}, // 4 by default, each flush once
+		{"window 0 100 1", "10\n", true},
+		{"window 5 6 4", "2\n", true},
+		{"window 22 30", "no flush in log sectors 22..30", false},
+	} {
+		out, err := f.run([]string{marks}, strings.Fields(c.args)...)
+		if (err == nil) != c.ok || c.ok && out != c.want || !c.ok && !strings.Contains(out, c.want) {
+			t.Errorf("powercut.sh %s: %v %q, want %q (ok %v)", c.args, err, out, c.want, c.ok)
 		}
 	}
 }
 
 // TestPowercutCheck runs powercut.sh check in the agentbox-powercut container, on a log of one write and two flushes
 // over a disk with one fresh btrfs partition. A range with fewer flushes than <every> still checks its first one; a
-// range with no flush checks nothing and fails.
+// range with no flush checks nothing and fails. marks names each flush's log sector, where window finds it. The
+// container runs as powercut.sh runs it: through the podman machine on a Mac, under sudo on Linux. The unprivileged
+// CI run skips; ci.yml builds the image and runs this as root, where a skip fails the step (#127).
 func TestPowercutCheck(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
 		t.Skip("dash not installed")
 	}
-	podman := []string{"--connection", "podman-machine-default-root"}
-	if exec.Command("podman", append(podman, "image", "exists", "agentbox-powercut")...).Run() != nil {
-		t.Skip("no agentbox-powercut image in the podman machine (powercut.sh builds it)")
+	podman := []string{"podman", "--connection", "podman-machine-default-root"}
+	if runtime.GOOS == "linux" {
+		podman = []string{"sudo", "-n", "podman"} // -n: never a password prompt in a test
+	}
+	if exec.Command(podman[0], append(podman[1:], "image", "exists", "agentbox-powercut")...).Run() != nil {
+		t.Skipf("no agentbox-powercut image for %s (powercut.sh builds it)", strings.Join(podman, " "))
 	}
 	tmp := t.TempDir() // under $TMPDIR, which the podman machine mounts
 	pc := filepath.Join(tmp, "agentbox-powercut-9")
@@ -133,9 +327,9 @@ func TestPowercutCheck(t *testing.T) {
 	}
 	log := sector(0x6a736677736872, 1, 3, 512) // magic, version, entries, sector size (a u32, then zeros)
 	log = append(append(log, sector(500000, 8, 0, 0)...), bytes.Repeat([]byte{0xab}, 8*512)...)
-	log = append(append(log, sector(0, 0, 1, 0)...), sector(0, 0, 1, 0)...) // two flushes
+	log = append(append(log, sector(0, 0, 1, 0)...), sector(0, 0, 1, 0)...) // two flushes, at log sectors 10 and 11
 	os.WriteFile(filepath.Join(pc, "log.bin"), log, 0o644)
-	mk := exec.Command("podman", append(podman, "run", "--rm", "--privileged", "-v", "/dev:/dev", "-v", pc+":/w", "agentbox-powercut", "sh", "-ec", `
+	mk := exec.Command(podman[0], append(podman[1:], "run", "--rm", "--privileged", "-v", "/dev:/dev", "-v", pc+":/w", "agentbox-powercut", "sh", "-ec", `
 truncate -s 300M /var/tmp/b.raw
 echo 'start=2048, size=409600, type=L' | sfdisk -q -X gpt /var/tmp/b.raw
 l=$(losetup -f --show -o 1048576 --sizelimit 209715200 /var/tmp/b.raw)
@@ -149,15 +343,77 @@ qemu-img convert -O qcow2 /var/tmp/b.raw /w/base.qcow2`)...)
 		args, want string
 		ok         bool
 	}{
-		{"0 2 50", "entries 0..2: 2 flushes, 1 checked (every 50), 0 failed", true},
-		{"0 2 1", "entries 0..2: 2 flushes, 2 checked (every 1), 0 failed", true},
-		{"0 0 1", "no flush in the range: nothing checked", false},
+		{"check 0 2 50", "entries 0..2: 2 flushes, 1 checked (every 50), 0 failed", true},
+		{"check 0 2 1", "entries 0..2: 2 flushes, 2 checked (every 1), 0 failed", true},
+		{"check 0 0 1", "no flush in the range: nothing checked", false},
+		{"marks", "entries 3\nflush 1 10\nflush 2 11\n", true},
+		{"window 10 11", "1\n", true},
+		{"window 0 10", "no flush in log sectors 0..10", false},
 	} {
-		c := exec.Command(dash, append([]string{"powercut.sh", "check"}, strings.Fields(tc.args)...)...)
-		c.Env = append(os.Environ(), "TMPDIR="+tmp, "AGENTBOX_VM_ID=9")
+		c := exec.Command(dash, append([]string{"powercut.sh"}, strings.Fields(tc.args)...)...)
+		c.Env = append(os.Environ(), "TMPDIR="+tmp, "AGENTBOX_VM_ID=9", "PODMAN="+strings.Join(podman, " "))
 		out, err := c.CombinedOutput()
 		if (err == nil) != tc.ok || !strings.Contains(string(out), tc.want) {
-			t.Errorf("powercut.sh check %s: %v, want %q (ok %v):\n%s", tc.args, err, tc.want, tc.ok, out)
+			t.Errorf("powercut.sh %s: %v, want %q (ok %v):\n%s", tc.args, err, tc.want, tc.ok, out)
+		}
+	}
+}
+
+// TestPowercutSnapshotCheck runs the python half of powercut.sh boot's rootd.db check on a fake rootd.db and snapshot
+// dirs (#216 R137), with plain dirs for subvolumes. A subvolume with no row fails it. A row with no subvolume fails it
+// too, unless it is a task-start snapshot past its workspace's newest 5: prune deletes its subvolume before its row,
+// so a cut between leaves that row (#222).
+func TestPowercutSnapshotCheck(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	src, err := os.ReadFile("powercut.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)\n  python3 - <<'P'\n(.*?)\nP\n`).FindSubmatch(src)
+	if m == nil || !bytes.Contains(m[1], []byte("os.stat(p).st_ino != 256")) {
+		t.Fatal("no python check with its subvolume test in powercut.sh")
+	}
+	for _, c := range []struct {
+		name  string
+		rows  string // kind:id, oldest first; t is task-start, b clean-baseline
+		subs  string // ids, fN a file
+		fails bool
+	}{
+		{"rows and subvolumes agree", "t:1 t:2 t:3 b:9", "1 2 3 9", false},
+		{"rows prune was deleting", "t:1 t:2 t:3 t:4 t:5 t:6 t:7", "3 4 5 6 7", false},
+		{"the 5th newest row with no subvolume", "t:1 t:2 t:3 t:4 t:5 t:6 t:7", "4 5 6 7", true},
+		{"a clean-baseline row with no subvolume", "b:1 t:2", "2", true},
+		{"a subvolume with no row", "t:1", "1 8", true},
+		{"a snapshot that is no subvolume", "t:1", "f1", true},
+	} {
+		dir := t.TempDir()
+		code := strings.NewReplacer("/var/lib/agentbox/rootd.db", dir+"/rootd.db", "/var/lib/agentbox/data/agents", dir+"/agents",
+			"os.stat(p).st_ino != 256", "not os.path.isdir(p)").Replace(string(m[1]))
+		snaps := filepath.Join(dir, "agents", "pc", "snapshots")
+		os.MkdirAll(snaps, 0o755)
+		for _, id := range strings.Fields(c.subs) {
+			if f, ok := strings.CutPrefix(id, "f"); ok { // a file, not a subvolume
+				os.WriteFile(filepath.Join(snaps, "snap_"+f), nil, 0o644)
+				continue
+			}
+			os.Mkdir(filepath.Join(snaps, "snap_"+id), 0o755)
+		}
+		mk := `import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("CREATE TABLE workspace_snapshots(id TEXT PRIMARY KEY, workspace TEXT, agent TEXT, task TEXT, kind TEXT, tree_digest TEXT, created_at INTEGER)")
+for r in sys.argv[2:]:
+    k, i = r.split(":")
+    db.execute("INSERT INTO workspace_snapshots VALUES(?, 'ws', 'pc', '', ?, '', 0)", ("snap_" + i, {"t": "task-start", "b": "clean-baseline"}[k]))
+db.commit()`
+		if out, err := exec.Command(py, append([]string{"-c", mk, filepath.Join(dir, "rootd.db")}, strings.Fields(c.rows)...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: fake rootd.db: %v\n%s", c.name, err, out)
+		}
+		out, err := exec.Command(py, "-c", code).CombinedOutput()
+		if (err != nil) != c.fails || !strings.HasPrefix(string(out), "integrity_check ok; ") {
+			t.Errorf("%s: %v, want fails=%v:\n%s", c.name, err, c.fails, out)
 		}
 	}
 }

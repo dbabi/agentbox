@@ -110,7 +110,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 - Use Ubuntu 26.04. The swtpm in Ubuntu 24.04 lacks an option that `hack/vm.sh` uses.
 - Keep the checkout under your home directory. Ubuntu's AppArmor profile for swtpm blocks writes to most places outside your home directory, such as `/srv` and `/opt`.
-- The arm64 UEFI gates do not run on Linux. `hack/powercut.sh` expects a podman machine, as on a Mac.
+- The arm64 UEFI gates do not run on Linux. `hack/powercut.sh` runs its replays with `sudo podman` there, and you get its files back after each one.
 
 ## Repo layout
 
@@ -243,17 +243,19 @@ for f in hack/*.sh hack/powercut/replay.sh install/install.sh; do dash -n "$f"; 
 ```
 
 Some tests need outside tools: `dash`, `xorriso`, `minisign`, `qemu-img` and `qemu-io` (both come with QEMU), OpenSSL (not LibreSSL), and `uv` or `python3` with PyYAML.
-`TestPowercutCheck` also needs the `agentbox-powercut` image in the podman machine.
+`TestPowercutCheck` also needs the `agentbox-powercut` image: in the podman machine on a Mac, in root's podman on Linux.
 The first `hack/powercut.sh` replay builds it, for example in the `cuts` scenario of `apply-gate.sh`.
-To build it now, run this from the repo root:
+To build it now, run this from the repo root on a Mac:
 
 ```sh
 podman --connection podman-machine-default-root build -t agentbox-powercut hack/powercut
 ```
 
+On Linux, run `sudo podman build -t agentbox-powercut hack/powercut` instead.
+The test calls `sudo -n`, so it never asks for a password. Where sudo would ask, it skips.
+
 A test skips when something it needs is missing.
 On a Mac with all of these, no test skips.
-On Linux, `TestPowercutCheck` skips, because it needs a podman machine.
 GitHub sets `CI`. With `CI` set, a missing `minisign` or a missing seed checker fails the run instead of skipping.
 
 `go test ./internal/seed/` renders all six seeds: three encryption modes, each for UEFI and BIOS.
@@ -326,7 +328,7 @@ Then run the gate that covers what you changed:
 | `hack/release/`, `install/install.sh` | `hack/gate.sh none`. Every install gate builds test releases, and firstboot installs one. |
 | `systemd/` | `hack/apply-gate.sh tpm2 install setup cycles`. The health timer commits each trial. |
 | `hack/vm.sh`, `hack/remaster-iso.sh`, `hack/SHA256SUMS` | `hack/gate.sh none`. Add `hack/gate.sh none bios` if the change touches the amd64 VM. |
-| `hack/powercut.sh`, `hack/powercut/` | `hack/apply-gate.sh tpm2 install setup cuts` |
+| `hack/powercut.sh`, `hack/powercut/` | `hack/apply-gate.sh tpm2 install setup cuts`. A pull request that changes them also runs the `powercut` workflow. |
 | `hack/gate.sh`, `hack/apply-gate.sh` | `go test ./hack/`, then the gate you changed. |
 
 The `apply-gate.sh` scenarios after `install` and `setup` use the box those two leave.
@@ -420,6 +422,8 @@ After you edit `hack/powercut/Containerfile`, remove that image:
 ```sh
 podman --connection podman-machine-default-root rmi agentbox-powercut
 ```
+
+On Linux, run `sudo podman rmi agentbox-powercut` instead.
 
 The next run rebuilds the image.
 
