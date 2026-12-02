@@ -20,15 +20,15 @@ import (
 	"agentbox/internal/task"
 )
 
-// lookupAgent is ag-<name>'s uid and gid, each a uint32 as the kernel's; tests replace it.
+// lookupAgent is ag-<name>'s uid and gid; tests replace it.
 var lookupAgent = func(name string) (int, int, error) {
 	u, err := user.Lookup("ag-" + name)
 	if err != nil {
 		return 0, 0, err
 	}
-	uid, _ := strconv.ParseUint(u.Uid, 10, 32)
-	gid, _ := strconv.ParseUint(u.Gid, 10, 32)
-	return int(uid), int(gid), nil
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	return uid, gid, nil
 }
 
 // attachRequest reports whether line is an agent.attach on the admin socket: that connection turns into the session's
@@ -260,7 +260,7 @@ var sessionWait = 10 * time.Second
 // empty or gone (#210): neither systemd-run's exit nor Stop's error says that, since stopping a unit that is gone
 // fails too. A cgroup that still has processes after sessionWait, or that can't be read, is the error, and the caller
 // keeps the agent's block: a session that still runs can write a token after the scan.
-func (s *server) stopSession(agent, id string, uid uint32) error {
+func (s *server) stopSession(agent, id string, uid int) error {
 	s.cfg.Attach.Stop(agent, id)
 	cg := filepath.Join(s.cfg.Tasks.Cgroup, attach.CgroupDir(uid, id))
 	if waitEmpty(cg, time.Now().Add(sessionWait)) == "" {
@@ -285,7 +285,7 @@ func (s *server) endSession(agent, id string) error {
 	if err != nil {
 		return fmt.Errorf("attach session %s: no user ag-%s: %v", id, agent, err)
 	}
-	if err := s.stopSession(agent, id, uint32(uid)); err != nil {
+	if err := s.stopSession(agent, id, uid); err != nil {
 		return err
 	}
 	if err := attach.RemoveRun(attach.AgentPaths(s.attachRoot(), agent, id)); err != nil {

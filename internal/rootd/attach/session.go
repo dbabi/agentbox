@@ -351,7 +351,7 @@ type Podman struct {
 func unit(id string) string { return "agentbox-attach-" + id + ".service" }
 
 // CgroupDir is session id's unit cgroup in the user manager of its agent's uid, relative to the cgroup2 root.
-func CgroupDir(uid uint32, id string) string { return task.UnitCgroup(uid, unit(id)) }
+func CgroupDir(uid int, id string) string { return task.UnitCgroup(strconv.Itoa(uid), unit(id)) }
 
 func userBus(agent string) []string { return []string{"--user", "-M", "ag-" + agent + "@"} }
 

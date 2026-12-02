@@ -193,9 +193,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		cancel()
 	}()
 	runErr := s.cfg.Attach.Run(ctx, sess)
-	s.tasks.closeSession(id)                       // its network ends with it, before the token scan (#90)
-	gone := s.stopSession(r.Name, id, uint32(uid)) // systemd-run's exit doesn't prove that the session ended (#210)
-	slave.Close()                                  // with the session's processes gone, the master now drains to EIO
+	s.tasks.closeSession(id)               // its network ends with it, before the token scan (#90)
+	gone := s.stopSession(r.Name, id, uid) // systemd-run's exit doesn't prove that the session ended (#210)
+	slave.Close()                          // with the session's processes gone, the master now drains to EIO
 	select {
 	case <-out:
 	case <-time.After(5 * time.Second):
