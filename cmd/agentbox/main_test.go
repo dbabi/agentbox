@@ -484,6 +484,54 @@ func TestAttachStatusChanges(t *testing.T) {
 	}
 }
 
+// #213: attach exits 0 only when the stream's last line is rootd's clean end line: the session exited 0 and the token
+// scan lifted the block. rootd writes its end line after the session's last byte, so a copy the session printed
+// counts for nothing. attach rescan fails while the block stands.
+func TestAttachExit(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stdin
+	os.Stdin = null // the admin types nothing
+	t.Cleanup(func() { os.Stdin = saved; null.Close() })
+	start, end := `{"ok":true,"session":"ses_x"}`+"\nhello\r\n", "\r\n[agentbox] session ended; "
+	for _, tc := range []struct {
+		stream string // all rootd sends but the last "\n", which fakeAdmin adds
+		clean  bool
+	}{
+		{start + "\r\n" + rootd.AttachClean + "\r", true},
+		{start + "\r\n" + rootd.AttachClean + "\r" + end + "token scan: clean, tasks may start; session exited 3\r", false},
+		{start + end + "token scan failed, tasks stay blocked: x; session exited 0\r", false},
+		{start + end + "1 workspace file(s) hold a session-home token: tasks blocked (agentbox attach status); session exited 0\r", false},
+		{start + "\r\n" + rootd.AttachClean + "\r\nlate", false},
+		{strings.TrimSuffix(start, "\n"), false}, // no end line: rootd stopped
+	} {
+		fakeAdmin(t, tc.stream)
+		out, err := stdout(t, func() error { return run([]string{"attach", "--agent", "foo", "--cli", "bash"}) })
+		_, want, _ := strings.Cut(tc.stream+"\n", "\n")
+		if string(out) != want || (err == nil) != tc.clean ||
+			err != nil && err.Error() != "attach: the session failed or tasks stay blocked (agentbox attach status)" {
+			t.Errorf("stream %q: printed %q, %v", tc.stream, out, err)
+		}
+	}
+	for _, tc := range []struct{ reply, err string }{
+		{`{"blocked":false,"ok":true}`, ""},
+		{`{"blocked":true,"hits":[{"path":"\"notes.md\""}],"ok":true}`, "attach rescan: the block stands"},
+		{`{"blocked":true,"error":"rootd restarted since this attach, so the token versions it saw are gone","ok":true}`, "attach rescan: the block stands"},
+		{`{"blocked":true,"error":"a task undo of this agent is running: rescan after it ends","ok":false}`, "attach rescan: refused"},
+	} {
+		got := fakeAdmin(t, tc.reply)
+		out, err := stdout(t, func() error { return run([]string{"attach", "rescan", "--agent", "foo"}) })
+		if string(out) != tc.reply+"\n" || (err == nil) != (tc.err == "") || err != nil && err.Error() != tc.err {
+			t.Errorf("rescan, rootd says %s: printed %q, %v", tc.reply, out, err)
+		}
+		if want := []string{`{"ackRestart":false,"name":"foo","op":"attach.rescan"}`}; !slices.Equal(got(), want) {
+			t.Errorf("rootd got %q, want %q", got(), want)
+		}
+	}
+}
+
 // #198: an error or reply rootd sends can carry names a task chose; the CLI prints it with every terminal control
 // escaped, and a JSON reply still decodes to the same value.
 func TestPrintable(t *testing.T) {

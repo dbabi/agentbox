@@ -287,6 +287,11 @@ func (s *server) sweepSessions() {
 // bounds a task's.
 var sessionWait = 10 * time.Second
 
+// AttachClean is rootd's end line for an attach whose session exited 0 and whose token scan lifted the block (#213).
+// rootd writes its end line once the output relay has stopped, so no session byte comes after it, and agentbox attach
+// exits 0 only when the stream ends with this line.
+const AttachClean = "[agentbox] session ended; token scan: clean, tasks may start; session exited 0"
+
 // stopSession stops attach session id of agent, whose user has uid, and confirms that the session's unit cgroup is
 // empty or gone (#210): neither systemd-run's exit nor Stop's error says that, since stopping a unit that is gone
 // fails too. A cgroup that still has processes after sessionWait, or that can't be read, is the error, and the caller

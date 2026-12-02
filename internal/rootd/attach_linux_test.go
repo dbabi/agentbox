@@ -444,6 +444,75 @@ func TestAttachSessionNotGone(t *testing.T) {
 	}
 }
 
+// #213: rootd ends the stream with one line that carries the token scan's result and the session's exit, and writes it
+// only once its relay of the session's output has stopped: agentbox attach's exit status rests on that last line, and
+// a copy the session printed comes before it. A terminal that another process holds open never drains: at the drain
+// timeout rootd closes the PTY master, so that terminal is hung up and nothing it writes reaches the admin.
+func TestAttachEndLine(t *testing.T) {
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no /dev/ptmx")
+	}
+	root := t.TempDir()
+	db, err := OpenDB(filepath.Join(root, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	quickStop(t, os.Getuid(), os.Getgid())
+	wait := drainWait
+	drainWait = 200 * time.Millisecond
+	t.Cleanup(func() { drainWait = wait })
+	p := attach.AgentPaths(root, "at", "x")
+	os.MkdirAll(p.Workspace, 0o755)
+	os.MkdirAll(p.SessionHome, 0o700)
+	tk := &tasks{db: db, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
+		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
+	fr := &fakeRunner{}
+	s := &server{db: db, tasks: tk, audit: func(map[string]any) error { return nil },
+		cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
+	var held *os.File
+	// session runs one attach whose session writes out on its terminal, keeps it open in held if hold, and returns err
+	session := func(out string, hold bool, err error) string {
+		t.Helper()
+		fr.run = func(sess attach.Session) error {
+			tty, e := os.OpenFile(sess.TTY, os.O_RDWR, 0)
+			if e != nil {
+				return e
+			}
+			tty.Write([]byte(out))
+			if hold {
+				held = tty
+			} else {
+				tty.Close()
+			}
+			return err
+		}
+		cli, srv := pair(t)
+		done := make(chan struct{})
+		go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
+		b, _ := io.ReadAll(cli)
+		cli.CloseWrite()
+		<-done
+		return string(b)
+	}
+	clean := "\r\n" + AttachClean + "\r\n"
+	if out := session("hello\r\n", false, nil); !strings.Contains(out, "hello") || !strings.HasSuffix(out, clean) {
+		t.Errorf("a clean session: the stream does not end with %q: %q", clean, out)
+	}
+	if out := session(clean, false, errors.New("session exited 3")); !strings.HasSuffix(out,
+		"\r\n[agentbox] session ended; token scan: clean, tasks may start; session exited 3\r\n") {
+		t.Errorf("a session that printed the clean line and exited 3: the stream does not end with rootd's line for it: %q", out)
+	}
+	out := session("held\r\n", true, nil)
+	defer held.Close()
+	if !strings.Contains(out, "held") || !strings.HasSuffix(out, clean) {
+		t.Errorf("a session whose terminal stays open: the stream does not end with %q: %q", clean, out)
+	}
+	if _, err := held.Write([]byte("late\r\n")); err == nil {
+		t.Error("the held terminal still writes after the attach: rootd left the PTY master open, and its relay running")
+	}
+}
+
 // anyAccount is the one account every agent name resolves to.
 type anyAccount Account
 

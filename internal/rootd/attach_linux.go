@@ -207,7 +207,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	slave.Close()                          // with the session's processes gone, the master now drains to EIO
 	select {
 	case <-out:
-	case <-time.After(5 * time.Second):
+	case <-time.After(drainWait):
 		log.Printf("agent.attach %s %s: output did not drain", r.Name, id)
 	}
 	close(stop)
@@ -261,6 +261,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	c.SetReadDeadline(time.Now().Add(5 * time.Second)) // the admin's side closes once it has read the end
 	wg.Wait()
 }
+
+// drainWait bounds the wait for the session's output to drain once its processes are gone; tests shorten it.
+var drainWait = 5 * time.Second
 
 // firstRead closes ch once its reader has returned a byte.
 type firstRead struct {
