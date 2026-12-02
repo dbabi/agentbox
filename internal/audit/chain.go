@@ -110,6 +110,11 @@ func (s *Scan) Undeclared() int64 { return s.Size - s.End }
 // taken as given. Bytes that don't form a chained record are allowed only when a torn record right after them declares
 // exactly their range and hash, or at the very end (Undeclared).
 func ScanSegment(data []byte, prev string, seq uint64, anchor bool) (*Scan, error) {
+	return scanSegment(data, prev, seq, anchor, nil)
+}
+
+// scanSegment is ScanSegment that hands each record to each as it takes it into the chain.
+func scanSegment(data []byte, prev string, seq uint64, anchor bool, each func(Record)) (*Scan, error) {
 	s := &Scan{Size: int64(len(data)), LastHash: prev}
 	garbage := int64(-1) // start of bytes that are not part of the chain, awaiting their torn record
 	for pos := int64(0); pos < int64(len(data)); {
@@ -169,6 +174,9 @@ func ScanSegment(data []byte, prev string, seq uint64, anchor bool) (*Scan, erro
 		}
 		s.Last, s.LastHash, seq, s.End = &rr, lineHash(line), r.Seq, next
 		s.Records++
+		if each != nil {
+			each(rr)
+		}
 		pos = next
 	}
 	return s, nil
@@ -205,7 +213,12 @@ type SegReport struct {
 // VerifyDir checks every segment in dir, in order: each chain, each torn range, every sealed segment ending in close,
 // and each open record chaining to the close before it. The newest segment may still be open, and may end in bytes a
 // crash left (auditd declares them torn at its next start); no other segment may.
-func VerifyDir(dir string) ([]SegReport, error) {
+func VerifyDir(dir string) ([]SegReport, error) { return WalkDir(dir, nil) }
+
+// WalkDir is VerifyDir that hands each record of the chain to each, in chain order, as `agentbox audit denial` reads
+// them: bytes a torn record declares, and lines that don't chain, never reach it. A segment that fails ends the walk
+// after the records before the failure.
+func WalkDir(dir string, each func(Record)) ([]SegReport, error) {
 	ns, err := Segments(dir)
 	if err != nil {
 		return nil, err
@@ -223,7 +236,7 @@ func VerifyDir(dir string) ([]SegReport, error) {
 		if err != nil {
 			return out, err
 		}
-		s, err := ScanSegment(data, prev, seq, anchor)
+		s, err := scanSegment(data, prev, seq, anchor, each)
 		if err != nil {
 			return out, fmt.Errorf("%s: %w", SegName(n), err)
 		}

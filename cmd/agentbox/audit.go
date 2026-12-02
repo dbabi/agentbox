@@ -6,15 +6,20 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"maps"
 	"net"
 	"os"
 	"os/user"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/ids"
+	"agentbox/internal/ops"
 )
 
 const auditDir = "/var/lib/agentbox/audit"
@@ -146,7 +151,7 @@ func cmdAuditd(args []string) error {
 
 func cmdAudit(args []string) error {
 	if len(args) == 0 {
-		return errors.New("audit: expected verify or send")
+		return errors.New("audit: expected verify, denial or send")
 	}
 	fs := flag.NewFlagSet("audit "+args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -179,6 +184,16 @@ func cmdAudit(args []string) error {
 		}
 		fmt.Printf("audit verify: OK: %d segments, %d records\n", len(rep), records)
 		return nil
+	case "denial":
+		dir := fs.String("dir", auditDir, "audit directory")
+		if err := fs.Parse(args[1:]); err != nil {
+			return errUsage
+		}
+		if fs.NArg() != 1 || !ids.Is(ids.Denial, fs.Arg(0)) && !ids.Is(ids.Pending, fs.Arg(0)) {
+			fmt.Fprintf(os.Stderr, "agentbox: audit denial: want one denial id, dn_<ULID> (or an ask's pnd_<ULID>), got %+q\n", fs.Args())
+			return errUsage
+		}
+		return auditDenial(os.Stdout, *dir, fs.Arg(0))
 	case "send":
 		sock := fs.String("socket", "", "producer socket, e.g. /run/agentbox-audit/rootd.sock")
 		timeout := fs.Duration("timeout", 10*time.Second, "give up on a reply after this long")
@@ -191,6 +206,73 @@ func cmdAudit(args []string) error {
 		return auditSend(*sock, *timeout, fs.Args())
 	}
 	return fmt.Errorf("audit: unknown subcommand %q", args[0])
+}
+
+// auditDenial is `agentbox audit denial <id>` (§9 Access): one line for each DENY record with denial id id, and, in
+// chain order with them, one for each DENY_FLOOD of their task and enforcer, which counts the refusals past the task's
+// cap. It reads the chain as audit verify does, so bytes a torn record declares and lines off the chain are never
+// shown, and it fails when the chain doesn't verify, after the records it read before the break.
+func auditDenial(out io.Writer, dir, id string) error {
+	type group struct{ task, by string }
+	type rec struct {
+		audit.Record
+		d ops.DenyRecord // a DENY_FLOOD fills task, by and count
+	}
+	var recs []rec // the hits, and every task's DENY_FLOOD: which are the hits' is known only at the end
+	hits := map[group]bool{}
+	_, err := audit.WalkDir(dir, func(r audit.Record) {
+		var d ops.DenyRecord
+		if r.Type != "DENY" && r.Type != "DENY_FLOOD" || json.Unmarshal(r.Body, &d) != nil {
+			return
+		}
+		if r.Type == "DENY" && d.ID == id {
+			hits[group{d.Task, d.By}] = true
+			recs = append(recs, rec{r, d})
+		} else if r.Type == "DENY_FLOOD" && d.Task != "" {
+			recs = append(recs, rec{r, d})
+		}
+	})
+	// val is one value on a line: - when empty, and quoted, with every control and non-ASCII byte escaped, when it holds
+	// anything but printable ASCII, or a space, a quote or a backslash. So a detail, which can carry bytes a task chose,
+	// stays on its line, starts no field and can't drive the terminal.
+	// shortcut: %+q quoting, not milestone 6's escaper; show the values through it once it lands.
+	val := func(s string) string {
+		if s == "" {
+			return "-"
+		}
+		if strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' || r == '"' || r == '\\' }) {
+			return strconv.QuoteToASCII(s)
+		}
+		return s
+	}
+	at := func(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z") }
+	for _, r := range recs {
+		d, where := r.d, fmt.Sprintf("producer=%s seq=%d at=%s", val(r.Producer), r.Seq, at(r.TsWall))
+		if r.Type == "DENY_FLOOD" {
+			if hits[group{d.Task, d.By}] {
+				fmt.Fprintf(out, "DENY_FLOOD task=%s by=%s count=%d %s\n", val(d.Task), val(d.By), d.Count, where)
+			}
+			continue
+		}
+		line := fmt.Sprintf("DENY id=%s code=%s what=%s by=%s task=%s agent=%s op=%s", val(d.ID), val(d.Code), val(d.What),
+			val(d.By), val(d.Task), val(d.Agent), val(d.Op))
+		var sub map[string]json.RawMessage // each field of the subject is a field of the line
+		b, _ := json.Marshal(d.Subject)
+		json.Unmarshal(b, &sub)
+		for _, k := range slices.Sorted(maps.Keys(sub)) {
+			s := string(sub[k]) // a number, as JSON writes it
+			json.Unmarshal(sub[k], &s)
+			line += " " + k + "=" + val(s)
+		}
+		fmt.Fprintf(out, "%s count=%d first=%s last=%s %s detail=%s\n", line, d.Count, at(d.First), at(d.Last), where, val(d.Detail))
+	}
+	switch {
+	case err != nil:
+		return fmt.Errorf("audit denial: the chain does not verify, so the search stopped: %w", err)
+	case len(hits) == 0:
+		return fmt.Errorf("no DENY record %s", id)
+	}
+	return nil
 }
 
 // auditSend is a producer: it sends each record and waits for its reply, which it prints. It fails unless every reply
