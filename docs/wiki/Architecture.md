@@ -393,7 +393,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - A hit blocks the agent's tasks. The refusal names each file, line and credential type, never the credential.
   Remove the file, or start the task with `agentbox task new --ack-secrets <n>`, where `<n>` is the number of hits the refusal reported.
 - An acknowledgement covers the credentials the scan found, not the files and lines they sit at.
-  A different credential written later at an acknowledged file and line blocks the next task again.
+  A different credential written later at an acknowledged file and line is a new hit to the next scan.
 - The scan reads file and directory names too. A credential in a name is a hit at line 1.
   The refusal shows that name as `(a name holding a <type>)`, also in the paths of the hits under it.
 - The scan stops at 1000 hits. Files after that are not read, so the list is not complete and `--ack-secrets` can't acknowledge it.
