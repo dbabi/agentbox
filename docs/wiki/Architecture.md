@@ -335,8 +335,12 @@ Each service runs as its own Linux user, with only the access it needs.
   The policy files sit in the image's read-only `/etc`, so a CLI started by hand in a task obeys them too.
   They turn off workspace hooks, MCP servers, plugins, web search, updates and telemetry.
   The CLIs are not in the task image yet; the gates install them on the host.
-- opencode is not supported.
-  Its current release has no setting that stops a plugin named in a workspace `opencode.json` from running.
+- opencode is not supported yet.
+  Version 1.19.6 has no setting that stops a plugin named in a workspace `opencode.json` from running.
+  From version 2.2.3, policies in `/etc/opencode/opencode.json` can deny plugins, MCP servers and skills.
+  User and project config can't override them.
+  Support is planned after `agentbox mcp`, the MCP server for the box's operations (issue #101).
+  A gate will test each deny first (issue #164).
 - The forwarders listen on `127.0.0.1:8080` for egress, `:8081` for LLM APIs and `:8082` for git.
 - The forwarders lead to the task's own Unix sockets for the proxy, keys and git.
   A fourth socket reaches the gate in agentboxd.

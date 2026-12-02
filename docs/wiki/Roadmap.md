@@ -110,7 +110,7 @@ Every milestone 4 gate ran on a fresh `none`-mode install, arm64 UEFI, Secure Bo
 | Item | State |
 |---|---|
 | Brokers | The milestone 4 gates use stand-ins that bind the same per-task sockets. They stop each release broker that a stand-in replaces while the stand-ins run. |
-| The full task image, with Go and the agent CLIs | Not built into the box yet (milestone 7). By default a task runs a small root file system with the host's `/usr`, read-only. The task env gate builds a test image with Go. The gates run Claude Code and Codex from the host. opencode is not supported: its current release can't stop a workspace plugin (issue #164). |
+| The full task image, with Go and the agent CLIs | Not built into the box yet (milestone 7). By default a task runs a small root file system with the host's `/usr`, read-only. The task env gate builds a test image with Go. The gates run Claude Code and Codex from the host. opencode is not supported yet. Version 1.19.6 can't stop a workspace plugin. From version 2.2.3, opencode has a system policy file that can. Support is planned after the `agentbox mcp` command, with a gate that tests that file (issue #164). |
 | A skill's frontmatter hook in a task | Not provable yet: it needs a model reply. The gate checks only the setting that turns hooks off. |
 | The milestone 4 gates in `tpm2`, `tpm2+tang` and on amd64 BIOS | Not run. The milestone 4 code doesn't touch unlock or boot. |
 

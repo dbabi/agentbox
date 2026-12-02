@@ -314,9 +314,8 @@ var DeniedFlags = []string{"--dangerously-bypass-hook-trust", "--trust"}
 //
 // Claude runs without --bare: bare mode skips CLAUDE.md, so INSTRUCTIONS.md would not reach the model, and limits the
 // tools to Bash, Read and Edit, which --tools can't widen. hack/cli-gate.sh checks the instructions canary and the tool
-// list against each pinned Claude Code, in case a release makes bare the -p default (#120). No opencode: 1.19.6 has no
-// managed policy for plugins or MCP servers, and runs a workspace opencode.json plugin even with
-// OPENCODE_DISABLE_PROJECT_CONFIG=1 (#77).
+// list against each pinned Claude Code, in case a release makes bare the -p default (#120). No opencode yet (#164):
+// 1.19.6 can't block a workspace plugin (#77), and no gate proves 2.x's /etc/opencode/opencode.json yet.
 func CLIArgv(cli string) ([]string, error) {
 	switch cli {
 	case "claude":
