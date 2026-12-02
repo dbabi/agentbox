@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/broker"
 	"agentbox/internal/ops"
 	"agentbox/internal/proxy"
 	"golang.org/x/sys/unix"
@@ -156,7 +157,7 @@ func TestAcceptRetry(t *testing.T) {
 		}
 	}
 	l, _ := listen(t)
-	if _, err := acceptRetry(&failing{l, 1, unix.EINVAL}, "test"); !errors.Is(err, unix.EINVAL) {
+	if _, err := broker.AcceptRetry(&failing{l, 1, unix.EINVAL}, "test"); !errors.Is(err, unix.EINVAL) {
 		t.Fatalf("EINVAL: %v", err)
 	}
 

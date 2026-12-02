@@ -2,13 +2,16 @@ package git
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -157,4 +160,49 @@ func commit(t *testing.T, d, name, body string) string {
 	gitIn(t, d, "add", name)
 	gitIn(t, d, "commit", "-q", "-m", "add "+name)
 	return gitIn(t, d, "rev-parse", "HEAD")
+}
+
+// emfile fails its first n accepts with EMFILE, as accept4 does when agentbox-git's descriptor table is full.
+type emfile struct {
+	net.Listener
+	n int
+}
+
+func (f *emfile) Accept() (net.Conn, error) {
+	if f.n > 0 {
+		f.n--
+		return nil, &net.OpError{Op: "accept", Net: "unix", Err: os.NewSyscallError("accept4", syscall.EMFILE)}
+	}
+	return f.Listener.Accept()
+}
+
+// #530: svc-git.sock's accept that fails for want of a descriptor backs off and retries (§2.1). ServeControl returned
+// the error, and that ended agentbox-git.
+func TestServeControlAcceptRetry(t *testing.T) {
+	s := &Server{Root: t.TempDir(), Peer: func(net.Conn) (uint32, error) { return 0, nil }}
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.store.Close()
+	p := filepath.Join(shortDir(t), "svc.sock")
+	l, err := net.Listen("unix", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- s.ServeControl(&emfile{l, 3}) }()
+	c, err := net.Dial("unix", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write([]byte(`{"call":"list"}` + "\n"))
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if line, err := bufio.NewReader(c).ReadBytes('\n'); err != nil || !bytes.Contains(line, []byte(`"ok":true`)) {
+		t.Fatalf("svc-git.sock after EMFILE: %q %v", line, err)
+	}
+	l.Close()
+	if err := <-errc; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("ServeControl returned %v, want the listener closed", err)
+	}
 }
