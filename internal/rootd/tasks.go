@@ -914,11 +914,11 @@ func ensureImage(a Account, setup bool) error {
 	if _, ok := imported.Load(a.UID); ok && !setup {
 		return nil
 	}
-	p, err := filepath.EvalSymlinks(task.ImageFile) // check and load the same file, even if current switches between
+	p, sums, err := releaseFiles(task.Release) // check and load the same file, even if current switches between
 	if err != nil {
 		return err
 	}
-	if err := image.CheckRelease(task.ReleaseSums, task.ArchiveName(runtime.GOARCH), p); err != nil {
+	if err := image.CheckRelease(sums, task.ArchiveName(runtime.GOARCH), p); err != nil {
 		return err
 	}
 	img, err := image.Check(p)
@@ -937,4 +937,14 @@ func ensureImage(a Account, setup bool) error {
 	}
 	imported.Store(a.UID, true)
 	return nil
+}
+
+// releaseFiles is the task image and the SHA256SUMS of the release current names, resolved once: install.sh moves
+// current with mv -T, so two reads through it could check one release's image against another's sums (#217).
+func releaseFiles(current string) (img, sums string, err error) {
+	rel, err := filepath.EvalSymlinks(current)
+	if err != nil {
+		return "", "", err
+	}
+	return rel + strings.TrimPrefix(task.ImageFile, task.Release), rel + strings.TrimPrefix(task.ReleaseSums, task.Release), nil
 }

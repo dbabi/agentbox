@@ -83,6 +83,8 @@ func FuzzCheckParts(f *testing.F) {
 	add(`{"WorkingDir":"/a/work"}`, false, "5a/\n2a/work /etc", "5a/\n0a/.wh..wh..opq")
 	add(`{"WorkingDir":"/w/x"}`, false, "5w/\n2s /w", "2s/x /etc\n2evil /etc\n1h evil")
 	add(`{"WorkingDir":"/work/x"}`, false, "2work /etc", "0etc/x")
+	add(`{"WorkingDir":"/work"}`, false, "2work /etc", "3work")
+	add(`{"WorkingDir":"/work/x"}`, false, "2work /etc", "gwork")
 	add(`{"User":"0","Labels":{"io.containers.autoupdate":"registry"}}`, false, "5etc/", "")
 	tmp := f.TempDir()
 	f.Fuzz(func(t *testing.T, ix, m, c []byte, l0, l1 string, gz bool) {
@@ -133,9 +135,12 @@ func FuzzCheckParts(f *testing.F) {
 				if err != nil {
 					break
 				}
-				if p := path.Clean("/" + h.Name); strings.HasPrefix(path.Base(p), ".wh.") {
+				switch p := path.Clean("/" + h.Name); {
+				case strings.HasPrefix(path.Base(p), ".wh."):
 					wh = true
-				} else {
+				case h.Typeflag == tar.TypeChar || h.Typeflag == tar.TypeBlock || h.Typeflag == tar.TypeXGlobalHeader:
+					// rootless podman makes nothing for these, so what is below stays (#217)
+				default:
 					set[p] = h.Typeflag
 				}
 			}

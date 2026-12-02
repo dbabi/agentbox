@@ -316,18 +316,9 @@ func content(blobs map[string]*blob, d descriptor, small bool) ([]byte, error) {
 	return b.bytes, nil
 }
 
-// strict decodes one JSON value with nothing after it. It matches keys as podman's own encoding/json does, so both
-// read the same Env, User, WorkingDir and Labels.
-func strict(b []byte, v any) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	if err := d.Decode(v); err != nil {
-		return err
-	}
-	if d.More() {
-		return errors.New("data after the JSON value")
-	}
-	return nil
-}
+// strict decodes one JSON value with nothing after it but white space: json.Unmarshal, the parser podman reads the
+// manifest and config with. It matches keys as podman does, so both read the same Env, User, WorkingDir and Labels.
+func strict(b []byte, v any) error { return json.Unmarshal(b, v) }
 
 // walk calls f for each regular entry of the tar at p, refusing links, devices and a repeated name. A read error inside
 // an entry is a refusal too, so rootd's reply names its code.
@@ -424,11 +415,12 @@ func scanLayer(r io.Reader, gz bool, wd string) (*layerFacts, error) {
 				delete(f.deleted, p) // overlay: the dir replaces the whiteout before it, and merges with the dirs below
 			}
 			if on(p, wd) {
-				t := hd.Typeflag
-				if t != tar.TypeSymlink && t != tar.TypeLink && t != tar.TypeDir {
-					t = tar.TypeReg
+				switch hd.Typeflag {
+				case tar.TypeReg, tar.TypeDir, tar.TypeSymlink, tar.TypeLink:
+					f.set[p] = hd.Typeflag
+				default: // rootless podman makes nothing for a device or a PAX global header, so a lower symlink there stays
+					return nil, refuse(Workdir, "%.80q on WORKDIR %.80q's path has type %q: want a dir, a file or a link", p, wd, hd.Typeflag)
 				}
-				f.set[p] = t
 			}
 		}
 	}

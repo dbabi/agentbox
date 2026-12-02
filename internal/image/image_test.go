@@ -24,7 +24,11 @@ func layer(es ...ent) []byte {
 	var b bytes.Buffer
 	tw := tar.NewWriter(&b)
 	for _, e := range es {
-		tw.WriteHeader(&tar.Header{Name: e.name, Typeflag: e.typ, Linkname: e.link, Mode: 0o755})
+		h := &tar.Header{Name: e.name, Typeflag: e.typ, Linkname: e.link, Mode: 0o755}
+		if e.typ == tar.TypeXGlobalHeader { // a PAX global header holds only records: the reader takes its name from "path"
+			h = &tar.Header{Typeflag: e.typ, PAXRecords: map[string]string{"path": e.name}}
+		}
+		tw.WriteHeader(h)
 	}
 	tw.Close()
 	return b.Bytes()
@@ -187,6 +191,15 @@ func TestCheckRefusesCrafted(t *testing.T) {
 			fs["index.json"] = append(fs["index.json"], "{}"...)
 			return Tar(fs)
 		}, BadArchive},
+		// json.Decoder.More is false at a '}' or ']', so these passed (#217)
+		"a '}' after index.json": {func(fs map[string][]byte) []byte {
+			fs["index.json"] = append(fs["index.json"], '}')
+			return Tar(fs)
+		}, BadArchive},
+		"a ']' and more after index.json": {func(fs map[string][]byte) []byte {
+			fs["index.json"] = append(fs["index.json"], "]}junk"...)
+			return Tar(fs)
+		}, BadArchive},
 		"an archive that ends inside an entry": {func(fs map[string][]byte) []byte { return Tar(fs)[:512] }, BadArchive},
 	}
 	for name, c := range cases {
@@ -287,6 +300,12 @@ func TestWorkdirSymlink(t *testing.T) {
 		{"a whiteout its layer's dir replaces", [][]byte{layer(dir("a/"), dir("a/b/"), link("a/b/c", "/etc")), layer(file("a/.wh.b"), dir("a/b/"))}, "/a/b/c", Workdir},
 		// the kernel follows l before it applies '..': /l/../w is /x/w, a symlink
 		{"'..' after a symlink", [][]byte{layer(dir("x/"), dir("x/y/"), link("l", "/x/y"), link("x/w", "/etc"))}, "/l/../w", Workdir},
+		// rootless podman makes nothing for a device or a PAX global header, so the lower symlink stays (#217)
+		{"a char device over a lower symlink", [][]byte{layer(link("work", "/etc")), layer(ent{"work", tar.TypeChar, ""})}, "/work", Workdir},
+		{"a block device over a lower symlink", [][]byte{layer(link("work", "/etc")), layer(ent{"work", tar.TypeBlock, ""})}, "/work", Workdir},
+		{"a PAX global header over a lower symlink", [][]byte{layer(link("work", "/etc")), layer(ent{"work", tar.TypeXGlobalHeader, ""})}, "/work", Workdir},
+		{"a char device over a lower symlink above it", [][]byte{layer(link("a", "/etc")), layer(ent{"a", tar.TypeChar, ""})}, "/a/x", Workdir},
+		{"a device elsewhere", [][]byte{layer(dir("dev/"), ent{"dev/null", tar.TypeChar, ""})}, "/work", ""},
 	} {
 		_, err := Check(write(t, Build(c.layers, Config{Config: RunConfig{WorkingDir: c.wd}}, "x")))
 		if got := code(err); got != c.want {
