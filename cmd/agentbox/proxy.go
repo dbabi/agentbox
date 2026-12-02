@@ -31,9 +31,10 @@ const (
 // cmdProxy is agentbox-proxy.service (§2, §6.2): the CONNECT egress of every task, and the Go module cache behind each
 // task's proxy.sock. It installs the service btrfs seccomp filter first (§2 Common hardening). svc-proxy.sock comes
 // from its .socket unit; on rootd's register it binds the task's proxy.sock in the dir rootd made, on revoke it also
-// cancels the task's cache fills and ends the task's DENY records (§9: its DENY_FLOOD), and cache.purge{agent} empties
-// that agent's store. Every 5 s it closes the tunnels whose agent's lists dropped their entry (§6.2). At start it
-// sweeps the stores and rebinds rootd's live tasks, so a running task survives a proxy restart (§2.1).
+// closes both ends of the task's tunnels (#525), cancels the task's cache fills and ends the task's DENY records (§9:
+// its DENY_FLOOD), and cache.purge{agent} empties that agent's store. Every 5 s it closes the tunnels whose agent's
+// lists dropped their entry (§6.2). At start it sweeps the stores and rebinds rootd's live tasks, so a running task
+// survives a proxy restart (§2.1).
 func cmdProxy(args []string) error {
 	if err := parse(flag.NewFlagSet("proxy", flag.ContinueOnError), args); err != nil {
 		return err
@@ -92,7 +93,7 @@ func cmdProxy(args []string) error {
 	})
 	ps := &proxy.Server{Egress: resolve.EgressDir, Dial: proxy.Pinned(proxyResolveSock), Taint: send, Cache: cache, Deny: deny.Deny}
 	s.Conn, s.Busy, s.Purge = ps.Serve, ps.Busy, cache.Purge
-	s.Revoked = func(task string) { cache.Revoke(task); deny.Flush(task) }
+	s.Revoked = func(task string) { ps.Revoke(task); cache.Revoke(task); deny.Flush(task) }
 	if err := cache.Open(cacheAgents()...); err != nil { // the start sweep
 		log.Printf("cache: %v", err)
 	}
