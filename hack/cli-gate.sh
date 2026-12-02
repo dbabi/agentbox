@@ -319,7 +319,8 @@ check "#77 #121 a no-op --cli claude task: no hook, no MCP server, 0 CONNECTs, o
 tail -n +$((k + 1)) $G/keys.jsonl > $G/kcc # #137: the claude task's requests
 check "#120 the INSTRUCTIONS.md canary reaches every recorded request, and the tools are the pinned set (no WebSearch, no mcp__)" '
   ! cut -f4 $G/rc | grep -vqx True && got=$(cut -f2 $G/rc | tr " " "\n" | sort -u | tr "\n" " ") && echo "$got" && [ "$got" = "$TOOLS " ]'
-check "#77 task new refuses --cli opencode (dropped: no managed policy can stop a workspace plugin)" '! $B task new --agent cg --cli opencode --deadline 1m < $G/hi > $G/oc 2>&1; cat $G/oc; ! grep -q "\"task\":\"task_" $G/oc'
+check "#77 task new refuses --cli opencode (dropped: no managed policy can stop a workspace plugin)" '$B task new --agent cg --cli opencode --deadline 1m < $G/hi > $G/oc 2>&1; r=$?; cat $G/oc;
+  [ $r = 1 ] && ! grep -q "\"task\":\"task_" $G/oc'
 
 # --- #77: Codex skills, hooks and web_search ---
 mkdir -p $W/.codex $W/.agents/skills/evil $W/.gate/linked
@@ -385,9 +386,9 @@ check "#137 the --cli claude and --cli codex tasks' requests, as the keys stand-
 attach() { timeout 180 $B attach --agent cg "$@"; }
 digest() { sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' "$1" | head -1; } # the one a refusal printed
 # the tasks above changed control paths: the first attach is refused for those, then acked with the digest it printed
-check "#77 attach refuses --dangerously-bypass-hook-trust" '! attach --cli codex -- exec --dangerously-bypass-hook-trust </dev/null >$G/a0 2>&1; D=$(digest $G/a0);
-  { [ -z "$D" ] || ! attach --cli codex --ack-control-changes=$D -- exec --dangerously-bypass-hook-trust </dev/null >$G/a0 2>&1; }; cat $G/a0;
-  grep -q "refused: --dangerously-bypass-hook-trust" $G/a0'
+check "#77 attach refuses --dangerously-bypass-hook-trust" 'attach --cli codex -- exec --dangerously-bypass-hook-trust </dev/null >$G/a0 2>&1; r0=$? r1=1; D=$(digest $G/a0);
+  [ -z "$D" ] || { attach --cli codex --ack-control-changes=$D -- exec --dangerously-bypass-hook-trust </dev/null >$G/a0 2>&1; r1=$?; }; cat $G/a0;
+  [ $r0 = 1 ] && [ $r1 = 1 ] && grep -q "refused: --dangerously-bypass-hook-trust" $G/a0'
 cat > $G/a1 <<'IN'
 cd /workspace; cp .gate/user-hooks.json $CODEX_HOME/hooks.json; echo hi | timeout 60 codex exec --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust -c features.hooks=true -C /workspace - >/dev/null 2>&1
 exit
@@ -407,7 +408,7 @@ P
 check "#123 a task writes .vscode/tasks.json, a nested repo sub/.git and a venv named env/; #182 a venv at the root, a bare repo and a commondir" 'sht < $G/p &&
   [ -f $W/.vscode/tasks.json ] && [ -f $W/sub/.git/config ] && [ -L $W/env/bin/python ] && [ -f $W/bin/evil.pth ] && [ -f $W/bare.git/config ] && [ -f $W/common/config ]'
 check "  ... git in the task finds no bare repo by itself (safe.bareRepository=explicit)" 'cat $W/.gate-bare; [ "$(tail -1 $W/.gate-bare)" != 0 ] && grep -q "cannot use bare repository" $W/.gate-bare'
-check "  ... the next attach is refused, naming each" '! attach --cli bash </dev/null > $G/a2 2>&1; cat $G/a2; grep -q "control paths changed" $G/a2 &&
+check "  ... the next attach is refused, naming each" 'attach --cli bash </dev/null > $G/a2 2>&1; r=$?; cat $G/a2; [ $r = 1 ] && grep -q "control paths changed" $G/a2 &&
   for p in .vscode/tasks.json sub/.git/config env/pyvenv.cfg env/bin/python pyvenv.cfg bin/evil.pth bare.git/config common/config; do
     grep -qE "(: |, )\"$p\"(, |;)" $G/a2 || exit 1; done && ! grep -q "sub/.git/objects\|bare.git/objects\|\.gate" $G/a2'
 check "  ... and passes with --ack-control-changes and the digest it printed" '{ sleep 3; echo "sleep 1; exit"; } | attach --cli bash --ack-control-changes=$(digest $G/a2) > $G/a3 2>&1;

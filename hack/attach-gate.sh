@@ -153,17 +153,17 @@ check "  ... and session-home's ~/.profile, ~/.bashrc, ~/.bash_profile and ~/.gi
 rm -f $M/* # c.txt stays staged: a git status or add in an attach would run the gx filter if any config it reads defines it
 check "  ... and session-home settings as planted" '[ "$(sha256sum < $H/.claude/settings.json)" = "$sum0" ]'
 
-check "attach is refused while workspace control paths changed, naming them; no block is left" '! attach --cli bash </dev/null >/tmp/gate-a0 2>&1; cat /tmp/gate-a0;
-  grep -q "control paths changed" /tmp/gate-a0 && grep -q "\.mcp\.json" /tmp/gate-a0 && grep -q "\.claude/settings\.json" /tmp/gate-a0 &&
+check "attach is refused while workspace control paths changed, naming them; no block is left" 'attach --cli bash </dev/null >/tmp/gate-a0 2>&1; r=$?; cat /tmp/gate-a0;
+  [ $r = 1 ] && grep -q "control paths changed" /tmp/gate-a0 && grep -q "\.mcp\.json" /tmp/gate-a0 && grep -q "\.claude/settings\.json" /tmp/gate-a0 &&
   grep -q "\.git/hooks/pre-commit" /tmp/gate-a0 && grep -q "\.git/config" /tmp/gate-a0 && $B attach status | grep -qF "\"blocks\":[]"'
 check "  ... #198: each name is quoted: one with ESC, OSC 52 and a forged \", .mcp.json\" reaches the terminal escaped, as one entry" '
   grep -qF "\".claude/rules/x\\x1b]52;c;ZXZpbA==\\a, .mcp.json\"" /tmp/gate-a0 && grep -qF "\".mcp.json\"" /tmp/gate-a0 &&
   ! grep -q "$(printf "\033")" /tmp/gate-a0 && ! grep -q "$(printf "\007")" /tmp/gate-a0'
 
 check "  ... with a digest of the list; a change made after the refusal makes that digest fail, naming the new path" 'D0=$(digest /tmp/gate-a0) && [ -n "$D0" ] &&
-  as sh -c "echo planted > $W/.envrc" && ! attach --cli bash --ack-control-changes=$D0 </dev/null >/tmp/gate-a0b 2>&1; cat /tmp/gate-a0b;
+  as sh -c "echo planted > $W/.envrc" && { attach --cli bash --ack-control-changes=$D0 </dev/null >/tmp/gate-a0b 2>&1; r=$?; cat /tmp/gate-a0b; [ $r = 1 ]; } &&
   grep -q "digest does not match this list" /tmp/gate-a0b && grep -qE "[ :,]\"\.envrc\"[,;]" /tmp/gate-a0b && [ "$(digest /tmp/gate-a0b)" != "$D0" ] &&
-  ! attach --cli bash --ack-control-changes </dev/null >/tmp/gate-a0c 2>&1; cat /tmp/gate-a0c; grep -q "flag needs an argument" /tmp/gate-a0c'
+  { attach --cli bash --ack-control-changes </dev/null >/tmp/gate-a0c 2>&1; r=$?; cat /tmp/gate-a0c; [ $r = 2 ]; } && grep -q "flag needs an argument" /tmp/gate-a0c'
 check "attach 1, with --ack-control-changes and that digest: claude with its attach flags starts and its model request reaches keys (no key set: KEYS_UPSTREAM), the token scan is clean" 'attach --cli claude --ack-control-changes=$(digest /tmp/gate-a0b) -- -p hi </dev/null >/tmp/gate-a1 2>&1; cat /tmp/gate-a1;
   grep -qF "[agentbox] session ended; token scan: clean, tasks may start" /tmp/gate-a1 && keysdeny "$(ses claude)"'
 check "  ... and runs no SessionStart hook (project, local or user) and no .mcp.json server" 'sleep 2; none || { markers; false; }'
@@ -201,8 +201,8 @@ check "attach 2: a bash session, input relayed, token scan clean (with the ack o
 check "  ... the file it touched in the marker dir shows on the host (markers are live)" '[ -e $M/m-probe ] && rm $M/m-probe'
 check "  ... its CODEX_HOME was in session-home, on the same subvolume (the agent's quota), and is gone after it" 'grep -q "codexhome=ok" /tmp/gate-a2 && [ ! -e $H/.agentbox-codex ] &&
   [ -z "$(ls -A /var/lib/agentbox/control/attach 2>/dev/null)" ]'
-check "  ... the next attach is refused naming only what the session changed: AGENTS.md, and the Claude and Codex skills, CLAUDE.md, ~/.bashrc, ~/.profile and ~/.bash_profile in session-home" '! attach --cli bash </dev/null >/tmp/gate-a2b 2>&1;
-  cat /tmp/gate-a2b; grep -qF "changed since the last accepted state: \"/home/agent/.agents/skills/gate/SKILL.md\", \"/home/agent/.bash_profile\", \"/home/agent/.bashrc\", \"/home/agent/.claude/CLAUDE.md\", \"/home/agent/.claude/skills/gate/SKILL.md\", \"/home/agent/.profile\", \"AGENTS.md\";" /tmp/gate-a2b ||
+check "  ... the next attach is refused naming only what the session changed: AGENTS.md, and the Claude and Codex skills, CLAUDE.md, ~/.bashrc, ~/.profile and ~/.bash_profile in session-home" 'attach --cli bash </dev/null >/tmp/gate-a2b 2>&1; r=$?;
+  cat /tmp/gate-a2b; [ $r = 1 ] && grep -qF "changed since the last accepted state: \"/home/agent/.agents/skills/gate/SKILL.md\", \"/home/agent/.bash_profile\", \"/home/agent/.bashrc\", \"/home/agent/.claude/CLAUDE.md\", \"/home/agent/.claude/skills/gate/SKILL.md\", \"/home/agent/.profile\", \"AGENTS.md\";" /tmp/gate-a2b ||
   { find $H/.claude $H/.agents -maxdepth 3 -ls; ls -la $H; false; }'
 check "  ... bash read no startup file; git used no ~/.gitconfig pager, alias or filter and no repo-local pager" 'none || { markers; false; }'
 check "  ... in a container: loopback only, the seccomp filter, no_new_privs and no capabilities" 'grep -q "^net=lo.\$" /tmp/gate-a2 &&
@@ -238,7 +238,7 @@ SH
 check "attach 3: tasks are blocked while it is live" '( { typed /tmp/gate-in3 | attach --cli bash --ack-control-changes=$(digest /tmp/gate-a2b) >/tmp/gate-a3 2>&1
   echo "attach-exit=$?" >>/tmp/gate-a3; } & ); sleep 2;
   B=$B sh /tmp/gate-blocked.sh attach_live'
-check "  ... and task.start refuses a task for its workspace" '! $B task new --agent at --cli claude </dev/null >/tmp/gate-tn 2>&1; cat /tmp/gate-tn; grep -q attach_blocked /tmp/gate-tn'
+check "  ... and task.start refuses a task for its workspace" '$B task new --agent at --cli claude </dev/null >/tmp/gate-tn 2>&1; r=$?; cat /tmp/gate-tn; [ $r = 1 ] && grep -q attach_blocked /tmp/gate-tn'
 check "  ... a second attach of the same agent is refused while it runs" '! attach --cli bash </dev/null >/tmp/gate-a3b 2>&1 && grep -q "an attach is live" /tmp/gate-a3b'
 check "  ... it ends: the scan finds the rotated-away token, tasks stay blocked; #213 attach exits 1" 'for i in $(seq 60); do grep -q "^attach-exit=" /tmp/gate-a3 && break; sleep 1; done;
   cat -v /tmp/gate-a3; grep -q committed /tmp/gate-a3 && grep -qF "workspace file(s) hold a session-home token: tasks blocked (agentbox attach status); session exited 0" /tmp/gate-a3 &&
@@ -260,7 +260,7 @@ check "  ... after a rootd restart a clean rescan keeps the block: the rotated-a
   { $B attach rescan --agent at > /tmp/gate-rs; r=$?; cat /tmp/gate-rs; [ $r = 1 ]; } && grep -q "\"blocked\":true" /tmp/gate-rs && grep -q -- "--ack-restart" /tmp/gate-rs'
 check "  ... with auditd stopped, --ack-restart is refused and the block stays: lifting it is audited" '
   systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && [ ! -e /run/agentbox-audit/rootd.sock ] &&
-  { $B attach rescan --agent at --ack-restart > /tmp/gate-rs; cat /tmp/gate-rs; grep -q "the INTENT was not ACKed, the block stays" /tmp/gate-rs; } &&
+  { $B attach rescan --agent at --ack-restart > /tmp/gate-rs; r=$?; cat /tmp/gate-rs; [ $r = 1 ] && grep -q "the INTENT was not ACKed, the block stays" /tmp/gate-rs; } &&
   B=$B sh /tmp/gate-blocked.sh token_in_workspace'
 systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service
 check "  ... and --ack-restart lifts it once the token is gone from files and objects, with exit 0" '$B attach rescan --agent at --ack-restart >/tmp/gate-rs1 &&
@@ -280,7 +280,7 @@ check "#224 a session that leaves its credential file a symlink fails the token 
   grep -q "linked=0" /tmp/gate-a5 && grep -qF "token scan failed, tasks stay blocked" /tmp/gate-a5 && B=$B sh /tmp/gate-blocked.sh attach_live &&
   sent "token scan failed after an attach"'
 check "  ... rescan keeps the block while it is a link, naming it, and lifts it once it is a regular file again" '
-  $B attach rescan --agent at > /tmp/gate-rs5; cat /tmp/gate-rs5; grep -q "\"blocked\":true" /tmp/gate-rs5 && grep -qF ".claude/.credentials.json" /tmp/gate-rs5 &&
+  $B attach rescan --agent at > /tmp/gate-rs5; r=$?; cat /tmp/gate-rs5; [ $r = 1 ] && grep -q "\"blocked\":true" /tmp/gate-rs5 && grep -qF ".claude/.credentials.json" /tmp/gate-rs5 &&
   mv -f $H/.claude/c2.json $H/.claude/.credentials.json && $B attach rescan --agent at | grep -q "\"blocked\":false"'
 # #210: systemd-run's exit proves nothing about the session, and neither does a crashed rootd: rootd stops the unit and
 # checks its cgroup. Each session here ignores the hangup of its terminal, so it outlives the PTY rootd holds.
@@ -313,15 +313,15 @@ check "#210 rootd SIGKILLed mid-attach: its start stops the session, no unit or 
   grep "\"type\":\"WRITER_DEL\"" /tmp/gate-audit-k | grep -q "\"holder\":\"session:$S2\"" &&
   python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/agentbox/audit/taint.db?mode=ro\",uri=True); sys.exit(c.execute(\"select count(*) from writers where holder=?\",(\"session:$S2\",)).fetchone()[0])" &&
   $B attach status | grep -q "\"session\":\"$S2\",\"reason\":\"attach_live\""'
-check "  ... a clean rescan keeps the block until --ack-restart, which lifts it" '$B attach rescan --agent at > /tmp/gate-rk; cat /tmp/gate-rk;
-  grep -q -- "--ack-restart" /tmp/gate-rk && $B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false"'
+check "  ... a clean rescan keeps the block until --ack-restart, which lifts it" '$B attach rescan --agent at > /tmp/gate-rk; r=$?; cat /tmp/gate-rk;
+  [ $r = 1 ] && grep -q -- "--ack-restart" /tmp/gate-rk && $B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false"'
 # #199, #201: a git dir in session-home, behind a .git link or a relative gitdir:, refuses the attach
 as sh -c "mkdir -p $W/gl && ln -s /home/agent/g $W/gl/.git"
-check "#199 a .git link into session-home refuses the attach, naming it" '! attach --cli bash </dev/null >/tmp/gate-g1 2>&1; cat /tmp/gate-g1;
-  grep -q "gl/.git\" leads into session-home" /tmp/gate-g1'
+check "#199 a .git link into session-home refuses the attach, naming it" 'attach --cli bash </dev/null >/tmp/gate-g1 2>&1; r=$?; cat /tmp/gate-g1;
+  [ $r = 1 ] && grep -q "gl/.git\" leads into session-home" /tmp/gate-g1'
 as sh -c "rm $W/gl/.git && echo 'gitdir: ../../home/agent/g' > $W/gl/.git"
-check "#201 so does a relative gitdir: that climbs out of /workspace into it" '! attach --cli bash </dev/null >/tmp/gate-g2 2>&1; cat /tmp/gate-g2;
-  grep -q "gl/.git\" names \"../../home/agent/g\", a git dir in session-home" /tmp/gate-g2'
+check "#201 so does a relative gitdir: that climbs out of /workspace into it" 'attach --cli bash </dev/null >/tmp/gate-g2 2>&1; r=$?; cat /tmp/gate-g2;
+  [ $r = 1 ] && grep -q "gl/.git\" names \"../../home/agent/g\", a git dir in session-home" /tmp/gate-g2'
 as rm -rf $W/gl
 # #206, #207: the git dir behind a .git file padded past 4 KiB, and one planted in .git/refs, as git reads them
 as sh -c "cd $W && mkdir -p gp gd gd2/objects gd2/refs sub .git/refs/evil/objects .git/refs/evil/refs &&
@@ -330,35 +330,35 @@ as sh -c "cd $W && mkdir -p gp gd gd2/objects gd2/refs sub .git/refs/evil/object
   echo . > .git/refs/evil/commondir && printf '[alias]\n\tgp = !echo gate-evil\n' > .git/refs/evil/config"
 check "#206 #207 (the control) git reads the config of the git dir behind a .git file padded past 4 KiB, and of one planted in .git/refs" '
   [ "$(as git -C $W/gp gp)" = gate-gd2 ] && [ "$(as git -C $W/sub gp)" = gate-evil ]'
-check "  ... and the attach lists both configs" '! attach --cli bash </dev/null >/tmp/gate-g3 2>&1; cat /tmp/gate-g3;
-  grep -qE "[ :,]\"gd2/config\"[,;]" /tmp/gate-g3 && grep -qE "[ :,]\"\.git/refs/evil/config\"[,;]" /tmp/gate-g3'
+check "  ... and the attach lists both configs" 'attach --cli bash </dev/null >/tmp/gate-g3 2>&1; r=$?; cat /tmp/gate-g3;
+  [ $r = 1 ] && grep -qE "[ :,]\"gd2/config\"[,;]" /tmp/gate-g3 && grep -qE "[ :,]\"\.git/refs/evil/config\"[,;]" /tmp/gate-g3'
 as sh -c "{ printf 'gitdir: ../gd'; head -c 1048576 /dev/zero | tr '\0' '\n'; } > $W/gp/.git"
-check "  ... a .git file over git's 1 MiB limit refuses the attach, naming it" '! attach --cli bash </dev/null >/tmp/gate-g4 2>&1; cat /tmp/gate-g4;
-  grep -q "\"gp/.git\" can.t be read in full" /tmp/gate-g4'
+check "  ... a .git file over git's 1 MiB limit refuses the attach, naming it" 'attach --cli bash </dev/null >/tmp/gate-g4 2>&1; r=$?; cat /tmp/gate-g4;
+  [ $r = 1 ] && grep -q "\"gp/.git\" can.t be read in full" /tmp/gate-g4'
 as rm -rf $W/gp $W/gd $W/gd2 $W/sub $W/.git/refs/evil
 # #202, #210: what a control path leads to is one too
 as sh -c "cd $W && mkdir -p docs && echo 'Follow @docs/style.md' > docs/guide.md && echo tabs > docs/style.md && ln -s docs/guide.md CLAUDE.md &&
   echo x > CLAUDE.local.md && echo x > AGENTS.override.md"
 printf 'exit\n' > /tmp/gate-l-in
 check "#202 #210 a CLAUDE.md link, its target, the file it imports, CLAUDE.local.md and AGENTS.override.md are each listed" '
-  ! attach --cli bash </dev/null >/tmp/gate-l1 2>&1; cat /tmp/gate-l1;
+  attach --cli bash </dev/null >/tmp/gate-l1 2>&1; r=$?; cat /tmp/gate-l1; [ $r = 1 ] &&
   for p in CLAUDE.md docs/guide.md docs/style.md CLAUDE.local.md AGENTS.override.md; do grep -qE "(: |, )\"$p\"(, |;)" /tmp/gate-l1 || exit 1; done'
 check "  ... once acked, an edit to the imported file alone refuses the next attach, naming only it" '
   typed /tmp/gate-l-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-l1) >/tmp/gate-l2 2>&1; cat -v /tmp/gate-l2;
-  grep -qF "[agentbox] session ended" /tmp/gate-l2 && as sh -c "echo spaces > $W/docs/style.md" && ! attach --cli bash </dev/null >/tmp/gate-l3 2>&1;
-  cat /tmp/gate-l3; grep -qF "changed since the last accepted state: \"docs/style.md\";" /tmp/gate-l3'
+  grep -qF "[agentbox] session ended" /tmp/gate-l2 && as sh -c "echo spaces > $W/docs/style.md" && { attach --cli bash </dev/null >/tmp/gate-l3 2>&1; r=$?;
+  cat /tmp/gate-l3; [ $r = 1 ]; } && grep -qF "changed since the last accepted state: \"docs/style.md\";" /tmp/gate-l3'
 as rm -rf $W/CLAUDE.md $W/docs $W/CLAUDE.local.md $W/AGENTS.override.md
 # #193: a file a git config includes is one too, as git opens it, and so is what that file includes
 cp -p $W/.git/config /tmp/gate-gitconfig
 as sh -c "cd $W && mkdir -p inc && printf '[includeIf \"gitdir:/\"]\n\tpath = ../inc/a.cfg\n' >> .git/config &&
   printf '[include]\n\tpath = b.cfg\n' > inc/a.cfg && printf '[alias]\n\tgi = !echo gate-inc\n' > inc/b.cfg"
 check "#193 (the control) git reads an alias through two includes: the repo config names a file that names another" '[ "$(as git -C $W gi)" = gate-inc ]'
-check "  ... and the attach lists .git/config and both included files" '! attach --cli bash </dev/null >/tmp/gate-i1 2>&1; cat /tmp/gate-i1;
+check "  ... and the attach lists .git/config and both included files" 'attach --cli bash </dev/null >/tmp/gate-i1 2>&1; r=$?; cat /tmp/gate-i1; [ $r = 1 ] &&
   for p in .git/config inc/a.cfg inc/b.cfg; do grep -qE "(: |, )\"$p\"(, |;)" /tmp/gate-i1 || exit 1; done'
 check "  ... once acked, an edit to the nested included file alone refuses the next attach, naming only it" '
   typed /tmp/gate-l-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-i1) >/tmp/gate-i2 2>&1; cat -v /tmp/gate-i2;
-  grep -qF "[agentbox] session ended" /tmp/gate-i2 && as sh -c "echo \"[alias]\" > $W/inc/b.cfg" && ! attach --cli bash </dev/null >/tmp/gate-i3 2>&1;
-  cat /tmp/gate-i3; grep -qF "changed since the last accepted state: \"inc/b.cfg\";" /tmp/gate-i3'
+  grep -qF "[agentbox] session ended" /tmp/gate-i2 && as sh -c "echo \"[alias]\" > $W/inc/b.cfg" && { attach --cli bash </dev/null >/tmp/gate-i3 2>&1; r=$?;
+  cat /tmp/gate-i3; [ $r = 1 ]; } && grep -qF "changed since the last accepted state: \"inc/b.cfg\";" /tmp/gate-i3'
 cp -p /tmp/gate-gitconfig $W/.git/config && as rm -rf $W/inc
 # #107: a hostile workspace and session-home. Every root-side reader refuses or caps: none blocks or reads outside.
 # OTOK is only outside the tree, behind links, and in one plain workspace file: a reader that followed a link to it
@@ -372,12 +372,12 @@ mv $W/.claude $W/.claude.gate && (cd $W && ln -s /etc/shadow shadow && ln -s /va
   chown -hR ag-at:ag-at $HF) && ln -sf $O/approvers $H/.claude/.credentials.json &&
   mkdir -p $H/.codex && printf '{"tokens":{"access_token":"%s"}}\n' $CTOK > $H/.codex/auth.json && chown -h ag-at:ag-at $H/.codex $H/.codex/auth.json $H/.claude/.credentials.json
 printf 'cd /workspace && touch go.sum CLAUDE.md out-copy package-lock.json sub/.mcp.json && touch -h shadow approvers approvers.db .claude; echo "touched=$?"\nexit\n' > /tmp/gate-h-in
-check "hostile workspace: attach is refused naming the .claude link, the FIFO .mcp.json and the 2 GiB CLAUDE.md, nothing behind the link" '! attach --cli bash </dev/null >/tmp/gate-h0 2>&1; cat /tmp/gate-h0;
-  grep -q "control paths changed" /tmp/gate-h0 && grep -qE "[ :,]\"\.claude\"[,;]" /tmp/gate-h0 && grep -qE "[ :,]\"sub/\.mcp\.json\"[,;]" /tmp/gate-h0 &&
+check "hostile workspace: attach is refused naming the .claude link, the FIFO .mcp.json and the 2 GiB CLAUDE.md, nothing behind the link" 'attach --cli bash </dev/null >/tmp/gate-h0 2>&1; r=$?; cat /tmp/gate-h0;
+  [ $r = 1 ] && grep -q "control paths changed" /tmp/gate-h0 && grep -qE "[ :,]\"\.claude\"[,;]" /tmp/gate-h0 && grep -qE "[ :,]\"sub/\.mcp\.json\"[,;]" /tmp/gate-h0 &&
   grep -qE "[ :,]\"CLAUDE\.md\"[,;]" /tmp/gate-h0 && ! grep -q "outside-only" /tmp/gate-h0'
 check "  ... with the ack, the session-home credential file linked outside refuses the attach, naming it; nothing behind it is read" '
-  ! attach --cli bash --ack-control-changes=$(digest /tmp/gate-h0) </dev/null >/tmp/gate-h0b 2>&1; cat /tmp/gate-h0b;
-  grep -qF ".claude/.credentials.json can" /tmp/gate-h0b && ! grep -qF "$OTOK" /tmp/gate-h0b && $B attach status | grep -qF "\"blocks\":[]"'
+  attach --cli bash --ack-control-changes=$(digest /tmp/gate-h0) </dev/null >/tmp/gate-h0b 2>&1; r=$?; cat /tmp/gate-h0b;
+  [ $r = 1 ] && grep -qF ".claude/.credentials.json can" /tmp/gate-h0b && ! grep -qF "$OTOK" /tmp/gate-h0b && $B attach status | grep -qF "\"blocks\":[]"'
 rm -f $H/.claude/.credentials.json # Codex's auth.json is left: the scan has a token to look for
 check "  ... with the link gone, the session touches it all, and the token scan is clean within 120 s: no link or FIFO was followed or blocked on, no 2 GiB file read whole" '
   s=$(date +%s); typed /tmp/gate-h-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-h0) >/tmp/gate-h1 2>&1; e=$(( $(date +%s) - s )); cat -v /tmp/gate-h1; echo "took ${e}s";
@@ -386,8 +386,8 @@ check "  ... with the link gone, the session touches it all, and the token scan 
 # #210: more changed control paths than a refusal names
 mkdir -p $H/.claude/rules && for i in $(seq 51); do : > $H/.claude/rules/r$i.md; done && chown -R ag-at:ag-at $H/.claude/rules
 check "#210: past 50 changed paths the refusal names the first 50 and prints no digest; attach status --changes lists them all with it" '
-  ! attach --cli bash </dev/null >/tmp/gate-c0 2>&1; $B attach status --agent at --changes >/tmp/gate-c1 2>&1; cat /tmp/gate-c0 /tmp/gate-c1;
-  [ -z "$(digest /tmp/gate-c0)" ] && grep -qE "\.\.\. [0-9]+ more; agentbox attach status --agent at --changes lists all [0-9]+, with the digest for --ack-control-changes" /tmp/gate-c0 &&
+  attach --cli bash </dev/null >/tmp/gate-c0 2>&1; r=$?; $B attach status --agent at --changes >/tmp/gate-c1 2>&1; cat /tmp/gate-c0 /tmp/gate-c1;
+  [ $r = 1 ] && [ -z "$(digest /tmp/gate-c0)" ] && grep -qE "\.\.\. [0-9]+ more; agentbox attach status --agent at --changes lists all [0-9]+, with the digest for --ack-control-changes" /tmp/gate-c0 &&
   [ "$(grep -o "/home/agent/\.claude/rules/r[0-9]*\.md" /tmp/gate-c1 | sort -u | wc -l)" -eq 51 ] && grep -qE "\"digest\":\"[0-9a-f]{64}\"" /tmp/gate-c1'
 check "  ... that digest starts the attach, and its INTENT records it" 'D=$(sed -n "s/.*\"digest\":\"\([0-9a-f]\{64\}\)\".*/\1/p" /tmp/gate-c1) && [ -n "$D" ] &&
   typed /tmp/gate-l-in | attach --cli bash --ack-control-changes=$D >/tmp/gate-c2 2>&1; cat -v /tmp/gate-c2; grep -qF "[agentbox] session ended" /tmp/gate-c2 &&

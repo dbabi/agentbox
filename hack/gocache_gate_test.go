@@ -28,7 +28,7 @@ func gateChecks(t *testing.T, script string) (def string, call func(title string
 	def = string(regexp.MustCompile(`(?m)^check\(\) \{.*\}$`).Find(src))
 	return def, func(title string) string {
 		t.Helper()
-		m := regexp.MustCompile(`check "` + regexp.QuoteMeta(title) + `[^"]*" '[^']*'`).Find(src)
+		m := regexp.MustCompile(`check "` + regexp.QuoteMeta(title) + `[^"]*" '(?:[^']|'"'"')*'`).Find(src) // '"'"' puts a ' in the body
 		if def == "" || m == nil {
 			t.Fatalf("check() or the check %q not found in %s", title, script)
 		}
