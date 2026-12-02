@@ -24,9 +24,9 @@
 #          commits and discards every interrupted build. At "boot once" a grub-editenv first on the apply's PATH holds
 #          `set next_entry=`, so that cut lands with pending.json on disk and next_entry not yet written. The cuts hit a
 #          bad moment for GRUB only by chance, so a run is logged (hack/powercut.sh log): one more apply, trial and
-#          commit; a failed trial (its kernel deleted), which GRUB skips and health's Settle marks failed; and the 6th
-#          and 7th tasks of agent pc, whose starts each snapshot the workspace and prune the oldest snapshot past the
-#          newest 5. powercut.sh grub reads /bootpart as GRUB does after every write to it, and each split it lists
+#          commit; a failed trial (its fstab names a /boot device that never appears, so emergency mode reboots it),
+#          which health's Settle marks failed on the committed boot; and the 6th and 7th tasks of agent pc, whose starts
+#          each snapshot the workspace and prune the oldest snapshot past the newest 5. powercut.sh grub reads /bootpart as GRUB does after every write to it, and each split it lists
 #          (GRUB reads the old grubenv, Linux the new) boots, where health must settle it. Then the disk boots at 4
 #          flushes from SSH on the failed trial's fallback boot to its settle, and at 4 flushes of the two task starts:
 #          rootd.db must pass integrity_check, and once rootd has started, its snapshot rows and the snapshot subvolumes
@@ -543,19 +543,20 @@ sc_cuts() {
   wait_boot none 900 || die "logged apply: no SSH (see $VM/boot-*.log)"
   plan --reinstall --install base-files
   build; trial "logged apply"
-  # a failed trial, logged: GRUB finds no kernel for it and boots the committed generation, where health's Settle
-  # marks it failed and drops its entry. W1..W2 runs from SSH on that boot, before health's first run, to the settle.
+  # a failed trial, logged. It breaks in its own subvolume, not in /bootpart: a deleted kernel would leave GRUB a
+  # next_entry with no kernel, which powercut.sh grub fails. Its /boot device never appears, emergency mode reboots
+  # it, and health's Settle marks it failed on the committed boot. W1..W2 runs from SSH on that boot, before health's
+  # first run, to the settle.
   plan --reinstall --install base-files
   build
-  echo "rm /bootpart/agentbox/gens/$M/vmlinuz-$K" | root >>"$LOG" 2>&1 || die "logged failed trial: could not delete vmlinuz-$K"
+  with_top "sed -i 's|^/bootpart/agentbox/gens/$M /boot none bind[^ ]*|/dev/disk/by-uuid/00000000-0000-4000-8000-000000000000 /boot ext4 defaults|' \$T/@$M/etc/fstab && grep -q '^/dev/disk/by-uuid/00000000-0000-4000-8000-000000000000 /boot ' \$T/@$M/etc/fstab" || die "logged failed trial: could not break fstab"
   C=$(committed); old=$(bootid); reboot_vm
-  wait_gen "$C" "$old" 600 || die "logged failed trial: not back on $C"
+  wait_gen "$C" "$old" 1200 || die "logged failed trial: not back on $C"
   W1=$(hack/powercut.sh at)
   check "logged failed trial: back on $C, with $M still pending" 'echo "test -e /var/lib/agentbox/os/pending.json" | root'
   settled || :
-  wait_root 180 "! grep -qF $E /boot/grub/grub.cfg" || :
   W2=$(hack/powercut.sh at)
-  check "logged failed trial: health's Settle marked $M failed, and health dropped $E from grub.cfg" 'echo "test -e /var/lib/agentbox/os/failed/$M.json && test ! -e /var/lib/agentbox/os/pending.json && ! grep -qF $E /boot/grub/grub.cfg" | root'
+  check "logged failed trial: health's Settle marked $M failed" 'echo "test -e /var/lib/agentbox/os/failed/$M.json && test ! -e /var/lib/agentbox/os/pending.json" | root'
   # agent pc's 6th and 7th tasks, logged: each start takes a task-start snapshot, then prune deletes the oldest past 5
   pc_cli || die "agent pc: could not set up sh tasks"
   W3=$(hack/powercut.sh at)

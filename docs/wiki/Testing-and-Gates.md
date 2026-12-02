@@ -366,7 +366,7 @@ The `cuts` scenario runs these steps:
 3. A grubenv split between what GRUB reads and what Linux reads. Health must put back `saved_entry`, clear `next_entry`, and mark the trial failed. A `next_entry` write that fails after its rename must leave the trial pending, for one try at the next boot.
 4. A clean apply commits and removes every interrupted build. At most three generations remain.
 5. A test agent, `pc`, runs its first five tasks. Each task start takes a snapshot of the agent's workspace.
-6. A run is logged with `hack/powercut.sh log`. One more apply commits. Then a failed trial: its kernel is deleted, so GRUB boots the committed entry, and health marks the trial failed. Then `pc` runs its 6th and 7th tasks. Each start takes a snapshot, and prune deletes the oldest one past the newest five.
+6. A run is logged with `hack/powercut.sh log`. One more apply commits. Then a failed trial: its fstab names a `/boot` device that never appears, so emergency mode reboots it into the committed entry, where health marks it failed. Then `pc` runs its 6th and 7th tasks. Each start takes a snapshot, and prune deletes the oldest one past the newest five.
 7. `hack/powercut.sh grub` checks GRUB's view of `/bootpart` after every write, and `hack/powercut.sh boot` boots each split it finds.
 8. The disk boots at 4 flushes from SSH on the failed trial's fallback boot to health's settle, and at 4 flushes of the two task starts. Health's first run comes a minute after boot, so the first window holds its settle.
 
