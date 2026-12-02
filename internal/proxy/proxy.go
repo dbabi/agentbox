@@ -80,7 +80,8 @@ const RecheckEvery = 5 * time.Second
 // Serve answers one connection on task's proxy.sock: one request, then a tunnel or a refusal.
 func (s *Server) Serve(task, agent string, c net.Conn) {
 	defer c.Close()
-	lr := &io.LimitedReader{R: c, N: maxHead}
+	rc := &lastErr{Reader: c}
+	lr := &io.LimitedReader{R: rc, N: maxHead}
 	br := bufio.NewReader(lr)
 	c.SetReadDeadline(time.Now().Add(headTimeout))
 	req, err := http.ReadRequest(br)
@@ -88,7 +89,7 @@ func (s *Server) Serve(task, agent string, c net.Conn) {
 		switch { // a head cut short or that doesn't parse is no request: nothing to answer
 		case lr.N == 0:
 			s.capped(c, task, agent, "header_bytes", maxHead)
-		case errors.Is(err, os.ErrDeadlineExceeded):
+		case errors.Is(rc.err, os.ErrDeadlineExceeded):
 			s.capped(c, task, agent, "header_timeout", headTimeout.Milliseconds())
 		}
 		return
@@ -148,6 +149,21 @@ func (s *Server) Serve(task, agent string, c net.Conn) {
 	lr.N = 1<<63 - 1 // the head limit is lifted: from here on these are tunnel bytes
 	sent, got := tunnel(c, br, up)
 	log.Printf("task %s CONNECT %s: tunnel closed, %d bytes up, %d down", task, e, sent, got)
+}
+
+// lastErr keeps its reader's last error. bufio's ReadLine returns a partial line without the error that ended it, so a
+// head that stops partway through its request line reaches http.ReadRequest as a malformed line, not a timeout (#509).
+type lastErr struct {
+	io.Reader
+	err error
+}
+
+func (r *lastErr) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil {
+		r.err = err
+	}
+	return n, err
 }
 
 // Recheck closes each open tunnel whose agent's lists no longer allow its entry. rootd's refill cuts an entry's flows
