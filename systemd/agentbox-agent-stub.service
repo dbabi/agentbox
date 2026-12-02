@@ -7,5 +7,7 @@ After=agentbox-reconcile.service agentbox-firewall.service agentbox-rootd.servic
 
 [Service]
 User=nobody
+# as every unit that runs as a user (ARCHITECTURE.md §2)
+PrivateTmp=disconnected
 ExecStartPre=+/var/lib/agentbox/current/bin/agentbox fwcheck
 ExecStart=/bin/sleep infinity

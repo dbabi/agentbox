@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -61,7 +62,8 @@ func TestParseSSHFrom(t *testing.T) {
 }
 
 func TestRender(t *testing.T) {
-	r := string(Render(defaultSSH(t)))
+	rs := Render(defaultSSH(t))
+	r := string(rs[0]) + string(rs[1])
 	if strings.Contains(r, "{{") {
 		t.Fatal("unfilled placeholder in the ruleset")
 	}
@@ -77,19 +79,13 @@ func TestRender(t *testing.T) {
 			t.Errorf("ruleset lacks %q", w)
 		}
 	}
-	// add-only: no destroy or delete, and only the two chains, the three static sets and the SSH sources are flushed,
-	// so every set rootd fills keeps its elements
+	// add-only: no destroy or delete (TestTransactions checks the flushes)
 	for _, l := range strings.Split(r, "\n") {
 		if l = strings.TrimSpace(l); strings.HasPrefix(l, "#") {
 			continue
 		}
 		if strings.Contains(l, "destroy") || strings.Contains(l, "delete") {
 			t.Errorf("not add-only: %q", l)
-		}
-		if strings.Contains(l, "flush") && !slices.Contains([]string{"flush chain inet agentbox output", "flush chain inet agentbox input",
-			"flush set inet agentbox confined", "flush set inet agentbox private4", "flush set inet agentbox private6",
-			"flush set inet agentbox ssh_from4", "flush set inet agentbox ssh_from6"}, l) {
-			t.Errorf("unexpected flush: %q", l)
 		}
 		// §6.1 (v5.3): no ruleset change for denials; a drop stays silent and nft logs nothing anyone could read
 		for _, w := range strings.Fields(l) {
@@ -100,11 +96,65 @@ func TestRender(t *testing.T) {
 	}
 }
 
+// #218: nft resolves user names at load and fails a whole transaction on one it can't, so the input chain and the SSH
+// sources load first, in a transaction that names no user: a missing user fails the load, and every Requires= unit,
+// but leaves the inbound filter. Each transaction stands alone, as nft -c checks it, and flushes only its own chain and
+// static sets, so neither one's load leaves the other's chain open and every set rootd fills keeps its elements. The
+// first adds the output chain, as the second declares it, before the input chain and never flushes it: a new table's
+// chains then come in the order one transaction gave them, and so do the rules nft lists and fwcheck hashes.
+func TestTransactions(t *testing.T) {
+	rs := Render(defaultSSH(t))
+	parts := []struct {
+		name, text string
+		holds      []string
+		flushes    []string // all of them, in order
+	}{
+		{"input", string(rs[0]), []string{"chain input {", "set ssh_from4 ", "set ssh_from6 "},
+			[]string{"flush chain inet agentbox input", "flush set inet agentbox ssh_from4", "flush set inet agentbox ssh_from6"}},
+		{"output", string(rs[1]), []string{"chain output {", "set confined ", "set port_allow ", "set proxy_dst4 "},
+			[]string{"flush chain inet agentbox output", "flush set inet agentbox confined", "flush set inet agentbox private4", "flush set inet agentbox private6"}},
+	}
+	decl, read := regexp.MustCompile(`(?m)^\s*set ([a-z0-9_]+) +\{`), regexp.MustCompile(`@([a-z0-9_]+)`)
+	for i, p := range parts {
+		for _, w := range p.holds {
+			if !strings.Contains(p.text, w) || strings.Contains(parts[1-i].text, w) {
+				t.Errorf("%q is not in the %s transaction alone", w, p.name)
+			}
+		}
+		var fl []string
+		for _, l := range strings.Split(p.text, "\n") {
+			if strings.HasPrefix(l, "flush") {
+				fl = append(fl, l)
+			}
+		}
+		if !slices.Equal(fl, p.flushes) {
+			t.Errorf("the %s transaction flushes %q, want %q", p.name, fl, p.flushes)
+		}
+		sets := map[string]bool{}
+		for _, m := range decl.FindAllStringSubmatch(p.text, -1) {
+			sets[m[1]] = true
+		}
+		for _, m := range read.FindAllStringSubmatch(p.text, -1) {
+			if !sets[m[1]] {
+				t.Errorf("a rule of the %s transaction reads @%s, which it doesn't declare", p.name, m[1])
+			}
+		}
+	}
+	// meta skuid and skgid are the keys whose values nft looks up as user and group names
+	if m := regexp.MustCompile(`\bsk[ug]id\b`).FindString(parts[0].text); m != "" {
+		t.Errorf("the input transaction names a user or group (%s)", m)
+	}
+	const oc = "\nadd chain inet agentbox output { type filter hook output priority filter; policy accept; }\n"
+	if i := strings.Index(parts[0].text, oc); i < 0 || !strings.Contains(parts[1].text, oc) || i > strings.Index(parts[0].text, "\nadd chain inet agentbox input ") {
+		t.Errorf("the input transaction must add the output chain, as the output one declares it, before the input chain")
+	}
+}
+
 // Each dst set's accept gives the new flow its service's conntrack mark, and a revocation cuts by that mark (#219
 // R153): the marks are nonzero, one per service and the same for both families, and no other rule sets a mark, so a
 // flow that another rule admits, or the host's, carries none. The fixture, nft's own listing, has them too.
 func TestDstMarks(t *testing.T) {
-	r := string(Render(defaultSSH(t)))
+	r := string(Render(defaultSSH(t))[1])
 	svcOf := map[uint32]string{}
 	for _, set := range DstSets {
 		svc, fam, _ := strings.Cut(set, "_dst")
@@ -495,5 +545,39 @@ func TestBrokerUnitsHideResolved(t *testing.T) {
 				t.Errorf("agentbox-%s.service: InaccessiblePaths= lacks %s", b, p)
 			}
 		}
+	}
+}
+
+// #218: PrivateTmp=yes keeps a service's private /tmp and /var/tmp in the host's /var/tmp, on the root subvolume and
+// outside every qgroup, so a compromised service could fill the pool. Every unit that runs as a user gets one tmpfs of
+// its own for both instead, charged to its memory. With DefaultDependencies=no that tmpfs covers /tmp alone, and
+// /var/tmp stays the host's (systemd.exec(5)).
+func TestUnitsPrivateTmp(t *testing.T) {
+	units, _ := filepath.Glob(filepath.Join("..", "..", "systemd", "*.service"))
+	users := 0
+	for _, u := range units {
+		b, err := os.ReadFile(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, sec := map[string][]string{}, "" // "[Section]Key" -> its values, in order
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(l, "[") {
+				sec = l
+			} else if k, v, ok := strings.Cut(l, "="); ok && !strings.HasPrefix(l, "#") {
+				keys[sec+k] = append(keys[sec+k], v)
+			}
+		}
+		if keys["[Service]User"] == nil {
+			continue
+		}
+		users++
+		if tmp := keys["[Service]PrivateTmp"]; !slices.Equal(tmp, []string{"disconnected"}) || slices.Contains(keys["[Unit]DefaultDependencies"], "no") {
+			t.Errorf("%s runs as a user: PrivateTmp=%q, DefaultDependencies=%q; want PrivateTmp=disconnected alone, in [Service], and the default dependencies",
+				filepath.Base(u), tmp, keys["[Unit]DefaultDependencies"])
+		}
+	}
+	if users < 5 { // agentboxd, auditd, proxy, keys and git
+		t.Fatalf("only %d units run as a user", users)
 	}
 }

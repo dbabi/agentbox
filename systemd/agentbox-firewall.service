@@ -1,7 +1,8 @@
-# The inet agentbox table (ARCHITECTURE.md §6.1, Appendix B). `fw load` is one add-only nft -f transaction, so a
-# restart or reload keeps every element rootd added; it fails unless the live table then hashes like the ruleset. Every
-# agentbox unit Requires= this one, so a failed load keeps them all down, and `systemctl restart` (fwcheck --repair)
-# restarts them. No ExecStop: stopping must not open anything.
+# The inet agentbox table (ARCHITECTURE.md §6.1, Appendix B). `fw load` is two add-only nft -f transactions, so a
+# restart or reload keeps every element rootd added; it fails unless the live table then hashes like the ruleset. The
+# input chain's comes first and names no user, so a service user that doesn't resolve fails the load but not the inbound
+# filter (#218). Every agentbox unit Requires= this one, so a failed load keeps them all down, and `systemctl restart`
+# (fwcheck --repair) restarts them. No ExecStop: stopping must not open anything.
 # It needs nothing reconcile writes, so it neither waits for reconcile nor fails with it: the input chain is in place
 # before any interface comes up, as the masked nftables.service was (#218). It needs the local file systems: the binary
 # is on @var_lib_agentbox, and the ruleset and sysctl files it may rewrite are in /etc.
