@@ -188,7 +188,7 @@ func publish(w, dst string, b []byte) error {
 	if err := os.Rename(w, dst); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(dst))
+	return SyncDir(filepath.Dir(dst))
 }
 
 // Print shows the plan for approval: every action, every .deb with its SHA-256, the base and the plan hash. Origins are

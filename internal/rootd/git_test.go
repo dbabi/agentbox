@@ -925,6 +925,39 @@ func TestAgentRemoveLeavesNothing(t *testing.T) {
 	}
 }
 
+// #533: agent add of a removed agent's name deletes the list a cut removal left, and the unlink is durable before the
+// new agent's row commits: rootd.db's WAL fsync covers no other file, so a power cut could bring the list back for the
+// new agent. A sync that fails fails the add, with no agent row.
+func TestAgentAddSyncsLeftovers(t *testing.T) {
+	g, _ := agentRig(t)
+	s := g.s
+	if rep := agentCall(s, "agent.remove", "claude"); rep["ok"] != true {
+		t.Fatalf("remove: %v", rep)
+	}
+	left := filepath.Join(s.cfg.EgressDir, "claude.list")
+	os.WriteFile(left, []byte("proxy.golang.org:443\n"), 0o644) // what a removal cut after its retire leaves
+	saved := syncDir
+	defer func() { syncDir = saved }()
+	var synced []string
+	syncDir = func(d string) error {
+		if _, err := os.Stat(left); errors.Is(err, os.ErrNotExist) {
+			synced = append(synced, d) // after the unlink
+		}
+		return errors.New("sync: input/output error")
+	}
+	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "input/output error") ||
+		!slices.Equal(synced, []string{s.cfg.EgressDir}) {
+		t.Fatalf("add with the egress dir's sync failing: %v, synced %q after the unlink", rep, synced)
+	}
+	if _, err := accounts.Lookup(s.db, "claude"); !errors.Is(err, accounts.ErrNotFound) {
+		t.Fatalf("an add whose leftover's unlink was not synced added claude: %v", err)
+	}
+	syncDir = func(string) error { return nil }
+	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || rep["agent"].(map[string]any)["n"] != 2 {
+		t.Fatalf("add once the sync works: %v", rep)
+	}
+}
+
 // #363: a remote.set whose GitHub lookup runs while agent.remove retires its agent writes no row and makes no repo, so
 // a new agent of the same name gets neither, also one added before GitHub answers.
 func TestRemoteSetDuringRemove(t *testing.T) {

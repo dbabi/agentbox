@@ -179,8 +179,8 @@ func (s *server) gitRetire(a accounts.Agent) error {
 }
 
 // leftovers is agent.add's step before a new agent takes a removed agent's name: the removed agent's list and
-// go.private patterns that a cut removal left are deleted and logged, and agentbox-git moves its repos if its removal
-// could not. An active agent of the name is a rerun that repairs it, so nothing of its own goes.
+// go.private patterns that a cut removal left are deleted and logged, the egress dir synced, and agentbox-git moves its
+// repos if its removal could not. An active agent of the name is a rerun that repairs it, so nothing of its own goes.
 func (s *server) leftovers(name string) error {
 	all, err := accounts.List(s.db)
 	if err != nil {
@@ -206,8 +206,16 @@ func (s *server) leftovers(name string) error {
 			return err
 		}
 	}
+	// before the new agent's row commits, which syncs rootd.db alone: a power cut must not bring a list back for it
+	// (#533). Also when this add deleted nothing: an earlier, failed one may have
+	if err := syncDir(s.cfg.EgressDir); err != nil {
+		return fmt.Errorf("%s: %v; agent add %s runs again once it syncs", s.cfg.EgressDir, err, name)
+	}
 	return s.gitRetire(old)
 }
+
+// syncDir is gens.SyncDir; a var, so a test can fail it.
+var syncDir = gens.SyncDir
 
 // forget drops rootd's name-keyed state of a retired agent, so a new agent of the same name (a new N, a fresh
 // workspace) doesn't inherit its task block or token versions. A live attach keeps its block until its scan.
