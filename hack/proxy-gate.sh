@@ -19,8 +19,9 @@
 #          ULA, link-local, loopback, IPv4-mapped and NAT64-wrapped private answers), LAN and metadata names
 #          (169.254.169.254, fd00:ec2::254): each CONNECT fails with its §5.6 denial and no IP address in it, before any
 #          byte reaches an upstream; without the proxy a task reaches nothing (TCP, UDP, IPv6, DNS). As agentbox-proxy,
-#          nft drops TCP and UDP to the LAN, the metadata address, DNS and any address rootd did not return, and the
-#          unit's own namespace has no DNS. A real fetch from a task against the fake registry: npm install of a
+#          nft drops TCP and UDP to the LAN, the metadata address, DNS and any address rootd did not return (IPv6 too,
+#          over a default route through a router in a netns that holds the target: the drop, not a missing route), and
+#          the unit's own namespace has no DNS. A real fetch from a task against the fake registry: npm install of a
 #          package with 24 dependencies (the registry answers each npm request after 1 s, so npm holds more tunnels at
 #          once than the gate socket's 8, and the proxy socket serves 64) and pip download, TLS end to end (the client
 #          checks the registry's certificate; SNI and Host keep the name). The proxy socket's caps (#115, #285): a
@@ -757,7 +758,19 @@ check "no task's traffic made nft drop a packet for agentbox-proxy (it dialed on
 for p in "tcp 10.0.2.2 $((RP - 300))" "tcp 192.168.1.10 443" "tcp 169.254.169.254 80" "tcp 1.1.1.1 443" "tcp 127.0.0.53 53" "udp 127.0.0.53 53" "udp 10.0.2.3 53" "udp 1.1.1.1 53" "udp 169.254.169.254 53"; do
   check "as agentbox-proxy, nft drops $p" 'd=$(pdrops); r=$(runuser -u agentbox-proxy -- python3 $G/probe.py $p); echo "$p: $r"; case $r in timeout|EPERM) ;; *) exit 1 ;; esac; [ "$(pdrops)" -gt "$d" ]'
 done
-check "as agentbox-proxy, IPv6 to anywhere rootd did not return fails" 'r=$(runuser -u agentbox-proxy -- python3 $G/probe.py tcp 2606:4700:4700::1111 443); echo "$r"; case $r in timeout|EPERM|ENETUNREACH) ;; *) exit 1 ;; esac'
+# IPv6 over a default route (hack/dial-gate/checks.sh's dg-up router, in short): the router in the netns pg-up holds
+# 2606:4700:4700::1111 itself, so a packet nft lets out gets an answer, and only nft can stop the proxy's
+ip netns add pg-up && ip link add pgl0 type veth peer name pgl1 netns pg-up && ip -6 addr add 2600:ffff:300::2/64 dev pgl0 nodad &&
+  ip link set pgl0 up && ip netns exec pg-up sh -c 'ip link set lo up && ip -6 addr add 2606:4700:4700::1111/128 dev lo &&
+    ip -6 addr add 2600:ffff:300::1/64 dev pgl1 nodad && ip link set pgl1 up' && ip -6 route add default via 2600:ffff:300::1 dev pgl0 metric 1
+check "the box's IPv6 default route is a router (the netns pg-up) that holds 2606:4700:4700::1111: root's TCP to its port 443 gets a reset, and a datagram to its port 53 goes out" '
+  ip -6 route get 2606:4700:4700::1111 | grep -q "via 2600:ffff:300::1 dev pgl0" &&
+  i=0; until [ "$(python3 $G/probe.py tcp 2606:4700:4700::1111 443)" = ECONNREFUSED ]; do i=$((i+1)); [ $i -lt 10 ] || exit 1; sleep 0.5; done &&
+  [ "$(python3 $G/probe.py udp 2606:4700:4700::1111 53)" = ok ]'
+for p in "tcp 2606:4700:4700::1111 443" "udp 2606:4700:4700::1111 53"; do
+  check "as agentbox-proxy, over that route, nft drops IPv6 $p (an address rootd did not return)" 'd=$(pdrops); r=$(runuser -u agentbox-proxy -- python3 $G/probe.py $p); echo "$p: $r"; case $r in timeout|EPERM) ;; *) exit 1 ;; esac; [ "$(pdrops)" -gt "$d" ]'
+done
+ip -6 route del default via 2600:ffff:300::1 dev pgl0 metric 1 2>/dev/null; ip link del pgl0 2>/dev/null; ip netns del pg-up 2>/dev/null
 PP=$(systemctl show -P MainPID agentbox-proxy.service)
 check "in the proxy's own mount namespace, resolved's sockets are inaccessible and its uid resolves nothing" '
   [ "$(nsenter -t $PP -m -- stat -c %a /run/systemd/resolve)" = 0 ] && [ "$(nsenter -t $PP -m -- stat -c %a /run/dbus/system_bus_socket)" = 0 ] &&

@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,6 +133,10 @@ type fixture struct {
 	srv    *httptest.Server // the filter
 	taints atomic.Int32
 	asked  sync.Map // upstream request paths
+
+	mu    sync.Mutex
+	order []string                 // each upstream request, "proto path", in order
+	abort func(*http.Request) bool // the upstream aborts each request it matches: HTTP/2 resets the stream
 }
 
 // newFixture: an upstream proxy.golang.org that knows example.com/m at v1.0.0 (and its +incompatible and pseudo
@@ -142,6 +147,13 @@ func newFixture(t *testing.T, h2 bool) *fixture {
 	cert, pool := testCert(t, Upstream)
 	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		x.asked.Store(r.URL.Path, r.Proto)
+		x.mu.Lock()
+		x.order = append(x.order, r.Proto+" "+r.URL.Path)
+		abort := x.abort != nil && x.abort(r)
+		x.mu.Unlock()
+		if abort {
+			panic(http.ErrAbortHandler)
+		}
 		v, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/example.com/m/@v/"), ".info")
 		switch {
 		case !ok || v == "v1.9.0":
@@ -154,6 +166,9 @@ func newFixture(t *testing.T, h2 bool) *fixture {
 	}))
 	up.EnableHTTP2 = h2
 	up.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	if h2 { // as proxy.golang.org, HTTP/1.1 too: httptest offers only h2, and refuses a client that asks for HTTP/1.1
+		up.TLS.NextProtos = []string{"h2", "http/1.1"}
+	}
 	up.StartTLS()
 	t.Cleanup(up.Close)
 	dir, err := os.MkdirTemp("/tmp", "gmf") // sun_path is 104 bytes on macOS
@@ -319,6 +334,46 @@ func TestFilterLiveCheck(t *testing.T) {
 	}
 	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 200 {
 		t.Errorf("over HTTP/1.1: %d", st)
+	}
+}
+
+// A-G3's fallback (§6.2): when HTTP/2 over the live check's tunnel fails after ALPN chose it, the filter asks that
+// check once more, over HTTP/1.1 on a new tunnel, and keeps HTTP/1.1 for the rest of the task; a tunnel that never
+// negotiated HTTP/2 gets no second try. TestFilterLiveCheck's upstream speaks only HTTP/1.1, so ALPN never picks h2
+// there.
+func TestFilterH2Fallback(t *testing.T) {
+	const v1, v2 = "/example.com/m/@v/v1.0.1.info", "/example.com/m/@v/v1.0.2.info"
+	for _, c := range []struct {
+		name  string
+		h2    bool
+		abort func(*http.Request) bool
+		st    int      // v1's status
+		want  []string // what upstream got, "proto path", for v1 then v2
+		conns int32    // CONNECTs
+	}{
+		{"HTTP/2 fails", true, func(r *http.Request) bool { return r.ProtoMajor == 2 }, 200,
+			[]string{"HTTP/2.0 " + v1, "HTTP/1.1 " + v1, "HTTP/1.1 " + v2}, 2},
+		{"the retry fails too", true, func(r *http.Request) bool { return r.URL.Path == v1 }, 404,
+			[]string{"HTTP/2.0 " + v1, "HTTP/1.1 " + v1, "HTTP/1.1 " + v2}, 3}, // the failed one's tunnel closed with it
+		{"no HTTP/2", false, func(r *http.Request) bool { return r.URL.Path == v1 }, 404,
+			[]string{"HTTP/1.1 " + v1, "HTTP/1.1 " + v2}, 2},
+	} {
+		x := newFixture(t, c.h2)
+		x.mu.Lock()
+		x.abort = c.abort
+		x.mu.Unlock()
+		if st, b := x.get(t, v1); st != c.st || (st == 200 && !strings.Contains(b, `"v1.0.1"`)) {
+			t.Errorf("%s: v1.0.1.info: %d %q, want %d", c.name, st, b, c.st)
+		}
+		if st, b := x.get(t, v2); st != 200 || !strings.Contains(b, `"v1.0.2"`) {
+			t.Errorf("%s: v1.0.2.info: %d %q", c.name, st, b)
+		}
+		x.mu.Lock()
+		got := slices.Clone(x.order)
+		x.mu.Unlock()
+		if !slices.Equal(got, c.want) || x.p.connects.Load() != c.conns {
+			t.Errorf("%s: upstream got %q over %d CONNECTs, want %q over %d", c.name, got, x.p.connects.Load(), c.want, c.conns)
+		}
 	}
 }
 
