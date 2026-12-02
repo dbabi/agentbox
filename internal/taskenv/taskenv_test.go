@@ -3,6 +3,7 @@ package taskenv
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -98,5 +99,74 @@ func TestImageResolvConf(t *testing.T) {
 	b, err := os.ReadFile("../../image/task/resolv.conf")
 	if err != nil || string(b) != ResolvConf {
 		t.Fatalf("image/task/resolv.conf: %q %v", b, err)
+	}
+}
+
+// The task image's inputs are pinned (ARCHITECTURE.md §10 Supply chain; #283, #223): the base by digest; apt by an
+// archive snapshot, with the archive's signature checked, since apt's --snapshot skips a source it can't map; every
+// curl download bounded in time; and mise's tools by mise.lock under locked = true, with a SHA-256 for each box
+// platform, so a tool or platform the lock lacks fails the build.
+func TestImagePins(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile("../../image/task/" + name)
+		if err != nil {
+			t.Error(err)
+		}
+		return string(b)
+	}
+	cf, src, conf, lock := read("Containerfile"), read("ubuntu.sources"), read("mise.toml"), read("mise.lock")
+	from := regexp.MustCompile(`(?m)^FROM .*`).FindAllString(cf, -1)
+	for _, f := range from {
+		if !regexp.MustCompile(`^FROM \S+@sha256:[0-9a-f]{64}$`).MatchString(f) {
+			t.Errorf("Containerfile: %q is not pinned by digest", f)
+		}
+	}
+	if len(from) == 0 {
+		t.Error("Containerfile: no FROM line")
+	}
+	uris := regexp.MustCompile(`(?m)^URIs:(.*)$`).FindAllStringSubmatch(src, -1)
+	for _, u := range uris {
+		if !regexp.MustCompile(`^ https://snapshot\.ubuntu\.com/ubuntu/\d{8}T\d{6}Z/$`).MatchString(u[1]) {
+			t.Errorf("ubuntu.sources: %q is not one archive snapshot", strings.TrimSpace(u[1]))
+		}
+	}
+	keys := regexp.MustCompile(`(?m)^Signed-By: /usr/share/keyrings/ubuntu-archive-keyring\.gpg$`).FindAllString(src, -1)
+	if len(uris) == 0 || len(keys) != len(uris) || regexp.MustCompile(`(?i)allow-?(unauthenticated|insecure|weak|downgrade)|trusted\s*[:=]\s*(yes|true)`).MatchString(cf+src) {
+		t.Error("ubuntu.sources: no source, or one apt takes without the Ubuntu archive key's signature")
+	}
+	if c := strings.Index(cf, "\nCOPY ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources\n"); c < 0 || c > strings.Index(cf, "apt-get") {
+		t.Error("Containerfile: ubuntu.sources does not replace the base's sources before the first apt-get")
+	}
+	// curl as a command, not the apt package of that name
+	curls := regexp.MustCompile(`(?m)(?:^\s*|RUN\s+|[;&|(]\s*)curl\s.*`).FindAllString(cf, -1)
+	if len(curls) == 0 {
+		t.Error("Containerfile: no curl command")
+	}
+	for _, c := range curls {
+		for _, o := range []string{"--retry ", "--connect-timeout ", "--speed-limit ", "--speed-time "} {
+			if !strings.Contains(c, o) {
+				t.Errorf("Containerfile: a curl with no %s: %q", strings.TrimSpace(o), strings.TrimSpace(c))
+			}
+		}
+	}
+	if !strings.Contains(cf, "\nCOPY mise.lock /etc/mise/mise.lock\n") || !regexp.MustCompile(`(?m)^locked = true$`).MatchString(conf) {
+		t.Error("the image has no /etc/mise/mise.lock, or mise.toml does not set locked = true")
+	}
+	_, tools, _ := strings.Cut(conf, "\n[tools]\n")
+	tools, _, _ = strings.Cut(tools, "\n[")
+	pins := regexp.MustCompile(`(?m)^(\S+) = "(.+)"$`).FindAllStringSubmatch(tools, -1)
+	if len(pins) == 0 {
+		t.Error("mise.toml: no [tools] pins")
+	}
+	for _, p := range pins {
+		q := regexp.QuoteMeta(p[1])
+		if !regexp.MustCompile(`(?m)^\[\[tools\.` + q + `\]\]\nversion = "` + regexp.QuoteMeta(p[2]) + `"$`).MatchString(lock) {
+			t.Errorf("mise.lock: no %s %s", p[1], p[2])
+		}
+		for _, plat := range []string{"linux-arm64", "linux-x64"} {
+			if !regexp.MustCompile(`(?m)^\[tools\.` + q + `\."platforms\.` + plat + `"\]\nchecksum = "sha256:[0-9a-f]{64}"$`).MatchString(lock) {
+				t.Errorf("mise.lock: no sha256 for %s on %s", p[1], plat)
+			}
+		}
 	}
 }
