@@ -17,9 +17,10 @@
 #          keys-like flow surviving element expiry and cut by removing its entry; audit segment creation and sealing.
 # FLOW=host:port (default example.com:80) is the public HTTP server the flow check holds a connection to; the VM reaches
 # it through slirp, so the host needs internet. A run with checks first checks that FLOW answers from here, before
-# install, and checks.sh main checks it from the box (hack/preflight.sh, #147). The firewall is the release's own
-# agentbox-firewall.service. Checks print PASS/FAIL/ENV to .vm/rootd-gate.txt; exit 3 on an ENV line (FLOW didn't
-# answer: rerun when it does), else 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
+# install, and checks.sh setup and main check it from the box (hack/preflight.sh, #147); there each check that needs
+# FLOW prints ENV, not FAIL, when it doesn't answer. The firewall is the release's own agentbox-firewall.service.
+# Checks print PASS/FAIL/ENV to .vm/rootd-gate.txt; exit 1 on any FAIL or an unfinished phase, else 3 on an ENV line
+# (FLOW didn't answer: rerun when it does, #529). AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -30,7 +31,7 @@ BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
 OUT="$VM/rootd-gate.txt" LOG="$VM/rootd-gate.log"
 FLOW=${FLOW:-example.com:80}
 die() { echo "rootd-gate.sh: $*" >&2; exit 1; }
-# env3: after an ENV line (FLOW didn't answer), the FAILs it caused say nothing about the code, so exit 3
+# env3: an ENV line (FLOW didn't answer) and no FAIL: the checks that needed FLOW printed ENV, so exit 3, rerun
 env3() { if grep -q '^ENV' "$OUT"; then echo "rootd gate: ENV (network): rerun when ${FLOW%:*} answers; see $OUT" >&2; exit 3; fi; }
 . hack/preflight.sh
 vssh() { hack/vm.sh ssh "$@"; }
@@ -91,7 +92,8 @@ for stage; do
   esac
 done
 [ -n "${CHECKED:-}" ] || exit 0
-env3
+# a FAIL first: the checks that need FLOW print ENV without it, so every FAIL is the code's (#529)
 ! grep -q '^FAIL' "$OUT" || die "rootd gate failed; see $OUT and $LOG"
 [ "$(grep -c '^fails=0$' "$OUT")" -eq 4 ] || die "rootd gate did not finish its four phases; see $OUT"
+env3
 echo "rootd gate: all checks passed"

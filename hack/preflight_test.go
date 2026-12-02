@@ -152,11 +152,16 @@ func TestGatePreflight(t *testing.T) {
 			parts = append(parts, string(m))
 		}
 		four := "fails=0\nfails=0\nfails=0\n"
+		env := "ENV example.com:80 unreachable: resolved [192.0.2.80]: curl: (28) Connection timed out\n"
 		for _, c := range []struct {
 			out  string
 			exit int
 		}{
-			{"ENV example.com:80 unreachable: resolved [192.0.2.80]: curl: (28) Connection timed out\nFAIL a broker reaches the flow\nfails=1\n" + four, 3},
+			// the box didn't reach FLOW, and each check that needs it said ENV: rerun
+			{env + "ENV a broker reaches the flow (needs example.com:80, which the box did not reach)\nfails=0\n" + four, 3},
+			// #529: a FAIL that needs no host is the code's, whatever else failed to answer
+			{"FAIL rootd starts (READY) once the firewall is up\nfails=1\n" + env + "FAIL every rootd.db table is STRICT\nfails=1\nfails=0\nfails=0\n", 1},
+			{env + "fails=0\nfails=0\nfails=0\n", 1}, // a phase that did not finish
 			{"PASS x\nFAIL a broker reaches the flow\nfails=1\n" + four, 1},
 			{"PASS x\nfails=0\n" + four, 0},
 		} {
@@ -168,6 +173,72 @@ func TestGatePreflight(t *testing.T) {
 			out, err := exec.Command(dash, "-eu", "-c", script).CombinedOutput()
 			if s := status(err); s != c.exit {
 				t.Errorf("%q: exit %d, want %d\n%s", c.out, s, c.exit, out)
+			}
+		}
+	})
+
+	// #529: the quota-ntfy gate's verdict, FAIL first. The ntfy block's stream ENV line fires even when the preflight
+	// passed, so it must hide no FAIL either.
+	t.Run("quota gate verdict", func(t *testing.T) {
+		src, err := os.ReadFile("quota-ntfy-gate.sh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parts []string
+		for _, re := range []string{`(?m)^env3\(\) .*$`, `(?s)\nwhile running; do sleep 2; done[^\n]*\n(.*)$`} {
+			m := regexp.MustCompile(re).FindSubmatch(src)
+			if m == nil {
+				t.Fatalf("%s not found in quota-ntfy-gate.sh", re)
+			}
+			parts = append(parts, string(m[len(m)-1]))
+		}
+		stream := "10:20:00 ENV ntfy.sh:443 unreachable from the box: no stream opened in 15 s: \n"
+		for _, c := range []struct {
+			out  string
+			exit int
+		}{
+			{"10:00:01 FAIL cas/ max exclusive is 10% of the pool\n" + stream, 1},
+			{"10:00:01 PASS x\n" + stream, 3},
+			{"10:00:01 PASS x\n10:00:02 ABORT no SSH after reboot\n" + stream, 1},
+			{"10:00:01 PASS x\n", 0},
+		} {
+			o := filepath.Join(t.TempDir(), "quota-ntfy-gate.txt")
+			if err := os.WriteFile(o, []byte(c.out), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			script := "OUT=" + o + " NTFY=ntfy.sh:443\n" + strings.Join(parts, "\n")
+			out, err := exec.Command(dash, "-eu", "-c", script).CombinedOutput()
+			if s := status(err); s != c.exit {
+				t.Errorf("%q: exit %d, want %d\n%s", c.out, s, c.exit, out)
+			}
+		}
+	})
+
+	// #529: on the box, a check that needs the public host prints ENV once the box's preflight did, never FAIL, and
+	// counts no fail; with the host reached it is a check like any other
+	t.Run("checks that need the host", func(t *testing.T) {
+		for _, g := range []struct{ file, check, helper, set string }{
+			{"rootd-gate/checks.sh", `(?m)^check\(\) .*$`, `(?m)^fcheck\(\) .*$`, "FLOW=example.com:80 flow"},
+			{"quota-ntfy-gate.sh", `(?m)^check\(\) .*$`, `(?m)^ncheck\(\) .*$`, "net"},
+		} {
+			src, err := os.ReadFile(g.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var defs []string
+			for _, re := range []string{g.check, g.helper} {
+				m := regexp.MustCompile(re).Find(src)
+				if m == nil {
+					t.Fatalf("%s not found in %s", re, g.file)
+				}
+				defs = append(defs, strings.ReplaceAll(string(m), "/run/rg/check.log", "/dev/null"))
+			}
+			name := regexp.MustCompile(`^\w+`).FindString(defs[1])
+			script := "fails=0\n" + strings.Join(defs, "\n") + "\n" + g.set + "=\n" + name + ` "needs the host" false; echo "fails=$fails"` + "\n" +
+				g.set + "=1\n" + name + ` "needs the host" false; echo "fails=$fails"` + "\n"
+			out, err := exec.Command(dash, "-u", "-c", script).CombinedOutput()
+			if err != nil || !regexp.MustCompile(`^ENV needs the host .*\nfails=0\nFAIL needs the host\nfails=1\n$`).Match(out) {
+				t.Errorf("%s: %v\n%s", g.file, err, out)
 			}
 		}
 	})

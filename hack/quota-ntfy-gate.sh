@@ -27,9 +27,10 @@
 #          PrivateTmp=yes fwcheck fails. A publish reaches ntfy.sh as ntfy's own poll request, with the message id and
 #          not the text, which a stream on ntfy.sh watches for; a box that can't open that stream logs ENV for it.
 # A run with ntfy first checks that ntfy.sh answers from here, before install, and the ntfy block checks it from the
-# box after the reboot (hack/preflight.sh, #147). PREFLIGHT_NTFY=host:port (test only) points the first check elsewhere.
-# PASS/FAIL/ENV lines go to .vm/quota-ntfy-gate.txt, command output to .vm/quota-ntfy-gate.log; exit 3 on an ENV line
-# (ntfy.sh unreachable: rerun when it answers), else 1 on any FAIL.
+# box after the reboot (hack/preflight.sh, #147); there each check that needs ntfy.sh prints ENV, not FAIL, when it
+# doesn't answer. PREFLIGHT_NTFY=host:port (test only) points the first check elsewhere. PASS/FAIL/ENV lines go to
+# .vm/quota-ntfy-gate.txt, command output to .vm/quota-ntfy-gate.log; exit 1 on any FAIL or ABORT, else 3 on an ENV
+# line (ntfy.sh unreachable: rerun when it answers, #529).
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -45,7 +46,7 @@ mkdir -p "$VM"
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
 die() { log "ABORT $*"; exit 1; }
 NTFY=${PREFLIGHT_NTFY:-ntfy.sh:443}
-# env3: after an ENV line (ntfy.sh didn't answer), the FAILs it caused say nothing about the code, so exit 3
+# env3: an ENV line (ntfy.sh didn't answer) and no FAIL: the checks that needed it printed ENV, so exit 3, rerun
 env3() { if grep -q '^[0-9:]* ENV' "$OUT"; then echo "quota-ntfy gate: ENV (network): rerun when ${NTFY%:*} answers; see $OUT"; exit 3; fi; }
 . hack/preflight.sh
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
@@ -159,8 +160,9 @@ EOF
   reboot_vm
   { echo "$PRELUDE"; cat hack/preflight.sh; cat <<'EOF'; } | guest
 check "boot finishes with ntfy and the stub agent unit up" '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] && systemctl is-active ntfy agentbox-agent-stub'
-# the ntfy.sh checks below need it from the box too; the gate's verdict for an ENV line is ENV, not their FAILs
-preflight ntfy.sh 443 https://ntfy.sh/v1/health
+# the ntfy.sh checks below need it from the box too: without it they print ENV (ncheck), not FAIL (#529)
+net=; if preflight ntfy.sh 443 https://ntfy.sh/v1/health; then net=1; fi
+ncheck() { if [ -n "$net" ]; then check "$@"; else echo "ENV $1 (needs ntfy.sh, which the box did not reach)"; fi; }
 check "#220 ntfy's start began after rootd's READY=1 (its refill), and its fwcheck passed the first time" 'r=$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-rootd) n=$(systemctl show -P InactiveExitTimestampMonotonic ntfy) && echo "rootd ready $r, ntfy start $n" &&
   [ "$r" -gt 0 ] && [ "$n" -ge "$r" ] && [ "$(systemctl show -P NRestarts ntfy)" = 0 ]'
 check "ntfy's unit runs as _ntfy, and so does its process (all four uids)" '[ "$(systemctl show -P User ntfy)" = _ntfy ] && u=$(id -u _ntfy) && grep -Eq "^Uid:\s+$u\s+$u\s+$u\s+$u$" /proc/$(systemctl show -P MainPID ntfy)/status'
@@ -202,12 +204,12 @@ else
   echo "ENV ntfy.sh:443 unreachable from the box: no stream opened in 15 s: $(head -c 300 $U.err | tr '\n' ' ')"
 fi
 kill $up 2>/dev/null; wait $up 2>/dev/null
-check "rootd recorded its ntfy.sh:443 answers in rootd.db (set_answers)" 'python3 -c "import sqlite3; c=sqlite3.connect(\"file:$M/rootd.db?mode=ro\", uri=True); exit(0 if c.execute(\"select count(*) from set_answers where entry=\x27ntfy ntfy.sh:443\x27\").fetchone()[0] else 1)"'
-check "ntfy_dst4/6 hold exactly resolved's ntfy.sh A (and with an IPv6 default route, AAAA) answers on :443, each with a 10 min timeout" 'systemctl restart agentbox-rootd.service && sleep 5 &&
+ncheck "rootd recorded its ntfy.sh:443 answers in rootd.db (set_answers)" 'python3 -c "import sqlite3; c=sqlite3.connect(\"file:$M/rootd.db?mode=ro\", uri=True); exit(0 if c.execute(\"select count(*) from set_answers where entry=\x27ntfy ntfy.sh:443\x27\").fetchone()[0] else 1)"'
+ncheck "ntfy_dst4/6 hold exactly resolved's ntfy.sh A (and with an IPv6 default route, AAAA) answers on :443, each with a 10 min timeout" 'systemctl restart agentbox-rootd.service && sleep 5 &&
   want=$({ resolvectl query --legend=no -t A ntfy.sh; resolvectl query --legend=no -t AAAA ntfy.sh; } | awk -v v6="$(ip -6 route show default)" "\$2 == \"IN\" && (v6 != \"\" || \$3 == \"A\") {print \$4}" | sort) && [ -n "$want" ] &&
   got=$(nft -j list set inet agentbox ntfy_dst4; nft -j list set inet agentbox ntfy_dst6) &&
   [ "$(echo "$got" | python3 -c "import json,sys; d=sys.stdin.read().replace(\"}{\",\"}\n{\"); print(\"\n\".join(sorted(e[\"elem\"][\"val\"][\"concat\"][0] for l in d.splitlines() for o in json.loads(l)[\"nftables\"] if \"set\" in o for e in o[\"set\"].get(\"elem\",[]) if e[\"elem\"][\"val\"][\"concat\"][1]==443 and e[\"elem\"][\"timeout\"]==600)))")" = "$want" ]'
-check "_ntfy reaches ntfy.sh:443 through ntfy_dst" 'runuser -u _ntfy -- curl -s -m 10 -o /dev/null https://ntfy.sh/v1/health'
+ncheck "_ntfy reaches ntfy.sh:443 through ntfy_dst" 'runuser -u _ntfy -- curl -s -m 10 -o /dev/null https://ntfy.sh/v1/health'
 check "_ntfy can't reach any other host (1.1.1.1:443)" '! runuser -u _ntfy -- curl -s -m 5 -o /dev/null https://1.1.1.1/'
 check "fwcheck passes" '$A fwcheck'
 nft add element inet agentbox ntfy_dst4 "{ 1.1.1.1 . 443 timeout 10m }"
@@ -268,7 +270,8 @@ esac; done
 # the stand-in goes back off at boot, as shipped: a gate run next on this disk crashes rootd on purpose
 echo 'rm -f /etc/systemd/system/multi-user.target.wants/agentbox-agent-stub.service; systemctl poweroff' | root >/dev/null 2>&1 || :
 while running; do sleep 2; done # a gate run next on this disk must not find the box still shutting down
-env3
+# a FAIL first: the checks that need ntfy.sh print ENV without it, so every FAIL is the code's (#529)
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "quota-ntfy gate: FAIL; see $OUT"; exit 1; }
 grep -q 'ABORT' "$OUT" && exit 1
+env3
 echo "quota-ntfy gate: all checks passed"
