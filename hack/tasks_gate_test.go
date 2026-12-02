@@ -1,6 +1,7 @@
 package hack
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,8 +9,73 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+// TestTasksGateLiveInventory runs tasks-gate.sh's check of the socket inventory while T4 runs (#216). The gate's only
+// sockets check ran after every task had ended, when no per-task entry exists, and check skips a templated path that
+// is absent. The new check sits between T4's start and the t4.go that lets it end. Under dash, with stand-ins, it
+// passes only when T4's witness FIFO and its gate, proxy, keys and git sockets exist and sockets check passes.
+func TestTasksGateLiveInventory(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	src, err := os.ReadFile("tasks-gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, call := gateChecks(t, "tasks-gate.sh")
+	check := call("  ... while it runs, its witness FIFO")
+	s, at := string(src), strings.Index(string(src), check)
+	if start, end := strings.Index(s, "echo $T4 > /tmp/tg-t4"), strings.Index(s, "\ntouch $W/t4.go\n"); start < 0 || end < 0 || at < start || at > end {
+		t.Fatalf("the check is at byte %d, want it after T4 starts (%d) and before t4.go lets it end (%d)", at, start, end)
+	}
+	check = strings.ReplaceAll(check, "/run/", "$G/run/")
+	for _, c := range []struct {
+		name, drop, status string
+		pass               bool
+	}{
+		{"every entry, and sockets check passes", "", "0", true},
+		{"every entry, but sockets check fails", "", "1", false},
+		{"no witness FIFO", "witness", "0", false},
+		{"no proxy socket", "proxy", "0", false},
+		{"no git socket", "git", "0", false},
+	} {
+		dir, err := os.MkdirTemp("", "tg") // short, so each socket path fits in sun_path
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		for _, v := range []string{"witness", "gate", "proxy", "keys", "git"} {
+			d := filepath.Join(dir, "run", "agentbox-"+v, "t", "t1")
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case v == c.drop:
+			case v == "witness":
+				if err := syscall.Mkfifo(filepath.Join(d, "witness"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				l, err := net.Listen("unix", filepath.Join(d, v+".sock"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { l.Close() })
+			}
+		}
+		script := regexp.MustCompile(`>>/tmp/[a-z-]+\.log`).ReplaceAllLiteralString(def, ">>"+filepath.Join(dir, "check.log")) + "\n" +
+			"G=" + dir + " T4=t1 B=ab\nab() { [ \"$*\" = \"sockets check\" ] && return " + c.status + "; }\n" + check + "\n"
+		out, err := exec.Command(dash, "-c", script).CombinedOutput()
+		if err != nil || strings.HasPrefix(string(out), "PASS ") != c.pass {
+			log, _ := os.ReadFile(filepath.Join(dir, "check.log"))
+			t.Errorf("%s: %q %v, want pass %v; the check printed %q", c.name, out, err, c.pass, log)
+		}
+	}
+}
 
 // TestTasksGatePIDTakeover runs tasks-gate.sh's #125 check as root, under dash in a new PID namespace, with a setpriv
 // that sleeps 0.5 s before it drops to the agent uid, as on a busy host. Until the drop, the process at the dead pause
@@ -52,8 +118,8 @@ func TestTasksGatePIDTakeover(t *testing.T) {
 }
 
 // fenceStub is a stand-in agentbox for TestTasksGateFenceRetry. Each quota check reports the next line of q ("true"
-// once q is used up). Each task or attach call gets the next line of r: fence, other or ok, printed as rootd's CLIs
-// print it. It logs its arguments to calls, and what task calls read on stdin to stdin.
+// once q is used up). Each task or attach call gets the next line of r: fence, other, usage (exit 2) or ok, printed as
+// rootd's CLIs print it. It logs its arguments to calls, and what task calls read on stdin to stdin.
 const fenceStub = `#!/bin/sh
 D=${0%/*}
 echo "$*" >> $D/calls
@@ -65,6 +131,7 @@ fence) [ "$1" = attach ] && echo "agentbox: attach: refused: qgroups are inconsi
   echo '{"denial":{"code":"BUSY","rule":"floor.quota_fence"},"error":"qgroups are inconsistent: writing ops wait for the rescan","ok":false,"reason":"quota_fence"}'
   exit 1 ;;
 other) echo '{"ok":false,"reason":"secrets_in_workspace"}'; exit 1 ;;
+usage) echo "flag provided but not defined: -x" >&2; exit 2 ;;
 esac
 echo '{"ok":true,"task":"task_01FENCE"}'
 `
@@ -73,7 +140,7 @@ echo '{"ok":true,"task":"task_01FENCE"}'
 // prune at each task start, can mark qgroups inconsistent seconds later. rootd then fences and rescans, and refuses
 // task new, task undo and attach until the rescan ends. The helpers wait the fence out and run the call again with the
 // same stdin, 3 times at most. A fence that never drops ends the wait after 180 polls, and every later wait at once.
-// Any other refusal returns at once.
+// Any other refusal returns at once, with the command's own exit status (#216).
 func TestTasksGateFenceRetry(t *testing.T) {
 	src, err := os.ReadFile("tasks-gate.sh")
 	if err != nil {
@@ -95,6 +162,7 @@ func TestTasksGateFenceRetry(t *testing.T) {
 		{"a fence that drops after 2 polls: task new runs again with the same prompt", "true\ntrue\nfalse\n", "fence\nok\n",
 			`id=$(newc sh 2m < $D/prompt); echo "$? $id"`, "0 task_01FENCE\n", []string{n, q, q, q, n}, 2},
 		{"another refusal: no wait and no second try", "", "other\n", `newc sh 2m < $D/prompt; echo $?`, "1\n", []string{n}, 1},
+		{"a usage error: no second try, and its status 2 comes back", "", "usage\n", `newc sh 2m < $D/prompt; echo $?`, "2\n", []string{n}, 1},
 		{"a fence that rises again each time: 3 more tries, then the refusal", "false\nfalse\nfalse\n", "fence\nfence\nfence\nfence\nok\n",
 			`newc sh 2m < $D/prompt; echo $?`, "1\n", []string{n, q, n, q, n, q, n}, 4},
 		{"a fence that never drops: 180 polls, then the next wait fails at once", "", "fence\nfence\n",

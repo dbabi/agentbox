@@ -13,7 +13,9 @@
 #          volume in a containers.conf drop-in fails that check. The same scan, given a needle the task plants raw in
 #          /dev/shm, as base64 in HOME, as hex in /tmp and in a process's environ, finds it there and nowhere else (PLAN.md
 #          row 7-8: no credential of any kind inside a task). The task can make files only in /workspace, /tmp, HOME,
-#          /var/tmp and /dev/shm, each named by `agentbox why --errno EROFS` (#223). Each gate item of #13 and #14:
+#          /var/tmp and /dev/shm, each named by `agentbox why --errno EROFS` (#223). While a task runs, its witness FIFO
+#          and its gate, proxy, keys and git sockets exist, and `agentbox sockets check` passes (#216). Each gate item
+#          of #13 and #14:
 #          - a task plants Claude, Codex and opencode hooks, settings and MCP config, in HOME and in the workspace,
 #            and a SKILL.md frontmatter hook: the next task's HOME holds only the generated configs and hooks are off.
 #            The real Claude Code CLI (linux-arm64, pinned in hack/SHA256SUMS, as in attach-gate.sh) run without the
@@ -130,12 +132,13 @@ qfenced() { $B quota check > /tmp/tg-qc; grep -q "\"fenced\":$1" /tmp/tg-qc; }
 # unfenced: wait for the quota fence to be down, polling once a second, 180 times at most. Once a wait has failed,
 # the next ones fail at once, so a fence that never drops costs one wait, not one per check.
 unfenced() { [ ! -e /tmp/tg-fenced ] || return 1; for _f in $(seq 180); do qfenced false && return; sleep 1; done; touch /tmp/tg-fenced; return 1; }
-# nofence IN OUT CMD...: CMD < IN > OUT 2>&1; while rootd refuses it with the quota fence, wait the fence out and run it
-# again, 3 times at most. A snapshot delete, such as the prune at each task start, can mark qgroups inconsistent
-# seconds later. rootd then fences and rescans, and refuses task new, task undo and attach until the rescan ends (#230).
-# task new and task undo print rootd's reply, with the reason quota_fence; attach prints only the error.
-nofence() { _i=$1 _o=$2 _n=0; shift 2; until "$@" < "$_i" > "$_o" 2>&1; do
-    [ $_n -lt 3 ] && grep -qE 'quota_fence|qgroups are inconsistent' "$_o" && unfenced || return 1; _n=$((_n+1)); done; }
+# nofence IN OUT CMD...: CMD < IN > OUT 2>&1, with CMD's exit status; while rootd refuses it with the quota fence, wait
+# the fence out and run it again, 3 times at most. A snapshot delete, such as the prune at each task start, can mark
+# qgroups inconsistent seconds later. rootd then fences and rescans, and refuses task new, task undo and attach until
+# the rescan ends (#230). task new and task undo print rootd's reply, with the reason quota_fence; attach prints only
+# the error.
+nofence() { _i=$1 _o=$2 _n=0; shift 2; until "$@" < "$_i" > "$_o" 2>&1; do _r=$?
+    [ $_n -lt 3 ] && grep -qE 'quota_fence|qgroups are inconsistent' "$_o" && unfenced || return $_r; _n=$((_n+1)); done; }
 # newt ARGS < script: agentbox task new ARGS as the human, through nofence; prints the task id
 newt() { cat > /tmp/tg-newp && nofence /tmp/tg-newp /tmp/tg-new $B task new "$@" && sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' /tmp/tg-new; }
 # new DEADLINE < script: start a task of gt's, print its id; newg < script: one of gs's; newc CLI DEADLINE < script
@@ -259,8 +262,8 @@ open("/tmp/tg-big1", "w").write(head + "<" + body + tail)
 P
 check "task new: a prompt of 64512 bytes as JSON, full of < and newlines, reaches the task whole (#213)" 'T=$(new 2m < /tmp/tg-big) &&
   wait_end $T 60 && [ "$(field $T end_reason)" = completed ] && cmp /tmp/tg-big.body $W/tbig.out'
-check "  ... one byte more: the CLI refuses it, naming the limit" '! $B task new --agent gt --cli sh --deadline 2m < /tmp/tg-big1 > /tmp/tg-big1.out 2>&1;
-  cat /tmp/tg-big1.out; grep -q "over 64512 bytes as JSON" /tmp/tg-big1.out'
+check "  ... one byte more: the CLI refuses it, naming the limit" '$B task new --agent gt --cli sh --deadline 2m < /tmp/tg-big1 > /tmp/tg-big1.out 2>&1; r=$?;
+  cat /tmp/tg-big1.out; [ $r = 1 ] && grep -q "over 64512 bytes as JSON" /tmp/tg-big1.out'
 # #223: as JSON the output can be 6 times its raw size (ESC is \u001b); taskrun cuts it until the post fits one gate line
 cat > /tmp/tg-p <<'P'
 head -c 16384 /dev/zero | tr '\0' '\033'
@@ -333,6 +336,9 @@ check "agent.attach is refused while a task of the agent runs, and leaves no blo
 check "a running task, tainted mid-run (a TAINT for task:<id>), taints its workspace (workspace:gt#N)" '
   $B audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"TAINT\",\"subject\":\"task:$T4\",\"source\":\"gate:mid-run\"}" &&
   $B audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T4\"}" | grep -q "\"subject\":\"workspace:gt#$((U - 70000))\",\"tainted\":true"'
+# a task's dirs and sockets exist only while it runs, and sockets check skips a per-task path that is absent
+check "  ... while it runs, its witness FIFO and its gate, proxy, keys and git sockets exist, and sockets check passes" '
+  [ -p /run/agentbox-witness/t/$T4/witness ] && for v in gate proxy keys git; do [ -S /run/agentbox-$v/t/$T4/$v.sock ] || exit 1; done && $B sockets check'
 touch $W/t4.go
 check "  ... and it ends normally" 'wait_end $T4 90 && [ "$(field $T4 end_reason)" = completed ]'
 echo 'touch /workspace/t5.up; i=0; while [ ! -e /workspace/t5.go ] && [ $i -lt 100 ]; do sleep 0.5; i=$((i+1)); done' > /tmp/tg-p
@@ -633,11 +639,11 @@ check "  ... a pre-restore snapshot holds the tree the undo replaced; the audit 
 check "  ... after 7 more tasks 5 task-start snapshots are left; the clean-baseline and pre-restore ones stay" 'for i in $(seq 7); do t=$(new 2m < /tmp/tg-p) && wait_end $t 60 || exit 1; done;
   sql "SELECT kind, count(*) FROM workspace_snapshots WHERE workspace=? GROUP BY kind ORDER BY kind" "$WS" | tee /tmp/tg-kinds &&
   [ "$(cat /tmp/tg-kinds | tr "\n" " ")" = "clean-baseline|1 pre-restore|1 task-start|5 " ] && [ "$(ls $SN | wc -l)" = 7 ] && [ -d $SN/$BASE ]'
-check "  ... and undo of the pruned task now says so" '! nofence /dev/null /tmp/tg-undo2 $B task undo --task $T; cat /tmp/tg-undo2; grep -q pruned /tmp/tg-undo2'
+check "  ... and undo of the pruned task now says so" 'nofence /dev/null /tmp/tg-undo2 $B task undo --task $T; r=$?; cat /tmp/tg-undo2; [ $r = 1 ] && grep -q pruned /tmp/tg-undo2'
 btrfs subvolume create $W/tg-nested >/dev/null
 check "  ... a nested subvolume made on the host: task new fails with snapshot_failed and NESTED_SUBVOLUME, before any launch (#184)" '
-  ! nofence /tmp/tg-p /tmp/tg-nest $B task new --agent gt --cli sh --deadline 2m; cat /tmp/tg-nest;
-  grep -q "\"reason\":\"snapshot_failed\"" /tmp/tg-nest && grep -q NESTED_SUBVOLUME /tmp/tg-nest && [ -z "$(pod ps -a --format "{{.Names}}" | grep task-)" ]'
+  nofence /tmp/tg-p /tmp/tg-nest $B task new --agent gt --cli sh --deadline 2m; r=$?; cat /tmp/tg-nest;
+  [ $r = 1 ] && grep -q "\"reason\":\"snapshot_failed\"" /tmp/tg-nest && grep -q NESTED_SUBVOLUME /tmp/tg-nest && [ -z "$(pod ps -a --format "{{.Names}}" | grep task-)" ]'
 check "  ... and taints the workspace: auditd's chain has its TAINT with source nested_subvolume (#222)" '
   cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"type\":\"TAINT\"" | grep "\"subject\":\"$WS\"" | grep -q "\"source\":\"nested_subvolume\""'
 btrfs subvolume delete $W/tg-nested >/dev/null
@@ -650,7 +656,7 @@ python3 -c "import os,sys; s=os.open(sys.argv[1],os.O_RDONLY); d=os.open(sys.arg
 while os.copy_file_range(s,d,1<<30): pass" /var/lib/agentbox/current/bin/agentbox $W/tg-shared && chown ag-gt $W/tg-shared
 check "#205: a workspace file sharing extents outside 1/N: task new is refused BUSY (quota_fence), before any launch" '
   btrfs filesystem du -s --raw $W/tg-shared | tee /tmp/tg-du && [ "$(awk "NR==2 {print \$1 - \$2}" /tmp/tg-du)" -gt 0 ] &&
-  unfenced && [ "$(cat $Q/inconsistent)" = 0 ] && ! $B task new --agent gt --cli sh --deadline 2m < /tmp/tg-p > /tmp/tg-fence 2>&1; cat /tmp/tg-fence;
+  unfenced && [ "$(cat $Q/inconsistent)" = 0 ] && { $B task new --agent gt --cli sh --deadline 2m < /tmp/tg-p > /tmp/tg-fence 2>&1; r=$?; cat /tmp/tg-fence; [ $r = 1 ]; } &&
   grep -q "\"reason\":\"quota_fence\"" /tmp/tg-fence && grep -q "\"code\":\"BUSY\"" /tmp/tg-fence && [ -z "$(pod ps -a --format "{{.Names}}" | grep task-)" ]'
 check "  ... rootd sent the ALERT, rescanned, and the fence is down again" 'unfenced &&
   [ "$(cat $Q/inconsistent)" = 0 ] && journalctl -b -u agentbox-rootd -o cat | grep -q "ALERT quota: qgroups are inconsistent"'
@@ -673,17 +679,18 @@ check "#104: agent add gs: rootd scans the new workspace in its no-network unit"
 runuser -u ag-gs -- mkdir -p $W2/notes && runuser -u ag-gs -- sh -c "printf 'x\nGH_TOKEN=%s\n' $GHT > $W2/notes/creds.txt"
 echo 'echo ran > /workspace/gs.ran' > /tmp/tg-p
 check "  ... a planted GitHub token blocks its first task; the block names the file and the token type, never the token" '
-  ! nofence /tmp/tg-p /tmp/tg-sec $B task new --agent gs --cli sh --deadline 2m; cat /tmp/tg-sec; [ ! -e $W2/gs.ran ] &&
+  nofence /tmp/tg-p /tmp/tg-sec $B task new --agent gs --cli sh --deadline 2m; r=$?; cat /tmp/tg-sec; [ $r = 1 ] && [ ! -e $W2/gs.ran ] &&
   grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-sec && grep -qF "notes/creds.txt:2 (github-pat)" /tmp/tg-sec && ! grep -qF "$GHT" /tmp/tg-sec &&
   ! journalctl -b -o cat | grep -qF "$GHT" && ! grep -rqF "$GHT" /var/lib/agentbox/audit /var/lib/agentbox/rootd.db'
 check "  ... --ack-secrets 2 (not the count) is refused; --ack-secrets 1 lets the task start, and it completes" '
-  ! nofence /tmp/tg-p /tmp/tg-sec2 $B task new --agent gs --cli sh --deadline 2m --ack-secrets 2; grep -q secrets_ack_mismatch /tmp/tg-sec2 &&
+  nofence /tmp/tg-p /tmp/tg-sec2 $B task new --agent gs --cli sh --deadline 2m --ack-secrets 2; r=$?; cat /tmp/tg-sec2;
+  [ $r = 1 ] && grep -q secrets_ack_mismatch /tmp/tg-sec2 &&
   t=$(newt --agent gs --cli sh --deadline 2m --ack-secrets 1 < /tmp/tg-p) &&
   wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -e $W2/gs.ran ]'
 EL=/var/lib/agentbox/control/egress/common.list
 check "  ... an egress grant for github.com:443 is refused, naming the token type, agent and file, and the list is unchanged (#222); one for pypi.org:443 names none" '
-  ! $B egress allow --svc proxy --entry github.com:443 > /tmp/tg-eg; cat /tmp/tg-eg; ! grep -qx "github.com:443" $EL &&
-  grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-eg && grep -qF "a github-pat in gs'"'"'s workspace (notes/creds.txt:2)" /tmp/tg-eg && ! grep -qF "$GHT" /tmp/tg-eg &&
+  $B egress allow --svc proxy --entry github.com:443 > /tmp/tg-eg; r=$?; cat /tmp/tg-eg; [ $r = 1 ] && ! grep -qx "github.com:443" $EL &&
+  grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-eg && grep -qF "a github-pat in gs'"'"'s workspace (notes/creds.txt:2)" /tmp/tg-eg && ! grep -qF "$GHT" /tmp/tg-eg || exit 1
   $B egress allow --svc proxy --entry pypi.org:443 > /tmp/tg-eg2; $B egress remove --svc proxy --entry pypi.org:443 >/dev/null; cat /tmp/tg-eg2;
   grep -q "\"ok\":true" /tmp/tg-eg2 && ! grep -q github-pat /tmp/tg-eg2'
 check "  ... #222: the refused grant kept the ack: the next task with no new --ack-secrets starts" 'rm -f $W2/gs.ran && t=$(newg < /tmp/tg-p) &&
@@ -692,8 +699,8 @@ check "  ... #222: with --ack-secrets 1 the github.com grant applies, and says r
   $B egress allow --svc proxy --entry github.com:443 --ack-secrets 1 > /tmp/tg-eg4; r=$?; cat /tmp/tg-eg4; grep -qx "github.com:443" $EL; l=$?
   $B egress remove --svc proxy --entry github.com:443 >/dev/null; [ $r = 0 ] && [ $l = 0 ] && grep -qF "Tasks running now can use it" /tmp/tg-eg4'
 check "  ... #222: the github.com grant dropped the ack from before it: the next task with no new --ack-secrets is refused" '
-  ! nofence /tmp/tg-p /tmp/tg-sec3 $B task new --agent gs --cli sh --deadline 2m; cat /tmp/tg-sec3;
-  grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-sec3 && grep -qF "notes/creds.txt:2 (github-pat)" /tmp/tg-sec3'
+  nofence /tmp/tg-p /tmp/tg-sec3 $B task new --agent gs --cli sh --deadline 2m; r=$?; cat /tmp/tg-sec3;
+  [ $r = 1 ] && grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-sec3 && grep -qF "notes/creds.txt:2 (github-pat)" /tmp/tg-sec3'
 # #224: an ack covers the token it was given for, not its file and line; a second token, made here too
 GHT2=ghp_$(head -c 600 /dev/urandom | tr -dc A-Za-z0-9 | head -c 36)
 check "#224: acked again with --ack-secrets 1, the next task starts and completes" 'rm -f $W2/gs.ran &&
@@ -702,11 +709,11 @@ check "#224: acked again with --ack-secrets 1, the next task starts and complete
 runuser -u ag-gs -- sh -c "printf 'x\nGH_TOKEN=%s\n' $GHT2 > $W2/notes/creds.txt"
 check "  ... a different token at that file and line: once a pypi.org grant scans again, the next task is refused, naming the file, never the token" 'rm -f $W2/gs.ran &&
   $B egress allow --svc proxy --entry pypi.org:443 > /tmp/tg-eg5; r=$?; $B egress remove --svc proxy --entry pypi.org:443 >/dev/null; cat /tmp/tg-eg5; [ $r = 0 ] &&
-  ! nofence /tmp/tg-p /tmp/tg-sec4 $B task new --agent gs --cli sh --deadline 2m; cat /tmp/tg-sec4; [ ! -e $W2/gs.ran ] &&
+  { nofence /tmp/tg-p /tmp/tg-sec4 $B task new --agent gs --cli sh --deadline 2m; r=$?; cat /tmp/tg-sec4; [ $r = 1 ]; } && [ ! -e $W2/gs.ran ] &&
   grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-sec4 && grep -qF "notes/creds.txt:2 (github-pat)" /tmp/tg-sec4 && ! grep -qF "$GHT2" /tmp/tg-sec4'
 rm $W2/notes/creds.txt && runuser -u ag-gs -- touch "$W2/notes/$GHT2.txt"
 check "  ... a token only in a file name blocks the next task: the refusal shows the name as (a name holding a github-pat); no reply, journal or rootd.db holds the token" '
-  ! nofence /tmp/tg-p /tmp/tg-sec5 $B task new --agent gs --cli sh --deadline 2m; cat /tmp/tg-sec5; [ ! -e $W2/gs.ran ] &&
+  nofence /tmp/tg-p /tmp/tg-sec5 $B task new --agent gs --cli sh --deadline 2m; r=$?; cat /tmp/tg-sec5; [ $r = 1 ] && [ ! -e $W2/gs.ran ] &&
   grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-sec5 && grep -qF "notes/(a name holding a github-pat):1 (github-pat)" /tmp/tg-sec5 &&
   ! grep -qF "$GHT2" /tmp/tg-sec5 && ! journalctl -b -o cat | grep -qF "$GHT2" && ! grep -rqF "$GHT2" /var/lib/agentbox/audit /var/lib/agentbox/rootd.db*'
 check "  ... once the token is removed, the next task scans clean and starts" 'rm "$W2/notes/$GHT2.txt" && rm -f $W2/gs.ran && t=$(newg < /tmp/tg-p) &&
@@ -718,10 +725,10 @@ check "  ... the scanner had no network: each scan saw only lo; run on the host 
 # levels fails the scan
 check "#208 an egress grant whose scan fails is refused (#222) and leaves the next task to scan again, and that scan's failure blocks it" '
   runuser -u ag-gs -- mkdir -p $W2/$(printf "d/%.0s" $(seq 260)) && rm -f $W2/gs.ran || exit 1
-  ! $B egress allow --svc proxy --entry pypi.org:443 > /tmp/tg-eg3; cat /tmp/tg-eg3
-  grep -q "secretScanFailed.*\"gs\"" /tmp/tg-eg3 && ! grep -qx "pypi.org:443" $EL || exit 1
-  ! nofence /tmp/tg-p /tmp/tg-sec3 $B task new --agent gs --cli sh --deadline 2m; cat /tmp/tg-sec3
-  grep -q "\"reason\":\"secret_scan_failed\"" /tmp/tg-sec3 && [ ! -e $W2/gs.ran ]'
+  $B egress allow --svc proxy --entry pypi.org:443 > /tmp/tg-eg3; r=$?; cat /tmp/tg-eg3
+  [ $r = 1 ] && grep -q "secretScanFailed.*\"gs\"" /tmp/tg-eg3 && ! grep -qx "pypi.org:443" $EL || exit 1
+  nofence /tmp/tg-p /tmp/tg-sec3 $B task new --agent gs --cli sh --deadline 2m; r=$?; cat /tmp/tg-sec3
+  [ $r = 1 ] && grep -q "\"reason\":\"secret_scan_failed\"" /tmp/tg-sec3 && [ ! -e $W2/gs.ran ]'
 check "  ... with the chain gone, the next task scans clean and starts" 'rm -rf $W2/d && t=$(newg < /tmp/tg-p) && wait_end $t 60 && [ -e $W2/gs.ran ]'
 
 # --- #218: memory. gt and gs each hold an equal part of 75% of RAM; a task past its agent's part is killed whole ---
@@ -748,7 +755,7 @@ rm -f $W/oom.after $W2/gs.go
 $B agent remove --name gs >/dev/null 2>&1 || :
 
 # --- the box afterwards ---
-check "sockets check: the live per-task dirs and sockets match the inventory" '$B sockets check'
+check "sockets check after every task ended: the box matches the inventory" '$B sockets check'
 check "no task is left live, and no task container exists" 'sleep 5; [ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ] &&
   [ -z "$(pod ps -a --format "{{.Names}}" | grep task-)" ]'
 systemctl stop agentbox-proxy-stub agentbox-keys-stub agentbox-git-stub agentbox-proxy-stub.socket agentbox-keys-stub.socket agentbox-git-stub.socket
