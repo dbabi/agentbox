@@ -304,7 +304,11 @@ func TestParseRefUpdates(t *testing.T) {
 	if err != nil || len(u) != 2 || u[1].Ref != "refs/heads/agent/c/y" || !zero(u[1].New) {
 		t.Fatalf("%v %v", u, err)
 	}
-	for _, bad := range []string{"x y z\n", z + " " + a + "\n", z + " " + a + " r extra\n", "AAAA" + a[4:] + " " + a + " r\n"} {
+	// the ref name is the rest of the line, as receive-pack reads it from the pusher; InNamespace refuses the space
+	if u, err := ParseRefUpdates(strings.NewReader(z + " " + a + " r extra\n")); err != nil || len(u) != 1 || u[0].Ref != "r extra" {
+		t.Errorf("a ref name with a space: %v %v", u, err)
+	}
+	for _, bad := range []string{"x y z\n", z + " " + a + "\n", "AAAA" + a[4:] + " " + a + " r\n"} {
 		if _, err := ParseRefUpdates(strings.NewReader(bad)); err == nil {
 			t.Errorf("%q parsed", bad)
 		}
