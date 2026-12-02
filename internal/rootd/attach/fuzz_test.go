@@ -55,10 +55,13 @@ func FuzzInPack(f *testing.F) {
 	f.Add(packOf(20, packObj{3, []byte("x " + access)}), []byte("no token"))
 	f.Add(packOf(32, packObj{3, []byte("base")}, packObj{6, bytes.Repeat([]byte(access), 9)}, packObj{7, []byte(access)}), []byte(access[:10]))
 	m := newMatcher([]string{access})
+	// every object of a pack counts against the inflate budget (#224), so with it at 4 MiB an input of any length
+	// inflates at most that, and a body of 1 MiB still fits whole
+	defer func(n int64) { inflateCap = n }(inflateCap)
+	inflateCap = 4 << 20
 	f.Fuzz(func(t *testing.T, raw, body []byte) {
-		// shortcut: deflate inflates up to about 1000:1, so a longer input only runs slower; raise the bound once a
-		// delta's inserts count against inPack's inflate budget (#224)
-		if len(raw)+len(body) > 16<<10 {
+		// shortcut: a longer input only runs slower
+		if len(raw)+len(body) > 1<<20 {
 			return
 		}
 		m.inPack(bytes.NewReader(raw), 20)

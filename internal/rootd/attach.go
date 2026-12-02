@@ -113,6 +113,37 @@ func (s *server) rescan(agent string, ack bool) reply {
 	})
 }
 
+// changes is attach status --changes (#210): every control path that agent's next attach would name, quoted as its
+// refusal quotes them, and the digest that attach takes in --ack-control-changes. A refusal names at most 50 of them.
+func (s *server) changes(agent string) reply {
+	if !agentRe.MatchString(agent) {
+		return reply{"ok": false, "error": "bad agent name"}
+	}
+	cur, err := attach.Controls(attach.AgentPaths(s.attachRoot(), agent, ""))
+	var changed []string
+	if err == nil {
+		changed, err = attach.ControlChanges(s.db, agent, cur)
+	}
+	if err != nil {
+		return reply{"ok": false, "error": "control paths: " + escaped(err.Error())} // a walk error names a workspace path
+	}
+	rep := reply{"ok": true, "changes": quoted(changed)}
+	if len(changed) > 0 {
+		rep["digest"] = attach.Digest(changed, cur)
+	}
+	return rep
+}
+
+// quoted is each name in names quoted with strconv.QuoteToASCII: the agent picks them, and no byte of one can then
+// drive the admin's terminal or pass for another.
+func quoted(names []string) []string {
+	out := []string{}
+	for _, n := range names {
+		out = append(out, strconv.QuoteToASCII(n))
+	}
+	return out
+}
+
 // rescanTask lifts the TaskNotEmpty block once every leftover task's unit cgroup is gone or empty (§4.2 Stop step 2):
 // each task.stop that left processes recorded its own row.
 func (s *server) rescanTask(b attach.BlockRow, ack bool) reply {

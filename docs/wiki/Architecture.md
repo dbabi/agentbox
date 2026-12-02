@@ -427,6 +427,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - An attach is refused while control files changed since the last accepted state.
   The refusal lists them and prints a digest of that list. Review them, then attach again with `--ack-control-changes=<digest>`.
   If a control file changed after the refusal, the old digest no longer matches, and the attach is refused again with the new list.
+  A refusal names at most 50 files. Past that it prints no digest, and `agentbox attach status --agent <name> --changes` lists them all, with the digest.
 - The control files are the workspace's, and these files in `session-home`:
   - the CLIs' instruction files: `~/.claude/CLAUDE.md`, rules, skills, agents and commands, Codex's skills and plugins in `~/.agents`, `~/.npmrc` and `~/.local/bin`;
   - what the shells and tools in a session read at startup: bash's startup files, `~/.inputrc`, vim's, nano's, less's, tmux's and screen's config, the Python user site, `~/bin`, `~/.ssh`, `~/.config/git/attributes` and `~/.config/go/env`.

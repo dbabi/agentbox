@@ -39,7 +39,9 @@
 #          which drops it as a writer of the workspace; its block stays until --ack-restart (#210). A hostile workspace (links to /etc/shadow, rootd.db and a token
 #          file outside, a symlinked .claude/, FIFOs, a 2 GiB sparse go.sum and CLAUDE.md): the control-path gate
 #          names the link, not what is behind it; a session-home credential file linked outside refuses the attach,
-#          naming it; with that link gone the attach and its token scan finish clean within 120 s (#107). Every
+#          naming it; with that link gone the attach and its token scan finish clean within 120 s (#107). Past 50
+#          changed control paths the refusal names the first 50 and prints no digest; attach status --changes lists
+#          them all with it, and that digest starts the attach, whose INTENT records it (#210). Every
 #          attach is INTENT, a tainted session writer, RESULT; no session unit is left; the chain verifies.
 # PASS/FAIL lines go to .vm/attach-gate.txt, command output to .vm/attach-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -371,6 +373,15 @@ check "  ... with the link gone, the session touches it all, and the token scan 
   s=$(date +%s); typed /tmp/gate-h-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-h0) >/tmp/gate-h1 2>&1; e=$(( $(date +%s) - s )); cat -v /tmp/gate-h1; echo "took ${e}s";
   grep -q "touched=0" /tmp/gate-h1 && grep -qF "[agentbox] session ended; token scan: clean, tasks may start" /tmp/gate-h1 && [ $e -lt 120 ]'
 (cd $W && rm -rf $HF) && rm -f $H/.claude/.credentials.json $H/.codex/auth.json && mv $W/.claude.gate $W/.claude && rm -rf $O
+# #210: more changed control paths than a refusal names
+mkdir -p $H/.claude/rules && for i in $(seq 51); do : > $H/.claude/rules/r$i.md; done && chown -R ag-at:ag-at $H/.claude/rules
+check "#210: past 50 changed paths the refusal names the first 50 and prints no digest; attach status --changes lists them all with it" '
+  ! attach --cli bash </dev/null >/tmp/gate-c0 2>&1; $B attach status --agent at --changes >/tmp/gate-c1 2>&1; cat /tmp/gate-c0 /tmp/gate-c1;
+  [ -z "$(digest /tmp/gate-c0)" ] && grep -qE "\.\.\. [0-9]+ more; agentbox attach status --agent at --changes lists all [0-9]+, with the digest for --ack-control-changes" /tmp/gate-c0 &&
+  [ "$(grep -o "/home/agent/\.claude/rules/r[0-9]*\.md" /tmp/gate-c1 | sort -u | wc -l)" -eq 51 ] && grep -qE "\"digest\":\"[0-9a-f]{64}\"" /tmp/gate-c1'
+check "  ... that digest starts the attach, and its INTENT records it" 'D=$(sed -n "s/.*\"digest\":\"\([0-9a-f]\{64\}\)\".*/\1/p" /tmp/gate-c1) && [ -n "$D" ] &&
+  typed /tmp/gate-l-in | attach --cli bash --ack-control-changes=$D >/tmp/gate-c2 2>&1; cat -v /tmp/gate-c2; grep -qF "[agentbox] session ended" /tmp/gate-c2 &&
+  cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"type\":\"INTENT\"" | grep "\"name\":\"agent.attach\"" | grep -qF "\"ackControlChanges\":\"$D\""'
 check "the agent can't use rootd-admin.sock" 'grep -q "status-as-agent=1" /tmp/gate-a3'
 check "audit: each attach is an INTENT, a tainted session writer of workspace:at#<N>, a WRITER_DEL and a RESULT" '
   cat /var/lib/agentbox/audit/seg-*.jsonl > /tmp/gate-audit && [ "$(grep -c "\"name\":\"agent.attach\"" /tmp/gate-audit)" -ge 3 ] &&
