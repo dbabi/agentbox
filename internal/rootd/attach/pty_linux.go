@@ -11,7 +11,8 @@ import (
 // OpenPTY opens a PTY pair that rootd owns (§4.2): the master stays in rootd, the slave is the session's terminal,
 // owned by the agent uid and group tty, mode 0620, as login(1) leaves it. Neither end becomes rootd's controlling tty.
 func OpenPTY(uid, rows, cols int) (master, slave *os.File, err error) {
-	m, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	// O_NONBLOCK makes the master pollable: closing it ends a read that rootd's relay is blocked in (#213)
+	m, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, err
 	}

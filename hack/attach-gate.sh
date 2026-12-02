@@ -32,7 +32,9 @@
 #          live, and task.start refuses. A session that copies its token into the workspace (into a file, a commit that
 #          git gc packs, and a loose object), copies a version that lives 0.5 s (inotify, not the poll, sees it), and then rotates it leaves
 #          tasks blocked with an ntfy alert, a second attach is refused, and rescan lifts the block only once the token
-#          is gone; after a rootd restart a clean rescan keeps it until --ack-restart. A session that leaves its
+#          is gone; after a rootd restart a clean rescan keeps it until --ack-restart. attach exits 0 only when
+#          rootd's end line says the session exited 0 and the scan was clean: that session, or one that exits 3, makes
+#          it exit 1, and so does a rescan that leaves the block (#213). A session that leaves its
 #          credential file a symlink fails the token scan (tasks stay blocked, an alert), and rescan keeps the block
 #          until the file is regular again (#224). A session whose systemd-run client is killed is stopped by rootd
 #          before the token scan (its unit has memory.oom.group 1, so an OOM kill takes all of it, #218), and one that
@@ -192,8 +194,10 @@ h=${b64%??????}; printf '\033]52;c;%s%s\007\033P1\$r\033\\\\\033[6n\033[c\033[>c
 sleep 1; exit
 IN
 attach --cli bash </dev/null >/tmp/gate-a1b 2>&1 # the claude session wrote its own: the digest of that
-check "attach 2: a bash session, input relayed, token scan clean (with the ack of what the claude session wrote)" 'typed /tmp/gate-in2 | attach --cli bash --ack-control-changes=$(digest /tmp/gate-a1b) >/tmp/gate-a2 2>&1; cat -v /tmp/gate-a2;
-  grep -qF "[agentbox] session ended; token scan: clean" /tmp/gate-a2 && grep -q "commit=0" /tmp/gate-a2 && grep -q "plant=0" /tmp/gate-a2 && grep -q "rc=0" /tmp/gate-a2'
+check "attach 2: a bash session, input relayed, token scan clean (with the ack of what the claude session wrote); #213 its end line says it exited 0, and attach exits 0" '
+  typed /tmp/gate-in2 | attach --cli bash --ack-control-changes=$(digest /tmp/gate-a1b) >/tmp/gate-a2 2>&1; echo "attach-exit=$?" >>/tmp/gate-a2; cat -v /tmp/gate-a2;
+  grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-a2 && grep -qx "attach-exit=0" /tmp/gate-a2 &&
+  grep -q "commit=0" /tmp/gate-a2 && grep -q "plant=0" /tmp/gate-a2 && grep -q "rc=0" /tmp/gate-a2'
 check "  ... the file it touched in the marker dir shows on the host (markers are live)" '[ -e $M/m-probe ] && rm $M/m-probe'
 check "  ... its CODEX_HOME was in session-home, on the same subvolume (the agent's quota), and is gone after it" 'grep -q "codexhome=ok" /tmp/gate-a2 && [ ! -e $H/.agentbox-codex ] &&
   [ -z "$(ls -A /var/lib/agentbox/control/attach 2>/dev/null)" ]'
@@ -231,12 +235,14 @@ IN
 cat > /tmp/gate-blocked.sh <<'SH'
 $B attach status > /tmp/gate-st; cat /tmp/gate-st; grep -q "\"reason\":\"$1\"" /tmp/gate-st
 SH
-check "attach 3: tasks are blocked while it is live" '( typed /tmp/gate-in3 | attach --cli bash --ack-control-changes=$(digest /tmp/gate-a2b) >/tmp/gate-a3 2>&1 & ); sleep 2;
+check "attach 3: tasks are blocked while it is live" '( { typed /tmp/gate-in3 | attach --cli bash --ack-control-changes=$(digest /tmp/gate-a2b) >/tmp/gate-a3 2>&1
+  echo "attach-exit=$?" >>/tmp/gate-a3; } & ); sleep 2;
   B=$B sh /tmp/gate-blocked.sh attach_live'
 check "  ... and task.start refuses a task for its workspace" '! $B task new --agent at --cli claude </dev/null >/tmp/gate-tn 2>&1; cat /tmp/gate-tn; grep -q attach_blocked /tmp/gate-tn'
 check "  ... a second attach of the same agent is refused while it runs" '! attach --cli bash </dev/null >/tmp/gate-a3b 2>&1 && grep -q "an attach is live" /tmp/gate-a3b'
-check "  ... it ends: the scan finds the rotated-away token, tasks stay blocked" 'for i in $(seq 60); do grep -qF "[agentbox] session ended" /tmp/gate-a3 && break; sleep 1; done;
-  cat -v /tmp/gate-a3; grep -q committed /tmp/gate-a3 && grep -qF "workspace file(s) hold a session-home token: tasks blocked" /tmp/gate-a3 &&
+check "  ... it ends: the scan finds the rotated-away token, tasks stay blocked; #213 attach exits 1" 'for i in $(seq 60); do grep -q "^attach-exit=" /tmp/gate-a3 && break; sleep 1; done;
+  cat -v /tmp/gate-a3; grep -q committed /tmp/gate-a3 && grep -qF "workspace file(s) hold a session-home token: tasks blocked (agentbox attach status); session exited 0" /tmp/gate-a3 &&
+  grep -qx "attach-exit=1" /tmp/gate-a3 &&
   [ "$(sed -n "s/.*accessToken\":\"\([^\"]*\)\".*/\1/p" $H/.claude/.credentials.json)" = "$NEW" ]'
 check "  ... the block names notes.json, the packfile git gc wrote, a loose object, and mid.json (a version that lived 0.5 s), never a token" '
   B=$B sh /tmp/gate-blocked.sh token_in_workspace && grep -q "notes.json" /tmp/gate-st && grep -q "\.git/objects/pack/pack-[0-9a-f]*\.pack" /tmp/gate-st &&
@@ -245,19 +251,20 @@ check "  ... the block names notes.json, the packfile git gc wrote, a loose obje
 check "  ... an ntfy alert went out on the alert topic" 'sent ".* hold a session-home token" &&
   python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\",uri=True); sys.exit(0 if c.execute(\"select count(*) from messages where topic=\x27$(cat /var/lib/agentbox/control/ntfy/alerts.topic)\x27 and message like \x27%token%\x27\").fetchone()[0] else 1)"'
 check "  ... a later attach is refused while the block stands" '! attach --cli bash </dev/null >/tmp/gate-a4 2>&1 && grep -q "not cleared" /tmp/gate-a4'
-check "rescan keeps the block while the token is in the workspace" '$B attach rescan --agent at | grep -q "\"blocked\":true"'
+check "rescan keeps the block while the token is in the workspace; #213 it exits 1" '$B attach rescan --agent at >/tmp/gate-rs0; r=$?; cat /tmp/gate-rs0;
+  [ $r = 1 ] && grep -q "\"blocked\":true" /tmp/gate-rs0'
 as rm -f $W/notes.json $W/mid.json
 as git -C $W -c user.name=t -c user.email=t@example.com -c core.hooksPath=/dev/null reset -q --hard HEAD~1
 as git -C $W -c gc.auto=0 reflog expire --expire=now --all; as git -C $W gc -q --prune=now
-check "  ... after a rootd restart a clean rescan keeps the block: the rotated-away versions are gone from memory" 'systemctl restart agentbox-rootd &&
-  $B attach rescan --agent at > /tmp/gate-rs; cat /tmp/gate-rs; grep -q "\"blocked\":true" /tmp/gate-rs && grep -q -- "--ack-restart" /tmp/gate-rs'
+check "  ... after a rootd restart a clean rescan keeps the block: the rotated-away versions are gone from memory; it exits 1" 'systemctl restart agentbox-rootd &&
+  { $B attach rescan --agent at > /tmp/gate-rs; r=$?; cat /tmp/gate-rs; [ $r = 1 ]; } && grep -q "\"blocked\":true" /tmp/gate-rs && grep -q -- "--ack-restart" /tmp/gate-rs'
 check "  ... with auditd stopped, --ack-restart is refused and the block stays: lifting it is audited" '
   systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && [ ! -e /run/agentbox-audit/rootd.sock ] &&
   { $B attach rescan --agent at --ack-restart > /tmp/gate-rs; cat /tmp/gate-rs; grep -q "the INTENT was not ACKed, the block stays" /tmp/gate-rs; } &&
   B=$B sh /tmp/gate-blocked.sh token_in_workspace'
 systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service
-check "  ... and --ack-restart lifts it once the token is gone from files and objects" '$B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false" &&
-  $B attach status | grep -qF "\"blocks\":[]"'
+check "  ... and --ack-restart lifts it once the token is gone from files and objects, with exit 0" '$B attach rescan --agent at --ack-restart >/tmp/gate-rs1 &&
+  grep -q "\"blocked\":false" /tmp/gate-rs1 && $B attach status | grep -qF "\"blocks\":[]"'
 check "  ... each rescan that changed the block is an INTENT with the ack and a RESULT with the hit count, never a file name" '
   cat /var/lib/agentbox/audit/seg-*.jsonl > /tmp/gate-audit && grep "\"name\":\"attach.rescan\"" /tmp/gate-audit &&
   grep -qF "\"args\":{\"ackRestart\":false,\"name\":\"at\"},\"name\":\"attach.rescan\"" /tmp/gate-audit &&
@@ -385,6 +392,12 @@ check "#210: past 50 changed paths the refusal names the first 50 and prints no 
 check "  ... that digest starts the attach, and its INTENT records it" 'D=$(sed -n "s/.*\"digest\":\"\([0-9a-f]\{64\}\)\".*/\1/p" /tmp/gate-c1) && [ -n "$D" ] &&
   typed /tmp/gate-l-in | attach --cli bash --ack-control-changes=$D >/tmp/gate-c2 2>&1; cat -v /tmp/gate-c2; grep -qF "[agentbox] session ended" /tmp/gate-c2 &&
   cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"type\":\"INTENT\"" | grep "\"name\":\"agent.attach\"" | grep -qF "\"ackControlChanges\":\"$D\""'
+printf 'exit 3\n' > /tmp/gate-x3-in
+check "#213 a session that exits 3: its end line says so, attach exits 1, and no block is left" '
+  typed /tmp/gate-x3-in | attach --cli bash >/tmp/gate-x3 2>&1; r=$?; d=$(digest /tmp/gate-x3) # a refusal digest, if a session above changed a control path
+  [ -z "$d" ] || { typed /tmp/gate-x3-in | attach --cli bash --ack-control-changes=$d >/tmp/gate-x3 2>&1; r=$?; }; cat -v /tmp/gate-x3; echo "attach-exit=$r";
+  [ $r = 1 ] && grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 3" /tmp/gate-x3 &&
+  grep -qF "agentbox: attach: the session failed or tasks stay blocked" /tmp/gate-x3 && $B attach status | grep -qF "\"blocks\":[]"'
 check "the agent can't use rootd-admin.sock" 'grep -q "status-as-agent=1" /tmp/gate-a3'
 check "audit: each attach is an INTENT, a tainted session writer of workspace:at#<N>, a WRITER_DEL and a RESULT" '
   cat /var/lib/agentbox/audit/seg-*.jsonl > /tmp/gate-audit && [ "$(grep -c "\"name\":\"agent.attach\"" /tmp/gate-audit)" -ge 3 ] &&

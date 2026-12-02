@@ -455,7 +455,10 @@ Each service runs as its own Linux user, with only the access it needs.
   Tasks stay blocked until the scan is clean, and a hit sends an alert.
   A login file the scan can't read, such as a symlink, refuses the attach.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
+- `agentbox attach` ends with one line from rootd that gives the scan's result and the session's exit status.
+  It exits 0 only when the session exited 0 and the scan was clean.
 - `agentbox attach rescan --agent <name>` scans again and lifts a clean block.
+  It exits 1 while the block stands.
   After a rootd restart, the token versions rootd saw are gone, so it lifts the block only with `--ack-restart`, once you have checked the workspace by hand.
 - If rootd stops in the middle of a session, its next start stops that session.
   The block stays until `agentbox attach rescan --ack-restart`.

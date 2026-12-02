@@ -207,8 +207,13 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	slave.Close()                          // with the session's processes gone, the master now drains to EIO
 	select {
 	case <-out:
-	case <-time.After(5 * time.Second):
+	case <-time.After(drainWait):
 		log.Printf("agent.attach %s %s: output did not drain", r.Name, id)
+		// the end line must come after the session's last byte (#213): end the relay, in its read or in its write
+		master.Close()
+		c.SetWriteDeadline(time.Now())
+		<-out
+		c.SetWriteDeadline(time.Time{})
 	}
 	close(stop)
 	<-watched
@@ -250,17 +255,21 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	} else if err := s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder}); err != nil {
 		log.Printf("agent.attach %s %s: WRITER_DEL not audited: %v", r.Name, id, err)
 	}
-	detail := ""
+	detail, exit := "", "session exited 0"
 	if runErr != nil {
-		detail = runErr.Error()
+		detail, exit = runErr.Error(), escaped(runErr.Error()) // it carries systemd-run's stderr
 	}
 	result("executed", detail)
 	log.Printf("agent.attach %s: session %s ended (%v); %s", r.Name, id, runErr, status)
-	c.Write([]byte("\r\n[agentbox] session ended; " + status + "\r\n"))
+	// one line with both results, the last the admin reads: agentbox attach exits 0 only on AttachClean (#213)
+	c.Write([]byte("\r\n[agentbox] session ended; " + status + "; " + exit + "\r\n"))
 	c.CloseWrite()
 	c.SetReadDeadline(time.Now().Add(5 * time.Second)) // the admin's side closes once it has read the end
 	wg.Wait()
 }
+
+// drainWait bounds the wait for the session's output to drain once its processes are gone; tests shorten it.
+var drainWait = 5 * time.Second
 
 // firstRead closes ch once its reader has returned a byte.
 type firstRead struct {
