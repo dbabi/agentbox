@@ -239,3 +239,23 @@ func TestPublish(t *testing.T) {
 		t.Fatalf("a refused request kept its connection: %q", g)
 	}
 }
+
+// #473: the alert topic is the secret half of the hash ntfy.sh publishes for each alert (#220), so a failed send's
+// error, which rootd's outbox and fwcheck write to the journal, names the socket and never the topic.
+func TestPublishErrorHidesTopic(t *testing.T) {
+	dir := t.TempDir()
+	tok, topic := filepath.Join(dir, "token"), filepath.Join(dir, "alerts.topic")
+	os.WriteFile(tok, []byte("tk_test\n"), 0o600)
+	if err := ensureTopic(topic); err != nil {
+		t.Fatal(err)
+	}
+	a, err := readTopic(topic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "no.sock")
+	err = Alert(sock, tok, topic, "t", "m")
+	if err == nil || strings.Contains(err.Error(), a) || strings.Contains(err.Error(), a[len(alertPrefix):]) || !strings.Contains(err.Error(), sock) {
+		t.Fatalf("an alert to a missing socket: %v; want an error that names %s and not the topic", err, sock)
+	}
+}
