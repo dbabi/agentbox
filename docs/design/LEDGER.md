@@ -268,6 +268,7 @@ The follow-up gates and a review of the merged follow-ups found these. Each is f
 | accounts regression run (#277) | `JobRunningTimeoutSec=3min` sat in `[Service]`, so systemd ignored it, and a start job that never saw `READY=1` still ran for good (#256) | #279: the line is in `[Unit]`; `TestRootdUnitStop` checks each line's section; a rootd gate check reads `JobRunningTimeoutUSec` | `review/test/issue-277/` |
 | CI | Flake: `TestVMInstallSleep` (#171) | Not fixed: filed | |
 | audit gate (#170) | auditd closed a refused peer's connection without reading its request, so a late write got `EPIPE` and the client never read the queued `NOT_ALLOWED` | #371: auditd reads the request off before it closes; `TestRefusedPeerReadsNack` | `m5/test/L7/` |
+| tasks gate (#230) | Each task start prunes a snapshot, and the drop can mark qgroups inconsistent seconds later. rootd then refuses `task new`, `task undo` and `attach` with `BUSY` (`quota_fence`) until its rescan ends. The gate ran each once, so a long rescan on a loaded host failed 10 checks | PR #511: the gate waits the fence out and runs a refused call again, 3 times at most; `TestTasksGateFenceRetry` | `m5/test/L2/` (m4-tasks, on a loaded host and alone) |
 
 ## Found in weeks 7–8 (not in the round-5 counts)
 The weeks 7–8 gates, two reviews of the merged brokers (#313 to #317, #330 to #332) and the regression found these. Each is fixed on `main` with a test or a gate check, except where the row says otherwise.
