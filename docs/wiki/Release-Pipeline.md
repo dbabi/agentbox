@@ -396,7 +396,9 @@ OS package updates use a different path, `agentbox os plan` and `agentbox os app
 
 ## Releases on GitHub
 
-A release is made in two halves. CI builds it, and the owner signs it. The minisign secret key never goes to GitHub.
+A release is made in two halves. CI builds it, and the owner signs it. The minisign secret key never goes to GitHub. Official releases are signed with [the release key](#the-release-key), and `hack/sign-release.sh` publishes no signature by another key.
+
+The owner first makes the build user, once on the machine that signs ([The build user](#the-build-user)). Then:
 
 1. Push a tag: `git tag v<ver> && git push origin v<ver>`.
 2. `.github/workflows/release.yml` runs two jobs.
@@ -412,7 +414,7 @@ A release is made in two halves. CI builds it, and the owner signs it. The minis
    - The script then signs CI's tarball with `minisign`. The signature must have the key ID of `keys/release-minisign.pub`, verify with that key and carry the trusted comment `agentbox <ver>`. The key comes from the clone you run the script from, not from the tagged commit.
 
    Then it uploads `agentbox-<ver>.tgz.minisig` and publishes the release.
-4. The script prints the seed flags: `--release-url https://github.com/dbabi/agentbox/releases/download/v<ver>/agentbox-<ver>.tgz --release-sha256 <sum>`.
+4. The script prints the seed flags: `--release-url https://github.com/dbabi/agentbox/releases/download/v<ver>/agentbox-<ver>.tgz --release-sha256 <sum>`. Render the seed with an `agentbox` built from the same tag, never from `main`. [The release key](#the-release-key) gives the commands and the reason.
 5. Run the `release-gate` workflow by hand with `gh workflow run release-gate.yml -R dbabi/agentbox`, or wait for its weekly run. It installs the latest release in the amd64 VM, from that release's own tag, as [Testing and Gates](Testing-and-Gates.md) describes.
 
 `MINISIGN_KEY` defaults to `~/agentbox-keys/minisign.key`. It must be the secret half of `keys/release-minisign.pub`. A draft stays unsigned, and a seed refuses it, until step 3 runs.
