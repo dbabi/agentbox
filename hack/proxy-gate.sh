@@ -760,6 +760,7 @@ for p in "tcp 10.0.2.2 $((RP - 300))" "tcp 192.168.1.10 443" "tcp 169.254.169.25
 done
 # IPv6 over a default route (hack/dial-gate/checks.sh's dg-up router, in short): the router in the netns pg-up holds
 # 2606:4700:4700::1111 itself, so a packet nft lets out gets an answer, and only nft can stop the proxy's
+ip link del pgl0 2>/dev/null; ip netns del pg-up 2>/dev/null # a rerun on this box starts from no router
 ip netns add pg-up && ip link add pgl0 type veth peer name pgl1 netns pg-up && ip -6 addr add 2600:ffff:300::2/64 dev pgl0 nodad &&
   ip link set pgl0 up && ip netns exec pg-up sh -c 'ip link set lo up && ip -6 addr add 2606:4700:4700::1111/128 dev lo &&
     ip -6 addr add 2600:ffff:300::1/64 dev pgl1 nodad && ip link set pgl1 up' && ip -6 route add default via 2600:ffff:300::1 dev pgl0 metric 1
