@@ -491,7 +491,8 @@ func TestRemoteURL(t *testing.T) {
 	}
 	for _, r := range []string{"refs/heads/agent/claude/", "refs/heads/agent/claude", "refs/heads/agent/claudex/y", "refs/heads/main",
 		"refs/heads/agent/claude/a..b", "refs/heads/agent/claude/x.lock", "refs/heads/agent/claude/x@{1}", "refs/tags/agent/claude/x",
-		"refs/heads/agent/claude//x", "refs/heads/agent/claude/x/"} {
+		"refs/heads/agent/claude//x", "refs/heads/agent/claude/x/", "refs/heads/agent/claude/a b", "refs/heads/agent/claude/x\r",
+		"refs/heads/agent/claude/x\u00a0"} {
 		if InNamespace("claude", r) {
 			t.Errorf("%s: in the namespace", r)
 		}

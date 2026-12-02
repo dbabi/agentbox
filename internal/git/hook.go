@@ -2,6 +2,7 @@ package git
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,17 +48,30 @@ const maxRefUpdates = 4096
 // 256 of them take at most 65 KB.
 const reportRefs = 256
 
-// ParseRefUpdates reads pre-receive's stdin ("<old> <new> <ref>" lines). A line the hook can't parse fails the push.
+// ParseRefUpdates reads pre-receive's stdin: git's "<old> <new> <ref>" lines, each ref name as the pusher sent it. It
+// splits a line at its first two spaces only and keeps the rest whole, so the hook checks the very ref git updates:
+// git takes a name that ends in a Unicode space such as U+00A0, which strings.Fields would cut off. A line the hook
+// can't parse fails the push.
 func ParseRefUpdates(r io.Reader) ([]RefUpdate, error) {
 	var out []RefUpdate
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 4096), 64<<10)
+	sc.Split(func(b []byte, eof bool) (int, []byte, error) { // bufio.ScanLines, but a CR stays in the name
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			return i + 1, b[:i], nil
+		}
+		if eof && len(b) > 0 {
+			return len(b), b, nil
+		}
+		return 0, nil, nil
+	})
 	for sc.Scan() {
-		f := strings.Fields(sc.Text())
-		if len(f) != 3 || !ValidOID(f[0]) || !ValidOID(f[1]) || len(out) == maxRefUpdates {
+		old, rest, _ := strings.Cut(sc.Text(), " ")
+		nw, ref, ok := strings.Cut(rest, " ")
+		if !ok || !ValidOID(old) || !ValidOID(nw) || len(out) == maxRefUpdates {
 			return nil, fmt.Errorf("bad pre-receive line %q", sc.Text())
 		}
-		out = append(out, RefUpdate{f[0], f[1], f[2]})
+		out = append(out, RefUpdate{old, nw, ref})
 	}
 	return out, sc.Err()
 }
