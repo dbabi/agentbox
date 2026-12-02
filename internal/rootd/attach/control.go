@@ -80,7 +80,7 @@ func controls(ws, home string) (map[string]string, error) {
 		}
 	}
 	trees, dirs := controlpaths.Trees(roots.Links, homeLinks), [2]string{ws, home}
-	extra := [2]paths{{}, {}} // what links and imports add, by tree: the workspace, then session-home
+	extra := [2]paths{{}, {}} // what links, imports and includes add, by tree: the workspace, then session-home
 	recorded := func(t int, rel string) bool {
 		if _, ok := extra[t].cover(rel); ok {
 			return true
