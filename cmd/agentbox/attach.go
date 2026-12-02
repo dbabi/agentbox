@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,6 +12,8 @@ import (
 	"os"
 	"slices"
 	"time"
+
+	"agentbox/internal/rootd"
 )
 
 // cmdAttach is the admin side of agent.attach (ARCHITECTURE.md §4.2): rootd runs the session on a PTY it owns and
@@ -36,7 +39,15 @@ func cmdAttach(args []string) error {
 		if *agent == "" {
 			return errors.New("attach rescan: --agent is required")
 		}
-		return adminCall(map[string]any{"op": "attach.rescan", "name": *agent, "ackRestart": *ack}, "attach rescan")
+		line, err := adminLine(map[string]any{"op": "attach.rescan", "name": *agent, "ackRestart": *ack}, "attach rescan")
+		fmt.Print(printable(string(line)))
+		var rep struct {
+			Blocked bool `json:"blocked"`
+		}
+		if err == nil && json.Unmarshal(line, &rep) == nil && rep.Blocked { // rootd answers ok while the block stands (#213)
+			err = errors.New("attach rescan: the block stands")
+		}
+		return err
 	}
 	var extra []string
 	if i := slices.Index(args, "--"); i >= 0 {
@@ -78,12 +89,32 @@ func cmdAttach(args []string) error {
 		return fmt.Errorf("attach: refused: %s", rep.Error)
 	}
 	c.SetDeadline(time.Time{})
-	restore := rawTerm(os.Stdin)
+	in := os.Stdin // read here: the copy below can outlive this call
+	restore := rawTerm(in)
 	defer restore()
 	go func() {
-		io.Copy(c, os.Stdin)
+		io.Copy(c, in)
 		c.(*net.UnixConn).CloseWrite() // the session keeps running; rootd stops forwarding input
 	}()
-	_, err = io.Copy(os.Stdout, r)
-	return err
+	var end tail
+	if _, err := io.Copy(io.MultiWriter(os.Stdout, &end), r); err != nil {
+		return err
+	}
+	// rootd writes its end line after the session's last byte (#213). shortcut: a rootd that stops before writing it
+	// leaves the session's last line last, which can copy AttachClean (tasks stay blocked); frame rootd's lines if that
+	// exit status must hold.
+	if !bytes.HasSuffix(end, []byte("\r\n"+rootd.AttachClean+"\r\n")) {
+		return errors.New("attach: the session failed or tasks stay blocked (agentbox attach status)")
+	}
+	return nil
+}
+
+// tail keeps the last bytes written to it: enough for rootd's end line.
+type tail []byte
+
+func (t *tail) Write(p []byte) (int, error) {
+	n := len(rootd.AttachClean) + 4
+	*t = append(*t, p[max(0, len(p)-n):]...)
+	*t = (*t)[max(0, len(*t)-n):]
+	return len(p), nil
 }

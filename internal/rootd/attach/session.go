@@ -419,7 +419,10 @@ func run(ctx context.Context, agent, unit string, argv []string) error {
 func exitErr(err error, stderr *bytes.Buffer) error {
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
-		return fmt.Errorf("session exited %d: %s", ee.ExitCode(), bytes.TrimSpace(stderr.Bytes()))
+		if s := bytes.TrimSpace(stderr.Bytes()); len(s) > 0 {
+			return fmt.Errorf("session exited %d: %s", ee.ExitCode(), s)
+		}
+		return fmt.Errorf("session exited %d", ee.ExitCode()) // rootd's end line quotes it (#213)
 	}
 	return err
 }
