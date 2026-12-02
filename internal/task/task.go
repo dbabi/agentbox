@@ -18,6 +18,7 @@ import (
 
 	"agentbox/internal/image"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/gens"
 	"agentbox/internal/taskenv"
 )
 
@@ -225,14 +226,8 @@ func WriteExports(dir string) error {
 		if b, err := os.ReadFile(filepath.Join(dir, n)); err == nil && string(b) == c {
 			continue
 		}
-		t := filepath.Join(dir, "."+n+".new")
-		if err := os.WriteFile(t, []byte(c), 0o644); err != nil {
-			return err
-		}
-		if err := os.Chmod(t, 0o644); err != nil {
-			return err
-		}
-		if err := os.Rename(t, filepath.Join(dir, n)); err != nil {
+		// its own temp file: two first launches for one agent write here at once (#222)
+		if err := gens.WriteAtomic(filepath.Join(dir, n), []byte(c), 0o644); err != nil {
 			return err
 		}
 	}

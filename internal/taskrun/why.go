@@ -13,8 +13,11 @@ var Errno = map[string]string{
 	"EOPNOTSUPP": "The task's seccomp profile refuses btrfs ioctls (subvolume, snapshot, clone). " +
 		"Copy files instead: cp --reflink=auto falls back to a plain copy. Snapshots come only from workspace ops.",
 	"EDQUOT": "This agent's disk quota is full. Delete files you made in /workspace, or report it: only a human can raise the quota.",
-	"EROFS": "Only /workspace, /tmp and $HOME are writable in a task. Everything else, including the socket and witness " +
-		"dirs under /run/agentbox, is read-only.",
+	// podman's --read-only keeps /var/tmp and /dev/shm writable tmpfs (--read-only-tmpfs); /run and /dev are the
+	// container root's, mode 755 (#223)
+	"EROFS": "Only /workspace, /tmp, $HOME, /var/tmp and /dev/shm are writable in a task, and all but /workspace are " +
+		"tmpfs that vanish with the task. Everything else, including the socket and witness dirs under /run/agentbox, " +
+		"is read-only to the task.",
 	"ENETUNREACH": "Tasks have no network of their own. HTTPS goes through HTTPS_PROXY=http://127.0.0.1:8080 (already " +
 		"set); the LLM through 127.0.0.1:8081 and git through 127.0.0.1:8082.",
 	"EAI_AGAIN": "Tasks have no DNS: a direct name lookup fails at once. Use HTTPS_PROXY (already set), which resolves " +

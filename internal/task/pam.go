@@ -5,6 +5,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"agentbox/internal/rootd/gens"
 )
 
 // PAMLogin is /etc/pam.d/login: each task launch opens one PAM login session for the agent (the -M ag-<name>@ bridge).
@@ -57,9 +59,9 @@ func EnsureSkipMotd(path string) error {
 	if err != nil || out == string(b) {
 		return err
 	}
-	t := path + ".agentbox-new"
-	if err := os.WriteFile(t, []byte(out), 0o644); err != nil {
+	fi, err := os.Stat(path)
+	if err != nil {
 		return err
 	}
-	return os.Rename(t, path)
+	return gens.WriteAtomic(path, []byte(out), fi.Mode().Perm()) // a power cut must not leave an empty login stack
 }

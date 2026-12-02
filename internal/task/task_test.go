@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -384,6 +386,41 @@ func TestSetupAndExports(t *testing.T) {
 	for f, dst := range map[string]string{"CLAUDE.md": ".claude/CLAUDE.md", "AGENTS.md": ".codex/AGENTS.md"} {
 		if b, _ := os.ReadFile(filepath.Join(home, dst)); string(b) != string(ops.Exports()[f]) {
 			t.Fatalf("%s: %q", dst, b)
+		}
+	}
+}
+
+// #222 R183: two first launches for one agent write its exports at once. Each write has its own temp file, so neither
+// launch fails, every file is whole, and no temp file is left.
+func TestWriteExportsConcurrent(t *testing.T) {
+	want := maps.Clone(Exports)
+	for n, b := range ops.Exports() {
+		want[n] = string(b)
+	}
+	for round := range 10 {
+		dir := filepath.Join(t.TempDir(), "gt")
+		start := make(chan struct{})
+		errs := make(chan error, 8)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() { <-start; errs <- WriteExports(dir) })
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		es, _ := os.ReadDir(dir)
+		if len(es) != len(want)+1 { // and nohooks
+			t.Fatalf("round %d: %d entries, want %d: %v", round, len(es), len(want)+1, es)
+		}
+		for n, c := range want {
+			if b, err := os.ReadFile(filepath.Join(dir, n)); err != nil || string(b) != c {
+				t.Fatalf("round %d: %s: %v %q", round, n, err, b)
+			}
 		}
 	}
 }
