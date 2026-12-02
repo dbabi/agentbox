@@ -122,10 +122,11 @@ type Session struct {
 	Dir      string // working directory
 }
 
-// Runner starts a session and returns once it and every process it started are gone. Podman is the real one.
+// Runner starts a session and returns once systemd-run is done with it. That proves nothing about the unit (#210):
+// rootd then Stops it and checks its unit cgroup (CgroupDir). Podman is the real one.
 type Runner interface {
 	Run(ctx context.Context, s Session) error
-	Stop(agent, id string) error // a session left running when rootd stopped mid-attach
+	Stop(agent, id string) error // its error says nothing either way: stopping a unit that is gone fails too
 }
 
 var agentRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -349,6 +350,9 @@ type Podman struct {
 
 func unit(id string) string { return "agentbox-attach-" + id + ".service" }
 
+// CgroupDir is session id's unit cgroup in the user manager of its agent's uid, relative to the cgroup2 root.
+func CgroupDir(uid int, id string) string { return task.UnitCgroup(strconv.Itoa(uid), unit(id)) }
+
 func userBus(agent string) []string { return []string{"--user", "-M", "ag-" + agent + "@"} }
 
 func (Podman) Stop(agent, id string) error {
@@ -392,7 +396,8 @@ func (p Podman) Run(ctx context.Context, s Session) error {
 	return run(ctx, s.Agent, unit(s.ID), p.Argv(s))
 }
 
-// run runs systemd-run until the unit is gone. A canceled ctx stops the unit: killing systemd-run alone would leave it.
+// run runs systemd-run until it exits, which the unit's end, a lost bus or a killed client each make it do. A canceled
+// ctx stops the unit: killing systemd-run alone would leave it.
 func run(ctx context.Context, agent, unit string, argv []string) error {
 	c := exec.Command(argv[0], argv[1:]...)
 	var stderr bytes.Buffer

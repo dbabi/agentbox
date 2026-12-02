@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"os/user"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,17 +18,6 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 )
-
-// lookupAgent is ag-<name>'s uid and gid; tests replace it.
-var lookupAgent = func(name string) (int, int, error) {
-	u, err := user.Lookup("ag-" + name)
-	if err != nil {
-		return 0, 0, err
-	}
-	uid, _ := strconv.Atoi(u.Uid)
-	gid, _ := strconv.Atoi(u.Gid)
-	return uid, gid, nil
-}
 
 // attach is agent.attach (§4.2): rootd owns the session PTY and relays its output through the filter. Before the
 // session: the task block, INTENT, the session registered as a tainted writer of workspace:<agent>#<N> (§5.2), and its
@@ -205,8 +193,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		cancel()
 	}()
 	runErr := s.cfg.Attach.Run(ctx, sess)
-	s.tasks.closeSession(id) // its network ends with it, before the token scan (#90)
-	slave.Close()            // the session's processes are gone: the master now drains to EIO
+	s.tasks.closeSession(id)               // its network ends with it, before the token scan (#90)
+	gone := s.stopSession(r.Name, id, uid) // systemd-run's exit doesn't prove that the session ended (#210)
+	slave.Close()                          // with the session's processes gone, the master now drains to EIO
 	select {
 	case <-out:
 	case <-time.After(5 * time.Second):
@@ -218,11 +207,16 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	tokens, serr := seen.All()
 	serr = errors.Join(werr, serr)
 	var hits []attach.Hit
-	if serr == nil {
+	if serr == nil && gone == nil {
 		hits, serr = attach.Scan(p.Workspace, start, tokens)
 	}
 	status := "token scan: clean, tasks may start"
 	switch {
+	case gone != nil:
+		// as a failed scan: the block stays attach_live, and attach rescan stops the session again
+		status = "the session's processes did not end, tasks stay blocked: " + gone.Error()
+		log.Printf("agent.attach %s %s: %s", r.Name, id, status)
+		s.alert(r.Name, "an attach session's processes did not end; tasks stay blocked")
 	case serr != nil:
 		// the block stays attach_live: an unfinished scan must not let a task start
 		status = "token scan failed, tasks stay blocked: " + escaped(serr.Error()) // it can name a workspace path
@@ -238,7 +232,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			log.Printf("agent.attach %s %s: task block: %v", r.Name, id, err)
 		}
 	}
-	if err := s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder}); err != nil {
+	if gone != nil {
+		log.Printf("agent.attach %s %s: no WRITER_DEL: the session may still write the workspace", r.Name, id)
+	} else if err := s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder}); err != nil {
 		log.Printf("agent.attach %s %s: WRITER_DEL not audited: %v", r.Name, id, err)
 	}
 	detail := ""

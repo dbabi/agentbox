@@ -50,8 +50,13 @@ func Container(task string) string { return "task-" + task }
 
 // CgroupDir is the unit's cgroup under the agent's user manager, relative to the cgroup2 root.
 func CgroupDir(uid uint32, task string) string {
-	u := strconv.FormatUint(uint64(uid), 10)
-	return "user.slice/user-" + u + ".slice/user@" + u + ".service/app.slice/" + Unit(task)
+	return UnitCgroup(strconv.FormatUint(uint64(uid), 10), Unit(task))
+}
+
+// UnitCgroup is the cgroup of unit, a unit systemd-run --user starts in the user manager of the decimal uid (a task's,
+// an attach session's), relative to the cgroup2 root.
+func UnitCgroup(uid, unit string) string {
+	return "user.slice/user-" + uid + ".slice/user@" + uid + ".service/app.slice/" + unit
 }
 
 // Spec is everything the launch argv is built from: typed values only, nothing interpolated from agent input.

@@ -50,13 +50,15 @@ func QueueAlert(db *sql.DB, title, msg string) error {
 	return err
 }
 
-// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222): its records never wait for auditd, so each waits here,
-// in order, until auditd ACKs it, across auditd and rootd restarts.
+// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222), and the WRITER_DEL of an attach session that rootd's
+// start or attach.rescan ended (#210): these records never wait for auditd, so each waits here, in order, until auditd
+// ACKs it, across auditd and rootd restarts.
 const auditOutboxSchema = `CREATE TABLE IF NOT EXISTS audit_outbox(id INTEGER PRIMARY KEY, rec TEXT NOT NULL CHECK(json_valid(rec)),
   queued_at INTEGER NOT NULL) STRICT;`
 
 // auditMax bounds the audit outbox, as alertMax does the alert outbox: agentboxd can repeat task.stop{probe} while
-// auditd is down. WRITER_DEL is never refused: it comes once per task, from the transaction that ends its row.
+// auditd is down. WRITER_DEL is never refused: it comes once per task, from the transaction that ends its row, and for
+// an attach session once per rootd start or admin rescan.
 const auditMax = 1024
 
 // queueAudit puts rec in the audit outbox; x is a transaction when rec goes with the change it makes.

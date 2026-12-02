@@ -442,7 +442,9 @@ Each service runs as its own Linux user, with only the access it needs.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.
   The filter drops terminal escape sequences that could write to your clipboard or inject input.
-- When the session ends, rootd scans the workspace for the login tokens the session held.
+- When the session ends, rootd stops its unit and checks that none of its processes is left.
+  If one is, or rootd can't tell, tasks stay blocked, with an alert, until `agentbox attach rescan` finds none.
+- Then rootd scans the workspace for the login tokens the session held.
   rootd re-reads the login files on every change and every 2 seconds, so most token versions the CLI rotates away count too; one it replaces before rootd reads it is missed.
   The scan reads git objects and packfiles.
   Tasks stay blocked until the scan is clean, and a hit sends an alert.
@@ -450,6 +452,8 @@ Each service runs as its own Linux user, with only the access it needs.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
 - `agentbox attach rescan --agent <name>` scans again and lifts a clean block.
   After a rootd restart, the token versions rootd saw are gone, so it lifts the block only with `--ack-restart`, once you have checked the workspace by hand.
+- If rootd stops in the middle of a session, its next start stops that session.
+  The block stays until `agentbox attach rescan --ack-restart`.
   Each rescan that changes a block is audited: it records the ack and the number of hits, never a file name.
   If the audit service is down, the block stays.
 - A subscription login can't be used in a session yet. A Claude `setup-token` login through the keys broker is planned (issue #370).
@@ -921,7 +925,7 @@ It decides when a task's actions need a human signature.
 - Every effect follows one order: INTENT, acknowledgement, effect, RESULT, acknowledgement.
   auditd acknowledges a record only after it is on disk.
 - If auditd is down, no effect runs and no tainted data is delivered.
-  The exceptions only remove capability: `task.stop`, and the stop of a session that outlived a rootd restart, which `agentbox attach rescan` runs before its scan.
+  The exceptions only remove capability: `task.stop`, and the stop of a session that outlived a rootd restart, which rootd's start and `agentbox attach rescan` run.
 - Each field has an audit class.
   `drop` fields, such as secrets, are never logged, not even as a hash.
   `hash` fields, such as file contents, are logged as a hash and a length.
