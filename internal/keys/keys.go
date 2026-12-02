@@ -69,15 +69,15 @@ type Server struct {
 // strings, the costliest shape measured. So the slots stay near 1 GiB, half the unit's MemoryMax=, and its
 // GOMEMLIMIT= has the runtime collect garbage before that. AgentBodies of them at most go to one agent, so one agent's
 // slow senders never starve another's requests; broker.ReadBody cuts a body that trickles in. An agent's slot stays
-// taken until its body has gone upstream, and keys keeps no copy after that (#364): so an agent holds at most
-// AgentBodies bodies however long the replies run.
+// taken until its body has gone upstream, a stream's until its reply head is in (#527), and keys keeps no copy after
+// that (#364): so an agent holds at most AgentBodies bodies however long the replies run.
 const (
 	MaxBodies   = 6
 	AgentBodies = 2
 )
 
 // slot takes one of the agent's AgentBodies, then one of the box's MaxBodies. free gives the box's back, once the body
-// is read and checked; sent gives the agent's back, once the body has gone upstream too. Each runs once. ok is false
+// is read and checked; sent gives the agent's back, once the body has gone upstream too (send). Each runs once. ok is false
 // when the client went away while it waited.
 func (s *Server) slot(ctx context.Context, agent string) (free, sent func(), ok bool) {
 	s.once.Do(func() { s.bodies = make(chan struct{}, MaxBodies) })
@@ -311,7 +311,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 	}
 	out := c.body
 	c.body = nil // the request takes the bytes, and lets go of them once sent; relay needs only the price (#364)
-	resp, err := s.send(r, ep, out, key, sent)
+	resp, err := s.send(r, ep, out, c.stream, key, sent)
 	if err != nil {
 		what := "unreachable"
 		var ne net.Error
@@ -323,6 +323,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		var unreached *dial.Error
 		if errors.As(err, &refused) || errors.As(err, &unreached) {
 			settle(0) // the dial failed before any connection: no byte of the request reached the vendor (#364)
+		}
+		if errors.Is(err, errDropped) {
+			settle(0) // the vendor turned the request away unprocessed, and its body is gone: it ran nothing (#527)
 		}
 		if r.Context().Err() == nil {
 			s.upstreamFail(w, t, what)
@@ -434,9 +437,10 @@ var (
 	reVersion = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 )
 
-// send is the upstream request: the checked body b, the forwarded headers and the injected key. sent runs once the
-// transport has read all of b, which keys then holds no more, or at once for a request with no body.
-func (s *Server) send(r *http.Request, ep endpoint, b []byte, key string, sent func()) (*http.Response, error) {
+// send is the upstream request: the checked body b, the forwarded headers and the injected key. sent runs once keys
+// holds b no more: once the transport has read all of it, a stream's once the reply head is in or the request failed,
+// and at once for a request with no body.
+func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key string, sent func()) (*http.Response, error) {
 	u := s.Upstream[ep.vendor] + ep.path
 	if r.URL.RawQuery != "" {
 		u += "?" + r.URL.RawQuery // only beta=true reaches here
@@ -444,7 +448,7 @@ func (s *Server) send(r *http.Request, ep endpoint, b []byte, key string, sent f
 	var ub *upBody
 	var body io.Reader
 	if ep.method == http.MethodPost {
-		ub = &upBody{b: b, sent: sent}
+		ub = &upBody{b: b, sent: sent, held: stream}
 		body = &upReader{b: b, u: ub}
 	} else {
 		sent()
@@ -467,31 +471,50 @@ func (s *Server) send(r *http.Request, ep endpoint, b []byte, key string, sent f
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	req.Header.Set("Accept-Encoding", "identity") // the reply is scanned for the key as sent: no compressed bytes
-	if ub != nil {
-		req.ContentLength, req.GetBody = int64(len(b)), ub.rewind
+	if ub == nil {
+		return s.Transport.RoundTrip(req)
 	}
-	return s.Transport.RoundTrip(req)
+	req.ContentLength, req.GetBody = int64(len(b)), ub.rewind
+	resp, err := s.Transport.RoundTrip(req)
+	ub.drop() // the transport sends the body again no more: the reply head is in, or the request failed
+	return resp, err
 }
 
 // upBody is a request body that keys lets go of once the transport has read it all (#364): a reply that streams for
 // minutes, or one the vendor sends only when it is done, holds no copy of the request then. Until that, rewind is the
-// request's GetBody, which the transport's retry of a refused stream or a stale connection needs.
+// request's GetBody: the transport sends the body again for a stream the vendor turned away unprocessed (a GOAWAY
+// that names a lower stream, REFUSED_STREAM), and on a stale connection. A held body, a stream's, stays until the reply
+// head, so that retry still works then; a stream's head comes at once (#527). Another body's rewind after it went
+// fails with errDropped: keeping it would hold the agent's slot until the vendor is done.
 type upBody struct {
 	mu   sync.Mutex
 	b    []byte
+	held bool
 	sent func() // gives the agent's body slot back
 }
+
+// errDropped is a rewind of a body that keys no longer holds. The transport rewinds only a request the vendor did not
+// process, so the vendor ran nothing.
+var errDropped = errors.New("keys: the request body was sent and dropped")
 
 func (u *upBody) rewind() (io.ReadCloser, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.b == nil {
-		return nil, errors.New("keys: the request body was sent and dropped")
+		return nil, errDropped
 	}
 	return io.NopCloser(&upReader{b: u.b, u: u}), nil
 }
 
-// upReader reads its upBody's bytes once, and drops them, and the upBody's, at the end.
+// drop lets the bytes go and gives the agent's body slot back.
+func (u *upBody) drop() {
+	u.mu.Lock()
+	u.b = nil
+	u.mu.Unlock()
+	u.sent()
+}
+
+// upReader reads its upBody's bytes once, and drops them at the end, and the upBody's unless the upBody is held.
 type upReader struct {
 	b []byte
 	u *upBody
@@ -506,10 +529,9 @@ func (r *upReader) Read(p []byte) (int, error) {
 		return n, nil
 	}
 	r.b = nil
-	r.u.mu.Lock()
-	r.u.b = nil
-	r.u.mu.Unlock()
-	r.u.sent()
+	if !r.u.held {
+		r.u.drop()
+	}
 	return n, io.EOF
 }
 

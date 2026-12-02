@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -410,5 +412,131 @@ func TestFieldWordingGrammar(t *testing.T) {
 	resp, out := f.do(t, "POST", "/openai/v1/responses", `{"model":"gpt-6.2-sol","input":"hi","metadata":{"tenant":1}}`)
 	if _, _, msg := denial(t, resp, out); !strings.HasSuffix(msg, " metadata.tenant: Input should be a valid string") {
 		t.Errorf("a key in the grammar: %q", msg)
+	}
+}
+
+// h2Vendor is a vendor stand-in that speaks HTTP/2 itself, so a test picks the frames: on its first connection it
+// refuses one stream, unprocessed, once the request's END_STREAM is in (mode). Every other request gets 200 with usage.
+type h2Vendor struct {
+	mode        string // goaway: GOAWAY naming no stream; goawayLater: the second stream, past GOAWAY's last; refused: RST_STREAM
+	conns, reqs atomic.Int32
+}
+
+func h2Frame(w io.Writer, typ, flags byte, stream uint32, payload []byte) {
+	h := []byte{byte(len(payload) >> 16), byte(len(payload) >> 8), byte(len(payload)), typ, flags, 0, 0, 0, 0}
+	binary.BigEndian.PutUint32(h[5:], stream)
+	w.Write(append(h, payload...))
+}
+
+func (v *h2Vendor) serve(c net.Conn) {
+	defer c.Close()
+	n := v.conns.Add(1)
+	br := bufio.NewReader(c)
+	pre := make([]byte, 24)
+	if _, err := io.ReadFull(br, pre); err != nil || string(pre) != "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" {
+		return
+	}
+	h2Frame(c, 4, 0, 0, nil) // SETTINGS
+	done := 0
+	for {
+		var h [9]byte
+		if _, err := io.ReadFull(br, h[:]); err != nil {
+			return
+		}
+		typ, flags, sid := h[3], h[4], binary.BigEndian.Uint32(h[5:])&0x7fffffff
+		if _, err := io.CopyN(io.Discard, br, int64(h[0])<<16|int64(h[1])<<8|int64(h[2])); err != nil {
+			return
+		}
+		if typ == 4 && flags&1 == 0 {
+			h2Frame(c, 4, 1, 0, nil) // SETTINGS ACK
+		}
+		if typ != 0 && typ != 1 || flags&1 == 0 {
+			continue // a request ends at a DATA or HEADERS frame with END_STREAM
+		}
+		done++
+		v.reqs.Add(1)
+		switch {
+		case n == 1 && (v.mode == "goaway" && done == 1 || v.mode == "goawayLater" && done == 2):
+			g := make([]byte, 8) // last stream id: the one before this; error NO_ERROR, so a graceful close
+			binary.BigEndian.PutUint32(g, sid-2)
+			if sid < 3 {
+				binary.BigEndian.PutUint32(g, 0)
+			}
+			h2Frame(c, 7, 0, 0, g)
+		case n == 1 && v.mode == "refused" && done == 1:
+			h2Frame(c, 3, 0, sid, []byte{0, 0, 0, 7}) // RST_STREAM REFUSED_STREAM
+		default:
+			// HPACK: :status 200 (static index 8), and content-type (index 31) as a literal not indexed
+			h2Frame(c, 1, 4, sid, append([]byte{0x88, 0x0f, 0x10, 16}, "application/json"...))
+			h2Frame(c, 0, 1, sid, []byte(`{"id":"msg_01","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}`))
+		}
+	}
+}
+
+// #527: Go's HTTP/2 transport sends a request the vendor never processed again, rewinding its body through GetBody: a
+// GOAWAY whose last stream id is lower than its stream's, or RST_STREAM REFUSED_STREAM. keys keeps a streaming
+// request's body until the reply head, so the retry gets its answer, billed from its usage. Another request's body is
+// gone once sent, so as not to hold the agent's slot until the vendor is done: it gets 502 KEYS_UPSTREAM{unreachable},
+// whose next is retry, and is billed nothing. Before, both got the 502, billed the whole reservation.
+func TestRefusedStreamRetried(t *testing.T) {
+	ts := httptest.NewTLSServer(http.NotFoundHandler()) // for its certificate and the pool that trusts it
+	cert, pool := ts.TLS.Certificates[0], ts.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	ts.Close()
+	p := models["anthropic"]["claude-opus-5-5"]
+	for _, c := range []struct {
+		mode   string
+		stream bool
+	}{{"goaway", true}, {"goawayLater", true}, {"refused", true}, {"goaway", false}, {"refused", false}} {
+		t.Run(fmt.Sprintf("%s stream=%v", c.mode, c.stream), func(t *testing.T) {
+			mode := c.mode
+			body := fmt.Sprintf(`{"model":"claude-opus-5-5","max_tokens":128000,"stream":%v,"messages":[{"role":"user","content":"hi"}]}`, c.stream)
+			ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			v := &h2Vendor{mode: mode}
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go v.serve(c)
+				}
+			}()
+			tr := http.DefaultTransport.(*http.Transport).Clone() // as dial.Transport: HTTP/2 when the vendor offers it
+			tr.Proxy, tr.TLSClientConfig = nil, &tls.Config{RootCAs: pool}
+			defer tr.CloseIdleConnections()
+			f := newFixture(t, nil)
+			u := "https://" + ln.Addr().String()
+			f.s.Transport, f.s.Upstream = tr, map[string]string{"anthropic": u, "openai": u}
+			if mode == "goawayLater" {
+				if resp, b := f.do(t, "POST", "/anthropic/v1/messages", body); resp.StatusCode != 200 {
+					t.Fatalf("the first request: %d %s", resp.StatusCode, b)
+				}
+			}
+			resp, b := f.do(t, "POST", "/anthropic/v1/messages", body)
+			var spent []int64
+			rows, err := f.s.Ledger.db.Query(`SELECT coalesce(spent, -1) FROM spend ORDER BY at`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var n int64
+				rows.Scan(&n)
+				spent = append(spent, n)
+			}
+			rows.Close()
+			status, want := 200, p.cost(usage{in: 10, out: 5})
+			if !c.stream {
+				status, want = 502, 0
+			}
+			if resp.StatusCode != status || len(spent) == 0 || spent[len(spent)-1] != want || c.stream && v.reqs.Load() < 2 ||
+				!c.stream && !strings.Contains(string(b), `"code":"KEYS_UPSTREAM"`) {
+				t.Fatalf("%d %.200s: billed %v, want %d %d last; the vendor got %d requests on %d connections", resp.StatusCode, b, spent,
+					status, want, v.reqs.Load(), v.conns.Load())
+			}
+		})
 	}
 }
