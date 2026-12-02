@@ -30,19 +30,19 @@ func openDB(t *testing.T) *sql.DB {
 func TestNeverReused(t *testing.T) {
 	db := openDB(t)
 	now := time.Now()
-	a, _ := Add(db, "a", now)
-	b, _ := Add(db, "b", now)
+	a, _ := Add(db, "a", 0, now)
+	b, _ := Add(db, "b", 0, now)
 	if a.N != 1 || b.N != 2 || b.UID() != 70002 || b.SubID() != 0x70020000 {
 		t.Fatalf("a %+v b %+v", a, b)
 	}
-	if again, err := Add(db, "b", now); err != nil || again != b {
+	if again, err := Add(db, "b", 0, now); err != nil || again != b {
 		t.Fatalf("re-adding an active agent: %+v %v", again, err)
 	}
 	if _, err := Retire(db, "b", now, nil); err != nil {
 		t.Fatal(err)
 	}
-	c, _ := Add(db, "c", now)
-	b2, _ := Add(db, "b", now)
+	c, _ := Add(db, "c", 0, now)
+	b2, _ := Add(db, "b", 0, now)
 	if c.N != 3 || b2.N != 4 || c.UID() == b.UID() || c.SubID() == b.SubID() {
 		t.Fatalf("after removing b: c %+v, b again %+v", c, b2)
 	}
@@ -80,7 +80,7 @@ func TestFull(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO ids(kind, n, name, state, created_at) VALUES('agent', 999, 'last', 'retired', 0)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Add(db, "x", time.Now()); err != ErrFull {
+	if _, err := Add(db, "x", 0, time.Now()); err != ErrFull {
 		t.Fatalf("past N=999: %v", err)
 	}
 	for _, n := range []string{"", "A", "1a", "ag_x", strings.Repeat("a", 30), "a/b", "a\n"} {
@@ -89,7 +89,7 @@ func TestFull(t *testing.T) {
 		}
 	}
 	for _, n := range []string{"common", "service", "app-", "app-1"} {
-		if _, err := Add(db, n, time.Now()); err == nil || !Reserved(n) {
+		if _, err := Add(db, n, 0, time.Now()); err == nil || !Reserved(n) {
 			t.Errorf("Add(%q) of a reserved egress list name: %v", n, err)
 		}
 	}
@@ -131,6 +131,58 @@ func TestRenderSubids(t *testing.T) {
 	}
 	if _, err := RenderSubids([]byte("ok:2013265920:65536\nok2:1878982656:65536\n"), nil); err != nil {
 		t.Errorf("entries just outside the span: %v", err)
+	}
+	// #209: lines shadow reads differently (it takes 0-prefixed numbers as octal and a numeric owner as a uid, and
+	// count 0 or a wrapped count spans every id), and lines that reach the agent and app uids 70000-71999
+	for _, bad := range []string{"bob:016000200000:65536\n", "bob:0x70010000:65536\n", "bob:1:18446744073709551615\n", "bob:0:0\n",
+		"bob:4294967295:2\n", "bob:4294967296:1\n", "70001:100000:65536\n", "+70001:100000:65536\n", "071999:100000:65536\n",
+		"bob:70000:2000\n", "bob:70001:1\n", "bob:4000:66001\n", "bob:71999:1\n"} {
+		if _, err := RenderSubids([]byte(bad), nil); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if _, err := RenderSubids([]byte("a:4000:66000\nb:72000:28000\n69999:100000:65536\n72000:100000:65536\nc:4294901760:65536\n"), nil); err != nil {
+		t.Errorf("entries just outside the uid band, and one that ends at 2^32: %v", err)
+	}
+}
+
+// #209: EnsureStore checks that the uid and gid 70000+N are free, or ag-<name>'s, before it chowns anything to them.
+// uid 0 stands in for a taken uid: it is root on every box.
+func TestEnsureStoreChecksIDsFirst(t *testing.T) {
+	err := EnsureStore(Agent{N: -UIDBase, Name: "x", Active: true}, 0)
+	if err == nil || err.Error() != "accounts: uid 0 belongs to root, not ag-x" {
+		t.Fatalf("EnsureStore with a taken uid: %v", err)
+	}
+}
+
+// #209: agent.add's diskBytes is kept with the ids row, so a later run of the add or reconcile gives 1/N that limit
+// again; a rerun with another value replaces it, one with none keeps it. A new agent of the name starts with none.
+func TestDiskBytes(t *testing.T) {
+	db := openDB(t)
+	now := time.Now()
+	if a, err := Add(db, "a", 64<<20, now); err != nil || a.Disk != 64<<20 {
+		t.Fatalf("add with a limit: %+v %v", a, err)
+	}
+	if a, err := Add(db, "a", 0, now); err != nil || a.N != 1 || a.Disk != 64<<20 {
+		t.Fatalf("a rerun with no limit: %+v %v", a, err)
+	}
+	if a, err := Add(db, "a", 128<<20, now); err != nil || a.Disk != 128<<20 {
+		t.Fatalf("a rerun with another limit: %+v %v", a, err)
+	}
+	if a, err := Lookup(db, "a"); err != nil || a.Disk != 128<<20 {
+		t.Fatalf("lookup: %+v %v", a, err)
+	}
+	Add(db, "b", 0, now)
+	Retire(db, "a", now, nil)
+	if a, err := Add(db, "a", 0, now); err != nil || a.N != 3 || a.Disk != 0 {
+		t.Fatalf("a new agent of a removed agent's name: %+v %v", a, err)
+	}
+	all, err := List(db)
+	if err != nil || len(all) != 3 || all[0].Disk != 128<<20 || all[1].Disk != 0 || all[2].Disk != 0 {
+		t.Fatalf("list: %+v %v", all, err)
+	}
+	if _, err := db.Exec(`INSERT INTO agent_disk(n, bytes) VALUES(2, 0)`); err == nil {
+		t.Error("a 0-byte limit was stored")
 	}
 }
 

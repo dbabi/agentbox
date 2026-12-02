@@ -118,6 +118,38 @@ func TestParseNested(t *testing.T) {
 	}
 }
 
+// #209: Verify finds every subvolume below data/ (258 here) that 2/0 doesn't count, from `btrfs subvolume list` as
+// btrfs-progs 6.17.1 prints it: a snapshot or workspace through its 1/N counts, and so does an archive straight under
+// 2/0; one nested deeper with no parent, or a leftover whose 1/N lost its own parent, does not. state/ (259) is not
+// below data/.
+func TestOutside(t *testing.T) {
+	const list = "ID 256 gen 40 top level 5 path @\nID 257 gen 41 top level 5 path @var_lib_agentbox\n" +
+		"ID 258 gen 42 top level 5 path @var_lib_agentbox_data\nID 259 gen 43 top level 257 path @var_lib_agentbox/state\n" +
+		"ID 260 gen 44 top level 258 path @var_lib_agentbox_data/workspaces/a\n" +
+		"ID 261 gen 45 top level 258 path @var_lib_agentbox_data/agents/a/snapshots/snap 1\n" +
+		"ID 262 gen 46 top level 260 path @var_lib_agentbox_data/workspaces/a/nested\n" +
+		"ID 263 gen 47 top level 258 path @var_lib_agentbox_data/archive/agent-2/workspace\n" +
+		"ID 264 gen 48 top level 258 path @var_lib_agentbox_data/workspaces/b.undo-s\n"
+	svs, err := parseList(list)
+	if err != nil || len(svs) != 9 || svs[5].path != "@var_lib_agentbox_data/agents/a/snapshots/snap 1" || svs[5].parent != "258" {
+		t.Fatalf("parseList: %+v %v", svs, err)
+	}
+	qs := map[string]Qgroup{"0/258": {Parents: []string{"2/0"}}, "0/259": {}, "0/260": {Parents: []string{"1/1"}},
+		"0/261": {Parents: []string{"1/1"}}, "0/262": {}, "0/263": {Parents: []string{"2/0"}}, "0/264": {Parents: []string{"1/3"}},
+		"1/1": {Parents: []string{"2/0"}}, "1/3": {}}
+	if got := outside(svs, qs, "258"); len(got) != 2 || got[0].id != "262" || got[1].id != "264" {
+		t.Errorf("outside 2/0: %+v", got)
+	}
+	for _, bad := range []string{"ID 260 gen 44 level 258 path x\n", "ID x top level 5 path y\n", "ID 260 gen 44 top level 258\n", "garbage\n"} {
+		if _, err := parseList(bad); err == nil {
+			t.Errorf("parseList accepted %q", bad)
+		}
+	}
+	if svs, err := parseList(""); err != nil || len(svs) != 0 {
+		t.Errorf("empty list: %+v %v", svs, err)
+	}
+}
+
 func TestParseUUID(t *testing.T) {
 	const s = "Label: none  uuid: 3f1c2a9e-5b7d-4e8a-9c0f-1a2b3c4d5e6f\n\tTotal devices 1 FS bytes used 2.10GiB\n"
 	if u, err := parseUUID(s); err != nil || u != "3f1c2a9e-5b7d-4e8a-9c0f-1a2b3c4d5e6f" {

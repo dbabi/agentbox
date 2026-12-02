@@ -370,7 +370,7 @@ func TestIdsAccounts(t *testing.T) {
 		t.Fatal("an agent with no ids row has an account")
 	}
 	now := time.Now()
-	if _, err := accounts.Add(db, "gt", now); err != nil {
+	if _, err := accounts.Add(db, "gt", 0, now); err != nil {
 		t.Fatal(err)
 	}
 	a, err := ia.Lookup("gt")
@@ -384,7 +384,7 @@ func TestIdsAccounts(t *testing.T) {
 	if _, err := ia.Lookup("gt"); err == nil {
 		t.Fatal("a retired agent still has an account")
 	}
-	accounts.Add(db, "gt", now)
+	accounts.Add(db, "gt", 0, now)
 	if a, err := ia.Lookup("gt"); err != nil || a.UID != 70002 {
 		t.Fatalf("re-added gt = %+v, %v; want uid 70002", a, err)
 	}

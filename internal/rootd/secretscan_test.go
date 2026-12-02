@@ -127,7 +127,7 @@ func (l *lookups) Lookup(a string) (Account, error) {
 // INTENT changes no list and says so in a failed RESULT.
 func TestEgressGrantRefused(t *testing.T) {
 	r := newRig(t)
-	if _, err := accounts.Add(r.db, "claude", time.Now()); err != nil {
+	if _, err := accounts.Add(r.db, "claude", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	gh := secrets.Hit{Path: "notes/token.txt", Rule: "github-pat", Line: 3}
@@ -217,7 +217,7 @@ func TestEgressGrantRefused(t *testing.T) {
 // is keyed by the workspace subject, so a new agent of the same name (another N) starts with none.
 func TestSecretScanCanaries(t *testing.T) {
 	r := newRig(t)
-	if _, err := accounts.Add(r.db, "claude", time.Now()); err != nil {
+	if _, err := accounts.Add(r.db, "claude", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	ws := t.TempDir()
@@ -287,7 +287,7 @@ func TestSecretScanCanaries(t *testing.T) {
 // nothing and a failed scan neither, and the agent's acks stand, so its next task starts without a scan.
 func TestEgressGrantBrokerList(t *testing.T) {
 	r := newRig(t)
-	if _, err := accounts.Add(r.db, "claude", time.Now()); err != nil {
+	if _, err := accounts.Add(r.db, "claude", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	hits := []secrets.Hit{{Path: "notes/token.txt", Rule: "github-pat", Line: 3}, {Path: "debug.env", Rule: "anthropic-api-key", Line: 1}}

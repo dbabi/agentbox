@@ -21,9 +21,10 @@ import (
 )
 
 // agentOp is the admin ops agent.add{name, diskBytes?} and agent.remove{name} (§4.1), checked against their registry
-// schema, then INTENT, its ACK, the effect, RESULT (§9). add commits the ids row first, then the stores in qgroup 1/N,
-// then the OS half; remove refuses NESTED_SUBVOLUME before anything, then retires the row and the OS half tears the
-// account down and archives its subvolumes. A failure after the row leaves it for the next run or reconcile to repair.
+// schema, then INTENT, its ACK, the effect, RESULT (§9). add commits the ids row first, with diskBytes, then the stores
+// in qgroup 1/N, then the OS half; remove refuses NESTED_SUBVOLUME before anything, then retires the row and the OS half
+// tears the account down and archives its subvolumes. A failure after the row leaves it for the next run or reconcile
+// to repair, with the limit the add asked for (#209); a remove can't run again, so its failure says what redoes it.
 // Nothing keyed by the name reaches a new agent of that name (#363): the retire's transaction drops the agent's remotes
 // rows and denies its open asks, its list and go.private patterns move into its archive, and agentbox-git moves its
 // repos once the OS half has stopped its tasks. An add of a removed agent's name first clears what a failed or cut
@@ -68,8 +69,8 @@ func (s *server) agentOp(r request) reply {
 	var err error
 	if r.Op == "agent.add" {
 		if err = s.leftovers(name); err == nil {
-			if a, err = accounts.Add(s.db, name, time.Now()); err == nil {
-				if err = s.store(a, limit); err == nil {
+			if a, err = accounts.Add(s.db, name, limit, time.Now()); err == nil {
+				if err = s.store(a, a.Disk); err == nil {
 					err = s.applyOS()
 				}
 			}
@@ -82,6 +83,10 @@ func (s *server) agentOp(r request) reply {
 		}
 		lerr := s.archiveLists(a)
 		oerr := s.applyOS()
+		if oerr != nil {
+			oerr = fmt.Errorf("%v; the agent is retired, so agent remove can't retry the teardown: systemctl start %s, any later agent add or remove, or a reboot redoes it",
+				oerr, accounts.Unit)
+		}
 		err = errors.Join(lerr, oerr, s.gitRetire(a)) // the repos move once the OS half has killed the agent's tasks
 	}
 	if err == nil {

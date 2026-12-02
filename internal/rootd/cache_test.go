@@ -38,7 +38,7 @@ func newCacheFix(t *testing.T) *cacheFix {
 	}
 	t.Cleanup(func() { db.Close() })
 	for _, n := range []string{"ga", "gb", "gc"} {
-		if _, err := accounts.Add(db, n, time.Now()); err != nil {
+		if _, err := accounts.Add(db, n, 0, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -154,7 +154,7 @@ func TestBudgetSet(t *testing.T) {
 	if t1 := time.Now().UnixMilli(); sh.At < t0 || sh.At > t1 {
 		t.Fatalf("split at %d, want the budget.set's time, %d to %d", sh.At, t0, t1)
 	}
-	accounts.Add(x.s.db, "gd", time.Now())
+	accounts.Add(x.s.db, "gd", 0, time.Now())
 	t0 = time.Now().UnixMilli()
 	x.s.refreshShares()
 	if sh, _ = budgets.ReadShares(x.s.cfg.Shares); sh.Agents["gb"] != 150 || sh.Agents["gd"] != 150 || sh.Agents["ga"] != 700 || sh.At < t0 {

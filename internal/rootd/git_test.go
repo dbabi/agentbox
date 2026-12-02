@@ -98,7 +98,7 @@ func newGitRig(t *testing.T) *gitRig {
 		g.mu.Unlock()
 		return g.gitFn(m)
 	}
-	if _, err := accounts.Add(db, "claude", time.Now()); err != nil {
+	if _, err := accounts.Add(db, "claude", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	g.task, g.c = g.startTask(t)
@@ -775,7 +775,7 @@ func TestRemoteSet(t *testing.T) {
 	}
 	// two agents' remote.set calls for one new id race (F2.39): codex's lands while claude's asks GitHub, so claude's
 	// write must fail, and codex's row keep its own repo
-	if _, err := accounts.Add(g.s.db, "codex", time.Now()); err != nil {
+	if _, err := accounts.Add(g.s.db, "codex", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	raced := false

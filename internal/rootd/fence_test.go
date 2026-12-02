@@ -26,7 +26,7 @@ func TestQuotaFence(t *testing.T) {
 	}
 	defer db.Close()
 	cg := t.TempDir()
-	a, err := accounts.Add(db, "claude", time.Now())
+	a, err := accounts.Add(db, "claude", 0, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +121,58 @@ func TestQuotaFence(t *testing.T) {
 	s.fenced.Store(true) // rootd's start: the first consistent check thaws a freeze a dead rootd left
 	if f, _ := s.checkQuota(); f || frozen() != "0" {
 		t.Fatalf("start: fenced %v, freeze %q", f, frozen())
+	}
+}
+
+// #209: a check that reads the flag 0 ends the episode, also when a rescan rootd did not run cleared it, so the next
+// one alerts again. A flag that can't be read (quotas off) fences as a set one does: slices frozen, writing ops BUSY,
+// one ALERT; the rescan fails while quotas are off, so the fence holds until a check reads the flag 0.
+func TestQuotaFenceUnreadable(t *testing.T) {
+	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a, err := accounts.Add(db, "claude", 0, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cg := t.TempDir()
+	slice := filepath.Join(cg, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice")
+	if err := os.MkdirAll(slice, 0o755); err != nil || os.WriteFile(filepath.Join(slice, "cgroup.freeze"), []byte("0"), 0o644) != nil {
+		t.Fatal(err)
+	}
+	frozen := func() string { b, _ := os.ReadFile(filepath.Join(slice, "cgroup.freeze")); return string(b) }
+	flag, readErr := true, error(nil)
+	var alerts atomic.Int32
+	s := &server{db: db, cfg: Config{Tasks: TaskConfig{Cgroup: cg}, Alert: func(_, _ string) error { alerts.Add(1); return nil }},
+		audit:        func(map[string]any) error { return nil },
+		inconsistent: func() (bool, error) { return flag, readErr },
+		qrescan:      func() error { return errors.New("btrfs quota rescan: quota not enabled") }}
+	s.checkQuota()
+	flag = false // a rescan rootd did not run
+	if f, _ := s.checkQuota(); f || frozen() != "0" {
+		t.Fatalf("flag cleared: fenced %v, freeze %q", f, frozen())
+	}
+	flag = true
+	if s.checkQuota(); alerts.Load() != 2 {
+		t.Errorf("the next episode: %d alerts, want 2", alerts.Load())
+	}
+	flag = false
+	s.checkQuota()
+
+	readErr = errors.New("open /sys/fs/btrfs/x/qgroups/inconsistent: no such file or directory")
+	for i := 0; i < 2; i++ {
+		if f, err := s.checkQuota(); !f || err == nil || !s.fenced.Load() || frozen() != "1" || s.fenceDeny("file.write") == nil {
+			t.Fatalf("check %d with the flag unreadable: fenced %v %v, freeze %q", i, f, err, frozen())
+		}
+	}
+	if alerts.Load() != 3 {
+		t.Errorf("flag unreadable: %d alerts, want 3", alerts.Load())
+	}
+	readErr = nil // reconcile turned quotas back on
+	if f, err := s.checkQuota(); f || err != nil || s.fenced.Load() || frozen() != "0" {
+		t.Fatalf("readable and 0 again: fenced %v %v, freeze %q", f, err, frozen())
 	}
 }
 

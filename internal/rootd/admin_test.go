@@ -172,6 +172,60 @@ func TestAgentOps(t *testing.T) {
 	}
 }
 
+// #209: diskBytes is kept with the ids row. An add that fails after the row commits loses no limit: its rerun without
+// diskBytes still gives 1/N the one asked for, and a rerun with another value replaces it.
+func TestAgentDiskBytesKept(t *testing.T) {
+	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var limits []uint64
+	storeErr := errors.New("btrfs qgroup limit: no space left on device")
+	s := &server{db: db, audit: func(map[string]any) error { return nil },
+		store:   func(_ accounts.Agent, l uint64) error { limits = append(limits, l); return storeErr },
+		applyOS: func() error { return nil }}
+	call := func(args string) reply { return s.admin(request{Op: "agent.add", Args: json.RawMessage(args)}, peer{}) }
+	if rep := call(`{"name":"a","diskBytes":67108864}`); rep["ok"] != false {
+		t.Fatalf("an add whose store fails: %v", rep)
+	}
+	storeErr = nil
+	if rep := call(`{"name":"a"}`); rep["ok"] != true || fmt.Sprint(limits) != "[67108864 67108864]" {
+		t.Fatalf("the rerun: %v, store limits %v", rep, limits)
+	}
+	call(`{"name":"a","diskBytes":134217728}`)
+	call(`{"name":"a"}`)
+	if fmt.Sprint(limits[2:]) != "[134217728 134217728]" {
+		t.Fatalf("a rerun with another limit, then one with none: store limits %v", limits)
+	}
+}
+
+// #209: agent.remove retires the row before the OS half tears the account down, so a second remove finds no agent.
+// A teardown that fails says what does redo it.
+func TestAgentRemoveTeardownHint(t *testing.T) {
+	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	osErr := error(nil)
+	s := &server{db: db, audit: func(map[string]any) error { return nil },
+		store:   func(accounts.Agent, uint64) error { return nil },
+		nested:  func(string) ([]string, error) { return nil, nil },
+		applyOS: func() error { return osErr },
+		git:     func(map[string]any, time.Duration) (map[string]any, error) { return map[string]any{"ok": true}, nil }}
+	call := func(op string) reply { return s.admin(request{Op: op, Args: json.RawMessage(`{"name":"a"}`)}, peer{}) }
+	call("agent.add")
+	osErr = errors.New("systemctl start agentbox-accounts.service: exit status 1")
+	hint := "agent remove can't retry the teardown: systemctl start agentbox-accounts.service, any later agent add or remove, or a reboot redoes it"
+	if rep := call("agent.remove"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), hint) {
+		t.Fatalf("a failed teardown: %v", rep)
+	}
+	if rep := call("agent.remove"); rep["ok"] != false || rep["error"] != accounts.ErrNotFound.Error() {
+		t.Fatalf("a second remove: %v", rep)
+	}
+}
+
 // go.private.set is audited like an egress edit; a bad pattern is refused before any INTENT.
 func TestGoPrivateSet(t *testing.T) {
 	dir := t.TempDir()

@@ -119,7 +119,8 @@ func fsSize(p string) (uint64, error) {
 }
 
 // Ensure brings quotas to the §4.1 state, idempotently: agentbox-reconcile runs it on every boot, so a hand edit or
-// a lost limit comes back at the next one.
+// a lost limit comes back at the next one. Verify checks the result once accounts.Reconcile has put the agents'
+// subvolumes back in their qgroups too.
 func Ensure() error {
 	for _, p := range Fillable {
 		if err := ensureSubvol(p); err != nil {
@@ -166,7 +167,7 @@ func Ensure() error {
 			return err
 		}
 		if !qs[id].hasParent(Parent) {
-			if _, err := run("btrfs", "qgroup", "assign", id, Parent, Agentbox); err != nil {
+			if err := assign(id, Parent); err != nil {
 				return err
 			}
 		}
@@ -192,14 +193,28 @@ func Ensure() error {
 			return err
 		}
 	}
-	// an assign can leave the numbers inconsistent until the rescan it scheduled finishes; Refresh needs them right
-	if _, err := run("btrfs", "quota", "rescan", "-W", Agentbox); err != nil {
+	// an assign can leave the numbers inconsistent; Refresh needs them right
+	if err := Settle(); err != nil {
 		return err
 	}
-	if err := Refresh(); err != nil {
+	return Refresh()
+}
+
+// assign puts qgroup child in parent with no rescan. An assign of a subvolume that shares extents outside parent (a
+// snapshot, or any store once quotas come back) leaves qgroups inconsistent, and the rescan an assign schedules itself
+// fails while another one runs, so the caller runs Settle once after its last assign.
+func assign(child, parent string) error {
+	_, err := run("btrfs", "qgroup", "assign", "--no-rescan", child, parent, Agentbox)
+	return err
+}
+
+// Settle rescans once qgroups read inconsistent, and waits for it.
+func Settle() error {
+	bad, err := Inconsistent()
+	if err != nil || !bad {
 		return err
 	}
-	return Verify()
+	return Rescan()
 }
 
 // Refresh moves 2/0's limit to ParentLimit when it is above Bound (usage outside 2/0 grew into the reserve) or more
@@ -267,6 +282,23 @@ func Verify() error {
 			return fmt.Errorf("quota: %s (%s) is not under %s", p, id, Parent)
 		}
 	}
+	// every subvolume below data/ counts in 2/0, through its 1/N or straight: one that doesn't escapes the reserve
+	list, err := run("btrfs", "subvolume", "list", Data)
+	if err != nil {
+		return err
+	}
+	svs, err := parseList(string(list))
+	if err != nil {
+		return err
+	}
+	data, err := rootID(Data)
+	if err != nil {
+		return err
+	}
+	if out := outside(svs, qs, strings.TrimPrefix(data, "0/")); len(out) > 0 {
+		return fmt.Errorf("quota: subvolume %s (0/%s) below %s is not under %s, so it escapes the reserve: delete it, or assign it to %s",
+			out[0].path, out[0].id, Data, Parent, Parent)
+	}
 	for _, p := range []string{Agentbox, "/"} {
 		id, err := rootID(p)
 		if err != nil {
@@ -306,6 +338,73 @@ func (q Qgroup) hasParent(p string) bool {
 		}
 	}
 	return false
+}
+
+// under reports whether qgroup id has p among its ancestors.
+func under(qs map[string]Qgroup, id, p string) bool {
+	seen := map[string]bool{id: true}
+	for todo := []string{id}; len(todo) > 0; todo = todo[1:] {
+		for _, v := range qs[todo[0]].Parents {
+			if v == p {
+				return true
+			}
+			if !seen[v] {
+				seen[v] = true
+				todo = append(todo, v)
+			}
+		}
+	}
+	return false
+}
+
+// subvol is one line of `btrfs subvolume list`, which lists every subvolume of the file system: its id, the id of the
+// subvolume that holds it (top level) and its path.
+type subvol struct{ id, parent, path string }
+
+// parseList reads `btrfs subvolume list` lines: "ID 267 gen 161 top level 261 path @var_lib_agentbox/cas".
+func parseList(s string) ([]subvol, error) {
+	var svs []subvol
+	for _, l := range strings.Split(s, "\n") {
+		if l == "" {
+			continue
+		}
+		head, path, _ := strings.Cut(l, " path ")
+		f := strings.Fields(head)
+		sv := subvol{path: path}
+		for i := 0; i+1 < len(f); i++ {
+			switch {
+			case f[i] == "ID":
+				sv.id = f[i+1]
+			case f[i] == "level" && i > 0 && f[i-1] == "top":
+				sv.parent = f[i+1]
+			}
+		}
+		if _, err := strconv.ParseUint(sv.id, 10, 64); err != nil || sv.parent == "" || path == "" {
+			return nil, fmt.Errorf("quota: subvolume list: %q", l)
+		}
+		svs = append(svs, sv)
+	}
+	return svs, nil
+}
+
+// outside lists the subvolumes of svs nested below subvolume root, at any depth, that 2/0 doesn't count.
+func outside(svs []subvol, qs map[string]Qgroup, root string) []subvol {
+	parent := map[string]string{}
+	for _, sv := range svs {
+		parent[sv.id] = sv.parent
+	}
+	var out []subvol
+	for _, sv := range svs {
+		for p, n := sv.parent, 0; p != "" && n <= len(svs); p, n = parent[p], n+1 {
+			if p == root {
+				if !under(qs, "0/"+sv.id, Parent) {
+					out = append(out, sv)
+				}
+				break
+			}
+		}
+	}
+	return out
 }
 
 // Show returns every qgroup with its limits and parents.
@@ -406,7 +505,8 @@ func AgentMax(size uint64) uint64 { return size / 4 }
 func AgentQgroup(n int) string { return "1/" + strconv.Itoa(n) }
 
 // EnsureAgent puts agent n's subvolumes in its own qgroup 1/N under 2/0 (§4.1), idempotently. limit 0 keeps the
-// limit 1/N already has, or sets AgentMax on a new one. Call it before the subvolumes hold data.
+// limit 1/N already has, or sets AgentMax on a new one. Call it before the subvolumes hold data, or run Settle after:
+// an assign of a subvolume that holds shared extents leaves qgroups inconsistent.
 func EnsureAgent(n int, limit uint64, subvols ...string) error {
 	q := AgentQgroup(n)
 	qs, err := Show()
@@ -418,12 +518,10 @@ func EnsureAgent(n int, limit uint64, subvols ...string) error {
 			return err
 		}
 	}
-	rescan := false
 	if !qs[q].hasParent(Parent) {
-		if _, err := run("btrfs", "qgroup", "assign", q, Parent, Agentbox); err != nil {
+		if err := assign(q, Parent); err != nil {
 			return err
 		}
-		rescan = true
 	}
 	for _, p := range subvols {
 		id, err := rootID(p)
@@ -431,10 +529,9 @@ func EnsureAgent(n int, limit uint64, subvols ...string) error {
 			return err
 		}
 		if !qs[id].hasParent(q) {
-			if _, err := run("btrfs", "qgroup", "assign", id, q, Agentbox); err != nil {
+			if err := assign(id, q); err != nil {
 				return err
 			}
-			rescan = true
 		}
 	}
 	if limit == 0 {
@@ -451,10 +548,31 @@ func EnsureAgent(n int, limit uint64, subvols ...string) error {
 			return err
 		}
 	}
-	if rescan {
-		_, err = run("btrfs", "quota", "rescan", "-W", Agentbox)
+	return nil
+}
+
+// EnsureParent puts each subvolume of subvols that 2/0 doesn't count straight under it, with no rescan (Settle): an
+// archived agent's, whose 1/N went with quotas (#209).
+func EnsureParent(subvols ...string) error {
+	if len(subvols) == 0 {
+		return nil
 	}
-	return err
+	qs, err := Show()
+	if err != nil {
+		return err
+	}
+	for _, p := range subvols {
+		id, err := rootID(p)
+		if err != nil {
+			return err
+		}
+		if !under(qs, id, Parent) {
+			if err := assign(id, Parent); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // LimitSubvol sets subvolume p's own exclusive limit, on its level-0 qgroup, unless it already has max (§4.1: an
