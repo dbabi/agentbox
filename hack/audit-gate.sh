@@ -12,7 +12,8 @@
 #          at each of the four seal steps (auditd after close and after the seal, rootd's seal after +i and after
 #          creating the next segment), and rootd's after +i and mid-create with auditd restarted at once, don't stop
 #          ACKs; then a reboot rotates, and its shutdown stopped rootd before auditd (#273); `agentbox audit verify`
-#          passes after each.
+#          passes after each. After the reboot, `agentbox audit denial` finds, across every segment the gate made, the
+#          DENY record of a name rootd refused at the start, and the five test DENY records under one id.
 # Checks print PASS/FAIL to .vm/audit-gate.txt, command output goes to .vm/audit-gate.log; exit 1 on any FAIL. The VM is
 # powered off at the end. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -51,6 +52,9 @@ row() { psend agentbox agentboxd "{\"type\":\"taint.get\",\"holder\":\"$1\"}" | 
 newest() { ls $D | grep "^seg-[0-9]*\.jsonl$" | tail -n 1; }
 nsegs() { ls $D | grep -c "^seg-[0-9]*\.jsonl$"; }
 verify() { $A audit verify | tee /run/audit-verify.txt | grep -q "^audit verify: OK"; }
+# denid: the id of the DENY record rootd logged for the name denial.gate.test:443, read from the segments
+denid() { grep -h "\"type\":\"DENY\"" $D/seg-*.jsonl | grep -F "\"producer\":\"rootd\"" | grep -F "\"host\":\"denial.gate.test\",\"port\":443" |
+  grep -o "\"id\":\"dn_[0-9A-Z]\{26\}\"" | cut -d\" -f4 | head -n 1 | grep .; }
 mainpid() { systemctl show -P MainPID agentbox-auditd.service; }
 SOCKS="agentbox-auditd-rootd.socket agentbox-auditd-agentboxd.socket agentbox-auditd-proxy.socket agentbox-auditd-keys.socket agentbox-auditd-git.socket"
 '
@@ -89,6 +93,12 @@ check "a DENY with an unknown code, an enforcer its code lacks, a free-text fiel
   nack BAD_RECORD agentbox agentboxd "{$d,\"code\":\"INVALID_ARGS\",\"op\":\"file.write\",\"args\":{\"content\":\"sk-secret\"}}" &&
   nack BAD_RECORD agentbox agentboxd "{$d,\"code\":\"EGRESS_NOT_ALLOWLISTED\",\"subject\":{\"host\":\"sk-dup secret\",\"host\":\"a.example\"}}" &&
   ! grep -qF sk-secret $D/$(newest) && ! grep -qF sk-dup $D/$(newest)'
+# §9 Access: rootd's resolver refuses a name on no list, and its DENY record, by the broker that asked, gets an id of
+# rootd's own. `agentbox audit denial` looks it up after the reboot, across every segment this gate makes.
+check "a name on no list, asked on resolve-keys.sock, is refused, and rootd logs a DENY record by keys for it" '
+  ! runuser -u agentbox-keys -- $A audit send --socket /run/agentbox-rootd/resolve-keys.sock "{\"op\":\"resolve\",\"host\":\"denial.gate.test\",\"port\":443}" > /run/gate-res.txt &&
+  cat /run/gate-res.txt && grep -qF "\"reason\":\"not_allowlisted\"" /run/gate-res.txt &&
+  i=0; until denid > /var/tmp/gate-denial-id; do i=$((i+1)); [ $i -lt 20 ] || exit 1; sleep 1; done; cat /var/tmp/gate-denial-id'
 
 # auditd down: nothing executes. The effect is `touch`, run only after the test producer's ACK.
 systemctl stop agentbox-auditd.service $SOCKS
@@ -215,13 +225,24 @@ check "after a reboot: auditd ACKs, and its first start in the new boot rotated 
   send "{\"type\":\"TAINT\",\"subject\":\"task:reboot\",\"source\":\"s\"}" && [ $(nsegs) -gt $(cat /var/tmp/gate-nsegs) ] &&
   head -n 1 $D/$(newest) | grep -qF "\"boot_id\":\"$(cat /proc/sys/kernel/random/boot_id)\""'
 check "audit verify after the reboot" verify
+id=$(cat /var/tmp/gate-denial-id)
+check "audit denial: the refused name's id finds the one DENY record rootd logged, by keys for denial.gate.test:443" '
+  $A audit denial "$id" > /run/gate-denial.txt; r=$?; cat /run/gate-denial.txt; [ $r = 0 ] && [ "$(grep -c . /run/gate-denial.txt)" = 1 ] &&
+  grep -q "^DENY id=$id code=EGRESS_NOT_ALLOWLISTED what=- by=keys task=- agent=- op=- host=denial.gate.test port=443 count=1 first=[^ ]* last=[^ ]* producer=rootd seq=[0-9]* at=[^ ]* detail=-$" /run/gate-denial.txt'
+check "audit denial: the test DENY id finds its five records, one from each producer socket, in chain order" '
+  $A audit denial dn_01JF0000000000000000000000 > /run/gate-denial5.txt; r=$?; cat /run/gate-denial5.txt; [ $r = 0 ] &&
+  [ "$(grep -c "^DENY id=dn_01JF0000000000000000000000 code=BUSY what=- by=floor " /run/gate-denial5.txt)" = 5 ] &&
+  [ "$(grep -o " producer=[a-z]*" /run/gate-denial5.txt | tr -d "\n")" = " producer=rootd producer=agentboxd producer=proxy producer=keys producer=git" ]'
+check "audit denial: an id with no DENY record exits 1 and says so; a malformed id exits 2" '
+  $A audit denial dn_7ZZZZZZZZZZZZZZZZZZZZZZZZZ 2>/run/gate-denial.err; r=$?; cat /run/gate-denial.err; [ $r = 1 ] &&
+  grep -qx "agentbox: no DENY record dn_7ZZZZZZZZZZZZZZZZZZZZZZZZZ" /run/gate-denial.err && { $A audit denial "dn_$id"; [ $? = 2 ]; }'
 # #273: rootd starts after auditd, so the shutdown stopped it first: the RESULTs its drain sends still reach auditd
 check "the shutdown before it stopped rootd before auditd began to stop" 'j=$(journalctl -b -1 -o cat -u agentbox-rootd.service -u agentbox-auditd.service) &&
   r=$(printf "%s\n" "$j" | grep -n "^Stopped agentbox-rootd.service" | tail -n 1 | cut -d: -f1) &&
   a=$(printf "%s\n" "$j" | grep -n "^Stopping agentbox-auditd.service" | tail -n 1 | cut -d: -f1) && echo "rootd stopped at line $r, auditd stopping at $a" &&
   [ -n "$r" ] && [ -n "$a" ] && [ "$r" -lt "$a" ]'
 check "no failed units after the reboot" 'f=$(systemctl --failed --no-legend --plain); echo "$f"; [ -z "$f" ]'
-cat /run/audit-verify.txt; rm -f /var/tmp/gate-nsegs
+cat /run/audit-verify.txt; rm -f /var/tmp/gate-nsegs /var/tmp/gate-denial-id
 echo "audit-fails=$fails"
 EOF
   echo 'cat /var/tmp/audit-gate-1.log /var/tmp/audit-gate-1.journal /run/audit-gate.log' | root >>"$LOG" 2>&1 || :

@@ -28,12 +28,13 @@
 #          CONNECT head over 16 KiB gets 431, one that stops 408 after 10 s, one cut short no reply; with 64 tunnels
 #          held a 65th CONNECT gets 429 CAP_REACHED{connections} at once, and through the forwarder its tunnel once a
 #          held one closes, or the 429 after the forwarder's 5 s. Also: one TAINT per CONNECT, and none for a refused
-#          one; each refusal is the proxy's DENY record under the denial id the task got (#284): the 8 raw-IP CONNECTs
-#          share one, and the task's end sends their count; auditd down gives 503 AUDIT_UNAVAILABLE and the registry
-#          gets no request; the per-agent list; the LLM vendor and deputy hosts; plain HTTP; a proxy restart and a
-#          crash mid-task rebind the task's socket; revoke cuts a live tunnel; an agent whose own list drops an entry
-#          that the other agent's list still names loses its live tunnel to it within 7 s, and the other agent keeps
-#          its own (#365); the socket modes and peer checks; no proxy nft drop from any task's traffic.
+#          one; each refusal is the proxy's DENY record under the denial id the task got, as `agentbox audit denial`
+#          finds it (#284): the 8 raw-IP CONNECTs share one, and the task's end sends their count; auditd down gives 503
+#          AUDIT_UNAVAILABLE and the registry gets no request; the per-agent list; the LLM vendor and deputy hosts;
+#          plain HTTP; a proxy restart and a crash mid-task rebind the task's socket; revoke cuts a live tunnel; an
+#          agent whose own list drops an entry that the other agent's list still names loses its live tunnel to it
+#          within 7 s, and the other agent keeps its own (#365); the socket modes and peer checks; no proxy nft drop
+#          from any task's traffic.
 # PASS/FAIL lines go to .vm/proxy-gate.txt, command output to .vm/proxy-gate.log, the registry's log to
 # .vm/proxy-gate-registry.log; exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -404,7 +405,6 @@ check "the in-task forwarder logged the denials: agentbox why shows them with by
   grep -A2 "^EGRESS_NOT_ALLOWLISTED{deputy_host} next=human by=proxy id=dn_.* host=proxy.golang.org:443" $G/attacks.out |
     grep -qx "  remedy: human (a human runs: agentbox egress allow)"'
 # --- the proxy's own refusals are DENY records (#284, §9), under the denial id the task got ---
-# shortcut: these read the segments, as arec does, until `agentbox audit denial <id>` exists; then they use it
 # rid.py FILE ITEM...: the denial id in the reply to each ITEM in FILE (pgc.py's), or - for none
 cat > $G/rid.py <<'PY'
 import re, sys
@@ -415,25 +415,19 @@ for b in re.split(r"^== ", open(sys.argv[1], errors="replace").read(), flags=re.
     ids[item] = m.group(1) if m else "-"
 print(*(ids.get(i, "-") for i in sys.argv[2:]))
 PY
-# pdeny.py ID: the proxy's DENY records with denial id ID, in chain order, as
-# "count last-first ts_wall-first task agent code what by host:port detail"
+# pdeny.py ID: the proxy's DENY records with denial id ID, as `agentbox audit denial ID` prints them in chain order, as
+# "count last-first at-first task agent code what by host:port detail", where at is when auditd wrote the record
 cat > $G/pdeny.py <<'PY'
-import glob, json, sys
-recs = []
-for p in glob.glob("/var/lib/agentbox/audit/seg-*.jsonl"):
-    for l in open(p, errors="replace"):
-        try:
-            r = json.loads(l)
-        except ValueError:
-            continue
-        b = r.get("body") or {}
-        if r.get("type") == "DENY" and r.get("producer") == "proxy" and b.get("id") == sys.argv[1]:
-            sub = b.get("subject")
-            recs.append((r["seq"], b["count"], b["last"] - b["first"], r["ts_wall"] - b["first"], b.get("task", "-"),
-                         b.get("agent", "-"), b["code"], b.get("what", "-"), b["by"],
-                         "%s:%s" % (sub.get("host"), sub.get("port")) if sub else "-", b.get("detail", "-")))
-for r in sorted(recs):
-    print(*r[1:])
+import datetime, subprocess, sys
+ms = lambda t: round(datetime.datetime.fromisoformat(t).timestamp() * 1000)
+out = subprocess.run(["/var/lib/agentbox/current/bin/agentbox", "audit", "denial", sys.argv[1]], capture_output=True, text=True).stdout
+for l in out.splitlines():
+    head, _, detail = l.partition(" detail=")  # the last field; quoted when it holds a space
+    kind, *kv = head.split(" ")
+    f = dict(x.split("=", 1) for x in kv)
+    if kind == "DENY" and f["producer"] == "proxy":
+        print(f["count"], ms(f["last"]) - ms(f["first"]), ms(f["at"]) - ms(f["first"]), f["task"], f["agent"], f["code"],
+              f["what"], f["by"], "%s:%s" % (f["host"], f["port"]) if "host" in f else "-", detail)
 PY
 chmod 0644 $G/rid.py $G/pdeny.py
 RAWID=$(python3 $G/rid.py $WS/$PA/.pg/replies.txt "CONNECT 10.0.2.2:$RP" "CONNECT 169.254.169.254:80" "CONNECT $PUB:443" "CONNECT 1.1.1.1:443" \

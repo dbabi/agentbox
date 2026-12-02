@@ -939,6 +939,11 @@ It decides when a task's actions need a human signature.
 
 Built today: auditd with one socket per producer, sequence-named segments, the hash chain, taint epochs, disk-full mode and rootd's sealing (`chattr +a`, then `+i`).
 `agentbox audit verify` checks the chain.
+`agentbox audit denial <id>`, run as root on the box, looks up a refusal by the denial id the task got with it.
+It reads the log as `audit verify` does, and prints each record of that refusal on one line: its code, the service that refused, the task, the count, the times and the details.
+A value with spaces, quotes or control characters is quoted, with those characters escaped.
+When the task's refusals passed the cap of 500 records, it also prints the record that counts the rest.
+It exits 1 when the log holds no record of the id.
 Installer logs persist under `/var/log`, with no password hash.
 The `os` commands and `fwcheck` print alerts that start with `agentbox: ALERT:`, and send each one to ntfy with fixed text.
 The printed line keeps the details. When `os health` runs from its timer, it lands in the journal.
