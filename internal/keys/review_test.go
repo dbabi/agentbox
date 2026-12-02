@@ -140,13 +140,17 @@ func TestJSONCaps(t *testing.T) {
 // broker.ReadBody's io.ReadAll makes them.
 func TestBodyCapMemory(t *testing.T) {
 	f := newFixture(t, sseReply(stream...))
+	// the bomb: a sync-flushed MiB of zeros decodes the same after any run of zeros, so it repeats; keys stops at
+	// MaxBody, long before where the member's end would be
 	var bomb bytes.Buffer
 	z, _ := gzip.NewWriterLevel(&bomb, gzip.BestSpeed)
 	zero := make([]byte, 1<<20)
-	for range 8 * MaxBody >> 20 {
-		z.Write(zero)
-	}
-	z.Close()
+	z.Write(zero)
+	z.Flush()
+	n := bomb.Len()
+	z.Write(zero)
+	z.Flush()
+	bomb.Write(bytes.Repeat(bytes.Clone(bomb.Bytes()[n:]), 8*MaxBody>>20-2))
 	for _, c := range []struct {
 		what, hdr string
 		body      io.Reader
