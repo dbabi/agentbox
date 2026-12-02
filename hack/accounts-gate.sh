@@ -19,7 +19,13 @@
 #          old one stays tainted. An agent add that a rootd restart catches in its agentbox-accounts.service start
 #          (held 20 s) finishes, with an executed RESULT, and a request during that drain is refused "stopping" at once
 #          (#273). An agent removed while its user manager runs ExecStartPre (held 30 s) leaves no failed user@ unit
-#          (#276). A foreign /etc/subuid entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the same accounts and nothing failed.
+#          (#276). #209: a removal archives the workspace's undo leftover too, and a half-made agent's root-owned
+#          stores, in its 1/N or in none, so a new agent of the name gets new ones; a later accounts run leaves the new
+#          agent's linger file alone. With quotas turned off rootd fences and alerts once; reconcile turns them back on
+#          and puts the stores, snapshots and undo leftovers back in 1/N with the limit the add asked for, and the
+#          archives straight under 2/0; a subvolume in data/ that 2/0 doesn't count stops reconcile. A foreign
+#          /etc/subuid entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the same
+#          accounts and nothing failed.
 # PASS/FAIL lines go to .vm/accounts-gate.txt, command output to .vm/accounts-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -141,6 +147,8 @@ NB=$(f n); UB=$((70000 + NB)); BB=$((0x70000000 + NB * 65536))
 EG=$M/control/egress GD=$M/git
 install -d -m 0755 $EG # rootd makes it at the first egress edit, and this box has had none
 printf 'pypi.org:443\n' > $EG/$QB.list && printf 'corp.example/*\n' > $EG/$QB.goprivate && install -d -o agentbox-git -g agentbox-git -m 0700 $GD/$QB $GD/$QB/app.git
+# #209: an undo leftover beside $QB's workspace, as a rootd that died mid-undo leaves one (in 1/N)
+btrfs subvolume snapshot -i 1/$NB $D/workspaces/$QB $D/workspaces/$QB.undo-gate >/dev/null
 check "agent remove $QB (the newest): ok, retired" 'ag remove --name $QB && [ "$(f active)" = False ]'
 check "  ... ag-$QB, its group, sub-ids, linger, drop-ins and processes are gone" '! getent passwd ag-$QB && ! getent group ag-$QB &&
   ! grep -q "^ag-$QB:" /etc/subuid /etc/subgid && [ ! -e /var/lib/systemd/linger/ag-$QB ] && [ ! -e /etc/systemd/system/user@$UB.service.d ] &&
@@ -152,6 +160,8 @@ check "  ... its ids row stays, retired" 'python3 -c "import sqlite3,sys; c=sqli
 check "  ... its list and go.private patterns moved to data/archive/agent-$NB/egress, and agentbox-git moved git/$QB to git/.retired/$QB#$NB" '
   [ ! -e $EG/$QB.list ] && [ ! -e $EG/$QB.goprivate ] && grep -qx pypi.org:443 $D/archive/agent-$NB/egress/$QB.list &&
   grep -qx "corp.example/\*" $D/archive/agent-$NB/egress/$QB.goprivate && [ ! -e $GD/$QB ] && [ -d "$GD/.retired/$QB#$NB/app.git" ]'
+check "  ... and its workspace's undo leftover moved there too, still in 1/$NB (#209)" '[ ! -e $D/workspaces/$QB.undo-gate ] &&
+  [ "$(stat -c "%i %u" $D/archive/agent-$NB/$QB.undo-gate)" = "256 $UB" ] && qg "$(qid $D/archive/agent-$NB/$QB.undo-gate)" parents | tr , "\n" | grep -qx 1/$NB'
 printf 'pypi.org:443\n' > $EG/$QB.list # what a removal cut short after the retire leaves
 check "agent add $QC after removing $QB: a new N, so neither the uid nor the sub-id range is reused" 'ag add --name $QC && NC=$(f n) &&
   [ $NC = $((NB + 1)) ] && [ "$(f uid)" = $((70000 + NC)) ] && [ "$(st ag-$QC)" = "ag-$QC:$((0x70000000 + NC * 65536)):65536" ] &&
@@ -160,6 +170,9 @@ NC=$(f n)
 check "agent add $QB again: its name comes back with a new N, not $NB" 'ag add --name $QB && [ "$(f n)" = $((NC + 1)) ] && [ "$(id -u ag-$QB)" != $UB ]'
 check "  ... and with no list or repos of the old $QB: the add deleted the leftover list, and logged it" '[ ! -e $EG/$QB.list ] && [ ! -e $GD/$QB ] &&
   journalctl -b -u agentbox-rootd -o cat | grep -qF "agent.add $QB: deleted $EG/$QB.list, which the removal of agent $NB left"'
+LI=$(stat -c %i /var/lib/systemd/linger/ag-$QB)
+check "  ... a later accounts run keeps the new $QB's linger file: the removed $QB's teardown leaves it alone (#209)" '
+  systemctl start agentbox-accounts.service && [ "$(stat -c %i /var/lib/systemd/linger/ag-$QB)" = "$LI" ]'
 btrfs subvolume create $D/workspaces/$QC/nested >/dev/null
 check "a nested subvolume in $QC's workspace: agent remove is refused NESTED_SUBVOLUME" '! ag remove --name $QC && grep -q "\"code\":\"NESTED_SUBVOLUME\"" /run/ag.json && grep -q "\"tainted\":true" /run/ag.json'
 check "  ... $QC is untouched: user, workspace and the nested subvolume remain" 'getent passwd ag-$QC && [ -d $D/workspaces/$QC/nested ]'
@@ -171,6 +184,40 @@ NC2=$(f n)
 check "  ... its workspace subject workspace:$QC#$NC2 starts clean, while workspace:$QC#$NC stays tainted" '
   [ -z "$(taint "workspace:$QC#$NC2")" ] && [ "$(taint "workspace:$QC#$NC")" = 1 ] && [ -z "$(taint "workspace:$QC")" ]'
 ag remove --name $QC >/dev/null
+# #209: an add cut before the chown leaves root-owned stores, in its 1/N or (cut before the assign) in none; a removal
+# archives them all the same
+QF=qf$X
+check "agent add $QF, its stores then made root's and its workspace taken out of 1/N, as such an add leaves them" 'ag add --name $QF &&
+  chown 0:0 $D/workspaces/$QF $D/agents/$QF/storage $D/agents/$QF/session-home && btrfs qgroup remove "$(qid $D/workspaces/$QF)" 1/$(f n) $M'
+NF=$(f n)
+check "  ... agent remove $QF moves them to data/archive/agent-$NF" 'ag remove --name $QF && a=$D/archive/agent-$NF &&
+  [ "$(stat -c "%i %u" $a/workspace $a/agent/storage $a/agent/session-home)" = "$(printf "256 0\n256 0\n256 0")" ] &&
+  [ ! -e $D/workspaces/$QF ] && [ ! -e $D/agents/$QF ] && qg "$(qid $a/agent/storage)" parents | tr , "\n" | grep -qx 1/$NF'
+check "  ... and agent add $QF again makes it new stores, in its new 1/N alone" 'ag add --name $QF && n=$(f n) && [ $n -gt $NF ] &&
+  [ "$(qg "$(qid $D/workspaces/$QF)" parents)" = 1/$n ] && [ "$(stat -c %u $D/workspaces/$QF)" = $((70000 + n)) ]'
+# #209: quotas lost, then turned back on by reconcile. $QA first gets a workspace snapshot and an undo leftover, made
+# as rootd makes them (in 1/N)
+SN=$D/agents/$QA/snapshots
+install -d -m 0700 $SN && btrfs subvolume snapshot -r -i 1/$NA $W $SN/gate >/dev/null && btrfs subvolume snapshot -i 1/$NA $W $W.undo-gate >/dev/null
+t0=$(date +%s)
+btrfs quota disable $M
+check "quotas off: rootd's quota check fences, as for a set flag: $QA's slice frozen, one ALERT" 'fenced true && fenced true &&
+  for i in $(seq 30); do grep -qx "frozen 1" $CG/cgroup.events && break; sleep 1; done && grep -qx "frozen 1" $CG/cgroup.events &&
+  [ "$(journalctl -b -u agentbox-rootd --since @$t0 -o cat | grep -c "ALERT quota: the qgroup flag can.t be read")" = 1 ]'
+check "  ... reconcile turns quotas back on and passes" '$A reconcile'
+check "  ... $QA's stores, snapshot and undo leftover are back in 1/$NA, under 2/0, with the 64 MiB its add asked for" '
+  for p in $W $ST $SH $SN/gate $W.undo-gate; do qg "$(qid $p)" parents | tr , "\n" | grep -qx 1/$NA || exit 1; done &&
+  qg 1/$NA parents | tr , "\n" | grep -qx 2/0 && [ "$(qg 1/$NA max_exclusive)" = $((64 << 20)) ]'
+check "  ... the removed agents' archives are straight under 2/0, their 1/N gone" '[ "$(qg 1/$NB qgroupid)" = absent ] &&
+  for p in $D/archive/agent-$NB/workspace $D/archive/agent-$NB/agent/storage $D/archive/agent-$NB/$QB.undo-gate $D/archive/agent-$NF/workspace; do
+  qg "$(qid $p)" parents | tr , "\n" | grep -qx 2/0 || exit 1; done'
+check "  ... rootd's next check reads the flag 0 and thaws, and 2/0's limit leaves the reserve" 'for i in $(seq 30); do fenced false && break; sleep 1; done
+  fenced false && grep -qx "frozen 0" $CG/cgroup.events && leaves'
+btrfs subvolume create $D/gate-stray >/dev/null
+check "a subvolume in data/ that 2/0 doesn't count stops reconcile, which names it" '! $A reconcile 2>/run/rec.err && cat /run/rec.err &&
+  grep -q "gate-stray (0/[0-9]*) below $D is not under 2/0" /run/rec.err'
+btrfs subvolume delete $D/gate-stray >/dev/null && btrfs subvolume sync $D
+check "  ... deleted: reconcile passes" '$A reconcile'
 # #273: a rootd stop waits for the agent add in flight, and SIGTERM reaches rootd alone (KillMode=mixed), so the
 # systemctl start of agentbox-accounts.service it waits for, held here 20 s, keeps running
 QD=qd$X DR=/run/systemd/system/agentbox-accounts.service.d

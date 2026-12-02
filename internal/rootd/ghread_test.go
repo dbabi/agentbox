@@ -60,7 +60,7 @@ func TestGhReadTaintsFirst(t *testing.T) {
 // no call to agentbox-git; a number out of 1..2^31 is INVALID_ARGS /number.
 func TestGhReadNotOwned(t *testing.T) {
 	g := newGitRig(t)
-	if _, err := accounts.Add(g.s.db, "codex", time.Now()); err != nil {
+	if _, err := accounts.Add(g.s.db, "codex", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.s.db.Exec(`INSERT INTO remotes VALUES('theirs','app','codex','https://github.com/acme/other','R_2','private',1)`); err != nil {

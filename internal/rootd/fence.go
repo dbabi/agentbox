@@ -27,14 +27,16 @@ func (s *server) checkQuota() (bool, error) {
 	return s.checkLocked()
 }
 
-// checkLocked is checkQuota with fenceMu held by the caller.
+// checkLocked is checkQuota with fenceMu held by the caller. A flag it can't read (quotas off) fences as a set one
+// does: the rescan then fails, so the fence holds until reconcile turns quotas back on and a check reads 0 (#209).
 func (s *server) checkLocked() (bool, error) {
 	bad, err := s.inconsistent()
 	if err != nil {
 		log.Printf("quota: qgroups/inconsistent: %v", err)
-		return s.fenced.Load(), err
 	}
-	if !bad {
+	if !bad && err == nil {
+		// the episode is over, also when a rescan rootd didn't run cleared the flag
+		s.alerted = false
 		if s.fenced.Swap(false) { // at start too: a rootd that died mid-repair left its freeze behind
 			s.freeze(false)
 		}
@@ -45,6 +47,9 @@ func (s *server) checkLocked() (bool, error) {
 	if !s.alerted { // once per episode: a rescan that fails retries at each check without a new alert
 		s.alerted = true
 		msg := "qgroups are inconsistent, so the disk reserve limits nothing: agents are frozen and writing ops refused until a rescan repairs it"
+		if err != nil {
+			msg = "the qgroup flag can't be read (are quotas off?), so the disk reserve may limit nothing: agents are frozen and writing ops refused until it reads 0"
+		}
 		log.Printf("ALERT quota: %s", msg)
 		go s.audit(map[string]any{"type": "ALERT", "reason": "qgroup_inconsistent"})
 		if s.cfg.Alert != nil {

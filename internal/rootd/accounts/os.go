@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,6 +30,9 @@ const (
 var SubidFiles = []string{"/etc/subuid", "/etc/subgid"}
 
 func statUID(fi os.FileInfo) int { return int(fi.Sys().(*syscall.Stat_t).Uid) }
+
+// isSubvol reports whether fi is a btrfs subvolume's root dir, inode 256 in every subvolume.
+func isSubvol(fi os.FileInfo) bool { return fi.IsDir() && fi.Sys().(*syscall.Stat_t).Ino == 256 }
 
 func (a Agent) userDropIn() string {
 	return fmt.Sprintf("%s/user@%d.service.d/50-agentbox.conf", unitDir, a.UID())
@@ -88,8 +92,14 @@ func writeChanged(p, content string) (bool, error) {
 	return true, os.Lchown(p, 0, 0)
 }
 
+// decimal is how a start, count or numeric owner reads the same to shadow and to RenderSubids: shadow takes a 0-prefixed
+// start or count as octal (0x as hex), and a numeric owner as a uid.
+var decimal = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
+
 // RenderSubids rewrites one of /etc/subuid or /etc/subgid: every ag-* line comes from the active agents, by N; any
-// other entry is kept, unless it reaches into the agentbox span, which refuses (§4.1).
+// other entry is kept, unless it reaches into the agentbox sub-id span or the agent and app uids, or belongs to a uid
+// in that band, which refuses (§4.1). So does a range shadow could read differently: a number that isn't plain
+// decimal, a count of 0, or one past 2^32 (shadow's start+count-1 then wraps over every id).
 func RenderSubids(cur []byte, agents []Agent) ([]byte, error) {
 	var out bytes.Buffer
 	for i, l := range strings.Split(string(cur), "\n") {
@@ -109,11 +119,23 @@ func RenderSubids(cur []byte, agents []Agent) ([]byte, error) {
 		}
 		start, err1 := strconv.ParseUint(f[1], 10, 64)
 		count, err2 := strconv.ParseUint(f[2], 10, 64)
-		if err1 != nil || err2 != nil {
-			return nil, fmt.Errorf("line %d: not name:start:count", i+1)
+		if err1 != nil || err2 != nil || !decimal.MatchString(f[1]) || !decimal.MatchString(f[2]) {
+			return nil, fmt.Errorf("line %d: not name:start:count in decimal with no leading zeros", i+1)
 		}
-		if start < SubEnd && start+count > SubBase {
+		if count == 0 || start >= 1<<32 || count > 1<<32-start {
+			return nil, fmt.Errorf("line %d: %s's range %d+%d is empty or ends past 2^32", i+1, f[0], start, count)
+		}
+		if overlaps(start, count, SubBase, SubEnd) {
 			return nil, fmt.Errorf("line %d: %s's range %d+%d overlaps the agentbox sub-id span %#x-%#x", i+1, f[0], start, count, SubBase, SubEnd-1)
+		}
+		if overlaps(start, count, UIDBase, UIDEnd) {
+			return nil, fmt.Errorf("line %d: %s's range %d+%d overlaps the agent and app uids %d-%d", i+1, f[0], start, count, UIDBase, UIDEnd-1)
+		}
+		// shadow matches a numeric owner, also one with a + or leading zeros, to that uid
+		if o := strings.TrimPrefix(f[0], "+"); o != "" && strings.Trim(o, "0123456789") == "" {
+			if u, err := strconv.ParseUint(o, 10, 64); err == nil && u >= UIDBase && u < UIDEnd {
+				return nil, fmt.Errorf("line %d: owner %s is a uid in the agent and app band %d-%d", i+1, f[0], UIDBase, UIDEnd-1)
+			}
 		}
 		out.WriteString(l + "\n")
 	}
@@ -125,21 +147,39 @@ func RenderSubids(cur []byte, agents []Agent) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// ensureUser creates group and user ag-<name> with uid/gid 70000+N, nologin, and the root-owned home.
-func ensureUser(a Agent) error {
+// overlaps reports whether [start, start+count) meets [lo, hi), with no sum that can wrap.
+func overlaps(start, count, lo, hi uint64) bool {
+	return start < hi && (start >= lo || count > lo-start)
+}
+
+// checkIDs is ensureUser's lookups alone: uid and gid 70000+N belong to ag-<name> or to no one, and ag-<name>, if
+// there, has them. It reports whether the user and the group exist.
+func checkIDs(a Agent) (userOK, groupOK bool, err error) {
 	uid := strconv.Itoa(a.UID())
 	if u, err := user.LookupId(uid); err == nil && u.Username != a.User() {
-		return fmt.Errorf("accounts: uid %s belongs to %s, not %s", uid, u.Username, a.User())
+		return false, false, fmt.Errorf("accounts: uid %s belongs to %s, not %s", uid, u.Username, a.User())
 	}
 	if u, err := user.Lookup(a.User()); err == nil {
 		if u.Uid != uid || u.Gid != uid {
-			return fmt.Errorf("accounts: %s has uid %s gid %s, want %s", a.User(), u.Uid, u.Gid, uid)
+			return false, false, fmt.Errorf("accounts: %s has uid %s gid %s, want %s", a.User(), u.Uid, u.Gid, uid)
 		}
-		return nil
+		return true, true, nil
 	}
-	if g, err := user.LookupGroupId(uid); err == nil && g.Name != a.User() {
-		return fmt.Errorf("accounts: gid %s belongs to group %s, not %s", uid, g.Name, a.User())
-	} else if err != nil {
+	g, err := user.LookupGroupId(uid)
+	if err == nil && g.Name != a.User() {
+		return false, false, fmt.Errorf("accounts: gid %s belongs to group %s, not %s", uid, g.Name, a.User())
+	}
+	return false, err == nil, nil
+}
+
+// ensureUser creates group and user ag-<name> with uid/gid 70000+N, nologin, and the root-owned home.
+func ensureUser(a Agent) error {
+	userOK, groupOK, err := checkIDs(a)
+	if err != nil || userOK {
+		return err
+	}
+	uid := strconv.Itoa(a.UID())
+	if !groupOK {
 		if err := run("groupadd", "-g", uid, a.User()); err != nil {
 			return err
 		}
@@ -157,8 +197,9 @@ func (a Agent) stopCmds() [][]string {
 }
 
 // teardown is §4.1's removal of the OS half: (live) terminate the sessions, stop user@, kill the uid; then delete the
-// user, its group, its linger file and its drop-ins.
-func teardown(a Agent, live bool) (changed bool, err error) {
+// user, its group, its linger file and its drop-ins. The linger file is by name: while an active agent has a's name
+// (nameActive), it is that agent's and stays.
+func teardown(a Agent, live, nameActive bool) (changed bool, err error) {
 	uid := strconv.Itoa(a.UID())
 	u, lerr := user.LookupId(uid)
 	if lerr == nil && u.Username != a.User() {
@@ -189,8 +230,10 @@ func teardown(a Agent, live bool) (changed bool, err error) {
 			return false, err
 		}
 	}
-	if err := os.Remove(lingerDir + "/" + a.User()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
+	if !nameActive {
+		if err := os.Remove(lingerDir + "/" + a.User()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
 	}
 	for _, p := range []string{a.userDropIn(), a.sliceDropIn()} {
 		if err := os.Remove(p); err == nil {
@@ -204,10 +247,13 @@ func teardown(a Agent, live bool) (changed bool, err error) {
 }
 
 // Reconcile applies the ids table to the box, idempotently (§3.2, §4.1). Retired agents lose their user and drop-ins,
-// and their subvolumes move to the archive; active agents get their stores, user, drop-ins and linger; /etc/subuid and
-// /etc/subgid are rewritten from the active rows. live is agentbox-accounts.service on a running box: removal stops
-// the agent's sessions and processes, and linger goes through logind, which starts the user manager. At boot (reconcile)
-// logind isn't up yet, so linger is its file.
+// and their subvolumes move to the archive; active agents get their stores (with the limit agent.add kept), user,
+// drop-ins and linger; /etc/subuid and /etc/subgid are rewritten from the active rows. live is
+// agentbox-accounts.service on a running box: removal stops the agent's sessions and processes, and linger goes through
+// logind, which starts the user manager. At boot (reconcile) logind isn't up yet, so linger is its file.
+// Quotas come back only there (quota.Ensure), so only there do the subvolumes rootd made besides the stores go back in
+// their qgroups after quotas were lost: an active agent's snapshots and undo leftovers in its 1/N, an archive straight
+// under 2/0, since its 1/N is gone. One rescan then counts what any assign left inconsistent (#209).
 func Reconcile(db *sql.DB, live bool) error {
 	all, err := List(db)
 	if err != nil {
@@ -218,11 +264,12 @@ func Reconcile(db *sql.DB, live bool) error {
 	for _, a := range all {
 		active[a.Name] = active[a.Name] || a.Active
 	}
+	var archived []string
 	for _, a := range all {
 		if a.Active {
 			continue
 		}
-		ch, err := teardown(a, live)
+		ch, err := teardown(a, live, active[a.Name])
 		if err != nil {
 			return err
 		}
@@ -232,6 +279,13 @@ func Reconcile(db *sql.DB, live bool) error {
 		}
 		if err := archive(a); err != nil {
 			return err
+		}
+		if !live {
+			subs, err := a.archived()
+			if err != nil {
+				return err
+			}
+			archived = append(archived, subs...)
 		}
 		if !active[a.Name] {
 			if err := os.RemoveAll(a.XDG()); err != nil {
@@ -243,8 +297,19 @@ func Reconcile(db *sql.DB, live bool) error {
 		if !a.Active {
 			continue
 		}
-		if err := EnsureStore(a, 0); err != nil {
+		if err := EnsureStore(a, a.Disk); err != nil {
 			return err
+		}
+		if !live {
+			snaps, err := a.snapshots()
+			if err != nil {
+				return err
+			}
+			if len(snaps) > 0 {
+				if err := quota.EnsureAgent(a.N, 0, snaps...); err != nil {
+					return err
+				}
+			}
 		}
 		if err := ensureUser(a); err != nil {
 			return err
@@ -256,6 +321,12 @@ func Reconcile(db *sql.DB, live bool) error {
 			}
 			reload = reload || ch
 		}
+	}
+	if err := quota.EnsureParent(archived...); err != nil {
+		return err
+	}
+	if err := quota.Settle(); err != nil {
+		return err
 	}
 	for _, f := range SubidFiles {
 		cur, err := os.ReadFile(f)

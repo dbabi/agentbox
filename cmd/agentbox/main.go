@@ -302,6 +302,9 @@ func cmdReconcile(args []string) error {
 	if err := applyAccounts(false); err != nil {
 		return err
 	}
+	if err := quota.Verify(); err != nil { // after the accounts: their subvolumes are back in 1/N or 2/0 by now (#209)
+		return err
+	}
 	if err := task.EnsureSkipMotd(task.PAMLogin); err != nil {
 		return fmt.Errorf("%s: %v", task.PAMLogin, err)
 	}
