@@ -15,7 +15,7 @@ If clevis cannot unlock, an offline recovery key opens the disk by hand.
 | Part | State |
 |---|---|
 | `tpm2`: install and unattended unlock | Built. Proven in VM gates on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS. |
-| `tpm2+tang`: install, unattended unlock, Tang down, a typed recovery key, Tang back | Built. Proven in VM gates on arm64 UEFI only. |
+| `tpm2+tang`: install, unattended unlock, Tang down, a typed recovery key, Tang back | Built. Proven in VM gates on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS. |
 | `recovery.bin` decrypts to 48 digits that open LUKS | Built. Proven in the `tpm2` and `tpm2+tang` gates. |
 | Real hardware, a real TPM, a real Tang server, amd64 UEFI | Not tested. The gates use swtpm (a software TPM) and a throwaway Tang container. |
 | A cleared TPM or a replaced mainboard | The disk unlock is not tested. A VM gate tests the alert for the stored keys and token, and setting them again, on a running box whose TPM it clears. |

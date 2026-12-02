@@ -185,18 +185,17 @@ Evidence is in the maintainer's local evidence store, not in the repo, one folde
 | Three apply cycles prune gen-1; current and previous still boot | done | same |
 | Breaks in GRUB, the initrd and fstab, and a unit that blocks boot, fall back with no console input | done in all three modes | `os-apply-breaks-tpm2` (r1, `e2e53af`), `os-apply-breaks-tpm2-tang` and `os-apply-breaks-none` (r2, `61acfc7`) |
 | QMP power cuts during apply fall back | done in `tpm2`: 6 cut points, plus a GRUB-view replay of one logged apply | `os-apply-powercuts-tpm2` (r1, `e2e53af`) |
-| BIOS: amd64 VM | done on the Mac under TCG (q35, SeaBIOS, SATA), and in GitHub KVM CI (`.github/workflows/ci.yml`) on every push to `main`: the first `bios` jobs, `none` and `tpm2`, passed in CI run 45321844029 (`8c1d428`) | `bios-amd64-none` (r3, `61acfc7`), `bios-amd64-tpm2` (r1, `e2e53af`); CI `bios` (45321844029, `8c1d428`) |
+| BIOS: amd64 VM | done on the Mac under TCG (q35, SeaBIOS, SATA), and in GitHub KVM CI (`.github/workflows/ci.yml`) on every push to `main`: the first `bios` jobs, `none` and `tpm2`, passed in CI run 45321844029 (`8c1d428`); `tpm2+tang`, with the Tang-down boots, first passed in CI run 46877886588 (`3a578d2`, on the branch of #128) | `bios-amd64-none` (r3, `61acfc7`), `bios-amd64-tpm2` (r1, `e2e53af`); CI `bios` (45321844029, `8c1d428`; `tpm2+tang` 46877886588, `3a578d2`) |
 | **Old PC passes in week 2** | **open: needs you** (see Needs you) | none |
 
 The week-2 extras also passed: `secureboot-off-direct-kernel-none` and `zero-touch-iso` (r1, `e2e53af`), `powercut-fidelity` (r2, `61acfc7`: `btrfs check` clean at all 1010 flushes; 4 replayed boots settle) and `uutils-target` (r1, `e2e53af`).
 
 **Weeks 1–2 open, with the reason:**
-- Old PC: needs you and the PC (Needs you, below).
-- GitHub CI: on github.com/dbabi/agentbox. `lint` and `test` run on every push and pull request, and their first runs passed. The `bios` gates run on every push to `main`, weekly and on manual dispatch.
+- Old PC: needs you and the PC (Needs you, below). For `tpm2+tang` it also needs a LAN Tang server you choose.
+- GitHub CI: on github.com/dbabi/agentbox. `lint` and `test` run on every push and pull request, and their first runs passed. The `bios` gates, `none`, `tpm2` and `tpm2+tang`, run on every push to `main`, weekly and on manual dispatch.
 - amd64 UEFI: no VM leg. A UEFI old PC gives the first amd64 UEFI run.
 - QMP power cuts in `none` and `tpm2+tang`: not run. Only `tpm2` has a QMP-cut suite (`os-apply-powercuts-tpm2`); the replay suite (`powercut-fidelity`) runs in `none`. The cut logic is the same in every mode.
 - Power-cut replay of encrypted disks: not built. `powercut.sh check` needs a plain btrfs partition.
-- `tpm2+tang` on BIOS: not run. The old PC also needs a LAN Tang server you choose.
 - `os.apply` on BIOS: one pre-merge run, fails=0, on the `wk/fix-harness` tip at the time (`e17a778`, going by the start time: meta.txt records no commit; `fix-harness/os-apply-bios-tpm2/`). No regression suite; not rerun after the fixes.
 - Tang `/adv` probe in `early-commands`: not built. A wrong Tang URL or thp, or a Tang that is down, fails the install at `clevis luks bind` after the disk is wiped (ARCHITECTURE Appendix A).
 - `osbuild-fetch@`: not built. Today `agentbox os plan` runs apt as root on the host. Later weeks (11–12) build the unit.

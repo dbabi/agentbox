@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -236,5 +237,49 @@ func TestPowercutWorkflow(t *testing.T) {
 		if !strings.Contains(string(pc), want) {
 			t.Errorf("powercut.yml lacks %q", strings.TrimSpace(want))
 		}
+	}
+}
+
+// TestBiosGateMatrix: ci.yml's bios job runs gate.sh in every mode gate.sh takes on BIOS, tpm2+tang with its Tang-down
+// boots included (#128). That mode needs podman for vm.sh's Tang container and netcat-openbsd for nc -U, which types
+// the recovery key at the console. The job installs both, so it does not depend on what the runner image ships.
+func TestBiosGateMatrix(t *testing.T) {
+	gate, err := os.ReadFile("gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := regexp.MustCompile(`(?m)^case "\$MODE/\$BOOT" in ([^)]+)\)`).FindSubmatch(gate)
+	job := regexp.MustCompile(`(?m)^  bios:\n(?:(?:    .*)?\n)*`).Find(ci)
+	if c == nil || job == nil {
+		t.Fatal("no mode/boot case in gate.sh, or no bios job in ci.yml")
+	}
+	var want []string
+	for _, mb := range strings.Split(string(c[1]), "|") {
+		if m, ok := strings.CutSuffix(mb, "/bios"); ok {
+			want = append(want, m)
+		}
+	}
+	m := regexp.MustCompile(`(?m)^      matrix: \{mode: \[([^\]]*)\]\}$`).FindSubmatch(job)
+	apt := regexp.MustCompile(`(?m)^      - run: sudo apt-get update && sudo apt-get install -y ([^#\n]*)`).FindSubmatch(job)
+	if m == nil || apt == nil {
+		t.Fatal("the bios job has no mode matrix, or no apt-get install step")
+	}
+	got := strings.Split(string(m[1]), ", ")
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the bios job runs modes %q; gate.sh takes %q on BIOS", got, want)
+	}
+	for _, p := range []string{"podman", "netcat-openbsd"} {
+		if !slices.Contains(strings.Fields(string(apt[1])), p) {
+			t.Errorf("the bios job does not install %s", p)
+		}
+	}
+	if !strings.Contains(string(job), "\n      - run: hack/gate.sh ${{ matrix.mode }} bios\n") {
+		t.Error("the bios job does not run hack/gate.sh ${{ matrix.mode }} bios")
 	}
 }
