@@ -6,11 +6,13 @@
 # checks   `agentbox agent add` over rootd-admin.sock makes ag-<name> with uid/gid 70000+N, nologin and a root-owned
 #          empty home; its 65536-wide sub-id block at 0x70000000+N*65536 in /etc/subuid and /etc/subgid; root-owned
 #          XDG dirs with storage.conf; the user@ drop-in (Requires= and After= firewall, reconcile, rootd; the XDG env;
-#          ExecStartPre=+fwcheck), the slice drop-in, linger and a running user manager. The slice holds an equal part
-#          of 75% of RAM for each active agent (MemoryMax=, no swap, no MemoryHigh=), in the unit and its cgroup; the next
-#          agent's add shrinks a running slice's part at once, its removal gives it back, and the parts never sum past
-#          75% (#218). os health alerts once while PSI's full avg60 says 10% (a PSI file bound in its own mount
-#          namespace), and the real one, under 5%, ends the condition (#218). Workspace, storage and
+#          ExecStartPre=+fwcheck), the slice drop-in, linger and a running user manager. podman's signature config in
+#          /etc/containers and the agent's HOME and XDG_CONFIG_HOME containers dirs sets no signedBy key, key path, key
+#          data or lookaside, and its check (hack/accounts-gate/sigpolicy) fails on a signedBy policy (#139). The slice
+#          holds an equal part of 75% of RAM for each active agent (MemoryMax=, no swap, no MemoryHigh=), in the unit
+#          and its cgroup; the next agent's add shrinks a running slice's part at once, its removal gives it back, and
+#          the parts never sum past 75% (#218). os health alerts once while PSI's full avg60 says 10% (a PSI file bound
+#          in its own mount namespace), and the real one, under 5%, ends the condition (#218). Workspace, storage and
 #          session-home subvolumes owned by the agent in qgroup 1/N under 2/0 with the requested limit. An agent at its quota gets
 #          EDQUOT, also in its storage, while system state keeps writing and 2/0's limit still leaves the reserve. With drop_subtree_threshold 1
 #          a snapshot delete makes qgroups inconsistent: rootd freezes the agent's slice, refuses file.write through the
@@ -91,6 +93,11 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
   up
+  GOOS=linux GOARCH="$(cat "$VM/arch" 2>/dev/null || echo arm64)" CGO_ENABLED=0 go build -o "$VM/sigpolicy" ./hack/accounts-gate/sigpolicy ||
+    die "build hack/accounts-gate/sigpolicy"
+  { echo x; cat "$VM/sigpolicy"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/ag-gate && cat > /run/ag-gate/sigpolicy && chmod 0755 /run/ag-gate/sigpolicy"' ||
+    die "copy sigpolicy to the VM"
+  rm -f "$VM/sigpolicy"
   { echo "$PRELUDE"; cat <<'EOF'; } | guest
 # names unique per run, so the checks also pass on a box that ran them before
 X=$(date +%s | tail -c 6) QA=qa$X QB=qb$X QC=qc$X
@@ -106,6 +113,16 @@ check "  ... root-owned XDG_CONFIG_HOME and XDG_DATA_HOME the agent can read, st
 check "  ... user@$UA: Requires= and After= firewall, reconcile and rootd; the XDG env; ExecStartPre=+fwcheck" 'u=user@$UA.service &&
   for p in Requires After; do for d in agentbox-firewall agentbox-reconcile agentbox-rootd; do systemctl show -P $p $u | grep -qw $d.service || exit 1; done; done &&
   systemctl show -P Environment $u | grep -q "XDG_CONFIG_HOME=$M/control/xdg/$QA/config" && systemctl show -P ExecStartPre $u | grep -q "agentbox fwcheck"'
+# #139: podman's signature config, where the agent's podman reads it: /etc/containers, and the containers dirs of its
+# HOME and of its user manager's XDG_CONFIG_HOME. What the check read and found goes to the gate log.
+XC=$(systemctl show -P Environment user@$UA.service | tr " " "\n" | sed -n "s/^XDG_CONFIG_HOME=//p")
+/run/ag-gate/sigpolicy /etc/containers "$(getent passwd ag-$QA | cut -d: -f6)/.config/containers" "$XC/containers" > /run/sp.out 2>&1
+echo $? > /run/sp.rc; sed 's/^/sigpolicy: /' /run/sp.out
+check "  ... podman's signature config, in /etc/containers and ag-$QA's HOME and XDG_CONFIG_HOME, sets no signedBy key, key path, key data or lookaside (#139)" '
+  [ -n "$XC" ] && [ "$(cat /run/sp.rc)" = 0 ] && grep -qx "read /etc/containers/policy.json" /run/sp.out'
+mkdir -p /run/sp-signed && printf '{"default": [{"type": "signedBy", "keyType": "GPGKeys", "keyPath": "/etc/gate.gpg"}]}\n' > /run/sp-signed/policy.json
+check "  ... and that check fails on a policy.json with a signedBy key" '/run/ag-gate/sigpolicy /run/sp-signed > /run/sp-signed.out; [ $? = 1 ] &&
+  grep -qxF "/run/sp-signed/policy.json: default[0] is a signedBy requirement" /run/sp-signed.out'
 check "  ... slice drop-in: MemoryMax an equal part of 75% of RAM for each active agent, no swap, no MemoryHigh; TasksMax 4096 (#218)" 'mem $UA &&
   [ "$(systemctl show -P TasksMax user-$UA.slice)" = 4096 ]'
 check "  ... linger on, and its user manager runs" '[ "$(loginctl show-user ag-$QA -P Linger)" = yes ] && for i in $(seq 30); do systemctl is-active -q user@$UA.service && exit 0; sleep 1; done; exit 1'
