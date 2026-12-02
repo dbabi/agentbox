@@ -85,7 +85,7 @@ A trust boundary is a place where data or control passes between parts that trus
 | Task to the LLM vendors, through the keys broker | Model requests and replies | A closed schema for each endpoint. The key is added outside the task. auditd records each request before it leaves. A reply that carries the key never reaches the task. A request that carries the task's canary raises an alert. |
 | Task to GitHub, through the git service | Pushes to the agent's repos on the box, and asks for `repo.push`, `gh.*` writes and merges | A root-owned hook keeps a push inside the agent's `agent/<name>/` branches and its daily cap, and refuses one that holds the task's canary. Each write to GitHub waits for an admin's approval, which re-checks the remote and the commit, and runs once. The token stays in the git service. |
 | Task to its own sockets | Requests from task code | rootd creates a socket directory for each task, and revokes it when the task ends. agentboxd checks the caller of each request from the socket. |
-| Interactive session to the admin's terminal | Session output | rootd relays it through a filter that drops clipboard writes, DCS strings, and the device attribute, status and window report requests. |
+| Interactive session to the admin's terminal | Session output | rootd relays it through a filter that drops clipboard writes, DCS strings, charset switches and the terminal report requests, whose replies would arrive as input. |
 
 agentbox trusts these anchors today:
 
@@ -224,7 +224,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 - All tasks share the host kernel. A kernel exploit escapes the container. The v2 plan is microVM tasks.
 - The token scan after a session looks for each token as written, in the first 256 MiB of each file and in at most 1 GiB of what a file's git objects inflate to. An encoded token, one spliced together inside a git delta, or one past those limits is missed. So is a token version that the CLI replaced before rootd read it.
-- The session output filter passes a charset switch (`ESC %`), after which some terminals obey control codes the filter does not see, such as a clipboard write. It also passes report requests other than the ones it drops, such as a terminal version query (issue #210).
+- The session output filter assumes your terminal is in UTF-8 mode. A terminal outside it, such as xterm in a Latin-1 locale, reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
 - Only listed files in `session-home` are control paths: the CLIs' instruction files and what the shells, editors, pagers, Python, ssh, git and go read at startup.
   Another tool's per-user config, or a cache that a tool trusts, is not. A session can plant one, and a later attach runs it when you use that tool.
 - The milestone 4 gates ran in `none` mode on arm64 UEFI only, with stand-in brokers.

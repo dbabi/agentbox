@@ -8,8 +8,9 @@ import (
 // Filter is the attach output filter (ARCHITECTURE.md §4.2): rootd relays the session PTY's output through it, so a
 // session can't make the admin's terminal write the clipboard (OSC 52), run a DCS, APC, PM or SOS string, or answer a
 // report request whose reply would arrive as input. It drops those strings, every C1 control (8-bit, or UTF-8
-// encoded) and CSI sequences with final byte c, n or t, and ESC Z (DECID, the 7-bit DA request). Other CSI and ESC
-// sequences and all text pass, so TUIs still work. A sequence split across writes is handled: the state carries over.
+// encoded), the report requests (ENQ, ESC Z and the CSI ones report lists) and ESC % (DOCS): a terminal that leaves
+// UTF-8 mode obeys the 8-bit C1 controls inside the UTF-8 text that passes. Other CSI and ESC sequences and all other
+// text pass, so TUIs still work. A sequence split across writes is handled: the state carries over.
 type Filter struct {
 	w     io.Writer
 	st    state
@@ -71,7 +72,7 @@ func (f *Filter) byte(b byte) {
 			f.st, f.seq = ground, f.seq[:0]
 		case b < 0x20: // C0 inside a sequence is executed, the sequence goes on
 			f.seq = f.seq[:len(f.seq)-1]
-			f.out = append(f.out, b)
+			f.ascii(b)
 		default: // DEL or a byte >= 0x80: abandon the sequence
 			f.st, f.seq = ground, f.seq[:0]
 			f.text(b)
@@ -84,8 +85,8 @@ func (f *Filter) byte(b byte) {
 		}
 		switch {
 		case b >= lo && b <= 0x7e:
-			if f.st == csi && (b == 'c' || b == 'n' || b == 't') {
-				f.st, f.seq = ground, f.seq[:0] // DA, DSR/CPR, window reports
+			if f.st == csi && report(f.seq) || f.st == escInter && f.seq[1] == '%' {
+				f.st, f.seq = ground, f.seq[:0]
 				return
 			}
 			f.emitSeq()
@@ -99,7 +100,7 @@ func (f *Filter) byte(b byte) {
 			f.st, f.seq = ground, f.seq[:0]
 		case b < 0x20:
 			f.seq = f.seq[:len(f.seq)-1]
-			f.out = append(f.out, b)
+			f.ascii(b)
 		default:
 			f.st, f.seq = ground, f.seq[:0]
 			f.text(b)
@@ -126,8 +127,43 @@ func (f *Filter) emitSeq() {
 	f.st, f.seq = ground, f.seq[:0]
 }
 
-// text handles one byte in the ground state: ESC starts a sequence, ASCII passes, and UTF-8 is collected so a C1
-// code point (U+0080-U+009F, which some terminals obey), a stray continuation byte or an invalid byte is dropped.
+// report says whether a whole CSI sequence (ESC [, parameter and intermediate bytes, the final byte) asks the terminal
+// for a reply: DA, DSR and window reports (final c, n, t), DECRQM, DECRQPSR, DECRQTSR, DECRQUPSS, kitty's keyboard
+// flags query, XTVERSION, DECREQTPARM, DECRQCRA, XTQMODKEYS, XTSMGRAPHICS, XTREPORTSGR, DECRQLP, XTREPORTCOLORS or
+// DECRQDE. The same final bytes with another prefix or intermediate set modes or move the cursor, and pass.
+func report(seq []byte) bool {
+	fin, pre, in := seq[len(seq)-1], seq[2], seq[len(seq)-2]
+	if in < 0x20 || in > 0x2f {
+		in = 0 // no intermediate
+	}
+	switch fin {
+	case 'c', 'n', 't':
+		return true
+	case 'p', 'w':
+		return in == '$'
+	case 'u': // plain CSI u restores the cursor
+		return in == '$' || in == '&' || pre == '?'
+	case 'q':
+		return pre == '>'
+	case 'x':
+		return in == 0
+	case 'y':
+		return in == '*'
+	case 'm', 'S':
+		return pre == '?'
+	case '|':
+		return in == '#' || in == '\''
+	case 'R':
+		return in == '#'
+	case 'v':
+		return in == '"'
+	}
+	return false
+}
+
+// text handles one byte in the ground state: ESC starts a sequence, ASCII other than ENQ passes, and UTF-8 is
+// collected so a C1 code point (U+0080-U+009F, which some terminals obey), a stray continuation byte or an invalid byte
+// is dropped.
 func (f *Filter) text(b byte) {
 	if len(f.u8) > 0 && (b < 0x80 || utf8.RuneStart(b)) {
 		f.u8 = f.u8[:0] // an incomplete sequence: drop it
@@ -137,7 +173,7 @@ func (f *Filter) text(b byte) {
 			f.st, f.seq = esc, append(f.seq[:0], b)
 			return
 		}
-		f.out = append(f.out, b)
+		f.ascii(b)
 		return
 	}
 	f.u8 = append(f.u8, b)
@@ -149,4 +185,12 @@ func (f *Filter) text(b byte) {
 		f.out = append(f.out, f.u8...)
 	}
 	f.u8 = f.u8[:0]
+}
+
+// ascii passes an ASCII byte other than ESC, except ENQ: the terminal answers that with its answerback message, as
+// input.
+func (f *Filter) ascii(b byte) {
+	if b != 0x05 {
+		f.out = append(f.out, b)
+	}
 }
