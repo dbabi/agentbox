@@ -20,14 +20,18 @@ ExecStart=/var/lib/agentbox/current/bin/agentbox keys
 Sockets=agentbox-keys-svc.socket
 Restart=always
 RestartSec=1
-# the vendor keys (#108): rootd encrypts each secret.set value into the credential store, and PID 1 decrypts only
-# these names, at start, into this unit's own non-swappable credentials dir, readable by agentbox-keys alone. A new
-# value needs a restart, which secret.set does. rootd keeps a placeholder for a name with no value yet, so the unit
-# always starts.
+# the vendor keys (#108): rootd encrypts each secret.set value into the credential store, and systemd's executor (a
+# fork of PID 1) decrypts only these names, at start, into this unit's own non-swappable credentials dir, readable by
+# agentbox-keys alone. A new value needs a restart, which secret.set does. rootd keeps a placeholder for a name with no
+# value yet, so the unit starts until a value no longer decrypts (a cleared TPM, a new mainboard: rootd's start
+# alerts).
 LoadCredentialEncrypted=anthropic-api-key:/var/lib/agentbox/control/credstore.encrypted/keys/anthropic-api-key
 LoadCredentialEncrypted=openai-api-key:/var/lib/agentbox/control/credstore.encrypted/keys/openai-api-key
 # keys.sock is bound 0660 inside the setgid dir, so it is agentbox-keys:ag-<agent> (§2.1)
 UMask=0117
+# a core would hold the secret.set plaintext, and apport keeps a packaged binary's core (git's, systemd-creds') in
+# /var/crash whatever LimitCORE= says (#108): a core of this unit gets ELF headers and register notes, no memory pages
+CoredumpFilter=elf-headers
 # keys reads and checks at most 6 request bodies of 32 MiB at once, 2 per agent (internal/keys MaxBodies, #115, #315);
 # this backs that bound up, so no flood of large requests can take the box's memory
 MemoryMax=2G

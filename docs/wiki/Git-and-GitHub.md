@@ -159,6 +159,8 @@ As with the canary, these alerts come at most once an hour for each task, and th
 - The canary is a detection aid, not a guarantee. A task can encode it in a way the scan doesn't cover, and tunnels through the proxy are not scanned.
 - The push hook's credential rules don't know earlier tasks' canaries. A pushed copy of one alerts you as a credential pattern (issue #420).
 - In `--encryption none` mode, the key that encrypts the stored token is a file on the same disk, so the encryption only hides the token from a casual look. The [Security Model](Security-Model.md) explains it.
+- Every process of the git service can read the token, including git's own code that reads an agent's push. A git bug that a push reaches could use the token to write to your remotes without an approval.
+- After a cleared TPM or a new mainboard, the stored token no longer decrypts, and the git service fails at every start until you store it again (step 2). rootd alerts you when that happens. [Encryption and Recovery](Encryption-and-Recovery.md#when-the-tpm-is-cleared-or-the-mainboard-is-replaced) has the steps.
 
 ## See also
 
