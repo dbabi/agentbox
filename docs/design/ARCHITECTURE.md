@@ -551,7 +551,9 @@ recovery: before rootd listens on any socket (§2.1), it reconciles every 'appro
        RESULT → 'executed' or 'failed'; 'executing' without INTENT → 'refused' (nothing ran); 'approved' past the 15 min
        window → 'expired'; INTENT without RESULT → inspect state (gh.*: find the op marker, §5.3), never re-run;
        state not found → 'indeterminate' (only a human `op.resolve` moves it on; for gh.* rootd also offers a new pending P,
-       unless the task ended other than completed)
+       unless the task ended other than completed). The inspection waits for agentbox-git, which starts after rootd, so
+       it runs on only the rows this pass left 'executing': a row claimed later is one this rootd is executing, and a
+       reconcile of a row rootd is executing or settling answers "running now" (#528)
 ```
 `quotes` = {taskItems, taskDeny, traceItems, traceDeny}: this task's and this trace's quote counters at bind time. Every P carries it. `batch` = {id, idx, n} for a batch member; absent otherwise. The renderer's tripwire line shows the trace totals: `quotes by this trace: <N> items, <D> deny`.
 
@@ -603,7 +605,7 @@ recovery: before rootd listens on any socket (§2.1), it reconciles every 'appro
 
 **CAS cleanup.** When P becomes denied, expired or executed, rootd deletes `cas/debs/<plan-id>/`. It also deletes every `cas/ctx/<sha>` that no pending P, deployed image or kept previous image references. A sweep at startup and every hour removes orphans.
 
-**Plaintext lifetime.** `pending.op` holds plaintext only until the row reaches a final state. rootd then replaces `hash`-class fields with {sha256, len} and removes `drop`-class fields. H stays verifiable, because H already covers the hashes. Recovery reads open `pending` rows in rootd.db, never the audit file.
+**Plaintext lifetime.** `pending.op` holds plaintext only until the row reaches a final state. rootd then replaces `hash`-class fields with {sha256, len} and removes `drop`-class fields, in the transaction that makes the row final, so no crash leaves a final row with its plaintext (#528). H stays verifiable, because H already covers the hashes. Recovery reads open `pending` rows in rootd.db, never the audit file.
 
 **Compromise bound.** agentboxd writes every task's prompt, inbox and memory reads. It names the task on every op, and it reports bus and memory taint. A compromised agentboxd can therefore drive any clean task, and it can attribute ops to any live clean task. That gives it every op the floor runs unsigned for an untainted task:
 - `app.start/stop/restart`, `workspace.snapshot`, `repo.create`, `file.write` to an own app, an `app.deploy` that changes no signed field, and own-scope `memory.write` / `memory.forget`;

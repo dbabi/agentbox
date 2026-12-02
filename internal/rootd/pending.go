@@ -430,14 +430,25 @@ func (s *server) pendingAdmin(r request, signer string) reply {
 		}
 		return reply{"ok": true, "pending": p}
 	case "pending.deny":
-		res, err := s.db.Exec(`UPDATE pending SET state='denied', reason='ASK_DENIED', signer=? WHERE id=? AND state IN ('pending','approved')`, signer, r.ID)
+		// the state and P as a final row keeps it in one transaction (#528)
+		tx, err := s.db.Begin()
+		if err != nil {
+			return reply{"ok": false, "error": err.Error()}
+		}
+		defer tx.Rollback()
+		res, err := tx.Exec(`UPDATE pending SET signer=? WHERE id=? AND state IN ('pending','approved')`, signer, r.ID)
 		if err != nil { // a failed UPDATE has no Result to count
 			return reply{"ok": false, "error": err.Error()}
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			return reply{"ok": false, "error": "no open ask " + r.ID}
 		}
-		s.finalize(r.ID)
+		if err := endAsks(tx, "denied", "ASK_DENIED", `id=?`, r.ID); err != nil {
+			return reply{"ok": false, "error": err.Error()}
+		}
+		if err := tx.Commit(); err != nil {
+			return reply{"ok": false, "error": err.Error()}
+		}
 		log.Printf("pending %s: denied by %s", r.ID, signer)
 		return reply{"ok": true, "id": r.ID, "state": "denied"}
 	case "pending.approve":
@@ -486,9 +497,6 @@ func (s *server) approve(id, signer string) reply {
 		// an effect whose outcome nothing recorded (agentbox-git was down, or rootd lost its reply): settle it by
 		// inspection, never by running it again, unless this process is running it right now
 		tx.Rollback()
-		if _, busy := s.inflight.Load(id); busy {
-			return reply{"ok": false, "id": id, "state": state, "error": "running now"}
-		}
 		return s.reconcileRow(id)
 	} else if state != "approved" {
 		return reply{"ok": false, "id": id, "state": state, "error": "not pending: " + state}
@@ -501,14 +509,24 @@ func (s *server) approve(id, signer string) reply {
 }
 
 // finish moves an executing or approved row to its final state, with its reason code and result, and applies the
-// audit classes to P (§5.2 Plaintext lifetime). An empty reason or a nil result keeps the row's own: recovery from
-// auditd's RESULT knows only the status, and keep stored the rest before that RESULT.
+// audit classes to P (§5.2 Plaintext lifetime), in one transaction: no crash leaves a final row with its plaintext
+// (#528). An empty reason or a nil result keeps the row's own: recovery from auditd's RESULT knows only the status,
+// and keep stored the rest before that RESULT. A row that is final already keeps its outcome and P.
 func (s *server) finish(id, state, reason string, result map[string]any) {
-	rs, res := outcome(reason, result)
-	if _, err := s.db.Exec(`UPDATE pending SET state=?, reason=coalesce(?, reason), result=coalesce(?, result) WHERE id=?`, state, rs, res, id); err != nil {
+	_, res := outcome(reason, result)
+	const open = `id=? AND state IN ('executing','approved')`
+	tx, err := s.db.Begin()
+	if err == nil {
+		defer tx.Rollback()
+		if _, err = tx.Exec(`UPDATE pending SET result=coalesce(?, result) WHERE `+open, res, id); err == nil {
+			if err = endAsks(tx, state, reason, open, id); err == nil {
+				err = tx.Commit()
+			}
+		}
+	}
+	if err != nil {
 		log.Printf("pending %s: %s: %v", id, state, err)
 	}
-	s.finalize(id)
 }
 
 // keep stores an executing row's reason code and result before its RESULT goes to auditd, so a crash after the ACK
@@ -529,17 +547,6 @@ func outcome(reason string, result map[string]any) (rs, res any) {
 		res = string(canonJSON(result))
 	}
 	return rs, res
-}
-
-// finalize replaces a final row's hash-class args with {sha256, len} and drops its drop-class ones.
-func (s *server) finalize(id string) {
-	var op string
-	if s.db.QueryRow(`SELECT op FROM pending WHERE id=?`, id).Scan(&op) != nil {
-		return
-	}
-	if f, ok := finalOp(op); ok {
-		s.db.Exec(`UPDATE pending SET op=? WHERE id=?`, f, id)
-	}
 }
 
 // finalOp is P as a final row keeps it (§5.2 Plaintext lifetime): its args with the audit classes applied. false: op
@@ -635,6 +642,11 @@ func (s *server) refusal(id string, d ops.Denial, why string) reply {
 // execute runs an approved row (§5.2 execute): claim it, re-check what it was bound to, INTENT, the effect on
 // agentbox-git, RESULT.
 func (s *server) execute(id string) reply {
+	// in flight from before the claim, so no reconcile settles the row while this runs it (#528)
+	if _, busy := s.inflight.LoadOrStore(id, true); busy {
+		return reply{"ok": false, "id": id, "state": "executing", "error": "running now"}
+	}
+	defer s.inflight.Delete(id)
 	now := time.Now().UnixMilli()
 	res, err := s.db.Exec(`UPDATE pending SET state='executing' WHERE id=? AND state='approved' AND approved_at > ?`, id, now-approvalTTL.Milliseconds())
 	if err != nil { // the row stays approved, so the next approve within its window runs it
@@ -644,8 +656,6 @@ func (s *server) execute(id string) reply {
 		s.expireAll() // an approved row the claim missed is past its window: it ends expired, its P kept as a final row's
 		return reply{"ok": false, "id": id, "state": "expired", "error": "the approval is older than 15 min, or the op is not approved"}
 	}
-	s.inflight.Store(id, true)
-	defer s.inflight.Delete(id)
 	row, err := scanPending(s.db.QueryRow(`SELECT `+pendingCols+` FROM pending WHERE id=?`, id))
 	var p pendingP
 	var b git.Bound
@@ -712,13 +722,13 @@ func (s *server) execute(id string) reply {
 	if err != nil {
 		// whether the effect ran is unknown: reconcile decides, now and after any restart, and never runs it again
 		log.Printf("pending %s: exec: %v: reconciling", id, err)
-		return s.reconcileRow(id)
+		return s.inspect(id)
 	}
 	if rep["ok"] != true && rep["unknown"] == true {
 		// the request left and GitHub's answer didn't settle it (a timeout, a reset, a 5xx, an unreadable 2xx): it may
 		// have stored the write, so reconcile looks for it by its marker, and never runs it again (§5.3, #316)
 		log.Printf("pending %s: exec: outcome unknown (%v): reconciling", id, trunc(fmt.Sprint(rep["detail"]), 1024))
-		return s.reconcileRow(id)
+		return s.inspect(id)
 	}
 	return s.effectEnd(id, p, rep)
 }
@@ -839,22 +849,27 @@ func (s *server) opState(id string) (intent bool, status string, err error) {
 
 // reconcileStart is recovery's first pass (§5.2), before rootd listens: every approved row past its window expires,
 // every executing row with no INTENT is refused (nothing ran), and one with a RESULT takes its state. A row with an
-// INTENT and no RESULT needs agentbox-git, which starts after rootd, so reconcileBrokers finishes it.
-func (s *server) reconcileStart() {
+// INTENT and no RESULT needs agentbox-git, which starts after rootd, so reconcileBrokers finishes it: it returns those
+// rows, and the ones auditd couldn't answer for. Each row claimed after it is this process's own execution (#528).
+func (s *server) reconcileStart() (left []string) {
 	s.expireAll()
 	for _, id := range s.pendingIDs("executing") {
 		intent, status, err := s.opState(id)
 		switch {
 		case err != nil:
 			log.Printf("pending %s: op.get: %v: left executing", id, err)
+			left = append(left, id)
 		case !intent:
 			s.finish(id, "refused", "BUSY", nil) // rootd stopped between the claim and the INTENT: nothing ran
 			log.Printf("pending %s: no INTENT: refused", id)
 		case status != "":
 			s.finish(id, status, "", nil)
 			log.Printf("pending %s: RESULT %s found", id, status)
+		default:
+			left = append(left, id)
 		}
 	}
+	return left
 }
 
 func (s *server) pendingIDs(state string) []string {
@@ -872,11 +887,10 @@ func (s *server) pendingIDs(state string) []string {
 	return out
 }
 
-// reconcileBrokers is recovery's second pass, once rootd is ready: each executing row's effect is found through
-// agentbox-git, waiting for the service if it is not up yet, and the RESULT written. Each pass tries every row that
-// still waits once, so one that keeps failing holds up no other (F3.16), and a row gets at most 61 tries.
-func (s *server) reconcileBrokers() {
-	left := s.pendingIDs("executing")
+// reconcileBrokers is recovery's second pass, once rootd is ready: the effect of each row reconcileStart left is found
+// through agentbox-git, waiting for the service if it is not up yet, and the RESULT written. Each pass tries every row
+// that still waits once, so one that keeps failing holds up no other (F3.16), and a row gets at most 61 tries.
+func (s *server) reconcileBrokers(left []string) {
 	for try := 0; try <= 60 && len(left) > 0; try++ {
 		if try > 0 {
 			time.Sleep(reconcileRetry)
@@ -895,12 +909,22 @@ func (s *server) reconcileBrokers() {
 // is the pause between reconcileBrokers' passes. Vars, so tests can shorten them.
 var reconcileGap, reconcileRetry = 30 * time.Second, 10 * time.Second
 
-// reconcileRow inspects one executing row: a RESULT already in the chain gives its state; else agentbox-git looks
-// for the effect, twice, reconcileGap apart. Found: RESULT executed. Not found: indeterminate, and for gh.* a new
-// pending P with a fresh nonce and the same marker. A look GitHub refuses for good (the repo or the item is gone, the
-// token is refused) found nothing; one that can't reach GitHub, or is rate limited, is tried again later (F3.16). It
-// never runs the effect.
+// reconcileRow inspects one executing row, unless this process is running or settling it right now: then it answers
+// "running now", for a later try (#528).
 func (s *server) reconcileRow(id string) reply {
+	if _, busy := s.inflight.LoadOrStore(id, true); busy {
+		return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "running now"}
+	}
+	defer s.inflight.Delete(id)
+	return s.inspect(id)
+}
+
+// inspect settles one executing row, which the caller holds in flight: a RESULT already in the chain gives its state;
+// else agentbox-git looks for the effect, twice, reconcileGap apart. Found: RESULT executed. Not found: indeterminate,
+// and for gh.* a new pending P with a fresh nonce and the same marker. A look GitHub refuses for good (the repo or the
+// item is gone, the token is refused) found nothing; one that can't reach GitHub, or is rate limited, is tried again
+// later (F3.16). It never runs the effect.
+func (s *server) inspect(id string) reply {
 	intent, status, err := s.opState(id)
 	if err != nil {
 		return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "op.get: " + err.Error()}
