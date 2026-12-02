@@ -497,3 +497,37 @@ func TestBrokerUnitsHideResolved(t *testing.T) {
 		}
 	}
 }
+
+// #218: PrivateTmp=yes keeps a service's private /tmp and /var/tmp in the host's /var/tmp, on the root subvolume and
+// outside every qgroup, so a compromised service could fill the pool. Every unit that runs as a user gets one tmpfs of
+// its own for both instead, charged to its memory. With DefaultDependencies=no that tmpfs covers /tmp alone, and
+// /var/tmp stays the host's (systemd.exec(5)).
+func TestUnitsPrivateTmp(t *testing.T) {
+	units, _ := filepath.Glob(filepath.Join("..", "..", "systemd", "*.service"))
+	users := 0
+	for _, u := range units {
+		b, err := os.ReadFile(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, sec := map[string][]string{}, "" // "[Section]Key" -> its values, in order
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(l, "[") {
+				sec = l
+			} else if k, v, ok := strings.Cut(l, "="); ok && !strings.HasPrefix(l, "#") {
+				keys[sec+k] = append(keys[sec+k], v)
+			}
+		}
+		if keys["[Service]User"] == nil {
+			continue
+		}
+		users++
+		if tmp := keys["[Service]PrivateTmp"]; !slices.Equal(tmp, []string{"disconnected"}) || slices.Contains(keys["[Unit]DefaultDependencies"], "no") {
+			t.Errorf("%s runs as a user: PrivateTmp=%q, DefaultDependencies=%q; want PrivateTmp=disconnected alone, in [Service], and the default dependencies",
+				filepath.Base(u), tmp, keys["[Unit]DefaultDependencies"])
+		}
+	}
+	if users < 5 { // agentboxd, auditd, proxy, keys and git
+		t.Fatalf("only %d units run as a user", users)
+	}
+}

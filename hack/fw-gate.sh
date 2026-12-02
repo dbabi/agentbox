@@ -8,12 +8,17 @@
 #          - the firewall loads at boot, the live table has no log statement (drops stay silent), fwcheck passes, and
 #            the agent stand-in (agentbox-agent-stub.service: Requires=agentbox-firewall.service,
 #            ExecStartPre=+agentbox fwcheck) starts
+#          - every release unit that runs as a user has PrivateTmp=disconnected, and the running ones' /tmp and /var/tmp
+#            are a tmpfs, not the host's /var/tmp on the pool (#218)
 #          - each alteration (a rule inserted or deleted, a static element removed, an element rootd never recorded in a
 #            dst set or port_allow, ntfy under another uid, the reserved-ports sysctl, nftables.service unmasked) keeps
 #            the stand-in from starting; a hooked extra chain fails the firewall load itself and stops rootd,
 #            auditd, agentboxd and ntfy, and once it is gone `fwcheck --repair` restarts the firewall and starts all four
 #          - with reconcile failing, a firewall restart still loads the table, input chain included, and rootd stays down,
 #            and ntfy with it (Requires=), so its fwcheck never runs against sets rootd didn't refill
+#          - with a service user that the output chain names missing, a firewall restart on a deleted table fails, yet
+#            loads the input chain and the SSH sources as before (#218); with the user back, fwcheck --repair loads the
+#            rest and starts rootd, auditd, agentboxd and ntfy
 #          - reload, restart and `fw load` keep every set's elements, and an element's expiry keeps running
 #          - 200 root connections to 127.0.0.1:43100 succeed; other uids, other reserved ports and ::1 get a reset
 #          - a broker uid reaches only the address and port in its own dst set (dropped for the rest, private ranges and
@@ -137,6 +142,12 @@ print(n)
 P
 check "boot: agentbox-firewall.service active, /etc/nftables.d/agentbox.nft and 60-agentbox.conf written" 'systemctl is-active agentbox-firewall.service && test -s /etc/nftables.d/agentbox.nft && grep -qx "net.ipv4.ip_local_reserved_ports = 43000-45999" /etc/sysctl.d/60-agentbox.conf'
 check "boot: no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+# #218: PrivateTmp=yes would keep them in the host's /var/tmp, on the root subvolume outside every qgroup. proxy and git
+# start with their sockets, so only the units that run at boot are looked into
+check "boot: every release unit that runs as a user has PrivateTmp=disconnected; agentboxd's, auditd's and keys' /tmp and /var/tmp are a tmpfs" 'n=0
+  for u in $(grep -l "^User=" /var/lib/agentbox/current/systemd/*.service | sed "s|.*/||"); do t=$(systemctl show -P PrivateTmpEx $u) p=$(systemctl show -P MainPID $u)
+    echo "$u: PrivateTmpEx=$t MainPID=$p"; [ "$t" = disconnected ] || exit 1; [ "$p" = 0 ] && continue
+    m=$(nsenter -t $p -m stat -f -c %T /tmp /var/tmp | sort -u); echo "  /tmp and /var/tmp: $m"; [ "$m" = tmpfs ] || exit 1; n=$((n + 1)); done; [ $n -ge 3 ]'
 check "nftables.service masked; ntfy.service User=_ntfy; ip_local_reserved_ports covers 43000-45999" '[ "$(systemctl is-enabled nftables.service)" = masked ] && [ "$(systemctl show -p User --value ntfy.service)" = _ntfy ] && grep -q 43000-45999 /proc/sys/net/ipv4/ip_local_reserved_ports'
 check "static sets as Appendix B: confined, private4, private6" 'nft list set inet agentbox confined | grep -qF "elements = { 70001-70999, 71001-71999, 1879048192-2013265919 }" && [ "$(elems private4 | wc -l)" = 13 ] && [ "$(elems private6 | wc -l)" = 12 ]'
 check "the live table logs nothing: no log, queue, dup or fwd statement, so drops stay silent (§6.1)" '! nft -j list table inet agentbox | grep -qE "\"(log|queue|dup|fwd)\":"'
@@ -257,6 +268,17 @@ check "reconcile failing: a firewall restart still loads the deleted table and i
 cp /run/subuid.ok /etc/subuid
 check "  ... with the entry gone, reconcile and rootd start, rootd refills its sets, and auditd, agentboxd and ntfy start" 'systemctl reset-failed && systemctl start agentbox-reconcile.service agentbox-rootd.service &&
   systemctl start agentbox-auditd.service agentboxd.service ntfy.service && [ "$(pa)" = "$PA" ] && $A fwcheck'
+# #218: nft resolves each user name at load and fails a whole transaction on one it can't. The input chain names none,
+# so a user the output chain names (agentbox-ingress, which runs nothing yet) gone from /etc/passwd fails the load, but
+# not the inbound filter. The table is deleted first, as at boot, so nothing of it can be left from an earlier load
+inbound() { nft list chain inet agentbox input && nft list set inet agentbox ssh_from4 && nft list set inet agentbox ssh_from6; }
+inbound > /run/inbound.ok; cp /etc/passwd /run/passwd.ok; grep -v "^agentbox-ingress:" /run/passwd.ok > /etc/passwd; t=$(date +%s)
+check "a service user missing: a firewall restart on the deleted table fails on it, yet loads the input chain and the SSH sources as before; rootd, auditd, agentboxd and ntfy stay down" 'nft delete table inet agentbox &&
+  ! systemctl restart agentbox-firewall.service && journalctl -u agentbox-firewall.service --since @'$t' -o cat | grep -q "User does not exist" && inbound | cmp - /run/inbound.ok &&
+  ! systemctl is-active agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service'
+cat /run/passwd.ok > /etc/passwd
+check "  ... with the user back, fwcheck --repair loads the whole table and starts rootd, auditd, agentboxd and ntfy; rootd refills its sets" '$A fwcheck --repair &&
+  for u in agentbox-firewall.service agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service; do systemctl is-active -q $u || exit 1; done && [ "$(pa)" = "$PA" ] && $A fwcheck'
 
 # Reload, restart and fw load keep the sets
 p=$(pa) d=$(elems proxy_dst4) e1=$(expires proxy_dst4)
