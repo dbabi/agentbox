@@ -63,7 +63,10 @@
 #            scans again; a token only in a file name blocks the next task, shown as (a name holding a github-pat),
 #            in no reply, journal or rootd.db (#224); once removed, the next task starts (#104);
 #            an egress grant whose scan fails (a dir chain past 256 levels) is refused (#222) and leaves the next task
-#            to scan again, and that failure blocks it; with the chain gone the next task starts (#208).
+#            to scan again, and that failure blocks it; with the chain gone the next task starts (#208);
+#          - with two agents, each holding an equal part of 75% of RAM, a task unit has memory.oom.group 1; a task that
+#            fills its tmpfs HOME past its agent's part ends failed, killed whole by the kernel at its agent's slice
+#            limit, in no global OOM; its tmpfs is freed, and the other agent's task runs on and completes (#218).
 # PASS/FAIL lines go to .vm/tasks-gate.txt, command output to .vm/tasks-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -686,6 +689,28 @@ check "#208 an egress grant whose scan fails is refused (#222) and leaves the ne
   ! $B task new --agent gs --cli sh --deadline 2m < /tmp/tg-p > /tmp/tg-sec3 2>&1; cat /tmp/tg-sec3
   grep -q "\"reason\":\"secret_scan_failed\"" /tmp/tg-sec3 && [ ! -e $W2/gs.ran ]'
 check "  ... with the chain gone, the next task scans clean and starts" 'rm -rf $W2/d && t=$(newg < /tmp/tg-p) && wait_end $t 60 && [ -e $W2/gs.ran ]'
+
+# --- #218: memory. gt and gs each hold an equal part of 75% of RAM; a task past its agent's part is killed whole ---
+SL=/sys/fs/cgroup/user.slice/user-$U.slice U2=$(id -u ag-gs)
+ev() { sed -n "s/^$1 //p" $SL/memory.events; }
+echo 'i=0; while [ ! -e /workspace/gs.go ] && [ $i -lt 200 ]; do sleep 0.5; i=$((i+1)); done; echo ran > /workspace/gs.ran' > /tmp/tg-p
+rm -f $W2/gs.ran $W2/gs.go; TS=$(newg < /tmp/tg-p) || :
+check "#218: a running task's unit has memory.oom.group 1 (OOMPolicy=kill), so an OOM kill takes all of it" '[ -n "$TS" ] &&
+  u=/sys/fs/cgroup/user.slice/user-$U2.slice/user@$U2.service/app.slice/agentbox-task-$TS.service &&
+  for i in $(seq 50); do [ -e $u/memory.oom.group ] && break; sleep 0.2; done; [ "$(cat $u/memory.oom.group)" = 1 ]'
+echo 'head -c 4000M /dev/zero > $HOME/fill; touch /workspace/oom.survived' > /tmp/tg-oom
+k0=$(ev oom_group_kill) t0=$(date +%s)
+check "  ... a gt task that fills its tmpfs HOME past gt's part ends failed: at gt's slice limit, not in a global OOM, the kernel killed its unit whole" '
+  T=$(new 2m < /tmp/tg-oom) && wait_end $T 120 && journalctl -k -b --since @$t0 -o cat > /tmp/tg-oomk; grep -E "oom|Killed" /tmp/tg-oomk | head -20;
+  [ "$(field $T end_reason)" = failed ] && [ ! -e $W/oom.survived ] && clean $T && [ "$(ev oom_group_kill)" -gt "$k0" ] &&
+  grep -q "constraint=CONSTRAINT_MEMCG,.*,oom_memcg=/user.slice/user-$U.slice," /tmp/tg-oomk && ! grep -q "global_oom" /tmp/tg-oomk &&
+  grep -qF "Tasks in /user.slice/user-$U.slice/user@$U.service/app.slice/agentbox-task-$T.service are going to be killed due to memory.oom.group set" /tmp/tg-oomk'
+check "  ... and its end freed the tmpfs: gt's slice now holds under half its limit" 'cat $SL/memory.max $SL/memory.current &&
+  [ "$(cat $SL/memory.current)" -lt $(( $(cat $SL/memory.max) / 2 )) ]'
+check "  ... gs's task ran on through it and completes, and so does gt's next task" 'touch $W2/gs.go && wait_end $TS 60 &&
+  [ "$(field $TS end_reason)" = completed ] && [ -e $W2/gs.ran ] && echo "echo ok > /workspace/oom.after" > /tmp/tg-p && t=$(new 2m < /tmp/tg-p) &&
+  wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -e $W/oom.after ]'
+rm -f $W/oom.after $W2/gs.go
 $B agent remove --name gs >/dev/null 2>&1 || :
 
 # --- the box afterwards ---

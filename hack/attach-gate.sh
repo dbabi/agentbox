@@ -35,7 +35,8 @@
 #          is gone; after a rootd restart a clean rescan keeps it until --ack-restart. A session that leaves its
 #          credential file a symlink fails the token scan (tasks stay blocked, an alert), and rescan keeps the block
 #          until the file is regular again (#224). A session whose systemd-run client is killed is stopped by rootd
-#          before the token scan, and one that a SIGKILL of rootd leaves running is stopped by rootd's next start,
+#          before the token scan (its unit has memory.oom.group 1, so an OOM kill takes all of it, #218), and one that
+#          a SIGKILL of rootd leaves running is stopped by rootd's next start,
 #          which drops it as a writer of the workspace; its block stays until --ack-restart (#210). A hostile workspace (links to /etc/shadow, rootd.db and a token
 #          file outside, a symlinked .claude/, FIFOs, a 2 GiB sparse go.sum and CLAUDE.md): the control-path gate
 #          names the link, not what is behind it; a session-home credential file linked outside refuses the attach,
@@ -286,6 +287,8 @@ typed /tmp/gate-k0-in | attach --cli bash >/tmp/gate-k0 2>&1 # a refusal's diges
 ( typed /tmp/gate-k1-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-k0) >/tmp/gate-k1 2>&1 & )
 for i in $(seq 300); do [ -e $M/k1 ] && break; sleep 0.2; done
 S1=$(ses bash)
+check "#218: a live session's unit has memory.oom.group 1 (OOMPolicy=kill), so an OOM kill takes all of it" '[ -n "$S1" ] &&
+  [ "$(cat $AS/agentbox-attach-$S1.service/memory.oom.group)" = 1 ]'
 pkill -KILL -f "unit=agentbox-attach-$S1.service" # rootd's systemd-run client of the session, not its unit
 check "#210 a session whose systemd-run is killed: rootd stops its unit before the token scan, and no unit or cgroup is left" '
   for i in $(seq 300); do grep -qF "[agentbox] session ended" /tmp/gate-k1 && break; sleep 0.2; done; cat -v /tmp/gate-k1; echo "session $S1";

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -186,6 +187,7 @@ func commitTrial(p *gens.Pending) error {
 // while a trial waits for its boot (os apply --no-reboot). It exits 0 unless it can't run, so a not-yet-healthy trial
 // never fails a unit. A run while another os command holds the lock is skipped, with exit 0.
 func osHealth() error {
+	checkMemory() // also on a run that the lock skips
 	b := healthBox
 	unlock, err := b.lock(false)
 	if errors.Is(err, gens.ErrLocked) {
@@ -228,6 +230,47 @@ func osHealth() error {
 		alertClear("unhealthy")
 	}
 	return b.fixGrub()
+}
+
+// memPressure is the kernel's memory PSI; a var so tests can stand in for the box.
+var memPressure = "/proc/pressure/memory"
+
+// checkMemory alerts once while every running task waited for memory at least 10% of the last minute (PSI's full
+// avg60), and ends that condition below 5%, so a share that hovers near 10% alerts once. Each agent's slice holds at
+// most its part of 75% of RAM, so this is the box itself running short (#218).
+func checkMemory() {
+	full, err := fullAvg60(memPressure)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentbox: memory pressure not checked: %v\n", err)
+		return
+	}
+	if full < 10 {
+		if full < 5 {
+			alertClear("memory")
+		}
+		return
+	}
+	fmt.Fprintf(os.Stderr, "agentbox: ALERT: memory pressure: every running task waited for memory %.2f%% of the last minute (full avg60 in %s)\n", full, memPressure)
+	alert("memory", "agentbox: memory", "the box is short of memory: every running task waited for memory at least 10% of the last minute. journalctl -u agentbox-health.service has the share")
+}
+
+// fullAvg60 is the full line's avg60 in the PSI file p: the share of the last minute, in percent, in which every
+// running task waited.
+func fullAvg60(p string) (float64, error) {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return 0, err
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if r, ok := strings.CutPrefix(l, "full "); ok {
+			for _, kv := range strings.Fields(r) {
+				if v, ok := strings.CutPrefix(kv, "avg60="); ok {
+					return strconv.ParseFloat(v, 64)
+				}
+			}
+		}
+	}
+	return 0, fmt.Errorf("%s has no full avg60", p)
 }
 
 func osStatus() error {

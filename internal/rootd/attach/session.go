@@ -364,7 +364,7 @@ func (p Podman) Argv(s Session) []string {
 	a := append([]string{"systemd-run"}, userBus(s.Agent)...)
 	a = append(a, "--wait", "--collect", "--quiet", "--service-type=exec", "--unit="+unit(s.ID),
 		"-p", "TTYPath="+s.TTY, "-p", "StandardInput=tty", "-p", "StandardOutput=tty", "-p", "StandardError=tty",
-		"-p", "Delegate=yes", "-p", "KillMode=mixed", "-p", "TimeoutStopSec="+strconv.Itoa(int(task.StopTimeout/time.Second)),
+		"-p", "Delegate=yes", "-p", "KillMode=mixed", "-p", "OOMPolicy=kill", "-p", "TimeoutStopSec="+strconv.Itoa(int(task.StopTimeout/time.Second)),
 		"-p", "ExecStopPost=-"+task.Podman+" rm -f -i -t 0 attach-"+s.ID,
 		task.Podman, "run", "--cgroups=split", "--rm", "-it", "--name", "attach-"+s.ID, "--network=none", "--userns=keep-id",
 		"--user="+strconv.Itoa(s.UID)+":"+strconv.Itoa(s.GID), // an image USER never applies (#109)
