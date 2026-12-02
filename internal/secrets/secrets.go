@@ -9,6 +9,7 @@ package secrets
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -22,11 +23,14 @@ import (
 	"agentbox/internal/wsfs"
 )
 
-// Hit is one credential in a file. It never carries the credential.
+// Hit is one credential in a file, or in an entry's name (line 1). It never carries the credential: a name in Path
+// that holds one is written "(a name holding a <rule>)" (#224). MAC is the HMAC-SHA256, in hex, of the credential under
+// the box's key (Input.Key), so an ack of a hit covers that credential, not every one at its path, rule and line.
 type Hit struct {
 	Path string `json:"path"`
 	Rule string `json:"rule"`
 	Line int    `json:"line"`
+	MAC  string `json:"mac"`
 }
 
 func (h Hit) String() string { return fmt.Sprintf("%s:%d (%s)", h.Path, h.Line, h.Rule) }
@@ -44,29 +48,68 @@ type Report struct {
 }
 
 // Limits: a file is scanned up to FileCap bytes, a scan stops at MaxHits hits (the report is then Truncated), and it
-// takes at most MaxCanaries canary hashes.
+// takes at most MaxCanaries canary hashes. KeyLen is the box key's length in bytes.
 const (
 	FileCap     = 16 << 20
 	MaxHits     = 1000
 	MaxCanaries = 1 << 20
+	KeyLen      = 32
 )
+
+// Input is what rootd gives a scan (ReadInput): the box's key, which each hit's MAC is made under (#224), and the
+// SHA-256 of each canary the workspace's tasks were given (#289). With no key a hit has no MAC.
+type Input struct {
+	Key      []byte
+	Canaries map[[sha256.Size]byte]bool
+}
+
+func (in Input) canary(b []byte) bool { return len(in.Canaries) > 0 && in.Canaries[sha256.Sum256(b)] }
+
+func (in Input) mac(b []byte) string {
+	if in.Key == nil {
+		return ""
+	}
+	m := hmac.New(sha256.New, in.Key)
+	m.Write(b)
+	return hex.EncodeToString(m.Sum(nil))
+}
 
 // Scan reads every regular file under root through wsfs (no link is followed, no FIFO blocks it) and returns the
 // hits, in path order. Git's object store is skipped: it is compressed, so no rule matches there; a secret only in git
-// history is missed. A file is matched against a rule only if it holds one of the rule's keywords. A match whose
-// SHA-256 is in canaries is counted in Canaries instead.
-func Scan(root string, canaries map[[sha256.Size]byte]bool) (Report, error) {
+// history is missed. A file is matched against a rule only if it holds one of the rule's keywords. The name of every
+// entry is matched too: a credential there is a hit at line 1, and the name is shown as "(a name holding a <rule>)" in
+// that hit, in each hit under it and in an error's path (#224). A match whose SHA-256 is one of in's canaries is
+// counted in Canaries instead.
+func Scan(root string, in Input) (Report, error) {
 	r := Report{Hits: []Hit{}}
+	shown := map[string]string{} // a dir whose path, as hits show it, differs from its own: that path
 	err := wsfs.Walk(root, func(e wsfs.Entry) error {
+		if len(r.Hits) >= MaxHits {
+			r.Truncated = true
+			return fs.SkipAll
+		}
+		rel := e.Rel
+		if d, ok := shown[path.Dir(rel)]; ok {
+			rel = d + "/" + e.Name
+		}
+		if ms := matches([]byte(e.Name)); len(ms) > 0 {
+			rel = path.Join(path.Dir(rel), placeholder(ms[0].rule))
+			for _, m := range ms {
+				if span := []byte(e.Name[m.s:m.e]); in.canary(span) {
+					r.Canaries++
+				} else {
+					r.Hits = append(r.Hits, Hit{Path: rel, Rule: m.rule, Line: 1, MAC: in.mac(span)})
+				}
+			}
+		}
+		if e.IsDir() && rel != e.Rel {
+			shown[e.Rel] = rel
+		}
 		if e.IsDir() && e.Name == "objects" && path.Base(path.Dir(e.Rel)) == ".git" {
 			return fs.SkipDir
 		}
 		if !e.Mode.IsRegular() {
 			return nil
-		}
-		if len(r.Hits) >= MaxHits {
-			r.Truncated = true
-			return fs.SkipAll
 		}
 		f, err := e.Open()
 		if err != nil {
@@ -80,7 +123,7 @@ func Scan(root string, canaries map[[sha256.Size]byte]bool) (Report, error) {
 		if len(b) > FileCap { // shortcut: a secret past the first FileCap bytes of a file is missed
 			b = b[:FileCap]
 		}
-		hits, n := Find(e.Rel, b, canaries)
+		hits, n := Find(rel, b, in)
 		r.Files++
 		r.Hits, r.Canaries = append(r.Hits, hits...), r.Canaries+n
 		return nil
@@ -88,17 +131,54 @@ func Scan(root string, canaries map[[sha256.Size]byte]bool) (Report, error) {
 	if err == fs.SkipAll { // wsfs.Walk passes it back: the walk stopped at MaxHits
 		err = nil
 	}
+	var pe *fs.PathError // each walk error names its path in one, made for this walk alone
+	if errors.As(err, &pe) {
+		pe.Path = clean(pe.Path)
+	}
 	if len(r.Hits) > MaxHits {
 		r.Hits, r.Truncated = r.Hits[:MaxHits], true
 	}
 	return r, err
 }
 
+func placeholder(rule string) string { return "(a name holding a " + rule + ")" }
+
+// clean is a path with each name in it that holds a credential shown as Scan shows it.
+func clean(p string) string {
+	parts := strings.Split(p, "/")
+	for i, n := range parts {
+		if ms := matches([]byte(n)); len(ms) > 0 {
+			parts[i] = placeholder(ms[0].rule)
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
 // Find returns the hits in one file's bytes, in rule order then offset order, and how many matches it counted as one
-// of canaries (by SHA-256) instead.
-func Find(rel string, b []byte, canaries map[[sha256.Size]byte]bool) ([]Hit, int) {
+// of in's canaries (by SHA-256) instead.
+func Find(rel string, b []byte, in Input) ([]Hit, int) {
 	var out []Hit
 	n := 0
+	for _, m := range matches(b) {
+		if in.canary(b[m.s:m.e]) {
+			n++
+			continue
+		}
+		out = append(out, Hit{Path: rel, Rule: m.rule, Line: 1 + bytes.Count(b[:m.s], []byte{'\n'}), MAC: in.mac(b[m.s:m.e])})
+	}
+	return out, n
+}
+
+// match is a rule's match in some bytes: [s, e) is the secret itself.
+type match struct {
+	rule string
+	s, e int
+}
+
+// matches is every match of the rules in b, in rule order then offset order, at or over its rule's entropy floor.
+// A rule runs only if b holds one of its keywords.
+func matches(b []byte) []match {
+	var out []match
 	low := bytes.ToLower(b)
 	for _, ru := range Rules {
 		if !hasAny(low, ru.Keywords) {
@@ -109,39 +189,43 @@ func Find(rel string, b []byte, canaries map[[sha256.Size]byte]bool) ([]Hit, int
 			if len(m) >= 4 && m[2] >= 0 {
 				s, e = m[2], m[3]
 			}
-			if entropy(b[s:e]) < ru.Entropy {
-				continue
+			if entropy(b[s:e]) >= ru.Entropy {
+				out = append(out, match{ru.ID, s, e})
 			}
-			if len(canaries) > 0 && canaries[sha256.Sum256(b[s:e])] {
-				n++
-				continue
-			}
-			out = append(out, Hit{Path: rel, Rule: ru.ID, Line: 1 + bytes.Count(b[:s], []byte{'\n'})})
 		}
 	}
-	return out, n
+	return out
 }
 
-// ReadCanaries reads the canary hashes rootd sends the scan on stdin (#289): one SHA-256 in hex a line, at most
-// MaxCanaries lines. Anything else is an error, so a bad list never passes for an empty one.
-func ReadCanaries(r io.Reader) (map[[sha256.Size]byte]bool, error) {
-	set := map[[sha256.Size]byte]bool{}
+// ReadInput reads what rootd sends the scan on stdin: the box's key in hex on the first line (#224), then the canary
+// hashes (#289), one SHA-256 in hex a line, at most MaxCanaries. Anything else is an error, so a bad list never passes
+// for an empty one.
+func ReadInput(r io.Reader) (Input, error) {
+	in := Input{Canaries: map[[sha256.Size]byte]bool{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 128), 128)
-	for i := 1; sc.Scan(); i++ {
-		if i > MaxCanaries {
-			return nil, fmt.Errorf("canary hashes: more than %d", MaxCanaries)
-		}
+	for i := 0; sc.Scan(); i++ {
 		h, err := hex.DecodeString(sc.Text())
-		if err != nil || len(h) != sha256.Size {
-			return nil, fmt.Errorf("canary hashes: line %d is not a SHA-256 in hex", i)
+		switch {
+		case i == 0 && (err != nil || len(h) != KeyLen):
+			return Input{}, fmt.Errorf("the scan's key: line 1 is not %d bytes in hex", KeyLen)
+		case i == 0:
+			in.Key = h
+		case i > MaxCanaries:
+			return Input{}, fmt.Errorf("canary hashes: more than %d", MaxCanaries)
+		case err != nil || len(h) != sha256.Size:
+			return Input{}, fmt.Errorf("canary hashes: line %d is not a SHA-256 in hex", i+1)
+		default:
+			in.Canaries[[sha256.Size]byte(h)] = true
 		}
-		set[[sha256.Size]byte(h)] = true
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("canary hashes: %v", err)
+		return Input{}, fmt.Errorf("the scan's input: %v", err)
 	}
-	return set, nil
+	if in.Key == nil {
+		return Input{}, errors.New("the scan's key: no line 1")
+	}
+	return in, nil
 }
 
 func hasAny(b []byte, kws []string) bool {
@@ -180,9 +264,12 @@ func Lookup(id string) (Rule, bool) {
 }
 
 // ForHost reports whether a credential of rule id works against host: the host is one of the rule's hosts, or under
-// one. A rule with no hosts (a private key) matches none: it is named in the block, not at a grant.
+// one. A rule with no hosts (a private key) works against any host (#224).
 func ForHost(id, host string) bool {
 	r, ok := Lookup(id)
+	if ok && len(r.Hosts) == 0 {
+		return true
+	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	for _, h := range r.Hosts {
 		if ok && (host == h || strings.HasSuffix(host, "."+h)) {

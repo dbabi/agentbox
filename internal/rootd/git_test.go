@@ -813,7 +813,7 @@ func agentRig(t *testing.T) (*gitRig, string) {
 	s.store, s.applyOS = func(accounts.Agent, uint64) error { return nil }, func() error { return nil }
 	s.nested = func(string) ([]string, error) { return nil, nil }
 	s.svc = &resolve.Service{DB: s.db, Dir: s.cfg.EgressDir, TaskAgent: s.tasks.agentOf}
-	s.tasks.cfg.Accounts, s.tasks.cfg.SecretScan = idsAccounts{s.db}, func(Account, []string) ([]secrets.Hit, int, error) { return nil, 0, nil }
+	s.tasks.cfg.Accounts, s.tasks.cfg.SecretScan = idsAccounts{s.db}, func(Account, []byte, []string) ([]secrets.Hit, int, error) { return nil, 0, nil }
 	os.MkdirAll(s.cfg.EgressDir, 0o755)
 	os.WriteFile(filepath.Join(s.cfg.EgressDir, "claude.list"), []byte("proxy.golang.org:443\nregistry.npmjs.org:443\n"), 0o644)
 	os.WriteFile(filepath.Join(s.cfg.EgressDir, "claude.goprivate"), []byte("corp.example/*\n"), 0o644)

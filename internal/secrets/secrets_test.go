@@ -1,6 +1,8 @@
 package secrets
 
 import (
+	"bytes"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"math/rand/v2"
@@ -32,8 +34,8 @@ func TestFind(t *testing.T) {
 	ant := tok("sk-ant-"+"api03-", 93, alnum+"_-") + "AA"
 	body := "x = 1\nGH_TOKEN=" + gh + "\n\nkey: " + aws + "\nANTHROPIC_API_KEY=" + ant + "\n" +
 		"low = gh" + "p_" + strings.Repeat("a", 36) + "\n" // one repeated letter: under the entropy floor
-	got, n := Find("a/.env", []byte(body), nil)
-	want := []Hit{{"a/.env", "github-pat", 2}, {"a/.env", "aws-access-token", 4}, {"a/.env", "anthropic-api-key", 5}}
+	got, n := Find("a/.env", []byte(body), Input{})
+	want := []Hit{{"a/.env", "github-pat", 2, ""}, {"a/.env", "aws-access-token", 4, ""}, {"a/.env", "anthropic-api-key", 5, ""}}
 	if !slices.Equal(got, want) || n != 0 {
 		t.Fatalf("Find = %v, want %v", got, want)
 	}
@@ -42,14 +44,38 @@ func TestFind(t *testing.T) {
 	}
 }
 
+// #224 R197: given the box's key, each hit carries the HMAC-SHA256 of its credential under it: the same token gives
+// the same MAC, another token at the same file, line and rule another one, and another key another one. The MAC is
+// not the token, nor its plain SHA-256.
+func TestFindMAC(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeyLen)
+	a, b := tok("gh"+"p_", 36, alnum), tok("gh"+"p_", 36, "abcdefghijklmnopqrstuvwxyz")
+	mac := func(tok string, key []byte) string {
+		hits, _ := Find(".env", []byte("GH_TOKEN="+tok+"\n"), Input{Key: key})
+		if len(hits) != 1 {
+			t.Fatalf("hits %v", hits)
+		}
+		return hits[0].MAC
+	}
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(a))
+	h := sha256.Sum256([]byte(a))
+	if got := mac(a, key); got != hex.EncodeToString(m.Sum(nil)) || got != mac(a, key) || got == hex.EncodeToString(h[:]) {
+		t.Fatalf("MAC of a = %s", got)
+	}
+	if mac(a, key) == mac(b, key) || mac(a, key) == mac(a, bytes.Repeat([]byte{8}, KeyLen)) {
+		t.Fatal("two tokens, or two keys, gave one MAC")
+	}
+}
+
 // #289: a match whose SHA-256 is one of the workspace's task canaries is counted apart, not a hit. A real-shaped key
 // beside it is still a hit, and so is a canary not in the set (a key the box never minted).
 func TestFindCanaries(t *testing.T) {
 	c, other := canary.Mint(), canary.Mint()
 	gh := tok("gh"+"p_", 36, alnum)
-	set := map[[sha256.Size]byte]bool{sha256.Sum256([]byte(c)): true}
+	set := Input{Canaries: map[[sha256.Size]byte]bool{sha256.Sum256([]byte(c)): true}}
 	body := "ANTHROPIC_API_KEY=" + c + "\nGITHUB_TOKEN=" + c + "\nGH_TOKEN=" + gh + "\nKEY=" + other + "\n"
-	want := []Hit{{"env.txt", "github-pat", 3}, {"env.txt", "anthropic-api-key", 4}}
+	want := []Hit{{"env.txt", "github-pat", 3, ""}, {"env.txt", "anthropic-api-key", 4, ""}}
 	if hits, n := Find("env.txt", []byte(body), set); n != 2 || !slices.Equal(hits, want) {
 		t.Fatalf("Find = %v, %d canaries; want %v, 2", hits, n, want)
 	}
@@ -59,31 +85,35 @@ func TestFindCanaries(t *testing.T) {
 	if r, err := Scan(ws, set); err != nil || r.Canaries != 3 || !slices.Equal(r.Hits, want) {
 		t.Fatalf("Scan = %+v, %v; want 3 canaries and %v", r, err, want)
 	}
-	if r, err := Scan(ws, nil); err != nil || r.Canaries != 0 || len(r.Hits) != 5 {
+	if r, err := Scan(ws, Input{}); err != nil || r.Canaries != 0 || len(r.Hits) != 5 {
 		t.Fatalf("with no canaries given, every copy is a hit: %+v, %v", r, err)
 	}
 }
 
-// The scan reads the canary hashes rootd sends on stdin: one SHA-256 in hex a line, at most MaxCanaries lines.
-// Anything else fails it, so a bad list never passes for an empty one.
-func TestReadCanaries(t *testing.T) {
+// The scan reads what rootd sends on stdin: the box's key on the first line (#224), then the canary hashes, one SHA-256
+// in hex a line, at most MaxCanaries lines. Anything else fails it, so a bad list never passes for an empty one.
+func TestReadInput(t *testing.T) {
 	a, b := sha256.Sum256([]byte("a")), sha256.Sum256([]byte("b"))
-	ha, hb := hex.EncodeToString(a[:]), hex.EncodeToString(b[:])
-	for _, in := range []string{ha + "\n" + hb + "\n", ha + "\n" + hb} {
-		if set, err := ReadCanaries(strings.NewReader(in)); err != nil || len(set) != 2 || !set[a] || !set[b] {
-			t.Fatalf("ReadCanaries(%q) = %v, %v", in, set, err)
+	ha, hb, key := hex.EncodeToString(a[:]), hex.EncodeToString(b[:]), strings.Repeat("07", KeyLen)
+	for _, s := range []string{key + "\n" + ha + "\n" + hb + "\n", key + "\n" + ha + "\n" + hb} {
+		if in, err := ReadInput(strings.NewReader(s)); err != nil || hex.EncodeToString(in.Key) != key || len(in.Canaries) != 2 || !in.Canaries[a] || !in.Canaries[b] {
+			t.Fatalf("ReadInput(%q) = %v, %v", s, in, err)
 		}
 	}
-	if set, err := ReadCanaries(strings.NewReader("")); err != nil || len(set) != 0 {
-		t.Fatalf("no hashes: %v, %v", set, err)
+	if in, err := ReadInput(strings.NewReader(key)); err != nil || len(in.Key) != KeyLen || len(in.Canaries) != 0 {
+		t.Fatalf("a key and no hashes: %v, %v", in, err)
 	}
-	for _, bad := range []string{"\n", ha[:63] + "\n", ha + "0\n", strings.Repeat("g", 64) + "\n", ha + " \n", ha + "\n" + strings.Repeat("a", 1<<20)} {
-		if _, err := ReadCanaries(strings.NewReader(bad)); err == nil {
-			t.Errorf("ReadCanaries(%.80q) accepted", bad)
+	for _, bad := range []string{"", "\n", key[:62] + "\n", key + "00\n", ha[:63] + "\n", key + "\n" + ha[:63] + "\n", key + "\n" + ha + "0\n",
+		key + "\n" + strings.Repeat("g", 64) + "\n", key + "\n" + ha + " \n", key + "\n\n", key + "\n" + ha + "\n" + strings.Repeat("a", 1<<20)} {
+		if _, err := ReadInput(strings.NewReader(bad)); err == nil {
+			t.Errorf("ReadInput(%.80q) accepted", bad)
 		}
 	}
-	if _, err := ReadCanaries(strings.NewReader(strings.Repeat(ha+"\n", MaxCanaries+1))); err == nil {
-		t.Errorf("%d lines accepted", MaxCanaries+1)
+	if _, err := ReadInput(strings.NewReader(key + "\n" + strings.Repeat(ha+"\n", MaxCanaries+1))); err == nil {
+		t.Errorf("%d hashes accepted", MaxCanaries+1)
+	}
+	if _, err := ReadInput(strings.NewReader(key + "\n" + strings.Repeat(ha+"\n", MaxCanaries))); err != nil {
+		t.Errorf("%d hashes refused: %v", MaxCanaries, err)
 	}
 }
 
@@ -93,7 +123,9 @@ func TestForHost(t *testing.T) {
 		ok         bool
 	}{{"github-pat", "github.com", true}, {"github-pat", "api.github.com", true}, {"github-pat", "evilgithub.com", false},
 		{"github-pat", "GitHub.com.", true}, {"aws-access-token", "s3.us-east-1.amazonaws.com", true}, {"npm-access-token", "registry.npmjs.org", true},
-		{"private-key", "github.com", false}, {"nope", "github.com", false}} {
+		{"github-pat", "ghcr.io", true}, {"github-app-token", "ghcr.io", true}, // #224 R231: ghcr.io takes a GitHub token as a password
+		{"private-key", "github.com", true}, {"private-key", "pypi.org", true}, // #224 R232: a rule with no hosts works against any
+		{"nope", "github.com", false}} {
 		if ForHost(c.rule, c.host) != c.ok {
 			t.Errorf("ForHost(%s, %s) != %v", c.rule, c.host, c.ok)
 		}
@@ -114,8 +146,8 @@ func TestScan(t *testing.T) {
 	f.Truncate(2 << 30)
 	f.WriteAt([]byte(gh), 1<<30) // past FileCap: missed by design
 	f.Close()
-	r, err := Scan(ws, nil)
-	if err != nil || r.Files != 2 || !slices.Equal(r.Hits, []Hit{{"src/.git/config", "github-oauth", 2}}) {
+	r, err := Scan(ws, Input{})
+	if err != nil || r.Files != 2 || !slices.Equal(r.Hits, []Hit{{"src/.git/config", "github-oauth", 2, ""}}) {
 		t.Fatalf("Scan = %+v, %v", r, err)
 	}
 }
@@ -145,12 +177,55 @@ func TestScanTruncated(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(ws, "aaa-fixtures.txt"), []byte(b.String()), 0o644)
 	os.WriteFile(filepath.Join(ws, "zzz.env"), []byte(tok("gh"+"o_", 36, alnum)), 0o644)
-	r, err := Scan(ws, nil)
+	r, err := Scan(ws, Input{})
 	if err != nil || !r.Truncated || len(r.Hits) != MaxHits || r.Files != 1 {
 		t.Fatalf("Scan = files %d, hits %d, truncated %v, %v", r.Files, len(r.Hits), r.Truncated, err)
 	}
 	os.Remove(filepath.Join(ws, "zzz.env"))
-	if r, err := Scan(ws, nil); err != nil || r.Truncated || len(r.Hits) != MaxHits {
+	if r, err := Scan(ws, Input{}); err != nil || r.Truncated || len(r.Hits) != MaxHits {
 		t.Fatalf("exactly MaxHits, nothing unread: truncated %v, hits %d, %v", r.Truncated, len(r.Hits), err)
+	}
+}
+
+// #224 R83: a credential in a file or dir name is a hit, at line 1, and no hit names it: each name in a hit's path
+// that holds one is shown as "(a name holding a <rule>)", in the hits under a dir so named too. An error's path is
+// shown the same way.
+func TestScanNames(t *testing.T) {
+	ws := t.TempDir()
+	gh, aws := tok("gh"+"p_", 36, alnum), tok("AK"+"IA", 16, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+	os.MkdirAll(filepath.Join(ws, "d", gh, "sub"), 0o755)
+	os.WriteFile(filepath.Join(ws, "d", gh, "sub", ".env"), []byte("KEY="+aws+"\n"), 0o644)
+	os.Symlink("anywhere", filepath.Join(ws, "l"+gh))
+	os.WriteFile(filepath.Join(ws, "x-"+aws+".txt"), nil, 0o644) // a credential only in a name
+	c := canary.Mint()
+	os.WriteFile(filepath.Join(ws, "y-"+c), nil, 0o644) // a canary only in a name: counted, and still not shown
+	in := Input{Key: bytes.Repeat([]byte{7}, KeyLen), Canaries: map[[sha256.Size]byte]bool{sha256.Sum256([]byte(c)): true}}
+	r, err := Scan(ws, in)
+	if err != nil || r.Canaries != 1 {
+		t.Fatalf("Scan = %+v, %v", r, err)
+	}
+	var got []Hit
+	for _, h := range r.Hits {
+		if hits, n := Find("p", []byte(h.Path), Input{}); len(hits)+n > 0 || strings.Contains(h.Path, gh) || strings.Contains(h.Path, aws) {
+			t.Errorf("a hit's path holds a credential: %q", h.Path)
+		}
+		want := in.mac([]byte(gh))
+		if h.Rule == "aws-access-token" {
+			want = in.mac([]byte(aws))
+		}
+		if h.MAC != want {
+			t.Errorf("hit %v: MAC %s, want that of its credential", h, h.MAC)
+		}
+		got = append(got, Hit{Path: h.Path, Rule: h.Rule, Line: h.Line})
+	}
+	want := []Hit{{"d/(a name holding a github-pat)", "github-pat", 1, ""}, {"d/(a name holding a github-pat)/sub/.env", "aws-access-token", 1, ""},
+		{"(a name holding a github-pat)", "github-pat", 1, ""}, {"(a name holding a aws-access-token)", "aws-access-token", 1, ""}}
+	if !slices.Equal(got, want) {
+		t.Errorf("hits %q, want %q", got, want)
+	}
+	deep := t.TempDir() // a walk that fails past wsfs.MaxDepth, under a dir so named
+	os.MkdirAll(filepath.Join(deep, gh, strings.Repeat("d/", 256)), 0o755)
+	if _, err := Scan(deep, Input{}); err == nil || strings.Contains(err.Error(), gh) || !strings.Contains(err.Error(), "(a name holding a github-pat)/d/d/") {
+		t.Errorf("a failed walk: %.200v", err)
 	}
 }

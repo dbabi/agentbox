@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,16 +60,16 @@ func TestWalk(t *testing.T) {
 func TestWalkSwap(t *testing.T) {
 	ws, out := t.TempDir(), t.TempDir()
 	os.WriteFile(filepath.Join(out, "secret"), []byte("outside"), 0o600)
-	os.MkdirAll(filepath.Join(ws, "d"), 0o755)
+	os.MkdirAll(filepath.Join(ws, "z"), 0o755) // sorts last: the walk stops at it (#224)
 	os.WriteFile(filepath.Join(ws, "f"), nil, 0o644)
 	os.WriteFile(filepath.Join(ws, "p"), nil, 0o644)
 	var seen []string
 	err := Walk(ws, func(e Entry) error {
 		seen = append(seen, e.Rel)
 		switch e.Rel {
-		case "d": // a dir becomes a link to outside before the walk descends
-			os.Rename(filepath.Join(ws, "d"), filepath.Join(ws, "d.old"))
-			os.Symlink(out, filepath.Join(ws, "d"))
+		case "z": // a dir becomes a link to outside before the walk descends
+			os.Rename(filepath.Join(ws, "z"), filepath.Join(ws, "z.old"))
+			os.Symlink(out, filepath.Join(ws, "z"))
 		case "f": // a file becomes a link
 			os.Remove(filepath.Join(ws, "f"))
 			os.Symlink(filepath.Join(out, "secret"), filepath.Join(ws, "f"))
@@ -86,6 +87,9 @@ func TestWalkSwap(t *testing.T) {
 	})
 	if err == nil || slices.ContainsFunc(seen, func(s string) bool { return strings.Contains(s, "secret") }) {
 		t.Errorf("Walk went through the swapped dir: %v %q", err, seen)
+	}
+	if !slices.Equal(seen, []string{".", "f", "p", "z"}) {
+		t.Errorf("Walk saw %q: not every swap ran", seen)
 	}
 }
 
@@ -122,9 +126,53 @@ func testReadFile(t *testing.T) {
 	}
 }
 
-// readers are the files that read an agent-writable tree from root. Each must do it through this package only: a
-// new one goes here.
-var readers = []string{"../rootd/attach/scan.go", "../rootd/attach/control.go", "../controlpaths/controlpaths.go"}
+// readers are the files that read an agent-writable tree from root. Each must do it through this package only. Every
+// other file that imports this package is one too, and the test finds it (#224); a new reader goes here as well, so
+// it can't drop the import unseen.
+var readers = []string{"../rootd/attach/scan.go", "../rootd/attach/control.go", "../controlpaths/controlpaths.go", "../secrets/secrets.go"}
+
+// importers is every non-test Go file of the module, outside this package, that imports it, as a path from here:
+// dirs named testdata or vendor, or starting with . or _, are skipped, as go skips them.
+func importers(t *testing.T) []string {
+	var out []string
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = filepath.WalkDir("../..", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		n := d.Name()
+		if d.IsDir() {
+			if p != "../.." && (n == "testdata" || n == "vendor" || strings.HasPrefix(n, ".") || strings.HasPrefix(n, "_") || p == "../wsfs") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, im := range f.Imports {
+			if s, _ := strconv.Unquote(im.Path.Value); s == "agentbox/internal/wsfs" {
+				rel, err := filepath.Rel(wd, filepath.Join(wd, p))
+				if err != nil {
+					return err
+				}
+				out = append(out, rel)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
 
 // fsCalls are the calls that open, list or stat a path by name, which a planted symlink can redirect.
 var fsCalls = map[string][]string{
@@ -137,7 +185,16 @@ var fsCalls = map[string][]string{
 }
 
 func TestReadersUseWalker(t *testing.T) {
+	files := importers(t)
+	if !slices.Contains(files, "../secrets/secrets.go") {
+		t.Fatalf("importers found %q, not internal/secrets", files)
+	}
 	for _, p := range readers {
+		if !slices.Contains(files, p) {
+			files = append(files, p)
+		}
+	}
+	for _, p := range files {
 		f, err := parser.ParseFile(token.NewFileSet(), p, nil, 0)
 		if err != nil {
 			t.Fatal(err)

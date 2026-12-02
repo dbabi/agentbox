@@ -95,7 +95,7 @@ func Walk(root string, fn func(Entry) error) error {
 
 func walkDir(fd int, rel string, depth int, fn func(Entry) error) error {
 	if depth > MaxDepth {
-		return fmt.Errorf("%s: more than %d dirs deep", rel, MaxDepth)
+		return &fs.PathError{Op: "walk", Path: rel, Err: fmt.Errorf("more than %d dirs deep", MaxDepth)}
 	}
 	names, err := readNames(fd)
 	if err != nil {

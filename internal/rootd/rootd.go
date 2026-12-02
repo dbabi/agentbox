@@ -256,6 +256,7 @@ func Run(cfg Config) error {
 	s.tasks.reopenWitnesses()
 	s.tasks.resume()
 	s.tasks.sweepSessions()
+	s.tasks.sweepSnapshots()
 	if s.cfg.Attach == nil {
 		t := s.tasks.cfg
 		s.cfg.Attach = attach.Podman{Seccomp: t.Seccomp, Image: t.Image, HostUsr: t.HostUsr, Ensure: func(agent string) error {

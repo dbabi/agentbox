@@ -162,6 +162,52 @@ func (t *tasks) prune(acct Account) {
 	}
 }
 
+// sweepSnapshots runs at rootd's start, before the accept loops, so no snapshot is in flight (#224): a rootd that
+// stopped between a snapshot and its row left a subvolume that no row names, which prune never deletes. It deletes
+// each one in an active agent's snapshots dir.
+func (t *tasks) sweepSnapshots() {
+	if t.cfg.Btrfs == nil {
+		return
+	}
+	all, err := accounts.List(t.db)
+	if err != nil {
+		log.Printf("snapshot sweep: agents: %v", err)
+		return
+	}
+	for _, a := range all {
+		if !a.Active {
+			continue
+		}
+		acct, err := t.cfg.Accounts.Lookup(a.Name)
+		if err != nil {
+			log.Printf("snapshot sweep %s: %v", a.Name, err)
+			continue
+		}
+		es, err := os.ReadDir(acct.Snaps)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("snapshot sweep %s: %v", a.Name, err)
+		}
+		for _, e := range es {
+			id := e.Name()
+			if !ids.Is(ids.Snap, id) {
+				continue
+			}
+			var x int
+			if err := t.db.QueryRow(`SELECT 1 FROM workspace_snapshots WHERE id=?`, id).Scan(&x); !errors.Is(err, sql.ErrNoRows) {
+				if err != nil {
+					log.Printf("snapshot sweep %s: %s: %v", a.Name, id, err)
+				}
+				continue
+			}
+			if err := t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)); err != nil {
+				log.Printf("snapshot sweep %s: %s, which no row names: %v", a.Name, id, err)
+				continue
+			}
+			log.Printf("snapshot sweep %s: %s deleted: no row names it, so rootd stopped while it was made", a.Name, id)
+		}
+	}
+}
+
 // undo is `agentbox task undo <task>` on rootd-admin.sock: a signed workspace.restore of the task's start snapshot
 // (§5.3). It refuses while a task or an attach of the agent is live, and holds the agent's task block throughout, so
 // no task or attach starts mid-restore (a rootd crash leaves the block for `agentbox attach rescan`).
