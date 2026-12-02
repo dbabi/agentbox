@@ -1,10 +1,12 @@
 package hack
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,33 +111,74 @@ func TestGateUnwritten(t *testing.T) {
 	}
 }
 
-// TestCLIPins: every gate that runs a real agent CLI pins the same tarball, by name and npm spec, and SHA256SUMS holds
-// it. cli-gate.sh checks the instructions canary and the tool list against that pin (#120), so a Claude Code bump that
-// skips it fails here.
-func TestCLIPins(t *testing.T) {
-	sums, err := os.ReadFile("SHA256SUMS")
-	if err != nil {
-		t.Fatal(err)
-	}
+// cliPins is what is wrong with the agent CLI pins of the gate scripts in dir (TestCLIPins).
+func cliPins(dir string) []string {
+	read := func(f string) string { b, _ := os.ReadFile(filepath.Join(dir, f)); return string(b) }
+	var errs []string
 	pin := regexp.MustCompile(`(?m)^CC=(anthropic-ai-claude-code-linux-arm64-([0-9.]+)\.tgz)`)
-	cli, _ := os.ReadFile("cli-gate.sh")
-	want := pin.FindSubmatch(cli)
-	if want == nil || !strings.Contains(string(cli), "@anthropic-ai/claude-code-linux-arm64@"+string(want[2])) {
-		t.Fatal("cli-gate.sh: no Claude Code pin")
+	xpin := regexp.MustCompile(`CX=(openai-codex-([0-9.]+)-linux-arm64\.tgz)`)
+	cli := read("cli-gate.sh")
+	want, cx := pin.FindStringSubmatch(cli), xpin.FindStringSubmatch(cli)
+	if want == nil || !strings.Contains(cli, "@anthropic-ai/claude-code-linux-arm64@"+want[2]) {
+		return []string{"cli-gate.sh: no Claude Code pin"}
 	}
-	for _, g := range []string{"cli-gate.sh", "tasks-gate.sh", "attach-gate.sh"} {
-		src, _ := os.ReadFile(g)
-		if m := pin.FindSubmatch(src); m == nil || string(m[1]) != string(want[1]) || !strings.Contains(string(src), "@"+string(want[2])) {
-			t.Errorf("%s pins another Claude Code than cli-gate.sh (%s)", g, want[1])
+	if cx == nil || !strings.Contains(cli, "@openai/codex@"+cx[2]+"-linux-arm64") {
+		return []string{"cli-gate.sh: no Codex pin"}
+	}
+	var v [3]int
+	if _, err := fmt.Sscanf(want[2], "%d.%d.%d", &v[0], &v[1], &v[2]); err != nil || slices.Compare(v[:], []int{2, 1, 317}) < 0 {
+		errs = append(errs, "cli-gate.sh pins Claude Code "+want[2]+", older than 2.1.317")
+	}
+	for _, g := range []string{"cli-gate.sh", "tasks-gate.sh", "attach-gate.sh", "keys-gate.sh"} {
+		src := read(g)
+		if m := pin.FindStringSubmatch(src); m == nil || m[1] != want[1] || !strings.Contains(src, "@"+want[2]) {
+			errs = append(errs, g+" pins another Claude Code than cli-gate.sh ("+want[1]+")")
+		}
+		if m := xpin.FindStringSubmatch(src); m != nil && (m[1] != cx[1] || !strings.Contains(src, "@openai/codex@"+cx[2]+"-linux-arm64")) {
+			errs = append(errs, g+" pins another Codex than cli-gate.sh ("+cx[1]+")")
 		}
 	}
-	cx := regexp.MustCompile(`CX=(openai-codex-([0-9.]+)-linux-arm64\.tgz)`).FindSubmatch(cli)
-	if cx == nil || !strings.Contains(string(cli), "@openai/codex@"+string(cx[2])+"-linux-arm64") {
-		t.Fatal("cli-gate.sh: no Codex pin")
+	for _, f := range []string{want[1], cx[1]} {
+		if !regexp.MustCompile(`(?m)^[0-9a-f]{64}  ` + regexp.QuoteMeta(f) + `$`).MatchString(read("SHA256SUMS")) {
+			errs = append(errs, "SHA256SUMS has no "+f)
+		}
 	}
-	for _, f := range [][]byte{want[1], cx[1]} {
-		if !regexp.MustCompile(`(?m)^[0-9a-f]{64}  ` + regexp.QuoteMeta(string(f)) + `$`).Match(sums) {
-			t.Errorf("SHA256SUMS has no %s", f)
+	return errs
+}
+
+// TestCLIPins: every gate that runs a real agent CLI pins the same tarball, by name and npm spec, and SHA256SUMS holds
+// it. cli-gate.sh checks the instructions canary and the tool list against that pin (#120), so a Claude Code bump that
+// skips it fails here. The pin is Claude Code 2.1.317 or later, which is meant to keep the account email out of its
+// User-Agent header (#137). The checks catch a gate pinned apart and a pin below that floor.
+func TestCLIPins(t *testing.T) {
+	for _, e := range cliPins(".") {
+		t.Error(e)
+	}
+	files := []string{"cli-gate.sh", "tasks-gate.sh", "attach-gate.sh", "keys-gate.sh", "SHA256SUMS"}
+	for _, c := range []struct {
+		name  string
+		edit  []string // files to change
+		from  string   // in them, from -> to
+		to    string
+		wants string // in cliPins' errors
+	}{
+		{"keys-gate.sh pins another Claude Code", []string{"keys-gate.sh"}, "2.1.330", "2.1.331", "keys-gate.sh pins another Claude Code"},
+		{"keys-gate.sh pins another Codex", []string{"keys-gate.sh"}, "0.171.0", "0.171.1", "keys-gate.sh pins another Codex"},
+		{"every gate pins 2.1.316", files, "2.1.330", "2.1.316", "older than 2.1.317"},
+	} {
+		dir := t.TempDir()
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(c.edit, f) {
+				b = []byte(strings.ReplaceAll(string(b), c.from, c.to))
+			}
+			os.WriteFile(filepath.Join(dir, f), b, 0o644)
+		}
+		if errs := cliPins(dir); !strings.Contains(strings.Join(errs, "\n"), c.wants) {
+			t.Errorf("%s: cliPins gives %q, want an error with %q", c.name, errs, c.wants)
 		}
 	}
 }

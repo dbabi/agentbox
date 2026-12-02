@@ -16,6 +16,7 @@
 # AGENTBOX_VM_ID, AGENTBOX_ISO_DIR and DISKBUS (nvme, sata or virtio) pass through to vm.sh: gates that run at once need
 # distinct IDs and separate checkouts.
 # SEED_SSH_FROM: space-separated prefixes for the seed's --ssh-from (hack/fw-gate.sh); unset, the box takes fw's default.
+# SEED_SSH_KEY: one more OpenSSH public key line for the seed's --ssh-key (hack/cli-gate.sh's identity canary, #137).
 # Test seeds only: the admin password is "x"; the recovery and release-signing keys live in .vm/keys. Never use them for a real box.
 # RELEASE_TAG=<tag> (#99): the published GitHub release <tag> instead of test releases, from a checkout of <tag>: seed,
 # checks and release come from one commit, because firstboot starts the units its own commit's release ships. No make
@@ -144,6 +145,7 @@ if [ -n "$RTAG" ]; then set -- "$@" --minisign-pubkey "$KEY" --release-url "$URL
 else set -- "$@" --minisign-pubkey "$(sed -n 2p "$VM/keys/minisign.pub")" --dev --release-url "http://10.0.2.2:$RPORT/agentbox-$V.tgz" --release-sha256 "$SHA"; fi
 [ "$ENC" = none ] || set -- "$@" --recovery-pub "$VM/keys/recovery.pub"
 for p in ${SEED_SSH_FROM:-}; do set -- "$@" --ssh-from "$p"; done
+[ -z "${SEED_SSH_KEY:-}" ] || set -- "$@" --ssh-key "$SEED_SSH_KEY"
 if [ "$ENC" = tpm2+tang ]; then
   hack/vm.sh tang up
   THP=$(hack/vm.sh tang thp)

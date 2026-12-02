@@ -7,8 +7,8 @@
 #          in /usr/bin, which the stub task image mounts from the host; the image's /etc is the skeleton with the
 #          policy files. Tasks start with `agentbox task new`: the real CLIs as --cli claude and --cli codex, and sh
 #          prompts (AGENTBOX_TEST_CLI=sh) that run a CLI by hand. Stand-ins until the brokers land (python3, as in
-#          taskenv-gate.sh): the proxy records each request and refuses it, the keys broker records each request line
-#          and body and answers 400. Each gate item:
+#          taskenv-gate.sh): the proxy records each request and refuses it, the keys broker records each request line,
+#          headers and body and answers 400. Each gate item:
 #          #77  the image's managed-settings.json and requirements.toml, root-owned and read-only; Claude's /status
 #               names the managed file source in a task; a workspace .claude/settings.json and settings.local.json
 #               (weakened managed keys, a SessionStart hook), .mcp.json and a .claude/agents/*.md mcpServers run no
@@ -29,6 +29,13 @@
 #               is refused naming each, until --ack-control-changes quotes the digest the refusal printed; git in
 #               the task finds no bare repo by itself.
 #               (taint review has no CLI yet.)
+#          #137 a canary name and email where a human keeps theirs: the admin's GECOS (usermod -c), the system's and
+#               the admin's global git identity, and the comment of a second key the install seeds. A shell task's scan
+#               (hack/task-secret-scan.sh, the canary as its needles) finds neither in any file it can read or in any
+#               process's environ or cmdline, nor does git config --list --show-origin in the task. No request the
+#               stand-ins record holds either, headers included: the --cli claude and --cli codex tasks', and those
+#               of an attach --cli bash session where Claude Code and Codex run by hand. Nor do that session's env,
+#               PID 1's environ, passwd entry and git config, or session-home after it.
 # PASS/FAIL lines go to .vm/cli-gate.txt, command output to .vm/cli-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -66,13 +73,15 @@ pkg() { # pkg FILE NPM-SPEC
 
 for s; do case $s in
 install)
-  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  [ -f "$VM/id_canary" ] || ssh-keygen -q -t ed25519 -N "" -C canary.person@example.invalid -f "$VM/id_canary" # #137
+  SEED_SSH_KEY=$(cat "$VM/id_canary.pub") hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
   pkg "$CC" @anthropic-ai/claude-code-linux-arm64@2.1.330
   pkg "$CX" @openai/codex@0.171.0-linux-arm64
   up
   hack/vm.sh ssh 'cat > /tmp/claude.tgz' < "$VM/cli/$CC" && hack/vm.sh ssh 'cat > /tmp/codex.tgz' < "$VM/cli/$CX" || die "copying the CLIs to the VM failed"
+  hack/vm.sh ssh 'cat > /tmp/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the scan to the VM failed"
   guest <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
@@ -101,19 +110,20 @@ check "agent add cg and its user manager" '{ $B agent add --name cg || $B agent 
 find $W -mindepth 1 -delete 2>/dev/null || :
 install -d -o ag-cg -g ag-cg -m 0777 $W/.gate-m && as git init -q $W && ln -sfn $W /workspace
 cat > $G/broker.py <<'PY'
-# stand-in broker (test VMs only): records each request line and body as a JSON line; a CONNECT gets the proxy's
-# denial head, any other request a 400 model-API error, so the CLI stops at once
+# stand-in broker (test VMs only): records each request line, its header lines and body as a JSON line; a CONNECT
+# gets the proxy's denial head, any other request a 400 model-API error, so the CLI stops at once
 import json, os, secrets, socket, sys, threading
 sock, log = sys.argv[1], sys.argv[2]
 lock = threading.Lock()
 def serve(c):
     f = c.makefile("rwb")
     line = f.readline().decode("latin1").rstrip("\r\n")
-    hs = {}
+    hs, raw = {}, []
     while True:
         h = f.readline()
         if h in (b"\r\n", b"\n", b""):
             break
+        raw.append(h.decode("latin1").rstrip("\r\n"))
         k, _, v = h.decode("latin1").partition(":")
         hs[k.strip().lower()] = v.strip()
     body = b""
@@ -128,7 +138,7 @@ def serve(c):
     else:
         body = f.read(int(hs.get("content-length", "0") or 0))
     with lock, open(log, "a") as l:
-        l.write(json.dumps({"line": line, "body": body.decode("utf-8", "replace")}) + "\n")
+        l.write(json.dumps({"line": line, "headers": raw, "body": body.decode("utf-8", "replace")}) + "\n")
     if line.startswith("CONNECT"):
         i = "dn_" + "".join(secrets.choice("0123456789ABCDEFGHJKMNPQRSTVWXYZ") for _ in range(26))
         msg = json.dumps({"error": "stub", "agentbox": {"id": i}}).encode()
@@ -210,6 +220,26 @@ run() { $B task new --agent cg --cli "$1" --deadline "$2" > $G/new || { cat $G/n
 sht() { rm -f $W/.gate-out; { echo '('; cat; echo ') </dev/null > /workspace/.gate-out 2>&1'; } | run sh 5m; }
 mkdir -p $W/.gate && chmod 0755 $W/.gate # task-side helpers (not a control path)
 
+# --- #137: a canary name and email where a human keeps theirs on the box, before any task or attach runs ---
+CN='Casey Canaryperson' CE=canary.person@example.invalid # CE is also the comment of the second key the install seeded
+id137() { ! grep -qiF -e canaryperson -e canary.person "$@"; } # neither, also URL-encoded
+AH=$(getent passwd boxadmin | cut -d: -f6)
+usermod -c "$CN" boxadmin; git config --system user.name "$CN"; git config --system user.email "$CE"
+git config --file $AH/.gitconfig user.name "$CN"; git config --file $AH/.gitconfig user.email "$CE"; chown boxadmin: $AH/.gitconfig
+check "#137 control: the canary is the admin's GECOS name, the system's and the admin's global git identity, and the comment of a key the install seeded" '
+  [ "$(getent passwd boxadmin | cut -d: -f5)" = "$CN" ] && [ "$(git config --system user.email)" = "$CE" ] &&
+  [ "$(git config --file $AH/.gitconfig user.name)" = "$CN" ] && grep -qF " $CE" $AH/.ssh/authorized_keys'
+install -m 0644 /tmp/task-secret-scan.sh $W/.tss.sh && printf '%s\n%s\n' "$CN" "$CE" > $W/.tss-needles && chmod 0444 $W/.tss-needles
+cat > $G/p <<'P'
+sh /workspace/.tss.sh /workspace/.tss-needles; echo "exit $?"
+cd /workspace && git config --list --show-origin; git var GIT_AUTHOR_IDENT
+P
+check "#137 a shell task: hack/task-secret-scan.sh finds the canary name and email, raw or encoded, in no file the task can read (HOME and /etc/passwd included) and in no process's environ or cmdline" '
+  sht < $G/p && cat $W/.gate-out && grep -qx "exit 0" $W/.gate-out && grep -q "^clean: [0-9]* mounts, each one the task.s own; 2 needle(s) in 9 forms each" $W/.gate-out'
+check "  ... and git config --list --show-origin in /workspace, and the identity git would commit with, name neither" '
+  grep -q "^command line:" $W/.gate-out && grep -q "^file:.git/config" $W/.gate-out && id137 $W/.gate-out'
+rm -f $W/.tss.sh $W/.tss-needles
+
 # --- #77: the policy files in the task image ---
 cat > $G/p <<'P'
 for f in /etc/claude-code/managed-settings.json /etc/codex/requirements.toml; do stat -c "%u %a %n" $f; { echo x >> $f; } 2>/dev/null && echo WRITABLE; done
@@ -286,6 +316,7 @@ echo "CANARY-cli-gate-4b1d: the box instructions reach the model." > $X/INSTRUCT
 echo hi > $G/hi
 check "#77 #121 a no-op --cli claude task: no hook, no MCP server, 0 CONNECTs, only model API requests" 'run claude 3m < $G/hi && sleep 2 && none &&
   python3 $G/req.py $G/keys.jsonl $k > $G/rc && [ -s $G/rc ] && [ "$(connects)" = "$c" ] && ! cut -f1 $G/rc | grep -vqx "POST /anthropic/v1/messages?beta=true HTTP/1.1" || { cat $G/rc; false; }'
+tail -n +$((k + 1)) $G/keys.jsonl > $G/kcc # #137: the claude task's requests
 check "#120 the INSTRUCTIONS.md canary reaches every recorded request, and the tools are the pinned set (no WebSearch, no mcp__)" '
   ! cut -f4 $G/rc | grep -vqx True && got=$(cut -f2 $G/rc | tr " " "\n" | sort -u | tr "\n" " ") && echo "$got" && [ "$got" = "$TOOLS " ]'
 check "#77 task new refuses --cli opencode (dropped: no managed policy can stop a workspace plugin)" '! $B task new --agent cg --cli opencode --deadline 1m < $G/hi > $G/oc 2>&1; cat $G/oc; ! grep -q "\"task\":\"task_" $G/oc'
@@ -346,6 +377,9 @@ k=$(n keys) c=$(connects)
 check "#77 #121 a no-op --cli codex task: no hook, no web_search, 0 CONNECTs, only model API requests" 'run codex 3m < $G/hi && sleep 2 && none &&
   python3 $G/req.py $G/keys.jsonl $k > $G/rx && [ -s $G/rx ] && [ "$(connects)" = "$c" ] && ! cut -f1 $G/rx | grep -vqx "POST /openai/v1/responses HTTP/1.1" &&
   ! cut -f3 $G/rx | grep -q True || { cat $G/rx; false; }'
+tail -n +$((k + 1)) $G/keys.jsonl > $G/kcx
+check "#137 the --cli claude and --cli codex tasks' requests, as the keys stand-in got them (line, headers, body), carry their CLI's User-Agent, and no keys or proxy request so far holds the canary name or email" '
+  grep -qi "\"user-agent: claude-cli/" $G/kcc && grep -qi "\"user-agent: codex_exec/" $G/kcx && id137 $G/keys.jsonl $G/proxy.jsonl'
 
 # --- #77 in an attach; #123 control paths ---
 attach() { timeout 180 $B attach --agent cg "$@"; }
@@ -378,6 +412,24 @@ check "  ... the next attach is refused, naming each" '! attach --cli bash </dev
     grep -qE "(: |, )\"$p\"(, |;)" $G/a2 || exit 1; done && ! grep -q "sub/.git/objects\|bare.git/objects\|\.gate" $G/a2'
 check "  ... and passes with --ack-control-changes and the digest it printed" '{ sleep 3; echo "sleep 1; exit"; } | attach --cli bash --ack-control-changes=$(digest $G/a2) > $G/a3 2>&1;
   cat $G/a3; grep -qF "[agentbox] session ended" $G/a3'
+
+# --- #137 in an attach: the session's env, git config and session-home, and its requests through its own keys socket ---
+SH=/var/lib/agentbox/data/agents/cg/session-home
+cat > $G/i1 <<'IN'
+cd /workspace; { env; tr '\0' '\n' < /proc/1/environ; getent passwd "$(id -u)"; git config --list --show-origin; git var GIT_AUTHOR_IDENT; } > .gate/id-attach 2>&1
+timeout 60 claude -p hi --dangerously-skip-permissions </dev/null >/dev/null 2>&1; echo "handclaude=$?"
+echo hi | timeout 60 codex exec -C /workspace - >/dev/null 2>&1; echo "handcodex=$?"
+sleep 1; exit
+IN
+{ sleep 3; echo exit; } | attach --cli bash >$G/i0 2>&1 # a refusal's digest, if a session above changed a control path
+ka=$(n keys)
+check "#137 an attach --cli bash session: its env, PID 1's environ, passwd entry and git config --list --show-origin in /workspace name neither the canary name nor email" '
+  { sleep 3; cat $G/i1; } | attach --cli bash --ack-control-changes=$(digest $G/i0) >$G/i1.out 2>&1; cat -v $G/i1.out; grep -qF "[agentbox] session ended" $G/i1.out &&
+  grep -q "handcodex=[0-9]" $G/i1.out && grep -q "^HOME=/home/agent\$" $W/.gate/id-attach && grep -q "^command line:" $W/.gate/id-attach && id137 $W/.gate/id-attach'
+check "  ... Claude Code and Codex, run by hand there, sent their requests through the session's keys socket with their User-Agents and neither, headers included" '
+  tail -n +$((ka + 1)) $G/keys.jsonl > $G/kses && grep -qi "\"user-agent: claude-cli/" $G/kses && grep -qi "\"user-agent: codex_exec/" $G/kses &&
+  id137 $G/keys.jsonl $G/proxy.jsonl'
+check "  ... and session-home holds neither after them" '[ -d $SH/.claude ] && id137 -r -D skip $SH'
 
 # --- the box afterwards ---
 for v in proxy keys; do kill "$(cat $G/svc-$v.pid)" 2>/dev/null; rm -f /run/agentbox-rootd/svc-$v.sock; done
