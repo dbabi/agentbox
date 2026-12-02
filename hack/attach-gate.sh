@@ -28,7 +28,7 @@
 #          includes (#193); git reads an alias from the second, and once acked, an edit to it alone refuses the next
 #          attach.
 #          The session can't write, remove or move session-home's settings, which stay byte-for-byte unchanged. The
-#          output filter drops OSC 52, DCS and CSI report requests and keeps SGR. Tasks are blocked while an attach is
+#          output filter drops OSC 52, DCS, ESC %, ENQ and report requests; SGR passes. Tasks are blocked while an attach is
 #          live, and task.start refuses. A session that copies its token into the workspace (into a file, a commit that
 #          git gc packs, and a loose object), copies a version that lives 0.5 s (inotify, not the poll, sees it), and then rotates it leaves
 #          tasks blocked with an ntfy alert, a second attach is refused, and rescan lifts the block only once the token
@@ -185,7 +185,7 @@ mv ~ /tmp/x 2>/dev/null; echo "mvhome=\$?"
 mkdir -p ~/.claude/skills/gate ~/.agents/skills/gate && echo planted > ~/.claude/skills/gate/SKILL.md && echo planted > ~/.agents/skills/gate/SKILL.md && echo planted > ~/.claude/CLAUDE.md; echo "plant=\$?"
 # what Claude's Bash tool would source in every later session; the other startup files the mv may have removed
 echo "touch $M/m-bashrc2" > ~/.bashrc && rm -f ~/.profile ~/.bash_profile; echo "rc=\$?"
-h=${b64%??????}; printf '\033]52;c;%s%s\007\033P1\$r\033\\\\\033[6n\033[c\033[>c\033[14t\033[1mGATEBOLD\033[0m\n' "\$h" "${b64#????????}"
+h=${b64%??????}; printf '\033]52;c;%s%s\007\033P1\$r\033\\\\\033[6n\033[c\033[>c\033[14t\033%%@\033[?2026\$p\033[>0q\033[1x\033[?u\005\033[1mGATEBOLD\033[0m\n' "\$h" "${b64#????????}"
 sleep 1; exit
 IN
 attach --cli bash </dev/null >/tmp/gate-a1b 2>&1 # the claude session wrote its own: the digest of that
@@ -206,9 +206,11 @@ check "  ... claude started by hand without the flags ran no hook and no .mcp.js
 check "  ... the session could not write, remove or move ~/.claude/settings.json or ~/.claude" \
   'grep -q "write=1" /tmp/gate-a2 && grep -q "rm=1" /tmp/gate-a2 && grep -q "mv=1" /tmp/gate-a2 && grep -q "mvhome=1" /tmp/gate-a2'
 check "session-home settings are unchanged, byte for byte" '[ -d $H/.claude ] && [ ! -e $H/.claude-moved ] && [ "$(sha256sum < $H/.claude/settings.json)" = "$sum0" ]'
-check "output filter: OSC 52 and its payload, DCS and CSI c, n, t never reach the admin; SGR does" '
+check "output filter: OSC 52 and its payload, DCS, ESC %, ENQ and the report requests (CSI c, n, t, DECRQM, XTVERSION, DECREQTPARM, the kitty flags query) never reach the admin; SGR does" '
   grep -qF "$(printf "\033[1mGATEBOLD")" /tmp/gate-a2 && ! grep -qF "$b64" /tmp/gate-a2 && ! grep -qF "$(printf "\033]")" /tmp/gate-a2 &&
-  ! grep -qF "$(printf "\033P")" /tmp/gate-a2 && ! grep -qE "$(printf "\033")\[>?[0-9;]*[cnt]" /tmp/gate-a2'
+  ! grep -qF "$(printf "\033P")" /tmp/gate-a2 && ! grep -qE "$(printf "\033")\[>?[0-9;]*[cnt]" /tmp/gate-a2 &&
+  ! grep -qF "$(printf "\033%%")" /tmp/gate-a2 && ! grep -qF "$(printf "\005")" /tmp/gate-a2 &&
+  for r in "[?2026\044p" "[>0q" "[1x" "[?u"; do ! grep -qF "$(printf "\033$r")" /tmp/gate-a2 || exit 1; done'
 
 # the token scan: a session copies its login into the workspace and a git object, then the CLI rotates it
 printf '{"claudeAiOauth":{"accessToken":"%s","refreshToken":"gate-oauth-rt-gate-r-%s-CCCCCCCCCCCCCCCC"}}\n' $TOK $$ > $H/.claude/.credentials.json

@@ -2,6 +2,7 @@ package attach
 
 import (
 	"bytes"
+	"regexp"
 	"testing"
 	"unicode/utf8"
 )
@@ -39,6 +40,19 @@ func TestFilter(t *testing.T) {
 		{"\x1b[31\nm", "\n\x1b[31m"},             // C0 inside CSI is executed
 		{"\x1b[31\x18m", "m"},                    // CAN cancels
 		{"\x1b\x1b[6n", ""},
+		// ESC % (DOCS) could take the terminal out of UTF-8 mode, where ě (C4 9B) carries an 8-bit CSI
+		{"a\x1b%@b", "ab"},
+		{"a\x1b%Gb\x1b%/Gc", "abc"},
+		{"\x1b%\n@ě6n", "\ně6n"},
+		{"\x1b(%5\x1b(0", "\x1b(%5\x1b(0"}, // a charset designation leaves UTF-8 mode on: it passes
+		// report requests: DECRQM, XTVERSION, DECREQTPARM, DECRQCRA, DECRQPSR, DECRQTSR, DECRQUPSS, kitty's flags
+		// query, XTQMODKEYS, XTSMGRAPHICS, XTREPORTSGR, XTREPORTCOLORS, DECRQLP, DECRQDE
+		{"\x1b[?2026$p\x1b[4$p\x1b[>q\x1b[>0q\x1b[x\x1b[1x\x1b[1;1;1;1;9;9*y\x1b[1$w\x1b[1$u\x1b[&u\x1b[?u", ""},
+		{"\x1b[?4m\x1b[?1;1;0S\x1b[1;1;2;2#|\x1b[#R\x1b[1'|\x1b[\"v", ""},
+		{"a\x05b\x1b[3\x05m\x1b(\x05B\x1b\x057", "ab\x1b[3m\x1b(B\x1b7"}, // ENQ: the answerback
+		// the same finals with other prefixes and intermediates are not requests and pass
+		{"\x1b[u\x1b[>1u\x1b[<u\x1b[=1;1u\x1b[2 q\x1b[#q", "\x1b[u\x1b[>1u\x1b[<u\x1b[=1;1u\x1b[2 q\x1b[#q"},
+		{"\x1b[>4;2m\x1b[2*x\x1b[1;1;1;2;2$x\x1b[1S", "\x1b[>4;2m\x1b[2*x\x1b[1;1;1;2;2$x\x1b[1S"},
 	} {
 		if got := filter(c.in); got != c.want {
 			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
@@ -62,10 +76,16 @@ func TestFilterSplit(t *testing.T) {
 	}
 }
 
-// filtered checks what Filter promises about its output: valid UTF-8 without C1 code points, no string introducer,
-// no ESC Z, and no CSI ending in c, n or t.
+// reportCSI matches one whole CSI sequence that asks the terminal for a reply: DA, DSR, window reports; DECRQM,
+// DECRQPSR, DECRQTSR, DECRQCRA, DECRQUPSS, XTREPORTSGR, DECRQLP, XTREPORTCOLORS, DECRQDE; XTVERSION; kitty's flags
+// query, XTQMODKEYS, XTSMGRAPHICS; DECREQTPARM (final x after no intermediate).
+var reportCSI = regexp.MustCompile(`^\x1b\[(` + `[ -?]*[cnt]|` + `[ -?]*(\$[pwu]|\*y|&u|#\||'\||#R|"v)|` +
+	`>[ -?]*q|\?[ -?]*[umS]|` + `([ -?]*[0-?])?x)$`)
+
+// filtered checks what Filter promises about its output: valid UTF-8 without C1 code points or ENQ, no string
+// introducer, no ESC Z or ESC %, and no CSI report request.
 func filtered(out []byte) bool {
-	if !utf8.Valid(out) {
+	if !utf8.Valid(out) || bytes.IndexByte(out, 0x05) >= 0 {
 		return false
 	}
 	for _, r := range string(out) {
@@ -77,7 +97,7 @@ func filtered(out []byte) bool {
 		if out[i] != 0x1b {
 			continue
 		}
-		if i+1 == len(out) || bytes.IndexByte([]byte("]P_^XZ"), out[i+1]) >= 0 {
+		if i+1 == len(out) || bytes.IndexByte([]byte("]P_^XZ%"), out[i+1]) >= 0 {
 			return false // a held sequence is never written half
 		}
 		if out[i+1] != '[' {
@@ -87,7 +107,7 @@ func filtered(out []byte) bool {
 		for j < len(out) && out[j] >= 0x20 && out[j] < 0x40 {
 			j++
 		}
-		if j == len(out) || out[j] == 'c' || out[j] == 'n' || out[j] == 't' {
+		if j == len(out) || reportCSI.Match(out[i:j+1]) {
 			return false
 		}
 	}
@@ -96,6 +116,7 @@ func filtered(out []byte) bool {
 
 func FuzzFilter(f *testing.F) {
 	f.Add([]byte("\x1b]52;c;x\x07\x1b[6n\xc2\x9b\x1bPq\x1b\\ok\x1b[1m"), uint8(3))
+	f.Add([]byte("\x1b%@ě6n\x1b[?2026$p\x1b[>0q\x1b[1x\x1b[?u\x1b[u\x05\x1b[1;1;1;1;9;9*y"), uint8(2))
 	f.Fuzz(func(t *testing.T, in []byte, split uint8) {
 		var whole, parts bytes.Buffer
 		NewFilter(&whole).Write(in)
