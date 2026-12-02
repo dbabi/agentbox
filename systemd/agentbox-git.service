@@ -23,6 +23,9 @@ RestartSec=1
 # repos and their files are the service's alone; git.sock is set 0660 after its bind, in the setgid dir, so it is
 # agentbox-git:ag-<agent> (§2.1)
 UMask=0077
+# a core would hold the secret.set plaintext, and apport keeps a packaged binary's core (git's, systemd-creds') in
+# /var/crash whatever LimitCORE= says (#108): a core of this unit gets ELF headers and register notes, no memory pages
+CoredumpFilter=elf-headers
 # the bounds of every agent's git work together (#316): each POST runs git http-backend, with its own threads, and an
 # upload-pack body is read to its first 16 MiB; each task socket takes 16 connections at most
 MemoryMax=4G
@@ -42,7 +45,8 @@ SystemCallFilter=@system-service
 SystemCallFilter=seccomp
 SystemCallArchitectures=native
 CapabilityBoundingSet=
-# the GitHub token (#108): rootd encrypts the secret.set value into the credential store, and PID 1 decrypts only this
-# name, at start, into this unit's own non-swappable credentials dir, readable by agentbox-git alone. A new value
-# needs a restart, which secret.set does. rootd keeps a placeholder until a value is set, so the unit always starts.
+# the GitHub token (#108): rootd encrypts the secret.set value into the credential store, and systemd's executor (a
+# fork of PID 1) decrypts only this name, at start, into this unit's own non-swappable credentials dir, readable by
+# agentbox-git alone. A new value needs a restart, which secret.set does. rootd keeps a placeholder until a value is
+# set, so the unit starts until the value no longer decrypts (a cleared TPM, a new mainboard: rootd's start alerts).
 LoadCredentialEncrypted=github-token:/var/lib/agentbox/control/credstore.encrypted/git/github-token

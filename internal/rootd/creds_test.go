@@ -255,11 +255,65 @@ func TestUnitCredentials(t *testing.T) {
 			}
 		}
 		w := want[filepath.Base(u)]
+		// every unit that ever holds a value dumps no memory pages: rootd (systemd-creds encrypt at secret.set, decrypt
+		// at its start check) and each owner
+		if (w != nil || filepath.Base(u) == "agentbox-rootd.service") && !strings.Contains(string(b), "\nCoredumpFilter=elf-headers\n") {
+			t.Errorf("%s holds a secret.set value but dumps memory: no CoredumpFilter=elf-headers", filepath.Base(u))
+		}
 		slices.Sort(got)
 		slices.Sort(w)
 		if !slices.Equal(got, w) {
 			t.Errorf("%s: credentials %q, want %q", filepath.Base(u), got, w)
 		}
+	}
+}
+
+// rootd's start check (F3.2): a stored credential that no longer decrypts (a cleared TPM, a new mainboard) fails its
+// broker unit at every start, so rootd logs and alerts, in audit and ntfy, with the remedy, secret.set. It keeps the
+// file, which only a new secret.set or the admin replaces. A credential that decrypts, or isn't stored, raises nothing.
+func TestCheckCreds(t *testing.T) {
+	dir := t.TempDir()
+	var recs []map[string]any
+	var checked, alerts []string
+	s := &server{cfg: Config{CredStore: dir,
+		Encrypt: func(name, value string) ([]byte, error) { return []byte("ENC:" + name + ":" + value), nil },
+		Decrypt: func(name, path string) error {
+			checked = append(checked, name+" "+path)
+			if name == "github-token" || name == "anthropic-api-key" {
+				return errors.New("systemd-creds decrypt: exit status 1: Failed to unseal secret using TPM2")
+			}
+			return nil
+		},
+		Alert: func(title, msg string) error { alerts = append(alerts, title+": "+msg); return nil }},
+		audit: func(r map[string]any) error { recs = append(recs, r); return nil }}
+	s.ensureCreds()
+	for _, name := range []string{"anthropic-api-key", "github-token"} { // values secret.set stored, sealed to the old TPM
+		if err := s.writeCred(name, "old-"+name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Remove(filepath.Join(dir, "keys", "openai-api-key")) // not stored: ensureCreds logged why
+	s.checkCreds()
+	if want := []string{"anthropic-api-key " + filepath.Join(dir, "keys", "anthropic-api-key"), "github-token " + filepath.Join(dir, "git", "github-token")}; !slices.Equal(checked, want) {
+		t.Errorf("decrypted %q, want %q", checked, want)
+	}
+	if len(alerts) != 2 || !strings.HasPrefix(alerts[0], "agentbox: credentials: anthropic-api-key ") ||
+		!strings.Contains(alerts[0], "agentbox-keys fails at every start") || !strings.Contains(alerts[0], "agentbox secret set --name anthropic-api-key") ||
+		!strings.Contains(alerts[1], "agentbox-git fails at every start") || !strings.Contains(alerts[1], "agentbox secret set --name github-token") {
+		t.Errorf("alerts %q", alerts)
+	}
+	if len(recs) != 2 || recs[0]["type"] != "ALERT" || recs[0]["reason"] != "credential_undecryptable" || recs[0]["credential"] != "anthropic-api-key" ||
+		recs[1]["credential"] != "github-token" {
+		t.Errorf("audit %v", recs)
+	}
+	for name, svc := range map[string]string{"anthropic-api-key": "keys", "github-token": "git"} {
+		if b, _ := os.ReadFile(filepath.Join(dir, svc, name)); string(b) != "ENC:"+name+":old-"+name {
+			t.Errorf("the check replaced %s: %q", name, b)
+		}
+	}
+	// the plaintext goes to /dev/null, never into rootd
+	if a := decryptArgs("github-token", "/s/git/github-token"); !slices.Equal(a, []string{"decrypt", "--name=github-token", "/s/git/github-token", "/dev/null"}) {
+		t.Errorf("argv %q", a)
 	}
 }
 

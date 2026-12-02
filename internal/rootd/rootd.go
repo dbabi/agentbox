@@ -58,10 +58,11 @@ type Config struct {
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep (§4.1: hourly); 0: an hour
 	Budgets        string        // budgets.toml; "" is budgets.Path
 	Shares         string        // the day shares rootd writes for keys; "" is budgets.SharesPath
-	// the brokers' credentials (#108): the store ("" is CredStore), how a value is encrypted (nil: systemd-creds) and
-	// how a broker unit restarts (nil: systemctl); tests replace them
+	// the brokers' credentials (#108): the store ("" is CredStore), how a value is encrypted and a stored one checked
+	// (nil: systemd-creds) and how a broker unit restarts (nil: systemctl); tests replace them
 	CredStore string
 	Encrypt   func(name, value string) ([]byte, error) // the ciphertext
+	Decrypt   func(name, path string) error            // nil when the credential at path decrypts
 	Restart   func(unit string, ifRunning bool) error
 	Git       GitCall // svc-git.sock; nil: gitCall
 }
@@ -284,6 +285,7 @@ func Run(cfg Config) error {
 	if err := notify("READY=1\nSTATUS=sets match rootd.db"); err != nil {
 		return err
 	}
+	go s.checkCreds()       // after READY=1: a TPM unseal takes a while, and no start waits on the check
 	go s.reconcileBrokers() // the rows agentbox-git must inspect; it starts after rootd
 	s.refresh(ctx)          // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()

@@ -446,6 +446,31 @@ check "real GitHub: approved, the comment's re-check dials GitHub's api.github.c
   echo "$l" | grep -q "GET /repos/acme/app: 401 " && echo "$l" | grep -q "docs\.github\.com" && nft list set inet agentbox git_dst4 &&
   nft list set inet agentbox git_dst4 | tr "," "\n" | grep -v "192\.88\.96\." | grep -Eq "[0-9] \. 443( |\$)" && [ "$(drops)" = 0 ]'
 
+# --- #108: the token's other readers, its credentials dir, and cores ---
+CS=/var/lib/agentbox/control/credstore.encrypted CRED=/run/credentials/agentbox-git.service
+check "#108: no other uid reads the token, decrypted or stored: agentbox, agentbox-audit, _ntfy and the agents' uids" '
+  for u in agentbox agentbox-audit _ntfy ag-gg ag-gt ag-go ag-gr; do id -u $u >/dev/null && ! runuser -u $u -- cat $CRED/github-token 2>/dev/null &&
+    ! runuser -u $u -- cat $CS/git/github-token 2>/dev/null || exit 1; done'
+# systemd's executor makes the dir root's 0500 plus an ACL entry for agentbox-git (0550 as stat shows it), and the token
+# root's 0400 plus that entry
+check "#108: the credentials dir is a read-only noswap tmpfs, root:root 0550, and the token in it root:root 0440" '
+  findmnt -no FSTYPE,OPTIONS $CRED | grep -q "^tmpfs ro,.*noswap" && [ "$(stat -c "%U:%G %a" $CRED)" = "root:root 550" ] &&
+  [ "$(stat -c "%U:%G %a" $CRED/github-token)" = "root:root 440" ]'
+check "#108: agentbox-git dumps no memory pages: its coredump_filter is 0x10, ELF headers only (CoredumpFilter=elf-headers)" '
+  systemctl start agentbox-git.service && [ "$(cat /proc/$(systemctl show -P MainPID agentbox-git.service)/coredump_filter)" = 00000010 ]'
+# the control: as agentbox-git, apport keeps a crashed packaged binary's memory in /var/crash; with the unit's filter, it
+# keeps none (apport chmods a report 0640 once it is whole; -G unloads the crashed unit, so no failed unit stays; without
+# --expand-environment=no, systemd would make the $$ a $ and the shell would exit 2 instead of crashing)
+check "#108: apport keeps a crashed packaged binary's memory in /var/crash, and CoredumpFilter=elf-headers keeps it out" '
+  grep -q apport /proc/sys/kernel/core_pattern && c=/var/crash/_usr_bin_dash.$(id -u agentbox-git).crash || exit 1
+  for f in default elf-headers; do
+    rm -rf $c /tmp/gg-core
+    systemd-run -q --wait -G --expand-environment=no -p User=agentbox-git -p CoredumpFilter=$f -E GG_MARK=gg108core$f /bin/sh -c "kill -SEGV \$\$"
+    i=0; until [ "$(stat -c %a $c 2>/dev/null)" = 640 ]; do i=$((i+1)); [ $i -lt 100 ] || exit 1; sleep 0.2; done; apport-unpack $c /tmp/gg-core || exit 1
+    if grep -aq gg108core$f /tmp/gg-core/CoreDump; then [ $f = default ] || exit 1; else [ $f = elf-headers ] || exit 1; fi
+  done
+  rm -rf $c /tmp/gg-core'
+
 # --- the rest of the box ---
 check "the stub's token is in no audit record and no journal line" '! grep -rqs "$TOKEN" $A && ! journalctl -b --no-pager | grep -q "$TOKEN"'
 check "the git nft drop counters are still 0" '[ "$(drops)" = 0 ]'

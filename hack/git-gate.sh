@@ -46,7 +46,11 @@
 #          (budget set git.push_bytes_day) prints CAP_REACHED{push_bytes_day} and stores no objects; a missing repo and another agent's give
 #          byte-identical 404s 200 ms or more after receipt; a fake 422 that carries the task's own canary gives
 #          REMOTE_REJECTED{other}, the task's resubmission gets it again with no new ask, and neither GitHub's text nor
-#          the canary reaches a task byte or the journal. #108: the token is ciphertext at rest, and only agentbox-git reads it. A-G13: agentbox-git
+#          the canary reaches a task byte or the journal. #108: the token is ciphertext at rest, and only agentbox-git
+#          reads it: not the other brokers' uids, agentbox, agentbox-audit, _ntfy or an agent's; its credentials dir is
+#          a read-only noswap tmpfs, root 0550 with agentbox-git's ACL entry; agentbox-git's coredump_filter is 0x10
+#          (ELF headers only), and a control crash shows apport keeping a packaged binary's memory in /var/crash with
+#          the default filter and none with elf-headers. A-G13: agentbox-git
 #          installs the service seccomp filter. §6.3 read taint: with gt's workspace taint cleared as rootd's
 #          taint.clear does (every task of an agent mounts its one workspace), gt's next task starts clean; its fetch
 #          whose ref listing names no tainted branch leaves it clean, and its ls-remote, which lists the tainted task's

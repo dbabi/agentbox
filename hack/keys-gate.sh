@@ -15,10 +15,13 @@
 #          the real pinned Claude Code and Codex CLIs (hack/cli-gate.sh's pins) in /usr/bin, which the stub task image
 #          mounts. Each gate item:
 #          #108  secret.set stores ciphertext only, root 0600, under control/credstore.encrypted/keys, and restarts
-#                agentbox-keys; PID 1 decrypts it into that unit's /run/credentials, which agentbox-keys alone reads
-#                (not agentbox-proxy, agentbox-git, agentbox, agentbox-llm, the agent uid or nobody); the key never
-#                reaches audit or journald; it loads again after a reboot (apply: and after an os.apply clone, trial
-#                boot and commit, and a prune of an old generation).
+#                agentbox-keys; systemd's executor decrypts it into that unit's /run/credentials, which agentbox-keys
+#                alone reads (not agentbox-proxy, agentbox-git, agentbox, agentbox-llm, the agent uid or nobody); the
+#                key never reaches audit or journald; it loads again after a reboot (apply: and after an os.apply
+#                clone, trial boot and commit, and a prune of an old generation), and so does a fake GitHub token in
+#                agentbox-git, whose LoadCredentialEncrypted= line no other gate takes across those; rootd and
+#                agentbox-keys run with coredump_filter 0x10 (CoredumpFilter=elf-headers: a core gets no memory
+#                pages); rootd's start check finds that every stored credential decrypts (F3.2).
 #          #18   a POST /v1/messages from a task succeeds with the injected key, and the keys nft drop counters stay
 #                at 0 for the whole run; no credential in a task (env, HOME, /tmp, the workspace, its socket dirs, no
 #                /run/credentials); URL images, URL PDFs, mcp_servers and an http image_url each get 403 in the
@@ -62,7 +65,11 @@
 #          A-G13 agentbox-keys runs one more seccomp filter than its unit gives.
 # apply    #108's os.apply half: three applies that each re-install one package (clone, trial boot, health commit)
 #          and load the key, and the third commit's prune of the oldest generation, after which a restarted
-#          agentbox-keys still loads the key (run after checks, on the same box).
+#          agentbox-keys still loads the key (run after checks, on the same box). In tpm2 mode it ends with F3.2: a
+#          TPM clear (tpm2_clear), after which agentbox-keys fails to start, rootd's start alerts for each stored
+#          credential with its remedy (journal, audit), secret set stores the keys again and agentbox-keys loads them,
+#          and a deleted unused credential gets a new placeholder from rootd's restart. The cleared TPM can't unlock
+#          the disk any more, so that box needs its recovery key at its next boot.
 # Stand-ins until their areas land: the vendors (the real POST /v1/messages needs a real key: needs_human), the local
 # LLM (llama-server is not packaged yet).
 # PASS/FAIL lines go to .vm/keys-gate.txt, command output to .vm/keys-gate.log; exit 1 on any FAIL.
@@ -114,8 +121,8 @@ key() { printf '%s%s' "$1" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; }
 # start_upstream: the vendors' stand-in on the host, recording every body for the replay corpus
 start_upstream() {
   mkdir -p "$K"
-  [ -s "$K/env" ] || printf 'TOKEN=%s\nUP_PORT=%s\nKEY1=%s\nKEY2=%s\nOKEY=%s\nMODE=%s\n' "$(key '')" "$UP_PORT" "$(key sk-ant-api03-GATE)" \
-    "$(key sk-ant-api03-GATE)" "$(key sk-proj-GATE)" "$MODE" > "$K/env"
+  [ -s "$K/env" ] || printf 'TOKEN=%s\nUP_PORT=%s\nKEY1=%s\nKEY2=%s\nOKEY=%s\nGKEY=%s\nMODE=%s\n' "$(key '')" "$UP_PORT" "$(key sk-ant-api03-GATE)" \
+    "$(key sk-ant-api03-GATE)" "$(key sk-proj-GATE)" "$(key github_pat_GATE)" "$MODE" > "$K/env"
   . "$K/env"
   go build -o "$K/upstream" ./hack/keys-gate/upstream || die "build the upstream"
   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/llama" ./hack/keys-gate/upstream || die "build the local-LLM stand-in"
@@ -157,7 +164,7 @@ check() { if (eval "$2") >/var/tmp/kg-out 2>&1; then echo "PASS $1"; else echo "
 B=/var/lib/agentbox/current/bin/agentbox
 A=/var/lib/agentbox/audit
 CS=/var/lib/agentbox/control/credstore.encrypted
-CRED=/run/credentials/agentbox-keys.service
+CRED=/run/credentials/agentbox-keys.service GCRED=/run/credentials/agentbox-git.service
 WS=/var/lib/agentbox/data/workspaces
 RS=/run/systemd/system
 DB=/var/lib/agentbox/rootd.db
@@ -261,7 +268,7 @@ check "#108 secret set (value on stdin) for both vendors; each restarts agentbox
   [ "$(systemctl show -P MainPID agentbox-keys.service)" != "$P0" ] && journalctl -b -u agentbox-keys -o cat | grep -q "keys: anthropic key set"'
 check "#108 the store holds ciphertext only, root 0600; no key byte in it" '
   [ "$(stat -c "%U %a" $CS/keys/anthropic-api-key)" = "root 600" ] && ! grep -rqF "$KEY1" $CS && ! grep -rqF "$OKEY" $CS && ! grep -rqF "${KEY1#sk-ant-api03-}" $CS'
-check "#108 PID 1 decrypted it into agentbox-keys' own credentials dir: a read-only, non-swappable tmpfs that agentbox-keys reads" '
+check "#108 systemd's executor decrypted it into agentbox-keys' own credentials dir: a read-only, non-swappable tmpfs that agentbox-keys reads" '
   findmnt -no FSTYPE,OPTIONS $CRED | grep -q "^tmpfs ro,.*noswap" && [ "$(stat -c "%U %a" $CRED/anthropic-api-key)" = "root 440" ] &&
   [ "$(runuser -u agentbox-keys -- cat $CRED/anthropic-api-key)" = "$KEY1" ]'
 if [ "$MODE" = tpm2 ]; then # the LUKS root's crypttab line makes rootd encrypt with the TPM, which alone decrypts
@@ -278,6 +285,15 @@ for a in ka kb; do
   find $WS/$a -mindepth 1 -delete 2>/dev/null || :
 done
 check "#108 ... nor the agent uid" '! runuser -u ag-ka -- cat $CRED/anthropic-api-key 2>/dev/null'
+check "#108 rootd and agentbox-keys dump no memory pages: their coredump_filter is 0x10, ELF headers only (CoredumpFilter=elf-headers)" '
+  for u in agentbox-rootd agentbox-keys; do [ "$(cat /proc/$(systemctl show -P MainPID $u.service)/coredump_filter)" = 00000010 ] || exit 1; done'
+# agentbox-git's LoadCredentialEncrypted= across the reboot and the os.apply cycles below: a fake token, loaded at its
+# start (this gate reaches no GitHub)
+check "#108 secret set stores a fake GitHub token for agentbox-git, whose start loads it, for agentbox-git alone" '
+  printf "%s\n" "$GKEY" | $B secret set --name github-token | grep -q "\"service\":\"agentbox-git\"" && systemctl restart agentbox-git.service &&
+  [ "$(runuser -u agentbox-git -- cat $GCRED/github-token)" = "$GKEY" ] && ! runuser -u agentbox-keys -- cat $GCRED/github-token 2>/dev/null'
+check "F3.2 rootd's start check found that every stored credential decrypts, and raised no ALERT" '
+  journalctl -b -u agentbox-rootd -o cat | grep -q "credentials: every stored one decrypts" && ! journalctl -b -u agentbox-rootd -o cat | grep "ALERT credential"'
 uplog > /dev/null
 
 # --- #18: a request, the key, the drop counters ---
@@ -703,7 +719,8 @@ check "  ... and a lookup attempt by agentbox-keys, under its unit's Inaccessibl
   echo "drops after the lookup attempt: $(kdrops)" && [ "$(kdrops)" -gt 0 ]'
 check "#108 #18 neither key appears in audit or journald" '! cat $A/seg-*.jsonl | grep -qF "$(printf %s "$KEY1" | cut -c14-50)" &&
   ! cat $A/seg-*.jsonl | grep -qF "$(printf %s "$KEY2" | cut -c14-50)" && ! journalctl -b -o cat | grep -qF "$(printf %s "$KEY1" | cut -c14-50)" &&
-  ! journalctl -b -o cat | grep -qF "$(printf %s "$KEY2" | cut -c14-50)" && ! journalctl -b -o cat | grep -qF "$(printf %s "$OKEY" | cut -c10-40)"'
+  ! journalctl -b -o cat | grep -qF "$(printf %s "$KEY2" | cut -c14-50)" && ! journalctl -b -o cat | grep -qF "$(printf %s "$OKEY" | cut -c10-40)" &&
+  ! cat $A/seg-*.jsonl | grep -qF "$(printf %s "$GKEY" | cut -c12-60)" && ! journalctl -b -o cat | grep -qF "$(printf %s "$GKEY" | cut -c12-60)"'
 check "the audit chain verifies" '$B audit verify'
 check "no task is left live" '[ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ]'
 echo "fails=$fails"
@@ -722,7 +739,11 @@ check() { if (eval "$2") >/var/tmp/kg-out 2>&1; then echo "PASS $1"; else echo "
 check "#108 after a reboot agentbox-keys loads the rotated key again, only for its own uid" '
   systemctl is-active -q agentbox-keys && [ "$(runuser -u agentbox-keys -- cat /run/credentials/agentbox-keys.service/anthropic-api-key)" = "$KEY2" ] &&
   ! runuser -u agentbox-proxy -- cat /run/credentials/agentbox-keys.service/anthropic-api-key 2>/dev/null'
-check "#108 ... and the reboot's journal holds no key byte" '! journalctl -b -o cat | grep -qF "$(printf %s "$KEY2" | cut -c14-50)"'
+check "#108 after the reboot agentbox-git loads the fake GitHub token again, only for its own uid" '
+  systemctl start agentbox-git && [ "$(runuser -u agentbox-git -- cat /run/credentials/agentbox-git.service/github-token)" = "$GKEY" ] &&
+  ! runuser -u agentbox-keys -- cat /run/credentials/agentbox-git.service/github-token 2>/dev/null'
+check "#108 ... and the reboot's journal holds no key byte" '! journalctl -b -o cat | grep -qF "$(printf %s "$KEY2" | cut -c14-50)" &&
+  ! journalctl -b -o cat | grep -qF "$(printf %s "$GKEY" | cut -c12-60)"'
 echo "fails=$fails"
 EOF
   ;;
@@ -759,6 +780,9 @@ check "#108 apply $CYCLE: the trial ($g, a clone) booted and health committed it
 check "#108 apply $CYCLE: in the committed clone agentbox-keys loads the key, readable by agentbox-keys only" '
   systemctl is-active -q agentbox-keys && [ "$(runuser -u agentbox-keys -- cat /run/credentials/agentbox-keys.service/anthropic-api-key)" = "$KEY2" ] &&
   ! runuser -u agentbox-git -- cat /run/credentials/agentbox-keys.service/anthropic-api-key 2>/dev/null'
+check "#108 apply $CYCLE: ... and agentbox-git loads the fake GitHub token, readable by agentbox-git only" '
+  systemctl start agentbox-git && [ "$(runuser -u agentbox-git -- cat /run/credentials/agentbox-git.service/github-token)" = "$GKEY" ] &&
+  ! runuser -u agentbox-keys -- cat /run/credentials/agentbox-git.service/github-token 2>/dev/null'
 echo "fails=$fails"
 EOF
   done
@@ -768,6 +792,38 @@ check() { if (eval "$2") >/var/tmp/kg-out 2>&1; then echo "PASS $1"; else echo "
 check "#108 the third commit pruned gen-$O, the oldest generation, and a restarted agentbox-keys loads the key" '
   ! btrfs subvolume list / | grep -qw "@gen-$O" && ! test -e /bootpart/agentbox/gens/gen-$O && systemctl restart agentbox-keys &&
   [ "$(runuser -u agentbox-keys -- cat /run/credentials/agentbox-keys.service/anthropic-api-key)" = "$KEY2" ]'
+check "#108 ... and a restarted agentbox-git loads the fake GitHub token" '
+  systemctl restart agentbox-git && [ "$(runuser -u agentbox-git -- cat /run/credentials/agentbox-git.service/github-token)" = "$GKEY" ]'
+echo "fails=$fails"
+EOF
+  [ "$MODE" = tpm2 ] || continue
+  # F3.2, last: the cleared TPM can't unseal the disk's clevis binding either, so this box no longer boots unattended
+  guest <<'EOF'
+fails=0
+check() { if (eval "$2") >/var/tmp/kg-out 2>&1; then echo "PASS $1"; else echo "FAIL $1"; sed 's/^/  | /' /var/tmp/kg-out | tail -40; fails=$((fails+1)); fi; }
+B=/var/lib/agentbox/current/bin/agentbox CS=/var/lib/agentbox/control/credstore.encrypted A=/var/lib/agentbox/audit
+CRED=/run/credentials/agentbox-keys.service GCRED=/run/credentials/agentbox-git.service
+# run: the journal of rootd's last start; alerted NAME: its ALERT for NAME, with the remedy, in that journal and in audit
+run() { journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -P InvocationID agentbox-rootd.service)" -o cat; }
+alerted() { run | grep "ALERT credential $1 no longer decrypts" | grep -q "agentbox secret set --name $1" &&
+  cat $A/seg-*.jsonl | grep "\"reason\":\"credential_undecryptable\"" | grep -q "\"credential\":\"$1\""; }
+check "F3.2 tpm2 mode: after a TPM clear (tpm2_clear), agentbox-keys fails to start: its stored keys no longer decrypt" '
+  tpm2_clear && ! systemctl restart agentbox-keys.service'
+check "F3.2 ... rootd's start alerts for each stored credential, with its remedy, in its journal and in audit" '
+  systemctl restart agentbox-rootd.service || exit 1
+  i=0; until alerted anthropic-api-key && alerted openai-api-key && alerted github-token; do i=$((i+1)); [ $i -lt 300 ] || exit 1; sleep 0.2; done
+  ! run | grep -q "credentials: every stored one decrypts"'
+# set each key again: secret set reports a failed restart until the last of the unit's credentials decrypts
+printf "%s\n" "$KEY2" | $B secret set --name anthropic-api-key || :
+check "F3.2 ... the remedy: secret set stores each key again, with the new TPM, and agentbox-keys starts and loads them" '
+  printf "%s\n" "$OKEY" | $B secret set --name openai-api-key | grep -q "\"restarted\":true" || exit 1
+  i=0; until systemctl is-active -q agentbox-keys; do i=$((i+1)); [ $i -lt 100 ] || exit 1; sleep 0.2; done # a unit between its restarts starts on its timer
+  [ "$(runuser -u agentbox-keys -- cat $CRED/anthropic-api-key)" = "$KEY2" ] && [ "$(runuser -u agentbox-keys -- cat $CRED/openai-api-key)" = "$OKEY" ]'
+check "F3.2 ... for a credential not in use, its file deleted: rootd's restart writes a new placeholder, agentbox-git loads it, and the start check passes" '
+  rm $CS/git/github-token && systemctl restart agentbox-rootd.service && [ -s $CS/git/github-token ] &&
+  systemctl restart agentbox-git.service && [ -f $GCRED/github-token ] && [ ! -s $GCRED/github-token ] || exit 1
+  i=0; until run | grep -q "credentials: every stored one decrypts"; do i=$((i+1)); [ $i -lt 300 ] || exit 1; sleep 0.2; done
+  ! run | grep "ALERT credential"'
 echo "fails=$fails"
 EOF
   ;;

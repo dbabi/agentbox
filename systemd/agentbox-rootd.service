@@ -34,6 +34,9 @@ RestartSec=2s
 TimeoutStopSec=90s
 KillMode=mixed
 UMask=0077
+# a core would hold the secret.set plaintext, and apport keeps a packaged binary's core (git's, systemd-creds') in
+# /var/crash whatever LimitCORE= says (#108): a core of this unit gets ELF headers and register notes, no memory pages
+CoredumpFilter=elf-headers
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 # ProtectHome=yes without /run/user: rootd checks and removes each agent's stale podman pause.pid there (§4.2)
 InaccessiblePaths=/home /root

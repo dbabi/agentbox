@@ -74,7 +74,8 @@ func Inventory() []Entry {
 		{Path: "/var/lib/agentbox/audit", Type: d, User: "agentbox-audit", Group: "agentbox-audit", Mode: 0o750, By: Tmpfiles}, // §9 chain
 		// install.sh makes it 0711 too; here, so the dirs below never leave it 0755 at boot
 		{Path: "/var/lib/agentbox/control", Type: d, User: "root", Group: "root", Mode: 0o711, By: Tmpfiles},
-		// the brokers' encrypted credentials (#108): only PID 1 reads them, for each unit's LoadCredentialEncrypted=
+		// the brokers' encrypted credentials (#108): only root reads them: rootd, which writes and checks them, and
+		// systemd's executor, which decrypts them for each unit's LoadCredentialEncrypted=
 		{Path: "/var/lib/agentbox/control/credstore.encrypted", Type: d, User: "root", Group: "root", Mode: 0o700, By: Tmpfiles},
 		{Path: "/var/lib/agentbox/control/credstore.encrypted/keys", Type: d, User: "root", Group: "root", Mode: 0o700, By: Tmpfiles},
 		{Path: "/var/lib/agentbox/control/credstore.encrypted/git", Type: d, User: "root", Group: "root", Mode: 0o700, By: Tmpfiles},

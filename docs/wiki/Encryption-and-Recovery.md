@@ -18,7 +18,7 @@ If clevis cannot unlock, an offline recovery key opens the disk by hand.
 | `tpm2+tang`: install, unattended unlock, Tang down, a typed recovery key, Tang back | Built. Proven in VM gates on arm64 UEFI only. |
 | `recovery.bin` decrypts to 48 digits that open LUKS | Built. Proven in the `tpm2` and `tpm2+tang` gates. |
 | Real hardware, a real TPM, a real Tang server, amd64 UEFI | Not tested. The gates use swtpm (a software TPM) and a throwaway Tang container. |
-| A cleared TPM or a replaced mainboard | Not tested. |
+| A cleared TPM or a replaced mainboard | The disk unlock is not tested. A VM gate tests the alert for the stored keys and token, and setting them again, on a running box whose TPM it clears. |
 | Changing the mode, the Tang server or the recovery key after the install | Not built. There is no command for it. |
 
 ## Choose a mode
@@ -362,7 +362,7 @@ In the gate, Tang comes back right after a prompt appears.
 
 ## When the TPM is cleared or the mainboard is replaced
 
-No gate covers this. Treat it as untested.
+No gate covers the disk unlock below. Treat it as untested.
 
 Both encrypted modes need the box's TPM.
 If the TPM is cleared, or the box gets a new mainboard, clevis cannot unlock.
@@ -371,6 +371,22 @@ The box then loops as in [When Tang is down](#when-tang-is-down).
 
 The design's plan is to unlock with the recovery key, then re-bind clevis with `clevis luks regen`.
 agentbox has no command or test for this yet.
+
+The old TPM also sealed the LLM API keys and the GitHub token, so they can't be decrypted any more.
+At each start, rootd checks every stored one and sends an alert for each one that no longer decrypts.
+Until you set them again, `agentbox-keys` and `agentbox-git` fail at every start.
+Set each one with `sudo /var/lib/agentbox/current/bin/agentbox secret set --name <name>`.
+The names are `anthropic-api-key`, `openai-api-key` and `github-token`.
+A broker starts once all of its names decrypt. Until then, `secret set` stores the value but reports that the restart failed.
+For a name you don't use, delete its file instead, then restart rootd, which writes a new empty one.
+This deletes that stored value, which the new TPM can't decrypt anyway, and the restart ends any running task:
+
+```sh
+sudo rm /var/lib/agentbox/control/credstore.encrypted/keys/openai-api-key
+sudo systemctl restart agentbox-rootd
+```
+
+A dummy value set with `secret set` also clears it, but then the broker sends that value to the vendor.
 
 ## If you lose recovery.key
 

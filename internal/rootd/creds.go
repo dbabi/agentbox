@@ -70,6 +70,30 @@ func encryptCred(name, value string) ([]byte, error) {
 	return out, nil
 }
 
+// decryptArgs is systemd-creds' argv to check the credential stored at path: the plaintext goes to /dev/null, never
+// into rootd.
+func decryptArgs(name, path string) []string {
+	return []string{"decrypt", "--name=" + name, path, "/dev/null"}
+}
+
+// decryptCred reports whether the stored credential still decrypts with this box's key (F3.2).
+func decryptCred(name, path string) error {
+	cmd := exec.Command("systemd-creds", decryptArgs(name, path)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("systemd-creds decrypt %s: %v: %s", name, err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return nil
+}
+
+func (s *server) decrypt(name, path string) error {
+	if s.cfg.Decrypt != nil {
+		return s.cfg.Decrypt(name, path)
+	}
+	return decryptCred(name, path)
+}
+
 func (s *server) credStore() string {
 	if s.cfg.CredStore != "" {
 		return s.cfg.CredStore
@@ -109,6 +133,43 @@ func (s *server) ensureCreds() {
 		if _, err := os.Stat(filepath.Join(s.credStore(), Credentials[name], name)); errors.Is(err, os.ErrNotExist) {
 			if err := s.writeCred(name, ""); err != nil {
 				log.Printf("credential %s: no placeholder: %v; agentbox-%s won't start until secret.set stores it", name, err, Credentials[name])
+			}
+		}
+	}
+}
+
+// checkCreds is rootd's start check of the stored credentials (F3.2, §11): a value sealed to a TPM that was cleared or
+// replaced since (a new mainboard) no longer decrypts, so its broker unit fails at every start. rootd keeps the file,
+// which only a new secret.set (or the admin) replaces, and alerts with that remedy.
+func (s *server) checkCreds() {
+	s.credMu.Lock()
+	var bad []string
+	for _, name := range slices.Sorted(maps.Keys(Credentials)) {
+		p := filepath.Join(s.credStore(), Credentials[name], name)
+		if _, err := os.Stat(p); err != nil {
+			continue // ensureCreds wrote it, or logged why not
+		}
+		if err := s.decrypt(name, p); err != nil {
+			log.Printf("credential %s: %v", name, err)
+			bad = append(bad, name)
+		}
+	}
+	s.credMu.Unlock()
+	if len(bad) == 0 {
+		log.Printf("credentials: every stored one decrypts")
+	}
+	for _, name := range bad {
+		svc := Credentials[name]
+		msg := fmt.Sprintf("%s no longer decrypts (a cleared TPM or a new mainboard), so agentbox-%s fails at every start. "+
+			"Set it again: agentbox secret set --name %s. For one you don't use, delete %s and restart agentbox-rootd.",
+			name, svc, name, filepath.Join(s.credStore(), svc, name))
+		log.Printf("ALERT credential %s", msg)
+		if err := s.audit(map[string]any{"type": "ALERT", "reason": "credential_undecryptable", "credential": name}); err != nil {
+			log.Printf("credential %s: ALERT not audited: %v", name, err)
+		}
+		if s.cfg.Alert != nil {
+			if err := s.cfg.Alert("agentbox: credentials", msg); err != nil {
+				log.Printf("alert not queued: %v", err)
 			}
 		}
 	}
