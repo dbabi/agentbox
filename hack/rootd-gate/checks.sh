@@ -2,7 +2,7 @@
 # TEST FIXTURE: hack/rootd-gate.sh copies this into the test VM as /run/rg/checks.sh and runs each phase as root.
 #   checks.sh setup | main | after-reboot | cleanup
 # Every check prints PASS or FAIL; each phase ends with fails=N. FLOW (host:port, a public HTTP server reached through
-# the box's real uplink) comes from the environment.
+# the box's real uplink) comes from the environment; main prints an ENV line first if it doesn't answer (#147).
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 set -u
 A=/var/lib/agentbox/current/bin/agentbox
@@ -85,6 +85,8 @@ setup)
   ;;
 
 main)
+  # the flow checks below need FLOW from the box too; the gate's verdict for an ENV line is ENV, not their FAILs
+  . /run/rg/preflight.sh && preflight "$FLOW_HOST" "$FLOW_PORT" "http://$FLOW/"
   echo "== install path and units"
   check "service users and groups (sysusers.d/agentbox.conf)" 'for u in agentbox agentbox-audit agentbox-approve agentbox-proxy agentbox-keys agentbox-git; do getent passwd $u >/dev/null || exit 1; done; getent group agentbox-admin >/dev/null'
   check "/run/agentbox-rootd is root 0711 (tmpfiles.d/agentbox.conf)" '[ "$(stat -c %U:%G:%a $R)" = root:root:711 ]'

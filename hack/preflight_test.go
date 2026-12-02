@@ -1,0 +1,174 @@
+package hack
+
+import (
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// TestGatePreflight (#147): the rootd and quota gates need a live public host. preflight.sh's preflight passes for a
+// host that answers, any HTTP status included, and prints one ENV line with what the name resolved to for one that
+// doesn't, under set -e as the gates run it, also for a name that doesn't resolve. With FLOW (rootd gate) or
+// PREFLIGHT_NTFY (quota gate) on a port nothing listens on, or on a name that doesn't resolve, the gate exits 3 before
+// its install; a run without the checks that need the host doesn't check it. An ENV line from the box makes the rootd
+// gate's verdict ENV (exit 3), not the FAILs the dead host caused.
+func TestGatePreflight(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	for _, b := range []string{"curl", "python3"} {
+		if _, err := exec.LookPath(b); err != nil {
+			t.Skip(b + " not installed")
+		}
+	}
+	srv := httptest.NewServer(http.NotFoundHandler()) // a 404 is still an answer
+	defer srv.Close()
+	up := strings.TrimPrefix(srv.URL, "http://")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	down := l.Addr().String()
+	l.Close()
+	_, dport, _ := net.SplitHostPort(down)
+	// the ENV line's tail for down (connection refused), and for a .invalid name (RFC 6761: it never resolves)
+	refused := regexp.QuoteMeta(down) + ` unreachable: resolved \[127\.0\.0\.1\]: curl: \(7\) `
+	unknown := func(hp string) string { return regexp.QuoteMeta(hp) + ` unreachable: resolved \[\]: curl: \(6\) ` }
+	status := func(err error) int {
+		var e *exec.ExitError
+		if errors.As(err, &e) {
+			return e.ExitCode()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return 0
+	}
+
+	t.Run("preflight", func(t *testing.T) {
+		uport := up[strings.LastIndex(up, ":")+1:]
+		for _, c := range []struct {
+			host, port, url string
+			exit            int
+			line            string // the one line it prints, "" for none
+		}{
+			{"127.0.0.1", uport, srv.URL + "/", 0, ""},
+			{"127.0.0.1", dport, "http://" + down + "/", 3, refused},
+			{"nohost.invalid", "80", "http://nohost.invalid/", 3, unknown("nohost.invalid:80")},
+		} {
+			out, err := exec.Command(dash, "-eu", "-c", `. ./preflight.sh && preflight "$@"`, "dash", c.host, c.port, c.url).CombinedOutput()
+			s := status(err)
+			if c.line == "" {
+				if s != 0 || len(out) != 0 {
+					t.Errorf("%s answers: exit %d, output %q; want 0 and none", c.url, s, out)
+				}
+				continue
+			}
+			re := regexp.MustCompile(`(?m)^ENV ` + c.line + `.+$`)
+			if s != 3 || !re.Match(out) || strings.Count(string(out), "\n") != 1 {
+				t.Errorf("%s doesn't answer: exit %d, output %q; want 3 and one line matching %s", c.url, s, out, re)
+			}
+		}
+	})
+
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "hack"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "preflight.sh"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "hack", f), b, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// gate.sh (the install) and vm.sh stand-ins: each call is recorded, and fails
+	called := filepath.Join(root, "called")
+	for _, f := range []string{"gate.sh", "vm.sh"} {
+		if err := os.WriteFile(filepath.Join(root, "hack", f), []byte("#!/bin/sh\necho \"${0##*/} $*\" >> "+called+"\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name, gate, env string
+		args            []string
+		exit            int
+		install         bool   // gate.sh none ran
+		out, line, says string // the gate's .vm file, a line it must hold, and what the gate must print
+	}{
+		{"rootd gate, FLOW down", "rootd-gate.sh", "FLOW=" + down, nil, 3, false, "rootd-gate.txt", `^ENV ` + refused, "rootd gate: ENV (network): rerun when 127.0.0.1 answers"},
+		{"rootd gate, FLOW's name doesn't resolve", "rootd-gate.sh", "FLOW=nohost.invalid:80", nil, 3, false, "rootd-gate.txt", `^ENV ` + unknown("nohost.invalid:80"), "rootd gate: ENV (network): rerun when nohost.invalid answers"},
+		{"rootd gate, FLOW up: the install runs", "rootd-gate.sh", "FLOW=" + up, []string{"install", "checks"}, 1, true, "", "", ""},
+		{"rootd gate without checks: no preflight", "rootd-gate.sh", "FLOW=" + down, []string{"install"}, 1, true, "", "", ""},
+		{"quota gate, ntfy down", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=" + down, nil, 3, false, "quota-ntfy-gate.txt", `^[0-9:]+ ENV ` + refused, "quota-ntfy gate: ENV (network): rerun when 127.0.0.1 answers"},
+		{"quota gate, ntfy's name doesn't resolve", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=ntfy.invalid:443", nil, 3, false, "quota-ntfy-gate.txt", `^[0-9:]+ ENV ` + unknown("ntfy.invalid:443"), "quota-ntfy gate: ENV (network): rerun when ntfy.invalid answers"},
+		{"quota gate without ntfy: no preflight", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=" + down, []string{"install", "quota"}, 1, true, "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			os.Remove(called)
+			os.RemoveAll(filepath.Join(root, ".vm"))
+			cmd := exec.Command(dash, append([]string{filepath.Join(root, "hack", c.gate)}, c.args...)...)
+			cmd.Env = append(os.Environ(), c.env)
+			out, err := cmd.CombinedOutput()
+			if s := status(err); s != c.exit {
+				t.Errorf("exit %d, want %d\n%s", s, c.exit, out)
+			}
+			b, _ := os.ReadFile(called)
+			if ran := strings.Contains(string(b), "gate.sh none uefi"); ran != c.install {
+				t.Errorf("gate.sh none ran: %v, want %v (calls: %q)", ran, c.install, b)
+			}
+			if c.out == "" {
+				return
+			}
+			o, _ := os.ReadFile(filepath.Join(root, ".vm", c.out))
+			re := regexp.MustCompile(`(?m)` + c.line)
+			if !re.Match(o) || !strings.Contains(string(out), c.says) {
+				t.Errorf(".vm/%s holds %q, want a line matching %s; the gate printed %q, want %q", c.out, o, re, out, c.says)
+			}
+		})
+	}
+
+	t.Run("rootd gate verdict", func(t *testing.T) {
+		src, err := os.ReadFile("rootd-gate.sh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parts []string
+		for _, re := range []string{`(?m)^die\(\) .*$`, `(?m)^env3\(\) .*$`, `(?s)\n\[ -n "\$\{CHECKED:-\}" \] \|\| exit 0\n.*$`} {
+			m := regexp.MustCompile(re).Find(src)
+			if m == nil {
+				t.Fatalf("%s not found in rootd-gate.sh", re)
+			}
+			parts = append(parts, string(m))
+		}
+		four := "fails=0\nfails=0\nfails=0\n"
+		for _, c := range []struct {
+			out  string
+			exit int
+		}{
+			{"ENV example.com:80 unreachable: resolved [192.0.2.80]: curl: (28) Connection timed out\nFAIL a broker reaches the flow\nfails=1\n" + four, 3},
+			{"PASS x\nFAIL a broker reaches the flow\nfails=1\n" + four, 1},
+			{"PASS x\nfails=0\n" + four, 0},
+		} {
+			o := filepath.Join(t.TempDir(), "rootd-gate.txt")
+			if err := os.WriteFile(o, []byte(c.out), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			script := "OUT=" + o + " LOG=/dev/null FLOW=example.com:80 CHECKED=1\n" + strings.Join(parts, "\n")
+			out, err := exec.Command(dash, "-eu", "-c", script).CombinedOutput()
+			if s := status(err); s != c.exit {
+				t.Errorf("%q: exit %d, want %d\n%s", c.out, s, c.exit, out)
+			}
+		}
+	})
+}

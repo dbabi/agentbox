@@ -24,7 +24,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Firewall gate (milestone 2) | `hack/fw-gate.sh [install] [checks]` | Apple Silicon Mac | about 16 min, with the `none` install |
 | auditd gate (milestone 2) | `hack/audit-gate.sh [install] [audit]` | Apple Silicon Mac | about 13 min, with the `none` install |
 | rootd gate (milestone 2) | `hack/rootd-gate.sh [install] [release] [checks]` | Apple Silicon Mac, with internet for the flow check | not timed separately |
-| Quota and ntfy gate (milestone 2) | `hack/quota-ntfy-gate.sh [install\|quota\|ntfy ...]` | Apple Silicon Mac | about 2 min after the `none` install |
+| Quota and ntfy gate (milestone 2) | `hack/quota-ntfy-gate.sh [install\|quota\|ntfy ...]` | Apple Silicon Mac, with internet for `ntfy.sh` | about 2 min after the `none` install |
 | Registry gate (milestone 3) | `hack/registry-gate.sh [install\|checks ...]` | Apple Silicon Mac | not timed separately |
 | agentboxd gate (milestone 3) | `hack/agentboxd-gate.sh [install\|checks ...]` | Apple Silicon Mac | about 10 min, with the `none` install |
 | Sockets gate (milestone 3) | `hack/sockets-gate.sh [install] [check]` | Apple Silicon Mac | not timed separately |
@@ -86,11 +86,11 @@ What they check:
 | `install` | `install.sh` syncs to disk before it renames the release into place. It runs under `dash` with fake tools. |
 | `hack/release` | Two builds of one release give the same bytes, and minisign verifies the signature. |
 | `hack/ciskips`, `hack/image-fixtures`, `hack/proxy-gate/registry` | The CI skip check: a skip that `hack/testdata/ci-skips.txt` doesn't list fails. The image gate's planted images are each refused with the code the gate expects. The proxy gate's fake registry serves packages that match their checksums, and its log records no request of its own. |
-| `hack` | The test harness itself. The QEMU command line is right even from a path with spaces, commas and glob characters. The ISO pin check, the UEFI firmware download with its fallback to the Ubuntu archive, and `remaster-iso.sh` work. The `dup-serial` disk check works on real qcow2 images. No `apply-gate.sh` check runs a value from the VM as code on the host. Go cache gate checks fail when what they check did not happen: the direct write past a store's limit, the hostile proxy check on a rerun, the Go facts as `go` behaves, a list that loses `proxy.golang.org`, `go test` over the tunnel, a fill that was not running at a kill or a stop, and an inotify watch that watched nothing. The proxy gate's IPv6 drop check fails with no IPv6 route, or when no drop counter moves. `powercut.sh boot` puts the VM disk back whether its checks pass or fail. The task secret scan expects exactly the mounts the task launch gives a task. On a fake task tree it finds each planted value raw, as hex and as base64 at each offset, in files and in a process's environment or command line. It skips its own list of values and never puts one on a command line. Every gate that runs a real agent CLI pins the same versions, and Claude Code's is 2.1.317 or later. |
+| `hack` | The test harness itself. The QEMU command line is right even from a path with spaces, commas and glob characters. The ISO pin check, the UEFI firmware download with its fallback to the Ubuntu archive, and `remaster-iso.sh` work. The `dup-serial` disk check works on real qcow2 images. No `apply-gate.sh` check runs a value from the VM as code on the host. Go cache gate checks fail when what they check did not happen: the direct write past a store's limit, the hostile proxy check on a rerun, the Go facts as `go` behaves, a list that loses `proxy.golang.org`, `go test` over the tunnel, a fill that was not running at a kill or a stop, and an inotify watch that watched nothing. The proxy gate's IPv6 drop check fails with no IPv6 route, or when no drop counter moves. `powercut.sh boot` puts the VM disk back whether its checks pass or fail. The task secret scan expects exactly the mounts the task launch gives a task. On a fake task tree it finds each planted value raw, as hex and as base64 at each offset, in files and in a process's environment or command line. It skips its own list of values and never puts one on a command line. Every gate that runs a real agent CLI pins the same versions, and Claude Code's is 2.1.317 or later. The rootd and quota gates stop with `ENV` and exit 3 before their install when their live host does not answer. |
 
-There are 652 top-level tests and 66 fuzz tests. `hack/docs-lint.sh` counts them in the code and fails until this line matches.
+There are 653 top-level tests and 66 fuzz tests. `hack/docs-lint.sh` counts them in the code and fails until this line matches.
 
-Some tests need outside tools: `dash`, `sha256sum`, `xorriso`, `openssl`, `minisign`, `qemu-img` and `qemu-io`, `uv` (or `python3` with PyYAML), and the `agentbox-powercut` image in the podman machine.
+Some tests need outside tools: `dash`, `curl`, `sha256sum`, `xorriso`, `openssl`, `minisign`, `qemu-img` and `qemu-io`, `uv` (or `python3` with PyYAML), and the `agentbox-powercut` image in the podman machine.
 
 - Most tests skip when their tool is missing. `TestVMInstallPin` and `TestRemasterISO` fail without `sha256sum`.
 - If the `openssl` on your `PATH` is LibreSSL, as on a stock Mac, the test of the installer's `openssl` line skips.
@@ -477,6 +477,8 @@ QEMU 11.1's NVMe controller drops the FUA bit. So a FUA write counts as durable 
 ## Milestone 2 gates
 
 Each milestone 2 gate script starts with `install`: `hack/gate.sh none`, which installs a fresh `none`-mode box on arm64 UEFI, Secure Boot on, and lets firstboot install this checkout's release by the real path (`make release`, `install.sh`, `systemd/`). The later steps run as root on that box. Each script writes `PASS` and `FAIL` lines to `.vm/<name>.txt`, command output to `.vm/<name>.log`, and exits 1 on any `FAIL`.
+
+Two of these gates need a live public host. The rootd gate needs `FLOW` (default `example.com:80`), and the quota gate needs `ntfy.sh`. Each gate checks its host before the install, from the Mac. It checks again from the box, before the checks that use the host. If the host does not answer, the gate writes an `ENV` line with the addresses the name resolved to and the error. Then it exits 3, not 1. `ENV` means the network failed, not the code: rerun the gate when the host answers.
 
 ```sh
 caffeinate -i hack/fw-gate.sh
