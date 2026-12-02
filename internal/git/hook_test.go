@@ -93,10 +93,12 @@ func TestHookNamespaceAndCanary(t *testing.T) {
 	if n := len(b.audit.seen("code", "EXFIL_CANARY")); n != 4 {
 		t.Fatalf("auditd got %d EXFIL_CANARY DENY records, want 4", n)
 	}
-	// outside the namespace: the two §5.6 lines, nothing stored
+	// outside the namespace: the two §5.6 lines, nothing stored. git takes a name that ends in a Unicode space, and
+	// the hook checks it as git wrote it, not as its part before the space
 	w := work(t, "ok.txt", "clean\n")
 	head := gitIn(t, w, "rev-parse", "HEAD")
-	for _, ref := range []string{"refs/heads/main", "refs/heads/agent/other/x", "refs/tags/v1", "refs/heads/agent/claude", "refs/heads/agent/claudex/y"} {
+	for _, ref := range []string{"refs/heads/main", "refs/heads/agent/other/x", "refs/tags/v1", "refs/heads/agent/claude", "refs/heads/agent/claudex/y",
+		"refs/heads/agent/claude/x\u00a0", "refs/heads/agent/claude/x\u0085", "refs/heads/agent/claude/x\u3000"} {
 		out, err := b.push(w, ref)
 		if err == nil || !strings.Contains(out, "remote: agentbox REF_OUTSIDE_NAMESPACE: ") || !strings.Contains(out, `"expect":"refs/heads/agent/\u003cname\u003e/*"`) {
 			t.Fatalf("push to %s: %v\n%s", ref, err, out)
