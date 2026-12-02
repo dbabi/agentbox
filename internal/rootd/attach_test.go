@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -139,40 +140,181 @@ func TestSessionSockets(t *testing.T) {
 	}
 }
 
-type stopRunner struct{ stopped []string }
+// stopRunner records each Stop and returns err: systemctl's exit, which says nothing either way (#210).
+type stopRunner struct {
+	mu      sync.Mutex
+	stopped []string
+	err     error
+}
 
 func (*stopRunner) Run(context.Context, attach.Session) error {
 	return errors.New("no session runs here")
 }
-func (s *stopRunner) Stop(_, id string) error { s.stopped = append(s.stopped, id); return nil }
 
-// #90: at rootd's start each attach_live session is one this process doesn't hold, so the start sweep revokes its proxy
-// and keys sockets; a token block's session ended in a rootd that revoked them. attach.rescan of a live block revokes
-// them too, once it has stopped the session.
+func (s *stopRunner) Stop(_, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = append(s.stopped, id)
+	return s.err
+}
+
+func (s *stopRunner) calls() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.stopped)
+}
+
+// sessionCgroup is attach session id's unit cgroup under the cgroup2 root cg, in uid's user manager: where systemd
+// puts a unit that systemd-run --user starts (#210).
+func sessionCgroup(cg string, uid int, id string) string {
+	u := strconv.Itoa(uid)
+	return filepath.Join(cg, "user.slice", "user-"+u+".slice", "user@"+u+".service", "app.slice", "agentbox-attach-"+id+".service")
+}
+
+// populate makes cg a cgroup whose cgroup.events says p ("populated 1" or "populated 0").
+func populate(t *testing.T, cg, p string) {
+	t.Helper()
+	if err := os.MkdirAll(cg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cg, "cgroup.events"), []byte(p+"\nfrozen 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// quickStop makes every agent's user uid and gid for the test, and the check after a session's stop give up at once.
+func quickStop(t *testing.T, uid, gid int) {
+	look, wait := lookupAgent, sessionWait
+	lookupAgent = func(string) (int, int, error) { return uid, gid, nil }
+	sessionWait = 0
+	t.Cleanup(func() { lookupAgent, sessionWait = look, wait })
+}
+
+// writerDels is the holders of the WRITER_DEL records r's audit got, once n of them came or 5 s passed.
+func writerDels(r *rig, n int) []string {
+	var out []string
+	for i := 0; i < 250; i++ {
+		out = nil
+		for _, m := range r.recs() {
+			if m["type"] == "WRITER_DEL" {
+				out = append(out, m["holder"].(string))
+			}
+		}
+		if len(out) >= n {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return out
+}
+
+// #90, #210: at rootd's start each attach_live session is one this process doesn't hold. The start sweep revokes its
+// proxy and keys sockets and stops its unit. Once the unit's cgroup is empty it removes the session's CODEX_HOME and
+// drops it as a writer of the workspace; the block stays, for attach rescan --ack-restart. A session whose cgroup
+// still has processes stays a writer, with its CODEX_HOME. An undo's hold is no session, and a token block's session
+// ended in a rootd that revoked its sockets. attach.rescan of a live block does the same as the start sweep.
 func TestSessionSweep(t *testing.T) {
 	r := newRig(t)
+	quickStop(t, 70001, 70001)
 	f := &fakeSvcs{}
 	r.t.cfg.Svc = f.call
-	live, hit := ids.New(ids.Session), ids.New(ids.Session)
+	root := t.TempDir()
+	sr := &stopRunner{err: errors.New("Unit not loaded")} // stopping a unit that is gone fails
+	s := &server{db: r.db, tasks: r.t, cfg: Config{AttachRoot: root, Attach: sr, Tasks: r.t.cfg}, audit: func(map[string]any) error { return nil }}
+	busy, live, hit := ids.New(ids.Session), ids.New(ids.Session), ids.New(ids.Session)
+	attach.Begin(r.db, "busy", busy, time.Now()) // the sweep takes the agents in order: busy's session ends first
 	attach.Begin(r.db, "claude", live, time.Now())
 	attach.Begin(r.db, "other", hit, time.Now())
 	attach.End(r.db, "other", hit, []attach.Hit{{Path: "x"}})
-	r.t.sweepSessions()
-	want := []string{"proxy revoke " + live, "keys revoke " + live}
-	for i := 0; i < 250 && len(f.log()) < len(want); i++ {
-		time.Sleep(20 * time.Millisecond)
+	attach.Begin(r.db, "undoer", "undo:snap_01KAXH6QW3V9B6M6T8B4N2J5RC", time.Now())
+	populate(t, sessionCgroup(r.t.cfg.Cgroup, 70001, busy), "populated 1")
+	codex := map[string]string{}
+	for agent, id := range map[string]string{"busy": busy, "claude": live} {
+		codex[id] = attach.AgentPaths(root, agent, id).Codex
+		os.MkdirAll(codex[id], 0o700)
+	}
+	s.sweepSessions()
+	if got := writerDels(r, 1); !slices.Equal(got, []string{"session:" + live}) {
+		t.Fatalf("start sweep: WRITER_DEL for %q, want only session:%s (session:%s still has processes)", got, live, busy)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if !slices.Equal(f.log(), want) {
-		t.Fatalf("start sweep: %q, want %q", f.log(), want)
+	want := []string{"proxy revoke " + busy, "keys revoke " + busy, "proxy revoke " + live, "keys revoke " + live}
+	if !slices.Equal(f.log(), want) || !slices.Equal(sr.calls(), []string{busy, live}) {
+		t.Fatalf("start sweep: calls %q, want %q; stopped %q", f.log(), want, sr.calls())
+	}
+	if _, err := os.Stat(codex[live]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the ended session's CODEX_HOME: %v", err)
+	}
+	if _, err := os.Stat(codex[busy]); err != nil {
+		t.Fatalf("the CODEX_HOME of a session that still has processes: %v", err)
+	}
+	for agent, id := range map[string]string{"busy": busy, "claude": live, "undoer": "undo:snap_01KAXH6QW3V9B6M6T8B4N2J5RC"} {
+		if b, on, _ := attach.Blocked(r.db, agent); !on || b.Reason != attach.Live || b.Session != id {
+			t.Fatalf("%s's block after the start sweep: %+v %v", agent, b, on)
+		}
 	}
 
 	f.reset()
-	sr := &stopRunner{}
-	s := &server{db: r.db, tasks: r.t, cfg: Config{AttachRoot: t.TempDir(), Attach: sr}, audit: func(map[string]any) error { return nil }}
+	r.reset()
 	s.rescan("claude", false)
-	if !slices.Equal(sr.stopped, []string{live}) || !slices.Equal(f.log(), want) {
-		t.Fatalf("rescan of a live block: stopped %q, calls %q", sr.stopped, f.log())
+	if got := writerDels(r, 1); !slices.Equal(sr.calls(), []string{busy, live, live}) || !slices.Equal(f.log(), want[2:]) || !slices.Equal(got, []string{"session:" + live}) {
+		t.Fatalf("rescan of a live block: stopped %q, calls %q, WRITER_DEL %q", sr.calls(), f.log(), got)
+	}
+}
+
+// #210: attach.rescan of a session that outlived a rootd restart keeps the block, even with --ack-restart, while the
+// session's unit cgroup still has processes or can't be read, whatever its Stop returned: a session that still runs
+// can write a token after the scan. It stays a writer of the workspace, and nothing is audited as changed. Once the
+// cgroup is gone the rescan drops the writer and lifts the block.
+func TestRescanStopFails(t *testing.T) {
+	r := newRig(t)
+	quickStop(t, 70001, 70001)
+	root := t.TempDir()
+	sr := &stopRunner{err: errors.New("Failed to connect to bus: No such file or directory")}
+	s := &server{db: r.db, tasks: r.t, cfg: Config{AttachRoot: root, Attach: sr, Tasks: r.t.cfg}, audit: r.t.audit}
+	id := ids.New(ids.Session)
+	p := attach.AgentPaths(root, "claude", id)
+	os.MkdirAll(p.Workspace, 0o755)
+	os.MkdirAll(p.Codex, 0o700)
+	attach.Begin(r.db, "claude", id, time.Now())
+	cg := sessionCgroup(r.t.cfg.Cgroup, 70001, id)
+	populate(t, cg, "populated 1")
+	kept := func(what string, rep reply, why string) {
+		t.Helper()
+		if rep["blocked"] != true || !strings.Contains(fmt.Sprint(rep["error"]), why) {
+			t.Fatalf("rescan --ack-restart, %s: %v", what, rep)
+		}
+		if b, on, _ := attach.Blocked(r.db, "claude"); !on || b.Reason != attach.Live || b.Session != id {
+			t.Fatalf("the block after a rescan, %s: %+v %v", what, b, on)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if got := r.types(); len(got) != 0 {
+			t.Fatalf("audited after a rescan, %s: %v", what, got)
+		}
+		if _, err := os.Stat(p.Codex); err != nil {
+			t.Fatalf("CODEX_HOME after a rescan, %s: %v", what, err)
+		}
+	}
+	kept("a session whose Stop failed and whose cgroup has processes", s.rescan("claude", true), "still has processes")
+	os.Remove(filepath.Join(cg, "cgroup.events"))
+	os.Mkdir(filepath.Join(cg, "cgroup.events"), 0o755) // a read fails (EISDIR), also as root
+	kept("a cgroup that can't be read", s.rescan("claude", true), "cgroup.events")
+	if !slices.Equal(sr.calls(), []string{id, id}) {
+		t.Fatalf("stopped %q", sr.calls())
+	}
+
+	os.RemoveAll(cg) // the session's processes are gone
+	if rep := s.rescan("claude", true); rep["ok"] != true || rep["blocked"] != false {
+		t.Fatalf("rescan --ack-restart once the cgroup is gone: %v", rep)
+	}
+	if got := writerDels(r, 1); !slices.Equal(got, []string{"session:" + id}) {
+		t.Fatalf("WRITER_DEL %q, want session:%s", got, id)
+	}
+	if _, on, _ := attach.Blocked(r.db, "claude"); on {
+		t.Fatal("still blocked")
+	}
+	if _, err := os.Stat(p.Codex); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CODEX_HOME once the session ended: %v", err)
 	}
 }
 

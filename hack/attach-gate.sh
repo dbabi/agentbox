@@ -34,7 +34,9 @@
 #          tasks blocked with an ntfy alert, a second attach is refused, and rescan lifts the block only once the token
 #          is gone; after a rootd restart a clean rescan keeps it until --ack-restart. A session that leaves its
 #          credential file a symlink fails the token scan (tasks stay blocked, an alert), and rescan keeps the block
-#          until the file is regular again (#224). A hostile workspace (links to /etc/shadow, rootd.db and a token
+#          until the file is regular again (#224). A session whose systemd-run client is killed is stopped by rootd
+#          before the token scan, and one that a SIGKILL of rootd leaves running is stopped by rootd's next start,
+#          which drops it as a writer of the workspace; its block stays until --ack-restart (#210). A hostile workspace (links to /etc/shadow, rootd.db and a token
 #          file outside, a symlinked .claude/, FIFOs, a 2 GiB sparse go.sum and CLAUDE.md): the control-path gate
 #          names the link, not what is behind it; a session-home credential file linked outside refuses the attach,
 #          naming it; with that link gone the attach and its token scan finish clean within 120 s (#107). Every
@@ -268,6 +270,37 @@ check "#224 a session that leaves its credential file a symlink fails the token 
 check "  ... rescan keeps the block while it is a link, naming it, and lifts it once it is a regular file again" '
   $B attach rescan --agent at > /tmp/gate-rs5; cat /tmp/gate-rs5; grep -q "\"blocked\":true" /tmp/gate-rs5 && grep -qF ".claude/.credentials.json" /tmp/gate-rs5 &&
   mv -f $H/.claude/c2.json $H/.claude/.credentials.json && $B attach rescan --agent at | grep -q "\"blocked\":false"'
+# #210: systemd-run's exit proves nothing about the session, and neither does a crashed rootd: rootd stops the unit and
+# checks its cgroup. Each session here ignores the hangup of its terminal, so it outlives the PTY rootd holds.
+AS=/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice
+sesunit() { systemctl --user -M ag-at@ list-units --all --no-legend "agentbox-attach-$1.service"; }
+sesgone() { for i in $(seq 300); do [ -z "$(sesunit "$1")" ] && [ ! -e "$AS/agentbox-attach-$1.service" ] && return; sleep 0.2; done; return 1; }
+printf 'exit\n' > /tmp/gate-k0-in
+printf 'trap "" HUP; touch %s/k1; sleep 600\n' $M > /tmp/gate-k1-in
+printf 'trap "" HUP; touch %s/k2; sleep 600\n' $M > /tmp/gate-k2-in
+typed /tmp/gate-k0-in | attach --cli bash >/tmp/gate-k0 2>&1 # a refusal's digest, if an earlier attach changed a control path
+( typed /tmp/gate-k1-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-k0) >/tmp/gate-k1 2>&1 & )
+for i in $(seq 300); do [ -e $M/k1 ] && break; sleep 0.2; done
+S1=$(ses bash)
+pkill -KILL -f "unit=agentbox-attach-$S1.service" # rootd's systemd-run client of the session, not its unit
+check "#210 a session whose systemd-run is killed: rootd stops its unit before the token scan, and no unit or cgroup is left" '
+  for i in $(seq 300); do grep -qF "[agentbox] session ended" /tmp/gate-k1 && break; sleep 0.2; done; cat -v /tmp/gate-k1; echo "session $S1";
+  [ -e $M/k1 ] && [ -n "$S1" ] && grep -qF "[agentbox] session ended; token scan: clean, tasks may start" /tmp/gate-k1 &&
+  [ -z "$(sesunit $S1)" ] && [ ! -e $AS/agentbox-attach-$S1.service ]'
+( typed /tmp/gate-k2-in | attach --cli bash >/tmp/gate-k2 2>&1 & )
+for i in $(seq 300); do [ -e $M/k2 ] && break; sleep 0.2; done
+S2=$(ses bash) R1=$(systemctl show -P MainPID agentbox-rootd.service)
+systemctl kill -s KILL agentbox-rootd.service
+for i in $(seq 150); do r=$(systemctl show -P MainPID agentbox-rootd.service); [ "$r" != 0 ] && [ "$r" != "$R1" ] && systemctl is-active -q agentbox-rootd && break; sleep 0.2; done
+check "#210 rootd SIGKILLed mid-attach: its start stops the session, no unit or cgroup is left, auditd drops it as a writer, and the block stays" '
+  echo "session $S2"; [ -e $M/k2 ] && [ -n "$S2" ] && [ "$S2" != "$S1" ] && [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$R1" ] && sesgone $S2 &&
+  for i in $(seq 100); do cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"type\":\"WRITER_DEL\"" | grep -q "\"holder\":\"session:$S2\"" && break; sleep 0.2; done;
+  cat /var/lib/agentbox/audit/seg-*.jsonl > /tmp/gate-audit-k && grep "\"type\":\"WRITER_ADD\"" /tmp/gate-audit-k | grep -q "\"holder\":\"session:$S2\"" &&
+  grep "\"type\":\"WRITER_DEL\"" /tmp/gate-audit-k | grep -q "\"holder\":\"session:$S2\"" &&
+  python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/agentbox/audit/taint.db?mode=ro\",uri=True); sys.exit(c.execute(\"select count(*) from writers where holder=?\",(\"session:$S2\",)).fetchone()[0])" &&
+  $B attach status | grep -q "\"session\":\"$S2\",\"reason\":\"attach_live\""'
+check "  ... a clean rescan keeps the block until --ack-restart, which lifts it" '$B attach rescan --agent at > /tmp/gate-rk; cat /tmp/gate-rk;
+  grep -q -- "--ack-restart" /tmp/gate-rk && $B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false"'
 # #199, #201: a git dir in session-home, behind a .git link or a relative gitdir:, refuses the attach
 as sh -c "mkdir -p $W/gl && ln -s /home/agent/g $W/gl/.git"
 check "#199 a .git link into session-home refuses the attach, naming it" '! attach --cli bash </dev/null >/tmp/gate-g1 2>&1; cat /tmp/gate-g1;

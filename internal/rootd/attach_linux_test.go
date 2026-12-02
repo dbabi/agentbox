@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -55,14 +56,18 @@ func TestAttach(t *testing.T) {
 	var recs []string
 	var alerts []string
 	fr := &fakeRunner{}
-	s := &server{db: db, cfg: Config{AttachRoot: root, Attach: fr, Alert: func(_, m string) error { alerts = append(alerts, m); return nil }},
-		audit: func(r map[string]any) error {
-			mu.Lock()
-			defer mu.Unlock()
-			b, _ := json.Marshal(r)
-			recs = append(recs, string(b))
-			return nil
-		}}
+	logAudit := func(r map[string]any) error {
+		mu.Lock()
+		defer mu.Unlock()
+		b, _ := json.Marshal(r)
+		recs = append(recs, string(b))
+		return nil
+	}
+	// a box with no broker installed: the session's sockets are skipped, as on one without the proxy or keys
+	tk := &tasks{db: db, audit: logAudit, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
+		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
+	s := &server{db: db, tasks: tk, audit: logAudit, cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")},
+		Alert: func(_, m string) error { alerts = append(alerts, m); return nil }}}
 	fr.run = func(sess attach.Session) error {
 		if b, ok, _ := attach.Blocked(db, "at"); !ok || b.Reason != attach.Live {
 			t.Error("tasks must be blocked while the attach is live")
@@ -327,6 +332,76 @@ func TestAttachSessionSockets(t *testing.T) {
 	if want := []string{"audit INTENT", "audit WRITER_ADD", "audit TAINT", "proxy register " + id, "keys register " + id,
 		"proxy revoke " + id, "keys revoke " + id, "audit WRITER_DEL", "audit RESULT failed"}; !ids.Is(ids.Session, id) || !slices.Equal(ev, want) {
 		t.Fatalf("events %q, want %q", ev, want)
+	}
+}
+
+// #210: systemd-run's exit is no proof that the session ended (a lost user bus, a killed client). After every Run,
+// rootd stops the session's unit and checks its cgroup. One that still has processes keeps the attach_live block with
+// no token scan, alerts, and keeps the session a writer of the workspace. Once the cgroup is gone, attach rescan drops
+// the writer and, since this rootd watched the session, lifts the block.
+func TestAttachSessionNotGone(t *testing.T) {
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no /dev/ptmx")
+	}
+	root := t.TempDir()
+	db, err := OpenDB(filepath.Join(root, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	quickStop(t, os.Getuid(), os.Getgid())
+	p := attach.AgentPaths(root, "at", "x")
+	os.MkdirAll(p.Workspace, 0o755)
+	os.MkdirAll(p.SessionHome, 0o700)
+	f := &fakeSvcs{}
+	logAudit := func(r map[string]any) error {
+		st, _ := r["status"].(string)
+		f.add(strings.TrimSpace("audit " + r["type"].(string) + " " + st))
+		return nil
+	}
+	tk := &tasks{db: db, audit: logAudit, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())}, Svc: f.call,
+		MakeDir: func(string, string, uint32) error { return nil }}}
+	var alerts []string
+	cgRoot := filepath.Join(root, "cg")
+	fr := &fakeRunner{}
+	s := &server{db: db, tasks: tk, audit: logAudit, cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: cgRoot},
+		Alert: func(_, m string) error { alerts = append(alerts, m); return nil }}}
+	var cg string
+	fr.run = func(sess attach.Session) error {
+		cg = sessionCgroup(cgRoot, os.Getuid(), sess.ID)
+		populate(t, cg, "populated 1") // systemd-run is gone, the unit is not
+		f.add("run")
+		return errors.New("session exited 1: Failed to wait for the unit")
+	}
+	cli, srv := pair(t)
+	done := make(chan struct{})
+	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
+	out, _ := io.ReadAll(cli)
+	<-done
+	b, on, _ := attach.Blocked(db, "at")
+	id := b.Session
+	if !on || b.Reason != attach.Live || !ids.Is(ids.Session, id) || !strings.Contains(string(out), "tasks stay blocked") ||
+		strings.Contains(string(out), "token scan: clean") || len(alerts) != 1 {
+		t.Fatalf("a session whose cgroup has processes after its stop: block %+v %v, output %q, alerts %q", b, on, out, alerts)
+	}
+	if !slices.Equal(fr.stopped, []string{id}) {
+		t.Fatalf("stopped %q, want %q", fr.stopped, id)
+	}
+	if want := []string{"audit INTENT", "audit WRITER_ADD", "audit TAINT", "proxy register " + id, "keys register " + id, "run",
+		"proxy revoke " + id, "keys revoke " + id, "audit RESULT executed"}; !slices.Equal(f.log(), want) {
+		t.Fatalf("events %q, want %q (no WRITER_DEL: the session may still write)", f.log(), want)
+	}
+
+	os.RemoveAll(cg) // its processes are gone
+	f.reset()
+	if rep := s.rescan("at", false); rep["ok"] != true || rep["blocked"] != false {
+		t.Fatalf("rescan once the cgroup is gone: %v", rep)
+	}
+	for i := 0; i < 250 && !slices.Contains(f.log(), "audit WRITER_DEL"); i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if ev := f.log(); !slices.Equal(fr.stopped, []string{id, id}) || !slices.Contains(ev, "audit WRITER_DEL") || !slices.Contains(ev, "audit RESULT executed") {
+		t.Fatalf("rescan: stopped %q, events %q", fr.stopped, ev)
 	}
 }
 

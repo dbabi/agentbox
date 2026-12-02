@@ -255,7 +255,6 @@ func Run(cfg Config) error {
 	svc.TaskAgent = s.tasks.agentOf // before the accept loops start, so every resolve request sees it
 	s.tasks.reopenWitnesses()
 	s.tasks.resume()
-	s.tasks.sweepSessions()
 	s.tasks.sweepSnapshots()
 	if s.cfg.Attach == nil {
 		t := s.tasks.cfg
@@ -267,6 +266,7 @@ func Run(cfg Config) error {
 			return s.tasks.ensurePodman(a)
 		}}
 	}
+	s.sweepSessions() // after the Runner: it stops the sessions an earlier rootd left
 	// the first qgroup check, before READY=1 so no writing op slips past it; a consistent one also thaws a freeze a dead
 	// rootd left. A repair (a rescan can take minutes) runs after READY=1, with writing ops refused until it ends.
 	s.fenced.Store(true)
@@ -406,7 +406,7 @@ const drainTimeout = 60 * time.Second
 
 // drain waits up to d for the request lines being handled and their replies; a new one gets the stopping refusal. It
 // reports whether they all ended.
-// shortcut: an attach session is not waited for; its block stays, and attach rescan finishes it after a restart.
+// shortcut: an attach session is not waited for; its block stays, the next start stops it, and attach rescan lifts it.
 func (s *server) drain(d time.Duration) bool {
 	s.stopping.Store(true)
 	log.Printf("stop: new requests get stopping; waiting up to %v for those in flight", d)

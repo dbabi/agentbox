@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,6 +19,17 @@ import (
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/task"
 )
+
+// lookupAgent is ag-<name>'s uid and gid; tests replace it.
+var lookupAgent = func(name string) (int, int, error) {
+	u, err := user.Lookup("ag-" + name)
+	if err != nil {
+		return 0, 0, err
+	}
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	return uid, gid, nil
+}
 
 // attachRequest reports whether line is an agent.attach on the admin socket: that connection turns into the session's
 // byte stream once rootd answers it.
@@ -65,11 +77,12 @@ func (s *server) rescan(agent string, ack bool) reply {
 	if b.Reason == attach.TaskNotEmpty {
 		return s.rescanTask(b, ack)
 	}
-	if b.Reason == attach.Live {
-		// rootd stopped mid-attach: its session must not outlive the scan. Like task.stop, this only removes
-		// capability (the end of that agent.attach), so it doesn't wait for an ACK.
-		s.cfg.Attach.Stop(agent, b.Session)
-		s.tasks.closeSession(b.Session) // and its sockets, which rootd's start sweep may not have revoked yet (#90)
+	if b.Reason == attach.Live && ids.Is(ids.Session, b.Session) {
+		// rootd stopped mid-attach, or the session's end left its block: the session must not outlive the scan. Like
+		// task.stop, this only removes capability (the end of that agent.attach), so it doesn't wait for an ACK.
+		if err := s.endSession(agent, b.Session); err != nil {
+			return reply{"ok": false, "blocked": true, "error": err.Error()}
+		}
 	}
 	p := attach.AgentPaths(s.attachRoot(), agent, b.Session)
 	seen := s.agentSeen(agent)
@@ -208,21 +221,22 @@ func (t *tasks) closeSession(id string) {
 	}
 }
 
-// sweepSessions is rootd's start (#90): an attach_live session is one this process doesn't hold, so its socket dirs go
-// at once, before READY=1, and no new connection reaches them. The revokes, which close what a broker still serves of
-// it, run on: a broker that isn't running orders after rootd, so a call before READY=1 would wait for it.
-func (t *tasks) sweepSessions() {
-	bs, err := attach.List(t.db)
+// sweepSessions is rootd's start (#90, #210): an attach_live session is one this process doesn't hold, so its socket
+// dirs go at once, before READY=1, and no new connection reaches them. The rest of its end runs on (endSession): a
+// broker that isn't running orders after rootd, so a revoke before READY=1 would wait for it, and a stop can take
+// TimeoutStopSec. An undo's hold is no session.
+func (s *server) sweepSessions() {
+	bs, err := attach.List(s.db)
 	if err != nil {
-		log.Printf("attach sessions: %v: no stale socket swept", err)
+		log.Printf("attach sessions: %v: no stale session swept", err)
 		return
 	}
-	var stale []string
+	var stale []attach.BlockRow
 	for _, b := range bs {
-		if b.Reason != attach.Live {
+		if b.Reason != attach.Live || !ids.Is(ids.Session, b.Session) {
 			continue
 		}
-		stale = append(stale, b.Session)
+		stale = append(stale, b)
 		for _, svc := range attach.Svcs {
 			if err := os.RemoveAll(task.SockDir(svc, b.Session)); err != nil {
 				log.Printf("attach session %s: %v", b.Session, err)
@@ -230,10 +244,55 @@ func (t *tasks) sweepSessions() {
 		}
 	}
 	go func() {
-		for _, id := range stale {
-			t.closeSession(id)
+		for _, b := range stale {
+			if err := s.endSession(b.Agent, b.Session); err != nil {
+				log.Printf("attach session %s of %s, left by an earlier rootd: %v; tasks stay blocked", b.Session, b.Agent, err)
+			}
 		}
 	}()
+}
+
+// sessionWait bounds the wait for an attach session's unit cgroup to empty once its Stop returned, as §4.2 Stop step 2
+// bounds a task's.
+var sessionWait = 10 * time.Second
+
+// stopSession stops attach session id of agent, whose user has uid, and confirms that the session's unit cgroup is
+// empty or gone (#210): neither systemd-run's exit nor Stop's error says that, since stopping a unit that is gone
+// fails too. A cgroup that still has processes after sessionWait, or that can't be read, is the error, and the caller
+// keeps the agent's block: a session that still runs can write a token after the scan.
+func (s *server) stopSession(agent, id string, uid uint32) error {
+	s.cfg.Attach.Stop(agent, id)
+	cg := filepath.Join(s.cfg.Tasks.Cgroup, attach.CgroupDir(uid, id))
+	if waitEmpty(cg, time.Now().Add(sessionWait)) == "" {
+		return nil
+	}
+	if _, err := populated(cg); err != nil {
+		return fmt.Errorf("attach session %s: %v", id, err)
+	}
+	return fmt.Errorf("attach session %s still has processes in its unit cgroup %s, %v after its stop", id, cg, sessionWait)
+}
+
+// endSession ends attach session id of agent, which no attach of this rootd holds: an earlier rootd's, or one whose end
+// left its block (#90, #210). Its sockets, its unit, then, once its unit cgroup is empty, its CODEX_HOME and its writer
+// registration. Each step only removes capability, so none waits for auditd: the WRITER_DEL waits in the audit outbox,
+// and one that comes twice changes nothing. The block stays: only a clean attach.rescan lifts it.
+func (s *server) endSession(agent, id string) error {
+	if s.tasks == nil {
+		return errors.New("no task registry")
+	}
+	s.tasks.closeSession(id)
+	uid, _, err := lookupAgent(agent)
+	if err != nil {
+		return fmt.Errorf("attach session %s: no user ag-%s: %v", id, agent, err)
+	}
+	if err := s.stopSession(agent, id, uint32(uid)); err != nil {
+		return err
+	}
+	if err := attach.RemoveRun(attach.AgentPaths(s.attachRoot(), agent, id)); err != nil {
+		log.Printf("attach session %s of %s: CODEX_HOME: %v", id, agent, err)
+	}
+	s.tasks.auditLater(map[string]any{"type": "WRITER_DEL", "holder": "session:" + id})
+	return nil
 }
 
 // audited runs change, attach.rescan's change to agent's task block, as an admin op (§9): INTENT, its ACK, change,
