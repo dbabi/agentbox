@@ -1,5 +1,5 @@
 # The task image (ARCHITECTURE.md §13, Appendix C): ubuntu:26.04, the apt tools, and mise's pinned tools.
-# shortcut: Go, the package managers and git only; the CLIs (claude, codex, opencode), the rest of the apt list and
+# shortcut: Go, the package managers and git only; the CLIs (claude, codex), the rest of the apt list and
 # Playwright join it with osbuild-image@ (weeks 11-12), which builds this file on the box.
 # Every input is pinned (§10 Supply chain): the base by digest, apt by an archive snapshot (ubuntu.sources), mise by
 # SHA-256 and its tools by mise.lock. internal/taskenv's TestImagePins checks each pin.

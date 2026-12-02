@@ -319,7 +319,7 @@ check "#77 #121 a no-op --cli claude task: no hook, no MCP server, 0 CONNECTs, o
 tail -n +$((k + 1)) $G/keys.jsonl > $G/kcc # #137: the claude task's requests
 check "#120 the INSTRUCTIONS.md canary reaches every recorded request, and the tools are the pinned set (no WebSearch, no mcp__)" '
   ! cut -f4 $G/rc | grep -vqx True && got=$(cut -f2 $G/rc | tr " " "\n" | sort -u | tr "\n" " ") && echo "$got" && [ "$got" = "$TOOLS " ]'
-check "#77 task new refuses --cli opencode (dropped: no managed policy can stop a workspace plugin)" '$B task new --agent cg --cli opencode --deadline 1m < $G/hi > $G/oc 2>&1; r=$?; cat $G/oc;
+check "#77 task new refuses --cli opencode (not integrated yet, #164)" '$B task new --agent cg --cli opencode --deadline 1m < $G/hi > $G/oc 2>&1; r=$?; cat $G/oc;
   [ $r = 1 ] && ! grep -q "\"task\":\"task_" $G/oc'
 
 # --- #77: Codex skills, hooks and web_search ---

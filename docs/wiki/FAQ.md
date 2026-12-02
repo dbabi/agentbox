@@ -22,7 +22,7 @@ At the time of writing:
 
 None yet for real work. A task reaches a model only through the keys broker. That path has run only against a stand-in for the vendors, never with a real API key.
 
-Tasks run two agent CLIs: Claude Code and Codex. opencode is not supported: its current release can't stop a workspace plugin from running. How they run:
+Tasks run two agent CLIs: Claude Code and Codex. opencode is not supported yet. Version 1.19.6 can't stop a workspace plugin from running. From version 2.2.3, opencode has a system policy file that can. Support for it is planned once agentbox tests that file (issue #164). How they run:
 
 - Each task runs in its own disposable podman container. The container has no network and a temporary home directory. This part is built.
 - No credential exists inside a task. Broker services outside the container hold the LLM API keys and the GitHub token. This part is built.

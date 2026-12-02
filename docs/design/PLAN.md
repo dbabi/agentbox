@@ -84,7 +84,7 @@
 **Weeks 5–6 open, with the reason:**
 - The SKILL.md frontmatter clause: partial (above). It needs a model turn.
 - Brokers are stand-ins until weeks 7–8: `agentbox broker-stub` in `m4-tasks`, a small svc stub in `m4-taskenv`. No task reaches a model or the internet.
-- No agent CLI is in the task image yet: the task image is a root skeleton plus the host's `/usr`, read-only, and the gates install the Claude Code and Codex CLIs on the host. `hack/cli-gate.sh` runs both in tasks and Codex in an attach, against stand-in brokers that answer every model request with an error. opencode is dropped (#77). Attach sessions get the task proxy env with `GOPROXY=off`, and reach their model through keys (#90).
+- No agent CLI is in the task image yet: the task image is a root skeleton plus the host's `/usr`, read-only, and the gates install the Claude Code and Codex CLIs on the host. `hack/cli-gate.sh` runs both in tasks and Codex in an attach, against stand-in brokers that answer every model request with an error. opencode stays refused (#77) until #164 gates 2.x, after `agentbox mcp` (weeks 9–10). Attach sessions get the task proxy env with `GOPROXY=off`, and reach their model through keys (#90).
 - Marked shortcuts: all four filed ones are fixed (#154, #153, #155, #95; below). The others in the weeks 5–6 code, each with its trigger:
   - The attach control-path baseline is a manifest in `rootd.db`, not a reviewed snapshot (`attach/control.go`). Its trigger, workspace snapshots, fired with #176: #453.
   - A task's result carries the last 16 KiB of its output until the bus result rows (`task/taskrun.go`; row 13–14).
@@ -99,7 +99,7 @@
 - Podman setup (#163, closes #149, #125, #124): a pause-process check before every launch and attach (`PAUSE_PID_STALE`), setup through the user manager, `CONTAINERS_STORAGE_CONF` pinned.
 - Task seccomp (#161, #187; #155, #181): the pinned upstream baseline, a socket family allowlist, no namespace flags, native architecture only, `socketcall` and `ipc` out.
 - Isolation probe (#167, #188; #106, #183): six in-task checks before the CLI; `task.probed` ends the probe phase, and IPv6 off passes.
-- CLI lockdown (#166; #77, #120, #121, #123): system policy files, quiet CLIs, no `--bare` with a canary, more control paths; opencode dropped (#164). Control-path follow-ups: #192 (#182) and #191 (#186).
+- CLI lockdown (#166; #77, #120, #121, #123): system policy files, quiet CLIs, no `--bare` with a canary, more control paths; opencode dropped until #164 gates 2.x, after `agentbox mcp`. Control-path follow-ups: #192 (#182) and #191 (#186).
 - Attach (#160, #162, #159, #158; #153, #154, #95, #157): session-home instruction files are control paths, inotify and packfile token scan, `workspace:<agent>#<N>` subjects.
 - Workspace (#174, #176, #189; #107, #103, #184): one openat2 walker, task-start snapshots and `task undo`, the snapshot taint and nested-subvolume fixes.
 - Quotas (#175; #79): the inconsistent-qgroup fence, rescan and thaw (`BUSY`).
@@ -109,7 +109,7 @@
 - Task image checks (#258, `befd781`; #102, #109): `m4-image` 17 PASS, 0 FAIL on the last commit; `m4-tasks` 89, `m4-attach` 51, `m4-taskenv` 43 and `gates-none` 56. App images moved to #173.
 
 **Follow-ups still open:**
-- New, from the follow-ups: #165 (taint clear and control paths), #164 (opencode), and test flakes #168, #169, #170, #171.
+- New, from the follow-ups: #165 (taint clear and control paths), #164 (opencode 2.x, after `agentbox mcp` in weeks 9–10), and test flakes #168, #169, #170, #171.
 - Evidence is in the maintainer's local evidence store, under `m4h/`.
 
 **Week 4 (milestone row 4) is built and merged on `main`. Every gate item passed except 24 h of fuzzing, which is pending.** The work landed as squash merges: `d07154e` (PR #53: the op registry, #7, plus the v5.3 week-4 items, #11), `d256bc6` (#9, socket inventory), `3b4c438` (#47, the chattr audit tests as root in CI), `19d65a3` (#8, the agentboxd gate) and `ac68bc8` (#10, 45 fuzz targets, `hack/fuzz-all.sh` and the nightly `fuzz` workflow). Regression round 1 ran all 11 suites (the 3 week-4 VM gates, the 4 week-3 gates and the 4 weeks 1–2 smoke suites) at `ac68bc8`: 10 passed, and `w4-registry` failed one check because the gate's own file list was stale (#66). The fix merged as `8c9a5fc` (#67), and the rerun passed. `go vet ./...` and `go test ./...` pass at `ac68bc8` (`week4/regress-r1/go-vet-test-ac68bc8.txt`). Regression round 2, all 11 suites at `8c9a5fc`, was started on 2026-11-21 and has no results yet (`week4/regress-r2/results.txt`). Evidence is in the maintainer's local evidence store, not in the repo.
