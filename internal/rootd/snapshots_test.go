@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 )
 
@@ -328,5 +329,32 @@ func TestUndoHoldKept(t *testing.T) {
 	}
 	if rep := s.rescan("claude", false); rep["blocked"] != false || s.undoing("claude") != "" {
 		t.Fatalf("after the undo: %v, undoing %q", rep, s.undoing("claude"))
+	}
+}
+
+// #224 R199: a rootd that stops between a snapshot and its row leaves a subvolume that no row names, which prune never
+// deletes. rootd's start deletes it, and keeps each snapshot a row names and an entry not named like a snapshot.
+func TestSweepSnapshots(t *testing.T) {
+	r, fb, d := snapRig(t)
+	if _, err := accounts.Add(r.db, "claude", 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r.adminTask(t)
+	kept := r.snaps("task-start")
+	orphan := ids.New(ids.Snap)
+	for _, n := range []string{orphan, "notes"} {
+		if err := os.Mkdir(filepath.Join(d.snaps, n), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fb.calls = nil
+	r.t.sweepSnapshots()
+	left, _ := os.ReadDir(d.snaps)
+	var names []string
+	for _, e := range left {
+		names = append(names, e.Name())
+	}
+	if want := append([]string{"notes"}, kept...); len(kept) != 1 || !slices.Equal(names, want) || !slices.Equal(fb.calls, []string{"delete " + orphan}) {
+		t.Fatalf("after the sweep: %q, btrfs calls %q; want %q left and only the orphan deleted", names, fb.calls, want)
 	}
 }

@@ -334,21 +334,22 @@ func TestTaskNewPromptLimit(t *testing.T) {
 	}
 }
 
-// #289: secretscan --canaries-stdin first reads the canary hashes rootd sends on stdin: a copy of a canary is counted,
-// not a hit, and a key of the same shape beside it still is. Without the flag it reads nothing from stdin.
-func TestSecretscanCanaries(t *testing.T) {
+// #289, #224: secretscan --stdin first reads the box's key and the canary hashes rootd sends on stdin: a copy of a
+// canary is counted, not a hit, a key of the same shape beside it still is, and each hit carries a MAC. Without the
+// flag it reads nothing from stdin, and a hit has no MAC.
+func TestSecretscanStdin(t *testing.T) {
 	ws := t.TempDir()
 	c, key := canary.Mint(), canary.Mint()
 	os.WriteFile(filepath.Join(ws, "env.txt"), []byte("ANTHROPIC_API_KEY="+c+"\nKEY="+key+"\n"), 0o644)
 	h := sha256.Sum256([]byte(c))
-	line := hex.EncodeToString(h[:]) + "\n"
+	line := strings.Repeat("07", secrets.KeyLen) + "\n" + hex.EncodeToString(h[:]) + "\n"
 	stdin := os.Stdin
 	defer func() { os.Stdin = stdin }()
 	for _, tc := range []struct {
 		flags          []string
 		hits, canaries int
 		left           string
-	}{{[]string{"--canaries-stdin"}, 1, 1, ""}, {nil, 2, 0, line}} {
+	}{{[]string{"--stdin"}, 1, 1, ""}, {nil, 2, 0, line}} {
 		r, w, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
@@ -359,7 +360,8 @@ func TestSecretscanCanaries(t *testing.T) {
 		left, _ := io.ReadAll(r)
 		r.Close()
 		var rep secrets.Report
-		if err != nil || json.Unmarshal(out, &rep) != nil || len(rep.Hits) != tc.hits || rep.Canaries != tc.canaries || string(left) != tc.left {
+		if err != nil || json.Unmarshal(out, &rep) != nil || len(rep.Hits) != tc.hits || rep.Canaries != tc.canaries || string(left) != tc.left ||
+			(len(rep.Hits[0].MAC) == 64) != (tc.flags != nil) {
 			t.Fatalf("secretscan %v: %s, %v; stdin left %q", tc.flags, out, err, left)
 		}
 	}

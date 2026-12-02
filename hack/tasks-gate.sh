@@ -57,8 +57,10 @@
 #          - a new agent's workspace is scanned for credentials (gitleaks rules) in a unit with only loopback; a
 #            GitHub token planted before its first task blocks it, naming the file and type; --ack-secrets 1 lets it
 #            start; an egress grant for github.com is refused, naming the token type, and keeps that ack; with
-#            --ack-secrets 1 it applies and drops that ack, so the next task is refused (#222); once removed, the next
-#            task starts (#104);
+#            --ack-secrets 1 it applies and drops that ack, so the next task is refused (#222); acked again, the next
+#            task starts, and a different token written at that file and line blocks the task after a pypi.org grant
+#            scans again; a token only in a file name blocks the next task, shown as (a name holding a github-pat),
+#            in no reply, journal or rootd.db (#224); once removed, the next task starts (#104);
 #            an egress grant whose scan fails (a dir chain past 256 levels) is refused (#222) and leaves the next task
 #            to scan again, and that failure blocks it; with the chain gone the next task starts (#208).
 # PASS/FAIL lines go to .vm/tasks-gate.txt, command output to .vm/tasks-gate.log; exit 1 on any FAIL.
@@ -648,7 +650,22 @@ check "  ... #222: with --ack-secrets 1 the github.com grant applies, and says r
 check "  ... #222: the github.com grant dropped the ack from before it: the next task with no new --ack-secrets is refused" '
   ! $B task new --agent gs --cli sh --deadline 2m < /tmp/tg-p > /tmp/tg-sec3 2>&1; cat /tmp/tg-sec3;
   grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-sec3 && grep -qF "notes/creds.txt:2 (github-pat)" /tmp/tg-sec3'
-check "  ... once the token is removed, the next task scans clean and starts" 'rm $W2/notes/creds.txt && rm -f $W2/gs.ran && t=$(newg < /tmp/tg-p) &&
+# #224: an ack covers the token it was given for, not its file and line; a second token, made here too
+GHT2=ghp_$(head -c 600 /dev/urandom | tr -dc A-Za-z0-9 | head -c 36)
+check "#224: acked again with --ack-secrets 1, the next task starts and completes" 'rm -f $W2/gs.ran &&
+  $B task new --agent gs --cli sh --deadline 2m --ack-secrets 1 < /tmp/tg-p > /tmp/tg-new && t=$(sed -n "s/.*\"task\":\"\(task_[0-9A-Z]*\)\".*/\1/p" /tmp/tg-new) &&
+  wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -e $W2/gs.ran ]'
+runuser -u ag-gs -- sh -c "printf 'x\nGH_TOKEN=%s\n' $GHT2 > $W2/notes/creds.txt"
+check "  ... a different token at that file and line: once a pypi.org grant scans again, the next task is refused, naming the file, never the token" 'rm -f $W2/gs.ran &&
+  $B egress allow --svc proxy --entry pypi.org:443 > /tmp/tg-eg5; r=$?; $B egress remove --svc proxy --entry pypi.org:443 >/dev/null; cat /tmp/tg-eg5; [ $r = 0 ] &&
+  ! $B task new --agent gs --cli sh --deadline 2m < /tmp/tg-p > /tmp/tg-sec4 2>&1; cat /tmp/tg-sec4; [ ! -e $W2/gs.ran ] &&
+  grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-sec4 && grep -qF "notes/creds.txt:2 (github-pat)" /tmp/tg-sec4 && ! grep -qF "$GHT2" /tmp/tg-sec4'
+rm $W2/notes/creds.txt && runuser -u ag-gs -- touch "$W2/notes/$GHT2.txt"
+check "  ... a token only in a file name blocks the next task: the refusal shows the name as (a name holding a github-pat); no reply, journal or rootd.db holds the token" '
+  ! $B task new --agent gs --cli sh --deadline 2m < /tmp/tg-p > /tmp/tg-sec5 2>&1; cat /tmp/tg-sec5; [ ! -e $W2/gs.ran ] &&
+  grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-sec5 && grep -qF "notes/(a name holding a github-pat):1 (github-pat)" /tmp/tg-sec5 &&
+  ! grep -qF "$GHT2" /tmp/tg-sec5 && ! journalctl -b -o cat | grep -qF "$GHT2" && ! grep -rqF "$GHT2" /var/lib/agentbox/audit /var/lib/agentbox/rootd.db*'
+check "  ... once the token is removed, the next task scans clean and starts" 'rm "$W2/notes/$GHT2.txt" && rm -f $W2/gs.ran && t=$(newg < /tmp/tg-p) &&
   wait_end $t 60 && [ -e $W2/gs.ran ] && scans gs | tail -1 | grep -q " 0 hits, "'
 check "  ... the scanner had no network: each scan saw only lo; run on the host instead it sees the NIC, which rootd would refuse (the control)" '
   scans "[a-z]*" | tee /tmp/tg-scans | tail -3; [ "$(wc -l < /tmp/tg-scans)" -ge 5 ] && ! grep -v "netdevs \[lo\]$" /tmp/tg-scans &&

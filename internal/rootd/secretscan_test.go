@@ -3,11 +3,13 @@ package rootd
 import (
 	"errors"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +27,7 @@ func TestSecretGate(t *testing.T) {
 	var hits []secrets.Hit
 	var scanErr error
 	scans := 0
-	r.t.cfg.SecretScan = func(Account, []string) ([]secrets.Hit, int, error) { scans++; return hits, 0, scanErr }
+	r.t.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) { scans++; return hits, 0, scanErr }
 	acct, _ := r.t.cfg.Accounts.Lookup("claude")
 	start := func() reply {
 		req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
@@ -132,7 +134,7 @@ func TestEgressGrantRefused(t *testing.T) {
 	}
 	gh := secrets.Hit{Path: "notes/token.txt", Rule: "github-pat", Line: 3}
 	var scanErr error
-	r.t.cfg.SecretScan = func(Account, []string) ([]secrets.Hit, int, error) { return []secrets.Hit{gh}, 0, scanErr }
+	r.t.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) { return []secrets.Hit{gh}, 0, scanErr }
 	acct, _ := r.t.cfg.Accounts.Lookup("claude")
 	if rep := r.t.secretGate(acct, 1); rep != nil {
 		t.Fatal(rep)
@@ -222,14 +224,14 @@ func TestSecretScanCanaries(t *testing.T) {
 	}
 	ws := t.TempDir()
 	var given []string
-	// the scan unit's half, as agentbox secretscan --canaries-stdin runs it on the lines rootd sends
-	r.t.cfg.SecretScan = func(_ Account, canaries []string) ([]secrets.Hit, int, error) {
+	// the scan unit's half, as agentbox secretscan --stdin runs it on the lines rootd sends
+	r.t.cfg.SecretScan = func(_ Account, key []byte, canaries []string) ([]secrets.Hit, int, error) {
 		given = canaries
-		set, err := secrets.ReadCanaries(strings.NewReader(strings.Join(canaries, "\n")))
+		in, err := secrets.ReadInput(strings.NewReader(scanInput(key, canaries)))
 		if err != nil {
 			return nil, 0, err
 		}
-		rep, err := secrets.Scan(ws, set)
+		rep, err := secrets.Scan(ws, in)
 		return rep.Hits, rep.Canaries, err
 	}
 	start := func() reply {
@@ -293,7 +295,7 @@ func TestEgressGrantBrokerList(t *testing.T) {
 	hits := []secrets.Hit{{Path: "notes/token.txt", Rule: "github-pat", Line: 3}, {Path: "debug.env", Rule: "anthropic-api-key", Line: 1}}
 	var scanErr error
 	scans := 0
-	r.t.cfg.SecretScan = func(Account, []string) ([]secrets.Hit, int, error) { scans++; return hits, 0, scanErr }
+	r.t.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) { scans++; return hits, 0, scanErr }
 	acct, _ := r.t.cfg.Accounts.Lookup("claude")
 	if rep := r.t.secretGate(acct, 2); rep != nil {
 		t.Fatal(rep)
@@ -332,7 +334,7 @@ func TestSecretScanSerial(t *testing.T) {
 	began, release := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	calls := 0
-	r.t.cfg.SecretScan = func(Account, []string) ([]secrets.Hit, int, error) {
+	r.t.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) {
 		mu.Lock()
 		calls++
 		c := calls
@@ -360,17 +362,23 @@ func TestSecretScanSerial(t *testing.T) {
 }
 
 func TestCheckReport(t *testing.T) {
-	ok := secrets.Report{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a/b", Rule: "github-pat", Line: 1}}}
+	mac := strings.Repeat("0a", 32)
+	ok := secrets.Report{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a/b", Rule: "github-pat", Line: 1, MAC: mac}}}
 	if err := checkReport(ok); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []secrets.Report{
 		{Netdevs: []string{"lo", "eth0"}}, {Netdevs: nil},
-		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "/etc/x", Rule: "github-pat", Line: 1}}},
-		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "../x", Rule: "github-pat", Line: 1}}},
-		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a\x1b[2J", Rule: "github-pat", Line: 1}}},
-		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a", Rule: "made-up", Line: 1}}},
+		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "/etc/x", Rule: "github-pat", Line: 1, MAC: mac}}},
+		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "../x", Rule: "github-pat", Line: 1, MAC: mac}}},
+		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a\x1b[2J", Rule: "github-pat", Line: 1, MAC: mac}}},
+		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a", Rule: "made-up", Line: 1, MAC: mac}}},
 		{Netdevs: []string{"lo"}, Canaries: -1},
+		// #224: each hit carries its credential's MAC, 64 lowercase hex digits
+		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a", Rule: "github-pat", Line: 1}}},
+		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a", Rule: "github-pat", Line: 1, MAC: strings.ToUpper(mac)}}},
+		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a", Rule: "github-pat", Line: 1, MAC: mac[2:]}}},
+		{Netdevs: []string{"lo"}, Hits: []secrets.Hit{{Path: "a", Rule: "github-pat", Line: 1, MAC: mac + "0\n"}}},
 	} {
 		if checkReport(bad) == nil {
 			t.Errorf("accepted %+v", bad)
@@ -382,12 +390,125 @@ func TestCheckReport(t *testing.T) {
 func TestScanArgv(t *testing.T) {
 	a := strings.Join(scanArgv("/r", "/bin/agentbox", "/w"), " ")
 	for _, p := range []string{"-p DynamicUser=yes", "-p PrivateNetwork=yes", "-p CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "-p NoNewPrivileges=yes",
-		"-p RootDirectory=/r", "-p BindReadOnlyPaths=/w:/ws", "-p BindReadOnlyPaths=/bin/agentbox:/agentbox", " /agentbox secretscan --dir /ws --canaries-stdin"} {
+		"-p RootDirectory=/r", "-p BindReadOnlyPaths=/w:/ws", "-p BindReadOnlyPaths=/bin/agentbox:/agentbox", " /agentbox secretscan --dir /ws --stdin"} {
 		if !strings.Contains(a, p) {
 			t.Errorf("argv lacks %q: %s", p, a)
 		}
 	}
 	if slices.Contains(strings.Fields(a), "BindPaths") {
 		t.Error("a writable bind")
+	}
+}
+
+// #224 R62: a grant's drop of the acks waits for a scan of the same workspace that is under way. Otherwise that scan,
+// which read the row before the drop, saves a task's ack from before the grant over it, and the next task starts on
+// that ack.
+func TestDropAcksWaitsForScan(t *testing.T) {
+	r := newRig(t)
+	acct, _ := r.t.cfg.Accounts.Lookup("claude")
+	gh := secrets.Hit{Path: "notes/token.txt", Rule: "github-pat", Line: 3}
+	r.t.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) { return []secrets.Hit{gh}, 0, nil }
+	if rep := r.t.secretGate(acct, 1); rep != nil {
+		t.Fatal(rep)
+	}
+	now := r.t.cfg.Now
+	saving, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	r.t.cfg.Now = func() time.Time { // the first call is the task's scan saving its result: it waits there
+		if calls.Add(1) == 1 {
+			close(saving)
+			<-release
+		}
+		return now()
+	}
+	task := make(chan reply)
+	go func() { task <- r.t.secretGate(acct, 1) }() // a task's --ack-secrets 1, from before the github grant
+	<-saving
+	dropped := make(chan error)
+	go func() { dropped <- r.t.dropAcks([]string{"claude"}, "api.github.com") }()
+	time.Sleep(50 * time.Millisecond) // time for the drop to finish first, if nothing makes it wait
+	close(release)
+	if rep := <-task; rep != nil {
+		t.Fatalf("the task's scan: %v", rep)
+	}
+	if err := <-dropped; err != nil {
+		t.Fatal(err)
+	}
+	if rep := r.t.secretGate(acct, 0); rep["reason"] != SecretsInWorkspace {
+		t.Fatalf("the next task, after the grant, on the ack from before it: %v", rep)
+	}
+}
+
+// #224 R198: a scan whose result can't be saved, or whose row can't be read, still names what it found: the grant it
+// refuses lists the credential, with nothing sent to auditd.
+func TestGrantNamesUnsavedHits(t *testing.T) {
+	r := newRig(t)
+	if _, err := accounts.Add(r.db, "claude", 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	gh := secrets.Hit{Path: "notes/token.txt", Rule: "github-pat", Line: 3}
+	r.t.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) { return []secrets.Hit{gh}, 0, nil }
+	acct, _ := r.t.cfg.Accounts.Lookup("claude")
+	if rep := r.t.secretGate(acct, 1); rep != nil {
+		t.Fatal(rep)
+	}
+	dir := r.t.cfg.EgressDir
+	os.MkdirAll(dir, 0o700)
+	s := &server{db: r.db, tasks: r.t, cfg: Config{EgressDir: dir}, svc: &resolve.Service{DB: r.db, Dir: dir}, audit: r.t.audit}
+	for _, broke := range [][]string{
+		{`CREATE TRIGGER no_save BEFORE INSERT ON secret_scan BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`},
+		{`DROP TRIGGER no_save`, `UPDATE secret_scan SET hits='{}'`}, // the save works, but the row can't be read
+	} {
+		for _, q := range broke {
+			if _, err := r.db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.reset()
+		rep := s.admin(request{Op: "egress.allow", Svc: "proxy", Entry: "api.github.com:443"}, peer{})
+		found, _ := rep["secrets"].([]map[string]any)
+		if rep["reason"] != SecretScanFailed || len(found) != 1 || found[0]["type"] != "github-pat" || found[0]["path"] != gh.Path || len(r.recs()) != 0 {
+			t.Fatalf("%s: the grant's refusal: %v, records %v", broke[len(broke)-1], rep, r.recs())
+		}
+	}
+}
+
+// #224 R197: an ack covers the credential it was given for, not its file, line and rule. Another token swapped in
+// there blocks the next task once a scan sees it, and the acked one, put back, passes a scan again.
+func TestSecretAckIsTheCredential(t *testing.T) {
+	r := newRig(t)
+	ws := t.TempDir()
+	r.t.cfg.SecretScan = func(_ Account, key []byte, canaries []string) ([]secrets.Hit, int, error) {
+		in, err := secrets.ReadInput(strings.NewReader(scanInput(key, canaries)))
+		if err != nil {
+			return nil, 0, err
+		}
+		rep, err := secrets.Scan(ws, in)
+		return rep.Hits, rep.Canaries, err
+	}
+	acct, _ := r.t.cfg.Accounts.Lookup("claude")
+	rnd := rand.New(rand.NewPCG(224, 197))
+	token := func() string {
+		b := []byte("gh" + "p_")
+		for range 36 {
+			b = append(b, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"[rnd.IntN(62)])
+		}
+		return string(b)
+	}
+	a, b := token(), token()
+	put := func(tok string) { os.WriteFile(filepath.Join(ws, ".env"), []byte("GH_TOKEN="+tok+"\n"), 0o644) }
+	put(a)
+	if rep := r.t.secretGate(acct, 1); rep != nil {
+		t.Fatalf("--ack-secrets 1 for token a: %v", rep)
+	}
+	put(b)
+	r.t.grantScan([]string{"claude"}, "pypi.org") // a grant scans again, and leaves the next task to scan too
+	if rep := r.t.secretGate(acct, 0); rep["reason"] != SecretsInWorkspace || !strings.Contains(rep["error"].(string), ".env:1 (github-pat)") {
+		t.Fatalf("token b at the line token a was acked at: %v", rep)
+	}
+	put(a)
+	r.t.grantScan([]string{"claude"}, "pypi.org")
+	if rep := r.t.secretGate(acct, 0); rep != nil {
+		t.Fatalf("token a again, acked: %v", rep)
 	}
 }

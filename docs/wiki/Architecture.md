@@ -392,6 +392,10 @@ Each service runs as its own Linux user, with only the access it needs.
 - The scan runs in a transient unit with no network but loopback, a throwaway uid that can read but not write the workspace, and nothing else in its file system.
 - A hit blocks the agent's tasks. The refusal names each file, line and credential type, never the credential.
   Remove the file, or start the task with `agentbox task new --ack-secrets <n>`, where `<n>` is the number of hits the refusal reported.
+- An acknowledgement covers the credentials the scan found, not the files and lines they sit at.
+  A different credential written later at an acknowledged file and line is a new hit to the next scan.
+- The scan reads file and directory names too. A credential in a name is a hit at line 1.
+  The refusal shows that name as `(a name holding a <type>)`, also in the paths of the hits under it.
 - The scan stops at 1000 hits. Files after that are not read, so the list is not complete and `--ack-secrets` can't acknowledge it.
   Tasks stay blocked until the workspace holds fewer.
 - A task's [canary](Git-and-GitHub.md#the-canary) looks like an Anthropic key, but it is no credential.
@@ -400,6 +404,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The count is in rootd's log, and in the reply to a refused task or an egress grant.
   A task that starts while a scan runs, and copies its canary in at once, is a hit for that one scan (issue #421).
 - `agentbox egress allow --svc proxy` is refused while a workspace holds a credential that works against the host. The refusal names each one.
+  A private key can work against any host, so it refuses every such grant.
   A grant reaches running tasks at once, so a running task could use that credential.
   Remove the credentials, or grant with `--ack-secrets <n>`, where `<n>` is the number the refusal reported.
   After such a grant, each credential blocks the agent's next task until it is removed or acknowledged again.

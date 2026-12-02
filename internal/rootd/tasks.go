@@ -109,9 +109,10 @@ type TaskConfig struct {
 	EgressDir   string // control/egress: the allowlists and go.private patterns the task env comes from; rootd's own if ""
 	WitnessRoot string // /run/agentbox-witness/t (§5.6 Witness)
 	Btrfs       Btrfs  // the task-start snapshot and undo; nil: none (tests)
-	// SecretScan runs the offline credential scan of a workspace (#104), given the SHA-256 (hex) of each canary its
-	// tasks were given, and returns the hits and how many matches were one of those canaries (#289); nil: none (tests)
-	SecretScan func(Account, []string) ([]secrets.Hit, int, error)
+	// SecretScan runs the offline credential scan of a workspace (#104), given the box's key for the hits' MACs (#224)
+	// and the SHA-256 (hex) of each canary its tasks were given, and returns the hits and how many matches were one of
+	// those canaries (#289); nil: none (tests)
+	SecretScan func(acct Account, key []byte, canaries []string) ([]secrets.Hit, int, error)
 	Seccomp    string
 	Image      string
 	HostUsr    []string
@@ -133,7 +134,7 @@ type tasks struct {
 	witMu   sync.Mutex
 	wit     map[string]*witness.W // the live tasks' witnesses, by task id
 	outMu   sync.Mutex            // one drain of audit_outbox at a time
-	scans   sync.Map              // workspace subject -> *sync.Mutex: one credential scan at a time per workspace
+	scans   sync.Map              // workspace subject -> *sync.Mutex (scanLock): one credential scan or ack drop at a time per workspace
 	undos   sync.Map              // agent -> the hold of the undo of it running in this process (attach rescan keeps it)
 	// sessions is ses_<ULID> -> liveRow: the attach sessions whose proxy and keys sockets this process holds (#90)
 	sessions sync.Map

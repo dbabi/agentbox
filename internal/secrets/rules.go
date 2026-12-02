@@ -40,4 +40,4 @@ var Rules = []Rule{
 	{"private-key", regexp.MustCompile(`(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S-]{64,}?KEY(?: BLOCK)?-----`), []string{"-----begin"}, 0, nil},
 }
 
-var github = []string{"github.com", "githubusercontent.com"}
+var github = []string{"github.com", "githubusercontent.com", "ghcr.io"} // ghcr.io takes a token as a registry password (#224)
