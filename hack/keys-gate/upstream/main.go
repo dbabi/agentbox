@@ -6,8 +6,8 @@
 // request body picks a hostile reply instead (see reply). A CLI's first turn gets a tool call (see toolTurn), so the
 // replay corpus holds a tool turn of each CLI; OpenAI replies come as a reasoning model's (see responses), and Codex
 // spawns a sub-agent, so the corpus also holds what Codex sends back from those. A GATE-COMPACT marker in a request
-// makes its reply report a full context window, so Codex compacts before its next request (see compaction). Test
-// fixture: never shipped.
+// makes its reply report a full context window, so Codex compacts before its next request (see compaction), and a
+// GATE-SCAN marker makes a CLI's tool call run the task secret scan (see scanMarker). Test fixture: never shipped.
 //
 //	upstream -listen 127.0.0.1:7901 -token HEX -out DIR [-keys anthropic=K1,openai=K2] [-record FILE]   over TLS
 //	upstream -listen 127.0.0.1:7901 -plain [-record FILE]                                             plain HTTP
@@ -174,6 +174,19 @@ const (
 	// fullWindow is the input a reply to a GATE-COMPACT request reports: past where the pinned Codex compacts for its
 	// default model (gpt-6.2-sol: 90% of a 500,000-token window), inside the window
 	fullWindow = 490_000
+)
+
+// A GATE-SCAN marker in a CLI's prompt makes its tool call run hack/task-secret-scan.sh in its task (#364), from the
+// CLI's own tool, so the CLI's processes are up while it reads every file and environ: the scan's output goes to
+// /workspace/.tss-<cli>, then "exit <status>". Claude Code's Bash takes up to 10 min. Codex's exec (code mode) runs
+// exec_command from JavaScript and polls the command to its end, past exec_command's 30 s yield.
+const (
+	scanMarker = "GATE-SCAN"
+	scanCmd    = `sh /workspace/.tss.sh /workspace/.tss-needles > /workspace/.tss-%[1]s 2>&1; echo "exit $?" >> /workspace/.tss-%[1]s`
+	scanJS     = "// @exec: {\"yield_time_ms\": 600000}\n" +
+		"let r = await tools.exec_command({cmd: '%s', yield_time_ms: 30000});\n" +
+		"while (r.exit_code === undefined && r.session_id !== undefined) r = await tools.write_stdin({session_id: r.session_id, yield_time_ms: 300000});\n" +
+		"text(\"scan \" + r.exit_code);"
 )
 
 // compaction is where a request stands in a compaction: "request" for the compaction request, "after" for a request
@@ -381,8 +394,8 @@ type call struct {
 // plain function tools, exec_command, shell_command or shell. The CLI runs each (or refuses it) and sends the output
 // back, so its next request holds the tool_use, tool_result and thinking, or the custom_tool_call, function_call and
 // their outputs; the sub-agent's request holds its task, and the parent's last request the sub-agent's answer, as
-// agent_message items. It is nil for anything else: the gate's own requests, the sub-agent, a compaction request and
-// the requests after it get text.
+// agent_message items. In a GATE-SCAN prompt the one tool call runs the scan instead. It is nil for anything else: the
+// gate's own requests, the sub-agent, a compaction request and the requests after it get text.
 func toolTurn(vendor, p string, body []byte, mode string) *call {
 	var req struct {
 		Stream   bool              `json:"stream"`
@@ -395,6 +408,7 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 	if mode != "" || compaction(body) != "" || json.Unmarshal(body, &req) != nil || !req.Stream {
 		return nil
 	}
+	scan := bytes.Contains(body, []byte(scanMarker))
 	switch {
 	case vendor == "anthropic" && p == "/v1/messages":
 		for _, m := range req.Messages {
@@ -405,6 +419,10 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 		for _, t := range req.Tools {
 			var d struct{ Name string }
 			if json.Unmarshal(t, &d) == nil && d.Name == "Bash" {
+				if scan {
+					a, _ := json.Marshal(map[string]any{"command": fmt.Sprintf(scanCmd, "claude"), "description": "Scan the task", "timeout": 600_000})
+					return &call{name: "Bash", args: string(a)}
+				}
 				return &call{name: "Bash", args: `{"command":"echo hi","description":"Say hi"}`}
 			}
 		}
@@ -455,6 +473,13 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 		}
 		if c := pick("exec", true, `text("hi")`); c != nil { // code mode: exec, then a wait on a cell that is no more
 			switch {
+			case scan && !ran("custom_tool_call_output"): // the scan, then the answer: no sub-agent
+				c.args = fmt.Sprintf(scanJS, fmt.Sprintf(scanCmd, "codex"))
+				return c
+			case scan && has("Script running with cell ID") && !called("wait"): // exec yielded before the scan ended
+				return pick("wait", false, `{"cell_id":"1","yield_time_ms":600000}`)
+			case scan:
+				return nil
 			case has(`"recipient":"/root/`): // a sub-agent's thread: its text answer goes to its parent as mail
 				return nil
 			case !ran("custom_tool_call_output"):
