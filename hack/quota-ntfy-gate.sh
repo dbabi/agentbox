@@ -26,6 +26,8 @@
 #          namespace _ntfy can't write the pool outside its own dirs, /tmp and /var/tmp are a private tmpfs, and with
 #          PrivateTmp=yes fwcheck fails. A publish reaches ntfy.sh as ntfy's own poll request, with the message id and
 #          not the text, which a stream on ntfy.sh watches for; a box that can't open that stream logs ENV for it.
+# A run with ntfy first checks that ntfy.sh answers from here, before install, and the ntfy block checks it from the
+# box after the reboot (hack/preflight.sh, #147). PREFLIGHT_NTFY=host:port (test only) points the first check elsewhere.
 # PASS/FAIL/ENV lines go to .vm/quota-ntfy-gate.txt, command output to .vm/quota-ntfy-gate.log; exit 3 on an ENV line
 # (ntfy.sh unreachable: rerun when it answers), else 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -42,6 +44,10 @@ mkdir -p "$VM"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
 die() { log "ABORT $*"; exit 1; }
+NTFY=${PREFLIGHT_NTFY:-ntfy.sh:443}
+# env3: after an ENV line (ntfy.sh didn't answer), the FAILs it caused say nothing about the code, so exit 3
+env3() { if grep -q '^[0-9:]* ENV' "$OUT"; then echo "quota-ntfy gate: ENV (network): rerun when ${NTFY%:*} answers; see $OUT"; exit 3; fi; }
+. hack/preflight.sh
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
 bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
@@ -71,6 +77,8 @@ leaves() { l=$(qg 2/0 max_referenced) b=$(( $(stat -f -c %a $M) * $(stat -f -c %
 limits() { btrfs --format=json qgroup show -p -r -e $M | python3 -c "import json,sys; [print(q[\"qgroupid\"], q[\"max_referenced\"], q[\"max_exclusive\"], sorted(q[\"parents\"])) for q in json.load(sys.stdin)[\"qgroup-show\"]]"; }
 '
 
+# the ntfy checks need ntfy.sh: stop in seconds, not after the install, when it doesn't answer
+case " $* " in *" ntfy "*) l=$(preflight "${NTFY%:*}" "${NTFY##*:}" "https://$NTFY/v1/health") || log "$l"; env3 ;; esac
 for s; do case $s in
 install)
   hack/gate.sh none "$BOOT" >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-$G.txt"
@@ -149,8 +157,10 @@ EOF
   # the shipped agent stand-in starts at boot, like an agent's user manager
   echo 'ln -sf ../agentbox-agent-stub.service /etc/systemd/system/multi-user.target.wants/agentbox-agent-stub.service && systemctl daemon-reload' | root >>"$LOG" 2>&1
   reboot_vm
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { echo "$PRELUDE"; cat hack/preflight.sh; cat <<'EOF'; } | guest
 check "boot finishes with ntfy and the stub agent unit up" '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] && systemctl is-active ntfy agentbox-agent-stub'
+# the ntfy.sh checks below need it from the box too; the gate's verdict for an ENV line is ENV, not their FAILs
+preflight ntfy.sh 443 https://ntfy.sh/v1/health
 check "#220 ntfy's start began after rootd's READY=1 (its refill), and its fwcheck passed the first time" 'r=$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-rootd) n=$(systemctl show -P InactiveExitTimestampMonotonic ntfy) && echo "rootd ready $r, ntfy start $n" &&
   [ "$r" -gt 0 ] && [ "$n" -ge "$r" ] && [ "$(systemctl show -P NRestarts ntfy)" = 0 ]'
 check "ntfy's unit runs as _ntfy, and so does its process (all four uids)" '[ "$(systemctl show -P User ntfy)" = _ntfy ] && u=$(id -u _ntfy) && grep -Eq "^Uid:\s+$u\s+$u\s+$u\s+$u$" /proc/$(systemctl show -P MainPID ntfy)/status'
@@ -255,7 +265,7 @@ esac; done
 # the stand-in goes back off at boot, as shipped: a gate run next on this disk crashes rootd on purpose
 echo 'rm -f /etc/systemd/system/multi-user.target.wants/agentbox-agent-stub.service; systemctl poweroff' | root >/dev/null 2>&1 || :
 while running; do sleep 2; done # a gate run next on this disk must not find the box still shutting down
-grep -q '^[0-9:]* ENV' "$OUT" && { echo "quota-ntfy gate: ENV (network): rerun when ntfy.sh answers; see $OUT"; exit 3; }
+env3
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "quota-ntfy gate: FAIL; see $OUT"; exit 1; }
 grep -q 'ABORT' "$OUT" && exit 1
 echo "quota-ntfy gate: all checks passed"
