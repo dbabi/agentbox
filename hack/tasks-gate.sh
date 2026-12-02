@@ -757,8 +757,8 @@ systemctl start agentbox-proxy-svc.socket agentbox-proxy.service agentbox-keys-s
   agentbox-git-svc.socket agentbox-git.service
 check "the audit chain verifies" '$B audit verify'
 check "no failed units" 'sleep 3; [ -z "$(systemctl --failed --no-legend --plain)" ]'
-# each quota fence and rescan, and the task new, task undo and attach calls it refused
-journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "quota: |op=(task\.new|task\.start|task\.undo|agent\.attach) .*quota_fence"
+# each quota fence and rescan, and each BUSY it logged (the DENY line names no admin op: #512)
+journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "quota: |rule=floor\.quota_fence"
 journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "task|ALERT" | tail -80
 journalctl -b -u agentboxd -o short-precise --no-pager | tail -30
 cat /tmp/tg-check.log | tail -80
