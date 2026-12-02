@@ -203,3 +203,76 @@ func TestHostGatesSSHFrom(t *testing.T) {
 		t.Errorf("host-gates.yml seeds --ssh-from %q, but fw-gate.sh's checks expect %q", got[1], want[1])
 	}
 }
+
+// TestGateTangLog: vm.sh tang down deletes the Tang container and its log with it, so gate.sh saves the log first: at
+// the Tang-down boots and in the exit trap, appending to .vm/gate-<tag>-tang.log, which ci.yml's bios job uploads
+// (#128). Under dash with a fake podman and vm.sh: Tang up, the Tang-down step, Tang up again, then the exit trap.
+func TestGateTangLog(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	src, err := os.ReadFile("gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := regexp.MustCompile(`(?m)^tang_down\(\) \{.*\}\n`).Find(src)
+	cl := regexp.MustCompile(`(?s)\ncleanup\(\) \{.*?\n\}\n`).Find(src)
+	if fn == nil || cl == nil {
+		t.Fatal("no one-line tang_down() or no cleanup() in gate.sh")
+	}
+	if n := len(regexp.MustCompile(`(?m)^[^#\n]*vm\.sh tang down`).FindAll(src, -1)); n != 1 {
+		t.Errorf("gate.sh runs vm.sh tang down in %d places; only tang_down may, after it saves the log", n)
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	for _, d := range []string{"hack", "bin", ".vm"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// n counts the containers tang up made; once tang down removes one, podman logs fails as podman does
+	os.WriteFile(filepath.Join(root, "hack", "vm.sh"), []byte(`#!/bin/sh
+echo "vm.sh $*" >> calls
+case "$*" in "tang up") echo $(($(cat n 2>/dev/null || echo 0) + 1)) > n; touch up ;; "tang down") rm up ;; esac
+`), 0o755)
+	os.WriteFile(filepath.Join(bin, "podman"), []byte(`#!/bin/sh
+for a; do :; done
+echo "podman $1 $a" >> calls
+[ "$1" = logs ] && [ "$a" = agentbox-tang-3 ] && [ -e up ] || { echo "Error: no container with name or ID \"$a\" found" >&2; exit 125; }
+echo "tangd $(cat n): GET /adv => 200"; echo "tangd $(cat n): POST /rec/x => 200" >&2
+`), 0o755)
+	script := "VM=" + filepath.Join(root, ".vm") + " TAG=tpm2+tang-bios ENC=tpm2+tang SRV= LSN= AGENTBOX_VM_ID=3\n" +
+		string(fn) + string(cl) + "hack/vm.sh tang up\ntang_down\nhack/vm.sh tang up\ncleanup\n"
+	c := exec.Command(dash, "-euc", script)
+	c.Dir, c.Env = root, append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	calls, _ := os.ReadFile(filepath.Join(root, "calls"))
+	if want := "vm.sh tang up\npodman logs agentbox-tang-3\nvm.sh tang down\nvm.sh tang up\npodman logs agentbox-tang-3\nvm.sh tang down\n"; string(calls) != want {
+		t.Errorf("calls:\n%s\nwant:\n%s", calls, want)
+	}
+	logs, _ := filepath.Glob(filepath.Join(root, ".vm", "*"))
+	if len(logs) != 1 || filepath.Base(logs[0]) != "gate-tpm2+tang-bios-tang.log" {
+		t.Fatalf("gate.sh wrote %q, want only .vm/gate-tpm2+tang-bios-tang.log", logs)
+	}
+	b, _ := os.ReadFile(logs[0])
+	if want := "tangd 1: GET /adv => 200\ntangd 1: POST /rec/x => 200\ntangd 2: GET /adv => 200\ntangd 2: POST /rec/x => 200\n"; string(b) != want {
+		t.Errorf("the Tang log holds:\n%s\nwant both containers' stdout and stderr:\n%s", b, want)
+	}
+	job := regexp.MustCompile(`(?m)^  bios:\n(?:(?:    .*)?\n)*`).Find(ci)
+	up := false
+	for _, g := range regexp.MustCompile(`(?m)^            (\.vm/\S+)$`).FindAllSubmatch(job, -1) {
+		if ok, _ := filepath.Match(string(g[1]), ".vm/gate-tpm2+tang-bios-tang.log"); ok {
+			up = true
+		}
+	}
+	if !up {
+		t.Error("ci.yml's bios job does not upload .vm/gate-tpm2+tang-bios-tang.log")
+	}
+}

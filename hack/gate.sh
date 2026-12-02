@@ -76,10 +76,12 @@ go build -o bin/agentbox ./cmd/agentbox
 sha() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 [ -d "$REL" ] && rm -r "$REL"
 SRV='' LSN=''
+# tang_down: podman rm deletes the Tang container's log, so append it to .vm/gate-<tag>-tang.log first (ci.yml uploads it)
+tang_down() { podman logs -t "agentbox-tang-${AGENTBOX_VM_ID:-0}" >>"$VM/gate-$TAG-tang.log" 2>&1 || :; hack/vm.sh tang down; }
 cleanup() {
   [ -z "$SRV" ] || kill "$SRV" 2>/dev/null || :
   [ -z "$LSN" ] || kill "$LSN" 2>/dev/null || :
-  [ "$ENC" != tpm2+tang ] || hack/vm.sh tang down >/dev/null 2>&1 || :
+  [ "$ENC" != tpm2+tang ] || tang_down >/dev/null 2>&1 || :
 }
 trap cleanup EXIT
 if [ -n "$RTAG" ]; then
@@ -147,6 +149,7 @@ else set -- "$@" --minisign-pubkey "$(sed -n 2p "$VM/keys/minisign.pub")" --dev 
 for p in ${SEED_SSH_FROM:-}; do set -- "$@" --ssh-from "$p"; done
 [ -z "${SEED_SSH_KEY:-}" ] || set -- "$@" --ssh-key "$SEED_SSH_KEY"
 if [ "$ENC" = tpm2+tang ]; then
+  : > "$VM/gate-$TAG-tang.log"
   hack/vm.sh tang up
   THP=$(hack/vm.sh tang thp)
   [ -n "$THP" ] || die "could not read the Tang signing-key thumbprint"
@@ -439,7 +442,7 @@ if [ "$ENC" = tpm2+tang ]; then
   result() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fi | tee -a "$OUT"; }
   seen() { e=$(( $(date +%s) + $3 )); until [ "$(grep -ac "$1" "$LOG")" -ge "$2" ]; do [ "$(date +%s)" -lt "$e" ] || return 1; sleep 2; done; }
   P='Please enter passphrase for disk'
-  hack/vm.sh tang down
+  tang_down
   last=$(ls -t "$VM"/boot-*.log | head -n 1)
   hack/vm.sh boot &
   QEMU=$!
