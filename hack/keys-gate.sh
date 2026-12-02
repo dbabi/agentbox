@@ -766,6 +766,7 @@ check "  ... nor in a Claude Code task (--cli claude), whose Bash tool runs it w
 check "  ... nor in a Codex task (--cli codex), whose exec runs it while codex runs; 0 rejections" '
   cli ka codex < $G/scanp; T=$(cat $G/last); [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && tss codex'
 rm -f $WS/ka/.tss.sh $WS/ka/.tss-needles
+for c in sh claude codex; do echo "the scan in the $c task:"; cat $WS/ka/.tss-$c; done # for the log: paths only, no key
 
 # --- G:keys:realvendor: the real api.anthropic.com and api.openai.com, with the gate's fake keys (#336 A) ---
 # So far every dial of keys' went to the stand-in, through gate-dns' answers, the keysgate NAT table and the
@@ -788,7 +789,7 @@ chown ag-ka:ag-ka $WS/ka/real.sh; rm -f $WS/ka/.real-a $WS/ka/.real-o
 # and no header but keys' and Date: no vendor byte
 own502() { python3 - "$1" <<'PY'
 import json, sys
-code, _, rest = open(sys.argv[1], encoding="latin1").read().partition("\n")
+code, _, rest = open(sys.argv[1], "rb").read().decode("latin1").partition("\n") # bytes: the head's CRLFs as sent
 head, _, body = rest.partition("\r\n\r\n")
 lines = head.split("\r\n")
 names = {l.split(":", 1)[0].lower() for l in lines[1:]}
@@ -810,6 +811,8 @@ check "G:keys:realvendor a task's Anthropic and OpenAI requests reach the real v
   j=$(journalctl -b -u agentbox-keys -o cat | grep "task $T: ") && echo "$j" && echo "$j" | grep -q "anthropic /v1/messages: upstream 401: the key was refused" &&
   echo "$j" | grep -q "openai /v1/responses: upstream 401: the key was refused" && own502 $WS/ka/.real-a && own502 $WS/ka/.real-o &&
   indst api.anthropic.com && indst api.openai.com && echo "drops $(kdrops)" && [ "$(kdrops)" = 0 ]'
+echo "the real vendors, through keys:"; cat $WS/ka/.real-a $WS/ka/.real-o; journalctl -b -u agentbox-keys -o cat | grep ": upstream 401: "
+nft list set inet agentbox keys_dst4; nft list set inet agentbox keys_dst6
 
 # --- the box ---
 check "#18 the keys nft drop counters stayed at 0 through the run" 'echo "drops $D0 -> $(kdrops)"; [ "$D0" = 0 ] && [ "$(kdrops)" = 0 ]'
