@@ -1,0 +1,120 @@
+== ga CONNECT unlisted.example.com:443
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 388\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","subject":{"host":"unlisted.example.com","port":443},"msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","args":{"host":"unlisted.example.com","port":443},"approval":"cli"}]}}
+== ga CONNECT Listed1.Example.com:80
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 384\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","subject":{"host":"listed1.example.com","port":80},"msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","args":{"host":"listed1.example.com","port":80},"approval":"cli"}]}}
+== gb CONNECT registry.example.com:443
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 388\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","subject":{"host":"registry.example.com","port":443},"msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","args":{"host":"registry.example.com","port":443},"approval":"cli"}]}}
+== gb CONNECT proxy.golang.org:443
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=human id=dn_01JD000000000000000000000Z what=deputy_host\r\n
+Content-Type: application/json\r\n
+Content-Length: 351\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"human","subject":{"host":"proxy.golang.org","port":443},"what":"deputy_host","msg":"This host:port is not on your egress list.","remedy":[{"kind":"human","admin":"agentbox egress allow"}]}}
+== gb CONNECT sum.golang.org:443
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=human id=dn_01JD000000000000000000000Z what=deputy_host\r\n
+Content-Type: application/json\r\n
+Content-Length: 349\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"human","subject":{"host":"sum.golang.org","port":443},"what":"deputy_host","msg":"This host:port is not on your egress list.","remedy":[{"kind":"human","admin":"agentbox egress allow"}]}}
+== gb CONNECT api.anthropic.com:443
+HTTP/1.1 400 agentbox EGRESS_WRONG_ROUTE (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_WRONG_ROUTE next=fix id=dn_01JD000000000000000000000Z what=llm_vendor\r\n
+Content-Type: application/json\r\n
+Content-Length: 306\r\n
+Connection: close\r\n
+\r\n
+{"error":"Wrong route for this request.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_WRONG_ROUTE","by":"proxy","next":"fix","subject":{"host":"api.anthropic.com","port":443},"what":"llm_vendor","msg":"Wrong route for this request.","remedy":[{"kind":"fix","expect":"use :8081"}]}}
+== ga CONNECT API.OpenAI.com:443
+HTTP/1.1 400 agentbox EGRESS_WRONG_ROUTE (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_WRONG_ROUTE next=fix id=dn_01JD000000000000000000000Z what=llm_vendor\r\n
+Content-Type: application/json\r\n
+Content-Length: 303\r\n
+Connection: close\r\n
+\r\n
+{"error":"Wrong route for this request.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_WRONG_ROUTE","by":"proxy","next":"fix","subject":{"host":"api.openai.com","port":443},"what":"llm_vendor","msg":"Wrong route for this request.","remedy":[{"kind":"fix","expect":"use :8081"}]}}
+== ga CONNECT api.anthropic.com.:443
+HTTP/1.1 400 agentbox EGRESS_WRONG_ROUTE (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_WRONG_ROUTE next=fix id=dn_01JD000000000000000000000Z what=llm_vendor\r\n
+Content-Type: application/json\r\n
+Content-Length: 256\r\n
+Connection: close\r\n
+\r\n
+{"error":"Wrong route for this request.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_WRONG_ROUTE","by":"proxy","next":"fix","what":"llm_vendor","msg":"Wrong route for this request.","remedy":[{"kind":"fix","expect":"use :8081"}]}}
+== ga CONNECT 169.254.169.254:80
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 285\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","approval":"cli"}]}}
+== ga CONNECT 93.184.215.14:443
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 285\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","approval":"cli"}]}}
+== ga CONNECT [::1]:443
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 285\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","approval":"cli"}]}}
+== ga CONNECT [fd00:ec2::254]:80
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 285\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","approval":"cli"}]}}
+== ga CONNECT registry.example.com:0443
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 327\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","subject":{"host":"registry.example.com"},"msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","approval":"cli"}]}}
+== ga CONNECT registry.example.com
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 285\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","approval":"cli"}]}}
+== ga CONNECT *.example.com:443
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 285\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","approval":"cli"}]}}

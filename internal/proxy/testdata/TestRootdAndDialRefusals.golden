@@ -1,0 +1,72 @@
+== 403 EGRESS_NAME_REJECTED{non_public}
+HTTP/1.1 403 agentbox EGRESS_NAME_REJECTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NAME_REJECTED next=stop id=dn_01JD000000000000000000000Z what=non_public\r\n
+Content-Type: application/json\r\n
+Content-Length: 328\r\n
+Connection: close\r\n
+\r\n
+{"error":"This name does not resolve to a public address.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NAME_REJECTED","by":"proxy","next":"stop","subject":{"host":"registry.example.com","port":443},"what":"non_public","msg":"This name does not resolve to a public address.","remedy":[{"kind":"none"}]}}
+== 502 EGRESS_RESOLVE_FAILED{no_such_name}
+HTTP/1.1 502 agentbox EGRESS_RESOLVE_FAILED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_RESOLVE_FAILED next=fix id=dn_01JD000000000000000000000Z what=no_such_name\r\n
+Content-Type: application/json\r\n
+Content-Length: 313\r\n
+Connection: close\r\n
+\r\n
+{"error":"The name could not be resolved.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_RESOLVE_FAILED","by":"proxy","next":"fix","subject":{"host":"registry.example.com","port":443},"what":"no_such_name","afterMs":10000,"msg":"The name could not be resolved.","remedy":[{"kind":"fix"}]}}
+== 502 EGRESS_RESOLVE_FAILED{unavailable}
+HTTP/1.1 502 agentbox EGRESS_RESOLVE_FAILED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_RESOLVE_FAILED next=retry id=dn_01JD000000000000000000000Z what=unavailable\r\n
+Content-Type: application/json\r\n
+Content-Length: 332\r\n
+Connection: close\r\n
+\r\n
+{"error":"The name could not be resolved.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_RESOLVE_FAILED","by":"proxy","next":"retry","subject":{"host":"registry.example.com","port":443},"what":"unavailable","afterMs":10000,"msg":"The name could not be resolved.","remedy":[{"kind":"retry","afterMs":10000}]}}
+== 502 EGRESS_RESOLVE_FAILED{unavailable}
+HTTP/1.1 502 agentbox EGRESS_RESOLVE_FAILED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_RESOLVE_FAILED next=retry id=dn_01JD000000000000000000000Z what=unavailable\r\n
+Content-Type: application/json\r\n
+Content-Length: 332\r\n
+Connection: close\r\n
+\r\n
+{"error":"The name could not be resolved.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_RESOLVE_FAILED","by":"proxy","next":"retry","subject":{"host":"registry.example.com","port":443},"what":"unavailable","afterMs":10000,"msg":"The name could not be resolved.","remedy":[{"kind":"retry","afterMs":10000}]}}
+== 403 EGRESS_NOT_ALLOWLISTED{}
+HTTP/1.1 403 agentbox EGRESS_NOT_ALLOWLISTED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_NOT_ALLOWLISTED next=ask id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 388\r\n
+Connection: close\r\n
+\r\n
+{"error":"This host:port is not on your egress list.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","next":"ask","subject":{"host":"registry.example.com","port":443},"msg":"This host:port is not on your egress list.","remedy":[{"kind":"op","op":"net.allow_domain","args":{"host":"registry.example.com","port":443},"approval":"cli"}]}}
+== 504 EGRESS_DIAL_FAILED{timeout}
+HTTP/1.1 504 agentbox EGRESS_DIAL_FAILED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_DIAL_FAILED next=retry id=dn_01JD000000000000000000000Z what=timeout\r\n
+Content-Type: application/json\r\n
+Content-Length: 375\r\n
+Connection: close\r\n
+\r\n
+{"error":"The connection to the host failed; retry after 10000 ms.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_DIAL_FAILED","by":"proxy","next":"retry","subject":{"host":"registry.example.com","port":443},"what":"timeout","afterMs":10000,"msg":"The connection to the host failed; retry after 10000 ms.","remedy":[{"kind":"retry","afterMs":10000}]}}
+== 502 EGRESS_DIAL_FAILED{refused}
+HTTP/1.1 502 agentbox EGRESS_DIAL_FAILED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_DIAL_FAILED next=retry id=dn_01JD000000000000000000000Z what=refused\r\n
+Content-Type: application/json\r\n
+Content-Length: 375\r\n
+Connection: close\r\n
+\r\n
+{"error":"The connection to the host failed; retry after 10000 ms.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_DIAL_FAILED","by":"proxy","next":"retry","subject":{"host":"registry.example.com","port":443},"what":"refused","afterMs":10000,"msg":"The connection to the host failed; retry after 10000 ms.","remedy":[{"kind":"retry","afterMs":10000}]}}
+== 502 EGRESS_DIAL_FAILED{blocked}
+HTTP/1.1 502 agentbox EGRESS_DIAL_FAILED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_DIAL_FAILED next=retry id=dn_01JD000000000000000000000Z what=blocked\r\n
+Content-Type: application/json\r\n
+Content-Length: 375\r\n
+Connection: close\r\n
+\r\n
+{"error":"The connection to the host failed; retry after 10000 ms.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_DIAL_FAILED","by":"proxy","next":"retry","subject":{"host":"registry.example.com","port":443},"what":"blocked","afterMs":10000,"msg":"The connection to the host failed; retry after 10000 ms.","remedy":[{"kind":"retry","afterMs":10000}]}}
+== 502 EGRESS_DIAL_FAILED{blocked}
+HTTP/1.1 502 agentbox EGRESS_DIAL_FAILED (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=EGRESS_DIAL_FAILED next=retry id=dn_01JD000000000000000000000Z what=blocked\r\n
+Content-Type: application/json\r\n
+Content-Length: 375\r\n
+Connection: close\r\n
+\r\n
+{"error":"The connection to the host failed; retry after 10000 ms.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"EGRESS_DIAL_FAILED","by":"proxy","next":"retry","subject":{"host":"registry.example.com","port":443},"what":"blocked","afterMs":10000,"msg":"The connection to the host failed; retry after 10000 ms.","remedy":[{"kind":"retry","afterMs":10000}]}}

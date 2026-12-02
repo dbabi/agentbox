@@ -32,7 +32,7 @@ import (
 	"agentbox/internal/taskrun/gomodfilter"
 )
 
-func testCert(t *testing.T) (tls.Certificate, *x509.CertPool) {
+func testCert(t testing.TB) (tls.Certificate, *x509.CertPool) {
 	t.Helper()
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: Upstream}, DNSNames: []string{Upstream},
@@ -79,7 +79,7 @@ func mods() []goproxytest.Module {
 	return m
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t testing.TB) *fixture {
 	t.Helper()
 	up, err := goproxytest.New("sum.golang.org", mods())
 	if err != nil {

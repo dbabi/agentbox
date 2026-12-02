@@ -1,0 +1,8 @@
+== ga CONNECT Registry.Example.COM:443, auditd down
+HTTP/1.1 503 agentbox AUDIT_UNAVAILABLE (run: agentbox why)\r\n
+Agentbox-Denial: v1 code=AUDIT_UNAVAILABLE next=retry id=dn_01JD000000000000000000000Z\r\n
+Content-Type: application/json\r\n
+Content-Length: 347\r\n
+Connection: close\r\n
+\r\n
+{"error":"The audit log is unavailable; retry after 30000 ms.","agentbox":{"v":1,"id":"dn_01JD000000000000000000000Z","code":"AUDIT_UNAVAILABLE","by":"proxy","next":"retry","subject":{"host":"registry.example.com","port":443},"afterMs":30000,"msg":"The audit log is unavailable; retry after 30000 ms.","remedy":[{"kind":"retry","afterMs":30000}]}}

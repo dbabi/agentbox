@@ -18,7 +18,10 @@
 #          (AGENTBOX_TEST_CLI=sh) by taskrun, which starts the Go module filter because rootd set the cache GOPROXY.
 #          The proxy's journal is the socket trace: it logs each cache request line, each tunnel and its bytes, and
 #          each refusal.
-#          A-G3: the go command facts behind the filter, in the image's Go source. A-G4: a 64-module fixture twice: the
+#          A-G3: the go command facts behind the filter, in the image's Go source, and as go behaves with a first
+#          GOPROXY entry that logs what it is asked: go asks it first for every request type, goes on only after its
+#          404 or 410 (also for the checksum database's /supported), takes its 200 or 403 as the answer; an explicit
+#          -mod ignores vendor/; go build and go test resolve no unpinned version. A-G4: a 64-module fixture twice: the
 #          second task opens one CONNECT (the live-check tunnel, under 2 MiB down), and its go mod download takes under
 #          6 s and at most a third of the first; one fill record per file; no proxy nft drops. A-G5: no cache mount in a
 #          task; the filter's and the proxy's grammar refusals, with no proxy request, taint, upstream request or store
@@ -26,23 +29,26 @@
 #          producer (agentboxd, proxy) before its first fill, also for 20 parallel first requests; a proxy that writes
 #          none still leaves the task tainted first; auditd down gives 503 with no body, for a hit and a miss;
 #          agentboxd down leaves go to CONNECT; a vendored build makes no cache request and ends clean. A-G7:
-#          GOPROXY=off and a 404 with no taint for an agent without the entry; the same go test output and taint
-#          without the filter entry. A-G8: an upstream zip that is no zip, and a well-formed zip and go.mod with other
-#          content, are refused (sum_mismatch, no row, no blob); a blob altered with its row makes go stop with or
-#          without a go.sum line; a flipped byte is refilled; a hostile proxy's forged lists, @latest and .info never
-#          reach go; a withdrawn version gets 404. #115: a cold go mod download with
-#          GOMAXPROCS=128 fills every file through the cache, and the proxy refuses none of its connections. A-G9:
-#          another agent's miss is its own upstream fetch and touches nothing of the first agent's store. A-G10: the
-#          task file and byte caps, the day cap and the disk reserve stop fills while go still works, and a fill that
-#          a task cap or the reserve stopped is a failed fill record with that reason; six misses at once fill no more
-#          than the file cap; eviction keeps the store under its limit and the newest entries; a write past the kernel
-#          limit as agentbox-proxy gets EDQUOT; after budget.set lowers the limit below what the store holds, the next
-#          miss evicts and fills; budget.set reaches the running proxy. A-G11: no request naming a GOPRIVATE
-#          path reaches the cache path, the checksum client or the upstream. A-G12: agent.remove deletes the store;
-#          cache.purge empties one agent's only; a proxy killed mid-fill leaves no temp file, orphan blob or row without
-#          blob; a revoked task's fill inserts no row. A-G13: agentboxd, auditd, the proxy, keys and git run one more
-#          seccomp filter than their units give; BTRFS_IOC_SUBVOL_CREATE gets EOPNOTSUPP under it as agentbox-proxy,
-#          agentbox-git and agentbox (also with 0xdead00000000 in cmd); a nested subvolume in a cache store raises the
+#          GOPROXY=off and a 404 with no taint for an agent without the entry, and from the next task for an agent
+#          whose list loses it; the same go test output and taint without the filter entry. A-G8: an upstream zip that
+#          is no zip, and a well-formed zip and go.mod with other content, are refused (sum_mismatch, no row, no
+#          blob); a blob altered with its row makes go stop with or without a go.sum line; a flipped byte is refilled;
+#          a hostile proxy's forged lists, @latest and .info never reach go; a withdrawn version gets 404. #115: a cold
+#          go mod download with GOMAXPROCS=128 fills every file through the cache, and the proxy refuses none of its
+#          connections. A-G9: another agent's miss is its own upstream fetch and touches nothing of the first agent's
+#          store, by an inotify watch that does count a read of it. A-G10: the task file and byte caps, the day cap and
+#          the disk reserve stop fills while go test still passes over CONNECT (go's own GETs to proxy.golang.org, and
+#          a tunnel more than the filter's), and a fill that a task cap or the reserve stopped is a failed fill record
+#          with that reason; six misses at once fill no more than the file cap; eviction keeps the store under its
+#          limit and the newest entries; a write past the kernel limit as agentbox-proxy gets EDQUOT; after budget.set
+#          lowers the limit below what the store holds, the next miss evicts and fills; budget.set reaches the running
+#          proxy. A-G11: no request naming a GOPRIVATE path reaches the cache path, the checksum client or the upstream.
+#          A-G12: agent.remove deletes the store; cache.purge empties one agent's only; a proxy killed mid-fill (its
+#          temp file there at the kill) leaves no temp file, orphan blob or row without blob; a fill whose task is
+#          revoked mid-download (its temp file there at the stop) inserts no row and records failed, gone. A-G13:
+#          agentboxd, auditd, the proxy, keys and git run one more seccomp filter than their units give;
+#          BTRFS_IOC_SUBVOL_CREATE gets EOPNOTSUPP under it as agentbox-proxy, agentbox-git and agentbox (also with
+#          0xdead00000000 in cmd); a nested subvolume in a cache store raises the
 #          sweep's alert. C-G3: the off-list, LLM vendor, deputy host, plain HTTP (#286), name-rejected and dial-failed
 #          refusals in the §5.6 CONNECT format, through the forwarder and from Python and Go clients, with agentbox why;
 #          rootd never resolves an off-list name; with 50 entries no refusal names another; the four rejected answers
@@ -268,17 +274,104 @@ check "agentboxd with AGENTBOX_TEST_CLI=sh, rootd with the gate's image and a 10
 uplog > /dev/null
 cp -r $K/fixture $WS/$A1/fx && cp $K/vkey $WS/$A1/.vkey && chown -R ag-$A1:ag-$A1 $WS/$A1
 
-# --- A-G3: the go command's behavior the filter rests on, in the image's Go source ---
-check "A-G3 in the image's Go source: GOPROXY falls back only on 404/410, the sumdb probe, checkModSum, loopback proxies skipped, -mod ignores vendor, the pinned key, GONOSUMDB from GOPRIVATE" '
-  task $A1 "G=\$(go env GOROOT)/src/cmd/go/internal; V=\$(go env GOROOT)/src/vendor/golang.org/x
-    grep -q \"isNotExistErr := errors.Is(err, fs.ErrNotExist)\" \$G/modfetch/proxy.go && echo fallback
-    grep -q \"sumdb/\\\"+c.name+\\\"/supported\" \$G/modfetch/sumdb.go && echo supported
-    grep -q \"^func checkModSum(\" \$G/modfetch/fetch.go && grep -q \"useSumDB(mod)\" \$G/modfetch/fetch.go && echo checkModSum
-    grep -q \"Proxy: *http.ProxyFromEnvironment\" \$G/web/http.go && grep -q \"IsLoopback()\" \$V/net/http/httpproxy/proxy.go && echo loopback
-    grep -q \"if cfg.BuildModExplicit {\" \$G/modload/init.go && echo explicit-mod
-    grep -q \"sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8\" \$G/modfetch/key.go && echo key
-    grep -q \"GONOSUMDB, GONOSUMDBChanged = EnvOrAndChanged(\\\"GONOSUMDB\\\", GOPRIVATE)\" \$G/cfg/cfg.go && echo gonosumdb
-    go version" > $G/facts; cat $G/facts; [ "$(grep -cx "fallback\|supported\|checkModSum\|loopback\|explicit-mod\|key\|gonosumdb" $G/facts)" = 7 ]'
+# --- A-G3: the go command's behavior the filter rests on, in the image's Go source and as go behaves ---
+mkdir -p $WS/$A1/.ag3
+cat > $WS/$A1/.ag3/facts.sh <<'SH'
+# facts.sh: section 3.2's go facts in the image's Go source, a line each that holds
+G=$(go env GOROOT)/src/cmd/go/internal V=$(go env GOROOT)/src/vendor/golang.org/x
+go version
+# GOPROXY moves on only on 404 or 410: TryProxies' rule, and web's mapping of exactly those two to fs.ErrNotExist
+grep -q "isNotExistErr := errors.Is(err, fs.ErrNotExist)" $G/modfetch/proxy.go &&
+  grep -q "return target == fs.ErrNotExist && (e.StatusCode == 404 || e.StatusCode == 410)" $G/web/api.go && echo fallback
+grep -q 'sumdb/"+c.name+"/supported' $G/modfetch/sumdb.go && echo supported
+grep -q "^func checkModSum(" $G/modfetch/fetch.go && grep -q "useSumDB(mod)" $G/modfetch/fetch.go && echo checkModSum
+grep -q "Proxy: *http.ProxyFromEnvironment" $G/web/http.go && grep -q "IsLoopback()" $V/net/http/httpproxy/proxy.go && echo loopback
+# an explicit -mod: setDefaultBuildMod's first statement returns before the vendor default (goModDirtyError has the
+# same if line)
+sed -n '/^func setDefaultBuildMod(/,/^}/p' $G/modload/init.go |
+  awk 'NR == 2 && $0 == "\tif cfg.BuildModExplicit {" {b = 1; next} b && $0 == "\t\treturn" {ok = 1} b && $0 == "\t}" {exit} END {exit !ok}' &&
+  echo explicit-mod
+grep -q "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8" $G/modfetch/key.go && echo key
+grep -q 'GONOSUMDB, GONOSUMDBChanged = EnvOrAndChanged("GONOSUMDB", GOPRIVATE)' $G/cfg/cfg.go && echo gonosumdb
+SH
+cat > $WS/$A1/.ag3/rec.py <<'PY'
+# rec.py PORT LOG RULES: behave.sh's first GOPROXY entry. It logs each request path and answers with no body: 404, or
+# the status the rules file gives the path (lines "PATH STATUS", read at each request)
+import http.server, sys
+port, logf, rulesf = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(logf, "a") as f:
+            f.write(self.path + "\n")
+        rules = dict(l.split() for l in open(rulesf) if l.strip())
+        self.send_response(int(rules.get(self.path, 404)))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def log_message(self, *a):
+        pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+open(logf + ".ready", "w").close()
+s.serve_forever()
+PY
+cat > $WS/$A1/.ag3/behave.sh <<'SH'
+# behave.sh: section 3.2's go facts as go behaves. GOPROXY's first entry is rec.py, the next proxy.golang.org through
+# the proxy, as rootd sets them with the filter first; each step prints a line, then rec lines show what rec was asked
+D=/tmp/ag3 R=/tmp/ag3/rec.log Q=/tmp/ag3/rules
+rm -rf $D && mkdir $D && : > $Q && cd $D
+python3 /workspace/.ag3/rec.py 8090 $R $Q & rp=$!
+for i in $(seq 100); do [ -e $R.ready ] && break; sleep 0.1; done
+export GOPROXY=http://127.0.0.1:8090,https://proxy.golang.org GOSUMDB="$(cat /workspace/.vkey)"
+# each step has a module cache of its own (GOMODCACHE=$D/cN): a file an earlier step fetched is asked for again. Within
+# one query go asks for the .info of the version it picked where the list came from: go list -m -versions fetches the
+# latest version's .info and go.mod for its retractions
+# dl CACHE MOD@V: the version go mod download -json reports, and its error or ok
+dl() { GOMODCACHE=$D/$1 go mod download -json "$2" > $D/dl.json 2>/dev/null
+  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("Version"), d.get("Error", "ok"))' $D/dl.json; }
+mkdir m && cd m && printf 'module example.com/b\n\ngo 1.21\n' > go.mod
+# rec's 200 with an empty list for pseudo: go asks it for @latest next; a 410 and a 403 for two .info files
+printf '/example.com/pseudo/@v/list 200\n/example.com/m/@v/v1.2.0.info 410\n/example.com/m/@v/v1.0.0.info 403\n' > $Q
+echo "versions $(GOMODCACHE=$D/c1 go list -m -versions example.com/m 2>&1)"
+echo "latest $(GOMODCACHE=$D/c2 go list -m example.com/pseudo@latest 2>&1)"
+echo "download $(dl c3 example.com/m@v1.1.0)"
+echo "gone $(dl c4 example.com/m@v1.2.0)"
+echo "forbidden $(dl c5 example.com/m@v1.0.0)"
+# a module with vendor/: its package by default, and with an explicit -mod
+mkdir -p $D/vd/vendor/example.com/w/m01 && cd $D/vd && cp /workspace/fx/go.sum . &&
+  printf 'module example.com/vd\n\ngo 1.21\n\nrequire example.com/w/m01 v1.0.0\n' > go.mod &&
+  printf '# example.com/w/m01 v1.0.0\n## explicit; go 1.21\nexample.com/w/m01\n' > vendor/modules.txt &&
+  printf 'package m01\n\nfunc F() int { return 1 }\n' > vendor/example.com/w/m01/m.go &&
+  printf 'package vd\n\nimport "example.com/w/m01"\n\nvar X = m01.F()\n' > v.go
+echo "vendor $(GOMODCACHE=$D/c6 go list -f '{{.Dir}}' example.com/w/m01 2>/dev/null)"
+echo "explicit $(GOMODCACHE=$D/c7 go list -mod=readonly -f '{{.Dir}}' example.com/w/m01 2>/dev/null)"
+# an import that no requirement provides, in go build and go test
+mkdir $D/ub && cd $D/ub && printf 'module example.com/ub\n\ngo 1.21\n' > go.mod && printf 'package ub\n\nimport _ "example.com/m"\n' > ub.go
+n=$(wc -l < $R)
+echo "build $(GOMODCACHE=$D/c8 go build ./... 2>&1 | grep -c 'no required module provides package example.com/m')"
+echo "test $(GOMODCACHE=$D/c9 go test ./... 2>&1 | grep -c 'no required module provides package example.com/m')"
+echo "asked_after_build $(( $(wc -l < $R) - n ))"
+kill $rp
+sed 's/^/rec /' $R
+SH
+chown -R ag-$A1:ag-$A1 $WS/$A1/.ag3
+check "A-G3 in the image's Go source: GOPROXY falls back only on 404/410 (TryProxies, and web's mapping of those two), the sumdb probe, checkModSum, loopback proxies skipped, an explicit -mod skips the vendor default (setDefaultBuildMod), the pinned key, GONOSUMDB from GOPRIVATE" '
+  task $A1 "sh .ag3/facts.sh" > $G/facts; cat $G/facts; [ "$(grep -cx "fallback\|supported\|checkModSum\|loopback\|explicit-mod\|key\|gonosumdb" $G/facts)" = 7 ]'
+# as go behaves, with a first entry of the task's own in place of the filter: the fills and the cache see nothing
+uplog > /dev/null
+task $A1 "sh .ag3/behave.sh" > $G/ag3 2>&1; uplog > $G/ag3-up; cat $G/ag3 $G/ag3-up
+check "A-G3 go asks the first GOPROXY entry first for each request type (@v/list, @latest, .info, .mod, .zip, the checksum database's /supported), and after its 404 or 410 goes on to proxy.golang.org" '
+  for p in /example.com/m/@v/list /example.com/pseudo/@latest /example.com/m/@v/v1.1.0.info /example.com/m/@v/v1.1.0.mod /example.com/m/@v/v1.1.0.zip \
+    /sumdb/sum.golang.org/supported /example.com/m/@v/v1.2.0.info; do grep -qx "rec $p" $G/ag3 || { echo "the first entry got no $p"; exit 1; }; done &&
+  grep -qx "versions example.com/m v1.0.0 v1.1.0 v1.2.0" $G/ag3 && grep -qx "download v1.1.0 ok" $G/ag3 && grep -qx "gone v1.2.0 ok" $G/ag3 &&
+  for p in /example.com/m/@v/list /example.com/m/@v/v1.1.0.zip /sumdb/sum.golang.org/supported /example.com/m/@v/v1.2.0.info; do
+    grep -qx "GET $p" $G/ag3-up || { echo "proxy.golang.org got no $p"; exit 1; }; done'
+check "  ... and otherwise takes the first entry's answer: its 200 with an empty list ends the @latest query, its 403 the download, with no request to proxy.golang.org" '
+  grep -q "^latest .*no matching versions for query \"latest\"" $G/ag3 && grep -qx "rec /example.com/pseudo/@v/list" $G/ag3 &&
+  grep -q "^forbidden v1.0.0 .*127.0.0.1:8090/example.com/m/@v/v1.0.0.info: 403 Forbidden" $G/ag3 &&
+  ! grep -q pseudo $G/ag3-up && ! grep -q "^GET /example.com/m/@v/v1.0.0" $G/ag3-up'
+check "A-G3 an explicit -mod makes go ignore vendor/ (setDefaultBuildMod): the vendored package then comes from the module cache" '
+  grep -qx "vendor /tmp/ag3/vd/vendor/example.com/w/m01" $G/ag3 && grep -qx "explicit /tmp/ag3/c7/example.com/w/m01@v1.0.0" $G/ag3'
+check "A-G3 build commands never resolve an unpinned version: go build and go test of an import no requirement provides fail, and ask no GOPROXY entry" '
+  grep -qx "build 1" $G/ag3 && grep -qx "test 1" $G/ag3 && grep -qx "asked_after_build 0" $G/ag3'
 
 # --- A-G4: warm start, through the release's proxy ---
 ctl "slow?ms=300&rate=2000000" # about a 20 Mbit/s path with 300 ms per file, as a far upstream
@@ -404,6 +497,16 @@ check "A-G6 with agentboxd stopped, the filter serves nothing and go falls back 
 task $A3 'env | grep ^GOPROXY=; curl -s -o /dev/null -w "%{http_code}\n" --unix-socket /run/agentbox/egress/proxy.sock http://proxy/_cache/go/example.com/w/m01/@v/v1.0.0.mod' > $G/p7; T=$(cat $G/last); cat $G/p7
 check "A-G7 off the allowlist: GOPROXY=off, and a direct /_cache/ request gets 404 with no taint and no lookup" '
   grep -qx GOPROXY=off $G/p7 && grep -qx 404 $G/p7 && [ -z "$(arec TAINT subject=task:$T)" ] && [ "$(store $A3)" = "0 0 0" ]'
+# taken off a list that had it, $A2's, between two of its tasks (rootd reads the list at each task.start), then put back:
+# the edits are renames, so a list read half-written allows nothing
+task $A2 'env | grep ^GOPROXY=' > $G/p7on
+grep -vx proxy.golang.org:443 $E/$A2.list > $E/.gc-$A2 && chmod 0644 $E/.gc-$A2 && mv $E/.gc-$A2 $E/$A2.list
+task $A2 'env | grep ^GOPROXY=; curl -s -o /dev/null -w "%{http_code}\n" --unix-socket /run/agentbox/egress/proxy.sock http://proxy/_cache/go/example.com/w/m01/@v/v1.0.0.mod' > $G/p7off
+T=$(cat $G/last); cat $G/p7on $G/p7off
+{ cat $E/$A2.list; echo proxy.golang.org:443; } > $E/.gc-$A2 && chmod 0644 $E/.gc-$A2 && mv $E/.gc-$A2 $E/$A2.list
+check "A-G7 taken off a list that had it: $A2's task before it has the filter GOPROXY, its next task GOPROXY=off and a 404 with no taint for a direct /_cache/ request" '
+  grep -qx "GOPROXY=http://127.0.0.1:8083,https://proxy.golang.org,direct" $G/p7on && grep -qx GOPROXY=off $G/p7off && grep -qx 404 $G/p7off &&
+  [ -z "$(arec TAINT subject=task:$T)" ]'
 task $A1 'cd fx && go clean -modcache && GOPROXY=https://proxy.golang.org,direct go test ./... 2>&1' > $G/p8; T=$(cat $G/last)
 check "A-G7 without the filter entry, go test gives the same result and the task is tainted all the same" '
   grep -q "^ok[[:space:]]*example.com/fx" $G/p8 && grep "^ok" $G/w2 | cut -f1-2 > $G/ok2 && grep "^ok" $G/p8 | cut -f1-2 | cmp -s - $G/ok2 &&
@@ -490,14 +593,19 @@ ctl "gone?mod=example.com/m&v=v1.0.0&on=0"
 # --- A-G9: isolation ---
 ctl "slow?ms=300&rate=0"
 uplog > /dev/null
-( setpriv --reuid agentbox-proxy --regid agentbox-proxy --clear-groups $G/standin watch $C/$A1 25 > $G/watch ) &
-wp=$!; sleep 1
+# watch DIR SECONDS OUT: the test build's inotify count on DIR, in the background, once its watches are set
+watch() { ( setpriv --reuid agentbox-proxy --regid agentbox-proxy --clear-groups $G/standin watch $1 $2 > $3 ) & wp=$!
+  for i in $(seq 50); do grep -q "^watching " $3 && return 0; sleep 0.1; done; return 1; }
+watch $C/$A1 25 $G/watch
 task $A2 't0=$(date +%s%N); curl -sf -o /dev/null http://127.0.0.1:8083/example.com/w/m01/@v/v1.0.0.zip; echo ms=$(( ($(date +%s%N)-t0)/1000000 ))' > $G/i9; T=$(cat $G/last)
 wait $wp; cat $G/watch $G/i9
 check "A-G9 agent $A2's miss of a module only $A1 holds is a real upstream fetch under $A2, as slow as a cold fill, and touches nothing of $A1's store" '
   arec CACHE event=fill result=stored agent=$A2 task=$T | grep -q "example.com/w/m01@v1.0.0.zip" && uplog | grep -qx "GET /example.com/w/m01/@v/v1.0.0.zip" &&
-  grep -qx "events 0" $G/watch && [ "$(sed -n "s/^ms=//p" $G/i9)" -ge 300 ]'
+  grep -q "^watching [1-9]" $G/watch && grep -qx "events 0" $G/watch && [ "$(sed -n "s/^ms=//p" $G/i9)" -ge 300 ]'
 ctl "slow?ms=0&rate=0"
+watch $C/$A1 3 $G/watch-ctl; cat "$C/$A1/blobs/$(ls $C/$A1/blobs | head -1)" > /dev/null; wait $wp; cat $G/watch-ctl
+check "  ... and that watch counts what it should: a read of one of $A1's blobs, as root, while it runs" '
+  grep -q "^watching [1-9]" $G/watch-ctl && grep -q "^event " $G/watch-ctl && ! grep -qx "events 0" $G/watch-ctl'
 
 # --- A-G11: private paths ---
 mkdir -p $WS/$A1/pv && printf 'module example.com/pv\n\ngo 1.21\n\nrequire corp.example/x v1.0.0\n' > $WS/$A1/pv/go.mod && chown -R ag-$A1:ag-$A1 $WS/$A1/pv
@@ -525,18 +633,28 @@ ctl "slow?ms=0&rate=100"
 rm -f $G/last
 task $A1 'curl -s -o /dev/null -m 30 http://127.0.0.1:8083/example.com/pseudo/@v/v0.0.0-20260101000000-abcdefabcdef.zip; true' >/dev/null &
 tp=$!; for i in $(seq 100); do ls $C/$A1/tmp 2>/dev/null | grep -q . && break; sleep 0.1; done
-pp=$(systemctl show -P MainPID agentbox-proxy.service); systemctl kill -s KILL agentbox-proxy.service
+pp=$(systemctl show -P MainPID agentbox-proxy.service); ls -A $C/$A1/tmp > $G/tmp-at-kill 2>/dev/null; systemctl kill -s KILL agentbox-proxy.service
 for i in $(seq 100); do q=$(systemctl show -P MainPID agentbox-proxy.service); [ "$q" != 0 ] && [ "$q" != "$pp" ] && systemctl is-active -q agentbox-proxy.service && break; sleep 0.1; done; wait $tp
-check "A-G12 the proxy killed mid-fill: after its restart no temp file, no orphan blob and no row without a blob" 'sleep 1 && consistent $A1'
+check "A-G12 the proxy killed mid-fill, its temp file in tmp/ at the SIGKILL: after its restart no temp file, no orphan blob and no row without a blob" '
+  cat $G/tmp-at-kill; [ -s $G/tmp-at-kill ] && sleep 1 && consistent $A1'
 ctl "slow?ms=0&rate=16384"
 rm -f $WS/$A2/started $G/last
 task $A2 'touch /workspace/started; curl -s -o /dev/null -m 30 http://127.0.0.1:8083/example.com/w/m41/@v/v1.0.0.zip; true' >/dev/null &
 tp=$!; for i in $(seq 100); do ls $C/$A2/tmp 2>/dev/null | grep -q . && break; sleep 0.1; done; T=$(cat $G/last)
-$B task stop --task $T >/dev/null; wait $tp
-check "A-G12 a fill whose task is revoked mid-download inserts no row" 'sleep 5 && ! python3 -c "import sqlite3,sys; sys.exit(not sqlite3.connect(\"file:$C/$A2/index.db?mode=ro\", uri=True).execute(\"select 1 from entries where key like \x27%m41%\x27\").fetchone())" && consistent $A2'
+ls -A $C/$A2/tmp > $G/tmp-at-revoke 2>/dev/null; $B task stop --task $T >/dev/null; wait $tp
+check "A-G12 a fill whose task is revoked mid-download, its temp file in tmp/ at the stop, inserts no row, and its fill record says failed, gone" '
+  cat $G/tmp-at-revoke; [ -s $G/tmp-at-revoke ] && sleep 5 && arec CACHE event=fill result=failed reason=gone task=$T | grep -q "\"key\": \"go:example.com/w/m41@v1.0.0.zip\"" &&
+  ! python3 -c "import sqlite3,sys; sys.exit(not sqlite3.connect(\"file:$C/$A2/index.db?mode=ro\", uri=True).execute(\"select 1 from entries where key like \x27%m41%\x27\").fetchone())" && consistent $A2'
 ctl "slow?ms=0&rate=0"
 
 # --- C-G4 and A-G10: budget.set, day shares, caps; the running proxy reads each change at its next fill ---
+# overconnect AGENT: AGENT's task runs go mod download -x and go test in fx. go test passes, and go itself got files
+# from proxy.golang.org over CONNECT: GETs past the filter in go's own log, and more tunnels to it in the proxy's
+# journal than the filter's one live-check tunnel
+overconnect() { task $1 'cd fx && go mod download -x 2> /tmp/dl; echo "past_filter $(grep -c "^# get https://proxy.golang.org/" /tmp/dl)"; go test ./... 2>&1' > $G/oc
+  oc=$(cat $G/last); cat $G/oc; echo "tunnels $(pj | grep -c "^task $oc CONNECT proxy.golang.org:443: tunnel to ")"
+  grep -q "^ok[[:space:]]*example.com/fx" $G/oc && [ "$(sed -n "s/^past_filter //p" $G/oc)" -gt 0 ] &&
+  [ "$(pj | grep -c "^task $oc CONNECT proxy.golang.org:443: tunnel to ")" -ge 2 ]; }
 # a rerun on the same box finds the last run's files: "changes nothing" compares them
 check "C-G4 budget.set refuses day shares that sum above the box cap, and changes nothing" '
   b0=$(cat /var/lib/agentbox/control/budgets.toml /var/lib/agentbox/control/day-shares.json 2>/dev/null | sha256sum) &&
@@ -564,20 +682,22 @@ check "A-G10 six misses at once past cache.task_fill_max_files (3): three fill, 
   [ "$(grep -cx 404 $G/c10p)" = 3 ] && [ "$(arec CACHE event=fill result=stored task=$T | wc -l)" = 3 ] &&
   [ "$(arec CACHE event=fill result=failed reason=cap task=$T | wc -l)" = 3 ]'
 cp -r $K/fixture $WS/$A5/fx && chown -R ag-$A5:ag-$A5 $WS/$A5/fx
-check "  ... and go test still passes, over CONNECT" 'task $A5 "cd fx && go test ./... 2>&1" | grep -q "^ok[[:space:]]*example.com/fx"'
+check "  ... and go test still passes, over CONNECT: go's own GETs to proxy.golang.org, and a tunnel more than the filter's" 'overconnect $A5'
 # the byte cap (#317): a task's first fill may pass it, and none after; two modules no earlier check stored for this agent
 printf 'cache.task_fill_max_bytes = 1\n' | $B budget set >/dev/null
 task $A5 'for p in example.com/inc/@v/v2.0.0+incompatible.mod example.com/pseudo/@v/v0.0.0-20260101000000-abcdefabcdef.mod; do curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8083/$p; done' > $G/c10b; T=$(cat $G/last); cat $G/c10b
 check "A-G10 past cache.task_fill_max_bytes (1 byte) the task's next miss gets 404, with no proxy restart since budget.set" '[ "$(tr "\n" " " < $G/c10b)" = "200 404 " ] &&
   [ "$(arec CACHE event=fill result=stored task=$T | wc -l)" = 1 ] && [ "$(arec CACHE event=fill result=failed reason=cap task=$T | wc -l)" = 1 ] &&
   [ "$(systemctl show -P MainPID agentbox-proxy.service)" = "$P0" ]'
-check "  ... and go test still passes, over CONNECT" 'task $A5 "cd fx && go test ./... 2>&1" | grep -q "^ok[[:space:]]*example.com/fx"'
+check "  ... and go test still passes, over CONNECT: go's own GETs to proxy.golang.org, and a tunnel more than the filter's" 'overconnect $A5'
 printf 'cache.agent_fill_day_bytes = 1\n' | $B budget set >/dev/null
 check "A-G10 past the agent's cache.agent_fill_day_bytes, a miss gets 404" 'task $A5 "curl -s -o /dev/null -w \"%{http_code}\n\" http://127.0.0.1:8083/example.com/w/m50/@v/v1.0.0.zip" | grep -qx 404'
+check "  ... and go test still passes, over CONNECT: go's own GETs to proxy.golang.org, and a tunnel more than the filter's" 'overconnect $A5'
 printf 'disk.reserve_bytes = 1125899906842624\n' | $B budget set >/dev/null
 check "A-G10 below disk.reserve_bytes, nothing fills, and the miss is a failed fill record, reason reserve" '
   task $A4 "curl -s -o /dev/null -w \"%{http_code}\n\" http://127.0.0.1:8083/example.com/w/m51/@v/v1.0.0.zip" | grep -qx 404 &&
   arec CACHE event=fill result=failed reason=reserve task=$(cat $G/last) | grep -q "\"key\": \"go:example.com/w/m51@v1.0.0.zip\""'
+check "  ... and go test still passes, over CONNECT: go's own GETs to proxy.golang.org, and a tunnel more than the filter's" 'overconnect $A5'
 printf 'cache.agent_max_bytes = 4194304\n' | $B budget set >/dev/null
 check "A-G10 budget.set re-applies cache.agent_max_bytes to each store's qgroup" 'id=$(btrfs inspect-internal rootid $C/$A4) &&
   btrfs --format=json qgroup show -e /var/lib/agentbox | python3 -c "import json,sys; q={r[\"qgroupid\"]: r for r in json.load(sys.stdin)[\"qgroup-show\"]}[\"0/$id\"]; sys.exit(str(q[\"max_exclusive\"]) != \"4194304\")"'

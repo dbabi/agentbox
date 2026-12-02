@@ -57,6 +57,8 @@ type Server struct {
 	delay   time.Duration   // before each module file reply
 	rate    int64           // bytes per second of a module file reply; 0: no limit
 	log     []string
+
+	served map[string][]byte // Override's: a path prefix and the bytes every GET under it gets
 }
 
 // New builds mods and signs their go.sum lines with a new test key named name.
@@ -66,7 +68,7 @@ func New(name string, mods []Module) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{Name: name, VKey: vkey, Time: "2026-01-02T03:04:05Z", skey: skey, mods: map[string]*built{}, vers: map[string][]string{},
-		alter: map[string]bool{}, content: map[string]bool{}, gone: map[string]bool{}}
+		alter: map[string]bool{}, content: map[string]bool{}, gone: map[string]bool{}, served: map[string][]byte{}}
 	for _, m := range mods {
 		b, err := build(m)
 		if err != nil {
@@ -190,6 +192,18 @@ func (s *Server) AlterContent(path, version, ext string, on bool) {
 	s.content[path+"@"+version+"."+ext] = on
 }
 
+// Override answers every GET whose path starts with prefix, a module file or a checksum database path, with 200 and
+// b; a nil b ends it. A fuzz target puts its input on the wire this way.
+func (s *Server) Override(prefix string, b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b == nil {
+		delete(s.served, prefix)
+		return
+	}
+	s.served[prefix] = slices.Clone(b)
+}
+
 // Gone answers 410 for every file of path@version (a takedown), or serves it again.
 func (s *Server) Gone(path, version string, on bool) {
 	s.mu.Lock()
@@ -217,10 +231,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.log = append(s.log, r.Method+" "+r.URL.EscapedPath())
 	delay, rate, sum := s.delay, s.rate, s.sum
-	s.mu.Unlock()
 	p := r.URL.EscapedPath()
+	var served []byte
+	for pre, b := range s.served {
+		if strings.HasPrefix(p, pre) {
+			served = b
+		}
+	}
+	s.mu.Unlock()
 	if r.Method != http.MethodGet {
 		http.Error(w, "method", http.StatusMethodNotAllowed)
+		return
+	}
+	if served != nil {
+		w.Header().Set("Content-Length", fmt.Sprint(len(served)))
+		w.Write(served)
 		return
 	}
 	if strings.HasPrefix(p, "/sumdb/") {

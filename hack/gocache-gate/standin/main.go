@@ -404,7 +404,8 @@ func probe(args []string) {
 	}
 }
 
-// watch counts inotify events on DIR and its subdirectories for SECONDS (A-G9: agent B's fill touches nothing of A's).
+// watch counts inotify events on DIR and its subdirectories for SECONDS (A-G9: agent B's fill touches nothing of A's),
+// once it prints "watching N dirs". It fails if it cannot watch one of them.
 func watch(args []string) {
 	if len(args) != 2 {
 		log.Fatal("usage: standin watch DIR SECONDS")
@@ -414,13 +415,21 @@ func watch(args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	filepath.WalkDir(args[0], func(p string, d os.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			unix.InotifyAddWatch(fd, p, unix.IN_ALL_EVENTS)
+	dirs := 0
+	err = filepath.WalkDir(args[0], func(p string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
 		}
+		if _, err := unix.InotifyAddWatch(fd, p, unix.IN_ALL_EVENTS); err != nil {
+			return fmt.Errorf("watch %s: %w", p, err)
+		}
+		dirs++
 		return nil
 	})
-	fmt.Println("watching")
+	if err != nil { // a dir it could not watch would count no event, and the gate would pass on nothing seen
+		log.Fatal(err)
+	}
+	fmt.Printf("watching %d dirs\n", dirs)
 	end := time.Now().Add(time.Duration(secs) * time.Second)
 	n := 0
 	buf := make([]byte, 64<<10)

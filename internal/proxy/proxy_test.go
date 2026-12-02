@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -28,6 +29,11 @@ import (
 )
 
 const tid = "task_01JD000000000000000000000Z"
+
+// did is the denial id a rig's Deny returns when a test sets it as denyID, so a reply's bytes are the same every run.
+const did = "dn_01JD000000000000000000000Z"
+
+var update = flag.Bool("update", false, "rewrite testdata/*.golden with the refusals the tests get now")
 
 // pair is a connected loopback pair: c is the task's end, s the proxy's.
 func pair(t *testing.T) (c, s net.Conn) {
@@ -172,6 +178,56 @@ func denied(t *testing.T, resp *http.Response, status int, code string) ops.Deni
 	return d
 }
 
+// refusal is do for a request the proxy refuses: every byte the proxy sent until it closed the connection, which
+// denied then checks as a reply.
+func (r *rig) refusal(t *testing.T, agent, head string, status int, code string) (ops.Denial, []byte) {
+	t.Helper()
+	c, s := pair(t)
+	go r.s.Serve(tid, agent, s)
+	if _, err := io.WriteString(c, head); err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	b, err := io.ReadAll(c)
+	if err != nil {
+		t.Fatalf("%q: the reply did not end at EOF: %v", head, err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(b)), &http.Request{Method: strings.Fields(head)[0]})
+	if err != nil {
+		t.Fatalf("%q: no reply in %q: %v", head, b, err)
+	}
+	return denied(t, resp, status, code), b
+}
+
+// golden is #299's gate: the refusals a test got are testdata/<test>.golden byte for byte, so the status line, each
+// header and their order, Content-Type and the body cannot change unseen. In the file each CRLF is a \r\n that ends
+// its line.
+func golden(t *testing.T, got []byte) {
+	t.Helper()
+	p := filepath.Join("testdata", t.Name()+".golden")
+	text := bytes.ReplaceAll(got, []byte("\r\n"), []byte(`\r\n`+"\n"))
+	if *update {
+		if err := os.WriteFile(p, text, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(want, text) {
+		return
+	}
+	w, g := strings.Split(string(want), "\n"), strings.Split(string(text), "\n")
+	i := 0
+	for i < len(w) && i < len(g) && w[i] == g[i] {
+		i++
+	}
+	t.Errorf("the refusal bytes differ from %s at line %d (go test ./internal/proxy -run '^%s$' -update rewrites it):\nwant %q\ngot  %q",
+		p, i+1, t.Name(), strings.Join(w[i:min(i+1, len(w))], ""), strings.Join(g[i:min(i+1, len(g))], ""))
+}
+
 // §6.2 step 1 and C-G3: every refusal before rootd is one typed denial in the CONNECT format, made before any rootd call
 // and any taint; it names only the requested host:port, and an IP literal not at all.
 func TestRefusedBeforeRootd(t *testing.T) {
@@ -181,6 +237,8 @@ func TestRefusedBeforeRootd(t *testing.T) {
 	}
 	r := newRig(t, map[string]string{"common.list": many.String(), "ga.list": "registry.example.com:443\nproxy.golang.org:443\n",
 		"gb.list": "api.anthropic.com:443\n"}) // a vendor host written into a list by hand is still refused
+	r.denyID = did
+	var wire bytes.Buffer
 	for _, c := range []struct {
 		agent, target string
 		status        int
@@ -206,8 +264,8 @@ func TestRefusedBeforeRootd(t *testing.T) {
 		{"ga", "registry.example.com", 403, "EGRESS_NOT_ALLOWLISTED", "", ops.Ask, "", ""},
 		{"ga", "*.example.com:443", 403, "EGRESS_NOT_ALLOWLISTED", "", ops.Ask, "", ""},
 	} {
-		resp, _, _ := r.do(t, c.agent, connect(c.target))
-		d := denied(t, resp, c.status, c.code)
+		d, b := r.refusal(t, c.agent, connect(c.target), c.status, c.code)
+		fmt.Fprintf(&wire, "== %s CONNECT %s\n%s\n", c.agent, c.target, b)
 		host := ""
 		if d.Subject != nil {
 			host = d.Subject.Host
@@ -226,11 +284,14 @@ func TestRefusedBeforeRootd(t *testing.T) {
 	if r.dial.n() != 0 || len(r.taints()) != 0 {
 		t.Fatalf("a refusal before rootd reached rootd (%d) or tainted (%v)", r.dial.n(), r.taints())
 	}
+	golden(t, wire.Bytes())
 }
 
 // §6.2 step 2-3: rootd's refusals and failed dials map to their codes and statuses, and none taints.
 func TestRootdAndDialRefusals(t *testing.T) {
 	r := newRig(t, map[string]string{"common.list": "registry.example.com:443\n"})
+	r.denyID = did
+	var wire bytes.Buffer
 	for _, c := range []struct {
 		err        error
 		status     int
@@ -247,8 +308,8 @@ func TestRootdAndDialRefusals(t *testing.T) {
 		{errors.New("not a dial error"), 502, "EGRESS_DIAL_FAILED", "blocked"},
 	} {
 		r.dial.set(func(resolve.Entry) (net.Conn, error) { return nil, c.err })
-		resp, _, _ := r.do(t, "ga", connect("registry.example.com:443"))
-		d := denied(t, resp, c.status, c.code)
+		d, b := r.refusal(t, "ga", connect("registry.example.com:443"), c.status, c.code)
+		fmt.Fprintf(&wire, "== %d %s{%s}\n%s\n", c.status, c.code, c.what, b)
 		if d.What != c.what {
 			t.Errorf("%v: what %q, want %q", c.err, d.What, c.what)
 		}
@@ -262,6 +323,7 @@ func TestRootdAndDialRefusals(t *testing.T) {
 	if l := r.dial.log(); len(l) == 0 || l[0] != tid+" registry.example.com:443" {
 		t.Fatalf("dial calls %v: each names the task and the canonical entry", l)
 	}
+	golden(t, wire.Bytes())
 }
 
 // #284: every refusal the proxy makes itself goes to Deny, the DENY sender (audit.Coalescer): its code and what, the
@@ -411,8 +473,9 @@ func TestTaintBeforeTunnel(t *testing.T) {
 	dial, got := upstream(t)
 	r.dial.set(dial)
 	r.auditDown(true)
-	resp, _, _ := r.do(t, "ga", connect("Registry.Example.COM:443")+"early bytes")
-	denied(t, resp, 503, "AUDIT_UNAVAILABLE")
+	r.denyID = did
+	_, b := r.refusal(t, "ga", connect("Registry.Example.COM:443")+"early bytes", 503, "AUDIT_UNAVAILABLE")
+	golden(t, append([]byte("== ga CONNECT Registry.Example.COM:443, auditd down\n"), b...))
 	time.Sleep(100 * time.Millisecond)
 	if g := got(); g != "" {
 		t.Fatalf("with auditd down the upstream got %q", g)
