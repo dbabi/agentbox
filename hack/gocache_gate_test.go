@@ -80,7 +80,7 @@ download v1.1.0 ok
 gone v1.2.0 ok
 forbidden v1.0.0 example.com/m@v1.0.0: reading http://127.0.0.1:8090/example.com/m/@v/v1.0.0.info: 403 Forbidden
 vendor /tmp/ag3/vd/vendor/example.com/w/m01
-explicit /home/ag-ga1/go/pkg/mod/example.com/w/m01@v1.0.0
+explicit /tmp/ag3/c7/example.com/w/m01@v1.0.0
 build 1
 test 1
 asked_after_build 0
@@ -159,7 +159,7 @@ func TestGocacheGateChecksFail(t *testing.T) {
 		{"A-G3: the first entry's answers taken", base, "", answer, true},
 		{"A-G3: go goes on after a 403", with(base, "ag3-up", ag3up+"GET /example.com/m/@v/v1.0.0.info\n"), "", answer, false},
 		{"A-G3: an explicit -mod ignores vendor/", base, "", vendor, true},
-		{"A-G3: an explicit -mod still reads vendor/", with(base, "ag3", strings.Replace(ag3, "explicit /home/ag-ga1/go/pkg/mod/example.com/w/m01@v1.0.0", "explicit /tmp/ag3/vd/vendor/example.com/w/m01", 1)), "", vendor, false},
+		{"A-G3: an explicit -mod still reads vendor/", with(base, "ag3", strings.Replace(ag3, "explicit /tmp/ag3/c7/example.com/w/m01@v1.0.0", "explicit /tmp/ag3/vd/vendor/example.com/w/m01", 1)), "", vendor, false},
 		{"A-G3: a build asks no entry", base, "", build, true},
 		{"A-G3: a build asks for a version", with(base, "ag3", strings.Replace(ag3, "asked_after_build 0", "asked_after_build 2", 1)), "", build, false},
 

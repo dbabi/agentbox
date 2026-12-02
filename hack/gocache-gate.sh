@@ -321,30 +321,33 @@ rm -rf $D && mkdir $D && : > $Q && cd $D
 python3 /workspace/.ag3/rec.py 8090 $R $Q & rp=$!
 for i in $(seq 100); do [ -e $R.ready ] && break; sleep 0.1; done
 export GOPROXY=http://127.0.0.1:8090,https://proxy.golang.org GOSUMDB="$(cat /workspace/.vkey)"
-# dl MOD@V: the version go mod download -json reports, and its error or ok
-dl() { go mod download -json "$1" > $D/dl.json 2>/dev/null
+# each step has a module cache of its own (GOMODCACHE=$D/cN): a file an earlier step fetched is asked for again. Within
+# one query go asks for the .info of the version it picked where the list came from: go list -m -versions fetches the
+# latest version's .info and go.mod for its retractions
+# dl CACHE MOD@V: the version go mod download -json reports, and its error or ok
+dl() { GOMODCACHE=$D/$1 go mod download -json "$2" > $D/dl.json 2>/dev/null
   python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("Version"), d.get("Error", "ok"))' $D/dl.json; }
 mkdir m && cd m && printf 'module example.com/b\n\ngo 1.21\n' > go.mod
 # rec's 200 with an empty list for pseudo: go asks it for @latest next; a 410 and a 403 for two .info files
 printf '/example.com/pseudo/@v/list 200\n/example.com/m/@v/v1.2.0.info 410\n/example.com/m/@v/v1.0.0.info 403\n' > $Q
-echo "versions $(go list -m -versions example.com/m 2>&1)"
-echo "latest $(go list -m example.com/pseudo@latest 2>&1)"
-echo "download $(dl example.com/m@v1.1.0)"
-echo "gone $(dl example.com/m@v1.2.0)"
-echo "forbidden $(dl example.com/m@v1.0.0)"
+echo "versions $(GOMODCACHE=$D/c1 go list -m -versions example.com/m 2>&1)"
+echo "latest $(GOMODCACHE=$D/c2 go list -m example.com/pseudo@latest 2>&1)"
+echo "download $(dl c3 example.com/m@v1.1.0)"
+echo "gone $(dl c4 example.com/m@v1.2.0)"
+echo "forbidden $(dl c5 example.com/m@v1.0.0)"
 # a module with vendor/: its package by default, and with an explicit -mod
 mkdir -p $D/vd/vendor/example.com/w/m01 && cd $D/vd && cp /workspace/fx/go.sum . &&
   printf 'module example.com/vd\n\ngo 1.21\n\nrequire example.com/w/m01 v1.0.0\n' > go.mod &&
   printf '# example.com/w/m01 v1.0.0\n## explicit; go 1.21\nexample.com/w/m01\n' > vendor/modules.txt &&
   printf 'package m01\n\nfunc F() int { return 1 }\n' > vendor/example.com/w/m01/m.go &&
   printf 'package vd\n\nimport "example.com/w/m01"\n\nvar X = m01.F()\n' > v.go
-echo "vendor $(go list -f '{{.Dir}}' example.com/w/m01 2>/dev/null)"
-echo "explicit $(go list -mod=readonly -f '{{.Dir}}' example.com/w/m01 2>/dev/null)"
+echo "vendor $(GOMODCACHE=$D/c6 go list -f '{{.Dir}}' example.com/w/m01 2>/dev/null)"
+echo "explicit $(GOMODCACHE=$D/c7 go list -mod=readonly -f '{{.Dir}}' example.com/w/m01 2>/dev/null)"
 # an import that no requirement provides, in go build and go test
 mkdir $D/ub && cd $D/ub && printf 'module example.com/ub\n\ngo 1.21\n' > go.mod && printf 'package ub\n\nimport _ "example.com/m"\n' > ub.go
 n=$(wc -l < $R)
-echo "build $(go build ./... 2>&1 | grep -c 'no required module provides package example.com/m')"
-echo "test $(go test ./... 2>&1 | grep -c 'no required module provides package example.com/m')"
+echo "build $(GOMODCACHE=$D/c8 go build ./... 2>&1 | grep -c 'no required module provides package example.com/m')"
+echo "test $(GOMODCACHE=$D/c9 go test ./... 2>&1 | grep -c 'no required module provides package example.com/m')"
 echo "asked_after_build $(( $(wc -l < $R) - n ))"
 kill $rp
 sed 's/^/rec /' $R
@@ -366,7 +369,7 @@ check "  ... and otherwise takes the first entry's answer: its 200 with an empty
   grep -q "^forbidden v1.0.0 .*127.0.0.1:8090/example.com/m/@v/v1.0.0.info: 403 Forbidden" $G/ag3 &&
   ! grep -q pseudo $G/ag3-up && ! grep -q "^GET /example.com/m/@v/v1.0.0" $G/ag3-up'
 check "A-G3 an explicit -mod makes go ignore vendor/ (setDefaultBuildMod): the vendored package then comes from the module cache" '
-  grep -qx "vendor /tmp/ag3/vd/vendor/example.com/w/m01" $G/ag3 && grep -q "^explicit /.*/pkg/mod/example.com/w/m01@v1.0.0$" $G/ag3'
+  grep -qx "vendor /tmp/ag3/vd/vendor/example.com/w/m01" $G/ag3 && grep -qx "explicit /tmp/ag3/c7/example.com/w/m01@v1.0.0" $G/ag3'
 check "A-G3 build commands never resolve an unpinned version: go build and go test of an import no requirement provides fail, and ask no GOPROXY entry" '
   grep -qx "build 1" $G/ag3 && grep -qx "test 1" $G/ag3 && grep -qx "asked_after_build 0" $G/ag3'
 
