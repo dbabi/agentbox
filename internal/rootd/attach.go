@@ -199,28 +199,30 @@ func (s *server) rescanTask(b attach.BlockRow, ack bool) reply {
 // openSession gives attach session id of agent the proxy's and keys' socket dirs and registers it with both (§2.1,
 // §4.2, #90), as task.start does a task: the dirs' group is the agent's account's, and keys gets a trace rootd mints, so
 // the session has its own trace cap. It is in the live set before the registers, so a broker that restarts meanwhile
-// rebinds it (task.list_live). A service that is not installed is skipped, its dir still made. A failure closes the
-// session's sockets again.
-func (t *tasks) openSession(id, agent string) error {
+// rebinds it (task.list_live). A service that is not installed is skipped, its dir still made. So is one whose register
+// is refused or gets no answer within sessionSvcWait: the session runs without that socket, as a task does while a
+// broker is down (§10), and missing names each such register for the admin's screen (#531). A dir that can't be made
+// closes the session's sockets again, and fails.
+func (t *tasks) openSession(id, agent string) (missing []string, err error) {
 	if t == nil {
-		return nil // no task registry (tests): no broker either
+		return nil, nil // no task registry (tests): no broker either
 	}
 	acct, err := t.cfg.Accounts.Lookup(agent)
 	if err != nil {
-		return fmt.Errorf("agent %s: %v", agent, err)
+		return nil, fmt.Errorf("agent %s: %v", agent, err)
 	}
 	l := liveRow{Task: id, Agent: agent, Trace: ids.New(ids.Trace)}
 	t.sessions.Store(id, l)
 	for _, svc := range attach.Svcs {
 		if err := t.cfg.MakeDir(task.SockDir(svc, id), task.SvcUser[svc], acct.GID); err != nil {
 			t.closeSession(id)
-			return fmt.Errorf("%s: %v", task.SockDir(svc, id), err)
+			return nil, fmt.Errorf("%s: %v", task.SockDir(svc, id), err)
 		}
 		req := map[string]any{"call": "register", "task": id, "agent": agent}
 		if svc == "keys" {
 			req["trace"] = l.Trace
 		}
-		rep, err := t.cfg.Svc(svc, req)
+		rep, err := t.sessionSvc(svc, req)
 		if errors.Is(err, ErrNoSvc) {
 			continue
 		}
@@ -228,11 +230,34 @@ func (t *tasks) openSession(id, agent string) error {
 			err = fmt.Errorf("refused: %v", rep["error"])
 		}
 		if err != nil {
-			t.closeSession(id)
-			return fmt.Errorf("%s register: %v", svc, err)
+			log.Printf("attach session %s: %s register: %v; the session runs without that socket", id, svc, err)
+			missing = append(missing, fmt.Sprintf("%s register: %v", svc, err))
 		}
 	}
-	return nil
+	return missing, nil
+}
+
+// sessionSvcWait bounds an attach's wait for each broker's register and revoke. A broker that can't start (keys, once
+// a stored key no longer decrypts) never answers its socket-activated svc socket, and svcCall's 60 s would outlast
+// agentbox attach's own wait for rootd's first reply (#531). A var for tests.
+var sessionSvcWait = 5 * time.Second
+
+// sessionSvc is t.cfg.Svc, bounded by sessionSvcWait. A call that outlasts it goes on in the background, so its
+// answer still lands with the broker: a register then gives the session that socket late, and the revoke at its end,
+// sent after it, takes it away.
+func (t *tasks) sessionSvc(svc string, req map[string]any) (map[string]any, error) {
+	type answer struct {
+		rep map[string]any
+		err error
+	}
+	ch := make(chan answer, 1)
+	go func() { rep, err := t.cfg.Svc(svc, req); ch <- answer{rep, err} }()
+	select {
+	case a := <-ch:
+		return a.rep, a.err
+	case <-time.After(sessionSvcWait):
+		return nil, fmt.Errorf("no answer in %v", sessionSvcWait)
+	}
 }
 
 // closeSession revokes attach session id's sockets and removes their dirs (§2.1 Revocation), each step idempotent. It
@@ -243,7 +268,7 @@ func (t *tasks) closeSession(id string) {
 	}
 	t.sessions.Delete(id)
 	for _, svc := range attach.Svcs {
-		if _, err := t.cfg.Svc(svc, map[string]any{"call": "revoke", "task": id}); err != nil && !errors.Is(err, ErrNoSvc) {
+		if _, err := t.sessionSvc(svc, map[string]any{"call": "revoke", "task": id}); err != nil && !errors.Is(err, ErrNoSvc) {
 			log.Printf("attach session %s: %s revoke: %v", id, svc, err)
 		}
 		if err := os.RemoveAll(task.SockDir(svc, id)); err != nil {

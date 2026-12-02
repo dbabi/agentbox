@@ -138,7 +138,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		}
 	}
 	// the session's model route, keys, and its proxy socket, which only refuses (#90): once it is tainted, before it runs
-	if err := s.tasks.openSession(id, r.Name); err != nil {
+	missing, err := s.tasks.openSession(id, r.Name)
+	if err != nil {
 		s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder})
 		unblock()
 		result("failed", "session sockets: "+err.Error())
@@ -176,6 +177,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	c.SetReadDeadline(time.Time{})
 	if _, err := c.Write(encode(reply{"ok": true, "session": id})); err != nil {
 		cancel()
+	}
+	for _, m := range missing { // before the session's first byte: the broker it goes without (#531)
+		io.WriteString(c, "[agentbox] session sockets: "+escaped(m)+"; the session runs without it: its requests there get 503 BROKER_UNAVAILABLE\r\n")
 	}
 	var wg sync.WaitGroup
 	wg.Add(1)
