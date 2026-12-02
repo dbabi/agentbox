@@ -483,7 +483,7 @@ Test: <the test, and what it checks>
 ## Pull requests
 
 - Open pull requests against `main`.
-- CI runs on every pull request and every push to `main`, on Ubuntu 26.04: the `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) and the `test` job (`go test`). On every push to `main`, weekly, and on manual dispatch, the `bios` job also runs `hack/gate.sh none bios` and `hack/gate.sh tpm2 bios` under KVM.
+- CI runs on every pull request and every push to `main`, on Ubuntu 26.04: the `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) and the `test` job (`go test`). On every push to `main`, weekly, and on manual dispatch, the `bios` job also runs `hack/gate.sh none bios`, `hack/gate.sh tpm2 bios` and `hack/gate.sh tpm2+tang bios` under KVM.
 - CI does not run the arm64 UEFI gates or the `os apply` gates. If your change needs one, run it on a Mac. Put the command, the commit and the PASS and FAIL counts in the pull request.
 - Never commit or attach `.vm/keys`, `.vm/id_vm`, a seed (`user-data`, `seed.iso` or a `.vm/gate-seed-*` directory), a `recovery.key` or a `luks.key`. The gate logs (`.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log`, `.vm/boot-*.log`) are safe to attach. CI uploads the same files. A seed holds the admin password hash. `.gitignore` covers `recovery.key`, `luks.key`, `.vm/` and a `seed/` folder at the repo root, but check `git status` before you commit.
 - Do not put the details of a security problem in a public issue. [Security Model](Security-Model.md) says how to report it privately.

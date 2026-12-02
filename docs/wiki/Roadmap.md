@@ -43,7 +43,6 @@ All gates ran in QEMU VMs on an Apple Silicon Mac. Most ran on arm64 UEFI with S
 |---|---|
 | The install and `os apply` checks on a real x86 PC, the last step of the milestone 1 gate | Not run. No real hardware has run agentbox. |
 | amd64 UEFI install | Not run anywhere. |
-| `tpm2+tang` install on the amd64 BIOS VM | Not run. The BIOS gates ran `none` and `tpm2` only. |
 | `os apply` on amd64 | One passing run on the amd64 BIOS VM. It ran on a fix branch before the branch merged. |
 | Power cuts during `os apply` in `none` and `tpm2+tang` modes | Not run. QMP power cuts ran in `tpm2` mode only. |
 

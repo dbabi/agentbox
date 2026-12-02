@@ -27,7 +27,7 @@ What has run, at the time of writing:
 |---|---|
 | arm64, UEFI, Secure Boot on | Passed in an arm64 QEMU VM: `none`, `tpm2`, `tpm2+tang` |
 | arm64, UEFI, Secure Boot off | Passed in `none` mode. QEMU loaded the installer kernel directly, not from the zero-touch image. |
-| amd64, legacy BIOS, SATA disk | Passed in an amd64 QEMU VM in `none` and `tpm2` modes. `tpm2+tang` has not run on amd64. |
+| amd64, legacy BIOS, SATA disk | Passed in an amd64 QEMU VM: `none`, `tpm2`, `tpm2+tang` |
 | amd64, UEFI | No install has run. One VM probe booted the amd64 zero-touch image under UEFI (Secure Boot off) as far as the installer kernel. |
 | Any physical machine | Not run |
 
@@ -538,7 +538,7 @@ Do not post your seed, your keys or `recovery.bin`. Remove anything else you con
 - agentbox does not check this for you, and no test covers a mismatch. Check it twice.
 - Many boot menus list a USB stick twice, once with a `UEFI:` prefix. Pick the same kind of entry in step 5 and in step 10.
 - arm64 machines use UEFI only.
-- What has run: UEFI on arm64 (VM, NVMe disk) and legacy BIOS on amd64 (VM, SATA disk, `none` and `tpm2` modes). In two one-off VM probes, the amd64 zero-touch image also booted as an emulated USB stick: under legacy BIOS, and under UEFI with Secure Boot off. Neither probe ran an install.
+- What has run: UEFI on arm64 (VM, NVMe disk) and legacy BIOS on amd64 (VM, SATA disk, all three modes). In two one-off VM probes, the amd64 zero-touch image also booted as an emulated USB stick: under legacy BIOS, and under UEFI with Secure Boot off. Neither probe ran an install.
 - No amd64 UEFI install has run. On a UEFI PC, your install would be the first amd64 UEFI install.
 
 The disk layout (GPT):
