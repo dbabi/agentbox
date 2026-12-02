@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"agentbox/internal/controlpaths"
 	"agentbox/internal/wsfs"
@@ -48,16 +49,16 @@ func homePath(rel string) bool {
 // Controls is an attach's control-path state: the workspace's control paths and session-home's HomePaths, each file's
 // mode and sha256 and each symlink's target. What a control path leads to is one too (#202, #210): the target of a
 // symlink at or under one, in the workspace or session-home, each link on the way there, and each file an instruction
-// file imports with @path (Claude's memory imports), followed again from there. A link or import that leads into /proc
-// or /dev refuses the attach.
+// file imports with @path (Claude's memory imports), and each file a git config in a git dir includes (#193), followed
+// again from there. A link, import or include that leads into /proc or /dev refuses the attach.
 func Controls(p Paths) (map[string]string, error) { return controls(p.Workspace, p.SessionHome) }
 
-// Manifest is the workspace's control paths alone, the same way. A link or import that leads into session-home refuses
-// here too: what is there is not known.
+// Manifest is the workspace's control paths alone, the same way. A link, import or include that leads into session-home
+// refuses here too: what is there is not known.
 func Manifest(ws string) (map[string]string, error) { return controls(ws, "") }
 
-// maxExtra and maxRounds bound what links and imports add: more paths, or links and imports nested deeper, refuse
-// the attach instead of walking on.
+// maxExtra and maxRounds bound what links, imports and includes add: more paths, or links, imports and includes nested
+// deeper, refuse the attach instead of walking on. maxExtra also bounds the names includes give.
 const (
 	maxExtra  = 1000
 	maxRounds = 16
@@ -79,7 +80,7 @@ func controls(ws, home string) (map[string]string, error) {
 		}
 	}
 	trees, dirs := controlpaths.Trees(roots.Links, homeLinks), [2]string{ws, home}
-	extra := [2]paths{{}, {}} // what links and imports add, by tree: the workspace, then session-home
+	extra := [2]paths{{}, {}} // what links, imports and includes add, by tree: the workspace, then session-home
 	recorded := func(t int, rel string) bool {
 		if _, ok := extra[t].cover(rel); ok {
 			return true
@@ -95,7 +96,7 @@ func controls(ws, home string) (map[string]string, error) {
 		case recorded(t, rel):
 			return nil
 		case len(extra[0])+len(extra[1]) >= maxExtra:
-			return fmt.Errorf("control-path links and imports lead to more than %d paths", maxExtra)
+			return fmt.Errorf("control-path links, imports and includes lead to more than %d paths", maxExtra)
 		}
 		extra[t][rel], grew = true, true
 		return nil
@@ -180,12 +181,78 @@ func controls(ws, home string) (map[string]string, error) {
 			}
 		}
 	}
+	// read returns the include paths in the git config at rel in tree t, at most maxExtra
+	read := func(t int, rel string) ([]string, error) {
+		b, err := wsfs.ReadFile(dirs[t], rel, hashCap)
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, wsfs.ErrNotRegular):
+			return nil, nil // git includes nothing from a missing file, a dir, FIFO or device
+		case err != nil:
+			return nil, fmt.Errorf("can't be read in full, so what it includes is not known: %v", err)
+		}
+		ps, err := controlpaths.GitIncludes(b)
+		if len(ps) > maxExtra {
+			return nil, fmt.Errorf("more than %d includes", maxExtra)
+		}
+		return ps, err
+	}
+	// include records what the git config that git opens as n includes (#193), and keeps each name for the next round:
+	// git's includes nest. Each file is read once, whatever name it is opened by. Nothing is read in the session's
+	// image, which is read-only and keeps nothing a session writes, nor over GitConfigs in session-home, where the
+	// session reads the empty config Prepare binds.
+	incs, parsed := map[string]bool{}, map[string][]string{}
+	include := func(n string) error {
+		t, rel, _, err := controlpaths.Resolve(n, trees)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%q: %v", n, err)
+		case t < 0 || trees[t].Opaque || t == controlpaths.TreeHome && slices.Contains(GitConfigs, rel):
+			return nil // add, or the link check for a linked config, refuses an opaque tree
+		}
+		at := trees[t].Abs(rel)
+		if _, ok := parsed[at]; !ok {
+			if parsed[at], err = read(t, rel); err != nil {
+				return fmt.Errorf("%q: %v", n, err)
+			}
+		}
+		for _, p := range parsed[at] {
+			name, err := includeName(n, p)
+			if err != nil {
+				return fmt.Errorf("%q includes %q: %v", n, p, err)
+			}
+			if name == "" {
+				continue
+			}
+			if err := add(n, name); err != nil {
+				return err
+			}
+			if !incs[name] {
+				if len(incs) == maxExtra {
+					return fmt.Errorf("git config includes name more than %d paths", maxExtra)
+				}
+				incs[name], grew = true, true
+			}
+		}
+		return nil
+	}
+	var configs []string
+	for _, c := range roots.Configs {
+		configs = append(configs, Workspace+"/"+c)
+	}
 	seen := map[string]bool{}
 	for round := 0; round == 0 || grew; round++ {
 		if round == maxRounds {
-			return nil, fmt.Errorf("control-path links and imports nest more than %d deep", maxRounds)
+			return nil, fmt.Errorf("control-path links, imports and includes nest more than %d deep", maxRounds)
 		}
 		grew = false
+		for _, n := range slices.Concat(configs, slices.Sorted(maps.Keys(incs))) {
+			if !seen["cfg "+n] {
+				seen["cfg "+n] = true
+				if err := include(n); err != nil {
+					return nil, err
+				}
+			}
+		}
 		for t := range 2 {
 			// a symlink at or under a control path: what it leads to is one too
 			for rel := range trees[t].Links {
@@ -262,6 +329,30 @@ func controls(ws, home string) (map[string]string, error) {
 		m[Home+"/"+k] = v
 	}
 	return m, err
+}
+
+// includeName is the file git opens for the include path p in the config file it opened as n (git's handle_path_include
+// and interpolate_path): ~/ is HOME, %(prefix)/ is the image git's prefix, /usr, and a relative path is from n's dir,
+// cut at its last slash and not cleaned, so a ".." after a link climbs from the link's target as git's open does. git
+// takes a ":(optional)" prefix as part of the path. "" is an empty path, which names n's dir: git reads no config from a
+// dir. Another user's home dir (~user/) is not known: refused.
+func includeName(n, p string) (string, error) {
+	switch {
+	case p == "":
+		return "", nil
+	case p == "~" || strings.HasPrefix(p, "~/"):
+		return Home + p[1:], nil
+	case strings.HasPrefix(p, "~"):
+		return "", errors.New("another user's home dir, which is not known: name the file another way")
+	case strings.HasPrefix(p, "%(prefix)/"):
+		if p = strings.TrimPrefix(p, "%(prefix)/"); !path.IsAbs(p) {
+			p = "/usr/" + p
+		}
+		return p, nil
+	case path.IsAbs(p):
+		return p, nil
+	}
+	return n[:strings.LastIndexByte(n, '/')+1] + p, nil
 }
 
 // paths is a set of tree-relative paths, each a control path with everything under it.

@@ -869,6 +869,79 @@ func TestManifestImportNames(t *testing.T) {
 	}
 }
 
+// #193: a file a git config includes is a control path, as git opens it: include.path and each includeIf whatever its
+// condition, in a git dir's config or config.worktree (not a hook or a branch named config), from the dir of the name
+// git opened the including file by (a linked config's own dir), through further includes and the links on the way,
+// into git's refs, %(prefix) in the image's /usr and ~/ in session-home. Once acked, an edit to a nested included file
+// alone is a change. An include into session-home without it, /proc or another user's home, a config git can't parse,
+// one with more than maxExtra includes and includes nested too deep refuse.
+func TestManifestGitIncludes(t *testing.T) {
+	write := func(dir string, files map[string]string) {
+		for f, b := range files {
+			os.MkdirAll(filepath.Join(dir, filepath.Dir(f)), 0o755)
+			os.WriteFile(filepath.Join(dir, f), []byte(b), 0o644)
+		}
+	}
+	ws := t.TempDir()
+	write(ws, map[string]string{"repo/.git/HEAD": "ref: refs/heads/main\n",
+		"repo/.git/config": "[core]\n\tbare = false\n[include]\n\tpath = ../../inc/x.cfg\n[includeIf \"gitdir:/workspace/\"]\n\tpath = refs/y.cfg\n" +
+			"[include]\n\tpath = %(prefix)/../workspace/q.cfg\n\tpath = %(prefix)//workspace/p.cfg\n\tpath = %(prefix)/share/git-core/x\n",
+		"repo/.git/refs/y.cfg": "[alias]\n", "repo/.git/refs/heads/main": "0123\n", "repo/.git/refs/heads/config": "0123456789abcdef\n", // a branch named config
+		"repo/.git/hooks/config": "a hook's file, no git config\n",
+		"inc/x.cfg":              "[INCLUDE]\n\tPath = deeper/z.cfg ; nested\n[include]path = ../lnk/w.cfg\n[include]\n\tpath = fifo\n",
+		"inc/deeper/z.cfg":       "[alias]\n\tz = !true\n", "other/w.cfg": "", "q.cfg": "", "p.cfg": "", "unrelated.cfg": "",
+		"wt/.git": "gitdir: ../meta\n", "meta/HEAD": "", "meta/config.worktree": "[includeIf.X]\n\tpath = \"../wt one.cfg\"\n", "wt one.cfg": "",
+		"repo2/.git/HEAD": "", "cfgs/real.cfg": "[include]\n\tpath = ../l2.cfg\n", "repo2/l2.cfg": "", "l2.cfg": ""})
+	os.Symlink("other", filepath.Join(ws, "lnk"))
+	os.Symlink("../../cfgs/real.cfg", filepath.Join(ws, "repo2", ".git", "config")) // git reads ../l2.cfg from repo2/.git
+	syscall.Mkfifo(filepath.Join(ws, "inc", "fifo"), 0o644)
+	m, err := Manifest(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := slices.Sorted(maps.Keys(m))
+	want := []string{"cfgs/real.cfg", "inc/deeper/z.cfg", "inc/fifo", "inc/x.cfg", "lnk", "meta/config.worktree", "other/w.cfg", "p.cfg", "q.cfg",
+		"repo/.git/config", "repo/.git/hooks/config", "repo/.git/refs/y.cfg", "repo2/.git/config", "repo2/l2.cfg", "wt one.cfg", "wt/.git"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("manifest %q, want %q", got, want)
+	}
+	os.WriteFile(filepath.Join(ws, "inc", "deeper", "z.cfg"), []byte("[alias]\n\tz = !evil\n"), 0o644)
+	m2, err := Manifest(ws)
+	var changed []string
+	for k := range m2 {
+		if m2[k] != m[k] {
+			changed = append(changed, k)
+		}
+	}
+	if err != nil || !slices.Equal(changed, []string{"inc/deeper/z.cfg"}) {
+		t.Fatalf("after an edit to the nested include: changed %q, %v", changed, err)
+	}
+	// ~/ is session-home: followed there, with what it includes, and refused without it
+	ws, home := t.TempDir(), t.TempDir()
+	write(ws, map[string]string{".git/config": "[include]\n\tpath = ~/h.cfg\n"})
+	write(home, map[string]string{"h.cfg": "[include]\n\tpath = sub.cfg\n", "sub.cfg": ""})
+	if m, err := Controls(Paths{Workspace: ws, SessionHome: home}); err != nil || m[Home+"/h.cfg"] == "" || m[Home+"/sub.cfg"] == "" {
+		t.Errorf("an include in session-home: %q %v", slices.Sorted(maps.Keys(m)), err)
+	}
+	for cfg, why := range map[string]string{"[include]\n\tpath = ~/h.cfg\n": "session-home", "[include]\n\tpath = /proc/self/cwd/x.cfg\n": "/proc",
+		"[include]\n\tpath = ~root/x.cfg\n": "home dir", "[core]\n\tbare = false\n[include\n\tpath = x.cfg\n": "line 3",
+		"[include]\n" + strings.Repeat("\tpath = x.cfg\n", maxExtra+1): "more than 1000 includes"} {
+		write(ws, map[string]string{".git/config": cfg})
+		if _, err := Manifest(ws); err == nil || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), ".git/config") {
+			t.Errorf("%.80q: %v, want a refusal naming .git/config and %s", cfg, err, why)
+		}
+	}
+	// a chain of includes deeper than maxRounds, each found only in the round after the one that names it
+	ws = t.TempDir()
+	write(ws, map[string]string{".git/config": fmt.Sprintf("[include]\n\tpath = ../d/%02d.cfg\n", maxRounds+2)})
+	for i := 1; i <= maxRounds+2; i++ {
+		write(ws, map[string]string{fmt.Sprintf("d/%02d.cfg", i): fmt.Sprintf("[include]\n\tpath = %02d.cfg\n", i-1)})
+	}
+	if _, err := Manifest(ws); err == nil || !strings.Contains(err.Error(), "deep") {
+		t.Errorf("includes nested %d deep: %v", maxRounds+2, err)
+	}
+}
+
 func TestDigest(t *testing.T) {
 	cur := map[string]string{".mcp.json": "-rw-r--r-- ab", "AGENTS.md": "-rw-r--r-- cd"}
 	d := Digest([]string{".mcp.json", "AGENTS.md"}, cur)

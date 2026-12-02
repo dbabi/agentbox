@@ -60,12 +60,13 @@ func Changed(changed []string) []string {
 // Roots are the dirs that are control paths by content, not by name: each venv (a dir holding pyvenv.cfg, whatever its
 // name, the workspace root included), each git dir a .git file or link or a commondir file leads to, and each bare repo
 // (a dir holding HEAD and either objects and refs or a commondir, links counted). They are workspace-relative; "." is
-// the root. Links is every symlink in the workspace (path: target) and Docs every regular .md file, for the callers
-// that follow links and imports from control paths.
+// the root. Links is every symlink in the workspace (path: target), Docs every regular .md file and Configs every
+// git config (the config and config.worktree, a file or a link, of each .git dir and each of GitDirs), for the callers
+// that follow links, imports and git's includes from control paths.
 type Roots struct {
 	Venvs, GitDirs []string
 	Links          map[string]string
-	Docs           []string
+	Docs, Configs  []string
 }
 
 // Is reports whether p is a control path by name or under a root: in a venv its pyvenv.cfg, bin/ (the interpreter
@@ -161,6 +162,8 @@ func FindRoots(ws string) (Roots, error) {
 			head[dir] = true
 		case link && (e.Name == ".git" || e.Name == "commondir" || e.Name == "pyvenv.cfg"):
 			linked = append(linked, e.Rel)
+		case (e.Mode.IsRegular() || link) && (e.Name == "config" || e.Name == "config.worktree"):
+			r.Configs = append(r.Configs, e.Rel) // only a git dir's, below
 		case !e.Mode.IsRegular():
 		case strings.HasSuffix(e.Name, ".md"):
 			r.Docs = append(r.Docs, e.Rel)
@@ -247,6 +250,10 @@ func FindRoots(ws string) (Roots, error) {
 	}
 	slices.Sort(r.GitDirs)
 	r.GitDirs = slices.Compact(r.GitDirs)
+	// git reads a git dir's config and config.worktree, not a hook or a branch of that name
+	r.Configs = slices.DeleteFunc(r.Configs, func(c string) bool {
+		return path.Base(path.Dir(c)) != ".git" && !slices.Contains(r.GitDirs, path.Dir(c))
+	})
 	return r, nil
 }
 
@@ -296,6 +303,158 @@ func gitPath(b []byte, gitfile bool) (string, bool, error) {
 	}
 	return p, true, nil
 }
+
+// GitIncludes returns the path of each include in b, a git config file (#193): each include.path and each
+// includeIf.<condition>.path, whatever the condition, as git's config parser (config.c) reads them, unexpanded. It
+// fails where that parser fails, so a line git reads another way can't hide an include, and on a NUL byte, where git
+// cuts a value short.
+func GitIncludes(b []byte) ([]string, error) {
+	s := strings.ReplaceAll(string(b), "\r\n", "\n") // git reads CR LF as LF
+	bad := func(i int, why string) error {
+		return fmt.Errorf("line %d %s, so what the file includes is not known", 1+strings.Count(s[:min(i, len(s))], "\n"), why)
+	}
+	if i := strings.IndexByte(s, 0); i >= 0 {
+		return nil, bad(i, "has a NUL byte, where git cuts a value short")
+	}
+	s = strings.TrimPrefix(s, "\ufeff") + "\n" // a UTF-8 BOM; git reads the end of the file as one more LF
+	var out []string
+	stem := "" // "section." or "section.subsection.": what git puts before each key
+	for i := 0; i < len(s); {
+		switch c := s[i]; {
+		case gitSpace(c):
+			i++
+		case c == '#' || c == ';':
+			i += strings.IndexByte(s[i:], '\n')
+		case c == '[':
+			sect, j, ok := gitSection(s, i+1)
+			if !ok {
+				return nil, bad(j, "is not one git parses")
+			}
+			stem, i = sect+".", j
+		case gitAlpha(c):
+			j := i + 1
+			for gitKeyChar(s[j]) {
+				j++
+			}
+			key := strings.ToLower(s[i:j])
+			for s[j] == ' ' || s[j] == '\t' {
+				j++
+			}
+			switch {
+			case s[j] == '\n': // no value: true, or an include git refuses
+				i = j + 1
+				continue
+			case s[j] != '=':
+				return nil, bad(j, "is not one git parses")
+			}
+			v, j, ok := gitValue(s, j+1)
+			if !ok {
+				return nil, bad(j, "is not one git parses")
+			}
+			if sub, cond := strings.CutPrefix(stem+key, "includeif."); stem+key == "include.path" || cond && strings.HasSuffix(sub, ".path") {
+				out = append(out, v)
+			}
+			i = j
+		default:
+			return nil, bad(i, "is not one git parses")
+		}
+	}
+	return out, nil
+}
+
+// gitSection reads a section header from s[i], after its "[", to its "]", as git's get_base_var does: a name of
+// letters, digits, "-" and ".", which git lowercases, then optionally spaces and a quoted subsection, in which "\"
+// escapes the next byte. It returns "section" or "section.subsection", and where the header ends.
+func gitSection(s string, i int) (string, int, bool) {
+	start := i
+	for gitKeyChar(s[i]) || s[i] == '.' {
+		i++
+	}
+	name := strings.ToLower(s[start:i])
+	switch {
+	case s[i] == ']':
+		return name, i + 1, name != ""
+	case s[i] == '\n' || !gitSpace(s[i]):
+		return "", i, false
+	}
+	for s[i] != '\n' && gitSpace(s[i]) {
+		i++
+	}
+	if s[i] != '"' {
+		return "", i, false
+	}
+	var sub []byte
+	for i++; s[i] != '"'; i++ {
+		if s[i] == '\\' {
+			i++
+		}
+		if s[i] == '\n' {
+			return "", i, false
+		}
+		sub = append(sub, s[i])
+	}
+	if s[i+1] != ']' {
+		return "", i + 1, false
+	}
+	return name + "." + string(sub), i + 2, true
+}
+
+// gitValue reads a value from s[i], after its "=", to the end of its line, as git's parse_value does: spaces dropped
+// at either end unless quoted, "#" or ";" outside quotes starts a comment, and "\" escapes a LF (the value goes on),
+// t, b, n, "\" or a quote. It returns the value and where the next line starts.
+func gitValue(s string, i int) (string, int, bool) {
+	var v []byte
+	quote, comment, trim := false, false, 0
+	at := func(i int) byte { // past the end, git reads LF again
+		if i < len(s) {
+			return s[i]
+		}
+		return '\n'
+	}
+	for ; ; i++ {
+		switch c := at(i); {
+		case c == '\n':
+			if trim > 0 {
+				v = v[:trim]
+			}
+			return string(v), i + 1, !quote
+		case comment:
+		case gitSpace(c) && !quote:
+			if trim == 0 {
+				trim = len(v)
+			}
+			if len(v) > 0 {
+				v = append(v, c)
+			}
+		case !quote && (c == '#' || c == ';'):
+			comment = true
+		case c == '"':
+			quote, trim = !quote, 0
+		case c == '\\':
+			i, trim = i+1, 0
+			switch e := at(i); e {
+			case '\n':
+			case 't':
+				v = append(v, '\t')
+			case 'b':
+				v = append(v, '\b')
+			case 'n':
+				v = append(v, '\n')
+			case '\\', '"':
+				v = append(v, e)
+			default:
+				return "", i, false
+			}
+		default:
+			v, trim = append(v, c), 0
+		}
+	}
+}
+
+// gitSpace, gitAlpha and gitKeyChar are git's isspace (no \v or \f), isalpha and iskeychar, all ASCII only.
+func gitSpace(c byte) bool   { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+func gitAlpha(c byte) bool   { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
+func gitKeyChar(c byte) bool { return gitAlpha(c) || '0' <= c && c <= '9' || c == '-' }
 
 // Tree is a tree as a session sees it: mounted at Mount, with its symlinks (path in the tree: target). Resolve stops
 // at an Opaque tree, whose links are not known, and callers refuse a path into one. Why names the tree in errors.
