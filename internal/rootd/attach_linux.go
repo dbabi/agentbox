@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -66,29 +65,27 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	if err == nil {
 		changed, err = attach.ControlChanges(s.db, r.Name, cur)
 	}
+	acked := "" // the digest of the changes the admin accepts: the INTENT records it, and only then is cur the baseline
 	if err == nil && len(changed) > 0 {
 		// the ack quotes the digest of the list it accepts (#210): a change made after the refusal makes a new list
-		if d := attach.Digest(changed, cur); r.AckControlChanges != d {
+		d := attach.Digest(changed, cur)
+		if r.AckControlChanges != d {
 			unblock()
-			// the agent picks these names: quoted, so no byte of one can drive the admin's terminal or pass for another
-			var list []string
-			for i, c := range changed {
-				if i == 50 {
-					list = append(list, fmt.Sprintf("... %d more", len(changed)-50))
-					break
-				}
-				list = append(list, strconv.QuoteToASCII(c))
-			}
+			list := quoted(changed[:min(len(changed), 50)])
 			stale := ""
 			if r.AckControlChanges != "" {
 				stale = "; the --ack-control-changes digest does not match this list"
 			}
-			refuse("workspace or session-home control paths changed since the last accepted state: %s%s; review them, then attach with --ack-control-changes=%s",
-				strings.Join(list, ", "), stale, d)
+			// the digest accepts every path, so it is printed only with every path (#210)
+			next := "review them, then attach with --ack-control-changes=" + d
+			if len(changed) > 50 {
+				list = append(list, fmt.Sprintf("... %d more", len(changed)-50))
+				next = fmt.Sprintf("agentbox attach status --agent %s --changes lists all %d, with the digest for --ack-control-changes", r.Name, len(changed))
+			}
+			refuse("workspace or session-home control paths changed since the last accepted state: %s%s; %s", strings.Join(list, ", "), stale, next)
 			return
 		}
-		err = attach.SaveBaseline(s.db, r.Name, cur)
-		log.Printf("agent.attach %s: %d control path change(s) acknowledged", r.Name, len(changed))
+		acked = d
 	}
 	if err != nil {
 		unblock()
@@ -106,6 +103,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	o, _ := ops.Lookup("agent.attach")
 	args := map[string]any{"name": r.Name, "workspace": r.Name}
+	if acked != "" {
+		args["ackControlChanges"] = acked
+	}
 	holder, ws := "session:"+id, accounts.WorkspaceSubject(r.Name, uid)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": opID, "name": o.Name, "origin": "admin", "args": ops.Classify(o.Args, args)}); err != nil {
 		unblock()
@@ -116,6 +116,15 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		if err := s.audit(map[string]any{"type": "RESULT", "opId": opID, "status": status, "detail": detail}); err != nil {
 			log.Printf("agent.attach %s %s: RESULT not audited: %v", r.Name, id, err)
 		}
+	}
+	if acked != "" { // after the INTENT's ACK: an ack the audit log never recorded accepts nothing (#210)
+		if err := attach.SaveBaseline(s.db, r.Name, cur); err != nil {
+			unblock()
+			result("failed", "control-path baseline: "+err.Error())
+			refuse("control paths: the accepted state was not saved, no session: %v", err)
+			return
+		}
+		log.Printf("agent.attach %s: %d control path change(s) acknowledged", r.Name, len(changed))
 	}
 	// the session's output taints, so it registers as a writer first and is tainted before any byte runs (§5.2)
 	for _, rec := range []map[string]any{{"type": "WRITER_ADD", "holder": holder, "workspace": ws},
@@ -208,7 +217,11 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	serr = errors.Join(werr, serr)
 	var hits []attach.Hit
 	if serr == nil && gone == nil {
-		hits, serr = attach.Scan(p.Workspace, start, tokens)
+		since := attach.Cutoff(start)
+		if since.IsZero() {
+			log.Printf("agent.attach %s %s: the wall clock went back during the session: the token scan reads the whole workspace", r.Name, id)
+		}
+		hits, serr = attach.Scan(p.Workspace, since, tokens)
 	}
 	status := "token scan: clean, tasks may start"
 	switch {

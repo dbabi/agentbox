@@ -196,9 +196,14 @@ func TestScan(t *testing.T) {
 	w := zlib.NewWriter(&z)
 	w.Write([]byte("blob 60\x00" + access))
 	w.Close()
-	obj := filepath.Join(ws, ".git", "objects", "ab")
-	os.MkdirAll(obj, 0o755)
-	os.WriteFile(filepath.Join(obj, strings.Repeat("c", 38)), z.Bytes(), 0o444)
+	// a loose object in .git, and (#210) in a bare repo, a separate git dir and a workspace that is itself a git dir
+	var want []string
+	for _, d := range []string{".git", "bare", "sep-gitdir", "."} {
+		obj := filepath.Join(ws, d, "objects", "ab")
+		os.MkdirAll(obj, 0o755)
+		os.WriteFile(filepath.Join(obj, strings.Repeat("c", 38)), z.Bytes(), 0o444)
+		want = append(want, filepath.ToSlash(filepath.Join(d, "objects", "ab", strings.Repeat("c", 38))))
+	}
 	outside := filepath.Join(t.TempDir(), "o")
 	os.WriteFile(outside, []byte(access), 0o644)
 	os.Symlink(outside, filepath.Join(ws, "link"))
@@ -211,8 +216,29 @@ func TestScan(t *testing.T) {
 		paths = append(paths, h.Path)
 	}
 	slices.Sort(paths)
-	if want := []string{".git/objects/ab/" + strings.Repeat("c", 38), "src/leak.go"}; !slices.Equal(paths, want) {
+	want = append(want, "src/leak.go")
+	slices.Sort(want)
+	if !slices.Equal(paths, want) {
 		t.Fatalf("hits %q, want %q", paths, want)
+	}
+}
+
+// #210: ctime comes from the wall clock, so after it went back during a session a file the session changed can be dated
+// before the session's start. The scan then reads the whole workspace; a step forward changes nothing.
+func TestScanClockStep(t *testing.T) {
+	ws := t.TempDir()
+	os.WriteFile(filepath.Join(ws, "notes.md"), []byte(access), 0o644)
+	time.Sleep(1100 * time.Millisecond) // its ctime is now before start - 1s: a change made after a step back
+	start := time.Now()
+	defer func(f func() time.Time) { wallNow = f }(wallNow)
+	for _, tc := range []struct {
+		step time.Duration
+		hits int
+	}{{0, 0}, {time.Hour, 0}, {-time.Hour, 1}} {
+		wallNow = func() time.Time { return time.Now().Add(tc.step) }
+		if hits, err := Scan(ws, Cutoff(start), []string{access}); err != nil || len(hits) != tc.hits {
+			t.Errorf("the wall clock moved %v: hits %v %v, want %d", tc.step, hits, err, tc.hits)
+		}
 	}
 }
 
@@ -652,6 +678,26 @@ func TestScanPack(t *testing.T) {
 		os.WriteFile(p, b[:40], 0o644) // cut inside the first object: no hit, and no error
 		if got := packs(ws); len(got) != 0 {
 			t.Fatalf("%s: a truncated pack: %q", tc.name, got)
+		}
+	}
+}
+
+// #224: the bytes a delta inserts count against the inflate budget a pack's objects share, as a whole object's do, so
+// a token past it is not read.
+func TestInPackBudget(t *testing.T) {
+	defer func(n int64) { inflateCap = n }(inflateCap)
+	inflateCap = 1 << 20
+	m := newMatcher([]string{access})
+	for _, typ := range []byte{3, 6, 7} {
+		for _, tc := range []struct {
+			before, pad int // the blob before the object, and the bytes before the token in it
+			want        bool
+		}{{4, 1 << 19, true}, {4, 1 << 20, false}, {3 << 18, 1 << 19, false}} {
+			body := append(bytes.Repeat([]byte("x"), tc.pad), access...)
+			pack := packOf(20, packObj{3, bytes.Repeat([]byte("b"), tc.before)}, packObj{typ, body})
+			if got := m.inPack(bytes.NewReader(pack), 20); got != tc.want {
+				t.Errorf("type %d object after a %d-byte blob, the token at %d: found %v", typ, tc.before, tc.pad, got)
+			}
 		}
 	}
 }

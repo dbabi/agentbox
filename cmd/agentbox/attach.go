@@ -20,8 +20,15 @@ func cmdAttach(args []string) error {
 		fs := flag.NewFlagSet("attach "+args[0], flag.ContinueOnError)
 		agent := fs.String("agent", "", "agent name")
 		ack := fs.Bool("ack-restart", false, "rescan: lift a clean block although rootd restarted since that attach (check the workspace first)")
+		changes := fs.Bool("changes", false, "status: every control path the agent's next attach would name, with the digest for --ack-control-changes")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
+		}
+		if args[0] == "status" && *changes {
+			if *agent == "" {
+				return errors.New("attach status --changes: --agent is required")
+			}
+			return adminCall(map[string]any{"op": "attach.changes", "name": *agent}, "attach status --changes")
 		}
 		if args[0] == "status" {
 			return adminCall(map[string]any{"op": "attach.status"}, "attach status")

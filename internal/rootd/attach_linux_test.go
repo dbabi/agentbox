@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -191,8 +192,9 @@ func TestAttach(t *testing.T) {
 	}
 	d = d2
 	fr.run = func(attach.Session) error { return nil }
-	for _, ack := range []string{d, ""} { // acked once, the next attach needs no flag
-		cli, srv = pair(t)
+	ran := func(ack string) {
+		t.Helper()
+		cli, srv := pair(t)
 		go s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash", AckControlChanges: ack}, nil)
 		if l, _ := bufio.NewReader(cli).ReadString('\n'); !strings.Contains(l, `"ok":true`) {
 			t.Fatalf("attach, ack %q: %s", ack, l)
@@ -205,6 +207,37 @@ func TestAttach(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+	for _, ack := range []string{d, ""} { // acked once, the next attach needs no flag
+		ran(ack)
+	}
+	mu.Lock()
+	intent := slices.ContainsFunc(recs, func(r string) bool { // #210: the ack is audited with the digest it quoted
+		return strings.Contains(r, `"type":"INTENT"`) && strings.Contains(r, `"args":{"ackControlChanges":"`+d+`","name":"at","workspace":"at"}`)
+	})
+	mu.Unlock()
+	if !intent {
+		t.Fatalf("no INTENT records the acked digest %s", d)
+	}
+
+	// #210: the digest covers every changed path, so a refusal that lists only the first 50 prints none, and attach
+	// status --changes lists them all, quoted, with the digest
+	for i := range 51 {
+		os.WriteFile(filepath.Join(p.Workspace, ".claude", "rules", fmt.Sprintf("r%02d.md", i)), nil, 0o644)
+	}
+	cli, srv = pair(t)
+	go s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil)
+	l, _ = bufio.NewReader(cli).ReadString('\n')
+	var cut struct{ Error string }
+	if json.Unmarshal([]byte(l), &cut) != nil || !strings.Contains(cut.Error, `".claude/rules/r49.md", ... 1 more;`) || strings.Contains(cut.Error, "r50.md") ||
+		strings.Contains(cut.Error, "--ack-control-changes=") || !strings.Contains(cut.Error, "agentbox attach status --agent at --changes") {
+		t.Fatalf("a refusal of 51 changed paths: %s", l)
+	}
+	ch := s.admin(request{Op: "attach.changes", Name: "at"}, peer{})
+	if names, _ := ch["changes"].([]string); ch["ok"] != true || len(names) != 51 || names[0] != `".claude/rules/r00.md"` || names[50] != `".claude/rules/r50.md"` ||
+		len(fmt.Sprint(ch["digest"])) != 64 {
+		t.Fatalf("attach status --changes: %v", ch)
+	}
+	ran(ch["digest"].(string))
 
 	// #224: a credential file the token scan can't read refuses the attach, with no block left. A session that leaves
 	// it so fails the scan: tasks stay blocked, with an alert, and rescan keeps the block until the file is regular.
@@ -245,15 +278,21 @@ func TestAttach(t *testing.T) {
 		t.Fatalf("rescan once it is regular: %v", rep)
 	}
 
-	// auditd down: no session, no block left behind
+	// auditd down: no session, no block left behind, and (#210) an ack the INTENT never recorded accepts nothing
+	os.WriteFile(filepath.Join(p.Workspace, "CLAUDE.md"), []byte("planted"), 0o644)
+	cur, _ := attach.Controls(p)
+	changed, _ := attach.ControlChanges(db, "at", cur)
 	s.audit = func(map[string]any) error { return io.ErrUnexpectedEOF }
 	cli, srv = pair(t)
-	go s.attach(srv, request{Op: "agent.attach", Name: "at"}, nil)
+	go s.attach(srv, request{Op: "agent.attach", Name: "at", AckControlChanges: attach.Digest(changed, cur)}, nil)
 	if l, _ := bufio.NewReader(cli).ReadString('\n'); !strings.Contains(l, "INTENT was not ACKed") {
 		t.Fatalf("auditd down: %s", l)
 	}
 	if _, ok, _ := attach.Blocked(db, "at"); ok {
 		t.Fatal("a refused attach left a block")
+	}
+	if c, err := attach.ControlChanges(db, "at", cur); err != nil || !slices.Equal(c, []string{"CLAUDE.md"}) {
+		t.Fatalf("after an ack with auditd down, the changes are %q %v, want CLAUDE.md still", c, err)
 	}
 }
 

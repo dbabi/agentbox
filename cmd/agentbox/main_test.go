@@ -367,25 +367,26 @@ func TestSecretscanStdin(t *testing.T) {
 	}
 }
 
-// #213: goprivate set needs --patterns. Without it the CLI sent "", which rootd takes as a clear, so the agent's
-// GOPRIVATE patterns were gone with no word. An empty --patterns still clears them.
-func TestGoPrivateNeedsPatterns(t *testing.T) {
+// fakeAdmin serves rootd-admin.sock for one test, one request a connection, and answers each with reply; got returns
+// the request lines so far.
+func fakeAdmin(t *testing.T, reply string) (got func() []string) {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "admin") // sun_path is 104 bytes on macOS: t.TempDir is too long
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(dir)
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	saved := AdminSocket
-	defer func() { AdminSocket = saved }()
+	t.Cleanup(func() { AdminSocket = saved })
 	AdminSocket = filepath.Join(dir, "admin.sock")
 	l, err := net.Listen("unix", AdminSocket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	t.Cleanup(func() { l.Close() })
 	var mu sync.Mutex
-	var got []string
-	go func() { // rootd-admin.sock: one request a connection
+	var lines []string
+	go func() {
 		for {
 			c, err := l.Accept()
 			if err != nil {
@@ -393,13 +394,20 @@ func TestGoPrivateNeedsPatterns(t *testing.T) {
 			}
 			line, _ := bufio.NewReader(c).ReadString('\n')
 			mu.Lock()
-			got = append(got, strings.TrimSpace(line))
+			lines = append(lines, strings.TrimSpace(line))
 			mu.Unlock()
-			c.Write([]byte(`{"changed":true,"ok":true}` + "\n"))
+			c.Write([]byte(reply + "\n"))
 			c.Close()
 		}
 	}()
-	_, err = stdout(t, func() error { return run([]string{"goprivate", "set", "--agent", "foo"}) })
+	return func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(lines) }
+}
+
+// #213: goprivate set needs --patterns. Without it the CLI sent "", which rootd takes as a clear, so the agent's
+// GOPRIVATE patterns were gone with no word. An empty --patterns still clears them.
+func TestGoPrivateNeedsPatterns(t *testing.T) {
+	got := fakeAdmin(t, `{"changed":true,"ok":true}`)
+	_, err := stdout(t, func() error { return run([]string{"goprivate", "set", "--agent", "foo"}) })
 	if err == nil || err.Error() != "goprivate set: --patterns is required (--patterns '' clears them)" {
 		t.Errorf("no --patterns: %v", err)
 	}
@@ -408,11 +416,27 @@ func TestGoPrivateNeedsPatterns(t *testing.T) {
 			t.Errorf("--patterns %q: %v", p, err)
 		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	want := []string{`{"agent":"foo","op":"go.private.set","patterns":""}`, `{"agent":"foo","op":"go.private.set","patterns":"corp.example/*"}`}
-	if !slices.Equal(got, want) {
-		t.Errorf("rootd got %q, want %q", got, want)
+	if !slices.Equal(got(), want) {
+		t.Errorf("rootd got %q, want %q", got(), want)
+	}
+}
+
+// #210: attach status --changes asks rootd for every control path the agent's next attach would name, with the digest
+// that attach takes; a refusal names at most 50. It needs --agent.
+func TestAttachStatusChanges(t *testing.T) {
+	got := fakeAdmin(t, `{"ok":true}`)
+	if _, err := stdout(t, func() error { return run([]string{"attach", "status", "--changes"}) }); err == nil ||
+		err.Error() != "attach status --changes: --agent is required" {
+		t.Errorf("--changes with no --agent: %v", err)
+	}
+	for _, args := range [][]string{{"attach", "status"}, {"attach", "status", "--agent", "foo", "--changes"}} {
+		if _, err := stdout(t, func() error { return run(args) }); err != nil {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	if want := []string{`{"op":"attach.status"}`, `{"name":"foo","op":"attach.changes"}`}; !slices.Equal(got(), want) {
+		t.Errorf("rootd got %q, want %q", got(), want)
 	}
 }
 

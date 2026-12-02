@@ -15,7 +15,6 @@ import (
 	"path"
 	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -219,8 +218,26 @@ func Scan(ws string, start time.Time, tokens []string) ([]Hit, error) {
 	return hits, err
 }
 
-// scanCap and inflateCap bound what Scan reads of one file, and inflates from it.
-const scanCap, inflateCap = 256 << 20, 1 << 30
+// wallNow is the wall clock Cutoff reads: tests step it.
+var wallNow = time.Now
+
+// Cutoff is the start to give Scan after a session that began at start, a time.Now reading: start, or the zero time, the
+// whole workspace, once the wall clock is more than half a second behind where the monotonic clock puts it (#210).
+// ctime comes from the wall clock, so after a step back a file the session changed can be dated before start; Scan's
+// own second of slack covers a smaller step and the coarse ctime clock. A step forward hides nothing.
+// shortcut: a step back and then forward again within one session nets out, and a file changed in between is missed; a
+// timerfd with TFD_TIMER_CANCEL_ON_SET sees each step, if the box's time source ever becomes the session's to move.
+func Cutoff(start time.Time) time.Time {
+	if wallNow().Round(0).Sub(start.Round(0)) < time.Since(start)-time.Second/2 {
+		return time.Time{}
+	}
+	return start
+}
+
+// scanCap bounds what Scan reads of one file, and inflateCap what it inflates from one (a var: tests lower it).
+const scanCap = 256 << 20
+
+var inflateCap int64 = 1 << 30
 
 // matcher finds any token in a stream of any length: each chunk is searched with the last longest-1 bytes of the
 // one before, so a token split across chunks is still found.
@@ -304,7 +321,7 @@ func (m *matcher) inPack(r io.Reader, idLen int) bool {
 		budget.R = z
 		var body io.Reader = budget
 		if typ >= 6 {
-			body = &literals{r: bufio.NewReader(z)}
+			body = &literals{r: bufio.NewReader(budget)} // a delta's inserts count against the budget too (#224)
 		}
 		if ok, err := m.in(body); ok || err != nil {
 			return ok
@@ -350,8 +367,8 @@ func (l *literals) Read(p []byte) (int, error) {
 	return n, err
 }
 
-var objRe = regexp.MustCompile(`/objects/[0-9a-f]{2}/[0-9a-f]{38,62}$`)
+// objRe is a loose object's path in any git dir: .git, a bare repo, a separate git dir, the workspace itself (#210). A
+// file that only has the name fails zlib at once.
+var objRe = regexp.MustCompile(`(^|/)objects/[0-9a-f]{2}/[0-9a-f]{38,62}$`)
 
-func looseObject(rel string) bool {
-	return strings.Contains(rel, ".git/") && objRe.MatchString(rel)
-}
+func looseObject(rel string) bool { return objRe.MatchString(rel) }

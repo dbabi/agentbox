@@ -757,6 +757,8 @@ func (s *server) admin(r request, p peer) reply {
 		return reply{"ok": true, "blocks": l}
 	case "attach.rescan":
 		return s.rescan(r.Name, r.AckRestart)
+	case "attach.changes":
+		return s.changes(r.Name)
 	case "egress.list":
 		l, err := resolve.LoadLists(s.cfg.EgressDir)
 		if err != nil {
