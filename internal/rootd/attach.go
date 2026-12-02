@@ -20,15 +20,15 @@ import (
 	"agentbox/internal/task"
 )
 
-// lookupAgent is ag-<name>'s uid and gid; tests replace it.
+// lookupAgent is ag-<name>'s uid and gid, each a uint32 as the kernel's; tests replace it.
 var lookupAgent = func(name string) (int, int, error) {
 	u, err := user.Lookup("ag-" + name)
 	if err != nil {
 		return 0, 0, err
 	}
-	uid, _ := strconv.Atoi(u.Uid)
-	gid, _ := strconv.Atoi(u.Gid)
-	return uid, gid, nil
+	uid, _ := strconv.ParseUint(u.Uid, 10, 32)
+	gid, _ := strconv.ParseUint(u.Gid, 10, 32)
+	return int(uid), int(gid), nil
 }
 
 // attachRequest reports whether line is an agent.attach on the admin socket: that connection turns into the session's
