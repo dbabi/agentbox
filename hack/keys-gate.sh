@@ -17,16 +17,22 @@
 #          #108  secret.set stores ciphertext only, root 0600, under control/credstore.encrypted/keys, and restarts
 #                agentbox-keys; systemd's executor decrypts it into that unit's /run/credentials, which agentbox-keys
 #                alone reads (not agentbox-proxy, agentbox-git, agentbox, agentbox-llm, the agent uid or nobody); the
-#                key never reaches audit or journald; it loads again after a reboot (apply: and after an os.apply
+#                key never reaches audit or journald (any 24 of its characters in a row, or the whole key in hex or
+#                base64, #364); it loads again after a reboot (apply: and after an os.apply
 #                clone, trial boot and commit, and a prune of an old generation), and so does a fake GitHub token in
 #                agentbox-git, whose LoadCredentialEncrypted= line no other gate takes across those; rootd and
 #                agentbox-keys run with coredump_filter 0x10 (CoredumpFilter=elf-headers: a core gets no memory
 #                pages); rootd's start check finds that every stored credential decrypts (F3.2).
 #          #18   a POST /v1/messages from a task succeeds with the injected key, and the keys nft drop counters stay
-#                at 0 for the whole run; no credential in a task (env, HOME, /tmp, the workspace, its socket dirs, no
-#                /run/credentials); URL images, URL PDFs, mcp_servers and an http image_url each get 403 in the
-#                vendor envelope and reach no vendor; Claude Code and Codex tasks each take one tool turn (the
-#                stand-in answers the first request with a tool call), run with 0 rejections, and their requests
+#                at 0 for the whole run; no credential in a task: the placeholder and the canary in the key slot, no
+#                /run/credentials, and hack/task-secret-scan.sh, run in a sh, a Claude Code and a Codex task (the
+#                CLI's own tool runs it) with every key the box got as its needles, the rotated one too, finds none, raw
+#                or encoded, in any file the task can read or any process's environ or cmdline (#364); URL images, URL
+#                PDFs, mcp_servers, an http image_url, an input_image URL, an input_file file_url and an unknown block
+#                type each get 403 in the vendor envelope with the refused field's pointer and reach no vendor, and a
+#                mark in every other field of theirs is in no reply byte (C-G4, #364); Claude Code and Codex tasks each
+#                take one tool turn (the stand-in answers the first request with a tool call), run with 0 rejections,
+#                and their requests
 #                reach the vendor with the key (their bodies go to the replay corpus, TestReplay); the stand-in
 #                answers Codex as a reasoning model (a reasoning item without content, phased messages) and has it
 #                spawn a sub-agent, and keys passes what Codex sends back: the reasoning items with "content": null,
@@ -42,9 +48,13 @@
 #                answers a clean task from an instance that served a tainted one, and its dropped fields are named.
 #          C-G4  an upstream 401 or 403 is 502 KEYS_UPSTREAM{auth} with no upstream byte; an upstream Agentbox-Denial
 #                header and agentbox member are stripped; an agent at its own day share gets 429 KEYS_BUDGET{agent}
-#                with x-should-retry: false, while another agent's reply doesn't change (the first idle, at its share,
-#                or holding reservations up to its share); Claude Code and Codex each stop within their own retries
-#                and the task result carries the denial.
+#                with x-should-retry: false, while another agent's reply, its headers too, doesn't change (the first
+#                idle, at its share, or holding reservations up to its share); Claude Code and Codex each stop within
+#                their own retries and the task result carries the denial.
+#          last, the real vendors (#336): with the gate's DNS answers, NAT table, allow_private4 tuple and CA gone,
+#                rootd resolves the real api.anthropic.com and api.openai.com into keys_dst4 or keys_dst6, a task's
+#                requests reach them, each vendor refuses the gate's fake key, keys answers 502 KEYS_UPSTREAM{auth} in
+#                its own envelope with no vendor byte, and the keys drop counters stay at 0.
 #          #115  on keys.sock from a task: a 33 MiB body, a zip bomb, a slow head and a 17th connection each get
 #                CAP_REACHED with its what.
 #          #291  a model request with the task's canary in its body, raw, base64, or base64 wrapped at 76 columns
@@ -70,8 +80,8 @@
 #          credential with its remedy (journal, audit), secret set stores the keys again and agentbox-keys loads them,
 #          and a deleted unused credential gets a new placeholder from rootd's restart. The cleared TPM can't unlock
 #          the disk any more, so that box needs its recovery key at its next boot.
-# Stand-ins until their areas land: the vendors (the real POST /v1/messages needs a real key: needs_human), the local
-# LLM (llama-server is not packaged yet).
+# Stand-ins until their areas land: the vendors, but for the last checks (the real POST /v1/messages needs a real key:
+# needs_human), the local LLM (llama-server is not packaged yet).
 # PASS/FAIL lines go to .vm/keys-gate.txt, command output to .vm/keys-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x"; fake keys).
 # AGENTBOX_KEYS_MODE=tpm2 installs in tpm2 mode, where rootd encrypts the keys with the TPM: checks then also loads
@@ -118,6 +128,19 @@ pkg() { # pkg FILE NPM-SPEC, as hack/cli-gate.sh fetches them
 }
 K="$VM/keysgate" # the stand-in's files; .vm/keys holds gate.sh's test signing keys
 key() { printf '%s%s' "$1" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; }
+# KFORMS defines kforms for a check block: every form a copy of a gate key could take, one per line, for grep -F -f. Any
+# 24 of a key's characters in a row, and the whole key in hex of either case and in standard and URL-safe base64 at each
+# of the 3 offsets it can have inside longer base64 text, as hack/task-secret-scan.sh looks for it (#364). The keys
+# reach python on a pipe, never on a command line.
+KFORMS='kforms() { printf "%s\n" "$KEY1" "$KEY2" "$OKEY" "$GKEY" | python3 -c "
+import base64, sys
+for k in sys.stdin.read().split():
+    b = k.encode()
+    print(*(k[i:i + 24] for i in range(len(k) - 23)), b.hex(), b.hex().upper(), sep=chr(10))
+    for a in range(3):
+        e = base64.b64encode(bytes(a) + b).decode()[4 if a else 0:(len(b) + a) // 3 * 4]
+        print(e, e.replace(chr(43), chr(45)).replace(chr(47), chr(95)), sep=chr(10))
+"; }'
 # start_upstream: the vendors' stand-in on the host, recording every body for the replay corpus
 start_upstream() {
   mkdir -p "$K"
@@ -155,7 +178,8 @@ checks)
   release
   tar -C "$K" -cf - ca.pem llama gate-dns | hack/vm.sh ssh 'rm -rf /tmp/kg && mkdir /tmp/kg && tar -C /tmp/kg -xf -'
   hack/vm.sh ssh 'cat > /tmp/kg/claude.tgz' < "$VM/cli/$CC" && hack/vm.sh ssh 'cat > /tmp/kg/codex.tgz' < "$VM/cli/$CX" || die "copying the CLIs"
-  guest <<'EOF'
+  hack/vm.sh ssh 'cat > /tmp/kg/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the task secret scan"
+  guest "$KFORMS" <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
 # a failed check's output goes to the host's log too
@@ -308,19 +332,6 @@ check "  ... rootd resolved it: 192.88.96.10 . 443 is in keys_dst4, and keys dia
   nft list set inet agentbox keys_dst4 | grep -q "192.88.96.10 . 443" && [ "$(dnat)" -gt "$n0" ]'
 check "  ... an LLM record for the task was ACKed first, with the trace rootd registered and no request text" '
   cat $A/seg-*.jsonl | grep "\"type\":\"LLM\"" | grep "\"task\":\"$T1\"" | grep -q "\"trace\":\"trace_" && ! cat $A/seg-*.jsonl | grep "\"type\":\"LLM\"" | grep -q hello'
-cat > $WS/ka/scan.sh <<'S'
-tr '\0' '\n' < /proc/self/environ > /tmp/env0; tr '\0' '\n' < /proc/1/environ > /tmp/env1; cat /tmp/env0 /tmp/env1 > /tmp/env
-# podman starts taskrun with the placeholder; taskrun hands the CLI the task's canary in its place (#105)
-grep -x 'ANTHROPIC_API_KEY=agentbox-placeholder' /tmp/env1 >/dev/null || echo "no placeholder key"
-grep -Ex 'ANTHROPIC_API_KEY=sk-ant-api03-[A-Za-z0-9_-]{93}AA' /tmp/env0 >/dev/null || echo "no canary in the key slot"
-[ ! -e /run/credentials ] || echo "/run/credentials visible"
-grep -rlF -D skip "$1" /tmp/env $HOME /tmp /workspace /run/agentbox 2>/dev/null | sed 's/^/hit /'
-grep -rlF -D skip "$2" /tmp/env $HOME /tmp /workspace /run/agentbox 2>/dev/null | sed 's/^/hit /'
-echo scanned
-S
-chown ag-ka:ag-ka $WS/ka/scan.sh
-check "#18 no credential of any kind inside a task: the placeholder key, and the task's canary in its slot; no key in env, HOME, /tmp, the workspace or its socket dirs; no /run/credentials" '
-  task ka "sh /workspace/scan.sh $(printf %s "$KEY1" | cut -c14-40) $(printf %s "$OKEY" | cut -c10-40)" > $G/scan; cat $G/scan; [ "$(cat $G/scan)" = scanned ]'
 
 # --- #291: a model request that carries the task's canary goes through, and keys alerts once for the task ---
 cat > $WS/ka/canary.sh <<'S'
@@ -349,18 +360,30 @@ for m in raw b64 b64wrap clean; do
 200" ] && [ "$(grep -c "\"path\":\"/v1/messages\"" $G/lc)" = 2 ] && [ "$(calerts $T)" = '$n' ] && [ "$(ctaint $T)" = '$n' ] &&
     [ "$(journalctl -b -u agentbox-keys -o cat | grep -c "ALERT keys: task $T: a model request carried the task.s canary")" = '$n' ]'
 done
-body urlimage "$(msg '[{"type":"image","source":{"type":"url","url":"https://example.com/a.png"}}]')"
-body urlpdf "$(msg '[{"type":"document","source":{"type":"url","url":"https://example.com/a.pdf"}}]')"
-body mcp "$(msg '"x"' '"mcp_servers":[{"type":"url","url":"https://mcp.example.com/sse","name":"m"}],')"
-body imageurl '{"model":"gpt-5.4-mini","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://example.com/a.png"}}]}]}'
-for c in "a URL image|urlimage|anthropic/v1/messages" "a URL PDF|urlpdf|anthropic/v1/messages" "mcp_servers|mcp|anthropic/v1/messages" \
-         "an http image_url|imageurl|openai/v1/chat/completions"; do
-  what=${c%%|*} rest=${c#*|} name=${rest%|*} ep=${rest##*|}
-  check "#18 $what sent to keys gets 403 KEYS_REQUEST_REJECTED in the vendor envelope, and reaches no vendor" '
+# C-G4: each refused request carries the mark MK in every field but the one refused, which names it too; MK's capitals
+# and hyphens are outside each grammar a refusal names anything in, so no reply byte may hold it (#364)
+MK=Mk-7f3a
+body urlimage "$(msg '[{"type":"text","text":"Mk-7f3a-1"},{"type":"image","source":{"type":"url","url":"https://Mk-7f3a-2.example/a.png"}}]' '"system":"Mk-7f3a-3","metadata":{"user_id":"Mk-7f3a-4"},')"
+body urlpdf "$(msg '[{"type":"document","title":"Mk-7f3a-1","source":{"type":"url","url":"https://Mk-7f3a-2.example/a.pdf"}}]')"
+body mcp "$(msg '"Mk-7f3a-1"' '"mcp_servers":[{"type":"url","url":"https://Mk-7f3a-2.example/sse","name":"Mk-7f3a-3"}],')"
+body imageurl '{"model":"gpt-5.4-mini","messages":[{"role":"user","content":[{"type":"text","text":"Mk-7f3a-1"},{"type":"image_url","image_url":{"url":"http://Mk-7f3a-2.example/a.png"}}]}]}'
+body inputimage '{"model":"gpt-5.5","instructions":"Mk-7f3a-1","input":[{"role":"user","content":[{"type":"input_text","text":"Mk-7f3a-2"},{"type":"input_image","image_url":"https://Mk-7f3a-3.example/a.png"}]}]}'
+body fileurl '{"model":"gpt-5.5","input":[{"role":"user","content":[{"type":"input_file","filename":"Mk-7f3a-1.pdf","file_url":"https://Mk-7f3a-2.example/a.pdf"}]}]}'
+body itemref '{"model":"gpt-5.5","input":[{"role":"user","content":"Mk-7f3a-1"},{"type":"item_reference","id":"Mk-7f3a-2"}]}'
+for c in "a URL image|urlimage|anthropic/v1/messages|url_field|/messages/0/content/1/source/url" \
+         "a URL PDF|urlpdf|anthropic/v1/messages|url_field|/messages/0/content/0/source/url" "mcp_servers|mcp|anthropic/v1/messages|field|/mcp_servers" \
+         "an http image_url|imageurl|openai/v1/chat/completions|url_field|/messages/0/content/1/image_url/url" \
+         "an input_image URL|inputimage|openai/v1/responses|url_field|/input/0/content/1/image_url" \
+         "an input_file file_url|fileurl|openai/v1/responses|url_field|/input/0/content/0/file_url" \
+         "an unknown block type|itemref|openai/v1/responses|block_type|/input/1/type"; do
+  IFS='|' read -r what name ep w ptr <<C
+$c
+C
+  check "#18 C-G4 $what sent to keys gets 403 KEYS_REQUEST_REJECTED{$w} in the vendor envelope with the pointer $ptr and no other request byte, and reaches no vendor" '
     task ka "$(ask $name $ep)" > $G/r403; cat $G/r403
-    head -1 $G/r403 | grep -qx 403 && grep -qi "^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED" $G/r403 && grep -q "\"type\":\"error\"" $G/r403 &&
-    grep -q "\"message\":\"agentbox KEYS_REQUEST_REJECTED:" $G/r403 && grep -qi "^x-should-retry: false" $G/r403 && ! grep -q "example.com" $G/r403 &&
-    [ -z "$(uplog)" ]'
+    head -1 $G/r403 | grep -qx 403 && grep -qi "^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED .* what=$w\b" $G/r403 && grep -q "\"type\":\"error\"" $G/r403 &&
+    grep -q "\"message\":\"agentbox KEYS_REQUEST_REJECTED:" $G/r403 && grep -qF "\"pointer\":\"$ptr\"" $G/r403 && grep -qi "^x-should-retry: false" $G/r403 &&
+    ! grep -q "$MK" $G/r403 && [ -z "$(uplog)" ]'
 done
 
 # --- #18: a vendor web tool, refused until the policy names it; then it taints the task before the request leaves ---
@@ -487,10 +510,12 @@ body hi "$(msg '"hi"')"
 check "C-G4 ka over its own share: 429 KEYS_BUDGET{agent}, x-should-retry: false, no vendor request" '
   task ka "$(ask hi)" > $G/rb; cat $G/rb
   head -1 $G/rb | grep -qx 429 && grep -qi "^agentbox-denial: v1 code=KEYS_BUDGET" $G/rb && grep -q "\"what\":\"agent\"" $G/rb && grep -qi "^x-should-retry: false" $G/rb && [ -z "$(uplog)" ]'
-check "C-G4 kb's reply is the same, apart from ids, with ka idle or at its share" '
-  task kb "$M -d @/workspace/hi.json http://127.0.0.1:8081/anthropic/v1/messages; cat /tmp/b" > $G/kb1 &&
-  printf "keys.day_cap_cents = 10000\n" | $B budget set >/dev/null && task kb "$M -d @/workspace/hi.json http://127.0.0.1:8081/anthropic/v1/messages; cat /tmp/b" > $G/kb0 &&
-  cat $G/kb0 $G/kb1; cmp $G/kb0 $G/kb1 && head -1 $G/kb1 | grep -qx 200'
+# KB: kb's request, then its reply's status, head and body: every header but Date, so one that agentbox adds and
+# that shows another agent's state can't pass either (C-G4; the stand-in's own headers are the same for each reply)
+KB="$M -d @/workspace/hi.json http://127.0.0.1:8081/anthropic/v1/messages; grep -iv '^date:' /tmp/h; cat /tmp/b"
+check "C-G4 kb's reply is the same, headers included, apart from ids, with ka idle or at its share" '
+  task kb "$KB" > $G/kb1 && printf "keys.day_cap_cents = 10000\n" | $B budget set >/dev/null && task kb "$KB" > $G/kb0 &&
+  cat $G/kb0 $G/kb1; cmp $G/kb0 $G/kb1 && head -1 $G/kb1 | grep -qx 200 && grep -qi "^content-type: application/json" $G/kb1'
 # ka holding its largest reservations: a share that fits two of its 100000-token opus requests (200 cents each) on
 # top of what it spent today, not a third; kb asks while two are in flight
 S=$(python3 -c "import sqlite3, time; c = sqlite3.connect('file:/var/lib/agentbox/keys/spend.db?mode=ro', uri=True)
@@ -509,10 +534,10 @@ chown ag-ka $WS/ka/hold.sh; rm -f $WS/ka/hold1 $WS/ka/hold2 $WS/ka/hold3
 task ka "sh /workspace/hold.sh" > $G/hold 2>&1 &
 HT=$!
 for i in $(seq 300); do [ -n "$(ls $WS/ka/hold1 $WS/ka/hold2 $WS/ka/hold3 2>/dev/null)" ] && break; sleep 0.2; done
-task kb "$M -d @/workspace/hi.json http://127.0.0.1:8081/anthropic/v1/messages; cat /tmp/b" > $G/kb2
+task kb "$KB" > $G/kb2
 ls $WS/ka > $G/held
 wait $HT
-check "C-G4 kb's reply is the same, apart from ids, while ka holds its largest reservations (two in flight, a third refused)" '
+check "C-G4 kb's reply is the same, headers included, apart from ids, while ka holds its largest reservations (two in flight, a third refused)" '
   echo "ka spent $S nanodollars today"; cat $G/kb2 $G/held $G/hold $WS/ka/hold1 $WS/ka/hold2 $WS/ka/hold3
   cmp $G/kb0 $G/kb2 && [ "$(grep -c "^hold[123]$" $G/held)" = 1 ] &&
   [ "$(head -qn1 $WS/ka/hold1 $WS/ka/hold2 $WS/ka/hold3 | sort | tr "\n" " ")" = "200 200 429 " ] &&
@@ -711,16 +736,91 @@ check "  ... the next request succeeds with the new key, in the same task (no ta
   cat $G/rot $WS/ka/r0 $WS/ka/r2; head -1 $WS/ka/r0 | grep -qx 200 && head -1 $WS/ka/r2 | grep -qx 200 && grep -qx done $G/rot &&
   [ "$(cat $G/last)" = "$TR" ] && uplog > $G/lrot && cat $G/lrot && grep "\"auth\":\"ok:$F2\"" $G/lrot | grep -q .'
 
+# --- #18: no credential of any kind inside a task: hack/task-secret-scan.sh in a sh, a Claude Code and a Codex task ---
+# Its needles are every key the box got, KEY2 since the rotation, and the pieces of KEY1 and OKEY this gate's own grep
+# of a task looked for before (#364). In a CLI task the CLI's own tool runs the scan (the stand-in's GATE-SCAN tool
+# call), so the scan reads the CLI's processes and files too. While the needles are in ka's workspace it holds the
+# keys: they leave before ka's next task.
+install -m 0444 /tmp/kg/task-secret-scan.sh $WS/ka/.tss.sh &&
+  printf '%s\n' "$KEY1" "$KEY2" "$OKEY" "$GKEY" "$(printf %s "$KEY1" | cut -c14-40)" "$(printf %s "$OKEY" | cut -c10-40)" > $WS/ka/.tss-needles &&
+  chmod 0444 $WS/ka/.tss-needles
+cat > $WS/ka/scan.sh <<'S'
+tr '\0' '\n' < /proc/self/environ > /tmp/env0; tr '\0' '\n' < /proc/1/environ > /tmp/env1
+# podman starts taskrun with the placeholder; taskrun hands the CLI the task's canary in its place (#105)
+grep -x 'ANTHROPIC_API_KEY=agentbox-placeholder' /tmp/env1 >/dev/null || echo "no placeholder key"
+grep -Ex 'ANTHROPIC_API_KEY=sk-ant-api03-[A-Za-z0-9_-]{93}AA' /tmp/env0 >/dev/null || echo "no canary in the key slot"
+[ ! -e /run/credentials ] || echo "/run/credentials visible"
+sh /workspace/.tss.sh /workspace/.tss-needles > /workspace/.tss-sh 2>&1; echo "exit $?" >> /workspace/.tss-sh
+echo scanned
+S
+chown ag-ka:ag-ka $WS/ka/scan.sh; rm -f $WS/ka/.tss-sh $WS/ka/.tss-claude $WS/ka/.tss-codex
+echo "say hi GATE-SCAN" > $G/scanp
+# tss CLI: that task's scan ran to its end and found no needle in any form; its mounts are the task's own
+tss() { cat $WS/ka/.tss-$1 && [ "$(tail -1 $WS/ka/.tss-$1)" = "exit 0" ] &&
+  grep -q "^clean: [0-9]* mounts, each one the task.s own; 6 needle(s) in 9 forms each" $WS/ka/.tss-$1; }
+check "#18 no credential of any kind inside a task: the placeholder key, and the task's canary in its slot; no /run/credentials" '
+  task ka "sh /workspace/scan.sh" > $G/scan; cat $G/scan; [ "$(cat $G/scan)" = scanned ]'
+check "  ... and in that sh task hack/task-secret-scan.sh finds no key, raw or encoded, in any file the task can read or any process's environ or cmdline" 'tss sh'
+check "  ... nor in a Claude Code task (--cli claude), whose Bash tool runs it while claude runs; 0 rejections" '
+  cli ka claude < $G/scanp; T=$(cat $G/last); [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && tss claude'
+check "  ... nor in a Codex task (--cli codex), whose exec runs it while codex runs; 0 rejections" '
+  cli ka codex < $G/scanp; T=$(cat $G/last); [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && tss codex'
+rm -f $WS/ka/.tss.sh $WS/ka/.tss-needles
+
+# --- G:keys:realvendor: the real api.anthropic.com and api.openai.com, with the gate's fake keys (#336 A) ---
+# So far every dial of keys' went to the stand-in, through gate-dns' answers, the keysgate NAT table and the
+# allow_private4 tuple, and keys trusted the stand-in's CA. Now the vendors' names resolve as on any box, with none of
+# those, and keys starts again with the system's CAs: its flows reach only the addresses rootd puts in keys_dst4 and
+# keys_dst6, and each vendor refuses its fake key, which keys turns into its own 502.
+nft delete table ip keysgate; systemctl stop kg-dns.service
+rm -f /run/systemd/resolved.conf.d/90-keys-gate.conf $RS/agentbox-keys.service.d/50-gate.conf
+python3 -c "import sqlite3; c=sqlite3.connect('$DB'); c.execute(\"delete from set_elements where set_name = 'allow_private4' and element = '$KU . 10.0.2.2 . $UP_PORT'\"); c.commit()"
+systemctl daemon-reload; systemctl restart systemd-resolved.service; sleep 2; $B egress refill >/dev/null; systemctl restart agentbox-keys.service
+body oai '{"model":"gpt-5.5","input":"hi"}'
+cat > $WS/ka/real.sh <<'S'
+curl -s -o /tmp/b -D /tmp/h -w "%{http_code}\n" -H "x-api-key: agentbox-placeholder" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
+  -d @/workspace/hello.json http://127.0.0.1:8081/anthropic/v1/messages > /workspace/.real-a; cat /tmp/h /tmp/b >> /workspace/.real-a
+curl -s -o /tmp/b -D /tmp/h -w "%{http_code}\n" -H "Authorization: Bearer agentbox-placeholder" -H "content-type: application/json" \
+  -d @/workspace/oai.json http://127.0.0.1:8081/openai/v1/responses > /workspace/.real-o; cat /tmp/h /tmp/b >> /workspace/.real-o
+S
+chown ag-ka:ag-ka $WS/ka/real.sh; rm -f $WS/ka/.real-a $WS/ka/.real-o
+# own502 FILE: a curl's status, head and body: 502 KEYS_UPSTREAM{auth} in keys' own envelope, with keys' message only,
+# and no header but keys' and Date: no vendor byte
+own502() { python3 - "$1" <<'PY'
+import json, sys
+code, _, rest = open(sys.argv[1], encoding="latin1").read().partition("\n")
+head, _, body = rest.partition("\r\n\r\n")
+lines = head.split("\r\n")
+names = {l.split(":", 1)[0].lower() for l in lines[1:]}
+b = json.loads(body)
+a = b.get("agentbox", {})
+sys.exit(not (code == "502" and lines[0].split(" ")[1] == "502" and names <= {"agentbox-denial", "content-type", "x-should-retry", "content-length", "date"} and
+              set(b) == {"type", "error", "agentbox"} and set(b["error"]) == {"type", "message"} and a.get("code") == "KEYS_UPSTREAM" and a.get("what") == "auth" and
+              b["error"]["message"] == "agentbox KEYS_UPSTREAM: " + a.get("msg", "")))
+PY
+}
+# indst NAME: an A answer the box's resolver gives NAME now is in keys_dst4, at port 443
+indst() { resolvectl query -4 $1 | grep -oE "([0-9]{1,3}\.){3}[0-9]{1,3}" | while read -r a; do nft list set inet agentbox keys_dst4 | grep -qF "$a . 443" && echo in; done | grep -q in; }
+check "G:keys:realvendor no gate NAT table, DNS answer, allow_private4 tuple or CA is left; the vendors' names resolve to their own addresses" '
+  ! nft list tables | grep -qx "table ip keysgate" && ! nft list set inet agentbox allow_private4 | grep -qF "10.0.2.2 . $UP_PORT" &&
+  ! systemctl show -P Environment agentbox-keys.service | grep -q SSL_CERT_FILE && systemctl is-active -q agentbox-keys &&
+  for n in api.anthropic.com api.openai.com; do resolvectl query $n > $G/rv; cat $G/rv; grep -q "^$n: " $G/rv && ! grep -q "192\.88\.96\." $G/rv || exit 1; done'
+check "G:keys:realvendor a task's Anthropic and OpenAI requests reach the real vendors through keys_dst4 or keys_dst6; each vendor refuses the fake key, keys answers 502 KEYS_UPSTREAM{auth} with no vendor byte, and the keys drop counters stay at 0" '
+  task ka "sh /workspace/real.sh"; T=$(cat $G/last); cat $WS/ka/.real-a $WS/ka/.real-o; nft list set inet agentbox keys_dst4; nft list set inet agentbox keys_dst6
+  j=$(journalctl -b -u agentbox-keys -o cat | grep "task $T: ") && echo "$j" && echo "$j" | grep -q "anthropic /v1/messages: upstream 401: the key was refused" &&
+  echo "$j" | grep -q "openai /v1/responses: upstream 401: the key was refused" && own502 $WS/ka/.real-a && own502 $WS/ka/.real-o &&
+  indst api.anthropic.com && indst api.openai.com && echo "drops $(kdrops)" && [ "$(kdrops)" = 0 ]'
+
 # --- the box ---
 check "#18 the keys nft drop counters stayed at 0 through the run" 'echo "drops $D0 -> $(kdrops)"; [ "$D0" = 0 ] && [ "$(kdrops)" = 0 ]'
 # the counter can rise (#315): a lookup attempt as agentbox-keys, in the unit's sandbox, is one of its drops (§6.3)
 check "  ... and a lookup attempt by agentbox-keys, under its unit's InaccessiblePaths=, raises them" '
   ! systemd-run -q --wait --pipe --collect -p User=agentbox-keys -p "InaccessiblePaths=/run/systemd/resolve /run/dbus/system_bus_socket" getent ahosts nope.keys-gate.test &&
   echo "drops after the lookup attempt: $(kdrops)" && [ "$(kdrops)" -gt 0 ]'
-check "#108 #18 neither key appears in audit or journald" '! cat $A/seg-*.jsonl | grep -qF "$(printf %s "$KEY1" | cut -c14-50)" &&
-  ! cat $A/seg-*.jsonl | grep -qF "$(printf %s "$KEY2" | cut -c14-50)" && ! journalctl -b -o cat | grep -qF "$(printf %s "$KEY1" | cut -c14-50)" &&
-  ! journalctl -b -o cat | grep -qF "$(printf %s "$KEY2" | cut -c14-50)" && ! journalctl -b -o cat | grep -qF "$(printf %s "$OKEY" | cut -c10-40)" &&
-  ! cat $A/seg-*.jsonl | grep -qF "$(printf %s "$GKEY" | cut -c12-60)" && ! journalctl -b -o cat | grep -qF "$(printf %s "$GKEY" | cut -c12-60)"'
+(umask 077; kforms > $G/kf)
+check "#108 #18 no key the box got appears in audit or journald: no 24 of its characters in a row, and not the whole key in hex or base64 (#364)" '
+  [ "$(wc -l < $G/kf)" -gt 200 ] && ! cat $A/seg-*.jsonl | grep -qF -f $G/kf && ! journalctl -b -o cat | grep -qF -f $G/kf'
+rm -f $G/kf
 check "the audit chain verifies" '$B audit verify'
 check "no task is left live" '[ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ]'
 echo "fails=$fails"
@@ -733,7 +833,7 @@ EOF
     log "FAIL #18 the vendor got no Codex request with a reasoning item with content null, a phased message, or the sub-agent's task or answer (see $K/requests.jsonl)"
   fi
   reboot_vm
-  guest <<'EOF'
+  guest "$KFORMS" <<'EOF'
 fails=0
 check() { if (eval "$2") >/var/tmp/kg-out 2>&1; then echo "PASS $1"; else echo "FAIL $1"; sed 's/^/  | /' /var/tmp/kg-out | tail -40; fails=$((fails+1)); fi; }
 check "#108 after a reboot agentbox-keys loads the rotated key again, only for its own uid" '
@@ -742,8 +842,9 @@ check "#108 after a reboot agentbox-keys loads the rotated key again, only for i
 check "#108 after the reboot agentbox-git loads the fake GitHub token again, only for its own uid" '
   systemctl start agentbox-git && [ "$(runuser -u agentbox-git -- cat /run/credentials/agentbox-git.service/github-token)" = "$GKEY" ] &&
   ! runuser -u agentbox-keys -- cat /run/credentials/agentbox-git.service/github-token 2>/dev/null'
-check "#108 ... and the reboot's journal holds no key byte" '! journalctl -b -o cat | grep -qF "$(printf %s "$KEY2" | cut -c14-50)" &&
-  ! journalctl -b -o cat | grep -qF "$(printf %s "$GKEY" | cut -c12-60)"'
+kf=$(mktemp) && kforms > $kf
+check "#108 ... and the reboot's journal holds no key the box got, in any of kforms' forms" '[ "$(wc -l < $kf)" -gt 200 ] && ! journalctl -b -o cat | grep -qF -f $kf'
+rm -f $kf
 echo "fails=$fails"
 EOF
   ;;
