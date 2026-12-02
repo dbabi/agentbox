@@ -44,14 +44,19 @@ func cmdFW(args []string) error {
 // cmdFWCheck is fwcheck: every ExecStartPre=+ of a unit that needs the firewall, and agentbox-health.service with
 // --repair, which alerts and restarts agentbox-firewall.service (Requires= restarts rootd, the brokers and the agents),
 // then starts the units that an earlier failed load stopped. --repair also alerts on a resolve hook the box does not
-// expect (#297).
+// expect (#297). Until the first boot is done, --repair leaves ntfy's unit, which reconcile sets up, to ntfy's own
+// ExecStartPre=+ fwcheck, and starts no unit but the firewall: firstboot starts them once reconcile has run (#532).
 func cmdFWCheck(args []string) error {
 	fs := flag.NewFlagSet("fwcheck", flag.ContinueOnError)
 	repair := fs.Bool("repair", false, "on a mismatch or a failed agentbox-firewall.service: alert, restart it, start the units that need it, check again; alert on a resolve hook the box does not expect")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	bad, err := fwCheck()
+	booted := true // firstboot starts the health timer before reconcile, which writes ntfy's drop-in (#218, #532)
+	if _, serr := os.Stat(firstbootDone); *repair && serr != nil {
+		booted = false
+	}
+	bad, err := fwCheck(booted)
 	if *repair {
 		checkResolveHooks()
 		// a failed load stopped every unit that Requires= the firewall; a table that checks out would leave them down (#218)
@@ -79,14 +84,17 @@ func cmdFWCheck(args []string) error {
 	}
 	// The restart restarts only the units that run: start the ones an earlier failed load or start left down (#218).
 	// rootd first: its READY=1 waits for its refill, which ntfy's own fwcheck compares. Agents' user managers start
-	// with their next task or attach.
+	// with their next task or attach. On the first boot firstboot starts them, after reconcile.
 	for _, u := range [][]string{{"agentbox-rootd.service"}, {"agentbox-auditd.service", "agentboxd.service", "agentbox-keys.service", "ntfy.service"}} {
+		if !booted {
+			break
+		}
 		if out, err := systemctl(append([]string{"start"}, u...)...); err != nil {
 			return fmt.Errorf("fwcheck: start %s: %v: %s", strings.Join(u, " "), err, strings.TrimSpace(string(out)))
 		}
 	}
 	for i := 0; i < 15; i++ {
-		if bad, err = fwCheck(); err == nil && len(bad) == 0 {
+		if bad, err = fwCheck(booted); err == nil && len(bad) == 0 {
 			fmt.Fprintln(os.Stderr, "agentbox: firewall restored")
 			alertClear("firewall")
 			return nil
@@ -99,15 +107,21 @@ func cmdFWCheck(args []string) error {
 	return errors.New("fwcheck: still altered after the restart: " + strings.Join(bad, "; "))
 }
 
-// fwCheck is the table and set checks plus ntfy's: its unit and its running process are _ntfy, the uid the ruleset names.
-// A var, like systemctl, so tests can stand in for the box.
-var fwCheck = func() ([]string, error) {
+// fwCheck is the table and set checks, plus ntfy's with ntfyToo: its unit and its running process are _ntfy, the uid
+// the ruleset names. A var, like systemctl, so tests can stand in for the box.
+var fwCheck = func(ntfyToo bool) ([]string, error) {
 	bad, err := fw.Check(fw.RootdDB, time.Now())
+	if !ntfyToo {
+		return bad, err
+	}
 	if err := ntfy.CheckUser(); err != nil {
 		bad = append(bad, strings.TrimPrefix(err.Error(), "fwcheck: "))
 	}
 	return bad, err
 }
+
+// firstbootDone is the mark the seed's agentbox-firstboot writes last (internal/seed); a var for tests.
+var firstbootDone = "/var/lib/agentbox/.firstboot-done"
 
 var systemctl = func(args ...string) ([]byte, error) { return exec.Command("systemctl", args...).CombinedOutput() }
 
