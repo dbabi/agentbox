@@ -50,9 +50,9 @@ func QueueAlert(db *sql.DB, title, msg string) error {
 	return err
 }
 
-// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222), and the WRITER_DEL of an attach session that an earlier
-// rootd left (#210): these records never wait for auditd, so each waits here, in order, until auditd ACKs it, across
-// auditd and rootd restarts.
+// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222), and the WRITER_DEL of an attach session that rootd's
+// start or attach.rescan ended (#210): these records never wait for auditd, so each waits here, in order, until auditd
+// ACKs it, across auditd and rootd restarts.
 const auditOutboxSchema = `CREATE TABLE IF NOT EXISTS audit_outbox(id INTEGER PRIMARY KEY, rec TEXT NOT NULL CHECK(json_valid(rec)),
   queued_at INTEGER NOT NULL) STRICT;`
 

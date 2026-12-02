@@ -2031,7 +2031,7 @@ CREATE TABLE clock(id INTEGER PRIMARY KEY CHECK(id = 1), boot_id TEXT NOT NULL, 
 CREATE TABLE alert_outbox(id INTEGER PRIMARY KEY, title TEXT NOT NULL, msg TEXT NOT NULL, queued_at INTEGER NOT NULL) STRICT;  -- alerts ntfy has not taken yet; rootd deletes each one once ntfy answers 200 (§11)
 CREATE TABLE task_alerts(task TEXT NOT NULL, reason TEXT NOT NULL, sent_at INTEGER NOT NULL, held INTEGER NOT NULL,
                          PRIMARY KEY(task, reason)) STRICT;  -- a task's own alerts (a push with credential patterns, a canary hit): one an hour per (task, reason); held counts the rest since (§11)
-CREATE TABLE audit_outbox(id INTEGER PRIMARY KEY, rec TEXT NOT NULL CHECK(json_valid(rec)), queued_at INTEGER NOT NULL) STRICT;  -- task.stop's records, and the WRITER_DEL of an attach session an earlier rootd left, that auditd has not ACKed yet, sent oldest first; at most 1024, but a WRITER_DEL always goes in (§4.2, §9)
+CREATE TABLE audit_outbox(id INTEGER PRIMARY KEY, rec TEXT NOT NULL CHECK(json_valid(rec)), queued_at INTEGER NOT NULL) STRICT;  -- task.stop's records, and the WRITER_DEL of an attach session that rootd's start or attach.rescan ended, that auditd has not ACKed yet, sent oldest first; at most 1024, but a WRITER_DEL always goes in (§4.2, §9)
 -- taint.db (auditd, synchronous=FULL)
 -- subject: 'task:<id>' | 'session:<id>' | 'workspace:<agent>#<N>' | 'ref:<repo>:<ref>' | 'snap:<id>' | 'fact:<id>'
 -- content_id: for workspace: the clean-baseline snapshot; for ref: the cleared OID; for fact: the cleared body hash
