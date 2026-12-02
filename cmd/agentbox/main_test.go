@@ -250,11 +250,14 @@ func TestOSArgs(t *testing.T) {
 // --no-reboot), the committed generation still gets its checks: the ALERT, then the grub.cfg repair. Only the booted
 // trial commits, and only once healthy.
 func TestOSHealth(t *testing.T) {
-	saved, marks, sock, tok, db := healthBox, alertDir, alertSock, alertToken, alertDB
-	defer func() { healthBox, alertDir, alertSock, alertToken, alertDB = saved, marks, sock, tok, db }()
+	saved, marks, sock, tok, db, psi := healthBox, alertDir, alertSock, alertToken, alertDB, memPressure
+	defer func() {
+		healthBox, alertDir, alertSock, alertToken, alertDB, memPressure = saved, marks, sock, tok, db, psi
+	}()
 	dir := t.TempDir()
 	// ntfy is not there, so rootd.db's outbox takes each alert, and the condition's mark shows it went out
 	alertSock, alertToken, alertDB = filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token"), filepath.Join(dir, "rootd.db")
+	memPressure = filepath.Join(dir, "memory") // none: not the host's
 	const k = "7.0.0-44-generic"
 	trial := &gens.Pending{Gen: "gen-3", Kernel: k, Entry: gens.Entry("gen-3", k)}
 	rofs := &fs.PathError{Op: "mkdir", Path: "/var/lib/agentbox/os", Err: syscall.EROFS}
@@ -296,6 +299,47 @@ func TestOSHealth(t *testing.T) {
 		}
 		if got := strings.Join(steps, " "); !errors.Is(err, tc.err) || got != tc.want {
 			t.Errorf("%s: %v, steps %q; want %v, %q", tc.name, err, got, tc.err, tc.want)
+		}
+	}
+}
+
+// #218 R222: os health alerts once while PSI's full avg60 in /proc/pressure/memory, the share of the last minute in
+// which every running task waited for memory, is 10% or more, also on a run that another os command's lock skips. It
+// sends no more while the share stays at 5% or more, and ends the condition below 5%, so the next rise alerts again.
+// The some line counts for nothing, and a file with no full line alerts nothing.
+func TestOSHealthMemoryPressure(t *testing.T) {
+	saved, marks, sock, tok, db, psi := healthBox, alertDir, alertSock, alertToken, alertDB, memPressure
+	defer func() {
+		healthBox, alertDir, alertSock, alertToken, alertDB, memPressure = saved, marks, sock, tok, db, psi
+	}()
+	dir := t.TempDir()
+	// ntfy is not there, so rootd.db's outbox takes each alert
+	alertSock, alertToken, alertDB = filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token"), filepath.Join(dir, "rootd.db")
+	alertDir, memPressure = filepath.Join(dir, "alerts"), filepath.Join(dir, "memory")
+	healthBox.lock = func(bool) (func(), error) { return nil, gens.ErrLocked }
+	for _, s := range []struct {
+		full string // full avg60; "" for no full line
+		want int    // memory alerts queued so far
+	}{{"0.00", 0}, {"9.99", 0}, {"10.00", 1}, {"57.31", 1}, {"5.00", 1}, {"4.99", 1}, {"12.50", 2}, {"", 2}} {
+		body := "some avg10=80.00 avg60=80.00 avg300=80.00 total=912\n"
+		if s.full != "" {
+			body += "full avg10=0.00 avg60=" + s.full + " avg300=0.00 total=307\n"
+		}
+		if err := os.WriteFile(memPressure, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := osHealth(); err != nil {
+			t.Fatalf("full avg60 %q: %v", s.full, err)
+		}
+		d, err := rootd.OpenDB(alertDB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		err = d.QueryRow(`SELECT count(*) FROM alert_outbox WHERE title = 'agentbox: memory'`).Scan(&n)
+		d.Close()
+		if err != nil || n != s.want {
+			t.Fatalf("full avg60 %q: %d memory alerts (%v), want %d", s.full, n, err, s.want)
 		}
 	}
 }

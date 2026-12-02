@@ -6,7 +6,11 @@
 # checks   `agentbox agent add` over rootd-admin.sock makes ag-<name> with uid/gid 70000+N, nologin and a root-owned
 #          empty home; its 65536-wide sub-id block at 0x70000000+N*65536 in /etc/subuid and /etc/subgid; root-owned
 #          XDG dirs with storage.conf; the user@ drop-in (Requires= and After= firewall, reconcile, rootd; the XDG env;
-#          ExecStartPre=+fwcheck), the slice drop-in, linger and a running user manager; workspace, storage and
+#          ExecStartPre=+fwcheck), the slice drop-in, linger and a running user manager. The slice holds an equal part
+#          of 75% of RAM for each active agent (MemoryMax=, no swap, no MemoryHigh=), in the unit and its cgroup; the next
+#          agent's add shrinks a running slice's part at once, its removal gives it back, and the parts never sum past
+#          75% (#218). os health alerts once while PSI's full avg60 says 10% (a PSI file bound in its own mount
+#          namespace), and the real one, under 5%, ends the condition (#218). Workspace, storage and
 #          session-home subvolumes owned by the agent in qgroup 1/N under 2/0 with the requested limit. An agent at its quota gets
 #          EDQUOT, also in its storage, while system state keeps writing and 2/0's limit still leaves the reserve. With drop_subtree_threshold 1
 #          a snapshot delete makes qgroups inconsistent: rootd freezes the agent's slice, refuses file.write through the
@@ -67,6 +71,12 @@ st() { grep "^$1:" /etc/subuid; }
 sg() { grep "^$1:" /etc/subgid; }
 taint() { python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:$M/audit/taint.db?mode=ro\", uri=True); r=c.execute(\"select tainted from taint where subject=?\", (sys.argv[1],)).fetchone(); print(r[0] if r else \"\")" "$1"; }
 users() { getent passwd | awk -F: "\$3 >= 70000 && \$3 < 71000 {print \$1, \$3}" | sort; }
+# mem UID: user-UID.slice has what each of the n active agents gets (#218): MemoryMax an equal part of 75% of RAM, as
+# systemd scales a percentage (whole pages, rounded down), no swap and no MemoryHigh; so does its cgroup, once it runs
+mem() { n=$(users | wc -l) P=$(getconf _PHYS_PAGES) S=$(getconf PAGESIZE); m=$((P * (7500 / n) / 10000 * S)) c=/sys/fs/cgroup/user.slice/user-$1.slice
+  echo "$n active agents: want MemoryMax $m"; systemctl show -p MemoryMax -p MemorySwapMax -p MemoryHigh user-$1.slice
+  [ "$(systemctl show -P MemoryMax user-$1.slice)" = $m ] && [ "$(systemctl show -P MemorySwapMax user-$1.slice)" = 0 ] &&
+  [ "$(systemctl show -P MemoryHigh user-$1.slice)" = infinity ] && { [ ! -e $c ] || [ "$(cat $c/memory.max $c/memory.swap.max $c/memory.high | tr "\n" " ")" = "$m 0 max " ]; }; }
 failed() { systemctl --failed --no-legend --plain | while read -r u _; do echo "failed unit $u:"; journalctl -b -u "$u" -o short-precise --no-pager | tail -n 40; done; }
 S=$(( $(stat -f -c %b $M) * $(stat -f -c %S $M) )); R=$((S / 10)); [ $R -ge 4294967296 ] || R=4294967296
 # leaves: the 2/0 limit leaves the reserve R free: at most its bound (free space + what 2/0 references - R), and
@@ -96,8 +106,21 @@ check "  ... root-owned XDG_CONFIG_HOME and XDG_DATA_HOME the agent can read, st
 check "  ... user@$UA: Requires= and After= firewall, reconcile and rootd; the XDG env; ExecStartPre=+fwcheck" 'u=user@$UA.service &&
   for p in Requires After; do for d in agentbox-firewall agentbox-reconcile agentbox-rootd; do systemctl show -P $p $u | grep -qw $d.service || exit 1; done; done &&
   systemctl show -P Environment $u | grep -q "XDG_CONFIG_HOME=$M/control/xdg/$QA/config" && systemctl show -P ExecStartPre $u | grep -q "agentbox fwcheck"'
-check "  ... slice drop-in: MemoryMax 8G, TasksMax 4096" '[ "$(systemctl show -P MemoryMax user-$UA.slice)" = 8589934592 ] && [ "$(systemctl show -P TasksMax user-$UA.slice)" = 4096 ]'
+check "  ... slice drop-in: MemoryMax an equal part of 75% of RAM for each active agent, no swap, no MemoryHigh; TasksMax 4096 (#218)" 'mem $UA &&
+  [ "$(systemctl show -P TasksMax user-$UA.slice)" = 4096 ]'
 check "  ... linger on, and its user manager runs" '[ "$(loginctl show-user ag-$QA -P Linger)" = yes ] && for i in $(seq 30); do systemctl is-active -q user@$UA.service && exit 0; sleep 1; done; exit 1'
+check "  ... its running slice's cgroup has those limits" '[ -e /sys/fs/cgroup/user.slice/user-$UA.slice/memory.max ] && mem $UA'
+# #218: os health alerts on memory pressure. The health timer stops meanwhile, and the runs here read a PSI file that
+# says 10%, bound over /proc/pressure/memory in their own mount namespace
+systemctl stop agentbox-health.timer; for i in $(seq 60); do systemctl is-active -q agentbox-health.service || break; sleep 1; done
+printf 'some avg10=0.00 avg60=12.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=10.00 avg300=0.00 total=1\n' > /run/gate-psi
+psi() { unshare -m sh -c "mount --bind /run/gate-psi /proc/pressure/memory && exec $A os health" 2>&1; }
+check "os health with full avg60 at 10% in /proc/pressure/memory: one memory alert, sent or queued for rootd, also over two runs (#218)" '
+  rm -f /run/agentbox-alerts/memory && psi > /run/oh1; psi > /run/oh2; cat /run/oh1 /run/oh2;
+  grep -q "ALERT: memory pressure: every running task waited for memory 10.00% of the last minute" /run/oh1 &&
+  [ "$(cat /run/oh1 /run/oh2 | grep -c "the box is short of memory")" = 1 ] && [ -e /run/agentbox-alerts/memory ]'
+check "  ... the real file, under 5% on this idle box, ends the condition" 'cat /proc/pressure/memory; $A os health 2>&1; [ ! -e /run/agentbox-alerts/memory ]'
+systemctl start agentbox-health.timer; rm -f /run/gate-psi
 W=$D/workspaces/$QA ST=$D/agents/$QA/storage SH=$D/agents/$QA/session-home
 check "  ... workspace, storage and session-home: subvolumes owned by ag-$QA, 0700, in qgroup 1/$NA" 'for p in $W $ST $SH; do
   [ "$(stat -c "%i %u %a" $p)" = "256 $UA 700" ] && qg "$(qid $p)" parents | tr , "\n" | grep -qx 1/$NA || exit 1; done'
@@ -143,6 +166,9 @@ echo 3 > $Q/drop_subtree_threshold && btrfs subvolume delete $D/qg-gate >/dev/nu
 check "  ... threshold back to 3, the test subvolume gone, qgroups still consistent" '[ "$(cat $Q/drop_subtree_threshold)" = 3 ] && [ "$(cat $Q/inconsistent)" = 0 ]'
 check "agent add $QB: the next N" 'ag add --name $QB && [ "$(f n)" = $((NA + 1)) ]'
 NB=$(f n); UB=$((70000 + NB)); BB=$((0x70000000 + NB * 65536))
+check "  ... one more active agent: $QA's running slice gets its smaller part at once, and all the parts together stay within 75% of RAM (#218)" '
+  mem $UA && mem $UB && t=0 && for u in $(users | cut -d" " -f2); do t=$((t + $(systemctl show -P MemoryMax user-$u.slice))); done &&
+  echo "together $t" && [ $t -le $(( $(getconf _PHYS_PAGES) * 7500 / 10000 * $(getconf PAGESIZE) )) ]'
 # #363: $QB's own list and go.private patterns, and a repo dir in git/, which agentbox-git owns
 EG=$M/control/egress GD=$M/git
 install -d -m 0755 $EG # rootd makes it at the first egress edit, and this box has had none
@@ -153,6 +179,7 @@ check "agent remove $QB (the newest): ok, retired" 'ag remove --name $QB && [ "$
 check "  ... ag-$QB, its group, sub-ids, linger, drop-ins and processes are gone" '! getent passwd ag-$QB && ! getent group ag-$QB &&
   ! grep -q "^ag-$QB:" /etc/subuid /etc/subgid && [ ! -e /var/lib/systemd/linger/ag-$QB ] && [ ! -e /etc/systemd/system/user@$UB.service.d ] &&
   ! systemctl is-active -q user@$UB.service && ! pgrep -U $UB'
+check "  ... and $QA's running slice gets its larger part back (#218)" 'mem $UA'
 check "  ... its subvolumes moved to data/archive/agent-$NB, still in 1/$NB under 2/0" 'a=$D/archive/agent-$NB &&
   [ "$(stat -c "%i %u" $a/workspace $a/agent/storage $a/agent/session-home)" = "$(printf "256 $UB\n256 $UB\n256 $UB")" ] && [ ! -e $D/workspaces/$QB ] && [ ! -e $D/agents/$QB ] &&
   qg "$(qid $a/workspace)" parents | tr , "\n" | grep -qx 1/$NB && qg 1/$NB parents | tr , "\n" | grep -qx 2/0 && [ ! -e $M/control/xdg/$QB ]'

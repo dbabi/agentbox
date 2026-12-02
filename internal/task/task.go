@@ -75,14 +75,15 @@ type Spec struct {
 
 // Argv is rootd's one launch per task (Appendix C): one systemd-run over the agent's user bus, which opens the task's
 // one login session. --cgroups=split with Delegate=yes keeps conmon and the payload inside the unit, so unit stop,
-// RuntimeMaxSec and cgroup.kill reach every process of the task.
+// RuntimeMaxSec and cgroup.kill reach every process of the task. So does an OOM kill, with OOMPolicy=kill
+// (memory.oom.group; Delegate=yes makes the default continue), and the whole task's end frees its tmpfs (#218).
 func Argv(s Spec) []string {
 	sec := int64(s.Runtime / time.Second)
 	if sec < 1 {
 		sec = 1
 	}
 	a := []string{"systemd-run", "--user", "-M", "ag-" + s.Agent + "@", "--unit=" + Unit(s.Task), "--collect", "--quiet",
-		"-p", "Delegate=yes", "-p", "KillMode=mixed", "-p", "TimeoutStopSec=" + strconv.Itoa(int(StopTimeout/time.Second)),
+		"-p", "Delegate=yes", "-p", "KillMode=mixed", "-p", "OOMPolicy=kill", "-p", "TimeoutStopSec=" + strconv.Itoa(int(StopTimeout/time.Second)),
 		"-p", "RuntimeMaxSec=" + strconv.FormatInt(sec, 10),
 		"-p", "ExecStopPost=-" + Podman + " rm -f -i -t 0 " + Container(s.Task),
 		Podman, "run", "--cgroups=split", "--rm", "--name", Container(s.Task), "--network=none", "--userns=keep-id",

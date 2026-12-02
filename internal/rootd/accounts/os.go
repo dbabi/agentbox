@@ -58,15 +58,22 @@ ExecStartPre=+` + agentboxBin + ` fwcheck
 `
 }
 
-// SliceDropIn is Appendix C's per-agent slice limits.
-const SliceDropIn = `# Written by agentbox (ARCHITECTURE.md Appendix C).
+// SliceDropIn is Appendix C's slice limits of each of n active agents (#218). The agents share 75% of RAM in equal
+// parts, so no agent's tasks can take the box into a global OOM or take another agent's part. systemd reads a
+// percentage of MemoryMax= as a share of physical RAM. No swap, so the part bounds all the slice holds, and no
+// MemoryHigh=: with no swap it would throttle a task past it, which then stalls until its deadline, instead of letting
+// the OOM killer end it.
+func SliceDropIn(n int) string {
+	p := 7500 / n // ‱ of RAM, the two decimals systemd takes
+	return fmt.Sprintf(`# Written by agentbox (ARCHITECTURE.md Appendix C). Active agents: %d, each with an equal part of 75%% of RAM and no swap.
 [Slice]
 CPUWeight=100
-MemoryHigh=6G
-MemoryMax=8G
+MemoryMax=%d.%02d%%
+MemorySwapMax=0
 TasksMax=4096
 IOWeight=100
-`
+`, n, p/100, p%100)
+}
 
 func run(name string, args ...string) error {
 	_, err := quota.Run(name, args...)
@@ -261,8 +268,12 @@ func Reconcile(db *sql.DB, live bool) error {
 	}
 	reload := false
 	active := map[string]bool{}
+	agents := 0
 	for _, a := range all {
 		active[a.Name] = active[a.Name] || a.Active
+		if a.Active {
+			agents++
+		}
 	}
 	var archived []string
 	for _, a := range all {
@@ -314,7 +325,8 @@ func Reconcile(db *sql.DB, live bool) error {
 		if err := ensureUser(a); err != nil {
 			return err
 		}
-		for _, f := range [][2]string{{a.userDropIn(), a.UserDropIn()}, {a.sliceDropIn(), SliceDropIn}} {
+		// an add or a removal changes every agent's part: daemon-reload applies it to the running slices
+		for _, f := range [][2]string{{a.userDropIn(), a.UserDropIn()}, {a.sliceDropIn(), SliceDropIn(agents)}} {
 			ch, err := writeChanged(f[0], f[1])
 			if err != nil {
 				return err

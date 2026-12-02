@@ -291,6 +291,10 @@ Each service runs as its own Linux user, with only the access it needs.
   In the design, each app is a user `app-<name>` with uid `71000+M` (milestone 7).
 - rootd allocates N from its `ids` table and never reuses it, so a removed agent's uid and sub-id range never come back.
 - Each agent gets its own 65536-wide sub-uid range, its own disk quota (a btrfs qgroup) and its own CPU, memory and IO limits.
+- The agents share 75% of the box's RAM in equal parts, with no swap. With two agents, each can hold 37.5%.
+  A task that goes past its agent's part is killed whole, which frees its tmpfs, and other agents' tasks run on.
+  Adding an agent shrinks every agent's part at once, so a task already past its new part is killed.
+  `agentbox os health` alerts when the box itself runs short of memory.
 - Its workspace, its podman storage and its session-home are subvolumes inside that quota.
 - If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent, the proxy and the git service.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.

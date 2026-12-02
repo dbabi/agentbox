@@ -24,7 +24,8 @@ import (
 )
 
 // The launch is Appendix C's: one systemd-run over the agent's user bus, --cgroups=split with Delegate=yes, no network,
-// the task seccomp profile, a tmpfs HOME and only the task's own dirs.
+// the task seccomp profile, a tmpfs HOME and only the task's own dirs. OOMPolicy=kill: an OOM kill ends the whole unit,
+// which frees its tmpfs; with Delegate=yes systemd's default is continue (#218 R222).
 func TestArgv(t *testing.T) {
 	id := "task_01JD000000000000000000000Z"
 	a := Argv(Spec{Task: id, Agent: "claude", UID: 70001, GID: 70001, Runtime: 7200 * time.Second, Deadline: time.UnixMilli(1_800_000_000_000),
@@ -34,7 +35,7 @@ func TestArgv(t *testing.T) {
 	s := strings.Join(a, " ")
 	for _, want := range []string{
 		"systemd-run --user -M ag-claude@ --unit=agentbox-task-" + id + ".service --collect",
-		"-p Delegate=yes -p KillMode=mixed -p TimeoutStopSec=15 -p RuntimeMaxSec=7200",
+		"-p Delegate=yes -p KillMode=mixed -p OOMPolicy=kill -p TimeoutStopSec=15 -p RuntimeMaxSec=7200",
 		"-p ExecStopPost=-/usr/bin/podman rm -f -i -t 0 task-" + id + " /usr/bin/podman run --cgroups=split --rm --name task-" + id,
 		"--network=none --userns=keep-id --user=70001:70001 --security-opt=no-new-privileges --cap-drop=all --security-opt=seccomp=/var/lib/agentbox/control/seccomp-task.json",
 		"--read-only --tmpfs /tmp:rw,size=2g --mount type=tmpfs,destination=/home/agent,tmpfs-size=4g,tmpfs-mode=0700,U=true --pids-limit=4096 --log-driver=none",

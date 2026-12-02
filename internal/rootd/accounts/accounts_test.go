@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -205,5 +207,33 @@ func TestDropIns(t *testing.T) {
 	}
 	if c := a.StorageConf(); c != "[storage]\ndriver = \"overlay\"\ngraphroot = \"/var/lib/agentbox/data/agents/claude/storage\"\nrunroot = \"/run/user/70001/containers\"\n" {
 		t.Errorf("storage.conf:\n%s", c)
+	}
+}
+
+// #218 R222: each of n active agents' slices gets 1/n of 75% of RAM as MemoryMax= and no swap, so the agents together
+// never hold more than 75% of RAM, however many there are. systemd reads a percentage of MemoryMax= as a share of
+// physical RAM, with at most two decimals. No MemoryHigh=: with no swap it would throttle a task past it instead of
+// letting the OOM killer end it.
+func TestSliceDropIn(t *testing.T) {
+	for _, tc := range []struct {
+		n   int
+		max string
+	}{{1, "75.00%"}, {2, "37.50%"}, {3, "25.00%"}, {8, "9.37%"}, {MaxN, "0.07%"}} {
+		want := "\n[Slice]\nCPUWeight=100\nMemoryMax=" + tc.max + "\nMemorySwapMax=0\nTasksMax=4096\nIOWeight=100\n"
+		if d := SliceDropIn(tc.n); !strings.HasPrefix(d, "# Written by agentbox") || !strings.HasSuffix(d, want) || strings.Count(d, "\n") != 7 {
+			t.Errorf("%d agents: slice drop-in\n%s\nwant a comment line, then%s", tc.n, d, want)
+		}
+	}
+	pc := regexp.MustCompile(`(?m)^MemoryMax=([0-9]+)\.([0-9]{2})%$`)
+	for n := 1; n <= MaxN; n++ {
+		m := pc.FindStringSubmatch(SliceDropIn(n))
+		if m == nil {
+			t.Fatalf("%d agents: no MemoryMax= in percent with two decimals", n)
+		}
+		a, _ := strconv.Atoi(m[1])
+		b, _ := strconv.Atoi(m[2])
+		if v := a*100 + b; v <= 0 || n*v > 7500 {
+			t.Fatalf("%d agents: MemoryMax=%d‱ each, %d‱ together", n, v, n*v)
+		}
 	}
 }
