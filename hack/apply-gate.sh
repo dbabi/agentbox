@@ -206,10 +206,13 @@ u=\$(id -u ag-pc) i=0
 until systemctl is-active -q user@\$u.service; do i=\$((i + 1)); [ \$i -lt 50 ] || exit 1; sleep 0.2; done
 EOF
 }
-# pc_task: one sh task of agent pc, run to completion; its start snapshots the workspace, then prunes past the newest 5
+# pc_task: one sh task of agent pc, run to completion; its start snapshots the workspace, then prunes past the newest 5.
+# It waits out a quota fence first: Linux can mark qgroups inconsistent once it has dropped the generations an apply
+# pruned, and rootd then refuses writing ops, task.new among them, until its rescan ends (#209)
 pc_task() { root >>"$LOG" 2>&1 <<EOF
 set -e
-echo 'date +%s%N >> /workspace/pc.log' | $A task new --agent pc --cli sh --deadline 2m > /tmp/pc-new
+i=0; until $A quota check | grep -q '"fenced":false'; do i=\$((i + 1)); [ \$i -lt 300 ] || exit 1; sleep 1; done
+echo 'date +%s%N >> /workspace/pc.log' | $A task new --agent pc --cli sh --deadline 2m > /tmp/pc-new || { cat /tmp/pc-new; exit 1; }
 cat /tmp/pc-new
 t=\$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' /tmp/pc-new); [ -n "\$t" ]
 i=0
@@ -220,15 +223,17 @@ sys.exit(0 if r == ["completed"] else 2 if r and r[0] else 1)' "\$t"; do
 done
 EOF
 }
-# pc_snaps N: rootd.db has N task-start rows for agent pc, and its snapshots dir holds those N subvolumes
+# pc_snaps TASKS SNAPS: rootd.db has at least TASKS tasks of agent pc (exactly that many on a fresh box) and SNAPS
+# task-start snapshot rows, and its snapshots dir holds those SNAPS subvolumes
 pc_snaps() { root <<EOF
-python3 - $1 <<'P'
+python3 - $1 $2 <<'P'
 import glob, sqlite3, sys
 db = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True)
+tasks = db.execute("SELECT count(*) FROM task_registry WHERE agent = 'pc'").fetchone()[0]
 rows = {i for (i,) in db.execute("SELECT id FROM workspace_snapshots WHERE agent = 'pc' AND kind = 'task-start'")}
 subs = {p.split("/")[-1] for p in glob.glob("/var/lib/agentbox/data/agents/pc/snapshots/snap_*")}
-print("agent pc: %d task-start rows, %d snapshot subvolumes" % (len(rows), len(subs)))
-sys.exit(not (len(rows) == int(sys.argv[1]) and rows == subs))
+print("agent pc: %d tasks, %d task-start rows, %d snapshot subvolumes" % (tasks, len(rows), len(subs)))
+sys.exit(not (tasks >= int(sys.argv[1]) and len(rows) == int(sys.argv[2]) and rows == subs))
 P
 EOF
 }
@@ -536,7 +541,7 @@ sc_cuts() {
   check "after the cuts: at most three generations (boot dirs and subvolumes)" '[ "$(echo "ls -d /bootpart/agentbox/gens/gen-[1-9]* | wc -l" | root)" -le 3 ] && [ "$(echo "btrfs subvolume list / | grep -cx \".* path @gen-[1-9][0-9]*\"" | root)" -le 3 ]'
   # agent pc's first 5 tasks run before the log, so that each logged task start also prunes (KeepTaskStart is 5)
   pc_cli || die "agent pc: could not set up sh tasks"
-  check "agent pc: added, and its first 5 tasks complete, each start snapshotting the workspace" 'pc_add && for i in 1 2 3 4 5; do pc_task || exit 1; done && pc_snaps 5'
+  check "agent pc: added, and its first 5 tasks complete, each start snapshotting the workspace" 'pc_add && for i in 1 2 3 4 5; do pc_task || exit 1; done && pc_snaps 5 5'
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
   hack/powercut.sh log boot >>"$LOG" 2>&1 &
@@ -560,7 +565,7 @@ sc_cuts() {
   # agent pc's 6th and 7th tasks, logged: each start takes a task-start snapshot, then prune deletes the oldest past 5
   pc_cli || die "agent pc: could not set up sh tasks"
   W3=$(hack/powercut.sh at)
-  check "logged tasks: agent pc's 6th and 7th tasks complete, and 5 task-start snapshots are left, each with its row" 'pc_task && pc_task && pc_snaps 5'
+  check "logged tasks: agent pc's 6th and 7th tasks complete, and prune left 5 task-start snapshots, each with its row" 'pc_task && pc_task && pc_snaps 7 5'
   W4=$(hack/powercut.sh at)
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
