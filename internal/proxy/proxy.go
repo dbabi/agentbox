@@ -50,13 +50,15 @@ type Server struct {
 	}
 
 	mu      sync.Mutex
-	tunnels map[net.Conn]tunnelOf // each open tunnel's task end, for Recheck
+	tunnels map[net.Conn]tunnelOf // each open tunnel's task end, for Recheck and Revoke
 }
 
-// tunnelOf is what Recheck needs of an open tunnel: its task, the task's agent and the CONNECT's entry.
+// tunnelOf is what Recheck and Revoke need of an open tunnel: its task, the task's agent, the CONNECT's entry and its
+// upstream connection.
 type tunnelOf struct {
 	task, agent string
 	e           resolve.Entry
+	up          net.Conn
 }
 
 // MaxConns is how many connections, so tunnels, one task's proxy.sock serves at once. §2.1's 8 for a per-task socket
@@ -140,7 +142,7 @@ func (s *Server) Serve(task, agent string, c net.Conn) {
 	if s.tunnels == nil {
 		s.tunnels = map[net.Conn]tunnelOf{}
 	}
-	s.tunnels[c] = tunnelOf{task, agent, e}
+	s.tunnels[c] = tunnelOf{task, agent, e, up}
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.tunnels, c); s.mu.Unlock() }()
 	if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
@@ -180,9 +182,28 @@ func (s *Server) Recheck() {
 	for c, t := range s.tunnels {
 		if !l.Allowed("proxy", t.agent, t.e) {
 			log.Printf("task %s CONNECT %s: agent %s's lists no longer allow it: the tunnel closes", t.task, t.e, t.agent)
-			c.Close()
+			s.cut(c, t)
 		}
 	}
+}
+
+// Revoke closes each of task's tunnels, at its revoke: the gate closes only the task's ends.
+func (s *Server) Revoke(task string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c, t := range s.tunnels {
+		if t.task == task {
+			s.cut(c, t)
+		}
+	}
+}
+
+// cut closes both ends of tunnel c and drops it from the table, under s.mu. A tunnel whose task end half-closed reads
+// only its upstream, so closing the task's end alone leaves it open while the upstream stays silent (#525).
+func (s *Server) cut(c net.Conn, t tunnelOf) {
+	c.Close()
+	t.up.Close()
+	delete(s.tunnels, c)
 }
 
 // check is §6.2 step 1, before any rootd call: the CONNECT target canonicalized, the LLM vendor list, an attach

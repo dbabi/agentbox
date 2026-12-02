@@ -544,6 +544,71 @@ func TestTunnelEndsWithTask(t *testing.T) {
 	}
 }
 
+// #525: a tunnel whose task end half-closed reads only its upstream, so closing the task's end alone never ends it.
+// Recheck, once the agent's list drops the entry, and a revoke close both ends: the tunnel's Serve returns and leaves
+// the table, though its upstream stays open and silent.
+func TestHalfClosedTunnelEnds(t *testing.T) {
+	for _, end := range []string{"recheck", "revoke"} {
+		t.Run(end, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			eof, hold := make(chan struct{}), make(chan struct{})
+			defer close(hold)
+			go func() {
+				u, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer u.Close()
+				io.WriteString(u, "hello\n")
+				io.Copy(io.Discard, u) // to the task's half-close; then it stays open and says nothing
+				close(eof)
+				<-hold
+			}()
+			r := newRig(t, map[string]string{"ga.list": "registry.example.com:443\n", "gb.list": "registry.example.com:443\n"})
+			r.dial.set(func(resolve.Entry) (net.Conn, error) { return net.Dial("tcp", ln.Addr().String()) })
+			c, s := pair(t)
+			done := make(chan struct{})
+			go func() { r.s.Serve(tid, "ga", s); close(done) }()
+			io.WriteString(c, connect("registry.example.com:443"))
+			br := bufio.NewReader(c)
+			if resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"}); err != nil || resp.StatusCode != 200 {
+				t.Fatalf("CONNECT: %v %v", resp, err)
+			}
+			if l, err := br.ReadString('\n'); l != "hello\n" {
+				t.Fatalf("upstream's first bytes: %q %v", l, err)
+			}
+			c.(*net.TCPConn).CloseWrite() // the task has sent all it will, as taskrun's forwarder does when its client has
+			select {
+			case <-eof:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the half-close never reached the upstream")
+			}
+			if end == "recheck" { // gb's list still names it, so rootd cuts none of its flows
+				os.WriteFile(filepath.Join(r.s.Egress, "ga.list"), []byte("other.example.com:443\n"), 0o644)
+				r.s.Recheck()
+			} else {
+				s.Close() // the gate's revoke closes the task's end, then runs agentbox-proxy's Revoked hook
+				r.s.Revoke(tid)
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("after the %s the tunnel's Serve still runs: its upstream connection stays open", end)
+			}
+			r.s.mu.Lock()
+			n := len(r.s.tunnels)
+			r.s.mu.Unlock()
+			if n != 0 {
+				t.Fatalf("after the %s %d tunnels are in the table", end, n)
+			}
+		})
+	}
+}
+
 // A tunnel lasts only while its agent's lists allow its entry (#365). rootd's refill cuts an entry's flows only once no
 // list names it, so Recheck closes the tunnel of an agent whose list dropped an entry that another agent's list still
 // names, and keeps the other agent's; a list that doesn't load allows nothing, as at CONNECT.
