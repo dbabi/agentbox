@@ -34,6 +34,7 @@ const KeepTaskStart = 5
 type Btrfs interface {
 	// Snapshot snapshots subvolume src at dst, in qgroup q.
 	Snapshot(src, dst, q string, readOnly bool) error
+	// Delete deletes subvolume subvol, durably once it returns; a missing subvol is an os.ErrNotExist error.
 	Delete(subvol string) error
 	// Exchange swaps two paths in one step (renameat2 RENAME_EXCHANGE).
 	Exchange(a, b string) error
@@ -51,7 +52,12 @@ func (btrfsCmd) Snapshot(src, dst, q string, ro bool) error {
 }
 
 func (btrfsCmd) Delete(p string) error {
-	_, err := quota.Run("btrfs", "subvolume", "delete", p)
+	if _, err := os.Lstat(p); err != nil {
+		return err // btrfs fails on a missing path, which prune and a failed snapshot's cleanup take as deleted
+	}
+	// by default btrfs commits the delete up to 30 s later, and a power cut before that brings the subvolume back,
+	// after the caller deleted its row (#222)
+	_, err := quota.Run("btrfs", "subvolume", "delete", "--commit-after", p)
 	return err
 }
 
@@ -74,13 +80,19 @@ func (t *tasks) wsTaint(holder, ws string) (taintSubject, error) {
 // snapshot takes a read-only snapshot of acct's workspace into its qgroup 1/N and records it (§5.3 Snapshots carry
 // taint). It refuses NESTED_SUBVOLUME first (§4.1): a nested subvolume would be an empty dir in the snapshot. The
 // INTENT binds the workspace epoch, so it is ACKed only if the taint is unchanged; snap:<id> then gets the taint the
-// workspace had before or after the snapshot. Only a snapshot whose TAINT, row and RESULT all went through is kept, so
-// undo never restores one with a wrong label. holder is a task whose auditd view holds the workspace.
+// workspace had before or after the snapshot. The row is written only once that TAINT went through, so undo never
+// restores a snapshot with a wrong label. A snapshot whose TAINT, row or RESULT failed is deleted, its subvolume
+// first: if that fails, its row, if written, stays so prune deletes the subvolume later, and names no task, so undo
+// never restores it (#222). holder is a task whose auditd view holds the workspace.
 func (t *tasks) snapshot(acct Account, holder, task, kind string) (string, error) {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
 	if n, err := t.nested(acct.Workspace); err != nil {
 		return "", fmt.Errorf("nested subvolume check: %v", err)
 	} else if len(n) > 0 {
+		// tainted as at agent.remove (refuseNested): the snapshot would lack what the subvolume holds (#222)
+		if err := t.audit(map[string]any{"type": "TAINT", "subject": ws, "source": "nested_subvolume"}); err != nil {
+			log.Printf("snapshot of %s: NESTED_SUBVOLUME: the workspace taint was not ACKed: %v", ws, err)
+		}
 		return "", fmt.Errorf("%s: the workspace holds nested subvolumes %q; remove them by hand first", ops.NestedSubvolume, n)
 	}
 	cur, err := t.wsTaint(holder, ws)
@@ -125,20 +137,24 @@ func (t *tasks) snapshot(acct Account, holder, task, kind string) (string, error
 		err = fmt.Errorf("audit: the snapshot RESULT was not ACKed: %v", aerr)
 	}
 	if err != nil && snapped {
-		if _, derr := t.db.Exec(`DELETE FROM workspace_snapshots WHERE id=?`, id); derr != nil {
+		if derr := t.cfg.Btrfs.Delete(dst); derr != nil && !errors.Is(derr, os.ErrNotExist) {
+			log.Printf("snapshot %s: the subvolume of a failed snapshot, %s: %v; its row, if any, stays for prune", id, dst, derr)
+			if _, derr := t.db.Exec(`UPDATE workspace_snapshots SET task=NULL WHERE id=?`, id); derr != nil {
+				log.Printf("snapshot %s: the row of a failed snapshot still names its task: %v", id, derr)
+			}
+		} else if _, derr := t.db.Exec(`DELETE FROM workspace_snapshots WHERE id=?`, id); derr != nil {
 			log.Printf("snapshot %s: the row of a failed snapshot: %v", id, derr)
-		}
-		if derr := t.cfg.Btrfs.Delete(dst); derr != nil {
-			log.Printf("snapshot %s: the subvolume of a failed snapshot, %s: %v", id, dst, derr)
 		}
 	}
 	return id, err
 }
 
-// prune deletes the workspace's task-start snapshots past the newest KeepTaskStart. Ids sort by creation time.
+// prune deletes the workspace's task-start snapshots past the newest KeepTaskStart, in the order their rows went in:
+// ids and created_at come from the wall clock, which can step back (#222). A row goes only once its subvolume's delete
+// is durable, and one whose subvolume is gone goes at the next prune.
 func (t *tasks) prune(acct Account) {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
-	rows, err := t.db.Query(`SELECT id FROM workspace_snapshots WHERE workspace=? AND kind='task-start' ORDER BY id DESC LIMIT -1 OFFSET ?`, ws, KeepTaskStart)
+	rows, err := t.db.Query(`SELECT id FROM workspace_snapshots WHERE workspace=? AND kind='task-start' ORDER BY rowid DESC LIMIT -1 OFFSET ?`, ws, KeepTaskStart)
 	if err != nil {
 		log.Printf("snapshot prune %s: %v", ws, err)
 		return
@@ -157,7 +173,10 @@ func (t *tasks) prune(acct Account) {
 			log.Printf("snapshot prune %s: %s: %v", ws, id, err)
 			continue
 		}
-		t.db.Exec(`DELETE FROM workspace_snapshots WHERE id=?`, id)
+		if _, err := t.db.Exec(`DELETE FROM workspace_snapshots WHERE id=?`, id); err != nil {
+			log.Printf("snapshot prune %s: %s: the subvolume is deleted, but not its row: %v", ws, id, err)
+			continue
+		}
 		log.Printf("snapshot prune %s: %s deleted", ws, id)
 	}
 }
@@ -265,7 +284,15 @@ func (t *tasks) undo(task, signer string) reply {
 	}
 	err = t.cfg.Btrfs.Snapshot(filepath.Join(acct.Snaps, snap), next, quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), false)
 	if err == nil {
-		if err = t.cfg.Btrfs.Exchange(next, acct.Workspace); err != nil {
+		// the restored tree was never scanned: unchecked before the swap, so a rootd that dies after it still leaves the
+		// next task to scan it, and under the scan lock, so a scan of the tree it replaces can't check it again (#222)
+		mu := t.scanLock(ws)
+		mu.Lock()
+		if _, err = t.db.Exec(`UPDATE secret_scan SET checked=0 WHERE workspace=?`, ws); err == nil {
+			err = t.cfg.Btrfs.Exchange(next, acct.Workspace)
+		}
+		mu.Unlock()
+		if err != nil {
 			t.cfg.Btrfs.Delete(next)
 		}
 	}

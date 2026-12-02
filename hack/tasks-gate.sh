@@ -49,9 +49,10 @@
 #            task sees bonding_masters and a down tunl0 and still passes (#223);
 #          - every task start takes a read-only snapshot of the workspace in qgroup 1/N; after a task runs
 #            rm -rf /workspace/*, agentbox task undo restores a tree with the same digest, keeping the taint the
-#            snapshot had; 7 tasks later 5 task-start snapshots are left, and no clean-baseline or pre-restore one is
-#            pruned (#103); a nested subvolume made on the host refuses the task-start snapshot with
-#            NESTED_SUBVOLUME (#184); a workspace file sharing extents outside 1/N (a host reflink) makes the
+#            snapshot had, and the next task scans it for credentials first (#222); 7 tasks later 5 task-start
+#            snapshots are left, and no clean-baseline or pre-restore one is pruned (#103); a nested subvolume made on
+#            the host refuses the task-start snapshot with NESTED_SUBVOLUME (#184) and taints the workspace (#222); a
+#            workspace file sharing extents outside 1/N (a host reflink) makes the
 #            task-start snapshot mark qgroups inconsistent: that task is refused BUSY before any launch, rootd alerts
 #            and repairs, and with the file and its snapshot gone the next task starts (#205);
 #          - a new agent's workspace is scanned for credentials (gitleaks rules) in a unit with only loopback; a
@@ -579,11 +580,15 @@ check "  ... the workspace taint is cleared after it (auditd taint.clear, as roo
   asend "{\"type\":\"INTENT\",\"opId\":\"tg-clear\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"$WS\",\"contentId\":\"gate\"},\"taintEpochs\":{\"$WS\":$E}}" &&
   asend "{\"type\":\"RESULT\",\"opId\":\"tg-clear\",\"status\":\"executed\"}" &&
   asend "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" | grep -q "\"subject\":\"$WS\",\"tainted\":false"'
+# the scans of gt's workspace so far: the undo leaves it unchecked, so the next task scans the restored tree (#222)
+gtscans() { journalctl -b -u agentbox-rootd -o cat | grep -c "secret scan gt: [0-9]* files"; }
+SC=$(gtscans)
 check "  ... agentbox task undo restores a tree with the digest it had before the task" '$B task undo --task $T > /tmp/tg-undo-rep; cat /tmp/tg-undo-rep;
   grep -q "\"ok\":true" /tmp/tg-undo-rep && [ "$(digest)" = "$D0" ] && [ ! -e $W/after ] && [ "$(stat -c "%U %a" $W)" = "ag-gt 700" ]'
 check "  ... the restored workspace keeps the taint the snapshot had (tainted), at a new epoch, and the next task starts tainted" '
   grep -q "\"tainted\":true" /tmp/tg-undo-rep && asend "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" | grep -q "\"subject\":\"$WS\",\"tainted\":true" &&
   echo true > /tmp/tg-p && t=$(new 2m < /tmp/tg-p) && grep -q "\"tainted\":true" /tmp/tg-new && wait_end $t 60'
+check "  ... and that task scanned the restored workspace for credentials before it started (#222)" 'echo "scans $SC, now $(gtscans)"; [ "$(gtscans)" -gt "$SC" ]'
 check "  ... a pre-restore snapshot holds the tree the undo replaced; the audit has the signed workspace.restore" '
   P=$(sql "SELECT id FROM workspace_snapshots WHERE task=? AND kind=?" $T pre-restore) && [ -e $SN/$P/after ] &&
   cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"name\":\"workspace.restore\"" | grep "\"workspace\":\"$WS\"" | grep -q "\"signer\":\"rootd-admin:root\""'
@@ -595,6 +600,8 @@ btrfs subvolume create $W/tg-nested >/dev/null
 check "  ... a nested subvolume made on the host: task new fails with snapshot_failed and NESTED_SUBVOLUME, before any launch (#184)" '
   ! $B task new --agent gt --cli sh --deadline 2m < /tmp/tg-p > /tmp/tg-nest 2>&1; cat /tmp/tg-nest;
   grep -q "\"reason\":\"snapshot_failed\"" /tmp/tg-nest && grep -q NESTED_SUBVOLUME /tmp/tg-nest && [ -z "$(pod ps -a --format "{{.Names}}" | grep task-)" ]'
+check "  ... and taints the workspace: auditd's chain has its TAINT with source nested_subvolume (#222)" '
+  cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"type\":\"TAINT\"" | grep "\"subject\":\"$WS\"" | grep -q "\"source\":\"nested_subvolume\""'
 btrfs subvolume delete $W/tg-nested >/dev/null
 check "  ... with it deleted by hand, the next task starts and completes" 't=$(new 2m < /tmp/tg-p) && wait_end $t 60 && [ "$(field $t end_reason)" = completed ]'
 # #205: a workspace file that shares extents with a file outside 1/N. A task can't make one (copy_file_range and
