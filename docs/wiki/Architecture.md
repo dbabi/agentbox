@@ -373,7 +373,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 - Before each task's container starts, rootd takes a read-only btrfs snapshot of the workspace.
   The snapshot counts against the agent's disk quota and carries the workspace's taint, including taint another task adds while the snapshot runs.
-  If the workspace holds a nested subvolume, the task does not start (`NESTED_SUBVOLUME`).
+  If the workspace holds a nested subvolume, the task does not start (`NESTED_SUBVOLUME`), and rootd taints the workspace.
   A snapshot whose audit records fail is deleted, so undo never restores it.
 - rootd keeps the last 5 of these per agent and deletes older ones.
   It never deletes other snapshots, such as the one an undo takes.
@@ -387,7 +387,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 - The proxy does not strip credentials that a task sends itself.
   So a token left in a workspace file works against any host the egress list allows.
-- rootd scans the workspace for live credentials before an agent's first task and at each `agentbox egress allow --svc proxy`.
+- rootd scans the workspace for live credentials before an agent's first task, before the first task after an `agentbox task undo`, and at each `agentbox egress allow --svc proxy`.
   The rules are a pinned subset of gitleaks' rules: GitHub, GitLab, AWS, Anthropic, OpenAI, npm, PyPI, Slack, Stripe, Hugging Face, DigitalOcean, Google API keys and private keys.
 - The scan runs in a transient unit with no network but loopback, a throwaway uid that can read but not write the workspace, and nothing else in its file system.
 - A hit blocks the agent's tasks. The refusal names each file, line and credential type, never the credential.

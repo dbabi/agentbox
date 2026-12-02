@@ -1,18 +1,22 @@
 package rootd
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"agentbox/internal/ids"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/secrets"
 )
 
 // fakeBtrfs copies nothing: a snapshot is a dir holding a "from" file, so a test can see which tree is where.
@@ -269,8 +273,12 @@ func TestTaskStartSnapshotTaintNotACKed(t *testing.T) {
 }
 
 // #184: a nested subvolume refuses the task-start snapshot with NESTED_SUBVOLUME before its INTENT; the task fails.
+// #222 R178: the refusal taints the workspace, as agent.remove's does (§4.1), and so does an undo's.
 func TestTaskStartSnapshotNested(t *testing.T) {
 	r, fb, _ := snapRig(t)
+	undo := r.adminTask(t) // its start snapshot is taken before the nested subvolume is there
+	fb.calls, r.launch = nil, nil
+	r.reset()
 	r.t.nested = func(string) ([]string, error) { return []string{"workspaces/claude/sub"}, nil }
 	req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
 	rep := r.t.start(ids.New(ids.Task), "claude", "admin:"+req)
@@ -279,6 +287,17 @@ func TestTaskStartSnapshotNested(t *testing.T) {
 	}
 	if slices.ContainsFunc(r.recs(), func(m map[string]any) bool { return m["name"] == "workspace.snapshot" }) {
 		t.Fatalf("an INTENT was sent: %v", r.recs())
+	}
+	taint := func(m map[string]any) bool {
+		return m["type"] == "TAINT" && m["subject"] == "workspace:claude#1" && m["source"] == "nested_subvolume"
+	}
+	if !slices.ContainsFunc(r.recs(), taint) {
+		t.Fatalf("task start: the workspace was not tainted: %v", r.recs())
+	}
+	r.reset()
+	if rep := r.t.undo(undo, "rootd-admin:root"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "NESTED_SUBVOLUME") ||
+		!slices.ContainsFunc(r.recs(), taint) || len(fb.calls) != 0 {
+		t.Fatalf("undo: %v, records %v, btrfs %v", rep, r.recs(), fb.calls)
 	}
 }
 
@@ -356,5 +375,205 @@ func TestSweepSnapshots(t *testing.T) {
 	}
 	if want := append([]string{"notes"}, kept...); len(kept) != 1 || !slices.Equal(names, want) || !slices.Equal(fb.calls, []string{"delete " + orphan}) {
 		t.Fatalf("after the sweep: %q, btrfs calls %q; want %q left and only the orphan deleted", names, fb.calls, want)
+	}
+}
+
+// #222 R230: prune keeps the KeepTaskStart task-start snapshots taken last. Ids and created_at come from the wall
+// clock, so after it steps back a new snapshot has the lowest id, and an id order deleted it as its launch returned.
+func TestPruneAfterClockStep(t *testing.T) {
+	r, _, d := snapRig(t)
+	var ahead []string
+	for i := range KeepTaskStart {
+		id := fmt.Sprintf("snap_7ZZZZZZZZZ%016d", i) // taken before the clock stepped back: above any id ids.New makes now
+		if err := os.MkdirAll(filepath.Join(d.snaps, id), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES(?,?,?,?,?,?)`,
+			id, "workspace:claude#1", "claude", ids.New(ids.Task), "task-start", r.t.now()+3_600_000); err != nil {
+			t.Fatal(err)
+		}
+		ahead = append(ahead, id)
+	}
+	task := r.adminTask(t)
+	var snap string
+	r.db.QueryRow(`SELECT id FROM workspace_snapshots WHERE task=? AND kind='task-start'`, task).Scan(&snap)
+	if got, want := r.snaps("task-start"), append([]string{snap}, ahead[1:]...); snap == "" || !slices.Equal(got, want) {
+		t.Fatalf("task-start rows %v, want the new task's and the 4 taken before it: %v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(d.snaps, ahead[0])); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the oldest snapshot's subvolume: %v", err)
+	}
+	if rep := r.t.undo(task, "rootd-admin:root"); rep["ok"] != true {
+		t.Fatalf("undo of the new task: %v", rep)
+	}
+}
+
+// failDelete is fakeBtrfs whose deletes fail while err is set.
+type failDelete struct {
+	*fakeBtrfs
+	err error
+}
+
+func (f *failDelete) Delete(p string) error {
+	if f.err != nil {
+		return f.err
+	}
+	return f.fakeBtrfs.Delete(p)
+}
+
+// #222 R179: a snapshot's row goes only after its subvolume. A failed snapshot whose subvolume can't be deleted keeps
+// its row, so a later prune deletes both, but the row names no task, so undo never restores it (#184). A pruned row
+// whose own DELETE fails is logged as such, not as deleted, and goes at the next prune.
+func TestSnapshotRowAfterSubvolume(t *testing.T) {
+	r, fb, d := snapRig(t)
+	fd := &failDelete{fakeBtrfs: fb, err: errors.New("device or resource busy")}
+	r.t.cfg.Btrfs = fd
+	audit := r.t.audit
+	r.t.audit = func(m map[string]any) error {
+		if m["type"] == "RESULT" && m["status"] == "executed" {
+			return errors.New("auditd down")
+		}
+		return audit(m)
+	}
+	req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
+	task := ids.New(ids.Task)
+	if rep := r.t.start(task, "claude", "admin:"+req); rep["reason"] != "snapshot_failed" {
+		t.Fatalf("start: %v", rep)
+	}
+	failed := r.snaps("task-start")
+	if len(failed) != 1 {
+		t.Fatalf("a failed snapshot whose subvolume delete failed: rows %v", failed)
+	}
+	if _, err := os.Stat(filepath.Join(d.snaps, failed[0])); err != nil {
+		t.Fatal(err)
+	}
+	r.t.audit, fd.err = audit, nil
+	if rep := r.t.undo(task, "rootd-admin:root"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "no start snapshot") {
+		t.Fatalf("undo of the task whose snapshot failed: %v", rep)
+	}
+	for range KeepTaskStart {
+		r.adminTask(t)
+	}
+	if got := r.snaps("task-start"); len(got) != KeepTaskStart || slices.Contains(got, failed[0]) {
+		t.Fatalf("after %d more tasks: rows %v", KeepTaskStart, got)
+	}
+	if _, err := os.Stat(filepath.Join(d.snaps, failed[0])); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("prune left the failed snapshot's subvolume: %v", err)
+	}
+
+	w := log.Writer()
+	t.Cleanup(func() { log.SetOutput(w) })
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	if _, err := r.db.Exec(`CREATE TRIGGER keep BEFORE DELETE ON workspace_snapshots BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`); err != nil {
+		t.Fatal(err)
+	}
+	var oldest string
+	r.db.QueryRow(`SELECT id FROM workspace_snapshots WHERE kind='task-start' ORDER BY rowid LIMIT 1`).Scan(&oldest)
+	r.adminTask(t)
+	if _, err := os.Stat(filepath.Join(d.snaps, oldest)); !errors.Is(err, os.ErrNotExist) || !slices.Contains(r.snaps("task-start"), oldest) {
+		t.Fatalf("prune with a failing row DELETE: subvolume %v, rows %v", err, r.snaps("task-start"))
+	}
+	if s := logs.String(); strings.Contains(s, oldest+" deleted") || !strings.Contains(s, "disk I/O error") {
+		t.Fatalf("prune's log for a row its DELETE kept:\n%s", s)
+	}
+	r.db.Exec(`DROP TRIGGER keep`)
+	r.adminTask(t)
+	if got := r.snaps("task-start"); len(got) != KeepTaskStart || slices.Contains(got, oldest) {
+		t.Fatalf("the next prune: rows %v", got)
+	}
+}
+
+// #222 R179: btrfsCmd.Delete returns once btrfs has committed the delete (--commit-after), so a power cut after the
+// caller deletes the row can't bring the subvolume back with no row. A missing path is os.ErrNotExist, as prune
+// expects, and runs no btrfs, which fails on one.
+func TestBtrfsDeleteCommits(t *testing.T) {
+	bin := t.TempDir()
+	out := filepath.Join(bin, "argv")
+	if err := os.WriteFile(filepath.Join(bin, "btrfs"), []byte("#!/bin/sh\necho \"$*\" >>'"+out+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	p := filepath.Join(t.TempDir(), "snap")
+	if err := os.Mkdir(p, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (btrfsCmd{}).Delete(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := (btrfsCmd{}).Delete(p + "-gone"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a missing path: %v, want os.ErrNotExist", err)
+	}
+	if b, _ := os.ReadFile(out); string(b) != "subvolume delete --commit-after "+p+"\n" {
+		t.Fatalf("btrfs ran %q", b)
+	}
+}
+
+// swapHook runs before each exchange.
+type swapHook struct {
+	*fakeBtrfs
+	before func()
+}
+
+func (h swapHook) Exchange(a, b string) error {
+	h.before()
+	return h.fakeBtrfs.Exchange(a, b)
+}
+
+// #222 R181: undo unchecks the workspace's credential scan before the swap, so the next task scans the tree it put
+// back, also after a rootd that died past the swap. A scan of the replaced tree that still runs can't check the
+// workspace again after that: undo waits for the workspace's scan lock.
+func TestUndoUnchecksScan(t *testing.T) {
+	r, fb, _ := snapRig(t)
+	var scans atomic.Int32
+	var hold chan struct{} // set: the next scan waits for it to close, holding the workspace's scan lock
+	inScan := make(chan struct{}, 1)
+	r.t.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) {
+		scans.Add(1)
+		if hold != nil {
+			inScan <- struct{}{}
+			<-hold
+		}
+		return nil, 0, nil
+	}
+	checked := func() bool {
+		var c bool
+		r.db.QueryRow(`SELECT checked FROM secret_scan WHERE workspace='workspace:claude#1'`).Scan(&c)
+		return c
+	}
+	id := r.adminTask(t)
+	if !checked() {
+		t.Fatal("the first task's scan left the workspace unchecked")
+	}
+	var atSwap []bool
+	r.t.cfg.Btrfs = swapHook{fb, func() { atSwap = append(atSwap, checked()) }}
+	if rep := r.t.undo(id, "rootd-admin:root"); rep["ok"] != true {
+		t.Fatalf("undo: %v", rep)
+	}
+	if !slices.Equal(atSwap, []bool{false}) || checked() {
+		t.Fatalf("checked at the swap: %v, after the undo: %v", atSwap, checked())
+	}
+	n := scans.Load()
+	id = r.adminTask(t)
+	if got := scans.Load() - n; got != 1 {
+		t.Fatalf("the task after the undo ran %d scans, want 1", got)
+	}
+
+	acct, _ := r.t.cfg.Accounts.Lookup("claude")
+	r.db.Exec(`UPDATE secret_scan SET checked=0 WHERE workspace='workspace:claude#1'`)
+	hold = make(chan struct{})
+	done := make(chan reply, 2)
+	go func() { done <- r.t.secretGate(acct, 0) }()
+	<-inScan
+	go func() { done <- r.t.undo(id, "rootd-admin:root") }()
+	time.Sleep(200 * time.Millisecond) // the undo would swap meanwhile if it took no lock
+	close(hold)
+	for range 2 {
+		if rep := <-done; rep != nil && rep["ok"] != true {
+			t.Fatalf("scan or undo: %v", rep)
+		}
+	}
+	if checked() {
+		t.Fatal("a scan of the tree the undo replaced left the restored one checked")
 	}
 }
