@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -47,5 +48,85 @@ func TestTasksGatePIDTakeover(t *testing.T) {
 	r, err := os.ReadFile(reused)
 	if err != nil || string(r) != string(p) {
 		t.Fatalf("the check wrote %q (%v), want the pause PID %q", r, err, p)
+	}
+}
+
+// fenceStub is a stand-in agentbox for TestTasksGateFenceRetry. Each quota check reports the next line of q ("true"
+// once q is used up). Each task or attach call gets the next line of r: fence, other or ok, printed as rootd's CLIs
+// print it. It logs its arguments to calls, and what task calls read on stdin to stdin.
+const fenceStub = `#!/bin/sh
+D=${0%/*}
+echo "$*" >> $D/calls
+pop() { [ -s $D/$1 ] || { echo "$2"; return; }; { read -r l; cat > $D/$1.rest; } < $D/$1; mv $D/$1.rest $D/$1; echo "$l"; }
+[ "$1" = quota ] && { echo "{\"ok\":true,\"fenced\":$(pop q true)}"; exit 0; }
+[ "$1" = attach ] || cat >> $D/stdin
+case $(pop r ok) in
+fence) [ "$1" = attach ] && echo "agentbox: attach: refused: qgroups are inconsistent: writing ops wait for the rescan" >&2 ||
+  echo '{"denial":{"code":"BUSY","rule":"floor.quota_fence"},"error":"qgroups are inconsistent: writing ops wait for the rescan","ok":false,"reason":"quota_fence"}'
+  exit 1 ;;
+other) echo '{"ok":false,"reason":"secrets_in_workspace"}'; exit 1 ;;
+esac
+echo '{"ok":true,"task":"task_01FENCE"}'
+`
+
+// TestTasksGateFenceRetry runs tasks-gate.sh's task helpers against fenceStub (#230). A snapshot delete, such as the
+// prune at each task start, can mark qgroups inconsistent seconds later. rootd then fences and rescans, and refuses
+// task new, task undo and attach until the rescan ends. The helpers wait the fence out and run the call again with the
+// same stdin, 3 times at most. A fence that never drops ends the wait after 180 polls, and every later wait at once.
+// Any other refusal returns at once.
+func TestTasksGateFenceRetry(t *testing.T) {
+	src, err := os.ReadFile("tasks-gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defs string
+	for _, f := range []string{"qfenced", "unfenced", "nofence", "newt", "new", "newg", "newc"} {
+		defs += string(regexp.MustCompile(`(?ms)^`+f+`\(\) \{.*?\}$`).Find(src)) + "\n"
+	}
+	const prompt = "echo one\necho '<two>'\n\n" // newlines at the end, which $(cat) would drop
+	n, q, a := "task new --agent gt --cli sh --deadline 2m", "quota check", "attach --agent gt --cli bash"
+	polls := strings.Split(strings.Repeat(q+"\n", 180), "\n")[:180]
+	top := t.TempDir()
+	for i, c := range []struct {
+		name, q, r, body, want string
+		calls                  []string
+		prompts                int
+	}{
+		{"a fence that drops after 2 polls: task new runs again with the same prompt", "true\ntrue\nfalse\n", "fence\nok\n",
+			`id=$(newc sh 2m < $D/prompt); echo "$? $id"`, "0 task_01FENCE\n", []string{n, q, q, q, n}, 2},
+		{"another refusal: no wait and no second try", "", "other\n", `newc sh 2m < $D/prompt; echo $?`, "1\n", []string{n}, 1},
+		{"a fence that rises again each time: 3 more tries, then the refusal", "false\nfalse\nfalse\n", "fence\nfence\nfence\nfence\nok\n",
+			`newc sh 2m < $D/prompt; echo $?`, "1\n", []string{n, q, n, q, n, q, n}, 4},
+		{"a fence that never drops: 180 polls, then the next wait fails at once", "", "fence\nfence\n",
+			`newc sh 2m < $D/prompt; echo $?; newc sh 2m < $D/prompt; echo $?`, "1\n1\n", append(append([]string{n}, polls...), n), 2},
+		{"attach prints only the fence's error: it runs again too, with stdin from /dev/null", "false\n", "fence\nother\n",
+			`nofence /dev/null $D/out $B attach --agent gt --cli bash; echo $?; grep -c secrets_in_workspace $D/out`, "1\n1\n", []string{a, q, a}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := filepath.Join(top, strconv.Itoa(i))
+			if err := os.Mkdir(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for f, s := range map[string]string{"agentbox": fenceStub, "q": c.q, "r": c.r, "prompt": prompt, "calls": "", "stdin": ""} {
+				if err := os.WriteFile(filepath.Join(d, f), []byte(s), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// a sleep function: the polls' 1 s sleeps return at once
+			cmd := exec.Command("sh", "-c", "D="+d+" B="+d+"/agentbox\nsleep() { :; }\n"+strings.ReplaceAll(defs, "/tmp/tg-", d+"/tg-")+c.body+"\n")
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil || string(out) != c.want {
+				t.Errorf("output %q (%v), want %q; stderr %q", out, err, c.want, stderr.String())
+			}
+			calls, _ := os.ReadFile(filepath.Join(d, "calls"))
+			if got := strings.Split(strings.TrimSuffix(string(calls), "\n"), "\n"); strings.Join(got, "|") != strings.Join(c.calls, "|") {
+				t.Errorf("%d calls %q, want %d %q", len(got), got, len(c.calls), c.calls)
+			}
+			if in, _ := os.ReadFile(filepath.Join(d, "stdin")); string(in) != strings.Repeat(prompt, c.prompts) {
+				t.Errorf("task new read %q, want the prompt %d times", in, c.prompts)
+			}
+		})
 	}
 }

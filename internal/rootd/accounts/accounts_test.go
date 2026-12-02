@@ -90,8 +90,9 @@ func TestFull(t *testing.T) {
 			t.Errorf("ValidName(%q)", n)
 		}
 	}
+	fresh := openDB(t) // the full one refuses every name, with or without the reserved-name check
 	for _, n := range []string{"common", "service", "app-", "app-1"} {
-		if _, err := Add(db, n, 0, time.Now()); err == nil || !Reserved(n) {
+		if _, err := Add(fresh, n, 0, time.Now()); err == nil || !strings.Contains(err.Error(), "reserved egress list name") || !Reserved(n) {
 			t.Errorf("Add(%q) of a reserved egress list name: %v", n, err)
 		}
 	}
