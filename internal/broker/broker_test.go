@@ -26,7 +26,7 @@ import (
 )
 
 // newServer is a broker on a temp dir whose task dirs are made as rootd makes them: this uid, this gid, 2750.
-func newServer(t *testing.T, lim Limits, h func(t *Task) http.Handler) (*Server, string) {
+func newServer(t testing.TB, lim Limits, h func(t *Task) http.Handler) (*Server, string) {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "b") // short: a socket path holds 104 bytes on macOS, and $TMPDIR is long there
 	if err != nil {
@@ -44,7 +44,7 @@ func newServer(t *testing.T, lim Limits, h func(t *Task) http.Handler) (*Server,
 	return s, dir
 }
 
-func addTask(t *testing.T, s *Server, dir, id string) string {
+func addTask(t testing.TB, s *Server, dir, id string) string {
 	t.Helper()
 	d := filepath.Join(dir, "t", id)
 	if err := os.MkdirAll(d, 0o755); err != nil {
@@ -72,6 +72,19 @@ func dial(t *testing.T, sock string) net.Conn {
 	}
 	t.Cleanup(func() { c.Close() })
 	return c
+}
+
+// refused answers a body cap as the brokers do, CAP_REACHED with its what, and reports whether err was one.
+func refused(w http.ResponseWriter, err error) bool {
+	var c *Capped
+	if !errors.As(err, &c) {
+		return false
+	}
+	d, st := Cap("keys", c.What, c.Limit)
+	w.Header().Set(ops.DenialHeaderName, ops.DenialHeader(d))
+	w.WriteHeader(st)
+	fmt.Fprintf(w, `{"code":%q,"what":%q}`, d.Code, d.What)
+	return true
 }
 
 // reply reads one response off c and returns its status and the CAP_REACHED what, if any.
@@ -131,13 +144,7 @@ func TestAdmission(t *testing.T) {
 					time.Sleep(time.Second)
 				}
 				b, err := ReadBody(w, r, max)
-				var c *Capped
-				if errors.As(err, &c) {
-					d, st := Cap("keys", c.What, c.Limit)
-					h := w.Header()
-					h.Set(ops.DenialHeaderName, ops.DenialHeader(d))
-					w.WriteHeader(st)
-					fmt.Fprintf(w, `{"code":%q,"what":%q}`, d.Code, d.What)
+				if refused(w, err) {
 					return
 				}
 				gotMu.Lock()
@@ -233,17 +240,100 @@ func TestAdmission(t *testing.T) {
 	}
 }
 
+// Each admission cap holds with bounded memory (#115): what the broker allocates for a body 64 times the cap and a head
+// 4096 times its byte cap stays near the caps, not near what the client sends. Two slow heads hold the task's
+// connections while 100 more slow heads arrive: each of those gets CAP_REACHED{connections} or, past the 64
+// goroutines that answer refused connections, a close. The flood adds no more goroutines than that pool, and about
+// 10 KiB of heap for each of them.
+func TestAdmissionMemory(t *testing.T) {
+	const max, id = 1 << 20, "task_01JIIIIIIIIIIIIIIIIIIIIIII"
+	s, dir := newServer(t, Limits{HeadBytes: 4 << 10, HeadTimeout: time.Second, ReadTimeout: time.Second, Conns: 2},
+		func(*Task) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := ReadBody(w, r, max); !refused(w, err) {
+					w.Write([]byte("ok"))
+				}
+			})
+		})
+	sock := addTask(t, s, dir, id)
+	fill := bytes.Repeat([]byte("a"), 64<<10)
+	for _, c := range []struct {
+		name, head string
+		n, st      int
+		what       string
+		bound      uint64
+	}{
+		{"a 64 MiB body", fmt.Sprintf("POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n", 64*max), 64 * max, 413, "body_bytes", 8 * max},
+		{"a 16 MiB head", "POST /x HTTP/1.1\r\nHost: x\r\nX-Pad: ", 16 * max, 431, "header_bytes", 256 << 10},
+	} {
+		settle(t, s, id, 0)
+		conn := dial(t, sock)
+		var st int
+		var what string
+		n := allocs(func() {
+			io.WriteString(conn, c.head)
+			for left := c.n; left > 0; left -= len(fill) { // until the broker hangs up
+				if _, err := conn.Write(fill[:min(left, len(fill))]); err != nil {
+					break
+				}
+			}
+			st, what = reply(t, conn)
+		})
+		if st != c.st || what != c.what || n > c.bound {
+			t.Errorf("%s: %d %s, %d KiB allocated", c.name, st, what, n>>10)
+		}
+	}
+	settle(t, s, id, 0)
+	var m0, m1 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	g0 := runtime.NumGoroutine()
+	slow, flood := []net.Conn{dial(t, sock), dial(t, sock)}, make([]net.Conn, 100)
+	for _, c := range slow {
+		io.WriteString(c, "POST /x HTTP/1.1\r\nHost: x\r\n")
+	}
+	for i := range flood { // slow heads too, which would each hold a slot and its buffers if they got one
+		flood[i] = dial(t, sock)
+		io.WriteString(flood[i], "POST /x HTTP/1.1\r\nHost: x\r\n")
+	}
+	time.Sleep(100 * time.Millisecond) // the broker accepts them all
+	g := runtime.NumGoroutine() - g0
+	runtime.GC()
+	runtime.ReadMemStats(&m1)
+	if heap := int64(m1.HeapAlloc) - int64(m0.HeapAlloc); g > 64+8 || heap > 1<<20 {
+		t.Errorf("2 slow heads and 100 more connections: %d more goroutines, %d KiB more heap", g, heap>>10)
+	}
+	answered := 0
+	for _, c := range flood {
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			continue // past the pool: closed unanswered
+		}
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 429 || !bytes.Contains(b, []byte(`"what":"connections"`)) {
+			t.Errorf("a connection past the cap: %d %s", resp.StatusCode, b)
+		}
+		answered++
+		c.Close()
+	}
+	if answered == 0 {
+		t.Error("no connection past the cap got CAP_REACHED{connections}")
+	}
+	for _, c := range slow {
+		if st, w := reply(t, c); st != 408 || w != "header_timeout" {
+			t.Errorf("a slow head: %d %s", st, w)
+		}
+	}
+}
+
 // A body that stops arriving is cut after BodyGrace with CAP_REACHED{read_timeout}, long before the server's 60 s
 // ReadTimeout (#315); one that keeps coming at the pace passes.
 func TestBodyPace(t *testing.T) {
 	s, dir := newServer(t, Limits{}, func(*Task) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			b, err := ReadBody(w, r, 4<<20)
-			if c := (*Capped)(nil); errors.As(err, &c) {
-				d, st := Cap("keys", c.What, c.Limit)
-				w.Header().Set(ops.DenialHeaderName, ops.DenialHeader(d))
-				w.WriteHeader(st)
-				fmt.Fprintf(w, `{"code":%q,"what":%q}`, d.Code, d.What)
+			if refused(w, err) {
 				return
 			}
 			fmt.Fprintf(w, "read %d", len(b))
@@ -421,25 +511,87 @@ func TestDescriptorRefused(t *testing.T) {
 	}
 }
 
-// FuzzReadBody: whatever the body and its encoding claim, ReadBody returns at most max bytes, or a cap or an error.
+// FuzzReadBody (#115): whatever the body and its encoding claim, ReadBody gives what bodyModel gives: the body, its
+// first gzip member decoded, ErrEncoding, CAP_REACHED{body_bytes} past max bytes as sent or CAP_REACHED{decoded_bytes}
+// past max decoded. A gzip body's read allocates at most 64 KiB more than the model's, whose decode stops at max+1
+// bytes: never for what a zip bomb decodes to.
 func FuzzReadBody(f *testing.F) {
-	var z bytes.Buffer
-	w := gzip.NewWriter(&z)
-	w.Write(bytes.Repeat([]byte("x"), 5000))
-	w.Close()
-	f.Add(z.Bytes(), "gzip")
+	const max = 4096
+	gz := func(b []byte) []byte {
+		var z bytes.Buffer
+		w := gzip.NewWriter(&z)
+		w.Write(b)
+		w.Close()
+		return z.Bytes()
+	}
+	f.Add(gz(bytes.Repeat([]byte("x"), 5000)), "gzip")
+	f.Add(gz(make([]byte, 3<<20)), "gzip") // a zip bomb: 3 MiB of zeros in 3 KiB
+	f.Add(append(gz([]byte("one")), gz([]byte("two"))...), "Gzip")
 	f.Add([]byte("plain"), "")
+	f.Add(bytes.Repeat([]byte("a"), max+1), "identity")
 	f.Add([]byte("x"), "br")
 	f.Fuzz(func(t *testing.T, body []byte, enc string) {
 		r, _ := http.NewRequest("POST", "/", bytes.NewReader(body))
 		if enc != "" {
 			r.Header.Set("Content-Encoding", enc)
 		}
-		b, err := ReadBody(nopWriter{}, r, 4096)
-		if err == nil && len(b) > 4096 {
-			t.Fatalf("%d bytes past the cap", len(b))
+		var want, b []byte
+		var werr, err error
+		// only a decode can allocate for more than max bytes; ReadMemStats stops the world, so it measures no other run
+		measure := func(f func()) uint64 {
+			if len(body) > max || strings.ToLower(strings.TrimSpace(enc)) != "gzip" {
+				f()
+				return 0
+			}
+			return allocs(f)
+		}
+		model := measure(func() { want, werr = bodyModel(body, enc, max) })
+		n := measure(func() { b, err = ReadBody(nopWriter{}, r, max) })
+		var c, wc *Capped
+		if !bytes.Equal(b, want) || !(err == werr || errors.As(err, &c) && errors.As(werr, &wc) && *c == *wc) {
+			t.Fatalf("%d bytes, %q: %d bytes, %#v; want %d bytes, %#v", len(body), enc, len(b), err, len(want), werr)
+		}
+		if n > model+64<<10 {
+			t.Fatalf("%d bytes, %q: %d KiB allocated, the model %d KiB", len(body), enc, n>>10, model>>10)
 		}
 	})
+}
+
+// bodyModel is ReadBody's answer for body under max, from its spec: the caps, the two encodings, and one gzip member,
+// whose decode stops at max+1 bytes.
+func bodyModel(body []byte, enc string, max int) ([]byte, error) {
+	if len(body) > max {
+		return nil, &Capped{"body_bytes", int64(max)}
+	}
+	switch strings.ToLower(strings.TrimSpace(enc)) {
+	case "", "identity":
+		return body, nil
+	case "gzip":
+	default:
+		return nil, ErrEncoding
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, ErrEncoding
+	}
+	zr.Multistream(false)
+	out, err := io.ReadAll(io.LimitReader(zr, int64(max)+1))
+	switch {
+	case err != nil:
+		return nil, ErrEncoding
+	case len(out) > max:
+		return nil, &Capped{"decoded_bytes", int64(max)}
+	}
+	return out, nil
+}
+
+// allocs is how many bytes the process allocated while f ran.
+func allocs(f func()) uint64 {
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	f()
+	runtime.ReadMemStats(&m1)
+	return m1.TotalAlloc - m0.TotalAlloc
 }
 
 type nopWriter struct{}
