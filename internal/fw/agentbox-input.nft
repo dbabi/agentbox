@@ -1,0 +1,32 @@
+# agentbox fw load (ARCHITECTURE.md §6.1, Appendix B), the first of two nft -f transactions: the table, the input chain
+# and the SSH sources. It names no user, so a user nft can't resolve, which fails all of agentbox.nft, never keeps the
+# inbound filter out (#218). It adds the output chain first, and never flushes it, so a new table's chains come in the
+# order one transaction gave them: nft lists their rules, and fwcheck hashes them, in that order. The SSH sources are
+# flushed and refilled here, so an element inserted into one of them can't survive a reload.
+# Rendered from internal/fw; do not edit /etc/nftables.d/agentbox-input.nft.
+add table inet agentbox
+add chain inet agentbox output { type filter hook output priority filter; policy accept; }
+add chain inet agentbox input { type filter hook input priority filter; policy drop; }
+flush chain inet agentbox input
+add set inet agentbox ssh_from4 { typeof ip saddr; flags interval; }
+add set inet agentbox ssh_from6 { typeof ip6 saddr; flags interval; }
+flush set inet agentbox ssh_from4
+flush set inet agentbox ssh_from6
+table inet agentbox {
+  set ssh_from4  { typeof ip saddr; flags interval; {{.SSHFrom4}} }
+  set ssh_from6  { typeof ip6 saddr; flags interval; {{.SSHFrom6}} }
+  # inbound: loopback, replies, the tailnet, Tailscale's direct UDP, IPv6 neighbor discovery, DHCP replies and SSH from
+  # the seed's --ssh-from prefixes; every other listener, including one added later, is closed to the network
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif "lo" accept
+    ct state established,related accept
+    iifname "tailscale0" accept
+    udp dport 41641 accept
+    icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, mld-listener-query } accept
+    udp sport 67 udp dport 68 accept
+    ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+    tcp dport 22 ip saddr @ssh_from4 accept
+    tcp dport 22 ip6 saddr @ssh_from6 accept
+  }
+}

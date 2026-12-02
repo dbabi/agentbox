@@ -19,6 +19,8 @@
 #          - with a service user that the output chain names missing, a firewall restart on a deleted table fails, yet
 #            loads the input chain and the SSH sources as before (#218); with the user back, fwcheck --repair loads the
 #            rest and starts rootd, auditd, agentboxd and ntfy
+#          - a table an older release made in one transaction, the output chain's rules first, hashes as the ruleset once
+#            `fw load` reloads it (#218)
 #          - reload, restart and `fw load` keep every set's elements, and an element's expiry keeps running
 #          - 200 root connections to 127.0.0.1:43100 succeed; other uids, other reserved ports and ::1 get a reset
 #          - a broker uid reaches only the address and port in its own dst set (dropped for the rest, private ranges and
@@ -140,14 +142,14 @@ for i in range(200):
     n += 1
 print(n)
 P
-check "boot: agentbox-firewall.service active, /etc/nftables.d/agentbox.nft and 60-agentbox.conf written" 'systemctl is-active agentbox-firewall.service && test -s /etc/nftables.d/agentbox.nft && grep -qx "net.ipv4.ip_local_reserved_ports = 43000-45999" /etc/sysctl.d/60-agentbox.conf'
+check "boot: agentbox-firewall.service active, /etc/nftables.d/agentbox-input.nft, agentbox.nft and 60-agentbox.conf written" 'systemctl is-active agentbox-firewall.service && test -s /etc/nftables.d/agentbox-input.nft && test -s /etc/nftables.d/agentbox.nft && grep -qx "net.ipv4.ip_local_reserved_ports = 43000-45999" /etc/sysctl.d/60-agentbox.conf'
 check "boot: no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 # #218: PrivateTmp=yes would keep them in the host's /var/tmp, on the root subvolume outside every qgroup. proxy and git
 # start with their sockets, so only the units that run at boot are looked into
-check "boot: every release unit that runs as a user has PrivateTmp=disconnected; agentboxd's, auditd's and keys' /tmp and /var/tmp are a tmpfs" 'n=0
+check "boot: every release unit that runs as a user has PrivateTmp=disconnected; agentboxd's, auditd's and keys' /tmp and /var/tmp are a tmpfs" 'n=0 bad=0
   for u in $(grep -l "^User=" /var/lib/agentbox/current/systemd/*.service | sed "s|.*/||"); do t=$(systemctl show -P PrivateTmpEx $u) p=$(systemctl show -P MainPID $u)
-    echo "$u: PrivateTmpEx=$t MainPID=$p"; [ "$t" = disconnected ] || exit 1; [ "$p" = 0 ] && continue
-    m=$(nsenter -t $p -m stat -f -c %T /tmp /var/tmp | sort -u); echo "  /tmp and /var/tmp: $m"; [ "$m" = tmpfs ] || exit 1; n=$((n + 1)); done; [ $n -ge 3 ]'
+    echo "$u: PrivateTmpEx=$t MainPID=$p"; [ "$t" = disconnected ] || bad=1; [ "$p" = 0 ] && continue
+    m=$(nsenter -t $p -m stat -f -c %T /tmp /var/tmp | sort -u); echo "  /tmp and /var/tmp: $m"; [ "$m" = tmpfs ] && n=$((n + 1)) || bad=1; done; [ $bad = 0 ] && [ $n -ge 3 ]'
 check "nftables.service masked; ntfy.service User=_ntfy; ip_local_reserved_ports covers 43000-45999" '[ "$(systemctl is-enabled nftables.service)" = masked ] && [ "$(systemctl show -p User --value ntfy.service)" = _ntfy ] && grep -q 43000-45999 /proc/sys/net/ipv4/ip_local_reserved_ports'
 check "static sets as Appendix B: confined, private4, private6" 'nft list set inet agentbox confined | grep -qF "elements = { 70001-70999, 71001-71999, 1879048192-2013265919 }" && [ "$(elems private4 | wc -l)" = 13 ] && [ "$(elems private6 | wc -l)" = 12 ]'
 check "the live table logs nothing: no log, queue, dup or fwd statement, so drops stay silent (§6.1)" '! nft -j list table inet agentbox | grep -qE "\"(log|queue|dup|fwd)\":"'
@@ -279,6 +281,11 @@ check "a service user missing: a firewall restart on the deleted table fails on 
 cat /run/passwd.ok > /etc/passwd
 check "  ... with the user back, fwcheck --repair loads the whole table and starts rootd, auditd, agentboxd and ntfy; rootd refills its sets" '$A fwcheck --repair &&
   for u in agentbox-firewall.service agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service; do systemctl is-active -q $u || exit 1; done && [ "$(pa)" = "$PA" ] && $A fwcheck'
+
+# #218: an older release made the table in one transaction, the output chain and its rules first. Loading agentbox.nft
+# before agentbox-input.nft into the deleted table makes it in that order; fw load must then pass its own hash check
+check "a table made in one transaction's order, the output chain's rules first, hashes as the ruleset once fw load reloads it" 'nft delete table inet agentbox &&
+  nft -f /etc/nftables.d/agentbox.nft && nft -f /etc/nftables.d/agentbox-input.nft && $A fw load && $A egress refill >/dev/null && [ "$(pa)" = "$PA" ] && $A fwcheck'
 
 # Reload, restart and fw load keep the sets
 p=$(pa) d=$(elems proxy_dst4) e1=$(expires proxy_dst4)

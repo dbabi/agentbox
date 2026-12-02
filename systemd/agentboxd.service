@@ -23,7 +23,8 @@ RestrictAddressFamilies=AF_UNIX
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/run/agentbox-gate
-PrivateTmp=yes
+# its own tmpfs for /tmp and /var/tmp, in its memory: yes puts them in the host's /var/tmp, outside every qgroup (#218)
+PrivateTmp=disconnected
 NoNewPrivileges=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service

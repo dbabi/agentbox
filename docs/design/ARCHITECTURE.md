@@ -83,7 +83,8 @@ All agentbox services are subcommands of one Go 1.26 binary (✓ `golang-1.26` 1
 | ntfy (`ntfy` 2.11.0 ✓) | `_ntfy` (packaged, sysusers ✓) | topic ACLs (`auth-file`) | no TCP listener (`listen-http: "-"`); `listen-unix` ✓; phone TCP via a socket-proxyd unit; nft: `ntfy_dst` and `127.0.0.53:53` only | packaged unit plus agentbox drop-in (below) |
 | tailscaled | root | node key | tailnet | `serve` only; **never `funnel`** |
 
-- **Common hardening:** `ProtectSystem=strict`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `MemoryDenyWriteExecute=yes`, `SystemCallFilter=@system-service`, and explicit `ReadWritePaths=` on every unprivileged service.
+- **Common hardening:** `ProtectSystem=strict`, `PrivateTmp=disconnected`, `NoNewPrivileges=yes`, `MemoryDenyWriteExecute=yes`, `SystemCallFilter=@system-service`, and explicit `ReadWritePaths=` on every unprivileged service.
+  - **`PrivateTmp=disconnected`, not `yes` (#218).** With `yes`, a service's private `/tmp` and `/var/tmp` are directories in the host's `/var/tmp`, on the root subvolume outside every qgroup, so a compromised service could fill the pool. With `disconnected`, systemd 259 mounts one new tmpfs for both, at most 10% of RAM and 400k inodes, and its pages count against the unit's memory ✓ (`append_private_tmp()`, `src/core/namespace.c`). agentbox's own code puts only agentbox-git's `push.json` there, one per push. A unit with `DefaultDependencies=no` would get the tmpfs on `/tmp` alone ✓ (systemd.exec(5)), so none of these has it. rootd keeps `yes`: it runs as root, and its `ReadWritePaths=` already reach outside every qgroup. A unit-file test holds every unit that runs as a user to this.
 - **No btrfs ioctls in services.** Every non-root agentbox service (agentboxd, auditd, approvald, proxy, keys, git) installs a seccomp filter at start. An `ioctl` whose type byte is `0x94` returns `EOPNOTSUPP` (the §4.2 rule), and a non-native arch kills the process. The service installs it with `seccomp(SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC)` under `NoNewPrivileges=yes`; if the install fails, the service exits. systemd's `SystemCallFilter=` can't match ioctl arguments, so the binary installs the filter itself. No service can then create a subvolume outside `2/0` in `data/cache/`, `git/`, `state/` or `memory/`.
 - **llama-server flags (both instances):** `--no-slots --no-webui --no-webui-mcp-proxy` and an explicit `-m <model>`. Never `--slot-save-path`, `--props`, `--lora`, `--metrics`, `--models-dir`, `--models-preset`, `-hf`, `--tools` or `--media-path`: without `-m`, llama-server 8681 starts an experimental router that loads models on request, `--tools` adds built-in shell and file tools, and `--media-path` lets a request read local files through `file://` URLs ✓. Upstream enables `/slots` and the web UI by default, and leaves the web UI's MCP proxy off ✓.
 - **ntfy (packaged).** Ubuntu's package runs ntfy as `User=_ntfy`, `Group=_ntfy` ✓ (`debian/ntfy.sysusers`: `u _ntfy -`) and ships the unit `--no-enable` ✓. agentbox creates no `ntfy` user. Reconcile writes these files, root-owned, and then enables `ntfy.service`:
@@ -837,7 +838,9 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
   - `fwcheck` asserts that `/proc/sys/net/ipv4/ip_local_reserved_ports` contains `43000-45999`.
 - **Stateful.** After the confined drop, established packets in the original direction are accepted. Port and destination rules judge only new connections. Reply-direction packets get no such accept, so a broker still can't answer an inbound connection (brokers have no listeners).
 - **Inbound.** The `input` chain drops by default. It accepts loopback, established and related traffic, `tailscale0`, Tailscale's direct UDP 41641, IPv6 neighbor discovery, DHCP replies, and SSH from `ssh_from4`/`ssh_from6`. Those two sets hold `/etc/agentbox/ssh-from`, which the seed's `--ssh-from` writes; with no file, the private LAN ranges and `fe80::/10`. fwcheck compares them to the file like the static sets. The defaults leave out `100.64.0.0/10`, which ISPs also use for carrier-grade NAT. The tailnet's addresses come from it, but its traffic arrives on `tailscale0` (#219). A `ufw` that is enabled later can only drop more: a packet must pass every input hook. Rootful Docker is unsupported: its published ports go through the forward hook, which agentbox does not filter.
-- **Firewall load.** `agentbox-firewall.service` runs `agentbox fw load`, one `nft -f` transaction (Appendix B). It adds the table, sets and chains if missing, flushes only the `output` and `input` chains, then writes the rules. There is no `destroy`, so a reload keeps every set's elements.
+- **Firewall load.** `agentbox-firewall.service` runs `agentbox fw load`: two `nft -f` transactions, in order (Appendix B). Each adds its sets and chains if missing, flushes only its own chain and static sets, then writes its rules. There is no `destroy`, so a reload keeps every set's elements.
+  - The first, `/etc/nftables.d/agentbox-input.nft`, holds the `input` chain and `ssh_from4`/`ssh_from6`, and names no user. The second, `agentbox.nft`, holds the `output` chain and the other sets, and names the service users and `_ntfy`. nft resolves a user name at load and fails the whole transaction on one it can't ✓. So a missing user fails the second alone: the load fails and every `Requires=` unit stays down, but the inbound filter stays in place (#218).
+  - The first adds the empty `output` chain before the `input` chain and never flushes it. A new table's chains then come in the order the one transaction of earlier releases made them, and nft lists their rules in that order, so the stateless hash is the same on a box set up by either. `fw load -c` checks each transaction with `nft -c`, and fwcheck's expected table loads both, in order, in a scratch network namespace.
   - Like the masked `nftables.service`, the unit has `DefaultDependencies=no` and orders `Before=network-pre.target`, so the input chain is in place before any interface comes up. It orders `After=local-fs.target` (its binary is on `@var_lib_agentbox`, and it may rewrite its files in `/etc`), `systemd-sysusers.service` and `systemd-sysctl.service`.
   - It has no `Requires=` on reconcile: the ruleset names only the service users, `_ntfy` and the seed's `ssh-from`. So a failed reconcile keeps the agent-facing units down but not the input chain.
 - **rootd fills the sets.** rootd writes each element's row to rootd.db before it adds the element. On start it makes the sets match rootd.db (`port_allow` and the unexpired resolution answers, with their remaining timeout). Only then does it send READY=1. User managers, brokers and ntfy order after it.
@@ -1214,7 +1217,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 | proxy, keys or git down | That capability is lost; alert. The task's forwarder retries for 5 s, then answers 503 `BROKER_UNAVAILABLE`, so clients don't hang. |
 | A task's socket at its connection cap | The next connection gets `CAP_REACHED{connections}` at once (§2.1). taskrun's forwarder and Go module filter send theirs again for 5 s, so a burst passes. A socket that stays full gives the client the 429 with its code; go gets it through the tunnel after the filter's 404. The image's npm 9 opens one tunnel per request, so a registry stall that keeps all 64 open past those 5 s gives npm the 429 too: a coded refusal within C-G9's 25 s, not a wait with no bound. |
 | Firewall check fails | No agent or app user managers start. |
-| Firewall load fails | Every unit that `Requires=` it stays down. The health timer's `fwcheck` restarts the failed unit, then starts rootd, auditd, agentboxd and ntfy. Alert. |
+| Firewall load fails | Every unit that `Requires=` it stays down. The input chain loads first, in its own transaction, so a failed output chain (a missing user) leaves the inbound filter in place (§6.1). The health timer's `fwcheck` restarts the failed unit, then starts rootd, auditd, agentboxd and ntfy. Alert. |
 | Reconcile fails | The agent-facing units stay down. The firewall still loads, input chain included (§6.1). |
 | Table flushed or edited at runtime | The next `fwcheck` (at most 60 s later) fails. The firewall is reloaded, and rootd, the brokers and the user managers restart; running tasks are killed. Alert. |
 | Agent quota full (`1/N`) | That agent's writes fail with `EDQUOT`; alert. Agents can't create subvolumes outside `1/N`. `cache.purge{agent}` frees the cache share. |
@@ -1240,7 +1243,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 /var/lib/agentbox/{rootd.db,audit/{seg-*.jsonl,taint.db,.reserve},state/state.db,memory/,cas/{ctx,debs},git/}
 /var/lib/agentbox/data/{images/,agents/<name>/{account,storage,session-home},workspaces/<name>,cache/<name>/{index.db,blobs/,sumdb/,tmp/,stopped}}     (@var_lib_agentbox_data)
 /run/agentbox*/ … (full inventory in §2.1; dirs from /usr/lib/tmpfiles.d/agentbox.conf)
-/etc/grub.d/09_agentbox   /etc/nftables.d/agentbox.nft   /etc/sysctl.d/60-agentbox.conf   /etc/dracut.conf.d/90-agentbox.conf
+/etc/grub.d/09_agentbox   /etc/nftables.d/{agentbox-input.nft,agentbox.nft}   /etc/sysctl.d/60-agentbox.conf   /etc/dracut.conf.d/90-agentbox.conf
 ```
 - **Under qgroup `2/0`** (§4.1): every agent's `1/N` (in `data/`, including `data/cache/<name>`, which also has its own limit), and the subvolumes `data/images/`, `state/`, `memory/`, `cas/`, `git/`, `@srv` and `@var_lib_agentbox_data` itself. Everything else in `/var/lib/agentbox` keeps the reserve.
 - **Users:**
@@ -1703,12 +1706,32 @@ Accepted leftovers are in `LEDGER.md`.
 
 ## Appendix B: nftables
 ```
-# agentbox fw load: the whole file is one nft -f transaction. No destroy: existing sets keep their elements.
+# agentbox fw load: two nft -f transactions, in this order (§6.1). No destroy: existing sets keep their elements.
+# 1. /etc/nftables.d/agentbox-input.nft names no user, so a user nft can't resolve never keeps the input chain out (#218)
+add table inet agentbox
+add chain inet agentbox output { type filter hook output priority filter; policy accept; }   # first, never flushed here: chain order, and the hash, as one transaction gave them
+add chain inet agentbox input { type filter hook input priority filter; policy drop; }
+flush chain inet agentbox input
+table inet agentbox {
+  set ssh_from4  { typeof ip saddr; flags interval; elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } }  # /etc/agentbox/ssh-from, or these defaults
+  set ssh_from6  { typeof ip6 saddr; flags interval; elements = { fc00::/7, fe80::/10 } }
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif "lo" accept
+    ct state established,related accept
+    iifname "tailscale0" accept
+    udp dport 41641 accept                                               # Tailscale direct connections
+    icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, mld-listener-query } accept
+    udp sport 67 udp dport 68 accept
+    ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+    tcp dport 22 ip saddr @ssh_from4 accept
+    tcp dport 22 ip6 saddr @ssh_from6 accept
+  }
+}
+# 2. /etc/nftables.d/agentbox.nft: the output chain and the sets it reads; a user nft can't resolve fails this one alone
 add table inet agentbox
 add chain inet agentbox output { type filter hook output priority filter; policy accept; }
 flush chain inet agentbox output
-add chain inet agentbox input { type filter hook input priority filter; policy drop; }
-flush chain inet agentbox input
 table inet agentbox {                    # declarative block = add: creates missing sets, merges static elements, appends rules
   set confined   { typeof meta skuid; flags interval; elements = { 70001-70999, 71001-71999, 1879048192-2013265919 } } # static: every agent and app sub-id block (§4.1)
   set port_allow { typeof meta skuid . tcp dport; }                      # rootd: 0 . 43100, 0 . 43200, 0 . 45001, <admin> . 45001
@@ -1726,8 +1749,6 @@ table inet agentbox {                    # declarative block = add: creates miss
                    3fff::/20, 5f00::/16, fc00::/7, fe80::/10, fec0::/10, ff00::/8 } }
   set allow_private4 { typeof meta skuid . ip daddr . tcp dport; }      # approved allow_private tuples, filled ONLY by rootd
   set allow_private6 { typeof meta skuid . ip6 daddr . tcp dport; }
-  set ssh_from4  { typeof ip saddr; flags interval; elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } }  # /etc/agentbox/ssh-from, or these defaults
-  set ssh_from6  { typeof ip6 saddr; flags interval; elements = { fc00::/7, fe80::/10 } }
   chain output {
     type filter hook output priority filter; policy accept;
     meta skuid @confined counter drop
@@ -1756,21 +1777,9 @@ table inet agentbox {                    # declarative block = add: creates miss
     meta skuid { "agentbox", "agentbox-audit", "agentbox-approve", "agentbox-llm", "agentbox-llm-decide", "agentbox-ingress" } oif "lo" accept
     meta skuid { "agentbox", "agentbox-audit", "agentbox-approve", "agentbox-llm", "agentbox-llm-decide", "agentbox-ingress" } counter drop
   }
-  chain input {
-    type filter hook input priority filter; policy drop;
-    iif "lo" accept
-    ct state established,related accept
-    iifname "tailscale0" accept
-    udp dport 41641 accept                                               # Tailscale direct connections
-    icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, mld-listener-query } accept
-    udp sport 67 udp dport 68 accept
-    ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
-    tcp dport 22 ip saddr @ssh_from4 accept
-    tcp dport 22 ip6 saddr @ssh_from6 accept
-  }
 }
 ```
-- **User names resolve at load.** nft looks up `_ntfy` and the service names with getpwnam ✓, so a missing user fails the whole load and every `Requires=` unit stays down.
+- **User names resolve at load.** nft looks up `_ntfy` and the service names with getpwnam ✓, so a missing user fails the second transaction, and with it the load: every `Requires=` unit stays down. The first names no user, so the input chain still loads (#218).
 - **rootd's insert checks.** rootd calls `ResolveHostname` with `flags = SD_RESOLVED_DNS | SD_RESOLVED_NO_SEARCH | SD_RESOLVED_NO_SYNTHESIZE | SD_RESOLVED_NO_ZONE` ✓: DNS only, with no LLMNR, mDNS, `/etc/hosts`, `_gateway` or local-hostname answers. It reads at most 1 MiB of resolved's reply and 16 MiB of networkd's `Describe` (sd-varlink's own message cap), NUL included. A longer reply is refused `unavailable` (#219).
 - **Resolve hooks.** No request flag turns off systemd 259's resolve hooks: any privileged service that binds a Varlink socket in `/run/systemd/resolve.hook/` may answer a lookup, and resolved then skips DNS ✓ (#145). resolved marks such an answer `SD_RESOLVED_FROM_HOOK` in the reply's `flags` ✓ (`src/resolve/resolved-dns-query.c`). rootd reads those flags and refuses the name `non_public` when they carry `SD_RESOLVED_FROM_HOOK`, or `SD_RESOLVED_SYNTHETIC` or `SD_RESOLVED_FROM_ZONE`, which the request flags already keep out. The DENY detail says `from_hook`, `synthetic` or `from_zone`. The health timer's `fwcheck` alerts on a hook socket that is not networkd's or machined's (§6.1, #297).
 - rootd refuses the whole name if any address fails one check:

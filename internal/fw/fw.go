@@ -1,11 +1,11 @@
 // Package fw loads and verifies the inet agentbox nftables table (ARCHITECTURE.md §6.1, Appendix B): the output chain
 // that confines agentbox's own uids, and the default-drop input chain.
 //
-// Load is agentbox-firewall.service: one add-only nft -f transaction, then a check that the live table is the one the
-// ruleset makes. Check is fwcheck: the normalized stateless hash, the static sets, the sets rootd fills (compared to
-// rootd.db's set_elements rows, Appendix E), the reserved loopback ports and the masked nftables.service. Refill makes
-// the exact sets (port_allow, allow_private*) match rootd.db; rootd runs it at start, before READY=1, next to its own
-// dst set refill (internal/rootd/resolve).
+// Load is agentbox-firewall.service: two add-only nft -f transactions, the input chain's first, then a check that the
+// live table is the one the ruleset makes. Check is fwcheck: the normalized stateless hash, the static sets, the sets
+// rootd fills (compared to rootd.db's set_elements rows, Appendix E), the reserved loopback ports and the masked
+// nftables.service. Refill makes the exact sets (port_allow, allow_private*) match rootd.db; rootd runs it at start,
+// before READY=1, next to its own dst set refill (internal/rootd/resolve).
 package fw
 
 import (
@@ -32,6 +32,8 @@ import (
 )
 
 const (
+	// InputPath and RulesPath hold the ruleset's two transactions, loaded in that order (Render).
+	InputPath  = "/etc/nftables.d/agentbox-input.nft"
 	RulesPath  = "/etc/nftables.d/agentbox.nft"
 	SysctlPath = "/etc/sysctl.d/60-agentbox.conf"
 	RootdDB    = "/var/lib/agentbox/rootd.db"
@@ -149,11 +151,20 @@ func DstMark(set string) uint32 {
 	return dstMarks[svc]
 }
 
-//go:embed agentbox.nft
-var ruleset string
+var (
+	//go:embed agentbox-input.nft
+	inputRuleset string
+	//go:embed agentbox.nft
+	ruleset string
+	// rulePaths are where Render's transactions go, in its order.
+	rulePaths = [2]string{InputPath, RulesPath}
+)
 
-// Render returns the ruleset with the static sets, the SSH sources and the reserved ports filled in.
-func Render(sshFrom []netip.Prefix) []byte {
+// Render returns the ruleset's two nft -f transactions in load order, with the static sets, the SSH sources and the
+// reserved ports filled in: the input chain's, which names no user, then the output chain's. nft resolves user names at
+// load and fails a whole transaction on one it can't, so a missing user fails the second alone and the inbound filter
+// stays (#218).
+func Render(sshFrom []netip.Prefix) [2][]byte {
 	v4, v6 := sshSets(sshFrom)
 	elems := func(es []string) string { // an empty elements block is a syntax error
 		if len(es) == 0 {
@@ -161,9 +172,10 @@ func Render(sshFrom []netip.Prefix) []byte {
 		}
 		return "elements = { " + strings.Join(es, ", ") + " }"
 	}
-	return []byte(strings.NewReplacer("{{.Confined}}", strings.Join(Confined, ", "), "{{.Private4}}", strings.Join(Private4, ", "),
+	r := strings.NewReplacer("{{.Confined}}", strings.Join(Confined, ", "), "{{.Private4}}", strings.Join(Private4, ", "),
 		"{{.Private6}}", strings.Join(Private6, ", "), "{{.Reserved}}", fmt.Sprintf("%d-%d", ReservedLo, ReservedHi),
-		"{{.SSHFrom4}}", elems(v4), "{{.SSHFrom6}}", elems(v6)).Replace(ruleset))
+		"{{.SSHFrom4}}", elems(v4), "{{.SSHFrom6}}", elems(v6))
+	return [2][]byte{[]byte(r.Replace(inputRuleset)), []byte(r.Replace(ruleset))}
 }
 
 // Table is a parsed `nft -j -s list table inet agentbox`.
@@ -492,11 +504,12 @@ func live() (Table, error) {
 	return ParseTable(out)
 }
 
-// expected loads the ruleset into a fresh network namespace and lists it there: the hash every box with this release
-// must have, whatever was in the live table before the add-only load.
+// expected loads the ruleset into a fresh network namespace, both transactions in Load's order, and lists it there: the
+// hash every box with this release must have, whatever was in the live table before the add-only load.
 func expected(sshFrom []netip.Prefix) (Table, error) {
-	c := exec.Command("unshare", "--net", "sh", "-c", "nft -f - && nft -j -s list table inet agentbox")
-	c.Stdin = bytes.NewReader(Render(sshFrom))
+	r := Render(sshFrom)
+	c := exec.Command("unshare", "--net", "sh", "-c", `printf %s "$1" | nft -f - && printf %s "$2" | nft -f - && nft -j -s list table inet agentbox`,
+		"sh", string(r[0]), string(r[1]))
 	out, err := c.Output()
 	if err != nil {
 		return Table{}, fmt.Errorf("ruleset in a scratch netns: %w", cmdErr(err))
@@ -540,27 +553,46 @@ func writeFile(path string, b []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// WriteConfig writes the rendered ruleset and the reserved-ports sysctl file, then checks the ruleset with nft -c.
-func WriteConfig() error {
+// writeConfig writes the rendered ruleset and the reserved-ports sysctl file.
+func writeConfig() error {
 	ssh, err := SSHFrom()
 	if err != nil {
 		return err
 	}
-	if err := writeFile(RulesPath, Render(ssh)); err != nil {
-		return err
+	for i, b := range Render(ssh) {
+		if err := writeFile(rulePaths[i], b); err != nil {
+			return err
+		}
 	}
-	if err := writeFile(SysctlPath, []byte(fmt.Sprintf("# agentbox (ARCHITECTURE.md §6.1): no ephemeral port in the reserved loopback service range\nnet.ipv4.ip_local_reserved_ports = %d-%d\n", ReservedLo, ReservedHi))); err != nil {
-		return err
-	}
-	if out, err := exec.Command("nft", "-c", "-f", RulesPath).CombinedOutput(); err != nil {
-		return fmt.Errorf("nft -c -f %s: %v: %s", RulesPath, err, strings.TrimSpace(string(out)))
+	return writeFile(SysctlPath, []byte(fmt.Sprintf("# agentbox (ARCHITECTURE.md §6.1): no ephemeral port in the reserved loopback service range\nnet.ipv4.ip_local_reserved_ports = %d-%d\n", ReservedLo, ReservedHi)))
+}
+
+// nftFiles runs nft -f, or nft -c -f with check, on each transaction in load order, and stops at the first that fails.
+func nftFiles(check bool) error {
+	for _, p := range rulePaths {
+		args := []string{"-f", p}
+		if check {
+			args = []string{"-c", "-f", p}
+		}
+		if out, err := exec.Command("nft", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("nft %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		}
 	}
 	return nil
 }
 
-// Load is agentbox-firewall.service: config, the reserved ports, one nft -f, then the table check.
+// WriteConfig writes the ruleset and the sysctl file, then checks each transaction with nft -c.
+func WriteConfig() error {
+	if err := writeConfig(); err != nil {
+		return err
+	}
+	return nftFiles(true)
+}
+
+// Load is agentbox-firewall.service: config, the reserved ports, the two nft -f transactions, then the table check. A
+// failed output transaction fails the load with the input one already in: no nft -c runs first, which would stop both.
 func Load() error {
-	if err := WriteConfig(); err != nil {
+	if err := writeConfig(); err != nil {
 		return err
 	}
 	cur, err := os.ReadFile(reservedSysctl)
@@ -576,8 +608,8 @@ func Load() error {
 			return err
 		}
 	}
-	if out, err := exec.Command("nft", "-f", RulesPath).CombinedOutput(); err != nil {
-		return fmt.Errorf("nft -f %s: %v: %s", RulesPath, err, strings.TrimSpace(string(out)))
+	if err := nftFiles(false); err != nil {
+		return err
 	}
 	_, bad, err := verifyTable()
 	if err == nil && len(bad) > 0 {

@@ -29,7 +29,8 @@ ProtectSystem=strict
 ProtectHome=yes
 # data/cache is rootd's, made at the first agent.add; "-": the proxy still serves CONNECT on a box with no agent
 ReadWritePaths=/run/agentbox-proxy -/var/lib/agentbox/data/cache
-PrivateTmp=yes
+# its own tmpfs for /tmp and /var/tmp, in its memory: yes puts them in the host's /var/tmp, outside every qgroup (#218)
+PrivateTmp=disconnected
 NoNewPrivileges=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service

@@ -234,6 +234,9 @@ More: [Release Pipeline](Release-Pipeline.md).
 | `ntfy.service` | the Ubuntu `ntfy` package | Notifications, as `_ntfy`, on a Unix socket only. `install.sh` installs the package; reconcile configures and enables it. It starts after rootd, once rootd has filled the firewall sets that ntfy's `fwcheck` compares. A `systemctl restart` of rootd, or a firewall repair, restarts it too. It has no systemd start limit, so many rootd restarts in a row can't leave it failed. It runs in a file-system sandbox. It can write only its own state, which has a 256 MiB limit, and its socket directory. Its `/tmp` and `/var/tmp` are private, in memory. `fwcheck` fails if the unit loses the sandbox. Alerts go to a topic with 26 random characters, which reconcile makes once per box. For phone push, `ntfy.sh` publishes a hash of the topic, so a guessable topic would let anyone see when alerts arrive. |
 | `agentbox-agent-stub.service` | the release | A stand-in for an agent unit, for the gates. Not enabled. |
 
+Each release unit that runs as a non-root user gets its own `/tmp` and `/var/tmp` in memory, counted against that unit's memory.
+They are not on the disk, where they would sit outside every quota.
+
 ### Designed parts of the OS layer
 
 - **OS operations for agents** (milestone 7). Agents may request `os.pkg.install`, `os.pkg.remove` and similar operations. Each one needs a signature on the laptop.
@@ -581,7 +584,8 @@ Today two kinds of change wait for a human, and neither approval has a signature
 
 ### Firewall
 
-- `agentbox-firewall.service` loads agentbox's nftables table in one transaction.
+- `agentbox-firewall.service` loads agentbox's nftables table in two transactions.
+  The first holds the inbound rules and names no user, so a missing service user can't keep them out.
 - It drops all traffic from agent and app uids, including their sub-uid ranges.
   Containers have no network anyway, so this is a second wall.
 - Each broker may connect only to the addresses in its own set.
@@ -593,7 +597,7 @@ Today two kinds of change wait for a human, and neither approval has a signature
 - If the check fails, no agent or app can start.
 - Drops are silent: the table has no log statement.
 
-Built today (milestone 2): `agentbox fw load` adds the table as one add-only transaction, so a reload keeps every element rootd added.
+Built today (milestone 2): `agentbox fw load` adds the table in two add-only transactions, so a reload keeps every element rootd added.
 `fwcheck` runs from the health timer every 50 s, and from each agent-side unit's `ExecStartPre=`.
 On a mismatch it prints `agentbox: ALERT: firewall altered`, sends an ntfy alert, and restarts the firewall unit, which restarts every unit that `Requires=` it.
 A failed firewall unit counts as a mismatch too. After the restart, `fwcheck` starts rootd, auditd, agentboxd and ntfy, so the ones a failed load stopped come back.
