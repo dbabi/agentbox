@@ -1,6 +1,8 @@
 package task
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -40,5 +42,31 @@ func TestSkipMotd(t *testing.T) {
 	if got, err := SkipMotd(off); err != nil || strings.Contains(got, skipMark) ||
 		got != strings.ReplaceAll(ubuntuLogin, "session    optional   pam_motd.so", "#session    optional   pam_motd.so") {
 		t.Fatalf("%v:\n%s", err, got)
+	}
+}
+
+// #223 R192: EnsureSkipMotd keeps the file's mode and leaves no temp file. It writes through gens.WriteAtomic (fsync,
+// rename, fsync dir), so a power cut leaves the old or the new /etc/pam.d/login, never an empty one.
+func TestEnsureSkipMotd(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "login")
+	if err := os.WriteFile(p, []byte(ubuntuLogin), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSkipMotd(p); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := SkipMotd(ubuntuLogin)
+	b, _ := os.ReadFile(p)
+	fi, _ := os.Stat(p)
+	es, _ := os.ReadDir(dir)
+	if string(b) != want || fi.Mode().Perm() != 0o640 || len(es) != 1 {
+		t.Fatalf("mode %v, %d entries, content:\n%s", fi.Mode().Perm(), len(es), b)
+	}
+	if err := EnsureSkipMotd(filepath.Join(dir, "none")); err != nil {
+		t.Fatalf("a missing file: %v", err)
 	}
 }

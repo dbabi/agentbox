@@ -1859,6 +1859,7 @@ systemd-run --user -M ag-claude@ --unit=agentbox-task-T42 --collect \
 - **`RuntimeMaxSec`** is `deadline − now`: 7200 for this top-level task, less for a child (§7).
 - **Exports.** `claude-settings.json` and `claude-settings-attach.json` both set `"disableAllHooks": true`, so project, local and skill frontmatter hooks never run in a task or an attach session (§4.2).
 - **Read-only directory mounts:** connecting to a Unix socket on a read-only mount is permitted, since sockets are exempt from `EROFS` and need write permission only on the socket inode.
+- **Writable paths.** `--read-only` keeps podman's default `--read-only-tmpfs`, so `/var/tmp` and `/dev/shm` are writable tmpfs too ✓, and `/run` and `/dev` are tmpfs with mode 755 owned by the container's root ✓. A task can write only `/workspace`, `/tmp`, `$HOME`, `/var/tmp` and `/dev/shm`, the list `agentbox why --errno EROFS` prints (#223). `--read-only-tmpfs=false` would also make `/dev/shm` read-only and break POSIX shared memory (Python `multiprocessing`, Chromium).
 - **Slice drop-in** `user-70001.slice.d/50-agentbox.conf`, for n active agents: `CPUWeight=100`, `MemoryMax=` 75%/n of RAM as a percentage with two decimals (`37.50%` for two agents), `MemorySwapMax=0`, `TasksMax=4096`, `IOWeight=100`, and no `MemoryHigh=` (§4.1).
 - **PAM `login` for agent users.** In `/etc/pam.d/login`, `agentbox-reconcile` puts this line just before the two adjacent `pam_motd.so` lines (Ubuntu `util-linux` `debian/login.pam` ✓):
   `session [success=2 default=ignore] pam_succeed_if.so quiet user =~ ag-*`

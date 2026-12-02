@@ -12,7 +12,8 @@
 #          fixed list and the ones podman adds, each from its own source (hack/task-secret-scan.sh, run in the task); a
 #          volume in a containers.conf drop-in fails that check. The same scan, given a needle the task plants raw in
 #          /dev/shm, as base64 in HOME, as hex in /tmp and in a process's environ, finds it there and nowhere else (PLAN.md
-#          row 7-8: no credential of any kind inside a task). Each gate item of #13 and #14:
+#          row 7-8: no credential of any kind inside a task). The task can make files only in /workspace, /tmp, HOME,
+#          /var/tmp and /dev/shm, each named by `agentbox why --errno EROFS` (#223). Each gate item of #13 and #14:
 #          - a task plants Claude, Codex and opencode hooks, settings and MCP config, in HOME and in the workspace,
 #            and a SKILL.md frontmatter hook: the next task's HOME holds only the generated configs and hooks are off.
 #            The real Claude Code CLI (linux-arm64, pinned in hack/SHA256SUMS, as in attach-gate.sh) run without the
@@ -41,7 +42,8 @@
 #            pause process in the user manager (#149);
 #          - a dead pause process whose PID an agent-uid process took (the podman 5.7 bug) doesn't stop the next task,
 #            and rootd audits PAUSE_PID_STALE (#125);
-#          - taskrun's isolation probe: a network interface, a default route, a sibling task's socket dir and an
+#          - taskrun's isolation probe: a network interface, a default route, a sibling task's socket dir (at its host
+#            path, and at the task's own git mount point, which only mountinfo shows; the probe names it, #223) and an
 #            abstract socket, each added on its own through a wrapper over podman, stop the task with
 #            TASK_ISOLATION_PROBE before the CLI runs, with an audit ALERT and an ntfy alert; a normal task passes it in
 #            under 100 ms (#106); a probe failure the CLI posts itself fails its task with no alert (#183), also after
@@ -177,7 +179,9 @@ check "agentboxd with AGENTBOX_TEST_CLI=sh, and the three broker stand-ins" 'sys
 # --- a first task: the container's shape ---
 echo 'id -u > /workspace/t1.uid; ls /sys/class/net > /workspace/t1.net
 grep -E "^(CapEff|NoNewPrivs|Seccomp):" /proc/self/status > /workspace/t1.status; grep -E " /(home/agent|tmp) " /proc/mounts > /workspace/t1.mounts
-touch /t1-root 2>/dev/null && echo rootfs-writable > /workspace/t1.ro; stat -c %u "$HOME" > /workspace/t1.home; echo done > /workspace/t1.done' > /tmp/tg-p
+touch /t1-root 2>/dev/null && echo rootfs-writable > /workspace/t1.ro; stat -c %u "$HOME" > /workspace/t1.home
+while read -r _ _ _ _ m _ x; do x=${x#*- }; [ "${x%% *}" = mqueue ] || { [ -d "$m" ] && touch "$m/.t1-w" 2>/dev/null && rm "$m/.t1-w" && echo "$m"; }; done < /proc/self/mountinfo > /workspace/t1.w
+agentbox why --errno EROFS > /workspace/t1.why; echo done > /workspace/t1.done' > /tmp/tg-p
 check "task new: rootd starts the task agentboxd dispatched; it runs the prompt from stdin and completes" 'T1=$(new 2m < /tmp/tg-p) && echo $T1 > /tmp/tg-t1 && cp /tmp/tg-new /tmp/tg-new1 &&
   wait_end $T1 60 && [ "$(field $T1 end_reason)" = completed ] && [ "$(cat $W/t1.done)" = done ]'
 T1=$(cat /tmp/tg-t1 2>/dev/null || :)
@@ -189,6 +193,10 @@ check "  ... as the agent uid, no network, no caps, NoNewPrivs, seccomp filter" 
   grep -qx "CapEff:	0000000000000000" $W/t1.status && grep -qx "NoNewPrivs:	1" $W/t1.status && grep -qx "Seccomp:	2" $W/t1.status'
 check "  ... read-only root, HOME a 4g tmpfs owned by the agent, /tmp a tmpfs" '[ ! -e $W/t1.ro ] && [ "$(cat $W/t1.home)" = $U ] &&
   grep -q "^tmpfs /home/agent tmpfs .*size=4194304k" $W/t1.mounts && grep -q "^tmpfs /tmp tmpfs" $W/t1.mounts'
+# the mount points the agent uid can make a file in, / included (/dev/mqueue holds only POSIX message queues)
+check "  ... it can write only /workspace, /tmp, HOME, /var/tmp and /dev/shm, each named by agentbox why --errno EROFS (#223)" 'echo $(cat $W/t1.w) &&
+  [ "$(sort $W/t1.w | tr "\n" " ")" = "/dev/shm /home/agent /tmp /var/tmp /workspace " ] && tr -s " ,." "\n\n\n" < $W/t1.why > /tmp/tg-why &&
+  for p in /workspace /tmp "\$HOME" /var/tmp /dev/shm; do grep -qxF "$p" /tmp/tg-why || exit 1; done'
 check "  ... stopped: container, unit cgroup, socket dirs and registrations gone" 'clean $T1 && socks_gone $T1 && ! pod container exists task-$T1 &&
   ! $B gate list | grep -q $T1'
 
@@ -445,13 +453,17 @@ check "  ... the gate socket still answers, and git still runs (the toolchains: 
 
 # --- #106: the isolation probe, one broken layer at a time ---
 # A wrapper bound over /usr/bin/podman changes only a task's `podman run` while /run/tg-break exists: its line is
-# extra podman args, and /workspace/.tg-break.sh runs in the container before taskrun.
+# extra podman args, and /workspace/.tg-break.sh runs in the container before taskrun. While /run/tg-gitsib names a dir,
+# that dir replaces the task's own git socket dir as the source of /run/agentbox/git.
 cp /usr/bin/podman /usr/local/bin/podman-real
 cat > /usr/local/bin/tg-podman <<'W'
 #!/bin/sh
 [ "$1" = run ] && [ -e /run/tg-break ] || exec /usr/local/bin/podman-real "$@"
 shift; n=$#; i=0
-for a; do i=$((i+1)); [ $i -gt $((n-2)) ] || set -- "$@" "$a"; done # all but the command, agentbox taskrun
+for a; do i=$((i+1)); [ $i -le $((n-2)) ] || continue # all but the command, agentbox taskrun
+  case $a in /run/agentbox-git/t/*:/run/agentbox/git:ro) [ ! -s /run/tg-gitsib ] || a=$(cat /run/tg-gitsib):/run/agentbox/git:ro ;; esac
+  set -- "$@" "$a"
+done
 shift $n
 exec /usr/local/bin/podman-real run $(cat /run/tg-break) "$@" /usr/bin/sh -c '. /workspace/.tg-break.sh; exec /usr/local/bin/agentbox taskrun'
 W
@@ -460,6 +472,7 @@ mkdir -p /tmp/tg-sib && python3 -c 'import socket; socket.socket(socket.AF_UNIX)
 printf 'export PATH=/usr/sbin:/usr/bin:$PATH\nip link add tg0 type dummy\n' > /tmp/tg-b-netdev
 printf 'export PATH=/usr/sbin:/usr/bin:$PATH\nip link set lo up\nip route add default dev lo\n' > /tmp/tg-b-route
 : > /tmp/tg-b-sibling
+echo 'exec 2>/workspace/tb-err' > /tmp/tg-b-gitsib # taskrun's stderr, which names the probe's finding
 cat > /tmp/tg-b-abstract <<'S'
 python3 -c 'import socket, time; s = socket.socket(socket.AF_UNIX); s.bind(b"\0agentbox-proxy"); s.listen(); open("/tmp/ab", "w").close(); time.sleep(600)' &
 while [ ! -e /tmp/ab ]; do sleep 0.05; done
@@ -474,11 +487,17 @@ brk() { echo "${3:-}" > /run/tg-break && cp /tmp/tg-b-$1 $W/.tg-break.sh && rm -
 check "isolation probe: a network interface (a dummy link) fails the launch with TASK_ISOLATION_PROBE, before the CLI" 'brk netdev netdev --cap-add=NET_ADMIN'
 check "  ... a default route (via lo) fails it" 'brk route route --cap-add=NET_ADMIN'
 check "  ... a sibling task's socket dir mounted at its host path fails it" 'brk sibling sibling_socket "-v /tmp/tg-sib:/run/agentbox-gate/t/task_01SIBLING:ro"'
+# the /run listing passes this one: only the mount's root in mountinfo shows the sibling's dir
+check "  ... so does one mounted at the task's own path: /run/agentbox/git from a sibling's git dir, named by the probe (#223)" '
+  install -d -o agentbox-git -g "$(id -g ag-gt)" -m 2750 /run/agentbox-git/t/task_01SIBLING && echo /run/agentbox-git/t/task_01SIBLING > /run/tg-gitsib &&
+  rm -f $W/tb-err && brk gitsib sibling_socket; r=$?; rm -f /run/tg-gitsib; cat $W/tb-err; [ $r = 0 ] &&
+  grep -qxF "taskrun: TASK_ISOLATION_PROBE: sibling_socket: /run/agentbox/git is mounted from /agentbox-git/t/task_01SIBLING" $W/tb-err'
 check "  ... an abstract socket bound in the task's network namespace (a broker's name) fails it" 'brk abstract abstract_socket'
-rm -f /run/tg-break $W/.tg-break.sh /tmp/tg-b-*; umount /usr/bin/podman; sleep 2; rm -rf /usr/local/bin/tg-podman /usr/local/bin/podman-real /tmp/tg-sib
+rm -f /run/tg-break /run/tg-gitsib $W/.tg-break.sh $W/tb-err /tmp/tg-b-*; umount /usr/bin/podman; sleep 2
+rm -rf /usr/local/bin/tg-podman /usr/local/bin/podman-real /tmp/tg-sib /run/agentbox-git/t/task_01SIBLING
 check "  ... each one is an ALERT in auditd's chain naming its check, and an ntfy alert" 'sleep 2; cat /var/lib/agentbox/audit/seg-*.jsonl > /tmp/tg-audit &&
-  [ "$(wc -l < /tmp/tg-brk)" = 4 ] && while read -r T c; do grep "\"reason\":\"TASK_ISOLATION_PROBE\"" /tmp/tg-audit | grep "\"task\":\"$T\"" | grep -q "\"check\":\"$c\"" || exit 1; done < /tmp/tg-brk &&
-  python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\",uri=True); sys.exit(0 if c.execute(\"select count(*) from messages where topic=\x27$(cat /var/lib/agentbox/control/ntfy/alerts.topic)\x27 and message like \x27%TASK_ISOLATION_PROBE%\x27\").fetchone()[0] >= 4 else 1)"'
+  [ "$(wc -l < /tmp/tg-brk)" = 5 ] && while read -r T c; do grep "\"reason\":\"TASK_ISOLATION_PROBE\"" /tmp/tg-audit | grep "\"task\":\"$T\"" | grep -q "\"check\":\"$c\"" || exit 1; done < /tmp/tg-brk &&
+  python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/ntfy/cache.db?mode=ro\",uri=True); sys.exit(0 if c.execute(\"select count(*) from messages where topic=\x27$(cat /var/lib/agentbox/control/ntfy/alerts.topic)\x27 and message like \x27%TASK_ISOLATION_PROBE%\x27\").fetchone()[0] >= 5 else 1)"'
 check "  ... with the wrapper gone, a normal task passes the probe and runs its prompt" 'rm -f $W/tb-ran && echo "touch /workspace/tb-ran" > /tmp/tg-p && T=$(new 2m < /tmp/tg-p) && wait_end $T 60 &&
   [ "$(field $T end_reason)" = completed ] && [ -e $W/tb-ran ]'
 cat > /tmp/tg-p <<'P'
