@@ -55,8 +55,9 @@
 #                rootd resolves the real api.anthropic.com and api.openai.com into keys_dst4 or keys_dst6, a task's
 #                requests reach them, each vendor refuses the gate's fake key, keys answers 502 KEYS_UPSTREAM{auth} in
 #                its own envelope with no vendor byte, and the keys drop counters stay at 0.
-#          #115  on keys.sock from a task: a 33 MiB body, a zip bomb, a slow head and a 17th connection each get
-#                CAP_REACHED with its what.
+#          #115  on keys.sock from a task: a 256 MiB body, a zip bomb of 1 GiB, a slow head and a 17th connection
+#                each get CAP_REACHED with its what; agentbox-keys does not restart meanwhile, and its peak RSS (VmHWM,
+#                reset first) stays within 256 MiB of its RSS before them: a few copies of MaxBody, not the body.
 #          #291  a model request with the task's canary in its body, raw, base64, or base64 wrapped at 76 columns
 #                (#364), reaches the vendor and raises one alert and taint for the task; a clean one, with the canary
 #                in its auth header as every task sends it, raises none.
@@ -430,7 +431,7 @@ uplog > /dev/null
 
 # --- #115: the admission caps, on keys.sock itself ---
 cat > $WS/ka/caps.py <<'PY'
-import gzip, socket, sys, time
+import socket, sys, time, zlib
 S = "/run/agentbox/llm/keys.sock"
 def conn():
     c = socket.socket(socket.AF_UNIX); c.connect(S); return c
@@ -442,25 +443,38 @@ def status(c):
         b += d
     head = b.split(b"\r\n\r\n")[0].decode("latin1")
     return (head.split(" ")[1] if head else "none"), ("CAP_REACHED" if "code=CAP_REACHED" in head else "-")
-def post(c, body, hdr=""):
-    c.sendall(("POST /anthropic/v1/messages HTTP/1.1\r\nHost: k\r\nContent-Type: application/json\r\nContent-Length: %d\r\n%s\r\n" % (len(body), hdr)).encode())
-    try: c.sendall(body)
+def post(c, n, parts, hdr=""): # a body of n bytes, sent in parts until keys hangs up
+    c.sendall(("POST /anthropic/v1/messages HTTP/1.1\r\nHost: k\r\nContent-Type: application/json\r\nContent-Length: %d\r\n%s\r\n" % (n, hdr)).encode())
+    try:
+        for p in parts: c.sendall(p)
     except OSError: pass
-c = conn(); post(c, b"x" * (33 << 20)); print("body", *status(c)); c.close()
-bomb = gzip.compress(b"\0" * (64 << 20))
-c = conn(); post(c, bomb, "Content-Encoding: gzip\r\n"); print("bomb", *status(c)); c.close()
+mib = b"x" * (1 << 20)
+c = conn(); post(c, 256 << 20, (mib for _ in range(256))); print("body", *status(c)); c.close()
+z, zero = zlib.compressobj(9, zlib.DEFLATED, 31), bytes(1 << 20) # gzip: 1 GiB of zeros in about 1 MiB
+bomb = b"".join(z.compress(zero) for _ in range(1024)) + z.flush()
+c = conn(); post(c, len(bomb), [bomb], "Content-Encoding: gzip\r\n"); print("bomb", *status(c)); c.close()
 c = conn(); c.sendall(b"POST /anthropic/v1/messages HTTP/1.1\r\nHost: k\r\n"); t = time.time(); r = status(c); print("slowhead", *r, int(time.time() - t)); c.close()
 time.sleep(0.5) # the refused ones are closed on both sides now, so only the 16 below count
 held = []
 for i in range(16):
     h = conn(); h.sendall(b"POST /anthropic/v1/messages HTTP/1.1\r\nHost: k\r\nContent-Length: 10\r\n\r\n"); held.append(h)
 time.sleep(1)
-c = conn(); post(c, b"{}"); print("conns", *status(c))
+c = conn(); post(c, 2, [b"{}"]); print("conns", *status(c))
 PY
 chown ag-ka $WS/ka/caps.py
-check "#115 on keys.sock: a 33 MiB body 413, a zip bomb 413, a slow head 408 (after 10 s), a 17th connection 429; each CAP_REACHED" '
+# keys' memory across the checks: its RSS before them, and its peak RSS while they run (VmHWM, reset to the RSS first)
+kpid=$(systemctl show -p MainPID --value agentbox-keys)
+echo 5 > /proc/$kpid/clear_refs
+krss=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$kpid/status)
+khwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$kpid/status)
+check "#115 on keys.sock: a 256 MiB body 413, a zip bomb of 1 GiB 413, a slow head 408 (after 10 s), a 17th connection 429; each CAP_REACHED" '
   task ka "python3 /workspace/caps.py" > $G/caps; cat $G/caps
   grep -qx "body 413 CAP_REACHED" $G/caps && grep -qx "bomb 413 CAP_REACHED" $G/caps && grep -q "^slowhead 408 CAP_REACHED 1[01]$" $G/caps && grep -qx "conns 429 CAP_REACHED" $G/caps'
+kpeak=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$kpid/status 2>/dev/null)
+echo "agentbox-keys (pid $kpid) across the #115 checks: RSS $krss KiB before (peak $khwm KiB after the reset), peak $kpeak KiB"
+check "  ... agentbox-keys did not restart, and its peak RSS stayed within 256 MiB of its RSS before those checks" '
+  [ "$(systemctl show -p MainPID --value agentbox-keys)" = "$kpid" ] && [ -n "$krss" ] && [ -n "$kpeak" ] &&
+  [ $((khwm - krss)) -le 4096 ] && [ $((kpeak - krss)) -le 262144 ]'
 check "  ... keys logged each with its what: body_bytes, decoded_bytes, header_timeout, connections" '
   j=$(journalctl -b -u agentbox-keys -o cat | grep "code=CAP_REACHED"); for w in body_bytes decoded_bytes header_timeout connections; do echo "$j" | grep -q "what=$w" || exit 1; done'
 

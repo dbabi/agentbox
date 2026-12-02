@@ -2,6 +2,8 @@ package keys
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -131,6 +133,61 @@ func TestJSONCaps(t *testing.T) {
 	if _, _, r := l.rebuild(deep); r == nil || r.wording != "the request body nests JSON deeper than 64 levels" {
 		t.Errorf("local, 9999 levels: %+v", r)
 	}
+}
+
+// A body far past MaxBody, as sent or decoded, gets 413 CAP_REACHED with its what (#115), and keys allocates for
+// MaxBody, not for the body: 256 MiB sent, or a gzip bomb of 256 MiB of zeros, cost a few copies of MaxBody, as
+// broker.ReadBody's io.ReadAll makes them.
+func TestBodyCapMemory(t *testing.T) {
+	f := newFixture(t, sseReply(stream...))
+	var bomb bytes.Buffer
+	z, _ := gzip.NewWriterLevel(&bomb, gzip.BestSpeed)
+	zero := make([]byte, 1<<20)
+	for range 8 * MaxBody >> 20 {
+		z.Write(zero)
+	}
+	z.Close()
+	for _, c := range []struct {
+		what, hdr string
+		body      io.Reader
+		n         int
+	}{
+		{"body_bytes", "", io.LimitReader(zeros{}, 8*MaxBody), 8 * MaxBody},
+		{"decoded_bytes", "Content-Encoding: gzip\r\n", bytes.NewReader(bomb.Bytes()), bomb.Len()},
+	} {
+		var st int
+		var env struct{ Agentbox struct{ Code, What string } }
+		n := allocs(func() {
+			conn, err := net.Dial("tcp", strings.TrimPrefix(f.srv.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			go func() { // keys answers before it has read the whole body
+				fmt.Fprintf(conn, "POST /anthropic/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n%s\r\n", c.n, c.hdr)
+				io.Copy(conn, c.body)
+			}()
+			conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(resp.Body)
+			json.Unmarshal(b, &env)
+			st = resp.StatusCode
+		})
+		if st != 413 || env.Agentbox.Code != "CAP_REACHED" || env.Agentbox.What != c.what || n > 6*MaxBody {
+			t.Errorf("%s: %d %+v, %d MiB allocated", c.what, st, env.Agentbox, n>>20)
+		}
+	}
+}
+
+// zeros reads as an endless run of zero bytes.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 // One agent's slow bodies hold at most AgentBodies of the slots, and a body that trickles in is cut with
