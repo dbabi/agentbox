@@ -2,7 +2,7 @@
 # "<package> *" is every test in it. ci.yml fails on any other skip, so a test that starts skipping (a tool missing from
 # the runner) shows up. Each line says why.
 
-# needs the agentbox-powercut image in a podman machine; hack/powercut.sh runs it on the Mac
+# needs root for the agentbox-powercut container's loop devices; the "go test the power-cut replay as root" step runs it
 agentbox/hack TestPowercutCheck
 # chattr needs CAP_LINUX_IMMUTABLE; the "go test internal/audit as root" step reruns this package and fails on any skip.
 # Tests only: the nightly fuzz jobs run unprivileged, so a fuzz target that skips here would never fuzz (#270)

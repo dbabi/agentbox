@@ -13,25 +13,35 @@
 #   hack/powercut.sh log <vm.sh command> [args]  run hack/vm.sh <command> (boot or install) with the log on; the disk as
 #                                                it was before the run is the replay base
 #   hack/powercut.sh writes [rounds]             in the running VM: fsynced atomic replaces and appends on btrfs and
-#                                                ext4, then the grubenv replace of ARCHITECTURE §3.3 step 8 (default 50;
-#                                                once per disk)
-#   hack/powercut.sh marks                       the log's entry count and the entry number of every flush
+#                                                ext4, then the grubenv replace of ARCHITECTURE §3.3 step 8, by the box's
+#                                                own code: hack/powercut/grubenv, built here for the VM (needs go; default
+#                                                50 rounds; once per disk)
+#   hack/powercut.sh marks                       the log's entry count, then the entry number and log sector of every
+#                                                flush
+#   hack/powercut.sh at                          during log: the log sector the next entry goes to (512-byte sectors,
+#                                                QEMU's default), to mark a window of the run
+#   hack/powercut.sh window <from> <to> [n]      n flushes (default 4) spread evenly over those logged in sectors
+#                                                from..to: the last flush of each nth of them, each once
 #   hack/powercut.sh check [from [to [every]]]   btrfs check --readonly at every flush (or the first and every
 #                                                <every>-th after it) in log entries from..to; default the whole log.
 #                                                Several ranges can run at once.
 #   hack/powercut.sh boot <entry>...             boot the disk as replayed to each entry: it must boot the entry GRUB
-#                                                picks on that disk, clean, with the writes files consistent, and once
-#                                                health has settled a trial the cut left, run the committed entry,
-#                                                which saved_entry names, with no next_entry
+#                                                picks on that disk, clean, with the writes files consistent and GRUB
+#                                                reading the old or the new grubenv of writes, and once health has
+#                                                settled a trial the cut left, run the committed entry, which
+#                                                saved_entry names, with no next_entry. rootd.db must pass
+#                                                integrity_check, and once rootd has started, its workspace_snapshots
+#                                                rows and the agents' snapshot subvolumes must name each other
 #   hack/powercut.sh grub [from [to]]            after every log entry that writes /bootpart, read it as GRUB does
 #                                                (ext4 with no journal replay): the entry GRUB boots must be in
 #                                                grub.cfg, with its kernel and initrd. Catches a grub.cfg or grubenv
 #                                                replace that only Linux, which replays the journal, sees as atomic.
 #                                                Then lists the splits: entries next to a change of the next_entry or
 #                                                saved_entry GRUB reads where Linux reads others. Boot them.
-# Replays run on Linux: hack/powercut/replay.sh, as root in the agentbox-powercut container of the podman machine (built
-# once; after editing hack/powercut/Containerfile, run `podman --connection podman-machine-default-root rmi
-# agentbox-powercut`). The base and the log live in $TMPDIR/agentbox-powercut-ID, which the machine mounts.
+# Replays run on Linux: hack/powercut/replay.sh, as root in the agentbox-powercut container (built once; after editing
+# hack/powercut/Containerfile, run `$PODMAN rmi agentbox-powercut`). PODMAN is the podman machine's root connection on a
+# Mac, `sudo podman` on Linux, or what you set. The base and the log live in $TMPDIR/agentbox-powercut-ID, which the
+# machine mounts; on Linux the caller owns it again after each replay. `log` needs 25 GiB free there.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh. Test seeds only: sudo uses the password "x".
 set -eu
 die() { echo "powercut.sh: $*" >&2; exit 1; }
@@ -40,7 +50,9 @@ VM="$ROOT/.vm"
 ID=${AGENTBOX_VM_ID:-0}
 case $ID in [0-9]) ;; *) die "AGENTBOX_VM_ID must be 0-9" ;; esac
 PC="${TMPDIR:-/tmp}/agentbox-powercut-$ID" # podman machine mounts the Mac's /var/folders and /private, not /Volumes
-PODMAN="podman --connection podman-machine-default-root" # loop devices need root in the machine
+# loop devices need root: in the podman machine on a Mac, on the host on Linux
+case $(uname -s) in Darwin) p="podman --connection podman-machine-default-root" ;; *) p="sudo podman" ;; esac
+PODMAN=${PODMAN:-$p}
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
 # boot sets the VM disk aside as disk.qcow2.powercut; a killed run leaves it there, and a later mv would overwrite it
 aside() { [ ! -e "$VM/disk.qcow2.powercut" ] || die "$VM/disk.qcow2.powercut is the disk a killed 'boot' set aside; move it back"; }
@@ -54,8 +66,12 @@ replay() {
   [ -f "$PC/log.bin" ] || die "no log in $PC; run 'powercut.sh log boot' first"
   [ -f "$PC/base.qcow2" ] || qemu-img info "$VM/disk.qcow2" | sed -n 's/^virtual size: .*(\([0-9]*\) bytes)$/\1/p' > "$PC/base.size"
   $PODMAN image exists agentbox-powercut || $PODMAN build -q -t agentbox-powercut "$ROOT/hack/powercut" >/dev/null
+  r=0
   $PODMAN run --rm -i --privileged -v /dev:/dev -v "$PC:/w" agentbox-powercut \
-    sh -c 'cat > /tmp/replay.sh && exec sh /tmp/replay.sh "$@"' sh "$@" < "$ROOT/hack/powercut/replay.sh"
+    sh -c 'cat > /tmp/replay.sh && exec sh /tmp/replay.sh "$@"' sh "$@" < "$ROOT/hack/powercut/replay.sh" || r=$?
+  # on Linux the container's root owns what it wrote, and QEMU opens image.qcow2 read-write as the caller
+  [ "$(uname -s)" = Darwin ] || sudo chown -R "$(id -u):$(id -g)" "$PC"
+  return $r
 }
 
 cmd=${1:-}; [ $# -gt 0 ] && shift
@@ -64,7 +80,11 @@ log)
   [ $# -gt 0 ] || die "usage: powercut.sh log <vm.sh command> [args]"
   running && die "a VM is running"
   aside
-  mkdir -p "$PC" && rm -f "$PC/base.qcow2" "$PC/base.size" "$PC/image.qcow2" "$PC/image.expect" "$PC/boot.txt"
+  mkdir -p "$PC"
+  # the base is a copy of the disk, the log grows with every write, and each replay writes a whole disk
+  free=$(df -Pk "$PC" | awk 'NR == 2 { print $4 }')
+  [ "$free" -ge $((25 << 20)) ] || die "$PC has $((free >> 20)) GiB free; a logged run and its replays need 25"
+  rm -f "$PC/base.qcow2" "$PC/base.size" "$PC/image.qcow2" "$PC/image.expect" "$PC/boot.txt"
   [ ! -f "$VM/disk.qcow2" ] || cp "$VM/disk.qcow2" "$PC/base.qcow2" # none before an install: the base is an empty disk
   : > "$PC/log.bin" # QEMU's file driver opens the log, it never creates it
   export AGENTBOX_BLKLOG="$PC/log.bin"
@@ -72,12 +92,18 @@ log)
   ;;
 writes)
   rounds=${1:-50}; num "$rounds"
+  m=$(vmssh uname -m)
+  case $m in x86_64) a=amd64 ;; aarch64) a=arm64 ;; *) die "writes: no Go build for the VM's $m" ;; esac
+  mkdir -p "$PC"
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -o "$PC/grubenv" ./hack/powercut/grubenv)
+  # in /run, a tmpfs: the copy is no write to the logged disk
+  { echo x; cat "$PC/grubenv"; } | vmssh 'sudo -S -p "" sh -c "cat > /run/agentbox-grubenv && chmod 0700 /run/agentbox-grubenv"'
   # Each step is durable before the next starts, so at any flush: g <= kE <= kB <= g+1, where kB and kE count the
   # records in $B/log and $E/log and g is grubenv's agentbox_powercut; each state file holds k or k+1.
   # uutils `sync FILE` (Ubuntu 26.04's sync) calls sync(2), not fsync: gnusync fsyncs, so btrfs uses its log tree.
   { echo "R=$rounds"; cat <<'EOF'; } | root_sh
 set -eu
-B=/var/lib/agentbox/powercut E=/bootpart/agentbox/powercut G=/boot/grub/grubenv
+B=/var/lib/agentbox/powercut E=/bootpart/agentbox/powercut
 [ ! -e $B ] && [ ! -e $E ] || { echo "writes: already ran on this disk" >&2; exit 1; }
 command -v gnusync >/dev/null || { echo "writes: needs gnusync (gnu-coreutils)" >&2; exit 1; }
 mkdir $B $E
@@ -87,13 +113,21 @@ while [ $i -lt $R ]; do i=$((i + 1))
     printf 'gen %06d\n' $i > $d/state.new; gnusync $d/state.new; mv $d/state.new $d/state; gnusync $d
     printf 'rec %06d\n' $i >> $d/log; gnusync $d/log
   done
-  # ARCHITECTURE §3.3 step 8 as written, with the system's sync
-  cp $G $G.new; grub-editenv $G.new set agentbox_powercut=$i; sync $G.new; mv $G.new $G; sync ${G%/*}
+  /run/agentbox-grubenv agentbox_powercut $i # gens.SetGrubEnv, as os apply and health run it
 done
 echo "writes: $i rounds"
 EOF
   ;;
 marks) replay marks ;;
+at) [ -f "$PC/log.bin" ] || die "no log in $PC"; echo $(($(wc -c < "$PC/log.bin") / 512)) ;;
+window)
+  [ $# -ge 2 ] || die "usage: powercut.sh window <from> <to> [n]"
+  num "$@"; [ "${3:-4}" -gt 0 ] || die "n must be 1 or more"
+  replay marks | awk -v a="$1" -v b="$2" -v n="${3:-4}" '$1 == "flush" && $3 >= a && $3 < b { f[++m] = $2 }
+    END { if (!m) { print "powercut.sh: no flush in log sectors " a ".." b > "/dev/stderr"; exit 1 }
+      for (k = 1; k <= n; k++) { i = int((k * m + n - 1) / n); if (i != j) printf "%s%s", (j ? " " : ""), f[i]; j = i }
+      print "" }'
+  ;;
 grub) num "$@"; replay grub "$@" ;;
 check)
   num "$@"; [ "${3:-1}" -gt 0 ] || die "every must be 1 or more"
@@ -111,9 +145,10 @@ boot)
   failed=0
   for e in "$@"; do
     replay image "$e"
-    read -r want from < "$PC/image.expect"
+    read -r want from gg < "$PC/image.expect"
     case $want in *[!0-9A-Za-z.+~_-]*|-) echo "entry $e: FAIL the replayed disk names no valid entry to boot ($want)"
       failed=$((failed + 1)); continue ;; esac
+    case $gg in ''|*[!0-9]*) gg=- ;; esac # GRUB's agentbox_powercut; - where GRUB reads no grubenv
     ln -s "$PC/image.qcow2" "$VM/disk.qcow2"
     "$ROOT/hack/vm.sh" boot & q=$!
     end=$(( $(date +%s) + 720 ))
@@ -121,10 +156,11 @@ boot)
       kill -0 $q 2>/dev/null && [ "$(date +%s)" -lt "$end" ] || break
       sleep 5
     done
-    { echo "want=$want from=$from"; cat <<'EOF'; } | root_sh > "$PC/boot.txt" 2>&1 || :
+    { echo "want=$want from=$from gg=$gg"; cat <<'EOF'; } | root_sh > "$PC/boot.txt" 2>&1 || :
 fails=0
 check() { if (eval "$2") >/dev/null 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
-# see `writes`: g <= kE <= kB <= g+1, and each state file holds k or k+1 (all 0 before writes ran)
+# see `writes`: g <= kE <= kB <= g+1, and each state file holds k or k+1 (all 0 before writes ran). GRUB reads
+# /bootpart with no journal replay, and the replace keeps it the old or the new grubenv: gg is g or g-1.
 writes() {
   env=$(grub-editenv /boot/grub/grubenv list) || return 1
   g=$(printf '%s\n' "$env" | sed -n 's/^agentbox_powercut=//p'); g=${g:-0}
@@ -135,8 +171,8 @@ writes() {
     [ $k -le $n ] && [ $n -le $((k + 1)) ] || return 1
     set -- "$@" $k
   done
-  echo "g=$g kB=$1 kE=$2"
-  [ $g -le $2 ] && [ $2 -le $1 ] && [ $1 -le $((g + 1)) ]
+  echo "g=$g grub=$gg kB=$1 kE=$2"
+  [ $g -le $2 ] && [ $2 -le $1 ] && [ $1 -le $((g + 1)) ] && { [ "$gg" = $g ] || [ "$gg" = $((g - 1)) ]; }
 }
 g=$(findmnt -n -o FSROOT /); g=${g#/@}
 echo "booted agentbox-$g-$(uname -r); GRUB's $from on the replayed disk: $want; writes: $(writes || :)"
@@ -157,6 +193,33 @@ check "settles: runs the committed entry, saved_entry names it, no next_entry, n
 echo "settled: committed $(cat /bootpart/agentbox/committed); $(grub-editenv /boot/grub/grubenv list | grep -e ^saved_entry= -e ^next_entry= | tr '\n' ' ')os/: $(ls /var/lib/agentbox/os 2>/dev/null | tr '\n' ' ')"
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 check "writes files consistent" writes
+# rootd.db came through whole. Once rootd's start has swept the snapshot subvolumes no row names (#224), every
+# snapshots/<id> has a row, and every row names a subvolume, but for one prune was deleting: a task-start snapshot past
+# its workspace's newest 5 (KeepTaskStart). Prune deletes the subvolume before the row, so a cut between leaves it (#222)
+snaps() {
+  i=0; until systemctl is-active -q agentbox-rootd.service; do i=$((i + 1)); [ $i -lt 60 ] || return 1; sleep 5; done
+  python3 - <<'P'
+import glob, os, sqlite3, sys
+db = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True)
+ok = db.execute("PRAGMA integrity_check").fetchone()[0]
+rows = db.execute("SELECT agent, id, workspace, kind FROM workspace_snapshots ORDER BY rowid DESC").fetchall()
+subs = {(p.split("/")[-3], p.split("/")[-1]) for p in glob.glob("/var/lib/agentbox/data/agents/*/snapshots/snap_*")}
+n, lost, pruning = {}, [], []
+for a, i, ws, kind in rows:
+    n[ws] = n.get(ws, 0) + (kind == "task-start")
+    if (a, i) not in subs:
+        (pruning if kind == "task-start" and n[ws] > 5 else lost).append(i)
+named = {(a, i) for a, i, _, _ in rows}
+bad = [p for p in ("/var/lib/agentbox/data/agents/%s/snapshots/%s" % r for r in named & subs) if os.stat(p).st_ino != 256]
+print("integrity_check %s; %d rows, %d subvolumes; rows with none: %s, of them for prune: %s; subvolumes with none: %s; not subvolumes: %s"
+      % (ok, len(rows), len(subs), lost, pruning, sorted(subs - named), bad))
+sys.exit(ok != "ok" or bool(lost) or bool(subs - named) or bool(bad))
+P
+}
+s=$(snaps 2>&1) && r=0 || r=1
+echo "rootd.db: $s" | tr '\n' ' '; echo
+journalctl -b -o cat -u agentbox-rootd.service | grep "snapshot sweep" | sed 's/^/swept: /'
+check "rootd.db intact; its snapshot rows and the snapshot subvolumes name each other" '[ $r = 0 ]'
 echo "fails=$fails"
 EOF
     sed "s/^/entry $e: /" "$PC/boot.txt"
@@ -170,5 +233,5 @@ EOF
   echo "boot: $# entries, $failed failed"
   [ $failed -eq 0 ]
   ;;
-*) die "usage: powercut.sh log <vm.sh command> [args] | writes [rounds] | marks | check [from [to [every]]] | boot <entry>... | grub [from [to]]" ;;
+*) die "usage: powercut.sh log <vm.sh command> [args] | writes [rounds] | marks | at | window <from> <to> [n] | check [from [to [every]]] | boot <entry>... | grub [from [to]]" ;;
 esac

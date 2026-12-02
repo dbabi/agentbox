@@ -40,6 +40,14 @@ jobs:
           sudo env "PATH=$PATH" "GOTOOLCHAIN=$GOTOOLCHAIN" go test -count=1 -v -run '^TestTasksGatePIDTakeover$' ./hack/ > takeover-root.log 2>&1 || { cat takeover-root.log; exit 1; }
           cat takeover-root.log
           grep -q -- '--- PASS: TestTasksGatePIDTakeover' takeover-root.log
+      # TestPowercutCheck replays a write log in the agentbox-powercut container, whose loop devices need root (#127):
+      # the unprivileged run skips it; here it builds the image, and a skip, or no test of that name, fails the step
+      - name: go test the power-cut replay as root
+        run: |
+          sudo podman build -q -t agentbox-powercut hack/powercut
+          sudo env "PATH=$PATH" "GOTOOLCHAIN=$GOTOOLCHAIN" go test -count=1 -v -run '^TestPowercutCheck$' ./hack/ > powercut-root.log 2>&1 || { cat powercut-root.log; exit 1; }
+          cat powercut-root.log
+          grep -q -- '--- PASS: TestPowercutCheck' powercut-root.log
       # rootd and agentboxd serve each connection on its own goroutine; -count=1, so a cached pass is not a run
       - name: go test -race
         run: go test -race -count=1 ./...

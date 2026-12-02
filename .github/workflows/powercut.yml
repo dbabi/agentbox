@@ -1,0 +1,109 @@
+# The power-cut tests (PLAN.md row 1-2, ARCHITECTURE.md §3.3) on the amd64 BIOS VM under KVM (#127). hack/powercut.sh
+# logs every disk write and flush of a run, then replays the disk at a flush, as root in the agentbox-powercut
+# container (sudo podman). fidelity: atomic writes on a none box, btrfs check at the flushes, and four replayed boots.
+# cuts: apply-gate.sh's QMP cuts during os apply, then a logged run (an apply, a failed trial, task starts that snapshot
+# and prune) whose replayed disks must boot and settle. Weekly, and on a change to this job or the harness.
+name: powercut
+on:
+  schedule:
+    - cron: '41 2 * * 0' # Sunday, away from the ci, fuzz and host-gates runs
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/powercut.yml, hack/powercut.sh, 'hack/powercut/**']
+permissions:
+  contents: read
+jobs:
+  fidelity:
+    runs-on: ubuntu-26.04 # 24.04's swtpm 0.7 has no --ctrl terminate, which vm.sh uses
+    timeout-minutes: 340 # under the hosted runner's 6 h cap
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false} # powercut.sh writes builds hack/powercut/grubenv
+      # netcat-openbsd: vm.sh cut sends QMP with nc -U; podman: the replays
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf netcat-openbsd podman
+      # vm.sh falls back to TCG with only a warning; without KVM this job must fail, not run for hours under TCG
+      - run: sudo chmod 666 /dev/kvm && test -w /dev/kvm
+      # .vm stays in the checkout: swtpm's AppArmor profile lets it write only under $HOME. The work dir (TMPDIR) goes
+      # on the runner's other disk when it has more room: a logged run needs 25 GiB there
+      - run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          if [ -d /mnt ] && [ "$(df -Pk /mnt | awk 'NR == 2 { print $4 }')" -gt "$(df -Pk . | awk 'NR == 2 { print $4 }')" ]; then
+            sudo mkdir -p /mnt/powercut && sudo chown "$(id -u):$(id -g)" /mnt/powercut && echo TMPDIR=/mnt/powercut >> "$GITHUB_ENV"
+          fi
+          df -h . && { [ ! -d /mnt ] || df -h /mnt; }
+      - run: |
+          f=ubuntu-26.04.1-live-server-amd64.iso
+          mkdir -p .vm
+          curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
+            curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
+      - run: hack/gate.sh none bios
+      # the next boot with every disk write logged; QEMU killed with -9 ends the log as a power cut would
+      - name: powercut.sh log boot, writes 100, kill -9
+        run: |
+          hack/powercut.sh log boot > .vm/powercut-logged-boot.txt 2>&1 &
+          i=0; until hack/vm.sh ssh true 2>/dev/null; do i=$((i + 1)); [ $i -lt 144 ]; sleep 5; done
+          hack/powercut.sh writes 100 | tee .vm/powercut-writes.txt
+          kill -9 "$(cat .vm/qemu.pid)"
+          wait
+        shell: bash # -o pipefail: a failing writes fails the step
+      - run: hack/powercut.sh marks > .vm/powercut-marks.txt && head -n 1 .vm/powercut-marks.txt && grep -c '^flush ' .vm/powercut-marks.txt
+      # btrfs check --readonly at about 400 flushes spread over the whole log
+      - name: powercut.sh check, strided
+        run: |
+          n=$(grep -c '^flush ' .vm/powercut-marks.txt) last=$(($(sed -n 's/^entries //p' .vm/powercut-marks.txt) - 1))
+          hack/powercut.sh check 0 "$last" $(((n + 399) / 400)) > .vm/powercut-check.txt 2>&1 || { tail -n 40 .vm/powercut-check.txt; exit 1; }
+          tail -n 3 .vm/powercut-check.txt
+      - name: powercut.sh boot at a quarter, half and three quarters of the flushes, and at the last
+        run: hack/powercut.sh boot $(awk '$1 == "flush" { f[++n] = $2 } END { print f[int(n/4)], f[int(n/2)], f[int(3*n/4)], f[n] }' .vm/powercut-marks.txt) 2>&1 | tee .vm/powercut-boot.txt
+        shell: bash # -o pipefail: a failing boot fails the step
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: powercut-fidelity-amd64-bios
+          retention-days: 30
+          include-hidden-files: true # .vm is a dot dir; only these logs go up, never .vm/keys or .vm/id_vm
+          path: |
+            .vm/powercut-*.txt
+            .vm/gate-*.txt
+            .vm/gate-*.log
+            .vm/install.log
+            .vm/boot-*.log
+  cuts:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf netcat-openbsd podman
+      - run: sudo chmod 666 /dev/kvm && test -w /dev/kvm
+      - run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          if [ -d /mnt ] && [ "$(df -Pk /mnt | awk 'NR == 2 { print $4 }')" -gt "$(df -Pk . | awk 'NR == 2 { print $4 }')" ]; then
+            sudo mkdir -p /mnt/powercut && sudo chown "$(id -u):$(id -g)" /mnt/powercut && echo TMPDIR=/mnt/powercut >> "$GITHUB_ENV"
+          fi
+          df -h . && { [ ! -d /mnt ] || df -h /mnt; }
+      - run: |
+          f=ubuntu-26.04.1-live-server-amd64.iso
+          mkdir -p .vm
+          curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
+            curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
+      # the BIOS grub mode: QMP cuts, then a logged run whose /bootpart writes powercut.sh grub reads as GRUB does
+      - run: hack/apply-gate.sh tpm2 bios install setup cuts
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: powercut-cuts-amd64-bios
+          retention-days: 30
+          include-hidden-files: true
+          path: |
+            .vm/apply-gate-*.txt
+            .vm/apply-gate-*.log
+            .vm/powercut-*.txt
+            .vm/gate-*.txt
+            .vm/gate-*.log
+            .vm/install.log
+            .vm/boot-*.log

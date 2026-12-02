@@ -23,9 +23,14 @@
 #          leave split between GRUB and Linux, a next_entry write that fails after its rename, and a clean apply that
 #          commits and discards every interrupted build. At "boot once" a grub-editenv first on the apply's PATH holds
 #          `set next_entry=`, so that cut lands with pending.json on disk and next_entry not yet written. The cuts hit a
-#          bad moment for GRUB only by chance, so one more apply, trial and commit runs logged (hack/powercut.sh log),
-#          and powercut.sh grub reads /bootpart as GRUB does after every write to it. Each split it lists (GRUB reads
-#          the old grubenv, Linux the new) then boots, and health must settle it. Needs the podman machine.
+#          bad moment for GRUB only by chance, so a run is logged (hack/powercut.sh log): one more apply, trial and
+#          commit; a failed trial (its kernel deleted), which GRUB skips and health's Settle marks failed; and the 6th
+#          and 7th tasks of agent pc, whose starts each snapshot the workspace and prune the oldest snapshot past the
+#          newest 5. powercut.sh grub reads /bootpart as GRUB does after every write to it, and each split it lists
+#          (GRUB reads the old grubenv, Linux the new) boots, where health must settle it. Then the disk boots at 4
+#          flushes from SSH on the failed trial's fallback boot to its settle, and at 4 flushes of the two task starts:
+#          rootd.db must pass integrity_check, and once rootd has started, its snapshot rows and the snapshot subvolumes
+#          must name each other (powercut.sh boot). Needs the podman machine on a Mac, sudo podman on Linux.
 # proposed dracut's pending update from resolute-proposed (#111), whose initrd has busybox applets in place of
 #          coreutils. The running generation gets a deb822 source for the pocket (the archive the seed checks) and an
 #          apt pin that blocks all of it but dracut's binaries and busybox-initramfs. os plan upgrades every installed
@@ -184,6 +189,48 @@ fallback() {
   settled || :
   check "$1: trial $M marked failed" 'echo "test -e /var/lib/agentbox/os/failed/$M.json && test ! -e /var/lib/agentbox/os/pending.json" | root'
   status
+}
+# agent pc's sh tasks (AGENTBOX_TEST_CLI=sh in /run, as hack/tasks-gate.sh has it, so each boot needs pc_cli again)
+pc_cli() { root >>"$LOG" 2>&1 <<'EOF'
+set -e
+mkdir -p /run/systemd/system/agentboxd.service.d
+printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > /run/systemd/system/agentboxd.service.d/50-apply-gate.conf
+systemctl daemon-reload
+systemctl restart agentboxd.service
+EOF
+}
+pc_add() { root >>"$LOG" 2>&1 <<EOF
+set -e
+$A agent add --name pc || $A agent list | grep -q '"name":"pc","active":true'
+u=\$(id -u ag-pc) i=0
+until systemctl is-active -q user@\$u.service; do i=\$((i + 1)); [ \$i -lt 50 ] || exit 1; sleep 0.2; done
+EOF
+}
+# pc_task: one sh task of agent pc, run to completion; its start snapshots the workspace, then prunes past the newest 5
+pc_task() { root >>"$LOG" 2>&1 <<EOF
+set -e
+echo 'date +%s%N >> /workspace/pc.log' | $A task new --agent pc --cli sh --deadline 2m > /tmp/pc-new
+cat /tmp/pc-new
+t=\$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' /tmp/pc-new); [ -n "\$t" ]
+i=0
+until $A task list | python3 -c 'import json, sys
+r = [x.get("end_reason") for x in json.load(sys.stdin)["tasks"] if x["task"] == sys.argv[1]]
+sys.exit(0 if r == ["completed"] else 2 if r and r[0] else 1)' "\$t"; do
+  [ \$? = 1 ] || exit 1; i=\$((i + 1)); [ \$i -lt 300 ] || exit 1; sleep 0.2
+done
+EOF
+}
+# pc_snaps N: rootd.db has N task-start rows for agent pc, and its snapshots dir holds those N subvolumes
+pc_snaps() { root <<EOF
+python3 - $1 <<'P'
+import glob, sqlite3, sys
+db = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True)
+rows = {i for (i,) in db.execute("SELECT id FROM workspace_snapshots WHERE agent = 'pc' AND kind = 'task-start'")}
+subs = {p.split("/")[-1] for p in glob.glob("/var/lib/agentbox/data/agents/pc/snapshots/snap_*")}
+print("agent pc: %d task-start rows, %d snapshot subvolumes" % (len(rows), len(subs)))
+sys.exit(not (len(rows) == int(sys.argv[1]) and rows == subs))
+P
+EOF
 }
 # with_top CMDS: run CMDS as root with the btrfs top level at $T
 with_top() {
@@ -487,19 +534,42 @@ sc_cuts() {
   build; trial "after the cuts"
   check "after the cuts: the interrupted builds$LEFT are gone (subvolume, boot dir, grub.cfg entry)" '[ -n "$LEFT" ] && echo "btrfs subvolume list / | grep -qw @$M || exit 1; for g in $LEFT; do ! btrfs subvolume list / | grep -qw @\$g && test ! -e /bootpart/agentbox/gens/\$g && ! grep -q \"agentbox-\$g-\" /boot/grub/grub.cfg || exit 1; done" | root'
   check "after the cuts: at most three generations (boot dirs and subvolumes)" '[ "$(echo "ls -d /bootpart/agentbox/gens/gen-[1-9]* | wc -l" | root)" -le 3 ] && [ "$(echo "btrfs subvolume list / | grep -cx \".* path @gen-[1-9][0-9]*\"" | root)" -le 3 ]'
+  # agent pc's first 5 tasks run before the log, so that each logged task start also prunes (KeepTaskStart is 5)
+  pc_cli || die "agent pc: could not set up sh tasks"
+  check "agent pc: added, and its first 5 tasks complete, each start snapshotting the workspace" 'pc_add && for i in 1 2 3 4 5; do pc_task || exit 1; done && pc_snaps 5'
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
   hack/powercut.sh log boot >>"$LOG" 2>&1 &
   wait_boot none 900 || die "logged apply: no SSH (see $VM/boot-*.log)"
   plan --reinstall --install base-files
   build; trial "logged apply"
+  # a failed trial, logged: GRUB finds no kernel for it and boots the committed generation, where health's Settle
+  # marks it failed and drops its entry. W1..W2 runs from SSH on that boot, before health's first run, to the settle.
+  plan --reinstall --install base-files
+  build
+  echo "rm /bootpart/agentbox/gens/$M/vmlinuz-$K" | root >>"$LOG" 2>&1 || die "logged failed trial: could not delete vmlinuz-$K"
+  C=$(committed); old=$(bootid); reboot_vm
+  wait_gen "$C" "$old" 600 || die "logged failed trial: not back on $C"
+  W1=$(hack/powercut.sh at)
+  check "logged failed trial: back on $C, with $M still pending" 'echo "test -e /var/lib/agentbox/os/pending.json" | root'
+  settled || :
+  wait_root 180 "! grep -qF $E /boot/grub/grub.cfg" || :
+  W2=$(hack/powercut.sh at)
+  check "logged failed trial: health's Settle marked $M failed, and health dropped $E from grub.cfg" 'echo "test -e /var/lib/agentbox/os/failed/$M.json && test ! -e /var/lib/agentbox/os/pending.json && ! grep -qF $E /boot/grub/grub.cfg" | root'
+  # agent pc's 6th and 7th tasks, logged: each start takes a task-start snapshot, then prune deletes the oldest past 5
+  pc_cli || die "agent pc: could not set up sh tasks"
+  W3=$(hack/powercut.sh at)
+  check "logged tasks: agent pc's 6th and 7th tasks complete, and 5 task-start snapshots are left, each with its row" 'pc_task && pc_task && pc_snaps 5'
+  W4=$(hack/powercut.sh at)
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
-  check "logged apply: after every write to /bootpart, GRUB finds its entry, kernel and initrd (powercut.sh grub)" 'hack/powercut.sh grub > "$VM/powercut-grub.txt"'
+  check "logged run: after every write to /bootpart, GRUB finds its entry, kernel and initrd (powercut.sh grub)" 'hack/powercut.sh grub > "$VM/powercut-grub.txt"'
   cat "$VM/powercut-grub.txt" >>"$LOG"
   # the next_entry and the saved_entry replace each leave one, so none at all means the scan is broken
   S=$(sed -n 's/^entry \([0-9]*\): split: .*/\1/p' "$VM/powercut-grub.txt" | xargs)
-  check "logged apply: a cut at each split ($S) boots clean and settles on the committed generation (powercut.sh boot)" '[ -n "$S" ] && hack/powercut.sh boot $S'
+  check "logged run: a cut at each split ($S) boots clean and settles on the committed generation (powercut.sh boot)" '[ -n "$S" ] && hack/powercut.sh boot $S'
+  check "logged failed trial: a cut at 4 flushes in log sectors $W1..$W2 boots clean and settles (powercut.sh window, boot)" 'w=$(hack/powercut.sh window "$W1" "$W2") && echo "flushes $w" && hack/powercut.sh boot $w'
+  check "logged tasks: a cut at 4 flushes in log sectors $W3..$W4 boots clean, rootd.db whole and its snapshot rows matching the subvolumes" 'w=$(hack/powercut.sh window "$W3" "$W4") && echo "flushes $w" && hack/powercut.sh boot $w'
 }
 
 # dracut_bins: an --install for every installed binary built from source dracut

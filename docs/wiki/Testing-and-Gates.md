@@ -20,7 +20,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Release gate | `RELEASE_TAG=<tag> hack/gate.sh none [uefi\|bios]`, in a checkout of `<tag>` | Apple Silicon Mac, or the weekly `release-gate` workflow | like the install gate |
 | Disk guard gate | `hack/gate.sh dup-serial` | Apple Silicon Mac | about 1.5 min |
 | `os.apply` gates | `hack/apply-gate.sh none\|tpm2\|tpm2+tang [uefi\|bios] [scenario ...]` | Apple Silicon Mac | about 90 min for all five scenarios on arm64 |
-| Power-cut replay | `hack/powercut.sh <command>` | Apple Silicon Mac with a podman machine | depends on the log |
+| Power-cut replay | `hack/powercut.sh <command>` | Apple Silicon Mac with a podman machine, Linux with `sudo` and `podman`, or the weekly `powercut` workflow | depends on the log |
 | Firewall gate (milestone 2) | `hack/fw-gate.sh [install] [checks]` | Apple Silicon Mac | about 16 min, with the `none` install |
 | auditd gate (milestone 2) | `hack/audit-gate.sh [install] [audit]` | Apple Silicon Mac | about 13 min, with the `none` install |
 | rootd gate (milestone 2) | `hack/rootd-gate.sh [install] [release] [checks]` | Apple Silicon Mac, with internet for the flow check | not timed separately |
@@ -86,11 +86,11 @@ What they check:
 | `install` | `install.sh` syncs to disk before it renames the release into place. It runs under `dash` with fake tools. |
 | `hack/release` | Two builds of one release give the same bytes, and minisign verifies the signature. |
 | `hack/ciskips`, `hack/image-fixtures`, `hack/proxy-gate/registry`, `hack/accounts-gate/sigpolicy` | The CI skip check: a skip that `hack/testdata/ci-skips.txt` doesn't list fails. The image gate's planted images are each refused with the code the gate expects. The proxy gate's fake registry serves packages that match their checksums, and its log records no request of its own. The accounts gate's podman signature config check: Ubuntu's default `policy.json` passes, and a `signedBy` requirement, a key path or key data in `policy.json`, or a signature lookaside in a `registries.d` file fails. |
-| `hack` | The test harness itself. The QEMU command line is right even from a path with spaces, commas and glob characters. The ISO pin check, the UEFI firmware download with its fallback to the Ubuntu archive, and `remaster-iso.sh` work. The `dup-serial` disk check works on real qcow2 images. No `apply-gate.sh` check runs a value from the VM as code on the host. Go cache gate checks fail when what they check did not happen: the direct write past a store's limit, the hostile proxy check on a rerun, the Go facts as `go` behaves, a list that loses `proxy.golang.org`, `go test` over the tunnel, a fill that was not running at a kill or a stop, and an inotify watch that watched nothing. The proxy gate's IPv6 drop check fails with no IPv6 route, or when no drop counter moves. `powercut.sh boot` puts the VM disk back whether its checks pass or fail. The task secret scan expects exactly the mounts the task launch gives a task. On a fake task tree it finds each planted value raw, as hex and as base64 at each offset, in files and in a process's environment or command line. It skips its own list of values and never puts one on a command line. Every gate that runs a real agent CLI pins the same versions, and Claude Code's is 2.1.317 or later. The rootd and quota gates stop with `ENV` and exit 3 before their install when their live host does not answer. |
+| `hack` | The test harness itself. The QEMU command line is right even from a path with spaces, commas and glob characters. The ISO pin check, the UEFI firmware download with its fallback to the Ubuntu archive, and `remaster-iso.sh` work. The `dup-serial` disk check works on real qcow2 images. No `apply-gate.sh` check runs a value from the VM as code on the host. Go cache gate checks fail when what they check did not happen: the direct write past a store's limit, the hostile proxy check on a rerun, the Go facts as `go` behaves, a list that loses `proxy.golang.org`, `go test` over the tunnel, a fill that was not running at a kill or a stop, and an inotify watch that watched nothing. The proxy gate's IPv6 drop check fails with no IPv6 route, or when no drop counter moves. `powercut.sh boot` puts the VM disk back whether its checks pass or fail. `powercut.sh` runs its replays through the podman machine on a Mac and under `sudo podman` on Linux, where it gives the work directory back to the caller. Its `log` refuses to start with less than 25 GiB free. Its `writes` sets grubenv with the box's own code, built for the VM. `boot` passes GRUB's view of that value to the VM's checks, and `window` picks flushes by log position. The boot check of `rootd.db` allows a snapshot row with no subvolume only where prune was deleting it. The task secret scan expects exactly the mounts the task launch gives a task. On a fake task tree it finds each planted value raw, as hex and as base64 at each offset, in files and in a process's environment or command line. It skips its own list of values and never puts one on a command line. Every gate that runs a real agent CLI pins the same versions, and Claude Code's is 2.1.317 or later. The rootd and quota gates stop with `ENV` and exit 3 before their install when their live host does not answer. |
 
-There are 670 top-level tests and 67 fuzz tests. `hack/docs-lint.sh` counts them in the code and fails until this line matches.
+There are 676 top-level tests and 67 fuzz tests. `hack/docs-lint.sh` counts them in the code and fails until this line matches.
 
-Some tests need outside tools: `dash`, `curl`, `sha256sum`, `xorriso`, `openssl`, `minisign`, `qemu-img` and `qemu-io`, `uv` (or `python3` with PyYAML), and the `agentbox-powercut` image in the podman machine.
+Some tests need outside tools: `dash`, `curl`, `sha256sum`, `xorriso`, `openssl`, `minisign`, `qemu-img` and `qemu-io`, `uv` (or `python3` with PyYAML), and the `agentbox-powercut` image: in the podman machine on a Mac, in root's podman on Linux.
 
 - Most tests skip when their tool is missing. `TestVMInstallPin` and `TestRemasterISO` fail without `sha256sum`.
 - If the `openssl` on your `PATH` is LibreSSL, as on a stock Mac, the test of the installer's `openssl` line skips.
@@ -167,7 +167,7 @@ No commit has met the gate yet.
 3. A podman machine for `tpm2+tang` gates and power-cut replays: `podman machine init && podman machine start`.
 4. The pinned Ubuntu Server 26.04.1 ISOs in `.vm/`, under their exact file names.
 5. Internet access and a Mac that stays awake on AC power.
-6. Free disk space. The UEFI or the BIOS VM alone needs about 12 GB in `.vm/`. Both ISOs and both VMs need about 18 GB. The VM disk is about 6 GB after an install. The `os.apply` gates can grow it past 7 GB. Power-cut runs need another 5-7 GB in `$TMPDIR`.
+6. Free disk space. The UEFI or the BIOS VM alone needs about 12 GB in `.vm/`. Both ISOs and both VMs need about 18 GB. The VM disk is about 6 GB after an install. The `os.apply` gates can grow it past 7 GB. `hack/powercut.sh log` needs 25 GiB free in `$TMPDIR`, for a copy of the disk, the log and a replayed disk.
 
 Download the ISOs from the repository root:
 
@@ -339,7 +339,7 @@ The first argument is the encryption mode. `uefi` or `bios` may come next. Then 
 | `setup` | Sets the commit deadline to `DEADLINE` seconds for later boots. Then checks the boot mode and what firstboot left: the release, the health timer, the committed generation, the armed deadline. |
 | `cycles` | Three real applies. Generation 2 removes the newest kernel. Generation 3 brings it back with systemd upgraded, and its initrd is built inside the offline container. Generation 4 prunes generation 1. Once Linux has freed it, health has rootd check the disk quota counts, and a writer in a test quota group gets `EDQUOT` at its limit right away. Then the current generation cold-boots, the previous one boots once, and the deadline returns the box to current. Health prints its alert at each run on the previous generation, and sends it to ntfy once. |
 | `breaks` | A build that the initrd gate must refuse, six broken trials and an emptied grubenv (list below). Each trial must fall back with no console input. |
-| `cuts` | Power cuts during an apply, a split grubenv, a failed `next_entry` write, then one apply replayed write by write (list below). Needs the podman machine. |
+| `cuts` | Power cuts during an apply, a split grubenv, a failed `next_entry` write, then a logged run replayed write by write: an apply, a failed trial and two task starts (list below). Needs the podman machine on a Mac, or `sudo podman` on Linux. |
 | `proposed` | dracut's pending update from Ubuntu's `resolute-proposed` pocket, which puts busybox in the initrd in place of coreutils (list below). Two real applies and their trial boots, and in `tpm2+tang` one boot with Tang down. |
 
 Every `os plan` in these gates also checks that apt ran none of the box's update hooks.
@@ -365,7 +365,10 @@ The `cuts` scenario runs these steps:
 2. A cut before the apply returns must leave the committed generation booting. A cut after it returns boots the complete trial, and health commits it. After every cut, `grub.cfg` passes `grub-script-check`, and grubenv names the committed entry.
 3. A grubenv split between what GRUB reads and what Linux reads. Health must put back `saved_entry`, clear `next_entry`, and mark the trial failed. A `next_entry` write that fails after its rename must leave the trial pending, for one try at the next boot.
 4. A clean apply commits and removes every interrupted build. At most three generations remain.
-5. One more apply runs under `hack/powercut.sh log`. Then `hack/powercut.sh grub` checks GRUB's view of `/bootpart` after every write, and `hack/powercut.sh boot` boots each split it finds.
+5. A test agent, `pc`, runs its first five tasks. Each task start takes a snapshot of the agent's workspace.
+6. A run is logged with `hack/powercut.sh log`. One more apply commits. Then a failed trial: its kernel is deleted, so GRUB boots the committed entry, and health marks the trial failed. Then `pc` runs its 6th and 7th tasks. Each start takes a snapshot, and prune deletes the oldest one past the newest five.
+7. `hack/powercut.sh grub` checks GRUB's view of `/bootpart` after every write, and `hack/powercut.sh boot` boots each split it finds.
+8. The disk boots at 4 flushes from SSH on the failed trial's fallback boot to health's settle, and at 4 flushes of the two task starts. Health's first run comes a minute after boot, so the first window holds its settle.
 
 At the one-time boot point, the gate holds the `next_entry` write back. The cut then lands with the trial recorded but `next_entry` not yet written. Health must mark that trial failed.
 
@@ -395,7 +398,8 @@ Details:
 - The initrd gate refuses a build whose own initrd lacks clevis, or btrfs in `none` mode, before any reboot.
 - Each injected break falls back to the committed generation with no console input. The failed trial is recorded.
 - A power cut at any of these six moments leaves a box that boots the committed generation, or the complete trial: five points during `os apply`, plus one right after it returns.
-- In the logged apply, every write to `/bootpart` left GRUB a bootable entry.
+- In the logged run, every write to `/bootpart` left GRUB a bootable entry.
+- A cut at the flushes booted in the logged run leaves a box that boots and settles. Those flushes fall during a failed trial's settle and during task starts that snapshot and prune. `rootd.db` passes its integrity check, and its snapshot rows match the snapshot subvolumes.
 - dracut's pending update, which puts busybox in the initrd, builds initrds that boot and unlock LUKS by clevis in `tpm2` and `tpm2+tang` mode. The initrd gate reads them with dracut's old and new `lsinitrd`. With Tang down, the box still reboots once the LUKS prompt times out, and unlocks once Tang is back.
 
 ### What they do not prove
@@ -420,13 +424,15 @@ Two tools model a power cut.
 - xfstests' `replay-log` tool rebuilds the disk as it was after any log entry.
 - The disk at a flush is what such a power cut leaves behind.
 
-Replays run as root in the `agentbox-powercut` container, in the podman machine, through its `podman-machine-default-root` connection. The script builds the image on first use. That build needs network access. The base disk and the log live in `$TMPDIR/agentbox-powercut-<ID>`. In the podman machine, replayed file systems are opened read-only and never mounted.
+Replays run as root in the `agentbox-powercut` container. On a Mac, that runs in the podman machine, through its `podman-machine-default-root` connection. On Linux, it runs under `sudo podman`, and the script gives the work directory back to you after each replay. Set `PODMAN` to use another command. The script builds the image on first use. That build needs network access. The base disk and the log live in `$TMPDIR/agentbox-powercut-<ID>`. `log` refuses to start with less than 25 GiB free there. Replayed file systems are opened read-only and never mounted.
 
 | Command | What it does |
 |---|---|
 | `hack/powercut.sh log <vm.sh command> [args]` | Runs `hack/vm.sh <command>` (`boot` or `install`) with every disk write and flush logged. The disk as it was before the run is the replay base. |
-| `hack/powercut.sh writes [rounds]` | In the running VM: fsynced atomic replaces and appends on btrfs and ext4, then the design's grubenv replace (copy, edit, sync, rename). Default 50 rounds. Runs once per disk. |
-| `hack/powercut.sh marks` | Prints the log's entry count and the entry number of every flush. |
+| `hack/powercut.sh writes [rounds]` | In the running VM: fsynced atomic replaces and appends on btrfs and ext4, then a grubenv replace by the box's own code. It builds `hack/powercut/grubenv` for the VM, so it needs `go`. Default 50 rounds. Runs once per disk. |
+| `hack/powercut.sh marks` | Prints the log's entry count, then the entry number and log sector of every flush. |
+| `hack/powercut.sh at` | During `log`: prints the log sector the next entry goes to. Two of these mark a window of the run. |
+| `hack/powercut.sh window <from> <to> [n]` | Prints `n` flushes (default 4) spread evenly over the ones logged in sectors `from` to `to`: the last flush of each `n`th of them. |
 | `hack/powercut.sh check [from [to [every]]]` | Runs `btrfs check --readonly` on the disk at every flush in the range. Default: the whole log. With `every`, it checks the first flush and every `every`-th one after it. |
 | `hack/powercut.sh boot <entry>...` | Boots the disk as it was after each entry. The VM must be off. |
 | `hack/powercut.sh grub [from [to]]` | After every entry that writes `/bootpart`, reads it as GRUB does, with no ext4 journal replay. The entry GRUB boots must exist, with its kernel and initrd. Then lists the splits. |
@@ -438,7 +444,9 @@ Each `boot` checks that the replayed disk:
 - boots the entry GRUB picks, with `/boot` set to that generation's boot directory;
 - has no btrfs or ext4 errors in the kernel log, and no failed units;
 - settles on the committed entry once health has handled any trial the cut left, with `saved_entry` naming it and no `next_entry` set;
-- holds consistent `writes` test files: no finished write is missing while a later one is present.
+- holds consistent `writes` test files: no finished write is missing while a later one is present;
+- shows GRUB the old or the new grubenv of `writes`, read from the replayed disk with no journal replay;
+- has a `rootd.db` that passes SQLite's integrity check. Once rootd has started, every snapshot subvolume has its `workspace_snapshots` row, and every row has its subvolume. The one exception is a task-start snapshot past its workspace's newest five: prune deletes its subvolume before its row, so a cut between leaves the row (issue #222).
 
 A fidelity run on a `none` box:
 
@@ -471,6 +479,7 @@ What `hack/powercut.sh` does not model:
 - Discards. QEMU drops them before the log.
 - UEFI variables and TPM state. They keep their contents from the end of the run.
 - `check` reads plain btrfs only, so it needs a `none` box. ext4, the ESP, the btrfs log tree and data checksums are left to `boot`.
+- Every flush of a window. `window` picks 4 by default.
 
 QEMU 11.1's NVMe controller drops the FUA bit. So a FUA write counts as durable only at the next flush.
 
@@ -726,19 +735,21 @@ Share only the `.txt` and `.log` files. `.vm/keys`, `.vm/id_vm` and `.vm/gate-se
 - **`unit`** fails if any test skips that `hack/testdata/ci-skips.txt` does not list. A new test that skips in CI fails until someone lists it, with the reason. The `internal/audit` line covers that package's tests only. Its fuzz tests must not skip, because the nightly `fuzz` jobs also run them without root. `TestGateUnwritten` needs `qemu-img` and `qemu-io`, so it runs in CI.
 - **`unit`** then runs `go test -v ./internal/audit/...` again as root (`sudo env PATH=... GOTOOLCHAIN=...`). The unprivileged run skips the `chattr` tests, because `chattr +a` needs `CAP_LINUX_IMMUTABLE`. The root run covers them, and fails if any test still skips.
 - **`unit`** then runs `TestTasksGatePIDTakeover` as root. It runs the tasks gate's PID takeover check in a new PID namespace, with a slow `setpriv`. The unprivileged run skips it, and the root step fails unless it passes.
+- **`unit`** then builds the `agentbox-powercut` image with `sudo podman` and runs `TestPowercutCheck` as root, since the replay container's loop devices need root. The unprivileged run skips it, and the root step fails unless it passes.
 - **`unit`** then runs every test once more under the race detector, with `go test -race -count=1 ./...`. A data race fails the job.
 - **`test`** passes only if both `unit` runs passed. The repository's ruleset for `main` requires `test` and `lint`, on a branch that is up to date with `main`.
 - **`bios`** runs after `test` passes, on every event but a pull request: pushes to `main`, the weekly run and manual dispatch. It runs `hack/gate.sh none bios` and `hack/gate.sh tpm2 bios` under KVM, with a 120-minute limit. If `/dev/kvm` is missing, the job fails instead of falling back to slow software emulation.
 - **`host-gates`** (`.github/workflows/host-gates.yml`) runs every Saturday, on manual dispatch, and on a pull request that changes it. On `ubuntu-26.04` under KVM, it installs one amd64 BIOS box with `hack/sockets-gate.sh bios install check`. The install seeds the `--ssh-from` prefixes that the firewall gate's checks expect, the ones `hack/fw-gate.sh` seeds itself. Then it runs the registry, agentboxd, firewall, audit, rootd, quota-ntfy and pinned dialing gates' checks on that box. The dialing gate goes last because it adds an agent, and the quota-ntfy gate's checks expect a box with none. A failing gate does not stop the next one. It uploads `.vm/*-gate.txt`, `.vm/*-gate.log` and the dialing gate's journal as the `host-gates-amd64-bios` artifact.
 - **`release-gate`** (`.github/workflows/release-gate.yml`) runs every Wednesday and on manual dispatch. It checks out the latest published release's tag and runs `RELEASE_TAG=<tag> hack/gate.sh none bios` under KVM. It fails at once if that tag's `hack/gate.sh` has no `RELEASE_TAG` mode. v0.1.0 has none, so the job fails until a later release is out. It uploads the gate's logs as the `release-gate-none-bios` artifact.
 - **`fuzz`** (`.github/workflows/fuzz.yml`) runs every night and on manual dispatch. Each fuzz test runs in its own job, at most 9 jobs at a time, so pull request CI still gets runners. The tests share the day (see Fuzz tests above), so a run fits in a day however many tests there are. A manual dispatch can set the minutes per test, at most 330. A concurrency group makes a late run wait for the one before it. Each job carries its test's corpus to the next night in the Actions cache. A crash fails that job and uploads the crash input as an artifact.
+- **`powercut`** (`.github/workflows/powercut.yml`) runs every Sunday, on manual dispatch, and on a pull request that changes it, `hack/powercut.sh` or `hack/powercut/`. Two jobs run on `ubuntu-26.04` under KVM, on amd64 BIOS, with replays under `sudo podman`. `fidelity` installs a `none` box and logs a boot with `writes 100`, then kills QEMU. It runs `check` at about 400 flushes spread over the log, and boots the disk at a quarter, half and three quarters of the flushes and at the last. `cuts` runs `hack/apply-gate.sh tpm2 bios install setup cuts`. The work directory goes to `/mnt` when that disk has more room. Each job uploads its results and logs, kept for 30 days.
 - **`gofacts`** (`.github/workflows/gofacts.yml`) runs on manual dispatch and on a pull request that changes it or its tests. The VM gates use a fake `proxy.golang.org`, and GitHub-hosted runners reach the real one. So this job runs the Go module cache's live tests against it, with `go test -tags livegoproxy` in `internal/proxy/gocache`. Their requests take a Go task's path: the filter inside the task, the proxy, and the cache. The cache checks every file with the real checksum database key. Only rootd's pinned dial, auditd and the filter's taint record are stand-ins. `TestLiveFacts` checks the three facts the cache relies on: a `.zip` answers `200` with no redirect, HTTP/2 works through the tunnel, and a version the Go team took down never answers `200` on `.info`. `TestLiveFill` fills the cache with one module in one task. A second task then gets the same bytes from the store with no upstream request. The step fails unless both tests passed. `TestLiveFill` fails until issue #445 is fixed: the cache reads the checksum database through `proxy.golang.org`, which does not serve it. No other job runs these tests, so the `lint` job vets them.
 - The `ci` and `fuzz` jobs cache Go modules and builds, keyed on `go.sum`. The release build, `host-gates`, `release-gate` and `gofacts` start from a clean module download.
 - `bios` uploads `.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log` and `.vm/boot-*.log` as artifacts named `gate-<mode>-bios`, kept for 14 days. It never uploads `.vm/keys` or `.vm/id_vm`.
 
 The `lint` job runs on the same events. It runs gofmt, `go vet` (also with the `livegoproxy` tag), staticcheck, shellcheck, `hack/docs-lint.sh` and govulncheck. Its last step fails if `gen/codes.golden` drops a line of its base, or changes one other than by adding to its end. Each line is a denial code and its `next`, then the code's `what` values, each with its own `next`. The base is a pull request's base branch, or the commit before a push to `main`.
 
-CI cannot run the arm64 UEFI gates as written, because they need HVF on macOS. The milestone 2 and 3 host-service gates and the pinned dialing gate run on amd64 BIOS in `host-gates` instead. Each takes `uefi` (the default) or `bios` as its first argument, which picks the box `install` makes. `hack/powercut.sh` also assumes a podman machine.
+CI cannot run the arm64 UEFI gates as written, because they need HVF on macOS. The milestone 2 and 3 host-service gates and the pinned dialing gate run on amd64 BIOS in `host-gates` instead. Each takes `uefi` (the default) or `bios` as its first argument, which picks the box `install` makes. The power-cut suites run on amd64 BIOS in `powercut`.
 
 The `ubuntu-26.04-arm` runner has no `/dev/kvm`. The probe step in `unit` printed `ls: cannot access '/dev/kvm': No such file or directory` on 2026-11-22, in ci run 44975721818. So arm64 VM gates cannot run there under KVM either.
 

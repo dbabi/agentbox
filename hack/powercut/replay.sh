@@ -2,10 +2,11 @@
 # Linux side of hack/powercut.sh: runs as root in the agentbox-powercut container (Containerfile next to this file), with
 # the work dir at /w: log.bin (dm-log-writes format) and base.qcow2, the disk when the log started (base.size instead
 # for a log that starts on an empty disk).
-#   replay.sh marks                         the entry count, then the entry number of every flush
+#   replay.sh marks                         the entry count, then the entry number and log sector of every flush
 #   replay.sh check [from [to [every]]]     replay; btrfs check --readonly each btrfs partition at the first flush in
 #                                           entries from..to and every <every>-th after it (default 0..last, every flush)
 #   replay.sh image <entry>                 /w/image.qcow2: the disk after <entry>; /w/image.expect: the entry GRUB boots
+#                                           and how GRUB finds it, and GRUB's agentbox_powercut (powercut.sh writes)
 #   replay.sh grub [from [to]]              replay; after every entry in from..to that writes /bootpart, read it as GRUB
 #                                           does: the entry GRUB boots must be in grub.cfg, with its kernel and initrd.
 #                                           Then list the splits: entries next to a change of the next_entry or
@@ -95,10 +96,11 @@ ext4loop() {
 case ${1:-} in
 marks)
   echo "entries $(entries)"
-  # a replay onto /dev/null reads every entry and writes nothing; a malformed entry ends it early, and that must fail
+  # a replay onto /dev/null reads every entry and writes nothing; a malformed entry ends it early, and that must fail.
+  # -v prints <entry>@<the log sector after the entry's own one>
   { replay-log -v --log "$LOG" --replay /dev/null && echo "rc 0" || echo "rc $?"; } | awk 'BEGIN { rc = -1 }
     $1 == "rc" { rc = $2; next }
-    /FLUSH|FUA/ { t = /FLUSH/ ? "flush" : "fua"; sub(/@.*/, "", $2); print t, $2 }
+    /FLUSH|FUA/ { t = /FLUSH/ ? "flush" : "fua"; split($2, p, /[@:]/); print t, p[1], p[2] - 1 }
     END { if (rc != 0) { print "replay-log exited " rc ": the list stops at the first unreadable entry"; exit 1 } }'
   ;;
 check)
@@ -133,12 +135,13 @@ image)
   replay-log --log "$LOG" --replay "$T" --limit $((e + 1))
   qemu-img convert -O qcow2 "$T" /w/image.qcow2
   # The entry GRUB boots, read as GRUB reads ext4 (no journal replay): next_entry (a one-shot trial), else saved_entry,
-  # else the committed file that 09_agentbox falls back to. GRUB ignores a grubenv without its header.
-  want= from=none
+  # else the committed file that 09_agentbox falls back to. GRUB ignores a grubenv without its header: then it reads no
+  # agentbox_powercut either (-).
+  want='' from=none gg=-
   for l in $(loops ext4); do
     grubfs "stat /agentbox" "$l" | grep -q '^Inode:' || continue
     env=$(grubfs "cat /grub/grubenv" "$l")
-    case $env in "# GRUB Environment Block"*) ;; *) env= ;; esac
+    case $env in "# GRUB Environment Block"*) gg=$(printf '%s\n' "$env" | sed -n 's/^agentbox_powercut=//p'); gg=${gg:-0} ;; *) env= ;; esac
     for v in next_entry saved_entry; do
       x=$(printf '%s\n' "$env" | sed -n "s/^$v=//p")
       [ -z "$x" ] || { want=$x from=$v; break; }
@@ -146,7 +149,7 @@ image)
     [ -n "$want" ] || { want=$(grubfs "cat /agentbox/committed" "$l") && [ -n "$want" ] && from=committed; } || :
     break
   done
-  echo "${want:--} $from" > /w/image.expect
+  echo "${want:--} $from $gg" > /w/image.expect
   ;;
 grub)
   # GRUB reads ext4 without replaying the journal, so a cut shows it each block of /bootpart as last written home
@@ -156,6 +159,7 @@ grub)
   [ "$from" -eq 0 ] || replay-log --log "$LOG" --replay "$T" --limit "$from"
   ext4loop "$from"
   # the entries that write /bootpart's sectors, and the flushes
+  # shellcheck disable=SC2046 # the offset and the size, split on purpose
   set -- $(losetup -l -n -O OFFSET,SIZELIMIT "$(cat /tmp/ext4)")
   mkdir /tmp/e4
   : > /tmp/flushes
