@@ -216,7 +216,7 @@ func TestAttach(t *testing.T) {
 	})
 	mu.Unlock()
 	if !intent {
-		t.Fatalf("no INTENT records the acked digest %s", d)
+		t.Errorf("no INTENT records the acked digest %s", d)
 	}
 
 	// #210: the digest covers every changed path, so a refusal that lists only the first 50 prints none, and attach
