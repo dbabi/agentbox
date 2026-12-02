@@ -234,12 +234,18 @@ The week-2 extras also passed: `secureboot-off-direct-kernel-none` and `zero-tou
 - **THREAT-MODEL.md.** Done (`b85c300`, merged in `470f750`), plus the weeks 1–2 residuals (`e3414c3`, `33c203b`). Closes C-spec-conformance-16. Still to add: the v5.3 residuals (ARCHITECTURE §10, §17 Round 6).
 
 ## Needs you
-1. **Old-PC gate** (row 1–2, about 1 h hands-on plus the install). The steps are in `README.md`, "Old-PC gate (needs the owner)":
-   1. Publish a signed release at an https URL with a CA-trusted certificate: `make release VERSION=<ver> MINISIGN_KEY=<your key>`. Make the key once with `minisign -G -p ~/agentbox-keys/minisign.pub -s ~/agentbox-keys/minisign.key`.
+1. **Old-PC gate** (row 1–2, about 1 h hands-on plus the install; #41). The install steps are in `README.md`, "On real hardware (zero-touch USB)", and the checks in the wiki's Installing on Real Hardware, step 12 ("Check the box"):
+   1. Publish v0.2.0, signed, once milestone 5's final regression and 24 h fuzz gate pass and you say go. The release key exists (key ID `6D16B43B32D11140`, `keys/release-minisign.pub`), so make no new one. The steps are in the wiki's Release Pipeline, "Releases on GitHub":
+      1. Once, make the macOS user that `hack/sign-release.sh` runs the rebuild as: `sudo sysadminctl -addUser agentbox-build -password -` (Release Pipeline, "The build user").
+      2. An agent pushes tag `v0.2.0` at the final commit, and `release.yml` drafts the release.
+      3. You run `hack/sign-release.sh v0.2.0` as yourself, with the signing key. It rebuilds the tag as `agentbox-build`, signs CI's tarball and publishes the release.
+      4. The seed comes from the same tag: `bin/agentbox` built from `v0.2.0`, with `--release-url https://github.com/dbabi/agentbox/releases/download/v0.2.0/agentbox-0.2.0.tgz`, the SHA-256 from that release's `SHA256SUMS` as `--release-sha256`, and `--minisign-pubkey "$(sed -n 2p keys/release-minisign.pub)"`.
+
+      Never pair v0.1.0 with a seed rendered from `main`. v0.1.0 ships no `agentbox-keys.service`, and main's firstboot starts it, so firstboot fails and retries forever.
    2. Read the disk's `ID_SERIAL` and the boot mode from the installer shell. Use wired Ethernet with DHCP.
-   3. Seed with `--password-hash "$(mkpasswd -m yescrypt)"` and the `--release-sha256` that `make release` printed. `openssl passwd -6` is refused.
+   3. Seed with `--password-hash "$(mkpasswd -m yescrypt)"` and the release flags of step 1.4. `openssl passwd -6` is refused.
    4. Install from the zero-touch USB stick. Never put USB first in the boot order: every boot would reinstall.
-   5. Run the README's first-boot checks and one `os.apply`; gen-2 must boot and commit. Record the firmware and `mokutil --sb-state`.
+   5. Run the step 12 checks and one `os.apply`; gen-2 must boot and commit. Record the firmware and `mokutil --sb-state`.
    6. Also paste `cat /etc/dracut.conf.d/90-agentbox.conf /sys/class/watchdog/watchdog0/identity /sys/class/watchdog/watchdog0/timeout`. It checks the watchdog and driver-chain detection on real x86 hardware, which only unit tests cover today.
 2. **`tpm2+tang` on the old PC.** Choose and approve a LAN Tang host. `hack/vm.sh tang up` listens on 127.0.0.1 only.
 3. **Kill test** (below). It needs real users on a real box; no real box has run agentbox yet.
