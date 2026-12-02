@@ -95,10 +95,11 @@ func WriteAtomic(p string, b []byte, mode os.FileMode) error {
 		os.Remove(f.Name())
 		return err
 	}
-	return syncDir(filepath.Dir(p))
+	return SyncDir(filepath.Dir(p))
 }
 
-func syncDir(d string) error {
+// SyncDir fsyncs dir d, so the names created, renamed or removed in it survive a power cut.
+func SyncDir(d string) error {
 	f, err := os.Open(d)
 	if err != nil {
 		return err
@@ -217,7 +218,7 @@ func replaceForGrub(tmp, dst string) error {
 	if err := os.Rename(tmp, dst); err != nil {
 		return err
 	}
-	if err := syncDir(dir); err != nil {
+	if err := SyncDir(dir); err != nil {
 		return err
 	}
 	if err := checkpoint(dir); err != nil {
@@ -646,7 +647,7 @@ func Commit(p *Pending, top string) error {
 	if err := os.Remove(filepath.Join(StateDir, "pending.json")); err != nil {
 		return err
 	}
-	if err := syncDir(StateDir); err != nil {
+	if err := SyncDir(StateDir); err != nil {
 		return err
 	}
 	logf("committed %s", p.Entry)
