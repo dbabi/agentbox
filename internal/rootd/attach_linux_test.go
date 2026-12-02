@@ -511,6 +511,41 @@ func TestAttachEndLine(t *testing.T) {
 	if _, err := held.Write([]byte("late\r\n")); err == nil {
 		t.Error("the held terminal still writes after the attach: rootd left the PTY master open, and its relay running")
 	}
+
+	// an admin that reads nothing while the session floods its terminal: the relay is stuck in its write, and rootd
+	// cuts that too, so the session still ends and lifts the block before the admin reads a byte
+	var flood *os.File
+	ran := make(chan struct{})
+	fr.run = func(sess attach.Session) error {
+		defer close(ran)
+		tty, e := os.OpenFile(sess.TTY, os.O_RDWR, 0)
+		flood = tty
+		if e == nil {
+			go tty.Write(make([]byte, 4<<20)) // more than the PTY and the socket hold: it blocks until the hangup
+		}
+		return e
+	}
+	cli, srv := pair(t)
+	done := make(chan struct{})
+	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
+	select {
+	case <-ran:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the flooding session never ran")
+	}
+	lifted := false
+	for i := 0; i < 250 && !lifted; i++ {
+		time.Sleep(20 * time.Millisecond)
+		_, on, _ := attach.Blocked(db, "at")
+		lifted = !on
+	}
+	b, _ := io.ReadAll(cli)
+	cli.CloseWrite()
+	<-done
+	flood.Close()
+	if !lifted || !strings.HasSuffix(string(b), clean) {
+		t.Errorf("an admin that read nothing: block lifted %v; the stream ends %q", lifted, b[max(0, len(b)-200):])
+	}
 }
 
 // anyAccount is the one account every agent name resolves to.
