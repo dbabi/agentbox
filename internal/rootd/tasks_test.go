@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/image"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
@@ -527,5 +529,36 @@ func TestStopKeepsAsksOfACompletedTask(t *testing.T) {
 		if want := map[string]string{"completed": "pending", "canceled": "denied"}[reason]; st != want {
 			t.Fatalf("%s: the open ask is %s, want %s", reason, st, want)
 		}
+	}
+}
+
+// The task image and the SHA256SUMS it is checked against come from one release: install.sh moves current with mv -T,
+// and a move between the two reads must not pair release a's image with release b's sums (#217).
+func TestReleaseFilesResolveOnce(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, name := t.TempDir(), task.ArchiveName(runtime.GOARCH)
+	for _, r := range []string{"a", "b"} {
+		img, rel := []byte("task image "+r), filepath.Join(d, "releases", r)
+		must(os.MkdirAll(filepath.Join(rel, "image"), 0o755))
+		must(os.WriteFile(filepath.Join(rel, "image", "task.oci.tar"), img, 0o644))
+		must(os.WriteFile(filepath.Join(rel, "SHA256SUMS"), image.Sums(map[string][]byte{name: img}), 0o644))
+	}
+	cur := filepath.Join(d, "current")
+	must(os.Symlink("releases/a", cur))
+	img, sums, err := releaseFiles(cur)
+	must(err)
+	// install.sh: ln -sfn releases/b .current.new && mv -T .current.new current
+	must(os.Symlink("releases/b", filepath.Join(d, ".current.new")))
+	must(os.Rename(filepath.Join(d, ".current.new"), cur))
+	if err := image.CheckRelease(sums, name, img); err != nil {
+		t.Errorf("release a's image, checked after current moved to b: %v", err)
+	}
+	if _, _, err := releaseFiles(filepath.Join(d, "none")); err == nil {
+		t.Error("a missing release: no error")
 	}
 }

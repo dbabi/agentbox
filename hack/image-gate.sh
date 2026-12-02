@@ -6,7 +6,8 @@
 #          reach the box inside the signed release (install.sh).
 # checks   The release's task image is the one SHA256SUMS names, the same bytes the fixture tool rebuilds; a task
 #          loads it into the agent's podman under its config digest, and the agent's user manager has podman
-#          auto-update masked. Then the release's image is swapped, by bind mounts over the release's file and its
+#          auto-update masked. A running task's container was created with --user=<uid>:<gid>, as podman's create
+#          command shows. Then the release's image is swapped, by bind mounts over the release's file and its
 #          SHA256SUMS, for each fixture of hack/image-fixtures, each in a fresh agent podman after a rootd restart:
 #          - a byte appended, SHA256SUMS kept: refused IMAGE_RELEASE_SHA256;
 #          - the release's index, manifest and config with other layer bytes under the pinned layer digest (the
@@ -84,6 +85,11 @@ fresh() { upod rmi -a -f >/dev/null 2>&1 || :; empty && restart_rootd; }
 runs() { rm -f $W/ig.uid; echo 'id -u > /workspace/ig.uid' | $B task new --agent gi --cli sh --deadline 2m > /tmp/ig-new &&
   T=$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' /tmp/ig-new) && wait_end $T && [ "$(field $T end_reason)" = completed ] &&
   [ "$(cat $W/ig.uid)" = "$(id -u ag-gi)" ] && [ "$(upod images -q --no-trunc | sed 's/^sha256://' | sort -u)" = "$1" ]; }
+# created: a task that waits, its container's create command in /tmp/ig-cmd, then the task stopped. Under keep-id,
+# .Config.User reads <uid>:<gid> with or without --user, so only the create command shows the flag (#217).
+created() { rm -f $W/ig.up; echo 'touch /workspace/ig.up; sleep 600' | $B task new --agent gi --cli sh --deadline 2m > /tmp/ig-new &&
+  T=$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' /tmp/ig-new) && i=0 && until [ -e $W/ig.up ]; do i=$((i+1)); [ $i -lt 300 ] || return 1; sleep 0.2; done &&
+  { upod container inspect --format '{{.Config.CreateCommand}}' task-$T > /tmp/ig-cmd; r=$?; $B task stop --task $T && wait_end $T && return $r; }; }
 # swap FILE: FILE in place of the release's task image, and SHA256SUMS naming it unless $2 = keep
 swap() { cp $SUMS /tmp/ig-sums; [ "${2:-}" = keep ] || awk -v n=$NAME -v s=$(sum "$1") '$2 == n {$1 = s} {print $1 "  " $2}' $SUMS > /tmp/ig-sums
   mount --bind "$1" $IMG && mount --bind /tmp/ig-sums $SUMS; }
@@ -105,6 +111,8 @@ check "podman auto-update is masked in the agent's user manager (#109)" '[ "$(sy
   [ "$(systemctl --user -M ag-gi@ is-enabled podman-auto-update.service)" = masked ]'
 check "a task loads the release's image and runs as the agent uid; its podman image ID is the archive's config digest" 'fresh && runs $GOOD'
 check "  ... named localhost/agentbox-task:<tag> on that ID" '[ "$(upod image inspect --format "{{.Id}}" "$(upod images --format "{{.Repository}}:{{.Tag}}" | grep agentbox-task)")" = $GOOD ]'
+check "a task's container is created with --user=<the agent's uid>:<gid>, so no image USER applies under keep-id (#217)" 'created &&
+  grep -q -- " --user=$(id -u ag-gi):$(id -g ag-gi) " /tmp/ig-cmd'
 
 cp $IMG /tmp/ig-plus1 && printf x >> /tmp/ig-plus1
 check "a byte appended to the release's task image, SHA256SUMS unchanged: refused IMAGE_RELEASE_SHA256" 'fresh && swap /tmp/ig-plus1 keep && refused IMAGE_RELEASE_SHA256'
