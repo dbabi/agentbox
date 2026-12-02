@@ -12,8 +12,10 @@
 #          effect; a floor denial's rule is only in rootd's journal, under its id. With AGENTBOX_TEST_AUDIT_RAW=1 rootd
 #          sends the body unhashed: auditd NACKs the INTENT and no effect runs. An INTENT carrying a secret (secret.set's
 #          drop-class value) or an unhashed gh.* body is NACKed too, and no RESULT can follow it. No refused value is
-#          in the audit dir. A task that holds its gate socket's 8 connections gets CAP_REACHED{connections} at once
-#          for a ninth, and another task's socket still answers (#115). Revoke removes the socket. The chain verifies.
+#          in the audit dir. A line of 256 MiB gets CAP_REACHED{body_bytes}. A task that holds its gate socket's 8
+#          connections gets CAP_REACHED{connections} at once for a ninth, and 200 more each get it or a close; another
+#          task's socket still answers, and agentboxd neither restarts nor grows its peak RSS (VmHWM) 64 MiB past its
+#          RSS before those checks (#115). Revoke removes the socket. The chain verifies.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -135,7 +137,8 @@ check "  ... and without an effect a valid file.write is FLOOR_NEVER (rule floor
   logged floor.not_built'
 # --- #115: a task's gate socket at its connection cap ---
 cat > /tmp/gate-conns.py <<'PY'
-# gate-conns.py SOCK OTHER: 8 served connections held on SOCK, then a ninth; then one on OTHER, another task's socket
+# gate-conns.py SOCK OTHER: a line of 256 MiB on SOCK; 8 served connections held on SOCK, then a ninth, then 200 more,
+# each with a line partway; then one on OTHER, another task's socket
 import json, socket, sys, time
 def conn(p):
     c = socket.socket(socket.AF_UNIX)
@@ -153,6 +156,21 @@ def line(c):
             break
         b += d
     return b
+def denial(r):
+    try:
+        return (json.loads(r).get("error") or {}).get("data") or {}
+    except ValueError:
+        return {}
+c = conn(sys.argv[1])
+mib = b"x" * (1 << 20)
+try:
+    for i in range(256): # until the gate hangs up
+        c.sendall(mib)
+except OSError:
+    pass
+d = denial(line(c))
+print("long", d.get("code"), d.get("what"), "limit=%s" % d.get("limit"))
+c.close()
 held = []
 for i in range(8):
     c = conn(sys.argv[1])
@@ -175,6 +193,24 @@ err = e.get("error") or {}
 d = err.get("data") or {}
 print("ninth", ms, "id=%s" % json.dumps(e.get("id")), "code=%s" % err.get("code"), d.get("code"), d.get("what"),
       "limit=%s" % d.get("limit"), "by=%s" % d.get("by"), "next=%s" % d.get("next"), "closed" if rest == b"" else "open")
+flood = []
+for i in range(200): # lines partway too, which would each hold a slot and its buffers if they got one
+    f = conn(sys.argv[1])
+    try:
+        f.sendall(b'{"jsonrpc":"2.0"')
+    except OSError:
+        pass # past the 64: agentboxd closed it already
+    flood.append(f)
+answered = closed = 0
+for f in flood:
+    r = line(f)
+    d = denial(r)
+    if d.get("code") == "CAP_REACHED" and d.get("what") == "connections":
+        answered += 1
+    elif not r:
+        closed += 1
+    f.close()
+print("flood", answered, closed)
 o = conn(sys.argv[2])
 o.sendall(b"not json\n")
 print("other", "served" if line(o) else "none")
@@ -182,10 +218,24 @@ PY
 chmod 0644 /tmp/gate-conns.py
 install -d -o agentbox -g ag-gt -m 2750 /run/agentbox-gate/t/G2
 check "register G2 (agent gt): another task's gate socket" '$B gate register --task G2 --agent gt --chain G0'
+# agentboxd's memory across the checks: its RSS before them, and its peak RSS while they run (VmHWM, reset to the RSS first)
+apid=$(systemctl show -P MainPID $U)
+echo 5 > /proc/$apid/clear_refs
+arss=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$apid/status)
+ahwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$apid/status)
+runuser -u ag-gt -- python3 /tmp/gate-conns.py $S /run/agentbox-gate/t/G2/gate.sock > /tmp/gate-conns; cat /tmp/gate-conns
+apeak=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$apid/status 2>/dev/null)
+echo "agentboxd (pid $apid) across the #115 checks: RSS $arss KiB before (peak $ahwm KiB after the reset), peak $apeak KiB"
+check "#115 a line of 256 MiB on a task's gate socket gets CAP_REACHED{body_bytes}, limit 65536, before the gate hangs up" '
+  grep -qx "long CAP_REACHED body_bytes limit=65536" /tmp/gate-conns'
 check "#115 a task that holds 8 gate connections gets CAP_REACHED{connections} at once for a ninth (id null, limit 8, next retry), which then closes; another task's socket still answers" '
-  runuser -u ag-gt -- python3 /tmp/gate-conns.py $S /run/agentbox-gate/t/G2/gate.sock > /tmp/gate-conns; cat /tmp/gate-conns
   awk "\$1 == \"ninth\" && \$2 < 1000 && \$3 == \"id=null\" && \$4 == \"code=-32010\" && \$5 == \"CAP_REACHED\" && \$6 == \"connections\" && \$7 == \"limit=8\" && \$8 == \"by=gate\" && \$9 == \"next=retry\" && \$10 == \"closed\" {ok = 1} END {exit !ok}" /tmp/gate-conns &&
   grep -qx "other served" /tmp/gate-conns'
+check "  ... with the 8 still held, of 200 more connections each with a line partway, each gets that refusal or (past the 64 that agentboxd answers at once) a close, and at least one gets the refusal" '
+  awk "\$1 == \"flood\" && \$2 >= 1 && \$2 + \$3 == 200 {ok = 1} END {exit !ok}" /tmp/gate-conns'
+check "  ... agentboxd did not restart, and its peak RSS stayed within 64 MiB of its RSS before those checks" '
+  [ "$(systemctl show -P MainPID $U)" = "$apid" ] && [ -n "$arss" ] && [ -n "$apeak" ] &&
+  [ $((ahwm - arss)) -le 4096 ] && [ $((apeak - arss)) -le 65536 ]'
 check "  ... and agentboxd logged DENY by=gate task=G1 code=CAP_REACHED what=connections" 'journalctl -b -u $U -o cat | grep -q "DENY by=gate task=G1 code=CAP_REACHED what=connections id=dn_"'
 $B gate revoke --task G2 >/dev/null 2>&1; rm -rf /run/agentbox-gate/t/G2
 check "revoke G1: the socket is gone and a connect fails" '$B gate revoke --task G1 && [ ! -e $S ] && ! call "{}"'

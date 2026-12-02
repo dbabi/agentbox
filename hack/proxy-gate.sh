@@ -25,16 +25,17 @@
 #          package with 24 dependencies (the registry answers each npm request after 1 s, so npm holds more tunnels at
 #          once than the gate socket's 8, and the proxy socket serves 64) and pip download, TLS end to end (the client
 #          checks the registry's certificate; SNI and Host keep the name). The proxy socket's caps (#115, #285): a
-#          CONNECT head over 16 KiB gets 431, one that stops 408 after 10 s, one cut short no reply; with 64 tunnels
-#          held a 65th CONNECT gets 429 CAP_REACHED{connections} at once, and through the forwarder its tunnel once a
-#          held one closes, or the 429 after the forwarder's 5 s. Also: one TAINT per CONNECT, and none for a refused
-#          one; each refusal is the proxy's DENY record under the denial id the task got, as `agentbox audit denial`
-#          finds it (#284): the 8 raw-IP CONNECTs share one, and the task's end sends their count; auditd down gives 503
-#          AUDIT_UNAVAILABLE and the registry gets no request; the per-agent list; the LLM vendor and deputy hosts;
-#          plain HTTP; a proxy restart and a crash mid-task rebind the task's socket; revoke cuts a live tunnel; an
-#          agent whose own list drops an entry that the other agent's list still names loses its live tunnel to it
-#          within 7 s, and the other agent keeps its own (#365); the socket modes and peer checks; no proxy nft drop
-#          from any task's traffic.
+#          CONNECT head of 256 MiB gets 431, one that stops 408 after 10 s (also in its request line, #509), one cut
+#          short no reply; with 64 tunnels held a 65th CONNECT gets 429 CAP_REACHED{connections} at once, 200 more get
+#          it or a close, and through the forwarder its tunnel once a held one closes, or the 429 after the
+#          forwarder's 5 s; agentbox-proxy neither restarts nor grows its peak RSS (VmHWM) 64 MiB past its RSS before
+#          those probes. Also: one TAINT per CONNECT, and none for a refused one; each refusal is the proxy's DENY
+#          record under the denial id the task got, as `agentbox audit denial` finds it (#284): the 8 raw-IP CONNECTs
+#          share one, and the task's end sends their count; auditd down gives 503 AUDIT_UNAVAILABLE and the registry
+#          gets no request; the per-agent list; the LLM vendor and deputy hosts; plain HTTP; a proxy restart and a
+#          crash mid-task rebind the task's socket; revoke cuts a live tunnel; an agent whose own list drops an entry
+#          that the other agent's list still names loses its live tunnel to it within 7 s, and the other agent keeps
+#          its own (#365); the socket modes and peer checks; no proxy nft drop from any task's traffic.
 # PASS/FAIL lines go to .vm/proxy-gate.txt, command output to .vm/proxy-gate.log, the registry's log to
 # .vm/proxy-gate-registry.log; exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -597,9 +598,10 @@ rm -f $E/$PB.list
 
 # --- the task's proxy socket at its caps (#115, #285): the head caps, 64 tunnels, a 65th straight and through the forwarder ---
 cat > $WS/$PA/.pg/caps.py <<'PY'
-# caps.py: straight on the task's proxy.sock, a head over 16 KiB, a head that stops and a head cut short; 64 tunnels
-# held (TLS and one request each), then a 65th CONNECT. Through the egress forwarder, a CONNECT while one held tunnel
-# closes after 2 s, then one with every tunnel held. One line per probe: NAME STATUS CODE WHAT limit=L next=N MS
+# caps.py: straight on the task's proxy.sock, a head of 256 MiB, two heads that stop (after the request line, and in it)
+# and a head cut short; 64 tunnels held (TLS and one request each), then a 65th CONNECT and 200 more. Through the egress
+# forwarder, a CONNECT while one held tunnel closes after 2 s, then one with every tunnel held. One line per probe:
+# NAME STATUS CODE WHAT limit=L next=N MS
 import json, os, socket, ssl, threading, time
 S = "/run/agentbox/egress/proxy.sock"
 CTX = ssl.create_default_context(cafile="ca.pem")
@@ -661,17 +663,23 @@ def hold(s):
     return t
 s = unix()
 t0 = time.monotonic()
+mib = b"a" * (1 << 20)
 try:
-    s.sendall(b"CONNECT reg.gate.test:443 HTTP/1.1\r\nX: " + b"a" * 20000 + b"\r\n\r\n")
+    s.sendall(b"CONNECT reg.gate.test:443 HTTP/1.1\r\nX: ")
+    for i in range(256): # until the proxy hangs up
+        s.sendall(mib)
 except OSError:
     pass
 show("head_bytes", t0, reply(s))
 s.close()
-s = unix()
+s, l = unix(), unix()
 t0 = time.monotonic()
 s.sendall(b"CONNECT reg.gate.test:443 HTTP/1.1\r\nX: a\r\n")
+l.sendall(b"CONNECT reg.gate")
 show("head_time", t0, reply(s))
+show("head_line", t0, reply(l))
 s.close()
+l.close()
 s = unix()
 s.sendall(b"CONNECT reg.gate.test:443 HTTP/1.1\r\n")
 s.shutdown(socket.SHUT_WR)
@@ -697,6 +705,23 @@ t0 = time.monotonic()
 s.sendall(HEAD)
 show("raw65", t0, reply(s))
 s.close()
+flood = []
+for i in range(200): # heads cut short: each would hold a slot and its buffers if it got one
+    f = unix()
+    try:
+        f.sendall(b"CONNECT reg.gate.test:443 HTTP/1.1\r\n")
+    except OSError:
+        pass # past the 64: the proxy closed it already
+    flood.append(f)
+answered = closed = 0
+for f in flood:
+    st, code, a = reply(f)
+    if st == "429" and code == "CAP_REACHED" and a.get("what") == "connections":
+        answered += 1
+    elif st == "000":
+        closed += 1
+    f.close()
+print("flood65", answered, closed, flush=True)
 def fwd():
     c = socket.create_connection(("127.0.0.1", 8080), timeout=30)
     c.sendall(HEAD)
@@ -724,20 +749,33 @@ print("logged", n, flush=True)
 PY
 chown -R ag-$PA:ag-$PA $WS/$PA/.pg
 m0=$(rmark)
+# the proxy's memory across the probes: its RSS before them, and its peak RSS while they run (VmHWM, reset to the RSS first)
+xpid=$(systemctl show -P MainPID agentbox-proxy.service)
+echo 5 > /proc/$xpid/clear_refs
+xrss=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$xpid/status)
+xhwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$xpid/status)
 task $PA "cd /workspace/.pg && python3 caps.py && agentbox why" caps > $G/caps.out 2>&1; cat $G/caps.out
+xpeak=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$xpid/status 2>/dev/null)
+echo "agentbox-proxy (pid $xpid) across the #115 probes: RSS $xrss KiB before (peak $xhwm KiB after the reset), peak $xpeak KiB"
 TC=$(cat $G/caps)
 rsince $m0 > $G/rlog-caps
 # probe NAME STATUS CODE WHAT MIN MAX: caps.py printed that probe, in MIN to MAX ms
 probe() { awk -v n="$1" -v st="$2" -v c="$3" -v w="$4" -v lo="$5" -v hi="$6" \
   '$1 == n && $2 == st && $3 == c && $4 == w && $NF >= lo && $NF < hi {ok = 1} END {exit !ok}' $G/caps.out; }
 pdeny() { journalctl -b -u agentbox-proxy.service -o cat | grep -c "DENY by=proxy task=$TC code=CAP_REACHED what=$1 " || :; }
-check "#115 a CONNECT head over 16 KiB on the task's proxy socket gets 431 CAP_REACHED{header_bytes}, limit 16384, at once" '
+check "#115 a CONNECT head of 256 MiB on the task's proxy socket gets 431 CAP_REACHED{header_bytes}, limit 16384, at once" '
   probe head_bytes 431 CAP_REACHED header_bytes 0 2000 && grep -q "^head_bytes .* limit=16384 next=fix " $G/caps.out'
-check "  ... a head that stops gets 408 CAP_REACHED{header_timeout} after the 10 s head limit" '
-  probe head_time 408 CAP_REACHED header_timeout 9500 12000 && grep -q "^head_time .* limit=10000 next=retry " $G/caps.out'
+check "  ... a head that stops gets 408 CAP_REACHED{header_timeout} after the 10 s head limit, also one that stops in its request line (#509)" '
+  probe head_time 408 CAP_REACHED header_timeout 9500 12000 && grep -q "^head_time .* limit=10000 next=retry " $G/caps.out &&
+  probe head_line 408 CAP_REACHED header_timeout 9500 12000'
 check "  ... and a head cut short gets no reply" 'grep -q "^head_cut 0 " $G/caps.out'
 check "#115 #285 the task's proxy socket serves 64 tunnels at once, and a 65th CONNECT on it gets 429 CAP_REACHED{connections}, limit 64, next retry, within 1 s" '
   grep -qx "held 64" $G/caps.out && probe raw65 429 CAP_REACHED connections 0 1000 && grep -q "^raw65 .* limit=64 next=retry " $G/caps.out'
+check "  ... and of 200 more, each gets that 429 or (past the 64 that the proxy answers at once) a close, and at least one gets the 429" '
+  awk "\$1 == \"flood65\" && \$2 >= 1 && \$2 + \$3 == 200 {ok = 1} END {exit !ok}" $G/caps.out'
+check "  ... agentbox-proxy did not restart, and its peak RSS stayed within 64 MiB of its RSS before those probes" '
+  [ "$(systemctl show -P MainPID agentbox-proxy.service)" = "$xpid" ] && [ -n "$xrss" ] && [ -n "$xpeak" ] &&
+  [ $((xhwm - xrss)) -le 4096 ] && [ $((xpeak - xrss)) -le 65536 ]'
 check "  ... through the forwarder, a 65th CONNECT gets its tunnel once a held one closes after 2 s, within 5 s" '
   probe fwd_freed 200 - - 1500 5000 && grep -qx "fwd_hold ok" $G/caps.out'
 check "  ... with every tunnel held, it gets 429 CAP_REACHED{connections} after the forwarder's 5 s, and the task logs that one refusal with the proxy's cap and remedy (#223)" '
@@ -745,7 +783,7 @@ check "  ... with every tunnel held, it gets 429 CAP_REACHED{connections} after 
   grep -A2 "^CAP_REACHED{connections} next=retry by=proxy id=dn_" $G/caps.out > $G/caps-why &&
   grep -qx "  This request is over a cap of 64." $G/caps-why && grep -qx "  remedy: retry after 1000 ms" $G/caps-why'
 check "  ... the registry saw only the 65 served tunnels' TLS hellos, and the proxy logged a DENY for each cap it refused" '
-  [ "$(grep -c " conn " $G/rlog-caps)" = 65 ] && [ "$(pdeny header_bytes)" = 1 ] && [ "$(pdeny header_timeout)" = 1 ] && [ "$(pdeny connections)" -ge 3 ]'
+  [ "$(grep -c " conn " $G/rlog-caps)" = 65 ] && [ "$(pdeny header_bytes)" = 1 ] && [ "$(pdeny header_timeout)" = 2 ] && [ "$(pdeny connections)" -ge 3 ]'
 
 # --- agentbox-proxy itself: nft, DNS and the unit ---
 check "no task's traffic made nft drop a packet for agentbox-proxy (it dialed only rootd's answers)" '[ "$(pdrops)" = "$d0" ]'

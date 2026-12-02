@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -723,8 +724,8 @@ func TestSession(t *testing.T) {
 }
 
 // Allowlists that don't load (a bad line) fail closed, before rootd. A head over 16 KiB gets 431
-// CAP_REACHED{header_bytes}, one that doesn't finish in time 408 CAP_REACHED{header_timeout} (#115); a head cut short
-// is no request and gets no answer.
+// CAP_REACHED{header_bytes}, one that doesn't finish in time 408 CAP_REACHED{header_timeout} (#115), also when it
+// stops partway through its request line (#509); a head cut short is no request and gets no answer.
 func TestFailClosed(t *testing.T) {
 	r := newRig(t, map[string]string{"common.list": "registry.example.com:443 extra\n"})
 	resp, _, _ := r.do(t, "ga", connect("registry.example.com:443"))
@@ -740,7 +741,9 @@ func TestFailClosed(t *testing.T) {
 	}{
 		{"CONNECT registry.example.com:443 HTTP/1.1\r\nX: " + strings.Repeat("a", 4*maxHead) + "\r\n\r\n", "header_bytes", 431, false},
 		{"CONNECT registry.example.com:443 HTTP/1.1\r\nX: a\r\n", "header_timeout", 408, false},
+		{"CONNECT regi", "header_timeout", 408, false}, // bufio drops the deadline that ends a partial line
 		{"CONNECT registry.example.com:443 HTTP/1.1\r\n", "", 0, true},
+		{"CONNECT regi", "", 0, true},
 	} {
 		cl, s := pair(t)
 		done := make(chan struct{})
@@ -770,6 +773,95 @@ func TestFailClosed(t *testing.T) {
 		}
 		if d := denied(t, resp, c.status, "CAP_REACHED"); d.What != c.what || d.Limit == nil || r.dial.n() != 0 {
 			t.Fatalf("%s: %+v, %d dials", c.what, d, r.dial.n())
+		}
+	}
+}
+
+// upair is pair on a Unix socket, as proxy.sock is: what the proxy wrote stays readable after it hangs up on a client
+// still sending, where TCP's reset can drop it.
+func upair(t *testing.T) (c, s net.Conn) {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "px") // sun_path is short: t.TempDir is too long on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", filepath.Join(dir, "p.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if c, err = net.Dial("unix", ln.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = ln.Accept(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close(); s.Close(); os.RemoveAll(dir) })
+	return c, s
+}
+
+// #115: the head caps hold with bounded memory. A head of 16 MiB, 1024 times maxHead, gets 431
+// CAP_REACHED{header_bytes} for under 16 times maxHead of allocation, not the head. MaxConns heads that each stop a byte
+// short of maxHead, held at once as on a full proxy socket, hold at most 2 maxHead of heap each, and each gets 408
+// CAP_REACHED{header_timeout} at the head limit.
+func TestHeadCapMemory(t *testing.T) {
+	r := newRig(t, map[string]string{"common.list": "registry.example.com:443\n"})
+	pre := "CONNECT registry.example.com:443 HTTP/1.1\r\nX: "
+	fill := bytes.Repeat([]byte("a"), 64<<10)
+	var m0, m1 runtime.MemStats
+	for _, chunks := range []int{1, 256} { // a 64 KiB head first: what the first refusal sets up once is not counted
+		c, s := upair(t)
+		go r.s.Serve(tid, "ga", s)
+		runtime.ReadMemStats(&m0)
+		io.WriteString(c, pre)
+		for range chunks { // until the proxy hangs up
+			if _, err := c.Write(fill); err != nil {
+				break
+			}
+		}
+		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
+		runtime.ReadMemStats(&m1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, n := denied(t, resp, 431, "CAP_REACHED"), m1.TotalAlloc-m0.TotalAlloc
+		if d.What != "header_bytes" || chunks > 1 && n > 16*maxHead {
+			t.Errorf("a %d KiB head: %s, %d KiB allocated", chunks*64, d.What, n>>10)
+		}
+		t.Logf("a %d KiB head: 431 %s, %d KiB allocated", chunks*64, d.What, n>>10)
+	}
+
+	defer func(d time.Duration) { headTimeout = d }(headTimeout)
+	headTimeout = time.Second
+	slow := pre + strings.Repeat("a", maxHead-1-len(pre)) // a byte short of the cap, with no end
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	cs := make([]net.Conn, MaxConns)
+	for i := range cs {
+		c, s := upair(t)
+		go r.s.Serve(tid, "ga", s)
+		if _, err := io.WriteString(c, slow); err != nil {
+			t.Fatal(err)
+		}
+		cs[i] = c
+	}
+	time.Sleep(200 * time.Millisecond) // each Serve holds its head so far
+	runtime.GC()
+	runtime.ReadMemStats(&m1)
+	heap := int64(m1.HeapAlloc) - int64(m0.HeapAlloc)
+	if heap > MaxConns*2*maxHead {
+		t.Errorf("%d heads held, each a byte short of %d bytes: %d KiB of heap", MaxConns, maxHead, heap>>10)
+	}
+	t.Logf("%d heads held, each a byte short of %d bytes: %d KiB of heap", MaxConns, maxHead, heap>>10)
+	for _, c := range cs {
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := denied(t, resp, 408, "CAP_REACHED"); d.What != "header_timeout" {
+			t.Fatalf("a head held a byte short of the cap: %s", d.What)
 		}
 	}
 }
