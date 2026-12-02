@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -59,8 +60,12 @@ func (p Pusher) env(ctx context.Context) ([]string, error) {
 	return env, nil
 }
 
-// pushError maps git's push failure to a REMOTE_REJECTED what; git's text stays in Detail.
-func pushError(err error, stderr []byte) *APIError {
+// http5xx is git's text for a GitHub reply of 500 to 599: curl's "returned error", and the "RPC failed" line.
+var http5xx = regexp.MustCompile(`returned error: 5[0-9][0-9]\b|rpc failed; http 5[0-9][0-9]\b`)
+
+// pushError maps the failure of a git run against the remote to a REMOTE_REJECTED what; git's text stays in Detail. A
+// GitHub 5xx, and a run that ctx's deadline or cancel killed, are unreachable, whose next is retry (#526).
+func pushError(ctx context.Context, err error, stderr []byte) *APIError {
 	s := string(stderr)
 	d := trunc(fmt.Sprintf("%v: %s", err, bytes.TrimSpace(stderr)), 800)
 	low := strings.ToLower(s)
@@ -68,7 +73,7 @@ func pushError(err error, stderr []byte) *APIError {
 	case strings.Contains(s, "GH013") || strings.Contains(low, "rule violation") || strings.Contains(low, "protected branch"):
 		return &APIError{What: "ruleset", Detail: d}
 	case strings.Contains(low, "could not resolve") || strings.Contains(low, "failed to connect") || strings.Contains(low, "timed out") ||
-		strings.Contains(low, "connection refused") || strings.Contains(low, "unreachable"):
+		strings.Contains(low, "connection refused") || strings.Contains(low, "unreachable") || http5xx.MatchString(low) || ctx.Err() != nil:
 		return &APIError{What: "unreachable", Detail: d}
 	case strings.Contains(low, "not found") || strings.Contains(low, "404"):
 		return &APIError{What: "not_found", Detail: d}
@@ -90,17 +95,17 @@ func (p Pusher) Push(ctx context.Context, repo, url, oid, ref string) error {
 	c := exec.CommandContext(ctx, "git", "-C", repo, "push", "--porcelain", "--no-verify", url+".git", oid+":"+ref)
 	c.Env, c.Stdout, c.Stderr = Env(env...), &stdout, &stderr
 	if err := c.Start(); err != nil {
-		return fmt.Errorf("%w: %w", errNotSent, pushError(err, nil))
+		return fmt.Errorf("%w: %w", errNotSent, pushError(ctx, err, nil))
 	}
 	if err := c.Wait(); err != nil {
-		return pushError(err, append(stdout.Bytes(), stderr.Bytes()...))
+		return pushError(ctx, err, append(stdout.Bytes(), stderr.Bytes()...))
 	}
 	out := stdout.Bytes()
 	// porcelain: "!" flags a rejected ref even when git exits 0 for others
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
 		if strings.HasPrefix(sc.Text(), "!") {
-			return pushError(fmt.Errorf("rejected"), out)
+			return pushError(ctx, fmt.Errorf("rejected"), out)
 		}
 	}
 	return nil
@@ -118,7 +123,7 @@ func (p Pusher) RemoteRef(ctx context.Context, repo, url, ref string) (string, e
 	c.Env, c.Stderr = Env(env...), &stderr
 	out, err := c.Output()
 	if err != nil {
-		return "", pushError(err, stderr.Bytes())
+		return "", pushError(ctx, err, stderr.Bytes())
 	}
 	for _, l := range strings.Split(string(out), "\n") {
 		oid, r, ok := strings.Cut(l, "\t")

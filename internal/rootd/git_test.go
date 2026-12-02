@@ -1462,6 +1462,39 @@ func TestGitReconcileRefused(t *testing.T) {
 	}
 }
 
+// #526: a repo.push whose exec reply was lost, and whose reconcile look can't reach GitHub (agentbox-git answers
+// unreachable for a 5xx or a killed ls-remote), stays executing for a later look, and is never counted as not found.
+// The next look that finds the push ends it executed, with the effect run once.
+func TestGitReconcilePushUnreachable(t *testing.T) {
+	g := newGitRig(t)
+	look := map[string]any{"ok": false, "what": "unreachable", "detail": "git ls-remote: The requested URL returned error: 502"}
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		switch m["call"] {
+		case "exec":
+			return nil, errors.New("connection reset by peer") // the reply never came back
+		case "reconcile":
+			if look != nil {
+				return look, nil
+			}
+			return map[string]any{"ok": true, "found": true, "outputs": map[string]any{"remote": "origin", "oid": oidA}}, nil
+		}
+		return g.fakeGit(m)
+	}
+	push := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
+	id := denialOf(t, "repo.push", push, g.op("repo.push", push)).ID
+	state := func() (st string) {
+		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st)
+		return st
+	}
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executing" || ap["retry"] != true || state() != "executing" {
+		t.Fatalf("a look that can't reach GitHub: %v, row %s", ap, state())
+	}
+	look = nil
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executed" || state() != "executed" || g.execs() != 1 {
+		t.Fatalf("a look that finds the push: %v, row %s, %d execs", ap, state(), g.execs())
+	}
+}
+
 // F2.12 (#366): rootd lost an exec's reply, and agentbox-git kept the outcome the effect ended with. reconcile answers
 // it with done, and rootd records it as that reply: a refusal ends the row failed with its code, an effect that ran
 // ends it executed with its outputs. Neither is indeterminate or re-offered, and nothing runs twice.

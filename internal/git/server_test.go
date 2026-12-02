@@ -355,7 +355,7 @@ func TestServeRefListTaint(t *testing.T) {
 	}
 	b.taintedPush = false
 	// listings that name no tainted ref
-	if r, err := infoRefs(u, "version=2", ""); err != nil || r.status != 200 || strings.Contains(r.body, "IMPORTANT") {
+	if r, err := infoRefs(u, "service=git-upload-pack", "version=2", ""); err != nil || r.status != 200 || strings.Contains(r.body, "IMPORTANT") {
 		t.Fatalf("v2 info/refs: %v %d %q", err, r.status, r.body)
 	}
 	if out, err := gitTry(filepath.Join(early, "c"), env, "fetch", "-q", "origin", "refs/heads/agent/claude/x"); err != nil {
@@ -389,8 +389,18 @@ func TestServeRefListTaint(t *testing.T) {
 	// net/http/cgi maps a Git_Protocol header to HTTP_GIT_PROTOCOL too: http-backend must still speak the protocol
 	// the read taint was judged by, so v2's info/refs stays a capability list
 	for range 8 {
-		if r, err := infoRefs(u, "version=2", "version=0"); err != nil || strings.Contains(r.body, "IMPORTANT") {
+		if r, err := infoRefs(u, "service=git-upload-pack", "version=2", "version=0"); err != nil || strings.Contains(r.body, "IMPORTANT") {
 			t.Fatalf("v2 info/refs with a Git_Protocol header listed refs with no READ_INTENT: %v %q", err, r.body)
+		}
+	}
+	// net/url takes a query's first service=, http-backend its last (#526): http-backend must run the service the
+	// read taint was judged by, so no listing names a tainted ref without a READ_INTENT
+	for _, q := range []string{"service=git-upload-pack&service=git-receive-pack", "service=git-receive-pack&service=git-upload-pack",
+		"service=git-upload-pack&s%65rvice=git-receive-pack"} {
+		before := len(reads())
+		r, err := infoRefs(u, q, "version=2", "")
+		if err != nil || r.status != 200 || strings.Contains(r.body, "IMPORTANT") && len(reads()) == before {
+			t.Errorf("info/refs?%s: %v %d, %d READ_INTENTs: %q", q, err, r.status, len(reads())-before, r.body)
 		}
 	}
 	// auditd refuses the READ_INTENT: no listing goes out, and the push stores nothing
@@ -450,8 +460,8 @@ func TestReadTaintLiveRefs(t *testing.T) {
 }
 
 // infoRefs is a GET of url's upload-pack info/refs with a Git-Protocol header, and a Git_Protocol one if alt is set.
-func infoRefs(url, proto, alt string) (resp, error) {
-	req, err := http.NewRequest(http.MethodGet, url+"/info/refs?service=git-upload-pack", nil)
+func infoRefs(url, query, proto, alt string) (resp, error) {
+	req, err := http.NewRequest(http.MethodGet, url+"/info/refs?"+query, nil)
 	if err != nil {
 		return resp{}, err
 	}
