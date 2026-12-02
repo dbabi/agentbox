@@ -84,6 +84,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | The stock `10_linux` entries stay in `grub.cfg`: nothing selects them unattended, but one booted by hand runs the btrfs top level without `rootflags` and leaves `recordfail` set | |
 | `ua-timer`, `motd-news`, `apport-autoreport` and `update-notifier-download` stay enabled and contact the network (they change no packages) | |
 | Ubuntu's podman 5.7 lacks the fix for GHSA-pggw-qqjf-6cxw (podman 5.8.10), where a crafted image matches another image's digest with other layers and config. rootd checks every blob of the task image itself before `podman load` and pins it by its config digest. App images are not built yet, so nothing checks them | Ubuntu's podman with the fix; app images through the same check (#173) |
+| Ubuntu's podman links GPGME before 2.3.0, where a crafted OpenPGP key can cause a double free (CVE-2026-129975). agentbox sets no OpenPGP signature check (`signedBy`) and no signature store (lookaside) for podman, and rootd loads only its own checked task image, so podman never parses an OpenPGP key | Ubuntu's GPGME 2.3.0 or later (the podman CVE watch, #110) |
 | The low-severity findings of the November 2026 code review that are still open: hardening, test and docs gaps, listed by area | Issues #209 to #224 |
 
 ## Test-model limits (what the gates can't show)
