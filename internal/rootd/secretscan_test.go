@@ -282,6 +282,48 @@ func TestSecretScanCanaries(t *testing.T) {
 	}
 }
 
+// #363 F3.0: a grant on the keys or git broker's list reaches no task, since tasks get those hosts only through the
+// brokers, which never pass a task's credential: it runs no workspace scan, so a credential for its host refuses
+// nothing and a failed scan neither, and the agent's acks stand, so its next task starts without a scan.
+func TestEgressGrantBrokerList(t *testing.T) {
+	r := newRig(t)
+	if _, err := accounts.Add(r.db, "claude", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	hits := []secrets.Hit{{Path: "notes/token.txt", Rule: "github-pat", Line: 3}, {Path: "debug.env", Rule: "anthropic-api-key", Line: 1}}
+	var scanErr error
+	scans := 0
+	r.t.cfg.SecretScan = func(Account, []string) ([]secrets.Hit, int, error) { scans++; return hits, 0, scanErr }
+	acct, _ := r.t.cfg.Accounts.Lookup("claude")
+	if rep := r.t.secretGate(acct, 2); rep != nil {
+		t.Fatal(rep)
+	}
+	dir := r.t.cfg.EgressDir
+	os.MkdirAll(dir, 0o700)
+	s := &server{db: r.db, tasks: r.t, cfg: Config{EgressDir: dir}, svc: &resolve.Service{DB: r.db, Dir: dir}, audit: r.t.audit}
+	n := scans
+	for i, g := range [][2]string{{"git", "github.com:443"}, {"git", "api.github.com:443"}, {"keys", "api.anthropic.com:443"}} {
+		if i == 2 {
+			scanErr = errors.New("boom")
+		}
+		r.reset()
+		e, _ := resolve.ParseEntry(g[1])
+		rep := s.admin(request{Op: "egress.allow", Svc: g[0], Entry: g[1]}, peer{})
+		l, _ := resolve.LoadLists(dir)
+		if rep["changed"] != true || rep["reason"] != nil || rep["secrets"] != nil || rep["warning"] != nil || !l.Allowed(g[0], "", e) ||
+			!slices.Equal(r.types(), []string{"INTENT", "RESULT"}) {
+			t.Fatalf("egress allow --svc %s --entry %s: %v, records %v", g[0], g[1], rep, r.recs())
+		}
+	}
+	if st, _, _ := r.t.loadScan(accounts.WorkspaceSubject("claude", int(acct.UID))); scans != n || !st.checked || !slices.Equal(st.acked, hits) {
+		t.Fatalf("broker grants scanned %d times; the scan row %+v, want the acks kept and the workspace checked", scans-n, st)
+	}
+	req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
+	if rep := r.t.start(ids.New(ids.Task), "claude", "admin:"+req); rep["ok"] != true || scans != n {
+		t.Fatalf("the next task: %v, %d scans", rep, scans-n)
+	}
+}
+
 // #224: scans of one workspace run one at a time, so an older, slower scan can't save its result over a newer one's.
 func TestSecretScanSerial(t *testing.T) {
 	r := newRig(t)

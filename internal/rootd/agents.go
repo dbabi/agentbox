@@ -1,16 +1,22 @@
 package rootd
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
+	"agentbox/internal/git"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/quota"
 )
 
@@ -18,6 +24,10 @@ import (
 // schema, then INTENT, its ACK, the effect, RESULT (§9). add commits the ids row first, then the stores in qgroup 1/N,
 // then the OS half; remove refuses NESTED_SUBVOLUME before anything, then retires the row and the OS half tears the
 // account down and archives its subvolumes. A failure after the row leaves it for the next run or reconcile to repair.
+// Nothing keyed by the name reaches a new agent of that name (#363): the retire's transaction drops the agent's remotes
+// rows and denies its open asks, its list and go.private patterns move into its archive, and agentbox-git moves its
+// repos once the OS half has stopped its tasks. An add of a removed agent's name first clears what a failed or cut
+// removal left, and refuses while agentbox-git can't move the old repos.
 func (s *server) agentOp(r request) reply {
 	o, _ := ops.Lookup(r.Op)
 	args, aerr := o.ValidateArgs(r.Args)
@@ -57,18 +67,22 @@ func (s *server) agentOp(r request) reply {
 	var a accounts.Agent
 	var err error
 	if r.Op == "agent.add" {
-		if a, err = accounts.Add(s.db, name, time.Now()); err == nil {
-			if err = s.store(a, limit); err == nil {
-				err = s.applyOS()
+		if err = s.leftovers(name); err == nil {
+			if a, err = accounts.Add(s.db, name, time.Now()); err == nil {
+				if err = s.store(a, limit); err == nil {
+					err = s.applyOS()
+				}
 			}
 		}
-	} else if a, err = accounts.Retire(s.db, name, time.Now()); err == nil {
+	} else if a, err = accounts.Retire(s.db, name, time.Now(), retireRows(name)); err == nil {
 		s.forget(name)
 		// §4.1 Removal: the proxy purges the cache (cancelling its fills) before the OS half deletes data/cache/<name>
 		if _, perr := s.proxyPurge(name); perr != nil {
 			log.Printf("agent.remove %s: %v; its cache is deleted anyway", name, perr)
 		}
-		err = s.applyOS()
+		lerr := s.archiveLists(a)
+		oerr := s.applyOS()
+		err = errors.Join(lerr, oerr, s.gitRetire(a)) // the repos move once the OS half has killed the agent's tasks
 	}
 	if err == nil {
 		s.refreshShares() // §6.3: the day shares are recomputed at agent.add and agent.remove
@@ -93,6 +107,101 @@ func (s *server) agentOp(r request) reply {
 		rep["ok"], rep["error"] = false, "the op ran, but its audit RESULT was not ACKed: "+aerr2.Error()
 	}
 	return rep
+}
+
+// retireRows is the part of agent.remove in the retire's transaction: the agent's remotes rows go, and its open asks
+// end denied, as a task's do when it ends other than completed (§4.2 step 6).
+func retireRows(name string) func(*sql.Tx) error {
+	return func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM remotes WHERE owner=?`, name); err != nil {
+			return err
+		}
+		return endAsks(tx, "denied", "TASK_ENDED", `agent=? AND state IN ('pending','approved')`, name)
+	}
+}
+
+// listFiles are the egress files named for agent: its own list and its go.private patterns.
+func listFiles(agent string) []string { return []string{agent + ".list", agent + ".goprivate"} }
+
+// archiveLists moves a removed agent's list and go.private patterns from the egress dir into its archive, egress/,
+// then refills, so its entries' answers are revoked. The archive is in another subvolume: each file is written there
+// and synced, then removed here. A crash between leaves the file, which the next add of the name deletes.
+func (s *server) archiveLists(a accounts.Agent) error {
+	dir := a.Archive()
+	if s.cfg.ArchiveDir != "" {
+		dir = filepath.Join(s.cfg.ArchiveDir, filepath.Base(dir))
+	}
+	moved := false
+	for _, f := range listFiles(a.Name) {
+		p := filepath.Join(s.cfg.EgressDir, f)
+		b, err := os.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = os.MkdirAll(filepath.Join(dir, "egress"), 0o700)
+		}
+		if err == nil {
+			err = gens.WriteAtomic(filepath.Join(dir, "egress", f), b, 0o600)
+		}
+		if err == nil {
+			err = os.Remove(p)
+		}
+		if err != nil {
+			return fmt.Errorf("%s was not moved into the archive: %v; agent add %s deletes it first", p, err, a.Name)
+		}
+		moved = moved || strings.HasSuffix(f, ".list")
+	}
+	if moved {
+		if _, err := refill(s.db, s.svc); err != nil {
+			log.Printf("agent.remove %s: refill: %v; the timer refill revokes the list's answers", a.Name, err)
+		}
+	}
+	return nil
+}
+
+// gitRetire has agentbox-git move removed agent a's repos and their rows to git/.retired/<name>#<N> (agent.retire).
+func (s *server) gitRetire(a accounts.Agent) error {
+	to := "git/" + git.RetiredName(a.Name, a.N)
+	rep, err := s.gitOK(map[string]any{"call": "agent.retire", "agent": a.Name, "n": a.N}, time.Minute)
+	if err != nil {
+		return fmt.Errorf("git/%s was not moved to %s: %v; the next agent add %s moves it first, and is refused while it can't", a.Name, to, err, a.Name)
+	}
+	if rep["moved"] == true {
+		log.Printf("agent %s (n %d): agentbox-git moved git/%s to %s", a.Name, a.N, a.Name, to)
+	}
+	return nil
+}
+
+// leftovers is agent.add's step before a new agent takes a removed agent's name: the removed agent's list and
+// go.private patterns that a cut removal left are deleted and logged, and agentbox-git moves its repos if its removal
+// could not. An active agent of the name is a rerun that repairs it, so nothing of its own goes.
+func (s *server) leftovers(name string) error {
+	all, err := accounts.List(s.db)
+	if err != nil {
+		return err
+	}
+	var old accounts.Agent
+	for _, a := range all {
+		if a.Name == name && a.Active {
+			return nil
+		}
+		if a.Name == name {
+			old = a // List is by N: the newest removed agent of the name
+		}
+	}
+	if old.N == 0 {
+		return nil
+	}
+	for _, f := range listFiles(name) {
+		p := filepath.Join(s.cfg.EgressDir, f)
+		if err := os.Remove(p); err == nil {
+			log.Printf("agent.add %s: deleted %s, which the removal of agent %d left", name, p, old.N)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return s.gitRetire(old)
 }
 
 // forget drops rootd's name-keyed state of a retired agent, so a new agent of the same name (a new N, a fresh

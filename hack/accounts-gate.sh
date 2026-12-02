@@ -12,8 +12,9 @@
 #          a snapshot delete makes qgroups inconsistent: rootd freezes the agent's slice, refuses file.write through the
 #          task gate and task new with BUSY and alerts; after its rescan the flag is 0, the slice thaws and 1/N gives
 #          EDQUOT again (#79). Removing the newest
-#          agent deletes its user, sub-ids and drop-ins and archives its subvolumes; adding another never reuses its
-#          uid or sub-id range, and re-adding its name gets a new N. A nested subvolume refuses agent.remove with
+#          agent deletes its user, sub-ids and drop-ins and archives its subvolumes, its list and go.private patterns,
+#          and agentbox-git moves its repos to git/.retired (#363); adding another never reuses its uid or sub-id range,
+#          and re-adding its name gets a new N, deleting a list the old one left. A nested subvolume refuses agent.remove with
 #          NESTED_SUBVOLUME and taints workspace:<name>#<N>; re-adding that name gets a clean workspace subject while the
 #          old one stays tainted. An agent add that a rootd restart catches in its agentbox-accounts.service start
 #          (held 20 s) finishes, with an executed RESULT, and a request during that drain is refused "stopping" at once
@@ -136,6 +137,10 @@ echo 3 > $Q/drop_subtree_threshold && btrfs subvolume delete $D/qg-gate >/dev/nu
 check "  ... threshold back to 3, the test subvolume gone, qgroups still consistent" '[ "$(cat $Q/drop_subtree_threshold)" = 3 ] && [ "$(cat $Q/inconsistent)" = 0 ]'
 check "agent add $QB: the next N" 'ag add --name $QB && [ "$(f n)" = $((NA + 1)) ]'
 NB=$(f n); UB=$((70000 + NB)); BB=$((0x70000000 + NB * 65536))
+# #363: $QB's own list and go.private patterns, and a repo dir in git/, which agentbox-git owns
+EG=$M/control/egress GD=$M/git
+install -d -m 0755 $EG # rootd makes it at the first egress edit, and this box has had none
+printf 'pypi.org:443\n' > $EG/$QB.list && printf 'corp.example/*\n' > $EG/$QB.goprivate && install -d -o agentbox-git -g agentbox-git -m 0700 $GD/$QB $GD/$QB/app.git
 check "agent remove $QB (the newest): ok, retired" 'ag remove --name $QB && [ "$(f active)" = False ]'
 check "  ... ag-$QB, its group, sub-ids, linger, drop-ins and processes are gone" '! getent passwd ag-$QB && ! getent group ag-$QB &&
   ! grep -q "^ag-$QB:" /etc/subuid /etc/subgid && [ ! -e /var/lib/systemd/linger/ag-$QB ] && [ ! -e /etc/systemd/system/user@$UB.service.d ] &&
@@ -144,11 +149,17 @@ check "  ... its subvolumes moved to data/archive/agent-$NB, still in 1/$NB unde
   [ "$(stat -c "%i %u" $a/workspace $a/agent/storage $a/agent/session-home)" = "$(printf "256 $UB\n256 $UB\n256 $UB")" ] && [ ! -e $D/workspaces/$QB ] && [ ! -e $D/agents/$QB ] &&
   qg "$(qid $a/workspace)" parents | tr , "\n" | grep -qx 1/$NB && qg 1/$NB parents | tr , "\n" | grep -qx 2/0 && [ ! -e $M/control/xdg/$QB ]'
 check "  ... its ids row stays, retired" 'python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:$M/rootd.db?mode=ro\", uri=True); exit(0 if c.execute(\"select name, state from ids where kind=\x27agent\x27 and n=?\", (int(sys.argv[1]),)).fetchone() == (sys.argv[2], \"retired\") else 1)" $NB $QB'
+check "  ... its list and go.private patterns moved to data/archive/agent-$NB/egress, and agentbox-git moved git/$QB to git/.retired/$QB#$NB" '
+  [ ! -e $EG/$QB.list ] && [ ! -e $EG/$QB.goprivate ] && grep -qx pypi.org:443 $D/archive/agent-$NB/egress/$QB.list &&
+  grep -qx "corp.example/\*" $D/archive/agent-$NB/egress/$QB.goprivate && [ ! -e $GD/$QB ] && [ -d "$GD/.retired/$QB#$NB/app.git" ]'
+printf 'pypi.org:443\n' > $EG/$QB.list # what a removal cut short after the retire leaves
 check "agent add $QC after removing $QB: a new N, so neither the uid nor the sub-id range is reused" 'ag add --name $QC && NC=$(f n) &&
   [ $NC = $((NB + 1)) ] && [ "$(f uid)" = $((70000 + NC)) ] && [ "$(st ag-$QC)" = "ag-$QC:$((0x70000000 + NC * 65536)):65536" ] &&
   ! grep -q ":$BB:" /etc/subuid /etc/subgid && ! getent passwd $UB'
 NC=$(f n)
 check "agent add $QB again: its name comes back with a new N, not $NB" 'ag add --name $QB && [ "$(f n)" = $((NC + 1)) ] && [ "$(id -u ag-$QB)" != $UB ]'
+check "  ... and with no list or repos of the old $QB: the add deleted the leftover list, and logged it" '[ ! -e $EG/$QB.list ] && [ ! -e $GD/$QB ] &&
+  journalctl -b -u agentbox-rootd -o cat | grep -qF "agent.add $QB: deleted $EG/$QB.list, which the removal of agent $NB left"'
 btrfs subvolume create $D/workspaces/$QC/nested >/dev/null
 check "a nested subvolume in $QC's workspace: agent remove is refused NESTED_SUBVOLUME" '! ag remove --name $QC && grep -q "\"code\":\"NESTED_SUBVOLUME\"" /run/ag.json && grep -q "\"tainted\":true" /run/ag.json'
 check "  ... $QC is untouched: user, workspace and the nested subvolume remain" 'getent passwd ag-$QC && [ -d $D/workspaces/$QC/nested ]'

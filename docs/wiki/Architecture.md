@@ -293,6 +293,10 @@ Each service runs as its own Linux user, with only the access it needs.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.
   It rescans the quotas, and thaws them only once the counts are consistent again. `agentbox quota check` runs this check at once.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
+  The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
+  The agent's remotes and open asks go, so a new agent with the same name starts with none of them.
+- `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
+  It is refused while the git service can't move a removed agent's repos aside.
 
 ### One container per task
 
@@ -380,7 +384,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 - The proxy does not strip credentials that a task sends itself.
   So a token left in a workspace file works against any host the egress list allows.
-- rootd scans the workspace for live credentials before an agent's first task and at each `agentbox egress allow`.
+- rootd scans the workspace for live credentials before an agent's first task and at each `agentbox egress allow --svc proxy`.
   The rules are a pinned subset of gitleaks' rules: GitHub, GitLab, AWS, Anthropic, OpenAI, npm, PyPI, Slack, Stripe, Hugging Face, DigitalOcean, Google API keys and private keys.
 - The scan runs in a transient unit with no network but loopback, a throwaway uid that can read but not write the workspace, and nothing else in its file system.
 - A hit blocks the agent's tasks. The refusal names each file, line and credential type, never the credential.
@@ -392,10 +396,12 @@ Each service runs as its own Linux user, with only the access it needs.
   The scan counts each copy apart, as no hit. So a task that saves its environment to a file blocks nothing.
   The count is in rootd's log, and in the reply to a refused task or an egress grant.
   A task that starts while a scan runs, and copies its canary in at once, is a hit for that one scan (issue #421).
-- `agentbox egress allow` is refused while a workspace holds a credential that works against the host. The refusal names each one.
+- `agentbox egress allow --svc proxy` is refused while a workspace holds a credential that works against the host. The refusal names each one.
   A grant reaches running tasks at once, so a running task could use that credential.
   Remove the credentials, or grant with `--ack-secrets <n>`, where `<n>` is the number the refusal reported.
   After such a grant, each credential blocks the agent's next task until it is removed or acknowledged again.
+- A grant for the keys broker or the git service (`--svc keys` or `--svc git`) runs no scan and keeps the acknowledgements.
+  Tasks reach those hosts only through that service, which never sends a task's own credential.
 - A scan that fails refuses the grant, and leaves the agent's next task to scan again, so the failure blocks that task too.
 - The scan is a detection aid. See the residuals in the [threat model](../../docs/THREAT-MODEL.md).
 

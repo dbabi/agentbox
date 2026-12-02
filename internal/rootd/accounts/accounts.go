@@ -156,17 +156,30 @@ func Lookup(db *sql.DB, name string) (Agent, error) {
 	return a, err
 }
 
-// Retire marks the active agent name retired. Its row, N and sub-id range stay reserved forever.
-func Retire(db *sql.DB, name string, now time.Time) (Agent, error) {
-	a, err := Lookup(db, name)
+// Retire marks the active agent name retired, in one transaction with also (nil: nothing else), which drops rootd's
+// own rows of the agent. Its row, N and sub-id range stay reserved forever.
+func Retire(db *sql.DB, name string, now time.Time, also func(*sql.Tx) error) (Agent, error) {
+	tx, err := db.Begin()
 	if err != nil {
-		return a, err
-	}
-	if _, err := db.Exec(`UPDATE ids SET state='retired', retired_at=? WHERE kind='agent' AND n=? AND state='active'`, now.UnixMilli(), a.N); err != nil {
 		return Agent{}, err
 	}
-	a.Active = false
-	return a, nil
+	defer tx.Rollback()
+	a := Agent{Name: name}
+	err = tx.QueryRow(`SELECT n FROM ids WHERE kind='agent' AND name=? AND state='active'`, name).Scan(&a.N)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Agent{}, ErrNotFound
+	} else if err != nil {
+		return Agent{}, err
+	}
+	if _, err := tx.Exec(`UPDATE ids SET state='retired', retired_at=? WHERE kind='agent' AND n=? AND state='active'`, now.UnixMilli(), a.N); err != nil {
+		return Agent{}, err
+	}
+	if also != nil {
+		if err := also(tx); err != nil {
+			return Agent{}, err
+		}
+	}
+	return a, tx.Commit()
 }
 
 // List returns every agent row, retired ones included, by N.

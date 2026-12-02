@@ -100,13 +100,17 @@ func TestAgentOps(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var recs []map[string]any
+	var recs, gits []map[string]any
 	var limits []uint64
 	applied, nested := 0, map[string][]string{}
 	s := &server{db: db, audit: func(r map[string]any) error { recs = append(recs, r); return nil },
 		store:   func(a accounts.Agent, l uint64) error { limits = append(limits, l); return nil },
 		nested:  func(p string) ([]string, error) { return nested[p], nil },
-		applyOS: func() error { applied++; return nil }}
+		applyOS: func() error { applied++; return nil },
+		git: func(m map[string]any, _ time.Duration) (map[string]any, error) {
+			gits = append(gits, m)
+			return map[string]any{"ok": true}, nil
+		}}
 	call := func(op, args string) reply { return s.admin(request{Op: op, Args: json.RawMessage(args)}, peer{}) }
 	if rep := call("agent.add", `{"name":"a","diskBytes":67108864}`); rep["ok"] != true || limits[0] != 64<<20 {
 		t.Fatalf("add a: %v %v", rep, limits)
@@ -144,8 +148,9 @@ func TestAgentOps(t *testing.T) {
 	}
 	attach.BlockTask(db, "b", "task_x", time.Now()) // a block of the old b must not reach a new agent named b
 	s.agentSeen("b").Add([]string{"old-b-token-AAAAAAAAAAAAAAAAAAAA"})
-	if rep := call("agent.remove", `{"name":"b"}`); rep["ok"] != true || rep["agent"].(map[string]any)["active"] != false || applied != 3 {
-		t.Fatalf("remove b: %v, applied %d", rep, applied)
+	if rep := call("agent.remove", `{"name":"b"}`); rep["ok"] != true || rep["agent"].(map[string]any)["active"] != false || applied != 3 ||
+		len(gits) != 1 || gits[0]["call"] != "agent.retire" || gits[0]["agent"] != "b" || gits[0]["n"] != 2 {
+		t.Fatalf("remove b: %v, applied %d, agentbox-git calls %v", rep, applied, gits)
 	}
 	if _, on, _ := attach.Blocked(db, "b"); on || func() bool { all, _ := s.agentSeen("b").All(); return len(all) != 0 }() {
 		t.Fatal("removing b left its task block or token versions")

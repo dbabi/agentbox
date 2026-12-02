@@ -378,7 +378,7 @@ func TestIdsAccounts(t *testing.T) {
 		a.XDG != "/var/lib/agentbox/control/xdg/gt" || !slices.Contains(a.podmanEnv(), "XDG_RUNTIME_DIR=/run/user/70001") {
 		t.Fatalf("Lookup(gt) = %+v, %v", a, err)
 	}
-	if _, err := accounts.Retire(db, "gt", now); err != nil {
+	if _, err := accounts.Retire(db, "gt", now, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ia.Lookup("gt"); err == nil {
