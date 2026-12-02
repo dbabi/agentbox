@@ -1,0 +1,7 @@
+# The task image's apt sources (ARCHITECTURE.md §10 Supply chain), in place of the base's: the Ubuntu archive as it
+# was at one time, from the snapshot service. To move the pin, change the time in URIs.
+Types: deb
+URIs: https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/
+Suites: resolute resolute-updates resolute-backports resolute-security
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg

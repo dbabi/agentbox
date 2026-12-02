@@ -1,7 +1,9 @@
-# The task image's mise tools (ARCHITECTURE.md §13): pinned, and never newer than 3 days at build time. The image Go
-# is the only Go a task runs by default (GOTOOLCHAIN=local, §4.2).
+# The task image's mise tools (ARCHITECTURE.md §13), pinned by version. mise.lock holds each tool's URL and SHA-256
+# for linux-arm64 and linux-x64, and locked = true fails the build for a tool or platform it lacks: after a version
+# change, run `mise lock --platform linux-arm64,linux-x64` here. The image Go is the only Go a task runs by default
+# (GOTOOLCHAIN=local, §4.2).
 [settings]
-minimum_release_age = "3d"
+locked = true
 
 [tools]
 go = "1.27.4"
