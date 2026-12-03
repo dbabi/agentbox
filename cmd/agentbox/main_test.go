@@ -626,31 +626,48 @@ func TestAlert(t *testing.T) {
 
 // #218: fwcheck --repair also repairs a failed agentbox-firewall.service, since a failed load stopped every unit that
 // Requires= it, even once the table checks out. After the restart it starts those units, rootd first. A failed
-// restart starts nothing. Without --repair, fwcheck only checks.
+// restart starts nothing. Without --repair, fwcheck only checks. #532: until the first boot is done, ntfy's unit is
+// reconcile's to set up and the units firstboot's to start, so a repair leaves ntfy's unit unchecked and restarts only
+// the firewall: no alert and no restart for a first boot whose reconcile fails or runs long.
 func TestFWCheckRepair(t *testing.T) {
 	dir := t.TempDir()
-	check, ctl, marks, sock, tok, db := fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB
+	check, ctl, marks, sock, tok, db, done := fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone
 	defer func() {
-		fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB = check, ctl, marks, sock, tok, db
+		fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone = check, ctl, marks, sock, tok, db, done
 	}()
 	alertDir, alertSock, alertToken = filepath.Join(dir, "alerts"), filepath.Join(dir, "none"), filepath.Join(dir, "token") // no ntfy
-	alertDB = filepath.Join(dir, "rootd.db")
+	alertDB, firstbootDone = filepath.Join(dir, "rootd.db"), filepath.Join(dir, ".firstboot-done")
 	all := [][]string{{"restart", "agentbox-firewall.service"}, {"start", "agentbox-rootd.service"},
 		{"start", "agentbox-auditd.service", "agentboxd.service", "agentbox-keys.service", "ntfy.service"}}
 	for _, tc := range []struct {
 		name                          string
+		firstboot                     bool // .firstboot-done is not there yet
 		altered, failed, restartFails bool
 		want                          [][]string
 	}{
-		{"intact", false, false, false, nil},
-		{"an altered table", true, false, false, all},
-		{"a failed unit, an intact table", false, true, false, all},
-		{"a restart that fails", true, false, true, all[:1]},
+		{"intact", false, false, false, false, nil},
+		{"an altered table", false, true, false, false, all},
+		{"a failed unit, an intact table", false, false, true, false, all},
+		{"a restart that fails", false, true, false, true, all[:1]},
+		{"first boot, ntfy's unit not set up yet", true, false, false, false, nil},
+		{"first boot, an altered table", true, true, false, false, all[:1]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			os.RemoveAll(alertDir)
+			os.Remove(alertDB)
+			os.Remove(firstbootDone)
+			if !tc.firstboot {
+				os.WriteFile(firstbootDone, nil, 0o644)
+			}
 			var calls [][]string
 			restarted := false
-			fwCheck = func() ([]string, error) {
+			fwCheck = func(ntfyToo bool) ([]string, error) {
+				if ntfyToo != !tc.firstboot {
+					t.Errorf("fwcheck --repair checks ntfy's unit: %v", ntfyToo)
+				}
+				if ntfyToo && tc.firstboot {
+					return []string{"ntfy.service has ProtectSystem=no, not strict"}, nil // no drop-in before reconcile
+				}
 				if tc.altered && !restarted {
 					return []string{"set confined: missing element 70001-70999"}, nil
 				}
@@ -674,10 +691,25 @@ func TestFWCheckRepair(t *testing.T) {
 			if (err == nil) != !tc.restartFails || !slices.EqualFunc(calls, tc.want, slices.Equal[[]string]) {
 				t.Fatalf("err %v, systemctl %q; want %q", err, calls, tc.want)
 			}
+			queued := 0 // no ntfy here, so an alert waits in rootd.db's outbox
+			if db, err := rootd.OpenDB(alertDB); err == nil {
+				db.QueryRow(`SELECT count(*) FROM alert_outbox`).Scan(&queued)
+				db.Close()
+			}
+			if (queued > 0) != (tc.want != nil) {
+				t.Errorf("%d firewall alerts queued, want one only with a restart", queued)
+			}
 		})
 	}
+	// without --repair, as ntfy's own ExecStartPre=+, fwcheck checks ntfy's unit on the first boot too
+	os.Remove(firstbootDone)
 	systemctl = func(args ...string) ([]byte, error) { t.Errorf("systemctl %q without --repair", args); return nil, nil }
-	fwCheck = func() ([]string, error) { return []string{"altered"}, nil }
+	fwCheck = func(ntfyToo bool) ([]string, error) {
+		if !ntfyToo {
+			return nil, nil
+		}
+		return []string{"altered"}, nil
+	}
 	if err := cmdFWCheck(nil); err == nil {
 		t.Error("fwcheck passed an altered table")
 	}
@@ -706,7 +738,7 @@ func TestFWCheckResolveHooks(t *testing.T) {
 	if err := os.WriteFile(alertTopic, []byte("agentbox-alerts-ABCDEFGHIJKLMNOPQRSTUVWXYZ\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fwCheck = func() ([]string, error) { return nil, nil }
+	fwCheck = func(bool) ([]string, error) { return nil, nil }
 	systemctl = func(args ...string) ([]byte, error) {
 		if args[0] == "is-failed" {
 			return nil, errors.New("exit status 1")

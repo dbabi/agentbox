@@ -206,7 +206,8 @@ autoinstall:
       # this boot's transaction came before install.sh enabled the units: start what a boot starts, or the box runs
       # with none of them until its first reboot (#218). The firewall and the health timer's fwcheck need nothing
       # reconcile writes: they start first, so a failing reconcile or mark-last-good, which ends this run and retries
-      # it every 60 s, still leaves the input chain up and checked
+      # it every 60 s, still leaves the input chain up and checked. Until .firstboot-done, fwcheck --repair leaves
+      # ntfy's unit, which reconcile sets up, unchecked, and restarts only the firewall (#532)
       systemctl start agentbox-firewall.service agentbox-health.timer
       systemctl start agentbox-reconcile.service
       # a pending os apply trial is health's to commit, after its checks: mark-last-good would commit it with none
