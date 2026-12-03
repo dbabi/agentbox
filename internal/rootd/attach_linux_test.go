@@ -298,8 +298,7 @@ func TestAttach(t *testing.T) {
 
 // #90: the session's proxy and keys sockets exist for exactly its lifetime. rootd registers them once the session's
 // TAINT is ACKed and before it runs; the container mounts them where a task has them, under agentbox attachrun; the
-// proxy and keys get the session from task.list_live while it runs; and its end revokes them before the WRITER_DEL. A
-// refused register refuses the attach: no session runs and no block is left.
+// proxy and keys get the session from task.list_live while it runs; and its end revokes them before the WRITER_DEL.
 func TestAttachSessionSockets(t *testing.T) {
 	if _, err := os.Stat("/dev/ptmx"); err != nil {
 		t.Skip("no /dev/ptmx")
@@ -355,21 +354,24 @@ func TestAttachSessionSockets(t *testing.T) {
 		t.Fatalf("listed after it ended: %+v", l)
 	}
 
+	// #531: keys refuses the register, as a broker that can't take the session does: the bash attach still runs,
+	// without the keys socket, and the admin's screen says so before the session's first byte
 	f.reset()
 	f.refuse = "keys"
-	fr.run = func(attach.Session) error { t.Error("a session ran without its keys socket"); return nil }
+	fr.run = func(attach.Session) error { f.add("run"); return nil }
 	cli, srv = pair(t)
-	go s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil)
-	if l, _ := bufio.NewReader(cli).ReadString('\n'); !strings.Contains(l, `"ok":false`) || !strings.Contains(l, "session sockets: keys register: refused") {
-		t.Fatalf("a refused register: %s", l)
-	}
-	if _, ok, _ := attach.Blocked(db, "at"); ok {
-		t.Fatal("a refused attach left a block")
+	done = make(chan struct{})
+	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
+	out, _ = io.ReadAll(cli)
+	<-done
+	note := "\n[agentbox] session sockets: keys register: refused: refused by the test; the session runs without it: its requests there get 503 BROKER_UNAVAILABLE\r\n"
+	if !strings.HasPrefix(string(out), `{"ok":true`) || !strings.Contains(string(out), note) || !strings.Contains(string(out), "token scan: clean") {
+		t.Fatalf("an attach whose keys register was refused: %q", out)
 	}
 	ev := f.log()
-	id, _ = strings.CutPrefix(f.log()[min(3, len(ev)-1)], "proxy register ")
-	if want := []string{"audit INTENT", "audit WRITER_ADD", "audit TAINT", "proxy register " + id, "keys register " + id,
-		"proxy revoke " + id, "keys revoke " + id, "audit WRITER_DEL", "audit RESULT failed"}; !ids.Is(ids.Session, id) || !slices.Equal(ev, want) {
+	id, _ = strings.CutPrefix(ev[min(3, len(ev)-1)], "proxy register ")
+	if want := []string{"audit INTENT", "audit WRITER_ADD", "audit TAINT", "proxy register " + id, "keys register " + id, "run",
+		"proxy revoke " + id, "keys revoke " + id, "audit WRITER_DEL", "audit RESULT executed"}; !ids.Is(ids.Session, id) || !slices.Equal(ev, want) {
 		t.Fatalf("events %q, want %q", ev, want)
 	}
 }

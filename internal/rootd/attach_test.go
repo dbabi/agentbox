@@ -27,7 +27,9 @@ type fakeSvcs struct {
 	events []string
 	traces []string
 	refuse string
-	noSvc  string // ErrNoSvc for this one, as on a box without it
+	noSvc  string        // ErrNoSvc for this one, as on a box without it
+	hang   string        // this one's calls get no answer until held closes, as a broker that can't start
+	held   chan struct{} // set with hang
 }
 
 func (f *fakeSvcs) add(e string) { f.mu.Lock(); f.events = append(f.events, e); f.mu.Unlock() }
@@ -37,6 +39,12 @@ func (f *fakeSvcs) call(svc string, req map[string]any) (map[string]any, error) 
 		return nil, ErrNoSvc
 	}
 	f.add(fmt.Sprintf("%s %s %s", svc, req["call"], req["task"]))
+	f.mu.Lock()
+	hang, held := f.hang, f.held
+	f.mu.Unlock()
+	if svc == hang {
+		<-held
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if tr, ok := req["trace"]; ok {
@@ -65,8 +73,9 @@ func listed(t *testing.T, s *server, sock string) []liveRow {
 
 // #90: an attach session gets the proxy's and keys' socket dirs, made as a task's are (§2.1), and is registered with
 // both; keys alone gets the trace rootd mints for it. task.list_live gives it to the proxy and keys, with that trace and
-// no canary, and never to the gate or git. Its end revokes both and removes the dirs. A refused register closes what was
-// opened, and a service that is not installed is skipped, as task.start skips it.
+// no canary, and never to the gate or git. Its end revokes both and removes the dirs. A service that is not installed
+// is skipped, as task.start skips it. #531: so is a register that is refused, or that gets no answer in sessionSvcWait,
+// as from a broker that can't start: the session goes on without that socket, and openSession names it.
 func TestSessionSockets(t *testing.T) {
 	r := newRig(t)
 	f := &fakeSvcs{}
@@ -78,8 +87,8 @@ func TestSessionSockets(t *testing.T) {
 	}
 	s := &server{db: r.db, tasks: r.t}
 	id := ids.New(ids.Session)
-	if err := r.t.openSession(id, "claude"); err != nil {
-		t.Fatal(err)
+	if missing, err := r.t.openSession(id, "claude"); err != nil || len(missing) != 0 {
+		t.Fatal(missing, err)
 	}
 	g := os.Getgid() // fakeAccounts' gid for claude
 	if want := []string{fmt.Sprintf("%s agentbox-proxy %d", task.SockDir("proxy", id), g), fmt.Sprintf("%s agentbox-keys %d", task.SockDir("keys", id), g)}; !slices.Equal(dirs, want) {
@@ -114,28 +123,46 @@ func TestSessionSockets(t *testing.T) {
 	f.reset()
 	f.refuse = "keys"
 	id = ids.New(ids.Session)
-	if err := r.t.openSession(id, "claude"); err == nil || !strings.Contains(err.Error(), "keys register: refused: refused by the test") {
-		t.Fatalf("a refused register: %v", err)
+	if missing, err := r.t.openSession(id, "claude"); err != nil || !slices.Equal(missing, []string{"keys register: refused: refused by the test"}) {
+		t.Fatalf("a refused register: %q %v", missing, err)
 	}
+	if want := []string{"proxy register " + id, "keys register " + id}; !slices.Equal(f.log(), want) || len(listed(t, s, "resolve-proxy")) != 1 {
+		t.Fatalf("calls %q, want %q, and the session listed", f.log(), want)
+	}
+	r.t.closeSession(id)
+
+	f.reset()
+	saved := sessionSvcWait
+	defer func() { sessionSvcWait = saved }()
+	sessionSvcWait = 50 * time.Millisecond
+	f.refuse, f.hang, f.held = "", "keys", make(chan struct{})
+	id = ids.New(ids.Session)
+	t0 := time.Now()
+	missing, err := r.t.openSession(id, "claude")
+	if err != nil || !slices.Equal(missing, []string{"keys register: no answer in 50ms"}) || time.Since(t0) > 5*time.Second {
+		t.Fatalf("a register that keys never answers: %q %v after %v", missing, err, time.Since(t0))
+	}
+	r.t.closeSession(id) // keys' revoke gets no answer either: the close waits for it no longer than the register did
+	close(f.held)
 	if want := []string{"proxy register " + id, "keys register " + id, "proxy revoke " + id, "keys revoke " + id}; !slices.Equal(f.log(), want) {
 		t.Fatalf("calls %q, want %q", f.log(), want)
 	}
-	if l := listed(t, s, "resolve-proxy"); len(l) != 0 {
-		t.Fatalf("a refused session is listed: %+v", l)
+	if l := listed(t, s, "resolve-keys"); len(l) != 0 {
+		t.Fatalf("a closed session is listed: %+v", l)
 	}
 
 	f.reset()
-	f.refuse, f.noSvc = "", "proxy"
+	f.hang, f.noSvc = "", "proxy"
 	id = ids.New(ids.Session)
-	if err := r.t.openSession(id, "claude"); err != nil {
-		t.Fatalf("no proxy on the box: %v", err)
+	if missing, err := r.t.openSession(id, "claude"); err != nil || len(missing) != 0 {
+		t.Fatalf("no proxy on the box: %q %v", missing, err)
 	}
 	if want := []string{"keys register " + id}; !slices.Equal(f.log(), want) || len(listed(t, s, "resolve-keys")) != 1 {
 		t.Fatalf("calls %q, want %q", f.log(), want)
 	}
 	// the dirs' group is the agent's account's, as a task's: an agent rootd has no account for gets none
 	f.reset()
-	if err := r.t.openSession(ids.New(ids.Session), "nobody"); err == nil || len(f.log()) != 0 || len(listed(t, s, "resolve-keys")) != 1 {
+	if _, err := r.t.openSession(ids.New(ids.Session), "nobody"); err == nil || len(f.log()) != 0 || len(listed(t, s, "resolve-keys")) != 1 {
 		t.Fatalf("an agent with no account: %v, calls %q", err, f.log())
 	}
 }
