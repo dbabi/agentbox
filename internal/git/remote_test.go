@@ -36,3 +36,30 @@ func TestPusherEnv(t *testing.T) {
 		t.Fatalf("a push to a refused name: %v", err)
 	}
 }
+
+// #526: git's text for a GitHub 5xx, and a run whose context ended, is unreachable (next retry). So the exec path
+// gives a 5xx push retry, and a reconcile of a push whose look fails so asks GitHub again later rather than counting
+// it found nothing. A 4xx, a missing repo and a ruleset keep their own what.
+func TestPushError(t *testing.T) {
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	bg := context.Background()
+	for _, c := range []struct {
+		ctx               context.Context
+		err, stderr, what string
+	}{
+		{bg, "exit status 128", "fatal: unable to access 'https://github.com/acme/app.git/': The requested URL returned error: 502", "unreachable"},
+		{bg, "exit status 128", "fatal: unable to access 'https://github.com/acme/app.git/': The requested URL returned error: 503", "unreachable"},
+		{bg, "exit status 1", "error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 500\nsend-pack: unexpected disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly", "unreachable"},
+		{ended, "signal: killed", "", "unreachable"},
+		{bg, "exit status 128", "fatal: unable to access 'https://github.com/acme/app.git/': Could not resolve host: github.com", "unreachable"},
+		{bg, "exit status 128", "remote: Repository not found.\nfatal: repository 'https://github.com/acme/app.git/' not found", "not_found"},
+		{bg, "exit status 128", "remote: Permission to acme/app.git denied to agentbox.\nfatal: unable to access 'https://github.com/acme/app.git/': The requested URL returned error: 403", "other"},
+		{bg, "exit status 1", "remote: error: GH013: Repository rule violations found for refs/heads/main.", "ruleset"},
+		{bg, "signal: killed", "", "other"}, // killed, but not at the call's deadline
+	} {
+		if got := pushError(c.ctx, errors.New(c.err), []byte(c.stderr)); got.What != c.what {
+			t.Errorf("%s %q: %s, want %s", c.err, c.stderr, got.What, c.what)
+		}
+	}
+}

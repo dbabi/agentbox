@@ -668,6 +668,12 @@ func (s *Server) handler(t *task) http.Handler {
 		}
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/" + project + ".git/" + m[2] // the name http-backend finds under GIT_PROJECT_ROOT
+		// and only the query checked above: http-backend reads a repeated service= as its last value, net/url as its
+		// first, so a raw query could run receive-pack's listing for a request judged as v2's capability list (#526)
+		r2.URL.RawQuery = ""
+		if m[2] == "info/refs" {
+			r2.URL.RawQuery = "service=" + svc
+		}
 		(&cgi.Handler{Path: s.Backend, Root: "/", Dir: s.Root, Env: env, Logger: log.New(io.Discard, "", 0)}).ServeHTTP(w, r2)
 	})
 }
