@@ -278,7 +278,7 @@ func Run(cfg Config) error {
 	if s.git = cfg.Git; s.git == nil {
 		s.git = gitCall
 	}
-	s.reconcileStart() // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
+	left := s.reconcileStart() // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
 	for name, ln := range lns {
 		go s.accept(name, ln)
 	}
@@ -286,9 +286,9 @@ func Run(cfg Config) error {
 	if err := notify("READY=1\nSTATUS=sets match rootd.db"); err != nil {
 		return err
 	}
-	go s.checkCreds()       // after READY=1: a TPM unseal takes a while, and no start waits on the check
-	go s.reconcileBrokers() // the rows agentbox-git must inspect; it starts after rootd
-	s.refresh(ctx)          // ntfy_dst at start, then on the timer
+	go s.checkCreds()           // after READY=1: a TPM unseal takes a while, and no start waits on the check
+	go s.reconcileBrokers(left) // the rows reconcileStart left, which agentbox-git must inspect; it starts after rootd
+	s.refresh(ctx)              // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
 	s.refreshShares()
 	s.agentMu.Unlock()
@@ -354,8 +354,8 @@ type server struct {
 	tasks  *tasks                                       // nil: no task ops (tests)
 	git    GitCall                                      // svc-git.sock
 	auditQ func(map[string]any) (map[string]any, error) // a query on auditd's rootd socket (op.get); nil: cfg.AuditSocket
-	// inflight is every pending id whose execution runs in this process: an approve of an executing row reconciles it
-	// only when it is not one of these
+	// inflight is every pending id whose execution or reconcile runs in this process, from before the claim: a
+	// reconcile of a row in it answers "running now" (#528)
 	inflight sync.Map
 	reads    ghReads // gh.*.read per agent per UTC hour
 	db       *sql.DB

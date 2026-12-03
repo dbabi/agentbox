@@ -409,13 +409,13 @@ func TestGitReconcile(t *testing.T) {
 		}
 		return g.fakeGit(m)
 	}
-	g.s.reconcileStart()
+	left := g.s.reconcileStart()
 	var st string
 	g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, d3.ID).Scan(&st)
 	if st != "executing" {
 		t.Fatalf("reconcileStart moved an INTENT-only row to %s", st)
 	}
-	g.s.reconcileBrokers()
+	g.s.reconcileBrokers(left)
 	g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, d3.ID).Scan(&st)
 	var n int
 	g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=? AND state='pending' AND bound LIKE ?`, g.task, `%"marker":"`+d3.ID+`"%`).Scan(&n)
@@ -1253,8 +1253,8 @@ func TestGitIntentNotAcked(t *testing.T) {
 		}
 		return g.fakeGit(m)
 	}
-	g.s.reconcileStart()
-	g.s.reconcileBrokers()
+	left := g.s.reconcileStart()
+	g.s.reconcileBrokers(left)
 	if st, _ := row(id); st != "indeterminate" || g.execs() != 0 || !strings.Contains(g.record("RESULT", id), `"status":"indeterminate"`) {
 		t.Errorf("recovery: row %s, %d execs, RESULT %q", st, g.execs(), g.record("RESULT", id))
 	}
@@ -1328,6 +1328,47 @@ func TestGitFinalRowsHashed(t *testing.T) {
 	}
 	hashed(d3, "denied", "TASK_ENDED")
 	hashed(d4, "denied", "TASK_ENDED")
+}
+
+// #528: a row turns final and its P loses its plaintext in one transaction (§5.2 Plaintext lifetime). With the UPDATE
+// of op failing, a deny and a finish leave the row as it was, so no kill between two statements can leave a final row
+// with its title or body; once op can change, both end hashed.
+func TestGitFinalStateWithHash(t *testing.T) {
+	g := newGitRig(t)
+	const text = "words that must not stay"
+	ask := func(n int) string {
+		args := map[string]any{"remote": "origin", "number": n, "body": text}
+		return denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
+	}
+	d1, d2 := ask(1), ask(2)
+	g.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, d2)
+	row := func(id string) (st, op string) {
+		g.s.db.QueryRow(`SELECT state, op FROM pending WHERE id=?`, id).Scan(&st, &op)
+		return st, op
+	}
+	if _, err := g.s.db.Exec(`CREATE TRIGGER op_kept BEFORE UPDATE OF op ON pending BEGIN SELECT RAISE(ABORT, 'op kept'); END`); err != nil {
+		t.Fatal(err)
+	}
+	r := g.s.pendingAdmin(request{Op: "pending.deny", ID: d1}, "boxadmin:admin")
+	g.s.finish(d2, "refused", "BUSY", nil)
+	for id, want := range map[string]string{d1: "pending", d2: "executing"} {
+		if st, op := row(id); st != want || !strings.Contains(op, text) {
+			t.Errorf("%s with op's UPDATE failing: %s, want %s with its P as it was", id, st, want)
+		}
+	}
+	if r["ok"] != false {
+		t.Errorf("a deny whose op UPDATE failed: %v", r)
+	}
+	g.s.db.Exec(`DROP TRIGGER op_kept`)
+	if r := g.s.pendingAdmin(request{Op: "pending.deny", ID: d1}, "boxadmin:admin"); r["state"] != "denied" {
+		t.Fatalf("deny: %v", r)
+	}
+	g.s.finish(d2, "refused", "BUSY", nil)
+	for id, want := range map[string]string{d1: "denied", d2: "refused"} {
+		if st, op := row(id); st != want || strings.Contains(op, text) || !strings.Contains(op, `"sha256"`) {
+			t.Errorf("%s: %s %s, want %s and hashed", id, st, op, want)
+		}
+	}
 }
 
 // canary.hit (#105, F1.18, #362): rootd answers ok only once auditd ACKed the task's TAINT, and its alert says tainted
@@ -1580,7 +1621,7 @@ func TestGitReconcileBrokersPasses(t *testing.T) {
 	g.mu.Lock()
 	mark := len(g.calls)
 	g.mu.Unlock()
-	g.s.reconcileBrokers()
+	g.s.reconcileBrokers(g.s.reconcileStart()) // the rows it leaves: each has an INTENT and no RESULT
 	g.mu.Lock()
 	var order []string
 	for _, c := range g.calls[mark:] {
@@ -1598,6 +1639,50 @@ func TestGitReconcileBrokersPasses(t *testing.T) {
 	if state(stuck[1]) != "executed" || state(stuck[0]) != "executing" || state(stuck[2]) != "executing" || tries != 61 || slices.Index(order, stuck[1]) != 1 {
 		t.Errorf("reconcileBrokers: rows %s %s %s, %d tries of the first failing row, the found one tried at %d of %d",
 			state(stuck[0]), state(stuck[1]), state(stuck[2]), tries, slices.Index(order, stuck[1]), len(order))
+	}
+}
+
+// #528: rootd-admin.sock queues an approve across a restart, and rootd serves it once its accept loops run, before
+// READY=1. Its execute claims the row and waits in the re-check for agentbox-git, which starts after rootd.
+// reconcileBrokers settles only the rows reconcileStart left executing, and a reconcile of a row in flight answers
+// "running now". So the row stays executing, a resubmission gets the same ask back, and the effect runs once.
+func TestGitReconcileSparesRunning(t *testing.T) {
+	g := newGitRig(t)
+	args := map[string]any{"remote": "origin", "number": 7, "body": "hello"}
+	id := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
+	left := g.s.reconcileStart() // at start, before the accept loops: the ask is still pending
+	in, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "remote.lookup" {
+			once.Do(func() { close(in) })
+			<-release
+		}
+		return g.fakeGit(m)
+	}
+	done := make(chan reply, 1)
+	go func() { done <- g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin") }()
+	select {
+	case <-in:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the approve never reached its re-check")
+	}
+	g.s.reconcileBrokers(left)
+	rep := g.s.reconcileRow(id) // as a second approve of the executing row does
+	var st string
+	var reason sql.NullString
+	g.s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, id).Scan(&st, &reason)
+	if rep["error"] != "running now" || st != "executing" {
+		t.Errorf("a reconcile while the execute runs: %v; the row %s %q", rep, st, reason.String)
+	}
+	if again := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)); again.ID != id {
+		t.Errorf("a resubmission while it runs: %s, want the ask %s back", again.JSON(), id)
+	}
+	close(release)
+	ap := <-done
+	g.s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, id).Scan(&st, &reason)
+	if ap["state"] != "executed" || st != "executed" || reason.Valid || g.execs() != 1 {
+		t.Fatalf("the approve: %v; the row %s %q; %d execs", ap, st, reason.String, g.execs())
 	}
 }
 
