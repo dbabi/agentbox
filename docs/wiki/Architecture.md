@@ -762,8 +762,8 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   A body must keep arriving at 256 KiB/s after its first 2 s.
   Its JSON may nest at most 64 levels and hold at most 262144 values.
   Keys reads and checks at most 6 bodies at once, 2 per agent, so one agent's slow requests never hold up another's.
-  An agent's 2 stay taken until the vendor has the body.
-  Keys keeps no copy of a request once it has sent it.
+  An agent's 2 stay taken until the vendor has the body, and a streamed request's until its reply starts: until then, keys can send it again if the vendor turns it away unread.
+  Keys keeps no copy of a request once it has sent it, or of a streamed one once its reply has started.
 - It also fronts the local model, which no release ships yet (milestone 7).
   It rebuilds the request from a short field list and names the fields it dropped.
   An instance that served a tainted request serves only tainted requests, until rootd restarts it.
