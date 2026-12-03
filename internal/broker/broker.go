@@ -207,9 +207,17 @@ func (s *Server) register(t Task) error {
 	lt.ln = s.newListener(ul, lt)
 	lt.srv = s.httpServer(lt)
 	s.tasks[t.ID] = lt
-	go lt.srv.Serve(lt.ln)
+	go Serve(lt.srv, lt.ln, t.ID)
 	log.Printf("task %s (agent %s) registered: %s", t.ID, t.Agent, p)
 	return nil
+}
+
+// Serve serves task id's socket l with srv until its revoke closes srv, and logs any other end: the socket then
+// refuses the task's connects until the task ends or the service restarts (#530).
+func Serve(srv *http.Server, l net.Listener, id string) {
+	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+		log.Printf("task %s: serve: %v: its socket answers no more", id, err)
+	}
 }
 
 func (s *Server) revoke(id string) bool {

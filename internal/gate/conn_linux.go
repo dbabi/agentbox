@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"agentbox/internal/broker"
 	"agentbox/internal/ops"
 
 	"golang.org/x/sys/unix"
@@ -152,24 +153,11 @@ func (s *Server) busy(t *task, c *net.UnixConn, limit int64) {
 	io.Copy(io.Discard, io.LimitReader(&fdFree{UnixConn: c}, MaxRequest+1))
 }
 
-// acceptRetry is l.Accept, but it waits out a failure for want of a descriptor or kernel memory (EMFILE, ENFILE,
-// ENOBUFS, ENOMEM), backing off from 5 ms to 1 s as net/http does, so a full fd table never ends a listener for good.
-func acceptRetry(l net.Listener, name string) (net.Conn, error) {
-	for wait := 5 * time.Millisecond; ; wait = min(2*wait, time.Second) {
-		c, err := l.Accept()
-		if err == nil || !(errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE) || errors.Is(err, unix.ENOBUFS) || errors.Is(err, unix.ENOMEM)) {
-			return c, err
-		}
-		log.Printf("%s: accept: %v; retrying in %v", name, err, wait)
-		time.Sleep(wait)
-	}
-}
-
 func (s *Server) accept(t *task) {
 	n := cmp.Or(s.Conns, MaxConns)
 	slots := make(chan struct{}, n)
 	for {
-		c, err := acceptRetry(t.ln, "task "+t.id)
+		c, err := broker.AcceptRetry(t.ln, "task "+t.id)
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
 				log.Printf("task %s: accept: %v", t.id, err)
@@ -226,7 +214,7 @@ func (s *Server) serve(t *task, c *net.UnixConn) {
 // ServeControl serves svc-gate.sock: rootd's register and revoke, uid 0 only (§2.1).
 func (s *Server) ServeControl(l net.Listener) error {
 	for {
-		c, err := acceptRetry(l, "svc-gate.sock")
+		c, err := broker.AcceptRetry(l, "svc-gate.sock")
 		if err != nil {
 			return err
 		}

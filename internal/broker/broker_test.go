@@ -599,3 +599,49 @@ type nopWriter struct{}
 func (nopWriter) Header() http.Header         { return http.Header{} }
 func (nopWriter) Write(b []byte) (int, error) { return len(b), nil }
 func (nopWriter) WriteHeader(int)             {}
+
+// failingListener fails its first n accepts with err, as accept4 does when the box is short of descriptors or memory.
+type failingListener struct {
+	net.Listener
+	n   int
+	err unix.Errno
+}
+
+func (f *failingListener) Accept() (net.Conn, error) {
+	if f.n > 0 {
+		f.n--
+		return nil, &net.OpError{Op: "accept", Net: "unix", Err: os.NewSyscallError("accept4", f.err)}
+	}
+	return f.Listener.Accept()
+}
+
+// #530: a task socket's accept that fails for want of a descriptor or kernel memory backs off and retries, as the
+// gate's does (§2.1). net/http's Serve retries only errors that are Temporary, which ENOBUFS and ENOMEM are not: it
+// returned and closed the task's socket, and every later connect from the task was refused.
+func TestAcceptRetry(t *testing.T) {
+	s, dir := newServer(t, Limits{}, nil)
+	for i, e := range []unix.Errno{unix.ENOBUFS, unix.ENOMEM, unix.EMFILE, unix.ENFILE} {
+		p := filepath.Join(dir, fmt.Sprintf("a%d.sock", i))
+		ul, err := net.Listen("unix", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "served") }),
+			ReadHeaderTimeout: DefaultHeadTimeout}
+		go srv.Serve(s.Listen(&failingListener{ul, 1, e}, "task_01JAAAAAAAAAAAAAAAAAAAAAAA", uint32(os.Getuid())))
+		c := dial(t, p)
+		io.WriteString(c, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+		if st, _ := reply(t, c); st != 200 {
+			t.Errorf("%v: a request after it got %d", e, st)
+		}
+		srv.Close()
+	}
+	l, err := net.Listen("unix", filepath.Join(dir, "e.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if _, err := AcceptRetry(&failingListener{l, 1, unix.EINVAL}, "test"); !errors.Is(err, unix.EINVAL) {
+		t.Fatalf("EINVAL: %v, want it returned", err)
+	}
+}

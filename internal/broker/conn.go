@@ -41,9 +41,23 @@ func (s *Server) peer(c net.Conn) (uint32, error) {
 // refusing bounds the goroutines that answer refused connections; past it a refused connection is just closed.
 var refusing = make(chan struct{}, 64)
 
+// AcceptRetry is l.Accept, but it waits out a failure for want of a descriptor or kernel memory (EMFILE, ENFILE,
+// ENOBUFS, ENOMEM), backing off from 5 ms to 1 s as net/http does, so a full fd table never ends a listener for good
+// (§2.1). net/http's own backoff covers only Temporary errors, which ENOBUFS and ENOMEM are not (#530).
+func AcceptRetry(l net.Listener, name string) (net.Conn, error) {
+	for wait := 5 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+		c, err := l.Accept()
+		if err == nil || !(errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE) || errors.Is(err, unix.ENOBUFS) || errors.Is(err, unix.ENOMEM)) {
+			return c, err
+		}
+		log.Printf("%s: accept: %v; retrying in %v", name, err, wait)
+		time.Sleep(wait)
+	}
+}
+
 func (l *listener) Accept() (net.Conn, error) {
 	for {
-		c, err := l.Listener.Accept() // net/http backs off on EMFILE and the like
+		c, err := AcceptRetry(l.Listener, "task "+l.t.ID)
 		if err != nil {
 			return nil, err
 		}

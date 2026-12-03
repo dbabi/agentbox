@@ -360,7 +360,7 @@ func (s *Server) register(id, agent, c string) error {
 		MaxHeaderBytes: broker.DefaultHeadBytes, ErrorLog: log.New(io.Discard, "", 0)}
 	t.srv.SetKeepAlivesEnabled(false) // the listener checks each connection's first head; the forwarder dials per request
 	s.tasks[id] = t
-	go t.srv.Serve(s.adm.Listen(ul, id, uid))
+	go broker.Serve(t.srv, s.adm.Listen(ul, id, uid), id)
 	log.Printf("task %s (agent %s) registered: %s", id, agent, p)
 	return nil
 }
@@ -407,10 +407,11 @@ func (s *Server) live(t *task) bool {
 	return s.tasks[t.id] == t
 }
 
-// ServeControl serves svc-git.sock: one JSON line per call, uid 0 only (§2.1).
+// ServeControl serves svc-git.sock: one JSON line per call, uid 0 only (§2.1). An accept short of a descriptor or
+// kernel memory is retried; any other failure returns, and ends agentbox-git.
 func (s *Server) ServeControl(l net.Listener) error {
 	for {
-		c, err := l.Accept()
+		c, err := broker.AcceptRetry(l, "svc-git.sock")
 		if err != nil {
 			return err
 		}
