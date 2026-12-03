@@ -2,7 +2,8 @@
 # TEST FIXTURE: hack/rootd-gate.sh copies this into the test VM as /run/rg/checks.sh and runs each phase as root.
 #   checks.sh setup | main | after-reboot | cleanup
 # Every check prints PASS or FAIL; each phase ends with fails=N. FLOW (host:port, a public HTTP server reached through
-# the box's real uplink) comes from the environment; main prints an ENV line first if it doesn't answer (#147).
+# the box's real uplink) comes from the environment; setup and main print an ENV line first if it doesn't answer
+# (#147), and then each check that needs it prints ENV, not FAIL, and counts no fail (#529).
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 set -u
 A=/var/lib/agentbox/current/bin/agentbox
@@ -10,9 +11,13 @@ RG="python3 /run/rg/rg.py"
 R=/run/agentbox-rootd
 IF=$(ip -o route show default | awk '{print $5; exit}')
 FLOW_HOST=${FLOW%:*} FLOW_PORT=${FLOW##*:}
-fails=0
+fails=0 flow=
 # subshell: a check that calls exit must not end the phase
 check() { if (eval "$2") >>/run/rg/check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+# fcheck: check, for a check that needs FLOW from the box; once the box's preflight failed (flow empty) it says ENV
+fcheck() { if [ -n "$flow" ]; then check "$@"; else echo "ENV $1 (needs $FLOW, which the box did not reach)"; fi; }
+# reach: the box's preflight for FLOW (hack/preflight.sh); sets flow when FLOW answers
+reach() { . /run/rg/preflight.sh; if preflight "$FLOW_HOST" "$FLOW_PORT" "http://$FLOW/"; then flow=1; fi; }
 note() { echo "NOTE $*"; }
 # res SVC HOST PORT [AS]: a resolve request on resolve-SVC.sock as uid AS (default agentbox-SVC); prints the reply
 res() { runuser -u "${4:-agentbox-$1}" -- $RG req "$R/resolve-$1.sock" "{\"op\":\"resolve\",\"host\":\"$2\",\"port\":$3}"; }
@@ -81,12 +86,13 @@ setup)
   sleep 2
   check "rootd starts (READY) once the firewall is up" 'systemctl start agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service'
   check "gate-dns answers through resolved"       'resolvectl query -4 pub.gate.test | grep -q 192.88.96.1'
-  check "the relay still resolves public names"   "resolvectl query $FLOW_HOST >/dev/null"
+  reach
+  fcheck "the relay still resolves public names"  "resolvectl query $FLOW_HOST >/dev/null"
   ;;
 
 main)
-  # the flow checks below need FLOW from the box too; the gate's verdict for an ENV line is ENV, not their FAILs
-  . /run/rg/preflight.sh && preflight "$FLOW_HOST" "$FLOW_PORT" "http://$FLOW/"
+  # the flow checks below need FLOW from the box too: without it they print ENV (fcheck)
+  reach
   echo "== install path and units"
   check "service users and groups (sysusers.d/agentbox.conf)" 'for u in agentbox agentbox-audit agentbox-approve agentbox-proxy agentbox-keys agentbox-git; do getent passwd $u >/dev/null || exit 1; done; getent group agentbox-admin >/dev/null'
   check "/run/agentbox-rootd is root 0711 (tmpfiles.d/agentbox.conf)" '[ "$(stat -c %U:%G:%a $R)" = root:root:711 ]'
@@ -219,12 +225,12 @@ EOF'
   done
   IPS=$(addrs keys "$FLOW_HOST" "$FLOW_PORT"); IP=$(v4 "$IPS")
   note "rootd resolved $FLOW for keys: $IPS"
-  check "after rootd resolved it keys connects to $IP:$FLOW_PORT" '[ -n "$IP" ] && as agentbox-keys $RG connect $IP $FLOW_PORT 5'
+  fcheck "after rootd resolved it keys connects to $IP:$FLOW_PORT" '[ -n "$IP" ] && as agentbox-keys $RG connect $IP $FLOW_PORT 5'
   # a port the host does answer on (root, unconfined, reaches it), so only keys_dst4's port match can refuse it
   OP=443; [ "$FLOW_PORT" != 443 ] || OP=80
   # nft may print the uid as a name, quoted or not, or as a number
   kd() { nft list chain inet agentbox output | grep -E "meta skuid (\"?agentbox-keys\"?|$(id -u agentbox-keys)) counter" | grep -o 'packets [0-9]*' | awk '{print $2}'; }
-  check "but not to $IP:$OP, which answers root: keys' catch-all drop takes it" '$RG connect $IP $OP 5 && b=$(kd) && ! as agentbox-keys $RG connect $IP $OP 3 && [ "$(kd)" -gt "$b" ]'
+  fcheck "but not to $IP:$OP, which answers root: keys' catch-all drop takes it" '$RG connect $IP $OP 5 && b=$(kd) && ! as agentbox-keys $RG connect $IP $OP 3 && [ "$(kd)" -gt "$b" ]'
   check "git can't use keys' answer"             '! as agentbox-git $RG connect $IP $FLOW_PORT 3'
   check "the proxy can't use keys' answer"       '! as agentbox-proxy $RG connect $IP $FLOW_PORT 3'
   check "a public address nobody resolved stays blocked (1.1.1.1:80)" '! as agentbox-keys $RG connect 1.1.1.1 80 3'
@@ -239,20 +245,20 @@ EOF'
   check "notify (agentbox egress refill) restores it at once" '$A egress refill >/dev/null && set_has keys_dst4 "192.88.96.1 . 443"'
   addrs keys pub.gate.test 443 >/dev/null; nft flush set inet agentbox keys_dst4; sleep 12
   check "the 10 s timer restores it"              'set_has keys_dst4 "192.88.96.1 . 443"'
-  check "ntfy_dst is filled by rootd itself (ntfy.sh:443)" 'nft list set inet agentbox ntfy_dst4 | grep -q " . 443 timeout" || nft list set inet agentbox ntfy_dst6 | grep -q " . 443 timeout"'
+  fcheck "ntfy_dst is filled by rootd itself (ntfy.sh:443)" 'nft list set inet agentbox ntfy_dst4 | grep -q " . 443 timeout" || nft list set inet agentbox ntfy_dst6 | grep -q " . 443 timeout"'
 
   echo "== a keys-like flow survives element expiry and is cut when its entry is removed"
   IPS=$(addrs keys "$FLOW_HOST" "$FLOW_PORT"); IP=$(v4 "$IPS"); t0=$(date +%s)
   install -o agentbox-keys -m 0644 /dev/null /run/rg/flow.log # the flow runs as agentbox-keys; /run/rg is root 0755
   as agentbox-keys $RG flow "$IP" "$FLOW_PORT" "$FLOW_HOST" /run/rg/flow.log 600 & FP=$!
   sleep 50 # 30 s timeout, plus a timer refill
-  check "the element expired: $IP . $FLOW_PORT is gone from keys_dst4" '! set_has keys_dst4 "$IP . $FLOW_PORT"'
+  fcheck "the element expired: $IP . $FLOW_PORT is gone from keys_dst4" '! set_has keys_dst4 "$IP . $FLOW_PORT"'
   check "a new keys connection to $IP:$FLOW_PORT is now refused" '! as agentbox-keys $RG connect $IP $FLOW_PORT 3'
-  check "the established flow kept working after expiry" 'kill -0 $FP && ! grep -q cut /run/rg/flow.log && [ "$(awk -v t=$((t0 + 32)) "\$1 > t && \$2 == \"ok\"" /run/rg/flow.log | wc -l)" -ge 5 ]'
+  fcheck "the established flow kept working after expiry" 'kill -0 $FP && ! grep -q cut /run/rg/flow.log && [ "$(awk -v t=$((t0 + 32)) "\$1 > t && \$2 == \"ok\"" /run/rg/flow.log | wc -l)" -ge 5 ]'
   tr=$(date +%s); rep=$(remove keys "$FLOW")
   note "egress remove: $rep"
-  check "removing the entry deletes its conntrack entries" 'echo "$rep" | grep -q "\"Flows\":[1-9]"'
-  check "and cuts the flow within 15 s"           'i=0; while kill -0 $FP 2>/dev/null; do i=$((i+1)); [ $i -lt 15 ] || exit 1; sleep 1; done; grep -q cut /run/rg/flow.log && [ "$(awk "\$2 == \"cut\" {print \$1}" /run/rg/flow.log)" -le $((tr + 15)) ]'
+  fcheck "removing the entry deletes its conntrack entries" 'echo "$rep" | grep -q "\"Flows\":[1-9]"'
+  fcheck "and cuts the flow within 15 s"          'i=0; while kill -0 $FP 2>/dev/null; do i=$((i+1)); [ $i -lt 15 ] || exit 1; sleep 1; done; grep -q cut /run/rg/flow.log && [ "$(awk "\$2 == \"cut\" {print \$1}" /run/rg/flow.log)" -le $((tr + 15)) ]'
   kill $FP 2>/dev/null
   check "a removed entry no longer resolves"      '[ "$(reason keys "$FLOW_HOST" "$FLOW_PORT")" = not_allowlisted ]'
   cp /run/rg/flow.log /run/rg/flow-kept.log
