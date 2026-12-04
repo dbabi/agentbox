@@ -235,7 +235,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 **Brokers**
 
-- The milestone 5 gates ran against stand-ins for the LLM vendors, GitHub and the package registries. Their last checks reach the real vendors and GitHub only with credentials that those refuse. Two runs on a test box fetched from the real npm and PyPI through the proxy. They ran in `none` mode on arm64 UEFI; the keys gate also ran in `tpm2` mode, and the pinned dialing gate on amd64 BIOS.
+- The milestone 5 gates ran against stand-ins for the LLM vendors, GitHub and the package registries. They ran in `none` mode on arm64 UEFI; the keys gate also ran in `tpm2` mode, and the pinned dialing gate on amd64 BIOS. Their last checks reach the real vendors and GitHub only with credentials that those refuse. Two runs on a test box fetched from the real npm and PyPI through the proxy.
 - Since systemd 259, a local service can answer name lookups for systemd-resolved through a socket, a resolve hook. rootd refuses hook answers for the brokers. Other programs on the box still get them. `fwcheck` alerts you when a hook other than systemd's own appears. It goes by the socket's name only, so a hook that takes the name of one of systemd's raises no alert.
 - Every process of the git service can read the GitHub token, including git's own code that reads an agent's push. A git bug that a push reaches could use the token to write to your remotes without an approval.
 - A crash dump of rootd, the keys broker or the git service keeps none of its memory pages. It still keeps the crashed threads' registers, which can hold part of a key in use.

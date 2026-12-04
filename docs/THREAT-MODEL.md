@@ -85,7 +85,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | `ua-timer`, `motd-news`, `apport-autoreport` and `update-notifier-download` stay enabled and contact the network (they change no packages) | |
 | Ubuntu's podman 5.7 lacks the fix for GHSA-pggw-qqjf-6cxw (podman 5.8.10), where a crafted image matches another image's digest with other layers and config. rootd checks every blob of the task image itself before `podman load` and pins it by its config digest. App images are not built yet, so nothing checks them | Ubuntu's podman with the fix; app images through the same check (#173) |
 | Ubuntu's podman links GPGME before 2.3.0, where a crafted OpenPGP key can cause a double free (CVE-2026-129975). agentbox sets no OpenPGP signature check (`signedBy`) and no signature store (lookaside) for podman, and rootd loads only its own checked task image, so podman never parses an OpenPGP key | Ubuntu's GPGME 2.3.0 or later (the podman CVE watch, #110) |
-| Known bugs in the brokers and rootd that are still open, most of them low severity: hardening, test and docs gaps | Each is an issue in [milestone 5](https://github.com/dbabi/agentbox/milestone/5) |
+| Known bugs that are still open, most of them of low severity | The fixes, each an issue in [milestone 5](https://github.com/dbabi/agentbox/milestone/5) |
 
 ## Test-model limits (what the gates can't show)
 | Limit | Effect |
