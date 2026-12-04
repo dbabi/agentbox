@@ -1,9 +1,7 @@
 package rootd
 
 import (
-	"bytes"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -210,20 +208,4 @@ func (s *server) effectiveTaint(task string) (bool, map[string]int64, error) {
 		epochs[x.Subject] = x.Epoch
 	}
 	return tainted, epochs, nil
-}
-
-// canonJSON is v as JSON with every object's keys sorted, numbers as written and no HTML escaping: the bytes H and
-// the match key hash.
-// shortcut: Go's canonical JSON, not RFC 8785 JCS; the laptop recomputes H with JCS once SSHSIG approvals land (#24, #303).
-func canonJSON(v any) []byte {
-	b, _ := json.Marshal(v)
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.UseNumber()
-	var x any
-	d.Decode(&x) // a map: Encode sorts its keys
-	var out bytes.Buffer
-	e := json.NewEncoder(&out)
-	e.SetEscapeHTML(false)
-	e.Encode(x)
-	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
 }
