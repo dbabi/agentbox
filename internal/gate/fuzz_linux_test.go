@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/proxy"
 	"agentbox/internal/rootd/resolve"
+	"golang.org/x/sys/unix"
 )
 
 // proxyHead is the proxy's cap on a CONNECT head: past it, 431 CAP_REACHED{header_bytes} (§6.2).
@@ -339,7 +340,9 @@ func (c *admConn) close() {
 }
 
 // read reads the answer within 3 s: the gate's line, the proxy's reply and then its close (a tunnel's once the echo has
-// the half-close this sends), or the server's close with no byte.
+// the half-close this sends), or the server's close with no byte. On Linux the close reads as ECONNRESET if the server
+// left input unread (unix_release_sock): a line sent just as the gate's idle close came (#552), or bytes sent after the
+// proxy's 1 s drain.
 func (c *admConn) read() error {
 	if c.closed || c.got {
 		return nil
@@ -349,7 +352,7 @@ func (c *admConn) read() error {
 	_, err := br.Peek(1)
 	c.silent(time.Now())
 	c.got = true
-	if errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) || errors.Is(err, unix.ECONNRESET) {
 		c.end = time.Now()
 		return nil
 	}
@@ -399,7 +402,7 @@ func (c *admConn) read() error {
 	default:
 		c.served = true
 	}
-	if _, err := io.Copy(io.Discard, br); err != nil {
+	if _, err := io.Copy(io.Discard, br); err != nil && !errors.Is(err, unix.ECONNRESET) {
 		return fmt.Errorf("the proxy did not hang up within 3 s of its reply %d: %v", c.st, err)
 	}
 	c.end = time.Now()
