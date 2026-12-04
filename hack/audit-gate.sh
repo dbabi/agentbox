@@ -14,6 +14,10 @@
 #          ACKs; then a reboot rotates, and its shutdown stopped rootd before auditd (#273); `agentbox audit verify`
 #          passes after each. After the reboot, `agentbox audit denial` finds, across every segment the gate made, the
 #          DENY record of a name rootd refused at the start, and the five test DENY records under one id.
+#          #342: a pending op's (pnd_) INTENT or RESULT from agentboxd, the proxy, keys or git is a violation, and so is
+#          their audit.head; rootd's INTENT takes h, bound, sig, batch and batchH, its RESULT batch and batchH, and an h
+#          without its bound is BAD_RECORD; audit.head on rootd.sock names the newest segment's last record (number, seq,
+#          line SHA-256) and writes nothing, also in disk-full mode, after the seal crashes and after the reboot.
 # Checks print PASS/FAIL to .vm/audit-gate.txt, command output goes to .vm/audit-gate.log; exit 1 on any FAIL. The VM is
 # powered off at the end. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -56,6 +60,12 @@ verify() { $A audit verify | tee /run/audit-verify.txt | grep -q "^audit verify:
 denid() { grep -h "\"type\":\"DENY\"" $D/seg-*.jsonl | grep -F "\"producer\":\"rootd\"" | grep -F "\"host\":\"denial.gate.test\",\"port\":443" |
   grep -o "\"id\":\"dn_[0-9A-Z]\{26\}\"" | cut -d\" -f4 | head -n 1 | grep .; }
 mainpid() { systemctl show -P MainPID agentbox-auditd.service; }
+# headok: audit.head on rootd.sock names the last record of the newest segment (its number, seq and line SHA-256) and
+# writes nothing
+headok() { s=$(newest) c=$(wc -c < $D/$(newest)) && h=$(send "{\"type\":\"audit.head\"}") && echo "$h" && l=$(tail -n 1 $D/$s) &&
+  n=$(echo "$s" | sed "s/^seg-0*\([0-9][0-9]*\)\.jsonl$/\1/") && q=$(printf "%s" "$l" | sed -n "s/^{\"seq\":\([0-9]*\),.*/\1/p") &&
+  x=$(printf "%s" "$l" | sha256sum | cut -d" " -f1) && [ "$(newest)" = "$s" ] && [ "$(wc -c < $D/$s)" = "$c" ] &&
+  [ "$h" = "{\"ok\":true,\"head\":{\"segment\":$n,\"seq\":$q,\"hash\":\"$x\"}}" ]; }
 SOCKS="agentbox-auditd-rootd.socket agentbox-auditd-agentboxd.socket agentbox-auditd-proxy.socket agentbox-auditd-keys.socket agentbox-auditd-git.socket"
 '
 
@@ -138,6 +148,20 @@ check "rootd admin taint.clear: INTENT, then RESULT clears it; the row survives 
   send "{\"type\":\"INTENT\",\"opId\":\"cl-1\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"workspace:a\",\"contentId\":\"snap1\"},\"taintEpochs\":{\"workspace:a\":1}}" &&
   send "{\"type\":\"RESULT\",\"opId\":\"cl-1\",\"status\":\"executed\"}" | grep -q "\"applied\":true" && row task:g1 workspace:a false 2'
 check "audit verify after the rules" verify
+# #342: a pending op is rootd's to log, and audit.head is rootd's query; rootd's records carry the signed op's keys
+for up in agentbox:agentboxd agentbox-proxy:proxy agentbox-keys:keys agentbox-git:git; do u=${up%%:*} p=${up#*:}
+  check "#342 $p.sock: a pending op's INTENT and RESULT are violations, and so is audit.head" '
+    nack VIOLATION $u $p "{\"type\":\"INTENT\",\"opId\":\"pnd_01JF0000000000000000000009\",\"name\":\"bus.inbox.ack\",\"args\":{\"messageId\":\"m1\"}}" &&
+    nack VIOLATION $u $p "{\"type\":\"RESULT\",\"opId\":\"pnd_01JF0000000000000000000009\",\"status\":\"executed\"}" &&
+    nack VIOLATION $u $p "{\"type\":\"audit.head\"}"'
+done
+check "#342 rootd.sock: a pending op's INTENT holds h, bound, sig, batch and batchH, its RESULT batch and batchH; h without bound is BAD_RECORD" '
+  H=$(printf "%064d" 1) B="{\"id\":\"pnd_01JF000000000000000000000B\",\"idx\":0,\"n\":2},\"batchH\":\"$(printf "%064d" 2)\""
+  send "{\"type\":\"INTENT\",\"opId\":\"pnd_01JF000000000000000000000A\",\"name\":\"app.start\",\"origin\":\"gate\",\"signer\":\"gate:ssh\",\"args\":{\"app\":\"a\"},\"h\":\"$H\",\"bound\":{\"app\":\"a\",\"n\":1},\"sig\":{\"kind\":\"ssh\",\"armored\":\"x\"},\"batch\":$B}" &&
+  send "{\"type\":\"RESULT\",\"opId\":\"pnd_01JF000000000000000000000A\",\"status\":\"executed\",\"batch\":$B}" &&
+  grep -F "\"opId\":\"pnd_01JF000000000000000000000A\"" $D/$(newest) | grep -F "\"type\":\"INTENT\"" | grep -qF "\"h\":\"$H\"" &&
+  nack BAD_RECORD root rootd "{\"type\":\"INTENT\",\"opId\":\"pnd_01JF000000000000000000000C\",\"name\":\"app.start\",\"args\":{\"app\":\"a\"},\"h\":\"$H\"}"'
+check "#342 rootd.sock: audit.head names the newest record on disk and writes nothing" headok
 
 # Disk full: only rootd admin ops are ACKed, and taint.clear still runs
 psend agentbox-git git '{"type":"TAINT","subject":"workspace:b","source":"git"}' >/dev/null
@@ -147,6 +171,7 @@ fallocate -l $((av - 300 * 1024 * 1024)) /var/tmp/gate-fill; sync
 check "disk full: a producer TAINT is refused DISK_FULL, the reserve is deleted, a critical alert is logged" '
   nack DISK_FULL agentbox-proxy proxy "{\"type\":\"TAINT\",\"subject\":\"workspace:z\",\"source\":\"p\"}" && [ ! -e $D/.reserve ] &&
   grep -qF "\"type\":\"alert\"" $D/$(newest) && grep -qF "disk_full" $D/$(newest) && journalctl -u agentbox-auditd.service -b -o cat | grep -q "CRITICAL: disk-full mode"'
+check "#342 disk full: audit.head still names the newest record, the alert, and writes nothing" 'headok && tail -n 1 $D/$(newest) | grep -qF "\"type\":\"alert\""'
 check "disk full: a non-admin rootd INTENT is refused and its effect never runs" 'send "{\"type\":\"INTENT\",\"opId\":\"df-1\",\"name\":\"app.start\"}" && touch /run/gate-eff4; [ ! -e /run/gate-eff4 ] &&
   nack DISK_FULL root rootd "{\"type\":\"INTENT\",\"opId\":\"df-1\",\"name\":\"app.start\"}"'
 check "disk full: taint.clear (rootd-admin) is ACKed and executes" '
@@ -211,6 +236,7 @@ done
 rm -f /run/systemd/system/agentbox-auditd.service.d/gate.conf /run/systemd/system/agentbox-rootd.service.d/gate.conf $D/.gate-crash-*
 systemctl daemon-reload; systemctl reset-failed agentbox-rootd.service agentbox-auditd.service; systemctl restart agentbox-rootd.service agentbox-auditd.service
 check "back on the shipped units: ACK" 'send "{\"type\":\"TAINT\",\"subject\":\"task:after\",\"source\":\"s\"}"'
+check "#342: after the seal crashes, audit.head names the newest record" headok
 check "no failed units" 'f=$(systemctl --failed --no-legend --plain); echo "$f"; [ -z "$f" ]'
 nsegs > /var/tmp/gate-nsegs
 cp /run/audit-gate.log /var/tmp/audit-gate-1.log; journalctl -b -u agentbox-auditd.service -u agentbox-rootd.service -o short-precise > /var/tmp/audit-gate-1.journal
@@ -225,6 +251,7 @@ check "after a reboot: auditd ACKs, and its first start in the new boot rotated 
   send "{\"type\":\"TAINT\",\"subject\":\"task:reboot\",\"source\":\"s\"}" && [ $(nsegs) -gt $(cat /var/tmp/gate-nsegs) ] &&
   head -n 1 $D/$(newest) | grep -qF "\"boot_id\":\"$(cat /proc/sys/kernel/random/boot_id)\""'
 check "audit verify after the reboot" verify
+check "#342 after the reboot: audit.head names the newest record, in the segment the new boot opened" headok
 id=$(cat /var/tmp/gate-denial-id)
 check "audit denial: the refused name's id finds the one DENY record rootd logged, by keys for denial.gate.test:443" '
   $A audit denial "$id" > /run/gate-denial.txt; r=$?; cat /run/gate-denial.txt; [ $r = 0 ] && [ "$(grep -c . /run/gate-denial.txt)" = 1 ] &&

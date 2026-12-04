@@ -15,6 +15,10 @@ import (
 // MaxKeep is the longest keep-class string an audit record may carry (§9 "Enforcement at the sink").
 const MaxKeep = 1024
 
+// MaxInt is the largest integer an arg holds: JCS reads every number as a double, so H covers integers exactly only up
+// to 2^53-1, and no registry integer is negative (§5.2).
+const MaxInt = 1<<53 - 1
+
 // Lookup returns the registry op called name.
 func Lookup(name string) (Op, bool) {
 	for _, o := range Registry {
@@ -135,7 +139,7 @@ func checkType(o Op, f Field, x any, p string, nested bool) *ArgError {
 		if !ok {
 			return &ArgError{p, "integer"}
 		}
-		if _, err := strconv.ParseInt(string(n), 10, 64); err != nil {
+		if v, err := strconv.ParseUint(string(n), 10, 64); err != nil || v > MaxInt { // digits only: no sign, fraction or exponent
 			return &ArgError{p, "integer"}
 		}
 	case "boolean":

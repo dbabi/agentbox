@@ -209,8 +209,9 @@ func (s *server) execute(id string) reply {
 			return stale("ref_moved", "the remote head ref moved since the op was bound")
 		}
 	}
+	// the row's h and bound, so the chain names what the human approved (§9 Records)
 	intent := map[string]any{"type": "INTENT", "opId": id, "name": p.Name, "origin": "gate", "signer": row.Signer, "args": ops.Classify(o.Args, p.Args),
-		"agent": p.Agent, "task": p.Task, "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()}
+		"h": row.H, "bound": row.Bound, "agent": p.Agent, "task": p.Task, "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()}
 	if s.cfg.RawAudit {
 		intent["args"] = p.Args // AGENTBOX_TEST_AUDIT_RAW: the sink must NACK it
 	}

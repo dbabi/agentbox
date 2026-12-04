@@ -951,6 +951,8 @@ It decides when a task's actions need a human signature.
 
 Built today: auditd with one socket per producer, sequence-named segments, the hash chain, taint epochs, disk-full mode and rootd's sealing (`chattr +a`, then `+i`).
 `agentbox audit verify` checks the chain.
+Only rootd may log the records of an operation that waited for a human.
+Its INTENT holds the operation's H and its bound inputs.
 `agentbox audit denial <id>`, run as root on the box, looks up a refusal by the denial id the task got with it.
 It reads the log as `audit verify` does, and prints each record of that refusal on one line: its code, the service that refused, the task, the count, the times and the details.
 A value with spaces, quotes or control characters is quoted, with those characters escaped.

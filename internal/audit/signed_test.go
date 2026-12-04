@@ -1,0 +1,214 @@
+package audit
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+const (
+	pnd1   = "pnd_01JF0000000000000000000001"
+	pnd2   = "pnd_01JF0000000000000000000002"
+	batch1 = "pnd_01JF0000000000000000000003"
+)
+
+var (
+	h1     = strings.Repeat("1", 64)
+	h2     = strings.Repeat("2", 64)
+	bound1 = `{"remoteUrl":"https://github.com/acme/app","ghNodeId":"R_1","oid":"` + strings.Repeat("a", 40) + `","number":7,"private":true,` +
+		`"body":{"sha256":"` + h2 + `","len":9}}`
+	armored = "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQ==\n-----END SSH SIGNATURE-----"
+)
+
+// intent is rootd's INTENT of pending op id for repo.push, with the keys extra adds.
+func intent(id, extra string) string {
+	return `{"type":"INTENT","opId":"` + id + `","name":"repo.push","origin":"gate","signer":"boxadmin:ssh","args":{"remote":"origin",` +
+		`"ref":"refs/heads/agent/claude/x","oid":"` + strings.Repeat("a", 40) + `"}` + extra + `}`
+}
+
+// #342: INTENT adds h, bound, sig, batch and batchH, and RESULT batch and batchH (§9 Records), with their pairing; each
+// sig part is at most 1 KiB.
+func TestSignedOpKeys(t *testing.T) {
+	b := newBox(t)
+	sig := func(s string) string { return `,"sig":` + s }
+	hb := `,"h":"` + h1 + `","bound":` + bound1
+	mem := `,"batch":{"id":"` + batch1 + `","idx":0,"n":2},"batchH":"` + h2 + `"`
+	b.ok(rootdProducer, intent(pnd1, hb))
+	b.ok(rootdProducer, intent("pnd_01JF0000000000000000000004", hb+sig(`{"kind":"ssh","armored":"`+strings.ReplaceAll(armored, "\n", `\n`)+`"}`)))
+	b.ok(rootdProducer, intent("pnd_01JF0000000000000000000005", hb+sig(`{"kind":"webauthn","authenticatorData":"AQ","clientDataJSON":"e30","signature":"AA"}`)))
+	b.ok(rootdProducer, intent(pnd2, hb+mem))
+	b.ok(rootdProducer, `{"type":"RESULT","opId":"`+pnd2+`","status":"executed"`+mem+`}`)
+	b.ok(rootdProducer, intent("pnd_01JF0000000000000000000006", "")) // an INTENT with no H stays valid: an admin op, or today's admin approval
+	ch := b.chain()
+	for _, want := range []string{`"h":"` + h1 + `"`, `"bound":` + bound1, `"batchH":"` + h2 + `"`, `"kind":"ssh"`} {
+		if !strings.Contains(ch, want) {
+			t.Errorf("the chain lacks %s", want)
+		}
+	}
+	part := strings.Repeat("A", 1025)
+	for name, rec := range map[string]string{
+		"h without bound":             intent("pnd_01JF0000000000000000000010", `,"h":"`+h1+`"`),
+		"bound without h":             intent("pnd_01JF0000000000000000000011", `,"bound":`+bound1),
+		"sig without h":               intent("pnd_01JF0000000000000000000012", sig(`{"kind":"ssh","armored":"x"}`)),
+		"sig without a signer":        strings.Replace(intent("pnd_01JF0000000000000000000013", hb+sig(`{"kind":"ssh","armored":"x"}`)), `"signer":"boxadmin:ssh",`, "", 1),
+		"batch without batchH":        intent("pnd_01JF0000000000000000000014", hb+`,"batch":{"id":"`+batch1+`","idx":0,"n":2}`),
+		"batchH without batch":        intent("pnd_01JF0000000000000000000015", hb+`,"batchH":"`+h2+`"`),
+		"a member INTENT without h":   intent("pnd_01JF0000000000000000000016", mem),
+		"h on an op id":               intent("op_01JF0000000000000000000017", hb),
+		"an upper-case h":             intent("pnd_01JF0000000000000000000018", strings.Replace(hb, h1, strings.Repeat("A", 64), 1)),
+		"a short batchH":              intent("pnd_01JF0000000000000000000019", hb+strings.Replace(mem, h2, h2[:63], 1)),
+		"a nested bound":              intent("pnd_01JF000000000000000000001A", `,"h":"`+h1+`","bound":{"x":{"y":1}}`),
+		"a negative bound":            intent("pnd_01JF000000000000000000001B", `,"h":"`+h1+`","bound":{"n":-1}`),
+		"a bound array":               intent("pnd_01JF000000000000000000001C", `,"h":"`+h1+`","bound":[]`),
+		"batch n 5":                   intent("pnd_01JF000000000000000000001D", hb+strings.Replace(mem, `"n":2`, `"n":5`, 1)),
+		"batch idx 2 of 2":            intent("pnd_01JF000000000000000000001E", hb+strings.Replace(mem, `"idx":0`, `"idx":2`, 1)),
+		"batch id not pending":        intent("pnd_01JF000000000000000000001F", hb+strings.Replace(mem, batch1, "op_01JF0000000000000000000003", 1)),
+		"a batch key more":            intent("pnd_01JF000000000000000000001G", hb+strings.Replace(mem, `"n":2`, `"n":2,"h":"x"`, 1)),
+		"a sig kind":                  intent("pnd_01JF000000000000000000001H", hb+sig(`{"kind":"pgp","armored":"x"}`)),
+		"an ssh part more":            intent("pnd_01JF000000000000000000001J", hb+sig(`{"kind":"ssh","armored":"x","extra":"y"}`)),
+		"an ssh sig with no armor":    intent("pnd_01JF000000000000000000001K", hb+sig(`{"kind":"ssh","signature":"x"}`)),
+		"a sig part over 1 KiB":       intent("pnd_01JF000000000000000000001M", hb+sig(`{"kind":"webauthn","signature":"`+part+`"}`)),
+		"an armor over 1 KiB":         intent("pnd_01JF000000000000000000001N", hb+sig(`{"kind":"ssh","armored":"`+part+`"}`)),
+		"a sig part not a string":     intent("pnd_01JF000000000000000000001P", hb+sig(`{"kind":"webauthn","signature":7}`)),
+		"a string sig":                intent("pnd_01JF000000000000000000001Q", hb+sig(`"`+strings.ReplaceAll(armored, "\n", `\n`)+`"`)),
+		"a webauthn sig with no part": intent("pnd_01JF000000000000000000001R", hb+sig(`{"kind":"webauthn"}`)),
+		"a RESULT with h":             `{"type":"RESULT","opId":"` + pnd1 + `","status":"executed","h":"` + h1 + `"}`,
+		"a RESULT with batch alone":   `{"type":"RESULT","opId":"` + pnd1 + `","status":"executed","batch":{"id":"` + batch1 + `","idx":0,"n":2}}`,
+		"a RESULT with a bad batchH":  `{"type":"RESULT","opId":"` + pnd1 + `","status":"executed"` + strings.Replace(mem, h2, "x", 1) + `}`,
+		"a key case variant":          intent("pnd_01JF000000000000000000001S", hb+`,"BatchH":"`+h2+`"`),
+	} {
+		if r := b.nack(rootdProducer, rec, CodeBadRecord); strings.Contains(r.Detail, "AAAA") || strings.Contains(r.Detail, "R_1") {
+			t.Errorf("%s: the detail quotes a value: %s", name, r.Detail)
+		}
+	}
+	b.verify()
+}
+
+// #342: an INTENT or RESULT under a pending id from any producer but rootd is a violation (§5.2: only rootd executes
+// a P), even for an op agentboxd executes itself, and even with no name.
+func TestPendingOpsRootd(t *testing.T) {
+	b := newBox(t)
+	v0 := len(b.reasons(TypeViolation))
+	n := 0
+	for _, p := range []string{"agentboxd", "proxy", "keys", "git"} {
+		for _, rec := range []string{
+			`{"type":"INTENT","opId":"` + pnd1 + `","name":"bus.inbox.ack","args":{"messageId":"m1"}}`, // agentboxd's own op
+			intent(pnd1, `,"h":"`+h1+`","bound":`+bound1),
+			`{"type":"RESULT","opId":"` + pnd1 + `","status":"executed"}`,
+			`{"type":"RESULT","opId":"` + pnd1 + `","status":"failed","errorCode":"EFFECT_FAILED"}`,
+			`{"type":"RESULT","opId":"pnd_x","status":"executed"}`, // a malformed pending id is still one
+		} {
+			b.nack(p, rec, CodeViolation)
+			n++
+		}
+	}
+	// rootd logs both; agentboxd still logs its own op under its own id
+	b.ok(rootdProducer, intent(pnd1, ""))
+	b.ok(rootdProducer, `{"type":"RESULT","opId":"`+pnd1+`","status":"executed"}`)
+	b.ok("agentboxd", `{"type":"INTENT","opId":"op_01JF0000000000000000000001","name":"bus.inbox.ack","args":{"messageId":"m1"}}`)
+	b.ok("agentboxd", `{"type":"RESULT","opId":"op_01JF0000000000000000000001","status":"executed"}`)
+	if got := len(b.reasons(TypeViolation)) - v0; got != n {
+		t.Fatalf("%d violation records for %d violations", got, n)
+	}
+	b.verify()
+}
+
+// lastLine is the seq and line hash of seg's last complete record, read from the file.
+func lastLine(t *testing.T, dir string, seg uint64) (uint64, string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, SegName(seg)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
+	l := lines[len(lines)-1]
+	var r Record
+	if len(data) == 0 || json.Unmarshal(l, &r) != nil {
+		t.Fatalf("%s: no last record in %q", SegName(seg), data)
+	}
+	return r.Seq, lineHash(l)
+}
+
+// head asks audit.head and fails unless it names seg's last record.
+func (b *box) head(t *testing.T, seg uint64) {
+	t.Helper()
+	before := b.chain()
+	r := b.ok(rootdProducer, `{"type":"audit.head"}`)
+	seq, hash := lastLine(t, b.dir, seg)
+	if r.Head == nil || r.Head.Segment != int64(seg) || r.Head.Seq != int64(seq) || r.Head.Hash != hash {
+		t.Fatalf("audit.head %+v, want %s seq %d %s", r.Head, SegName(seg), seq, hash)
+	}
+	if b.chain() != before {
+		t.Fatal("audit.head wrote to the chain")
+	}
+}
+
+// chain is every segment's bytes, in order.
+func (b *box) chain() string {
+	ns, _ := Segments(b.dir)
+	var s strings.Builder
+	for _, n := range ns {
+		d, _ := os.ReadFile(filepath.Join(b.dir, SegName(n)))
+		s.Write(d)
+	}
+	return s.String()
+}
+
+// #342: audit.head names the newest complete record on disk, its segment and its line's SHA-256, for P's auditHead:
+// after records, after a seal, after a restart onto the empty segment a seal made, in disk-full mode, and never
+// while an fdatasync failure is pending. It writes nothing, and it is rootd's only.
+func TestAuditHead(t *testing.T) {
+	b := newBox(t)
+	b.head(t, 1) // the open record alone
+	b.ok("proxy", `{"type":"TAINT","subject":"task:T1","source":"s"}`)
+	b.head(t, 1)
+	// after a seal: the new segment's open
+	b.fill("proxy", `{"type":"TAINT","subject":"task:T1","source":"`+strings.Repeat("p", 200)+`"}`, 2)
+	b.head(t, 2)
+	// auditd killed right after the seal, before the next segment's open: a restart finds it empty, so the head is
+	// the close in the segment before it, until the open is written
+	b.rotate("sealed")
+	n := b.newest()
+	if fi, err := os.Stat(filepath.Join(b.dir, SegName(n))); err != nil || fi.Size() != 0 {
+		t.Fatalf("%s after the seal: %v, %v", SegName(n), fi, err)
+	}
+	b.up()
+	b.head(t, n-1)
+	if !strings.Contains(lastRec(t, b.dir, n-1), `"type":"close"`) {
+		t.Fatalf("the last record of %s is not its close", SegName(n-1))
+	}
+	b.settle()
+	b.head(t, n)
+	// a failed fdatasync: no head until the next record rereads the chain from the disk
+	syncFault(t, "task:F", syscall.EIO, true)
+	b.nack("proxy", `{"type":"TAINT","subject":"task:F","source":"s"}`, CodeUnavailable)
+	if r := b.nack(rootdProducer, `{"type":"audit.head"}`, CodeUnavailable); r.Head != nil {
+		t.Fatalf("a head while the fdatasync failure is pending: %+v", r.Head)
+	}
+	b.ok("proxy", `{"type":"TAINT","subject":"task:T2","source":"s"}`)
+	b.head(t, b.newest())
+	// disk-full mode: refused records, but the head still answers (its alert record is the newest)
+	b.avail = 1000
+	b.nack("proxy", `{"type":"TAINT","subject":"task:T3","source":"s"}`, CodeDiskFull)
+	b.head(t, b.newest())
+	b.avail = 100 << 30
+	// rootd's only: from any other producer a violation, and no head
+	for _, p := range []string{"agentboxd", "proxy", "keys", "git"} {
+		if r := b.nack(p, `{"type":"audit.head"}`, CodeViolation); r.Head != nil {
+			t.Fatalf("%s got a head: %+v", p, r.Head)
+		}
+	}
+	b.verify()
+}
+
+// lastRec is seg's last line.
+func lastRec(t *testing.T, dir string, seg uint64) string {
+	t.Helper()
+	data, _ := os.ReadFile(filepath.Join(dir, SegName(seg)))
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	return lines[len(lines)-1]
+}

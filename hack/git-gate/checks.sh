@@ -52,6 +52,24 @@ push() { git push http://127.0.0.1:8082/app "HEAD:$1" > "/workspace/$2.out" 2>&1
 S
   cat; } > "$G/$1"; }
 same() { [ "$(sed 's/dn_[0-9A-Z]*/dn_X/g' "$1")" = "$(sed 's/dn_[0-9A-Z]*/dn_X/g' "$2")" ]; }
+# intent_hb ID: the one INTENT auditd holds for pending op ID carries the row's h and bound (#342)
+intent_hb() { python3 - "$1" $A $DB <<'PY'
+import glob, json, sqlite3, sys
+i, a, db = sys.argv[1:]
+row = sqlite3.connect("file:" + db + "?mode=ro", uri=True).execute("select h, bound from pending where id=?", (i,)).fetchone()
+got = []
+for f in sorted(glob.glob(a + "/seg-*.jsonl")):
+    for l in open(f, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue  # torn bytes
+        if r.get("type") == "INTENT" and r.get("body", {}).get("opId") == i:
+            got.append(r["body"])
+print(row, got)
+sys.exit(not (row and len(got) == 1 and len(row[0]) == 64 and got[0].get("h") == row[0] and got[0].get("bound") == json.loads(row[1])))
+PY
+}
 journalctl --rotate >/dev/null 2>&1 || :
 
 case ${1:-} in
@@ -183,6 +201,7 @@ check "#19: repo.push of project app's commit through gg's remote of project lib
 D0=$(drops)
 check "#19: approved, repo.push runs through agentbox-git: the stub remote has the ref at the bound OID" '[ -n "$P1" ] &&
   $B pending approve --id $P1 | grep -q "\"state\":\"executed\"" && stub state | grep -q "\"acme/app refs/heads/agent/gg/clean\": *\"$(cat $WG/clean.oid)\""'
+check "#342: the approved push's INTENT in the audit chain holds its row's h and bound" '[ -n "$P1" ] && intent_hb $P1'
 check "#19: approved, gh.pr.create opens the PR, its body ends with the op marker; GitHub's number and URL are in the result" '[ -n "$P2" ] &&
   $B pending approve --id $P2 | grep -q "\"state\":\"executed\"" && stub state | grep -q "A pull request from the gate.\\\\n<!-- agentbox-op:$P2 -->" &&
   presult $P2 | grep -q "\"number\":1" && presult $P2 | grep -q "https://github.com/acme/app/pull/1"'

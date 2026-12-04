@@ -248,6 +248,40 @@ func TestGitPushPendingFlow(t *testing.T) {
 	}
 }
 
+// #342 (milestone 5 review F1.45): an approved op's INTENT carries its row's h and bound, and the real auditd ACKs
+// it; auditd's INTENT key set used to NACK them, so the chain named no H.
+func TestGitIntentHoldsHAndBound(t *testing.T) {
+	g := newGitRig(t)
+	args := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
+	d := denialOf(t, "repo.push", args, g.op("repo.push", args))
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "executed" {
+		t.Fatalf("approve: %v", ap)
+	}
+	var h, bound string
+	if err := g.s.db.QueryRow(`SELECT h, bound FROM pending WHERE id=?`, d.ID).Scan(&h, &bound); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, l := range strings.Split(g.chain(), "\n") {
+		var r audit.Record
+		var body struct {
+			OpID  string          `json:"opId"`
+			H     string          `json:"h"`
+			Bound json.RawMessage `json:"bound"`
+		}
+		if json.Unmarshal([]byte(l), &r) != nil || r.Type != "INTENT" || json.Unmarshal(r.Body, &body) != nil || body.OpID != d.ID {
+			continue
+		}
+		n++
+		if body.H != h || len(h) != 64 || string(body.Bound) != bound || !strings.Contains(bound, `"oid":"`+oidA+`"`) {
+			t.Errorf("INTENT h %q bound %s, the row's h %q bound %s", body.H, body.Bound, h, bound)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d INTENTs of %s", n, d.ID)
+	}
+}
+
 // gh.* writes are owner-scoped as repo.push is (§5.2, §5.6 leak rule 3): for each of gh.pr.create, gh.pr.comment and
 // gh.issue.comment, another agent's remote and a missing one get one NOT_FOUND_OR_NOT_OWNED, the same bytes apart from
 // the denial id. Neither makes an ask, asks agentbox-git anything or alerts.
