@@ -61,11 +61,12 @@ denid() { grep -h "\"type\":\"DENY\"" $D/seg-*.jsonl | grep -F "\"producer\":\"r
   grep -o "\"id\":\"dn_[0-9A-Z]\{26\}\"" | cut -d\" -f4 | head -n 1 | grep .; }
 mainpid() { systemctl show -P MainPID agentbox-auditd.service; }
 # headok: audit.head on rootd.sock names the last record of the newest segment (its number, seq and line SHA-256) and
-# writes nothing
-headok() { s=$(newest) c=$(wc -c < $D/$(newest)) && h=$(send "{\"type\":\"audit.head\"}") && echo "$h" && l=$(tail -n 1 $D/$s) &&
-  n=$(echo "$s" | sed "s/^seg-0*\([0-9][0-9]*\)\.jsonl$/\1/") && q=$(printf "%s" "$l" | sed -n "s/^{\"seq\":\([0-9]*\),.*/\1/p") &&
-  x=$(printf "%s" "$l" | sha256sum | cut -d" " -f1) && [ "$(newest)" = "$s" ] && [ "$(wc -c < $D/$s)" = "$c" ] &&
-  [ "$h" = "{\"ok\":true,\"head\":{\"segment\":$n,\"seq\":$q,\"hash\":\"$x\"}}" ]; }
+# writes nothing. A record another service sends meanwhile moves the segment on: then it asks again, up to 3 times.
+headok() { for _t in 1 2 3; do _s=$(newest) && _c=$(wc -c < $D/$_s) && _h=$(send "{\"type\":\"audit.head\"}") || return 1
+    [ "$(newest)" = "$_s" ] && [ "$(wc -c < $D/$_s)" = "$_c" ] || continue
+    echo "$_h"; _l=$(tail -n 1 $D/$_s) && _n=$(echo "$_s" | sed "s/^seg-0*\([0-9][0-9]*\)\.jsonl$/\1/") &&
+    _q=$(printf "%s" "$_l" | sed -n "s/^{\"seq\":\([0-9]*\),.*/\1/p") && _x=$(printf "%s" "$_l" | sha256sum | cut -d" " -f1) &&
+    [ "$_h" = "{\"ok\":true,\"head\":{\"segment\":$_n,\"seq\":$_q,\"hash\":\"$_x\"}}" ]; return; done; return 1; }
 SOCKS="agentbox-auditd-rootd.socket agentbox-auditd-agentboxd.socket agentbox-auditd-proxy.socket agentbox-auditd-keys.socket agentbox-auditd-git.socket"
 '
 
