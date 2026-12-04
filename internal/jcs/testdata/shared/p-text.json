@@ -1,0 +1,1 @@
+{"name":"net.allow_domain","args":{"reason":"<b>fetch</b> & build ‮ é\u00e9","port":443,"host":"docs.example"},"bound":{"secrets":0,"host":"docs.example:443","body":{"len":12,"sha256":"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"}}}

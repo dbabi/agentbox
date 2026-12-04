@@ -58,8 +58,9 @@
 #          holds the read's GET of it, and has no byte of the reply; then it has the issue and gh.pr.read's PR, the
 #          body's marker is in no audit record or journal line, and each RESULT keeps its output as {sha256, len};
 #          gh.issue.read on another agent's remote and a missing one give byte-identical NOT_FOUND_OR_NOT_OWNED 200 to
-#          215 ms after the request; the stub was asked for no timeline or events. Then: the stub's token in no audit
-#          record or journal line, the audit chain, sockets, fwcheck, no failed units.
+#          215 ms after the request; the stub was asked for no timeline or events. #342: the approved push's INTENT
+#          holds its pending row's h and bound. Then: the stub's token in no audit record or journal line, the audit
+#          chain, sockets, fwcheck, no failed units.
 # Not covered: a real GitHub repo and token: the one request to GitHub itself carries the stub's fake token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").

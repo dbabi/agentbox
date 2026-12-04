@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/user"
@@ -19,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"agentbox/internal/approval"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
 
@@ -558,6 +561,7 @@ type Reply struct {
 	Applied *bool            `json:"applied,omitempty"`
 	View    *taintView       `json:"view,omitempty"`
 	Op      *opView          `json:"op,omitempty"`
+	Head    *approval.Head   `json:"head,omitempty"` // audit.head
 }
 
 // NACK codes.
@@ -613,7 +617,7 @@ var (
 	bestEffort = map[string][]string{"DENY": nil, "DENY_FLOOD": nil, "WITNESS": {rootdProducer}, "GATE_MISMATCH": {rootdProducer},
 		"PAD_OVERRUN": {rootdProducer}, "QUOTE": {rootdProducer}, "PAUSE_PID_STALE": {rootdProducer},
 		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}}
-	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true}
+	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true, "audit.head": true}
 	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get
 )
 
@@ -672,6 +676,10 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		}
 		return s.violation(p, uid, pid, line, what+" is "+f+"'s only")
 	}
+	// a pending op is rootd's: only rootd executes a P, so no other producer may log one (§5.2)
+	if (r.Type == "INTENT" || r.Type == "RESULT") && strings.HasPrefix(r.OpID, ids.Pending+"_") && !isRootd {
+		return s.violation(p, uid, pid, line, r.Type+" of a pending op is rootd's only")
+	}
 	if r.Origin != "" && !isRootd { // "admin" says rootd took the op on rootd-admin.sock
 		return s.violation(p, uid, pid, line, "origin is rootd's only")
 	}
@@ -693,6 +701,19 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 			return Reply{Code: CodeUnavailable, Detail: err.Error()}
 		}
 		return Reply{OK: true, View: v}
+	case "audit.head":
+		// the newest complete record on disk, for P's auditHead: read from the head auditd keeps, so it writes nothing
+		// and answers in disk-full mode too. After a failed fdatasync that head may name bytes that never reached the
+		// disk, until the next record rereads it.
+		seg := s.seg
+		if s.end == 0 {
+			seg-- // the open segment holds no record yet: the head is the close before it
+		}
+		// P holds integers only up to 2^53-1, so a head past them names nothing a P can bind
+		if s.unsynced != nil || s.seq == 0 || s.seq > ops.MaxInt || seg > ops.MaxInt {
+			return Reply{Code: CodeUnavailable, Detail: "no durable record to name yet"}
+		}
+		return Reply{OK: true, Head: &approval.Head{Segment: int64(seg), Seq: int64(s.seq), Hash: s.last}}
 	case "op.get":
 		var o opView
 		var rs sql.NullInt64
@@ -728,6 +749,11 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	if r.Type == "INTENT" {
 		if err := sinkCheck(r.Name, raw["args"], "/args", false); err != nil {
 			s.logf("audit: %s from %s NACKed: %v", r.Type, p, err) // the pointer only, never the value
+			return Reply{Code: CodeBadRecord, Detail: err.Error()}
+		}
+	}
+	if r.Type == "INTENT" || r.Type == "RESULT" {
+		if err := signedKeys(&r, v); err != nil {
 			return Reply{Code: CodeBadRecord, Detail: err.Error()}
 		}
 	}
@@ -969,8 +995,76 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 // class check.
 var recordKeys = map[string]map[string]bool{
 	"INTENT": keySet("type", "opId", "name", "origin", "signer", "agent", "workspace", "task", "chain", "args", "taintEpochs",
-		"ts"),
-	"RESULT": keySet("type", "opId", "name", "status", "errorCode", "outputs", "detail", "changed"),
+		"ts", "h", "bound", "sig", "batch", "batchH"),
+	"RESULT": keySet("type", "opId", "name", "status", "errorCode", "outputs", "detail", "changed", "batch", "batchH"),
+}
+
+// signedKeys checks the keys a pending op's INTENT and RESULT add (§9 Records) and their pairing: h and bound come
+// together, from the row; a sig needs h and a signer; batch and batchH come together, and a member's INTENT also
+// carries its own h. They belong to a pending op's records only, which rootd alone logs.
+func signedKeys(r *request, v any) error {
+	rec, _ := v.(map[string]any)
+	has := func(k string) bool { _, ok := rec[k]; return ok }
+	if !has("h") && !has("bound") && !has("sig") && !has("batch") && !has("batchH") {
+		return nil
+	}
+	h, _ := rec["h"].(string)
+	bh, _ := rec["batchH"].(string)
+	switch {
+	case !strings.HasPrefix(r.OpID, ids.Pending+"_"):
+		return errors.New("h, bound, sig, batch and batchH belong to a pending op's records")
+	case has("h") != has("bound"):
+		return errors.New("h and bound come together")
+	case has("sig") && (!has("h") || r.Signer == ""):
+		return errors.New("a sig needs h and a signer")
+	case has("batch") != has("batchH"):
+		return errors.New("batch and batchH come together")
+	case r.Type == "INTENT" && has("batch") && !has("h"):
+		return errors.New("a batch member's INTENT carries its h")
+	case has("h") && !approval.ValidH(h), has("batchH") && !approval.ValidH(bh):
+		return errors.New("/h, /batchH: 64 lowercase hex digits")
+	}
+	if has("bound") {
+		if err := approval.CheckBound(rec["bound"]); err != nil {
+			return err
+		}
+	}
+	if has("batch") {
+		if err := approval.CheckBatch(rec["batch"]); err != nil {
+			return err
+		}
+	}
+	if has("sig") {
+		return checkSig(rec["sig"])
+	}
+	return nil
+}
+
+// checkSig is an approval's signature as its INTENT keeps it: {kind: ssh, armored}, the SSHSIG in its armor, or kind
+// webauthn with the assertion's parts; each part a string of at most 1 KiB (the decided signature cap).
+func checkSig(v any) error {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return errors.New("/sig: not an object")
+	}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		if s, ok := m[k].(string); !ok || s == "" || len(s) > ops.MaxKeep {
+			return fmt.Errorf("/sig/%s: not a string of 1 to %d bytes", ops.Escape(k), ops.MaxKeep)
+		}
+	}
+	switch m["kind"] {
+	case "ssh":
+		if _, ok := m["armored"]; !ok || len(m) != 2 {
+			return errors.New("/sig: an ssh signature is {kind, armored}")
+		}
+	case "webauthn":
+		if len(m) < 2 {
+			return errors.New("/sig: a webauthn signature has its assertion's parts")
+		}
+	default:
+		return errors.New("/sig/kind: not ssh or webauthn")
+	}
+	return nil
 }
 
 // readKeys are the record keys auditd acts on: request's JSON names. Handle refuses tainted and epoch before it.

@@ -1,0 +1,18 @@
+{
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "name": "repo.push",
+  "expiresAt": 1796000000000,
+  "args": { "remote": "origin", "ref": "refs\/heads\/agent\/claude\/fix", "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  "bound": { "remoteUrl": "https:\/\/github.com\/acme\/app", "ghNodeId": "R_kgDOAbc", "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+             "project": "app", "visibility": "private", "number": 0 },
+  "agent": "\u0063laude",
+  "task": "task_01JF0000000000000000000000",
+  "chain": [ "human:boxadmin", "agent:claude" ],
+  "trace": "trace_01JF0000000000000000000000",
+  "taintEpochs": { "workspace:claude#1": 2, "task:task_01JF0000000000000000000000": 0 },
+  "floorVersion": "0.6.0",
+  "policyDigest": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+  "updatePolicyDigest": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+  "quotes": { "traceItems": 5, "traceDeny": 1, "taskItems": 3, "taskDeny": 0 },
+  "auditHead": { "seq": 1234, "segment": 3, "hash": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f" }
+}

@@ -89,6 +89,14 @@ func FuzzHandle(f *testing.F) {
 		`{"type":"DENY","id":"dn_01JF0000000000000000000000","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","subject":{"host":"x.example","port":443},"count":1,"first":1,"last":1}`,
 		`{"type":"TAINT","subject":"task:T1","tainted":0,"epoch":3}`,
 		`{"type":"open"}`,
+		// #342: a pending op's keys and their pairing, its RESULT, and audit.head: rootd's only, a violation from the rest
+		`{"type":"INTENT","opId":"pnd_01JF0000000000000000000001","name":"repo.push","origin":"gate","signer":"boxadmin:ssh","args":{"remote":"o",` +
+			`"ref":"refs/heads/agent/a/x","oid":"` + strings.Repeat("a", 40) + `"},"h":"` + strings.Repeat("1", 64) + `","bound":{"oid":"` +
+			strings.Repeat("a", 40) + `","number":7,"body":{"sha256":"` + strings.Repeat("2", 64) + `","len":9}},"sig":{"kind":"ssh","armored":"x"},` +
+			`"batch":{"id":"pnd_01JF0000000000000000000003","idx":0,"n":2},"batchH":"` + strings.Repeat("3", 64) + `"}`,
+		`{"type":"RESULT","opId":"pnd_01JF0000000000000000000001","status":"executed","batch":{"id":"pnd_01JF0000000000000000000003","idx":0,` +
+			`"n":2},"batchH":"` + strings.Repeat("3", 64) + `"}`,
+		`{"type":"audit.head"}`,
 	}
 	for _, l := range seeds {
 		for i := range producers {
