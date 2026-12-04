@@ -470,3 +470,33 @@ func (c *admConn) check(prev []*admConn, conns int, limit time.Duration) string 
 	}
 	return ""
 }
+
+// TestAdmConnReset (#552): on Linux a Unix socket that closes with its peer's bytes unread resets that peer, whose next
+// read gets ECONNRESET where macOS gives EOF. The gate's idle close can race a write that way: connection 0 of input
+// dcd8009ac072a98c sent its line just as its 300 ms ran out. admConn takes the reset as the server's close, which check
+// then judges: here, a close with no byte after the idle limit.
+func TestAdmConnReset(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	l, p := listen(t)
+	uc, err := net.Dial("unix", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uc.Close()
+	sc, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &admConn{c: uc.(*net.UnixConn), segs: [][]byte{[]byte("2\n")}, n: 2, size: 1, dial: time.Now().Add(-limit)}
+	c.last = c.dial
+	if err := c.write(2); err != nil {
+		t.Fatal(err)
+	}
+	sc.Close() // the line unread
+	if err := c.read(); err != nil {
+		t.Fatalf("the server's close with the line unread: %v", err)
+	}
+	if why := c.check(nil, 2, limit); why != "" || !c.got || c.served || c.d.Code != "" {
+		t.Errorf("got %v, served %v, %s: %s", c.got, c.served, c.d.Code, why)
+	}
+}
