@@ -14,9 +14,9 @@
 #          its text. Each bad candidate (a permit, @id("tainted-ask"), a misspelled context key, U+202E, 32 KiB + 1) is
 #          refused with its problems and changes nothing: the file, both digests and the audit's policy.set INTENTs.
 #          policy set --file /dev/null restores Appendix D's digest in both. Then by hand: a custom.cedar with a permit,
-#          a symlink and a group-writable file each stop rootd (status 78, never restarted) and agentboxd, each naming
-#          the problem and the fix, and policy check --file names the problem with rootd down. With the file gone, both
-#          start again on Appendix D and no unit is failed.
+#          one with a missing and a repeated @id, a symlink and a group-writable file each stop rootd (status 78, never
+#          restarted) and agentboxd, each naming the problem and the fix, and policy check --file names a policy's
+#          problem with rootd down. With the file gone, both start again on Appendix D and no unit is failed.
 # PASS/FAIL lines go to .vm/policy-gate.txt, command output to .vm/policy-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -153,6 +153,10 @@ restore() { rm -f $P; systemctl reset-failed $R; systemctl start $R && systemctl
 cp $T/permit.cedar $P
 check "a hand-written custom.cedar with a permit stops rootd (status 78) and agentboxd, each naming it and the fix" '
   refused "custom.cedar:1:1: a custom policy may only forbid" "custom.cedar:1:1: a custom policy may only forbid"'
+check "  ... with the file gone, both start again on Appendix D" restore
+{ printf '%s\n' 'forbid(principal, action == Agentbox::Action::"repo.push", resource);'; cat $T/repeat.cedar; } > $P
+check "a hand-written custom.cedar with a missing and a repeated @id stops them both, naming each" '
+  refused "custom.cedar:1:1: no @id; custom.cedar:2:1: @id \"tainted-ask\" is repeated" "custom.cedar:2:1: @id \"tainted-ask\" is repeated"'
 check "  ... with the file gone, both start again on Appendix D" restore
 ln -s $T/forbid.cedar $P
 check "a custom.cedar that is a symlink stops them both" 'refused "$P: a symlink; the policy file must be a regular file"'
