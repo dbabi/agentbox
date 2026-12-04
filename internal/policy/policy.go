@@ -27,8 +27,8 @@ import (
 	xast "github.com/cedar-policy/cedar-go/x/exp/ast"
 	"github.com/cedar-policy/cedar-go/x/exp/schema"
 	"github.com/cedar-policy/cedar-go/x/exp/schema/validate"
-	"github.com/go-json-experiment/json/jsontext"
 
+	"agentbox/internal/jcs"
 	"agentbox/internal/ops"
 )
 
@@ -235,13 +235,11 @@ func digest(ps *cedar.PolicySet) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// shortcut: jsontext's RFC 8785 form, the one internal/jcs (#342) wraps; for these string-only objects with ASCII
-	// keys jcs.Canonical gives the same bytes, so Digest moves to it unchanged once it is on main
-	v := jsontext.Value(b)
-	if err := v.Canonicalize(); err != nil {
+	c, err := jcs.Canonical(b)
+	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(v)
+	sum := sha256.Sum256(c)
 	return hex.EncodeToString(sum[:]), nil
 }
 
