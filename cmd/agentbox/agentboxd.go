@@ -50,7 +50,7 @@ func cmdAgentboxd(args []string) error {
 	if err := ops.Check(*genDir); err != nil {
 		return fmt.Errorf("op registry mismatch, refusing to start (§5.1): %v", err)
 	}
-	log.Printf("op registry matches %s: %d ops", *genDir, len(ops.Registry))
+	log.Printf("op registry matches %s: %d ops, digest %s", *genDir, len(ops.Registry), ops.Digest())
 	ls, err := listenFDs()
 	if err != nil {
 		return err

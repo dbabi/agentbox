@@ -182,7 +182,8 @@
           "properties": {
             "by": {
               "enum": [
-                "gate"
+                "gate",
+                "cedar"
               ],
               "type": "string"
             }
@@ -848,6 +849,8 @@
           "bus.task.update",
           "cache.purge",
           "disk.usage",
+          "egress.allow",
+          "egress.remove",
           "file.write",
           "gh.issue.comment",
           "gh.issue.read",
@@ -873,6 +876,7 @@
           "passkey.register",
           "passkey.revoke",
           "pending.deny",
+          "phone.setup",
           "pkg.search",
           "policy.set",
           "procedural.set",
@@ -1016,6 +1020,7 @@
           "refused",
           "remote_changed",
           "ruleset",
+          "secrets_changed",
           "server_tool",
           "session",
           "signer_revoked",

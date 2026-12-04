@@ -36,6 +36,7 @@ const (
 	SigAlways  Sig = "always"
 	SigPolicy  Sig = "unless a standing push policy covers a private remote and the task is clean"
 	SigDelta   Sig = "unless the closure is inside the signed update.policy delta"
+	SigAllow   Sig = "to set allow; off is unsigned" // push.policy.set: a standing policy lets pushes run unsigned (§5.3)
 )
 
 // Coverage is the rollback coverage, the §5.3 "Rollback coverage" column.
@@ -85,33 +86,41 @@ func (f Field) hash() Field     { f.Audit = Hash; return f }
 func (f Field) drop() Field     { f.Audit = Drop; return f }
 func fields(f ...Field) []Field { return f }
 
-// Op is one registry entry.
+// Op is one registry entry. Every field but Name, Desc, Args and Out (which the other generated files carry) is in
+// gen/ops.schema.json's x-agentbox-ops, so every registry edit changes Digest.
 type Op struct {
-	Name  string
-	Desc  string // the MCP tool description after the ask-cost line
-	Class Class
-	Group Group
-	Human bool // principal Human only (os.update); otherwise Agent and Human
+	Name  string `json:"-"`
+	Desc  string `json:"-"` // the MCP tool description after the ask-cost line
+	Class Class  `json:"class"`
+	Group Group  `json:"group,omitempty"`
+	Human bool   `json:"human,omitempty"` // principal Human only (os.update); otherwise Agent and Human
 
 	// Resource builder: the Cedar entity types and the arg the resource is resolved from ("" = the Host, or the caller).
-	Resource     []string
-	ResourceFrom string
+	Resource     []string `json:"resource,omitempty"`
+	ResourceFrom string   `json:"resourceFrom,omitempty"`
 
-	Args, Out []Field
-	Bound     []string // the immutable-input binder: what goes into H
-	Sig       Sig
-	Rollback  Coverage
+	Args, Out []Field  `json:"-"`
+	Bound     []string `json:"bound,omitempty"` // the immutable-input binder: what goes into H
+	Sig       Sig      `json:"sig"`
+	Rollback  Coverage `json:"rollback"`
 
-	Reversible        bool // the only input to phone eligibility (§5.4)
-	TaintsOutput      bool // a read whose output agentbox doesn't generate (§5.3)
-	WorkspaceBindable bool // §8
-	Rootd             bool // reaches rootd; false means agentboxd alone executes it
+	Reversible        bool `json:"reversible,omitempty"`        // the only input to phone eligibility (§5.4)
+	TaintsOutput      bool `json:"taintsOutput,omitempty"`      // a read whose output agentbox doesn't generate (§5.3)
+	WorkspaceBindable bool `json:"workspaceBindable,omitempty"` // §8
+	Rootd             bool `json:"rootd,omitempty"`             // reaches rootd; false means agentboxd alone executes it
 
 	// Batch and quote fields (§5.1), set from the lists in ask.go.
-	Batch     []string // the ask.batch shapes the op can be a member of
-	Quotable  bool     // ask.quote may price it
-	Exact     bool     // a quote can always compute its cost from its own inputs
-	CASBinder bool     // its binder writes CAS at admission
+	Batch     []string `json:"batch,omitempty"`     // the ask.batch shapes the op can be a member of
+	Quotable  bool     `json:"quotable,omitempty"`  // ask.quote may price it
+	Exact     bool     `json:"exact,omitempty"`     // a quote can always compute its cost from its own inputs
+	CASBinder bool     `json:"casBinder,omitempty"` // its binder writes CAS at admission
+
+	// Free text, resolution and the approval template (§5.2, §5.4), set from the tables in templates.go.
+	FreeText   []string      `json:"freeText,omitempty"`   // the agent-text args, shown only under untrusted text
+	Resolution Resolution    `json:"resolution,omitempty"` // how the resolver finds the item the op names
+	Fields     []RenderField `json:"fields,omitempty"`     // the template's labeled lines, in order
+	Critical   []string      `json:"critical,omitempty"`   // the footer: field names, the bound one where an arg has the name too
+	Target     []string      `json:"target,omitempty"`     // the arg fields two related asks share (§5.4 step 5)
 }
 
 var (
@@ -139,6 +148,8 @@ func admin(name string, sig Sig, args ...Field) Op {
 // signed gives a signed admin op its bound inputs and rollback coverage (§5.3).
 func (o Op) signed(cov Coverage, bound ...string) Op { o.Bound, o.Rollback = bound, cov; return o }
 
+func (o Op) out(f ...Field) Op { o.Out = f; return o }
+
 func agentboxd(o Op) Op { o.Rootd = false; return o }
 
 func taints(o Op, out ...Field) Op { o.TaintsOutput, o.Out = true, out; return o }
@@ -147,7 +158,7 @@ func taints(o Op, out ...Field) Op { o.TaintsOutput, o.Out = true, out; return o
 var ghCommentOut = fields(str("remote"), num("id").opt(), str("url").opt())
 
 // Registry is every op in §5.3, sorted by name for review; generation sorts again.
-var Registry = withAskFields([]Op{
+var Registry = withTemplates(withAskFields([]Op{
 	admin("agent.add", SigNone, str("name"), num("diskBytes").opt()),
 	admin("agent.attach", SigNone, str("name"), str("workspace"), str("ackControlChanges").opt()), // the digest of the control-path changes it accepts
 	admin("agent.remove", SigNone, str("name")),
@@ -168,7 +179,8 @@ var Registry = withAskFields([]Op{
 	rd("app.status", "Show the status of an app.", app, "app", str("app")),
 	{Name: "app.stop", Desc: "Stop one of your registered apps.", Class: Safe, Group: GSafe, Resource: app, ResourceFrom: "app",
 		Args: fields(str("app")), Bound: []string{"app ID"}, Sig: SigNone, Rollback: CovNone, Rootd: true},
-	admin("approver.add", SigNone, str("name"), str("sshPub")),
+	// signed, or any agentbox-admin login could add its own key and approve everything (§5.3 Admin trust)
+	admin("approver.add", SigAlways, str("name"), str("sshPub")).signed(CovNA, "name", "SSH public key", "fingerprint"),
 	admin("approver.remove", SigNone, str("name")),
 	{Name: "ask.batch", Desc: "Submit a push and its PR, or a push and its replies to one PR, as one ask.", Class: Live, Group: GSideEffect,
 		Resource: host, Args: fields(str("shape"), members("ops")), Bound: []string{"each member's bound inputs", "the member H list"},
@@ -208,9 +220,13 @@ var Registry = withAskFields([]Op{
 	}(),
 	coord("bus.task.update", "Update the state, messages or artifacts of a task you execute.", task, "taskId",
 		str("taskId"), str("state"), obj("message").opt(), list("artifacts").opt()),
-	admin("budget.set", SigNone, obj("budgets")), // an integer per key: rootd parses the CLI's budgets.toml, and audit logs the values
+	// budgets: an integer per key, from the CLI's budgets.toml, which audit logs; task and asks: one task's ask budget
+	admin("budget.set", SigNone, obj("budgets").opt(), str("task").opt(), num("asks").opt()),
 	admin("cache.purge", SigNone, str("agent")),
 	rd("disk.usage", "Show disk usage and quotas.", host, ""),
+	// a human's egress list edit; a proxy grant becomes a human-started net.allow_domain P (§5.3)
+	admin("egress.allow", SigNone, str("svc").opt(), str("agent").opt(), str("host").opt(), num("port").opt(), str("entry").opt(), num("ackSecrets").opt()),
+	admin("egress.remove", SigNone, str("svc").opt(), str("agent").opt(), str("host").opt(), num("port").opt(), str("entry").opt()),
 	{Name: "file.write", Desc: "Write a file under /srv/<your app>/.", Class: Live, Group: GSideEffect, Resource: []string{"Path"}, ResourceFrom: "path",
 		Args: fields(str("path"), str("content").hash()), Bound: []string{"content hash"}, Sig: SigTainted, Rollback: CovCAS, Reversible: true, Rootd: true},
 	taints(rd("gh.issue.read", "Read a GitHub issue on one of your remotes. The output taints this task.", host, "", str("remote"), num("number")),
@@ -239,8 +255,9 @@ var Registry = withAskFields([]Op{
 		Args: fields(str("scope"), str("title").hash(), str("body").hash(), num("ttlDays").opt()), Bound: []string{"body hash"},
 		Sig: SigTainted, Rollback: CovLogical, Reversible: true, WorkspaceBindable: true}),
 	{Name: "net.allow_domain", Desc: "Ask a human to add host:port to your egress list.", Class: Live, Group: GSideEffect, Resource: []string{"Domain"},
-		ResourceFrom: "host", Args: fields(str("host"), num("port"), str("reason"), str("agent").opt()), Bound: []string{"host:port", "agent"},
-		Sig: SigAlways, Rollback: CovNone, Rootd: true},
+		ResourceFrom: "host", Args: fields(str("host"), num("port"), str("reason")),
+		Out:   fields(flag("alreadyAllowed").opt()), // host:port is already on the caller's lists: no P (§5.3)
+		Bound: []string{"host:port", "agent", "the workspace credential count"}, Sig: SigAlways, Rollback: CovNone, Rootd: true},
 	admin("op.resolve", SigNone, str("id"), str("outcome")),
 	rd("os.generations", "List the OS generations.", host, ""),
 	{Name: "os.pkg.install", Desc: "Install Ubuntu packages into a new OS generation.", Class: OS, Group: GSideEffect, Resource: []string{"Package"},
@@ -257,14 +274,16 @@ var Registry = withAskFields([]Op{
 		ResourceFrom: "unit", Args: fields(str("unit")), Bound: []string{"unit name"}, Sig: SigAlways, Rollback: CovOS, Rootd: true},
 	{Name: "os.update", Class: OS, Group: GSideEffect, Human: true, Resource: host,
 		Bound: []string{"closure + .deb hashes", "base", "updatePolicyDigest"}, Sig: SigDelta, Rollback: CovOS, Rootd: true},
-	admin("passkey.confirm", SigAlways, str("id")).signed(CovNA, "regId", "credIdHash", "coseKeyHash", "createdAt"), // §5.4
-	admin("passkey.register", SigNone, str("name")),
-	admin("passkey.revoke", SigNone, str("id")),
-	admin("pending.deny", SigNone, str("id"), list("strike").opt()),
+	admin("passkey.confirm", SigAlways, str("regId")).signed(CovNA, "regId", "credIdHash", "coseKeyHash", "createdAt", "aaguid").
+		out(str("credIdHash")), // §5.4
+	admin("passkey.register", SigNone, str("name")).out(str("regId"), str("url"), num("expiresAt")), // the registration window (§5.4)
+	admin("passkey.revoke", SigNone, str("id")).out(num("denied")),                                  // the approved rows it signed, now denied
+	admin("pending.deny", SigNone, str("id"), list("strike").opt(), flag("all").opt()),
+	admin("phone.setup", SigNone, flag("rotateToken").opt()).out(str("box"), str("token").drop()), // the ntfy token: in the reply only
 	rd("pkg.search", "Search the Ubuntu archive for packages.", host, "", str("query")),
-	admin("policy.set", SigNone, str("policy")),
+	admin("policy.set", SigNone, str("policy").hash()).out(str("policyDigest")), // the loaded set's (§5.2)
 	admin("procedural.set", SigNone, str("body")),
-	admin("push.policy.set", SigNone, str("remote"), str("policy")),
+	admin("push.policy.set", SigAllow, str("remote"), str("policy")).signed(CovNA, "remote ID", "owner", "remote_url", "gh_node_id", "visibility", "policy"),
 	func() Op {
 		// the remotes row (App. E): agent is its owner, project the local bare repo pushes run from (§5.3)
 		o := admin("remote.set", SigNone, str("id"), str("agent"), str("project"), str("url"))
@@ -291,7 +310,11 @@ var Registry = withAskFields([]Op{
 		Sig: SigAlways, Rollback: CovWS, Reversible: true, Rootd: true},
 	{Name: "workspace.snapshot", Desc: "Take a read-only snapshot of your workspace.", Class: Safe, Group: GSafe, Resource: []string{"Host", "Repo"},
 		Sig: SigNone, Rollback: CovNone, Rootd: true},
-})
+}))
+
+// DeputyHosts are the registry constant deputyHosts (§5.3, §6.2): they fetch from any origin a request names, so only
+// a human adds one, per agent, never common.list, and the approval shows the DEPUTY HOST line.
+var DeputyHosts = []string{"proxy.golang.org", "sum.golang.org"}
 
 // cedarHead is the hand-kept part of the Cedar schema (Appendix D): the context type and the entity types. The actions
 // are generated from Registry.

@@ -740,10 +740,6 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "agent": {
-            "type": "string",
-            "x-agentbox-audit": "keep"
-          },
           "host": {
             "type": "string",
             "x-agentbox-audit": "keep"

@@ -77,7 +77,7 @@ rootd_env() { mkdir -p $D && printf '[Service]\nEnvironment=%s\n' "$@" > $D/50-g
   systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service; }
 
 P=$(systemctl show -P MainPID $U)
-check "agentboxd is active and matched the op registry" 'systemctl is-active -q $U && journalctl -b -u $U -o cat | grep -q "op registry matches .*/gen: [0-9]* ops$"'
+check "agentboxd is active and matched the op registry" 'systemctl is-active -q $U && journalctl -b -u $U -o cat | grep -q "op registry matches .*/gen: [0-9]* ops, digest [0-9a-f]\{64\}$"'
 check "  ... PrivateNetwork=yes and RestrictAddressFamilies=AF_UNIX" '[ "$(systemctl show -P PrivateNetwork $U)" = yes ] && [ "$(systemctl show -P RestrictAddressFamilies $U)" = AF_UNIX ]'
 check "  ... in its own network namespace, with only Unix sockets open" '[ "$(readlink /proc/$P/ns/net)" != "$(readlink /proc/1/ns/net)" ] &&
   ! ls -l /proc/$P/fd | grep socket: | while read -r l; do i=${l##*socket:[}; i=${i%]}; cat /proc/$P/net/unix /proc/net/unix | grep -qE " $i( |\$)" || echo $i; done | grep -q .'

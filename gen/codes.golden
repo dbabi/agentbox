@@ -12,7 +12,7 @@ NEEDS_SIGNATURE wait
 ASK_DENIED stop
 ASK_EXPIRED ask
 ASK_CAP human task_open:wait task_budget:human agent_24h:human agent_ops_24h:human
-STALE human ref_moved:fix cas_changed:fix stale_base:fix policy_changed:ask signer_revoked:ask approval_expired:ask taint_moved:wait remote_changed:human
+STALE human ref_moved:fix cas_changed:fix stale_base:fix policy_changed:ask signer_revoked:ask approval_expired:ask taint_moved:wait remote_changed:human secrets_changed:ask
 BUSY retry
 ADMISSION_REJECTED fix closure_too_large:fix context_too_large:fix own_cas_pending:wait batch_shape:fix batch_remote_not_private:fix batch_text_cap:fix batch_member_open:fix batch_open:wait
 FLOOR_NEVER stop protected_package:stop protected_unit:stop exposure_443:stop vendor_host:stop never_available:stop
