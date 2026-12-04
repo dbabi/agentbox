@@ -26,10 +26,10 @@
 #          namespace _ntfy can't write the pool outside its own dirs, /tmp and /var/tmp are a private tmpfs, and with
 #          PrivateTmp=yes fwcheck fails. A publish reaches ntfy.sh as ntfy's own poll request, with the message id and
 #          not the text, which a stream on ntfy.sh watches for; a box that can't open that stream logs ENV for it.
-#          #344: server.yml turns the web app off, and with no phone record its base URL names the hostname. The ntfy
-#          front on 127.0.0.1:43200 relays to ntfy for root, whose /v1/health answers through it while / is 404, and
-#          ntfy's ACLs hold through it; nobody can't connect; the front runs as a dynamic user in agentbox-notify with
-#          only lo in its network namespace.
+#          #344: server.yml turns the web app off, and with no phone record its base URL names the hostname and ntfy
+#          has no phone user. The ntfy front on 127.0.0.1:43200 relays to ntfy for root, whose /v1/health answers
+#          through it while / is 404, and ntfy's ACLs hold through it; nobody can't connect; the front runs as a dynamic
+#          user in agentbox-notify with only lo in its network namespace.
 # A run with ntfy first checks that ntfy.sh answers from here, before install, and the ntfy block checks it from the
 # box after the reboot (hack/preflight.sh, #147); there each check that needs ntfy.sh prints ENV, not FAIL, when it
 # doesn't answer. PREFLIGHT_NTFY=host:port (test only) points the first check elsewhere. PASS/FAIL/ENV lines go to
@@ -148,6 +148,8 @@ for f in /etc/ntfy/server.yml /etc/tmpfiles.d/agentbox-ntfy.conf /etc/systemd/sy
 check "server.yml: no HTTP listener, Unix socket 0660, deny-all with an auth-file, upstream with a base-url" 'f=/etc/ntfy/server.yml; grep -qx "listen-http: \"-\"" $f && grep -qx "listen-unix: /run/ntfy/ntfy.sock" $f && grep -qx "listen-unix-mode: 0660" $f && grep -qx "auth-default-access: deny-all" $f && grep -qx "auth-file: /var/lib/ntfy/user.db" $f && grep -qx "upstream-base-url: \"https://ntfy.sh\"" $f && grep -q "^base-url: \"https://" $f'
 check "#344 server.yml: the web app off (web-root: disable); with no phone record, the base URL names the hostname" 'grep -qx "web-root: disable" /etc/ntfy/server.yml &&
   [ ! -e $M/control/phone.json ] && grep -qx "base-url: \"https://$(hostname):8443\"" /etc/ntfy/server.yml'
+check "#344 no phone user before phone setup: ntfy lists agentbox-notify and not agentbox-phone" 'l=$(runuser -u _ntfy -- ntfy user --config=/etc/ntfy/server.yml list 2>&1) &&
+  echo "$l" | grep -q "^user agentbox-notify " && ! echo "$l" | grep -q "^user agentbox-phone "'
 check "agentbox-notify group; notify token root-only" 'getent group agentbox-notify && [ "$(stat -c "%U %a" $M/control/ntfy/notify.token)" = "root 600" ]'
 check "#220 the alert topic is agentbox-alerts- and 26 random base32 characters, root-only beside the token" '[ "$(stat -c "%U %a" $M/control/ntfy)" = "root 700" ] &&
   [ "$(stat -c "%U %a" $M/control/ntfy/alerts.topic)" = "root 600" ] && grep -Eqx "agentbox-alerts-[A-Z2-7]{26}" $M/control/ntfy/alerts.topic'

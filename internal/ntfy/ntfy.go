@@ -41,7 +41,8 @@ const (
 	Socket       = "/run/ntfy/ntfy.sock"
 	TokenPath    = "/var/lib/agentbox/control/ntfy/notify.token"
 	TopicPath    = "/var/lib/agentbox/control/ntfy/alerts.topic" // the box's alert topic, root-only like the token
-	authFile     = "/var/lib/ntfy/user.db"
+	AuthFile     = "/var/lib/ntfy/user.db"
+	PhoneUser    = "agentbox-phone" // the phone's ACL identity: read-only on the alert topic alone (#344)
 	agentboxBin  = "/var/lib/agentbox/current/bin/agentbox"
 )
 
@@ -57,7 +58,7 @@ listen-unix: ` + Socket + `
 listen-unix-mode: 0660
 web-root: disable
 cache-file: /var/lib/ntfy/cache.db
-auth-file: ` + authFile + `
+auth-file: ` + AuthFile + `
 auth-default-access: deny-all
 upstream-base-url: "https://ntfy.sh"
 `
@@ -94,6 +95,18 @@ func ReadPhone(path string) (Phone, error) {
 		return Phone{}, fmt.Errorf("%s holds no phone record", path)
 	}
 	return p, nil
+}
+
+// WritePhone writes a phone record, root-only. rootd's phone.setup writes it last, once the box is ready.
+func WritePhone(path string, p Phone) error {
+	if !BoxOK(p.Box) {
+		return fmt.Errorf("phone record: %q is not a box name", p.Box)
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return gens.WriteAtomic(path, append(b, '\n'), 0o600)
 }
 
 // clickFragRE is every fragment approvald serves: a pending id, which the phone approves (#25), or the passkey
@@ -206,8 +219,8 @@ func Setup() error {
 	if err := fw.WriteConfig(); err != nil { // the ruleset names _ntfy: it must parse before ntfy is enabled
 		return err
 	}
-	if err := setupACL(); err != nil {
-		return err
+	if err := setupACL(); err != nil { // ntfy's user list names the phone user's grant, the alert topic (#344)
+		return errors.New(Redact(err.Error()))
 	}
 	_, err = run("systemctl", "enable", Unit)
 	return err
@@ -222,22 +235,32 @@ func ntfyCLI(env []string, args ...string) ([]byte, error) {
 // LOGNAME), and only its uid can read it in /proc. A secret never goes in args, which any uid can read and the error
 // repeats (#220).
 func ntfyRun(env []string, args ...string) ([]byte, error) {
-	var stderr bytes.Buffer
+	out, stderr, err := ntfyRunIn("", env, args...)
+	if err != nil {
+		return out, fmt.Errorf("%s: %v: %s", strings.Join(args, " "), err, bytes.TrimSpace(stderr))
+	}
+	return append(out, stderr...), nil
+}
+
+// ntfyRunIn is ntfyRun with in on stdin, where a secret may go, and stdout and stderr apart.
+func ntfyRunIn(in string, env []string, args ...string) (stdout, stderr []byte, err error) {
+	var e bytes.Buffer
 	c := exec.Command("runuser", append([]string{"-u", User, "--"}, args...)...)
 	c.Env = append(append(os.Environ(), "LC_ALL=C"), env...)
-	c.Stderr = &stderr
+	c.Stdin = strings.NewReader(in)
+	c.Stderr = &e
 	c.Dir = "/"
 	out, err := c.Output()
-	if err != nil {
-		return out, fmt.Errorf("%s: %v: %s", strings.Join(args, " "), err, bytes.TrimSpace(stderr.Bytes()))
-	}
-	return append(out, stderr.Bytes()...), nil
+	return out, e.Bytes(), err
 }
 
 var tokenRE = regexp.MustCompile(`\btk_[0-9A-Za-z]{29}\b`)
 
 // tokenFileRE is a whole token file: one token and nothing else.
 var tokenFileRE = regexp.MustCompile(`^tk_[0-9A-Za-z]{29}$`)
+
+// TokenOK says t is one ntfy token and nothing else.
+func TokenOK(t string) bool { return tokenFileRE.MatchString(t) }
 
 // tokenListed says the token file holds one token and nothing else, and `ntfy token list` lists that token. Publish
 // sends the whole file as the bearer token, so any other file (a list line, say) is replaced with a new token (#220).
@@ -253,8 +276,17 @@ const alertPrefix = "agentbox-alerts-"
 
 var topicRE = regexp.MustCompile(`^` + alertPrefix + `[A-Z2-7]{26}$`)
 
-// readTopic is the alert topic in path.
-func readTopic(path string) (string, error) {
+// secretRE is an ntfy token or an alert topic anywhere in a string.
+var secretRE = regexp.MustCompile(`tk_[0-9A-Za-z]{29}|` + alertPrefix + `[A-Z2-7]{26}`)
+
+// TopicOK says t is an alert topic and nothing else.
+func TopicOK(t string) bool { return topicRE.MatchString(t) }
+
+// Redact hides each ntfy token and alert topic in s: an error that quotes one must never reach a log.
+func Redact(s string) string { return secretRE.ReplaceAllString(s, "<redacted>") }
+
+// ReadTopic is the alert topic in path.
+func ReadTopic(path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
@@ -267,7 +299,7 @@ func readTopic(path string) (string, error) {
 
 // ensureTopic keeps the alert topic in path, or writes a new one, mode 0600, if path holds none.
 func ensureTopic(path string) error {
-	if _, err := readTopic(path); err == nil {
+	if _, err := ReadTopic(path); err == nil {
 		return nil
 	}
 	return gens.WriteAtomic(path, []byte(alertPrefix+rand.Text()+"\n"), 0o600)
@@ -278,8 +310,8 @@ func ensureTopic(path string) error {
 func setupACL() error {
 	// the CLI refuses a missing auth-file ("start the server at least once"); an empty one gets the schema. ntfy
 	// must not serve before its ACLs exist, so create it here.
-	if _, err := os.Stat(authFile); errors.Is(err, os.ErrNotExist) {
-		if _, err := ntfyRun(nil, "touch", authFile); err != nil {
+	if _, err := os.Stat(AuthFile); errors.Is(err, os.ErrNotExist) {
+		if _, err := ntfyRun(nil, "touch", AuthFile); err != nil {
 			return err
 		}
 	}
@@ -426,7 +458,7 @@ func checkStatusUID(status, uid string) error {
 // Alert publishes one box alert (§4.2's token-scan hit, and later alerts) on the topic in topicPath (TopicPath), with
 // click as its Click URL if ClickOK takes it ("" for none).
 func Alert(sock, tokenPath, topicPath, title, msg, click string) error {
-	topic, err := readTopic(topicPath)
+	topic, err := ReadTopic(topicPath)
 	if err != nil {
 		return err
 	}

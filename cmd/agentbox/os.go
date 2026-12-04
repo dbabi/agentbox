@@ -171,7 +171,10 @@ var healthBox = struct {
 	committed func() (string, error)
 	commit    func(p *gens.Pending) error
 	fixGrub   func() error
-}{gens.Lock, gens.Settle, gens.Health, gens.Booted, gens.CommittedEntry, commitTrial, gens.FixGrub}
+}{gens.Lock, gens.Settle, boxHealth, gens.Booted, gens.CommittedEntry, commitTrial, gens.FixGrub}
+
+// boxHealth is gens.Health and the phone path's serve check (§3.3: Tailscale and its serve config, #344).
+func boxHealth() []string { return append(gens.Health(), phoneHealth()...) }
 
 // commitTrial commits the booted trial p (gens.Commit) on the mounted btrfs top level.
 func commitTrial(p *gens.Pending) error {
