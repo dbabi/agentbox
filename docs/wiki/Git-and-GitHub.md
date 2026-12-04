@@ -72,6 +72,13 @@ sudo /var/lib/agentbox/current/bin/agentbox approve pnd_01...          # shows t
 sudo /var/lib/agentbox/current/bin/agentbox pending deny --id pnd_01...
 ```
 
+The admin is in the `agentbox-admin` group, so these also run without `sudo`.
+A box installed from an older seed lacks that membership. Add it once on the box, with your admin name in place of `<admin>`, then log in again:
+
+```sh
+sudo usermod -a -G agentbox-admin <admin>
+```
+
 `agentbox approve` shows the bound facts first: the remote, its visibility, the branch and commit.
 Then it shows the agent's own text, the pull request title and the comment body, under `untrusted text`.
 Every control or non-ASCII character in that text is escaped, so it can't move the cursor or hide a line.

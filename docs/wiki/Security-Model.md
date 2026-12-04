@@ -179,6 +179,8 @@ This protects the box from a broken update. It does not protect the box from a h
 - SSH accepts key login only. Password login over SSH is off.
 - From the LAN, the host firewall accepts SSH only from the seed's `--ssh-from` ranges.
 - The seed accepts these SSH key types: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com` (FIDO security keys), `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, and `ssh-rsa` of 3072 bits or more.
+- At least one key must be `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`. The first one becomes approver #1, the key for signed approvals (planned). The box keeps it in `/etc/agentbox/approver-1.pub`.
+- SSH agent forwarding to the box is off. At every boot, `agentbox-reconcile` writes `/etc/ssh/sshd_config.d/50-agentbox.conf` with `AllowAgentForwarding no`. It checks what sshd will run with before it reloads sshd. If an earlier file or a `Match` block turns forwarding back on, reconcile fails with no reload, and the agentbox services do not start.
 - The admin password works only on the console and for `sudo`.
 - Ubuntu's root account stays locked.
 

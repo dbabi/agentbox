@@ -125,6 +125,7 @@ uv run --with pyyaml python3 -I hack/verify-seed.py "$T/seed/user-data"
 What you should see:
 
 - `seed` prints `wrote $T/seed/user-data and $T/seed/meta-data (0600: ...)`, with the scratch directory's path in place of `$T`.
+- It prints `approver #1: boxadmin, ssh-ed25519 SHA256:...`. The first `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key becomes approver #1, the key for signed approvals (planned). `ssh-keygen -lf "$T/id.pub"` prints the same `SHA256:` value.
 - It also prints `warning: --encryption=none: anyone who takes the disk can read everything on it`. That is expected.
 - `verify-seed.py` prints lines that start with `ok`. The last one is `ok   no private keys, no failure suppression`.
 
@@ -396,7 +397,8 @@ uv run --with pyyaml python3 -I hack/verify-seed.py seed/user-data
 - No TPM: use `--encryption none` and leave out `--recovery-pub`.
 - `tpm2` protects the data if someone takes the disk without the PC. It does not protect against theft of the whole machine. The seed prints a warning that says so.
 - The default mode, `tpm2+tang`, also needs a Tang server on your LAN. See [Encryption and Recovery](Encryption-and-Recovery.md).
-- No `~/.ssh/id_ed25519.pub`? Make one with `ssh-keygen -t ed25519`.
+- No `~/.ssh/id_ed25519.pub`? Make one with `ssh-keygen -t ed25519`. The seed needs at least one `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key. It refuses a seed with only ECDSA or RSA keys.
+- `seed` prints `approver #1:` with your key's fingerprint. `ssh-keygen -lf ~/.ssh/id_ed25519.pub` prints the same `SHA256:` value.
 - `seed/user-data` and `seed.iso` hold your password hash. Keep them private. git ignores both paths.
 
 Write `seed.iso` to the second stick, with the same `dd` warning as in step 3:

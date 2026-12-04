@@ -231,8 +231,9 @@ ssh)
   # Every reinstall makes a new host key, so this throwaway VM never records one. IdentitiesOnly: an agent holding
   # other checkouts' VM keys would otherwise use up sshd's MaxAuthTries before .vm/id_vm is offered. ServerAlive:
   # a guest that reboots or is reset under a session never closes it, and slirp keeps the host side open.
+  # ForwardAgent=no whatever ssh_config says: the sign gate turns the box's refusal off for a while (#343).
   exec ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
-    -o ServerAliveInterval=5 -o ServerAliveCountMax=6 -o IdentitiesOnly=yes -o AddKeysToAgent=no \
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=6 -o IdentitiesOnly=yes -o AddKeysToAgent=no -o ForwardAgent=no \
     -i "$VM/id_vm" -p "$SSH_PORT" "${VM_USER:-boxadmin}@127.0.0.1" "$@"
   ;;
 reset)

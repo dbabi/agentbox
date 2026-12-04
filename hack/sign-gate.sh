@@ -1,0 +1,163 @@
+#!/bin/sh
+# Signed approvals gate (PLAN.md row 9-10; ARCHITECTURE.md §5.3, §5.4; issue #343) on the local arm64 QEMU VM, none
+# mode, through the real seed, firstboot, reconcile and sshd.
+#   hack/sign-gate.sh [install|release|checks ...]   default: install checks
+# install  hack/gate.sh none: the unattended install and the release pipeline, so the seed's approver file, the
+#          admin's group and reconcile's sshd drop-in arrive the real way.
+# release  installs this checkout as a new release on the running VM with its own install.sh, then runs reconcile
+#          and restarts rootd and agentboxd on it, for iterating on a box that install made.
+# checks   #343: /etc/agentbox/approver-1.pub is root:root 0644 and holds the VM key (.vm/id_vm.pub) with the comment
+#          boxadmin, and ssh-keygen -lf prints the same fingerprint on the Mac and on the box; boxadmin is in
+#          agentbox-admin and runs agentbox pending list with no sudo, which nobody can't; the drop-in is root:root 0644,
+#          and sshd -T, also for boxadmin's login, shows AllowAgentForwarding no. A throwaway key in an ssh-agent of the
+#          gate's own, never the operator's, is forwarded with ssh -A: the box gets no agent, and with the drop-in moved
+#          aside and sshd reloaded it does, until reconcile writes the drop-in back. A planted 10- file with
+#          AllowAgentForwarding yes, a planted Match User boxadmin block that sets it, and a Match Address block that
+#          only reconcile's own scan of the config sees, each fail reconcile, which then reloads nothing: the
+#          forwarded agent stays refused. After a reboot, with the drop-in edited first, reconcile has written it
+#          back and the rest still holds.
+# PASS/FAIL lines go to .vm/sign-gate.txt, command output to .vm/sign-gate.log; exit 1 on any FAIL.
+# AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+VM="$ROOT/.vm"
+[ $# -gt 0 ] || set -- install checks
+OUT="$VM/sign-gate.txt" LOG="$VM/sign-gate.log"
+SSH_PORT=$((2222 + ${AGENTBOX_VM_ID:-0}))
+A=/var/lib/agentbox/current/bin/agentbox
+D=/etc/ssh/sshd_config.d/50-agentbox.conf
+mkdir -p "$VM"
+: > "$OUT"
+! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
+log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
+die() { log "ABORT $*"; exit 1; }
+root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
+bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
+running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
+wait_boot() {
+  end=$(( $(date +%s) + $2 ))
+  while :; do b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && return 0; [ "$(date +%s)" -lt $end ] || return 1; sleep 5; done
+}
+settle() { echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :; }
+up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; settle; }
+vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
+  while running; do i=$((i+1)); [ $i -lt 60 ] || kill "$(cat "$VM/qemu.pid")"; sleep 2; done; }
+# vcheck NAME: stdin runs as root on the VM; PASS if it exits 0
+vcheck() { if root >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
+# hcheck NAME CMD...: CMD runs on the Mac; PASS if it exits 0
+hcheck() { n=$1; shift; if "$@" >>"$LOG" 2>&1; then log "PASS $n"; else log "FAIL $n"; fi; }
+# fwd CMD: CMD as boxadmin over ssh with the gate's own agent forwarded. -F /dev/null and IdentityAgent=none: no
+# ssh_config and no agent of the operator's take part
+fwd() { SSH_AUTH_SOCK='' ssh -F /dev/null -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
+  -o IdentitiesOnly=yes -o IdentityAgent=none -o ForwardAgent="$AG/agent.sock" -i "$VM/id_vm" -p "$SSH_PORT" boxadmin@127.0.0.1 "$1"; }
+# refused / forwarded: what a forwarded session sees of the gate's agent
+refused() { o=$(fwd 'echo "sock=${SSH_AUTH_SOCK:-unset}"; ssh-add -l; echo "rc=$?"' 2>&1) || :; echo "$o"
+  case $o in *sock=unset*rc=2*) ;; *) return 1 ;; esac; }
+forwarded() { o=$(fwd 'echo "sock=${SSH_AUTH_SOCK:-unset}"; ssh-add -l; echo "rc=$?"' 2>&1) || :; echo "$o"
+  case $o in *sock=/*"$AGFP"*rc=0*) ;; *) return 1 ;; esac; }
+# reconcile_fails NAME FILE BODY WANT: with FILE planted, reconcile fails naming WANT, sshd gets no reload, and the
+# forwarded agent stays refused; with FILE gone, reconcile passes and reloads sshd once
+reconcile_fails() {
+  # sleep, then t: any earlier reload is in a second before t
+  root >>"$LOG" 2>&1 <<EOF || :
+sleep 1; t=\$(date +%s); echo "\$t" > /run/sg/t
+cat > $2 <<'BODY'
+$3
+BODY
+$A reconcile 2>/run/sg/rec.err; echo "rc=\$?" >> /run/sg/rec.err; cat /run/sg/rec.err
+EOF
+  vcheck "$1: reconcile fails, naming $4, and reloads nothing" <<EOF
+grep -qx 'rc=[1-9][0-9]*' /run/sg/rec.err && grep -qF -- '$4' /run/sg/rec.err &&
+  [ "\$(journalctl -u ssh.service --since @\$(cat /run/sg/t) -o cat | grep -c '^Reload')" = 0 ]
+EOF
+  hcheck "  ... the forwarded agent stays refused: sshd runs the config it had" refused
+  vcheck "  ... with it gone, reconcile passes and reloads sshd once" <<EOF
+rm $2 && sleep 1 && t=\$(date +%s) && $A reconcile || exit 1
+for i in \$(seq 20); do [ "\$(journalctl -u ssh.service --since @\$t -o cat | grep -c '^Reloaded')" = 1 ] && exit 0; sleep 0.5; done; exit 1
+EOF
+}
+# keeps PHASE: what must hold after the install and after every boot
+keeps() {
+  vcheck "$1: approver-1.pub is root:root 0644 and holds the VM key with the comment boxadmin" <<EOF
+[ "\$(stat -c %U:%G:%a /etc/agentbox/approver-1.pub)" = root:root:644 ] && [ "\$(cat /etc/agentbox/approver-1.pub)" = "$KEY boxadmin" ]
+EOF
+  vcheck "$1: ssh-keygen -lf on the box prints the Mac's fingerprint, $HOSTFP" <<EOF
+[ "\$(ssh-keygen -lf /etc/agentbox/approver-1.pub | cut -d ' ' -f 2,3)" = "$HOSTFP boxadmin" ]
+EOF
+  hcheck "$1: boxadmin is in agentbox-admin and runs agentbox pending list with no sudo" \
+    sh -c "hack/vm.sh ssh id -nG | tr ' ' '\n' | grep -qx agentbox-admin && hack/vm.sh ssh $A pending list"
+  vcheck "$1: nobody, who is not in agentbox-admin, can't" <<EOF
+! runuser -u nobody -- $A pending list
+EOF
+  vcheck "$1: the drop-in is root:root 0644; sshd -T, also for boxadmin's login, shows AllowAgentForwarding no" <<EOF
+[ "\$(stat -c %U:%G:%a $D)" = root:root:644 ] && grep -qx 'AllowAgentForwarding no' $D && sshd -T | grep -qix 'allowagentforwarding no' &&
+  sshd -T -C user=boxadmin,host=localhost,addr=127.0.0.1 | grep -qix 'allowagentforwarding no'
+EOF
+  hcheck "$1: ssh -A with the gate's agent: the box gets no agent" refused
+  vcheck "$1: reconcile ran this boot, and no unit failed" <<'EOF'
+[ "$(systemctl is-active agentbox-reconcile.service)" = active ] && [ -z "$(systemctl --failed --no-legend --plain)" ]
+EOF
+}
+
+for s; do case $s in
+install)
+  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
+release)
+  up
+  V=0.0.2-dev$(date +%s)
+  R=$(mktemp -d "$VM/rel.XXXXXX")
+  make -s release VERSION="$V" MINISIGN_KEY="$VM/keys/minisign.key" DIST="$R" >/dev/null
+  hack/vm.sh ssh 'rm -rf /tmp/rel && mkdir /tmp/rel && tar -xz -C /tmp/rel' < "$R/agentbox-$V.tgz"
+  rm -rf "$R"
+  # install.sh only enables: run the new reconcile, and restart the daemons that pending list talks to on the new binary
+  echo "sh /tmp/rel/install.sh --from-firstboot && $A reconcile && systemctl restart agentbox-rootd.service agentboxd.service" |
+    root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
+  log "installed release $V" ;;
+checks)
+  [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
+  KEY=$(cut -d ' ' -f 1,2 "$VM/id_vm.pub") HOSTFP=$(ssh-keygen -lf "$VM/id_vm.pub" | cut -d ' ' -f 2)
+  # the gate's own agent with a throwaway key; a short path, since a socket path has at most 104 bytes on macOS
+  AG=$(mktemp -d /tmp/agentbox-sign.XXXXXX)
+  ssh-keygen -q -t ed25519 -N "" -C sign-gate-agent -f "$AG/key"
+  AGFP=$(ssh-keygen -lf "$AG/key.pub" | cut -d ' ' -f 2)
+  ssh-agent -s -a "$AG/agent.sock" > "$AG/env"
+  AGPID=$(sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p' "$AG/env")
+  trap 'kill "$AGPID" 2>/dev/null || :; rm -rf "$AG"' EXIT
+  SSH_AUTH_SOCK="$AG/agent.sock" ssh-add -q "$AG/key" || die "could not load the gate's key into its agent"
+  up
+  CHECKED=1
+  echo 'mkdir -p /run/sg' | root
+  keeps install
+  vcheck "with the drop-in moved aside and sshd reloaded..." <<EOF
+mv $D /run/sg/dropin && systemctl try-reload-or-restart ssh.service && sshd -T | grep -qix 'allowagentforwarding yes'
+EOF
+  hcheck "  ... ssh -A gets the gate's agent on the box" forwarded
+  vcheck "  ... reconcile writes it back, root:root 0644, and reloads sshd" <<EOF
+$A reconcile && cmp $D /run/sg/dropin && [ "\$(stat -c %U:%G:%a $D)" = root:root:644 ] && sshd -T | grep -qix 'allowagentforwarding no'
+EOF
+  hcheck "  ... and the box gets no agent again" refused
+  reconcile_fails "a planted 10- file with AllowAgentForwarding yes" /etc/ssh/sshd_config.d/10-sign-gate.conf \
+    'AllowAgentForwarding yes' 'gives AllowAgentForwarding "yes"'
+  reconcile_fails "a planted Match User boxadmin block that sets it" /etc/ssh/sshd_config.d/60-sign-gate.conf \
+    "$(printf 'Match User boxadmin\n    AllowAgentForwarding yes')" 'user=boxadmin,host=localhost,addr=127.0.0.1 gives AllowAgentForwarding "yes"'
+  reconcile_fails "a planted Match Address block, which no sshd -T run here matches" /etc/ssh/sshd_config.d/60-sign-gate.conf \
+    "$(printf 'Match Address 192.0.2.0/24\n    AllowAgentForwarding yes')" '60-sign-gate.conf line 2: a Match block sets AllowAgentForwarding'
+  # reconcile writes the drop-in at every boot: an edit is gone after the reboot
+  echo "cp $D /var/tmp/sign-gate-dropin && echo '# edited' >> $D" | root >>"$LOG" 2>&1 || :
+  old=$(bootid)
+  echo 'systemctl reboot' | root >/dev/null 2>&1 || :
+  wait_boot "$old" 900 || die "no SSH after the reboot"
+  settle
+  vcheck "after a reboot: reconcile wrote the edited drop-in back" <<EOF
+cmp $D /var/tmp/sign-gate-dropin && rm /var/tmp/sign-gate-dropin
+EOF
+  keeps "after a reboot"
+  echo 'journalctl -b -u agentbox-reconcile.service -u ssh.service -o short-precise --no-pager' | root > "$VM/sign-gate-journal.txt" 2>&1 || :
+  vm_off ;;
+*) die "unknown stage $s (install, release, checks)" ;;
+esac; done
+[ -n "${CHECKED:-}" ] || exit 0
+! grep -q '^[0-9:]* FAIL' "$OUT" || die "sign gate failed; see $OUT and $LOG"
+log "sign gate: all checks passed"

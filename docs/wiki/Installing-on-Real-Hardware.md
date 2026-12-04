@@ -318,7 +318,7 @@ The flags:
 |---|---|---|
 | `--disk-serial` | required | The exact udev `ID_SERIAL`. Letters, digits and `._:#+=@-`, 1 to 128 characters. |
 | `--boot` | `uefi` | `uefi` or `bios`. It must match how the firmware booted the installer. |
-| `--ssh-key` | at least one | One OpenSSH public key line. Repeat the flag for more keys. Types: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-rsa` of 3072 bits or more. The key data must be whole and valid for its type, as sshd reads it: a key cut short or with bytes added is refused. The key comment may use only letters, digits and `@._+-`. |
+| `--ssh-key` | at least one | One OpenSSH public key line. Repeat the flag for more keys. Types: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-rsa` of 3072 bits or more. The key data must be whole and valid for its type, as sshd reads it: a key cut short or with bytes added is refused. The key comment may use only letters, digits and `@._+-`. At least one key must be `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`. The first one becomes approver #1, the key for signed approvals (planned). Keys of those two types may hold at most 512 bytes of key data. ECDSA and RSA keys still log in. |
 | `--password-hash` | required | yescrypt, or sha512-crypt with `rounds=100000` or more |
 | `--minisign-pubkey` | required | Line 2 of `minisign.pub`: 56 characters that start with `RW` |
 | `--release-url` | required | `https://host[:port]/path`, port 1 to 65535, no query string |
@@ -328,7 +328,7 @@ The flags:
 | `--recovery-pub` | none | Required for `tpm2` and `tpm2+tang`. Refused with `none`. An RSA key of 4096 bits or more. |
 | `--ssh-from` | the private LAN ranges and link-local | An IPv4 or IPv6 prefix the firewall takes SSH from, such as `192.168.1.0/24`. Repeat the flag for more. Prefixes may not overlap. If your LAN uses addresses in `100.64.0.0/10`, give its prefix here: the default leaves that range out. SSH over Tailscale works whatever you set. |
 | `--hostname` | `agentbox` | A lowercase RFC 1123 label |
-| `--admin` | `boxadmin` | The admin user name. The seed refuses names that the Ubuntu installer reserves, such as `root` and `admin`, and names that already exist in the installed system. |
+| `--admin` | `boxadmin` | The admin user name: a lowercase letter, then up to 31 lowercase letters, digits or dashes. It is also approver #1's name. The seed refuses names that the Ubuntu installer reserves, such as `root` and `admin`, and names that already exist in the installed system. At first boot the admin joins the `agentbox-admin` group, so it runs agentbox's admin commands without `sudo`. |
 | `--out` | required | The output directory. It must be yours, with no group or other write. Each directory above it must be yours or root's, and not writable by everyone unless it is sticky, as `/tmp` is. |
 | `--iso` | none | Also writes the seed ISO, with the volume label `cidata`. Needs `xorriso`. Give a file path. The seed refuses a device, such as a USB stick. |
 
@@ -338,9 +338,12 @@ What you should see:
 
 ```
 wrote seed/user-data and seed/meta-data (0600: user-data holds the admin password hash, keep it private)
+approver #1: boxadmin, ssh-ed25519 SHA256:<43 characters> (check that ssh-keygen -lf on that key's .pub file prints the same SHA256:)
 recovery.pub SHA-256: <64 hex digits> (check that it matches what recovery keygen printed)
 wrote seed.iso (volume label cidata)
 ```
+
+- Check approver #1's fingerprint. `ssh-keygen -lf ~/.ssh/id_ed25519.pub` must print the same `SHA256:` value. If it does not, the seed took another key: put the key you want first.
 
 - Check that the SHA-256 matches the one `recovery keygen` printed in step 2. If it does not, someone replaced `recovery.pub`. Do not use this seed: make a new key pair and render the seed again.
 - `none` prints no `recovery.pub` line.
