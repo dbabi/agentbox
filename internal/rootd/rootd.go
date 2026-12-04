@@ -207,16 +207,16 @@ func Run(cfg Config) error {
 		go ob.run(ctx, alertRetry)
 		cfg.Alert = ob.queue
 	}
-	da := newDenyAudit(func(r map[string]any) { sendDeny(cfg.AuditSocket, r) })
-	go da.run(ctx)
+	da := newDenyAudit(func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) })
+	go da.Run(ctx)
 	svc := &resolve.Service{
 		DB: db, Dir: cfg.EgressDir, Resolver: resolve.Varlink{Path: resolve.ResolvedSocket},
 		Route: nl.CheckRoute, Own: resolve.OwnAddrs, Nft: resolve.Nft{Path: "nft"}, Flows: nl.DeleteFlows, TCPFlows: nl.TCPFlows,
 		Now: time.Now, Clock: fw.Clock, Timeout: cfg.ElementTimeout, Pref64: resolve.Networkd{Path: resolve.NetworkdSocket}.Pref64,
 		Deny: func(svc, entry, reason, detail string) {
 			log.Printf("DENY by=rootd svc=%s entry=%s code=%s detail=%q", svc, entry, reason, detail)
-			if !da.deny(svc, entry, reason, detail) {
-				log.Printf("DENY not audited: queue full")
+			if r, ok := denyOf(svc, entry, reason, detail); ok {
+				da.Deny(r) // never blocks: a full queue drops the record, with its own log line
 			}
 		},
 	}
@@ -469,14 +469,6 @@ func auditSend(sock string, rec map[string]any) error {
 		return &auditNACK{rep.Code, rep.Detail}
 	}
 	return nil
-}
-
-// sendDeny is a best-effort DENY record (§9): a refusal is not an effect, so nothing waits on its ACK, and the journal
-// line stays the fallback when auditd is down.
-func sendDeny(sock string, rec map[string]any) {
-	if err := auditSend(sock, rec); err != nil {
-		log.Printf("DENY not audited: %v", err)
-	}
 }
 
 // notify sends sd_notify state to $NOTIFY_SOCKET.
