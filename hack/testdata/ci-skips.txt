@@ -9,3 +9,5 @@ agentbox/hack TestPowercutCheck
 agentbox/internal/audit Test*
 # ns_last_pid, setpriv and a PID namespace need root; the "go test the tasks gate's PID takeover as root" step runs it
 agentbox/hack TestTasksGatePIDTakeover
+# needs cedar-policy-cli, which the unit legs don't install; the cedar job installs it and fails unless this test passes
+agentbox/internal/policy TestRustValidator

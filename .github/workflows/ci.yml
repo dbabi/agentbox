@@ -55,14 +55,30 @@ jobs:
       - name: probe /dev/kvm
         if: matrix.os == 'ubuntu-26.04-arm'
         run: ls -l /dev/kvm || echo 'no /dev/kvm on this runner'
-  # the ruleset requires a check named test; this one passes only if every unit leg passed
+  # §15 row 9-10: the reference validator, cedar-policy-cli, strict with --deny-warnings, passes Appendix D against the
+  # generated schema and agrees with internal/policy's Load (TestRustValidator, which the unit legs skip). The grep
+  # fails the job if the test skipped or is gone.
+  cedar:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: cargo install --locked --version 4.15.0 cedar-policy-cli
+      - name: go test the policies against the reference validator
+        run: |
+          go test -count=1 -v -run '^TestRustValidator$' ./internal/policy/ > rust.log 2>&1 || { cat rust.log; exit 1; }
+          cat rust.log
+          grep -q -- '--- PASS: TestRustValidator' rust.log
+  # the ruleset requires a check named test; this one passes only if every unit leg and the cedar job passed
   test:
-    needs: unit
+    needs: [unit, cedar]
     if: always()
     runs-on: ubuntu-26.04
     steps:
-      - run: test "$RESULT" = success
-        env: {RESULT: '${{ needs.unit.result }}'}
+      - run: test "$UNIT" = success && test "$CEDAR" = success
+        env: {UNIT: '${{ needs.unit.result }}', CEDAR: '${{ needs.cedar.result }}'}
   lint:
     runs-on: ubuntu-26.04
     steps:

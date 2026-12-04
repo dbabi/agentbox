@@ -75,6 +75,8 @@ const usage = `usage:
   agentbox git-hook pre-receive   (the local repos' pre-receive hook)
   agentbox git-credential get   (agentbox-git's credential helper)
   agentbox remote set --id ID --agent A --project P --url https://github.com/O/R | list [--agent A]   (admin: remote.set)
+  agentbox policy check [--file F]   (admin: the Cedar set in force and custom.cedar's problems; --file: F's, here, no daemon)
+  agentbox policy set --file F   (admin: policy.set, F becomes custom.cedar, forbids only; --file /dev/null: Appendix D alone)
   agentbox pending list | get --id ID | approve --id ID | deny --id ID   (admin: the asks waiting for a human)
   agentbox approve [--yes] ID   (admin: show one ask, then approve it)
   agentbox why [<CODE> | --errno <E>]   (in a task: recent denials, or fixed guidance; no gate call)
@@ -216,6 +218,8 @@ func run(args []string) error {
 		return cmdGitCredential(args[1:])
 	case "remote":
 		return cmdRemote(args[1:])
+	case "policy":
+		return cmdPolicy(args[1:])
 	case "pending":
 		return cmdPending(args[1:])
 	case "approve":

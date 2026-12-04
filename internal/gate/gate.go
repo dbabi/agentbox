@@ -25,12 +25,14 @@ import (
 	"regexp"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/policy"
 	"agentbox/internal/taskrun"
 )
 
@@ -78,6 +80,10 @@ type Server struct {
 	Purge func(agent string) error
 	// Revoked, if set, runs after a revoke has closed the task's socket and connections (the cache's fills, §6.2).
 	Revoked func(task string)
+	// Policy is the Cedar set in force (§5.2), loaded at start. LoadPolicy loads it again for rootd's policy.reload
+	// (policy.LoadFile); unset, policy.reload is an unknown call.
+	Policy     atomic.Pointer[policy.Set]
+	LoadPolicy func() (*policy.Set, error)
 
 	mu    sync.Mutex
 	tasks map[string]*task
@@ -121,7 +127,8 @@ type task struct {
 
 // Control is one request from rootd on svc-gate.sock (the caller checked SO_PEERCRED uid 0): register{task, agent,
 // chain} binds the task's gate socket; revoke{task} unlinks it, closes it and every connection it accepted (§2.1);
-// cache.purge{agent} goes to Purge.
+// cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new
+// set's policyDigest, or its error with the old set kept.
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -159,6 +166,18 @@ func (s *Server) Control(line []byte) map[string]any {
 		return map[string]any{"ok": true}
 	case "dispatch":
 		return s.dispatch(r.Request, r.Agent, r.CLI, r.Prompt)
+	case "policy.reload":
+		if s.LoadPolicy == nil {
+			break
+		}
+		set, err := s.LoadPolicy()
+		if err != nil {
+			log.Printf("policy.reload: %v; the set in force stays: %v", err, s.Policy.Load())
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
+		s.Policy.Store(set)
+		log.Printf("policy.reload: %s", set)
+		return map[string]any{"ok": true, "policyDigest": set.Digest()}
 	case "list":
 		s.mu.Lock()
 		defer s.mu.Unlock()
