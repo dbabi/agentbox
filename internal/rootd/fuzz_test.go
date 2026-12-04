@@ -90,15 +90,28 @@ func FuzzRequest(f *testing.F) {
 
 // FuzzRootdDeny: whatever a broker sent and the resolver refused, rootd's DENY record passes auditd's sink check (C-G1).
 func FuzzRootdDeny(f *testing.F) {
-	svcs := []string{"keys", "git", "proxy"} // the brokers; deny drops rootd's own ntfy refresh
+	svcs := []string{"keys", "git", "proxy"} // the brokers; denyOf drops rootd's own ntfy refresh
 	f.Add(uint8(0), "evil.example:443", resolve.NotAllowlisted, "")
 	f.Add(uint8(1), "192.168.1.10:80", resolve.NonPublic, "192.168.1.10: private4")
 	f.Add(uint8(2), "bad name:x", "weird", strings.Repeat("é", 600))
 	f.Add(uint8(3), "a.example:99999999999", resolve.Unavailable, "\x00\x1b[2J")
-	t0 := time.Unix(1_800_000_000, 0)
 	f.Fuzz(func(t *testing.T, si uint8, entry, code, detail string) {
-		k := denyKey{svcs[int(si)%len(svcs)], code, entry}
-		r := denyRecord(k, &denyWin{id: newDenyID(), n: 1, first: t0, last: t0, detail: detail})
+		d, ok := denyOf(svcs[int(si)%len(svcs)], entry, code, detail)
+		if !ok {
+			t.Fatal("a broker's refusal has no record")
+		}
+		sent := make(chan map[string]any, 1)
+		c := newDenyAudit(func(rec map[string]any) error { sent <- rec; return nil })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go c.Run(ctx)
+		c.Deny(d)
+		var r map[string]any
+		select {
+		case r = <-sent:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the refusal sent no record")
+		}
 		delete(r, "type")
 		b, err := json.Marshal(r)
 		if err != nil {
