@@ -30,6 +30,7 @@ func (f RenderField) Valid(v any) bool { return f.Opt && v == "" || f.Kind.Valid
 
 func av(name string, k Kind) RenderField { return RenderField{Name: name, From: FromArg, Kind: k} }
 func bv(name string, k Kind) RenderField { return RenderField{Name: name, From: FromBound, Kind: k} }
+func (f RenderField) opt() RenderField   { f.Opt = true; return f }
 
 // Resolution is how the one resolver finds the item an op names (§5.2): Owned looks only in the caller's namespace,
 // so a missing item and another owner's are one miss; Shared takes a bus task id, whose miss is a synthetic Task. ""
@@ -90,7 +91,7 @@ var templates = map[string]template{
 	"gh.issue.comment": ghComment,
 	"repo.merge": {
 		fields: []RenderField{av("p", KindIdent), av("srcOid", KindOID), av("dstOid", KindOID), bv("project", KindIdent), bv("srcOid", KindOID),
-			func() RenderField { f := bv("dstOid", KindOID); f.Opt = true; return f }()}, // "" while main doesn't exist
+			bv("dstOid", KindOID).opt()}, // "" while main doesn't exist
 		critical: []string{"project", "srcOid", "dstOid"}, target: []string{"p"},
 	},
 	"repo.create": {fields: []RenderField{av("name", KindIdent), bv("agent", KindAgent), bv("project", KindIdent)},
