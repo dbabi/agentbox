@@ -281,10 +281,11 @@ main)
     logs dg-wrong.service | grep -qx "accept 192.88.96.5:443" && ! logs dg-wrong.service | grep -q "^post "'
   check "  ... and through those six requests no drop counter that names keys moved: no lookup, no dial outside keys_dst" '[ "$(kd)" = "$k0" ]'
   dgdns -a api.github.com=192.88.96.1; mark
-  check "agentbox-git follows no redirect: remote set of a repo whose GitHub answer redirects fails, and rootd is never asked for the target" '
+  # a redirect the client does not follow is not_found, with GitHub's status and its target (ARCHITECTURE.md §6.3, #472)
+  check "agentbox-git follows no redirect: remote set of a repo whose GitHub answer redirects fails not_found, and rootd is never asked for the target" '
     ! $A remote set --id dg-moved --agent dg --project moved --url https://github.com/acme/moved > $D/moved.out 2>&1 && cat $D/moved.out &&
-    grep -q "redirect not followed" $D/moved.out && up_log | grep -qxF "get 192.88.96.1:443 sni=api.github.com host=api.github.com" &&
-    ! logs agentbox-rootd.service | grep -q "entry=moved.dial.test"'
+    grep -qF not_found $D/moved.out && grep -qF "GET /repos/acme/moved: 302 Found to https://moved.dial.test/" $D/moved.out &&
+    up_log | grep -qxF "get 192.88.96.1:443 sni=api.github.com host=api.github.com" && ! logs agentbox-rootd.service | grep -q "entry=moved.dial.test"'
   ;;
 
 cleanup)
