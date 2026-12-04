@@ -47,10 +47,10 @@ vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
 vcheck() { if root >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
 # hcheck NAME CMD...: CMD runs on the Mac; PASS if it exits 0
 hcheck() { n=$1; shift; if "$@" >>"$LOG" 2>&1; then log "PASS $n"; else log "FAIL $n"; fi; }
-# fwd CMD: CMD as boxadmin over ssh with the gate's own agent forwarded. -F /dev/null and IdentityAgent=none: no
-# ssh_config and no agent of the operator's take part
-fwd() { SSH_AUTH_SOCK='' ssh -F /dev/null -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
-  -o IdentitiesOnly=yes -o IdentityAgent=none -o ForwardAgent="$AG/agent.sock" -i "$VM/id_vm" -p "$SSH_PORT" boxadmin@127.0.0.1 "$1"; }
+# fwd CMD: CMD as boxadmin over ssh with the gate's own agent forwarded: SSH_AUTH_SOCK names it, and -F /dev/null
+# keeps the operator's ssh_config out. OpenSSH 10.5p1's ssh forwarded nothing for ForwardAgent=<socket path>
+fwd() { SSH_AUTH_SOCK="$AG/agent.sock" ssh -F /dev/null -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
+  -o IdentitiesOnly=yes -o ForwardAgent=yes -i "$VM/id_vm" -p "$SSH_PORT" boxadmin@127.0.0.1 "$1"; }
 # refused / forwarded: what a forwarded session sees of the gate's agent
 refused() { o=$(fwd 'echo "sock=${SSH_AUTH_SOCK:-unset}"; ssh-add -l; echo "rc=$?"' 2>&1) || :; echo "$o"
   case $o in *sock=unset*rc=2*) ;; *) return 1 ;; esac; }
