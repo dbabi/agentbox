@@ -11,7 +11,7 @@
 # agentbox
 
 > [!WARNING]
-> **Early alpha. Not for production use.** Tested only in QEMU VMs. No AI agent can do useful work on it yet. Tasks reach a model only through the keys broker, which has never run with a real API key. The git service has never reached GitHub itself.
+> **Early alpha. Not for production use.** Tested only in QEMU VMs. No AI agent can do useful work on it yet. Tasks reach a model only through the keys broker, which has never run with a real API key. The git service has never pushed to GitHub itself.
 
 A headless OS for AI coding agents, built on stock Ubuntu Server 26.04. Early alpha: agent accounts, sealed task containers, the egress proxy, the LLM keys broker and the git service are built. Policy and signed approvals are designed, not built.
 
@@ -30,7 +30,7 @@ agentbox aims to be an OS where AI agents can work safely. The design rests on f
 
 ## Status
 
-The installer, safe OS updates, the first host services (firewall, audit log, root daemon), the checks for agent requests, agent accounts, sealed task containers, the egress proxy and its Go module cache, the LLM keys broker and the git service are built. The request checks and the brokers still need their 24-hour fuzz run. The keys broker has run only against a stand-in for the vendors, the git service only against a stand-in for GitHub, and the proxy and its Go module cache only against stand-ins for the package registries. Runs with a real API key, a real GitHub token and the public registries need the owner, and have not happened yet. agentbox has run only in QEMU virtual machines, never on real hardware. After the OS layer, only the keys broker has also been tested on an encrypted (`tpm2`) install; everything else ran in unencrypted VMs. Agent accounts and tasks ran on arm64 UEFI only; the host services and request checks also ran on amd64 BIOS.
+The installer, safe OS updates, the first host services (firewall, audit log, root daemon), the checks for agent requests, agent accounts, sealed task containers, the egress proxy and its Go module cache, the LLM keys broker and the git service are built. The request checks and the brokers still need their 24-hour fuzz run, and two fuzz tests of the brokers' connection limits fail on Linux today (issues #544 and #552). The keys broker has run only against a stand-in for the vendors, and the git service only against a stand-in for GitHub. The proxy has fetched packages from the real npm and PyPI registries on a test box. Its Go module cache has run only against a stand-in for the Go module proxy. Runs with a real API key and a real GitHub token need the owner, and have not happened yet. agentbox has run only in QEMU virtual machines, never on real hardware. After the OS layer, only the keys broker has also been tested on an encrypted (`tpm2`) install; everything else ran in unencrypted VMs. Agent accounts and tasks ran on arm64 UEFI only; the host services, the request checks and the brokers' dialing code also ran on amd64 BIOS.
 
 **Works today**, in VMs on an Apple Silicon Mac:
 
@@ -43,7 +43,7 @@ The installer, safe OS updates, the first host services (firewall, audit log, ro
 **Not yet:**
 
 - Policy, signed approvals, the agent bus and memory. All of them are designed. None of them is built.
-- A model request with a real API key, a push to GitHub itself, or a download from the public package registries. The brokers' tests use stand-ins for all of them.
+- A model request with a real API key, a push to GitHub itself, or a Go module download from the real Go module proxy. The brokers' tests use stand-ins for all of them.
 - Real hardware. amd64 UEFI has not run anywhere.
 - Automatic security updates.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
@@ -305,7 +305,7 @@ agentbox is built in milestones, in this order. Each one ends with tests that mu
 2. **Firewall and audit log: done.** Outbound limits for agentbox services, an audit log you can verify, disk limits and local notifications. Tested in VMs only.
 3. **Checks for agent requests: in progress.** Built and tested in VMs. Each agent request is checked against one list of allowed operations before anything privileged runs. A 24-hour fuzz run is the last step.
 4. **Isolated tasks: done.** Agent accounts, one disposable container per task with no network, and interactive sessions. Tested in VMs only.
-5. **Brokers: in progress.** The egress proxy, the keys broker and the git service are built, and their tests passed in VMs against stand-ins. They connect only to addresses the root daemon checked. LLM API keys stay outside tasks, in the keys broker, and the GitHub token in the git service. The proxy also keeps a read-only Go module cache for each agent. Left: a 24-hour fuzz run of the brokers' parsers, and runs with a real LLM API key, a real GitHub token and the public registries, which wait on the owner. The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) hold the rest. Among them, the Go module cache stores nothing from the real Go module proxy yet (issue #445).
+5. **Brokers: in progress.** The egress proxy, the keys broker and the git service are built, and their tests passed in VMs against stand-ins. They connect only to addresses the root daemon checked. LLM API keys stay outside tasks, in the keys broker, and the GitHub token in the git service. The proxy also keeps a read-only Go module cache for each agent. On a test box, the proxy fetched packages from the real npm and PyPI registries. Left: a 24-hour fuzz run of the brokers' parsers, which two failing fuzz tests block today (issues #544 and #552), and runs with a real LLM API key and a real GitHub token, which wait on the owner. The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) hold the rest. Among them, the Go module cache stores nothing from the real Go module proxy yet (issue #445).
 6. **Signed approvals: planned.** Risky actions will need your SSH signature. A phone passkey will cover low-risk requests.
 7. **Apps and OS updates by agents: planned.** Agents will request app installs, file changes and package updates. OS changes will build offline into new generations.
 8. **Agent bus and shared memory: planned.** Tasks will hand work to each other. Facts from untrusted sources will stay marked.
