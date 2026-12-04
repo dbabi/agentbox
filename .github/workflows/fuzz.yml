@@ -17,6 +17,10 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: read
+# the one commit the nightly fuzzes, so its nights add up toward the 24 h gate while main moves on. A tag that never
+# moves; a pull request changes it once the gate passes there or a fix needs a new commit (TestFuzzWorkflowRef)
+env:
+  FUZZ_REF: m5-rc1
 jobs:
   targets:
     runs-on: ubuntu-26.04
@@ -26,7 +30,7 @@ jobs:
       timeout: ${{ steps.time.outputs.timeout }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
+        with: {persist-credentials: false, ref: '${{ env.FUZZ_REF }}'}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
       - id: list
@@ -66,7 +70,7 @@ jobs:
         include: ${{ fromJSON(needs.targets.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
+        with: {persist-credentials: false, ref: '${{ env.FUZZ_REF }}'}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
       - id: corpus

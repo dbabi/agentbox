@@ -272,6 +272,27 @@ func TestFuzzWorkflowDay(t *testing.T) {
 	}
 }
 
+// #550: the nightly fuzzes the one ref FUZZ_REF names, a tag held until the 24 h gate passes at its commit, so the
+// nights add up there while main moves on. Both jobs check it out, so the matrix lists the tests the jobs build.
+func TestFuzzWorkflowRef(t *testing.T) {
+	y, err := os.ReadFile("../.github/workflows/fuzz.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^env:\n(?:  .*\n)*?  FUZZ_REF: \S+`).Match(y) {
+		t.Fatal("fuzz.yml has no top-level FUZZ_REF")
+	}
+	co := regexp.MustCompile(`(?m)^      - uses: actions/checkout@.*\n        with: (.*)$`).FindAllSubmatch(y, -1)
+	if len(co) != 2 {
+		t.Fatalf("fuzz.yml has %d checkouts, want one in each of its two jobs", len(co))
+	}
+	for _, m := range co {
+		if !strings.Contains(string(m[1]), "ref: '${{ env.FUZZ_REF }}'") {
+			t.Errorf("a checkout takes %s, not FUZZ_REF", m[1])
+		}
+	}
+}
+
 // fuzzTargets reads the repo's fuzz tests from the source, as the "<package> <target>" lines hack/fuzz-all.sh -l prints,
 // and each one's package dir in the repo.
 func fuzzTargets(t *testing.T) (l, dirs []string) {
