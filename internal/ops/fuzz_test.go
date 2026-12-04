@@ -31,12 +31,18 @@ func FuzzDeny(f *testing.F) {
 		if len(def.Whats) > 0 {
 			what = def.Whats[int(n&0xff)%len(def.Whats)].Name
 		}
-		op := Registry[int(uint64(n)%uint64(len(Registry)))].Name
+		o := Registry[int(uint64(n)%uint64(len(Registry)))]
+		op := o.Name
 		build := func(free string) Denial {
 			args := map[string]json.RawMessage{}
-			for k, v := range map[string]any{"host": host, "port": n, "remote": remote, "ref": ref, "head": ref, "oid": host, "title": free,
-				"body": free, "content": free, "reason": free, "value": free} {
+			for k, v := range map[string]any{"host": host, "port": n, "remote": remote, "ref": ref, "head": ref, "oid": host} {
 				args[k], _ = json.Marshal(v)
+			}
+			// the op's free text and its hash- and drop-class args, from the registry (#341)
+			for _, f := range o.Args {
+				if slices.Contains(o.FreeText, f.Name) || f.Audit == Hash || f.Audit == Drop {
+					args[f.Name], _ = json.Marshal(free)
+				}
 			}
 			sub := SubjectFrom(op, args)
 			sub.Pointer, sub.Model, sub.Unit, sub.Package = ptr, remote, ref, host

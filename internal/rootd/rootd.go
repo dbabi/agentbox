@@ -187,7 +187,7 @@ func Run(cfg Config) error {
 	if err := ops.Check(cfg.GenDir); err != nil {
 		return fmt.Errorf("op registry mismatch, %w (§5.1): %v", ErrRefused, err)
 	}
-	log.Printf("op registry matches %s: %d ops", cfg.GenDir, len(ops.Registry))
+	log.Printf("op registry matches %s: %d ops, digest %s", cfg.GenDir, len(ops.Registry), ops.Digest())
 	if err := approveNotAdmin(); err != nil {
 		return err
 	}

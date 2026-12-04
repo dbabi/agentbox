@@ -481,6 +481,7 @@
         "refused",
         "remote_changed",
         "ruleset",
+        "secrets_changed",
         "server_tool",
         "session",
         "signer_revoked",
@@ -683,7 +684,8 @@
     },
     "BUS_REFUSED": {
       "by": [
-        "gate"
+        "gate",
+        "cedar"
       ],
       "http": 409,
       "msg": "{op} is refused by a bus limit.",
@@ -1181,6 +1183,7 @@
         "policy_changed": "ask",
         "ref_moved": "fix",
         "remote_changed": "human",
+        "secrets_changed": "ask",
         "signer_revoked": "ask",
         "stale_base": "fix",
         "taint_moved": "wait"

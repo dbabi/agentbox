@@ -667,7 +667,7 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	delete(raw, "type")
 	if f := sender(&r); f != "" && f != p {
 		what := r.Type
-		if _, ok := ops.Lookup(r.Name); ok || adminEdits[r.Name].Args != nil {
+		if _, ok := ops.Lookup(r.Name); ok {
 			what += " " + r.Name // only a name auditd knows: a made-up one may hold anything
 		}
 		return s.violation(p, uid, pid, line, what+" is "+f+"'s only")
@@ -965,13 +965,6 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 	return Reply{}, nil, nil // best-effort records: logged only
 }
 
-// adminEdits are the INTENT names outside the registry that rootd logs itself, with their fixed schemas.
-// shortcut: rootd's egress list edits; weeks 9-10's net.allow_domain flow replaces them and this table goes.
-var adminEdits = map[string]ops.Op{
-	"egress.allow":  {Args: []ops.Field{{Name: "svc", Audit: ops.Keep}, {Name: "entry", Audit: ops.Keep}}},
-	"egress.remove": {Args: []ops.Field{{Name: "svc", Audit: ops.Keep}, {Name: "entry", Audit: ops.Keep}}},
-}
-
 // recordKeys are the only top-level keys an INTENT or RESULT may carry: anything else would reach the chain with no
 // class check.
 var recordKeys = map[string]map[string]bool{
@@ -1018,13 +1011,11 @@ func checkKeys(typ string, raw map[string]json.RawMessage) error {
 
 // sinkCheck is §9's enforcement at the sink: a registry op's args (or outputs) must carry its audit classes applied,
 // so no drop-class field, every hash-class field as {sha256, len}, nothing undeclared, and no keep string over 1 KiB.
-// A name outside the registry and adminEdits has no schema, so it is refused.
+// A name outside the registry has no schema, so it is refused.
 func sinkCheck(name string, raw json.RawMessage, at string, out bool) error {
 	o, ok := ops.Lookup(name)
 	if !ok {
-		if o, ok = adminEdits[name]; !ok {
-			return fmt.Errorf("/name: not a registry op")
-		}
+		return fmt.Errorf("/name: not a registry op")
 	}
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil

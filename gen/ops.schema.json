@@ -1,5 +1,5 @@
 {
-  "$comment": "Code generated from internal/ops/registry.go by go generate; DO NOT EDIT. ARCHITECTURE.md §5.1, §9: x-agentbox-audit is the field's audit class.",
+  "$comment": "Code generated from internal/ops/registry.go by go generate; DO NOT EDIT. ARCHITECTURE.md §5.1, §5.4, §9: x-agentbox-audit is the field's audit class, x-agentbox-ops every op's other registry fields (its free text, resolution and approval template among them), x-agentbox-kinds the template field grammars, and x-agentbox-deputy-hosts the registry's deputyHosts.",
   "args": {
     "agent.add": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -337,14 +337,19 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
+        "asks": {
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
         "budgets": {
           "type": "object",
           "x-agentbox-audit": "keep"
+        },
+        "task": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
         }
       },
-      "required": [
-        "budgets"
-      ],
       "additionalProperties": false
     },
     "bus.agents.list": {
@@ -584,6 +589,64 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {},
+      "additionalProperties": false
+    },
+    "egress.allow": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "ackSecrets": {
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "agent": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "entry": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "host": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "port": {
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "svc": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "additionalProperties": false
+    },
+    "egress.remove": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "entry": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "host": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "port": {
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "svc": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
       "additionalProperties": false
     },
     "file.write": {
@@ -850,10 +913,6 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "agent": {
-          "type": "string",
-          "x-agentbox-audit": "keep"
-        },
         "host": {
           "type": "string",
           "x-agentbox-audit": "keep"
@@ -979,13 +1038,13 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "id": {
+        "regId": {
           "type": "string",
           "x-agentbox-audit": "keep"
         }
       },
       "required": [
-        "id"
+        "regId"
       ],
       "additionalProperties": false
     },
@@ -1021,6 +1080,10 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
+        "all": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        },
         "id": {
           "type": "string",
           "x-agentbox-audit": "keep"
@@ -1033,6 +1096,17 @@
       "required": [
         "id"
       ],
+      "additionalProperties": false
+    },
+    "phone.setup": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "rotateToken": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        }
+      },
       "additionalProperties": false
     },
     "pkg.search": {
@@ -1055,7 +1129,7 @@
       "properties": {
         "policy": {
           "type": "string",
-          "x-agentbox-audit": "keep"
+          "x-agentbox-audit": "hash"
         }
       },
       "required": [
@@ -1409,6 +1483,102 @@
       ],
       "additionalProperties": false
     },
+    "net.allow_domain": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "alreadyAllowed": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "additionalProperties": false
+    },
+    "passkey.confirm": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "credIdHash": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "credIdHash"
+      ],
+      "additionalProperties": false
+    },
+    "passkey.register": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "expiresAt": {
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "regId": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "url": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "regId",
+        "url",
+        "expiresAt"
+      ],
+      "additionalProperties": false
+    },
+    "passkey.revoke": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "denied": {
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "denied"
+      ],
+      "additionalProperties": false
+    },
+    "phone.setup": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "box": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "token": {
+          "type": "string",
+          "x-agentbox-audit": "drop"
+        }
+      },
+      "required": [
+        "box",
+        "token"
+      ],
+      "additionalProperties": false
+    },
+    "policy.set": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "policyDigest": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "policyDigest"
+      ],
+      "additionalProperties": false
+    },
     "remote.set": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1466,5 +1636,1618 @@
       ],
       "additionalProperties": false
     }
-  }
+  },
+  "x-agentbox-ops": {
+    "agent.add": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "agent.attach": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "agent.remove": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "agent.skills.set": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "app.deploy": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "App"
+      ],
+      "resourceFrom": "app",
+      "bound": [
+        "CAS digest",
+        "base digest",
+        "manifest hash"
+      ],
+      "sig": "if the manifest or exposure changes, or tainted",
+      "rollback": "previous image",
+      "rootd": true,
+      "quotable": true,
+      "casBinder": true,
+      "resolution": "owned"
+    },
+    "app.logs": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "App"
+      ],
+      "resourceFrom": "app",
+      "sig": "none",
+      "rollback": "n/a",
+      "taintsOutput": true,
+      "rootd": true,
+      "resolution": "owned"
+    },
+    "app.remove": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "App"
+      ],
+      "resourceFrom": "app",
+      "bound": [
+        "app ID"
+      ],
+      "sig": "always",
+      "rollback": "previous image",
+      "rootd": true,
+      "quotable": true,
+      "exact": true,
+      "resolution": "owned"
+    },
+    "app.restart": {
+      "class": "Safe",
+      "group": "Safe",
+      "resource": [
+        "App"
+      ],
+      "resourceFrom": "app",
+      "bound": [
+        "app ID"
+      ],
+      "sig": "none",
+      "rollback": "none",
+      "rootd": true,
+      "quotable": true,
+      "exact": true,
+      "resolution": "owned"
+    },
+    "app.rollback": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "App"
+      ],
+      "resourceFrom": "app",
+      "bound": [
+        "app ID",
+        "image digest"
+      ],
+      "sig": "always",
+      "rollback": "previous image",
+      "rootd": true,
+      "quotable": true,
+      "exact": true,
+      "resolution": "owned"
+    },
+    "app.start": {
+      "class": "Safe",
+      "group": "Safe",
+      "resource": [
+        "App"
+      ],
+      "resourceFrom": "app",
+      "bound": [
+        "app ID"
+      ],
+      "sig": "none",
+      "rollback": "none",
+      "rootd": true,
+      "quotable": true,
+      "exact": true,
+      "resolution": "owned"
+    },
+    "app.status": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "App"
+      ],
+      "resourceFrom": "app",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true,
+      "resolution": "owned"
+    },
+    "app.stop": {
+      "class": "Safe",
+      "group": "Safe",
+      "resource": [
+        "App"
+      ],
+      "resourceFrom": "app",
+      "bound": [
+        "app ID"
+      ],
+      "sig": "none",
+      "rollback": "none",
+      "rootd": true,
+      "quotable": true,
+      "exact": true,
+      "resolution": "owned"
+    },
+    "approver.add": {
+      "class": "admin",
+      "bound": [
+        "name",
+        "SSH public key",
+        "fingerprint"
+      ],
+      "sig": "always",
+      "rollback": "n/a",
+      "rootd": true,
+      "fields": [
+        {
+          "name": "name",
+          "from": "arg",
+          "kind": "ident"
+        },
+        {
+          "name": "sshPub",
+          "from": "arg",
+          "kind": "sshkey"
+        },
+        {
+          "name": "name",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "sshPub",
+          "from": "bound",
+          "kind": "sshkey"
+        },
+        {
+          "name": "fingerprint",
+          "from": "bound",
+          "kind": "fingerprint"
+        }
+      ],
+      "critical": [
+        "name",
+        "fingerprint"
+      ]
+    },
+    "approver.remove": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "ask.batch": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "Host"
+      ],
+      "bound": [
+        "each member's bound inputs",
+        "the member H list"
+      ],
+      "sig": "always",
+      "rollback": "per member",
+      "rootd": true
+    },
+    "ask.quote": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "Host"
+      ],
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "ask.status": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "Host"
+      ],
+      "sig": "none",
+      "rollback": "n/a",
+      "resolution": "owned"
+    },
+    "attach.rescan": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "budget.set": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "bus.agents.list": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "Host"
+      ],
+      "sig": "none",
+      "rollback": "n/a"
+    },
+    "bus.inbox.ack": {
+      "class": "coordination",
+      "group": "Coordination",
+      "resource": [
+        "Inbox"
+      ],
+      "sig": "none",
+      "rollback": "none",
+      "resolution": "owned"
+    },
+    "bus.inbox.read": {
+      "class": "read",
+      "group": "Coordination",
+      "resource": [
+        "Inbox"
+      ],
+      "sig": "none",
+      "rollback": "n/a"
+    },
+    "bus.lease.acquire": {
+      "class": "coordination",
+      "group": "Coordination",
+      "resource": [
+        "Lease"
+      ],
+      "resourceFrom": "resource",
+      "sig": "none",
+      "rollback": "none"
+    },
+    "bus.lease.heartbeat": {
+      "class": "coordination",
+      "group": "Coordination",
+      "resource": [
+        "Lease"
+      ],
+      "resourceFrom": "resource",
+      "sig": "none",
+      "rollback": "none",
+      "resolution": "owned"
+    },
+    "bus.lease.release": {
+      "class": "coordination",
+      "group": "Coordination",
+      "resource": [
+        "Lease"
+      ],
+      "resourceFrom": "resource",
+      "sig": "none",
+      "rollback": "none",
+      "resolution": "owned"
+    },
+    "bus.message.send": {
+      "class": "coordination",
+      "group": "Coordination",
+      "resource": [
+        "Inbox"
+      ],
+      "resourceFrom": "to",
+      "sig": "none",
+      "rollback": "none",
+      "freeText": [
+        "parts"
+      ]
+    },
+    "bus.task.cancel": {
+      "class": "coordination",
+      "group": "Coordination",
+      "resource": [
+        "Task"
+      ],
+      "resourceFrom": "taskId",
+      "sig": "none",
+      "rollback": "none",
+      "resolution": "shared"
+    },
+    "bus.task.claim": {
+      "class": "coordination",
+      "group": "Coordination",
+      "resource": [
+        "Task"
+      ],
+      "resourceFrom": "taskId",
+      "sig": "none",
+      "rollback": "none",
+      "rootd": true,
+      "resolution": "shared"
+    },
+    "bus.task.get": {
+      "class": "read",
+      "group": "Coordination",
+      "resource": [
+        "Task"
+      ],
+      "resourceFrom": "taskId",
+      "sig": "none",
+      "rollback": "n/a",
+      "resolution": "shared"
+    },
+    "bus.task.send": {
+      "class": "coordination",
+      "group": "Coordination",
+      "resource": [
+        "Agent"
+      ],
+      "resourceFrom": "to",
+      "sig": "none",
+      "rollback": "none",
+      "rootd": true,
+      "freeText": [
+        "message"
+      ]
+    },
+    "bus.task.update": {
+      "class": "coordination",
+      "group": "Coordination",
+      "resource": [
+        "Task"
+      ],
+      "resourceFrom": "taskId",
+      "sig": "none",
+      "rollback": "none",
+      "freeText": [
+        "message",
+        "artifacts"
+      ],
+      "resolution": "shared"
+    },
+    "cache.purge": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "disk.usage": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "Host"
+      ],
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "egress.allow": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "egress.remove": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "file.write": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "Path"
+      ],
+      "resourceFrom": "path",
+      "bound": [
+        "content hash"
+      ],
+      "sig": "if tainted",
+      "rollback": "CAS-revert",
+      "reversible": true,
+      "rootd": true,
+      "quotable": true,
+      "casBinder": true,
+      "freeText": [
+        "content"
+      ],
+      "resolution": "owned",
+      "fields": [
+        {
+          "name": "path",
+          "from": "arg",
+          "kind": "ident"
+        },
+        {
+          "name": "path",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "contentSha256",
+          "from": "bound",
+          "kind": "digest"
+        }
+      ],
+      "target": [
+        "path"
+      ]
+    },
+    "gh.issue.comment": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "Repo"
+      ],
+      "resourceFrom": "remote",
+      "bound": [
+        "body hash (op marker included)",
+        "gh_node_id"
+      ],
+      "sig": "always",
+      "rollback": "none (external)",
+      "rootd": true,
+      "quotable": true,
+      "exact": true,
+      "freeText": [
+        "body"
+      ],
+      "resolution": "owned",
+      "fields": [
+        {
+          "name": "remote",
+          "from": "arg",
+          "kind": "remote"
+        },
+        {
+          "name": "number",
+          "from": "arg",
+          "kind": "number"
+        },
+        {
+          "name": "remote",
+          "from": "bound",
+          "kind": "remote"
+        },
+        {
+          "name": "remoteUrl",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "visibility",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "ghNodeId",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "project",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "number",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "marker",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "bodySha256",
+          "from": "bound",
+          "kind": "digest"
+        }
+      ],
+      "critical": [
+        "remoteUrl",
+        "visibility",
+        "number"
+      ],
+      "target": [
+        "remote",
+        "number"
+      ]
+    },
+    "gh.issue.read": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "Host"
+      ],
+      "sig": "none",
+      "rollback": "n/a",
+      "taintsOutput": true,
+      "rootd": true,
+      "resolution": "owned"
+    },
+    "gh.pr.comment": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "Repo"
+      ],
+      "resourceFrom": "remote",
+      "bound": [
+        "body hash (op marker included)",
+        "gh_node_id"
+      ],
+      "sig": "always",
+      "rollback": "none (external)",
+      "rootd": true,
+      "batch": [
+        "push+reply"
+      ],
+      "quotable": true,
+      "exact": true,
+      "freeText": [
+        "body"
+      ],
+      "resolution": "owned",
+      "fields": [
+        {
+          "name": "remote",
+          "from": "arg",
+          "kind": "remote"
+        },
+        {
+          "name": "number",
+          "from": "arg",
+          "kind": "number"
+        },
+        {
+          "name": "remote",
+          "from": "bound",
+          "kind": "remote"
+        },
+        {
+          "name": "remoteUrl",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "visibility",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "ghNodeId",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "project",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "number",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "marker",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "bodySha256",
+          "from": "bound",
+          "kind": "digest"
+        }
+      ],
+      "critical": [
+        "remoteUrl",
+        "visibility",
+        "number"
+      ],
+      "target": [
+        "remote",
+        "number"
+      ]
+    },
+    "gh.pr.create": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "Repo"
+      ],
+      "resourceFrom": "remote",
+      "bound": [
+        "head OID",
+        "body hash (op marker included)",
+        "gh_node_id"
+      ],
+      "sig": "always",
+      "rollback": "none (external)",
+      "rootd": true,
+      "batch": [
+        "push+pr"
+      ],
+      "quotable": true,
+      "freeText": [
+        "title",
+        "body"
+      ],
+      "resolution": "owned",
+      "fields": [
+        {
+          "name": "remote",
+          "from": "arg",
+          "kind": "remote"
+        },
+        {
+          "name": "head",
+          "from": "arg",
+          "kind": "ref"
+        },
+        {
+          "name": "base",
+          "from": "arg",
+          "kind": "ident"
+        },
+        {
+          "name": "remote",
+          "from": "bound",
+          "kind": "remote"
+        },
+        {
+          "name": "remoteUrl",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "visibility",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "ghNodeId",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "project",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "ref",
+          "from": "bound",
+          "kind": "ref"
+        },
+        {
+          "name": "base",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "oid",
+          "from": "bound",
+          "kind": "oid"
+        },
+        {
+          "name": "marker",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "bodySha256",
+          "from": "bound",
+          "kind": "digest"
+        }
+      ],
+      "critical": [
+        "remoteUrl",
+        "visibility",
+        "ref",
+        "base",
+        "oid"
+      ],
+      "target": [
+        "remote",
+        "head",
+        "base"
+      ]
+    },
+    "gh.pr.read": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "Host"
+      ],
+      "sig": "none",
+      "rollback": "n/a",
+      "taintsOutput": true,
+      "rootd": true,
+      "resolution": "owned"
+    },
+    "go.private.set": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "memory.forget": {
+      "class": "agentboxd",
+      "group": "SideEffect",
+      "resource": [
+        "MemoryScope"
+      ],
+      "resourceFrom": "factId",
+      "bound": [
+        "fact ID"
+      ],
+      "sig": "if tainted",
+      "rollback": "logical",
+      "reversible": true,
+      "workspaceBindable": true,
+      "quotable": true,
+      "exact": true,
+      "resolution": "owned"
+    },
+    "memory.purge": {
+      "class": "admin",
+      "bound": [
+        "fact ID",
+        "body hash"
+      ],
+      "sig": "always",
+      "rollback": "none",
+      "rootd": true
+    },
+    "memory.read": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "MemoryScope"
+      ],
+      "resourceFrom": "scope",
+      "sig": "none",
+      "rollback": "n/a",
+      "freeText": [
+        "query"
+      ]
+    },
+    "memory.review": {
+      "class": "admin",
+      "bound": [
+        "fact ID",
+        "body hash"
+      ],
+      "sig": "always",
+      "rollback": "none",
+      "rootd": true
+    },
+    "memory.write": {
+      "class": "agentboxd",
+      "group": "SideEffect",
+      "resource": [
+        "MemoryScope"
+      ],
+      "resourceFrom": "scope",
+      "bound": [
+        "body hash"
+      ],
+      "sig": "if tainted",
+      "rollback": "logical",
+      "reversible": true,
+      "workspaceBindable": true,
+      "quotable": true,
+      "exact": true,
+      "freeText": [
+        "title",
+        "body"
+      ]
+    },
+    "net.allow_domain": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "Domain"
+      ],
+      "resourceFrom": "host",
+      "bound": [
+        "host:port",
+        "agent",
+        "the workspace credential count"
+      ],
+      "sig": "always",
+      "rollback": "none",
+      "rootd": true,
+      "quotable": true,
+      "exact": true,
+      "freeText": [
+        "reason"
+      ],
+      "fields": [
+        {
+          "name": "host",
+          "from": "arg",
+          "kind": "host"
+        },
+        {
+          "name": "port",
+          "from": "arg",
+          "kind": "port"
+        },
+        {
+          "name": "host",
+          "from": "bound",
+          "kind": "host"
+        },
+        {
+          "name": "port",
+          "from": "bound",
+          "kind": "port"
+        },
+        {
+          "name": "agent",
+          "from": "bound",
+          "kind": "agent"
+        },
+        {
+          "name": "secrets",
+          "from": "bound",
+          "kind": "count"
+        }
+      ],
+      "critical": [
+        "host",
+        "port",
+        "agent",
+        "secrets"
+      ],
+      "target": [
+        "host",
+        "port"
+      ]
+    },
+    "op.resolve": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "os.generations": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "Host"
+      ],
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "os.pkg.install": {
+      "class": "os",
+      "group": "SideEffect",
+      "resource": [
+        "Package"
+      ],
+      "resourceFrom": "packages",
+      "bound": [
+        "closure + .deb hashes",
+        "base gen",
+        "dpkg-status hash",
+        "end state"
+      ],
+      "sig": "always",
+      "rollback": "full OS",
+      "rootd": true,
+      "quotable": true,
+      "casBinder": true
+    },
+    "os.pkg.remove": {
+      "class": "os",
+      "group": "SideEffect",
+      "resource": [
+        "Package"
+      ],
+      "resourceFrom": "packages",
+      "bound": [
+        "closure + .deb hashes",
+        "base gen",
+        "dpkg-status hash",
+        "end state"
+      ],
+      "sig": "always",
+      "rollback": "full OS",
+      "rootd": true,
+      "quotable": true,
+      "casBinder": true
+    },
+    "os.rollback": {
+      "class": "os",
+      "group": "SideEffect",
+      "resource": [
+        "Generation"
+      ],
+      "resourceFrom": "gen",
+      "bound": [
+        "gen ID"
+      ],
+      "sig": "always",
+      "rollback": "full OS",
+      "rootd": true,
+      "quotable": true,
+      "exact": true
+    },
+    "os.unit.disable": {
+      "class": "os",
+      "group": "SideEffect",
+      "resource": [
+        "Unit"
+      ],
+      "resourceFrom": "unit",
+      "bound": [
+        "unit name"
+      ],
+      "sig": "always",
+      "rollback": "full OS",
+      "rootd": true,
+      "quotable": true,
+      "exact": true
+    },
+    "os.unit.enable": {
+      "class": "os",
+      "group": "SideEffect",
+      "resource": [
+        "Unit"
+      ],
+      "resourceFrom": "unit",
+      "bound": [
+        "unit name"
+      ],
+      "sig": "always",
+      "rollback": "full OS",
+      "rootd": true,
+      "quotable": true,
+      "exact": true
+    },
+    "os.update": {
+      "class": "os",
+      "group": "SideEffect",
+      "human": true,
+      "resource": [
+        "Host"
+      ],
+      "bound": [
+        "closure + .deb hashes",
+        "base",
+        "updatePolicyDigest"
+      ],
+      "sig": "unless the closure is inside the signed update.policy delta",
+      "rollback": "full OS",
+      "rootd": true,
+      "casBinder": true
+    },
+    "passkey.confirm": {
+      "class": "admin",
+      "bound": [
+        "regId",
+        "credIdHash",
+        "coseKeyHash",
+        "createdAt",
+        "aaguid"
+      ],
+      "sig": "always",
+      "rollback": "n/a",
+      "rootd": true,
+      "fields": [
+        {
+          "name": "regId",
+          "from": "arg",
+          "kind": "ident"
+        },
+        {
+          "name": "regId",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "credIdHash",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "coseKeyHash",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "createdAt",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "aaguid",
+          "from": "bound",
+          "kind": "ident"
+        }
+      ],
+      "critical": [
+        "regId",
+        "credIdHash",
+        "aaguid"
+      ]
+    },
+    "passkey.register": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "passkey.revoke": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "pending.deny": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "phone.setup": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "pkg.search": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "Host"
+      ],
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true,
+      "freeText": [
+        "query"
+      ]
+    },
+    "policy.set": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "procedural.set": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true,
+      "freeText": [
+        "body"
+      ]
+    },
+    "push.policy.set": {
+      "class": "admin",
+      "bound": [
+        "remote ID",
+        "owner",
+        "remote_url",
+        "gh_node_id",
+        "visibility",
+        "policy"
+      ],
+      "sig": "to set allow; off is unsigned",
+      "rollback": "n/a",
+      "rootd": true,
+      "fields": [
+        {
+          "name": "remote",
+          "from": "arg",
+          "kind": "remote"
+        },
+        {
+          "name": "policy",
+          "from": "arg",
+          "kind": "ident"
+        },
+        {
+          "name": "remoteId",
+          "from": "bound",
+          "kind": "remote"
+        },
+        {
+          "name": "owner",
+          "from": "bound",
+          "kind": "agent"
+        },
+        {
+          "name": "remoteUrl",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "ghNodeId",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "visibility",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "policy",
+          "from": "bound",
+          "kind": "ident"
+        }
+      ],
+      "critical": [
+        "remoteId",
+        "remoteUrl",
+        "visibility",
+        "policy"
+      ]
+    },
+    "remote.set": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "repo.create": {
+      "class": "Safe",
+      "group": "Safe",
+      "resource": [
+        "Host",
+        "Repo"
+      ],
+      "sig": "none",
+      "rollback": "none",
+      "rootd": true,
+      "quotable": true,
+      "exact": true,
+      "fields": [
+        {
+          "name": "name",
+          "from": "arg",
+          "kind": "ident"
+        },
+        {
+          "name": "agent",
+          "from": "bound",
+          "kind": "agent"
+        },
+        {
+          "name": "project",
+          "from": "bound",
+          "kind": "ident"
+        }
+      ],
+      "critical": [
+        "agent",
+        "project"
+      ],
+      "target": [
+        "name"
+      ]
+    },
+    "repo.merge": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "Repo"
+      ],
+      "resourceFrom": "p",
+      "bound": [
+        "source and target OIDs"
+      ],
+      "sig": "always",
+      "rollback": "revert commit",
+      "rootd": true,
+      "quotable": true,
+      "resolution": "owned",
+      "fields": [
+        {
+          "name": "p",
+          "from": "arg",
+          "kind": "ident"
+        },
+        {
+          "name": "srcOid",
+          "from": "arg",
+          "kind": "oid"
+        },
+        {
+          "name": "dstOid",
+          "from": "arg",
+          "kind": "oid"
+        },
+        {
+          "name": "project",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "srcOid",
+          "from": "bound",
+          "kind": "oid"
+        },
+        {
+          "name": "dstOid",
+          "from": "bound",
+          "kind": "oid",
+          "opt": true
+        }
+      ],
+      "critical": [
+        "project",
+        "srcOid",
+        "dstOid"
+      ],
+      "target": [
+        "p"
+      ]
+    },
+    "repo.push": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "Repo"
+      ],
+      "resourceFrom": "remote",
+      "bound": [
+        "OID",
+        "remote_url",
+        "gh_node_id"
+      ],
+      "sig": "unless a standing push policy covers a private remote and the task is clean",
+      "rollback": "none",
+      "rootd": true,
+      "batch": [
+        "push+pr",
+        "push+reply"
+      ],
+      "quotable": true,
+      "resolution": "owned",
+      "fields": [
+        {
+          "name": "remote",
+          "from": "arg",
+          "kind": "remote"
+        },
+        {
+          "name": "ref",
+          "from": "arg",
+          "kind": "ref"
+        },
+        {
+          "name": "oid",
+          "from": "arg",
+          "kind": "oid"
+        },
+        {
+          "name": "remote",
+          "from": "bound",
+          "kind": "remote"
+        },
+        {
+          "name": "remoteUrl",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "visibility",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "ghNodeId",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "project",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "ref",
+          "from": "bound",
+          "kind": "ref"
+        },
+        {
+          "name": "oid",
+          "from": "bound",
+          "kind": "oid"
+        }
+      ],
+      "critical": [
+        "remoteUrl",
+        "visibility",
+        "ref",
+        "oid"
+      ],
+      "target": [
+        "remote",
+        "ref"
+      ]
+    },
+    "secret.set": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "system.info": {
+      "class": "read",
+      "group": "Read",
+      "resource": [
+        "Host"
+      ],
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "taint.clear": {
+      "class": "admin",
+      "bound": [
+        "contentId",
+        "the subject's taint epoch",
+        "for workspace: the dependency report's SHA-256 and its high-risk count"
+      ],
+      "sig": "always",
+      "rollback": "none",
+      "rootd": true
+    },
+    "update.policy.set": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "workbench.add_package": {
+      "class": "os",
+      "group": "SideEffect",
+      "resource": [
+        "Package"
+      ],
+      "resourceFrom": "package",
+      "bound": [
+        "closure + .deb hashes",
+        "base gen"
+      ],
+      "sig": "always",
+      "rollback": "full OS",
+      "rootd": true,
+      "quotable": true,
+      "casBinder": true
+    },
+    "workspace.restore": {
+      "class": "live",
+      "group": "SideEffect",
+      "resource": [
+        "WorkspaceSnap"
+      ],
+      "resourceFrom": "id",
+      "bound": [
+        "snapshot ID",
+        "snapshot taint",
+        "tree digest",
+        "diff digest vs current"
+      ],
+      "sig": "always",
+      "rollback": "workspace",
+      "reversible": true,
+      "rootd": true,
+      "quotable": true,
+      "resolution": "owned",
+      "fields": [
+        {
+          "name": "id",
+          "from": "arg",
+          "kind": "snapshot"
+        },
+        {
+          "name": "agent",
+          "from": "bound",
+          "kind": "agent"
+        },
+        {
+          "name": "createdBy",
+          "from": "bound",
+          "kind": "task"
+        },
+        {
+          "name": "kind",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "snapshotTaint",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "afterTaint",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "preRestore",
+          "from": "bound",
+          "kind": "snapshot"
+        },
+        {
+          "name": "treeDigest",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "currentDigest",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "controlPaths",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "deletes",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "adds",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "changes",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "diff",
+          "from": "bound",
+          "kind": "text"
+        }
+      ],
+      "critical": [
+        "id",
+        "afterTaint",
+        "controlPaths",
+        "deletes"
+      ]
+    },
+    "workspace.snapshot": {
+      "class": "Safe",
+      "group": "Safe",
+      "resource": [
+        "Host",
+        "Repo"
+      ],
+      "sig": "none",
+      "rollback": "none",
+      "rootd": true,
+      "quotable": true,
+      "exact": true
+    }
+  },
+  "x-agentbox-kinds": {
+    "agent": {
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "type": "string"
+    },
+    "count": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "fingerprint": {
+      "description": "unpadded strict base64 of a 32-byte SHA-256",
+      "pattern": "^SHA256:[A-Za-z0-9+/]{43}$",
+      "type": "string"
+    },
+    "host": {
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "type": "string"
+    },
+    "hostport": {
+      "description": "host:port, the port 1 to 65535",
+      "maxLength": 259,
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?:[1-9][0-9]{0,4}$",
+      "type": "string"
+    },
+    "ident": {
+      "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+      "type": "string"
+    },
+    "number": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "oid": {
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+      "type": "string"
+    },
+    "port": {
+      "maximum": 65535,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "ref": {
+      "description": "no '..' or '//', and no trailing '/', '.' or '.lock'",
+      "pattern": "^refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$",
+      "type": "string"
+    },
+    "remote": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "type": "string"
+    },
+    "snapshot": {
+      "pattern": "^snap_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "type": "string"
+    },
+    "sshkey": {
+      "description": "strict base64 of at most 512 bytes",
+      "pattern": "^(ssh-ed25519|sk-ssh-ed25519@openssh\\.com) [A-Za-z0-9+/]{4,684}={0,2}$",
+      "type": "string"
+    },
+    "task": {
+      "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "type": "string"
+    },
+    "text": {
+      "additionalProperties": false,
+      "properties": {
+        "len": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256",
+        "len"
+      ],
+      "type": "object"
+    }
+  },
+  "x-agentbox-deputy-hosts": [
+    "proxy.golang.org",
+    "sum.golang.org"
+  ]
 }

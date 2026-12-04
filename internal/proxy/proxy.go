@@ -262,7 +262,7 @@ func (s *Server) Busy(task string, c net.Conn, limit int64) {
 
 // deputy is EGRESS_NOT_ALLOWLISTED's what: a deputy host gets next human, since only a human adds one (§6.2).
 func deputy(e resolve.Entry) string {
-	if slices.Contains(resolve.DeputyHosts, e.Host) {
+	if slices.Contains(ops.DeputyHosts, e.Host) {
 		return "deputy_host"
 	}
 	return ""

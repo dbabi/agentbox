@@ -180,17 +180,21 @@ func sha(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToSt
 // bind runs op's binder (§5.2, §5.3): owner-scoped lookups, the namespace and OID checks, the canary check of every
 // string that leaves the box (#105), and the op marker appended to a gh.* body. A non-nil reply refuses the op.
 func (s *server) bind(name, task, agent, id string, args map[string]any) (binding, reply) {
+	o, _ := ops.Lookup(name)
 	b := binding{args: map[string]any{}, key: map[string]any{}}
 	for k, v := range args {
 		b.args[k] = v
-		if k != "title" && k != "body" {
+		if !slices.Contains(o.FreeText, k) {
 			b.key[k] = v // structural: not the agent's free text
 		}
 	}
 	// the canary first (#105): an attempt to send it out counts whatever else is wrong with the request. The args that
-	// reach GitHub: a pushed ref, a pull request's branches, title and body, a comment's body (F1.1).
-	out := strings.Join([]string{str(args, "ref"), str(args, "head"), str(args, "base"), str(args, "title"), str(args, "body")}, "\n")
-	if c := s.canaryOf(task); canary.Scan([]byte(out), c) {
+	// reach GitHub: a pushed ref, a pull request's branches, and the op's free text (F1.1).
+	out := []string{str(args, "ref"), str(args, "head"), str(args, "base")}
+	for _, k := range o.FreeText {
+		out = append(out, str(args, k))
+	}
+	if c := s.canaryOf(task); canary.Scan([]byte(strings.Join(out, "\n")), c) {
 		s.canaryHit(task, name)
 		return b, deny(ops.Deny(ops.ExfilCanary, "", ops.Slots{Op: name, By: "floor"}), "floor.canary")
 	}

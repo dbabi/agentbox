@@ -4,15 +4,19 @@ package ops
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // The generated files rootd and agentboxd check, in the release's gen/ dir.
@@ -102,6 +106,16 @@ func Validate(reg []Op) error {
 		}
 		if o.WorkspaceBindable && (o.Rollback != CovLogical || o.Rootd || o.Group != GSideEffect) {
 			bad(o, "workspaceBindable needs logical rollback, agentboxd alone executing it and no remote effect (§5.1)")
+		}
+		if o.AgentCallable() || o.Sig != SigNone {
+			for _, f := range o.Args {
+				if f.Audit == Drop {
+					bad(o, "drop-class arg %s: P and H keep every arg of an op an agent may submit or a human signs (§5.2, §9)", f.Name)
+				}
+			}
+		}
+		for _, p := range validateTemplate(o) {
+			bad(o, "%s", p)
 		}
 		for _, fs := range [][]Field{o.Args, o.Out} {
 			seen := map[string]bool{}
@@ -223,12 +237,21 @@ func schemas(reg []Op) []byte {
 		Comment string            `json:"$comment"`
 		Args    map[string]schema `json:"args"`
 		Outputs map[string]schema `json:"outputs"`
-	}{header + " ARCHITECTURE.md §5.1, §9: x-agentbox-audit is the field's audit class.", map[string]schema{}, map[string]schema{}}
+		Ops     map[string]Op     `json:"x-agentbox-ops"`
+		Kinds   map[Kind]js       `json:"x-agentbox-kinds"`
+		Deputy  []string          `json:"x-agentbox-deputy-hosts"`
+	}{header + " ARCHITECTURE.md §5.1, §5.4, §9: x-agentbox-audit is the field's audit class, x-agentbox-ops every op's other registry " +
+		"fields (its free text, resolution and approval template among them), x-agentbox-kinds the template field grammars, and " +
+		"x-agentbox-deputy-hosts the registry's deputyHosts.", map[string]schema{}, map[string]schema{}, map[string]Op{}, map[Kind]js{}, DeputyHosts}
 	for _, o := range reg {
 		doc.Args[o.Name] = objSchema(o.Args, true)
 		if len(o.Out) > 0 {
 			doc.Outputs[o.Name] = objSchema(o.Out, true)
 		}
+		doc.Ops[o.Name] = o
+	}
+	for k, d := range kinds {
+		doc.Kinds[k] = d.schema
 	}
 	return marshal(doc)
 }
@@ -291,11 +314,15 @@ func fieldList(fs []Field) string {
 	return strings.Join(s, ", ")
 }
 
-func docs(reg []Op) []byte {
+// cell escapes a markdown table cell's pipes.
+func cell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
+
+func docs(reg []Op, digest string) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "<!-- %s -->\n# Op registry\n\nEvery op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9).\n\n", header)
-	b.WriteString("| Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	fmt.Fprintf(&b, "Registry digest: `%s`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).\n\n", digest)
+	b.WriteString("| Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, o := range sorted(reg) {
 		g, res, bound := string(o.Group), strings.Join(o.Resource, ", "), strings.Join(o.Bound, "; ")
 		if g == "" {
@@ -322,17 +349,77 @@ func docs(reg []Op) []byte {
 				ask = append(ask, f.name)
 			}
 		}
-		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", o.Name, o.Class, g, res, fieldList(o.Args),
-			fieldList(o.Out), o.Sig, bound, o.Rollback, yes(o.Reversible), yes(o.TaintsOutput), yes(o.WorkspaceBindable), yes(o.Rootd), strings.Join(ask, "; "))
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", o.Name, o.Class, g, res, fieldList(o.Args),
+			fieldList(o.Out), o.Sig, bound, o.Rollback, yes(o.Reversible), yes(o.TaintsOutput), yes(o.WorkspaceBindable), yes(o.Rootd), strings.Join(ask, "; "),
+			strings.Join(o.FreeText, ", "), o.Resolution)
 	}
+	b.WriteString("\n## Approval templates\n\nEach op a human can approve: the template's lines in order, `a` an arg and `b` a bound input, each with its kind; the footer, which repeats the named fields (the bound one where an arg has the same name); and the target, the args two related asks share (§5.4). Every arg that is not free text and every bound key has a line.\n\n")
+	b.WriteString("| Op | Fields | Footer | Target |\n|---|---|---|---|\n")
+	for _, o := range sorted(reg) {
+		if len(o.Fields) == 0 {
+			continue
+		}
+		var fs []string
+		for _, f := range o.Fields {
+			k := string(f.Kind)
+			if f.Opt {
+				k += ", optional"
+			}
+			fs = append(fs, fmt.Sprintf("%s %s (%s)", f.From[:1], f.Name, k))
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", o.Name, strings.Join(fs, ", "), strings.Join(o.Critical, ", "), strings.Join(o.Target, ", "))
+	}
+	b.WriteString("\n## Kinds\n\nThe grammar each template field's value passes before a human sees it. An optional field may be empty, and renders as `none`.\n\n")
+	b.WriteString("| Kind | Grammar |\n|---|---|\n")
+	for _, k := range slices.Sorted(maps.Keys(kinds)) {
+		sc := kinds[k].schema
+		g := ""
+		switch {
+		case sc["pattern"] != nil:
+			g = "`" + cell(sc["pattern"].(string)) + "`"
+		case sc["type"] == "integer":
+			g = fmt.Sprintf("an integer from %d to %d", sc["minimum"], sc["maximum"])
+		default:
+			g = "`{sha256, len}`: 64 lowercase hex and an integer from 0 to " + fmt.Sprint(MaxSafe)
+		}
+		if d, ok := sc["description"].(string); ok {
+			g += "; " + d
+		}
+		fmt.Fprintf(&b, "| `%s` | %s |\n", k, g)
+	}
+	fmt.Fprintf(&b, "\nDeputy hosts (`deputyHosts`, §5.3): %s.\n", "`"+strings.Join(DeputyHosts, "`, `")+"`")
 	return b.Bytes()
 }
 
+// shipped is every file a release ships in gen/, as reg generates them.
+func shipped(reg []Op) map[string][]byte {
+	return map[string][]byte{CedarFile: cedar(reg), SchemaFile: schemas(reg), MCPFile: mcp(reg), DenialFile: denialSchema(reg, CodeTable),
+		DenyFile: denySchema(reg, CodeTable), AskFile: askSchema(reg)}
+}
+
+// digestOf is the hex SHA-256 over each Shipped file in gen as its name, NUL, its bytes and NUL.
+func digestOf(gen map[string][]byte) string {
+	h := sha256.New()
+	for _, f := range Shipped {
+		h.Write([]byte(f))
+		h.Write([]byte{0})
+		h.Write(gen[f])
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Digest is this binary's registry digest (§5.4): digestOf the shipped files its Registry generates, in memory.
+// pending.get carries rootd's, and the laptop CLI refuses to sign when its own differs, so every registry edit (the
+// shipped files carry every op field) makes an older CLI refuse, by design.
+var Digest = sync.OnceValue(func() string { return digestOf(shipped(Registry)) })
+
 // Generate returns every generated file, keyed by its name in gen/; a name with a slash is repo-relative.
 func Generate(reg []Op) map[string][]byte {
-	return map[string][]byte{CedarFile: cedar(reg), SchemaFile: schemas(reg), MCPFile: mcp(reg), DocsFile: docs(reg),
-		DenialFile: denialSchema(reg, CodeTable), DenyFile: denySchema(reg, CodeTable), AskFile: askSchema(reg),
-		GoldenFile: golden(CodeTable), CodesGoFile: codesGo(CodeTable), DenialDocFile: denialDocs(CodeTable)}
+	gen := shipped(reg)
+	gen[DocsFile], gen[GoldenFile], gen[CodesGoFile], gen[DenialDocFile] = docs(reg, digestOf(gen)), golden(CodeTable), codesGo(CodeTable),
+		denialDocs(CodeTable)
+	return gen
 }
 
 var reAction = regexp.MustCompile(`(?m)^  action "([^"]+)"`)

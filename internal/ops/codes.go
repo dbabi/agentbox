@@ -134,7 +134,7 @@ var CodeTable = []CodeDef{
 			"header_bytes": rfix, "header_timeout": rretry, "read_timeout": rretry, "connections": rretry},
 		Admin: "agentbox budget set", AfterMs: 1000,
 		Note: "broker admission (#115): `body_bytes` and `decoded_bytes` (413), `header_bytes` (431), `header_timeout` and `read_timeout` (408), `connections` (429) per task"},
-	{Name: "BUS_REFUSED", Next: Stop, By: []string{"gate"}, HTTP: 409, Msg: "{op} is refused by a bus limit.",
+	{Name: "BUS_REFUSED", Next: Stop, By: []string{"gate", "cedar"}, HTTP: 409, Msg: "{op} is refused by a bus limit.", // cedar: hop-limit (§7)
 		Whats: ws(Stop, "hop", "children", "cycle", "deadline", "parent_ended", "not_cancelable"), Slots: []string{slotWhat}, Remedy: rnone},
 	{Name: "LEASE_HELD", Next: Retry, By: []string{"gate"}, HTTP: 409, Msg: "The lease is held; retry after {afterMs} ms.",
 		Slots: []string{slotAfterMs}, Remedy: rretry, AfterMs: 30000, Note: "`afterMs` 30000; never names the holder"},
@@ -152,10 +152,10 @@ var CodeTable = []CodeDef{
 		WhatRemedy: map[string][]RemedyKind{"task_open": {RemPoll}}, Admin: "agentbox budget set", AfterMs: 30000},
 	{Name: "STALE", Next: Human, By: floorOnly, HTTP: 409, Msg: "{op} is stale: what it was bound to has changed.",
 		Whats: cat(ws(Fix, "ref_moved", "cas_changed", "stale_base"), ws(Ask, "policy_changed", "signer_revoked", "approval_expired"),
-			[]What{w("taint_moved", Wait), w("remote_changed", Human)}),
+			[]What{w("taint_moved", Wait), w("remote_changed", Human), w("secrets_changed", Ask)}), // secrets_changed: net.allow_domain's scan count
 		Slots: []string{slotWhat, slotPending}, Remedy: rhuman,
 		WhatRemedy: map[string][]RemedyKind{"ref_moved": rfix, "cas_changed": rfix, "stale_base": rfix, "policy_changed": rop,
-			"signer_revoked": rop, "approval_expired": rop, "taint_moved": {RemPoll}},
+			"signer_revoked": rop, "approval_expired": rop, "taint_moved": {RemPoll}, "secrets_changed": rop},
 		Admin: "agentbox task show", AfterMs: 30000},
 	{Name: "BUSY", Next: Retry, By: floorOnly, HTTP: 503, Msg: "The box is busy; retry after {afterMs} ms.", Slots: []string{slotAfterMs},
 		Remedy: rretry, AfterMs: 60000, Note: "OS lock, box CAS-binding cap, disk reserve, box daemon-ask pool; no sub-reason"},

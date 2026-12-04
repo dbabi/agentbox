@@ -453,7 +453,7 @@ func rebuild(c Code, d Denial) Denial {
 }
 
 // SubjectFrom takes the subject from a request's own args: only keep-class structural fields, by name (§5.6 leak rule
-// 1). Free-text, hash- and drop-class args never reach it.
+// 1). The op's free text and its hash- and drop-class args never reach it.
 func SubjectFrom(op string, args map[string]json.RawMessage) Subject {
 	o, ok := opDef(op)
 	if !ok {
@@ -462,7 +462,7 @@ func SubjectFrom(op string, args map[string]json.RawMessage) Subject {
 	var s Subject
 	for _, f := range o.Args {
 		raw, ok := args[f.Name]
-		if !ok || f.Audit != Keep {
+		if !ok || f.Audit != Keep || slices.Contains(o.FreeText, f.Name) {
 			continue
 		}
 		var v string

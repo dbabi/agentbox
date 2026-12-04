@@ -18,6 +18,7 @@ import (
 
 	"agentbox/internal/dial"
 	"agentbox/internal/git"
+	"agentbox/internal/ops"
 )
 
 // cmdGit is agentbox-git.service (ARCHITECTURE.md §2, §6.3): svc-git.sock comes from its .socket unit, the GitHub
@@ -245,7 +246,8 @@ func showPending(id string) error {
 		fmt.Printf("result %s\n", printable(string(p.Result)))
 	}
 	fmt.Println("untrusted text:")
-	for _, k := range []string{"title", "body"} {
+	o, _ := ops.Lookup(p.Op.Name)
+	for _, k := range o.FreeText {
 		v, ok := p.Op.Args[k].(string)
 		if !ok {
 			continue

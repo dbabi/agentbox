@@ -51,11 +51,21 @@ func TestGoldenSets(t *testing.T) {
 			"bus.agents.list bus.inbox.ack bus.inbox.read bus.lease.acquire bus.lease.heartbeat bus.lease.release bus.message.send " +
 				"bus.task.cancel bus.task.claim bus.task.get bus.task.send bus.task.update memory.forget memory.purge memory.read memory.review memory.write"},
 		{"not Cedar-gated", func(o Op) bool { return o.Group == "" },
-			"agent.add agent.attach agent.remove agent.skills.set approver.add approver.remove attach.rescan budget.set cache.purge go.private.set memory.purge " +
-				"memory.review op.resolve passkey.confirm passkey.register passkey.revoke pending.deny policy.set procedural.set push.policy.set " +
-				"remote.set secret.set taint.clear update.policy.set"},
+			"agent.add agent.attach agent.remove agent.skills.set approver.add approver.remove attach.rescan budget.set cache.purge egress.allow " +
+				"egress.remove go.private.set memory.purge memory.review op.resolve passkey.confirm passkey.register passkey.revoke pending.deny " +
+				"phone.setup policy.set procedural.set push.policy.set remote.set secret.set taint.clear update.policy.set"},
 		{"signed admin ops (§5.3 admin trust)", func(o Op) bool { return o.Class == Admin && o.Sig != SigNone && len(o.Bound) > 0 },
-			"memory.purge memory.review passkey.confirm taint.clear"},
+			"approver.add memory.purge memory.review passkey.confirm push.policy.set taint.clear"},
+		{"signed only to set allow", func(o Op) bool { return o.Sig == SigAllow }, "push.policy.set"},
+		{"shared resolution", func(o Op) bool { return o.Resolution == Shared }, "bus.task.cancel bus.task.claim bus.task.get bus.task.update"},
+		{"owned resolution", func(o Op) bool { return o.Resolution == Owned },
+			"app.deploy app.logs app.remove app.restart app.rollback app.start app.status app.stop ask.status bus.inbox.ack bus.lease.heartbeat " +
+				"bus.lease.release file.write gh.issue.comment gh.issue.read gh.pr.comment gh.pr.create gh.pr.read memory.forget repo.merge repo.push " +
+				"workspace.restore"},
+		// every op with an effect in this release, repo.create's included (a Cedar Ask on it is signable)
+		{"approval templates", func(o Op) bool { return len(o.Fields) > 0 },
+			"approver.add file.write gh.issue.comment gh.pr.comment gh.pr.create net.allow_domain passkey.confirm push.policy.set repo.create " +
+				"repo.merge repo.push workspace.restore"},
 		{"signed unless inside the update delta", func(o Op) bool { return o.Sig == SigDelta }, "os.update"},
 		{"Cedar but no MCP tool", func(o Op) bool { return o.Group != "" && !slices.Contains(names(mcpOps(Registry)), o.Name) }, "os.update"},
 		{"remote writes", func(o Op) bool { return o.Rollback == CovExternal || o.Name == "repo.push" }, "gh.issue.comment gh.pr.comment gh.pr.create repo.push"},
@@ -91,7 +101,8 @@ func TestAuditClasses(t *testing.T) {
 		}
 	}
 	want := "app.logs.out.log=hash ask.batch.ops=members ask.quote.ops=members file.write.content=hash gh.issue.comment.body=hash gh.issue.read.out.issue=hash gh.pr.comment.body=hash gh.pr.create.title=hash " +
-		"gh.pr.create.body=hash gh.pr.read.out.pr=hash memory.write.title=hash memory.write.body=hash secret.set.value=drop"
+		"gh.pr.create.body=hash gh.pr.read.out.pr=hash memory.write.title=hash memory.write.body=hash phone.setup.out.token=drop policy.set.policy=hash " +
+		"secret.set.value=drop"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("non-keep fields:\n got %s\nwant %s", g, want)
 	}
@@ -199,13 +210,17 @@ func TestCheckRefuses(t *testing.T) {
 		"action renamed":      {tamper: rewrite(CedarFile, `"bus.task.send"`, `"task.delegate"`), want: "missing bus.task.send, extra task.delegate"},
 		"schema renamed":      {tamper: rewrite(SchemaFile, `"memory.write": {`, `"memory.propose": {`), want: "missing memory.write, extra memory.propose"},
 		"audit class changed": {tamper: rewrite(SchemaFile, `"x-agentbox-audit": "drop"`, `"x-agentbox-audit": "keep"`), want: "differs"},
-		"tool renamed":        {tamper: rewrite(MCPFile, `"name": "ask.quote"`, `"name": "ask.quot"`), want: "missing ask.quote, extra ask.quot"},
-		"tool duplicated":     {tamper: rewrite(MCPFile, `"name": "ask.quote"`, `"name": "ask.status"`), want: "missing ask.quote"},
-		"bad JSON":            {tamper: func(d string) { os.WriteFile(filepath.Join(d, MCPFile), []byte("{"), 0o644) }, want: "unexpected end"},
-		"file missing":        {tamper: func(d string) { os.Remove(filepath.Join(d, SchemaFile)) }, want: "no such file"},
-		"extra file":          {tamper: func(d string) { os.WriteFile(filepath.Join(d, "x.json"), nil, 0o644) }, want: "not a generated file"},
-		"registry has more":   {reg: append(slices.Clone(Registry), admin("extra.op", SigNone)), want: "missing extra.op"},
-		"registry invalid":    {reg: edit("repo.push", func(o *Op) { o.Reversible = true }), want: "reversible"},
+		// #341: the template, free text and resolution the laptop renders and the floor resolves by are shipped too
+		"x-agentbox-ops resolution": {tamper: rewrite(SchemaFile, `"resolution": "owned"`, `"resolution": "shared"`), want: "ops.schema.json differs"},
+		"x-agentbox-ops kind":       {tamper: rewrite(SchemaFile, `"kind": "sshkey"`, `"kind": "ident"`), want: "ops.schema.json differs"},
+		"x-agentbox-kinds pattern":  {tamper: rewrite(SchemaFile, `"pattern": "^[a-z][a-z0-9-]{0,31}$"`, `"pattern": "^.*$"`), want: "ops.schema.json differs"},
+		"tool renamed":              {tamper: rewrite(MCPFile, `"name": "ask.quote"`, `"name": "ask.quot"`), want: "missing ask.quote, extra ask.quot"},
+		"tool duplicated":           {tamper: rewrite(MCPFile, `"name": "ask.quote"`, `"name": "ask.status"`), want: "missing ask.quote"},
+		"bad JSON":                  {tamper: func(d string) { os.WriteFile(filepath.Join(d, MCPFile), []byte("{"), 0o644) }, want: "unexpected end"},
+		"file missing":              {tamper: func(d string) { os.Remove(filepath.Join(d, SchemaFile)) }, want: "no such file"},
+		"extra file":                {tamper: func(d string) { os.WriteFile(filepath.Join(d, "x.json"), nil, 0o644) }, want: "not a generated file"},
+		"registry has more":         {reg: append(slices.Clone(Registry), admin("extra.op", SigNone)), want: "missing extra.op"},
+		"registry invalid":          {reg: edit("repo.push", func(o *Op) { o.Reversible = true }), want: "reversible"},
 	} {
 		d := copyGen(t)
 		if c.tamper != nil {
