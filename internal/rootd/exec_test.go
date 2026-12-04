@@ -1,13 +1,16 @@
 package rootd
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
 
@@ -19,6 +22,16 @@ func (p plainSeal) Create(seg uint64) error {
 }
 func (plainSeal) Seal(uint64, string) error { return nil }
 
+// register registers task as live for agent with chain, as task.start does.
+func register(t *testing.T, db *sql.DB, task, agent string, chain ...string) {
+	t.Helper()
+	c, _ := json.Marshal(chain)
+	if _, err := db.Exec(`INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, started_at, asks_budget)
+		VALUES(?,?,70001,?,'admin:x',?,?,?,3)`, task, agent, string(c), ids.New(ids.Trace), time.Now().Add(time.Hour).UnixMilli(), time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // rootd's executor against the real auditd: INTENT (classes applied) is ACKed before the effect; an INTENT that
 // carries an unhashed body is NACKed by the sink and the effect never runs; a request that fails its schema writes
 // nothing at all.
@@ -29,8 +42,14 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
+	db, err := OpenDB(filepath.Join(dir, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	register(t, db, "T1", "claude", "human:boxadmin", "agent:claude")
 	ran := 0
-	s := &server{cfg: Config{Effects: map[string]Effect{"file.write": func(string, map[string]any) (map[string]any, error) {
+	s := &server{db: db, cfg: Config{Effects: map[string]Effect{"file.write": func(string, map[string]any) (map[string]any, error) {
 		ran++
 		return nil, nil
 	}}}, audit: func(r map[string]any) error {
@@ -41,8 +60,7 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		return nil
 	}}
 	seg := func() string { b, _ := os.ReadFile(filepath.Join(dir, audit.SegName(1))); return string(b) }
-	req := request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Chain: []string{"human:boxadmin", "agent:claude"},
-		Args: json.RawMessage(`{"path":"/srv/a/x","content":"top secret body"}`)}
+	req := request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x","content":"top secret body"}`)}
 	// code is the denial's code, once it passes the in-task check (§5.6) for the request that got it
 	code := func(r request, rep reply) string {
 		d, ok := rep["denial"].(ops.Denial)
@@ -92,10 +110,9 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 	}{
 		{request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x"}`)}, "INVALID_ARGS"},
 		{request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"p","content":"c","x":1}`)}, "INVALID_ARGS"},
-		{request{Op: "task.op", Name: "file.write", Task: "../T1", Agent: "claude", Args: req.Args}, "INVALID_ARGS"},
-		// #222: the chain goes into the INTENT too, so it is held to rootd's grammar and length
-		{request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Chain: []string{"human:boxadmin", "agent:claude\n\x1b[2J"}, Args: req.Args}, "INVALID_ARGS"},
-		{request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Chain: strings.Fields(strings.Repeat("agent:claude ", maxChain+1)), Args: req.Args}, "INVALID_ARGS"},
+		// #23: no live registry row of (task, agent) is TASK_ENDED, whatever the op
+		{request{Op: "task.op", Name: "file.write", Task: "../T1", Agent: "claude", Args: req.Args}, "TASK_ENDED"},
+		{request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "codex", Args: req.Args}, "TASK_ENDED"},
 		// UNKNOWN_OP is the gate's code: what the floor never runs (an op the gate should have refused, or one with no
 		// effect yet) is FLOOR_NEVER{never_available}, by floor
 		{request{Op: "task.op", Name: "secret.set", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"name":"k","value":"v"}`)}, "FLOOR_NEVER"},

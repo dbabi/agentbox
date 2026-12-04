@@ -155,29 +155,15 @@ func lineCall(sock string, req any, timeout time.Duration) ([]byte, error) {
 	return bufio.NewReader(c).ReadBytes('\n')
 }
 
-// cmdGate is the gate's operator and test CLI: register and revoke stand in for rootd's task.start and task.stop
-// (weeks 5-6) on svc-gate.sock, as root; call is a task-side client that sends JSON-RPC lines on a gate socket.
+// cmdGate is the gate's operator and test CLI: list names the tasks agentboxd serves, from svc-gate.sock, as root; call
+// is a task-side client that sends JSON-RPC lines on a gate socket. Only rootd's task.start registers a task (#23).
 func cmdGate(args []string) error {
 	if len(args) == 0 {
-		return errors.New("gate: expected register, revoke, list or call")
+		return errors.New("gate: expected list or call")
 	}
 	fs := flag.NewFlagSet("gate "+args[0], flag.ContinueOnError)
 	var req map[string]any
 	switch args[0] {
-	case "register", "revoke":
-		task := fs.String("task", "", "task id")
-		agent := fs.String("agent", "", "agent name (register)")
-		chain := fs.String("chain", "", "comma-separated ancestor task ids (register)")
-		if err := parse(fs, args[1:]); err != nil {
-			return err
-		}
-		req = map[string]any{"call": args[0], "task": *task}
-		if args[0] == "register" {
-			req["agent"] = *agent
-			if *chain != "" {
-				req["chain"] = strings.Split(*chain, ",")
-			}
-		}
 	case "list":
 		if err := parse(fs, args[1:]); err != nil {
 			return err

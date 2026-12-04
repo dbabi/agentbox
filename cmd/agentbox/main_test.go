@@ -380,7 +380,7 @@ func TestOSHealthMemoryPressure(t *testing.T) {
 // A gate request near MaxRequest full of '<' stays within rootd.sock's line: forwarded args are copied, not escaped.
 func TestEncodeLineCopiesArgs(t *testing.T) {
 	args := json.RawMessage(`{"path":"/srv/a/x","content":"` + strings.Repeat("<", gate.MaxRequest-100) + `"}`)
-	b := encodeLine(map[string]any{"op": "task.op", "name": "file.write", "args": args, "task": "T1", "agent": "a", "chain": []string{}})
+	b := encodeLine(map[string]any{"op": "task.op", "name": "file.write", "args": args, "task": "T1", "agent": "a"})
 	if len(b) > len(args)+200 || !strings.Contains(string(b), string(args)) || b[len(b)-1] != '\n' {
 		t.Fatalf("line of %d bytes for %d bytes of args", len(b), len(args))
 	}

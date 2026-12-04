@@ -106,6 +106,37 @@ func (r *rig) types() []string {
 	return out
 }
 
+// #23 AGENTBOX_TEST_NO_LAUNCH: task.start runs every step but the launch and the cgroup watch, so the task stays live
+// with its sockets, witness and exports and nothing running; neither its start nor a restart's resume watches its
+// cgroup, which would end it at once.
+func TestTaskStartNoLaunch(t *testing.T) {
+	r := newRig(t)
+	r.t.noWatch, r.t.cfg.NoLaunch = false, true
+	id := ids.New(ids.Task)
+	rep := r.t.start(id, "claude", "daemon")
+	if rep["ok"] != true || rep["tainted"] != true || !slices.Equal(rep["chain"].([]string), []string{"agent:claude"}) || len(r.launch) != 0 {
+		t.Fatalf("start: %v, launches %v", rep, r.launch)
+	}
+	if got := r.types(); !slices.Equal(got, []string{"WRITER_ADD", "TAINT"}) || !slices.Contains(r.calls, "gate register") ||
+		!slices.Contains(r.calls, "mkdir "+task.SockDir("proxy", id)+" agentbox-proxy") {
+		t.Fatalf("audit %v, calls %v", got, r.calls)
+	}
+	if fi, err := os.Stat(filepath.Join(r.t.cfg.WitnessRoot, id, "witness")); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("witness: %v %v", fi, err)
+	}
+	if _, err := os.Stat(filepath.Join(r.t.cfg.Exports, "claude", "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	r.t.resume()
+	time.Sleep(100 * time.Millisecond) // a watch would find no cgroup and stop the task now
+	r.t.mu.Lock()
+	watched := len(r.t.watch)
+	r.t.mu.Unlock()
+	if l := r.t.listLive(false, false)["tasks"].([]liveRow); len(l) != 1 || l[0].Task != id || watched != 0 {
+		t.Fatalf("live %+v, %d watches", l, watched)
+	}
+}
+
 // §4.2 provenance: rootd refuses ids that aren't task_<ULID>, unknown agents, and an admin request used twice; it
 // derives the chain from the human request and registers the writer with auditd before the launch.
 func TestTaskStartAdmin(t *testing.T) {

@@ -16,15 +16,7 @@ const sockGate = "rootd"
 // Effect runs one op after its INTENT is ACKed. outputs takes the op's Out classes in RESULT.
 type Effect func(opID string, args map[string]any) (outputs map[string]any, err error)
 
-var (
-	taskRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	agentRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	// a chain member is an ancestor task id or rootd's provenance: human:<name>, agent:<agent> (§4.2), as the gate checks
-	chainRe = regexp.MustCompile(`^([A-Za-z0-9_-]{1,64}|(human|agent):[a-z_][a-z0-9_.-]{0,31})$`)
-)
-
-// maxChain is the longest chain rootd derives: the human, the first agent and one agent per hop, at most 4 (§7 Limits).
-const maxChain = 6
+var agentRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // deny logs and returns a floor denial (§5.6). rule says why, for the journal only: an agent sees a rule only from
 // Cedar (leak rule 5), and a BUSY never names its reason (leak rule 6).

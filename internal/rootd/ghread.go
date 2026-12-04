@@ -32,15 +32,12 @@ type ghReads struct {
 	n    map[string]int64
 }
 
-// ghRead is gh.issue.read and gh.pr.read (§5.3 read, output tainted; §6.3 Reads). Before the INTENT: the task is live
-// and the agent comes from rootd's own registry row; the remote is one that agent owns (a missing one and another
-// agent's are one NOT_FOUND_OR_NOT_OWNED at receipt + 200 ms); the number; the agent's hourly cap. The INTENT taints
-// the caller (auditd raises it in the INTENT's own transaction), and only then does the effect ask agentbox-git.
-func (s *server) ghRead(o ops.Op, r request, args map[string]any, receipt time.Time) (Effect, reply) {
-	agent, live, _, err := s.taskAgent(r.Task)
-	if err != nil || !live || agent != r.Agent {
-		return nil, deny(floor(ops.TaskEnded, "", o.Name), "floor.task")
-	}
+// ghRead is gh.issue.read and gh.pr.read (§5.3 read, output tainted; §6.3 Reads). Before the INTENT: the agent comes
+// from the task's live registry row; the remote is one that agent owns (a missing one and another agent's are one
+// NOT_FOUND_OR_NOT_OWNED at receipt + 200 ms); the number; the agent's hourly cap. The INTENT taints the caller (auditd
+// raises it in the INTENT's own transaction), and only then does the effect ask agentbox-git.
+func (s *server) ghRead(o ops.Op, row taskRow, args map[string]any, receipt time.Time) (Effect, reply) {
+	agent := row.agent
 	rem, ok := s.remote(str(args, "remote"), agent)
 	if !ok {
 		return nil, floorAt(floorDeny(ops.NotFoundOrNotOwned, "", o.Name, ops.Subject{}, ""), receipt)
