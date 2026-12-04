@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
-	"time"
 
-	"agentbox/internal/git"
 	"agentbox/internal/ops"
 )
 
@@ -34,20 +32,3 @@ func floor(c ops.Code, what, op string) ops.Denial {
 type auditNACK struct{ code, detail string }
 
 func (e *auditNACK) Error() string { return fmt.Sprintf("NACK %s %s", e.code, e.detail) }
-
-// repoCreate is repo.create's effect (Safe, §5.3): agentbox-git makes the task's agent a local bare repo. The agent
-// comes from rootd's own registry row, never from the request.
-func (s *server) repoCreate(task, claimed string) Effect {
-	return func(_ string, args map[string]any) (map[string]any, error) {
-		agent, live, _, err := s.taskAgent(task)
-		if err != nil || !live || agent != claimed {
-			return nil, fmt.Errorf("task %s is not live for agent %s", task, claimed)
-		}
-		name, _ := args["name"].(string)
-		if !git.ValidProject(name) {
-			return nil, fmt.Errorf("bad repo name")
-		}
-		_, err = s.gitOK(map[string]any{"call": "repo.create", "agent": agent, "project": name}, time.Minute)
-		return nil, err
-	}
-}

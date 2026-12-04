@@ -15,22 +15,14 @@ import (
 	"agentbox/internal/ops"
 )
 
-// submit stores P for one of pendingOps (§5.2) and answers NEEDS_SIGNATURE at receipt + 2 s. An open ask with the
-// same match key in this task comes back instead of a new one; a key a human denied stays denied in this task; an
-// executed remote write returns its stored result, and a failed one its stored code unless that code's next is retry
-// (§5.4 step 5). An ask past its window is expired, not open.
-func (s *server) submit(o ops.Op, row taskRow, args map[string]any, receipt time.Time) reply {
+// submit stores P for an op the floor asks a human about (§5.2), bound as b with the effective taint the floor read,
+// and answers NEEDS_SIGNATURE, which leaves at receipt + 2 s. id is the pending id the binder used (a gh.* body's op
+// marker); why is the ask's fine reason, kept in pending.ask_reason and never in a reply. An open ask with the same
+// match key in this task comes back instead of a new one; a key a human denied stays denied in this task; an executed
+// remote write returns its stored result, and a failed one its stored code unless that code's next is retry (§5.4
+// step 5). An ask past its window is expired, not open.
+func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted bool, epochs map[string]int64, why string) reply {
 	agent, task := row.agent, row.task
-	id := ids.New(ids.Pending)
-	b, rep := s.bind(o.Name, task, agent, id, args)
-	if rep != nil {
-		return floorAt(rep, receipt)
-	}
-	tainted, epochs, err := s.effectiveTaint(task)
-	if err != nil {
-		log.Printf("%s task %s: taint.get: %v", o.Name, task, err)
-		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_taint")
-	}
 	now := time.Now().UnixMilli()
 	exp := now + askTTL.Milliseconds()
 	p := pendingP{Name: o.Name, Args: b.args, Agent: agent, Task: task, Chain: row.chain, TaintEpochs: epochs}
@@ -39,13 +31,16 @@ func (s *server) submit(o ops.Op, row taskRow, args map[string]any, receipt time
 	nonce := hex.EncodeToString(nb)
 	h := sha(string(canonJSON(map[string]any{"op": p, "bound": b.bound, "nonce": nonce, "expiresAt": exp})))
 	key := sha(string(canonJSON(map[string]any{"op": o.Name, "args": b.key})))
-	if m := s.indeterminateMarker(task, key); m != "" && strings.HasPrefix(o.Name, "gh.") {
-		// an earlier ask for this write ended indeterminate, so GitHub may hold it: this one keeps its marker, so
-		// reconcile finds that write, and a second one shows the same marker (§5.3, #316)
-		b.bound.Marker = m
-		b.args["body"] = str(args, "body") + git.Marker(m)
-		p.Args = b.args
-		h = sha(string(canonJSON(map[string]any{"op": p, "bound": b.bound, "nonce": nonce, "expiresAt": exp})))
+	if gb, ok := b.bound.(git.Bound); ok && strings.HasPrefix(o.Name, "gh.") {
+		if m := s.indeterminateMarker(task, key); m != "" {
+			// an earlier ask for this write ended indeterminate, so GitHub may hold it: this one keeps its marker, so
+			// reconcile finds that write, and a second one shows the same marker (§5.3, #316)
+			gb.Marker = m
+			b.bound = gb
+			b.args["body"] = strings.TrimSuffix(str(b.args, "body"), git.Marker(id)) + git.Marker(m)
+			p.Args = b.args
+			h = sha(string(canonJSON(map[string]any{"op": p, "bound": b.bound, "nonce": nonce, "expiresAt": exp})))
+		}
 	}
 	opJSON, boundJSON := canonJSON(p), canonJSON(b.bound)
 
@@ -75,7 +70,7 @@ func (s *server) submit(o ops.Op, row taskRow, args map[string]any, receipt time
 		switch pstate {
 		case "pending", "approved", "executing":
 			tx.Commit() // the sweep alone: needsSig then counts the open asks this transaction saw
-			return floorAt(s.needsSig(o.Name, prev, tainted, pexp, true, task), receipt)
+			return s.needsSig(o.Name, prev, tainted, pexp, true, task)
 		case "denied":
 			if preason.String == "ASK_DENIED" {
 				return deny(ops.Deny(ops.AskDenied, "", ops.Slots{Op: o.Name, By: "floor", Pending: prev}), "floor.ask_denied")
@@ -115,8 +110,8 @@ func (s *server) submit(o ops.Op, row taskRow, args map[string]any, receipt time
 	if _, err := tx.Exec(`UPDATE task_registry SET asks_used=asks_used+1, asks_created=asks_created+1 WHERE task=?`, task); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
-	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at)
-		VALUES(?,?,?,?,?,?,?,'pending',?,?,?)`, id, task, agent, string(opJSON), string(boundJSON), h, nonce, key, exp, now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, ask_reason)
+		VALUES(?,?,?,?,?,?,?,'pending',?,?,?,'ask',?)`, id, task, agent, string(opJSON), string(boundJSON), h, nonce, key, exp, now, why); err != nil {
 		log.Printf("%s task %s: pending row: %v", o.Name, task, err)
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
@@ -129,7 +124,7 @@ func (s *server) submit(o ops.Op, row taskRow, args map[string]any, receipt time
 		// a fixed template from P only (§5.4 phone flow step 1): op name, agent, ids
 		notified = s.cfg.Alert("agentbox: ask from "+agent, o.Name+" by task "+task+" waits for a human: agentbox approve "+id) == nil
 	}
-	return floorAt(s.needsSig(o.Name, id, tainted, exp, notified, task), receipt)
+	return s.needsSig(o.Name, id, tainted, exp, notified, task)
 }
 
 // indeterminateMarker is the op marker of task's newest ask with match key key that ended indeterminate, or "".

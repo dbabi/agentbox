@@ -8,11 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
 	"agentbox/internal/ids"
-	"agentbox/internal/ops"
 )
 
 // opState is auditd's record of op id (op.get): no INTENT, an INTENT alone, or its RESULT's status.
@@ -109,10 +107,7 @@ func (s *server) reconcileRow(id string) reply {
 }
 
 // inspect settles one executing row, which the caller holds in flight: a RESULT already in the chain gives its state;
-// else agentbox-git looks for the effect, twice, reconcileGap apart. Found: RESULT executed. Not found: indeterminate,
-// and for gh.* a new pending P with a fresh nonce and the same marker. A look GitHub refuses for good (the repo or the
-// item is gone, the token is refused) found nothing; one that can't reach GitHub, or is rate limited, is tried again
-// later (F3.16). It never runs the effect.
+// else the op's executor looks for the effect (Reconcile). It never runs the effect.
 func (s *server) inspect(id string) reply {
 	intent, status, err := s.opState(id)
 	if err != nil {
@@ -131,46 +126,16 @@ func (s *server) inspect(id string) reply {
 	if err != nil || json.Unmarshal(row.Op, &p) != nil {
 		return reply{"ok": false, "id": id, "error": "the stored P does not parse"}
 	}
-	var b json.RawMessage = row.Bound
-	since := row.CreatedAt
-	for try := 0; try < 2; try++ {
-		if try > 0 {
-			time.Sleep(reconcileGap)
-		}
-		rep, err := s.git(map[string]any{"call": "reconcile", "id": id, "name": p.Name, "agent": p.Agent, "args": p.Args, "bound": b, "since": since}, 10*time.Minute)
-		if err == nil && rep["done"] == true && rep["unknown"] != true {
-			// agentbox-git ran the effect and kept the outcome the lost exec reply held (F2.12)
-			log.Printf("pending %s: reconcile got the outcome agentbox-git kept", id)
-			return s.effectEnd(id, p, rep)
-		}
-		if w := str(rep, "what"); err == nil && rep["ok"] != true && rep["unknown"] != true && w != "" &&
-			ops.Deny(ops.RemoteRejected, w, ops.Slots{}).Next != ops.Retry {
-			// GitHub refused the look for good, so it found nothing. Not a refusal: no reply, no GitHub, rate limited,
-			// or an answer agentbox-git couldn't read
-			log.Printf("pending %s: reconcile refused (%s), counted as not found: %s", id, w, trunc(str(rep, "detail"), 1024))
-			continue
-		}
-		if err != nil || rep["ok"] != true {
-			log.Printf("pending %s: reconcile: %v %v", id, err, rep)
-			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": fmt.Sprintf("agentbox-git: %v %v", err, rep["detail"])}
-		}
-		if rep["found"] == true {
-			out, _ := rep["outputs"].(map[string]any)
-			log.Printf("pending %s: reconcile found the effect: RESULT executed", id)
-			return s.result(id, p, "executed", ops.Denial{}, out, "")
-		}
+	ex := s.executor(p.Name)
+	if ex == nil {
+		return reply{"ok": false, "id": id, "state": "executing", "error": "no executor inspects " + p.Name + " in this release"}
 	}
-	d := floor(ops.Indeterminate, "", p.Name)
-	r := s.result(id, p, "indeterminate", d, nil, "the effect was not found on the remote")
-	if strings.HasPrefix(p.Name, "gh.") && r["state"] == "indeterminate" {
-		s.reoffer(row)
-	}
-	return r
+	return ex.Reconcile(s, row, p)
 }
 
 // reoffer is §5.3 step 5's new pending P after an indeterminate gh.* write: the same op and marker, a fresh nonce and
 // expiry, and the task's taint epochs as they are now, so a taint since the first bind doesn't refuse its INTENT
-// (F3.29). It uses no ask budget. A task that ended other than completed keeps no ask (§4.2 step 6), so it gets none
+// (F3.29). It uses no ask budget: kind free. A task that ended other than completed keeps no ask (§4.2 step 6), so it gets none
 // (F3.38).
 func (s *server) reoffer(row pendingRow) {
 	id := ids.New(ids.Pending)
@@ -204,8 +169,8 @@ func (s *server) reoffer(row pendingRow) {
 		log.Printf("pending %s: indeterminate; not re-offered: %s", row.ID, why)
 		return
 	}
-	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at)
-		VALUES(?,?,?,?,?,?,?,'pending',?,?,?)`, id, row.Task, row.Agent, string(canonJSON(p)), string(row.Bound), h, nonce, key, exp, now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind)
+		VALUES(?,?,?,?,?,?,?,'pending',?,?,?,'free')`, id, row.Task, row.Agent, string(canonJSON(p)), string(row.Bound), h, nonce, key, exp, now); err != nil {
 		log.Printf("pending %s: re-offer: %v", row.ID, err)
 		return
 	}

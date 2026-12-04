@@ -32,16 +32,11 @@ type ghReads struct {
 	n    map[string]int64
 }
 
-// ghRead is gh.issue.read and gh.pr.read (§5.3 read, output tainted; §6.3 Reads). Before the INTENT: the agent comes
-// from the task's live registry row; the remote is one that agent owns (a missing one and another agent's are one
-// NOT_FOUND_OR_NOT_OWNED at receipt + 200 ms); the number; the agent's hourly cap. The INTENT taints the caller (auditd
-// raises it in the INTENT's own transaction), and only then does the effect ask agentbox-git.
-func (s *server) ghRead(o ops.Op, row taskRow, args map[string]any, receipt time.Time) (Effect, reply) {
+// ghRead is gh.issue.read and gh.pr.read (§5.3 read, output tainted; §6.3 Reads), once the resolver found the remote,
+// which the task's agent owns: the number, then the agent's hourly cap, before the INTENT. The INTENT taints the caller
+// (auditd raises it in the INTENT's own transaction), and only then does the effect ask agentbox-git.
+func (s *server) ghRead(o ops.Op, row taskRow, rem remoteRow, args map[string]any) (Effect, reply) {
 	agent := row.agent
-	rem, ok := s.remote(str(args, "remote"), agent)
-	if !ok {
-		return nil, floorAt(floorDeny(ops.NotFoundOrNotOwned, "", o.Name, ops.Subject{}, ""), receipt)
-	}
 	n := num(args, "number")
 	if n < 1 || n > 1<<31 {
 		return nil, floorDeny(ops.InvalidArgs, "", o.Name, ops.Subject{Pointer: "/number"}, "valid")

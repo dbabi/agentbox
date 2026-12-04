@@ -38,7 +38,8 @@ type rig struct {
 	calls   []string
 	launch  [][]string
 	auditUp bool
-	wsTaint bool // auditd's view: workspace:claude#1 is tainted
+	refuse  string // a record type auditd doesn't ACK
+	wsTaint bool   // auditd's view: workspace:claude#1 is tainted
 	wsEpoch int64
 }
 
@@ -67,7 +68,7 @@ func newRig(t *testing.T) *rig {
 		audit: func(m map[string]any) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			if !r.auditUp {
+			if !r.auditUp || m["type"] == r.refuse {
 				return errors.New("auditd down")
 			}
 			r.records = append(r.records, m)
@@ -216,6 +217,85 @@ func TestTaskStartTaint(t *testing.T) {
 	req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
 	if rep := r.t.start(ids.New(ids.Task), "claude", "admin:"+req); rep["ok"] != true || rep["tainted"] != true {
 		t.Fatalf("admin task on a tainted workspace: %v", rep)
+	}
+}
+
+// #23: a child's start has auditd add each ancestor's task: and workspace: subjects to its set, parent first, to the
+// root, each one ACKed before the launch; a SUBJECT_ADD auditd doesn't ACK, or a taint.get that fails, refuses the start.
+// With the real auditd, the child's taint then follows a grandparent tainted after it started.
+func TestTaskStartAncestors(t *testing.T) {
+	r := newRig(t)
+	delegate := func(child, parent string) {
+		r.db.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version) VALUES(?,?,?,'[]',?,1)`, child, parent, "claude", int64(1_900_000_000_000))
+	}
+	subjects := func() (out []string) {
+		for _, m := range r.recs() {
+			if m["type"] == "SUBJECT_ADD" {
+				out = append(out, m["task"].(string)+" "+m["subject"].(string))
+			}
+		}
+		return out
+	}
+	d, c, gc := ids.New(ids.Task), ids.New(ids.Task), ids.New(ids.Task)
+	if rep := r.t.start(d, "claude", "daemon"); rep["ok"] != true || len(subjects()) != 0 {
+		t.Fatalf("a root task: %v, %v", rep, subjects())
+	}
+	delegate(c, d)
+	if rep := r.t.start(c, "claude", "parent:"+d); rep["ok"] != true ||
+		!slices.Equal(subjects(), []string{"task:" + c + " task:" + d, "task:" + c + " workspace:claude#1"}) {
+		t.Fatalf("a child: %v, %v", rep, subjects())
+	}
+	r.reset()
+	delegate(gc, c)
+	if rep := r.t.start(gc, "claude", "parent:"+c); rep["ok"] != true || !slices.Equal(subjects(), []string{"task:" + gc + " task:" + c,
+		"task:" + gc + " workspace:claude#1", "task:" + gc + " task:" + d}) { // the two ancestors share one workspace
+		t.Fatalf("a grandchild: %v, %v", rep, subjects())
+	}
+	refused := func(why string) {
+		t.Helper()
+		x := ids.New(ids.Task)
+		delegate(x, d)
+		launches := len(r.launch)
+		if rep := r.t.start(x, "claude", "parent:"+d); rep["ok"] != false || rep["reason"] != "audit_unavailable" || len(r.launch) != launches {
+			t.Fatalf("%s: %v", why, rep)
+		}
+		if _, live := r.t.agentOf(x); live {
+			t.Fatalf("%s: the refused task is live", why)
+		}
+	}
+	r.refuse = "SUBJECT_ADD"
+	refused("a SUBJECT_ADD auditd doesn't ACK")
+	r.refuse = ""
+	query := r.t.query // the parent's view answers; the child's own taint.get fails
+	r.t.query = func(m map[string]any) (*auditReply, error) {
+		if m["holder"] != "task:"+d {
+			return nil, errors.New("auditd down")
+		}
+		return query(m)
+	}
+	refused("the child's taint.get fails")
+	r.t.query = query
+
+	g := newGitRig(t)
+	g.s.tasks.audit = g.s.audit
+	gp, p := g.task, ids.New(ids.Task)
+	kid := ids.New(ids.Task)
+	for _, x := range [][2]string{{p, gp}, {kid, p}} {
+		if _, err := g.s.db.Exec(`INSERT INTO task_registry(task, parent, agent, uid, chain, origin, trace, deadline, started_at, asks_budget)
+			VALUES(?,?,'claude',70001,'[]',?,'trace_X',?,?,1)`, x[0], x[1], "parent:"+x[1], time.Now().Add(time.Hour).UnixMilli(), time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.s.tasks.ancestors(kid, sql.NullString{String: p, Valid: true}); err != nil {
+		t.Fatal(err)
+	}
+	tainted, epochs, err := g.s.tasks.effectiveTaint("task:" + kid)
+	if _, ok := epochs["task:"+gp]; err != nil || tainted || len(epochs) != 4 || !ok {
+		t.Fatalf("the child's view: %v %v %v", tainted, epochs, err)
+	}
+	g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + gp, "source": "test"})
+	if tainted, _, err := g.s.tasks.effectiveTaint("task:" + kid); err != nil || !tainted {
+		t.Fatalf("the grandparent tainted after the child's start: %v %v", tainted, err)
 	}
 }
 

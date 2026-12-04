@@ -158,6 +158,9 @@ type taintSubject struct {
 
 var errSnapshot = errors.New("task-start snapshot")
 
+// errTaint is a start whose taint auditd did not record or answer: the task never runs.
+var errTaint = errors.New("the task's effective taint")
+
 // errFenced is a task-start snapshot that raised the qgroup fence: the task never runs (#205).
 var errFenced = errors.New("the task-start snapshot made qgroups inconsistent")
 
@@ -245,6 +248,8 @@ func (t *tasks) start(id, agent, origin string) reply {
 		reason := "launch_failed"
 		if errors.Is(err, errSnapshot) {
 			reason = "snapshot_failed"
+		} else if errors.Is(err, errTaint) {
+			reason = "audit_unavailable"
 		} else if strings.Contains(err.Error(), "cannot set user namespace") {
 			reason = "podman_userns" // podman joined a process that is not its pause process (#125)
 		}
@@ -357,13 +362,12 @@ func (t *tasks) provenance(id, agent, origin string) (startInfo, string) {
 		si.chain = append(si.chain, "agent:"+agent)
 		si.parent = sql.NullString{String: p, Valid: true}
 		si.trace, si.deadline, si.asks = ptrace, pdl, asks
-		// taint(child) := the parent's effective taint, registered with auditd before the child runs
-		rep, err := t.query(map[string]any{"type": "taint.get", "holder": "task:" + p})
-		if err != nil || !rep.OK || rep.View == nil {
+		// taint(child) := the parent's effective taint, registered with auditd before the child runs; the child's own
+		// set then holds each ancestor's subjects (launch), so a parent tainted later taints it too
+		var err error
+		if si.taint, _, err = t.effectiveTaint("task:" + p); err != nil {
+			log.Printf("task.start %s: the parent's taint: %v", id, err)
 			return si, "audit_unavailable"
-		}
-		for _, s := range rep.View.Subjects {
-			si.taint = si.taint || s.Tainted
 		}
 		si.source = "parent:" + p
 	default:
@@ -387,12 +391,14 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 			return false, fmt.Errorf("auditd TAINT: %v", err)
 		}
 	}
-	tainted := si.taint
-	if rep, err := t.query(map[string]any{"type": "taint.get", "holder": "task:" + id}); err == nil && rep.OK && rep.View != nil {
-		for _, s := range rep.View.Subjects {
-			tainted = tainted || s.Tainted
-		}
+	if err := t.ancestors(id, si.parent); err != nil {
+		return false, fmt.Errorf("%w: %v", errTaint, err)
 	}
+	tainted, _, err := t.effectiveTaint("task:" + id)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", errTaint, err)
+	}
+	tainted = tainted || si.taint // auditd ACKed the start's own TAINT
 	if t.cfg.Btrfs != nil {
 		// before anything of the task runs: `agentbox task undo` restores this tree (#103)
 		if _, err := t.snapshot(acct, "task:"+id, id, "task-start"); err != nil {
@@ -453,6 +459,56 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 	}
 	t.watchTask(id, acct.UID, si.deadline)
 	return tainted, nil
+}
+
+// effectiveTaint is the one helper that reads a holder's effective taint (§5.2): task:<id> or session:<id>, from
+// auditd's taint.get. tainted is whether any subject of its set is tainted, and epochs is the {subject: epoch} map an
+// INTENT binds. It serves the task start, every floor check and the claim; on an error the caller fails closed.
+func (t *tasks) effectiveTaint(holder string) (tainted bool, epochs map[string]int64, err error) {
+	if t.query == nil {
+		return true, nil, errors.New("no auditd query")
+	}
+	rep, err := t.query(map[string]any{"type": "taint.get", "holder": holder})
+	if err != nil {
+		return true, nil, err
+	}
+	if !rep.OK || rep.View == nil {
+		return true, nil, errors.New("auditd refused taint.get")
+	}
+	epochs = map[string]int64{}
+	for _, x := range rep.View.Subjects {
+		tainted = tainted || x.Tainted
+		epochs[x.Subject] = x.Epoch
+	}
+	return tainted, epochs, nil
+}
+
+// maxDepth bounds the parent walk: a chain is at most 4 hops below its root (§7 Limits), so a longer walk is a broken
+// registry.
+const maxDepth = 8
+
+// ancestors has auditd add each ancestor's task: and workspace: subjects to the new task's set, parent first, to the
+// root, each one ACKed (§5.2 Effective taint): the task's taint then follows theirs for as long as it runs.
+func (t *tasks) ancestors(id string, parent sql.NullString) error {
+	sent := map[string]bool{}
+	for n, p := 0, parent; p.Valid; n++ {
+		a := p.String
+		var agent string
+		var uid int
+		if n == maxDepth || t.db.QueryRow(`SELECT agent, uid, parent FROM task_registry WHERE task=?`, a).Scan(&agent, &uid, &p) != nil {
+			return errors.New("an ancestor's registry row is missing, or the chain is too deep")
+		}
+		for _, sub := range []string{"task:" + a, accounts.WorkspaceSubject(agent, uid)} {
+			if sent[sub] {
+				continue // two ancestors of one agent share its workspace
+			}
+			sent[sub] = true
+			if err := t.audit(map[string]any{"type": "SUBJECT_ADD", "task": "task:" + id, "subject": sub}); err != nil {
+				return fmt.Errorf("SUBJECT_ADD %s: %v", sub, err)
+			}
+		}
+	}
+	return nil
 }
 
 // probeFailed records a task whose isolation probe found a way out (taskrun.Probe): an ALERT to auditd and ntfy. The
@@ -637,6 +693,10 @@ func (t *tasks) end(id, agent, reason string, leftover bool) (int64, error) {
 	if _, err := tx.Exec(`DELETE FROM task_canaries WHERE task=?`, id); err != nil {
 		return 0, err
 	}
+	// after the witness check (closeWitness, step 2a), which is what they are kept for (§5.6)
+	if _, err := tx.Exec(`DELETE FROM task_denials WHERE task=?`, id); err != nil {
+		return 0, err
+	}
 	if n == 1 {
 		if err := queueAudit(tx, map[string]any{"type": "WRITER_DEL", "holder": "task:" + id}); err != nil {
 			return 0, err
@@ -739,11 +799,15 @@ func (t *tasks) list() reply {
 	return reply{"ok": true, "tasks": out}
 }
 
-// resume runs after a rootd restart. It sends the task.stop records auditd has not ACKed and watches every live task
-// again; a task whose cgroup is gone is stopped as failed. A rootd killed in a parent's task.stop between steps 5 and 7
+// resume runs after a rootd restart. It sends the task.stop records auditd has not ACKed, deletes the denial ids of
+// ended tasks, and watches every live task again; a task whose cgroup is gone is stopped as failed. A rootd killed in a parent's task.stop between steps 5 and 7
 // left its children live: each live child of an ended parent is stopped as parent_stopped (#222).
 func (t *tasks) resume() {
 	go t.drainAudit()
+	// a stop's end deletes its task's denials in the transaction that ends the row: these are left from before it did
+	if _, err := t.db.Exec(`DELETE FROM task_denials WHERE task IN (SELECT task FROM task_registry WHERE ended_at IS NOT NULL)`); err != nil {
+		log.Printf("task_denials: %v", err)
+	}
 	l, err := t.live()
 	if err != nil {
 		log.Printf("task registry: %v", err)

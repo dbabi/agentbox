@@ -4,12 +4,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"time"
 
 	"agentbox/internal/audit"
-	"agentbox/internal/git"
 	"agentbox/internal/ops"
 )
 
@@ -146,8 +144,8 @@ func (s *server) approve(id, signer string) reply {
 	return s.execute(id)
 }
 
-// execute runs an approved row (§5.2 execute): claim it, re-check what it was bound to, INTENT, the effect on
-// agentbox-git, RESULT.
+// execute runs an approved row (§5.2 execute): claim it, re-check the task and then, through the op's executor, what
+// it was bound to; INTENT, the executor's effect, RESULT.
 func (s *server) execute(id string) reply {
 	// in flight from before the claim, so no reconcile settles the row while this runs it (#528)
 	if _, busy := s.inflight.LoadOrStore(id, true); busy {
@@ -165,49 +163,20 @@ func (s *server) execute(id string) reply {
 	}
 	row, err := scanPending(s.db.QueryRow(`SELECT `+pendingCols+` FROM pending WHERE id=?`, id))
 	var p pendingP
-	var b git.Bound
-	if err != nil || json.Unmarshal(row.Op, &p) != nil || json.Unmarshal(row.Bound, &b) != nil {
+	if err != nil || json.Unmarshal(row.Op, &p) != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", ""), "the stored P does not parse")
 	}
 	o, _ := ops.Lookup(p.Name)
-	stale := func(what, why string) reply {
-		return s.refusal(id, ops.Deny(ops.Stale, what, ops.Slots{Op: p.Name, By: "floor"}), why)
+	ex := s.executor(p.Name)
+	if ex == nil {
+		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "no executor runs "+p.Name+" in this release")
 	}
-	// the re-checks (§5.2): the task, the remotes row, GitHub's view of the repo, the bound commits
+	// the re-checks (§5.2): the task, then the executor's own
 	if _, live, done, err := s.taskAgent(p.Task); err != nil || !live && !done {
 		return s.refusal(id, floor(ops.TaskEnded, "", p.Name), "the task ended other than completed")
 	}
-	if p.Name != "repo.merge" {
-		rem, ok := s.remote(b.Remote, p.Agent)
-		if !ok || rem.URL != b.URL || rem.NodeID != b.NodeID || rem.Project != b.Project || rem.Visibility != b.Visibility {
-			return stale("remote_changed", "the remotes row changed since the op was bound")
-		}
-		rep, err := s.gitOK(map[string]any{"call": "remote.lookup", "url": b.URL}, 2*time.Minute)
-		if err != nil {
-			return s.refusal(id, ops.Deny(ops.RemoteRejected, whatOf(rep, "unreachable"), ops.Slots{Op: p.Name, By: "floor"}), "GitHub re-check: "+err.Error())
-		}
-		if rep["nodeId"] != b.NodeID || rep["visibility"] != b.Visibility {
-			return stale("remote_changed", fmt.Sprintf("GitHub has node %v %v, bound %s %s", rep["nodeId"], rep["visibility"], b.NodeID, b.Visibility))
-		}
-	}
-	switch p.Name {
-	case "repo.push":
-		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": p.Agent, "project": b.Project, "oid": b.OID}, time.Minute)
-		if err != nil || rep["contains"] != true {
-			return s.refusal(id, ops.Deny(ops.OidNotInRemoteRepo, "", ops.Slots{Op: p.Name, By: "floor"}), fmt.Sprintf("the OID is in no branch now: %v", err))
-		}
-	case "gh.pr.create":
-		rep, err := s.gitOK(map[string]any{"call": "remote.ref", "agent": p.Agent, "project": b.Project, "url": b.URL, "ref": b.Ref}, 2*time.Minute)
-		if err != nil {
-			return s.refusal(id, ops.Deny(ops.RemoteRejected, whatOf(rep, "unreachable"), ops.Slots{Op: p.Name, By: "floor"}), "head check: "+err.Error())
-		}
-		switch str(rep, "oid") {
-		case b.OID:
-		case "":
-			return s.refusal(id, ops.Deny(ops.RemoteRejected, "no_commits", ops.Slots{Op: p.Name, By: "floor"}), "the head ref is not on the remote")
-		default:
-			return stale("ref_moved", "the remote head ref moved since the op was bound")
-		}
+	if rep := ex.Recheck(s, id, p, row.Bound); rep != nil {
+		return rep
 	}
 	// the row's h and bound, so the chain names what the human approved (§9 Records)
 	intent := map[string]any{"type": "INTENT", "opId": id, "name": p.Name, "origin": "gate", "signer": row.Signer, "args": ops.Classify(o.Args, p.Args),
@@ -221,46 +190,26 @@ func (s *server) execute(id string) reply {
 			return s.intentLost(id, p.Name, err)
 		}
 		if nack.code == audit.CodeStale {
-			return stale("taint_moved", "a taint epoch moved since the op was bound")
+			return s.refusal(id, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: p.Name, By: "floor"}), "a taint epoch moved since the op was bound")
 		}
 		return s.refusal(id, floor(ops.AuditUnavailable, "", p.Name), "INTENT not ACKed: "+err.Error())
 	}
-	// the effect, once: agentbox-git refuses an id it already started
-	rep, err := s.git(map[string]any{"call": "exec", "id": id, "name": p.Name, "agent": p.Agent, "task": p.Task, "args": p.Args, "bound": b}, 15*time.Minute)
-	if err != nil {
-		// whether the effect ran is unknown: reconcile decides, now and after any restart, and never runs it again
-		log.Printf("pending %s: exec: %v: reconciling", id, err)
+	// the effect, once; an outcome not known is reconciled, now and after any restart, and never run again
+	out := ex.Effect(s, id, p, row.Bound)
+	if out.unknown {
 		return s.inspect(id)
 	}
-	if rep["ok"] != true && rep["unknown"] == true {
-		// the request left and GitHub's answer didn't settle it (a timeout, a reset, a 5xx, an unreadable 2xx): it may
-		// have stored the write, so reconcile looks for it by its marker, and never runs it again (§5.3, #316)
-		log.Printf("pending %s: exec: outcome unknown (%v): reconciling", id, trunc(fmt.Sprint(rep["detail"]), 1024))
-		return s.inspect(id)
-	}
-	return s.effectEnd(id, p, rep)
+	return s.ended(id, p, out)
 }
 
-// effectEnd records the outcome agentbox-git answered for an effect it ran: executed with its outputs, or failed with
-// the denial its refusal maps to. The exec's reply, or the outcome agentbox-git kept for a reconcile (done).
-func (s *server) effectEnd(id string, p pendingP, rep map[string]any) reply {
-	if rep["ok"] != true {
-		var d ops.Denial
-		switch {
-		case rep["stale"] != nil:
-			d = ops.Deny(ops.Stale, str(rep, "stale"), ops.Slots{Op: p.Name, By: "floor"})
-		case rep["what"] != nil:
-			d = ops.Deny(ops.RemoteRejected, str(rep, "what"), ops.Slots{Op: p.Name, By: "floor"})
-		default:
-			d = floor(ops.EffectFailed, "", p.Name)
-		}
-		// GitHub's and git's text goes to the DENY detail and the journal, never to the task (§6.3)
-		detail := trunc(fmt.Sprint(rep["detail"], rep["error"]), 1024)
-		s.denyRecord(d, p.Task, p.Agent, detail)
-		return s.result(id, p, "failed", d, nil, detail)
+// ended records how an effect ended: executed with its outputs, or failed with its denial, whose detail (GitHub's and
+// git's text) goes to the DENY record and the admin, never to the task (§6.3).
+func (s *server) ended(id string, p pendingP, out effectOut) reply {
+	if out.d.Code != "" {
+		s.denyRecord(out.d, p.Task, p.Agent, out.detail)
+		return s.result(id, p, "failed", out.d, nil, out.detail)
 	}
-	out, _ := rep["outputs"].(map[string]any)
-	return s.result(id, p, "executed", ops.Denial{}, out, "")
+	return s.result(id, p, "executed", ops.Denial{}, out.out, "")
 }
 
 // intentLost settles an INTENT whose ACK never came back (§5.2): the effect never ran, but auditd may hold the INTENT.

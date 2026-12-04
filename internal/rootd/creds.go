@@ -268,13 +268,9 @@ func (s *server) taskTainted(task string) reply {
 	if _, ok := s.tasks.agentOf(task); !ok {
 		return fail("not_live")
 	}
-	rep, err := s.tasks.query(map[string]any{"type": "taint.get", "holder": "task:" + task})
-	if err != nil || !rep.OK || rep.View == nil {
+	t, _, err := s.effectiveTaint(task)
+	if err != nil {
 		return fail("unavailable")
-	}
-	t := false
-	for _, sub := range rep.View.Subjects {
-		t = t || sub.Tainted
 	}
 	return reply{"ok": true, "tainted": t}
 }

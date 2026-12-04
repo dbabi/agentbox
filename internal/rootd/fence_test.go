@@ -52,8 +52,13 @@ func TestQuotaFence(t *testing.T) {
 	flag, rescanErr, rescans, limits := true, errors.New("no space"), 0, 0
 	var alerts atomic.Int32
 	var gitCalls []any
-	s := &server{db: db, tasks: &tasks{}, cfg: Config{Tasks: TaskConfig{Cgroup: cg}, Alert: func(_, _ string) error { alerts.Add(1); return nil },
-		Effects: map[string]Effect{"file.write": func(string, map[string]any) (map[string]any, error) { return nil, nil }}},
+	clean := func(map[string]any) (*auditReply, error) {
+		return &auditReply{OK: true, View: &struct {
+			Subjects []taintSubject `json:"subjects"`
+		}{}}, nil
+	}
+	s := &server{db: db, tasks: &tasks{query: clean}, cfg: Config{Tasks: TaskConfig{Cgroup: cg}, Alert: func(_, _ string) error { alerts.Add(1); return nil },
+		TestWrite: func(string, map[string]any) (map[string]any, error) { return nil, nil }},
 		audit:        func(map[string]any) error { return nil },
 		inconsistent: func() (bool, error) { return flag, nil },
 		qrescan:      func() error { rescans++; return rescanErr },

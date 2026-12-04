@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -20,12 +21,22 @@ import (
 )
 
 // taskOp is §5.2's rootd half for a forwarded op: rootd checks the request against the registry itself (it never
-// trusts agentboxd's check), then INTENT with the audit classes applied, auditd's ACK, the effect, RESULT. Nothing runs
-// without the ACK. agentboxd names only the task and its agent: the live task_registry row of the two is the op's one
-// source of agent, chain, origin and trace (§4.2), read once, and a request with no live row is TASK_ENDED, whatever
-// its op.
+// trusts agentboxd's check), decides from its own records, and runs nothing without auditd's ACK of the INTENT.
+// agentboxd names only the task and its agent: the live task_registry row of the two is the op's one source of agent,
+// chain, origin and trace (§4.2), read once. Every denial a live task gets is in task_denials before the reply, and
+// the reply leaves at its floor (§5.6).
 func (s *server) taskOp(r request) reply {
-	receipt := time.Now()
+	receipt := s.clock()
+	rep := s.floorOp(r)
+	s.recordDenial(r.Task, rep)
+	return s.hold(rep, r.Name, receipt)
+}
+
+// floorOp is the floor, in its order (§5.2): the live row, the op, its args, the quota fence, the vendor host, an
+// executor or effect, Cedar's Deny, the canary, the resolver, the binder, the taint read and the outcome. ask.quote and
+// ask.batch leave for their handlers after the args. Nothing before the outcome makes a P, an INTENT or a lookup the
+// order puts later.
+func (s *server) floorOp(r request) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
 	if ended != nil {
 		return ended
@@ -40,6 +51,9 @@ func (s *server) taskOp(r request) reply {
 	if aerr != nil {
 		return deny(aerr.Denial(o.Name, "floor"), "floor.schema")
 	}
+	if o.Name == "ask.quote" || o.Name == "ask.batch" {
+		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built") // their handlers come with #356 and #357
+	}
 	if rep := s.fenceDeny(o.Name); o.Class != ops.Read && rep != nil {
 		return rep
 	}
@@ -47,68 +61,119 @@ func (s *server) taskOp(r request) reply {
 	if h, _ := args["host"].(string); o.Name == "net.allow_domain" && slices.Contains(resolve.VendorHosts, strings.TrimSuffix(strings.ToLower(h), ".")) {
 		return deny(floor(ops.FloorNever, "vendor_host", o.Name), "floor.vendor_host")
 	}
-	if pendingOps[o.Name] {
-		return s.submit(o, row, args, receipt) // a remote write or merge waits for a human (§5.3)
+	ex, read := s.executor(o.Name), o.TaintsOutput && strings.HasPrefix(o.Name, "gh.")
+	if ex == nil && !read {
+		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built")
 	}
-	eff := s.cfg.Effects[o.Name]
-	if eff == nil && o.TaintsOutput && strings.HasPrefix(o.Name, "gh.") {
-		var rep reply
-		if eff, rep = s.ghRead(o, row, args, receipt); rep != nil {
+	cedar := cedarOutcome{v: verdictRun} // agentboxd sends Cedar's outcome with #348
+	if cedar.v == verdictDeny {
+		return deny(cedar.d, "cedar")
+	}
+	c := &bindCtx{row: row, id: ids.New(ids.Pending)}
+	if _, out := ex.(gitOp); out {
+		if rep := s.canaryScan(row.task, o, args); rep != nil {
 			return rep
 		}
 	}
-	if eff == nil && o.Name == "repo.create" {
-		if name, _ := args["name"].(string); !git.ValidProject(name) {
-			return deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: o.Name, By: "floor", Subject: ops.Subject{Pointer: "/name"}, Expect: "valid"}), "floor.repo_name")
+	if rep := s.resolve(c, o.Name, args); rep != nil {
+		return rep
+	}
+	var b binding
+	var eff Effect
+	var rep reply
+	if read {
+		eff, rep = s.ghRead(o, row, c.res.remote, args)
+		b = binding{args: args}
+	} else {
+		b, rep = ex.Bind(s, c, args)
+	}
+	if rep != nil {
+		return rep
+	}
+	// the outcome, from one taint read; once more if auditd NACKs the INTENT for an epoch that moved since (§5.2)
+	for try := 0; ; try++ {
+		tainted, epochs, err := s.effectiveTaint(row.task)
+		if err != nil {
+			if o.Class != ops.Read {
+				log.Printf("%s task %s: taint.get: %v", o.Name, row.task, err)
+				return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_taint")
+			}
+			tainted, epochs = true, map[string]int64{} // a read still runs, as a tainted task's
 		}
-		eff = s.repoCreate(row.task, row.agent)
+		v, why, d := floorOutcome(o, row, tainted, b, cedar, false) // no push policy covers a push until #303
+		switch v {
+		case verdictDeny:
+			return deny(d, "floor.outcome")
+		case verdictAsk:
+			return s.submit(o, row, c.id, b, tainted, epochs, why)
+		}
+		p := pendingP{Name: o.Name, Args: b.args, Agent: row.agent, Task: row.task, Chain: row.chain, TaintEpochs: epochs}
+		rep, moved := s.run(o, p, func(id string) effectOut {
+			if read {
+				out, err := eff(id, args)
+				return effectOf(o.Name, out, err)
+			}
+			return ex.Effect(s, id, p, canonJSON(b.bound))
+		})
+		if !moved {
+			return rep
+		}
+		if try > 0 {
+			return deny(floor(ops.Busy, "", o.Name), "floor.taint_moved") // two NACKs in a row: the task may send it again
+		}
 	}
-	if eff == nil {
-		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built")
-	}
-	logged := ops.Classify(o.Args, args)
+}
+
+// run is an op the floor lets run unsigned (§5.2): INTENT with the audit classes applied, bound to the effective
+// taint epochs, auditd's ACK, the effect, RESULT. moved reports an INTENT auditd NACKed because an epoch moved since
+// the taint read: nothing ran, and the floor decides again.
+func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep reply, moved bool) {
+	logged := ops.Classify(o.Args, p.Args)
 	if s.cfg.RawAudit {
-		logged = args // AGENTBOX_TEST_AUDIT_RAW: a producer that forgot its classes; the sink must NACK it
+		logged = p.Args // AGENTBOX_TEST_AUDIT_RAW: a producer that forgot its classes; the sink must NACK it
 	}
 	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "gate", "args": logged,
-		"agent": row.agent, "task": row.task, "chain": row.chain, "taintEpochs": map[string]int64{}, "ts": time.Now().UnixMilli()}); err != nil {
-		log.Printf("%s %s task %s: INTENT not ACKed, nothing ran: %v", id, o.Name, row.task, err)
-		if nack, ok := err.(*auditNACK); ok && nack.code == audit.CodeBadRecord {
-			return deny(floor(ops.EffectFailed, "", o.Name), "audit.bad_record") // a rootd bug: a human must look
+		"agent": p.Agent, "task": p.Task, "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()}); err != nil {
+		log.Printf("%s %s task %s: INTENT not ACKed, nothing ran: %v", id, o.Name, p.Task, err)
+		var nack *auditNACK
+		if errors.As(err, &nack) && nack.code == audit.CodeStale {
+			return nil, true
 		}
-		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_ack")
+		if errors.As(err, &nack) && nack.code == audit.CodeBadRecord {
+			return deny(floor(ops.EffectFailed, "", o.Name), "audit.bad_record"), false // a rootd bug: a human must look
+		}
+		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_ack"), false
 	}
-	out, err := eff(id, args)
+	out := eff(id)
 	res := map[string]any{"type": "RESULT", "opId": id, "status": "executed"}
-	var ed *effectDenial
-	if err != nil {
-		log.Printf("%s %s task %s: effect failed: %v", id, o.Name, row.task, err)
-		res["status"], res["errorCode"] = "failed", ops.EffectFailed.String()
-		if errors.As(err, &ed) {
-			res["errorCode"], res["detail"] = ed.d.Code, ed.detail
+	if out.d.Code != "" || out.unknown {
+		log.Printf("%s %s task %s: effect failed: %v", id, o.Name, p.Task, out.err)
+		if out.d.Code == "" {
+			out.d = floor(ops.EffectFailed, "", o.Name)
 		}
-	} else if out != nil {
-		res["outputs"] = ops.Classify(o.Out, out)
+		res["status"], res["errorCode"] = "failed", out.d.Code
+		if out.detail != "" {
+			res["detail"] = out.detail
+		}
+	} else if out.out != nil {
+		res["outputs"] = ops.Classify(o.Out, out.out)
 	}
 	if aerr := s.audit(res); aerr != nil {
 		// §5.2: an op is executed only once its RESULT is ACKed, so the agent is not told ok.
 		// shortcut: no rootd.db executing row yet, so nothing retries the RESULT; a human reconciles the op id from this
 		// line until weeks 9-10's executing rows do it at restart.
-		log.Printf("%s %s task %s: effect ran (err %v) but RESULT not ACKed: %v", id, o.Name, row.task, err, aerr)
-		return deny(floor(ops.EffectFailed, "", o.Name), "audit.result_unacked")
+		log.Printf("%s %s task %s: effect ran (%v) but RESULT not ACKed: %v", id, o.Name, p.Task, out.err, aerr)
+		return deny(floor(ops.EffectFailed, "", o.Name), "audit.result_unacked"), false
 	}
-	if ed != nil {
-		return deny(ed.d, "floor.effect")
+	if out.d.Code != "" {
+		return deny(out.d, "floor.effect"), false
 	}
-	if err != nil {
-		return deny(floor(ops.EffectFailed, "", o.Name), "floor.effect")
+	rep = reply{"ok": true, "opId": id}
+	if out.out != nil {
+		rep["result"] = out.out
 	}
-	rep := reply{"ok": true, "opId": id}
-	if out != nil {
-		rep["result"] = out
-	}
-	return rep
+	return rep, false
 }
 
 // taskRow is a task's live task_registry row (§4.2): the provenance of every op the task sends, read once per op.
@@ -137,14 +202,56 @@ func (s *server) liveTask(task, agent, op string) (taskRow, reply) {
 	return row, nil
 }
 
-// sigFloor and missFloor are the reply floors (§5.6 leak rules 3 and 5); vars, so tests can shorten them.
+// verdict is the floor's outcome for an op (§5.2): it runs, it asks a human, or it is refused.
+type verdict string
+
+const (
+	verdictRun  verdict = "run"
+	verdictAsk  verdict = "ask"
+	verdictDeny verdict = "deny"
+)
+
+// cedarOutcome is Cedar's outcome for the op (§5.2): the cause of an Ask (its pending.ask_reason when the floor alone
+// would run the op), and the denial of a Deny.
+type cedarOutcome struct {
+	v     verdict
+	cause string
+	d     ops.Denial
+}
+
+// floorOutcome is the floor's decision for o, with no side effect (§5.2, §5.3). Read, Safe and Coordination ops run.
+// Every other op asks when the task is tainted, or when its signature rule asks: always, the push policy unless a
+// standing one covers the push (push), and every rule this release can't evaluate. The result is the stricter of that
+// and Cedar's. why is the ask's fine reason, for pending.ask_reason and humans only: tainted, always, no_push_policy, or
+// Cedar's cause. It never reads workspaceBound; row and b are the inputs the push policy and Cedar's later rules read.
+func floorOutcome(o ops.Op, row taskRow, tainted bool, b binding, cedar cedarOutcome, push bool) (v verdict, why string, d ops.Denial) {
+	v = verdictRun
+	switch {
+	case o.Class == ops.Read || o.Class == ops.Safe || o.Class == ops.Coord:
+	case tainted:
+		v, why = verdictAsk, "tainted"
+	case o.Sig == ops.SigNone || o.Sig == ops.SigTainted || o.Sig == ops.SigPolicy && push:
+	case o.Sig == ops.SigPolicy:
+		v, why = verdictAsk, "no_push_policy"
+	default:
+		v, why = verdictAsk, "always"
+	}
+	switch {
+	case cedar.v == verdictDeny:
+		return verdictDeny, "", cedar.d
+	case cedar.v == verdictAsk && v == verdictRun:
+		return verdictAsk, cedar.cause, ops.Denial{}
+	}
+	return v, why, ops.Denial{}
+}
+
+// sigFloor and missFloor are the reply floors (§5.6 leak rules 3 and 5), and padLate how late a reply may leave after
+// its floor before it counts in a PAD_OVERRUN record; vars, so tests can shorten them.
 var (
 	sigFloor  = 2 * time.Second
 	missFloor = 200 * time.Millisecond
+	padLate   = 5 * time.Millisecond
 )
-
-// pendingOps are the ops this release stores as P, by name.
-var pendingOps = map[string]bool{"repo.push": true, "gh.pr.create": true, "gh.pr.comment": true, "gh.issue.comment": true, "repo.merge": true}
 
 // pendingP is P's op column: the stored canonical request rootd executes (§5.2 Exact execution).
 type pendingP struct {
@@ -156,29 +263,161 @@ type pendingP struct {
 	TaintEpochs map[string]int64 `json:"taintEpochs"`
 }
 
-// floorAt holds a denial until its reply floor (§5.6) after receipt.
-func floorAt(rep reply, receipt time.Time) reply {
-	if d, ok := rep["denial"].(ops.Denial); ok {
-		switch d.Code {
-		case "NOT_FOUND_OR_NOT_OWNED":
-			time.Sleep(time.Until(receipt.Add(missFloor)))
-		case "NEEDS_SIGNATURE":
-			time.Sleep(time.Until(receipt.Add(sigFloor)))
+// clock is the time a reply floor counts from and to; sleep waits on it. Tests set both.
+func (s *server) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *server) wait(d time.Duration) {
+	if s.sleep != nil {
+		s.sleep(d)
+	} else {
+		time.Sleep(d)
+	}
+}
+
+// hold is the one helper that holds a task op's reply after receipt (§5.2 Resolution, §5.6): NOT_FOUND_OR_NOT_OWNED
+// leaves at receipt + 200 ms, NEEDS_SIGNATURE and every ask.quote and ask.batch reply at receipt + 2 s. A reply that
+// leaves more than padLate after its floor is still sent, and adds a best-effort PAD_OVERRUN{op, code, ms}.
+func (s *server) hold(rep reply, op string, receipt time.Time) reply {
+	d, _ := rep["denial"].(ops.Denial)
+	var floor time.Duration
+	switch {
+	case op == "ask.quote" || op == "ask.batch" || d.Code == ops.NeedsSignature.String():
+		floor = sigFloor
+	case d.Code == ops.NotFoundOrNotOwned.String():
+		floor = missFloor
+	default:
+		return rep
+	}
+	at := receipt.Add(floor)
+	if w := at.Sub(s.clock()); w > 0 {
+		s.wait(w)
+	}
+	if late := s.clock().Sub(at); late > padLate {
+		code := d.Code
+		if code == "" {
+			code = "ok"
 		}
+		rec := map[string]any{"type": "PAD_OVERRUN", "op": op, "code": code, "ms": late.Milliseconds()} // op: a registry name, as only those get a floor
+		go func() {
+			if err := s.audit(rec); err != nil {
+				log.Printf("PAD_OVERRUN not audited: %v", err)
+			}
+		}()
 	}
 	return rep
+}
+
+// recordDenial is the one helper that keeps each denial rootd returns to a live task in task_denials, before the reply,
+// so the task's witness check finds it (§5.6 Integrity): all but TASK_ENDED, which no live task gets, and
+// NEEDS_SIGNATURE, whose id is the task's pending row.
+func (s *server) recordDenial(task string, rep reply) {
+	d, ok := rep["denial"].(ops.Denial)
+	if !ok || d.Code == ops.TaskEnded.String() || d.Code == ops.NeedsSignature.String() || !ids.Is(ids.Denial, d.ID) {
+		return
+	}
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO task_denials(task, id, code, what, op, by, created_at)
+		SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM task_registry WHERE task=? AND ended_at IS NULL)`,
+		task, d.ID, d.Code, d.What, d.Op, d.By, s.clock().UnixMilli(), task); err != nil {
+		log.Printf("task %s: denial %s not kept in task_denials: %v", task, d.ID, err)
+	}
 }
 
 func floorDeny(c ops.Code, what, op string, sub ops.Subject, expect string) reply {
 	return deny(ops.Deny(c, what, ops.Slots{Op: op, By: "floor", Subject: sub, Expect: expect}), "floor.git")
 }
 
-// binding is what a binder fixes for P: the bound inputs, the args as stored (a gh.* body with its op marker), and
-// the structural fields the match key hashes.
+// executor is one op's path through rootd (§5.2): Bind fixes its immutable inputs, before the floor decides; Recheck
+// is execute's check, after the claim and before the INTENT, that they still hold (a non-nil reply refuses the row);
+// Effect runs the op once its INTENT is ACKed, for an approved row and for a Run alike; Reconcile settles a row whose
+// INTENT has no RESULT by inspection, and never runs the effect again. A git op's effect goes to agentbox-git; an
+// admin op's runs in rootd.
+type executor interface {
+	Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
+	Recheck(s *server, id string, p pendingP, bound json.RawMessage) reply
+	Effect(s *server, id string, p pendingP, bound json.RawMessage) effectOut
+	Reconcile(s *server, row pendingRow, p pendingP) reply
+}
+
+// executors are the ops rootd binds and runs, by name. Each has a registry template, so a P for any of them is one a
+// human can read and sign. file.write joins them only with AGENTBOX_TEST_GATE_EFFECT (Config.TestWrite).
+var executors = map[string]executor{
+	"repo.push": gitOp{"repo.push"}, "gh.pr.create": gitOp{"gh.pr.create"}, "gh.pr.comment": gitOp{"gh.pr.comment"},
+	"gh.issue.comment": gitOp{"gh.issue.comment"}, "repo.merge": gitOp{"repo.merge"}, "repo.create": repoCreate{},
+}
+
+func (s *server) executor(name string) executor {
+	if name == "file.write" && s.cfg.TestWrite != nil {
+		return testWrite{s.cfg.TestWrite}
+	}
+	return executors[name]
+}
+
+// bindCtx is a binder's input besides the args: the task's live row, what the resolver found, the op's pending id (the
+// op marker of a gh.* body) and the quote flag. In quote mode (ask.quote) a binder and the resolver read nothing outside
+// rootd.db (no git/, cas/, /srv or workspace), call no other service, GitHub, DNS or osbuild-fetch, and write nothing;
+// each check they skip goes in skips as raise (it could make the op ask) or refuse (it could only refuse it).
+type bindCtx struct {
+	row   taskRow
+	res   resolved
+	id    string
+	quote bool
+	skips []string
+}
+
+// skipped reports a check quote mode skips, and whether this is quote mode.
+func (c *bindCtx) skipped(kind string) bool {
+	if c.quote {
+		c.skips = append(c.skips, kind)
+	}
+	return c.quote
+}
+
+// binding is what a binder fixes for P: the bound inputs (git.Bound for the git ops), the args as stored (a gh.* body
+// with its op marker), and the structural fields the match key hashes.
 type binding struct {
-	bound git.Bound
+	bound any
 	args  map[string]any
 	key   map[string]any
+}
+
+// newBinding copies op's args into b.args, and the structural ones, not the agent's free text, into b.key.
+func newBinding(op string, args map[string]any) binding {
+	o, _ := ops.Lookup(op)
+	b := binding{args: map[string]any{}, key: map[string]any{}}
+	for k, v := range args {
+		b.args[k] = v
+		if !slices.Contains(o.FreeText, k) {
+			b.key[k] = v
+		}
+	}
+	return b
+}
+
+// effectOut is how an effect ended: its outputs, or the denial the task gets (detail is for the RESULT, the DENY record
+// and the admin, never the task), or unknown when whether it ran is not known, which a reconcile settles.
+type effectOut struct {
+	out     map[string]any
+	d       ops.Denial
+	detail  string
+	unknown bool
+	err     error // for the journal only
+}
+
+// effectOf is a Go effect's end: an *effectDenial keeps its own code and detail, any other error is EFFECT_FAILED.
+func effectOf(op string, out map[string]any, err error) effectOut {
+	var ed *effectDenial
+	switch {
+	case errors.As(err, &ed):
+		return effectOut{d: ed.d, detail: ed.detail, err: err}
+	case err != nil:
+		return effectOut{d: floor(ops.EffectFailed, "", op), err: err}
+	}
+	return effectOut{out: out}
 }
 
 func str(m map[string]any, k string) string { s, _ := m[k].(string); return s }
@@ -197,37 +436,40 @@ func num(m map[string]any, k string) int64 {
 // sha is the hex SHA-256 of s.
 func sha(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
-// bind runs op's binder (§5.2, §5.3): owner-scoped lookups, the namespace and OID checks, the canary check of every
-// string that leaves the box (#105), and the op marker appended to a gh.* body. A non-nil reply refuses the op.
-func (s *server) bind(name, task, agent, id string, args map[string]any) (binding, reply) {
-	o, _ := ops.Lookup(name)
-	b := binding{args: map[string]any{}, key: map[string]any{}}
-	for k, v := range args {
-		b.args[k] = v
-		if !slices.Contains(o.FreeText, k) {
-			b.key[k] = v // structural: not the agent's free text
-		}
-	}
-	// the canary first (#105): an attempt to send it out counts whatever else is wrong with the request. The args that
-	// reach GitHub: a pushed ref, a pull request's branches, and the op's free text (F1.1).
+// canaryScan is #105's check of every arg of a git op that leaves the box: a pushed ref, a pull request's branches, and
+// the op's free text (F1.1). It runs before the resolver and the binder, so an attempt to send the canary out counts
+// whatever else is wrong with the request.
+func (s *server) canaryScan(task string, o ops.Op, args map[string]any) reply {
 	out := []string{str(args, "ref"), str(args, "head"), str(args, "base")}
 	for _, k := range o.FreeText {
 		out = append(out, str(args, k))
 	}
 	if c := s.canaryOf(task); canary.Scan([]byte(strings.Join(out, "\n")), c) {
+		name := o.Name
 		s.canaryHit(task, name)
-		return b, deny(ops.Deny(ops.ExfilCanary, "", ops.Slots{Op: name, By: "floor"}), "floor.canary")
+		return deny(ops.Deny(ops.ExfilCanary, "", ops.Slots{Op: name, By: "floor"}), "floor.canary")
 	}
-	miss := func() reply { return floorDeny(ops.NotFoundOrNotOwned, "", name, ops.Subject{}, "") }
-	var rem remoteRow
-	if name != "repo.merge" {
-		var ok bool
-		if rem, ok = s.remote(str(args, "remote"), agent); !ok {
-			return b, miss()
-		}
-		b.bound = git.Bound{Remote: rem.ID, URL: rem.URL, NodeID: rem.NodeID, Visibility: rem.Visibility, Project: rem.Project}
+	return nil
+}
+
+// gitOp is the executor of a git op that waits for a human (§5.3): repo.push, gh.pr.create, gh.pr.comment,
+// gh.issue.comment and repo.merge. agentbox-git runs each effect.
+type gitOp struct{ name string }
+
+// Bind is the git binder (§5.2, §5.3): the namespace and OID checks against the agent's local repos, and the op marker
+// appended to a gh.* body. The resolver found the remote (repo.merge: the project).
+func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
+	name, agent, task := g.name, c.row.agent, c.row.task
+	b := newBinding(name, args)
+	var gb git.Bound
+	if rem := c.res.remote; name != "repo.merge" {
+		gb = git.Bound{Remote: rem.ID, URL: rem.URL, NodeID: rem.NodeID, Visibility: rem.Visibility, Project: rem.Project}
 	}
+	// check asks agentbox-git, which reads git/; a quote skips it, and it can only refuse
 	check := func(project, oid, ref string) (map[string]any, reply) {
+		if c.skipped("refuse") {
+			return nil, nil
+		}
 		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": agent, "project": project, "oid": oid, "ref": ref}, time.Minute)
 		if err != nil {
 			log.Printf("%s task %s: repo.check: %v", name, task, err)
@@ -244,14 +486,14 @@ func (s *server) bind(name, task, agent, id string, args map[string]any) (bindin
 		if !git.ValidOID(oid) {
 			return b, floorDeny(ops.InvalidArgs, "", name, ops.Subject{Pointer: "/oid"}, "valid")
 		}
-		rep, d := check(rem.Project, oid, "")
+		rep, d := check(gb.Project, oid, "")
 		if d != nil {
 			return b, d
 		}
-		if rep["contains"] != true {
+		if rep != nil && rep["contains"] != true {
 			return b, floorDeny(ops.OidNotInRemoteRepo, "", name, ops.Subject{OID: oid}, "an OID pushed through :8082")
 		}
-		b.bound.OID, b.bound.Ref = oid, ref
+		gb.OID, gb.Ref = oid, ref
 	case "gh.pr.create":
 		head := str(args, "head")
 		if !git.InNamespace(agent, head) {
@@ -261,56 +503,247 @@ func (s *server) bind(name, task, agent, id string, args map[string]any) (bindin
 		if !ok {
 			return b, floorDeny(ops.InvalidArgs, "", name, ops.Subject{Pointer: "/base"}, "valid")
 		}
-		rep, d := check(rem.Project, "", head)
+		rep, d := check(gb.Project, "", head)
 		if d != nil {
 			return b, d
 		}
-		tip := str(rep, "tip")
-		if !git.ValidOID(tip) {
-			return b, floorDeny(ops.OidNotInRemoteRepo, "", name, ops.Subject{Ref: head}, "an OID pushed through :8082")
+		if rep != nil {
+			if gb.OID = str(rep, "tip"); !git.ValidOID(gb.OID) {
+				return b, floorDeny(ops.OidNotInRemoteRepo, "", name, ops.Subject{Ref: head}, "an OID pushed through :8082")
+			}
 		}
-		b.bound.OID, b.bound.Ref, b.bound.Base = tip, head, base
+		gb.Ref, gb.Base = head, base
 		b.key["head"], b.key["base"] = head, base
 	case "gh.pr.comment", "gh.issue.comment":
 		n := num(args, "number")
 		if n < 1 {
 			return b, floorDeny(ops.InvalidArgs, "", name, ops.Subject{Pointer: "/number"}, "valid")
 		}
-		b.bound.Number = n
+		gb.Number = n
 	case "repo.merge":
-		p, src, dst := str(args, "p"), str(args, "srcOid"), str(args, "dstOid")
-		if !git.ValidProject(p) {
-			return b, miss()
-		}
+		p, src, dst := c.res.project, str(args, "srcOid"), str(args, "dstOid")
 		if !git.ValidOID(src) || !git.ValidOID(dst) {
 			return b, floorDeny(ops.InvalidArgs, "", name, ops.Subject{Pointer: "/srcOid"}, "valid")
+		}
+		if strings.Trim(dst, "0") == "" {
+			dst = "" // main doesn't exist yet
 		}
 		rep, d := check(p, src, "refs/heads/main")
 		if d != nil {
 			return b, d
 		}
-		if rep["exists"] != true {
-			return b, miss()
-		}
-		if rep["contains"] != true {
+		switch {
+		case rep == nil:
+		case rep["exists"] != true:
+			return b, floorDeny(ops.NotFoundOrNotOwned, "", name, ops.Subject{}, "")
+		case rep["contains"] != true:
 			return b, floorDeny(ops.OidNotInRemoteRepo, "", name, ops.Subject{OID: src}, "an OID pushed through :8082")
-		}
-		if strings.Trim(dst, "0") == "" {
-			dst = "" // main doesn't exist yet
-		}
-		if str(rep, "tip") != dst {
+		case str(rep, "tip") != dst:
 			return b, deny(ops.Deny(ops.Stale, "ref_moved", ops.Slots{Op: name, By: "floor", Subject: ops.Subject{OID: src}}), "floor.git")
 		}
-		b.bound = git.Bound{Project: p, SrcOID: src, DstOID: dst}
+		gb = git.Bound{Project: p, SrcOID: src, DstOID: dst}
 	}
 	if strings.HasPrefix(name, "gh.") {
 		body := str(args, "body")
 		// §5.3 step 1: ValidateArgs refused a body holding agentbox-op:; the marker is rootd's, appended before H
-		b.bound.Marker, b.bound.BodyHash = id, sha(body)
-		b.args["body"] = body + git.Marker(id)
+		gb.Marker, gb.BodyHash = c.id, sha(body)
+		b.args["body"] = body + git.Marker(c.id)
 	}
-	k := b.bound
+	k := gb
 	k.Marker = "" // the match key holds the body hash taken before the marker (§5.4 step 5), not the marker
-	b.key["bound"] = k
+	b.key["bound"], b.bound = k, gb
 	return b, nil
+}
+
+// Recheck is execute's re-check of a git op (§5.2): the remotes row and GitHub's view of the repo, then the bound
+// commit (repo.push) or head ref (gh.pr.create).
+func (g gitOp) Recheck(s *server, id string, p pendingP, bound json.RawMessage) reply {
+	var b git.Bound
+	if json.Unmarshal(bound, &b) != nil {
+		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the stored bound inputs do not parse")
+	}
+	stale := func(what, why string) reply {
+		return s.refusal(id, ops.Deny(ops.Stale, what, ops.Slots{Op: p.Name, By: "floor"}), why)
+	}
+	if p.Name != "repo.merge" {
+		rem, ok := s.remote(b.Remote, p.Agent)
+		if !ok || rem.URL != b.URL || rem.NodeID != b.NodeID || rem.Project != b.Project || rem.Visibility != b.Visibility {
+			return stale("remote_changed", "the remotes row changed since the op was bound")
+		}
+		rep, err := s.gitOK(map[string]any{"call": "remote.lookup", "url": b.URL}, 2*time.Minute)
+		if err != nil {
+			return s.refusal(id, ops.Deny(ops.RemoteRejected, whatOf(rep, "unreachable"), ops.Slots{Op: p.Name, By: "floor"}), "GitHub re-check: "+err.Error())
+		}
+		if rep["nodeId"] != b.NodeID || rep["visibility"] != b.Visibility {
+			return stale("remote_changed", fmt.Sprintf("GitHub has node %v %v, bound %s %s", rep["nodeId"], rep["visibility"], b.NodeID, b.Visibility))
+		}
+	}
+	switch p.Name {
+	case "repo.push":
+		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": p.Agent, "project": b.Project, "oid": b.OID}, time.Minute)
+		if err != nil || rep["contains"] != true {
+			return s.refusal(id, ops.Deny(ops.OidNotInRemoteRepo, "", ops.Slots{Op: p.Name, By: "floor"}), fmt.Sprintf("the OID is in no branch now: %v", err))
+		}
+	case "gh.pr.create":
+		rep, err := s.gitOK(map[string]any{"call": "remote.ref", "agent": p.Agent, "project": b.Project, "url": b.URL, "ref": b.Ref}, 2*time.Minute)
+		if err != nil {
+			return s.refusal(id, ops.Deny(ops.RemoteRejected, whatOf(rep, "unreachable"), ops.Slots{Op: p.Name, By: "floor"}), "head check: "+err.Error())
+		}
+		switch str(rep, "oid") {
+		case b.OID:
+		case "":
+			return s.refusal(id, ops.Deny(ops.RemoteRejected, "no_commits", ops.Slots{Op: p.Name, By: "floor"}), "the head ref is not on the remote")
+		default:
+			return stale("ref_moved", "the remote head ref moved since the op was bound")
+		}
+	}
+	return nil
+}
+
+// Effect has agentbox-git run the effect, once: it refuses an id it already started. A lost or unsettled reply is
+// unknown: reconcile decides, now and after any restart, and never runs it again (§5.3, #316).
+func (g gitOp) Effect(s *server, id string, p pendingP, bound json.RawMessage) effectOut {
+	var b git.Bound
+	if json.Unmarshal(bound, &b) != nil {
+		return effectOut{d: floor(ops.EffectFailed, "", p.Name), err: errors.New("the stored bound inputs do not parse")}
+	}
+	rep, err := s.git(map[string]any{"call": "exec", "id": id, "name": p.Name, "agent": p.Agent, "task": p.Task, "args": p.Args, "bound": b}, 15*time.Minute)
+	if err != nil {
+		log.Printf("pending %s: exec: %v: reconciling", id, err)
+		return effectOut{unknown: true, err: err}
+	}
+	if rep["ok"] != true && rep["unknown"] == true {
+		// the request left and GitHub's answer didn't settle it (a timeout, a reset, a 5xx, an unreadable 2xx): it may
+		// have stored the write, so reconcile looks for it by its marker
+		log.Printf("pending %s: exec: outcome unknown (%v): reconciling", id, trunc(fmt.Sprint(rep["detail"]), 1024))
+		return effectOut{unknown: true}
+	}
+	return gitEnd(p, rep)
+}
+
+// gitEnd is the outcome agentbox-git answered for an effect it ran (the exec's reply, or the outcome it kept for a
+// reconcile): its outputs, or the denial its refusal maps to. GitHub's and git's text stays in detail (§6.3).
+func gitEnd(p pendingP, rep map[string]any) effectOut {
+	if rep["ok"] == true {
+		out, _ := rep["outputs"].(map[string]any)
+		return effectOut{out: out}
+	}
+	d := floor(ops.EffectFailed, "", p.Name)
+	switch {
+	case rep["stale"] != nil:
+		d = ops.Deny(ops.Stale, str(rep, "stale"), ops.Slots{Op: p.Name, By: "floor"})
+	case rep["what"] != nil:
+		d = ops.Deny(ops.RemoteRejected, str(rep, "what"), ops.Slots{Op: p.Name, By: "floor"})
+	}
+	return effectOut{d: d, detail: trunc(fmt.Sprint(rep["detail"], rep["error"]), 1024)}
+}
+
+// Reconcile looks for the effect through agentbox-git, twice, reconcileGap apart. Found: RESULT executed. Not found:
+// indeterminate, and for gh.* a new pending P with a fresh nonce and the same marker. A look GitHub refuses for good
+// (the repo or the item is gone, the token is refused) found nothing; one that can't reach GitHub, or is rate limited,
+// is tried again later (F3.16).
+func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
+	id := row.ID
+	var b json.RawMessage = row.Bound
+	since := row.CreatedAt
+	for try := 0; try < 2; try++ {
+		if try > 0 {
+			time.Sleep(reconcileGap)
+		}
+		rep, err := s.git(map[string]any{"call": "reconcile", "id": id, "name": p.Name, "agent": p.Agent, "args": p.Args, "bound": b, "since": since}, 10*time.Minute)
+		if err == nil && rep["done"] == true && rep["unknown"] != true {
+			// agentbox-git ran the effect and kept the outcome the lost exec reply held (F2.12)
+			log.Printf("pending %s: reconcile got the outcome agentbox-git kept", id)
+			return s.ended(id, p, gitEnd(p, rep))
+		}
+		if w := str(rep, "what"); err == nil && rep["ok"] != true && rep["unknown"] != true && w != "" &&
+			ops.Deny(ops.RemoteRejected, w, ops.Slots{}).Next != ops.Retry {
+			// GitHub refused the look for good, so it found nothing. Not a refusal: no reply, no GitHub, rate limited,
+			// or an answer agentbox-git couldn't read
+			log.Printf("pending %s: reconcile refused (%s), counted as not found: %s", id, w, trunc(str(rep, "detail"), 1024))
+			continue
+		}
+		if err != nil || rep["ok"] != true {
+			log.Printf("pending %s: reconcile: %v %v", id, err, rep)
+			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": fmt.Sprintf("agentbox-git: %v %v", err, rep["detail"])}
+		}
+		if rep["found"] == true {
+			out, _ := rep["outputs"].(map[string]any)
+			log.Printf("pending %s: reconcile found the effect: RESULT executed", id)
+			return s.result(id, p, "executed", ops.Denial{}, out, "")
+		}
+	}
+	r := s.result(id, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the effect was not found on the remote")
+	if strings.HasPrefix(p.Name, "gh.") && r["state"] == "indeterminate" {
+		s.reoffer(row)
+	}
+	return r
+}
+
+// repoCreate is repo.create's executor (Safe, §5.3): agentbox-git makes the task's agent a local bare repo. The agent
+// is bound from rootd's own registry row, never from the request.
+type repoCreate struct{}
+
+type repoBound struct {
+	Agent   string `json:"agent"`
+	Project string `json:"project"`
+}
+
+func (repoCreate) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
+	b := newBinding("repo.create", args)
+	name := str(args, "name")
+	if !git.ValidProject(name) {
+		return b, deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: "repo.create", By: "floor", Subject: ops.Subject{Pointer: "/name"}, Expect: "valid"}), "floor.repo_name")
+	}
+	b.bound = repoBound{c.row.agent, name}
+	b.key["bound"] = b.bound
+	return b, nil
+}
+
+func (repoCreate) Recheck(*server, string, pendingP, json.RawMessage) reply { return nil }
+
+func (repoCreate) Effect(s *server, id string, p pendingP, bound json.RawMessage) effectOut {
+	var b repoBound
+	if json.Unmarshal(bound, &b) != nil || b.Agent != p.Agent || !git.ValidProject(b.Project) {
+		return effectOut{d: floor(ops.EffectFailed, "", p.Name), err: errors.New("the bound inputs are not this task's agent and a project")}
+	}
+	_, err := s.gitOK(map[string]any{"call": "repo.create", "agent": b.Agent, "project": b.Project}, time.Minute)
+	return effectOf(p.Name, nil, err)
+}
+
+// Reconcile asks agentbox-git whether the repo is there: it is created once, and only by this op.
+func (repoCreate) Reconcile(s *server, row pendingRow, p pendingP) reply {
+	var b repoBound
+	json.Unmarshal(row.Bound, &b)
+	rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": b.Agent, "project": b.Project}, time.Minute)
+	switch {
+	case err != nil:
+		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": err.Error()}
+	case rep["exists"] == true:
+		return s.result(row.ID, p, "executed", ops.Denial{}, nil, "")
+	}
+	return s.result(row.ID, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the repo is not there")
+}
+
+// testWrite is file.write's executor on a test box (AGENTBOX_TEST_GATE_EFFECT): the effect writes the content where the
+// gate looks, in rootd.
+type testWrite struct{ write Effect }
+
+func (testWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
+	b := newBinding("file.write", args)
+	b.bound = map[string]any{"path": str(args, "path"), "contentSha256": sha(str(args, "content"))}
+	b.key["bound"] = b.bound
+	return b, nil
+}
+
+func (testWrite) Recheck(*server, string, pendingP, json.RawMessage) reply { return nil }
+
+func (t testWrite) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
+	out, err := t.write(id, p.Args)
+	return effectOf(p.Name, out, err)
+}
+
+// Reconcile can't see a test write: the row is indeterminate.
+func (testWrite) Reconcile(s *server, row pendingRow, p pendingP) reply {
+	return s.result(row.ID, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "a test write is not inspected")
 }
