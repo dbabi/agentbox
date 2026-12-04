@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/x509"
 	_ "embed"
 	"encoding/base64"
@@ -27,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -65,9 +67,16 @@ type Config struct {
 	Dev               bool     // QEMU VM only: also accept http://10.0.2.2:PORT release URLs
 }
 
+// ApproverPath holds approver #1's key line (ARCHITECTURE.md §5.4), which rootd imports into its approvers table.
+const ApproverPath = "/etc/agentbox/approver-1.pub"
+
+// MaxApproverKey caps an ssh-ed25519 or sk-ssh-ed25519@openssh.com key's wire form, so an SSHSIG over it stays under
+// auditd's 1 KiB record string: x/crypto takes an sk key's application string of any length.
+const MaxApproverKey = 512
+
 var (
 	reHostname = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	reUser     = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	reUser     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`) // the approver name grammar: the admin is approver #1
 	// The seed holds the hash, so it must survive an offline guessing attack: sha512-crypt's default 5000 rounds don't.
 	reSHA512   = regexp.MustCompile(`^\$6\$rounds=[1-9][0-9]{5,8}\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{85}[./01]$`) // 100000+ rounds
 	reYescrypt = regexp.MustCompile(`^\$y\$[./A-Za-z0-9]{3,}\$[./A-Za-z0-9]{1,86}\$[./A-Za-z0-9]{43}$`)
@@ -89,7 +98,7 @@ func (c *Config) Validate() error {
 		bad("hostname %q: lowercase RFC 1123 label required", c.Hostname)
 	}
 	if !reUser.MatchString(c.AdminUser) {
-		bad("admin user %q: invalid Linux user name", c.AdminUser)
+		bad("admin user %q: need a lowercase letter, then up to 31 lowercase letters, digits or dashes (the admin is approver #1, and approver names have that form)", c.AdminUser)
 	} else if reservedUser(c.AdminUser) {
 		bad("admin user %q: reserved by the Ubuntu 26.04 installer or by agentbox accounts; use e.g. boxadmin", c.AdminUser)
 	}
@@ -99,10 +108,16 @@ func (c *Config) Validate() error {
 	}
 	if len(c.SSHKeys) == 0 {
 		bad("at least one --ssh-key is required (SSH password login is disabled)")
+	} else if !slices.ContainsFunc(c.SSHKeys, approverKey) {
+		bad("--ssh-key: no ssh-ed25519 or sk-ssh-ed25519@openssh.com key; the first one becomes approver #1, who signs " +
+			"approvals, and ECDSA and RSA keys can't. Make one with `ssh-keygen -t ed25519`")
 	}
 	for _, k := range c.SSHKeys {
 		if !reSSHKey.MatchString(k) || !sshKeyOK(k) {
 			bad("ssh key %.40q…: not a valid OpenSSH public key line (or the comment has unsupported characters)", k)
+		} else if b, _ := base64.StdEncoding.DecodeString(strings.Fields(k)[1]); approverKey(k) && len(b) > MaxApproverKey {
+			bad("ssh key %.40q…: %d bytes; an ssh-ed25519 or sk-ssh-ed25519@openssh.com key may have at most %d, so an "+
+				"approval signature over it stays under 1 KiB", k, len(b), MaxApproverKey)
 		}
 	}
 	if len(c.SSHFrom) > 0 {
@@ -207,6 +222,29 @@ func sshKeyOK(line string) bool {
 	return false
 }
 
+// approverKey reports whether key line k has a type an approver may hold (ARCHITECTURE.md Appendix E: approvers.ssh_pub).
+func approverKey(k string) bool {
+	t, _, _ := strings.Cut(k, " ")
+	return t == "ssh-ed25519" || t == "sk-ssh-ed25519@openssh.com"
+}
+
+// Approver is approver #1 (ARCHITECTURE.md §5.4) of a validated Config: the first ssh-ed25519 or
+// sk-ssh-ed25519@openssh.com key in --ssh-key order, as ApproverPath holds it, with the admin as its comment, and its
+// fingerprint as `ssh-keygen -l` prints it. The line holds the validated key bytes, never the operator's text.
+func (c *Config) Approver() (line, fingerprint string) {
+	for _, k := range c.SSHKeys {
+		if f := strings.Fields(k); approverKey(k) && len(f) > 1 {
+			b, err := base64.StdEncoding.DecodeString(f[1])
+			if err != nil {
+				return "", ""
+			}
+			sum := sha256.Sum256(b)
+			return f[0] + " " + base64.StdEncoding.EncodeToString(b) + " " + c.AdminUser, "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+		}
+	}
+	return "", ""
+}
+
 // mpintBits returns the bit length of the mpint m, or -1 where sshd refuses it (sshbuf_get_bignum2_bytes_direct):
 // negative, longer than 2049 bytes, or over 16384 bits.
 func mpintBits(m []byte) int {
@@ -228,6 +266,7 @@ type view struct {
 	RecoveryPubCmd string
 	DiskGuardCmd   string
 	SSHFromCmd     string // writes fw.SSHFromPath on the target when --ssh-from is given
+	ApproverCmd    string // writes ApproverPath on the target, root:root 0644
 	DracutModules  string // forced into every initrd, so a rebuild that sees no disks still unlocks and mounts root
 	InitrdFiles    string // checked in every kernel's initrd at install
 }
@@ -261,6 +300,13 @@ func (c *Config) view() (view, error) {
 		}
 		v.SSHFromCmd = "mkdir -p /mnt/new" + filepath.Dir(fw.SSHFromPath) + " && printf '%s\\n' " + strings.Join(q, " ") + " > /mnt/new" + fw.SSHFromPath
 	}
+	line, _ := c.Approver()
+	if line == "" {
+		return v, errors.New("no approver key") // Validate refuses this seed
+	}
+	// three commands, not an && list: set -e ignores a failure anywhere in one but its last command
+	v.ApproverCmd = "mkdir -p /mnt/new" + filepath.Dir(ApproverPath) + "; printf '%s\\n' '" + line + "' > /mnt/new" + ApproverPath +
+		"; chmod 0644 /mnt/new" + ApproverPath
 	if v.Encrypted {
 		pkgs = append(pkgs, "cryptsetup", "clevis", "clevis-luks", "clevis-tpm2", "clevis-dracut", "tpm2-tools")
 		rk, err := recovery.ParsePublic(c.RecoveryPubPEM)

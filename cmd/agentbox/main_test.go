@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -210,6 +211,38 @@ func TestSeedDefaultsRender(t *testing.T) {
 		if !strings.Contains(string(ud), w) {
 			t.Errorf("default seed lacks %q", w)
 		}
+	}
+}
+
+// TestSeedPrintsApprover: seed prints approver #1's name, key type and fingerprint, the first --ssh-key's as
+// `ssh-keygen -l` prints it, so the operator can check the key the box will trust for approvals.
+func TestSeedPrintsApprover(t *testing.T) {
+	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := seedArgs(t, pub, filepath.Join(t.TempDir(), "seed"))
+	got, err := stdout(t, func() error { return run(args) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.Fields(args[4])[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+	if want := "approver #1: boxadmin, ssh-ed25519 " + fp + " ("; !strings.Contains(string(got), "\n"+want) {
+		t.Fatalf("seed printed\n%s\nwant a line that starts %q", got, want)
+	}
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skip("needs ssh-keygen to compare the fingerprint")
+	}
+	k := filepath.Join(t.TempDir(), "id.pub")
+	os.WriteFile(k, []byte(args[4]+"\n"), 0o644)
+	if out, err := exec.Command(keygen, "-lf", k).Output(); err != nil || len(strings.Fields(string(out))) < 2 || strings.Fields(string(out))[1] != fp {
+		t.Errorf("ssh-keygen -lf %s: %q, %v; seed printed %s", k, out, err, fp)
 	}
 }
 

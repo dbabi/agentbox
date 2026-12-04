@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -187,7 +188,7 @@ func TestRenderModes(t *testing.T) {
 				last := -1
 				for _, step := range []string{"--max-filesize 64M", `h=$(sha256sum "$D/ab.tgz")`, `[ "$h" = "$AGENTBOX_RELEASE_SHA256" ] || {`,
 					`minisign -Vm "$D/ab.tgz" -P "$AGENTBOX_MINISIGN_PUBKEY" || {`, `tar -xzf "$D/ab.tgz"`, `"$D/x/install.sh" --from-firstboot`,
-					"systemctl start agentbox-firewall.service agentbox-health.timer\n",
+					"systemctl start agentbox-firewall.service agentbox-health.timer\n", "usermod -a -G agentbox-admin boxadmin\n",
 					"systemctl start agentbox-reconcile.service", "os mark-last-good", "systemctl start agentbox-rootd.service\n",
 					"systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target\n",
 					"touch /var/lib/agentbox/.firstboot-done", "'AGENTBOX_RELEASE_SHA256=" + testSHA + "'"} {
@@ -246,6 +247,9 @@ func TestValidateRejects(t *testing.T) {
 		{"image group rdma", "admin user", EncNone, func(c *Config) { c.AdminUser = "rdma" }},
 		{"amd64 image user usbmux", "admin user", EncNone, func(c *Config) { c.AdminUser = "usbmux" }},
 		{"33-char user", "admin user", EncNone, func(c *Config) { c.AdminUser = strings.Repeat("a", 33) }},
+		// a Linux user name, but not an approver name: the admin is approver #1
+		{"--admin box_admin", "admin user", EncNone, func(c *Config) { c.AdminUser = "box_admin" }},
+		{"admin that starts with a digit", "admin user", EncNone, func(c *Config) { c.AdminUser = "1admin" }},
 		{"serial with space (shell/YAML injection)", "disk serial", EncNone, func(c *Config) { c.DiskSerial = "S4EV 123; rm -rf /" }},
 		{"ssh-from with shell (injection)", "--ssh-from", EncNone, func(c *Config) { c.SSHFrom = []string{"10.0.0.0/8'; reboot; '"} }},
 		{"ssh-from overlapping", "--ssh-from", EncNone, func(c *Config) { c.SSHFrom = []string{"10.0.0.0/8", "10.1.0.0/16"} }},
@@ -622,15 +626,17 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 	if m == nil {
 		t.Fatal("agentbox-firstboot heredoc not found")
 	}
+	// the admin joins agentbox-admin after the firewall starts and before reconcile, whose sshd check reads the group
 	start := []string{"install.sh --from-firstboot", "systemctl start agentbox-firewall.service agentbox-health.timer",
-		"systemctl start agentbox-reconcile.service", "agentbox os mark-last-good", "systemctl start agentbox-rootd.service",
+		"usermod -a -G agentbox-admin boxadmin", "systemctl start agentbox-reconcile.service", "agentbox os mark-last-good",
+		"systemctl start agentbox-rootd.service",
 		"systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target"}
 	for _, tc := range []struct {
 		fail    string
 		pending bool
 		want    []string
-	}{{"reconcile", false, start[:3]}, {"mark-last-good", false, start[:4]}, {"", false, start},
-		{"", true, slices.Delete(slices.Clone(start), 3, 4)}} {
+	}{{"usermod", false, start[:3]}, {"reconcile", false, start[:4]}, {"mark-last-good", false, start[:5]}, {"", false, start},
+		{"", true, slices.Delete(slices.Clone(start), 4, 5)}} {
 		root := t.TempDir()
 		if tc.pending { // where os apply records its trial
 			os.MkdirAll(filepath.Join(root, gens.StateDir), 0o700)
@@ -655,6 +661,7 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 			"bin/sha256sum": "echo '" + testSHA + "  '\"$1\"",
 			"bin/tar":       `for a; do [ "$p" = -C ] && d=$a; p=$a; done; printf '#!/bin/sh\necho "install.sh $*" >> "$TRACE"\n' > "$d/install.sh" && chmod 0755 "$d/install.sh"`,
 			"bin/systemctl": `echo "systemctl $*" >> "$TRACE"; [ "$*" != "start agentbox-reconcile.service" ] || [ "$FAIL" != reconcile ]`,
+			"bin/usermod":   `echo "usermod $*" >> "$TRACE"; [ "$FAIL" != usermod ]`,
 			// the release's binary, at the path firstboot runs it from
 			"var/lib/agentbox/current/bin/agentbox": `echo "agentbox $*" >> "$TRACE"; [ "$FAIL" != mark-last-good ]`,
 		} {
@@ -864,7 +871,7 @@ func TestSSHRSAKeySize(t *testing.T) {
 		ok   bool
 	}{{2048, false}, {3072, true}} {
 		c := validConfig(t, EncNone, "uefi")
-		c.SSHKeys = []string{sshRSALine(t, tc.bits)}
+		c.SSHKeys = append(c.SSHKeys, sshRSALine(t, tc.bits)) // after the ed25519 key that approver #1 needs
 		if err := c.Validate(); (err == nil) != tc.ok {
 			t.Errorf("ssh-rsa %d bits: err=%v, want ok=%v", tc.bits, err, tc.ok)
 		}
@@ -920,7 +927,7 @@ func TestSSHKeyBlobs(t *testing.T) {
 	}
 	for name, blob := range good {
 		c := validConfig(t, EncNone, "uefi")
-		c.SSHKeys = []string{line(blob)}
+		c.SSHKeys = append(c.SSHKeys, line(blob))
 		if err := c.Validate(); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -948,7 +955,7 @@ func TestSSHKeyBlobs(t *testing.T) {
 	}
 	for name, blob := range bad {
 		c := validConfig(t, EncNone, "uefi")
-		c.SSHKeys = []string{line(blob)}
+		c.SSHKeys = append(c.SSHKeys, line(blob))
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ssh key") {
 			t.Errorf("%s: accepted (%v)", name, err)
 		}
@@ -1105,5 +1112,137 @@ esac
 		if got, _ := os.ReadFile(log); string(got) != tc.want {
 			t.Errorf("%q: apt ran %q, want %q", tc.pkgs, got, tc.want)
 		}
+	}
+}
+
+// keyLine is the OpenSSH public key line for blob, whose first wire string names its type.
+func keyLine(blob []byte, comment string) string {
+	return string(blob[4:4+binary.BigEndian.Uint32(blob)]) + " " + base64.StdEncoding.EncodeToString(blob) + " " + comment
+}
+
+// TestApprover: approver #1 is the first ssh-ed25519 or sk-ssh-ed25519@openssh.com key in --ssh-key order, with the
+// admin as its comment, and its wire form holds at most 512 bytes, so an SSHSIG over it stays under auditd's 1 KiB. A
+// seed with only ECDSA and RSA keys is refused. The rendered line writes the key, 0644, under dash -eu.
+func TestApprover(t *testing.T) {
+	ed, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ec, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skT, edT := []byte("sk-ssh-ed25519@openssh.com"), []byte("ssh-ed25519")
+	sk := func(app string) []byte { return sshWire(skT, ed, []byte(app)) }
+	edBlob := sshWire(edT, ed)
+	edLine := keyLine(edBlob, "you@laptop")
+	ecLine := keyLine(sshWire([]byte("ecdsa-sha2-nistp256"), []byte("nistp256"), ec.PublicKey().Bytes()), "you@laptop")
+	rsaLine := sshRSALine(t, 3072)
+	one := func(t *testing.T, err error, want string) { // exactly one error (errors.Join separates them with "\n"), naming want
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "\n") {
+			t.Fatalf("want exactly one %q error, got %v", want, err)
+		}
+	}
+
+	c := validConfig(t, EncNone, "uefi")
+	c.SSHKeys = []string{ecLine, rsaLine}
+	err = c.Validate()
+	one(t, err, "ssh-keygen -t ed25519")
+	for _, w := range []string{"ssh-ed25519", "sk-ssh-ed25519@openssh.com"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("only ECDSA and RSA keys: %q does not name %s", err, w)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		keys []string
+		want []byte
+	}{
+		{"ecdsa, sk, ed25519", []string{ecLine, keyLine(sk("ssh:"), "fido@laptop"), edLine}, sk("ssh:")},
+		{"rsa, ed25519, sk", []string{rsaLine, edLine, keyLine(sk("ssh:"), "fido@laptop")}, edBlob},
+	} {
+		c := validConfig(t, EncNone, "uefi")
+		c.SSHKeys = tc.keys
+		if err := c.Validate(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		sum := sha256.Sum256(tc.want)
+		want := strings.Fields(keyLine(tc.want, "boxadmin"))
+		if line, fp := c.Approver(); line != strings.Join(want, " ") || fp != "SHA256:"+base64.RawStdEncoding.EncodeToString(sum[:]) {
+			t.Errorf("%s: approver %q %s, want %q", tc.name, line, fp, want)
+		}
+	}
+
+	for name, blob := range map[string][]byte{
+		"sk application length 5, 4 bytes follow": append(sshWire(skT, ed), 0, 0, 0, 5, 's', 's', 'h', ':'),
+		"sk key length 31, 32 bytes follow":       append(sshWire(skT), append(append([]byte{0, 0, 0, 31}, ed...), sshWire([]byte("ssh:"))...)...),
+		"ed25519 key length 33, 32 bytes follow":  append(sshWire(edT), append([]byte{0, 0, 0, 33}, ed...)...),
+	} {
+		c := validConfig(t, EncNone, "uefi")
+		c.SSHKeys = append(c.SSHKeys, keyLine(blob, "you@laptop"))
+		t.Run(name, func(t *testing.T) { one(t, c.Validate(), "ssh key") })
+	}
+
+	for _, n := range []int{512, 513} { // type 4+26, key 4+32, then the application string's
+		blob := sk("ssh:" + strings.Repeat("a", n-70-4))
+		if len(blob) != n {
+			t.Fatalf("built a %d-byte sk key, want %d", len(blob), n)
+		}
+		c := validConfig(t, EncNone, "uefi")
+		c.SSHKeys = []string{keyLine(blob, "fido@laptop")}
+		if err := c.Validate(); n == 512 && err != nil {
+			t.Errorf("a %d-byte sk key: %v", n, err)
+		} else if n == 513 {
+			one(t, err, strconv.Itoa(n)+" bytes")
+		}
+	}
+
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("needs dash")
+	}
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skip("needs ssh-keygen")
+	}
+	c = validConfig(t, EncNone, "uefi")
+	c.SSHKeys = []string{ecLine, edLine}
+	ud, err := Render(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, l := range strings.Split(string(ud), "\n") {
+		if strings.Contains(l, ApproverPath) {
+			lines = append(lines, strings.TrimSpace(l))
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("want one line that writes %s, got %q", ApproverPath, lines)
+	}
+	root := t.TempDir()
+	if out, err := exec.Command(dash, "-euc", "umask 077; "+strings.ReplaceAll(lines[0], "/mnt/new", root)).CombinedOutput(); err != nil {
+		t.Fatalf("%q: %v: %s", lines[0], err, out)
+	}
+	p := filepath.Join(root, ApproverPath)
+	b, err := os.ReadFile(p)
+	if want := strings.Join(strings.Fields(keyLine(edBlob, "boxadmin")), " ") + "\n"; err != nil || string(b) != want {
+		t.Errorf("%s holds %q, %v; want %q", ApproverPath, b, err, want)
+	}
+	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Errorf("%s: %v, %v; want mode 0644 whatever the umask", ApproverPath, fi.Mode(), err)
+	}
+	// ssh-keygen reads the file as rootd's import will, and agrees with the fingerprint agentbox seed prints
+	out, err := exec.Command(keygen, "-lf", p).Output()
+	if _, fp := c.Approver(); err != nil || len(strings.Fields(string(out))) < 3 || strings.Fields(string(out))[1] != fp || strings.Fields(string(out))[2] != "boxadmin" {
+		t.Errorf("ssh-keygen -lf: %q, %v; want %s and the comment boxadmin", out, err, fp)
+	}
+	// a failure stops the line under set -e: mkdir can't make a directory under a file
+	f := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(f, nil, 0o600)
+	if out, err := exec.Command(dash, "-euc", strings.ReplaceAll(lines[0], "/mnt/new", f)+"; echo went on").CombinedOutput(); err == nil || strings.Contains(string(out), "went on") {
+		t.Errorf("the line went on past a failed mkdir: %v: %s", err, out)
 	}
 }

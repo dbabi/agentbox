@@ -25,6 +25,7 @@ import (
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/resolve"
 	"agentbox/internal/seed"
+	"agentbox/internal/sshd"
 	"agentbox/internal/task"
 )
 
@@ -268,6 +269,9 @@ func cmdSeed(args []string) error {
 		return err
 	}
 	fmt.Printf("wrote %s/user-data and %s/meta-data (0600: user-data holds the admin password hash, keep it private)\n", out, out)
+	line, fp := c.Approver()
+	typ, _, _ := strings.Cut(line, " ")
+	fmt.Printf("approver #1: %s, %s %s (check that ssh-keygen -lf on that key's .pub file prints the same SHA256:)\n", c.AdminUser, typ, fp)
 	if len(c.RecoveryPubPEM) > 0 { // the bytes just validated and embedded, never a second read of the file
 		fmt.Printf("recovery.pub SHA-256: %x (check that it matches what recovery keygen printed)\n", sha256.Sum256(c.RecoveryPubPEM))
 	}
@@ -287,12 +291,16 @@ func cmdSeed(args []string) error {
 }
 
 // cmdReconcile is agentbox-reconcile.service (ARCHITECTURE.md §3.2): it re-applies the persistent control store to
-// whichever generation booted, before every agentbox unit: the disk reserve (§4.1), git/'s owner, the agent accounts from rootd's
+// whichever generation booted, before every agentbox unit: the sshd drop-in that keeps agent forwarding off (§5.4),
+// the disk reserve (§4.1), git/'s owner, the agent accounts from rootd's
 // ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the networkd
 // drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
 func cmdReconcile(args []string) error {
 	if err := parse(flag.NewFlagSet("reconcile", flag.ContinueOnError), args); err != nil {
 		return err
+	}
+	if err := sshd.Reconcile("/"); err != nil {
+		return fmt.Errorf("sshd: %v", err)
 	}
 	if err := quota.Ensure(); err != nil {
 		return err
