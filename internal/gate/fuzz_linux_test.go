@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/proxy"
 	"agentbox/internal/rootd/resolve"
+	"golang.org/x/sys/unix"
 )
 
 // proxyHead is the proxy's cap on a CONNECT head: past it, 431 CAP_REACHED{header_bytes} (§6.2).
@@ -339,7 +340,9 @@ func (c *admConn) close() {
 }
 
 // read reads the answer within 3 s: the gate's line, the proxy's reply and then its close (a tunnel's once the echo has
-// the half-close this sends), or the server's close with no byte.
+// the half-close this sends), or the server's close with no byte. On Linux the close reads as ECONNRESET if the server
+// left input unread (unix_release_sock): a line sent just as the gate's idle close came (#552), or bytes sent after the
+// proxy's 1 s drain.
 func (c *admConn) read() error {
 	if c.closed || c.got {
 		return nil
@@ -349,7 +352,7 @@ func (c *admConn) read() error {
 	_, err := br.Peek(1)
 	c.silent(time.Now())
 	c.got = true
-	if errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) || errors.Is(err, unix.ECONNRESET) {
 		c.end = time.Now()
 		return nil
 	}
@@ -399,7 +402,7 @@ func (c *admConn) read() error {
 	default:
 		c.served = true
 	}
-	if _, err := io.Copy(io.Discard, br); err != nil {
+	if _, err := io.Copy(io.Discard, br); err != nil && !errors.Is(err, unix.ECONNRESET) {
 		return fmt.Errorf("the proxy did not hang up within 3 s of its reply %d: %v", c.st, err)
 	}
 	c.end = time.Now()
@@ -469,4 +472,34 @@ func (c *admConn) check(prev []*admConn, conns int, limit time.Duration) string 
 		return "a what this socket has no cap for"
 	}
 	return ""
+}
+
+// TestAdmConnReset (#552): on Linux a Unix socket that closes with its peer's bytes unread resets that peer, whose next
+// read gets ECONNRESET where macOS gives EOF. The gate's idle close can race a write that way: connection 0 of input
+// dcd8009ac072a98c sent its line just as its 300 ms ran out. admConn takes the reset as the server's close, which check
+// then judges: here, a close with no byte after the idle limit.
+func TestAdmConnReset(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	l, p := listen(t)
+	uc, err := net.Dial("unix", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uc.Close()
+	sc, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &admConn{c: uc.(*net.UnixConn), segs: [][]byte{[]byte("2\n")}, n: 2, size: 1, dial: time.Now().Add(-limit)}
+	c.last = c.dial
+	if err := c.write(2); err != nil {
+		t.Fatal(err)
+	}
+	sc.Close() // the line unread
+	if err := c.read(); err != nil {
+		t.Fatalf("the server's close with the line unread: %v", err)
+	}
+	if why := c.check(nil, 2, limit); why != "" || !c.got || c.served || c.d.Code != "" {
+		t.Errorf("got %v, served %v, %s: %s", c.got, c.served, c.d.Code, why)
+	}
 }
