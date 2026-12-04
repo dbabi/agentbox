@@ -173,7 +173,7 @@ func alert(key, title, msg string) {
 			return
 		}
 	}
-	if err := ntfy.Alert(alertSock, alertToken, alertTopic, title, msg); err == nil {
+	if err := ntfy.Alert(alertSock, alertToken, alertTopic, title, msg, ""); err == nil {
 		fmt.Fprintln(os.Stderr, "agentbox: alert sent:", msg)
 	} else if qerr := queueAlert(title, msg); qerr == nil {
 		fmt.Fprintf(os.Stderr, "agentbox: alert not sent: %v; queued for rootd to send: %s\n", err, msg)

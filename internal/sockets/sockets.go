@@ -5,10 +5,13 @@
 package sockets
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"os"
 	"os/user"
 	"path"
@@ -27,15 +30,15 @@ const (
 	NtfyTmpfiles = "/etc/tmpfiles.d/agentbox-ntfy.conf" // written by reconcile once the ntfy package (and _ntfy) is in
 )
 
-// Entry is one path. A path, owner or group with <name> parts is a template (per task, agent or app): Check matches
-// live entries against it but never requires one.
+// Entry is one path, or one TCP listener. A path, owner or group with <name> parts is a template (per task, agent or
+// app): Check matches live entries against it but never requires one.
 type Entry struct {
-	Path        string
-	Type        fs.FileMode // fs.ModeDir, fs.ModeSocket or fs.ModeNamedPipe
-	User, Group string
-	Mode        uint32 // permission bits plus setgid
-	By          string // Tmpfiles, NtfyTmpfiles, a .socket unit, or the process that makes it at runtime
-	Peers       string // who may connect (§2.1 "Allowed peers")
+	Path        string      // the path, or a TCP listener's address, 127.0.0.1:<port> (TCP)
+	Type        fs.FileMode // fs.ModeDir, fs.ModeSocket or fs.ModeNamedPipe; a TCP listener is a socket
+	User, Group string      // a TCP listener has only its owner, PID 1's root
+	Mode        uint32      // permission bits plus setgid
+	By          string      // Tmpfiles, NtfyTmpfiles, a .socket unit, or the process that makes it at runtime
+	Peers       string      // who may connect (§2.1 "Allowed peers")
 	// .socket units only
 	Service, FDName string
 	RemoveOnStop    bool
@@ -48,6 +51,9 @@ func (e Entry) Unit() string {
 	}
 	return ""
 }
+
+// TCP says e is a TCP listener: its Path is the address it listens on, not a path.
+func (e Entry) TCP() bool { return !strings.HasPrefix(e.Path, "/") }
 
 func (e Entry) required() bool {
 	return !templated(e.Path) && (e.By == Tmpfiles || e.By == NtfyTmpfiles || e.Unit() != "")
@@ -102,6 +108,10 @@ func Inventory() []Entry {
 		{Path: "/run/ntfy", Type: d, User: "_ntfy", Group: "agentbox-notify", Mode: 0o2750, By: NtfyTmpfiles},
 		{Path: "/run/ntfy/ntfy.sock", Type: s, User: "_ntfy", Group: "agentbox-notify", Mode: 0o660, By: "ntfy (listen-unix)", Peers: "agentbox, rootd, ntfy-tcp proxy"},
 		{Path: "/var/lib/ntfy", Type: d, User: "_ntfy", Group: "_ntfy", Mode: 0o750, By: NtfyTmpfiles},
+		// the ntfy front (§2 ntfy, §5.4 Origin isolation): tailscale serve's :8443 proxies here, and the front relays each
+		// connection to ntfy's socket. The firewall's port_allow lets only uid 0, tailscaled's, connect (§6.1).
+		{Path: "127.0.0.1:43200", Type: s, User: "root", By: "agentbox-ntfy-front.socket", Peers: "tailscale serve's :8443 for the phone, uid 0 only",
+			Service: "agentbox-ntfy-front.service", FDName: "ntfy-front"},
 	}
 	for _, p := range []struct{ name, group string }{{"rootd", "root"}, {"agentboxd", "agentbox"}, {"proxy", "agentbox-proxy"}, {"keys", "agentbox-keys"}, {"git", "agentbox-git"}} {
 		inv = append(inv, Entry{Path: "/run/agentbox-audit/" + p.name + ".sock", Type: s, User: "agentbox-audit", Group: p.group, Mode: 0o660,
@@ -160,6 +170,10 @@ func Files(inv []Entry) map[string]string {
 		if e.Unit() == "" {
 			continue
 		}
+		if e.TCP() {
+			out["systemd/"+e.Unit()] = tcpUnit(e)
+			continue
+		}
 		// DirectoryMode= matters only if tmpfiles hasn't run; keep it the dir's inventory mode anyway
 		var b strings.Builder
 		fmt.Fprintf(&b, "# %s (ARCHITECTURE.md §2.1).\n# PID 1 binds it with this owner and mode; the service checks SO_PEERCRED on every connection.\n", e.Peers)
@@ -174,6 +188,27 @@ func Files(inv []Entry) map[string]string {
 		out["systemd/"+e.Unit()] = b.String()
 	}
 	return out
+}
+
+// tcpUnit is a TCP entry's .socket unit. PID 1 binds it only once the firewall is up: until then nothing keeps other
+// uids from connecting (§6.1 port_allow). Requires= also stops the socket while a repair restarts the firewall.
+func tcpUnit(e Entry) string {
+	return fmt.Sprintf(`# %s (ARCHITECTURE.md §2.1).
+# PID 1 binds it after the firewall, whose port_allow set lets only the uids it names connect (§6.1).
+# Generated from internal/sockets: go test ./internal/sockets -update
+[Unit]
+Description=agentbox socket %s
+Requires=agentbox-firewall.service
+After=agentbox-firewall.service
+
+[Socket]
+ListenStream=%s
+FileDescriptorName=%s
+Service=%s
+
+[Install]
+WantedBy=sockets.target
+`, e.Peers, e.Path, e.Path, e.FDName, e.Service)
 }
 
 var tmpl = regexp.MustCompile(`<[^>]+>`)
@@ -234,9 +269,23 @@ var lstat = os.Lstat // a test hook: a per-task dir can go between ReadDir and L
 
 // Check compares the tree under root ("/" on the box) with inv, one line per mismatch: a required entry missing, a
 // wrong type, mode, owner or group, or anything inside an inventory dir under /run that the inventory doesn't name.
+// A TCP entry must be the one LISTEN socket on its port, with its owner; its proc/net files are under root too.
 func Check(root string, inv []Entry) []string {
 	root = strings.TrimRight(root, "/")
 	var bad []string
+	if slices.ContainsFunc(inv, Entry.TCP) {
+		ls, err := tcpListeners(root)
+		for _, e := range inv {
+			switch {
+			case !e.TCP():
+			case err != nil:
+				bad = append(bad, fmt.Sprintf("%s: %v", e.Path, err))
+			default:
+				bad = append(bad, checkTCP(e, ls)...)
+			}
+		}
+		inv = slices.DeleteFunc(slices.Clone(inv), Entry.TCP)
+	}
 	exact := map[string]bool{}
 	for _, e := range inv {
 		exact[e.Path] = true
@@ -295,6 +344,89 @@ func Check(root string, inv []Entry) []string {
 		}
 	}
 	return bad
+}
+
+// listener is one TCP socket in LISTEN state: its local address and its owner's uid.
+type listener struct {
+	addr netip.AddrPort
+	uid  string
+}
+
+// tcpListeners reads every LISTEN socket from root's proc/net/tcp and tcp6 (none without IPv6).
+func tcpListeners(root string) ([]listener, error) {
+	var out []listener
+	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		b, err := os.ReadFile(root + f)
+		if errors.Is(err, fs.ErrNotExist) && f == "/proc/net/tcp6" {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for i, l := range strings.Split(string(b), "\n") {
+			fs := strings.Fields(l)
+			if i == 0 || len(fs) < 8 || fs[3] != "0A" { // the header line; 0A is TCP_LISTEN
+				continue
+			}
+			a, err := procAddr(fs[1])
+			if err != nil {
+				return nil, fmt.Errorf("%s line %d: %v", f, i+1, err)
+			}
+			out = append(out, listener{a, fs[7]})
+		}
+	}
+	return out, nil
+}
+
+// procAddr parses a proc/net/tcp local address, hex address:port. The kernel prints each 32-bit word of the address
+// as a number in host byte order, and the port as a number.
+func procAddr(s string) (netip.AddrPort, error) {
+	h, p, _ := strings.Cut(s, ":")
+	raw, err := hex.DecodeString(h)
+	port, perr := strconv.ParseUint(p, 16, 16)
+	if err != nil || perr != nil || len(raw) != 4 && len(raw) != 16 {
+		return netip.AddrPort{}, fmt.Errorf("bad local address %q", s)
+	}
+	for i := 0; i < len(raw); i += 4 {
+		binary.NativeEndian.PutUint32(raw[i:], binary.BigEndian.Uint32(raw[i:]))
+	}
+	a, _ := netip.AddrFromSlice(raw)
+	return netip.AddrPortFrom(a, uint16(port)), nil
+}
+
+// checkTCP checks a TCP entry: exactly one LISTEN socket on its address, owned by its user, and no other on its port
+// (another address, IPv6, or a second socket on the address).
+func checkTCP(e Entry, ls []listener) []string {
+	want, err := netip.ParseAddrPort(e.Path)
+	if err != nil {
+		return []string{e.Path + ": not an address and port"}
+	}
+	var bad []string
+	found := false
+	for _, l := range ls {
+		switch {
+		case l.addr.Port() != want.Port():
+		case l.addr == want && !found:
+			found = true
+			if u := userName(l.uid); u != e.User {
+				bad = append(bad, fmt.Sprintf("%s: listener owned by %s, want %s", e.Path, u, e.User))
+			}
+		default:
+			bad = append(bad, fmt.Sprintf("%s: another listener on port %d, owned by %s", l.addr, want.Port(), userName(l.uid)))
+		}
+	}
+	if !found && e.required() {
+		bad = append(bad, fmt.Sprintf("%s: no listener (made by %s)", e.Path, e.By))
+	}
+	return bad
+}
+
+// userName is uid's user name, or uid itself if no user has it.
+func userName(uid string) string {
+	if u, err := user.LookupId(uid); err == nil {
+		return u.Username
+	}
+	return uid
 }
 
 // compare checks one live path against its entry, with b the names its parent dirs bound, and returns b plus the

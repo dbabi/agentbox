@@ -16,8 +16,9 @@ import (
 
 // alertSchema is the alert outbox (ARCHITECTURE.md §11, #220): every rootd alert, and each one fwcheck or agentbox os
 // could not send, waits here until ntfy takes it. Rows persist, so neither an ntfy restart nor a rootd one loses an alert.
+// click is the alert's Click URL for the phone, or empty (#344): ntfy.Publish sends it only for the box's own page.
 const alertSchema = `CREATE TABLE IF NOT EXISTS alert_outbox(id INTEGER PRIMARY KEY, title TEXT NOT NULL, msg TEXT NOT NULL,
-  queued_at INTEGER NOT NULL) STRICT;`
+  queued_at INTEGER NOT NULL, click TEXT NOT NULL DEFAULT '') STRICT;`
 
 // alertMax bounds the outbox: rootd.db is control state outside 2/0, so alerts piling up while ntfy is down must not
 // eat the disk reserve. Its last alertReserve rows take only canary and firewall alerts (reserved), so a pile of other
@@ -33,13 +34,16 @@ func reserved(title string) bool {
 }
 
 // QueueAlert puts one alert in rootd.db's outbox. rootd sends it and deletes it once ntfy took it.
-func QueueAlert(db *sql.DB, title, msg string) error {
+func QueueAlert(db *sql.DB, title, msg string) error { return queueClick(db, title, msg, "") }
+
+// queueClick is QueueAlert with a Click URL for the alert.
+func queueClick(db *sql.DB, title, msg, click string) error {
 	limit := alertMax - alertReserve
 	if reserved(title) {
 		limit = alertMax
 	}
-	r, err := db.Exec(`INSERT INTO alert_outbox(title, msg, queued_at) SELECT ?, ?, ? WHERE (SELECT count(*) FROM alert_outbox) < ?`,
-		title, msg, time.Now().UnixMilli(), limit)
+	r, err := db.Exec(`INSERT INTO alert_outbox(title, msg, queued_at, click) SELECT ?, ?, ?, ? WHERE (SELECT count(*) FROM alert_outbox) < ?`,
+		title, msg, time.Now().UnixMilli(), click, limit)
 	if err != nil {
 		return err
 	}
@@ -168,16 +172,19 @@ func (s *server) taskAlert(task, reason, title, msg string) {
 	}
 }
 
-// outbox sends the queued alerts with send (ntfy.Publish).
+// outbox sends the queued alerts with send (Config.Publish, ntfy.Alert).
 type outbox struct {
 	db   *sql.DB
-	send func(title, msg string) error
+	send func(title, msg, click string) error
 	kick chan struct{} // cap 1: a queued alert asks run for a drain now
 }
 
 // queue is Config.Alert once Run started the outbox: the alert goes in rootd.db, and run sends it right away.
-func (o *outbox) queue(title, msg string) error {
-	if err := QueueAlert(o.db, title, msg); err != nil {
+func (o *outbox) queue(title, msg string) error { return o.queueClick(title, msg, "") }
+
+// queueClick is Config.AlertClick: queue with a Click URL.
+func (o *outbox) queueClick(title, msg, click string) error {
+	if err := queueClick(o.db, title, msg, click); err != nil {
 		return err
 	}
 	select {
@@ -191,17 +198,17 @@ func (o *outbox) queue(title, msg string) error {
 // drain and doesn't hold back the others. It returns the first error.
 func (o *outbox) drain() error {
 	type alert struct {
-		id         int64
-		title, msg string
+		id                int64
+		title, msg, click string
 	}
-	rows, err := o.db.Query(`SELECT id, title, msg FROM alert_outbox ORDER BY id`)
+	rows, err := o.db.Query(`SELECT id, title, msg, click FROM alert_outbox ORDER BY id`)
 	if err != nil {
 		return err
 	}
 	var q []alert
 	for rows.Next() {
 		var a alert
-		if err := rows.Scan(&a.id, &a.title, &a.msg); err != nil {
+		if err := rows.Scan(&a.id, &a.title, &a.msg, &a.click); err != nil {
 			rows.Close()
 			return err
 		}
@@ -210,7 +217,7 @@ func (o *outbox) drain() error {
 	rows.Close() // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
 	first := rows.Err()
 	for _, a := range q {
-		err := o.send(a.title, a.msg)
+		err := o.send(a.title, a.msg, a.click)
 		if err == nil {
 			log.Printf("alert sent: %s", a.msg)
 			_, err = o.db.Exec(`DELETE FROM alert_outbox WHERE id=?`, a.id)

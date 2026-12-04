@@ -1,0 +1,34 @@
+# The ntfy front (ARCHITECTURE.md §2 ntfy, §5.4 Origin isolation): tailscale serve's :8443 proxies the phone's ntfy
+# requests to 127.0.0.1:43200, which PID 1 binds (agentbox-ntfy-front.socket, uid 0 only through the firewall), and this
+# relays each connection to ntfy's Unix socket. A dynamic user in agentbox-notify, the socket dir's group, with no
+# network of its own and nothing writable: it reaches /run/ntfy/ntfy.sock and nothing else. No [Install]: the socket
+# starts it, and stops it when a firewall repair restarts the socket.
+[Unit]
+Description=agentbox ntfy front
+Requires=agentbox-ntfy-front.socket
+After=agentbox-ntfy-front.socket
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd /run/ntfy/ntfy.sock
+DynamicUser=yes
+SupplementaryGroups=agentbox-notify
+PrivateNetwork=yes
+# the listener comes from PID 1; the front itself opens only the Unix socket
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=disconnected
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+MemoryMax=64M
+TasksMax=16

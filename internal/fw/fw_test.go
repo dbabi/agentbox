@@ -551,7 +551,7 @@ func TestBrokerUnitsHideResolved(t *testing.T) {
 // #218: PrivateTmp=yes keeps a service's private /tmp and /var/tmp in the host's /var/tmp, on the root subvolume and
 // outside every qgroup, so a compromised service could fill the pool. Every unit that runs as a user gets one tmpfs of
 // its own for both instead, charged to its memory. With DefaultDependencies=no that tmpfs covers /tmp alone, and
-// /var/tmp stays the host's (systemd.exec(5)).
+// /var/tmp stays the host's (systemd.exec(5)). A DynamicUser= unit (the ntfy front, #344) runs as a user too.
 func TestUnitsPrivateTmp(t *testing.T) {
 	units, _ := filepath.Glob(filepath.Join("..", "..", "systemd", "*.service"))
 	users := 0
@@ -568,7 +568,7 @@ func TestUnitsPrivateTmp(t *testing.T) {
 				keys[sec+k] = append(keys[sec+k], v)
 			}
 		}
-		if keys["[Service]User"] == nil {
+		if keys["[Service]User"] == nil && !slices.Equal(keys["[Service]DynamicUser"], []string{"yes"}) {
 			continue
 		}
 		users++

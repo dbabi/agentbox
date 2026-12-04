@@ -64,8 +64,8 @@ func cmdRootd(args []string) error {
 				task.Podman, "image", "exists", img).Run()
 		}
 	}
-	cfg.Alert = func(title, msg string) error {
-		return ntfy.Alert(ntfy.Socket, ntfy.TokenPath, ntfy.TopicPath, title, msg)
+	cfg.Publish = func(title, msg, click string) error {
+		return ntfy.Alert(ntfy.Socket, ntfy.TokenPath, ntfy.TopicPath, title, msg, click)
 	}
 	return rootd.Run(cfg)
 }

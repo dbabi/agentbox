@@ -94,11 +94,13 @@ All agentbox services are subcommands of one Go 1.26 binary (✓ `golang-1.26` 1
     listen-http: "-"
     listen-unix: /run/ntfy/ntfy.sock
     listen-unix-mode: 0660
+    web-root: disable
     cache-file: /var/lib/ntfy/cache.db
     auth-file: /var/lib/ntfy/user.db
     auth-default-access: deny-all
     upstream-base-url: "https://ntfy.sh"
     ```
+  - `web-root: disable`: the phone app reads its topic through the API, so the front on `:8443` serves no web app. Until `agentbox phone setup` records the box's tailnet name in `control/phone.json`, `base-url` names the hostname: ntfy needs one for its upstream, and no phone reaches ntfy yet (#344).
   - `listen-http: "-"` is required. The upstream default is `:80` on every interface ✓. Nothing filters input, so LAN hosts would reach ntfy directly, and `_ntfy` can't bind `:80` anyway.
   - `auth-default-access` does nothing without `auth-file` ✓. The `agentbox-notify` identity gets write access to its own topics only.
   - `upstream-base-url` needs `base-url` ✓, or ntfy refuses to start. For each message, ntfy sends ntfy.sh a poll request with the message ID on the topic SHA-256(`<base-url>/<topic>`) ✓, never the text. ntfy.sh publishes that request openly ✓, so anyone who can compute the hash sees each alert's ID and time as it happens. The base URL is no secret: it is a host name, and a `ts.net` name is in public certificate logs. So the alert topic holds the secret: `agentbox-alerts-` and 26 random base32 characters (128 bits), which reconcile writes once to `control/ntfy/alerts.topic` (root, 0600, beside the token). Every alert goes to that topic, and the phone subscribes to it (#220). A failed send's error, which rootd's outbox and `fwcheck` log, names ntfy's socket and never the topic (#473).

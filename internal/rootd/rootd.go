@@ -65,6 +65,11 @@ type Config struct {
 	Decrypt   func(name, path string) error            // nil when the credential at path decrypts
 	Restart   func(unit string, ifRunning bool) error
 	Git       GitCall // svc-git.sock; nil: gitCall
+
+	// Publish sends one alert, with its Click URL or none (ntfy.Alert). Run puts an outbox in rootd.db in front of it
+	// and sets Alert and AlertClick to queue there; with no Publish there is no outbox, and Alert is the caller's (tests).
+	Publish    func(title, msg, click string) error
+	AlertClick func(title, msg, click string) error
 }
 
 // Socket names: each .socket unit sets FileDescriptorName= to one of these.
@@ -104,7 +109,29 @@ func OpenDB(path string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
+	if err := addColumn(db, "alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"); err != nil { // #344
+		db.Close()
+		return nil, err
+	}
 	return db, nil
+}
+
+// addColumn adds a column a later release gave a table to a rootd.db an earlier release made: CREATE TABLE IF NOT
+// EXISTS leaves that table as it was. One BEGIN IMMEDIATE, so two processes opening the store add it once.
+func addColumn(db *sql.DB, table, col, decl string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, table, col).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	if _, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col + ` ` + decl); err != nil {
+		return fmt.Errorf("rootd.db: %s.%s: %v", table, col, err)
+	}
+	return tx.Commit()
 }
 
 // walFull is App. E's mode for rootd.db: WAL with synchronous=FULL. A store in another mode is set up wrong, so a
@@ -202,10 +229,10 @@ func Run(cfg Config) error {
 	defer db.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	if cfg.Alert != nil { // every alert goes through rootd.db's outbox: one raised while ntfy is down goes out later (§11)
-		ob := &outbox{db: db, send: cfg.Alert, kick: make(chan struct{}, 1)}
+	if cfg.Publish != nil { // every alert goes through rootd.db's outbox: one raised while ntfy is down goes out later (§11)
+		ob := &outbox{db: db, send: cfg.Publish, kick: make(chan struct{}, 1)}
 		go ob.run(ctx, alertRetry)
-		cfg.Alert = ob.queue
+		cfg.Alert, cfg.AlertClick = ob.queue, ob.queueClick
 	}
 	da := newDenyAudit(func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) })
 	go da.Run(ctx)
