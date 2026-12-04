@@ -1,10 +1,12 @@
 package sockets
 
 import (
+	"encoding/binary"
 	"flag"
 	"fmt"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"os/user"
 	"path"
@@ -62,6 +64,9 @@ func TestInventoryNames(t *testing.T) {
 		}
 		seen[e.Path] = true
 		for _, n := range []string{e.User, e.Group} {
+			if n == "" && e.TCP() {
+				continue // a TCP listener has an owner, no group
+			}
 			if !templated(n) && !names[n] {
 				t.Errorf("%s: %s is in no sysusers.d line", e.Path, n)
 			}
@@ -110,7 +115,7 @@ func TestInventoryMatchesDesign(t *testing.T) {
 		byPath[e.Path] = e
 	}
 	for _, e := range inv {
-		if e.Type == fs.ModeDir {
+		if e.Type == fs.ModeDir || e.TCP() {
 			continue
 		}
 		d, ok := byPath[path.Dir(e.Path)]
@@ -304,5 +309,104 @@ func TestBindRefusesNonUTF8(t *testing.T) {
 	}
 	if _, ok := bind("ag-<agent>", "ag-x", map[string]string{"<agent>": "\xff"}); ok {
 		t.Fatal("matched against a non-UTF-8 bound value")
+	}
+}
+
+// #344: every TCP listener binds loopback, and PID 1 binds it only after the firewall, whose port_allow set picks the
+// uids that may connect: until then any uid could.
+func TestTCPEntries(t *testing.T) {
+	n := 0
+	for _, e := range Inventory() {
+		if !e.TCP() {
+			continue
+		}
+		n++
+		a, err := netip.ParseAddrPort(e.Path)
+		if err != nil || !a.Addr().Is4() || !a.Addr().IsLoopback() {
+			t.Errorf("%s: a TCP listener must be on 127.0.0.1: %v", e.Path, err)
+		}
+		u := Files(Inventory())["systemd/"+e.Unit()]
+		for _, l := range []string{"Requires=agentbox-firewall.service", "After=agentbox-firewall.service", "ListenStream=" + e.Path,
+			"FileDescriptorName=" + e.FDName, "Service=" + e.Service, "WantedBy=sockets.target"} {
+			if !strings.Contains("\n"+u, "\n"+l+"\n") {
+				t.Errorf("%s: no line %q in:\n%s", e.Unit(), l, u)
+			}
+		}
+		if strings.Contains(u, "SocketUser=") || strings.Contains(u, "FreeBind=") || strings.Contains(u, "BindIPv6Only=") {
+			t.Errorf("%s: a file-system or wider-bind setting in:\n%s", e.Unit(), u)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no TCP entry: the ntfy front's 127.0.0.1:43200 is missing")
+	}
+}
+
+// procLine is one proc/net/tcp line for a socket on a in state st (0A is LISTEN), owned by uid. The kernel prints each
+// 32-bit word of the address as a number in host byte order.
+func procLine(a netip.AddrPort, st, uid string) string {
+	b := a.Addr().AsSlice()
+	h := ""
+	for i := 0; i < len(b); i += 4 {
+		h += fmt.Sprintf("%08X", binary.NativeEndian.Uint32(b[i:]))
+	}
+	return fmt.Sprintf("   0: %s:%04X 00000000:0000 %s 00000000:00000000 00:00000000 00000000 %5s        0 4242 1 0000000000000000 100 0 0 10 0\n",
+		h, a.Port(), st, uid)
+}
+
+// #344: a TCP entry is the one LISTEN socket on its port, with its owner. A missing listener, another owner, a second
+// socket on the address and a listener on another address of the port (0.0.0.0, IPv6, a mapped IPv4) are each
+// reported. Other ports, and sockets on the port in other states, are not.
+func TestCheckTCP(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := []Entry{{Path: "127.0.0.1:43200", Type: fs.ModeSocket, User: me.Username, By: "front.socket", Service: "front.service", FDName: "front"},
+		{Path: "127.0.0.1:43100", Type: fs.ModeSocket, User: "root", By: "not built yet"}}
+	const hdr = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	p := netip.MustParseAddrPort
+	good := procLine(p("127.0.0.1:43200"), "0A", me.Uid) + procLine(p("127.0.0.1:43200"), "01", "0") + // an accepted connection
+		procLine(p("127.0.0.1:8080"), "0A", "0") + procLine(p("10.0.2.15:22"), "0A", "0")
+	for _, c := range []struct {
+		name, tcp, tcp6 string
+		want            []string
+	}{
+		{"the front alone", good, hdr + procLine(p("[::]:22"), "0A", "0"), nil},
+		{"no tcp6 table (no IPv6)", good, "-", nil},
+		{"no listener", procLine(p("127.0.0.1:8080"), "0A", "0"), hdr, []string{"127.0.0.1:43200: no listener (made by front.socket)"}},
+		{"another owner", procLine(p("127.0.0.1:43200"), "0A", "4242424"), hdr, []string{"127.0.0.1:43200: listener owned by 4242424, want " + me.Username}},
+		{"a second socket on the address", good + procLine(p("127.0.0.1:43200"), "0A", "4242424"), hdr,
+			[]string{"127.0.0.1:43200: another listener on port 43200, owned by 4242424"}},
+		{"every address", good + procLine(p("0.0.0.0:43200"), "0A", me.Uid), hdr, []string{"0.0.0.0:43200: another listener on port 43200, owned by " + me.Username}},
+		{"IPv6 loopback", good, hdr + procLine(p("[::1]:43200"), "0A", "0"), []string{"[::1]:43200: another listener on port 43200, owned by " + userName("0")}},
+		{"a mapped IPv4 address", good, hdr + procLine(p("[::ffff:127.0.0.1]:43200"), "0A", "0"),
+			[]string{"[::ffff:127.0.0.1]:43200: another listener on port 43200, owned by " + userName("0")}},
+		{"a listener on a port whose service is not built", good + procLine(p("127.0.0.1:43100"), "0A", "4242424"), hdr,
+			[]string{"127.0.0.1:43100: listener owned by 4242424, want root"}},
+		{"a bad line", good + "   9: 0100007:A8C0 00000000:0000 0A 0 0 0 0 0\n", hdr, []string{"127.0.0.1:43200: /proc/net/tcp line 6: bad local address \"0100007:A8C0\"",
+			"127.0.0.1:43100: /proc/net/tcp line 6: bad local address \"0100007:A8C0\""}},
+		{"no tcp table", "-", hdr, []string{"127.0.0.1:43200: open ", "127.0.0.1:43100: open "}},
+	} {
+		root := t.TempDir()
+		os.MkdirAll(root+"/proc/net", 0o755)
+		for f, b := range map[string]string{"tcp": c.tcp, "tcp6": c.tcp6} {
+			if b == "-" {
+				continue
+			}
+			if !strings.HasPrefix(b, hdr) {
+				b = hdr + b
+			}
+			os.WriteFile(root+"/proc/net/"+f, []byte(b), 0o644)
+		}
+		got := Check(root, inv)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			continue
+		}
+		for i := range got {
+			if !strings.HasPrefix(got[i], c.want[i]) {
+				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			}
+		}
 	}
 }

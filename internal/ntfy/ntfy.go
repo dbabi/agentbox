@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -45,13 +47,15 @@ const (
 
 // ServerYML is /etc/ntfy/server.yml. listen-http "-" turns off ntfy's default :80 on every interface; deny-all needs
 // auth-file to mean anything; upstream-base-url (the iOS push relay, which gets only SHA-256(base-url/topic) and the
-// message id, and publishes them openly: hence alertPrefix) needs base-url, or ntfy refuses to start.
+// message id, and publishes them openly: hence alertPrefix) needs base-url, or ntfy refuses to start. The phone app
+// reads its topic through the API, so the web app is off: the front on :8443 serves no page (#344).
 func ServerYML(baseURL string) string {
 	return `# Written by agentbox-reconcile (ARCHITECTURE.md §2); local edits are replaced at the next boot.
 base-url: "` + baseURL + `"
 listen-http: "-"
 listen-unix: ` + Socket + `
 listen-unix-mode: 0660
+web-root: disable
 cache-file: /var/lib/ntfy/cache.db
 auth-file: ` + authFile + `
 auth-default-access: deny-all
@@ -59,10 +63,50 @@ upstream-base-url: "https://ntfy.sh"
 `
 }
 
-// BaseURL is the tailscale serve URL that fronts 127.0.0.1:43200 (§5.4 Origin isolation: ntfy on --https=8443).
-// shortcut: the box's hostname stands in for <box>.<tailnet>.ts.net until rootd writes the serve config (weeks 9-10);
-// only the iOS push upstream hash depends on it. Neither name is a secret (a ts.net name is in public CT logs).
+// BaseURL is the tailscale serve URL that fronts 127.0.0.1:43200 (§5.4 Origin isolation: ntfy on --https=8443), for
+// the box's tailnet name in PhonePath. Until phone setup writes that, the hostname stands in: ntfy needs a base-url for
+// its upstream, and no phone reaches ntfy yet. Neither name is a secret (a ts.net name is in public CT logs).
 func BaseURL(host string) string { return "https://" + host + ":8443" }
+
+// PhonePath is phone setup's record, which rootd's phone.setup writes last (§5.4): {"box": the box's tailnet name}.
+// ntfy's base URL and every Click URL name that box. No file: the phone path is off. A var: tests point it elsewhere.
+var PhonePath = "/var/lib/agentbox/control/phone.json"
+
+// Phone is PhonePath's content.
+type Phone struct {
+	Box string `json:"box"`
+}
+
+// boxRE is the box's tailnet name: <name>.<tailnet>.ts.net, three LDH labels and ts.net, lowercase (#344).
+var boxRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.){2}ts\.net$`)
+
+// BoxOK says name is a box's tailnet name in the strict grammar.
+func BoxOK(name string) bool { return boxRE.MatchString(name) }
+
+// ReadPhone reads a phone record: fs.ErrNotExist if there is none, and an error unless it names a box BoxOK takes.
+func ReadPhone(path string) (Phone, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return Phone{}, err
+	}
+	var p Phone
+	if json.Unmarshal(b, &p) != nil || !BoxOK(p.Box) {
+		return Phone{}, fmt.Errorf("%s holds no phone record", path)
+	}
+	return p, nil
+}
+
+// clickFragRE is every fragment approvald serves: a pending id, which the phone approves (#25), or the passkey
+// registration form (#353): its reg_ id, the 32-byte challenge and 16-byte user handle in unpadded base64url, and the
+// approver's name.
+var clickFragRE = regexp.MustCompile(`^(pnd_[0-7][0-9A-HJKMNP-TV-Z]{25}|reg=reg_[0-7][0-9A-HJKMNP-TV-Z]{25}&c=[A-Za-z0-9_-]{43}&u=[A-Za-z0-9_-]{22}&n=[a-z][a-z0-9-]{0,31})$`)
+
+// ClickOK says click is a URL a phone notification may open at a tap: the box's own page, https://<box>/#<fragment>,
+// with a fragment approvald serves. Publish drops any other.
+func ClickOK(box, click string) bool {
+	frag, ok := strings.CutPrefix(click, "https://"+box+"/#")
+	return ok && BoxOK(box) && clickFragRE.MatchString(frag)
+}
 
 // tmpfiles: the ntfy dirs of the socket inventory (§2.1); the setgid /run/ntfy gives the socket its group.
 var tmpfiles = "# Written by agentbox-reconcile (ARCHITECTURE.md §2).\n" + sockets.TmpfilesLines(sockets.Inventory(), sockets.NtfyTmpfiles)
@@ -134,6 +178,12 @@ func Setup() error {
 	host, err := os.Hostname()
 	if err != nil {
 		return err
+	}
+	if p, err := ReadPhone(PhonePath); err == nil {
+		host = p.Box
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		// the phone check reports the record as bad, so the phone path stays refused; the box itself still starts
+		fmt.Fprintf(os.Stderr, "ntfy: %v: the base URL names the hostname until phone setup runs again\n", err)
 	}
 	reload := false
 	for _, f := range []struct {
@@ -373,18 +423,20 @@ func checkStatusUID(status, uid string) error {
 	return errors.New("fwcheck: no Uid line in ntfy's /proc status")
 }
 
-// Alert publishes one box alert (§4.2's token-scan hit, and later alerts) on the topic in topicPath (TopicPath).
-func Alert(sock, tokenPath, topicPath, title, msg string) error {
+// Alert publishes one box alert (§4.2's token-scan hit, and later alerts) on the topic in topicPath (TopicPath), with
+// click as its Click URL if ClickOK takes it ("" for none).
+func Alert(sock, tokenPath, topicPath, title, msg, click string) error {
 	topic, err := readTopic(topicPath)
 	if err != nil {
 		return err
 	}
-	return Publish(sock, tokenPath, topic, title, msg)
+	return Publish(sock, tokenPath, topic, title, msg, click)
 }
 
 // Publish posts one message to topic on ntfy's Unix socket with NotifyUser's token. The caller must reach the socket
-// (root, or the agentbox-notify group).
-func Publish(sock, tokenPath, topic, title, msg string) error {
+// (root, or the agentbox-notify group). A click goes out as ntfy's Click header only for the box's own page under its
+// current name in PhonePath (ClickOK): a renamed box's old name may be another device's by now.
+func Publish(sock, tokenPath, topic, title, msg, click string) error {
 	tok, err := os.ReadFile(tokenPath)
 	if err != nil {
 		return err
@@ -402,6 +454,9 @@ func Publish(sock, tokenPath, topic, title, msg string) error {
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
 	req.Header.Set("Title", title)
 	req.Header.Set("Priority", "high")
+	if p, err := ReadPhone(PhonePath); click != "" && err == nil && ClickOK(p.Box, click) {
+		req.Header.Set("Click", click)
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		// net/http's *url.Error quotes the URL, and so the topic, which the journal must not get (#473): keep its

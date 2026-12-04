@@ -42,7 +42,7 @@ func TestAlertOutbox(t *testing.T) {
 		}
 	}
 	down := errors.New("dial unix /run/ntfy/ntfy.sock: connect: no such file or directory")
-	o := &outbox{db: db, send: func(string, string) error { return down }}
+	o := &outbox{db: db, send: func(string, string, string) error { return down }}
 	if err := o.drain(); !errors.Is(err, down) || len(queued(t, db)) != 3 {
 		t.Fatalf("ntfy down: drain %v, queued %q", err, queued(t, db))
 	}
@@ -52,7 +52,7 @@ func TestAlertOutbox(t *testing.T) {
 	}
 	defer db.Close()
 	var sent []string
-	o = &outbox{db: db, send: func(title, msg string) error {
+	o = &outbox{db: db, send: func(title, msg, _ string) error {
 		if msg == "b" {
 			return errors.New("ntfy publish: 400 Bad Request")
 		}
@@ -99,7 +99,7 @@ func TestAlertOutboxRun(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			var mu sync.Mutex
 			tries, sent := 0, make(chan string, 1)
-			o := &outbox{db: db, kick: make(chan struct{}, 1), send: func(_, msg string) error {
+			o := &outbox{db: db, kick: make(chan struct{}, 1), send: func(_, msg, _ string) error {
 				mu.Lock()
 				defer mu.Unlock()
 				if tries++; tries <= c.fails {
@@ -131,5 +131,82 @@ func TestAlertOutboxRun(t *testing.T) {
 				t.Fatalf("still queued after the send: %q", q)
 			}
 		})
+	}
+}
+
+// #344: an alert keeps its Click URL in rootd.db until ntfy takes it, across a rootd restart; one queued without a
+// click goes out with none.
+func TestAlertOutboxClick(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "rootd.db")
+	db, err := OpenDB(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &outbox{db: db, kick: make(chan struct{}, 1), send: func(string, string, string) error { return errors.New("ntfy down") }}
+	const click = "https://box.tail1234.ts.net/#pnd_01JD00000000000000000000ZZ"
+	if err := o.queueClick("agentbox: ask", "a", click); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.queue("agentbox: t", "b"); err != nil {
+		t.Fatal(err)
+	}
+	o.drain()
+	db.Close()
+	if db, err = OpenDB(p); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var sent []string
+	o = &outbox{db: db, send: func(_, msg, click string) error { sent = append(sent, msg+" "+click); return nil }}
+	if err := o.drain(); err != nil || !slices.Equal(sent, []string{"a " + click, "b "}) {
+		t.Fatalf("drain %v, sent %q", err, sent)
+	}
+}
+
+// #344: a rootd.db that an earlier release made has an outbox with no click column. Opening it adds the column, once
+// however many open it, and keeps the alerts queued in it, which go out with no click.
+func TestAlertOutboxAddsClick(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "rootd.db")
+	old, err := sql.Open("sqlite", "file:"+p+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`CREATE TABLE alert_outbox(id INTEGER PRIMARY KEY, title TEXT NOT NULL, msg TEXT NOT NULL, queued_at INTEGER NOT NULL) STRICT;
+		INSERT INTO alert_outbox(title, msg, queued_at) VALUES ('agentbox: t', 'queued before the upgrade', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	var dbs []*sql.DB
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	errs := 0
+	for range 4 {
+		wg.Go(func() {
+			db, err := OpenDB(p)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				t.Error(err)
+				errs++
+				return
+			}
+			dbs = append(dbs, db)
+		})
+	}
+	wg.Wait()
+	for _, db := range dbs {
+		defer db.Close()
+	}
+	if errs > 0 {
+		t.FailNow()
+	}
+	db := dbs[0]
+	var sent []string
+	o := &outbox{db: db, send: func(_, msg, click string) error { sent = append(sent, msg+"|"+click); return nil }}
+	if err := o.queueClick("agentbox: t", "after", "https://box.tail1234.ts.net/#pnd_01JD00000000000000000000ZZ"); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.drain(); err != nil || !slices.Equal(sent, []string{"queued before the upgrade|", "after|https://box.tail1234.ts.net/#pnd_01JD00000000000000000000ZZ"}) {
+		t.Fatalf("drain %v, sent %q", err, sent)
 	}
 }

@@ -8,7 +8,9 @@
 # check    the installed box matches internal/sockets exactly (`agentbox sockets check`), before and after a reboot;
 #          the installed tmpfiles.d is the generated one; a socket with a wrong mode or owner, a dir with a wrong
 #          mode, a per-task dir without setgid and a stray file are each reported, and the box matches again once
-#          they are undone.
+#          they are undone. #344: PID 1 alone listens on 127.0.0.1:43200 (the ntfy front's socket, after the
+#          firewall), whose service is a dynamic user in agentbox-notify with no network; a second listener on the
+#          port, the front's socket stopped, and a listener there owned by nobody are each reported.
 # PASS/FAIL lines go to .vm/sockets-gate.txt, command output to .vm/sockets-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -52,6 +54,9 @@ check "the installed tmpfiles.d is the generated one" "cmp /usr/lib/tmpfiles.d/a
 for d in /run/agentbox /run/agentbox-rootd-approve /run/agentbox-llm /run/agentbox-llm-decide /run/agentbox-apps /run/agentbox-gate/t /run/agentbox-proxy/t /run/agentbox-keys/t /run/agentbox-git/t /run/agentbox-witness/t; do
   check "tmpfiles made $d" "[ -d $d ]"; done
 check "the live sockets are there and were checked: rootd, auditd, ntfy" "for s in /run/agentbox-rootd/rootd-admin.sock /run/agentbox-rootd/audit-seal.sock /run/agentbox-rootd/resolve-git.sock /run/agentbox-audit/rootd.sock /run/agentbox-audit/git.sock /run/ntfy/ntfy.sock; do [ -S \$s ] || exit 1; done"
+check "#344 the ntfy front: PID 1 alone listens on port 43200, on 127.0.0.1, from agentbox-ntfy-front.socket" "ss -Hltnp sport = :43200; [ \"\$(ss -Hltnp sport = :43200 | wc -l)\" = 1 ] && ss -Hltnp sport = :43200 | grep \" 127.0.0.1:43200 \" | grep -q pid=1, && systemctl is-active -q agentbox-ntfy-front.socket"
+check "#344   ... its socket Requires= and comes After= agentbox-firewall.service" "systemctl show -P Requires agentbox-ntfy-front.socket | grep -qw agentbox-firewall.service && systemctl show -P After agentbox-ntfy-front.socket | grep -qw agentbox-firewall.service"
+check "#344   ... its service: a dynamic user in agentbox-notify, no network of its own, AF_UNIX sockets only" "[ \"\$(systemctl show -P DynamicUser agentbox-ntfy-front.service)\" = yes ] && [ \"\$(systemctl show -P PrivateNetwork agentbox-ntfy-front.service)\" = yes ] && [ \"\$(systemctl show -P SupplementaryGroups agentbox-ntfy-front.service)\" = agentbox-notify ] && [ \"\$(systemctl show -P RestrictAddressFamilies agentbox-ntfy-front.service)\" = AF_UNIX ]"
 '
 
 for s; do case $s in
@@ -86,6 +91,25 @@ check "  ... without setgid it is reported" 'reports "$T: mode 0750, want 2750"'
 chmod 2750 $T; chown root $T
 check "  ... owned by root it is reported" 'reports "$T: owner root:ag-gatetest, want agentbox-proxy:ag-<agent>"'
 rmdir $T; groupdel ag-gatetest
+# #344: the ntfy front's port has one listener: PID 1's, on 127.0.0.1. listen.py binds one more, as root or nobody.
+cat > /tmp/listen.py <<'P'
+import socket, sys, time
+s = socket.socket(socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET)
+s.bind((sys.argv[1], int(sys.argv[2])))
+s.listen(1)
+time.sleep(600)
+P
+listen() { python3 /tmp/listen.py "$@" & L=$!; for i in $(seq 50); do ss -Hltn "sport = :$2" | grep -qF "$1" && return; sleep 0.1; done; }
+listen ::1 43200
+check "#344 a second listener on port 43200, at [::1], is reported" 'reports "[::1]:43200: another listener on port 43200, owned by root"'
+kill $L; wait $L 2>/dev/null
+systemctl stop agentbox-ntfy-front.socket agentbox-ntfy-front.service
+check "#344 the front's socket stopped: its missing listener is reported" 'reports "127.0.0.1:43200: no listener (made by agentbox-ntfy-front.socket)"'
+setpriv --reuid=nobody --regid=nogroup --clear-groups python3 /tmp/listen.py 127.0.0.1 43200 & L=$!
+for i in $(seq 50); do ss -Hltn "sport = :43200" | grep -q . && break; sleep 0.1; done
+check "#344 nobody listening on 127.0.0.1:43200 in its place is reported" 'reports "127.0.0.1:43200: listener owned by nobody, want root"'
+kill $L; wait $L 2>/dev/null
+systemctl start agentbox-ntfy-front.socket
 check "every change undone: the box matches again" '$A sockets check'
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"
