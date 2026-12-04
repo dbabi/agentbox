@@ -61,12 +61,15 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 	}()
 	gen := filepath.Join("..", "..", "gen")
 	// §5.2: a custom.cedar that doesn't load stops agentboxd before it asks rootd, naming the fix; here its dir is
-	// group-writable
+	// group-writable and, unless the test runs as root, not root's, which ReadCustom checks first
 	pdir := filepath.Join(dir, "policy")
 	if err := os.Mkdir(pdir, 0o755); err != nil || os.Chmod(pdir, 0o775) != nil {
 		t.Fatal(err)
 	}
-	pol := filepath.Join(pdir, "custom.cedar")
+	pol, why := filepath.Join(pdir, "custom.cedar"), "not owned by root"
+	if os.Getuid() == 0 {
+		why = "mode 0775 is writable by group or others"
+	}
 	for i, tc := range []struct {
 		name, fd, reply string
 		args            []string
@@ -78,7 +81,7 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 		{"agentboxd, rootd lists no task", "svc-gate", `{"ok":true,"tasks":[]}`, []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd}, true,
 			"policy set loaded from /var/lib/agentbox/control/policy/custom.cedar: 26 Appendix D and 0 custom policies, policyDigest "},
 		{"agentboxd, a custom.cedar that doesn't load", "svc-gate", "", []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd, "--policy", pol}, false,
-			"start: the Cedar policy set does not load, refusing to start (§5.2): " + pdir + ": mode 0775 is writable by group or others; fix or remove " + pol + " as root; agentbox policy check --file " + pol + " lists its problems"},
+			"start: the Cedar policy set does not load, refusing to start (§5.2): " + pdir + ": " + why + "; fix or remove " + pol + " as root; agentbox policy check --file " + pol + " lists its problems"},
 		{"the proxy, no rootd", "svc-proxy", "", []string{"proxy"}, false, ""},
 		{"the broker stand-in, no rootd", "svc-keys", "", []string{"broker-stub", "--svc", "keys"}, false, ""},
 	} {
