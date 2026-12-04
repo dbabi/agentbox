@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"agentbox/internal/ops"
 )
 
@@ -219,7 +221,8 @@ func (c *fuzzConn) close() {
 }
 
 // read reads the reply and then the broker's close, each within 3 s: the broker answers a stalled request within
-// 1.3 s of its dial.
+// 1.3 s of its dial. On Linux the close reads as ECONNRESET, after the whole reply, if the broker left input unread
+// (unix_release_sock), such as the part of a request past the 1 MiB that answer discards (#544).
 func (c *fuzzConn) read() error {
 	if c.closed || c.st != 0 {
 		return nil
@@ -237,7 +240,7 @@ func (c *fuzzConn) read() error {
 			c.what, _, _ = strings.Cut(w, `"`)
 		}
 	}
-	if _, err := io.Copy(io.Discard, br); err != nil {
+	if _, err := io.Copy(io.Discard, br); err != nil && !errors.Is(err, unix.ECONNRESET) {
 		return fmt.Errorf("the broker did not hang up within 3 s of its reply: %v", err)
 	}
 	c.eof = time.Now()
