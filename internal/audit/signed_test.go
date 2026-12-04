@@ -196,6 +196,12 @@ func TestAuditHead(t *testing.T) {
 	b.nack("proxy", `{"type":"TAINT","subject":"task:T3","source":"s"}`, CodeDiskFull)
 	b.head(t, b.newest())
 	b.avail = 100 << 30
+	// P holds integers only up to 2^53-1: a head past them is no head
+	seq := b.s.seq
+	b.s.seq = 1 << 53
+	b.nack(rootdProducer, `{"type":"audit.head"}`, CodeUnavailable)
+	b.s.seq = seq
+	b.head(t, b.newest())
 	// rootd's only: from any other producer a violation, and no head
 	for _, p := range []string{"agentboxd", "proxy", "keys", "git"} {
 		if r := b.nack(p, `{"type":"audit.head"}`, CodeViolation); r.Head != nil {

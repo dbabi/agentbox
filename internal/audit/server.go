@@ -705,12 +705,13 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		// the newest complete record on disk, for P's auditHead: read from the head auditd keeps, so it writes nothing
 		// and answers in disk-full mode too. After a failed fdatasync that head may name bytes that never reached the
 		// disk, until the next record rereads it.
-		if s.unsynced != nil || s.seq == 0 {
-			return Reply{Code: CodeUnavailable, Detail: "no durable record to name yet"}
-		}
 		seg := s.seg
 		if s.end == 0 {
 			seg-- // the open segment holds no record yet: the head is the close before it
+		}
+		// P holds integers only up to 2^53-1, so a head past them names nothing a P can bind
+		if s.unsynced != nil || s.seq == 0 || s.seq > ops.MaxInt || seg > ops.MaxInt {
+			return Reply{Code: CodeUnavailable, Detail: "no durable record to name yet"}
 		}
 		return Reply{OK: true, Head: &approval.Head{Segment: int64(seg), Seq: int64(s.seq), Hash: s.last}}
 	case "op.get":
