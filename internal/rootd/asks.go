@@ -410,7 +410,7 @@ func (s *server) statusTurn(task string) {
 // count, and with id the row {id, op, state, code, what, next, channel, expiresAt, result, members}, its state as
 // every read path shows it (effState), its code bare, and its result only the op's own agentbox-generated outputs.
 func (s *server) statusOf(task, id string) (ops.StatusReply, error) {
-	now := time.Now().UnixMilli()
+	now := s.clock().UnixMilli()
 	a, open, err := asksOf(s.db, task, now)
 	if err != nil {
 		return ops.StatusReply{}, err

@@ -259,9 +259,7 @@ func (s *server) fill(in *pInputs, now int64) error {
 	if err != nil {
 		return fmt.Errorf("control/update-policy: %v", err)
 	}
-	if set := s.policy.Load(); set != nil {
-		in.policy = set.Digest()
-	}
+	in.policy = s.policyDigest()
 	nb := make([]byte, 16)
 	rand.Read(nb)
 	in.version, in.updatePolicy, in.head, in.nonce, in.expiresAt = s.cfg.Version, upd, head, hex.EncodeToString(nb), now+askTTL.Milliseconds()

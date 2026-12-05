@@ -268,6 +268,17 @@ func TestTimeRules(t *testing.T) {
 			t.Errorf("a claim %d ms after approved_at: %v", c2.back, rep)
 		}
 	}
+	// a task's ask and ask.status read the same clock: at P.expiresAt the ask shows expired, 1 ms before it pending
+	d := g.comment(t, g.task, 1)
+	for _, c2 := range []struct {
+		at    int64
+		state string
+	}{{*d.ExpiresAt - 1, "pending"}, {*d.ExpiresAt, "expired"}} {
+		c.set(c2.at)
+		if v, err := g.s.statusOf(g.task, d.ID); err != nil || v.Ask == nil || v.Ask.State != c2.state {
+			t.Errorf("ask.status at %d, the ask expiring at %d: %+v %v", c2.at, *d.ExpiresAt, v.Ask, err)
+		}
+	}
 }
 
 // #350 TestApprove: the approval transaction. A signer no longer live at commit (revoked since its signature verified,
@@ -413,9 +424,10 @@ func TestApproveRaces(t *testing.T) {
 // #350 TestClaim: the runner's claim, one BEGIN IMMEDIATE. An approved row is claimed and runs once, also with 20 claims
 // of it at once. A signer whose revoked_at was written directly, and a passkey signer (no credential is in the lookup
 // until #25), end the row refused STALE:signer_revoked; an approval past its 15 min ends it expired
-// STALE:approval_expired; a stored P whose args root edited ends it refused EFFECT_FAILED (PLAN-G1). A row denied
-// before the claim is not claimed. None writes an INTENT or runs. A stopping rootd claims nothing, and its drain waits
-// for the runner held before its claim (AGENTBOX_TEST_CLAIM_HOLD), which then claims nothing either.
+// STALE:approval_expired; a stored P whose args root edited ends it refused EFFECT_FAILED (PLAN-G1), and so does a
+// pending.bound that is no longer P's bound inputs. A row denied before the claim is not claimed. None writes an INTENT
+// or runs. A stopping rootd claims nothing, and its drain waits for the runner held before its claim
+// (AGENTBOX_TEST_CLAIM_HOLD), which then claims nothing either.
 func TestClaim(t *testing.T) {
 	g := newGitRig(t)
 	approved := func(name string, k ssh.Signer) string {
@@ -456,6 +468,8 @@ func TestClaim(t *testing.T) {
 		{"a passkey signer", `UPDATE pending SET signer='boxadmin:pk:cred1' WHERE id=:id`, "refused", "STALE:signer_revoked", g.key},
 		{"approved 15 min ago", `UPDATE pending SET approved_at=approved_at-900000 WHERE id=:id`, "expired", "STALE:approval_expired", g.key},
 		{"its stored args edited", `UPDATE pending SET op=replace(op, 'c-', 'x-') WHERE id=:id`, "refused", "EFFECT_FAILED", g.key},
+		// the effect reads the row's bound inputs, which must be P's own
+		{"pending.bound edited", `UPDATE pending SET bound=replace(bound, 'c-', 'x-') WHERE id=:id`, "refused", "EFFECT_FAILED", g.key},
 		{"denied before its claim", `UPDATE pending SET state='denied', reason='ASK_DENIED', plaintext=NULL WHERE id=:id`, "denied", "ASK_DENIED", g.key},
 	} {
 		name := "c-" + strings.ReplaceAll(c.what[:6], " ", "")
@@ -615,8 +629,8 @@ func TestRecheck(t *testing.T) {
 
 // #350 TestPRHeadLock: one lock per (remote, ref). A gh.pr.create holds its head's from its Recheck, which reads the
 // head, through its effect; a repo.push of that ref waits for it before its effect, and a push of another ref doesn't.
-// agentbox-git's headOid is GitHub's head.sha: one that isn't the signed OID raises one ALERT and one ntfy alert, and
-// the signed one none. No lock outlives its holders.
+// agentbox-git's headOid is GitHub's head.sha: one that isn't the signed OID raises one ALERT and one ntfy alert and
+// stays out of the row's result and ask.status, and the signed one raises none. No lock outlives its holders.
 func TestPRHeadLock(t *testing.T) {
 	g := newGitRig(t)
 	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
@@ -683,6 +697,18 @@ func TestPRHeadLock(t *testing.T) {
 	}
 	if alerts() != 1 || strings.Count(g.chain(), `"reason":"pr_head"`) != 1 || !strings.Contains(g.chain(), `"headOid":"`+oidB+`"`) {
 		t.Errorf("a PR at another head: %d alerts, chain %s", alerts(), g.chain())
+	}
+	// the OID GitHub chose reaches no task (§5.3 Op outputs): the row keeps headOid "", and ask.status shows none
+	var res string
+	g.s.db.QueryRow(`SELECT result FROM pending WHERE id=?`, d2).Scan(&res)
+	if v, err := g.s.statusOf(g.task, d2); err != nil || v.Ask == nil || v.Ask.Result != nil && v.Ask.Result.HeadOID != "" ||
+		!strings.Contains(res, `"headOid":""`) || strings.Contains(res, oidB) {
+		t.Errorf("a PR at another head: result %s, ask.status %+v %v", res, v.Ask, err)
+	}
+	var signedRes string
+	g.s.db.QueryRow(`SELECT result FROM pending WHERE id=?`, dp).Scan(&signedRes)
+	if !strings.Contains(signedRes, `"headOid":"`+oidA+`"`) {
+		t.Errorf("a PR at the signed head: result %s", signedRes)
 	}
 	g.s.refs.mu.Lock()
 	left := len(g.s.refs.m)

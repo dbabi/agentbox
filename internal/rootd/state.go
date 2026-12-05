@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -144,7 +145,7 @@ type approvalRow struct {
 }
 
 // rowsFor is the rows an approval of id over h moves, read in q: the row alone (#358 adds a batch's members, each at
-// the h its batch P lists). A row that holds no P is an error.
+// the h its batch P lists). A row that holds no P is errNotP.
 func rowsFor(q rowQuerier, id, h string) ([]approvalRow, error) {
 	r := approvalRow{id: id, h: h}
 	var op string
@@ -153,7 +154,7 @@ func rowsFor(q rowQuerier, id, h string) ([]approvalRow, error) {
 	}
 	p, err := approval.ParseP([]byte(op))
 	if err != nil {
-		return nil, err
+		return nil, errNotP
 	}
 	r.nonce, r.expiresAt = p.Nonce, p.ExpiresAt
 	return []approvalRow{r}, nil
@@ -196,8 +197,11 @@ func (s *server) approve(id, h, signer, sig string) reply {
 		return reply{"ok": false, "id": id, "state": st, "reason": "approval_stale", "error": "approval_stale: " + why}
 	}
 	rows, err := rowsFor(tx, id, h)
-	if err != nil {
+	switch {
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, errNotP):
 		return fail("not_found")
+	case err != nil:
+		return reply{"ok": false, "error": err.Error()}
 	}
 	for _, r := range rows {
 		if r.expiresAt <= now { // Go's check of P's own expiresAt; the UPDATE's predicate is the second
@@ -256,10 +260,10 @@ func (s *server) claimHold(id string) {
 
 // claim is the execution claim (§5.2), one BEGIN IMMEDIATE: Go loads the row's P, then checks P.expiresAt, the 15 min
 // window since approved_at and a live signer, and the row moves from approved to executing, the SQL predicate a second
-// check of the window. A P that doesn't load (it doesn't parse, hash to h or match its texts) ends the row refused
-// EFFECT_FAILED; a passed window ends it expired STALE:approval_expired; a signer no longer live ends it refused
-// STALE:signer_revoked. A row no longer approved (denied since, or claimed already) stays as it is. It returns the
-// claimed row and its P, or the reply.
+// check of the window. A P that doesn't load (it doesn't parse, hash to h or match its texts), or a pending.bound other
+// than P's own bound inputs, ends the row refused EFFECT_FAILED; a passed window ends it expired STALE:approval_expired;
+// a signer no longer live ends it refused STALE:signer_revoked. A row no longer approved (denied since, or claimed
+// already) stays as it is. It returns the claimed row and its P, or the reply.
 func (s *server) claim(id string) (pendingRow, pendingP, reply) {
 	now := s.clock().UnixMilli()
 	tx, err := s.db.Begin()
@@ -278,6 +282,9 @@ func (s *server) claim(id string) (pendingRow, pendingP, reply) {
 		return row, pendingP{}, reply{"ok": false, "id": id, "state": row.State, "error": "the op is " + row.State + ", so nothing claims it"}
 	}
 	p, perr := loadP(string(row.Op), row.H, plaintext, true)
+	if perr == nil && !boundIsP(p.op, row.Bound) {
+		perr = errors.New("pending.bound is not P's bound inputs")
+	}
 	live, err := signerLive(tx, row.Signer)
 	if err != nil {
 		return row, p, reply{"ok": false, "id": id, "state": row.State, "error": err.Error()}
@@ -316,6 +323,14 @@ func (s *server) claim(id string) (pendingRow, pendingP, reply) {
 	}
 	row.State = "executing"
 	return row, p, nil
+}
+
+// boundIsP reports whether bound, pending.bound as a row holds it, is P's own bound inputs: the bytes of the bound
+// member of op, P's RFC 8785 bytes, which buildP stores. The re-checks, the effect and the INTENT read the row's bound,
+// so they get only what P binds (§5.2 Exact execution).
+func boundIsP(op []byte, bound json.RawMessage) bool {
+	var m map[string]json.RawMessage
+	return json.Unmarshal(op, &m) == nil && m["bound"] != nil && bytes.Equal(m["bound"], bound)
 }
 
 // execute runs an approved row (§5.2 execute), from the runner, after the approval's reply: the claim, then the
@@ -457,6 +472,9 @@ func whatOf(rep map[string]any, def string) string {
 // result writes RESULT and the row's final state. A RESULT auditd didn't ACK leaves the row executing: reconcile
 // writes it after the next restart.
 func (s *server) result(id string, p pendingP, status string, d ops.Denial, out map[string]any, detail string) reply {
+	if p.Name == "gh.pr.create" && status == "executed" {
+		s.prHead(id, p, out) // before the row and RESULT keep it
+	}
 	o, _ := ops.Lookup(p.Name)
 	rec := map[string]any{"type": "RESULT", "opId": id, "status": status}
 	reason := ""

@@ -616,8 +616,7 @@ func (g gitOp) Recheck(s *server, id string, p pendingP, bound json.RawMessage) 
 
 // Effect has agentbox-git run the effect, once: it refuses an id it already started. A lost or unsettled reply is
 // unknown: reconcile decides, now and after any restart, and never runs it again (§5.3, #316). A push holds its
-// (remote, ref) lock, so it never lands between a pull request's head check and its POST; a pull request GitHub opened
-// at another head than the signed OID raises an alert.
+// (remote, ref) lock, so it never lands between a pull request's head check and its POST.
 func (g gitOp) Effect(s *server, id string, p pendingP, bound json.RawMessage) effectOut {
 	var b git.Bound
 	if json.Unmarshal(bound, &b) != nil {
@@ -637,11 +636,7 @@ func (g gitOp) Effect(s *server, id string, p pendingP, bound json.RawMessage) e
 		log.Printf("pending %s: exec: outcome unknown (%v): reconciling", id, trunc(fmt.Sprint(rep["detail"]), 1024))
 		return effectOut{unknown: true}
 	}
-	out := gitEnd(p, rep)
-	if head := str(out.out, "headOid"); p.Name == "gh.pr.create" && out.d.Code == "" && head != b.OID {
-		s.prHeadAlert(id, p, b.OID, head)
-	}
-	return out
+	return gitEnd(p, rep)
 }
 
 // refKey is a git op's (remote, ref): GitHub's node id of the repo, so two remotes rows for one repo share it, and the
@@ -658,8 +653,23 @@ func (s *server) headLock(op string, bound json.RawMessage) (unlock func()) {
 	return s.refs.lock(refKey(b))
 }
 
-// prHeadAlert is one ALERT and one ntfy alert for a pull request GitHub opened at a head other than the OID the human
-// signed: with every push of rootd's held off by the (remote, ref) lock, something outside rootd moved the ref.
+// prHead checks an executed pull request's headOid, GitHub's head.sha, against the OID the human signed (§5.3), from
+// the effect and from a reconcile alike. Another head, with every push of rootd's held off by the (remote, ref) lock,
+// means something outside rootd moved the ref: one ALERT and one ntfy alert name it, and out keeps headOid "", so no
+// OID GitHub chose reaches the task (§5.3 Op outputs). A row an earlier release stored has no P that names the signed
+// OID, so its out keeps none either, with no alert.
+func (s *server) prHead(id string, p pendingP, out map[string]any) {
+	signed, head := str(p.bound, "oid"), str(out, "headOid")
+	if out == nil || p.op != nil && head == signed {
+		return
+	}
+	if p.op != nil {
+		s.prHeadAlert(id, p, signed, head)
+	}
+	out["headOid"] = ""
+}
+
+// prHeadAlert is prHead's ALERT and ntfy alert.
 func (s *server) prHeadAlert(id string, p pendingP, signed, head string) {
 	if !git.ValidOID(head) {
 		head = "unknown" // GitHub named none
