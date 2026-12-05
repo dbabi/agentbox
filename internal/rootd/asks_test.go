@@ -21,7 +21,7 @@ import (
 // opIn sends op name with args as task's, agent claude's, as agentboxd forwards it.
 func (g *gitRig) opIn(task, name string, args map[string]any) reply {
 	b, _ := json.Marshal(args)
-	return g.s.taskOp(request{Op: "task.op", Name: name, Task: task, Agent: "claude", Args: b})
+	return g.s.taskOp(runOp(g.s, request{Op: "task.op", Name: name, Task: task, Agent: "claude", Args: b}))
 }
 
 // taskOf registers a live task of claude's with origin and an ask budget, as task.start does.
@@ -603,7 +603,7 @@ func TestFloorDenyRecords(t *testing.T) {
 	}
 	// no live task: TASK_ENDED, in the hourly bucket, naming no task
 	ghost := ids.New(ids.Task)
-	dg := g.s.taskOp(request{Op: "task.op", Name: "repo.push", Task: ghost, Agent: "claude", Args: json.RawMessage(`{"remote":"origin","ref":"refs/heads/main","oid":"` + oidA + `"}`)})
+	dg := g.s.taskOp(runOp(g.s, request{Op: "task.op", Name: "repo.push", Task: ghost, Agent: "claude", Args: json.RawMessage(`{"remote":"origin","ref":"refs/heads/main","oid":"` + oidA + `"}`)}))
 	gd := denialOf(t, "repo.push", push, dg)
 	if r := g.denyOfID(gd.ID); r == nil || r["code"] != "TASK_ENDED" || r["task"] != nil || r["detail"] != "task "+ghost+" is not live" {
 		t.Fatalf("a denial of no live task: %v", r)

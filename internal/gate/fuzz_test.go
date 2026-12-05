@@ -17,7 +17,9 @@ func quietLog(f *testing.F) {
 
 // FuzzCall is a task's request line on its gate socket and rootd's reply line (issue #10). The reply is one JSON-RPC
 // object; a refusal carries an agentbox-denial/v1 that passes the in-task check for that request; only an
-// agent-callable, rootd-run op whose args pass the registry schema reaches rootd, with the socket's provenance.
+// agent-callable, rootd-run op reaches rootd, with the socket's provenance and Cedar's object under the set in force
+// (#348): a Deny only for a Safe, live or os op, with its denial by cedar, and args that fail the registry schema only
+// for those ops, with outcome run.
 func FuzzCall(f *testing.F) {
 	quietLog(f)
 	var fwd map[string]any
@@ -30,9 +32,17 @@ func FuzzCall(f *testing.F) {
 		{`{"jsonrpc":"2.0","id":1,"method":"file.write","params":{"path":"p","content":"c","task":"T2"}}`, `garbage`},
 		{`{"jsonrpc":"2.0","id":-1,"method":"os.update"}`, `{"ok":false,"denial":{"v":1,"code":"X"}}`},
 		{`{"jsonrpc":"2.0","id":null,"method":"file.write"}{"x":1}`, `{"ok":true}`},
+		// Cedar: a Read miss the gate answers, a Safe miss and a Domain host for rootd, a Safe run and a Read run
+		{`{"jsonrpc":"2.0","id":2,"method":"app.status","params":{"app":"theirs"}}`, `{"ok":true}`},
+		{`{"jsonrpc":"2.0","id":3,"method":"app.start","params":{"app":"a"}}`, `{"ok":false,"denial":` + string(d) + `}`},
+		{`{"jsonrpc":"2.0","id":4,"method":"net.allow_domain","params":{"host":"Reg.Example.COM.","port":443,"reason":"r"}}`, `{"ok":true}`},
+		{`{"jsonrpc":"2.0","id":5,"method":"repo.create","params":{"name":"lib"}}`, `{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS"}`},
+		{`{"jsonrpc":"2.0","id":6,"method":"gh.pr.read","params":{"remote":"r","number":7}}`, `{"ok":true}`},
+		{`{"jsonrpc":"2.0","id":7,"method":"os.pkg.install","params":{"packages":[]}}`, `{"ok":true}`},
 	} {
 		f.Add([]byte(c[0]), []byte(c[1]))
 	}
+	digest := s.Policy.Load().Digest()
 	f.Fuzz(func(t *testing.T, line, rep []byte) {
 		fwd, reply = nil, rep
 		out := s.call(tk, line)
@@ -59,8 +69,23 @@ func FuzzCall(f *testing.F) {
 		if !ok || !o.AgentCallable() || !o.Rootd || fwd["task"] != "T1" || fwd["agent"] != "claude" {
 			t.Fatalf("%s forwarded %v", line, fwd)
 		}
-		if _, aerr := o.ValidateArgs(fwd["args"].(json.RawMessage)); aerr != nil {
-			t.Fatalf("%s forwarded args that fail the schema: %v", line, aerr)
+		c, _ := fwd["cedar"].(map[string]any)
+		floorClass := o.Class == ops.Safe || o.Class == ops.Live || o.Class == ops.OS
+		den, isDenial := c["denial"].(ops.Denial)
+		switch c["outcome"] {
+		case "run", "ask":
+			ok = c["denial"] == nil
+		case "deny":
+			_, _, valid := ops.CheckDenial(o.Name, fwd["args"].(json.RawMessage), den.JSON())
+			ok = floorClass && isDenial && valid && den.By == "cedar"
+		default:
+			ok = false
+		}
+		if !ok || len(c) != 4 || c["policyDigest"] != digest {
+			t.Fatalf("%s forwarded the cedar object %v", line, c)
+		}
+		if _, aerr := o.ValidateArgs(fwd["args"].(json.RawMessage)); aerr != nil && (!floorClass || c["outcome"] != "run" || c["cause"] != "") {
+			t.Fatalf("%s forwarded args that fail the schema with %v: %v", line, c, aerr)
 		}
 	})
 }
@@ -70,7 +95,11 @@ func FuzzControl(f *testing.F) {
 	quietLog(f)
 	s := &Server{Dir: f.TempDir(), AgentIDs: func(string) (uint32, uint32, error) { return 0, 0, os.ErrNotExist }}
 	for _, l := range []string{`{"call":"register","task":"T1","agent":"claude","chain":["T0"]}`, `{"call":"revoke","task":"T1"}`,
-		`{"call":"list"}`, `{"call":"register","task":"../x","agent":"a"}`, `{"call":"list","x":1}`} {
+		`{"call":"list"}`, `{"call":"register","task":"../x","agent":"a"}`, `{"call":"list","x":1}`,
+		// #348: the provenance Cedar takes, and chains it can't
+		`{"call":"register","task":"T1","agent":"claude","chain":["human:boxadmin","agent:claude"],"trace":"trace_01JF0000000000000000000000","skills":[]}`,
+		`{"call":"register","task":"T1","agent":"claude","chain":["agent:a","agent:b","agent:c","agent:d","agent:e","agent:f","agent:claude"]}`,
+		`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude","human:root"],"trace":"x","skills":["a",1]}`} {
 		f.Add([]byte(l))
 	}
 	f.Fuzz(func(t *testing.T, line []byte) {

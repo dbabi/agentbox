@@ -597,6 +597,9 @@ type request struct {
 	Name  string          `json:"name,omitempty"`
 	Args  json.RawMessage `json:"args,omitempty"`
 	Agent string          `json:"agent,omitempty"`
+	// task.op (§5.2): agentboxd's Cedar outcome for the request and the digest of the policy set that decided it,
+	// required (parseCedar)
+	Cedar json.RawMessage `json:"cedar,omitempty"`
 	// task.start, task.stop and task.new (§4.2); agent.attach takes cli too
 	Origin   string `json:"origin,omitempty"`
 	Reason   string `json:"reason,omitempty"`
@@ -666,6 +669,8 @@ func (s *server) handle(sock string, p peer, r request) reply {
 		return s.admin(r, p)
 	case sock == sockGate && r.Op == "task.op":
 		return s.taskOp(r)
+	case sock == sockGate && r.Op == "budget.left":
+		return s.budgetLeft(r.Task)
 	case sock == "resolve-proxy" && r.Op == "cache.alert":
 		return s.cacheAlert(r)
 	case sock == "resolve-keys" && r.Op == "llm.recycle":

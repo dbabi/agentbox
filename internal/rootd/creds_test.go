@@ -207,27 +207,29 @@ func TestLLMRecycleAndTaint(t *testing.T) {
 	}
 }
 
-// keys gets the task's trace at register and in task.list_live (§6.3); the other services' calls stay as they were.
-// The gate, keys and git get the task's canary at register (#105, #291); the proxy never does.
+// keys gets the task's trace at register and in task.list_live (§6.3), and the gate its trace and skills, [] for every
+// agent until milestone 8 (#348); the other services' calls stay as they were. The gate, keys and git get the task's
+// canary at register (#105, #291); the proxy never does.
 func TestKeysTrace(t *testing.T) {
 	r := newRig(t)
 	var regs []string
 	r.t.cfg.Svc = func(svc string, req map[string]any) (map[string]any, error) {
 		if req["call"] == "register" {
 			_, has := req["trace"]
+			sk, _ := json.Marshal(req["skills"])
 			c, _ := req["canary"].(string)
-			regs = append(regs, svc+" "+map[bool]string{true: "trace", false: "-"}[has]+" "+map[bool]string{true: "canary", false: "-"}[canary.Valid(c)])
+			regs = append(regs, svc+" "+map[bool]string{true: "trace", false: "-"}[has]+" "+string(sk)+" "+map[bool]string{true: "canary", false: "-"}[canary.Valid(c)])
 		}
 		return map[string]any{"ok": true}, nil
 	}
 	id := ids.New(ids.Task)
 	req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
 	rep := r.t.start(id, "claude", "admin:"+req)
-	if rep["ok"] != true || !slices.Equal(regs, []string{"gate - canary", "proxy - -", "keys trace canary", "git - canary"}) {
+	if rep["ok"] != true || !slices.Equal(regs, []string{"gate trace [] canary", "proxy - null -", "keys trace null canary", "git - null canary"}) {
 		t.Fatalf("start %v, registers %v", rep, regs)
 	}
 	b, _ := json.Marshal(r.t.listLive(false, false))
-	if !strings.Contains(string(b), `"trace":"`+rep["trace"].(string)+`"`) {
+	if !strings.Contains(string(b), `"trace":"`+rep["trace"].(string)+`","skills":[]`) {
 		t.Errorf("task.list_live: %s", b)
 	}
 }

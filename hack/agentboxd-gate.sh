@@ -1,22 +1,33 @@
 #!/bin/sh
 # Week 4 agentboxd gate (PLAN.md row 4; ARCHITECTURE.md §2, §2.1, §5.2, §5.6, §9) on the local QEMU VM, arm64 UEFI,
 # none mode, through the real agentboxd, rootd and auditd.
-#   hack/agentboxd-gate.sh [uefi|bios] [install|checks ...]   default: both, in order
+#   hack/agentboxd-gate.sh [uefi|bios] [install|checks|cedar ...]   default: install checks, in order
 # uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the units and gen/ arrive the real way.
 # checks   agentboxd runs with PrivateNetwork and AF_UNIX only. A task that `agentbox task new` starts through rootd's
 #          task.start, with the launch skipped (AGENTBOX_TEST_NO_LAUNCH), gets its gate socket, usable by that agent's
-#          uid only. With rootd's test effect for file.write (AGENTBOX_TEST_GATE_EFFECT): a valid request is INTENT
+#          uid only. With rootd's test effect for file.write (AGENTBOX_TEST_GATE_EFFECT), which agentboxd's Cedar pass
+#          takes as the agent's own app: a valid request is INTENT
 #          (body hashed), ACK, effect, RESULT, with the task and agent from the socket and the chain from rootd's
-#          registry. A request that fails its schema, spoofs provenance or names an op no agent may
-#          call gets a typed agentbox-denial/v1 that passes the in-task check and names no rule, and no INTENT and no
-#          effect; a floor denial's rule is only in rootd's journal, under its id. With AGENTBOX_TEST_AUDIT_RAW=1 rootd
+#          registry. A request that fails its schema (rootd's own check, for a live op), spoofs provenance or names an
+#          op no agent may call gets a typed agentbox-denial/v1 that passes the in-task check and names no rule, and no
+#          INTENT and no effect; a floor denial's rule is only in rootd's journal, under its id. With AGENTBOX_TEST_AUDIT_RAW=1 rootd
 #          sends the body unhashed: auditd NACKs the INTENT and no effect runs. An INTENT carrying a secret (secret.set's
 #          drop-class value) or an unhashed gh.* body is NACKed too, and no RESULT can follow it. No refused value is
 #          in the audit dir. A line of 256 MiB gets CAP_REACHED{body_bytes}. A task that holds its gate socket's 8
 #          connections gets CAP_REACHED{connections} at once for a ninth, and 200 more each get it or a close; another
 #          task's socket still answers, and agentboxd neither restarts nor grows its peak RSS (VmHWM) 64 MiB past its
 #          RSS before those checks (#115). task stop removes the socket. The chain verifies.
+# cedar    #348, Cedar on every request, with tasks rootd starts with no launch and its test file.write effect: a clean
+#          write to /srv/gt/a runs; one to /srv/other/a, which Cedar asks about where the floor runs, is NEEDS_SIGNATURE
+#          reason signed, its ask_reason Cedar's cause; app.status on another agent's app is NOT_FOUND_OR_NOT_OWNED by
+#          cedar 200 ms or more after the request, from agentboxd alone, and app.start FLOOR_NEVER{never_available} from
+#          rootd, which has no executor for it; a day share of 0 (budget set) and AGENTBOX_TEST_RISK_OPS each make a clean
+#          write ask, as spend and review; a custom forbid on a tainted repo.create denies it with DENIED_POLICY
+#          cedar.custom, the policy id in the DENY record's detail only, task_denials by cedar, and no repo; with auditd
+#          stopped, a clean task's repo.create is denied the same way; a client posing as agentboxd on rootd.sock gets
+#          bad_request with no cedar object or a gate denial in it, and BUSY with no P for another policy digest; after
+#          an agentboxd restart the rebound task's write still runs. The chain verifies.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -60,7 +71,7 @@ B=/var/lib/agentbox/current/bin/agentbox
 A=/var/lib/agentbox/audit
 U=agentboxd.service
 E=/var/lib/agentbox/gate-effect
-D=/run/systemd/system/agentbox-rootd.service.d
+D=/run/systemd/system/agentbox-rootd.service.d DG=/run/systemd/system/agentboxd.service.d
 intents() { cat $A/seg-*.jsonl | grep -c '"type":"INTENT"' || :; }
 effects() { ls $E | wc -l; }
 call() { runuser -u ag-gt -- $B gate call --socket $S "$1" > /tmp/gate-reply; r=$?; cat /tmp/gate-reply; return $r; }
@@ -77,6 +88,10 @@ logged() { id=$(sed -n 's/.*"id":"\(dn_[0-9A-Z]*\)".*/\1/p' /tmp/gate-reply); [ 
 # watch would find no cgroup and stop it
 rootd_env() { mkdir -p $D && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 %s\n' "$*" > $D/50-gate-test.conf && systemctl daemon-reload &&
   systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service; }
+# gate_env ENV...: agentboxd restarted with ENV. AGENTBOX_TEST_GATE_EFFECT=1 has its Cedar pass take a clean path under
+# /srv/<agent>/ for that agent's own app, where rootd's test effect writes (#348)
+gate_env() { mkdir -p $DG && printf '[Service]\nEnvironment=%s\n' "$*" > $DG/50-gate-test.conf && systemctl daemon-reload &&
+  systemctl restart $U && systemctl is-active -q $U; }
 # start AGENT: a task of AGENT's from task new, which rootd starts with no launch; prints its id
 start() { echo "a gate task" | $B task new --agent "$1" | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
 
@@ -92,6 +107,8 @@ check "systemd-analyze verify: agentboxd and its sockets" 'systemd-analyze verif
 check "agent gt" '$B agent list | grep -q "\"name\":\"gt\"" || $B agent add --name gt'
 install -d -m 0700 $E
 check "rootd with the test file.write effect" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E"
+check "  ... and agentboxd with its Cedar side: a path under /srv/gt/ is gt's own app" 'gate_env AGENTBOX_TEST_GATE_EFFECT=1 &&
+  journalctl -u $U -o cat --since "-1min" | grep -qF "Cedar: a path under /srv/<agent>/ is that agent"'
 G1=$(start gt)
 S=/run/agentbox-gate/t/$G1/gate.sock
 check "task new starts G1 (agent gt) through task.start; agentboxd lists it on svc-gate.sock" '[ -n "$G1" ] && $B gate list | grep -qF "\"$G1\""'
@@ -119,7 +136,9 @@ check "an admin op (secret.set) is UNKNOWN_OP and its value is never logged" 'de
   ! grep -rqF sk-gate-secret-1 $A && ! journalctl -b -o cat | grep -qF sk-gate-secret-1'
 check "a registry op rootd can't run yet is FLOOR_NEVER{never_available} from the floor (rule floor.not_built), relayed" 'denied FLOOR_NEVER "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"app.start\",\"params\":{\"app\":\"a\"}}" &&
   grep -qF "\"what\":\"never_available\"" /tmp/gate-reply && logged floor.not_built'
-check "  ... and the gate logged a DENY line per refusal" '[ "$(journalctl -b -u $U -o cat | grep -c "DENY by=gate task=$G1")" -ge 6 ]'
+check "  ... and the gate logged a DENY line per refusal of its own; rootd answered the live ops' four schema refusals (#348)" '
+  [ "$(journalctl -b -u $U -o cat | grep -c "DENY by=gate task=$G1")" -ge 2 ] &&
+  [ "$(journalctl -b -u agentbox-rootd.service -o cat | grep -c "code=INVALID_ARGS rule=floor.schema")" -ge 4 ]'
 
 raw="raw-body-$$-plaintext"
 check "rootd sending the body unhashed (AGENTBOX_TEST_AUDIT_RAW=1)" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E AGENTBOX_TEST_AUDIT_RAW=1"
@@ -248,11 +267,160 @@ systemctl start multi-user.target
 check "no failed units" 'sleep 5; [ -z "$(systemctl --failed --no-legend --plain)" ]'
 journalctl -b -u $U -o short-precise --no-pager | tail -40
 journalctl -b -u agentbox-auditd.service -o short-precise --no-pager | grep NACK | tail -10
-rm -f $D/50-gate-test.conf; systemctl daemon-reload; rm -rf $E /tmp/gate-*
+rm -f $D/50-gate-test.conf $DG/50-gate-test.conf; systemctl daemon-reload; rm -rf $E /tmp/gate-*
 echo "fails=$fails"
 EOF
   ;;
-*) die "unknown stage $s (install or checks)" ;;
+cedar)
+  up
+  guest <<'EOF'
+fails=0
+check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+B=/var/lib/agentbox/current/bin/agentbox A=/var/lib/agentbox/audit DB=/var/lib/agentbox/rootd.db
+U=agentboxd.service E=/var/lib/agentbox/gate-effect T=/tmp/gate-cedar GIT=/var/lib/agentbox/git
+D=/run/systemd/system/agentbox-rootd.service.d DG=/run/systemd/system/agentboxd.service.d
+mkdir -p $T
+sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True).execute(sys.argv[2],sys.argv[3:]).fetchone(); print("" if r is None else r[0])' "$@"; }
+rootd_env() { mkdir -p $D && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 %s\n' "$*" > $D/50-gate-test.conf && systemctl daemon-reload &&
+  systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service; }
+gate_env() { mkdir -p $DG && printf '[Service]\nEnvironment=%s\n' "$*" > $DG/50-gate-test.conf && systemctl daemon-reload &&
+  systemctl restart $U && systemctl is-active -q $U; }
+# start AGENT: a task of AGENT's, which rootd starts with no launch; prints its id. Every task of an agent mounts the
+# agent's one workspace, so a task that taints itself taints every later task of its agent: gt stays clean, and gc
+# taints itself
+start() { echo "a cedar gate task" | $B task new --agent "$1" | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
+# line.py SOCK LINE...: each line on its own connection; prints the ms from the request to its reply, and the reply
+cat > $T/line.py <<'PY'
+import socket, sys, time
+for l in sys.argv[2:]:
+    c = socket.socket(socket.AF_UNIX)
+    c.settimeout(30)
+    c.connect(sys.argv[1])
+    t = time.monotonic()
+    c.sendall(l.encode() + b"\n")
+    b = b""
+    while not b.endswith(b"\n"):
+        d = c.recv(65536)
+        if not d:
+            break
+        b += d
+    print("%d %s" % ((time.monotonic() - t) * 1000, b.decode().strip()))
+    c.close()
+PY
+chmod 0644 $T/line.py
+# rpc TASK METHOD PARAMS: one JSON-RPC request on TASK's gate socket as its agent's uid, timed, into $T/r; checked: the
+# same request through agentbox gate call, which runs the in-task check of a denial
+ag() { sq $DB "select agent from task_registry where task=?" "$1"; }
+rpc() { runuser -u "ag-$(ag "$1")" -- python3 $T/line.py /run/agentbox-gate/t/$1/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":$3}" > $T/r; cat $T/r; }
+checked() { runuser -u "ag-$(ag "$1")" -- $B gate call --socket /run/agentbox-gate/t/$1/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":$3}"; }
+fake() { runuser -u agentbox -- python3 $T/line.py /run/agentbox-rootd/rootd.sock "$@"; }
+ms() { cut -d" " -f1 $T/r; }
+has() { cut -d" " -f2- $T/r | grep -qF -- "$1"; }
+# denyrec ID: the DENY records of denial ID in audit, one JSON body a line
+denyrec() { python3 - $A "$1" <<'PY'
+import glob, json, sys
+for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")):
+    for l in open(f, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        if r.get("type") == "DENY" and r.get("body", {}).get("id") == sys.argv[2]:
+            print(json.dumps(r["body"], sort_keys=True))
+PY
+}
+# did: the id of the denial in the last reply; rec ID: its DENY records, into $T/rec, once the coalescer sent them
+did() { sed -n 's/.*"id":"\(\(dn\|pnd\)_[0-9A-Z]*\)".*/\1/p' $T/r | head -1; }
+rec() { for i in 1 2 3 4 5; do denyrec "$1" > $T/rec; [ -s $T/rec ] && return 0; sleep 1; done; return 1; }
+ask() { sq $DB "select coalesce(ask_reason,'') || ' ' || kind from pending where id=?" "$1"; }
+pending() { sq $DB "select count(*) from pending where task=?" "$1"; }
+ran() { ls $E | wc -l; }
+
+check "agents gt and gc" 'for a in gt gc; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
+install -d -m 0700 $E
+check "rootd with the test file.write effect and no launch; agentboxd taking /srv/gt/ for gt's own app" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E && gate_env AGENTBOX_TEST_GATE_EFFECT=1"
+WT="workspace:gt#$(( $(id -u ag-gt) - 70000 ))" TDB=$A/taint.db
+C1=$(start gt)
+check "task new starts C1, clean" '[ -n "$C1" ] && [ -S /run/agentbox-gate/t/$C1/gate.sock ]'
+check "Cedar runs gt's clean write to /srv/gt/a, and the floor does: INTENT, effect, RESULT" '
+  n=$(ran); rpc $C1 file.write "{\"path\":\"/srv/gt/a\",\"content\":\"one\"}" && has "\"opId\":\"op_" && [ "$(ran)" = $((n+1)) ]'
+check "  ... /srv/other/a is no app of gt's, so Cedar asks where the floor runs: NEEDS_SIGNATURE reason signed, 2 s or more after the request, with Cedar's cause review in ask_reason only" '
+  n=$(ran); rpc $C1 file.write "{\"path\":\"/srv/other/a\",\"content\":\"two\"}" && has "\"code\":\"NEEDS_SIGNATURE\"" && has "\"reason\":\"signed\"" &&
+  [ $(ms) -ge 2000 ] && [ "$(ask "$(did)")" = "review ask" ] && ! has review && [ "$(ran)" = $n ]'
+check "app.status on another agent's app: NOT_FOUND_OR_NOT_OWNED by cedar 200 ms or more after the request, which never reached rootd" '
+  rpc $C1 app.status "{\"app\":\"other\"}" && has "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" && has "\"by\":\"cedar\"" && [ $(ms) -ge 200 ] &&
+  checked $C1 app.status "{\"app\":\"other\"}" | grep -qF NOT_FOUND_OR_NOT_OWNED &&
+  ! journalctl -b -u agentbox-rootd.service -o cat | grep -qF "op=app.status" && [ -z "$(sq $DB "select id from task_denials where op=?" app.status)" ]'
+check "  ... its DENY record by cedar holds its subject, through the coalescer" 'rec "$(did)" && grep -F "\"by\": \"cedar\"" $T/rec | grep -F "\"op\": \"app.status\"" | grep -qF "\"subject\": {\"app\": \"other\"}"'
+check "app.start: Cedar misses it too, and rootd, which has no executor for it, answers FLOOR_NEVER{never_available} first" '
+  rpc $C1 app.start "{\"app\":\"other\"}" && has "\"code\":\"FLOOR_NEVER\"" && has "\"what\":\"never_available\"" && has "\"by\":\"floor\"" &&
+  journalctl -b -u $U -o cat | grep -q "DENY by=cedar task=$C1 op=app.start code=NOT_FOUND_OR_NOT_OWNED"'
+
+C2=$(start gt)
+printf 'keys.day_cap_cents = 100\nkeys.agent_day_share.gt = 0\n' > $T/budgets.toml
+check "budget hook: with gt's day share 0 (budget set), Cedar asks about its clean write, cause spend, reason signed" '[ -n "$C2" ] &&
+  $B budget set --file $T/budgets.toml && n=$(ran) && rpc $C2 file.write "{\"path\":\"/srv/gt/b\",\"content\":\"three\"}" &&
+  has "\"code\":\"NEEDS_SIGNATURE\"" && has "\"reason\":\"signed\"" && [ "$(ask "$(did)")" = "spend ask" ] && [ "$(ran)" = $n ]'
+: > $T/none.toml
+check "  ... and with the budgets back to their defaults, the same write runs" '$B budget set --file $T/none.toml &&
+  rpc $C2 file.write "{\"path\":\"/srv/gt/b\",\"content\":\"four\"}" && has "\"opId\":\"op_"'
+check "risk hook: agentboxd with AGENTBOX_TEST_RISK_OPS=file.write,ask.quote asks about a clean write, cause review" '
+  gate_env AGENTBOX_TEST_GATE_EFFECT=1 AGENTBOX_TEST_RISK_OPS=file.write,ask.quote && n=$(ran) &&
+  journalctl -u $U -o cat --since "-1min" | grep -qF "Cedar: riskEscalated for [file.write ask.quote]" &&
+  rpc $C2 file.write "{\"path\":\"/srv/gt/c\",\"content\":\"five\"}" && has "\"code\":\"NEEDS_SIGNATURE\"" && has "\"reason\":\"signed\"" &&
+  [ "$(ask "$(did)")" = "review ask" ] && [ "$(ran)" = $n ]'
+check "  ... and without it, a clean write runs again" 'gate_env AGENTBOX_TEST_GATE_EFFECT=1 && rpc $C2 file.write "{\"path\":\"/srv/gt/c\",\"content\":\"six\"}" && has "\"opId\":\"op_"'
+
+cat > $T/forbid.cedar <<'X'
+@id("gate-no-tainted-create") forbid(principal, action == Agentbox::Action::"repo.create", resource) when { context.tainted };
+X
+C3=$(start gc)
+check "a custom forbid on a tainted repo.create (policy set); gc's task C3 taints itself (task.taint_self)" '[ -n "$C3" ] && $B policy set --file $T/forbid.cedar &&
+  rpc $C3 task.taint_self "{\"source\":\"cache:go\"}" && has "\"result\":{}"'
+check "  ... its repo.create is DENIED_POLICY by cedar, rule cedar.custom, with no policy id in the reply, kept in task_denials by cedar, and no repo" '
+  rpc $C3 repo.create "{\"name\":\"cedarlib\"}" && has "\"code\":\"DENIED_POLICY\"" && has "\"by\":\"cedar\"" && has "\"rule\":\"cedar.custom\"" &&
+  ! has gate-no-tainted-create && [ "$(sq $DB "select code || by from task_denials where task=? and id=?" $C3 "$(did)")" = DENIED_POLICYcedar ] &&
+  [ ! -e $GIT/gc/cedarlib.git ] && [ "$(pending $C3)" = 0 ]'
+check "  ... the policy id is in the DENY record's detail only" 'rec "$(did)" && grep -F "\"code\": \"DENIED_POLICY\"" $T/rec | grep -F "\"by\": \"cedar\"" |
+  grep -F "\"detail\": \"" | grep -qF "forbid gate-no-tainted-create" && ! journalctl -b -u $U -u agentbox-rootd.service -o cat | grep -qF gate-no-tainted-create'
+C4=$(start gt)
+check "with auditd stopped, Cedar takes gt's clean task C4 as tainted, so its repo.create is denied by the forbid, and nothing runs" '[ -n "$C4" ] &&
+  [ "$(sq $TDB "select tainted from taint where subject=?" "$WT")" != 1 ] && [ "$(sq $TDB "select tainted from taint where subject=?" task:$C4)" != 1 ] &&
+  systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && rpc $C4 repo.create "{\"name\":\"cedarlib2\"}"; r=$?
+  systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service; [ $r = 0 ] && has "\"code\":\"DENIED_POLICY\"" && has "\"rule\":\"cedar.custom\"" &&
+  [ ! -e $GIT/gt/cedarlib2.git ] && [ "$(pending $C4)" = 0 ]'
+check "the default policies again (policy set --file /dev/null)" '$B policy set --file /dev/null'
+
+PD=$($B policy check | sed -n 's/.*"policyDigest":"\([0-9a-f]\{64\}\)".*/\1/p')
+C5=$(start gt)
+W="{\"path\":\"/srv/gt/d\",\"content\":\"seven\"}"
+check "a client posing as agentboxd on rootd.sock: a task.op with no cedar object is bad_request" '[ -n "$C5" ] && [ -n "$PD" ] &&
+  fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W}" > $T/r && has "{\"ok\":false,\"reason\":\"bad_request\"}"'
+check "  ... one naming another policy digest is BUSY, with no P and no effect" 'n=$(ran) &&
+  fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$(printf %064d 0)\"}}" > $T/r &&
+  has "\"code\":\"BUSY\"" && [ "$(pending $C5)" = 0 ] && [ "$(ran)" = $n ]'
+check "  ... one whose Deny carries a gate denial is bad_request" '
+  checked $C5 file.delete "{}" > $T/g; python3 -c "import json,sys; print(json.dumps(json.loads(open(sys.argv[1]).read())[\"error\"][\"data\"]))" $T/g > $T/gd &&
+  grep -qF "\"by\": \"gate\"" $T/gd &&
+  fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W,\"cedar\":{\"outcome\":\"deny\",\"cause\":\"\",\"denial\":$(cat $T/gd),\"policyDigest\":\"$PD\"}}" > $T/r &&
+  has "{\"ok\":false,\"reason\":\"bad_request\"}"'
+check "  ... and the same write with rootd's own digest and Run runs" 'n=$(ran) &&
+  fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\"}}" > $T/r &&
+  has "\"opId\":\"op_" && [ "$(ran)" = $((n+1)) ]'
+check "an agentboxd restart: C1 is rebound with its provenance, and its clean write to /srv/gt/e still runs" '
+  p=$(systemctl show -P MainPID $U) && systemctl restart $U && systemctl is-active -q $U && [ "$(systemctl show -P MainPID $U)" != "$p" ] &&
+  for i in 1 2 3 4 5; do [ -S /run/agentbox-gate/t/$C1/gate.sock ] && break; sleep 1; done; [ -S /run/agentbox-gate/t/$C1/gate.sock ] &&
+  ! journalctl -u $U -o cat --since "-1min" | grep -qF "rebind:" && rpc $C1 file.write "{\"path\":\"/srv/gt/e\",\"content\":\"eight\"}" && has "\"opId\":\"op_"'
+for t in $C1 $C2 $C3 $C4 $C5; do $B task stop --task $t >/dev/null 2>&1; done
+check "the audit chain verifies" '$B audit verify'
+systemctl start multi-user.target
+check "no failed units" 'sleep 5; [ -z "$(systemctl --failed --no-legend --plain)" ]'
+journalctl -b -u $U -o short-precise --no-pager | grep -E "Cedar|DENY by=cedar|policy" | tail -40
+rm -f $D/50-gate-test.conf $DG/50-gate-test.conf; systemctl daemon-reload; rm -rf $E $T
+echo "fails=$fails"
+EOF
+  ;;
+*) die "unknown stage $s (install, checks or cedar)" ;;
 esac; done
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 while running; do sleep 2; done # a gate run next on this disk must not find the box still shutting down

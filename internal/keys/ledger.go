@@ -3,6 +3,7 @@ package keys
 import (
 	"database/sql"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -169,6 +170,42 @@ func (l *Ledger) Settle(id string, nanos int64) error {
 		return fmt.Errorf("settle %s: no open reservation", id)
 	}
 	return nil
+}
+
+// Left is what the agent and trace may still spend, in whole cents (§6.3): the smaller of what is left of the agent's
+// day share and of the trace budget, math.MaxInt64 when neither is capped, and never below 0. It is Cedar's
+// budgetLeftCents (rootd's budget.left, Appendix D). The box backstop is no limit an agent's request is held to.
+func (l *Ledger) Left(agent, trace string, lim Limits, now time.Time) (int64, error) {
+	tx, err := l.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	day, left := dayOf(now), int64(math.MaxInt64)
+	spent := func(q string, args ...any) (int64, error) {
+		var n int64
+		err := tx.QueryRow(`SELECT COALESCE(SUM(COALESCE(spent, reserved)), 0) FROM spend WHERE `+q, args...).Scan(&n)
+		return n, err
+	}
+	if lim.Capped {
+		s, err := share(tx, agent, lim, day)
+		if err != nil {
+			return 0, err
+		}
+		a, err := spent(`day = ? AND agent = ?`, day, agent)
+		if err != nil {
+			return 0, err
+		}
+		left = min(left, max(s-a, 0)/nanosPerCent)
+	}
+	if lim.Trace > 0 {
+		t, err := spent(`trace = ?`, trace)
+		if err != nil {
+			return 0, err
+		}
+		left = min(left, max(lim.Trace-t, 0)/nanosPerCent)
+	}
+	return left, nil
 }
 
 // Spent is the agent's spend today and the trace's spend so far, settled or reserved, in nanodollars.

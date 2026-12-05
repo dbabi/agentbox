@@ -84,7 +84,7 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		return d.Code
 	}
 
-	if rep := s.taskOp(req); rep["ok"] != true || ran != 1 {
+	if rep := s.taskOp(runOp(s, req)); rep["ok"] != true || ran != 1 {
 		t.Fatalf("clean op: %v, ran %d", rep, ran)
 	}
 	if strings.Contains(seg(), "top secret") || !strings.Contains(seg(), `"content":{"len":15,"sha256":"`) || !strings.Contains(seg(), `"status":"executed"`) ||
@@ -100,13 +100,13 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		}
 		return ack(r)
 	}
-	if rep := s.taskOp(req); rep["ok"] != false || code(req, rep) != "EFFECT_FAILED" || ran != 2 {
+	if rep := s.taskOp(runOp(s, req)); rep["ok"] != false || code(req, rep) != "EFFECT_FAILED" || ran != 2 {
 		t.Fatalf("RESULT not ACKed: %v, ran %d", rep, ran)
 	}
 	s.audit = ack
 
 	s.cfg.RawAudit = true
-	if rep := s.taskOp(req); rep["ok"] != false || code(req, rep) != "EFFECT_FAILED" || ran != 2 {
+	if rep := s.taskOp(runOp(s, req)); rep["ok"] != false || code(req, rep) != "EFFECT_FAILED" || ran != 2 {
 		t.Fatalf("unhashed body: %v, ran %d", rep, ran)
 	}
 	if strings.Contains(seg(), "top secret") {
@@ -133,7 +133,7 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		{request{Op: "task.op", Name: "net.allow_domain", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"host":"api.openai.com","port":443,"reason":"r"}`)}, "FLOOR_NEVER vendor_host"},
 		{request{Op: "task.op", Name: "net.allow_domain", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"host":"registry.npmjs.org","port":443,"reason":"r"}`)}, "FLOOR_NEVER"},
 	} {
-		rep := s.taskOp(c.r)
+		rep := s.taskOp(runOp(s, c.r))
 		want, what, _ := strings.Cut(c.want, " ")
 		if what == "" && want == "FLOOR_NEVER" {
 			what = "never_available"

@@ -1,15 +1,15 @@
 // Package gate is agentboxd's task gate (ARCHITECTURE.md §2.1, §5.2, §5.6): one JSON-RPC socket per task that rootd
-// registered, request validation against the op registry, provenance added server-side, agentbox-denial/v1 for every
-// refusal, and forwarding to rootd, which runs nothing before auditd ACKs its INTENT.
+// registered, request validation against the op registry, provenance added server-side, Cedar's pass on every request
+// (cedar.go), agentbox-denial/v1 for every refusal, and forwarding to rootd, which applies the floor on top and runs
+// nothing before auditd ACKs its INTENT.
 //
 // It also dispatches tasks (rootd's dispatch call, §4.2): it picks the task id, keeps the prompt, and serves it to the
 // task's taskrun (task.fetch); task.probed marks the end of its isolation probe, task.taint_self records the Go module
 // filter's taint with auditd (§6.2), and task.result ends the task through rootd's task.stop. At start, agentboxd re-registers
 // rootd's live tasks (task.list_live), so a running task survives an agentboxd restart (§2.1).
 //
-// shortcut: no Cedar pass (weeks 9-10) and no agentboxd-executed ops (bus, memory: weeks 7-8). Prompts
-// live in memory, so a task dispatched before an agentboxd restart can't fetch its prompt after it (weeks 7-8 keep them
-// in the bus tables).
+// shortcut: no agentboxd-executed ops (bus, memory: weeks 7-8). Prompts live in memory, so a task dispatched before an
+// agentboxd restart can't fetch its prompt after it (weeks 7-8 keep them in the bus tables).
 package gate
 
 import (
@@ -84,6 +84,23 @@ type Server struct {
 	// (policy.LoadFile); unset, policy.reload is an unknown call.
 	Policy     atomic.Pointer[policy.Set]
 	LoadPolicy func() (*policy.Set, error)
+	// TaintGet sends taint.get{holder} on agentboxd's auditd socket and returns its reply line (§9 Access): Cedar's one
+	// source of tainted and workspaceBound (§5.2, §8). nil, an error or a refusal: tainted, and no workspace bound.
+	TaintGet func(holder string) ([]byte, error)
+	// BudgetLeft sends budget.left{task} on rootd.sock and returns its reply line (§6.3): the task's spend left in whole
+	// cents, Cedar's budgetLeftCents. nil, an error or a refusal: 0.
+	BudgetLeft func(task string) ([]byte, error)
+	// Deny records one Cedar denial as a DENY (audit.Coalescer.Deny, §9) and returns the id its reply carries. nil:
+	// none is recorded.
+	Deny func(r ops.DenyRecord) string
+	// RiskOps are the ops whose riskEscalated is true, on a test box (AGENTBOX_TEST_RISK_OPS); never ask.quote or
+	// ask.batch.
+	RiskOps []string
+	// TestApps gives a clean path under /srv/<executor>/ the executor's own App, on a test box whose rootd runs
+	// file.write (AGENTBOX_TEST_GATE_EFFECT): apps are kept only from milestone 7.
+	TestApps bool
+	// Decide is Cedar's decision for one resource; nil: (*policy.Set).Authorize. Tests stub it.
+	Decide func(set *policy.Set, in policy.Input) policy.Decision
 
 	mu    sync.Mutex
 	tasks map[string]*task
@@ -113,6 +130,8 @@ type task struct {
 	id, agent string
 	canary    string // #105: taskrun plants it as the task's decoy credentials (task.fetch)
 	chain     []string
+	trace     string   // the task tree's trace (§4.2)
+	skills    []string // the agent's skills, Cedar's Agent entity (Appendix D)
 	uid       uint32
 	ln        net.Listener
 	path      string
@@ -126,17 +145,18 @@ type task struct {
 }
 
 // Control is one request from rootd on svc-gate.sock (the caller checked SO_PEERCRED uid 0): register{task, agent,
-// chain} binds the task's gate socket; revoke{task} unlinks it, closes it and every connection it accepted (§2.1);
-// cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new
-// set's policyDigest, or its error with the old set kept.
+// chain, trace, skills, canary} binds the task's gate socket; revoke{task} unlinks it, closes it and every connection
+// it accepted (§2.1); cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and
+// answers the new set's policyDigest, or its error with the old set kept.
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent string
 		Chain             []string
 		Canary            string
-		// trace comes from task.launch for the keys broker only (§6.3); the task gate and the broker-stub carry no
-		// trace, so this just lets the field through DisallowUnknownFields
+		// the gate's trace and skills, Cedar's provenance (§5.2); keys gets the trace too (§6.3), and the proxy and the
+		// broker-stub neither
 		Trace        string
+		Skills       []string
 		Request, CLI string
 		Prompt       string
 	}
@@ -147,7 +167,7 @@ func (s *Server) Control(line []byte) map[string]any {
 	}
 	switch r.Call {
 	case "register":
-		if err := s.register(r.Task, r.Agent, r.Chain, r.Canary, false); err != nil {
+		if err := s.register(reg{Task: r.Task, Agent: r.Agent, Canary: r.Canary, Trace: r.Trace, Chain: r.Chain, Skills: r.Skills}, false); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
 		return map[string]any{"ok": true, "socket": s.sockPath(r.Task)}
@@ -229,17 +249,36 @@ func (s *Server) dispatch(req, agent, cli, prompt string) map[string]any {
 	return r
 }
 
+// reg is rootd's registration of a task, from register or a task.list_live row: its provenance from rootd's registry
+// (§4.2), its canary (#105), and for the gate its trace and its agent's skills (§5.2).
+type reg struct {
+	Task, Agent, Canary, Trace string
+	Chain, Skills              []string
+}
+
+// maxChain is the longest chain Cedar takes (Appendix D: a root and at most 4 hops, and a human).
+const maxChain = 6
+
+// cedarGate reports whether s serves the task gate's own line protocol, whose every request Cedar decides: not a
+// broker that reuses its sockets (the proxy, a broker-stub).
+func (s *Server) cedarGate() bool { return s.Handle == nil && s.Conn == nil }
+
 // register checks the dir rootd made (§2.1: a real dir, agentboxd's uid, group ag-<agent>, mode 2750), replaces only
-// this service's own stale socket in it, and binds gate.sock 0660. A task registered again with the same agent,
-// chain and canary keeps its socket. probed is task.list_live's, for a task rebound after a restart.
-func (s *Server) register(id, agent string, chain []string, c string, probed bool) error {
-	if !taskRe.MatchString(id) || !agentRe.MatchString(agent) || c != "" && !canary.Valid(c) {
-		return errors.New("bad task, agent or canary")
+// this service's own stale socket in it, and binds gate.sock 0660. A task registered again with the same provenance
+// and canary keeps its socket. probed is task.list_live's, for a task rebound after a restart. The gate refuses a
+// chain Cedar can't take: over 6 members, or not ending with the task's own agent, its executor.
+func (s *Server) register(r reg, probed bool) error {
+	id, agent, chain, c := r.Task, r.Agent, r.Chain, r.Canary
+	if !taskRe.MatchString(id) || !agentRe.MatchString(agent) || c != "" && !canary.Valid(c) || r.Trace != "" && !ids.Is(ids.Trace, r.Trace) {
+		return errors.New("bad task, agent, canary or trace")
 	}
 	for _, c := range chain {
 		if !chainRe.MatchString(c) {
 			return errors.New("bad chain member")
 		}
+	}
+	if s.cedarGate() && (len(chain) > maxChain || len(chain) == 0 || chain[len(chain)-1] != "agent:"+agent) {
+		return fmt.Errorf("a chain of %d members, or one that doesn't end agent:%s", len(chain), agent)
 	}
 	uid, gid, err := s.AgentIDs(agent)
 	if err != nil {
@@ -251,7 +290,7 @@ func (s *Server) register(id, agent string, chain []string, c string, probed boo
 		s.tasks = map[string]*task{}
 	}
 	if t, ok := s.tasks[id]; ok {
-		if t.agent == agent && slices.Equal(t.chain, chain) && t.canary == c {
+		if t.agent == agent && slices.Equal(t.chain, chain) && t.canary == c && t.trace == r.Trace && slices.Equal(t.skills, r.Skills) {
 			// rebound from task.list_live while rootd's register waited for this service to start: the socket a
 			// socket-activated broker binds before it reads the register that started it
 			return nil
@@ -284,7 +323,7 @@ func (s *Server) register(id, agent string, chain []string, c string, probed boo
 		os.Remove(p)
 		return err
 	}
-	t := &task{id: id, agent: agent, canary: c, chain: chain, uid: uid, ln: ln, path: p, conns: map[net.Conn]bool{}, probed: probed}
+	t := &task{id: id, agent: agent, canary: c, chain: chain, trace: r.Trace, skills: r.Skills, uid: uid, ln: ln, path: p, conns: map[net.Conn]bool{}, probed: probed}
 	s.tasks[id] = t
 	go s.accept(t)
 	log.Printf("task %s (agent %s) registered: %s", id, agent, p)
@@ -356,8 +395,12 @@ func denied(id json.RawMessage, d ops.Denial) []byte {
 
 // call is one JSON-RPC request on task t's socket. The task and agent come from the socket, never the request, and rootd
 // takes the chain from its own registry row (§4.2): params are only the op's args, and the registry schema refuses any
-// field it doesn't declare.
+// field it doesn't declare. Past the registry and schema checks Cedar decides it (§5.2), but for taskrun's own calls,
+// an op no agent may call and one agentboxd doesn't run yet. A Read or Coordination Deny is the gate's answer, at its
+// reply floor; a Safe, live or os request goes to rootd with Cedar's outcome whatever it is, and one that fails the
+// schema with outcome run, so rootd sees each of their denials (the witness check, §5.6).
 func (s *Server) call(t *task, line []byte) []byte {
+	receipt := time.Now()
 	var r rpcReq
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
@@ -387,7 +430,9 @@ func (s *Server) call(t *task, line []byte) []byte {
 	if r.Params == nil {
 		r.Params = json.RawMessage("{}")
 	}
-	if _, aerr := o.ValidateArgs(r.Params); aerr != nil {
+	floorClass := o.Class == ops.Safe || o.Class == ops.Live || o.Class == ops.OS
+	args, aerr := o.ValidateArgs(r.Params)
+	if aerr != nil && !(floorClass && o.Rootd) {
 		return gd(aerr.Denial(o.Name, "gate"), "gate.schema")
 	}
 	if !o.Rootd {
@@ -397,7 +442,25 @@ func (s *Server) call(t *task, line []byte) []byte {
 	unavailable := func(rule string) []byte {
 		return gd(ops.Deny(ops.BrokerUnavailable, "gate", ops.Slots{Op: o.Name, By: "forwarder"}), rule)
 	}
-	rep, err := s.Forward(map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent})
+	set := s.Policy.Load() // the request's one policy set: Cedar's outcome and the digest rootd checks come from it
+	if set == nil {
+		log.Printf("task %s %s: no Cedar policy set", t.id, o.Name)
+		return unavailable("gate.no_policy")
+	}
+	cedar := map[string]any{"outcome": string(policy.Run), "cause": "", "denial": nil, "policyDigest": set.Digest()}
+	if aerr == nil {
+		d := s.price(t, o, args, s.snapshot(t, set))
+		cedar["outcome"], cedar["cause"] = string(d.Outcome), d.Cause
+		if d.Outcome == policy.Deny {
+			den := s.cedarDenial(t, o, r.Params, d)
+			if !floorClass {
+				hold(den, o.Name, receipt)
+				return denied(r.ID, den)
+			}
+			cedar["denial"] = den
+		}
+	}
+	rep, err := s.Forward(map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent, "cedar": cedar})
 	if err != nil {
 		log.Printf("task %s %s: rootd: %v", t.id, o.Name, err)
 		return unavailable("gate.rootd_unreachable")
@@ -544,21 +607,24 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 	return ok(map[string]any{"stopped": reason})
 }
 
-// Rebind registers every live task rootd lists (task.list_live), after a restart, with its probe state.
+// Rebind registers every live task rootd lists (task.list_live), after a restart, with its probe state, and for the
+// gate its trace and skills.
 func (s *Server) Rebind(list []byte) error {
 	var r struct {
 		OK    bool `json:"ok"`
 		Tasks []struct {
-			Task, Agent, Canary string
-			Chain               []string
-			Probed              bool
+			reg
+			Probed bool
 		} `json:"tasks"`
 	}
 	if err := json.Unmarshal(list, &r); err != nil || !r.OK {
 		return fmt.Errorf("task.list_live: %s", bytes.TrimSpace(list))
 	}
 	for _, t := range r.Tasks {
-		if err := s.register(t.Task, t.Agent, t.Chain, t.Canary, t.Probed); err != nil {
+		if !s.cedarGate() {
+			t.Trace, t.Skills = "", nil // the gate's own: a broker registered with neither gets neither back
+		}
+		if err := s.register(t.reg, t.Probed); err != nil {
 			log.Printf("task %s: rebind: %v", t.Task, err)
 		}
 	}
