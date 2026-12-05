@@ -540,7 +540,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Built today (milestone 6): rootd and agentboxd load and strictly check both sets at start, against the schema the registry generates.
   A bad file stops both daemons, and `agentbox policy check --file` lists its problems with no daemon running.
   `agentbox policy set --file F` replaces the file, and both daemons switch to the new set. Each logs its digest, which approvals will bind.
-  Requests are not yet decided by Cedar.
+  The evaluator that decides one request is built. No daemon calls it yet, so requests are not yet decided by Cedar.
 - If the task is tainted, every operation except reads, Safe ops and coordination ops needs a human signature.
 
 ### Approvals
@@ -1028,7 +1028,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share | Built (milestone 5) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |
 | `internal/git`, `internal/canary` | The git service (local repos, the push hook, remotes, GitHub writes and their reconcile, taint), and each task's canary and the scan that finds it | Built (milestone 5) |
-| `internal/policy` | The Cedar policies: the default set, the box's custom forbids, the strict check and the digest | Built (milestone 6) |
+| `internal/policy` | The Cedar policies: the default set, the box's custom forbids, the strict check, the digest and the evaluator | Built (milestone 6) |
 | `internal/proxy/gocache`, `internal/taskrun/gomodfilter` | The Go module cache and its in-task filter | Built (milestone 5) |
 | `sysusers.d/`, `tmpfiles.d/` | The service users and the runtime directories | Built (milestones 2 and 3) |
 | `install/`, `systemd/` | The release's `install.sh` and its systemd units | Built |
