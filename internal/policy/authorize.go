@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"regexp"
@@ -99,7 +100,13 @@ func (s *Set) Authorize(in Input) Decision {
 	if err != nil {
 		return policyError("entities: %v", err)
 	}
-	return s.decide(o, in, ents, func(approved bool) types.Record { return record(in.Ctx, approved) })
+	recs := [2]types.Record{record(in.Ctx, false), record(in.Ctx, true)}
+	return s.decide(o, in, ents, func(approved bool) types.Record {
+		if approved {
+			return recs[1]
+		}
+		return recs[0]
+	})
 }
 
 // checkInput is Authorize's input check: a known action, a marked Ctx, a chain whose last member is the executor and
@@ -150,10 +157,11 @@ func record(c ops.Ctx, approved bool) types.Record {
 	return types.NewRecord(m)
 }
 
-// entities is the request's entity map: the action entities with their groups, each chain member, the resource and
-// each Resource nested in its attributes. Two different entities with one name are an error.
+// entities is the request's own entities: each chain member, the resource and each Resource nested in its
+// attributes. Two different entities with one name are an error. Every request's map also holds the action entities
+// with their groups, through requestEntities.
 func (s *Set) entities(in Input) (types.EntityMap, error) {
-	ents := maps.Clone(s.actions)
+	ents := types.EntityMap{}
 	for _, m := range in.Chain {
 		e := types.Entity{UID: principal(m)}
 		if e.UID.Type == ns+"Agent" {
@@ -239,6 +247,18 @@ func nested(r Resource) []Resource {
 	return out
 }
 
+// requestEntities is a request's entity map as cedar-go reads it: its own entities, then the set's action entities,
+// which every request shares, so none copies them.
+type requestEntities struct{ own, actions types.EntityMap }
+
+func (e requestEntities) Get(u types.EntityUID) (types.Entity, bool) {
+	if x, ok := e.own[u]; ok {
+		return x, true
+	}
+	x, ok := e.actions[u]
+	return x, ok
+}
+
 // result is one chain member's outcome: its pass's forbids, a POLICY_ERROR's diag in err, and the diag of an Ask or
 // a Deny.
 type result struct {
@@ -248,10 +268,10 @@ type result struct {
 	diag    string
 }
 
-// decide is Authorize past its input check, over ents: every principal and resource must be in it, and every entity
-// but the actions (Load checked those) must pass Validator.Entities' check, one entity at a time in a fixed order, so
-// Diag names the first that fails; then the passes and the deny codes.
-func (s *Set) decide(o ops.Op, in Input, ents types.EntityMap, context func(approved bool) types.Record) Decision {
+// decide is Authorize past its input check, over the request's own entities: every principal and resource must be
+// among them, and each must pass Validator.Entities' check, one entity at a time in a fixed order, so Diag names the
+// first that fails (Load checked the action entities); then the passes and the deny codes.
+func (s *Set) decide(o ops.Op, in Input, own types.EntityMap, context func(approved bool) types.Record) Decision {
 	res := uid(in.Resource.Type, in.Resource.ID)
 	need := []types.EntityUID{res}
 	for _, n := range nested(in.Resource) {
@@ -261,18 +281,18 @@ func (s *Set) decide(o ops.Op, in Input, ents types.EntityMap, context func(appr
 		need = append(need, principal(m))
 	}
 	for _, u := range need {
-		if _, ok := ents[u]; !ok {
+		if _, ok := own[u]; !ok {
 			return policyError("entities: no entity %s", u)
 		}
 	}
-	for _, u := range slices.SortedFunc(maps.Keys(ents), func(a, b types.EntityUID) int { return strings.Compare(a.String(), b.String()) }) {
-		if u.Type == ns+"Action" {
-			continue
-		}
-		if err := s.v.Entity(ents[u]); err != nil {
+	for _, u := range slices.SortedFunc(maps.Keys(own), func(a, b types.EntityUID) int {
+		return cmp.Or(strings.Compare(string(a.Type), string(b.Type)), strings.Compare(string(a.ID), string(b.ID)))
+	}) {
+		if err := s.v.Entity(own[u]); err != nil {
 			return policyError("entities: %s: %v", u, err)
 		}
 	}
+	ents := requestEntities{own, s.actions}
 	act := uid("Action", o.Name)
 	members := in.Chain
 	if o.Group == ops.GCoord {
@@ -332,37 +352,39 @@ func principal(m string) types.EntityUID {
 }
 
 // member is one chain member's pass: approved=false, then approved=true.
-func (s *Set) member(ents types.EntityMap, m string, act, res types.EntityUID, context func(bool) types.Record) result {
+func (s *Set) member(ents types.EntityGetter, m string, act, res types.EntityUID, context func(bool) types.Record) result {
 	p := principal(m)
 	var first []string // the approved=false forbids: why it asks
 	for _, approved := range []bool{false, true} {
-		at := fmt.Sprintf("%s approved=%v", m, approved)
 		req := cedar.Request{Principal: p, Action: act, Resource: res, Context: context(approved)}
 		if err := s.v.Request(req); err != nil {
-			return result{err: at + ": request: " + err.Error()}
+			return result{err: pass(m, approved) + ": request: " + err.Error()}
 		}
 		dec, dg := cedar.Authorize(s.ps, ents, req)
 		if e := errs(dg); e != "" {
-			return result{err: at + ": " + e}
+			return result{err: pass(m, approved) + ": " + e}
 		}
 		switch {
 		case dec == cedar.Allow && !approved:
 			return result{outcome: Run}
 		case dec == cedar.Allow:
-			return result{outcome: Ask, diag: m + " approved=false: " + why(first)}
+			return result{outcome: Ask, diag: pass(m, false) + ": " + why(first)}
 		case !approved:
 			first = reasons(dg)
 		default:
 			f := reasons(dg)
-			return result{outcome: Deny, forbids: f, diag: at + ": " + why(f)}
+			return result{outcome: Deny, forbids: f, diag: pass(m, true) + ": " + why(f)}
 		}
 	}
 	return result{err: m + ": no pass"}
 }
 
+// pass names a member's pass in Diag.
+func pass(m string, approved bool) string { return fmt.Sprintf("%s approved=%v", m, approved) }
+
 // permitted reports whether any permit allows the request for p in either pass: the permit-only set, where no forbid
 // hides one.
-func (s *Set) permitted(ents types.EntityMap, p, act, res types.EntityUID, context func(bool) types.Record) (bool, string) {
+func (s *Set) permitted(ents types.EntityGetter, p, act, res types.EntityUID, context func(bool) types.Record) (bool, string) {
 	for _, approved := range []bool{false, true} {
 		dec, dg := cedar.Authorize(s.permits, ents, cedar.Request{Principal: p, Action: act, Resource: res, Context: context(approved)})
 		if e := errs(dg); e != "" {

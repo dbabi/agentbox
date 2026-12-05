@@ -217,7 +217,6 @@ func golden(t testing.TB) []byte {
 // resource, with Appendix D alone and with the fixed custom set: cedar-go's x/exp packages have no API guarantee, so
 // any change in an outcome shows here.
 func TestGolden(t *testing.T) {
-	t.Parallel()
 	got := golden(t)
 	if *update {
 		if err := os.WriteFile(goldenFile, got, 0o644); err != nil {

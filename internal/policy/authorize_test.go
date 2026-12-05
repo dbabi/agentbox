@@ -59,18 +59,17 @@ func TestActionEntities(t *testing.T) {
 	if d := s.Authorize(in); d.Outcome != Ask || d.Cause != "tainted" {
 		t.Fatalf("a tainted write to an own app: %+v", d)
 	}
-	ents, err := s.entities(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for u := range s.actions {
-		if _, ok := ents[u]; !ok {
-			t.Fatalf("the entity map lacks %s", u)
+	ents := mustEntities(t, s, in)
+	for u, e := range s.actions {
+		if got, ok := (requestEntities{ents, s.actions}).Get(u); !ok || !got.Equal(e) {
+			t.Fatalf("the request's entity map lacks %s", u)
 		}
-		delete(ents, u)
+		if _, ok := ents[u]; ok {
+			t.Fatalf("a request copies %s", u)
+		}
 	}
 	dec, _ := cedar.Authorize(s.ps, ents, cedar.Request{Principal: uid("Agent", "a"), Action: uid("Action", "file.write"),
-		Resource: uid("Path", in.Resource.ID), Context: record(in.Ctx, false)})
+		Resource: uid("Path", in.Resource.ID), Context: record(in.Ctx, false)}) // the request's own entities alone
 	if dec != cedar.Allow {
 		t.Fatal("cedar-go found tainted-ask with no action entities: this test no longer shows why they are needed")
 	}
@@ -269,7 +268,7 @@ func TestContextKeys(t *testing.T) {
 			t.Errorf("%s: %+v", name, d)
 		}
 	}
-	dec, dg := cedar.Authorize(s.ps, ents, cedar.Request{Principal: uid("Agent", "a"), Action: uid("Action", "file.write"),
+	dec, dg := cedar.Authorize(s.ps, requestEntities{ents, s.actions}, cedar.Request{Principal: uid("Agent", "a"), Action: uid("Action", "file.write"),
 		Resource: uid("Path", in.Resource.ID), Context: drop(in.Ctx, "tainted")(false)})
 	if dec != cedar.Allow || len(dg.Errors) == 0 {
 		t.Fatalf("cedar-go: %v, %d errors; this test no longer shows the fail-open it guards", dec, len(dg.Errors))
@@ -315,7 +314,7 @@ func TestMissingEntity(t *testing.T) {
 	in := goldenInput(t, "memory.write", chain1, cleanCtx(t, chain1), memScope("procedural"))
 	ents := mustEntities(t, s, in)
 	delete(ents, uid("MemoryScope", "procedural"))
-	if dec, dg := cedar.Authorize(s.ps, ents, cedar.Request{Principal: uid("Agent", "a"), Action: uid("Action", "memory.write"),
+	if dec, dg := cedar.Authorize(s.ps, requestEntities{ents, s.actions}, cedar.Request{Principal: uid("Agent", "a"), Action: uid("Action", "memory.write"),
 		Resource: uid("MemoryScope", "procedural"), Context: record(in.Ctx, true)}); dec != cedar.Allow || len(dg.Errors) == 0 {
 		t.Fatalf("cedar-go: %v, %d errors; this test no longer shows the fail-open it guards", dec, len(dg.Errors))
 	}
@@ -359,7 +358,6 @@ func TestBoundContext(t *testing.T) {
 // outcome F and Cedar's is the same for workspaceBound true and false, except own-scope memory.write and
 // memory.forget, where the binding runs.
 func TestBoundDiff(t *testing.T) {
-	t.Parallel()
 	floors := []Decision{{Outcome: Run}, {Outcome: Ask, Cause: "tainted"}, {Outcome: Deny, Code: ops.FloorNever, What: "never_available"}}
 	n, bound := 0, 0
 	for _, s := range []*Set{mustLoad(t, ""), mustLoad(t, goldenCustom)} {
@@ -401,7 +399,6 @@ func TestBoundDiff(t *testing.T) {
 // on a missing item, with or without the forbid, because no permit beats a forbid; and the builder names only a's own
 // owned items.
 func TestNoExistenceBit(t *testing.T) {
-	t.Parallel()
 	base := mustLoad(t, "")
 	forbid := mustLoad(t, `@id("hide-o") forbid(principal, action, resource is Agentbox::Task) when { resource has executor && resource.executor == Agentbox::Agent::"o" };
 @id("hide-o-app") forbid(principal, action, resource is Agentbox::App) when { resource.owner == Agentbox::Agent::"o" };
