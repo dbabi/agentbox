@@ -590,12 +590,12 @@ func (s *server) notify(id, title, msg string) bool {
 	return true
 }
 
-// finish moves an executing or approved row to its final state, with its reason code and result, through settle, in
-// one statement that also clears its plaintext (§5.2 Plaintext lifetime). An empty reason or a nil result keeps the
-// row's own: recovery from auditd's RESULT knows only the status, and keep stored the rest before that RESULT. A row
-// that is final already keeps its outcome.
+// finish moves an executing row to its final state, with its reason code and result, through settle, in one statement
+// that also clears its plaintext (§5.2 Plaintext lifetime). An empty reason or a nil result keeps the row's own:
+// recovery from auditd's RESULT knows only the status, and keep stored the rest before that RESULT. A row that is not
+// executing keeps its state: the claim ends an approved one itself (#350).
 func (s *server) finish(id, state, reason string, result map[string]any) {
-	if err := settle(s.db, final{state: state, reason: reason, result: result}, `id=:id AND state IN ('executing','approved')`, sql.Named("id", id)); err != nil {
+	if err := settle(s.db, final{state: state, reason: reason, result: result}, `id=:id AND state='executing'`, sql.Named("id", id)); err != nil {
 		log.Printf("pending %s: %s: %v", id, state, err)
 	}
 }
