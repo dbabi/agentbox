@@ -1,10 +1,11 @@
 // Command release builds an agentbox release; run it as `make release` from the repo root (PLAN.md milestones row
 // 1–2). It writes agentbox-<ver>.tgz (install.sh, the systemd units, the sysusers.d and tmpfiles.d files, the op
 // registry's generated gen/ files, the task seccomp profile, the task image per architecture, SHA256SUMS of all of
-// these, agentbox for linux/arm64 and linux/amd64) and agentbox-<ver>.tgz.minisig. The
-// tarball is reproducible (sorted entries, fixed mtime, root:root), so anyone can rebuild a commit with the same Go
-// version and compare the hash a seed pins with --release-sha256. It takes the repo files it packs from git, so it
-// ships only committed regular files.
+// these, agentbox for linux/arm64 and linux/amd64) and agentbox-<ver>.tgz.minisig, and the laptop CLI (#352):
+// agentbox-cli-<ver>-<os>-<arch>.tar.gz, agentbox alone, for each of cliTargets, each with its .minisig. Each file is
+// reproducible (sorted entries, fixed mtime, root:root), so anyone can rebuild a commit with the same Go version and
+// compare the hash a seed pins with --release-sha256. It takes the repo files it packs from git, so it ships only
+// committed regular files.
 package main
 
 import (
@@ -38,6 +39,14 @@ var reVersion = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._~-]{0,63}$`)
 // bigger release, so none is built.
 var maxTarball int64 = 64 << 20
 
+// cliTargets are the platforms of the laptop CLI's archives: the laptop's (darwin) and the box's own (linux).
+var cliTargets = []string{"darwin/arm64", "darwin/amd64", "linux/arm64", "linux/amd64"}
+
+// cliArchive is the laptop CLI archive's name for target, an os/arch of cliTargets.
+func cliArchive(version, target string) string {
+	return "agentbox-cli-" + version + "-" + strings.ReplaceAll(target, "/", "-") + ".tar.gz"
+}
+
 func main() {
 	version := flag.String("version", "", "release version, e.g. 2026.11.1")
 	key := flag.String("key", "", "minisign secret key file")
@@ -52,6 +61,9 @@ func main() {
 	if *unsigned {
 		fmt.Printf("wrote %s (unsigned)\nsha256 %x\n", tgz, sum)
 		return
+	}
+	for _, t := range cliTargets {
+		fmt.Printf("wrote %[1]s and %[1]s.minisig\n", filepath.Join(filepath.Dir(tgz), cliArchive(*version, t)))
 	}
 	fmt.Printf("wrote %s and %s.minisig\nseed flags: --release-url https://<host>/<path>/%s --release-sha256 %x\n", tgz, tgz, filepath.Base(tgz), sum)
 }
@@ -83,19 +95,22 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 		return "", nil, err
 	}
 	defer os.RemoveAll(tmp)
-	for _, arch := range []string{"arm64", "amd64"} {
-		bin := filepath.Join(tmp, arch)
+	for _, t := range cliTargets {
+		goos, arch, _ := strings.Cut(t, "/")
+		bin := filepath.Join(tmp, goos+"-"+arch)
 		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version, "-o", bin, "./cmd/agentbox")
 		// The caller's Go settings must not reach the binaries. GOENV=off drops `go env -w` ones, which an empty GOFLAGS=
 		// would not override; v1 and v8.0 run on pre-AVX2 PCs and ARMv8.0 boards. GOTOOLCHAIN stays the caller's: it picks
 		// the Go version.
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch, "GOENV=off", "GOWORK=off", "GOFLAGS=",
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+arch, "GOENV=off", "GOWORK=off", "GOFLAGS=",
 			"GOEXPERIMENT=", "GOFIPS140=off", "GOAMD64=v1", "GOARM64=v8.0")
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		if err := cmd.Run(); err != nil {
-			return "", nil, fmt.Errorf("go build linux/%s: %w", arch, err)
+			return "", nil, fmt.Errorf("go build %s: %w", t, err)
 		}
-		files = append(files, file{"bin/linux-" + arch + "/agentbox", bin, 0o755})
+		if goos == "linux" {
+			files = append(files, file{"bin/linux-" + arch + "/agentbox", bin, 0o755})
+		}
 	}
 	// Ship exactly the op registry's generated files, checked as rootd checks them at start against the registry these
 	// binaries were built from, so a stray or stale file in gen/ fails here and not as a rootd restart loop on the box.
@@ -154,32 +169,63 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 		return "", nil, err
 	}
 	tgz := filepath.Join(out, "agentbox-"+version+".tgz")
-	if err := os.Remove(tgz + ".minisig"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", nil, err // an old signature must never sit next to a new tarball
-	}
-	f, err := os.CreateTemp(out, ".agentbox-release-*")
+	sum, err := pack(tgz, files, maxTarball)
 	if err != nil {
 		return "", nil, err
+	}
+	signed := []string{tgz, "agentbox " + version}
+	for _, t := range cliTargets {
+		a := filepath.Join(out, cliArchive(version, t))
+		if _, err := pack(a, []file{{"agentbox", filepath.Join(tmp, strings.ReplaceAll(t, "/", "-")), 0o755}}, 0); err != nil {
+			return "", nil, err
+		}
+		signed = append(signed, a, "agentbox-cli "+version+" "+t)
+	}
+	if !sign {
+		return tgz, sum, nil
+	}
+	// The trusted comment is signed, and a fixed one keeps the signature reproducible (Ed25519 is deterministic). It
+	// names what each file is for: a CLI archive's, its target.
+	for i := 0; i < len(signed); i += 2 {
+		cmd := exec.Command(minisign, "-S", "-s", key, "-m", signed[i], "-t", signed[i+1])
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr // a password-protected key prompts here
+		if err := cmd.Run(); err != nil {
+			return "", nil, fmt.Errorf("minisign %s: %w", filepath.Base(signed[i]), err)
+		}
+	}
+	return tgz, sum, nil
+}
+
+// pack writes files, in their order, as a reproducible gzipped tar at path and returns its SHA-256: regular files,
+// root:root, one fixed mtime and a gzip header with no name or time. It removes path's old .minisig first, and refuses
+// a result over limit bytes unless limit is 0.
+func pack(path string, files []file, limit int64) ([]byte, error) {
+	if err := os.Remove(path + ".minisig"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err // an old signature must never sit next to a new file
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".agentbox-release-*")
+	if err != nil {
+		return nil, err
 	}
 	defer os.Remove(f.Name()) // no-op once renamed
 	h := sha256.New()
 	zw, _ := gzip.NewWriterLevel(io.MultiWriter(f, h), gzip.BestCompression) // zero header: no name, no mtime
 	tw := tar.NewWriter(zw)
-	mtime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) // fixed, so the same commit gives the same tarball
+	mtime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) // fixed, so the same commit gives the same bytes
 	for _, fl := range files {
 		b, err := os.ReadFile(fl.src)
 		if err != nil {
 			f.Close()
-			return "", nil, err
+			return nil, err
 		}
 		hdr := &tar.Header{Typeflag: tar.TypeReg, Name: fl.name, Mode: fl.mode, Size: int64(len(b)), ModTime: mtime, Uname: "root", Gname: "root"}
 		if err := tw.WriteHeader(hdr); err != nil {
 			f.Close()
-			return "", nil, err
+			return nil, err
 		}
 		if _, err := tw.Write(b); err != nil {
 			f.Close()
-			return "", nil, err
+			return nil, err
 		}
 	}
 	err = errors.Join(tw.Close(), zw.Close(), f.Chmod(0o644), f.Close()) // in this order: tar flushes into gzip, gzip into f
@@ -187,22 +233,13 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 	if err == nil {
 		fi, err = os.Stat(f.Name())
 	}
-	if err == nil && fi.Size() > maxTarball {
-		err = fmt.Errorf("%s would be %d bytes, over the %d that firstboot's curl --max-filesize (internal/seed/user-data.tmpl) accepts", tgz, fi.Size(), maxTarball)
+	if err == nil && limit > 0 && fi.Size() > limit {
+		err = fmt.Errorf("%s would be %d bytes, over the %d that firstboot's curl --max-filesize (internal/seed/user-data.tmpl) accepts", path, fi.Size(), limit)
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), tgz)
+		err = os.Rename(f.Name(), path)
 	}
-	if err != nil || !sign {
-		return tgz, h.Sum(nil), err
-	}
-	// The trusted comment is signed, and a fixed one keeps the signature reproducible (Ed25519 is deterministic).
-	cmd := exec.Command(minisign, "-S", "-s", key, "-m", tgz, "-t", "agentbox "+version)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr // a password-protected key prompts here
-	if err := cmd.Run(); err != nil {
-		return "", nil, fmt.Errorf("minisign: %w", err)
-	}
-	return tgz, h.Sum(nil), nil
+	return h.Sum(nil), err
 }
 
 // file is one tarball entry: its name, the file it is read from and its mode.

@@ -87,6 +87,9 @@ ssh box /var/lib/agentbox/current/bin/agentbox pending list
 ssh box /var/lib/agentbox/current/bin/agentbox pending deny --id pnd_01...
 ```
 
+A release also ships `agentbox` for your laptop, as a signed archive for each platform ([Release Pipeline](Release-Pipeline.md#the-laptop-cli)).
+To use it, run `./agentbox` from where you unpacked it, in place of `./bin/agentbox`.
+
 `agentbox approve` fetches the operation from the box over SSH and checks it before it shows anything.
 The operation must hash to its H, be in its one canonical form, and carry exactly the texts it hashes.
 The box must run the same release's list of operations, or the CLI refuses with `registry_mismatch`.
