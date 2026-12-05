@@ -84,6 +84,10 @@ func writePolicy(p string, b []byte) error {
 	if err := os.Chmod(dir, 0o755); err != nil { // rootd's umask is 0077
 		return err
 	}
+	// the first policy.set makes the dir: a power cut must not drop it, and the forbids with it
+	if err := gens.SyncDir(filepath.Dir(dir)); err != nil {
+		return err
+	}
 	return gens.WriteAtomic(p, b, 0o644)
 }
 
