@@ -22,6 +22,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/jcs"
 	"agentbox/internal/ops"
+	"agentbox/internal/render"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/p-golden.json with the P the builder makes now")
@@ -77,6 +78,16 @@ func (g *gitRig) holds(t *testing.T, id string) (state, op string, plaintext sql
 		t.Errorf("%s (%s): JCS(ParseP(op)) %s\nop %s", id, state, c, op)
 	case !openState(state) && plaintext.Valid:
 		t.Errorf("%s (%s): a final row keeps plaintext %s", id, state, plaintext.String)
+	case openState(state):
+		// what a human reads before signing: the renderer places every key and checks every text (#346)
+		lp, err := loadP(op, h, plaintext, true)
+		if err == nil {
+			o, _ := ops.Lookup(lp.Name)
+			_, err = render.Single(o, &lp.P, lp.plain, false)
+		}
+		if err != nil {
+			t.Errorf("%s (%s): no human can read its P: %v", id, state, err)
+		}
 	}
 	return state, op, plaintext
 }
@@ -154,7 +165,7 @@ func goldenCases() []struct {
 }
 
 // #347 TestPGolden: each op's P from fixed inputs, byte for byte, with its H, its bound inputs and its texts. Every
-// one parses, its bound keys are its template's, and the one loader gives back its args.
+// one parses, its bound keys are its template's, the one loader gives back its args, and the renderer shows it.
 func TestPGolden(t *testing.T) {
 	type golden struct {
 		Name, P, H, Bound string
@@ -188,6 +199,9 @@ func TestPGolden(t *testing.T) {
 		b, _ := json.Marshal(lp.args)
 		if !bytes.Equal(a, b) {
 			t.Errorf("%s: the effect's args %s, built from %s", c.name, b, a)
+		}
+		if _, err := render.Single(o, &lp.P, lp.plain, false); err != nil {
+			t.Errorf("%s: the renderer refuses its P: %v", c.name, err)
 		}
 	}
 	path := filepath.Join("testdata", "p-golden.json")
@@ -920,8 +934,8 @@ func buildSeeds() [][3]any {
 
 // FuzzBuildP (#347): whatever args and bound inputs reach the one builder for any op with an executor, it refuses them
 // or makes a P that holds: sha256(op) == h, op is JCS(ParseP(op)), pending.bound is JCS of P's bound inputs, which are
-// the template's keys, every template value passes its kind, and the one loader gives back the args and the bound
-// inputs it was given, with each text.
+// the template's keys, every template value passes its kind, the one loader gives back the args and the bound inputs it
+// was given, with each text, and the renderer shows it to a human.
 func FuzzBuildP(f *testing.F) {
 	for _, s := range buildSeeds() {
 		f.Add(s[0].(uint8), s[1].([]byte), s[2].([]byte), false)
@@ -981,6 +995,9 @@ func FuzzBuildP(f *testing.F) {
 		}
 		if norm(lp.args) != norm(am) || norm(lp.bound) != norm(bm) {
 			t.Fatalf("the loader's args %s and bound %s, built from %s and %s", norm(lp.args), norm(lp.bound), norm(am), norm(bm))
+		}
+		if _, err := render.Single(o, &lp.P, lp.plain, false); err != nil {
+			t.Fatalf("the builder made a P no human can read: %v\n%s", err, st.op)
 		}
 	})
 }
