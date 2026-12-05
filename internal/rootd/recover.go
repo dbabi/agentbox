@@ -1,25 +1,27 @@
 package rootd
 
 import (
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"time"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/ops"
 )
+
+// query is one query on auditd's rootd socket (op.get, audit.head).
+func (s *server) query(r map[string]any) (map[string]any, error) {
+	if s.auditQ != nil {
+		return s.auditQ(r)
+	}
+	return auditCall(s.cfg.AuditSocket, r)
+}
 
 // opState is auditd's record of op id (op.get): no INTENT, an INTENT alone, or its RESULT's status.
 func (s *server) opState(id string) (intent bool, status string, err error) {
-	q := s.auditQ
-	if q == nil {
-		q = func(r map[string]any) (map[string]any, error) { return auditCall(s.cfg.AuditSocket, r) }
-	}
-	rep, err := q(map[string]any{"type": "op.get", "opId": id})
+	rep, err := s.query(map[string]any{"type": "op.get", "opId": id})
 	if err != nil {
 		return false, "", err
 	}
@@ -34,11 +36,15 @@ func (s *server) opState(id string) (intent bool, status string, err error) {
 	return true, st, nil
 }
 
-// reconcileStart is recovery's first pass (§5.2), before rootd listens: every approved row past its window expires,
-// every executing row with no INTENT is refused (nothing ran), and one with a RESULT takes its state. A row with an
-// INTENT and no RESULT needs agentbox-git, which starts after rootd, so reconcileBrokers finishes it: it returns those
-// rows, and the ones auditd couldn't answer for. Each row claimed after it is this process's own execution (#528).
+// reconcileStart is recovery's first pass (§5.2), before rootd listens: an earlier release's rows first
+// (upgradeRows), then every approved row past its window expires, every executing row with no INTENT is refused
+// (nothing ran), and one with a RESULT takes its state. A row with an INTENT and no RESULT needs agentbox-git, which
+// starts after rootd, so reconcileBrokers finishes it: it returns those rows, and the ones auditd couldn't answer for.
+// Each row claimed after it is this process's own execution (#528).
 func (s *server) reconcileStart() (left []string) {
+	if err := s.upgradeRows(); err != nil {
+		log.Printf("pending rows of an earlier release: %v; the next start tries again", err)
+	}
 	s.expireAll()
 	for _, id := range s.pendingIDs("executing") {
 		intent, status, err := s.opState(id)
@@ -121,10 +127,12 @@ func (s *server) inspect(id string) reply {
 		s.finish(id, status, "", nil)
 		return reply{"ok": status == "executed", "id": id, "state": status}
 	}
-	row, err := scanPending(s.db.QueryRow(`SELECT `+pendingCols+` FROM pending WHERE id=?`, id))
-	var p pendingP
-	if err != nil || json.Unmarshal(row.Op, &p) != nil {
-		return reply{"ok": false, "id": id, "error": "the stored P does not parse"}
+	row, p, err := s.loadRow(id)
+	if err != nil {
+		var old bool
+		if p, old = legacyP(row.Op); !old {
+			return reply{"ok": false, "id": id, "error": "the stored P does not hold"}
+		}
 	}
 	ex := s.executor(p.Name)
 	if ex == nil {
@@ -133,25 +141,25 @@ func (s *server) inspect(id string) reply {
 	return ex.Reconcile(s, row, p)
 }
 
-// reoffer is §5.3 step 5's new pending P after an indeterminate gh.* write: the same op and marker, a fresh nonce and
-// expiry, and the task's taint epochs as they are now, so a taint since the first bind doesn't refuse its INTENT
-// (F3.29). It uses no ask budget: kind free. A task that ended other than completed keeps no ask (§4.2 step 6), so it gets none
-// (F3.38).
-func (s *server) reoffer(row pendingRow) {
-	id := ids.New(ids.Pending)
-	now := time.Now().UnixMilli()
-	exp := now + askTTL.Milliseconds()
-	nb := make([]byte, 16)
-	rand.Read(nb)
-	nonce := hex.EncodeToString(nb)
-	var p pendingP
-	json.Unmarshal(row.Op, &p) // row was read before finalize hashed the stored body, so P keeps the bytes rootd bound
+// reoffer is §5.3 step 5's new pending P after an indeterminate gh.* write, built from row's P as the loader read it
+// before the row turned final: the same op, texts and marker, with the task's taint epochs as they are now, so a
+// taint since the first bind doesn't refuse its INTENT (F3.29), and a fresh nonce, expiry, audit head and quote
+// counters. It uses no ask budget: kind free. A task that ended other than completed keeps no ask (§4.2 step 6), so it
+// gets none (F3.38).
+func (s *server) reoffer(row pendingRow, p pendingP) {
+	o, _ := ops.Lookup(p.Name)
+	in := pInputs{op: o, args: p.args, bound: p.bound, agent: p.Agent, task: p.Task, trace: p.Trace, chain: p.Chain, epochs: p.TaintEpochs}
 	if _, epochs, err := s.effectiveTaint(row.Task); err == nil {
-		p.TaintEpochs = epochs
+		in.epochs = epochs
 	} else {
 		log.Printf("pending %s: the re-offer keeps the first bind's taint epochs: taint.get: %v", row.ID, err)
 	}
-	h := sha(string(canonJSON(map[string]any{"op": p, "bound": json.RawMessage(row.Bound), "nonce": nonce, "expiresAt": exp})))
+	now := time.Now().UnixMilli()
+	if err := s.fill(&in, now); err != nil {
+		log.Printf("pending %s: indeterminate; not re-offered: %v", row.ID, err)
+		return
+	}
+	id := ids.New(ids.Pending)
 	tx, err := s.db.Begin()
 	if err != nil {
 		log.Printf("pending %s: re-offer: %v", row.ID, err)
@@ -160,8 +168,8 @@ func (s *server) reoffer(row pendingRow) {
 	defer tx.Rollback()
 	// in the transaction that inserts it: tasks.end denies a task's open asks in its own
 	var key string
-	if err := tx.QueryRow(`SELECT p.match_key FROM pending p JOIN task_registry t ON t.task = p.task WHERE p.id=? AND
-		(t.ended_at IS NULL OR t.end_reason='completed')`, row.ID).Scan(&key); err != nil {
+	if err := tx.QueryRow(`SELECT p.match_key, t.quote_items, t.quote_deny FROM pending p JOIN task_registry t ON t.task = p.task WHERE p.id=? AND
+		(t.ended_at IS NULL OR t.end_reason='completed')`, row.ID).Scan(&key, &in.quotes.TaskItems, &in.quotes.TaskDeny); err != nil {
 		why := err.Error()
 		if errors.Is(err, sql.ErrNoRows) {
 			why = "its task ended other than completed"
@@ -169,8 +177,17 @@ func (s *server) reoffer(row pendingRow) {
 		log.Printf("pending %s: indeterminate; not re-offered: %s", row.ID, why)
 		return
 	}
-	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind)
-		VALUES(?,?,?,?,?,?,?,'pending',?,?,?,'free')`, id, row.Task, row.Agent, string(canonJSON(p)), string(row.Bound), h, nonce, key, exp, now); err != nil {
+	var st storedP
+	err = traceQuotes(tx, in.trace, &in.quotes)
+	if err == nil {
+		st, err = buildP(in)
+	}
+	if err != nil {
+		log.Printf("pending %s: indeterminate; not re-offered: %v", row.ID, err)
+		return
+	}
+	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, plaintext)
+		VALUES(?,?,?,?,?,?,?,'pending',?,?,?,'free',?)`, id, row.Task, row.Agent, st.op, st.bound, st.h, in.nonce, key, in.expiresAt, now, st.plaintext); err != nil {
 		log.Printf("pending %s: re-offer: %v", row.ID, err)
 		return
 	}

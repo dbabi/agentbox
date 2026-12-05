@@ -1,0 +1,67 @@
+[
+  {
+    "Name": "repo.push",
+    "P": "{\"agent\":\"claude\",\"args\":{\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ref\":\"refs/heads/agent/claude/x\",\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"segment\":2,\"seq\":41},\"bound\":{\"ghNodeId\":\"R_kgDOAbc\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/x\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.push\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0,\"workspace:claude#1\":3},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+    "H": "8ba43129d60c8c5ec920c6775fd8da3822921f9c9da43e49e2b6fdc181220741",
+    "Bound": "{\"ghNodeId\":\"R_kgDOAbc\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/x\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"}",
+    "Plaintext": {}
+  },
+  {
+    "Name": "gh.pr.create",
+    "P": "{\"agent\":\"claude\",\"args\":{\"base\":\"main\",\"body\":{\"len\":78,\"sha256\":\"daf88df070828ee09ebc457e82ceae1e56d1dd0f4b47e512d95d7f9f97889738\"},\"head\":\"refs/heads/agent/claude/x\",\"remote\":\"origin\",\"title\":{\"len\":7,\"sha256\":\"0a9a20f49dbd422283b6a858111d86882d94027385d849a3dfd5bf3d6c1dd71f\"}},\"auditHead\":{\"hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"segment\":2,\"seq\":41},\"bound\":{\"base\":\"main\",\"bodySha256\":\"2258e78350ec2a2145e4634cc890414ec77ce7c32caabec663d67ecebf25d606\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/x\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"gh.pr.create\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0,\"workspace:claude#1\":3},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+    "H": "9066e36a8ebd6faa00ebfb8933e4afb5d67f17dc29e1b0757d449f872d0ea550",
+    "Bound": "{\"base\":\"main\",\"bodySha256\":\"2258e78350ec2a2145e4634cc890414ec77ce7c32caabec663d67ecebf25d606\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/x\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"}",
+    "Plaintext": {
+      "body": "A body with <, > & a\ttab.\n\n<!-- agentbox-op:pnd_01JF0000000000000000000001 -->",
+      "title": "A title"
+    }
+  },
+  {
+    "Name": "gh.pr.comment",
+    "P": "{\"agent\":\"claude\",\"args\":{\"body\":{\"len\":78,\"sha256\":\"daf88df070828ee09ebc457e82ceae1e56d1dd0f4b47e512d95d7f9f97889738\"},\"number\":7,\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"segment\":2,\"seq\":41},\"bound\":{\"bodySha256\":\"2258e78350ec2a2145e4634cc890414ec77ce7c32caabec663d67ecebf25d606\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"number\":7,\"project\":\"app\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"gh.pr.comment\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0,\"workspace:claude#1\":3},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+    "H": "609c0dbfca1eb7cf51bee4a72e526ea03a9f65b1b555871d07dfe83d64fb46c1",
+    "Bound": "{\"bodySha256\":\"2258e78350ec2a2145e4634cc890414ec77ce7c32caabec663d67ecebf25d606\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"number\":7,\"project\":\"app\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"}",
+    "Plaintext": {
+      "body": "A body with <, > & a\ttab.\n\n<!-- agentbox-op:pnd_01JF0000000000000000000001 -->"
+    }
+  },
+  {
+    "Name": "gh.issue.comment",
+    "P": "{\"agent\":\"claude\",\"args\":{\"body\":{\"len\":78,\"sha256\":\"daf88df070828ee09ebc457e82ceae1e56d1dd0f4b47e512d95d7f9f97889738\"},\"number\":7,\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"segment\":2,\"seq\":41},\"bound\":{\"bodySha256\":\"2258e78350ec2a2145e4634cc890414ec77ce7c32caabec663d67ecebf25d606\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"number\":7,\"project\":\"app\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"gh.issue.comment\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0,\"workspace:claude#1\":3},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+    "H": "9884cad204ac556737ea7b80d9d24407220bfaf7e5dabb9eb0284c8127f4ae84",
+    "Bound": "{\"bodySha256\":\"2258e78350ec2a2145e4634cc890414ec77ce7c32caabec663d67ecebf25d606\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"number\":7,\"project\":\"app\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"}",
+    "Plaintext": {
+      "body": "A body with <, > & a\ttab.\n\n<!-- agentbox-op:pnd_01JF0000000000000000000001 -->"
+    }
+  },
+  {
+    "Name": "repo.merge",
+    "P": "{\"agent\":\"claude\",\"args\":{\"dstOid\":\"0000000000000000000000000000000000000000\",\"p\":\"app\",\"srcOid\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"auditHead\":{\"hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"segment\":2,\"seq\":41},\"bound\":{\"dstOid\":\"\",\"project\":\"app\",\"srcOid\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.merge\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0,\"workspace:claude#1\":3},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+    "H": "5528d42d1071e83a87f706900274aa91dd525cdf25742a14172c286ad62188fc",
+    "Bound": "{\"dstOid\":\"\",\"project\":\"app\",\"srcOid\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}",
+    "Plaintext": {}
+  },
+  {
+    "Name": "repo.create",
+    "P": "{\"agent\":\"claude\",\"args\":{\"name\":\"lib\"},\"auditHead\":{\"hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"segment\":2,\"seq\":41},\"bound\":{\"agent\":\"claude\",\"project\":\"lib\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.create\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0,\"workspace:claude#1\":3},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+    "H": "0b64766048e3e107b3e0f4dba5801d90b7c096bd800b63636b13317f9ed586e1",
+    "Bound": "{\"agent\":\"claude\",\"project\":\"lib\"}",
+    "Plaintext": {}
+  },
+  {
+    "Name": "file.write",
+    "P": "{\"agent\":\"claude\",\"args\":{\"content\":{\"len\":1,\"sha256\":\"2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6\"},\"path\":\"/srv/a/x\"},\"auditHead\":{\"hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"segment\":2,\"seq\":41},\"bound\":{\"contentSha256\":\"2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6\",\"path\":\"/srv/a/x\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"file.write\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0,\"workspace:claude#1\":3},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+    "H": "307f16ee05e0d97baf11baed13a1a32e77db1971aebbed5fb99e026eddc9ff65",
+    "Bound": "{\"contentSha256\":\"2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6\",\"path\":\"/srv/a/x\"}",
+    "Plaintext": {
+      "content": "c"
+    }
+  },
+  {
+    "Name": "approver.add",
+    "P": "{\"agent\":\"\",\"args\":{\"name\":\"alice\",\"sshPub\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBbB\"},\"auditHead\":{\"hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"segment\":2,\"seq\":41},\"bound\":{\"fingerprint\":\"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU\",\"name\":\"alice\",\"sshPub\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBbB\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"approver.add\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+    "H": "c10796a6b8f507d924d7352af2acb2f636b696058fb5fcf011fbf86615cb7265",
+    "Bound": "{\"fingerprint\":\"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU\",\"name\":\"alice\",\"sshPub\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBbB\"}",
+    "Plaintext": {}
+  }
+]

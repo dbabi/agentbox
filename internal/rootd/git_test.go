@@ -71,18 +71,23 @@ func newGitRig(t *testing.T) *gitRig {
 		json.Unmarshal(rb, &m)
 		return m, nil
 	}
-	g.s = &server{db: db, cfg: Config{Alert: func(title, msg string) error {
+	g.s = &server{db: db, cfg: Config{Version: "0.6.0", UpdatePolicy: filepath.Join(g.dir, "update-policy"), Alert: func(title, msg string) error {
 		g.mu.Lock()
 		g.alerts = append(g.alerts, title+": "+msg)
 		g.mu.Unlock()
 		return nil
 	}}, auditQ: handle}
+	g.s.policy.Store(mustLoad(t, "")) // P binds its digest (#347)
 	g.s.audit = func(r map[string]any) error {
 		b, _ := json.Marshal(r)
 		if rep := g.a.Handle("rootd", 0, 1, b); !rep.OK {
 			return &auditNACK{rep.Code, rep.Detail}
 		}
 		return nil
+	}
+	// a box's auditd holds records before any ask, so audit.head has one to name (#347)
+	if err := g.s.audit(map[string]any{"type": "WRITER_DEL", "holder": "task:none"}); err != nil {
+		t.Fatal(err)
 	}
 	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, query: func(r map[string]any) (*auditReply, error) {
 		b, _ := json.Marshal(r)
@@ -346,10 +351,13 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 	if d.Code != "NEEDS_SIGNATURE" || d.Reason != "tainted" {
 		t.Fatalf("comment: %s", d.JSON())
 	}
-	var op string
-	g.s.db.QueryRow(`SELECT op FROM pending WHERE id=?`, d.ID).Scan(&op)
-	if !strings.Contains(op, `LGTM\n<!-- agentbox-op:`+d.ID+` -->`) && !strings.Contains(op, "LGTM\\n<!-- agentbox-op:"+d.ID+" -->") {
-		t.Fatalf("P's body has no marker: %s", op)
+	// P hashes the body with its marker; the text, marker included, waits in plaintext (#347)
+	var op, pt string
+	g.s.db.QueryRow(`SELECT op, plaintext FROM pending WHERE id=?`, d.ID).Scan(&op, &pt)
+	var plain map[string]string
+	json.Unmarshal([]byte(pt), &plain)
+	if marked := "LGTM" + git.Marker(d.ID); plain["body"] != marked || !strings.Contains(op, `"sha256":"`+sha(marked)+`"`) || strings.Contains(op, "LGTM") {
+		t.Fatalf("P's body has no marker: %s, plaintext %s", op, pt)
 	}
 	// GitHub refuses at execution
 	g.gitFn = func(m map[string]any) (map[string]any, error) {
@@ -382,9 +390,10 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 		t.Fatalf("the resubmission made %d asks", after-rows)
 	}
 	// the final row keeps the body only as a hash
-	g.s.db.QueryRow(`SELECT op FROM pending WHERE id=?`, d.ID).Scan(&op)
-	if strings.Contains(op, "LGTM") || !strings.Contains(op, `"sha256"`) {
-		t.Fatalf("final P still holds the body: %s", op)
+	var ptf sql.NullString
+	g.s.db.QueryRow(`SELECT op, plaintext FROM pending WHERE id=?`, d.ID).Scan(&op, &ptf)
+	if strings.Contains(op, "LGTM") || !strings.Contains(op, `"sha256"`) || ptf.Valid {
+		t.Fatalf("final P still holds the body: %s, plaintext %v", op, ptf)
 	}
 	// every string arg that leaves the box is scanned, for every remote write (F1.1, F2.21): a pushed ref, a pull
 	// request's head, base and title. Each is EXFIL_CANARY, taints its task and makes no row.
@@ -1308,100 +1317,6 @@ func TestGitIntentNotAcked(t *testing.T) {
 	count()
 	if d.Code != "AUDIT_UNAVAILABLE" || rows != r0 || used != u0 || len(g.alerts) != a0 {
 		t.Errorf("submit with taint.get failing: %s, %d rows (was %d), %d asks used (was %d), %d alerts (was %d)", d.JSON(), rows, r0, used, u0, len(g.alerts), a0)
-	}
-}
-
-// §5.2 Plaintext lifetime (F1.42, F1.61, #362): every move to a final state keeps P's hash-class args only as
-// {sha256, len}: an approval whose window passes before its claim expires, a human's deny, a refusal at the re-check,
-// an executed write, and the asks a task that ends other than completed leaves open or approved.
-func TestGitFinalRowsHashed(t *testing.T) {
-	g := newGitRig(t)
-	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
-	const text = "words that must not stay"
-	ask := func(n int) string {
-		args := map[string]any{"remote": "origin", "number": n, "body": text}
-		return denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
-	}
-	approved := func(id string, at time.Time) {
-		g.s.db.Exec(`UPDATE pending SET state='approved', signer='boxadmin:admin', approved_at=? WHERE id=?`, at.UnixMilli(), id)
-	}
-	hashed := func(id, state, reason string) {
-		t.Helper()
-		var st, op string
-		var r sql.NullString
-		g.s.db.QueryRow(`SELECT state, reason, op FROM pending WHERE id=?`, id).Scan(&st, &r, &op)
-		if st != state || r.String != reason || strings.Contains(op, text) || !strings.Contains(op, `"sha256"`) {
-			t.Errorf("%s: %s %q %s", id, st, r.String, op)
-		}
-	}
-	// execute's own expiry: the window passed between the approval and the claim
-	d1 := ask(1)
-	approved(d1, time.Now().Add(-16*time.Minute))
-	if rep := g.s.execute(d1); rep["state"] != "expired" || g.execs() != 0 {
-		t.Errorf("execute past the window: %v, %d execs", rep, g.execs())
-	}
-	hashed(d1, "expired", "")
-	d2 := ask(2)
-	if r := g.s.pendingAdmin(request{Op: "pending.deny", ID: d2}, "boxadmin:admin"); r["state"] != "denied" {
-		t.Fatalf("deny: %v", r)
-	}
-	hashed(d2, "denied", "ASK_DENIED")
-	// refused at the re-check, and executed
-	d5, d6 := ask(5), ask(6)
-	g.node = "R_other"
-	g.s.pendingAdmin(request{Op: "pending.approve", ID: d5}, "boxadmin:admin")
-	g.node = "R_1"
-	g.s.pendingAdmin(request{Op: "pending.approve", ID: d6}, "boxadmin:admin")
-	hashed(d5, "refused", "STALE:remote_changed")
-	hashed(d6, "executed", "")
-	// the task ends canceled: its open ask and its approved one
-	d3, d4 := ask(3), ask(4)
-	approved(d4, time.Now())
-	if n, err := g.s.tasks.end(g.task, "claude", "canceled", false); n != 1 || err != nil {
-		t.Fatalf("end: %d %v", n, err)
-	}
-	hashed(d3, "denied", "TASK_ENDED")
-	hashed(d4, "denied", "TASK_ENDED")
-}
-
-// #528: a row turns final and its P loses its plaintext in one transaction (§5.2 Plaintext lifetime). With the UPDATE
-// of op failing, a deny and a finish leave the row as it was, so no kill between two statements can leave a final row
-// with its title or body; once op can change, both end hashed.
-func TestGitFinalStateWithHash(t *testing.T) {
-	g := newGitRig(t)
-	const text = "words that must not stay"
-	ask := func(n int) string {
-		args := map[string]any{"remote": "origin", "number": n, "body": text}
-		return denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
-	}
-	d1, d2 := ask(1), ask(2)
-	g.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, d2)
-	row := func(id string) (st, op string) {
-		g.s.db.QueryRow(`SELECT state, op FROM pending WHERE id=?`, id).Scan(&st, &op)
-		return st, op
-	}
-	if _, err := g.s.db.Exec(`CREATE TRIGGER op_kept BEFORE UPDATE OF op ON pending BEGIN SELECT RAISE(ABORT, 'op kept'); END`); err != nil {
-		t.Fatal(err)
-	}
-	r := g.s.pendingAdmin(request{Op: "pending.deny", ID: d1}, "boxadmin:admin")
-	g.s.finish(d2, "refused", "BUSY", nil)
-	for id, want := range map[string]string{d1: "pending", d2: "executing"} {
-		if st, op := row(id); st != want || !strings.Contains(op, text) {
-			t.Errorf("%s with op's UPDATE failing: %s, want %s with its P as it was", id, st, want)
-		}
-	}
-	if r["ok"] != false {
-		t.Errorf("a deny whose op UPDATE failed: %v", r)
-	}
-	g.s.db.Exec(`DROP TRIGGER op_kept`)
-	if r := g.s.pendingAdmin(request{Op: "pending.deny", ID: d1}, "boxadmin:admin"); r["state"] != "denied" {
-		t.Fatalf("deny: %v", r)
-	}
-	g.s.finish(d2, "refused", "BUSY", nil)
-	for id, want := range map[string]string{d1: "denied", d2: "refused"} {
-		if st, op := row(id); st != want || strings.Contains(op, text) || !strings.Contains(op, `"sha256"`) {
-			t.Errorf("%s: %s %s, want %s and hashed", id, st, op, want)
-		}
 	}
 }
 

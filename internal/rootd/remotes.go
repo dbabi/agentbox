@@ -19,7 +19,8 @@ import (
 // canary (#105); and task_denials, the id of each denial rootd returned to a live task, for its witness check (§5.6).
 // A pending row's kind is ask (counted against the task's ask budget), free (a re-offer or re-pend, which is not) or
 // run (an unsigned op's own row, #351); ask_reason is an ask's fine reason, for humans only; next names the row that
-// took a row's place.
+// took a row's place. op is JCS(P) and never changes; plaintext holds the texts of P's hash-class values while the
+// row is open; human is the user who started a human-started P (#347).
 const gitSchema = `
 CREATE TABLE IF NOT EXISTS remotes(id TEXT PRIMARY KEY, project TEXT NOT NULL, owner TEXT NOT NULL, remote_url TEXT NOT NULL, gh_node_id TEXT NOT NULL,
                      visibility TEXT NOT NULL CHECK(visibility IN ('private','internal','public')), created_at INTEGER) STRICT;
@@ -29,6 +30,7 @@ CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agen
                      signer TEXT, reason TEXT, result TEXT CHECK(result IS NULL OR json_valid(result)), match_key TEXT NOT NULL,
                      batch TEXT, batch_idx INTEGER, expires_at INTEGER NOT NULL, approved_at INTEGER, created_at INTEGER NOT NULL,
                      kind TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run')), ask_reason TEXT, next TEXT,
+                     plaintext ` + pendingPlaintext + `, human TEXT,
                      CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
 CREATE TABLE IF NOT EXISTS task_denials(task TEXT NOT NULL, id TEXT NOT NULL, code TEXT NOT NULL, what TEXT NOT NULL, op TEXT NOT NULL,
                      by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(task, id)) STRICT;
@@ -38,6 +40,10 @@ CREATE INDEX IF NOT EXISTS pending_batch ON pending(batch, batch_idx) WHERE batc
 CREATE TABLE IF NOT EXISTS used_nonces(nonce TEXT PRIMARY KEY, used_at INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS task_canaries(task TEXT PRIMARY KEY, canary TEXT NOT NULL) STRICT;
 `
+
+// pendingPlaintext is pending.plaintext: a JSON object of texts, and only in a row that may still run, so no statement
+// can leave a final row with an agent's text (§5.2 Plaintext lifetime, #347).
+const pendingPlaintext = `TEXT CHECK(plaintext IS NULL OR json_valid(plaintext) AND state IN ('pending','approved','executing'))`
 
 // GitCall sends one call to agentbox-git's svc-git.sock and returns the reply; ErrNoSvc if the service isn't installed.
 type GitCall func(req map[string]any, timeout time.Duration) (map[string]any, error)

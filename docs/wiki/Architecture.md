@@ -353,7 +353,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - Go's settings follow the agent's allowlist. npm and pip skip their update checks, and npm skips its audit.
 - `agentbox why`, run inside the task, explains a recent denial and what would unblock it.
   Some remedies name commands that come with milestone 6: `agentbox task show` and `agentbox op resolve`.
-  Until then, `agentbox task list` shows how each task ended, and `agentbox pending get --id <id>` shows an operation's state and result.
+  Until then, `agentbox task list` shows how each task ended, and `agentbox pending get --id <id>` shows an operation's state and the code it ended with.
   [Git and GitHub](Git-and-GitHub.md#approve-or-deny) says what happens to an operation that ends `indeterminate`.
   The remedy for a deputy host, `agentbox egress allow`, refuses one today. [The Go module cache](#the-go-module-cache) says how to allow `proxy.golang.org` for one agent.
 

@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"agentbox/internal/approval"
 	"agentbox/internal/audit"
 	"agentbox/internal/canary"
 	"agentbox/internal/git"
@@ -107,13 +109,15 @@ func (s *server) floorOp(r request) reply {
 		case verdictAsk:
 			return s.submit(o, row, c.id, b, tainted, epochs, why)
 		}
-		p := pendingP{Name: o.Name, Args: b.args, Agent: row.agent, Task: row.task, Chain: row.chain, TaintEpochs: epochs}
+		// an unsigned op's P exists only in its INTENT: no row keeps it (run rows come with #351)
+		p := pendingP{P: approval.P{Name: o.Name, Agent: row.agent, Task: row.task, Chain: row.chain, Trace: row.trace, TaintEpochs: epochs}, args: b.args}
+		bound, _ := json.Marshal(b.bound)
 		rep, moved := s.run(o, p, func(id string) effectOut {
 			if read {
 				out, err := eff(id, args)
 				return effectOf(o.Name, out, err)
 			}
-			return ex.Effect(s, id, p, canonJSON(b.bound))
+			return ex.Effect(s, id, p, bound)
 		})
 		if !moved {
 			return rep
@@ -128,9 +132,9 @@ func (s *server) floorOp(r request) reply {
 // taint epochs, auditd's ACK, the effect, RESULT. moved reports an INTENT auditd NACKed because an epoch moved since
 // the taint read: nothing ran, and the floor decides again.
 func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep reply, moved bool) {
-	logged := ops.Classify(o.Args, p.Args)
+	logged := ops.Classify(o.Args, p.args)
 	if s.cfg.RawAudit {
-		logged = p.Args // AGENTBOX_TEST_AUDIT_RAW: a producer that forgot its classes; the sink must NACK it
+		logged = p.args // AGENTBOX_TEST_AUDIT_RAW: a producer that forgot its classes; the sink must NACK it
 	}
 	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "gate", "args": logged,
@@ -253,16 +257,6 @@ var (
 	padLate   = 5 * time.Millisecond
 )
 
-// pendingP is P's op column: the stored canonical request rootd executes (§5.2 Exact execution).
-type pendingP struct {
-	Name        string           `json:"name"`
-	Args        map[string]any   `json:"args"`
-	Agent       string           `json:"agent"`
-	Task        string           `json:"task"`
-	Chain       []string         `json:"chain"`
-	TaintEpochs map[string]int64 `json:"taintEpochs"`
-}
-
 // clock is the time a reply floor counts from and to; sleep waits on it. Tests set both.
 func (s *server) clock() time.Time {
 	if s.now != nil {
@@ -377,25 +371,11 @@ func (c *bindCtx) skipped(kind string) bool {
 	return c.quote
 }
 
-// binding is what a binder fixes for P: the bound inputs (git.Bound for the git ops), the args as stored (a gh.* body
-// with its op marker), and the structural fields the match key hashes.
+// binding is what a binder fixes for P: the bound inputs, exactly the keys of the op's registry template, and the
+// args as P stores them (a gh.* body with its op marker). The match key hashes both, less the free text and the
+// marker (matchKey).
 type binding struct {
-	bound any
-	args  map[string]any
-	key   map[string]any
-}
-
-// newBinding copies op's args into b.args, and the structural ones, not the agent's free text, into b.key.
-func newBinding(op string, args map[string]any) binding {
-	o, _ := ops.Lookup(op)
-	b := binding{args: map[string]any{}, key: map[string]any{}}
-	for k, v := range args {
-		b.args[k] = v
-		if !slices.Contains(o.FreeText, k) {
-			b.key[k] = v
-		}
-	}
-	return b
+	bound, args map[string]any
 }
 
 // effectOut is how an effect ended: its outputs, or the denial the task gets (detail is for the RESULT, the DENY record
@@ -460,7 +440,7 @@ type gitOp struct{ name string }
 // appended to a gh.* body. The resolver found the remote (repo.merge: the project).
 func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	name, agent, task := g.name, c.row.agent, c.row.task
-	b := newBinding(name, args)
+	b := binding{args: maps.Clone(args)}
 	var gb git.Bound
 	if rem := c.res.remote; name != "repo.merge" {
 		gb = git.Bound{Remote: rem.ID, URL: rem.URL, NodeID: rem.NodeID, Visibility: rem.Visibility, Project: rem.Project}
@@ -513,7 +493,6 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 			}
 		}
 		gb.Ref, gb.Base = head, base
-		b.key["head"], b.key["base"] = head, base
 	case "gh.pr.comment", "gh.issue.comment":
 		n := num(args, "number")
 		if n < 1 {
@@ -549,10 +528,24 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 		gb.Marker, gb.BodyHash = c.id, sha(body)
 		b.args["body"] = body + git.Marker(c.id)
 	}
-	k := gb
-	k.Marker = "" // the match key holds the body hash taken before the marker (§5.4 step 5), not the marker
-	b.key["bound"], b.bound = k, gb
+	b.bound = boundOf(name, gb)
 	return b, nil
+}
+
+// boundOf is gb as op's P binds it (#347): exactly the bound keys of op's registry template, none left out, so the
+// renderer places each one (§5.4). dstOid is "" while main doesn't exist.
+func boundOf(op string, gb git.Bound) map[string]any {
+	all := map[string]any{"remote": gb.Remote, "remoteUrl": gb.URL, "ghNodeId": gb.NodeID, "visibility": gb.Visibility, "project": gb.Project,
+		"oid": gb.OID, "ref": gb.Ref, "base": gb.Base, "number": gb.Number, "marker": gb.Marker, "bodySha256": gb.BodyHash, "srcOid": gb.SrcOID,
+		"dstOid": gb.DstOID}
+	o, _ := ops.Lookup(op)
+	b := map[string]any{}
+	for _, f := range o.Fields {
+		if f.From == ops.FromBound {
+			b[f.Name] = all[f.Name]
+		}
+	}
+	return b
 }
 
 // Recheck is execute's re-check of a git op (§5.2): the remotes row and GitHub's view of the repo, then the bound
@@ -607,7 +600,7 @@ func (g gitOp) Effect(s *server, id string, p pendingP, bound json.RawMessage) e
 	if json.Unmarshal(bound, &b) != nil {
 		return effectOut{d: floor(ops.EffectFailed, "", p.Name), err: errors.New("the stored bound inputs do not parse")}
 	}
-	rep, err := s.git(map[string]any{"call": "exec", "id": id, "name": p.Name, "agent": p.Agent, "task": p.Task, "args": p.Args, "bound": b}, 15*time.Minute)
+	rep, err := s.git(map[string]any{"call": "exec", "id": id, "name": p.Name, "agent": p.Agent, "task": p.Task, "args": p.args, "bound": b}, 15*time.Minute)
 	if err != nil {
 		log.Printf("pending %s: exec: %v: reconciling", id, err)
 		return effectOut{unknown: true, err: err}
@@ -650,7 +643,7 @@ func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		if try > 0 {
 			time.Sleep(reconcileGap)
 		}
-		rep, err := s.git(map[string]any{"call": "reconcile", "id": id, "name": p.Name, "agent": p.Agent, "args": p.Args, "bound": b, "since": since}, 10*time.Minute)
+		rep, err := s.git(map[string]any{"call": "reconcile", "id": id, "name": p.Name, "agent": p.Agent, "bound": b, "since": since}, 10*time.Minute)
 		if err == nil && rep["done"] == true && rep["unknown"] != true {
 			// agentbox-git ran the effect and kept the outcome the lost exec reply held (F2.12)
 			log.Printf("pending %s: reconcile got the outcome agentbox-git kept", id)
@@ -674,8 +667,12 @@ func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		}
 	}
 	r := s.result(id, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the effect was not found on the remote")
-	if strings.HasPrefix(p.Name, "gh.") && r["state"] == "indeterminate" {
-		s.reoffer(row)
+	switch {
+	case !strings.HasPrefix(p.Name, "gh.") || r["state"] != "indeterminate":
+	case p.op == nil:
+		log.Printf("pending %s: indeterminate; an earlier release's row has no P, so it is not re-offered", id)
+	default:
+		s.reoffer(row, p)
 	}
 	return r
 }
@@ -690,13 +687,12 @@ type repoBound struct {
 }
 
 func (repoCreate) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
-	b := newBinding("repo.create", args)
+	b := binding{args: maps.Clone(args)}
 	name := str(args, "name")
 	if !git.ValidProject(name) {
 		return b, deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: "repo.create", By: "floor", Subject: ops.Subject{Pointer: "/name"}, Expect: "valid"}), "floor.repo_name")
 	}
-	b.bound = repoBound{c.row.agent, name}
-	b.key["bound"] = b.bound
+	b.bound = map[string]any{"agent": c.row.agent, "project": name}
 	return b, nil
 }
 
@@ -730,16 +726,13 @@ func (repoCreate) Reconcile(s *server, row pendingRow, p pendingP) reply {
 type testWrite struct{ write Effect }
 
 func (testWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
-	b := newBinding("file.write", args)
-	b.bound = map[string]any{"path": str(args, "path"), "contentSha256": sha(str(args, "content"))}
-	b.key["bound"] = b.bound
-	return b, nil
+	return binding{args: maps.Clone(args), bound: map[string]any{"path": str(args, "path"), "contentSha256": sha(str(args, "content"))}}, nil
 }
 
 func (testWrite) Recheck(*server, string, pendingP, json.RawMessage) reply { return nil }
 
 func (t testWrite) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
-	out, err := t.write(id, p.Args)
+	out, err := t.write(id, p.args)
 	return effectOf(p.Name, out, err)
 }
 

@@ -1,17 +1,27 @@
 package rootd
 
 import (
-	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"log"
+	"maps"
+	"os"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"agentbox/internal/approval"
 	"agentbox/internal/git"
 	"agentbox/internal/ids"
+	"agentbox/internal/jcs"
 	"agentbox/internal/ops"
 )
 
@@ -20,29 +30,32 @@ import (
 // marker); why is the ask's fine reason, kept in pending.ask_reason and never in a reply. An open ask with the same
 // match key in this task comes back instead of a new one; a key a human denied stays denied in this task; an executed
 // remote write returns its stored result, and a failed one its stored code unless that code's next is retry (§5.4
-// step 5). An ask past its window is expired, not open.
+// step 5). An ask past its window is expired, not open. With no audit head from auditd there is no row and no budget
+// used (#347).
 func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted bool, epochs map[string]int64, why string) reply {
 	agent, task := row.agent, row.task
-	now := time.Now().UnixMilli()
-	exp := now + askTTL.Milliseconds()
-	p := pendingP{Name: o.Name, Args: b.args, Agent: agent, Task: task, Chain: row.chain, TaintEpochs: epochs}
-	nb := make([]byte, 16)
-	rand.Read(nb)
-	nonce := hex.EncodeToString(nb)
-	h := sha(string(canonJSON(map[string]any{"op": p, "bound": b.bound, "nonce": nonce, "expiresAt": exp})))
-	key := sha(string(canonJSON(map[string]any{"op": o.Name, "args": b.key})))
-	if gb, ok := b.bound.(git.Bound); ok && strings.HasPrefix(o.Name, "gh.") {
+	key, err := matchKey(o, b)
+	if err != nil {
+		log.Printf("%s task %s: match key: %v", o.Name, task, err)
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.p")
+	}
+	if strings.HasPrefix(o.Name, "gh.") {
 		if m := s.indeterminateMarker(task, key); m != "" {
 			// an earlier ask for this write ended indeterminate, so GitHub may hold it: this one keeps its marker, so
 			// reconcile finds that write, and a second one shows the same marker (§5.3, #316)
-			gb.Marker = m
-			b.bound = gb
+			b.bound["marker"] = m
 			b.args["body"] = strings.TrimSuffix(str(b.args, "body"), git.Marker(id)) + git.Marker(m)
-			p.Args = b.args
-			h = sha(string(canonJSON(map[string]any{"op": p, "bound": b.bound, "nonce": nonce, "expiresAt": exp})))
 		}
 	}
-	opJSON, boundJSON := canonJSON(p), canonJSON(b.bound)
+	now := time.Now().UnixMilli()
+	in := pInputs{op: o, args: b.args, bound: b.bound, agent: agent, task: task, trace: row.trace, chain: row.chain, epochs: epochs}
+	if err := s.fill(&in, now); err != nil {
+		log.Printf("%s task %s: no P: %v", o.Name, task, err)
+		if errors.Is(err, errNoHead) {
+			return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_head")
+		}
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.p")
+	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -50,11 +63,14 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 	}
 	defer tx.Rollback()
 	// the task's row is still live in this transaction, its agent's (F2.14): one that ended while bind ran keeps no ask
-	// (§4.2 step 6)
+	// (§4.2 step 6). P's quote counters come from the same reads (§5.2).
 	var budget, used, granted, open int
-	if err := tx.QueryRow(`SELECT asks_budget, asks_used, asks_granted FROM task_registry WHERE task=? AND agent=? AND ended_at IS NULL`, task, agent).
-		Scan(&budget, &used, &granted); err != nil {
+	if err := tx.QueryRow(`SELECT asks_budget, asks_used, asks_granted, quote_items, quote_deny FROM task_registry WHERE task=? AND agent=? AND ended_at IS NULL`,
+		task, agent).Scan(&budget, &used, &granted, &in.quotes.TaskItems, &in.quotes.TaskDeny); err != nil {
 		return deny(floor(ops.TaskEnded, "", o.Name), "floor.task")
+	}
+	if err := traceQuotes(tx, row.trace, &in.quotes); err != nil {
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
 	// this task's asks past their window end first: neither the match key nor the open count sees them (§5.4 Expiry)
 	if err := expireAsks(tx, task, now); err != nil {
@@ -107,24 +123,479 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 	case open >= maxOpen:
 		return deny(ops.Deny(ops.AskCap, "task_open", ops.Slots{Op: o.Name, By: "floor", Open: openIDs}), "floor.ask_open")
 	}
+	st, err := buildP(in)
+	if err != nil {
+		log.Printf("%s task %s: no P: %v", o.Name, task, err)
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.p")
+	}
 	if _, err := tx.Exec(`UPDATE task_registry SET asks_used=asks_used+1, asks_created=asks_created+1 WHERE task=?`, task); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
-	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, ask_reason)
-		VALUES(?,?,?,?,?,?,?,'pending',?,?,?,'ask',?)`, id, task, agent, string(opJSON), string(boundJSON), h, nonce, key, exp, now, why); err != nil {
+	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, ask_reason, plaintext)
+		VALUES(?,?,?,?,?,?,?,'pending',?,?,?,'ask',?,?)`, id, task, agent, st.op, st.bound, st.h, in.nonce, key, in.expiresAt, now, why, st.plaintext); err != nil {
 		log.Printf("%s task %s: pending row: %v", o.Name, task, err)
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
 	if err := tx.Commit(); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
-	log.Printf("pending %s: %s by task %s (agent %s), tainted %v, expires %s", id, o.Name, task, agent, tainted, time.UnixMilli(exp).UTC().Format(time.RFC3339))
+	log.Printf("pending %s: %s by task %s (agent %s), tainted %v, expires %s", id, o.Name, task, agent, tainted, time.UnixMilli(in.expiresAt).UTC().Format(time.RFC3339))
 	notified := false
 	if s.cfg.Alert != nil {
 		// a fixed template from P only (§5.4 phone flow step 1): op name, agent, ids
 		notified = s.cfg.Alert("agentbox: ask from "+agent, o.Name+" by task "+task+" waits for a human: agentbox approve "+id) == nil
 	}
-	return s.needsSig(o.Name, id, tainted, exp, notified, task)
+	return s.needsSig(o.Name, id, tainted, in.expiresAt, notified, task)
+}
+
+// humanP stores a human-started P (§5.4, #347): an admin op that a human asked for on rootd-admin.sock and that an
+// approver signs. Its row has task "", agent the agent the op affects or "", kind ask and human the peer's user; P's
+// chain is that human alone, with no trace and quotes 0, and epochs are the taint epochs of the subjects the op binds,
+// as its caller read them. It uses no ask budget or cap, has no match key, is never re-pended and sends no ntfy alert:
+// only the laptop CLI approves it. execute then skips the task re-check and writes INTENT origin admin. The reply is
+// {ok, pending, h}.
+func (s *server) humanP(o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64) reply {
+	now := time.Now().UnixMilli()
+	in := pInputs{op: o, args: args, bound: bound, agent: agent, chain: []string{"human:" + user}, epochs: epochs}
+	if err := s.fill(&in, now); err != nil {
+		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+	}
+	st, err := buildP(in)
+	if err != nil {
+		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+	}
+	id := ids.New(ids.Pending)
+	if _, err := s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, plaintext, human)
+		VALUES(?,'',?,?,?,?,?,'pending','',?,?,'ask',?,?)`, id, agent, st.op, st.bound, st.h, in.nonce, in.expiresAt, now, st.plaintext, user); err != nil {
+		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+	}
+	log.Printf("pending %s: %s by human %s waits for an approver's signature, expires %s", id, o.Name, user,
+		time.UnixMilli(in.expiresAt).UTC().Format(time.RFC3339))
+	return reply{"ok": true, "pending": id, "h": st.h}
+}
+
+// pInputs are everything one P binds (§5.2): the op, its checked args with their plaintext (a gh.* body with its op
+// marker) and the binder's bound inputs, who asked, the taint epochs the floor read, the release and policy digests,
+// the quote counters, a batch member's place, the audit head, the nonce and the expiry. Agent asks, re-offers,
+// re-pends, run rows, batch members and human-started P each fill them, and buildP alone makes P from them.
+type pInputs struct {
+	op                            ops.Op
+	args, bound                   map[string]any
+	agent, task, trace            string
+	chain                         []string
+	epochs                        map[string]int64
+	version, policy, updatePolicy string
+	quotes                        approval.Quotes
+	batch                         *approval.Batch
+	head                          approval.Head
+	nonce                         string
+	expiresAt                     int64
+}
+
+// storedP is P as rootd.db keeps it: pending.op is its RFC 8785 bytes, pending.bound those of its bound inputs, H their
+// SHA-256, and pending.plaintext the texts of its hash-class values, by name.
+type storedP struct {
+	op, bound, h, plaintext string
+}
+
+// buildP is the one builder of P (§5.2), with no side effect. Each hash-class arg, and each text field of the op's
+// template, becomes {sha256, len} of its exact UTF-8 bytes, with its text in plaintext. It refuses an op with no
+// template, bound inputs other than the template's (the renderer places every key, §5.4), a template field whose value
+// fails its kind, and anything ParseP refuses.
+func buildP(in pInputs) (storedP, error) {
+	o := in.op
+	if len(o.Fields) == 0 {
+		return storedP{}, errors.New("no approval template")
+	}
+	var keys []string
+	for _, f := range o.Fields {
+		if f.From == ops.FromBound {
+			keys = append(keys, f.Name)
+		}
+	}
+	if len(keys) != len(in.bound) || slices.ContainsFunc(keys, func(k string) bool { _, ok := in.bound[k]; return !ok }) {
+		return storedP{}, errors.New("the bound inputs are not the template's")
+	}
+	plain := map[string]string{}
+	hash := func(m map[string]any, k string) error {
+		t, ok := m[k].(string)
+		if _, dup := plain[k]; !ok || dup || !utf8.ValidString(t) {
+			return fmt.Errorf("%s: not one UTF-8 text", ops.Escape(k))
+		}
+		plain[k], m[k] = t, hashOf(t)
+		return nil
+	}
+	args, bound, epochs := maps.Clone(in.args), maps.Clone(in.bound), maps.Clone(in.epochs)
+	if args == nil {
+		args = map[string]any{}
+	}
+	if bound == nil {
+		bound = map[string]any{}
+	}
+	if epochs == nil {
+		epochs = map[string]int64{}
+	}
+	for k := range args {
+		if i := slices.IndexFunc(o.Args, func(f ops.Field) bool { return f.Name == k }); i >= 0 && o.Args[i].Audit == ops.Hash {
+			if err := hash(args, k); err != nil {
+				return storedP{}, err
+			}
+		}
+	}
+	for _, f := range o.Fields {
+		src := args
+		if f.From == ops.FromBound {
+			src = bound
+			if f.Kind == ops.KindText {
+				if err := hash(bound, f.Name); err != nil {
+					return storedP{}, err
+				}
+			}
+		}
+		if v, ok := src[f.Name]; ok && !f.Valid(v) {
+			return storedP{}, fmt.Errorf("%s %s: not a valid %s", f.From, ops.Escape(f.Name), f.Kind)
+		}
+	}
+	p := approval.P{Name: o.Name, Args: args, Bound: bound, Agent: in.agent, Task: in.task, Chain: in.chain, Trace: in.trace,
+		TaintEpochs: epochs, FloorVersion: in.version, PolicyDigest: in.policy, UpdatePolicyDigest: in.updatePolicy, Quotes: in.quotes,
+		Batch: in.batch, AuditHead: in.head, Nonce: in.nonce, ExpiresAt: in.expiresAt}
+	c, err := p.Canonical()
+	if err != nil {
+		return storedP{}, err
+	}
+	b, err := json.Marshal(bound)
+	if err == nil {
+		b, err = jcs.Canonical(b)
+	}
+	if err != nil {
+		return storedP{}, err
+	}
+	return storedP{op: string(c), bound: string(b), h: approval.HashHex(c), plaintext: jsonText(plain)}, nil
+}
+
+// jsonText is v's JSON with no HTML escaping, so a stored text is its own bytes, and a search of rootd.db for it finds it.
+func jsonText(v any) string {
+	var b strings.Builder
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	e.Encode(v)
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// hashOf is a hash-class text as P holds it.
+func hashOf(t string) approval.Hashed {
+	h := sha256.Sum256([]byte(t))
+	return approval.Hashed{SHA256: hex.EncodeToString(h[:]), Len: int64(len(t))}
+}
+
+// errNoHead is P's audit head missing: auditd didn't answer audit.head, so no P is made (AUDIT_UNAVAILABLE).
+var errNoHead = errors.New("no audit head")
+
+// fill sets P's inputs that come from the box, not from the op (§5.2): the release version, the loaded policy set's
+// digest, the update policy's, auditd's head just before the row's transaction, a fresh nonce and the expiry, 15 min
+// from now.
+func (s *server) fill(in *pInputs, now int64) error {
+	head, err := s.auditHead()
+	if err != nil {
+		return fmt.Errorf("%w: %v", errNoHead, err)
+	}
+	upd, err := s.cfg.updatePolicyDigest()
+	if err != nil {
+		return fmt.Errorf("control/update-policy: %v", err)
+	}
+	if set := s.policy.Load(); set != nil {
+		in.policy = set.Digest()
+	}
+	nb := make([]byte, 16)
+	rand.Read(nb)
+	in.version, in.updatePolicy, in.head, in.nonce, in.expiresAt = s.cfg.Version, upd, head, hex.EncodeToString(nb), now+askTTL.Milliseconds()
+	return nil
+}
+
+// auditHead is auditd's audit.head (§5.2): the newest durable record, which P's auditHead names as it is.
+func (s *server) auditHead() (approval.Head, error) {
+	rep, err := s.query(map[string]any{"type": "audit.head"})
+	if err != nil {
+		return approval.Head{}, err
+	}
+	var r struct {
+		OK   bool           `json:"ok"`
+		Code string         `json:"code"`
+		Head *approval.Head `json:"head"`
+	}
+	b, _ := json.Marshal(rep)
+	if json.Unmarshal(b, &r) != nil || !r.OK || r.Head == nil {
+		return approval.Head{}, fmt.Errorf("audit.head: %q", r.Code)
+	}
+	return *r.Head, nil
+}
+
+// UpdatePolicyPath is control/update-policy, the signed update policy (§3.3) whose digest every P binds.
+const UpdatePolicyPath = "/var/lib/agentbox/control/update-policy"
+
+// updatePolicyDigest is P's updatePolicyDigest: the SHA-256 of control/update-policy, or of no bytes while there is
+// none, so the digest keeps one form.
+func (c Config) updatePolicyDigest() (string, error) {
+	p := c.UpdatePolicy
+	if p == "" {
+		p = UpdatePolicyPath
+	}
+	f, err := os.Open(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return approval.HashHex(nil), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// traceQuotes adds the trace's quote counters to q (§5.2), read in the row's transaction: a trace with no quote yet has
+// no trace_quota row, and counts 0.
+func traceQuotes(tx *sql.Tx, trace string, q *approval.Quotes) error {
+	err := tx.QueryRow(`SELECT quote_items, quote_deny FROM trace_quota WHERE trace=?`, trace).Scan(&q.TraceItems, &q.TraceDeny)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+// matchKey is §5.4 step 5's key of a binding: approval.MatchKey over the op's args minus its free text, and the bound
+// inputs minus the op marker. A body's hash in them is taken before rootd appends the marker.
+func matchKey(o ops.Op, b binding) (string, error) {
+	args := map[string]any{}
+	for k, v := range b.args {
+		if !slices.Contains(o.FreeText, k) {
+			args[k] = v
+		}
+	}
+	bound := maps.Clone(b.bound)
+	delete(bound, "marker")
+	return approval.MatchKey(o.Name, args, bound)
+}
+
+// pendingP is a stored P as the one loader read it (§5.2 Exact execution): P, its bytes, and the texts of its
+// hash-class values, each checked against its {sha256, len}. args and bound are P's with those texts in place: the
+// effect gets args, never anything else. op is nil for a row an earlier release stored, which only recovery reads
+// (legacyP), and for an unsigned op, whose P exists only in its INTENT.
+type pendingP struct {
+	approval.P
+	op          []byte
+	plain       map[string]string
+	args, bound map[string]any
+}
+
+// errNotP is a stored row that holds no P this release reads, or a text that isn't the one P hashes.
+var errNotP = errors.New("the stored P does not hold")
+
+// loadP is the one loader of a stored P (§5.2 Exact execution): execute, a re-offer and pending.get read P only
+// through it. op must be the RFC 8785 bytes of a P that ParseP takes, with h their SHA-256, and each text in plaintext
+// must be the one its {sha256, len} names. In an open row every hash-class value has its text; a final row keeps none.
+func loadP(op, h string, plaintext sql.NullString, open bool) (pendingP, error) {
+	if approval.HashHex([]byte(op)) != h {
+		return pendingP{}, errNotP
+	}
+	p, err := approval.ParseP([]byte(op))
+	if err != nil {
+		return pendingP{}, err
+	}
+	if c, err := p.Canonical(); err != nil || string(c) != op {
+		return pendingP{}, errNotP
+	}
+	plain := map[string]string{}
+	if plaintext.Valid {
+		var m map[string]string
+		if !open || json.Unmarshal([]byte(plaintext.String), &m) != nil || m == nil {
+			return pendingP{}, errNotP
+		}
+		plain = m
+	}
+	args, bound := maps.Clone(p.Args), maps.Clone(p.Bound)
+	used := map[string]int{}
+	for _, m := range []map[string]any{args, bound} {
+		for k, v := range m {
+			hv, ok := v.(approval.Hashed)
+			t, has := plain[k]
+			switch {
+			case !ok:
+			case has && hv == hashOf(t):
+				m[k] = t
+				used[k]++
+			case has || open:
+				return pendingP{}, errNotP
+			}
+		}
+	}
+	for k := range plain {
+		if used[k] != 1 {
+			return pendingP{}, errNotP // a text P doesn't hash, or one its args and bound inputs both name
+		}
+	}
+	return pendingP{P: *p, op: []byte(op), plain: plain, args: args, bound: bound}, nil
+}
+
+// openState reports whether a row in state may still run: only those rows keep plaintext (§5.2 Plaintext lifetime).
+func openState(state string) bool {
+	return state == "pending" || state == "approved" || state == "executing"
+}
+
+// loadRow is row id with its P, read through loadP.
+func (s *server) loadRow(id string) (pendingRow, pendingP, error) {
+	var plaintext sql.NullString
+	row, err := scanPending(s.db.QueryRow(`SELECT `+pendingCols+`, plaintext FROM pending WHERE id=?`, id), &plaintext)
+	if err != nil {
+		return row, pendingP{}, err
+	}
+	p, err := loadP(string(row.Op), row.H, plaintext, openState(row.State))
+	return row, p, err
+}
+
+// legacyP is an executing row an earlier release stored, as its executor's Reconcile reads it: the op's name, agent
+// and task, with no args and no P (#347). Recovery settles it by its op id and never runs it or re-offers it.
+func legacyP(op []byte) (pendingP, bool) {
+	var l struct{ Name, Agent, Task string }
+	if json.Unmarshal(op, &l) != nil {
+		return pendingP{}, false
+	}
+	if _, ok := ops.Lookup(l.Name); !ok {
+		return pendingP{}, false
+	}
+	return pendingP{P: approval.P{Name: l.Name, Agent: l.Agent, Task: l.Task}}, true
+}
+
+// pendingGet is rootd-admin.sock's pending.get{id} (§5.4 CLI step 1, #347): {ok, id, state, h, p, plaintext,
+// registryDigest, related, reason, next}. p is P's own bytes as a JSON string, which every decoder and encoder on the
+// way keeps byte for byte; plaintext holds the texts of its hash-class values while the row is open, and is {} once
+// it is final; registryDigest is the registry the laptop must share. A batch row adds members[{idx, id, h, p,
+// plaintext, related}]. A malformed id, a missing row and a row that isn't a valid P are one not_found.
+// shortcut: related is false until #349 decides it.
+func (s *server) pendingGet(id string) reply {
+	var op, h, state string
+	var plaintext, reason, next sql.NullString
+	if !ids.Is(ids.Pending, id) || s.db.QueryRow(`SELECT op, h, state, plaintext, reason, next FROM pending WHERE id=?`, id).
+		Scan(&op, &h, &state, &plaintext, &reason, &next) != nil {
+		return fail("not_found")
+	}
+	rep := reply{"ok": true, "id": id, "state": state, "h": h, "p": op, "plaintext": map[string]string{}, "registryDigest": ops.Digest(),
+		"related": false, "reason": reason.String, "next": next.String}
+	b, err := approval.ParseBatchP([]byte(op))
+	if err != nil {
+		p, err := loadP(op, h, plaintext, openState(state))
+		if err != nil {
+			return fail("not_found")
+		}
+		rep["plaintext"] = p.plain
+		return rep
+	}
+	// a batch row: its own BatchP, then each member's row, which must be the P whose H the BatchP lists at its place
+	if c, err := b.Canonical(); err != nil || string(c) != op || approval.HashHex(c) != h || plaintext.Valid && plaintext.String != "{}" {
+		return fail("not_found")
+	}
+	ms := []map[string]any{}
+	for i, m := range b.Members {
+		var mid, mop, mh, mstate string
+		var mplain sql.NullString
+		if s.db.QueryRow(`SELECT id, op, h, state, plaintext FROM pending WHERE batch=? AND batch_idx=?`, id, i).Scan(&mid, &mop, &mh, &mstate, &mplain) != nil {
+			return fail("not_found")
+		}
+		p, err := loadP(mop, mh, mplain, openState(mstate))
+		if err != nil || mh != m.H || p.Name != m.Name || p.Batch == nil || *p.Batch != (approval.Batch{ID: id, Idx: int64(i), N: int64(len(b.Members))}) {
+			return fail("not_found")
+		}
+		ms = append(ms, map[string]any{"idx": i, "id": mid, "h": mh, "p": mop, "plaintext": p.plain, "related": false})
+	}
+	rep["members"] = ms
+	return rep
+}
+
+// upgradeRows runs at every start, before recovery (#347): a row an earlier release stored holds no P this release
+// reads. An open row with no valid P is never approved: pending or approved, it expires; executing, it stays for
+// recovery to settle by its op id, never by running it. An earlier release's rows, final ones included, keep their
+// args only as the audit classes leave them, so no agent text stays in rootd.db (F1.22).
+func (s *server) upgradeRows() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id, state, op, h, plaintext FROM pending WHERE state IN ('pending','approved','executing') OR
+		json_extract(op, '$.floorVersion') IS NULL`)
+	if err != nil {
+		return err
+	}
+	type old struct{ id, state, op string }
+	var olds []old
+	for rows.Next() {
+		var o old
+		var h string
+		var plaintext sql.NullString
+		if err := rows.Scan(&o.id, &o.state, &o.op, &h, &plaintext); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, err := loadP(o.op, h, plaintext, openState(o.state)); err != nil {
+			olds = append(olds, o)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, o := range olds {
+		op := scrubLegacy(o.op)
+		q, args := `UPDATE pending SET op=? WHERE id=?`, []any{op, o.id}
+		if o.state == "pending" || o.state == "approved" {
+			q = `UPDATE pending SET op=?, state='expired', plaintext=NULL WHERE id=?`
+			log.Printf("pending %s: %s by an earlier release, with no P this release reads: expired", o.id, o.state)
+		} else if op == o.op {
+			continue
+		}
+		if _, err := tx.Exec(q, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// scrubLegacy is an earlier release's stored request with its args as the audit classes leave them (§5.2 Plaintext
+// lifetime): each hash-class text as {sha256, len}, each drop-class value gone. Anything else comes back as it is.
+func scrubLegacy(op string) string {
+	var m map[string]json.RawMessage
+	var name string
+	if json.Unmarshal([]byte(op), &m) != nil || json.Unmarshal(m["name"], &name) != nil {
+		return op
+	}
+	o, ok := ops.Lookup(name)
+	args, err := ops.Decode(m["args"])
+	a, isObj := args.(map[string]any)
+	if !ok || err != nil || !isObj {
+		return op
+	}
+	changed := false
+	for _, f := range o.Args {
+		v, has := a[f.Name]
+		_, text := v.(string)
+		switch {
+		case has && f.Audit == ops.Drop:
+			delete(a, f.Name)
+		case has && f.Audit == ops.Hash && text:
+			a[f.Name] = ops.Hashed(v)
+		default:
+			continue
+		}
+		changed = true
+	}
+	if !changed {
+		return op
+	}
+	m["args"], _ = json.Marshal(a)
+	b, _ := json.Marshal(m)
+	return string(b)
 }
 
 // indeterminateMarker is the op marker of task's newest ask with match key key that ended indeterminate, or "".
@@ -167,10 +638,10 @@ func agentboxOutputs(res map[string]any) map[string]any {
 	return out
 }
 
-// finish moves an executing or approved row to its final state, with its reason code and result, and applies the
-// audit classes to P (§5.2 Plaintext lifetime), in one transaction: no crash leaves a final row with its plaintext
-// (#528). An empty reason or a nil result keeps the row's own: recovery from auditd's RESULT knows only the status,
-// and keep stored the rest before that RESULT. A row that is final already keeps its outcome and P.
+// finish moves an executing or approved row to its final state, with its reason code and result, in one transaction;
+// endAsks clears its plaintext in the statement that moves it (§5.2 Plaintext lifetime). An empty reason or a nil
+// result keeps the row's own: recovery from auditd's RESULT knows only the status, and keep stored the rest before that
+// RESULT. A row that is final already keeps its outcome.
 func (s *server) finish(id, state, reason string, result map[string]any) {
 	_, res := outcome(reason, result)
 	const open = `id=? AND state IN ('executing','approved')`
@@ -203,30 +674,15 @@ func outcome(reason string, result map[string]any) (rs, res any) {
 		rs = reason
 	}
 	if result != nil {
-		res = string(canonJSON(result))
+		b, _ := json.Marshal(result)
+		res = string(b)
 	}
 	return rs, res
-}
-
-// finalOp is P as a final row keeps it (§5.2 Plaintext lifetime): its args with the audit classes applied. false: op
-// does not parse as P.
-func finalOp(op string) (string, bool) {
-	var p pendingP
-	if json.Unmarshal([]byte(op), &p) != nil {
-		return "", false
-	}
-	o, ok := ops.Lookup(p.Name)
-	if !ok {
-		return "", false
-	}
-	p.Args = ops.Classify(o.Args, p.Args)
-	return string(canonJSON(p)), true
 }
 
 // querier is a *sql.DB or a *sql.Tx.
 type querier interface {
 	Exec(query string, args ...any) (sql.Result, error)
-	Query(query string, args ...any) (*sql.Rows, error)
 }
 
 // expireAsks ends the asks of task (of every task if "") that are past their window (§5.4 Expiry): pending at or
@@ -241,35 +697,12 @@ func expireAsks(q querier, task string, now int64) error {
 }
 
 // endAsks moves the rows that match where to state, with reason unless it is "", in q, the caller's BEGIN IMMEDIATE.
-// Each keeps its P only as a final row does (§5.2 Plaintext lifetime), from the same UPDATE on.
+// The same statement clears their plaintext (§5.2 Plaintext lifetime): P never changes, and a final row keeps no text,
+// which pending.plaintext's CHECK enforces too.
 func endAsks(q querier, state, reason, where string, args ...any) error {
-	rows, err := q.Query(`SELECT id, op FROM pending WHERE `+where, args...)
-	if err != nil {
-		return err
-	}
-	ended := map[string]string{}
-	for rows.Next() {
-		var id, op string
-		if err := rows.Scan(&id, &op); err != nil {
-			rows.Close()
-			return err
-		}
-		ended[id] = op
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
 	rs, _ := outcome(reason, nil)
-	for id, op := range ended {
-		if f, ok := finalOp(op); ok {
-			op = f
-		}
-		if _, err := q.Exec(`UPDATE pending SET state=?, reason=coalesce(?, reason), op=? WHERE id=?`, state, rs, op, id); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := q.Exec(`UPDATE pending SET state=?, reason=coalesce(?, reason), plaintext=NULL WHERE `+where, append([]any{state, rs}, args...)...)
+	return err
 }
 
 // expireAll is expireAsks over the whole box, in its own transaction: at start and on the refill timer, so
@@ -296,20 +729,4 @@ func (s *server) refusal(id string, d ops.Denial, why string) reply {
 	s.finish(id, "refused", reason, nil)
 	log.Printf("pending %s: refused %s: %s", id, reason, why)
 	return reply{"ok": false, "id": id, "state": "refused", "reason": reason, "error": why}
-}
-
-// canonJSON is v as JSON with every object's keys sorted, numbers as written and no HTML escaping: the bytes H and
-// the match key hash.
-// shortcut: Go's canonical JSON, not RFC 8785 JCS; the laptop recomputes H with JCS once SSHSIG approvals land (#24, #303).
-func canonJSON(v any) []byte {
-	b, _ := json.Marshal(v)
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.UseNumber()
-	var x any
-	d.Decode(&x) // a map: Encode sorts its keys
-	var out bytes.Buffer
-	e := json.NewEncoder(&out)
-	e.SetEscapeHTML(false)
-	e.Encode(x)
-	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
 }

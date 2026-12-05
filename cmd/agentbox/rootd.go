@@ -28,7 +28,7 @@ var AdminSocket = "/run/agentbox-rootd/rootd-admin.sock"
 func cmdRootd(args []string) error {
 	fs := flag.NewFlagSet("rootd", flag.ContinueOnError)
 	cfg := rootd.Config{DB: fw.RootdDB, EgressDir: resolve.EgressDir, AuditDir: auditDir,
-		AuditSocket: "/run/agentbox-audit/rootd.sock", SealCrash: crashHook()}
+		AuditSocket: "/run/agentbox-audit/rootd.sock", SealCrash: crashHook(), Version: version} // P's floorVersion (#347)
 	fs.DurationVar(&cfg.ElementTimeout, "element-timeout", 10*time.Minute, "dst set element timeout (Appendix B: 10m; shorter only for test VMs)")
 	fs.DurationVar(&cfg.RefillInterval, "refill-interval", 5*time.Minute, "timer refill and ntfy_dst refresh (§6.1: 5m)")
 	fs.DurationVar(&cfg.SweepInterval, "sweep-interval", time.Hour, "the Go module caches' nested-subvolume sweep (§4.1: 1h; shorter only for test VMs)")

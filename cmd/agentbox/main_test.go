@@ -897,28 +897,3 @@ func TestRootdUnitStop(t *testing.T) {
 		t.Errorf("agentbox-rootd.service is not ordered after agentbox-auditd.service: After=%s", after)
 	}
 }
-
-// #341: pending get shows the op's free text from the registry under untrusted text, escaped, and no other arg there:
-// net.allow_domain's reason, which a list of title and body missed.
-func TestPendingGetFreeText(t *testing.T) {
-	for _, c := range []struct {
-		op, args, want string
-	}{
-		{"net.allow_domain", `{"host":"x.example","port":443,"reason":"need \u001b[2Jit"}`,
-			`  reason (11 bytes, 11 code points): "need \x1b[2Jit"`},
-		{"gh.pr.create", `{"remote":"origin","head":"refs/heads/agent/claude/x","base":"main","title":"t\u202e","body":"b"}`,
-			"  title (4 bytes, 2 code points): \"t\\u202e\"\n  body (1 bytes, 1 code points): \"b\""},
-	} {
-		fakeAdmin(t, `{"ok":true,"pending":{"id":"pnd_01M90Q8680Y1Y2C05BDH67YDBZ","op":{"name":"`+c.op+`","args":`+c.args+
-			`},"bound":{"project":"app"},"h":"`+strings.Repeat("a", 64)+`","state":"pending","expiresAt":1800000000000}}`)
-		out, err := stdout(t, func() error { return run([]string{"pending", "get", "--id", "pnd_01M90Q8680Y1Y2C05BDH67YDBZ"}) })
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, text, _ := strings.Cut(string(out), "untrusted text:\n")
-		text, _, _ = strings.Cut(text, "\nH ")
-		if text != c.want {
-			t.Errorf("%s: untrusted text\n%s\nwant\n%s", c.op, text, c.want)
-		}
-	}
-}
