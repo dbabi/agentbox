@@ -1,7 +1,8 @@
 // Package policy loads the Cedar policies (ARCHITECTURE.md §5.2, Appendix D): Appendix D's set, embedded in the
 // binary, and the box's custom forbids in control/policy/custom.cedar. Each policy joins the set by its @id, and every
 // one is strictly validated against the schema the op registry generates. rootd and agentboxd load the set the same
-// way, so both compute one policyDigest, the value every approval binds.
+// way, so both compute one policyDigest, the value every approval binds. Authorize decides one request against a set,
+// and fails closed on every error; ResourcesFor builds the request's resources from the registry.
 package policy
 
 import (
@@ -24,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	cedar "github.com/cedar-policy/cedar-go"
+	"github.com/cedar-policy/cedar-go/types"
 	xast "github.com/cedar-policy/cedar-go/x/exp/ast"
 	"github.com/cedar-policy/cedar-go/x/exp/schema"
 	"github.com/cedar-policy/cedar-go/x/exp/schema/validate"
@@ -54,9 +56,12 @@ const (
 var reID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 
 // Set is a loaded policy set: Appendix D and the custom forbids, every policy validated. A Set never changes; a
-// reload loads a new one.
+// reload loads a new one. Authorize may run on it from any number of goroutines.
 type Set struct {
 	ps          *cedar.PolicySet
+	permits     *cedar.PolicySet // ps's permits alone: whether a pass has any permit, which a forbid hides in ps
+	actions     types.EntityMap  // the action entities, each in its group: cedar-go misses a group policy without them
+	v           *validate.Validator
 	digest      string
 	def, custom int
 }
@@ -153,8 +158,46 @@ func Load(custom []byte) (*Set, error) {
 	if err != nil {
 		return nil, &Error{[]string{err.Error()}}
 	}
-	return &Set{ps: ps, digest: d, def: len(def), custom: len(cust)}, nil
+	v, err := validator()
+	if err != nil {
+		return nil, &Error{[]string{err.Error()}}
+	}
+	acts, err := actions()
+	if err != nil {
+		return nil, &Error{[]string{err.Error()}}
+	}
+	permits := cedar.NewPolicySet()
+	for id, pol := range ps.All() {
+		if pol.Effect() == cedar.Permit {
+			permits.Add(id, pol)
+		}
+	}
+	return &Set{ps: ps, permits: permits, actions: acts, v: v, digest: d, def: len(def), custom: len(cust)}, nil
 }
+
+// actions is the action entity of every Cedar op in the registry, its one parent the op's group, and the four groups,
+// each checked against the schema once.
+var actions = sync.OnceValues(func() (types.EntityMap, error) {
+	v, err := validator()
+	if err != nil {
+		return nil, err
+	}
+	m := types.EntityMap{}
+	for _, g := range []ops.Group{ops.GRead, ops.GSafe, ops.GSideEffect, ops.GCoord} {
+		m[uid("Action", string(g))] = types.Entity{UID: uid("Action", string(g)), Parents: types.NewEntityUIDSet()}
+	}
+	for _, o := range ops.Registry {
+		if o.Group != "" {
+			m[uid("Action", o.Name)] = types.Entity{UID: uid("Action", o.Name), Parents: types.NewEntityUIDSet(uid("Action", string(o.Group)))}
+		}
+	}
+	for u, e := range m {
+		if err := v.Entity(e); err != nil {
+			return nil, fmt.Errorf("action entity %s: %v", u, err)
+		}
+	}
+	return m, nil
+})
 
 // text adds a problem for each invalid UTF-8 sequence and each rune outside the custom text's alphabet: no control,
 // format (bidi among them), separator, private-use or unassigned rune can hide in a policy a human reviews.
