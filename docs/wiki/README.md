@@ -89,6 +89,7 @@ No real machine has run agentbox yet.
 | [Release Pipeline](Release-Pipeline.md) | `make release`, the signed tarball, the SHA-256 pin in the seed, and firstboot. | Built |
 | [Architecture](Architecture.md) | The target design: the services, task containers, approvals, network and secrets, the agent bus, memory and audit. | Mostly designed; the OS layer, firewall, audit, rootd skeleton, request checks, task containers and brokers are built |
 | [Git and GitHub](Git-and-GitHub.md) | How agents use git: their repos on the box, GitHub access, approvals, taint and the canary. | Built, not yet run against GitHub itself |
+| [Phone](Phone.md) | Alerts on your phone over Tailscale: `agentbox phone setup`, the check of the Tailscale serve config, and the phone's ntfy token. | Built in part, not yet run on a real tailnet; the approval page is designed |
 | [Security Model](Security-Model.md) | The threat model: what agentbox defends against, trust boundaries, accepted risks, and how to report a vulnerability. | Mostly designed |
 | [Roadmap](Roadmap.md) | The milestones in order, with the state of each. | Milestones 1, 2 and 4 built; milestones 3 and 5 in progress |
 | [Testing and Gates](Testing-and-Gates.md) | Unit tests, fuzz tests, the VM gates (milestones 1-5), power-cut tests, what each gate proves, and the results. | Built |

@@ -1,0 +1,216 @@
+#!/bin/sh
+# Phone path gate (PLAN.md row 9-10; ARCHITECTURE.md §2, §5.4; issue #344) on the local arm64 QEMU VM, none mode,
+# with hack/phone-gate/tailscale standing in for the tailscale CLI: no tailnet, no login, and no keys of anyone's.
+#   hack/phone-gate.sh [install|release|serve ...]   default: install serve
+# install  hack/gate.sh none: the unattended install and the release pipeline, so the ntfy front, ntfy's config and
+#          rootd's serve check arrive the real way.
+# release  installs this checkout as a new release on the running VM with its own install.sh, then runs reconcile,
+#          starts the ntfy front's socket and restarts rootd and agentboxd on it, for iterating on a box install made.
+# serve    #344. With no tailscale CLI the phone path is off and phone setup refuses; with the stand-in's tailscaled up
+#          and an empty serve config it is off too. Setup refuses, writing nothing, with tailscaled down, Tailscale SSH or
+#          the web client on, an operator user, MagicDNS or certificates off, a name outside the grammar, and a serve
+#          entry that isn't agentbox's. A clean setup writes exactly the two entries, points ntfy's base URL at the box,
+#          records it, and phone status says ready; the token and topic it prints are in no journal line, audit record
+#          or file but ntfy's user.db. Through the ntfy front, which only root reaches, the phone token reads its topic
+#          (the one in alerts.topic), can't publish, and gets 403 on every other topic. The front's unit is a dynamic
+#          user with PrivateNetwork=yes, which reaches ntfy's socket and nothing else. Each of 11 tampers (a /x mount, a
+#          Text or Path handler, another target, a third port, Funnel, a Service, an operator, Tailscale SSH, the web
+#          client, a rename) fails os health with one ALERT phone_serve, and ntfy gets one alert for all 11.
+#          --rotate-token gives a new token and the old one stops working; serve reset gives off. After a reboot setup's
+#          state holds: ready, the base URL, the token through the front.
+# PASS/FAIL lines go to .vm/phone-gate.txt, command output to .vm/phone-gate.log; exit 1 on any FAIL. Neither file
+# gets the token: the checks read it on the VM. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
+# Test VMs only (password "x").
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+VM="$ROOT/.vm"
+[ $# -gt 0 ] || set -- install serve
+OUT="$VM/phone-gate.txt" LOG="$VM/phone-gate.log"
+A=/var/lib/agentbox/current/bin/agentbox
+mkdir -p "$VM"
+: > "$OUT"
+! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
+log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
+die() { log "ABORT $*"; exit 1; }
+root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
+bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
+running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
+wait_boot() {
+  end=$(( $(date +%s) + $2 ))
+  while :; do b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && return 0; [ "$(date +%s)" -lt $end ] || return 1; sleep 5; done
+}
+settle() { echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :; }
+up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; settle; }
+# guest: stdin is a check block for the VM, after lib.sh; its PASS/FAIL lines land in OUT, a missing "fails=" is a FAIL
+guest() {
+  { cat hack/phone-gate/lib.sh; cat; } | root >"$VM/guest.out" 2>>"$LOG" || :
+  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
+}
+
+for s; do case $s in
+install)
+  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
+release)
+  up
+  V=0.0.2-dev$(date +%s)
+  R=$(mktemp -d "$VM/rel.XXXXXX")
+  make -s release VERSION="$V" MINISIGN_KEY="$VM/keys/minisign.key" DIST="$R" >/dev/null
+  hack/vm.sh ssh 'rm -rf /tmp/rel && mkdir /tmp/rel && tar -xz -C /tmp/rel' < "$R/agentbox-$V.tgz"
+  rm -rf "$R"
+  # install.sh only enables: run the new reconcile (ntfy's config), start the new socket, restart the daemons on the new binary
+  echo "sh /tmp/rel/install.sh --from-firstboot && $A reconcile && systemctl start agentbox-ntfy-front.socket && systemctl restart agentbox-rootd.service agentboxd.service ntfy.service" |
+    root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
+  log "installed release $V" ;;
+serve)
+  up
+  CHECKED=1
+  # a box an earlier serve run used goes back to no tailscale CLI and no phone record; reconcile rewrites server.yml
+  root >>"$LOG" 2>&1 <<'EOF' || die "could not reset the box for the serve checks"
+set -e
+rm -rf /var/lib/agentbox/test-tailscale /var/lib/agentbox/control/phone.json /etc/systemd/system/agentbox-rootd.service.d/90-phone-gate.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service && /var/lib/agentbox/current/bin/agentbox reconcile
+EOF
+  guest <<'EOF'
+no_health_timer
+check "#344 no tailscale CLI on the box" '[ ! -e /usr/bin/tailscale ] && [ ! -e $TS ]'
+check "  ... phone status says off: no tailscale CLI" '[ "$(state)" = "off " ] && $A phone status | grep -q "no tailscale CLI at /usr/bin/tailscale"'
+check "  ... os health passes it" 'healthy'
+check "  ... phone setup refuses, naming the missing CLI" '! $A phone setup >$G/s.out 2>&1 && grep -q "no tailscale CLI" $G/s.out'
+echo "fails=$fails"
+EOF
+  # the stand-in, in rootd's writable state (its sandbox keeps the rest read-only), and rootd pointed at it
+  hack/vm.sh ssh 'cat > /tmp/ts-standin' < hack/phone-gate/tailscale
+  root >>"$LOG" 2>&1 <<'EOF' || die "could not install the stand-in tailscale CLI"
+set -e
+T=/var/lib/agentbox/test-tailscale B=agentbox.tail1234.ts.net
+install -d -m 0700 $T && install -m 0755 /tmp/ts-standin $T/tailscale
+cat > $T/status.json <<J
+{"Version": "1.92.3", "BackendState": "Running", "Self": {"HostName": "agentbox", "DNSName": "$B.", "Online": true},
+ "CurrentTailnet": {"Name": "gate", "MagicDNSSuffix": "tail1234.ts.net", "MagicDNSEnabled": true}, "CertDomains": ["$B"]}
+J
+printf '{"ControlURL": "https://controlplane.tailscale.com", "RunSSH": false, "RunWebClient": false, "WantRunning": true, "CorpDNS": true}\n' > $T/prefs.json
+echo '{}' > $T/serve.json
+for f in status prefs serve; do cp $T/$f.json $T/$f.ok; done
+mkdir -p /etc/systemd/system/agentbox-rootd.service.d
+printf '[Service]\nEnvironment=AGENTBOX_TEST_TAILSCALE=%s/tailscale\n' $T > /etc/systemd/system/agentbox-rootd.service.d/90-phone-gate.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service
+EOF
+  guest <<'EOF'
+no_health_timer
+check "#344 the stand-in's tailscaled runs, with an empty serve config: off" '[ "$(state)" = "off " ] && $A phone status | grep -q "the serve config is empty"'
+check "  ... rootd logged the start check" 'journalctl -u agentbox-rootd -b -o cat | grep -q "phone: off "'
+cp /etc/ntfy/server.yml $G/server.yml.0
+# refuse NAME WANT: with the change just made, phone setup refuses naming WANT, and writes nothing
+refuse() {
+  want=$2; cp $TS/serve.json $G/serve.0
+  check "#344 setup refuses, writing nothing: $1" '! $A phone setup >$G/s.out 2>&1; cat $G/s.out; err $G/s.out | grep -qF "$want" && [ ! -e $TS/calls ] &&
+    cmp $TS/serve.json $G/serve.0 && [ ! -e $M/control/phone.json ] && cmp /etc/ntfy/server.yml $G/server.yml.0 && ! grep -rqF phone.setup $M/audit'
+  for f in status prefs serve; do cp $TS/$f.ok $TS/$f.json; done; rm -f $TS/down
+}
+touch $TS/down; refuse "tailscaled not running" "tailscaled is not running"
+tsed prefs.json 'm["RunSSH"] = True'; refuse "Tailscale SSH on" "Tailscale SSH is on"
+tsed prefs.json 'm["RunWebClient"] = True'; refuse "the web client on" "web client is on"
+tsed prefs.json 'm["OperatorUser"] = "boxadmin"'; refuse "an operator user" "operator user"
+tsed status.json 'm["CurrentTailnet"]["MagicDNSEnabled"] = False'; refuse "MagicDNS off" "MagicDNS is off"
+tsed status.json 'm["CertDomains"] = []'; refuse "certificates off" "HTTPS certificates are off"
+tsed status.json 'm["Self"]["DNSName"] = "agentbox.example.com."'; refuse "a name outside the grammar" "is not <name>.<tailnet>.ts.net"
+tsed serve.json 'm.update({"TCP": {"10443": {"HTTPS": True}}, "Web": {B + ":10443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:45001"}}}}})'
+refuse "another serve entry" "more than agentbox's own entries"
+NT0=$(systemctl show -P ActiveEnterTimestampMonotonic ntfy)
+check "#344 a clean setup succeeds" '$A phone setup >$G/setup.out 2>&1'
+TOK=$(sed -n 's/^token:  //p' $G/setup.out) TOPIC=$(sed -n 's/^topic:  //p' $G/setup.out)
+check "  ... it prints a token and the box's alert topic, the one in alerts.topic" 'echo "$TOK" | grep -Eqx "tk_[0-9a-z]{29}" && [ "$TOPIC" = "$(cat $M/control/ntfy/alerts.topic)" ] &&
+  grep -qx "server: https://$BOX:8443" $G/setup.out'
+rm -f $G/setup.out # it holds the token, which the file check below must find nowhere
+check "  ... it wrote exactly the two serve entries" '[ "$(cat $TS/calls)" = "serve --bg --yes --https=443 http://127.0.0.1:43100
+serve --bg --yes --https=8443 http://127.0.0.1:43200" ]'
+check "  ... the serve config is exactly approvald on 443 and the ntfy front on 8443" 'serve_exact'
+check "  ... control/phone.json records the box, root-only" '[ "$(cat $M/control/phone.json)" = "{\"box\":\"$BOX\"}" ] && [ "$(stat -c %U:%a $M/control/phone.json)" = root:600 ]'
+check "  ... ntfy's base URL is the box's :8443, and ntfy restarted on it" 'grep -qx "base-url: \"https://$BOX:8443\"" /etc/ntfy/server.yml &&
+  systemctl is-active -q ntfy && [ "$(systemctl show -P ActiveEnterTimestampMonotonic ntfy)" -gt "$NT0" ]'
+check "  ... phone status says ready on the box, and os health passes" '[ "$(state)" = "ready " ] && $A phone status | grep -qF "\"box\":\"$BOX\"" && healthy'
+check "  ... audit holds its INTENT and its RESULT with the box" 'grep -rqF "\"phone.setup\"" $M/audit && grep -rqF "\"box\":\"$BOX\"" $M/audit'
+check "#344 the token and the topic are in no journal line, audit record or file but ntfy's user.db" '[ -n "$TOK" ] && [ -n "$TOPIC" ] &&
+  ! journalctl -b -o cat | grep -qF "$TOK" && ! journalctl -b -o cat -u agentbox-rootd -u agentbox-health -u agentbox-reconcile | grep -qF "$TOPIC" &&
+  ! grep -rqF "$TOPIC" $M/audit && [ -z "$(grep -rlF --devices=skip "$TOK" /etc /var/lib/agentbox /run /var/log /root /home /tmp /var/tmp)" ] &&
+  grep -qF "$TOK" /var/lib/ntfy/user.db && [ "$(phone_token)" = "$TOK" ]'
+NT=$(cat $M/control/ntfy/notify.token)
+curl -s -o /dev/null -m 10 --unix-socket /run/ntfy/ntfy.sock -H "Authorization: Bearer $NT" -d gate-phone-alert "http://localhost/$TOPIC"
+check "#344 through the front, the phone token reads its topic, alerts and all" '[ "$(c -H "Authorization: Bearer $TOK" "$FRONT/$TOPIC/json?poll=1")" = 200 ] &&
+  curl -s -m 10 -H "Authorization: Bearer $TOK" "$FRONT/$TOPIC/json?poll=1" | grep -q gate-phone-alert'
+check "  ... it can't publish there (403)" '[ "$(c -H "Authorization: Bearer $TOK" -d x "$FRONT/$TOPIC")" = 403 ]'
+check "  ... it gets 403 on every other topic: another alert topic, agentbox-gate, other" 'for tp in agentbox-alerts-AAAAAAAAAAAAAAAAAAAAAAAAAA agentbox-gate other; do
+  [ "$(c -H "Authorization: Bearer $TOK" "$FRONT/$tp/json?poll=1")" = 403 ] && [ "$(c -H "Authorization: Bearer $TOK" -d x "$FRONT/$tp")" = 403 ] || exit 1; done'
+check "  ... with no token, its topic gets 403" '[ "$(c "$FRONT/$TOPIC/json?poll=1")" = 403 ]'
+check "#344 the front serves root only: nobody can't connect" '! runuser -u nobody -- curl -s -m 5 -o /dev/null $FRONT/v1/health'
+check "#344 the front's unit: a dynamic user, PrivateNetwork=yes" '[ "$(systemctl show -P DynamicUser agentbox-ntfy-front.service)" = yes ] &&
+  [ "$(systemctl show -P PrivateNetwork agentbox-ntfy-front.service)" = yes ] && systemctl is-active -q agentbox-ntfy-front.service'
+check "  ... it reaches only ntfy's socket: lo alone, no route out, rootd-admin.sock refused, ntfy.sock taken" 'front_ns && echo "front pid $p uid $u gid $g" &&
+  [ "$(nsenter -t $p -n ip -o link | awk "{print \$2}")" = "lo:" ] &&
+  ! as_front python3 -c "import socket; socket.create_connection((\"1.1.1.1\", 443), timeout=3)" &&
+  ! as_front python3 -c "import socket; socket.socket(socket.AF_UNIX).connect(\"/run/agentbox-rootd/rootd-admin.sock\")" &&
+  as_front python3 -c "import socket; socket.socket(socket.AF_UNIX).connect(\"/run/ntfy/ntfy.sock\")"'
+# tamper NAME REASON FILE CODE: the tamper fails os health with one ALERT phone_serve naming REASON; undone, ready.
+# The ALERTs count from a journal cursor taken first: a whole-second --since could take in the one before it.
+TA=$(date +%s)
+tamper() {
+  reason=$2; cur=$(journalctl -u agentbox-rootd -n 1 -o cat --show-cursor | sed -n "s/^-- cursor: //p"); tsed "$3" "$4"
+  check "#344 tamper, $1: os health fails on it" '! healthy && grep -qF "health: phone: the Tailscale serve config failed its check ($reason)" $G/h.err'
+  check "#344   ... phone status says bad ($reason)" '[ "$(state)" = "bad $reason" ]'
+  check "#344   ... one ALERT phone_serve" '[ -n "$cur" ] && [ "$(journalctl -u agentbox-rootd --after-cursor "$cur" -o cat | grep -c "ALERT phone_serve: $reason: ")" = 1 ]'
+  for f in status prefs serve; do cp $G/$f.ready $TS/$f.json; done
+  check "#344   ... undone: ready again" '[ "$(state)" = "ready " ]'
+}
+for f in status prefs serve; do cp $TS/$f.json $G/$f.ready; done
+tamper "a /x mount on 443" mount serve.json 'm["Web"][B + ":443"]["Handlers"]["/x"] = {"Proxy": "http://127.0.0.1:43100"}'
+tamper "a Text handler" handler serve.json 'm["Web"][B + ":443"]["Handlers"]["/"] = {"Text": "hello"}'
+tamper "a Path handler" handler serve.json 'm["Web"][B + ":443"]["Handlers"]["/"] = {"Path": "/srv"}'
+tamper "another target" target serve.json 'm["Web"][B + ":443"]["Handlers"]["/"]["Proxy"] = "http://127.0.0.1:45001"'
+tamper "a third port" port serve.json 'm["TCP"]["10443"] = {"HTTPS": True}; m["Web"][B + ":10443"] = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:45001"}}}'
+tamper "Funnel" funnel serve.json 'm["AllowFunnel"] = {B + ":443": True}'
+tamper "a Service" service serve.json 'm["Services"] = {"svc:gate": {"TCP": {"443": {"HTTPS": True}}}}'
+tamper "an operator" operator prefs.json 'm["OperatorUser"] = "boxadmin"'
+tamper "Tailscale SSH on" ssh prefs.json 'm["RunSSH"] = True'
+tamper "the web client on" webclient prefs.json 'm["RunWebClient"] = True'
+tamper "a rename" renamed status.json 'm["Self"]["DNSName"] = "renamed.tail1234.ts.net."; m["CertDomains"] = ["renamed.tail1234.ts.net"]'
+check "#344 ntfy got one phone alert for the 11 tampers: one an hour" 'for i in $(seq 30); do [ "$(phone_alerts $TA)" -ge 1 ] && break; sleep 1; done; [ "$(phone_alerts $TA)" = 1 ]'
+OLD=$TOK
+check "#344 phone setup --rotate-token gives a new token, and the old one stops working" '$A phone setup --rotate-token >$G/setup2.out 2>&1 &&
+  TOK=$(sed -n "s/^token:  //p" $G/setup2.out) && [ -n "$TOK" ] && [ "$TOK" != "$OLD" ] && [ "$(phone_token)" = "$TOK" ] &&
+  [ "$(c -H "Authorization: Bearer $TOK" "$FRONT/$TOPIC/json?poll=1")" = 200 ] &&
+  case $(c -H "Authorization: Bearer $OLD" "$FRONT/$TOPIC/json?poll=1") in 401|403) ;; *) exit 1 ;; esac'
+check "#344 tailscale serve reset: phone status says off, and os health passes" '$TS/tailscale serve reset && [ "$(state)" = "off " ] && healthy'
+check "  ... setup again: ready, with the token it had" 'T=$(phone_token) && $A phone setup >$G/setup3.out 2>&1 && [ "$(state)" = "ready " ] &&
+  [ "$(sed -n "s/^token:  //p" $G/setup3.out)" = "$T" ]'
+rm -f $G/*.out
+systemctl start agentbox-health.timer
+check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+echo "fails=$fails"
+EOF
+  old=$(bootid)
+  echo 'systemctl reboot' | root >/dev/null 2>&1 || :
+  wait_boot "$old" 900 || die "no SSH after the reboot"
+  settle
+  guest <<'EOF'
+no_health_timer
+TOK=$(phone_token) TOPIC=$(cat $M/control/ntfy/alerts.topic)
+check "after a reboot: #344 phone status says ready on the box" '[ "$(state)" = "ready " ]'
+check "  ... reconcile ran and kept ntfy's base URL on the box" 'systemctl is-active -q agentbox-reconcile.service && grep -qx "base-url: \"https://$BOX:8443\"" /etc/ntfy/server.yml'
+check "  ... the phone token still reads its topic through the front, and still can't publish" '[ -n "$TOK" ] &&
+  [ "$(c -H "Authorization: Bearer $TOK" "$FRONT/$TOPIC/json?poll=1")" = 200 ] && [ "$(c -H "Authorization: Bearer $TOK" -d x "$FRONT/$TOPIC")" = 403 ]'
+check "  ... the front: sockets check passes, and its unit is a dynamic user with PrivateNetwork=yes" '$A sockets check &&
+  [ "$(systemctl show -P DynamicUser agentbox-ntfy-front.service)" = yes ] && [ "$(systemctl show -P PrivateNetwork agentbox-ntfy-front.service)" = yes ]'
+check "  ... os health passes; no unit failed" 'healthy && [ -z "$(systemctl --failed --no-legend --plain)" ]'
+systemctl start agentbox-health.timer
+echo "fails=$fails"
+EOF
+  echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
+  while running; do sleep 2; done ;; # a gate run next on this disk must not find the box still shutting down
+*) die "unknown stage $s (install, release, serve)" ;;
+esac; done
+[ -n "${CHECKED:-}" ] || exit 0
+! grep -q '^[0-9:]* FAIL' "$OUT" || die "phone gate failed; see $OUT and $LOG"
+log "phone gate: all checks passed"

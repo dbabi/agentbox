@@ -79,6 +79,8 @@ const usage = `usage:
   agentbox policy set --file F   (admin: policy.set, F becomes custom.cedar, forbids only; --file /dev/null: Appendix D alone)
   agentbox pending list | get --id ID | approve --id ID | deny --id ID   (admin: the asks waiting for a human)
   agentbox approve [--yes] ID   (admin: show one ask, then approve it)
+  agentbox phone setup [--rotate-token] | status   (admin: the phone path through Tailscale serve; setup prints the phone's ntfy token)
+  agentbox ntfy phone --box B [--rotate-token] | phone-db [--rotate-token]   (phone setup's ntfy step, in the unit rootd starts)
   agentbox why [<CODE> | --errno <E>]   (in a task: recent denials, or fixed guidance; no gate call)
 `
 
@@ -224,6 +226,10 @@ func run(args []string) error {
 		return cmdPending(args[1:])
 	case "approve":
 		return cmdApprove(args[1:])
+	case "phone":
+		return cmdPhone(args[1:])
+	case "ntfy":
+		return cmdNtfy(args[1:])
 	case "why":
 		return cmdWhy(args[1:])
 	case "-h", "--help", "help":

@@ -173,13 +173,14 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   - reboots from kernel panics and emergency shells;
   - a commit deadline, 900 s by default;
   - a 60 s watchdog.
-- The health check is basic today. It checks five things:
+- The health check is basic today. It checks six things:
   - systemd reports `running`;
   - `/boot` is the trial's own boot dir;
   - the booted kernel's modules exist;
   - `/` has at least 2 GiB free;
-  - there is an IPv4 default route.
-- Before those checks, `agentbox-health.service` runs `fwcheck --repair` (milestone 2). Health checks for agentbox services, DNS and Tailscale are designed.
+  - there is an IPv4 default route;
+  - rootd's check of the Tailscale serve config answers and is not `bad` ([Phone](Phone.md)).
+- Before those checks, `agentbox-health.service` runs `fwcheck --repair` (milestone 2). Health checks for agentbox services and DNS are designed.
 - The box keeps the three newest generations at or below the committed one, plus any generation that is booted, committed or pending.
 - Only one `os apply` runs at a time.
   Until `rootd.db` exists, the `os` commands keep their lock and trial records in `/var/lib/agentbox/os/`.
@@ -232,6 +233,7 @@ More: [Release Pipeline](Release-Pipeline.md).
 | `agentbox-keys.service` and its socket | the release | The LLM keys broker, as `agentbox-keys`: one socket per task. It starts at boot, and `agentbox secret set` restarts it. |
 | `agentbox-git.service` and its socket | the release | The git service, as `agentbox-git`: the agents' local repos, one socket per task, and the GitHub writes an admin approved. Its socket starts it at the first task or `remote set`, and `agentbox secret set --name github-token` restarts it. |
 | `ntfy.service` | the Ubuntu `ntfy` package | Notifications, as `_ntfy`, on a Unix socket only. `install.sh` installs the package; reconcile configures and enables it. It starts after rootd, once rootd has filled the firewall sets that ntfy's `fwcheck` compares. A `systemctl restart` of rootd, or a firewall repair, restarts it too. It has no systemd start limit, so many rootd restarts in a row can't leave it failed. It runs in a file-system sandbox. It can write only its own state, which has a 256 MiB limit, and its socket directory. Its `/tmp` and `/var/tmp` are private, in memory. `fwcheck` fails if the unit loses the sandbox. Alerts go to a topic with 26 random characters, which reconcile makes once per box. For phone push, `ntfy.sh` publishes a hash of the topic, so a guessable topic would let anyone see when alerts arrive. |
+| `agentbox-ntfy-front.socket`, `agentbox-ntfy-front.service` | the release | The ntfy front, for the phone: PID 1 listens on `127.0.0.1:43200` once the firewall is up, and the firewall lets only root connect. Each connection starts a relay to ntfy's Unix socket, as a throwaway user with no network of its own. `tailscale serve` sends the box's port 8443 there after `agentbox phone setup`. [Phone](Phone.md) |
 | `agentbox-agent-stub.service` | the release | A stand-in for an agent unit, for the gates. Not enabled. |
 
 Each release unit that runs as a non-root user gets its own `/tmp` and `/var/tmp` in memory, counted against that unit's memory.
@@ -262,7 +264,7 @@ Each service runs as its own Linux user, with only the access it needs.
 | `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Approvals are made on the box until milestone 6. [Git and GitHub](Git-and-GitHub.md) |
 | `agentbox-approvald` | `agentbox-approve` | Serves the phone approval page. Holds no keys. | Designed (milestone 6) |
 | `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Designed (milestone 7) |
-| ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: designed. |
+| ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: you install it; rootd writes and checks its serve config (milestone 6). [Phone](Phone.md) |
 
 - rootd is the only agentbox service that runs as root.
   For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds the task image.
