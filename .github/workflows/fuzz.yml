@@ -20,7 +20,7 @@ permissions:
 # the one commit the nightly fuzzes, so its nights add up toward the 24 h gate while main moves on. A tag that never
 # moves; a pull request changes it once the gate passes there or a fix needs a new commit (TestFuzzWorkflowRef)
 env:
-  FUZZ_REF: m5-rc1
+  FUZZ_REF: m5-rc2
 jobs:
   targets:
     runs-on: ubuntu-26.04
