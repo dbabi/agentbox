@@ -427,7 +427,7 @@ func TestMatchKeyOutcomes(t *testing.T) {
 	d = ask()
 	set(d.ID, "executed", "", `{"remote":"origin","id":99,"url":"https://github.com/acme/app/issues/7"}`)
 	set(twin(d.ID), "indeterminate", "INDETERMINATE", "")
-	if r := again(); r["ok"] != true || r["opId"] != d.ID || fmt.Sprint(r["result"]) != "map[remote:origin]" {
+	if r := again(); r["ok"] != true || r["opId"] != d.ID || jsonOf(r["result"]) != `{"remote":"origin"}` {
 		t.Fatalf("an executed key: %v", r)
 	}
 	// indeterminate: ahead of a failed row, until op.resolve
@@ -667,4 +667,167 @@ func (g *gitRig) denyOfIDNow(id string) bool {
 		}
 	}
 	return false
+}
+
+// status is ask.status{args} in task as claude: its view, checked and re-encoded as the gate relays it, and the reply.
+func (g *gitRig) status(t *testing.T, task string, args map[string]any) (ops.StatusReply, reply) {
+	t.Helper()
+	rep := g.opIn(task, "ask.status", args)
+	if rep["ok"] != true {
+		return ops.StatusReply{}, rep
+	}
+	b, _ := json.Marshal(rep["result"])
+	out, err := ops.CheckStatusReply(b)
+	if err != nil {
+		t.Fatalf("ask.status %v: the view %s fails the gate's check: %v", args, b, err)
+	}
+	var v ops.StatusReply
+	json.Unmarshal(out, &v)
+	return v, rep
+}
+
+// ask.status (§5.3, §5.4 Budget view, #349): rootd answers for the caller's task only, with its budget view, rootd's
+// taint view and its open ids; with id, the row: its state as every read path shows it, its code bare with its what,
+// next, its op's channel and only its agentbox-generated outputs. Every view passes ops.CheckStatusReply. Another
+// task's id and a missing one are one NOT_FOUND_OR_NOT_OWNED, at receipt + 200 ms. No call writes an audit record.
+// auditd down: tainted, and no workspace bound.
+func TestAskStatus(t *testing.T) {
+	g := newGitRig(t)
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=5 WHERE task=?`, g.task)
+	before := g.acts()
+	v, _ := g.status(t, g.task, map[string]any{})
+	if v.Asks != (ops.Asks{Max: 5, Left: 3}) || v.Taint != (ops.Taint{}) || len(v.Open) != 0 || v.Ask != nil {
+		t.Fatalf("a new task's view: %+v", v)
+	}
+	a1, a2, a3 := g.comment(t, g.task, 1), g.comment(t, g.task, 2), g.comment(t, g.task, 3)
+	g.s.db.Exec(`UPDATE pending SET state='executed', plaintext=NULL, result=? WHERE id=?`,
+		`{"remote":"origin","id":99,"url":"https://github.com/acme/app/issues/7#c99"}`, a1.ID)
+	g.s.db.Exec(`UPDATE pending SET state='refused', plaintext=NULL, reason='STALE:taint_moved', next=? WHERE id=?`, a3.ID, a2.ID)
+	v, _ = g.status(t, g.task, map[string]any{"id": a1.ID})
+	want := `{"id":"` + a1.ID + `","op":"gh.pr.comment","state":"executed","channel":"cli","expiresAt":` + fmt.Sprint(*a1.ExpiresAt) + `,"result":{"remote":"origin"}}`
+	if v.Asks != (ops.Asks{Max: 5, Used: 3, Open: 1, Left: 2}) || !slices.Equal(v.Open, []string{a3.ID}) || jsonOf(v.Ask) != want {
+		t.Fatalf("an executed row's view: %+v %+v", v, v.Ask)
+	}
+	if v, _ = g.status(t, g.task, map[string]any{"id": a2.ID}); v.Ask.Code != "STALE" || v.Ask.What != "taint_moved" || v.Ask.Next != a3.ID {
+		t.Fatalf("a re-pended row's view: %+v", v.Ask)
+	}
+	// stale: expired, ASK_EXPIRED, before the timer moves it
+	g.age(t, 16*time.Minute, `id=?`, a3.ID)
+	if v, _ = g.status(t, g.task, map[string]any{"id": a3.ID}); v.Ask.State != "expired" || v.Ask.Code != "ASK_EXPIRED" || len(v.Open) != 0 || v.Asks.Open != 0 {
+		t.Fatalf("a stale row's view: %+v", v)
+	}
+	// another task's row and a missing one: one miss, 200 ms or more after receipt (§5.6 leak rule 3)
+	miss := missFloor
+	missFloor = 200 * time.Millisecond
+	other := g.comment(t, g.startTaskID(t), 9)
+	var bodies, missed []string
+	for _, id := range []string{other.ID, ids.New(ids.Pending), "T42"} {
+		start := time.Now()
+		_, rep := g.status(t, g.task, map[string]any{"id": id})
+		d := denialOf(t, "ask.status", map[string]any{"id": id}, rep)
+		if d.Code != "NOT_FOUND_OR_NOT_OWNED" || time.Since(start) < 200*time.Millisecond {
+			t.Errorf("ask.status of %s: %s after %v", id, d.JSON(), time.Since(start))
+		}
+		missed = append(missed, d.ID)
+		d.ID = ""
+		bodies = append(bodies, string(d.JSON()))
+	}
+	missFloor = miss
+	if bodies[0] != bodies[1] || bodies[1] != bodies[2] {
+		t.Errorf("the misses differ: %q", bodies)
+	}
+	// no audit record, the misses' DENY records included; a miss in a later turn (1 s apart) is no PAD_OVERRUN
+	statusGap = 600 * time.Millisecond // past the 200 ms floor: a turn after the receipt would leave the miss late
+	missFloor = 200 * time.Millisecond
+	start := time.Now()
+	for range 2 {
+		_, rep := g.status(t, g.task, map[string]any{"id": other.ID})
+		missed = append(missed, denialOf(t, "ask.status", map[string]any{"id": other.ID}, rep).ID)
+	}
+	missFloor, statusGap = miss, 0
+	if took := time.Since(start); took < 750*time.Millisecond {
+		t.Fatalf("two misses in a row took %v: no turn between them", took)
+	}
+	if after := g.acts(); after != before || g.denyOfIDNow(missed[0]) || g.denyOfIDNow(missed[4]) || strings.Contains(after, "PAD_OVERRUN") {
+		t.Fatalf("ask.status wrote to the chain: %s", strings.TrimPrefix(after, before))
+	}
+	g.s.tasks.query = func(map[string]any) (*auditReply, error) { return nil, errors.New("auditd down") }
+	if v, _ = g.status(t, g.task, map[string]any{}); v.Taint != (ops.Taint{Tainted: true}) {
+		t.Fatalf("auditd down: %+v", v.Taint)
+	}
+	// a batch row's members, each with its bare code
+	batchRow(t, g, g.task, 2)
+	var bid string
+	g.s.db.QueryRow(`SELECT id FROM pending WHERE task=? AND json_extract(op, '$.name')='ask.batch'`, g.task).Scan(&bid)
+	for i, st := range []string{"executed", "refused"} {
+		g.s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, reason, match_key, batch, batch_idx, expires_at, created_at, kind)
+			SELECT ?, task, agent, '{"name":"repo.push"}', '{}', ?, ?, ?, ?, '', id, ?, expires_at, created_at, 'ask' FROM pending WHERE id=?`,
+			ids.New(ids.Pending), ids.New(ids.Pending), ids.New(ids.Pending), st, []string{"", "BATCH_ABORTED"}[i], i, bid)
+	}
+	if v, _ = g.status(t, g.task, map[string]any{"id": bid}); v.Asks.OpenBatch != 1 || len(v.Ask.Members) != 2 || v.Ask.Members[1].Code != "BATCH_ABORTED" {
+		t.Fatalf("a batch's view: %+v %+v", v.Asks, v.Ask)
+	}
+}
+
+// ask.status's waits (§5.3, #349): waitMs, 0 to 25000, returns early once the row leaves the open states (with no id,
+// once the open list changes); a second wait of the task releases the first; one task's calls start 1 s apart.
+func TestAskStatusWaits(t *testing.T) {
+	g := newGitRig(t)
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
+	for _, w := range []int{-1, 25001} {
+		args := map[string]any{"waitMs": w}
+		if d := denialOf(t, "ask.status", args, g.opIn(g.task, "ask.status", args)); d.Code != "INVALID_ARGS" || d.Subject == nil || d.Subject.Pointer != "/waitMs" {
+			t.Errorf("waitMs %d: %s", w, d.JSON())
+		}
+	}
+	a := g.comment(t, g.task, 1)
+	type res struct {
+		v    ops.StatusReply
+		took time.Duration
+	}
+	wait := func(args map[string]any) chan res {
+		c := make(chan res, 1)
+		go func() { start := time.Now(); v, _ := g.status(t, g.task, args); c <- res{v, time.Since(start)} }()
+		return c
+	}
+	// the row leaves the open states: the wait ends at once, with its new state
+	w1 := wait(map[string]any{"id": a.ID, "waitMs": 20000})
+	time.Sleep(100 * time.Millisecond)
+	g.s.pendingAdmin(request{Op: "pending.deny", ID: a.ID}, "boxadmin:admin")
+	if r := <-w1; r.v.Ask.State != "denied" || r.took > 5*time.Second {
+		t.Fatalf("a wait whose row was denied: %s after %v", r.v.Ask.State, r.took)
+	}
+	// a second wait releases the first, which answers the open row as it is
+	b := g.comment(t, g.task, 2)
+	w2 := wait(map[string]any{"id": b.ID, "waitMs": 20000})
+	time.Sleep(100 * time.Millisecond)
+	w3 := wait(map[string]any{"id": b.ID, "waitMs": 300})
+	if r := <-w2; r.v.Ask.State != "pending" || r.took > 5*time.Second {
+		t.Fatalf("the first of two waits: %s after %v", r.v.Ask.State, r.took)
+	}
+	if r := <-w3; r.took < 250*time.Millisecond {
+		t.Fatalf("the second wait ended after %v, before its 300 ms", r.took)
+	}
+	// with no id: until the open list changes
+	w4 := wait(map[string]any{"waitMs": 20000})
+	time.Sleep(100 * time.Millisecond)
+	g.s.pendingAdmin(request{Op: "pending.deny", ID: b.ID}, "boxadmin:admin")
+	if r := <-w4; len(r.v.Open) != 0 || r.took > 5*time.Second {
+		t.Fatalf("a wait with no id: %v after %v", r.v.Open, r.took)
+	}
+	// 1 s apart: three calls at once start at 0, 1 and 2 s
+	statusGap = time.Second
+	start := time.Now()
+	var c []chan res
+	for range 3 {
+		c = append(c, wait(map[string]any{}))
+	}
+	var took []time.Duration
+	for _, ch := range c {
+		took = append(took, (<-ch).took)
+	}
+	slices.Sort(took)
+	if took[0] > 500*time.Millisecond || took[1] < 900*time.Millisecond || took[2] < 1900*time.Millisecond || time.Since(start) > 4*time.Second {
+		t.Fatalf("three calls at once took %v", took)
+	}
 }

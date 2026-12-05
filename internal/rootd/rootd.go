@@ -428,6 +428,8 @@ type server struct {
 	// the DENY records (§9): denyHour, the resolver's and those of denials that name no live task, ends its groups
 	// hourly; denyTask holds one group per live task until task.stop flushes it (#349). nil: no records (tests).
 	denyHour, denyTask *audit.Coalescer
+	// statusSlots is task -> *statusSlot: each task's ask.status spacing and open wait (#349)
+	statusSlots sync.Map
 
 	agentMu sync.Mutex // one agent.add, agent.remove or budget.set at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error

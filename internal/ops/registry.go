@@ -186,8 +186,8 @@ var Registry = withTemplates(withAskFields([]Op{
 		Resource: host, Args: fields(str("shape"), members("ops")), Bound: []string{"each member's bound inputs", "the member H list"},
 		Sig: SigAlways, Rollback: CovMember, Rootd: true},
 	rd("ask.quote", "Quote what 1 to 8 ops would cost this task before acting. Quote your whole plan once.", host, "", members("ops")),
-	agentboxd(rd("ask.status", "Show this task's asks and taint; with id, that ask's state. waitMs (at most 25000) waits for a change.", host, "",
-		str("id").opt(), num("waitMs").opt())),
+	rd("ask.status", "Show this task's asks and taint; with id, that ask's state. waitMs (at most 25000) waits for a change.", host, "",
+		str("id").opt(), num("waitMs").opt()),
 	func() Op {
 		o := admin("attach.rescan", SigNone, str("name"), flag("ackRestart"))
 		o.Out = fields(num("hits").opt(), list("tasks").opt()) // the token scan's hit count, or the leftover tasks it lifted

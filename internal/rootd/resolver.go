@@ -16,7 +16,7 @@ type resolved struct {
 }
 
 // owned is each op that names an owned item (§5.2 Resolution): the arg that names it, and its kind. A pending row is
-// ask.status's, which agentboxd serves until #349.
+// ask.status's, looked up by the task.
 var owned = map[string][2]string{
 	"repo.push": {"remote", "remote"}, "gh.pr.create": {"remote", "remote"}, "gh.pr.comment": {"remote", "remote"},
 	"gh.issue.comment": {"remote", "remote"}, "gh.issue.read": {"remote", "remote"}, "gh.pr.read": {"remote", "remote"},

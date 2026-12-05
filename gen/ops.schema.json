@@ -1872,6 +1872,7 @@
       ],
       "sig": "none",
       "rollback": "n/a",
+      "rootd": true,
       "resolution": "owned"
     },
     "attach.rescan": {

@@ -7,7 +7,7 @@
 // filter's taint with auditd (§6.2), and task.result ends the task through rootd's task.stop. At start, agentboxd re-registers
 // rootd's live tasks (task.list_live), so a running task survives an agentboxd restart (§2.1).
 //
-// shortcut: no Cedar pass (weeks 9-10) and no agentboxd-executed ops (bus, memory, ask.status: weeks 7-8). Prompts
+// shortcut: no Cedar pass (weeks 9-10) and no agentboxd-executed ops (bus, memory: weeks 7-8). Prompts
 // live in memory, so a task dispatched before an agentboxd restart can't fetch its prompt after it (weeks 7-8 keep them
 // in the bus tables).
 package gate
@@ -420,6 +420,16 @@ func (s *Server) call(t *task, line []byte) []byte {
 			return unavailable("gate.rootd_reply")
 		}
 		return denied(r.ID, dn)
+	}
+	if o.Name == "ask.status" {
+		// rootd's view of the task's asks, relayed only as the in-task check re-encodes it (§5.6 Integrity, #349)
+		out, err := ops.CheckStatusReply(rr.Result)
+		if err != nil {
+			log.Printf("task %s ask.status: rootd's reply fails its check: %v", t.id, err)
+			return unavailable("gate.rootd_reply")
+		}
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": r.ID, "result": json.RawMessage(out)})
+		return b
 	}
 	res := map[string]any{"opId": rr.OpID}
 	if rr.Result != nil {

@@ -49,9 +49,12 @@ const oidA, oidB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb
 func newGitRig(t *testing.T) *gitRig {
 	t.Helper()
 	// the values it found come back after the test, so TestGitReplyFloors sees floor.go's own floors
-	sig, miss, late, gap, retry := sigFloor, missFloor, padLate, reconcileGap, reconcileRetry
+	sig, miss, late, gap, retry, sgap, spoll := sigFloor, missFloor, padLate, reconcileGap, reconcileRetry, statusGap, statusPoll
 	sigFloor, missFloor, padLate, reconcileGap, reconcileRetry = 0, 0, time.Hour, 0, 0 // no reply waits, so none is late
-	t.Cleanup(func() { sigFloor, missFloor, padLate, reconcileGap, reconcileRetry = sig, miss, late, gap, retry })
+	statusGap, statusPoll = 0, 10*time.Millisecond                                     // ask.status calls start at once (#349)
+	t.Cleanup(func() {
+		sigFloor, missFloor, padLate, reconcileGap, reconcileRetry, statusGap, statusPoll = sig, miss, late, gap, retry, sgap, spoll
+	})
 	g := &gitRig{dir: t.TempDir(), node: "R_1", vis: "private", headOID: oidA, repos: map[string][]string{"app": {oidA, oidB}}}
 	g.a = &audit.Server{Dir: g.dir, Seal: plainSeal{g.dir}, ReserveBytes: 1 << 20, Logf: t.Logf}
 	if err := g.a.Start(); err != nil {
@@ -239,7 +242,7 @@ func TestGitPushPendingFlow(t *testing.T) {
 		t.Fatalf("a second approval ran the op again: %v", ap)
 	}
 	// executed: the same push again returns the stored result, with only agentbox's outputs, and makes no ask
-	if r := g.op("repo.push", args); r["ok"] != true || fmt.Sprint(r["result"]) != "map[oid:"+oidA+" remote:origin]" {
+	if r := g.op("repo.push", args); r["ok"] != true || jsonOf(r["result"]) != `{"oid":"`+oidA+`","remote":"origin"}` {
 		t.Fatalf("resubmission after execution: %v", r)
 	}
 	// owner-scoped: another agent's remote and a missing one are one miss; outside the namespace and an OID in no branch
@@ -1175,7 +1178,7 @@ func TestGitRecoveryKeepsOutcome(t *testing.T) {
 	if st != "executed" || !strings.Contains(res.String, `"number":7`) || !strings.Contains(res.String, `"url":"https://github.com/acme/app/pull/7"`) {
 		t.Errorf("after the restart: %s, result %q", st, res.String)
 	}
-	if r := g.op("gh.pr.create", pr); r["ok"] != true || fmt.Sprint(r["result"]) != "map[headOid:"+oidA+" remote:origin]" {
+	if r := g.op("gh.pr.create", pr); r["ok"] != true || jsonOf(r["result"]) != `{"headOid":"`+oidA+`","remote":"origin"}` {
 		t.Errorf("the resubmission after the restart: %v", r)
 	}
 	// failed: a human's approve of the executing row finds the RESULT

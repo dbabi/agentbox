@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"agentbox/internal/budgets"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
 
@@ -249,7 +252,7 @@ func keyOutcome(q rowQuerier, o ops.Op, task, key string, now int64) (open *keyR
 	if r := first(func(r keyRow) bool { return r.state == "executed" }); r != nil {
 		var res map[string]any
 		json.Unmarshal([]byte(r.result), &res)
-		return nil, reply{"ok": true, "opId": r.id, "result": agentboxOutputs(res)}, nil
+		return nil, reply{"ok": true, "opId": r.id, "result": ops.ResultOf(o.Name, res)}, nil // the row view's result (ask.status)
 	}
 	if r := first(func(r keyRow) bool { return r.state == "indeterminate" }); r != nil {
 		return nil, denyBecause(floor(ops.Indeterminate, "", o.Name), "floor.indeterminate", "the match key's row "+r.id+" is indeterminate until op.resolve"), nil
@@ -300,4 +303,167 @@ func (s *server) related(id, task, op string) bool {
 		}
 	}
 	return false
+}
+
+// ask.status (§5.3, §5.4 Budget view, #349): rootd answers for the caller's task only, from rootd.db, and writes no
+// audit record. Its waits read rootd.db every statusPoll; one task's calls start statusGap apart (1 a second, §5.3).
+// Vars, so tests shorten them.
+var statusPoll, statusGap = 250 * time.Millisecond, time.Second
+
+// maxWaitMs is ask.status's longest wait (§5.3).
+const maxWaitMs = 25000
+
+// statusSlot is one task's ask.status calls: when the next may start, and the open wait a new wait releases.
+// shortcut: a task's slot stays in memory until rootd restarts, a few bytes for each task that called ask.status.
+type statusSlot struct {
+	mu      sync.Mutex
+	next    time.Time
+	release chan struct{}
+}
+
+// askStatus is ask.status{id?, waitMs?} for task row, in its turn (statusTurn): the task's budget view, rootd's taint
+// view and its open asks, and with id that row's view, which must be the task's own (one miss, NOT_FOUND_OR_NOT_OWNED
+// at receipt + 200 ms). waitMs (0 to 25000) returns early once the row leaves the open states, or with no id once the
+// open list changes; a second wait of the task releases the first.
+func (s *server) askStatus(row taskRow, args map[string]any) reply {
+	id := str(args, "id")
+	w := num(args, "waitMs")
+	if _, ok := args["waitMs"]; ok && (w < 0 || w > maxWaitMs) {
+		return floorDeny(ops.InvalidArgs, "", "ask.status", ops.Subject{Pointer: "/waitMs"}, "valid")
+	}
+	slot := s.statusSlot(row.task)
+	if id != "" {
+		if rep := s.resolve(&bindCtx{row: row}, "ask.status", args); rep != nil {
+			return rep
+		}
+	}
+	var release chan struct{}
+	if w > 0 {
+		release = make(chan struct{})
+		slot.mu.Lock()
+		if slot.release != nil {
+			close(slot.release)
+		}
+		slot.release = release
+		slot.mu.Unlock()
+		defer func() {
+			slot.mu.Lock()
+			if slot.release == release {
+				slot.release = nil
+			}
+			slot.mu.Unlock()
+		}()
+	}
+	first, err := s.statusOf(row.task, id)
+	view, end := first, time.Now().Add(time.Duration(w)*time.Millisecond)
+	waiting := func(v ops.StatusReply) bool {
+		if v.Ask != nil {
+			return openState(v.Ask.State)
+		}
+		return slices.Equal(v.Open, first.Open)
+	}
+wait:
+	for err == nil && w > 0 && waiting(view) && !s.stopping.Load() {
+		left := time.Until(end)
+		if left <= 0 {
+			break
+		}
+		select {
+		case <-release:
+			break wait
+		case <-time.After(min(statusPoll, left)):
+		}
+		view, err = s.statusOf(row.task, id)
+	}
+	if err != nil {
+		log.Printf("ask.status task %s: %v", row.task, err)
+		return deny(floor(ops.EffectFailed, "", "ask.status"), "floor.db")
+	}
+	tainted, _, terr := s.effectiveTaint(row.task)
+	view.Taint = *taintView(tainted, terr) // auditd down: tainted, as every taint view (§11)
+	return reply{"ok": true, "result": view}
+}
+
+// statusSlot is task's ask.status calls.
+func (s *server) statusSlot(task string) *statusSlot {
+	v, _ := s.statusSlots.LoadOrStore(task, &statusSlot{})
+	return v.(*statusSlot)
+}
+
+// statusTurn waits for live task's next ask.status turn: its calls start statusGap apart, whatever they answer. taskOp
+// waits before it takes the receipt, so a miss still leaves 200 ms after its turn, with no PAD_OVERRUN for the wait.
+func (s *server) statusTurn(task string) {
+	slot := s.statusSlot(task)
+	slot.mu.Lock()
+	now, start := s.clock(), slot.next
+	if now.After(start) {
+		start = now
+	}
+	slot.next = start.Add(statusGap)
+	slot.mu.Unlock()
+	if start.After(now) {
+		s.wait(start.Sub(now))
+	}
+}
+
+// statusOf is task's ask.status view from rootd.db, but for its taint: the budget view and open ids by the one
+// count, and with id the row {id, op, state, code, what, next, channel, expiresAt, result, members}, its state as
+// every read path shows it (effState), its code bare, and its result only the op's own agentbox-generated outputs.
+func (s *server) statusOf(task, id string) (ops.StatusReply, error) {
+	now := time.Now().UnixMilli()
+	a, open, err := asksOf(s.db, task, now)
+	if err != nil {
+		return ops.StatusReply{}, err
+	}
+	if len(open) > maxOpen { // only free rows, which no cap stops, could take it past 3
+		open, a.Open = open[:maxOpen], maxOpen
+		a.OpenBatch = min(a.OpenBatch, a.Open)
+	}
+	r := ops.StatusReply{Asks: a, Open: append([]string{}, open...)}
+	if id == "" {
+		return r, nil
+	}
+	var op, state, reason, result, next string
+	var exp, approved int64
+	if err := s.db.QueryRow(`SELECT coalesce(json_extract(op, '$.name'), ''), state, coalesce(reason, ''), coalesce(result, ''), coalesce(next, ''),
+		expires_at, coalesce(approved_at, 0) FROM pending WHERE id=? AND task=?`, id, task).Scan(&op, &state, &reason, &result, &next, &exp, &approved); err != nil {
+		return r, err
+	}
+	o, _ := ops.Lookup(op)
+	state, reason = effState(state, reason, exp, approved, now)
+	row := &ops.AskRow{ID: id, Op: op, State: state, Channel: o.Channel(), ExpiresAt: exp}
+	row.Code, row.What = ops.RowCode(reason)
+	if ids.Is(ids.Pending, next) {
+		row.Next = next
+	}
+	var out map[string]any
+	if json.Unmarshal([]byte(result), &out) == nil {
+		if res := ops.ResultOf(op, out); res != (ops.AskResult{}) {
+			row.Result = &res
+		}
+	}
+	if op == "ask.batch" {
+		rows, err := s.db.Query(`SELECT id, batch_idx, coalesce(json_extract(op, '$.name'), ''), state, coalesce(reason, ''), expires_at, coalesce(approved_at, 0)
+			FROM pending WHERE batch=? ORDER BY batch_idx`, id)
+		if err != nil {
+			return r, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var m ops.AskMember
+			var reason string
+			var exp, approved int64
+			if err := rows.Scan(&m.ID, &m.Idx, &m.Op, &m.State, &reason, &exp, &approved); err != nil {
+				return r, err
+			}
+			m.State, reason = effState(m.State, reason, exp, approved, now)
+			m.Code, _ = ops.RowCode(reason)
+			row.Members = append(row.Members, m)
+		}
+		if err := rows.Err(); err != nil {
+			return r, err
+		}
+	}
+	r.Ask = row
+	return r, nil
 }

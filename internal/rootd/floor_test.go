@@ -156,7 +156,7 @@ func TestFloorOutcome(t *testing.T) {
 // a missing executor (a read passes the fence), the vendor host before it, the canary before the resolver, the
 // resolver before the binder, the binder before the taint read, the taint read before the outcome. ask.quote and
 // ask.batch leave for their handlers after the args, before the fence; with none in this release, each is
-// FLOOR_NEVER{never_available}, with no P.
+// FLOOR_NEVER{never_available}, with no P. ask.status leaves there for rootd's own handler (#349).
 func TestFloorOrder(t *testing.T) {
 	g := newGitRig(t)
 	push := func(remote, ref string) map[string]any {
@@ -213,6 +213,13 @@ func TestFloorOrder(t *testing.T) {
 		if c := code(op, map[string]any{}); c != "INVALID_ARGS" {
 			t.Errorf("%s with no ops: %s", op, c)
 		}
+	}
+	// ask.status is rootd's own read of the task's asks (#349): it leaves after the args too, and answers when fenced
+	if rep := g.op("ask.status", map[string]any{}); rep["ok"] != true {
+		t.Errorf("ask.status, fenced: %v", rep)
+	}
+	if c := code("ask.status", map[string]any{"waitMs": "1"}); c != "INVALID_ARGS" {
+		t.Errorf("ask.status with a string waitMs: %s", c)
 	}
 	g.s.fenced.Store(false)
 	var asks int

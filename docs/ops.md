@@ -3,7 +3,7 @@
 
 Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9).
 
-Registry digest: `ecc36b0423154043d5d398d421783221fb835fa954381d8d5628b2ea31f419b2`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
+Registry digest: `3ca1537e1f365a475cff35cbc6f437498503f77ca2e902de6e5f3744a047bfc6`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
 
 | Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -23,7 +23,7 @@ Registry digest: `ecc36b0423154043d5d398d421783221fb835fa954381d8d5628b2ea31f419
 | `approver.remove` | admin | n/a |  | name |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `ask.batch` | live | SideEffect | Host | shape, ops (members) |  | always | each member's bound inputs; the member H list | per member |  |  |  | yes |  |  |  |
 | `ask.quote` | read | Read | Host | ops (members) |  | none | n/a | n/a |  |  |  | yes |  |  |  |
-| `ask.status` | read | Read | Host | id?, waitMs? |  | none | n/a | n/a |  |  |  |  |  |  | owned |
+| `ask.status` | read | Read | Host | id?, waitMs? |  | none | n/a | n/a |  |  |  | yes |  |  | owned |
 | `attach.rescan` | admin | n/a |  | name, ackRestart | hits?, tasks? | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `budget.set` | admin | n/a |  | budgets?, task?, asks? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `bus.agents.list` | read | Read | Host |  |  | none | n/a | n/a |  |  |  |  |  |  |  |
