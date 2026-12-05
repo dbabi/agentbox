@@ -179,7 +179,7 @@ func TestPhoneCheckTampers(t *testing.T) {
 
 // fakeTailscale writes a tailscale stand-in into dir: status, serve status and debug prefs print dir's status.json,
 // serve.json and prefs.json (status fails while dir/down exists), and serve --bg --yes --https=P T logs its call and
-// copies serve-P.json over serve.json. It returns the stand-in's path.
+// copies serve-P.json over serve.json, once dir/hold-P is gone. It returns the stand-in's path.
 func fakeTailscale(t *testing.T, dir string) string {
 	t.Helper()
 	p := filepath.Join(dir, "tailscale")
@@ -189,7 +189,8 @@ case "$*" in
 "status --json --peers=false") [ ! -e "$D/down" ] || { echo "failed to connect to local tailscaled" >&2; exit 1; }; cat "$D/status.json" ;;
 "serve status --json") cat "$D/serve.json" ;;
 "debug prefs") cat "$D/prefs.json" ;;
-"serve --bg --yes --https="*) echo "$*" >> "$D/calls"; [ ! -e "$D/fail" ] || exit 1; p=${4#--https=}; [ ! -e "$D/serve-$p.json" ] || cp "$D/serve-$p.json" "$D/serve.json" ;;
+"serve --bg --yes --https="*) echo "$*" >> "$D/calls"; [ ! -e "$D/fail" ] || exit 1; p=${4#--https=}
+  while [ -e "$D/hold-$p" ]; do sleep 0.01; done; [ ! -e "$D/serve-$p.json" ] || cp "$D/serve-$p.json" "$D/serve.json" ;;
 *) echo "unknown: $*" >> "$D/calls"; exit 2 ;;
 esac
 `
@@ -506,6 +507,44 @@ func TestPhoneStatusAlerts(t *testing.T) {
 	os.WriteFile(ntfy.PhonePath, []byte("{"), 0o600)
 	if c := x.s.phoneStatus(); c.State != PhoneBad || c.Reason != "record" {
 		t.Errorf("an unreadable record: %+v", c)
+	}
+}
+
+// #344: a check during a phone setup waits for it. Half done, the serve config holds the 443 entry alone, which would
+// read bad (missing) and raise an ALERT and an ntfy alert for a setup that then succeeds.
+func TestPhoneStatusWaitsForSetup(t *testing.T) {
+	x := newPhoneServer(t)
+	x.write(t, "hold-8443", nil)
+	done := make(chan reply, 1)
+	go func() { done <- x.s.admin(request{Op: "phone.setup"}, peer{}) }()
+	for end := time.Now().Add(10 * time.Second); !strings.Contains(x.calls(), "--https=8443"); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("setup never reached its 8443 write: calls %q", x.calls())
+		}
+	}
+	got := make(chan PhoneCheck, 1)
+	go func() { got <- x.s.phoneStatus() }()
+	var c PhoneCheck
+	select {
+	case c = <-got:
+		t.Errorf("a check during setup did not wait for it: %+v", c)
+	case <-time.After(300 * time.Millisecond):
+	}
+	os.Remove(filepath.Join(x.dir, "hold-8443"))
+	if rep := <-done; rep["ok"] != true {
+		t.Fatalf("setup: %v", rep)
+	}
+	if c.State == "" {
+		c = <-got
+	}
+	if c.State != PhoneReady {
+		t.Errorf("the check after setup: %+v", c)
+	}
+	x.mu.Lock()
+	alerts := x.alerts
+	x.mu.Unlock()
+	if a := x.records("ALERT"); len(a) > 0 || len(alerts) > 0 {
+		t.Errorf("a setup that succeeded raised ALERT records %v and ntfy alerts %q", a, alerts)
 	}
 }
 

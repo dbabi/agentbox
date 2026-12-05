@@ -173,13 +173,14 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   - reboots from kernel panics and emergency shells;
   - a commit deadline, 900 s by default;
   - a 60 s watchdog.
-- The health check is basic today. It checks five things:
+- The health check is basic today. It checks six things:
   - systemd reports `running`;
   - `/boot` is the trial's own boot dir;
   - the booted kernel's modules exist;
   - `/` has at least 2 GiB free;
-  - there is an IPv4 default route.
-- Before those checks, `agentbox-health.service` runs `fwcheck --repair` (milestone 2). Health checks for agentbox services, DNS and Tailscale are designed.
+  - there is an IPv4 default route;
+  - rootd's check of the Tailscale serve config answers and is not `bad` ([Phone](Phone.md)).
+- Before those checks, `agentbox-health.service` runs `fwcheck --repair` (milestone 2). Health checks for agentbox services and DNS are designed.
 - The box keeps the three newest generations at or below the committed one, plus any generation that is booted, committed or pending.
 - Only one `os apply` runs at a time.
   Until `rootd.db` exists, the `os` commands keep their lock and trial records in `/var/lib/agentbox/os/`.

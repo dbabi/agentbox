@@ -45,6 +45,7 @@ You need: the box set up, root on the box, a Tailscale account, and the ntfy app
      ]
    }
    ```
+   A policy file with rules denies everything they don't accept. If you reach the box's sshd over the tailnet too, add port 22 to the rule.
    The box can't read the policy file, so agentbox can't check this step for you.
 
 The box's tailnet name is not a secret.

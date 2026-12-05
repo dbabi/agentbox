@@ -305,7 +305,7 @@ GRUB finds `next_entry`, clears it, and boots the trial. This is the only boot t
 ### Step 4: health check and commit
 
 `agentbox-health.timer` runs `agentbox os health` 1 minute after boot, then every 50 seconds.
-On the trial, it checks five things:
+On the trial, it checks six things:
 
 | Check | Passes when |
 |---|---|
@@ -314,6 +314,7 @@ On the trial, it checks five things:
 | Kernel modules | `/lib/modules/$(uname -r)` exists. |
 | Free space | At least 2 GiB is free on `/`. |
 | Network | There is an IPv4 default route. |
+| Phone path | rootd's check of the Tailscale serve config answers and is not `bad` ([Phone](Phone.md)). With no Tailscale on the box, the phone path is `off` and passes. |
 
 The first run that passes every check commits the trial. In the test gates, that came about a minute after boot.
 The commit does this, in order:
@@ -351,7 +352,7 @@ It sends one ntfy alert, and the next only after the generation is healthy again
 It also regenerates `grub.cfg` if it lists an entry whose kernel or initrd is gone.
 The same holds while a trial built with `os apply --no-reboot` waits for its boot.
 
-These checks are a first version. Before them, `agentbox-health.service` runs `agentbox fwcheck --repair`, which restores an altered firewall table. Checks for agentbox services, DNS and Tailscale are designed, not built.
+These checks are a first version. Before them, `agentbox-health.service` runs `agentbox fwcheck --repair`, which restores an altered firewall table. Checks for agentbox services and DNS are designed, not built.
 
 ### What the new generation carries
 

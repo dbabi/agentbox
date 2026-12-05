@@ -366,16 +366,18 @@ func nonZero(m map[string]any, known string) []string {
 }
 
 // phoneState is the serve check's memory: the last state it logged and the last bad reason it ALERTed, so each new
-// one logs once; setup runs one phone.setup at a time.
+// one logs once; setup runs one phone.setup at a time, and each check waits for a running one.
 type phoneState struct {
 	mu          sync.Mutex
 	last, alert string
-	setup       sync.Mutex
+	setup       sync.RWMutex
 }
 
 // phoneStatus runs the serve check now and reports it: a state change logs one line, and each new bad reason raises
 // one ALERT phone_serve, in the journal and audit, and an ntfy alert, at most one an hour (taskAlert).
 func (s *server) phoneStatus() PhoneCheck {
+	s.phone.setup.RLock() // a setup half done has one serve entry of two: bad, and a false ALERT
+	defer s.phone.setup.RUnlock()
 	rec, err := ntfy.ReadPhone(ntfy.PhonePath)
 	c := phoneCheck(readTailscale(s.tsPath()), rec.Box)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && c.State == PhoneReady {
