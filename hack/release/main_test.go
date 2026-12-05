@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"debug/buildinfo"
 	"debug/elf"
+	"debug/macho"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"agentbox/internal/image"
 	"agentbox/internal/ops"
@@ -24,7 +26,9 @@ import (
 )
 
 // TestBuild builds one release twice: the same bytes both times, root-owned entries with fixed modes, one ELF per
-// architecture carrying the version, and a signature that minisign verifies with the version as trusted comment.
+// architecture carrying the version, and a signature that minisign verifies with the version as trusted comment. The
+// laptop CLI's four archives (#352) hold agentbox alone, a Mach-O or ELF binary of their target, the same bytes both
+// times, each signed with its target in the trusted comment.
 func TestBuild(t *testing.T) {
 	ms, err := exec.LookPath("minisign")
 	if err != nil {
@@ -57,20 +61,49 @@ func TestBuild(t *testing.T) {
 		"GOFIPS140": "latest", "GOWORK": filepath.Join(dir, "go.work")} {
 		t.Setenv(k, v)
 	}
+	clis := map[string][]byte{}
+	for _, target := range cliTargets {
+		if clis[target], err = os.ReadFile(filepath.Join(out, cliArchive("1.2.3-test", target))); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, again, err := build("1.2.3-test", key, out, true); err != nil || !bytes.Equal(sum, again) {
 		t.Fatalf("a second build, with the caller's Go settings changed, differs: %v", err)
+	}
+	for _, target := range cliTargets {
+		if b, err := os.ReadFile(filepath.Join(out, cliArchive("1.2.3-test", target))); err != nil || !bytes.Equal(b, clis[target]) {
+			t.Fatalf("a second build's %s archive differs: %v", target, err)
+		}
 	}
 	// CI builds unsigned and the owner rebuilds and signs: both must give the same bytes, and no signature
 	if _, plain, err := build("1.2.3-test", "", out, false); err != nil || !bytes.Equal(sum, plain) {
 		t.Fatalf("unsigned build: %v, sum %x, want %x", err, plain, sum)
 	}
-	if _, err := os.Stat(tgz + ".minisig"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unsigned build left a signature: %v", err)
+	for _, f := range append([]string{tgz}, cliPaths(out, "1.2.3-test")...) {
+		if _, err := os.Stat(f + ".minisig"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unsigned build left a signature for %s: %v", f, err)
+		}
 	}
 	if _, _, err := build("1.2.3-test", key, out, true); err != nil { // the checks below verify the signed release
 		t.Fatal(err)
 	}
-	if b, err := exec.Command(ms, "-V", "-m", tgz, "-p", pub).CombinedOutput(); err != nil || !bytes.Contains(b, []byte("Trusted comment: agentbox 1.2.3-test")) {
+	// the tarball and the CLI archives for darwin and linux, arm64 and amd64, each with its signature, and nothing else
+	ents, err := os.ReadDir(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dist []string
+	for _, e := range ents {
+		dist = append(dist, e.Name())
+	}
+	wantDist := "agentbox-1.2.3-test.tgz agentbox-1.2.3-test.tgz.minisig"
+	for _, p := range []string{"darwin-amd64", "darwin-arm64", "linux-amd64", "linux-arm64"} {
+		wantDist += " agentbox-cli-1.2.3-test-" + p + ".tar.gz agentbox-cli-1.2.3-test-" + p + ".tar.gz.minisig"
+	}
+	if got := strings.Join(dist, " "); got != wantDist {
+		t.Errorf("%s holds %s, want %s", out, got, wantDist)
+	}
+	if b, err := exec.Command(ms, "-V", "-m", tgz, "-p", pub).CombinedOutput(); err != nil || !bytes.Contains(b, []byte("Trusted comment: agentbox 1.2.3-test\n")) {
 		t.Fatalf("minisign -V: %v\n%s", err, b)
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(data))
@@ -135,6 +168,38 @@ func TestBuild(t *testing.T) {
 	if got := strings.Join(names, " "); got != want {
 		t.Errorf("entries: %s, want %s", got, want)
 	}
+	cpu := map[string]macho.Cpu{"darwin/arm64": macho.CpuArm64, "darwin/amd64": macho.CpuAmd64}
+	for _, target := range cliTargets {
+		a := filepath.Join(out, cliArchive("1.2.3-test", target))
+		if b, err := exec.Command(ms, "-V", "-m", a, "-p", pub).CombinedOutput(); err != nil || !bytes.Contains(b, []byte("Trusted comment: agentbox-cli 1.2.3-test "+target+"\n")) {
+			t.Errorf("minisign -V %s: %v\n%s", a, err, b)
+		}
+		zr, err := gzip.NewReader(bytes.NewReader(clis[target]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := tar.NewReader(zr)
+		h, err := tr.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(tr)
+		if _, err := tr.Next(); err != io.EOF || h.Name != "agentbox" || h.Typeflag != tar.TypeReg || h.Mode != 0o755 || h.Uid != 0 || h.Gid != 0 ||
+			h.Uname != "root" || !h.ModTime.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
+			t.Errorf("%s: want agentbox alone, a root-owned 0755 file at the fixed time: %s %c %o %d:%d %s, then %v", target, h.Name, h.Typeflag, h.Mode,
+				h.Uid, h.Gid, h.ModTime, err)
+		}
+		if goos, arch, _ := strings.Cut(target, "/"); goos == "linux" {
+			if !bytes.Equal(b, content["bin/linux-"+arch+"/agentbox"]) { // the box's own binary
+				t.Errorf("%s: not the tarball's bin/linux-%s/agentbox", target, arch)
+			}
+		} else if f, err := macho.NewFile(bytes.NewReader(b)); err != nil || f.Cpu != cpu[target] || !bytes.Contains(b, []byte("1.2.3-test")) {
+			t.Errorf("%s: want a %v Mach-O binary that carries the version (%v)", target, cpu[target], err)
+		} else if bi, err := buildinfo.Read(bytes.NewReader(b)); err != nil || !strings.Contains(bi.String(), "\nbuild\tCGO_ENABLED=0\n") ||
+			!strings.Contains(bi.String(), "\nbuild\tGOOS=darwin\n") {
+			t.Errorf("%s: want a static darwin build in its build info (%v)", target, err)
+		}
+	}
 	// Release-Pipeline.md's table gives the layout: every entry is a path it names or sits in a dir/ it names, and every
 	// path it names is in the tarball
 	doc, err := os.ReadFile("docs/wiki/Release-Pipeline.md")
@@ -197,6 +262,15 @@ func TestBuild(t *testing.T) {
 	if _, _, err := build("1.2.3-test", key, out, true); err == nil || !strings.Contains(err.Error(), "--max-filesize") {
 		t.Errorf("a release 1 byte over the cap was built: %v", err)
 	}
+}
+
+// cliPaths are the laptop CLI archives a build of version writes to out.
+func cliPaths(out, version string) []string {
+	var p []string
+	for _, target := range cliTargets {
+		p = append(p, filepath.Join(out, cliArchive(version, target)))
+	}
+	return p
 }
 
 // TestInputs: the release takes install.sh, the pre-receive hook and the files in systemd/, sysusers.d/ and tmpfiles.d/

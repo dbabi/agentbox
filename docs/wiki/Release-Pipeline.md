@@ -1,4 +1,4 @@
-The release pipeline packs the `agentbox` binary, its installer and its systemd units into one signed tarball. At first boot, the box downloads that release, checks it, and installs it.
+The release pipeline packs the `agentbox` binary, its installer and its systemd units into one signed tarball. At first boot, the box downloads that release, checks it, and installs it. It also packs the `agentbox` CLI for your laptop, which signs approvals, into one signed archive per platform.
 
 > **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet. It has run only in QEMU virtual machines, never on real hardware.
 
@@ -61,9 +61,13 @@ make release VERSION=0.0.1 MINISIGN_KEY="$HOME/agentbox-keys/minisign.key"
 
 Write `$HOME` in `MINISIGN_KEY=`, not `~`. zsh, the default shell on macOS, does not expand `~` after `=` in a command argument. The build then fails with `release: stat ~/agentbox-keys/minisign.key: no such file or directory`.
 
-First, `make` prints the `go run` line it runs, and minisign asks for the key's password. The output then ends with two lines like these:
+First, `make` prints the `go run` line it runs. minisign asks for the key's password five times, once for each file it signs. The output then ends with lines like these:
 
 ```
+wrote dist/agentbox-cli-0.0.1-darwin-arm64.tar.gz and dist/agentbox-cli-0.0.1-darwin-arm64.tar.gz.minisig
+wrote dist/agentbox-cli-0.0.1-darwin-amd64.tar.gz and dist/agentbox-cli-0.0.1-darwin-amd64.tar.gz.minisig
+wrote dist/agentbox-cli-0.0.1-linux-arm64.tar.gz and dist/agentbox-cli-0.0.1-linux-arm64.tar.gz.minisig
+wrote dist/agentbox-cli-0.0.1-linux-amd64.tar.gz and dist/agentbox-cli-0.0.1-linux-amd64.tar.gz.minisig
 wrote dist/agentbox-0.0.1.tgz and dist/agentbox-0.0.1.tgz.minisig
 seed flags: --release-url https://<host>/<path>/agentbox-0.0.1.tgz --release-sha256 <64 hex digits>
 ```
@@ -76,15 +80,16 @@ seed flags: --release-url https://<host>/<path>/agentbox-0.0.1.tgz --release-sha
 
 What `make release` does:
 
-1. It builds `agentbox` for linux/amd64 and linux/arm64, with the version built in. The binaries are static (`CGO_ENABLED=0`) and target baseline CPUs (`GOAMD64=v1`, `GOARM64=v8.0`).
+1. It builds `agentbox` for linux/amd64, linux/arm64, darwin/amd64 and darwin/arm64, with the version built in. The binaries are static (`CGO_ENABLED=0`) and target baseline CPUs (`GOAMD64=v1`, `GOARM64=v8.0`).
 2. It keeps your own Go settings out of the build, such as `GOFLAGS` and values set with `go env -w`. It still uses the Go version you run.
 3. It takes `install/install.sh`, `git-hooks/pre-receive` and the files in `systemd/`, `sysusers.d/` and `tmpfiles.d/` from git, so only committed files ship. It stops if `git status` shows anything in those paths, even an ignored file. It also stops at a symlink there, or at anything else that is not a regular file.
 4. It packs one tarball. Every entry is a regular file owned by root. The entries are sorted and share one fixed timestamp.
 5. It refuses a tarball over 64 MiB, because firstboot downloads no more than that. At the time of writing, the tarball is about 14 MB.
-6. It signs the tarball with minisign. The signature also covers the trusted comment `agentbox <ver>`.
-7. It prints the seed flags.
+6. It packs the laptop CLI: `agentbox-cli-<ver>-<os>-<arch>.tar.gz` for darwin and linux, arm64 and amd64. Each archive holds `agentbox` alone. The linux ones hold the same binary as the tarball.
+7. It signs the tarball and each archive with minisign. Each signature also covers a trusted comment: `agentbox <ver>` for the tarball, and `agentbox-cli <ver> <os>/<arch>`, which names the archive's platform, for each archive.
+8. It prints the seed flags.
 
-A rebuild with the same `VERSION` replaces both files in `DIST`. Any new commit gives a new hash, even one that changes only docs. Outside the paths in step 3, any uncommitted change also gives a new hash, and so does any new file that git does not ignore. A box that was seeded with the old hash refuses the new file.
+A rebuild with the same `VERSION` replaces all ten files in `DIST`. Any new commit gives a new hash, even one that changes only docs. Outside the paths in step 3, any uncommitted change also gives a new hash, and so does any new file that git does not ignore. A box that was seeded with the old hash refuses the new file.
 
 The tarball holds these entries:
 
@@ -105,7 +110,7 @@ One tarball holds both architectures because the seed has only one release URL. 
 
 ### Reproducible builds
 
-Two builds from clean git checkouts of the same commit, with the same Go version and `VERSION`, give the same tarball, byte for byte. With the same key, the `.minisig` file is identical too. Ed25519 signatures are deterministic, and the trusted comment is fixed.
+Two builds from clean git checkouts of the same commit, with the same Go version and `VERSION`, give the same tarball and the same CLI archives, byte for byte. With the same key, the `.minisig` files are identical too. Ed25519 signatures are deterministic, and the trusted comment is fixed.
 
 Anyone can rebuild a commit and compare the hash with the one a seed pins. Four rules apply:
 
@@ -402,18 +407,18 @@ The owner first makes the build user, once on the machine that signs ([The build
 
 1. Push a tag: `git tag v<ver> && git push origin v<ver>`.
 2. `.github/workflows/release.yml` runs two jobs.
-   - `build` runs the tests and builds `agentbox-<ver>.tgz` with `go run ./hack/release -unsigned`. It records the commit and the Go version in `BUILDINFO` and writes `SHA256SUMS`. Its token can only read the repository.
-   - `publish` runs none of the repository's code. It takes only those three files, checks them against the tag and its commit, adds a GitHub build-provenance attestation, and drafts the release.
+   - `build` runs the tests and builds `agentbox-<ver>.tgz` and the four CLI archives with `go run ./hack/release -unsigned`. It records the commit and the Go version in `BUILDINFO` and writes `SHA256SUMS` of the five archives. Its token can only read the repository.
+   - `publish` runs none of the repository's code. It takes only those seven files, checks them against the tag and its commit, adds a GitHub build-provenance attestation for each archive, and drafts the release.
 
    Only `publish` can write to the repository or get the token that signs the attestation. A step can change the environment of the later steps in its job, so the tested code never shares a job with those permissions. `build` can still hand over a tarball that its tests changed. The rebuild in step 3 catches that.
 3. The owner runs `hack/sign-release.sh v<ver>` from a clone of `main`. It publishes only if every check below passes, and stops before any upload at the first one that fails:
-   - The draft's tarball matches `SHA256SUMS`.
-   - `gh attestation verify` shows the tarball was built by `release.yml` from the tag's commit.
+   - `SHA256SUMS` lists exactly the tarball and the four CLI archives, and the draft's files match it.
+   - `gh attestation verify` shows each of them was built by `release.yml` from the tag's commit.
    - The `ci` and `release` workflows both have a successful push run on that commit. Wait for `ci`, including its BIOS gates, to finish before you sign.
-   - A rebuild of that commit with the same Go version, run with `-unsigned`, is byte-identical to CI's tarball. The script hashes CI's tarball before the rebuild starts. The rebuild is the only place the tagged code runs, and it runs as the build user (below), not as you.
-   - The script then signs CI's tarball with `minisign`. The signature must have the key ID of `keys/release-minisign.pub`, verify with that key and carry the trusted comment `agentbox <ver>`. The key comes from the clone you run the script from, not from the tagged commit.
+   - A rebuild of that commit with the same Go version, run with `-unsigned`, is byte-identical to CI's five archives. The script hashes CI's files before the rebuild starts, and again after it. The rebuild is the only place the tagged code runs, and it runs as the build user (below), not as you.
+   - The script then signs each of CI's archives with `minisign`, which asks for the password each time. Each signature must have the key ID of `keys/release-minisign.pub`, verify with that key and carry its trusted comment: `agentbox <ver>`, or `agentbox-cli <ver> <os>/<arch>`. The key comes from the clone you run the script from, not from the tagged commit.
 
-   Then it uploads `agentbox-<ver>.tgz.minisig` and publishes the release.
+   Then it uploads the five `.minisig` files and publishes the release.
 4. The script prints the seed flags: `--release-url https://github.com/dbabi/agentbox/releases/download/v<ver>/agentbox-<ver>.tgz --release-sha256 <sum>`. Render the seed with an `agentbox` built from the same tag, never from `main`. [The release key](#the-release-key) gives the commands and the reason.
 5. Run the `release-gate` workflow by hand with `gh workflow run release-gate.yml -R dbabi/agentbox`, or wait for its weekly run. It installs the latest release in the amd64 VM, from that release's own tag, as [Testing and Gates](Testing-and-Gates.md) describes.
 
@@ -451,3 +456,21 @@ minisign -Vm agentbox-<ver>.tgz -P RWRAEdEyO7QWbdF1dnHQ3YdfMIDTWPP1KF4ZoQB22/ICP
 Render the seed with an `agentbox` built from the release's tag, not from `main`: in your checkout, run `git checkout v<ver>`, then `go build -o bin/agentbox ./cmd/agentbox`. The seed's firstboot starts the units that the release of its own commit ships. A seed from another commit can name a unit that the release lacks, and firstboot then fails and retries forever. For example, a seed from `main` names `agentbox-keys.service`, which v0.1.0 does not ship.
 
 > **Do not install v0.1.0.** Its firewall has no inbound rules, so anything that listens on the box, SSH included, is open to the network. Its first boot also starts none of the services it installs, so they stay off until the box reboots. Wait for a later release, or build your own.
+
+## The laptop CLI
+
+Releases after v0.1.0 also ship the `agentbox` CLI for your laptop, which runs `agentbox approve` ([Git and GitHub](Git-and-GitHub.md#approve-or-deny)). Use the CLI of your box's release: it signs only operations from the same list of operations as the box.
+
+On a Mac with Apple Silicon, for release `v<ver>`, download it with curl into an empty directory, check it, and unpack it:
+
+```sh
+curl -fsSLO https://github.com/dbabi/agentbox/releases/download/v<ver>/agentbox-cli-<ver>-darwin-arm64.tar.gz
+curl -fsSLO https://github.com/dbabi/agentbox/releases/download/v<ver>/agentbox-cli-<ver>-darwin-arm64.tar.gz.minisig
+minisign -Vm agentbox-cli-<ver>-darwin-arm64.tar.gz -P RWRAEdEyO7QWbdF1dnHQ3YdfMIDTWPP1KF4ZoQB22/ICPAqWLI6Z5e1f
+tar -xzf agentbox-cli-<ver>-darwin-arm64.tar.gz agentbox
+./agentbox version
+```
+
+minisign must print `Trusted comment: agentbox-cli <ver> darwin/arm64`. For an Intel Mac, use `darwin-amd64`, and on Linux `linux-arm64` or `linux-amd64`.
+
+The macOS binary is not notarized by Apple. macOS lets a binary that curl downloaded run, but it blocks one that a browser downloaded, so use curl.
