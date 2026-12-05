@@ -153,8 +153,8 @@ func (s *Server) Control(line []byte) map[string]any {
 		Call, Task, Agent string
 		Chain             []string
 		Canary            string
-		// the gate's trace and skills, Cedar's provenance (§5.2); keys gets the trace too (§6.3), and the proxy and the
-		// broker-stub neither
+		// the gate's trace and skills, Cedar's provenance (§5.2); keys gets the trace too (§6.3), and the proxy and a
+		// broker-stub keep neither (register)
 		Trace        string
 		Skills       []string
 		Request, CLI string
@@ -268,6 +268,10 @@ func (s *Server) cedarGate() bool { return s.Handle == nil && s.Conn == nil }
 // and canary keeps its socket. probed is task.list_live's, for a task rebound after a restart. The gate refuses a
 // chain Cedar can't take: over 6 members, or not ending with the task's own agent, its executor.
 func (s *Server) register(r reg, probed bool) error {
+	if !s.cedarGate() {
+		// the gate's own: a broker keeps neither, from register (rootd sends keys and its stand-in the trace) or a rebind
+		r.Trace, r.Skills = "", nil
+	}
 	id, agent, chain, c := r.Task, r.Agent, r.Chain, r.Canary
 	if !taskRe.MatchString(id) || !agentRe.MatchString(agent) || c != "" && !canary.Valid(c) || r.Trace != "" && !ids.Is(ids.Trace, r.Trace) {
 		return errors.New("bad task, agent, canary or trace")
@@ -621,9 +625,6 @@ func (s *Server) Rebind(list []byte) error {
 		return fmt.Errorf("task.list_live: %s", bytes.TrimSpace(list))
 	}
 	for _, t := range r.Tasks {
-		if !s.cedarGate() {
-			t.Trace, t.Skills = "", nil // the gate's own: a broker registered with neither gets neither back
-		}
 		if err := s.register(t.reg, t.Probed); err != nil {
 			log.Printf("task %s: rebind: %v", t.Task, err)
 		}

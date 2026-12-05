@@ -493,8 +493,9 @@ func TestCedarRebind(t *testing.T) {
 	}
 }
 
-// #348: a broker on gate.Server (the proxy) takes the task.list_live rows' trace and skills, which are the gate's, and
-// keeps neither: rootd's register to it after the rebind, with neither, is the same registration.
+// #348: a broker on gate.Server (the proxy, a broker-stub) takes the task.list_live rows' trace and skills, which are
+// the gate's, and keeps neither: rootd's register to it after the rebind is the same registration, with no trace (the
+// proxy's) or with the task's trace, which rootd sends the keys stand-in as it does keys.
 func TestCedarRebindBroker(t *testing.T) {
 	s, _ := newServer(t, nil, func(s *Server) { s.Conn = func(string, string, net.Conn) {} })
 	s.revoke("T1")
@@ -506,6 +507,9 @@ func TestCedarRebindBroker(t *testing.T) {
 	}
 	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude"]}`)); rep["ok"] != true {
 		t.Fatalf("rootd's register after the rebind: %v", rep)
+	}
+	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude"],"trace":"` + trace + `"}`)); rep["ok"] != true {
+		t.Fatalf("rootd's register with the task's trace after the rebind: %v", rep)
 	}
 	if rep := s.Control([]byte(`{"call":"register","task":"T3","agent":"claude"}`)); strings.Contains(fmt.Sprint(rep["error"]), "chain") {
 		t.Fatalf("a broker checked an attach session's missing chain: %v", rep)
