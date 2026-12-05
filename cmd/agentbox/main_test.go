@@ -566,17 +566,23 @@ func TestAttachExit(t *testing.T) {
 }
 
 // #198: an error or reply rootd sends can carry names a task chose; the CLI prints it with every terminal control
-// escaped, and a JSON reply still decodes to the same value.
+// escaped, and a JSON reply still decodes to the same value. #346: it escapes the runes internal/escape does, so a
+// combining mark can't strike through its neighbor and an invisible letter can't hide.
 func TestPrintable(t *testing.T) {
-	in := "refused: \"a\\x1b[2K\" b\x1b]52;c;ZXZpbA==\x07 c\u202ed\u009b\nline 2\tx é\U000e0001"
-	want := `refused: "a\x1b[2K" b\u001b]52;c;ZXZpbA==\u0007 c\u202ed\u009b` + "\nline 2\tx é" + `\udb40\udc01`
-	if got := printable(in); got != want {
-		t.Fatalf("printable(%q) = %q, want %q", in, got, want)
+	for in, want := range map[string]string{
+		"refused: \"a\\x1b[2K\" b\x1b]52;c;ZXZpbA==\x07 c\u202ed\u009b\nline 2\tx \u00e9\U000e0001": `refused: "a\x1b[2K" b\u001b]52;c;ZXZpbA==\u0007 c\u202ed\u009b` +
+			"\nline 2\tx \u00e9" + `\udb40\udc01`,
+		"s\u0336t \u0489 \u3164\u115f\u1160\uffa0 \u2800 \u2764\ufe0f e\u0301 a\U000e0100 \u034f\u17b4": `s\u0336t \u0489 \u3164\u115f\u1160\uffa0 \u2800 ` +
+			"\u2764" + `\ufe0f e\u0301 a\udb40\udd00 \u034f\u17b4`,
+	} {
+		if got := printable(in); got != want {
+			t.Errorf("printable(%q) = %q, want %q", in, got, want)
+		}
 	}
-	hits := map[string]string{"path": "notes/a\u009b2J\u202eb\U000e0001"}
+	hits := map[string]string{"path": "notes/a\u009b2J\u202eb\U000e0001 s\u0336 \u3164"}
 	line, _ := json.Marshal(hits)
 	var back map[string]string
-	if out := printable(string(line)); strings.ContainsAny(out, "\u009b\u202e\U000e0001") || json.Unmarshal([]byte(out), &back) != nil || back["path"] != hits["path"] {
+	if out := printable(string(line)); strings.ContainsAny(out, "\u009b\u202e\U000e0001\u0336\u3164") || json.Unmarshal([]byte(out), &back) != nil || back["path"] != hits["path"] {
 		t.Fatalf("printable(%s) = %s: decodes to %q", line, out, back)
 	}
 }

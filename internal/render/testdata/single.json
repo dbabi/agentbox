@@ -1,0 +1,593 @@
+[
+ {
+  "name": "repo.push to a public remote",
+  "p": "{\"agent\":\"claude\",\"args\":{\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"ghNodeId\":\"R_kgDOAbc\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"public\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.push\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "repo.push, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "remote: origin",
+    "ref: refs/heads/agent/claude/fix",
+    "oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bound remote: origin",
+    "bound remoteUrl: https://github.com/acme/app",
+    "DELIVERS TO A PUBLIC REMOTE",
+    "bound visibility: public",
+    "bound ghNodeId: R_kgDOAbc",
+    "bound project: app",
+    "bound ref: refs/heads/agent/claude/fix",
+    "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound remoteUrl: https://github.com/acme/app",
+    "DELIVERS TO A PUBLIC REMOTE",
+    "bound visibility: public",
+    "bound ref: refs/heads/agent/claude/fix",
+    "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "gh.pr.create",
+  "p": "{\"agent\":\"claude\",\"args\":{\"base\":\"main\",\"body\":{\"len\":32,\"sha256\":\"8b0735d811b47ea52f489efce1dd3067a310f3f7e8ae1b68a241da82bd745f91\"},\"head\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\",\"title\":{\"len\":14,\"sha256\":\"a4b3aa8b3b8160dc89747b10c4ce9fa617c8310fd038ee25682229c68d40e2b9\"}},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"base\":\"main\",\"bodySha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"gh.pr.create\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "body": "It fixed a crash.\nSee the issue.",
+   "title": "Fix the parser"
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "gh.pr.create, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "remote: origin",
+    "head: refs/heads/agent/claude/fix",
+    "base: main",
+    "bound remote: origin",
+    "bound remoteUrl: https://github.com/acme/app",
+    "bound visibility: private",
+    "bound ghNodeId: R_kgDOAbc",
+    "bound project: app",
+    "bound ref: refs/heads/agent/claude/fix",
+    "bound base: main",
+    "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bound marker: pnd_01JF0000000000000000000001",
+    "bound bodySha256: 3333333333333333333333333333333333333333333333333333333333333333"
+   ],
+   "text": [
+    "untrusted text",
+    "  title (14 bytes, 14 code points)",
+    "    \"Fix the parser\"",
+    "  body (32 bytes, 32 code points)",
+    "    \"It fixed a crash.\"",
+    "    \"See the issue.\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound remoteUrl: https://github.com/acme/app",
+    "bound visibility: private",
+    "bound ref: refs/heads/agent/claude/fix",
+    "bound base: main",
+    "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "gh.pr.comment, related",
+  "p": "{\"agent\":\"claude\",\"args\":{\"body\":{\"len\":16,\"sha256\":\"e950a4335fafbe640f572675e40e11347ff2e7ea5b510acdab1c90cdd5b7d64c\"},\"number\":7,\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"bodySha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"number\":7,\"project\":\"app\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"gh.pr.comment\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "body": "Rebased on main."
+  },
+  "related": true,
+  "doc": {
+   "header": [
+    "gh.pr.comment, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny",
+    "a related gh.pr.comment to remote origin, number 7 was denied earlier in this task"
+   ],
+   "fields": [
+    "remote: origin",
+    "number: 7",
+    "bound remote: origin",
+    "bound remoteUrl: https://github.com/acme/app",
+    "bound visibility: private",
+    "bound ghNodeId: R_kgDOAbc",
+    "bound project: app",
+    "bound number: 7",
+    "bound marker: pnd_01JF0000000000000000000001",
+    "bound bodySha256: 3333333333333333333333333333333333333333333333333333333333333333"
+   ],
+   "text": [
+    "untrusted text",
+    "  body (16 bytes, 16 code points)",
+    "    \"Rebased on main.\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound remoteUrl: https://github.com/acme/app",
+    "bound visibility: private",
+    "bound number: 7"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "gh.issue.comment on an internal remote",
+  "p": "{\"agent\":\"claude\",\"args\":{\"body\":{\"len\":16,\"sha256\":\"e950a4335fafbe640f572675e40e11347ff2e7ea5b510acdab1c90cdd5b7d64c\"},\"number\":12,\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"bodySha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"number\":12,\"project\":\"app\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"internal\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"gh.issue.comment\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "body": "Rebased on main."
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "gh.issue.comment, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "remote: origin",
+    "number: 12",
+    "bound remote: origin",
+    "bound remoteUrl: https://github.com/acme/app",
+    "DELIVERS TO A INTERNAL REMOTE",
+    "bound visibility: internal",
+    "bound ghNodeId: R_kgDOAbc",
+    "bound project: app",
+    "bound number: 12",
+    "bound marker: pnd_01JF0000000000000000000001",
+    "bound bodySha256: 3333333333333333333333333333333333333333333333333333333333333333"
+   ],
+   "text": [
+    "untrusted text",
+    "  body (16 bytes, 16 code points)",
+    "    \"Rebased on main.\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound remoteUrl: https://github.com/acme/app",
+    "DELIVERS TO A INTERNAL REMOTE",
+    "bound visibility: internal",
+    "bound number: 12"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "repo.merge",
+  "p": "{\"agent\":\"claude\",\"args\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"p\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.merge\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "repo.merge, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "p: app",
+    "srcOid: 0123456789abcdef0123456789abcdef01234567",
+    "dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bound project: app",
+    "bound srcOid: 0123456789abcdef0123456789abcdef01234567",
+    "bound dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound project: app",
+    "bound srcOid: 0123456789abcdef0123456789abcdef01234567",
+    "bound dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of the source OID",
+     "want": "01234567"
+    }
+   ]
+  }
+ },
+ {
+  "name": "repo.merge with no main yet",
+  "p": "{\"agent\":\"claude\",\"args\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"p\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"dstOid\":\"\",\"project\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.merge\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "repo.merge, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "p: app",
+    "srcOid: 0123456789abcdef0123456789abcdef01234567",
+    "dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bound project: app",
+    "bound srcOid: 0123456789abcdef0123456789abcdef01234567",
+    "bound dstOid: none"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound project: app",
+    "bound srcOid: 0123456789abcdef0123456789abcdef01234567",
+    "bound dstOid: none"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of the source OID",
+     "want": "01234567"
+    }
+   ]
+  }
+ },
+ {
+  "name": "repo.create",
+  "p": "{\"agent\":\"claude\",\"args\":{\"name\":\"tools\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"agent\":\"claude\",\"project\":\"tools\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.create\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "repo.create, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "name: tools",
+    "bound agent: claude",
+    "bound project: tools"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound agent: claude",
+    "bound project: tools"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "net.allow_domain",
+  "p": "{\"agent\":\"claude\",\"args\":{\"host\":\"registry.npmjs.org\",\"port\":443,\"reason\":\"npm install needs the registry\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"agent\":\"claude\",\"host\":\"registry.npmjs.org\",\"port\":443,\"secrets\":0},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"net.allow_domain\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "net.allow_domain, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "host: registry.npmjs.org",
+    "port: 443",
+    "bound host: registry.npmjs.org",
+    "bound port: 443",
+    "bound agent: claude",
+    "bound secrets: 0"
+   ],
+   "text": [
+    "untrusted text",
+    "  reason (30 bytes, 30 code points)",
+    "    \"npm install needs the registry\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound host: registry.npmjs.org",
+    "bound port: 443",
+    "bound agent: claude",
+    "bound secrets: 0"
+   ],
+   "prompts": [
+    {
+     "label": "Type the host:port to allow",
+     "want": "registry.npmjs.org:443"
+    }
+   ]
+  }
+ },
+ {
+  "name": "net.allow_domain of a deputy host, human-started",
+  "p": "{\"agent\":\"\",\"args\":{\"host\":\"proxy.golang.org\",\"port\":443,\"reason\":\"\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"agent\":\"claude\",\"host\":\"proxy.golang.org\",\"port\":443,\"secrets\":2},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"net.allow_domain\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "net.allow_domain, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "DEPUTY HOST: it fetches from any origin a request names, so data can leave through it, even from a tainted task.",
+    "host: proxy.golang.org",
+    "port: 443",
+    "bound host: proxy.golang.org",
+    "bound port: 443",
+    "bound agent: claude",
+    "bound secrets: 2"
+   ],
+   "text": [
+    "untrusted text",
+    "  reason (0 bytes, 0 code points)",
+    "    \"\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "DEPUTY HOST: it fetches from any origin a request names, so data can leave through it, even from a tainted task.",
+    "bound host: proxy.golang.org",
+    "bound port: 443",
+    "bound agent: claude",
+    "bound secrets: 2"
+   ],
+   "prompts": [
+    {
+     "label": "Type the host:port to allow",
+     "want": "proxy.golang.org:443"
+    },
+    {
+     "label": "Type the number of workspace credentials that work against this host",
+     "want": "2"
+    }
+   ]
+  }
+ },
+ {
+  "name": "file.write",
+  "p": "{\"agent\":\"claude\",\"args\":{\"content\":{\"len\":15,\"sha256\":\"186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a\"},\"path\":\"/srv/web/index.html\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"contentSha256\":\"186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a\",\"path\":\"/srv/web/index.html\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"file.write\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "content": "\u003ch1\u003ehello\u003c/h1\u003e\n"
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "file.write, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "path: /srv/web/index.html",
+    "bound path: /srv/web/index.html",
+    "bound contentSha256: 186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a"
+   ],
+   "text": [
+    "untrusted text",
+    "  content (15 bytes, 15 code points)",
+    "    \"\u003ch1\u003ehello\u003c/h1\u003e\"",
+    "    \"\""
+   ],
+   "footer": [
+    "----------------------------------------"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "workspace.restore, human-started",
+  "p": "{\"agent\":\"\",\"args\":{\"id\":\"snap_01JF0000000000000000000000\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"adds\":1,\"afterTaint\":1,\"agent\":\"claude\",\"changes\":1,\"controlPaths\":0,\"createdBy\":\"task_01JF0000000000000000000000\",\"currentDigest\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"deletes\":1,\"diff\":{\"len\":43,\"sha256\":\"79716002fd55704bc051238111b205bc776c51845c76034207a3192c3e193ba0\"},\"kind\":\"task\",\"preRestore\":\"snap_01JF0000000000000000000001\",\"snapshotTaint\":0,\"treeDigest\":\"7777777777777777777777777777777777777777777777777777777777777777\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"workspace.restore\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "diff": "change src/a.go\nadd src/b.go\ndelete old.txt"
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "workspace.restore, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "id: snap_01JF0000000000000000000000",
+    "bound agent: claude",
+    "bound createdBy: task_01JF0000000000000000000000",
+    "bound kind: task",
+    "bound snapshotTaint: 0",
+    "bound afterTaint: 1",
+    "bound preRestore: snap_01JF0000000000000000000001",
+    "bound treeDigest: 7777777777777777777777777777777777777777777777777777777777777777",
+    "bound currentDigest: 8888888888888888888888888888888888888888888888888888888888888888",
+    "bound controlPaths: 0",
+    "bound deletes: 1",
+    "bound adds: 1",
+    "bound changes: 1"
+   ],
+   "text": [
+    "untrusted text",
+    "  bound diff (43 bytes, 43 code points)",
+    "    \"change src/a.go\"",
+    "    \"add src/b.go\"",
+    "    \"delete old.txt\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "id: snap_01JF0000000000000000000000",
+    "bound afterTaint: 1",
+    "bound controlPaths: 0",
+    "bound deletes: 1"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "approver.add",
+  "p": "{\"agent\":\"\",\"args\":{\"name\":\"alice\",\"sshPub\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"fingerprint\":\"SHA256:tAXFyTXI8xtDaujAEcwJslAYc9/6FKcUkd2Lw0xDhPo\",\"name\":\"alice\",\"sshPub\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"approver.add\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "approver.add, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "name: alice",
+    "sshPub: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop",
+    "bound name: alice",
+    "bound sshPub: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop",
+    "bound fingerprint: SHA256:tAXFyTXI8xtDaujAEcwJslAYc9/6FKcUkd2Lw0xDhPo"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound name: alice",
+    "bound fingerprint: SHA256:tAXFyTXI8xtDaujAEcwJslAYc9/6FKcUkd2Lw0xDhPo"
+   ],
+   "prompts": [
+    {
+     "label": "Type the last 8 characters of the new key's fingerprint",
+     "want": "Lw0xDhPo"
+    }
+   ]
+  }
+ },
+ {
+  "name": "push.policy.set",
+  "p": "{\"agent\":\"\",\"args\":{\"policy\":\"allow\",\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"ghNodeId\":\"R_kgDOAbc\",\"owner\":\"claude\",\"policy\":\"allow\",\"remoteId\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"push.policy.set\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "push.policy.set, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "remote: origin",
+    "ACTIONS: with this policy, agents push agent/** branches here with no signature, and GitHub runs each pushed branch's own workflows. Keep this repo's Actions secrets in environments whose deployment branch rule leaves out agent/**, or turn Actions off.",
+    "policy: allow",
+    "bound remoteId: origin",
+    "bound owner: claude",
+    "bound remoteUrl: https://github.com/acme/app",
+    "bound ghNodeId: R_kgDOAbc",
+    "bound visibility: private",
+    "bound policy: allow"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound remoteId: origin",
+    "bound remoteUrl: https://github.com/acme/app",
+    "bound visibility: private",
+    "ACTIONS: with this policy, agents push agent/** branches here with no signature, and GitHub runs each pushed branch's own workflows. Keep this repo's Actions secrets in environments whose deployment branch rule leaves out agent/**, or turn Actions off.",
+    "bound policy: allow"
+   ],
+   "prompts": [
+    {
+     "label": "Type the remote id",
+     "want": "origin"
+    }
+   ]
+  }
+ },
+ {
+  "name": "passkey.confirm",
+  "p": "{\"agent\":\"\",\"args\":{\"regId\":\"reg_01JF0000000000000000000000\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"aaguid\":\"ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4\",\"coseKeyHash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"createdAt\":1796000000000,\"credIdHash\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"regId\":\"reg_01JF0000000000000000000000\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"passkey.confirm\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "passkey.confirm, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "regId: reg_01JF0000000000000000000000",
+    "bound regId: reg_01JF0000000000000000000000",
+    "bound credIdHash: 9999999999999999999999999999999999999999999999999999999999999999",
+    "bound coseKeyHash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bound createdAt: 1796000000000",
+    "bound aaguid: ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound regId: reg_01JF0000000000000000000000",
+    "bound credIdHash: 9999999999999999999999999999999999999999999999999999999999999999",
+    "bound aaguid: ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ }
+]
