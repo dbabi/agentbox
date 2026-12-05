@@ -22,6 +22,16 @@ func (p plainSeal) Create(seg uint64) error {
 }
 func (plainSeal) Seal(uint64, string) error { return nil }
 
+// auditQ is a taint.get on the real auditd a, as rootd's tasks ask it.
+func auditQ(a *audit.Server) func(map[string]any) (*auditReply, error) {
+	return func(r map[string]any) (*auditReply, error) {
+		b, _ := json.Marshal(r)
+		rb, _ := json.Marshal(a.Handle("rootd", 0, 1, b))
+		var ar auditReply
+		return &ar, json.Unmarshal(rb, &ar)
+	}
+}
+
 // register registers task as live for agent with chain, as task.start does.
 func register(t *testing.T, db *sql.DB, task, agent string, chain ...string) {
 	t.Helper()
@@ -49,16 +59,17 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 	defer db.Close()
 	register(t, db, "T1", "claude", "human:boxadmin", "agent:claude")
 	ran := 0
-	s := &server{db: db, cfg: Config{Effects: map[string]Effect{"file.write": func(string, map[string]any) (map[string]any, error) {
+	s := &server{db: db, cfg: Config{TestWrite: func(string, map[string]any) (map[string]any, error) {
 		ran++
 		return nil, nil
-	}}}, audit: func(r map[string]any) error {
+	}}, audit: func(r map[string]any) error {
 		b, _ := json.Marshal(r)
 		if rep := a.Handle("rootd", 0, 1, b); !rep.OK {
 			return &auditNACK{rep.Code, rep.Detail}
 		}
 		return nil
 	}}
+	s.tasks = &tasks{db: db, query: auditQ(a)}
 	seg := func() string { b, _ := os.ReadFile(filepath.Join(dir, audit.SegName(1))); return string(b) }
 	req := request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x","content":"top secret body"}`)}
 	// code is the denial's code, once it passes the in-task check (§5.6) for the request that got it

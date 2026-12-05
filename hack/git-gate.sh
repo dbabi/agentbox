@@ -2,7 +2,7 @@
 # Git service gate (PLAN.md row 7-8; ARCHITECTURE.md §5.2, §5.3, §6.3; issues #19 and #105, and the git items of
 # PROPOSALS-v5.3 C-G4) on the local arm64 QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git
 # and rootless podman.
-#   hack/git-gate.sh [install|release|checks ...]   default: install checks
+#   hack/git-gate.sh [install|release|checks|floor ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so agentbox-git, its units, the hook
 #          and git arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
@@ -61,6 +61,16 @@
 #          215 ms after the request; the stub was asked for no timeline or events. #342: the approved push's INTENT
 #          holds its pending row's h and bound. Then: the stub's token in no audit record or journal line, the audit
 #          chain, sockets, fwcheck, no failed units.
+# floor    the same stub and box setup as checks, then the floor's own items (#23), with tasks that rootd starts with no
+#          launch (AGENTBOX_TEST_NO_LAUNCH): a clean admin task's repo.create INTENT has the registry's chain and the
+#          taint epochs of its own set; another agent's remote and a missing one give one NOT_FOUND_OR_NOT_OWNED 200 ms
+#          or more after the request; with auditd stopped its repo.create is AUDIT_UNAVAILABLE; a child that a delegation
+#          and task.start make lists its parent's task: and workspace: subjects, and asks tainted once the parent
+#          tainted itself. PLAN-G15: a fake agentboxd, a line client on rootd.sock as uid agentbox, gets bad_request for
+#          a start with a chain, a refusal for a made-up parent or request, then one daemon start, tainted, chain
+#          [agent:gg]; that task's repo.push is NEEDS_SIGNATURE, reason tainted, 2 s or more after the request, with no
+#          INTENT (the task's one INTENT is its start's snapshot) and no push on the stub, and the made-up chain is in no
+#          P or INTENT.
 # Not covered: a real GitHub repo and token: the one request to GitHub itself carries the stub's fake token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -118,7 +128,7 @@ release)
     systemctl restart agentbox-rootd.service agentboxd.service && systemctl start agentbox-git-svc.socket && systemctl restart agentbox-git.service' |
     root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
   log "installed release $V" ;;
-checks)
+checks|floor)
   K="$VM/git-gate"
   rm -rf "$K" && mkdir -p "$K/stub"
   TOKEN=gatetoken-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -135,9 +145,9 @@ checks)
   CHECKED=1
   guest setup
   ! grep -q '^[0-9:]* FAIL' "$OUT" || { journal; die "the box setup failed; see $OUT and $VM/git-gate-journal.txt"; }
-  guest main
+  if [ "$s" = checks ]; then guest main; else guest floor; fi
   journal ;;
-*) die "unknown stage $s (install, release, checks)" ;;
+*) die "unknown stage $s (install, release, checks, floor)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "git gate failed; see $OUT and $LOG"

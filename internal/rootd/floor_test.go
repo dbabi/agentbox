@@ -1,12 +1,21 @@
 package rootd
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"agentbox/internal/audit"
+	"agentbox/internal/git"
 	"agentbox/internal/ids"
+	"agentbox/internal/ops"
 )
 
 // #23: provenance is rootd's own. A rootd.sock line that names a chain is bad_request, for task.op and task.start
@@ -15,7 +24,7 @@ import (
 func TestTaskOpProvenance(t *testing.T) {
 	g := newGitRig(t)
 	ran := 0
-	g.s.cfg.Effects = map[string]Effect{"file.write": func(string, map[string]any) (map[string]any, error) { ran++; return nil, nil }}
+	g.s.cfg.TestWrite = func(string, map[string]any) (map[string]any, error) { ran++; return nil, nil }
 	write := `{"path":"/srv/a/x","content":"c"}`
 	line := func(l string) reply {
 		var rep reply
@@ -69,5 +78,531 @@ func TestTaskOpProvenance(t *testing.T) {
 	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&asks)
 	if ran != 1 || g.chain() != before || len(g.calls) != calls || asks != 0 {
 		t.Fatalf("an op of no live row ran %d effects, wrote to the chain, called agentbox-git %d times or asked %d", ran-1, len(g.calls)-calls, asks)
+	}
+}
+
+// #23: floorOutcome for every op an agent may call, clean and tainted, against each Cedar outcome. Read, Safe and
+// Coordination ops run; every other op asks when tainted, and when clean as its signature rule says: if tainted runs,
+// the push policy asks until one covers the push, and always (and app.deploy's rule, which this release can't
+// evaluate) asks. Cedar's Ask asks with its own cause where the floor would run; its Deny denies.
+func TestFloorOutcome(t *testing.T) {
+	want := map[string]string{} // clean, then tainted
+	for v, names := range map[string][]string{
+		"run run": {"app.logs", "app.restart", "app.start", "app.status", "app.stop", "ask.quote", "ask.status", "bus.agents.list", "bus.inbox.ack",
+			"bus.inbox.read", "bus.lease.acquire", "bus.lease.heartbeat", "bus.lease.release", "bus.message.send", "bus.task.cancel", "bus.task.claim",
+			"bus.task.get", "bus.task.send", "bus.task.update", "disk.usage", "gh.issue.read", "gh.pr.read", "memory.read", "os.generations",
+			"pkg.search", "repo.create", "system.info", "workspace.snapshot"},
+		"run ask:tainted": {"file.write", "memory.forget", "memory.write"},
+		"ask:always ask:tainted": {"app.deploy", "app.remove", "app.rollback", "ask.batch", "gh.issue.comment", "gh.pr.comment", "gh.pr.create",
+			"net.allow_domain", "os.pkg.install", "os.pkg.remove", "os.rollback", "os.unit.disable", "os.unit.enable", "repo.merge",
+			"workbench.add_package", "workspace.restore"},
+		"ask:no_push_policy ask:tainted": {"repo.push"},
+	} {
+		for _, n := range names {
+			want[n] = v
+		}
+	}
+	denied := ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "repo.push", By: "cedar", Rule: "cedar.custom"})
+	got := func(o ops.Op, tainted bool, c cedarOutcome, push bool) string {
+		v, why, d := floorOutcome(o, taskRow{}, tainted, binding{}, c, push)
+		switch {
+		case v == verdictRun && why == "" && d.Code == "":
+			return "run"
+		case v == verdictAsk && why != "" && d.Code == "":
+			return "ask:" + why
+		case v == verdictDeny && why == "" && d.ID == denied.ID:
+			return "deny"
+		}
+		return fmt.Sprintf("%s %q %s", v, why, d.Code)
+	}
+	n := 0
+	for _, o := range ops.Registry {
+		if !o.AgentCallable() {
+			continue
+		}
+		n++
+		w, ok := want[o.Name]
+		if !ok {
+			t.Errorf("%s: no floor outcome in the table", o.Name)
+			continue
+		}
+		clean, tainted, _ := strings.Cut(w, " ")
+		for i, c := range []cedarOutcome{{v: verdictRun}, {v: verdictAsk, cause: "spend"}, {v: verdictDeny, d: denied}} {
+			wc, wt := clean, tainted
+			switch i {
+			case 1:
+				wc, wt = strings.Replace(wc, "run", "ask:spend", 1), strings.Replace(wt, "run", "ask:spend", 1)
+			case 2:
+				wc, wt = "deny", "deny"
+			}
+			if g := got(o, false, c, false); g != wc {
+				t.Errorf("%s clean, Cedar %s: %s, want %s", o.Name, c.v, g, wc)
+			}
+			if g := got(o, true, c, false); g != wt {
+				t.Errorf("%s tainted, Cedar %s: %s, want %s", o.Name, c.v, g, wt)
+			}
+		}
+	}
+	// a standing push policy that covers the push lets a clean task's repo.push run; a tainted one still asks
+	push, _ := ops.Lookup("repo.push")
+	if g, gt := got(push, false, cedarOutcome{v: verdictRun}, true), got(push, true, cedarOutcome{v: verdictRun}, true); g != "run" || gt != "ask:tainted" {
+		t.Errorf("repo.push under a push policy: clean %s, tainted %s", g, gt)
+	}
+	if n != len(want) {
+		t.Errorf("the table names %d ops, the registry has %d agent ops", len(want), n)
+	}
+}
+
+// #23: the floor's order (§5.2). Each request fails two checks and gets the earlier one's code: the quota fence before
+// a missing executor (a read passes the fence), the vendor host before it, the canary before the resolver, the
+// resolver before the binder, the binder before the taint read, the taint read before the outcome. ask.quote and
+// ask.batch leave for their handlers after the args, before the fence; with none in this release, each is
+// FLOOR_NEVER{never_available}, with no P.
+func TestFloorOrder(t *testing.T) {
+	g := newGitRig(t)
+	push := func(remote, ref string) map[string]any {
+		return map[string]any{"remote": remote, "ref": ref, "oid": oidA}
+	}
+	code := func(name string, args map[string]any) string {
+		t.Helper()
+		d := denialOf(t, name, args, g.op(name, args))
+		if d.What != "" {
+			return d.Code + "{" + d.What + "}"
+		}
+		return d.Code
+	}
+	g.s.fenced.Store(true)
+	if c := code("app.start", map[string]any{"app": "a"}); c != "BUSY" {
+		t.Errorf("fenced, no executor: %s", c)
+	}
+	if c := code("disk.usage", map[string]any{}); c != "FLOOR_NEVER{never_available}" {
+		t.Errorf("fenced, a read with no effect: %s", c)
+	}
+	g.s.fenced.Store(false)
+	for args, want := range map[string]string{`{"host":"api.anthropic.com","port":443,"reason":"r"}`: "FLOOR_NEVER{vendor_host}",
+		`{"host":"pypi.org","port":443,"reason":"r"}`: "FLOOR_NEVER{never_available}"} {
+		var a map[string]any
+		json.Unmarshal([]byte(args), &a)
+		if c := code("net.allow_domain", a); c != want {
+			t.Errorf("net.allow_domain %s: %s, want %s", args, c, want)
+		}
+	}
+	if c := code("gh.pr.comment", map[string]any{"remote": "nosuch", "number": 7, "body": "x " + g.c}); c != "EXFIL_CANARY" {
+		t.Errorf("the canary to a missing remote: %s", c)
+	}
+	if c := code("repo.push", push("nosuch", "refs/heads/main")); c != "NOT_FOUND_OR_NOT_OWNED" {
+		t.Errorf("a missing remote, a ref outside the namespace: %s", c)
+	}
+	query := g.s.tasks.query
+	g.s.tasks.query = func(map[string]any) (*auditReply, error) { return nil, errors.New("auditd down") }
+	if c := code("repo.push", push("origin", "refs/heads/main")); c != "REF_OUTSIDE_NAMESPACE" {
+		t.Errorf("a ref outside the namespace, auditd down: %s", c)
+	}
+	if c := code("repo.push", push("origin", "refs/heads/agent/claude/x")); c != "AUDIT_UNAVAILABLE" {
+		t.Errorf("auditd down: %s", c)
+	}
+	g.s.tasks.query = query
+	g.s.fenced.Store(true)
+	for _, op := range []string{"ask.quote", "ask.batch"} {
+		args := map[string]any{"ops": []any{map[string]any{"name": "repo.push", "args": push("origin", "refs/heads/agent/claude/x")}}}
+		if op == "ask.batch" {
+			args["shape"] = "push+pr"
+		}
+		if c := code(op, args); c != "FLOOR_NEVER{never_available}" {
+			t.Errorf("%s, fenced: %s", op, c)
+		}
+		if c := code(op, map[string]any{}); c != "INVALID_ARGS" {
+			t.Errorf("%s with no ops: %s", op, c)
+		}
+	}
+	g.s.fenced.Store(false)
+	var asks int
+	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&asks)
+	if asks != 0 || strings.Contains(g.chain(), `"type":"INTENT"`) {
+		t.Fatalf("a refused op made %d asks or an INTENT: %s", asks, g.chain())
+	}
+}
+
+// #23: if taint.get fails, a read still runs, as a tainted task's (gh.pr.read taints the task in its INTENT anyway),
+// and every other op is AUDIT_UNAVAILABLE with no P and no INTENT.
+func TestFloorAuditUnavailable(t *testing.T) {
+	g := newGitRig(t)
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "gh.read" {
+			return map[string]any{"ok": true, "outputs": map[string]any{"pr": map[string]any{"title": "t"}}}, nil
+		}
+		return g.fakeGit(m)
+	}
+	g.s.tasks.query = func(map[string]any) (*auditReply, error) { return nil, errors.New("auditd down") }
+	if rep := g.op("gh.pr.read", map[string]any{"remote": "origin", "number": 7}); rep["ok"] != true || !strings.Contains(g.chain(), `"name":"gh.pr.read"`) {
+		t.Fatalf("a read with no taint view: %v", rep)
+	}
+	before := g.chain()
+	for name, args := range map[string]map[string]any{"repo.create": {"name": "lib"}, "repo.push": {"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
+		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}} {
+		if d := denialOf(t, name, args, g.op(name, args)); d.Code != "AUDIT_UNAVAILABLE" || d.By != "floor" {
+			t.Errorf("%s with no taint view: %s", name, d.JSON())
+		}
+	}
+	var asks int
+	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&asks)
+	if asks != 0 || g.chain() != before || g.execs() != 0 {
+		t.Fatalf("%d asks, %d execs, chain %s", asks, g.execs(), strings.TrimPrefix(g.chain(), before))
+	}
+}
+
+// #23: an unsigned op's INTENT binds the task's effective taintEpochs. An INTENT auditd NACKs because an epoch moved
+// re-runs the floor once, from a new taint read: a task tainted meanwhile now gets an ask for an op that asks when
+// tainted, and no effect runs; a second NACK in a row is BUSY.
+func TestFloorRunEpochs(t *testing.T) {
+	g := newGitRig(t)
+	ran := 0
+	g.s.cfg.TestWrite = func(string, map[string]any) (map[string]any, error) { ran++; return nil, nil }
+	ack := g.s.audit
+	intent := func(name string) map[string]any {
+		for _, l := range strings.Split(g.chain(), "\n") {
+			if strings.Contains(l, `"type":"INTENT"`) && strings.Contains(l, `"name":"`+name+`"`) {
+				var m struct{ Body map[string]any }
+				json.Unmarshal([]byte(l), &m)
+				return m.Body
+			}
+		}
+		return nil
+	}
+	if rep := g.op("repo.create", map[string]any{"name": "lib"}); rep["ok"] != true {
+		t.Fatalf("repo.create: %v", rep)
+	}
+	if e := intent("repo.create"); e == nil || fmt.Sprint(e["taintEpochs"]) != "map[task:"+g.task+":0]" {
+		t.Fatalf("repo.create's INTENT: %v", e)
+	}
+	// the task is tainted between the taint read and the INTENT, which auditd NACKs: the floor reads again and asks
+	nacked := false
+	g.s.audit = func(r map[string]any) error {
+		if r["type"] == "INTENT" && r["name"] == "file.write" && !nacked {
+			nacked = true
+			if err := ack(map[string]any{"type": "TAINT", "subject": "task:" + g.task, "source": "test"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return ack(r)
+	}
+	args := map[string]any{"path": "/srv/a/x", "content": "c"}
+	d := denialOf(t, "file.write", args, g.op("file.write", args))
+	if d.Code != "NEEDS_SIGNATURE" || d.Reason != "tainted" || ran != 0 || !nacked || intent("file.write") != nil {
+		t.Fatalf("file.write after a NACK: %s, ran %d", d.JSON(), ran)
+	}
+	// two NACKs in a row: BUSY, and nothing ran
+	n := 0
+	g.s.audit = func(r map[string]any) error {
+		if r["type"] == "INTENT" {
+			n++
+			return &auditNACK{audit.CodeStale, "taint_moved"}
+		}
+		return ack(r)
+	}
+	if d := denialOf(t, "repo.create", map[string]any{"name": "lib"}, g.op("repo.create", map[string]any{"name": "lib"})); d.Code != "BUSY" || n != 2 || ran != 0 {
+		t.Fatalf("two NACKs: %s after %d INTENTs", d.JSON(), n)
+	}
+}
+
+// #23: a NEEDS_SIGNATURE reason is only tainted or signed; each ask keeps its fine reason in pending.ask_reason, and as
+// kind ask, and no reply holds it.
+func TestFloorAskReason(t *testing.T) {
+	g := newGitRig(t)
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
+	ask := func(name string, args map[string]any) (ops.Denial, string) {
+		t.Helper()
+		rep := g.op(name, args)
+		d := denialOf(t, name, args, rep)
+		var why, kind string
+		g.s.db.QueryRow(`SELECT coalesce(ask_reason,''), kind FROM pending WHERE id=?`, d.ID).Scan(&why, &kind)
+		if kind != "ask" || why != d.Reason && strings.Contains(fmt.Sprint(rep), why) {
+			t.Errorf("%s: kind %q, and the reply %v holds the fine reason %q", name, kind, rep, why)
+		}
+		return d, why
+	}
+	push := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
+	if d, why := ask("repo.push", push); d.Reason != "signed" || why != "no_push_policy" {
+		t.Errorf("a clean push: %s, ask_reason %q", d.Reason, why)
+	}
+	if d, why := ask("gh.pr.comment", map[string]any{"remote": "origin", "number": 7, "body": "b"}); d.Reason != "signed" || why != "always" {
+		t.Errorf("a clean comment: %s, ask_reason %q", d.Reason, why)
+	}
+	g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + g.task, "source": "test"})
+	if d, why := ask("gh.pr.comment", map[string]any{"remote": "origin", "number": 8, "body": "b"}); d.Reason != "tainted" || why != "tainted" {
+		t.Errorf("a tainted comment: %s, ask_reason %q", d.Reason, why)
+	}
+}
+
+// #23: the one resolver. For each kind, another owner's item and a missing one are one NOT_FOUND_OR_NOT_OWNED, the
+// same bytes apart from the denial id: remotes, projects and snapshots by the task's agent, pending rows by the task.
+// A quote looks up no project: that needs agentbox-git, and can only refuse. Each op it resolves is owned in the
+// registry.
+func TestResolverOneMiss(t *testing.T) {
+	for name := range owned {
+		if o, _ := ops.Lookup(name); o.Resolution != ops.Owned {
+			t.Errorf("the resolver looks up %s's item, which the registry resolves %q", name, o.Resolution)
+		}
+	}
+	g := newGitRig(t)
+	g.s.db.Exec(`INSERT INTO remotes VALUES('theirs','x','other','https://github.com/acme/x','R_2','private',1)`)
+	g.s.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, kind, created_at) VALUES('snap_MINE','workspace:claude#1','claude','agent',1),
+		('snap_THEIRS','workspace:other#2','other','agent',1)`)
+	other, _ := g.startTask(t)
+	g.s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at)
+		VALUES('pnd_MINE',?,'claude','{}','{}','h1','n1','pending','k',2,1), ('pnd_THEIRS',?,'claude','{}','{}','h2','n2','pending','k',2,1)`, g.task, other)
+	c := &bindCtx{row: taskRow{task: g.task, agent: "claude"}}
+	for _, k := range []struct{ op, arg, mine, theirs string }{
+		{"repo.push", "remote", "origin", "theirs"}, {"repo.merge", "p", "app", "other"},
+		{"workspace.restore", "id", "snap_MINE", "snap_THEIRS"}, {"ask.status", "id", "pnd_MINE", "pnd_THEIRS"},
+	} {
+		if rep := g.s.resolve(c, k.op, map[string]any{k.arg: k.mine}); rep != nil {
+			t.Errorf("%s %s: %v", k.op, k.mine, rep)
+		}
+		var got []string
+		for _, id := range []string{k.theirs, "nosuch"} {
+			d, _ := g.s.resolve(c, k.op, map[string]any{k.arg: id})["denial"].(ops.Denial)
+			d.ID = ""
+			got = append(got, string(d.JSON()))
+		}
+		if !strings.Contains(got[0], `"code":"NOT_FOUND_OR_NOT_OWNED"`) || got[0] != got[1] {
+			t.Errorf("%s: another owner's %s gives %s, a missing one %s", k.op, k.arg, got[0], got[1])
+		}
+	}
+	calls := len(g.calls)
+	q := &bindCtx{row: c.row, quote: true}
+	if rep := g.s.resolve(q, "repo.merge", map[string]any{"p": "other"}); rep != nil || len(g.calls) != calls || fmt.Sprint(q.skips) != "[refuse]" {
+		t.Fatalf("a quote's project lookup: %v, %d agentbox-git calls, skips %v", rep, len(g.calls)-calls, q.skips)
+	}
+}
+
+// #23: in quote mode a git binder asks agentbox-git nothing (it reads git/) and reports the skipped check as refuse;
+// the binding still holds the remotes row's inputs.
+func TestBindQuote(t *testing.T) {
+	g := newGitRig(t)
+	c := &bindCtx{row: taskRow{task: g.task, agent: "claude"}, id: ids.New(ids.Pending), quote: true}
+	args := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": strings.Repeat("c", 40)}
+	if rep := g.s.resolve(c, "repo.push", args); rep != nil {
+		t.Fatal(rep)
+	}
+	b, rep := executors["repo.push"].Bind(g.s, c, args)
+	gb, _ := b.bound.(git.Bound)
+	if rep != nil || len(g.calls) != 0 || fmt.Sprint(c.skips) != "[refuse]" || gb.URL != "https://github.com/acme/app" || gb.OID != args["oid"] {
+		t.Fatalf("quote bind: %v, %d agentbox-git calls, skips %v, bound %+v", rep, len(g.calls), c.skips, gb)
+	}
+}
+
+// #23: every op rootd binds and runs has a registry template, so a P for any of them is one a human can read and sign;
+// file.write's test executor too.
+func TestExecutorTemplates(t *testing.T) {
+	for _, name := range append(slices.Sorted(maps.Keys(executors)), "file.write") {
+		if o, ok := ops.Lookup(name); !ok || len(o.Fields) == 0 {
+			t.Errorf("%s has an executor and no registry template", name)
+		}
+	}
+}
+
+// #23: the one reply-floor helper, on a fake clock: NOT_FOUND_OR_NOT_OWNED leaves at receipt + 200 ms, NEEDS_SIGNATURE
+// and every ask.quote and ask.batch reply at receipt + 2 s, anything else at once. A reply more than 5 ms past its
+// floor adds one best-effort PAD_OVERRUN{op, code, ms}; one within 5 ms adds none.
+func TestReplyFloors(t *testing.T) {
+	t0 := time.UnixMilli(1_800_000_000_000)
+	now := t0
+	recs := make(chan map[string]any, 10) // PAD_OVERRUN goes on its own goroutine
+	s := &server{now: func() time.Time { return now }, sleep: func(d time.Duration) { now = now.Add(d) }, audit: func(r map[string]any) error {
+		recs <- r
+		return nil
+	}}
+	pnd := ids.New(ids.Pending)
+	exp, f := int64(1), false
+	sig := reply{"ok": false, "denial": ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: "repo.push", By: "floor", Reason: "signed", Pending: pnd, ExpiresAt: &exp, Notified: &f})}
+	miss := reply{"ok": false, "denial": ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "repo.push", By: "floor"})}
+	never := reply{"ok": false, "denial": floor(ops.FloorNever, "never_available", "ask.quote")}
+	other := reply{"ok": false, "denial": floor(ops.RefOutsideNamespace, "", "repo.push")}
+	for _, c := range []struct {
+		rep   reply
+		op    string
+		took  time.Duration // between receipt and the reply
+		left  time.Duration // when it left
+		overs int
+	}{
+		{miss, "repo.push", 50 * time.Millisecond, missFloor, 0},
+		{sig, "repo.push", time.Second, sigFloor, 0},
+		{never, "ask.quote", 0, sigFloor, 0},
+		{never, "ask.batch", 0, sigFloor, 0},
+		{reply{"ok": true, "opId": "op_1"}, "repo.create", 10 * time.Millisecond, 10 * time.Millisecond, 0},
+		{other, "repo.push", 0, 0, 0},
+		{miss, "repo.push", missFloor + 5*time.Millisecond, missFloor + 5*time.Millisecond, 0}, // 5 ms late is on time
+		{miss, "repo.push", missFloor + 7*time.Millisecond, missFloor + 7*time.Millisecond, 1},
+		{sig, "repo.push", sigFloor + time.Second, sigFloor + time.Second, 1},
+	} {
+		now = t0.Add(c.took)
+		s.hold(c.rep, c.op, t0)
+		var got []map[string]any
+		if c.overs == 1 {
+			select {
+			case r := <-recs:
+				got = append(got, r)
+			case <-time.After(10 * time.Second):
+			}
+		}
+		if now.Sub(t0) != c.left || len(got) != c.overs {
+			t.Errorf("%s %v after %v: left at %v with %d PAD_OVERRUN, want %v and %d", c.op, c.rep["denial"], c.took, now.Sub(t0), len(got), c.left, c.overs)
+			continue
+		}
+		if c.overs == 1 {
+			d := c.rep["denial"].(ops.Denial)
+			if want := fmt.Sprintf("map[code:%s ms:%d op:%s type:PAD_OVERRUN]", d.Code, (c.left - floorOf(d)).Milliseconds(), c.op); fmt.Sprint(got[0]) != want {
+				t.Errorf("PAD_OVERRUN %v, want %s", got[0], want)
+			}
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if len(recs) != 0 {
+		t.Errorf("a reply on time made a PAD_OVERRUN: %v", <-recs)
+	}
+}
+
+func floorOf(d ops.Denial) time.Duration {
+	if d.Code == "NEEDS_SIGNATURE" {
+		return sigFloor
+	}
+	return missFloor
+}
+
+// #23: task_denials keeps each denial rootd returns to a live task (task, id, code, what, op, by), before the reply,
+// but not TASK_ENDED or NEEDS_SIGNATURE. The stop that ends the task deletes its rows, and rootd's start deletes the
+// rows of tasks that ended.
+func TestTaskDenials(t *testing.T) {
+	g := newGitRig(t)
+	rows := func(task string) []string {
+		r, _ := g.s.db.Query(`SELECT id, code, what, op, by FROM task_denials WHERE task=? ORDER BY rowid`, task) // insert order
+		defer r.Close()
+		var out []string
+		for r.Next() {
+			var id, code, what, op, by string
+			r.Scan(&id, &code, &what, &op, &by)
+			out = append(out, strings.Join([]string{id, code, what, op, by}, " "))
+		}
+		return out
+	}
+	outside := map[string]any{"remote": "origin", "ref": "refs/heads/main", "oid": oidA}
+	d1 := denialOf(t, "repo.push", outside, g.op("repo.push", outside))
+	never := map[string]any{"host": "api.openai.com", "port": 443, "reason": "r"}
+	d2 := denialOf(t, "net.allow_domain", never, g.op("net.allow_domain", never))
+	denialOf(t, "repo.push", map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
+		g.op("repo.push", map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA})) // NEEDS_SIGNATURE
+	g.s.taskOp(request{Op: "task.op", Name: "repo.push", Task: g.task, Agent: "codex", Args: json.RawMessage(`{}`)}) // TASK_ENDED
+	want := []string{d1.ID + " REF_OUTSIDE_NAMESPACE  repo.push floor", d2.ID + " FLOOR_NEVER vendor_host net.allow_domain floor"}
+	if got := rows(g.task); !slices.Equal(got, want) {
+		t.Fatalf("task_denials %q, want %q", got, want)
+	}
+	other, _ := g.startTask(t)
+	g.s.taskOp(request{Op: "task.op", Name: "repo.push", Task: other, Agent: "claude", Args: json.RawMessage(`{"remote":"origin","ref":"refs/heads/main","oid":"` + oidA + `"}`)})
+	if _, err := g.s.tasks.end(g.task, "claude", "completed", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(g.task); len(got) != 0 || len(rows(other)) != 1 {
+		t.Fatalf("after the stop: %q, the other task's %q", got, rows(other))
+	}
+	// a row of a task that ended, which no stop deleted, goes at rootd's start
+	g.s.db.Exec(`INSERT INTO task_denials VALUES(?, 'dn_LEFT', 'BUSY', '', 'repo.push', 'floor', 1)`, g.task)
+	g.s.tasks.audit = g.s.audit // the outbox drain resume starts
+	g.s.tasks.resume()
+	if got := rows(g.task); len(got) != 0 || len(rows(other)) != 1 {
+		t.Fatalf("after the start: %q, the live task's %q", got, rows(other))
+	}
+}
+
+// #23: a rootd.db from before #23 gets pending's kind, ask_reason and next with ALTER TABLE at open, and task_denials;
+// an old row is kind ask and keeps its values.
+func TestPendingMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rootd.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agent TEXT NOT NULL, op TEXT NOT NULL CHECK(json_valid(op)),
+		bound TEXT NOT NULL CHECK(json_valid(bound)), h TEXT UNIQUE NOT NULL, nonce TEXT UNIQUE NOT NULL,
+		state TEXT NOT NULL CHECK(state IN ('pending','approved','executing','executed','refused','failed','indeterminate','denied','expired')),
+		signer TEXT, reason TEXT, result TEXT CHECK(result IS NULL OR json_valid(result)), match_key TEXT NOT NULL,
+		batch TEXT, batch_idx INTEGER, expires_at INTEGER NOT NULL, approved_at INTEGER, created_at INTEGER NOT NULL,
+		CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
+		INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at)
+		VALUES('pnd_OLD','task_T','claude','{}','{}','h','n','executed','k',2,1)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if db, err = OpenDB(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var kind, state string
+	var why, next sql.NullString
+	if err := db.QueryRow(`SELECT kind, ask_reason, next, state FROM pending WHERE id='pnd_OLD'`).Scan(&kind, &why, &next, &state); err != nil ||
+		kind != "ask" || why.Valid || next.Valid || state != "executed" {
+		t.Fatalf("the old row: %v %q %v %v %q", err, kind, why, next, state)
+	}
+	if _, err := db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind)
+		VALUES('pnd_BAD','task_T','claude','{}','{}','h2','n2','pending','k',2,1,'other')`); err == nil {
+		t.Fatal("a kind outside ask, free and run went in")
+	}
+	if _, err := db.Exec(`INSERT INTO task_denials VALUES('task_T', 'dn_1', 'BUSY', '', 'repo.push', 'floor', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	db2, err := OpenDB(path) // a second open finds every column there
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	if err := db2.QueryRow(`SELECT kind FROM pending WHERE id='pnd_OLD'`).Scan(&kind); err != nil || kind != "ask" {
+		t.Fatalf("the old row after a second open: %v %q", err, kind)
+	}
+}
+
+// #23: execute takes the row's executor: Recheck, then Effect. A Cedar Ask on repo.create (#348) makes a P whose effect
+// is agentbox-git's repo.create, never its exec; a test file.write P's effect runs in rootd. A repo.create row whose
+// INTENT has no RESULT is settled by looking for the repo, never by creating it again.
+func TestExecutorRows(t *testing.T) {
+	g := newGitRig(t)
+	ran := 0
+	g.s.cfg.TestWrite = func(string, map[string]any) (map[string]any, error) { ran++; return nil, nil }
+	row := func(name string, args, bound map[string]any) string {
+		id := ids.New(ids.Pending)
+		p := pendingP{Name: name, Args: args, Agent: "claude", Task: g.task, Chain: []string{"human:boxadmin", "agent:claude"}, TaintEpochs: map[string]int64{}}
+		if _, err := g.s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, ask_reason)
+			VALUES(?,?,?,?,?,?,?,'pending','k',?,?,'ask','spend')`, id, g.task, "claude", string(canonJSON(p)), string(canonJSON(bound)), sha("h"+id), "n"+id, // h: 64 hex, as an INTENT carries it (#342)
+			time.Now().Add(time.Hour).UnixMilli(), time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	calls := func(call string) (n int) {
+		for _, c := range g.calls {
+			if c["call"] == call {
+				n++
+			}
+		}
+		return n
+	}
+	id := row("repo.create", map[string]any{"name": "lib"}, map[string]any{"agent": "claude", "project": "lib"})
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executed" || calls("repo.create") != 1 || calls("exec") != 0 {
+		t.Fatalf("an approved repo.create: %v; %d repo.create, %d exec", ap, calls("repo.create"), calls("exec"))
+	}
+	id = row("file.write", map[string]any{"path": "/srv/a/x", "content": "c"}, map[string]any{"path": "/srv/a/x", "contentSha256": sha("c")})
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executed" || ran != 1 || calls("exec") != 0 {
+		t.Fatalf("an approved file.write: %v, ran %d", ap, ran)
+	}
+	// INTENT, then a crash before RESULT: reconcile finds the repo agentbox-git has
+	id = row("repo.create", map[string]any{"name": "app"}, map[string]any{"agent": "claude", "project": "app"})
+	g.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, id)
+	if err := g.s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "repo.create", "origin": "gate", "args": map[string]any{"name": "app"},
+		"agent": "claude", "task": g.task, "chain": []string{}, "taintEpochs": map[string]int64{}}); err != nil {
+		t.Fatal(err)
+	}
+	before := calls("repo.create")
+	if rep := g.s.reconcileRow(id); rep["state"] != "executed" || calls("repo.create") != before {
+		t.Fatalf("reconcile of a repo.create: %v, %d creates", rep, calls("repo.create")-before)
 	}
 }

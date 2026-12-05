@@ -15,8 +15,11 @@ import (
 )
 
 // gitSchema is rootd.db's part of the git ops (Appendix E): remotes, which only the admin op remote.set writes;
-// pending and used_nonces, the stored P that each remote write and merge waits in for a human (§5.2); and
-// task_canaries, each live task's canary (#105).
+// pending and used_nonces, the stored P that each ask waits in for a human (§5.2); task_canaries, each live task's
+// canary (#105); and task_denials, the id of each denial rootd returned to a live task, for its witness check (§5.6).
+// A pending row's kind is ask (counted against the task's ask budget), free (a re-offer or re-pend, which is not) or
+// run (an unsigned op's own row, #351); ask_reason is an ask's fine reason, for humans only; next names the row that
+// took a row's place.
 const gitSchema = `
 CREATE TABLE IF NOT EXISTS remotes(id TEXT PRIMARY KEY, project TEXT NOT NULL, owner TEXT NOT NULL, remote_url TEXT NOT NULL, gh_node_id TEXT NOT NULL,
                      visibility TEXT NOT NULL CHECK(visibility IN ('private','internal','public')), created_at INTEGER) STRICT;
@@ -25,7 +28,10 @@ CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agen
                      state TEXT NOT NULL CHECK(state IN ('pending','approved','executing','executed','refused','failed','indeterminate','denied','expired')),
                      signer TEXT, reason TEXT, result TEXT CHECK(result IS NULL OR json_valid(result)), match_key TEXT NOT NULL,
                      batch TEXT, batch_idx INTEGER, expires_at INTEGER NOT NULL, approved_at INTEGER, created_at INTEGER NOT NULL,
+                     kind TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run')), ask_reason TEXT, next TEXT,
                      CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
+CREATE TABLE IF NOT EXISTS task_denials(task TEXT NOT NULL, id TEXT NOT NULL, code TEXT NOT NULL, what TEXT NOT NULL, op TEXT NOT NULL,
+                     by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(task, id)) STRICT;
 CREATE INDEX IF NOT EXISTS pending_task ON pending(task, state);
 CREATE INDEX IF NOT EXISTS pending_match ON pending(task, match_key);
 CREATE INDEX IF NOT EXISTS pending_batch ON pending(batch, batch_idx) WHERE batch IS NOT NULL;
@@ -189,23 +195,11 @@ func (s *server) taskAgent(task string) (agent string, live, completed bool, err
 	return agent, err == nil && !ended.Valid, why.String == "completed", err
 }
 
-// effectiveTaint is the task's effective taint (§5.2) from auditd: whether any subject of its set is tainted, and
-// the {subject: epoch} map that the op's INTENT binds.
+// effectiveTaint is the task's effective taint (§5.2), from the one helper the start, every floor check and the claim
+// read it with.
 func (s *server) effectiveTaint(task string) (bool, map[string]int64, error) {
-	if s.tasks == nil || s.tasks.query == nil {
-		return true, map[string]int64{}, errors.New("no auditd query")
+	if s.tasks == nil {
+		return true, nil, errors.New("no task registry")
 	}
-	rep, err := s.tasks.query(map[string]any{"type": "taint.get", "holder": "task:" + task})
-	if err != nil {
-		return true, nil, err
-	}
-	if !rep.OK || rep.View == nil {
-		return true, nil, errors.New("auditd refused taint.get")
-	}
-	tainted, epochs := false, map[string]int64{}
-	for _, x := range rep.View.Subjects {
-		tainted = tainted || x.Tainted
-		epochs[x.Subject] = x.Epoch
-	}
-	return tainted, epochs, nil
+	return s.tasks.effectiveTaint("task:" + task)
 }

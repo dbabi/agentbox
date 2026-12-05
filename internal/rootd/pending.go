@@ -12,15 +12,15 @@ import (
 	"agentbox/internal/git"
 )
 
-// The pending ops of the git service (§5.2, §5.3): repo.push, gh.pr.create, gh.pr.comment, gh.issue.comment and
-// repo.merge each need a human. rootd binds the op's immutable inputs, stores P and answers NEEDS_SIGNATURE; a human
-// approves on rootd-admin.sock; rootd re-checks, writes INTENT, has agentbox-git run the effect once, and writes
-// RESULT. After a restart it finds an effect whose INTENT has no RESULT through agentbox-git (the op marker for gh.*,
-// the remote ref for repo.push) and never runs it again.
+// The pending ops (§5.2, §5.3): an op the floor asks a human about (floor.go) waits as P. rootd binds the op's
+// immutable inputs, stores P and answers NEEDS_SIGNATURE; a human approves on rootd-admin.sock; rootd re-checks, writes
+// INTENT, has the op's executor run the effect once (agentbox-git for the git ops), and writes RESULT. After a restart
+// the executor finds an effect whose INTENT has no RESULT (the op marker for gh.*, the remote ref for repo.push) and
+// never runs it again.
 //
 // shortcut: an approval is an agentbox-admin peer on rootd-admin.sock, not an SSHSIG over H (#24); no Cedar pass,
-// push policy, batch, quote or ask grant yet (#22, #23). The task's own ask budget and the 3 open asks are enforced.
-// #303 tracks moving the git service to them.
+// push policy, batch, quote or ask grant yet (#348, #303, #356, #357, #349). The task's own ask budget and the 3 open
+// asks are enforced.
 
 // Ask windows (§5.4): an ask expires 15 min after creation, and an approval must start executing within 15 min.
 const (

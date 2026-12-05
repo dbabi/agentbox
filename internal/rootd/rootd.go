@@ -40,20 +40,20 @@ import (
 
 // Config is rootd's command line (agentbox rootd).
 type Config struct {
-	DB             string            // rootd.db
-	EgressDir      string            // control/egress
-	AuditDir       string            // audit/
-	ElementTimeout time.Duration     // dst set element timeout (Appendix B: 10 min)
-	RefillInterval time.Duration     // timer refill and ntfy_dst refresh (§6.1: 5 min)
-	AuditSocket    string            // auditd's rootd producer socket, for DENY records
-	GenDir         string            // the release's gen/: the files generated from the op registry (ops.Check)
-	SealCrash      func(string)      // audit.Files' crash-mid-seal test hook (AGENTBOX_TEST_CRASH); nil in production
-	Effects        map[string]Effect // the agent ops rootd can execute, by name
-	RawAudit       bool              // AGENTBOX_TEST_AUDIT_RAW: INTENT args without their audit classes (test VMs only)
-	Tasks          TaskConfig        // task.start and task.stop (§4.2)
-	Attach         attach.Runner     // runs agent.attach sessions; nil: attach.Podman with the task image
-	AttachRoot     string            // /var/lib/agentbox (attach.Root) unless a test sets it
-	ArchiveDir     string            // the removed agents' archives (the dir of accounts.Agent.Archive) unless a test sets it
+	DB             string        // rootd.db
+	EgressDir      string        // control/egress
+	AuditDir       string        // audit/
+	ElementTimeout time.Duration // dst set element timeout (Appendix B: 10 min)
+	RefillInterval time.Duration // timer refill and ntfy_dst refresh (§6.1: 5 min)
+	AuditSocket    string        // auditd's rootd producer socket, for DENY records
+	GenDir         string        // the release's gen/: the files generated from the op registry (ops.Check)
+	SealCrash      func(string)  // audit.Files' crash-mid-seal test hook (AGENTBOX_TEST_CRASH); nil in production
+	TestWrite      Effect        // AGENTBOX_TEST_GATE_EFFECT: file.write's effect on a test box, its one executor; nil in production
+	RawAudit       bool          // AGENTBOX_TEST_AUDIT_RAW: INTENT args without their audit classes (test VMs only)
+	Tasks          TaskConfig    // task.start and task.stop (§4.2)
+	Attach         attach.Runner // runs agent.attach sessions; nil: attach.Podman with the task image
+	AttachRoot     string        // /var/lib/agentbox (attach.Root) unless a test sets it
+	ArchiveDir     string        // the removed agents' archives (the dir of accounts.Agent.Archive) unless a test sets it
 	Alert          func(title, msg string) error
 	QuotaHold      string        // AGENTBOX_TEST_QUOTA_HOLD: while this file exists, a qgroup repair waits before its rescan (test VMs only)
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep (§4.1: hourly); 0: an hour
@@ -116,9 +116,12 @@ func OpenDB(path string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
-	if err := addColumn(db, "alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"); err != nil { // #344
-		db.Close()
-		return nil, err
+	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, // #344
+		{"pending", "kind", "TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run'))"}, {"pending", "ask_reason", "TEXT"}, {"pending", "next", "TEXT"}} { // #23
+		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	return db, nil
 }
@@ -394,6 +397,9 @@ type server struct {
 	tasks  *tasks                                       // nil: no task ops (tests)
 	git    GitCall                                      // svc-git.sock
 	auditQ func(map[string]any) (map[string]any, error) // a query on auditd's rootd socket (op.get); nil: cfg.AuditSocket
+	// now and sleep are the reply floors' clock (hold); nil: time.Now and time.Sleep
+	now   func() time.Time
+	sleep func(time.Duration)
 	// inflight is every pending id whose execution or reconcile runs in this process, from before the claim: a
 	// reconcile of a row in it answers "running now" (#528)
 	inflight sync.Map

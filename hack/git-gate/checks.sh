@@ -1,6 +1,7 @@
 #!/bin/sh
 # The box half of hack/git-gate.sh, run as root on the VM, with UP (the stub's forwarded port) and TOKEN (its fake
-# token) set before it, and the stub's CA in /run/gg/ca.pem. `setup` readies the box; `main` runs the gate items.
+# token) set before it, and the stub's CA in /run/gg/ca.pem. `setup` readies the box; `main` runs the gate items, and
+# `floor` the floor's (#23).
 # Prints PASS/FAIL lines, then fails=N. Test VMs only.
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 fails=0
@@ -500,6 +501,119 @@ check "  ... and a dial by agentbox-git of a public address rootd did not answer
 check "the audit chain verifies" '$B audit verify'
 check "the box matches the socket inventory" '$B sockets check'
 check "fwcheck passes" '$B fwcheck'
+check "no failed units" 'sleep 2; [ -z "$(systemctl --failed --no-legend --plain)" ]'
+;;
+
+floor)
+# --- #23: the floor decides from rootd's own records (PLAN-G15, §5.2) ---
+# Tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), so every op a task sends comes from the clients here: a task's
+# own uid on its gate socket, and a fake agentboxd, a line client as uid agentbox on rootd.sock, which only agentboxd
+# speaks (§2.1). line.py SOCK LINE...: each line on its own connection; it prints the reply and the ms it took.
+mkdir -p $RS/agentbox-rootd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-gg-floor.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service
+cat > $G/line.py <<'PY'
+import socket, sys, time
+for l in sys.argv[2:]:
+    c = socket.socket(socket.AF_UNIX)
+    c.settimeout(30)
+    c.connect(sys.argv[1])
+    t = time.monotonic()
+    c.sendall(l.encode() + b"\n")
+    b = b""
+    while not b.endswith(b"\n"):
+        d = c.recv(65536)
+        if not d:
+            break
+        b += d
+    print("%d %s" % ((time.monotonic() - t) * 1000, b.decode().strip()))
+    c.close()
+PY
+tid() { python3 -c 'import random; a = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; print("task_" + random.choice("01234567") + "".join(random.choice(a) for _ in range(25)))'; }
+fake() { runuser -u agentbox -- python3 $G/line.py /run/agentbox-rootd/rootd.sock "$@"; }
+# rpc AGENT TASK METHOD PARAMS...: one JSON-RPC line per PARAMS on the task's gate socket, as the agent's uid
+rpc() { a=$1 t=$2 m=$3; shift 3; for p; do printf '{"jsonrpc":"2.0","id":1,"method":"%s","params":%s}\n' "$m" "$p"; done |
+  { set --; while IFS= read -r l; do set -- "$@" "$l"; done; runuser -u ag-$a -- python3 $G/line.py /run/agentbox-gate/t/$t/gate.sock "$@"; }; }
+NG=$(( $(id -u ag-gg) - 70000 ))
+TA=$(echo "a gate task" | $B task new --agent gg --cli sh | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p')
+check "task new starts a clean admin task of gg's with no launch; agentboxd serves its gate socket" '[ -n "$TA" ] &&
+  [ -S /run/agentbox-gate/t/$TA/gate.sock ] && [ "$(sq $DB "select chain from task_registry where task=?" $TA)" = "[\"human:root\",\"agent:gg\"]" ]'
+check "its repo.create runs; the INTENT has the registry's chain [human:root, agent:gg], and taintEpochs over its own set at taint.db's epochs" '
+  rpc gg $TA repo.create "{\"name\":\"floorlib\"}" > $G/rc && id=$(sed -n "s/.*\"opId\":\"\(op_[0-9A-Z]*\)\".*/\1/p" $G/rc) && [ -n "$id" ] &&
+  [ -d $GIT/gg/floorlib.git ] && cat $A/seg-*.jsonl | grep "\"opId\":\"$id\"" | grep "\"type\":\"INTENT\"" > $G/rc-intent &&
+  python3 -c "import json, sqlite3, sys
+b = json.loads(open(sys.argv[1]).read())[\"body\"]
+db = sqlite3.connect(\"file:\" + sys.argv[2] + \"?mode=ro\", uri=True)
+ep = lambda s: (db.execute(\"select epoch from taint where subject=?\", (s,)).fetchone() or [0])[0]
+want = {s: ep(s) for s in (\"task:\" + sys.argv[3], \"workspace:gg#\" + sys.argv[4])}
+print(b[\"chain\"], b[\"taintEpochs\"], want)
+sys.exit(b[\"chain\"] != [\"human:root\", \"agent:gg\"] or b[\"taintEpochs\"] != want)" $G/rc-intent $TDB $TA $NG'
+# another agent's remote and a missing one: one lookup, one miss, at receipt + 200 ms (§5.2 Resolution)
+check "repo.push to another agent's remote and to a missing one: one NOT_FOUND_OR_NOT_OWNED, the same bytes apart from the denial id, each 200 ms or more after the request" '
+  rpc gg $TA repo.push "{\"remote\":\"go-origin\",\"ref\":\"refs/heads/agent/gg/x\",\"oid\":\"$(printf %040d 0 | tr 0 a)\"}" \
+    "{\"remote\":\"nosuch\",\"ref\":\"refs/heads/agent/gg/x\",\"oid\":\"$(printf %040d 0 | tr 0 a)\"}" > $G/miss && cat $G/miss &&
+  [ "$(grep -c "\"message\":\"NOT_FOUND_OR_NOT_OWNED\"" $G/miss)" = 2 ] && [ "$(cut -d" " -f2- $G/miss | sed "s/dn_[0-9A-Z]*/dn_X/g" | sort -u | wc -l)" = 1 ] &&
+  [ "$(cut -d" " -f1 $G/miss | awk "\$1 < 200" | wc -l)" = 0 ]'
+check "auditd stopped: the task's repo.create is AUDIT_UNAVAILABLE, with no repo and no ask" '
+  systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && [ ! -e /run/agentbox-audit/rootd.sock ] &&
+  rpc gg $TA repo.create "{\"name\":\"floordown\"}" > $G/down; r=$?; cat $G/down
+  systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service; [ $r = 0 ] &&
+  grep -qF "\"message\":\"AUDIT_UNAVAILABLE\"" $G/down && [ ! -e $GIT/gg/floordown.git ] && [ "$(sq $DB "select count(*) from pending where task=?" $TA)" = 0 ]'
+# a child of TA's, for agent gt: the delegation a bus.task.send would write (that op has no executor in this release)
+TC=$(tid)
+python3 -c "import sqlite3, sys, time; c = sqlite3.connect(sys.argv[1]); c.execute(\"insert into delegations(task, parent, executor, allowed_transitions, expires_at, version, asks) values(?, ?, 'gt', '[]', ?, 1, 3)\", (sys.argv[2], sys.argv[3], int(time.time() * 1000) + 3600000)); c.commit()" $DB $TC $TA
+check "a child of the admin task (agent gt) starts clean through task.start, chain [human:root, agent:gg, agent:gt]" '
+  fake "{\"op\":\"task.start\",\"task\":\"$TC\",\"agent\":\"gt\",\"origin\":\"parent:$TA\"}" > $G/child && cat $G/child &&
+  grep -qF "\"ok\":true" $G/child && grep -qF "\"tainted\":false" $G/child && grep -qF "\"chain\":[\"human:root\",\"agent:gg\",\"agent:gt\"]" $G/child'
+check "  ... auditd lists its parent's task: and workspace: subjects in its set" '
+  [ "$(sq $TDB "select group_concat(subject) from (select subject from task_subjects where task=? order by subject)" task:$TC)" = "task:$TA,workspace:gg#$NG" ]'
+check "  ... clean, its gh.pr.comment asks signed" 'rpc gt $TC gh.pr.comment "{\"remote\":\"gt-origin\",\"number\":1,\"body\":\"one\"}" > $G/c1 && cat $G/c1 &&
+  grep -qF "\"code\":\"NEEDS_SIGNATURE\"" $G/c1 && grep -qF "\"reason\":\"signed\"" $G/c1'
+check "  ... once the parent is tainted (its own task.taint_self), its next gh.pr.comment asks tainted" '
+  rpc gg $TA task.taint_self "{\"source\":\"cache:go\"}" > $G/ts && grep -q "\"result\":{}" $G/ts && [ "$(taint task:$TA)" = 1 ] && [ "$(taint task:$TC)" != 1 ] &&
+  rpc gt $TC gh.pr.comment "{\"remote\":\"gt-origin\",\"number\":1,\"body\":\"two\"}" > $G/c2 && cat $G/c2 &&
+  grep -qF "\"code\":\"NEEDS_SIGNATURE\"" $G/c2 && grep -qF "\"reason\":\"tainted\"" $G/c2'
+# PLAN-G15: "A fake agentboxd that starts a task with a made-up chain can't push without a signature." Its push names a
+# commit in gg's own repo, made here by git's plumbing, which runs no hook
+GA=$GIT/gg/app.git
+OF=$(git -c user.name=gate -c user.email=gate@example.invalid --git-dir=$GA commit-tree "$(git --git-dir=$GA mktree </dev/null)" -m floor) &&
+  git --git-dir=$GA update-ref refs/heads/agent/gg/floor "$OF" && chown -R agentbox-git:agentbox-git $GA
+TF=$(tid) TG=$(tid)
+check "PLAN-G15: on rootd.sock as uid agentbox, a task.start with a chain is bad_request" '
+  fake "{\"op\":\"task.start\",\"task\":\"$TF\",\"agent\":\"gg\",\"origin\":\"daemon\",\"chain\":[\"human:mallory\",\"agent:gg\"]}" > $G/g15 && cat $G/g15 &&
+  grep -q " {\"ok\":false,\"reason\":\"bad_request\"}$" $G/g15 && [ -z "$(sq $DB "select task from task_registry where task=?" $TF)" ]'
+check "  ... starts that name a made-up parent or a made-up request are refused" '
+  fake "{\"op\":\"task.start\",\"task\":\"$TF\",\"agent\":\"gg\",\"origin\":\"parent:$(tid)\"}" \
+    "{\"op\":\"task.start\",\"task\":\"$TF\",\"agent\":\"gg\",\"origin\":\"admin:req_01M9000000000000000000000Z\"}" > $G/g15 && cat $G/g15 &&
+  grep -q "\"reason\":\"no_parent\"" $G/g15 && grep -q "\"reason\":\"no_unused_request\"" $G/g15 && [ -z "$(sq $DB "select task from task_registry where task=?" $TF)" ]'
+check "  ... its one start succeeds as daemon: tainted, chain [agent:gg]" '
+  fake "{\"op\":\"task.start\",\"task\":\"$TG\",\"agent\":\"gg\",\"origin\":\"daemon\"}" > $G/g15 && cat $G/g15 &&
+  grep -qF "\"ok\":true" $G/g15 && grep -qF "\"tainted\":true" $G/g15 && grep -qF "\"chain\":[\"agent:gg\"]" $G/g15 &&
+  [ "$(sq $DB "select chain || origin from task_registry where task=?" $TG)" = "[\"agent:gg\"]daemon" ]'
+check "  ... its repo.push is NEEDS_SIGNATURE, reason tainted, 2 s or more after the request" '[ -n "$OF" ] &&
+  fake "{\"op\":\"task.op\",\"name\":\"repo.push\",\"task\":\"$TG\",\"agent\":\"gg\",\"args\":{\"remote\":\"gg-origin\",\"ref\":\"refs/heads/agent/gg/floor\",\"oid\":\"$OF\"}}" > $G/g15 &&
+  cat $G/g15 && read ms rep < $G/g15 && [ $ms -ge 2000 ] && echo "$rep" | grep -qF "\"code\":\"NEEDS_SIGNATURE\"" && echo "$rep" | grep -qF "\"reason\":\"tainted\""'
+# intents TASK: the name of each INTENT whose task is TASK, one a line, in chain order
+intents() { python3 - $A "$1" <<'PY'
+import glob, json, sys
+a, t = sys.argv[1:]
+for f in sorted(glob.glob(a + "/seg-*.jsonl")):
+    for l in open(f, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue  # torn bytes
+        if r.get("type") == "INTENT" and r.get("body", {}).get("task") == t:
+            print(r["body"].get("name"))
+PY
+}
+# the start's own snapshot is the task's one INTENT: rootd takes it before anything of the task runs (#103)
+check "  ... no INTENT of its push (its one INTENT is its start's snapshot), no push on the stub, and the made-up chain is in no P or INTENT" '
+  i=$(intents $TG) && echo "INTENTs of $TG: $i" && [ "$i" = workspace.snapshot ] && ! stub state | grep "agent/gg/floor" &&
+  ! grep -qs mallory $A/seg-*.jsonl && [ "$(sq $DB "select count(*) from pending where op like ?" "%mallory%")" = 0 ] &&
+  [ "$(sq $DB "select count(*) from pending where task=? and op like ?" $TG "%\"chain\":[\"agent:gg\"]%")" = 1 ]'
+for t in $TG $TC $TA; do $B task stop --task $t >/dev/null; done
+rm -f $RS/agentbox-rootd.service.d/50-gg-floor.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service
+check "the audit chain verifies" '$B audit verify'
 check "no failed units" 'sleep 2; [ -z "$(systemctl --failed --no-legend --plain)" ]'
 ;;
 esac

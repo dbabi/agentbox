@@ -46,7 +46,7 @@ func cmdRootd(args []string) error {
 	if cfg.SweepInterval < 5*time.Second || cfg.SweepInterval > time.Hour {
 		return errors.New("rootd: need 5s <= --sweep-interval <= 1h")
 	}
-	cfg.Effects, cfg.RawAudit = testEffects()
+	cfg.TestWrite, cfg.RawAudit = testEffects()
 	cfg.QuotaHold = os.Getenv("AGENTBOX_TEST_QUOTA_HOLD") // hack/accounts-gate.sh holds a qgroup repair open; test VMs only
 	cfg.Tasks = rootd.DefaultTaskConfig()
 	cfg.Tasks.NoLaunch = os.Getenv("AGENTBOX_TEST_NO_LAUNCH") == "1" // a gate drives a task's sockets with no task behind them; test VMs only
@@ -72,19 +72,20 @@ func cmdRootd(args []string) error {
 	return rootd.Run(cfg)
 }
 
-// testEffects is the agentboxd gate's fault injection (hack/agentboxd-gate.sh), unset in production. No agent op has
-// a week-4 effect, so AGENTBOX_TEST_GATE_EFFECT=<dir> gives file.write one: it writes the content to <dir>/<op id>,
-// which shows whether an effect ran. AGENTBOX_TEST_AUDIT_RAW=1 sends INTENT args without their audit classes.
-func testEffects() (map[string]rootd.Effect, bool) {
+// testEffects is the agentboxd gate's fault injection (hack/agentboxd-gate.sh), unset in production. file.write has no
+// effect in this release, so AGENTBOX_TEST_GATE_EFFECT=<dir> gives it a test executor: it writes the content to
+// <dir>/<op id>, which shows whether an effect ran. AGENTBOX_TEST_AUDIT_RAW=1 sends INTENT args without their audit
+// classes.
+func testEffects() (rootd.Effect, bool) {
 	dir := os.Getenv("AGENTBOX_TEST_GATE_EFFECT")
 	raw := os.Getenv("AGENTBOX_TEST_AUDIT_RAW") == "1"
 	if dir == "" {
 		return nil, raw
 	}
-	return map[string]rootd.Effect{"file.write": func(id string, args map[string]any) (map[string]any, error) {
+	return func(id string, args map[string]any) (map[string]any, error) {
 		c, _ := args["content"].(string)
 		return nil, os.WriteFile(filepath.Join(dir, id), []byte(c), 0o600)
-	}}, raw
+	}, raw
 }
 
 // cmdEgress is the admin CLI for the broker allowlists, over rootd-admin.sock.

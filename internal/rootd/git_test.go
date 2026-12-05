@@ -48,10 +48,10 @@ const oidA, oidB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb
 
 func newGitRig(t *testing.T) *gitRig {
 	t.Helper()
-	// the values it found come back after the test, so TestGitReplyFloors sees pending.go's own floors
-	sig, miss, gap, retry := sigFloor, missFloor, reconcileGap, reconcileRetry
-	sigFloor, missFloor, reconcileGap, reconcileRetry = 0, 0, 0, 0
-	t.Cleanup(func() { sigFloor, missFloor, reconcileGap, reconcileRetry = sig, miss, gap, retry })
+	// the values it found come back after the test, so TestGitReplyFloors sees floor.go's own floors
+	sig, miss, late, gap, retry := sigFloor, missFloor, padLate, reconcileGap, reconcileRetry
+	sigFloor, missFloor, padLate, reconcileGap, reconcileRetry = 0, 0, time.Hour, 0, 0 // no reply waits, so none is late
+	t.Cleanup(func() { sigFloor, missFloor, padLate, reconcileGap, reconcileRetry = sig, miss, late, gap, retry })
 	g := &gitRig{dir: t.TempDir(), node: "R_1", vis: "private", headOID: oidA, repos: map[string][]string{"app": {oidA, oidB}}}
 	g.a = &audit.Server{Dir: g.dir, Seal: plainSeal{g.dir}, ReserveBytes: 1 << 20, Logf: t.Logf}
 	if err := g.a.Start(); err != nil {
@@ -564,7 +564,7 @@ func TestGitRecheckAndCaps(t *testing.T) {
 // resubmission's too, leaves at least 2 s after receipt, and a miss, through another agent's remote or one that
 // doesn't exist, at least 200 ms after.
 func TestGitReplyFloors(t *testing.T) {
-	sig, miss := sigFloor, missFloor // pending.go's floors, before newGitRig zeroes them
+	sig, miss := sigFloor, missFloor // floor.go's floors, before newGitRig zeroes them
 	g := newGitRig(t)
 	sigFloor, missFloor = sig, miss
 	g.s.db.Exec(`INSERT INTO remotes VALUES('theirs','x','other','https://github.com/acme/x','R_2','private',1)`)
@@ -1071,9 +1071,9 @@ func TestGitUnknownReconciled(t *testing.T) {
 	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "indeterminate" || g.execs() != 2 {
 		t.Fatalf("an unknown outcome reconcile can't find: %v, %d execs", ap, g.execs())
 	}
-	var re string
-	if err := g.s.db.QueryRow(`SELECT id FROM pending WHERE task=? AND state='pending'`, g.task).Scan(&re); err != nil {
-		t.Fatalf("no re-offer: %v", err)
+	var re, kind string
+	if err := g.s.db.QueryRow(`SELECT id, kind FROM pending WHERE task=? AND state='pending'`, g.task).Scan(&re, &kind); err != nil || kind != "free" {
+		t.Fatalf("no re-offer of kind free: %v %q", err, kind)
 	}
 	// the re-offer's 15 min pass with rootd running (the task's rows age together, so their order holds): the
 	// resubmission finds it expired
