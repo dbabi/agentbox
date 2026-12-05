@@ -40,9 +40,11 @@ type Coalescer struct {
 }
 
 // denyKey is a refusal but its id, detail and times: §9's (task, code, what, subject), and the enforcer, agent and op.
+// An ask's NEEDS_SIGNATURE is a refusal of its own: its key holds its pending id, so two asks never share one record,
+// and each is under its own id (#349).
 type denyKey struct {
-	code, what, by, task, agent, op string
-	sub                             ops.Subject
+	code, what, by, task, agent, op, pending string
+	sub                                      ops.Subject
 }
 
 type denyGroup struct{ task, by string }
@@ -62,6 +64,9 @@ func (c *Coalescer) Deny(r ops.DenyRecord) string {
 	c.init()
 	now := c.now()
 	k := denyKey{code: r.Code, what: r.What, by: r.By, task: r.Task, agent: r.Agent, op: r.Op}
+	if ids.Is(ids.Pending, r.ID) {
+		k.pending = r.ID
+	}
 	if r.Subject != nil {
 		k.sub = *r.Subject
 	}

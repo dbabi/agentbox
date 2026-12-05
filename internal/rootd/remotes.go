@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agen
                      signer TEXT, reason TEXT, result TEXT CHECK(result IS NULL OR json_valid(result)), match_key TEXT NOT NULL,
                      batch TEXT, batch_idx INTEGER, expires_at INTEGER NOT NULL, approved_at INTEGER, created_at INTEGER NOT NULL,
                      kind TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run')), ask_reason TEXT, next TEXT,
-                     plaintext ` + pendingPlaintext + `, human TEXT,
+                     plaintext ` + pendingPlaintext + `, human TEXT, notified ` + pendingNotified + `,
                      CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
 CREATE TABLE IF NOT EXISTS task_denials(task TEXT NOT NULL, id TEXT NOT NULL, code TEXT NOT NULL, what TEXT NOT NULL, op TEXT NOT NULL,
                      by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(task, id)) STRICT;
@@ -40,6 +40,10 @@ CREATE INDEX IF NOT EXISTS pending_batch ON pending(batch, batch_idx) WHERE batc
 CREATE TABLE IF NOT EXISTS used_nonces(nonce TEXT PRIMARY KEY, used_at INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS task_canaries(task TEXT PRIMARY KEY, canary TEXT NOT NULL) STRICT;
 `
+
+// pendingNotified is pending.notified: whether the ask's ntfy alert went out, which every NEEDS_SIGNATURE of it says
+// (§5.6 Asks, #349).
+const pendingNotified = `INTEGER NOT NULL DEFAULT 0 CHECK(notified IN (0,1))`
 
 // pendingPlaintext is pending.plaintext: a JSON object of texts, and only in a row that may still run, so no statement
 // can leave a final row with an agent's text (§5.2 Plaintext lifetime, #347).

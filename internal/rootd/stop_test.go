@@ -336,7 +336,7 @@ func TestRegisterRechecksParent(t *testing.T) {
 	child := func() (string, startInfo) {
 		c := ids.New(ids.Task)
 		r.db.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version) VALUES(?,?,?,'[]',?,1)`, c, p, "claude", int64(1_900_000_000_000))
-		si, why := r.t.provenance(c, "claude", "parent:"+p)
+		si, why := r.t.provenance(c, "claude", "parent:"+p, nil)
 		if why != "" {
 			t.Fatalf("provenance: %s", why)
 		}

@@ -75,6 +75,36 @@ func TestRanges(t *testing.T) {
 	}
 }
 
+// §4.2, §5.4, App. E (#349): the ask keys and their defaults; the two task budgets are at most 10, the column's own
+// range, and the other ask keys count to 2^50.
+func TestAskKeys(t *testing.T) {
+	want := map[string]int64{"ask.per_task": 3, "ask.per_daemon_task": 1, "ask.daemon_per_day": 5, "ask.agent_24h": 20,
+		"ask.agent_ops_24h": 40, "ask.quote_items_task": 32, "ask.quote_items_trace": 64, "ask.recon_items": 24, "ask.recon_deny": 4,
+		"ask.enum_deny_trace": 16, "ask.agent_recon_items_24h": 128, "ask.agent_recon_deny_24h": 32}
+	var none Budgets
+	for k, v := range want {
+		if got := none.Get(k); got != v {
+			t.Errorf("%s defaults to %d, want %d", k, got, v)
+		}
+	}
+	for k := range Defaults {
+		if _, ok := want[k]; strings.HasPrefix(k, "ask.") && !ok {
+			t.Errorf("%s: an ask key this test doesn't know", k)
+		}
+	}
+	for _, ok := range []string{"ask.per_task = 10", "ask.per_daemon_task = 0", "ask.daemon_per_day = 1125899906842624", "ask.agent_24h = 0"} {
+		if _, err := Parse(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"ask.per_task = 11", "ask.per_daemon_task = 11", "ask.agent_ops_24h = 1125899906842625", "ask.per_task = -1",
+		"ask.unknown = 1"} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+}
+
 // C-G4's shares: equal by default, explicit where set with the rest split among the others, recomputed from the
 // active agents; one agent's share never depends on another's spend.
 func TestShares(t *testing.T) {

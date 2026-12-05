@@ -23,6 +23,14 @@ func deny(d ops.Denial, rule string) reply {
 	return reply{"ok": false, "denial": d}
 }
 
+// denyBecause is deny with the true reason in detail, for the denial's DENY record only (§9): taskOp takes it out of the
+// reply before agentboxd sees it.
+func denyBecause(d ops.Denial, rule, detail string) reply {
+	rep := deny(d, rule)
+	rep["detail"] = detail
+	return rep
+}
+
 // floor is the floor's denial of code on op, with no other slot.
 func floor(c ops.Code, what, op string) ops.Denial {
 	return ops.Deny(c, what, ops.Slots{Op: op, By: "floor"})

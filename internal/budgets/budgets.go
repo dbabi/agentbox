@@ -37,6 +37,11 @@ var Defaults = map[string]int64{
 	// a task tree's spend (§6.3, §7): rootd registers each task's trace with keys, which reserves against it, so a
 	// delegation fan-out has one cap; $20 until budget.set changes it
 	"keys.trace_cents": 2000,
+	// the ask budgets and caps (§4.2, §5.4, App. E): an admin task's default budget and a daemon task's, the box-wide
+	// daemon pool and the per-agent caps per rolling 24 h; the quote caps and recon alert thresholds are ask.quote's (#356)
+	"ask.per_task": 3, "ask.per_daemon_task": 1, "ask.daemon_per_day": 5, "ask.agent_24h": 20, "ask.agent_ops_24h": 40,
+	"ask.quote_items_task": 32, "ask.quote_items_trace": 64, "ask.recon_items": 24, "ask.recon_deny": 4, "ask.enum_deny_trace": 16,
+	"ask.agent_recon_items_24h": 128, "ask.agent_recon_deny_24h": 32,
 }
 
 // SharePrefix keys an explicit day share: keys.agent_day_share.<agent>, in cents.
@@ -50,6 +55,8 @@ func most(key string) int64 {
 		return math.MaxInt64 / 10_000_000
 	case key == "cache.max_idle_days":
 		return 36500
+	case key == "ask.per_task" || key == "ask.per_daemon_task":
+		return 10 // task_registry.asks_budget's own range (App. E)
 	}
 	return 1 << 50
 }

@@ -396,7 +396,7 @@ func TestTaskAttachExclusion(t *testing.T) {
 	r.t.stop(id, "completed")
 	req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
 	// the attach begins between provenance and the registry insert
-	si, why := r.t.provenance(ids.New(ids.Task), "claude", "admin:"+req)
+	si, why := r.t.provenance(ids.New(ids.Task), "claude", "admin:"+req, nil)
 	if why != "" {
 		t.Fatal(why)
 	}

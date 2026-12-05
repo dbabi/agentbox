@@ -70,7 +70,7 @@ const usage = `usage:
   agentbox broker-stub --svc proxy|keys|git   (test boxes: a broker stand-in for the restart gate)
   agentbox goprivate set --agent A --patterns 'corp.example/*,...'   (admin: go.private.set; "" clears)
   agentbox cache purge --agent A   (admin: cache.purge, empties the agent's Go module cache)
-  agentbox budget set [--file budgets.toml]   (admin: budget.set, replaces budgets.toml; default: standard input)
+  agentbox budget set [--file budgets.toml] | --task ID --asks N   (admin: budget.set: budgets.toml, default stdin; or a live task's ask budget)
   agentbox git [--max-push-bytes N]   (agentbox-git.service: local repos and the remote writes; budgets.toml caps the day's pushes)
   agentbox git-hook pre-receive   (the local repos' pre-receive hook)
   agentbox git-credential get   (agentbox-git's credential helper)

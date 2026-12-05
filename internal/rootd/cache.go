@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"agentbox/internal/budgets"
+	"agentbox/internal/ids"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/quota"
@@ -196,10 +197,14 @@ func (s *server) sweepCaches() {
 
 // budgetSet is the admin op budget.set{budgets}: the whole budgets.toml, checked (known keys, integers, explicit day
 // shares no more than the box cap), INTENT, then the file, the caches' limits and the day shares, RESULT. The INTENT
-// logs the values it parsed, an integer per key, not the file's text, which can pass the sink's 1 KiB keep cap.
+// carries the file as rootd renders it, an integer per key, not the text it was sent, which can pass the sink's 1 KiB
+// keep cap. budget.set{task, asks} sets one live task's ask budget instead (taskBudgetSet).
 func (s *server) budgetSet(r request) reply {
+	if r.Task != "" || r.Asks != nil {
+		return s.taskBudgetSet(r)
+	}
 	if r.Budgets == nil {
-		return reply{"ok": false, "error": "budget.set needs budgets"}
+		return reply{"ok": false, "error": "budget.set needs budgets, or task and asks"}
 	}
 	b, err := budgets.Parse(*r.Budgets)
 	if err != nil {
@@ -228,6 +233,46 @@ func (s *server) budgetSet(r request) reply {
 		return reply{"ok": false, "error": "the budgets changed, but the audit RESULT was not ACKed: " + aerr.Error()}
 	}
 	return reply{"ok": true}
+}
+
+// taskBudgetSet is budget.set{task, asks} (§4.2, #349): a live task's ask budget, from what it used and granted up to
+// 10. INTENT, then one UPDATE that checks the task and the range again, RESULT.
+func (s *server) taskBudgetSet(r request) reply {
+	if r.Budgets != nil || r.Asks == nil || !ids.Is(ids.Task, r.Task) {
+		return reply{"ok": false, "error": "budget.set takes budgets, or a task id and asks"}
+	}
+	n := *r.Asks
+	var used, granted int
+	if err := s.db.QueryRow(`SELECT asks_used, asks_granted FROM task_registry WHERE task=? AND ended_at IS NULL`, r.Task).Scan(&used, &granted); err != nil {
+		return reply{"ok": false, "error": "budget.set: no live task " + r.Task}
+	}
+	if n < used+granted || n > 10 {
+		return reply{"ok": false, "error": fmt.Sprintf("budget.set: the task's asks must be %d (%d used, %d granted) to 10", used+granted, used, granted)}
+	}
+	id := newDenyID()
+	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "budget.set", "origin": "admin",
+		"args": map[string]any{"task": r.Task, "asks": n}}); err != nil {
+		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
+	}
+	res, err := s.db.Exec(`UPDATE task_registry SET asks_budget=? WHERE task=? AND ended_at IS NULL AND asks_used + asks_granted <= ?`, n, r.Task, n)
+	if err == nil {
+		if k, _ := res.RowsAffected(); k != 1 {
+			err = errors.New("the task ended, or used more asks, since the check")
+		}
+	}
+	status, detail := "executed", ""
+	if err != nil {
+		status, detail = "failed", trunc(err.Error(), 1024)
+	}
+	aerr := s.audit(map[string]any{"type": "RESULT", "opId": id, "status": status, "detail": detail})
+	if err != nil {
+		return reply{"ok": false, "error": "budget.set: " + err.Error()}
+	}
+	if aerr != nil {
+		return reply{"ok": false, "error": "the task's budget changed, but the audit RESULT was not ACKed: " + aerr.Error()}
+	}
+	log.Printf("task %s: ask budget %d", r.Task, n)
+	return reply{"ok": true, "task": r.Task, "asks": n}
 }
 
 func (s *server) budgetsPath() string {
