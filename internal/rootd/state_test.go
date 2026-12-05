@@ -16,6 +16,7 @@ import (
 
 	"agentbox/internal/approval"
 	"agentbox/internal/git"
+	"agentbox/internal/rootd/accounts"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -512,12 +513,13 @@ func TestClaim(t *testing.T) {
 	g.s.stopping.Store(false)
 }
 
-// #350 TestRecheck: before its INTENT, in order: the task is live or ended completed (task ” skips it), else
+// #350 TestRecheck: before its INTENT, in order: the task is live or ended completed (a task of "" skips it), else
 // TASK_ENDED; P's policyDigest and floorVersion are the live ones, else STALE{policy_changed}, also for a P made before
 // a policy set that adds a forbid; the executor's Recheck, where a repo.merge onto a moved main is STALE{ref_moved}
 // and main keeps its tip; the taint epochs, else STALE{taint_moved}, also for a subject that joined the task's set
 // tainted. Each failure ends the row refused with its code and writes no INTENT or effect; with every check failing,
-// the first in that order decides. A task's INTENT is origin gate, a human-started P's origin admin.
+// the first in that order decides. A task's INTENT is origin gate, a human-started P's origin admin. A completed
+// task's op still runs once its tainted workspace has left the task's view with its writer.
 func TestRecheck(t *testing.T) {
 	g := newGitRig(t)
 	sent := map[string]int{} // the INTENTs rootd sent, ACKed or not, by op id: a re-check refuses before any
@@ -624,6 +626,23 @@ func TestRecheck(t *testing.T) {
 	g.s.reqs.Unlock()
 	if rep := g.s.execute(id); rep["state"] != "executed" || !strings.Contains(g.record("INTENT", id), `"origin":"admin"`) {
 		t.Errorf("a human-started P: %v, INTENT %s", rep, g.record("INTENT", id))
+	}
+	// a completed task's approved op runs once the task's writer is gone: its tainted workspace leaves the task's view,
+	// and the INTENT still binds the workspace's epoch, which auditd checks
+	t5 := g.startTaskID(t)
+	ws := accounts.WorkspaceSubject("claude", 70001)
+	for _, r := range []map[string]any{{"type": "WRITER_ADD", "holder": "task:" + t5, "workspace": ws}, {"type": "TAINT", "subject": ws, "source": "connect:example.com:443"}} {
+		if err := g.s.audit(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id = ask(t5)
+	g.s.db.Exec(`UPDATE task_registry SET ended_at=1, end_reason='completed' WHERE task=?`, t5)
+	if err := g.s.audit(map[string]any{"type": "WRITER_DEL", "holder": "task:" + t5}); err != nil {
+		t.Fatal(err)
+	}
+	if rep := g.s.execute(id); rep["state"] != "executed" || !strings.Contains(g.record("INTENT", id), `"`+ws+`":1`) {
+		t.Errorf("a completed task's op, its workspace gone from its view: %v, INTENT %s", rep, g.record("INTENT", id))
 	}
 }
 
