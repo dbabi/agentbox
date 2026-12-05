@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -395,6 +396,36 @@ func TestPeerAndRegister(t *testing.T) {
 	}
 	if rep := s.Control([]byte(`{"call":"list"}`)); fmt.Sprint(rep["tasks"]) != "[task_01JBBBBBBBBBBBBBBBBBBBBBBB]" {
 		t.Errorf("list: %v", rep)
+	}
+}
+
+// #348: budget.left{agent, trace} reaches BudgetLeft with a valid agent and trace only and answers its whole cents, all
+// 63 bits of them; its error is a refusal, and with no BudgetLeft it is an unknown call.
+func TestBudgetLeft(t *testing.T) {
+	s, _ := newServer(t, Limits{}, func(*Task) http.Handler { return http.NotFoundHandler() })
+	const tr = "trace_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	if rep := s.Control([]byte(`{"call":"budget.left","agent":"ga","trace":"` + tr + `"}`)); rep["ok"] != false || rep["error"] != "unknown call" {
+		t.Fatalf("no BudgetLeft: %v", rep)
+	}
+	var asked []string
+	left, err := int64(math.MaxInt64), error(nil)
+	s.BudgetLeft = func(agent, trace string) (int64, error) { asked = append(asked, agent+" "+trace); return left, err }
+	for _, bad := range []string{`{"call":"budget.left","agent":"../x","trace":"` + tr + `"}`, `{"call":"budget.left","agent":"ga","trace":"trace_1"}`,
+		`{"call":"budget.left","agent":"ga"}`, `{"call":"budget.left","agent":"ga","trace":"` + tr + `","cents":1}`} {
+		if rep := s.Control([]byte(bad)); rep["ok"] != false {
+			t.Errorf("%s: %v", bad, rep)
+		}
+	}
+	if len(asked) != 0 {
+		t.Fatalf("a refused call reached BudgetLeft: %q", asked)
+	}
+	b, _ := json.Marshal(s.Control([]byte(`{"call":"budget.left","agent":"ga","trace":"` + tr + `"}`)))
+	if string(b) != `{"cents":9223372036854775807,"ok":true}` || fmt.Sprint(asked) != "[ga "+tr+"]" {
+		t.Fatalf("budget.left: %s, asked %q", b, asked)
+	}
+	err = errors.New("ledger: database is locked")
+	if rep := s.Control([]byte(`{"call":"budget.left","agent":"ga","trace":"` + tr + `"}`)); rep["ok"] != false || rep["cents"] != nil {
+		t.Fatalf("a ledger error: %v", rep)
 	}
 }
 

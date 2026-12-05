@@ -464,6 +464,10 @@ func policyError(format string, a ...any) Decision {
 	return deny(ops.PolicyError, "", "", fmt.Sprintf(format, a...))
 }
 
+// Failed is the Decision for a request whose input can't be built, so Cedar can't decide it: a Deny with POLICY_ERROR
+// (fail closed), why in Diag as Authorize's own. agentboxd gives it when ResourcesFor or ops.NewCtx refuses.
+func Failed(why string) Decision { return policyError("%s", why) }
+
 // clean makes s a Diag: each byte outside printable ASCII becomes '?', and it is cut to MaxDiag bytes.
 func clean(s string) string {
 	b := []byte(s)

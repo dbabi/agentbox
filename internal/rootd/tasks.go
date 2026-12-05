@@ -438,8 +438,11 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 			return false, fmt.Errorf("%s: %v", task.SockDir(v.Name, id), err)
 		}
 		req := map[string]any{"call": "register", "task": id, "agent": acct.Name, "chain": si.chain}
-		if v.Name == "keys" {
-			req["trace"] = si.trace // keys bills the task's trace (§6.3); the other services take no trace
+		switch v.Name {
+		case "keys":
+			req["trace"] = si.trace // keys bills the task's trace (§6.3); the proxy and git take no trace
+		case "gate":
+			req["trace"], req["skills"] = si.trace, noSkills // the provenance Cedar's request takes (§5.2)
 		}
 		if (v.Name == "gate" || v.Name == "git" || v.Name == "keys") && si.canary != "" {
 			req["canary"] = si.canary // the gate plants it; git and keys watch pushes and model requests for it (#105)
@@ -748,12 +751,17 @@ type liveRow struct {
 	Task   string   `json:"task"`
 	Agent  string   `json:"agent"`
 	Chain  []string `json:"chain"`
-	Trace  string   `json:"trace"` // keys bills the trace (§6.3); the other services ignore it
+	Trace  string   `json:"trace"`  // keys bills the trace (§6.3); the other services but the gate ignore it
+	Skills []string `json:"skills"` // the gate's: the agent's skills for Cedar (Appendix D); the other services ignore it
 	Canary string   `json:"canary,omitempty"`
 	Probed bool     `json:"probed,omitempty"` // the gate's: the probe passed (§4.2); the other services ignore it
 	uid    uint32
 	dl     int64
 }
+
+// noSkills is every agent's skills, for Cedar's Agent entity (Appendix D).
+// shortcut: no agent has skills until milestone 8's agent.skills.set and skills board; then rootd reads them per agent.
+var noSkills = []string{}
 
 func (t *tasks) live() ([]liveRow, error) {
 	rows, err := t.db.Query(`SELECT r.task, r.agent, r.chain, r.trace, r.uid, r.deadline, coalesce(c.canary, ''), r.probed FROM task_registry r
@@ -764,7 +772,7 @@ func (t *tasks) live() ([]liveRow, error) {
 	defer rows.Close()
 	out := []liveRow{}
 	for rows.Next() {
-		var r liveRow
+		r := liveRow{Skills: noSkills}
 		var c string
 		if err := rows.Scan(&r.Task, &r.Agent, &c, &r.Trace, &r.uid, &r.dl, &r.Canary, &r.Probed); err != nil {
 			return nil, err
@@ -956,11 +964,21 @@ func readReply(c net.Conn) ([]byte, error) {
 
 // svcCallFor is svcCall with the caller's timeout for the whole call.
 func svcCallFor(svc string, req map[string]any, timeout time.Duration) (map[string]any, error) {
+	line, err := svcLineFor(svc, req, timeout)
+	if err != nil {
+		return nil, err
+	}
+	var rep map[string]any
+	return rep, json.Unmarshal(line, &rep)
+}
+
+// svcLineFor is svcCallFor's reply line, for a caller that decodes it itself.
+func svcLineFor(svc string, req map[string]any, timeout time.Duration) ([]byte, error) {
 	p := svcDir + "/svc-" + svc + ".sock"
 	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNoSvc
 	}
-	c, err := net.DialTimeout("unix", p, 5*time.Second)
+	c, err := net.DialTimeout("unix", p, min(5*time.Second, timeout))
 	if err != nil {
 		return nil, err
 	}
@@ -973,8 +991,7 @@ func svcCallFor(svc string, req map[string]any, timeout time.Duration) (map[stri
 	if err != nil {
 		return nil, fmt.Errorf("no reply: %v", err)
 	}
-	var rep map[string]any
-	return rep, json.Unmarshal(line, &rep)
+	return line, nil
 }
 
 // ensurePodman runs before every launch and attach: a stale pause.pid is removed and audited, and unless the pause
