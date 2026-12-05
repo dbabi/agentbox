@@ -154,7 +154,7 @@ func (s *server) reoffer(row pendingRow, p pendingP) {
 	} else {
 		log.Printf("pending %s: the re-offer keeps the first bind's taint epochs: taint.get: %v", row.ID, err)
 	}
-	now := time.Now().UnixMilli()
+	now := s.clock().UnixMilli()
 	if err := s.fill(&in, now); err != nil {
 		log.Printf("pending %s: indeterminate; not re-offered: %v", row.ID, err)
 		return
