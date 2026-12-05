@@ -556,7 +556,7 @@ func discard(top, gen string) (string, error) {
 }
 
 // Health is the week-1 skeleton of the §3.3 health check; it returns what is wrong.
-// Still to come: agentbox units, the firewall check, DNS, Tailscale and its serve config.
+// Still to come: agentbox units, the firewall check and DNS. agentbox os health adds the Tailscale serve check (#344).
 func Health() []string {
 	var bad []string
 	if out, _ := exec.Command("systemctl", "is-system-running").Output(); strings.TrimSpace(string(out)) != "running" {

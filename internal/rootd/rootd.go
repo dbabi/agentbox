@@ -72,6 +72,11 @@ type Config struct {
 	// and sets Alert and AlertClick to queue there; with no Publish there is no outbox, and Alert is the caller's (tests).
 	Publish    func(title, msg, click string) error
 	AlertClick func(title, msg, click string) error
+
+	// the phone path (#344): the tailscale CLI ("" is TailscaleCLI; AGENTBOX_TEST_TAILSCALE on test VMs), and phone
+	// setup's ntfy step, which returns the alert topic and the phone user's token (nil: phoneNtfyUnit)
+	Tailscale string
+	PhoneNtfy func(box string, rotate bool) (topic, token string, err error)
 }
 
 // Socket names: each .socket unit sets FileDescriptorName= to one of these.
@@ -321,6 +326,7 @@ func Run(cfg Config) error {
 		return err
 	}
 	go s.checkCreds()           // after READY=1: a TPM unseal takes a while, and no start waits on the check
+	go s.phoneStatus()          // the serve check at start (§5.4): it logs the state, or an ALERT
 	go s.reconcileBrokers(left) // the rows reconcileStart left, which agentbox-git must inspect; it starts after rootd
 	s.refresh(ctx)              // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
@@ -437,6 +443,8 @@ type server struct {
 	policy     atomic.Pointer[policy.Set]   // the Cedar set in force (§5.2): loaded at start, swapped by policy.set
 	policyMu   sync.Mutex                   // one policy.set at a time
 	readPolicy func(string) ([]byte, error) // policy.check's read of custom.cedar; nil: policy.ReadCustom (tests: their files aren't root's)
+
+	phone phoneState // the Tailscale serve check's last state and ALERT, and phone.setup's lock
 }
 
 // drainTimeout bounds the wait at stop for requests in flight, below the unit's TimeoutStopSec=90s.
@@ -567,6 +575,8 @@ type request struct {
 	Value *string `json:"value,omitempty"`
 	// task new --ack-secrets (#104): the credential count the admin acknowledges
 	AckSecrets int `json:"ackSecrets,omitempty"`
+	// phone.setup --rotate-token (#344)
+	RotateToken bool `json:"rotateToken,omitempty"`
 	// pending.get, pending.approve, pending.deny: the pending id; remote.list: agent
 	ID string `json:"id,omitempty"`
 	// policy.set (§5.2): the whole custom.cedar
@@ -761,6 +771,11 @@ func (s *server) admin(r request, p peer) reply {
 		return s.remoteSet(r)
 	case "remote.list":
 		return s.remoteList(r.Agent)
+	case "phone.setup":
+		return s.phoneSetup(r)
+	case "phone.status":
+		c := s.phoneStatus()
+		return reply{"ok": true, "state": c.State, "box": c.Box, "reason": c.Reason, "detail": c.Detail}
 	case "pending.list", "pending.get", "pending.approve", "pending.deny":
 		if s.tasks == nil {
 			return fail("bad_request")

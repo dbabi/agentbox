@@ -88,13 +88,13 @@ func TestCheckUnit(t *testing.T) {
 func TestTopic(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "alerts.topic")
-	if _, err := readTopic(p); err == nil {
+	if _, err := ReadTopic(p); err == nil {
 		t.Fatal("no topic file, but a topic")
 	}
 	if err := ensureTopic(p); err != nil {
 		t.Fatal(err)
 	}
-	a, err := readTopic(p)
+	a, err := ReadTopic(p)
 	if err != nil || !regexp.MustCompile(`^agentbox-alerts-[A-Z2-7]{26}$`).MatchString(a) {
 		t.Fatalf("minted %q, %v", a, err)
 	}
@@ -104,19 +104,19 @@ func TestTopic(t *testing.T) {
 	if err := ensureTopic(p); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := readTopic(p); b != a {
+	if b, _ := ReadTopic(p); b != a {
 		t.Fatalf("a second ensureTopic changed %q to %q", a, b)
 	}
 	for _, bad := range []string{"agentbox-alerts\n", "agentbox-gate\n", a + "X\n", a[:len(a)-1] + "\n",
 		"agentbox-alerts-" + strings.ToLower(a[16:]) + "\n", "../" + a + "\n"} {
 		os.WriteFile(p, []byte(bad), 0o600)
-		if got, err := readTopic(p); err == nil {
+		if got, err := ReadTopic(p); err == nil {
 			t.Errorf("%q read as the topic %q", bad, got)
 		}
 		if err := ensureTopic(p); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := readTopic(p); err != nil || got == a || strings.TrimSpace(bad) == got {
+		if got, err := ReadTopic(p); err != nil || got == a || strings.TrimSpace(bad) == got {
 			t.Errorf("%q: ensureTopic left %q, %v", bad, got, err)
 		}
 	}
@@ -254,7 +254,7 @@ func TestPublishErrorHidesTopic(t *testing.T) {
 	if err := ensureTopic(topic); err != nil {
 		t.Fatal(err)
 	}
-	a, err := readTopic(topic)
+	a, err := ReadTopic(topic)
 	if err != nil {
 		t.Fatal(err)
 	}

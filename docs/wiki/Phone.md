@@ -1,0 +1,146 @@
+# Phone
+
+**Status:** Built in part (milestone 6). `agentbox phone setup`, `agentbox phone status` and the checks behind them are built.
+They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI, not on a real tailnet.
+The approval page and phone approvals are not built yet, so today the phone gets the box's alerts only.
+
+The phone reaches the box over [Tailscale](https://tailscale.com), a private network of your own devices.
+The phone path is off until you run `agentbox phone setup`.
+agentbox never installs Tailscale, never logs it in and never runs `tailscale up`.
+
+## How it works
+
+- `tailscale serve` publishes two HTTPS addresses on the box's tailnet name, `<box>.<tailnet>.ts.net`:
+  - port 443 goes to the approval page, on `127.0.0.1:43100`;
+  - port 8443 goes to the box's ntfy server, through the ntfy front on `127.0.0.1:43200`.
+- rootd, agentbox's root daemon, is the only writer of that serve config, and it checks the config.
+  It checks at its start, for `agentbox phone status`, in `agentbox os health` (about every 50 seconds), and later before each phone call.
+- The ntfy front relays each connection to ntfy's Unix socket.
+  It runs as a throwaway user with no network of its own.
+  The firewall lets only root, which runs `tailscaled`, connect to it.
+- The phone's ntfy user, `agentbox-phone`, can read the box's alert topic and no other, and it can't publish.
+- ntfy serves no web app on port 8443. The ntfy app on the phone talks to its API.
+
+## Before you start
+
+You need: the box set up, root on the box, a Tailscale account, and the ntfy app on your phone.
+
+1. Install Tailscale on the box with Tailscale's own instructions, and log the box in.
+   Install it on your phone too, on the same tailnet.
+2. In the Tailscale admin console, on the DNS page, turn on MagicDNS and HTTPS certificates.
+3. Never run `tailscale funnel` on the box. Funnel would publish it to the whole internet, and the check refuses it.
+4. On the box, turn off Tailscale SSH and the Tailscale web client, and remove any operator user:
+   ```sh
+   sudo tailscale set --ssh=false --webclient=false --operator=
+   ```
+   Tailscale SSH logins would bypass the box's own sshd, which keeps SSH agent forwarding off.
+   An operator user could change the serve config without root.
+5. Limit what your phone can reach on the box to ports 443 and 8443.
+   For example, in the tailnet policy file, with the box tagged `tag:agentbox` and your own login in place of `you@example.com`:
+   ```json
+   {
+     "tagOwners": {"tag:agentbox": ["autogroup:admin"]},
+     "acls": [
+       {"action": "accept", "src": ["you@example.com"], "dst": ["tag:agentbox:443,8443"]}
+     ]
+   }
+   ```
+   A policy file with rules denies everything they don't accept. If you reach the box's sshd over the tailnet too, add port 22 to the rule.
+   The box can't read the policy file, so agentbox can't check this step for you.
+
+The box's tailnet name is not a secret.
+Tailscale's HTTPS certificates are logged in public Certificate Transparency logs, so once the box has one, its name is public.
+The alert topic and the phone's token are the secrets.
+
+## Set up the phone path
+
+Run as root on the box. The `agentbox` binary is not on `PATH`, so the command gives its full path.
+
+```sh
+sudo /var/lib/agentbox/current/bin/agentbox phone setup
+```
+
+Setup refuses, and changes nothing, unless all of these hold:
+
+- `tailscaled` runs and is logged in.
+- The box's tailnet name has the form `<name>.<tailnet>.ts.net`.
+- MagicDNS and HTTPS certificates are on.
+- There is no operator user, and Tailscale SSH and the web client are off.
+- The serve config is empty, or holds only agentbox's own two entries.
+
+Then it writes the two serve entries, reads the config back, points ntfy at the box's name and makes the phone's ntfy user.
+It prints the server, the topic and a token:
+
+```
+server: https://<box>.<tailnet>.ts.net:8443
+topic:  agentbox-alerts-<26 characters>
+token:  tk_<29 characters>
+```
+
+In the ntfy app, add that server with the token, then subscribe to the topic.
+Keep the token and the topic private: together they read every alert.
+Setup never logs the token, and writes it nowhere but ntfy's own user database.
+Running setup again prints the same token.
+To replace it, run setup with `--rotate-token`. The old token stops working at once.
+
+```sh
+sudo /var/lib/agentbox/current/bin/agentbox phone setup --rotate-token
+```
+
+## Check it
+
+```sh
+sudo /var/lib/agentbox/current/bin/agentbox phone status
+```
+
+It prints one of three states:
+
+| State | Meaning |
+|---|---|
+| `off` | No Tailscale CLI, `tailscaled` not running or logged out, or an empty serve config. |
+| `ready` | The serve config is exactly the two entries, and every condition above holds. |
+| `bad` | Anything else. Phone calls are refused, and approvals from the CLI keep working. |
+
+While the state is `bad`, `agentbox phone status` exits with an error, and `agentbox os health` counts the box as unhealthy.
+rootd logs one `ALERT phone_serve` for each new reason and sends at most one ntfy alert an hour.
+The reply names the reason and the field:
+
+| Reason | What the check found |
+|---|---|
+| `mount` | A path other than `/` on port 443 or 8443. |
+| `handler` | A handler that is not a plain proxy, such as text, a file path or a redirect, or a port that is not HTTPS. |
+| `target` | A proxy to another address. |
+| `port` | A port other than 443 and 8443. |
+| `missing` | One of the two entries is missing. |
+| `funnel` | Funnel is on. |
+| `service` | The box hosts a Tailscale Service. |
+| `foreground` | A `tailscale serve` runs in the foreground. |
+| `field` | A field in the serve config that the check doesn't know. |
+| `operator` | Tailscale has an operator user. |
+| `ssh` | Tailscale SSH is on. |
+| `webclient` | The Tailscale web client is on. |
+| `magicdns` | MagicDNS is off. |
+| `cert` | There is no HTTPS certificate for the box's name. |
+| `name` | The box's tailnet name doesn't have the form `<name>.<tailnet>.ts.net`. |
+| `renamed` | The box has another tailnet name than at setup, or the serve config names another host. |
+| `record` | rootd can't read setup's record, `/var/lib/agentbox/control/phone.json`. |
+| `read` | A `tailscale` command failed, took over 5 seconds or printed over 1 MiB. |
+
+To fix a bad state, undo the change the reason names, or start over.
+After a rename, start over: a link to the old name may reach another device by now.
+
+```sh
+sudo tailscale serve reset
+sudo /var/lib/agentbox/current/bin/agentbox phone setup
+```
+
+`tailscale serve reset` alone turns the phone path off.
+
+## Not built yet
+
+- The approval page (approvald). Until it comes, port 443 has nothing behind it.
+- Phone approvals with a passkey, for four low-risk operations only. [Architecture](Architecture.md) describes them.
+- A run on a real tailnet, with the ntfy app on a real phone.
+- Updates for Tailscale itself. agentbox doesn't install or update its package, so keep it up to date yourself.
+
+[Testing and Gates](Testing-and-Gates.md) lists what the phone gate checks.

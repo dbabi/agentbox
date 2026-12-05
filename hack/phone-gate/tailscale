@@ -1,0 +1,31 @@
+#!/bin/sh
+# hack/phone-gate.sh's stand-in for the tailscale CLI (#344): no tailnet, no login, no keys. rootd runs it through
+# AGENTBOX_TEST_TAILSCALE. It prints the JSON files in its own dir for rootd's three reads, and applies
+# `serve --bg --yes --https=<port> <target>` and `serve reset` to serve.json as Tailscale does, logging each to calls.
+# A file named down in its dir makes status fail, as with tailscaled stopped.
+set -eu
+D=$(dirname "$0")
+case "$*" in
+"status --json --peers=false")
+  [ ! -e "$D/down" ] || { echo "failed to connect to local tailscaled; it doesn't appear to be running" >&2; exit 1; }
+  cat "$D/status.json" ;;
+"serve status --json") cat "$D/serve.json" ;;
+"debug prefs") cat "$D/prefs.json" ;;
+"serve reset") echo "$*" >> "$D/calls"; echo '{}' > "$D/serve.json" ;;
+"serve --bg --yes --https="[0-9]*" http://127.0.0.1:"[0-9]*)
+  echo "$*" >> "$D/calls"
+  python3 - "$D" "${4#--https=}" "$5" <<'PY'
+import json, os, sys
+d, port, target = sys.argv[1:]
+box = json.load(open(d + "/status.json"))["Self"]["DNSName"].rstrip(".")
+p = d + "/serve.json"
+sc = json.load(open(p)) or {}
+sc.setdefault("TCP", {})[port] = {"HTTPS": True}
+sc.setdefault("Web", {})[box + ":" + port] = {"Handlers": {"/": {"Proxy": target}}}
+with open(p + ".new", "w") as f:
+    json.dump(sc, f, indent=2)
+os.rename(p + ".new", p)
+PY
+  ;;
+*) echo "tailscale stand-in: unknown command: $*" >&2; exit 2 ;;
+esac
