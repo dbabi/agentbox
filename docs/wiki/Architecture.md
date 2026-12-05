@@ -534,6 +534,11 @@ Each service runs as its own Linux user, with only the access it needs.
 - Policy is written in Cedar.
   The strictest answer across the delegation chain wins: Deny, then Ask, then Run.
 - A Cedar evaluation error counts as Deny.
+- The default policies are built into the `agentbox` binary. The box's own policies go in `/var/lib/agentbox/control/policy/custom.cedar`, and they may only forbid.
+  Built today (milestone 6): rootd and agentboxd load and strictly check both sets at start, against the schema the registry generates.
+  A bad file stops both daemons, and `agentbox policy check --file` lists its problems with no daemon running.
+  `agentbox policy set --file F` replaces the file, and both daemons switch to the new set. Each logs its digest, which approvals will bind.
+  Requests are not yet decided by Cedar.
 - If the task is tainted, every operation except reads, Safe ops and coordination ops needs a human signature.
 
 ### Approvals
@@ -1004,7 +1009,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 
 | Path | What it holds | Status |
 |---|---|---|
-| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `pending`, `approve` and `why` | Built |
+| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `pending`, `approve`, `policy` and `why` | Built |
 | `internal/seed` | Seed validation and the autoinstall template | Built |
 | `internal/recovery` | Recovery key generation and decryption | Built |
 | `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention | Built |
@@ -1021,14 +1026,15 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share | Built (milestone 5) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |
 | `internal/git`, `internal/canary` | The git service (local repos, the push hook, remotes, GitHub writes and their reconcile, taint), and each task's canary and the scan that finds it | Built (milestone 5) |
+| `internal/policy` | The Cedar policies: the default set, the box's custom forbids, the strict check and the digest | Built (milestone 6) |
 | `internal/proxy/gocache`, `internal/taskrun/gomodfilter` | The Go module cache and its in-task filter | Built (milestone 5) |
 | `sysusers.d/`, `tmpfiles.d/` | The service users and the runtime directories | Built (milestones 2 and 3) |
 | `install/`, `systemd/` | The release's `install.sh` and its systemd units | Built |
 | `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
-| `internal/{policy,bus,memory,decide,dispatch,approvald,webauthn,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
+| `internal/{bus,memory,decide,dispatch,approvald,webauthn,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
 
-Today the code uses the Go standard library plus three modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache) and the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database and `rootd.db`).
-The design adds more later, such as cedar-go, the MCP Go SDK and a WebAuthn library.
+Today the code uses the Go standard library plus five modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database and `rootd.db`), cedar-go (for the policies) and `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash).
+The design adds more later, such as the MCP Go SDK and a WebAuthn library.
 
 ## Read more
 

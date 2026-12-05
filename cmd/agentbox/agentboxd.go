@@ -17,6 +17,7 @@ import (
 	"agentbox/internal/audit"
 	"agentbox/internal/gate"
 	"agentbox/internal/ops"
+	"agentbox/internal/policy"
 	"agentbox/internal/seccomp"
 )
 
@@ -41,6 +42,7 @@ func cmdAgentboxd(args []string) error {
 	fs := flag.NewFlagSet("agentboxd", flag.ContinueOnError)
 	genDir := fs.String("gen-dir", releaseGen(), "the generated op registry files agentboxd checks at start")
 	rootdSock := fs.String("rootd-socket", rootdGateSock, "rootd.sock, where gate requests go")
+	policyFile := fs.String("policy", policy.CustomPath, "the custom Cedar forbids agentboxd loads with Appendix D (another file only for tests)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -51,6 +53,12 @@ func cmdAgentboxd(args []string) error {
 		return fmt.Errorf("op registry mismatch, refusing to start (§5.1): %v", err)
 	}
 	log.Printf("op registry matches %s: %d ops, digest %s", *genDir, len(ops.Registry), ops.Digest())
+	load := func() (*policy.Set, error) { return policy.LoadFile(*policyFile) }
+	set, err := load()
+	if err != nil {
+		return fmt.Errorf("the Cedar policy set does not load, refusing to start (§5.2): %v; %s", err, policy.Fix(*policyFile))
+	}
+	log.Printf("policy set loaded from %s: %s", *policyFile, set)
 	ls, err := listenFDs()
 	if err != nil {
 		return err
@@ -61,7 +69,8 @@ func cmdAgentboxd(args []string) error {
 	}
 	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, 60*time.Second) },
 		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) }, CLIs: []string{"claude", "codex"},
-		Taint: func(rec map[string]any) error { return audit.Send(auditAgentboxdSock, rec) }}
+		Taint: func(rec map[string]any) error { return audit.Send(auditAgentboxdSock, rec) }, LoadPolicy: load}
+	s.Policy.Store(set)
 	if os.Getenv("AGENTBOX_TEST_CLI") == "sh" {
 		s.CLIs = append(s.CLIs, "sh") // test boxes only: the prompt runs as a shell script in the task
 	}

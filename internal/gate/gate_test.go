@@ -14,6 +14,7 @@ import (
 
 	"agentbox/internal/canary"
 	"agentbox/internal/ops"
+	"agentbox/internal/policy"
 )
 
 type rpcRep struct {
@@ -469,5 +470,35 @@ func TestCanaryRegisterFetch(t *testing.T) {
 	}
 	if tk := s.tasks["T1"]; tk == nil || tk.canary != c {
 		t.Fatalf("rebind lost the canary: %+v", tk)
+	}
+}
+
+// §5.2: rootd's policy.reload, after a policy.set, swaps in the set LoadPolicy loads and answers its digest; on an
+// error the set in force stays and the reply carries the error. With no LoadPolicy it is an unknown call.
+func TestPolicyReload(t *testing.T) {
+	def, err := policy.Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom, err := policy.Load([]byte(`@id("no-push") forbid(principal, action == Agentbox::Action::"repo.push", resource);`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{}
+	s.Policy.Store(def)
+	if rep := s.Control([]byte(`{"call":"policy.reload"}`)); rep["ok"] != false || rep["error"] != "unknown call" {
+		t.Fatalf("no LoadPolicy: %v", rep)
+	}
+	next, lerr := custom, error(nil)
+	s.LoadPolicy = func() (*policy.Set, error) { return next, lerr }
+	if rep := s.Control([]byte(`{"call":"policy.reload"}`)); rep["ok"] != true || rep["policyDigest"] != custom.Digest() || s.Policy.Load() != custom {
+		t.Fatalf("a reload: %v", rep)
+	}
+	next, lerr = nil, errors.New("custom.cedar:1:1: a custom policy may only forbid")
+	if rep := s.Control([]byte(`{"call":"policy.reload"}`)); rep["ok"] != false || rep["error"] != lerr.Error() || s.Policy.Load() != custom {
+		t.Fatalf("a reload that fails: %v, set %v", rep, s.Policy.Load())
+	}
+	if rep := s.Control([]byte(`{"call":"policy.reload","policy":"x"}`)); rep["ok"] != false {
+		t.Fatalf("a reload with a field: %v", rep)
 	}
 }

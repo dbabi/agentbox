@@ -116,7 +116,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 | Path | What it holds |
 |---|---|
-| `cmd/agentbox/` | The `agentbox` CLI. `main.go` has `seed`, `recovery`, `version`, `reconcile` and `quota`. `os.go` has the `os` commands, `fw.go` the firewall commands, `audit.go` `auditd` and `audit`, and `rootd.go` `rootd`, `egress`, `agent` and `accounts`. `agentboxd.go` has `agentboxd` and `gate`, `sockets.go` `sockets`, `attach.go` `attach`, `task.go` `task`, `taskrun`, `secretscan` and `broker-stub`, and `tasks.go` `goprivate`, `cache`, `budget` and `why`. `proxy.go` has `proxy`, `keys.go` `keys` and `secret`, and `git.go` `git`, `git-hook`, `git-credential`, `remote`, `pending` and `approve`. All but `seed` and `recovery` run on the box. |
+| `cmd/agentbox/` | The `agentbox` CLI. `main.go` has `seed`, `recovery`, `version`, `reconcile` and `quota`. `os.go` has the `os` commands, `fw.go` the firewall commands, `audit.go` `auditd` and `audit`, and `rootd.go` `rootd`, `egress`, `agent` and `accounts`. `agentboxd.go` has `agentboxd` and `gate`, `sockets.go` `sockets`, `attach.go` `attach`, `task.go` `task`, `taskrun`, `secretscan` and `broker-stub`, and `tasks.go` `goprivate`, `cache`, `budget` and `why`. `proxy.go` has `proxy`, `keys.go` `keys` and `secret`, `git.go` `git`, `git-hook`, `git-credential`, `remote`, `pending` and `approve`, and `policy.go` `policy`. All but `seed` and `recovery` run on the box. |
 | `internal/seed/` | The seed generator. `user-data.tmpl` is the autoinstall template. It holds the installer's shell steps and the firstboot script. `reserved.go` lists admin names the seed refuses. |
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
 | `internal/rootd/gens/` | A/B generations: `os plan`, the offline build, the fstab rewrite, the initrd gate, commit, failed trials and retention. |
@@ -125,6 +125,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/audit/` | `agentbox-auditd`: segments, the hash chain, the taint database, sealing and `audit verify`. |
 | `internal/ntfy/` | ntfy's config, ACLs, unit drop-in and fwcheck's ntfy check. |
 | `internal/ops/`, `gen/` | The operation registry, the denial codes table, and the files generated from them: the Cedar schema, the JSON schemas and the MCP tool list. |
+| `internal/policy/` | The Cedar policies: `default/app-d.cedar` (the default set, built into the binary), the loader with its checks, and the policy digest. |
 | `internal/gate/`, `internal/ids/`, `internal/sockets/` | agentboxd's task gate, the `<kind>_<ULID>` ids, and the socket inventory with its generated tmpfiles.d and `.socket` units. |
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent accounts, the task container and its seccomp profile, and interactive sessions. |
 | `internal/controlpaths/`, `internal/wsfs/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, the walker every root-side reader of a workspace uses, the workspace credential scan, and the task image check before `podman load`. |

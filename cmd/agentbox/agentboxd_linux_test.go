@@ -60,23 +60,40 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 		}
 	}()
 	gen := filepath.Join("..", "..", "gen")
+	// §5.2: a custom.cedar that doesn't load stops agentboxd before it asks rootd, naming the fix; here its dir is
+	// group-writable and, unless the test runs as root, not root's, which ReadCustom checks first
+	pdir := filepath.Join(dir, "policy")
+	if err := os.Mkdir(pdir, 0o755); err != nil || os.Chmod(pdir, 0o775) != nil {
+		t.Fatal(err)
+	}
+	pol, why := filepath.Join(pdir, "custom.cedar"), "not owned by root"
+	if os.Getuid() == 0 {
+		why = "mode 0775 is writable by group or others"
+	}
 	for i, tc := range []struct {
 		name, fd, reply string
 		args            []string
 		ready           bool
+		want            string // printed: a refusal's start error, or for a start that sends READY=1 a log line
 	}{
-		{"agentboxd, rootd refuses the list", "svc-gate", `{"ok":false,"error":"registry"}`, []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd}, false},
-		{"agentboxd, no rootd", "svc-gate", "", []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", filepath.Join(dir, "none.sock")}, false},
-		{"agentboxd, rootd lists no task", "svc-gate", `{"ok":true,"tasks":[]}`, []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd}, true},
-		{"the proxy, no rootd", "svc-proxy", "", []string{"proxy"}, false},
-		{"the broker stand-in, no rootd", "svc-keys", "", []string{"broker-stub", "--svc", "keys"}, false},
+		{"agentboxd, rootd refuses the list", "svc-gate", `{"ok":false,"error":"registry"}`, []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd}, false, ""},
+		{"agentboxd, no rootd", "svc-gate", "", []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", filepath.Join(dir, "none.sock")}, false, ""},
+		{"agentboxd, rootd lists no task", "svc-gate", `{"ok":true,"tasks":[]}`, []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd}, true,
+			"policy set loaded from /var/lib/agentbox/control/policy/custom.cedar: 26 Appendix D and 0 custom policies, policyDigest "},
+		{"agentboxd, a custom.cedar that doesn't load", "svc-gate", "", []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd, "--policy", pol}, false,
+			"start: the Cedar policy set does not load, refusing to start (§5.2): " + pdir + ": " + why + "; fix or remove " + pol + " as root; agentbox policy check --file " + pol + " lists its problems"},
+		{"the proxy, no rootd", "svc-proxy", "", []string{"proxy"}, false, ""},
+		{"the broker stand-in, no rootd", "svc-keys", "", []string{"broker-stub", "--svc", "keys"}, false, ""},
 	} {
 		if tc.reply != "" {
 			replies <- tc.reply
 		}
+		if tc.want == "" {
+			tc.want = "start: task.list_live: "
+		}
 		ready, out := startChild(t, filepath.Join(dir, strconv.Itoa(i)), tc.fd, tc.args)
-		if ready != tc.ready || !tc.ready && !strings.Contains(out, "start: task.list_live: ") {
-			t.Errorf("%s: READY=1 %v, want %v; it printed:\n%s", tc.name, ready, tc.ready, out)
+		if ready != tc.ready || !strings.Contains(out, tc.want) {
+			t.Errorf("%s: READY=1 %v, want %v and %q; it printed:\n%s", tc.name, ready, tc.ready, tc.want, out)
 		}
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"agentbox/internal/audit"
 	"agentbox/internal/fw"
 	"agentbox/internal/ops"
+	"agentbox/internal/policy"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/nl"
@@ -65,6 +66,7 @@ type Config struct {
 	Decrypt   func(name, path string) error            // nil when the credential at path decrypts
 	Restart   func(unit string, ifRunning bool) error
 	Git       GitCall // svc-git.sock; nil: gitCall
+	Policy    string  // control/policy/custom.cedar unless a test sets it
 
 	// Publish sends one alert, with its Click URL or none (ntfy.Alert). Run puts an outbox in rootd.db in front of it
 	// and sets Alert and AlertClick to queue there; with no Publish there is no outbox, and Alert is the caller's (tests).
@@ -215,6 +217,10 @@ func Run(cfg Config) error {
 		return fmt.Errorf("op registry mismatch, %w (§5.1): %v", ErrRefused, err)
 	}
 	log.Printf("op registry matches %s: %d ops, digest %s", cfg.GenDir, len(ops.Registry), ops.Digest())
+	pol, err := startPolicy(cfg.policyPath())
+	if err != nil {
+		return err
+	}
 	if err := approveNotAdmin(); err != nil {
 		return err
 	}
@@ -269,6 +275,7 @@ func Run(cfg Config) error {
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
 		limitCache:  quota.LimitSubvol}
 	s.recreateCache = s.recreateCacheStore
+	s.policy.Store(pol)
 	if cfg.Tasks.Accounts == nil {
 		cfg.Tasks.Accounts = idsAccounts{db}
 	}
@@ -426,6 +433,10 @@ type server struct {
 	credMu sync.Mutex // secret.set and the placeholders: one credential write and its unit restart at a time
 
 	alertMu sync.Mutex // taskAlert and cacheAlert: one decision at a time
+
+	policy     atomic.Pointer[policy.Set]   // the Cedar set in force (§5.2): loaded at start, swapped by policy.set
+	policyMu   sync.Mutex                   // one policy.set at a time
+	readPolicy func(string) ([]byte, error) // policy.check's read of custom.cedar; nil: policy.ReadCustom (tests: their files aren't root's)
 }
 
 // drainTimeout bounds the wait at stop for requests in flight, below the unit's TimeoutStopSec=90s.
@@ -558,6 +569,8 @@ type request struct {
 	AckSecrets int `json:"ackSecrets,omitempty"`
 	// pending.get, pending.approve, pending.deny: the pending id; remote.list: agent
 	ID string `json:"id,omitempty"`
+	// policy.set (§5.2): the whole custom.cedar
+	Policy *string `json:"policy,omitempty"`
 	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, and the gitleaks rules
 	// that matched its files
 	Repo    string   `json:"repo,omitempty"`
@@ -760,6 +773,10 @@ func (s *server) admin(r request, p peer) reply {
 			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the approval can't name its human", p.uid)}
 		}
 		return s.pendingAdmin(r, u.Username+":admin")
+	case "policy.set":
+		return s.policySet(r)
+	case "policy.check":
+		return s.policyCheck()
 	case "sets.refill":
 		return s.refill(r)
 	case "quota.check":
