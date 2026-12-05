@@ -583,11 +583,11 @@ func TestExecutorRows(t *testing.T) {
 		return n
 	}
 	id := row("repo.create", map[string]any{"name": "lib"}, map[string]any{"agent": "claude", "project": "lib"})
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executed" || calls("repo.create") != 1 || calls("exec") != 0 {
+	if ap := g.approve(t, id); ap["state"] != "executed" || calls("repo.create") != 1 || calls("exec") != 0 {
 		t.Fatalf("an approved repo.create: %v; %d repo.create, %d exec", ap, calls("repo.create"), calls("exec"))
 	}
 	id = row("file.write", map[string]any{"path": "/srv/a/x", "content": "c"}, map[string]any{"path": "/srv/a/x", "contentSha256": sha("c")})
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executed" || ran != 1 || calls("exec") != 0 {
+	if ap := g.approve(t, id); ap["state"] != "executed" || ran != 1 || calls("exec") != 0 {
 		t.Fatalf("an approved file.write: %v, ran %d", ap, ran)
 	}
 	// INTENT, then a crash before RESULT: reconcile finds the repo agentbox-git has

@@ -77,8 +77,9 @@ const usage = `usage:
   agentbox remote set --id ID --agent A --project P --url https://github.com/O/R | list [--agent A]   (admin: remote.set)
   agentbox policy check [--file F]   (admin: the Cedar set in force and custom.cedar's problems; --file: F's, here, no daemon)
   agentbox policy set --file F   (admin: policy.set, F becomes custom.cedar, forbids only; --file /dev/null: Appendix D alone)
-  agentbox pending list | get --id ID | approve --id ID | deny --id ID   (admin: the asks waiting for a human)
-  agentbox approve [--yes] ID   (admin: show one ask, then approve it)
+  agentbox pending list | get --id ID [--json] | approve --id ID < SIG | deny --id ID   (admin: the asks waiting for a human; SIG is an approver's ssh-keygen -Y sign over H)
+  agentbox approve ID   (on the box: prints how to sign an approval where the approver key is, and fails)
+  agentbox approver add --name N --pub LINE | remove --name N | list   (admin: the approver keys; add is signed by an approver, or at once as root)
   agentbox phone setup [--rotate-token] | status   (admin: the phone path through Tailscale serve; setup prints the phone's ntfy token)
   agentbox ntfy phone --box B [--rotate-token] | phone-db [--rotate-token]   (phone setup's ntfy step, in the unit rootd starts)
   agentbox why [<CODE> | --errno <E>]   (in a task: recent denials, or fixed guidance; no gate call)
@@ -227,6 +228,8 @@ func run(args []string) error {
 		return cmdPending(args[1:])
 	case "approve":
 		return cmdApprove(args[1:])
+	case "approver":
+		return cmdApprover(args[1:])
 	case "phone":
 		return cmdPhone(args[1:])
 	case "ntfy":

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agen
                      batch TEXT, batch_idx INTEGER, expires_at INTEGER NOT NULL, approved_at INTEGER, created_at INTEGER NOT NULL,
                      kind TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run')), ask_reason TEXT, next TEXT,
                      plaintext ` + pendingPlaintext + `, human TEXT, notified ` + pendingNotified + `,
+                     sig TEXT CHECK(sig IS NULL OR json_valid(sig)),
                      CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
 CREATE TABLE IF NOT EXISTS task_denials(task TEXT NOT NULL, id TEXT NOT NULL, code TEXT NOT NULL, what TEXT NOT NULL, op TEXT NOT NULL,
                      by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(task, id)) STRICT;

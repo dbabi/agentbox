@@ -106,6 +106,7 @@ main)
   check "rootd holds no IP socket and listens on nothing but its unix sockets" 'p=$(systemctl show -P MainPID agentbox-rootd.service); [ "$p" -gt 0 ] && [ -z "$(ss -tuwanpH | grep "pid=$p,")" ]'
   check "rootd.db: root 0600, WAL" '[ "$(stat -c %U:%a /var/lib/agentbox/rootd.db)" = root:600 ] && [ "$(python3 -c "import sqlite3; print(sqlite3.connect(\"file:/var/lib/agentbox/rootd.db?mode=ro\", uri=True).execute(\"PRAGMA journal_mode\").fetchone()[0])")" = wal ]'
   check "every rootd.db table is STRICT" '[ "$(python3 -c "import sqlite3; c=sqlite3.connect(\"file:/var/lib/agentbox/rootd.db?mode=ro\", uri=True); t=[r[0] for r in c.execute(\"select sql from sqlite_master where type=\x27table\x27\")]; print(len(t) > 0 and all(\"STRICT\" in x for x in t))")" = True ]'
+  check "#24: rootd started with the approvers table and pending.sig, and imported approver #1, boxadmin, from the seed" '[ "$(python3 -c "import sqlite3; c=sqlite3.connect(\"file:/var/lib/agentbox/rootd.db?mode=ro\", uri=True); print(c.execute(\"select count(*) from approvers where name=\x27boxadmin\x27 and revoked_at is null\").fetchone()[0], c.execute(\"select count(*) from pragma_table_info(\x27pending\x27) where name=\x27sig\x27\").fetchone()[0])")" = "1 1" ] && $A approver list | grep -q "\"name\":\"boxadmin\""'
 
   echo "== peer checks (§2.1)"
   useradd -r -M -s /usr/sbin/nologin -G agentbox-admin rg-admin 2>/dev/null; useradd -r -M -s /usr/sbin/nologin -G agentbox-keys rg-keysgrp 2>/dev/null

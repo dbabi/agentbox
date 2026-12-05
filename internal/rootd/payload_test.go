@@ -450,7 +450,7 @@ func TestHEveryState(t *testing.T) {
 		}
 	}
 	approve := func(id string) reply {
-		return g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
+		return g.approve(t, id)
 	}
 	approved := func(id string, at time.Time) {
 		g.s.db.Exec(`UPDATE pending SET state='approved', signer='boxadmin:admin', approved_at=? WHERE id=?`, at.UnixMilli(), id)
@@ -583,7 +583,7 @@ func TestEffectPlaintext(t *testing.T) {
 		return denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
 	}
 	d := ask(1)
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d}, "boxadmin:admin"); ap["state"] != "executed" {
+	if ap := g.approve(t, d); ap["state"] != "executed" {
 		t.Fatalf("approve: %v", ap)
 	}
 	var exec map[string]any
@@ -617,7 +617,7 @@ func TestEffectPlaintext(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := g.execs()
-		rep := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
+		rep := g.approve(t, id)
 		if rep["state"] != "refused" || rep["reason"] != "EFFECT_FAILED" || g.execs() != before || g.record("INTENT", id) != "" {
 			t.Errorf("%s: %v, %d execs, INTENT %q", why, rep, g.execs()-before, g.record("INTENT", id))
 		}
@@ -743,8 +743,9 @@ func TestPendingGet(t *testing.T) {
 func TestHumanP(t *testing.T) {
 	g := newGitRig(t)
 	ran := 0
+	real := executors["approver.add"]
 	executors["approver.add"] = fakeExecutor{ran: &ran}
-	t.Cleanup(func() { delete(executors, "approver.add") })
+	t.Cleanup(func() { executors["approver.add"] = real })
 	o, _ := ops.Lookup("approver.add")
 	args := map[string]any{"name": "alice", "sshPub": sshKey}
 	bound := map[string]any{"name": "alice", "sshPub": sshKey, "fingerprint": sshFinger}
@@ -779,7 +780,7 @@ func TestHumanP(t *testing.T) {
 		t.Errorf("an agent's human-started P: %+v", p2)
 	}
 	// approved: no task to re-check, and the INTENT is origin admin with the human's chain, its h and bound
-	ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
+	ap := g.approve(t, id)
 	in := g.record("INTENT", id)
 	if ap["state"] != "executed" || ran != 1 || !strings.Contains(in, `"origin":"admin"`) || !strings.Contains(in, `"chain":["human:boxadmin"]`) ||
 		!strings.Contains(in, `"h":"`+h+`"`) || !strings.Contains(in, `"fingerprint":"`+sshFinger+`"`) {
@@ -876,7 +877,7 @@ func TestLegacyRows(t *testing.T) {
 	if g.s.db.QueryRow(`SELECT op FROM pending WHERE id=?`, clean).Scan(&op); op != cleanOp {
 		t.Errorf("a scrubbed row changed again: %s, was %s", op, cleanOp)
 	}
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: pend}, "boxadmin:admin"); ap["ok"] == true || g.execs() != 0 {
+	if ap := g.approve(t, pend); ap["ok"] == true || g.execs() != 0 {
 		t.Errorf("an old row was approved: %v, %d execs", ap, g.execs())
 	}
 	// an old pending row recovery has not seen yet still never runs: execute's loader refuses it

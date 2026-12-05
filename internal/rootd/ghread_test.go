@@ -152,7 +152,7 @@ func TestGhReadStalesEarlierAsk(t *testing.T) {
 	if rep := g.op("gh.pr.read", map[string]any{"remote": "origin", "number": 7}); rep["ok"] != true {
 		t.Fatalf("read: %v", rep)
 	}
-	ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin")
+	ap := g.approve(t, d.ID)
 	if ap["state"] != "refused" || ap["reason"] != "STALE:taint_moved" || g.execs() != 0 {
 		t.Fatalf("an ask made while clean ran after the task read GitHub text: %v", ap)
 	}

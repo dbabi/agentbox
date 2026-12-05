@@ -17,7 +17,8 @@
 #          fake token through secret set; agents gg (with a second project, lib), gt, go and gr and their remotes
 #          (remote.set); hack/task-secret-scan.sh in /run/gg. Tasks run as sh
 #          scripts (AGENTBOX_TEST_CLI=sh) and talk to the real git.sock through the in-task forwarder on :8082 and to
-#          the gate with `agentbox gate call`. Covers:
+#          the gate with `agentbox gate call`. Every approval is a signature over the row's H by a throwaway approver
+#          key that root adds on the box at setup (#24); the gate then waits for the row's final state. Covers:
 #          #19: remote writes only through registry ops and only to the agent's own remotes (the proxy refuses a task's
 #          CONNECT to github.com:443, so GitHub sends it no HTTP status, while the same probe from agentbox-git, which
 #          the gate routes to the stub, gets one; a direct push fails; a

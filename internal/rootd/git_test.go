@@ -2,6 +2,8 @@ package rootd
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/approval"
 	"agentbox/internal/audit"
 	"agentbox/internal/canary"
 	"agentbox/internal/git"
@@ -24,7 +27,11 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/resolve"
 	"agentbox/internal/secrets"
+	"agentbox/internal/sshsig"
+	"agentbox/internal/sshsig/sshsigtest"
 	"agentbox/internal/taskenv"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // gitRig is rootd with the real auditd, the task registry and a fake agentbox-git.
@@ -42,6 +49,8 @@ type gitRig struct {
 	vis     string              // and its visibility
 	headOID string              // the remote head ref, for gh.pr.create
 	repos   map[string][]string // each project's commits in a branch of the agent's local repo, its tip first (F2.19)
+	key     ssh.Signer          // approver #1, boxadmin: a throwaway key (#24)
+	waits   map[string]chan reply
 }
 
 const oidA, oidB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -119,7 +128,81 @@ func newGitRig(t *testing.T) *gitRig {
 	if _, err := db.Exec(`INSERT INTO remotes VALUES('origin','app','claude','https://github.com/acme/app','R_1','private',1)`); err != nil {
 		t.Fatal(err)
 	}
+	g.key, g.waits = g.approver(t, "boxadmin"), map[string]chan reply{}
+	g.s.executed = func(id string, rep reply) {
+		g.mu.Lock()
+		ch := g.waits[id]
+		delete(g.waits, id)
+		g.mu.Unlock()
+		if ch != nil {
+			ch <- rep
+		}
+	}
 	return g
+}
+
+// approver adds a throwaway ed25519 key to the approvers table as name, as root's approver add would (#24).
+func (g *gitRig) approver(t *testing.T, name string) ssh.Signer {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.db.Exec(`INSERT INTO approvers(name, ssh_pub, fingerprint, created_at) VALUES(?,?,?,?)`, name, sshsig.Line(k.PublicKey()),
+		ssh.FingerprintSHA256(k.PublicKey()), time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// sign is k's SSHSIG over the H that row id holds, under ns, as ssh-keygen -Y sign makes it on the laptop.
+func (g *gitRig) sign(t *testing.T, k ssh.Signer, id, ns string) string {
+	var h string
+	g.s.db.QueryRow(`SELECT h FROM pending WHERE id=?`, id).Scan(&h)
+	sig, err := sshsigtest.Sign(k, ns, []byte(h))
+	if err != nil {
+		t.Errorf("sign %s: %v", id, err)
+	}
+	return sig
+}
+
+// approve signs id's H with approver #1 and approves it (#24). The reply comes at commit; once it says approved, the
+// execution runs after it, and approve returns that execution's reply. Any other reply comes back as it is.
+func (g *gitRig) approve(t *testing.T, id string) reply {
+	return g.approveWith(t, g.key, id)
+}
+
+// wait waits for every execution that runs after an approval's reply: each holds the drain's request lock.
+func (g *gitRig) wait() {
+	for !g.s.reqs.TryLock() {
+		time.Sleep(time.Millisecond)
+	}
+	g.s.reqs.Unlock()
+}
+
+func (g *gitRig) approveWith(t *testing.T, k ssh.Signer, id string) reply {
+	ch := make(chan reply, 1)
+	g.mu.Lock()
+	g.waits[id] = ch
+	g.mu.Unlock()
+	rep := g.s.pendingAdmin(request{Op: "pending.approve", ID: id, Sig: g.sign(t, k, id, approval.Namespace)}, "boxadmin:admin")
+	if rep["ok"] != true || rep["state"] != "approved" || len(rep) != 2 {
+		g.mu.Lock()
+		delete(g.waits, id)
+		g.mu.Unlock()
+		return rep
+	}
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(time.Minute):
+		t.Errorf("pending %s: approved, but its execution never ended", id)
+		return reply{"ok": false, "error": "no execution"}
+	}
 }
 
 // startTask registers a live task of claude's with 3 asks and a canary, as task.start does.
@@ -230,15 +313,15 @@ func TestGitPushPendingFlow(t *testing.T) {
 	if len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "agentbox approve "+d.ID) {
 		t.Fatalf("alerts %v", g.alerts)
 	}
-	ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin")
+	ap := g.approve(t, d.ID)
 	if ap["ok"] != true || ap["state"] != "executed" || g.execs() != 1 {
 		t.Fatalf("approve: %v, %d execs", ap, g.execs())
 	}
 	ch := g.chain()
-	if !strings.Contains(ch, `"opId":"`+d.ID+`"`) || !strings.Contains(ch, `"signer":"boxadmin:admin"`) || !strings.Contains(ch, `"status":"executed"`) {
+	if !strings.Contains(ch, `"opId":"`+d.ID+`"`) || !strings.Contains(ch, `"signer":"boxadmin:ssh"`) || !strings.Contains(ch, `"status":"executed"`) {
 		t.Fatalf("chain: %s", ch)
 	}
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["ok"] == true || g.execs() != 1 {
+	if ap := g.approve(t, d.ID); ap["ok"] == true || g.execs() != 1 {
 		t.Fatalf("a second approval ran the op again: %v", ap)
 	}
 	// executed: the same push again returns the stored result, with only agentbox's outputs, and makes no ask
@@ -279,7 +362,7 @@ func TestGitIntentHoldsHAndBound(t *testing.T) {
 	g := newGitRig(t)
 	args := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
 	d := denialOf(t, "repo.push", args, g.op("repo.push", args))
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "executed" {
+	if ap := g.approve(t, d.ID); ap["state"] != "executed" {
 		t.Fatalf("approve: %v", ap)
 	}
 	var h, bound string
@@ -386,7 +469,7 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 		}
 		return g.fakeGit(m)
 	}
-	ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin")
+	ap := g.approve(t, d.ID)
 	if ap["state"] != "failed" || ap["reason"] != "REMOTE_REJECTED:not_found" {
 		t.Fatalf("refused at GitHub: %v", ap)
 	}
@@ -452,13 +535,13 @@ func TestGitReconcile(t *testing.T) {
 		}
 		return g.fakeGit(m)
 	}
-	ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin")
+	ap := g.approve(t, d.ID)
 	if ap["ok"] != true || ap["state"] != "executed" || g.execs() != 1 {
 		t.Fatalf("reconciled after a broken exec: %v, %d execs", ap, g.execs())
 	}
 	// a restart between INTENT and RESULT: reconcileStart leaves the row to reconcileBrokers, which finds it
 	d2 := denialOf(t, "gh.issue.comment", args, g.op("gh.issue.comment", args))
-	g.s.pendingAdmin(request{Op: "pending.approve", ID: d2.ID}, "boxadmin:admin") // exec breaks again: reconcile finds it
+	g.approve(t, d2.ID) // exec breaks again: reconcile finds it
 	d3 := denialOf(t, "gh.pr.comment", map[string]any{"remote": "origin", "number": 8, "body": "x"},
 		g.op("gh.pr.comment", map[string]any{"remote": "origin", "number": 8, "body": "x"}))
 	g.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, d3.ID)
@@ -494,7 +577,7 @@ func TestGitReconcile(t *testing.T) {
 		"args": map[string]any{"remote": "origin", "number": 10, "body": ops.Hashed("w")}, "ts": time.Now().UnixMilli()})
 	g.gitFn = g.fakeGit
 	runs := g.execs()
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d5.ID}, "boxadmin:admin"); ap["state"] != "executed" || g.execs() != runs {
+	if ap := g.approve(t, d5.ID); ap["state"] != "executed" || g.execs() != runs {
 		t.Fatalf("approve of an executing row: %v, %d execs (was %d)", ap, g.execs(), runs)
 	}
 	// an executing row with no INTENT ran nothing: refused
@@ -519,7 +602,7 @@ func TestGitRecheckAndCaps(t *testing.T) {
 	push := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
 	d := denialOf(t, "repo.push", push, g.op("repo.push", push))
 	g.node = "R_other"
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["reason"] != "STALE:remote_changed" {
+	if ap := g.approve(t, d.ID); ap["reason"] != "STALE:remote_changed" {
 		t.Fatalf("moved node: %v", ap)
 	}
 	g.node = "R_1"
@@ -528,7 +611,7 @@ func TestGitRecheckAndCaps(t *testing.T) {
 	g.task, _ = g.startTask(t)
 	dv := denialOf(t, "repo.push", push, g.op("repo.push", push))
 	g.vis, g.task = "public", mine
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: dv.ID}, "boxadmin:admin"); ap["reason"] != "STALE:remote_changed" {
+	if ap := g.approve(t, dv.ID); ap["reason"] != "STALE:remote_changed" {
 		t.Fatalf("made public: %v", ap)
 	}
 	g.vis = "private"
@@ -538,7 +621,7 @@ func TestGitRecheckAndCaps(t *testing.T) {
 		g.task, _ = g.startTask(t)
 		dr := denialOf(t, "repo.push", push, g.op("repo.push", push))
 		g.s.db.Exec(`UPDATE remotes SET `+c.col+`=? WHERE id='origin'`, c.val)
-		ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: dr.ID}, "boxadmin:admin")
+		ap := g.approve(t, dr.ID)
 		g.s.db.Exec(`UPDATE remotes SET remote_url='https://github.com/acme/app', gh_node_id='R_1', visibility='private' WHERE id='origin'`)
 		if ap["reason"] != "STALE:remote_changed" || g.execs() != 0 {
 			t.Errorf("the row's %s replaced: %v, %d execs", c.col, ap, g.execs())
@@ -548,7 +631,7 @@ func TestGitRecheckAndCaps(t *testing.T) {
 	pr := map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"}
 	dp := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
 	g.headOID = oidB
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: dp.ID}, "boxadmin:admin"); ap["reason"] != "STALE:ref_moved" {
+	if ap := g.approve(t, dp.ID); ap["reason"] != "STALE:ref_moved" {
 		t.Fatalf("moved head: %v", ap)
 	}
 	if strings.Contains(g.chain(), `"INTENT"`) || g.execs() != 0 {
@@ -674,7 +757,7 @@ func TestGitAskExpiry(t *testing.T) {
 	expired(old...)
 	// approve, with no ask in between: the ask is past its window, so approval_stale, and the row ends expired
 	age("id=?", d4.ID)
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d4.ID}, "boxadmin:admin"); ap["reason"] != "approval_stale" || g.execs() != 0 {
+	if ap := g.approve(t, d4.ID); ap["reason"] != "approval_stale" || g.execs() != 0 {
 		t.Fatalf("approve of an expired ask: %v, %d execs", ap, g.execs())
 	}
 	expired(d4.ID)
@@ -728,7 +811,7 @@ func TestGitFailedResubmission(t *testing.T) {
 			return rep, nil
 		}
 		d := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
-		if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "failed" || ap["reason"] != c.reason {
+		if ap := g.approve(t, d.ID); ap["state"] != "failed" || ap["reason"] != c.reason {
 			t.Fatalf("%s: approve: %v", c.reason, ap)
 		}
 		alerts := len(g.alerts)
@@ -1087,7 +1170,7 @@ func TestGitUnknownReconciled(t *testing.T) {
 	}
 	args := map[string]any{"remote": "origin", "number": 7, "body": "hello"}
 	d := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "executed" || g.execs() != 1 || calls("reconcile") != 1 {
+	if ap := g.approve(t, d.ID); ap["state"] != "executed" || g.execs() != 1 || calls("reconcile") != 1 {
 		t.Fatalf("an unknown outcome GitHub stored: %v, %d execs, %d reconciles", ap, g.execs(), calls("reconcile"))
 	}
 	if !strings.Contains(g.chain(), `"status":"executed"`) || strings.Contains(g.chain(), `"status":"failed"`) {
@@ -1097,7 +1180,7 @@ func TestGitUnknownReconciled(t *testing.T) {
 	found = false
 	args = map[string]any{"remote": "origin", "number": 7, "body": "again"}
 	d = denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "indeterminate" || g.execs() != 2 {
+	if ap := g.approve(t, d.ID); ap["state"] != "indeterminate" || g.execs() != 2 {
 		t.Fatalf("an unknown outcome reconcile can't find: %v, %d execs", ap, g.execs())
 	}
 	var re, kind, next string
@@ -1156,12 +1239,11 @@ func TestGitRecoveryKeepsOutcome(t *testing.T) {
 	}
 	approveCrashing := func(id string) {
 		crash.Store(id, true)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
-		}()
-		<-done
+		// the execution runs after the reply (#24), and the crash ends it at its RESULT's ACK
+		if rep := g.s.pendingAdmin(request{Op: "pending.approve", ID: id, Sig: g.sign(t, g.key, id, approval.Namespace)}, ""); rep["state"] != "approved" {
+			t.Fatalf("approve %s: %v", id, rep)
+		}
+		g.wait() // the execution holds the drain's request lock until it ends, by the crash too
 		var st string
 		if g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st); st != "executing" || g.record("RESULT", id) == "" {
 			t.Fatalf("%s at the crash: %s, RESULT %q", id, st, g.record("RESULT", id))
@@ -1191,7 +1273,7 @@ func TestGitRecoveryKeepsOutcome(t *testing.T) {
 	}
 	d = denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
 	approveCrashing(d.ID)
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "failed" {
+	if ap := g.approve(t, d.ID); ap["state"] != "failed" {
 		t.Errorf("approve of the executing row: %v", ap)
 	}
 	var reason sql.NullString
@@ -1220,6 +1302,9 @@ func TestGitFailedUpdate(t *testing.T) {
 				rep = reply{"panic": p}
 			}
 		}()
+		if op == "pending.approve" {
+			return g.approve(t, d.ID)
+		}
 		return g.s.pendingAdmin(request{Op: op, ID: d.ID}, "boxadmin:admin")
 	}
 	state := func() (st string) {
@@ -1246,7 +1331,7 @@ func TestGitFailedUpdate(t *testing.T) {
 		t.Errorf("the claim: %v, row %s, %d execs", rep, state(), g.execs())
 	}
 	trigger("")
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "executed" || g.execs() != 1 {
+	if ap := g.approve(t, d.ID); ap["state"] != "executed" || g.execs() != 1 {
 		t.Errorf("approve once the disk has room: %v, %d execs", ap, g.execs())
 	}
 }
@@ -1293,7 +1378,7 @@ func TestGitIntentNotAcked(t *testing.T) {
 	for _, c := range []struct{ mode, result string }{{"nack", ""}, {"gone", ""}, {"lost", "failed"}} {
 		id := ask(c.mode)
 		set(c.mode)
-		ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
+		ap := g.approve(t, id)
 		set("")
 		st, reason := row(id)
 		intent, status, err := g.s.opState(id)
@@ -1307,7 +1392,7 @@ func TestGitIntentNotAcked(t *testing.T) {
 	}
 	id := ask("down")
 	set("lost, down")
-	ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
+	ap := g.approve(t, id)
 	set("")
 	if st, _ := row(id); ap["ok"] != false || ap["state"] != "executing" || st != "executing" || g.execs() != 0 {
 		t.Fatalf("an INTENT and its RESULT not ACKed: %v, row %s, %d execs", ap, st, g.execs())
@@ -1455,7 +1540,7 @@ func TestGitReconcileRefused(t *testing.T) {
 		args := map[string]any{"remote": "origin", "number": 1 + i, "body": "hi"}
 		id := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
 		refuse = w
-		ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin")
+		ap := g.approve(t, id)
 		var st, re string
 		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st)
 		if ap["state"] != "indeterminate" || st != "indeterminate" {
@@ -1466,7 +1551,7 @@ func TestGitReconcileRefused(t *testing.T) {
 		}
 		gone = w
 		runs := g.execs()
-		if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: re}, "boxadmin:admin"); ap["state"] != "refused" ||
+		if ap := g.approve(t, re); ap["state"] != "refused" ||
 			ap["reason"] != "REMOTE_REJECTED:"+w || g.execs() != runs {
 			t.Errorf("%s: approving the re-offer: %v, %d execs (was %d)", w, ap, g.execs(), runs)
 		}
@@ -1498,11 +1583,11 @@ func TestGitReconcilePushUnreachable(t *testing.T) {
 		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st)
 		return st
 	}
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executing" || ap["retry"] != true || state() != "executing" {
+	if ap := g.approve(t, id); ap["state"] != "executing" || ap["retry"] != true || state() != "executing" {
 		t.Fatalf("a look that can't reach GitHub: %v, row %s", ap, state())
 	}
 	look = nil
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executed" || state() != "executed" || g.execs() != 1 {
+	if ap := g.approve(t, id); ap["state"] != "executed" || state() != "executed" || g.execs() != 1 {
 		t.Fatalf("a look that finds the push: %v, row %s, %d execs", ap, state(), g.execs())
 	}
 }
@@ -1532,7 +1617,7 @@ func TestGitReconcileKeptOutcome(t *testing.T) {
 			return g.fakeGit(m)
 		}
 		runs := g.execs()
-		ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin")
+		ap := g.approve(t, d.ID)
 		var st string
 		var reason sql.NullString
 		g.s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, d.ID).Scan(&st, &reason)
@@ -1581,7 +1666,7 @@ func TestGitReconcileBrokersPasses(t *testing.T) {
 		id := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
 		rep["ok"], rep["detail"] = false, "GET /repos/acme/app/issues/7/comments: no listing"
 		refuse[id] = rep
-		if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executing" || ap["retry"] != true ||
+		if ap := g.approve(t, id); ap["state"] != "executing" || ap["retry"] != true ||
 			state(id) != "executing" {
 			t.Fatalf("%v: %v, row %s", rep, ap, state(id))
 		}
@@ -1632,7 +1717,7 @@ func TestGitReconcileSparesRunning(t *testing.T) {
 		return g.fakeGit(m)
 	}
 	done := make(chan reply, 1)
-	go func() { done <- g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin") }()
+	go func() { done <- g.approve(t, id) }()
 	select {
 	case <-in:
 	case <-time.After(10 * time.Second):
@@ -1676,7 +1761,7 @@ func TestGitReofferFreshEpochs(t *testing.T) {
 		}
 		return g.fakeGit(m)
 	}
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "indeterminate" {
+	if ap := g.approve(t, d.ID); ap["state"] != "indeterminate" {
 		t.Fatalf("approve: %v", ap)
 	}
 	var re string
@@ -1684,7 +1769,7 @@ func TestGitReofferFreshEpochs(t *testing.T) {
 		t.Fatalf("no re-offer: %v", err)
 	}
 	g.gitFn = g.fakeGit
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: re}, "boxadmin:admin"); ap["state"] != "executed" || g.execs() != 2 {
+	if ap := g.approve(t, re); ap["state"] != "executed" || g.execs() != 2 {
 		t.Fatalf("approving the re-offer: %v, %d execs", ap, g.execs())
 	}
 }
@@ -1711,7 +1796,7 @@ func TestGitReofferEndedTask(t *testing.T) {
 			return g.fakeGit(m)
 		}
 		alerts := len(g.alerts)
-		ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin")
+		ap := g.approve(t, d.ID)
 		var n int
 		g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=? AND state='pending'`, g.task).Scan(&n)
 		want := 0
@@ -1727,7 +1812,7 @@ func TestGitReofferEndedTask(t *testing.T) {
 	d := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))
 	g.s.db.Exec(`UPDATE task_registry SET ended_at=?, end_reason='failed' WHERE task=?`, time.Now().UnixMilli(), g.task)
 	runs := g.execs()
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "refused" || ap["reason"] != "TASK_ENDED" || g.execs() != runs {
+	if ap := g.approve(t, d.ID); ap["state"] != "refused" || ap["reason"] != "TASK_ENDED" || g.execs() != runs {
 		t.Fatalf("approving an ask of a task that failed: %v, %d execs (was %d)", ap, g.execs(), runs)
 	}
 }

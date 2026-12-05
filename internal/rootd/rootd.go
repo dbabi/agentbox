@@ -83,6 +83,8 @@ type Config struct {
 	// setup's ntfy step, which returns the alert topic and the phone user's token (nil: phoneNtfyUnit)
 	Tailscale string
 	PhoneNtfy func(box string, rotate bool) (topic, token string, err error)
+
+	ApproverFile string // approver #1's key line, which rootd imports (#24); "" is seed.ApproverPath
 }
 
 // Socket names: each .socket unit sets FileDescriptorName= to one of these.
@@ -116,7 +118,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
-		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema} {
+		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -125,7 +127,8 @@ func OpenDB(path string) (*sql.DB, error) {
 	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, // #344
 		{"pending", "kind", "TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run'))"}, {"pending", "ask_reason", "TEXT"}, {"pending", "next", "TEXT"}, // #23
 		{"pending", "plaintext", pendingPlaintext}, {"pending", "human", "TEXT"}, // #347
-		{"pending", "notified", pendingNotified}} { // #349
+		{"pending", "notified", pendingNotified},                           // #349
+		{"pending", "sig", "TEXT CHECK(sig IS NULL OR json_valid(sig))"}} { // #24
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err
@@ -333,7 +336,15 @@ func Run(cfg Config) error {
 	if s.git = cfg.Git; s.git == nil {
 		s.git = gitCall
 	}
+	if err := s.denyUnsigned(); err != nil { // before recovery: no admin's approval of an earlier release runs (#24)
+		return fmt.Errorf("pending rows approved unsigned: %v", err)
+	}
 	left := s.reconcileStart() // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
+	// approver #1 (§5.4): at first boot auditd starts after rootd, so the import retries after READY=1 until it lands
+	approver, ierr := s.importApprover()
+	if !approver {
+		log.Printf("approver #1 not imported yet: %v; rootd tries again every %v", ierr, importRetry)
+	}
 	for name, ln := range lns {
 		go s.accept(name, ln)
 	}
@@ -341,10 +352,11 @@ func Run(cfg Config) error {
 	if err := notify("READY=1\nSTATUS=sets match rootd.db"); err != nil {
 		return err
 	}
-	go s.checkCreds()           // after READY=1: a TPM unseal takes a while, and no start waits on the check
-	go s.phoneStatus()          // the serve check at start (§5.4): it logs the state, or an ALERT
-	go s.reconcileBrokers(left) // the rows reconcileStart left, which agentbox-git must inspect; it starts after rootd
-	s.refresh(ctx)              // ntfy_dst at start, then on the timer
+	go s.checkCreds()              // after READY=1: a TPM unseal takes a while, and no start waits on the check
+	go s.phoneStatus()             // the serve check at start (§5.4): it logs the state, or an ALERT
+	go s.reconcileBrokers(left)    // the rows reconcileStart left, which agentbox-git must inspect; it starts after rootd
+	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
+	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
 	s.refreshShares()
 	s.agentMu.Unlock()
@@ -472,6 +484,11 @@ type server struct {
 	readPolicy func(string) ([]byte, error) // policy.check's read of custom.cedar; nil: policy.ReadCustom (tests: their files aren't root's)
 
 	phone phoneState // the Tailscale serve check's last state and ALERT, and phone.setup's lock
+
+	// approverMu is the approver lock (#24): pending.approve's key load, Verify and approval, approver.remove's
+	// revocation, and every add. executed is a test's view of an approved row's execution once it ends; nil on a box.
+	approverMu sync.Mutex
+	executed   func(id string, rep reply)
 }
 
 // drainTimeout bounds the wait at stop for requests in flight, below the unit's TimeoutStopSec=90s.
@@ -609,6 +626,8 @@ type request struct {
 	RotateToken bool `json:"rotateToken,omitempty"`
 	// pending.get, pending.approve, pending.deny: the pending id; remote.list: agent
 	ID string `json:"id,omitempty"`
+	// pending.approve (#24): the approver's SSHSIG over H, armored, at most 1 KiB
+	Sig string `json:"sig,omitempty"`
 	// policy.set (§5.2): the whole custom.cedar
 	Policy *string `json:"policy,omitempty"`
 	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, and the gitleaks rules
@@ -818,6 +837,12 @@ func (s *server) admin(r request, p peer) reply {
 			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the approval can't name its human", p.uid)}
 		}
 		return s.pendingAdmin(r, u.Username+":admin")
+	case "approver.add":
+		return s.approverAdd(r, p)
+	case "approver.remove":
+		return s.approverRemove(r)
+	case "approver.list":
+		return s.approverList()
 	case "policy.set":
 		return s.policySet(r)
 	case "policy.check":

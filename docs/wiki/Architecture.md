@@ -603,7 +603,7 @@ Today two kinds of change wait for a human, and neither approval has a signature
   Root access is the approval.
 - The git service's writes: `repo.push`, `gh.pr.create`, `gh.pr.comment`, `gh.issue.comment` and `repo.merge`.
   rootd stores each one as a pending operation, bound to its inputs, and the task gets `NEEDS_SIGNATURE`.
-  An admin approves it on the box with `agentbox approve <id>`, and rootd runs the stored copy once.
+  An approver key's SSH signature over its H approves it, and rootd runs the stored copy once.
   [Git and GitHub](Git-and-GitHub.md) has the details.
 
 ## Network and secrets
