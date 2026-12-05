@@ -99,6 +99,68 @@ func TestCentsSaturate(t *testing.T) {
 	}
 }
 
+// #348: Left is the smaller of what the agent's day share and the trace have left, in whole cents rounded down, never
+// below 0, MaxInt64 with no cap; another agent's spend and another trace's leave it alone; the next UTC day restores
+// the share; and a mid-day split counts as Reserve counts it.
+func TestLeft(t *testing.T) {
+	l, err := OpenLedger(filepath.Join(t.TempDir(), "spend.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	left := func(agent, trace string, lim Limits, at time.Time) int64 {
+		t.Helper()
+		n, err := l.Left(agent, trace, lim, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	both := Limits{Agent: Cents(100), Capped: true, Trace: Cents(30)}
+	if n := left("ga", "trace_1", Limits{}, now); n != math.MaxInt64 {
+		t.Errorf("no cap: %d", n)
+	}
+	if n := left("ga", "trace_1", both, now); n != 30 {
+		t.Errorf("a fresh trace of 30 under a share of 100: %d", n)
+	}
+	l.Reserve("a1", "ga", "trace_1", "task_1", "m", Cents(10)+1, both, now) // 10 cents and a nanodollar
+	l.Reserve("b1", "gb", "trace_2", "task_2", "m", Cents(50), both, now)
+	if n := left("ga", "trace_1", both, now); n != 19 {
+		t.Errorf("after 10.000000001 cents on the trace: %d, want 19", n)
+	}
+	if n := left("ga", "trace_9", both, now); n != 30 {
+		t.Errorf("another trace of ga's: %d, want 30", n)
+	}
+	if n := left("ga", "trace_9", Limits{Agent: Cents(12), Capped: true}, now); n != 1 {
+		t.Errorf("a share of 12 after 10.000000001 spent: %d, want 1", n)
+	}
+	if n := left("ga", "trace_9", Limits{Capped: true}, now); n != 0 {
+		t.Errorf("a share of nothing: %d", n)
+	}
+	if n := left("ga", "trace_1", Limits{Trace: Cents(5)}, now); n != 0 {
+		t.Errorf("a trace spent past its budget: %d, want 0", n)
+	}
+	if n := left("ga", "trace_9", Limits{Agent: Cents(12), Capped: true}, now.Add(12*time.Hour)); n != 12 {
+		t.Errorf("the next UTC day: %d, want 12", n)
+	}
+	// split at 13:00 after ga spent 10 cents and gb 50 of a 100 cap: ga keeps its spend and the rest scales
+	split := Limits{Agent: Cents(60), Capped: true, Box: Cents(100), Split: map[string]int64{"ga": Cents(60), "gb": Cents(60)},
+		SplitAt: now.Add(time.Hour).UnixMilli()}
+	if err := l.Reserve("a2", "ga", "trace_3", "task_1", "m", 1, split, now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	// Left is the share Reserve holds ga to, less ga's spend: all of its cents fit, and one more doesn't
+	n := left("ga", "trace_3", split, now.Add(2*time.Hour))
+	if err := l.Reserve("a3", "ga", "trace_4", "task_1", "m", Cents(n), split, now.Add(2*time.Hour)); err != nil {
+		t.Errorf("a reservation of all %d cents Left reports: %v", n, err)
+	}
+	var o *Over
+	if err := l.Reserve("a4", "ga", "trace_4", "task_1", "m", Cents(1), split, now.Add(2*time.Hour)); !errors.As(err, &o) || o.What != "agent" {
+		t.Errorf("a cent more than Left reported: %v", err)
+	}
+}
+
 // #364: a split rootd makes during the day (agent.add, agent.remove, budget.set) keeps each agent's spend before it.
 // Each agent's share is then that spend plus its unspent share, and the unspent shares are scaled down together when
 // they come to more than the cap has left. So no agent is stopped by the box backstop below its own share, and a split

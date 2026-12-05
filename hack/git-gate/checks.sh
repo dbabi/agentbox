@@ -672,7 +672,8 @@ check "  ... once the parent is tainted (its own task.taint_self), its next gh.p
   rpc gt $TC gh.pr.comment "{\"remote\":\"gt-origin\",\"number\":1,\"body\":\"two\"}" > $G/c2 && cat $G/c2 &&
   grep -qF "\"code\":\"NEEDS_SIGNATURE\"" $G/c2 && grep -qF "\"reason\":\"tainted\"" $G/c2'
 # PLAN-G15: "A fake agentboxd that starts a task with a made-up chain can't push without a signature." Its push names a
-# commit in gg's own repo, made here by git's plumbing, which runs no hook
+# commit in gg's own repo, made here by git's plumbing, which runs no hook. It claims Cedar's Run under rootd's own
+# policy set (#348), the cedar object every task.op carries, so the floor alone overrules it
 GA=$GIT/gg/app.git
 OF=$(git -c user.name=gate -c user.email=gate@example.invalid --git-dir=$GA commit-tree "$(git --git-dir=$GA mktree </dev/null)" -m floor) &&
   git --git-dir=$GA update-ref refs/heads/agent/gg/floor "$OF" && chown -R agentbox-git:agentbox-git $GA
@@ -689,7 +690,8 @@ check "  ... its one start succeeds as daemon: tainted, chain [agent:gg]" '
   grep -qF "\"ok\":true" $G/g15 && grep -qF "\"tainted\":true" $G/g15 && grep -qF "\"chain\":[\"agent:gg\"]" $G/g15 &&
   [ "$(sq $DB "select chain || origin from task_registry where task=?" $TG)" = "[\"agent:gg\"]daemon" ]'
 check "  ... its repo.push is NEEDS_SIGNATURE, reason tainted, 2 s or more after the request" '[ -n "$OF" ] &&
-  fake "{\"op\":\"task.op\",\"name\":\"repo.push\",\"task\":\"$TG\",\"agent\":\"gg\",\"args\":{\"remote\":\"gg-origin\",\"ref\":\"refs/heads/agent/gg/floor\",\"oid\":\"$OF\"}}" > $G/g15 &&
+  PD=$($B policy check | sed -n "s/.*\"policyDigest\":\"\([0-9a-f]\{64\}\)\".*/\1/p") && [ -n "$PD" ] &&
+  fake "{\"op\":\"task.op\",\"name\":\"repo.push\",\"task\":\"$TG\",\"agent\":\"gg\",\"args\":{\"remote\":\"gg-origin\",\"ref\":\"refs/heads/agent/gg/floor\",\"oid\":\"$OF\"},\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\"}}" > $G/g15 &&
   cat $G/g15 && read ms rep < $G/g15 && [ $ms -ge 2000 ] && echo "$rep" | grep -qF "\"code\":\"NEEDS_SIGNATURE\"" && echo "$rep" | grep -qF "\"reason\":\"tainted\""'
 # intents TASK: the name of each INTENT whose task is TASK, one a line, in chain order
 intents() { python3 - $A "$1" <<'PY'

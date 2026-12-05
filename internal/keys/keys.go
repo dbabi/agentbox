@@ -427,6 +427,16 @@ func (s *Server) reserve(w http.ResponseWriter, t *broker.Task, id, model string
 	return true
 }
 
+// BudgetLeft answers rootd's budget.left{agent, trace} on svc-keys.sock (§6.3): what the agent's day share and the trace
+// have left, in whole cents (Ledger.Left), against the caps a request of the agent's would meet now.
+func (s *Server) BudgetLeft(agent, trace string) (int64, error) {
+	lim, err := s.Limits(agent)
+	if err != nil {
+		return 0, err
+	}
+	return s.Ledger.Left(agent, trace, lim, s.now())
+}
+
 // forwardHeaders are the client headers keys passes on, besides its own auth: the API version, the checked betas, and
 // the content negotiation. Client auth never goes: the placeholder key, an Authorization header, a cookie. Nor does
 // Codex's x-codex-beta-features: it advertises remote compaction, which keys refuses; tasks' Codex compacts locally

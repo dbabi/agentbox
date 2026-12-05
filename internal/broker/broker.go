@@ -83,6 +83,9 @@ type Server struct {
 	Limits   Limits
 	// Peer is the connection's SO_PEERCRED uid; nil: peerUID (Linux). Tests replace it.
 	Peer func(c net.Conn) (uint32, error)
+	// BudgetLeft, if set, answers rootd's budget.left{agent, trace} (keys, §6.3): what the agent's day share and the
+	// trace have left, in whole cents. Unset, it is an unknown call.
+	BudgetLeft func(agent, trace string) (int64, error)
 
 	mu    sync.Mutex
 	tasks map[string]*task
@@ -102,7 +105,8 @@ var (
 )
 
 // Control is one request from rootd on svc-<svc>.sock (the caller checked uid 0): register{task, agent, chain, trace,
-// canary} binds the task's socket; revoke{task} unlinks it and closes it and every connection it accepted (§2.1).
+// canary} binds the task's socket; revoke{task} unlinks it and closes it and every connection it accepted (§2.1);
+// budget.left{agent, trace} goes to BudgetLeft.
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent, Trace, Canary string
@@ -129,6 +133,18 @@ func (s *Server) Control(line []byte) map[string]any {
 			l = append(l, id)
 		}
 		return map[string]any{"ok": true, "tasks": l}
+	case "budget.left":
+		if s.BudgetLeft == nil {
+			break
+		}
+		if !agentRe.MatchString(r.Agent) || !ids.Is(ids.Trace, r.Trace) {
+			return map[string]any{"ok": false, "error": "bad agent or trace"}
+		}
+		n, err := s.BudgetLeft(r.Agent, r.Trace)
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
+		return map[string]any{"ok": true, "cents": n}
 	}
 	return map[string]any{"ok": false, "error": "unknown call"}
 }

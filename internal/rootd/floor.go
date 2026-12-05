@@ -25,24 +25,29 @@ import (
 // taskOp is §5.2's rootd half for a forwarded op: rootd checks the request against the registry itself (it never
 // trusts agentboxd's check), decides from its own records, and runs nothing without auditd's ACK of the INTENT.
 // agentboxd names only the task and its agent: the live task_registry row of the two is the op's one source of agent,
-// chain, origin and trace (§4.2), read once. Every denial gets its DENY record (#349), and every denial a live task
-// gets is in task_denials, both before the reply, which leaves at its floor (§5.6).
+// chain, origin and trace (§4.2), read once. Its cedar object, Cedar's outcome, is required and checked first. Every
+// denial gets its DENY record (#349; agentboxd writes Cedar's own), and every denial a live task gets is in
+// task_denials, both before the reply, which leaves at its floor (§5.6).
 func (s *server) taskOp(r request) reply {
 	if r.Name == "ask.status" && s.liveOf(r.Task, r.Agent) {
 		s.statusTurn(r.Task) // one task's calls start 1 s apart (§5.3), so its reply floor counts from its turn
 	}
 	receipt := s.clock()
-	rep := s.floorOp(r)
+	cedar, digest, ok := parseCedar(r.Name, r.Args, r.Cedar)
+	if !ok {
+		return fail("bad_request")
+	}
+	rep := s.floorOp(r, cedar, digest)
 	s.denyAudit(r, rep)
 	s.recordDenial(r.Task, rep)
 	return s.hold(rep, r.Name, receipt)
 }
 
 // floorOp is the floor, in its order (§5.2): the live row, the op, its args, the quota fence, the vendor host, an
-// executor or effect, Cedar's Deny, the canary, the resolver, the binder, the taint read and the outcome. ask.quote,
-// ask.batch and ask.status leave for their handlers after the args. Nothing before the outcome makes a P, an INTENT or
-// a lookup the order puts later.
-func (s *server) floorOp(r request) reply {
+// executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read and
+// the outcome. ask.quote, ask.batch and ask.status leave for their handlers after the args. Nothing before the outcome
+// makes a P, an INTENT or a lookup the order puts later.
+func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
 	if ended != nil {
 		return ended
@@ -74,9 +79,17 @@ func (s *server) floorOp(r request) reply {
 	if ex == nil && !read {
 		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built")
 	}
-	cedar := cedarOutcome{v: verdictRun} // agentboxd sends Cedar's outcome with #348
-	if cedar.v == verdictDeny {
-		return deny(cedar.d, "cedar")
+	switch set := s.policy.Load(); {
+	case cedar.v == verdictDeny:
+		return deny(cedar.d, "cedar") // whichever set denied: a Deny is never weaker than the floor
+	case set == nil || digest != set.Digest():
+		// agentboxd decided under another policy set, so a reload is under way: rootd makes no P and runs nothing on
+		// an outcome another set decided (§5.2)
+		return deny(floor(ops.Busy, "", o.Name), "floor.policy_digest")
+	case read && cedar.v == verdictAsk:
+		// a read has no executor or template: a P for it could be neither shown nor run, so it is refused as the floor
+		// refuses an op with no executor (#23)
+		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.cedar_read_ask")
 	}
 	c := &bindCtx{row: row, id: ids.New(ids.Pending)}
 	if _, out := ex.(gitOp); out {

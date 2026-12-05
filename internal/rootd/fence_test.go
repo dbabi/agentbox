@@ -74,7 +74,7 @@ func TestQuotaFence(t *testing.T) {
 		return ok && d.Code == "BUSY" && err == nil && d.Rule == "" && d.What == ""
 	}
 	register(t, db, "T1", "claude", "human:boxadmin", "agent:claude")
-	write := request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x","content":"x"}`)}
+	write := runOp(s, request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x","content":"x"}`)})
 
 	if f, err := s.checkQuota(); !f || err == nil || frozen() != "1" || !s.fenced.Load() {
 		t.Fatalf("inconsistent, rescan fails: fenced %v %v, freeze %q", f, err, frozen())
@@ -83,7 +83,7 @@ func TestQuotaFence(t *testing.T) {
 		!busy(s.admin(request{Op: "task.new", Agent: "claude"}, peer{})) || !busy(s.admin(request{Op: "task.undo", Task: "T1"}, peer{})) {
 		t.Fatal("writing ops not refused BUSY while fenced")
 	}
-	if d, _ := s.taskOp(request{Op: "task.op", Name: "disk.usage", Task: "T1", Agent: "claude", Args: json.RawMessage(`{}`)})["denial"].(ops.Denial); d.Code != "FLOOR_NEVER" {
+	if d, _ := s.taskOp(runOp(s, request{Op: "task.op", Name: "disk.usage", Task: "T1", Agent: "claude", Args: json.RawMessage(`{}`)}))["denial"].(ops.Denial); d.Code != "FLOOR_NEVER" {
 		t.Fatalf("a read must pass the fence (and stop at not_built): %+v", d)
 	}
 	// #311: an approval and remote.set run in the frozen agentbox-git, so both are refused instead of waiting

@@ -72,9 +72,9 @@
 #          and task.start make lists its parent's task: and workspace: subjects, and asks tainted once the parent
 #          tainted itself. PLAN-G15: a fake agentboxd, a line client on rootd.sock as uid agentbox, gets bad_request for
 #          a start with a chain, a refusal for a made-up parent or request, then one daemon start, tainted, chain
-#          [agent:gg]; that task's repo.push is NEEDS_SIGNATURE, reason tainted, 2 s or more after the request, with no
-#          INTENT (the task's one INTENT is its start's snapshot) and no push on the stub, and the made-up chain is in no
-#          P or INTENT.
+#          [agent:gg]; that task's repo.push, which claims Cedar's Run under rootd's own policy set (#348), is
+#          NEEDS_SIGNATURE, reason tainted, 2 s or more after the request, with no INTENT (the task's one INTENT is its
+#          start's snapshot) and no push on the stub, and the made-up chain is in no P or INTENT.
 # Not covered: a real GitHub repo and token: the one request to GitHub itself carries the stub's fake token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").

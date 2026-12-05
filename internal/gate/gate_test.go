@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"agentbox/internal/canary"
@@ -26,9 +27,22 @@ type rpcRep struct {
 	} `json:"error"`
 }
 
-// newServer registers T1 on a new Server; each set runs first, since T1's accept loop reads the Server's fields.
+// appendixD is Appendix D alone, loaded once.
+var appendixD = sync.OnceValue(func() *policy.Set {
+	s, err := policy.Load(nil)
+	if err != nil {
+		panic(err)
+	}
+	return s
+})
+
+// newServer registers T1 (agent claude, chain [human:boxadmin, agent:claude]) on a new Server with Appendix D in force
+// and no reply floor; each set runs first, since T1's accept loop reads the Server's fields.
 func newServer(t testing.TB, fwd func(map[string]any) ([]byte, error), set ...func(*Server)) (*Server, *task) {
 	t.Helper()
+	sig, miss := sigFloor, missFloor
+	sigFloor, missFloor = 0, 0
+	t.Cleanup(func() { sigFloor, missFloor = sig, miss })
 	dir, err := os.MkdirTemp("/tmp", "gate") // sun_path is 104 bytes on macOS: t.TempDir is too long
 	if err != nil {
 		t.Fatal(err)
@@ -47,15 +61,19 @@ func newServer(t testing.TB, fwd func(map[string]any) ([]byte, error), set ...fu
 	s := &Server{Dir: dir, Forward: fwd, AgentIDs: func(string) (uint32, uint32, error) {
 		return uint32(os.Getuid()), uint32(os.Getgid()), nil
 	}}
+	s.Policy.Store(appendixD())
 	for _, f := range set {
 		f(s)
 	}
-	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","chain":["T0"]}`)); rep["ok"] != true {
+	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","chain":["human:boxadmin","agent:claude"],"trace":"` + trace + `","skills":[]}`)); rep["ok"] != true {
 		t.Fatalf("register: %v", rep)
 	}
 	t.Cleanup(func() { s.revoke("T1") })
 	return s, s.tasks["T1"]
 }
+
+// trace is T1's trace.
+const trace = "trace_01JF0000000000000000000000"
 
 func call(t *testing.T, s *Server, tk *task, line string) rpcRep {
 	t.Helper()
@@ -82,17 +100,18 @@ func inTask(line []byte, msg string, data []byte) bool {
 	return ok && d.Code == msg
 }
 
-// The gate's refusals: each is one typed denial, and none reaches rootd, so no effect can run.
+// The gate's refusals: each is one typed denial, and none reaches rootd, so no effect can run. A schema failure is the
+// gate's for a Read or Coordination op only: rootd's own check answers a Safe, live or os one (TestCedarRouting).
 func TestGateRefusesBeforeRootd(t *testing.T) {
 	s, tk := newServer(t, func(map[string]any) ([]byte, error) {
 		t.Fatal("a refused request reached rootd")
 		return nil, nil
 	})
 	for _, c := range []struct{ req, code, field string }{
-		{`{"jsonrpc":"2.0","id":1,"method":"file.write","params":{"path":"/srv/a/x"}}`, "INVALID_ARGS", "/content"},
-		{`{"jsonrpc":"2.0","id":2,"method":"file.write","params":{"path":"/srv/a/x","content":7}}`, "INVALID_ARGS", "/content"},
-		{`{"jsonrpc":"2.0","id":3,"method":"file.write","params":{"path":"/srv/a/x","content":"c","task":"T2"}}`, "INVALID_ARGS", "/task"},
-		{`{"jsonrpc":"2.0","id":4,"method":"file.write","params":{"path":"/srv/a/x","content":"c","agent":"root"}}`, "INVALID_ARGS", "/agent"},
+		{`{"jsonrpc":"2.0","id":1,"method":"app.status","params":{}}`, "INVALID_ARGS", "/app"},
+		{`{"jsonrpc":"2.0","id":2,"method":"gh.pr.read","params":{"remote":"r","number":"7"}}`, "INVALID_ARGS", "/number"},
+		{`{"jsonrpc":"2.0","id":3,"method":"app.status","params":{"app":"a","task":"T2"}}`, "INVALID_ARGS", "/task"},
+		{`{"jsonrpc":"2.0","id":4,"method":"bus.task.send","params":{"to":"a","message":{},"agent":"root"}}`, "INVALID_ARGS", "/agent"},
 		{`{"jsonrpc":"2.0","id":5,"method":"file.delete","params":{}}`, "UNKNOWN_OP", ""},
 		{`{"jsonrpc":"2.0","id":6,"method":"secret.set","params":{"name":"k","value":"sk-live-1"}}`, "UNKNOWN_OP", ""},
 		{`{"jsonrpc":"2.0","id":7,"method":"os.update"}`, "UNKNOWN_OP", ""},
@@ -110,7 +129,7 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 		if bytes.Contains(r.Error.Data, []byte(`"rule"`)) {
 			t.Fatalf("%s: a gate denial names its rule: %s", c.req, r.Error.Data)
 		}
-		if strings.Contains(string(r.Error.Data), "sk-live") || strings.Contains(string(r.Error.Data), "/srv/a/x") {
+		if strings.Contains(string(r.Error.Data), "sk-live") || strings.Contains(string(r.Error.Data), "root\"") {
 			t.Fatalf("%s: denial echoes a value: %s", c.req, r.Error.Data)
 		}
 	}
@@ -158,7 +177,7 @@ func TestGateForwardsWithServerProvenance(t *testing.T) {
 		t.Fatalf("result %+v", r)
 	}
 	if _, chain := got["chain"]; got["op"] != "task.op" || got["name"] != "file.write" || got["task"] != "T1" || got["agent"] != "claude" ||
-		chain || len(got) != 5 || string(got["args"].(json.RawMessage)) != `{"path":"/srv/a/x","content":"c"}` {
+		chain || len(got) != 6 || string(got["args"].(json.RawMessage)) != `{"path":"/srv/a/x","content":"c"}` || got["cedar"] == nil {
 		t.Fatalf("forwarded %v", got)
 	}
 	d := string(ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "file.write", By: "floor"}).JSON())
@@ -193,7 +212,7 @@ func TestRevoke(t *testing.T) {
 	if _, err := os.Lstat(tk.path); err != nil {
 		t.Fatalf("no gate.sock: %v", err)
 	}
-	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude"}`)); rep["ok"] != false {
+	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"codex","chain":["agent:codex"]}`)); rep["ok"] != false {
 		t.Fatalf("second register of a live task: %v", rep)
 	}
 	if rep := s.Control([]byte(`{"call":"revoke","task":"T1"}`)); rep["ok"] != true {
@@ -258,8 +277,9 @@ func TestRegisterChecksDir(t *testing.T) {
 	if err := os.Symlink(filepath.Dir(tk.path), filepath.Join(s.Dir, "t", "B")); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []string{`{"call":"register","task":"A","agent":"claude"}`, `{"call":"register","task":"B","agent":"claude"}`,
-		`{"call":"register","task":"../x","agent":"claude"}`, `{"call":"register","task":"A","agent":"Root"}`, `{"call":"nope"}`} {
+	for _, c := range []string{`{"call":"register","task":"A","agent":"claude","chain":["agent:claude"]}`,
+		`{"call":"register","task":"B","agent":"claude","chain":["agent:claude"]}`, `{"call":"register","task":"../x","agent":"claude","chain":["agent:claude"]}`,
+		`{"call":"register","task":"A","agent":"Root","chain":["agent:Root"]}`, `{"call":"nope"}`} {
 		if rep := s.Control([]byte(c)); rep["ok"] != false {
 			t.Fatalf("%s: %v", c, rep)
 		}
@@ -398,7 +418,7 @@ func TestProbedRebind(t *testing.T) {
 	s.Forward = func(r map[string]any) ([]byte, error) { sent = append(sent, r); return []byte(`{"ok":true}`), nil }
 	for probed, fwd := range map[string]bool{`,"probed":true`: false, ``: true} {
 		s.revoke("T1")
-		if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["T0"]` + probed + `}]}`)); err != nil {
+		if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["agent:claude"]` + probed + `}]}`)); err != nil {
 			t.Fatal(err)
 		}
 		sent = nil
@@ -411,17 +431,20 @@ func TestProbedRebind(t *testing.T) {
 }
 
 // A service that rootd's register started rebinds that task from task.list_live first; the register then finds it
-// bound with the same agent and chain and keeps it. Another agent or chain for a live task is still refused.
+// bound with the same provenance and keeps it. Another agent, chain, trace or skills for a live task is still refused.
 func TestRegisterAfterRebind(t *testing.T) {
 	s, tk := newServer(t, nil)
-	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","chain":["T0"]}`)); rep["ok"] != true || rep["socket"] != tk.path {
+	same := `{"call":"register","task":"T1","agent":"claude","chain":["human:boxadmin","agent:claude"],"trace":"` + trace + `"`
+	if rep := s.Control([]byte(same + `}`)); rep["ok"] != true || rep["socket"] != tk.path {
 		t.Fatalf("register of a task rebound with the same agent and chain: %v", rep)
 	}
 	if s.tasks["T1"] != tk {
 		t.Fatal("the registration was replaced")
 	}
-	for _, c := range []string{`{"call":"register","task":"T1","agent":"codex","chain":["T0"]}`,
-		`{"call":"register","task":"T1","agent":"claude","chain":["T9"]}`} {
+	for _, c := range []string{`{"call":"register","task":"T1","agent":"codex","chain":["human:boxadmin","agent:codex"],"trace":"` + trace + `"}`,
+		`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude"],"trace":"` + trace + `"}`,
+		`{"call":"register","task":"T1","agent":"claude","chain":["human:boxadmin","agent:claude"],"trace":"trace_01JF0000000000000000000001"}`,
+		same + `,"skills":["review"]}`} {
 		if rep := s.Control([]byte(c)); rep["ok"] != false {
 			t.Fatalf("%s: %v", c, rep)
 		}
@@ -482,7 +505,7 @@ func TestCanaryRegisterFetch(t *testing.T) {
 		t.Fatalf("a bad canary registered: %v", rep)
 	}
 	c := canary.Mint()
-	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","canary":"` + c + `"}`)); rep["ok"] != true {
+	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude"],"canary":"` + c + `"}`)); rep["ok"] != true {
 		t.Fatalf("register: %v", rep)
 	}
 	s.jobs = map[string]job{"T1": {cli: "claude", prompt: "p"}}
@@ -490,7 +513,7 @@ func TestCanaryRegisterFetch(t *testing.T) {
 		t.Fatalf("fetch: %+v", r)
 	}
 	s.revoke("T1")
-	if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":[],"canary":"` + c + `"}]}`)); err != nil {
+	if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["agent:claude"],"canary":"` + c + `"}]}`)); err != nil {
 		t.Fatal(err)
 	}
 	if tk := s.tasks["T1"]; tk == nil || tk.canary != c {
