@@ -1,0 +1,4 @@
+ssh -T -o ForwardAgent=no -o ClearAllForwardings=yes -o ForwardX11=no -o PermitLocalCommand=no -o RemoteCommand=none -o SessionType=default -o StdinNull=no -o ForkAfterAuthentication=no -F test.conf box /var/lib/agentbox/current/bin/agentbox passkey confirm --json --reg-id reg_01M90Q8680Y1Y2C05BDH67YDC0
+ssh -T -o ForwardAgent=no -o ClearAllForwardings=yes -o ForwardX11=no -o PermitLocalCommand=no -o RemoteCommand=none -o SessionType=default -o StdinNull=no -o ForkAfterAuthentication=no -F test.conf box /var/lib/agentbox/current/bin/agentbox pending get --json --id pnd_01M90Q8680Y1Y2C05BDH67YDBZ
+ssh-keygen -Y sign -n agentbox-approve-v1 -f approver
+ssh -T -o ForwardAgent=no -o ClearAllForwardings=yes -o ForwardX11=no -o PermitLocalCommand=no -o RemoteCommand=none -o SessionType=default -o StdinNull=no -o ForkAfterAuthentication=no -F test.conf box /var/lib/agentbox/current/bin/agentbox pending approve --id pnd_01M90Q8680Y1Y2C05BDH67YDBZ

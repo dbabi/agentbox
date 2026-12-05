@@ -2,9 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,11 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"agentbox/internal/approval"
 	"agentbox/internal/dial"
 	"agentbox/internal/git"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/render"
 	"agentbox/internal/sshsig"
 )
 
@@ -175,7 +172,7 @@ func cmdPending(args []string) error {
 			fi, err := os.Stdout.Stat()
 			return pendingJSON(*id, os.Stdout, err == nil && fi.Mode()&os.ModeCharDevice != 0)
 		case args[0] == "get":
-			return showPending(*id)
+			return pendingShow(*id, os.Stdout)
 		case args[0] == "deny":
 			return adminCall(map[string]any{"op": "pending.deny", "id": *id}, "pending deny")
 		}
@@ -205,20 +202,6 @@ func pendingJSON(id string, out io.Writer, tty bool) error {
 	_, werr := out.Write(line)
 	return errors.Join(err, werr)
 }
-
-// cmdApprove is `agentbox approve <id>` on the box (§5.4): the approver key is never on the box, so it prints how to
-// sign where the key is, and fails. The laptop's agentbox approve comes with #352.
-func cmdApprove(args []string) error {
-	io.WriteString(os.Stderr, approveSteps)
-	return errors.New("approve: sign on the machine that holds your approver key, not on the box")
-}
-
-const approveSteps = `An approval is your approver key's SSH signature over the op's H, made where the key is, never on the box.
-On that machine, with BOX your box, ID the pending id and KEY your approver key:
-  1. ssh BOX agentbox pending get --id ID          # the op; its last line is H
-  2. printf %s H | ssh-keygen -Y sign -n agentbox-approve-v1 -f KEY > ID.sig
-  3. ssh BOX agentbox pending approve --id ID < ID.sig
-`
 
 // cmdApprover is the admin CLI for the approver keys (§5.3 Admin trust), over rootd-admin.sock. An admin's add is a P
 // that an approver signs; root's, with sudo, adds at once and alerts.
@@ -256,102 +239,37 @@ func cmdApprover(args []string) error {
 	return fmt.Errorf("approver: unknown subcommand %q", args[0])
 }
 
-// showPending prints one pending P for a human (§5.4 CLI rendering). It refuses a reply whose p doesn't hash to its h
-// or is no P, and a text that isn't the one P hashes (#347). Then the fields of the op's template, one line each, and
-// the agent's text under "untrusted text", quoted with every non-ASCII and control byte escaped.
-// shortcut: these lines are the box's own until the laptop CLI renders P with internal/render (#352).
-func showPending(id string) error {
+// pendingShow is pending get on the box (§5.4 CLI rendering): the row's state, then its P through internal/render, then
+// H. It refuses a reply whose p doesn't hash to its h or isn't P's RFC 8785 JSON. A final row keeps no text P hashes
+// (§5.2 Plaintext lifetime), so its P may not render; an open row's must.
+func pendingShow(id string, w io.Writer) error {
 	line, err := adminLine(map[string]any{"op": "pending.get", "id": id}, "pending get")
 	if err != nil {
-		fmt.Print(printable(string(line)))
+		fmt.Fprint(w, printable(string(line)))
 		return err
 	}
-	var rep struct {
-		ID, State, H, P, Reason, Next string
-		Plaintext                     map[string]string
-	}
-	if err := json.Unmarshal(line, &rep); err != nil {
+	var rep getReply
+	if err := decodeLine(line, &rep, true); err != nil {
 		return err
 	}
-	if approval.HashHex([]byte(rep.P)) != rep.H {
-		return errors.New("pending get: the reply's p does not hash to its h, so it is not the P rootd stored: refusing it")
-	}
-	p, err := approval.ParseP([]byte(rep.P))
+	p, err := replyP(rep)
 	if err != nil {
-		return fmt.Errorf("pending get: the reply's p is not a P: %v", err)
-	}
-	o, _ := ops.Lookup(p.Name)
-	// each text, checked against P: a hash-class one from plaintext, a keep-class free-text arg from P itself
-	texts, hashed := map[string]string{}, map[string]bool{}
-	for _, f := range append(slices.Clone(o.FreeText), textFields(o)...) {
-		v, ok := p.Args[f]
-		if !ok {
-			v = p.Bound[f]
-		}
-		switch x := v.(type) {
-		case string:
-			texts[f] = x
-		case approval.Hashed:
-			hashed[f] = true
-			t, ok := rep.Plaintext[f]
-			sum := sha256.Sum256([]byte(t))
-			if ok && (hex.EncodeToString(sum[:]) != x.SHA256 || int64(len(t)) != x.Len) {
-				return fmt.Errorf("pending get: the reply's %s is not the text P hashes: refusing it", f)
-			}
-			if ok {
-				texts[f] = t
-			}
-		}
-	}
-	for k := range rep.Plaintext {
-		if !hashed[k] {
-			return fmt.Errorf("pending get: the reply carries a %q text P doesn't hash: refusing it", k)
-		}
+		return err
 	}
 	q := strconv.QuoteToASCII
-	fmt.Printf("pending %s: %s, state %s, expires %s\n", q(rep.ID), q(p.Name), q(rep.State), time.UnixMilli(p.ExpiresAt).UTC().Format(time.RFC3339))
-	if p.Task != "" {
-		fmt.Printf("task %s, agent %s, chain %s\n", q(p.Task), q(p.Agent), q(strings.Join(p.Chain, " ")))
-	} else {
-		fmt.Printf("requested by %s, agent %s\n", q(p.Chain[0]), q(p.Agent))
-	}
-	if v, _ := p.Bound["visibility"].(string); v != "" && v != "private" {
-		fmt.Printf("DELIVERS TO A %s REMOTE\n", strings.ToUpper(v))
-	}
-	for _, f := range o.Fields {
-		label, v := f.Name, p.Args[f.Name]
-		if f.From == ops.FromBound {
-			label, v = "bound "+f.Name, p.Bound[f.Name]
+	fmt.Fprintf(w, "%s: state %s, reason %s, next %s\n", id, q(rep.State), q(rep.Reason), q(rep.Next))
+	o, _ := ops.Lookup(p.Name)
+	d, err := render.Single(o, p, rep.Plaintext, rep.Related)
+	if err == nil {
+		rows, cols := 0, 0
+		if f, ok := w.(*os.File); ok {
+			rows, cols, _ = render.TermSize(f)
 		}
-		switch x := v.(type) {
-		case string:
-			fmt.Printf("%s: %s\n", label, q(x))
-		case json.Number, bool:
-			fmt.Printf("%s: %v\n", label, x)
-		}
+		err = render.Pager(w, os.Stdin, d, rows, cols)
+	} else if !slices.Contains([]string{"pending", "approved", "executing"}, rep.State) {
+		fmt.Fprintf(w, "not shown: the texts it hashed are gone (%v)\n", err) // render's error names a field, never a value
+		err = nil
 	}
-	if rep.Reason != "" || rep.Next != "" {
-		fmt.Printf("reason %s, next %s\n", q(rep.Reason), q(rep.Next))
-	}
-	fmt.Println("untrusted text:")
-	for _, f := range append(slices.Clone(o.FreeText), textFields(o)...) {
-		if t, ok := texts[f]; ok {
-			fmt.Printf("  %s (%d bytes, %d code points): %s\n", f, len(t), len([]rune(t)), q(t))
-		} else if x, ok := p.Args[f].(approval.Hashed); ok {
-			fmt.Printf("  %s (%d bytes): gone; P keeps only its SHA-256 %s\n", f, x.Len, x.SHA256)
-		}
-	}
-	fmt.Printf("H %s\n", q(rep.H))
-	return nil
-}
-
-// textFields are the names of op's template fields of kind text: P holds each as {sha256, len}, its text in plaintext.
-func textFields(o ops.Op) []string {
-	var out []string
-	for _, f := range o.Fields {
-		if f.Kind == ops.KindText {
-			out = append(out, f.Name)
-		}
-	}
-	return out
+	fmt.Fprintf(w, "H %s\n", q(rep.H))
+	return err
 }

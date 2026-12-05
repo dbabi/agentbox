@@ -1,5 +1,5 @@
 // Package ids mints and checks the `<kind>_<ULID>` ids of ARCHITECTURE.md §5.1 (bus task, message, fact, pending,
-// snapshot and denial ids) and rootd's own op, request, trace and session ids. The 80 random bits come from
+// snapshot and denial ids) and rootd's own op, request, trace, session and passkey registration ids. The 80 random bits come from
 // crypto/rand, so a shared id (a bus task) can't be guessed.
 package ids
 
@@ -21,15 +21,16 @@ const (
 	Request = "req"   // a human's task request (§4.2)
 	Trace   = "trace" // a task chain's trace (§4.2)
 	Session = "ses"   // an attach session (§4.2)
+	Reg     = "reg"   // a passkey registration window (§5.4)
 )
 
 // Kinds is every kind New accepts.
-var Kinds = []string{Task, Message, Fact, Pending, Snap, Denial, Op, Request, Trace, Session}
+var Kinds = []string{Task, Message, Fact, Pending, Snap, Denial, Op, Request, Trace, Session, Reg}
 
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 // A ULID is 26 Crockford base32 characters; the first can only be 0-7, since 26*5 = 130 bits hold 128.
-var re = regexp.MustCompile(`^(task|msg|fact|pnd|snap|dn|op|req|trace|ses)_[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+var re = regexp.MustCompile(`^(task|msg|fact|pnd|snap|dn|op|req|trace|ses|reg)_[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 
 // New returns a fresh id of kind: a 48-bit millisecond time and 80 random bits.
 func New(kind string) string {

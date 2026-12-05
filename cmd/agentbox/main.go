@@ -2,7 +2,8 @@
 // Week 1 ships the operator-side commands (seed, recovery) and, on the box, the os.apply pipeline (os); week 3 adds
 // the firewall (fw, fwcheck), agentbox-auditd and `audit verify`, and agentbox-rootd with its egress CLI; week 4 adds
 // agentboxd's task gate; weeks 5-6 add tasks: one container each (task, taskrun), the task env, the in-task forwarders
-// and `agentbox why`, and the witness; milestone 5 adds agentbox-proxy, agentbox-keys and `secret set`.
+// and `agentbox why`, and the witness; milestone 5 adds agentbox-proxy, agentbox-keys and `secret set`; milestone 6
+// adds signed approvals, with the laptop's `approve` (laptop.go).
 package main
 
 import (
@@ -78,8 +79,9 @@ const usage = `usage:
   agentbox policy check [--file F]   (admin: the Cedar set in force and custom.cedar's problems; --file: F's, here, no daemon)
   agentbox policy set --file F   (admin: policy.set, F becomes custom.cedar, forbids only; --file /dev/null: Appendix D alone)
   agentbox pending list | get --id ID [--json] | approve --id ID < SIG | deny --id ID   (admin: the asks waiting for a human; SIG is an approver's ssh-keygen -Y sign over H)
-  agentbox approve ID   (on the box: prints how to sign an approval where the approver key is, and fails)
+  agentbox approve [--box DEST] [--ssh-config FILE] [--key FILE] ID   (on the laptop: fetches the op, checks and shows it, then signs its H)
   agentbox approver add --name N --pub LINE | remove --name N | list   (admin: the approver keys; add is signed by an approver, or at once as root)
+  agentbox passkey confirm [--box DEST] [--ssh-config FILE] [--key FILE] REGID   (on the laptop: shows and signs a new passkey's confirmation)
   agentbox phone setup [--rotate-token] | status   (admin: the phone path through Tailscale serve; setup prints the phone's ntfy token)
   agentbox ntfy phone --box B [--rotate-token] | phone-db [--rotate-token]   (phone setup's ntfy step, in the unit rootd starts)
   agentbox why [<CODE> | --errno <E>]   (in a task: recent denials, or fixed guidance; no gate call)
@@ -96,7 +98,10 @@ func main() {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return
 	case errors.Is(err, errUsage):
-		os.Exit(2) // the flag package already printed the problem and the usage
+		if err != errUsage { // a usage error of its own; the flag package prints its own and the usage
+			fmt.Fprintln(os.Stderr, "agentbox:", printable(err.Error()))
+		}
+		os.Exit(2)
 	}
 	fmt.Fprintln(os.Stderr, "agentbox:", printable(err.Error()))
 	os.Exit(exitStatus(err))
@@ -230,6 +235,8 @@ func run(args []string) error {
 		return cmdApprove(args[1:])
 	case "approver":
 		return cmdApprover(args[1:])
+	case "passkey":
+		return cmdPasskey(args[1:])
 	case "phone":
 		return cmdPhone(args[1:])
 	case "ntfy":
