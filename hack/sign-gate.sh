@@ -1,7 +1,7 @@
 #!/bin/sh
 # Signed approvals gate (PLAN.md row 9-10; ARCHITECTURE.md §5.3, §5.4; issue #343) on the local arm64 QEMU VM, none
 # mode, through the real seed, firstboot, reconcile and sshd.
-#   hack/sign-gate.sh [install|release|checks|sshsig ...]   default: install checks
+#   hack/sign-gate.sh [install|release|checks|sshsig|laptop ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the seed's approver file, the
 #          admin's group and reconcile's sshd drop-in arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, then runs reconcile
@@ -23,6 +23,20 @@
 #          unknown_signer, and its name and key can't come back, as the admin or as root. Root's add is at once, with
 #          an ALERT and one ntfy alert. ssh -A with the gate's agent still gets no agent. The keys are the VM key
 #          (approver #1) and throwaways made here, never the operator's.
+# laptop   #352: the Mac is the laptop, with its own /usr/bin/ssh. agentbox comes from the release's CLI archive for the
+#          Mac, which minisign verifies with the gate's release key and the target in its trusted comment. It runs
+#          with stub git, less, more and vi and a logging ssh-keygen before /usr/bin on PATH, PAGER, GIT_PAGER and
+#          EDITOR set, HOME a temp dir, the gate's own agent and ssh config, never the operator's. A task of agent sl
+#          makes two local repos, pushes a commit to each and asks for two repo.merge. A wrapper bind-mounted over the
+#          box CLI notes what each session sees and can edit pending get's reply: each edit (a byte of p or of h, the
+#          registryDigest, a re-spaced p with a matching h, an extra plaintext, two lines, the state, the id) refuses
+#          with its word before ssh-keygen and saves no heads line, and so does the box's not_found. A wrong srcOid
+#          prefix signs nothing; the right one approves the first merge, which runs, after one heads line with P's
+#          auditHead. With the box's refusal of agent forwarding moved aside, a hostile ssh config (agent and X11
+#          forwarding, a local and a remote forward, a forced tty, a local and a remote command, no session, no stdin,
+#          a fork) gives plain ssh an agent, a tty, the forward and its local command, yet the CLI approves the second
+#          merge through it as before: its sessions see no agent, tty or forward, and neither command runs. The stubs
+#          never run.
 # PASS/FAIL lines go to .vm/sign-gate.txt, command output to .vm/sign-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -117,6 +131,64 @@ no_return() {
     r=$(echo "$A $c" | root) || :; echo "$r"; [ "$r" = '{"ok":false,"reason":"refused"}' ] || return 1
   done
 }
+# #352's helpers, the laptop CLI on the Mac. lap NAME TYPED ARGS...: agentbox ARGS with TYPED and a line end on its
+# stdin, the gate's PATH, HOME and agent and nothing else of the operator's environment; its stdout, stderr and exit
+# status in $L/NAME.out, .err and .rc. Its variable is lapn: hcheck keeps its check's name in n.
+lap() { lapn=$1; printf '%s\n' "$2" > "$L/$lapn.in"; shift 2
+  env -i PATH="$L/bin:/usr/bin:/bin" HOME="$L/home" SSH_AUTH_SOCK="$AG/agent.sock" PAGER=less GIT_PAGER=less EDITOR=vi TERM=dumb \
+    "$L/agentbox" "$@" < "$L/$lapn.in" > "$L/$lapn.out" 2> "$L/$lapn.err"; echo $? > "$L/$lapn.rc"; }
+# asked: the task's two merges wait for a signature
+asked() { cat "$L/setup.out"; [ -n "$P1" ] && [ -n "$P2" ] && [ ${#O1} = 40 ] && [ ${#O2} = 40 ] && [ "$(pstate "$P1")" = pending ] &&
+  [ "$(pstate "$P2")" = pending ]; }
+# refuses NAME HOST ID WORD [TYPED]: approving ID through HOST, TYPED (the first merge's prefix) at the prompt, exits 1
+# with WORD, ran no ssh-keygen, saved no heads line, and the row still waits
+refuses() { rm -f "$L/keygen"; lap "$1" "${5:-$(echo "$O1" | cut -c 1-8)}" approve --box "$2" --ssh-config "$L/ssh.conf" --key "$VM/id_vm" "$3"
+  cat "$L/$1.out" "$L/$1.err"; [ "$(cat "$L/$1.rc")" = 1 ] && grep -q "^agentbox: $4: " "$L/$1.err" && [ ! -e "$L/keygen" ] &&
+  [ ! -e "$L/home/.agentbox/heads" ] && { [ "$3" = "$NOROW" ] || [ "$(pstate "$3")" = pending ]; }; }
+# edited MODE WORD: pending get's reply for the first merge, edited as MODE by the wrapper, refuses with WORD
+edited() { hack/vm.sh ssh "echo $1 > /run/sg/l/mode" && refuses "edit-$1" sgbox "$P1" "$2"; }
+# mismatch: the first merge with the second's prefix typed, after the prompt, is typed_mismatch
+mismatch() { refuses wrong sgbox "$P1" typed_mismatch "$(echo "$O2" | cut -c 1-8)" &&
+  grep -q '^Type the first 8 hex digits of the source OID: ' "$L/wrong.out"; }
+# approves NAME HOST ID OID PROJECT: approving ID through HOST with OID's first 8 hex digits typed exits 0 with the
+# approval line after the prompt, after one ssh-keygen run; the row then runs, and sl/PROJECT's main holds OID
+approves() { rm -f "$L/keygen"; lap "$1" "$(echo "$4" | cut -c 1-8)" approve --box "$2" --ssh-config "$L/ssh.conf" --key "$VM/id_vm" "$3"
+  cat "$L/$1.out" "$L/$1.err" "$L/keygen"; [ "$(cat "$L/$1.rc")" = 0 ] &&
+  grep -qxF "Type the first 8 hex digits of the source OID: $3: approved; ssh $2 $A pending get --id $3 shows how it ends" "$L/$1.out" &&
+  [ "$(wc -l < "$L/keygen")" -eq 1 ] && waits "$3" executed &&
+  echo "git -c safe.directory='*' -C /var/lib/agentbox/git/sl/$5.git merge-base --is-ancestor $4 refs/heads/main" | root; }
+# headline N HOST GET: the heads file has N lines, 0600 in a 0700 dir, and its last is {box, id, h, segment, seq, hash,
+# signedAt} for HOST and the row whose pending get reply, saved before the approval, is in GET: its id, h and P's
+# auditHead, signed in the last 10 minutes
+headline() { python3 - "$L/home/.agentbox/heads" "$@" <<'PY'
+import json, os, stat, sys, time
+f, n, box, get = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+r = json.load(open(get))
+a = json.loads(r["p"])["auditHead"]
+lines = open(f).read().splitlines()
+last = json.loads(lines[-1])
+want = {"box": box, "id": r["id"], "h": r["h"], "segment": a["segment"], "seq": a["seq"], "hash": a["hash"]}
+print(lines, want)
+sys.exit(not (len(lines) == n and list(last) == ["box", "id", "h", "segment", "seq", "hash", "signedAt"] and
+              all(last[k] == v for k, v in want.items()) and 0 <= time.time() * 1000 - last["signedAt"] < 600000 and
+              stat.S_IMODE(os.stat(f).st_mode) == 0o600 and stat.S_IMODE(os.stat(os.path.dirname(f)).st_mode) == 0o700))
+PY
+}
+# raw: /usr/bin/ssh itself with the hostile config, pinning only what lets the box CLI's words run and answer, as the
+# control for what the CLI's other pins keep out of a session
+raw() { env -i PATH=/usr/bin:/bin HOME="$L/home" SSH_AUTH_SOCK="$AG/agent.sock" /usr/bin/ssh -F "$L/ssh.conf" -o SessionType=default \
+  -o RemoteCommand=none -o StdinNull=no -o ForkAfterAuthentication=no sghostile "$A pending get --json --id $P2" < /dev/null; }
+# session: what the wrapper noted of each session since clear_session, which also removes the local markers
+session() { hack/vm.sh ssh 'cat /run/sg/l/session'; }
+clear_session() { hack/vm.sh ssh ': > /run/sg/l/session'; rm -f "$L/local-command" "$L/lf.sock"; }
+# hostile_seen: raw's session had an agent, a tty and the remote forward, and its local command ran on the Mac
+hostile_seen() { raw; seen=$(session); echo "$seen"; [ -e "$L/local-command" ] && echo "$seen" | grep -q '^agent=/.* tty=/dev/pts/' &&
+  echo "$seen" | grep -qx stdin=tty && echo "$seen" | grep -q "127\.0\.0\.1:$RF "; }
+# hostile_kept_out: the CLI's two sessions through the hostile config had none of that, and no command of it ran
+hostile_kept_out() { seen=$(session); echo "$seen"; [ "$(echo "$seen" | grep -c '^agent=')" = 2 ] &&
+  ! echo "$seen" | grep -v '^agent=unset tty=unset$' | grep -q '^agent=' && [ "$(echo "$seen" | grep -cx stdin=notty)" = 2 ] &&
+  ! echo "$seen" | grep -q ":$RF " && [ ! -e "$L/local-command" ] && [ ! -e "$L/lf.sock" ] &&
+  ! hack/vm.sh ssh 'test -e /run/sg/l/remote-command'; }
 # keeps PHASE: what must hold after the install and after every boot
 keeps() {
   vcheck "$1: approver-1.pub is root:root 0644 and holds the VM key with the comment boxadmin" <<EOF
@@ -150,6 +222,7 @@ release)
   R=$(mktemp -d "$VM/rel.XXXXXX")
   make -s release VERSION="$V" MINISIGN_KEY="$VM/keys/minisign.key" DIST="$R" >/dev/null
   hack/vm.sh ssh 'rm -rf /tmp/rel && mkdir /tmp/rel && tar -xz -C /tmp/rel' < "$R/agentbox-$V.tgz"
+  mkdir -p "$VM/release" && cp "$R"/agentbox-cli-* "$VM/release/" # the laptop stage takes the CLI of the box's release
   rm -rf "$R"
   # install.sh only enables: run the new reconcile, and restart the daemons that pending list talks to on the new binary
   echo "sh /tmp/rel/install.sh --from-firstboot && $A reconcile && systemctl restart agentbox-rootd.service agentboxd.service" |
@@ -278,7 +351,150 @@ EOF
   hcheck "#24: ssh -A with the gate's agent: the box gets no agent" refused
   echo 'journalctl -b -u agentbox-rootd.service -o short-precise --no-pager' | root > "$VM/sign-gate-rootd.txt" 2>&1 || :
   vm_off ;;
-*) die "unknown stage $s (install, release, checks, sshsig)" ;;
+laptop)
+  [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
+  agent_up
+  L=$AG/l RF=$((7950 + ${AGENTBOX_VM_ID:-0})) NOROW=pnd_00000000000000000000000000
+  mkdir -p "$L/bin" "$L/home"
+  up
+  CHECKED=1
+  # the box: the wrapper and its edits, a test drop-in that runs tasks as sh, agent sl, and its task that makes two
+  # local repos of new names, pushes a commit to each and asks for two merges; it prints each one's repo, pending id
+  # and OID. A run that stopped early may have left the wrapper mounted or the drop-in moved aside.
+  root > "$L/setup.out" 2>>"$LOG" <<'EOF' || :
+set -eu
+B=/var/lib/agentbox/current/bin/agentbox WS=/var/lib/agentbox/data/workspaces/sl
+install -d -m 0755 /run/sg && install -d -o boxadmin -g "$(id -gn boxadmin)" -m 0700 /run/sg/l
+while findmnt -rn "$(readlink -f $B)" >/dev/null 2>&1; do umount $B; done
+[ -f /etc/ssh/sshd_config.d/50-agentbox.conf ] || $B reconcile >&2
+install -m 0755 $B /run/sg/agentbox.real
+cat > /run/sg/agentbox-gate <<'CMD'
+#!/bin/sh
+# the sign gate's stand-in for the box CLI while it is bind-mounted over it (#352): for the laptop's pending calls it
+# notes what the session sees, and it edits pending get's reply as /run/sg/l/mode says; it runs the real CLI
+L=/run/sg/l
+case "$1 $2" in "pending get"|"pending approve") ;; *) exec /run/sg/agentbox.real "$@" ;; esac
+{ echo "agent=${SSH_AUTH_SOCK:-unset} tty=${SSH_TTY:-unset}"; if [ -t 0 ]; then echo stdin=tty; else echo stdin=notty; fi; ss -ltnH; } >> $L/session 2>&1
+[ "$2" = get ] || exec /run/sg/agentbox.real "$@"
+/run/sg/agentbox.real "$@" > $L/reply; rc=$?
+python3 /run/sg/edit.py "$(cat $L/mode)" < $L/reply
+exit $rc
+CMD
+cat > /run/sg/edit.py <<'PY'
+# the sign gate's edits of pending get's reply (#352), named by argv[1]; none passes it through
+import hashlib, json, sys
+mode, raw = sys.argv[1], sys.stdin.buffer.read()
+if mode in ("none", "lines"):
+    sys.stdout.buffer.write(raw * (2 if mode == "lines" else 1))
+    sys.exit(0)
+r = json.loads(raw)
+p = r["p"]
+if mode == "p":  # one byte of the source OID
+    i = p.index('"srcOid":"') + 10
+    r["p"] = p[:i] + ("1" if p[i] == "0" else "0") + p[i + 1:]
+elif mode == "h":
+    r["h"] = ("1" if r["h"][0] == "0" else "0") + r["h"][1:]
+elif mode == "digest":
+    r["registryDigest"] = "0" * 64
+elif mode == "spaced":  # the same P, re-spaced, with an h that matches its bytes
+    r["p"] = json.dumps(json.loads(p), indent=1)
+    r["h"] = hashlib.sha256(r["p"].encode()).hexdigest()
+elif mode == "plaintext":
+    r["plaintext"]["title"] = "a text P does not hash"
+elif mode == "state":
+    r["state"] = "approved"
+elif mode == "id":
+    r["id"] = "pnd_" + "0" * 26
+sys.stdout.write(json.dumps(r, separators=(",", ":"), ensure_ascii=False) + "\n")
+PY
+chmod 0755 /run/sg/agentbox-gate && echo none > /run/sg/l/mode && : > /run/sg/l/session && chown boxadmin /run/sg/l/mode /run/sg/l/session
+mkdir -p /run/systemd/system/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > /run/systemd/system/agentboxd.service.d/50-sign-gate.conf
+systemctl daemon-reload && systemctl restart agentboxd.service
+$B agent list | grep -q '"name":"sl"' || $B agent add --name sl >&2
+n=$(date +%s) && echo "l${n}a l${n}b" > $WS/repos && chmod 0644 $WS/repos
+$B task new --agent sl --cli sh --deadline 5m > /run/sg/new.out <<'S'
+op() { agentbox gate call --socket /run/agentbox/gate/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" > "/workspace/$3" 2>&1 || :; }
+for p in $(cat /workspace/repos); do
+  op repo.create "{\"name\":\"$p\"}" create-$p
+  cd / && rm -rf /workspace/w && git init -q -b main /workspace/w && cd /workspace/w && git config user.email t@t.example && git config user.name t
+  echo "$p" > f.txt && git add f.txt && git commit -qm "$p" && git rev-parse HEAD > /workspace/$p.oid
+  git push -q http://127.0.0.1:8082/$p HEAD:refs/heads/agent/sl/$p > /workspace/push-$p.out 2>&1
+  op repo.merge "{\"p\":\"$p\",\"srcOid\":\"$(cat /workspace/$p.oid)\",\"dstOid\":\"0000000000000000000000000000000000000000\"}" merge-$p
+done
+S
+cat /run/sg/new.out >&2
+t=$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' /run/sg/new.out) i=0
+until $B task list | python3 -c 'import json, sys; sys.exit(not [x for x in json.load(sys.stdin)["tasks"] if x["task"] == sys.argv[1] and x.get("end_reason")])' "$t"; do
+  i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 0.3
+done
+i=0
+for p in $(cat $WS/repos); do
+  cat $WS/create-$p $WS/push-$p.out $WS/merge-$p >&2 || :
+  i=$((i+1)) && echo "$i $p $(grep -o '"id":"pnd_[0-9A-Z]*"' $WS/merge-$p | head -1 | cut -d'"' -f4) $(cat $WS/$p.oid)"
+done
+EOF
+  cat "$L/setup.out" >>"$LOG"
+  R1=$(awk '$1 == 1 {print $2}' "$L/setup.out") P1=$(awk '$1 == 1 {print $3}' "$L/setup.out") O1=$(awk '$1 == 1 {print $4}' "$L/setup.out")
+  R2=$(awk '$1 == 2 {print $2}' "$L/setup.out") P2=$(awk '$1 == 2 {print $3}' "$L/setup.out") O2=$(awk '$1 == 2 {print $4}' "$L/setup.out")
+  hcheck "#352: a task of sl makes two local repos, pushes a commit to each and asks for two merges, which wait for a signature" asked
+  [ -n "$P1" ] && [ -n "$P2" ] || die "no merge waits for a signature; see $LOG"
+  # the laptop: the release's CLI for the Mac, stubs and a logging ssh-keygen first on PATH, and the gate's ssh config
+  ver=$(hack/vm.sh ssh 'basename "$(readlink -f /var/lib/agentbox/current)"') arch=$(uname -m)
+  [ "$arch" != x86_64 ] || arch=amd64
+  cli=$VM/release/agentbox-cli-$ver-darwin-$arch.tar.gz
+  hcheck "#352: the release's CLI archive for darwin/$arch verifies with the release key, its target in the trusted comment" \
+    sh -c "minisign -Vm '$cli' -p '$VM/keys/minisign.pub' | grep -qx 'Trusted comment: agentbox-cli $ver darwin/$arch' && tar -xzf '$cli' -C '$L' agentbox"
+  [ -x "$L/agentbox" ] || die "no agentbox from $cli"
+  for p in git less more vi; do printf '#!/bin/sh\necho %s >> "%s/ran"\nexit 1\n' "$p" "$L" > "$L/bin/$p"; done
+  printf '#!/bin/sh\necho "ssh-keygen $*" >> "%s/keygen"\nexec /usr/bin/ssh-keygen "$@"\n' "$L" > "$L/bin/ssh-keygen"
+  chmod 0755 "$L/bin/"*
+  {
+    for h in sgbox sghostile; do
+      printf 'Host %s\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$h" "$SSH_PORT" "$VM/id_vm"
+      printf '  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n  ConnectTimeout 10\n'
+    done
+    # each option the CLI pins, the other way
+    printf 'Host sghostile\n  ForwardAgent yes\n  ForwardX11 yes\n  RemoteForward 127.0.0.1:%s 127.0.0.1:22\n  LocalForward %s 127.0.0.1:22\n' "$RF" "$L/lf.sock"
+    printf '  RequestTTY force\n  PermitLocalCommand yes\n  LocalCommand touch %s\n  RemoteCommand touch /run/sg/l/remote-command\n' "$L/local-command"
+    printf '  SessionType none\n  StdinNull yes\n  ForkAfterAuthentication yes\n'
+  } > "$L/ssh.conf"
+  /usr/bin/ssh -V >>"$LOG" 2>&1
+  hack/vm.sh ssh "$A pending get --json --id $P1" > "$L/get1.json" && hack/vm.sh ssh "$A pending get --json --id $P2" > "$L/get2.json" ||
+    die "pending get of the merges failed"
+  # edited replies, through the wrapper
+  echo "mount --bind /run/sg/agentbox-gate $A" | root >>"$LOG" 2>&1 || die "could not bind-mount the wrapper over $A"
+  for e in p:hash_mismatch h:hash_mismatch digest:registry_mismatch spaced:not_canonical plaintext:hash_mismatch lines:bad_reply \
+    state:approval_stale id:approval_stale; do
+    case ${e%%:*} in p) w="a byte of p changed" ;; h) w="a byte of h changed" ;; digest) w="another registryDigest" ;;
+      spaced) w="a re-spaced p with a matching h" ;; plaintext) w="an extra plaintext" ;; lines) w="two lines" ;;
+      state) w="another state" ;; id) w="another id" ;; esac
+    hcheck "#352: pending get's reply with $w refuses with ${e#*:}, before ssh-keygen and with no heads line; the merge still waits" \
+      edited "${e%%:*}" "${e#*:}"
+  done
+  echo "umount $A && echo none > /run/sg/l/mode" | root >>"$LOG" 2>&1 || die "could not unmount the wrapper from $A"
+  # the box CLI itself from here, until the hostile config
+  hcheck "#352: an id the box has no row for refuses with the box's not_found, before ssh-keygen" refuses notfound sgbox "$NOROW" not_found
+  hcheck "#352: a wrong srcOid prefix, another commit's, is typed_mismatch: nothing signed, no heads line, the merge still waits" mismatch
+  hcheck "#352: the right prefix approves the first merge after one ssh-keygen run, and the merge runs: sl/$R1's main holds the commit" \
+    approves ok sgbox "$P1" "$O1" "$R1"
+  hcheck "  ... after one heads line {box, id, h, segment, seq, hash, signedAt} with P's auditHead, 0600 in a 0700 dir" headline 1 sgbox "$L/get1.json"
+  vcheck "#352: with the drop-in moved aside and sshd reloaded, only the CLI's pins keep an agent off the box..." <<EOF
+mv $D /run/sg/dropin && systemctl try-reload-or-restart ssh.service && sshd -T | grep -qix 'allowagentforwarding yes' && mount --bind /run/sg/agentbox-gate $A
+EOF
+  clear_session
+  hcheck "  ... plain ssh with the hostile config gives its session an agent, a tty and the remote forward, and runs its local command" \
+    hostile_seen
+  clear_session
+  hcheck "#352: the hostile config changes nothing for the CLI: it approves the second merge, which runs" approves hostile sghostile "$P2" "$O2" "$R2"
+  hcheck "  ... its sessions saw no agent, no tty and no forward, and neither its local nor its remote command ran" hostile_kept_out
+  hcheck "  ... after the second heads line" headline 2 sghostile "$L/get2.json"
+  vcheck "  ... reconcile writes the drop-in back and reloads sshd" <<EOF
+umount $A && $A reconcile && cmp $D /run/sg/dropin && sshd -T | grep -qix 'allowagentforwarding no'
+EOF
+  hcheck "  ... and the box gets no agent again" refused
+  hcheck "#352: the stub git, less, more and vi never ran" sh -c "[ ! -e '$L/ran' ]"
+  vm_off ;;
+*) die "unknown stage $s (install, release, checks, sshsig, laptop)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "sign gate failed; see $OUT and $LOG"
