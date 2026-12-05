@@ -34,6 +34,14 @@ agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":
 
 An operation that needs approval waits as a pending operation.
 The task gets `NEEDS_SIGNATURE` with the pending id 2 s after it asks, and can go on with other work.
+`ask.status` shows the task its ask budget, its open asks and whether it is tainted.
+With an `id`, it shows that ask's state, and `waitMs` (up to 25000) waits until the ask is no longer open:
+
+```sh
+agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":1,"method":"ask.status","params":{"id":"pnd_01...","waitMs":25000}}'
+```
+
+A task can call it once a second, and a new wait ends the one before it.
 
 ## Set up GitHub access
 

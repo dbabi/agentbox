@@ -28,6 +28,9 @@ import (
 // chain, origin and trace (§4.2), read once. Every denial gets its DENY record (#349), and every denial a live task
 // gets is in task_denials, both before the reply, which leaves at its floor (§5.6).
 func (s *server) taskOp(r request) reply {
+	if r.Name == "ask.status" && s.liveOf(r.Task, r.Agent) {
+		s.statusTurn(r.Task) // one task's calls start 1 s apart (§5.3), so its reply floor counts from its turn
+	}
 	receipt := s.clock()
 	rep := s.floorOp(r)
 	s.denyAudit(r, rep)
@@ -36,9 +39,9 @@ func (s *server) taskOp(r request) reply {
 }
 
 // floorOp is the floor, in its order (§5.2): the live row, the op, its args, the quota fence, the vendor host, an
-// executor or effect, Cedar's Deny, the canary, the resolver, the binder, the taint read and the outcome. ask.quote and
-// ask.batch leave for their handlers after the args. Nothing before the outcome makes a P, an INTENT or a lookup the
-// order puts later.
+// executor or effect, Cedar's Deny, the canary, the resolver, the binder, the taint read and the outcome. ask.quote,
+// ask.batch and ask.status leave for their handlers after the args. Nothing before the outcome makes a P, an INTENT or
+// a lookup the order puts later.
 func (s *server) floorOp(r request) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
 	if ended != nil {
@@ -56,6 +59,9 @@ func (s *server) floorOp(r request) reply {
 	}
 	if o.Name == "ask.quote" || o.Name == "ask.batch" {
 		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built") // their handlers come with #356 and #357
+	}
+	if o.Name == "ask.status" {
+		return s.askStatus(row, args) // rootd's own read of the task's asks: no fence, no INTENT (#349)
 	}
 	if rep := s.fenceDeny(o.Name); o.Class != ops.Read && rep != nil {
 		return rep

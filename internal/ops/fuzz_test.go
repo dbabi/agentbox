@@ -76,6 +76,16 @@ func FuzzCheckDenial(f *testing.F) {
 	for _, c := range genCodes {
 		f.Add(Deny(c, "", Slots{Op: "repo.push", Pending: ids.New(ids.Pending)}).JSON())
 	}
+	// the floor's ask denials (#349): each cap with its slots, the pool's BUSY, a denied key and an indeterminate one
+	at, left := int64(1_800_000_123_456), int64(0)
+	open := []string{ids.New(ids.Pending), ids.New(ids.Pending), ids.New(ids.Pending)}
+	for _, d := range []Denial{Deny(AskCap, "task_open", Slots{Op: "repo.push", By: "floor", Open: open}),
+		Deny(AskCap, "task_budget", Slots{Op: "repo.push", By: "floor", AsksLeft: &left}),
+		Deny(AskCap, "agent_24h", Slots{Op: "repo.push", By: "floor", ResetsAt: &at}), Deny(AskCap, "agent_ops_24h", Slots{Op: "repo.push", By: "floor", ResetsAt: &at}),
+		Deny(AdmissionRejected, "batch_open", Slots{Op: "repo.push", By: "floor"}), Deny(Busy, "", Slots{Op: "repo.push", By: "floor"}),
+		Deny(AskDenied, "", Slots{Op: "repo.push", By: "floor", Pending: open[0]}), Deny(Indeterminate, "", Slots{Op: "repo.push", By: "floor"})} {
+		f.Add(d.JSON())
+	}
 	for _, s := range hostile {
 		f.Add([]byte(s))
 	}
@@ -123,6 +133,15 @@ func FuzzStatusReply(f *testing.F) {
 	p := ids.New(ids.Pending)
 	f.Add([]byte(`{"asks":{"max":3,"used":0,"granted":0,"open":1,"openBatch":0,"left":2},"taint":{"tainted":true,"workspaceBound":true},"open":["` + p +
 		`"],"ask":{"id":"` + p + `","op":"repo.push","state":"executed","channel":"cli","expiresAt":1800000000000,"result":{"oid":"` + strings.Repeat("a", 40) + `"}}}`))
+	// rootd's row views (#349): a re-pend's bare code, what and next; an expiry; a gh.* write's remote; no row at all
+	n := ids.New(ids.Pending)
+	for _, row := range []string{`"state":"refused","code":"STALE","what":"taint_moved","next":"` + n + `"`, `"state":"expired","code":"ASK_EXPIRED"`,
+		`"state":"expired","code":"STALE","what":"approval_expired"`, `"state":"executed","result":{"headOid":"` + strings.Repeat("b", 40) + `","remote":"origin"}`,
+		`"state":"failed","code":"REMOTE_REJECTED","what":"pr_exists"`} {
+		f.Add([]byte(`{"asks":{"max":10,"used":4,"granted":0,"open":3,"openBatch":0,"left":0},"taint":{"tainted":false,"workspaceBound":false},"open":["` + p +
+			`","` + n + `","` + ids.New(ids.Pending) + `"],"ask":{"id":"` + p + `","op":"gh.pr.create","channel":"cli","expiresAt":1800000000000,` + row + `}}`))
+	}
+	f.Add([]byte(`{"asks":{"max":3,"used":3,"granted":0,"open":0,"openBatch":0,"left":0},"taint":{"tainted":true,"workspaceBound":false},"open":[]}`))
 	for _, s := range hostile {
 		f.Add([]byte(s))
 	}

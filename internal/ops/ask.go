@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -159,11 +160,15 @@ type AskMember struct {
 	Code  string `json:"code,omitempty"`
 }
 
+// AskRow is ask.status's view of one ask (§5.3): code is bare, with its what apart, and next names the re-pend or
+// re-offer that took the row's place (#349), which `agentbox ask wait` follows.
 type AskRow struct {
 	ID        string      `json:"id"`
 	Op        string      `json:"op"`
 	State     string      `json:"state"`
 	Code      string      `json:"code,omitempty"`
+	What      string      `json:"what,omitempty"`
+	Next      string      `json:"next,omitempty"`
 	Channel   string      `json:"channel"`
 	ExpiresAt int64       `json:"expiresAt"`
 	Result    *AskResult  `json:"result,omitempty"`
@@ -197,7 +202,9 @@ func resultFields(op string) []string {
 	case op == "repo.merge":
 		return []string{"oid"}
 	case op == "gh.pr.create":
-		return []string{"headOid"}
+		return []string{"headOid", "remote"}
+	case op == "gh.pr.comment" || op == "gh.issue.comment":
+		return []string{"remote"}
 	case op == "ask.batch":
 		return []string{"oid", "remote", "headOid"} // its repo.push and gh.pr.create members
 	case strings.HasPrefix(op, "os."):
@@ -207,6 +214,45 @@ func resultFields(op string) []string {
 	}
 	return nil
 }
+
+// ResultOf is op's ask.status result from its stored outputs out (§5.3 Op outputs): only the agentbox-generated
+// fields resultFields names for op, each in its grammar; a field that fails it is dropped. A resubmission of an
+// executed write returns the same (§5.4 step 5).
+func ResultOf(op string, out map[string]any) AskResult {
+	var r AskResult
+	f := resultFields(op)
+	text := func(k string, re *regexp.Regexp) string {
+		if v, _ := out[k].(string); slices.Contains(f, k) && re.MatchString(v) {
+			return v
+		}
+		return ""
+	}
+	r.OID, r.HeadOID, r.Remote = text("oid", reOID), text("headOid", reOID), text("remote", reRemote)
+	if d := text("digest", reDigest); len(d) == 64 {
+		r.Digest = d
+	}
+	if g, ok := out["gen"].(float64); ok && slices.Contains(f, "gen") && g >= 0 && g == float64(int64(g)) {
+		r.Gen = int64(g)
+	}
+	return r
+}
+
+// RowCode is a pending row's reason (a §5.6 code, optionally ':<what>') as ask.status shows it (#349): the bare code,
+// and its what only when the code lists it. A reason that is no code, such as batch_denied, shows neither.
+func RowCode(reason string) (code, what string) {
+	code, what, _ = strings.Cut(reason, ":")
+	def := codeDefs[code]
+	if def == nil {
+		return "", ""
+	}
+	if !slices.ContainsFunc(def.Whats, func(x What) bool { return x.Name == what }) {
+		what = ""
+	}
+	return code, what
+}
+
+// Channel is o's NEEDS_SIGNATURE and ask.status channel: cli_or_phone only for a reversible op (§5.4).
+func (o Op) Channel() string { return channelOf(o) }
 
 func resultFieldsDoc(reg []Op) map[string][]string {
 	m := map[string][]string{}
@@ -301,6 +347,12 @@ func CheckStatusReply(b []byte) ([]byte, error) {
 		}
 		if _, ok := LookupCode(a.Code); a.Code != "" && !ok {
 			return nil, errors.New("bad code")
+		}
+		if a.What != "" && (a.Code == "" || !slices.ContainsFunc(codeDefs[a.Code].Whats, func(x What) bool { return x.Name == a.What })) {
+			return nil, errors.New("what is not one of its code's")
+		}
+		if a.Next != "" && !ids.Is(ids.Pending, a.Next) {
+			return nil, errors.New("next is not a pending id")
 		}
 		if x := a.Result; x != nil {
 			if x.OID != "" && !reOID.MatchString(x.OID) || x.HeadOID != "" && !reOID.MatchString(x.HeadOID) ||

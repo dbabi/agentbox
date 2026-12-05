@@ -190,6 +190,43 @@ func TestStatusReply(t *testing.T) {
 	}
 }
 
+// #349: an ask row's code is bare, its what is one of that code's whats, and next is the pending id of the row that
+// took its place. resultFields gives each gh.* write its remote, and ResultOf keeps only an op's own agentbox-generated
+// fields, each in its grammar, which the check takes.
+func TestStatusRowWhatNext(t *testing.T) {
+	p, n := ids.New(ids.Pending), ids.New(ids.Pending)
+	row := func(code, what, next string) []byte {
+		b, _ := json.Marshal(StatusReply{Asks: asks1, Open: []string{}, Ask: &AskRow{ID: p, Op: "gh.pr.create", State: "refused", Code: code, What: what,
+			Next: next, Channel: "cli", ExpiresAt: 1_800_000_000_000}})
+		return b
+	}
+	for _, ok := range [][3]string{{"STALE", "taint_moved", n}, {"ASK_EXPIRED", "", ""}, {"REMOTE_REJECTED", "pr_exists", ""}} {
+		if _, err := CheckStatusReply(row(ok[0], ok[1], ok[2])); err != nil {
+			t.Errorf("%v: %v", ok, err)
+		}
+	}
+	for _, bad := range [][3]string{{"STALE", "pr_exists", ""}, {"", "taint_moved", ""}, {"STALE:taint_moved", "", ""}, {"STALE", "taint_moved", "T42"},
+		{"STALE", "taint_moved", "dn_" + n[4:]}} {
+		if _, err := CheckStatusReply(row(bad[0], bad[1], bad[2])); err == nil {
+			t.Errorf("%v passes", bad)
+		}
+	}
+	for op, want := range map[string]AskResult{"gh.pr.create": {HeadOID: strings.Repeat("a", 40), Remote: "origin"}, "gh.pr.comment": {Remote: "origin"},
+		"gh.issue.comment": {Remote: "origin"}, "repo.push": {OID: strings.Repeat("b", 40), Remote: "origin"}, "repo.merge": {OID: strings.Repeat("b", 40)}} {
+		out := map[string]any{"remote": "origin", "headOid": strings.Repeat("a", 40), "oid": strings.Repeat("b", 40), "id": 99.0, "number": 7.0,
+			"url": "https://github.com/acme/app/pull/7", "gen": 4.0, "tainted": true}
+		got := ResultOf(op, out)
+		b, _ := json.Marshal(StatusReply{Asks: asks1, Open: []string{}, Ask: &AskRow{ID: p, Op: op, State: "executed", Channel: "cli",
+			ExpiresAt: 1_800_000_000_000, Result: &got}})
+		if _, err := CheckStatusReply(b); got != want || err != nil {
+			t.Errorf("%s: %+v, want %+v (%v)", op, got, want, err)
+		}
+	}
+	if got := ResultOf("repo.push", map[string]any{"remote": "https://github.com/x/y", "oid": "nope"}); got != (AskResult{}) {
+		t.Errorf("fields that fail their grammar: %+v", got)
+	}
+}
+
 // D-G2: the reply schemas hold no free text and no agent-wide field. Every string in them is an enum or an id
 // pattern, and the field names are pinned.
 func TestAskSchemas(t *testing.T) {
@@ -228,8 +265,8 @@ func TestAskSchemas(t *testing.T) {
 		"ask.quote.items[].cost ask.quote.items[].exact ask.quote.items[].reason ask.quote.items[].shape ask.quote.taint ask.quote.taint.tainted " +
 		"ask.quote.taint.workspaceBound ask.status.ask ask.status.ask.channel ask.status.ask.code ask.status.ask.expiresAt ask.status.ask.id " +
 		"ask.status.ask.members ask.status.ask.members[].code ask.status.ask.members[].id ask.status.ask.members[].idx ask.status.ask.members[].op " +
-		"ask.status.ask.members[].state ask.status.ask.op ask.status.ask.result ask.status.ask.result.digest ask.status.ask.result.gen " +
-		"ask.status.ask.result.headOid ask.status.ask.result.oid ask.status.ask.result.remote ask.status.ask.state ask.status.asks " +
+		"ask.status.ask.members[].state ask.status.ask.next ask.status.ask.op ask.status.ask.result ask.status.ask.result.digest ask.status.ask.result.gen " +
+		"ask.status.ask.result.headOid ask.status.ask.result.oid ask.status.ask.result.remote ask.status.ask.state ask.status.ask.what ask.status.asks " +
 		"ask.status.asks.granted ask.status.asks.left ask.status.asks.max ask.status.asks.open ask.status.asks.openBatch ask.status.asks.used " +
 		"ask.status.open ask.status.taint ask.status.taint.tainted ask.status.taint.workspaceBound"
 	if got := strings.Join(fields, " "); got != want {

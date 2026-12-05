@@ -244,7 +244,7 @@ func askSchema(reg []Op) []byte {
 		"asks": asks, "taint": taintSch, "open": js{"type": "array", "maxItems": 3, "items": idPnd},
 		"ask": js{"type": "object", "additionalProperties": false, "required": []string{"id", "op", "state", "channel", "expiresAt"},
 			"properties": js{"id": idPnd, "op": enum(names(mcpOps(reg))), "state": enum(states), "code": enum(codeNames(CodeTable)),
-				"channel": enum([]string{"cli", "cli_or_phone"}), "expiresAt": js{"type": "integer", "minimum": minMs, "maximum": maxMs},
+				"what": enum(allWhats(CodeTable)), "next": idPnd, "channel": enum([]string{"cli", "cli_or_phone"}), "expiresAt": js{"type": "integer", "minimum": minMs, "maximum": maxMs},
 				"result": js{"type": "object", "additionalProperties": false, "description": "agentbox-generated outputs only (§5.3), and only those its op makes",
 					"x-agentbox-result-fields": resultFieldsDoc(reg),
 					"properties": js{"oid": js{"type": "string", "pattern": reOID.String()}, "headOid": js{"type": "string", "pattern": reOID.String()},

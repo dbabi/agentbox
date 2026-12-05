@@ -374,6 +374,10 @@
             "maxItems": 4,
             "type": "array"
           },
+          "next": {
+            "pattern": "^pnd_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "op": {
             "enum": [
               "app.deploy",
@@ -462,8 +466,15 @@
                 "remote",
                 "headOid"
               ],
+              "gh.issue.comment": [
+                "remote"
+              ],
+              "gh.pr.comment": [
+                "remote"
+              ],
               "gh.pr.create": [
-                "headOid"
+                "headOid",
+                "remote"
               ],
               "os.generations": [
                 "gen"
@@ -512,6 +523,94 @@
               "indeterminate",
               "denied",
               "expired"
+            ],
+            "type": "string"
+          },
+          "what": {
+            "enum": [
+              "agent",
+              "agent_24h",
+              "agent_ops_24h",
+              "approval_expired",
+              "artifacts",
+              "auth",
+              "batch_member_open",
+              "batch_open",
+              "batch_remote_not_private",
+              "batch_shape",
+              "batch_text_cap",
+              "beta_header",
+              "block_type",
+              "blocked",
+              "body_bytes",
+              "bus_messages",
+              "cas_changed",
+              "children",
+              "closure_too_large",
+              "connections",
+              "context_too_large",
+              "cycle",
+              "deadline",
+              "decoded_bytes",
+              "deputy_host",
+              "dropped_field",
+              "egress",
+              "endpoint",
+              "exposure_443",
+              "field",
+              "gate",
+              "gh_reads_hour",
+              "git",
+              "header_bytes",
+              "header_timeout",
+              "hop",
+              "llm",
+              "llm_vendor",
+              "max_tokens",
+              "memory_bytes",
+              "memory_rows",
+              "memory_writes_task",
+              "model",
+              "never_available",
+              "no_commits",
+              "no_such_name",
+              "non_public",
+              "not_cancelable",
+              "not_found",
+              "other",
+              "own_cas_pending",
+              "parent_ended",
+              "plain_http",
+              "policy_changed",
+              "pr_exists",
+              "protected_package",
+              "protected_unit",
+              "push_bytes_day",
+              "quote_items_task",
+              "quote_items_trace",
+              "rate_limited",
+              "read_timeout",
+              "ref_moved",
+              "reflect",
+              "refused",
+              "remote_changed",
+              "ruleset",
+              "secrets_changed",
+              "server_tool",
+              "session",
+              "signer_revoked",
+              "source_type",
+              "stale_base",
+              "taint_moved",
+              "task_budget",
+              "task_open",
+              "timeout",
+              "tool_type",
+              "trace",
+              "unavailable",
+              "unreachable",
+              "url_field",
+              "vendor_host"
             ],
             "type": "string"
           }

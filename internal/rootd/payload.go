@@ -592,18 +592,6 @@ func (s *server) notify(id, title, msg string) bool {
 	return true
 }
 
-// agentboxOutputs is the part of an op's outputs agentbox generated (§5.3 Op outputs): ask.status and a resubmission
-// return only these; GitHub's numbers and URLs stay in pending.result for humans.
-func agentboxOutputs(res map[string]any) map[string]any {
-	out := map[string]any{}
-	for _, k := range []string{"remote", "oid", "headOid", "tainted"} {
-		if v, ok := res[k]; ok {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 // finish moves an executing or approved row to its final state, with its reason code and result, in one transaction;
 // endAsks clears its plaintext in the statement that moves it (§5.2 Plaintext lifetime). An empty reason or a nil
 // result keeps the row's own: recovery from auditd's RESULT knows only the status, and keep stored the rest before that

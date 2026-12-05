@@ -122,6 +122,30 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 	}
 }
 
+// #349: ask.status is rootd's. The gate forwards it as any op, relays rootd's view only as ops.CheckStatusReply
+// re-encodes it, and a view that fails the check is BROKER_UNAVAILABLE{gate}: a GitHub number, a row of a URL.
+func TestGateRelaysAskStatus(t *testing.T) {
+	p := "pnd_01M7YTS6V13PDAY7ZA2V14TKFS"
+	view := `{"asks":{"max":3,"used":1,"granted":0,"open":1,"openBatch":0,"left":2},"taint":{"tainted":true,"workspaceBound":false},"open":["` + p +
+		`"],"ask":{"id":"` + p + `","op":"gh.pr.create","state":"pending","channel":"cli","expiresAt":1800000000000}}`
+	reply := `{"ok":true,"result":` + view + `}`
+	var got map[string]any
+	s, tk := newServer(t, func(req map[string]any) ([]byte, error) { got = req; return []byte(reply), nil })
+	line := `{"jsonrpc":"2.0","id":1,"method":"ask.status","params":{"id":"` + p + `","waitMs":25000}}`
+	b := s.call(tk, []byte(line))
+	want, _ := ops.CheckStatusReply([]byte(view))
+	if string(b) != `{"id":1,"jsonrpc":"2.0","result":`+string(want)+`}` || got["name"] != "ask.status" || got["task"] != "T1" {
+		t.Fatalf("relayed %s for %v", b, got)
+	}
+	for _, bad := range []string{strings.Replace(view, `"state":"pending"`, `"state":"pending","number":7`, 1),
+		strings.Replace(view, `"open":1,`, `"open":2,`, 1), strings.Replace(view, `"left":2`, `"left":2,"agent24h":19`, 1)} {
+		reply = `{"ok":true,"result":` + bad + `}`
+		if r := call(t, s, tk, line); r.Error == nil || r.Error.Message != "BROKER_UNAVAILABLE" || r.Result != nil {
+			t.Errorf("a view that fails the check: %+v", r)
+		}
+	}
+}
+
 // Provenance is the socket's: task and agent come from the registration, never from the request, and the forward names
 // no chain, which rootd takes from its own registry (#23); rootd's denials come back as Deny built them, and anything
 // else from rootd becomes BROKER_UNAVAILABLE.
