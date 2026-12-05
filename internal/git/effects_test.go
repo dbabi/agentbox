@@ -26,6 +26,7 @@ type fakeGitHub struct {
 	comments map[int64][]Item
 	prs      []Item
 	posts    int
+	head     string                              // the head.sha of the pull requests it opens
 	fail     func(r *http.Request) (int, string) // a forced reply, or 0
 }
 
@@ -55,7 +56,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&in)
 		f.posts++
 		it := Item{Number: int64(len(f.prs) + 1), URL: "https://github.com/acme/app/pull/" + strconv.Itoa(len(f.prs)+1), Body: in["body"]}
-		it.User.Login = "bot"
+		it.User.Login, it.Head.SHA = "bot", f.head
 		f.prs = append(f.prs, it)
 		out(201, it)
 	case r.Method == "GET" && p == "/repos/acme/app/pulls":
@@ -223,6 +224,31 @@ func TestExecReconcileComment(t *testing.T) {
 		"args": map[string]any{"body": "x"}})
 	if r["ok"] == true || r["what"] != "other" || !strings.Contains(fmt.Sprint(r["detail"]), "422") {
 		t.Fatalf("refused exec: %v", r)
+	}
+}
+
+// #350: a pull request's headOid is GitHub's head.sha, from the exec and from a reconcile that finds it, never the bound
+// OID; a head.sha that is no OID is "". rootd compares it with the OID the human signed.
+func TestPRHeadOID(t *testing.T) {
+	f, g := newGitHub(t)
+	b := newHTTPBox(t)
+	b.s.GitHub = g
+	oidA, oidB := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for i, c := range []struct{ head, want string }{{oidB, oidB}, {"not an oid", ""}} {
+		f.head = c.head
+		id := ids.New(ids.Pending)
+		bound := Bound{Remote: "origin", URL: "https://github.com/acme/app", NodeID: "R_1", Project: "app", OID: oidA,
+			Ref: fmt.Sprintf("refs/heads/agent/claude/h%d", i), Base: "main", Marker: id}
+		r := execLine(b.s, map[string]any{"call": "exec", "id": id, "name": "gh.pr.create", "agent": "claude", "bound": bound,
+			"args": map[string]any{"title": "t", "body": "b" + Marker(id)}})
+		if out, _ := r["outputs"].(map[string]any); r["ok"] != true || out["headOid"] != c.want {
+			t.Errorf("exec, GitHub's head %q: %v", c.head, r)
+		}
+		// a reconcile with no kept outcome finds the pull request by its marker
+		rc := execLine(b.s, map[string]any{"call": "reconcile", "id": ids.New(ids.Pending), "name": "gh.pr.create", "agent": "claude", "bound": bound})
+		if out, _ := rc["outputs"].(map[string]any); rc["found"] != true || out["headOid"] != c.want {
+			t.Errorf("reconcile, GitHub's head %q: %v", c.head, rc)
+		}
 	}
 }
 

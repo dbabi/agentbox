@@ -57,6 +57,7 @@ type Config struct {
 	ArchiveDir     string        // the removed agents' archives (the dir of accounts.Agent.Archive) unless a test sets it
 	Alert          func(title, msg string) error
 	QuotaHold      string        // AGENTBOX_TEST_QUOTA_HOLD: while this file exists, a qgroup repair waits before its rescan (test VMs only)
+	ClaimHold      string        // AGENTBOX_TEST_CLAIM_HOLD: while this file exists, the runner waits before each claim (test VMs only)
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep (§4.1: hourly); 0: an hour
 	Budgets        string        // budgets.toml; "" is budgets.Path
 	Shares         string        // the day shares rootd writes for keys; "" is budgets.SharesPath
@@ -133,6 +134,10 @@ func OpenDB(path string) (*sql.DB, error) {
 			db.Close()
 			return nil, err
 		}
+	}
+	if _, err := db.Exec(pendingMoves); err != nil { // after the columns it reads (#350)
+		db.Close()
+		return nil, err
 	}
 	return db, nil
 }
@@ -489,6 +494,8 @@ type server struct {
 	// revocation, and every add. executed is a test's view of an approved row's execution once it ends; nil on a box.
 	approverMu sync.Mutex
 	executed   func(id string, rep reply)
+
+	refs keyLocks // one lock per (remote, ref): gh.pr.create from its Recheck through its effect, and every repo.push effect (§5.3)
 }
 
 // drainTimeout bounds the wait at stop for requests in flight, below the unit's TimeoutStopSec=90s.

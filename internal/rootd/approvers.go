@@ -81,30 +81,26 @@ func (s *server) pendingApprove(id, sig string) reply {
 		ns = approval.BatchNamespace
 	}
 	s.approverMu.Lock()
-	rep, then := s.approveSigned(id, h, ns, msg, sig)
-	s.approverMu.Unlock()
-	if then != nil {
-		return then() // an inspection can take minutes: no approval waits for it
-	}
-	return rep
+	defer s.approverMu.Unlock()
+	return s.approveSigned(id, h, ns, msg, sig)
 }
 
 // approveSigned is pendingApprove under the approver lock: the key load, Verify and the approval.
-func (s *server) approveSigned(id, h, ns string, msg []byte, sig string) (reply, func() reply) {
+func (s *server) approveSigned(id, h, ns string, msg []byte, sig string) reply {
 	names, keys, err := s.approverKeys()
 	if err != nil {
-		return reply{"ok": false, "error": "the approvers table: " + err.Error()}, nil
+		return reply{"ok": false, "error": "the approvers table: " + err.Error()}
 	}
 	i, err := sshsig.Verify(sig, ns, msg, keys)
 	switch {
 	case errors.Is(err, sshsig.ErrUnknownKey):
-		return fail("unknown_signer"), nil
+		return fail("unknown_signer")
 	case err != nil:
-		return fail("bad_signature"), nil
+		return fail("bad_signature")
 	case ns == approval.BatchNamespace:
-		return fail("refused"), nil // an ask.batch is approved and run with #358
+		return fail("refused") // an ask.batch is approved and run with #358
 	}
-	return s.approve(id, h, names[i]+":ssh", sig)
+	return s.approve(id, h, names[i]+":ssh", sigJSON(sig))
 }
 
 // approverKeys are the unrevoked approvers' names and keys, read under the approver lock. A row whose key doesn't
@@ -130,11 +126,11 @@ func (s *server) approverKeys() ([]string, []ssh.PublicKey, error) {
 	return names, keys, rows.Err()
 }
 
-// executeLater runs an approved row's execution after the reply, holding the drain's request lock, so a stop waits
-// for it (§5.2). Once the drain has begun the row stays approved, and a pending.approve within its window runs it.
+// executeLater is the runner: it claims and runs an approved row after the approval's reply, holding the drain's
+// request lock, so a stop waits for it (§5.2). Once the drain has begun nothing is claimed, and the row stays approved.
 func (s *server) executeLater(id string) {
 	if !s.reqs.TryRLock() {
-		log.Printf("pending %s: approved while rootd stops; a pending.approve within 15 min runs it", id)
+		log.Printf("pending %s: approved while rootd stops, so nothing claims it", id)
 		return
 	}
 	go func() {
@@ -343,15 +339,15 @@ func (s *server) revoke(name string) (denied int, word string, err error) {
 // STALE:signer_revoked (§5.3 Revocation). approver.remove names the key and the approver's passkeys; passkey.revoke
 // (#353) one passkey. It returns how many rows it denied.
 func denySigned(tx *sql.Tx, signer, prefix string) (int, error) {
-	where, args := `state='approved' AND signer=?`, []any{signer}
+	where, args := `state='approved' AND signer=:signer`, []any{sql.Named("signer", signer)}
 	if prefix != "" {
-		where, args = `state='approved' AND (signer=? OR substr(signer, 1, ?)=?)`, []any{signer, len(prefix), prefix}
+		where, args = `state='approved' AND (signer=:signer OR substr(signer, 1, :n)=:prefix)`, append(args, sql.Named("n", len(prefix)), sql.Named("prefix", prefix))
 	}
 	var n int
 	if err := tx.QueryRow(`SELECT count(*) FROM pending WHERE `+where, args...).Scan(&n); err != nil {
 		return 0, err
 	}
-	return n, endAsks(tx, "denied", "STALE:signer_revoked", where, args...)
+	return n, settle(tx, final{state: "denied", reason: "STALE:signer_revoked"}, where, args...)
 }
 
 // approverList is approver.list, read only.
@@ -409,7 +405,7 @@ func (s *server) denyUnsigned() error {
 	}
 	rows.Close()
 	for _, id := range stale {
-		if err := endAsks(tx, "denied", "STALE:signer_revoked", `id=? AND state='approved'`, id); err != nil {
+		if err := settle(tx, final{state: "denied", reason: "STALE:signer_revoked"}, `id=:id AND state='approved'`, sql.Named("id", id)); err != nil {
 			return err
 		}
 		log.Printf("pending %s: approved unsigned, before signed approvals: denied STALE:signer_revoked", id)
