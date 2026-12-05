@@ -1,0 +1,131 @@
+package escape
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"unicode"
+	"unicode/utf8"
+)
+
+// payloads are the runes §15 row 9-10 and #346 feed every string field: C0 and C1 controls, bidi controls, invisible
+// format characters, a line separator, a tag, combining marks, invisible letters, the braille blank and variation
+// selectors.
+var payloads = []rune{0x1B, 0x9B, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200B, 0x2028, 0xFEFF, 0xE0001, 0x0336, 0x0489,
+	0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800, 0xFE0F, 0xE0100, 0x0301}
+
+// TestAllowlist checks every code point against the rule's own categories and properties, not unicode.IsPrint: L, N,
+// P, S and U+0020 pass, minus each mark, variation selector, default-ignorable code point and U+2800.
+func TestAllowlist(t *testing.T) {
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		want := (unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) || r == ' ') && r != 0x2800 &&
+			!unicode.In(r, unicode.M, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
+		if Passes(r) != want {
+			t.Errorf("Passes(%U) = %v", r, !want)
+		}
+		if !utf8.ValidRune(r) {
+			continue // a surrogate: no string holds it
+		}
+		out, flagged := String(string(r))
+		if want && (out != string(r) || flagged) || !want && (out != fmt.Sprintf(`\u{%04X}`, r) || !flagged) {
+			t.Errorf("String(%U) = %q, %v", r, out, flagged)
+		}
+	}
+	for _, r := range payloads {
+		if Passes(r) {
+			t.Errorf("Passes(%U) is true", r)
+		}
+	}
+	// why IsPrint alone is not the rule: on Go 1.26 it passes marks, invisible letters, U+2800 and variation selectors
+	for _, r := range []rune{0x0336, 0x0489, 0x0301, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800, 0xFE0F, 0xE0100} {
+		if !unicode.IsPrint(r) {
+			t.Errorf("unicode.IsPrint(%U) is false", r)
+		}
+	}
+}
+
+type golden struct {
+	Unicode string `json:"unicode"`
+	Cases   []struct {
+		In      string `json:"in"`
+		Out     string `json:"out"`
+		Flagged bool   `json:"flagged"`
+	} `json:"cases"`
+}
+
+func readGolden(t *testing.T) golden {
+	b, err := os.ReadFile("testdata/golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g golden
+	if err := json.Unmarshal(b, &g); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+// TestEscapeGolden: testdata/golden.json holds the cases approvald's page (#354) must pass. Each rune in them is
+// assigned in Unicode 15.0, or private use, or a noncharacter, so a later Unicode gives the same answers. Bytes that
+// are not UTF-8, which no JSON string holds, are checked here.
+func TestEscapeGolden(t *testing.T) {
+	g := readGolden(t)
+	if g.Unicode != "15.0.0" || len(g.Cases) < 30 {
+		t.Fatalf("golden.json: Unicode %q, %d cases", g.Unicode, len(g.Cases))
+	}
+	for _, c := range g.Cases {
+		for _, r := range c.In {
+			if !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Z, unicode.C) &&
+				!(r >= 0xFDD0 && r <= 0xFDEF || r&0xFFFE == 0xFFFE) {
+				t.Errorf("golden %q: %U is not assigned in Unicode 15.0", c.In, r)
+			}
+		}
+		if out, flagged := String(c.In); out != c.Out || flagged != c.Flagged {
+			t.Errorf("String(%q) = %q, %v, want %q, %v", c.In, out, flagged, c.Out, c.Flagged)
+		}
+	}
+	for in, want := range map[string]string{"\xff": `\u{00FF}`, "a\xc3": `a\u{00C3}`, "\xed\xa0\x80": `\u{00ED}\u{00A0}\u{0080}`,
+		"\xc0\xaf": `\u{00C0}\u{00AF}`, "\xf4\x90\x80\x80": `\u{00F4}\u{0090}\u{0080}\u{0080}`} {
+		if out, flagged := String(in); out != want || !flagged {
+			t.Errorf("String(%q) = %q, %v, want %q", in, out, flagged, want)
+		}
+	}
+	if out, flagged := String("\xef\xbf\xbd"); out != "\xef\xbf\xbd" || flagged { // U+FFFD itself is a symbol
+		t.Errorf("String(U+FFFD) = %q, %v", out, flagged)
+	}
+}
+
+// escapeSeeds are FuzzEscape's seeds, which run here as a table test until #361 adds the target (the fuzz rule).
+func escapeSeeds(t *testing.T) []string {
+	var seeds []string
+	for _, c := range readGolden(t).Cases {
+		seeds = append(seeds, c.In)
+	}
+	for _, r := range payloads {
+		seeds = append(seeds, "a"+string(r)+"b")
+	}
+	return append(seeds, "\xff", "a\xc3", "\xed\xa0\x80", `\u{202E} is text`, strings.Repeat("\x1b", 300))
+}
+
+// checkEscape is FuzzEscape's property: the output is UTF-8 of passing runes only, flagged exactly when it differs from
+// the input, at most 8 bytes per input byte, and its own escape.
+func checkEscape(t *testing.T, s string) {
+	out, flagged := String(s)
+	if !utf8.ValidString(out) || strings.ContainsFunc(out, func(r rune) bool { return !Passes(r) }) {
+		t.Fatalf("String(%q) = %q: a rune that doesn't pass", s, out)
+	}
+	if flagged != (out != s) || len(out) > 8*len(s) {
+		t.Fatalf("String(%q) = %q, %v", s, out, flagged)
+	}
+	if again, f := String(out); again != out || f {
+		t.Fatalf("String(%q) = %q, %v: not its own escape", out, again, f)
+	}
+}
+
+func TestEscapeSeeds(t *testing.T) {
+	for _, s := range escapeSeeds(t) {
+		checkEscape(t, s)
+	}
+}

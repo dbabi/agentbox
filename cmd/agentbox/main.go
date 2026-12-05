@@ -14,9 +14,9 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf16"
 
+	"agentbox/internal/escape"
 	"agentbox/internal/fw"
 	"agentbox/internal/git"
 	"agentbox/internal/ntfy"
@@ -109,14 +109,15 @@ func exitStatus(err error) int {
 	return 1
 }
 
-// printable escapes every rune but newline and tab that a terminal would not print as is (C0, C1, bidi and other
-// format controls) as \uXXXX, which a JSON reply decodes back to the same string: a rootd reply or error can carry
-// names a task chose, and they must not drive the admin's terminal.
+// printable escapes every rune internal/escape escapes (C0, C1, bidi and other format controls, marks, variation
+// selectors, default-ignorable code points and U+2800) but newline and tab as \uXXXX, which a JSON reply decodes back
+// to the same string: a rootd reply or error can carry names a task chose, and they must not drive the admin's
+// terminal, overstrike a neighbor or hide.
 func printable(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		switch {
-		case unicode.IsPrint(r) || r == '\n' || r == '\t':
+		case escape.Passes(r) || r == '\n' || r == '\t':
 			b.WriteRune(r)
 		case r > 0xffff:
 			r1, r2 := utf16.EncodeRune(r)

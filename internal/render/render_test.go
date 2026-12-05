@@ -1,0 +1,731 @@
+package render
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"agentbox/internal/approval"
+	"agentbox/internal/escape"
+	"agentbox/internal/ops"
+)
+
+var update = flag.Bool("update", false, "rewrite testdata/single.json with the Docs Single renders now")
+
+const (
+	task    = "task_01JF0000000000000000000000"
+	trace   = "trace_01JF0000000000000000000000"
+	nonce   = "00112233445566778899aabbccddeeff"
+	marker  = "pnd_01JF0000000000000000000001"
+	snap    = "snap_01JF0000000000000000000000"
+	preSnap = "snap_01JF0000000000000000000001"
+	ref     = "refs/heads/agent/claude/fix"
+	srcOid  = "0123456789abcdef0123456789abcdef01234567"
+	sshPub  = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop"
+	fp      = "SHA256:tAXFyTXI8xtDaujAEcwJslAYc9/6FKcUkd2Lw0xDhPo" // ssh-keygen -lf of sshPub
+	expires = 1796000900000                                        // 2026-11-30T01:08:20Z
+)
+
+var (
+	hexOf = func(c string) string { return strings.Repeat(c, 64) }
+	oidA  = strings.Repeat("a", 40)
+	// payloads are what §15 row 9-10 and #346 feed each string field: C0 and C1 controls, bidi controls, invisible
+	// format characters, a line separator, a tag, combining marks, invisible letters, the braille blank, variation
+	// selectors, ESC/CSI and a letter with a combining mark
+	payloads = func() []string {
+		var s []string
+		for _, r := range []rune{0x1B, 0x9B, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200B, 0x2028, 0xFEFF, 0xE0001, 0x0336,
+			0x0489, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800, 0xFE0F, 0xE0100} {
+			s = append(s, string(r))
+		}
+		return append(s, "\x1b[2J\x1b]52;c;ZXZpbA==\x07", "e"+string(rune(0x0301)))
+	}()
+	labels = []string{"Type yes to approve", "Type the host:port to allow", "Type the number of workspace credentials that work against this host",
+		"Type the first 8 hex digits of the source OID", "Type the last 8 characters of the new key's fingerprint", "Type the remote id"}
+)
+
+func hashOf(s string) approval.Hashed {
+	sum := sha256.Sum256([]byte(s))
+	return approval.Hashed{SHA256: hex.EncodeToString(sum[:]), Len: int64(len(s))}
+}
+
+func num(i int64) json.Number { return json.Number(strconv.FormatInt(i, 10)) }
+
+// agentP is a task's P as its binder fills it (#347): claude's, in a task a human started.
+func agentP(op string, args, bound map[string]any) *approval.P {
+	return &approval.P{Name: op, Args: args, Bound: bound, Agent: "claude", Task: task, Chain: []string{"human:boxadmin", "agent:claude"},
+		Trace: trace, TaintEpochs: map[string]int64{"task:" + task: 0}, FloorVersion: "0.6.0", PolicyDigest: hexOf("4"),
+		UpdatePolicyDigest: hexOf("5"), Quotes: approval.Quotes{TaskItems: 3, TaskDeny: 1, TraceItems: 8, TraceDeny: 2},
+		AuditHead: approval.Head{Segment: 2, Seq: 41, Hash: hexOf("6")}, Nonce: nonce, ExpiresAt: expires}
+}
+
+// humanP is a human-started P (#347): the admin alone in its chain, with no task, trace or quotes.
+func humanP(op string, args, bound map[string]any) *approval.P {
+	p := agentP(op, args, bound)
+	p.Agent, p.Task, p.Trace, p.Chain, p.Quotes, p.TaintEpochs = "", "", "", []string{"human:boxadmin"}, approval.Quotes{}, map[string]int64{}
+	return p
+}
+
+type fixture struct {
+	name      string
+	p         *approval.P
+	plaintext map[string]string
+	related   bool
+}
+
+// remote is the bound remotes row of a gh.* write and repo.push, plus kv.
+func remote(visibility string, kv ...any) map[string]any {
+	m := map[string]any{"remote": "origin", "remoteUrl": "https://github.com/acme/app", "visibility": visibility, "ghNodeId": "R_kgDOAbc",
+		"project": "app"}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i].(string)] = kv[i+1]
+	}
+	return m
+}
+
+// fixtures are a P for each templated op as its binder fills it, and the variants the golden pins. Each call builds
+// them afresh, so a test may change one.
+func fixtures() []fixture {
+	const title, body, reply, content = "Fix the parser", "It fixed a crash.\nSee the issue.", "Rebased on main.", "<h1>hello</h1>\n"
+	const diff = "change src/a.go\nadd src/b.go\ndelete old.txt"
+	return []fixture{
+		{name: "repo.push to a public remote", p: agentP("repo.push", map[string]any{"remote": "origin", "ref": ref, "oid": oidA},
+			remote("public", "ref", ref, "oid", oidA))},
+		{name: "gh.pr.create", p: agentP("gh.pr.create", map[string]any{"remote": "origin", "head": ref, "base": "main",
+			"title": hashOf(title), "body": hashOf(body)}, remote("private", "ref", ref, "base", "main", "oid", oidA, "marker", marker,
+			"bodySha256", hexOf("3"))), plaintext: map[string]string{"title": title, "body": body}},
+		{name: "gh.pr.comment, related", p: agentP("gh.pr.comment", map[string]any{"remote": "origin", "number": num(7),
+			"body": hashOf(reply)}, remote("private", "number", num(7), "marker", marker, "bodySha256", hexOf("3"))),
+			plaintext: map[string]string{"body": reply}, related: true},
+		{name: "gh.issue.comment on an internal remote", p: agentP("gh.issue.comment", map[string]any{"remote": "origin", "number": num(12),
+			"body": hashOf(reply)}, remote("internal", "number", num(12), "marker", marker, "bodySha256", hexOf("3"))),
+			plaintext: map[string]string{"body": reply}},
+		{name: "repo.merge", p: agentP("repo.merge", map[string]any{"p": "app", "srcOid": srcOid, "dstOid": oidA},
+			map[string]any{"project": "app", "srcOid": srcOid, "dstOid": oidA})},
+		{name: "repo.merge with no main yet", p: agentP("repo.merge", map[string]any{"p": "app", "srcOid": srcOid, "dstOid": oidA},
+			map[string]any{"project": "app", "srcOid": srcOid, "dstOid": ""})},
+		{name: "repo.create", p: agentP("repo.create", map[string]any{"name": "tools"}, map[string]any{"agent": "claude", "project": "tools"})},
+		{name: "net.allow_domain", p: agentP("net.allow_domain", map[string]any{"host": "registry.npmjs.org", "port": num(443),
+			"reason": "npm install needs the registry"}, map[string]any{"host": "registry.npmjs.org", "port": num(443), "agent": "claude",
+			"secrets": num(0)})},
+		{name: "net.allow_domain of a deputy host, human-started", p: humanP("net.allow_domain", map[string]any{"host": "proxy.golang.org",
+			"port": num(443), "reason": ""}, map[string]any{"host": "proxy.golang.org", "port": num(443), "agent": "claude", "secrets": num(2)})},
+		{name: "file.write", p: agentP("file.write", map[string]any{"path": "/srv/web/index.html", "content": hashOf(content)},
+			map[string]any{"path": "/srv/web/index.html", "contentSha256": hashOf(content).SHA256}), plaintext: map[string]string{"content": content}},
+		{name: "workspace.restore, human-started", p: humanP("workspace.restore", map[string]any{"id": snap}, map[string]any{"agent": "claude",
+			"createdBy": task, "kind": "task", "snapshotTaint": num(0), "afterTaint": num(1), "preRestore": preSnap, "treeDigest": hexOf("7"),
+			"currentDigest": hexOf("8"), "controlPaths": num(0), "deletes": num(1), "adds": num(1), "changes": num(1), "diff": hashOf(diff)}),
+			plaintext: map[string]string{"diff": diff}},
+		{name: "approver.add", p: humanP("approver.add", map[string]any{"name": "alice", "sshPub": sshPub},
+			map[string]any{"name": "alice", "sshPub": sshPub, "fingerprint": fp})},
+		{name: "push.policy.set", p: humanP("push.policy.set", map[string]any{"remote": "origin", "policy": "allow"},
+			map[string]any{"remoteId": "origin", "owner": "claude", "remoteUrl": "https://github.com/acme/app", "ghNodeId": "R_kgDOAbc",
+				"visibility": "private", "policy": "allow"})},
+		{name: "passkey.confirm", p: humanP("passkey.confirm", map[string]any{"regId": "reg_01JF0000000000000000000000"},
+			map[string]any{"regId": "reg_01JF0000000000000000000000", "credIdHash": hexOf("9"), "coseKeyHash": hexOf("a"),
+				"createdAt": num(1796000000000), "aaguid": "ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"})},
+	}
+}
+
+func lookup(t *testing.T, name string) ops.Op {
+	t.Helper()
+	o, ok := ops.Lookup(name)
+	if !ok {
+		t.Fatalf("no op %s", name)
+	}
+	return o
+}
+
+func render(t *testing.T, f fixture) Doc {
+	t.Helper()
+	d, err := Single(lookup(t, f.p.Name), f.p, f.plaintext, f.related)
+	if err != nil {
+		t.Fatalf("%s: %v", f.name, err)
+	}
+	return d
+}
+
+func lines(d Doc) []string { return slices.Concat(d.Header, d.Fields, d.Text, d.Footer) }
+
+// entries are the untrusted entries of f's op that hold text: its free-text args in P, then its text fields.
+func entries(t *testing.T, f fixture) []string {
+	o := lookup(t, f.p.Name)
+	var out []string
+	for _, n := range o.FreeText {
+		if _, ok := f.p.Args[n]; ok {
+			out = append(out, n)
+		}
+	}
+	for _, fl := range o.Fields {
+		if fl.Kind == ops.KindText {
+			out = append(out, label(fl))
+		}
+	}
+	return out
+}
+
+// setText makes s the text of entry e of f: the arg itself, or the plaintext with its {sha256, len} in P.
+func setText(f fixture, e, s string) {
+	m, n := f.p.Args, e
+	if b, ok := strings.CutPrefix(e, "bound "); ok {
+		m, n = f.p.Bound, b
+	}
+	if _, ok := m[n].(string); ok {
+		m[n] = s
+		return
+	}
+	m[n], f.plaintext[n] = hashOf(s), s
+}
+
+type goldenDoc struct {
+	Name      string            `json:"name"`
+	P         string            `json:"p"`
+	Plaintext map[string]string `json:"plaintext"`
+	Related   bool              `json:"related"`
+	Doc       Doc               `json:"doc"`
+}
+
+// TestTemplates: every op with a registry template renders its fixture as testdata/single.json has it (approvald's
+// page, #354, checks its port against the same file), with one labeled line per field in template order. Every op
+// without one is refused.
+func TestTemplates(t *testing.T) {
+	fs := fixtures()
+	for _, o := range ops.Registry {
+		has := slices.ContainsFunc(fs, func(f fixture) bool { return f.p.Name == o.Name })
+		if (len(o.Fields) > 0) != has {
+			t.Errorf("%s: a template is %v, a fixture is %v", o.Name, len(o.Fields) > 0, has)
+		}
+		if len(o.Fields) == 0 {
+			if _, err := Single(o, &approval.P{Name: o.Name}, nil, false); err == nil {
+				t.Errorf("%s has no template, and renders", o.Name)
+			}
+		}
+	}
+	var got []goldenDoc
+	for _, f := range fs {
+		o, d := lookup(t, f.p.Name), render(t, f)
+		var labelled, want []string
+		for _, l := range d.Fields {
+			if k, _, ok := strings.Cut(l, ": "); ok && l != deputyLine && l != actionsLine {
+				labelled = append(labelled, k)
+			}
+		}
+		for _, fl := range o.Fields {
+			if fl.Kind != ops.KindText {
+				want = append(want, label(fl))
+			}
+		}
+		if !slices.Equal(labelled, want) {
+			t.Errorf("%s: field lines %q, want %q", f.name, labelled, want)
+		}
+		c, err := f.p.Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, goldenDoc{f.name, string(c), f.plaintext, f.related, d})
+	}
+	b, err := json.MarshalIndent(got, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = append(b, '\n')
+	if *update {
+		if err := os.WriteFile("testdata/single.json", b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want, err := os.ReadFile("testdata/single.json"); err != nil || !bytes.Equal(b, want) {
+		t.Errorf("Single's Docs differ from testdata/single.json (%v): go test -run TestTemplates -update, then review the diff", err)
+	}
+}
+
+// TestRefusals: Single refuses each P it can't show in full, and names the field, never its value.
+func TestRefusals(t *testing.T) {
+	pr := func() fixture { return fixtures()[1] } // gh.pr.create
+	const bad = "ZZsecretZZ"
+	for _, c := range []struct {
+		name, at string
+		edit     func(f *fixture) ops.Op
+	}{
+		{"another op's P", "/name", func(f *fixture) ops.Op { return lookup(t, "repo.push") }},
+		{"an op with no template", "/name", func(f *fixture) ops.Op { f.p.Name = "app.deploy"; return lookup(t, "app.deploy") }},
+		{"an ask.batch", "/batch", func(f *fixture) ops.Op { return lookup(t, "ask.batch") }},
+		{"a batch member", "/batch", func(f *fixture) ops.Op {
+			f.p.Batch = &approval.Batch{ID: marker, Idx: 1, N: 2}
+			return lookup(t, f.p.Name)
+		}},
+		{"a bound key no line places", "/bound/" + bad, func(f *fixture) ops.Op { f.p.Bound[bad] = "x"; return lookup(t, f.p.Name) }},
+		{"an arg the op lacks", "/args/" + bad, func(f *fixture) ops.Op { f.p.Args[bad] = "x"; return lookup(t, f.p.Name) }},
+		{"a key with a control in it", "/bound/~x", func(f *fixture) ops.Op { f.p.Bound[bad+"\x1b"] = "x"; return lookup(t, f.p.Name) }},
+		{"an arg the template drops", "/args/base", func(f *fixture) ops.Op {
+			o := lookup(t, f.p.Name)
+			o.Fields = slices.DeleteFunc(slices.Clone(o.Fields), func(fl ops.RenderField) bool { return fl.From == ops.FromArg && fl.Name == "base" })
+			return o
+		}},
+		{"a missing bound field", "/bound/visibility", func(f *fixture) ops.Op { delete(f.p.Bound, "visibility"); return lookup(t, f.p.Name) }},
+		{"a bound value of no kind", "/bound/oid", func(f *fixture) ops.Op { f.p.Bound["oid"] = bad; return lookup(t, f.p.Name) }},
+		{"an integer for a string", "/bound/remoteUrl", func(f *fixture) ops.Op { f.p.Bound["remoteUrl"] = num(7); return lookup(t, f.p.Name) }},
+		{"a missing plaintext", "/plaintext/body", func(f *fixture) ops.Op { delete(f.plaintext, "body"); return lookup(t, f.p.Name) }},
+		{"a changed plaintext", "/plaintext/body", func(f *fixture) ops.Op { f.plaintext["body"] += bad; return lookup(t, f.p.Name) }},
+		{"another plaintext of its length", "/plaintext/body", func(f *fixture) ops.Op {
+			f.plaintext["body"] = "J" + f.plaintext["body"][1:]
+			return lookup(t, f.p.Name)
+		}},
+		{"a plaintext of another length", "/plaintext/title", func(f *fixture) ops.Op {
+			h := f.p.Args["title"].(approval.Hashed)
+			h.Len++
+			f.p.Args["title"] = h
+			return lookup(t, f.p.Name)
+		}},
+		{"an extra plaintext", "/plaintext/" + bad, func(f *fixture) ops.Op { f.plaintext[bad] = bad; return lookup(t, f.p.Name) }},
+		{"a plaintext for a string arg", "/plaintext/remote", func(f *fixture) ops.Op { f.plaintext["remote"] = "origin"; return lookup(t, f.p.Name) }},
+		{"an expiry after 9999", "/expiresAt", func(f *fixture) ops.Op { f.p.ExpiresAt = 253402300800000; return lookup(t, f.p.Name) }},
+		{"an agent outside its grammar", "/agent", func(f *fixture) ops.Op { f.p.Agent = bad; return lookup(t, f.p.Name) }},
+		{"no P", "/name", func(f *fixture) ops.Op { f.p = nil; return lookup(t, "gh.pr.create") }},
+	} {
+		f := pr()
+		o := c.edit(&f)
+		d, err := Single(o, f.p, f.plaintext, f.related)
+		if err == nil || !strings.Contains(err.Error(), c.at+":") || strings.Contains(err.Error(), bad+"\x1b") ||
+			strings.Contains(err.Error(), bad) && !strings.Contains(c.at, bad) {
+			t.Errorf("%s: %+v, %v, want a refusal naming %s", c.name, d, err, c.at)
+		}
+	}
+	// a host is an ASCII A-label: a U-label or an upper-case host is refused, and an A-label shows undecoded
+	for host, ok := range map[string]bool{"xn--bcher-kva.example": true, "b" + string(rune(0xFC)) + "cher.example": false,
+		"Proxy.golang.org": false, "proxy.golang.org.": false} {
+		f := fixtures()[7] // net.allow_domain
+		f.p.Args["host"], f.p.Bound["host"] = host, host
+		d, err := Single(lookup(t, f.p.Name), f.p, f.plaintext, false)
+		if ok != (err == nil) || ok && !slices.Contains(d.Fields, "host: "+host) {
+			t.Errorf("host %q: %q, %v", host, d.Fields, err)
+		}
+	}
+	// the internal member renderer takes a batch member, which Single refuses
+	f := pr()
+	f.p.Batch = &approval.Batch{ID: marker, Idx: 1, N: 2}
+	if d, err := member(lookup(t, f.p.Name), f.p, f.plaintext, false); err != nil || !reflect.DeepEqual(d, render(t, pr())) {
+		t.Errorf("member: %v", err)
+	}
+}
+
+// TestHeader: the op and its UTC expiry; for a task's P its agent, task, chain and the trace's quote counters, and for
+// a human-started one who asked; with related, the line naming the denied ask's target.
+func TestHeader(t *testing.T) {
+	const exp = "expires 2026-11-30T01:08:20Z"
+	fs := fixtures()
+	for _, c := range []struct {
+		f    fixture
+		want []string
+	}{
+		{fs[1], []string{"gh.pr.create, " + exp, "agent claude", "task " + task, "chain human:boxadmin, agent:claude", "quotes by this trace: 8 items, 2 deny"}},
+		{fs[2], []string{"gh.pr.comment, " + exp, "agent claude", "task " + task, "chain human:boxadmin, agent:claude", "quotes by this trace: 8 items, 2 deny",
+			"a related gh.pr.comment to remote origin, number 7 was denied earlier in this task"}},
+		{fs[11], []string{"approver.add, " + exp, "requested by human:boxadmin"}},
+	} {
+		if d := render(t, c.f); !slices.Equal(d.Header, c.want) {
+			t.Errorf("%s: header %q, want %q", c.f.name, d.Header, c.want)
+		}
+	}
+	f := fs[1]
+	f.related, f.p.ExpiresAt, f.p.Quotes = true, 253402300799999, approval.Quotes{TaskItems: 9, TaskDeny: 9, TraceItems: 31, TraceDeny: 4}
+	f.p.Chain = []string{"agent:lead", "agent:claude"}
+	if d := render(t, f); !slices.Equal(d.Header, []string{"gh.pr.create, expires 9999-12-31T23:59:59Z", "agent claude", "task " + task,
+		"chain agent:lead, agent:claude", "quotes by this trace: 31 items, 4 deny",
+		"a related gh.pr.create to remote origin, head " + ref + ", base main was denied earlier in this task"}) {
+		t.Errorf("header %q", d.Header)
+	}
+	f = fs[10] // workspace.restore: no target, and a human-started P that names its agent
+	f.related = true
+	f.p.Agent = "claude"
+	if d := render(t, f); !slices.Equal(d.Header, []string{"workspace.restore, " + exp, "requested by human:boxadmin", "agent claude",
+		"a related workspace.restore was denied earlier in this task"}) {
+		t.Errorf("header %q", d.Header)
+	}
+}
+
+// TestPrompts: what the human types comes from the bound inputs, and each label is fixed text.
+func TestPrompts(t *testing.T) {
+	fs := fixtures()
+	want := map[string][]Prompt{
+		"net.allow_domain": {{labels[1], "registry.npmjs.org:443"}},
+		"net.allow_domain of a deputy host, human-started": {{labels[1], "proxy.golang.org:443"}, {labels[2], "2"}},
+		"repo.merge":                  {{labels[3], "01234567"}},
+		"repo.merge with no main yet": {{labels[3], "01234567"}},
+		"approver.add":                {{labels[4], "Lw0xDhPo"}},
+		"push.policy.set":             {{labels[5], "origin"}},
+	}
+	for _, f := range fs {
+		w, ok := want[f.name]
+		if !ok {
+			w = []Prompt{{labels[0], "yes"}}
+		}
+		if d := render(t, f); !slices.Equal(d.Prompts, w) {
+			t.Errorf("%s: prompts %q, want %q", f.name, d.Prompts, w)
+		}
+	}
+	// the bound value is what runs, so it is what the human types; another value leaves the label as it is
+	f := fs[7]
+	f.p.Args["host"], f.p.Bound["host"], f.p.Bound["port"], f.p.Bound["secrets"] = "a.example", "b.example", num(8443), num(3)
+	if d := render(t, f); !slices.Equal(d.Prompts, []Prompt{{labels[1], "b.example:8443"}, {labels[2], "3"}}) {
+		t.Errorf("prompts %q", d.Prompts)
+	}
+	f = fs[4]
+	f.p.Bound["srcOid"] = strings.Repeat("f", 64)
+	if d := render(t, f); !slices.Equal(d.Prompts, []Prompt{{labels[3], "ffffffff"}}) {
+		t.Errorf("prompts %q", d.Prompts)
+	}
+	// an op whose template lacks what its prompt needs is refused, not asked for yes
+	o := lookup(t, "repo.merge")
+	o.Fields = slices.DeleteFunc(slices.Clone(o.Fields), func(fl ops.RenderField) bool { return fl.From == ops.FromBound && fl.Name == "srcOid" })
+	o.Critical = []string{"project"}
+	f = fs[4]
+	delete(f.p.Bound, "srcOid")
+	if d, err := Single(o, f.p, nil, false); err == nil || !strings.Contains(err.Error(), "/bound/srcOid") {
+		t.Errorf("a merge with no bound srcOid: %q, %v", d.Prompts, err)
+	}
+}
+
+// TestDeputyHost is A-G15's render half (#359 runs the gate): a net.allow_domain of proxy.golang.org or sum.golang.org,
+// on any port, shows the DEPUTY HOST line before its host:port and again in the footer, byte for byte the same with
+// control and bidi characters in the reason; registry.npmjs.org shows none.
+func TestDeputyHost(t *testing.T) {
+	for _, c := range []struct {
+		host   string
+		port   int64
+		deputy bool
+	}{{"proxy.golang.org", 443, true}, {"sum.golang.org", 443, true}, {"proxy.golang.org", 80, true}, {"registry.npmjs.org", 443, false}} {
+		for _, human := range []bool{true, false} {
+			f := fixtures()[8]
+			if !human {
+				f = fixtures()[7]
+			}
+			f.p.Args["host"], f.p.Bound["host"], f.p.Args["port"], f.p.Bound["port"] = c.host, c.host, num(c.port), num(c.port)
+			d := render(t, f)
+			fi, fo := slices.Index(d.Fields, deputyLine), slices.Index(d.Footer, deputyLine)
+			if !c.deputy {
+				if slices.Contains(lines(d), deputyLine) {
+					t.Errorf("%s: a deputy line: %q", c.host, lines(d))
+				}
+				continue
+			}
+			if fi < 0 || d.Fields[fi+1] != "host: "+c.host || fo < 0 || d.Footer[fo+1] != "bound host: "+c.host ||
+				slices.Index(d.Fields[fi+1:], deputyLine) >= 0 || slices.Index(d.Footer[fo+1:], deputyLine) >= 0 {
+				t.Errorf("%s:%d: fields %q, footer %q", c.host, c.port, d.Fields, d.Footer)
+			}
+			for _, p := range payloads {
+				g := f
+				g.p.Args["reason"] = "x" + p + "y"
+				if e := render(t, g); !slices.Equal(e.Fields, d.Fields) || !slices.Equal(e.Footer, d.Footer) || !slices.Equal(e.Header, d.Header) {
+					t.Errorf("%s: reason %q moves the lines: %q", c.host, p, lines(e))
+				}
+			}
+		}
+	}
+	// the arg or the bound host alone is enough
+	f := fixtures()[7]
+	f.p.Bound["host"] = "proxy.golang.org"
+	if d := render(t, f); !slices.Contains(d.Fields, deputyLine) {
+		t.Errorf("a bound deputy host: %q", d.Fields)
+	}
+}
+
+// TestFixedLines: a non-private remote shows DELIVERS TO before its visibility and in the footer, and push.policy.set
+// shows ACTIONS the same way.
+func TestFixedLines(t *testing.T) {
+	fs := fixtures()
+	for _, c := range []struct {
+		f                 fixture
+		line, field, foot string
+	}{
+		{fs[0], "DELIVERS TO A PUBLIC REMOTE", "bound visibility: public", "bound visibility: public"},
+		{fs[3], "DELIVERS TO A INTERNAL REMOTE", "bound visibility: internal", "bound visibility: internal"},
+		{fs[12], actionsLine, "policy: allow", "bound policy: allow"},
+	} {
+		d := render(t, c.f)
+		fi, fo := slices.Index(d.Fields, c.line), slices.Index(d.Footer, c.line)
+		if fi < 0 || fo < 0 || d.Fields[fi+1] != c.field || d.Footer[fo+1] != c.foot ||
+			slices.Index(d.Fields[fi+1:], c.line) >= 0 || slices.Index(d.Footer[fo+1:], c.line) >= 0 {
+			t.Errorf("%s: fields %q, footer %q", c.f.name, d.Fields, d.Footer)
+		}
+	}
+	for _, i := range []int{1, 2} { // private remotes
+		if d := render(t, fs[i]); slices.ContainsFunc(lines(d), func(l string) bool { return strings.HasPrefix(l, "DELIVERS TO") }) {
+			t.Errorf("%s: %q", fs[i].name, lines(d))
+		}
+	}
+}
+
+// checkDoc is what every rendered Doc keeps: only passing runes, the agent's rows indented under the fixed header
+// line, the header, fields and footer at column 0, the footer repeating field lines after the rule, and fixed prompt
+// labels.
+func checkDoc(t *testing.T, name string, d Doc) {
+	t.Helper()
+	for _, l := range lines(d) {
+		if strings.ContainsFunc(l, func(r rune) bool { return !escape.Passes(r) }) {
+			t.Fatalf("%s: line %q holds a rune the escaper refuses", name, l)
+		}
+	}
+	if len(d.Text) < 2 || d.Text[0] != "untrusted text" || slices.ContainsFunc(d.Text[1:], func(l string) bool { return !strings.HasPrefix(l, "  ") }) {
+		t.Fatalf("%s: untrusted text %q", name, d.Text)
+	}
+	if slices.ContainsFunc(slices.Concat(d.Header, d.Fields, d.Footer), func(l string) bool { return l == "" || l[0] == ' ' }) {
+		t.Fatalf("%s: a line not at column 0: %q", name, lines(d))
+	}
+	if len(d.Footer) == 0 || d.Footer[0] != ruleLine || slices.ContainsFunc(d.Footer[1:], func(l string) bool { return !slices.Contains(d.Fields, l) }) {
+		t.Fatalf("%s: footer %q, fields %q", name, d.Footer, d.Fields)
+	}
+	if len(d.Prompts) == 0 || slices.ContainsFunc(d.Prompts, func(p Prompt) bool { return !slices.Contains(labels, p.Label) || p.Want == "" }) {
+		t.Fatalf("%s: prompts %q", name, d.Prompts)
+	}
+}
+
+// TestPayloadGoldens is §15 row 9-10, "Control and bidi payloads in any string field leave the bound-field lines
+// byte-identical": each payload goes into each string field of every templated op. In free text and text fields the
+// Doc holds only passing runes, each payload rune shows escaped, the field is FLAGGED, and the header, fields, footer
+// and prompts are the clean Doc's byte for byte. Anywhere else Single refuses and names the field.
+func TestPayloadGoldens(t *testing.T) {
+	for i, clean := range fixtures() {
+		want := render(t, clean)
+		o := lookup(t, clean.p.Name)
+		for _, p := range payloads {
+			for _, e := range entries(t, clean) {
+				f := fixtures()[i]
+				if f.plaintext == nil {
+					f.plaintext = map[string]string{}
+				}
+				s := "x" + p + "\ny" + p
+				setText(f, e, s)
+				d := render(t, f)
+				checkDoc(t, f.name, d)
+				if !slices.Equal(d.Header, want.Header) || !slices.Equal(d.Fields, want.Fields) || !slices.Equal(d.Footer, want.Footer) ||
+					!slices.Equal(d.Prompts, want.Prompts) {
+					t.Fatalf("%s: %q in %s moves a line:\n%q\nwant\n%q", f.name, p, e, lines(d), lines(want))
+				}
+				head := fmt.Sprintf("  %s (%d bytes, %d code points) FLAGGED", e, len(s), len([]rune(s)))
+				at := slices.Index(d.Text, head)
+				if at < 0 || at+2 >= len(d.Text) {
+					t.Fatalf("%s: %q in %s: no %q in %q", f.name, p, e, head, d.Text)
+				}
+				for _, r := range p {
+					if !escape.Passes(r) && (!strings.Contains(d.Text[at+1], fmt.Sprintf(`\u{%04X}`, r)) || !strings.Contains(d.Text[at+2], fmt.Sprintf(`\u{%04X}`, r))) {
+						t.Fatalf("%s: %U in %s shows as %q", f.name, r, e, d.Text[at+1:at+3])
+					}
+				}
+			}
+			for _, fl := range o.Fields {
+				if fl.Kind == ops.KindText || fl.Kind == ops.KindPort || fl.Kind == ops.KindNumber || fl.Kind == ops.KindCount {
+					continue
+				}
+				f := fixtures()[i]
+				m, at := f.p.Args, "/args/"
+				if fl.From == ops.FromBound {
+					m, at = f.p.Bound, "/bound/"
+				}
+				m[fl.Name] = m[fl.Name].(string) + p
+				if _, err := Single(o, f.p, f.plaintext, f.related); err == nil || !strings.Contains(err.Error(), at+fl.Name+":") || strings.Contains(err.Error(), p) {
+					t.Fatalf("%s: %q in %s%s: %v", f.name, p, at, fl.Name, err)
+				}
+			}
+			// the header's strings pass ParseP's grammars, so no payload reaches the header either
+			for at, edit := range map[string]func(*approval.P){
+				"/agent": func(q *approval.P) { q.Agent += p }, "/chain/0": func(q *approval.P) { q.Chain[0] += p },
+				"/floorVersion": func(q *approval.P) { q.FloorVersion += p }, "/nonce": func(q *approval.P) { q.Nonce += p },
+			} {
+				f := fixtures()[i]
+				edit(f.p)
+				if _, err := Single(o, f.p, f.plaintext, f.related); err == nil || !strings.Contains(err.Error(), at) || strings.Contains(err.Error(), p) {
+					t.Fatalf("%s: %q in %s: %v", f.name, p, at, err)
+				}
+			}
+		}
+	}
+}
+
+// TestFakeLines: free text that copies the header, field, footer, rule, fixed and prompt lines, or a batch page's
+// summary, shows only indented and quoted, so the header, fields, footer and prompts stay the clean Doc's and no
+// copied line reaches column 0 of the pager, wrapped or not.
+func TestFakeLines(t *testing.T) {
+	for i, clean := range fixtures() {
+		want := render(t, clean)
+		var wantRows []string
+		for _, r := range pagerRows(t, want) {
+			if r != "" && r[0] != ' ' {
+				wantRows = append(wantRows, r)
+			}
+		}
+		fake := slices.Concat(want.Header, want.Fields, want.Footer, []string{"[2/2] net.allow_domain evil.example:443", deputyLine, actionsLine,
+			"DELIVERS TO A PUBLIC REMOTE", "untrusted text", moreLine, skippedLine, labels[0], "  reason (3 bytes, 3 code points)", `"`,
+			strings.Repeat("bound oid: "+oidA+" ", 8)})
+		// a keep-class arg is at most 1 KiB in P, so the fake lines go in a few at a time
+		var texts []string
+		for _, l := range fake {
+			if n := len(texts) - 1; n >= 0 && len(texts[n])+1+len(l) <= 1024 {
+				texts[n] += "\n" + l
+			} else {
+				texts = append(texts, l)
+			}
+		}
+		for _, e := range entries(t, clean) {
+			for _, s := range texts {
+				f := fixtures()[i]
+				if f.plaintext == nil {
+					f.plaintext = map[string]string{}
+				}
+				setText(f, e, s)
+				d := render(t, f)
+				checkDoc(t, f.name, d)
+				if !slices.Equal(d.Header, want.Header) || !slices.Equal(d.Fields, want.Fields) || !slices.Equal(d.Footer, want.Footer) ||
+					!slices.Equal(d.Prompts, want.Prompts) {
+					t.Fatalf("%s: fake lines in %s move a line: %q", f.name, e, lines(d))
+				}
+				for _, l := range d.Text[1:] {
+					if slices.Contains(fake, l) {
+						t.Fatalf("%s: %q shows as a line of its own", f.name, l)
+					}
+				}
+				var rows []string
+				for _, r := range pagerRows(t, d) {
+					if r != "" && r[0] != ' ' {
+						rows = append(rows, r)
+					}
+				}
+				if !slices.Equal(rows, wantRows) {
+					t.Fatalf("%s: rows at column 0:\n%q\nwant\n%q", f.name, rows, wantRows)
+				}
+			}
+		}
+	}
+}
+
+func pagerRows(t *testing.T, d Doc) []string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := Pager(&b, strings.NewReader(""), d, 24, 80); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+}
+
+// renderSeeds are FuzzRender's seeds, which run here as a table test until #361 adds the target (the fuzz rule): P's
+// JSON, the plaintext's, and related.
+func renderSeeds(t *testing.T) [][3]string {
+	var seeds [][3]string
+	add := func(f fixture) {
+		c, err := f.p.Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(f.plaintext)
+		seeds = append(seeds, [3]string{string(c), string(b), strconv.FormatBool(f.related)})
+	}
+	for i, f := range fixtures() {
+		add(f)
+		for _, e := range entries(t, f) {
+			g := fixtures()[i]
+			if g.plaintext == nil {
+				g.plaintext = map[string]string{}
+			}
+			setText(g, e, strings.Join(payloads, "\n"))
+			add(g)
+		}
+	}
+	return append(seeds, [3]string{`{}`, `{}`, "false"}, [3]string{seeds[1][0], `{"body":"x"}`, "true"}, [3]string{seeds[1][0], `null`, "false"})
+}
+
+// checkRender is FuzzRender's property: a P that parses either renders a Doc checkDoc accepts, whose pager output is
+// printable runes and LF only, or is refused with a printable error.
+func checkRender(t *testing.T, pb, tb string, related bool) {
+	p, err := approval.ParseP([]byte(pb))
+	if err != nil {
+		return
+	}
+	var plaintext map[string]string
+	if json.Unmarshal([]byte(tb), &plaintext) != nil {
+		return
+	}
+	o, _ := ops.Lookup(p.Name)
+	d, err := Single(o, p, plaintext, related)
+	if err != nil {
+		if _, bad := escape.String(err.Error()); bad {
+			t.Fatalf("error %q is not printable", err)
+		}
+		return
+	}
+	checkDoc(t, p.Name, d)
+	for _, r := range pagerRows(t, d) {
+		if _, bad := escape.String(r); bad {
+			t.Fatalf("%s: pager row %q", p.Name, r)
+		}
+	}
+}
+
+func TestRenderSeeds(t *testing.T) {
+	for _, s := range renderSeeds(t) {
+		checkRender(t, s[0], s[1], s[2] == "true")
+	}
+}
+
+// TestNoExec: neither package imports os/exec, nor does anything they build on, and neither reads or sets the
+// environment or starts a process, so agent data never reaches git, less or any other program (§5.4 step 5).
+func TestNoExec(t *testing.T) {
+	banned := map[string][]string{
+		"os":      {"Getenv", "LookupEnv", "Environ", "ExpandEnv", "Setenv", "Unsetenv", "Clearenv", "StartProcess"},
+		"syscall": {"Getenv", "Environ", "Setenv", "Exec", "ForkExec", "StartProcess"},
+		"unix":    {"Getenv", "Environ", "Setenv", "Exec"},
+	}
+	for _, dir := range []string{".", "../escape"} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, p := range files {
+			if strings.HasSuffix(p, "_test.go") {
+				continue
+			}
+			n++
+			f, err := parser.ParseFile(token.NewFileSet(), p, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, im := range f.Imports {
+				if s, _ := strconv.Unquote(im.Path.Value); s == "os/exec" || s == "plugin" {
+					t.Errorf("%s imports %s", p, s)
+				}
+			}
+			ast.Inspect(f, func(x ast.Node) bool {
+				if s, ok := x.(*ast.SelectorExpr); ok {
+					if id, ok := s.X.(*ast.Ident); ok && slices.Contains(banned[id.Name], s.Sel.Name) {
+						t.Errorf("%s uses %s.%s", p, id.Name, s.Sel.Name)
+					}
+				}
+				return true
+			})
+		}
+		if n == 0 {
+			t.Fatalf("%s: no Go files", dir)
+		}
+	}
+	out, err := exec.Command("go", "list", "-deps", "agentbox/internal/render", "agentbox/internal/escape").Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	if deps := strings.Fields(string(out)); !slices.Contains(deps, "agentbox/internal/ops") || slices.Contains(deps, "os/exec") {
+		t.Errorf("the packages' dependencies: %q", deps)
+	}
+}
