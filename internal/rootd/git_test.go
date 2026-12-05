@@ -176,6 +176,14 @@ func (g *gitRig) approve(t *testing.T, id string) reply {
 	return g.approveWith(t, g.key, id)
 }
 
+// wait waits for every execution that runs after an approval's reply: each holds the drain's request lock.
+func (g *gitRig) wait() {
+	for !g.s.reqs.TryLock() {
+		time.Sleep(time.Millisecond)
+	}
+	g.s.reqs.Unlock()
+}
+
 func (g *gitRig) approveWith(t *testing.T, k ssh.Signer, id string) reply {
 	ch := make(chan reply, 1)
 	g.mu.Lock()
@@ -1235,8 +1243,7 @@ func TestGitRecoveryKeepsOutcome(t *testing.T) {
 		if rep := g.s.pendingAdmin(request{Op: "pending.approve", ID: id, Sig: g.sign(t, g.key, id, approval.Namespace)}, ""); rep["state"] != "approved" {
 			t.Fatalf("approve %s: %v", id, rep)
 		}
-		g.s.reqs.Lock() // the execution holds the drain's request lock until it ends, by the crash too
-		g.s.reqs.Unlock()
+		g.wait() // the execution holds the drain's request lock until it ends, by the crash too
 		var st string
 		if g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st); st != "executing" || g.record("RESULT", id) == "" {
 			t.Fatalf("%s at the crash: %s, RESULT %q", id, st, g.record("RESULT", id))

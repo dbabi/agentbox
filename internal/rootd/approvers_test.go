@@ -60,12 +60,6 @@ func (g *gitRig) state(id string) (state, reason string) {
 	return state, r.String
 }
 
-// wait waits for every execution that runs after an approval's reply: each holds the drain's request lock.
-func (g *gitRig) wait() {
-	g.s.reqs.Lock()
-	g.s.reqs.Unlock()
-}
-
 func (g *gitRig) remove(name string) reply {
 	b, _ := json.Marshal(map[string]any{"name": name})
 	return g.s.admin(request{Op: "approver.remove", Args: b}, peer{uid: uint32(os.Getuid())})
