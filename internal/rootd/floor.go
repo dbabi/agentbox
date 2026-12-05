@@ -127,7 +127,7 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
 		case verdictDeny:
 			return deny(d, "floor.outcome")
 		case verdictAsk:
-			return s.submit(o, row, c.id, b, tainted, epochs, why)
+			return s.submit(o, row, c.id, b, tainted, epochs, why, digest)
 		}
 		// an unsigned op's P exists only in its INTENT: no row keeps it (run rows come with #351)
 		p := pendingP{P: approval.P{Name: o.Name, Agent: row.agent, Task: row.task, Chain: row.chain, Trace: row.trace, TaintEpochs: epochs}, args: b.args}

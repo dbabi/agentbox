@@ -259,6 +259,44 @@ func TestCedarNeverWeaker(t *testing.T) {
 	}
 }
 
+// #348: P binds the policyDigest of the set that decided Cedar's outcome, the one the request named and rootd checked:
+// with rootd's set swapped between that check and the insert, P still names the deciding set, so execute's policy
+// check can refuse it.
+func TestCedarPDigest(t *testing.T) {
+	g := newGitRig(t)
+	g.s.cfg.TestWrite = func(string, map[string]any) (map[string]any, error) { return nil, nil }
+	g.s.policy.Store(appendixD())
+	digestOf := func(id string) string {
+		var op string
+		g.s.db.QueryRow(`SELECT op FROM pending WHERE id=?`, id).Scan(&op)
+		var p struct {
+			PolicyDigest string `json:"policyDigest"`
+		}
+		json.Unmarshal([]byte(op), &p)
+		return p.PolicyDigest
+	}
+	args := map[string]any{"path": "/srv/a/x", "content": "c"}
+	d := denialOf(t, "file.write", args, g.cedarOp("file.write", args, "ask", "review", nil, appendixD().Digest()))
+	if d.Code != "NEEDS_SIGNATURE" || digestOf(d.ID) != appendixD().Digest() {
+		t.Fatalf("a Cedar ask: %s, P's policyDigest %q", d.JSON(), digestOf(d.ID))
+	}
+	custom, err := policy.Load([]byte(`@id("no-write") forbid(principal, action == Agentbox::Action::"file.write", resource);`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.s.policy.Store(custom) // a policy.set lands after the Cedar step
+	row, _ := g.s.liveTask(g.task, "claude", "file.write")
+	o, _ := ops.Lookup("file.write")
+	id := ids.New(ids.Pending)
+	b, _ := g.s.executor("file.write").Bind(g.s, &bindCtx{row: row, id: id}, map[string]any{"path": "/srv/a/y", "content": "c"})
+	if rep := g.s.submit(o, row, id, b, false, map[string]int64{"task:" + g.task: 0}, "review", appendixD().Digest()); rep["denial"] == nil {
+		t.Fatalf("submit: %v", rep)
+	}
+	if got := digestOf(id); got != appendixD().Digest() {
+		t.Fatalf("P names %q, not the set that decided it", got)
+	}
+}
+
 // #348: an ask Cedar alone caused makes the same P, ntfy text and NEEDS_SIGNATURE, apart from ids and times, as the
 // floor's: submit takes the fine reason for pending.ask_reason only. Two rigs hold the same task, and each asks once.
 func TestCedarAskSameP(t *testing.T) {
@@ -282,7 +320,7 @@ func TestCedarAskSameP(t *testing.T) {
 		if rep != nil {
 			t.Fatal(rep)
 		}
-		rep = g.s.submit(o, row, id, b, false, map[string]int64{"task:" + g.task: 0}, why)
+		rep = g.s.submit(o, row, id, b, false, map[string]int64{"task:" + g.task: 0}, why, appendixD().Digest())
 		d, _ := rep["denial"].(ops.Denial)
 		var op, reason string
 		g.s.db.QueryRow(`SELECT op, coalesce(ask_reason,'') FROM pending WHERE id=?`, id).Scan(&op, &reason)
@@ -290,8 +328,16 @@ func TestCedarAskSameP(t *testing.T) {
 		for i := range d.Remedy {
 			d.Remedy[i].ExpiresAt = nil
 		}
+		// each ask's own: its nonce, expiry and audit head, its rig's trace, and its body's hash, which holds the marker
+		var p map[string]any
+		json.Unmarshal([]byte(op), &p)
+		for _, k := range []string{"nonce", "expiresAt", "auditHead", "trace"} {
+			p[k] = "X"
+		}
+		p["args"].(map[string]any)["body"].(map[string]any)["sha256"] = "X"
+		pb, _ := json.Marshal(p)
 		same := func(s string) string { return reTime.ReplaceAllString(strings.ReplaceAll(s, id, "ID"), "TIME") }
-		return out{same(op), same(fmt.Sprint(g.alerts)), same(string(d.JSON())), reason}
+		return out{same(string(pb)), same(fmt.Sprint(g.alerts)), same(string(d.JSON())), reason}
 	}
 	floor, cedar := ask("always"), ask("review")
 	if floor.why != "always" || cedar.why != "review" {
