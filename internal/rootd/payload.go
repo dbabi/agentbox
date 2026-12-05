@@ -19,7 +19,7 @@ import (
 	"unicode/utf8"
 
 	"agentbox/internal/approval"
-	"agentbox/internal/git"
+	"agentbox/internal/budgets"
 	"agentbox/internal/ids"
 	"agentbox/internal/jcs"
 	"agentbox/internal/ops"
@@ -27,11 +27,10 @@ import (
 
 // submit stores P for an op the floor asks a human about (§5.2), bound as b with the effective taint the floor read,
 // and answers NEEDS_SIGNATURE, which leaves at receipt + 2 s. id is the pending id the binder used (a gh.* body's op
-// marker); why is the ask's fine reason, kept in pending.ask_reason and never in a reply. An open ask with the same
-// match key in this task comes back instead of a new one; a key a human denied stays denied in this task; an executed
-// remote write returns its stored result, and a failed one its stored code unless that code's next is retry (§5.4
-// step 5). An ask past its window is expired, not open. With no audit head from auditd there is no row and no budget
-// used (#347).
+// marker); why is the ask's fine reason, kept in pending.ask_reason and never in a reply. In the row's BEGIN IMMEDIATE,
+// the match key goes first (keyOutcome), then the caps in their order (askCaps), so a refused ask writes no row, moves
+// no counter and sends no ntfy alert (#349). A budgets.toml that doesn't parse refuses every new ask BUSY. With no
+// audit head from auditd there is no row and no budget used (#347).
 func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted bool, epochs map[string]int64, why string) reply {
 	agent, task := row.agent, row.task
 	key, err := matchKey(o, b)
@@ -39,13 +38,10 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 		log.Printf("%s task %s: match key: %v", o.Name, task, err)
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.p")
 	}
-	if strings.HasPrefix(o.Name, "gh.") {
-		if m := s.indeterminateMarker(task, key); m != "" {
-			// an earlier ask for this write ended indeterminate, so GitHub may hold it: this one keeps its marker, so
-			// reconcile finds that write, and a second one shows the same marker (§5.3, #316)
-			b.bound["marker"] = m
-			b.args["body"] = strings.TrimSuffix(str(b.args, "body"), git.Marker(id)) + git.Marker(m)
-		}
+	bud, err := budgets.Read(s.budgetsPath())
+	if err != nil {
+		log.Printf("%s task %s: %v", o.Name, task, err)
+		return denyBecause(floor(ops.Busy, "", o.Name), "floor.budgets", "budgets.toml does not parse: "+trunc(err.Error(), 900))
 	}
 	now := time.Now().UnixMilli()
 	in := pInputs{op: o, args: b.args, bound: b.bound, agent: agent, task: task, trace: row.trace, chain: row.chain, epochs: epochs}
@@ -64,88 +60,48 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 	defer tx.Rollback()
 	// the task's row is still live in this transaction, its agent's (F2.14): one that ended while bind ran keeps no ask
 	// (§4.2 step 6). P's quote counters come from the same reads (§5.2).
-	var budget, used, granted, open int
-	if err := tx.QueryRow(`SELECT asks_budget, asks_used, asks_granted, quote_items, quote_deny FROM task_registry WHERE task=? AND agent=? AND ended_at IS NULL`,
-		task, agent).Scan(&budget, &used, &granted, &in.quotes.TaskItems, &in.quotes.TaskDeny); err != nil {
+	if err := tx.QueryRow(`SELECT quote_items, quote_deny FROM task_registry WHERE task=? AND agent=? AND ended_at IS NULL`,
+		task, agent).Scan(&in.quotes.TaskItems, &in.quotes.TaskDeny); err != nil {
 		return deny(floor(ops.TaskEnded, "", o.Name), "floor.task")
 	}
 	if err := traceQuotes(tx, row.trace, &in.quotes); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
-	// this task's asks past their window end first: neither the match key nor the open count sees them (§5.4 Expiry)
+	// this task's asks past their window end with the new row, so their text goes with them (§5.2 Plaintext lifetime);
+	// the match key and the caps count them expired whether or not this commits
 	if err := expireAsks(tx, task, now); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
-	// one match key (§5.4 step 5), against this task's rows
-	var prev, pstate string
-	var preason, presult sql.NullString
-	var pexp int64
-	err = tx.QueryRow(`SELECT id, state, reason, result, expires_at FROM pending WHERE task=? AND match_key=? ORDER BY created_at DESC LIMIT 1`,
-		task, key).Scan(&prev, &pstate, &preason, &presult, &pexp)
-	if err == nil {
-		switch pstate {
-		case "pending", "approved", "executing":
-			tx.Commit() // the sweep alone: needsSig then counts the open asks this transaction saw
-			return s.needsSig(o.Name, prev, tainted, pexp, true, task)
-		case "denied":
-			if preason.String == "ASK_DENIED" {
-				return deny(ops.Deny(ops.AskDenied, "", ops.Slots{Op: o.Name, By: "floor", Pending: prev}), "floor.ask_denied")
-			}
-		case "failed":
-			// the write failed: its stored code again, unless that code's next is retry, which allows a new ask
-			code, what, _ := strings.Cut(preason.String, ":")
-			if c, ok := ops.LookupCode(code); ok {
-				if d := ops.Deny(c, what, ops.Slots{Op: o.Name, By: "floor", Pending: prev}); d.Next != ops.Retry {
-					return deny(d, "floor.failed")
-				}
-			}
-		case "executed":
-			var res map[string]any
-			json.Unmarshal([]byte(presult.String), &res)
-			return reply{"ok": true, "opId": prev, "result": agentboxOutputs(res)}
-		}
-	}
-	var openIDs []string
-	rows, err := tx.Query(`SELECT id FROM pending WHERE task=? AND state IN ('pending','approved','executing') ORDER BY created_at`, task)
-	if err != nil {
-		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
-	}
-	for rows.Next() {
-		var x string
-		rows.Scan(&x)
-		openIDs = append(openIDs, x)
-	}
-	rows.Close()
-	open = len(openIDs)
+	open, rep, err := keyOutcome(tx, o, task, key, now)
 	switch {
-	case used+granted >= budget:
-		return deny(ops.Deny(ops.AskCap, "task_budget", ops.Slots{Op: o.Name, By: "floor"}), "floor.ask_budget")
-	case open >= maxOpen:
-		return deny(ops.Deny(ops.AskCap, "task_open", ops.Slots{Op: o.Name, By: "floor", Open: openIDs}), "floor.ask_open")
+	case err != nil:
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
+	case open != nil:
+		return needsSig(o.Name, open.id, tainted, open.expiresAt, open.notified, asksLeft(tx, task, now))
+	case rep != nil:
+		return rep
+	}
+	if rep := askCaps(tx, o, row, bud, 1, false, now); rep != nil {
+		return rep
 	}
 	st, err := buildP(in)
 	if err != nil {
 		log.Printf("%s task %s: no P: %v", o.Name, task, err)
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.p")
 	}
-	if _, err := tx.Exec(`UPDATE task_registry SET asks_used=asks_used+1, asks_created=asks_created+1 WHERE task=?`, task); err != nil {
-		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
-	}
-	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, ask_reason, plaintext)
-		VALUES(?,?,?,?,?,?,?,'pending',?,?,?,'ask',?,?)`, id, task, agent, st.op, st.bound, st.h, in.nonce, key, in.expiresAt, now, why, st.plaintext); err != nil {
+	if err := insertAsk(tx, askRow{id: id, task: task, agent: agent, trace: row.trace, key: key, kind: "ask", why: why, nonce: in.nonce, st: st,
+		expiresAt: in.expiresAt, now: now}); err != nil {
 		log.Printf("%s task %s: pending row: %v", o.Name, task, err)
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
+	left := asksLeft(tx, task, now)
 	if err := tx.Commit(); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
 	log.Printf("pending %s: %s by task %s (agent %s), tainted %v, expires %s", id, o.Name, task, agent, tainted, time.UnixMilli(in.expiresAt).UTC().Format(time.RFC3339))
-	notified := false
-	if s.cfg.Alert != nil {
-		// a fixed template from P only (§5.4 phone flow step 1): op name, agent, ids
-		notified = s.cfg.Alert("agentbox: ask from "+agent, o.Name+" by task "+task+" waits for a human: agentbox approve "+id) == nil
-	}
-	return s.needsSig(o.Name, id, tainted, in.expiresAt, notified, task)
+	// a fixed template from P only (§5.4 phone flow step 1): op name, agent, ids
+	notified := s.notify(id, "agentbox: ask from "+agent, o.Name+" by task "+task+" waits for a human: agentbox approve "+id)
+	return needsSig(o.Name, id, tainted, in.expiresAt, notified, left)
 }
 
 // humanP stores a human-started P (§5.4, #347): an admin op that a human asked for on rootd-admin.sock and that an
@@ -471,25 +427,30 @@ func legacyP(op []byte) (pendingP, bool) {
 // pendingGet is rootd-admin.sock's pending.get{id} (§5.4 CLI step 1, #347): {ok, id, state, h, p, plaintext,
 // registryDigest, related, reason, next}. p is P's own bytes as a JSON string, which every decoder and encoder on the
 // way keeps byte for byte; plaintext holds the texts of its hash-class values while the row is open, and is {} once
-// it is final; registryDigest is the registry the laptop must share. A batch row adds members[{idx, id, h, p,
-// plaintext, related}]. A malformed id, a missing row and a row that isn't a valid P are one not_found.
-// shortcut: related is false until #349 decides it.
+// it is final, or past its window (effState); registryDigest is the registry the laptop must share; related is
+// whether a human denied a related ask of the task (#349). A batch row adds members[{idx, id, h, p, plaintext,
+// related}]. A malformed id, a missing row and a row that isn't a valid P are one not_found.
 func (s *server) pendingGet(id string) reply {
-	var op, h, state string
+	var op, h, state, task string
 	var plaintext, reason, next sql.NullString
-	if !ids.Is(ids.Pending, id) || s.db.QueryRow(`SELECT op, h, state, plaintext, reason, next FROM pending WHERE id=?`, id).
-		Scan(&op, &h, &state, &plaintext, &reason, &next) != nil {
+	var exp, approved int64
+	if !ids.Is(ids.Pending, id) || s.db.QueryRow(`SELECT op, h, state, plaintext, reason, next, task, expires_at, coalesce(approved_at, 0) FROM pending WHERE id=?`, id).
+		Scan(&op, &h, &state, &plaintext, &reason, &next, &task, &exp, &approved) != nil {
 		return fail("not_found")
 	}
-	rep := reply{"ok": true, "id": id, "state": state, "h": h, "p": op, "plaintext": map[string]string{}, "registryDigest": ops.Digest(),
-		"related": false, "reason": reason.String, "next": next.String}
+	shown, why := effState(state, reason.String, exp, approved, time.Now().UnixMilli())
+	rep := reply{"ok": true, "id": id, "state": shown, "h": h, "p": op, "plaintext": map[string]string{}, "registryDigest": ops.Digest(),
+		"related": false, "reason": why, "next": next.String}
 	b, err := approval.ParseBatchP([]byte(op))
 	if err != nil {
 		p, err := loadP(op, h, plaintext, openState(state))
 		if err != nil {
 			return fail("not_found")
 		}
-		rep["plaintext"] = p.plain
+		if openState(shown) {
+			rep["plaintext"] = p.plain
+		}
+		rep["related"] = s.related(id, task, p.Name)
 		return rep
 	}
 	// a batch row: its own BatchP, then each member's row, which must be the P whose H the BatchP lists at its place
@@ -507,7 +468,7 @@ func (s *server) pendingGet(id string) reply {
 		if err != nil || mh != m.H || p.Name != m.Name || p.Batch == nil || *p.Batch != (approval.Batch{ID: id, Idx: int64(i), N: int64(len(b.Members))}) {
 			return fail("not_found")
 		}
-		ms = append(ms, map[string]any{"idx": i, "id": mid, "h": mh, "p": mop, "plaintext": p.plain, "related": false})
+		ms = append(ms, map[string]any{"idx": i, "id": mid, "h": mh, "p": mop, "plaintext": p.plain, "related": s.related(mid, task, p.Name)})
 	}
 	rep["members"] = ms
 	return rep
@@ -598,32 +559,37 @@ func scrubLegacy(op string) string {
 	return string(b)
 }
 
-// indeterminateMarker is the op marker of task's newest ask with match key key that ended indeterminate, or "".
-func (s *server) indeterminateMarker(task, key string) string {
-	var bound string
-	if s.db.QueryRow(`SELECT bound FROM pending WHERE task=? AND match_key=? AND state='indeterminate' ORDER BY created_at DESC LIMIT 1`,
-		task, key).Scan(&bound) != nil {
-		return ""
-	}
-	var b git.Bound
-	if json.Unmarshal([]byte(bound), &b) != nil || !ids.Is(ids.Pending, b.Marker) {
-		return ""
-	}
-	return b.Marker
-}
-
-// needsSig is the NEEDS_SIGNATURE for pending row id (§5.6 Asks).
-func (s *server) needsSig(op, id string, tainted bool, exp int64, notified bool, task string) reply {
+// needsSig is the NEEDS_SIGNATURE for pending row id (§5.6 Asks): its reason and taint from the floor's one taint
+// read, the row's channel and expiry, whether its ntfy alert went out (pending.notified), and the task's asks left.
+func needsSig(op, id string, tainted bool, exp int64, notified bool, left int64) reply {
 	reason := "signed"
 	if tainted {
 		reason = "tainted"
 	}
-	var budget, used, granted, open int64
-	s.db.QueryRow(`SELECT asks_budget, asks_used, asks_granted FROM task_registry WHERE task=?`, task).Scan(&budget, &used, &granted)
-	s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=? AND state IN ('pending','approved','executing')`, task).Scan(&open)
-	left := max(0, min(budget-used-granted, maxOpen-open))
-	return deny(ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: op, By: "floor", Reason: reason, Taint: &ops.Taint{Tainted: tainted}, Pending: id,
+	return deny(ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: op, By: "floor", Reason: reason, Taint: taintView(tainted, nil), Pending: id,
 		ExpiresAt: &exp, Notified: &notified, AsksLeft: &left}), "floor.ask")
+}
+
+// asksLeft is the asks left in task's budget view in q, 0 if q can't say.
+func asksLeft(q rowQuerier, task string, now int64) int64 {
+	a, _, err := asksOf(q, task, now)
+	if err != nil {
+		log.Printf("task %s: its asks: %v", task, err)
+		return 0
+	}
+	return a.Left
+}
+
+// notify queues the ntfy alert of pending row id and records in pending.notified whether it went out: a NEEDS_SIGNATURE
+// says notified false only if the push failed (§5.6 Asks).
+func (s *server) notify(id, title, msg string) bool {
+	if s.cfg.Alert == nil || s.cfg.Alert(title, msg) != nil {
+		return false
+	}
+	if _, err := s.db.Exec(`UPDATE pending SET notified=1 WHERE id=?`, id); err != nil {
+		log.Printf("pending %s: its alert went out, but pending.notified says not: %v", id, err)
+	}
+	return true
 }
 
 // agentboxOutputs is the part of an op's outputs agentbox generated (§5.3 Op outputs): ask.status and a resubmission
@@ -686,14 +652,23 @@ type querier interface {
 }
 
 // expireAsks ends the asks of task (of every task if "") that are past their window (§5.4 Expiry): pending at or
-// after expires_at, or approved and not executing approvalTTL after the approval. q is the caller's BEGIN IMMEDIATE,
-// so what it decides next counts no stale ask as open.
+// after expires_at, with ASK_EXPIRED, or approved and not executing approvalTTL after the approval, with
+// STALE:approval_expired (#349), as effState shows them before. q is the caller's BEGIN IMMEDIATE.
 func expireAsks(q querier, task string, now int64) error {
-	where, args := `((state='pending' AND expires_at <= ?) OR (state='approved' AND approved_at <= ?))`, []any{now, now - approvalTTL.Milliseconds()}
-	if task != "" {
-		where, args = where+` AND task=?`, append(args, task)
+	for _, e := range []struct {
+		where, reason string
+		at            int64
+	}{{`state='pending' AND expires_at <= ?`, ops.AskExpired.String(), now},
+		{`state='approved' AND approved_at <= ?`, ops.Stale.String() + ":approval_expired", now - approvalTTL.Milliseconds()}} {
+		where, args := e.where, []any{e.at}
+		if task != "" {
+			where, args = where+` AND task=?`, append(args, task)
+		}
+		if err := endAsks(q, "expired", e.reason, where, args...); err != nil {
+			return err
+		}
 	}
-	return endAsks(q, "expired", "", where, args...)
+	return nil
 }
 
 // endAsks moves the rows that match where to state, with reason unless it is "", in q, the caller's BEGIN IMMEDIATE.
@@ -705,8 +680,7 @@ func endAsks(q querier, state, reason, where string, args ...any) error {
 	return err
 }
 
-// expireAll is expireAsks over the whole box, in its own transaction: at start and on the refill timer, so
-// pending.list shows no ask past its window either.
+// expireAll is expireAsks over the whole box, in its own transaction: at start and on a 30 s timer (expiryTick).
 func (s *server) expireAll() {
 	tx, err := s.db.Begin()
 	if err == nil {

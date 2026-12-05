@@ -186,17 +186,19 @@ func (s *server) reoffer(row pendingRow, p pendingP) {
 		log.Printf("pending %s: indeterminate; not re-offered: %v", row.ID, err)
 		return
 	}
-	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, plaintext)
-		VALUES(?,?,?,?,?,?,?,'pending',?,?,?,'free',?)`, id, row.Task, row.Agent, st.op, st.bound, st.h, in.nonce, key, in.expiresAt, now, st.plaintext); err != nil {
-		log.Printf("pending %s: re-offer: %v", row.ID, err)
-		return
+	// kind free: past every cap, with no budget used (§5.4); the indeterminate row's next names it (ask.status, #349)
+	err = insertAsk(tx, askRow{id: id, task: row.Task, agent: row.Agent, trace: in.trace, key: key, kind: "free", nonce: in.nonce, st: st,
+		expiresAt: in.expiresAt, now: now})
+	if err == nil {
+		_, err = tx.Exec(`UPDATE pending SET next=? WHERE id=?`, id, row.ID)
 	}
-	if err := tx.Commit(); err != nil {
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
 		log.Printf("pending %s: re-offer: %v", row.ID, err)
 		return
 	}
 	log.Printf("pending %s: indeterminate; re-offered as %s (agentbox approve %s)", row.ID, id, id)
-	if s.cfg.Alert != nil {
-		s.cfg.Alert("agentbox: ask from "+row.Agent, p.Name+" "+row.ID+" is indeterminate; re-offered: agentbox approve "+id)
-	}
+	s.notify(id, "agentbox: ask from "+row.Agent, p.Name+" "+row.ID+" is indeterminate; re-offered: agentbox approve "+id)
 }

@@ -47,15 +47,24 @@ func cmdCache(args []string) error {
 	return adminCall(map[string]any{"op": "cache.purge", "agent": *agent}, "cache purge")
 }
 
-// cmdBudget is budget.set's CLI: the whole budgets.toml, from --file or standard input.
+// cmdBudget is budget.set's CLI: the whole budgets.toml, from --file or standard input, or with --task one live task's
+// ask budget (--asks, from what it used and granted up to 10).
 func cmdBudget(args []string) error {
 	if len(args) == 0 || args[0] != "set" {
 		return errors.New("budget: expected set")
 	}
 	fs := flag.NewFlagSet("budget set", flag.ContinueOnError)
 	file := fs.String("file", "", "the new budgets.toml (default: standard input)")
+	task := fs.String("task", "", "set this live task's ask budget instead (with --asks)")
+	asks := fs.Int("asks", -1, "the task's new ask budget, from what it used and granted up to 10")
 	if err := parse(fs, args[1:]); err != nil {
 		return err
+	}
+	if *task != "" || *asks != -1 {
+		if *task == "" || *asks < 0 || *file != "" {
+			return errors.New("budget set: --task needs --asks, and no --file")
+		}
+		return adminCall(map[string]any{"op": "budget.set", "task": *task, "asks": *asks}, "budget set")
 	}
 	var b []byte
 	var err error

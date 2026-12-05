@@ -55,7 +55,7 @@ func TestTaskOpProvenance(t *testing.T) {
 	ended := g.task
 	g.s.db.Exec(`UPDATE task_registry SET ended_at=?, end_reason='completed' WHERE task=?`, time.Now().UnixMilli(), ended)
 	other, _ := g.startTask(t) // claude's, live
-	before, calls := g.chain(), len(g.calls)
+	before, calls := g.acts(), len(g.calls)
 	for _, c := range []struct{ task, agent, name, args string }{
 		{ended, "claude", "file.write", write},
 		{ended, "claude", "repo.create", `{"name":"app2"}`},
@@ -75,7 +75,7 @@ func TestTaskOpProvenance(t *testing.T) {
 	}
 	var asks int
 	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&asks)
-	if ran != 1 || g.chain() != before || len(g.calls) != calls || asks != 0 {
+	if ran != 1 || g.acts() != before || len(g.calls) != calls || asks != 0 {
 		t.Fatalf("an op of no live row ran %d effects, wrote to the chain, called agentbox-git %d times or asked %d", ran-1, len(g.calls)-calls, asks)
 	}
 }
@@ -236,7 +236,7 @@ func TestFloorAuditUnavailable(t *testing.T) {
 	if rep := g.op("gh.pr.read", map[string]any{"remote": "origin", "number": 7}); rep["ok"] != true || !strings.Contains(g.chain(), `"name":"gh.pr.read"`) {
 		t.Fatalf("a read with no taint view: %v", rep)
 	}
-	before := g.chain()
+	before := g.acts()
 	for name, args := range map[string]map[string]any{"repo.create": {"name": "lib"}, "repo.push": {"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
 		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}} {
 		if d := denialOf(t, name, args, g.op(name, args)); d.Code != "AUDIT_UNAVAILABLE" || d.By != "floor" {
@@ -245,8 +245,8 @@ func TestFloorAuditUnavailable(t *testing.T) {
 	}
 	var asks int
 	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&asks)
-	if asks != 0 || g.chain() != before || g.execs() != 0 {
-		t.Fatalf("%d asks, %d execs, chain %s", asks, g.execs(), strings.TrimPrefix(g.chain(), before))
+	if asks != 0 || g.acts() != before || g.execs() != 0 {
+		t.Fatalf("%d asks, %d execs, chain %s", asks, g.execs(), strings.TrimPrefix(g.acts(), before))
 	}
 }
 

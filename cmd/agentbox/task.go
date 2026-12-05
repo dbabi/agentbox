@@ -28,7 +28,7 @@ func cmdTask(args []string) error {
 	case "new":
 		agent := fs.String("agent", "", "the agent that runs it")
 		cli := fs.String("cli", "claude", "claude or codex")
-		asks := fs.Int("asks", rootd.DefaultAsks, "the task's ask budget, 0 to 10")
+		asks := fs.Int("asks", 0, "the task's ask budget, 0 to 10 (default: budgets.toml's ask.per_task, 3)")
 		deadline := fs.Duration("deadline", rootd.DefaultDeadline, "how long it may run, at most 2h")
 		ack := fs.Int("ack-secrets", 0, "start although the workspace scan found this many credentials (the count it reported)")
 		if err := parse(fs, args[1:]); err != nil {
@@ -44,7 +44,12 @@ func cmdTask(args []string) error {
 		if gate.PromptLen(string(p)) > gate.MaxPrompt {
 			return fmt.Errorf("task new: the prompt on stdin is over %d bytes as JSON, where a newline or quote counts 2 bytes and another control byte 6", gate.MaxPrompt)
 		}
-		req["agent"], req["cli"], req["asks"], req["deadline"], req["prompt"] = *agent, *cli, *asks, deadline.String(), string(p)
+		req["agent"], req["cli"], req["deadline"], req["prompt"] = *agent, *cli, deadline.String(), string(p)
+		fs.Visit(func(f *flag.Flag) { // rootd takes budgets.toml's default when --asks is not given (#349)
+			if f.Name == "asks" {
+				req["asks"] = *asks
+			}
+		})
 	case "stop":
 		id := fs.String("task", "", "task id")
 		if err := parse(fs, args[1:]); err != nil {

@@ -499,6 +499,36 @@ func TestGoPrivateNeedsPatterns(t *testing.T) {
 	}
 }
 
+// #349: budget set --task ID --asks N sends budget.set{task, asks}, and needs both and no --file; task new sends asks
+// only when --asks names it, so rootd takes budgets.toml's ask.per_task otherwise.
+func TestBudgetSetTaskCLI(t *testing.T) {
+	got := fakeAdmin(t, `{"ok":true}`)
+	for _, bad := range [][]string{{"--task", "task_x"}, {"--asks", "4"}, {"--task", "task_x", "--asks", "4", "--file", "b.toml"}} {
+		if _, err := stdout(t, func() error { return run(append([]string{"budget", "set"}, bad...)) }); err == nil {
+			t.Errorf("budget set %q: no error", bad)
+		}
+	}
+	if _, err := stdout(t, func() error { return run([]string{"budget", "set", "--task", "task_x", "--asks", "4"}) }); err != nil {
+		t.Fatal(err)
+	}
+	stdin := os.Stdin
+	defer func() { os.Stdin = stdin }()
+	for _, asks := range [][]string{nil, {"--asks", "0"}} {
+		r, w, _ := os.Pipe()
+		w.WriteString("a prompt")
+		w.Close()
+		os.Stdin = r
+		if _, err := stdout(t, func() error { return run(append([]string{"task", "new", "--agent", "a"}, asks...)) }); err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+	}
+	l := got()
+	if len(l) != 3 || l[0] != `{"asks":4,"op":"budget.set","task":"task_x"}` || strings.Contains(l[1], `"asks"`) || !strings.Contains(l[2], `"asks":0`) {
+		t.Errorf("rootd got %q", l)
+	}
+}
+
 // #210: attach status --changes asks rootd for every control path the agent's next attach would name, with the digest
 // that attach takes; a refusal names at most 50. It needs --agent.
 func TestAttachStatusChanges(t *testing.T) {

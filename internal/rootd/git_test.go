@@ -89,7 +89,13 @@ func newGitRig(t *testing.T) *gitRig {
 	if err := g.s.audit(map[string]any{"type": "WRITER_DEL", "holder": "task:none"}); err != nil {
 		t.Fatal(err)
 	}
-	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, query: func(r map[string]any) (*auditReply, error) {
+	// the DENY records go to this auditd too, as Run sends them (#349)
+	g.s.denyHour, g.s.denyTask = newDenyAudit(g.s.audit), &audit.Coalescer{Send: g.s.audit}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go g.s.denyHour.Run(ctx)
+	go g.s.denyTask.Run(ctx)
+	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, flushDeny: g.s.denyTask.Flush, query: func(r map[string]any) (*auditReply, error) {
 		b, _ := json.Marshal(r)
 		rep := g.a.Handle("rootd", 0, 1, b)
 		var ar auditReply
@@ -164,6 +170,17 @@ func (g *gitRig) op(name string, args map[string]any) reply {
 func (g *gitRig) chain() string {
 	b, _ := os.ReadFile(filepath.Join(g.dir, audit.SegName(1)))
 	return string(b)
+}
+
+// acts is the chain without its DENY records, which every denial now adds (#349): what ran and what was recorded.
+func (g *gitRig) acts() string {
+	var out []string
+	for _, l := range strings.Split(g.chain(), "\n") {
+		if !strings.Contains(l, `"type":"DENY"`) {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func denialOf(t *testing.T, name string, args map[string]any, rep reply) ops.Denial {
@@ -1080,29 +1097,31 @@ func TestGitUnknownReconciled(t *testing.T) {
 	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "indeterminate" || g.execs() != 2 {
 		t.Fatalf("an unknown outcome reconcile can't find: %v, %d execs", ap, g.execs())
 	}
-	var re, kind string
+	var re, kind, next string
 	if err := g.s.db.QueryRow(`SELECT id, kind FROM pending WHERE task=? AND state='pending'`, g.task).Scan(&re, &kind); err != nil || kind != "free" {
 		t.Fatalf("no re-offer of kind free: %v %q", err, kind)
 	}
-	// the re-offer's 15 min pass with rootd running (the task's rows age together, so their order holds): the
-	// resubmission finds it expired
+	if g.s.db.QueryRow(`SELECT next FROM pending WHERE id=?`, d.ID).Scan(&next); next != re {
+		t.Fatalf("the indeterminate row's next is %q, not its re-offer %s", next, re)
+	}
+	// while the re-offer is open, the resubmission is the re-offer (§5.4 step 5)
+	if dr := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)); dr.Code != "NEEDS_SIGNATURE" || dr.ID != re {
+		t.Fatalf("the resubmission beside the open re-offer: %s, want %s", dr.JSON(), re)
+	}
+	// the re-offer's 15 min pass with rootd running (the task's rows age together, so their order holds): the key's
+	// indeterminate row is INDETERMINATE for every resubmission, with no new ask, until op.resolve settles it (#349)
 	g.s.db.Exec(`UPDATE pending SET created_at=created_at-960000, expires_at=expires_at-960000 WHERE task=?`, g.task)
+	var rows, after int
+	g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=?`, g.task).Scan(&rows)
 	d2 := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))
-	var bound string
-	g.s.db.QueryRow(`SELECT bound FROM pending WHERE id=?`, d2.ID).Scan(&bound)
-	var b git.Bound
-	if d2.Code != "NEEDS_SIGNATURE" || d2.ID == d.ID || d2.ID == re || json.Unmarshal([]byte(bound), &b) != nil || b.Marker != d.ID {
-		t.Fatalf("the resubmission: %s %s, bound %s; want the marker of %s", d2.Code, d2.ID, bound, d.ID)
+	g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=?`, g.task).Scan(&after)
+	if d2.Code != "INDETERMINATE" || d2.By != "floor" || after != rows {
+		t.Fatalf("the resubmission: %s, %d new rows", d2.JSON(), after-rows)
 	}
-	g.gitFn = g.fakeGit
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d2.ID}, "boxadmin:admin"); ap["state"] != "executed" {
-		t.Fatalf("approving the resubmission: %v", ap)
-	}
-	g.mu.Lock()
-	last := g.calls[len(g.calls)-1]
-	g.mu.Unlock()
-	if a, _ := last["args"].(map[string]any); last["call"] != "exec" || a["body"] != "again"+git.Marker(d.ID) {
-		t.Errorf("the exec of the resubmission: %v", last)
+	// op.resolve (#351) settles it executed: the resubmission then returns its result, and still makes no ask
+	g.s.db.Exec(`UPDATE pending SET state='executed', result='{"remote":"origin","id":99}' WHERE id=?`, d.ID)
+	if rep := g.op("gh.pr.comment", args); rep["ok"] != true || rep["opId"] != d.ID {
+		t.Fatalf("the resubmission once op.resolve settled it: %v", rep)
 	}
 }
 

@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,57 @@ const denyPeriod = time.Hour
 // (Run), so a broker looping on an unlisted name costs neither a goroutine nor an auditd fsync per request.
 func newDenyAudit(send func(map[string]any) error) *audit.Coalescer {
 	return &audit.Coalescer{Send: send, Period: denyPeriod}
+}
+
+// denyAudit is the DENY record of each denial rootd returns to a task op (§9, #349), best-effort through
+// audit.Coalescer: one per (task, code, what, subject) per 60 s, under the first one's id, which the reply then
+// carries; a NEEDS_SIGNATURE's is under its pending id. A live task's records are its own group, at most 500 until
+// task.stop flushes them with one DENY_FLOOD; a denial that names no live task goes to the hourly bucket and names no
+// task. A cap's true reason, which the task never sees, comes in the reply's detail, which this takes out. Cedar's
+// denials have agentboxd's record (#348), and ask.status writes no audit record.
+func (s *server) denyAudit(r request, rep reply) {
+	detail, _ := rep["detail"].(string)
+	delete(rep, "detail")
+	d, ok := rep["denial"].(ops.Denial)
+	if !ok || d.By == "cedar" || r.Name == "ask.status" {
+		return
+	}
+	var args map[string]json.RawMessage
+	json.Unmarshal(r.Args, &args)
+	rec := ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Op: d.Op, Detail: detail}
+	if sub := ops.SubjectFrom(r.Name, args).Clean(); sub != (ops.Subject{}) {
+		rec.Subject = &sub
+	}
+	c := s.denyHour
+	if s.liveOf(r.Task, r.Agent) {
+		rec.Task, rec.Agent, c = r.Task, r.Agent, s.denyTask
+	} else if ids.Is(ids.Task, r.Task) && detail == "" {
+		rec.Detail = "task " + r.Task + " is not live"
+	}
+	if c == nil {
+		return
+	}
+	d.ID = c.Deny(rec)
+	rep["denial"] = d
+}
+
+// denyRecord is the DENY record of an execution refusal (§9): the effect of an approved row ended failed. Its detail
+// holds GitHub's and git's text, for humans only.
+func (s *server) denyRecord(d ops.Denial, task, agent, detail string) {
+	rec := ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Op: d.Op, Task: task, Agent: agent, Subject: d.Subject, Detail: detail}
+	c := s.denyHour
+	if s.liveOf(task, agent) {
+		c = s.denyTask
+	}
+	if c != nil {
+		c.Deny(rec)
+	}
+}
+
+// liveOf reports whether task is a live task_registry row of agent's.
+func (s *server) liveOf(task, agent string) bool {
+	var x int
+	return ids.Is(ids.Task, task) && s.db.QueryRow(`SELECT 1 FROM task_registry WHERE task=? AND agent=? AND ended_at IS NULL`, task, agent).Scan(&x) == nil
 }
 
 // resolveCodes maps a resolver refusal reason to its §5.6 code and what (§6.2: the proxy maps them the same way).

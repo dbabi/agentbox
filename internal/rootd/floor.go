@@ -25,11 +25,12 @@ import (
 // taskOp is §5.2's rootd half for a forwarded op: rootd checks the request against the registry itself (it never
 // trusts agentboxd's check), decides from its own records, and runs nothing without auditd's ACK of the INTENT.
 // agentboxd names only the task and its agent: the live task_registry row of the two is the op's one source of agent,
-// chain, origin and trace (§4.2), read once. Every denial a live task gets is in task_denials before the reply, and
-// the reply leaves at its floor (§5.6).
+// chain, origin and trace (§4.2), read once. Every denial gets its DENY record (#349), and every denial a live task
+// gets is in task_denials, both before the reply, which leaves at its floor (§5.6).
 func (s *server) taskOp(r request) reply {
 	receipt := s.clock()
 	rep := s.floorOp(r)
+	s.denyAudit(r, rep)
 	s.recordDenial(r.Task, rep)
 	return s.hold(rep, r.Name, receipt)
 }

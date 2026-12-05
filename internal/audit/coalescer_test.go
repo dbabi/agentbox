@@ -211,6 +211,32 @@ func TestCoalescerSession(t *testing.T) {
 	}
 }
 
+// rootd's NEEDS_SIGNATURE records (#349): an ask is a refusal of its own, keyed by its pending id. Two asks of one key
+// otherwise each send their own record under their own id; a resubmission of one in its window is a repeat of it.
+func TestCoalescerAsks(t *testing.T) {
+	c := &Coalescer{}
+	task := ids.New(ids.Task)
+	ask := func(id string) string {
+		return c.Deny(ops.DenyRecord{ID: id, Code: "NEEDS_SIGNATURE", By: "floor", Task: task, Agent: "ga", Op: "gh.pr.comment",
+			Subject: &ops.Subject{Remote: "origin"}})
+	}
+	p1, p2 := ids.New(ids.Pending), ids.New(ids.Pending)
+	if got := ask(p1); got != p1 {
+		t.Fatalf("the first ask's record is under %s, not %s", got, p1)
+	}
+	if got := ask(p2); got != p2 {
+		t.Fatalf("a second ask of the same key took the first one's record: %s", got)
+	}
+	if got := ask(p1); got != p1 {
+		t.Fatalf("a resubmission of the first: %s", got)
+	}
+	c.Flush(task)
+	q := queued(t, c)
+	if len(q) != 3 || q[0]["id"] != p1 || q[1]["id"] != p2 || q[2]["id"] != p1 || q[2]["count"] != int64(2) {
+		t.Fatalf("records %v, want one per ask and the first's count of 2", q)
+	}
+}
+
 // auditd ACKs what the proxy's coalescer sends on proxy.sock: a refusal, its window's count and a DENY_FLOOD.
 func TestCoalescerAuditd(t *testing.T) {
 	b := newBox(t)

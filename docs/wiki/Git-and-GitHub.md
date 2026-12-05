@@ -88,13 +88,18 @@ If an operation shows `executing` and nothing is running it, for example after t
 
 A denial's remedy can name `agentbox task show` or `agentbox op resolve`, which come with milestone 6.
 Until then, `agentbox pending get --id <id>` shows an operation's state and the code it ended with, and `agentbox task list` shows how each task ended.
-An `indeterminate` write needs no command yet: a `gh.*` write comes back as a new ask with the same marker, and a task that still runs can ask for its `repo.push` again.
+An `indeterminate` write comes back as a new ask with the same marker for a `gh.*` write.
+Asking for it again in the same task gets `INDETERMINATE` until a human settles the write.
 
 While rootd repairs the disk quota counts, it pauses the git service and refuses `agentbox approve` and `agentbox remote set` with `BUSY` and the reason `quota_fence`.
 Run them again once `agentbox quota check` reports `"fenced":false`.
 
 An ask expires 15 minutes after the task made it.
-A task can have 3 asks open at once, and its ask budget (3 by default) counts every ask.
+A task can have 3 asks open at once, and its ask budget counts every ask.
+The budget is 3 by default (`ask.per_task` in the box's budgets) and 1 for a task no human started.
+`agentbox budget set --task <id> --asks <n>` raises a live task's budget, up to 10.
+Each agent can make 20 asks in 24 hours, and tasks no human started share 5 a day.
+A refused ask makes no ask and sends no alert, and the audit log records it with its reason.
 
 ## What the box checks
 

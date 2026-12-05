@@ -46,7 +46,9 @@ func scanPending(sc interface{ Scan(...any) error }, more ...any) (pendingRow, e
 func (s *server) pendingAdmin(r request, signer string) reply {
 	switch r.Op {
 	case "pending.list":
-		rows, err := s.db.Query(`SELECT ` + pendingCols + ` FROM pending WHERE state IN ('pending','approved','executing','indeterminate') ORDER BY created_at`)
+		// the open asks by the one count, which counts no stale row (#349), and the indeterminate ones op.resolve settles
+		rows, err := s.db.Query(`SELECT `+pendingCols+` FROM pending WHERE (`+openSQL+`) OR state='indeterminate' ORDER BY created_at`,
+			openArgs(time.Now().UnixMilli())...)
 		if err != nil {
 			return reply{"ok": false, "error": err.Error()}
 		}
@@ -267,19 +269,4 @@ func (s *server) result(id string, p pendingP, status string, d ops.Denial, out 
 		return reply{"ok": true, "id": id, "state": status, "result": out}
 	}
 	return reply{"ok": false, "id": id, "state": status, "reason": reason, "error": detail}
-}
-
-// denyRecord sends a floor DENY record (§9), unwaited.
-func (s *server) denyRecord(d ops.Denial, task, agent, detail string) {
-	now := time.Now().UnixMilli()
-	r := map[string]any{"type": "DENY", "id": d.ID, "code": d.Code, "by": d.By, "op": d.Op, "task": task, "agent": agent, "count": 1,
-		"first": now, "last": now, "detail": trunc(detail, 1024)}
-	if d.What != "" {
-		r["what"] = d.What
-	}
-	go func() {
-		if err := s.audit(r); err != nil {
-			log.Printf("DENY not audited: %v", err)
-		}
-	}()
 }

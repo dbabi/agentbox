@@ -276,11 +276,11 @@ func TestPInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := denialOf(t, "gh.pr.create", args, g.op("gh.pr.create", args))
-	head, err := g.s.auditHead() // nothing wrote to auditd since the ask
+	head, err := g.s.auditHead() // nothing writes to auditd before the ask's P; its DENY record comes after the reply (#349)
 	if err != nil {
 		t.Fatal(err)
 	}
+	d := denialOf(t, "gh.pr.create", args, g.op("gh.pr.create", args))
 	p := g.pOf(t, d.ID)
 	var nonce, plaintext string
 	var exp, created int64
@@ -466,11 +466,11 @@ func TestHEveryState(t *testing.T) {
 	d = ask(3) // expired waiting
 	g.s.db.Exec(`UPDATE pending SET created_at=created_at-60000, expires_at=created_at-59999 WHERE id=?`, d)
 	g.s.expireAll()
-	moved(d, "expired", "")
+	moved(d, "expired", "ASK_EXPIRED")
 	d = ask(4) // expired approved: execute's own expiry
 	approved(d, time.Now().Add(-16*time.Minute))
 	g.s.execute(d)
-	moved(d, "expired", "")
+	moved(d, "expired", "STALE:approval_expired")
 	d = ask(5) // refused at the re-check
 	g.node = "R_other"
 	approve(d)

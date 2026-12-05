@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"agentbox/internal/budgets"
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
 	"agentbox/internal/image"
@@ -144,6 +145,12 @@ type tasks struct {
 	undos   sync.Map              // agent -> the hold of the undo of it running in this process (attach rescan keeps it)
 	// sessions is ses_<ULID> -> liveRow: the attach sessions whose proxy and keys sockets this process holds (#90)
 	sessions sync.Map
+	// budgets reads budgets.toml: a daemon task's ask budget (§4.2), and a file that doesn't parse refuses task.start
+	// (#349); nil: the defaults (tests)
+	budgets func() (budgets.Budgets, error)
+	// flushDeny ends a stopped task's DENY records (audit.Coalescer.Flush): one DENY_FLOOD per enforcer past its cap
+	// (§9, #349); nil: none (tests)
+	flushDeny func(task string)
 }
 
 type auditReply struct {
@@ -172,12 +179,20 @@ var ErrNoSvc = errors.New("service not installed")
 
 var endReasons = map[string]bool{"completed": true, "failed": true, "canceled": true, "timeout": true, "deadline": true, "parent_stopped": true}
 
-// Defaults (§4.2): a top-level task has 2 h, an admin task 3 asks, a daemon task 1.
+// Defaults (§4.2): a top-level task has 2 h. An admin task's ask budget is ask.per_task (3) and a daemon task's
+// ask.per_daemon_task (1), from budgets.toml (#349).
 const (
 	DefaultDeadline = 2 * time.Hour
-	DefaultAsks     = 3
 	minDeadline     = 10 * time.Second
 )
+
+// readBudgets is t.budgets, or the defaults when it is unset.
+func (t *tasks) readBudgets() (budgets.Budgets, error) {
+	if t.budgets == nil {
+		return budgets.Budgets{}, nil
+	}
+	return t.budgets()
+}
 
 func (t *tasks) now() int64 { return t.cfg.Now().UnixMilli() }
 
@@ -221,7 +236,12 @@ func (t *tasks) start(id, agent, origin string) reply {
 		log.Printf("task.start %s: agent %s: %v", id, agent, err)
 		return fail("no_agent")
 	}
-	si, why := t.provenance(id, agent, origin)
+	b, err := t.readBudgets()
+	if err != nil {
+		log.Printf("task.start %s: %v", id, err) // no task starts while its ask budget can't be read (#349)
+		return fail("budgets")
+	}
+	si, why := t.provenance(id, agent, origin, b)
 	si.canary = canary.Mint()
 	if why == "" {
 		if rep := t.secretGate(acct, 0); rep != nil {
@@ -327,13 +347,14 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 }
 
 // provenance checks origin and derives chain, trace, deadline, ask budget and taint (§4.2). A non-empty string refuses.
-func (t *tasks) provenance(id, agent, origin string) (startInfo, string) {
+// The budget is the admin's request's, b's ask.per_daemon_task for a daemon task, or the parent's grant.
+func (t *tasks) provenance(id, agent, origin string, b budgets.Budgets) (startInfo, string) {
 	now := t.now()
 	si := startInfo{origin: origin}
 	switch {
 	case origin == "daemon":
 		// no parent and no human request: registered tainted, so every non-read, non-Safe op needs a signature
-		si.chain, si.trace, si.deadline, si.asks = []string{"agent:" + agent}, ids.New(ids.Trace), now+DefaultDeadline.Milliseconds(), 1
+		si.chain, si.trace, si.deadline, si.asks = []string{"agent:" + agent}, ids.New(ids.Trace), now+DefaultDeadline.Milliseconds(), int(b.Get("ask.per_daemon_task"))
 		si.taint, si.source = true, "origin:daemon"
 	case strings.HasPrefix(origin, "admin:"):
 		req := origin[6:]
@@ -643,6 +664,9 @@ func (t *tasks) stop(id, reason string) reply {
 		return reply{"ok": false, "reason": "registry", "task": id, "empty": empty}
 	}
 	go t.drainAudit() // the WRITER_DEL end queued, never waited for (§4.2)
+	if n == 1 && t.flushDeny != nil {
+		t.flushDeny(id) // the task's DENY records end: a DENY_FLOOD per enforcer that passed its 500 (§9)
+	}
 	if n == 1 {
 		log.Printf("task %s stopped (%s) in %d ms", id, reason, time.Since(t0).Milliseconds())
 	}

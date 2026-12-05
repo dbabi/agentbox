@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/budgets"
 	"agentbox/internal/fw"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
@@ -123,7 +124,8 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, // #344
 		{"pending", "kind", "TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run'))"}, {"pending", "ask_reason", "TEXT"}, {"pending", "next", "TEXT"}, // #23
-		{"pending", "plaintext", pendingPlaintext}, {"pending", "human", "TEXT"}} { // #347
+		{"pending", "plaintext", pendingPlaintext}, {"pending", "human", "TEXT"}, // #347
+		{"pending", "notified", pendingNotified}} { // #349
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err
@@ -256,6 +258,9 @@ func Run(cfg Config) error {
 	}
 	da := newDenyAudit(func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) })
 	go da.Run(ctx)
+	// the floor's DENY records of live tasks (§9, #349): one group per task, with no period, which task.stop flushes
+	dt := &audit.Coalescer{Send: func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) }}
+	go dt.Run(ctx)
 	svc := &resolve.Service{
 		DB: db, Dir: cfg.EgressDir, Resolver: resolve.Varlink{Path: resolve.ResolvedSocket},
 		Route: nl.CheckRoute, Own: resolve.OwnAddrs, Nft: resolve.Nft{Path: "nft"}, Flows: nl.DeleteFlows, TCPFlows: nl.TCPFlows,
@@ -282,7 +287,8 @@ func Run(cfg Config) error {
 		return err
 	}
 	s := &server{cfg: cfg, db: db, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
-		audit: func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
+		audit:    func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
+		denyHour: da, denyTask: dt,
 		store: accounts.EnsureStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh,
@@ -299,7 +305,8 @@ func Run(cfg Config) error {
 	if cfg.Tasks.Btrfs != nil {
 		cfg.Tasks.Btrfs = checkedBtrfs{cfg.Tasks.Btrfs, s.fenceAfter}
 	}
-	s.tasks = &tasks{cfg: cfg.Tasks, db: db, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) }}
+	s.tasks = &tasks{cfg: cfg.Tasks, db: db, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
+		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush}
 	svc.TaskAgent = s.tasks.agentOf // before the accept loops start, so every resolve request sees it
 	s.tasks.reopenWitnesses()
 	s.tasks.resume()
@@ -349,10 +356,14 @@ func Run(cfg Config) error {
 	}
 	sw := time.NewTicker(sweep)
 	defer sw.Stop()
+	ex := time.NewTicker(expiryTick)
+	defer ex.Stop()
 	for {
 		select {
 		case <-sw.C:
 			go s.sweepCaches()
+		case <-ex.C:
+			s.expireAll() // every read path counts a stale ask expired already; this moves it, with its reason (§5.4 Expiry)
 		case <-ctx.Done():
 			// the listeners stay open: a new request gets "stopping" instead of waiting for the next rootd, and the
 			// seal socket keeps serving the RESULTs in flight
@@ -365,7 +376,6 @@ func Run(cfg Config) error {
 				log.Printf("timer refill: %+v", res)
 			}
 			s.refresh(ctx)
-			s.expireAll()
 			go s.tasks.drainAudit() // task.stop's records auditd has not ACKed yet
 			go s.checkQuota()
 		}
@@ -415,6 +425,9 @@ type server struct {
 	seal     audit.Sealer
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)
 	audit func(map[string]any) error
+	// the DENY records (§9): denyHour, the resolver's and those of denials that name no live task, ends its groups
+	// hourly; denyTask holds one group per live task until task.stop flushes it (#349). nil: no records (tests).
+	denyHour, denyTask *audit.Coalescer
 
 	agentMu sync.Mutex // one agent.add, agent.remove or budget.set at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
@@ -461,6 +474,9 @@ type server struct {
 
 // drainTimeout bounds the wait at stop for requests in flight, below the unit's TimeoutStopSec=90s.
 const drainTimeout = 60 * time.Second
+
+// expiryTick is how often rootd moves the asks past their window to expired (§5.4 Expiry, #349).
+const expiryTick = 30 * time.Second
 
 // drain waits up to d for the request lines being handled and their replies; a new one gets the stopping refusal. It
 // reports whether they all ended.
@@ -926,7 +942,12 @@ func (s *server) taskAdmin(r request, p peer) reply {
 			return rep
 		}
 	}
-	asks, dl := DefaultAsks, DefaultDeadline
+	// the default budget is the file's, and a file that doesn't parse starts no task (#349)
+	b, err := budgets.Read(s.budgetsPath())
+	if err != nil {
+		return reply{"ok": false, "reason": "budgets", "error": "budgets.toml does not parse, so no task starts: " + err.Error()}
+	}
+	asks, dl := int(b.Get("ask.per_task")), DefaultDeadline
 	if r.Asks != nil {
 		asks = *r.Asks
 	}

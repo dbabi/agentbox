@@ -19,8 +19,7 @@ import (
 // never runs it again.
 //
 // shortcut: an approval is an agentbox-admin peer on rootd-admin.sock, not an SSHSIG over H (#24); no Cedar pass,
-// push policy, batch, quote or ask grant yet (#348, #303, #356, #357, #349). The task's own ask budget and the 3 open
-// asks are enforced.
+// push policy, batch, quote or ask grant yet (#348, #303, #356, #357, milestone 8). Every ask cap is enforced (asks.go).
 
 // Ask windows (§5.4): an ask expires 15 min after creation, and an approval must start executing within 15 min.
 const (
