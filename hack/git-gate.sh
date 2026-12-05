@@ -60,7 +60,10 @@
 #          gh.issue.read on another agent's remote and a missing one give byte-identical NOT_FOUND_OR_NOT_OWNED 200 to
 #          215 ms after the request; the stub was asked for no timeline or events. #342: the approved push's INTENT
 #          holds its pending row's h and bound. Then: the stub's token in no audit record or journal line, the audit
-#          chain, sockets, fwcheck, no failed units.
+#          chain, sockets, fwcheck, no failed units. #347: a waiting gh.pr.create's raw pending.get has p hashing to h,
+#          exactly P's keys, the task's trace and chain, the release floorVersion and an auditHead naming a record on
+#          disk, with the body only in plaintext; a rootd restart keeps p and h; once approved, the body is in no pending
+#          column, audit segment or journal line; a stopped task leaves its waiting comment denied with no plaintext.
 # floor    the same stub and box setup as checks, then the floor's own items (#23), with tasks that rootd starts with no
 #          launch (AGENTBOX_TEST_NO_LAUNCH): a clean admin task's repo.create INTENT has the registry's chain and the
 #          taint epochs of its own set; another agent's remote and a missing one give one NOT_FOUND_OR_NOT_OWNED 200 ms

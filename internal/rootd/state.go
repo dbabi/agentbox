@@ -29,11 +29,12 @@ type pendingRow struct {
 
 const pendingCols = `id, task, agent, op, bound, h, state, signer, reason, result, expires_at, created_at`
 
-func scanPending(sc interface{ Scan(...any) error }) (pendingRow, error) {
+// scanPending scans pendingCols, then into more the columns a query adds after them.
+func scanPending(sc interface{ Scan(...any) error }, more ...any) (pendingRow, error) {
 	var p pendingRow
 	var op, bound string
 	var signer, reason, result sql.NullString
-	err := sc.Scan(&p.ID, &p.Task, &p.Agent, &op, &bound, &p.H, &p.State, &signer, &reason, &result, &p.ExpiresAt, &p.CreatedAt)
+	err := sc.Scan(append([]any{&p.ID, &p.Task, &p.Agent, &op, &bound, &p.H, &p.State, &signer, &reason, &result, &p.ExpiresAt, &p.CreatedAt}, more...)...)
 	p.Op, p.Bound, p.Signer, p.Reason = json.RawMessage(op), json.RawMessage(bound), signer.String, reason.String
 	if result.Valid {
 		p.Result = json.RawMessage(result.String)
@@ -60,13 +61,9 @@ func (s *server) pendingAdmin(r request, signer string) reply {
 		}
 		return reply{"ok": true, "pending": out}
 	case "pending.get":
-		p, err := scanPending(s.db.QueryRow(`SELECT `+pendingCols+` FROM pending WHERE id=?`, r.ID))
-		if err != nil {
-			return reply{"ok": false, "error": "no pending op " + r.ID}
-		}
-		return reply{"ok": true, "pending": p}
+		return s.pendingGet(r.ID)
 	case "pending.deny":
-		// the state and P as a final row keeps it in one transaction (#528)
+		// the signer, then the final state with the end of the row's plaintext in one statement, in one transaction (#347)
 		tx, err := s.db.Begin()
 		if err != nil {
 			return reply{"ok": false, "error": err.Error()}
@@ -158,31 +155,35 @@ func (s *server) execute(id string) reply {
 		return reply{"ok": false, "id": id, "error": err.Error()}
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		s.expireAll() // an approved row the claim missed is past its window: it ends expired, its P kept as a final row's
+		s.expireAll() // an approved row the claim missed is past its window: it ends expired, with no plaintext
 		return reply{"ok": false, "id": id, "state": "expired", "error": "the approval is older than 15 min, or the op is not approved"}
 	}
-	row, err := scanPending(s.db.QueryRow(`SELECT `+pendingCols+` FROM pending WHERE id=?`, id))
-	var p pendingP
-	if err != nil || json.Unmarshal(row.Op, &p) != nil {
-		return s.refusal(id, floor(ops.EffectFailed, "", ""), "the stored P does not parse")
+	// the one loader (#347): P as stored, hashing to H, and its texts as P hashes them, before any INTENT
+	row, p, err := s.loadRow(id)
+	if err != nil {
+		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the stored P does not hold: "+err.Error())
 	}
-	o, _ := ops.Lookup(p.Name)
 	ex := s.executor(p.Name)
 	if ex == nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "no executor runs "+p.Name+" in this release")
 	}
-	// the re-checks (§5.2): the task, then the executor's own
-	if _, live, done, err := s.taskAgent(p.Task); err != nil || !live && !done {
-		return s.refusal(id, floor(ops.TaskEnded, "", p.Name), "the task ended other than completed")
+	// the re-checks (§5.2): the task, then the executor's own. A human-started P has no task, and its INTENT is the
+	// admin's (#347).
+	origin := "admin"
+	if p.Task != "" {
+		if _, live, done, err := s.taskAgent(p.Task); err != nil || !live && !done {
+			return s.refusal(id, floor(ops.TaskEnded, "", p.Name), "the task ended other than completed")
+		}
+		origin = "gate"
 	}
 	if rep := ex.Recheck(s, id, p, row.Bound); rep != nil {
 		return rep
 	}
-	// the row's h and bound, so the chain names what the human approved (§9 Records)
-	intent := map[string]any{"type": "INTENT", "opId": id, "name": p.Name, "origin": "gate", "signer": row.Signer, "args": ops.Classify(o.Args, p.Args),
+	// P's args as stored, and the row's h and bound, so the chain names what the human approved (§9 Records)
+	intent := map[string]any{"type": "INTENT", "opId": id, "name": p.Name, "origin": origin, "signer": row.Signer, "args": p.P.Args,
 		"h": row.H, "bound": row.Bound, "agent": p.Agent, "task": p.Task, "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()}
 	if s.cfg.RawAudit {
-		intent["args"] = p.Args // AGENTBOX_TEST_AUDIT_RAW: the sink must NACK it
+		intent["args"] = p.args // AGENTBOX_TEST_AUDIT_RAW: the sink must NACK it
 	}
 	if err := s.audit(intent); err != nil {
 		var nack *auditNACK

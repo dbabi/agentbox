@@ -87,7 +87,7 @@ A remote that is not private is flagged.
 If an operation shows `executing` and nothing is running it, for example after the git service was down, `agentbox approve` on it looks for the write on GitHub and records what it finds. It never sends the write again.
 
 A denial's remedy can name `agentbox task show` or `agentbox op resolve`, which come with milestone 6.
-Until then, `agentbox pending get --id <id>` shows an operation's state and result, and `agentbox task list` shows how each task ended.
+Until then, `agentbox pending get --id <id>` shows an operation's state and the code it ended with, and `agentbox task list` shows how each task ended.
 An `indeterminate` write needs no command yet: a `gh.*` write comes back as a new ask with the same marker, and a task that still runs can ask for its `repo.push` again.
 
 While rootd repairs the disk quota counts, it pauses the git service and refuses `agentbox approve` and `agentbox remote set` with `BUSY` and the reason `quota_fence`.

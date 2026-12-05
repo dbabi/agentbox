@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
-	"agentbox/internal/git"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
@@ -386,9 +385,8 @@ func TestBindQuote(t *testing.T) {
 		t.Fatal(rep)
 	}
 	b, rep := executors["repo.push"].Bind(g.s, c, args)
-	gb, _ := b.bound.(git.Bound)
-	if rep != nil || len(g.calls) != 0 || fmt.Sprint(c.skips) != "[refuse]" || gb.URL != "https://github.com/acme/app" || gb.OID != args["oid"] {
-		t.Fatalf("quote bind: %v, %d agentbox-git calls, skips %v, bound %+v", rep, len(g.calls), c.skips, gb)
+	if rep != nil || len(g.calls) != 0 || fmt.Sprint(c.skips) != "[refuse]" || b.bound["remoteUrl"] != "https://github.com/acme/app" || b.bound["oid"] != args["oid"] {
+		t.Fatalf("quote bind: %v, %d agentbox-git calls, skips %v, bound %v", rep, len(g.calls), c.skips, b.bound)
 	}
 }
 
@@ -568,16 +566,7 @@ func TestExecutorRows(t *testing.T) {
 	g := newGitRig(t)
 	ran := 0
 	g.s.cfg.TestWrite = func(string, map[string]any) (map[string]any, error) { ran++; return nil, nil }
-	row := func(name string, args, bound map[string]any) string {
-		id := ids.New(ids.Pending)
-		p := pendingP{Name: name, Args: args, Agent: "claude", Task: g.task, Chain: []string{"human:boxadmin", "agent:claude"}, TaintEpochs: map[string]int64{}}
-		if _, err := g.s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, ask_reason)
-			VALUES(?,?,?,?,?,?,?,'pending','k',?,?,'ask','spend')`, id, g.task, "claude", string(canonJSON(p)), string(canonJSON(bound)), sha("h"+id), "n"+id, // h: 64 hex, as an INTENT carries it (#342)
-			time.Now().Add(time.Hour).UnixMilli(), time.Now().UnixMilli()); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
+	row := func(name string, args, bound map[string]any) string { return g.storeP(t, name, args, bound) }
 	calls := func(call string) (n int) {
 		for _, c := range g.calls {
 			if c["call"] == call {

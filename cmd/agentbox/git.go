@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,10 +14,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"agentbox/internal/approval"
 	"agentbox/internal/dial"
 	"agentbox/internal/git"
 	"agentbox/internal/ops"
@@ -198,8 +202,10 @@ func cmdApprove(args []string) error {
 	return err
 }
 
-// showPending prints one pending P for a human (§5.4 CLI rendering): bound and structural fields first, one line each,
-// then the agent's text under "untrusted text", quoted with every non-ASCII and control byte escaped.
+// showPending prints one pending P for a human (§5.4 CLI rendering). It refuses a reply whose p doesn't hash to its h
+// or is no P, and a text that isn't the one P hashes (#347). Then the fields of the op's template, one line each, and
+// the agent's text under "untrusted text", quoted with every non-ASCII and control byte escaped.
+// shortcut: these lines are the box's own until the laptop CLI renders P with internal/render (#352).
 func showPending(id string) error {
 	line, err := adminLine(map[string]any{"op": "pending.get", "id": id}, "pending get")
 	if err != nil {
@@ -207,53 +213,91 @@ func showPending(id string) error {
 		return err
 	}
 	var rep struct {
-		Pending struct {
-			ID, Task, Agent, State, Signer, Reason, H string
-			Op                                        struct {
-				Name string         `json:"name"`
-				Args map[string]any `json:"args"`
-			} `json:"op"`
-			Bound     git.Bound       `json:"bound"`
-			Result    json.RawMessage `json:"result"`
-			ExpiresAt int64           `json:"expiresAt"`
-		} `json:"pending"`
+		ID, State, H, P, Reason, Next string
+		Plaintext                     map[string]string
 	}
 	if err := json.Unmarshal(line, &rep); err != nil {
 		return err
 	}
-	p, b := rep.Pending, rep.Pending.Bound
-	q := strconv.QuoteToASCII
-	fmt.Printf("pending %s: %s, state %s, expires %s\n", q(p.ID), q(p.Op.Name), q(p.State), time.UnixMilli(p.ExpiresAt).UTC().Format(time.RFC3339))
-	fmt.Printf("task %s, agent %s\n", q(p.Task), q(p.Agent))
-	if b.URL != "" {
-		fmt.Printf("remote %s: %s (%s, node %s)\n", q(b.Remote), q(b.URL), q(b.Visibility), q(b.NodeID))
+	if approval.HashHex([]byte(rep.P)) != rep.H {
+		return errors.New("pending get: the reply's p does not hash to its h, so it is not the P rootd stored: refusing it")
 	}
-	if b.Visibility != "" && b.Visibility != "private" {
-		fmt.Printf("DELIVERS TO A %s REMOTE\n", strings.ToUpper(b.Visibility))
+	p, err := approval.ParseP([]byte(rep.P))
+	if err != nil {
+		return fmt.Errorf("pending get: the reply's p is not a P: %v", err)
 	}
-	for _, kv := range [][2]string{{"project", b.Project}, {"ref", b.Ref}, {"oid", b.OID}, {"base", b.Base}, {"source", b.SrcOID}, {"main now", b.DstOID}} {
-		if kv[1] != "" {
-			fmt.Printf("%s %s\n", kv[0], q(kv[1]))
+	o, _ := ops.Lookup(p.Name)
+	// each text, checked against P: a hash-class one from plaintext, a keep-class free-text arg from P itself
+	texts, hashed := map[string]string{}, map[string]bool{}
+	for _, f := range append(slices.Clone(o.FreeText), textFields(o)...) {
+		v, ok := p.Args[f]
+		if !ok {
+			v = p.Bound[f]
+		}
+		switch x := v.(type) {
+		case string:
+			texts[f] = x
+		case approval.Hashed:
+			hashed[f] = true
+			t, ok := rep.Plaintext[f]
+			sum := sha256.Sum256([]byte(t))
+			if ok && (hex.EncodeToString(sum[:]) != x.SHA256 || int64(len(t)) != x.Len) {
+				return fmt.Errorf("pending get: the reply's %s is not the text P hashes: refusing it", f)
+			}
+			if ok {
+				texts[f] = t
+			}
 		}
 	}
-	if b.Number != 0 {
-		fmt.Printf("number %d\n", b.Number)
+	for k := range rep.Plaintext {
+		if !hashed[k] {
+			return fmt.Errorf("pending get: the reply carries a %q text P doesn't hash: refusing it", k)
+		}
 	}
-	if p.Signer != "" || p.Reason != "" {
-		fmt.Printf("signer %s, reason %s\n", q(p.Signer), q(p.Reason))
+	q := strconv.QuoteToASCII
+	fmt.Printf("pending %s: %s, state %s, expires %s\n", q(rep.ID), q(p.Name), q(rep.State), time.UnixMilli(p.ExpiresAt).UTC().Format(time.RFC3339))
+	if p.Task != "" {
+		fmt.Printf("task %s, agent %s, chain %s\n", q(p.Task), q(p.Agent), q(strings.Join(p.Chain, " ")))
+	} else {
+		fmt.Printf("requested by %s, agent %s\n", q(p.Chain[0]), q(p.Agent))
 	}
-	if len(p.Result) > 0 && string(p.Result) != "null" {
-		fmt.Printf("result %s\n", printable(string(p.Result)))
+	if v, _ := p.Bound["visibility"].(string); v != "" && v != "private" {
+		fmt.Printf("DELIVERS TO A %s REMOTE\n", strings.ToUpper(v))
+	}
+	for _, f := range o.Fields {
+		label, v := f.Name, p.Args[f.Name]
+		if f.From == ops.FromBound {
+			label, v = "bound "+f.Name, p.Bound[f.Name]
+		}
+		switch x := v.(type) {
+		case string:
+			fmt.Printf("%s: %s\n", label, q(x))
+		case json.Number, bool:
+			fmt.Printf("%s: %v\n", label, x)
+		}
+	}
+	if rep.Reason != "" || rep.Next != "" {
+		fmt.Printf("reason %s, next %s\n", q(rep.Reason), q(rep.Next))
 	}
 	fmt.Println("untrusted text:")
-	o, _ := ops.Lookup(p.Op.Name)
-	for _, k := range o.FreeText {
-		v, ok := p.Op.Args[k].(string)
-		if !ok {
-			continue
+	for _, f := range append(slices.Clone(o.FreeText), textFields(o)...) {
+		if t, ok := texts[f]; ok {
+			fmt.Printf("  %s (%d bytes, %d code points): %s\n", f, len(t), len([]rune(t)), q(t))
+		} else if x, ok := p.Args[f].(approval.Hashed); ok {
+			fmt.Printf("  %s (%d bytes): gone; P keeps only its SHA-256 %s\n", f, x.Len, x.SHA256)
 		}
-		fmt.Printf("  %s (%d bytes, %d code points): %s\n", k, len(v), len([]rune(v)), q(v))
 	}
-	fmt.Printf("H %s\n", q(p.H))
+	fmt.Printf("H %s\n", q(rep.H))
 	return nil
+}
+
+// textFields are the names of op's template fields of kind text: P holds each as {sha256, len}, its text in plaintext.
+func textFields(o ops.Op) []string {
+	var out []string
+	for _, f := range o.Fields {
+		if f.Kind == ops.KindText {
+			out = append(out, f.Name)
+		}
+	}
+	return out
 }

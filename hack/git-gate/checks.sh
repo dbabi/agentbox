@@ -71,6 +71,48 @@ print(row, got)
 sys.exit(not (row and len(got) == 1 and len(row[0]) == 64 and got[0].get("h") == row[0] and got[0].get("bound") == json.loads(row[1])))
 PY
 }
+# pget ID: the raw reply line of pending.get for ID on rootd-admin.sock, as root, an admin peer (#347)
+pget() { python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(30); s.connect("/run/agentbox-rootd/rootd-admin.sock")
+s.sendall(b"{\"op\":\"pending.get\",\"id\":\"" + sys.argv[1].encode() + b"\"}\n"); b = b""
+while not b.endswith(b"\n"):
+    c = s.recv(65536)
+    if not c: break
+    b += c
+sys.stdout.buffer.write(b)' "$1"; }
+# pcheck FILE TASK VERSION TEXT: FILE is the pending.get reply of a waiting ask of TASK: p hashes to h and holds exactly
+# P's keys, the task's trace and chain from rootd.db, floorVersion VERSION and an auditHead that names a record on disk;
+# TEXT is in plaintext and not in P (#347)
+pcheck() { python3 - "$@" $DB $A <<'PY'
+import hashlib, json, sqlite3, sys
+f, task, version, text, db, a = sys.argv[1:]
+r = json.loads(open(f, "rb").read())
+p = r["p"]
+P = json.loads(p)
+trace, chain = sqlite3.connect("file:" + db + "?mode=ro", uri=True).execute("select trace, chain from task_registry where task=?", (task,)).fetchone()
+h = P["auditHead"]
+named = False
+for l in open("%s/seg-%06d.jsonl" % (a, h["segment"]), "rb"):
+    try:
+        named = named or json.loads(l)["seq"] == h["seq"] and hashlib.sha256(l.rstrip(b"\n")).hexdigest() == h["hash"]
+    except (ValueError, KeyError, TypeError):
+        pass  # torn bytes
+keys = ["agent", "args", "auditHead", "bound", "chain", "expiresAt", "floorVersion", "name", "nonce", "policyDigest", "quotes",
+        "taintEpochs", "task", "trace", "updatePolicyDigest"]
+checks = {"reply keys": sorted(r) == sorted(["ok", "id", "state", "h", "p", "plaintext", "registryDigest", "related", "reason", "next"]),
+          "pending": r["state"] == "pending", "sha256(p) == h": hashlib.sha256(p.encode()).hexdigest() == r["h"], "P's keys": sorted(P) == keys,
+          "task": P["task"] == task, "trace": P["trace"] == trace, "chain": P["chain"] == json.loads(chain),
+          "floorVersion": P["floorVersion"] == version, "auditHead": named, "plaintext": any(text in t for t in r["plaintext"].values()),
+          "no text in P": text not in p}
+print(checks)
+sys.exit(not all(checks.values()))
+PY
+}
+# nocol TEXT: no column of any pending row holds TEXT (#347)
+nocol() { python3 -c 'import sqlite3, sys
+c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+hits = [r[0] for r in c.execute("select * from pending") if any(sys.argv[2] in str(v) for v in r)]
+print(hits); sys.exit(1 if hits else 0)' $DB "$1"; }
 journalctl --rotate >/dev/null 2>&1 || :
 
 case ${1:-} in
@@ -213,6 +255,44 @@ check "#19: rootd resolved GitHub for agentbox-git (git_dst4 has its answers), a
 check "#19 control: the task's probe, run where a route to github.com:443 exists (agentbox-git's, which this gate sends to the stub), gets GitHub's HTTP status" '
   r=$(systemd-run -q --wait --pipe --collect -p User=agentbox-git curl -ksS -o /dev/null -w "%{http_code} %{http_connect}" --max-time 20 \
     --resolve github.com:443:$GH_WEB "https://github.com/acme/app.git/info/refs?service=git-upload-pack"); echo "$r"; [ "$r" = "401 000" ] && [ "$(drops)" = 0 ]'
+
+# --- #347: P's own bytes through pending.get, kept across a restart; the agent's text goes with the row's open states ---
+# each text is made in the task, so no prompt, audit record or journal line can hold it before the ask
+script t11 <<'S'
+r=$(head -c 12 /dev/urandom | base64 | tr -dc A-Za-z0-9)
+b="A pull request for #347 $r, with <, > and & in it."
+printf '%s' "$b" > /workspace/p347.body
+op gh.pr.create "{\"remote\":\"gg-origin\",\"head\":\"refs/heads/agent/gg/clean\",\"base\":\"p347\",\"title\":\"P347\",\"body\":\"$b\"}" op-p347
+S
+rm -f $WG/op-p347 $WG/p347.body
+T11=$(new gg < $G/t11)
+check "#347: a clean task's gh.pr.create waits for a human" '[ -n "$T11" ] && wait_end $T11 60 && [ "$(code $WG/op-p347)" = NEEDS_SIGNATURE ]'
+P11=$(pnd $WG/op-p347) B11=$(cat $WG/p347.body 2>/dev/null) V=$($B version)
+check "#347: its raw pending.get: p hashes to h and holds exactly P's keys, the task's trace and chain, the release floorVersion and an auditHead that names a record on disk; the body is only in plaintext" '
+  [ -n "$P11" ] && [ -n "$B11" ] && [ -n "$V" ] && pget $P11 > $G/get-347 && cat $G/get-347 && pcheck $G/get-347 $T11 "$V" "$B11"'
+check "#347: a rootd restart keeps the row's p and h" '
+  systemctl restart agentbox-rootd.service && pget $P11 > $G/get-347b &&
+  python3 -c "import json, sys; a, b = (json.load(open(f)) for f in sys.argv[1:]); sys.exit(not (a[\"p\"] == b[\"p\"] and a[\"h\"] == b[\"h\"] and b[\"state\"] == \"pending\"))" $G/get-347 $G/get-347b'
+check "#347: approved, the pull request opens; then its body is in no pending column, audit record or journal line" '
+  $B pending approve --id $P11 | grep -q "\"state\":\"executed\"" && stub state | grep -q "agentbox-op:$P11" &&
+  nocol "$B11" && ! grep -rqsF "$B11" $A && ! journalctl -b --no-pager | grep -qF "$B11"'
+script t12 <<'S'
+r=$(head -c 12 /dev/urandom | base64 | tr -dc A-Za-z0-9)
+b="A comment for #347 $r, with <, > and & in it."
+printf '%s' "$b" > /workspace/c347.body
+op gh.pr.comment "{\"remote\":\"gg-origin\",\"number\":1,\"body\":\"$b\"}" op-c347
+i=0; while [ ! -e /workspace/go347 ] && [ $i -lt 450 ]; do i=$((i+1)); sleep 0.2; done
+S
+rm -f $WG/go347 $WG/op-c347 $WG/c347.body
+T12=$(new gg < $G/t12)
+i=0; until grep -qs pnd_ $WG/op-c347; do i=$((i+1)); [ $i -lt 300 ] || break; sleep 0.2; done
+P12=$(pnd $WG/op-c347) B12=$(cat $WG/c347.body 2>/dev/null)
+check "#347: a stopped task leaves its waiting comment denied, TASK_ENDED, with no plaintext; its body is in no pending column" '
+  [ -n "$P12" ] && [ -n "$B12" ] && [ "$(sq $DB "select plaintext is not null from pending where id=?" $P12)" = 1 ] &&
+  $B task stop --task $T12 >/dev/null && wait_end $T12 60 && [ "$(pstate $P12)" = denied ] &&
+  [ "$(sq $DB "select reason from pending where id=?" $P12)" = TASK_ENDED ] && [ "$(sq $DB "select plaintext is null from pending where id=?" $P12)" = 1 ] &&
+  nocol "$B12"'
+touch $WG/go347
 
 # --- #289: the canary T1 left in gg's workspace is no credential to the workspace scan; a real-shaped key is ---
 # lastscan AGENT: rootd's log line of the agent's last credential scan

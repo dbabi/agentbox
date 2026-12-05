@@ -68,6 +68,11 @@ type Config struct {
 	Git       GitCall // svc-git.sock; nil: gitCall
 	Policy    string  // control/policy/custom.cedar unless a test sets it
 
+	// P's floorVersion and updatePolicyDigest (§5.2, #347): the release version (main.version), and
+	// control/update-policy (UpdatePolicyPath) unless a test sets it
+	Version      string
+	UpdatePolicy string
+
 	// Publish sends one alert, with its Click URL or none (ntfy.Alert). Run puts an outbox in rootd.db in front of it
 	// and sets Alert and AlertClick to queue there; with no Publish there is no outbox, and Alert is the caller's (tests).
 	Publish    func(title, msg, click string) error
@@ -117,7 +122,8 @@ func OpenDB(path string) (*sql.DB, error) {
 		}
 	}
 	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, // #344
-		{"pending", "kind", "TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run'))"}, {"pending", "ask_reason", "TEXT"}, {"pending", "next", "TEXT"}} { // #23
+		{"pending", "kind", "TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run'))"}, {"pending", "ask_reason", "TEXT"}, {"pending", "next", "TEXT"}, // #23
+		{"pending", "plaintext", pendingPlaintext}, {"pending", "human", "TEXT"}} { // #347
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err
@@ -946,4 +952,12 @@ func (s *server) taskAdmin(r request, p peer) reply {
 	return reply(rep)
 }
 
-func encode(r reply) []byte { b, _ := json.Marshal(r); return append(b, '\n') }
+// encode is a reply line. HTML stays unescaped: json.Marshal writes each '<', '>' and '&' as 6 bytes, so agent text in a
+// pending.get could pass the laptop's 4 MiB line limit (#347).
+func encode(r reply) []byte {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	e.Encode(r) // with its newline
+	return b.Bytes()
+}
