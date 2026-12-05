@@ -121,7 +121,7 @@ func retireRows(name string) func(*sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM remotes WHERE owner=?`, name); err != nil {
 			return err
 		}
-		return endAsks(tx, "denied", "TASK_ENDED", `agent=? AND state IN ('pending','approved')`, name)
+		return settle(tx, final{state: "denied", reason: ops.TaskEnded.String()}, `agent=:agent AND state IN ('pending','approved')`, sql.Named("agent", name))
 	}
 }
 

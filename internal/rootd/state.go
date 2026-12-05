@@ -4,12 +4,30 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"os"
+	"strings"
 	"time"
 
+	"agentbox/internal/approval"
 	"agentbox/internal/audit"
 	"agentbox/internal/ops"
 )
+
+// pendingMoves is the one move table of a pending row (§5.2), which rootd.db enforces: a row starts pending (kind ask
+// or free) or executing (kind run, #351) and moves only as listed; any other insert or move aborts its statement.
+// OpenDB makes it after the columns it reads exist.
+const pendingMoves = `
+CREATE TRIGGER IF NOT EXISTS pending_start BEFORE INSERT ON pending WHEN NOT (NEW.state = 'pending' AND NEW.kind IN ('ask','free') OR
+                     NEW.state = 'executing' AND NEW.kind = 'run')
+                     BEGIN SELECT RAISE(ABORT, 'a pending row starts pending, or executing as a run row'); END;
+CREATE TRIGGER IF NOT EXISTS pending_move BEFORE UPDATE OF state ON pending WHEN NEW.state IS NOT OLD.state AND OLD.state || '>' || NEW.state NOT IN
+                     ('pending>approved', 'pending>denied', 'pending>expired', 'approved>executing', 'approved>denied', 'approved>expired',
+                     'approved>refused', 'executing>executed', 'executing>failed', 'executing>refused', 'executing>indeterminate',
+                     'indeterminate>executed', 'indeterminate>failed')
+                     BEGIN SELECT RAISE(ABORT, 'a pending row has no such move'); END;
+`
 
 // pendingRow is one row as the admin CLI sees it.
 type pendingRow struct {
@@ -43,6 +61,31 @@ func scanPending(sc interface{ Scan(...any) error }, more ...any) (pendingRow, e
 	return p, err
 }
 
+// final is a final move of a pending row (§5.2): its state, and its reason, result and next (the row that took its
+// place), each kept as the row has it when empty.
+type final struct {
+	state, reason, next string
+	result              map[string]any
+}
+
+// settle makes every final move (§5.2): the rows that match where, in q (the caller's BEGIN IMMEDIATE, or rootd.db for
+// this one statement), take f's state, reason, result and next in one statement, which also ends their plaintext
+// (§5.2 Plaintext lifetime). where's parameters are named, in args. The move table refuses a move it doesn't list.
+func settle(q querier, f final, where string, args ...any) error {
+	if openState(f.state) {
+		return fmt.Errorf("%s is not a final state", f.state)
+	}
+	rs, res := outcome(f.reason, f.result)
+	var next any
+	if f.next != "" {
+		next = f.next
+	}
+	_, err := q.Exec(`UPDATE pending SET state=:state, reason=coalesce(:reason, reason), result=coalesce(:result, result), next=coalesce(:next, next),
+		plaintext=NULL WHERE `+where, append([]any{sql.Named("state", f.state), sql.Named("reason", rs), sql.Named("result", res), sql.Named("next", next)},
+		args...)...)
+	return err
+}
+
 // pendingAdmin answers pending.list, pending.get, pending.approve and pending.deny on rootd-admin.sock. signer is the
 // admin peer, who may deny; only a signature approves (#24).
 func (s *server) pendingAdmin(r request, signer string) reply {
@@ -50,7 +93,7 @@ func (s *server) pendingAdmin(r request, signer string) reply {
 	case "pending.list":
 		// the open asks by the one count, which counts no stale row (#349), and the indeterminate ones op.resolve settles
 		rows, err := s.db.Query(`SELECT `+pendingCols+` FROM pending WHERE (`+openSQL+`) OR state='indeterminate' ORDER BY created_at`,
-			openArgs(time.Now().UnixMilli())...)
+			openArgs(s.clock().UnixMilli())...)
 		if err != nil {
 			return reply{"ok": false, "error": err.Error()}
 		}
@@ -80,7 +123,7 @@ func (s *server) pendingAdmin(r request, signer string) reply {
 		if n, _ := res.RowsAffected(); n != 1 {
 			return reply{"ok": false, "error": "no open ask " + r.ID}
 		}
-		if err := endAsks(tx, "denied", "ASK_DENIED", `id=?`, r.ID); err != nil {
+		if err := settle(tx, final{state: "denied", reason: ops.AskDenied.String()}, `id=:id`, sql.Named("id", r.ID)); err != nil {
 			return reply{"ok": false, "error": err.Error()}
 		}
 		if err := tx.Commit(); err != nil {
@@ -94,89 +137,210 @@ func (s *server) pendingAdmin(r request, signer string) reply {
 	return fail("bad_request")
 }
 
-// approve is the approval transaction (§5.2) for sig, an SSH signature by signer over h that pendingApprove verified:
-// the nonce used once, pending to approved only at that h and while unexpired, with the signer and the signature. The
-// reply comes at commit; the execution runs after it (executeLater). A row left approved by a rootd crash executes on
-// the next approve, within the 15 min window. For an executing row, then settles it by inspection once the caller has
-// let the approver lock go.
-// shortcut: today's transaction with the h predicate, until #350's approval transaction and claim.
-func (s *server) approve(id, h, signer, sig string) (rep reply, then func() reply) {
-	now := time.Now().UnixMilli()
+// approvalRow is one row an approval moves (§5.2): its id, the h it must still hold, and its P's nonce and expiresAt.
+type approvalRow struct {
+	id, h, nonce string
+	expiresAt    int64
+}
+
+// rowsFor is the rows an approval of id over h moves, read in q: the row alone (#358 adds a batch's members, each at
+// the h its batch P lists). A row that holds no P is an error.
+func rowsFor(q rowQuerier, id, h string) ([]approvalRow, error) {
+	r := approvalRow{id: id, h: h}
+	var op string
+	if err := q.QueryRow(`SELECT op FROM pending WHERE id=?`, id).Scan(&op); err != nil {
+		return nil, err
+	}
+	p, err := approval.ParseP([]byte(op))
+	if err != nil {
+		return nil, err
+	}
+	r.nonce, r.expiresAt = p.Nonce, p.ExpiresAt
+	return []approvalRow{r}, nil
+}
+
+// signerLive reports whether signer may still approve and run what it approved (§5.3 Revocation): <name>:ssh while that
+// approver is unrevoked. A passkey signer (<name>:pk:…) is never live until #25 adds its credential lookup.
+func signerLive(q rowQuerier, signer string) (bool, error) {
+	name, ok := strings.CutSuffix(signer, ":ssh")
+	if !ok || !reApprover.MatchString(name) {
+		return false, nil
+	}
+	var n int
+	err := q.QueryRow(`SELECT count(*) FROM approvers WHERE name=? AND revoked_at IS NULL`, name).Scan(&n)
+	return n == 1, err
+}
+
+// approve is the approval transaction (§5.2) for sig, the signature by signer over h that the caller verified, as
+// pending.sig keeps it. Asks past their window end expired first. Go checks each row's P.expiresAt, then one BEGIN
+// IMMEDIATE checks that the signer is live, uses each row's nonce once and moves it from pending to approved, only at
+// its h and while unexpired, with the signer, the signature and approved_at :now_ms. Every row of rowsFor commits, or
+// none does: approval_stale (a row in any other state included), or refused for a signer no longer live. Only a
+// returned row authorizes execution. The reply comes at commit; the runner then claims the row (executeLater).
+func (s *server) approve(id, h, signer, sig string) reply {
+	now := s.clock().UnixMilli()
+	s.expireAt(now) // an ask or approval past its window ends expired here too, not only on the timer (§5.4 Expiry)
 	tx, err := s.db.Begin()
 	if err != nil {
-		return reply{"ok": false, "error": err.Error()}, nil
+		return reply{"ok": false, "error": err.Error()}
 	}
 	defer tx.Rollback()
-	// an ask or approval past its window ends expired here too, not only at the task's next ask (§5.4 Expiry)
-	if err := expireAsks(tx, "", now); err != nil {
-		return reply{"ok": false, "error": err.Error()}, nil
-	}
-	var state, nonce string
-	if err := tx.QueryRow(`SELECT state, nonce FROM pending WHERE id=?`, id).Scan(&state, &nonce); err != nil {
-		return fail("not_found"), nil
-	}
-	if state == "expired" {
-		if err := tx.Commit(); err != nil {
-			return reply{"ok": false, "error": err.Error()}, nil
-		}
-		return reply{"ok": false, "id": id, "state": state, "reason": "approval_stale", "error": "approval_stale: the ask or its approval expired"}, nil
-	}
-	if state == "pending" {
-		if _, err := tx.Exec(`INSERT INTO used_nonces(nonce, used_at) VALUES(?,?)`, nonce, now); err != nil {
-			return reply{"ok": false, "reason": "approval_stale", "error": "approval_stale: its nonce is used"}, nil
-		}
-		res, err := tx.Exec(`UPDATE pending SET state='approved', signer=?, sig=?, approved_at=? WHERE id=? AND h=? AND state='pending' AND expires_at > ?`,
-			signer, sigJSON(sig), now, id, h, now)
-		if err != nil {
-			return reply{"ok": false, "error": err.Error()}, nil
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return reply{"ok": false, "reason": "approval_stale", "error": "approval_stale: the ask expired or is no longer pending"}, nil
-		}
-	} else if state == "executing" {
-		// an effect whose outcome nothing recorded (agentbox-git was down, or rootd lost its reply): settle it by
-		// inspection, never by running it again, unless this process is running it right now
+	// stale rolls the transaction back, so no nonce is used, then names the state the row is in
+	stale := func(why string) reply {
 		tx.Rollback()
-		return nil, func() reply { return s.reconcileRow(id) }
-	} else if state != "approved" {
-		return reply{"ok": false, "id": id, "state": state, "reason": "approval_stale", "error": "approval_stale: the op is " + state}, nil
+		var st string
+		s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st)
+		if st != "pending" {
+			why = "the op is " + st
+		}
+		return reply{"ok": false, "id": id, "state": st, "reason": "approval_stale", "error": "approval_stale: " + why}
+	}
+	rows, err := rowsFor(tx, id, h)
+	if err != nil {
+		return fail("not_found")
+	}
+	for _, r := range rows {
+		if r.expiresAt <= now { // Go's check of P's own expiresAt; the UPDATE's predicate is the second
+			return stale("the ask expired")
+		}
+	}
+	live, err := signerLive(tx, signer)
+	if err != nil {
+		return reply{"ok": false, "error": err.Error()}
+	}
+	if !live {
+		return fail("refused")
+	}
+	for _, r := range rows {
+		var used int
+		if err := tx.QueryRow(`SELECT count(*) FROM used_nonces WHERE nonce=?`, r.nonce).Scan(&used); err != nil {
+			return reply{"ok": false, "error": err.Error()}
+		}
+		if used != 0 {
+			return stale("its nonce is used")
+		}
+		if _, err := tx.Exec(`INSERT INTO used_nonces(nonce, used_at) VALUES(:nonce, :now_ms)`, sql.Named("nonce", r.nonce), sql.Named("now_ms", now)); err != nil {
+			return reply{"ok": false, "error": err.Error()}
+		}
+		var got string
+		err := tx.QueryRow(`UPDATE pending SET state='approved', signer=:signer, sig=:sig, approved_at=:now_ms
+			WHERE id=:id AND h=:h AND state='pending' AND expires_at > :now_ms RETURNING id`, sql.Named("signer", signer), sql.Named("sig", sig),
+			sql.Named("now_ms", now), sql.Named("id", r.id), sql.Named("h", r.h)).Scan(&got)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return stale("the ask is not pending at that H")
+		case err != nil:
+			return reply{"ok": false, "error": err.Error()} // a failed UPDATE (a full disk) approves nothing
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return reply{"ok": false, "error": err.Error()}, nil
+		return reply{"ok": false, "error": err.Error()}
 	}
 	log.Printf("pending %s: approved by %s", id, signer)
 	s.executeLater(id)
-	return reply{"ok": true, "state": "approved"}, nil
+	return reply{"ok": true, "state": "approved"}
 }
 
-// execute runs an approved row (§5.2 execute): claim it, re-check the task and then, through the op's executor, what
-// it was bound to; INTENT, the executor's effect, RESULT.
+// claimHold is AGENTBOX_TEST_CLAIM_HOLD: while its file exists, the runner waits before each claim (test VMs only).
+func (s *server) claimHold(id string) {
+	for logged := false; s.cfg.ClaimHold != ""; time.Sleep(100 * time.Millisecond) {
+		if _, err := os.Stat(s.cfg.ClaimHold); err != nil {
+			return
+		}
+		if !logged {
+			log.Printf("pending %s: the runner holds before its claim (AGENTBOX_TEST_CLAIM_HOLD)", id)
+			logged = true
+		}
+	}
+}
+
+// claim is the execution claim (§5.2), one BEGIN IMMEDIATE: Go loads the row's P, then checks P.expiresAt, the 15 min
+// window since approved_at and a live signer, and the row moves from approved to executing, the SQL predicate a second
+// check of the window. A P that doesn't load (it doesn't parse, hash to h or match its texts) ends the row refused
+// EFFECT_FAILED; a passed window ends it expired STALE:approval_expired; a signer no longer live ends it refused
+// STALE:signer_revoked. A row no longer approved (denied since, or claimed already) stays as it is. It returns the
+// claimed row and its P, or the reply.
+func (s *server) claim(id string) (pendingRow, pendingP, reply) {
+	now := s.clock().UnixMilli()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return pendingRow{}, pendingP{}, reply{"ok": false, "id": id, "error": err.Error()}
+	}
+	defer tx.Rollback()
+	var plaintext sql.NullString
+	var approvedAt sql.NullInt64
+	row, err := scanPending(tx.QueryRow(`SELECT `+pendingCols+`, plaintext, approved_at FROM pending WHERE id=?`, id), &plaintext, &approvedAt)
+	if err != nil {
+		return row, pendingP{}, reply{"ok": false, "id": id, "error": err.Error()}
+	}
+	if row.State != "approved" {
+		log.Printf("pending %s: the op is %s, so nothing claims it", id, row.State)
+		return row, pendingP{}, reply{"ok": false, "id": id, "state": row.State, "error": "the op is " + row.State + ", so nothing claims it"}
+	}
+	p, perr := loadP(string(row.Op), row.H, plaintext, true)
+	live, err := signerLive(tx, row.Signer)
+	if err != nil {
+		return row, p, reply{"ok": false, "id": id, "state": row.State, "error": err.Error()}
+	}
+	end := func(state string, d ops.Denial, why string) reply {
+		reason := d.Code
+		if d.What != "" {
+			reason += ":" + d.What
+		}
+		if err := settle(tx, final{state: state, reason: reason}, `id=:id AND state='approved'`, sql.Named("id", id)); err != nil {
+			return reply{"ok": false, "id": id, "state": row.State, "error": err.Error()}
+		}
+		if err := tx.Commit(); err != nil {
+			return reply{"ok": false, "id": id, "state": row.State, "error": err.Error()}
+		}
+		log.Printf("pending %s: %s %s at the claim: %s", id, state, reason, why)
+		return reply{"ok": false, "id": id, "state": state, "reason": reason, "error": why}
+	}
+	slots := ops.Slots{Op: p.Name, By: "floor"}
+	switch {
+	case perr != nil:
+		return row, p, end("refused", floor(ops.EffectFailed, "", p.Name), "the stored P does not hold: "+perr.Error())
+	case p.ExpiresAt <= now || !approvedAt.Valid || approvedAt.Int64 <= now-approvalTTL.Milliseconds():
+		return row, p, end("expired", ops.Deny(ops.Stale, "approval_expired", slots), "the ask or its approval is past its window")
+	case !live:
+		return row, p, end("refused", ops.Deny(ops.Stale, "signer_revoked", slots), "its signer "+row.Signer+" is no longer live")
+	}
+	var got string
+	if err := tx.QueryRow(`UPDATE pending SET state='executing' WHERE id=:id AND state='approved' AND approved_at > :now_ms - 900000 RETURNING id`,
+		sql.Named("id", id), sql.Named("now_ms", now)).Scan(&got); err != nil {
+		// no row only if the Go checks above and the predicate disagree; a failed UPDATE (a full disk) leaves it approved
+		return row, p, reply{"ok": false, "id": id, "state": row.State, "error": "the claim moved no row: " + err.Error()}
+	}
+	if err := tx.Commit(); err != nil {
+		return row, p, reply{"ok": false, "id": id, "state": row.State, "error": err.Error()}
+	}
+	row.State = "executing"
+	return row, p, nil
+}
+
+// execute runs an approved row (§5.2 execute), from the runner, after the approval's reply: the claim, then the
+// re-checks in order (the task, the policy set and the release, the executor's own, the taint epochs), INTENT, the
+// executor's effect, RESULT. A stopping rootd claims nothing: the row stays approved.
 func (s *server) execute(id string) reply {
 	// in flight from before the claim, so no reconcile settles the row while this runs it (#528)
 	if _, busy := s.inflight.LoadOrStore(id, true); busy {
 		return reply{"ok": false, "id": id, "state": "executing", "error": "running now"}
 	}
 	defer s.inflight.Delete(id)
-	now := time.Now().UnixMilli()
-	res, err := s.db.Exec(`UPDATE pending SET state='executing' WHERE id=? AND state='approved' AND approved_at > ?`, id, now-approvalTTL.Milliseconds())
-	if err != nil { // the row stays approved, so the next approve within its window runs it
-		return reply{"ok": false, "id": id, "error": err.Error()}
+	s.claimHold(id)
+	if s.stopping.Load() {
+		log.Printf("pending %s: rootd is stopping, so nothing claims it", id)
+		return reply{"ok": false, "id": id, "state": "approved", "error": "rootd is stopping: the op stays approved"}
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		s.expireAll() // an approved row the claim missed is past its window: it ends expired, with no plaintext
-		return reply{"ok": false, "id": id, "state": "expired", "error": "the approval is older than 15 min, or the op is not approved"}
-	}
-	// the one loader (#347): P as stored, hashing to H, and its texts as P hashes them, before any INTENT
-	row, p, err := s.loadRow(id)
-	if err != nil {
-		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the stored P does not hold: "+err.Error())
+	row, p, rep := s.claim(id)
+	if rep != nil {
+		return rep
 	}
 	ex := s.executor(p.Name)
 	if ex == nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "no executor runs "+p.Name+" in this release")
 	}
-	// the re-checks (§5.2): the task, then the executor's own. A human-started P has no task, and its INTENT is the
-	// admin's (#347).
+	// the task is live or ended completed; a human-started P has no task, and its INTENT is the admin's (#347)
 	origin := "admin"
 	if p.Task != "" {
 		if _, live, done, err := s.taskAgent(p.Task); err != nil || !live && !done {
@@ -184,8 +348,23 @@ func (s *server) execute(id string) reply {
 		}
 		origin = "gate"
 	}
+	if p.PolicyDigest != s.policyDigest() || p.FloorVersion != s.cfg.Version {
+		return s.refusal(id, ops.Deny(ops.Stale, "policy_changed", ops.Slots{Op: p.Name, By: "floor"}), "the policy set or the release changed since the op was bound")
+	}
+	defer s.headLock(p.Name, row.Bound)() // gh.pr.create: from its Recheck through its effect (§5.3)
 	if rep := ex.Recheck(s, id, p, row.Bound); rep != nil {
 		return rep
+	}
+	// an epoch that moved since the bind (#351 re-pends it); auditd's INTENT check is the backstop, and the only check
+	// of a human-started P's epochs
+	if p.Task != "" {
+		_, epochs, err := s.effectiveTaint(p.Task)
+		switch {
+		case err != nil:
+			return s.refusal(id, floor(ops.AuditUnavailable, "", p.Name), "taint.get: "+err.Error())
+		case taintMoved(p.TaintEpochs, epochs):
+			return s.refusal(id, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: p.Name, By: "floor"}), "a taint epoch moved since the op was bound")
+		}
 	}
 	// P's args as stored, and the row's h and bound, so the chain names what the human approved (§9 Records)
 	intent := map[string]any{"type": "INTENT", "opId": id, "name": p.Name, "origin": origin, "signer": row.Signer, "args": p.P.Args,
@@ -212,6 +391,30 @@ func (s *server) execute(id string) reply {
 		return s.inspect(id)
 	}
 	return s.ended(id, p, out)
+}
+
+// policyDigest is the digest of the policy set in force, as P binds it (fill).
+func (s *server) policyDigest() string {
+	if set := s.policy.Load(); set != nil {
+		return set.Digest()
+	}
+	return ""
+}
+
+// taintMoved reports whether the task's taint view moved since P bound it (§5.2 Taint fence): a subject P binds whose
+// epoch changed, or one that joined the effective set at an epoch other than 0, so tainted or cleared since.
+func taintMoved(bound, now map[string]int64) bool {
+	for sub, e := range bound {
+		if now[sub] != e {
+			return true
+		}
+	}
+	for sub, e := range now {
+		if _, ok := bound[sub]; !ok && e != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // ended records how an effect ended: executed with its outputs, or failed with its denial, whose detail (GitHub's and

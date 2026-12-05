@@ -385,15 +385,17 @@ func TestMatchKeyOutcomes(t *testing.T) {
 	g := newGitRig(t)
 	set := func(id, state, reason, result string) {
 		t.Helper()
-		if _, err := g.s.db.Exec(`UPDATE pending SET state=?, reason=nullif(?, ''), result=nullif(?, ''), plaintext=NULL WHERE id=?`, state, reason, result, id); err != nil {
+		moveTo(t, g.s.db, id, state)
+		if _, err := g.s.db.Exec(`UPDATE pending SET reason=nullif(?, ''), result=nullif(?, '') WHERE id=?`, reason, result, id); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// a second row of the same key, older than the first: the first rule any row of the key matches wins
+	// a second row of the same key, older than the first: the first rule any row of the key matches wins. It starts
+	// pending, as every ask row does, and set moves it
 	twin := func(id string) string {
 		t2 := ids.New(ids.Pending)
 		if _, err := g.s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind)
-			SELECT ?, task, agent, op, bound, ?, ?, 'refused', match_key, expires_at, created_at-1, kind FROM pending WHERE id=?`, t2, ids.New(ids.Pending), ids.New(ids.Pending), id); err != nil {
+			SELECT ?, task, agent, op, bound, ?, ?, 'pending', match_key, expires_at, created_at-1, kind FROM pending WHERE id=?`, t2, ids.New(ids.Pending), ids.New(ids.Pending), id); err != nil {
 			t.Fatal(err)
 		}
 		return t2
@@ -475,11 +477,13 @@ func TestAskExpiryEveryPath(t *testing.T) {
 	if d := g.comment(t, g.task, 3); d.AsksLeft == nil || *d.AsksLeft != 2 {
 		t.Fatalf("asksLeft beside two stale rows: %s", d.JSON())
 	}
-	// the timer moves them, with their reasons, and their text goes
-	g.s.db.Exec(`UPDATE pending SET state='pending' WHERE id=?`, p1.ID) // as if the ask above had not swept them
-	g.s.db.Exec(`UPDATE pending SET state='approved', reason=NULL WHERE id=?`, p2.ID)
+	// the timer moves them, with their reasons, and their text goes: two rows of another task, which no ask sweeps
+	t2 := g.startTaskID(t)
+	p3, p4 := g.comment(t, t2, 1), g.comment(t, t2, 2)
+	moveTo(t, g.s.db, p4.ID, "approved")
+	g.age(t, 16*time.Minute, `id IN (?,?)`, p3.ID, p4.ID)
 	g.s.expireAll()
-	for id, why := range map[string]string{p1.ID: "ASK_EXPIRED", p2.ID: "STALE:approval_expired"} {
+	for id, why := range map[string]string{p3.ID: "ASK_EXPIRED", p4.ID: "STALE:approval_expired"} {
 		var st, reason string
 		var pt *string
 		g.s.db.QueryRow(`SELECT state, coalesce(reason, ''), plaintext FROM pending WHERE id=?`, id).Scan(&st, &reason, &pt)
@@ -700,9 +704,10 @@ func TestAskStatus(t *testing.T) {
 		t.Fatalf("a new task's view: %+v", v)
 	}
 	a1, a2, a3 := g.comment(t, g.task, 1), g.comment(t, g.task, 2), g.comment(t, g.task, 3)
-	g.s.db.Exec(`UPDATE pending SET state='executed', plaintext=NULL, result=? WHERE id=?`,
-		`{"remote":"origin","id":99,"url":"https://github.com/acme/app/issues/7#c99"}`, a1.ID)
-	g.s.db.Exec(`UPDATE pending SET state='refused', plaintext=NULL, reason='STALE:taint_moved', next=? WHERE id=?`, a3.ID, a2.ID)
+	moveTo(t, g.s.db, a1.ID, "executed")
+	moveTo(t, g.s.db, a2.ID, "refused")
+	g.s.db.Exec(`UPDATE pending SET result=? WHERE id=?`, `{"remote":"origin","id":99,"url":"https://github.com/acme/app/issues/7#c99"}`, a1.ID)
+	g.s.db.Exec(`UPDATE pending SET reason='STALE:taint_moved', next=? WHERE id=?`, a3.ID, a2.ID)
 	v, _ = g.status(t, g.task, map[string]any{"id": a1.ID})
 	want := `{"id":"` + a1.ID + `","op":"gh.pr.comment","state":"executed","channel":"cli","expiresAt":` + fmt.Sprint(*a1.ExpiresAt) + `,"result":{"remote":"origin"}}`
 	if v.Asks != (ops.Asks{Max: 5, Used: 3, Open: 1, Left: 2}) || !slices.Equal(v.Open, []string{a3.ID}) || jsonOf(v.Ask) != want {
@@ -760,9 +765,11 @@ func TestAskStatus(t *testing.T) {
 	var bid string
 	g.s.db.QueryRow(`SELECT id FROM pending WHERE task=? AND json_extract(op, '$.name')='ask.batch'`, g.task).Scan(&bid)
 	for i, st := range []string{"executed", "refused"} {
+		m := ids.New(ids.Pending)
 		g.s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, reason, match_key, batch, batch_idx, expires_at, created_at, kind)
-			SELECT ?, task, agent, '{"name":"repo.push"}', '{}', ?, ?, ?, ?, '', id, ?, expires_at, created_at, 'ask' FROM pending WHERE id=?`,
-			ids.New(ids.Pending), ids.New(ids.Pending), ids.New(ids.Pending), st, []string{"", "BATCH_ABORTED"}[i], i, bid)
+			SELECT ?, task, agent, '{"name":"repo.push"}', '{}', ?, ?, 'pending', ?, '', id, ?, expires_at, created_at, 'ask' FROM pending WHERE id=?`,
+			m, ids.New(ids.Pending), ids.New(ids.Pending), []string{"", "BATCH_ABORTED"}[i], i, bid)
+		moveTo(t, g.s.db, m, st)
 	}
 	if v, _ = g.status(t, g.task, map[string]any{"id": bid}); v.Asks.OpenBatch != 1 || len(v.Ask.Members) != 2 || v.Ask.Members[1].Code != "BATCH_ABORTED" {
 		t.Fatalf("a batch's view: %+v %+v", v.Asks, v.Ask)

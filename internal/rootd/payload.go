@@ -43,7 +43,7 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 		log.Printf("%s task %s: %v", o.Name, task, err)
 		return denyBecause(floor(ops.Busy, "", o.Name), "floor.budgets", "budgets.toml does not parse: "+trunc(err.Error(), 900))
 	}
-	now := time.Now().UnixMilli()
+	now := s.clock().UnixMilli()
 	in := pInputs{op: o, args: b.args, bound: b.bound, agent: agent, task: task, trace: row.trace, chain: row.chain, epochs: epochs}
 	if err := s.fill(&in, now); err != nil {
 		log.Printf("%s task %s: no P: %v", o.Name, task, err)
@@ -111,7 +111,7 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 // only the laptop CLI approves it. execute then skips the task re-check and writes INTENT origin admin. The reply is
 // {ok, pending, h}.
 func (s *server) humanP(o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64) reply {
-	now := time.Now().UnixMilli()
+	now := s.clock().UnixMilli()
 	in := pInputs{op: o, args: args, bound: bound, agent: agent, chain: []string{"human:" + user}, epochs: epochs}
 	if err := s.fill(&in, now); err != nil {
 		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
@@ -438,7 +438,7 @@ func (s *server) pendingGet(id string) reply {
 		Scan(&op, &h, &state, &plaintext, &reason, &next, &task, &exp, &approved) != nil {
 		return fail("not_found")
 	}
-	shown, why := effState(state, reason.String, exp, approved, time.Now().UnixMilli())
+	shown, why := effState(state, reason.String, exp, approved, s.clock().UnixMilli())
 	rep := reply{"ok": true, "id": id, "state": shown, "h": h, "p": op, "plaintext": map[string]string{}, "registryDigest": ops.Digest(),
 		"related": false, "reason": why, "next": next.String}
 	b, err := approval.ParseBatchP([]byte(op))
@@ -508,16 +508,16 @@ func (s *server) upgradeRows() error {
 		return err
 	}
 	for _, o := range olds {
-		op := scrubLegacy(o.op)
-		q, args := `UPDATE pending SET op=? WHERE id=?`, []any{op, o.id}
-		if o.state == "pending" || o.state == "approved" {
-			q = `UPDATE pending SET op=?, state='expired', plaintext=NULL WHERE id=?`
-			log.Printf("pending %s: %s by an earlier release, with no P this release reads: expired", o.id, o.state)
-		} else if op == o.op {
-			continue
+		if op := scrubLegacy(o.op); op != o.op {
+			if _, err := tx.Exec(`UPDATE pending SET op=? WHERE id=?`, op, o.id); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.Exec(q, args...); err != nil {
-			return err
+		if o.state == "pending" || o.state == "approved" {
+			if err := settle(tx, final{state: "expired"}, `id=:id`, sql.Named("id", o.id)); err != nil {
+				return err
+			}
+			log.Printf("pending %s: %s by an earlier release, with no P this release reads: expired", o.id, o.state)
 		}
 	}
 	return tx.Commit()
@@ -592,23 +592,12 @@ func (s *server) notify(id, title, msg string) bool {
 	return true
 }
 
-// finish moves an executing or approved row to its final state, with its reason code and result, in one transaction;
-// endAsks clears its plaintext in the statement that moves it (§5.2 Plaintext lifetime). An empty reason or a nil
-// result keeps the row's own: recovery from auditd's RESULT knows only the status, and keep stored the rest before that
-// RESULT. A row that is final already keeps its outcome.
+// finish moves an executing or approved row to its final state, with its reason code and result, through settle, in
+// one statement that also clears its plaintext (§5.2 Plaintext lifetime). An empty reason or a nil result keeps the
+// row's own: recovery from auditd's RESULT knows only the status, and keep stored the rest before that RESULT. A row
+// that is final already keeps its outcome.
 func (s *server) finish(id, state, reason string, result map[string]any) {
-	_, res := outcome(reason, result)
-	const open = `id=? AND state IN ('executing','approved')`
-	tx, err := s.db.Begin()
-	if err == nil {
-		defer tx.Rollback()
-		if _, err = tx.Exec(`UPDATE pending SET result=coalesce(?, result) WHERE `+open, res, id); err == nil {
-			if err = endAsks(tx, state, reason, open, id); err == nil {
-				err = tx.Commit()
-			}
-		}
-	}
-	if err != nil {
+	if err := settle(s.db, final{state: state, reason: reason, result: result}, `id=:id AND state IN ('executing','approved')`, sql.Named("id", id)); err != nil {
 		log.Printf("pending %s: %s: %v", id, state, err)
 	}
 }
@@ -639,41 +628,32 @@ type querier interface {
 	Exec(query string, args ...any) (sql.Result, error)
 }
 
-// expireAsks ends the asks of task (of every task if "") that are past their window (§5.4 Expiry): pending at or
-// after expires_at, with ASK_EXPIRED, or approved and not executing approvalTTL after the approval, with
-// STALE:approval_expired (#349), as effState shows them before. q is the caller's BEGIN IMMEDIATE.
+// expireAsks ends the asks of task (of every task if "") that are past their window at now (§5.4 Expiry), through
+// settle: pending at or after expires_at, with ASK_EXPIRED, or approved and not executing approvalTTL after the
+// approval, with STALE:approval_expired (#349), as effState shows them before. q is the caller's BEGIN IMMEDIATE.
 func expireAsks(q querier, task string, now int64) error {
-	for _, e := range []struct {
-		where, reason string
-		at            int64
-	}{{`state='pending' AND expires_at <= ?`, ops.AskExpired.String(), now},
-		{`state='approved' AND approved_at <= ?`, ops.Stale.String() + ":approval_expired", now - approvalTTL.Milliseconds()}} {
-		where, args := e.where, []any{e.at}
+	for _, e := range []struct{ where, reason string }{{`state='pending' AND expires_at <= :now_ms`, ops.AskExpired.String()},
+		{`state='approved' AND approved_at <= :now_ms - 900000`, ops.Stale.String() + ":approval_expired"}} {
+		where, args := e.where, []any{sql.Named("now_ms", now)}
 		if task != "" {
-			where, args = where+` AND task=?`, append(args, task)
+			where, args = where+` AND task=:task`, append(args, sql.Named("task", task))
 		}
-		if err := endAsks(q, "expired", e.reason, where, args...); err != nil {
+		if err := settle(q, final{state: "expired", reason: e.reason}, where, args...); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// endAsks moves the rows that match where to state, with reason unless it is "", in q, the caller's BEGIN IMMEDIATE.
-// The same statement clears their plaintext (§5.2 Plaintext lifetime): P never changes, and a final row keeps no text,
-// which pending.plaintext's CHECK enforces too.
-func endAsks(q querier, state, reason, where string, args ...any) error {
-	rs, _ := outcome(reason, nil)
-	_, err := q.Exec(`UPDATE pending SET state=?, reason=coalesce(?, reason), plaintext=NULL WHERE `+where, append([]any{state, rs}, args...)...)
-	return err
-}
-
 // expireAll is expireAsks over the whole box, in its own transaction: at start and on a 30 s timer (expiryTick).
-func (s *server) expireAll() {
+func (s *server) expireAll() { s.expireAt(s.clock().UnixMilli()) }
+
+// expireAt is expireAll at now, the caller's instant.
+func (s *server) expireAt(now int64) {
 	tx, err := s.db.Begin()
 	if err == nil {
 		defer tx.Rollback()
-		if err = expireAsks(tx, "", time.Now().UnixMilli()); err == nil {
+		if err = expireAsks(tx, "", now); err == nil {
 			err = tx.Commit()
 		}
 	}

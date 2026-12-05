@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"agentbox/internal/approval"
@@ -557,7 +558,7 @@ func boundOf(op string, gb git.Bound) map[string]any {
 }
 
 // Recheck is execute's re-check of a git op (§5.2): the remotes row and GitHub's view of the repo, then the bound
-// commit (repo.push) or head ref (gh.pr.create).
+// commit (repo.push), head ref (gh.pr.create) or main (repo.merge).
 func (g gitOp) Recheck(s *server, id string, p pendingP, bound json.RawMessage) reply {
 	var b git.Bound
 	if json.Unmarshal(bound, &b) != nil {
@@ -580,6 +581,18 @@ func (g gitOp) Recheck(s *server, id string, p pendingP, bound json.RawMessage) 
 		}
 	}
 	switch p.Name {
+	case "repo.merge":
+		// main's tip now: a merge onto a moved main is refused before its INTENT, and the effect's compare-and-swap
+		// stays the backstop
+		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": p.Agent, "project": b.Project, "ref": "refs/heads/main"}, time.Minute)
+		switch {
+		case err != nil:
+			return s.refusal(id, ops.Deny(ops.BrokerUnavailable, "git", ops.Slots{Op: p.Name, By: "forwarder"}), "main check: "+err.Error())
+		case rep["exists"] != true:
+			return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", p.Name), "the repo is not there")
+		case str(rep, "tip") != b.DstOID:
+			return stale("ref_moved", "main moved since the merge was bound")
+		}
 	case "repo.push":
 		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": p.Agent, "project": b.Project, "oid": b.OID}, time.Minute)
 		if err != nil || rep["contains"] != true {
@@ -602,11 +615,16 @@ func (g gitOp) Recheck(s *server, id string, p pendingP, bound json.RawMessage) 
 }
 
 // Effect has agentbox-git run the effect, once: it refuses an id it already started. A lost or unsettled reply is
-// unknown: reconcile decides, now and after any restart, and never runs it again (§5.3, #316).
+// unknown: reconcile decides, now and after any restart, and never runs it again (§5.3, #316). A push holds its
+// (remote, ref) lock, so it never lands between a pull request's head check and its POST; a pull request GitHub opened
+// at another head than the signed OID raises an alert.
 func (g gitOp) Effect(s *server, id string, p pendingP, bound json.RawMessage) effectOut {
 	var b git.Bound
 	if json.Unmarshal(bound, &b) != nil {
 		return effectOut{d: floor(ops.EffectFailed, "", p.Name), err: errors.New("the stored bound inputs do not parse")}
+	}
+	if p.Name == "repo.push" {
+		defer s.refs.lock(refKey(b))()
 	}
 	rep, err := s.git(map[string]any{"call": "exec", "id": id, "name": p.Name, "agent": p.Agent, "task": p.Task, "args": p.args, "bound": b}, 15*time.Minute)
 	if err != nil {
@@ -619,7 +637,76 @@ func (g gitOp) Effect(s *server, id string, p pendingP, bound json.RawMessage) e
 		log.Printf("pending %s: exec: outcome unknown (%v): reconciling", id, trunc(fmt.Sprint(rep["detail"]), 1024))
 		return effectOut{unknown: true}
 	}
-	return gitEnd(p, rep)
+	out := gitEnd(p, rep)
+	if head := str(out.out, "headOid"); p.Name == "gh.pr.create" && out.d.Code == "" && head != b.OID {
+		s.prHeadAlert(id, p, b.OID, head)
+	}
+	return out
+}
+
+// refKey is a git op's (remote, ref): GitHub's node id of the repo, so two remotes rows for one repo share it, and the
+// ref (a push's, a pull request's head).
+func refKey(b git.Bound) string { return b.NodeID + " " + b.Ref }
+
+// headLock is gh.pr.create's (remote, ref) lock, which execute holds from the Recheck that reads the head through the
+// effect that opens the pull request (§5.3); every other op takes none. A bound that doesn't parse fails the Recheck.
+func (s *server) headLock(op string, bound json.RawMessage) (unlock func()) {
+	var b git.Bound
+	if op != "gh.pr.create" || json.Unmarshal(bound, &b) != nil {
+		return func() {}
+	}
+	return s.refs.lock(refKey(b))
+}
+
+// prHeadAlert is one ALERT and one ntfy alert for a pull request GitHub opened at a head other than the OID the human
+// signed: with every push of rootd's held off by the (remote, ref) lock, something outside rootd moved the ref.
+func (s *server) prHeadAlert(id string, p pendingP, signed, head string) {
+	if !git.ValidOID(head) {
+		head = "unknown" // GitHub named none
+	}
+	msg := fmt.Sprintf("pull request %s of task %s (agent %s) opened at head %s, not the signed %s", id, p.Task, p.Agent, head, signed)
+	log.Printf("ALERT %s", msg)
+	go s.audit(map[string]any{"type": "ALERT", "reason": "pr_head", "opId": id, "task": p.Task, "headOid": head, "boundOid": signed})
+	if s.cfg.Alert != nil {
+		if err := s.cfg.Alert("agentbox: pull request head", msg); err != nil {
+			log.Printf("alert not queued: %v", err)
+		}
+	}
+}
+
+// keyLocks is one lock per key, made at first use and dropped once nothing holds it or waits for it.
+type keyLocks struct {
+	mu sync.Mutex
+	m  map[string]*keyLock
+}
+
+type keyLock struct {
+	sync.Mutex
+	n int // its holder and waiters
+}
+
+// lock takes key's lock and returns its unlock.
+func (k *keyLocks) lock(key string) (unlock func()) {
+	k.mu.Lock()
+	if k.m == nil {
+		k.m = map[string]*keyLock{}
+	}
+	l := k.m[key]
+	if l == nil {
+		l = &keyLock{}
+		k.m[key] = l
+	}
+	l.n++
+	k.mu.Unlock()
+	l.Lock()
+	return func() {
+		l.Unlock()
+		k.mu.Lock()
+		if l.n--; l.n == 0 {
+			delete(k.m, key)
+		}
+		k.mu.Unlock()
+	}
 }
 
 // gitEnd is the outcome agentbox-git answered for an effect it ran (the exec's reply, or the outcome it kept for a
