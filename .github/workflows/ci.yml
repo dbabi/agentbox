@@ -71,14 +71,32 @@ jobs:
           go test -count=1 -v -run '^TestRustValidator$' ./internal/policy/ > rust.log 2>&1 || { cat rust.log; exit 1; }
           cat rust.log
           grep -q -- '--- PASS: TestRustValidator' rust.log
-  # the ruleset requires a check named test; this one passes only if every unit leg and the cedar job passed
+  # #352: the laptop CLI on macOS, with macOS's own ssh-keygen: go vet and a build of the module, then the laptop
+  # tests. The loop fails the step unless each one passed, so a skip, or a test renamed or gone, fails it too.
+  darwin:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: go vet ./... && go build -o "$RUNNER_TEMP/agentbox" ./cmd/agentbox
+      - name: go test the laptop CLI
+        run: |
+          go test -count=1 -v -run '^(TestLaptop[A-Za-z]+|FuzzPendingReply)$' ./cmd/agentbox/ > laptop.log 2>&1 || { cat laptop.log; exit 1; }
+          cat laptop.log
+          for t in TestLaptopApprove TestLaptopRefusals TestLaptopPrompts TestLaptopArgs TestLaptopOnBox TestLaptopEscapes TestLaptopExecs TestLaptopHeads TestLaptopPasskeyConfirm FuzzPendingReply; do
+            grep -q -- "--- PASS: $t " laptop.log || { echo "$t did not pass" >&2; exit 1; }
+          done
+  # the ruleset requires a check named test; this one passes only if every unit leg, the cedar job and the darwin job
+  # passed
   test:
-    needs: [unit, cedar]
+    needs: [unit, cedar, darwin]
     if: always()
     runs-on: ubuntu-26.04
     steps:
-      - run: test "$UNIT" = success && test "$CEDAR" = success
-        env: {UNIT: '${{ needs.unit.result }}', CEDAR: '${{ needs.cedar.result }}'}
+      - run: test "$UNIT" = success && test "$CEDAR" = success && test "$DARWIN" = success
+        env: {UNIT: '${{ needs.unit.result }}', CEDAR: '${{ needs.cedar.result }}', DARWIN: '${{ needs.darwin.result }}'}
   lint:
     runs-on: ubuntu-26.04
     steps:

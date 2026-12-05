@@ -1,7 +1,7 @@
 # Git and GitHub
 
 **Status:** Built (milestone 5). It has passed its tests in QEMU VMs against a stand-in for GitHub, not against GitHub itself.
-Approvals are made on the box by an admin for now. Signed approvals from your laptop come with milestone 6.
+Each write to GitHub waits for your approval: an SSH signature that `agentbox approve` makes on your laptop.
 
 The git service, `agentbox-git`, is how agents use git.
 Each agent has its own local repos on the box.
@@ -75,22 +75,41 @@ Run the commands below as root on the box. The `agentbox` binary is not on `PATH
 ## Approve or deny
 
 An approval is your approver key's SSH signature over the operation's hash H.
-You make it on your laptop, where the key is. The box never holds it.
+You make it on your laptop with `agentbox approve`. The key stays on the laptop, and the box never holds it.
 Approver #1 is the first `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key in your seed.
-On your laptop, with your box's name in place of `box`, the pending id in place of `pnd_01...`, the H that `pending get` prints in place of `H`, and your approver key's file in place of `~/.ssh/id_ed25519`:
+
+You need: the `bin/agentbox` you built from the box's release for its seed, OpenSSH 8.7 or later, and SSH to the box as its admin.
+Run these on your laptop, in that checkout, with your box's SSH name in place of `box`, the pending id in place of `pnd_01...`, and your approver key's file in place of `~/.ssh/id_ed25519`:
 
 ```sh
-ssh box agentbox pending list
-ssh box agentbox pending get --id pnd_01...          # the operation, then its H on the last line
-printf %s H | ssh-keygen -Y sign -n agentbox-approve-v1 -f ~/.ssh/id_ed25519 > approve.sig
-ssh box agentbox pending approve --id pnd_01... < approve.sig
-ssh box agentbox pending deny --id pnd_01...
+ssh box /var/lib/agentbox/current/bin/agentbox pending list
+./bin/agentbox approve --box box --key ~/.ssh/id_ed25519 pnd_01...
+ssh box /var/lib/agentbox/current/bin/agentbox pending deny --id pnd_01...
 ```
+
+`agentbox approve` fetches the operation from the box over SSH and checks it before it shows anything.
+The operation must hash to its H, be in its one canonical form, and carry exactly the texts it hashes.
+The box must run the same release's list of operations, or the CLI refuses with `registry_mismatch`.
+Then it shows the operation: the bound facts first, then the agent's own text under `untrusted text`, with every control and invisible character escaped.
+A long operation stops after each screen: Enter shows the next one, and `q` skips the rest of the agent's text, never the facts after it.
+For some operations you type a value the operation holds: the first 8 hex digits of the commit for `repo.merge`, or the host and port for `net.allow_domain`.
+For the others you type `yes`.
+Only then does `ssh-keygen -Y sign` sign H. The CLI appends a line for the signature to `~/.agentbox/heads`, then sends the signature.
+That line names the audit log's newest record from when the operation was asked, so a later check (issue #133) can show that the log still holds it.
+
+`--box` and `--key` can come from `AGENTBOX_BOX` and `AGENTBOX_KEY` instead. `--ssh-config FILE` hands an ssh config to `ssh -F`.
+Each SSH call pins its options, so your ssh config can't forward your agent, ports or X11 to the box, ask for a terminal or run a local command.
+The CLI runs no program but `ssh` and `ssh-keygen`.
+It exits 0 once the box has recorded the approval, 1 on a refusal and 2 on a usage error.
+A refusal names its reason, such as `hash_mismatch`, `typed_mismatch` (what you typed is not what the operation holds), or the box's own, such as `bad_signature`.
+`agentbox approve` refuses to run on the box itself.
+
+macOS's own `ssh-keygen` can't sign with a security key (`sk-ssh-ed25519@openssh.com`).
+To approve with one, install OpenSSH 8.7 or later, for example from Homebrew, and put its `ssh` and `ssh-keygen` first on your `PATH`.
 
 `pending approve` answers once the approval is recorded, and the box then runs the operation.
 `pending get` shows how it ended.
 A signature under another namespace, by another key, or made for another operation is refused, and the operation keeps waiting.
-`agentbox approve` on the box only prints these steps: the laptop command that runs them comes with issue #352.
 
 The admin is in the `agentbox-admin` group, so these run without `sudo`.
 A box installed from an older seed lacks that membership. Add it once on the box, with your admin name in place of `<admin>`, then log in again:
@@ -99,10 +118,9 @@ A box installed from an older seed lacks that membership. Add it once on the box
 sudo usermod -a -G agentbox-admin <admin>
 ```
 
-`agentbox pending get` shows the bound facts first: the remote, its visibility, the branch and commit.
-Then it shows the agent's own text, the pull request title and the comment body, under `untrusted text`.
-Every control or non-ASCII character in that text is escaped, so it can't move the cursor or hide a line.
+On the box, `agentbox pending get` shows an operation the way `agentbox approve` does, after its state, and then its H.
 A remote that is not private is flagged.
+The box keeps the agent's text that an operation hashes, such as a pull request body, only while the operation is open. So once such an operation has ended, `pending get` shows its state and H alone.
 
 If an operation shows `executing` and nothing is running it, for example after the git service was down, `agentbox pending approve` on it looks for the write on GitHub and records what it finds. It never sends the write again.
 

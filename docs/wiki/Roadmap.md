@@ -142,7 +142,7 @@ Every milestone 5 gate ran on a fresh arm64 UEFI install with Secure Boot on, in
 | Rootful Docker publishes ports past the host firewall. | Not in the plan. Use rootless podman. |
 | No agent CLI is in the task image, and no task has reached a real model with a real API key yet. The design targets Claude Code and Codex. | Milestone 5 for a real-key run of the keys broker; milestone 7 for the task image |
 | The git service has never pushed to GitHub itself, or used a real GitHub token. | Milestone 5: a run against a test repo |
-| A write to GitHub is approved with an SSH signature made by hand with `ssh-keygen`; the laptop command that checks and renders the operation first is not built yet. An OS change is still approved by passing the plan's SHA-256 to `os apply` as root. Every `repo.push` asks, because there is no standing push policy yet. | Milestone 6 |
+| An OS change is still approved by passing the plan's SHA-256 to `os apply` as root. Every `repo.push` asks, because there is no standing push policy yet. | Milestone 6 |
 | No automatic OS updates. apt's daily timers are masked. Updates happen only when an admin runs `os plan` and `os apply`. | Milestone 7: nightly updates |
 | No command to boot or pin an older generation. Fallback after a failed update is automatic. | Milestone 7: a signed rollback operation |
 | No way to update the agentbox release on an installed box. A new release means a reinstall. | Out of scope for the first release |

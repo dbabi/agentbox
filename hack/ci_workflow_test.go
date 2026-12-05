@@ -283,3 +283,50 @@ func TestBiosGateMatrix(t *testing.T) {
 		t.Error("the bios job does not run hack/gate.sh ${{ matrix.mode }} bios")
 	}
 }
+
+// TestDarwinJob: ci.yml's darwin job vets the module and builds agentbox on macOS, then runs the laptop CLI's tests
+// (#352) with macOS's own ssh-keygen, and its step fails unless each of them passed: every TestLaptop test and
+// FuzzPendingReply in cmd/agentbox is in its -run pattern and its loop. test needs the job and checks its result.
+func TestDarwinJob(t *testing.T) {
+	ci, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := regexp.MustCompile(`(?m)^  darwin:\n(?:(?:    .*)?\n)*`).Find(ci)
+	test := regexp.MustCompile(`(?m)^  test:\n(?:(?:    .*)?\n)*`).Find(ci)
+	run := regexp.MustCompile(`go test -count=1 -v -run '([^']+)' \./cmd/agentbox/ > laptop\.log 2>&1 \|\| \{ cat laptop\.log; exit 1; \}\n`).FindSubmatch(job)
+	loop := regexp.MustCompile(`(?m)^          for t in ([A-Za-z ]+); do\n {12}grep -q -- "--- PASS: \$t " laptop\.log \|\| \{ echo "\$t did not pass" >&2; exit 1; \}\n {10}done\n`).FindSubmatch(job)
+	if job == nil || run == nil || loop == nil {
+		t.Fatalf("ci.yml has no darwin job that runs the laptop tests and checks each passed:\n%s", job)
+	}
+	for _, want := range []string{"    runs-on: macos-latest\n", "      - run: go vet ./... && go build -o "} {
+		if !strings.Contains(string(job), want) {
+			t.Errorf("the darwin job lacks %q", strings.TrimSpace(want))
+		}
+	}
+	var names []string
+	files, _ := filepath.Glob("../cmd/agentbox/*_test.go")
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`(?m)^func ((TestLaptop\w+)\(t \*testing\.T\)|(FuzzPendingReply)\(f \*testing\.F\)) \{$`).FindAllSubmatch(src, -1) {
+			names = append(names, string(m[2])+string(m[3]))
+		}
+	}
+	re := regexp.MustCompile(string(run[1]))
+	listed := strings.Fields(string(loop[1]))
+	if len(names) < 10 {
+		t.Fatalf("cmd/agentbox has %d laptop tests: %q", len(names), names)
+	}
+	for _, n := range names {
+		if !re.MatchString(n) || !slices.Contains(listed, n) {
+			t.Errorf("the darwin job does not run %s and check that it passed", n)
+		}
+	}
+	if !strings.Contains(string(test), "    needs: [unit, cedar, darwin]\n") || !strings.Contains(string(test), `test "$DARWIN" = success`) ||
+		!strings.Contains(string(test), "DARWIN: '${{ needs.darwin.result }}'") {
+		t.Errorf("the test job does not need the darwin job and check its result:\n%s", test)
+	}
+}

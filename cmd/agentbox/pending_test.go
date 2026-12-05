@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,35 +48,44 @@ var prBound = map[string]any{"remote": "origin", "remoteUrl": "https://github.co
 	"project": "app", "ref": "refs/heads/agent/claude/x", "base": "main", "oid": strings.Repeat("a", 40), "marker": pendingID,
 	"bodySha256": strings.Repeat("6", 64)}
 
-// #341, #347: pending get shows the op's free text under untrusted text, escaped, and no other arg there: a keep-class
-// one from P (net.allow_domain's reason, which a list of title and body missed), a hash-class one from the reply's
-// plaintext, each checked against P. Bound fields come first, one line each.
-func TestPendingGetFreeText(t *testing.T) {
+// #352: the box's pending get renders P through internal/render, after the row's state, then prints H: the free text
+// only under untrusted text, escaped, and a hash-class one from the reply's plaintext. A final row keeps no text, so
+// its P renders only if it hashes none; an open row whose P doesn't render is refused.
+func TestPendingGetRenders(t *testing.T) {
+	pr := taskP("gh.pr.create", map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": hashed("t\u202e"),
+		"body": hashed("b")}, prBound)
+	allow := taskP("net.allow_domain", map[string]any{"host": "x.example", "port": json.Number("443"), "reason": "need \x1b[2Jit"},
+		map[string]any{"host": "x.example", "port": json.Number("443"), "agent": "claude", "secrets": json.Number("0")})
 	for _, c := range []struct {
+		name      string
 		p         approval.P
+		state     string
 		plaintext map[string]string
-		want      string
+		shown, ok bool
 	}{
-		{taskP("net.allow_domain", map[string]any{"host": "x.example", "port": json.Number("443"), "reason": "need \x1b[2Jit"},
-			map[string]any{"host": "x.example", "port": json.Number("443"), "agent": "claude", "secrets": json.Number("0")}), map[string]string{},
-			`  reason (11 bytes, 11 code points): "need \x1b[2Jit"`},
-		{taskP("gh.pr.create", map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": hashed("t\u202e"),
-			"body": hashed("b")}, prBound), map[string]string{"title": "t\u202e", "body": "b"},
-			"  title (4 bytes, 2 code points): \"t\\u202e\"\n  body (1 bytes, 1 code points): \"b\""},
+		{"a pending net.allow_domain", allow, "pending", map[string]string{}, true, true},
+		{"a pending gh.pr.create", pr, "pending", map[string]string{"title": "t\u202e", "body": "b"}, true, true},
+		{"an executed net.allow_domain", allow, "executed", map[string]string{}, true, true},
+		{"an executed gh.pr.create, its texts gone", pr, "executed", map[string]string{}, false, true},
+		{"a pending gh.pr.create with its texts gone", pr, "pending", map[string]string{}, false, false},
 	} {
-		fakeAdmin(t, pendingReply(t, c.p, c.plaintext, ""))
+		h := hOf(t, c.p)
+		fakeAdmin(t, strings.TrimSuffix(getLine(t, c.p, c.plaintext, func(m map[string]any) { m["state"] = c.state }), "\n"))
 		out, err := stdout(t, func() error { return run([]string{"pending", "get", "--id", pendingID}) })
-		if err != nil {
-			t.Fatal(err)
+		if c.ok != (err == nil) {
+			t.Errorf("%s: %v", c.name, err)
 		}
-		head, text, _ := strings.Cut(string(out), "untrusted text:\n")
-		text, _, _ = strings.Cut(text, "\nH ")
-		if text != c.want {
-			t.Errorf("%s: untrusted text\n%s\nwant\n%s", c.p.Name, text, c.want)
+		head, tail := pendingID+`: state "`+c.state+`", reason "", next ""`+"\n", "H \""+h+"\"\n"
+		want := head + tail // an open row that doesn't render: its error
+		switch {
+		case c.shown:
+			doc, _ := shown(t, c.p, c.plaintext)
+			want = head + doc + tail
+		case c.ok:
+			want = head + "not shown: the texts it hashed are gone (render: /plaintext/title: missing)\n" + tail
 		}
-		if c.p.Name == "gh.pr.create" && (!strings.Contains(head, "DELIVERS TO A PUBLIC REMOTE\n") || !strings.Contains(head, "bound oid: \""+strings.Repeat("a", 40)+"\"\n") ||
-			strings.Contains(head, "t\u202e")) {
-			t.Errorf("%s: fields\n%s", c.p.Name, head)
+		if string(out) != want {
+			t.Errorf("%s:\n%s\nwant\n%s", c.name, out, want)
 		}
 	}
 }
@@ -162,7 +170,7 @@ func TestPendingApproveStdin(t *testing.T) {
 }
 
 // #24: agentbox approver add, remove and list are their rootd-admin.sock calls; add sends the key line without the
-// newline $(cat key.pub) or a file keeps. On the box, agentbox approve prints the signing steps, calls nothing and fails.
+// newline $(cat key.pub) or a file keeps.
 func TestApproverCLI(t *testing.T) {
 	got := fakeAdmin(t, `{"ok":true}`)
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIlizSIN3DQV78VPNjVvvwjgf+P5HqbPYCYu3BOMdjAE alice@laptop"
@@ -180,15 +188,5 @@ func TestApproverCLI(t *testing.T) {
 		if _, err := stdout(t, func() error { return run(append([]string{"approver"}, args...)) }); err == nil {
 			t.Errorf("approver %q: no error", args)
 		}
-	}
-	r, w, _ := os.Pipe()
-	saved := os.Stderr
-	os.Stderr = w
-	err := run([]string{"approve", pendingID})
-	os.Stderr = saved
-	w.Close()
-	steps, _ := io.ReadAll(r)
-	if err == nil || exitStatus(err) != 1 || string(steps) != approveSteps || len(got()) != len(want) {
-		t.Errorf("approve on the box: %v, printed %q, calls %q", err, steps, got())
 	}
 }

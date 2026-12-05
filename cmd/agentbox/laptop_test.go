@@ -1,0 +1,726 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"agentbox/internal/approval"
+	"agentbox/internal/escape"
+	"agentbox/internal/jcs"
+	"agentbox/internal/ops"
+	"agentbox/internal/render"
+	"agentbox/internal/sshsig"
+)
+
+const (
+	regID  = "reg_01M90Q8680Y1Y2C05BDH67YDC0"
+	srcOid = "abcdef0123456789abcdef0123456789abcdef01"
+	dstOid = "0123456789abcdef0123456789abcdef01234567"
+)
+
+// laptopArgv is agentbox approve's arguments against the fake box. The key and the ssh config are relative to the
+// rig's dir, so the argvs are the goldens'.
+var laptopArgv = []string{"approve", "--box", "box", "--ssh-config", "test.conf", "--key", "approver", pendingID}
+
+// rig is the laptop CLI against a fake box. PATH holds only bin: ssh, a stand-in that logs its argv to box/log,
+// answers from box/get, box/approve and box/confirm, writes box/stderr to its standard error, exits with box/rc and
+// keeps pending approve's standard input in box/sig; ssh-keygen, which logs its argv and runs the real one; and git,
+// less, more and vi, which log their names and fail. HOME and the working dir are dir, which holds the approver key.
+type rig struct {
+	t        *testing.T
+	dir, box string
+	pub      ssh.PublicKey // the approver key's
+}
+
+func newRig(t *testing.T) *rig {
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("CI needs ssh-keygen")
+		}
+		t.Skip("ssh-keygen not installed")
+	}
+	dir := t.TempDir()
+	r := &rig{t: t, dir: dir, box: filepath.Join(dir, "box")}
+	bin := filepath.Join(dir, "bin")
+	for _, d := range []string{bin, r.box} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-C", "approver", "-f", filepath.Join(dir, "approver")).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v\n%s", err, b)
+	}
+	pub, err := os.ReadFile(filepath.Join(dir, "approver.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.pub, err = sshsig.ParseKey(strings.TrimSpace(string(pub))); err != nil {
+		t.Fatal(err)
+	}
+	// shell builtins and /bin/cat only: PATH holds nothing but bin
+	scripts := map[string]string{
+		"ssh": `F=` + r.box + `
+printf 'ssh %s\n' "$*" >> "$F/log"
+rc=0; [ ! -f "$F/rc" ] || read -r rc < "$F/rc"
+[ ! -f "$F/stderr" ] || /bin/cat "$F/stderr" >&2
+case "$*" in
+*" pending get --json --id "*) [ ! -f "$F/get" ] || /bin/cat "$F/get" ;;
+*" pending approve --id "*) /bin/cat > "$F/sig"; [ ! -f "$F/approve" ] || /bin/cat "$F/approve" ;;
+*" passkey confirm --json --reg-id "*) [ ! -f "$F/confirm" ] || /bin/cat "$F/confirm" ;;
+esac
+exit "$rc"`,
+		"ssh-keygen": `printf 'ssh-keygen %s\n' "$*" >> ` + r.box + `/log
+exec ` + keygen + ` "$@"`,
+	}
+	for _, n := range []string{"git", "less", "more", "vi"} {
+		scripts[n] = `echo ` + n + ` >> ` + r.box + `/log; exit 1`
+	}
+	for n, s := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, n), []byte("#!/bin/sh\n"+s+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k, v := range map[string]string{"PATH": bin, "HOME": dir, "PAGER": "less", "GIT_PAGER": "less", "EDITOR": "vi", "AGENTBOX_BOX": "",
+		"AGENTBOX_KEY": "", "AGENTBOX_TEST_APPROVE_ON_BOX": ""} {
+		t.Setenv(k, v)
+	}
+	t.Chdir(dir)
+	saved := boxDir
+	boxDir = filepath.Join(dir, "no-rootd")
+	t.Cleanup(func() { boxDir = saved })
+	r.set("approve", `{"ok":true,"state":"approved"}`+"\n")
+	return r
+}
+
+// set writes the fake box's file name.
+func (r *rig) set(name, content string) {
+	r.t.Helper()
+	if err := os.WriteFile(filepath.Join(r.box, name), []byte(content), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// read is the fake box's file name, "" if there is none.
+func (r *rig) read(name string) string {
+	b, _ := os.ReadFile(filepath.Join(r.box, name))
+	return string(b)
+}
+
+// run runs agentbox with args and typed on its standard input. It returns what it wrote to standard output and
+// standard error, the error main would print and exit on, and each program it ran, with its argv.
+func (r *rig) run(typed string, args ...string) (stdout, stderr string, calls []string, err error) {
+	r.t.Helper()
+	os.Remove(filepath.Join(r.box, "log"))
+	os.Remove(filepath.Join(r.box, "sig"))
+	tmp := r.t.TempDir()
+	var f [3]*os.File
+	for i, n := range []string{"in", "out", "err"} {
+		if f[i], err = os.Create(filepath.Join(tmp, n)); err != nil {
+			r.t.Fatal(err)
+		}
+		defer f[i].Close()
+	}
+	f[0].WriteString(typed)
+	f[0].Seek(0, 0)
+	in, out, errw := os.Stdin, os.Stdout, os.Stderr
+	os.Stdin, os.Stdout, os.Stderr = f[0], f[1], f[2]
+	err = run(args)
+	os.Stdin, os.Stdout, os.Stderr = in, out, errw
+	o, _ := os.ReadFile(f[1].Name())
+	e, _ := os.ReadFile(f[2].Name())
+	return string(o), string(e), slices.DeleteFunc(strings.Split(r.read("log"), "\n"), func(s string) bool { return s == "" }), err
+}
+
+// heads is the heads file, "" if there is none.
+func (r *rig) heads() string {
+	b, _ := os.ReadFile(filepath.Join(r.dir, ".agentbox", "heads"))
+	return string(b)
+}
+
+// getLine is rootd's pending.get reply for p and plaintext as its encoder writes it (no HTML escaping, then LF), after
+// edit changes it.
+func getLine(t testing.TB, p approval.P, plaintext map[string]string, edit func(map[string]any)) string {
+	t.Helper()
+	c, err := p.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := map[string]any{"ok": true, "id": pendingID, "state": "pending", "h": approval.HashHex(c), "p": string(c), "plaintext": plaintext,
+		"registryDigest": ops.Digest(), "related": false, "reason": "", "next": ""}
+	if edit != nil {
+		edit(rep)
+	}
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	if err := e.Encode(rep); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func hOf(t testing.TB, p approval.P) string {
+	c, err := p.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return approval.HashHex(c)
+}
+
+func mergeP() approval.P {
+	return taskP("repo.merge", map[string]any{"p": "app", "srcOid": srcOid, "dstOid": dstOid},
+		map[string]any{"project": "app", "srcOid": srcOid, "dstOid": dstOid})
+}
+
+func prP() (approval.P, map[string]string) {
+	return taskP("gh.pr.create", map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": hashed("fix it"),
+		"body": hashed("the body")}, prBound), map[string]string{"title": "fix it", "body": "the body"}
+}
+
+func allowP(secrets string) approval.P {
+	return taskP("net.allow_domain", map[string]any{"host": "x.example", "port": json.Number("443"), "reason": "the docs"},
+		map[string]any{"host": "x.example", "port": json.Number("443"), "agent": "claude", "secrets": json.Number(secrets)})
+}
+
+// humanStarted is a human-started P (#347): the admin alone in its chain, with no task, trace or agent.
+func humanStarted(name string, args, bound map[string]any) approval.P {
+	p := taskP(name, args, bound)
+	p.Agent, p.Task, p.Trace, p.Chain = "", "", "", []string{"human:boxadmin"}
+	return p
+}
+
+func confirmP(reg string) approval.P {
+	return humanStarted("passkey.confirm", map[string]any{"regId": reg}, map[string]any{"regId": reg, "credIdHash": strings.Repeat("9", 64),
+		"coseKeyHash": strings.Repeat("a", 64), "createdAt": json.Number("1764950000000"), "aaguid": "ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"})
+}
+
+// shown is what the CLI shows of p before its first prompt: render.Single's Doc through render.Pager.
+func shown(t *testing.T, p approval.P, plaintext map[string]string) (string, render.Doc) {
+	t.Helper()
+	o, _ := ops.Lookup(p.Name)
+	d, err := render.Single(o, &p, plaintext, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := render.Pager(&b, strings.NewReader(""), d, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	return b.String(), d
+}
+
+func golden(t *testing.T, name string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+}
+
+func approved(id string) string {
+	return id + ": approved; ssh box " + boxCLI + " pending get --id " + id + " shows how it ends\n"
+}
+
+// #352: agentbox approve fetches P with ssh, shows it only through render.Single and render.Pager, asks its prompt,
+// signs H with the real ssh-keygen and sends the signature. The ssh argvs and ssh-keygen's match the golden, and the
+// signature the box got verifies with internal/sshsig over H under agentbox-approve-v1, by the approver key.
+func TestLaptopApprove(t *testing.T) {
+	want := golden(t, "approve.argv")
+	r := newRig(t)
+	p := mergeP()
+	r.set("get", getLine(t, p, map[string]string{}, nil))
+	out, stderr, calls, err := r.run(srcOid[:8]+"\n", laptopArgv...)
+	if err != nil {
+		t.Fatalf("%v\nstdout:\n%s\nstderr:\n%s", err, out, stderr)
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("the calls:\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	}
+	doc, d := shown(t, p, map[string]string{})
+	if w := doc + d.Prompts[0].Label + ": " + approved(pendingID); out != w {
+		t.Errorf("stdout:\n%s\nwant\n%s", out, w)
+	}
+	if i, err := sshsig.Verify(r.read("sig"), approval.Namespace, []byte(hOf(t, p)), []ssh.PublicKey{r.pub}); err != nil || i != 0 {
+		t.Errorf("the signature the box got does not verify over H: %d, %v\n%s", i, err, r.read("sig"))
+	}
+	// the box's own refusal of the signature exits 1 with its word
+	r.set("approve", `{"ok":false,"reason":"unknown_signer"}`+"\n")
+	r.set("rc", "1")
+	if _, _, calls, err := r.run(srcOid[:8]+"\n", laptopArgv...); err == nil || !strings.HasPrefix(err.Error(), "unknown_signer: ") || exitStatus(err) != 1 ||
+		errors.Is(err, errUsage) || len(calls) != 3 {
+		t.Errorf("a refused signature: %v, calls %q", err, calls)
+	}
+}
+
+// #352: the checks before anything is shown. Each edit of the reply is refused with its word; none runs ssh-keygen or
+// a second ssh, shows anything or writes a heads line.
+func TestLaptopRefusals(t *testing.T) {
+	r := newRig(t)
+	p, plain := prP()
+	good := getLine(t, p, plain, nil)
+	c, _ := p.Canonical()
+	var spaced bytes.Buffer
+	json.Indent(&spaced, c, "", " ")
+	batch := approval.BatchP{Name: "ask.batch", Shape: "push+pr", Remote: "origin", Members: []approval.Member{{Idx: 0, Name: "repo.push", H: hOf(t, p)},
+		{Idx: 1, Name: "gh.pr.create", H: hOf(t, p)}}, Agent: p.Agent, Task: p.Task, Chain: p.Chain, Trace: p.Trace, AuditHead: p.AuditHead,
+		Nonce: p.Nonce, ExpiresAt: p.ExpiresAt}
+	bc, err := batch.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flip := func(s string, at int) string { b := []byte(s); b[at] ^= 1; return string(b) }
+	for _, c := range []struct {
+		name, reply, word string
+	}{
+		{"one changed byte of p", getLine(t, p, plain, func(m map[string]any) { m["p"] = strings.Replace(m["p"].(string), `"base":"main"`, `"base":"maim"`, 1) }), "hash_mismatch"},
+		{"one changed byte of h", getLine(t, p, plain, func(m map[string]any) { m["h"] = flip(m["h"].(string), 5) }), "hash_mismatch"},
+		{"an h that is no H", getLine(t, p, plain, func(m map[string]any) { m["h"] = strings.ToUpper(m["h"].(string)) }), "hash_mismatch"},
+		{"one changed byte of a plaintext", getLine(t, p, map[string]string{"title": "fix it", "body": "the bodz"}, nil), "hash_mismatch"},
+		{"a plaintext of another length", getLine(t, p, map[string]string{"title": "fix it", "body": "the body "}, nil), "hash_mismatch"},
+		{"a missing plaintext", getLine(t, p, map[string]string{"title": "fix it"}, nil), "hash_mismatch"},
+		{"an extra plaintext", getLine(t, p, map[string]string{"title": "fix it", "body": "the body", "base": "main"}, nil), "hash_mismatch"},
+		{"another digest", getLine(t, p, plain, func(m map[string]any) { m["registryDigest"] = strings.Repeat("0", 64) }), "registry_mismatch"},
+		{"a re-spaced p with a matching h", getLine(t, p, plain, func(m map[string]any) { m["p"], m["h"] = spaced.String(), approval.HashHex(spaced.Bytes()) }), "not_canonical"},
+		{"two lines", good + good, "bad_reply"},
+		{"no line end", strings.TrimSuffix(good, "\n"), "bad_reply"},
+		{"a line over 4 MiB", getLine(t, p, plain, func(m map[string]any) { m["next"] = strings.Repeat("x", maxReply) }), "bad_reply"},
+		{"a member the reply has not", getLine(t, p, plain, func(m map[string]any) { m["extra"] = 1 }), "bad_reply"},
+		{"a name in another case", getLine(t, p, plain, func(m map[string]any) { m["H"] = m["h"]; delete(m, "h") }), "bad_reply"},
+		{"a name twice", strings.Replace(good, `{"h":`, `{"h":"`+strings.Repeat("0", 64)+`","h":`, 1), "bad_reply"},
+		{"no JSON", "nope\n", "bad_reply"},
+		{"another id", getLine(t, p, plain, func(m map[string]any) { m["id"] = "pnd_01M90Q8680Y1Y2C05BDH67YDC0" }), "approval_stale"},
+		{"another state", getLine(t, p, plain, func(m map[string]any) { m["state"] = "approved" }), "approval_stale"},
+		{"an expired row", getLine(t, p, plain, func(m map[string]any) { m["state"], m["reason"] = "expired", "ASK_EXPIRED" }), "approval_stale"},
+		{"a batch row", getLine(t, p, plain, func(m map[string]any) { m["members"] = []any{} }), "render_refused"},
+		{"an ask.batch's P", getLine(t, p, map[string]string{}, func(m map[string]any) { m["p"], m["h"] = string(bc), approval.HashHex(bc) }), "render_refused"},
+		{"a P no template places", getLine(t, taskP("procedural.set", map[string]any{"body": "x"}, map[string]any{}), map[string]string{}, nil), "render_refused"},
+		{"the box's not_found", `{"ok":false,"reason":"not_found"}` + "\n", "not_found"},
+		{"a reason the registry lists no reply for", `{"ok":false,"reason":"quota_fence","error":"wait"}` + "\n", "refused"},
+	} {
+		if !slices.Contains(ops.LaptopRefusals, c.word) && !slices.Contains(ops.HumanReplies, c.word) {
+			t.Errorf("%s: %s is no word of the registry's", c.name, c.word)
+		}
+		r.set("get", c.reply)
+		out, stderr, calls, err := r.run("yes\n", laptopArgv...)
+		if err == nil || !strings.HasPrefix(err.Error(), c.word+": ") || exitStatus(err) != 1 || errors.Is(err, errUsage) {
+			t.Errorf("%s: %v, want %s", c.name, err, c.word)
+		}
+		if len(calls) != 1 || !strings.HasPrefix(calls[0], "ssh ") || out != "" || r.heads() != "" {
+			t.Errorf("%s: calls %q, stdout %q, stderr %q, heads %q", c.name, calls, out, stderr, r.heads())
+		}
+	}
+	// the unedited reply passes
+	r.set("get", good)
+	if _, _, calls, err := r.run("yes\n", laptopArgv...); err != nil || len(calls) != 3 {
+		t.Errorf("the reply as rootd sent it: %v, calls %q", err, calls)
+	}
+}
+
+// #352: each Doc.Prompts entry must be typed as P holds it, around it only spaces, tabs and the line end, or nothing
+// is signed. An op whose prompt needs a typed value takes no yes, and no typed value reaches the box.
+func TestLaptopPrompts(t *testing.T) {
+	r := newRig(t)
+	add := humanStarted("approver.add", map[string]any{"name": "alice", "sshPub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop"},
+		map[string]any{"name": "alice", "sshPub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop",
+			"fingerprint": "SHA256:tAXFyTXI8xtDaujAEcwJslAYc9/6FKcUkd2Lw0xDhPo"})
+	pr, plain := prP()
+	for _, c := range []struct {
+		name  string
+		p     approval.P
+		plain map[string]string
+		typed string
+		ok    bool
+	}{
+		{"repo.merge, the OID's first 8 hex digits", mergeP(), nil, srcOid[:8] + "\n", true},
+		{"  ... with spaces, tabs and CRLF around them", mergeP(), nil, " \t" + srcOid[:8] + " \t\r\n", true},
+		{"  ... at the end of the input, with no line end", mergeP(), nil, srcOid[:8], true},
+		{"  ... 7 digits", mergeP(), nil, srcOid[:7] + "\n", false},
+		{"  ... 9 digits", mergeP(), nil, srcOid[:9] + "\n", false},
+		{"  ... another OID's", mergeP(), nil, dstOid[:8] + "\n", false},
+		{"  ... in upper case", mergeP(), nil, strings.ToUpper(srcOid[:8]) + "\n", false},
+		{"  ... yes", mergeP(), nil, "yes\n", false},
+		{"  ... nothing", mergeP(), nil, "", false},
+		{"net.allow_domain with no workspace credentials: the host:port", allowP("0"), nil, "x.example:443\n", true},
+		{"net.allow_domain with 2: the host:port, then the count", allowP("2"), nil, "x.example:443\n2\n", true},
+		{"  ... another count", allowP("2"), nil, "x.example:443\n3\n", false},
+		{"  ... only the host:port", allowP("2"), nil, "x.example:443\n", false},
+		{"  ... another port", allowP("2"), nil, "x.example:80\n2\n", false},
+		{"approver.add: the fingerprint's last 8 characters", add, nil, "Lw0xDhPo\n", true},
+		{"  ... in another case", add, nil, "lw0xdhpo\n", false},
+		{"gh.pr.create: yes", pr, plain, "yes\n", true},
+		{"  ... y", pr, plain, "y\n", false},
+		{"  ... YES", pr, plain, "YES\n", false},
+		{"  ... yes and more", pr, plain, "yes please\n", false},
+	} {
+		if c.plain == nil {
+			c.plain = map[string]string{}
+		}
+		r.set("get", getLine(t, c.p, c.plain, nil))
+		heads := r.heads()
+		out, _, calls, err := r.run(c.typed, laptopArgv...)
+		if c.ok != (err == nil) {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if !c.ok {
+			if !strings.HasPrefix(err.Error(), "typed_mismatch: ") || len(calls) != 1 || r.read("sig") != "" || r.heads() != heads {
+				t.Errorf("%s: %v, calls %q", c.name, err, calls)
+			}
+			continue
+		}
+		_, d := shown(t, c.p, c.plain)
+		for _, pr := range d.Prompts {
+			if !strings.Contains(out, pr.Label+": ") {
+				t.Errorf("%s: no prompt %q in\n%s", c.name, pr.Label, out)
+			}
+		}
+		// no typed value is sent: pending approve's fixed words, and on its stdin only the signature over H
+		if i, err := sshsig.Verify(r.read("sig"), approval.Namespace, []byte(hOf(t, c.p)), []ssh.PublicKey{r.pub}); len(calls) != 3 ||
+			calls[2] != "ssh "+strings.Join(sshPinned, " ")+" -F test.conf box "+boxCLI+" pending approve --id "+pendingID || i != 0 || err != nil {
+			t.Errorf("%s: calls %q, %v", c.name, calls, err)
+		}
+	}
+}
+
+// #352: the CLI's arguments. DEST comes from --box or AGENTBOX_BOX and must be a host name or user@host; the key comes
+// from --key or AGENTBOX_KEY; one id of the command's kind, after the flags; no --yes. A usage error exits 2 and runs
+// nothing; a refusal exits 1.
+func TestLaptopArgs(t *testing.T) {
+	r := newRig(t)
+	r.set("get", getLine(t, mergeP(), map[string]string{}, nil))
+	for _, args := range [][]string{
+		{"approve"},
+		{"approve", "--box", "box", "--key", "approver"},
+		{"approve", "--box", "box", "--key", "approver", pendingID, pendingID},
+		{"approve", "--box", "box", "--key", "approver", pendingID, "--ssh-config", "x"},
+		{"approve", "--box", "box", "--key", "approver", "--yes", pendingID},
+		{"approve", "--box", "box", "--key", "approver", "pnd_01M90Q8680Y1Y2C05BDH67YDBz"},
+		{"approve", "--box", "box", "--key", "approver", regID},
+		{"approve", "--box", "box", "--key", "approver", "task_01JF0000000000000000000000"},
+		{"approve", "--key", "approver", pendingID},
+		{"approve", "--box", "box", pendingID},
+		{"approve", "--box", "box", "--key", "", pendingID},
+		{"approve", "--box", "-oProxyCommand=touch /tmp/x", "--key", "approver", pendingID},
+		{"approve", "--box", "box:22", "--key", "approver", pendingID},
+		{"approve", "--box", "a b", "--key", "approver", pendingID},
+		{"approve", "--box", ".box", "--key", "approver", pendingID},
+		{"approve", "--box", "box\n", "--key", "approver", pendingID},
+		{"approve", "--box", "a" + strings.Repeat("b", 254), "--key", "approver", pendingID},
+		{"passkey"},
+		{"passkey", "register", "--name", "x"},
+		{"passkey", "confirm", "--box", "box", "--key", "approver", pendingID},
+		{"passkey", "confirm", "--box", "box", "--key", "approver"},
+	} {
+		if _, _, calls, err := r.run("", args...); !errors.Is(err, errUsage) || len(calls) != 0 {
+			t.Errorf("%q: %v, calls %q", args, err, calls)
+		}
+	}
+	// what each run gives ssh and ssh-keygen: DEST from the flag, then the environment; -F only with --ssh-config
+	for _, c := range []struct {
+		env              map[string]string
+		args             []string
+		dest, key, flagF string
+	}{
+		{nil, []string{"--box", "boxadmin@box-1.example", "--key", "approver"}, "boxadmin@box-1.example", "approver", ""},
+		{nil, []string{"--box", "b", "--key", "approver", "--ssh-config", "c.conf"}, "b", "approver", "-F c.conf "},
+		{map[string]string{"AGENTBOX_BOX": "envbox", "AGENTBOX_KEY": "approver"}, nil, "envbox", "approver", ""},
+		{map[string]string{"AGENTBOX_BOX": "envbox", "AGENTBOX_KEY": "nokey"}, []string{"--box", "flagbox", "--key", "approver"}, "flagbox", "approver", ""},
+		{nil, []string{"--box", "a" + strings.Repeat("b", 253), "--key", "approver"}, "a" + strings.Repeat("b", 253), "approver", ""},
+	} {
+		for k, v := range c.env {
+			t.Setenv(k, v)
+		}
+		_, _, calls, err := r.run(srcOid[:8]+"\n", append(append([]string{"approve"}, c.args...), pendingID)...)
+		for k := range c.env {
+			t.Setenv(k, "")
+		}
+		pin := "ssh " + strings.Join(sshPinned, " ") + " " + c.flagF + c.dest + " " + boxCLI + " pending "
+		if err != nil || len(calls) != 3 || !strings.HasPrefix(calls[0], pin+"get ") || calls[1] != "ssh-keygen -Y sign -n agentbox-approve-v1 -f "+c.key ||
+			!strings.HasPrefix(calls[2], pin+"approve ") {
+			t.Errorf("%q %v: %v, calls %q", c.args, c.env, err, calls)
+		}
+	}
+	// a key ssh-keygen can't read signs nothing and sends nothing: exit 1
+	heads := r.heads()
+	_, stderr, calls, err := r.run(srcOid[:8]+"\n", "approve", "--box", "box", "--key", "nokey", pendingID)
+	if err == nil || errors.Is(err, errUsage) || exitStatus(err) != 1 || len(calls) != 2 || r.heads() != heads {
+		t.Errorf("a missing key: %v, calls %q, stderr %q", err, calls, stderr)
+	}
+	// ssh that fails with no answer: exit 1, its stderr shown
+	r.set("rc", "255")
+	r.set("get", "")
+	r.set("stderr", "ssh: connect to host box port 22: Connection refused\n")
+	if _, stderr, calls, err := r.run("", laptopArgv...); err == nil || !strings.Contains(err.Error(), "OpenSSH 8.7") || exitStatus(err) != 1 ||
+		len(calls) != 1 || stderr != "ssh: connect to host box port 22: Connection refused\n" {
+		t.Errorf("ssh fails: %v, calls %q, stderr %q", err, calls, stderr)
+	}
+}
+
+// #352: where /run/agentbox-rootd exists, agentbox approve and passkey confirm refuse and run nothing, unless
+// AGENTBOX_TEST_APPROVE_ON_BOX=1: the box holds no approver key.
+func TestLaptopOnBox(t *testing.T) {
+	r := newRig(t)
+	r.set("get", getLine(t, mergeP(), map[string]string{}, nil))
+	boxDir = r.box // it exists
+	for _, v := range []string{"", "0", "true", "yes", " 1"} {
+		t.Setenv("AGENTBOX_TEST_APPROVE_ON_BOX", v)
+		for _, args := range [][]string{laptopArgv, {"passkey", "confirm", "--box", "box", "--key", "approver", regID}, {"approve", "--nope"}} {
+			_, _, calls, err := r.run(srcOid[:8]+"\n", args...)
+			if err == nil || errors.Is(err, errUsage) || exitStatus(err) != 1 || !strings.Contains(err.Error(), "this is a box") || len(calls) != 0 {
+				t.Errorf("AGENTBOX_TEST_APPROVE_ON_BOX=%q %q: %v, calls %q", v, args, err, calls)
+			}
+		}
+	}
+	t.Setenv("AGENTBOX_TEST_APPROVE_ON_BOX", "1")
+	if _, _, calls, err := r.run(srcOid[:8]+"\n", laptopArgv...); err != nil || len(calls) != 3 {
+		t.Errorf("AGENTBOX_TEST_APPROVE_ON_BOX=1: %v, calls %q", err, calls)
+	}
+}
+
+// #352: everything the CLI writes to its standard output and standard error, and the error main prints, holds only
+// printable characters and LF: P's agent text through render, and ssh's standard error, which carries the box's bytes,
+// the box's refusal words and its detail through escape.String.
+func TestLaptopEscapes(t *testing.T) {
+	r := newRig(t)
+	bad := "x\x1b[2J\x1b]52;c;ZXZpbA==\x07\u009b\u202e\u2066\u200b\u2028\ufeff\U000E0001\u0336\u3164\u2800\ufe0f\t\r\x00"
+	r.set("stderr", "Warning: "+bad+"\nno line end "+bad)
+	p := taskP("gh.pr.create", map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": hashed(bad),
+		"body": hashed(bad + "\n" + bad)}, prBound)
+	plain := map[string]string{"title": bad, "body": bad + "\n" + bad}
+	clean := func(name, s string) {
+		for _, c := range s {
+			if c != '\n' && !escape.Passes(c) {
+				t.Errorf("%s: %U in\n%s", name, c, s)
+				return
+			}
+		}
+	}
+	for _, c := range []struct{ name, reply, approve string }{
+		{"an approval", getLine(t, p, plain, nil), `{"ok":true,"state":"approved"}` + "\n"},
+		{"the box's refusal of the signature", getLine(t, p, plain, nil), `{"ok":false,"reason":"` + "bad\\u001b[2J\\u009b" + `","error":"` + "\\u202e\\t" + `"}` + "\n"},
+		{"the box's refusal of the fetch", `{"ok":false,"reason":"x\u001b[2J\u009b\u202e","error":"\u2066\t"}` + "\n", ""},
+		{"an edited p", getLine(t, p, plain, func(m map[string]any) { m["p"] = bad }), ""},
+		{"another state", getLine(t, p, plain, func(m map[string]any) { m["state"] = bad }), ""},
+	} {
+		r.set("get", c.reply)
+		r.set("approve", c.approve)
+		out, stderr, _, err := r.run("yes\n", laptopArgv...)
+		clean(c.name+": stdout", out)
+		clean(c.name+": stderr", stderr)
+		if err != nil {
+			clean(c.name+": the error", printable(err.Error()))
+		}
+		if c.name == "an approval" && (err != nil || !strings.Contains(stderr, `Warning: x\u{001B}[2J`) || !strings.Contains(stderr, "no line end x") ||
+			!strings.Contains(out, "untrusted text")) {
+			t.Errorf("%s: %v\nstdout:\n%s\nstderr:\n%s", c.name, err, out, stderr)
+		}
+	}
+}
+
+// #352: the CLI runs no program but ssh and ssh-keygen: with PAGER, GIT_PAGER and EDITOR set and stand-ins for git,
+// less, more and vi first on PATH, an approval, a refusal and a prompt mismatch run none of them.
+func TestLaptopExecs(t *testing.T) {
+	r := newRig(t)
+	pr, plain := prP()
+	for _, c := range []struct{ reply, typed string }{
+		{getLine(t, pr, plain, nil), "yes\n"},
+		{getLine(t, mergeP(), map[string]string{}, nil), srcOid[:8] + "\n"},
+		{getLine(t, mergeP(), map[string]string{}, nil), "yes\n"},
+		{getLine(t, mergeP(), map[string]string{}, func(m map[string]any) { m["h"] = strings.Repeat("0", 64) }), ""},
+	} {
+		r.set("get", c.reply)
+		r.run(c.typed, laptopArgv...)
+		calls := r.read("log")
+		for _, l := range strings.Split(strings.TrimSpace(calls), "\n") {
+			if prog, _, _ := strings.Cut(l, " "); prog != "ssh" && prog != "ssh-keygen" {
+				t.Errorf("it ran %s:\n%s", prog, calls)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.box, "log")); err != nil {
+		t.Fatal("nothing ran")
+	}
+}
+
+// #352: before the signature is sent, the CLI appends {box, id, h, segment, seq, hash, signedAt} from P's auditHead
+// to ~/.agentbox/heads (0600 in 0700), one line per signature. A P whose head is malformed is refused before
+// ssh-keygen, and a heads file it can't write sends nothing.
+func TestLaptopHeads(t *testing.T) {
+	r := newRig(t)
+	p := mergeP()
+	r.set("get", getLine(t, p, map[string]string{}, nil))
+	line := func(at int64) string {
+		return fmt.Sprintf(`{"box":"box","id":"%s","h":"%s","segment":1,"seq":2,"hash":"%s","signedAt":%d}`+"\n", pendingID, hOf(t, p),
+			strings.Repeat("5", 64), at)
+	}
+	var lines []string
+	for range 2 {
+		before := time.Now().UnixMilli()
+		if _, _, _, err := r.run(srcOid[:8]+"\n", laptopArgv...); err != nil {
+			t.Fatal(err)
+		}
+		after := time.Now().UnixMilli()
+		h := r.heads()
+		var got struct{ SignedAt int64 }
+		last := h[strings.LastIndex(strings.TrimSuffix(h, "\n"), "\n")+1:]
+		if err := json.Unmarshal([]byte(last), &got); err != nil || got.SignedAt < before || got.SignedAt > after {
+			t.Fatalf("heads %q: %v", h, err)
+		}
+		if lines = append(lines, line(got.SignedAt)); h != strings.Join(lines, "") {
+			t.Errorf("heads:\n%s\nwant\n%s", h, strings.Join(lines, ""))
+		}
+	}
+	for path, want := range map[string]os.FileMode{filepath.Join(r.dir, ".agentbox"): os.ModeDir | 0o700, filepath.Join(r.dir, ".agentbox", "heads"): 0o600} {
+		if fi, err := os.Lstat(path); err != nil || fi.Mode() != want {
+			t.Errorf("%s: %v, %v", path, fi.Mode(), err)
+		}
+	}
+	// a malformed head: seq 0, its h matching its bytes, is no P, refused before ssh-keygen
+	q := p
+	q.AuditHead.Seq = 0
+	b, _ := json.Marshal(q)
+	bad, err := jcs.Canonical(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.set("get", getLine(t, p, map[string]string{}, func(m map[string]any) { m["p"], m["h"] = string(bad), approval.HashHex(bad) }))
+	before := r.heads()
+	if _, _, calls, err := r.run(srcOid[:8]+"\n", laptopArgv...); err == nil || !strings.HasPrefix(err.Error(), "not_canonical: ") || len(calls) != 1 || r.heads() != before {
+		t.Errorf("a malformed head: %v, calls %q", err, calls)
+	}
+	// a heads file it can't write: the signature is made, nothing is sent, exit 1
+	r.set("get", getLine(t, p, map[string]string{}, nil))
+	heads := filepath.Join(r.dir, ".agentbox", "heads")
+	for name, setup := range map[string]func(){
+		"a read-only file":   func() { os.Chmod(heads, 0o400) },
+		"a group-read file":  func() { os.Chmod(heads, 0o640) },
+		"a dir 0755":         func() { os.Chmod(filepath.Dir(heads), 0o755) },
+		"a symlink":          func() { os.Rename(heads, heads+".real"); os.Symlink(heads+".real", heads) },
+		"a dir in its place": func() { os.Remove(heads); os.Mkdir(heads, 0o700) },
+		"a file in the dir's place": func() {
+			os.RemoveAll(filepath.Dir(heads))
+			os.WriteFile(filepath.Dir(heads), nil, 0o600)
+		},
+	} {
+		os.RemoveAll(filepath.Dir(heads))
+		os.Mkdir(filepath.Dir(heads), 0o700)
+		os.WriteFile(heads, []byte(line(1)), 0o600)
+		setup()
+		_, _, calls, err := r.run(srcOid[:8]+"\n", laptopArgv...)
+		if err == nil || !strings.Contains(err.Error(), "nothing was sent") || exitStatus(err) != 1 || len(calls) != 2 || !strings.HasPrefix(calls[1], "ssh-keygen ") {
+			t.Errorf("%s: %v, calls %q", name, err, calls)
+		}
+		os.Chmod(filepath.Dir(heads), 0o700)
+		os.Chmod(heads, 0o600)
+	}
+}
+
+// #352: agentbox passkey confirm asks the box's passkey confirm for the registration's P, then approves it as approve
+// does: the argvs match the golden, the AAGUID and the registration time show, and the signature verifies over its H.
+// A P that is not that registration's, or not the H the box's confirm answered, is refused.
+func TestLaptopPasskeyConfirm(t *testing.T) {
+	want := golden(t, "passkey-confirm.argv")
+	r := newRig(t)
+	p := confirmP(regID)
+	r.set("get", getLine(t, p, map[string]string{}, nil))
+	r.set("confirm", `{"ok":true,"pending":"`+pendingID+`","h":"`+hOf(t, p)+`"}`+"\n")
+	args := []string{"passkey", "confirm", "--box", "box", "--ssh-config", "test.conf", "--key", "approver", regID}
+	out, stderr, calls, err := r.run("yes\n", args...)
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, out, stderr)
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("the calls:\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	}
+	doc, _ := shown(t, p, map[string]string{})
+	if !strings.HasPrefix(out, doc) || !strings.Contains(doc, "\nbound aaguid: ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4\n") ||
+		!strings.Contains(doc, "\nbound createdAt: 1764950000000\n") || !strings.HasSuffix(out, approved(pendingID)) {
+		t.Errorf("stdout:\n%s", out)
+	}
+	if i, err := sshsig.Verify(r.read("sig"), approval.Namespace, []byte(hOf(t, p)), []ssh.PublicKey{r.pub}); err != nil || i != 0 {
+		t.Errorf("the signature does not verify: %v", err)
+	}
+	other := confirmP("reg_01M90Q8680Y1Y2C05BDH67YDC1")
+	for _, c := range []struct{ name, confirm, get, word string }{
+		{"another registration's P", `{"ok":true,"pending":"` + pendingID + `","h":"` + hOf(t, other) + `"}` + "\n", getLine(t, other, map[string]string{}, nil), "approval_stale"},
+		{"another H than the confirm's", `{"ok":true,"pending":"` + pendingID + `","h":"` + strings.Repeat("0", 64) + `"}` + "\n", getLine(t, p, map[string]string{}, nil), "approval_stale"},
+		{"another op", `{"ok":true,"pending":"` + pendingID + `","h":"` + hOf(t, mergeP()) + `"}` + "\n", getLine(t, mergeP(), map[string]string{}, nil), "approval_stale"},
+		{"no pending id", `{"ok":true,"pending":"task_01JF0000000000000000000000","h":"` + hOf(t, p) + `"}` + "\n", "", "bad_reply"},
+		{"the box's no_window", `{"ok":false,"reason":"no_window"}` + "\n", "", "no_window"},
+		{"two lines", `{"ok":true}` + "\n" + `{"ok":true}` + "\n", "", "bad_reply"},
+	} {
+		r.set("confirm", c.confirm)
+		r.set("get", c.get)
+		_, _, calls, err := r.run("yes\n", args...)
+		if err == nil || !strings.HasPrefix(err.Error(), c.word+": ") || slices.ContainsFunc(calls, func(s string) bool { return strings.Contains(s, "ssh-keygen") || strings.Contains(s, " approve ") }) {
+			t.Errorf("%s: %v, calls %q", c.name, err, calls)
+		}
+	}
+}
+
+// FuzzPendingReply: checkReply on any bytes never panics, refuses with one of its words, and passes only a reply for
+// the asked id, pending, with the CLI's registry digest, whose p hashes to h and is P's canonical JSON, whose plaintext
+// holds exactly P's texts, and whose Doc renders with only printable lines and at least one prompt.
+func FuzzPendingReply(f *testing.F) {
+	pr, plain := prP()
+	for _, s := range []string{
+		getLine(f, mergeP(), map[string]string{}, nil),
+		getLine(f, pr, plain, nil),
+		getLine(f, allowP("2"), map[string]string{}, nil),
+		getLine(f, confirmP(regID), map[string]string{}, nil),
+		getLine(f, pr, map[string]string{"title": "fix it", "body": "the body", "base": "main"}, nil),
+		getLine(f, pr, plain, func(m map[string]any) { m["members"] = []any{} }),
+		`{"ok":false,"reason":"not_found"}` + "\n",
+		"{}\n",
+	} {
+		f.Add([]byte(s))
+	}
+	words := append(slices.Clone(ops.LaptopRefusals), "approval_stale")
+	f.Fuzz(func(t *testing.T, out []byte) {
+		p, d, rep, err := checkReply(out, pendingID)
+		if err != nil {
+			var r refusal
+			if !errors.As(err, &r) || !slices.Contains(words, r.word) && (rep.OK || !slices.Contains(ops.HumanReplies, r.word)) {
+				t.Fatalf("not a refusal with one of the registry's words: %v", err)
+			}
+			return
+		}
+		c, cerr := p.Canonical()
+		if bytes.Count(out, []byte("\n")) != 1 || out[len(out)-1] != '\n' || len(out) > maxReply || rep.ID != pendingID || rep.State != "pending" ||
+			rep.RegistryDigest != ops.Digest() || approval.HashHex([]byte(rep.P)) != rep.H || cerr != nil || string(c) != rep.P || len(d.Prompts) == 0 {
+			t.Fatalf("passed a reply it must refuse: %q", out)
+		}
+		texts := 0
+		for _, m := range []map[string]any{p.Args, p.Bound} {
+			for k, v := range m {
+				if h, ok := v.(approval.Hashed); ok {
+					texts++
+					if s := rep.Plaintext[k]; approval.HashHex([]byte(s)) != h.SHA256 || int64(len(s)) != h.Len {
+						t.Fatalf("a text that is not the one P hashes passed: %q", out)
+					}
+				}
+			}
+		}
+		if texts < len(rep.Plaintext) {
+			t.Fatalf("a text P doesn't hash passed: %q", out)
+		}
+		for _, l := range slices.Concat(d.Header, d.Fields, d.Text, d.Footer) {
+			if _, flagged := escape.String(l); flagged || strings.Contains(l, "\n") {
+				t.Fatalf("a Doc line that is not printable: %q", l)
+			}
+		}
+	})
+}
