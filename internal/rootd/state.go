@@ -417,10 +417,12 @@ func (s *server) policyDigest() string {
 }
 
 // taintMoved reports whether the task's taint view moved since P bound it (§5.2 Taint fence): a subject P binds whose
-// epoch changed, or one that joined the effective set at an epoch other than 0, so tainted or cleared since.
+// epoch changed, or one that joined the effective set at an epoch other than 0, so tainted or cleared since. A bound
+// subject that left the view (an ended task's workspace, once WRITER_DEL removed its writer) is auditd's to check: the
+// INTENT binds its epoch, and auditd refuses it STALE if that moved.
 func taintMoved(bound, now map[string]int64) bool {
 	for sub, e := range bound {
-		if now[sub] != e {
+		if n, ok := now[sub]; ok && n != e {
 			return true
 		}
 	}
