@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -393,5 +394,31 @@ func TestCedarBudgetLeft(t *testing.T) {
 	t0 := time.Now()
 	if got := left(g.task); got != `false "unavailable"` || time.Since(t0) > 2*budgetWait {
 		t.Errorf("a keys that doesn't answer: %s after %v", got, time.Since(t0))
+	}
+	// a keys that answers ok with no cents, or fewer than none
+	mute.Close()
+	os.Remove(filepath.Join(dir, "svc-keys.sock"))
+	odd, err := net.Listen("unix", filepath.Join(dir, "svc-keys.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer odd.Close()
+	replies := make(chan string, 2)
+	go func() {
+		for {
+			c, err := odd.Accept()
+			if err != nil {
+				return
+			}
+			bufio.NewReader(c).ReadString('\n')
+			c.Write([]byte(<-replies + "\n"))
+			c.Close()
+		}
+	}()
+	for _, r := range []string{`{"ok":true}`, `{"ok":true,"cents":-1}`} {
+		replies <- r
+		if got := left(g.task); got != `false "unavailable"` {
+			t.Errorf("keys answers %s: %s", r, got)
+		}
 	}
 }

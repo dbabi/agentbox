@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,6 +176,7 @@ func TestCedarContext(t *testing.T) {
 		{taint, errors.New("dial unix /run/agentbox-audit/agentboxd.sock: connect: no such file or directory")},
 		{`{"ok":false,"code":"NOT_ALLOWED"}`, nil}, {`{"ok":true}`, nil}, {`not json`, nil},
 		{`{"ok":true,"view":{"holder":"task:T2","subjects":[{"subject":"task:T2","tainted":false}],"writers":[]}}`, nil},
+		{`{"ok":true,"view":{"holder":"task:T2","subjects":[{"subject":"task:T1","tainted":false}],"writers":[]}}`, nil},
 		{`{"ok":true,"view":{"holder":"task:T1","subjects":[],"writers":[]}}`, nil},
 	} {
 		taint, taintErr = c.taint, c.err
@@ -483,5 +485,40 @@ func TestCedarRebind(t *testing.T) {
 		if rep := s.Control([]byte(`{"call":"register","task":"T2","agent":"claude","chain":` + c + `}`)); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "chain") {
 			t.Errorf("chain %s: %v", c, rep)
 		}
+	}
+	if rep := s.Control([]byte(`{"call":"register","task":"T2","agent":"claude","chain":["agent:claude"],"trace":"trace_1"}`)); rep["ok"] != false ||
+		!strings.Contains(fmt.Sprint(rep["error"]), "trace") {
+		t.Errorf("a trace that is no trace id: %v", rep)
+	}
+}
+
+// #348: a broker on gate.Server (the proxy) takes the task.list_live rows' trace and skills, which are the gate's, and
+// keeps neither: rootd's register to it after the rebind, with neither, is the same registration.
+func TestCedarRebindBroker(t *testing.T) {
+	s, _ := newServer(t, nil, func(s *Server) { s.Conn = func(string, string, net.Conn) {} })
+	s.revoke("T1")
+	if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["agent:claude"],"trace":"` + trace + `","skills":[]}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if tk := s.tasks["T1"]; tk == nil || tk.trace != "" || tk.skills != nil {
+		t.Fatalf("rebound %+v", tk)
+	}
+	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude"]}`)); rep["ok"] != true {
+		t.Fatalf("rootd's register after the rebind: %v", rep)
+	}
+	if rep := s.Control([]byte(`{"call":"register","task":"T3","agent":"claude"}`)); strings.Contains(fmt.Sprint(rep["error"]), "chain") {
+		t.Fatalf("a broker checked an attach session's missing chain: %v", rep)
+	}
+}
+
+// #348: a Deny that carries no code is no decision: the gate denies with POLICY_ERROR, and still by cedar.
+func TestCedarDenyNoCode(t *testing.T) {
+	st := &stub{d: policy.Decision{Outcome: policy.Deny}}
+	s, tk := newServer(t, nil, func(s *Server) { s.Decide = st.decide })
+	r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"app.status","params":{"app":"a"}}`)
+	var d ops.Denial
+	json.Unmarshal(r.Error.Data, &d)
+	if d.Code != "POLICY_ERROR" || d.By != "cedar" || d.Op != "app.status" {
+		t.Fatalf("a Deny with no code: %s", r.Error.Data)
 	}
 }
