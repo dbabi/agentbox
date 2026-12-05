@@ -113,6 +113,11 @@ To approve with one, install OpenSSH 8.7 or later, for example from Homebrew, an
 `pending approve` answers once the approval is recorded, and the box then runs the operation.
 `pending get` shows how it ended.
 A signature under another namespace, by another key, or made for another operation is refused, and the operation keeps waiting.
+An approval counts once. Approving an operation that is not waiting, such as one already approved or past its 15 minutes, gets `approval_stale`.
+The box runs an approved operation once, and only within 15 minutes of the approval.
+Just before it runs, the box checks again that the approver's key is still registered, and that the task still runs or has completed.
+It also checks that the box's policies and release are the ones the operation was made under, and that what it names, such as a branch, hasn't moved.
+If a check fails, the operation ends `refused` with its reason, and nothing runs.
 
 The admin is in the `agentbox-admin` group, so these run without `sudo`.
 A box installed from an older seed lacks that membership. Add it once on the box, with your admin name in place of `<admin>`, then log in again:
@@ -125,7 +130,7 @@ On the box, `agentbox pending get` shows an operation the way `agentbox approve`
 A remote that is not private is flagged.
 The box keeps the agent's text that an operation hashes, such as a pull request body, only while the operation is open. So once such an operation has ended, `pending get` shows its state and H alone.
 
-If an operation shows `executing` and nothing is running it, for example after the git service was down, `agentbox pending approve` on it looks for the write on GitHub and records what it finds. It never sends the write again.
+If an operation shows `executing` and nothing is running it, for example after the git service was down, rootd looks for the write on GitHub at its next start and records what it finds. It never sends the write again.
 
 A denial's remedy can name `agentbox task show` or `agentbox op resolve`, which come with milestone 6.
 Until then, `agentbox pending get --id <id>` shows an operation's state and the code it ended with, and `agentbox task list` shows how each task ended.
