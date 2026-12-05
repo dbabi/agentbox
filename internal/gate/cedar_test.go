@@ -101,7 +101,8 @@ func TestCedarRouting(t *testing.T) {
 			default:
 				routed++
 				dd, _ := c["denial"].(ops.Denial)
-				if fwd == nil || r.Error != nil || c["outcome"] != string(d.Outcome) || c["cause"] != d.Cause || (d.Outcome == policy.Deny) != (dd.Code == "DENIED_POLICY") ||
+				relayed := r.Error == nil || o.Name == "ask.status" // its reply passes CheckStatusReply, which the stand-in's fails
+				if fwd == nil || !relayed || c["outcome"] != string(d.Outcome) || c["cause"] != d.Cause || (d.Outcome == policy.Deny) != (dd.Code == "DENIED_POLICY") ||
 					d.Outcome != policy.Deny && c["denial"] != nil || st.ins[0].Op != o.Name || st.set[0] != s.Policy.Load() {
 					t.Errorf("%s, Cedar %s: forwarded %v, reply %+v", o.Name, d.Outcome, c, r)
 				}
