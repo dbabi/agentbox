@@ -544,7 +544,7 @@ func TestGitReconcile(t *testing.T) {
 	g.approve(t, d2.ID) // exec breaks again: reconcile finds it
 	d3 := denialOf(t, "gh.pr.comment", map[string]any{"remote": "origin", "number": 8, "body": "x"},
 		g.op("gh.pr.comment", map[string]any{"remote": "origin", "number": 8, "body": "x"}))
-	g.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, d3.ID)
+	moveTo(t, g.s.db, d3.ID, "executing")
 	if err := g.s.audit(map[string]any{"type": "INTENT", "opId": d3.ID, "name": "gh.pr.comment", "origin": "gate",
 		"args": map[string]any{"remote": "origin", "number": 8, "body": ops.Hashed("x")}, "ts": time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
@@ -568,17 +568,20 @@ func TestGitReconcile(t *testing.T) {
 	if st != "indeterminate" || n != 1 || g.execs() != 2 {
 		t.Fatalf("not found: state %s, %d re-offers, %d execs", st, n, g.execs())
 	}
-	// an executing row whose outcome nothing recorded, with agentbox-git back: a human's approve settles it by
-	// inspection, never a second run
+	// an executing row whose outcome nothing recorded, with agentbox-git back: a human's approve is approval_stale (#350),
+	// and recovery's inspection settles it, never a second run
 	d5 := denialOf(t, "gh.pr.comment", map[string]any{"remote": "origin", "number": 10, "body": "w"},
 		g.op("gh.pr.comment", map[string]any{"remote": "origin", "number": 10, "body": "w"}))
-	g.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, d5.ID)
+	moveTo(t, g.s.db, d5.ID, "executing")
 	g.s.audit(map[string]any{"type": "INTENT", "opId": d5.ID, "name": "gh.pr.comment", "origin": "gate",
 		"args": map[string]any{"remote": "origin", "number": 10, "body": ops.Hashed("w")}, "ts": time.Now().UnixMilli()})
 	g.gitFn = g.fakeGit
 	runs := g.execs()
-	if ap := g.approve(t, d5.ID); ap["state"] != "executed" || g.execs() != runs {
-		t.Fatalf("approve of an executing row: %v, %d execs (was %d)", ap, g.execs(), runs)
+	if ap := g.approve(t, d5.ID); ap["reason"] != "approval_stale" || ap["state"] != "executing" {
+		t.Fatalf("approve of an executing row: %v", ap)
+	}
+	if rep := g.s.reconcileRow(d5.ID); rep["state"] != "executed" || g.execs() != runs {
+		t.Fatalf("the inspection of an executing row: %v, %d execs (was %d)", rep, g.execs(), runs)
 	}
 	// an executing row with no INTENT ran nothing: refused
 	d4 := denialOf(t, "gh.pr.comment", map[string]any{"remote": "origin", "number": 9, "body": "y"},
@@ -586,7 +589,7 @@ func TestGitReconcile(t *testing.T) {
 	if d4.Code != "NEEDS_SIGNATURE" {
 		t.Fatalf("d4: %s", d4.JSON())
 	}
-	g.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, d4.ID)
+	moveTo(t, g.s.db, d4.ID, "executing")
 	g.s.reconcileStart()
 	g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, d4.ID).Scan(&st)
 	if st != "refused" {
@@ -763,7 +766,7 @@ func TestGitAskExpiry(t *testing.T) {
 	expired(d4.ID)
 	// an approval that never started executing, and another task's stale ask: the sweep at start expires both, as the
 	// refill timer does, so pending.list shows neither
-	g.s.db.Exec(`UPDATE pending SET state='approved', signer='boxadmin:admin', approved_at=? WHERE id=?`, time.Now().UnixMilli(), d1.ID)
+	g.s.db.Exec(`UPDATE pending SET state='approved', signer='boxadmin:ssh', approved_at=? WHERE id=?`, time.Now().UnixMilli(), d1.ID)
 	age("id=?", d1.ID)
 	mine := g.task
 	g.task, _ = g.startTask(t)
@@ -1205,7 +1208,9 @@ func TestGitUnknownReconciled(t *testing.T) {
 		t.Fatalf("the resubmission: %s, %d new rows", d2.JSON(), after-rows)
 	}
 	// op.resolve (#351) settles it executed: the resubmission then returns its result, and still makes no ask
-	g.s.db.Exec(`UPDATE pending SET state='executed', result='{"remote":"origin","id":99}' WHERE id=?`, d.ID)
+	if _, err := g.s.db.Exec(`UPDATE pending SET state='executed', result='{"remote":"origin","id":99}' WHERE id=?`, d.ID); err != nil {
+		t.Fatal(err)
+	}
 	if rep := g.op("gh.pr.comment", args); rep["ok"] != true || rep["opId"] != d.ID {
 		t.Fatalf("the resubmission once op.resolve settled it: %v", rep)
 	}
@@ -1263,7 +1268,7 @@ func TestGitRecoveryKeepsOutcome(t *testing.T) {
 	if r := g.op("gh.pr.create", pr); r["ok"] != true || jsonOf(r["result"]) != `{"headOid":"`+oidA+`","remote":"origin"}` {
 		t.Errorf("the resubmission after the restart: %v", r)
 	}
-	// failed: a human's approve of the executing row finds the RESULT
+	// failed: recovery's inspection of the executing row finds the RESULT (an approve of it is approval_stale, #350)
 	g.task, _ = g.startTask(t)
 	g.gitFn = func(m map[string]any) (map[string]any, error) {
 		if m["call"] == "exec" {
@@ -1273,8 +1278,11 @@ func TestGitRecoveryKeepsOutcome(t *testing.T) {
 	}
 	d = denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
 	approveCrashing(d.ID)
-	if ap := g.approve(t, d.ID); ap["state"] != "failed" {
+	if ap := g.approve(t, d.ID); ap["reason"] != "approval_stale" {
 		t.Errorf("approve of the executing row: %v", ap)
+	}
+	if rep := g.s.reconcileRow(d.ID); rep["state"] != "failed" {
+		t.Errorf("the inspection of the executing row: %v", rep)
 	}
 	var reason sql.NullString
 	g.s.db.QueryRow(`SELECT reason FROM pending WHERE id=?`, d.ID).Scan(&reason)
@@ -1289,7 +1297,8 @@ func TestGitRecoveryKeepsOutcome(t *testing.T) {
 
 // R53 (#222), F2.37: a failed UPDATE (SQLITE_FULL, an I/O error) gives database/sql a nil Result and the error.
 // pending.deny, approve and the execution claim answer an error, rootd does not panic, and nothing runs: the row
-// stays approved after a failed claim, so the next approve runs it once.
+// stays approved after a failed claim, a second approve is approval_stale (#350), and the runner's next claim runs it
+// once.
 func TestGitFailedUpdate(t *testing.T) {
 	g := newGitRig(t)
 	push := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
@@ -1331,8 +1340,11 @@ func TestGitFailedUpdate(t *testing.T) {
 		t.Errorf("the claim: %v, row %s, %d execs", rep, state(), g.execs())
 	}
 	trigger("")
-	if ap := g.approve(t, d.ID); ap["state"] != "executed" || g.execs() != 1 {
-		t.Errorf("approve once the disk has room: %v, %d execs", ap, g.execs())
+	if ap := g.approve(t, d.ID); ap["reason"] != "approval_stale" || state() != "approved" || g.execs() != 0 {
+		t.Errorf("approve once the disk has room: %v, row %s, %d execs", ap, state(), g.execs())
+	}
+	if rep := g.s.execute(d.ID); rep["state"] != "executed" || g.execs() != 1 {
+		t.Errorf("the runner's claim once the disk has room: %v, %d execs", rep, g.execs())
 	}
 }
 
@@ -1587,8 +1599,8 @@ func TestGitReconcilePushUnreachable(t *testing.T) {
 		t.Fatalf("a look that can't reach GitHub: %v, row %s", ap, state())
 	}
 	look = nil
-	if ap := g.approve(t, id); ap["state"] != "executed" || state() != "executed" || g.execs() != 1 {
-		t.Fatalf("a look that finds the push: %v, row %s, %d execs", ap, state(), g.execs())
+	if rep := g.s.reconcileRow(id); rep["state"] != "executed" || state() != "executed" || g.execs() != 1 {
+		t.Fatalf("a look that finds the push: %v, row %s, %d execs", rep, state(), g.execs())
 	}
 }
 
@@ -1724,7 +1736,7 @@ func TestGitReconcileSparesRunning(t *testing.T) {
 		t.Fatal("the approve never reached its re-check")
 	}
 	g.s.reconcileBrokers(left)
-	rep := g.s.reconcileRow(id) // as a second approve of the executing row does
+	rep := g.s.reconcileRow(id) // as recovery's inspection of the executing row does
 	var st string
 	var reason sql.NullString
 	g.s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, id).Scan(&st, &reason)

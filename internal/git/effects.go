@@ -112,7 +112,7 @@ func (s *Server) effect(r ctlReq, b Bound, a opArgs) map[string]any {
 		if err != nil {
 			return refused(err)
 		}
-		return ok("outputs", map[string]any{"remote": b.Remote, "headOid": b.OID, "number": it.Number, "url": it.URL})
+		return ok("outputs", prOutputs(b, it))
 	case "gh.pr.comment", "gh.issue.comment":
 		owner, name, err := ParseRemoteURL(b.URL)
 		if err != nil {
@@ -137,6 +137,16 @@ func (s *Server) effect(r ctlReq, b Bound, a opArgs) map[string]any {
 		return ok("outputs", map[string]any{"oid": oid, "tainted": tainted})
 	}
 	return bad(fmt.Errorf("no effect for %q", r.Name))
+}
+
+// prOutputs are a pull request's outputs: headOid is GitHub's head.sha, "" when it is no OID, which rootd compares
+// with the OID the human signed (§5.3).
+func prOutputs(b Bound, it Item) map[string]any {
+	head := it.Head.SHA
+	if !ValidOID(head) {
+		head = ""
+	}
+	return map[string]any{"remote": b.Remote, "headOid": head, "number": it.Number, "url": it.URL}
 }
 
 // srcTainted is taint(src at srcOid) (§6.3 Merge taint): a commit that merging brings into main was recorded as
@@ -277,7 +287,7 @@ func (s *Server) reconcile(r ctlReq) map[string]any {
 			return ok("found", false)
 		}
 		if r.Name == "gh.pr.create" {
-			return ok("found", true, "outputs", map[string]any{"remote": b.Remote, "headOid": b.OID, "number": it.Number, "url": it.URL})
+			return ok("found", true, "outputs", prOutputs(b, it))
 		}
 		return ok("found", true, "outputs", map[string]any{"remote": b.Remote, "id": it.ID, "url": it.URL})
 	case "repo.merge":

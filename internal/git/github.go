@@ -290,6 +290,9 @@ type Item struct {
 	User   struct {
 		Login string `json:"login"`
 	} `json:"user"`
+	Head struct {
+		SHA string `json:"sha"`
+	} `json:"head"` // a pull request's head commit, as GitHub has it
 }
 
 // CreatePR opens a pull request (POST /repos/{o}/{r}/pulls).
