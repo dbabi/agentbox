@@ -255,7 +255,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 - A signed but malicious package in an approved plan runs as root at the trial boot. It can read the LUKS key and rewrite `/bootpart` and the EFI system partition. A/B fallback covers crashes, not hostile code. The v2 plan is a measured trial boot.
 - There is no protected-package floor yet. agentbox does not stop a plan from removing a package the box needs, such as `openssh-server`. Read every line of a plan before you approve it. The floor is planned for milestone 7.
 - Approval is one step by root today: pass the plan's SHA-256 to `os apply`. Signed approvals are planned for milestone 6.
-- A write to GitHub, and a merge into a local repo's `main`, is approved by an approver key's SSH signature over the operation's hash, made off the box. A login to the box alone can't approve one. Root on the box can still add an approver key without a signature, and rootd alerts when it does.
+- A write to GitHub, and a merge into a local repo's `main`, is approved by an approver key's SSH signature over the operation's hash, made off the box. Being logged in as the admin is not enough. Root on the box can still add an approver key without a signature, and rootd alerts when it does.
 
 **Accounts and the seed**
 

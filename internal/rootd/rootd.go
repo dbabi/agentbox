@@ -352,11 +352,11 @@ func Run(cfg Config) error {
 	if err := notify("READY=1\nSTATUS=sets match rootd.db"); err != nil {
 		return err
 	}
-	go s.checkCreds()           // after READY=1: a TPM unseal takes a while, and no start waits on the check
-	go s.phoneStatus()          // the serve check at start (§5.4): it logs the state, or an ALERT
-	go s.reconcileBrokers(left) // the rows reconcileStart left, which agentbox-git must inspect; it starts after rootd
-	go s.importLoop(ctx, approver)
-	s.refresh(ctx)              // ntfy_dst at start, then on the timer
+	go s.checkCreds()              // after READY=1: a TPM unseal takes a while, and no start waits on the check
+	go s.phoneStatus()             // the serve check at start (§5.4): it logs the state, or an ALERT
+	go s.reconcileBrokers(left)    // the rows reconcileStart left, which agentbox-git must inspect; it starts after rootd
+	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
+	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
 	s.refreshShares()
 	s.agentMu.Unlock()

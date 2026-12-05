@@ -77,13 +77,13 @@ Run the commands below as root on the box. The `agentbox` binary is not on `PATH
 An approval is your approver key's SSH signature over the operation's hash H.
 You make it on your laptop, where the key is. The box never holds it.
 Approver #1 is the first `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key in your seed.
-On your laptop, with your box's name in place of `box`, the pending id in place of `pnd_01...` and the H that `pending get` prints in place of `H`:
+On your laptop, with your box's name in place of `box`, the pending id in place of `pnd_01...`, the H that `pending get` prints in place of `H`, and your approver key's file in place of `~/.ssh/id_ed25519`:
 
 ```sh
 ssh box agentbox pending list
 ssh box agentbox pending get --id pnd_01...          # the operation, then its H on the last line
-printf %s H | ssh-keygen -Y sign -n agentbox-approve-v1 -f ~/.ssh/id_ed25519 > pnd_01....sig
-ssh box agentbox pending approve --id pnd_01... < pnd_01....sig
+printf %s H | ssh-keygen -Y sign -n agentbox-approve-v1 -f ~/.ssh/id_ed25519 > approve.sig
+ssh box agentbox pending approve --id pnd_01... < approve.sig
 ssh box agentbox pending deny --id pnd_01...
 ```
 
