@@ -49,6 +49,7 @@ func cmdRootd(args []string) error {
 	cfg.Effects, cfg.RawAudit = testEffects()
 	cfg.QuotaHold = os.Getenv("AGENTBOX_TEST_QUOTA_HOLD") // hack/accounts-gate.sh holds a qgroup repair open; test VMs only
 	cfg.Tasks = rootd.DefaultTaskConfig()
+	cfg.Tasks.NoLaunch = os.Getenv("AGENTBOX_TEST_NO_LAUNCH") == "1" // a gate drives a task's sockets with no task behind them; test VMs only
 	// hack/taskenv-gate.sh: tasks run a full image (image/task, with the pinned Go) the gate loads into each agent's
 	// podman, instead of the stub skeleton and the host's /usr. Test VMs only.
 	if img := os.Getenv("AGENTBOX_TEST_TASK_IMAGE"); img != "" {

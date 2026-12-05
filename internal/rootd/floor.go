@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,23 +21,20 @@ import (
 
 // taskOp is §5.2's rootd half for a forwarded op: rootd checks the request against the registry itself (it never
 // trusts agentboxd's check), then INTENT with the audit classes applied, auditd's ACK, the effect, RESULT. Nothing runs
-// without the ACK.
-//
-// shortcut: no chain check, binding, floor or pending P yet, and the op is not checked against task_registry; rootd
-// takes agentboxd's task, agent and chain as given (the §5.2 compromise bound) and runs only ops that have an Effect.
-// Check the task's live row here once every gate registration comes from task.start (`agentbox gate register` skips it).
+// without the ACK. agentboxd names only the task and its agent: the live task_registry row of the two is the op's one
+// source of agent, chain, origin and trace (§4.2), read once, and a request with no live row is TASK_ENDED, whatever
+// its op.
 func (s *server) taskOp(r request) reply {
 	receipt := time.Now()
+	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
+	if ended != nil {
+		return ended
+	}
 	// UNKNOWN_OP is the gate's code (§5.6), so an op the floor never runs here, one the gate should have refused or one
 	// with no effect yet, is FLOOR_NEVER{never_available}.
 	o, ok := ops.Lookup(r.Name)
 	if !ok || !o.AgentCallable() || !o.Rootd {
 		return deny(floor(ops.FloorNever, "never_available", ""), "floor.unknown_op")
-	}
-	// the chain goes into the INTENT next to them (#222)
-	badMember := func(m string) bool { return !chainRe.MatchString(m) }
-	if !taskRe.MatchString(r.Task) || !agentRe.MatchString(r.Agent) || len(r.Chain) > maxChain || slices.ContainsFunc(r.Chain, badMember) {
-		return deny(floor(ops.InvalidArgs, "", o.Name), "floor.provenance")
 	}
 	args, aerr := o.ValidateArgs(r.Args)
 	if aerr != nil {
@@ -49,21 +47,21 @@ func (s *server) taskOp(r request) reply {
 	if h, _ := args["host"].(string); o.Name == "net.allow_domain" && slices.Contains(resolve.VendorHosts, strings.TrimSuffix(strings.ToLower(h), ".")) {
 		return deny(floor(ops.FloorNever, "vendor_host", o.Name), "floor.vendor_host")
 	}
-	if pendingOps[o.Name] && s.tasks != nil {
-		return s.submit(o, r, args, receipt) // a remote write or merge waits for a human (§5.3)
+	if pendingOps[o.Name] {
+		return s.submit(o, row, args, receipt) // a remote write or merge waits for a human (§5.3)
 	}
 	eff := s.cfg.Effects[o.Name]
-	if eff == nil && o.TaintsOutput && strings.HasPrefix(o.Name, "gh.") && s.tasks != nil {
+	if eff == nil && o.TaintsOutput && strings.HasPrefix(o.Name, "gh.") {
 		var rep reply
-		if eff, rep = s.ghRead(o, r, args, receipt); rep != nil {
+		if eff, rep = s.ghRead(o, row, args, receipt); rep != nil {
 			return rep
 		}
 	}
-	if eff == nil && o.Name == "repo.create" && s.tasks != nil {
+	if eff == nil && o.Name == "repo.create" {
 		if name, _ := args["name"].(string); !git.ValidProject(name) {
 			return deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: o.Name, By: "floor", Subject: ops.Subject{Pointer: "/name"}, Expect: "valid"}), "floor.repo_name")
 		}
-		eff = s.repoCreate(r.Task, r.Agent)
+		eff = s.repoCreate(row.task, row.agent)
 	}
 	if eff == nil {
 		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built")
@@ -73,13 +71,9 @@ func (s *server) taskOp(r request) reply {
 		logged = args // AGENTBOX_TEST_AUDIT_RAW: a producer that forgot its classes; the sink must NACK it
 	}
 	id := ids.New(ids.Op)
-	chain := r.Chain
-	if chain == nil {
-		chain = []string{}
-	}
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "gate", "args": logged,
-		"agent": r.Agent, "task": r.Task, "chain": chain, "taintEpochs": map[string]int64{}, "ts": time.Now().UnixMilli()}); err != nil {
-		log.Printf("%s %s task %s: INTENT not ACKed, nothing ran: %v", id, o.Name, r.Task, err)
+		"agent": row.agent, "task": row.task, "chain": row.chain, "taintEpochs": map[string]int64{}, "ts": time.Now().UnixMilli()}); err != nil {
+		log.Printf("%s %s task %s: INTENT not ACKed, nothing ran: %v", id, o.Name, row.task, err)
 		if nack, ok := err.(*auditNACK); ok && nack.code == audit.CodeBadRecord {
 			return deny(floor(ops.EffectFailed, "", o.Name), "audit.bad_record") // a rootd bug: a human must look
 		}
@@ -89,7 +83,7 @@ func (s *server) taskOp(r request) reply {
 	res := map[string]any{"type": "RESULT", "opId": id, "status": "executed"}
 	var ed *effectDenial
 	if err != nil {
-		log.Printf("%s %s task %s: effect failed: %v", id, o.Name, r.Task, err)
+		log.Printf("%s %s task %s: effect failed: %v", id, o.Name, row.task, err)
 		res["status"], res["errorCode"] = "failed", ops.EffectFailed.String()
 		if errors.As(err, &ed) {
 			res["errorCode"], res["detail"] = ed.d.Code, ed.detail
@@ -101,7 +95,7 @@ func (s *server) taskOp(r request) reply {
 		// §5.2: an op is executed only once its RESULT is ACKed, so the agent is not told ok.
 		// shortcut: no rootd.db executing row yet, so nothing retries the RESULT; a human reconciles the op id from this
 		// line until weeks 9-10's executing rows do it at restart.
-		log.Printf("%s %s task %s: effect ran (err %v) but RESULT not ACKed: %v", id, o.Name, r.Task, err, aerr)
+		log.Printf("%s %s task %s: effect ran (err %v) but RESULT not ACKed: %v", id, o.Name, row.task, err, aerr)
 		return deny(floor(ops.EffectFailed, "", o.Name), "audit.result_unacked")
 	}
 	if ed != nil {
@@ -115,6 +109,32 @@ func (s *server) taskOp(r request) reply {
 		rep["result"] = out
 	}
 	return rep
+}
+
+// taskRow is a task's live task_registry row (§4.2): the provenance of every op the task sends, read once per op.
+type taskRow struct {
+	task, agent, origin, trace string
+	chain                      []string
+}
+
+// liveTask is the live task_registry row of task, when agent is its agent. With none (the task ended or never started,
+// or is another agent's) the op is TASK_ENDED; a row rootd can't read refuses it too.
+func (s *server) liveTask(task, agent, op string) (taskRow, reply) {
+	row := taskRow{task: task}
+	var chain string
+	err := s.db.QueryRow(`SELECT agent, chain, origin, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).
+		Scan(&row.agent, &chain, &row.origin, &row.trace)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && row.agent != agent {
+		return taskRow{}, deny(floor(ops.TaskEnded, "", op), "floor.task")
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(chain), &row.chain)
+	}
+	if err != nil || row.chain == nil {
+		log.Printf("task %s: its registry row: %v", task, err)
+		return taskRow{}, deny(floor(ops.EffectFailed, "", op), "floor.db")
+	}
+	return row, nil
 }
 
 // sigFloor and missFloor are the reply floors (§5.6 leak rules 3 and 5); vars, so tests can shorten them.

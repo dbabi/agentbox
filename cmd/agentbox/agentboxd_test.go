@@ -98,3 +98,13 @@ func TestArgsOneLineEach(t *testing.T) {
 		}
 	}
 }
+
+// #23: only rootd's task.start registers a task with agentboxd, so gate register and gate revoke are gone: each is an
+// unknown subcommand, refused before it dials svc-gate.sock.
+func TestGateRegisterGone(t *testing.T) {
+	for _, args := range [][]string{{"register", "--task", "T1", "--agent", "a"}, {"revoke", "--task", "T1"}} {
+		if err := cmdGate(args); err == nil || err.Error() != `gate: unknown subcommand "`+args[0]+`"` {
+			t.Errorf("gate %s: %v", args[0], err)
+		}
+	}
+}

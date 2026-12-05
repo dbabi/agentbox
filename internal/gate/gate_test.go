@@ -122,8 +122,9 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 	}
 }
 
-// Provenance is the socket's: task, agent and chain come from the registration, never from the request; rootd's
-// denials come back as Deny built them, and anything else from rootd becomes BROKER_UNAVAILABLE.
+// Provenance is the socket's: task and agent come from the registration, never from the request, and the forward names
+// no chain, which rootd takes from its own registry (#23); rootd's denials come back as Deny built them, and anything
+// else from rootd becomes BROKER_UNAVAILABLE.
 func TestGateForwardsWithServerProvenance(t *testing.T) {
 	var got map[string]any
 	reply := `{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS"}`
@@ -132,8 +133,8 @@ func TestGateForwardsWithServerProvenance(t *testing.T) {
 	if r.Error != nil || r.Result["opId"] != "op_01M7YTS6V13PDAY7ZA2V14TKFS" {
 		t.Fatalf("result %+v", r)
 	}
-	if got["op"] != "task.op" || got["name"] != "file.write" || got["task"] != "T1" || got["agent"] != "claude" ||
-		strings.Join(got["chain"].([]string), ",") != "T0" || string(got["args"].(json.RawMessage)) != `{"path":"/srv/a/x","content":"c"}` {
+	if _, chain := got["chain"]; got["op"] != "task.op" || got["name"] != "file.write" || got["task"] != "T1" || got["agent"] != "claude" ||
+		chain || len(got) != 5 || string(got["args"].(json.RawMessage)) != `{"path":"/srv/a/x","content":"c"}` {
 		t.Fatalf("forwarded %v", got)
 	}
 	d := string(ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "file.write", By: "floor"}).JSON())

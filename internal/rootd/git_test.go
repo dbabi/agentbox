@@ -153,7 +153,7 @@ func (g *gitRig) fakeGit(m map[string]any) (map[string]any, error) {
 
 func (g *gitRig) op(name string, args map[string]any) reply {
 	b, _ := json.Marshal(args)
-	return g.s.taskOp(request{Op: "task.op", Name: name, Task: g.task, Agent: "claude", Chain: []string{"human:boxadmin", "agent:claude"}, Args: b})
+	return g.s.taskOp(request{Op: "task.op", Name: name, Task: g.task, Agent: "claude", Args: b})
 }
 
 func (g *gitRig) chain() string {
@@ -918,7 +918,7 @@ func TestAgentRemoveLeavesNothing(t *testing.T) {
 		}
 	}
 	b, _ := json.Marshal(args)
-	push := s.taskOp(request{Op: "task.op", Name: "repo.push", Task: task, Agent: "claude", Chain: []string{"human:boxadmin", "agent:claude"}, Args: b})
+	push := s.taskOp(request{Op: "task.op", Name: "repo.push", Task: task, Agent: "claude", Args: b})
 	if d := denialOf(t, "repo.push", args, push); d.Code != "NOT_FOUND_OR_NOT_OWNED" {
 		t.Fatalf("the new claude's push to the old remote: %s", d.JSON())
 	}

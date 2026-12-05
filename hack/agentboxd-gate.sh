@@ -4,10 +4,11 @@
 #   hack/agentboxd-gate.sh [uefi|bios] [install|checks ...]   default: both, in order
 # uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the units and gen/ arrive the real way.
-# checks   agentboxd runs with PrivateNetwork and AF_UNIX only. A task registered on svc-gate.sock (as rootd's
-#          task.start will) gets its gate socket, usable by that agent's uid only. With rootd's test effect for
-#          file.write (AGENTBOX_TEST_GATE_EFFECT): a valid request is INTENT (body hashed), ACK, effect, RESULT, with the
-#          task and agent from the socket. A request that fails its schema, spoofs provenance or names an op no agent may
+# checks   agentboxd runs with PrivateNetwork and AF_UNIX only. A task that `agentbox task new` starts through rootd's
+#          task.start, with the launch skipped (AGENTBOX_TEST_NO_LAUNCH), gets its gate socket, usable by that agent's
+#          uid only. With rootd's test effect for file.write (AGENTBOX_TEST_GATE_EFFECT): a valid request is INTENT
+#          (body hashed), ACK, effect, RESULT, with the task and agent from the socket and the chain from rootd's
+#          registry. A request that fails its schema, spoofs provenance or names an op no agent may
 #          call gets a typed agentbox-denial/v1 that passes the in-task check and names no rule, and no INTENT and no
 #          effect; a floor denial's rule is only in rootd's journal, under its id. With AGENTBOX_TEST_AUDIT_RAW=1 rootd
 #          sends the body unhashed: auditd NACKs the INTENT and no effect runs. An INTENT carrying a secret (secret.set's
@@ -15,7 +16,7 @@
 #          in the audit dir. A line of 256 MiB gets CAP_REACHED{body_bytes}. A task that holds its gate socket's 8
 #          connections gets CAP_REACHED{connections} at once for a ninth, and 200 more each get it or a close; another
 #          task's socket still answers, and agentboxd neither restarts nor grows its peak RSS (VmHWM) 64 MiB past its
-#          RSS before those checks (#115). Revoke removes the socket. The chain verifies.
+#          RSS before those checks (#115). task stop removes the socket. The chain verifies.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -60,7 +61,6 @@ A=/var/lib/agentbox/audit
 U=agentboxd.service
 E=/var/lib/agentbox/gate-effect
 D=/run/systemd/system/agentbox-rootd.service.d
-S=/run/agentbox-gate/t/G1/gate.sock
 intents() { cat $A/seg-*.jsonl | grep -c '"type":"INTENT"' || :; }
 effects() { ls $E | wc -l; }
 call() { runuser -u ag-gt -- $B gate call --socket $S "$1" > /tmp/gate-reply; r=$?; cat /tmp/gate-reply; return $r; }
@@ -73,8 +73,12 @@ denied() { i=$(intents) e=$(effects); call "$2" && grep -qF '"code":-32010' /tmp
 # logged RULE: the last reply is a floor denial, and rootd's journal has its DENY line with RULE under the same id
 logged() { id=$(sed -n 's/.*"id":"\(dn_[0-9A-Z]*\)".*/\1/p' /tmp/gate-reply); [ -n "$id" ] && grep -qF '"by":"floor"' /tmp/gate-reply &&
   for n in 1 2 3 4 5; do journalctl -b -u agentbox-rootd.service -o cat | grep -qF "rule=$1 id=$id" && return 0; sleep 1; done; return 1; }
-rootd_env() { mkdir -p $D && printf '[Service]\nEnvironment=%s\n' "$@" > $D/50-gate-test.conf && systemctl daemon-reload &&
+# rootd_env ENV...: rootd restarted with ENV and AGENTBOX_TEST_NO_LAUNCH=1, which every restart keeps: a live task's
+# watch would find no cgroup and stop it
+rootd_env() { mkdir -p $D && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 %s\n' "$*" > $D/50-gate-test.conf && systemctl daemon-reload &&
   systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service; }
+# start AGENT: a task of AGENT's from task new, which rootd starts with no launch; prints its id
+start() { echo "a gate task" | $B task new --agent "$1" | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
 
 P=$(systemctl show -P MainPID $U)
 check "agentboxd is active and matched the op registry" 'systemctl is-active -q $U && journalctl -b -u $U -o cat | grep -q "op registry matches .*/gen: [0-9]* ops, digest [0-9a-f]\{64\}$"'
@@ -85,11 +89,12 @@ check "svc-gate.sock is agentbox:root 0600, rootd.sock agentbox:agentbox 0600" '
   [ "$(stat -c "%U:%G %a" /run/agentbox-rootd/rootd.sock)" = "agentbox:agentbox 600" ]'
 check "systemd-analyze verify: agentboxd and its sockets" 'systemd-analyze verify agentboxd.service agentboxd-svc-gate.socket agentbox-rootd-gate.socket'
 
-useradd -r -M -s /usr/sbin/nologin ag-gt 2>/dev/null || :
+check "agent gt" '$B agent list | grep -q "\"name\":\"gt\"" || $B agent add --name gt'
 install -d -m 0700 $E
 check "rootd with the test file.write effect" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E"
-install -d -o agentbox -g ag-gt -m 2750 /run/agentbox-gate/t/G1
-check "register G1 (agent gt) on svc-gate.sock as root" '$B gate register --task G1 --agent gt --chain G0'
+G1=$(start gt)
+S=/run/agentbox-gate/t/$G1/gate.sock
+check "task new starts G1 (agent gt) through task.start; agentboxd lists it on svc-gate.sock" '[ -n "$G1" ] && $B gate list | grep -qF "\"$G1\""'
 check "  ... a non-root peer is refused there" '! runuser -u agentbox -- $B gate list'
 check "gate.sock is agentbox:ag-gt 0660 in the 2750 dir" '[ "$(stat -c "%U:%G %a" $S)" = "agentbox:ag-gt 660" ]'
 check "  ... another uid can't connect, and root's connection is refused by SO_PEERCRED" '! runuser -u nobody -- $B gate call --socket $S "{}" && ! $B gate call --socket $S "{}"'
@@ -102,8 +107,8 @@ check "a valid file.write: result with an op id, INTENT then RESULT, the effect 
   [ "$(effects)" = $((e+1)) ] && [ "$(intents)" = $((i+1)) ] &&
   cat $A/seg-*.jsonl | grep "\"opId\":\"$id\"" > /tmp/gate-op && [ "$(wc -l < /tmp/gate-op)" = 2 ] &&
   head -1 /tmp/gate-op | grep -q "\"type\":\"INTENT\"" && tail -1 /tmp/gate-op | grep -q "\"type\":\"RESULT\".*\"status\":\"executed\""'
-check "  ... the INTENT names task G1, agent gt, chain [G0] from the socket and holds the body as {sha256, len} only" '
-  head -1 /tmp/gate-op | grep -F "\"task\":\"G1\"" | grep -F "\"agent\":\"gt\"" | grep -F "\"chain\":[\"G0\"]" | grep -F "\"origin\":\"gate\"" |
+check "  ... the INTENT names task G1 and agent gt from the socket, chain [human:root, agent:gt] from rootd's registry, and holds the body as {sha256, len} only" '
+  head -1 /tmp/gate-op | grep -F "\"task\":\"$G1\"" | grep -F "\"agent\":\"gt\"" | grep -F "\"chain\":[\"human:root\",\"agent:gt\"]" | grep -F "\"origin\":\"gate\"" |
   grep -qF "\"content\":{\"len\":${#body},\"sha256\":\"$sum\"}" && ! grep -rqF "$body" $A'
 check "schema: a missing field is INVALID_ARGS /content, no INTENT, no effect" 'denied INVALID_ARGS "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"file.write\",\"params\":{\"path\":\"/srv/gt/a\"}}" /content'
 check "schema: a wrong type is INVALID_ARGS /content" 'denied INVALID_ARGS "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"file.write\",\"params\":{\"path\":\"/srv/gt/a\",\"content\":7}}" /content'
@@ -114,7 +119,7 @@ check "an admin op (secret.set) is UNKNOWN_OP and its value is never logged" 'de
   ! grep -rqF sk-gate-secret-1 $A && ! journalctl -b -o cat | grep -qF sk-gate-secret-1'
 check "a registry op rootd can't run yet is FLOOR_NEVER{never_available} from the floor (rule floor.not_built), relayed" 'denied FLOOR_NEVER "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"app.start\",\"params\":{\"app\":\"a\"}}" &&
   grep -qF "\"what\":\"never_available\"" /tmp/gate-reply && logged floor.not_built'
-check "  ... and the gate logged a DENY line per refusal" '[ "$(journalctl -b -u $U -o cat | grep -c "DENY by=gate task=G1")" -ge 6 ]'
+check "  ... and the gate logged a DENY line per refusal" '[ "$(journalctl -b -u $U -o cat | grep -c "DENY by=gate task=$G1")" -ge 6 ]'
 
 raw="raw-body-$$-plaintext"
 check "rootd sending the body unhashed (AGENTBOX_TEST_AUDIT_RAW=1)" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E AGENTBOX_TEST_AUDIT_RAW=1"
@@ -131,8 +136,7 @@ check "an INTENT with an unhashed gh.pr.comment body is NACKed BAD_RECORD" '
   ! $B audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"INTENT\",\"opId\":\"gate-body-1\",\"name\":\"gh.pr.comment\",\"args\":{\"remote\":\"r\",\"number\":1,\"body\":\"gate-unhashed-3\"}}" > /tmp/gate-a &&
   grep -qF "/args/body: hash-class field not in {sha256, len} form" /tmp/gate-a && ! grep -rqF gate-unhashed-3 $A'
 
-rm -f $D/50-gate-test.conf; systemctl daemon-reload
-check "rootd back without the test hooks" 'systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service'
+check "rootd back without the test hooks, but for the launch it skips" 'rootd_env'
 check "  ... and without an effect a valid file.write is FLOOR_NEVER (rule floor.not_built), no INTENT" 'denied FLOOR_NEVER "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"file.write\",\"params\":{\"path\":\"/srv/gt/a\",\"content\":\"x\"}}" &&
   logged floor.not_built'
 # --- #115: a task's gate socket at its connection cap ---
@@ -216,14 +220,14 @@ o.sendall(b"not json\n")
 print("other", "served" if line(o) else "none")
 PY
 chmod 0644 /tmp/gate-conns.py
-install -d -o agentbox -g ag-gt -m 2750 /run/agentbox-gate/t/G2
-check "register G2 (agent gt): another task's gate socket" '$B gate register --task G2 --agent gt --chain G0'
+G2=$(start gt)
+check "task new starts G2 (agent gt): another task's gate socket" '[ -n "$G2" ] && [ -S /run/agentbox-gate/t/$G2/gate.sock ]'
 # agentboxd's memory across the checks: its RSS before them, and its peak RSS while they run (VmHWM, reset to the RSS first)
 apid=$(systemctl show -P MainPID $U)
 echo 5 > /proc/$apid/clear_refs
 arss=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$apid/status)
 ahwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$apid/status)
-runuser -u ag-gt -- python3 /tmp/gate-conns.py $S /run/agentbox-gate/t/G2/gate.sock > /tmp/gate-conns; cat /tmp/gate-conns
+runuser -u ag-gt -- python3 /tmp/gate-conns.py $S /run/agentbox-gate/t/$G2/gate.sock > /tmp/gate-conns; cat /tmp/gate-conns
 apeak=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$apid/status 2>/dev/null)
 echo "agentboxd (pid $apid) across the #115 checks: RSS $arss KiB before (peak $ahwm KiB after the reset), peak $apeak KiB"
 check "#115 a line of 256 MiB on a task's gate socket gets CAP_REACHED{body_bytes}, limit 65536, before the gate hangs up" '
@@ -236,15 +240,15 @@ check "  ... with the 8 still held, of 200 more connections each with a line par
 check "  ... agentboxd did not restart, and its peak RSS stayed within 64 MiB of its RSS before those checks" '
   [ "$(systemctl show -P MainPID $U)" = "$apid" ] && [ -n "$arss" ] && [ -n "$apeak" ] &&
   [ $((ahwm - arss)) -le 4096 ] && [ $((apeak - arss)) -le 65536 ]'
-check "  ... and agentboxd logged DENY by=gate task=G1 code=CAP_REACHED what=connections" 'journalctl -b -u $U -o cat | grep -q "DENY by=gate task=G1 code=CAP_REACHED what=connections id=dn_"'
-$B gate revoke --task G2 >/dev/null 2>&1; rm -rf /run/agentbox-gate/t/G2
-check "revoke G1: the socket is gone and a connect fails" '$B gate revoke --task G1 && [ ! -e $S ] && ! call "{}"'
+check "  ... and agentboxd logged DENY by=gate task=G1 code=CAP_REACHED what=connections" 'journalctl -b -u $U -o cat | grep -q "DENY by=gate task=$G1 code=CAP_REACHED what=connections id=dn_"'
+$B task stop --task $G2 >/dev/null 2>&1
+check "task stop G1: the socket is gone and a connect fails" '$B task stop --task $G1 && [ ! -e $S ] && ! call "{}"'
 check "the audit chain verifies" '$B audit verify'
 systemctl start multi-user.target
 check "no failed units" 'sleep 5; [ -z "$(systemctl --failed --no-legend --plain)" ]'
 journalctl -b -u $U -o short-precise --no-pager | tail -40
 journalctl -b -u agentbox-auditd.service -o short-precise --no-pager | grep NACK | tail -10
-rm -rf $E /run/agentbox-gate/t/G1 /tmp/gate-*; userdel ag-gt 2>/dev/null || :
+rm -f $D/50-gate-test.conf; systemctl daemon-reload; rm -rf $E /tmp/gate-*
 echo "fails=$fails"
 EOF
   ;;

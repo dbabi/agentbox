@@ -537,11 +537,11 @@ type request struct {
 	Call     string `json:"call,omitempty"` // audit-seal.sock: auditd's audit.create or audit.seal
 	Seg      uint64 `json:"seg,omitempty"`
 	LastHash string `json:"last_hash,omitempty"`
-	// rootd.sock task.op (§5.2): agentboxd names the task, agent and chain; args are the agent's, checked again here
+	// rootd.sock task.op (§5.2): agentboxd names the task and its agent; args are the agent's, checked again here. No
+	// line names a chain: rootd takes it from its own registry row (§4.2), so one that carries chain is bad_request
 	Name  string          `json:"name,omitempty"`
 	Args  json.RawMessage `json:"args,omitempty"`
 	Agent string          `json:"agent,omitempty"`
-	Chain []string        `json:"chain,omitempty"`
 	// task.start, task.stop and task.new (§4.2); agent.attach takes cli too
 	Origin   string `json:"origin,omitempty"`
 	Reason   string `json:"reason,omitempty"`

@@ -354,8 +354,9 @@ func denied(id json.RawMessage, d ops.Denial) []byte {
 	return rpcError(id, ops.RPCDenial, d.Code, d)
 }
 
-// call is one JSON-RPC request on task t's socket. The task, agent and chain come from the socket, never the request:
-// params are only the op's args, and the registry schema refuses any field it doesn't declare.
+// call is one JSON-RPC request on task t's socket. The task and agent come from the socket, never the request, and rootd
+// takes the chain from its own registry row (§4.2): params are only the op's args, and the registry schema refuses any
+// field it doesn't declare.
 func (s *Server) call(t *task, line []byte) []byte {
 	var r rpcReq
 	d := json.NewDecoder(bytes.NewReader(line))
@@ -396,11 +397,7 @@ func (s *Server) call(t *task, line []byte) []byte {
 	unavailable := func(rule string) []byte {
 		return gd(ops.Deny(ops.BrokerUnavailable, "gate", ops.Slots{Op: o.Name, By: "forwarder"}), rule)
 	}
-	chain := t.chain
-	if chain == nil {
-		chain = []string{}
-	}
-	rep, err := s.Forward(map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent, "chain": chain})
+	rep, err := s.Forward(map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent})
 	if err != nil {
 		log.Printf("task %s %s: rootd: %v", t.id, o.Name, err)
 		return unavailable("gate.rootd_unreachable")

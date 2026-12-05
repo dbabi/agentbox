@@ -19,34 +19,27 @@ import (
 // same match key in this task comes back instead of a new one; a key a human denied stays denied in this task; an
 // executed remote write returns its stored result, and a failed one its stored code unless that code's next is retry
 // (§5.4 step 5). An ask past its window is expired, not open.
-func (s *server) submit(o ops.Op, r request, args map[string]any, receipt time.Time) reply {
-	agent, live, _, err := s.taskAgent(r.Task)
-	if err != nil || !live || agent != r.Agent {
-		return deny(floor(ops.TaskEnded, "", o.Name), "floor.task")
-	}
+func (s *server) submit(o ops.Op, row taskRow, args map[string]any, receipt time.Time) reply {
+	agent, task := row.agent, row.task
 	id := ids.New(ids.Pending)
-	b, rep := s.bind(o.Name, r.Task, agent, id, args)
+	b, rep := s.bind(o.Name, task, agent, id, args)
 	if rep != nil {
 		return floorAt(rep, receipt)
 	}
-	tainted, epochs, err := s.effectiveTaint(r.Task)
+	tainted, epochs, err := s.effectiveTaint(task)
 	if err != nil {
-		log.Printf("%s task %s: taint.get: %v", o.Name, r.Task, err)
+		log.Printf("%s task %s: taint.get: %v", o.Name, task, err)
 		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_taint")
-	}
-	chain := r.Chain
-	if chain == nil {
-		chain = []string{}
 	}
 	now := time.Now().UnixMilli()
 	exp := now + askTTL.Milliseconds()
-	p := pendingP{Name: o.Name, Args: b.args, Agent: agent, Task: r.Task, Chain: chain, TaintEpochs: epochs}
+	p := pendingP{Name: o.Name, Args: b.args, Agent: agent, Task: task, Chain: row.chain, TaintEpochs: epochs}
 	nb := make([]byte, 16)
 	rand.Read(nb)
 	nonce := hex.EncodeToString(nb)
 	h := sha(string(canonJSON(map[string]any{"op": p, "bound": b.bound, "nonce": nonce, "expiresAt": exp})))
 	key := sha(string(canonJSON(map[string]any{"op": o.Name, "args": b.key})))
-	if m := s.indeterminateMarker(r.Task, key); m != "" && strings.HasPrefix(o.Name, "gh.") {
+	if m := s.indeterminateMarker(task, key); m != "" && strings.HasPrefix(o.Name, "gh.") {
 		// an earlier ask for this write ended indeterminate, so GitHub may hold it: this one keeps its marker, so
 		// reconcile finds that write, and a second one shows the same marker (§5.3, #316)
 		b.bound.Marker = m
@@ -61,14 +54,15 @@ func (s *server) submit(o ops.Op, r request, args map[string]any, receipt time.T
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
 	defer tx.Rollback()
-	// the task is still live in this transaction (F2.14): one that ended while bind ran keeps no ask (§4.2 step 6)
+	// the task's row is still live in this transaction, its agent's (F2.14): one that ended while bind ran keeps no ask
+	// (§4.2 step 6)
 	var budget, used, granted, open int
-	if err := tx.QueryRow(`SELECT asks_budget, asks_used, asks_granted FROM task_registry WHERE task=? AND ended_at IS NULL`, r.Task).
+	if err := tx.QueryRow(`SELECT asks_budget, asks_used, asks_granted FROM task_registry WHERE task=? AND agent=? AND ended_at IS NULL`, task, agent).
 		Scan(&budget, &used, &granted); err != nil {
 		return deny(floor(ops.TaskEnded, "", o.Name), "floor.task")
 	}
 	// this task's asks past their window end first: neither the match key nor the open count sees them (§5.4 Expiry)
-	if err := expireAsks(tx, r.Task, now); err != nil {
+	if err := expireAsks(tx, task, now); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
 	// one match key (§5.4 step 5), against this task's rows
@@ -76,12 +70,12 @@ func (s *server) submit(o ops.Op, r request, args map[string]any, receipt time.T
 	var preason, presult sql.NullString
 	var pexp int64
 	err = tx.QueryRow(`SELECT id, state, reason, result, expires_at FROM pending WHERE task=? AND match_key=? ORDER BY created_at DESC LIMIT 1`,
-		r.Task, key).Scan(&prev, &pstate, &preason, &presult, &pexp)
+		task, key).Scan(&prev, &pstate, &preason, &presult, &pexp)
 	if err == nil {
 		switch pstate {
 		case "pending", "approved", "executing":
 			tx.Commit() // the sweep alone: needsSig then counts the open asks this transaction saw
-			return floorAt(s.needsSig(o.Name, prev, tainted, pexp, true, r.Task), receipt)
+			return floorAt(s.needsSig(o.Name, prev, tainted, pexp, true, task), receipt)
 		case "denied":
 			if preason.String == "ASK_DENIED" {
 				return deny(ops.Deny(ops.AskDenied, "", ops.Slots{Op: o.Name, By: "floor", Pending: prev}), "floor.ask_denied")
@@ -101,7 +95,7 @@ func (s *server) submit(o ops.Op, r request, args map[string]any, receipt time.T
 		}
 	}
 	var openIDs []string
-	rows, err := tx.Query(`SELECT id FROM pending WHERE task=? AND state IN ('pending','approved','executing') ORDER BY created_at`, r.Task)
+	rows, err := tx.Query(`SELECT id FROM pending WHERE task=? AND state IN ('pending','approved','executing') ORDER BY created_at`, task)
 	if err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
@@ -118,24 +112,24 @@ func (s *server) submit(o ops.Op, r request, args map[string]any, receipt time.T
 	case open >= maxOpen:
 		return deny(ops.Deny(ops.AskCap, "task_open", ops.Slots{Op: o.Name, By: "floor", Open: openIDs}), "floor.ask_open")
 	}
-	if _, err := tx.Exec(`UPDATE task_registry SET asks_used=asks_used+1, asks_created=asks_created+1 WHERE task=?`, r.Task); err != nil {
+	if _, err := tx.Exec(`UPDATE task_registry SET asks_used=asks_used+1, asks_created=asks_created+1 WHERE task=?`, task); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
 	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at)
-		VALUES(?,?,?,?,?,?,?,'pending',?,?,?)`, id, r.Task, agent, string(opJSON), string(boundJSON), h, nonce, key, exp, now); err != nil {
-		log.Printf("%s task %s: pending row: %v", o.Name, r.Task, err)
+		VALUES(?,?,?,?,?,?,?,'pending',?,?,?)`, id, task, agent, string(opJSON), string(boundJSON), h, nonce, key, exp, now); err != nil {
+		log.Printf("%s task %s: pending row: %v", o.Name, task, err)
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
 	if err := tx.Commit(); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
-	log.Printf("pending %s: %s by task %s (agent %s), tainted %v, expires %s", id, o.Name, r.Task, agent, tainted, time.UnixMilli(exp).UTC().Format(time.RFC3339))
+	log.Printf("pending %s: %s by task %s (agent %s), tainted %v, expires %s", id, o.Name, task, agent, tainted, time.UnixMilli(exp).UTC().Format(time.RFC3339))
 	notified := false
 	if s.cfg.Alert != nil {
 		// a fixed template from P only (§5.4 phone flow step 1): op name, agent, ids
-		notified = s.cfg.Alert("agentbox: ask from "+agent, o.Name+" by task "+r.Task+" waits for a human: agentbox approve "+id) == nil
+		notified = s.cfg.Alert("agentbox: ask from "+agent, o.Name+" by task "+task+" waits for a human: agentbox approve "+id) == nil
 	}
-	return floorAt(s.needsSig(o.Name, id, tainted, exp, notified, r.Task), receipt)
+	return floorAt(s.needsSig(o.Name, id, tainted, exp, notified, task), receipt)
 }
 
 // indeterminateMarker is the op marker of task's newest ask with match key key that ended indeterminate, or "".

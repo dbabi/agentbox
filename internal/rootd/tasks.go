@@ -117,6 +117,9 @@ type TaskConfig struct {
 	Image      string
 	HostUsr    []string
 	Now        func() time.Time
+	// NoLaunch is AGENTBOX_TEST_NO_LAUNCH=1, a test box's own: task.start runs every step but the launch and the cgroup
+	// watch, so a gate can drive a task's sockets with no task running behind them. A restart watches no such task.
+	NoLaunch bool
 }
 
 type tasks struct {
@@ -438,6 +441,10 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 	dl := time.UnixMilli(si.deadline)
 	argv := task.Argv(task.Spec{Task: id, Agent: acct.Name, UID: acct.UID, GID: acct.GID, Runtime: dl.Sub(t.cfg.Now()), Deadline: dl, Workspace: acct.Workspace,
 		Seccomp: t.cfg.Seccomp, Image: t.cfg.Image, HostUsr: t.cfg.HostUsr, Env: env, Witness: filepath.Join(t.cfg.WitnessRoot, id)})
+	if t.cfg.NoLaunch {
+		log.Printf("task %s (agent %s): AGENTBOX_TEST_NO_LAUNCH: no launch and no cgroup watch", id, acct.Name)
+		return tainted, nil
+	}
 	t0 := time.Now()
 	err = t.cfg.Launch(argv)
 	log.Printf("task %s (agent %s): launch %d ms over the user bus: %v", id, acct.Name, time.Since(t0).Milliseconds(), err)
@@ -752,7 +759,7 @@ func (t *tasks) resume() {
 // watchTask stops the task when its unit's cgroup empties (the task exited, or RuntimeMaxSec stopped it) and, as a
 // backstop, at the deadline plus TimeoutStopSec.
 func (t *tasks) watchTask(id string, uid uint32, deadline int64) {
-	if t.noWatch {
+	if t.noWatch || t.cfg.NoLaunch {
 		return
 	}
 	t.mu.Lock()

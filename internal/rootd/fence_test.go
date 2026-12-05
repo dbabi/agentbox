@@ -68,6 +68,7 @@ func TestQuotaFence(t *testing.T) {
 		_, err := ops.ParseDenial(d.JSON())
 		return ok && d.Code == "BUSY" && err == nil && d.Rule == "" && d.What == ""
 	}
+	register(t, db, "T1", "claude", "human:boxadmin", "agent:claude")
 	write := request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x","content":"x"}`)}
 
 	if f, err := s.checkQuota(); !f || err == nil || frozen() != "1" || !s.fenced.Load() {
