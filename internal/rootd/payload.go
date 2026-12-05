@@ -30,8 +30,10 @@ import (
 // marker); why is the ask's fine reason, kept in pending.ask_reason and never in a reply. In the row's BEGIN IMMEDIATE,
 // the match key goes first (keyOutcome), then the caps in their order (askCaps), so a refused ask writes no row, moves
 // no counter and sends no ntfy alert (#349). A budgets.toml that doesn't parse refuses every new ask BUSY. With no
-// audit head from auditd there is no row and no budget used (#347).
-func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted bool, epochs map[string]int64, why string) reply {
+// audit head from auditd there is no row and no budget used (#347). policy is the digest of the set that decided
+// Cedar's outcome, which rootd checked against its own: P binds it, so a policy.set since leaves a P that execute's
+// policy check refuses (#348).
+func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted bool, epochs map[string]int64, why, policy string) reply {
 	agent, task := row.agent, row.task
 	key, err := matchKey(o, b)
 	if err != nil {
@@ -44,7 +46,7 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 		return denyBecause(floor(ops.Busy, "", o.Name), "floor.budgets", "budgets.toml does not parse: "+trunc(err.Error(), 900))
 	}
 	now := s.clock().UnixMilli()
-	in := pInputs{op: o, args: b.args, bound: b.bound, agent: agent, task: task, trace: row.trace, chain: row.chain, epochs: epochs}
+	in := pInputs{op: o, args: b.args, bound: b.bound, agent: agent, task: task, trace: row.trace, chain: row.chain, epochs: epochs, policy: policy}
 	if err := s.fill(&in, now); err != nil {
 		log.Printf("%s task %s: no P: %v", o.Name, task, err)
 		if errors.Is(err, errNoHead) {
@@ -248,8 +250,8 @@ func hashOf(t string) approval.Hashed {
 var errNoHead = errors.New("no audit head")
 
 // fill sets P's inputs that come from the box, not from the op (§5.2): the release version, the loaded policy set's
-// digest, the update policy's, auditd's head just before the row's transaction, a fresh nonce and the expiry, 15 min
-// from now.
+// digest unless an agent ask names the one that decided it, the update policy's, auditd's head just before the row's
+// transaction, a fresh nonce and the expiry, 15 min from now.
 func (s *server) fill(in *pInputs, now int64) error {
 	head, err := s.auditHead()
 	if err != nil {
@@ -259,7 +261,9 @@ func (s *server) fill(in *pInputs, now int64) error {
 	if err != nil {
 		return fmt.Errorf("control/update-policy: %v", err)
 	}
-	in.policy = s.policyDigest()
+	if in.policy == "" {
+		in.policy = s.policyDigest()
+	}
 	nb := make([]byte, 16)
 	rand.Read(nb)
 	in.version, in.updatePolicy, in.head, in.nonce, in.expiresAt = s.cfg.Version, upd, head, hex.EncodeToString(nb), now+askTTL.Milliseconds()

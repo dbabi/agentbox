@@ -128,7 +128,7 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
 		case verdictDeny:
 			return deny(d, "floor.outcome")
 		case verdictAsk:
-			return s.submit(o, row, c.id, b, tainted, epochs, why)
+			return s.submit(o, row, c.id, b, tainted, epochs, why, digest)
 		}
 		var rep reply
 		var moved bool
