@@ -123,6 +123,8 @@ A refused ask makes no ask and sends no alert, and the audit log records it with
 
 ## Approver keys
 
+On your laptop, with the approver's name in place of `NAME` and the new key's public key file in place of `NEWKEY.pub`:
+
 ```sh
 ssh box agentbox approver list
 ssh box agentbox approver add --name NAME --pub "$(cat NEWKEY.pub)"      # waits for an approver's signature
@@ -136,14 +138,15 @@ A removed key never verifies again, and its name and key can't be added back.
 The box refuses to remove the last approver.
 
 A box installed from a seed before signed approvals has no approver.
-rootd then raises an alert at each start. Add approver #1 once on the box, with `sudo`:
+rootd then raises an alert at each start.
+Add approver #1 once on the box, with your admin name in place of `boxadmin` and your key's line from its `.pub` file in place of `ssh-ed25519 AAAA...`:
 
 ```sh
 sudo /var/lib/agentbox/current/bin/agentbox approver add --name boxadmin --pub "ssh-ed25519 AAAA..."
 ```
 
 As root, `approver add` takes effect at once, with no signature, and rootd raises an alert.
-That is why root can do it: root can change the box anyway.
+Root may do this because root can change the box anyway.
 
 ## What the box checks
 

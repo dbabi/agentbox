@@ -511,7 +511,7 @@ func TestAskCounters(t *testing.T) {
 		return g.fakeGit(m)
 	}
 	d := g.comment(t, g.task, 2)
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: d.ID}, "boxadmin:admin"); ap["state"] != "indeterminate" {
+	if ap := g.approve(t, d.ID); ap["state"] != "indeterminate" {
 		t.Fatalf("approve: %v", ap)
 	}
 	if c := g.counts(g.task); c != [4]int{2, 3, 3, 3} {

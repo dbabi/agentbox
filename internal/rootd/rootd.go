@@ -127,7 +127,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, // #344
 		{"pending", "kind", "TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run'))"}, {"pending", "ask_reason", "TEXT"}, {"pending", "next", "TEXT"}, // #23
 		{"pending", "plaintext", pendingPlaintext}, {"pending", "human", "TEXT"}, // #347
-		{"pending", "notified", pendingNotified}, // #349
+		{"pending", "notified", pendingNotified},                           // #349
 		{"pending", "sig", "TEXT CHECK(sig IS NULL OR json_valid(sig))"}} { // #24
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
