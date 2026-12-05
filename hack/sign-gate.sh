@@ -206,7 +206,7 @@ rows = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True).exec
 out = subprocess.run(["journalctl", "-u", "agentbox-rootd.service", "-o", "json", "--no-pager", "-q"], capture_output=True, text=True).stdout
 log = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
 line = "approver #1 boxadmin (%s) imported from /etc/agentbox/approver-1.pub" % fp
-imported = [e["_BOOT_ID"] for e in log if e.get("MESSAGE") == line]
+imported = [e["_BOOT_ID"] for e in log if e.get("MESSAGE", "").endswith(" " + line)]  # after Go's log date
 first = log[0]["_BOOT_ID"] if log else ""
 intents = []
 for f in sorted(glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")):
@@ -261,10 +261,10 @@ msg = "root added approver bg ("
 for _ in range(50):
     log = subprocess.run(["journalctl", "-u", "agentbox-rootd.service", "--since", "@" + sys.argv[1], "-o", "cat", "--no-pager"],
                          capture_output=True, text=True).stdout.splitlines()
-    sent = [l for l in log if l.startswith("alert sent: " + msg)]
+    sent = [l for l in log if "alert sent: " + msg in l]  # rootd's lines start with Go's log date
     queued = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True).execute(
         "select count(*) from alert_outbox where msg like ?", (msg + "%",)).fetchone()[0]
-    alert = [l for l in log if l.startswith("ALERT " + msg)]
+    alert = [l for l in log if "ALERT " + msg in l]
     chain = any('"reason":"approver_break_glass"' in l and '"name":"bg"' in l for f in glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")
                 for l in open(f, errors="replace"))
     if len(alert) == 1 and chain and (len(sent), queued) in ((1, 0), (0, 1)):
