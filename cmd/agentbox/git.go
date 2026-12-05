@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,7 +21,9 @@ import (
 	"agentbox/internal/approval"
 	"agentbox/internal/dial"
 	"agentbox/internal/git"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/sshsig"
 )
 
 // cmdGit is agentbox-git.service (ARCHITECTURE.md §2, §6.3): svc-git.sock comes from its .socket unit, the GitHub
@@ -144,8 +145,8 @@ func cmdRemote(args []string) error {
 	return fmt.Errorf("remote: unknown subcommand %q", args[0])
 }
 
-// cmdPending is the admin CLI for the asks waiting for a human (§5.4), over rootd-admin.sock.
-// shortcut: approve is the admin's own rootd-admin.sock call, not an SSHSIG over H made on the laptop (#24, #303).
+// cmdPending is the admin CLI for the asks waiting for a human (§5.4), over rootd-admin.sock. An approval is the
+// approver's SSH signature over H, on standard input: the box holds no approver key.
 func cmdPending(args []string) error {
 	if len(args) == 0 {
 		return errors.New("pending: expected list, get, approve or deny")
@@ -159,47 +160,100 @@ func cmdPending(args []string) error {
 		return adminCall(map[string]any{"op": "pending.list"}, "pending list")
 	case "get", "approve", "deny":
 		id := fs.String("id", "", "the pending id (pnd_...)")
+		asJSON := new(bool)
+		if args[0] == "get" {
+			fs.BoolVar(asJSON, "json", false, "rootd's reply: its bytes as sent into a pipe, escaped on a terminal")
+		}
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
-		if *id == "" {
-			return fmt.Errorf("pending %s: --id is required", args[0])
+		if !ids.Is(ids.Pending, *id) {
+			return fmt.Errorf("pending %s: --id must be a pending id, pnd_ and a ULID", args[0])
 		}
-		if args[0] == "get" {
+		switch {
+		case args[0] == "get" && *asJSON:
+			fi, err := os.Stdout.Stat()
+			return pendingJSON(*id, os.Stdout, err == nil && fi.Mode()&os.ModeCharDevice != 0)
+		case args[0] == "get":
 			return showPending(*id)
+		case args[0] == "deny":
+			return adminCall(map[string]any{"op": "pending.deny", "id": *id}, "pending deny")
 		}
-		// an approval runs the effect before rootd answers: a push or a GitHub call can take minutes
-		line, err := adminLineFor(map[string]any{"op": "pending." + args[0], "id": *id}, "pending "+args[0], 20*time.Minute)
+		sig, err := io.ReadAll(io.LimitReader(os.Stdin, sshsig.MaxArmored+1))
+		if err != nil {
+			return err
+		}
+		if len(sig) == 0 || len(sig) > sshsig.MaxArmored {
+			return errors.New("pending approve: expected the signature on standard input, at most 1 KiB (ssh-keygen -Y sign's output)")
+		}
+		// an executing row's approve inspects it before rootd answers, which can take minutes
+		line, err := adminLineFor(map[string]any{"op": "pending.approve", "id": *id, "sig": string(sig)}, "pending approve", 20*time.Minute)
 		fmt.Print(printable(string(line)))
 		return err
 	}
 	return fmt.Errorf("pending: unknown subcommand %q", args[0])
 }
 
-// cmdApprove is `agentbox approve [--yes] <id>`: it shows P, asks, then approves it.
+// pendingJSON is pending get --json: rootd's reply line as it sent it, into a pipe, where the laptop CLI reads it
+// (§5.4 CLI step 1), and through printable() on a terminal (tty), since it holds an agent's text.
+func pendingJSON(id string, out io.Writer, tty bool) error {
+	line, err := adminLine(map[string]any{"op": "pending.get", "id": id}, "pending get")
+	if tty {
+		_, werr := io.WriteString(out, printable(string(line)))
+		return errors.Join(err, werr)
+	}
+	_, werr := out.Write(line)
+	return errors.Join(err, werr)
+}
+
+// cmdApprove is `agentbox approve <id>` on the box (§5.4): the approver key is never on the box, so it prints how to
+// sign where the key is, and fails. The laptop's agentbox approve comes with #352.
 func cmdApprove(args []string) error {
-	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
-	yes := fs.Bool("yes", false, "approve without asking")
-	if err := fs.Parse(args); err != nil {
-		return errUsage
+	io.WriteString(os.Stderr, approveSteps)
+	return errors.New("approve: sign on the machine that holds your approver key, not on the box")
+}
+
+const approveSteps = `An approval is your approver key's SSH signature over the op's H, made where the key is, never on the box.
+On that machine, with BOX your box, ID the pending id and KEY your approver key:
+  1. ssh BOX agentbox pending get --id ID          # the op; its last line is H
+  2. printf %s H | ssh-keygen -Y sign -n agentbox-approve-v1 -f KEY > ID.sig
+  3. ssh BOX agentbox pending approve --id ID < ID.sig
+`
+
+// cmdApprover is the admin CLI for the approver keys (§5.3 Admin trust), over rootd-admin.sock. An admin's add is a P
+// that an approver signs; root's, with sudo, adds at once and alerts.
+func cmdApprover(args []string) error {
+	if len(args) == 0 {
+		return errors.New("approver: expected add, remove or list")
 	}
-	if fs.NArg() != 1 {
-		return errors.New("approve: expected one pending id")
-	}
-	id := fs.Arg(0)
-	if err := showPending(id); err != nil {
-		return err
-	}
-	if !*yes {
-		fmt.Print("Approve this op? Type yes: ")
-		ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		if strings.TrimSpace(ans) != "yes" {
-			return errors.New("approve: not approved")
+	fs := flag.NewFlagSet("approver "+args[0], flag.ContinueOnError)
+	switch args[0] {
+	case "add":
+		name := fs.String("name", "", "the approver's name: a lowercase letter, then up to 31 lowercase letters, digits or dashes")
+		pub := fs.String("pub", "", "the key's line from its .pub file: ssh-ed25519 or sk-ssh-ed25519@openssh.com")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
 		}
+		if *name == "" || *pub == "" {
+			return errors.New("approver add: --name and --pub are required")
+		}
+		return adminCall(map[string]any{"op": "approver.add", "args": map[string]any{"name": *name, "sshPub": strings.TrimSuffix(*pub, "\n")}}, "approver add")
+	case "remove":
+		name := fs.String("name", "", "the approver to remove")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if *name == "" {
+			return errors.New("approver remove: --name is required")
+		}
+		return adminCall(map[string]any{"op": "approver.remove", "args": map[string]any{"name": *name}}, "approver remove")
+	case "list":
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		return adminCall(map[string]any{"op": "approver.list"}, "approver list")
 	}
-	line, err := adminLineFor(map[string]any{"op": "pending.approve", "id": id}, "approve", 20*time.Minute)
-	fmt.Print(printable(string(line)))
-	return err
+	return fmt.Errorf("approver: unknown subcommand %q", args[0])
 }
 
 // showPending prints one pending P for a human (§5.4 CLI rendering). It refuses a reply whose p doesn't hash to its h

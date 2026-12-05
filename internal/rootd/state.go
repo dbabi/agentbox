@@ -21,20 +21,21 @@ type pendingRow struct {
 	H         string          `json:"h"`
 	State     string          `json:"state"`
 	Signer    string          `json:"signer,omitempty"`
+	Sig       string          `json:"-"` // the approval's signature, as its INTENT carries it (#24)
 	Reason    string          `json:"reason,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
 	ExpiresAt int64           `json:"expiresAt"`
 	CreatedAt int64           `json:"createdAt"`
 }
 
-const pendingCols = `id, task, agent, op, bound, h, state, signer, reason, result, expires_at, created_at`
+const pendingCols = `id, task, agent, op, bound, h, state, signer, reason, result, expires_at, created_at, coalesce(sig, '')`
 
 // scanPending scans pendingCols, then into more the columns a query adds after them.
 func scanPending(sc interface{ Scan(...any) error }, more ...any) (pendingRow, error) {
 	var p pendingRow
 	var op, bound string
 	var signer, reason, result sql.NullString
-	err := sc.Scan(append([]any{&p.ID, &p.Task, &p.Agent, &op, &bound, &p.H, &p.State, &signer, &reason, &result, &p.ExpiresAt, &p.CreatedAt}, more...)...)
+	err := sc.Scan(append([]any{&p.ID, &p.Task, &p.Agent, &op, &bound, &p.H, &p.State, &signer, &reason, &result, &p.ExpiresAt, &p.CreatedAt, &p.Sig}, more...)...)
 	p.Op, p.Bound, p.Signer, p.Reason = json.RawMessage(op), json.RawMessage(bound), signer.String, reason.String
 	if result.Valid {
 		p.Result = json.RawMessage(result.String)
@@ -42,7 +43,8 @@ func scanPending(sc interface{ Scan(...any) error }, more ...any) (pendingRow, e
 	return p, err
 }
 
-// pendingAdmin answers pending.list, pending.get, pending.approve and pending.deny on rootd-admin.sock.
+// pendingAdmin answers pending.list, pending.get, pending.approve and pending.deny on rootd-admin.sock. signer is the
+// admin peer, who may deny; only a signature approves (#24).
 func (s *server) pendingAdmin(r request, signer string) reply {
 	switch r.Op {
 	case "pending.list":
@@ -87,60 +89,64 @@ func (s *server) pendingAdmin(r request, signer string) reply {
 		log.Printf("pending %s: denied by %s", r.ID, signer)
 		return reply{"ok": true, "id": r.ID, "state": "denied"}
 	case "pending.approve":
-		return s.approve(r.ID, signer)
+		return s.pendingApprove(r.ID, r.Sig)
 	}
 	return fail("bad_request")
 }
 
-// approve is the approval transaction (§5.2): the nonce used once, pending to approved only while unexpired; then the
-// execution. A row left approved by a rootd crash executes on the next approve, within the 15 min window.
-// shortcut: the signer is the admin's SO_PEERCRED user, not an SSHSIG over H (#24, #303).
-func (s *server) approve(id, signer string) reply {
+// approve is the approval transaction (§5.2) for sig, an SSH signature by signer over h that pendingApprove verified:
+// the nonce used once, pending to approved only at that h and while unexpired, with the signer and the signature. The
+// reply comes at commit; the execution runs after it (executeLater). A row left approved by a rootd crash executes on
+// the next approve, within the 15 min window. For an executing row, then settles it by inspection once the caller has
+// let the approver lock go.
+// shortcut: today's transaction with the h predicate, until #350's approval transaction and claim.
+func (s *server) approve(id, h, signer, sig string) (rep reply, then func() reply) {
 	now := time.Now().UnixMilli()
 	tx, err := s.db.Begin()
 	if err != nil {
-		return reply{"ok": false, "error": err.Error()}
+		return reply{"ok": false, "error": err.Error()}, nil
 	}
 	defer tx.Rollback()
 	// an ask or approval past its window ends expired here too, not only at the task's next ask (§5.4 Expiry)
 	if err := expireAsks(tx, "", now); err != nil {
-		return reply{"ok": false, "error": err.Error()}
+		return reply{"ok": false, "error": err.Error()}, nil
 	}
 	var state, nonce string
 	if err := tx.QueryRow(`SELECT state, nonce FROM pending WHERE id=?`, id).Scan(&state, &nonce); err != nil {
-		return reply{"ok": false, "error": "no pending op " + id}
+		return fail("not_found"), nil
 	}
 	if state == "expired" {
 		if err := tx.Commit(); err != nil {
-			return reply{"ok": false, "error": err.Error()}
+			return reply{"ok": false, "error": err.Error()}, nil
 		}
-		return reply{"ok": false, "id": id, "state": state, "reason": "approval_stale", "error": "approval_stale: the ask or its approval expired"}
+		return reply{"ok": false, "id": id, "state": state, "reason": "approval_stale", "error": "approval_stale: the ask or its approval expired"}, nil
 	}
 	if state == "pending" {
 		if _, err := tx.Exec(`INSERT INTO used_nonces(nonce, used_at) VALUES(?,?)`, nonce, now); err != nil {
-			return reply{"ok": false, "reason": "approval_stale", "error": "approval_stale: its nonce is used"}
+			return reply{"ok": false, "reason": "approval_stale", "error": "approval_stale: its nonce is used"}, nil
 		}
-		res, err := tx.Exec(`UPDATE pending SET state='approved', signer=?, approved_at=? WHERE id=? AND state='pending' AND expires_at > ?`,
-			signer, now, id, now)
+		res, err := tx.Exec(`UPDATE pending SET state='approved', signer=?, sig=?, approved_at=? WHERE id=? AND h=? AND state='pending' AND expires_at > ?`,
+			signer, sigJSON(sig), now, id, h, now)
 		if err != nil {
-			return reply{"ok": false, "error": err.Error()}
+			return reply{"ok": false, "error": err.Error()}, nil
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
-			return reply{"ok": false, "reason": "approval_stale", "error": "approval_stale: the ask expired or is no longer pending"}
+			return reply{"ok": false, "reason": "approval_stale", "error": "approval_stale: the ask expired or is no longer pending"}, nil
 		}
 	} else if state == "executing" {
 		// an effect whose outcome nothing recorded (agentbox-git was down, or rootd lost its reply): settle it by
 		// inspection, never by running it again, unless this process is running it right now
 		tx.Rollback()
-		return s.reconcileRow(id)
+		return nil, func() reply { return s.reconcileRow(id) }
 	} else if state != "approved" {
-		return reply{"ok": false, "id": id, "state": state, "error": "not pending: " + state}
+		return reply{"ok": false, "id": id, "state": state, "reason": "approval_stale", "error": "approval_stale: the op is " + state}, nil
 	}
 	if err := tx.Commit(); err != nil {
-		return reply{"ok": false, "error": err.Error()}
+		return reply{"ok": false, "error": err.Error()}, nil
 	}
 	log.Printf("pending %s: approved by %s", id, signer)
-	return s.execute(id)
+	s.executeLater(id)
+	return reply{"ok": true, "state": "approved"}, nil
 }
 
 // execute runs an approved row (§5.2 execute): claim it, re-check the task and then, through the op's executor, what
@@ -184,6 +190,9 @@ func (s *server) execute(id string) reply {
 	// P's args as stored, and the row's h and bound, so the chain names what the human approved (§9 Records)
 	intent := map[string]any{"type": "INTENT", "opId": id, "name": p.Name, "origin": origin, "signer": row.Signer, "args": p.P.Args,
 		"h": row.H, "bound": row.Bound, "agent": p.Agent, "task": p.Task, "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()}
+	if row.Sig != "" {
+		intent["sig"] = json.RawMessage(row.Sig) // what the approver signed over h, so the chain alone shows it (#24)
+	}
 	if s.cfg.RawAudit {
 		intent["args"] = p.args // AGENTBOX_TEST_AUDIT_RAW: the sink must NACK it
 	}

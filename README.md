@@ -163,7 +163,7 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
    uv run --with pyyaml python3 -I hack/verify-seed.py seed/user-data
    ```
    - With no TPM, use `--encryption none` and leave out `--recovery-pub`.
-   - No `~/.ssh/id_ed25519.pub`? `ssh-keygen -t ed25519` makes one. The seed needs at least one `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key. The first one becomes approver #1, the key for signed approvals (planned).
+   - No `~/.ssh/id_ed25519.pub`? `ssh-keygen -t ed25519` makes one. The seed needs at least one `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key. The first one becomes approver #1, the key that signs approvals.
    - `seed/user-data` and `seed.iso` hold your password hash. Keep them private.
 
    Write `seed.iso` to the second stick with the `dd` commands from step 2. Use `if=seed.iso` and the seed stick's disk number. The same warning applies.

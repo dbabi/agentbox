@@ -74,32 +74,44 @@ Run the commands below as root on the box. The `agentbox` binary is not on `PATH
 
 ## Approve or deny
 
+An approval is your approver key's SSH signature over the operation's hash H.
+You make it on your laptop, where the key is. The box never holds it.
+Approver #1 is the first `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key in your seed.
+On your laptop, with your box's name in place of `box`, the pending id in place of `pnd_01...` and the H that `pending get` prints in place of `H`:
+
 ```sh
-sudo /var/lib/agentbox/current/bin/agentbox pending list
-sudo /var/lib/agentbox/current/bin/agentbox approve pnd_01...          # shows the operation, asks, then runs it
-sudo /var/lib/agentbox/current/bin/agentbox pending deny --id pnd_01...
+ssh box agentbox pending list
+ssh box agentbox pending get --id pnd_01...          # the operation, then its H on the last line
+printf %s H | ssh-keygen -Y sign -n agentbox-approve-v1 -f ~/.ssh/id_ed25519 > pnd_01....sig
+ssh box agentbox pending approve --id pnd_01... < pnd_01....sig
+ssh box agentbox pending deny --id pnd_01...
 ```
 
-The admin is in the `agentbox-admin` group, so these also run without `sudo`.
+`pending approve` answers once the approval is recorded, and the box then runs the operation.
+`pending get` shows how it ended.
+A signature under another namespace, by another key, or made for another operation is refused, and the operation keeps waiting.
+`agentbox approve` on the box only prints these steps: the laptop command that runs them comes with issue #352.
+
+The admin is in the `agentbox-admin` group, so these run without `sudo`.
 A box installed from an older seed lacks that membership. Add it once on the box, with your admin name in place of `<admin>`, then log in again:
 
 ```sh
 sudo usermod -a -G agentbox-admin <admin>
 ```
 
-`agentbox approve` shows the bound facts first: the remote, its visibility, the branch and commit.
+`agentbox pending get` shows the bound facts first: the remote, its visibility, the branch and commit.
 Then it shows the agent's own text, the pull request title and the comment body, under `untrusted text`.
 Every control or non-ASCII character in that text is escaped, so it can't move the cursor or hide a line.
 A remote that is not private is flagged.
 
-If an operation shows `executing` and nothing is running it, for example after the git service was down, `agentbox approve` on it looks for the write on GitHub and records what it finds. It never sends the write again.
+If an operation shows `executing` and nothing is running it, for example after the git service was down, `agentbox pending approve` on it looks for the write on GitHub and records what it finds. It never sends the write again.
 
 A denial's remedy can name `agentbox task show` or `agentbox op resolve`, which come with milestone 6.
 Until then, `agentbox pending get --id <id>` shows an operation's state and the code it ended with, and `agentbox task list` shows how each task ended.
 An `indeterminate` write comes back as a new ask with the same marker for a `gh.*` write.
 Asking for it again in the same task gets `INDETERMINATE` until a human settles the write.
 
-While rootd repairs the disk quota counts, it pauses the git service and refuses `agentbox approve` and `agentbox remote set` with `BUSY` and the reason `quota_fence`.
+While rootd repairs the disk quota counts, it pauses the git service and refuses `agentbox pending approve` and `agentbox remote set` with `BUSY` and the reason `quota_fence`.
 Run them again once `agentbox quota check` reports `"fenced":false`.
 
 An ask expires 15 minutes after the task made it.
@@ -108,6 +120,30 @@ The budget is 3 by default (`ask.per_task` in the box's budgets) and 1 for a tas
 `agentbox budget set --task <id> --asks <n>` raises a live task's budget, up to 10.
 Each agent can make 20 asks in 24 hours, and tasks no human started share 5 a day.
 A refused ask makes no ask and sends no alert, and the audit log records it with its reason.
+
+## Approver keys
+
+```sh
+ssh box agentbox approver list
+ssh box agentbox approver add --name NAME --pub "$(cat NEWKEY.pub)"      # waits for an approver's signature
+ssh box agentbox approver remove --name NAME
+```
+
+`approver add` from the admin makes an operation that an existing approver signs, like any other.
+To move to a hardware key, add an `sk-ssh-ed25519@openssh.com` key, then remove the old one.
+`approver remove` revokes the key at once, and the box denies every approval it made that hasn't run yet.
+A removed key never verifies again, and its name and key can't be added back.
+The box refuses to remove the last approver.
+
+A box installed from a seed before signed approvals has no approver.
+rootd then raises an alert at each start. Add approver #1 once on the box, with `sudo`:
+
+```sh
+sudo /var/lib/agentbox/current/bin/agentbox approver add --name boxadmin --pub "ssh-ed25519 AAAA..."
+```
+
+As root, `approver add` takes effect at once, with no signature, and rootd raises an alert.
+That is why root can do it: root can change the box anyway.
 
 ## What the box checks
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Signed approvals gate (PLAN.md row 9-10; ARCHITECTURE.md §5.3, §5.4; issue #343) on the local arm64 QEMU VM, none
 # mode, through the real seed, firstboot, reconcile and sshd.
-#   hack/sign-gate.sh [install|release|checks ...]   default: install checks
+#   hack/sign-gate.sh [install|release|checks|sshsig ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the seed's approver file, the
 #          admin's group and reconcile's sshd drop-in arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, then runs reconcile
@@ -16,6 +16,13 @@
 #          only reconcile's own scan of the config sees, each fail reconcile, which then reloads nothing: the
 #          forwarded agent stays refused. After a reboot, with the drop-in edited first, reconcile has written it
 #          back and the rest still holds.
+# sshsig   #24: approver #1 is boxadmin with the VM key, imported as an audited add in rootd's first boot. An admin's
+#          approver add waits for a signature: the VM key's -n file, -n git and batch-namespace signatures are
+#          bad_signature and leave it pending, and -n agentbox-approve-v1 approves it at commit; the add then runs.
+#          Its INTENT carries the signature, and ssh-keygen -Y verify takes the armor over H. A removed key is
+#          unknown_signer, and its name and key can't come back, as the admin or as root. Root's add is at once, with
+#          an ALERT and one ntfy alert. ssh -A with the gate's agent still gets no agent. The keys are the VM key
+#          (approver #1) and throwaways made here, never the operator's.
 # PASS/FAIL lines go to .vm/sign-gate.txt, command output to .vm/sign-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -77,6 +84,39 @@ rm $2 && sleep 1 && t=\$(date +%s) && $A reconcile || exit 1
 for i in \$(seq 20); do [ "\$(journalctl -u ssh.service --since @\$t -o cat | grep -c '^Reloaded')" = 1 ] && exit 0; sleep 0.5; done; exit 1
 EOF
 }
+# agent_up: the gate's own ssh-agent with a throwaway key, once; a short path, since a socket path has at most 104 bytes
+# on macOS. AG also holds the gate's other throwaway keys.
+agent_up() {
+  [ -z "${AG:-}" ] || return 0
+  AG=$(mktemp -d /tmp/agentbox-sign.XXXXXX)
+  ssh-keygen -q -t ed25519 -N "" -C sign-gate-agent -f "$AG/key"
+  AGFP=$(ssh-keygen -lf "$AG/key.pub" | cut -d ' ' -f 2)
+  ssh-agent -s -a "$AG/agent.sock" > "$AG/env"
+  AGPID=$(sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p' "$AG/env")
+  trap 'kill "$AGPID" 2>/dev/null || :; rm -rf "${AG:?}"' EXIT
+  SSH_AUTH_SOCK="$AG/agent.sock" ssh-add -q "$AG/key" || die "could not load the gate's key into its agent"
+}
+# #24's helpers. pstate ID: the pending row's state, read as root. sign NS H [KEY]: KEY's SSHSIG over H, the VM key's by
+# default, on stdout, as the laptop makes it. submit ID NS H [KEY]: that signature through pending approve's stdin, as
+# the admin; the reply line. waits ID STATE: until the row is in STATE, at most 60 s.
+pstate() { echo "python3 -c 'import sqlite3, sys; r = sqlite3.connect(\"file:/var/lib/agentbox/rootd.db?mode=ro\", uri=True).execute(\"select state from pending where id=?\", (sys.argv[1],)).fetchone(); print(r[0] if r else \"\")' $1" | root 2>/dev/null; }
+sign() { printf %s "$2" | ssh-keygen -q -Y sign -n "$1" -f "${3:-$VM/id_vm}"; }
+submit() { sign "$2" "$3" "${4:-}" | hack/vm.sh ssh "$A pending approve --id $1"; }
+waits() { i=0; while [ "$(pstate "$1")" != "$2" ]; do i=$((i+1)); [ $i -lt 200 ] || return 1; sleep 0.3; done; }
+# add NAME KEYFILE: an admin's approver add of KEYFILE's line; sg-add.out holds the reply, P and H its pending id and H
+add() { hack/vm.sh ssh "$A approver add --name $1 --pub '$(cat "$2")'" > "$VM/sg-add.out" 2>&1 || :
+  P=$(sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p' "$VM/sg-add.out") H=$(sed -n 's/.*"h":"\([0-9a-f]\{64\}\)".*/\1/p' "$VM/sg-add.out"); }
+waiting() { cat "$VM/sg-add.out"; [ -n "$P" ] && [ -n "$H" ] && [ "$(pstate "$P")" = pending ] && ! hack/vm.sh ssh "$A approver list" | grep -q '"name":"gate"'; }
+refused_ns() { r=$(submit "$P" "$1" "$H"); echo "$r"; [ "$r" = '{"ok":false,"reason":"bad_signature"}' ] && [ "$(pstate "$P")" = pending ]; }
+approved_v1() { r=$(submit "$P" agentbox-approve-v1 "$H"); echo "$r"; [ "$r" = '{"ok":true,"state":"approved"}' ] && waits "$P" executed &&
+  hack/vm.sh ssh "$A approver list" | grep -q "\"name\":\"gate\",\"sshPub\":\"$(cut -d ' ' -f 1,2 "$AG/gate.pub")\""; }
+removed() { r=$(submit "$P" agentbox-approve-v1 "$H" "$AG/gate"); echo "$r"; [ "$r" = '{"ok":false,"reason":"unknown_signer"}' ] && [ "$(pstate "$P")" = pending ]; }
+no_return() {
+  for c in "approver add --name gate --pub '$(cat "$AG/bg.pub")'" "approver add --name gate3 --pub '$(cat "$AG/gate.pub")'"; do
+    r=$(hack/vm.sh ssh "$A $c") || :; echo "$r"; [ "$r" = '{"ok":false,"reason":"refused"}' ] || return 1
+    r=$(echo "$A $c" | root) || :; echo "$r"; [ "$r" = '{"ok":false,"reason":"refused"}' ] || return 1
+  done
+}
 # keeps PHASE: what must hold after the install and after every boot
 keeps() {
   vcheck "$1: approver-1.pub is root:root 0644 and holds the VM key with the comment boxadmin" <<EOF
@@ -118,14 +158,7 @@ release)
 checks)
   [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
   KEY=$(cut -d ' ' -f 1,2 "$VM/id_vm.pub") HOSTFP=$(ssh-keygen -lf "$VM/id_vm.pub" | cut -d ' ' -f 2)
-  # the gate's own agent with a throwaway key; a short path, since a socket path has at most 104 bytes on macOS
-  AG=$(mktemp -d /tmp/agentbox-sign.XXXXXX)
-  ssh-keygen -q -t ed25519 -N "" -C sign-gate-agent -f "$AG/key"
-  AGFP=$(ssh-keygen -lf "$AG/key.pub" | cut -d ' ' -f 2)
-  ssh-agent -s -a "$AG/agent.sock" > "$AG/env"
-  AGPID=$(sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p' "$AG/env")
-  trap 'kill "$AGPID" 2>/dev/null || :; rm -rf "$AG"' EXIT
-  SSH_AUTH_SOCK="$AG/agent.sock" ssh-add -q "$AG/key" || die "could not load the gate's key into its agent"
+  agent_up
   up
   CHECKED=1
   echo 'mkdir -p /run/sg' | root
@@ -156,7 +189,96 @@ EOF
   keeps "after a reboot"
   echo 'journalctl -b -u agentbox-reconcile.service -u ssh.service -o short-precise --no-pager' | root > "$VM/sign-gate-journal.txt" 2>&1 || :
   vm_off ;;
-*) die "unknown stage $s (install, release, checks)" ;;
+sshsig)
+  [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
+  KEY=$(cut -d ' ' -f 1,2 "$VM/id_vm.pub") HOSTFP=$(ssh-keygen -lf "$VM/id_vm.pub" | cut -d ' ' -f 2)
+  agent_up
+  for k in gate other bg; do ssh-keygen -q -t ed25519 -N "" -C "sign-gate-$k" -f "$AG/$k" < /dev/null; done
+  up
+  CHECKED=1
+  echo 'mkdir -p /run/sg' | root
+  vcheck "#24: approver #1 is boxadmin with the VM key, $HOSTFP, imported once as an audited add, in rootd's first boot" <<EOF
+python3 - "$KEY" "$HOSTFP" <<'PY'
+import glob, json, sqlite3, subprocess, sys
+key, fp = sys.argv[1:]
+rows = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True).execute(
+    "select name, ssh_pub, fingerprint, revoked_at from approvers order by created_at").fetchall()
+out = subprocess.run(["journalctl", "-u", "agentbox-rootd.service", "-o", "json", "--no-pager", "-q"], capture_output=True, text=True).stdout
+log = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
+line = "approver #1 boxadmin (%s) imported from /etc/agentbox/approver-1.pub" % fp
+imported = [e["_BOOT_ID"] for e in log if e.get("MESSAGE") == line]
+first = log[0]["_BOOT_ID"] if log else ""
+intents = []
+for f in sorted(glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")):
+    for l in open(f, errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        b = r.get("body", {})
+        if r.get("type") == "INTENT" and b.get("name") == "approver.add" and b.get("args") == {"name": "boxadmin", "sshPub": key}:
+            intents.append(b.get("origin"))
+checks = {"boxadmin's seed key first": rows[:1] == [("boxadmin", key, fp, None)],
+          "imported once, in rootd's first boot": imported == [first] and first != "",
+          "an audited add, origin admin": intents == ["admin"]}
+print(checks, rows, imported, first)
+sys.exit(not all(checks.values()))
+PY
+EOF
+  add gate "$AG/gate.pub"
+  hcheck "#24: an admin's approver add makes a P that waits for a signature; gate is no approver yet" waiting
+  for ns in file git agentbox-approve-batch-v1; do
+    hcheck "PLAN-G5: approver #1's signature under -n $ns is bad_signature, and the row stays pending" refused_ns "$ns"
+  done
+  hcheck "PLAN-G5: under -n agentbox-approve-v1 it approves at commit; the add runs, and gate is an approver" approved_v1
+  vcheck "#24: the approval's INTENT carries signer boxadmin:ssh and the signature; ssh-keygen -Y verify takes its armor over H" <<EOF
+python3 - $P > /run/sg/intent.sig <<'PY'
+import glob, json, sys
+for f in sorted(glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")):
+    for l in open(f, errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        b = r.get("body", {})
+        if r.get("type") == "INTENT" and b.get("opId") == sys.argv[1] and b.get("signer") == "boxadmin:ssh" and b.get("sig", {}).get("kind") == "ssh":
+            sys.stdout.write(b["sig"]["armored"])
+            sys.exit(0)
+sys.exit(1)
+PY
+echo "boxadmin $KEY" > /run/sg/allowed && printf %s $H | ssh-keygen -Y verify -f /run/sg/allowed -I boxadmin -n agentbox-approve-v1 -s /run/sg/intent.sig
+EOF
+  add gate2 "$AG/other.pub"
+  hcheck "#24: approver remove --name gate, as the admin, revokes it" sh -c "hack/vm.sh ssh '$A approver remove --name gate' | grep -q '\"ok\":true'"
+  hcheck "#24: a signature by the removed key is unknown_signer, and the row stays pending" removed
+  hcheck "#24: the removed key can't come back: its name and its key are refused, as the admin and as root" no_return
+  vcheck "#24: break-glass: root's approver add is at once, with an ALERT in the journal and the audit chain, and one ntfy alert" <<EOF
+t=\$(date +%s); sleep 1
+r=\$($A approver add --name bg --pub '$(cat "$AG/bg.pub")') && echo "\$r" && echo "\$r" | grep -q '"ok":true' && $A approver list | grep -q '"name":"bg"' || exit 1
+python3 - "\$t" <<'PY'
+import glob, sqlite3, subprocess, sys, time
+msg = "root added approver bg ("
+for _ in range(50):
+    log = subprocess.run(["journalctl", "-u", "agentbox-rootd.service", "--since", "@" + sys.argv[1], "-o", "cat", "--no-pager"],
+                         capture_output=True, text=True).stdout.splitlines()
+    sent = [l for l in log if l.startswith("alert sent: " + msg)]
+    queued = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True).execute(
+        "select count(*) from alert_outbox where msg like ?", (msg + "%",)).fetchone()[0]
+    alert = [l for l in log if l.startswith("ALERT " + msg)]
+    chain = any('"reason":"approver_break_glass"' in l and '"name":"bg"' in l for f in glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")
+                for l in open(f, errors="replace"))
+    if len(alert) == 1 and chain and (len(sent), queued) in ((1, 0), (0, 1)):
+        print(alert, sent, queued)
+        sys.exit(0)
+    time.sleep(0.3)
+print(alert, sent, queued, chain)
+sys.exit(1)
+PY
+EOF
+  hcheck "#24: ssh -A with the gate's agent: the box gets no agent" refused
+  echo 'journalctl -b -u agentbox-rootd.service -o short-precise --no-pager' | root > "$VM/sign-gate-rootd.txt" 2>&1 || :
+  vm_off ;;
+*) die "unknown stage $s (install, release, checks, sshsig)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "sign gate failed; see $OUT and $LOG"

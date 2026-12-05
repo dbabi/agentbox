@@ -108,6 +108,20 @@ print(checks)
 sys.exit(not all(checks.values()))
 PY
 }
+# approve ID: the gate's throwaway approver key signs ID's H on the box, as the laptop would, and pending approve sends
+# the signature on stdin (#24). The reply comes at the approval's commit and the effect runs after it, so approve then
+# waits for the row's final state and prints it as one line, {state, reason, result}, for the checks to grep; any
+# other reply it prints as it is.
+approve() {
+  h=$(sq $DB 'select h from pending where id=?' "$1")
+  printf %s "$h" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f $G/approver > "$G/sig-$1" 2>/dev/null || { echo "no signature for $1"; return 0; }
+  $B pending approve --id "$1" < "$G/sig-$1" > "$G/ap-$1.reply" 2>&1
+  grep -q '"state":"approved"' "$G/ap-$1.reply" || { cat "$G/ap-$1.reply"; return 0; }
+  i=0; while case $(pstate "$1") in approved|executing) [ $i -lt 1500 ] ;; *) false ;; esac; do i=$((i+1)); sleep 0.2; done
+  python3 -c 'import json, sqlite3, sys
+r = sqlite3.connect("file:" + sys.argv[2] + "?mode=ro", uri=True).execute("select state, coalesce(reason, \"\"), coalesce(result, \"null\") from pending where id=?", (sys.argv[1],)).fetchone()
+print(json.dumps({"state": r[0], "reason": r[1], "result": json.loads(r[2])}, separators=(",", ":")))' "$1" $DB
+}
 # nocol TEXT: no column of any pending row holds TEXT (#347)
 nocol() { python3 -c 'import sqlite3, sys
 c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
@@ -167,6 +181,11 @@ check "A-G13: agentbox-git runs one more seccomp filter than its unit gives (log
   [ "$a" = $((b + 1)) ] && grep -qx "Seccomp_filters:	$a" /proc/$pid/status'
 mkdir -p $RS/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-gg.conf
 systemctl daemon-reload && systemctl restart agentboxd.service
+# the gate's approver: a throwaway key root adds at once (#24); approve signs with it, never with a key of the Mac's
+rm -f $G/approver $G/approver.pub && ssh-keygen -q -t ed25519 -N "" -C git-gate -f $G/approver
+check "#24: root's approver add takes the gate's throwaway key at once; approver list shows it" '
+  $B approver add --name git-gate --pub "$(cat $G/approver.pub)" | grep -q "\"ok\":true" &&
+  $B approver list | grep -q "\"name\":\"git-gate\",\"sshPub\":\"$(cut -d " " -f 1,2 $G/approver.pub)\""'
 check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
 check "remote.set reads the node id and visibility from GitHub and makes the local repo; an off-GitHub URL is refused" '
   $B remote set --id gg-origin --agent gg --project app --url https://github.com/acme/app &&
@@ -243,10 +262,10 @@ check "#19: repo.push to another agent's remote and to a missing one: one NOT_FO
 check "#19: repo.push of project app's commit through gg's remote of project lib is OID_NOT_IN_REMOTE_REPO" '[ "$(code $WG/op-xproject)" = OID_NOT_IN_REMOTE_REPO ]'
 D0=$(drops)
 check "#19: approved, repo.push runs through agentbox-git: the stub remote has the ref at the bound OID" '[ -n "$P1" ] &&
-  $B pending approve --id $P1 | grep -q "\"state\":\"executed\"" && stub state | grep -q "\"acme/app refs/heads/agent/gg/clean\": *\"$(cat $WG/clean.oid)\""'
+  approve $P1 | grep -q "\"state\":\"executed\"" && stub state | grep -q "\"acme/app refs/heads/agent/gg/clean\": *\"$(cat $WG/clean.oid)\""'
 check "#342: the approved push's INTENT in the audit chain holds its row's h and bound" '[ -n "$P1" ] && intent_hb $P1'
 check "#19: approved, gh.pr.create opens the PR, its body ends with the op marker; GitHub's number and URL are in the result" '[ -n "$P2" ] &&
-  $B pending approve --id $P2 | grep -q "\"state\":\"executed\"" && stub state | grep -q "A pull request from the gate.\\\\n<!-- agentbox-op:$P2 -->" &&
+  approve $P2 | grep -q "\"state\":\"executed\"" && stub state | grep -q "A pull request from the gate.\\\\n<!-- agentbox-op:$P2 -->" &&
   presult $P2 | grep -q "\"number\":1" && presult $P2 | grep -q "https://github.com/acme/app/pull/1"'
 check "#19: rootd resolved GitHub for agentbox-git (git_dst4 has its answers), agentbox-git dialed them (the NAT counter), and the git nft drop counters stay at 0" '
   nft list set inet agentbox git_dst4 | grep -q "$GH_WEB \. 443" && nft list set inet agentbox git_dst4 | grep -q "$GH_API \. 443" &&
@@ -274,7 +293,7 @@ check "#347: a rootd restart keeps the row's p and h" '
   systemctl restart agentbox-rootd.service && pget $P11 > $G/get-347b &&
   python3 -c "import json, sys; a, b = (json.load(open(f)) for f in sys.argv[1:]); sys.exit(not (a[\"p\"] == b[\"p\"] and a[\"h\"] == b[\"h\"] and b[\"state\"] == \"pending\"))" $G/get-347 $G/get-347b'
 check "#347: approved, the pull request opens; then its body is in no pending column, audit record or journal line" '
-  $B pending approve --id $P11 | grep -q "\"state\":\"executed\"" && stub state | grep -q "agentbox-op:$P11" &&
+  approve $P11 | grep -q "\"state\":\"executed\"" && stub state | grep -q "agentbox-op:$P11" &&
   nocol "$B11" && ! grep -rqsF "$B11" $A && ! journalctl -b --no-pager | grep -qF "$B11"'
 script t12 <<'S'
 r=$(head -c 12 /dev/urandom | base64 | tr -dc A-Za-z0-9)
@@ -324,7 +343,7 @@ check "a task asks for gh.pr.comment on the PR, twice" 'wait_end $T2 60 && [ "$(
 # then let the reply go and wait for P's RESULT
 killed() {
   stub hold >/dev/null
-  ( $B pending approve --id "$1" > "$G/ap-$1.out" 2>&1 & )
+  ( approve "$1" > "$G/ap-$1.out" 2>&1 & )
   i=0; until stub state | grep -q '"held": *true'; do i=$((i+1)); [ $i -lt 150 ] || break; sleep 0.2; done
   p=$1; shift
   for u in "$@"; do
@@ -363,7 +382,7 @@ P4=$(pnd $WG/op-refused)
 C3=$(sq $DB 'select canary from task_canaries where task=?' "$T3")
 stub "fail422?b64=$(printf 'Validation: %s' "$C3" | base64 | tr -d '\n')" >/dev/null
 check "C-G4: the fake 422, carrying the task's own canary, gives REMOTE_REJECTED{other}; GitHub's text reaches only the DENY detail" '[ -n "$P4" ] && [ -n "$C3" ] &&
-  $B pending approve --id $P4 | grep -q "\"reason\":\"REMOTE_REJECTED:other\"" && grep -qhF "$C3" $A/seg-*.jsonl && ! journalctl -b --no-pager | grep -qF "$C3"'
+  approve $P4 | grep -q "\"reason\":\"REMOTE_REJECTED:other\"" && grep -qhF "$C3" $A/seg-*.jsonl && ! journalctl -b --no-pager | grep -qF "$C3"'
 touch $WG/go422
 check "C-G4: the task's resubmission gets the stored REMOTE_REJECTED{other} from the floor, and no new ask; no task-visible byte holds GitHub's text or the canary" '
   wait_end $T3 120 && cat $WG/op-refused2 $WG/why.txt; [ "$(code $WG/op-refused2)" = REMOTE_REJECTED ] && grep -q "\"what\":\"other\"" $WG/op-refused2 &&
@@ -412,21 +431,21 @@ check "#105: a gh.pr.create body with the canary is refused with EXFIL_CANARY; n
 P5=$(pnd $WT/op-merge) P6=$(pnd $WT/op-merge2)
 # agentbox-git's audit socket refuses its connection for this one approval, so the merge's TAINT never reaches auditd
 m=$(stat -c %a /run/agentbox-audit/git.sock) && chmod 0 /run/agentbox-audit/git.sock
-$B pending approve --id "$P6" > $G/ap-merge2 2>&1
+approve "$P6" > $G/ap-merge2 2>&1
 chmod "$m" /run/agentbox-audit/git.sock
 check "#19: a tainted merge whose TAINT auditd never takes fails EFFECT_FAILED, and main neither moves nor is tainted" '[ -n "$P6" ] && cat $G/ap-merge2 &&
   grep -q "\"reason\":\"EFFECT_FAILED\"" $G/ap-merge2 && ! git -C $GIT/gt/app.git rev-parse -q --verify refs/heads/main &&
   [ "$(taint ref:gt/app:refs/heads/main)" != 1 ] && [ "$(sq $GIT/.state.db "select count(*) from tainted_refs where ref=?" refs/heads/main)" = 0 ]'
 check "#19: merging a tainted branch taints main: a tainted ask, then main tainted (before it moves) and at the branch's commit" '[ -n "$P5" ] &&
   grep -q "\"reason\":\"tainted\"" $WT/op-merge && [ "$(taint ref:gt/app:refs/heads/main)" != 1 ] &&
-  $B pending approve --id $P5 | grep -q "\"tainted\":true" && [ "$(taint ref:gt/app:refs/heads/main)" = 1 ] &&
+  approve $P5 | grep -q "\"tainted\":true" && [ "$(taint ref:gt/app:refs/heads/main)" = 1 ] &&
   [ "$(git -C $GIT/gt/app.git rev-parse refs/heads/main)" = "$(cat $WT/t.oid)" ]'
 script t5 <<'S'
 op repo.merge "{\"p\":\"app\",\"srcOid\":\"$(cat /workspace/clean.oid)\",\"dstOid\":\"0000000000000000000000000000000000000000\"}" op-merge
 S
 T5=$(new gg < $G/t5)
 check "#19 control: merging a clean branch leaves main clean" 'wait_end $T5 60 && p=$(pnd $WG/op-merge) && [ -n "$p" ] &&
-  $B pending approve --id $p | grep -q "\"tainted\":false" && [ "$(taint ref:gg/app:refs/heads/main)" != 1 ]'
+  approve $p | grep -q "\"tainted\":false" && [ "$(taint ref:gg/app:refs/heads/main)" != 1 ]'
 
 # --- C-G4: the daily cap, from the quarantine, before anything is stored ---
 # budget.set replaces budgets.toml, and agentbox-git reads git.push_bytes_day at each push: no restart
@@ -541,7 +560,7 @@ nft delete table ip gg; rm -f /run/systemd/resolved.conf.d/90-git-gate.conf; sys
 systemctl restart systemd-resolved.service agentbox-git.service; sleep 2
 check "real GitHub: approved, the comment's re-check dials GitHub's api.github.com through git_dst4, with no NAT; GitHub's 401 to the fake token is REMOTE_REJECTED{other}; the git drop counters stay at 0" '
   [ -n "$P10" ] && ! nft list tables | grep -q "^table ip gg$" && resolvectl query -4 api.github.com &&
-  $B pending approve --id $P10 > $G/ap-real; cat $G/ap-real; grep -q "\"reason\":\"REMOTE_REJECTED:other\"" $G/ap-real &&
+  approve $P10 > $G/ap-real; cat $G/ap-real; grep -q "\"reason\":\"REMOTE_REJECTED:other\"" $G/ap-real &&
   l=$(journalctl -b -u agentbox-rootd -o cat | grep -A 4 "pending $P10: refused REMOTE_REJECTED:other: GitHub re-check: ") && echo "$l" &&
   echo "$l" | grep -q "GET /repos/acme/app: 401 " && echo "$l" | grep -q "docs\.github\.com" && nft list set inet agentbox git_dst4 &&
   nft list set inet agentbox git_dst4 | tr "," "\n" | grep -v "192\.88\.96\." | grep -Eq "[0-9] \. 443( |\$)" && [ "$(drops)" = 0 ]'
