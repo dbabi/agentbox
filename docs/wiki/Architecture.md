@@ -1033,7 +1033,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
 | `internal/{bus,memory,decide,dispatch,approvald,webauthn,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
 
-Today the code uses the Go standard library plus five modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database and `rootd.db`), cedar-go (for the policies) and `github.com/go-json-experiment/json` (for the policy digest's canonical JSON).
+Today the code uses the Go standard library plus five modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database and `rootd.db`), cedar-go (for the policies) and `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash).
 The design adds more later, such as the MCP Go SDK and a WebAuthn library.
 
 ## Read more
