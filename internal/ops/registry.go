@@ -316,10 +316,9 @@ var Registry = withTemplates(withAskFields([]Op{
 // a human adds one, per agent, never common.list, and the approval shows the DEPUTY HOST line.
 var DeputyHosts = []string{"proxy.golang.org", "sum.golang.org"}
 
-// cedarHead is the hand-kept part of the Cedar schema (Appendix D): the context type and the entity types. The actions
-// are generated from Registry.
-const cedarHead = `  type Ctx = { approved: Bool, tainted: Bool, workspaceBound: Bool, riskEscalated: Bool, hop: Long, budgetLeftCents: Long, executor: Agent };
-  entity Human; entity Agent { skills: Set<String> }; entity Host; entity Domain; entity Repo; entity Generation; entity WorkspaceSnap;
+// cedarHead is the hand-kept part of the Cedar schema (Appendix D): the entity types. The context type comes from Ctx
+// and the actions from Registry.
+const cedarHead = `  entity Human; entity Agent { skills: Set<String> }; entity Host; entity Domain; entity Repo; entity Generation; entity WorkspaceSnap;
   entity Lease { holder?: Agent };
   entity App { owner: Agent, manifestChanged: Bool, exposureChanged: Bool };
   entity Path { path: String, app?: App };

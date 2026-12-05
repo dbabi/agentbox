@@ -104,8 +104,8 @@ func Validate(reg []Op) error {
 				bad(o, "output %s of a tainting read must be hash or drop class (§9)", f.Name)
 			}
 		}
-		if o.WorkspaceBindable && (o.Rollback != CovLogical || o.Rootd || o.Group != GSideEffect) {
-			bad(o, "workspaceBindable needs logical rollback, agentboxd alone executing it and no remote effect (§5.1)")
+		if o.WorkspaceBindable && (o.Name != "memory.write" && o.Name != "memory.forget" || o.Rollback != CovLogical || o.Rootd || o.Group != GSideEffect) {
+			bad(o, "workspaceBindable is only for memory.write and memory.forget, with logical rollback, agentboxd alone executing it and no remote effect (§5.1)")
 		}
 		if o.AgentCallable() || o.Sig != SigNone {
 			for _, f := range o.Args {
@@ -166,7 +166,7 @@ func names(reg []Op) []string {
 
 func cedar(reg []Op) []byte {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "// %s\n// ARCHITECTURE.md §5.1, Appendix D.\nnamespace Agentbox {\n%s  action Read, Safe, SideEffect, Coordination;\n", header, cedarHead)
+	fmt.Fprintf(&b, "// %s\n// ARCHITECTURE.md §5.1, Appendix D.\nnamespace Agentbox {\n%s%s  action Read, Safe, SideEffect, Coordination;\n", header, ctxLine(), cedarHead)
 	for _, o := range cedarOps(reg) {
 		p := "Agent, Human"
 		if o.Human {

@@ -173,6 +173,19 @@ func TestValidateRefuses(t *testing.T) {
 			t.Errorf("%s: Validate passed", name)
 		}
 	}
+	// B-G2: the bindable set is exactly memory.write and memory.forget. A memory.note that passes every other rule is
+	// refused only once it is bindable.
+	i := slices.IndexFunc(Registry, func(o Op) bool { return o.Name == "memory.write" })
+	note := Registry[i]
+	note.Name, note.WorkspaceBindable, note.Quotable, note.Exact = "memory.note", false, false, false
+	if err := Validate(append(slices.Clone(Registry), note)); err != nil {
+		t.Fatalf("an unbindable memory.note: %v", err)
+	}
+	note.WorkspaceBindable = true
+	if err := Validate(append(slices.Clone(Registry), note)); err == nil || err.Error() != "memory.note: workspaceBindable is only for memory.write and "+
+		"memory.forget, with logical rollback, agentboxd alone executing it and no remote effect (§5.1)" {
+		t.Fatalf("a bindable memory.note: %v", err)
+	}
 }
 
 func copyGen(t *testing.T) string {
