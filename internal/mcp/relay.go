@@ -24,8 +24,10 @@ const MaxLine = 1 << 20
 // MaxConns is how many gate connections agentbox mcp holds at once; a call past them waits for one to close.
 const MaxConns = 4
 
-// callTimeout bounds one gate call, as taskrun's: an ask.status wait (25 s) and a reply floor (2 s) fit well inside it.
-const callTimeout = 60 * time.Second
+// callWait bounds one gate call to method, as gate call bounds it: past agentboxd's own wait for rootd (ops.OpWait), so
+// the gate's reply comes first, a repo.push that a standing push policy runs before rootd replies included. A var, so
+// tests can shorten it.
+var callWait = func(method string) time.Duration { return ops.OpWait(method) + 10*time.Second }
 
 // Reply is one gate reply after the in-task check (§5.6 Integrity).
 type Reply struct {
@@ -251,7 +253,7 @@ func (g *Gate) Call(ctx context.Context, method string, params json.RawMessage) 
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	c.SetDeadline(time.Now().Add(callTimeout))
+	c.SetDeadline(time.Now().Add(callWait(method)))
 	var req bytes.Buffer
 	e := json.NewEncoder(&req)
 	e.SetEscapeHTML(false) // as gate call sends args: each <, > or & as 6 bytes could pass the gate's line limit

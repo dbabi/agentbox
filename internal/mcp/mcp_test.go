@@ -456,6 +456,38 @@ func TestGateUnavailable(t *testing.T) {
 	}
 }
 
+// #303: a gate call waits as gate call does, past agentboxd's own wait for rootd: 20 min 10 s for a repo.push, which a
+// standing push policy runs before rootd replies, and 70 s for any other op. Shortened here: a push answered after
+// 300 ms gets its result, and a call whose wait ends first is BROKER_UNAVAILABLE{gate} with no op.
+func TestCallWait(t *testing.T) {
+	if p, o := callWait("repo.push"), callWait("repo.create"); p != 20*time.Minute+10*time.Second || o != 70*time.Second {
+		t.Fatalf("callWait: repo.push %v, repo.create %v", p, o)
+	}
+	defer func(w func(string) time.Duration) { callWait = w }(callWait)
+	callWait = func(method string) time.Duration {
+		if method == "repo.push" {
+			return 5 * time.Second
+		}
+		return 100 * time.Millisecond
+	}
+	oid := strings.Repeat("a", 40)
+	slow := newGate(t, func(method string, _ json.RawMessage) string {
+		time.Sleep(300 * time.Millisecond)
+		if method == "repo.push" {
+			return rpcResult(map[string]any{"opId": pnd, "result": map[string]any{"oid": oid, "remote": "origin"}})
+		}
+		return rpcResult(map[string]any{"opId": opID})
+	})
+	g := NewGate(slow.sock)
+	push := `{"remote":"origin","ref":"refs/heads/agent/a/x","oid":"` + oid + `"}`
+	if r := g.Call(context.Background(), "repo.push", json.RawMessage(push)); r.Denial != nil || !strings.Contains(string(r.Result), oid) {
+		t.Errorf("a push answered in 300 ms: %s", r.Line())
+	}
+	if r := g.Call(context.Background(), "repo.create", json.RawMessage(`{"name":"app"}`)); !r.Refused || r.Denial.Op != "" {
+		t.Errorf("a repo.create answered past its wait: %s", r.Line())
+	}
+}
+
 // At most MaxConns gate connections at once: a fifth call waits for one of them to end.
 func TestGateConns(t *testing.T) {
 	release := make(chan struct{})

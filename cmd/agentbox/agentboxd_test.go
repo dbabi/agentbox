@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"agentbox/internal/ops"
 )
 
 // #213: audit send and gate call refuse an argument with a newline inside it, before they dial. The peer answers each
@@ -101,7 +103,7 @@ func TestForwardWait(t *testing.T) {
 			t.Errorf("%v: %v, want %v", c.req, got, c.want)
 		}
 	}
-	if opWait("repo.push") != 20*time.Minute || opWait("gh.pr.create") != time.Minute || opWait("") != time.Minute {
-		t.Error("opWait")
+	if ops.OpWait("repo.push") != 20*time.Minute || ops.OpWait("gh.pr.create") != time.Minute || ops.OpWait("") != time.Minute {
+		t.Error("ops.OpWait")
 	}
 }

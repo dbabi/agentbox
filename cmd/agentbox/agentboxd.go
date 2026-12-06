@@ -103,20 +103,11 @@ func cmdAgentboxd(args []string) error {
 	return s.ServeControl(ctl)
 }
 
-// forwardWait is how long agentboxd waits for rootd's reply to a request it forwards: a task op's opWait, and 60 s for
-// anything else.
+// forwardWait is how long agentboxd waits for rootd's reply to a request it forwards: a task op's ops.OpWait, and 60 s
+// for anything else.
 func forwardWait(req map[string]any) time.Duration {
 	if name, _ := req["name"].(string); req["op"] == "task.op" {
-		return opWait(name)
-	}
-	return 60 * time.Second
-}
-
-// opWait is how long a task op of name may take to answer: 20 min for a repo.push, which a standing push policy lets
-// run before rootd replies (§5.3), and 60 s for any other.
-func opWait(name string) time.Duration {
-	if name == "repo.push" {
-		return 20 * time.Minute
+		return ops.OpWait(name)
 	}
 	return 60 * time.Second
 }
@@ -201,11 +192,8 @@ func cmdGate(args []string) error {
 		defer c.Close()
 		br := bufio.NewReader(c)
 		for _, r := range fs.Args() {
-			var m struct {
-				Method string `json:"method"`
-			}
-			json.Unmarshal([]byte(r), &m)
-			c.SetDeadline(time.Now().Add(opWait(m.Method) + 10*time.Second)) // past agentboxd's own wait, so its reply comes first
+			method, params, id := mcp.Request([]byte(r))
+			c.SetDeadline(time.Now().Add(ops.OpWait(method) + 10*time.Second)) // past agentboxd's own wait, so its reply comes first
 			if _, err := c.Write([]byte(strings.TrimSpace(r) + "\n")); err != nil {
 				return err
 			}
@@ -215,7 +203,6 @@ func cmdGate(args []string) error {
 			}
 			// the in-task check (§5.6 Integrity), as agentbox mcp runs it: only a reply that passes is printed, as the gate
 			// encodes one, and any tool in a task can run this
-			method, params, id := mcp.Request([]byte(r))
 			rep := mcp.Check(method, params, id, line)
 			os.Stdout.Write(append(rep.Line(), '\n'))
 			if rep.Denial != nil {
