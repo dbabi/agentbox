@@ -832,7 +832,7 @@ func (s *server) admin(r request, p peer) reply {
 	case "phone.status":
 		c := s.phoneStatus()
 		return reply{"ok": true, "state": c.State, "box": c.Box, "reason": c.Reason, "detail": c.Detail}
-	case "pending.list", "pending.get", "pending.approve", "pending.deny":
+	case "pending.list", "pending.get", "pending.approve", "pending.deny", "op.resolve":
 		if s.tasks == nil {
 			return fail("bad_request")
 		}
@@ -841,7 +841,7 @@ func (s *server) admin(r request, p peer) reply {
 		}
 		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
 		if err != nil {
-			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the approval can't name its human", p.uid)}
+			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the journal can't name its human", p.uid)}
 		}
 		return s.pendingAdmin(r, u.Username+":admin")
 	case "approver.add":

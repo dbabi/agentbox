@@ -190,3 +190,24 @@ func TestApproverCLI(t *testing.T) {
 		}
 	}
 }
+
+// #351: op resolve sends op.resolve's args as rootd takes them, and refuses a non-pending id or another outcome with no
+// call to rootd.
+func TestOpResolveCLI(t *testing.T) {
+	got := fakeAdmin(t, `{"ok":true,"id":"`+pendingID+`","state":"executed","denied":[]}`)
+	if _, err := stdout(t, func() error { return run([]string{"op", "resolve", "--id", pendingID, "--outcome", "executed"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if l := got(); len(l) != 1 || l[0] != `{"args":{"id":"`+pendingID+`","outcome":"executed"},"op":"op.resolve"}` {
+		t.Fatalf("the request: %q", l)
+	}
+	for _, args := range [][]string{{"op", "resolve", "--id", pendingID, "--outcome", "done"}, {"op", "resolve", "--id", "op_1", "--outcome", "failed"},
+		{"op", "resolve", "--outcome", "failed"}, {"op", "settle"}} {
+		if _, err := stdout(t, func() error { return run(args) }); err == nil {
+			t.Errorf("%q: no error", args)
+		}
+	}
+	if l := got(); len(l) != 1 {
+		t.Errorf("a refused op resolve called rootd: %q", l)
+	}
+}

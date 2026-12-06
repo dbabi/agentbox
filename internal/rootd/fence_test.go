@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,8 +59,11 @@ func TestQuotaFence(t *testing.T) {
 		}{}}, nil
 	}
 	s := &server{db: db, tasks: &tasks{query: clean}, cfg: Config{Tasks: TaskConfig{Cgroup: cg}, Alert: func(_, _ string) error { alerts.Add(1); return nil },
-		TestWrite: func(string, map[string]any) (map[string]any, error) { return nil, nil }},
-		audit:        func(map[string]any) error { return nil },
+		TestWrite: func(string, map[string]any) (map[string]any, error) { return nil, nil }, Version: "0.6.0", UpdatePolicy: filepath.Join(cg, "update-policy")},
+		audit: func(map[string]any) error { return nil },
+		auditQ: func(map[string]any) (map[string]any, error) { // the head a run row's P names (#351)
+			return map[string]any{"ok": true, "head": map[string]any{"segment": 1, "seq": 1, "hash": strings.Repeat("a", 64)}}, nil
+		},
 		inconsistent: func() (bool, error) { return flag, nil },
 		qrescan:      func() error { rescans++; return rescanErr },
 		qlimit:       func() error { limits++; return nil },
@@ -73,17 +77,19 @@ func TestQuotaFence(t *testing.T) {
 		_, err := ops.ParseDenial(d.JSON())
 		return ok && d.Code == "BUSY" && err == nil && d.Rule == "" && d.What == ""
 	}
-	register(t, db, "T1", "claude", "human:boxadmin", "agent:claude")
-	write := request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x","content":"x"}`)}
+	t1 := ids.New(ids.Task) // a task id P takes (#351)
+	register(t, db, t1, "claude", "human:boxadmin", "agent:claude")
+	s.policy.Store(mustLoad(t, ""))
+	write := request{Op: "task.op", Name: "file.write", Task: t1, Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x","content":"x"}`)}
 
 	if f, err := s.checkQuota(); !f || err == nil || frozen() != "1" || !s.fenced.Load() {
 		t.Fatalf("inconsistent, rescan fails: fenced %v %v, freeze %q", f, err, frozen())
 	}
-	if !busy(s.taskOp(write)) || !busy(s.handle(sockGate, peer{}, request{Op: "task.start", Task: "T1", Agent: "claude"})) ||
-		!busy(s.admin(request{Op: "task.new", Agent: "claude"}, peer{})) || !busy(s.admin(request{Op: "task.undo", Task: "T1"}, peer{})) {
+	if !busy(s.taskOp(write)) || !busy(s.handle(sockGate, peer{}, request{Op: "task.start", Task: t1, Agent: "claude"})) ||
+		!busy(s.admin(request{Op: "task.new", Agent: "claude"}, peer{})) || !busy(s.admin(request{Op: "task.undo", Task: t1}, peer{})) {
 		t.Fatal("writing ops not refused BUSY while fenced")
 	}
-	if d, _ := s.taskOp(request{Op: "task.op", Name: "disk.usage", Task: "T1", Agent: "claude", Args: json.RawMessage(`{}`)})["denial"].(ops.Denial); d.Code != "FLOOR_NEVER" {
+	if d, _ := s.taskOp(request{Op: "task.op", Name: "disk.usage", Task: t1, Agent: "claude", Args: json.RawMessage(`{}`)})["denial"].(ops.Denial); d.Code != "FLOOR_NEVER" {
 		t.Fatalf("a read must pass the fence (and stop at not_built): %+v", d)
 	}
 	// #311: an approval and remote.set run in the frozen agentbox-git, so both are refused instead of waiting

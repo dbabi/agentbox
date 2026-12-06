@@ -57,12 +57,18 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	register(t, db, "T1", "claude", "human:boxadmin", "agent:claude")
+	t1 := ids.New(ids.Task) // a task id P takes (#351)
+	register(t, db, t1, "claude", "human:boxadmin", "agent:claude")
 	ran := 0
 	s := &server{db: db, cfg: Config{TestWrite: func(string, map[string]any) (map[string]any, error) {
 		ran++
 		return nil, nil
-	}}, audit: func(r map[string]any) error {
+	}, UpdatePolicy: filepath.Join(dir, "update-policy"), Version: "0.6.0"}, auditQ: func(r map[string]any) (map[string]any, error) {
+		b, _ := json.Marshal(r)
+		rb, _ := json.Marshal(a.Handle("rootd", 0, 1, b))
+		var m map[string]any
+		return m, json.Unmarshal(rb, &m) // a run row's P names auditd's head (#351)
+	}, audit: func(r map[string]any) error {
 		b, _ := json.Marshal(r)
 		if rep := a.Handle("rootd", 0, 1, b); !rep.OK {
 			return &auditNACK{rep.Code, rep.Detail}
@@ -70,8 +76,12 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		return nil
 	}}
 	s.tasks = &tasks{db: db, query: auditQ(a)}
+	s.policy.Store(mustLoad(t, ""))
+	if err := s.audit(map[string]any{"type": "WRITER_DEL", "holder": "task:none"}); err != nil { // a record for audit.head to name
+		t.Fatal(err)
+	}
 	seg := func() string { b, _ := os.ReadFile(filepath.Join(dir, audit.SegName(1))); return string(b) }
-	req := request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x","content":"top secret body"}`)}
+	req := request{Op: "task.op", Name: "file.write", Task: t1, Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x","content":"top secret body"}`)}
 	// code is the denial's code, once it passes the in-task check (§5.6) for the request that got it
 	code := func(r request, rep reply) string {
 		d, ok := rep["denial"].(ops.Denial)
@@ -119,19 +129,19 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		r    request
 		want string
 	}{
-		{request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x"}`)}, "INVALID_ARGS"},
-		{request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"path":"p","content":"c","x":1}`)}, "INVALID_ARGS"},
+		{request{Op: "task.op", Name: "file.write", Task: t1, Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x"}`)}, "INVALID_ARGS"},
+		{request{Op: "task.op", Name: "file.write", Task: t1, Agent: "claude", Args: json.RawMessage(`{"path":"p","content":"c","x":1}`)}, "INVALID_ARGS"},
 		// #23: no live registry row of (task, agent) is TASK_ENDED, whatever the op
-		{request{Op: "task.op", Name: "file.write", Task: "../T1", Agent: "claude", Args: req.Args}, "TASK_ENDED"},
-		{request{Op: "task.op", Name: "file.write", Task: "T1", Agent: "codex", Args: req.Args}, "TASK_ENDED"},
+		{request{Op: "task.op", Name: "file.write", Task: "../" + t1, Agent: "claude", Args: req.Args}, "TASK_ENDED"},
+		{request{Op: "task.op", Name: "file.write", Task: t1, Agent: "codex", Args: req.Args}, "TASK_ENDED"},
 		// UNKNOWN_OP is the gate's code: what the floor never runs (an op the gate should have refused, or one with no
 		// effect yet) is FLOOR_NEVER{never_available}, by floor
-		{request{Op: "task.op", Name: "secret.set", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"name":"k","value":"v"}`)}, "FLOOR_NEVER"},
-		{request{Op: "task.op", Name: "app.start", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"app":"a"}`)}, "FLOOR_NEVER"},
+		{request{Op: "task.op", Name: "secret.set", Task: t1, Agent: "claude", Args: json.RawMessage(`{"name":"k","value":"v"}`)}, "FLOOR_NEVER"},
+		{request{Op: "task.op", Name: "app.start", Task: t1, Agent: "claude", Args: json.RawMessage(`{"app":"a"}`)}, "FLOOR_NEVER"},
 		// C-G3: an LLM vendor host is never on a proxy list, whatever its case or a trailing dot
-		{request{Op: "task.op", Name: "net.allow_domain", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"host":"API.anthropic.com.","port":443,"reason":"r"}`)}, "FLOOR_NEVER vendor_host"},
-		{request{Op: "task.op", Name: "net.allow_domain", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"host":"api.openai.com","port":443,"reason":"r"}`)}, "FLOOR_NEVER vendor_host"},
-		{request{Op: "task.op", Name: "net.allow_domain", Task: "T1", Agent: "claude", Args: json.RawMessage(`{"host":"registry.npmjs.org","port":443,"reason":"r"}`)}, "FLOOR_NEVER"},
+		{request{Op: "task.op", Name: "net.allow_domain", Task: t1, Agent: "claude", Args: json.RawMessage(`{"host":"API.anthropic.com.","port":443,"reason":"r"}`)}, "FLOOR_NEVER vendor_host"},
+		{request{Op: "task.op", Name: "net.allow_domain", Task: t1, Agent: "claude", Args: json.RawMessage(`{"host":"api.openai.com","port":443,"reason":"r"}`)}, "FLOOR_NEVER vendor_host"},
+		{request{Op: "task.op", Name: "net.allow_domain", Task: t1, Agent: "claude", Args: json.RawMessage(`{"host":"registry.npmjs.org","port":443,"reason":"r"}`)}, "FLOOR_NEVER"},
 	} {
 		rep := s.taskOp(c.r)
 		want, what, _ := strings.Cut(c.want, " ")

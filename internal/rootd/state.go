@@ -87,8 +87,8 @@ func settle(q querier, f final, where string, args ...any) error {
 	return err
 }
 
-// pendingAdmin answers pending.list, pending.get, pending.approve and pending.deny on rootd-admin.sock. signer is the
-// admin peer, who may deny; only a signature approves (#24).
+// pendingAdmin answers pending.list, pending.get, pending.approve, pending.deny and op.resolve on rootd-admin.sock.
+// signer is the admin peer, who may deny or resolve, for the journal; only a signature approves (#24).
 func (s *server) pendingAdmin(r request, signer string) reply {
 	switch r.Op {
 	case "pending.list":
@@ -111,29 +111,11 @@ func (s *server) pendingAdmin(r request, signer string) reply {
 	case "pending.get":
 		return s.pendingGet(r.ID)
 	case "pending.deny":
-		// the signer, then the final state with the end of the row's plaintext in one statement, in one transaction (#347)
-		tx, err := s.db.Begin()
-		if err != nil {
-			return reply{"ok": false, "error": err.Error()}
-		}
-		defer tx.Rollback()
-		res, err := tx.Exec(`UPDATE pending SET signer=? WHERE id=? AND state IN ('pending','approved')`, signer, r.ID)
-		if err != nil { // a failed UPDATE has no Result to count
-			return reply{"ok": false, "error": err.Error()}
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return reply{"ok": false, "error": "no open ask " + r.ID}
-		}
-		if err := settle(tx, final{state: "denied", reason: ops.AskDenied.String()}, `id=:id`, sql.Named("id", r.ID)); err != nil {
-			return reply{"ok": false, "error": err.Error()}
-		}
-		if err := tx.Commit(); err != nil {
-			return reply{"ok": false, "error": err.Error()}
-		}
-		log.Printf("pending %s: denied by %s", r.ID, signer)
-		return reply{"ok": true, "id": r.ID, "state": "denied"}
+		return s.pendingDeny(r.ID, signer)
 	case "pending.approve":
 		return s.pendingApprove(r.ID, r.Sig)
+	case "op.resolve":
+		return s.opResolve(r, signer)
 	}
 	return fail("bad_request")
 }
@@ -472,8 +454,13 @@ func whatOf(rep map[string]any, def string) string {
 }
 
 // result writes RESULT and the row's final state. A RESULT auditd didn't ACK leaves the row executing: reconcile
-// writes it after the next restart.
+// writes it after the next restart. A run row whose effect nothing found ends failed EFFECT_FAILED: no human approved
+// it, so no human resolves it, and the task may send the op again (#351).
 func (s *server) result(id string, p pendingP, status string, d ops.Denial, out map[string]any, detail string) reply {
+	var kind string
+	if s.db.QueryRow(`SELECT kind FROM pending WHERE id=?`, id).Scan(&kind); status == "indeterminate" && kind == "run" {
+		status, d = "failed", floor(ops.EffectFailed, "", p.Name)
+	}
 	if p.Name == "gh.pr.create" && status == "executed" {
 		s.prHead(id, p, out) // before the row and RESULT keep it
 	}
