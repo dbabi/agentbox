@@ -58,7 +58,7 @@ const usage = `usage:
   agentbox accounts apply   (agentbox-accounts.service: rootd's ids table onto /etc, on the box)
   agentbox agentboxd [--gen-dir DIR]   (agentboxd.service: the task gate, on the box)
   agentbox gate list   (as root: the tasks agentboxd serves)
-  agentbox gate call --socket /run/agentbox-gate/t/<task>/gate.sock JSON-RPC...   (a task-side test client; fails on a denial the in-task check refuses)
+  agentbox gate call --socket /run/agentbox-gate/t/<task>/gate.sock JSON-RPC...   (a task-side client: prints each reply the in-task check passes, else BROKER_UNAVAILABLE{gate} and exits 1)
   agentbox task new --agent A [--cli claude|codex] [--asks N] [--deadline 2h] [--ack-secrets N] < prompt   (admin, on the box)
   agentbox task stop --task T | list   (admin, on the box)
   agentbox task undo --task T   (admin: restore the workspace from the snapshot taken when that task started)
@@ -86,6 +86,8 @@ const usage = `usage:
   agentbox phone setup [--rotate-token] | status   (admin: the phone path through Tailscale serve; setup prints the phone's ntfy token)
   agentbox ntfy phone --box B [--rotate-token] | phone-db [--rotate-token]   (phone setup's ntfy step, in the unit rootd starts)
   agentbox why [<CODE> | --errno <E>]   (in a task: recent denials, or fixed guidance; no gate call)
+  agentbox mcp   (in a task: the MCP server the task's CLI runs, the registry's tools on stdio)
+  agentbox ask wait <pnd id> [--max 600s]   (in a task: waits on an ask; exits 0 executed, 77 ended otherwise, 75 still open, 1 denied, 2 usage)
 `
 
 type multi []string
@@ -95,9 +97,12 @@ func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
 func main() {
 	err := run(os.Args[1:])
+	var code exitCode
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return
+	case errors.As(err, &code):
+		os.Exit(int(code))
 	case errors.Is(err, errUsage):
 		if err != errUsage { // a usage error of its own; the flag package prints its own and the usage
 			fmt.Fprintln(os.Stderr, "agentbox:", printable(err.Error()))
@@ -246,6 +251,10 @@ func run(args []string) error {
 		return cmdNtfy(args[1:])
 	case "why":
 		return cmdWhy(args[1:])
+	case "mcp":
+		return cmdMCP(args[1:])
+	case "ask":
+		return cmdAsk(args[1:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return nil

@@ -182,12 +182,16 @@ var Registry = withTemplates(withAskFields([]Op{
 	// signed, or any agentbox-admin login could add its own key and approve everything (§5.3 Admin trust)
 	admin("approver.add", SigAlways, str("name"), str("sshPub")).signed(CovNA, "name", "SSH public key", "fingerprint"),
 	admin("approver.remove", SigNone, str("name")),
-	{Name: "ask.batch", Desc: "Submit a push and its PR, or a push and its replies to one PR, as one ask.", Class: Live, Group: GSideEffect,
+	{Name: "ask.batch", Desc: "Submit a push and its PR, or, on a private remote, a push and its replies to one PR, as one ask. " +
+		"A reply batch takes the PR number from your prompt or gh.pr.read (a tainting read), never from ask.status. " +
+		"If an ask is denied or your budget is spent, stop at the local branch and report.", Class: Live, Group: GSideEffect,
 		Resource: host, Args: fields(str("shape"), members("ops")), Bound: []string{"each member's bound inputs", "the member H list"},
 		Sig: SigAlways, Rollback: CovMember, Rootd: true},
-	rd("ask.quote", "Quote what 1 to 8 ops would cost this task before acting. Quote your whole plan once.", host, "", members("ops")),
-	rd("ask.status", "Show this task's asks and taint; with id, that ask's state. waitMs (at most 25000) waits for a change.", host, "",
-		str("id").opt(), num("waitMs").opt()),
+	rd("ask.quote", "Quote what 1 to 8 ops would cost this task before acting. Quote your whole plan once. "+
+		"Reasons are coarse: signed covers every signed cause. No agent-wide cap is reported.", host, "", members("ops")),
+	rd("ask.status", "Show this task's asks and taint; with id, that ask's state. waitMs (at most 25000) waits for a change. "+
+		"Wait for an ask with this, or end the task normally: the ask stays open. If your tool calls can't wait 25 s, "+
+		"run agentbox ask wait <id> in the shell instead.", host, "", str("id").opt(), num("waitMs").opt()),
 	func() Op {
 		o := admin("attach.rescan", SigNone, str("name"), flag("ackRestart"))
 		o.Out = fields(num("hits").opt(), list("tasks").opt()) // the token scan's hit count, or the leftover tasks it lifted
