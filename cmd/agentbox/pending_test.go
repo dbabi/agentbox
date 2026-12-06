@@ -211,3 +211,27 @@ func TestOpResolveCLI(t *testing.T) {
 		t.Errorf("a refused op resolve called rootd: %q", l)
 	}
 }
+
+// #303: agentbox remote push-policy sends push.policy.set with the remote and allow or off, and refuses anything else
+// before it calls rootd.
+func TestRemotePushPolicyCLI(t *testing.T) {
+	got := fakeAdmin(t, `{"ok":true,"pending":"`+pendingID+`","h":"`+strings.Repeat("a", 64)+`"}`)
+	for _, p := range []string{"allow", "off"} {
+		if _, err := stdout(t, func() error { return run([]string{"remote", "push-policy", "--id", "origin", "--policy", p}) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if l := got(); len(l) != 2 || l[0] != `{"args":{"policy":"allow","remote":"origin"},"op":"push.policy.set"}` ||
+		l[1] != `{"args":{"policy":"off","remote":"origin"},"op":"push.policy.set"}` {
+		t.Fatalf("the requests: %q", l)
+	}
+	for _, args := range [][]string{{"remote", "push-policy", "--id", "origin", "--policy", "on"}, {"remote", "push-policy", "--id", "origin"},
+		{"remote", "push-policy", "--policy", "allow"}, {"remote", "push-policy", "origin"}} {
+		if _, err := stdout(t, func() error { return run(args) }); err == nil {
+			t.Errorf("%q: no error", args)
+		}
+	}
+	if l := got(); len(l) != 2 {
+		t.Errorf("a refused push-policy called rootd: %q", l)
+	}
+}

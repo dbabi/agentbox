@@ -104,7 +104,7 @@ func TestFloorOutcome(t *testing.T) {
 		}
 	}
 	denied := ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "repo.push", By: "cedar", Rule: "cedar.custom"})
-	got := func(o ops.Op, tainted bool, c cedarOutcome, push bool) string {
+	got := func(o ops.Op, tainted bool, c cedarOutcome, push string) string {
 		v, why, d := floorOutcome(o, taskRow{}, tainted, binding{}, c, push)
 		switch {
 		case v == verdictRun && why == "" && d.Code == "":
@@ -136,18 +136,24 @@ func TestFloorOutcome(t *testing.T) {
 			case 2:
 				wc, wt = "deny", "deny"
 			}
-			if g := got(o, false, c, false); g != wc {
+			if g := got(o, false, c, ""); g != wc {
 				t.Errorf("%s clean, Cedar %s: %s, want %s", o.Name, c.v, g, wc)
 			}
-			if g := got(o, true, c, false); g != wt {
+			if g := got(o, true, c, ""); g != wt {
 				t.Errorf("%s tainted, Cedar %s: %s, want %s", o.Name, c.v, g, wt)
 			}
 		}
 	}
-	// a standing push policy that covers the push lets a clean task's repo.push run; a tainted one still asks
+	// a standing push policy that covers the push lets a clean task's repo.push run; a tainted one still asks, and an
+	// uncovered push asks with pushView's fine reason (#303)
 	push, _ := ops.Lookup("repo.push")
-	if g, gt := got(push, false, cedarOutcome{v: verdictRun}, true), got(push, true, cedarOutcome{v: verdictRun}, true); g != "run" || gt != "ask:tainted" {
+	if g, gt := got(push, false, cedarOutcome{v: verdictRun}, pushCovered), got(push, true, cedarOutcome{v: verdictRun}, pushCovered); g != "run" || gt != "ask:tainted" {
 		t.Errorf("repo.push under a push policy: clean %s, tainted %s", g, gt)
+	}
+	for _, why := range []string{"no_push_policy", "remote_not_private", "tainted_commits"} {
+		if g := got(push, false, cedarOutcome{v: verdictRun}, why); g != "ask:"+why {
+			t.Errorf("repo.push, push %s: %s", why, g)
+		}
 	}
 	if n != len(want) {
 		t.Errorf("the table names %d ops, the registry has %d agent ops", len(want), n)
@@ -522,7 +528,8 @@ func TestTaskDenials(t *testing.T) {
 }
 
 // #23: a rootd.db from before #23 gets pending's kind, ask_reason and next with ALTER TABLE at open, and task_denials;
-// an old row is kind ask and keeps its values.
+// an old row is kind ask and keeps its values. #303: and pending.policy_id, NULL in an old row, and push_policies, one
+// STRICT row per remote.
 func TestPendingMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rootd.db")
 	db, err := sql.Open("sqlite", "file:"+path)
@@ -556,6 +563,20 @@ func TestPendingMigration(t *testing.T) {
 	}
 	if _, err := db.Exec(`INSERT INTO task_denials VALUES('task_T', 'dn_1', 'BUSY', '', 'repo.push', 'floor', 1)`); err != nil {
 		t.Fatal(err)
+	}
+	var policy sql.NullString
+	if err := db.QueryRow(`SELECT policy_id FROM pending WHERE id='pnd_OLD'`).Scan(&policy); err != nil || policy.Valid {
+		t.Fatalf("the old row's policy_id: %v %v", err, policy)
+	}
+	ins := `INSERT INTO push_policies VALUES('origin','https://github.com/acme/app','R_1','boxadmin:ssh',?,?)`
+	if _, err := db.Exec(ins, "pnd_A", "late"); err == nil {
+		t.Fatal("a text set_at went into push_policies: it is not STRICT")
+	}
+	if _, err := db.Exec(ins, "pnd_A", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ins, "pnd_B", 2); err == nil {
+		t.Fatal("a second policy for one remote")
 	}
 	db.Close()
 	db2, err := OpenDB(path) // a second open finds every column there

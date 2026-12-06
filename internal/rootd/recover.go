@@ -495,8 +495,8 @@ func (s *server) repend(row pendingRow, p pendingP, moved map[string]int64) repl
 	return reply{"ok": false, "id": id, "state": "refused", "reason": d.Code + ":" + d.What, "next": next, "error": why}
 }
 
-// repass is a re-pend's decision (§5.2, Appendix D): floorOutcome on the stored P, with the task's taint as rootd reads
-// it now and rootd's own Cedar pass: Authorize over rootd's loaded set, with P's chain, that taint and the worst case
+// repass is a re-pend's decision (§5.2, Appendix D): floorOutcome on the stored P, with the task's taint and the standing
+// push policy as rootd reads them now, and rootd's own Cedar pass: Authorize over rootd's loaded set, with P's chain, that taint and the worst case
 // of each value rootd doesn't keep, workspaceBound false, riskEscalated true and budgetLeftCents 0. Run or Ask
 // re-pends, as an ask with the floor's fine reason; a Deny, or any error, is an error. It returns the re-pend's
 // inputs: P's own, with the epoch of every subject P bound as moved and the view give it now, and the view's others.
@@ -535,8 +535,8 @@ func (s *server) repass(p pendingP, moved map[string]int64) (pInputs, string, er
 	if dec.Outcome == policy.Deny {
 		return pInputs{}, "", fmt.Errorf("rootd's Cedar pass denies it: %s %s (%s)", dec.Code, dec.Rule, dec.Diag)
 	}
-	row := taskRow{task: p.Task, agent: p.Agent, trace: p.Trace, chain: p.Chain}
-	v, why, _ := floorOutcome(o, row, tainted, binding{args: p.args, bound: p.bound}, cedarOutcome{v: verdict(dec.Outcome), cause: dec.Cause}, false)
+	row, b := taskRow{task: p.Task, agent: p.Agent, trace: p.Trace, chain: p.Chain}, binding{args: p.args, bound: p.bound}
+	v, why, _ := floorOutcome(o, row, tainted, b, cedarOutcome{v: verdict(dec.Outcome), cause: dec.Cause}, s.pushView(&bindCtx{row: row}, o, b, tainted))
 	if v == verdictDeny {
 		return pInputs{}, "", errors.New("the floor denies it")
 	}

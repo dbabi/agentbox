@@ -72,7 +72,7 @@ func cmdAgentboxd(args []string) error {
 	send := func(rec map[string]any) error { return audit.Send(auditAgentboxdSock, rec) }
 	deny := &audit.Coalescer{Send: send} // Cedar's DENY records (§9): DENY_FLOOD{by: cedar} at each task's revoke
 	go deny.Run(context.Background())
-	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, 60*time.Second) },
+	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, forwardWait(req)) },
 		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) }, CLIs: []string{"claude", "codex"},
 		Taint: send, LoadPolicy: load, Deny: deny.Deny, Revoked: deny.Flush,
 		// Cedar's context (§5.2): each request's taint view from auditd and spend left from rootd, 2 s per hop
@@ -100,6 +100,15 @@ func cmdAgentboxd(args []string) error {
 	}
 	sdNotify("READY=1")
 	return s.ServeControl(ctl)
+}
+
+// forwardWait is how long agentboxd waits for rootd's reply to a request it forwards: 20 min for a repo.push, which a
+// standing push policy lets run before rootd replies (§5.3), and 60 s for anything else.
+func forwardWait(req map[string]any) time.Duration {
+	if req["op"] == "task.op" && req["name"] == "repo.push" {
+		return 20 * time.Minute
+	}
+	return 60 * time.Second
 }
 
 // rebindLive is a service's last start step (§2.1): it asks rootd for its live tasks (task.list_live) and registers

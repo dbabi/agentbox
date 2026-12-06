@@ -17,8 +17,9 @@
 #          fake token through secret set; agents gg (with a second project, lib), gt, go and gr and their remotes
 #          (remote.set); hack/task-secret-scan.sh in /run/gg. Tasks run as sh
 #          scripts (AGENTBOX_TEST_CLI=sh) and talk to the real git.sock through the in-task forwarder on :8082 and to
-#          the gate with `agentbox gate call`. Every approval is a signature over the row's H by a throwaway approver
-#          key that root adds on the box at setup (#24); the gate then waits for the row's final state. Covers:
+#          the gate with `agentbox gate call`. Every approval is the laptop's (#303): the Mac's own agentbox, built from
+#          this checkout, runs agentbox approve over ssh with the VM key, approver #1 boxadmin, and types what a human
+#          would; the box half asks for each one in /run/gg/sign and waits for the row's final state. Covers:
 #          #19: remote writes only through registry ops and only to the agent's own remotes (the proxy refuses a task's
 #          CONNECT to github.com:443, so GitHub sends it no HTTP status, while the same probe from agentbox-git, which
 #          the gate routes to the stub, gets one; a direct push fails; a
@@ -65,6 +66,23 @@
 #          exactly P's keys, the task's trace and chain, the release floorVersion and an auditHead naming a record on
 #          disk, with the body only in plaintext; a rootd restart keeps p and h; once approved, the body is in no pending
 #          column, audit segment or journal line; a stopped task leaves its waiting comment denied with no plaintext.
+#          #303, after those, for agent gp, its private remote gp-origin (acme/pp) and public gp-pub (acme/pub): allow on
+#          gp-pub, and on gp-origin while the stub says GitHub moved it, are refused; root's allow on gp-origin waits for
+#          a signature, a P bound to the remote, agent, URL, node id and private. An approval with no signature, one the
+#          Mac signs with the VM key under namespace git, and the laptop CLI's with a removed approver's key are each
+#          refused, and the policy still waits; the laptop CLI's with the VM key approves it, and its INTENT's signature
+#          verifies over H. Under the policy a clean task's push to gp-origin lands with no ask, its run row and INTENT
+#          naming the policy's signer and id with no sig, and its push to gp-pub asks; a tainted task's push asks; a
+#          clean task's push of the tainted task's commit asks (tainted_commits) while its push of a clean one lands;
+#          with the stub answering public the push asks bound to public, and with another node id it is
+#          STALE{remote_changed}. Then rootd launches no task (AGENTBOX_TEST_NO_LAUNCH): a fake agentboxd's clean task
+#          runs unsigned repo.create and repo.push and asks for the four other git ops (§5.2 Compromise bound); a policy
+#          signed by an approver since removed lapses, off ends it (audited, unsigned) and remote set to another repo
+#          ends it, each then asking; with no policy the task runs repo.create alone; rootd killed after the policy's
+#          write (AGENTBOX_TEST_CRASH pending.effect) reconciles it to executed. With a covering policy, PLAN-G15's fake
+#          agentboxd daemon task, sending the cedar object as #348 has it, gets NEEDS_SIGNATURE, and PLAN-G10's clean T2
+#          sharing a workspace that T1 tainted asks tainted. On the Mac: every approval was the laptop CLI's, one heads
+#          line each.
 # floor    the same stub and box setup as checks, then the floor's own items (#23), with tasks that rootd starts with no
 #          launch (AGENTBOX_TEST_NO_LAUNCH): a clean admin task's repo.create INTENT has the registry's chain and the
 #          taint epochs of its own set; another agent's remote and a missing one give one NOT_FOUND_OR_NOT_OWNED 200 ms
@@ -84,7 +102,8 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install checks
 OUT="$VM/git-gate.txt" LOG="$VM/git-gate.log"
-UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0}))
+UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0})) SSH_PORT=$((2222 + ${AGENTBOX_VM_ID:-0}))
+A=/var/lib/agentbox/current/bin/agentbox
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -114,6 +133,47 @@ guest() {
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the $1 block on the VM did not finish (see $LOG)"
 }
+# hcheck NAME CMD...: CMD runs on the Mac; PASS if it exits 0
+hcheck() { n=$1; shift; if "$@" >>"$LOG" 2>&1; then log "PASS $n"; else log "FAIL $n"; fi; }
+# signer: the laptop, for each approval the box half asks for while it runs (laptop in checks.sh, #303). A watcher
+# session lists each request once: the row, the mode, the key and what the human types. Mode cli is the Mac's own
+# agentbox approve, which fetches the op over ssh, checks and shows it, and signs its H; any other mode is ssh-keygen
+# -Y sign under that namespace, sent with pending approve. Key vm is the VM key, approver #1 boxadmin; any other is a
+# throwaway key in $L. The exit code and the output go back to the box. The watcher writes a line each pass, so it
+# ends once this side stops reading, and a new one first ends any an earlier run left.
+signer() {
+  hack/vm.sh ssh 'pkill -u boxadmin -f "[c]d /run/gg/sign" || :'
+  hack/vm.sh ssh 'cd /run/gg/sign || exit 1; while echo; do for f in *.req; do
+    [ -e "$f" ] || continue; i=${f%.req}; mv "$f" "$i.taken" && echo "$i $(cat "$i.taken")"; done; sleep 0.2; done' |
+  while read -r id mode key h typed; do
+    [ -n "$id" ] || continue
+    case $key in vm) k=$VM/id_vm ;; *) k=$L/$key ;; esac
+    if [ "$mode" = cli ]; then
+      printf '%s\n' "$typed" | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dumb "$L/agentbox" approve --box ggbox --ssh-config "$L/ssh.conf" \
+        --key "$k" "$id" > "$L/$id.out" 2>&1
+    else
+      printf %s "$h" | ssh-keygen -q -Y sign -n "$mode" -f "$k" > "$L/$id.sig" 2>"$L/$id.out" && hack/vm.sh ssh "$A pending approve --id $id" < "$L/$id.sig" > "$L/$id.out" 2>&1
+    fi
+    rc=$?
+    { echo "laptop $id $mode $key: exit $rc"; cat "$L/$id.out"; } >>"$LOG"
+    [ "$mode" != cli ] || [ $rc != 0 ] || echo "$id $key" >>"$L/approved"
+    { echo $rc; cat "$L/$id.out"; } | hack/vm.sh ssh "cat > /run/gg/sign/$id.rc.tmp && mv /run/gg/sign/$id.rc.tmp /run/gg/sign/$id.rc"
+  done
+}
+# heads: the laptop CLI approved 14 or more rows with the VM key and one with approver lapse's, and each saved its heads
+# line, naming its row, before it went to the box
+heads() { cat "$L/approved"; [ "$(grep -c ' vm$' "$L/approved")" -ge 14 ] && [ "$(grep -c ' lapse$' "$L/approved")" = 1 ] || return 1
+  while read -r id _; do grep -q "\"id\":\"$id\"" "$L/home/.agentbox/heads" || return 1; done < "$L/approved"; }
+# laptop: the Mac's agentbox, built from this checkout (so its registry is the box's), an ssh config with the VM key,
+# a HOME of its own for the heads file, and the throwaway keys the box half adds as approvers, never the operator's
+laptop() {
+  L=$(mktemp -d /tmp/agentbox-git-gate.XXXXXX)
+  mkdir -p "$L/home"
+  go build -o "$L/agentbox" ./cmd/agentbox || die "build the Mac's agentbox"
+  { printf 'Host ggbox\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$SSH_PORT" "$VM/id_vm"
+    printf '  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n  ConnectTimeout 10\n'; } > "$L/ssh.conf"
+  for k in gone lapse; do ssh-keygen -q -t ed25519 -N "" -C "git-gate-$k" -f "$L/$k" < /dev/null; done
+}
 
 for s; do case $s in
 install)
@@ -140,16 +200,24 @@ checks|floor)
   GOOS=linux GOARCH="$(cat "$VM/arch" 2>/dev/null || echo arm64)" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
   "$K/stub-bin" -listen "127.0.0.1:$UP_PORT" -dir "$K/stub" -token "$TOKEN" >"$K/stub.log" 2>&1 &
   SPID=$!
-  trap 'kill $SPID 2>/dev/null || :' EXIT
+  laptop
+  trap '[ -z "${WPID:-}" ] || pkill -P "$WPID" 2>/dev/null; kill $SPID ${WPID:-} 2>/dev/null || :; rm -rf "${L:?}"' EXIT
   i=0; until [ -f "$K/stub/ca.pem" ]; do i=$((i+1)); [ $i -lt 50 ] || die "the stub did not start (see $K/stub.log)"; sleep 0.2; done
   up
   { echo x; cat "$K/stub/ca.pem"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/gg && cat > /run/gg/ca.pem"' || die "copy the CA"
   { echo x; cat "$K/gate-dns"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/gate-dns && chmod 0755 /run/gg/gate-dns"' || die "copy gate-dns"
   { echo x; cat hack/task-secret-scan.sh; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/task-secret-scan.sh"' || die "copy the task secret scan"
+  for k in gone lapse; do
+    { echo x; cat "$L/$k.pub"; } | hack/vm.sh ssh "sudo -S -p '' sh -c 'cat > /run/gg/$k.pub'" || die "copy the $k key"
+  done
   CHECKED=1
   guest setup
   ! grep -q '^[0-9:]* FAIL' "$OUT" || { journal; die "the box setup failed; see $OUT and $VM/git-gate-journal.txt"; }
-  if [ "$s" = checks ]; then guest main; else guest floor; fi
+  signer >>"$LOG" 2>&1 &
+  WPID=$!
+  if [ "$s" = checks ]; then guest main; guest policy; guest last; else guest floor; fi
+  pkill -P $WPID 2>/dev/null; kill $WPID 2>/dev/null || :
+  [ "$s" != checks ] || hcheck "#303: every approval was the laptop CLI's, by approver #1's VM key but for approver lapse's one, each with its heads line" heads
   journal ;;
 *) die "unknown stage $s (install, release, checks, floor)" ;;
 esac; done

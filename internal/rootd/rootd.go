@@ -119,7 +119,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
-		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema} {
+		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -128,8 +128,9 @@ func OpenDB(path string) (*sql.DB, error) {
 	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, // #344
 		{"pending", "kind", "TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run'))"}, {"pending", "ask_reason", "TEXT"}, {"pending", "next", "TEXT"}, // #23
 		{"pending", "plaintext", pendingPlaintext}, {"pending", "human", "TEXT"}, // #347
-		{"pending", "notified", pendingNotified},                           // #349
-		{"pending", "sig", "TEXT CHECK(sig IS NULL OR json_valid(sig))"}} { // #24
+		{"pending", "notified", pendingNotified},                         // #349
+		{"pending", "sig", "TEXT CHECK(sig IS NULL OR json_valid(sig))"}, // #24
+		{"pending", "policy_id", "TEXT"}} {                               // #303
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err
@@ -843,6 +844,8 @@ func (s *server) admin(r request, p peer) reply {
 		return s.remoteSet(r)
 	case "remote.list":
 		return s.remoteList(r.Agent)
+	case "push.policy.set":
+		return s.pushPolicySet(r, p)
 	case "phone.setup":
 		return s.phoneSetup(r)
 	case "phone.status":

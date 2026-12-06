@@ -2,6 +2,7 @@
 
 **Status:** Built (milestone 5). It has passed its tests in QEMU VMs against a stand-in for GitHub, not against GitHub itself.
 Each write to GitHub waits for your approval: an SSH signature that `agentbox approve` makes on your laptop.
+The one exception is a clean task's push to a private remote that you have given a standing push policy.
 
 The git service, `agentbox-git`, is how agents use git.
 Each agent has its own local repos on the box.
@@ -19,7 +20,7 @@ A human approves every write to GitHub.
 | Operation | What it does | Needs |
 |---|---|---|
 | `repo.create` | Makes a local repo for the agent | Nothing |
-| `repo.push` | Pushes a commit that is already in a local repo to an `agent/<name>/` branch of one of the agent's GitHub remotes | A human's approval |
+| `repo.push` | Pushes a commit that is already in a local repo to an `agent/<name>/` branch of one of the agent's GitHub remotes | A human's approval, unless a [standing push policy](#standing-push-policy) covers it |
 | `gh.pr.create` | Opens a pull request from a pushed `agent/<name>/` branch | A human's approval |
 | `gh.pr.comment`, `gh.issue.comment` | Comments on a pull request or an issue | A human's approval |
 | `repo.merge` | Merges a commit into a local repo's `main` | A human's approval |
@@ -158,6 +159,51 @@ The budget is 3 by default (`ask.per_task` in the box's budgets) and 1 for a tas
 Each agent can make 20 asks in 24 hours, and tasks no human started share 5 a day.
 A refused ask makes no ask and sends no alert, and the audit log records it with its reason.
 
+## Standing push policy
+
+A standing push policy lets a clean task push to one private remote with no ask.
+You sign it once on your laptop, as you sign any approval.
+Every other write to GitHub still waits for you.
+
+You need: an approver key on your laptop, and SSH to the box as its admin.
+Run these on your laptop, with the remote's id in place of `claude-origin` and the pending id the first command prints in place of `pnd_01...`:
+
+```sh
+ssh box agentbox remote push-policy --id claude-origin --policy allow
+./bin/agentbox approve --box box --key ~/.ssh/id_ed25519 pnd_01...
+```
+
+The box makes the policy's operation only if the remote's agent is active, and both the box and GitHub say the repo is private.
+`agentbox approve` shows the remote, its agent, its URL and its GitHub id, and asks you to type the remote's id.
+Once you have signed, `agentbox remote list` shows `"push_policy":"allow"` for the remote.
+
+A push runs with no ask only when all of these hold:
+
+- The task is clean.
+- The policy is for this remote, and the remote still has the URL and GitHub id it had when you signed.
+- The remote is private on the box, and GitHub says it is private when the task pushes.
+- The approver who signed the policy is still an approver.
+- No commit the push sends was brought in by a tainted task's push, unless `main` of the local repo already holds it.
+  A commit reaches `main` only through a merge you approved.
+
+Otherwise the push asks, as it would with no policy.
+The task sees only `tainted` or `signed` as the reason. The box keeps the finer one for you: `tainted`, `tainted_commits`, `remote_not_private` or `no_push_policy`. `agentbox task show` (issue #355) will show it.
+If GitHub says the repo is no longer private, the ask shows the remote as public or internal. It can run only after `agentbox remote set` records that.
+If GitHub names another repo or doesn't answer, the push is refused.
+
+The box records each push it runs under the policy with the policy's id and the approver who signed it.
+
+**The policy lapses or ends:**
+
+- It lapses when its approver is removed, or when the remote is no longer private on the box. `remote list` then shows `lapsed`. Sign a new one to bring it back.
+- `remote set` to another URL or GitHub repo ends it, and so does `agent remove`. `remote list` then shows `off`.
+- To end it yourself, run `ssh box agentbox remote push-policy --id claude-origin --policy off`. It takes effect at once, with no signature, and the audit log records it.
+
+**GitHub Actions.** A pushed branch carries its own workflow files, and GitHub runs its `on: push` workflows.
+Under a policy, agents push `agent/**` branches with no one looking first.
+So before you set a policy, keep the repo's Actions secrets in environments whose deployment branch rule leaves out `agent/**`, or turn Actions off.
+agentbox can't read the repo's Actions settings. The approval page states this rule, and it is yours to keep.
+
 ## Approver keys
 
 On your laptop, with the approver's name in place of `NAME` and the new key's public key file in place of `NEWKEY.pub`:
@@ -249,8 +295,7 @@ As with the canary, these alerts come at most once an hour for each task, and th
 
 ## Limits
 
-- Until signed approvals land, an approval is a call on the box by a member of `agentbox-admin`. Anyone who can log in as the admin can approve.
-- There is no standing push policy yet, so every `repo.push` asks.
+- Under a standing push policy, no one signs each push. A task that stays clean, or a compromised `agentboxd`, can push any commit of the agent's local repo that no tainted push brought in to that remote's `agent/**` branches. The [threat model](../../docs/THREAT-MODEL.md) lists this.
 - Each agent can make 100 reads an hour (`git.gh_reads_hour` in the box's budgets).
   All agents share one token, and GitHub counts its rate limit for the token's whole account. So many busy agents can still reach it.
   Reads stop while fewer than 500 of the hour's requests are left, to keep those for writes. Past the limit, reads and writes get `REMOTE_REJECTED` with `rate_limited` until it resets.

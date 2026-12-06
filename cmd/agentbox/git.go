@@ -116,7 +116,7 @@ func cmdGitCredential(args []string) error {
 // cmdRemote is the admin CLI for the remotes registry (Appendix E), over rootd-admin.sock.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("remote: expected set or list")
+		return errors.New("remote: expected set, list or push-policy")
 	}
 	fs := flag.NewFlagSet("remote "+args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -138,6 +138,17 @@ func cmdRemote(args []string) error {
 			return err
 		}
 		return adminCall(map[string]any{"op": "remote.list", "agent": *agent}, "remote list")
+	case "push-policy":
+		// allow makes a P that an approver signs with agentbox approve; off takes effect at once (§5.3)
+		id := fs.String("id", "", "the remote's id")
+		policy := fs.String("policy", "", "allow (a clean task's push to this private remote asks no one) or off")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if *id == "" || *policy != "allow" && *policy != "off" {
+			return errors.New("remote push-policy: --id and --policy allow|off are required")
+		}
+		return adminCall(map[string]any{"op": "push.policy.set", "args": map[string]any{"remote": *id, "policy": *policy}}, "remote push-policy")
 	}
 	return fmt.Errorf("remote: unknown subcommand %q", args[0])
 }

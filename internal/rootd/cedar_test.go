@@ -246,12 +246,12 @@ func TestCedarNeverWeaker(t *testing.T) {
 			continue
 		}
 		for _, tainted := range []bool{false, true} {
-			for _, push := range []bool{false, true} {
+			for _, push := range []string{"", "no_push_policy", "remote_not_private", "tainted_commits", pushCovered} {
 				alone, _, _ := floorOutcome(o, taskRow{}, tainted, binding{}, cedarOutcome{v: verdictRun}, push)
 				for _, c := range []cedarOutcome{{v: verdictRun}, {v: verdictAsk, cause: "review"}, {v: verdictDeny, d: denied}} {
 					v, why, d := floorOutcome(o, taskRow{}, tainted, binding{}, c, push)
 					if rank[v] < rank[alone] || rank[v] < rank[c.v] || (v == verdictAsk) != (why != "") || (v == verdictDeny) != (d.Code != "") {
-						t.Errorf("%s tainted %v push %v: floor %s, Cedar %s, got %s %q %s", o.Name, tainted, push, alone, c.v, v, why, d.Code)
+						t.Errorf("%s tainted %v push %q: floor %s, Cedar %s, got %s %q %s", o.Name, tainted, push, alone, c.v, v, why, d.Code)
 					}
 				}
 			}
@@ -298,7 +298,7 @@ func TestCedarPDigest(t *testing.T) {
 	// a Run's run row (#351) binds the deciding set too
 	run := ids.New(ids.Pending)
 	b, _ = g.s.executor("file.write").Bind(g.s, &bindCtx{row: row, id: run}, map[string]any{"path": "/srv/a/z", "content": "c"})
-	if _, _, rep := g.s.runRow(o, row, run, b, map[string]int64{"task:" + g.task: 0}, appendixD().Digest()); rep != nil {
+	if _, _, _, _, rep := g.s.runRow(o, row, run, b, map[string]int64{"task:" + g.task: 0}, appendixD().Digest()); rep != nil {
 		t.Fatalf("runRow: %v", rep)
 	}
 	if got := digestOf(run); got != appendixD().Digest() {

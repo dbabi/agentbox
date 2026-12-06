@@ -1,7 +1,7 @@
 #!/bin/sh
 # The box half of hack/git-gate.sh, run as root on the VM, with UP (the stub's forwarded port) and TOKEN (its fake
-# token) set before it, and the stub's CA in /run/gg/ca.pem. `setup` readies the box; `main` runs the gate items, and
-# `floor` the floor's (#23).
+# token) set before it, and the stub's CA in /run/gg/ca.pem. `setup` readies the box; `main`, `policy` (#303) and `last`
+# run the gate items, and `floor` the floor's (#23). Every approval is the Mac's (laptop, below).
 # Prints PASS/FAIL lines, then fails=N. Test VMs only.
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 fails=0
@@ -108,19 +108,71 @@ print(checks)
 sys.exit(not all(checks.values()))
 PY
 }
-# approve ID: the gate's throwaway approver key signs ID's H on the box, as the laptop would, and pending approve sends
-# the signature on stdin (#24). The reply comes at the approval's commit and the effect runs after it, so approve then
-# waits for the row's final state and prints it as one line, {state, reason, result}, for the checks to grep; any
-# other reply it prints as it is.
+# laptop ID MODE [KEY]: the Mac signs row ID's H (#303). With MODE cli, its own agentbox approve, built from this
+# checkout, fetches the op over ssh, checks and shows it, and types what the human would: a merge's first 8 hex digits
+# of the source, a push policy's remote id, or yes. Any other MODE is ssh-keygen -Y sign under that namespace, sent
+# with pending approve. KEY vm, the default, is the VM key, approver #1 boxadmin; any other is a throwaway key the Mac
+# holds. The request waits in $G/sign for the Mac's watcher (git-gate.sh signer); this prints the Mac's exit code, then
+# its output.
+laptop() {
+  typed=$(sq $DB 'select case json_extract(op, "$.name") when "repo.merge" then substr(json_extract(bound, "$.srcOid"), 1, 8)
+    when "push.policy.set" then json_extract(bound, "$.remoteId") else "yes" end from pending where id=?' "$1")
+  rm -f "$G/sign/$1.rc"
+  printf '%s %s %s %s\n' "$2" "${3:-vm}" "$(sq $DB 'select h from pending where id=?' "$1")" "$typed" > "$G/sign/$1.new" && mv "$G/sign/$1.new" "$G/sign/$1.req"
+  i=0; until [ -s "$G/sign/$1.rc" ]; do i=$((i+1)); [ $i -lt 900 ] || { printf '1\nno answer from the laptop for %s\n' "$1"; return 0; }; sleep 0.2; done
+  cat "$G/sign/$1.rc"
+}
+# approve ID [KEY]: the laptop CLI approves ID with KEY (laptop ID cli). Its answer comes at the approval's commit and
+# the effect runs after it, so approve then waits for the row's final state and prints it as one line, {state, reason,
+# result}, for the checks to grep; a refusal it prints as the laptop's output.
 approve() {
-  h=$(sq $DB 'select h from pending where id=?' "$1")
-  printf %s "$h" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f $G/approver > "$G/sig-$1" 2>/dev/null || { echo "no signature for $1"; return 0; }
-  $B pending approve --id "$1" < "$G/sig-$1" > "$G/ap-$1.reply" 2>&1
-  grep -q '"state":"approved"' "$G/ap-$1.reply" || { cat "$G/ap-$1.reply"; return 0; }
+  laptop "$1" cli "${2:-vm}" > "$G/ap-$1.laptop"
+  [ "$(head -1 "$G/ap-$1.laptop")" = 0 ] || { tail -n +2 "$G/ap-$1.laptop"; return 0; }
   i=0; while case $(pstate "$1") in approved|executing) [ $i -lt 1500 ] ;; *) false ;; esac; do i=$((i+1)); sleep 0.2; done
   python3 -c 'import json, sqlite3, sys
 r = sqlite3.connect("file:" + sys.argv[2] + "?mode=ro", uri=True).execute("select state, coalesce(reason, \"\"), coalesce(result, \"null\") from pending where id=?", (sys.argv[1],)).fetchone()
 print(json.dumps({"state": r[0], "reason": r[1], "result": json.loads(r[2])}, separators=(",", ":")))' "$1" $DB
+}
+# asend REC: one record on auditd's rootd socket, as rootd sends it
+asend() { $B audit send --socket /run/agentbox-audit/rootd.sock "$1"; }
+# linepy: line.py SOCK LINE..., each line on its own connection; it prints the reply and the ms it took
+linepy() { cat > $G/line.py <<'PY'
+import socket, sys, time
+for l in sys.argv[2:]:
+    c = socket.socket(socket.AF_UNIX)
+    c.settimeout(30)
+    c.connect(sys.argv[1])
+    t = time.monotonic()
+    c.sendall(l.encode() + b"\n")
+    b = b""
+    while not b.endswith(b"\n"):
+        d = c.recv(65536)
+        if not d:
+            break
+        b += d
+    print("%d %s" % ((time.monotonic() - t) * 1000, b.decode().strip()))
+    c.close()
+PY
+}
+tid() { python3 -c 'import random; a = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; print("task_" + random.choice("01234567") + "".join(random.choice(a) for _ in range(25)))'; }
+# fake LINE...: a fake agentboxd, a line client as uid agentbox on rootd.sock, which only agentboxd speaks (§2.1)
+fake() { runuser -u agentbox -- python3 $G/line.py /run/agentbox-rootd/rootd.sock "$@"; }
+# rpc AGENT TASK METHOD PARAMS...: one JSON-RPC line per PARAMS on the task's gate socket, as the agent's uid
+rpc() { a=$1 t=$2 m=$3; shift 3; for p; do printf '{"jsonrpc":"2.0","id":1,"method":"%s","params":%s}\n' "$m" "$p"; done |
+  { set --; while IFS= read -r l; do set -- "$@" "$l"; done; runuser -u ag-$a -- python3 $G/line.py /run/agentbox-gate/t/$t/gate.sock "$@"; }; }
+# intents TASK: the name of each INTENT whose task is TASK, one a line, in chain order
+intents() { python3 - $A "$1" <<'PY'
+import glob, json, sys
+a, t = sys.argv[1:]
+for f in sorted(glob.glob(a + "/seg-*.jsonl")):
+    for l in open(f, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue  # torn bytes
+        if r.get("type") == "INTENT" and r.get("body", {}).get("task") == t:
+            print(r["body"].get("name"))
+PY
 }
 # nocol TEXT: no column of any pending row holds TEXT (#347)
 nocol() { python3 -c 'import sqlite3, sys
@@ -181,11 +233,11 @@ check "A-G13: agentbox-git runs one more seccomp filter than its unit gives (log
   [ "$a" = $((b + 1)) ] && grep -qx "Seccomp_filters:	$a" /proc/$pid/status'
 mkdir -p $RS/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-gg.conf
 systemctl daemon-reload && systemctl restart agentboxd.service
-# the gate's approver: a throwaway key root adds at once (#24); approve signs with it, never with a key of the Mac's
-rm -f $G/approver $G/approver.pub && ssh-keygen -q -t ed25519 -N "" -C git-gate -f $G/approver
-check "#24: root's approver add takes the gate's throwaway key at once; approver list shows it" '
-  $B approver add --name git-gate --pub "$(cat $G/approver.pub)" | grep -q "\"ok\":true" &&
-  $B approver list | grep -q "\"name\":\"git-gate\",\"sshPub\":\"$(cut -d " " -f 1,2 $G/approver.pub)\""'
+# the laptop signs every approval (#303): the box half asks for each in $G/sign, which the Mac's watcher reads as boxadmin
+rm -rf $G/sign && mkdir -m 0755 $G/sign && chown boxadmin $G/sign
+check "#24, #303: approver #1 is boxadmin with the VM key, which the Mac's laptop CLI signs every approval with" '
+  $B approver list | grep -q "\"name\":\"boxadmin\",\"sshPub\":\"$(cut -d " " -f 1,2 /etc/agentbox/approver-1.pub)\",[^}]*\"createdAt\":[0-9]*}" &&
+  [ "$(stat -c %U $G/sign)" = boxadmin ]'
 check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
 check "remote.set reads the node id and visibility from GitHub and makes the local repo; an off-GitHub URL is refused" '
   $B remote set --id gg-origin --agent gg --project app --url https://github.com/acme/app &&
@@ -476,7 +528,6 @@ check "after a git service restart mid-task, the task's push reaches it on the s
 # clear the workspace as rootd's taint.clear does (an admin INTENT bound to its epoch, then RESULT executed). The
 # branches stay tainted.
 WSG="workspace:gt#$(( $(id -u ag-gt) - 70000 ))"
-asend() { $B audit send --socket /run/agentbox-audit/rootd.sock "$1"; }
 ri() { grep -h '"type":"READ_INTENT"' $A/seg-*.jsonl | grep "\"reader\":\"task:$1\""; } # task $1's READ_INTENTs
 check "§6.3: gt's workspace taint is cleared as rootd's taint.clear clears it; its branch agent/gt/t stays tainted" '
   E=$(sq $TDB "select epoch from taint where subject=?" "$WSG") && [ -n "$E" ] &&
@@ -545,6 +596,242 @@ check "#288: gh.issue.read on another agent's remote and on a missing one: byte-
 check "#288: agentbox-git asked the stub for the issue and its comments, and for no timeline or events" '
   stub state | grep -q "GET /repos/acme/app/issues/7/comments" && ! stub state | grep -q -e /timeline -e /events'
 
+;;
+
+policy)
+# --- #303: approvals the laptop signs, and the standing push policy ---
+# Agent gp pushes to gp-origin (the stub's acme/pp, private) and gp-pub (acme/pub, public). Its tasks run as sh scripts
+# first, then with no launch, through a fake agentboxd and their gate sockets, as the floor's checks run.
+WP=$WS/gp
+# next: a number no earlier call gave, kept in a file, as checks run in subshells
+next() { n=$(($(cat $G/next 2>/dev/null || echo 0) + 1)); echo $n > $G/next; echo $n; }
+# each case below asks from a task of its own, more than the 20 a day an agent gets by default
+printf 'ask.agent_24h = 200\nask.agent_ops_24h = 200\n' | $B budget set >/dev/null
+# ppol ID: remote ID's push_policy in remote list
+ppol() { $B remote list | python3 -c 'import json, sys; print([r["push_policy"] for r in json.load(sys.stdin)["remotes"] if r["id"] == sys.argv[1]][0])' "$1"; }
+# why ID: the fine reason row ID's ask keeps for humans; bfield ID KEY: a bound input of row ID's P
+why() { sq $DB 'select coalesce(ask_reason, "") from pending where id=?' "$1"; }
+bfield() { sq $DB 'select json_extract(bound, "$." || ?) from pending where id=?' "$2" "$1"; }
+# intent_of ID: op ID's INTENT in the chain; policy_of REMOTE: its policy row's signer and id
+intent_of() { grep -h '"type":"INTENT"' $A/seg-*.jsonl | grep "\"opId\":\"$1\""; }
+policy_of() { sq $DB 'select signer || " " || policy_id from push_policies where remote=?' "$1"; }
+# allow: root's push.policy.set allow on gp-origin; its pending id
+allow() { $B remote push-policy --id gp-origin --policy allow > $G/allow.out; cat $G/allow.out >> $G/check.log
+  sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p' $G/allow.out; }
+# nosig ID: pending.approve of ID with no signature, as an admin sends it on rootd-admin.sock; rootd's reply
+nosig() { python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(30); s.connect("/run/agentbox-rootd/rootd-admin.sock")
+s.sendall(b"{\"op\":\"pending.approve\",\"id\":\"" + sys.argv[1].encode() + b"\",\"sig\":\"\"}\n"); print(s.makefile().readline().strip())' "$1"; }
+# sigok ID: row ID's INTENT carries signer boxadmin:ssh and a signature that ssh-keygen -Y verify takes over its H,
+# under agentbox-approve-v1, for approver #1's key
+sigok() {
+  python3 - "$1" $A $G/sig-$1 <<'PY' || return 1
+import glob, json, sys
+i, a, out = sys.argv[1:]
+for f in sorted(glob.glob(a + "/seg-*.jsonl")):
+    for l in open(f, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue  # torn bytes
+        b = r.get("body", {})
+        if r.get("type") == "INTENT" and b.get("opId") == i and b.get("signer") == "boxadmin:ssh" and b.get("sig", {}).get("kind") == "ssh":
+            open(out, "w").write(b["sig"]["armored"])
+            open(out + ".h", "w").write(b["h"])
+            sys.exit(0)
+sys.exit(1)
+PY
+  printf 'boxadmin %s\n' "$(cut -d ' ' -f 1,2 /etc/agentbox/approver-1.pub)" > $G/allowed
+  ssh-keygen -Y verify -f $G/allowed -I boxadmin -n agentbox-approve-v1 -s $G/sig-$1 < $G/sig-$1.h
+}
+check "#303: agent gp, with its private remote gp-origin and its public remote gp-pub, neither with a push policy" '
+  { $B agent list | grep -q "\"name\":\"gp\"" || $B agent add --name gp >/dev/null; } &&
+  $B remote set --id gp-origin --agent gp --project app --url https://github.com/acme/pp >/dev/null &&
+  $B remote set --id gp-pub --agent gp --project app --url https://github.com/acme/pub >/dev/null &&
+  [ "$(ppol gp-origin) $(ppol gp-pub)" = "off off" ] && $B remote list --agent gp | grep -q "\"id\":\"gp-pub\",[^}]*\"visibility\":\"public\""'
+check "#303: push-policy allow on gp-pub, a public remote, is refused not_private, with no P" '
+  $B remote push-policy --id gp-pub --policy allow > $G/pp-pub; cat $G/pp-pub; grep -q "\"reason\":\"not_private\"" $G/pp-pub && ! grep -q pnd_ $G/pp-pub'
+stub "repo?name=acme/pp&node=R_kgDOGateMoved" >/dev/null
+check "#303: ... and on gp-origin while GitHub names another repo (the stub's /_gate/repo), remote_changed, with no P" '
+  $B remote push-policy --id gp-origin --policy allow > $G/pp-moved; cat $G/pp-moved; grep -q "\"reason\":\"remote_changed\"" $G/pp-moved &&
+  ! grep -q pnd_ $G/pp-moved'
+stub "repo?name=acme/pp" >/dev/null
+PP1=$(allow)
+check "#303: allow on gp-origin, from root, waits for a signature: a P of human:root bound to the remote, its agent, its URL, its node id and private" '
+  [ -n "$PP1" ] && [ "$(pstate $PP1)" = pending ] && [ "$(ppol gp-origin)" = off ] && pget $PP1 > $G/pp1-get && python3 - $G/pp1-get <<PY
+import json, sys
+P = json.loads(json.load(open(sys.argv[1]))["p"])
+print(P["bound"], P["args"], P["chain"], P["task"], P["agent"])
+sys.exit(not (P["bound"] == {"remoteId": "gp-origin", "owner": "gp", "remoteUrl": "https://github.com/acme/pp", "ghNodeId": "R_kgDOGatePp",
+                             "visibility": "private", "policy": "allow"} and P["args"] == {"remote": "gp-origin", "policy": "allow"} and
+              P["chain"] == ["human:root"] and P["task"] == "" and P["agent"] == "gp"))
+PY'
+check "#303: an approval with no signature is refused bad_signature by rootd, and before rootd by the box CLI; the policy still waits" '
+  r=$(nosig $PP1); echo "$r"; [ "$r" = "{\"ok\":false,\"reason\":\"bad_signature\"}" ] && ! $B pending approve --id $PP1 < /dev/null && [ "$(pstate $PP1)" = pending ]'
+check "#303: the VM key's signature over H under namespace git, made on the Mac, is refused bad_signature; the policy still waits" '
+  laptop $PP1 git > $G/pp1-git; cat $G/pp1-git; [ "$(head -1 $G/pp1-git)" != 0 ] && grep -q "\"reason\":\"bad_signature\"" $G/pp1-git &&
+  [ "$(pstate $PP1)" = pending ]'
+$B approver add --name gone --pub "$(cat $G/gone.pub)" > $G/gone-add 2>&1; $B approver remove --name gone > $G/gone-rm 2>&1
+check "#303: the laptop CLI's approval with the key of approver gone, removed since, is refused unknown_signer; the policy still waits" '
+  cat $G/gone-add $G/gone-rm; grep -q "\"ok\":true" $G/gone-add && grep -q "\"ok\":true" $G/gone-rm && laptop $PP1 cli gone > $G/pp1-gone;
+  cat $G/pp1-gone; [ "$(head -1 $G/pp1-gone)" = 1 ] && grep -q unknown_signer $G/pp1-gone && [ "$(pstate $PP1)" = pending ]'
+check "#303: the laptop CLI's approval with the VM key, the remote id typed, sets the policy: its row names boxadmin:ssh and the P, and remote list shows allow" '
+  approve $PP1 | grep -q "\"state\":\"executed\"" && [ "$(policy_of gp-origin)" = "boxadmin:ssh $PP1" ] && [ "$(ppol gp-origin)" = allow ]'
+check "  ... its INTENT carries the signature, which ssh-keygen -Y verify takes over H for approver #1's key" 'sigok $PP1'
+
+# --- under the policy, with tasks that run ---
+script p1 <<'S'
+repo; echo one > one.txt && git add one.txt && git commit -qm one && git rev-parse HEAD > /workspace/p1.oid && push refs/heads/agent/gp/p1 p1
+o=$(cat /workspace/p1.oid)
+op repo.push "{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/p1\",\"oid\":\"$o\"}" op-p1
+op repo.push "{\"remote\":\"gp-pub\",\"ref\":\"refs/heads/agent/gp/p1\",\"oid\":\"$o\"}" op-p1pub
+S
+TP1=$(new gp < $G/p1)
+check "#303: under the policy, a clean task's push to its own private remote lands with no ask: the stub has the ref at its commit" '
+  [ -n "$TP1" ] && wait_end $TP1 120 && O1=$(cat $WP/p1.oid) && cat $WP/op-p1 && grep -q "\"result\":{\"oid\":\"$O1\",\"remote\":\"gp-origin\"}" $WP/op-p1 &&
+  stub state | grep -q "\"acme/pp refs/heads/agent/gp/p1\": *\"$O1\""'
+R1=$(sed -n 's/.*"opId":"\(pnd_[0-9A-Z]*\)".*/\1/p' $WP/op-p1)
+check "  ... its run row, executed, and its INTENT name the policy's signer and id, with no sig" '
+  [ -n "$R1" ] && [ "$(sq $DB "select kind || \" \" || state || \" \" || signer || \" \" || policy_id from pending where id=?" $R1)" = "run executed boxadmin:ssh $PP1" ] &&
+  intent_of $R1 | grep -q "\"policyId\":\"$PP1\"" && intent_of $R1 | grep -q "\"signer\":\"boxadmin:ssh\"" && ! intent_of $R1 | grep -q "\"sig\":"'
+check "  ... and its push to gp-pub, a public remote, asks (remote_not_private), with nothing on the stub" '
+  [ "$(code $WP/op-p1pub)" = NEEDS_SIGNATURE ] && grep -q "\"reason\":\"signed\"" $WP/op-p1pub && [ "$(why $(pnd $WP/op-p1pub))" = remote_not_private ] &&
+  ! stub state | grep -q "acme/pub refs/heads/agent/gp/p1"'
+script p2 <<'S'
+op gh.issue.read '{"remote":"gp-origin","number":7}' read
+repo; echo two > two.txt && git add two.txt && git commit -qm two && git rev-parse HEAD > /workspace/p2.oid && push refs/heads/agent/gp/p2 p2
+op repo.push "{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/p2\",\"oid\":\"$(cat /workspace/p2.oid)\"}" op-p2
+S
+TP2=$(new gp < $G/p2)
+check "#303: a tainted task's push to that remote asks, reason tainted, policy or not; the hook took its commit as a tainted one" '
+  [ -n "$TP2" ] && wait_end $TP2 120 && [ "$(taint task:$TP2)" = 1 ] && [ "$(code $WP/op-p2)" = NEEDS_SIGNATURE ] && grep -q "\"reason\":\"tainted\"" $WP/op-p2 &&
+  [ "$(why $(pnd $WP/op-p2))" = tainted ] && [ "$(sq $GIT/.state.db "select count(*) from tainted_commits where oid=?" $(cat $WP/p2.oid))" = 1 ] &&
+  ! stub state | grep -q agent/gp/p2'
+WSP="workspace:gp#$(( $(id -u ag-gp) - 70000 ))"
+check "#303: gp's workspace taint is cleared as rootd's taint.clear clears it; the commit stays a tainted one" '
+  E=$(sq $TDB "select epoch from taint where subject=?" "$WSP") && [ -n "$E" ] &&
+  asend "{\"type\":\"INTENT\",\"opId\":\"gp-clear-$TP2\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"$WSP\",\"contentId\":\"gate\"},\"taintEpochs\":{\"$WSP\":$E}}" &&
+  asend "{\"type\":\"RESULT\",\"opId\":\"gp-clear-$TP2\",\"status\":\"executed\"}" && [ "$(taint "$WSP")" = 0 ]'
+script p3 <<'S'
+op repo.push "{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/p3\",\"oid\":\"$(cat /workspace/p2.oid)\"}" op-p3
+op repo.push "{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/p3c\",\"oid\":\"$(cat /workspace/p1.oid)\"}" op-p3c
+S
+TP3=$(new gp < $G/p3)
+check "#303: a clean task's push of the tainted task's commit, which main doesn't hold, asks (tainted_commits); its push of a clean commit lands" '
+  [ -n "$TP3" ] && grep -q "\"tainted\":false" $G/new.out && wait_end $TP3 120 && [ "$(code $WP/op-p3)" = NEEDS_SIGNATURE ] &&
+  [ "$(why $(pnd $WP/op-p3))" = tainted_commits ] && grep -q "\"remote\":\"gp-origin\"" $WP/op-p3c && stub state | grep -q "acme/pp refs/heads/agent/gp/p3c\"" &&
+  ! stub state | grep -q "agent/gp/p3\""'
+script p4 <<'S'
+o=$(cat /workspace/p1.oid)
+op repo.push "{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/p4\",\"oid\":\"$o\"}" op-p4
+: > /workspace/p4.sent
+i=0; while [ ! -e /workspace/go4 ] && [ $i -lt 450 ]; do i=$((i+1)); sleep 0.2; done
+op repo.push "{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/p4b\",\"oid\":\"$o\"}" op-p4b
+S
+rm -f $WP/go4 $WP/p4.sent $WP/op-p4 $WP/op-p4b
+stub "repo?name=acme/pp&visibility=public" >/dev/null
+TP4=$(new gp < $G/p4)
+wait_file $WP/p4.sent 120
+stub "repo?name=acme/pp&node=R_kgDOGateMoved" >/dev/null
+touch $WP/go4
+wait_end $TP4 120
+stub "repo?name=acme/pp" >/dev/null
+check "#303: GitHub answers public at a push: it asks (remote_not_private), bound to GitHub's visibility, and nothing reaches the stub" '
+  [ "$(code $WP/op-p4)" = NEEDS_SIGNATURE ] && id=$(pnd $WP/op-p4) && [ "$(why $id)" = remote_not_private ] && [ "$(bfield $id visibility)" = public ] &&
+  ! stub state | grep -q agent/gp/p4'
+check "#303: GitHub names another repo at a push: STALE{remote_changed}, with no row" '
+  [ "$(code $WP/op-p4b)" = STALE ] && grep -q "\"what\":\"remote_changed\"" $WP/op-p4b &&
+  [ "$(sq $DB "select count(*) from pending where task=? and kind=\"run\"" $TP4)" = 0 ] && ! stub state | grep -q agent/gp/p4b'
+
+# --- with no launch: a fake agentboxd's clean tasks, lapses, off, a crash, and PLAN-G15 and PLAN-G10 ---
+mkdir -p $RS/agentbox-rootd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-gg-floor.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service
+linepy
+O1=$(cat $WP/p1.oid)
+PD=$($B policy check | sed -n "s/.*\"policyDigest\":\"\([0-9a-f]\{64\}\)\".*/\1/p")
+# tnew: a clean admin task of gp that rootd starts with no launch; its id
+tnew() { echo "a policy task" | $B task new --agent gp --cli sh | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
+# claim TASK NAME ARGS: a fake agentboxd's task.op for TASK, with Cedar's Run under rootd's own set as #348 sends it;
+# ran, or its denial's code
+claim() { fake "{\"op\":\"task.op\",\"name\":\"$2\",\"task\":\"$1\",\"agent\":\"gp\",\"args\":$3,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\"}}" > $G/claim
+  cat $G/claim >> $G/check.log; if grep -q "\"ok\":true" $G/claim; then echo ran; else code $G/claim; fi; }
+# unsigned: of the six git ops with an effect, each claimed for a fresh clean task of gp, the ones that ran with no
+# signature (§5.2 Compromise bound); one that neither ran nor asked shows its code
+unsigned() { n=$(next)
+  for c in "repo.create {\"name\":\"cb$n\"}" "repo.push {\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/cb$n\",\"oid\":\"$O1\"}" \
+    "gh.pr.create {\"remote\":\"gp-origin\",\"head\":\"refs/heads/agent/gp/p1\",\"base\":\"main\",\"title\":\"cb $n\",\"body\":\"cb $n\"}" \
+    "gh.pr.comment {\"remote\":\"gp-origin\",\"number\":1,\"body\":\"cb $n\"}" "gh.issue.comment {\"remote\":\"gp-origin\",\"number\":1,\"body\":\"cb $n\"}" \
+    "repo.merge {\"p\":\"app\",\"srcOid\":\"$O1\",\"dstOid\":\"0000000000000000000000000000000000000000\"}"; do
+    t=$(tnew); r=$(claim "$t" "${c%% *}" "${c#* }"); $B task stop --task "$t" >/dev/null
+    case $r in ran) printf '%s ' "${c%% *}" ;; NEEDS_SIGNATURE) ;; *) printf '%s=%s ' "${c%% *}" "$r" ;; esac
+  done; }
+# pushes WANT: a fresh clean task of gp asks agentboxd on its gate socket to push the clean commit to gp-origin: WANT is
+# lands (the stub has the ref), or the fine reason the ask keeps
+pushes() { n=$(next); t=$(tnew); rpc gp "$t" repo.push "{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/q$n\",\"oid\":\"$O1\"}" > $G/q$n
+  cat $G/q$n; $B task stop --task "$t" >/dev/null
+  case $1 in
+  lands) grep -q "\"oid\":\"$O1\"" $G/q$n && stub state | grep -q "acme/pp refs/heads/agent/gp/q$n\"" ;;
+  *) [ "$(code $G/q$n)" = NEEDS_SIGNATURE ] && [ "$(why "$(pnd $G/q$n)")" = "$1" ] && ! stub state | grep -q "agent/gp/q$n\"" ;;
+  esac; }
+check "#303 (§5.2 Compromise bound): under the policy, a clean task that a fake agentboxd drives runs unsigned repo.create and repo.push, and asks for the rest" '
+  [ -n "$PD" ] && u=$(unsigned) && echo "$u" && [ "$u" = "repo.create repo.push " ]'
+$B approver add --name lapse --pub "$(cat $G/lapse.pub)" >/dev/null
+PP2=$(allow)
+check "#303: a policy that approver lapse signs on the laptop replaces the first" '
+  [ -n "$PP2" ] && approve $PP2 lapse | grep -q "\"state\":\"executed\"" && [ "$(policy_of gp-origin)" = "lapse:ssh $PP2" ] && [ "$(ppol gp-origin)" = allow ]'
+check "#303: with approver lapse removed, the policy lapses: remote list shows lapsed, and a clean task's push asks (no_push_policy)" '
+  $B approver remove --name lapse | grep -q "\"ok\":true" && [ "$(ppol gp-origin)" = lapsed ] && pushes no_push_policy'
+PP3=$(allow)
+check "#303: one the VM key signs covers again, and the push lands" '[ -n "$PP3" ] && approve $PP3 | grep -q "\"state\":\"executed\"" && [ "$(ppol gp-origin)" = allow ] && pushes lands'
+check "#303: off ends it at once, unsigned and audited: remote list shows off, and the push asks (no_push_policy)" '
+  $B remote push-policy --id gp-origin --policy off > $G/off; cat $G/off; grep -q "\"ok\":true" $G/off && [ "$(ppol gp-origin)" = off ] &&
+  grep -h "\"type\":\"INTENT\"" $A/seg-*.jsonl | grep "\"name\":\"push.policy.set\"" | grep -q "\"args\":{\"policy\":\"off\",\"remote\":\"gp-origin\"}" &&
+  pushes no_push_policy'
+check "#303 (§5.2 Compromise bound): with no policy, the clean task runs unsigned repo.create alone" 'u=$(unsigned) && echo "$u" && [ "$u" = "repo.create " ]'
+# crash POINT: rootd restarted to die at AGENTBOX_TEST_CRASH POINT once (its marker where rootd may write), still with
+# no launch; with no POINT, restarted with none
+CM=/var/lib/agentbox/.git-gate-crashed
+crash() { if [ -n "${1:-}" ]; then rm -f "$CM-$1" && printf '[Service]\nEnvironment=AGENTBOX_TEST_CRASH=%s:%s\n' "$1" "$CM-$1" > $RS/agentbox-rootd.service.d/60-gg-crash.conf
+  else rm -f $RS/agentbox-rootd.service.d/60-gg-crash.conf "$CM"-*; fi
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service; }
+crash pending.effect
+PP4=$(allow)
+check "#303: rootd killed after a policy's write (AGENTBOX_TEST_CRASH pending.effect): restarted, recovery reads the row and settles it executed" '
+  [ -n "$PP4" ] && approve $PP4 | grep -q "\"state\":\"executed\"" && [ -e "$CM-pending.effect" ] &&
+  journalctl -b -u agentbox-rootd -o cat --no-pager | grep -qx "AGENTBOX_TEST_CRASH: SIGKILL at pending.effect" &&
+  [ "$(policy_of gp-origin)" = "boxadmin:ssh $PP4" ] && [ "$(ppol gp-origin)" = allow ]'
+crash
+check "#303: remote set to another repo ends the policy, and back at acme/pp it stays off" '
+  $B remote set --id gp-origin --agent gp --project app --url https://github.com/acme/other >/dev/null && [ "$(ppol gp-origin)" = off ] &&
+  [ -z "$(policy_of gp-origin)" ] && $B remote set --id gp-origin --agent gp --project app --url https://github.com/acme/pp >/dev/null &&
+  [ "$(ppol gp-origin)" = off ]'
+PP5=$(allow)
+check "#303: one signed again covers once more" '[ -n "$PP5" ] && approve $PP5 | grep -q "\"state\":\"executed\"" && pushes lands'
+# PLAN-G10 first: the daemon task PLAN-G15 starts is tainted, and so taints the workspace it mounts
+T1=$(tnew) T2=$(tnew)
+check "#303 PLAN-G10 with a covering policy: T1 and T2 of gp share its workspace and start clean; T1's task.taint_self taints it and the workspace" '
+  [ -n "$T1" ] && [ -n "$T2" ] && [ "$(taint task:$T2)" != 1 ] && rpc gp $T1 task.taint_self "{\"source\":\"cache:go\"}" > $G/g10ts && cat $G/g10ts &&
+  grep -q "\"result\":{}" $G/g10ts && [ "$(taint task:$T1)" = 1 ] && [ "$(taint "$WSP")" = 1 ]'
+check "  ... clean T2's push to gp-origin asks, reason tainted, and nothing reaches the stub" '
+  rpc gp $T2 repo.push "{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/g10\",\"oid\":\"$O1\"}" > $G/g10 && cat $G/g10 &&
+  [ "$(code $G/g10)" = NEEDS_SIGNATURE ] && grep -q "\"reason\":\"tainted\"" $G/g10 && [ "$(why "$(pnd $G/g10)")" = tainted ] && ! stub state | grep -q agent/gp/g10'
+TG=$(tid)
+check "#303 PLAN-G15 with a covering policy: a fake agentboxd's one daemon start of gp is tainted, chain [agent:gp]" '
+  fake "{\"op\":\"task.start\",\"task\":\"$TG\",\"agent\":\"gp\",\"origin\":\"daemon\"}" > $G/g15 && cat $G/g15 && grep -qF "\"tainted\":true" $G/g15 &&
+  grep -qF "\"chain\":[\"agent:gp\"]" $G/g15'
+check "  ... its repo.push to gp-origin, with the cedar object as #348 has it, is NEEDS_SIGNATURE, reason tainted, 2 s or more after the request, with no INTENT and no push" '
+  fake "{\"op\":\"task.op\",\"name\":\"repo.push\",\"task\":\"$TG\",\"agent\":\"gp\",\"args\":{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/g15\",\"oid\":\"$O1\"},\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\"}}" > $G/g15 &&
+  cat $G/g15 && read ms rep < $G/g15 && [ $ms -ge 2000 ] && echo "$rep" | grep -qF "\"code\":\"NEEDS_SIGNATURE\"" && echo "$rep" | grep -qF "\"reason\":\"tainted\"" &&
+  i=$(intents $TG) && echo "INTENTs of $TG: $i" && [ "$i" = workspace.snapshot ] && ! stub state | grep -q agent/gp/g15 && [ "$(ppol gp-origin)" = allow ]'
+for t in $TG $T1 $T2; do $B task stop --task $t >/dev/null; done
+rm -f $RS/agentbox-rootd.service.d/50-gg-floor.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service
+: | $B budget set >/dev/null
+check "#303: the audit chain verifies" '$B audit verify'
+
+;;
+
+last)
+WG=$WS/gg
 # --- the success path through git_dst4 (G:git:realaddr): GitHub itself, with the gate's fake token ---
 # So far every dial of agentbox-git's went to the stub, through the NAT rule and its allow_private4 tuple. Now GitHub's
 # names resolve as on any box, with neither, and agentbox-git starts again with no connection to the stub: the
@@ -606,32 +893,10 @@ check "no failed units" 'sleep 2; [ -z "$(systemctl --failed --no-legend --plain
 floor)
 # --- #23: the floor decides from rootd's own records (PLAN-G15, §5.2) ---
 # Tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), so every op a task sends comes from the clients here: a task's
-# own uid on its gate socket, and a fake agentboxd, a line client as uid agentbox on rootd.sock, which only agentboxd
-# speaks (§2.1). line.py SOCK LINE...: each line on its own connection; it prints the reply and the ms it took.
+# own uid on its gate socket (rpc), and a fake agentboxd (fake).
 mkdir -p $RS/agentbox-rootd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-gg-floor.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service
-cat > $G/line.py <<'PY'
-import socket, sys, time
-for l in sys.argv[2:]:
-    c = socket.socket(socket.AF_UNIX)
-    c.settimeout(30)
-    c.connect(sys.argv[1])
-    t = time.monotonic()
-    c.sendall(l.encode() + b"\n")
-    b = b""
-    while not b.endswith(b"\n"):
-        d = c.recv(65536)
-        if not d:
-            break
-        b += d
-    print("%d %s" % ((time.monotonic() - t) * 1000, b.decode().strip()))
-    c.close()
-PY
-tid() { python3 -c 'import random; a = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; print("task_" + random.choice("01234567") + "".join(random.choice(a) for _ in range(25)))'; }
-fake() { runuser -u agentbox -- python3 $G/line.py /run/agentbox-rootd/rootd.sock "$@"; }
-# rpc AGENT TASK METHOD PARAMS...: one JSON-RPC line per PARAMS on the task's gate socket, as the agent's uid
-rpc() { a=$1 t=$2 m=$3; shift 3; for p; do printf '{"jsonrpc":"2.0","id":1,"method":"%s","params":%s}\n' "$m" "$p"; done |
-  { set --; while IFS= read -r l; do set -- "$@" "$l"; done; runuser -u ag-$a -- python3 $G/line.py /run/agentbox-gate/t/$t/gate.sock "$@"; }; }
+linepy
 NG=$(( $(id -u ag-gg) - 70000 ))
 TA=$(echo "a gate task" | $B task new --agent gg --cli sh | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p')
 check "task new starts a clean admin task of gg's with no launch; agentboxd serves its gate socket" '[ -n "$TA" ] &&
@@ -695,20 +960,6 @@ check "  ... its repo.push is NEEDS_SIGNATURE, reason tainted, 2 s or more after
   PD=$($B policy check | sed -n "s/.*\"policyDigest\":\"\([0-9a-f]\{64\}\)\".*/\1/p") && [ -n "$PD" ] &&
   fake "{\"op\":\"task.op\",\"name\":\"repo.push\",\"task\":\"$TG\",\"agent\":\"gg\",\"args\":{\"remote\":\"gg-origin\",\"ref\":\"refs/heads/agent/gg/floor\",\"oid\":\"$OF\"},\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\"}}" > $G/g15 &&
   cat $G/g15 && read ms rep < $G/g15 && [ $ms -ge 2000 ] && echo "$rep" | grep -qF "\"code\":\"NEEDS_SIGNATURE\"" && echo "$rep" | grep -qF "\"reason\":\"tainted\""'
-# intents TASK: the name of each INTENT whose task is TASK, one a line, in chain order
-intents() { python3 - $A "$1" <<'PY'
-import glob, json, sys
-a, t = sys.argv[1:]
-for f in sorted(glob.glob(a + "/seg-*.jsonl")):
-    for l in open(f, encoding="utf-8", errors="replace"):
-        try:
-            r = json.loads(l)
-        except ValueError:
-            continue  # torn bytes
-        if r.get("type") == "INTENT" and r.get("body", {}).get("task") == t:
-            print(r["body"].get("name"))
-PY
-}
 # the start's own snapshot is the task's one INTENT: rootd takes it before anything of the task runs (#103)
 check "  ... no INTENT of its push (its one INTENT is its start's snapshot), no push on the stub, and the made-up chain is in no P or INTENT" '
   i=$(intents $TG) && echo "INTENTs of $TG: $i" && [ "$i" = workspace.snapshot ] && ! stub state | grep "agent/gg/floor" &&

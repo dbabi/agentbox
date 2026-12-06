@@ -6,7 +6,8 @@
 // is the gate's own control: the state, a comment POST held after it is stored (so the gate can kill rootd between
 // the POST and its RESULT), a read of issue 7 held (so the gate can see the reader tainted first), a forced 422 for the
 // next pull request, a 502 for the next comment POST with nothing stored (an outcome agentbox-git can't know, which
-// rootd reconciles and doesn't find, hack/pending-gate.sh), and every REST path asked. Test fixture: never shipped.
+// rootd reconciles and doesn't find, hack/pending-gate.sh), one repo's answer to GET /repos changed (another node id,
+// visibility or status, #303), and every REST path asked. Test fixture: never shipped.
 package main
 
 import (
@@ -68,9 +69,18 @@ type stub struct {
 	fail422                    string // the body of a forced 422 for the next pull request
 	fail502                    bool   // the next comment POST gets 502, with nothing stored
 	nextID                     int64
+	answers                    map[string]repo // a repo's GET /repos answer that /_gate/repo set, instead of its own
 }
 
-var repos = map[string]string{"acme/app": "R_kgDOGateApp", "acme/other": "R_kgDOGateOther"}
+// repo is a repo's GET /repos answer: its node id and visibility, or, with code set, that status alone.
+type repo struct {
+	node, visibility string
+	code             int
+}
+
+// repos are the stub's repos and their own answers: acme/pp is the standing push policy's, and acme/pub is public.
+var repos = map[string]repo{"acme/app": {"R_kgDOGateApp", "private", 0}, "acme/other": {"R_kgDOGateOther", "private", 0},
+	"acme/pp": {"R_kgDOGatePp", "private", 0}, "acme/pub": {"R_kgDOGatePub", "public", 0}}
 
 // issue7 is acme/app's one issue (#288's read): the gate looks for its body's marker in the reading task's file, and
 // in no audit record or journal line.
@@ -91,7 +101,7 @@ func main() {
 		log.Fatal(err)
 	}
 	s := &stub{dir: *dir, token: *token, login: *login, backend: filepath.Join(strings.TrimSpace(string(out)), "git-http-backend"),
-		prs: map[string][]item{}, comments: map[string][]item{}, nextID: 9000}
+		prs: map[string][]item{}, comments: map[string][]item{}, nextID: 9000, answers: map[string]repo{}}
 	if err := s.repos(); err != nil {
 		log.Fatal(err)
 	}
@@ -120,7 +130,7 @@ func loopback(a string) error {
 	return nil
 }
 
-// repos makes acme/app.git (with a main branch) and acme/other.git, once.
+// repos makes each repo's bare repo, with a main branch, once.
 func (s *stub) repos() error {
 	for name := range repos {
 		p := filepath.Join(s.dir, "repos", name+".git")
@@ -247,11 +257,20 @@ func (s *stub) api(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]string{"login": s.login})
 	case reRepo.MatchString(p) && r.Method == "GET":
 		name := reRepo.FindStringSubmatch(p)[1]
-		if id, ok := repos[name]; ok {
-			reply(w, 200, map[string]any{"node_id": id, "visibility": "private", "private": true, "full_name": name})
-			return
+		a, ok := repos[name]
+		s.mu.Lock()
+		if set, changed := s.answers[name]; ok && changed {
+			a = set
 		}
-		reply(w, 404, map[string]string{"message": "Not Found"})
+		s.mu.Unlock()
+		switch {
+		case !ok:
+			reply(w, 404, map[string]string{"message": "Not Found"})
+		case a.code != 0:
+			reply(w, a.code, map[string]string{"message": "the gate's answer"})
+		default:
+			reply(w, 200, map[string]any{"node_id": a.node, "visibility": a.visibility, "private": a.visibility == "private", "full_name": name})
+		}
 	case rePulls.MatchString(p) && r.Method == "POST":
 		s.createPR(w, r, rePulls.FindStringSubmatch(p)[1])
 	case rePulls.MatchString(p) && r.Method == "GET":
@@ -434,6 +453,30 @@ func (s *stub) control(w http.ResponseWriter, r *http.Request) {
 	case "/_gate/fail422":
 		b, _ := base64.StdEncoding.DecodeString(r.URL.Query().Get("b64"))
 		s.fail422 = string(b)
+		reply(w, 200, map[string]bool{"ok": true})
+	case "/_gate/repo":
+		// ?name=acme/x&node=N&visibility=V&code=C changes that repo's answer, each value left out its own; name alone
+		// gives it back its own answer
+		q := r.URL.Query()
+		name := q.Get("name")
+		a, ok := repos[name]
+		code, err := strconv.Atoi(q.Get("code"))
+		if !ok || q.Get("code") != "" && (err != nil || code < 100 || code > 599) {
+			reply(w, 400, map[string]string{"message": "name is no repo of the stub's, or code no status"})
+			return
+		}
+		if len(q) == 1 {
+			delete(s.answers, name)
+		} else {
+			a.code = code
+			if v := q.Get("node"); v != "" {
+				a.node = v
+			}
+			if v := q.Get("visibility"); v != "" {
+				a.visibility = v
+			}
+			s.answers[name] = a
+		}
 		reply(w, 200, map[string]bool{"ok": true})
 	default:
 		http.NotFound(w, r)

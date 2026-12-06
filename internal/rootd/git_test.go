@@ -49,6 +49,7 @@ type gitRig struct {
 	vis     string              // and its visibility
 	headOID string              // the remote head ref, for gh.pr.create
 	repos   map[string][]string // each project's commits in a branch of the agent's local repo, its tip first (F2.19)
+	reaches bool                // repo.check reach's reachesTainted (#303)
 	key     ssh.Signer          // approver #1, boxadmin: a throwaway key (#24)
 	waits   map[string]chan reply
 }
@@ -224,6 +225,9 @@ func (g *gitRig) fakeGit(m map[string]any) (map[string]any, error) {
 		rep := map[string]any{"ok": true, "exists": ok, "contains": ok && slices.Contains(l, str(m, "oid")), "tip": ""}
 		if len(l) > 0 {
 			rep["tip"] = l[0]
+		}
+		if m["reach"] == true && ok {
+			rep["reachesTainted"] = g.reaches
 		}
 		return rep, nil
 	case "remote.lookup":

@@ -31,7 +31,7 @@ func intent(id, extra string) string {
 }
 
 // #342: INTENT adds h, bound, sig, batch and batchH, and RESULT batch and batchH (§9 Records), with their pairing; each
-// sig part is at most 1 KiB.
+// sig part is at most 1 KiB. #303: a run push's INTENT adds policyId, a pending id, with h and a signer and no sig.
 func TestSignedOpKeys(t *testing.T) {
 	b := newBox(t)
 	sig := func(s string) string { return `,"sig":` + s }
@@ -42,7 +42,8 @@ func TestSignedOpKeys(t *testing.T) {
 	b.ok(rootdProducer, intent("pnd_01JF0000000000000000000005", hb+sig(`{"kind":"webauthn","authenticatorData":"AQ","clientDataJSON":"e30","signature":"AA"}`)))
 	b.ok(rootdProducer, intent(pnd2, hb+mem))
 	b.ok(rootdProducer, `{"type":"RESULT","opId":"`+pnd2+`","status":"executed"`+mem+`}`)
-	b.ok(rootdProducer, intent("pnd_01JF0000000000000000000006", "")) // an INTENT with no H stays valid: an admin op, or today's admin approval
+	b.ok(rootdProducer, intent("pnd_01JF0000000000000000000006", ""))                          // an INTENT with no H stays valid: an admin op, or today's admin approval
+	b.ok(rootdProducer, intent("pnd_01JF0000000000000000000007", hb+`,"policyId":"`+pnd2+`"`)) // a run push under a standing policy (#303)
 	ch := b.chain()
 	for _, want := range []string{`"h":"` + h1 + `"`, `"bound":` + bound1, `"batchH":"` + h2 + `"`, `"kind":"ssh"`} {
 		if !strings.Contains(ch, want) {
@@ -80,6 +81,13 @@ func TestSignedOpKeys(t *testing.T) {
 		"a RESULT with batch alone":   `{"type":"RESULT","opId":"` + pnd1 + `","status":"executed","batch":{"id":"` + batch1 + `","idx":0,"n":2}}`,
 		"a RESULT with a bad batchH":  `{"type":"RESULT","opId":"` + pnd1 + `","status":"executed"` + strings.Replace(mem, h2, "x", 1) + `}`,
 		"a key case variant":          intent("pnd_01JF000000000000000000001S", hb+`,"BatchH":"`+h2+`"`),
+		"a policyId without h":        intent("pnd_01JF000000000000000000001T", `,"policyId":"`+pnd2+`"`),
+		"a policyId with a sig":       intent("pnd_01JF000000000000000000001V", hb+`,"policyId":"`+pnd2+`"`+sig(`{"kind":"ssh","armored":"x"}`)),
+		"a policyId not pending":      intent("pnd_01JF000000000000000000001W", hb+`,"policyId":"op_01JF0000000000000000000002"`),
+		"a policyId not a string":     intent("pnd_01JF000000000000000000001X", hb+`,"policyId":7`),
+		"a policyId with no signer":   strings.Replace(intent("pnd_01JF000000000000000000001Y", hb+`,"policyId":"`+pnd2+`"`), `"signer":"boxadmin:ssh",`, "", 1),
+		"a policyId on an op id":      intent("op_01JF000000000000000000001Z", hb+`,"policyId":"`+pnd2+`"`),
+		"a RESULT with a policyId":    `{"type":"RESULT","opId":"` + pnd1 + `","status":"executed","policyId":"` + pnd2 + `"}`,
 	} {
 		if r := b.nack(rootdProducer, rec, CodeBadRecord); strings.Contains(r.Detail, "AAAA") || strings.Contains(r.Detail, "R_1") {
 			t.Errorf("%s: the detail quotes a value: %s", name, r.Detail)
