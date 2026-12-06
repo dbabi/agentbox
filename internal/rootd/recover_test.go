@@ -1,15 +1,27 @@
 package rootd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"agentbox/internal/approval"
 	"agentbox/internal/audit"
 	"agentbox/internal/git"
 	"agentbox/internal/ids"
+	"agentbox/internal/ops"
 )
 
 // rowKind is row id's kind, state, reason and whether it holds plaintext.
@@ -487,4 +499,516 @@ func TestRepend(t *testing.T) {
 		t.Errorf("a human-started P: %v, next %q", ap, g.nextOf(hp))
 	}
 	g.s.audit = ack
+}
+
+// crashAt makes the rig's rootd die at AGENTBOX_TEST_CRASH point, once: the goroutine that reaches it ends there, as
+// the process would, and what it wrote stays. It returns whether the point fired.
+func (g *gitRig) crashAt(point string) (fired func() bool) {
+	var hit atomic.Bool
+	g.s.cfg.SealCrash = func(p string) {
+		if p == point && hit.CompareAndSwap(false, true) {
+			runtime.Goexit()
+		}
+	}
+	return hit.Load
+}
+
+// restart is the rig's rootd after a crash: recovery's first pass, then one sweep and the runs it starts.
+func (g *gitRig) restart() {
+	g.s.cfg.SealCrash = nil
+	g.s.reconcileStart()
+	g.s.sweep()
+	g.wait()
+}
+
+// #351 TestRecovery: before rootd listens, stale pending and approved rows expire, an executing row with a RESULT
+// takes its state (an indeterminate one with its one re-offer), one with no INTENT ends refused BUSY and one with an
+// INTENT alone waits for the sweep. After READY=1 and every 60 s the sweep sends each approved row inside its window,
+// but no batch row or member, to the runner, and each executing row to its executor's Reconcile: found is executed,
+// nothing found twice indeterminate, a broker down leaves it executing. The first sweep waits for agentbox-git, up to
+// 10 min. At each crash point the restart settles the row as the gate does, with no second effect; every move to
+// indeterminate sends one alert naming agentbox op resolve.
+func TestRecovery(t *testing.T) {
+	g := newGitRig(t)
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
+	n := 0
+	comment := func() (string, map[string]any) { // each in a task of its own, so no cap stops one
+		n++
+		args := map[string]any{"remote": "origin", "number": 7, "body": fmt.Sprint("recovery ", n)}
+		d := denialOf(t, "gh.pr.comment", args, g.opIn(g.taskOf(t, "admin:x", 3), "gh.pr.comment", args))
+		if d.Code != "NEEDS_SIGNATURE" {
+			t.Fatalf("comment %d: %s", n, d.JSON())
+		}
+		return d.ID, args
+	}
+	reoffers := func(id string) (n int) {
+		g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE kind='free' AND json_extract(op, '$.bound.marker')=?`, id).Scan(&n)
+		return n
+	}
+	resolveAlerts := func(id string) (n int) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, a := range g.alerts {
+			if strings.Contains(a, "agentbox op resolve --id "+id+" ") {
+				n++
+			}
+		}
+		return n
+	}
+	notFound := func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "reconcile" {
+			return map[string]any{"ok": true, "found": false}, nil
+		}
+		return g.fakeGit(m)
+	}
+
+	// before rootd listens
+	stalePending, _ := comment()
+	staleApproved, _ := comment()
+	moveTo(t, g.s.db, staleApproved, "approved")
+	g.age(t, 16*time.Minute, `id IN (?, ?)`, stalePending, staleApproved)
+	noIntent, _ := comment()
+	moveTo(t, g.s.db, noIntent, "executing")
+	withResult, _ := comment()
+	moveTo(t, g.s.db, withResult, "executing")
+	indet, _ := comment()
+	moveTo(t, g.s.db, indet, "executing")
+	intentOnly, _ := comment()
+	moveTo(t, g.s.db, intentOnly, "executing")
+	for _, id := range []string{withResult, indet, intentOnly} {
+		if err := g.s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "gh.pr.comment", "origin": "gate", "args": map[string]any{"remote": "origin",
+			"number": 7, "body": ops.Hashed("x")}, "ts": time.Now().UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.s.audit(map[string]any{"type": "RESULT", "opId": withResult, "status": "failed", "errorCode": "EFFECT_FAILED"})
+	g.s.audit(map[string]any{"type": "RESULT", "opId": indet, "status": "indeterminate", "errorCode": "INDETERMINATE"})
+	calls := len(g.calls)
+	g.s.reconcileStart()
+	for id, want := range map[string]string{stalePending: "ask expired ASK_EXPIRED -", staleApproved: "ask expired STALE:approval_expired -",
+		noIntent: "ask refused BUSY -", withResult: "ask failed  -", indet: "ask indeterminate  -", intentOnly: "ask executing  plain"} {
+		if got := g.rowKind(id); got != want {
+			t.Errorf("before listen, %s: %q, want %q", id, got, want)
+		}
+	}
+	if len(g.calls) != calls || reoffers(indet) != 1 || resolveAlerts(indet) != 1 || g.rowKind(g.nextOf(indet)) != "free pending  plain" {
+		t.Errorf("before listen: %d agentbox-git calls, %d re-offers and %d alerts of the indeterminate row", len(g.calls)-calls, reoffers(indet), resolveAlerts(indet))
+	}
+
+	// the sweep: the INTENT-only row is reconciled, found; then a broker down leaves a row executing, and nothing found
+	// twice is indeterminate, with one re-offer and one alert
+	g.s.sweep()
+	down, _ := comment()
+	moveTo(t, g.s.db, down, "executing")
+	g.s.audit(map[string]any{"type": "INTENT", "opId": down, "name": "gh.pr.comment", "origin": "gate", "args": map[string]any{"remote": "origin", "number": 7,
+		"body": ops.Hashed("x")}, "ts": time.Now().UnixMilli()})
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "reconcile" {
+			return nil, errors.New("svc-git.sock: connection refused")
+		}
+		return g.fakeGit(m)
+	}
+	g.s.sweep()
+	if g.rowKind(intentOnly) != "ask executed  -" || g.rowKind(down) != "ask executing  plain" || g.execs() != 0 {
+		t.Errorf("a sweep: found %q, broker down %q, %d execs", g.rowKind(intentOnly), g.rowKind(down), g.execs())
+	}
+	g.gitFn = notFound
+	g.s.sweep()
+	if g.rowKind(down) != "ask indeterminate INDETERMINATE -" || reoffers(down) != 1 || resolveAlerts(down) != 1 {
+		t.Errorf("nothing found twice: %q, %d re-offers, %d alerts", g.rowKind(down), reoffers(down), resolveAlerts(down))
+	}
+	g.s.sweep()
+	if reoffers(down) != 1 || resolveAlerts(down) != 1 {
+		t.Errorf("a second sweep: %d re-offers, %d alerts", reoffers(down), resolveAlerts(down))
+	}
+	g.gitFn = g.fakeGit
+
+	// approved rows: one inside its window goes to the runner once; a batch member, a batch row and one past its window
+	// stay as they are
+	inside, _ := comment()
+	moveTo(t, g.s.db, inside, "approved")
+	member, _ := comment()
+	g.s.db.Exec(`UPDATE pending SET batch=?, batch_idx=0 WHERE id=?`, ids.New(ids.Pending), member)
+	moveTo(t, g.s.db, member, "approved")
+	batchRow(t, g, g.task, 2)
+	var batch string
+	g.s.db.QueryRow(`SELECT id FROM pending WHERE json_extract(op, '$.name')='ask.batch'`).Scan(&batch)
+	moveTo(t, g.s.db, batch, "approved")
+	g.s.sweep()
+	g.wait()
+	g.s.sweep()
+	g.wait()
+	if g.rowKind(inside) != "ask executed  -" || g.intents(inside) != 1 || g.execs() != 1 || g.rowKind(member) != "ask approved  plain" ||
+		!strings.HasPrefix(g.rowKind(batch), "ask approved ") {
+		t.Errorf("approved rows: inside %q (%d INTENTs, %d execs), member %q, batch %q", g.rowKind(inside), g.intents(inside), g.execs(), g.rowKind(member),
+			g.rowKind(batch))
+	}
+
+	// the crash points, each then a restart
+	execs := g.execs()
+	id, _ := comment()
+	fired := g.crashAt("pending.approved")
+	done := make(chan reply, 1)
+	go func() { // the approval's commit, then the crash before its runner
+		defer close(done)
+		g.s.pendingAdmin(request{Op: "pending.approve", ID: id, Sig: g.sign(t, g.key, id, approval.Namespace)}, "boxadmin:admin")
+	}()
+	<-done
+	if !fired() || g.rowKind(id) != "ask approved  plain" {
+		t.Fatalf("pending.approved: fired %v, %q", fired(), g.rowKind(id))
+	}
+	g.restart()
+	if g.rowKind(id) != "ask executed  -" || g.intents(id) != 1 || g.execs() != execs+1 {
+		t.Errorf("after pending.approved: %q, %d INTENTs, %d execs", g.rowKind(id), g.intents(id), g.execs()-execs)
+	}
+	for _, c := range []struct {
+		point, state string
+		git          func(map[string]any) (map[string]any, error)
+		intents      int
+		execs        int
+		reoffered    bool
+	}{
+		{"pending.claimed", "ask refused BUSY -", g.fakeGit, 0, 0, false},
+		// nothing ran, so nothing is found: indeterminate, with its re-offer
+		{"pending.intent", "ask indeterminate INDETERMINATE -", notFound, 1, 0, true},
+		// the effect ran and agentbox-git kept its outcome: executed
+		{"pending.effect", "ask executed  -", g.fakeGit, 1, 1, false},
+	} {
+		execs := g.execs()
+		id, _ := comment()
+		fired := g.crashAt(c.point)
+		g.approveOnly(t, g.key, id)
+		g.wait()
+		if !fired() {
+			t.Fatalf("%s never fired", c.point)
+		}
+		g.gitFn = c.git
+		g.restart()
+		g.gitFn = g.fakeGit
+		if g.rowKind(id) != c.state || g.intents(id) != c.intents || g.execs() != execs+c.execs || (reoffers(id) == 1) != c.reoffered ||
+			resolveAlerts(id) != map[bool]int{true: 1}[c.reoffered] {
+			t.Errorf("after %s: %q, %d INTENTs, %d execs, %d re-offers, %d alerts", c.point, g.rowKind(id), g.intents(id), g.execs()-execs, reoffers(id),
+				resolveAlerts(id))
+		}
+	}
+	// pending.verdict: the reconcile's verdict and its RESULT, then the crash before the move: the restart moves the row
+	// with exactly one re-offer
+	id, _ = comment()
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "exec" {
+			return map[string]any{"ok": false, "unknown": true, "what": "unreachable", "detail": "POST: 502"}, nil
+		}
+		return notFound(m)
+	}
+	fired = g.crashAt("pending.verdict")
+	g.approveOnly(t, g.key, id)
+	g.wait()
+	if !fired() || g.rowKind(id) != "ask executing INDETERMINATE plain" || reoffers(id) != 0 || !strings.Contains(g.record("RESULT", id), `"indeterminate"`) {
+		t.Fatalf("pending.verdict: fired %v, %q, %d re-offers, RESULT %s", fired(), g.rowKind(id), reoffers(id), g.record("RESULT", id))
+	}
+	g.restart()
+	g.s.sweep()
+	if g.rowKind(id) != "ask indeterminate INDETERMINATE -" || reoffers(id) != 1 || resolveAlerts(id) != 1 {
+		t.Errorf("after pending.verdict: %q, %d re-offers, %d alerts", g.rowKind(id), reoffers(id), resolveAlerts(id))
+	}
+	g.gitFn = g.fakeGit
+
+	// the first sweep waits for agentbox-git, then sweeps every sweepEvery
+	every, wait, poll := sweepEvery, gitWait, gitPoll
+	sweepEvery, gitWait, gitPoll = 20*time.Millisecond, time.Minute, 5*time.Millisecond
+	t.Cleanup(func() { sweepEvery, gitWait, gitPoll = every, wait, poll })
+	late, _ := comment()
+	moveTo(t, g.s.db, late, "approved")
+	var up atomic.Bool
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if !up.Load() {
+			return nil, errors.New("svc-git.sock: no such file")
+		}
+		return g.fakeGit(m)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	looped := make(chan struct{})
+	go func() { g.s.sweepLoop(ctx); close(looped) }()
+	time.Sleep(100 * time.Millisecond)
+	if g.rowKind(late) != "ask approved  plain" {
+		t.Errorf("a sweep before agentbox-git answers: %q", g.rowKind(late))
+	}
+	up.Store(true)
+	for i := 0; i < 500 && g.rowKind(late) != "ask executed  -"; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if g.rowKind(late) != "ask executed  -" {
+		t.Errorf("the first sweep once agentbox-git answers: %q", g.rowKind(late))
+	}
+	cancel()
+	<-looped
+	g.wait()
+}
+
+// #351 TestPendingModel: 2,000 seeded runs, each one task's random walk through the pending state machine against a
+// rootd with the real auditd: submits of two writes, approvals (some that crash at one of the five points), denials,
+// taint moves, expiry, the task's end, agentbox-git's effect and reconcile outcomes, restarts and op.resolve. After
+// every step: at most one open row per match key; each row's effect at most once, and only after its ACKed INTENT;
+// texts only in an open row; each next names a free row of the same task and key, which no other row names; asks_used
+// counts the kind ask rows alone; a row agrees with its RESULT; and after a restart with agentbox-git answering, no row
+// is approved inside its window or executing. The runs go on 8 rigs at once; AGENTBOX_MODEL_RUNS sets their number.
+func TestPendingModel(t *testing.T) {
+	runs := 2000
+	if n, err := strconv.Atoi(os.Getenv("AGENTBOX_MODEL_RUNS")); err == nil {
+		runs = n
+	}
+	const rigs = 8
+	gs := make([]*gitRig, rigs)
+	for i := range gs { // made here: newGitRig sets the package's waits, and restores them when the test ends
+		gs[i] = newGitRig(t)
+		gs[i].budgets(t, "ask.agent_24h = 1000000\nask.agent_ops_24h = 1000000\n") // every run's task is claude's
+	}
+	var wg sync.WaitGroup
+	for i, g := range gs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for seed := uint64(i); seed < uint64(runs) && !t.Failed(); seed += rigs {
+				modelRun(t, g, seed)
+			}
+		}()
+	}
+	wg.Wait()
+	// what the walks reached, so a change that stops reaching a state shows in -v
+	reached := map[string]int{}
+	for _, g := range gs {
+		rs, err := g.s.db.Query(`SELECT kind || ' ' || state || ' ' || coalesce(reason, '') || CASE WHEN next IS NULL THEN '' ELSE ' next' END, count(*)
+			FROM pending GROUP BY 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rs.Next() {
+			var k string
+			var n int
+			rs.Scan(&k, &n)
+			reached[k] += n
+		}
+		rs.Close()
+	}
+	var states []string
+	for _, k := range slices.Sorted(maps.Keys(reached)) {
+		states = append(states, fmt.Sprintf("%s: %d", k, reached[k]))
+	}
+	t.Logf("%d runs reached %s", runs, strings.Join(states, "; "))
+}
+
+// modelRow is one pending row as the model checks it.
+type modelRow struct {
+	id, kind, state, key, next string
+	plain                      bool
+	created, exp, approved     int64
+}
+
+// modelRun is TestPendingModel's run seed on rig g, in a task of its own.
+func modelRun(t *testing.T, g *gitRig, seed uint64) {
+	rng := rand.New(rand.NewPCG(seed, 351))
+	var mu sync.Mutex
+	execs := map[string]int{}
+	execMode, reconMode := "ok", "found"
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		mu.Lock()
+		em, rm := execMode, reconMode
+		mu.Unlock()
+		switch m["call"] {
+		case "exec":
+			id := str(m, "id")
+			if intent, _, err := g.s.opState(id); err != nil || !intent {
+				t.Errorf("seed %d: %s ran with no INTENT (%v)", seed, id, err)
+			}
+			mu.Lock()
+			execs[id]++
+			mu.Unlock()
+			switch em {
+			case "failed":
+				return map[string]any{"ok": false, "what": "other", "detail": "POST: 422"}, nil
+			case "unknown":
+				return map[string]any{"ok": false, "unknown": true, "what": "unreachable", "detail": "POST: 502"}, nil
+			case "lost":
+				return nil, errors.New("connection reset by peer")
+			}
+		case "reconcile":
+			switch rm {
+			case "notfound":
+				return map[string]any{"ok": true, "found": false}, nil
+			case "down":
+				return nil, errors.New("svc-git.sock: connection refused")
+			}
+		}
+		return g.fakeGit(m)
+	}
+	task := ids.New(ids.Task)
+	if _, err := g.s.db.Exec(`INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, started_at, asks_budget)
+		VALUES(?,'claude',70001,'["human:boxadmin","agent:claude"]','admin:x',?,?,?,10)`, task, ids.New(ids.Trace), time.Now().Add(time.Hour).UnixMilli(),
+		time.Now().UnixMilli()); err != nil {
+		t.Errorf("seed %d: %v", seed, err)
+		return
+	}
+	rowsOf := func() []modelRow {
+		rs, err := g.s.db.Query(`SELECT id, kind, state, match_key, coalesce(next, ''), plaintext IS NOT NULL, created_at, expires_at, coalesce(approved_at, 0)
+			FROM pending WHERE task=? ORDER BY created_at, id`, task)
+		if err != nil {
+			t.Errorf("seed %d: %v", seed, err)
+			return nil
+		}
+		defer rs.Close()
+		var out []modelRow
+		for rs.Next() {
+			var r modelRow
+			rs.Scan(&r.id, &r.kind, &r.state, &r.key, &r.next, &r.plain, &r.created, &r.exp, &r.approved)
+			out = append(out, r)
+		}
+		return out
+	}
+	shown := func(r modelRow) string {
+		st, _ := effState(r.state, "", r.exp, r.approved, g.s.clock().UnixMilli())
+		return st
+	}
+	pick := func(want func(modelRow) bool) (modelRow, bool) {
+		var c []modelRow
+		for _, r := range rowsOf() {
+			if want(r) {
+				c = append(c, r)
+			}
+		}
+		if len(c) == 0 {
+			return modelRow{}, false
+		}
+		return c[rng.IntN(len(c))], true
+	}
+	var steps []string // for a failure's message
+	crashed, restarted := false, false
+	check := func() {
+		rs := rowsOf()
+		open, named, asks, byID := map[string]int{}, map[string]int{}, 0, map[string]modelRow{}
+		for _, r := range rs {
+			byID[r.id] = r
+		}
+		for _, r := range rs {
+			st := shown(r)
+			if r.kind != "run" && openState(st) {
+				open[r.key]++
+			}
+			if r.kind == "ask" {
+				asks++
+			}
+			mu.Lock()
+			ran := execs[r.id]
+			mu.Unlock()
+			if r.plain != openState(r.state) || ran > 1 {
+				t.Errorf("seed %d %v: %s %s holds texts %v, ran %d times", seed, steps, r.id, r.state, r.plain, ran)
+			}
+			if r.next != "" {
+				nx, ok := byID[r.next]
+				named[r.next]++
+				if !ok || nx.kind != "free" || nx.key != r.key || nx.created < r.created {
+					t.Errorf("seed %d %v: %s's next %s is %+v", seed, steps, r.id, r.next, nx)
+				}
+			}
+			_, status, err := g.s.opState(r.id)
+			agrees := err == nil
+			switch status {
+			case "executed":
+				agrees = agrees && (r.state == "executed" || crashed && r.state == "executing")
+			case "failed":
+				agrees = agrees && (r.state == "failed" || r.state == "refused" || crashed && r.state == "executing")
+			case "indeterminate":
+				agrees = agrees && (r.state == "indeterminate" || r.state == "executed" || r.state == "failed" || crashed && r.state == "executing")
+			}
+			if !agrees {
+				t.Errorf("seed %d %v: %s is %s, its RESULT %q (%v)", seed, steps, r.id, r.state, status, err)
+			}
+			if restarted && !crashed && reconMode != "down" && (st == "approved" || r.state == "executing") {
+				t.Errorf("seed %d %v: %s is %s after a restart", seed, steps, r.id, r.state)
+			}
+		}
+		for k, n := range open {
+			if n > 1 {
+				t.Errorf("seed %d %v: %d open rows of key %s", seed, steps, n, k)
+			}
+		}
+		for id, n := range named {
+			if n != 1 {
+				t.Errorf("seed %d %v: %d rows name %s as next", seed, steps, n, id)
+			}
+		}
+		var used int
+		g.s.db.QueryRow(`SELECT asks_used FROM task_registry WHERE task=?`, task).Scan(&used)
+		if used != asks {
+			t.Errorf("seed %d %v: asks_used %d for %d ask rows", seed, steps, used, asks)
+		}
+	}
+	for step, n := 0, 3+rng.IntN(10); step < n; step++ {
+		restarted = false
+		switch a := rng.IntN(100); {
+		case a < 25:
+			body := fmt.Sprint("model ", rng.IntN(2))
+			g.opIn(task, "gh.pr.comment", map[string]any{"remote": "origin", "number": 7, "body": body})
+			steps = append(steps, "submit "+body)
+		case a < 50:
+			r, ok := pick(func(r modelRow) bool { return shown(r) == "pending" })
+			if !ok {
+				continue
+			}
+			point, fired := "", func() bool { return false }
+			if rng.IntN(3) == 0 {
+				point = []string{"pending.approved", "pending.claimed", "pending.intent", "pending.effect", "pending.verdict"}[rng.IntN(5)]
+				fired = g.crashAt(point)
+			}
+			done := make(chan struct{})
+			go func() { // a crash at pending.approved ends this goroutine
+				defer close(done)
+				g.approveOnly(t, g.key, r.id)
+			}()
+			<-done
+			g.wait()
+			crashed = crashed || fired()
+			g.s.cfg.SealCrash = nil // a point the run didn't reach is disarmed
+			steps = append(steps, "approve "+point)
+		case a < 55:
+			if r, ok := pick(func(r modelRow) bool { return r.state == "pending" || r.state == "approved" }); ok {
+				g.s.pendingAdmin(request{Op: "pending.deny", ID: r.id}, "boxadmin:admin")
+				steps = append(steps, "deny")
+			}
+		case a < 65:
+			sub := git.RefSubject("claude", "app", fmt.Sprintf("refs/heads/agent/claude/m%d-%d", seed, step))
+			g.s.audit(map[string]any{"type": "SUBJECT_ADD", "task": "task:" + task, "subject": sub})
+			g.s.audit(map[string]any{"type": "TAINT", "subject": sub, "source": "connect:example.com:443"})
+			steps = append(steps, "taint")
+		case a < 70:
+			g.age(t, 16*time.Minute, `task=?`, task)
+			steps = append(steps, "expire")
+		case a < 73:
+			reason := []string{"completed", "failed"}[rng.IntN(2)]
+			g.s.tasks.end(task, "claude", reason, false)
+			steps = append(steps, "end "+reason)
+		case a < 83:
+			mu.Lock()
+			execMode = []string{"ok", "ok", "failed", "unknown", "lost"}[rng.IntN(5)]
+			reconMode = []string{"found", "notfound", "notfound", "down"}[rng.IntN(4)]
+			steps = append(steps, "git "+execMode+"/"+reconMode)
+			mu.Unlock()
+		case a < 93:
+			mu.Lock()
+			if reconMode == "down" && rng.IntN(2) == 0 {
+				reconMode = "found"
+			}
+			mu.Unlock()
+			g.restart()
+			crashed, restarted = false, true
+			steps = append(steps, "restart")
+		default:
+			if r, ok := pick(func(r modelRow) bool { return r.state == "indeterminate" }); ok {
+				outcome := []string{"executed", "failed"}[rng.IntN(2)]
+				b, _ := json.Marshal(map[string]any{"id": r.id, "outcome": outcome})
+				g.s.pendingAdmin(request{Op: "op.resolve", Args: b}, "boxadmin:admin")
+				steps = append(steps, "resolve "+outcome)
+			}
+		}
+		check()
+	}
 }
