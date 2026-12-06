@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -40,37 +41,36 @@ func (s *server) opState(id string) (intent bool, status string, err error) {
 }
 
 // reconcileStart is recovery's first pass (§5.2), before rootd listens: an earlier release's rows first
-// (upgradeRows), then every approved row past its window expires, every executing row with no INTENT is refused
-// (nothing ran), and one with a RESULT takes its state. A row with an INTENT and no RESULT needs agentbox-git, which
-// starts after rootd, so reconcileBrokers finishes it: it returns those rows, and the ones auditd couldn't answer for.
-// Each row claimed after it is this process's own execution (#528).
-func (s *server) reconcileStart() (left []string) {
+// (upgradeRows), then every pending or approved row past its window expires, every executing row with no INTENT is
+// refused BUSY (nothing ran), and one with a RESULT takes its state, an indeterminate one with its re-offer
+// (toIndeterminate). A row with an INTENT and no RESULT needs agentbox-git, which starts after rootd: the sweep settles
+// it. Each row claimed after it is this process's own execution (#528).
+// shortcut: a batch's members are #358's to settle.
+func (s *server) reconcileStart() {
 	if err := s.upgradeRows(); err != nil {
 		log.Printf("pending rows of an earlier release: %v; the next start tries again", err)
 	}
 	s.expireAll()
-	for _, id := range s.pendingIDs("executing") {
+	for _, id := range s.pendingIDs(`state='executing'`) {
 		intent, status, err := s.opState(id)
 		switch {
 		case err != nil:
-			log.Printf("pending %s: op.get: %v: left executing", id, err)
-			left = append(left, id)
+			log.Printf("pending %s: op.get: %v: left executing for the sweep", id, err)
 		case !intent:
 			s.finish(id, "refused", "BUSY", nil) // rootd stopped between the claim and the INTENT: nothing ran
 			log.Printf("pending %s: no INTENT: refused", id)
 		case status != "":
-			s.finish(id, status, "", nil)
+			s.took(id, status)
 			log.Printf("pending %s: RESULT %s found", id, status)
-		default:
-			left = append(left, id)
 		}
 	}
-	return left
 }
 
-func (s *server) pendingIDs(state string) []string {
-	rows, err := s.db.Query(`SELECT id FROM pending WHERE state=? ORDER BY created_at`, state)
+// pendingIDs is the ids of the rows where matches, oldest first.
+func (s *server) pendingIDs(where string, args ...any) []string {
+	rows, err := s.db.Query(`SELECT id FROM pending WHERE `+where+` ORDER BY created_at, id`, args...)
 	if err != nil {
+		log.Printf("pending rows: %v", err)
 		return nil
 	}
 	defer rows.Close()
@@ -83,27 +83,71 @@ func (s *server) pendingIDs(state string) []string {
 	return out
 }
 
-// reconcileBrokers is recovery's second pass, once rootd is ready: the effect of each row reconcileStart left is found
-// through agentbox-git, waiting for the service if it is not up yet, and the RESULT written. Each pass tries every row
-// that still waits once, so one that keeps failing holds up no other (F3.16), and a row gets at most 61 tries.
-func (s *server) reconcileBrokers(left []string) {
-	for try := 0; try <= 60 && len(left) > 0; try++ {
-		if try > 0 {
-			time.Sleep(reconcileRetry)
-		}
-		var again []string
-		for _, id := range left {
-			if s.reconcileRow(id)["retry"] == true {
-				again = append(again, id)
-			}
-		}
-		left = again
+// took moves executing row id to the state its RESULT has: an indeterminate one through toIndeterminate, with its
+// re-offer, which it gets once whichever pass moves it.
+func (s *server) took(id, status string) {
+	if status != "indeterminate" {
+		s.finish(id, status, "", nil)
+		return
+	}
+	row, p, err := s.loadRow(id)
+	if err != nil {
+		p, _ = legacyP(row.Op) // an earlier release's row: its name, and no P to re-offer
+	}
+	s.toIndeterminate(id, p)
+}
+
+// crash is AGENTBOX_TEST_CRASH at one of the pending points (#351): a test box's rootd dies there, once.
+func (s *server) crash(point string) {
+	if s.cfg.SealCrash != nil {
+		s.cfg.SealCrash(point)
 	}
 }
 
-// reconcileGap is how long reconcile waits before it lists again: GitHub's listings can lag (§5.3 step 4). reconcileRetry
-// is the pause between reconcileBrokers' passes. Vars, so tests can shorten them.
-var reconcileGap, reconcileRetry = 30 * time.Second, 10 * time.Second
+// sweepEvery is the sweep's period, gitWait how long the first sweep waits for agentbox-git and gitPoll how often it
+// asks. reconcileGap is how long a reconcile waits before it lists again: GitHub's listings can lag (§5.3 step 4).
+// Vars, so tests can shorten them.
+var sweepEvery, gitWait, gitPoll, reconcileGap = time.Minute, 10 * time.Minute, 5 * time.Second, 30 * time.Second
+
+// sweepLoop is recovery's second pass (§5.2), from READY=1 until ctx ends: the first sweep once agentbox-git answers,
+// which starts after rootd, or after gitWait, then one every sweepEvery.
+func (s *server) sweepLoop(ctx context.Context) {
+	for end := time.Now().Add(gitWait); time.Now().Before(end); {
+		if _, err := s.git(map[string]any{"call": "list"}, gitPoll); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(gitPoll):
+		}
+	}
+	for {
+		s.sweep()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(sweepEvery):
+		}
+	}
+}
+
+// sweep is one pass of recovery's sweep: each approved row inside its window, not a batch row or member, goes to the
+// runner, the one path that runs a row a crash left approved (#350); then each executing row this process isn't
+// running goes through its executor's Reconcile, once. A row whose look fails, a broker down, stays executing for the
+// next sweep, and holds up no other (F3.16).
+func (s *server) sweep() {
+	now := s.clock().UnixMilli()
+	for _, id := range s.pendingIDs(`state='approved' AND approved_at > ? AND batch IS NULL AND json_extract(op, '$.name') != 'ask.batch'`,
+		now-approvalTTL.Milliseconds()) {
+		s.executeLater(id)
+	}
+	for _, id := range s.pendingIDs(`state='executing'`) {
+		if rep := s.reconcileRow(id); rep["retry"] == true {
+			log.Printf("pending %s: left executing for the next sweep: %v", id, rep["error"])
+		}
+	}
+}
 
 // reconcileRow inspects one executing row, unless this process is running or settling it right now: then it answers
 // "running now", for a later try (#528).
@@ -114,6 +158,9 @@ func (s *server) reconcileRow(id string) reply {
 	defer s.inflight.Delete(id)
 	return s.inspect(id)
 }
+
+// reconciling marks an id in flight whose executor's Reconcile runs: its RESULT is a reconcile's verdict.
+const reconciling = "reconciling"
 
 // inspect settles one executing row, which the caller holds in flight: a RESULT already in the chain gives its state;
 // else the op's executor looks for the effect (Reconcile). It never runs the effect.
@@ -127,7 +174,7 @@ func (s *server) inspect(id string) reply {
 		return reply{"ok": false, "id": id, "state": "refused"}
 	}
 	if status != "" {
-		s.finish(id, status, "", nil)
+		s.took(id, status)
 		return reply{"ok": status == "executed", "id": id, "state": status}
 	}
 	row, p, err := s.loadRow(id)
@@ -141,69 +188,104 @@ func (s *server) inspect(id string) reply {
 	if ex == nil {
 		return reply{"ok": false, "id": id, "state": "executing", "error": "no executor inspects " + p.Name + " in this release"}
 	}
+	s.inflight.Store(id, reconciling)
 	return ex.Reconcile(s, row, p)
 }
 
-// reoffer is §5.3 step 5's new pending P after an indeterminate gh.* write, built from row's P as the loader read it
-// before the row turned final: the same op, texts and marker, with the task's taint epochs as they are now, so a
-// taint since the first bind doesn't refuse its INTENT (F3.29), and a fresh nonce, expiry, audit head and quote
-// counters. It uses no ask budget: kind free. A task that ended other than completed keeps no ask (§4.2 step 6), so it
-// gets none (F3.38).
-func (s *server) reoffer(row pendingRow, p pendingP) {
-	o, _ := ops.Lookup(p.Name)
-	in := pInputs{op: o, args: p.args, bound: p.bound, agent: p.Agent, task: p.Task, trace: p.Trace, chain: p.Chain, epochs: p.TaintEpochs}
-	if _, epochs, err := s.effectiveTaint(row.Task); err == nil {
-		in.epochs = epochs
-	} else {
-		log.Printf("pending %s: the re-offer keeps the first bind's taint epochs: taint.get: %v", row.ID, err)
-	}
+// toIndeterminate is every move of an executing row to indeterminate (§5.2 recovery, §5.3 step 5), after its RESULT
+// said so. One BEGIN IMMEDIATE moves it and, for a gh.* write whose task is live or ended completed, inserts its
+// re-offer: a kind free ask with the same op, texts and marker, the task's taint epochs as they are now, so a taint
+// since the first bind doesn't refuse its INTENT (F3.29), and a fresh nonce, expiry, audit head and quote counters,
+// which next names. The texts move to it as the row's end. So a crash between the move and the re-offer can't lose
+// the body. A row an earlier release stored has no P to re-offer (#347). The move sends one fixed ntfy alert that
+// names agentbox op resolve, and the re-offer's ask if there is one.
+func (s *server) toIndeterminate(id string, p pendingP) {
+	var in *pInputs
 	now := s.clock().UnixMilli()
-	if err := s.fill(&in, now); err != nil {
-		log.Printf("pending %s: indeterminate; not re-offered: %v", row.ID, err)
+	if o, ok := ops.Lookup(p.Name); ok && strings.HasPrefix(p.Name, "gh.") && p.op != nil {
+		in = &pInputs{op: o, args: p.args, bound: p.bound, agent: p.Agent, task: p.Task, trace: p.Trace, chain: p.Chain, epochs: p.TaintEpochs}
+		if _, epochs, err := s.effectiveTaint(p.Task); err == nil {
+			in.epochs = epochs
+		} else {
+			log.Printf("pending %s: the re-offer keeps the first bind's taint epochs: taint.get: %v", id, err)
+		}
+		if err := s.fill(in, now); err != nil {
+			log.Printf("pending %s: not re-offered: %v", id, err)
+			in = nil
+		}
+	}
+	next, moved, err := s.moveIndeterminate(id, in, now)
+	if err != nil && in != nil {
+		log.Printf("pending %s: not re-offered: %v", id, err)
+		next, moved, err = s.moveIndeterminate(id, nil, now)
+	}
+	switch {
+	case err != nil:
+		log.Printf("pending %s: indeterminate: %v; left executing for the sweep", id, err)
+		return
+	case !moved:
+		return // another pass moved it
+	}
+	task, title := p.Task, "agentbox: indeterminate op"
+	if task == "" {
+		task = "none"
+	}
+	// a fixed template from P only, as an ask's (§5.4 phone flow step 1)
+	msg := p.Name + " " + id + " of task " + task + " may or may not have taken effect: agentbox op resolve --id " + id + " --outcome executed|failed"
+	if next != "" {
+		log.Printf("pending %s: indeterminate; re-offered as %s (agentbox approve %s)", id, next, next)
+		s.notify(next, title, msg+"; re-offered: agentbox approve "+next)
 		return
 	}
-	id := ids.New(ids.Pending)
+	log.Printf("pending %s: indeterminate; agentbox op resolve settles it", id)
+	if s.cfg.Alert != nil {
+		if err := s.cfg.Alert(title, msg); err != nil {
+			log.Printf("alert not queued: %v", err)
+		}
+	}
+}
+
+// moveIndeterminate is toIndeterminate's transaction, with the re-offer of in, or none if in is nil or the task ended
+// other than completed (§4.2 step 6, F3.38). moved is false for a row that is not executing.
+func (s *server) moveIndeterminate(id string, in *pInputs, now int64) (next string, moved bool, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		log.Printf("pending %s: re-offer: %v", row.ID, err)
-		return
+		return "", false, err
 	}
 	defer tx.Rollback()
-	// in the transaction that inserts it: tasks.end denies a task's open asks in its own
-	var key string
-	if err := tx.QueryRow(`SELECT p.match_key, t.quote_items, t.quote_deny FROM pending p JOIN task_registry t ON t.task = p.task WHERE p.id=? AND
-		(t.ended_at IS NULL OR t.end_reason='completed')`, row.ID).Scan(&key, &in.quotes.TaskItems, &in.quotes.TaskDeny); err != nil {
-		why := err.Error()
-		if errors.Is(err, sql.ErrNoRows) {
-			why = "its task ended other than completed"
+	var key, task, agent, st string
+	if err := tx.QueryRow(`SELECT match_key, task, agent, state FROM pending WHERE id=?`, id).Scan(&key, &task, &agent, &st); err != nil || st != "executing" {
+		return "", false, err
+	}
+	if in != nil {
+		// in the transaction that inserts it: tasks.end denies a task's open asks in its own
+		err := tx.QueryRow(`SELECT quote_items, quote_deny FROM task_registry WHERE task=? AND (ended_at IS NULL OR end_reason='completed')`, task).
+			Scan(&in.quotes.TaskItems, &in.quotes.TaskDeny)
+		var stp storedP
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			log.Printf("pending %s: not re-offered: its task ended other than completed", id)
+		case err == nil:
+			if err = traceQuotes(tx, in.trace, &in.quotes); err == nil {
+				stp, err = buildP(*in)
+			}
+			if err == nil {
+				next = ids.New(ids.Pending)
+				// kind free: past every cap, with no budget used (§5.4); next names it (ask.status, #349)
+				err = insertAsk(tx, askRow{id: next, task: task, agent: agent, trace: in.trace, key: key, kind: "free", nonce: in.nonce, st: stp,
+					expiresAt: in.expiresAt, now: now})
+			}
+			if err != nil {
+				return "", false, err
+			}
+		default:
+			return "", false, err
 		}
-		log.Printf("pending %s: indeterminate; not re-offered: %s", row.ID, why)
-		return
 	}
-	var st storedP
-	err = traceQuotes(tx, in.trace, &in.quotes)
-	if err == nil {
-		st, err = buildP(in)
+	if err := settle(tx, final{state: "indeterminate", next: next}, `id=:id`, sql.Named("id", id)); err != nil {
+		return "", false, err
 	}
-	if err != nil {
-		log.Printf("pending %s: indeterminate; not re-offered: %v", row.ID, err)
-		return
-	}
-	// kind free: past every cap, with no budget used (§5.4); the indeterminate row's next names it (ask.status, #349)
-	err = insertAsk(tx, askRow{id: id, task: row.Task, agent: row.Agent, trace: in.trace, key: key, kind: "free", nonce: in.nonce, st: st,
-		expiresAt: in.expiresAt, now: now})
-	if err == nil {
-		_, err = tx.Exec(`UPDATE pending SET next=? WHERE id=?`, id, row.ID)
-	}
-	if err == nil {
-		err = tx.Commit()
-	}
-	if err != nil {
-		log.Printf("pending %s: re-offer: %v", row.ID, err)
-		return
-	}
-	log.Printf("pending %s: indeterminate; re-offered as %s (agentbox approve %s)", row.ID, id, id)
-	s.notify(id, "agentbox: ask from "+row.Agent, p.Name+" "+row.ID+" is indeterminate; re-offered: agentbox approve "+id)
+	return next, true, tx.Commit()
 }
 
 // pendingDeny is pending.deny{id} (§5.3 Admin ops without an approver signature): an admin's denial of an open ask,

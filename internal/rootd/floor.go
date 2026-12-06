@@ -868,7 +868,7 @@ func gitEnd(p pendingP, rep map[string]any) effectOut {
 }
 
 // Reconcile looks for the effect through agentbox-git, twice, reconcileGap apart. Found: RESULT executed. Not found:
-// indeterminate, and for gh.* a new pending P with a fresh nonce and the same marker. A look GitHub refuses for good
+// indeterminate, which re-offers a gh.* write: a new pending P with a fresh nonce and the same marker (toIndeterminate). A look GitHub refuses for good
 // (the repo or the item is gone, the token is refused) found nothing; one that can't reach GitHub, or is rate limited,
 // is tried again later (F3.16).
 func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
@@ -902,15 +902,7 @@ func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
 			return s.result(id, p, "executed", ops.Denial{}, out, "")
 		}
 	}
-	r := s.result(id, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the effect was not found on the remote")
-	switch {
-	case !strings.HasPrefix(p.Name, "gh.") || r["state"] != "indeterminate":
-	case p.op == nil:
-		log.Printf("pending %s: indeterminate; an earlier release's row has no P, so it is not re-offered", id)
-	default:
-		s.reoffer(row, p)
-	}
-	return r
+	return s.result(id, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the effect was not found on the remote")
 }
 
 // repoCreate is repo.create's executor (Safe, §5.3): agentbox-git makes the task's agent a local bare repo. The agent

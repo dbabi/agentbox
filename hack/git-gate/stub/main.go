@@ -5,7 +5,8 @@
 // behind Basic auth with -token; api.github.com is the REST subset agentbox-git uses, behind Bearer -token. /_gate/
 // is the gate's own control: the state, a comment POST held after it is stored (so the gate can kill rootd between
 // the POST and its RESULT), a read of issue 7 held (so the gate can see the reader tainted first), a forced 422 for the
-// next pull request, and every REST path asked. Test fixture: never shipped.
+// next pull request, a 502 for the next comment POST with nothing stored (an outcome agentbox-git can't know, which
+// rootd reconciles and doesn't find, hack/pending-gate.sh), and every REST path asked. Test fixture: never shipped.
 package main
 
 import (
@@ -65,6 +66,7 @@ type stub struct {
 	held                       chan struct{} // closed by /_gate/release
 	heldNow                    bool
 	fail422                    string // the body of a forced 422 for the next pull request
+	fail502                    bool   // the next comment POST gets 502, with nothing stored
 	nextID                     int64
 }
 
@@ -368,6 +370,12 @@ func (s *stub) comment(w http.ResponseWriter, r *http.Request, name, n string) {
 	}
 	s.mu.Lock()
 	s.posts++
+	if s.fail502 {
+		s.fail502 = false
+		s.mu.Unlock()
+		reply(w, 502, map[string]string{"message": "Server Error"})
+		return
+	}
 	s.nextID++
 	num, _ := strconv.ParseInt(n, 10, 64)
 	it := item{ID: s.nextID, Issue: num, URL: fmt.Sprintf("https://github.com/%s/issues/%s#issuecomment-%d", name, n, s.nextID), Body: in.Body,
@@ -419,6 +427,9 @@ func (s *stub) control(w http.ResponseWriter, r *http.Request) {
 			close(s.held)
 			s.held = nil
 		}
+		reply(w, 200, map[string]bool{"ok": true})
+	case "/_gate/fail502":
+		s.fail502 = true
 		reply(w, 200, map[string]bool{"ok": true})
 	case "/_gate/fail422":
 		b, _ := base64.StdEncoding.DecodeString(r.URL.Query().Get("b64"))

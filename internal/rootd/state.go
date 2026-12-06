@@ -222,6 +222,7 @@ func (s *server) approve(id, h, signer, sig string) reply {
 	if err := tx.Commit(); err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
+	s.crash("pending.approved") // approved, before the runner: recovery's sweep runs it
 	log.Printf("pending %s: approved by %s", id, signer)
 	s.executeLater(id)
 	return reply{"ok": true, "state": "approved"}
@@ -333,6 +334,7 @@ func (s *server) execute(id string) reply {
 	if rep != nil {
 		return rep
 	}
+	s.crash("pending.claimed") // executing with no INTENT: recovery refuses it BUSY
 	ex := s.executor(p.Name)
 	if ex == nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "no executor runs "+p.Name+" in this release")
@@ -382,8 +384,10 @@ func (s *server) execute(id string) reply {
 		}
 		return s.refusal(id, floor(ops.AuditUnavailable, "", p.Name), "INTENT not ACKed: "+err.Error())
 	}
+	s.crash("pending.intent") // an INTENT and no effect: recovery finds nothing, and the row ends indeterminate
 	// the effect, once; an outcome not known is reconciled, now and after any restart, and never run again
 	out := ex.Effect(s, id, p, row.Bound)
+	s.crash("pending.effect") // the effect ran, with no RESULT: recovery's reconcile finds it
 	if out.unknown {
 		return s.inspect(id)
 	}
@@ -453,8 +457,8 @@ func whatOf(rep map[string]any, def string) string {
 	return def
 }
 
-// result writes RESULT and the row's final state. A RESULT auditd didn't ACK leaves the row executing: reconcile
-// writes it after the next restart. A run row whose effect nothing found ends failed EFFECT_FAILED: no human approved
+// result writes RESULT and the row's final state, an indeterminate one with its re-offer (toIndeterminate). A RESULT
+// auditd didn't ACK leaves the row executing: the sweep's reconcile writes it. A run row whose effect nothing found ends failed EFFECT_FAILED: no human approved
 // it, so no human resolves it, and the task may send the op again (#351).
 func (s *server) result(id string, p pendingP, status string, d ops.Denial, out map[string]any, detail string) reply {
 	var kind string
@@ -479,10 +483,17 @@ func (s *server) result(id string, p pendingP, status string, d ops.Denial, out 
 	}
 	s.keep(id, reason, out)
 	if err := s.audit(rec); err != nil {
-		log.Printf("pending %s: the effect ended %s, but RESULT was not ACKed: %v; reconcile writes it at the next start", id, status, err)
+		log.Printf("pending %s: the effect ended %s, but RESULT was not ACKed: %v; the sweep writes it", id, status, err)
 		return reply{"ok": false, "id": id, "state": "executing", "error": "the effect ended " + status + ", but auditd did not ACK its RESULT"}
 	}
-	s.finish(id, status, reason, out)
+	if v, _ := s.inflight.Load(id); v == reconciling {
+		s.crash("pending.verdict") // after a reconcile's verdict and its RESULT, before the transaction that moves the row
+	}
+	if status == "indeterminate" {
+		s.toIndeterminate(id, p)
+	} else {
+		s.finish(id, status, reason, out)
+	}
 	log.Printf("pending %s: %s %s %s", id, p.Name, status, reason)
 	if status == "executed" {
 		return reply{"ok": true, "id": id, "state": status, "result": out}
