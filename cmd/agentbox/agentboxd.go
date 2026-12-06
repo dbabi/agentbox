@@ -72,7 +72,7 @@ func cmdAgentboxd(args []string) error {
 	send := func(rec map[string]any) error { return audit.Send(auditAgentboxdSock, rec) }
 	deny := &audit.Coalescer{Send: send} // Cedar's DENY records (§9): DENY_FLOOD{by: cedar} at each task's revoke
 	go deny.Run(context.Background())
-	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, 60*time.Second) },
+	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, forwardWait(req)) },
 		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) }, CLIs: []string{"claude", "codex"},
 		Taint: send, LoadPolicy: load, Deny: deny.Deny, Revoked: deny.Flush,
 		// Cedar's context (§5.2): each request's taint view from auditd and spend left from rootd, 2 s per hop
@@ -100,6 +100,24 @@ func cmdAgentboxd(args []string) error {
 	}
 	sdNotify("READY=1")
 	return s.ServeControl(ctl)
+}
+
+// forwardWait is how long agentboxd waits for rootd's reply to a request it forwards: a task op's opWait, and 60 s for
+// anything else.
+func forwardWait(req map[string]any) time.Duration {
+	if name, _ := req["name"].(string); req["op"] == "task.op" {
+		return opWait(name)
+	}
+	return 60 * time.Second
+}
+
+// opWait is how long a task op of name may take to answer: 20 min for a repo.push, which a standing push policy lets
+// run before rootd replies (§5.3), and 60 s for any other.
+func opWait(name string) time.Duration {
+	if name == "repo.push" {
+		return 20 * time.Minute
+	}
+	return 60 * time.Second
 }
 
 // rebindLive is a service's last start step (§2.1): it asks rootd for its live tasks (task.list_live) and registers
@@ -208,7 +226,11 @@ func cmdGate(args []string) error {
 		defer c.Close()
 		br := bufio.NewReader(c)
 		for _, r := range fs.Args() {
-			c.SetDeadline(time.Now().Add(60 * time.Second))
+			var m struct {
+				Method string `json:"method"`
+			}
+			json.Unmarshal([]byte(r), &m)
+			c.SetDeadline(time.Now().Add(opWait(m.Method) + 10*time.Second)) // past agentboxd's own wait, so its reply comes first
 			if _, err := c.Write([]byte(strings.TrimSpace(r) + "\n")); err != nil {
 				return err
 			}

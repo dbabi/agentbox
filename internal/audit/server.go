@@ -995,24 +995,28 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 // class check.
 var recordKeys = map[string]map[string]bool{
 	"INTENT": keySet("type", "opId", "name", "origin", "signer", "agent", "workspace", "task", "chain", "args", "taintEpochs",
-		"ts", "h", "bound", "sig", "batch", "batchH"),
+		"ts", "h", "bound", "sig", "batch", "batchH", "policyId"),
 	"RESULT": keySet("type", "opId", "name", "status", "errorCode", "outputs", "detail", "changed", "batch", "batchH"),
 }
 
 // signedKeys checks the keys a pending op's INTENT and RESULT add (§9 Records) and their pairing: h and bound come
 // together, from the row; a sig needs h and a signer; batch and batchH come together, and a member's INTENT also
-// carries its own h. They belong to a pending op's records only, which rootd alone logs.
+// carries its own h; a policyId, the standing push policy a run row's push ran under, is a pending id with h and a
+// signer, the policy's, and no sig (#303). They belong to a pending op's records only, which rootd alone logs.
 func signedKeys(r *request, v any) error {
 	rec, _ := v.(map[string]any)
 	has := func(k string) bool { _, ok := rec[k]; return ok }
-	if !has("h") && !has("bound") && !has("sig") && !has("batch") && !has("batchH") {
+	if !has("h") && !has("bound") && !has("sig") && !has("batch") && !has("batchH") && !has("policyId") {
 		return nil
 	}
 	h, _ := rec["h"].(string)
 	bh, _ := rec["batchH"].(string)
+	pid, _ := rec["policyId"].(string)
 	switch {
 	case !strings.HasPrefix(r.OpID, ids.Pending+"_"):
-		return errors.New("h, bound, sig, batch and batchH belong to a pending op's records")
+		return errors.New("h, bound, sig, batch, batchH and policyId belong to a pending op's records")
+	case has("policyId") && (!ids.Is(ids.Pending, pid) || !has("h") || r.Signer == "" || has("sig")):
+		return errors.New("a policyId is a pending id, with h and a signer and no sig")
 	case has("h") != has("bound"):
 		return errors.New("h and bound come together")
 	case has("sig") && (!has("h") || r.Signer == ""):

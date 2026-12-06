@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -45,9 +46,10 @@ func (s *server) taskOp(r request) reply {
 }
 
 // floorOp is the floor, in its order (§5.2): the live row, the op, its args, the quota fence, the vendor host, an
-// executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read and
-// the outcome. ask.quote, ask.batch and ask.status leave for their handlers after the args. Nothing before the outcome
-// makes a P, an INTENT or a lookup the order puts later.
+// executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read, the
+// standing push policy and the outcome; a push that runs reads GitHub first (§5.3). ask.quote, ask.batch and ask.status
+// leave for their handlers after the args. Nothing before the outcome makes a P, an INTENT or a lookup the order puts
+// later.
 func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
 	if ended != nil {
@@ -123,7 +125,7 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
 			}
 			tainted, epochs = true, map[string]int64{} // a read still runs, as a tainted task's
 		}
-		v, why, d := floorOutcome(o, row, tainted, b, cedar, false) // no push policy covers a push until #303
+		v, why, d := floorOutcome(o, row, tainted, b, cedar, s.pushView(c, o, b, tainted))
 		switch v {
 		case verdictDeny:
 			return deny(d, "floor.outcome")
@@ -140,8 +142,21 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
 				return effectOf(o.Name, out, err)
 			})
 		} else {
-			// its own id: the binder's stays for an ask a second try may make, whose gh.* marker names it
-			rep, moved = s.runEffect(o, row, ids.New(ids.Pending), b, epochs, ex, digest)
+			rb, ask := b, ""
+			if o.Sig == ops.SigPolicy {
+				// a push a standing policy lets run: GitHub's own answer first, and the policy again in its run row's
+				// transaction (§5.3)
+				if rb, ask, rep = s.pushRead(o, b); rep != nil {
+					return rep
+				}
+			}
+			if ask == "" {
+				// its own id: the binder's stays for an ask a second try may make, whose gh.* marker names it
+				rep, moved, ask = s.runEffect(o, row, ids.New(ids.Pending), rb, epochs, ex, digest)
+			}
+			if ask != "" {
+				return s.submit(o, row, c.id, rb, tainted, epochs, ask, digest)
+			}
 		}
 		if !moved {
 			return rep
@@ -209,33 +224,39 @@ func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep r
 // effect of the stored P, RESULT and the row's final state. moved reports an INTENT auditd NACKed because an epoch
 // moved: the row ends refused STALE:taint_moved, nothing ran, and the floor decides again. A run row is never an ask:
 // no budget, cap or match key counts it. policy is the digest of the set that decided Cedar's Run, which P binds (#348).
-func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64, ex executor, policy string) (rep reply, moved bool) {
+// A repo.push's row and INTENT name the standing policy that lets it run, its signer and policy id, and no sig; with
+// none that covers it in the row's transaction, there is no row, and ask is why the push asks instead (§5.3).
+func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64, ex executor, policy string) (rep reply, moved bool, ask string) {
 	s.inflight.Store(id, true) // from before the row exists, so no sweep inspects it while this runs it (#528)
 	defer s.inflight.Delete(id)
-	p, st, rep := s.runRow(o, row, id, b, epochs, policy)
-	if rep != nil {
-		return rep, false
+	p, st, by, ask, rep := s.runRow(o, row, id, b, epochs, policy)
+	if rep != nil || ask != "" {
+		return rep, false, ask
 	}
 	logged := ops.Classify(o.Args, p.args)
 	if s.cfg.RawAudit {
 		logged = p.args // AGENTBOX_TEST_AUDIT_RAW: a producer that forgot its classes; the sink must NACK it
 	}
-	err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "gate", "args": logged, "h": st.h,
-		"bound": json.RawMessage(st.bound), "agent": p.Agent, "task": p.Task, "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()})
+	intent := map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "gate", "args": logged, "h": st.h,
+		"bound": json.RawMessage(st.bound), "agent": p.Agent, "task": p.Task, "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()}
+	if by.signer != "" {
+		intent["signer"], intent["policyId"] = by.signer, by.policyID
+	}
+	err := s.audit(intent)
 	var nack *auditNACK
 	switch {
 	case errors.As(err, &nack) && nack.code == audit.CodeStale:
 		s.refusal(id, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: o.Name, By: "floor"}), "INTENT NACKed: an epoch moved since the taint read")
-		return nil, true
+		return nil, true, ""
 	case errors.As(err, &nack) && nack.code == audit.CodeBadRecord:
 		s.refusal(id, floor(ops.EffectFailed, "", o.Name), "INTENT NACKed: "+err.Error())
-		return deny(floor(ops.EffectFailed, "", o.Name), "audit.bad_record"), false // a rootd bug: a human must look
+		return deny(floor(ops.EffectFailed, "", o.Name), "audit.bad_record"), false, "" // a rootd bug: a human must look
 	case errors.As(err, &nack):
 		s.refusal(id, floor(ops.AuditUnavailable, "", o.Name), "INTENT not ACKed: "+err.Error())
-		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_ack"), false
+		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_ack"), false, ""
 	case err != nil:
 		s.intentLost(id, o.Name, err) // the ACK may be lost: auditd may hold the INTENT
-		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_ack"), false
+		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_ack"), false, ""
 	}
 	out := ex.Effect(s, id, p, json.RawMessage(st.bound))
 	if out.unknown { // reconciled now and after any restart, never run again
@@ -245,13 +266,13 @@ func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs m
 			if res, _ := r["result"].(map[string]any); res != nil {
 				rep["result"] = res
 			}
-			return rep, false
+			return rep, false, ""
 		}
 		code, what, _ := strings.Cut(str(r, "reason"), ":")
 		if c, ok := ops.LookupCode(code); ok && r["state"] != "executing" {
-			return deny(ops.Deny(c, what, ops.Slots{Op: o.Name, By: "floor"}), "floor.effect"), false
+			return deny(ops.Deny(c, what, ops.Slots{Op: o.Name, By: "floor"}), "floor.effect"), false, ""
 		}
-		return deny(floor(ops.EffectFailed, "", o.Name), "floor.effect"), false
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.effect"), false, ""
 	}
 	status := "executed"
 	if out.d.Code != "" {
@@ -260,28 +281,29 @@ func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs m
 	}
 	// the DENY record of a failure is the floor's, with the detail, from the reply (denyAudit)
 	if r := s.result(id, p, status, out.d, out.out, out.detail); r["state"] != status {
-		return deny(floor(ops.EffectFailed, "", o.Name), "audit.result_unacked"), false // the sweep writes RESULT (§5.2)
+		return deny(floor(ops.EffectFailed, "", o.Name), "audit.result_unacked"), false, "" // the sweep writes RESULT (§5.2)
 	}
 	if out.d.Code != "" {
-		return denyBecause(out.d, "floor.effect", out.detail), false
+		return denyBecause(out.d, "floor.effect", out.detail), false, ""
 	}
 	rep = reply{"ok": true, "opId": id}
 	if out.out != nil {
 		rep["result"] = out.out
 	}
-	return rep, false
+	return rep, false, ""
 }
 
 // runRow stores a run row (§5.2): P bound as b with the epochs the floor read, kind run, in state executing, with no
 // match key. The task is still live in the row's transaction, and P's quote counters come from the same reads. It
 // returns P as the one loader reads the stored row, so the effect gets the stored P, as an approved row's does. P binds
-// policy, the digest of the set that decided Cedar's Run, as an ask's does.
-func (s *server) runRow(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64, policy string) (pendingP, storedP, reply) {
+// policy, the digest of the set that decided Cedar's Run, as an ask's does. A repo.push's standing policy is read again
+// in the same transaction: the row names the one that covers it (by), and with none ask says why, and no row is made.
+func (s *server) runRow(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64, policy string) (pendingP, storedP, runner, string, reply) {
 	now := s.clock().UnixMilli()
 	in := pInputs{op: o, args: b.args, bound: b.bound, agent: row.agent, task: row.task, trace: row.trace, chain: row.chain, epochs: epochs, policy: policy}
-	fail := func(c ops.Code, rule string, err error) (pendingP, storedP, reply) {
+	fail := func(c ops.Code, rule string, err error) (pendingP, storedP, runner, string, reply) {
 		log.Printf("%s task %s: no run row: %v", o.Name, row.task, err)
-		return pendingP{}, storedP{}, deny(floor(c, "", o.Name), rule)
+		return pendingP{}, storedP{}, runner{}, "", deny(floor(c, "", o.Name), rule)
 	}
 	if err := s.fill(&in, now); errors.Is(err, errNoHead) {
 		return fail(ops.AuditUnavailable, "audit.no_head", err)
@@ -300,12 +322,27 @@ func (s *server) runRow(o ops.Op, row taskRow, id string, b binding, epochs map[
 	if err := traceQuotes(tx, row.trace, &in.quotes); err != nil {
 		return fail(ops.EffectFailed, "floor.db", err)
 	}
+	var by runner
+	var signer, policyID any // the policy's, for a push it lets run; NULL for every other run row
+	if o.Sig == ops.SigPolicy {
+		// an off, a removed signer or a changed remote since the floor's read leaves the push no policy here
+		pol, why, err := covers(tx, row.agent, b.bound)
+		switch {
+		case err != nil:
+			return fail(ops.EffectFailed, "floor.db", err)
+		case why != "":
+			log.Printf("%s task %s: its standing push policy no longer covers it (%s): it asks", o.Name, row.task, why)
+			return pendingP{}, storedP{}, runner{}, why, nil
+		}
+		by, signer, policyID = pol, pol.signer, pol.policyID
+	}
 	st, err := buildP(in)
 	if err != nil {
 		return fail(ops.EffectFailed, "floor.p", err)
 	}
-	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, plaintext)
-		VALUES(?,?,?,?,?,?,?,'executing','',?,?,'run',?)`, id, row.task, row.agent, st.op, st.bound, st.h, in.nonce, in.expiresAt, now, st.plaintext); err != nil {
+	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, plaintext, signer, policy_id)
+		VALUES(?,?,?,?,?,?,?,'executing','',?,?,'run',?,?,?)`, id, row.task, row.agent, st.op, st.bound, st.h, in.nonce, in.expiresAt, now, st.plaintext,
+		signer, policyID); err != nil {
 		return fail(ops.EffectFailed, "floor.db", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -316,7 +353,7 @@ func (s *server) runRow(o ops.Op, row taskRow, id string, b binding, epochs map[
 		s.refusal(id, floor(ops.EffectFailed, "", o.Name), "the stored P does not hold: "+err.Error())
 		return fail(ops.EffectFailed, "floor.p", err)
 	}
-	return p, st, nil
+	return p, st, by, "", nil
 }
 
 // taskRow is a task's live task_registry row (§4.2): the provenance of every op the task sends, read once per op.
@@ -363,19 +400,20 @@ type cedarOutcome struct {
 }
 
 // floorOutcome is the floor's decision for o, with no side effect (§5.2, §5.3). Read, Safe and Coordination ops run.
-// Every other op asks when the task is tainted, or when its signature rule asks: always, the push policy unless a
-// standing one covers the push (push), and every rule this release can't evaluate. The result is the stricter of that
-// and Cedar's. why is the ask's fine reason, for pending.ask_reason and humans only: tainted, always, no_push_policy, or
-// Cedar's cause. It never reads workspaceBound; row and b are the inputs the push policy and Cedar's later rules read.
-func floorOutcome(o ops.Op, row taskRow, tainted bool, b binding, cedar cedarOutcome, push bool) (v verdict, why string, d ops.Denial) {
+// Every other op asks when the task is tainted, or when its signature rule asks: always, the push policy unless push
+// says a standing one covers the push (pushView, which otherwise says why it asks; "" reads as no_push_policy), and
+// every rule this release can't evaluate. The result is the stricter of that and Cedar's. why is the ask's fine reason,
+// for pending.ask_reason and humans only: tainted, always, no_push_policy, remote_not_private, tainted_commits, or
+// Cedar's cause. It never reads workspaceBound; row and b are the inputs Cedar's later rules read.
+func floorOutcome(o ops.Op, row taskRow, tainted bool, b binding, cedar cedarOutcome, push string) (v verdict, why string, d ops.Denial) {
 	v = verdictRun
 	switch {
 	case o.Class == ops.Read || o.Class == ops.Safe || o.Class == ops.Coord:
 	case tainted:
 		v, why = verdictAsk, "tainted"
-	case o.Sig == ops.SigNone || o.Sig == ops.SigTainted || o.Sig == ops.SigPolicy && push:
+	case o.Sig == ops.SigNone || o.Sig == ops.SigTainted || o.Sig == ops.SigPolicy && push == pushCovered:
 	case o.Sig == ops.SigPolicy:
-		v, why = verdictAsk, "no_push_policy"
+		v, why = verdictAsk, cmp.Or(push, "no_push_policy")
 	default:
 		v, why = verdictAsk, "always"
 	}
@@ -481,7 +519,7 @@ type executor interface {
 var executors = map[string]executor{
 	"repo.push": gitOp{"repo.push"}, "gh.pr.create": gitOp{"gh.pr.create"}, "gh.pr.comment": gitOp{"gh.pr.comment"},
 	"gh.issue.comment": gitOp{"gh.issue.comment"}, "repo.merge": gitOp{"repo.merge"}, "repo.create": repoCreate{},
-	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, // human-started P (#24, #353)
+	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
 }
 
 func (s *server) executor(name string) executor {

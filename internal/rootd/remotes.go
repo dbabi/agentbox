@@ -20,7 +20,8 @@ import (
 // A pending row's kind is ask (counted against the task's ask budget), free (a re-offer or re-pend, which is not) or
 // run (an unsigned op's own row, #351); ask_reason is an ask's fine reason, for humans only; next names the row that
 // took a row's place. op is JCS(P) and never changes; plaintext holds the texts of P's hash-class values while the
-// row is open; human is the user who started a human-started P (#347).
+// row is open; human is the user who started a human-started P (#347). A run row of a repo.push names the standing
+// push policy that let it run: its signer, and the pnd_ id of the P that set it, in policy_id (#303).
 const gitSchema = `
 CREATE TABLE IF NOT EXISTS remotes(id TEXT PRIMARY KEY, project TEXT NOT NULL, owner TEXT NOT NULL, remote_url TEXT NOT NULL, gh_node_id TEXT NOT NULL,
                      visibility TEXT NOT NULL CHECK(visibility IN ('private','internal','public')), created_at INTEGER) STRICT;
@@ -31,7 +32,7 @@ CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agen
                      batch TEXT, batch_idx INTEGER, expires_at INTEGER NOT NULL, approved_at INTEGER, created_at INTEGER NOT NULL,
                      kind TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run')), ask_reason TEXT, next TEXT,
                      plaintext ` + pendingPlaintext + `, human TEXT, notified ` + pendingNotified + `,
-                     sig TEXT CHECK(sig IS NULL OR json_valid(sig)),
+                     sig TEXT CHECK(sig IS NULL OR json_valid(sig)), policy_id TEXT,
                      CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
 CREATE TABLE IF NOT EXISTS task_denials(task TEXT NOT NULL, id TEXT NOT NULL, code TEXT NOT NULL, what TEXT NOT NULL, op TEXT NOT NULL,
                      by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(task, id)) STRICT;
@@ -68,6 +69,7 @@ type remoteRow struct {
 	URL        string `json:"remote_url"`
 	NodeID     string `json:"gh_node_id"`
 	Visibility string `json:"visibility"`
+	Policy     string `json:"push_policy,omitempty"` // remote.list: allow, lapsed or off (policyStates)
 }
 
 // remote is the remotes row id that owner owns. Another agent's row and a missing one are one miss (§5.2).
@@ -95,7 +97,8 @@ func (s *server) gitOK(req map[string]any, timeout time.Duration) (map[string]an
 
 // remoteSet is the admin op remote.set{id, agent, project, url} (Appendix E remotes): GitHub REST gives the repo's
 // node id and visibility, the agent's local repo project is made if missing, and the row is written (or replaced)
-// between INTENT and RESULT.
+// between INTENT and RESULT. A standing push policy names the repo a human signed it for: a new URL or node id deletes
+// it in the row's transaction (§5.3).
 func (s *server) remoteSet(r request) reply {
 	o, _ := ops.Lookup("remote.set")
 	args, aerr := o.ValidateArgs(r.Args)
@@ -144,16 +147,7 @@ func (s *server) remoteSet(r request) reply {
 	if _, cerr := s.gitOK(map[string]any{"call": "repo.create", "agent": agent, "project": project}, time.Minute); cerr != nil {
 		err = cerr
 	} else {
-		// only the owner's row is replaced: another agent's remote.set may have taken the id since the check above (F2.39)
-		var ins sql.Result
-		ins, err = s.db.Exec(`INSERT INTO remotes(id, project, owner, remote_url, gh_node_id, visibility, created_at) VALUES(?,?,?,?,?,?,?)
-			ON CONFLICT(id) DO UPDATE SET project=excluded.project, remote_url=excluded.remote_url, gh_node_id=excluded.gh_node_id,
-			visibility=excluded.visibility WHERE remotes.owner=excluded.owner`, id, project, agent, url, node, vis, time.Now().UnixMilli())
-		if err == nil {
-			if n, _ := ins.RowsAffected(); n == 0 {
-				err = errors.New("remote id " + id + " belongs to another agent; pick another id")
-			}
-		}
+		err = s.setRemote(remoteRow{ID: id, Project: project, Owner: agent, URL: url, NodeID: node, Visibility: vis})
 	}
 	res := map[string]any{"type": "RESULT", "opId": opID, "status": "executed", "outputs": map[string]any{"nodeId": node, "visibility": vis}}
 	if err != nil {
@@ -166,10 +160,40 @@ func (s *server) remoteSet(r request) reply {
 		return reply{"ok": false, "error": "remote.set: " + err.Error()}
 	}
 	log.Printf("remote.set %s: agent %s, project %s, %s (%s)", id, agent, project, url, vis)
-	return reply{"ok": true, "remote": remoteRow{id, project, agent, url, node, vis}}
+	return reply{"ok": true, "remote": remoteRow{ID: id, Project: project, Owner: agent, URL: url, NodeID: node, Visibility: vis}}
 }
 
-// remoteList is `agentbox remote list` (admin): every row, or one agent's.
+// setRemote writes remote.set's row in one transaction: only the owner's row is replaced, since another agent's
+// remote.set may have taken the id since its check (F2.39), and a push policy for another URL or node id goes.
+func (s *server) setRemote(r remoteRow) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ins, err := tx.Exec(`INSERT INTO remotes(id, project, owner, remote_url, gh_node_id, visibility, created_at) VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET project=excluded.project, remote_url=excluded.remote_url, gh_node_id=excluded.gh_node_id,
+		visibility=excluded.visibility WHERE remotes.owner=excluded.owner`, r.ID, r.Project, r.Owner, r.URL, r.NodeID, r.Visibility, time.Now().UnixMilli())
+	if err != nil {
+		return err
+	}
+	if n, _ := ins.RowsAffected(); n == 0 {
+		return errors.New("remote id " + r.ID + " belongs to another agent; pick another id")
+	}
+	del, err := tx.Exec(`DELETE FROM push_policies WHERE remote=? AND (remote_url<>? OR gh_node_id<>?)`, r.ID, r.URL, r.NodeID)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if n, _ := del.RowsAffected(); n > 0 {
+		log.Printf("remote.set %s: its standing push policy was for another repo, and is off", r.ID)
+	}
+	return nil
+}
+
+// remoteList is `agentbox remote list` (admin): every row, or one agent's, each with its push policy's state.
 func (s *server) remoteList(agent string) reply {
 	rows, err := s.db.Query(`SELECT id, project, owner, remote_url, gh_node_id, visibility FROM remotes WHERE ?='' OR owner=? ORDER BY owner, id`, agent, agent)
 	if err != nil {
@@ -183,6 +207,13 @@ func (s *server) remoteList(agent string) reply {
 			return reply{"ok": false, "error": err.Error()}
 		}
 		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return reply{"ok": false, "error": err.Error()}
+	}
+	rows.Close() // rootd.db has one connection, which policyStates reads on
+	if err := s.policyStates(out); err != nil {
+		return reply{"ok": false, "error": err.Error()}
 	}
 	return reply{"ok": true, "remotes": out}
 }

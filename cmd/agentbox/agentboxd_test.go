@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"agentbox/internal/ops"
 )
@@ -106,5 +107,27 @@ func TestGateRegisterGone(t *testing.T) {
 		if err := cmdGate(args); err == nil || err.Error() != `gate: unknown subcommand "`+args[0]+`"` {
 			t.Errorf("gate %s: %v", args[0], err)
 		}
+	}
+}
+
+// #303: agentboxd waits 20 min for rootd's reply to a forwarded repo.push, which a standing push policy lets run before
+// rootd replies, and 60 s for anything else; gate call waits for each request's op as long, and 10 s more.
+func TestForwardWait(t *testing.T) {
+	for _, c := range []struct {
+		req  map[string]any
+		want time.Duration
+	}{
+		{map[string]any{"op": "task.op", "name": "repo.push"}, 20 * time.Minute},
+		{map[string]any{"op": "task.op", "name": "gh.pr.create"}, time.Minute},
+		{map[string]any{"op": "task.op", "name": "repo.create"}, time.Minute},
+		{map[string]any{"op": "task.start", "name": "repo.push"}, time.Minute},
+		{map[string]any{"op": "budget.left"}, time.Minute},
+	} {
+		if got := forwardWait(c.req); got != c.want {
+			t.Errorf("%v: %v, want %v", c.req, got, c.want)
+		}
+	}
+	if opWait("repo.push") != 20*time.Minute || opWait("gh.pr.create") != time.Minute || opWait("") != time.Minute {
+		t.Error("opWait")
 	}
 }

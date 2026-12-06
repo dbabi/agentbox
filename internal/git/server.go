@@ -155,6 +155,7 @@ type ctlReq struct {
 	Number  int64           `json:"number"` // gh.read: the issue or pull request
 	NodeID  string          `json:"nodeId"` // gh.read: the remotes row's node id
 	N       int             `json:"n"`      // agent.retire: the removed agent's N
+	Reach   bool            `json:"reach"`  // repo.check: also reachesTainted for oid (§5.3)
 }
 
 func ok(kv ...any) map[string]any {
@@ -243,7 +244,8 @@ func (s *Server) Control(line []byte) map[string]any {
 	return bad(errors.New("unknown call"))
 }
 
-// check answers repo.check: whether agent's repo exists, whether a branch contains oid, and ref's tip.
+// check answers repo.check: whether agent's repo exists, whether a branch contains oid, and ref's tip. With reach, it
+// also answers reachesTainted for oid.
 func (s *Server) check(r ctlReq) map[string]any {
 	if !Exists(s.Root, r.Agent, r.Project) {
 		return ok("exists", false)
@@ -257,6 +259,9 @@ func (s *Server) check(r ctlReq) map[string]any {
 		}
 		out["contains"] = c
 	}
+	if r.Reach {
+		out["reachesTainted"] = s.reachesTainted(r.Agent, r.Project, r.OID)
+	}
 	if r.Ref != "" {
 		tip, err := Tip(repo, r.Ref)
 		if err != nil {
@@ -265,6 +270,31 @@ func (s *Server) check(r ctlReq) map[string]any {
 		out["tip"] = tip
 	}
 	return out
+}
+
+// reachesTainted is repo.check's reach (§5.3): whether a commit of oid that main doesn't reach is one a tainted push
+// brought into agent's repo project, which tainted_commits records. A commit a human merged into main is the human's to
+// have reviewed. Any error counts as true, so a push this can't check asks.
+func (s *Server) reachesTainted(agent, project, oid string) bool {
+	repo := Repo(s.Root, agent, project)
+	main, err := Tip(repo, "refs/heads/main")
+	var in []string
+	if err == nil {
+		if !ValidOID(oid) {
+			err = errors.New("no oid")
+		} else {
+			in, err = Between(repo, oid, main)
+		}
+	}
+	t := true
+	if err == nil {
+		t, err = anyTaintedCommit(s.store, RepoName(agent, project), in)
+	}
+	if err != nil {
+		log.Printf("repo.check reach %s/%s %s: %v: counted as tainted", agent, project, oid, err)
+		return true
+	}
+	return t
 }
 
 // RetiredName is where agent.retire moves agent n's repos, under the root: .retired/<agent>#<n>, a name no agent can

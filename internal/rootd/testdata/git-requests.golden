@@ -1,0 +1,16 @@
+repo.push {"agent":"claude","call":"repo.check","oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","project":"app","ref":""}
+repo.push {"call":"remote.lookup","url":"https://github.com/acme/app"}
+repo.push {"agent":"claude","call":"repo.check","oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","project":"app"}
+repo.push {"agent":"claude","args":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"refs/heads/agent/claude/x","remote":"origin"},"bound":{"remote":"origin","remoteUrl":"https://github.com/acme/app","ghNodeId":"R_1","visibility":"private","project":"app","oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"refs/heads/agent/claude/x"},"call":"exec","id":"pnd_1","name":"repo.push","task":"task_2"}
+gh.pr.create {"agent":"claude","call":"repo.check","oid":"","project":"app","ref":"refs/heads/agent/claude/x"}
+gh.pr.create {"call":"remote.lookup","url":"https://github.com/acme/app"}
+gh.pr.create {"agent":"claude","call":"remote.ref","project":"app","ref":"refs/heads/agent/claude/x","url":"https://github.com/acme/app"}
+gh.pr.create {"agent":"claude","args":{"base":"main","body":"A body.\n<!-- agentbox-op:pnd_3 -->","head":"refs/heads/agent/claude/x","remote":"origin","title":"A title"},"bound":{"remote":"origin","remoteUrl":"https://github.com/acme/app","ghNodeId":"R_1","visibility":"private","project":"app","oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"refs/heads/agent/claude/x","base":"main","marker":"pnd_3","bodySha256":"e5a937f0a577336946f8b23e8068ae8f495046fdaaed959125d23261406cfd62"},"call":"exec","id":"pnd_3","name":"gh.pr.create","task":"task_4"}
+gh.pr.comment {"call":"remote.lookup","url":"https://github.com/acme/app"}
+gh.pr.comment {"agent":"claude","args":{"body":"A comment.\n<!-- agentbox-op:pnd_5 -->","number":7,"remote":"origin"},"bound":{"remote":"origin","remoteUrl":"https://github.com/acme/app","ghNodeId":"R_1","visibility":"private","project":"app","number":7,"marker":"pnd_5","bodySha256":"9b213fd8dca4ad68e6a76fddaae31c8e2933a6e4e303ba1ac7b98651254701c9"},"call":"exec","id":"pnd_5","name":"gh.pr.comment","task":"task_6"}
+gh.issue.comment {"call":"remote.lookup","url":"https://github.com/acme/app"}
+gh.issue.comment {"agent":"claude","args":{"body":"An issue comment.\n<!-- agentbox-op:pnd_7 -->","number":8,"remote":"origin"},"bound":{"remote":"origin","remoteUrl":"https://github.com/acme/app","ghNodeId":"R_1","visibility":"private","project":"app","number":8,"marker":"pnd_7","bodySha256":"f3718f3f2feb67261d5488e04d3102882b0e4156a3cc9e7591dc3ff794f91dac"},"call":"exec","id":"pnd_7","name":"gh.issue.comment","task":"task_8"}
+repo.merge {"agent":"claude","call":"repo.check","project":"app"}
+repo.merge {"agent":"claude","call":"repo.check","oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","project":"app","ref":"refs/heads/main"}
+repo.merge {"agent":"claude","call":"repo.check","project":"app","ref":"refs/heads/main"}
+repo.merge {"agent":"claude","args":{"dstOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","p":"app","srcOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"bound":{"project":"app","srcOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","dstOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"call":"exec","id":"pnd_9","name":"repo.merge","task":"task_10"}

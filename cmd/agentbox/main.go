@@ -76,6 +76,7 @@ const usage = `usage:
   agentbox git-hook pre-receive   (the local repos' pre-receive hook)
   agentbox git-credential get   (agentbox-git's credential helper)
   agentbox remote set --id ID --agent A --project P --url https://github.com/O/R | list [--agent A]   (admin: remote.set)
+  agentbox remote push-policy --id ID --policy allow|off   (admin: push.policy.set; allow waits for an approver's signature)
   agentbox policy check [--file F]   (admin: the Cedar set in force and custom.cedar's problems; --file: F's, here, no daemon)
   agentbox policy set --file F   (admin: policy.set, F becomes custom.cedar, forbids only; --file /dev/null: Appendix D alone)
   agentbox pending list | get --id ID [--json] | approve --id ID < SIG | deny --id ID   (admin: the asks waiting for a human; SIG is an approver's ssh-keygen -Y sign over H)

@@ -185,6 +185,64 @@ func TestRepoCheckProjects(t *testing.T) {
 	}
 }
 
+// #303: repo.check reach answers whether a commit of oid that main doesn't reach is one a tainted push brought in, on
+// real repos and pushes: a clean push's commit doesn't, a tainted push's does, and so does a clean child of it. Once a
+// human's merge puts the tainted commit on main, neither does. A missing commit, a bad OID and a store that can't be
+// read count as true, and a check without reach answers no reachesTainted.
+func TestRepoCheckReach(t *testing.T) {
+	b := newHTTPBox(t)
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	w := work(t, "a.txt", "a\n")
+	push := func(ref string) {
+		t.Helper()
+		if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:"+ref); err != nil {
+			t.Fatalf("push %s: %v\n%s", ref, err, out)
+		}
+	}
+	clean := gitIn(t, w, "rev-parse", "HEAD")
+	push("refs/heads/agent/claude/clean")
+	b.taintedPush = true
+	tainted := commit(t, w, "b.txt", "b\n")
+	push("refs/heads/agent/claude/t")
+	b.taintedPush = false
+	child := commit(t, w, "c.txt", "c\n")
+	push("refs/heads/agent/claude/c")
+	reach := func(oid string) any {
+		t.Helper()
+		r := execLine(b.s, map[string]any{"call": "repo.check", "agent": "claude", "project": "app", "oid": oid, "reach": true})
+		if r["ok"] != true || r["exists"] != true {
+			t.Fatalf("%s: %v", oid, r)
+		}
+		return r["reachesTainted"]
+	}
+	for _, c := range []struct {
+		name, oid string
+		want      bool
+	}{{"the clean commit", clean, false}, {"the tainted commit", tainted, true}, {"its clean child", child, true},
+		{"a missing commit", strings.Repeat("e", 40), true}, {"no OID", "HEAD", true}} {
+		if got := reach(c.oid); got != c.want {
+			t.Errorf("%s: reachesTainted %v, want %v", c.name, got, c.want)
+		}
+	}
+	if err := MoveRef(Repo(b.s.Root, "claude", "app"), "refs/heads/main", tainted, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, oid := range []string{tainted, child, clean} {
+		if got := reach(oid); got != false {
+			t.Errorf("%s with main at the tainted commit: reachesTainted %v", oid, got)
+		}
+	}
+	if r := execLine(b.s, map[string]any{"call": "repo.check", "agent": "claude", "project": "app", "oid": child}); r["ok"] != true || r["reachesTainted"] != nil {
+		t.Errorf("no reach: %v", r)
+	}
+	MoveRef(Repo(b.s.Root, "claude", "app"), "refs/heads/main", clean, tainted)
+	b.s.store.Exec(`ALTER TABLE tainted_commits RENAME TO gone`)
+	defer b.s.store.Exec(`ALTER TABLE gone RENAME TO tainted_commits`)
+	if got := reach(child); got != true {
+		t.Errorf("an unreadable store: reachesTainted %v", got)
+	}
+}
+
 var httpClient = &http.Client{Timeout: 10 * time.Second}
 
 type resp struct {
