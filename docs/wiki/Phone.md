@@ -1,9 +1,9 @@
 # Phone
 
 **Status:** Built in part (milestone 6). `agentbox phone setup`, `agentbox phone status` and the checks behind them are built.
-So are rootd's side of passkey registration, the laptop's confirmation and passkey revocation.
+So are rootd's side of passkey registration, the laptop's confirmation, passkey revocation and phone approvals.
 They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI and a software passkey, not on a real tailnet or phone.
-The approval page and phone approvals are not built yet, so today the phone gets the box's alerts only, and no phone can register a passkey.
+The approval page is not built yet, so today the phone gets the box's alerts only: no phone can register a passkey or approve anything.
 
 The phone reaches the box over [Tailscale](https://tailscale.com), a private network of your own devices.
 The phone path is off until you run `agentbox phone setup`.
@@ -139,8 +139,8 @@ sudo /var/lib/agentbox/current/bin/agentbox phone setup
 
 ## Passkeys
 
-A passkey on your phone will approve the low-risk operations once the approval page and phone approvals are built.
-rootd's side of a passkey's life is built now.
+A passkey on your phone will approve low-risk operations once the approval page is built.
+rootd's side of a passkey's life, and of [phone approvals](#phone-approvals), is built now.
 The commands below run as root on the box, except the confirmation, which runs on your laptop.
 
 1. Open a registration window for an approver, for example the admin:
@@ -168,10 +168,29 @@ sudo /var/lib/agentbox/current/bin/agentbox passkey revoke --id reg_<id>
 
 Revoking a passkey also denies the approvals it made that haven't run yet. `agentbox approver remove` revokes the approver's passkeys too.
 
+## Phone approvals
+
+rootd's side of a phone approval is built. The approval page that will call it is not.
+
+- A phone can approve only four kinds of operation, whose data changes can be reverted: writes to an app's files, memory writes and forgets, and a restore of a workspace snapshot that is not tainted.
+  rootd decides this from its own record of the request, whatever the page sends.
+  Everything else needs your laptop's SSH signature.
+- None of the four runs on a box yet, so today every approval still comes from the laptop.
+- When a request is one the phone may approve, its ntfy alert links to the approval page, `https://<box>/#pnd_<id>`.
+  The link comes only while the phone path is `ready` and a confirmed passkey may approve.
+- rootd checks the passkey's answer itself.
+  The origin must be exactly `https://<box>`, so a page on another port, such as ntfy's 8443, can't approve.
+  The answer must carry the box's name, show that you were present and verified, and sign the request's hash with a confirmed passkey.
+  Its signature counter must be higher than the last one, unless both are 0, as synced passkeys report.
+- The audit log counts each refused phone approval, and ntfy sends at most one alert an hour about them.
+  A counter that didn't rise gets its own alert each time: the passkey may have been copied.
+- When an operation the phone approved ends, ntfy sends one alert with its name, its id and how it ended.
+- While the phone path is not `ready`, phone approvals are refused, and approvals from the laptop keep working.
+
 ## Not built yet
 
-- The approval page (approvald). Until it comes, port 443 has nothing behind it.
-- Phone approvals with a passkey, for four low-risk operations only. [Architecture](Architecture.md) describes them.
+- The approval page (approvald). Until it comes, port 443 has nothing behind it, and no phone can register a passkey or approve.
+- An operation a phone may approve that a box runs. [Architecture](Architecture.md) describes the four.
 - A run on a real tailnet, with the ntfy app on a real phone.
 - Updates for Tailscale itself. agentbox doesn't install or update its package, so keep it up to date yourself.
 

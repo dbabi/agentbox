@@ -167,3 +167,45 @@ print(n)
 PY
 }
 cg_empty() { f=/sys/fs/cgroup/system.slice/$1/cgroup.procs; [ ! -e "$f" ] || [ -z "$(cat "$f")" ]; }
+# #25's phone approval helpers. assert ARGS...: the software authenticator's approval of a row, as approvald would
+# make it (authn assert, as uid agentbox-approve): the reply line. h ID: the row's H. prow ID: the row's state, reason,
+# signer and how many used nonces its P's is, "-" for none. intents ID: the INTENT records of op ID. asum T REASON: the
+# counts of the ALERT records of REASON since Unix ms T, added up. credb64 REG and credhash REG: a passkey's credential
+# id as unpadded base64url and its hash. ntfy_msgs T TITLE: the texts and Click URLs of ntfy's messages titled TITLE
+# since Unix time T, one "<click> <text>" a line. logged TEXT: rootd's journal of this boot has a line holding TEXT,
+# within 30 s. backdate ID: the row made and expiring 16 min earlier, so rootd's timer expires it.
+assert() { setpriv --reuid=agentbox-approve --regid=agentbox-approve --clear-groups $G/authn assert "$@"; }
+h() { rowdb "select h from pending where id=?" "$1"; }
+prow() { rowdb "select state||' '||coalesce(reason,'-')||' '||coalesce(signer,'-')||' '||(select count(*) from used_nonces where nonce=json_extract(p.op,'\$.nonce'))
+  from pending p where id=?" "$1"; }
+intents() {
+  python3 - "$1" <<'PY'
+import glob, json, sys
+n = 0
+for f in sorted(glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")):
+    for l in open(f, errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        n += r.get("type") == "INTENT" and (r.get("body") or {}).get("opId") == sys.argv[1]
+print(n)
+PY
+}
+asum() { alerts_since "$1" "$2" | python3 -c 'import json, sys; print(sum(json.loads(l)["count"] for l in sys.stdin))'; }
+credb64() { python3 -c 'import base64, sqlite3, sys
+r = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True).execute("select cred_id from passkeys where reg_id = ?", (sys.argv[1],)).fetchone()
+print(base64.urlsafe_b64encode(r[0]).decode().rstrip("=") if r else "")' "$1"; }
+credhash() { rowdb "select cred_id_hash from passkeys where reg_id=?" "$1"; }
+ntfy_msgs() {
+  python3 - "$1" "$2" <<'PY'
+import sqlite3, sys
+t = open("/var/lib/agentbox/control/ntfy/alerts.topic").read().strip()
+c = sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True)
+for click, msg in c.execute("select click, message from messages where topic = ? and title = ? and time >= ? order by time, rowid", (t, sys.argv[2], int(sys.argv[1]))):
+    print(click or "-", msg)
+PY
+}
+logged() { i=0; until journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -qF -- "$1"; do i=$((i+1)); [ $i -lt 150 ] || return 1; sleep 0.2; done; }
+backdate() { python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.execute("update pending set created_at=created_at-960000, expires_at=expires_at-960000 where id=?", (sys.argv[2],)); d.commit()' \
+  /var/lib/agentbox/rootd.db "$1"; }

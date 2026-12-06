@@ -1,10 +1,14 @@
-// Package webauthntest is a software authenticator for rootd's tests and the phone gate (#353): it makes a
-// registration the way a browser and a passkey provider make one, as fields a test may change before Encode.
+// Package webauthntest is a software authenticator for rootd's tests and the phone gate (#353, #25): it makes a
+// registration and an approval's assertion the way a browser and a passkey provider make them, as fields a test may
+// change before Encode.
 package webauthntest
 
 import (
+	"crypto"
 	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -26,19 +30,62 @@ type Key struct {
 	ed     ed25519.PrivateKey
 }
 
-// NewKey makes a credential for alg (webauthn.AlgES256 or webauthn.AlgEdDSA) with a random id.
+// NewKey makes a credential for alg (webauthn.AlgES256 or webauthn.AlgEdDSA) from a random seed.
 func NewKey(alg int64) *Key {
-	k := &Key{Alg: alg, CredID: make([]byte, 16)}
-	rand.Read(k.CredID)
+	seed := make([]byte, 32)
+	rand.Read(seed)
+	return KeyFromSeed(alg, seed)
+}
+
+// KeyFromSeed is the credential for alg that seed, 32 bytes, makes, its id from the seed too: the phone gate keeps a
+// credential across runs of its authenticator this way.
+func KeyFromSeed(alg int64, seed []byte) *Key {
+	id := sha256.Sum256(append([]byte("agentbox-webauthntest-id\x00"), seed...))
+	k := &Key{Alg: alg, CredID: id[:16]}
 	switch alg {
 	case webauthn.AlgES256:
-		k.ec, _ = ecdh.P256().GenerateKey(rand.Reader)
+		// a seed at or past the group order is no scalar: hash it until one is, which almost never takes a second try
+		for s := seed; k.ec == nil; {
+			k.ec, _ = ecdh.P256().NewPrivateKey(s)
+			h := sha256.Sum256(s)
+			s = h[:]
+		}
 	case webauthn.AlgEdDSA:
-		_, k.ed, _ = ed25519.GenerateKey(rand.Reader)
+		k.ed = ed25519.NewKeyFromSeed(seed)
 	default:
 		panic("webauthntest: no such algorithm")
 	}
 	return k
+}
+
+// Sign is the key's signature over data as an authenticator makes it: ES256 an ASN.1 DER ECDSA signature over
+// SHA-256(data), EdDSA Ed25519 over data itself.
+func (k *Key) Sign(data []byte) []byte {
+	if k.ed != nil {
+		return ed25519.Sign(k.ed, data)
+	}
+	h := sha256.Sum256(data)
+	sig, err := ecdsa.SignASN1(rand.Reader, k.ecdsa(), h[:])
+	if err != nil {
+		panic(err)
+	}
+	return sig
+}
+
+// Public is the key's public half as the standard library holds it: an *ecdsa.PublicKey or an ed25519.PublicKey.
+func (k *Key) Public() crypto.PublicKey {
+	if k.ed != nil {
+		return k.ed.Public()
+	}
+	return &k.ecdsa().PublicKey
+}
+
+func (k *Key) ecdsa() *ecdsa.PrivateKey {
+	p, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), k.ec.Bytes())
+	if err != nil {
+		panic(err)
+	}
+	return p
 }
 
 // COSE is the key's public half as a COSE key (RFC 9053), as authData carries it.
@@ -94,20 +141,24 @@ func (k *Key) Register(box string, challenge []byte) *Registration {
 }
 
 // Set gives the client-data key k the value v, in its place or last; Drop removes it.
-func (r *Registration) Set(k string, v any) {
-	for i := range r.ClientData {
-		if r.ClientData[i].Key == k {
-			r.ClientData[i].Value = v
+func (r *Registration) Set(k string, v any) { set(&r.ClientData, k, v) }
+
+func (r *Registration) Drop(k string) { drop(&r.ClientData, k) }
+
+func set(fs *[]Field, k string, v any) {
+	for i := range *fs {
+		if (*fs)[i].Key == k {
+			(*fs)[i].Value = v
 			return
 		}
 	}
-	r.ClientData = append(r.ClientData, Field{k, v})
+	*fs = append(*fs, Field{k, v})
 }
 
-func (r *Registration) Drop(k string) {
-	for i := range r.ClientData {
-		if r.ClientData[i].Key == k {
-			r.ClientData = append(r.ClientData[:i], r.ClientData[i+1:]...)
+func drop(fs *[]Field, k string) {
+	for i := range *fs {
+		if (*fs)[i].Key == k {
+			*fs = append((*fs)[:i], (*fs)[i+1:]...)
 			return
 		}
 	}
@@ -128,9 +179,18 @@ func (r *Registration) AuthData() []byte {
 
 // Encode is r as passkey.finish's response carries it: clientDataJSON and the attestation object.
 func (r *Registration) Encode() (clientDataJSON, attestationObject []byte) {
+	att, err := webauthncbor.Marshal(map[string]any{"fmt": r.Fmt, "attStmt": r.AttStmt, "authData": r.AuthData()})
+	if err != nil {
+		panic(err)
+	}
+	return clientData(r.ClientData), att
+}
+
+// clientData is fs as a browser writes client data: one JSON object, its keys in order.
+func clientData(fs []Field) []byte {
 	var b strings.Builder
 	b.WriteByte('{')
-	for i, f := range r.ClientData {
+	for i, f := range fs {
 		if i > 0 {
 			b.WriteByte(',')
 		}
@@ -141,9 +201,44 @@ func (r *Registration) Encode() (clientDataJSON, attestationObject []byte) {
 		b.Write(v)
 	}
 	b.WriteByte('}')
-	att, err := webauthncbor.Marshal(map[string]any{"fmt": r.Fmt, "attStmt": r.AttStmt, "authData": r.AuthData()})
-	if err != nil {
-		panic(err)
-	}
-	return []byte(b.String()), att
+	return []byte(b.String())
+}
+
+// Assertion is one approval's assertion before Encode (#25): the client data's fields and the authenticator data's,
+// each of which a test may change, and the key that signs it at Encode.
+type Assertion struct {
+	ClientData []Field
+	RPID       string // authData's rpIdHash is its SHA-256
+	Flags      byte
+	SignCount  uint32
+	Extensions []byte // raw CBOR after the counter, with ED
+	key        *Key
+}
+
+// Assert is an assertion by k over challenge for box that passes every check: client data as a browser writes it for
+// navigator.credentials.get, with crossOrigin false, and UP and UV set.
+func (k *Key) Assert(box string, challenge []byte) *Assertion {
+	return &Assertion{ClientData: []Field{{"type", "webauthn.get"}, {"challenge", base64.RawURLEncoding.EncodeToString(challenge)},
+		{"origin", "https://" + box}, {"crossOrigin", false}}, RPID: box, Flags: webauthn.FlagUP | webauthn.FlagUV, key: k}
+}
+
+// Set gives the client-data key k the value v, in its place or last; Drop removes it.
+func (a *Assertion) Set(k string, v any) { set(&a.ClientData, k, v) }
+
+func (a *Assertion) Drop(k string) { drop(&a.ClientData, k) }
+
+// AuthData is a's authenticator data.
+func (a *Assertion) AuthData() []byte {
+	h := sha256.Sum256([]byte(a.RPID))
+	b := append(h[:], a.Flags)
+	b = binary.BigEndian.AppendUint32(b, a.SignCount)
+	return append(b, a.Extensions...)
+}
+
+// Encode is a as pending.approve_webauthn's assertion carries it: its client data, its authenticator data, and the
+// key's signature over authenticatorData || SHA-256(clientDataJSON).
+func (a *Assertion) Encode() (clientDataJSON, authData, sig []byte) {
+	cd, ad := clientData(a.ClientData), a.AuthData()
+	h := sha256.Sum256(cd)
+	return cd, ad, a.key.Sign(append(append([]byte{}, ad...), h[:]...))
 }

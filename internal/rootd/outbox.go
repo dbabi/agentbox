@@ -36,8 +36,8 @@ func reserved(title string) bool {
 // QueueAlert puts one alert in rootd.db's outbox. rootd sends it and deletes it once ntfy took it.
 func QueueAlert(db *sql.DB, title, msg string) error { return queueClick(db, title, msg, "") }
 
-// queueClick is QueueAlert with a Click URL for the alert.
-func queueClick(db *sql.DB, title, msg, click string) error {
+// queueClick is QueueAlert with a Click URL for the alert, in db or the caller's transaction.
+func queueClick(db querier, title, msg, click string) error {
 	limit := alertMax - alertReserve
 	if reserved(title) {
 		limit = alertMax

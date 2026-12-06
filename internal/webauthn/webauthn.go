@@ -1,6 +1,7 @@
 // Package webauthn is rootd's WebAuthn checks (ARCHITECTURE.md §5.4, #353, #25): the client-data check that both
-// ceremonies use, with the exact origin, and the parsing and checks of a registration's attestation object and
-// authenticator data. go-webauthn only parses CBOR and COSE keys here; rootd verifies no attestation.
+// ceremonies use, with the exact origin, the parsing and checks of a registration's attestation object and
+// authenticator data, and an approval assertion's checks. go-webauthn only parses CBOR and COSE keys and verifies an
+// assertion's signature here; rootd verifies no attestation.
 package webauthn
 
 import (
@@ -34,9 +35,10 @@ const (
 	BadAttestation Refused = "attestation"  // not a CBOR map of exactly fmt, attStmt and authData
 	BadAuthData    Refused = "auth_data"    // authenticator data that doesn't parse
 	BadRPID        Refused = "rp_id"        // rpIdHash not SHA-256 of the box name
-	BadFlags       Refused = "flags"        // UP, UV or AT clear
+	BadFlags       Refused = "flags"        // UP, UV or AT clear; for an assertion, UP or UV clear, or AT set
 	BadCredential  Refused = "credential"   // a credential id not 1 to 1023 bytes
-	BadAlg         Refused = "alg"          // a key that is neither ES256 (EC2 P-256) nor EdDSA (OKP Ed25519)
+	BadAlg         Refused = "alg"          // a key that is neither ES256 (EC2 P-256) nor EdDSA (OKP Ed25519), or not the stored alg's
+	BadSignature   Refused = "signature"    // an assertion's signature that the credential's key doesn't verify
 )
 
 // ClientData checks clientDataJSON for one ceremony, typ webauthn.create or webauthn.get (WebAuthn §7.1 steps 5-12,
@@ -193,30 +195,61 @@ func Register(clientDataJSON, attestationObject []byte, box string, challenge []
 	case a.Flags&(FlagUP|FlagUV|FlagAT) != FlagUP|FlagUV|FlagAT:
 		return Credential{}, BadFlags
 	}
-	alg, err := keyAlg(a.COSEKey)
+	_, alg, err := parseKey(a.COSEKey)
 	if err != nil {
 		return Credential{}, err
 	}
 	return Credential{ID: a.CredID, COSEKey: a.COSEKey, Alg: alg, AAGUID: uuid(a.AAGUID), SignCount: a.SignCount}, nil
 }
 
-// keyAlg is a COSE key's algorithm: ES256 only for an EC2 P-256 key, EdDSA only for an OKP Ed25519 one.
-func keyAlg(cose []byte) (int64, error) {
+// parseKey is a COSE key as go-webauthn's COSE code parses it, and its algorithm: ES256 only for an EC2 P-256 key,
+// EdDSA only for an OKP Ed25519 one.
+func parseKey(cose []byte) (any, int64, error) {
 	k, err := webauthncose.ParsePublicKey(cose)
 	if err != nil {
-		return 0, BadAlg
+		return nil, 0, BadAlg
 	}
 	switch k := k.(type) {
 	case webauthncose.EC2PublicKeyData:
 		if k.Algorithm == AlgES256 && k.Curve == int64(webauthncose.P256) {
-			return AlgES256, nil
+			return k, AlgES256, nil
 		}
 	case webauthncose.OKPPublicKeyData:
 		if k.Algorithm == AlgEdDSA && k.Curve == int64(webauthncose.Ed25519) {
-			return AlgEdDSA, nil
+			return k, AlgEdDSA, nil
 		}
 	}
-	return 0, BadAlg
+	return nil, 0, BadAlg
+}
+
+// Assert checks an approval's assertion (§5.4 Phone flow step 4, #25) by the credential whose COSE key and algorithm
+// rootd stored, for the box and challenge, H's 32 bytes: the client data of a webauthn.get at https://<box>; then
+// authenticator data with rpIdHash SHA-256(box), UP and UV set and AT clear; then sig over authenticatorData ||
+// SHA-256(clientDataJSON) with the key, which must be EC2 P-256 for ES256 or OKP Ed25519 for EdDSA, as alg says.
+// go-webauthn's COSE code verifies it, and only its (true, nil) passes: a bad signature is (false, nil). Assert
+// returns the signature counter, which rootd checks in the approval's transaction.
+func Assert(clientDataJSON, authData, sig, coseKey []byte, alg int64, box string, challenge []byte) (uint32, error) {
+	if err := ClientData(clientDataJSON, "webauthn.get", "https://"+box, challenge); err != nil {
+		return 0, err
+	}
+	a, err := ParseAuthData(authData)
+	switch {
+	case err != nil:
+		return 0, err
+	case a.RPIDHash != sha256.Sum256([]byte(box)):
+		return 0, BadRPID
+	case a.Flags&(FlagUP|FlagUV|FlagAT) != FlagUP|FlagUV:
+		return 0, BadFlags
+	}
+	k, got, err := parseKey(coseKey)
+	if err != nil || got != alg {
+		return 0, BadAlg
+	}
+	h := sha256.Sum256(clientDataJSON)
+	if ok, err := webauthncose.VerifySignature(k, append(bytes.Clone(authData), h[:]...), sig); !ok || err != nil {
+		return 0, BadSignature
+	}
+	return a.SignCount, nil
 }
 
 // uuid is an AAGUID as a lowercase UUID, 8-4-4-4-12.

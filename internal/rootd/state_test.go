@@ -283,7 +283,7 @@ func TestTimeRules(t *testing.T) {
 }
 
 // #350 TestApprove: the approval transaction. A signer no longer live at commit (revoked since its signature verified,
-// another approver's name, an admin, or a passkey, which no lookup holds until #25) is refused. An approval at
+// another approver's name, an admin, or a passkey the lookup doesn't hold, #25) is refused. An approval at
 // another h, of a row whose nonce is used, or of a row in any state but pending is approval_stale. None changes the
 // row or uses a nonce. A valid one moves exactly that row to approved with its signer, signature and approved_at,
 // uses P's nonce once, and replies {ok, state: approved} at commit.
@@ -301,7 +301,7 @@ func TestApprove(t *testing.T) {
 	id, _ := g.addP(t, "p-dead")
 	before := g.rowOf(id)
 	for _, signer := range []string{"gone:ssh", "boxadmin:pk:cred1", "nobody:ssh", "boxadmin:admin", "boxadmin"} {
-		if rep := g.s.approve(id, hOf(id), signer, sigJSON("x")); fmt.Sprint(rep) != "map[ok:false reason:refused]" || g.rowOf(id) != before {
+		if rep := g.s.approve(id, hOf(id), signer, sigJSON("x"), nil); fmt.Sprint(rep) != "map[ok:false reason:refused]" || g.rowOf(id) != before {
 			t.Errorf("signer %s: %v, row %s, was %s", signer, rep, g.rowOf(id), before)
 		}
 	}
@@ -309,11 +309,11 @@ func TestApprove(t *testing.T) {
 		id, _ := g.addP(t, "p-"+st)
 		moveTo(t, g.s.db, id, st)
 		before := g.rowOf(id)
-		if rep := g.s.approve(id, hOf(id), "boxadmin:ssh", sigJSON("x")); rep["reason"] != "approval_stale" || rep["state"] != st || g.rowOf(id) != before {
+		if rep := g.s.approve(id, hOf(id), "boxadmin:ssh", sigJSON("x"), nil); rep["reason"] != "approval_stale" || rep["state"] != st || g.rowOf(id) != before {
 			t.Errorf("a row %s: %v, row %s, was %s", st, rep, g.rowOf(id), before)
 		}
 	}
-	if rep := g.s.approve(id, strings.Repeat("0", 64), "boxadmin:ssh", sigJSON("x")); rep["reason"] != "approval_stale" || g.rowOf(id) != before {
+	if rep := g.s.approve(id, strings.Repeat("0", 64), "boxadmin:ssh", sigJSON("x"), nil); rep["reason"] != "approval_stale" || g.rowOf(id) != before {
 		t.Errorf("another h: %v, row %s", rep, g.rowOf(id))
 	}
 	// Go's check of P's own expiresAt: the column a root edit moved later approves nothing at P's expiry
@@ -321,13 +321,13 @@ func TestApprove(t *testing.T) {
 	g.s.db.Exec(`UPDATE pending SET expires_at=expires_at+600000 WHERE id=?`, idx)
 	c.set(g.pOf(t, idx).ExpiresAt)
 	before = g.rowOf(idx)
-	if rep := g.s.approve(idx, hOf(idx), "boxadmin:ssh", sigJSON("x")); rep["reason"] != "approval_stale" || g.rowOf(idx) != before {
+	if rep := g.s.approve(idx, hOf(idx), "boxadmin:ssh", sigJSON("x"), nil); rep["reason"] != "approval_stale" || g.rowOf(idx) != before {
 		t.Errorf("an approval at P.expiresAt, its column later: %v, row %s", rep, g.rowOf(idx))
 	}
 	idn, _ := g.addP(t, "p-nonce") // a pending row, at the clock as it is now, whose nonce is used
 	g.s.db.Exec(`INSERT INTO used_nonces VALUES(?, 1)`, g.pOf(t, idn).Nonce)
 	before = g.rowOf(idn)
-	if rep := g.s.approve(idn, hOf(idn), "boxadmin:ssh", sigJSON("x")); rep["reason"] != "approval_stale" || rep["state"] != "pending" ||
+	if rep := g.s.approve(idn, hOf(idn), "boxadmin:ssh", sigJSON("x"), nil); rep["reason"] != "approval_stale" || rep["state"] != "pending" ||
 		rep["error"] != "approval_stale: its nonce is used" || g.rowOf(idn) != before {
 		t.Errorf("a used nonce: %v, row %s", rep, g.rowOf(idn))
 	}
@@ -423,8 +423,8 @@ func TestApproveRaces(t *testing.T) {
 }
 
 // #350 TestClaim: the runner's claim, one BEGIN IMMEDIATE. An approved row is claimed and runs once, also with 20 claims
-// of it at once. A signer whose revoked_at was written directly, and a passkey signer (no credential is in the lookup
-// until #25), end the row refused STALE:signer_revoked; an approval past its 15 min ends it expired
+// of it at once. A signer whose revoked_at was written directly, and a passkey signer no credential of the lookup holds
+// (#25), end the row refused STALE:signer_revoked; an approval past its 15 min ends it expired
 // STALE:approval_expired; a stored P whose args root edited ends it refused EFFECT_FAILED (PLAN-G1), and so does a
 // pending.bound that is no longer P's bound inputs. A row denied before the claim is not claimed. None writes an INTENT
 // or runs. A stopping rootd claims nothing, and its drain waits for the runner held before its claim

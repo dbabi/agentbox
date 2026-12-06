@@ -100,7 +100,7 @@ func (s *server) approveSigned(id, h, ns string, msg []byte, sig string) reply {
 	case ns == approval.BatchNamespace:
 		return fail("refused") // an ask.batch is approved and run with #358
 	}
-	return s.approve(id, h, names[i]+":ssh", sigJSON(sig))
+	return s.approve(id, h, names[i]+":ssh", sigJSON(sig), nil)
 }
 
 // approverKeys are the unrevoked approvers' names and keys, read under the approver lock. A row whose key doesn't

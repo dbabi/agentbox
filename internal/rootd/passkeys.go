@@ -373,7 +373,7 @@ type credential struct {
 // credentials is the one lookup of the passkeys that may approve (§5.4, PLAN-G13): confirmed and unrevoked, for box,
 // the box's name now, of an unrevoked approver whose phone_allowed is 1. No credential in probation, contested,
 // discarded or revoked is in it, and none of a removed approver, of one with phone_allowed 0, or for another name. q is
-// rootd.db or the caller's transaction; #25 reads approve.sock's allow list and signerLive from it.
+// rootd.db or the caller's transaction: approve.sock's allow list and signerLive read it (#25).
 func credentials(q rowQuerier, box string) ([]credential, error) {
 	rows, err := q.Query(`SELECT p.reg_id, p.approver, p.cred_id_hash, p.cred_id, p.cose_key, p.alg, p.sign_count FROM passkeys p
 		JOIN approvers a ON a.name = p.approver WHERE p.state = 'confirmed' AND p.revoked_at IS NULL AND a.revoked_at IS NULL
