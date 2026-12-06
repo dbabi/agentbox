@@ -26,24 +26,29 @@ import (
 // taskOp is §5.2's rootd half for a forwarded op: rootd checks the request against the registry itself (it never
 // trusts agentboxd's check), decides from its own records, and runs nothing without auditd's ACK of the INTENT.
 // agentboxd names only the task and its agent: the live task_registry row of the two is the op's one source of agent,
-// chain, origin and trace (§4.2), read once. Every denial gets its DENY record (#349), and every denial a live task
-// gets is in task_denials, both before the reply, which leaves at its floor (§5.6).
+// chain, origin and trace (§4.2), read once. Its cedar object, Cedar's outcome, is required and checked first. Every
+// denial gets its DENY record (#349; agentboxd writes Cedar's own), and every denial a live task gets is in
+// task_denials, both before the reply, which leaves at its floor (§5.6).
 func (s *server) taskOp(r request) reply {
 	if r.Name == "ask.status" && s.liveOf(r.Task, r.Agent) {
 		s.statusTurn(r.Task) // one task's calls start 1 s apart (§5.3), so its reply floor counts from its turn
 	}
 	receipt := s.clock()
-	rep := s.floorOp(r)
+	cedar, digest, ok := parseCedar(r.Name, r.Args, r.Cedar)
+	if !ok {
+		return fail("bad_request")
+	}
+	rep := s.floorOp(r, cedar, digest)
 	s.denyAudit(r, rep)
 	s.recordDenial(r.Task, rep)
 	return s.hold(rep, r.Name, receipt)
 }
 
 // floorOp is the floor, in its order (§5.2): the live row, the op, its args, the quota fence, the vendor host, an
-// executor or effect, Cedar's Deny, the canary, the resolver, the binder, the taint read and the outcome. ask.quote,
-// ask.batch and ask.status leave for their handlers after the args. Nothing before the outcome makes a P, an INTENT or
-// a lookup the order puts later.
-func (s *server) floorOp(r request) reply {
+// executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read and
+// the outcome. ask.quote, ask.batch and ask.status leave for their handlers after the args. Nothing before the outcome
+// makes a P, an INTENT or a lookup the order puts later.
+func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
 	if ended != nil {
 		return ended
@@ -75,9 +80,17 @@ func (s *server) floorOp(r request) reply {
 	if ex == nil && !read {
 		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built")
 	}
-	cedar := cedarOutcome{v: verdictRun} // agentboxd sends Cedar's outcome with #348
-	if cedar.v == verdictDeny {
-		return deny(cedar.d, "cedar")
+	switch set := s.policy.Load(); {
+	case cedar.v == verdictDeny:
+		return deny(cedar.d, "cedar") // whichever set denied: a Deny is never weaker than the floor
+	case set == nil || digest != set.Digest():
+		// agentboxd decided under another policy set, so a reload is under way: rootd makes no P and runs nothing on
+		// an outcome another set decided (§5.2)
+		return deny(floor(ops.Busy, "", o.Name), "floor.policy_digest")
+	case read && cedar.v == verdictAsk:
+		// a read has no executor or template: a P for it could be neither shown nor run, so it is refused as the floor
+		// refuses an op with no executor (#23)
+		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.cedar_read_ask")
 	}
 	c := &bindCtx{row: row, id: ids.New(ids.Pending)}
 	if _, out := ex.(gitOp); out {
@@ -115,7 +128,7 @@ func (s *server) floorOp(r request) reply {
 		case verdictDeny:
 			return deny(d, "floor.outcome")
 		case verdictAsk:
-			return s.submit(o, row, c.id, b, tainted, epochs, why)
+			return s.submit(o, row, c.id, b, tainted, epochs, why, digest)
 		}
 		var rep reply
 		var moved bool
@@ -128,7 +141,7 @@ func (s *server) floorOp(r request) reply {
 			})
 		} else {
 			// its own id: the binder's stays for an ask a second try may make, whose gh.* marker names it
-			rep, moved = s.runEffect(o, row, ids.New(ids.Pending), b, epochs, ex)
+			rep, moved = s.runEffect(o, row, ids.New(ids.Pending), b, epochs, ex, digest)
 		}
 		if !moved {
 			return rep
@@ -195,11 +208,11 @@ func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep r
 // the INTENT (P's h and bound, its args with the audit classes applied, the epochs the floor read), auditd's ACK, the
 // effect of the stored P, RESULT and the row's final state. moved reports an INTENT auditd NACKed because an epoch
 // moved: the row ends refused STALE:taint_moved, nothing ran, and the floor decides again. A run row is never an ask:
-// no budget, cap or match key counts it.
-func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64, ex executor) (rep reply, moved bool) {
+// no budget, cap or match key counts it. policy is the digest of the set that decided Cedar's Run, which P binds (#348).
+func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64, ex executor, policy string) (rep reply, moved bool) {
 	s.inflight.Store(id, true) // from before the row exists, so no sweep inspects it while this runs it (#528)
 	defer s.inflight.Delete(id)
-	p, st, rep := s.runRow(o, row, id, b, epochs)
+	p, st, rep := s.runRow(o, row, id, b, epochs, policy)
 	if rep != nil {
 		return rep, false
 	}
@@ -261,10 +274,11 @@ func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs m
 
 // runRow stores a run row (§5.2): P bound as b with the epochs the floor read, kind run, in state executing, with no
 // match key. The task is still live in the row's transaction, and P's quote counters come from the same reads. It
-// returns P as the one loader reads the stored row, so the effect gets the stored P, as an approved row's does.
-func (s *server) runRow(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64) (pendingP, storedP, reply) {
+// returns P as the one loader reads the stored row, so the effect gets the stored P, as an approved row's does. P binds
+// policy, the digest of the set that decided Cedar's Run, as an ask's does.
+func (s *server) runRow(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64, policy string) (pendingP, storedP, reply) {
 	now := s.clock().UnixMilli()
-	in := pInputs{op: o, args: b.args, bound: b.bound, agent: row.agent, task: row.task, trace: row.trace, chain: row.chain, epochs: epochs}
+	in := pInputs{op: o, args: b.args, bound: b.bound, agent: row.agent, task: row.task, trace: row.trace, chain: row.chain, epochs: epochs, policy: policy}
 	fail := func(c ops.Code, rule string, err error) (pendingP, storedP, reply) {
 		log.Printf("%s task %s: no run row: %v", o.Name, row.task, err)
 		return pendingP{}, storedP{}, deny(floor(c, "", o.Name), rule)

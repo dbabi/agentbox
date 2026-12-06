@@ -36,16 +36,25 @@ type stubNft struct{}
 func (stubNft) Run(string) error              { return nil }
 func (stubNft) List(string) ([]string, error) { return nil, nil }
 
-// FuzzRequest sends a short history of request lines (one per input line; sel[i] picks line i's socket) to the broker
-// and seal sockets of a fresh rootd whose kernel, resolver and nft are stubs (issue #10). Each input gets its own
+// FuzzRequest sends a short history of request lines (one per input line; sel[i] picks line i's socket) to the broker,
+// seal and gate sockets of a fresh rootd whose kernel, resolver and nft are stubs (issue #10). Each input gets its own
 // rootd.db, so a crasher holds every line that built the state it needs and replays the same way under go test. The
 // admin socket is left out: its refill runs the host's nft; its entries go through resolve.ParseEntry, which
-// FuzzParseEntry covers, and its lines through the same decode.
+// FuzzParseEntry covers, and its lines through the same decode. The gate socket's task ops carry Cedar's object
+// (#348), which rootd checks before anything else; with no task registered, the ones that pass it end at TASK_ENDED.
 func FuzzRequest(f *testing.F) {
-	socks := []string{sockSeal, "resolve-keys", "resolve-git", "resolve-proxy", "resolve-ntfy"}
+	socks := []string{sockSeal, "resolve-keys", "resolve-git", "resolve-proxy", "resolve-ntfy", sockGate}
+	cedarDeny := string(ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "file.write", By: "cedar", Rule: "cedar.custom"}).JSON())
+	op := func(cedar string) string {
+		return `{"op":"task.op","name":"file.write","task":"T1","agent":"claude","args":{"path":"/srv/a/x","content":"c"},"cedar":` + cedar + `}`
+	}
+	dig := appendixD().Digest()
 	seeds := []string{`{"op":"resolve","host":"api.example.com","port":443}`, `{"op":"resolve","host":"ntfy.sh","port":443,"task":"T1"}`,
 		`{"call":"audit.seal","seg":1,"last_hash":"` + strings.Repeat("a", 64) + `"}`, `{"call":"audit.create","seg":1}`, `{"op":"resolve","x":1}`,
-		`{"op":"resolve","host":"a.b","port":-1} trailing`}
+		`{"op":"resolve","host":"a.b","port":-1} trailing`,
+		op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig + `"}`), op(`{"outcome":"ask","cause":"spend","denial":null,"policyDigest":"` + dig + `"}`),
+		op(`{"outcome":"deny","cause":"","denial":` + cedarDeny + `,"policyDigest":"` + dig + `"}`),
+		op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig + `","x":1}`), `{"op":"budget.left","task":"T1"}`}
 	for _, l := range seeds {
 		for i := range socks {
 			f.Add([]byte{uint8(i)}, []byte(l))
@@ -63,11 +72,12 @@ func FuzzRequest(f *testing.F) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		s := &server{cfg: Config{EgressDir: dir}, db: db, seal: stubSeal{}, audit: func(map[string]any) error { return nil },
+		s := &server{cfg: Config{EgressDir: dir}, db: db, seal: stubSeal{}, audit: func(map[string]any) error { return nil }, sleep: func(time.Duration) {},
 			svc: &resolve.Service{DB: db, Dir: dir, Resolver: stubResolver{}, Route: func(netip.Addr) string { return "" },
 				Own: func() ([]netip.Prefix, error) { return nil, nil }, Nft: stubNft{},
 				Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil }, Now: time.Now, Clock: func() (string, int64) { return "boot", 0 },
 				Timeout: 10 * time.Minute}}
+		s.policy.Store(appendixD())
 		for i, line := range bytes.SplitN(lines, []byte("\n"), 32) {
 			sock := socks[0]
 			if len(sel) > 0 {

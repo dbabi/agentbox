@@ -40,7 +40,7 @@ func TestTaskOpProvenance(t *testing.T) {
 		}
 	}
 	// the same lines with no chain get past the decode: the op runs, and the start meets its own checks
-	if rep := line(`{"op":"task.op","name":"file.write","task":"` + g.task + `","agent":"claude","args":` + write + `}`); rep["ok"] != true || ran != 1 {
+	if rep := line(`{"op":"task.op","name":"file.write","task":"` + g.task + `","agent":"claude","args":` + write + `,"cedar":` + string(runOp(g.s, request{}).Cedar) + `}`); rep["ok"] != true || ran != 1 {
 		t.Fatalf("file.write with no chain: %v, ran %d", rep, ran)
 	}
 	if rep := line(`{"op":"task.start","task":"T1","agent":"claude","origin":"daemon"}`); rep["reason"] != "bad_task_id" {
@@ -70,7 +70,7 @@ func TestTaskOpProvenance(t *testing.T) {
 	} {
 		var args map[string]any
 		json.Unmarshal([]byte(c.args), &args)
-		rep := g.s.taskOp(request{Op: "task.op", Name: c.name, Task: c.task, Agent: c.agent, Args: json.RawMessage(c.args)})
+		rep := g.s.taskOp(runOp(g.s, request{Op: "task.op", Name: c.name, Task: c.task, Agent: c.agent, Args: json.RawMessage(c.args)}))
 		if d := denialOf(t, c.name, args, rep); d.Code != "TASK_ENDED" || d.By != "floor" {
 			t.Errorf("%s of %s as %s: %s", c.name, c.task, c.agent, d.JSON())
 		}
@@ -499,13 +499,13 @@ func TestTaskDenials(t *testing.T) {
 	d2 := denialOf(t, "net.allow_domain", never, g.op("net.allow_domain", never))
 	denialOf(t, "repo.push", map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
 		g.op("repo.push", map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA})) // NEEDS_SIGNATURE
-	g.s.taskOp(request{Op: "task.op", Name: "repo.push", Task: g.task, Agent: "codex", Args: json.RawMessage(`{}`)}) // TASK_ENDED
+	g.s.taskOp(runOp(g.s, request{Op: "task.op", Name: "repo.push", Task: g.task, Agent: "codex", Args: json.RawMessage(`{}`)})) // TASK_ENDED
 	want := []string{d1.ID + " REF_OUTSIDE_NAMESPACE  repo.push floor", d2.ID + " FLOOR_NEVER vendor_host net.allow_domain floor"}
 	if got := rows(g.task); !slices.Equal(got, want) {
 		t.Fatalf("task_denials %q, want %q", got, want)
 	}
 	other, _ := g.startTask(t)
-	g.s.taskOp(request{Op: "task.op", Name: "repo.push", Task: other, Agent: "claude", Args: json.RawMessage(`{"remote":"origin","ref":"refs/heads/main","oid":"` + oidA + `"}`)})
+	g.s.taskOp(runOp(g.s, request{Op: "task.op", Name: "repo.push", Task: other, Agent: "claude", Args: json.RawMessage(`{"remote":"origin","ref":"refs/heads/main","oid":"` + oidA + `"}`)}))
 	if _, err := g.s.tasks.end(g.task, "claude", "completed", false); err != nil {
 		t.Fatal(err)
 	}

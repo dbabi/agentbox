@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -26,6 +27,7 @@ const (
 	gateDir            = "/run/agentbox-gate"
 	svcGateSock        = "/run/agentbox-rootd/svc-gate.sock"
 	rootdGateSock      = "/run/agentbox-rootd/rootd.sock"
+	cedarWait          = 2 * time.Second // each of Cedar's context sources, per hop (§5.2)
 )
 
 // releaseGen is the running release's gen/: <release>/bin/agentbox, then <release>/gen.
@@ -67,12 +69,31 @@ func cmdAgentboxd(args []string) error {
 	if !ok || len(ls) != 1 {
 		return errors.New("agentboxd: want exactly the svc-gate socket from systemd")
 	}
+	send := func(rec map[string]any) error { return audit.Send(auditAgentboxdSock, rec) }
+	deny := &audit.Coalescer{Send: send} // Cedar's DENY records (§9): DENY_FLOOD{by: cedar} at each task's revoke
+	go deny.Run(context.Background())
 	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, 60*time.Second) },
 		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) }, CLIs: []string{"claude", "codex"},
-		Taint: func(rec map[string]any) error { return audit.Send(auditAgentboxdSock, rec) }, LoadPolicy: load}
+		Taint: send, LoadPolicy: load, Deny: deny.Deny, Revoked: deny.Flush,
+		// Cedar's context (§5.2): each request's taint view from auditd and spend left from rootd, 2 s per hop
+		TaintGet: func(holder string) ([]byte, error) {
+			return lineCall(auditAgentboxdSock, map[string]any{"type": "taint.get", "holder": holder}, cedarWait)
+		},
+		BudgetLeft: func(task string) ([]byte, error) {
+			return lineCall(*rootdSock, map[string]any{"op": "budget.left", "task": task}, cedarWait)
+		}}
 	s.Policy.Store(set)
 	if os.Getenv("AGENTBOX_TEST_CLI") == "sh" {
 		s.CLIs = append(s.CLIs, "sh") // test boxes only: the prompt runs as a shell script in the task
+	}
+	// test boxes only: rootd's test file.write effect, whose paths under /srv/<agent>/ are the agent's own app, and the
+	// ops Cedar sees as escalated by risk
+	if s.TestApps = os.Getenv("AGENTBOX_TEST_GATE_EFFECT") != ""; s.TestApps {
+		log.Printf("Cedar: a path under /srv/<agent>/ is that agent's own app (AGENTBOX_TEST_GATE_EFFECT)")
+	}
+	if r := os.Getenv("AGENTBOX_TEST_RISK_OPS"); r != "" {
+		s.RiskOps = strings.Split(r, ",")
+		log.Printf("Cedar: riskEscalated for %v (AGENTBOX_TEST_RISK_OPS)", s.RiskOps)
 	}
 	if err := rebindLive(*rootdSock, 10*time.Second, s.Rebind); err != nil {
 		return err

@@ -251,7 +251,7 @@ func fuzzTask(t *testing.T, s *Server, id string) *task {
 	if err := os.Chmod(td, os.ModeSetgid|0o750); err != nil {
 		t.Fatal(err)
 	}
-	if rep := s.Control([]byte(`{"call":"register","task":"` + id + `","agent":"claude"}`)); rep["ok"] != true {
+	if rep := s.Control([]byte(`{"call":"register","task":"` + id + `","agent":"claude","chain":["agent:claude"]}`)); rep["ok"] != true {
 		t.Fatalf("register %s: %v", id, rep)
 	}
 	t.Cleanup(func() { s.revoke(id); os.RemoveAll(td) })

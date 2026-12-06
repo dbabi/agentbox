@@ -189,4 +189,11 @@ func TestStrictest(t *testing.T) {
 			t.Errorf("Strictest(%+v) = %+v", in, got)
 		}
 	}
+	// #348: Failed is agentboxd's POLICY_ERROR when it can't build the input, its why cleaned as Authorize's Diag, and
+	// Strictest keeps it over every other Deny
+	f := Failed("resources: scope \"\x1b[2J" + strings.Repeat("é", MaxDiag) + "\"")
+	if f.Outcome != Deny || f.Code != ops.PolicyError || f.Rule != "" || f.Cause != "" || len(f.Diag) != MaxDiag ||
+		!strings.HasPrefix(f.Diag, `resources: scope "?[2J??`) || Strictest(custom, f, miss) != f {
+		t.Errorf("Failed: %+v", f)
+	}
 }
