@@ -48,7 +48,7 @@ type Config struct {
 	RefillInterval time.Duration // timer refill and ntfy_dst refresh (§6.1: 5 min)
 	AuditSocket    string        // auditd's rootd producer socket, for DENY records
 	GenDir         string        // the release's gen/: the files generated from the op registry (ops.Check)
-	SealCrash      func(string)  // audit.Files' crash-mid-seal test hook (AGENTBOX_TEST_CRASH); nil in production
+	SealCrash      func(string)  // AGENTBOX_TEST_CRASH: audit.Files' seal points and the pending points (#351); nil in production
 	TestWrite      Effect        // AGENTBOX_TEST_GATE_EFFECT: file.write's effect on a test box, its one executor; nil in production
 	RawAudit       bool          // AGENTBOX_TEST_AUDIT_RAW: INTENT args without their audit classes (test VMs only)
 	Tasks          TaskConfig    // task.start and task.stop (§4.2)
@@ -345,8 +345,8 @@ func Run(cfg Config) error {
 	if err := s.denyUnsigned(); err != nil { // before recovery: no admin's approval of an earlier release runs (#24)
 		return fmt.Errorf("pending rows approved unsigned: %v", err)
 	}
-	left := s.reconcileStart() // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
-	s.expirePasskeys(true)     // no registration window outlives a rootd (§5.4)
+	s.reconcileStart()     // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
+	s.expirePasskeys(true) // no registration window outlives a rootd (§5.4)
 	// approver #1 (§5.4): at first boot auditd starts after rootd, so the import retries after READY=1 until it lands
 	approver, ierr := s.importApprover()
 	if !approver {
@@ -361,7 +361,7 @@ func Run(cfg Config) error {
 	}
 	go s.checkCreds()              // after READY=1: a TPM unseal takes a while, and no start waits on the check
 	go s.phoneStatus()             // the serve check at start (§5.4): it logs the state, or an ALERT
-	go s.reconcileBrokers(left)    // the rows reconcileStart left, which agentbox-git must inspect; it starts after rootd
+	go s.sweepLoop(ctx)            // recovery's sweep, every 60 s: approved rows to the runner, executing ones to Reconcile
 	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()

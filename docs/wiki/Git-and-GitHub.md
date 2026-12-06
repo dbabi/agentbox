@@ -131,9 +131,10 @@ On the box, `agentbox pending get` shows an operation the way `agentbox approve`
 A remote that is not private is flagged.
 The box keeps the agent's text that an operation hashes, such as a pull request body, only while the operation is open. So once such an operation has ended, `pending get` shows its state and H alone.
 
-If an operation shows `executing` and nothing is running it, for example after the git service was down, rootd looks for the write on GitHub at its next start and records what it finds. It never sends the write again.
+If an operation shows `executing` and nothing is running it, for example after the git service was down, rootd looks for the write on GitHub once it starts again, then every minute until it knows, and records what it finds. It never sends the write again.
+An approval that rootd stopped before it ran runs once rootd is back, if its 15 minutes have not passed.
 
-A write that rootd can't find ends `indeterminate`. A `gh.*` write comes back as a new ask with the same marker.
+A write that rootd can't find ends `indeterminate`, and you get an alert that names `agentbox op resolve`. A `gh.*` write comes back as a new ask with the same marker.
 Asking for it again in the same task gets `INDETERMINATE` until you settle it.
 Check whether the write took effect, then tell the box what you found. Run this on your laptop, with the operation's id in place of `pnd_01...`:
 
@@ -198,7 +199,7 @@ Root may do this because root can change the box anyway.
   Each comment and pull request body ends with a hidden marker, `<!-- agentbox-op:pnd_... -->`.
   If rootd restarts while a write is in flight, it asks the git service for the result. While the write still runs, rootd asks again later. Once it has ended, the git service gives the result it kept.
   If the git service stopped while the write ran, it kept no result, so it looks for the write on GitHub by that marker, or for the branch by its commit. rootd records the result and never sends the write again.
-  If nothing is found, the operation becomes `indeterminate`. If the task is still running or finished normally, a new pending operation with the same marker waits for you.
+  If nothing is found, the operation becomes `indeterminate`. If the task is still running or finished normally, a new pending operation with the same marker waits for you, made in the same step, so a crash can't lose it.
   A search that GitHub refuses for good, because the repo or the comment is gone or the token is refused, counts as nothing found.
 - **Reads:** the remote must still be the repo you registered, with the same GitHub id. Only the issue or pull request and its comments are read, never its timeline, which quotes other repos' issues.
   Each list keeps at most its newest 300 items, within 256 KiB, and each text at most 64 KiB. The reply says `truncated` when a limit cut something.

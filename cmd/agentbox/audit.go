@@ -74,8 +74,8 @@ func sdNotify(state string) {
 	}
 }
 
-// crashHook is the crash-mid-seal gate's fault injection: AGENTBOX_TEST_CRASH=<point>:<marker> kills the process with
-// SIGKILL at <point>, once (the marker file records that it fired). Unset, it does nothing.
+// crashHook is the crash gates' fault injection, auditd's and rootd's: AGENTBOX_TEST_CRASH=<point>:<marker> kills the
+// process with SIGKILL at <point>, once (the marker file records that it fired). Unset, it does nothing.
 func crashHook() func(string) {
 	v := os.Getenv("AGENTBOX_TEST_CRASH")
 	point, marker, ok := strings.Cut(v, ":")

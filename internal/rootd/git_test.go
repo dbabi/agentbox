@@ -58,11 +58,11 @@ const oidA, oidB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb
 func newGitRig(t *testing.T) *gitRig {
 	t.Helper()
 	// the values it found come back after the test, so TestGitReplyFloors sees floor.go's own floors
-	sig, miss, late, gap, retry, sgap, spoll := sigFloor, missFloor, padLate, reconcileGap, reconcileRetry, statusGap, statusPoll
-	sigFloor, missFloor, padLate, reconcileGap, reconcileRetry = 0, 0, time.Hour, 0, 0 // no reply waits, so none is late
-	statusGap, statusPoll = 0, 10*time.Millisecond                                     // ask.status calls start at once (#349)
+	sig, miss, late, gap, sgap, spoll := sigFloor, missFloor, padLate, reconcileGap, statusGap, statusPoll
+	sigFloor, missFloor, padLate, reconcileGap = 0, 0, time.Hour, 0 // no reply waits, so none is late
+	statusGap, statusPoll = 0, 10*time.Millisecond                  // ask.status calls start at once (#349)
 	t.Cleanup(func() {
-		sigFloor, missFloor, padLate, reconcileGap, reconcileRetry, statusGap, statusPoll = sig, miss, late, gap, retry, sgap, spoll
+		sigFloor, missFloor, padLate, reconcileGap, statusGap, statusPoll = sig, miss, late, gap, sgap, spoll
 	})
 	g := &gitRig{dir: t.TempDir(), node: "R_1", vis: "private", headOID: oidA, repos: map[string][]string{"app": {oidA, oidB}}}
 	g.a = &audit.Server{Dir: g.dir, Seal: plainSeal{g.dir}, ReserveBytes: 1 << 20, Logf: t.Logf}
@@ -539,7 +539,7 @@ func TestGitReconcile(t *testing.T) {
 	if ap["ok"] != true || ap["state"] != "executed" || g.execs() != 1 {
 		t.Fatalf("reconciled after a broken exec: %v, %d execs", ap, g.execs())
 	}
-	// a restart between INTENT and RESULT: reconcileStart leaves the row to reconcileBrokers, which finds it
+	// a restart between INTENT and RESULT: reconcileStart leaves the row to the sweep, which finds it
 	d2 := denialOf(t, "gh.issue.comment", args, g.op("gh.issue.comment", args))
 	g.approve(t, d2.ID) // exec breaks again: reconcile finds it
 	d3 := denialOf(t, "gh.pr.comment", map[string]any{"remote": "origin", "number": 8, "body": "x"},
@@ -555,13 +555,13 @@ func TestGitReconcile(t *testing.T) {
 		}
 		return g.fakeGit(m)
 	}
-	left := g.s.reconcileStart()
+	g.s.reconcileStart()
 	var st string
 	g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, d3.ID).Scan(&st)
 	if st != "executing" {
 		t.Fatalf("reconcileStart moved an INTENT-only row to %s", st)
 	}
-	g.s.reconcileBrokers(left)
+	g.s.sweep()
 	g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, d3.ID).Scan(&st)
 	var n int
 	g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=? AND state='pending' AND bound LIKE ?`, g.task, `%"marker":"`+d3.ID+`"%`).Scan(&n)
@@ -1416,8 +1416,8 @@ func TestGitIntentNotAcked(t *testing.T) {
 		}
 		return g.fakeGit(m)
 	}
-	left := g.s.reconcileStart()
-	g.s.reconcileBrokers(left)
+	g.s.reconcileStart()
+	g.s.sweep()
 	if st, _ := row(id); st != "indeterminate" || g.execs() != 0 || !strings.Contains(g.record("RESULT", id), `"status":"indeterminate"`) {
 		t.Errorf("recovery: row %s, %d execs, RESULT %q", st, g.execs(), g.record("RESULT", id))
 	}
@@ -1651,9 +1651,10 @@ func TestGitReconcileKeptOutcome(t *testing.T) {
 	}
 }
 
-// F3.16 (#362): a reconcile listing that can't reach GitHub or is rate limited, or one whose answer agentbox-git
-// couldn't read, leaves the row executing for a later try. reconcileBrokers tries each waiting row once a pass, so a
-// row that keeps failing holds up no other, and it stops trying one after 61 tries.
+// F3.16 (#362), #351: a reconcile listing that can't reach GitHub or is rate limited, or one whose answer agentbox-git
+// couldn't read, leaves the row executing for a later try. Each sweep tries every executing row once, so a row that
+// keeps failing holds up no other, and no sweep gives up on it: a broker that stays down holds the row until a sweep
+// settles it.
 func TestGitReconcileBrokersPasses(t *testing.T) {
 	g := newGitRig(t)
 	refuse := map[string]map[string]any{} // pending id: the reply its reconcile listing gets; none: found
@@ -1662,7 +1663,10 @@ func TestGitReconcileBrokersPasses(t *testing.T) {
 		case "exec":
 			return map[string]any{"ok": false, "unknown": true, "what": "unreachable", "detail": "POST: 502 Bad Gateway"}, nil
 		case "reconcile":
-			if rep := refuse[str(m, "id")]; rep != nil {
+			g.mu.Lock()
+			rep := refuse[str(m, "id")]
+			g.mu.Unlock()
+			if rep != nil {
 				return rep, nil
 			}
 		}
@@ -1674,11 +1678,13 @@ func TestGitReconcileBrokersPasses(t *testing.T) {
 	}
 	var stuck []string
 	for i, rep := range []map[string]any{{"what": "unreachable"}, {"what": "rate_limited"}, {"what": "other", "unknown": true}} {
-		time.Sleep(5 * time.Millisecond) // created_at orders the rows reconcileBrokers takes
+		time.Sleep(5 * time.Millisecond) // created_at orders the rows the sweep takes
 		args := map[string]any{"remote": "origin", "number": 1 + i, "body": "hi"}
 		id := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
 		rep["ok"], rep["detail"] = false, "GET /repos/acme/app/issues/7/comments: no listing"
+		g.mu.Lock()
 		refuse[id] = rep
+		g.mu.Unlock()
 		if ap := g.approve(t, id); ap["state"] != "executing" || ap["retry"] != true ||
 			state(id) != "executing" {
 			t.Fatalf("%v: %v, row %s", rep, ap, state(id))
@@ -1686,11 +1692,14 @@ func TestGitReconcileBrokersPasses(t *testing.T) {
 		stuck = append(stuck, id)
 	}
 	// at the next start GitHub finds the second write, while the first one's listing keeps failing
-	delete(refuse, stuck[1])
 	g.mu.Lock()
+	delete(refuse, stuck[1])
 	mark := len(g.calls)
 	g.mu.Unlock()
-	g.s.reconcileBrokers(g.s.reconcileStart()) // the rows it leaves: each has an INTENT and no RESULT
+	g.s.reconcileStart() // each row has an INTENT and no RESULT: the sweep's
+	for i := 0; i < 100; i++ {
+		g.s.sweep()
+	}
 	g.mu.Lock()
 	var order []string
 	for _, c := range g.calls[mark:] {
@@ -1705,21 +1714,29 @@ func TestGitReconcileBrokersPasses(t *testing.T) {
 			tries++
 		}
 	}
-	if state(stuck[1]) != "executed" || state(stuck[0]) != "executing" || state(stuck[2]) != "executing" || tries != 61 || slices.Index(order, stuck[1]) != 1 {
-		t.Errorf("reconcileBrokers: rows %s %s %s, %d tries of the first failing row, the found one tried at %d of %d",
+	if state(stuck[1]) != "executed" || state(stuck[0]) != "executing" || state(stuck[2]) != "executing" || tries != 100 || slices.Index(order, stuck[1]) != 1 {
+		t.Errorf("100 sweeps: rows %s %s %s, %d tries of the first failing row, the found one tried at %d of %d",
 			state(stuck[0]), state(stuck[1]), state(stuck[2]), tries, slices.Index(order, stuck[1]), len(order))
+	}
+	// the broker answers again: the next sweep settles the rows it held
+	g.mu.Lock()
+	clear(refuse)
+	g.mu.Unlock()
+	g.s.sweep()
+	if state(stuck[0]) != "executed" || state(stuck[2]) != "executed" || g.execs() != 3 {
+		t.Errorf("the sweep once the broker answers: rows %s %s, %d execs", state(stuck[0]), state(stuck[2]), g.execs())
 	}
 }
 
 // #528: rootd-admin.sock queues an approve across a restart, and rootd serves it once its accept loops run, before
-// READY=1. Its execute claims the row and waits in the re-check for agentbox-git, which starts after rootd.
-// reconcileBrokers settles only the rows reconcileStart left executing, and a reconcile of a row in flight answers
-// "running now". So the row stays executing, a resubmission gets the same ask back, and the effect runs once.
+// READY=1. Its execute claims the row and waits in the re-check for agentbox-git, which starts after rootd. The
+// sweep's reconcile of a row in flight answers "running now". So the row stays executing, a resubmission gets the same
+// ask back, and the effect runs once.
 func TestGitReconcileSparesRunning(t *testing.T) {
 	g := newGitRig(t)
 	args := map[string]any{"remote": "origin", "number": 7, "body": "hello"}
 	id := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
-	left := g.s.reconcileStart() // at start, before the accept loops: the ask is still pending
+	g.s.reconcileStart() // at start, before the accept loops: the ask is still pending
 	in, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	g.gitFn = func(m map[string]any) (map[string]any, error) {
@@ -1736,7 +1753,7 @@ func TestGitReconcileSparesRunning(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the approve never reached its re-check")
 	}
-	g.s.reconcileBrokers(left)
+	g.s.sweep()
 	rep := g.s.reconcileRow(id) // as recovery's inspection of the executing row does
 	var st string
 	var reason sql.NullString
@@ -1787,9 +1804,10 @@ func TestGitReofferFreshEpochs(t *testing.T) {
 	}
 }
 
-// F3.38 (#362): a gh.* write that ends indeterminate after its task ended other than completed is not re-offered and
-// raises no alert, since such a task keeps no ask (§4.2 step 6). One whose task completed is re-offered. And the
-// execution re-check refuses an approved write of a task that ended other than completed, with TASK_ENDED and no run.
+// F3.38 (#362): a gh.* write that ends indeterminate after its task ended other than completed is not re-offered,
+// since such a task keeps no ask (§4.2 step 6). One whose task completed is re-offered. Either way its move raises one
+// alert that names agentbox op resolve (#351), and only the re-offered one names agentbox approve. And the execution
+// re-check refuses an approved write of a task that ended other than completed, with TASK_ENDED and no run.
 func TestGitReofferEndedTask(t *testing.T) {
 	g := newGitRig(t)
 	args := map[string]any{"remote": "origin", "number": 7, "body": "hello"}
@@ -1816,7 +1834,8 @@ func TestGitReofferEndedTask(t *testing.T) {
 		if reason == "completed" {
 			want = 1
 		}
-		if ap["state"] != "indeterminate" || n != want || len(g.alerts) != alerts+want {
+		if ap["state"] != "indeterminate" || n != want || len(g.alerts) != alerts+1 || !strings.Contains(g.alerts[alerts], "agentbox op resolve --id "+d.ID) ||
+			strings.Contains(g.alerts[alerts], "agentbox approve") != (want == 1) {
 			t.Errorf("the task ended %s: %v, %d re-offers, alerts %q", reason, ap, n, g.alerts[alerts:])
 		}
 	}

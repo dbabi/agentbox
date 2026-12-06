@@ -854,11 +854,11 @@ func TestLegacyRows(t *testing.T) {
 	var cleanOp string
 	g.s.db.QueryRow(`SELECT op FROM pending WHERE id=?`, clean).Scan(&cleanOp)
 
-	left := g.s.reconcileStart()
-	if !slices.Equal(left, []string{intentOnly}) {
-		t.Errorf("left for the brokers: %v, want %s", left, intentOnly)
+	g.s.reconcileStart()
+	if got := g.s.pendingIDs(`state='executing'`); !slices.Equal(got, []string{intentOnly}) {
+		t.Errorf("left for the sweep: %v, want %s", got, intentOnly)
 	}
-	g.s.reconcileBrokers(left)
+	g.s.sweep()
 	for id, want := range map[string]string{pend: "expired", appr: "expired", noIntent: "refused", withResult: "executed", intentOnly: "executed",
 		done: "executed", clean: "denied"} {
 		var st, op string
