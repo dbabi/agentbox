@@ -239,8 +239,10 @@ NFT
 '
 check "the fake registry answers on 10.0.2.2:$RP (as root)" 'curl -sS --cacert $G/ca.pem --resolve reg.gate.test:$RP:10.0.2.2 https://reg.gate.test:$RP/hello | grep -qx "hello from the fake registry"'
 # common.list, written as root (a grant to it waits for an approver's signature since #359): every agent may reach the
-# registry. common_add ENTRY appends ENTRY with a rename, so a list read half-written allows nothing
-common_add() { { cat $E/common.list 2>/dev/null; echo "$1"; } > $E/.pg-common && chmod 0644 $E/.pg-common && mv $E/.pg-common $E/common.list; }
+# registry. common_add ENTRY appends ENTRY with a rename, so a list read half-written allows nothing; on a fresh box
+# rootd has made no egress dir yet, so it makes it 0755, as rootd does, for the brokers to read
+common_add() { install -d -m 0755 $E && { cat $E/common.list 2>/dev/null; echo "$1"; } > $E/.pg-common && chmod 0644 $E/.pg-common &&
+  mv $E/.pg-common $E/common.list; }
 check "reg.gate.test:443 on common.list, written as root" 'common_add reg.gate.test:443 && grep -qx reg.gate.test:443 $E/common.list'
 # PA's own list names every refused name, so rootd's checks refuse them, not the list; PB's names none of them
 { for n in lan meta6:80 meta:80 lo lo6 ula ll6 mapped nat64 mixed zero cgnat nx; do
