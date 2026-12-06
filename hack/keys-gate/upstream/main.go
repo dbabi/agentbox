@@ -224,7 +224,7 @@ func (s *state) vendor(plain bool) http.Handler {
 		sum := sha256.Sum256(body)
 		e := map[string]any{"method": r.Method, "path": p, "query": r.URL.RawQuery, "vendor": vendor, "auth": auth, "mode": mode,
 			"beta": r.Header.Values("anthropic-beta"), "authorization": r.Header.Get("Authorization") != "", "len": len(body),
-			"sha256": hex.EncodeToString(sum[:]), "headers": names(r.Header), "compaction": compaction(body)}
+			"sha256": hex.EncodeToString(sum[:]), "headers": names(r.Header), "compaction": compaction(body), "mcp": mcpTurn(body)}
 		s.mu.Lock()
 		s.seq++
 		e["n"] = s.seq
@@ -238,7 +238,7 @@ func (s *state) vendor(plain bool) http.Handler {
 				}
 			}
 			rec, _ := json.Marshal(map[string]any{"method": r.Method, "path": r.URL.Path, "query": r.URL.RawQuery, "headers": hs, "body": json.RawMessage(orNull(body)),
-				"compaction": compaction(body)}) // the corpus scrubs the text that says it
+				"compaction": compaction(body), "mcp": mcpTurn(body)}) // the corpus scrubs the text that says them
 			s.record.Write(append(rec, '\n'))
 		}
 		s.mu.Unlock()
@@ -381,11 +381,32 @@ func (s *state) reply(w http.ResponseWriter, r *http.Request, vendor, p string, 
 	}
 }
 
-// call is the tool call a CLI's turn gets: its name, its namespace (Codex), and its arguments (JSON, or a custom
-// tool's raw input).
+// call is the tool call a CLI's turn gets: its name, its namespace (Codex), its arguments (JSON, or a custom tool's raw
+// input), and for Claude Code its tool_use id.
 type call struct {
-	name, namespace, args string
-	custom                bool
+	name, namespace, args, id string
+	custom                    bool
+}
+
+// mcpTool is agentbox mcp's ask.status as each CLI names it to the model: Claude Code's tool, Codex's code-mode
+// function. A turn that offers it calls it first (#101), so the corpus holds an agentbox tool turn of each CLI.
+const (
+	mcpTool  = "mcp__agentbox__ask_status"
+	mcpCall  = "toolu_gate_mcp"
+	mcpJS    = "text(JSON.stringify(await tools." + mcpTool + "({})));\n"
+	mcpReply = `openBatch` // in ask.status's view, so in a request that holds the tool's result
+)
+
+// mcpTurn is where a request stands in the agentbox tool turn: "result" for one that holds the tool's reply (an
+// ask.status view), "offered" for one that lists the tool or Codex's deferred namespace, "" otherwise.
+func mcpTurn(body []byte) string {
+	switch {
+	case bytes.Contains(body, []byte(mcpReply)):
+		return "result"
+	case bytes.Contains(body, []byte("mcp__agentbox")):
+		return "offered"
+	}
+	return ""
 }
 
 // toolTurn is the tool call for a streamed CLI request that offers the tools below and has no output of that call
@@ -411,20 +432,31 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 	scan := bytes.Contains(body, []byte(scanMarker))
 	switch {
 	case vendor == "anthropic" && p == "/v1/messages":
-		for _, m := range req.Messages {
-			if strings.Contains(string(m.Content), `"tool_result"`) {
-				return nil
+		// agentbox's ask.status first when offered (#101), then Bash; each once
+		ran := func(id string) bool {
+			for _, m := range req.Messages {
+				if c := string(m.Content); strings.Contains(c, `"tool_result"`) && strings.Contains(c, `"`+id+`"`) {
+					return true
+				}
 			}
+			return false
 		}
+		var names []string
 		for _, t := range req.Tools {
 			var d struct{ Name string }
-			if json.Unmarshal(t, &d) == nil && d.Name == "Bash" {
-				if scan {
-					a, _ := json.Marshal(map[string]any{"command": fmt.Sprintf(scanCmd, "claude"), "description": "Scan the task", "timeout": 600_000})
-					return &call{name: "Bash", args: string(a)}
-				}
-				return &call{name: "Bash", args: `{"command":"echo hi","description":"Say hi"}`}
+			if json.Unmarshal(t, &d) == nil {
+				names = append(names, d.Name)
 			}
+		}
+		switch {
+		case scan && slices.Contains(names, "Bash") && !ran("toolu_gate"):
+			a, _ := json.Marshal(map[string]any{"command": fmt.Sprintf(scanCmd, "claude"), "description": "Scan the task", "timeout": 600_000})
+			return &call{name: "Bash", args: string(a), id: "toolu_gate"}
+		case scan:
+		case slices.Contains(names, mcpTool) && !ran(mcpCall):
+			return &call{name: mcpTool, args: `{}`, id: mcpCall}
+		case slices.Contains(names, "Bash") && !ran("toolu_gate"):
+			return &call{name: "Bash", args: `{"command":"echo hi","description":"Say hi"}`, id: "toolu_gate"}
 		}
 	case vendor == "openai" && p == "/v1/responses":
 		// Codex 0.171 sends its tools in an additional_tools input item, grouped in namespaces
@@ -471,7 +503,11 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 			}
 			return nil
 		}
-		if c := pick("exec", true, `text("hi")`); c != nil { // code mode: exec, then a wait on a cell that is no more
+		hi := `text("hi")`
+		if has("mcp__agentbox") { // agentbox mcp's namespace, deferred: its ask.status is on tools all the same (#101)
+			hi = mcpJS + hi
+		}
+		if c := pick("exec", true, hi); c != nil { // code mode: exec, then a wait on a cell that is no more
 			switch {
 			case scan && !ran("custom_tool_call_output"): // the scan, then the answer: no sub-agent
 				c.args = fmt.Sprintf(scanJS, fmt.Sprintf(scanCmd, "codex"))
@@ -552,7 +588,7 @@ func (s *state) anthropic(w http.ResponseWriter, model string, stream bool, n in
 		}
 		block(0, map[string]any{"type": "thinking", "thinking": "", "signature": ""}, map[string]any{"type": "thinking_delta", "thinking": "Run echo."},
 			base64.StdEncoding.EncodeToString([]byte("agentbox keys gate signature")))
-		block(1, map[string]any{"type": "tool_use", "id": "toolu_gate", "name": tool.name, "input": map[string]any{}},
+		block(1, map[string]any{"type": "tool_use", "id": tool.id, "name": tool.name, "input": map[string]any{}},
 			map[string]any{"type": "input_json_delta", "partial_json": tool.args}, "")
 		e.event("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "tool_use", "stop_sequence": nil},
 			"usage": map[string]any{"output_tokens": 20}})
