@@ -3,7 +3,7 @@
  "path": "/v1/messages",
  "query": "beta=true",
  "beta": [
-  "claude-code-20250219,effort-2025-11-24"
+  "claude-code-20250219,interleaved-thinking-2025-05-14,effort-2025-11-24"
  ],
  "body": {
   "max_tokens": 128000,
@@ -17,13 +17,6 @@
      {
       "text": "x",
       "type": "text"
-     },
-     {
-      "cache_control": {
-       "type": "ephemeral"
-      },
-      "text": "x",
-      "type": "text"
      }
     ],
     "role": "user"
@@ -31,6 +24,39 @@
    {
     "content": "x",
     "role": "system"
+   },
+   {
+    "content": [
+     {
+      "signature": "x",
+      "thinking": "x",
+      "type": "thinking"
+     },
+     {
+      "id": "x",
+      "input": {
+       "command": "x",
+       "description": "x"
+      },
+      "name": "x",
+      "type": "tool_use"
+     }
+    ],
+    "role": "assistant"
+   },
+   {
+    "content": [
+     {
+      "cache_control": {
+       "type": "ephemeral"
+      },
+      "content": "x",
+      "is_error": false,
+      "tool_use_id": "x",
+      "type": "tool_result"
+     }
+    ],
+    "role": "user"
    }
   ],
   "metadata": {
@@ -108,10 +134,6 @@
        "description": "x",
        "type": "string"
       },
-      "run_in_background": {
-       "description": "x",
-       "type": "boolean"
-      },
       "subagent_type": {
        "description": "x",
        "type": "string"
@@ -119,6 +141,121 @@
      },
      "required": [
       "x",
+      "x"
+     ],
+     "type": "object"
+    },
+    "name": "x"
+   },
+   {
+    "description": "x",
+    "input_schema": {
+     "$schema": "x",
+     "additionalProperties": false,
+     "properties": {
+      "annotations": {
+       "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+         "notes": {
+          "description": "x",
+          "type": "string"
+         },
+         "preview": {
+          "description": "x",
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "description": "x",
+       "propertyNames": {
+        "type": "string"
+       },
+       "type": "object"
+      },
+      "answers": {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "description": "x",
+       "propertyNames": {
+        "type": "string"
+       },
+       "type": "object"
+      },
+      "metadata": {
+       "additionalProperties": false,
+       "description": "x",
+       "properties": {
+        "source": {
+         "description": "x",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "questions": {
+       "description": "x",
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "header": {
+          "description": "x",
+          "type": "string"
+         },
+         "multiSelect": {
+          "default": false,
+          "description": "x",
+          "type": "boolean"
+         },
+         "options": {
+          "description": "x",
+          "items": {
+           "additionalProperties": false,
+           "properties": {
+            "description": {
+             "description": "x",
+             "type": "string"
+            },
+            "label": {
+             "description": "x",
+             "type": "string"
+            },
+            "preview": {
+             "description": "x",
+             "type": "string"
+            }
+           },
+           "required": [
+            "x",
+            "x"
+           ],
+           "type": "object"
+          },
+          "maxItems": 4,
+          "minItems": 2,
+          "type": "array"
+         },
+         "question": {
+          "description": "x",
+          "type": "string"
+         }
+        },
+        "required": [
+         "x",
+         "x",
+         "x",
+         "x"
+        ],
+        "type": "object"
+       },
+       "maxItems": 4,
+       "minItems": 1,
+       "type": "array"
+      }
+     },
+     "required": [
       "x"
      ],
      "type": "object"
@@ -256,6 +393,16 @@
     "input_schema": {
      "$schema": "x",
      "additionalProperties": false,
+     "properties": {},
+     "type": "object"
+    },
+    "name": "x"
+   },
+   {
+    "description": "x",
+    "input_schema": {
+     "$schema": "x",
+     "additionalProperties": false,
      "properties": {
       "name": {
        "description": "x",
@@ -264,6 +411,42 @@
       "path": {
        "description": "x",
        "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "name": "x"
+   },
+   {
+    "description": "x",
+    "input_schema": {
+     "$schema": "x",
+     "additionalProperties": {},
+     "properties": {
+      "allowedPrompts": {
+       "description": "x",
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "prompt": {
+          "description": "x",
+          "type": "string"
+         },
+         "tool": {
+          "description": "x",
+          "enum": [
+           "x"
+          ],
+          "type": "string"
+         }
+        },
+        "required": [
+         "x",
+         "x"
+        ],
+        "type": "object"
+       },
+       "type": "array"
       }
      },
      "type": "object"

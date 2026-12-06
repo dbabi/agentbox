@@ -5,13 +5,16 @@
  "beta": null,
  "body": {
   "client_metadata": {
+   "parent_turn_id": "x",
    "root_turn_id": "x",
    "session_id": "x",
    "thread_id": "x",
    "turn_id": "x",
    "x-codex-installation-id": "x",
+   "x-codex-parent-thread-id": "x",
    "x-codex-turn-metadata": "x",
-   "x-codex-window-id": "x"
+   "x-codex-window-id": "x",
+   "x-openai-subagent": "x"
   },
   "include": [
    "reasoning.encrypted_content"
@@ -121,66 +124,6 @@
             "type": "object"
            },
            "type": "array"
-          }
-         },
-         "required": [
-          "x"
-         ],
-         "type": "object"
-        },
-        "strict": false,
-        "type": "function"
-       },
-       {
-        "description": "x",
-        "name": "x",
-        "parameters": {
-         "additionalProperties": false,
-         "properties": {
-          "questions": {
-           "description": "x",
-           "items": {
-            "additionalProperties": false,
-            "properties": {
-             "options": {
-              "description": "x",
-              "items": {
-               "type": "string"
-              },
-              "minItems": 1,
-              "type": "array"
-             },
-             "title": {
-              "description": "x",
-              "type": "string"
-             }
-            },
-            "required": [
-             "x"
-            ],
-            "type": "object"
-           },
-           "minItems": 1,
-           "type": "array"
-          }
-         },
-         "required": [
-          "x"
-         ],
-         "type": "object"
-        },
-        "strict": false,
-        "type": "function"
-       },
-       {
-        "description": "x",
-        "name": "x",
-        "parameters": {
-         "additionalProperties": false,
-         "properties": {
-          "message": {
-           "description": "x",
-           "type": "string"
           }
          },
          "required": [
@@ -425,10 +368,6 @@
      {
       "text": "x",
       "type": "input_text"
-     },
-     {
-      "text": "x",
-      "type": "input_text"
      }
     ],
     "id": "x",
@@ -436,15 +375,20 @@
     "type": "message"
    },
    {
+    "author": "x",
     "content": [
      {
       "text": "x",
       "type": "input_text"
+     },
+     {
+      "encrypted_content": "x",
+      "type": "encrypted_content"
      }
     ],
     "id": "x",
-    "role": "user",
-    "type": "message"
+    "recipient": "x",
+    "type": "agent_message"
    }
   ],
   "model": "gpt-6.2-sol",

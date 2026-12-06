@@ -5,13 +5,16 @@
  "beta": null,
  "body": {
   "client_metadata": {
+   "parent_turn_id": "x",
    "root_turn_id": "x",
    "session_id": "x",
    "thread_id": "x",
    "turn_id": "x",
    "x-codex-installation-id": "x",
+   "x-codex-parent-thread-id": "x",
    "x-codex-turn-metadata": "x",
-   "x-codex-window-id": "x"
+   "x-codex-window-id": "x",
+   "x-openai-subagent": "x"
   },
   "include": [
    "reasoning.encrypted_content"
@@ -121,66 +124,6 @@
             "type": "object"
            },
            "type": "array"
-          }
-         },
-         "required": [
-          "x"
-         ],
-         "type": "object"
-        },
-        "strict": false,
-        "type": "function"
-       },
-       {
-        "description": "x",
-        "name": "x",
-        "parameters": {
-         "additionalProperties": false,
-         "properties": {
-          "questions": {
-           "description": "x",
-           "items": {
-            "additionalProperties": false,
-            "properties": {
-             "options": {
-              "description": "x",
-              "items": {
-               "type": "string"
-              },
-              "minItems": 1,
-              "type": "array"
-             },
-             "title": {
-              "description": "x",
-              "type": "string"
-             }
-            },
-            "required": [
-             "x"
-            ],
-            "type": "object"
-           },
-           "minItems": 1,
-           "type": "array"
-          }
-         },
-         "required": [
-          "x"
-         ],
-         "type": "object"
-        },
-        "strict": false,
-        "type": "function"
-       },
-       {
-        "description": "x",
-        "name": "x",
-        "parameters": {
-         "additionalProperties": false,
-         "properties": {
-          "message": {
-           "description": "x",
-           "type": "string"
           }
          },
          "required": [
@@ -392,6 +335,10 @@
      {
       "text": "x",
       "type": "input_text"
+     },
+     {
+      "text": "x",
+      "type": "input_text"
      }
     ],
     "id": "x",
@@ -434,199 +381,6 @@
     "id": "x",
     "role": "user",
     "type": "message"
-   },
-   {
-    "content": [
-     {
-      "text": "x",
-      "type": "input_text"
-     }
-    ],
-    "id": "x",
-    "role": "user",
-    "type": "message"
-   },
-   {
-    "content": null,
-    "encrypted_content": "x",
-    "id": "x",
-    "summary": [
-     {
-      "text": "x",
-      "type": "summary_text"
-     }
-    ],
-    "type": "reasoning"
-   },
-   {
-    "content": [
-     {
-      "annotations": [],
-      "text": "x",
-      "type": "output_text"
-     }
-    ],
-    "id": "x",
-    "phase": "commentary",
-    "role": "assistant",
-    "status": "completed",
-    "type": "message"
-   },
-   {
-    "call_id": "x",
-    "id": "x",
-    "input": "x",
-    "name": "x",
-    "namespace": "x",
-    "status": "completed",
-    "type": "custom_tool_call"
-   },
-   {
-    "call_id": "x",
-    "id": "x",
-    "output": [
-     {
-      "text": "x",
-      "type": "input_text"
-     },
-     {
-      "text": "x",
-      "type": "input_text"
-     }
-    ],
-    "type": "custom_tool_call_output"
-   },
-   {
-    "content": null,
-    "encrypted_content": "x",
-    "id": "x",
-    "summary": [
-     {
-      "text": "x",
-      "type": "summary_text"
-     }
-    ],
-    "type": "reasoning"
-   },
-   {
-    "content": [
-     {
-      "annotations": [],
-      "text": "x",
-      "type": "output_text"
-     }
-    ],
-    "id": "x",
-    "phase": "commentary",
-    "role": "assistant",
-    "status": "completed",
-    "type": "message"
-   },
-   {
-    "arguments": "x",
-    "call_id": "x",
-    "id": "x",
-    "name": "x",
-    "namespace": "x",
-    "status": "completed",
-    "type": "function_call"
-   },
-   {
-    "call_id": "x",
-    "id": "x",
-    "output": [
-     {
-      "text": "x",
-      "type": "input_text"
-     },
-     {
-      "text": "x",
-      "type": "input_text"
-     }
-    ],
-    "type": "function_call_output"
-   },
-   {
-    "content": null,
-    "encrypted_content": "x",
-    "id": "x",
-    "summary": [
-     {
-      "text": "x",
-      "type": "summary_text"
-     }
-    ],
-    "type": "reasoning"
-   },
-   {
-    "content": [
-     {
-      "annotations": [],
-      "text": "x",
-      "type": "output_text"
-     }
-    ],
-    "id": "x",
-    "phase": "commentary",
-    "role": "assistant",
-    "status": "completed",
-    "type": "message"
-   },
-   {
-    "arguments": "x",
-    "call_id": "x",
-    "id": "x",
-    "name": "x",
-    "namespace": "x",
-    "status": "completed",
-    "type": "function_call"
-   },
-   {
-    "call_id": "x",
-    "id": "x",
-    "output": "x",
-    "type": "function_call_output"
-   },
-   {
-    "content": null,
-    "encrypted_content": "x",
-    "id": "x",
-    "summary": [
-     {
-      "text": "x",
-      "type": "summary_text"
-     }
-    ],
-    "type": "reasoning"
-   },
-   {
-    "content": [
-     {
-      "annotations": [],
-      "text": "x",
-      "type": "output_text"
-     }
-    ],
-    "id": "x",
-    "phase": "commentary",
-    "role": "assistant",
-    "status": "completed",
-    "type": "message"
-   },
-   {
-    "arguments": "x",
-    "call_id": "x",
-    "id": "x",
-    "name": "x",
-    "namespace": "x",
-    "status": "completed",
-    "type": "function_call"
-   },
-   {
-    "call_id": "x",
-    "id": "x",
-    "output": "x",
-    "type": "function_call_output"
    },
    {
     "author": "x",
@@ -634,6 +388,10 @@
      {
       "text": "x",
       "type": "input_text"
+     },
+     {
+      "encrypted_content": "x",
+      "type": "encrypted_content"
      }
     ],
     "id": "x",
@@ -654,5 +412,6 @@
    "verbosity": "low"
   },
   "tool_choice": "auto"
- }
+ },
+ "mcp": "offered"
 }

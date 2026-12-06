@@ -392,6 +392,10 @@
      {
       "text": "x",
       "type": "input_text"
+     },
+     {
+      "text": "x",
+      "type": "input_text"
      }
     ],
     "id": "x",
@@ -492,6 +496,10 @@
      {
       "text": "x",
       "type": "input_text"
+     },
+     {
+      "text": "x",
+      "type": "input_text"
      }
     ],
     "type": "custom_tool_call_output"
@@ -545,47 +553,6 @@
      }
     ],
     "type": "function_call_output"
-   },
-   {
-    "content": null,
-    "encrypted_content": "x",
-    "id": "x",
-    "summary": [
-     {
-      "text": "x",
-      "type": "summary_text"
-     }
-    ],
-    "type": "reasoning"
-   },
-   {
-    "content": [
-     {
-      "annotations": [],
-      "text": "x",
-      "type": "output_text"
-     }
-    ],
-    "id": "x",
-    "phase": "commentary",
-    "role": "assistant",
-    "status": "completed",
-    "type": "message"
-   },
-   {
-    "arguments": "x",
-    "call_id": "x",
-    "id": "x",
-    "name": "x",
-    "namespace": "x",
-    "status": "completed",
-    "type": "function_call"
-   },
-   {
-    "call_id": "x",
-    "id": "x",
-    "output": "x",
-    "type": "function_call_output"
    }
   ],
   "model": "gpt-6.2-sol",
@@ -601,5 +568,6 @@
    "verbosity": "low"
   },
   "tool_choice": "auto"
- }
+ },
+ "mcp": "result"
 }
