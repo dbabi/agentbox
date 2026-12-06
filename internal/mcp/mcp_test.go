@@ -543,7 +543,7 @@ func FuzzServe(f *testing.F) {
 			rpcDenial("1", ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: "repo.push", By: "floor", Pending: pnd}))},
 		{`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{` + meta("x") + `}}`, `{}`},
 		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{` + m + `,"name":"ask.status","arguments":{"id":"` + pnd + `"}}}`,
-			strings.Replace(rpcResult(view(other, "pending")), "pending", "pending‮", 1)},
+			strings.Replace(rpcResult(view(other, "pending")), "pending", "pending\u202e", 1)},
 	} {
 		f.Add(s[0], s[1])
 	}
@@ -657,15 +657,4 @@ func FuzzServe(f *testing.F) {
 			}
 		}
 	})
-}
-
-type syncWriter struct {
-	mu sync.Mutex
-	w  io.Writer
-}
-
-func (s *syncWriter) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.w.Write(p)
 }

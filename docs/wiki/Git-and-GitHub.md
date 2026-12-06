@@ -25,7 +25,9 @@ A human approves every write to GitHub.
 | `repo.merge` | Merges a commit into a local repo's `main` | A human's approval |
 | `gh.issue.read`, `gh.pr.read` | Reads an issue, or a pull request with its reviews and review comments, on one of the agent's remotes | Nothing. The task is tainted before GitHub is asked |
 
-Until `agentbox mcp` comes (issue #101), a task asks with `agentbox gate call`, which sends one JSON-RPC request to the task's gate socket.
+A task's CLI calls these as tools of `agentbox mcp`, its MCP server.
+A shell in a task can use `agentbox gate call`, which sends one JSON-RPC request to the task's gate socket.
+It prints the reply only after the in-task check passes it.
 For example, inside a task, to read issue 7 of the agent's remote `claude-origin`:
 
 ```sh

@@ -184,7 +184,6 @@ func ReadLine(br *bufio.Reader) ([]byte, error) {
 		if len(line)+len(chunk) <= MaxLine+1 {
 			line = append(line, chunk...)
 		} else {
-			line = line[:0:0]
 			if err == nil {
 				return nil, ErrLong
 			}
