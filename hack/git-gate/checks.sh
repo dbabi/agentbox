@@ -636,8 +636,8 @@ NG=$(( $(id -u ag-gg) - 70000 ))
 TA=$(echo "a gate task" | $B task new --agent gg --cli sh | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p')
 check "task new starts a clean admin task of gg's with no launch; agentboxd serves its gate socket" '[ -n "$TA" ] &&
   [ -S /run/agentbox-gate/t/$TA/gate.sock ] && [ "$(sq $DB "select chain from task_registry where task=?" $TA)" = "[\"human:root\",\"agent:gg\"]" ]'
-check "its repo.create runs; the INTENT has the registry's chain [human:root, agent:gg], and taintEpochs over its own set at taint.db's epochs" '
-  rpc gg $TA repo.create "{\"name\":\"floorlib\"}" > $G/rc && id=$(sed -n "s/.*\"opId\":\"\(op_[0-9A-Z]*\)\".*/\1/p" $G/rc) && [ -n "$id" ] &&
+check "its repo.create runs as a run row (#351); the INTENT has the registry's chain [human:root, agent:gg], and taintEpochs over its own set at taint.db's epochs" '
+  rpc gg $TA repo.create "{\"name\":\"floorlib\"}" > $G/rc && id=$(sed -n "s/.*\"opId\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p" $G/rc) && [ -n "$id" ] &&
   [ -d $GIT/gg/floorlib.git ] && cat $A/seg-*.jsonl | grep "\"opId\":\"$id\"" | grep "\"type\":\"INTENT\"" > $G/rc-intent &&
   python3 -c "import json, sqlite3, sys
 b = json.loads(open(sys.argv[1]).read())[\"body\"]
@@ -652,11 +652,13 @@ check "repo.push to another agent's remote and to a missing one: one NOT_FOUND_O
     "{\"remote\":\"nosuch\",\"ref\":\"refs/heads/agent/gg/x\",\"oid\":\"$(printf %040d 0 | tr 0 a)\"}" > $G/miss && cat $G/miss &&
   [ "$(grep -c "\"message\":\"NOT_FOUND_OR_NOT_OWNED\"" $G/miss)" = 2 ] && [ "$(cut -d" " -f2- $G/miss | sed "s/dn_[0-9A-Z]*/dn_X/g" | sort -u | wc -l)" = 1 ] &&
   [ "$(cut -d" " -f1 $G/miss | awk "\$1 < 200" | wc -l)" = 0 ]'
-check "auditd stopped: the task's repo.create is AUDIT_UNAVAILABLE, with no repo and no ask" '
+# the task's rows so far: the run row of its repo.create above (#351)
+check "auditd stopped: the task's repo.create is AUDIT_UNAVAILABLE, with no repo and no row" '
+  n=$(sq $DB "select count(*) from pending where task=?" $TA) &&
   systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && [ ! -e /run/agentbox-audit/rootd.sock ] &&
   rpc gg $TA repo.create "{\"name\":\"floordown\"}" > $G/down; r=$?; cat $G/down
   systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service; [ $r = 0 ] &&
-  grep -qF "\"message\":\"AUDIT_UNAVAILABLE\"" $G/down && [ ! -e $GIT/gg/floordown.git ] && [ "$(sq $DB "select count(*) from pending where task=?" $TA)" = 0 ]'
+  grep -qF "\"message\":\"AUDIT_UNAVAILABLE\"" $G/down && [ ! -e $GIT/gg/floordown.git ] && [ "$(sq $DB "select count(*) from pending where task=?" $TA)" = "$n" ]'
 # a child of TA's, for agent gt: the delegation a bus.task.send would write (that op has no executor in this release)
 TC=$(tid)
 python3 -c "import sqlite3, sys, time; c = sqlite3.connect(sys.argv[1]); c.execute(\"insert into delegations(task, parent, executor, allowed_transitions, expires_at, version, asks) values(?, ?, 'gt', '[]', ?, 1, 3)\", (sys.argv[2], sys.argv[3], int(time.time() * 1000) + 3600000)); c.commit()" $DB $TC $TA

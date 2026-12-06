@@ -191,6 +191,24 @@ func cmdPending(args []string) error {
 	return fmt.Errorf("pending: unknown subcommand %q", args[0])
 }
 
+// cmdOp is the admin CLI for an op only a human settles (§5.2 recovery), over rootd-admin.sock: op resolve tells rootd
+// whether an indeterminate write took effect, as the human found it on the remote.
+func cmdOp(args []string) error {
+	if len(args) == 0 || args[0] != "resolve" {
+		return errors.New("op: expected resolve")
+	}
+	fs := flag.NewFlagSet("op resolve", flag.ContinueOnError)
+	id := fs.String("id", "", "the indeterminate pending id (pnd_...)")
+	outcome := fs.String("outcome", "", "executed or failed: whether the write took effect")
+	if err := parse(fs, args[1:]); err != nil {
+		return err
+	}
+	if !ids.Is(ids.Pending, *id) || *outcome != "executed" && *outcome != "failed" {
+		return errors.New("op resolve: --id must be a pending id, pnd_ and a ULID, and --outcome executed or failed")
+	}
+	return adminCall(map[string]any{"op": "op.resolve", "args": map[string]any{"id": *id, "outcome": *outcome}}, "op resolve")
+}
+
 // pendingJSON is pending get --json: rootd's reply line as it sent it, into a pipe, where the laptop CLI reads it
 // (§5.4 CLI step 1), and through printable() on a terminal (tty), since it holds an agent's text.
 func pendingJSON(id string, out io.Writer, tty bool) error {

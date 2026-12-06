@@ -101,9 +101,9 @@ check "  ... another uid can't connect, and root's connection is refused by SO_P
 
 body="gate-body-$$-plaintext"
 sum=$(printf %s "$body" | sha256sum | cut -d" " -f1)
-check "a valid file.write: result with an op id, INTENT then RESULT, the effect ran once" '
+check "a valid file.write: result with its run row's pending id (#351), INTENT then RESULT, the effect ran once" '
   i=$(intents) e=$(effects); call "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.write\",\"params\":{\"path\":\"/srv/gt/a\",\"content\":\"$body\"}}" &&
-  id=$(sed -n "s/.*\"opId\":\"\(op_[0-9A-Z]*\)\".*/\1/p" /tmp/gate-reply) && [ -n "$id" ] && [ "$(cat $E/$id)" = "$body" ] &&
+  id=$(sed -n "s/.*\"opId\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p" /tmp/gate-reply) && [ -n "$id" ] && [ "$(cat $E/$id)" = "$body" ] &&
   [ "$(effects)" = $((e+1)) ] && [ "$(intents)" = $((i+1)) ] &&
   cat $A/seg-*.jsonl | grep "\"opId\":\"$id\"" > /tmp/gate-op && [ "$(wc -l < /tmp/gate-op)" = 2 ] &&
   head -1 /tmp/gate-op | grep -q "\"type\":\"INTENT\"" && tail -1 /tmp/gate-op | grep -q "\"type\":\"RESULT\".*\"status\":\"executed\""'

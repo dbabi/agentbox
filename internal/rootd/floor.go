@@ -117,16 +117,19 @@ func (s *server) floorOp(r request) reply {
 		case verdictAsk:
 			return s.submit(o, row, c.id, b, tainted, epochs, why)
 		}
-		// an unsigned op's P exists only in its INTENT: no row keeps it (run rows come with #351)
-		p := pendingP{P: approval.P{Name: o.Name, Agent: row.agent, Task: row.task, Chain: row.chain, Trace: row.trace, TaintEpochs: epochs}, args: b.args}
-		bound, _ := json.Marshal(b.bound)
-		rep, moved := s.run(o, p, func(id string) effectOut {
-			if read {
+		var rep reply
+		var moved bool
+		if read {
+			// a read changes nothing, so it has no row: its P exists only in its INTENT
+			p := pendingP{P: approval.P{Name: o.Name, Agent: row.agent, Task: row.task, Chain: row.chain, Trace: row.trace, TaintEpochs: epochs}, args: b.args}
+			rep, moved = s.run(o, p, func(id string) effectOut {
 				out, err := eff(id, args)
 				return effectOf(o.Name, out, err)
-			}
-			return ex.Effect(s, id, p, bound)
-		})
+			})
+		} else {
+			// its own id: the binder's stays for an ask a second try may make, whose gh.* marker names it
+			rep, moved = s.runEffect(o, row, ids.New(ids.Pending), b, epochs, ex)
+		}
 		if !moved {
 			return rep
 		}
@@ -136,9 +139,9 @@ func (s *server) floorOp(r request) reply {
 	}
 }
 
-// run is an op the floor lets run unsigned (§5.2): INTENT with the audit classes applied, bound to the effective
-// taint epochs, auditd's ACK, the effect, RESULT. moved reports an INTENT auditd NACKed because an epoch moved since
-// the taint read: nothing ran, and the floor decides again.
+// run is a read the floor lets run (§5.2): INTENT with the audit classes applied, bound to the effective taint epochs,
+// auditd's ACK, the read, RESULT. moved reports an INTENT auditd NACKed because an epoch moved since the taint read:
+// nothing ran, and the floor decides again.
 func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep reply, moved bool) {
 	logged := ops.Classify(o.Args, p.args)
 	if s.cfg.RawAudit {
@@ -172,10 +175,9 @@ func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep r
 		res["outputs"] = ops.Classify(o.Out, out.out)
 	}
 	if aerr := s.audit(res); aerr != nil {
-		// §5.2: an op is executed only once its RESULT is ACKed, so the agent is not told ok.
-		// shortcut: no rootd.db executing row yet, so nothing retries the RESULT; a human reconciles the op id from this
-		// line until weeks 9-10's executing rows do it at restart.
-		log.Printf("%s %s task %s: effect ran (%v) but RESULT not ACKed: %v", id, o.Name, p.Task, out.err, aerr)
+		// §5.2: an op is executed only once its RESULT is ACKed, so the agent is not told ok. A read changed nothing,
+		// so its INTENT with no RESULT leaves nothing to reconcile.
+		log.Printf("%s %s task %s: read ran (%v) but RESULT not ACKed: %v", id, o.Name, p.Task, out.err, aerr)
 		return deny(floor(ops.EffectFailed, "", o.Name), "audit.result_unacked"), false
 	}
 	if out.d.Code != "" {
@@ -186,6 +188,121 @@ func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep r
 		rep["result"] = out.out
 	}
 	return rep, false
+}
+
+// runEffect is an op with an effect that the floor lets run unsigned (§5.2): a kind run row in state executing, with
+// pending id id and its stored P, before the INTENT, so recovery finds every effect whose INTENT has no RESULT. Then
+// the INTENT (P's h and bound, its args with the audit classes applied, the epochs the floor read), auditd's ACK, the
+// effect of the stored P, RESULT and the row's final state. moved reports an INTENT auditd NACKed because an epoch
+// moved: the row ends refused STALE:taint_moved, nothing ran, and the floor decides again. A run row is never an ask:
+// no budget, cap or match key counts it.
+func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64, ex executor) (rep reply, moved bool) {
+	s.inflight.Store(id, true) // from before the row exists, so no sweep inspects it while this runs it (#528)
+	defer s.inflight.Delete(id)
+	p, st, rep := s.runRow(o, row, id, b, epochs)
+	if rep != nil {
+		return rep, false
+	}
+	logged := ops.Classify(o.Args, p.args)
+	if s.cfg.RawAudit {
+		logged = p.args // AGENTBOX_TEST_AUDIT_RAW: a producer that forgot its classes; the sink must NACK it
+	}
+	err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "gate", "args": logged, "h": st.h,
+		"bound": json.RawMessage(st.bound), "agent": p.Agent, "task": p.Task, "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()})
+	var nack *auditNACK
+	switch {
+	case errors.As(err, &nack) && nack.code == audit.CodeStale:
+		s.refusal(id, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: o.Name, By: "floor"}), "INTENT NACKed: an epoch moved since the taint read")
+		return nil, true
+	case errors.As(err, &nack) && nack.code == audit.CodeBadRecord:
+		s.refusal(id, floor(ops.EffectFailed, "", o.Name), "INTENT NACKed: "+err.Error())
+		return deny(floor(ops.EffectFailed, "", o.Name), "audit.bad_record"), false // a rootd bug: a human must look
+	case errors.As(err, &nack):
+		s.refusal(id, floor(ops.AuditUnavailable, "", o.Name), "INTENT not ACKed: "+err.Error())
+		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_ack"), false
+	case err != nil:
+		s.intentLost(id, o.Name, err) // the ACK may be lost: auditd may hold the INTENT
+		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_ack"), false
+	}
+	out := ex.Effect(s, id, p, json.RawMessage(st.bound))
+	if out.unknown { // reconciled now and after any restart, never run again
+		r := s.inspect(id)
+		if r["state"] == "executed" {
+			rep = reply{"ok": true, "opId": id}
+			if res, _ := r["result"].(map[string]any); res != nil {
+				rep["result"] = res
+			}
+			return rep, false
+		}
+		code, what, _ := strings.Cut(str(r, "reason"), ":")
+		if c, ok := ops.LookupCode(code); ok && r["state"] != "executing" {
+			return deny(ops.Deny(c, what, ops.Slots{Op: o.Name, By: "floor"}), "floor.effect"), false
+		}
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.effect"), false
+	}
+	status := "executed"
+	if out.d.Code != "" {
+		log.Printf("%s %s task %s: effect failed: %v", id, o.Name, p.Task, out.err)
+		status = "failed"
+	}
+	// the DENY record of a failure is the floor's, with the detail, from the reply (denyAudit)
+	if r := s.result(id, p, status, out.d, out.out, out.detail); r["state"] != status {
+		return deny(floor(ops.EffectFailed, "", o.Name), "audit.result_unacked"), false // the sweep writes RESULT (§5.2)
+	}
+	if out.d.Code != "" {
+		return denyBecause(out.d, "floor.effect", out.detail), false
+	}
+	rep = reply{"ok": true, "opId": id}
+	if out.out != nil {
+		rep["result"] = out.out
+	}
+	return rep, false
+}
+
+// runRow stores a run row (§5.2): P bound as b with the epochs the floor read, kind run, in state executing, with no
+// match key. The task is still live in the row's transaction, and P's quote counters come from the same reads. It
+// returns P as the one loader reads the stored row, so the effect gets the stored P, as an approved row's does.
+func (s *server) runRow(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64) (pendingP, storedP, reply) {
+	now := s.clock().UnixMilli()
+	in := pInputs{op: o, args: b.args, bound: b.bound, agent: row.agent, task: row.task, trace: row.trace, chain: row.chain, epochs: epochs}
+	fail := func(c ops.Code, rule string, err error) (pendingP, storedP, reply) {
+		log.Printf("%s task %s: no run row: %v", o.Name, row.task, err)
+		return pendingP{}, storedP{}, deny(floor(c, "", o.Name), rule)
+	}
+	if err := s.fill(&in, now); errors.Is(err, errNoHead) {
+		return fail(ops.AuditUnavailable, "audit.no_head", err)
+	} else if err != nil {
+		return fail(ops.EffectFailed, "floor.p", err)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fail(ops.EffectFailed, "floor.db", err)
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRow(`SELECT quote_items, quote_deny FROM task_registry WHERE task=? AND agent=? AND ended_at IS NULL`,
+		row.task, row.agent).Scan(&in.quotes.TaskItems, &in.quotes.TaskDeny); err != nil {
+		return fail(ops.TaskEnded, "floor.task", err)
+	}
+	if err := traceQuotes(tx, row.trace, &in.quotes); err != nil {
+		return fail(ops.EffectFailed, "floor.db", err)
+	}
+	st, err := buildP(in)
+	if err != nil {
+		return fail(ops.EffectFailed, "floor.p", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, plaintext)
+		VALUES(?,?,?,?,?,?,?,'executing','',?,?,'run',?)`, id, row.task, row.agent, st.op, st.bound, st.h, in.nonce, in.expiresAt, now, st.plaintext); err != nil {
+		return fail(ops.EffectFailed, "floor.db", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(ops.EffectFailed, "floor.db", err)
+	}
+	p, err := loadP(st.op, st.h, sql.NullString{String: st.plaintext, Valid: true}, true)
+	if err != nil { // buildP made it: a rootd bug, so the row ends refused before any INTENT
+		s.refusal(id, floor(ops.EffectFailed, "", o.Name), "the stored P does not hold: "+err.Error())
+		return fail(ops.EffectFailed, "floor.p", err)
+	}
+	return p, st, nil
 }
 
 // taskRow is a task's live task_registry row (§4.2): the provenance of every op the task sends, read once per op.

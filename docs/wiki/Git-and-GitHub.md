@@ -114,6 +114,7 @@ To approve with one, install OpenSSH 8.7 or later, for example from Homebrew, an
 `pending get` shows how it ended.
 A signature under another namespace, by another key, or made for another operation is refused, and the operation keeps waiting.
 An approval counts once. Approving an operation that is not waiting, such as one already approved or past its 15 minutes, gets `approval_stale`.
+`pending deny` and `op resolve` each write their own records to the audit log.
 The box runs an approved operation once, and only within 15 minutes of the approval.
 Just before it runs, the box checks again that the approver's key is still registered, and that the task still runs or has completed.
 It also checks that the box's policies and release are the ones the operation was made under, and that what it names, such as a branch, hasn't moved.
@@ -132,10 +133,19 @@ The box keeps the agent's text that an operation hashes, such as a pull request 
 
 If an operation shows `executing` and nothing is running it, for example after the git service was down, rootd looks for the write on GitHub at its next start and records what it finds. It never sends the write again.
 
-A denial's remedy can name `agentbox task show` or `agentbox op resolve`, which come with milestone 6.
+A write that rootd can't find ends `indeterminate`. A `gh.*` write comes back as a new ask with the same marker.
+Asking for it again in the same task gets `INDETERMINATE` until you settle it.
+Check whether the write took effect, then tell the box what you found. Run this on your laptop, with the operation's id in place of `pnd_01...`:
+
+```sh
+ssh box /var/lib/agentbox/current/bin/agentbox op resolve --id pnd_01... --outcome executed   # or --outcome failed
+```
+
+`executed` also denies the new ask, so the write is not sent twice. `failed` leaves the new ask open for you to approve.
+`op resolve` refuses an operation that is not `indeterminate`.
+
+A denial's remedy can name `agentbox task show`, which comes later in milestone 6.
 Until then, `agentbox pending get --id <id>` shows an operation's state and the code it ended with, and `agentbox task list` shows how each task ended.
-An `indeterminate` write comes back as a new ask with the same marker for a `gh.*` write.
-Asking for it again in the same task gets `INDETERMINATE` until a human settles the write.
 
 While rootd repairs the disk quota counts, it pauses the git service and refuses `agentbox pending approve` and `agentbox remote set` with `BUSY` and the reason `quota_fence`.
 Run them again once `agentbox quota check` reports `"fenced":false`.

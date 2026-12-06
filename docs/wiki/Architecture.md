@@ -352,9 +352,9 @@ Each service runs as its own Linux user, with only the access it needs.
 - The task has no DNS: its `resolv.conf` names only `127.0.0.1`, so a direct lookup fails in under 1 s.
 - Go's settings follow the agent's allowlist. npm and pip skip their update checks, and npm skips its audit.
 - `agentbox why`, run inside the task, explains a recent denial and what would unblock it.
-  Some remedies name commands that come with milestone 6: `agentbox task show` and `agentbox op resolve`.
+  Some remedies name `agentbox task show`, which comes later in milestone 6.
   Until then, `agentbox task list` shows how each task ended, and `agentbox pending get --id <id>` shows an operation's state and the code it ended with.
-  [Git and GitHub](Git-and-GitHub.md#approve-or-deny) says what happens to an operation that ends `indeterminate`.
+  [Git and GitHub](Git-and-GitHub.md#approve-or-deny) says what happens to an operation that ends `indeterminate`, and how `agentbox op resolve` settles it.
   The remedy for a deputy host, `agentbox egress allow`, refuses one today. [The Go module cache](#the-go-module-cache) says how to allow `proxy.golang.org` for one agent.
 
 ### Nothing carries over to the next task

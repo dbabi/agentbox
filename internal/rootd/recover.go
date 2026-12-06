@@ -202,3 +202,147 @@ func (s *server) reoffer(row pendingRow, p pendingP) {
 	log.Printf("pending %s: indeterminate; re-offered as %s (agentbox approve %s)", row.ID, id, id)
 	s.notify(id, "agentbox: ask from "+row.Agent, p.Name+" "+row.ID+" is indeterminate; re-offered: agentbox approve "+id)
 }
+
+// pendingDeny is pending.deny{id} (§5.3 Admin ops without an approver signature): an admin's denial of an open ask,
+// audited as an admin op: its INTENT under its own op_ id, naming the row, auditd's ACK, the move to denied
+// ASK_DENIED through settle, then RESULT. It writes no pending.signer, which names only the approver whose signature
+// approved the row (#24). With no ACK, nothing changes.
+func (s *server) pendingDeny(id, admin string) reply {
+	var st string
+	if !ids.Is(ids.Pending, id) || s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st) != nil || st != "pending" && st != "approved" {
+		return reply{"ok": false, "error": "no open ask " + id}
+	}
+	op := ids.New(ids.Op)
+	if err := s.audit(map[string]any{"type": "INTENT", "opId": op, "name": "pending.deny", "origin": "admin", "args": map[string]any{"id": id},
+		"ts": time.Now().UnixMilli()}); err != nil {
+		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
+	}
+	moved, err := s.denyOpen(id)
+	res := map[string]any{"type": "RESULT", "opId": op, "status": "executed"}
+	switch {
+	case err != nil:
+		res["status"], res["detail"] = "failed", err.Error()
+	case !moved:
+		res["status"], res["detail"] = "failed", "the ask is no longer open"
+	}
+	rerr := s.audit(res)
+	switch {
+	case err != nil:
+		return reply{"ok": false, "error": "nothing changed: " + err.Error()}
+	case !moved:
+		return reply{"ok": false, "error": "no open ask " + id}
+	}
+	log.Printf("pending %s: denied by %s (%s)", id, admin, op)
+	rep := reply{"ok": true, "id": id, "state": "denied"}
+	if rerr != nil {
+		rep["ok"], rep["error"] = false, "the ask is denied, but its audit RESULT was not ACKed: "+rerr.Error()
+	}
+	return rep
+}
+
+// denyOpen is pending.deny's transaction: id, if still pending or approved, moves to denied ASK_DENIED. It reports
+// whether it moved.
+func (s *server) denyOpen(id string) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM pending WHERE id=? AND state IN ('pending','approved')`, id).Scan(&n); err != nil || n != 1 {
+		return false, err
+	}
+	if err := settle(tx, final{state: "denied", reason: ops.AskDenied.String()}, `id=:id`, sql.Named("id", id)); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// opResolve is op.resolve{id, outcome} (§5.2 recovery): a human settles an indeterminate row as executed or failed.
+// It is an admin op of its own, its INTENT under an op_ id, since auditd keeps one RESULT per op id and the row's said
+// indeterminate: the INTENT, the move in one BEGIN IMMEDIATE, then RESULT. executed also denies ASK_DENIED each open
+// row the row's next names, its gh.* re-offer and that one's re-pends, so the write isn't sent twice; failed leaves
+// them open, for an approver. With no ACK, nothing changes.
+func (s *server) opResolve(r request, admin string) reply {
+	o, _ := ops.Lookup("op.resolve")
+	args, aerr := o.ValidateArgs(r.Args)
+	id, outcome := str(args, "id"), str(args, "outcome")
+	if aerr != nil || !ids.Is(ids.Pending, id) || outcome != "executed" && outcome != "failed" {
+		return fail("bad_request")
+	}
+	var st string
+	if s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st) != nil {
+		return fail("not_found")
+	}
+	if st != "indeterminate" {
+		return reply{"ok": false, "reason": "not_indeterminate", "state": st, "error": "op resolve settles only an indeterminate op, and " + id + " is " + st}
+	}
+	op := ids.New(ids.Op)
+	if err := s.audit(map[string]any{"type": "INTENT", "opId": op, "name": "op.resolve", "origin": "admin", "args": map[string]any{"id": id, "outcome": outcome},
+		"ts": time.Now().UnixMilli()}); err != nil {
+		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
+	}
+	denied, err := s.resolveRow(id, outcome)
+	res := map[string]any{"type": "RESULT", "opId": op, "status": "executed"}
+	if err != nil {
+		res["status"], res["detail"] = "failed", err.Error()
+	}
+	rerr := s.audit(res)
+	if err != nil {
+		return reply{"ok": false, "error": "nothing changed: " + err.Error()}
+	}
+	log.Printf("pending %s: resolved %s by %s (%s); open re-offers denied: %v", id, outcome, admin, op, denied)
+	rep := reply{"ok": true, "id": id, "state": outcome, "denied": denied}
+	if rerr != nil {
+		rep["ok"], rep["error"] = false, "the op is resolved, but its audit RESULT was not ACKed: "+rerr.Error()
+	}
+	return rep
+}
+
+// resolveRow is op.resolve's transaction: id from indeterminate to outcome, executed with no code and failed with
+// EFFECT_FAILED, as the task's ask.status then shows it; for executed, each row along id's next, at most 8 hops
+// (agentbox ask wait's), that is pending or approved inside its window (effState) is denied ASK_DENIED. It refuses a
+// row that left indeterminate since the caller read it.
+func (s *server) resolveRow(id, outcome string) ([]string, error) {
+	now := s.clock().UnixMilli()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var st string
+	var next sql.NullString
+	if err := tx.QueryRow(`SELECT state, next FROM pending WHERE id=?`, id).Scan(&st, &next); err != nil {
+		return nil, err
+	}
+	if st != "indeterminate" {
+		return nil, fmt.Errorf("%s is %s now", id, st)
+	}
+	f := final{state: "failed", reason: ops.EffectFailed.String()}
+	if outcome == "executed" {
+		if _, err := tx.Exec(`UPDATE pending SET reason=NULL WHERE id=?`, id); err != nil {
+			return nil, err
+		}
+		f = final{state: "executed"}
+	}
+	if err := settle(tx, f, `id=:id`, sql.Named("id", id)); err != nil {
+		return nil, err
+	}
+	denied := []string{}
+	for hop, n := 0, next.String; outcome == "executed" && n != "" && hop < 8; hop++ {
+		var st string
+		var nn sql.NullString
+		var exp, approved int64
+		if err := tx.QueryRow(`SELECT state, next, expires_at, coalesce(approved_at, 0) FROM pending WHERE id=?`, n).Scan(&st, &nn, &exp, &approved); err != nil {
+			return nil, err
+		}
+		if shown, _ := effState(st, "", exp, approved, now); shown == "pending" || shown == "approved" {
+			if err := settle(tx, final{state: "denied", reason: ops.AskDenied.String()}, `id=:id`, sql.Named("id", n)); err != nil {
+				return nil, err
+			}
+			denied = append(denied, n)
+		}
+		n = nn.String
+	}
+	return denied, tx.Commit()
+}

@@ -56,6 +56,8 @@ func TestTaskOpProvenance(t *testing.T) {
 	g.s.db.Exec(`UPDATE task_registry SET ended_at=?, end_reason='completed' WHERE task=?`, time.Now().UnixMilli(), ended)
 	other, _ := g.startTask(t) // claude's, live
 	before, calls := g.acts(), len(g.calls)
+	var rows int
+	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&rows) // the write's run row (#351)
 	for _, c := range []struct{ task, agent, name, args string }{
 		{ended, "claude", "file.write", write},
 		{ended, "claude", "repo.create", `{"name":"app2"}`},
@@ -75,8 +77,8 @@ func TestTaskOpProvenance(t *testing.T) {
 	}
 	var asks int
 	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&asks)
-	if ran != 1 || g.acts() != before || len(g.calls) != calls || asks != 0 {
-		t.Fatalf("an op of no live row ran %d effects, wrote to the chain, called agentbox-git %d times or asked %d", ran-1, len(g.calls)-calls, asks)
+	if ran != 1 || g.acts() != before || len(g.calls) != calls || asks != rows {
+		t.Fatalf("an op of no live row ran %d effects, wrote to the chain, called agentbox-git %d times or made %d rows", ran-1, len(g.calls)-calls, asks-rows)
 	}
 }
 

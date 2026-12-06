@@ -1207,9 +1207,10 @@ func TestGitUnknownReconciled(t *testing.T) {
 	if d2.Code != "INDETERMINATE" || d2.By != "floor" || after != rows {
 		t.Fatalf("the resubmission: %s, %d new rows", d2.JSON(), after-rows)
 	}
-	// op.resolve (#351) settles it executed: the resubmission then returns its result, and still makes no ask
-	if _, err := g.s.db.Exec(`UPDATE pending SET state='executed', result='{"remote":"origin","id":99}' WHERE id=?`, d.ID); err != nil {
-		t.Fatal(err)
+	// op.resolve (#351) settles it executed, its re-offer expired already: the resubmission then returns its result, and
+	// still makes no ask
+	if rep := g.s.pendingAdmin(request{Op: "op.resolve", Args: json.RawMessage(`{"id":"` + d.ID + `","outcome":"executed"}`)}, "boxadmin:admin"); rep["ok"] != true {
+		t.Fatalf("op.resolve: %v", rep)
 	}
 	if rep := g.op("gh.pr.comment", args); rep["ok"] != true || rep["opId"] != d.ID {
 		t.Fatalf("the resubmission once op.resolve settled it: %v", rep)
