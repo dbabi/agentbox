@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"net"
@@ -495,27 +496,58 @@ func TestGateConns(t *testing.T) {
 	}
 }
 
-// notifications/cancelled ends a call in flight: its connection closes and no reply is sent for it; the server goes on.
+// notifications/cancelled ends a call in flight: its gate connection closes at once and no reply is ever sent for it;
+// the server goes on.
 func TestCancel(t *testing.T) {
-	closed := make(chan struct{})
-	g := newGate(t, func(m string, _ json.RawMessage) string {
-		if m == "repo.create" {
-			return rpcResult(map[string]any{"opId": opID})
-		}
-		<-closed
-		return ""
-	})
-	c := serve(t, &Server{Gate: NewGate(g.sock), Rec: &taskrun.Recorder{}, Version: "test"})
-	io.WriteString(c.in, `{"jsonrpc":"2.0","id":"w","method":"tools/call","params":{`+meta(Modern)+`,"name":"ask.status","arguments":{"waitMs":25000}},"x":1}`+"\n")
-	if r := c.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"w"}}`, 300*time.Millisecond); r != "" {
-		t.Fatalf("a reply for the cancelled call: %s", r)
+	sock := filepath.Join(shortDir(t), "gate.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
 	}
-	close(closed)
-	if r := c.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`, 2*time.Second); !strings.Contains(r, `"id":1,`) {
+	defer ln.Close()
+	hungUp := make(chan bool, 1)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				line, _ := br.ReadBytes('\n')
+				if m, _, _ := Request(line); m == "repo.create" {
+					io.WriteString(c, rpcResult(map[string]any{"opId": opID})+"\n")
+					return
+				}
+				c.SetReadDeadline(time.Now().Add(3 * time.Second)) // the wait: until the client hangs up, or 3 s
+				_, err := br.ReadByte()
+				hungUp <- errors.Is(err, io.EOF)
+			}()
+		}
+	}()
+	c := serve(t, &Server{Gate: NewGate(sock), Rec: &taskrun.Recorder{}, Version: "test"})
+	io.WriteString(c.in, `{"jsonrpc":"2.0","id":"w","method":"tools/call","params":{`+meta(Modern)+`,"name":"ask.status","arguments":{"waitMs":25000}},"x":1}`+"\n")
+	time.Sleep(100 * time.Millisecond)
+	io.WriteString(c.in, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"w"}}`+"\n")
+	select {
+	case closed := <-hungUp:
+		if !closed {
+			t.Fatal("the cancel did not close the call's gate connection")
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("no gate connection for the call")
+	}
+	if r := c.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`, 2*time.Second); !strings.HasPrefix(r, `{"id":1,`) {
 		t.Fatalf("after the cancel: %s", r)
 	}
-	if r := c.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"repo.create","arguments":{"name":"app"}}}`, 2*time.Second); !strings.Contains(r, `"id":2,`) {
+	if r := c.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"repo.create","arguments":{"name":"app"}}}`, 2*time.Second); !strings.HasPrefix(r, `{"id":2,`) {
 		t.Fatalf("%s", r)
+	}
+	select {
+	case r := <-c.out:
+		t.Fatalf("a reply after the cancel: %s", r)
+	case <-time.After(300 * time.Millisecond):
 	}
 }
 
