@@ -681,9 +681,10 @@ check "#101 codex by hand in a task, with -c mcp_servers.evil and -c an agentbox
 # a dropped server/discover reply: on the host, Claude Code falls back to initialize and lists the 48 tools
 cat > $G/drop.py <<'PY'
 # drop.py LOG CMD...: relays stdio between an MCP client and CMD, an MCP server, and drops CMD's reply to
-# server/discover, as a lost reply would be; LOG gets each request's method and each drop
-import json, subprocess, sys, threading
+# server/discover, as a lost reply would be; LOG gets each request's method and each drop, LOG.t the same with times
+import json, subprocess, sys, threading, time
 log = open(sys.argv[1], "a")
+err = open(sys.argv[1] + ".t", "a")
 p = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 probes = set()
 def up():
@@ -694,6 +695,7 @@ def up():
             m = {}
         if isinstance(m, dict):
             log.write("> %s\n" % m.get("method")); log.flush()
+            err.write("%.3f > %s\n" % (time.time(), m.get("method"))); err.flush()
             if m.get("method") == "server/discover":
                 probes.add(json.dumps(m.get("id")))
         p.stdin.write(l); p.stdin.flush()
@@ -707,6 +709,7 @@ for l in p.stdout:
     if isinstance(m, dict) and json.dumps(m.get("id")) in probes:
         log.write("dropped the server/discover reply\n"); log.flush()
         continue
+    err.write("%.3f < %s\n" % (time.time(), json.dumps(m.get("id")) if isinstance(m, dict) else "?")); err.flush()
     sys.stdout.buffer.write(l); sys.stdout.buffer.flush()
 PY
 T=$(mktemp -d) && chmod 0755 $T
@@ -714,23 +717,30 @@ printf '{"mcpServers":{"agentbox":{"command":"python3","args":["%s/drop.py","%s/
 echo '{"hasCompletedOnboarding":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true}}}' > $T/.claude.json && chown -R ag-cg $T
 python3 $G/rec.py $G/d0 </dev/null >/dev/null 2>&1 & echo $! > $G/rec.pid
 sleep 1
-as sh -c "cd /workspace && HOME=$T ANTHROPIC_BASE_URL=http://127.0.0.1:18081 ANTHROPIC_API_KEY=agentbox-placeholder CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_UPDATES=1 CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 timeout 120 claude -p hi --setting-sources user --strict-mcp-config --mcp-config $T/mcp.json" </dev/null >$G/d0.out 2>&1 || :
+# as root: the box's firewall drops every packet an agent uid sends, loopback included, so ag-cg can't reach rec.py
+(cd /workspace && HOME=$T ANTHROPIC_BASE_URL=http://127.0.0.1:18081 ANTHROPIC_API_KEY=agentbox-placeholder CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+  DISABLE_UPDATES=1 CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 timeout 120 claude -p hi --setting-sources user --strict-mcp-config --mcp-config $T/mcp.json) </dev/null >$G/d0.out 2>&1 || :
 kill "$(cat $G/rec.pid)"
 cat > $G/tools0.py <<'PY'
-# tools0.py FILE: the agentbox tools of the first request body in FILE (rec.py's) that lists tools, sorted
+# tools0.py FILE: the agentbox tools of the first request body in FILE (rec.py's) that lists tools, sorted; on
+# stderr, each body's size and tool count
 import json, sys
+found = False
 for l in open(sys.argv[1], encoding="utf-8", errors="replace"):
     try:
         b = json.loads(l)
     except ValueError:
-        continue
-    if isinstance(b, dict) and b.get("tools"):
-        print(" ".join(sorted(t["name"] for t in b["tools"] if str(t.get("name", "")).startswith("mcp__agentbox__"))))
-        break
+        b = None
+    ts = b.get("tools") or [] if isinstance(b, dict) else []
+    sys.stderr.write("body of %d bytes, %d tools\n" % (len(l), len(ts)))
+    if ts and not found:
+        print(" ".join(sorted(t["name"] for t in ts if str(t.get("name", "")).startswith("mcp__agentbox__"))))
+        found = True
 PY
 check "#101 a dropped server/discover reply: Claude Code falls back to initialize, and its first model request lists agentbox mcp's 48 tools" '
   cat $T/drop.log && [ "$(head -2 $T/drop.log | tr "\n" " ")" = "> server/discover dropped the server/discover reply " ] && grep -qx "> initialize" $T/drop.log &&
-  grep -qx "> tools/list" $T/drop.log && [ "$(python3 $G/tools0.py $G/d0)" = "$AB" ]'
+  grep -qx "> tools/list" $T/drop.log && cat $T/drop.log.t && tail -c 1500 $G/d0.out && python3 $G/tools0.py $G/d0 > $G/d0.tools && cat $G/d0.tools &&
+  [ "$(cat $G/d0.tools)" = "$AB" ]'
 rm -rf $T
 
 # the model turns: the keys stand-in answers each CLI's first request with an agentbox tool call that waits 25 s
