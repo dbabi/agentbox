@@ -169,11 +169,11 @@ You need: an approver key on your laptop, and SSH to the box as its admin.
 Run these on your laptop, with the remote's id in place of `claude-origin` and the pending id the first command prints in place of `pnd_01...`:
 
 ```sh
-ssh box agentbox remote push-policy --id claude-origin --policy allow
+ssh box /var/lib/agentbox/current/bin/agentbox remote push-policy --id claude-origin --policy allow
 ./bin/agentbox approve --box box --key ~/.ssh/id_ed25519 pnd_01...
 ```
 
-The box makes the policy's operation only if the remote's agent is active, and both the box and GitHub say the repo is private.
+The box asks for your signature only if the remote's agent is active, and both the box and GitHub say the repo is private.
 `agentbox approve` shows the remote, its agent, its URL and its GitHub id, and asks you to type the remote's id.
 Once you have signed, `agentbox remote list` shows `"push_policy":"allow"` for the remote.
 
@@ -197,7 +197,7 @@ The box records each push it runs under the policy with the policy's id and the 
 
 - It lapses when its approver is removed, or when the remote is no longer private on the box. `remote list` then shows `lapsed`. Sign a new one to bring it back.
 - `remote set` to another URL or GitHub repo ends it, and so does `agent remove`. `remote list` then shows `off`.
-- To end it yourself, run `ssh box agentbox remote push-policy --id claude-origin --policy off`. It takes effect at once, with no signature, and the audit log records it.
+- To end it yourself, run `ssh box /var/lib/agentbox/current/bin/agentbox remote push-policy --id claude-origin --policy off` on your laptop. It takes effect at once, with no signature, and the audit log records it.
 
 **GitHub Actions.** A pushed branch carries its own workflow files, and GitHub runs its `on: push` workflows.
 Under a policy, agents push `agent/**` branches with no one looking first.
