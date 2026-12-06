@@ -30,6 +30,9 @@ import (
 // laptop CLI's four archives (#352) hold agentbox alone, a Mach-O or ELF binary of their target, the same bytes both
 // times, each signed with its target in the trusted comment.
 func TestBuild(t *testing.T) {
+	if skipUnderRace != "" {
+		t.Skip(skipUnderRace)
+	}
 	ms, err := exec.LookPath("minisign")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -263,6 +266,9 @@ func TestBuild(t *testing.T) {
 		t.Errorf("a release 1 byte over the cap was built: %v", err)
 	}
 }
+
+// skipUnderRace is why TestBuild skips, set by race_test.go under -race only.
+var skipUnderRace string
 
 // cliPaths are the laptop CLI archives a build of version writes to out.
 func cliPaths(out, version string) []string {
