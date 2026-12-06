@@ -414,6 +414,9 @@ func (s *Server) call(t *task, line []byte) []byte {
 	if r.JSONRPC != "2.0" || !rpcID.Match(r.ID) {
 		return rpcError(nil, -32600, "invalid request", nil)
 	}
+	if r.Method == "ask.quote" {
+		defer hold(ops.Denial{}, r.Method, receipt) // every reply, the gate's own refusals too (§5.2 Quotes)
+	}
 	// gd logs and returns one of the gate's own denials; rule says why, for the journal only (a denial carries a rule
 	// only for Cedar, §5.6 leak rule 5).
 	gd := func(d ops.Denial, rule string) []byte {
@@ -452,19 +455,26 @@ func (s *Server) call(t *task, line []byte) []byte {
 		return unavailable("gate.no_policy")
 	}
 	cedar := map[string]any{"outcome": string(policy.Run), "cause": "", "denial": nil, "policyDigest": set.Digest()}
+	fwd := map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent, "cedar": cedar}
 	if aerr == nil {
-		d := s.price(t, o, args, s.snapshot(t, set))
+		sn := s.snapshot(t, set)
+		d := s.price(t, o, args, sn, false)
 		cedar["outcome"], cedar["cause"] = string(d.Outcome), d.Cause
 		if d.Outcome == policy.Deny {
 			den := s.cedarDenial(t, o, r.Params, d)
 			if !floorClass {
-				hold(den, o.Name, receipt)
+				if o.Name != "ask.quote" { // held to its reply's floor already
+					hold(den, o.Name, receipt)
+				}
 				return denied(r.ID, den)
 			}
 			cedar["denial"] = den
 		}
+		if o.Name == "ask.quote" {
+			fwd["itemsCedar"] = s.priceItems(t, args, sn)
+		}
 	}
-	rep, err := s.Forward(map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent, "cedar": cedar})
+	rep, err := s.Forward(fwd)
 	if err != nil {
 		log.Printf("task %s %s: rootd: %v", t.id, o.Name, err)
 		return unavailable("gate.rootd_unreachable")
@@ -488,11 +498,12 @@ func (s *Server) call(t *task, line []byte) []byte {
 		}
 		return denied(r.ID, dn)
 	}
-	if o.Name == "ask.status" {
-		// rootd's view of the task's asks, relayed only as the in-task check re-encodes it (§5.6 Integrity, #349)
-		out, err := ops.CheckStatusReply(rr.Result)
-		if err != nil {
-			log.Printf("task %s ask.status: rootd's reply fails its check: %v", t.id, err)
+	if o.Name == "ask.status" || o.Name == "ask.quote" {
+		// rootd's view of the task's asks, or its quote, relayed only as the in-task check re-encodes it (§5.6
+		// Integrity, #349, #356)
+		out, _, _, ok := ops.CheckAskReply(o.Name, r.Params, rr.Result)
+		if !ok {
+			log.Printf("task %s %s: rootd's reply fails its check", t.id, o.Name)
 			return unavailable("gate.rootd_reply")
 		}
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": r.ID, "result": json.RawMessage(out)})

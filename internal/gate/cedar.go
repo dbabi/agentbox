@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -104,9 +105,14 @@ func (s *Server) budgetOf(task string) int64 {
 
 // price is Cedar's decision for op o with args by task t under sn: the one submit function, which ask.quote and
 // ask.batch call for each item (#356, #357). Each resource ResourcesFor builds gets one Authorize, and Strictest
-// combines them. An input that can't be built is POLICY_ERROR.
-func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot) policy.Decision {
-	rs, err := s.resources(t, o, args)
+// combines them. An input that can't be built is POLICY_ERROR. A quote's item (item) has no decide, so riskEscalated
+// is false, and a resource its partial args leave out is the caller's own at its worst case (itemResources).
+func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, item bool) policy.Decision {
+	resources := s.resources
+	if item {
+		resources = s.itemResources
+	}
+	rs, err := resources(t, o, args)
 	if err != nil {
 		return policy.Failed("resources: " + err.Error())
 	}
@@ -117,7 +123,7 @@ func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot) poli
 		}
 	}
 	// shortcut: riskEscalated is false until milestone 7's decide; AGENTBOX_TEST_RISK_OPS sets it on a test box
-	risk := slices.Contains(s.RiskOps, o.Name) && o.Name != "ask.quote" && o.Name != "ask.batch"
+	risk := !item && slices.Contains(s.RiskOps, o.Name) && o.Name != "ask.quote" && o.Name != "ask.batch"
 	c, err := ops.NewCtx(false, sn.view.tainted, workspaceBound(o, args, t, sn.view), risk, hop, sn.budget, t.agent)
 	if err != nil {
 		return policy.Failed("context: " + err.Error())
@@ -131,6 +137,67 @@ func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot) poli
 		ds = append(ds, decide(sn.set, policy.Input{Op: o.Name, Chain: t.chain, Ctx: c, Skills: t.skills, Resource: r}))
 	}
 	return policy.Strictest(ds...)
+}
+
+// priceItems is Cedar's outcome for each op an ask.quote prices (§5.2 Quotes), from the request's one snapshot sn, as
+// task.op's itemsCedar: {outcome, cause, denial} in ops' order. A Deny is a price, so it gets no DENY record.
+func (s *Server) priceItems(t *task, args map[string]any, sn snapshot) []map[string]any {
+	ms, _ := args["ops"].([]any)
+	out := make([]map[string]any, len(ms))
+	for i, m := range ms {
+		mm, _ := m.(map[string]any)
+		name, _ := mm["name"].(string)
+		a, _ := mm["args"].(map[string]any)
+		o, _ := ops.Lookup(name) // ValidateArgs' member check: an op the quote prices
+		d := s.price(t, o, a, sn, true)
+		c := map[string]any{"outcome": string(d.Outcome), "cause": d.Cause, "denial": nil}
+		if d.Outcome == policy.Deny {
+			if d.Code == (ops.Code{}) {
+				d.Code = ops.PolicyError // a Deny without a code is no decision
+			}
+			c["denial"] = ops.Deny(d.Code, d.What, ops.Slots{Op: o.Name, By: "cedar", Rule: d.Rule})
+		}
+		out[i] = c
+	}
+	return out
+}
+
+// itemResources are a quote item's resources (§5.2 Quotes): resources', but a resource arg the item's partial args
+// leave out is the caller's own item at its worst case: an owned id <executor>/, an App the executor owns with both
+// changed flags set, a Path under it in /srv/<executor>/, the executor's own memory scope.
+func (s *Server) itemResources(t *task, o ops.Op, args map[string]any) ([]policy.Resource, error) {
+	from := o.ResourceFrom
+	if _, given := args[from]; from == "" || given {
+		return s.resources(t, o, args)
+	}
+	a := maps.Clone(args)
+	a[from] = ""
+	for _, f := range o.Args {
+		switch {
+		case f.Name != from:
+		case f.Type == "array":
+			a[from] = []any{""}
+		case f.Type == "integer":
+			a[from] = json.Number("0")
+		case o.Resource[0] == "MemoryScope":
+			a[from] = "agent/" + t.agent
+		}
+	}
+	rs, err := s.resources(t, o, a)
+	if err != nil {
+		return nil, err
+	}
+	own := policy.Resource{Type: "App", ID: t.agent + "/", Attrs: map[string]any{"owner": policy.Ref{Type: "Agent", ID: t.agent},
+		"manifestChanged": true, "exposureChanged": true}}
+	for i, r := range rs {
+		switch r.Type {
+		case "App":
+			rs[i] = own
+		case "Path":
+			rs[i].Attrs = map[string]any{"path": "/srv/" + t.agent + "/", "app": own}
+		}
+	}
+	return rs, nil
 }
 
 // resources are policy.ResourcesFor's, with the gate's own data: a Domain's id is its host lowercased with one

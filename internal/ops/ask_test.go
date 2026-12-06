@@ -275,8 +275,8 @@ func TestAskSchemas(t *testing.T) {
 }
 
 // D-G2, the gate half: ESC/CSI, U+009B, U+202E, U+2066-U+2069 and U+E0001 in a quoted arg never reach the denial the
-// gate returns for ValidateArgs' error, which passes or refuses on the pointer alone. The other half (the quote reply
-// is byte-identical with and without them) needs the ask.quote producer, which lands with the gate in weeks 9-10.
+// gate returns for ValidateArgs' error, which passes or refuses on the pointer alone. The other half, the quote reply
+// byte-identical with and without them, is rootd's TestQuoteControlChars and the gate's TestGateQuoteControlChars (#356).
 func TestQuoteArgsInert(t *testing.T) {
 	o, _ := Lookup("ask.quote")
 	for _, s := range []string{"\x1b[31m", "\u009b2J", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069", "\U000E0001"} {

@@ -35,9 +35,9 @@ import (
 	"agentbox/internal/taskrun"
 )
 
-// The task registry (Appendix E), each trace's quote counters (trace_quota, §5.2) and the human requests behind
-// admin-origin tasks. task_requests is not in Appendix E: §4.2 has rootd record each `agentbox task new` request, its
-// human and its agent, and start it once.
+// The task registry (Appendix E), each trace's quote counters (trace_quota, §5.2), each agent's quotes of the last
+// 24 h for its recon alert (quote_events, #356) and the human requests behind admin-origin tasks. task_requests is not
+// in Appendix E: §4.2 has rootd record each `agentbox task new` request, its human and its agent, and start it once.
 const taskSchema = `
 CREATE TABLE IF NOT EXISTS task_registry(task TEXT PRIMARY KEY, parent TEXT, agent TEXT NOT NULL, uid INTEGER NOT NULL, chain TEXT NOT NULL CHECK(json_valid(chain)),
                            origin TEXT NOT NULL, trace TEXT NOT NULL, deadline INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS delegations(task TEXT PRIMARY KEY, parent TEXT NOT NU
                          expires_at INTEGER NOT NULL, version INTEGER NOT NULL, asks INTEGER NOT NULL DEFAULT 0) STRICT;
 CREATE TABLE IF NOT EXISTS trace_quota(trace TEXT PRIMARY KEY, quote_items INTEGER NOT NULL DEFAULT 0 CHECK(quote_items >= 0),
                          quote_deny INTEGER NOT NULL DEFAULT 0, asks_created INTEGER NOT NULL DEFAULT 0) STRICT;
+CREATE TABLE IF NOT EXISTS quote_events(agent TEXT NOT NULL, trace TEXT NOT NULL, task TEXT NOT NULL, items INTEGER NOT NULL CHECK(items > 0),
+                         deny INTEGER NOT NULL CHECK(deny BETWEEN 0 AND items), at_ms INTEGER NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS quote_events_agent ON quote_events(agent, at_ms);
 CREATE TABLE IF NOT EXISTS task_requests(id TEXT PRIMARY KEY, human TEXT NOT NULL, agent TEXT NOT NULL,
                            asks INTEGER NOT NULL CHECK(asks BETWEEN 0 AND 10), deadline INTEGER NOT NULL, created_at INTEGER NOT NULL, task TEXT UNIQUE) STRICT;
 `
@@ -151,6 +154,8 @@ type tasks struct {
 	// flushDeny ends a stopped task's DENY records (audit.Coalescer.Flush): one DENY_FLOOD per enforcer past its cap
 	// (§9, #349); nil: none (tests)
 	flushDeny func(task string)
+	// ended runs once a stop ended a task's row: its quote recon alerts (server.quoteEnded, #356); nil: none (tests)
+	ended func(task string)
 }
 
 type auditReply struct {
@@ -669,6 +674,9 @@ func (t *tasks) stop(id, reason string) reply {
 	go t.drainAudit() // the WRITER_DEL end queued, never waited for (§4.2)
 	if n == 1 && t.flushDeny != nil {
 		t.flushDeny(id) // the task's DENY records end: a DENY_FLOOD per enforcer that passed its 500 (§9)
+	}
+	if n == 1 && t.ended != nil {
+		t.ended(id)
 	}
 	if n == 1 {
 		log.Printf("task %s stopped (%s) in %d ms", id, reason, time.Since(t0).Milliseconds())

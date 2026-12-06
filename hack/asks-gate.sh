@@ -1,7 +1,7 @@
 #!/bin/sh
-# Ask budget gate (PLAN.md row 9-10; ARCHITECTURE.md §4.2, §5.3, §5.4, §5.6, §9; issue #349) on the local arm64 QEMU
-# VM, none mode, through the real rootd, agentboxd and auditd.
-#   hack/asks-gate.sh [install|release|budget ...]   default: install budget
+# Ask budget and quote gate (PLAN.md row 9-10; ARCHITECTURE.md §4.2, §5.2, §5.3, §5.4, §5.6, §9; issues #349, #356) on
+# the local arm64 QEMU VM, none mode, through the real rootd, agentboxd and auditd.
+#   hack/asks-gate.sh [install|release|budget|quote ...]   default: install budget quote
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #          that install made.
@@ -24,13 +24,26 @@
 #          ASK_CAP{task_budget}, ASK_CAP{agent_24h} and ASK_CAP{agent_ops_24h} with resetsAt, each with no row and a
 #          DENY record naming its cap; a budgets.toml that doesn't parse refuses task new and every new ask (BUSY,
 #          its record naming the file). Then the audit chain verifies and no unit failed.
+# quote    ask.quote (#356) on the same kind of box, with five more agents, each op on the task's gate socket. D-G4:
+#          another agent's remote and a missing one quote one NOT_FOUND_OR_NOT_OWNED item, exact, in byte-identical
+#          replies, as their submits are; gh.pr.comment quotes ask_cli signed as its NEEDS_SIGNATURE asks; a quote makes
+#          no pending row and no alert; a QUOTE record for each charged quote, its args with their audit classes (the
+#          body hashed); a second quote of a task in flight is BUSY; the gate's own refusal is held too; auditd down,
+#          AUDIT_UNAVAILABLE, charging nothing; every quote reply leaves 2 s or more after its request. A custom ask
+#          policy (repo.create) and the plain floor (gh.issue.comment) quote ask_cli signed byte-identically. D-G2, for
+#          every quotable op: the control and bidi runes in each string arg leave the reply byte-identical. D-G5: the
+#          33rd item in a task is CAP_REACHED{quote_items_task}; a parent and 5 budget-0 children reach 64 and the 65th
+#          is CAP_REACHED{quote_items_trace}; 8 items with 1 deny raise nothing; 6 with 4 deny raise quote_recon{task};
+#          5 children quoting 5 items each raise one quote_recon{trace}, and a later P in a trace shows its totals; 16
+#          deny items raise quote_enum{trace}; 128 items in 24 h raise quote_recon{agent}; no reply names any of them.
+#          Then the audit chain verifies and no unit failed.
 # PASS/FAIL lines go to .vm/asks-gate.txt, command output to .vm/asks-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install budget
+[ $# -gt 0 ] || set -- install budget quote
 OUT="$VM/asks-gate.txt" LOG="$VM/asks-gate.log"
 mkdir -p "$VM"
 : > "$OUT"
@@ -68,12 +81,12 @@ release)
   echo "sh /tmp/rel/install.sh --from-firstboot && systemctl restart agentbox-rootd.service agentboxd.service" |
     root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
   log "installed release $V" ;;
-budget)
+budget|quote)
   up
   CHECKED=1
-  guest budget
-  echo 'journalctl -b -u agentbox-rootd -u agentboxd -o short-precise --no-pager | tail -400; cat /run/ag/check.log' | root > "$VM/asks-gate-journal.txt" 2>&1 || : ;;
-*) die "unknown stage $s (install, release, budget)" ;;
+  guest "$s"
+  echo 'journalctl -b -u agentbox-rootd -u agentboxd -o short-precise --no-pager | tail -400; cat /run/ag/check.log' | root > "$VM/asks-gate-$s-journal.txt" 2>&1 || : ;;
+*) die "unknown stage $s (install, release, budget, quote)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :

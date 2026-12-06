@@ -19,7 +19,7 @@ func quietLog(f *testing.F) {
 // object; a refusal carries an agentbox-denial/v1 that passes the in-task check for that request; only an
 // agent-callable, rootd-run op reaches rootd, with the socket's provenance and Cedar's object under the set in force
 // (#348): a Deny only for a Safe, live or os op, with its denial by cedar, and args that fail the registry schema only
-// for those ops, with outcome run.
+// for those ops, with outcome run. Only an ask.quote carries itemsCedar, one outcome for each item it prices (#356).
 func FuzzCall(f *testing.F) {
 	quietLog(f)
 	var fwd map[string]any
@@ -39,6 +39,13 @@ func FuzzCall(f *testing.F) {
 		{`{"jsonrpc":"2.0","id":5,"method":"repo.create","params":{"name":"lib"}}`, `{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS"}`},
 		{`{"jsonrpc":"2.0","id":6,"method":"gh.pr.read","params":{"remote":"r","number":7}}`, `{"ok":true}`},
 		{`{"jsonrpc":"2.0","id":7,"method":"os.pkg.install","params":{"packages":[]}}`, `{"ok":true}`},
+		// #356: a quote, its items' Cedar outcomes, and rootd's reply: one that passes the check, one for another count
+		{`{"jsonrpc":"2.0","id":8,"method":"ask.quote","params":{"ops":[{"name":"repo.create","args":{"name":"lib"}},{"name":"app.start","args":{}}]}}`,
+			`{"ok":true,"result":{"items":[{"cost":"run","exact":true},{"cost":"deny","reason":"FLOOR_NEVER","exact":false}],"batch":{"ok":false,` +
+				`"what":"batch_shape"},"asks":{"max":3,"used":0,"granted":0,"open":0,"openBatch":0,"left":3},"taint":{"tainted":false,"workspaceBound":false}}}`},
+		{`{"jsonrpc":"2.0","id":9,"method":"ask.quote","params":{"ops":[{"name":"gh.pr.comment","args":{"remote":"theirs","body":"\u001b[2J"}}]}}`,
+			`{"ok":true,"result":{"items":[],"asks":{"max":3,"used":0,"granted":0,"open":0,"openBatch":0,"left":3},"taint":{"tainted":true,"workspaceBound":false}}}`},
+		{`{"jsonrpc":"2.0","id":10,"method":"ask.quote","params":{"ops":[{"name":"memory.write","args":{"scope":"agent/claude"}}]}}`, `{"ok":false,"denial":` + string(d) + `}`},
 	} {
 		f.Add([]byte(c[0]), []byte(c[1]))
 	}
@@ -71,18 +78,40 @@ func FuzzCall(f *testing.F) {
 		}
 		c, _ := fwd["cedar"].(map[string]any)
 		floorClass := o.Class == ops.Safe || o.Class == ops.Live || o.Class == ops.OS
-		den, isDenial := c["denial"].(ops.Denial)
-		switch c["outcome"] {
-		case "run", "ask":
-			ok = c["denial"] == nil
-		case "deny":
-			_, _, valid := ops.CheckDenial(o.Name, fwd["args"].(json.RawMessage), den.JSON())
-			ok = floorClass && isDenial && valid && den.By == "cedar"
-		default:
-			ok = false
+		// outcome: Run or Ask with no denial, or a Deny by cedar that passes the in-task check for op with args
+		outcome := func(op string, args json.RawMessage, c map[string]any) (bool, bool) {
+			den, isDenial := c["denial"].(ops.Denial)
+			switch c["outcome"] {
+			case "run", "ask":
+				return c["denial"] == nil, false
+			case "deny":
+				_, _, valid := ops.CheckDenial(op, args, den.JSON())
+				return isDenial && valid && den.By == "cedar", true
+			}
+			return false, false
 		}
-		if !ok || len(c) != 4 || c["policyDigest"] != digest {
+		ok, isDeny := outcome(o.Name, fwd["args"].(json.RawMessage), c)
+		if !ok || isDeny && !floorClass || len(c) != 4 || c["policyDigest"] != digest {
 			t.Fatalf("%s forwarded the cedar object %v", line, c)
+		}
+		items, has := fwd["itemsCedar"].([]map[string]any)
+		if has != (o.Name == "ask.quote") {
+			t.Fatalf("%s forwarded itemsCedar %v", line, fwd["itemsCedar"])
+		}
+		var q struct {
+			Ops []struct {
+				Name string          `json:"name"`
+				Args json.RawMessage `json:"args"`
+			} `json:"ops"`
+		}
+		json.Unmarshal(fwd["args"].(json.RawMessage), &q)
+		if has && len(items) != len(q.Ops) {
+			t.Fatalf("%s forwarded %d item outcomes", line, len(items))
+		}
+		for i, ic := range items {
+			if ok, _ := outcome(q.Ops[i].Name, q.Ops[i].Args, ic); !ok || len(ic) != 3 {
+				t.Fatalf("%s forwarded item %d's outcome %v", line, i, ic)
+			}
 		}
 		if _, aerr := o.ValidateArgs(fwd["args"].(json.RawMessage)); aerr != nil && (!floorClass || c["outcome"] != "run" || c["cause"] != "") {
 			t.Fatalf("%s forwarded args that fail the schema with %v: %v", line, c, aerr)

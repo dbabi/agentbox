@@ -746,6 +746,12 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	if err := ops.CheckDenyRecord(r.Type, body); err != nil {
 		return Reply{Code: CodeBadRecord, Detail: err.Error()}
 	}
+	if r.Type == "QUOTE" {
+		if err := checkQuote(raw["items"]); err != nil {
+			s.logf("audit: %s from %s NACKed: %v", r.Type, p, err) // the pointer only, never the value
+			return Reply{Code: CodeBadRecord, Detail: err.Error()}
+		}
+	}
 	if r.Type == "INTENT" {
 		if err := sinkCheck(r.Name, raw["args"], "/args", false); err != nil {
 			s.logf("audit: %s from %s NACKed: %v", r.Type, p, err) // the pointer only, never the value
@@ -991,12 +997,46 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 	return Reply{}, nil, nil // best-effort records: logged only
 }
 
-// recordKeys are the only top-level keys an INTENT or RESULT may carry: anything else would reach the chain with no
-// class check.
+// recordKeys are the only top-level keys an INTENT, RESULT or QUOTE may carry: anything else would reach the chain
+// with no class check.
 var recordKeys = map[string]map[string]bool{
 	"INTENT": keySet("type", "opId", "name", "origin", "signer", "agent", "workspace", "task", "chain", "args", "taintEpochs",
 		"ts", "h", "bound", "sig", "batch", "batchH", "policyId"),
 	"RESULT": keySet("type", "opId", "name", "status", "errorCode", "outputs", "detail", "changed", "batch", "batchH"),
+	"QUOTE":  keySet("type", "task", "trace", "agent", "items", "taskCounters", "traceCounters", "ts"),
+}
+
+// quoteItemKeys are a QUOTE item's keys (§9): the op priced, its args with the op's audit classes applied, and the
+// price.
+var quoteItemKeys = keySet("name", "args", "cost", "reason", "exact", "batchAdmissionDeny")
+
+// checkQuote is §9's sink check of a QUOTE record's items (#356), as an INTENT's args get: each item is an object of
+// quoteItemKeys, its name an op an agent may call, and its args carry that op's audit classes (sinkCheck).
+func checkQuote(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var items []map[string]json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return errors.New("/items: not a list of objects")
+	}
+	for i, it := range items {
+		at := "/items/" + strconv.Itoa(i)
+		for k := range it {
+			if !quoteItemKeys[k] {
+				return fmt.Errorf("%s/%s: not a QUOTE item field", at, ops.Escape(k))
+			}
+		}
+		var name string
+		json.Unmarshal(it["name"], &name)
+		if o, ok := ops.Lookup(name); !ok || !o.AgentCallable() {
+			return fmt.Errorf("%s/name: not an op an agent may call", at)
+		}
+		if err := sinkCheck(name, it["args"], at+"/args", false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // signedKeys checks the keys a pending op's INTENT and RESULT add (§9 Records) and their pairing: h and bound come
