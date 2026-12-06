@@ -49,10 +49,9 @@ jobs:
           cat powercut-root.log
           grep -q -- '--- PASS: TestPowercutCheck' powercut-root.log
       # rootd and agentboxd serve each connection on its own goroutine; -count=1, so a cached pass is not a run.
-      # -timeout 30m: hack/release's TestBuild makes the release's five archives four times (#352), about 10 min of
-      # go build and gzip under this step's load, past go test's default of 10 min per package
+      # hack/release's TestBuild skips here (race_test.go): its work is in child processes, which -race doesn't see
       - name: go test -race
-        run: go test -race -count=1 -timeout 30m ./...
+        run: go test -race -count=1 ./...
       # a later change can run arm64 VM gates here if the arm runner has KVM
       - name: probe /dev/kvm
         if: matrix.os == 'ubuntu-26.04-arm'
