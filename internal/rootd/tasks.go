@@ -656,7 +656,7 @@ func (t *tasks) stop(id, reason string) reply {
 			log.Printf("task %s: %v", id, err)
 		}
 	}
-	// 5: the registry and the task's own delegations; 6 (pending rows) comes with the pending table in weeks 9-10
+	// 5 and 6: the registry, the task's own delegations and, unless it completed, its pending and approved rows
 	n, err := t.end(id, agent, reason, !empty)
 	if err != nil {
 		// the row stays live: no attach starts, and a task.stop again (or resume after a restart) finishes the stop
@@ -695,8 +695,9 @@ func (t *tasks) stopKids(query string, args ...any) {
 	}
 }
 
-// end is stop step 5 in one transaction: a leftover task's block, ended_at, the task's delegations expired and, from
-// the call that ends the row, its WRITER_DEL queued in the audit outbox. It reports whether this call ended the row.
+// end is stop steps 5 and 6 in one transaction: a leftover task's block, ended_at, the task's delegations expired and,
+// from the call that ends the row, its WRITER_DEL queued in the audit outbox and its asks denied unless it completed. It
+// reports whether this call ended the row.
 func (t *tasks) end(id, agent, reason string, leftover bool) (int64, error) {
 	tx, err := t.db.Begin()
 	if err != nil {
@@ -729,10 +730,10 @@ func (t *tasks) end(id, agent, reason string, leftover bool) (int64, error) {
 			return 0, err
 		}
 	}
-	// §4.2 step 6: open asks stay until they expire only if the task completed. Only the stop that ends the row
-	// decides: a later one (the unit's cgroup emptying) carries no end reason of the task's own
+	// §4.2 step 6, through settle: open asks stay until they expire only if the task completed. Only the stop that ends
+	// the row decides: a later one (the unit's cgroup emptying) carries no end reason of the task's own
 	if n == 1 && reason != "completed" {
-		if err := endAsks(tx, "denied", "TASK_ENDED", `task=? AND state IN ('pending','approved')`, id); err != nil {
+		if err := settle(tx, final{state: "denied", reason: "TASK_ENDED"}, `task=:task AND state IN ('pending','approved')`, sql.Named("task", id)); err != nil {
 			return 0, err
 		}
 	}

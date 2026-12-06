@@ -592,7 +592,7 @@ func TestExecutorRows(t *testing.T) {
 	}
 	// INTENT, then a crash before RESULT: reconcile finds the repo agentbox-git has
 	id = row("repo.create", map[string]any{"name": "app"}, map[string]any{"agent": "claude", "project": "app"})
-	g.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, id)
+	moveTo(t, g.s.db, id, "executing")
 	if err := g.s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "repo.create", "origin": "gate", "args": map[string]any{"name": "app"},
 		"agent": "claude", "task": g.task, "chain": []string{}, "taintEpochs": map[string]int64{}}); err != nil {
 		t.Fatal(err)

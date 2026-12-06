@@ -508,7 +508,7 @@ func TestHEveryState(t *testing.T) {
 	}
 	d = ask(8) // refused by recovery: claimed, then rootd stopped before its INTENT
 	approved(d, time.Now())
-	g.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, d)
+	moveTo(t, g.s.db, d, "executing")
 	moved(d, "executing", "")
 	g.s.reconcileStart()
 	moved(d, "refused", "BUSY")
@@ -538,7 +538,7 @@ func TestFinalStateClearsPlaintext(t *testing.T) {
 		return denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
 	}
 	d1, d2 := ask(1), ask(2)
-	g.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, d2)
+	moveTo(t, g.s.db, d2, "executing")
 	if _, err := g.s.db.Exec(`CREATE TRIGGER kept BEFORE UPDATE OF state ON pending WHEN NEW.state NOT IN ('pending','approved','executing')
 		BEGIN SELECT RAISE(ABORT, 'kept'); END`); err != nil {
 		t.Fatal(err)
@@ -833,11 +833,9 @@ func TestLegacyRows(t *testing.T) {
 			"agent": "claude", "task": g.task, "chain": []string{"human:boxadmin", "agent:claude"}, "taintEpochs": map[string]int64{}})
 		bound, _ := json.Marshal(git.Bound{Remote: "origin", URL: "https://github.com/acme/app", NodeID: "R_1", Visibility: "private", Project: "app",
 			Number: 7, Marker: id, BodyHash: sha(text)})
-		if _, err := g.s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, approved_at)
+		earlier(t, g.s.db, `INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, approved_at)
 			VALUES(?,?,'claude',?,?,?,?,?,'k',?,?,?)`, id, g.task, string(op), string(bound), sha("old"+id), "n"+id, state,
-			time.Now().Add(time.Hour).UnixMilli(), time.Now().UnixMilli(), time.Now().UnixMilli()); err != nil {
-			t.Fatal(err)
-		}
+			time.Now().Add(time.Hour).UnixMilli(), time.Now().UnixMilli(), time.Now().UnixMilli())
 		return id
 	}
 	intent := func(id string) {

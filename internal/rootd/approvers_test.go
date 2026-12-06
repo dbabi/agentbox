@@ -127,7 +127,7 @@ func TestApproveReplies(t *testing.T) {
 	}
 	// the transaction's h predicate: an approval for another H approves nothing, and uses no nonce
 	s1 := sig(id1, v1)
-	if rep, then := g.s.approve(id1, strings.Repeat("0", 64), "boxadmin:ssh", s1); rep["reason"] != "approval_stale" || then != nil {
+	if rep := g.s.approve(id1, strings.Repeat("0", 64), "boxadmin:ssh", sigJSON(s1)); rep["reason"] != "approval_stale" {
 		t.Errorf("an approval at another h: %v", rep)
 	}
 	if st, _ := g.state(id1); st != "pending" {
@@ -204,7 +204,7 @@ func TestApproveRemoveRace(t *testing.T) {
 // pending.approve with no signature, as root or as an admin, approves nothing.
 func TestNoUnsignedApproval(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
-	set := regexp.MustCompile(`SET ([^` + "`" + `]*?) WHERE`) // an UPDATE's assignments
+	set := regexp.MustCompile(`SET ([^` + "`" + `]*?)\s+WHERE`) // an UPDATE's assignments
 	var hits []string
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -217,7 +217,7 @@ func TestNoUnsignedApproval(t *testing.T) {
 			}
 		}
 	}
-	if len(hits) != 1 || !strings.Contains(hits[0], "sig=?") {
+	if len(hits) != 1 || !strings.Contains(hits[0], "sig=:sig") {
 		t.Errorf("the statements that approve a row: %q", hits)
 	}
 	g := newGitRig(t)
@@ -524,7 +524,7 @@ func TestApproverUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE approvers`, `ALTER TABLE pending DROP COLUMN sig`} {
+	for _, q := range []string{`DROP TABLE approvers`, `ALTER TABLE pending DROP COLUMN sig`, `DROP TRIGGER pending_start`, `DROP TRIGGER pending_move`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

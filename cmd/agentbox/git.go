@@ -183,8 +183,8 @@ func cmdPending(args []string) error {
 		if len(sig) == 0 || len(sig) > sshsig.MaxArmored {
 			return errors.New("pending approve: expected the signature on standard input, at most 1 KiB (ssh-keygen -Y sign's output)")
 		}
-		// an executing row's approve inspects it before rootd answers, which can take minutes
-		line, err := adminLineFor(map[string]any{"op": "pending.approve", "id": *id, "sig": string(sig)}, "pending approve", 20*time.Minute)
+		// rootd answers at the approval's commit; the op runs after it, and pending get shows how it ended (#350)
+		line, err := adminLine(map[string]any{"op": "pending.approve", "id": *id, "sig": string(sig)}, "pending approve")
 		fmt.Print(printable(string(line)))
 		return err
 	}
