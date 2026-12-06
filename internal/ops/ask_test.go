@@ -369,7 +369,9 @@ func TestAskDescriptions(t *testing.T) {
 			"change. Wait for an ask with this, or end the task normally: the ask stays open. If your tool calls can't wait 25 s, run " +
 			"agentbox ask wait <id> in the shell instead.",
 	}
-	var doc struct{ Tools []struct{ Name, Description string } }
+	var doc struct {
+		Tools []struct{ Name, Description string }
+	}
 	if err := json.Unmarshal(MCPTools(), &doc.Tools); err != nil {
 		t.Fatal(err)
 	}
