@@ -218,11 +218,11 @@ func TestCedarAsk(t *testing.T) {
 		t.Fatalf("Cedar runs, the floor runs: %v", rep)
 	}
 	gh := map[string]any{"remote": "origin", "number": 7}
-	calls := len(g.calls)
+	calls, rows := len(g.calls), g.asks() // two asks and the Run's run row (#351)
 	if d := denialOf(t, "gh.pr.read", gh, g.cedarOp("gh.pr.read", gh, "ask", "review", nil, dig)); d.Code != "FLOOR_NEVER" || d.What != "never_available" {
 		t.Errorf("a Cedar Ask on gh.pr.read: %s", d.JSON())
 	}
-	if len(g.calls) != calls || g.asks() != 2 {
+	if len(g.calls) != calls || g.asks() != rows || rows != 3 {
 		t.Fatalf("the read's Ask called agentbox-git %d times or made a P", len(g.calls)-calls)
 	}
 	// tainted: the floor asks too, and its reason stays rootd's
@@ -294,6 +294,15 @@ func TestCedarPDigest(t *testing.T) {
 	}
 	if got := digestOf(id); got != appendixD().Digest() {
 		t.Fatalf("P names %q, not the set that decided it", got)
+	}
+	// a Run's run row (#351) binds the deciding set too
+	run := ids.New(ids.Pending)
+	b, _ = g.s.executor("file.write").Bind(g.s, &bindCtx{row: row, id: run}, map[string]any{"path": "/srv/a/z", "content": "c"})
+	if _, _, rep := g.s.runRow(o, row, run, b, map[string]int64{"task:" + g.task: 0}, appendixD().Digest()); rep != nil {
+		t.Fatalf("runRow: %v", rep)
+	}
+	if got := digestOf(run); got != appendixD().Digest() {
+		t.Fatalf("the run row's P names %q, not the set that decided it", got)
 	}
 }
 
