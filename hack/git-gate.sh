@@ -202,7 +202,7 @@ checks|floor)
   "$K/stub-bin" -listen "127.0.0.1:$UP_PORT" -dir "$K/stub" -token "$TOKEN" >"$K/stub.log" 2>&1 &
   SPID=$!
   L=$(mktemp -d /tmp/agentbox-git-gate.XXXXXX)
-  trap '[ -z "${WPID:-}" ] || pkill -P "$WPID" 2>/dev/null; kill $SPID ${WPID:-} 2>/dev/null || :; rm -rf "$L"' EXIT
+  trap '[ -z "${WPID:-}" ] || pkill -P "$WPID" 2>/dev/null || :; kill $SPID ${WPID:-} 2>/dev/null || :; rm -rf "$L"' EXIT
   laptop
   i=0; until [ -f "$K/stub/ca.pem" ]; do i=$((i+1)); [ $i -lt 50 ] || die "the stub did not start (see $K/stub.log)"; sleep 0.2; done
   up
@@ -218,7 +218,7 @@ checks|floor)
   signer >>"$LOG" 2>&1 &
   WPID=$!
   if [ "$s" = checks ]; then guest main; guest policy; guest last; else guest floor; fi
-  pkill -P $WPID 2>/dev/null; kill $WPID 2>/dev/null || :
+  pkill -P $WPID 2>/dev/null || :; kill $WPID 2>/dev/null || :
   [ "$s" != checks ] || hcheck "#303: every approval was the laptop CLI's, by approver #1's VM key but for approver lapse's one, each with its heads line" heads
   journal ;;
 *) die "unknown stage $s (install, release, checks, floor)" ;;
