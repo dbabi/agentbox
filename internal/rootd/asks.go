@@ -81,25 +81,24 @@ func asksOf(q rowQuerier, task string, now int64) (a ops.Asks, open []string, er
 	return a, open, rows.Err()
 }
 
-// askCaps are §5.4's caps on a new ask of n ops (a single is 1, a batch its member count), in order, in the caller's
-// BEGIN IMMEDIATE: the task's budget, its 3 open asks, its 1 open batch, its agent's asks and reviewed ops in 24 h,
-// and the box's pool of daemon-task asks. Each refusal's detail names its cap and counts, for the DENY record; the
-// task sees the pool only as BUSY (§5.6 leak rule 6). nil: the ask may be made.
-func askCaps(q rowQuerier, o ops.Op, row taskRow, b budgets.Budgets, n int64, batch bool, now int64) reply {
-	a, open, err := asksOf(q, row.task, now)
-	if err != nil {
-		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
+// shownAsks is task's budget view as ask.status and ask.quote show it: asksOf's, with at most 3 open asks; only free
+// rows, which no cap stops, could take it past 3.
+func shownAsks(q rowQuerier, task string, now int64) (ops.Asks, []string, error) {
+	a, open, err := asksOf(q, task, now)
+	if len(open) > maxOpen {
+		open, a.Open = open[:maxOpen], maxOpen
+		a.OpenBatch = min(a.OpenBatch, a.Open)
 	}
-	switch {
-	case a.Used+a.Granted >= a.Max:
-		return denyBecause(ops.Deny(ops.AskCap, "task_budget", ops.Slots{Op: o.Name, By: "floor"}), "floor.ask_budget",
-			fmt.Sprintf("task_budget: %d used and %d granted of the task's %d", a.Used, a.Granted, a.Max))
-	case a.Open >= maxOpen:
-		return denyBecause(ops.Deny(ops.AskCap, "task_open", ops.Slots{Op: o.Name, By: "floor", Open: open}), "floor.ask_open",
-			fmt.Sprintf("task_open: %d open asks of %d", a.Open, maxOpen))
-	case batch && a.OpenBatch >= 1:
-		return denyBecause(ops.Deny(ops.AdmissionRejected, "batch_open", ops.Slots{Op: o.Name, By: "floor"}), "floor.batch_open",
-			fmt.Sprintf("batch_open: %d open batch", a.OpenBatch))
+	return a, open, err
+}
+
+// askCaps are §5.4's caps on a new ask of n ops (a single is 1, a batch its member count), in order, in the caller's
+// BEGIN IMMEDIATE: the task's own (taskCaps), then its agent's asks and reviewed ops in 24 h, and the box's pool of
+// daemon-task asks. Each refusal's detail names its cap and counts, for the DENY record; the task sees the pool only as
+// BUSY (§5.6 leak rule 6). nil: the ask may be made.
+func askCaps(q rowQuerier, o ops.Op, row taskRow, b budgets.Budgets, n int64, batch bool, now int64) reply {
+	if rep := taskCaps(q, o, row.task, batch, now); rep != nil {
+		return rep
 	}
 	// the agent's asks in 24 h, every task's (a batch is one ask of its member count's ops); a human-started P has no task
 	rows, err := q.Query(`SELECT created_at, CASE WHEN json_extract(op, '$.name') = 'ask.batch' THEN json_array_length(op, '$.members') ELSE 1 END
@@ -143,6 +142,28 @@ func askCaps(q rowQuerier, o ops.Op, row taskRow, b budgets.Budgets, n int64, ba
 			return denyBecause(floor(ops.Busy, "", o.Name), "floor.daemon_pool",
 				fmt.Sprintf("daemon_pool: %d asks of daemon-origin tasks in 24 h, ask.daemon_per_day is %d", pool, of))
 		}
+	}
+	return nil
+}
+
+// taskCaps are askCaps' first three, the task's own (§5.4 steps 1 and 2): its budget, its 3 open asks (listing them)
+// and its 1 open batch. A quote prices an ask with these alone (§5.2 Quotes): the agent's and the box's caps never
+// show in its reply (D-G3).
+func taskCaps(q rowQuerier, o ops.Op, task string, batch bool, now int64) reply {
+	a, open, err := asksOf(q, task, now)
+	if err != nil {
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
+	}
+	switch {
+	case a.Used+a.Granted >= a.Max:
+		return denyBecause(ops.Deny(ops.AskCap, "task_budget", ops.Slots{Op: o.Name, By: "floor"}), "floor.ask_budget",
+			fmt.Sprintf("task_budget: %d used and %d granted of the task's %d", a.Used, a.Granted, a.Max))
+	case a.Open >= maxOpen:
+		return denyBecause(ops.Deny(ops.AskCap, "task_open", ops.Slots{Op: o.Name, By: "floor", Open: open}), "floor.ask_open",
+			fmt.Sprintf("task_open: %d open asks of %d", a.Open, maxOpen))
+	case batch && a.OpenBatch >= 1:
+		return denyBecause(ops.Deny(ops.AdmissionRejected, "batch_open", ops.Slots{Op: o.Name, By: "floor"}), "floor.batch_open",
+			fmt.Sprintf("batch_open: %d open batch", a.OpenBatch))
 	}
 	return nil
 }
@@ -411,13 +432,9 @@ func (s *server) statusTurn(task string) {
 // every read path shows it (effState), its code bare, and its result only the op's own agentbox-generated outputs.
 func (s *server) statusOf(task, id string) (ops.StatusReply, error) {
 	now := s.clock().UnixMilli()
-	a, open, err := asksOf(s.db, task, now)
+	a, open, err := shownAsks(s.db, task, now)
 	if err != nil {
 		return ops.StatusReply{}, err
-	}
-	if len(open) > maxOpen { // only free rows, which no cap stops, could take it past 3
-		open, a.Open = open[:maxOpen], maxOpen
-		a.OpenBatch = min(a.OpenBatch, a.Open)
 	}
 	r := ops.StatusReply{Asks: a, Open: append([]string{}, open...)}
 	if id == "" {

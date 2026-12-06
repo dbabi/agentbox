@@ -41,7 +41,8 @@ func (stubNft) List(string) ([]string, error) { return nil, nil }
 // rootd.db, so a crasher holds every line that built the state it needs and replays the same way under go test. The
 // admin socket is left out: its refill runs the host's nft; its entries go through resolve.ParseEntry, which
 // FuzzParseEntry covers, and its lines through the same decode. The gate socket's task ops carry Cedar's object
-// (#348), which rootd checks before anything else; with no task registered, the ones that pass it end at TASK_ENDED.
+// (#348), with an ask.quote's itemsCedar (#356), which rootd checks before anything else; with no task registered, the
+// ones that pass it end at TASK_ENDED.
 func FuzzRequest(f *testing.F) {
 	socks := []string{sockSeal, "resolve-keys", "resolve-git", "resolve-proxy", "resolve-ntfy", sockGate}
 	cedarDeny := string(ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "file.write", By: "cedar", Rule: "cedar.custom"}).JSON())
@@ -49,12 +50,22 @@ func FuzzRequest(f *testing.F) {
 		return `{"op":"task.op","name":"file.write","task":"T1","agent":"claude","args":{"path":"/srv/a/x","content":"c"},"cedar":` + cedar + `}`
 	}
 	dig := appendixD().Digest()
+	run := `{"outcome":"run","cause":"","denial":null}`
+	// #356: an ask.quote and its itemsCedar, one outcome per item; none, a short one, another op's denial in it, and
+	// itemsCedar on another op are bad_request
+	quote := func(items string) string {
+		return `{"op":"task.op","name":"ask.quote","task":"T1","agent":"claude","args":{"ops":[{"name":"repo.push","args":{"remote":"origin"}},` +
+			`{"name":"file.write","args":{}}]},"cedar":{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig + `"}` + items + `}`
+	}
 	seeds := []string{`{"op":"resolve","host":"api.example.com","port":443}`, `{"op":"resolve","host":"ntfy.sh","port":443,"task":"T1"}`,
 		`{"call":"audit.seal","seg":1,"last_hash":"` + strings.Repeat("a", 64) + `"}`, `{"call":"audit.create","seg":1}`, `{"op":"resolve","x":1}`,
 		`{"op":"resolve","host":"a.b","port":-1} trailing`,
 		op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig + `"}`), op(`{"outcome":"ask","cause":"spend","denial":null,"policyDigest":"` + dig + `"}`),
 		op(`{"outcome":"deny","cause":"","denial":` + cedarDeny + `,"policyDigest":"` + dig + `"}`),
-		op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig + `","x":1}`), `{"op":"budget.left","task":"T1"}`}
+		op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig + `","x":1}`), `{"op":"budget.left","task":"T1"}`,
+		quote(`,"itemsCedar":[` + run + `,{"outcome":"deny","cause":"","denial":` + cedarDeny + `}]`), quote(""), quote(`,"itemsCedar":[` + run + `]`),
+		quote(`,"itemsCedar":[` + run + `,{"outcome":"ask","cause":"review","denial":null}]`),
+		strings.Replace(op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"`+dig+`"}`), `"cedar"`, `"itemsCedar":[`+run+`],"cedar"`, 1)}
 	for _, l := range seeds {
 		for i := range socks {
 			f.Add([]byte{uint8(i)}, []byte(l))

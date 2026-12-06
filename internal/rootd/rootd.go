@@ -316,7 +316,7 @@ func Run(cfg Config) error {
 		cfg.Tasks.Btrfs = checkedBtrfs{cfg.Tasks.Btrfs, s.fenceAfter}
 	}
 	s.tasks = &tasks{cfg: cfg.Tasks, db: db, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
-		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush}
+		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.quoteEnded}
 	svc.TaskAgent = s.tasks.agentOf // before the accept loops start, so every resolve request sees it
 	s.tasks.reopenWitnesses()
 	s.tasks.resume()
@@ -452,6 +452,8 @@ type server struct {
 	denyHour, denyTask *audit.Coalescer
 	// statusSlots is task -> *statusSlot: each task's ask.status spacing and open wait (#349)
 	statusSlots sync.Map
+	// quoting holds each task with an ask.quote in flight, from its receipt to its reply (#356)
+	quoting sync.Map
 
 	agentMu sync.Mutex // one agent.add, agent.remove or budget.set at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
@@ -617,8 +619,9 @@ type request struct {
 	Args  json.RawMessage `json:"args,omitempty"`
 	Agent string          `json:"agent,omitempty"`
 	// task.op (§5.2): agentboxd's Cedar outcome for the request and the digest of the policy set that decided it,
-	// required (parseCedar)
-	Cedar json.RawMessage `json:"cedar,omitempty"`
+	// required (parseCedar); an ask.quote's also has one outcome per item it prices, from the same set (parseItems)
+	Cedar      json.RawMessage `json:"cedar,omitempty"`
+	ItemsCedar json.RawMessage `json:"itemsCedar,omitempty"`
 	// task.start, task.stop and task.new (§4.2); agent.attach takes cli too
 	Origin   string `json:"origin,omitempty"`
 	Reason   string `json:"reason,omitempty"`

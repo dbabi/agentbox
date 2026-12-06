@@ -25,38 +25,84 @@ var askCauses = []string{"tainted", "spend", "review"}
 var reDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // parseCedar reads task.op's cedar object {outcome, cause, denial, policyDigest} for op name with args: every key
-// required and no other, the digest 64 hex. A Run has no cause and an Ask one of askCauses, both with denial null; a
-// Deny has no cause and a denial that passes the in-task check for the request (ops.CheckDenial), is by cedar and has a
-// code Cedar returns. ok=false is bad_request.
+// required and no other, the digest 64 hex, and the outcome as outcomeOf reads it. ok=false is bad_request.
 func parseCedar(name string, args, raw json.RawMessage) (c cedarOutcome, digest string, ok bool) {
 	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil || len(m) != 4 {
+	if json.Unmarshal(raw, &m) != nil || len(m) != 4 || !textOf(m, "policyDigest", &digest) || !reDigest.MatchString(digest) {
 		return c, "", false
 	}
-	var outcome, cause string
-	for k, p := range map[string]*string{"outcome": &outcome, "cause": &cause, "policyDigest": &digest} {
-		if v := bytes.TrimSpace(m[k]); len(v) == 0 || v[0] != '"' || json.Unmarshal(v, p) != nil {
-			return c, "", false // missing, null or not a string
+	if c, ok = outcomeOf(name, args, m); !ok {
+		return c, "", false
+	}
+	return c, digest, true
+}
+
+// parseItems reads an ask.quote's itemsCedar (#356): one {outcome, cause, denial} for each item of its args' ops, in
+// order, each as outcomeOf reads it for the item's op and args. The cedar object's digest covers them: agentboxd took
+// them from the same policy set. Any other op has none, and args that fail the schema get the floor's INVALID_ARGS.
+// ok=false is bad_request.
+func parseItems(name string, args, raw json.RawMessage) ([]cedarOutcome, bool) {
+	if name != "ask.quote" {
+		return nil, raw == nil
+	}
+	if o, _ := ops.Lookup(name); args == nil {
+		return nil, true
+	} else if _, e := o.ValidateArgs(args); e != nil {
+		return nil, true
+	}
+	var req struct {
+		Ops []struct {
+			Name string          `json:"name"`
+			Args json.RawMessage `json:"args"`
+		} `json:"ops"`
+	}
+	var list []map[string]json.RawMessage
+	if json.Unmarshal(args, &req) != nil || json.Unmarshal(raw, &list) != nil || len(list) != len(req.Ops) || len(list) == 0 {
+		return nil, false
+	}
+	items := make([]cedarOutcome, len(list))
+	for i, m := range list {
+		c, ok := outcomeOf(req.Ops[i].Name, req.Ops[i].Args, m)
+		if !ok || len(m) != 3 {
+			return nil, false
 		}
+		items[i] = c
+	}
+	return items, true
+}
+
+// textOf reads m[k] into p: present and a string, not null.
+func textOf(m map[string]json.RawMessage, k string, p *string) bool {
+	v := bytes.TrimSpace(m[k])
+	return len(v) > 0 && v[0] == '"' && json.Unmarshal(v, p) == nil
+}
+
+// outcomeOf reads a Cedar outcome {outcome, cause, denial} for op name with args from m. A Run has no cause and an
+// Ask one of askCauses, both with denial null; a Deny has no cause and a denial that passes the in-task check for the
+// request (ops.CheckDenial), is by cedar and has a code Cedar returns.
+func outcomeOf(name string, args json.RawMessage, m map[string]json.RawMessage) (c cedarOutcome, ok bool) {
+	var outcome, cause string
+	if !textOf(m, "outcome", &outcome) || !textOf(m, "cause", &cause) {
+		return c, false
 	}
 	den, has := m["denial"]
 	null := bytes.Equal(bytes.TrimSpace(den), []byte("null"))
-	if !reDigest.MatchString(digest) || !has {
-		return c, "", false
+	if !has {
+		return c, false
 	}
 	switch verdict(outcome) {
 	case verdictRun:
-		return cedarOutcome{v: verdictRun}, digest, null && cause == ""
+		return cedarOutcome{v: verdictRun}, null && cause == ""
 	case verdictAsk:
-		return cedarOutcome{v: verdictAsk, cause: cause}, digest, null && slices.Contains(askCauses, cause)
+		return cedarOutcome{v: verdictAsk, cause: cause}, null && slices.Contains(askCauses, cause)
 	case verdictDeny:
 		if args == nil {
 			args = json.RawMessage("{}")
 		}
 		d, _, valid := ops.CheckDenial(name, args, den)
-		return cedarOutcome{v: verdictDeny, d: d}, digest, !null && cause == "" && valid && d.By == "cedar" && slices.Contains(cedarCodes, d.Code)
+		return cedarOutcome{v: verdictDeny, d: d}, !null && cause == "" && valid && d.By == "cedar" && slices.Contains(cedarCodes, d.Code)
 	}
-	return c, "", false
+	return c, false
 }
 
 // budgetLeft is rootd.sock budget.left{task} (§6.3): what the task may still spend, in whole cents, Cedar's

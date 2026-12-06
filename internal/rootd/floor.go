@@ -27,19 +27,31 @@ import (
 // taskOp is §5.2's rootd half for a forwarded op: rootd checks the request against the registry itself (it never
 // trusts agentboxd's check), decides from its own records, and runs nothing without auditd's ACK of the INTENT.
 // agentboxd names only the task and its agent: the live task_registry row of the two is the op's one source of agent,
-// chain, origin and trace (§4.2), read once. Its cedar object, Cedar's outcome, is required and checked first. Every
-// denial gets its DENY record (#349; agentboxd writes Cedar's own), and every denial a live task gets is in
-// task_denials, both before the reply, which leaves at its floor (§5.6).
+// chain, origin and trace (§4.2), read once. Its cedar object, Cedar's outcome, is required and checked first, with an
+// ask.quote's itemsCedar. Every denial gets its DENY record (#349; agentboxd writes Cedar's own), and every denial a
+// live task gets is in task_denials, both before the reply, which leaves at its floor (§5.6). One quote of a task is in
+// flight at a time, from its receipt to its reply (§5.2 Quotes): another meanwhile is BUSY, and charges nothing.
 func (s *server) taskOp(r request) reply {
 	if r.Name == "ask.status" && s.liveOf(r.Task, r.Agent) {
 		s.statusTurn(r.Task) // one task's calls start 1 s apart (§5.3), so its reply floor counts from its turn
 	}
 	receipt := s.clock()
 	cedar, digest, ok := parseCedar(r.Name, r.Args, r.Cedar)
-	if !ok {
+	items, iok := parseItems(r.Name, r.Args, r.ItemsCedar)
+	if !ok || !iok {
 		return fail("bad_request")
 	}
-	rep := s.floorOp(r, cedar, digest)
+	var rep reply
+	if r.Name == "ask.quote" {
+		if _, busy := s.quoting.LoadOrStore(r.Task, true); busy {
+			rep = denyBecause(floor(ops.Busy, "", r.Name), "floor.quote_in_flight", "another ask.quote of the task is in flight")
+		} else {
+			defer s.quoting.Delete(r.Task) // after hold
+		}
+	}
+	if rep == nil {
+		rep = s.floorOp(r, cedar, digest, items)
+	}
 	s.denyAudit(r, rep)
 	s.recordDenial(r.Task, rep)
 	return s.hold(rep, r.Name, receipt)
@@ -48,9 +60,10 @@ func (s *server) taskOp(r request) reply {
 // floorOp is the floor, in its order (§5.2): the live row, the op, its args, the quota fence, the vendor host, an
 // executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read, the
 // standing push policy and the outcome; a push that runs reads GitHub first (§5.3). ask.quote, ask.batch and ask.status
-// leave for their handlers after the args. Nothing before the outcome makes a P, an INTENT or a lookup the order puts
-// later.
-func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
+// leave for their handlers after the args: a quote prices each of its items with this order from the vendor host
+// (bindOp) to the outcome, with no push policy (quote.go). Nothing before the outcome makes a P, an INTENT or a lookup
+// the order puts later.
+func (s *server) floorOp(r request, cedar cedarOutcome, digest string, items []cedarOutcome) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
 	if ended != nil {
 		return ended
@@ -65,8 +78,11 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
 	if aerr != nil {
 		return deny(aerr.Denial(o.Name, "floor"), "floor.schema")
 	}
-	if o.Name == "ask.quote" || o.Name == "ask.batch" {
-		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built") // their handlers come with #356 and #357
+	if o.Name == "ask.quote" {
+		return s.quote(row, args, cedar, digest, items) // no fence: a quote never reads it (§5.2 Quotes)
+	}
+	if o.Name == "ask.batch" {
+		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built") // its handler comes with #357
 	}
 	if o.Name == "ask.status" {
 		return s.askStatus(row, args) // rootd's own read of the task's asks: no fence, no INTENT (#349)
@@ -74,47 +90,11 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
 	if rep := s.fenceDeny(o.Name); o.Class != ops.Read && rep != nil {
 		return rep
 	}
-	// an LLM vendor host is never on a proxy list: its route is keys (§6.2, C-G3)
-	if h, _ := args["host"].(string); o.Name == "net.allow_domain" && slices.Contains(resolve.VendorHosts, strings.TrimSuffix(strings.ToLower(h), ".")) {
-		return deny(floor(ops.FloorNever, "vendor_host", o.Name), "floor.vendor_host")
-	}
-	ex, read := s.executor(o.Name), o.TaintsOutput && strings.HasPrefix(o.Name, "gh.")
-	if ex == nil && !read {
-		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built")
-	}
-	switch set := s.policy.Load(); {
-	case cedar.v == verdictDeny:
-		return deny(cedar.d, "cedar") // whichever set denied: a Deny is never weaker than the floor
-	case set == nil || digest != set.Digest():
-		// agentboxd decided under another policy set, so a reload is under way: rootd makes no P and runs nothing on
-		// an outcome another set decided (§5.2)
-		return deny(floor(ops.Busy, "", o.Name), "floor.policy_digest")
-	case read && cedar.v == verdictAsk:
-		// a read has no executor or template: a P for it could be neither shown nor run, so it is refused as the floor
-		// refuses an op with no executor (#23)
-		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.cedar_read_ask")
-	}
-	c := &bindCtx{row: row, id: ids.New(ids.Pending)}
-	if _, out := ex.(gitOp); out {
-		if rep := s.canaryScan(row.task, o, args); rep != nil {
-			return rep
-		}
-	}
-	if rep := s.resolve(c, o.Name, args); rep != nil {
-		return rep
-	}
-	var b binding
-	var eff Effect
-	var rep reply
-	if read {
-		eff, rep = s.ghRead(o, row, c.res.remote, args)
-		b = binding{args: args}
-	} else {
-		b, rep = ex.Bind(s, c, args)
-	}
+	bo, rep := s.bindOp(o, row, args, cedar, digest, false)
 	if rep != nil {
 		return rep
 	}
+	ex, read, eff, c, b := bo.ex, bo.read, bo.eff, bo.c, bo.b
 	// the outcome, from one taint read; once more if auditd NACKs the INTENT for an epoch that moved since (§5.2)
 	for try := 0; ; try++ {
 		tainted, epochs, err := s.effectiveTaint(row.task)
@@ -165,6 +145,60 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string) reply {
 			return deny(floor(ops.Busy, "", o.Name), "floor.taint_moved") // two NACKs in a row: the task may send it again
 		}
 	}
+}
+
+// boundOp is an op past the floor's checks up to its taint read (bindOp): its executor, or a gh.* read's effect, the
+// bind context and the binding.
+type boundOp struct {
+	ex   executor
+	read bool
+	eff  Effect
+	c    *bindCtx
+	b    binding
+}
+
+// bindOp is the floor's order from the vendor host to the binder (§5.2), for a submit and for each item of a quote
+// alike: an executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver and the binder. A
+// quote's item (quote) has its policy set checked once for the whole quote, and its resolver and binder read nothing
+// outside rootd.db and write nothing (bindCtx).
+func (s *server) bindOp(o ops.Op, row taskRow, args map[string]any, cedar cedarOutcome, digest string, quote bool) (boundOp, reply) {
+	// an LLM vendor host is never on a proxy list: its route is keys (§6.2, C-G3)
+	if h, _ := args["host"].(string); o.Name == "net.allow_domain" && slices.Contains(resolve.VendorHosts, strings.TrimSuffix(strings.ToLower(h), ".")) {
+		return boundOp{}, deny(floor(ops.FloorNever, "vendor_host", o.Name), "floor.vendor_host")
+	}
+	bo := boundOp{ex: s.executor(o.Name), read: o.TaintsOutput && strings.HasPrefix(o.Name, "gh.")}
+	if bo.ex == nil && !bo.read {
+		return bo, deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built")
+	}
+	switch set := s.policy.Load(); {
+	case cedar.v == verdictDeny:
+		return bo, deny(cedar.d, "cedar") // whichever set denied: a Deny is never weaker than the floor
+	case !quote && (set == nil || digest != set.Digest()):
+		// agentboxd decided under another policy set, so a reload is under way: rootd makes no P and runs nothing on
+		// an outcome another set decided (§5.2)
+		return bo, deny(floor(ops.Busy, "", o.Name), "floor.policy_digest")
+	case bo.read && cedar.v == verdictAsk:
+		// a read has no executor or template: a P for it could be neither shown nor run, so it is refused as the floor
+		// refuses an op with no executor (#23)
+		return bo, deny(floor(ops.FloorNever, "never_available", o.Name), "floor.cedar_read_ask")
+	}
+	bo.c = &bindCtx{row: row, id: ids.New(ids.Pending), quote: quote}
+	if _, out := bo.ex.(gitOp); out {
+		if rep := s.canaryScan(row.task, o, args); rep != nil {
+			return bo, rep
+		}
+	}
+	if rep := s.resolve(bo.c, o.Name, args); rep != nil {
+		return bo, rep
+	}
+	var rep reply
+	if bo.read {
+		bo.eff, rep = s.ghRead(o, row, bo.c.res.remote, args)
+		bo.b = binding{args: args}
+	} else {
+		bo.b, rep = bo.ex.Bind(s, bo.c, args)
+	}
+	return bo, rep
 }
 
 // run is a read the floor lets run (§5.2): INTENT with the audit classes applied, bound to the effective taint epochs,
@@ -549,6 +583,13 @@ func (c *bindCtx) skipped(kind string) bool {
 	return c.quote
 }
 
+// absent reports an arg k that a quote's partial args leave out (§5.2 Quotes): each check of it is skipped, and can
+// only refuse. A submit's args hold every required one.
+func (c *bindCtx) absent(args map[string]any, k string) bool {
+	_, ok := args[k]
+	return !ok && c.skipped("refuse")
+}
+
 // binding is what a binder fixes for P: the bound inputs, exactly the keys of the op's registry template, and the
 // args as P stores them (a gh.* body with its op marker). The match key hashes both, less the free text and the
 // marker (matchKey).
@@ -638,10 +679,10 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 	switch name {
 	case "repo.push":
 		ref, oid := str(args, "ref"), str(args, "oid")
-		if !git.InNamespace(agent, ref) {
+		if !c.absent(args, "ref") && !git.InNamespace(agent, ref) {
 			return b, floorDeny(ops.RefOutsideNamespace, "", name, ops.Subject{Ref: ref}, "refs/heads/agent/<name>/*")
 		}
-		if !git.ValidOID(oid) {
+		if !c.absent(args, "oid") && !git.ValidOID(oid) {
 			return b, floorDeny(ops.InvalidArgs, "", name, ops.Subject{Pointer: "/oid"}, "valid")
 		}
 		rep, d := check(gb.Project, oid, "")
@@ -654,11 +695,11 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 		gb.OID, gb.Ref = oid, ref
 	case "gh.pr.create":
 		head := str(args, "head")
-		if !git.InNamespace(agent, head) {
+		if !c.absent(args, "head") && !git.InNamespace(agent, head) {
 			return b, floorDeny(ops.RefOutsideNamespace, "", name, ops.Subject{Ref: head}, "refs/heads/agent/<name>/*")
 		}
 		base, ok := git.Branch(str(args, "base"))
-		if !ok {
+		if !ok && !c.absent(args, "base") {
 			return b, floorDeny(ops.InvalidArgs, "", name, ops.Subject{Pointer: "/base"}, "valid")
 		}
 		rep, d := check(gb.Project, "", head)
@@ -673,13 +714,13 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 		gb.Ref, gb.Base = head, base
 	case "gh.pr.comment", "gh.issue.comment":
 		n := num(args, "number")
-		if n < 1 {
+		if n < 1 && !c.absent(args, "number") {
 			return b, floorDeny(ops.InvalidArgs, "", name, ops.Subject{Pointer: "/number"}, "valid")
 		}
 		gb.Number = n
 	case "repo.merge":
 		p, src, dst := c.res.project, str(args, "srcOid"), str(args, "dstOid")
-		if !git.ValidOID(src) || !git.ValidOID(dst) {
+		if !git.ValidOID(src) && !c.absent(args, "srcOid") || !git.ValidOID(dst) && !c.absent(args, "dstOid") {
 			return b, floorDeny(ops.InvalidArgs, "", name, ops.Subject{Pointer: "/srcOid"}, "valid")
 		}
 		if strings.Trim(dst, "0") == "" {
@@ -955,7 +996,7 @@ type repoBound struct {
 func (repoCreate) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	b := binding{args: maps.Clone(args)}
 	name := str(args, "name")
-	if !git.ValidProject(name) {
+	if !git.ValidProject(name) && !c.absent(args, "name") {
 		return b, deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: "repo.create", By: "floor", Subject: ops.Subject{Pointer: "/name"}, Expect: "valid"}), "floor.repo_name")
 	}
 	b.bound = map[string]any{"agent": c.row.agent, "project": name}

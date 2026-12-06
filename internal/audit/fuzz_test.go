@@ -97,6 +97,13 @@ func FuzzHandle(f *testing.F) {
 		`{"type":"RESULT","opId":"pnd_01JF0000000000000000000001","status":"executed","batch":{"id":"pnd_01JF0000000000000000000003","idx":0,` +
 			`"n":2},"batchH":"` + strings.Repeat("3", 64) + `"}`,
 		`{"type":"audit.head"}`,
+		// #356: a QUOTE record, rootd's only, its items' args with their op's audit classes; an unhashed body and an item
+		// key outside the set are NACKed
+		`{"type":"QUOTE","task":"task_01JF0000000000000000000000","trace":"trace_01JF0000000000000000000000","agent":"a","items":[{"name":` +
+			`"gh.pr.comment","args":{"remote":"o","body":{"sha256":"` + strings.Repeat("2", 64) + `","len":9}},"cost":"ask_cli","reason":"signed",` +
+			`"exact":false},{"name":"repo.push","args":{},"cost":"deny","reason":"NOT_FOUND_OR_NOT_OWNED","exact":true}],"taskCounters":{"items":2,` +
+			`"deny":1},"traceCounters":{"items":2,"deny":1},"ts":1}`,
+		`{"type":"QUOTE","task":"t","items":[{"name":"gh.pr.comment","args":{"body":"plain"},"cost":"run","exact":true,"note":"x"}]}`,
 	}
 	for _, l := range seeds {
 		for i := range producers {

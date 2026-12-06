@@ -26,10 +26,10 @@ var owned = map[string][2]string{
 // resolve is the one resolver (§5.2 Resolution, §5.6 leak rule 3): remotes, projects and snapshots are looked up by
 // the task's own agent, pending rows by the task. A missing item and another owner's are one lookup and one
 // NOT_FOUND_OR_NOT_OWNED, which leaves at receipt + 200 ms. A project is in agentbox-git's git/, so a quote skips that
-// lookup, which can only refuse.
+// lookup, which can only refuse, as it skips the lookup of an item its partial args leave out.
 func (s *server) resolve(c *bindCtx, name string, args map[string]any) reply {
 	item, ok := owned[name]
-	if !ok {
+	if !ok || c.absent(args, item[0]) {
 		return nil
 	}
 	id, x := str(args, item[0]), 0

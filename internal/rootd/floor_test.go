@@ -163,8 +163,9 @@ func TestFloorOutcome(t *testing.T) {
 // #23: the floor's order (§5.2). Each request fails two checks and gets the earlier one's code: the quota fence before
 // a missing executor (a read passes the fence), the vendor host before it, the canary before the resolver, the
 // resolver before the binder, the binder before the taint read, the taint read before the outcome. ask.quote and
-// ask.batch leave for their handlers after the args, before the fence; with none in this release, each is
-// FLOOR_NEVER{never_available}, with no P. ask.status leaves there for rootd's own handler (#349).
+// ask.batch leave for their handlers after the args, before the fence: a quote, which never reads the fence, prices its
+// items (#356), and ask.batch, whose handler comes with #357, is FLOOR_NEVER{never_available}, with no P. ask.status
+// leaves there for rootd's own handler (#349).
 func TestFloorOrder(t *testing.T) {
 	g := newGitRig(t)
 	push := func(remote, ref string) map[string]any {
@@ -215,8 +216,10 @@ func TestFloorOrder(t *testing.T) {
 		if op == "ask.batch" {
 			args["shape"] = "push+pr"
 		}
-		if c := code(op, args); c != "FLOOR_NEVER{never_available}" {
-			t.Errorf("%s, fenced: %s", op, c)
+		if rep := g.op(op, args); op == "ask.quote" && rep["ok"] != true {
+			t.Errorf("ask.quote, fenced: %v", rep)
+		} else if op == "ask.batch" && code(op, args) != "FLOOR_NEVER{never_available}" {
+			t.Errorf("ask.batch, fenced: %v", rep)
 		}
 		if c := code(op, map[string]any{}); c != "INVALID_ARGS" {
 			t.Errorf("%s with no ops: %s", op, c)

@@ -1127,6 +1127,37 @@ func TestDenySink(t *testing.T) {
 
 // §9 enforcement at the sink: an INTENT (or RESULT) whose args don't carry the registry's audit classes is NACKed and
 // never enters the chain or the ops table, so no RESULT for it is ever accepted and the effect never runs.
+// #356: auditd takes QUOTE only from rootd (TestBestEffortProducers), with its key set, and each item's args with
+// the audit classes of its op applied, as an INTENT's: a body unhashed, a drop-class field, an undeclared one, an op no
+// agent may call, a field outside an item's or the record's is NACKed, with the pointer and never the value.
+func TestQuoteSink(t *testing.T) {
+	b := newBox(t)
+	h := `{"sha256":"` + strings.Repeat("a", 64) + `","len":5}`
+	rec := func(items string) string {
+		return `{"type":"QUOTE","task":"task_01JAAAAAAAAAAAAAAAAAAAAAAA","trace":"trace_01JAAAAAAAAAAAAAAAAAAAAAAA","agent":"ga","items":[` + items +
+			`],"taskCounters":{"items":2,"deny":1},"traceCounters":{"items":2,"deny":1},"ts":1}`
+	}
+	good := `{"name":"gh.pr.comment","args":{"remote":"origin","number":7,"body":` + h + `},"cost":"ask_cli","reason":"signed","exact":true}`
+	b.ok(rootdProducer, rec(good+`,{"name":"repo.push","args":{"remote":"origin"},"cost":"ask_cli","reason":"signed","exact":false}`))
+	b.ok(rootdProducer, rec(`{"name":"repo.push","args":{},"cost":"deny","reason":"ADMISSION_REJECTED","exact":false,"batchAdmissionDeny":true}`))
+	for _, c := range []struct{ rec, why string }{
+		{rec(`{"name":"gh.pr.comment","args":{"remote":"origin","number":7,"body":"sk-live-body"},"cost":"run","exact":true}`), "/items/0/args/body: hash-class"},
+		{rec(good + `,{"name":"secret.set","args":{"name":"k","value":"sk-live-val"},"cost":"deny","reason":"UNKNOWN_OP","exact":true}`), "/items/1/name: not an op an agent may call"},
+		{rec(`{"name":"file.write","args":{"path":"/srv/a/x","content":` + h + `,"token":"sk-live-tok"},"cost":"run","exact":true}`), "/items/0/args/token: undeclared"},
+		{rec(`{"name":"no.such.op","args":{},"cost":"run","exact":true}`), "/items/0/name: not an op an agent may call"},
+		{rec(`{"args":{"value":"sk-live-noname"},"cost":"run","exact":true}`), "/items/0/name: not an op an agent may call"},
+		{rec(`{"name":"repo.push","args":{},"cost":"run","exact":true,"note":"sk-live-note"}`), "/items/0/note: not a QUOTE item field"},
+		{rec(good) + `x`, "unique keys"},
+		{strings.Replace(rec(good), `"ts":1`, `"ts":1,"body":"sk-live-top"`, 1), "/body: not an QUOTE field"},
+		{`{"type":"QUOTE","items":"sk-live-items"}`, "/items: not a list of objects"},
+	} {
+		if r := b.nack(rootdProducer, c.rec, CodeBadRecord); !strings.Contains(r.Detail, c.why) || strings.Contains(r.Detail, "sk-live") {
+			t.Errorf("%s: detail %q, want %q and no value", c.rec, r.Detail, c.why)
+		}
+	}
+	b.verify()
+}
+
 func TestSinkCheck(t *testing.T) {
 	b := newBox(t)
 	h := `{"sha256":"` + strings.Repeat("a", 64) + `","len":5}`

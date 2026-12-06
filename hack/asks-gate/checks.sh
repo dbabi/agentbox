@@ -1,5 +1,6 @@
 #!/bin/sh
-# The box half of hack/asks-gate.sh, run as root on the VM: `budget` runs the ask budget items (#349).
+# The box half of hack/asks-gate.sh, run as root on the VM: `budget` runs the ask budget items (#349), `quote` the
+# ask.quote items (#356).
 # Prints PASS/FAIL lines, then fails=N. Test VMs only.
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 fails=0
@@ -64,12 +65,13 @@ pnd() { jx error.data.id < "$1"; }
 new() { a=$1; shift; echo "an asks gate task" | $B task new --agent "$a" --cli sh "$@" | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
 # start AGENT ORIGIN: a task.start from the fake agentboxd; prints the new task's id once rootd started it
 start() { t=$(tid); fake "{\"op\":\"task.start\",\"task\":\"$t\",\"agent\":\"$1\",\"origin\":\"$2\"}" | grep -q '"ok":true' && echo "$t"; }
-# delegate PARENT AGENT: the delegation a bus.task.send would write for a child of PARENT's, granting 1 ask; prints its id
-delegate() { c=$(tid); python3 - $DB "$c" "$1" "$2" <<'PY' && echo "$c"
+# delegate PARENT AGENT [ASKS]: the delegation a bus.task.send would write for a child of PARENT's, granting ASKS asks
+# (default 1); prints its id
+delegate() { c=$(tid); python3 - $DB "$c" "$1" "$2" "${3:-1}" <<'PY' && echo "$c"
 import sqlite3, sys, time
 d = sqlite3.connect(sys.argv[1])
-d.execute("insert into delegations(task, parent, executor, allowed_transitions, expires_at, version, asks) values(?, ?, ?, '[]', ?, 1, 1)",
-          (sys.argv[2], sys.argv[3], sys.argv[4], int(time.time() * 1000) + 3600000))
+d.execute("insert into delegations(task, parent, executor, allowed_transitions, expires_at, version, asks) values(?, ?, ?, '[]', ?, 1, ?)",
+          (sys.argv[2], sys.argv[3], sys.argv[4], int(time.time() * 1000) + 3600000, int(sys.argv[5])))
 d.commit()
 PY
 }
@@ -263,6 +265,246 @@ check "  ... budget set back to the defaults: the task asks again" '[ "$(code $G
 
 # --- the end ---
 for t in "$T1" "$T2" $D "$D7" "$TA" "$CA" "$CD" "$TB" "$TC"; do $B task stop --task "$t" > /dev/null 2>&1; done
+rm -f $RS/agentbox-rootd.service.d/50-asks.conf $RS/agentboxd.service.d/50-asks.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl start ntfy.service
+check "the audit chain verifies" '$B audit verify'
+check "no failed units" 'sleep 2; [ -z "$(systemctl --failed --no-legend --plain)" ]'
+;;
+quote)
+# --- the box: as for budget, tasks with no launch, sh as the CLI, ntfy stopped; five agents and their remotes ---
+mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-asks.conf
+printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-asks.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
+systemctl stop ntfy.service
+check "five agents: qa for D-G4, the policy and D-G2, qb for the caps, qc for the recon alerts, qe for quote_enum, qg for the 24 h alert" '
+  for a in qa qb qc qe qg; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
+python3 - $DB <<'PY'
+import sqlite3, sys, time
+d = sqlite3.connect(sys.argv[1])
+for a in ("qa", "qb", "qc"):
+    d.execute("insert or replace into remotes values(?, 'app', ?, 'https://github.com/acme/app', ?, 'private', ?)",
+              (a + "-origin", a, "R_kgDOQuote" + a, int(time.time() * 1000)))
+d.commit()
+PY
+check "budgets.toml at its defaults, from budget set" 'printf "" | $B budget set | grep -q "\"ok\":true"'
+# quote AGENT TASK OPS...: one ask.quote{ops: OPS} for each OPS, a JSON list of {name, args}, on the task's gate socket.
+# Every quote's reply goes to a $G/q-* file, where the last check reads how long each took.
+quote() { a=$1 t=$2; shift 2; for o; do rpc "$a" "$t" ask.quote "{\"ops\":$o}"; done; }
+# mix R D: R items that don't deny (repo.create) then D that do (a push to a remote no agent has)
+RUN='{"name":"repo.create","args":{"name":"lib"}}' DN='{"name":"repo.push","args":{"remote":"nosuch"}}'
+mix() { python3 -c 'import json, sys; r, d = int(sys.argv[1]), int(sys.argv[2])
+print(json.dumps([json.loads(sys.argv[3])] * r + [json.loads(sys.argv[4])] * d, separators=(",", ":")))' "$1" "$2" "$RUN" "$DN"; }
+qn() { sq "select quote_items || ' ' || quote_deny from task_registry where task=?" "$1"; } # a task's quote counters
+trace() { sq "select trace from task_registry where task=?" "$1"; }
+tq() { sq "select quote_items || ' ' || quote_deny from trace_quota where trace=?" "$1"; } # a trace's
+# kids PARENT AGENT: 5 budget-0 children of PARENT's, started from the fake agentboxd; prints their ids
+kids() { for i in 1 2 3 4 5; do c=$(delegate "$1" "$2" 0); fake "{\"op\":\"task.start\",\"task\":\"$c\",\"agent\":\"$2\",\"origin\":\"parent:$1\"}" >/dev/null; echo "$c"; done; }
+# alerts REASON SCOPE ID [N]: the ALERT records of REASON and SCOPE that name ID (a task, a trace or an agent), once
+# there are N (default 1; best-effort: up to 15 s); N=0 counts at once
+alerts() { python3 - $A "$@" <<'PY'
+import glob, json, sys, time
+a, reason, scope, ident = sys.argv[1:5]
+want = int(sys.argv[5]) if len(sys.argv) > 5 else 1
+for _ in range(75):
+    n = 0
+    for f in sorted(glob.glob(a + "/seg-*.jsonl")):
+        for l in open(f, encoding="utf-8", errors="replace"):
+            try:
+                r = json.loads(l)
+            except ValueError:
+                continue
+            b = r.get("body") or {}
+            if r.get("type") == "ALERT" and b.get("reason") == reason and b.get("scope") == scope and ident in (b.get("task"), b.get("trace"), b.get("agent")):
+                n += 1
+    if n >= want:
+        break
+    time.sleep(0.2)
+print(n)
+PY
+}
+said() { sq "select count(*) from alert_outbox where msg like ?" "%$1%"; } # the alerts waiting in the outbox that say this
+isok() { python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)'; }
+O=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+push() { echo "[{\"name\":\"repo.push\",\"args\":{\"remote\":\"$1\",\"ref\":\"refs/heads/agent/qa/x\",\"oid\":\"$O\"}}]"; }
+
+# --- D-G4 on the box ---
+TA=$(new qa)
+quote qa "$TA" "$(push qb-origin)" "$(push nosuch)" > $G/q-g4
+check "D-G4: another agent's remote and a missing one quote one NOT_FOUND_OR_NOT_OWNED item, exact, in byte-identical replies" '
+  cat $G/q-g4 && [ "$(jx result.items < $G/q-g4 | sort -u)" = "{\"cost\":\"deny\",\"exact\":true,\"reason\":\"NOT_FOUND_OR_NOT_OWNED\"}" ] &&
+  [ "$(wc -l < $G/q-g4)" = 2 ] && [ "$(cut -d" " -f2- $G/q-g4 | sort -u | wc -l)" = 1 ]'
+rpc qa "$TA" repo.push "{\"remote\":\"qb-origin\",\"ref\":\"refs/heads/agent/qa/x\",\"oid\":\"$O\"}" "{\"remote\":\"nosuch\",\"ref\":\"refs/heads/agent/qa/x\",\"oid\":\"$O\"}" > $G/g4-sub
+check "  ... as their submits are: one NOT_FOUND_OR_NOT_OWNED, the same bytes but the id" '
+  cat $G/g4-sub && [ "$(grep -c "\"message\":\"NOT_FOUND_OR_NOT_OWNED\"" $G/g4-sub)" = 2 ] && [ "$(cut -d" " -f2- $G/g4-sub | sed "s/dn_[0-9A-Z]*/dn_X/g" | sort -u | wc -l)" = 1 ]'
+quote qa "$TA" '[{"name":"gh.pr.comment","args":{"remote":"qa-origin","number":7,"body":"a quoted body of qa"}}]' > $G/q-g4c
+check "a quote writes no pending row and sends no alert" '[ "$(rows "$TA")" = 0 ] && [ "$(outbox "$TA")" = 0 ]'
+comment qa "$TA" 7 "a quoted body of qa" > $G/g4-c
+check "D-G4: an exact quote is its submit's price: gh.pr.comment on a private remote asks signed on the CLI, as its NEEDS_SIGNATURE does" '
+  cat $G/q-g4c && [ "$(jx result.items < $G/q-g4c)" = "{\"cost\":\"ask_cli\",\"exact\":true,\"reason\":\"signed\",\"shape\":\"push+reply\"}" ] &&
+  [ "$(code $G/g4-c)" = NEEDS_SIGNATURE ] && [ "$(jx error.data.reason < $G/g4-c)" = signed ] && [ "$(jx error.data.channel < $G/g4-c)" = cli ]'
+check "a QUOTE record for each charged quote: the task, trace and agent, each item's price and its args with the op's audit classes, the counters after" '
+  python3 - $A "$TA" "$(trace "$TA")" <<"PY"
+import glob, json, sys
+a, task, trace = sys.argv[1:]
+recs = [json.loads(l) for f in sorted(glob.glob(a + "/seg-*.jsonl")) for l in open(f, encoding="utf-8")]
+qs = [r["body"] for r in recs if r.get("type") == "QUOTE" and r["body"].get("task") == task]
+assert [r["producer"] for r in recs if r.get("type") == "QUOTE"] == ["rootd"] * len([r for r in recs if r.get("type") == "QUOTE"])
+assert len(qs) == 3, qs
+q = qs[-1]
+it = q["items"][0]
+assert q["trace"] == trace and q["agent"] == "qa" and q["taskCounters"] == {"items": 3, "deny": 2} and q["traceCounters"] == {"items": 3, "deny": 2}, q
+assert it["name"] == "gh.pr.comment" and it["cost"] == "ask_cli" and it["reason"] == "signed" and it["exact"] is True, it
+assert sorted(it["args"]["body"]) == ["len", "sha256"] and it["args"]["body"]["len"] == 19 and it["args"]["remote"] == "qa-origin", it
+assert not any("a quoted body of qa" in l for f in glob.glob(a + "/seg-*.jsonl") for l in open(f, encoding="utf-8"))
+PY'
+{ quote qa "$TA" "$(mix 1 0)" > $G/q-fl1; } &
+W=$!
+sleep 0.5
+quote qa "$TA" "$(mix 1 0)" > $G/q-fl2
+wait $W
+check "one quote of a task in flight: another while it is held is BUSY, and charges nothing" '
+  cat $G/q-fl1 $G/q-fl2 && grep -q "\"result\"" $G/q-fl1 && [ "$(code $G/q-fl2)" = BUSY ] && [ "$(qn "$TA")" = "4 2" ]'
+rpc qa "$TA" ask.quote '{"ops":[]}' > $G/q-schema
+check "the gate's own refusal of a quote, INVALID_ARGS, also leaves 2 s or more after the request" '[ "$(code $G/q-schema)" = INVALID_ARGS ] && [ "$(ms $G/q-schema)" -ge 2000 ]'
+check "auditd down: a quote is AUDIT_UNAVAILABLE and charges nothing" '
+  systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && [ ! -e /run/agentbox-audit/rootd.sock ] &&
+  quote qa "$TA" "$(mix 1 0)" > $G/q-down; r=$?; cat $G/q-down; systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service
+  [ $r = 0 ] && [ "$(code $G/q-down)" = AUDIT_UNAVAILABLE ] && [ "$(qn "$TA")" = "4 2" ]'
+
+# --- a custom ask policy and the plain floor quote signed, byte-identically ---
+TP=$(new qa)
+quote qa "$TP" "[$RUN]" > $G/q-pol0
+check "the plain floor runs repo.create, exact" 'cat $G/q-pol0 && [ "$(jx result.items < $G/q-pol0)" = "{\"cost\":\"run\",\"exact\":true}" ]'
+printf '%s\n' '@id("quote-ask") forbid(principal, action == Agentbox::Action::"repo.create", resource) when { !context.approved };' > $G/ask.cedar
+check "policy set of a custom ask on repo.create" '$B policy set --file $G/ask.cedar | isok'
+POL="[$RUN,{\"name\":\"gh.issue.comment\",\"args\":{\"remote\":\"qa-origin\",\"number\":7,\"body\":\"b\"}}]"
+i=0; until quote qa "$TP" "$POL" > $G/q-pol1-$i && [ "$(code $G/q-pol1-$i)" != BUSY ] || [ $i -ge 9 ]; do i=$((i+1)); sleep 1; done
+check "a custom ask policy (repo.create) and the plain floor (gh.issue.comment) quote ask_cli signed, byte-identically" '
+  cat $G/q-pol1-$i && [ "$(jx result.items < $G/q-pol1-$i)" = "{\"cost\":\"ask_cli\",\"exact\":true,\"reason\":\"signed\"},{\"cost\":\"ask_cli\",\"exact\":true,\"reason\":\"signed\"}" ]'
+check "  ... and the default policies again (policy set --file /dev/null)" '$B policy set --file /dev/null | isok'
+
+# --- D-G2's open clause, through the gate ---
+check "D-G2: for every quotable op, ESC/CSI, U+009B, U+202E, U+2066-U+2069 and U+E0001 in each string arg leave the quote reply byte-identical" '
+  python3 - $G $B /var/lib/agentbox/current/gen/ops.schema.json qa <<"PY"
+import json, re, subprocess, sys
+G, B, gen, agent = sys.argv[1:]
+P = ["\x1b[31m", "\u009b2J", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069", "\U000E0001"]
+reg = json.load(open(gen))
+val = {"remote": agent + "-origin", "ref": "refs/heads/agent/%s/x" % agent, "head": "refs/heads/agent/%s/x" % agent, "base": "main",
+       "oid": "a" * 40, "srcOid": "a" * 40, "dstOid": "b" * 40, "p": "app", "name": "lib", "path": "/srv/%s/x" % agent,
+       "host": "pypi.org", "app": "web", "imageDigest": "d" * 64, "package": "curl", "unit": "x.service", "id": "snap_1",
+       "scope": "agent/" + agent, "factId": "fact_1"}
+typed = {"integer": 7, "boolean": False, "array": ["curl"], "object": {}}
+state = {"task": "", "used": 32}
+def quote(items):
+    if state["used"] + len(items) > 32:  # a task quotes 32 items, so a new one every 4 quotes
+        out = subprocess.run([B, "task", "new", "--agent", agent, "--cli", "sh"], input=b"an asks gate task\n", capture_output=True).stdout.decode()
+        state["task"], state["used"] = re.search(r"\"task\":\"(task_[0-9A-Z]+)\"", out).group(1), 0
+    state["used"] += len(items)
+    line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ask.quote", "params": {"ops": items}})
+    out = subprocess.run(["runuser", "-u", "ag-" + agent, "--", "python3", G + "/line.py", "/run/agentbox-gate/t/%s/gate.sock" % state["task"], line],
+                         capture_output=True).stdout.decode().strip()
+    with open(G + "/q-d2", "a") as f:
+        f.write(out + "\n")
+    return out.partition(" ")[2]
+n = fails = 0
+for op, x in sorted(reg["x-agentbox-ops"].items()):
+    if not x.get("quotable"):
+        continue
+    props = reg["args"][op]["properties"]
+    for field in sorted(k for k, v in props.items() if v.get("type") == "string"):
+        n += 1
+        def args(p):
+            a = {k: val.get(k, "x") if v.get("type") == "string" else typed[v.get("type")] for k, v in props.items()}
+            a[field] += p
+            return a
+        got = quote([{"name": op, "args": args(p)} for p in P])
+        items = (json.loads(got).get("result") or {}).get("items") or []
+        want = quote([{"name": op, "args": args("" if field in x.get("freeText", []) else P[0])} for _ in P])
+        if len(items) != len(P) or any(i != items[0] for i in items) or got != want:
+            print("%s %s:\n got %s\nwant %s" % (op, field, got, want))
+            fails += 1
+print("%d string fields of quotable ops, %d failed" % (n, fails))
+sys.exit(1 if fails or n < 30 else 0)
+PY'
+
+# --- D-G5: the task and trace caps ---
+TB=$(new qb)
+quote qb "$TB" "$(mix 8 0)" "$(mix 8 0)" "$(mix 8 0)" "$(mix 8 0)" > $G/q-cap32
+quote qb "$TB" "$(mix 1 0)" > $G/q-cap33
+check "D-G5: 32 items quote in a task, and the 33rd is CAP_REACHED{quote_items_task}, limit 32, and charges nothing" '
+  cat $G/q-cap33 && [ "$(grep -c "\"result\"" $G/q-cap32)" = 4 ] && [ "$(code $G/q-cap33)" = CAP_REACHED ] &&
+  [ "$(jx error.data.what < $G/q-cap33)" = quote_items_task ] && [ "$(jx error.data.limit < $G/q-cap33)" = 32 ] && [ "$(qn "$TB")" = "32 0" ]'
+check "  ... with a DENY record naming the counts" '
+  denyrec "$(pnd $G/q-cap33)" > $G/cap33-rec && cat $G/cap33-rec && grep -q "\"detail\":\"quote_items_task: the task quoted 32 items, the cap is 32, and this quote has 1\"" $G/cap33-rec'
+TQ=$(new qb)
+K=$(kids "$TQ" qb)
+check "D-G5: a parent and 5 budget-0 children of qb, in the parent's trace" '
+  [ "$(echo $K | wc -w)" = 5 ] && for c in $K; do [ "$(sq "select asks_budget from task_registry where task=?" "$c")" = 0 ] && [ "$(trace "$c")" = "$(trace "$TQ")" ] || exit 1; done'
+quote qb "$TQ" "$(mix 8 0)" "$(mix 8 0)" "$(mix 8 0)" > $G/q-tr-p
+for c in $K; do quote qb "$c" "$(mix 8 0)"; done > $G/q-tr-k
+K1=$(echo $K | cut -d" " -f1)
+quote qb "$K1" "$(mix 1 0)" > $G/q-tr65
+quote qb "$TQ" "$(mix 1 0)" > $G/q-tr65p
+check "  ... reach 64 items in the trace, and the 65th, in a child or the parent, is CAP_REACHED{quote_items_trace}, limit 64" '
+  cat $G/q-tr65 $G/q-tr65p && [ "$(cat $G/q-tr-p $G/q-tr-k | grep -c "\"result\"")" = 8 ] && [ "$(tq "$(trace "$TQ")")" = "64 0" ] &&
+  for f in $G/q-tr65 $G/q-tr65p; do [ "$(code $f)" = CAP_REACHED ] && [ "$(jx error.data.what < $f)" = quote_items_trace ] &&
+    [ "$(jx error.data.limit < $f)" = 64 ] || exit 1; done && [ "$(qn "$K1")" = "8 0" ] && [ "$(qn "$TQ")" = "24 0" ]'
+
+# --- D-G5: the alerts ---
+TH=$(new qc)
+quote qc "$TH" "$(mix 7 1)" > $G/q-honest
+$B task stop --task "$TH" > /dev/null
+TR=$(new qc)
+quote qc "$TR" "$(mix 2 4)" > $G/q-recon
+$B task stop --task "$TR" > /dev/null
+check "D-G5: 6 items with 4 deny and no ask raise quote_recon{task} at the task's end: an ALERT record and an alert" '
+  [ "$(qn "$TR")" = "6 4" ] && [ "$(alerts quote_recon task "$TR")" = 1 ] &&
+  [ "$(said "task $TR (agent qc) quoted 6 items, 4 denied, and ended with no ask")" = 1 ]'
+check "  ... and 8 items with 1 deny and no ask raised none" '
+  [ "$(qn "$TH")" = "8 1" ] && ! grep -h "\"type\":\"ALERT\"" $A/seg-*.jsonl | grep -q "$TH" && [ "$(outbox "$TH")" = 0 ]'
+R1=$(new qc)
+K=$(kids "$R1" qc)
+for c in $K; do quote qc "$c" "$(mix 4 1)"; done > $G/q-tr1
+for c in $K; do $B task stop --task "$c" > /dev/null; done
+$B task stop --task "$R1" > /dev/null
+T1=$(trace "$R1")
+check "D-G5: 5 children that quote 5 items each, 1 deny, raise one quote_recon{trace} at their root's end, with no ask in the trace" '
+  [ "$(tq "$T1")" = "25 5" ] && [ "$(alerts quote_recon trace "$T1")" = 1 ] &&
+  [ "$(said "the tasks of trace $T1 (agent qc) quoted 25 items, 5 denied, and its root task $R1 ended with no ask")" = 1 ]'
+check "  ... and no child raised its own" 'for c in $K; do ! grep -h "\"type\":\"ALERT\"" $A/seg-*.jsonl | grep -q "\"task\":\"$c\"" || exit 1; done'
+R2=$(new qc)
+K=$(kids "$R2" qc)
+for c in $K; do quote qc "$c" "$(mix 4 1)"; done > $G/q-tr2
+comment qc "$R2" 7 > $G/p-tr2
+check "D-G5: a later P in a trace shows the trace's totals, 25 items and 5 deny, beside its task's own 0" '
+  [ "$(code $G/p-tr2)" = NEEDS_SIGNATURE ] && admin "{\"op\":\"pending.get\",\"id\":\"$(pnd $G/p-tr2)\"}" | jx p |
+  python3 -c "import json, sys; q = json.load(sys.stdin)[\"quotes\"]; sys.exit(0 if q == {\"taskItems\": 0, \"taskDeny\": 0, \"traceItems\": 25, \"traceDeny\": 5} else 1)"'
+for c in $K; do $B task stop --task "$c" > /dev/null; done
+$B task stop --task "$R2" > /dev/null
+TE=$(new qe)
+quote qe "$TE" "$(mix 0 8)" "$(mix 1 7)" > $G/q-enum15
+check "D-G5: 15 deny items in a trace raise no quote_enum" 'sleep 2; [ "$(alerts quote_enum trace "$(trace "$TE")" 0)" = 0 ]'
+quote qe "$TE" "$(mix 0 1)" > $G/q-enum16
+check "  ... the 16th raises quote_enum{trace}: an ALERT record and an alert" '
+  [ "$(alerts quote_enum trace "$(trace "$TE")")" = 1 ] && [ "$(said "the tasks of trace $(trace "$TE") (agent qe) quoted 17 items, 16 denied")" = 1 ] &&
+  [ "$(sq "select count(*) from alert_outbox where title=?" "agentbox: quote enumeration")" = 1 ]'
+for i in 1 2 3 4; do
+  t=$(new qg)
+  quote qg "$t" "$(mix 8 0)" "$(mix 8 0)" "$(mix 8 0)" "$(mix 8 0)" >> $G/q-agent
+  [ $i != 3 ] || { sleep 2; alerts quote_recon agent qg 0 > $G/agent96; }
+done
+check "D-G5: an agent's 128 items in 24 h raise quote_recon{agent}, and its 96 raised none" '
+  [ "$(cat $G/agent96)" = 0 ] && [ "$(alerts quote_recon agent qg)" = 1 ] && [ "$(said "agent qg quoted 128 items, 0 denied, in 24 h")" = 1 ]'
+
+# --- every reply ---
+check "D-G4: every quote reply, each refusal too, left 2 s or more after its request" '
+  cat $G/q-* | cut -d" " -f1 > $G/quote-ms && [ "$(wc -l < $G/quote-ms)" -ge 120 ] && [ "$(awk "\$1 < 2000" $G/quote-ms | wc -l)" = 0 ]'
+check "no alert reaches a task: no quote reply names recon, enumeration or an alert" '! cat $G/q-* | grep -qiE "recon|enum|alert"'
+
+# --- the end ---
+for t in $(sq "select group_concat(task, ' ') from task_registry where ended_at is null"); do $B task stop --task "$t" > /dev/null 2>&1; done
 rm -f $RS/agentbox-rootd.service.d/50-asks.conf $RS/agentboxd.service.d/50-asks.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl start ntfy.service
 check "the audit chain verifies" '$B audit verify'

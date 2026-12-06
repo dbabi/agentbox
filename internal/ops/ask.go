@@ -325,6 +325,127 @@ func CheckQuoteReply(b []byte, n int) ([]byte, error) {
 	return json.Marshal(r)
 }
 
+// SubmitCost is what a submit of op with args cost the task, in ask.quote's enums (§5.2 Quotes): the price an exact
+// quote of the op from the same state gives (D-G4), so a quote never shows more than a submit. reply is the gate's
+// JSON-RPC reply line to the submit. A result is run, or none for one that says alreadyAllowed. A denial that passes
+// the in-task check is ask_cli or ask_phone by its channel for NEEDS_SIGNATURE, with its reason; quarantine for
+// MEMORY_QUARANTINED, shared_scope unless the write was to an agent/ scope; and deny with its code for any other. Any
+// other reply is the BROKER_UNAVAILABLE the in-task check shows for it.
+func SubmitCost(op string, args, reply []byte) QuoteItem {
+	var r struct {
+		Result *struct {
+			Result struct {
+				AlreadyAllowed bool `json:"alreadyAllowed"`
+			} `json:"result"`
+		} `json:"result"`
+		Error *struct {
+			Code    int             `json:"code"`
+			Message string          `json:"message"`
+			Data    json.RawMessage `json:"data"`
+		} `json:"error"`
+	}
+	item := func(cost, reason string) QuoteItem { return QuoteItem{Cost: cost, Reason: reason, Exact: true} }
+	bad := item("deny", BrokerUnavailable.String())
+	switch {
+	case json.Unmarshal(reply, &r) != nil || (r.Result == nil) == (r.Error == nil):
+		return bad
+	case r.Result != nil && r.Result.Result.AlreadyAllowed:
+		return item("none", "already_allowed")
+	case r.Result != nil:
+		return item("run", "")
+	}
+	d, _, ok := CheckDenial(op, args, r.Error.Data)
+	if !ok || r.Error.Code != RPCDenial || r.Error.Message != d.Code {
+		return bad
+	}
+	switch d.Code {
+	case NeedsSignature.String():
+		if d.Channel == "cli_or_phone" {
+			return item("ask_phone", d.Reason)
+		}
+		return item("ask_cli", d.Reason)
+	case MemoryQuarantined.String():
+		var a struct {
+			Scope string `json:"scope"`
+		}
+		json.Unmarshal(args, &a)
+		if strings.HasPrefix(a.Scope, "agent/") {
+			return item("quarantine", "tainted") // an own-scope write is quarantined for its taint (§8)
+		}
+		return item("quarantine", "shared_scope")
+	}
+	return item("deny", d.Code)
+}
+
+// ShapeOf is the batch shape whose members names are, in order and count (§5.1): push+pr is repo.push then
+// gh.pr.create, push+reply repo.push then 1 to BatchMaxReplies gh.pr.comment. "" when they are no shape's.
+func ShapeOf(names []string) string {
+	for _, s := range []string{ShapePushPR, ShapePushReply} {
+		m, reps := Shapes[s].Members, 1
+		if s == ShapePushReply {
+			reps = BatchMaxReplies
+		}
+		if len(names) < 2 || len(names) > 1+reps || names[0] != m[0] {
+			continue
+		}
+		if !slices.ContainsFunc(names[1:], func(n string) bool { return n != m[1] }) {
+			return s
+		}
+	}
+	return ""
+}
+
+// CheckBatch is the batch check of one ask.batch request alone (§5.1, §5.2 Batches), its args {shape, ops} as
+// ValidateArgs decodes them. It returns "" or the ADMISSION_REJECTED what ask.batch answers. batch_shape: ops that
+// are not the shape's members in order and count (ShapeOf), members that name more than one remote, a pull request
+// whose head is not the pushed ref, or replies that name more than one PR. batch_text_cap: more than BatchMemberText
+// bytes of agent text (the free-text fields) in one member, or BatchText in the batch, in decoded UTF-8 bytes. A field
+// a member leaves out, as an ask.quote's partial args may, passes its rule.
+func CheckBatch(args map[string]any) string {
+	shape, _ := args["shape"].(string)
+	items, _ := args["ops"].([]any)
+	names, ms := make([]string, len(items)), make([]map[string]any, len(items))
+	for i, it := range items {
+		m, _ := it.(map[string]any)
+		names[i], _ = m["name"].(string)
+		ms[i], _ = m["args"].(map[string]any)
+	}
+	if shape == "" || ShapeOf(names) != shape {
+		return "batch_shape"
+	}
+	// values is each value of k the members of ms hold, as text: a json.Number is its digits
+	values := func(k string, ms []map[string]any) []string {
+		var vs []string
+		for _, m := range ms {
+			if v, ok := m[k]; ok {
+				vs = append(vs, fmt.Sprint(v))
+			}
+		}
+		return vs
+	}
+	one := func(vs []string) bool { return len(slices.Compact(slices.Clone(vs))) <= 1 }
+	ref, head := values("ref", ms[:1]), values("head", ms[1:])
+	if !one(values("remote", ms)) || !one(values("number", ms[1:])) || len(ref) == 1 && len(head) == 1 && ref[0] != head[0] {
+		return "batch_shape"
+	}
+	total := 0
+	for i, m := range ms {
+		o, _ := opDef(names[i])
+		n := 0
+		for _, k := range o.FreeText {
+			s, _ := m[k].(string)
+			n += len(s)
+		}
+		if total += n; n > BatchMemberText {
+			return "batch_text_cap"
+		}
+	}
+	if total > BatchText {
+		return "batch_text_cap"
+	}
+	return ""
+}
+
 // CheckStatusReply is the in-task check of an ask.status reply.
 func CheckStatusReply(b []byte) ([]byte, error) {
 	var r StatusReply
