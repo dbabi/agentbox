@@ -491,7 +491,7 @@ check "D-G5: 15 deny items in a trace raise no quote_enum" 'sleep 2; [ "$(alerts
 quote qe "$TE" "$(mix 0 1)" > $G/q-enum16
 check "  ... the 16th raises quote_enum{trace}: an ALERT record and an alert" '
   [ "$(alerts quote_enum trace "$(trace "$TE")")" = 1 ] && [ "$(said "the tasks of trace $(trace "$TE") (agent qe) quoted 17 items, 16 denied")" = 1 ] &&
-  [ "$(sq "select count(*) from alert_outbox where title=?" "agentbox: quote enumeration")" = 1 ]'
+  [ "$(sq "select count(*) from alert_outbox where title=? and msg like ?" "agentbox: quote enumeration" "%$(trace "$TE")%")" = 1 ]'
 for i in 1 2 3 4; do
   t=$(new qg)
   quote qg "$t" "$(mix 8 0)" "$(mix 8 0)" "$(mix 8 0)" "$(mix 8 0)" >> $G/q-agent
