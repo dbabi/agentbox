@@ -367,7 +367,7 @@ func TestRescanIsAudited(t *testing.T) {
 		}
 		b, _ := json.Marshal(r)
 		if rep := a.Handle("rootd", 0, 1, b); !rep.OK {
-			return &auditNACK{rep.Code, rep.Detail}
+			return &auditNACK{code: rep.Code, detail: rep.Detail, moved: rep.Moved}
 		}
 		return nil
 	}}

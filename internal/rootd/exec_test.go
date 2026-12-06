@@ -71,7 +71,7 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 	}, audit: func(r map[string]any) error {
 		b, _ := json.Marshal(r)
 		if rep := a.Handle("rootd", 0, 1, b); !rep.OK {
-			return &auditNACK{rep.Code, rep.Detail}
+			return &auditNACK{code: rep.Code, detail: rep.Detail, moved: rep.Moved}
 		}
 		return nil
 	}}
@@ -106,7 +106,7 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 	ack := s.audit
 	s.audit = func(r map[string]any) error {
 		if r["type"] == "RESULT" {
-			return &auditNACK{audit.CodeUnavailable, ""}
+			return &auditNACK{code: audit.CodeUnavailable, detail: ""}
 		}
 		return ack(r)
 	}

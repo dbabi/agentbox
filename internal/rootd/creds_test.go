@@ -110,7 +110,7 @@ func TestSecretSetIntentRefused(t *testing.T) {
 	s := &server{cfg: Config{CredStore: dir,
 		Encrypt: func(string, string) ([]byte, error) { enc++; return []byte("ENC"), nil },
 		Restart: func(string, bool) error { restarts++; return nil }},
-		audit: func(map[string]any) error { return &auditNACK{audit.CodeDiskFull, ""} }}
+		audit: func(map[string]any) error { return &auditNACK{code: audit.CodeDiskFull, detail: ""} }}
 	rep := s.secretSet(request{Op: "secret.set", Name: "github-token", Value: ptr("not-a-real-token")})
 	if _, err := os.Stat(filepath.Join(dir, "git", "github-token")); rep["ok"] != false || enc != 0 || restarts != 0 || !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("secret.set with its INTENT NACKed: %v, %d encryptions, %d restarts, stored %v", rep, enc, restarts, err)

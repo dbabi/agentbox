@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/git"
 	"agentbox/internal/ids"
 )
 
@@ -325,4 +326,165 @@ func TestOpResolve(t *testing.T) {
 	if rep := g.op("gh.pr.comment", args); rep["ok"] != true || rep["opId"] != id {
 		t.Errorf("the resubmission once resolved executed, its re-offer expired: %v", rep)
 	}
+}
+
+// nextOf is row id's next, "" for none.
+func (g *gitRig) nextOf(id string) string {
+	var n string
+	g.s.db.QueryRow(`SELECT coalesce(next, '') FROM pending WHERE id=?`, id).Scan(&n)
+	return n
+}
+
+// heldApproval is an ask of task for op name with args, approved, its runner held before the claim until release.
+func (g *gitRig) heldApproval(t *testing.T, task, name string, args map[string]any) (id string, release func()) {
+	t.Helper()
+	d := denialOf(t, name, args, g.opIn(task, name, args))
+	if d.Code != "NEEDS_SIGNATURE" {
+		t.Fatalf("%s: %s", name, d.JSON())
+	}
+	rel := g.hold(t)
+	ch := make(chan reply, 1)
+	g.mu.Lock()
+	g.waits[d.ID] = ch
+	g.mu.Unlock()
+	if rep := g.approveOnly(t, g.key, d.ID); rep["ok"] != true {
+		t.Fatalf("approve %s: %v", d.ID, rep)
+	}
+	return d.ID, func() {
+		rel()
+		select {
+		case <-ch:
+		case <-time.After(time.Minute):
+			t.Errorf("%s: its run never ended", d.ID)
+		}
+	}
+}
+
+// #351 TestRepend (F3.27): STALE{taint_moved}, from the re-check or auditd's NACK, ends an approved row refused
+// STALE:taint_moved and, in the same transaction, makes a kind free re-pend that next names, when the floor and rootd's
+// own Cedar pass (worst-case context) let the op ask. The re-pend keeps P's op, args, bound inputs and marker, agent,
+// task, chain, trace, match key and texts, with fresh nonce, expiry and audit head, and the epoch of every subject the
+// first P bound as it is now, plus the task's view. It skips every cap, uses no budget and sends an ask's ntfy alert;
+// approved, it runs. A custom forbid on the tainted op, a human-started P and a task that ended other than completed get
+// none, and next stays empty. Nothing runs twice.
+func TestRepend(t *testing.T) {
+	g := newGitRig(t)
+	task := g.taskOf(t, "admin:x", 1) // a budget of one ask: the re-pend needs none
+	args := map[string]any{"remote": "origin", "number": 7, "body": "re-pend me"}
+	id, release := g.heldApproval(t, task, "gh.pr.comment", args)
+	if err := g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "connect:example.com:443"}); err != nil {
+		t.Fatal(err)
+	}
+	before, alerts := g.counts(task), g.alertCount()
+	release()
+	next := g.nextOf(id)
+	if g.rowKind(id) != "ask refused STALE:taint_moved -" || g.rowKind(next) != "free pending  plain" || g.intents(id) != 0 || g.execs() != 0 {
+		t.Fatalf("a moved epoch at the re-check: row %q, next %q (%q), %d INTENTs, %d execs", g.rowKind(id), next, g.rowKind(next), g.intents(id), g.execs())
+	}
+	first, re := g.pOf(t, id), g.pOf(t, next)
+	if after := g.counts(task); after[0] != before[0] || after[1] != before[1]+1 || after[3] != before[3]+1 || g.alertCount() != alerts+1 {
+		t.Errorf("counters %v, then %v, alerts %d then %d: a re-pend counts in asks_created only, with one alert", before, after, alerts, g.alertCount())
+	}
+	if re.Name != first.Name || jsonOf(re.Args) != jsonOf(first.Args) || jsonOf(re.Bound) != jsonOf(first.Bound) || re.Bound["marker"] != id ||
+		re.Agent != first.Agent || re.Task != task || jsonOf(re.Chain) != jsonOf(first.Chain) || re.Trace != first.Trace || re.Nonce == first.Nonce ||
+		re.ExpiresAt < first.ExpiresAt || jsonOf(re.TaintEpochs) != `{"task:`+task+`":1}` || jsonOf(first.TaintEpochs) != `{"task:`+task+`":0}` {
+		t.Errorf("the re-pend's P %+v\nthe first P %+v", re, first)
+	}
+	var k1, k2, t1, t2, why string
+	g.s.db.QueryRow(`SELECT match_key, coalesce(plaintext, '') FROM pending WHERE id=?`, id).Scan(&k1, &t1)
+	g.s.db.QueryRow(`SELECT match_key, plaintext, coalesce(ask_reason, '') FROM pending WHERE id=?`, next).Scan(&k2, &t2, &why)
+	if k1 != k2 || t1 != "" || !strings.Contains(t2, "re-pend me") || why != "tainted" {
+		t.Errorf("match keys %s and %s, texts %q and %q, ask reason %q", k1, k2, t1, t2, why)
+	}
+	if !strings.Contains(g.alerts[len(g.alerts)-1], "gh.pr.comment by task "+task+" waits for a human: agentbox approve "+next) {
+		t.Errorf("the re-pend's alert: %q", g.alerts[len(g.alerts)-1])
+	}
+	// the resubmission is the open re-pend, with no new ask; approved, the re-pend runs once, under the first marker
+	if d := denialOf(t, "gh.pr.comment", args, g.opIn(task, "gh.pr.comment", args)); d.ID != next {
+		t.Errorf("the resubmission: %s, want %s", d.JSON(), next)
+	}
+	if ap := g.approve(t, next); ap["state"] != "executed" || g.execs() != 1 || g.calls[len(g.calls)-1]["bound"].(git.Bound).Marker != id {
+		t.Errorf("the approved re-pend: %v, %d execs", ap, g.execs())
+	}
+
+	// auditd's NACK: a subject P bound left the view, and moved; the re-pend binds the epoch the NACK names
+	t2id := g.startTaskID(t)
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, t2id)
+	ws := "workspace:claude#1"
+	if err := g.s.audit(map[string]any{"type": "WRITER_ADD", "holder": "task:" + t2id, "workspace": ws}); err != nil {
+		t.Fatal(err)
+	}
+	push := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
+	id, release = g.heldApproval(t, t2id, "repo.push", push)
+	for _, r := range []map[string]any{{"type": "WRITER_DEL", "holder": "task:" + t2id}, {"type": "TAINT", "subject": ws, "source": "connect:example.com:443"}} {
+		if err := g.s.audit(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release()
+	next = g.nextOf(id)
+	if g.rowKind(id) != "ask refused STALE:taint_moved -" || g.rowKind(next) != "free pending  plain" || g.execs() != 1 {
+		t.Fatalf("a NACKed INTENT: row %q, next %q", g.rowKind(id), g.rowKind(next))
+	}
+	if e := jsonOf(g.pOf(t, next).TaintEpochs); e != `{"task:`+t2id+`":0,"`+ws+`":1}` {
+		t.Errorf("the re-pend after the NACK binds %s", e)
+	}
+
+	// a custom forbid on the tainted push: Cedar denies the re-pend, so the row ends refused with next empty
+	g.s.policy.Store(mustLoad(t, testForbid))
+	t3 := g.taskOf(t, "admin:x", 3)
+	id, release = g.heldApproval(t, t3, "repo.push", push)
+	rows := g.counts(t3)[3]
+	g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + t3, "source": "connect:example.com:443"})
+	release()
+	if g.rowKind(id) != "ask refused STALE:taint_moved -" || g.nextOf(id) != "" || g.counts(t3)[3] != rows || g.execs() != 1 {
+		t.Errorf("a Cedar Deny: row %q, next %q, %d rows (was %d)", g.rowKind(id), g.nextOf(id), g.counts(t3)[3], rows)
+	}
+	g.s.policy.Store(mustLoad(t, ""))
+
+	// a task that ended other than completed keeps no ask, so no re-pend
+	t4 := g.taskOf(t, "admin:x", 3)
+	id, release = g.heldApproval(t, t4, "gh.pr.comment", map[string]any{"remote": "origin", "number": 8, "body": "b"})
+	ack := g.s.audit
+	g.s.audit = func(r map[string]any) error { // the task ends between the re-check and the INTENT, which auditd NACKs
+		if r["type"] == "INTENT" && r["opId"] == id {
+			g.s.db.Exec(`UPDATE task_registry SET ended_at=1, end_reason='failed' WHERE task=?`, t4)
+			return &auditNACK{code: audit.CodeStale, detail: "taint_moved"}
+		}
+		return ack(r)
+	}
+	rows = g.counts(t4)[3]
+	release()
+	g.s.audit = ack
+	if g.rowKind(id) != "ask refused STALE:taint_moved -" || g.nextOf(id) != "" || g.counts(t4)[3] != rows {
+		t.Errorf("an ended task: row %q, next %q", g.rowKind(id), g.nextOf(id))
+	}
+
+	// an op the floor and Cedar would run unsigned re-pends too, as an ask with no fine reason
+	rc := g.storeP(t, "repo.create", map[string]any{"name": "lib"}, map[string]any{"agent": "claude", "project": "lib"})
+	rel := g.hold(t)
+	if rep := g.approveOnly(t, g.key, rc); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + g.task, "source": "connect:example.com:443"})
+	rel()
+	g.wait()
+	next = g.nextOf(rc)
+	g.s.db.QueryRow(`SELECT coalesce(ask_reason, '') FROM pending WHERE id=?`, next).Scan(&why)
+	if g.rowKind(rc) != "ask refused STALE:taint_moved -" || g.rowKind(next) != "free pending  plain" || why != "" {
+		t.Errorf("a Run's re-pend: row %q, next %q, reason %q", g.rowKind(rc), g.rowKind(next), why)
+	}
+
+	// a human-started P: refused, never re-pended
+	hp, _ := g.addP(t, "human")
+	g.s.audit = func(r map[string]any) error {
+		if r["type"] == "INTENT" && r["opId"] == hp {
+			return &auditNACK{code: audit.CodeStale, detail: "taint_moved"}
+		}
+		return ack(r)
+	}
+	if ap := g.approve(t, hp); ap["state"] != "refused" || ap["reason"] != "STALE:taint_moved" || g.nextOf(hp) != "" {
+		t.Errorf("a human-started P: %v, next %q", ap, g.nextOf(hp))
+	}
+	g.s.audit = ack
 }

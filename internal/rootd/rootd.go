@@ -566,7 +566,7 @@ func auditSend(sock string, rec map[string]any) error {
 		return fmt.Errorf("no ACK: %v %s", err, bytes.TrimSpace(line))
 	}
 	if !rep.OK {
-		return &auditNACK{rep.Code, rep.Detail}
+		return &auditNACK{code: rep.Code, detail: rep.Detail, moved: rep.Moved}
 	}
 	return nil
 }

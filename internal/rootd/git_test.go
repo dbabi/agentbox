@@ -93,7 +93,7 @@ func newGitRig(t *testing.T) *gitRig {
 	g.s.audit = func(r map[string]any) error {
 		b, _ := json.Marshal(r)
 		if rep := g.a.Handle("rootd", 0, 1, b); !rep.OK {
-			return &auditNACK{rep.Code, rep.Detail}
+			return &auditNACK{code: rep.Code, detail: rep.Detail, moved: rep.Moved}
 		}
 		return nil
 	}
@@ -1365,7 +1365,7 @@ func TestGitIntentNotAcked(t *testing.T) {
 		mu.Unlock()
 		switch {
 		case r["type"] == "INTENT" && m == "nack":
-			return &auditNACK{audit.CodeDiskFull, ""}
+			return &auditNACK{code: audit.CodeDiskFull, detail: ""}
 		case r["type"] == "INTENT" && m == "gone":
 			return errors.New("dial unix /run/agentbox-audit/rootd.sock: connect: connection refused")
 		case r["type"] == "INTENT" && (m == "lost" || m == "lost, down"):
@@ -1449,7 +1449,7 @@ func TestKeysCanaryHitNotAcked(t *testing.T) {
 	ack := g.s.audit
 	g.s.audit = func(r map[string]any) error {
 		if r["type"] == "TAINT" && down.Load() {
-			return &auditNACK{audit.CodeUnavailable, "taint.db: disk I/O error"}
+			return &auditNACK{code: audit.CodeUnavailable, detail: "taint.db: disk I/O error"}
 		}
 		return ack(r)
 	}
