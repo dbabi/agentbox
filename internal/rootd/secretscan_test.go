@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -122,11 +123,24 @@ func (l *lookups) Lookup(a string) (Account, error) {
 	return l.Accounts.Lookup(a)
 }
 
+// grantServer is a server on r's rootd.db and tasks with the egress lists in dir, whose audit.head names a fixed head:
+// the one audit query a human-started P makes (#347).
+func grantServer(t *testing.T, r *rig, dir string) *server {
+	s := &server{db: r.db, tasks: r.t, cfg: Config{EgressDir: dir, Version: "0.6.0", UpdatePolicy: filepath.Join(dir, "update-policy")},
+		svc: &resolve.Service{DB: r.db, Dir: dir}, audit: r.t.audit, auditQ: func(q map[string]any) (map[string]any, error) {
+			if q["type"] != "audit.head" {
+				return nil, errors.New("no auditd")
+			}
+			return map[string]any{"ok": true, "head": map[string]any{"segment": 1, "seq": 1, "hash": strings.Repeat("0", 64)}}, nil
+		}}
+	s.policy.Store(mustLoad(t, ""))
+	return s
+}
+
 // #222: an egress grant that would let a task use a workspace credential against the new host is refused, with nothing
-// sent to auditd and the lists and acks as they were, until --ack-secrets gives the count; the acked grant drops the
-// matching acks. A failed scan refuses any grant. #273: so do a negative count, a grant with no agent list and one
-// whose agent lookup fails; a grant auditd refuses keeps the acks, and one whose acks can't be dropped after the
-// INTENT changes no list and says so in a failed RESULT.
+// sent to auditd, no P and the lists and acks as they were, until --ack-secrets gives the count. Then it is the P an
+// approver signs (#359), which drops no ack either: its effect does (TestEgressAllowedUntilRemoval). A failed scan
+// refuses any grant. #273: so do a negative count, a grant with no agent list and one whose agent lookup fails.
 func TestEgressGrantRefused(t *testing.T) {
 	r := newRig(t)
 	if _, err := accounts.Add(r.db, "claude", 0, time.Now()); err != nil {
@@ -141,7 +155,7 @@ func TestEgressGrantRefused(t *testing.T) {
 	}
 	dir := r.t.cfg.EgressDir
 	os.MkdirAll(dir, 0o700)
-	s := &server{db: r.db, tasks: r.t, cfg: Config{EgressDir: dir}, svc: &resolve.Service{DB: r.db, Dir: dir}, audit: r.t.audit}
+	s := grantServer(t, r, dir)
 	start := func() reply {
 		req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
 		return r.t.start(ids.New(ids.Task), "claude", "admin:"+req)
@@ -151,34 +165,30 @@ func TestEgressGrantRefused(t *testing.T) {
 		return err == nil && l.AllowedAny("proxy", resolve.Entry{Host: host, Port: 443})
 	}
 	grant := func(host string, ack int) reply {
-		return s.admin(request{Op: "egress.allow", Svc: "proxy", Entry: host + ":443", AckSecrets: ack}, peer{})
+		return s.admin(request{Op: "egress.allow", Host: host, Port: 443, AckSecrets: ack}, peer{})
 	}
+	asks := func() (n int) { r.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&n); return n }
 	r.reset()
 	for ack, want := range map[int]string{0: SecretsInWorkspace, 2: SecretsAckMismatch, -1: SecretsAckMismatch} {
 		rep := grant("api.github.com", ack)
-		if rep["ok"] != false || rep["reason"] != want || listed("api.github.com") || len(r.recs()) != 0 {
+		if rep["ok"] != false || rep["reason"] != want || listed("api.github.com") || len(r.recs()) != 0 || asks() != 0 {
 			t.Fatalf("--ack-secrets %d: %v, listed %v, records %v", ack, rep, listed("api.github.com"), r.recs())
 		}
 		if ack == 0 && !strings.Contains(rep["error"].(string), "a github-pat in claude's workspace (notes/token.txt:3)") {
 			t.Fatalf("the refusal does not name the token: %v", rep)
 		}
 	}
-	r.auditUp = false
-	if rep := grant("api.github.com", 1); rep["ok"] != false || !strings.Contains(rep["error"].(string), "nothing changed") || listed("api.github.com") {
-		t.Fatalf("auditd down: %v, listed %v", rep, listed("api.github.com"))
-	}
-	r.auditUp = true
 	if rep := start(); rep["ok"] != true {
 		t.Fatalf("a refused grant dropped the ack: %v", rep)
 	}
 	r.reset()
 	rep := grant("api.github.com", 1)
-	if rep["changed"] != true || !listed("api.github.com") || !strings.Contains(rep["warning"].(string), "Tasks running now can use it") ||
-		!slices.Equal(r.types(), []string{"INTENT", "RESULT"}) {
+	if w, _ := rep["warning"].(string); rep["ok"] != true || !ids.Is(ids.Pending, fmt.Sprint(rep["pending"])) || listed("api.github.com") ||
+		!strings.Contains(w, "a github-pat in claude's workspace (notes/token.txt:3)") || !strings.Contains(w, "Once the grant runs") || len(r.recs()) != 0 {
 		t.Fatalf("--ack-secrets 1: %v, records %v", rep, r.recs())
 	}
-	if rep := start(); rep["reason"] != SecretsInWorkspace {
-		t.Fatalf("a task after the acked grant, on the ack from before it: %v", rep)
+	if rep := start(); rep["ok"] != true {
+		t.Fatalf("a task after the P, which runs nothing until an approver signs it: %v", rep)
 	}
 	scanErr = errors.New("boom")
 	r.reset()
@@ -195,12 +205,6 @@ func TestEgressGrantRefused(t *testing.T) {
 	}
 	if err := r.t.dropAcks([]string{"claude"}, "pypi.org"); err == nil {
 		t.Fatal("dropAcks went on past a failed lookup")
-	}
-	acc.n, acc.fail = 0, 2 // the grant's scan looks claude up; dropAcks, after the INTENT, can't
-	rep = grant("pypi.org", 0)
-	if msg, _ := rep["error"].(string); rep["ok"] != false || !strings.Contains(msg, "the list did not change") || !strings.Contains(msg, "may be dropped") ||
-		listed("pypi.org") || !slices.Equal(r.types(), []string{"INTENT", "RESULT"}) || r.recs()[1]["status"] != "failed" {
-		t.Fatalf("a grant whose acks can't be dropped: %v, records %v", rep, r.recs())
 	}
 	r.t.cfg.Accounts = acc.Accounts
 	r.reset()
@@ -253,15 +257,15 @@ func TestSecretScanCanaries(t *testing.T) {
 	os.WriteFile(filepath.Join(ws, "env.txt"), []byte("ANTHROPIC_API_KEY="+c+"\nGITHUB_TOKEN="+c+"\n"), 0o644) // the task's env
 	dir := r.t.cfg.EgressDir
 	os.MkdirAll(dir, 0o700)
-	s := &server{db: r.db, tasks: r.t, cfg: Config{EgressDir: dir}, svc: &resolve.Service{DB: r.db, Dir: dir}, audit: r.t.audit}
+	s := grantServer(t, r, dir)
 	grant := func() reply {
-		return s.admin(request{Op: "egress.allow", Svc: "proxy", Entry: "console.anthropic.com:443"}, peer{})
+		return s.admin(request{Op: "egress.allow", Host: "console.anthropic.com", Port: 443}, peer{})
 	}
 	counted := func(rep reply) bool {
 		m, _ := rep["canaries"].(map[string]int)
 		return maps.Equal(m, map[string]int{"claude": 2})
 	}
-	if rep := grant(); rep["changed"] != true || rep["secrets"] != nil || !counted(rep) || !slices.Equal(given, []string{sha(c)}) {
+	if rep := grant(); rep["ok"] != true || rep["pending"] == nil || rep["secrets"] != nil || !counted(rep) || !slices.Equal(given, []string{sha(c)}) {
 		t.Fatalf("a grant with the ended task's canary in the workspace: %v, canaries given %v", rep, given)
 	}
 	if rep := start(); rep["ok"] != true || !slices.Equal(given, []string{sha(c)}) {
@@ -465,7 +469,7 @@ func TestGrantNamesUnsavedHits(t *testing.T) {
 			}
 		}
 		r.reset()
-		rep := s.admin(request{Op: "egress.allow", Svc: "proxy", Entry: "api.github.com:443"}, peer{})
+		rep := s.admin(request{Op: "egress.allow", Host: "api.github.com", Port: 443}, peer{})
 		found, _ := rep["secrets"].([]map[string]any)
 		if rep["reason"] != SecretScanFailed || len(found) != 1 || found[0]["type"] != "github-pat" || found[0]["path"] != gh.Path || len(r.recs()) != 0 {
 			t.Fatalf("%s: the grant's refusal: %v, records %v", broke[len(broke)-1], rep, r.recs())

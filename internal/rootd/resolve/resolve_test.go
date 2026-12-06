@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"agentbox/internal/fw"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/nl"
 
 	_ "modernc.org/sqlite"
@@ -218,17 +219,17 @@ func TestEditListParsedRows(t *testing.T) {
 		svc string
 		e   Entry
 	}{{"keys", Entry{"api.example.com", 443}}, {"git", Entry{"a.example.com", 443}}, {"proxy", Entry{"github.com", 443}}} {
-		if ch, err := EditList(dir, c.svc, c.e, true); err != nil || ch {
+		if ch, err := EditList(dir, c.svc, "", c.e, true); err != nil || ch {
 			t.Errorf("allow %s %s: listed already, got changed=%v %v", c.svc, c.e, ch, err)
 		}
-		if ch, err := EditList(dir, c.svc, c.e, false); err != nil || !ch || allowed(c.svc, c.e) {
+		if ch, err := EditList(dir, c.svc, "", c.e, false); err != nil || !ch || allowed(c.svc, c.e) {
 			t.Errorf("remove %s %s: changed=%v %v, still allowed: %v", c.svc, c.e, ch, err, allowed(c.svc, c.e))
 		}
 	}
 	if !allowed("keys", Entry{"a.example.com", 443}) {
 		t.Error("removing git's a.example.com:443 took keys' row too")
 	}
-	if ch, err := EditList(dir, "keys", Entry{"B.Example.com", 443}, true); err != nil || !ch {
+	if ch, err := EditList(dir, "keys", "", Entry{"B.Example.com", 443}, true); err != nil || !ch {
 		t.Fatalf("allow B.Example.com: %v %v", ch, err)
 	}
 	if b, _ := os.ReadFile(svcList); string(b) != "# managed by agentbox egress allow/remove (rootd)\nkeys a.example.com:443\nkeys b.example.com:443\n" {
@@ -236,7 +237,7 @@ func TestEditListParsedRows(t *testing.T) {
 	}
 	// a row whose entry does not parse fails the edit, and the file stays as it was
 	os.WriteFile(common, []byte("example.com:080\n"), 0o644)
-	if _, err := EditList(dir, "proxy", Entry{"b.example.com", 443}, true); err == nil {
+	if _, err := EditList(dir, "proxy", "", Entry{"b.example.com", 443}, true); err == nil {
 		t.Error("an edit of a list with a bad row went through")
 	}
 	if b, _ := os.ReadFile(common); string(b) != "example.com:080\n" {
@@ -270,9 +271,56 @@ func TestProxyLists(t *testing.T) {
 		t.Error("keys' service.list lost its vendor upstream")
 	}
 	for _, h := range VendorHosts {
-		if _, err := EditList(dir, "proxy", Entry{h, 443}, true); err == nil {
-			t.Errorf("egress allow --svc proxy %s:443 went through", h)
+		for _, agent := range []string{"", "ga"} {
+			if _, err := EditList(dir, "proxy", agent, Entry{h, 443}, true); err == nil {
+				t.Errorf("an add of %s:443 to agent %q's proxy list went through", h, agent)
+			}
 		}
+	}
+}
+
+// #359: an edit names its list: keys' or git's rows of service.list, or for the proxy common.list (no agent) or an
+// agent's own list, and no other, so no edit writes another file of the dir: an agent named keys or git has its own
+// list, never service.list. A deputy host goes on an agent's own list, never common.list, and an agent's list leaves
+// the other lists as they were.
+func TestEditListLists(t *testing.T) {
+	dir := t.TempDir()
+	for _, bad := range [][2]string{{"keys", "ga"}, {"git", "ga"}, {"proxy", "service"}, {"proxy", "common"}, {"proxy", "app-x"}, {"proxy", "../ga"},
+		{"proxy", "ga.list"}, {"proxy", "Ga"}, {"proxy", "a/b"}, {"proxy", "1a"}, {"", ""}, {"common", ""}, {"ntfy", ""}} {
+		if _, err := EditList(dir, bad[0], bad[1], Entry{"x.example.com", 443}, true); err == nil {
+			t.Errorf("an edit of service %q, agent %q went through", bad[0], bad[1])
+		}
+	}
+	if fs, _ := os.ReadDir(dir); len(fs) != 0 {
+		t.Fatalf("refused edits wrote %v", fs)
+	}
+	for _, h := range ops.DeputyHosts {
+		if _, err := EditList(dir, "proxy", "", Entry{h, 443}, true); err == nil {
+			t.Errorf("%s:443 went on common.list", h)
+		}
+		if ch, err := EditList(dir, "proxy", "ga", Entry{h, 443}, true); err != nil || !ch {
+			t.Errorf("%s:443 on ga.list: %v %v", h, ch, err)
+		}
+	}
+	for _, a := range []string{"ga", "git", "keys"} {
+		if ch, err := EditList(dir, "proxy", a, Entry{"Registry.NPMjs.org", 443}, true); err != nil || !ch {
+			t.Fatalf("registry.npmjs.org on %s.list: %v %v", a, ch, err)
+		}
+	}
+	l, err := LoadLists(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	npm := Entry{"registry.npmjs.org", 443}
+	if len(l.Common) != 0 || len(l.Service) != 0 || len(l.Agent) != 3 || len(l.Agent["ga"]) != 3 || !l.Allowed("proxy", "git", npm) ||
+		!l.Allowed("proxy", "ga", npm) || l.Allowed("proxy", "gb", npm) || l.Allowed("git", "", npm) {
+		t.Fatalf("lists %+v", l)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "ga.list")); string(b) != "# managed by agentbox egress allow/remove (rootd)\nproxy.golang.org:443\nsum.golang.org:443\nregistry.npmjs.org:443\n" {
+		t.Errorf("ga.list:\n%s", b)
+	}
+	if ch, err := EditList(dir, "proxy", "ga", Entry{"proxy.golang.org", 443}, false); err != nil || !ch {
+		t.Fatalf("a removal from ga.list: %v %v", ch, err)
 	}
 }
 
@@ -282,7 +330,7 @@ func TestEditListConcurrent(t *testing.T) {
 	const n = 16
 	host := func(s string, i int) Entry { return Entry{fmt.Sprintf("%s%d.example.com", s, i), 443} }
 	for i := range n {
-		if _, err := EditList(dir, "keys", host("old", i), true); err != nil {
+		if _, err := EditList(dir, "keys", "", host("old", i), true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -293,7 +341,7 @@ func TestEditListConcurrent(t *testing.T) {
 			add bool
 		}{{"old", false}, {"new", true}} {
 			wg.Go(func() {
-				if ch, err := EditList(dir, "keys", host(c.s, i), c.add); err != nil || !ch {
+				if ch, err := EditList(dir, "keys", "", host(c.s, i), c.add); err != nil || !ch {
 					t.Errorf("%s%d: %v %v", c.s, i, ch, err)
 				}
 			})
@@ -561,7 +609,7 @@ func TestResolveAndRefill(t *testing.T) {
 		t.Fatalf("unlisted: %s", r)
 	}
 	for _, h := range []string{"api.example.com", "own.example.com", "priv.example.com", "nx.example.com", "nsp.example.com", "ra.example.com", "dad.example.com"} {
-		if _, err := EditList(dir, "keys", Entry{h, 443}, true); err != nil {
+		if _, err := EditList(dir, "keys", "", Entry{h, 443}, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -582,7 +630,7 @@ func TestResolveAndRefill(t *testing.T) {
 	if r, a := resolve("keys", "dad.example.com"); r != "ok" || len(a) != 2 {
 		t.Fatalf("dad.example.com once the box no longer holds the address: %s %v", r, a)
 	}
-	EditList(dir, "keys", Entry{"dad.example.com", 443}, false)
+	EditList(dir, "keys", "", Entry{"dad.example.com", 443}, false)
 	ownFn := s.Own
 	s.Own = func() ([]netip.Prefix, error) { return nil, errors.New("netlink: injected failure") }
 	if r, _ := resolve("keys", "api.example.com"); r != Unavailable {
@@ -590,13 +638,13 @@ func TestResolveAndRefill(t *testing.T) {
 	}
 	s.Own = ownFn
 	// on an IPv4-only LAN the AAAA answers are unusable, not a reason to refuse the name; they reach no set
-	EditList(dir, "keys", Entry{"v4only.example.com", 443}, true)
+	EditList(dir, "keys", "", Entry{"v4only.example.com", 443}, true)
 	noV6 = true
 	if r, a := resolve("keys", "v4only.example.com"); r != "ok" || !slices.Equal(a, []netip.Addr{pub4}) {
 		t.Fatalf("v4-only box: %s %v", r, a)
 	}
 	noV6 = false
-	EditList(dir, "keys", Entry{"v4only.example.com", 443}, false)
+	EditList(dir, "keys", "", Entry{"v4only.example.com", 443}, false)
 	if r, _ := resolve("git", "api.example.com"); r != NotAllowlisted {
 		t.Fatal("git used keys' list")
 	}
@@ -633,7 +681,7 @@ func TestResolveAndRefill(t *testing.T) {
 	if db.QueryRow(`SELECT count(*) FROM set_elements WHERE set_name = 'port_allow'`).Scan(&n); n != 1 {
 		t.Fatal("the refill dropped fw's port_allow row")
 	}
-	if _, err := EditList(dir, "keys", Entry{"api.example.com", 443}, false); err != nil {
+	if _, err := EditList(dir, "keys", "", Entry{"api.example.com", 443}, false); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := s.Refill(); err != nil || res.Revoked != 2 || res.Flows != 2 || !slices.Contains(cut, "93.184.215.14") {
@@ -644,7 +692,7 @@ func TestResolveAndRefill(t *testing.T) {
 	}
 
 	// a deputy host never lands in common.list, and a hand-edited one makes the whole load fail
-	if _, err := EditList(dir, "proxy", Entry{"proxy.golang.org", 443}, true); err == nil {
+	if _, err := EditList(dir, "proxy", "", Entry{"proxy.golang.org", 443}, true); err == nil {
 		t.Fatal("deputy host in common.list")
 	}
 	os.WriteFile(filepath.Join(dir, "common.list"), []byte("sum.golang.org:443\n"), 0o644)
@@ -703,7 +751,7 @@ func TestResolveOwnNetworks(t *testing.T) {
 		},
 		Deny: func(svc, entry, reason, detail string) { denied = append(denied, entry+" "+reason+" "+detail) }}
 	resolve := func(host string) string {
-		EditList(dir, "keys", Entry{host, 443}, true)
+		EditList(dir, "keys", "", Entry{host, 443}, true)
 		_, _, err := s.Resolve(context.Background(), "keys", "", Entry{host, 443})
 		if r, ok := err.(*Refused); ok {
 			return r.Reason + " " + r.Detail
@@ -835,13 +883,13 @@ func TestRevocationRetriedAndSlack(t *testing.T) {
 		}}
 	rows := func(q string) (n int) { db.QueryRow(q).Scan(&n); return }
 	for _, h := range []string{"a.example.com", "b.example.com"} {
-		EditList(dir, "keys", Entry{h, 443}, true)
+		EditList(dir, "keys", "", Entry{h, 443}, true)
 		if _, _, err := s.Resolve(context.Background(), "keys", "", Entry{h, 443}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	EditList(dir, "keys", Entry{"a.example.com", 443}, false)
-	EditList(dir, "keys", Entry{"b.example.com", 443}, false)
+	EditList(dir, "keys", "", Entry{"a.example.com", 443}, false)
+	EditList(dir, "keys", "", Entry{"b.example.com", 443}, false)
 	nft.fail = true
 	if _, err := s.Refill(); err == nil {
 		t.Fatal("nft failure not reported")
@@ -857,8 +905,8 @@ func TestRevocationRetriedAndSlack(t *testing.T) {
 		t.Fatalf("retry: %+v %v cut=%v", res, err, cut) // both cut on the retry, a2 also on the failed run (it went on)
 	}
 
-	EditList(dir, "keys", Entry{"a.example.com", 443}, true)
-	EditList(dir, "keys", Entry{"b.example.com", 443}, true)
+	EditList(dir, "keys", "", Entry{"a.example.com", 443}, true)
+	EditList(dir, "keys", "", Entry{"b.example.com", 443}, true)
 	s.Resolve(context.Background(), "keys", "", Entry{"a.example.com", 443})
 	fwcheck := func() []string {
 		rs, err := fw.ReadRows(db)
@@ -909,17 +957,17 @@ func TestRevocationCutsOnlyItsService(t *testing.T) {
 			return 1, nil
 		}}
 	for _, x := range [][2]string{{"keys", "a.example.com"}, {"keys", "b.example.com"}, {"git", "g.example.com"}} {
-		EditList(dir, x[0], Entry{x[1], 443}, true)
+		EditList(dir, x[0], "", Entry{x[1], 443}, true)
 		if _, _, err := s.Resolve(context.Background(), x[0], "", Entry{x[1], 443}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	el := cdn.String() + " . 443"
-	EditList(dir, "keys", Entry{"a.example.com", 443}, false)
+	EditList(dir, "keys", "", Entry{"a.example.com", 443}, false)
 	if res, err := s.Refill(); err != nil || res.Revoked != 0 || len(cuts) != 0 || !nft.sets["keys_dst4"][el] {
 		t.Fatalf("one of keys' two entries removed: %+v %v cuts=%v", res, err, cuts)
 	}
-	EditList(dir, "keys", Entry{"b.example.com", 443}, false)
+	EditList(dir, "keys", "", Entry{"b.example.com", 443}, false)
 	keys := cut{cdn.String(), 443, fw.DstMark("keys_dst4")}
 	if res, err := s.Refill(); err != nil || res.Revoked != 1 || !slices.Equal(cuts, []cut{keys}) {
 		t.Fatalf("keys' last entry removed: %+v %v cuts=%v, want %v", res, err, cuts, keys)
@@ -927,7 +975,7 @@ func TestRevocationCutsOnlyItsService(t *testing.T) {
 	if nft.sets["keys_dst4"][el] || !nft.sets["git_dst4"][el] {
 		t.Fatalf("after keys' removal: %v", nft.sets)
 	}
-	EditList(dir, "git", Entry{"g.example.com", 443}, false)
+	EditList(dir, "git", "", Entry{"g.example.com", 443}, false)
 	git := cut{cdn.String(), 443, fw.DstMark("git_dst4")}
 	if res, err := s.Refill(); err != nil || res.Revoked != 1 || !slices.Equal(cuts, []cut{keys, git}) || keys.mark == git.mark || git.mark == 0 {
 		t.Fatalf("git's entry removed: %+v %v cuts=%v, want %v then %v", res, err, cuts, keys, git)
@@ -955,7 +1003,7 @@ func TestRebaseOnClockStep(t *testing.T) {
 		Timeout: 10 * time.Minute, Nft: nft, Resolver: fakeDNS{"a.example.com": {netip.MustParseAddr("93.184.215.14")},
 			"ipv4only.arpa": wka}, Route: func(netip.Addr) string { return "" }, Own: noOwn,
 		Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil }}
-	EditList(dir, "keys", Entry{"a.example.com", 443}, true)
+	EditList(dir, "keys", "", Entry{"a.example.com", 443}, true)
 	if _, _, err := s.Resolve(context.Background(), "keys", "", Entry{"a.example.com", 443}); err != nil {
 		t.Fatal(err)
 	}

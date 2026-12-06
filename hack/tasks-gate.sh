@@ -61,13 +61,11 @@
 #            and repairs, and with the file and its snapshot gone the next task starts (#205);
 #          - a new agent's workspace is scanned for credentials (gitleaks rules) in a unit with only loopback; a
 #            GitHub token planted before its first task blocks it, naming the file and type; --ack-secrets 1 lets it
-#            start; an egress grant for github.com is refused, naming the token type, and keeps that ack; with
-#            --ack-secrets 1 it applies and drops that ack, so the next task is refused (#222); acked again, the next
-#            task starts, and a different token written at that file and line blocks the task after a pypi.org grant
-#            scans again; a token only in a file name blocks the next task, shown as (a name holding a github-pat),
-#            in no reply, journal or rootd.db (#224); once removed, the next task starts (#104);
-#            an egress grant whose scan fails (a dir chain past 256 levels) is refused (#222) and leaves the next task
-#            to scan again, and that failure blocks it; with the chain gone the next task starts (#208);
+#            start; acked again, the next task starts, and a different token written at that file and line blocks the
+#            task after a pypi.org grant scans again (a grant waits for an approver's signature, which this gate
+#            denies); a token only in a file name blocks the next task, shown as (a name holding a github-pat), in no
+#            reply, journal or rootd.db (#224); once removed, the next task starts (#104). The grants' own scan checks
+#            (#208, #222) are hack/egress-gate.sh's, on the signed grant (#359);
 #          - with two agents, each holding an equal part of 75% of RAM, a task unit has memory.oom.group 1; a task that
 #            fills its tmpfs HOME past its agent's part ends failed, killed whole by the kernel at its agent's slice
 #            limit, in no global OOM; its tmpfs is freed, and the other agent's task runs on and completes (#218).
@@ -687,20 +685,6 @@ check "  ... --ack-secrets 2 (not the count) is refused; --ack-secrets 1 lets th
   [ $r = 1 ] && grep -q secrets_ack_mismatch /tmp/tg-sec2 &&
   t=$(newt --agent gs --cli sh --deadline 2m --ack-secrets 1 < /tmp/tg-p) &&
   wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -e $W2/gs.ran ]'
-EL=/var/lib/agentbox/control/egress/common.list
-check "  ... an egress grant for github.com:443 is refused, naming the token type, agent and file, and the list is unchanged (#222); one for pypi.org:443 names none" '
-  $B egress allow --svc proxy --entry github.com:443 > /tmp/tg-eg; r=$?; cat /tmp/tg-eg; [ $r = 1 ] && ! grep -qx "github.com:443" $EL &&
-  grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-eg && grep -qF "a github-pat in gs'"'"'s workspace (notes/creds.txt:2)" /tmp/tg-eg && ! grep -qF "$GHT" /tmp/tg-eg || exit 1
-  $B egress allow --svc proxy --entry pypi.org:443 > /tmp/tg-eg2; $B egress remove --svc proxy --entry pypi.org:443 >/dev/null; cat /tmp/tg-eg2;
-  grep -q "\"ok\":true" /tmp/tg-eg2 && ! grep -q github-pat /tmp/tg-eg2'
-check "  ... #222: the refused grant kept the ack: the next task with no new --ack-secrets starts" 'rm -f $W2/gs.ran && t=$(newg < /tmp/tg-p) &&
-  wait_end $t 60 && [ -e $W2/gs.ran ]'
-check "  ... #222: with --ack-secrets 1 the github.com grant applies, and says running tasks can use the token" '
-  $B egress allow --svc proxy --entry github.com:443 --ack-secrets 1 > /tmp/tg-eg4; r=$?; cat /tmp/tg-eg4; grep -qx "github.com:443" $EL; l=$?
-  $B egress remove --svc proxy --entry github.com:443 >/dev/null; [ $r = 0 ] && [ $l = 0 ] && grep -qF "Tasks running now can use it" /tmp/tg-eg4'
-check "  ... #222: the github.com grant dropped the ack from before it: the next task with no new --ack-secrets is refused" '
-  nofence /tmp/tg-p /tmp/tg-sec3 $B task new --agent gs --cli sh --deadline 2m; r=$?; cat /tmp/tg-sec3;
-  [ $r = 1 ] && grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-sec3 && grep -qF "notes/creds.txt:2 (github-pat)" /tmp/tg-sec3'
 # #224: an ack covers the token it was given for, not its file and line; a second token, made here too
 GHT2=ghp_$(head -c 600 /dev/urandom | tr -dc A-Za-z0-9 | head -c 36)
 check "#224: acked again with --ack-secrets 1, the next task starts and completes" 'rm -f $W2/gs.ran &&
@@ -708,7 +692,8 @@ check "#224: acked again with --ack-secrets 1, the next task starts and complete
   wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -e $W2/gs.ran ]'
 runuser -u ag-gs -- sh -c "printf 'x\nGH_TOKEN=%s\n' $GHT2 > $W2/notes/creds.txt"
 check "  ... a different token at that file and line: once a pypi.org grant scans again, the next task is refused, naming the file, never the token" 'rm -f $W2/gs.ran &&
-  $B egress allow --svc proxy --entry pypi.org:443 > /tmp/tg-eg5; r=$?; $B egress remove --svc proxy --entry pypi.org:443 >/dev/null; cat /tmp/tg-eg5; [ $r = 0 ] &&
+  $B egress allow pypi.org:443 > /tmp/tg-eg5; r=$?; cat /tmp/tg-eg5; P=$(sed -n "s/.*\"pending\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p" /tmp/tg-eg5)
+  { [ -z "$P" ] || $B pending deny --id $P >/dev/null || :; } && [ $r = 0 ] &&
   { nofence /tmp/tg-p /tmp/tg-sec4 $B task new --agent gs --cli sh --deadline 2m; r=$?; cat /tmp/tg-sec4; [ $r = 1 ]; } && [ ! -e $W2/gs.ran ] &&
   grep -q "\"reason\":\"secrets_in_workspace\"" /tmp/tg-sec4 && grep -qF "notes/creds.txt:2 (github-pat)" /tmp/tg-sec4 && ! grep -qF "$GHT2" /tmp/tg-sec4'
 rm $W2/notes/creds.txt && runuser -u ag-gs -- touch "$W2/notes/$GHT2.txt"
@@ -721,15 +706,6 @@ check "  ... once the token is removed, the next task scans clean and starts" 'r
 check "  ... the scanner had no network: each scan saw only lo; run on the host instead it sees the NIC, which rootd would refuse (the control)" '
   scans "[a-z]*" | tee /tmp/tg-scans | tail -3; [ "$(wc -l < /tmp/tg-scans)" -ge 5 ] && ! grep -v "netdevs \[lo\]$" /tmp/tg-scans &&
   $B secretscan --dir $W2 | grep -q "\"netdevs\":\[\"lo\",\""'
-# #208: a scan that fails at a grant must not leave the last task's pass standing; a dir chain past the walk's 256
-# levels fails the scan
-check "#208 an egress grant whose scan fails is refused (#222) and leaves the next task to scan again, and that scan's failure blocks it" '
-  runuser -u ag-gs -- mkdir -p $W2/$(printf "d/%.0s" $(seq 260)) && rm -f $W2/gs.ran || exit 1
-  $B egress allow --svc proxy --entry pypi.org:443 > /tmp/tg-eg3; r=$?; cat /tmp/tg-eg3
-  [ $r = 1 ] && grep -q "secretScanFailed.*\"gs\"" /tmp/tg-eg3 && ! grep -qx "pypi.org:443" $EL || exit 1
-  nofence /tmp/tg-p /tmp/tg-sec3 $B task new --agent gs --cli sh --deadline 2m; r=$?; cat /tmp/tg-sec3
-  [ $r = 1 ] && grep -q "\"reason\":\"secret_scan_failed\"" /tmp/tg-sec3 && [ ! -e $W2/gs.ran ]'
-check "  ... with the chain gone, the next task scans clean and starts" 'rm -rf $W2/d && t=$(newg < /tmp/tg-p) && wait_end $t 60 && [ -e $W2/gs.ran ]'
 
 # --- #218: memory. gt and gs each hold an equal part of 75% of RAM; a task past its agent's part is killed whole ---
 SL=/sys/fs/cgroup/user.slice/user-$U.slice U2=$(id -u ag-gs)

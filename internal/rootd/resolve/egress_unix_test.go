@@ -14,7 +14,7 @@ import (
 func TestEgressModeUnderRootdUmask(t *testing.T) {
 	defer syscall.Umask(syscall.Umask(0o077))
 	dir := filepath.Join(t.TempDir(), "egress")
-	if _, err := EditList(dir, "proxy", Entry{"pypi.org", 443}, true); err != nil {
+	if _, err := EditList(dir, "proxy", "", Entry{"pypi.org", 443}, true); err != nil {
 		t.Fatal(err)
 	}
 	check := func() {
@@ -28,7 +28,7 @@ func TestEgressModeUnderRootdUmask(t *testing.T) {
 	}
 	check()
 	os.Chmod(dir, 0o700)
-	if _, err := EditList(dir, "proxy", Entry{"registry.npmjs.org", 443}, true); err != nil {
+	if _, err := EditList(dir, "proxy", "", Entry{"registry.npmjs.org", 443}, true); err != nil {
 		t.Fatal(err)
 	}
 	check()

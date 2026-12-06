@@ -355,7 +355,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Some remedies name `agentbox task show`, which comes later in milestone 6.
   Until then, `agentbox task list` shows how each task ended, and `agentbox pending get --id <id>` shows an operation's state and the code it ended with.
   [Git and GitHub](Git-and-GitHub.md#approve-or-deny) says what happens to an operation that ends `indeterminate`, and how `agentbox op resolve` settles it.
-  The remedy for a deputy host, `agentbox egress allow`, refuses one today. [The Go module cache](#the-go-module-cache) says how to allow `proxy.golang.org` for one agent.
+  The remedy for a deputy host is `agentbox egress allow --agent <name>`, which only a human runs. [The Go module cache](#the-go-module-cache) says how to allow `proxy.golang.org` for one agent.
 
 ### Nothing carries over to the next task
 
@@ -397,7 +397,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 - The proxy does not strip credentials that a task sends itself.
   So a token left in a workspace file works against any host the egress list allows.
-- rootd scans the workspace for live credentials before an agent's first task, before the first task after an `agentbox task undo`, and at each `agentbox egress allow --svc proxy`.
+- rootd scans the workspace for live credentials before an agent's first task, before the first task after an `agentbox task undo`, at each `agentbox egress allow` of a proxy host, and again before a signed proxy grant runs.
   The rules are a pinned subset of gitleaks' rules: GitHub, GitLab, AWS, Anthropic, OpenAI, npm, PyPI, Slack, Stripe, Hugging Face, DigitalOcean, Google API keys and private keys.
 - The scan runs in a transient unit with no network but loopback, a throwaway uid that can read but not write the workspace, and nothing else in its file system.
 - A hit blocks the agent's tasks. The refusal names each file, line and credential type, never the credential.
@@ -413,11 +413,15 @@ Each service runs as its own Linux user, with only the access it needs.
   The scan counts each copy apart, as no hit. So a task that saves its environment to a file blocks nothing.
   The count is in rootd's log, and in the reply to a refused task or an egress grant.
   A task that starts while a scan runs, and copies its canary in at once, is a hit for that one scan (issue #421).
-- `agentbox egress allow --svc proxy` is refused while a workspace holds a credential that works against the host. The refusal names each one.
+- `agentbox egress allow` is refused while a workspace the list reaches holds a credential that works against the host. The refusal names each one.
+  `common.list` reaches every agent's workspace, and an agent's own list only that agent's.
   A private key can work against any host, so it refuses every such grant.
   A grant reaches running tasks at once, so a running task could use that credential.
-  Remove the credentials, or grant with `--ack-secrets <n>`, where `<n>` is the number the refusal reported.
-  After such a grant, each credential blocks the agent's next task until it is removed or acknowledged again.
+  Remove the credentials, or ask again with `--ack-secrets <n>`, where `<n>` is the number the refusal reported.
+- A task's `net.allow_domain` holds the number of such credentials that the last scan of its workspace found.
+  When it is not 0, the approver types that number on the laptop too, after the host and port.
+- rootd scans again before a signed grant runs. If the number changed since the ask, the grant is refused with `STALE{secrets_changed}` and the list stays as it was. Ask again.
+  After a grant runs, each credential blocks the agent's next task until it is removed or acknowledged again.
 - A grant for the keys broker or the git service (`--svc keys` or `--svc git`) runs no scan and keeps the acknowledgements.
   Tasks reach those hosts only through that service, which never sends a task's own credential.
 - A scan that fails refuses the grant, and leaves the agent's next task to scan again, so the failure blocks that task too.
@@ -671,6 +675,11 @@ The proxy, the keys broker and the git service use it. For a push, the git servi
 ### The proxy
 
 - Allowlists hold exact `host:port` entries, with no unapproved wildcards.
+- A host gets on a list only through a grant that an approver signs on the laptop, typing the host and port first (see [Git and GitHub](Git-and-GitHub.md#approve-or-deny)).
+  A task asks for its own agent's list with `net.allow_domain{host, port, reason}`.
+  On the box, `agentbox egress allow [--agent <name>] <host>:<port>` asks for one agent's list, or for `common.list` with no `--agent`. It prints the pending id that `agentbox approve` takes on the laptop.
+  A host already on the agent's lists answers `alreadyAllowed`, with no ask.
+- `agentbox egress remove [--agent <name>] <host>:<port>` takes an entry off at once, with no signature.
 - For each connection, the proxy checks the allowlist, gets addresses from rootd and connects.
   It records the connection with auditd before any byte flows.
 - It follows no redirects, and it does not intercept TLS.
@@ -711,14 +720,15 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   `agentbox goprivate set --agent <name> --patterns '<globs>'` keeps an agent's private module paths out of it, and `--patterns ''` clears them.
 - Fills stop at per-task, per-day and disk-reserve limits, which `agentbox budget set` changes. `go` then downloads through the tunnel.
 - Each agentbox service that does not run as root refuses the btrfs call that creates a subvolume, so none can make one in the cache.
-- To turn the cache on for one agent today, add `proxy.golang.org:443` to that agent's own allowlist.
-  Run this on the box, with the agent's name in place of `<agent>`. The agent's next task uses the cache:
+- To turn the cache on for one agent, add `proxy.golang.org:443` to that agent's own allowlist.
+  `proxy.golang.org` is a deputy host: it fetches from any origin a module path names, so only a human adds it, for one agent at port 443, never to `common.list`.
+  On the box, as an admin, with the agent's name in place of `<agent>`:
 
   ```sh
-  echo proxy.golang.org:443 | sudo tee -a /var/lib/agentbox/control/egress/<agent>.list
+  agentbox egress allow --agent <agent> proxy.golang.org:443
   ```
 
-  Unlike `agentbox egress allow`, this edit leaves no audit record. That command can't do it: it edits only the list every agent shares, and it refuses a deputy host there. A signed `agentbox egress allow --agent` comes with milestone 6.
+  It prints a pending id. On the laptop that holds your approver key, run `agentbox approve <id>`. It shows a DEPUTY HOST line before the host, and signs once you type `proxy.golang.org:443`. The agent's next task uses the cache.
   Until issue #445 is fixed, the cache stores nothing from the real `proxy.golang.org`, so `go` downloads through the tunnel each time.
 
 ### The keys broker

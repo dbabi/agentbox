@@ -118,7 +118,7 @@ ab() { printf '{"changes":['; for i in $(seq 51); do printf '"/home/agent/.claud
 	})
 	t.Run("tasks-gate", func(t *testing.T) {
 		helpers := []string{"qfenced", "unfenced", "nofence", "newt"} // nofence runs each call once: no stand-in prints a fence
-		runRefusals(t, "tasks-gate.sh", "B=ab W=$G W2=$G Q=$G EL=$G/common.list T=task_01X GHT=ghp_one GHT2=ghp_two", helpers, []refusal{
+		runRefusals(t, "tasks-gate.sh", "B=ab W=$G W2=$G Q=$G T=task_01X GHT=ghp_one GHT2=ghp_two", helpers, []refusal{
 			{"  ... one byte more: the CLI refuses it", `ab() { echo "agentbox: task new: the prompt on stdin is over 64512 bytes as JSON, where a newline or quote counts 2 bytes and another control byte 6" >&2; return $R0; }`,
 				map[string]string{"tg-big1": "x\n"}, []int{1}},
 			{"  ... and undo of the pruned task now says so", `ab() { echo '{"error":"task_01X: its start snapshot was pruned","ok":false}'; return $R0; }`, nil, []int{1}},
@@ -131,18 +131,11 @@ ab() { echo '{"denial":{"code":"BUSY","rule":"floor.quota_fence"},"ok":false,"re
 			{"  ... --ack-secrets 2 (not the count) is refused", `wait_end() { :; }; field() { echo completed; }; : > $G/gs.ran
 ab() { case $* in *"--ack-secrets 2"*) echo '{"ok":false,"reason":"secrets_ack_mismatch"}'; return $R0 ;; esac; echo '{"ok":true,"task":"task_01Y"}'; }`,
 				map[string]string{"tg-p": "true\n"}, []int{1}},
-			{"  ... an egress grant for github.com:443 is refused", `ab() { case $* in
-  *github.com*) echo "{\"error\":\"a github-pat in gs's workspace (notes/creds.txt:2)\",\"ok\":false,\"reason\":\"secrets_in_workspace\"}"; return $R0 ;;
-  esac; echo '{"ok":true}'; }`, map[string]string{"common.list": ""}, []int{1}},
-			{"  ... #222: the github.com grant dropped the ack from before it", sec, map[string]string{"tg-p": "true\n"}, []int{1}},
 			{"  ... a different token at that file and line", `ab() { case $1 in egress) echo '{"ok":true}'; return 0 ;; esac
   echo '{"error":"credentials in the workspace: notes/creds.txt:2 (github-pat)","ok":false,"reason":"secrets_in_workspace"}'; return $R0; }`,
 				map[string]string{"tg-p": "true\n"}, []int{1}},
 			{"  ... a token only in a file name blocks the next task", `journalctl() { :; }; ab() { echo '{"error":"credentials in the workspace: notes/(a name holding a github-pat):1 (github-pat)","ok":false,"reason":"secrets_in_workspace"}'; return $R0; }`,
 				map[string]string{"tg-p": "true\n"}, []int{1}},
-			{"#208 an egress grant whose scan fails is refused", `runuser() { :; }; ab() { case $1 in egress) echo '{"error":"the workspace scan failed","ok":false,"secretScanFailed":["gs"]}'; return $R0 ;; esac
-  echo '{"error":"the workspace scan failed","ok":false,"reason":"secret_scan_failed"}'; return $R1; }`,
-				map[string]string{"tg-p": "true\n", "common.list": ""}, []int{1, 1}},
 		})
 	})
 }

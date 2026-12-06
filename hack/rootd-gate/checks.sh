@@ -202,7 +202,17 @@ want = [[("INTENT", "egress.allow", "admin", None), ("RESULT", None, None, "exec
         [("INTENT", "egress.remove", "admin", None), ("RESULT", None, None, "executed")]]
 sys.exit(0 if sorted(ops.values()) == sorted(want) else 1)
 EOF'
-  check "rootd refuses a deputy host in common.list" '! $A egress allow --svc proxy --entry proxy.golang.org:443'
+  # #359: a deputy host goes only on one agent's own list, at port 443, and a grant waits for an approver's signature
+  check "#359: egress allow proxy.golang.org:443 with no --agent is refused as a deputy host; nothing waits and no list changes" '
+    $A egress allow proxy.golang.org:443 > /run/rg/dep; r=$?; cat /run/rg/dep; [ $r = 1 ] && grep -q "\"reason\":\"refused\"" /run/rg/dep &&
+    grep -q "proxy.golang.org is a deputy host" /run/rg/dep && ! grep -q pnd_ /run/rg/dep && [ "$(cat $E/*.list | sha256sum)" = "$sum0" ]'
+  $A agent add --name rgd >/dev/null 2>&1
+  check "  ... with --agent rgd it waits for a signature on port 443, refused on 80; no list changes, and pending deny ends it" '
+    $A egress allow --agent rgd proxy.golang.org:80 > /run/rg/dep80; r80=$?; $A egress allow --agent rgd proxy.golang.org:443 > /run/rg/dep; r=$?
+    cat /run/rg/dep80 /run/rg/dep; P=$(sed -n "s/.*\"pending\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p" /run/rg/dep)
+    [ $r80 = 1 ] && [ $r = 0 ] && [ -n "$P" ] && grep -qx "$P waits for an approver.s signature: on the laptop, run agentbox approve $P" /run/rg/dep &&
+    [ "$(cat $E/*.list | sha256sum)" = "$sum0" ] && $A pending deny --id $P | grep -q "\"ok\":true"'
+  $A agent remove --name rgd >/dev/null 2>&1
 
   echo "== a broker reaches only what rootd resolved"
   allow keys "$FLOW"

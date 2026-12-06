@@ -225,9 +225,10 @@ type keyRow struct {
 
 // keyOutcome is §5.4 step 5 over every ask row of task with match key key, in q, the caller's BEGIN IMMEDIATE, by the
 // first rule any of them matches, newest first: an open row is the ask (a batch member's is its batch's); a key a
-// human denied stays ASK_DENIED; an executed row returns its stored result; an indeterminate one is INDETERMINATE until
-// op.resolve settles it; a failed one gives its stored code back unless that code's next is retry. open is the open
-// row; rep the reply of any other rule; neither: a new ask.
+// human denied stays ASK_DENIED; an executed row returns its stored result, but an executed net.allow_domain only while
+// its entry is listed, which its binder already answers alreadyAllowed (#359), so here it answers nothing; an
+// indeterminate one is INDETERMINATE until op.resolve settles it; a failed one gives its stored code back unless that
+// code's next is retry. open is the open row; rep the reply of any other rule; neither: a new ask.
 func keyOutcome(q rowQuerier, o ops.Op, task, key string, now int64) (open *keyRow, rep reply, err error) {
 	rows, err := q.Query(`SELECT id, state, coalesce(reason, ''), coalesce(result, ''), expires_at, coalesce(approved_at, 0), coalesce(batch, ''),
 		notified FROM pending WHERE task=? AND match_key=? AND kind IN ('ask','free') ORDER BY created_at DESC, id DESC`, task, key)
@@ -270,7 +271,7 @@ func keyOutcome(q rowQuerier, o ops.Op, task, key string, now int64) (open *keyR
 	if r := first(func(r keyRow) bool { return r.state == "denied" && r.reason == ops.AskDenied.String() }); r != nil {
 		return nil, deny(ops.Deny(ops.AskDenied, "", slots(r.id)), "floor.ask_denied"), nil
 	}
-	if r := first(func(r keyRow) bool { return r.state == "executed" }); r != nil {
+	if r := first(func(r keyRow) bool { return r.state == "executed" && o.Name != "net.allow_domain" }); r != nil {
 		var res map[string]any
 		json.Unmarshal([]byte(r.result), &res)
 		return nil, reply{"ok": true, "opId": r.id, "result": ops.ResultOf(o.Name, res)}, nil // the row view's result (ask.status)

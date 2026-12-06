@@ -161,11 +161,11 @@ func TestFloorOutcome(t *testing.T) {
 }
 
 // #23: the floor's order (§5.2). Each request fails two checks and gets the earlier one's code: the quota fence before
-// a missing executor (a read passes the fence), the vendor host before it, the canary before the resolver, the
-// resolver before the binder, the binder before the taint read, the taint read before the outcome. ask.quote and
-// ask.batch leave for their handlers after the args, before the fence: a quote, which never reads the fence, prices its
-// items (#356), and a batch's admission writes no row, so a one-member batch is ADMISSION_REJECTED{batch_shape} (#357),
-// with no P. ask.status leaves there for rootd's own handler (#349).
+// a missing executor (a read passes the fence) and before net.allow_domain's vendor host, the canary before the
+// resolver, the resolver before the binder, the binder (net.allow_domain's deputy host, #359) before the taint read, the
+// taint read before the outcome. ask.quote and ask.batch leave for their handlers after the args, before the fence: a
+// quote, which never reads the fence, prices its items (#356), and a batch's admission writes no row, so a one-member
+// batch is ADMISSION_REJECTED{batch_shape} (#357), with no P. ask.status leaves there for rootd's own handler (#349).
 func TestFloorOrder(t *testing.T) {
 	g := newGitRig(t)
 	push := func(remote, ref string) map[string]any {
@@ -186,15 +186,11 @@ func TestFloorOrder(t *testing.T) {
 	if c := code("disk.usage", map[string]any{}); c != "FLOOR_NEVER{never_available}" {
 		t.Errorf("fenced, a read with no effect: %s", c)
 	}
-	g.s.fenced.Store(false)
-	for args, want := range map[string]string{`{"host":"api.anthropic.com","port":443,"reason":"r"}`: "FLOOR_NEVER{vendor_host}",
-		`{"host":"pypi.org","port":443,"reason":"r"}`: "FLOOR_NEVER{never_available}"} {
-		var a map[string]any
-		json.Unmarshal([]byte(args), &a)
-		if c := code("net.allow_domain", a); c != want {
-			t.Errorf("net.allow_domain %s: %s, want %s", args, c, want)
-		}
+	vendor := map[string]any{"host": "api.anthropic.com", "port": 443, "reason": "r"}
+	if c := code("net.allow_domain", vendor); c != "BUSY" {
+		t.Errorf("fenced, a vendor host: %s", c)
 	}
+	g.s.fenced.Store(false)
 	if c := code("gh.pr.comment", map[string]any{"remote": "nosuch", "number": 7, "body": "x " + g.c}); c != "EXFIL_CANARY" {
 		t.Errorf("the canary to a missing remote: %s", c)
 	}
@@ -208,6 +204,12 @@ func TestFloorOrder(t *testing.T) {
 	}
 	if c := code("repo.push", push("origin", "refs/heads/agent/claude/x")); c != "AUDIT_UNAVAILABLE" {
 		t.Errorf("auditd down: %s", c)
+	}
+	if c := code("net.allow_domain", vendor); c != "FLOOR_NEVER{vendor_host}" {
+		t.Errorf("a vendor host, auditd down: %s", c)
+	}
+	if c := code("net.allow_domain", map[string]any{"host": "proxy.golang.org", "port": 443, "reason": "r"}); c != "HUMAN_ONLY{deputy_host}" {
+		t.Errorf("a deputy host, auditd down: %s", c)
 	}
 	g.s.tasks.query = query
 	g.s.fenced.Store(true)

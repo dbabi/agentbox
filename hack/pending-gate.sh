@@ -278,7 +278,7 @@ PU=$(id -u agentbox-proxy) && systemctl stop gg-dns.service; systemctl reset-fai
 systemd-run -q --unit=gg-dns $GG/gate-dns -listen 127.0.0.153:53 -upstream 10.0.2.3:53 -a github.com=192.88.96.20 -a api.github.com=192.88.96.21 -a cn.gate.test=$CN &&
   resolvectl flush-caches && nft add rule ip gg out meta skuid "$PU" ip daddr $CN tcp dport 443 counter dnat to "10.0.2.2:$UP" &&
   python3 -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('insert or ignore into set_elements values (?, ?, NULL)', ('allow_private4', sys.argv[2])); c.commit()" \
-    $DB "$PU . 10.0.2.2 . $UP" && $B egress refill >/dev/null && $B egress allow --svc proxy --entry cn.gate.test:443 | grep -q '"ok":true' &&
+    $DB "$PU . 10.0.2.2 . $UP" && $B egress refill >/dev/null && echo cn.gate.test:443 >> /var/lib/agentbox/control/egress/common.list &&
   resolvectl query -4 cn.gate.test | grep -qF $CN
 EOF
   vcheck "recover setup: a CONNECT on a task's proxy socket gets its tunnel and taints the task" <<'EOF'
