@@ -225,7 +225,7 @@ no_health_timer
 P=pnd_01M90Q8680Y1Y2C05BDH67YDBZ R=reg_01M90Q8680Y1Y2C05BDH67YDC0 Z50=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 check "#353 PID 1 binds approve.sock root:agentbox-approve 0660 in its 0750 dir, and rootd has it" '[ "$(stat -c %U:%G:%a $APPROVE)" = root:agentbox-approve:660 ] &&
   [ "$(stat -c %U:%G:%a ${APPROVE%/*})" = root:agentbox-approve:750 ] && systemctl is-active -q agentbox-rootd-approve.socket &&
-  systemctl show -P Sockets agentbox-rootd.service | grep -qw agentbox-rootd-approve.socket && $A sockets check'
+  ss -Hxlp | grep -F " $APPROVE " | grep -q "pid=$(systemctl show -P MainPID agentbox-rootd.service)," && $A sockets check'
 check "  ... agentbox-approve is in no group but its own" '[ "$(id -Gn agentbox-approve)" = agentbox-approve ]'
 outbox_empty
 dbstate > $G/db.0
