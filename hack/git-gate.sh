@@ -140,8 +140,10 @@ hcheck() { n=$1; shift; if "$@" >>"$LOG" 2>&1; then log "PASS $n"; else log "FAI
 # agentbox approve, which fetches the op over ssh, checks and shows it, and signs its H; any other mode is ssh-keygen
 # -Y sign under that namespace, sent with pending approve. Key vm is the VM key, approver #1 boxadmin; any other is a
 # throwaway key in $L. The exit code and the output go back to the box. The watcher writes a line each pass, so it
-# ends once this side stops reading, and a new one first ends any an earlier run left.
+# ends once this side stops reading, and a new one first ends any an earlier run left. A refusal is an answer like any
+# other, so a command that fails ends nothing (set +e, in this background job only).
 signer() {
+  set +e
   hack/vm.sh ssh 'pkill -u boxadmin -f "[c]d /run/gg/sign" || :'
   hack/vm.sh ssh 'cd /run/gg/sign || exit 1; while echo; do for f in *.req; do
     [ -e "$f" ] || continue; i=${f%.req}; mv "$f" "$i.taken" && echo "$i $(cat "$i.taken")"; done; sleep 0.2; done' |
