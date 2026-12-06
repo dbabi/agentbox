@@ -111,7 +111,7 @@ func TestGateRegisterGone(t *testing.T) {
 }
 
 // #303: agentboxd waits 20 min for rootd's reply to a forwarded repo.push, which a standing push policy lets run before
-// rootd replies, and 60 s for anything else.
+// rootd replies, and 60 s for anything else; gate call waits for each request's op as long, and 10 s more.
 func TestForwardWait(t *testing.T) {
 	for _, c := range []struct {
 		req  map[string]any
@@ -126,5 +126,8 @@ func TestForwardWait(t *testing.T) {
 		if got := forwardWait(c.req); got != c.want {
 			t.Errorf("%v: %v, want %v", c.req, got, c.want)
 		}
+	}
+	if opWait("repo.push") != 20*time.Minute || opWait("gh.pr.create") != time.Minute || opWait("") != time.Minute {
+		t.Error("opWait")
 	}
 }

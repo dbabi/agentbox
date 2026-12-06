@@ -273,7 +273,8 @@ func (pushPolicyExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	if n == 1 {
 		return s.result(row.ID, p, "executed", ops.Denial{}, nil, "")
 	}
-	return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "no policy row has its id")
+	return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil,
+		"no policy row has its id: its write never committed, or an off, a remote.set or a newer allow has replaced it")
 }
 
 // policyStates is each remotes row's push policy as remote.list shows it: allow while it covers a push, lapsed while a

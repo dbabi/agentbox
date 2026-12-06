@@ -164,10 +164,9 @@ signer() {
 # line, naming its row, before it went to the box
 heads() { cat "$L/approved"; [ "$(grep -c ' vm$' "$L/approved")" -ge 14 ] && [ "$(grep -c ' lapse$' "$L/approved")" = 1 ] || return 1
   while read -r id _; do grep -q "\"id\":\"$id\"" "$L/home/.agentbox/heads" || return 1; done < "$L/approved"; }
-# laptop: the Mac's agentbox, built from this checkout (so its registry is the box's), an ssh config with the VM key,
-# a HOME of its own for the heads file, and the throwaway keys the box half adds as approvers, never the operator's
+# laptop: in $L, the Mac's agentbox, built from this checkout (so its registry is the box's), an ssh config with the VM
+# key, a HOME of its own for the heads file, and the throwaway keys the box half adds as approvers, never the operator's
 laptop() {
-  L=$(mktemp -d /tmp/agentbox-git-gate.XXXXXX)
   mkdir -p "$L/home"
   go build -o "$L/agentbox" ./cmd/agentbox || die "build the Mac's agentbox"
   { printf 'Host ggbox\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$SSH_PORT" "$VM/id_vm"
@@ -200,8 +199,9 @@ checks|floor)
   GOOS=linux GOARCH="$(cat "$VM/arch" 2>/dev/null || echo arm64)" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
   "$K/stub-bin" -listen "127.0.0.1:$UP_PORT" -dir "$K/stub" -token "$TOKEN" >"$K/stub.log" 2>&1 &
   SPID=$!
+  L=$(mktemp -d /tmp/agentbox-git-gate.XXXXXX)
+  trap '[ -z "${WPID:-}" ] || pkill -P "$WPID" 2>/dev/null; kill $SPID ${WPID:-} 2>/dev/null || :; rm -rf "$L"' EXIT
   laptop
-  trap '[ -z "${WPID:-}" ] || pkill -P "$WPID" 2>/dev/null; kill $SPID ${WPID:-} 2>/dev/null || :; rm -rf "${L:?}"' EXIT
   i=0; until [ -f "$K/stub/ca.pem" ]; do i=$((i+1)); [ $i -lt 50 ] || die "the stub did not start (see $K/stub.log)"; sleep 0.2; done
   up
   { echo x; cat "$K/stub/ca.pem"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/gg && cat > /run/gg/ca.pem"' || die "copy the CA"
