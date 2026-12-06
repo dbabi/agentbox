@@ -137,7 +137,7 @@ func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar 
 	if rep != nil {
 		return denied(rep, exact)
 	}
-	v, _, d := floorOutcome(o, row, tainted, bo.b, cedar, false) // a quote never reads a push policy
+	v, _, d := floorOutcome(o, row, tainted, bo.b, cedar, "") // a quote never reads a push policy (pushView)
 	switch v {
 	case verdictDeny:
 		return price("deny", d.Code, exact)
@@ -168,7 +168,7 @@ func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar 
 		return denied(rep, exact)
 	}
 	// only Cedar asks, for an item whose resource agentboxd priced at its worst case: the skip raised the class
-	fv, _, _ := floorOutcome(o, row, tainted, bo.b, cedarOutcome{v: verdictRun}, false)
+	fv, _, _ := floorOutcome(o, row, tainted, bo.b, cedarOutcome{v: verdictRun}, "")
 	raise := bo.c != nil && slices.Contains(bo.c.skips, "raise") || fv == verdictRun && slices.Contains(missing, o.ResourceFrom)
 	return s.asked(p, tainted, raise, exact)
 }
