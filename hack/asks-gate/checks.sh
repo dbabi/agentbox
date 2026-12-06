@@ -383,6 +383,8 @@ i=0; until quote qa "$TP" "$POL" > $G/q-pol1-$i && [ "$(code $G/q-pol1-$i)" != B
 check "a custom ask policy (repo.create) and the plain floor (gh.issue.comment) quote ask_cli signed, byte-identically" '
   cat $G/q-pol1-$i && [ "$(jx result.items < $G/q-pol1-$i)" = "{\"cost\":\"ask_cli\",\"exact\":true,\"reason\":\"signed\"},{\"cost\":\"ask_cli\",\"exact\":true,\"reason\":\"signed\"}" ]'
 check "  ... and the default policies again (policy set --file /dev/null)" '$B policy set --file /dev/null | isok'
+i=0; until quote qa "$TP" "[$RUN]" > $G/q-pol2-$i && [ "$(code $G/q-pol2-$i)" != BUSY ] || [ $i -ge 9 ]; do i=$((i+1)); sleep 1; done
+check "  ... under which repo.create runs again, once both daemons reloaded" 'cat $G/q-pol2-$i && [ "$(jx result.items < $G/q-pol2-$i)" = "{\"cost\":\"run\",\"exact\":true}" ]'
 
 # --- D-G2's open clause, through the gate ---
 check "D-G2: for every quotable op, ESC/CSI, U+009B, U+202E, U+2066-U+2069 and U+E0001 in each string arg leave the quote reply byte-identical" '
