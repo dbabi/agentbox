@@ -304,7 +304,7 @@ func TestFloorRunEpochs(t *testing.T) {
 	g.s.audit = func(r map[string]any) error {
 		if r["type"] == "INTENT" {
 			n++
-			return &auditNACK{audit.CodeStale, "taint_moved"}
+			return &auditNACK{code: audit.CodeStale, detail: "taint_moved"}
 		}
 		return ack(r)
 	}

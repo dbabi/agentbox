@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"strings"
 	"time"
 
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/policy"
 )
 
 // query is one query on auditd's rootd socket (op.get, audit.head).
@@ -345,4 +348,119 @@ func (s *server) resolveRow(id, outcome string) ([]string, error) {
 		n = nn.String
 	}
 	return denied, tx.Commit()
+}
+
+// repend ends an approved row whose bound taint moved, at its re-check or at auditd's NACK of its INTENT (§5.2):
+// refused STALE:taint_moved, and, while the floor and rootd's own Cedar pass (repass) still let the op ask, a new ask
+// of kind free in the same transaction, which the row's next names. The re-pend keeps P's op, args, bound inputs (a
+// gh.* marker too), agent, task, chain and trace, the row's match key and its texts; its nonce, expiry, quote
+// counters, digests, release and audit head are fresh. It skips every cap, uses no budget and sends an ask's ntfy
+// alert (§5.4). Nothing ran. A human-started P is never re-pended, and a Deny or any error makes no re-pend: next
+// stays empty.
+func (s *server) repend(row pendingRow, p pendingP, moved map[string]int64) reply {
+	id, d, why := row.ID, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: p.Name, By: "floor"}), "a taint epoch moved since the op was bound"
+	if p.Task == "" {
+		return s.refusal(id, d, why)
+	}
+	now := s.clock().UnixMilli()
+	in, askWhy, err := s.repass(p, moved)
+	if err == nil {
+		err = s.fill(&in, now)
+	}
+	if err != nil {
+		log.Printf("pending %s: not re-pended: %v", id, err)
+		return s.refusal(id, d, why+"; not re-pended")
+	}
+	next := ids.New(ids.Pending)
+	tx, err := s.db.Begin()
+	if err != nil {
+		log.Printf("pending %s: not re-pended: %v", id, err)
+		return s.refusal(id, d, why+"; not re-pended")
+	}
+	defer tx.Rollback()
+	// the row still executing, its task live or ended completed: a task that ended otherwise keeps no ask (§4.2 step 6)
+	var key string
+	err = tx.QueryRow(`SELECT p.match_key, t.quote_items, t.quote_deny FROM pending p JOIN task_registry t ON t.task = p.task WHERE p.id=? AND
+		p.state='executing' AND (t.ended_at IS NULL OR t.end_reason='completed')`, id).Scan(&key, &in.quotes.TaskItems, &in.quotes.TaskDeny)
+	var st storedP
+	if err == nil {
+		err = traceQuotes(tx, in.trace, &in.quotes)
+	}
+	if err == nil {
+		st, err = buildP(in)
+	}
+	if err == nil {
+		err = settle(tx, final{state: "refused", reason: d.Code + ":" + d.What, next: next}, `id=:id`, sql.Named("id", id))
+	}
+	if err == nil {
+		err = insertAsk(tx, askRow{id: next, task: p.Task, agent: p.Agent, trace: in.trace, key: key, kind: "free", why: askWhy, nonce: in.nonce, st: st,
+			expiresAt: in.expiresAt, now: now})
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		tx.Rollback() // rootd.db has one connection, which the refusal's own statement needs
+		if errors.Is(err, sql.ErrNoRows) {
+			err = errors.New("its task ended other than completed")
+		}
+		log.Printf("pending %s: not re-pended: %v", id, err)
+		return s.refusal(id, d, why+"; not re-pended")
+	}
+	log.Printf("pending %s: refused %s:%s: %s; re-pended as %s (agentbox approve %s)", id, d.Code, d.What, why, next, next)
+	// a fixed template from P only, as every ask's (§5.4 phone flow step 1)
+	s.notify(next, "agentbox: ask from "+p.Agent, p.Name+" by task "+p.Task+" waits for a human: agentbox approve "+next)
+	return reply{"ok": false, "id": id, "state": "refused", "reason": d.Code + ":" + d.What, "next": next, "error": why}
+}
+
+// repass is a re-pend's decision (§5.2, Appendix D): floorOutcome on the stored P, with the task's taint as rootd reads
+// it now and rootd's own Cedar pass: Authorize over rootd's loaded set, with P's chain, that taint and the worst case
+// of each value rootd doesn't keep, workspaceBound false, riskEscalated true and budgetLeftCents 0. Run or Ask
+// re-pends, as an ask with the floor's fine reason; a Deny, or any error, is an error. It returns the re-pend's
+// inputs: P's own, with the epoch of every subject P bound as moved and the view give it now, and the view's others.
+func (s *server) repass(p pendingP, moved map[string]int64) (pInputs, string, error) {
+	o, ok := ops.Lookup(p.Name)
+	if !ok {
+		return pInputs{}, "", fmt.Errorf("%s is no registry op", p.Name)
+	}
+	tainted, view, err := s.effectiveTaint(p.Task)
+	if err != nil {
+		return pInputs{}, "", fmt.Errorf("taint.get: %v", err)
+	}
+	set := s.policy.Load()
+	if set == nil {
+		return pInputs{}, "", errors.New("no policy set is loaded")
+	}
+	hop := int64(-1)
+	for _, m := range p.Chain {
+		if strings.HasPrefix(m, "agent:") {
+			hop++
+		}
+	}
+	c, err := ops.NewCtx(false, tainted, false, true, hop, 0, p.Agent)
+	var rs []policy.Resource
+	if err == nil {
+		rs, err = policy.ResourcesFor(p.Name, p.args, p.Agent, nil) // no agent has skills yet (milestone 8)
+	}
+	if err != nil {
+		return pInputs{}, "", fmt.Errorf("the input of rootd's Cedar pass: %v", err)
+	}
+	var ds []policy.Decision
+	for _, r := range rs {
+		ds = append(ds, set.Authorize(policy.Input{Op: p.Name, Chain: p.Chain, Ctx: c, Resource: r}))
+	}
+	dec := policy.Strictest(ds...)
+	if dec.Outcome == policy.Deny {
+		return pInputs{}, "", fmt.Errorf("rootd's Cedar pass denies it: %s %s (%s)", dec.Code, dec.Rule, dec.Diag)
+	}
+	row := taskRow{task: p.Task, agent: p.Agent, trace: p.Trace, chain: p.Chain}
+	v, why, _ := floorOutcome(o, row, tainted, binding{args: p.args, bound: p.bound}, cedarOutcome{v: verdict(dec.Outcome), cause: dec.Cause}, false)
+	if v == verdictDeny {
+		return pInputs{}, "", errors.New("the floor denies it")
+	}
+	epochs := map[string]int64{}
+	maps.Copy(epochs, p.TaintEpochs)
+	maps.Copy(epochs, moved)
+	maps.Copy(epochs, view)
+	return pInputs{op: o, args: p.args, bound: p.bound, agent: p.Agent, task: p.Task, trace: p.Trace, chain: p.Chain, epochs: epochs}, why, nil
 }

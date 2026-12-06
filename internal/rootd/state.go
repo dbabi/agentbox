@@ -352,15 +352,15 @@ func (s *server) execute(id string) reply {
 	if rep := ex.Recheck(s, id, p, row.Bound); rep != nil {
 		return rep
 	}
-	// an epoch that moved since the bind (#351 re-pends it); auditd's INTENT check is the backstop, and the only check
-	// of a human-started P's epochs
+	// an epoch that moved since the bind, which re-pends the op (#351); auditd's INTENT check is the backstop, and the
+	// only check of a human-started P's epochs
 	if p.Task != "" {
 		_, epochs, err := s.effectiveTaint(p.Task)
 		switch {
 		case err != nil:
 			return s.refusal(id, floor(ops.AuditUnavailable, "", p.Name), "taint.get: "+err.Error())
 		case taintMoved(p.TaintEpochs, epochs):
-			return s.refusal(id, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: p.Name, By: "floor"}), "a taint epoch moved since the op was bound")
+			return s.repend(row, p, nil)
 		}
 	}
 	// P's args as stored, and the row's h and bound, so the chain names what the human approved (§9 Records)
@@ -378,7 +378,7 @@ func (s *server) execute(id string) reply {
 			return s.intentLost(id, p.Name, err)
 		}
 		if nack.code == audit.CodeStale {
-			return s.refusal(id, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: p.Name, By: "floor"}), "a taint epoch moved since the op was bound")
+			return s.repend(row, p, nack.moved)
 		}
 		return s.refusal(id, floor(ops.AuditUnavailable, "", p.Name), "INTENT not ACKed: "+err.Error())
 	}

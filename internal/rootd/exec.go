@@ -36,7 +36,10 @@ func floor(c ops.Code, what, op string) ops.Denial {
 	return ops.Deny(c, what, ops.Slots{Op: op, By: "floor"})
 }
 
-// auditNACK is a reply from auditd that is not an ACK.
-type auditNACK struct{ code, detail string }
+// auditNACK is a reply from auditd that is not an ACK. A STALE one names the current epoch of each subject that moved.
+type auditNACK struct {
+	code, detail string
+	moved        map[string]int64
+}
 
 func (e *auditNACK) Error() string { return fmt.Sprintf("NACK %s %s", e.code, e.detail) }

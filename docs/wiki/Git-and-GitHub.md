@@ -215,6 +215,8 @@ Root may do this because root can change the box anyway.
 - A push sees every branch's name first, so pushing to a repo with a tainted branch taints the task too.
 - Reading an issue or a pull request taints the task before the box asks GitHub for it, so a read that GitHub refuses taints it too.
   After that, every write the task asks for needs your approval, as for any tainted task, and an ask it made while still clean is refused at approval with `STALE`.
+  The box then asks you again for the same write, with the task's taint as it is now, at no cost to the task's ask budget.
+  It doesn't when a policy forbids the write for a tainted task, or when the task ended other than normally.
 - `repo.merge` carries taint into `main`: merging a tainted branch, or a commit a tainted task pushed, taints `main` before `main` moves.
   Approving the merge doesn't clear that taint.
   Merges into one repo run one at a time. A merge whose `main` moved since it was asked fails with `STALE` and taints nothing.

@@ -433,7 +433,7 @@ func TestStopRecordsKept(t *testing.T) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if c := nack[m["type"].(string)]; c != "" {
-			return &auditNACK{c, ""}
+			return &auditNACK{code: c, detail: ""}
 		}
 		r.records = append(r.records, m)
 		return nil
