@@ -291,3 +291,68 @@ func pendingShow(id string, w io.Writer) error {
 	fmt.Fprintf(w, "H %s\n", q(rep.H))
 	return err
 }
+
+// cmdPasskey is agentbox passkey (§5.4 Passkey registration). On the box, the admin CLI over rootd-admin.sock:
+// register --name N opens a registration window and prints its URL, confirm --reg-id ID [--json] makes the P that the
+// passkey's approver signs, list shows every passkey, and revoke --id ID revokes one. confirm with no --reg-id is the
+// laptop's (laptopPasskeyConfirm), which runs the box's confirm --json over ssh.
+func cmdPasskey(args []string) error {
+	if len(args) == 0 {
+		return usageError("passkey: expected register, confirm, list or revoke")
+	}
+	box := func(a string) bool {
+		n := strings.TrimLeft(a, "-")
+		return strings.HasPrefix(a, "-") && (n == "reg-id" || strings.HasPrefix(n, "reg-id="))
+	}
+	if args[0] == "confirm" && !slices.ContainsFunc(args[1:], box) {
+		return laptopPasskeyConfirm(args[1:])
+	}
+	fs := flag.NewFlagSet("passkey "+args[0], flag.ContinueOnError)
+	switch args[0] {
+	case "register":
+		name := fs.String("name", "", "the approver whose passkey it is")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if *name == "" {
+			return errors.New("passkey register: --name is required")
+		}
+		return adminCall(map[string]any{"op": "passkey.register", "args": map[string]any{"name": *name}}, "passkey register")
+	case "confirm":
+		reg := fs.String("reg-id", "", "the registration id (reg_...) that passkey register printed")
+		asJSON := fs.Bool("json", false, "rootd's reply: its bytes as sent into a pipe, escaped on a terminal")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if !ids.Is(ids.Reg, *reg) {
+			return errors.New("passkey confirm: --reg-id must be a registration id, reg_ and a ULID")
+		}
+		req := map[string]any{"op": "passkey.confirm", "args": map[string]any{"regId": *reg}}
+		if !*asJSON {
+			return adminCall(req, "passkey confirm")
+		}
+		// as pending get --json: the laptop's passkey confirm reads this line from the pipe (#352)
+		line, err := adminLine(req, "passkey confirm")
+		if fi, serr := os.Stdout.Stat(); serr == nil && fi.Mode()&os.ModeCharDevice != 0 {
+			_, werr := io.WriteString(os.Stdout, printable(string(line)))
+			return errors.Join(err, werr)
+		}
+		_, werr := os.Stdout.Write(line)
+		return errors.Join(err, werr)
+	case "list":
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		return adminCall(map[string]any{"op": "passkey.list"}, "passkey list")
+	case "revoke":
+		id := fs.String("id", "", "the passkey's id: its registration id (reg_...), which passkey list shows")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if !ids.Is(ids.Reg, *id) {
+			return errors.New("passkey revoke: --id must be a registration id, reg_ and a ULID")
+		}
+		return adminCall(map[string]any{"op": "passkey.revoke", "args": map[string]any{"id": *id}}, "passkey revoke")
+	}
+	return fmt.Errorf("passkey: unknown subcommand %q", args[0])
+}

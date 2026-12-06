@@ -1,8 +1,9 @@
 # Phone
 
 **Status:** Built in part (milestone 6). `agentbox phone setup`, `agentbox phone status` and the checks behind them are built.
-They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI, not on a real tailnet.
-The approval page and phone approvals are not built yet, so today the phone gets the box's alerts only.
+So are rootd's side of passkey registration, the laptop's confirmation and passkey revocation.
+They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI and a software passkey, not on a real tailnet or phone.
+The approval page and phone approvals are not built yet, so today the phone gets the box's alerts only, and no phone can register a passkey.
 
 The phone reaches the box over [Tailscale](https://tailscale.com), a private network of your own devices.
 The phone path is off until you run `agentbox phone setup`.
@@ -135,6 +136,37 @@ sudo /var/lib/agentbox/current/bin/agentbox phone setup
 ```
 
 `tailscale serve reset` alone turns the phone path off.
+
+## Passkeys
+
+A passkey on your phone will approve the low-risk operations once the approval page and phone approvals are built.
+rootd's side of a passkey's life is built now.
+The commands below run as root on the box, except the confirmation, which runs on your laptop.
+
+1. Open a registration window for an approver, for example the admin:
+   ```sh
+   sudo /var/lib/agentbox/current/bin/agentbox passkey register --name boxadmin
+   ```
+   rootd first stops the approval page's service and closes its connections, so the page that registers the passkey has just started from the release's binary.
+   The window lasts 2 minutes, and only one is open at a time.
+   The reply, and an ntfy alert, carry the window's link to the approval page and its id, `reg_` and 26 characters.
+2. Open the link on the phone, and make the passkey there. The approval page does this step, so it can't be done yet.
+3. The new passkey approves nothing until its own approver confirms it, within 15 minutes, from the laptop that holds the approver's key:
+   ```sh
+   agentbox passkey confirm --box boxadmin@<box> --key ~/.ssh/id_ed25519 reg_<id>
+   ```
+   It shows the passkey's AAGUID, which names the authenticator model, and the time it was made. Check both before you type `yes`.
+   A passkey that isn't confirmed in 15 minutes is discarded.
+   A second passkey for one window marks the window contested: its passkey can't be confirmed, and you get an alert.
+
+To see each passkey and its state, and to revoke one:
+
+```sh
+sudo /var/lib/agentbox/current/bin/agentbox passkey list
+sudo /var/lib/agentbox/current/bin/agentbox passkey revoke --id reg_<id>
+```
+
+Revoking a passkey also denies the approvals it made that haven't run yet. `agentbox approver remove` revokes the approver's passkeys too.
 
 ## Not built yet
 

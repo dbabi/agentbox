@@ -82,6 +82,7 @@ const usage = `usage:
   agentbox op resolve --id ID --outcome executed|failed   (admin: op.resolve, settles an indeterminate write as you found it on the remote)
   agentbox approve [--box DEST] [--ssh-config FILE] [--key FILE] ID   (on the laptop: fetches the op, checks and shows it, then signs its H)
   agentbox approver add --name N --pub LINE | remove --name N | list   (admin: the approver keys; add is signed by an approver, or at once as root)
+  agentbox passkey register --name N | confirm --reg-id ID [--json] | list | revoke --id ID   (admin, on the box: an approver's phone passkeys)
   agentbox passkey confirm [--box DEST] [--ssh-config FILE] [--key FILE] REGID   (on the laptop: shows and signs a new passkey's confirmation)
   agentbox phone setup [--rotate-token] | status   (admin: the phone path through Tailscale serve; setup prints the phone's ntfy token)
   agentbox ntfy phone --box B [--rotate-token] | phone-db [--rotate-token]   (phone setup's ntfy step, in the unit rootd starts)

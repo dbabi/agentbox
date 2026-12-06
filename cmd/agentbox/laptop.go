@@ -94,14 +94,11 @@ func cmdApprove(args []string) error {
 	return l.approve(id, nil)
 }
 
-// cmdPasskey is agentbox passkey confirm [--box DEST] [--ssh-config FILE] [--key FILE] <reg id>, on the laptop: the
-// box's passkey confirm makes the human-started passkey.confirm P of the registration (§5.4 Passkey registration step
-// 4), and approve's flow checks, shows and signs it.
-func cmdPasskey(args []string) error {
-	if len(args) == 0 || args[0] != "confirm" {
-		return usageError("passkey: expected confirm")
-	}
-	l, reg, err := laptopArgs("passkey confirm", ids.Reg, args[1:])
+// laptopPasskeyConfirm is agentbox passkey confirm [--box DEST] [--ssh-config FILE] [--key FILE] <reg id>, on the
+// laptop: the box's passkey confirm --json makes the human-started passkey.confirm P of the registration (§5.4 Passkey
+// registration step 4), and approve's flow checks, shows and signs it.
+func laptopPasskeyConfirm(args []string) error {
+	l, reg, err := laptopArgs("passkey confirm", ids.Reg, args)
 	if err != nil {
 		return err
 	}

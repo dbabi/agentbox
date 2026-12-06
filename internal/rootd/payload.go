@@ -113,10 +113,19 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 // only the laptop CLI approves it. execute then skips the task re-check and writes INTENT origin admin. The reply is
 // {ok, pending, h}.
 func (s *server) humanP(o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64) reply {
+	return s.humanPUntil(o, user, agent, args, bound, epochs, 0)
+}
+
+// humanPUntil is humanP with P's expiresAt at until when that comes before its 15 min: passkey.confirm's, which ends
+// with the credential's probation (#353).
+func (s *server) humanPUntil(o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64, until int64) reply {
 	now := s.clock().UnixMilli()
 	in := pInputs{op: o, args: args, bound: bound, agent: agent, chain: []string{"human:" + user}, epochs: epochs}
 	if err := s.fill(&in, now); err != nil {
 		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+	}
+	if until > 0 {
+		in.expiresAt = min(in.expiresAt, until)
 	}
 	st, err := buildP(in)
 	if err != nil {

@@ -146,7 +146,7 @@ func newApproveRig(t *testing.T) *approveRig {
 	t.Cleanup(func() { db.Close() })
 	x := &approveRig{clk: &fakeClock{}}
 	x.clk.set(time.Now().UnixMilli())
-	x.s = &server{db: db, now: x.clk.now, cfg: Config{Alert: func(title, msg string) error {
+	x.s = &server{db: db, now: x.clk.now, cfg: Config{Tailscale: "/nonexistent/tailscale", Alert: func(title, msg string) error {
 		x.mu.Lock()
 		defer x.mu.Unlock()
 		x.alerts = append(x.alerts, title+": "+msg)
@@ -177,7 +177,8 @@ func (x *approveRig) alertCounts() (counts []string, ntfy int) {
 }
 
 // #353: each approve.sock reply holds fixed words only: until #25 pending.get is not_found and
-// pending.approve_webauthn refused, and anything else is bad_request; a line that decodes writes no ALERT.
+// pending.approve_webauthn refused, passkey.finish of a window rootd never opened is no_window, and anything else is
+// bad_request; a line that decodes writes no ALERT.
 func TestApproveSockReplies(t *testing.T) {
 	x := newApproveRig(t)
 	for _, c := range []struct{ line, want string }{
@@ -276,7 +277,12 @@ func FuzzApproveLine(f *testing.F) {
 		`{"op":"pending.get","id":"` + approvePnd + `","id":"x"}`, assertionLine(func(a map[string]any) { delete(a, "userHandle") })} {
 		f.Add([]byte(s))
 	}
-	s := &server{} // no audit and no alert: a fuzzed line must not pile up records
+	db, err := OpenDB(filepath.Join(f.TempDir(), "rootd.db"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(func() { db.Close() })
+	s := &server{db: db, cfg: Config{Tailscale: "/nonexistent/tailscale"}} // no audit and no alert: a fuzzed line must not pile up records
 	f.Fuzz(func(t *testing.T, line []byte) {
 		c, method, ok := decodeApprove(line)
 		if method != "" && !reMethod.MatchString(method) {

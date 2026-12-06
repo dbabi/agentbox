@@ -26,6 +26,20 @@
 #          tables rootd's timers refresh, the ALERT approve_method counts in the audit chain add up to the 8 lines, at
 #          least a minute apart, and ntfy gets one alert for them all. agentbox-approve can't use rootd-admin.sock, even
 #          with agentbox-admin from setpriv --groups, root and nobody can't use approve.sock, and the admin still can.
+#          Then registration, after serve, on its stand-in tailscale's ready phone path, with a stand-in approvald (a
+#          unit of uid agentbox-approve that only sleeps, and an approve.sock connection held) and a software
+#          authenticator (hack/phone-gate/authn, built here, that sends passkey.finish as approvald would). passkey
+#          register stops the stand-in, ends the held connection, and its URL goes out as an ntfy Click; a finish makes
+#          the credential, in probation, which passkey list shows with its AAGUID. The Mac's own agentbox passkey
+#          confirm, built from this checkout, with stub git, less, more and vi and a logging ssh-keygen on PATH, shows
+#          the AAGUID and createdAt and signs once with the VM key, boxadmin's, and the passkey is confirmed. gate2, a
+#          second approver that root adds with a throwaway key, registers an EdDSA passkey: boxadmin's signature over
+#          its confirm is refused NOT_FOUND_OR_NOT_OWNED at the claim, and gate2's own confirms it. A second finish
+#          contests a window, with one ALERT and one ntfy alert, and its confirm is contested; a finish for :8443 is
+#          refused and closes its window; a rootd restart expires an open window; with auditd stopped, register opens
+#          no window, a finish still lands, confirm makes no P and revoke changes nothing. revoke and approver remove
+#          revoke passkeys. A credential left in probation reads discarded 15 min after its finish, its confirm is
+#          no_window, and the timer writes its PASSKEY discarded record.
 # PASS/FAIL lines go to .vm/phone-gate.txt, command output to .vm/phone-gate.log; exit 1 on any FAIL. Neither file
 # gets the token: the checks read it on the VM. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -41,6 +55,8 @@ mkdir -p "$VM"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
 die() { log "ABORT $*"; exit 1; }
+# hcheck NAME CMD...: CMD runs on the Mac; PASS if it exits 0
+hcheck() { n=$1; shift; if "$@" >>"$LOG" 2>&1; then log "PASS $n"; else log "FAIL $n"; fi; }
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
 bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
@@ -285,10 +301,158 @@ check "PLAN-G12 agentbox-approve can't use rootd-admin.sock, even with agentbox-
 check "  ... nor can root use approve.sock, and nobody can't reach it" '[ "$(say $APPROVE $G/good)" = closed ] &&
   ! runuser -u nobody -- python3 $G/say.py $APPROVE < $G/good'
 check "  ... while the admin still runs pending list" 'runuser -u boxadmin -- $A pending list | grep -qF "\"ok\":true"'
+echo "fails=$fails"
+EOF
+  # registration: the software authenticator for the VM, the Mac's own CLI, its ssh config with the VM key, gate2's key
+  GA=$(cat "$VM/arch" 2>/dev/null || echo arm64)
+  L=$(mktemp -d /tmp/agentbox-phone.XXXXXX)
+  mkdir -p "$L/bin" "$L/home"
+  CGO_ENABLED=0 GOOS=linux GOARCH=$GA go build -o "$VM/authn" ./hack/phone-gate/authn || die "build the software authenticator"
+  go build -o "$L/agentbox" ./cmd/agentbox || die "build the Mac's agentbox"
+  hack/vm.sh ssh 'cat > /tmp/authn' < "$VM/authn" || die "copy the software authenticator"
+  for p in git less more vi; do printf '#!/bin/sh\necho %s >> "%s/ran"\nexit 1\n' "$p" "$L" > "$L/bin/$p"; done
+  printf '#!/bin/sh\necho "ssh-keygen $*" >> "%s/keygen"\nexec /usr/bin/ssh-keygen "$@"\n' "$L" > "$L/bin/ssh-keygen"
+  chmod 0755 "$L/bin/"*
+  { printf 'Host pgbox\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$((2222 + ${AGENTBOX_VM_ID:-0}))" "$VM/id_vm"
+    printf '  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n  ConnectTimeout 10\n'; } > "$L/ssh.conf"
+  ssh-keygen -q -t ed25519 -N "" -C phone-gate-gate2 -f "$L/gate2" < /dev/null
+  # confirm NAME KEY REG: the Mac's agentbox passkey confirm of REG, signed with KEY, yes typed; $L/NAME.out, .err, .rc.
+  # Call it with || :, so set -e lets it write .rc when the CLI fails
+  confirm() { rm -f "$L/keygen"; printf 'yes\n' | env -i PATH="$L/bin:/usr/bin:/bin" HOME="$L/home" TERM=dumb "$L/agentbox" passkey confirm \
+    --box pgbox --ssh-config "$L/ssh.conf" --key "$2" "$3" > "$L/$1.out" 2> "$L/$1.err"; echo $? > "$L/$1.rc"; cat "$L/$1.out" "$L/$1.err" >>"$LOG"; }
+  guest <<'EOF'
+no_health_timer
+install -m 0755 /tmp/authn $G/authn
+mkdir -p /run/systemd/system
+printf '[Unit]\nDescription=phone gate stand-in for approvald\n[Service]\nUser=agentbox-approve\nExecStart=/bin/sleep infinity\n' > /run/systemd/system/agentbox-approvald.service
+systemctl daemon-reload && systemctl start agentbox-approvald.service
+cat > $G/hold.py <<'PY'
+import socket
+s = socket.socket(socket.AF_UNIX)
+s.connect("/run/agentbox-rootd-approve/approve.sock")
+print("open", flush=True)
+s.recv(1)
+print("closed", flush=True)
+PY
+setpriv --reuid=agentbox-approve --regid=agentbox-approve --clear-groups python3 $G/hold.py > $G/hold.out 2>&1 &
+for i in $(seq 50); do grep -q open $G/hold.out && break; sleep 0.1; done
+check "#353 the stand-in approvald runs as agentbox-approve, and an approve.sock connection is held" '[ "$(systemctl show -P User agentbox-approvald)" = agentbox-approve ] &&
+  systemctl is-active -q agentbox-approvald && [ "$(cat $G/hold.out)" = open ]'
+T0=$(date +%s)
+check "#353 passkey register --name boxadmin opens a window; its URL is https://<box>/#reg=…&c=…&u=…&n=boxadmin" '$A passkey register --name boxadmin > $G/reg1.json &&
+  cat $G/reg1.json && field $G/reg1.json url | grep -Eqx "https://$BOX/#reg=reg_[0-9A-Z]{26}&c=[A-Za-z0-9_-]{43}&u=[A-Za-z0-9_-]{22}&n=boxadmin"'
+check "  ... it stopped the stand-in approvald, whose cgroup is empty, and ended the held connection" '! systemctl is-active -q agentbox-approvald &&
+  cg_empty agentbox-approvald.service && for i in $(seq 50); do grep -q closed $G/hold.out && break; sleep 0.1; done && [ "$(cat $G/hold.out)" = "open
+closed" ]'
+check "  ... and ntfy got its alert, with the URL as its Click" 'for i in $(seq 30); do [ "$(ntfy_titled $T0 "agentbox: passkey registration")" -ge 1 ] && break; sleep 1; done
+  python3 - "$(field $G/reg1.json url)" <<PY
+import sqlite3, sys
+t = open("/var/lib/agentbox/control/ntfy/alerts.topic").read().strip()
+r = sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True).execute("select click from messages where topic = ? and title = ?",
+                                                                              (t, "agentbox: passkey registration")).fetchall()
+print(r)
+sys.exit(not (len(r) == 1 and r[0][0] == sys.argv[1]))
+PY'
+R1=$(field $G/reg1.json regId)
+check "#353 the software authenticator's finish makes the credential, in probation" '[ "$(fin "$(field $G/reg1.json url)")" = "{\"ok\":true,\"state\":\"probation\"}" ]'
+check "  ... passkey list shows it, of boxadmin, with the authenticator's AAGUID, unconfirmed and unrevoked" '$A passkey list | tee $G/list1.json &&
+  python3 - $G/list1.json $R1 <<PY
+import json, sys
+k = [p for p in json.load(open(sys.argv[1]))["passkeys"] if p["id"] == sys.argv[2]]
+sys.exit(not (len(k) == 1 and k[0]["approver"] == "boxadmin" and k[0]["state"] == "probation" and k[0]["aaguid"] == "ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"
+              and k[0]["confirmed_at"] is None and k[0]["revoked_at"] is None and len(k[0]) == 8))
+PY'
+check "  ... with its PASSKEY probation record" '[ "$(pkrec $R1 probation)" = 1 ]'
+# the credential the 15 min check discards, made now
+$A passkey register --name boxadmin > $G/regd.json && fin "$(field $G/regd.json url)" > $G/regd.out
+RD=$(field $G/regd.json regId)
+check "#353 a second window's finish, left in probation for the 15 min check" '[ "$(cat $G/regd.out)" = "{\"ok\":true,\"state\":\"probation\"}" ]'
+echo "REG1 $R1"
+echo "REGD $RD"
+echo "CREATED1 $(created $R1)"
+echo "CREATEDD $(created $RD)"
+echo "fails=$fails"
+EOF
+  R1=$(sed -n 's/^REG1 //p' "$VM/guest.out") RD=$(sed -n 's/^REGD //p' "$VM/guest.out")
+  C1=$(sed -n 's/^CREATED1 //p' "$VM/guest.out") CD=$(sed -n 's/^CREATEDD //p' "$VM/guest.out")
+  [ -n "$R1" ] && [ -n "$C1" ] && [ -n "$CD" ] || die "no credential to confirm; see $LOG"
+  confirm c1 "$VM/id_vm" "$R1" || :
+  hcheck "#353 the Mac's agentbox passkey confirm shows the AAGUID and createdAt, and signs once with the VM key, boxadmin's" sh -c "
+    [ \"\$(cat '$L/c1.rc')\" = 0 ] && grep -qx 'bound aaguid: ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4' '$L/c1.out' && grep -qx 'bound createdAt: $C1' '$L/c1.out' &&
+    grep -q ': approved; ssh pgbox /var/lib/agentbox/current/bin/agentbox pending get --id pnd_' '$L/c1.out' && [ \"\$(wc -l < '$L/keygen')\" -eq 1 ]"
+  { echo "R1=$R1 GATE2='$(cat "$L/gate2.pub")'"; cat <<'EOF'; } | guest
+no_health_timer
+check "#353 once the box ran it, boxadmin's passkey is confirmed, with its confirmed_at" 'for i in $(seq 50); do [ "$(pstate $R1)" = confirmed ] && break; sleep 0.3; done
+  [ "$(pstate $R1)" = confirmed ] && $A passkey list | grep -q "\"id\":\"$R1\",\"approver\":\"boxadmin\",\"state\":\"confirmed\",\"aaguid\":\"[0-9a-f-]*\",\"created_at\":[0-9]*,\"confirmed_at\":[0-9]"'
+$A approver add --name gate2 --pub "$GATE2" > $G/gate2.json; cat $G/gate2.json
+check "#353 a second approver, gate2, that root added; passkey register and an EdDSA finish make its passkey" 'grep -q "\"ok\":true" $G/gate2.json &&
+  $A passkey register --name gate2 > $G/reg2.json && [ "$(fin -alg eddsa "$(field $G/reg2.json url)")" = "{\"ok\":true,\"state\":\"probation\"}" ]'
+echo "REG2 $(field $G/reg2.json regId)"
+echo "fails=$fails"
+EOF
+  R2=$(sed -n 's/^REG2 //p' "$VM/guest.out")
+  [ -n "$R2" ] || die "no second passkey; see $LOG"
+  confirm c2 "$VM/id_vm" "$R2" || :
+  P2=$(sed -n 's/.*\(pnd_[0-9A-Z]\{26\}\): approved; .*/\1/p' "$L/c2.out" | tail -n 1)
+  hcheck "#353 boxadmin's signature over gate2's passkey's confirm is approved at commit" sh -c "[ \"\$(cat '$L/c2.rc')\" = 0 ] && [ -n '$P2' ]"
+  { echo "R1=$R1 R2=$R2 P2=$P2"; cat <<'EOF'; } | guest
+no_health_timer
+check "#353   ... and then refused at the claim, NOT_FOUND_OR_NOT_OWNED: only gate2 confirms gate2's passkey" 'for i in $(seq 50); do
+  [ "$(rowstate $P2)" = "refused NOT_FOUND_OR_NOT_OWNED" ] && break; sleep 0.3; done; [ "$(rowstate $P2)" = "refused NOT_FOUND_OR_NOT_OWNED" ] && [ "$(pstate $R2)" = probation ]'
+echo "fails=$fails"
+EOF
+  confirm c3 "$L/gate2" "$R2" || :
+  hcheck "#353 gate2's own signature over that confirm is approved" sh -c "[ \"\$(cat '$L/c3.rc')\" = 0 ] && grep -q ': approved; ' '$L/c3.out'"
+  { echo "R1=$R1 R2=$R2"; cat <<'EOF'; } | guest
+no_health_timer
+check "#353   ... and confirms it" 'for i in $(seq 50); do [ "$(pstate $R2)" = confirmed ] && break; sleep 0.3; done; [ "$(pstate $R2)" = confirmed ]'
+# a contest: a second finish for a window that has its credential
+T1=$(date +%s) TM1=$(($(date +%s) * 1000))
+$A passkey register --name boxadmin > $G/reg3.json && R3=$(field $G/reg3.json regId) U3=$(field $G/reg3.json url)
+check "#353 a second finish for a window that has its credential is contested, and so is the credential" '[ "$(fin "$U3")" = "{\"ok\":true,\"state\":\"probation\"}" ] &&
+  [ "$(fin "$U3")" = "{\"ok\":false,\"reason\":\"contested\"}" ] && [ "$(fin "$U3")" = "{\"ok\":false,\"reason\":\"contested\"}" ] && [ "$(pstate $R3)" = contested ]'
+check "  ... with one ALERT passkey_contested and one ntfy alert" '[ "$(alerts_since $TM1 passkey_contested | grep -c $R3)" = 1 ] &&
+  for i in $(seq 30); do [ "$(ntfy_titled $T1 "agentbox: passkey contested")" -ge 1 ] && break; sleep 1; done; [ "$(ntfy_titled $T1 "agentbox: passkey contested")" = 1 ]'
+check "  ... and its confirm is contested" '$A passkey confirm --json --reg-id $R3 | grep -qx "{\"ok\":false,\"reason\":\"contested\"}"'
+# a finish for :8443 fails the exact-origin check and closes its window
+$A passkey register --name boxadmin > $G/reg4.json && R4=$(field $G/reg4.json regId) U4=$(field $G/reg4.json url)
+check "#353 a finish whose origin is the ntfy front's :8443 is refused, with a PASSKEY refused record that names origin" '[ "$(fin -bad origin "$U4")" = "{\"ok\":false,\"reason\":\"refused\"}" ] &&
+  for i in $(seq 50); do [ "$(pkrec $R4 refused origin)" = 1 ] && break; sleep 0.1; done; [ "$(pkrec $R4 refused origin)" = 1 ]'
+check "  ... and its window takes no other finish" '[ "$(fin "$U4")" = "{\"ok\":false,\"reason\":\"no_window\"}" ]'
+# a restart during a window
+$A passkey register --name boxadmin > $G/reg5.json && R5=$(field $G/reg5.json regId) U5=$(field $G/reg5.json url)
+check "#353 a rootd restart during a window expires it, with a PASSKEY expired record: the finish after it is no_window" 'systemctl restart agentbox-rootd.service &&
+  [ "$(fin "$U5")" = "{\"ok\":false,\"reason\":\"no_window\"}" ] && for i in $(seq 50); do [ "$(pkrec $R5 expired)" = 1 ] && break; sleep 0.2; done; [ "$(pkrec $R5 expired)" = 1 ]'
+# auditd stopped
+$A passkey register --name boxadmin > $G/reg6.json && R6=$(field $G/reg6.json regId) U6=$(field $G/reg6.json url)
+systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket"
+check "#353 with auditd stopped, passkey register opens no window: its INTENT was not ACKed" '[ ! -e /run/agentbox-audit/rootd.sock ] &&
+  ! $A passkey register --name boxadmin > $G/reg7.json && grep -q "the INTENT was not ACKed, nothing changed" $G/reg7.json && [ "$(openwindows)" = 1 ]'
+check "  ... a finish in the window opened before still makes its credential, its PASSKEY record in the journal alone" '[ "$(fin "$U6")" = "{\"ok\":true,\"state\":\"probation\"}" ] &&
+  journalctl -u agentbox-rootd -b -o cat | grep -q "passkey $R6 of approver boxadmin: probation"'
+check "  ... its confirm makes no P, and passkey revoke changes nothing" '! $A passkey confirm --json --reg-id $R6 > $G/c6.json && grep -q "nothing waits for a signature" $G/c6.json &&
+  ! $A passkey revoke --id $R1 > $G/rv.json && grep -q "the INTENT was not ACKed, nothing changed" $G/rv.json && [ "$(pstate $R1)" = confirmed ]'
+systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service
+check "  ... and with auditd back that record is still not in the chain" '[ "$(pkrec $R6 probation)" = 0 ]'
+check "#353 passkey revoke revokes boxadmin's confirmed passkey" '$A passkey revoke --id $R1 | grep -qx "{\"denied\":0,\"id\":\"$R1\",\"ok\":true}" && [ "$(pstate $R1)" = "confirmed revoked" ]'
+check "  ... and approver remove gate2 revokes gate2's" '$A approver remove --name gate2 | grep -q "\"ok\":true" && [ "$(pstate $R2)" = "confirmed revoked" ]'
+echo "fails=$fails"
+EOF
+  { echo "RD=$RD CD=$CD"; cat <<'EOF'; } | guest
+no_health_timer
+# the 15 min discard of the credential the first block left in probation: the time rule, then the timer's record
+now=$(($(date +%s) * 1000)); [ $((CD + 900000 - now)) -le 0 ] || sleep $(((CD + 900000 - now) / 1000 + 1))
+check "#353 15 min after its finish, the credential left in probation reads discarded, and its confirm is no_window" '[ "$(pstate $RD)" = discarded ] &&
+  $A passkey confirm --json --reg-id $RD | grep -qx "{\"ok\":false,\"reason\":\"no_window\"}"'
+check "  ... and within the next timer tick, its PASSKEY discarded record" 'for i in $(seq 60); do [ "$(pkrec $RD discarded)" = 1 ] && break; sleep 1; done
+  [ "$(pkrec $RD discarded)" = 1 ]'
+rm -f /run/systemd/system/agentbox-approvald.service && systemctl daemon-reload
 systemctl start agentbox-health.timer
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"
 EOF
+  hcheck "#353 the stub git, less, more and vi never ran" sh -c "[ ! -e '$L/ran' ]"
+  rm -rf "${L:?}"
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done ;;
 *) die "unknown stage $s (install, release, serve, passkeys)" ;;

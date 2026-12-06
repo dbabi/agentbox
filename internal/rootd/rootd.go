@@ -119,7 +119,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
-		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema} {
+		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -346,6 +346,7 @@ func Run(cfg Config) error {
 		return fmt.Errorf("pending rows approved unsigned: %v", err)
 	}
 	left := s.reconcileStart() // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
+	s.expirePasskeys(true)     // no registration window outlives a rootd (§5.4)
 	// approver #1 (§5.4): at first boot auditd starts after rootd, so the import retries after READY=1 until it lands
 	approver, ierr := s.importApprover()
 	if !approver {
@@ -383,6 +384,7 @@ func Run(cfg Config) error {
 		case <-ex.C:
 			s.expireAll() // every read path counts a stale ask expired already; this moves it, with its reason (§5.4 Expiry)
 			s.flushApprove()
+			s.expirePasskeys(false)
 		case <-ctx.Done():
 			// the listeners stay open: a new request gets "stopping" instead of waiting for the next rootd, and the
 			// seal socket keeps serving the RESULTs in flight
@@ -502,6 +504,9 @@ type server struct {
 	// approve.sock (#353): the open connections, and the ALERTs and ntfy alert its refused lines raised
 	approveConns connSet
 	approveAlert approveAlerts
+	// passkey.register (#353): one at a time, and how it stops approvald (nil: stopApprovaldUnit)
+	regMu         sync.Mutex
+	stopApprovald func() error
 }
 
 // drainTimeout bounds the wait at stop for requests in flight, below the unit's TimeoutStopSec=90s.
@@ -861,6 +866,14 @@ func (s *server) admin(r request, p peer) reply {
 		return s.approverRemove(r)
 	case "approver.list":
 		return s.approverList()
+	case "passkey.register":
+		return s.passkeyRegister(r)
+	case "passkey.confirm":
+		return s.passkeyConfirm(r, p)
+	case "passkey.revoke":
+		return s.passkeyRevoke(r)
+	case "passkey.list":
+		return s.passkeyList()
 	case "policy.set":
 		return s.policySet(r)
 	case "policy.check":

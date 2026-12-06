@@ -52,3 +52,42 @@ func TestPhoneCLI(t *testing.T) {
 		}
 	}
 }
+
+// #353: on the box, agentbox passkey sends passkey.register{name}, passkey.confirm{regId}, passkey.list and
+// passkey.revoke{id} on rootd-admin.sock. confirm --json writes rootd's reply line as it came into a pipe, as pending
+// get --json does, where the laptop's confirm reads it; with no --reg-id, confirm is the laptop's. A missing or
+// malformed value sends nothing.
+func TestPasskeyCLI(t *testing.T) {
+	const reg = "reg_01M90Q8680Y1Y2C05BDH67YDC0"
+	reply := `{"ok":true,"pending":"pnd_01M90Q8680Y1Y2C05BDH67YDBZ","h":"` + strings.Repeat("a", 64) + `","note":"<&>"}`
+	got := fakeAdmin(t, reply)
+	for _, args := range [][]string{{"passkey", "register", "--name", "boxadmin"}, {"passkey", "confirm", "--reg-id", reg}, {"passkey", "list"},
+		{"passkey", "revoke", "--id", reg}} {
+		if _, err := stdout(t, func() error { return run(args) }); err != nil {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	out, err := stdout(t, func() error { return run([]string{"passkey", "confirm", "--json", "--reg-id", reg}) })
+	if err != nil || string(out) != reply+"\n" {
+		t.Errorf("confirm --json: %v %q", err, out)
+	}
+	want := []string{`{"args":{"name":"boxadmin"},"op":"passkey.register"}`, `{"args":{"regId":"` + reg + `"},"op":"passkey.confirm"}`,
+		`{"op":"passkey.list"}`, `{"args":{"id":"` + reg + `"},"op":"passkey.revoke"}`, `{"args":{"regId":"` + reg + `"},"op":"passkey.confirm"}`}
+	if !slices.Equal(got(), want) {
+		t.Errorf("rootd got %q, want %q", got(), want)
+	}
+	for _, args := range [][]string{{"passkey", "register"}, {"passkey", "register", "--name", "x", "y"}, {"passkey", "confirm", "--reg-id", "pnd_01M90Q8680Y1Y2C05BDH67YDBZ"},
+		{"passkey", "confirm", "--reg-id=" + reg + "x"}, {"passkey", "revoke"}, {"passkey", "revoke", "--id", "x"}, {"passkey", "list", "x"}, {"passkey", "other"}} {
+		if _, err := stdout(t, func() error { return run(args) }); err == nil {
+			t.Errorf("%q passed", args)
+		}
+	}
+	if n := len(got()); n != len(want) {
+		t.Errorf("a refused command reached rootd: %d requests", n)
+	}
+	fakeAdmin(t, `{"ok":false,"reason":"no_window"}`)
+	if out, err := stdout(t, func() error { return run([]string{"passkey", "confirm", "--json", "--reg-id", reg}) }); err == nil ||
+		string(out) != `{"ok":false,"reason":"no_window"}`+"\n" {
+		t.Errorf("confirm --json of no window: %v %q", err, out)
+	}
+}
