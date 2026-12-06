@@ -596,12 +596,13 @@ $A passkey confirm --json --reg-id $R4 > $G/pc4.json && PC=$(field $G/pc4.json p
 ssh-keygen -q -t ed25519 -N "" -C phone-gate-gx -f $G/gx < /dev/null
 AA=$(runuser -u boxadmin -- $A approver add --name "gx-$(date +%s)" --pub "$(cat $G/gx.pub)" | sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p')
 TM2=$(($(date +%s) * 1000))
+# RID is each row's id: inside a check's string, $1 and $2 are check's own arguments
 for r in "repo.push $PU" "gh.pr.comment $CM" "gh.issue.comment $IC" "passkey.confirm $PC" "approver.add $AA"; do
-  set -- $r
-  printf '{"op":"pending.get","id":"%s"}\n' "$2" > $G/g3
-  check "PLAN-G3/G4 a $1 row: pending.get is not_found, a valid assertion over its H is refused, and it keeps its state, nonce and signer, with no INTENT" '
-    [ -n "$2" ] && [ "$(approve $G/g3)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] && [ "$(assert -key $KD/k1 -h "$(h $2)" -box $BOX $2)" = "$REFUSED" ] &&
-    [ "$(prow $2)" = "pending - - 0" ] && [ "$(intents $2)" = 0 ]'
+  ROP=${r%% *} RID=${r#* }
+  printf '{"op":"pending.get","id":"%s"}\n' "$RID" > $G/g3
+  check "PLAN-G3/G4 a $ROP row: pending.get is not_found, a valid assertion over its H is refused, and it keeps its state, nonce and signer, with no INTENT" '
+    [ -n "$RID" ] && [ "$(approve $G/g3)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] && [ "$(assert -key $KD/k1 -h "$(h $RID)" -box $BOX $RID)" = "$REFUSED" ] &&
+    [ "$(prow $RID)" = "pending - - 0" ] && [ "$(intents $RID)" = 0 ]'
 done
 check "  ... the five with ALERT phone_ineligible records that count 5" 'for i in $(seq 40); do [ "$(asum $TM2 phone_ineligible)" -ge 5 ] && break; sleep 5; done
   [ "$(asum $TM2 phone_ineligible)" = 5 ]'
