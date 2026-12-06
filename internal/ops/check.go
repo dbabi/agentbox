@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,8 +27,9 @@ func CheckDenial(op string, args []byte, reply []byte) (d Denial, witness string
 	return d, WitnessLine(d), true
 }
 
-// CheckAskReply is the in-task check of a successful ask.quote or ask.status reply to the request args it sent. It
-// returns the reply re-encoded. ok=false means the reply failed: as for CheckDenial, the caller shows the returned
+// CheckAskReply is the in-task check of a successful ask.quote or ask.status reply to the request args it sent. An
+// ask.status view holds a row exactly when the request named an id, and then that id's (#101). It returns the reply
+// re-encoded. ok=false means the reply failed: as for CheckDenial, the caller shows the returned
 // BROKER_UNAVAILABLE{gate} instead and writes the returned witness line.
 func CheckAskReply(op string, args, reply []byte) (out []byte, d Denial, witness string, ok bool) {
 	err := errors.New("not an ask read")
@@ -39,13 +41,111 @@ func CheckAskReply(op string, args, reply []byte) (out []byte, d Denial, witness
 		json.Unmarshal(args, &req)
 		out, err = CheckQuoteReply(reply, len(req.Ops))
 	case "ask.status":
-		out, err = CheckStatusReply(reply)
+		var req struct {
+			ID string `json:"id"`
+		}
+		json.Unmarshal(args, &req)
+		var v StatusReply
+		if out, err = CheckStatusReply(reply); err == nil {
+			json.Unmarshal(out, &v)
+			if v.Ask == nil && req.ID != "" || v.Ask != nil && v.Ask.ID != req.ID {
+				err = errors.New("a row view for another id")
+			}
+		}
 	}
 	if err != nil {
-		d = Deny(BrokerUnavailable, "gate", Slots{Op: op, By: "forwarder"})
-		return nil, d, WitnessMalformed(d), false
+		return nil, malformed(op), WitnessMalformed(malformed(op)), false
 	}
 	return out, Denial{}, "", true
+}
+
+// malformed is what the task sees for a gate reply to op that failed the in-task check.
+func malformed(op string) Denial {
+	return Deny(BrokerUnavailable, "gate", Slots{Op: op, By: "forwarder"})
+}
+
+// reGen is a generation number as JSON writes it: an integer from 0, at most 16 digits.
+var reGen = regexp.MustCompile(`^(0|[1-9][0-9]{0,15})$`)
+
+// MaxResult bounds a result the in-task check reads: a gate reply line, as rootd bounds its services' (#101).
+const MaxResult = 1 << 20
+
+// CheckResult is the in-task check of a successful reply to op, an agent's op other than ask.quote and ask.status: the
+// gate's {opId, result} (§5.3 Op outputs). opId is empty, an op id, or the pending id of an executed write that a
+// resubmission answers with (§5.4 step 5). result holds only the op's agent-visible outputs, each in its grammar: the
+// agentbox-generated ones resultFields names and the op's declared flags (net.allow_domain's alreadyAllowed), or a
+// tainting read's declared outputs, of their declared type: GitHub's text, which taints the task before it is returned
+// (§5.3 Read taint rule). Never a GitHub-assigned number or URL. It returns the reply re-encoded as the gate encodes
+// it; ok=false is as for CheckAskReply.
+func CheckResult(op string, reply []byte) (out []byte, d Denial, witness string, ok bool) {
+	out, err := checkResult(op, reply)
+	if err != nil {
+		return nil, malformed(op), WitnessMalformed(malformed(op)), false
+	}
+	return out, Denial{}, "", true
+}
+
+func checkResult(op string, b []byte) ([]byte, error) {
+	o, ok := opDef(op)
+	if !ok || !o.AgentCallable() || o.Group == "" || op == "ask.quote" || op == "ask.status" || len(b) > MaxResult {
+		return nil, errors.New("not a result this check reads")
+	}
+	var r struct {
+		OpID   string                     `json:"opId"`
+		Result map[string]json.RawMessage `json:"result"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil || dec.More() {
+		return nil, errors.New("not one {opId, result} object")
+	}
+	if r.OpID != "" && !ids.Is(ids.Op, r.OpID) && !ids.Is(ids.Pending, r.OpID) {
+		return nil, errors.New("bad opId")
+	}
+	res := map[string]any{}
+	for k, raw := range r.Result {
+		i := slices.IndexFunc(o.Out, func(f Field) bool { return f.Name == k })
+		var s string
+		var n json.Number
+		switch {
+		case i >= 0 && o.TaintsOutput:
+			v := bytes.TrimLeft(raw, " \t\r\n")
+			if t := map[string]byte{"object": '{', "array": '['}[o.Out[i].Type]; t == 0 || len(v) == 0 || v[0] != t {
+				return nil, fmt.Errorf("output %s is not of its type", k)
+			}
+			res[k] = raw
+			continue
+		case i >= 0 && o.Out[i].Type == "boolean":
+			var v bool
+			if json.Unmarshal(raw, &v) != nil {
+				return nil, fmt.Errorf("flag %s is not a boolean", k)
+			}
+			res[k] = v
+			continue
+		case !slices.Contains(resultFields(op), k):
+			return nil, fmt.Errorf("%s is not an agent-visible output of %s", k, op)
+		case k == "gen":
+			d := json.NewDecoder(bytes.NewReader(raw))
+			d.UseNumber()
+			if d.Decode(&n) != nil || !reGen.MatchString(n.String()) {
+				return nil, errors.New("gen is not a generation number")
+			}
+			res[k] = n
+			continue
+		case json.Unmarshal(raw, &s) != nil:
+			return nil, fmt.Errorf("%s is not a string", k)
+		}
+		if re := map[string]*regexp.Regexp{"oid": reOID, "headOid": reOID, "remote": reRemote, "digest": reDigest}[k]; !re.MatchString(s) ||
+			k == "digest" && len(s) != 64 {
+			return nil, fmt.Errorf("%s fails its grammar", k)
+		}
+		res[k] = s
+	}
+	m := map[string]any{"opId": r.OpID}
+	if r.Result != nil {
+		m["result"] = res
+	}
+	return json.Marshal(m)
 }
 
 // matchRequest: the denial names the op it was for, and its subject only fields of that request.

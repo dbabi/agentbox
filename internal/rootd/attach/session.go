@@ -50,6 +50,7 @@ const SettingsFile = "claude-settings-attach.json"
 
 var settings = func() map[string]any {
 	m := maps.Clone(task.ClaudeManaged)
+	m["allowedMcpServers"] = []string{} // attach runs no MCP server, agentbox mcp neither: it has no gate socket (#101)
 	m["autoMemoryEnabled"] = false
 	m["env"] = map[string]string{"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 	return m

@@ -153,7 +153,7 @@
     },
     {
       "name": "ask.batch",
-      "description": "Always asks (1 of your task's ask budget); laptop CLI only. Submit a push and its PR, or a push and its replies to one PR, as one ask.",
+      "description": "Always asks (1 of your task's ask budget); laptop CLI only. Submit a push and its PR, or, on a private remote, a push and its replies to one PR, as one ask. A reply batch takes the PR number from your prompt or gh.pr.read (a tainting read), never from ask.status. If an ask is denied or your budget is spent, stop at the local branch and report.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -191,7 +191,7 @@
     },
     {
       "name": "ask.quote",
-      "description": "Never asks a human. Quote what 1 to 8 ops would cost this task before acting. Quote your whole plan once.",
+      "description": "Never asks a human. Quote what 1 to 8 ops would cost this task before acting. Quote your whole plan once. Reasons are coarse: signed covers every signed cause. No agent-wide cap is reported.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -224,7 +224,7 @@
     },
     {
       "name": "ask.status",
-      "description": "Never asks a human. Show this task's asks and taint; with id, that ask's state. waitMs (at most 25000) waits for a change.",
+      "description": "Never asks a human. Show this task's asks and taint; with id, that ask's state. waitMs (at most 25000) waits for a change. Wait for an ask with this, or end the task normally: the ask stays open. If your tool calls can't wait 25 s, run agentbox ask wait \u003cid\u003e in the shell instead.",
       "inputSchema": {
         "type": "object",
         "properties": {

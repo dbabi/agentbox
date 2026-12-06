@@ -297,6 +297,31 @@ func TestLogRingAndWitness(t *testing.T) {
 	}
 }
 
+// #101: RecordLine logs the denial and writes the witness line the in-task check gave with it: a malformed reply's.
+func TestRecordLine(t *testing.T) {
+	_, _, rec := setup(t, "git", 0)
+	fd, err := syscall.Open(rec.Witness, syscall.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd := os.NewFile(uintptr(fd), "w")
+	defer rd.Close()
+	d, w, ok := ops.CheckDenial("repo.push", []byte(`{}`), []byte(`{"v":1}`))
+	if ok {
+		t.Fatal("a bad denial passes")
+	}
+	rec.RecordLine(d, w)
+	rd.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 4096)
+	n, _ := rd.Read(buf)
+	if got := strings.TrimSuffix(string(buf[:n]), "\n"); got != w || !strings.HasSuffix(got, " repo.push BROKER_UNAVAILABLE forwarder malformed") {
+		t.Fatalf("witness %q, want %q", got, w)
+	}
+	if ds := Recent(rec.Log, 10); len(ds) != 1 || ds[0].ID != d.ID {
+		t.Fatalf("log %+v", ds)
+	}
+}
+
 func TestWhy(t *testing.T) {
 	t.Setenv("HOME", shortDir(t))
 	for args, want := range map[string]string{"--errno EOPNOTSUPP": "seccomp profile refuses btrfs ioctls", "": "No denials logged",

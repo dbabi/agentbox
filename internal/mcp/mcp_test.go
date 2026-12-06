@@ -1,0 +1,671 @@
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"agentbox/internal/ops"
+	"agentbox/internal/taskrun"
+)
+
+var update = flag.Bool("update", false, "rewrite testdata/*.golden with the conversations the tests get now")
+
+const (
+	pnd   = "pnd_01KBZ0000000000000000000AA"
+	other = "pnd_01KBZ0000000000000000000BB"
+	opID  = "op_01KBZ0000000000000000000CC"
+)
+
+func shortDir(t testing.TB) string {
+	d, err := os.MkdirTemp("/tmp", "mcp") // sun_path is 104 bytes on macOS: t.TempDir is too long
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	return d
+}
+
+// fakeGate answers each connection's one line with reply(method, params, line); got lists the methods it was sent.
+type fakeGate struct {
+	sock  string
+	mu    sync.Mutex
+	got   []string
+	reply func(method string, params json.RawMessage) string
+}
+
+func newGate(t testing.TB, reply func(method string, params json.RawMessage) string) *fakeGate {
+	g := &fakeGate{sock: filepath.Join(shortDir(t), "gate.sock"), reply: reply}
+	ln, err := net.Listen("unix", g.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				line, err := bufio.NewReader(c).ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				m, p, _ := Request(line)
+				g.mu.Lock()
+				g.got = append(g.got, m)
+				f := g.reply
+				g.mu.Unlock()
+				if r := f(m, p); r != "" {
+					io.WriteString(c, r+"\n")
+				}
+			}()
+		}
+	}()
+	return g
+}
+
+func (g *fakeGate) methods() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.got)
+}
+
+func rpcResult(v any) string {
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage("1"), "result": v})
+	return string(b)
+}
+
+func rpcDenial(id string, d ops.Denial) string {
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id), "error": map[string]any{"code": ops.RPCDenial, "message": d.Code, "data": d}})
+	return string(b)
+}
+
+func view(id, state string) ops.StatusReply {
+	v := ops.StatusReply{Asks: ops.Asks{Max: 3, Used: 1, Open: 1, Left: 2}, Open: []string{pnd}}
+	if id != "" {
+		v.Ask = &ops.AskRow{ID: id, Op: "repo.push", State: state, Channel: "cli", ExpiresAt: 1_800_000_000_000}
+	}
+	return v
+}
+
+// honest answers as agentboxd's gate does: UNKNOWN_OP for a name no agent may call, INVALID_ARGS from the registry
+// schema, UNKNOWN_OP for an op the gate doesn't run (memory.write), rootd's reply for the rest.
+func honest(method string, params json.RawMessage) string {
+	o, ok := ops.Lookup(method)
+	if !ok || !o.AgentCallable() {
+		return rpcDenial("1", ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"}))
+	}
+	if _, aerr := o.ValidateArgs(params); aerr != nil {
+		return rpcDenial("1", aerr.Denial(o.Name, "gate"))
+	}
+	if !o.Rootd {
+		return rpcDenial("1", ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"}))
+	}
+	switch method {
+	case "ask.status":
+		var a struct{ ID string }
+		json.Unmarshal(params, &a)
+		return rpcResult(view(a.ID, "pending"))
+	case "repo.create":
+		return rpcResult(map[string]any{"opId": opID})
+	}
+	return rpcDenial("1", ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: method, By: "floor", Pending: pnd, Reason: "signed"}))
+}
+
+// witness is a FIFO with rootd's read end open; lines reads what was written to it so far.
+func witness(t testing.TB) (*taskrun.Recorder, func() []string) {
+	dir := shortDir(t)
+	rec := &taskrun.Recorder{Log: filepath.Join(dir, "home", ".agentbox", "denials.jsonl"), Witness: filepath.Join(dir, "w")}
+	syscall.Mkfifo(rec.Witness, 0o600)
+	fd, err := syscall.Open(rec.Witness, syscall.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd := os.NewFile(uintptr(fd), "w")
+	t.Cleanup(func() { rd.Close() })
+	var seen []string
+	return rec, func() []string {
+		rd.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		buf := make([]byte, 64<<10)
+		n, _ := rd.Read(buf)
+		if n > 0 {
+			seen = append(seen, strings.Split(strings.TrimSuffix(string(buf[:n]), "\n"), "\n")...)
+		}
+		return seen
+	}
+}
+
+// client runs a Server on pipes: send writes one line and returns the reply line, "" if none comes within wait.
+type client struct {
+	in  *io.PipeWriter
+	out chan string
+	end chan error
+}
+
+func serve(t testing.TB, s *Server) *client {
+	ir, iw := io.Pipe()
+	or, ow := io.Pipe()
+	c := &client{in: iw, out: make(chan string, 16), end: make(chan error, 1)}
+	go func() { c.end <- s.Serve(ir, ow); ow.Close() }()
+	go func() {
+		sc := bufio.NewScanner(or)
+		sc.Buffer(make([]byte, 64<<10), 2*MaxLine)
+		for sc.Scan() {
+			c.out <- sc.Text()
+		}
+		close(c.out)
+	}()
+	t.Cleanup(func() { iw.Close() })
+	return c
+}
+
+func (c *client) send(line string, wait time.Duration) string {
+	io.WriteString(c.in, line+"\n")
+	select {
+	case r := <-c.out:
+		return r
+	case <-time.After(wait):
+		return ""
+	}
+}
+
+var reIDs = regexp.MustCompile(`dn_[0-7][0-9A-HJKMNP-TV-Z]{25}`)
+
+// golden runs steps through a fresh server and compares the conversation with testdata/name.golden: each request,
+// then its reply with denial ids and the tool list elided ("(none)" when none comes). It returns the gate's methods
+// and the witness lines.
+func golden(t *testing.T, name string, steps []string) ([]string, []string) {
+	g := newGate(t, honest)
+	rec, lines := witness(t)
+	c := serve(t, &Server{Gate: NewGate(g.sock), Rec: rec, Version: "test"})
+	var b strings.Builder
+	tools := regexp.MustCompile(`"tools":\[.*\]`)
+	for _, st := range steps {
+		r := c.send(st, 2*time.Second)
+		if strings.Contains(st, `"tools/list"`) && strings.Contains(r, `"result"`) {
+			var res struct {
+				Result struct{ Tools json.RawMessage }
+			}
+			if json.Unmarshal([]byte(r), &res) != nil || !bytes.Equal(res.Result.Tools, ops.MCPTools()) {
+				t.Errorf("tools/list does not list ops.MCPTools: %.300s", r)
+			}
+			r = tools.ReplaceAllString(r, `"tools":"<ops.MCPTools>"`)
+		}
+		if r == "" {
+			r = "(none)"
+		}
+		b.WriteString("> " + st + "\n< " + reIDs.ReplaceAllString(r, "dn_ID") + "\n")
+	}
+	p := filepath.Join("testdata", name+".golden")
+	if *update {
+		os.MkdirAll("testdata", 0o755)
+		os.WriteFile(p, []byte(b.String()), 0o644)
+	}
+	want, err := os.ReadFile(p)
+	if err != nil || string(want) != b.String() {
+		t.Errorf("%s differs (go test ./internal/mcp -run %s -update rewrites it):\n%s", p, t.Name(), b.String())
+	}
+	return g.methods(), lines()
+}
+
+func meta(v string) string {
+	return `"_meta":{"io.modelcontextprotocol/protocolVersion":"` + v + `","io.modelcontextprotocol/clientCapabilities":{}}`
+}
+
+// The 2026-07-28 era: server/discover, the _meta keys, resultType, ttlMs and cacheScope, -32022 with the supported
+// list; C-G1's open clause: ask.status{waitMs:"x"} is INVALID_ARGS at /waitMs, an unknown tool and memory.write are
+// UNKNOWN_OP, each isError with one agentbox-denial/v1 block; taskrun's task.* never reach the gate.
+func TestServeModern(t *testing.T) {
+	m := meta(Modern)
+	got, wit := golden(t, "modern", []string{
+		`{"jsonrpc":"2.0","id":"server-discover-probe-1","method":"server/discover","params":{` + m + `}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{` + meta("1900-01-01") + `}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"ping","params":{` + m + `}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{` + m + `}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{` + m + `,"name":"ask.status","arguments":{"waitMs":"x"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{` + m + `,"name":"no.such_tool","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{` + m + `,"name":"memory.write","arguments":{"scope":"agent/a","title":"t","body":"b"}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{` + m + `,"name":"task.result","arguments":{"exit":0}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{` + m + `,"name":"ask.status","arguments":{"id":"` + pnd + `","waitMs":25000}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{` + m + `,"name":"repo.create","arguments":{"name":"app"}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{` + m + `,"name":"repo.push","arguments":"x"}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"resources/list","params":{` + m + `}}`,
+		`{"jsonrpc":"2.0","id":13,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}`,
+		`{"jsonrpc":"2.0","id":null,"method":"ping"}`,
+		`not json`,
+	})
+	if want := []string{"ask.status", "memory.write", "ask.status", "repo.create"}; !slices.Equal(got, want) {
+		t.Errorf("the gate got %v, want %v: no unknown tool or task.* goes out", got, want)
+	}
+	checkWitness(t, wit, []string{"ask.status INVALID_ARGS gate", "- UNKNOWN_OP gate", "- UNKNOWN_OP gate", "- UNKNOWN_OP gate"})
+}
+
+// The 2025-11-25 era: initialize (any requested version gets 2025-11-25), then its own shapes; ping before it; the
+// same C-G1 clause; and a modern request on the same process is served as its own era.
+func TestServeLegacy(t *testing.T) {
+	got, wit := golden(t, "legacy", []string{
+		`{"jsonrpc":"2.0","id":0,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":1,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"codex-mcp-client","version":"0.171.0"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"progressToken":0}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ask.status","arguments":{"waitMs":"x"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"no.such_tool"}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"memory.write","arguments":{"scope":"agent/a","title":"t","body":"b"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ask.status","arguments":{"id":"` + pnd + `"}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"server/discover"}`,
+		`{"jsonrpc":"2.0","id":9,"method":"server/discover","params":{` + meta(Modern) + `}}`,
+	})
+	if want := []string{"ask.status", "memory.write", "ask.status"}; !slices.Equal(got, want) {
+		t.Errorf("the gate got %v, want %v", got, want)
+	}
+	checkWitness(t, wit, []string{"ask.status INVALID_ARGS gate", "- UNKNOWN_OP gate", "- UNKNOWN_OP gate"})
+}
+
+func checkWitness(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("witness %q, want %d lines", got, len(want))
+	}
+	for i, l := range got {
+		if e, err := ops.ParseWitness(l); err != nil || !strings.HasSuffix(l, " "+want[i]) || e.Malformed {
+			t.Errorf("witness line %d: %q, want ... %s", i, l, want[i])
+		}
+	}
+}
+
+// tools/list is gen/mcp-tools.json's tools, from the compiled registry, with x-agentbox-audit dropped: 48 of them.
+func TestToolsList(t *testing.T) {
+	b, err := os.ReadFile("../../gen/mcp-tools.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct{ Tools []map[string]any }
+	json.Unmarshal(b, &doc)
+	var drop func(v any)
+	drop = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			delete(x, "x-agentbox-audit")
+			for _, e := range x {
+				drop(e)
+			}
+		case []any:
+			for _, e := range x {
+				drop(e)
+			}
+		}
+	}
+	for _, tl := range doc.Tools {
+		drop(tl)
+	}
+	want, _ := json.Marshal(doc.Tools)
+	if !bytes.Equal(want, ops.MCPTools()) || bytes.Contains(ops.MCPTools(), []byte("x-agentbox-audit")) || len(doc.Tools) != 48 {
+		t.Fatalf("%d tools; MCPTools is not gen/mcp-tools.json less its audit classes", len(doc.Tools))
+	}
+}
+
+// Every reply passes the in-task check (§5.6 Integrity, C-G1): a bad gate reply is BROKER_UNAVAILABLE{gate} with a
+// malformed witness line, and none of its bytes come out. An honest one comes out as the gate encoded it.
+func TestCheck(t *testing.T) {
+	const canary = "CANARY-gate-text"
+	st := `{"id":"` + pnd + `"}`
+	push := `{"remote":"origin","ref":"refs/heads/agent/a/x","oid":"` + strings.Repeat("a", 40) + `"}`
+	quar := ops.Deny(ops.MemoryQuarantined, "", ops.Slots{Op: "memory.write", By: "gate"})
+	capped := ops.Deny(ops.CapReached, "connections", ops.Slots{By: "gate"})
+	issue, _ := json.Marshal(map[string]any{"opId": opID, "result": map[string]any{"issue": map[string]any{"title": "é <b>", "number": 7}}})
+	good := []struct{ method, params, line string }{
+		{"ask.status", st, rpcResult(view(pnd, "pending"))},
+		{"ask.status", `{}`, rpcResult(view("", ""))},
+		{"repo.push", push, rpcDenial("1", ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: "repo.push", By: "floor", Pending: pnd, Reason: "signed"}))},
+		{"repo.push", push, rpcResult(map[string]any{"opId": pnd, "result": map[string]any{"oid": strings.Repeat("a", 40), "remote": "origin"}})},
+		{"repo.create", `{"name":"app"}`, rpcResult(map[string]any{"opId": opID})},
+		{"gh.issue.read", `{"remote":"origin","number":7}`, rpcResult(json.RawMessage(issue))},
+		{"net.allow_domain", `{"host":"example.com","port":443,"reason":"x"}`, rpcResult(map[string]any{"opId": "", "result": map[string]any{"alreadyAllowed": true}})},
+		{"memory.write", `{}`, rpcDenial("1", quar)},
+		{"repo.push", push, rpcDenial("null", capped)},
+		{"task.taint_self", `{"source":"cache:go"}`, rpcResult(map[string]any{})},
+		{"task.result", `{"exit":1}`, rpcResult(map[string]any{"stopped": "failed"})},
+	}
+	for _, c := range good {
+		r := Check(c.method, json.RawMessage(c.params), json.RawMessage("1"), []byte(c.line))
+		if r.Refused || string(r.Line()) != c.line {
+			t.Errorf("%s: an honest reply comes out as %s, want %s", c.method, r.Line(), c.line)
+		}
+	}
+	if _, isErr := (Reply{Denial: &quar}).Text(); isErr {
+		t.Error("MEMORY_QUARANTINED is isError: the write was stored")
+	}
+	d := ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: "repo.push", By: "floor", Pending: pnd, Reason: "signed"})
+	badMsg := strings.Replace(string(d.JSON()), `"msg":"`, `"msg":"`+canary+` `, 1)
+	bad := []struct{ name, method, params, line string }{
+		{"free text in a denial", "repo.push", push, strings.Replace(rpcDenial("1", d), string(d.JSON()), badMsg, 1)},
+		{"a denial whose message is not its code", "repo.push", push, strings.Replace(rpcDenial("1", d), `"message":"NEEDS_SIGNATURE"`, `"message":"`+canary+`"`, 1)},
+		{"a denial for another op", "repo.merge", `{}`, rpcDenial("1", d)},
+		{"a non-denial error", "repo.push", push, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"` + canary + `"}}`},
+		{"a GitHub URL in an ask.status result", "ask.status", st, strings.Replace(rpcResult(view(pnd, "executed")), `"channel"`, `"result":{"remote":"https://github.com/o/`+canary+`"},"channel"`, 1)},
+		{"a row view for another id", "ask.status", st, rpcResult(view(other, "pending"))},
+		{"a row view nobody asked for", "ask.status", `{}`, rpcResult(view(pnd, "pending"))},
+		{"a PR URL in a result", "gh.pr.create", `{}`, rpcResult(map[string]any{"opId": opID, "result": map[string]any{"url": "https://github.com/o/r/pull/" + canary}})},
+		{"a PR number in a result", "gh.pr.create", `{}`, rpcResult(map[string]any{"opId": opID, "result": map[string]any{"number": 42, "remote": canary}})},
+		{"a non-hex OID", "repo.push", push, rpcResult(map[string]any{"opId": opID, "result": map[string]any{"oid": canary}})},
+		{"text as an opId", "repo.create", `{}`, rpcResult(map[string]any{"opId": canary})},
+		{"a field beside opId", "repo.create", `{}`, rpcResult(map[string]any{"opId": opID, "note": canary})},
+		{"a field beside the result", "repo.create", `{}`, `{"jsonrpc":"2.0","id":1,"result":{"opId":"` + opID + `"},"note":"` + canary + `"}`},
+		{"another id", "repo.create", `{}`, `{"jsonrpc":"2.0","id":2,"result":{"opId":"` + opID + `"}}`},
+		{"no jsonrpc", "repo.create", `{}`, `{"id":1,"result":{"opId":"` + opID + `"}}`},
+		{"a result and an error", "repo.create", `{}`, `{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":-32010,"message":"x"}}`},
+		{"trailing data", "repo.create", `{}`, rpcResult(map[string]any{"opId": opID}) + canary},
+		{"not JSON", "repo.create", `{}`, canary},
+		{"an op-less result", "no.such_op", `{}`, rpcResult(map[string]any{"opId": opID})},
+		{"task.fetch's prompt", "task.fetch", `{}`, rpcResult(map[string]any{"task": "task_x", "cli": "sh", "prompt": canary})},
+		{"a stop reason no gate gives", "task.result", `{}`, rpcResult(map[string]any{"stopped": canary})},
+		{"over 1 MiB", "repo.create", `{}`, rpcResult(map[string]any{"opId": opID, "x": strings.Repeat("a", MaxLine)})},
+	}
+	for _, c := range bad {
+		r := Check(c.method, json.RawMessage(c.params), json.RawMessage("1"), []byte(c.line))
+		w, err := ops.ParseWitness(r.Witness)
+		if !r.Refused || r.Denial == nil || r.Denial.Code != "BROKER_UNAVAILABLE" || r.Denial.What != "gate" || err != nil || !w.Malformed ||
+			bytes.Contains(r.Line(), []byte(canary)) {
+			t.Errorf("%s: %s (witness %q)", c.name, r.Line(), r.Witness)
+		}
+	}
+}
+
+// The same bad replies through agentbox mcp: the tool result is BROKER_UNAVAILABLE{gate}, its witness line malformed,
+// its log entry written, and no byte of the reply reaches the client.
+func TestServeRelaysBadReplies(t *testing.T) {
+	const canary = "CANARY-gate-text"
+	replies := []string{
+		`{"jsonrpc":"2.0","id":1,"error":{"code":-32010,"message":"UNKNOWN_OP","data":{"msg":"` + canary + `"}}}`,
+		strings.Replace(rpcResult(view(pnd, "executed")), `"channel"`, `"result":{"oid":"`+canary+`"},"channel"`, 1),
+		rpcResult(view(other, "pending")),
+		canary,
+	}
+	var mu sync.Mutex
+	i := 0
+	g := newGate(t, func(string, json.RawMessage) string {
+		mu.Lock()
+		defer mu.Unlock()
+		i++
+		return replies[i-1]
+	})
+	rec, lines := witness(t)
+	c := serve(t, &Server{Gate: NewGate(g.sock), Rec: rec, Version: "test"})
+	for n := range replies {
+		r := c.send(`{"jsonrpc":"2.0","id":`+string(rune('1'+n))+`,"method":"tools/call","params":{`+meta(Modern)+`,"name":"ask.status","arguments":{"id":"`+pnd+`"}}}`, 2*time.Second)
+		var res struct {
+			Result struct {
+				Content []struct{ Type, Text string }
+				IsError bool
+			}
+		}
+		if json.Unmarshal([]byte(r), &res) != nil || !res.Result.IsError || len(res.Result.Content) != 1 || strings.Contains(r, canary) ||
+			!strings.Contains(res.Result.Content[0].Text, ops.DenialPrefix+`{"v":1,"id":"dn_`) || !strings.Contains(r, `\"code\":\"BROKER_UNAVAILABLE\"`) {
+			t.Errorf("reply %d: %s", n, r)
+		}
+	}
+	w := lines()
+	if len(w) != len(replies) {
+		t.Fatalf("witness %q", w)
+	}
+	for _, l := range w {
+		if e, err := ops.ParseWitness(l); err != nil || !e.Malformed || e.Code != "BROKER_UNAVAILABLE" || e.Op != "ask.status" {
+			t.Errorf("witness line %q", l)
+		}
+	}
+	if ds := taskrun.Recent(rec.Log, 10); len(ds) != len(replies) || ds[0].Code != "BROKER_UNAVAILABLE" {
+		t.Errorf("log: %+v", ds)
+	}
+}
+
+// A gate that can't be reached within the retry, or closes with no reply, is BROKER_UNAVAILABLE{gate} with no op:
+// the request may never have reached it, so its line is no malformed one, and rootd's witness check skips it.
+func TestGateUnavailable(t *testing.T) {
+	g := NewGate(filepath.Join(shortDir(t), "none.sock"))
+	g.Retry = 300 * time.Millisecond
+	t0 := time.Now()
+	r := g.Call(context.Background(), "repo.create", json.RawMessage(`{"name":"app"}`))
+	if el := time.Since(t0); !r.Refused || r.Denial.Code != "BROKER_UNAVAILABLE" || r.Denial.What != "gate" || r.Denial.Op != "" || el < 300*time.Millisecond {
+		t.Fatalf("%s after %v", r.Line(), el)
+	}
+	if w, err := ops.ParseWitness(r.Witness); err != nil || w.Malformed || w.Op != "-" {
+		t.Fatalf("witness %q", r.Witness)
+	}
+	silent := newGate(t, func(string, json.RawMessage) string { return "" })
+	if r := NewGate(silent.sock).Call(context.Background(), "repo.create", json.RawMessage(`{}`)); !r.Refused || r.Denial.Op != "" {
+		t.Fatalf("no reply: %s", r.Line())
+	}
+}
+
+// At most MaxConns gate connections at once: a fifth call waits for one of them to end.
+func TestGateConns(t *testing.T) {
+	release := make(chan struct{})
+	var mu sync.Mutex
+	open, most := 0, 0
+	g := newGate(t, func(string, json.RawMessage) string {
+		mu.Lock()
+		open++
+		most = max(most, open)
+		mu.Unlock()
+		<-release
+		mu.Lock()
+		open--
+		mu.Unlock()
+		return rpcResult(map[string]any{"opId": opID})
+	})
+	gc := NewGate(g.sock)
+	var wg sync.WaitGroup
+	for range MaxConns + 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if r := gc.Call(context.Background(), "repo.create", json.RawMessage(`{"name":"app"}`)); r.Refused {
+				t.Errorf("%s", r.Line())
+			}
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	if open != MaxConns {
+		t.Errorf("%d connections open at once, want %d", open, MaxConns)
+	}
+	mu.Unlock()
+	close(release)
+	wg.Wait()
+	if most != MaxConns {
+		t.Errorf("at most %d at once, want %d", most, MaxConns)
+	}
+}
+
+// notifications/cancelled ends a call in flight: its connection closes and no reply is sent for it; the server goes on.
+func TestCancel(t *testing.T) {
+	closed := make(chan struct{})
+	g := newGate(t, func(m string, _ json.RawMessage) string {
+		if m == "repo.create" {
+			return rpcResult(map[string]any{"opId": opID})
+		}
+		<-closed
+		return ""
+	})
+	c := serve(t, &Server{Gate: NewGate(g.sock), Rec: &taskrun.Recorder{}, Version: "test"})
+	io.WriteString(c.in, `{"jsonrpc":"2.0","id":"w","method":"tools/call","params":{`+meta(Modern)+`,"name":"ask.status","arguments":{"waitMs":25000}},"x":1}`+"\n")
+	if r := c.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"w"}}`, 300*time.Millisecond); r != "" {
+		t.Fatalf("a reply for the cancelled call: %s", r)
+	}
+	close(closed)
+	if r := c.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`, 2*time.Second); !strings.Contains(r, `"id":1,`) {
+		t.Fatalf("after the cancel: %s", r)
+	}
+	if r := c.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"repo.create","arguments":{"name":"app"}}}`, 2*time.Second); !strings.Contains(r, `"id":2,`) {
+		t.Fatalf("%s", r)
+	}
+}
+
+// A line over 1 MiB is a parse error; the next line is read whole.
+func TestLongLine(t *testing.T) {
+	c := serve(t, &Server{Gate: NewGate("/nonexistent"), Rec: &taskrun.Recorder{}, Version: "test"})
+	if r := c.send(`{"x":"`+strings.Repeat("a", MaxLine)+`"}`, 2*time.Second); r != `{"error":{"code":-32700,"message":"Parse error"},"id":null,"jsonrpc":"2.0"}` {
+		t.Fatalf("%s", r)
+	}
+	if r := c.send(`{"jsonrpc":"2.0","id":1,"method":"ping"}`, 2*time.Second); r != `{"id":1,"jsonrpc":"2.0","result":{}}` {
+		t.Fatalf("%s", r)
+	}
+}
+
+// FuzzServe: whatever the client sends and the gate answers, every line out is one JSON-RPC response (never a request
+// or notification); a tools/call result is one text block with no structuredContent; a denial in it parses as one
+// (ParseDenial); and any other text is what the in-task check re-encodes, so it checks again unchanged.
+func FuzzServe(f *testing.F) {
+	m := meta(Modern)
+	for _, s := range [][2]string{
+		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{` + m + `,"name":"ask.status","arguments":{"id":"` + pnd + `"}}}`, rpcResult(view(pnd, "pending"))},
+		{`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n" + `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"repo.create"}}`,
+			rpcResult(map[string]any{"opId": opID})},
+		{`{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{` + m + `,"name":"repo.push","arguments":{}}}`,
+			rpcDenial("1", ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: "repo.push", By: "floor", Pending: pnd}))},
+		{`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{` + meta("x") + `}}`, `{}`},
+		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{` + m + `,"name":"ask.status","arguments":{"id":"` + pnd + `"}}}`,
+			strings.Replace(rpcResult(view(other, "pending")), "pending", "pending‮", 1)},
+	} {
+		f.Add(s[0], s[1])
+	}
+	var mu sync.Mutex
+	reply := ""
+	g := newGate(f, func(string, json.RawMessage) string {
+		mu.Lock()
+		defer mu.Unlock()
+		return reply
+	})
+	f.Fuzz(func(t *testing.T, in, gateReply string) {
+		mu.Lock()
+		reply = strings.ReplaceAll(gateReply, "\n", " ")
+		mu.Unlock()
+		s := &Server{Gate: NewGate(g.sock), Rec: &taskrun.Recorder{}, Version: "fuzz"}
+		ir, iw := io.Pipe()
+		or, ow := io.Pipe()
+		done := make(chan struct{})
+		go func() { s.Serve(ir, ow); ow.Close(); close(done) }()
+		var lines []string
+		var lmu sync.Mutex
+		end := make(chan struct{})
+		go func() {
+			sc := bufio.NewScanner(or)
+			sc.Buffer(make([]byte, 64<<10), 4*MaxLine)
+			for sc.Scan() {
+				lmu.Lock()
+				lines = append(lines, sc.Text())
+				lmu.Unlock()
+				if strings.Contains(sc.Text(), `"id":"fuzz-end-7c1"`) {
+					close(end)
+				}
+			}
+		}()
+		type call struct {
+			name string
+			args json.RawMessage
+			n    int
+		}
+		calls := map[string]*call{}
+		for _, l := range strings.Split(in, "\n") {
+			var msg struct {
+				ID     json.RawMessage
+				Params struct {
+					Name      string
+					Arguments json.RawMessage
+				}
+			}
+			if json.Unmarshal([]byte(l), &msg) == nil && msg.ID != nil {
+				k := idKey(msg.ID)
+				if calls[k] == nil {
+					calls[k] = &call{name: msg.Params.Name, args: msg.Params.Arguments}
+				}
+				calls[k].n++
+			}
+			io.WriteString(iw, l+"\n")
+		}
+		io.WriteString(iw, `{"jsonrpc":"2.0","id":"fuzz-end-7c1","method":"ping"}`+"\n")
+		<-end
+		s.wg.Wait() // every call the lines above started has answered
+		iw.Close()
+		<-done
+		lmu.Lock()
+		defer lmu.Unlock()
+		for _, l := range lines {
+			var r struct {
+				JSONRPC string                     `json:"jsonrpc"`
+				ID      json.RawMessage            `json:"id"`
+				Method  *string                    `json:"method"`
+				Result  map[string]json.RawMessage `json:"result"`
+				Error   json.RawMessage            `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(l), &r); err != nil || r.JSONRPC != "2.0" || r.ID == nil || r.Method != nil || (r.Result == nil) == (r.Error == nil) {
+				t.Fatalf("not one response: %s", l)
+			}
+			content, ok := r.Result["content"]
+			if !ok {
+				continue
+			}
+			var blocks []struct{ Type, Text string }
+			var isErr bool
+			json.Unmarshal(r.Result["isError"], &isErr)
+			if json.Unmarshal(content, &blocks) != nil || len(blocks) != 1 || blocks[0].Type != "text" || r.Result["structuredContent"] != nil {
+				t.Fatalf("not one text block: %s", l)
+			}
+			text := blocks[0].Text
+			if msg, js, found := strings.Cut(text, "\n"+ops.DenialPrefix); found {
+				d, err := ops.ParseDenial([]byte(js))
+				if err != nil || d.Msg != msg || isErr != (d.Code != "MEMORY_QUARANTINED") {
+					t.Fatalf("a denial that doesn't parse: %s (%v)", l, err)
+				}
+				continue
+			}
+			c := calls[idKey(r.ID)]
+			if isErr || c == nil {
+				t.Fatalf("an error with no denial, or a result for no call: %s", l)
+			}
+			if c.n > 1 {
+				continue // two calls with one id: which reply is whose is not known
+			}
+			args := bytes.TrimSpace(c.args)
+			if len(args) == 0 || string(args) == "null" {
+				args = []byte("{}")
+			}
+			again, _, _, ok := ops.CheckResult(c.name, []byte(text))
+			if c.name == "ask.quote" || c.name == "ask.status" {
+				again, _, _, ok = ops.CheckAskReply(c.name, args, []byte(text))
+			}
+			if !ok || string(again) != text {
+				t.Fatalf("text the check doesn't pass again for %s: %s", c.name, text)
+			}
+		}
+	})
+}
+
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}

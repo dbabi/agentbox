@@ -1,0 +1,22 @@
+> {"jsonrpc":"2.0","id":0,"method":"tools/list"}
+< {"error":{"code":-32022,"data":{"requested":"","supported":["2026-07-28","2025-11-25"]},"message":"Unsupported protocol version"},"id":0,"jsonrpc":"2.0"}
+> {"jsonrpc":"2.0","id":1,"method":"ping"}
+< {"id":1,"jsonrpc":"2.0","result":{}}
+> {"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"codex-mcp-client","version":"0.171.0"}}}
+< {"id":2,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2025-11-25","serverInfo":{"name":"agentbox","version":"test"}}}
+> {"jsonrpc":"2.0","method":"notifications/initialized"}
+< (none)
+> {"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"progressToken":0}}}
+< {"id":3,"jsonrpc":"2.0","result":{"tools":"<ops.MCPTools>"}}
+> {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ask.status","arguments":{"waitMs":"x"}}}
+< {"id":4,"jsonrpc":"2.0","result":{"content":[{"text":"ask.status has an invalid argument: fix the field named in remedy.\nagentbox-denial/v1 {\"v\":1,\"id\":\"dn_ID\",\"code\":\"INVALID_ARGS\",\"by\":\"gate\",\"op\":\"ask.status\",\"next\":\"fix\",\"subject\":{\"pointer\":\"/waitMs\"},\"msg\":\"ask.status has an invalid argument: fix the field named in remedy.\",\"remedy\":[{\"kind\":\"fix\",\"field\":\"/waitMs\",\"expect\":\"integer\"}]}","type":"text"}],"isError":true}}
+> {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"no.such_tool"}}
+< {"id":5,"jsonrpc":"2.0","result":{"content":[{"text":"This op does not exist or no agent may call it.\nagentbox-denial/v1 {\"v\":1,\"id\":\"dn_ID\",\"code\":\"UNKNOWN_OP\",\"by\":\"gate\",\"next\":\"stop\",\"msg\":\"This op does not exist or no agent may call it.\",\"remedy\":[{\"kind\":\"none\"}]}","type":"text"}],"isError":true}}
+> {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"memory.write","arguments":{"scope":"agent/a","title":"t","body":"b"}}}
+< {"id":6,"jsonrpc":"2.0","result":{"content":[{"text":"This op does not exist or no agent may call it.\nagentbox-denial/v1 {\"v\":1,\"id\":\"dn_ID\",\"code\":\"UNKNOWN_OP\",\"by\":\"gate\",\"next\":\"stop\",\"msg\":\"This op does not exist or no agent may call it.\",\"remedy\":[{\"kind\":\"none\"}]}","type":"text"}],"isError":true}}
+> {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ask.status","arguments":{"id":"pnd_01KBZ0000000000000000000AA"}}}
+< {"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\"asks\":{\"max\":3,\"used\":1,\"granted\":0,\"open\":1,\"openBatch\":0,\"left\":2},\"taint\":{\"tainted\":false,\"workspaceBound\":false},\"open\":[\"pnd_01KBZ0000000000000000000AA\"],\"ask\":{\"id\":\"pnd_01KBZ0000000000000000000AA\",\"op\":\"repo.push\",\"state\":\"pending\",\"channel\":\"cli\",\"expiresAt\":1800000000000}}","type":"text"}],"isError":false}}
+> {"jsonrpc":"2.0","id":8,"method":"server/discover"}
+< {"error":{"code":-32601,"message":"Method not found"},"id":8,"jsonrpc":"2.0"}
+> {"jsonrpc":"2.0","id":9,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+< {"id":9,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agentbox","version":"test"}},"cacheScope":"private","capabilities":{"tools":{}},"resultType":"complete","supportedVersions":["2026-07-28","2025-11-25"],"ttlMs":3600000}}
