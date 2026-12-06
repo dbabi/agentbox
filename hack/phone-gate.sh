@@ -481,6 +481,7 @@ phone)
   hack/vm.sh ssh 'cat > /tmp/authn' < "$VM/authn" || die "copy the software authenticator"
   guest <<'EOF'
 no_health_timer
+: > /tmp/gate-check.log # this stage's check output goes to the log at its end; it holds no token or key
 install -m 0755 /tmp/authn $G/authn
 E=$M/gate-effect HOLD=/run/agentbox-claim-hold KD=$G/keys RS=/run/systemd/system GIT=$M/git GP=gp-$(date +%s)
 install -d -m 0700 $E && rm -f $E/* $HOLD $G/gp $G/gp.pub $G/gx $G/gx.pub && rm -rf $KD && install -d -o agentbox-approve -g agentbox-approve -m 0700 $KD
@@ -593,7 +594,7 @@ IC=$(ask $T2 gh.issue.comment '{"remote":"ph-origin","number":2,"body":"a phone 
 R4=$(pkreg k4)
 $A passkey confirm --json --reg-id $R4 > $G/pc4.json && PC=$(field $G/pc4.json pending)
 ssh-keygen -q -t ed25519 -N "" -C phone-gate-gx -f $G/gx < /dev/null
-AA=$(runuser -u boxadmin -- $A approver add --name gx-$(date +%s) --pub "$(cat $G/gx.pub)" | sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p')
+AA=$(runuser -u boxadmin -- $A approver add --name "gx-$(date +%s)" --pub "$(cat $G/gx.pub)" | sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p')
 TM2=$(($(date +%s) * 1000))
 for r in "repo.push $PU" "gh.pr.comment $CM" "gh.issue.comment $IC" "passkey.confirm $PC" "approver.add $AA"; do
   set -- $r
@@ -645,6 +646,7 @@ rm -f $RS/agentbox-rootd.service.d/50-phone.conf $RS/agentboxd.service.d/50-phon
 systemctl start agentbox-health.timer
 check "the audit chain verifies" '$A audit verify'
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+cat /tmp/gate-check.log >&2
 echo "fails=$fails"
 EOF
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
