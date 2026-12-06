@@ -74,8 +74,10 @@ copylib() { { echo 'mkdir -p /run/eg && cat > /run/eg/lib.sh <<"EGEOF"'; cat hac
 # ssh-keygen before /usr/bin on PATH, the gate's own HOME and nothing of the operator's environment; its stdout,
 # stderr and exit status in $L/NAME.out, .err and .rc
 lap() { lapn=$1; printf '%s\n' "$2" > "$L/$lapn.in"; shift 2
-  env -i PATH="$L/bin:/usr/bin:/bin" HOME="$L/home" TERM=dumb "$L/agentbox" "$@" < "$L/$lapn.in" > "$L/$lapn.out" 2> "$L/$lapn.err"
-  echo $? > "$L/$lapn.rc"; }
+  # in a condition, so set -e doesn't end the gate on a refusal the check expects
+  if env -i PATH="$L/bin:/usr/bin:/bin" HOME="$L/home" TERM=dumb "$L/agentbox" "$@" < "$L/$lapn.in" > "$L/$lapn.out" 2> "$L/$lapn.err"; then
+    echo 0 > "$L/$lapn.rc"
+  else echo $? > "$L/$lapn.rc"; fi; }
 # approve NAME TYPED ID: the laptop's agentbox approve of ID through the gate's ssh config, with TYPED at its prompts
 approve() { rm -f "$L/keygen"; lap "$1" "$2" approve --box egbox --ssh-config "$L/ssh.conf" --key "$VM/id_vm" "$3"; }
 # approved NAME ID: that approve exited 0 with its approval line, after one ssh-keygen run
@@ -162,8 +164,8 @@ EOF
 $B egress allow proxy.golang.org:443 > $G/d0; r0=$?; $B egress allow --agent ea proxy.golang.org:80 > $G/d80; r80=$?; cat $G/d0 $G/d80
 [ $r0 = 1 ] && [ $r80 = 1 ] && grep -q "is a deputy host" $G/d0 && grep -q "is a deputy host" $G/d80 && [ "$(asks proxy.golang.org)" = 0 ]
 EOF
-  DA=$(box '$B egress allow --agent ea proxy.golang.org:443 > $G/dea; cat $G/dea >&2; pending $G/dea')
-  DB=$(box '$B egress allow --agent eb sum.golang.org:443 > $G/deb; cat $G/deb >&2; pending $G/deb')
+  DA=$(box '$B egress allow --agent ea proxy.golang.org:443 > $G/dea; cat $G/dea >&2; pending $G/dea') || :
+  DB=$(box '$B egress allow --agent eb sum.golang.org:443 > $G/deb; cat $G/deb >&2; pending $G/deb') || :
   vcheck "A-G15: egress allow --agent ea proxy.golang.org:443 and --agent eb sum.golang.org:443 each wait for a signature, naming the laptop step" <<EOF
 [ -n "$DA" ] && [ -n "$DB" ] && grep -qx "$DA waits for an approver's signature: on the laptop, run agentbox approve $DA" \$G/dea &&
   [ "\$(state $DA)" = pending ] && [ "\$(bound $DA agent)" = ea ] && [ "\$(bound $DB agent)" = eb ] && [ "\$(lists ea)\$(lists eb)" = "" ]
@@ -190,7 +192,7 @@ EOF
 t=$(tnew ea) && echo $t > $G/tn && allow ea $t Registry.NPMjs.org 443 'need it \u001b[2J \u202e x' && pnd $G/allow.out > $G/pn && [ -s $G/pn ] &&
   [ "$(bound $(cat $G/pn) host)" = registry.npmjs.org ] && [ "$(bound $(cat $G/pn) secrets)" = 0 ]
 EOF
-  PN=$(box 'cat $G/pn')
+  PN=$(box 'cat $G/pn') || :
   approve npm-wrong registry.npmjs.org:444 "$PN"
   hcheck "  ... a wrong host:port signs nothing: typed_mismatch, with no ssh-keygen run" typo npm-wrong
   vcheck "  ... and the ask still waits" <<EOF
@@ -229,7 +231,7 @@ EOF
   vcheck "#222: the refused grant kept the ack: eb's next task, with no new --ack-secrets, starts" <<'EOF'
 t=$(tnew eb) && $B task stop --task $t >/dev/null
 EOF
-  PG=$(box '$B egress allow github.com:443 --ack-secrets 1 > $G/g3; cat $G/g3 >&2; pending $G/g3')
+  PG=$(box '$B egress allow github.com:443 --ack-secrets 1 > $G/g3; cat $G/g3 >&2; pending $G/g3') || :
   vcheck "#222: with --ack-secrets 1 the grant waits for a signature, bound to the count 1, and says running tasks can use the token once it runs" <<EOF
 [ -n "$PG" ] && grep -qF "Once the grant runs, tasks running then can use it at once" \$G/g3 && grep -qF "a github-pat in eb's workspace (notes/creds.txt:2)" \$G/g3 &&
   [ "\$(bound $PG secrets)" = 1 ] && [ "\$(bound $PG agent)" = common ] && ! listed common github.com:443
@@ -259,7 +261,7 @@ EOF
 plant ea notes/creds.txt && t=$(tnew ea --ack-secrets 1) && echo $t > $G/ts && allow ea $t github.com 443 "push the docs" && pnd $G/allow.out > $G/ps &&
   [ -s $G/ps ] && [ "$(bound $(cat $G/ps) secrets)" = 1 ] && [ "$(bound $(cat $G/ps) agent)" = ea ]
 EOF
-  PS=$(box 'cat $G/ps')
+  PS=$(box 'cat $G/ps') || :
   box 'plant ea notes/more.txt' || :
   approve stale "$(printf 'github.com:443\n1')" "$PS"
   hcheck "  ... a second token planted before the signature: the laptop asks for the host:port and the count 1" shown stale github.com 0 1
