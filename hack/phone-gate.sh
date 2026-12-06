@@ -1,7 +1,7 @@
 #!/bin/sh
-# Phone path gate (PLAN.md row 9-10; ARCHITECTURE.md §2, §5.4; issue #344) on the local arm64 QEMU VM, none mode,
-# with hack/phone-gate/tailscale standing in for the tailscale CLI: no tailnet, no login, and no keys of anyone's.
-#   hack/phone-gate.sh [install|release|serve ...]   default: install serve
+# Phone path gate (PLAN.md row 9-10; ARCHITECTURE.md §2, §5.4; issues #344, #353) on the local arm64 QEMU VM, none
+# mode, with hack/phone-gate/tailscale standing in for the tailscale CLI: no tailnet, no login, and no keys of anyone's.
+#   hack/phone-gate.sh [install|release|serve|passkeys ...]   default: install serve passkeys
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the ntfy front, ntfy's config and
 #          rootd's serve check arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, then runs reconcile,
@@ -18,6 +18,14 @@
 #          client, a rename) fails os health with one ALERT phone_serve, and ntfy gets one alert for all 11.
 #          --rotate-token gives a new token and the old one stops working; serve reset gives off. After a reboot setup's
 #          state holds: ready, the base URL, the token through the front.
+# passkeys #353, approve.sock. PID 1 binds it root:agentbox-approve 0660 in its 0750 dir, for rootd. As uid
+#          agentbox-approve, as approvald would, the three calls get their fixed words (pending.get not_found,
+#          pending.approve_webauthn refused, passkey.finish of no window no_window). PLAN-G12: pending.approve,
+#          pending.list, task.new, passkey.confirm, approver.add, an unknown name, a malformed line and a line of 64 KiB
+#          and 1 byte are each bad_request, and the long line ends the connection. rootd.db is unchanged but for the
+#          tables rootd's timers refresh, the ALERT approve_method counts in the audit chain add up to the 8 lines, at
+#          least a minute apart, and ntfy gets one alert for them all. agentbox-approve can't use rootd-admin.sock, even
+#          with agentbox-admin from setpriv --groups, root and nobody can't use approve.sock, and the admin still can.
 # PASS/FAIL lines go to .vm/phone-gate.txt, command output to .vm/phone-gate.log; exit 1 on any FAIL. Neither file
 # gets the token: the checks read it on the VM. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -25,7 +33,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install serve
+[ $# -gt 0 ] || set -- install serve passkeys
 OUT="$VM/phone-gate.txt" LOG="$VM/phone-gate.log"
 A=/var/lib/agentbox/current/bin/agentbox
 mkdir -p "$VM"
@@ -61,7 +69,7 @@ release)
   hack/vm.sh ssh 'rm -rf /tmp/rel && mkdir /tmp/rel && tar -xz -C /tmp/rel' < "$R/agentbox-$V.tgz"
   rm -rf "$R"
   # install.sh only enables: run the new reconcile (ntfy's config), start the new socket, restart the daemons on the new binary
-  echo "sh /tmp/rel/install.sh --from-firstboot && $A reconcile && systemctl start agentbox-ntfy-front.socket && systemctl restart agentbox-rootd.service agentboxd.service ntfy.service" |
+  echo "sh /tmp/rel/install.sh --from-firstboot && $A reconcile && systemctl start agentbox-ntfy-front.socket agentbox-rootd-approve.socket && systemctl restart agentbox-rootd.service agentboxd.service ntfy.service" |
     root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
   log "installed release $V" ;;
 serve)
@@ -209,7 +217,81 @@ echo "fails=$fails"
 EOF
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done ;; # a gate run next on this disk must not find the box still shutting down
-*) die "unknown stage $s (install, release, serve)" ;;
+passkeys)
+  up
+  CHECKED=1
+  guest <<'EOF'
+no_health_timer
+P=pnd_01M90Q8680Y1Y2C05BDH67YDBZ R=reg_01M90Q8680Y1Y2C05BDH67YDC0 Z50=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+check "#353 PID 1 binds approve.sock root:agentbox-approve 0660 in its 0750 dir, and rootd has it" '[ "$(stat -c %U:%G:%a $APPROVE)" = root:agentbox-approve:660 ] &&
+  [ "$(stat -c %U:%G:%a ${APPROVE%/*})" = root:agentbox-approve:750 ] && systemctl is-active -q agentbox-rootd-approve.socket &&
+  systemctl show -P Sockets agentbox-rootd.service | grep -qw agentbox-rootd-approve.socket && $A sockets check'
+check "  ... agentbox-approve is in no group but its own" '[ "$(id -Gn agentbox-approve)" = agentbox-approve ]'
+outbox_empty
+dbstate > $G/db.0
+TM=$(($(date +%s) * 1000)) T0=$(date +%s)
+cat > $G/good <<L
+{"op":"pending.get","id":"$P"}
+{"op":"pending.approve_webauthn","id":"$P","assertion":{"credentialId":"AQID","authenticatorData":"$Z50","clientDataJSON":"e30","signature":"AQID"}}
+{"op":"passkey.finish","regId":"$R","response":{"clientDataJSON":"e30","attestationObject":"oA"}}
+L
+printf '%s\n' '{"ok":false,"reason":"not_found"}' '{"ok":false,"reason":"refused"}' '{"ok":false,"reason":"no_window"}' > $G/good.want
+check "#353 as agentbox-approve, the three calls get their fixed words: not_found, refused, no_window" 'approve $G/good > $G/good.out; cat $G/good.out; cmp $G/good.out $G/good.want'
+cat > $G/bad <<L
+{"op":"pending.approve","id":"$P","sig":"-----BEGIN SSH SIGNATURE-----"}
+{"op":"pending.list"}
+{"op":"task.new","agent":"claude","prompt":"x"}
+{"op":"passkey.confirm","args":{"regId":"$R"}}
+{"op":"approver.add","args":{"name":"evil","sshPub":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA"}}
+{"op":"no.such.call"}
+{"op":"pending.get","id":
+@long
+{"op":"pending.get","id":"$P"}
+L
+for i in 1 2 3 4 5 6 7 8; do echo '{"ok":false,"reason":"bad_request"}'; done > $G/bad8.want
+{ cat $G/bad8.want; echo closed; } > $G/bad.want
+check "PLAN-G12 pending.approve, pending.list, task.new, passkey.confirm, approver.add, an unknown name, a malformed line and 64 KiB + 1 are each bad_request" \
+  'approve $G/bad > $G/bad.out; cat $G/bad.out; head -n 8 $G/bad.out | cmp - $G/bad8.want'
+check "  ... and the long line ends the connection: the line after it gets no reply" 'cmp $G/bad.out $G/bad.want'
+# sum: the counts of the ALERT approve_method records since TM
+sum() { alerts_since $TM approve_method | python3 -c 'import json, sys; print(sum(json.loads(l)["count"] for l in sys.stdin))'; }
+check "  ... the ALERT approve_method counts add up to the 8 lines; the first names pending.approve, the rest no method" 'for i in $(seq 40); do
+  [ "$(sum)" -ge 8 ] && break; sleep 5; done; alerts_since $TM approve_method > $G/alerts; cat $G/alerts; python3 - $G/alerts <<PY
+import json, sys
+a = [json.loads(l) for l in open(sys.argv[1])]
+sys.exit(not (sum(r["count"] for r in a) == 8 and a[0].get("method") == "pending.approve" and all("method" not in r for r in a[1:])))
+PY'
+check "  ... at least 60 s apart" 'python3 - $TM <<PY
+import glob, json, sys
+t = []
+for f in sorted(glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")):
+    for l in open(f, errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        if r.get("type") == "ALERT" and r.get("body", {}).get("reason") == "approve_method" and r["ts_wall"] >= int(sys.argv[1]):
+            t.append(r["ts_wall"])
+print(t)
+sys.exit(not (len(t) >= 2 and all(b - a >= 60000 for a, b in zip(t, t[1:]))))
+PY'
+check "  ... ntfy got one alert for them all" 'for i in $(seq 30); do [ "$(ntfy_titled $T0 "agentbox: approvald")" -ge 1 ] && break; sleep 1; done
+  [ "$(ntfy_titled $T0 "agentbox: approvald")" = 1 ]'
+check "  ... rootd.db is unchanged, but for set_elements and clock, which rootd's timers refresh" 'outbox_empty && dbstate > $G/db.1 && diff $G/db.0 $G/db.1'
+echo '{"op":"pending.list"}' > $G/list
+check "PLAN-G12 agentbox-approve can't use rootd-admin.sock, even with agentbox-admin from setpriv --groups" 'cur=$(journalctl -u agentbox-rootd -n 1 -o cat --show-cursor | sed -n "s/^-- cursor: //p")
+  [ "$(setpriv --reuid=agentbox-approve --regid=agentbox-approve --groups=agentbox-admin python3 $G/say.py /run/agentbox-rootd/rootd-admin.sock < $G/list)" = closed ] &&
+  journalctl -u agentbox-rootd --after-cursor "$cur" -o cat | grep -q "admin: refused peer uid=$(id -u agentbox-approve) "'
+check "  ... nor can root use approve.sock, and nobody can't reach it" '[ "$(say $APPROVE $G/good)" = closed ] &&
+  ! runuser -u nobody -- python3 $G/say.py $APPROVE < $G/good'
+check "  ... while the admin still runs pending list" 'runuser -u boxadmin -- $A pending list | grep -qF "\"ok\":true"'
+systemctl start agentbox-health.timer
+check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+echo "fails=$fails"
+EOF
+  echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
+  while running; do sleep 2; done ;;
+*) die "unknown stage $s (install, release, serve, passkeys)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "phone gate failed; see $OUT and $LOG"

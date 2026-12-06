@@ -10,7 +10,9 @@
 #          mode, a per-task dir without setgid and a stray file are each reported, and the box matches again once
 #          they are undone. #344: PID 1 alone listens on 127.0.0.1:43200 (the ntfy front's socket, after the
 #          firewall), whose service is a dynamic user in agentbox-notify with no network; a second listener on the
-#          port, the front's socket stopped, and a listener there owned by nobody are each reported.
+#          port, the front's socket stopped, and a listener there owned by nobody are each reported. #353: PID 1 binds
+#          approve.sock from agentbox-rootd-approve.socket, root:agentbox-approve 0660 in its 0750 dir, and rootd's unit
+#          takes it at start.
 # PASS/FAIL lines go to .vm/sockets-gate.txt, command output to .vm/sockets-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -53,7 +55,9 @@ check "agentbox sockets check: the box matches the inventory" "$A sockets check"
 check "the installed tmpfiles.d is the generated one" "cmp /usr/lib/tmpfiles.d/agentbox.conf /var/lib/agentbox/current/tmpfiles.d/agentbox.conf && grep -qx \"# Generated from internal/sockets: go test ./internal/sockets -update\" /usr/lib/tmpfiles.d/agentbox.conf"
 for d in /run/agentbox /run/agentbox-rootd-approve /run/agentbox-llm /run/agentbox-llm-decide /run/agentbox-apps /run/agentbox-gate/t /run/agentbox-proxy/t /run/agentbox-keys/t /run/agentbox-git/t /run/agentbox-witness/t; do
   check "tmpfiles made $d" "[ -d $d ]"; done
-check "the live sockets are there and were checked: rootd, auditd, ntfy" "for s in /run/agentbox-rootd/rootd-admin.sock /run/agentbox-rootd/audit-seal.sock /run/agentbox-rootd/resolve-git.sock /run/agentbox-audit/rootd.sock /run/agentbox-audit/git.sock /run/ntfy/ntfy.sock; do [ -S \$s ] || exit 1; done"
+check "the live sockets are there and were checked: rootd, auditd, ntfy" "for s in /run/agentbox-rootd/rootd-admin.sock /run/agentbox-rootd/audit-seal.sock /run/agentbox-rootd/resolve-git.sock /run/agentbox-rootd-approve/approve.sock /run/agentbox-audit/rootd.sock /run/agentbox-audit/git.sock /run/ntfy/ntfy.sock; do [ -S \$s ] || exit 1; done"
+check "#353 approve.sock: root:agentbox-approve 0660 in a 0750 dir, from agentbox-rootd-approve.socket, which the rootd unit takes at start" "[ \"\$(stat -c %U:%G:%a /run/agentbox-rootd-approve/approve.sock /run/agentbox-rootd-approve)\" = \"root:agentbox-approve:660
+root:agentbox-approve:750\" ] && systemctl is-active -q agentbox-rootd-approve.socket && systemctl show -P Sockets agentbox-rootd.service | grep -qw agentbox-rootd-approve.socket"
 check "#344 the ntfy front: PID 1 alone listens on port 43200, on 127.0.0.1, from agentbox-ntfy-front.socket" "ss -Hltnp sport = :43200; [ \"\$(ss -Hltnp sport = :43200 | wc -l)\" = 1 ] && ss -Hltnp sport = :43200 | grep \" 127.0.0.1:43200 \" | grep -q pid=1, && systemctl is-active -q agentbox-ntfy-front.socket"
 check "#344   ... its socket Requires= and comes After= agentbox-firewall.service" "systemctl show -P Requires agentbox-ntfy-front.socket | grep -qw agentbox-firewall.service && systemctl show -P After agentbox-ntfy-front.socket | grep -qw agentbox-firewall.service"
 check "#344   ... its service: a dynamic user in agentbox-notify, no network of its own, AF_UNIX sockets only" "[ \"\$(systemctl show -P DynamicUser agentbox-ntfy-front.service)\" = yes ] && [ \"\$(systemctl show -P PrivateNetwork agentbox-ntfy-front.service)\" = yes ] && [ \"\$(systemctl show -P SupplementaryGroups agentbox-ntfy-front.service)\" = agentbox-notify ] && [ \"\$(systemctl show -P RestrictAddressFamilies agentbox-ntfy-front.service)\" = AF_UNIX ]"
