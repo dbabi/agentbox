@@ -19,7 +19,7 @@ JobRunningTimeoutSec=3min
 Type=notify
 NotifyAccess=main
 ExecStart=/var/lib/agentbox/current/bin/agentbox rootd
-Sockets=agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket agentbox-rootd-resolve-proxy.socket agentbox-rootd-resolve-keys.socket agentbox-rootd-resolve-git.socket
+Sockets=agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket agentbox-rootd-resolve-proxy.socket agentbox-rootd-resolve-keys.socket agentbox-rootd-resolve-git.socket agentbox-rootd-approve.socket
 # a crash restarts rootd alone: the default mode also restarts every user@ that Requires= it, which ends every running
 # task and attach session (#218). An explicit restart still restarts them.
 RestartMode=direct

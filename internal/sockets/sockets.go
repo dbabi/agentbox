@@ -75,7 +75,9 @@ func Inventory() []Entry {
 		// §9: only rootd can set +a and +i, so rootd serves audit.Files to auditd here
 		{Path: "/run/agentbox-rootd/audit-seal.sock", Type: s, User: "root", Group: "agentbox-audit", Mode: 0o660, By: "agentbox-audit-seal.socket", Peers: "audit.create and audit.seal from agentbox-auditd only (§9)", Service: "agentbox-rootd.service", FDName: "audit-seal"},
 		{Path: "/run/agentbox-rootd-approve", Type: d, User: "root", Group: "agentbox-approve", Mode: 0o750, By: Tmpfiles},
-		{Path: "/run/agentbox-rootd-approve/approve.sock", Type: s, User: "root", Group: "agentbox-approve", Mode: 0o660, By: "approvald's .socket unit (not built yet)", Peers: "uid agentbox-approve only"},
+		// approvald's one channel to rootd: three calls, uid agentbox-approve only (§5.4)
+		{Path: "/run/agentbox-rootd-approve/approve.sock", Type: s, User: "root", Group: "agentbox-approve", Mode: 0o660, By: "agentbox-rootd-approve.socket",
+			Peers: "approvald's three calls, from uid agentbox-approve only", Service: "agentbox-rootd.service", FDName: "approve"},
 		{Path: "/run/agentbox-audit", Type: d, User: "agentbox-audit", Group: "agentbox-audit", Mode: 0o711, By: Tmpfiles},
 		{Path: "/var/lib/agentbox/audit", Type: d, User: "agentbox-audit", Group: "agentbox-audit", Mode: 0o750, By: Tmpfiles}, // §9 chain
 		// install.sh makes it 0711 too; here, so the dirs below never leave it 0755 at boot

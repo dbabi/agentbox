@@ -410,3 +410,36 @@ func TestCheckTCP(t *testing.T) {
 		}
 	}
 }
+
+// #353: a service that takes its sockets at start lists every .socket unit the inventory gives it, and only those: a
+// socket it doesn't list would be bound by PID 1 and never passed to it while it runs.
+func TestServiceSockets(t *testing.T) {
+	want := map[string][]string{}
+	for _, e := range Inventory() {
+		if e.Unit() != "" {
+			want[e.Service] = append(want[e.Service], e.Unit())
+		}
+	}
+	svcs, _ := filepath.Glob("../../systemd/*.service")
+	n := 0
+	for _, p := range svcs {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(`(?m)^Sockets=(.*)$`).FindSubmatch(b)
+		if m == nil {
+			continue
+		}
+		n++
+		got, svc := strings.Fields(string(m[1])), filepath.Base(p)
+		slices.Sort(got)
+		slices.Sort(want[svc])
+		if !slices.Equal(got, want[svc]) {
+			t.Errorf("%s: Sockets= %q, the inventory's units %q", svc, got, want[svc])
+		}
+	}
+	if n < 6 {
+		t.Errorf("only %d services list Sockets=", n)
+	}
+}

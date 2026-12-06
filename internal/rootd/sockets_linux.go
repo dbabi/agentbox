@@ -42,7 +42,7 @@ func listeners() (map[string]*net.UnixListener, error) {
 		fd := 3 + i
 		unix.CloseOnExec(fd)
 		name := names[i]
-		if name != sockAdmin && name != sockSeal && name != sockGate && !(strings.HasPrefix(name, "resolve-") && slices.Contains(resolve.Brokers, name[8:])) {
+		if name != sockAdmin && name != sockSeal && name != sockGate && name != sockApprove && !(strings.HasPrefix(name, "resolve-") && slices.Contains(resolve.Brokers, name[8:])) {
 			return nil, fmt.Errorf("unexpected socket %q: %w", name, ErrRefused)
 		}
 		ln, err := net.FileListener(os.NewFile(uintptr(fd), name))
@@ -88,13 +88,20 @@ func peerCred(c *net.UnixConn) (peer, error) {
 }
 
 // allowed is the SO_PEERCRED check for each socket (§2.1): admin takes uid 0 and agentbox-admin members (by the
-// peer's own supplementary groups at connect, SO_PEERGROUPS); resolve-<svc> takes only agentbox-<svc>; seal takes only
-// agentbox-audit; rootd (rootd.sock) takes only agentbox. A missing user or group admits nobody.
+// peer's own supplementary groups at connect, SO_PEERGROUPS), but never uid agentbox-approve, whatever its groups;
+// approve takes only agentbox-approve; resolve-<svc> takes only agentbox-<svc>; seal takes only agentbox-audit; rootd
+// (rootd.sock) takes only agentbox. A missing user or group admits nobody.
 func allowed(sock string, p peer) bool {
 	switch {
 	case sock == sockAdmin:
 		g, ok := lookupGID("agentbox-admin")
+		if a, isA := lookupUID("agentbox-approve"); isA && p.uid == a {
+			return false // approvald is never an admin (§2.1), even with agentbox-admin among its groups
+		}
 		return p.uid == 0 || ok && slices.Contains(p.groups, g)
+	case sock == sockApprove:
+		u, ok := lookupUID("agentbox-approve")
+		return ok && p.uid == u
 	case sock == sockSeal:
 		u, ok := lookupUID("agentbox-audit")
 		return ok && p.uid == u
@@ -126,13 +133,28 @@ func (s *server) accept(name string, ln *net.UnixListener) {
 const maxLine = 128 << 10 // a gate request (gate.MaxRequest, 64 KiB) plus the provenance agentboxd adds
 
 // serve reads newline-delimited JSON requests and writes one JSON reply line each. Ancillary data of any kind
-// (SCM_RIGHTS included) closes the connection: rootd takes no descriptors (§2.1).
+// (SCM_RIGHTS included) closes the connection: rootd takes no descriptors (§2.1). approve.sock takes at most
+// maxApproveConns connections at once, and a line over 64 KiB there is bad_request, with its ALERT, and ends the
+// connection (#353).
 func (s *server) serve(name string, c *net.UnixConn) {
 	defer c.Close()
 	p, err := peerCred(c)
 	if err != nil || !allowed(name, p) {
 		log.Printf("%s: refused peer uid=%d groups=%v: %v", name, p.uid, p.groups, err)
 		return
+	}
+	limit := maxLine
+	if name == sockApprove {
+		if !s.approveConns.add(c, maxApproveConns) {
+			return
+		}
+		defer s.approveConns.del(c)
+		limit = maxApproveLine
+	}
+	overLong := func() {
+		s.approveRefused("")
+		c.SetWriteDeadline(time.Now().Add(replyTimeout))
+		c.Write(encode(fail("bad_request")))
 	}
 	var buf []byte
 	b := make([]byte, 4096)
@@ -145,11 +167,15 @@ func (s *server) serve(name string, c *net.UnixConn) {
 			log.Printf("%s: uid %d sent ancillary data: connection closed", name, p.uid)
 			return
 		}
-		buf = append(buf, b[:n]...)
+		buf = append(buf, b[:max(n, 0)]...) // a failed recvmsg gives -1: a peer gone with a reply unread (ECONNRESET), a close
 		for {
 			i := bytes.IndexByte(buf, '\n')
 			if i < 0 {
 				break
+			}
+			if name == sockApprove && i > limit {
+				overLong()
+				return
 			}
 			if r, ok := attachRequest(buf[:i]); ok && name == sockAdmin {
 				if s.stopping.Load() {
@@ -164,7 +190,11 @@ func (s *server) serve(name string, c *net.UnixConn) {
 			}
 			buf = buf[i+1:]
 		}
-		if len(buf) > maxLine || err != nil {
+		if len(buf) > limit && name == sockApprove {
+			overLong()
+			return
+		}
+		if len(buf) > limit || err != nil {
 			return
 		}
 	}

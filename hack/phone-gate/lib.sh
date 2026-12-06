@@ -62,3 +62,75 @@ front_ns() {
   n=$(getent group agentbox-notify | cut -d: -f3)
 }
 as_front() { nsenter -t "$p" -m -n -- setpriv --reuid="$u" --regid="$g" --groups="$n" "$@"; }
+# say SOCK FILE: one connection to the Unix socket SOCK: each line of FILE, then its reply line on stdout, or "closed"
+# once the other end ends the connection. A line @long is a pending.get of 64 KiB and 1 byte. approve FILE is say on
+# approve.sock as uid agentbox-approve, as approvald would. Both read FILE as the caller.
+cat > $G/say.py <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(20)
+s.connect(sys.argv[1])
+f = s.makefile("rb")
+for a in sys.stdin.read().splitlines():
+    if a == "@long":
+        a = '{"op":"pending.get","id":"pnd_01M90Q8680Y1Y2C05BDH67YDBZ"}'
+        a += " " * (65537 - len(a))
+    try:
+        s.sendall(a.encode() + b"\n")
+        l = f.readline()
+    except (BrokenPipeError, ConnectionResetError):
+        l = b""
+    if not l:
+        print("closed")
+        break
+    sys.stdout.write(l.decode())
+PY
+say() { python3 $G/say.py "$1" < "$2"; }
+APPROVE=/run/agentbox-rootd-approve/approve.sock
+approve() { setpriv --reuid=agentbox-approve --regid=agentbox-approve --clear-groups python3 $G/say.py $APPROVE < "$1"; }
+# dbstate: rootd.db's rows, table by table, but the firewall's set_elements and clock, which rootd's timers refresh,
+# and the alert outbox, which holds an alert only until ntfy takes it
+dbstate() {
+  python3 - <<'PY'
+import hashlib, sqlite3
+c = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True)
+for (t,) in c.execute("select name from sqlite_master where type = 'table' order by name"):
+    if t in ("set_elements", "clock", "alert_outbox"):
+        continue
+    rows = sorted(repr(r) for r in c.execute('select * from "%s"' % t))
+    print(t, len(rows), hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16])
+PY
+}
+# outbox_empty: rootd's alert outbox is empty, within 30 s
+outbox_empty() {
+  for _ in $(seq 30); do
+    [ "$(python3 -c 'import sqlite3; print(sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True).execute("select count(*) from alert_outbox").fetchone()[0])')" = 0 ] && return 0
+    sleep 1
+  done
+  return 1
+}
+# alerts_since T REASON: the ALERT records of REASON in the audit chain since Unix ms T, one JSON body per line
+alerts_since() {
+  python3 - "$1" "$2" <<'PY'
+import glob, json, sys
+t, reason = int(sys.argv[1]), sys.argv[2]
+for f in sorted(glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")):
+    for l in open(f, errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        b = r.get("body", {})
+        if r.get("type") == "ALERT" and b.get("reason") == reason and r.get("ts_wall", 0) >= t:
+            print(json.dumps(b, sort_keys=True))
+PY
+}
+# ntfy_titled T TITLE: ntfy's messages titled TITLE on the box's alert topic since Unix time T
+ntfy_titled() {
+  python3 - "$1" "$2" <<'PY'
+import sqlite3, sys
+t = open("/var/lib/agentbox/control/ntfy/alerts.topic").read().strip()
+c = sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True)
+print(c.execute("select count(*) from messages where topic = ? and title = ? and time >= ?", (t, sys.argv[2], int(sys.argv[1]))).fetchone()[0])
+PY
+}

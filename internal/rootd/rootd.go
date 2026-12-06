@@ -188,7 +188,8 @@ func auditIDs() (uint32, uint32, error) {
 	return uid, gid, nil
 }
 
-func lookupUID(name string) (uint32, bool) {
+// lookupUID and lookupGID are a user's and a group's id on the box. Vars, so the peer tests can name their own.
+var lookupUID = func(name string) (uint32, bool) {
 	u, err := user.Lookup(name)
 	if err != nil {
 		return 0, false
@@ -197,7 +198,7 @@ func lookupUID(name string) (uint32, bool) {
 	return uint32(n), err == nil
 }
 
-func lookupGID(name string) (uint32, bool) {
+var lookupGID = func(name string) (uint32, bool) {
 	g, err := user.LookupGroup(name)
 	if err != nil {
 		return 0, false
@@ -381,6 +382,7 @@ func Run(cfg Config) error {
 			go s.sweepCaches()
 		case <-ex.C:
 			s.expireAll() // every read path counts a stale ask expired already; this moves it, with its reason (§5.4 Expiry)
+			s.flushApprove()
 		case <-ctx.Done():
 			// the listeners stay open: a new request gets "stopping" instead of waiting for the next rootd, and the
 			// seal socket keeps serving the RESULTs in flight
@@ -496,6 +498,10 @@ type server struct {
 	executed   func(id string, rep reply)
 
 	refs keyLocks // one lock per (remote, ref): gh.pr.create from its Recheck through its effect, and every repo.push effect (§5.3)
+
+	// approve.sock (#353): the open connections, and the ALERTs and ntfy alert its refused lines raised
+	approveConns connSet
+	approveAlert approveAlerts
 }
 
 // drainTimeout bounds the wait at stop for requests in flight, below the unit's TimeoutStopSec=90s.
@@ -900,6 +906,9 @@ func (s *server) refill(r request) reply {
 func (s *server) line(name string, b []byte) []byte { return s.lineFrom(name, peer{}, b) }
 
 func (s *server) lineFrom(name string, p peer, b []byte) []byte {
+	if name == sockApprove {
+		return encode(s.approveLine(b))
+	}
 	var r request
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -940,6 +949,9 @@ func (s *server) answer(c net.Conn, name string, p peer, line []byte) error {
 // again once rootd is back. A task op gets BUSY, a typed denial that agentboxd relays and that never names its reason
 // (§5.6).
 func stopped(name string, r request) reply {
+	if name == sockApprove {
+		return fail("refused") // approve.sock replies hold fixed words only
+	}
 	if name == sockGate && r.Op == "task.op" {
 		rep := deny(floor(ops.Busy, "", r.Name), "floor.stopping")
 		rep["reason"] = "stopping"

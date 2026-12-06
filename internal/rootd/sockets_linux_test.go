@@ -1,10 +1,17 @@
 package rootd
 
 import (
+	"bufio"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // #273: the sockets come from the units, so a missing, miscounted or unexpected one is a refusal, which systemd never
@@ -22,6 +29,144 @@ func TestListenersRefuse(t *testing.T) {
 		t.Setenv("LISTEN_FDNAMES", env[2])
 		if _, err := listeners(); !errors.Is(err, ErrRefused) {
 			t.Errorf("LISTEN_PID=%q LISTEN_FDS=%q LISTEN_FDNAMES=%q: %v", env[0], env[1], env[2], err)
+		}
+	}
+}
+
+// asIDs makes lookupUID and lookupGID name the users and groups in uids and gids, and no others, for the test.
+func asIDs(t *testing.T, uids, gids map[string]uint32) {
+	u, g := lookupUID, lookupGID
+	t.Cleanup(func() { lookupUID, lookupGID = u, g })
+	lookupUID = func(n string) (uint32, bool) { id, ok := uids[n]; return id, ok }
+	lookupGID = func(n string) (uint32, bool) { id, ok := gids[n]; return id, ok }
+}
+
+// #353: approve.sock takes uid agentbox-approve and no other, root included; rootd-admin.sock refuses that uid at
+// connect whatever its groups, agentbox-admin among them, and takes root and the group's other members. With no
+// agentbox-approve user, approve.sock admits nobody.
+func TestApprovePeers(t *testing.T) {
+	asIDs(t, map[string]uint32{"agentbox-approve": 990, "agentbox": 991}, map[string]uint32{"agentbox-admin": 980})
+	for _, c := range []struct {
+		sock string
+		p    peer
+		ok   bool
+	}{
+		{sockApprove, peer{uid: 990, groups: []uint32{990}}, true},
+		{sockApprove, peer{uid: 0, groups: []uint32{0}}, false},
+		{sockApprove, peer{uid: 991, groups: []uint32{990}}, false},
+		{sockApprove, peer{uid: 1000, groups: []uint32{980, 990}}, false},
+		{sockAdmin, peer{uid: 990, groups: []uint32{990, 980}}, false},
+		{sockAdmin, peer{uid: 990, groups: []uint32{980}}, false},
+		{sockAdmin, peer{uid: 1000, groups: []uint32{1000, 980}}, true},
+		{sockAdmin, peer{uid: 0, groups: []uint32{0}}, true},
+		{sockAdmin, peer{uid: 1000, groups: []uint32{1000}}, false},
+	} {
+		if got := allowed(c.sock, c.p); got != c.ok {
+			t.Errorf("%s, uid %d groups %v: %v", c.sock, c.p.uid, c.p.groups, got)
+		}
+	}
+	asIDs(t, nil, map[string]uint32{"agentbox-admin": 980})
+	if allowed(sockApprove, peer{uid: 990}) || !allowed(sockAdmin, peer{uid: 990, groups: []uint32{980}}) {
+		t.Error("with no agentbox-approve user")
+	}
+}
+
+// #353: through serve, as uid agentbox-approve: each line gets one reply line, a line of exactly 64 KiB is read as a
+// line, and one of 64 KiB and 1 byte is bad_request, with its ALERT, and ends the connection; so does ancillary data,
+// with no reply. More than maxApproveConns at once close at once. As agentbox-approve with agentbox-admin among its
+// groups, rootd-admin.sock closes the connection without a reply.
+func TestApproveServe(t *testing.T) {
+	asIDs(t, map[string]uint32{"agentbox-approve": uint32(os.Getuid())}, map[string]uint32{"agentbox-admin": uint32(os.Getgid())})
+	x := newApproveRig(t)
+	conn := func(sock string) (*net.UnixConn, *bufio.Reader) {
+		cli, srv := pair(t)
+		go x.s.serve(sock, srv)
+		return cli, bufio.NewReader(cli)
+	}
+	cli, rd := conn(sockApprove)
+	ask := func(line string) string {
+		if _, err := cli.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		l, _ := rd.ReadString('\n')
+		return l
+	}
+	if r := ask(getLine(nil)); r != `{"ok":false,"reason":"not_found"}`+"\n" {
+		t.Errorf("pending.get: %q", r)
+	}
+	full := getLine(nil)
+	full += strings.Repeat(" ", maxApproveLine-len(full))
+	if r := ask(full); r != `{"ok":false,"reason":"not_found"}`+"\n" {
+		t.Errorf("a 64 KiB line: %q", r)
+	}
+	if r := ask(full + " "); r != `{"ok":false,"reason":"bad_request"}`+"\n" {
+		t.Errorf("a line of 64 KiB and 1 byte: %q", r)
+	}
+	if b, err := io.ReadAll(rd); len(b) != 0 || err != nil {
+		t.Errorf("after the long line: %q, %v", b, err)
+	}
+	if counts, _ := x.alertCounts(); len(counts) != 1 || counts[0] != "1 <nil>" {
+		t.Errorf("the long line's ALERT: %v", counts)
+	}
+	// SCM_RIGHTS: the connection ends, with no reply
+	cli, rd = conn(sockApprove)
+	f, _ := os.Open(os.DevNull)
+	defer f.Close()
+	if _, _, err := cli.WriteMsgUnix([]byte(getLine(nil)+"\n"), unix.UnixRights(int(f.Fd())), nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(rd); len(b) != 0 {
+		t.Errorf("a line with a descriptor got %q", b)
+	}
+	// the connection cap
+	for range maxApproveConns {
+		c, r := conn(sockApprove)
+		c.Write([]byte(getLine(nil) + "\n"))
+		r.ReadString('\n') // served, so it is counted
+	}
+	if _, r := conn(sockApprove); readNothing(r) != nil {
+		t.Error("a connection past the cap got a reply")
+	}
+	// rootd-admin.sock: agentbox-approve, though in agentbox-admin, gets no reply
+	cli, rd = conn(sockAdmin)
+	cli.Write([]byte(`{"op":"approver.list"}` + "\n"))
+	if err := readNothing(rd); err != nil {
+		t.Errorf("rootd-admin.sock as agentbox-approve: %v", err)
+	}
+}
+
+// readNothing reads r to its end: nil if it ends with no byte, at EOF or at the reset of a peer that closed with input
+// unread.
+func readNothing(r io.Reader) error {
+	b, err := io.ReadAll(r)
+	if len(b) > 0 {
+		return errors.New("read " + strconv.Quote(string(b)))
+	}
+	if errors.Is(err, unix.ECONNRESET) {
+		return nil
+	}
+	return err
+}
+
+// #353: a peer that closes with rootd's reply unread makes rootd's next read fail with ECONNRESET, which ReadMsgUnix
+// returns as -1 bytes; serve ends that connection and goes on serving the others, on every socket.
+func TestServePeerGone(t *testing.T) {
+	asIDs(t, map[string]uint32{"agentbox-approve": uint32(os.Getuid())}, map[string]uint32{"agentbox-admin": uint32(os.Getgid()) + 1})
+	x := newApproveRig(t)
+	for _, sock := range []string{sockApprove, sockSeal} {
+		if sock == sockSeal {
+			asIDs(t, map[string]uint32{"agentbox-audit": uint32(os.Getuid())}, nil)
+		}
+		cli, srv := pair(t)
+		done := make(chan struct{})
+		go func() { x.s.serve(sock, srv); close(done) }()
+		cli.Write([]byte(`{"op":"x"}` + "\n"))
+		time.Sleep(100 * time.Millisecond) // the reply is written, and never read
+		cli.Close()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: serve still runs after its peer left", sock)
 		}
 	}
 }
