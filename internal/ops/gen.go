@@ -520,3 +520,27 @@ func CheckFiles(reg []Op, dir string) error {
 
 // Check is CheckFiles for this binary's Registry.
 func Check(dir string) error { return CheckFiles(Registry, dir) }
+
+// MCPTools is gen/mcp-tools.json's tools as agentbox mcp lists them (§5.1, #101): the compiled registry's, in its
+// order, with the x-agentbox-audit classes dropped from the schemas, which only the box's own checks read.
+var MCPTools = sync.OnceValue(func() json.RawMessage {
+	var doc struct{ Tools []any }
+	json.Unmarshal(mcp(Registry), &doc)
+	var strip func(v any)
+	strip = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			delete(x, "x-agentbox-audit")
+			for _, e := range x {
+				strip(e)
+			}
+		case []any:
+			for _, e := range x {
+				strip(e)
+			}
+		}
+	}
+	strip(doc.Tools)
+	b, _ := json.Marshal(doc.Tools)
+	return b
+})

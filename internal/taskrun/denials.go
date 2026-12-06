@@ -24,6 +24,10 @@ const LogMax = 64
 // LogPath is $HOME/.agentbox/denials.jsonl: help text in the tmpfs HOME, never evidence (task code can write it).
 func LogPath() string { return filepath.Join(os.Getenv("HOME"), ".agentbox", "denials.jsonl") }
 
+// TaskLog is LogPath in a task, whose HOME is /home/agent (Appendix C): agentbox mcp, gate call and ask wait write it
+// whatever HOME the process that ran them set.
+const TaskLog = "/home/agent/.agentbox/denials.jsonl"
+
 // Recorder logs each denial the task sees to the in-task log and writes its line to the witness.
 type Recorder struct {
 	Log     string // LogPath()
@@ -33,11 +37,15 @@ type Recorder struct {
 }
 
 // Record is best effort: a denial reaches the caller whether or not the log or the witness took it.
-func (r *Recorder) Record(d ops.Denial) {
+func (r *Recorder) Record(d ops.Denial) { r.RecordLine(d, ops.WitnessLine(d)) }
+
+// RecordLine logs d and writes line, its witness line, which the in-task check returned with it: a malformed reply's
+// line for the BROKER_UNAVAILABLE{gate} that stands in for it (§5.6 Integrity). Best effort, as Record.
+func (r *Recorder) RecordLine(d ops.Denial, line string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	appendLog(r.Log, d.JSON())
-	r.witness(ops.WitnessLine(d))
+	r.witness(line)
 }
 
 // End writes taskrun's last witness line, END <sha256 of the posted result>.

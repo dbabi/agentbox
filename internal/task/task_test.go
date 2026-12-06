@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -80,6 +81,16 @@ func TestCLIArgv(t *testing.T) {
 	if err := json.Unmarshal([]byte(Exports["claude-settings.json"]), &st); err != nil || st["disableAllHooks"] != true || len(st) != 1 {
 		t.Errorf("claude-settings.json: %v %v", st, err)
 	}
+	// #101: each CLI's config names one MCP server, agentbox mcp, and the policy files' pins are the same command
+	var mc struct{ MCPServers map[string]map[string]any }
+	if err := json.Unmarshal([]byte(Exports["mcp.json"]), &mc); err != nil || len(mc.MCPServers) != 1 ||
+		fmt.Sprint(mc.MCPServers["agentbox"]) != "map[args:[mcp] command:/usr/local/bin/agentbox]" || strings.Join(MCPCommand, " ") != "/usr/local/bin/agentbox mcp" {
+		t.Errorf("mcp.json: %+v %v", mc, err)
+	}
+	if c := Exports["codex-config.toml"]; strings.Count(c, "[mcp_servers.") != 1 ||
+		!strings.HasSuffix(c, "\n[mcp_servers.agentbox]\ncommand = \"/usr/local/bin/agentbox\"\nargs = [\"mcp\"]\n") || strings.Contains(CodexConfig, "mcp_servers") {
+		t.Errorf("codex-config.toml names agentbox mcp alone, and the shared CodexConfig (attach's) none:\n%s", c)
+	}
 	if c, _ := CLIArgv("codex"); !slices.Contains(c, "-") {
 		t.Errorf("codex must read the prompt on stdin: %v", c)
 	}
@@ -120,12 +131,14 @@ func TestPolicyFiles(t *testing.T) {
 			t.Errorf("managed %s = %v", k, m[k])
 		}
 	}
-	if a, ok := m["allowedMcpServers"].([]any); !ok || len(a) != 0 {
-		t.Errorf("allowedMcpServers %v: want an empty allowlist", m["allowedMcpServers"])
+	// #101: the managed allowlist admits one stdio server, by its exact command and args: agentbox mcp
+	if b, _ := json.Marshal(m["allowedMcpServers"]); string(b) != `[{"serverCommand":["/usr/local/bin/agentbox","mcp"]}]` {
+		t.Errorf("allowedMcpServers %s: want agentbox mcp alone, by command", b)
 	}
 	r := files["etc/codex/requirements.toml"]
 	for _, want := range []string{"\nallowed_web_search_modes = []\n", "\nallow_managed_hooks_only = true\n", "\n[features]\nhooks = false\nplugins = false\n",
-		"\ncheck_for_update_on_startup = false\n", "\n[feedback]\nenabled = false\n"} {
+		"\ncheck_for_update_on_startup = false\n", "\n[feedback]\nenabled = false\n",
+		"\n[mcp_servers.agentbox.identity]\ncommand = { executable = \"/usr/local/bin/agentbox\", args = [{ match = \"exact\", value = \"mcp\" }] }\n"} {
 		if !strings.Contains(r, want) {
 			t.Errorf("requirements.toml lacks %q", want)
 		}

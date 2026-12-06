@@ -384,9 +384,13 @@ systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service
 check "  ... auditd back" 'systemctl is-active -q agentbox-auditd.service'
 
 # --- #13: broker restarts mid-task ---
+# the broker stand-ins speak a line protocol of their own: a plain line client asks them, since gate call relays only
+# replies that pass the in-task check as gate replies (#101)
 cat > /tmp/tg-p <<'P'
 i=0; while [ $i -lt 60 ]; do
-  for s in egress/proxy llm/keys git/git; do agentbox gate call --socket /run/agentbox/$s.sock x >> /workspace/b-${s#*/} 2>/dev/null || echo DOWN >> /workspace/b-${s#*/}; done
+  for s in egress/proxy llm/keys git/git; do python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect(sys.argv[1]); s.sendall(b"x\n"); l = s.makefile("rb").readline()
+sys.stdout.write(l.decode()); sys.exit(0 if l.endswith(b"\n") else 1)' /run/agentbox/$s.sock >> /workspace/b-${s#*/} 2>/dev/null || echo DOWN >> /workspace/b-${s#*/}; done
   agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":1,"method":"file.delete","params":{}}' >> /workspace/b-gate 2>/dev/null || echo DOWN >> /workspace/b-gate
   [ $i = 2 ] && touch /workspace/b.up; [ -e /workspace/b.go ] && [ $i -gt 30 ] && break; sleep 0.3; i=$((i+1))
 done

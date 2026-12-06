@@ -152,8 +152,18 @@ func TestStatusReply(t *testing.T) {
 		}
 	}
 	// the in-task path: a failed reply is BROKER_UNAVAILABLE{gate} plus a malformed witness line (C-G1)
-	if out, _, _, ok := CheckAskReply("ask.status", []byte(`{}`), b); !ok || out == nil {
+	if out, _, _, ok := CheckAskReply("ask.status", []byte(`{"id":"`+p+`"}`), b); !ok || out == nil {
 		t.Fatal("an honest ask.status reply fails CheckAskReply")
+	}
+	// #101: the view has a row exactly when the request named an id, and then that id's
+	noRow, _ := json.Marshal(StatusReply{Asks: asks1, Open: []string{p}})
+	if _, _, _, ok := CheckAskReply("ask.status", []byte(`{}`), noRow); !ok {
+		t.Fatal("an honest view with no id fails CheckAskReply")
+	}
+	for _, c := range []struct{ args, reply string }{{`{}`, string(b)}, {`{"id":"` + ids.New(ids.Pending) + `"}`, string(b)}, {`{"id":"` + p + `"}`, string(noRow)}} {
+		if _, d, _, ok := CheckAskReply("ask.status", []byte(c.args), []byte(c.reply)); ok || d.Code != "BROKER_UNAVAILABLE" {
+			t.Errorf("a row view for another id passes: %s %.80s", c.args, c.reply)
+		}
 	}
 	bad := bytes.Replace(b, []byte(`"result":{`), []byte(`"result":{"number":42,`), 1)
 	for _, c := range []struct{ op, args, reply string }{{"ask.status", `{}`, string(bad)}, {"ask.quote", `{"ops":[{},{}]}`, string(b)}, {"file.write", `{}`, string(b)}} {
@@ -294,5 +304,84 @@ func TestQuoteArgsInert(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// #101: CheckResult lets through only an op's agent-visible outputs, each in its grammar, and re-encodes the reply as
+// the gate encodes it; anything else is BROKER_UNAVAILABLE{gate} with a malformed witness line.
+func TestCheckResult(t *testing.T) {
+	oid, op, p := strings.Repeat("a", 40), ids.New(ids.Op), ids.New(ids.Pending)
+	enc := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	for _, c := range []struct{ op, reply string }{
+		{"repo.create", enc(map[string]any{"opId": op})},
+		{"repo.push", enc(map[string]any{"opId": op, "result": map[string]any{"oid": oid, "remote": "origin"}})},
+		{"repo.push", enc(map[string]any{"opId": p, "result": map[string]any{"oid": oid, "remote": "origin"}})}, // a resubmission's result
+		{"gh.pr.create", enc(map[string]any{"opId": p, "result": map[string]any{"headOid": oid, "remote": "origin"}})},
+		{"repo.merge", enc(map[string]any{"opId": op, "result": map[string]any{"oid": oid, "tainted": true}})},
+		{"net.allow_domain", enc(map[string]any{"opId": "", "result": map[string]any{"alreadyAllowed": true}})},
+		{"os.rollback", enc(map[string]any{"opId": op, "result": map[string]any{"gen": 12}})},
+		{"workspace.restore", enc(map[string]any{"opId": op, "result": map[string]any{"digest": strings.Repeat("0", 64)}})},
+		{"gh.issue.read", enc(map[string]any{"opId": op, "result": map[string]any{"issue": map[string]any{"title": "<b>é</b>", "body": "\x1b[31m"}}})},
+		{"app.logs", enc(map[string]any{"opId": op, "result": map[string]any{"log": []any{"a line"}}})},
+	} {
+		out, _, _, ok := CheckResult(c.op, []byte(c.reply))
+		if !ok || string(out) != c.reply {
+			t.Errorf("%s: %s passes as %s (%v)", c.op, c.reply, out, ok)
+		}
+	}
+	for _, c := range []struct{ name, op, reply string }{
+		{"a PR number", "gh.pr.create", enc(map[string]any{"opId": op, "result": map[string]any{"number": 42}})},
+		{"a PR URL", "gh.pr.create", enc(map[string]any{"opId": op, "result": map[string]any{"url": "https://github.com/o/r/pull/42"}})},
+		{"a comment id", "gh.pr.comment", enc(map[string]any{"opId": op, "result": map[string]any{"id": 9}})},
+		{"an output another op makes", "repo.create", enc(map[string]any{"opId": op, "result": map[string]any{"oid": oid}})},
+		{"a URL as remote", "repo.push", enc(map[string]any{"opId": op, "result": map[string]any{"remote": "https://github.com/o/r"}})},
+		{"a 40-hex digest", "app.deploy", enc(map[string]any{"opId": op, "result": map[string]any{"digest": oid}})},
+		{"a negative gen", "os.rollback", enc(map[string]any{"opId": op, "result": map[string]any{"gen": -1}})},
+		{"a fractional gen", "os.rollback", enc(map[string]any{"opId": op, "result": map[string]any{"gen": 1.5}})},
+		{"a string flag", "net.allow_domain", enc(map[string]any{"opId": op, "result": map[string]any{"alreadyAllowed": "yes"}})},
+		{"a read output of the wrong type", "gh.pr.read", enc(map[string]any{"opId": op, "result": map[string]any{"pr": "text"}})},
+		{"a denial id as opId", "repo.create", enc(map[string]any{"opId": ids.New(ids.Denial)})},
+		{"text as opId", "repo.create", enc(map[string]any{"opId": "op_1"})},
+		{"a field beside opId", "repo.create", enc(map[string]any{"opId": op, "url": "https://x"})},
+		{"trailing data", "repo.create", enc(map[string]any{"opId": op}) + "{}"},
+		{"an ask read", "ask.status", enc(map[string]any{"opId": op})},
+		{"an admin op", "secret.set", enc(map[string]any{"opId": op})},
+		{"no op", "no.such_op", enc(map[string]any{"opId": op})},
+		{"over MaxResult", "gh.issue.read", enc(map[string]any{"opId": op, "result": map[string]any{"issue": map[string]any{"body": strings.Repeat("a", MaxResult)}}})},
+	} {
+		out, d, w, ok := CheckResult(c.op, []byte(c.reply))
+		if pw, err := ParseWitness(w); ok || out != nil || d.Code != "BROKER_UNAVAILABLE" || d.What != "gate" || err != nil || !pw.Malformed {
+			t.Errorf("%s passes: %s", c.name, out)
+		}
+	}
+}
+
+// #101: the three ask.* tool descriptions say what §13 lists, and that a CLI that can't hold a 25 s call uses agentbox
+// ask wait. A change to them is a change to what every agent reads, so this pins them.
+func TestAskDescriptions(t *testing.T) {
+	want := map[string]string{
+		"ask.batch": "Always asks (1 of your task's ask budget); laptop CLI only. Submit a push and its PR, or, on a private remote, a push and " +
+			"its replies to one PR, as one ask. A reply batch takes the PR number from your prompt or gh.pr.read (a tainting read), never " +
+			"from ask.status. If an ask is denied or your budget is spent, stop at the local branch and report.",
+		"ask.quote": "Never asks a human. Quote what 1 to 8 ops would cost this task before acting. Quote your whole plan once. Reasons are " +
+			"coarse: signed covers every signed cause. No agent-wide cap is reported.",
+		"ask.status": "Never asks a human. Show this task's asks and taint; with id, that ask's state. waitMs (at most 25000) waits for a " +
+			"change. Wait for an ask with this, or end the task normally: the ask stays open. If your tool calls can't wait 25 s, run " +
+			"agentbox ask wait <id> in the shell instead.",
+	}
+	var doc struct {
+		Tools []struct{ Name, Description string }
+	}
+	if err := json.Unmarshal(MCPTools(), &doc.Tools); err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range doc.Tools {
+		if w, ok := want[tl.Name]; ok && tl.Description != w {
+			t.Errorf("%s:\n got %q\nwant %q", tl.Name, tl.Description, w)
+		}
+		delete(want, tl.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("no tool for %v", want)
 	}
 }

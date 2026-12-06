@@ -31,8 +31,9 @@
 #                PDFs, mcp_servers, an http image_url, an input_image URL, an input_file file_url and an unknown block
 #                type each get 403 in the vendor envelope with the refused field's pointer and reach no vendor, and a
 #                mark in every other field of theirs is in no reply byte (C-G4, #364); Claude Code and Codex tasks each
-#                take one tool turn (the stand-in answers the first request with a tool call), run with 0 rejections,
-#                and their requests
+#                take tool turns (the stand-in answers the first requests with tool calls: agentbox mcp's ask.status,
+#                which Codex calls from exec, then Bash, #101), run with 0 rejections, and their requests, which list
+#                the agentbox tools and then carry the ask.status view back,
 #                reach the vendor with the key (their bodies go to the replay corpus, TestReplay); the stand-in
 #                answers Codex as a reasoning model (a reasoning item without content, phased messages) and has it
 #                spawn a sub-agent, and keys passes what Codex sends back: the reasoning items with "content": null,
@@ -848,6 +849,24 @@ EOF
     log "PASS #18 through keys, Codex sent back reasoning items with content null and phased messages, and its sub-agent got its task and answered as agent_message items"
   else
     log "FAIL #18 the vendor got no Codex request with a reasoning item with content null, a phased message, or the sub-agent's task or answer (see $K/requests.jsonl)"
+  fi
+  # #101: the stand-in tags each request that lists the agentbox tools (offered) or carries the ask.status view back
+  # (result); each CLI's tool turn sent both
+  if python3 - "$K/requests.jsonl" <<'PY'
+import json, sys
+seen = set()
+for l in open(sys.argv[1]):
+    r = json.loads(l)
+    ua = r.get("headers", {}).get("user-agent", "")
+    cli = "claude" if ua.startswith("claude-cli/") else "codex" if ua.startswith("codex_") else ""
+    if cli and r.get("mcp"):
+        seen.add(cli + " " + r["mcp"])
+sys.exit(0 if seen >= {"claude offered", "claude result", "codex offered", "codex result"} else 1)
+PY
+  then
+    log "PASS #101 through keys, Claude Code's and Codex's requests listed agentbox mcp's tools, and each took a tool turn of its ask.status and sent the view back"
+  else
+    log "FAIL #101 the vendor got no Claude Code or no Codex request that listed the agentbox tools, or none with an ask.status view (see $K/requests.jsonl)"
   fi
   reboot_vm
   guest "$KFORMS" <<'EOF'

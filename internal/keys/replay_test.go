@@ -30,6 +30,9 @@ type replayed struct {
 	// Compaction is the stand-in's tag for Codex's local compaction (#295): "request" for the compaction request,
 	// "after" for a request that holds the summary. The scrub removes the text that says so.
 	Compaction string `json:"compaction,omitempty"`
+	// MCP is its tag for the agentbox tool turn (#101): "offered" for a request that lists agentbox mcp's tools (or,
+	// for Codex, its deferred namespace), "result" for one that carries ask.status's view back.
+	MCP string `json:"mcp,omitempty"`
 }
 
 // keep are the keys whose string values the schema reads; every other string becomes "x".
@@ -123,6 +126,13 @@ func TestReplay(t *testing.T) {
 				clis["an agent_message item"]++
 			}
 		}
+		// #101: each CLI's first turn calls agentbox mcp's ask.status, so the corpus lists its tools and carries its view
+		if cli := "codex"; r.MCP != "" {
+			if strings.HasPrefix(r.CLI, "claude-cli ") {
+				cli = "claude"
+			}
+			clis[cli+" mcp "+r.MCP]++
+		}
 		// #295: the stand-in has a Codex task fill its context window, so the corpus holds Codex's local compaction
 		switch r.Compaction {
 		case "request":
@@ -149,6 +159,11 @@ func TestReplay(t *testing.T) {
 			t.Errorf("the corpus has no Codex request tagged as %s: record it again from a keys gate run whose Codex task compacted", k)
 		}
 	}
+	for _, k := range []string{"claude mcp offered", "claude mcp result", "codex mcp offered", "codex mcp result"} {
+		if clis[k] == 0 {
+			t.Errorf("the corpus has no %s request: record it again from a keys gate run whose CLIs took agentbox mcp's tool turn (#101)", k)
+		}
+	}
 }
 
 // writeReplay keeps the CLIs' requests from the stand-in's record, scrubbed, one file each.
@@ -164,9 +179,9 @@ func writeReplay(t *testing.T, dir string) {
 	n := 0
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		var rec struct {
-			Path, Query, Compaction string
-			Headers                 map[string]string
-			Body                    json.RawMessage
+			Path, Query, Compaction, MCP string
+			Headers                      map[string]string
+			Body                         json.RawMessage
 		}
 		if json.Unmarshal([]byte(l), &rec) != nil {
 			continue
@@ -182,7 +197,8 @@ func writeReplay(t *testing.T, dir string) {
 		if v := rec.Headers["anthropic-beta"]; v != "" {
 			beta = []string{v}
 		}
-		out, _ := json.MarshalIndent(replayed{CLI: m[1] + " " + m[2], Path: rec.Path, Query: rec.Query, Beta: beta, Body: sb, Compaction: rec.Compaction}, "", " ")
+		out, _ := json.MarshalIndent(replayed{CLI: m[1] + " " + m[2], Path: rec.Path, Query: rec.Query, Beta: beta, Body: sb, Compaction: rec.Compaction,
+			MCP: rec.MCP}, "", " ")
 		n++
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d-%s.json", n, m[1])), append(out, '\n'), 0o644); err != nil {
 			t.Fatal(err)
