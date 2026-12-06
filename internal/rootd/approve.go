@@ -132,7 +132,7 @@ func (s *server) approveLine(line []byte) reply {
 	case "pending.approve_webauthn":
 		return fail("refused")
 	}
-	return fail("no_window") // no registration window opens before passkey.register (#353)
+	return s.passkeyFinish(c)
 }
 
 // approveAlerts is what approve.sock's refusals have raised, in memory, so a refused line writes nothing to rootd.db:
@@ -220,4 +220,14 @@ func (cs *connSet) del(c *net.UnixConn) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	delete(cs.m, c)
+}
+
+// closeAll ends every open connection: passkey.register's, before it opens a window, so no approvald from before
+// approvald's restart keeps one.
+func (cs *connSet) closeAll() {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	for c := range cs.m {
+		c.Close()
+	}
 }

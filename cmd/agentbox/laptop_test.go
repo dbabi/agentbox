@@ -420,7 +420,6 @@ func TestLaptopArgs(t *testing.T) {
 		{"approve", "--box", "box\n", "--key", "approver", pendingID},
 		{"approve", "--box", "a" + strings.Repeat("b", 254), "--key", "approver", pendingID},
 		{"passkey"},
-		{"passkey", "register", "--name", "x"},
 		{"passkey", "confirm", "--box", "box", "--key", "approver", pendingID},
 		{"passkey", "confirm", "--box", "box", "--key", "approver"},
 	} {

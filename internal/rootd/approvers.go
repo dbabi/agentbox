@@ -266,10 +266,10 @@ func (approverExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "the approver is not there: the add never committed")
 }
 
-// approverRemove is approver.remove{name} (§5.3 Revocation): INTENT, then one BEGIN IMMEDIATE that sets revoked_at and
-// denies every approved row signed <name>:ssh or <name>:pk:…, STALE:signer_revoked, then RESULT. The last unrevoked
-// SSH key stays: last_approver, checked in that transaction. The approver lock keeps any approval by the key from
-// committing after it.
+// approverRemove is approver.remove{name} (§5.3 Revocation): INTENT, then one BEGIN IMMEDIATE that sets revoked_at,
+// revokes the approver's passkeys, expires its open registration window, and denies every approved row signed
+// <name>:ssh or <name>:pk:…, STALE:signer_revoked, then RESULT. The last unrevoked SSH key stays: last_approver,
+// checked in that transaction. The approver lock keeps any approval by the key from committing after it.
 func (s *server) approverRemove(r request) reply {
 	o, _ := ops.Lookup("approver.remove")
 	args, aerr := o.ValidateArgs(r.Args)
@@ -284,7 +284,7 @@ func (s *server) approverRemove(r request) reply {
 		"args": map[string]any{"name": name}, "ts": time.Now().UnixMilli()}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
 	}
-	denied, word, err := s.revoke(name)
+	denied, ended, word, err := s.revoke(name)
 	res := map[string]any{"type": "RESULT", "opId": id, "status": "executed"}
 	switch {
 	case err != nil:
@@ -299,6 +299,9 @@ func (s *server) approverRemove(r request) reply {
 	case word != "":
 		return fail(word)
 	}
+	for w := range ended {
+		s.passkeyRecord("expired", w, name, nil)
+	}
 	log.Printf("approver %s removed: %d approved rows it signed denied", name, denied)
 	rep := reply{"ok": true, "name": name, "denied": denied}
 	if rerr != nil {
@@ -308,31 +311,39 @@ func (s *server) approverRemove(r request) reply {
 }
 
 // revoke is approver.remove's transaction: not_found with no unrevoked row of name, last_approver for the last
-// unrevoked SSH key; else revoked_at, and the denial of the approved rows name signed.
-func (s *server) revoke(name string) (denied int, word string, err error) {
+// unrevoked SSH key; else revoked_at, the approver's passkeys revoked and its open window expired (#353), and the
+// denial of the approved rows name signed. ended is the windows it expired.
+func (s *server) revoke(name string) (denied int, ended map[string]string, word string, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, "", err
+		return 0, nil, "", err
 	}
 	defer tx.Rollback()
 	var live, others int
 	if err := tx.QueryRow(`SELECT coalesce(sum(name = ?), 0), coalesce(sum(name <> ?), 0) FROM approvers WHERE revoked_at IS NULL`, name, name).
 		Scan(&live, &others); err != nil {
-		return 0, "", err
+		return 0, nil, "", err
 	}
 	switch {
 	case live == 0:
-		return 0, "not_found", nil
+		return 0, nil, "not_found", nil
 	case others == 0:
-		return 0, "last_approver", nil
+		return 0, nil, "last_approver", nil
 	}
-	if _, err := tx.Exec(`UPDATE approvers SET revoked_at=? WHERE name=? AND revoked_at IS NULL`, time.Now().UnixMilli(), name); err != nil {
-		return 0, "", err
+	now := time.Now().UnixMilli()
+	if _, err := tx.Exec(`UPDATE approvers SET revoked_at=? WHERE name=? AND revoked_at IS NULL`, now, name); err != nil {
+		return 0, nil, "", err
+	}
+	if _, err := tx.Exec(`UPDATE passkeys SET revoked_at=? WHERE approver=? AND revoked_at IS NULL`, now, name); err != nil {
+		return 0, nil, "", err
+	}
+	if ended, err = endWindows(tx, `approver=? AND state='open'`, name); err != nil {
+		return 0, nil, "", err
 	}
 	if denied, err = denySigned(tx, name+":ssh", name+":pk:"); err != nil {
-		return 0, "", err
+		return 0, nil, "", err
 	}
-	return denied, "", tx.Commit()
+	return denied, ended, "", tx.Commit()
 }
 
 // denySigned denies, in tx, every approved row whose signer is signer, or starts with prefix ("" matches none):

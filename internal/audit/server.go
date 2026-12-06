@@ -616,7 +616,7 @@ var (
 	// logged like the other records here, and keys forwards only after the ACK
 	bestEffort = map[string][]string{"DENY": nil, "DENY_FLOOD": nil, "WITNESS": {rootdProducer}, "GATE_MISMATCH": {rootdProducer},
 		"PAD_OVERRUN": {rootdProducer}, "QUOTE": {rootdProducer}, "PAUSE_PID_STALE": {rootdProducer},
-		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}}
+		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}, "PASSKEY": {rootdProducer}}
 	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true, "audit.head": true}
 	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get
 )

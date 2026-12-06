@@ -134,3 +134,36 @@ c = sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True)
 print(c.execute("select count(*) from messages where topic = ? and title = ? and time >= ?", (t, sys.argv[2], int(sys.argv[1]))).fetchone()[0])
 PY
 }
+# #353's registration helpers. fin ARGS...: the software authenticator (hack/phone-gate/authn, in $G) as uid
+# agentbox-approve, as approvald would. field FILE KEY: KEY of the JSON reply in FILE. pstate REG: the passkey's state
+# in passkey list, then " revoked" if it is. rowstate ID: the pending row's state and reason. openwindows: how many
+# registration windows are open. pkrec REG EVENT [CHECK]: how many PASSKEY records of REG have EVENT (and CHECK).
+# created REG: the passkey's created_at. cg_empty UNIT: UNIT's cgroup has no process, or is gone.
+fin() { setpriv --reuid=agentbox-approve --regid=agentbox-approve --clear-groups $G/authn "$@"; }
+field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }
+pstate() {
+  $A passkey list | python3 -c 'import json,sys
+k = [p for p in json.load(sys.stdin)["passkeys"] if p["id"] == sys.argv[1]]
+print(k[0]["state"] + (" revoked" if k[0]["revoked_at"] else "") if k else "")' "$1"
+}
+rowdb() { python3 -c 'import sqlite3,sys; r = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True).execute(sys.argv[1], sys.argv[2:]).fetchone(); print(" ".join(str(x) for x in r) if r else "")' "$@"; }
+rowstate() { rowdb "select state, coalesce(reason, '') from pending where id = ?" "$1"; }
+openwindows() { rowdb "select count(*) from reg_windows where state = 'open'"; }
+created() { rowdb "select created_at from passkeys where reg_id = ?" "$1"; }
+pkrec() {
+  python3 - "$@" <<'PY'
+import glob, json, sys
+n = 0
+for f in sorted(glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")):
+    for l in open(f, errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        b = r.get("body", {})
+        if r.get("type") == "PASSKEY" and b.get("regId") == sys.argv[1] and b.get("event") == sys.argv[2] and (len(sys.argv) < 4 or b.get("check") == sys.argv[3]):
+            n += 1
+print(n)
+PY
+}
+cg_empty() { f=/sys/fs/cgroup/system.slice/$1/cgroup.procs; [ ! -e "$f" ] || [ -z "$(cat "$f")" ]; }

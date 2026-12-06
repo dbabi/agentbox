@@ -1478,8 +1478,8 @@ func TestNewestFollowsTheClose(t *testing.T) {
 }
 
 // #211 R91: a best-effort record type comes only from the producers §9 names: WITNESS, GATE_MISMATCH, PAD_OVERRUN,
-// PAUSE_PID_STALE and QUOTE from rootd, ALERT from rootd and keys, cache records from the proxy, LLM from keys, and
-// DENY and DENY_FLOOD from all five. Any other sender is refused NOT_ALLOWED, with a journal line.
+// PAUSE_PID_STALE, QUOTE and PASSKEY (#353) from rootd, ALERT from rootd and keys, cache records from the proxy, LLM from
+// keys, and DENY and DENY_FLOOD from all five. Any other sender is refused NOT_ALLOWED, with a journal line.
 func TestBestEffortProducers(t *testing.T) {
 	b := newBox(t)
 	var logged []string
@@ -1487,14 +1487,15 @@ func TestBestEffortProducers(t *testing.T) {
 	all := []string{rootdProducer, "agentboxd", "proxy", "keys", "git"}
 	const deny = `{"type":"DENY","id":"dn_01JF0000000000000000000000","code":"BUSY","by":"floor","count":1,"first":1,"last":1}`
 	for rec, from := range map[string][]string{
-		`{"type":"WITNESS","task":"task:T1","lines":1,"dropped":0}`:          {rootdProducer},
-		`{"type":"GATE_MISMATCH","task":"task:T1","kinds":["forged"]}`:       {rootdProducer},
-		`{"type":"PAD_OVERRUN","op":"ask.quote","code":"BUSY","ms":3}`:       {rootdProducer},
-		`{"type":"PAUSE_PID_STALE","agent":"alice","reason":"wrong_userns"}`: {rootdProducer},
-		`{"type":"QUOTE","task":"task:T1","agent":"alice","items":[]}`:       {rootdProducer},
-		`{"type":"ALERT","reason":"reflect","task":"task:T1"}`:               {rootdProducer, "keys"},
-		`{"type":"CACHE","event":"fill","agent":"alice","bytes":3}`:          {"proxy"},
-		`{"type":"LLM","task":"task:T1","agent":"alice","vendor":"x"}`:       {"keys"},
+		`{"type":"WITNESS","task":"task:T1","lines":1,"dropped":0}`:                                             {rootdProducer},
+		`{"type":"GATE_MISMATCH","task":"task:T1","kinds":["forged"]}`:                                          {rootdProducer},
+		`{"type":"PAD_OVERRUN","op":"ask.quote","code":"BUSY","ms":3}`:                                          {rootdProducer},
+		`{"type":"PAUSE_PID_STALE","agent":"alice","reason":"wrong_userns"}`:                                    {rootdProducer},
+		`{"type":"QUOTE","task":"task:T1","agent":"alice","items":[]}`:                                          {rootdProducer},
+		`{"type":"ALERT","reason":"reflect","task":"task:T1"}`:                                                  {rootdProducer, "keys"},
+		`{"type":"CACHE","event":"fill","agent":"alice","bytes":3}`:                                             {"proxy"},
+		`{"type":"LLM","task":"task:T1","agent":"alice","vendor":"x"}`:                                          {"keys"},
+		`{"type":"PASSKEY","event":"probation","regId":"reg_01JF0000000000000000000000","approver":"boxadmin"}`: {rootdProducer},
 		deny: all, `{"type":"DENY_FLOOD","by":"gate","count":7}`: all,
 	} {
 		for _, p := range all {
