@@ -2,8 +2,8 @@
 
 **Status:** Built in part (milestone 6). `agentbox phone setup`, `agentbox phone status` and the checks behind them are built.
 So are rootd's side of passkey registration, the laptop's confirmation, passkey revocation, phone approvals and the approval page.
-They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI and a software passkey, not on a real tailnet or phone.
-The approval page's tests run its script without a browser. No browser has used it on a box yet, so treat phone registration and approval as untested.
+They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI, and the approval page in headless Chrome on a Mac with a software passkey.
+No real tailnet, phone or mobile browser has run them yet.
 
 The phone reaches the box over [Tailscale](https://tailscale.com), a private network of your own devices.
 The phone path is off until you run `agentbox phone setup`.
