@@ -85,7 +85,7 @@ btrfs makes OS generations cheap. It also keeps the OS and your data apart, in o
 - Data that must survive a fallback lives in its own subvolumes. They include `/home`, `/var/log`, `/srv` and `/var/lib/agentbox`. A fallback does not touch them.
 - All subvolumes share one pool with zstd compression. In the encrypted modes, that pool sits inside one LUKS2 volume.
 - btrfs quotas keep a disk reserve: one parent quota group, `2/0`, caps every store agents and apps can fill, so the OS and agentbox's control state always have room (built in milestone 2). Each agent also gets its own quota group under `2/0`, with its own limit (built in milestone 4).
-- Before each task starts, agentbox takes a read-only snapshot of the agent's workspace. `agentbox task undo` restores the workspace from it (built).
+- Before each task starts, agentbox takes a read-only snapshot of the agent's workspace. `agentbox task undo` makes a restore of the workspace from it, which runs once an approver signs it on the laptop (built).
 
 The power-cut test harness replays the VM disk at each flush. It runs `btrfs check --readonly` on every replayed state. At the time of writing, every checked state passed. Those checks ran only on an unencrypted (`none`) disk. The harness does not model writes that land out of order between flushes, torn (partly written) sectors, or disks that ignore flushes. [Testing and Gates](Testing-and-Gates.md) has the full list.
 

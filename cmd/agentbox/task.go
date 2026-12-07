@@ -61,11 +61,12 @@ func cmdTask(args []string) error {
 			return err
 		}
 	case "undo":
-		id := fs.String("task", "", "the task whose start snapshot the workspace goes back to")
+		id := fs.String("task", "", "the task whose start snapshot the workspace goes back to, once an approver signs it")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
 		req["task"] = *id
+		return pendingCall(req, "task undo") // nothing changes until an approver signs the restore
 	default:
 		return fmt.Errorf("task: unknown subcommand %q", args[0])
 	}

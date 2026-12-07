@@ -226,3 +226,49 @@ func lastRec(t *testing.T, dir string, seg uint64) string {
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	return lines[len(lines)-1]
 }
+
+// restoreRec is rootd's INTENT of an undo's workspace.restore of ws from snapshot snap, pending op id, as its executor
+// sends it once approver boxadmin's SSH signature over its h approved it (#360).
+func restoreRec(id, ws, snap string) string {
+	agent, _, _ := strings.Cut(strings.TrimPrefix(ws, "workspace:"), "#")
+	return `{"type":"INTENT","opId":"` + id + `","name":"workspace.restore","origin":"admin","signer":"boxadmin:ssh","agent":"` + agent + `",` +
+		`"workspace":"` + ws + `","args":{"id":"` + snap + `"},"h":"` + h1 + `","bound":{"agent":"` + agent + `"},"sig":{"kind":"ssh","armored":"x"},` +
+		`"taintEpochs":{}}`
+}
+
+// #360: auditd moves a workspace's epoch only for a restore INTENT with an h, a sig and an approver's signer, <name>:ssh
+// or <name>:pk:<credIdHash>. One with any of them missing, or signed by an admin's login, is BAD_RECORD, and the
+// workspace's taint and epoch stay.
+func TestRestoreNeedsSignature(t *testing.T) {
+	b := newBox(t)
+	const ws, snap = "workspace:alice#1", "snap_01M835M8X3M3NJE9SMNZESK3EY"
+	b.ok(rootdProducer, `{"type":"TAINT","subject":"snap:`+snap+`","source":"`+ws+`"}`)
+	signed := restoreRec("pnd_01JF0000000000000000000R10", ws, snap)
+	for name, rec := range map[string]string{
+		"no sig":                     strings.Replace(signed, `,"sig":{"kind":"ssh","armored":"x"}`, "", 1),
+		"no h, bound or sig":         strings.Replace(signed, `,"h":"`+h1+`","bound":{"agent":"alice"},"sig":{"kind":"ssh","armored":"x"}`, "", 1),
+		"no signer":                  strings.Replace(signed, `"signer":"boxadmin:ssh",`, "", 1),
+		"an admin's login":           strings.Replace(signed, `"boxadmin:ssh"`, `"rootd-admin:root"`, 1),
+		"the admin peer":             strings.Replace(signed, `"boxadmin:ssh"`, `"boxadmin:admin"`, 1),
+		"a passkey with no hash":     strings.Replace(signed, `"boxadmin:ssh"`, `"boxadmin:pk:"`, 1),
+		"an approver's bad name":     strings.Replace(signed, `"boxadmin:ssh"`, `"Box:ssh"`, 1),
+		"the old undo's form":        `{"type":"INTENT","opId":"op-u","name":"workspace.restore","origin":"admin","signer":"rootd-admin:root","agent":"alice","workspace":"` + ws + `","args":{"id":"` + snap + `"}}`,
+		"a sig an op id can't carry": strings.Replace(signed, "pnd_01JF0000000000000000000R10", "op_01JF0000000000000000000R10", 1),
+	} {
+		b.nack(rootdProducer, rec, CodeBadRecord)
+		if r := b.taint(ws); r.Tainted || r.Epoch != 0 {
+			t.Fatalf("%s: the workspace moved to %+v", name, r)
+		}
+	}
+	b.ok(rootdProducer, signed)
+	if r := b.taint(ws); !r.Tainted || r.Epoch != 1 {
+		t.Fatalf("a signed restore: want the snapshot's taint at epoch 1, got %+v", r)
+	}
+	pk := strings.Replace(strings.Replace(signed, "R10", "R11", 1), `"boxadmin:ssh"`, `"boxadmin:pk:`+strings.Repeat("c", 64)+`"`, 1)
+	pk = strings.Replace(pk, `{"kind":"ssh","armored":"x"}`, `{"kind":"webauthn","authenticatorData":"AQ","clientDataJSON":"e30","signature":"AA"}`, 1)
+	b.ok(rootdProducer, pk)
+	if r := b.taint(ws); !r.Tainted || r.Epoch != 2 {
+		t.Fatalf("a passkey's signed restore: want epoch 2, got %+v", r)
+	}
+	b.verify()
+}

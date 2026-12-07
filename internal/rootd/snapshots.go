@@ -9,16 +9,14 @@ import (
 	"path/filepath"
 
 	"agentbox/internal/ids"
-	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
-	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/quota"
 )
 
 // snapSchema is Appendix E's workspace_snapshots, plus the task-start kind: rootd snapshots the workspace before every
 // task's container starts, so `agentbox task undo` can put back what the task deleted (#103). Taint lives in taint.db
-// as snap:<id>.
-// shortcut: tree_digest stays empty until a restore approval binds one (§5.4); undo is an admin op on rootd-admin.sock.
+// as snap:<id>. tree_digest is empty until the first undo of the snapshot binds its tree's digest (§5.4), which every
+// later one must match (#360).
 const snapSchema = `
 CREATE TABLE IF NOT EXISTS workspace_snapshots(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, agent TEXT NOT NULL, task TEXT,
   kind TEXT NOT NULL CHECK(kind IN ('agent','pre-restore','clean-baseline','task-start')),
@@ -83,23 +81,17 @@ func (t *tasks) wsTaint(holder, ws string) (taintSubject, error) {
 // workspace had before or after the snapshot. The row is written only once that TAINT went through, so undo never
 // restores a snapshot with a wrong label. A snapshot whose TAINT, row or RESULT failed is deleted, its subvolume
 // first: if that fails, its row, if written, stays so prune deletes the subvolume later, and names no task, so undo
-// never restores it (#222). holder is a task whose auditd view holds the workspace.
-func (t *tasks) snapshot(acct Account, holder, task, kind string) (string, error) {
+// never restores it (#222). holder is a task whose auditd view holds the workspace; id is the snapshot's: a new one, or
+// the pre-restore id an undo's P binds (#360).
+func (t *tasks) snapshot(acct Account, holder, task, kind, id string) (string, error) {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
-	if n, err := t.nested(acct.Workspace); err != nil {
-		return "", fmt.Errorf("nested subvolume check: %v", err)
-	} else if len(n) > 0 {
-		// tainted as at agent.remove (refuseNested): the snapshot would lack what the subvolume holds (#222)
-		if err := t.audit(map[string]any{"type": "TAINT", "subject": ws, "source": "nested_subvolume"}); err != nil {
-			log.Printf("snapshot of %s: NESTED_SUBVOLUME: the workspace taint was not ACKed: %v", ws, err)
-		}
-		return "", fmt.Errorf("%s: the workspace holds nested subvolumes %q; remove them by hand first", ops.NestedSubvolume, n)
+	if err := t.noNested(acct); err != nil {
+		return "", err
 	}
 	cur, err := t.wsTaint(holder, ws)
 	if err != nil {
 		return "", err
 	}
-	id := ids.New(ids.Snap)
 	origin := "rootd"
 	if kind == "pre-restore" { // part of an admin's undo, which auditd takes in disk-full mode too (#222)
 		origin = "admin"
@@ -225,95 +217,4 @@ func (t *tasks) sweepSnapshots() {
 			log.Printf("snapshot sweep %s: %s deleted: no row names it, so rootd stopped while it was made", a.Name, id)
 		}
 	}
-}
-
-// undo is `agentbox task undo <task>` on rootd-admin.sock: a signed workspace.restore of the task's start snapshot
-// (§5.3). It refuses while a task or an attach of the agent is live, and holds the agent's task block throughout, so
-// no task or attach starts mid-restore (a rootd crash leaves the block for `agentbox attach rescan`).
-// The current tree is kept first as a pre-restore snapshot, with the current taint. auditd's INTENT sets the
-// workspace taint to max(current, snapshot) as a new epoch; then the restored subvolume and the current one swap in one
-// rename, and the old one is deleted.
-// shortcut: the signer is the admin on rootd-admin.sock (peer uid), not an SSHSIG approval; that lands with approvals.
-func (t *tasks) undo(task, signer string) reply {
-	if !ids.Is(ids.Task, task) {
-		return fail("bad_task_id")
-	}
-	var snap, agent, ws string
-	err := t.db.QueryRow(`SELECT id, agent, workspace FROM workspace_snapshots WHERE task=? AND kind='task-start'`, task).Scan(&snap, &agent, &ws)
-	if errors.Is(err, sql.ErrNoRows) {
-		return reply{"ok": false, "error": "no start snapshot for " + task + " (pruned after " + fmt.Sprint(KeepTaskStart) + " newer tasks, or never taken)"}
-	}
-	if err != nil {
-		return reply{"ok": false, "error": err.Error()}
-	}
-	acct, err := t.cfg.Accounts.Lookup(agent)
-	if err != nil || accounts.WorkspaceSubject(acct.Name, int(acct.UID)) != ws {
-		return reply{"ok": false, "error": "agent " + agent + " is gone or was replaced; its snapshots are archived"}
-	}
-	hold := "undo:" + snap
-	// marked before the hold is taken and until it is gone, so attach rescan never takes it for a crashed attach (#222)
-	if _, busy := t.undos.LoadOrStore(agent, hold); busy {
-		return reply{"ok": false, "error": "undo: another undo of " + agent + " is running"}
-	}
-	defer t.undos.Delete(agent)
-	if err := attach.Begin(t.db, agent, hold, t.cfg.Now()); err != nil {
-		return reply{"ok": false, "error": "undo: " + err.Error()}
-	}
-	defer attach.End(t.db, agent, hold, nil)
-	next := acct.Workspace + ".undo-" + snap
-	// a rootd that died mid-undo left it: before the swap it is a copy of snap, after it the tree the pre-restore
-	// snapshot holds, so neither is lost
-	if _, err := os.Lstat(next); err == nil {
-		if err := t.cfg.Btrfs.Delete(next); err != nil {
-			return reply{"ok": false, "error": "undo: a leftover " + next + " from an earlier undo: " + err.Error()}
-		}
-		log.Printf("task undo %s: deleted %s, left by an earlier undo", task, next)
-	}
-	holder := "task:" + task
-	if err := t.audit(map[string]any{"type": "SUBJECT_ADD", "task": holder, "subject": ws}); err != nil {
-		return reply{"ok": false, "error": "audit: " + err.Error()}
-	}
-	pre, err := t.snapshot(acct, holder, task, "pre-restore")
-	if err != nil {
-		return reply{"ok": false, "error": "undo: pre-restore snapshot: " + err.Error()}
-	}
-	id := newDenyID()
-	if err := t.audit(map[string]any{"type": "INTENT", "opId": id, "name": "workspace.restore", "origin": "admin", "signer": signer,
-		"agent": agent, "workspace": ws, "args": map[string]string{"id": snap}}); err != nil {
-		return reply{"ok": false, "error": "audit: the restore INTENT was not ACKed, nothing changed: " + err.Error()}
-	}
-	err = t.cfg.Btrfs.Snapshot(filepath.Join(acct.Snaps, snap), next, quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), false)
-	if err == nil {
-		// the restored tree was never scanned: unchecked before the swap, so a rootd that dies after it still leaves the
-		// next task to scan it, and under the scan lock, so a scan of the tree it replaces can't check it again (#222)
-		mu := t.scanLock(ws)
-		mu.Lock()
-		if _, err = t.db.Exec(`UPDATE secret_scan SET checked=0 WHERE workspace=?`, ws); err == nil {
-			err = t.cfg.Btrfs.Exchange(next, acct.Workspace)
-		}
-		mu.Unlock()
-		if err != nil {
-			t.cfg.Btrfs.Delete(next)
-		}
-	}
-	if err == nil {
-		if derr := t.cfg.Btrfs.Delete(next); derr != nil { // the pre-restore snapshot holds the same tree
-			log.Printf("task undo %s: the replaced workspace %s: %v", task, next, derr)
-		}
-	}
-	status, detail := "executed", ""
-	if err != nil {
-		status, detail = "failed", err.Error()
-	}
-	aerr := t.audit(map[string]any{"type": "RESULT", "opId": id, "status": status, "detail": detail})
-	if err != nil {
-		return reply{"ok": false, "error": "undo: " + err.Error(), "preRestore": pre}
-	}
-	after, terr := t.wsTaint(holder, ws)
-	log.Printf("task undo %s: workspace %s restored from %s (pre-restore %s), tainted %v", task, ws, snap, pre, after.Tainted)
-	rep := reply{"ok": true, "task": task, "snapshot": snap, "preRestore": pre, "tainted": after.Tainted}
-	if aerr != nil || terr != nil {
-		rep["ok"], rep["error"] = false, fmt.Sprintf("restored, but the audit RESULT or taint read failed: %v %v", aerr, terr)
-	}
-	return rep
 }

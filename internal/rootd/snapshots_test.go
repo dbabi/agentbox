@@ -9,14 +9,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"agentbox/internal/ids"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
-	"agentbox/internal/secrets"
 )
 
 // fakeBtrfs copies nothing: a snapshot is a dir holding a "from" file, so a test can see which tree is where.
@@ -84,6 +82,11 @@ func (r *rig) adminTask(t *testing.T) string {
 	return id
 }
 
+// undo is task.undo of task from boxadmin on a rootd that holds r's tasks: one that refuses makes no P.
+func (r *rig) undo(task string) reply {
+	return (&server{db: r.db, tasks: r.t}).taskUndo(task, "boxadmin")
+}
+
 func (r *rig) snaps(kind string) []string {
 	var out []string
 	rows, _ := r.db.Query(`SELECT id FROM workspace_snapshots WHERE kind=? ORDER BY id`, kind)
@@ -133,7 +136,7 @@ func TestTaskStartSnapshot(t *testing.T) {
 	if n := len(slices.DeleteFunc(slices.Clone(fb.calls), func(c string) bool { return !strings.HasPrefix(c, "delete ") })); n != 2 {
 		t.Fatalf("%d deletes: %v", n, fb.calls)
 	}
-	if rep := r.t.undo(first, "rootd-admin:root"); rep["ok"] != false || !strings.Contains(rep["error"].(string), "pruned") {
+	if rep := r.undo(first); rep["ok"] != false || !strings.Contains(rep["error"].(string), "pruned") {
 		t.Fatalf("undo of a pruned snapshot: %v", rep)
 	}
 }
@@ -145,71 +148,6 @@ func TestTaskStartSnapshotFails(t *testing.T) {
 	req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
 	if rep := r.t.start(ids.New(ids.Task), "claude", "admin:"+req); rep["ok"] != false || rep["reason"] != "snapshot_failed" || len(r.launch) != 0 {
 		t.Fatalf("start: %v, launches %d", rep, len(r.launch))
-	}
-}
-
-// undo: pre-restore snapshot first, then a signed workspace.restore INTENT naming the agent's workspace and the
-// snapshot, then the swap; it refuses while a task of the agent is live, and leaves no block.
-func TestUndo(t *testing.T) {
-	r, fb, d := snapRig(t)
-	id := r.adminTask(t)
-	snap := r.snaps("task-start")[0]
-	os.WriteFile(filepath.Join(d.ws, "from"), []byte("after the task"), 0o600)
-
-	live := ids.New(ids.Task)
-	req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
-	r.t.start(live, "claude", "admin:"+req)
-	if rep := r.t.undo(id, "rootd-admin:root"); rep["ok"] != false || !strings.Contains(rep["error"].(string), "task of this agent is running") {
-		t.Fatalf("undo with a live task: %v", rep)
-	}
-	r.db.Exec(`UPDATE task_registry SET ended_at=1 WHERE task=?`, live)
-
-	r.reset()
-	fb.calls = nil
-	rep := r.t.undo(id, "rootd-admin:root")
-	if rep["ok"] != true || rep["snapshot"] != snap {
-		t.Fatalf("undo: %v", rep)
-	}
-	if b, _ := os.ReadFile(filepath.Join(d.ws, "from")); string(b) != "claude" {
-		t.Fatalf("workspace holds %q, want the start snapshot's tree", b)
-	}
-	pre := r.snaps("pre-restore")
-	if len(pre) != 1 || rep["preRestore"] != pre[0] {
-		t.Fatalf("pre-restore rows %v, reply %v", pre, rep)
-	}
-	if b, _ := os.ReadFile(filepath.Join(d.snaps, pre[0], "from")); string(b) != "after the task" {
-		t.Fatalf("pre-restore holds %q", b)
-	}
-	var names []string
-	var restore, snapIntent map[string]any
-	for _, m := range r.recs() {
-		n, _ := m["name"].(string)
-		names = append(names, m["type"].(string)+" "+n)
-		switch m["name"] {
-		case "workspace.restore":
-			restore = m
-		case "workspace.snapshot":
-			snapIntent = m
-		}
-	}
-	// #222 R180: the pre-restore snapshot is part of the admin's undo, so auditd takes it in disk-full mode too
-	if snapIntent["origin"] != "admin" {
-		t.Fatalf("pre-restore snapshot INTENT %v, want origin admin", snapIntent)
-	}
-	want := []string{"SUBJECT_ADD ", "INTENT workspace.snapshot", "RESULT ", "INTENT workspace.restore", "RESULT "}
-	if !slices.Equal(names, want) || restore["signer"] != "rootd-admin:root" || restore["origin"] != "admin" || restore["agent"] != "claude" ||
-		restore["workspace"] != "workspace:claude#1" || restore["args"].(map[string]string)["id"] != snap {
-		t.Fatalf("records %q, restore %v", names, restore)
-	}
-	next := "claude.undo-" + snap
-	if !slices.Equal(fb.calls[1:], []string{"snapshot " + snap + " " + next + " 1/1 ro=0", "exchange " + next + " claude", "delete " + next}) {
-		t.Fatalf("calls %v", fb.calls)
-	}
-	if _, on, _ := attach.Blocked(r.db, "claude"); on {
-		t.Fatal("undo left a block")
-	}
-	if rep := r.t.undo(ids.New(ids.Task), "x"); rep["ok"] != false {
-		t.Fatalf("undo of an unknown task: %v", rep)
 	}
 }
 
@@ -295,59 +233,12 @@ func TestTaskStartSnapshotNested(t *testing.T) {
 		t.Fatalf("task start: the workspace was not tainted: %v", r.recs())
 	}
 	r.reset()
-	if rep := r.t.undo(undo, "rootd-admin:root"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "NESTED_SUBVOLUME") ||
+	if rep := r.undo(undo); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "NESTED_SUBVOLUME") ||
 		!slices.ContainsFunc(r.recs(), taint) || len(fb.calls) != 0 {
 		t.Fatalf("undo: %v, records %v, btrfs %v", rep, r.recs(), fb.calls)
 	}
-}
-
-// #184: a rootd that died between the swap and the delete left <ws>.undo-<snap>; the retried undo deletes it first.
-func TestUndoLeftover(t *testing.T) {
-	r, fb, d := snapRig(t)
-	id := r.adminTask(t)
-	snap := r.snaps("task-start")[0]
-	if err := os.Mkdir(d.ws+".undo-"+snap, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fb.calls = nil
-	if rep := r.t.undo(id, "rootd-admin:root"); rep["ok"] != true {
-		t.Fatalf("undo: %v", rep)
-	}
-	if fb.calls[0] != "delete claude.undo-"+snap {
-		t.Fatalf("calls %v", fb.calls)
-	}
-}
-
-type stopOnly struct{ attach.Runner }
-
-func (stopOnly) Stop(string, string) error { return nil }
-
-// #222: attach rescan, even with --ack-restart, keeps the hold of an undo that runs, so no task starts and no second
-// undo runs mid-restore; once the undo ends, nothing is held.
-func TestUndoHoldKept(t *testing.T) {
-	r, fb, _ := snapRig(t)
-	id := r.adminTask(t)
-	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, "data", "workspaces", "claude"), 0o755) // a clean scan, if rescan got that far
-	s := &server{db: r.db, tasks: r.t, audit: r.t.audit, cfg: Config{AttachRoot: root, Attach: stopOnly{}}}
-	var during []reply
-	hooked := false
-	r.t.cfg.Btrfs = hookBtrfs{fb, func() {
-		if !hooked { // once: in the first snapshot, the pre-restore one
-			hooked = true
-			req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
-			during = append(during, s.rescan("claude", true), r.t.start(ids.New(ids.Task), "claude", "admin:"+req), r.t.undo(id, "rootd-admin:root"))
-		}
-	}}
-	if rep := r.t.undo(id, "rootd-admin:root"); rep["ok"] != true {
-		t.Fatalf("undo: %v", rep)
-	}
-	if len(during) != 3 || during[0]["blocked"] != true || !strings.Contains(fmt.Sprint(during[0]["error"]), "undo of this agent is running") ||
-		during[1]["reason"] != "attach_blocked" || !strings.Contains(fmt.Sprint(during[2]["error"]), "another undo") {
-		t.Fatalf("rescan, task start and undo during the undo: %v", during)
-	}
-	if rep := s.rescan("claude", false); rep["blocked"] != false || s.undoing("claude") != "" {
-		t.Fatalf("after the undo: %v, undoing %q", rep, s.undoing("claude"))
+	if _, on, _ := attach.Blocked(r.db, "claude"); on {
+		t.Fatal("the refused undo left its task block")
 	}
 }
 
@@ -403,8 +294,8 @@ func TestPruneAfterClockStep(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(d.snaps, ahead[0])); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the oldest snapshot's subvolume: %v", err)
 	}
-	if rep := r.t.undo(task, "rootd-admin:root"); rep["ok"] != true {
-		t.Fatalf("undo of the new task: %v", rep)
+	if _, err := os.Stat(filepath.Join(d.snaps, snap)); err != nil {
+		t.Fatalf("the new task's snapshot: %v", err)
 	}
 }
 
@@ -448,7 +339,7 @@ func TestSnapshotRowAfterSubvolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.t.audit, fd.err = audit, nil
-	if rep := r.t.undo(task, "rootd-admin:root"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "no start snapshot") {
+	if rep := r.undo(task); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "no start snapshot") {
 		t.Fatalf("undo of the task whose snapshot failed: %v", rep)
 	}
 	for range KeepTaskStart {
@@ -506,74 +397,5 @@ func TestBtrfsDeleteCommits(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(out); string(b) != "subvolume delete --commit-after "+p+"\n" {
 		t.Fatalf("btrfs ran %q", b)
-	}
-}
-
-// swapHook runs before each exchange.
-type swapHook struct {
-	*fakeBtrfs
-	before func()
-}
-
-func (h swapHook) Exchange(a, b string) error {
-	h.before()
-	return h.fakeBtrfs.Exchange(a, b)
-}
-
-// #222 R181: undo unchecks the workspace's credential scan before the swap, so the next task scans the tree it put
-// back, also after a rootd that died past the swap. A scan of the replaced tree that still runs can't check the
-// workspace again after that: undo waits for the workspace's scan lock.
-func TestUndoUnchecksScan(t *testing.T) {
-	r, fb, _ := snapRig(t)
-	var scans atomic.Int32
-	var hold chan struct{} // set: the next scan waits for it to close, holding the workspace's scan lock
-	inScan := make(chan struct{}, 1)
-	r.t.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) {
-		scans.Add(1)
-		if hold != nil {
-			inScan <- struct{}{}
-			<-hold
-		}
-		return nil, 0, nil
-	}
-	checked := func() bool {
-		var c bool
-		r.db.QueryRow(`SELECT checked FROM secret_scan WHERE workspace='workspace:claude#1'`).Scan(&c)
-		return c
-	}
-	id := r.adminTask(t)
-	if !checked() {
-		t.Fatal("the first task's scan left the workspace unchecked")
-	}
-	var atSwap []bool
-	r.t.cfg.Btrfs = swapHook{fb, func() { atSwap = append(atSwap, checked()) }}
-	if rep := r.t.undo(id, "rootd-admin:root"); rep["ok"] != true {
-		t.Fatalf("undo: %v", rep)
-	}
-	if !slices.Equal(atSwap, []bool{false}) || checked() {
-		t.Fatalf("checked at the swap: %v, after the undo: %v", atSwap, checked())
-	}
-	n := scans.Load()
-	id = r.adminTask(t)
-	if got := scans.Load() - n; got != 1 {
-		t.Fatalf("the task after the undo ran %d scans, want 1", got)
-	}
-
-	acct, _ := r.t.cfg.Accounts.Lookup("claude")
-	r.db.Exec(`UPDATE secret_scan SET checked=0 WHERE workspace='workspace:claude#1'`)
-	hold = make(chan struct{})
-	done := make(chan reply, 2)
-	go func() { done <- r.t.secretGate(acct, 0) }()
-	<-inScan
-	go func() { done <- r.t.undo(id, "rootd-admin:root") }()
-	time.Sleep(200 * time.Millisecond) // the undo would swap meanwhile if it took no lock
-	close(hold)
-	for range 2 {
-		if rep := <-done; rep != nil && rep["ok"] != true {
-			t.Fatalf("scan or undo: %v", rep)
-		}
-	}
-	if checked() {
-		t.Fatal("a scan of the tree the undo replaced left the restored one checked")
 	}
 }

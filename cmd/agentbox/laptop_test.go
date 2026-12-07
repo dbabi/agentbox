@@ -723,3 +723,29 @@ func FuzzPendingReply(f *testing.F) {
 		}
 	})
 }
+
+// #360 TestUndoReplySize, the laptop's half: an undo's P whose diff is 1 MiB of names of '<', or of backslashes,
+// which JSON doubles, makes a pending.get line under the 4 MiB the CLI reads, and agentbox approve checks it, shows its
+// diff through the pager and signs it.
+func TestUndoReplySize(t *testing.T) {
+	r := newRig(t)
+	for _, ch := range []string{"<", `\`} {
+		var b strings.Builder
+		for i := 0; b.Len() < 1<<20-300; i++ {
+			fmt.Fprintf(&b, "delete %s%05d\n", strings.Repeat(ch, 240), i)
+		}
+		diff := b.String() + "and 9 more lines, not shown: the diff stops at 1 MiB"
+		p := humanStarted("workspace.restore", map[string]any{"id": "snap_01M90Q8680Y1Y2C05BDH67YDC1"}, map[string]any{"agent": "claude",
+			"createdBy": "task_01M90Q8680Y1Y2C05BDH67YDC2", "kind": "task-start", "snapshotTaint": json.Number("0"), "afterTaint": json.Number("0"),
+			"preRestore": "snap_01M90Q8680Y1Y2C05BDH67YDC3", "treeDigest": strings.Repeat("7", 64), "currentDigest": strings.Repeat("8", 64),
+			"controlPaths": json.Number("0"), "deletes": json.Number("4400"), "adds": json.Number("0"), "changes": json.Number("0"), "diff": hashed(diff)})
+		p.Agent = "claude"
+		line := getLine(t, p, map[string]string{"diff": diff}, nil)
+		r.set("get", line)
+		out, _, _, err := r.run("yes\n", laptopArgv...)
+		if len(line) >= maxReply || len(diff) > 1<<20 || err != nil || !strings.Contains(out, `    "delete `+strings.Repeat(ch, 64)) ||
+			!strings.Contains(out, `    "and 9 more lines, not shown: the diff stops at 1 MiB"`) || r.read("sig") == "" {
+			t.Errorf("%s names: a %d-byte line: %v", ch, len(line), err)
+		}
+	}
+}

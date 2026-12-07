@@ -562,11 +562,23 @@ var executors = map[string]executor{
 	"net.allow_domain": egressOp{}, // an agent's ask, or a human-started P (#359)
 }
 
+// humanOnly are the executors of the ops an agent may name but only a human's P runs: the floor finds none for them,
+// so an agent's workspace.restore stays FLOOR_NEVER{never_available}, and agentbox task undo makes the P (#360).
+var humanOnly = map[string]executor{"workspace.restore": restoreExec{}}
+
 func (s *server) executor(name string) executor {
 	if name == "file.write" && s.cfg.TestWrite != nil {
 		return testWrite{s.cfg.TestWrite}
 	}
 	return executors[name]
+}
+
+// runner is the executor that runs and reconciles a stored P of op name: the floor's, or a human-only one.
+func (s *server) runner(name string) executor {
+	if ex := s.executor(name); ex != nil {
+		return ex
+	}
+	return humanOnly[name]
 }
 
 // bindCtx is a binder's input besides the args: the task's live row, what the resolver found, the op's pending id (the

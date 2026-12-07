@@ -53,8 +53,12 @@
 #            agentboxd restarts, since rootd keeps the probe state (#221); with the bonding and ipip modules loaded, a
 #            task sees bonding_masters and a down tunl0 and still passes (#223);
 #          - every task start takes a read-only snapshot of the workspace in qgroup 1/N; after a task runs
-#            rm -rf /workspace/*, agentbox task undo restores a tree with the same digest, keeping the taint the
-#            snapshot had, and the next task scans it for credentials first (#222); 7 tasks later 5 task-start
+#            rm -rf /workspace/*, agentbox task undo replies a signed workspace.restore P and its laptop step, and
+#            changes nothing; the Mac's own agentbox approve, built from this checkout, with the VM key (approver #1),
+#            shows its diff with the control paths first and signs it, and the restore puts back a tree with the same
+#            digest, keeping the taint the snapshot had, and the next task scans it for credentials first (#222, #360);
+#            a second undo of that task binds an empty diff, and a file the agent writes after it makes that one
+#            STALE:cas_changed once signed (#360); 7 tasks later 5 task-start
 #            snapshots are left, and no clean-baseline or pre-restore one is pruned (#103); a nested subvolume made on
 #            the host refuses the task-start snapshot with NESTED_SUBVOLUME (#184) and taints the workspace (#222); a
 #            workspace file sharing extents outside 1/N (a host reflink) makes the
@@ -108,15 +112,44 @@ claude_pkg() {
   pinned "$VM/claude/$CC" || die "$CC does not match hack/SHA256SUMS"
 }
 
+# signer: the laptop (#360). For each request the check block leaves in /run/tg-sign, the Mac's own agentbox approve
+# fetches the op over ssh, checks and shows it, types yes and signs its H with the VM key, approver #1 boxadmin; its
+# exit code and output go back to the box. A watcher session lists each request once; it writes a line each pass, so
+# it ends once this side stops reading. A refusal is an answer like any other (set +e, in this background job only).
+signer() {
+  set +e
+  hack/vm.sh ssh 'pkill -u boxadmin -f "[c]d /run/tg-sign" || :'
+  hack/vm.sh ssh 'cd /run/tg-sign || exit 1; while echo; do for f in *.req; do
+    [ -e "$f" ] || continue; i=${f%.req}; mv "$f" "$i.taken" && echo "$i"; done; sleep 0.2; done' |
+  while read -r id; do
+    [ -n "$id" ] || continue
+    echo yes | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dumb "$L/agentbox" approve --box tgbox --ssh-config "$L/ssh.conf" --key "$VM/id_vm" \
+      "$id" > "$L/$id.out" 2>&1
+    rc=$?
+    { echo "laptop $id: exit $rc"; cat "$L/$id.out"; } >>"$LOG"
+    { echo $rc; cat "$L/$id.out"; } | hack/vm.sh ssh "cat > /run/tg-sign/$id.rc.tmp && mv /run/tg-sign/$id.rc.tmp /run/tg-sign/$id.rc"
+  done
+}
+
 for s; do case $s in
 install)
   hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
   claude_pkg
+  # the laptop: in $L, the Mac's agentbox, built from this checkout, an ssh config with the VM key, and a HOME of its own
+  L=$(mktemp -d /tmp/agentbox-tasks-gate.XXXXXX)
+  trap '[ -z "${WPID:-}" ] || pkill -P "$WPID" 2>/dev/null || :; kill ${WPID:-} 2>/dev/null || :; rm -rf "$L"' EXIT
+  mkdir -p "$L/home"
+  go build -o "$L/agentbox" ./cmd/agentbox || die "build the Mac's agentbox"
+  { printf 'Host tgbox\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$((2222 + ${AGENTBOX_VM_ID:-0}))" "$VM/id_vm"
+    printf '  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n  ConnectTimeout 10\n'; } > "$L/ssh.conf"
   up
   hack/vm.sh ssh 'cat > /tmp/claude.tgz' < "$VM/claude/$CC" || die "copying the CLI to the VM failed"
   hack/vm.sh ssh 'cat > /tmp/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the scan to the VM failed"
+  echo 'rm -rf /run/tg-sign && mkdir -m 0755 /run/tg-sign && chown boxadmin /run/tg-sign' | root || die "the laptop's request dir"
+  signer >>"$LOG" 2>&1 &
+  WPID=$!
   guest <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
@@ -601,7 +634,7 @@ check "  ... the next task still starts and completes; rootd removed the stale p
   cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"PAUSE_PID_STALE\"" | grep "\"agent\":\"gt\"" | grep -q "\"reason\":\"wrong_userns\""'
 kill "$(cat /tmp/tg-reused 2>/dev/null)" 2>/dev/null || :
 
-# --- #103: a snapshot at every task start, and agentbox task undo ---
+# --- #103: a snapshot at every task start, and agentbox task undo, a signed workspace.restore (#360) ---
 WS="workspace:gt#$((U - 70000))" SN=/var/lib/agentbox/data/agents/gt/snapshots BASE=snap_00000000000000000000GATE00
 asend() { $B audit send --socket /run/agentbox-audit/rootd.sock "$1"; }
 # digest: every entry's type, mode, owner and link target, and every file's sha256
@@ -613,7 +646,8 @@ wsepoch() { asend "{\"type\":\"taint.get\",\"holder\":\"task:$1\"}" | python3 -c
 mkdir -p $SN && btrfs subvolume snapshot -r -i 1/$((U - 70000)) $W $SN/$BASE >/dev/null &&
   sql "INSERT INTO workspace_snapshots(id, workspace, agent, kind, created_at) VALUES(?,?,'gt','clean-baseline',1)" $BASE "$WS" >/dev/null
 as() { runuser -u ag-gt -- "$@"; }
-as mkdir -p $W/proj/src $W/proj/.cfg && as sh -c "echo one > $W/proj/a.txt; echo two > $W/proj/src/b.go; echo three > $W/proj/.cfg/c; ln -s src/b.go $W/proj/link; chmod 0640 $W/proj/a.txt"
+as mkdir -p $W/proj/src $W/proj/.cfg $W/proj/.claude && as sh -c "echo one > $W/proj/a.txt; echo two > $W/proj/src/b.go; echo three > $W/proj/.cfg/c;
+  echo rules > $W/AGENTS.md; echo {} > $W/proj/.claude/settings.json; ln -s src/b.go $W/proj/link; chmod 0640 $W/proj/a.txt"
 D0=$(digest)
 echo 'rm -rf /workspace/*; echo gone > /workspace/after' > /tmp/tg-p
 check "#103: a task runs rm -rf /workspace/*; its start snapshot is a read-only subvolume in qgroup 1/$((U - 70000)), in a root-only dir" 'T=$(new 2m < /tmp/tg-p) &&
@@ -631,15 +665,44 @@ check "  ... the workspace taint is cleared after it (auditd taint.clear, as roo
 # the scans of gt's workspace so far: the undo leaves it unchecked, so the next task scans the restored tree (#222)
 gtscans() { journalctl -b -u agentbox-rootd -o cat | grep -c "secret scan gt: [0-9]* files"; }
 SC=$(gtscans)
-check "  ... agentbox task undo restores a tree with the digest it had before the task" 'nofence /dev/null /tmp/tg-undo-rep $B task undo --task $T; cat /tmp/tg-undo-rep;
-  grep -q "\"ok\":true" /tmp/tg-undo-rep && [ "$(digest)" = "$D0" ] && [ ! -e $W/after ] && [ "$(stat -c "%U %a" $W)" = "ag-gt 700" ]'
-check "  ... the restored workspace keeps the taint the snapshot had (tainted), at a new epoch, and the next task starts tainted" '
-  grep -q "\"tainted\":true" /tmp/tg-undo-rep && asend "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" | grep -q "\"subject\":\"$WS\",\"tainted\":true" &&
-  echo true > /tmp/tg-p && t=$(new 2m < /tmp/tg-p) && grep -q "\"tainted\":true" /tmp/tg-new && wait_end $t 60'
+# laptop ID: the Mac's own agentbox approve of row ID (signer, in tasks-gate.sh): its exit code, then its output, the
+# page it showed. bound ID KEY: the bound KEY of row ID's P. settled ID: its final state and reason, within 60 s of the
+# approval, which the effect runs after.
+laptop() { unfenced; rm -f /run/tg-sign/$1.rc; : > /run/tg-sign/$1.new && mv /run/tg-sign/$1.new /run/tg-sign/$1.req
+  i=0; until [ -s /run/tg-sign/$1.rc ]; do i=$((i+1)); [ $i -lt 900 ] || { printf '1\nno answer from the laptop for %s\n' "$1"; return 0; }; sleep 0.2; done
+  cat /run/tg-sign/$1.rc; }
+bound() { sql "SELECT json_extract(op, ?) FROM pending WHERE id=?" "\$.bound.$2" "$1"; }
+settled() { i=0; while :; do s=$(sql "SELECT state || ' ' || coalesce(reason, '') FROM pending WHERE id=?" "$1")
+  case $s in pending*|approved*|executing*) ;; *) echo "$s"; return 0 ;; esac; i=$((i+1)); [ $i -lt 300 ] || { echo "$s"; return 0; }; sleep 0.2; done; }
+D1=$(digest)
+check "#360: agentbox task undo replies a workspace.restore P and the laptop step, and changes nothing" '
+  nofence /dev/null /tmp/tg-undo-rep $B task undo --task $T; r=$?; cat /tmp/tg-undo-rep; P1=$(sed -n "s/.*\"pending\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p" /tmp/tg-undo-rep)
+  echo "$P1" > /tmp/tg-p1; [ $r = 0 ] && grep -qx "$P1 waits for an approver.s signature: on the laptop, run agentbox approve $P1" /tmp/tg-undo-rep &&
+  [ "$(digest)" = "$D1" ] && [ -e $W/after ] && [ -z "$(sql "SELECT id FROM workspace_snapshots WHERE task=? AND kind=?" $T pre-restore)" ] &&
+  ! cat /var/lib/agentbox/audit/seg-*.jsonl | grep -q "\"name\":\"workspace.restore\""'
+P1=$(cat /tmp/tg-p1)
+check "  ... the laptop page lists its control paths first: AGENTS.md and proj/, which holds .claude, before after" 'laptop $P1 > /tmp/tg-lap1; cat /tmp/tg-lap1
+  a=$(grep -n "\"add AGENTS.md\"" /tmp/tg-lap1 | cut -d: -f1); p=$(grep -n "\"add [0-9]* entries, 2 control paths: proj/\"" /tmp/tg-lap1 | cut -d: -f1)
+  d=$(grep -n "\"delete after\"" /tmp/tg-lap1 | cut -d: -f1); [ "$(head -1 /tmp/tg-lap1)" = 0 ] && [ -n "$a" ] && [ -n "$p" ] && [ -n "$d" ] && [ "$a" -lt "$d" ] && [ "$p" -lt "$d" ]'
+check "  ... signed there, the restore puts back a tree with the digest it had before the task" '[ "$(settled $P1)" = "executed " ] &&
+  [ "$(digest)" = "$D0" ] && [ ! -e $W/after ] && [ "$(stat -c "%U %a" $W)" = "ag-gt 700" ]'
+check "  ... the restored workspace keeps the taint the snapshot had (tainted), at a new epoch, as the P said" '[ "$(bound $P1 afterTaint)" = 1 ] &&
+  asend "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" | grep -q "\"subject\":\"$WS\",\"tainted\":true"'
+check "  ... the pre-restore snapshot, with the id the P bound, holds the tree it replaced; the audit has the signed restore" '
+  P=$(bound $P1 preRestore) && [ "$(sql "SELECT kind FROM workspace_snapshots WHERE id=? AND task=?" "$P" $T)" = pre-restore ] && [ -e $SN/$P/after ] &&
+  cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"name\":\"workspace.restore\"" | grep "\"opId\":\"$P1\"" | grep "\"workspace\":\"$WS\"" |
+  grep "\"signer\":\"boxadmin:ssh\"" | grep -q "\"sig\":{"'
+check "  ... a second undo of the task binds an empty diff: the restored tree is the snapshot's, ctimes and all" '
+  nofence /dev/null /tmp/tg-undo3 $B task undo --task $T; cat /tmp/tg-undo3; P2=$(sed -n "s/.*\"pending\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p" /tmp/tg-undo3)
+  echo "$P2" > /tmp/tg-p2; [ -n "$P2" ] && [ "$(bound $P2 treeDigest)" = "$(bound $P2 currentDigest)" ] &&
+  [ "$(bound $P2 deletes) $(bound $P2 adds) $(bound $P2 changes)" = "0 0 0" ]'
+P2=$(cat /tmp/tg-p2)
+check "  ... a file the agent writes after that P makes it STALE:cas_changed once signed, and the tree stays as it is" '
+  as sh -c "echo late > $W/late" && D2=$(digest) && laptop $P2 > /tmp/tg-lap2; cat /tmp/tg-lap2
+  [ "$(head -1 /tmp/tg-lap2)" = 0 ] && [ "$(settled $P2)" = "refused STALE:cas_changed" ] && [ "$(digest)" = "$D2" ]'
+rm -f $W/late
+check "  ... and the next task starts tainted" 'echo true > /tmp/tg-p && t=$(new 2m < /tmp/tg-p) && grep -q "\"tainted\":true" /tmp/tg-new && wait_end $t 60'
 check "  ... and that task scanned the restored workspace for credentials before it started (#222)" 'echo "scans $SC, now $(gtscans)"; [ "$(gtscans)" -gt "$SC" ]'
-check "  ... a pre-restore snapshot holds the tree the undo replaced; the audit has the signed workspace.restore" '
-  P=$(sql "SELECT id FROM workspace_snapshots WHERE task=? AND kind=?" $T pre-restore) && [ -e $SN/$P/after ] &&
-  cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"name\":\"workspace.restore\"" | grep "\"workspace\":\"$WS\"" | grep -q "\"signer\":\"rootd-admin:root\""'
 check "  ... after 7 more tasks 5 task-start snapshots are left; the clean-baseline and pre-restore ones stay" 'for i in $(seq 7); do t=$(new 2m < /tmp/tg-p) && wait_end $t 60 || exit 1; done;
   sql "SELECT kind, count(*) FROM workspace_snapshots WHERE workspace=? GROUP BY kind ORDER BY kind" "$WS" | tee /tmp/tg-kinds &&
   [ "$(cat /tmp/tg-kinds | tr "\n" " ")" = "clean-baseline|1 pre-restore|1 task-start|5 " ] && [ "$(ls $SN | wc -l)" = 7 ] && [ -d $SN/$BASE ]'
@@ -753,6 +816,7 @@ journalctl -b -u agentboxd -o short-precise --no-pager | tail -30
 cat /tmp/tg-check.log | tail -80
 echo "fails=$fails"
 EOF
+  pkill -P $WPID 2>/dev/null || :; kill $WPID 2>/dev/null || :
   ;;
 *) die "unknown stage $s (install or checks)" ;;
 esac; done

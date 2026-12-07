@@ -1,7 +1,7 @@
 #!/bin/sh
 # Phone path gate (PLAN.md row 9-10; ARCHITECTURE.md §2, §5.4; issues #344, #353, #25) on the local arm64 QEMU VM, none
 # mode, with hack/phone-gate/tailscale standing in for the tailscale CLI: no tailnet, no login, and no keys of anyone's.
-#   hack/phone-gate.sh [install|release|serve|passkeys|phone ...]   default: install serve passkeys phone
+#   hack/phone-gate.sh [install|release|serve|passkeys|phone|undo ...]   default: install serve passkeys phone undo
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the ntfy front, ntfy's config and
 #          rootd's serve check arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, then runs reconcile,
@@ -59,6 +59,14 @@
 #          the released runner claims nothing. PLAN-G7 through the phone: an approved row and an expired one are
 #          approval_stale to the phone and to an SSH signature, unchanged. While the stand-in reports a second handler
 #          on :443, pending.get is not_found and the phone's approval refused, and an SSH signature still approves.
+# undo     #360, v5.3 B-G3's phone half, after serve, on its stand-in's ready phone path: rootd starting tasks with no
+#          launch, which still take their start snapshots, and a new agent's tasks, whose writes the stage makes as it;
+#          a throwaway approver root adds, whose SSH signatures the stage makes on the box, with a passkey of the
+#          software authenticator it confirms. agentbox task undo of a task whose start snapshot is clean, and of one
+#          whose snapshot is tainted, each make a P that approve.sock's pending.get calls not_found, and that a valid
+#          assertion over its H is refused for, the row as it was, with no INTENT and ALERT phone_ineligible records
+#          that count both. Then an SSH signature approves each, and its restore runs: what the task wrote is gone,
+#          and after the tainted one the workspace is tainted, at a new epoch.
 # PASS/FAIL lines go to .vm/phone-gate.txt, command output to .vm/phone-gate.log; exit 1 on any FAIL. Neither file
 # gets the token: the checks read it on the VM. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -66,7 +74,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install serve passkeys phone
+[ $# -gt 0 ] || set -- install serve passkeys phone undo
 OUT="$VM/phone-gate.txt" LOG="$VM/phone-gate.log"
 A=/var/lib/agentbox/current/bin/agentbox
 mkdir -p "$VM"
@@ -650,7 +658,87 @@ echo "fails=$fails"
 EOF
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done ;;
-*) die "unknown stage $s (install, release, serve, passkeys, phone)" ;;
+undo)
+  up
+  CHECKED=1
+  GA=$(cat "$VM/arch" 2>/dev/null || echo arm64)
+  CGO_ENABLED=0 GOOS=linux GOARCH=$GA go build -o "$VM/authn" ./hack/phone-gate/authn || die "build the software authenticator"
+  hack/vm.sh ssh 'cat > /tmp/authn' < "$VM/authn" || die "copy the software authenticator"
+  guest <<'EOF'
+no_health_timer
+: > /tmp/gate-check.log # this stage's check output goes to the log at its end; it holds no token or key
+install -m 0755 /tmp/authn $G/authn
+RS=/run/systemd/system KD=$G/ukeys GU=gu-$(date +%s)
+rm -rf $KD $G/gu $G/gu.pub && install -d -o agentbox-approve -g agentbox-approve -m 0700 $KD
+mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-undo.conf
+printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-undo.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
+check "#360 rootd starts tasks with no launch, on the stand-in's ready phone path" 'systemctl is-active -q agentbox-rootd agentboxd && [ "$(state)" = "ready " ]'
+ssh-keygen -q -t ed25519 -N "" -C phone-gate-gu -f $G/gu < /dev/null
+check "#360 root adds approver $GU with a throwaway key" '$A approver add --name $GU --pub "$(cat $G/gu.pub)" | grep -qF "\"ok\":true"'
+# sshsig ID: GU's SSHSIG over row ID's H, as ssh-keygen -Y sign makes it on the laptop, through pending approve's stdin.
+# ran ID: the row ends executed within 30 s. bnd ID KEY: the bound KEY of row ID's P.
+sshsig() { printf %s "$(h "$1")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f $G/gu > $G/usig && $A pending approve --id "$1" < $G/usig; }
+ran() { for _ in $(seq 100); do [ "$(rowdb "select state from pending where id=?" "$1")" = executed ] && return 0; sleep 0.3; done; return 1; }
+bnd() { rowdb "select json_extract(op, ?) from pending where id=?" "\$.bound.$2" "$1"; }
+$A passkey register --name $GU > $G/upk.json && fin -alg es256 -key "$KD/u1" "$(field $G/upk.json url)" > $G/upk.out
+R1=$(field $G/upk.json regId)
+$A passkey confirm --json --reg-id "$R1" > $G/upc.json && sshsig "$(field $G/upc.json pending)" > $G/upc.out
+check "#360 a passkey of $GU: register, the software authenticator's finish, and a confirm $GU signs" 'for _ in $(seq 50); do
+  [ "$(pstate $R1)" = confirmed ] && break; sleep 0.3; done; [ "$(pstate $R1)" = confirmed ]'
+PU=pu-$(date +%s) # a new agent, so a rerun on the same box starts from a clean workspace
+$A agent add --name $PU >/dev/null
+W=$M/data/workspaces/$PU WS="workspace:$PU#$(( $(id -u ag-$PU) - 70000 ))"
+# utask FILE: a task of PU's, started with no launch, which takes its start snapshot; then the stage writes FILE in
+# the workspace as ag-PU, as the task would, and stops the task: its id
+utask() { t=$(echo "an undo gate task" | $A task new --agent $PU --cli sh | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p') &&
+  runuser -u ag-$PU -- sh -c "echo x > $W/$1" && $A task stop --task "$t" >/dev/null && echo "$t"; }
+# pundo TASK: agentbox task undo of TASK's P: its pending id
+pundo() { $A task undo --task "$1" > $G/undo.out; cat $G/undo.out >&2; sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p' $G/undo.out | head -n 1; }
+TM=$(($(date +%s) * 1000))
+T1=$(utask one)
+U1=$(pundo "$T1")
+check "#360 task undo of a task whose start snapshot is clean makes a P with snapshotTaint 0, and the workspace keeps the file" '
+  [ -n "$U1" ] && [ "$(bnd $U1 snapshotTaint)" = 0 ] && [ -e $W/one ]'
+printf '{"op":"pending.get","id":"%s"}\n' "$U1" > $G/ug1
+check "  ... approve.sock's pending.get of it is not_found, and a valid assertion over its H is refused, the row as it was, with no INTENT" '
+  [ "$(approve $G/ug1)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] && [ "$(assert -key $KD/u1 -h "$(h $U1)" -box $BOX $U1)" = "{\"ok\":false,\"reason\":\"refused\"}" ] &&
+  [ "$(prow $U1)" = "pending - - 0" ] && [ "$(intents $U1)" = 0 ]'
+check "  ... then $GU's SSH signature approves it, and the restore runs: the file is gone" '[ "$(sshsig $U1)" = "{\"ok\":true,\"state\":\"approved\"}" ] &&
+  ran $U1 && [ ! -e $W/one ] && [ "$(intents $U1)" = 1 ]'
+$A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"TAINT\",\"subject\":\"$WS\",\"source\":\"phone-gate\"}" >/dev/null
+T2=$(utask two)
+U2=$(pundo "$T2")
+check "#360 task undo of a task whose start snapshot is tainted makes a P with snapshotTaint 1" '[ -n "$U2" ] && [ "$(bnd $U2 snapshotTaint)" = 1 ] && [ -e $W/two ]'
+printf '{"op":"pending.get","id":"%s"}\n' "$U2" > $G/ug2
+check "  ... approve.sock's pending.get of it is not_found, and a valid assertion over its H is refused, the row as it was, with no INTENT" '
+  [ "$(approve $G/ug2)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] && [ "$(assert -key $KD/u1 -h "$(h $U2)" -box $BOX $U2)" = "{\"ok\":false,\"reason\":\"refused\"}" ] &&
+  [ "$(prow $U2)" = "pending - - 0" ] && [ "$(intents $U2)" = 0 ]'
+check "  ... the two refusals with ALERT phone_ineligible records that count 2" 'for i in $(seq 40); do [ "$(asum $TM phone_ineligible)" -ge 2 ] && break; sleep 5; done
+  [ "$(asum $TM phone_ineligible)" = 2 ]'
+E=$($A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T2\"}" | python3 -c 'import json,sys
+v=json.load(sys.stdin)["view"]; print([s["epoch"] for s in v["subjects"] if s["subject"]==sys.argv[1]][0])' "$WS")
+check "  ... then $GU's SSH signature approves it, and the restore runs: the file is gone, the workspace tainted at a new epoch" '
+  [ "$(sshsig $U2)" = "{\"ok\":true,\"state\":\"approved\"}" ] && ran $U2 && [ ! -e $W/two ] &&
+  $A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T2\"}" > $G/ut.json && python3 - $G/ut.json "$WS" "$E" <<PY
+import json, sys
+v = json.load(open(sys.argv[1]))["view"]
+w = [s for s in v["subjects"] if s["subject"] == sys.argv[2]][0]
+sys.exit(not (w["tainted"] and w["epoch"] == int(sys.argv[3]) + 1))
+PY'
+$A agent remove --name $PU >/dev/null 2>&1 || :
+rm -f $RS/agentbox-rootd.service.d/50-undo.conf $RS/agentboxd.service.d/50-undo.conf && systemctl daemon-reload &&
+  systemctl restart agentbox-rootd.service agentboxd.service
+systemctl start agentbox-health.timer
+check "the audit chain verifies" '$A audit verify'
+check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+cat /tmp/gate-check.log >&2
+echo "fails=$fails"
+EOF
+  echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
+  while running; do sleep 2; done ;;
+*) die "unknown stage $s (install, release, serve, passkeys, phone, undo)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "phone gate failed; see $OUT and $LOG"

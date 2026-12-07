@@ -432,44 +432,48 @@
  },
  {
   "name": "workspace.restore, human-started",
-  "p": "{\"agent\":\"\",\"args\":{\"id\":\"snap_01JF0000000000000000000000\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"adds\":1,\"afterTaint\":1,\"agent\":\"claude\",\"changes\":1,\"controlPaths\":0,\"createdBy\":\"task_01JF0000000000000000000000\",\"currentDigest\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"deletes\":1,\"diff\":{\"len\":43,\"sha256\":\"79716002fd55704bc051238111b205bc776c51845c76034207a3192c3e193ba0\"},\"kind\":\"task\",\"preRestore\":\"snap_01JF0000000000000000000001\",\"snapshotTaint\":0,\"treeDigest\":\"7777777777777777777777777777777777777777777777777777777777777777\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"workspace.restore\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "p": "{\"agent\":\"claude\",\"args\":{\"id\":\"snap_01JF0000000000000000000000\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"adds\":4,\"afterTaint\":1,\"agent\":\"claude\",\"changes\":2,\"controlPaths\":2,\"createdBy\":\"task_01JF0000000000000000000000\",\"currentDigest\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"deletes\":4,\"diff\":{\"len\":123,\"sha256\":\"517ef9764835d976813136acf5bfe532b2600b5ec2decb15946a8b7c9feac495\"},\"kind\":\"task-start\",\"preRestore\":\"snap_01JF0000000000000000000001\",\"snapshotTaint\":0,\"treeDigest\":\"7777777777777777777777777777777777777777777777777777777777777777\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"workspace.restore\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{\"snap:snap_01JF0000000000000000000000\":0,\"workspace:claude#1\":3},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
   "plaintext": {
-   "diff": "change src/a.go\nadd src/b.go\ndelete old.txt"
+   "diff": "change .claude/settings.json\nadd CLAUDE.md\ndelete 3 entries: build/\nchange link\ndelete !new\\u{000A}line\nadd 3 entries: src/"
   },
   "related": false,
   "doc": {
    "header": [
     "workspace.restore, expires 2026-11-30T01:08:20Z",
-    "requested by human:boxadmin"
+    "requested by human:boxadmin",
+    "agent claude"
    ],
    "fields": [
     "id: snap_01JF0000000000000000000000",
     "bound agent: claude",
     "bound createdBy: task_01JF0000000000000000000000",
-    "bound kind: task",
+    "bound kind: task-start",
     "bound snapshotTaint: 0",
     "bound afterTaint: 1",
     "bound preRestore: snap_01JF0000000000000000000001",
     "bound treeDigest: 7777777777777777777777777777777777777777777777777777777777777777",
     "bound currentDigest: 8888888888888888888888888888888888888888888888888888888888888888",
-    "bound controlPaths: 0",
-    "bound deletes: 1",
-    "bound adds: 1",
-    "bound changes: 1"
+    "bound controlPaths: 2",
+    "bound deletes: 4",
+    "bound adds: 4",
+    "bound changes: 2"
    ],
    "text": [
     "untrusted text",
-    "  bound diff (43 bytes, 43 code points)",
-    "    \"change src/a.go\"",
-    "    \"add src/b.go\"",
-    "    \"delete old.txt\""
+    "  bound diff (123 bytes, 123 code points)",
+    "    \"change .claude/settings.json\"",
+    "    \"add CLAUDE.md\"",
+    "    \"delete 3 entries: build/\"",
+    "    \"change link\"",
+    "    \"delete !new\\u{000A}line\"",
+    "    \"add 3 entries: src/\""
    ],
    "footer": [
     "----------------------------------------",
     "id: snap_01JF0000000000000000000000",
     "bound afterTaint: 1",
-    "bound controlPaths: 0",
-    "bound deletes: 1"
+    "bound controlPaths: 2",
+    "bound deletes: 4"
    ],
    "prompts": [
     {

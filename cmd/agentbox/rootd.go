@@ -146,7 +146,7 @@ func cmdEgress(args []string) error {
 			}
 		}
 		if args[0] == "allow" && req["svc"] == nil {
-			return egressAllow(req)
+			return pendingCall(req, "egress allow")
 		}
 	case "list", "refill":
 		if err := parse(fs, args[1:]); err != nil {
@@ -159,10 +159,10 @@ func cmdEgress(args []string) error {
 	return adminCall(req, "egress")
 }
 
-// egressAllow is a proxy grant: rootd's reply line, then for the P it made the laptop step, an approver's agentbox
-// approve of its id.
-func egressAllow(req map[string]any) error {
-	line, err := adminLine(req, "egress allow")
+// pendingCall is an admin call that makes a P an approver signs, a proxy grant or a task undo (#359, #360): rootd's
+// reply line, then for the P it made the laptop step, an approver's agentbox approve of its id.
+func pendingCall(req map[string]any, what string) error {
+	line, err := adminLine(req, what)
 	fmt.Print(printable(string(line)))
 	var rep struct {
 		Pending string `json:"pending"`

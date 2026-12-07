@@ -968,3 +968,19 @@ func TestEgressCLI(t *testing.T) {
 		t.Errorf("a refused grant: %q %v", out, err)
 	}
 }
+
+// #360: task undo sends task.undo{task} and prints rootd's reply, then for the workspace.restore P it made the laptop
+// step that signs it; a refusal prints the reply alone, and fails.
+func TestUndoCLI(t *testing.T) {
+	const id = "pnd_01M90Q8680Y1Y2C05BDH67YDBZ"
+	got := fakeAdmin(t, `{"h":"`+strings.Repeat("a", 64)+`","ok":true,"pending":"`+id+`"}`)
+	out, err := stdout(t, func() error { return run([]string{"task", "undo", "--task", "task_01M90Q8680Y1Y2C05BDH67YDC0"}) })
+	if err != nil || !strings.HasSuffix(string(out), "\n"+id+" waits for an approver's signature: on the laptop, run agentbox approve "+id+"\n") ||
+		!slices.Equal(got(), []string{`{"op":"task.undo","task":"task_01M90Q8680Y1Y2C05BDH67YDC0"}`}) {
+		t.Errorf("task undo: %v\n%s\nrootd got %q", err, out, got())
+	}
+	fakeAdmin(t, `{"error":"no start snapshot for task_x","ok":false}`)
+	if out, err := stdout(t, func() error { return run([]string{"task", "undo", "--task", "task_x"}) }); err == nil || strings.Contains(string(out), "agentbox approve") {
+		t.Errorf("a refused undo: %v\n%s", err, out)
+	}
+}
