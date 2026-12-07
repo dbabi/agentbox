@@ -13,6 +13,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -582,6 +583,8 @@ type request struct {
 	Name        string           `json:"name"`
 	Origin      string           `json:"origin"` // "admin": rootd received the op on rootd-admin.sock
 	Signer      string           `json:"signer"`
+	H           string           `json:"h"`   // a pending op's H (signedKeys)
+	Sig         json.RawMessage  `json:"sig"` // the approval's signature over H (signedKeys)
 	Status      string           `json:"status"`
 	TaintEpochs map[string]int64 `json:"taintEpochs"`
 	Args        struct {
@@ -619,6 +622,8 @@ var (
 		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}, "PASSKEY": {rootdProducer}}
 	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true, "audit.head": true}
 	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get
+	// reApproverSigner is an approver's signer as rootd records it (#24, #25): <name>:ssh or <name>:pk:<credIdHash>
+	reApproverSigner = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}:(ssh|pk:[0-9a-f]{64})$`)
 )
 
 // sender is the one producer that may send r, or "" when any may. An INTENT, and a RESULT that names its op, come from
@@ -875,9 +880,10 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 		case "workspace.restore":
 			target, content = r.Workspace, r.Args.ID // the executor's own workspace (§5.3), keyed by its N
 			n, ok := strings.CutPrefix(target, "workspace:"+r.Agent+"#")
+			// only an approver's signature over H moves a workspace epoch (#360): a sig, an h and an approver signer
 			if _, err := strconv.ParseUint(n, 10, 16); r.Agent == "" || !ok || err != nil || !validSubject(target) ||
-				!validSubject("snap:"+content) || r.Signer == "" {
-				return bad("workspace.restore: a signed restore of the agent's workspace from a snapshot id")
+				!validSubject("snap:"+content) || !approval.ValidH(r.H) || len(r.Sig) == 0 || !reApproverSigner.MatchString(r.Signer) {
+				return bad("workspace.restore: a restore of the agent's workspace from a snapshot id, its h signed by an approver")
 			}
 			if err := restore(tx, target, "snap:"+content, "restore:"+content, now); err != nil {
 				return Reply{}, nil, err

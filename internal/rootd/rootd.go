@@ -931,15 +931,15 @@ func (s *server) taskAdmin(r request, p peer) reply {
 		}
 		return s.tasks.stop(r.Task, r.Reason)
 	}
-	// the name goes into the task chain and the undo signer: a uid that names no user is refused, never recorded as
-	// another user (#222)
+	// the name goes into the task chain and an undo's P: a uid that names no user is refused, never recorded as another
+	// user (#222)
 	u, err := user.LookupId(strconv.Itoa(int(p.uid)))
 	if err != nil {
 		return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the audit can't name the human: %v", p.uid, err)}
 	}
 	human := u.Username
 	if r.Op == "task.undo" {
-		return s.tasks.undo(r.Task, "rootd-admin:"+human)
+		return s.taskUndo(r.Task, human)
 	}
 	if gate.PromptLen(r.Prompt) > gate.MaxPrompt {
 		// the CLI's and agentboxd's dispatch limit, checked here too: a rootd-admin.sock line holds twice as much (#357)

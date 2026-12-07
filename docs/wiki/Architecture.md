@@ -392,11 +392,22 @@ Each service runs as its own Linux user, with only the access it needs.
   A snapshot whose audit records fail is deleted, so undo never restores it.
 - rootd keeps the last 5 of these per agent and deletes older ones.
   It never deletes other snapshots, such as the one an undo takes.
-- `agentbox task undo --task <id>` puts the workspace back as it was when that task started.
-  It refuses while a task or a session of that agent runs.
-  While it runs, no task or session of that agent starts, even after `agentbox attach rescan`.
-  It first snapshots the current tree, so the undo can be undone by hand.
+- `agentbox task undo --task <id>` asks to put the workspace back as it was when that task started.
+  It changes nothing yet. It prints a pending id, and an approver signs it on the laptop with `agentbox approve <id>`.
+  The phone never shows an undo, whether its snapshot is clean or tainted.
+- The approval shows the snapshot's kind and taint, the task that made it, and the taint the workspace will have.
+  It also lists each path the restore deletes, adds or changes.
+  Control paths come first: the files an agent CLI, an IDE or git reads as instructions or config, such as `CLAUDE.md` or `.git/`.
+  The list compares file metadata, not content, so it may name a file whose content is the same, but never misses a changed one.
+  A directory on one side only is one line with its count of entries.
+  The list stops at 1 MiB, and its counts are always exact.
+- The undo refuses while a task or a session of that agent runs, and so does the signed restore.
+  While the restore runs, no task or session of that agent starts, even after `agentbox attach rescan`.
+- The restore runs only if the workspace and its taint are still as the approval shows them.
+  A file written since the undo makes it `STALE` (`cas_changed`), and a new `agentbox task undo` shows the new list.
+- The restore first snapshots the current tree, under the id the approval shows, so the undo can be undone by hand.
 - The restored workspace is tainted if the snapshot was, even if the workspace was clean before the undo.
+- If rootd stops mid-restore, its next start settles the restore from the workspace's state before it takes any request.
 
 ### Credentials in the workspace
 

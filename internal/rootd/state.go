@@ -405,7 +405,7 @@ func (s *server) execute(id string) reply {
 		return rep
 	}
 	s.crash("pending.claimed") // executing with no INTENT: recovery refuses it BUSY
-	ex := s.executor(p.Name)
+	ex := s.runner(p.Name)
 	if ex == nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "no executor runs "+p.Name+" in this release")
 	}
@@ -421,6 +421,14 @@ func (s *server) execute(id string) reply {
 		return s.refusal(id, ops.Deny(ops.Stale, "policy_changed", ops.Slots{Op: p.Name, By: "floor"}), "the policy set or the release changed since the op was bound")
 	}
 	defer s.headLock(p.Name, row.Bound)() // gh.pr.create: from its Recheck through its effect (§5.3)
+	// workspace.restore: the agent's task block, from before the re-checks through RESULT (#360)
+	if p.Name == "workspace.restore" {
+		release, rep := s.restoreHold(id, p.Agent)
+		if rep != nil {
+			return rep
+		}
+		defer release()
+	}
 	if rep := ex.Recheck(s, id, p, row.Bound); rep != nil {
 		return rep
 	}
@@ -440,6 +448,10 @@ func (s *server) execute(id string) reply {
 		"h": row.H, "bound": row.Bound, "agent": p.Agent, "task": p.Task, "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()}
 	if row.Sig != "" {
 		intent["sig"] = json.RawMessage(row.Sig) // what the approver signed over h, so the chain alone shows it (#24)
+	}
+	if p.Name == "workspace.restore" {
+		r, _ := readRestore(p)
+		intent["workspace"] = r.ws // auditd moves it to a new epoch at max(its taint, the snapshot's) (§5.3)
 	}
 	if s.cfg.RawAudit {
 		intent["args"] = p.args // AGENTBOX_TEST_AUDIT_RAW: the sink must NACK it

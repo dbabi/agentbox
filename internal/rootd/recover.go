@@ -44,7 +44,8 @@ func (s *server) opState(id string) (intent bool, status string, err error) {
 // (upgradeRows), then every pending or approved row past its window expires, every executing row with no INTENT is
 // refused BUSY (nothing ran), and one with a RESULT takes its state, an indeterminate one with its re-offer
 // (toIndeterminate). A row with an INTENT and no RESULT needs agentbox-git, which starts after rootd: the sweep settles
-// it. Each row claimed after it is this process's own execution (#528).
+// it; a workspace.restore's is settled here by the live tree's digest (#360). Then each task block an undo held goes,
+// but an executing row's. Each row claimed after it is this process's own execution (#528).
 // shortcut: a batch's members are #358's to settle.
 func (s *server) reconcileStart() {
 	if err := s.upgradeRows(); err != nil {
@@ -62,8 +63,11 @@ func (s *server) reconcileStart() {
 		case status != "":
 			s.took(id, status)
 			log.Printf("pending %s: RESULT %s found", id, status)
+		case len(s.pendingIDs(`id=? AND json_extract(op, '$.name')='workspace.restore'`, id)) == 1:
+			log.Printf("pending %s: a restore with an INTENT alone: %v", id, s.reconcileRow(id)) // its task block keeps the tree as it was
 		}
 	}
+	s.releaseUndos()
 }
 
 // pendingIDs is the ids of the rows where matches, oldest first.
@@ -184,7 +188,7 @@ func (s *server) inspect(id string) reply {
 			return reply{"ok": false, "id": id, "error": "the stored P does not hold"}
 		}
 	}
-	ex := s.executor(p.Name)
+	ex := s.runner(p.Name)
 	if ex == nil {
 		return reply{"ok": false, "id": id, "state": "executing", "error": "no executor inspects " + p.Name + " in this release"}
 	}

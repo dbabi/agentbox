@@ -393,15 +393,15 @@ func TestTaintWriteRules(t *testing.T) {
 	}
 	// a clear whose epoch moved between INTENT and RESULT doesn't apply
 	b.ok(rootdProducer, strings.Replace(strings.Replace(clr, "op-1", "op-2", 1), "%d", "3", 1))
-	b.ok(rootdProducer, `{"type":"INTENT","opId":"op-3","name":"workspace.restore","origin":"admin","signer":"boxadmin:ssh","agent":"alice","workspace":"workspace:alice#1","args":{"id":"S9"}}`)
+	b.ok(rootdProducer, restoreRec("pnd_01JF0000000000000000000R03", "workspace:alice#1", "S9"))
 	if rep := b.ok(rootdProducer, `{"type":"RESULT","opId":"op-2","status":"executed"}`); rep.Applied == nil || *rep.Applied {
 		t.Fatalf("a clear applied after its epoch moved: %+v", rep)
 	}
 	if r := b.taint("workspace:alice#1"); !r.Tainted || r.Epoch != 4 {
 		t.Fatalf("restore: want max(tainted, clean)=tainted at epoch 4, got %+v", r)
 	}
-	for _, ws := range []string{`"workspace:bob#2"`, `"workspace:alice"`, `"workspace:alice#x"`, `"workspace:alice#1#2"`, `""`} {
-		b.nack(rootdProducer, `{"type":"INTENT","opId":"op-r","name":"workspace.restore","origin":"admin","signer":"boxadmin:ssh","agent":"alice","workspace":`+ws+`,"args":{"id":"S9"}}`, CodeBadRecord)
+	for _, ws := range []string{"workspace:bob#2", "workspace:alice", "workspace:alice#x", "workspace:alice#1#2", ""} {
+		b.nack(rootdProducer, strings.Replace(restoreRec("pnd_01JF0000000000000000000R04", "workspace:alice#1", "S9"), `"workspace:alice#1"`, `"`+ws+`"`, 1), CodeBadRecord)
 	}
 	b.nack(rootdProducer, `{"type":"INTENT","opId":"op-w","name":"app.deploy","workspace":"workspace:alice#1"}`, CodeBadRecord)
 	b.nack(rootdProducer, `{"type":"INTENT","opId":"op-4","name":"taint.clear","origin":"admin","args":{"subject":"task:T1","contentId":"x"},"taintEpochs":{"task:T1":0}}`, CodeBadRecord)
@@ -479,15 +479,15 @@ func TestDiskFull(t *testing.T) {
 		t.Fatal("taint.clear did not run in disk-full mode")
 	}
 	// #222 R180: task undo is an admin op, so its records go in too, as rootd sends them: the workspace joins the task's
-	// subjects, the pre-restore snapshot (INTENT, its taint, RESULT), then the signed restore. A task start's records
-	// are still refused, so no task starts.
+	// subjects, the pre-restore snapshot (INTENT, its taint, RESULT), then the signed restore (#360). A task start's
+	// records are still refused, so no task starts.
 	const ws, pre = "workspace:alice#1", "snap_01M835M8X3M3NJE9SMNZESK3EZ"
 	b.ok(rootdProducer, `{"type":"SUBJECT_ADD","task":"task:T9","subject":"`+ws+`"}`)
 	b.ok(rootdProducer, `{"type":"INTENT","opId":"`+pre+`","name":"workspace.snapshot","origin":"admin","agent":"alice","task":"task_T9","taintEpochs":{"`+ws+`":2}}`)
 	b.ok(rootdProducer, `{"type":"TAINT","subject":"snap:`+pre+`","source":"`+ws+`"}`)
 	b.ok(rootdProducer, `{"type":"RESULT","opId":"`+pre+`","status":"executed","detail":""}`)
-	b.ok(rootdProducer, `{"type":"INTENT","opId":"op-u","name":"workspace.restore","origin":"admin","signer":"rootd-admin:root","agent":"alice","workspace":"`+ws+`","args":{"id":"snap_01M835M8X3M3NJE9SMNZESK3EY"}}`)
-	b.ok(rootdProducer, `{"type":"RESULT","opId":"op-u","status":"executed","detail":""}`)
+	b.ok(rootdProducer, restoreRec("pnd_01JF0000000000000000000R05", ws, "snap_01M835M8X3M3NJE9SMNZESK3EY"))
+	b.ok(rootdProducer, `{"type":"RESULT","opId":"pnd_01JF0000000000000000000R05","status":"executed","detail":""}`)
 	b.nack(rootdProducer, `{"type":"WRITER_ADD","holder":"task:T8","workspace":"`+ws+`"}`, CodeDiskFull)
 	b.nack(rootdProducer, `{"type":"INTENT","opId":"snap_01M835M8X3M3NJE9SMNZESK3F0","name":"workspace.snapshot","origin":"rootd","agent":"alice","task":"task_T8","taintEpochs":{"`+ws+`":3}}`, CodeDiskFull)
 	b.avail = 1<<20 + 1<<30 - 1 // not yet above reserve + 1 GiB
@@ -1290,8 +1290,8 @@ func TestSnapshotUndoRecords(t *testing.T) {
 	if rep := b.ok(rootdProducer, `{"type":"taint.get","holder":"task:T1"}`); !slices.ContainsFunc(rep.View.Subjects, func(r taintRow) bool { return r.Subject == ws && r.Epoch == 2 }) {
 		t.Fatalf("the ended task's view lacks the workspace: %+v", rep.View)
 	}
-	b.ok(rootdProducer, `{"type":"INTENT","opId":"op-r","name":"workspace.restore","origin":"admin","signer":"rootd-admin:root","agent":"alice","workspace":"`+ws+`","args":{"id":"`+snap+`"}}`)
-	b.ok(rootdProducer, `{"type":"RESULT","opId":"op-r","status":"executed","detail":""}`)
+	b.ok(rootdProducer, restoreRec("pnd_01JF0000000000000000000R06", ws, snap))
+	b.ok(rootdProducer, `{"type":"RESULT","opId":"pnd_01JF0000000000000000000R06","status":"executed","detail":""}`)
 	if r := b.taint(ws); !r.Tainted || r.Epoch != 3 {
 		t.Fatalf("restored workspace: want the snapshot's taint at a new epoch, got %+v", r)
 	}

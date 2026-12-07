@@ -133,7 +133,7 @@ func Scan(root string, in Input) (Report, error) {
 	}
 	var pe *fs.PathError // each walk error names its path in one, made for this walk alone
 	if errors.As(err, &pe) {
-		pe.Path = clean(pe.Path)
+		pe.Path = Clean(pe.Path)
 	}
 	if len(r.Hits) > MaxHits {
 		r.Hits, r.Truncated = r.Hits[:MaxHits], true
@@ -143,8 +143,9 @@ func Scan(root string, in Input) (Report, error) {
 
 func placeholder(rule string) string { return "(a name holding a " + rule + ")" }
 
-// clean is a path with each name in it that holds a credential shown as Scan shows it.
-func clean(p string) string {
+// Clean is a path with each name in it that holds a credential shown as Scan shows it: a restore's diff shows its paths
+// so too (#360).
+func Clean(p string) string {
 	parts := strings.Split(p, "/")
 	for i, n := range parts {
 		if ms := matches([]byte(n)); len(ms) > 0 {

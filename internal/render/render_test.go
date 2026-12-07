@@ -101,7 +101,8 @@ func remote(visibility string, kv ...any) map[string]any {
 // them afresh, so a test may change one.
 func fixtures() []fixture {
 	const title, body, reply, content = "Fix the parser", "It fixed a crash.\nSee the issue.", "Rebased on main.", "<h1>hello</h1>\n"
-	const diff = "change src/a.go\nadd src/b.go\ndelete old.txt"
+	// an undo's diff (#360): control paths first, a one-sided dir as one line with its count, an escaped name after "!"
+	const diff = "change .claude/settings.json\nadd CLAUDE.md\ndelete 3 entries: build/\nchange link\ndelete !new\\u{000A}line\nadd 3 entries: src/"
 	return []fixture{
 		{name: "repo.push to a public remote", p: agentP("repo.push", map[string]any{"remote": "origin", "ref": ref, "oid": oidA},
 			remote("public", "ref", ref, "oid", oidA))},
@@ -126,10 +127,13 @@ func fixtures() []fixture {
 			"port": num(443), "reason": ""}, map[string]any{"host": "proxy.golang.org", "port": num(443), "agent": "claude", "secrets": num(2)})},
 		{name: "file.write", p: agentP("file.write", map[string]any{"path": "/srv/web/index.html", "content": hashOf(content)},
 			map[string]any{"path": "/srv/web/index.html", "contentSha256": hashOf(content).SHA256}), plaintext: map[string]string{"content": content}},
-		{name: "workspace.restore, human-started", p: humanP("workspace.restore", map[string]any{"id": snap}, map[string]any{"agent": "claude",
-			"createdBy": task, "kind": "task", "snapshotTaint": num(0), "afterTaint": num(1), "preRestore": preSnap, "treeDigest": hexOf("7"),
-			"currentDigest": hexOf("8"), "controlPaths": num(0), "deletes": num(1), "adds": num(1), "changes": num(1), "diff": hashOf(diff)}),
-			plaintext: map[string]string{"diff": diff}},
+		{name: "workspace.restore, human-started", p: func() *approval.P {
+			p := humanP("workspace.restore", map[string]any{"id": snap}, map[string]any{"agent": "claude", "createdBy": task, "kind": "task-start",
+				"snapshotTaint": num(0), "afterTaint": num(1), "preRestore": preSnap, "treeDigest": hexOf("7"), "currentDigest": hexOf("8"),
+				"controlPaths": num(2), "deletes": num(4), "adds": num(4), "changes": num(2), "diff": hashOf(diff)})
+			p.Agent, p.TaintEpochs = "claude", map[string]int64{"workspace:claude#1": 3, "snap:" + snap: 0} // an undo's P (#360)
+			return p
+		}(), plaintext: map[string]string{"diff": diff}},
 		{name: "approver.add", p: humanP("approver.add", map[string]any{"name": "alice", "sshPub": sshPub},
 			map[string]any{"name": "alice", "sshPub": sshPub, "fingerprint": fp})},
 		{name: "push.policy.set", p: humanP("push.policy.set", map[string]any{"remote": "origin", "policy": "allow"},
