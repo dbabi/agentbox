@@ -13,16 +13,18 @@
 #          - each alteration (a rule inserted or deleted, a static element removed, an element rootd never recorded in a
 #            dst set or port_allow, ntfy under another uid, the reserved-ports sysctl, nftables.service unmasked) keeps
 #            the stand-in from starting; a hooked extra chain fails the firewall load itself and stops rootd,
-#            auditd, agentboxd and ntfy, and once it is gone `fwcheck --repair` restarts the firewall and starts all four
+#            auditd, agentboxd and ntfy, and once it is gone `fwcheck --repair` restarts the firewall and starts all four,
+#            and approvald's and the ntfy front's TCP sockets (#354)
 #          - with reconcile failing, a firewall restart still loads the table, input chain included, and rootd stays down,
 #            and ntfy with it (Requires=), so its fwcheck never runs against sets rootd didn't refill
 #          - with a service user that the output chain names missing, a firewall restart on a deleted table fails, yet
 #            loads the input chain and the SSH sources as before (#218); with the user back, fwcheck --repair loads the
-#            rest and starts rootd, auditd, agentboxd and ntfy
+#            rest and starts rootd, auditd, agentboxd, ntfy and the TCP sockets
 #          - a table an older release made in one transaction, the output chain's rules first, hashes as the ruleset once
 #            `fw load` reloads it (#218)
 #          - reload, restart and `fw load` keep every set's elements, and an element's expiry keeps running
-#          - 200 root connections to 127.0.0.1:43100 succeed; other uids, other reserved ports and ::1 get a reset
+#          - 200 root connections to 127.0.0.1:43100 succeed; other uids, other reserved ports and ::1 get a reset; the
+#            gate's own listener takes the port while approvald's socket is stopped, which listens there again after
 #          - a broker uid reaches only the address and port in its own dst set (dropped for the rest, private ranges and
 #            DNS included); a confined uid reaches nothing
 #          - a keys flow survives its element's expiry (conntrack), while a new connection is refused
@@ -93,6 +95,8 @@ expires() { nft -j list set inet agentbox "$1" | grep -o '"expires": [0-9]*' | g
 # port_allow as one line; rootd records the fixed tuples itself (fw.FixedPortAllow)
 pa() { elems port_allow | sort | paste -sd " " -; }
 PA='{"concat": [0, 43100]} {"concat": [0, 43200]}'
+# the TCP sockets PID 1 binds while the firewall is up (internal/sockets): approvald's page and the ntfy front
+TCPS="agentbox-approvald.socket agentbox-ntfy-front.socket"
 IP=$(cat /var/tmp/fw-ip 2>/dev/null || :)
 EOF
 }
@@ -260,8 +264,8 @@ altered "a prefix the seed never named added to ssh_from4" "nft add element inet
 check "a table with an extra hooked chain fails the firewall load itself (fail closed)" 'nft add chain inet agentbox evil "{ type filter hook output priority -10; policy accept; }" && ! systemctl restart agentbox-firewall.service && ! systemctl is-active agentbox-firewall.service && journalctl -u agentbox-firewall.service -n 20 -o cat | grep -q "stateless hash"'
 # #218: a restart restarts only the units that run, and the table checks out once the chain is gone: the repair restarts
 # the failed firewall itself and starts what the failed load stopped
-check "  ... which stops rootd, auditd, agentboxd and ntfy; with the chain deleted, fwcheck --repair restarts the failed firewall and starts all four" '! systemctl is-active agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service && nft delete chain inet agentbox evil &&
-  $A fwcheck --repair && for u in agentbox-firewall.service agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service; do systemctl is-active -q $u || exit 1; done && $A fwcheck'
+check "  ... which stops rootd, auditd, agentboxd and ntfy; with the chain deleted, fwcheck --repair restarts the failed firewall and starts all four, and the TCP sockets" '! systemctl is-active agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service && nft delete chain inet agentbox evil &&
+  $A fwcheck --repair && for u in agentbox-firewall.service agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service $TCPS; do systemctl is-active -q $u || exit 1; done && $A fwcheck'
 # #218: the firewall needs nothing reconcile writes. A foreign sub-id entry in the agentbox span fails reconcile; a
 # firewall restart then loads the deleted table again, while rootd, auditd and agentboxd (Requires= reconcile) stay down
 cp /etc/subuid /run/subuid.ok; echo "evil:$((0x70000000)):65536" >> /etc/subuid
@@ -280,8 +284,8 @@ check "a service user missing: a firewall restart on the deleted table fails on 
   ! systemctl restart agentbox-firewall.service && journalctl -u agentbox-firewall.service --since @'$t' -o cat | grep -q "User does not exist" && inbound | cmp - /run/inbound.ok &&
   ! systemctl is-active agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service'
 cat /run/passwd.ok > /etc/passwd
-check "  ... with the user back, fwcheck --repair loads the whole table and starts rootd, auditd, agentboxd and ntfy; rootd refills its sets" '$A fwcheck --repair &&
-  for u in agentbox-firewall.service agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service; do systemctl is-active -q $u || exit 1; done && [ "$(pa)" = "$PA" ] && $A fwcheck'
+check "  ... with the user back, fwcheck --repair loads the whole table and starts rootd, auditd, agentboxd, ntfy and the TCP sockets; rootd refills its sets" '$A fwcheck --repair &&
+  for u in agentbox-firewall.service agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service $TCPS; do systemctl is-active -q $u || exit 1; done && [ "$(pa)" = "$PA" ] && $A fwcheck'
 
 # #218: an older release made the table in one transaction, the output chain and its rules first. Loading agentbox.nft
 # before agentbox-input.nft into the deleted table makes it in that order; fw load must then pass its own hash check
@@ -293,7 +297,8 @@ p=$(pa) d=$(elems proxy_dst4) e1=$(expires proxy_dst4)
 check "reload, restart and fw load keep port_allow and proxy_dst4; the element's expiry keeps running" 'systemctl reload agentbox-firewall.service && systemctl restart agentbox-firewall.service && $A fw load && [ "$(pa)" = "$p" ] && [ "$(elems proxy_dst4)" = "$d" ] && [ -n "$p" ] && [ -n "$d" ] && [ "$(expires proxy_dst4)" -le "$e1" ] && $A fwcheck'
 check "after the reloads, the agent stand-in starts" 'systemctl start agentbox-agent-stub.service && systemctl is-active agentbox-agent-stub.service'
 
-# Reserved loopback ports
+# Reserved loopback ports. PID 1 holds 127.0.0.1:43100 for approvald (#354): its socket stops while listen.py binds it
+systemctl stop agentbox-approvald.socket agentbox-approvald.service
 python3 /var/tmp/listen.py >>$L 2>&1 & LP=$!; sleep 2
 check "200 root loopback connections to 127.0.0.1:43100 all succeed" '[ "$(python3 /var/tmp/many.py)" = 200 ]'
 check "uid nobody to 127.0.0.1:43100 (no port_allow tuple): reset" '[ "$(as nobody 127.0.0.1 43100)" = ECONNREFUSED ]'
@@ -301,7 +306,9 @@ check "uid nobody to 127.0.0.1:43100 (no port_allow tuple): reset" '[ "$(as nobo
 rejects() { nft list chain inet agentbox output | grep -F "$1" | grep -F "reject with tcp reset" | grep -o 'packets [0-9]*' | awk '{print $2}'; }
 check "root to 127.0.0.1:43101 (listening, not in port_allow): reset by the reject rule" '[ -n "$(ss -Hltn "sport = :43101")" ] && b=$(rejects "ip daddr 127.0.0.1") && [ "$(python3 /var/tmp/conn.py 127.0.0.1 43101)" = ECONNREFUSED ] && [ "$(rejects "ip daddr 127.0.0.1")" -gt "$b" ]'
 check "root to [::1]:43100 (listening): reset by the reject rule" '[ -n "$(ss -Hltn "src [::1]:43100")" ] && b=$(rejects "ip6 daddr ::1") && [ "$(python3 /var/tmp/conn.py ::1 43100)" = ECONNREFUSED ] && [ "$(rejects "ip6 daddr ::1")" -gt "$b" ]'
-kill $LP
+kill $LP; wait $LP 2>/dev/null
+check "approvald's socket listens on 127.0.0.1:43100 again, PID 1's alone" 'systemctl start agentbox-approvald.socket && [ "$(ss -Hltnp "sport = :43100" | wc -l)" = 1 ] &&
+  ss -Hltnp "sport = :43100" | grep " 127.0.0.1:43100 " | grep -q pid=1,'
 
 # A broker reaches only what rootd put in its own set
 check "agentbox-proxy reaches $IP:80 (in proxy_dst4)" '[ "$(as agentbox-proxy $IP 80)" = ok ]'

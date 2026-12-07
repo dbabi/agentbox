@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"agentbox/internal/approvald/wire"
 )
 
 // #273: the sockets come from the units, so a missing, miscounted or unexpected one is a refusal, which systemd never
@@ -95,7 +97,7 @@ func TestApproveServe(t *testing.T) {
 		t.Errorf("pending.get: %q", r)
 	}
 	full := getLine(nil)
-	full += strings.Repeat(" ", maxApproveLine-len(full))
+	full += strings.Repeat(" ", wire.MaxLine-len(full))
 	if r := ask(full); r != `{"ok":false,"reason":"not_found"}`+"\n" {
 		t.Errorf("a 64 KiB line: %q", r)
 	}

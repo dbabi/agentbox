@@ -14,6 +14,7 @@ import (
 	"agentbox/internal/fw"
 	"agentbox/internal/ntfy"
 	"agentbox/internal/rootd"
+	"agentbox/internal/sockets"
 )
 
 // cmdFW runs `agentbox fw load|check` and `agentbox fwcheck` as root on the box (ARCHITECTURE.md §6.1).
@@ -82,10 +83,11 @@ func cmdFWCheck(args []string) error {
 	if out, err := systemctl("restart", "agentbox-firewall.service"); err != nil {
 		return fmt.Errorf("fwcheck: restart agentbox-firewall.service: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	// The restart restarts only the units that run: start the ones an earlier failed load or start left down (#218).
-	// rootd first: its READY=1 waits for its refill, which ntfy's own fwcheck compares. Agents' user managers start
-	// with their next task or attach. On the first boot firstboot starts them, after reconcile.
-	for _, u := range [][]string{{"agentbox-rootd.service"}, {"agentbox-auditd.service", "agentboxd.service", "agentbox-keys.service", "ntfy.service"}} {
+	// The restart restarts only the units that run: start the ones an earlier failed load or start left down (#218),
+	// the TCP sockets that Require= the firewall among them: approvald's and the ntfy front's (#354). rootd first: its
+	// READY=1 waits for its refill, which ntfy's own fwcheck compares. Agents' user managers start with their next
+	// task or attach. On the first boot firstboot starts them, after reconcile.
+	for _, u := range [][]string{{"agentbox-rootd.service"}, append([]string{"agentbox-auditd.service", "agentboxd.service", "agentbox-keys.service", "ntfy.service"}, tcpSockets()...)} {
 		if !booted {
 			break
 		}
@@ -105,6 +107,17 @@ func cmdFWCheck(args []string) error {
 		bad = append(bad, err.Error())
 	}
 	return errors.New("fwcheck: still altered after the restart: " + strings.Join(bad, "; "))
+}
+
+// tcpSockets are the inventory's TCP socket units, which PID 1 binds only while the firewall is up (§2.1).
+func tcpSockets() []string {
+	var out []string
+	for _, e := range sockets.Inventory() {
+		if e.TCP() && e.Unit() != "" {
+			out = append(out, e.Unit())
+		}
+	}
+	return out
 }
 
 // fwCheck is the table and set checks, plus ntfy's with ntfyToo: its unit and its running process are _ntfy, the uid

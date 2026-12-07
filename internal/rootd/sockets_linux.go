@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"agentbox/internal/approvald/wire"
 	"agentbox/internal/rootd/resolve"
 )
 
@@ -158,7 +159,7 @@ func (s *server) serve(name string, c *net.UnixConn) {
 			return
 		}
 		defer s.approveConns.del(c)
-		limit = maxApproveLine
+		limit = wire.MaxLine
 	}
 	overLong := func() {
 		s.approveRefused("")

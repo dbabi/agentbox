@@ -12,7 +12,9 @@
 #          firewall), whose service is a dynamic user in agentbox-notify with no network; a second listener on the
 #          port, the front's socket stopped, and a listener there owned by nobody are each reported. #353: PID 1 binds
 #          approve.sock from agentbox-rootd-approve.socket, root:agentbox-approve 0660 in its 0750 dir, and rootd's unit
-#          takes it at start.
+#          takes it at start. #354: PID 1 alone listens on 127.0.0.1:43100 (approvald's socket, after the firewall),
+#          whose service runs as agentbox-approve with no network, AF_UNIX sockets only and its memory and task caps; a
+#          request to it starts approvald, which serves the page with its CSP from the inherited listener.
 # PASS/FAIL lines go to .vm/sockets-gate.txt, command output to .vm/sockets-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -61,6 +63,9 @@ root:agentbox-approve:750\" ] && systemctl is-active -q agentbox-rootd-approve.s
 check "#344 the ntfy front: PID 1 alone listens on port 43200, on 127.0.0.1, from agentbox-ntfy-front.socket" "ss -Hltnp sport = :43200; [ \"\$(ss -Hltnp sport = :43200 | wc -l)\" = 1 ] && ss -Hltnp sport = :43200 | grep \" 127.0.0.1:43200 \" | grep -q pid=1, && systemctl is-active -q agentbox-ntfy-front.socket"
 check "#344   ... its socket Requires= and comes After= agentbox-firewall.service" "systemctl show -P Requires agentbox-ntfy-front.socket | grep -qw agentbox-firewall.service && systemctl show -P After agentbox-ntfy-front.socket | grep -qw agentbox-firewall.service"
 check "#344   ... its service: a dynamic user in agentbox-notify, no network of its own, AF_UNIX sockets only" "[ \"\$(systemctl show -P DynamicUser agentbox-ntfy-front.service)\" = yes ] && [ \"\$(systemctl show -P PrivateNetwork agentbox-ntfy-front.service)\" = yes ] && [ \"\$(systemctl show -P SupplementaryGroups agentbox-ntfy-front.service)\" = agentbox-notify ] && [ \"\$(systemctl show -P RestrictAddressFamilies agentbox-ntfy-front.service)\" = AF_UNIX ]"
+check "#354 approvald: PID 1 alone listens on port 43100, on 127.0.0.1, from agentbox-approvald.socket" "ss -Hltnp sport = :43100; [ \"\$(ss -Hltnp sport = :43100 | wc -l)\" = 1 ] && ss -Hltnp sport = :43100 | grep \" 127.0.0.1:43100 \" | grep -q pid=1, && systemctl is-active -q agentbox-approvald.socket"
+check "#354   ... its socket Requires= and comes After= agentbox-firewall.service" "systemctl show -P Requires agentbox-approvald.socket | grep -qw agentbox-firewall.service && systemctl show -P After agentbox-approvald.socket | grep -qw agentbox-firewall.service"
+check "#354   ... its service: agentbox-approve, no network of its own, AF_UNIX sockets only, 256M and 64 tasks at most" "[ \"\$(systemctl show -P User agentbox-approvald.service)\" = agentbox-approve ] && [ \"\$(systemctl show -P PrivateNetwork agentbox-approvald.service)\" = yes ] && [ \"\$(systemctl show -P RestrictAddressFamilies agentbox-approvald.service)\" = AF_UNIX ] && [ \"\$(systemctl show -P ProtectSystem agentbox-approvald.service)\" = strict ] && [ \"\$(systemctl show -P MemoryMax agentbox-approvald.service)\" = 268435456 ] && [ \"\$(systemctl show -P TasksMax agentbox-approvald.service)\" = 64 ]"
 '
 
 for s; do case $s in
@@ -114,6 +119,12 @@ for i in $(seq 50); do ss -Hltn "sport = :43200" | grep -q . && break; sleep 0.1
 check "#344 nobody listening on 127.0.0.1:43200 in its place is reported" 'reports "127.0.0.1:43200: listener owned by nobody, want root"'
 kill $L; wait $L 2>/dev/null
 systemctl start agentbox-ntfy-front.socket
+# #354: a request starts approvald on PID 1's listener, which it takes from systemd; root alone may connect (§6.1)
+check "#354 a request to 127.0.0.1:43100 starts approvald, which serves the page with its CSP" 'curl -s -m 10 -D /tmp/ad.h -o /tmp/ad.html http://127.0.0.1:43100/ &&
+  head -n 1 /tmp/ad.h | grep -q " 200 " && grep -qi "^content-security-policy: default-src .none.; script-src .sha256-" /tmp/ad.h && grep -q "<title>agentbox approval</title>" /tmp/ad.html &&
+  systemctl is-active -q agentbox-approvald.service'
+check "#354   ... as agentbox-approve, holding the inherited 43100 listener, with only lo in its network namespace" 'p=$(systemctl show -P MainPID agentbox-approvald.service) &&
+  [ "$(stat -c %U /proc/$p)" = agentbox-approve ] && ss -Hltnp "sport = :43100" | grep -q "pid=$p," && [ "$(nsenter -t $p -n ip -o link | awk "{print \$2}")" = "lo:" ]'
 check "every change undone: the box matches again" '$A sockets check'
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"

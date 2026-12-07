@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"agentbox/internal/approvald/wire"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/quota"
@@ -230,18 +231,18 @@ type regWindow struct {
 // alert. In an open window, the response must pass webauthn.Register for the window's box and challenge, with a
 // credential id no passkey has; one that passes is the window's credential, in probation, and one that fails closes
 // the window, refused. Replies hold fixed words only.
-func (s *server) passkeyFinish(c approveCall) reply {
+func (s *server) passkeyFinish(c wire.Call) reply {
 	var w regWindow
 	if s.db.QueryRow(`SELECT approver, rp_id, challenge, state, expires_at FROM reg_windows WHERE id=? AND state IN ('open','finished','contested')
-		AND expires_at > ?`, c.regID, s.clock().UnixMilli()).Scan(&w.approver, &w.rpID, &w.challenge, &w.state, &w.expiresAt) != nil {
+		AND expires_at > ?`, c.RegID, s.clock().UnixMilli()).Scan(&w.approver, &w.rpID, &w.challenge, &w.state, &w.expiresAt) != nil {
 		return fail("no_window")
 	}
 	box, ok := s.phoneReady()
 	if !ok {
 		return fail("refused")
 	}
-	att := c.parts["attestationObject"]
-	cred, cerr := webauthn.Register(c.parts["clientDataJSON"], att, w.rpID, w.challenge)
+	att := c.Parts["attestationObject"]
+	cred, cerr := webauthn.Register(c.Parts["clientDataJSON"], att, w.rpID, w.challenge)
 	if cerr == nil && w.rpID != box {
 		cerr = webauthn.BadRPID // the box has another name since the window opened
 	}
@@ -253,12 +254,12 @@ func (s *server) passkeyFinish(c approveCall) reply {
 	}
 	defer tx.Rollback()
 	var state string
-	if tx.QueryRow(`SELECT state FROM reg_windows WHERE id=? AND expires_at > ?`, c.regID, now).Scan(&state) != nil {
+	if tx.QueryRow(`SELECT state FROM reg_windows WHERE id=? AND expires_at > ?`, c.RegID, now).Scan(&state) != nil {
 		return fail("no_window")
 	}
 	switch state {
 	case "finished":
-		return s.contest(tx, c.regID, w.approver)
+		return s.contest(tx, c.RegID, w.approver)
 	case "contested":
 		return fail("contested")
 	case "open":
@@ -279,21 +280,21 @@ func (s *server) passkeyFinish(c approveCall) reply {
 		if !errors.As(cerr, &word) {
 			word = webauthn.BadAttestation
 		}
-		if _, err := tx.Exec(`UPDATE reg_windows SET state='failed' WHERE id=? AND state='open'`, c.regID); err != nil || tx.Commit() != nil {
+		if _, err := tx.Exec(`UPDATE reg_windows SET state='failed' WHERE id=? AND state='open'`, c.RegID); err != nil || tx.Commit() != nil {
 			return fail("refused")
 		}
-		s.passkeyRecord("refused", c.regID, w.approver, map[string]any{"check": string(word)})
+		s.passkeyRecord("refused", c.RegID, w.approver, map[string]any{"check": string(word)})
 		return fail("refused")
 	}
 	if _, err := tx.Exec(`INSERT INTO passkeys(reg_id, approver, rp_id, cred_id, cred_id_hash, cose_key, cose_key_hash, alg, aaguid, attestation,
-		sign_count, state, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'probation',?)`, c.regID, w.approver, w.rpID, cred.ID, idHash, cred.COSEKey,
+		sign_count, state, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'probation',?)`, c.RegID, w.approver, w.rpID, cred.ID, idHash, cred.COSEKey,
 		keyHash, cred.Alg, cred.AAGUID, att, int64(cred.SignCount), now); err != nil {
 		return fail("refused")
 	}
-	if _, err := tx.Exec(`UPDATE reg_windows SET state='finished' WHERE id=? AND state='open'`, c.regID); err != nil || tx.Commit() != nil {
+	if _, err := tx.Exec(`UPDATE reg_windows SET state='finished' WHERE id=? AND state='open'`, c.RegID); err != nil || tx.Commit() != nil {
 		return fail("refused")
 	}
-	s.passkeyRecord("probation", c.regID, w.approver, map[string]any{"credIdHash": idHash, "aaguid": cred.AAGUID, "alg": cred.Alg})
+	s.passkeyRecord("probation", c.RegID, w.approver, map[string]any{"credIdHash": idHash, "aaguid": cred.AAGUID, "alg": cred.Alg})
 	return reply{"ok": true, "state": "probation"}
 }
 

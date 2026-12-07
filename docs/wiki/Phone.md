@@ -1,9 +1,9 @@
 # Phone
 
 **Status:** Built in part (milestone 6). `agentbox phone setup`, `agentbox phone status` and the checks behind them are built.
-So are rootd's side of passkey registration, the laptop's confirmation, passkey revocation and phone approvals.
+So are rootd's side of passkey registration, the laptop's confirmation, passkey revocation, phone approvals and the approval page.
 They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI and a software passkey, not on a real tailnet or phone.
-The approval page is not built yet, so today the phone gets the box's alerts only: no phone can register a passkey or approve anything.
+The approval page's tests run its script without a browser. No browser has used it on a box yet, so treat phone registration and approval as untested.
 
 The phone reaches the box over [Tailscale](https://tailscale.com), a private network of your own devices.
 The phone path is off until you run `agentbox phone setup`.
@@ -16,6 +16,9 @@ agentbox never installs Tailscale, never logs it in and never runs `tailscale up
   - port 8443 goes to the box's ntfy server, through the ntfy front on `127.0.0.1:43200`.
 - rootd, agentbox's root daemon, is the only writer of that serve config, and it checks the config.
   It checks at its start, for `agentbox phone status`, in `agentbox os health` (about every 50 seconds), and later before each phone call.
+- The approval page runs as `agentbox-approve`, with no network of its own and nothing it can write.
+  It holds no key, and it relays exactly three calls to rootd, which checks each one again.
+  The firewall lets only root, which runs `tailscaled`, connect to it.
 - The ntfy front relays each connection to ntfy's Unix socket.
   It runs as a throwaway user with no network of its own.
   The firewall lets only root, which runs `tailscaled`, connect to it.
@@ -150,7 +153,8 @@ The commands below run as root on the box, except the confirmation, which runs o
    rootd first stops the approval page's service and closes its connections, so the page that registers the passkey has just started from the release's binary.
    The window lasts 2 minutes, and only one is open at a time.
    The reply, and an ntfy alert, carry the window's link to the approval page and its id, `reg_` and 26 characters.
-2. Open the link on the phone, and make the passkey there. The approval page does this step, so it can't be done yet.
+2. Open the link on the phone and tap **Register passkey**. The phone makes a passkey for the box's tailnet name, and the page sends it to rootd.
+   The page then shows the window's id for the next step.
 3. The new passkey approves nothing until its own approver confirms it, within 15 minutes, from the laptop that holds the approver's key:
    ```sh
    agentbox passkey confirm --box boxadmin@<box> --key ~/.ssh/id_ed25519 reg_<id>
@@ -170,7 +174,9 @@ Revoking a passkey also denies the approvals it made that haven't run yet. `agen
 
 ## Phone approvals
 
-rootd's side of a phone approval is built. The approval page that will call it is not.
+Open the link in the request's alert on the phone. The approval page shows the request first and in full, as `agentbox approve` shows it on the laptop, and then one button.
+The button asks the passkey to sign the hash of exactly the request on the screen.
+The page writes the agent's text only as text, so markup in it can't run or change the page.
 
 - A phone can approve only four kinds of operation, whose data changes can be reverted: writes to an app's files, memory writes and forgets, and a restore of a workspace snapshot that is not tainted.
   rootd decides this from its own record of the request, whatever the page sends.
@@ -186,10 +192,11 @@ rootd's side of a phone approval is built. The approval page that will call it i
   A counter that didn't rise gets its own alert each time: the passkey may have been copied.
 - When an operation the phone approved ends, ntfy sends one alert with its name, its id and how it ended.
 - While the phone path is not `ready`, phone approvals are refused, and approvals from the laptop keep working.
+- The page refuses a request it can't show in full, one a human started, and one that would need you to type a value. Approve those from your laptop.
+- A service worker on the box's name could change what the page shows. If one controls the page, the page removes every service worker and offers no approval. Reload the page.
 
 ## Not built yet
 
-- The approval page (approvald). Until it comes, port 443 has nothing behind it, and no phone can register a passkey or approve.
 - An operation a phone may approve that a box runs. [Architecture](Architecture.md) describes the four.
 - A run on a real tailnet, with the ntfy app on a real phone.
 - Updates for Tailscale itself. agentbox doesn't install or update its package, so keep it up to date yourself.

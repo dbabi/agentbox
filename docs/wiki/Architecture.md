@@ -262,7 +262,7 @@ Each service runs as its own Linux user, with only the access it needs.
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels task traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it comes in milestone 7. |
 | `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Approvals are made on the box until milestone 6. [Git and GitHub](Git-and-GitHub.md) |
-| `agentbox-approvald` | `agentbox-approve` | Serves the phone approval page. Holds no keys. | Designed (milestone 6) |
+| `agentbox-approvald` | `agentbox-approve` | Serves the phone approval page. Holds no keys. Has no network: it gets its one listener, `127.0.0.1:43100`, from systemd. | Built (milestone 6): the page and its relay of three calls to rootd. No browser has used it on a box yet. [Phone](Phone.md) |
 | `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Designed (milestone 7) |
 | ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: you install it; rootd writes and checks its serve config (milestone 6). [Phone](Phone.md) |
 
@@ -1048,7 +1048,8 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `sysusers.d/`, `tmpfiles.d/` | The service users and the runtime directories | Built (milestones 2 and 3) |
 | `install/`, `systemd/` | The release's `install.sh` and its systemd units | Built |
 | `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
-| `internal/{bus,memory,decide,dispatch,approvald,webauthn,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
+| `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |
+| `internal/{bus,memory,decide,dispatch,webauthn,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
 
 Today the code uses the Go standard library plus five modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database and `rootd.db`), cedar-go (for the policies) and `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash).
 The design adds more later, such as the MCP Go SDK and a WebAuthn library.
