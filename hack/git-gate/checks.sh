@@ -725,12 +725,12 @@ R1=$(sed -n 's/.*"opId":"\(pnd_[0-9A-Z]*\)".*/\1/p' $WP/op-p1)
 check "  ... its run row, executed, and its INTENT name the policy's signer and id, with no sig" '
   [ -n "$R1" ] && [ "$(sq $DB "select kind || \" \" || state || \" \" || signer || \" \" || policy_id from pending where id=?" $R1)" = "run executed boxadmin:ssh $PP1" ] &&
   intent_of $R1 | grep -q "\"policyId\":\"$PP1\"" && intent_of $R1 | grep -q "\"signer\":\"boxadmin:ssh\"" && ! intent_of $R1 | grep -q "\"sig\":"'
-check "#143: audit who on its commit names the run row, agent gp, the task, the chain's human, the policy row by its id, in force, and its signer boxadmin:ssh with approver #1's fingerprint" '
-  $B audit who "$(cat $WP/p1.oid)" > $G/who-p1; r=$?; cat $G/who-p1; [ $r = 0 ] && [ -n "$PP1" ] &&
-  named $G/who-p1 "$R1" gp "$TP1" kind=run op=repo.push remote=gp-origin "policy=$PP1" policy.inForce=yes'
 check "  ... and its push to gp-pub, a public remote, asks (remote_not_private), with nothing on the stub" '
   [ "$(code $WP/op-p1pub)" = NEEDS_SIGNATURE ] && grep -q "\"reason\":\"signed\"" $WP/op-p1pub && [ "$(why $(pnd $WP/op-p1pub))" = remote_not_private ] &&
   ! stub state | grep -q "acme/pub refs/heads/agent/gp/p1"'
+check "#143: audit who on the policy push's commit names its run row, agent gp, the task, the chain's human, the policy row by its id, in force, and its signer boxadmin:ssh with approver #1's fingerprint" '
+  $B audit who "$(cat $WP/p1.oid)" > $G/who-p1; r=$?; cat $G/who-p1; [ $r = 0 ] && [ -n "$PP1" ] &&
+  named $G/who-p1 "$R1" gp "$TP1" kind=run op=repo.push remote=gp-origin "policy=$PP1" policy.inForce=yes'
 script p2 <<'S'
 op gh.issue.read '{"remote":"gp-origin","number":7}' read
 repo; echo two > two.txt && git add two.txt && git commit -qm two && git rev-parse HEAD > /workspace/p2.oid && push refs/heads/agent/gp/p2 p2
