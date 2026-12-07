@@ -50,10 +50,19 @@ func (b egressBound) list() string {
 // {ok, result: {alreadyAllowed}} itself, with no row; a deputy host, on any port, is HUMAN_ONLY{deputy_host}. No denial
 // here names a subject. Otherwise P's args are {host, port, reason}, the host in lowercase, and P binds the entry, the
 // agent from rootd's own row and the hits of its workspace's last credential scan that work against the host (§4.2).
-// It reads the lists and rootd.db alone, so a quote runs it whole.
+// It reads the lists and rootd.db alone, so a quote runs it whole. A quote's left-out host or port passes the parse with
+// a stand-in, and the list check, which can only lower the price, prices its worst case: not listed (§5.2 Quotes).
 func (egressOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	const op = "net.allow_domain"
-	e, err := resolve.ParseEntry(str(args, "host") + ":" + strconv.FormatInt(num(args, "port"), 10))
+	host, port := str(args, "host"), num(args, "port")
+	noHost, noPort := c.absent(args, "host"), c.absent(args, "port")
+	if noHost {
+		host = "left-out.example"
+	}
+	if noPort {
+		port = 443
+	}
+	e, err := resolve.ParseEntry(host + ":" + strconv.FormatInt(port, 10))
 	if err != nil {
 		return binding{}, deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: op, By: "floor", Expect: "valid"}), "floor.egress_entry")
 	}
@@ -62,10 +71,10 @@ func (egressOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply
 		log.Printf("%s task %s: the egress lists: %v", op, c.row.task, err)
 		return binding{}, deny(floor(ops.EffectFailed, "", op), "floor.egress_lists")
 	}
-	if l.Allowed("proxy", c.row.agent, e) {
+	if !noHost && !noPort && l.Allowed("proxy", c.row.agent, e) {
 		return binding{}, reply{"ok": true, "result": map[string]any{"alreadyAllowed": true}}
 	}
-	if slices.Contains(ops.DeputyHosts, e.Host) {
+	if !noHost && slices.Contains(ops.DeputyHosts, e.Host) {
 		return binding{}, deny(floor(ops.HumanOnly, "deputy_host", op), "floor.deputy_host")
 	}
 	n, err := 0, errors.New("rootd has no task registry")

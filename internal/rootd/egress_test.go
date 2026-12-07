@@ -185,6 +185,37 @@ func TestEgressBind(t *testing.T) {
 	}
 }
 
+// #359, #356: a quote prices net.allow_domain with its submit's own binder: an entry already listed is none, reason
+// already_allowed, exact, as its submit's alreadyAllowed is; a deputy host and a host:port that doesn't parse are their
+// codes; a new host asks signed, on the laptop. The binder reads the lists and rootd.db alone, so every item is exact,
+// and the quote makes no row.
+func TestEgressQuote(t *testing.T) {
+	x := newEgressRig(t)
+	x.write(t, "common", "pypi.org:443")
+	r := x.quoted(t, x.task, []any{it("net.allow_domain", map[string]any{"host": "PyPI.org", "port": 443, "reason": "r"}),
+		it("net.allow_domain", map[string]any{"host": "sum.golang.org", "port": 443, "reason": "r"}),
+		it("net.allow_domain", map[string]any{"host": "x.example.", "port": 443, "reason": "r"}),
+		it("net.allow_domain", map[string]any{"host": "new.example", "port": 443, "reason": "r"})})
+	want := []ops.QuoteItem{{Cost: "none", Reason: "already_allowed", Exact: true}, {Cost: "deny", Reason: "HUMAN_ONLY", Exact: true},
+		{Cost: "deny", Reason: "INVALID_ARGS", Exact: true}, {Cost: "ask_cli", Reason: "signed", Exact: true}}
+	if !slices.Equal(r.Items, want) || x.rows() != 0 {
+		t.Fatalf("quoted %+v, want %+v; %d rows", r.Items, want, x.rows())
+	}
+	// partial args: a left-out port or host passes, the list check is at its worst case, a given host is still checked
+	r = x.quoted(t, x.task, []any{it("net.allow_domain", map[string]any{"host": "pypi.org", "reason": "r"}),
+		it("net.allow_domain", map[string]any{"port": 443, "reason": "r"}), it("net.allow_domain", map[string]any{"host": "proxy.golang.org"}),
+		it("net.allow_domain", map[string]any{"host": "x.example."})})
+	want = []ops.QuoteItem{{Cost: "ask_cli", Reason: "signed"}, {Cost: "ask_cli", Reason: "signed"}, {Cost: "deny", Reason: "HUMAN_ONLY"},
+		{Cost: "deny", Reason: "INVALID_ARGS"}}
+	if !slices.Equal(r.Items, want) || x.rows() != 0 {
+		t.Fatalf("partial args quoted %+v, want %+v; %d rows", r.Items, want, x.rows())
+	}
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"opId": "", "result": x.allow("pypi.org", 443, "r")["result"]}})
+	if got := ops.SubmitCost("net.allow_domain", []byte(`{"host":"pypi.org","port":443,"reason":"r"}`), b); got != (ops.QuoteItem{Cost: "none", Reason: "already_allowed", Exact: true}) {
+		t.Fatalf("the submit's cost %+v, the quote's %+v", got, r.Items[0])
+	}
+}
+
 // #359: the match key leaves out reason and the credential count: a resubmission with either changed is the open ask;
 // once a human denies it, a reworded reason is ASK_DENIED with the denied row's id; another port is a new ask. It is
 // never a batch member.

@@ -761,7 +761,7 @@ func TestUnsignedSet(t *testing.T) {
 	args := map[string]map[string]any{"repo.create": {"name": "lib"}, "repo.push": {"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
 		"gh.pr.create":  {"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"},
 		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}, "gh.issue.comment": {"remote": "origin", "number": 7, "body": "b"},
-		"repo.merge": {"p": "app", "srcOid": oidB, "dstOid": oidA}}
+		"repo.merge": {"p": "app", "srcOid": oidB, "dstOid": oidA}, "net.allow_domain": {"host": "new.example", "port": 443, "reason": "r"}}
 	unsigned := func() string {
 		var ran []string
 		for _, o := range ops.Registry {
