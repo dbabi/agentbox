@@ -91,10 +91,15 @@ func CheckDenyRecord(typ string, body []byte) error {
 	return nil
 }
 
-// memberOK: a member of container op c is a quotable op, and an ask.batch member also joins a batch shape (§5.1).
+// memberOK: a member of container op c is an op an agent may call, with no members of its own, and an ask.quote member
+// is also quotable (§5.1). An ask.batch member's role, order and count are ops.CheckBatch's, whose batch_shape is charged
+// at admission like its other refusals (#357).
 func memberOK(c Op, name string) bool {
 	mo, ok := opDef(name)
-	return ok && mo.Quotable && (c.Name != "ask.batch" || len(mo.Batch) > 0)
+	if !ok || !mo.AgentCallable() || slices.ContainsFunc(mo.Args, func(f Field) bool { return f.Audit == Members }) {
+		return false
+	}
+	return c.Name != "ask.quote" || mo.Quotable
 }
 
 // exactDecode decodes one JSON object into v with no unknown field, no key that only case-folds to a field (auditd

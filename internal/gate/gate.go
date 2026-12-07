@@ -36,8 +36,20 @@ import (
 	"agentbox/internal/taskrun"
 )
 
-// MaxRequest is the longest request line a task may send; rootd.sock takes the same.
-const MaxRequest = 64 << 10
+// MaxRequest is the longest request line a task may send for any method but ask.batch and ask.quote, whose lines may
+// be MaxAskRequest: a full batch, its text escaped (#357). rootd.sock checks each op's args against the same caps.
+const (
+	MaxRequest    = 64 << 10
+	MaxAskRequest = 512 << 10
+)
+
+// RequestCap is the longest request line a task may send for method (#357).
+func RequestCap(method string) int {
+	if method == "ask.batch" || method == "ask.quote" {
+		return MaxAskRequest
+	}
+	return MaxRequest
+}
 
 // TaintSelfSource is task.taint_self's one source: the Go module cache (§6.2), the taint the proxy records for it too.
 const TaintSelfSource = "cache:go"
@@ -414,14 +426,18 @@ func (s *Server) call(t *task, line []byte) []byte {
 	if r.JSONRPC != "2.0" || !rpcID.Match(r.ID) {
 		return rpcError(nil, -32600, "invalid request", nil)
 	}
-	if r.Method == "ask.quote" {
-		defer hold(ops.Denial{}, r.Method, receipt) // every reply, the gate's own refusals too (§5.2 Quotes)
+	if r.Method == "ask.quote" || r.Method == "ask.batch" {
+		defer hold(ops.Denial{}, r.Method, receipt) // every reply, the gate's own refusals too (§5.2 Quotes, Batches)
 	}
 	// gd logs and returns one of the gate's own denials; rule says why, for the journal only (a denial carries a rule
 	// only for Cedar, §5.6 leak rule 5).
 	gd := func(d ops.Denial, rule string) []byte {
 		log.Printf("DENY by=gate task=%s op=%s code=%s rule=%s id=%s", t.id, d.Op, d.Code, rule, d.ID)
 		return denied(r.ID, d)
+	}
+	if n := int64(RequestCap(r.Method)); int64(len(line)) > n {
+		// lines() takes MaxAskRequest; every method but ask.batch and ask.quote keeps MaxRequest, taskrun's calls too (#357)
+		return gd(ops.Deny(ops.CapReached, "body_bytes", ops.Slots{Op: r.Method, By: "gate", Limit: &n}), "gate.body_bytes")
 	}
 	if !s.live(t) {
 		return gd(ops.Deny(ops.TaskEnded, "", ops.Slots{Op: r.Method, By: "gate"}), "gate.task_ended")
@@ -470,8 +486,11 @@ func (s *Server) call(t *task, line []byte) []byte {
 			}
 			cedar["denial"] = den
 		}
-		if o.Name == "ask.quote" {
-			fwd["itemsCedar"] = s.priceItems(t, args, sn)
+		switch o.Name {
+		case "ask.quote":
+			fwd["itemsCedar"] = s.priceItems(t, args, sn, false)
+		case "ask.batch":
+			fwd["membersCedar"] = s.priceItems(t, args, sn, true)
 		}
 	}
 	rep, err := s.Forward(fwd)

@@ -164,8 +164,8 @@ func TestFloorOutcome(t *testing.T) {
 // a missing executor (a read passes the fence), the vendor host before it, the canary before the resolver, the
 // resolver before the binder, the binder before the taint read, the taint read before the outcome. ask.quote and
 // ask.batch leave for their handlers after the args, before the fence: a quote, which never reads the fence, prices its
-// items (#356), and ask.batch, whose handler comes with #357, is FLOOR_NEVER{never_available}, with no P. ask.status
-// leaves there for rootd's own handler (#349).
+// items (#356), and a batch's admission writes no row, so a one-member batch is ADMISSION_REJECTED{batch_shape} (#357),
+// with no P. ask.status leaves there for rootd's own handler (#349).
 func TestFloorOrder(t *testing.T) {
 	g := newGitRig(t)
 	push := func(remote, ref string) map[string]any {
@@ -218,7 +218,7 @@ func TestFloorOrder(t *testing.T) {
 		}
 		if rep := g.op(op, args); op == "ask.quote" && rep["ok"] != true {
 			t.Errorf("ask.quote, fenced: %v", rep)
-		} else if op == "ask.batch" && code(op, args) != "FLOOR_NEVER{never_available}" {
+		} else if op == "ask.batch" && code(op, args) != "ADMISSION_REJECTED{batch_shape}" {
 			t.Errorf("ask.batch, fenced: %v", rep)
 		}
 		if c := code(op, map[string]any{}); c != "INVALID_ARGS" {

@@ -37,13 +37,18 @@ func parseCedar(name string, args, raw json.RawMessage) (c cedarOutcome, digest 
 	return c, digest, true
 }
 
-// parseItems reads an ask.quote's itemsCedar (#356): one {outcome, cause, denial} for each item of its args' ops, in
-// order, each as outcomeOf reads it for the item's op and args. The cedar object's digest covers them: agentboxd took
-// them from the same policy set. Any other op has none, and args that fail the schema get the floor's INVALID_ARGS.
-// ok=false is bad_request.
-func parseItems(name string, args, raw json.RawMessage) ([]cedarOutcome, bool) {
-	if name != "ask.quote" {
-		return nil, raw == nil
+// parseItems reads an ask.quote's itemsCedar (#356) or an ask.batch's membersCedar (#357): one {outcome, cause,
+// denial} for each of its args' ops, in order, each as outcomeOf reads it for that op and its args. The cedar object's
+// digest covers them: agentboxd took them from the same policy set. Any other op has neither, an ask.quote no
+// membersCedar and an ask.batch no itemsCedar, and args that fail the schema get the floor's INVALID_ARGS. ok=false is
+// bad_request.
+func parseItems(name string, args, items, members json.RawMessage) ([]cedarOutcome, bool) {
+	raw := items
+	switch {
+	case name == "ask.batch" && items == nil:
+		raw = members
+	case name != "ask.quote" || members != nil:
+		return nil, items == nil && members == nil
 	}
 	if o, _ := ops.Lookup(name); args == nil {
 		return nil, true
@@ -60,15 +65,15 @@ func parseItems(name string, args, raw json.RawMessage) ([]cedarOutcome, bool) {
 	if json.Unmarshal(args, &req) != nil || json.Unmarshal(raw, &list) != nil || len(list) != len(req.Ops) || len(list) == 0 {
 		return nil, false
 	}
-	items := make([]cedarOutcome, len(list))
+	out := make([]cedarOutcome, len(list))
 	for i, m := range list {
 		c, ok := outcomeOf(req.Ops[i].Name, req.Ops[i].Args, m)
 		if !ok || len(m) != 3 {
 			return nil, false
 		}
-		items[i] = c
+		out[i] = c
 	}
-	return items, true
+	return out, true
 }
 
 // textOf reads m[k] into p: present and a string, not null.

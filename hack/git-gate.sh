@@ -2,7 +2,7 @@
 # Git service gate (PLAN.md row 7-8; ARCHITECTURE.md §5.2, §5.3, §6.3; issues #19 and #105, and the git items of
 # PROPOSALS-v5.3 C-G4) on the local arm64 QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git
 # and rootless podman.
-#   hack/git-gate.sh [install|release|checks|floor ...]   default: install checks
+#   hack/git-gate.sh [install|release|checks|floor|admit ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so agentbox-git, its units, the hook
 #          and git arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
@@ -93,6 +93,17 @@
 #          [agent:gg]; that task's repo.push, which claims Cedar's Run under rootd's own policy set (#348), is
 #          NEEDS_SIGNATURE, reason tainted, 2 s or more after the request, with no INTENT (the task's one INTENT is its
 #          start's snapshot) and no push on the stub, and the made-up chain is in no P or INTENT.
+# admit    the same stub and box setup as checks, then ask.batch admission (#357), with tasks that rootd starts with no
+#          launch, each batch one line on the task's gate socket as gg's uid. D-G6: [repo.push, gh.pr.create naming a
+#          missing base] is NOT_FOUND_OR_NOT_OWNED at /ops/1 2 s or more after the request, with no pending row, 2 items
+#          and 1 deny on the task and its trace, and a QUOTE record whose items are marked batchAdmissionDeny; the 17th
+#          such batch is CAP_REACHED{quote_items_task}; another agent's remote and a missing one are NOT_FOUND_OR_NOT_OWNED
+#          at /ops/0 in replies that differ only in the id. repo.push with gh.issue.comment is batch_shape, push+reply
+#          on a public remote batch_remote_not_private; a custom forbid on gh.pr.create is DENIED_POLICY at /ops/1 under
+#          agentboxd's DENY record; the PR asked alone and open is batch_member_open, and once a human denies it
+#          ASK_DENIED; the task's canary in a PR body is EXFIL_CANARY, the task tainted and an ALERT; a 290 KiB
+#          push+reply line, its replies' text escaped, reaches admission and passes every step (FLOOR_NEVER until #358);
+#          a repo.create line past 64 KiB and an ask.batch line past 512 KiB are CAP_REACHED{body_bytes}.
 # Not covered: a real GitHub repo and token: the one request to GitHub itself carries the stub's fake token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -193,7 +204,7 @@ release)
     systemctl restart agentbox-rootd.service agentboxd.service && systemctl start agentbox-git-svc.socket && systemctl restart agentbox-git.service' |
     root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
   log "installed release $V" ;;
-checks|floor)
+checks|floor|admit)
   K="$VM/git-gate"
   rm -rf "$K" && mkdir -p "$K/stub"
   TOKEN=gatetoken-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -217,11 +228,11 @@ checks|floor)
   ! grep -q '^[0-9:]* FAIL' "$OUT" || { journal; die "the box setup failed; see $OUT and $VM/git-gate-journal.txt"; }
   signer >>"$LOG" 2>&1 &
   WPID=$!
-  if [ "$s" = checks ]; then guest main; guest policy; guest last; else guest floor; fi
+  case $s in checks) guest main; guest policy; guest last ;; *) guest "$s" ;; esac
   pkill -P $WPID 2>/dev/null || :; kill $WPID 2>/dev/null || :
   [ "$s" != checks ] || hcheck "#303: every approval was the laptop CLI's, by approver #1's VM key but for approver lapse's one, each with its heads line" heads
   journal ;;
-*) die "unknown stage $s (install, release, checks, floor)" ;;
+*) die "unknown stage $s (install, release, checks, floor, admit)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "git gate failed; see $OUT and $LOG"

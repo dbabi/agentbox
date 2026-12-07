@@ -596,7 +596,8 @@ func TestQuoteAlerts(t *testing.T) {
 			for range 4 {
 				g.quoted(t, task, eight(8))
 			}
-			if a := g.quoteAlerts(0); len(a) != map[bool]int{true: 1, false: 0}[i == 3] {
+			want := map[bool]int{true: 1, false: 0}[i == 3]
+			if a := g.quoteAlerts(want); len(a) != want { // its ALERT record goes on its own goroutine: wait for it
 				t.Fatalf("%d items in 24 h: %v", 32*(i+1), a)
 			}
 		}

@@ -130,12 +130,18 @@ func (s *server) accept(name string, ln *net.UnixListener) {
 	}
 }
 
-const maxLine = 128 << 10 // a gate request (gate.MaxRequest, 64 KiB) plus the provenance agentboxd adds
+// maxLine is a line's bytes on rootd's sockets but rootd.sock, and maxGateLine on rootd.sock: a gate request
+// (gate.RequestCap, 512 KiB for an ask.batch or ask.quote, #357) plus the provenance and Cedar outcomes agentboxd adds.
+// floorOp checks each op's args against its gate cap again.
+const (
+	maxLine     = 128 << 10
+	maxGateLine = 640 << 10
+)
 
 // serve reads newline-delimited JSON requests and writes one JSON reply line each. Ancillary data of any kind
-// (SCM_RIGHTS included) closes the connection: rootd takes no descriptors (§2.1). approve.sock takes at most
-// maxApproveConns connections at once, and a line over 64 KiB there is bad_request, with its ALERT, and ends the
-// connection (#353).
+// (SCM_RIGHTS included) closes the connection: rootd takes no descriptors (§2.1). So does a line over the socket's
+// limit, with no reply. approve.sock takes at most maxApproveConns connections at once, and a line over 64 KiB there
+// is bad_request, with its ALERT, and ends the connection (#353).
 func (s *server) serve(name string, c *net.UnixConn) {
 	defer c.Close()
 	p, err := peerCred(c)
@@ -144,6 +150,9 @@ func (s *server) serve(name string, c *net.UnixConn) {
 		return
 	}
 	limit := maxLine
+	if name == sockGate {
+		limit = maxGateLine
+	}
 	if name == sockApprove {
 		if !s.approveConns.add(c, maxApproveConns) {
 			return
@@ -173,8 +182,10 @@ func (s *server) serve(name string, c *net.UnixConn) {
 			if i < 0 {
 				break
 			}
-			if name == sockApprove && i > limit {
-				overLong()
+			if i > limit { // a line that came whole in one read is held to the limit too (#357)
+				if name == sockApprove {
+					overLong()
+				}
 				return
 			}
 			if r, ok := attachRequest(buf[:i]); ok && name == sockAdmin {

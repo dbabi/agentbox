@@ -105,8 +105,9 @@ func (s *Server) budgetOf(task string) int64 {
 
 // price is Cedar's decision for op o with args by task t under sn: the one submit function, which ask.quote and
 // ask.batch call for each item (#356, #357). Each resource ResourcesFor builds gets one Authorize, and Strictest
-// combines them. An input that can't be built is POLICY_ERROR. A quote's item (item) has no decide, so riskEscalated
-// is false, and a resource its partial args leave out is the caller's own at its worst case (itemResources).
+// combines them. An input that can't be built is POLICY_ERROR. A quote's item or a batch's member (item) has no
+// decide, so riskEscalated is false, and a resource a quote's partial args leave out is the caller's own at its worst
+// case (itemResources); a member's args are whole.
 func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, item bool) policy.Decision {
 	resources := s.resources
 	if item {
@@ -139,19 +140,26 @@ func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, item
 	return policy.Strictest(ds...)
 }
 
-// priceItems is Cedar's outcome for each op an ask.quote prices (§5.2 Quotes), from the request's one snapshot sn, as
-// task.op's itemsCedar: {outcome, cause, denial} in ops' order. A Deny is a price, so it gets no DENY record.
-func (s *Server) priceItems(t *task, args map[string]any, sn snapshot) []map[string]any {
+// priceItems is Cedar's outcome for each op an ask.quote prices (§5.2 Quotes) or an ask.batch holds (members, §5.2
+// Batches, #357), from the request's one snapshot sn, as task.op's itemsCedar or membersCedar: {outcome, cause,
+// denial} in ops' order. Each is its op's own action, per chain member, with no decide. A quote's Deny is a price, so
+// it gets no DENY record; a member's is a refusal rootd may answer the batch with, so it gets Cedar's DENY record, as
+// the request's own does, and rootd's reply keeps its id.
+func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members bool) []map[string]any {
 	ms, _ := args["ops"].([]any)
 	out := make([]map[string]any, len(ms))
 	for i, m := range ms {
 		mm, _ := m.(map[string]any)
 		name, _ := mm["name"].(string)
 		a, _ := mm["args"].(map[string]any)
-		o, _ := ops.Lookup(name) // ValidateArgs' member check: an op the quote prices
+		o, _ := ops.Lookup(name) // ValidateArgs' member check: an op an agent may call
 		d := s.price(t, o, a, sn, true)
 		c := map[string]any{"outcome": string(d.Outcome), "cause": d.Cause, "denial": nil}
-		if d.Outcome == policy.Deny {
+		switch {
+		case d.Outcome == policy.Deny && members:
+			raw, _ := json.Marshal(a)
+			c["denial"] = s.cedarDenial(t, o, raw, d)
+		case d.Outcome == policy.Deny:
 			if d.Code == (ops.Code{}) {
 				d.Code = ops.PolicyError // a Deny without a code is no decision
 			}

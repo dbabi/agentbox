@@ -41,8 +41,8 @@ func (stubNft) List(string) ([]string, error) { return nil, nil }
 // rootd.db, so a crasher holds every line that built the state it needs and replays the same way under go test. The
 // admin socket is left out: its refill runs the host's nft; its entries go through resolve.ParseEntry, which
 // FuzzParseEntry covers, and its lines through the same decode. The gate socket's task ops carry Cedar's object
-// (#348), with an ask.quote's itemsCedar (#356), which rootd checks before anything else; with no task registered, the
-// ones that pass it end at TASK_ENDED.
+// (#348), with an ask.quote's itemsCedar (#356) or an ask.batch's membersCedar (#357), which rootd checks before
+// anything else; with no task registered, the ones that pass it end at TASK_ENDED.
 func FuzzRequest(f *testing.F) {
 	socks := []string{sockSeal, "resolve-keys", "resolve-git", "resolve-proxy", "resolve-ntfy", sockGate}
 	cedarDeny := string(ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "file.write", By: "cedar", Rule: "cedar.custom"}).JSON())
@@ -57,7 +57,17 @@ func FuzzRequest(f *testing.F) {
 		return `{"op":"task.op","name":"ask.quote","task":"T1","agent":"claude","args":{"ops":[{"name":"repo.push","args":{"remote":"origin"}},` +
 			`{"name":"file.write","args":{}}]},"cedar":{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig + `"}` + items + `}`
 	}
-	seeds := []string{`{"op":"resolve","host":"api.example.com","port":443}`, `{"op":"resolve","host":"ntfy.sh","port":443,"task":"T1"}`,
+	// #357: an ask.batch and its membersCedar, one outcome per member; none, itemsCedar instead, and a member denial of
+	// another op are bad_request
+	batch := func(members string) string {
+		return `{"op":"task.op","name":"ask.batch","task":"T1","agent":"claude","args":{"shape":"push+pr","ops":[{"name":"repo.push","args":{"remote":"origin",` +
+			`"ref":"refs/heads/agent/claude/x","oid":"` + strings.Repeat("a", 40) + `"}},{"name":"gh.pr.create","args":{"remote":"origin","head":"refs/heads/agent/claude/x",` +
+			`"base":"main","title":"t","body":"b"}}]},"cedar":{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig + `"}` + members + `}`
+	}
+	prDeny := string(ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "gh.pr.create", By: "cedar", Rule: "cedar.custom"}).JSON())
+	seeds := []string{`{"op":"resolve","host":"api.example.com","port":443}`,
+		batch(`,"membersCedar":[` + run + `,{"outcome":"deny","cause":"","denial":` + prDeny + `}]`), batch(""), batch(`,"itemsCedar":[` + run + `,` + run + `]`),
+		batch(`,"membersCedar":[` + run + `,{"outcome":"deny","cause":"","denial":` + cedarDeny + `}]`), `{"op":"resolve","host":"ntfy.sh","port":443,"task":"T1"}`,
 		`{"call":"audit.seal","seg":1,"last_hash":"` + strings.Repeat("a", 64) + `"}`, `{"call":"audit.create","seg":1}`, `{"op":"resolve","x":1}`,
 		`{"op":"resolve","host":"a.b","port":-1} trailing`,
 		op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig + `"}`), op(`{"outcome":"ask","cause":"spend","denial":null,"policyDigest":"` + dig + `"}`),

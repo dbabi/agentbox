@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,7 +189,10 @@ func TestReadErrorEndsConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan bool)
-	go func() { lines(c.(*net.UnixConn), 50*time.Millisecond, func([]byte) []byte { return nil }); close(done) }()
+	go func() {
+		lines(c.(*net.UnixConn), 50*time.Millisecond, MaxRequest, func([]byte) []byte { return nil })
+		close(done)
+	}()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -284,8 +288,8 @@ func flooded(g0 int, m0 *runtime.MemStats) (int, int64) {
 	return g, int64(m1.HeapAlloc) - int64(m0.HeapAlloc)
 }
 
-// #115: the gate socket's caps hold with bounded memory. A line of 16 MiB, 256 times MaxRequest, gets
-// CAP_REACHED{body_bytes} for under 8 times MaxRequest of allocation, not the line. A task holds its MaxConns connections,
+// #115: the gate socket's caps hold with bounded memory. A line of 16 MiB, 32 times MaxAskRequest (#357), gets
+// CAP_REACHED{body_bytes} for under 8 times MaxAskRequest of allocation, not the line. A task holds its MaxConns connections,
 // each with a line that stops partway, and opens 100 more, each with a line partway too: each of those gets
 // CAP_REACHED{connections} at once or, past the 64 goroutines that answer refused connections, a close. The flood adds
 // no more goroutines than the served connections and that pool, and under 1 MiB of heap.
@@ -303,7 +307,7 @@ func TestConnCapMemory(t *testing.T) {
 		}
 		d, ok = capReply(t, c)
 	})
-	if !ok || d.Code != "CAP_REACHED" || d.What != "body_bytes" || d.Limit == nil || *d.Limit != MaxRequest || n > 8*MaxRequest {
+	if !ok || d.Code != "CAP_REACHED" || d.What != "body_bytes" || d.Limit == nil || *d.Limit != MaxAskRequest || n > 8*MaxAskRequest {
 		t.Errorf("a 16 MiB line: %+v, %d KiB allocated", d, n>>10)
 	}
 	t.Logf("a 16 MiB line: %s{%s}, %d KiB allocated", d.Code, d.What, n>>10)
@@ -419,7 +423,7 @@ func TestLineCaps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		go lines(sc.(*net.UnixConn), 200*time.Millisecond, func([]byte) []byte { return []byte("{}") })
+		go lines(sc.(*net.UnixConn), 200*time.Millisecond, MaxRequest, func([]byte) []byte { return []byte("{}") })
 		go cl.Write(c.send)
 		cl.SetReadDeadline(time.Now().Add(5 * time.Second))
 		line, err := bufio.NewReader(cl).ReadBytes('\n')
@@ -433,5 +437,43 @@ func TestLineCaps(t *testing.T) {
 		if err != nil || json.Unmarshal(line, &rep) != nil || rep.Error.Code != ops.RPCDenial || rep.Error.Data.Code != "CAP_REACHED" || rep.Error.Data.What != c.what {
 			t.Errorf("%s: %q %v", c.name, line, err)
 		}
+	}
+}
+
+// #357: each line protocol's own cap. A task's gate socket reads an ask.batch line of MaxAskRequest bytes and answers
+// it; a byte more is CAP_REACHED{body_bytes} with limit MaxAskRequest and the connection closes. A broker stand-in on
+// a task socket (Handle) keeps MaxRequest, as svc-gate.sock does (ServeControl).
+func TestAskLineCap(t *testing.T) {
+	var forwarded int
+	_, tk := newServer(t, func(map[string]any) ([]byte, error) {
+		forwarded++
+		return json.Marshal(map[string]any{"ok": false, "denial": ops.Deny(ops.FloorNever, "never_available", ops.Slots{Op: "ask.batch", By: "floor"})})
+	})
+	push := `{"name":"repo.push","args":{"remote":"origin","ref":"refs/heads/agent/claude/x","oid":"` + strings.Repeat("a", 40) + `"}}`
+	line := func(n int) []byte {
+		l := `{"jsonrpc":"2.0","id":1,"method":"ask.batch","params":{"shape":"push+pr","ops":[` + push + `]}}`
+		return []byte(l[:len(l)-1] + strings.Repeat(" ", n-len(l)) + "}\n")
+	}
+	reply := func(c net.Conn, b []byte) (ops.Denial, error) {
+		go c.Write(b)
+		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		l, err := bufio.NewReader(c).ReadBytes('\n')
+		var rep struct{ Error struct{ Data ops.Denial } }
+		json.Unmarshal(l, &rep)
+		return rep.Error.Data, err
+	}
+	if d, err := reply(dial(t, tk.path), line(MaxAskRequest)); err != nil || d.Code != "FLOOR_NEVER" || forwarded != 1 {
+		t.Errorf("an ask.batch line of MaxAskRequest bytes: %+v %v, forwarded %d", d, err, forwarded)
+	}
+	c := dial(t, tk.path)
+	if d, err := reply(c, line(MaxAskRequest+1)); err != nil || d.Code != "CAP_REACHED" || d.What != "body_bytes" || *d.Limit != MaxAskRequest || forwarded != 1 {
+		t.Errorf("a byte more: %+v %v", d, err)
+	}
+	if b, err := io.ReadAll(c); len(b) != 0 || err != nil {
+		t.Errorf("after the long line: %q %v", b, err)
+	}
+	_, bt := newServer(t, nil, func(s *Server) { s.Handle = func(string, []byte) []byte { return []byte("{}") } })
+	if d, err := reply(dial(t, bt.path), line(MaxRequest+1)); err != nil || d.Code != "CAP_REACHED" || *d.Limit != MaxRequest {
+		t.Errorf("a broker stand-in, a byte past MaxRequest: %+v %v", d, err)
 	}
 }
