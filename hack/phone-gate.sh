@@ -1,7 +1,7 @@
 #!/bin/sh
-# Phone path gate (PLAN.md row 9-10; ARCHITECTURE.md §2, §5.4; issues #344, #353) on the local arm64 QEMU VM, none
+# Phone path gate (PLAN.md row 9-10; ARCHITECTURE.md §2, §5.4; issues #344, #353, #25) on the local arm64 QEMU VM, none
 # mode, with hack/phone-gate/tailscale standing in for the tailscale CLI: no tailnet, no login, and no keys of anyone's.
-#   hack/phone-gate.sh [install|release|serve|passkeys ...]   default: install serve passkeys
+#   hack/phone-gate.sh [install|release|serve|passkeys|phone ...]   default: install serve passkeys phone
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the ntfy front, ntfy's config and
 #          rootd's serve check arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, then runs reconcile,
@@ -40,6 +40,24 @@
 #          no window, a finish still lands, confirm makes no P and revoke changes nothing. revoke and approver remove
 #          revoke passkeys. A credential left in probation reads discarded 15 min after its finish, its confirm is
 #          no_window, and the timer writes its PASSKEY discarded record.
+# phone    #25, phone approvals, after serve, on its stand-in's ready phone path: rootd with its test file.write
+#          effect (AGENTBOX_TEST_GATE_EFFECT), tasks with no launch and its runner held on request
+#          (AGENTBOX_TEST_CLAIM_HOLD); a throwaway approver root adds, whose SSH signatures the stage makes on the box;
+#          and the software authenticator, which keeps a passkey's key in a file and approves a row as approvald would
+#          (authn assert: pending.get, then pending.approve_webauthn). A tainted task's file.write gets cli_or_phone,
+#          and ntfy's alert carries its view link https://<box>/#<id> as its Click; pending.get returns exactly its P, H,
+#          text, rpId and the allow list. Assertions for :8443 and :10001 are refused, and so are a probation and a
+#          contested passkey's, with ALERT phone_assertion records that count all four, and the row stays as it was;
+#          the passkey in probation, once confirmed, approves it, and the effect runs once, its INTENT signed
+#          <approver>:pk:<credIdHash> with a webauthn sig, and ntfy gets the settle alert "file.write <id>: executed".
+#          PLAN-G3 and G4: a task's repo.push, gh.pr.comment and gh.issue.comment and the humans' passkey.confirm and
+#          approver.add rows are not_found to pending.get, and a valid assertion over each H is refused, each row keeping
+#          its state, nonce and signer with no INTENT, with ALERT phone_ineligible records that count all five; then an
+#          SSH signature approves the push, held before its claim, which a human denies, so no push leaves. PLAN-G8's
+#          passkey half: passkey revoke after a held phone approval leaves it denied STALE:signer_revoked, no INTENT, and
+#          the released runner claims nothing. PLAN-G7 through the phone: an approved row and an expired one are
+#          approval_stale to the phone and to an SSH signature, unchanged. While the stand-in reports a second handler
+#          on :443, pending.get is not_found and the phone's approval refused, and an SSH signature still approves.
 # PASS/FAIL lines go to .vm/phone-gate.txt, command output to .vm/phone-gate.log; exit 1 on any FAIL. Neither file
 # gets the token: the checks read it on the VM. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -47,7 +65,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install serve passkeys
+[ $# -gt 0 ] || set -- install serve passkeys phone
 OUT="$VM/phone-gate.txt" LOG="$VM/phone-gate.log"
 A=/var/lib/agentbox/current/bin/agentbox
 mkdir -p "$VM"
@@ -455,7 +473,186 @@ EOF
   rm -rf "${L:?}"
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done ;;
-*) die "unknown stage $s (install, release, serve, passkeys)" ;;
+phone)
+  up
+  CHECKED=1
+  GA=$(cat "$VM/arch" 2>/dev/null || echo arm64)
+  CGO_ENABLED=0 GOOS=linux GOARCH=$GA go build -o "$VM/authn" ./hack/phone-gate/authn || die "build the software authenticator"
+  hack/vm.sh ssh 'cat > /tmp/authn' < "$VM/authn" || die "copy the software authenticator"
+  guest <<'EOF'
+no_health_timer
+: > /tmp/gate-check.log # this stage's check output goes to the log at its end; it holds no token or key
+install -m 0755 /tmp/authn $G/authn
+E=$M/gate-effect HOLD=/run/agentbox-claim-hold KD=$G/keys RS=/run/systemd/system GIT=$M/git GP=gp-$(date +%s)
+install -d -m 0700 $E && rm -f $E/* $HOLD $G/gp $G/gp.pub $G/gx $G/gx.pub && rm -rf $KD && install -d -o agentbox-approve -g agentbox-approve -m 0700 $KD
+mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_GATE_EFFECT=%s AGENTBOX_TEST_CLAIM_HOLD=%s\n' $E $HOLD > $RS/agentbox-rootd.service.d/50-phone.conf
+printf '[Service]\nEnvironment=AGENTBOX_TEST_GATE_EFFECT=1 AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-phone.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
+check "#25 rootd runs the test file.write effect, starts tasks with no launch and holds its runner on request, on the stand-in's ready phone path" '
+  systemctl is-active -q agentbox-rootd agentboxd && [ "$(state)" = "ready " ]'
+# GP, a throwaway approver whose SSH signatures the stage makes on the box, as the laptop would
+ssh-keygen -q -t ed25519 -N "" -C phone-gate-gp -f $G/gp < /dev/null
+check "#25 root adds approver $GP with a throwaway key" '$A approver add --name $GP --pub "$(cat $G/gp.pub)" | grep -qF "\"ok\":true"'
+# sshsig ID: GP's SSHSIG over row ID's H, as ssh-keygen -Y sign makes it on the laptop, through pending approve's stdin
+sshsig() { printf %s "$(h "$1")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f $G/gp > $G/sig && $A pending approve --id "$1" < $G/sig; }
+# pkreg KEY [ALG]: a registration window for GP and the software authenticator's finish there with key file KEY, an
+# ALG key (default es256): the reg id
+pkreg() { $A passkey register --name $GP > $G/pk.json && fin -alg "${2:-es256}" -key "$KD/$1" "$(field $G/pk.json url)" > $G/pk.out && field $G/pk.json regId; }
+# pkconfirm REG: passkey confirm's P of REG, signed by GP, then confirmed once the box ran it
+pkconfirm() { $A passkey confirm --json --reg-id "$1" > $G/pc.json && sshsig "$(field $G/pc.json pending)" | grep -qF '"ok":true' &&
+  for _ in $(seq 50); do [ "$(pstate "$1")" = confirmed ] && return 0; sleep 0.3; done; return 1; }
+R1=$(pkreg k1)
+check "#25 a passkey of $GP: register, the software authenticator's finish, and a confirm $GP signs" '[ "$(pstate $R1)" = probation ] && pkconfirm $R1'
+# agent ph: its remote in rootd.db (asks need no GitHub) and its local repo app, with a commit on agent/ph/x
+$A agent list | grep -q '"name":"ph"' || $A agent add --name ph >/dev/null
+python3 - $M/rootd.db <<'PY'
+import sqlite3, sys, time
+d = sqlite3.connect(sys.argv[1])
+d.execute("insert or replace into remotes values('ph-origin', 'app', 'ph', 'https://github.com/acme/app', 'R_kgDOPhoneGate', 'private', ?)", (int(time.time() * 1000),))
+d.commit()
+PY
+git() { command git -c safe.directory='*' "$@"; }
+W=$G/w REPO=$GIT/ph/app.git
+rm -rf $W && mkdir -p $GIT/ph && { [ -f $REPO/HEAD ] || git init -q --bare -b main $REPO; } && git init -q -b main $W && git -C $W config user.email g@g.example &&
+  git -C $W config user.name g && date > $W/x && git -C $W add x && git -C $W commit -qm x && git -C $W push -q -f $REPO HEAD:refs/heads/agent/ph/x &&
+  chown -R agentbox-git:agentbox-git $GIT/ph && chmod 0700 $GIT/ph
+OID=$(git -C $W rev-parse HEAD)
+cat > $G/line.py <<'PY'
+import socket, sys
+c = socket.socket(socket.AF_UNIX)
+c.settimeout(60)
+c.connect(sys.argv[1])
+c.sendall(sys.argv[2].encode() + b"\n")
+b = b""
+while not b.endswith(b"\n"):
+    d = c.recv(65536)
+    if not d:
+        break
+    b += d
+sys.stdout.write(b.decode())
+PY
+# task: a task of ph's, started with no launch: its id. rpc TASK METHOD PARAMS: one request on its gate socket as ph's
+# uid: the reply. ask TASK METHOD PARAMS: that request's NEEDS_SIGNATURE, into $G/ask: its pending id
+task() { echo "a phone gate task" | $A task new --agent ph --cli sh --asks 10 | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
+rpc() { runuser -u ag-ph -- python3 $G/line.py /run/agentbox-gate/t/$1/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":$3}"; }
+ask() { rpc "$@" > $G/ask; cat $G/ask >&2; grep -qF '"code":"NEEDS_SIGNATURE"' $G/ask && sed -n 's/.*"id":"\(pnd_[0-9A-Z]*\)".*/\1/p' $G/ask | head -n 1; }
+REFUSED='{"ok":false,"reason":"refused"}' STALE='{"ok":false,"reason":"approval_stale"}'
+T1=$(task) TN=$(date +%s)
+check "#25 ph's task T1 taints itself (task.taint_self)" '[ -n "$T1" ] && rpc $T1 task.taint_self "{\"source\":\"cache:go\"}" | grep -qF "\"result\":{}"'
+W1=$(ask $T1 file.write '{"path":"/srv/ph/a","content":"one"}')
+check "#25 its file.write asks: NEEDS_SIGNATURE, reason tainted, channel cli_or_phone" '[ -n "$W1" ] && grep -qF "\"reason\":\"tainted\"" $G/ask &&
+  grep -qF "\"channel\":\"cli_or_phone\"" $G/ask'
+check "  ... and ntfy's alert of it carries its view link, https://<box>/#<pending id>, as its Click" 'for i in $(seq 30); do
+  ntfy_msgs $TN "agentbox: ask from ph" | grep -qx "https://$BOX/#$W1 .*$W1.*" && break; sleep 1; done; ntfy_msgs $TN "agentbox: ask from ph" | grep -qx "https://$BOX/#$W1 .*$W1.*"'
+printf '{"op":"pending.get","id":"%s"}\n' $W1 > $G/get
+check "#25 approve.sock's pending.get of it, as approvald calls it: exactly P, H, its text, rpId the box and allow $GP's passkey" '
+  approve $G/get > $G/get.out && cat $G/get.out && python3 - $G/get.out $W1 $BOX "$(h $W1)" "$(credb64 $R1)" <<PY
+import json, sys
+r = json.loads(open(sys.argv[1]).read())
+sys.exit(not (sorted(r) == ["allow", "h", "id", "ok", "p", "plaintext", "related", "rpId"] and r["ok"] is True and r["id"] == sys.argv[2] and
+              r["rpId"] == sys.argv[3] and r["h"] == sys.argv[4] and r["allow"] == [sys.argv[5]] and r["plaintext"] == {"content": "one"}))
+PY'
+TM=$(($(date +%s) * 1000))
+check "#25 an assertion for the ntfy front's origin, :8443, is refused" '[ "$(assert -key $KD/k1 -origin https://$BOX:8443 $W1)" = "$REFUSED" ]'
+check "  ... and one for an app's, :10001" '[ "$(assert -key $KD/k1 -origin https://$BOX:10001 $W1)" = "$REFUSED" ]'
+R2=$(pkreg k2 eddsa)
+check "#25 an EdDSA passkey in probation is not in pending.get's allow, and its assertion is refused" '[ "$(pstate $R2)" = probation ] &&
+  ! approve $G/get | grep -qF "$(credb64 $R2)" && [ "$(assert -key $KD/k2 $W1)" = "$REFUSED" ]'
+$A passkey register --name $GP > $G/pk3.json && R3=$(field $G/pk3.json regId) U3=$(field $G/pk3.json url)
+check "#25 a contested passkey (a second finish for its window) is refused too" '[ "$(fin -key $KD/k3 "$U3")" = "{\"ok\":true,\"state\":\"probation\"}" ] &&
+  [ "$(fin "$U3")" = "{\"ok\":false,\"reason\":\"contested\"}" ] && [ "$(pstate $R3)" = contested ] && [ "$(assert -key $KD/k3 $W1)" = "$REFUSED" ]'
+check "  ... the four with ALERT phone_assertion records that count 4, the first naming check origin" 'for i in $(seq 40); do
+  [ "$(asum $TM phone_assertion)" -ge 4 ] && break; sleep 5; done; [ "$(asum $TM phone_assertion)" = 4 ] && alerts_since $TM phone_assertion | head -n 1 | grep -qF "\"check\": \"origin\""'
+check "  ... and W1 is as it was: pending, no signer, its nonce unused, no effect" '[ "$(prow $W1)" = "pending - - 0" ] && [ ! -e $E/$W1 ]'
+check "#25 once $GP confirms the passkey in probation, its assertion approves W1: {\"ok\":true}" 'pkconfirm $R2 && [ "$(assert -key $KD/k2 $W1)" = "{\"ok\":true}" ]'
+check "  ... and the effect runs once, signed $GP:pk:<credIdHash>" 'for i in $(seq 50); do [ -e $E/$W1 ] && break; sleep 0.3; done; [ "$(cat $E/$W1)" = one ] &&
+  for i in $(seq 50); do [ "$(prow $W1)" = "executed - $GP:pk:$(credhash $R2) 1" ] && break; sleep 0.3; done; [ "$(prow $W1)" = "executed - $GP:pk:$(credhash $R2) 1" ] &&
+  [ "$(intents $W1)" = 1 ] && [ "$(ls $E | wc -l)" = 1 ]'
+check "  ... its INTENT holds that signer and the assertion as a webauthn sig" 'python3 - $W1 "$GP:pk:$(credhash $R2)" <<PY
+import glob, json, sys
+for f in sorted(glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")):
+    for l in open(f, errors="replace"):
+        try:
+            b = json.loads(l).get("body") or {}
+        except ValueError:
+            continue
+        if b.get("opId") == sys.argv[1] and "sig" in b:
+            s = b["sig"]
+            sys.exit(not (b.get("signer") == sys.argv[2] and s.get("kind") == "webauthn" and
+                          sorted(s) == ["authenticatorData", "clientDataJSON", "kind", "signature", "userHandle"]))
+sys.exit(1)
+PY'
+check "  ... and the phone gets one alert of how it ended: file.write <id>: executed" 'for i in $(seq 30); do
+  [ "$(ntfy_msgs $TN "agentbox: phone approval" | grep -cx -- "- file.write $W1: executed")" = 1 ] && break; sleep 1; done
+  [ "$(ntfy_msgs $TN "agentbox: phone approval" | grep -cx -- "- file.write $W1: executed")" = 1 ]'
+# PLAN-G3 and PLAN-G4: rows the phone may never approve, a task's and humans'
+T2=$(task)
+PU=$(ask $T2 repo.push "{\"remote\":\"ph-origin\",\"ref\":\"refs/heads/agent/ph/x\",\"oid\":\"$OID\"}")
+CM=$(ask $T2 gh.pr.comment '{"remote":"ph-origin","number":1,"body":"a phone gate comment"}')
+IC=$(ask $T2 gh.issue.comment '{"remote":"ph-origin","number":2,"body":"a phone gate issue comment"}')
+R4=$(pkreg k4)
+$A passkey confirm --json --reg-id $R4 > $G/pc4.json && PC=$(field $G/pc4.json pending)
+ssh-keygen -q -t ed25519 -N "" -C phone-gate-gx -f $G/gx < /dev/null
+AA=$(runuser -u boxadmin -- $A approver add --name "gx-$(date +%s)" --pub "$(cat $G/gx.pub)" | sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p')
+TM2=$(($(date +%s) * 1000))
+# RID is each row's id: inside a check's string, $1 and $2 are check's own arguments
+for r in "repo.push $PU" "gh.pr.comment $CM" "gh.issue.comment $IC" "passkey.confirm $PC" "approver.add $AA"; do
+  ROP=${r%% *} RID=${r#* }
+  printf '{"op":"pending.get","id":"%s"}\n' "$RID" > $G/g3
+  check "PLAN-G3/G4 a $ROP row: pending.get is not_found, a valid assertion over its H is refused, and it keeps its state, nonce and signer, with no INTENT" '
+    [ -n "$RID" ] && [ "$(approve $G/g3)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] && [ "$(assert -key $KD/k1 -h "$(h $RID)" -box $BOX $RID)" = "$REFUSED" ] &&
+    [ "$(prow $RID)" = "pending - - 0" ] && [ "$(intents $RID)" = 0 ]'
+done
+check "  ... the five with ALERT phone_ineligible records that count 5" 'for i in $(seq 40); do [ "$(asum $TM2 phone_ineligible)" -ge 5 ] && break; sleep 5; done
+  [ "$(asum $TM2 phone_ineligible)" = 5 ]'
+touch $HOLD
+check "PLAN-G3 then $GP's SSH signature approves the push, and the runner holds before its claim" '[ "$(sshsig $PU)" = "{\"ok\":true,\"state\":\"approved\"}" ] &&
+  logged "pending $PU: the runner holds before its claim"'
+check "  ... a human denies it there, and the released runner claims nothing: no push left the box" '$A pending deny --id $PU | grep -qF "\"ok\":true" && rm -f $HOLD &&
+  logged "pending $PU: the op is denied, so nothing claims it" && [ "$(prow $PU)" = "denied ASK_DENIED $GP:ssh 1" ] && [ "$(intents $PU)" = 0 ]'
+for p in $CM $IC $PC $AA; do $A pending deny --id $p >/dev/null 2>&1 || :; done
+# PLAN-G8's passkey half (#350): passkey revoke after a held phone approval
+W2=$(ask $T1 file.write '{"path":"/srv/ph/b","content":"two"}')
+touch $HOLD
+check "PLAN-G8 a phone approval of W2, held before its claim" '[ -n "$W2" ] && [ "$(assert -key $KD/k1 $W2)" = "{\"ok\":true}" ] && logged "pending $W2: the runner holds before its claim"'
+check "  ... passkey revoke of its passkey leaves it denied STALE:signer_revoked, with no INTENT" '$A passkey revoke --id $R1 | grep -qF "\"denied\":1" &&
+  [ "$(prow $W2)" = "denied STALE:signer_revoked $GP:pk:$(credhash $R1) 1" ] && [ "$(intents $W2)" = 0 ]'
+check "  ... and the released runner claims nothing" 'rm -f $HOLD && logged "pending $W2: the op is denied, so nothing claims it" && [ ! -e $E/$W2 ]'
+# PLAN-G7 through the phone (#350 owns it)
+W3=$(ask $T1 file.write '{"path":"/srv/ph/c","content":"three"}')
+touch $HOLD
+check "PLAN-G7 W3, approved on the phone and held, is approval_stale to the phone and to an SSH signature, and unchanged" '[ "$(assert -key $KD/k2 $W3)" = "{\"ok\":true}" ] &&
+  b=$(prow $W3) && [ "$(assert -key $KD/k2 -h "$(h $W3)" -box $BOX $W3)" = "$STALE" ] && sshsig $W3 | grep -qF "\"reason\":\"approval_stale\"" && [ "$(prow $W3)" = "$b" ]'
+rm -f $HOLD
+check "  ... released, it runs once" 'for i in $(seq 50); do [ -e $E/$W3 ] && break; sleep 0.3; done; [ "$(cat $E/$W3)" = three ]'
+W4=$(ask $T1 file.write '{"path":"/srv/ph/d","content":"four"}')
+backdate $W4
+check "  ... W4, past its window and expired by rootd's timer, is approval_stale to the phone and to an SSH signature, and unchanged" 'for i in $(seq 40); do
+  [ "$(prow $W4)" = "expired ASK_EXPIRED - 0" ] && break; sleep 1; done; [ "$(prow $W4)" = "expired ASK_EXPIRED - 0" ] &&
+  [ "$(assert -key $KD/k2 -h "$(h $W4)" -box $BOX $W4)" = "$STALE" ] && sshsig $W4 | grep -qF "\"reason\":\"approval_stale\"" && [ "$(prow $W4)" = "expired ASK_EXPIRED - 0" ]'
+# the serve check: a second handler on :443
+W5=$(ask $T1 file.write '{"path":"/srv/ph/e","content":"five"}')
+cp $TS/serve.json $G/serve.ready
+tsed serve.json 'm["Web"][B + ":443"]["Handlers"]["/x"] = {"Proxy": "http://127.0.0.1:43100"}'
+printf '{"op":"pending.get","id":"%s"}\n' $W5 > $G/g5
+check "#25 while the stand-in reports a second :443 handler, pending.get is not_found and the phone's approval refused" '[ "$(state)" = "bad mount" ] &&
+  [ "$(approve $G/g5)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] && [ "$(assert -key $KD/k2 -h "$(h $W5)" -box $BOX $W5)" = "$REFUSED" ] && [ "$(prow $W5)" = "pending - - 0" ]'
+check "  ... and an SSH signature still approves it, and it runs" '[ "$(sshsig $W5)" = "{\"ok\":true,\"state\":\"approved\"}" ] &&
+  for i in $(seq 50); do [ -e $E/$W5 ] && break; sleep 0.3; done; [ "$(cat $E/$W5)" = five ]'
+cp $G/serve.ready $TS/serve.json
+check "  ... undone: ready again" '[ "$(state)" = "ready " ]'
+rm -f $RS/agentbox-rootd.service.d/50-phone.conf $RS/agentboxd.service.d/50-phone.conf $HOLD && systemctl daemon-reload &&
+  systemctl restart agentbox-rootd.service agentboxd.service
+systemctl start agentbox-health.timer
+check "the audit chain verifies" '$A audit verify'
+check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+cat /tmp/gate-check.log >&2
+echo "fails=$fails"
+EOF
+  echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
+  while running; do sleep 2; done ;;
+*) die "unknown stage $s (install, release, serve, passkeys, phone)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "phone gate failed; see $OUT and $LOG"

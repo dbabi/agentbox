@@ -127,7 +127,7 @@ func TestApproveReplies(t *testing.T) {
 	}
 	// the transaction's h predicate: an approval for another H approves nothing, and uses no nonce
 	s1 := sig(id1, v1)
-	if rep := g.s.approve(id1, strings.Repeat("0", 64), "boxadmin:ssh", sigJSON(s1)); rep["reason"] != "approval_stale" {
+	if rep := g.s.approve(id1, strings.Repeat("0", 64), "boxadmin:ssh", sigJSON(s1), nil); rep["reason"] != "approval_stale" {
 		t.Errorf("an approval at another h: %v", rep)
 	}
 	if st, _ := g.state(id1); st != "pending" {

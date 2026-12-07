@@ -25,7 +25,7 @@ import (
 	"agentbox/internal/render"
 )
 
-var update = flag.Bool("update", false, "rewrite the goldens in testdata (p-golden.json, git-requests.golden) with what rootd makes now")
+var update = flag.Bool("update", false, "rewrite the goldens in testdata (p-golden.json, git-requests.golden, phone-eligible.golden) with what rootd makes now")
 
 // traceOf is task's trace in rootd's registry.
 func (g *gitRig) traceOf(task string) string {

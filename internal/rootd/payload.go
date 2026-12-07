@@ -591,10 +591,11 @@ func asksLeft(q rowQuerier, task string, now int64) int64 {
 	return a.Left
 }
 
-// notify queues the ntfy alert of pending row id and records in pending.notified whether it went out: a NEEDS_SIGNATURE
-// says notified false only if the push failed (§5.6 Asks).
+// notify queues the ntfy alert of pending row id, with the phone's view link as its Click when the row has one
+// (viewLink, #25), and records in pending.notified whether it went out: a NEEDS_SIGNATURE says notified false only if
+// the push failed (§5.6 Asks).
 func (s *server) notify(id, title, msg string) bool {
-	if s.cfg.Alert == nil || s.cfg.Alert(title, msg) != nil {
+	if s.cfg.Alert == nil || s.alertClick(title, msg, s.viewLink(id)) != nil {
 		return false
 	}
 	if _, err := s.db.Exec(`UPDATE pending SET notified=1 WHERE id=?`, id); err != nil {
@@ -637,6 +638,7 @@ func outcome(reason string, result map[string]any) (rs, res any) {
 // querier is a *sql.DB or a *sql.Tx.
 type querier interface {
 	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
 }
 
 // expireAsks ends the asks of task (of every task if "") that are past their window at now (§5.4 Expiry), through

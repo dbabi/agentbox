@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,6 +73,8 @@ type final struct {
 // settle makes every final move (§5.2): the rows that match where, in q (the caller's BEGIN IMMEDIATE, or rootd.db for
 // this one statement), take f's state, reason, result and next in one statement, which also ends their plaintext
 // (§5.2 Plaintext lifetime). where's parameters are named, in args. The move table refuses a move it doesn't list.
+// Each row a phone approved (signer <approver>:pk:…) queues one fixed alert, "<op> <id>: <state>", in q with its move
+// (#25): the phone that approved it learns what became of it.
 func settle(q querier, f final, where string, args ...any) error {
 	if openState(f.state) {
 		return fmt.Errorf("%s is not a final state", f.state)
@@ -81,10 +84,34 @@ func settle(q querier, f final, where string, args ...any) error {
 	if f.next != "" {
 		next = f.next
 	}
-	_, err := q.Exec(`UPDATE pending SET state=:state, reason=coalesce(:reason, reason), result=coalesce(:result, result), next=coalesce(:next, next),
-		plaintext=NULL WHERE `+where, append([]any{sql.Named("state", f.state), sql.Named("reason", rs), sql.Named("result", res), sql.Named("next", next)},
-		args...)...)
-	return err
+	rows, err := q.Query(`UPDATE pending SET state=:state, reason=coalesce(:reason, reason), result=coalesce(:result, result), next=coalesce(:next, next),
+		plaintext=NULL WHERE `+where+` RETURNING id, coalesce(json_extract(op, '$.name'), ''), coalesce(signer, '')`,
+		append([]any{sql.Named("state", f.state), sql.Named("reason", rs), sql.Named("result", res), sql.Named("next", next)}, args...)...)
+	if err != nil {
+		return err
+	}
+	var phone []string
+	for rows.Next() {
+		var id, name, signer string
+		if err := rows.Scan(&id, &name, &signer); err != nil {
+			rows.Close()
+			return err
+		}
+		if strings.Contains(signer, ":pk:") {
+			phone = append(phone, name+" "+id+": "+f.state)
+		}
+	}
+	err = rows.Err()
+	rows.Close() // before the alerts: rootd.db has one connection (OpenDB)
+	if err != nil {
+		return err
+	}
+	for _, msg := range phone {
+		if err := queueClick(q, "agentbox: phone approval", msg, ""); err != nil {
+			log.Printf("alert not queued: %v", err)
+		}
+	}
+	return nil
 }
 
 // pendingAdmin answers pending.list, pending.get, pending.approve, pending.deny and op.resolve on rootd-admin.sock.
@@ -143,24 +170,48 @@ func rowsFor(q rowQuerier, id, h string) ([]approvalRow, error) {
 }
 
 // signerLive reports whether signer may still approve and run what it approved (§5.3 Revocation): <name>:ssh while that
-// approver is unrevoked. A passkey signer (<name>:pk:…) is never live until #25 adds its credential lookup.
-func signerLive(q rowQuerier, signer string) (bool, error) {
-	name, ok := strings.CutSuffix(signer, ":ssh")
-	if !ok || !reApprover.MatchString(name) {
+// approver is unrevoked, and <name>:pk:<credIdHash> while that passkey of that approver is in the lookup of the
+// passkeys that may approve for box, the box's name now (credentials, #25). No box ("") holds no passkey.
+func signerLive(q rowQuerier, signer, box string) (bool, error) {
+	if name, ok := strings.CutSuffix(signer, ":ssh"); ok {
+		if !reApprover.MatchString(name) {
+			return false, nil
+		}
+		var n int
+		err := q.QueryRow(`SELECT count(*) FROM approvers WHERE name=? AND revoked_at IS NULL`, name).Scan(&n)
+		return n == 1, err
+	}
+	name, hash, ok := strings.Cut(signer, ":pk:")
+	if !ok || !reApprover.MatchString(name) || box == "" {
 		return false, nil
 	}
-	var n int
-	err := q.QueryRow(`SELECT count(*) FROM approvers WHERE name=? AND revoked_at IS NULL`, name).Scan(&n)
-	return n == 1, err
+	cs, err := credentials(q, box)
+	return slices.ContainsFunc(cs, func(c credential) bool { return c.approver == name && c.credIDHash == hash }), err
+}
+
+// signerBox is the box a passkey signer's lookup reads at row id's claim (#25): the box while phoneReady passes, so a
+// phone approval runs only while the phone path is ready, and "" for any other signer, which needs none. It runs before
+// the claim's transaction, since the serve check runs the tailscale CLI.
+func (s *server) signerBox(id string) string {
+	var signer sql.NullString
+	if s.db.QueryRow(`SELECT signer FROM pending WHERE id=?`, id).Scan(&signer) != nil || !strings.Contains(signer.String, ":pk:") {
+		return ""
+	}
+	if box, ok := s.phoneReady(); ok {
+		return box
+	}
+	return ""
 }
 
 // approve is the approval transaction (§5.2) for sig, the signature by signer over h that the caller verified, as
 // pending.sig keeps it. Asks past their window end expired first. Go checks each row's P.expiresAt, then one BEGIN
 // IMMEDIATE checks that the signer is live, uses each row's nonce once and moves it from pending to approved, only at
-// its h and while unexpired, with the signer, the signature and approved_at :now_ms. Every row of rowsFor commits, or
-// none does: approval_stale (a row in any other state included), or refused for a signer no longer live. Only a
-// returned row authorizes execution. The reply comes at commit; the runner then claims the row (executeLater).
-func (s *server) approve(id, h, signer, sig string) reply {
+// its h and while unexpired, with the signer, the signature and approved_at :now_ms. A passkey's approval (pk, #25)
+// checks its signer against the lookup for pk's box, and then moves the passkey's counter and last_used_at in one
+// guarded UPDATE. Every row of rowsFor commits, or none does: approval_stale (a row in any other state included), or
+// refused for a signer no longer live or a counter that didn't rise. Only a returned row authorizes execution. The
+// reply comes at commit; the runner then claims the row (executeLater).
+func (s *server) approve(id, h, signer, sig string, pk *pkUse) reply {
 	now := s.clock().UnixMilli()
 	s.expireAt(now) // an ask or approval past its window ends expired here too, not only on the timer (§5.4 Expiry)
 	tx, err := s.db.Begin()
@@ -190,7 +241,11 @@ func (s *server) approve(id, h, signer, sig string) reply {
 			return stale("the ask expired")
 		}
 	}
-	live, err := signerLive(tx, signer)
+	box := ""
+	if pk != nil {
+		box = pk.box
+	}
+	live, err := signerLive(tx, signer, box)
 	if err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
@@ -217,6 +272,20 @@ func (s *server) approve(id, h, signer, sig string) reply {
 			return stale("the ask is not pending at that H")
 		case err != nil:
 			return reply{"ok": false, "error": err.Error()} // a failed UPDATE (a full disk) approves nothing
+		}
+	}
+	if pk != nil {
+		// a count must rise, unless it and the stored one are both 0, as synced passkeys keep them (WebAuthn §7.2
+		// step 22); anything else may be a cloned authenticator
+		res, err := tx.Exec(`UPDATE passkeys SET sign_count=:n, last_used_at=:now_ms WHERE reg_id=:reg AND state='confirmed' AND revoked_at IS NULL
+			AND (sign_count < :n OR sign_count = 0 AND :n = 0)`, sql.Named("n", pk.signCount), sql.Named("now_ms", now), sql.Named("reg", pk.reg))
+		if err != nil {
+			return reply{"ok": false, "error": err.Error()}
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			tx.Rollback()
+			s.counterAlert(id, pk)
+			return fail("refused")
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -249,6 +318,7 @@ func (s *server) claimHold(id string) {
 // already) stays as it is. It returns the claimed row and its P, or the reply.
 func (s *server) claim(id string) (pendingRow, pendingP, reply) {
 	now := s.clock().UnixMilli()
+	box := s.signerBox(id)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return pendingRow{}, pendingP{}, reply{"ok": false, "id": id, "error": err.Error()}
@@ -268,7 +338,7 @@ func (s *server) claim(id string) (pendingRow, pendingP, reply) {
 	if perr == nil && !boundIsP(p.op, row.Bound) {
 		perr = errors.New("pending.bound is not P's bound inputs")
 	}
-	live, err := signerLive(tx, row.Signer)
+	live, err := signerLive(tx, row.Signer, box)
 	if err != nil {
 		return row, p, reply{"ok": false, "id": id, "state": row.State, "error": err.Error()}
 	}

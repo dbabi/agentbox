@@ -176,9 +176,9 @@ func (x *approveRig) alertCounts() (counts []string, ntfy int) {
 	return counts, len(x.alerts)
 }
 
-// #353: each approve.sock reply holds fixed words only: until #25 pending.get is not_found and
-// pending.approve_webauthn refused, passkey.finish of a window rootd never opened is no_window, and anything else is
-// bad_request; a line that decodes writes no ALERT.
+// #353: each approve.sock reply holds fixed words only: pending.get of a row rootd doesn't hold is not_found,
+// pending.approve_webauthn of one refused (with an ALERT phone_ineligible, #25), passkey.finish of a window rootd never
+// opened is no_window, and anything else is bad_request; another line that decodes writes no ALERT.
 func TestApproveSockReplies(t *testing.T) {
 	x := newApproveRig(t)
 	for _, c := range []struct{ line, want string }{
@@ -198,8 +198,14 @@ func TestApproveSockReplies(t *testing.T) {
 			t.Errorf("%s: not a fixed-word reply: %s", c.line, out)
 		}
 	}
-	if counts, n := x.alertCounts(); fmt.Sprint(counts) != "[1 pending.approve]" || n != 1 {
+	if counts, n := x.alertCounts(); fmt.Sprint(counts) != "[1 pending.approve]" || n != 2 {
 		t.Errorf("ALERTs %v, ntfy %d", counts, n)
+	}
+	x.mu.Lock()
+	ineligible := slices.ContainsFunc(x.recs, func(r map[string]any) bool { return r["reason"] == "phone_ineligible" && r["id"] == approvePnd })
+	x.mu.Unlock()
+	if !ineligible {
+		t.Error("no ALERT phone_ineligible for the approval of a row rootd doesn't hold")
 	}
 	// a stopping rootd answers a fixed word too
 	if rep := stopped(sockApprove, request{}); fmt.Sprint(rep) != "map[ok:false reason:refused]" {

@@ -55,7 +55,7 @@ func covers(q rowQuerier, owner string, b map[string]any) (pol runner, why strin
 	case !url.Valid || url.String != str(b, "remoteUrl") || node.String != str(b, "ghNodeId"):
 		return pol, "no_push_policy", nil
 	}
-	live, err := signerLive(q, pol.signer)
+	live, err := signerLive(q, pol.signer, "") // push.policy.set is CLI only, so no passkey signs a policy (#25)
 	if err != nil || !live {
 		return pol, "no_push_policy", err
 	}

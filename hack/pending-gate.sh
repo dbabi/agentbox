@@ -41,8 +41,8 @@
 #          Last, as it steps the clock: with rootd stopped, one ask pending and one approved, the clock steps 16 min;
 #          rootd's start expires both before it listens, and neither runs. Then the audit chain verifies and no unit
 #          failed.
-# Not covered: passkey revoke after a held approval, PLAN-G8's other half, which comes with passkeys (#353, #25); a
-# Cedar Deny of the held push by agentboxd, whose Cedar pass comes with #348 (the re-pend's own pass is rootd's).
+# Not covered: passkey revoke after a held approval, PLAN-G8's other half, which hack/phone-gate.sh's phone stage runs
+# (#25); a Cedar Deny of the held push by agentboxd, whose Cedar pass comes with #348 (the re-pend's own pass is rootd's).
 # PASS/FAIL lines go to .vm/pending-gate.txt, command output to .vm/pending-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
