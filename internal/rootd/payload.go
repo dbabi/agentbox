@@ -278,6 +278,9 @@ func (s *server) fill(in *pInputs, now int64, more ...*pInputs) error {
 		nb := make([]byte, 16)
 		rand.Read(nb)
 		in.version, in.updatePolicy, in.head, in.nonce, in.expiresAt = s.cfg.Version, upd, head, hex.EncodeToString(nb), now+askTTL.Milliseconds()
+		if s.fixed != nil {
+			in.nonce = s.fixed("nonce")
+		}
 	}
 	return nil
 }

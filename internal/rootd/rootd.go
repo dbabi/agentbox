@@ -60,6 +60,7 @@ type Config struct {
 	QuotaHold      string        // AGENTBOX_TEST_QUOTA_HOLD: while this file exists, a qgroup repair waits before its rescan (test VMs only)
 	ClaimHold      string        // AGENTBOX_TEST_CLAIM_HOLD: while this file exists, the runner waits before each claim (test VMs only)
 	BatchHold      string        // AGENTBOX_TEST_BATCH_HOLD: while this file exists, the runner waits between a batch's members (test VMs only)
+	PadLog         string        // AGENTBOX_TEST_PAD_LOG: each padded reply's op, code and receipt-to-send ms are appended here (test VMs only)
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep (§4.1: hourly); 0: an hour
 	Budgets        string        // budgets.toml; "" is budgets.Path
 	Shares         string        // the day shares rootd writes for keys; "" is budgets.SharesPath
@@ -446,6 +447,9 @@ type server struct {
 	// now and sleep are the reply floors' clock (hold); nil: time.Now and time.Sleep
 	now   func() time.Time
 	sleep func(time.Duration)
+	// fixed is a test's own value for each pending id an ask's rows take (kind ids.Pending) and for P's nonce (kind
+	// "nonce"), so it can compare the P of two runs byte for byte (#26); nil: ids.New and crypto/rand
+	fixed func(kind string) string
 	// inflight is every pending id whose execution or reconcile runs in this process, from before the claim: a
 	// reconcile of a row in it answers "running now" (#528)
 	inflight sync.Map
