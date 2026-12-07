@@ -12,6 +12,7 @@ import (
 
 	"agentbox/internal/approval"
 	"agentbox/internal/ops"
+	"agentbox/internal/render"
 )
 
 const pendingID = "pnd_01M90Q8680Y1Y2C05BDH67YDBZ"
@@ -263,5 +264,43 @@ func TestPendingDenyCLI(t *testing.T) {
 	fakeAdmin(t, `{"ok":false,"reason":"bad_request","error":"`+pendingID+` is a batch: deny it with --strike K,... (the pages to strike) or --all"}`)
 	if out, err := stdout(t, func() error { return run([]string{"pending", "deny", "--id", pendingID}) }); err == nil || !strings.Contains(string(out), "--strike K,...") {
 		t.Errorf("a batch's deny with neither flag: %q, %v", out, err)
+	}
+}
+
+// #358: the box's pending get shows an ask.batch through render.Batch, one page per member, then its H; once final,
+// with its members' texts gone, it says it can't show it, and an open batch whose member doesn't hold is refused.
+func TestPendingGetBatch(t *testing.T) {
+	ps, plain := replyBatch()
+	line, bp := batchLine(t, "push+reply", ps, plain, nil)
+	c, _ := bp.Canonical()
+	h := approval.HashHex(c)
+	fakeAdmin(t, strings.TrimSuffix(line, "\n"))
+	out, err := stdout(t, func() error { return run([]string{"pending", "get", "--id", pendingID}) })
+	var ms []render.BatchMember
+	for k := range ps {
+		ms = append(ms, render.BatchMember{P: &ps[k], Plaintext: plain[k]})
+	}
+	d, _ := render.Batch(&bp, ms)
+	var b strings.Builder
+	render.Pager(&b, strings.NewReader(""), d, 0, 0)
+	head := pendingID + `: state "pending", reason "", next ""` + "\n"
+	if err != nil || string(out) != head+b.String()+"H \""+h+"\"\n" || !strings.Contains(string(out), "[3/3] gh.pr.comment, expires ") {
+		t.Fatalf("a pending batch: %v\n%s", err, out)
+	}
+	ps, _ = replyBatch()
+	line, _ = batchLine(t, "push+reply", ps, []map[string]string{{}, {}, {}}, func(m map[string]any) { m["state"] = "executed" })
+	fakeAdmin(t, strings.TrimSuffix(line, "\n"))
+	if out, err := stdout(t, func() error { return run([]string{"pending", "get", "--id", pendingID}) }); err != nil ||
+		!strings.Contains(string(out), "not shown: the texts it hashed are gone (render: /members/1/plaintext/body: missing)") {
+		t.Errorf("an executed batch: %v\n%s", err, out)
+	}
+	ps, plain = replyBatch()
+	line, _ = batchLine(t, "push+reply", ps, plain, func(m map[string]any) {
+		x := m["members"].([]any)[1].(map[string]any)
+		x["p"] = m["members"].([]any)[2].(map[string]any)["p"]
+	})
+	fakeAdmin(t, strings.TrimSuffix(line, "\n"))
+	if out, err := stdout(t, func() error { return run([]string{"pending", "get", "--id", pendingID}) }); err == nil || strings.Contains(string(out), "untrusted text") {
+		t.Errorf("a member that doesn't hold: %v\n%s", err, out)
 	}
 }

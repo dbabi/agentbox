@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -306,8 +307,8 @@ func TestLaptopRefusals(t *testing.T) {
 		{"another id", getLine(t, p, plain, func(m map[string]any) { m["id"] = "pnd_01M90Q8680Y1Y2C05BDH67YDC0" }), "approval_stale"},
 		{"another state", getLine(t, p, plain, func(m map[string]any) { m["state"] = "approved" }), "approval_stale"},
 		{"an expired row", getLine(t, p, plain, func(m map[string]any) { m["state"], m["reason"] = "expired", "ASK_EXPIRED" }), "approval_stale"},
-		{"a batch row", getLine(t, p, plain, func(m map[string]any) { m["members"] = []any{} }), "render_refused"},
-		{"an ask.batch's P", getLine(t, p, map[string]string{}, func(m map[string]any) { m["p"], m["h"] = string(bc), approval.HashHex(bc) }), "render_refused"},
+		{"members with a single's P", getLine(t, p, plain, func(m map[string]any) { m["members"] = []any{} }), "bad_reply"},
+		{"an ask.batch's P with no members", getLine(t, p, map[string]string{}, func(m map[string]any) { m["p"], m["h"] = string(bc), approval.HashHex(bc) }), "bad_reply"},
 		{"a P no template places", getLine(t, taskP("procedural.set", map[string]any{"body": "x"}, map[string]any{}), map[string]string{}, nil), "render_refused"},
 		{"the box's not_found", `{"ok":false,"reason":"not_found"}` + "\n", "not_found"},
 		{"a reason the registry lists no reply for", `{"ok":false,"reason":"quota_fence","error":"wait"}` + "\n", "refused"},
@@ -691,7 +692,8 @@ func FuzzPendingReply(f *testing.F) {
 	}
 	words := append(slices.Clone(ops.LaptopRefusals), "approval_stale")
 	f.Fuzz(func(t *testing.T, out []byte) {
-		p, d, rep, err := checkReply(out, pendingID)
+		ck, err := checkReply(out, pendingID)
+		rep, d := ck.rep, ck.doc
 		if err != nil {
 			var r refusal
 			if !errors.As(err, &r) || !slices.Contains(words, r.word) && (rep.OK || !slices.Contains(ops.HumanReplies, r.word)) {
@@ -699,6 +701,15 @@ func FuzzPendingReply(f *testing.F) {
 			}
 			return
 		}
+		if ck.bp != nil { // a batch: its BatchP's own bytes, a page for each member it lists, its namespace and no text of its own
+			c, cerr := ck.bp.Canonical()
+			if cerr != nil || string(c) != rep.P || approval.HashHex(c) != rep.H || len(d.Pages) != len(ck.bp.Members) || ck.ns != approval.BatchNamespace ||
+				len(rep.Plaintext) != 0 || ck.head != ck.bp.AuditHead || len(d.Prompts) == 0 {
+				t.Fatalf("passed a batch it must refuse: %q", out)
+			}
+			return
+		}
+		p := ck.p
 		c, cerr := p.Canonical()
 		if bytes.Count(out, []byte("\n")) != 1 || out[len(out)-1] != '\n' || len(out) > maxReply || rep.ID != pendingID || rep.State != "pending" ||
 			rep.RegistryDigest != ops.Digest() || approval.HashHex([]byte(rep.P)) != rep.H || cerr != nil || string(c) != rep.P || len(d.Prompts) == 0 {
@@ -749,5 +760,157 @@ func TestUndoReplySize(t *testing.T) {
 			!strings.Contains(out, `    "and 9 more lines, not shown: the diff stops at 1 MiB"`) || r.read("sig") == "" {
 			t.Errorf("%s names: a %d-byte line: %v", ch, len(line), err)
 		}
+	}
+}
+
+// batchLine is rootd's pending.get reply for a batch of ps, with the members' texts plain, as rootd builds it (#358):
+// each member's P in its place, and the BatchP over their H values.
+func batchLine(t *testing.T, shape string, ps []approval.P, plain []map[string]string, edit func(m map[string]any)) (string, approval.BatchP) {
+	t.Helper()
+	bp := approval.BatchP{Name: "ask.batch", Shape: shape, Remote: "origin", Agent: "claude", Task: ps[0].Task, Chain: ps[0].Chain, Trace: ps[0].Trace,
+		AuditHead: approval.Head{Segment: 3, Seq: 9, Hash: strings.Repeat("7", 64)}, Nonce: strings.Repeat("cd", 16), ExpiresAt: ps[0].ExpiresAt}
+	var ms []any
+	for k := range ps {
+		ps[k].Batch = &approval.Batch{ID: pendingID, Idx: int64(k), N: int64(len(ps))}
+		c, err := ps[k].Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		bp.Members = append(bp.Members, approval.Member{Idx: int64(k), Name: ps[k].Name, H: approval.HashHex(c)})
+		ms = append(ms, map[string]any{"idx": k, "id": fmt.Sprintf("pnd_01M90Q8680Y1Y2C05BDH67YDD%d", k), "h": approval.HashHex(c), "p": string(c),
+			"plaintext": plain[k], "related": false})
+	}
+	c, err := bp.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return getLine(t, ps[0], map[string]string{}, func(m map[string]any) {
+		m["p"], m["h"], m["members"] = string(c), approval.HashHex(c), ms
+		if edit != nil {
+			edit(m)
+		}
+	}), bp
+}
+
+// replyBatch is a push and two replies to PR 7 on a private remote; prBatch a push and its PR.
+func replyBatch() ([]approval.P, []map[string]string) {
+	bound := map[string]any{"remote": "origin", "remoteUrl": "https://github.com/acme/app", "visibility": "private", "ghNodeId": "R_1", "project": "app"}
+	with := func(kv ...any) map[string]any {
+		m := maps.Clone(bound)
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return m
+	}
+	push := taskP("repo.push", map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": strings.Repeat("a", 40)},
+		with("ref", "refs/heads/agent/claude/x", "oid", strings.Repeat("a", 40)))
+	reply := func(body string) approval.P {
+		return taskP("gh.pr.comment", map[string]any{"remote": "origin", "number": json.Number("7"), "body": hashed(body)},
+			with("number", json.Number("7"), "marker", pendingID, "bodySha256", strings.Repeat("6", 64)))
+	}
+	return []approval.P{push, reply("one"), reply("two")}, []map[string]string{{}, {"body": "one"}, {"body": "two"}}
+}
+
+func prBatch() ([]approval.P, []map[string]string) {
+	ps, plain := replyBatch()
+	pr, prPlain := prP()
+	pr.Bound["visibility"] = "private"
+	return []approval.P{ps[0], pr}, []map[string]string{plain[0], prPlain}
+}
+
+// #358: agentbox approve of an ask.batch checks its BatchP and every member, shows the batch through render.Batch and
+// render.Pager, asks the member count and, for push+reply, the PR number every reply binds, signs the batch's H under
+// agentbox-approve-batch-v1, and writes one heads line from the BatchP's auditHead before it sends the signature. A wrong
+// count or PR number signs nothing, and no typed value reaches the box.
+func TestLaptopBatch(t *testing.T) {
+	r := newRig(t)
+	for _, c := range []struct {
+		shape, typed string
+		make         func() ([]approval.P, []map[string]string)
+	}{{"push+reply", "3\n 7 \n", replyBatch}, {"push+pr", "2\n", prBatch}} {
+		os.Remove(filepath.Join(r.dir, ".agentbox", "heads"))
+		ps, plain := c.make()
+		line, bp := batchLine(t, c.shape, ps, plain, nil)
+		r.set("get", line)
+		out, stderr, calls, err := r.run(c.typed, laptopArgv...)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s\n%s", c.shape, err, out, stderr)
+		}
+		bc, _ := bp.Canonical()
+		h := approval.HashHex(bc)
+		if len(calls) != 3 || !strings.Contains(calls[1], "-Y sign -n agentbox-approve-batch-v1 ") || !strings.HasSuffix(out, approved(pendingID)) {
+			t.Errorf("%s: calls %q, stdout\n%s", c.shape, calls, out)
+		}
+		if i, err := sshsig.Verify(r.read("sig"), approval.BatchNamespace, []byte(h), []ssh.PublicKey{r.pub}); err != nil || i != 0 {
+			t.Errorf("%s: the signature does not verify over the batch's H: %v", c.shape, err)
+		}
+		var head struct {
+			ID, H   string
+			Segment int64
+			Seq     int64
+			Hash    string
+		}
+		if err := json.Unmarshal([]byte(r.heads()), &head); err != nil || head.ID != pendingID || head.H != h || head.Segment != 3 || head.Seq != 9 ||
+			head.Hash != strings.Repeat("7", 64) || strings.Count(r.heads(), "\n") != 1 {
+			t.Errorf("%s: heads %q", c.shape, r.heads())
+		}
+		var ms []render.BatchMember
+		for k := range ps {
+			ms = append(ms, render.BatchMember{P: &ps[k], Plaintext: plain[k]})
+		}
+		d, err := render.Batch(&bp, ms)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		render.Pager(&b, strings.NewReader(""), d, 0, 0)
+		want := b.String()
+		for _, p := range d.Prompts {
+			want += p.Label + ": "
+		}
+		if out != want+approved(pendingID) || strings.Contains(r.read("sig"), " 7 ") {
+			t.Errorf("%s: stdout\n%s\nwant\n%s", c.shape, out, want+approved(pendingID))
+		}
+	}
+	// a wrong answer to either prompt signs nothing
+	ps, plain := replyBatch()
+	line, _ := batchLine(t, "push+reply", ps, plain, nil)
+	r.set("get", line)
+	before := r.heads()
+	for _, typed := range []string{"2\n7\n", "3\n8\n", "3\n", "yes\n7\n"} {
+		if _, _, calls, err := r.run(typed, laptopArgv...); err == nil || !strings.HasPrefix(err.Error(), "typed_mismatch: ") || len(calls) != 1 || r.heads() != before {
+			t.Errorf("typed %q: %v, calls %q", typed, err, calls)
+		}
+	}
+	// each edit of a batch's reply is refused before anything is shown
+	edit := func(f func(m map[string]any)) string {
+		ps, plain := replyBatch()
+		l, _ := batchLine(t, "push+reply", ps, plain, f)
+		return l
+	}
+	member := func(m map[string]any, k int) map[string]any { return m["members"].([]any)[k].(map[string]any) }
+	for _, c := range []struct{ name, reply, word string }{
+		{"a member's p not at its h", edit(func(m map[string]any) { x := member(m, 1); x["p"] = member(m, 2)["p"] }), "hash_mismatch"},
+		{"a member at another h", edit(func(m map[string]any) { x := member(m, 1); x["h"], x["p"] = member(m, 2)["h"], member(m, 2)["p"] }), "hash_mismatch"},
+		{"a member's text changed", edit(func(m map[string]any) { member(m, 1)["plaintext"] = map[string]string{"body": "evil"} }), "hash_mismatch"},
+		{"a text on the batch row", edit(func(m map[string]any) { m["plaintext"] = map[string]string{"body": "one"} }), "hash_mismatch"},
+		{"a member gone", edit(func(m map[string]any) { m["members"] = m["members"].([]any)[:2] }), "hash_mismatch"},
+		{"members out of order", edit(func(m map[string]any) { member(m, 1)["idx"] = 2 }), "bad_reply"},
+		{"a member with no pending id", edit(func(m map[string]any) { member(m, 1)["id"] = "task_01JF0000000000000000000000" }), "bad_reply"},
+		{"a member key the reply has not", edit(func(m map[string]any) { member(m, 1)["state"] = "pending" }), "bad_reply"},
+	} {
+		r.set("get", c.reply)
+		out, _, calls, err := r.run("3\n7\n", laptopArgv...)
+		if err == nil || !strings.HasPrefix(err.Error(), c.word+": ") || len(calls) != 1 || out != "" {
+			t.Errorf("%s: %v, calls %q, stdout %q", c.name, err, calls, out)
+		}
+	}
+	// a member of another task is a batch render.Batch refuses
+	ps, plain = replyBatch()
+	ps[2].Task = "task_01JF0000000000000000000009"
+	line, _ = batchLine(t, "push+reply", ps, plain, nil)
+	r.set("get", line)
+	if _, _, calls, err := r.run("3\n7\n", laptopArgv...); err == nil || !strings.HasPrefix(err.Error(), "render_refused: ") || len(calls) != 1 {
+		t.Errorf("a member of another task: %v, calls %q", err, calls)
 	}
 }

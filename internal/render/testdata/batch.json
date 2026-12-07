@@ -1,0 +1,391 @@
+[
+ {
+  "name": "push+pr, private",
+  "batchP": "{\"agent\":\"claude\",\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"members\":[{\"h\":\"63a9334bda546c5b12c5de4d67962bdafc15d878483f43c615ef3e646494a098\",\"idx\":0,\"name\":\"repo.push\"},{\"h\":\"42d10fe2111dd3d2e7ba9f3c24772bf15a7460f3a52c83b5b33824c1cf43456b\",\"idx\":1,\"name\":\"gh.pr.create\"}],\"name\":\"ask.batch\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"remote\":\"origin\",\"shape\":\"push+pr\",\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\"}",
+  "members": [
+   {
+    "p": "{\"agent\":\"claude\",\"args\":{\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"batch\":{\"id\":\"pnd_01JF0000000000000000000002\",\"idx\":0,\"n\":2},\"bound\":{\"ghNodeId\":\"R_kgDOAbc\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.push\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+    "plaintext": null,
+    "related": false
+   },
+   {
+    "p": "{\"agent\":\"claude\",\"args\":{\"base\":\"main\",\"body\":{\"len\":32,\"sha256\":\"8b0735d811b47ea52f489efce1dd3067a310f3f7e8ae1b68a241da82bd745f91\"},\"head\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\",\"title\":{\"len\":14,\"sha256\":\"a4b3aa8b3b8160dc89747b10c4ce9fa617c8310fd038ee25682229c68d40e2b9\"}},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"batch\":{\"id\":\"pnd_01JF0000000000000000000002\",\"idx\":1,\"n\":2},\"bound\":{\"base\":\"main\",\"bodySha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"gh.pr.create\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+    "plaintext": {
+     "body": "It fixed a crash.\nSee the issue.",
+     "title": "Fix the parser"
+    },
+    "related": false
+   }
+  ],
+  "doc": {
+   "header": [
+    "ask.batch push+pr, batch pnd_01JF0000000000000000000002, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "remote origin, visibility private",
+    "[1/2] repo.push, [2/2] gh.pr.create",
+    "quotes by this trace: 8 items, 2 deny",
+    "ordered, not atomic"
+   ],
+   "fields": null,
+   "text": null,
+   "footer": null,
+   "pages": [
+    {
+     "header": [
+      "[1/2] repo.push, expires 2026-11-30T01:08:20Z",
+      "agent claude",
+      "task task_01JF0000000000000000000000",
+      "chain human:boxadmin, agent:claude",
+      "quotes by this trace: 8 items, 2 deny"
+     ],
+     "fields": [
+      "remote: origin",
+      "ref: refs/heads/agent/claude/fix",
+      "oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bound remote: origin",
+      "bound remoteUrl: https://github.com/acme/app",
+      "bound visibility: private",
+      "bound ghNodeId: R_kgDOAbc",
+      "bound project: app",
+      "bound ref: refs/heads/agent/claude/fix",
+      "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "text": [
+      "untrusted text",
+      "  none"
+     ],
+     "footer": [
+      "----------------------------------------",
+      "bound remoteUrl: https://github.com/acme/app",
+      "bound visibility: private",
+      "bound ref: refs/heads/agent/claude/fix",
+      "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "prompts": null
+    },
+    {
+     "header": [
+      "[2/2] gh.pr.create, expires 2026-11-30T01:08:20Z",
+      "agent claude",
+      "task task_01JF0000000000000000000000",
+      "chain human:boxadmin, agent:claude",
+      "quotes by this trace: 8 items, 2 deny"
+     ],
+     "fields": [
+      "remote: origin",
+      "head: refs/heads/agent/claude/fix",
+      "base: main",
+      "bound remote: origin",
+      "bound remoteUrl: https://github.com/acme/app",
+      "bound visibility: private",
+      "bound ghNodeId: R_kgDOAbc",
+      "bound project: app",
+      "bound ref: refs/heads/agent/claude/fix",
+      "bound base: main",
+      "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bound marker: pnd_01JF0000000000000000000001",
+      "bound bodySha256: 3333333333333333333333333333333333333333333333333333333333333333"
+     ],
+     "text": [
+      "untrusted text",
+      "  title (14 bytes, 14 code points)",
+      "    \"Fix the parser\"",
+      "  body (32 bytes, 32 code points)",
+      "    \"It fixed a crash.\"",
+      "    \"See the issue.\""
+     ],
+     "footer": [
+      "----------------------------------------",
+      "bound remoteUrl: https://github.com/acme/app",
+      "bound visibility: private",
+      "bound ref: refs/heads/agent/claude/fix",
+      "bound base: main",
+      "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "prompts": null
+    }
+   ],
+   "prompts": [
+    {
+     "label": "Type the number of ops in this batch",
+     "want": "2"
+    }
+   ]
+  }
+ },
+ {
+  "name": "push+pr, public",
+  "batchP": "{\"agent\":\"claude\",\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"members\":[{\"h\":\"fbe093276160c5ce81971e7a1c938b735f351bd2884660be2ee8e8166050a694\",\"idx\":0,\"name\":\"repo.push\"},{\"h\":\"ab630a990fd1eed3aba17a8e0e891d94718a44a3e8a62425624fa9cd093e6ed0\",\"idx\":1,\"name\":\"gh.pr.create\"}],\"name\":\"ask.batch\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"remote\":\"origin\",\"shape\":\"push+pr\",\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\"}",
+  "members": [
+   {
+    "p": "{\"agent\":\"claude\",\"args\":{\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"batch\":{\"id\":\"pnd_01JF0000000000000000000002\",\"idx\":0,\"n\":2},\"bound\":{\"ghNodeId\":\"R_kgDOAbc\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"public\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.push\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+    "plaintext": null,
+    "related": false
+   },
+   {
+    "p": "{\"agent\":\"claude\",\"args\":{\"base\":\"main\",\"body\":{\"len\":32,\"sha256\":\"8b0735d811b47ea52f489efce1dd3067a310f3f7e8ae1b68a241da82bd745f91\"},\"head\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\",\"title\":{\"len\":14,\"sha256\":\"a4b3aa8b3b8160dc89747b10c4ce9fa617c8310fd038ee25682229c68d40e2b9\"}},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"batch\":{\"id\":\"pnd_01JF0000000000000000000002\",\"idx\":1,\"n\":2},\"bound\":{\"base\":\"main\",\"bodySha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"public\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"gh.pr.create\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+    "plaintext": {
+     "body": "It fixed a crash.\nSee the issue.",
+     "title": "Fix the parser"
+    },
+    "related": false
+   }
+  ],
+  "doc": {
+   "header": [
+    "ask.batch push+pr, batch pnd_01JF0000000000000000000002, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "DELIVERS TO A PUBLIC REMOTE",
+    "remote origin, visibility public",
+    "[1/2] repo.push, [2/2] gh.pr.create",
+    "quotes by this trace: 8 items, 2 deny",
+    "ordered, not atomic"
+   ],
+   "fields": null,
+   "text": null,
+   "footer": null,
+   "pages": [
+    {
+     "header": [
+      "[1/2] repo.push, expires 2026-11-30T01:08:20Z",
+      "agent claude",
+      "task task_01JF0000000000000000000000",
+      "chain human:boxadmin, agent:claude",
+      "quotes by this trace: 8 items, 2 deny"
+     ],
+     "fields": [
+      "remote: origin",
+      "ref: refs/heads/agent/claude/fix",
+      "oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bound remote: origin",
+      "bound remoteUrl: https://github.com/acme/app",
+      "DELIVERS TO A PUBLIC REMOTE",
+      "bound visibility: public",
+      "bound ghNodeId: R_kgDOAbc",
+      "bound project: app",
+      "bound ref: refs/heads/agent/claude/fix",
+      "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "text": [
+      "untrusted text",
+      "  none"
+     ],
+     "footer": [
+      "----------------------------------------",
+      "bound remoteUrl: https://github.com/acme/app",
+      "DELIVERS TO A PUBLIC REMOTE",
+      "bound visibility: public",
+      "bound ref: refs/heads/agent/claude/fix",
+      "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "prompts": null
+    },
+    {
+     "header": [
+      "[2/2] gh.pr.create, expires 2026-11-30T01:08:20Z",
+      "agent claude",
+      "task task_01JF0000000000000000000000",
+      "chain human:boxadmin, agent:claude",
+      "quotes by this trace: 8 items, 2 deny"
+     ],
+     "fields": [
+      "remote: origin",
+      "head: refs/heads/agent/claude/fix",
+      "base: main",
+      "bound remote: origin",
+      "bound remoteUrl: https://github.com/acme/app",
+      "DELIVERS TO A PUBLIC REMOTE",
+      "bound visibility: public",
+      "bound ghNodeId: R_kgDOAbc",
+      "bound project: app",
+      "bound ref: refs/heads/agent/claude/fix",
+      "bound base: main",
+      "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bound marker: pnd_01JF0000000000000000000001",
+      "bound bodySha256: 3333333333333333333333333333333333333333333333333333333333333333"
+     ],
+     "text": [
+      "untrusted text",
+      "  title (14 bytes, 14 code points)",
+      "    \"Fix the parser\"",
+      "  body (32 bytes, 32 code points)",
+      "    \"It fixed a crash.\"",
+      "    \"See the issue.\""
+     ],
+     "footer": [
+      "----------------------------------------",
+      "bound remoteUrl: https://github.com/acme/app",
+      "DELIVERS TO A PUBLIC REMOTE",
+      "bound visibility: public",
+      "bound ref: refs/heads/agent/claude/fix",
+      "bound base: main",
+      "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "prompts": null
+    }
+   ],
+   "prompts": [
+    {
+     "label": "Type the number of ops in this batch",
+     "want": "2"
+    }
+   ]
+  }
+ },
+ {
+  "name": "push+reply",
+  "batchP": "{\"agent\":\"claude\",\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"members\":[{\"h\":\"62fff963d1d8e3f18ac1fa5760916573c3823cce19817127ef6849625b1ef324\",\"idx\":0,\"name\":\"repo.push\"},{\"h\":\"c7561aabc99809d5f155d0f7e4d09e01cf7617a50764344f372f880344ce7a9c\",\"idx\":1,\"name\":\"gh.pr.comment\"},{\"h\":\"12649ac02261ff88080c4e6ac531b72d8483b6078bc9ed5b5b9e1859241aceba\",\"idx\":2,\"name\":\"gh.pr.comment\"}],\"name\":\"ask.batch\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"remote\":\"origin\",\"shape\":\"push+reply\",\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\"}",
+  "members": [
+   {
+    "p": "{\"agent\":\"claude\",\"args\":{\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"batch\":{\"id\":\"pnd_01JF0000000000000000000002\",\"idx\":0,\"n\":3},\"bound\":{\"ghNodeId\":\"R_kgDOAbc\",\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"ref\":\"refs/heads/agent/claude/fix\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.push\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+    "plaintext": null,
+    "related": false
+   },
+   {
+    "p": "{\"agent\":\"claude\",\"args\":{\"body\":{\"len\":16,\"sha256\":\"e950a4335fafbe640f572675e40e11347ff2e7ea5b510acdab1c90cdd5b7d64c\"},\"number\":7,\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"batch\":{\"id\":\"pnd_01JF0000000000000000000002\",\"idx\":1,\"n\":3},\"bound\":{\"bodySha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"number\":7,\"project\":\"app\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"gh.pr.comment\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+    "plaintext": {
+     "body": "Rebased on main."
+    },
+    "related": true
+   },
+   {
+    "p": "{\"agent\":\"claude\",\"args\":{\"body\":{\"len\":14,\"sha256\":\"649b58b25e9058b5ec9db36dacf59f712bcd0521eb2de052e4a1ce367724a960\"},\"number\":7,\"remote\":\"origin\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"batch\":{\"id\":\"pnd_01JF0000000000000000000002\",\"idx\":2,\"n\":3},\"bound\":{\"bodySha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"ghNodeId\":\"R_kgDOAbc\",\"marker\":\"pnd_01JF0000000000000000000001\",\"number\":7,\"project\":\"app\",\"remote\":\"origin\",\"remoteUrl\":\"https://github.com/acme/app\",\"visibility\":\"private\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"gh.pr.comment\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+    "plaintext": {
+     "body": "And the tests."
+    },
+    "related": false
+   }
+  ],
+  "doc": {
+   "header": [
+    "ask.batch push+reply, batch pnd_01JF0000000000000000000002, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "remote origin, visibility private",
+    "[1/3] repo.push, [2/3] gh.pr.comment, [3/3] gh.pr.comment",
+    "quotes by this trace: 8 items, 2 deny",
+    "ordered, not atomic"
+   ],
+   "fields": null,
+   "text": null,
+   "footer": null,
+   "pages": [
+    {
+     "header": [
+      "[1/3] repo.push, expires 2026-11-30T01:08:20Z",
+      "agent claude",
+      "task task_01JF0000000000000000000000",
+      "chain human:boxadmin, agent:claude",
+      "quotes by this trace: 8 items, 2 deny"
+     ],
+     "fields": [
+      "remote: origin",
+      "ref: refs/heads/agent/claude/fix",
+      "oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bound remote: origin",
+      "bound remoteUrl: https://github.com/acme/app",
+      "bound visibility: private",
+      "bound ghNodeId: R_kgDOAbc",
+      "bound project: app",
+      "bound ref: refs/heads/agent/claude/fix",
+      "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "text": [
+      "untrusted text",
+      "  none"
+     ],
+     "footer": [
+      "----------------------------------------",
+      "bound remoteUrl: https://github.com/acme/app",
+      "bound visibility: private",
+      "bound ref: refs/heads/agent/claude/fix",
+      "bound oid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "prompts": null
+    },
+    {
+     "header": [
+      "[2/3] gh.pr.comment, expires 2026-11-30T01:08:20Z",
+      "agent claude",
+      "task task_01JF0000000000000000000000",
+      "chain human:boxadmin, agent:claude",
+      "quotes by this trace: 8 items, 2 deny",
+      "a related gh.pr.comment to remote origin, number 7 was denied earlier in this task"
+     ],
+     "fields": [
+      "remote: origin",
+      "number: 7",
+      "bound remote: origin",
+      "bound remoteUrl: https://github.com/acme/app",
+      "bound visibility: private",
+      "bound ghNodeId: R_kgDOAbc",
+      "bound project: app",
+      "bound number: 7",
+      "bound marker: pnd_01JF0000000000000000000001",
+      "bound bodySha256: 3333333333333333333333333333333333333333333333333333333333333333"
+     ],
+     "text": [
+      "untrusted text",
+      "  body (16 bytes, 16 code points)",
+      "    \"Rebased on main.\""
+     ],
+     "footer": [
+      "----------------------------------------",
+      "bound remoteUrl: https://github.com/acme/app",
+      "bound visibility: private",
+      "bound number: 7"
+     ],
+     "prompts": null
+    },
+    {
+     "header": [
+      "[3/3] gh.pr.comment, expires 2026-11-30T01:08:20Z",
+      "agent claude",
+      "task task_01JF0000000000000000000000",
+      "chain human:boxadmin, agent:claude",
+      "quotes by this trace: 8 items, 2 deny"
+     ],
+     "fields": [
+      "remote: origin",
+      "number: 7",
+      "bound remote: origin",
+      "bound remoteUrl: https://github.com/acme/app",
+      "bound visibility: private",
+      "bound ghNodeId: R_kgDOAbc",
+      "bound project: app",
+      "bound number: 7",
+      "bound marker: pnd_01JF0000000000000000000001",
+      "bound bodySha256: 3333333333333333333333333333333333333333333333333333333333333333"
+     ],
+     "text": [
+      "untrusted text",
+      "  body (14 bytes, 14 code points)",
+      "    \"And the tests.\""
+     ],
+     "footer": [
+      "----------------------------------------",
+      "bound remoteUrl: https://github.com/acme/app",
+      "bound visibility: private",
+      "bound number: 7"
+     ],
+     "prompts": null
+    }
+   ],
+   "prompts": [
+    {
+     "label": "Type the number of ops in this batch",
+     "want": "3"
+    },
+    {
+     "label": "Type the PR number every reply goes to",
+     "want": "7"
+    }
+   ]
+  }
+ }
+]

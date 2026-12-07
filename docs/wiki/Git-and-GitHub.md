@@ -96,6 +96,14 @@ ssh box /var/lib/agentbox/current/bin/agentbox pending list
 ssh box /var/lib/agentbox/current/bin/agentbox pending deny --id pnd_01...
 ```
 
+To deny a batch, name the pages you object to with `--strike`, from 1, or deny them all with `--all`.
+A struck page's operation is denied for good in that task. The others may be asked again.
+For example, this denies a batch's pull request on page 2, and the task may ask for the push alone:
+
+```sh
+ssh box /var/lib/agentbox/current/bin/agentbox pending deny --id pnd_01... --strike 2
+```
+
 A release also ships `agentbox` for your laptop, as a signed archive for each platform ([Release Pipeline](Release-Pipeline.md#the-laptop-cli)).
 To use it, run `./agentbox` from where you unpacked it, in place of `./bin/agentbox`.
 
@@ -106,6 +114,11 @@ Then it shows the operation: the bound facts first, then the agent's own text un
 A long operation stops after each screen: Enter shows the next one, and `q` skips the rest of the agent's text, never the facts after it.
 For some operations you type a value the operation holds: the first 8 hex digits of the commit for `repo.merge`, or the host and port for `net.allow_domain`, then the number of workspace credentials that work against that host when it is not 0.
 For the others you type `yes`.
+A batch is a push and its pull request, or a push and up to three replies to one pull request, as one ask.
+It shows a header that names its remote and says its operations run in order, then one page for each operation.
+You type the number of operations, and for replies the pull request number they all go to.
+The batch's one signature then covers every operation, and each runs only after the one before it.
+If one fails, the rest never run, and the ones before it stay done.
 Only then does `ssh-keygen -Y sign` sign H. The CLI appends a line for the signature to `~/.agentbox/heads`, then sends the signature.
 That line names the audit log's newest record from when the operation was asked.
 `agentbox audit verify --heads ~/.agentbox/heads --box DEST`, on the laptop, then checks that the box's log still holds it ([Architecture](Architecture.md#audit)).

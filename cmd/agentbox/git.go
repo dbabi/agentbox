@@ -299,9 +299,9 @@ func cmdApprover(args []string) error {
 	return fmt.Errorf("approver: unknown subcommand %q", args[0])
 }
 
-// pendingShow is pending get on the box (§5.4 CLI rendering): the row's state, then its P through internal/render, then
-// H. It refuses a reply whose p doesn't hash to its h or isn't P's RFC 8785 JSON. A final row keeps no text P hashes
-// (§5.2 Plaintext lifetime), so its P may not render; an open row's must.
+// pendingShow is pending get on the box (§5.4 CLI rendering): the row's state, then its P through internal/render, an
+// ask.batch's as its pages, then H. It refuses a reply whose p doesn't hash to its h or isn't P's RFC 8785 JSON
+// (replyOf). A final row keeps no text P hashes (§5.2 Plaintext lifetime), so its P may not render; an open row's must.
 func pendingShow(id string, w io.Writer) error {
 	line, err := adminLine(map[string]any{"op": "pending.get", "id": id}, "pending get")
 	if err != nil {
@@ -312,14 +312,19 @@ func pendingShow(id string, w io.Writer) error {
 	if err := decodeLine(line, &rep, true); err != nil {
 		return err
 	}
-	p, err := replyP(rep)
+	p, bp, ms, err := replyOf(rep)
 	if err != nil {
 		return err
 	}
 	q := strconv.QuoteToASCII
 	fmt.Fprintf(w, "%s: state %s, reason %s, next %s\n", id, q(rep.State), q(rep.Reason), q(rep.Next))
-	o, _ := ops.Lookup(p.Name)
-	d, err := render.Single(o, p, rep.Plaintext, rep.Related)
+	var d render.Doc
+	if bp != nil {
+		d, err = render.Batch(bp, ms) // an ask.batch: one page per member (#358)
+	} else {
+		o, _ := ops.Lookup(p.Name)
+		d, err = render.Single(o, p, rep.Plaintext, rep.Related)
+	}
 	if err == nil {
 		rows, cols := 0, 0
 		if f, ok := w.(*os.File); ok {

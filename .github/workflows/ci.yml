@@ -86,7 +86,7 @@ jobs:
         run: |
           go test -count=1 -v -run '^(TestLaptop[A-Za-z]+|FuzzPendingReply)$' ./cmd/agentbox/ > laptop.log 2>&1 || { cat laptop.log; exit 1; }
           cat laptop.log
-          for t in TestLaptopApprove TestLaptopRefusals TestLaptopPrompts TestLaptopArgs TestLaptopOnBox TestLaptopEscapes TestLaptopExecs TestLaptopHeads TestLaptopPasskeyConfirm TestLaptopVerifyHeads FuzzPendingReply; do
+          for t in TestLaptopApprove TestLaptopRefusals TestLaptopPrompts TestLaptopArgs TestLaptopOnBox TestLaptopEscapes TestLaptopExecs TestLaptopHeads TestLaptopPasskeyConfirm TestLaptopVerifyHeads TestLaptopBatch FuzzPendingReply; do
             grep -q -- "--- PASS: $t " laptop.log || { echo "$t did not pass" >&2; exit 1; }
           done
   # the ruleset requires a check named test; this one passes only if every unit leg, the cedar job and the darwin job
