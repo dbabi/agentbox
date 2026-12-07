@@ -152,6 +152,9 @@ func (t *tasks) hold(agent, h string) (release func(), err error) {
 // final; a row left executing keeps it until its reconcile settles the row (releaseUndo).
 func (s *server) restoreHold(id, agent string) (release func(), rep reply) {
 	h := "undo:" + id
+	if s.tasks == nil {
+		return nil, s.refusal(id, floor(ops.EffectFailed, "", "workspace.restore"), "this rootd runs no tasks, so it restores no workspace")
+	}
 	if _, busy := s.tasks.undos.LoadOrStore(agent, h); busy {
 		return nil, s.refusal(id, floor(ops.Busy, "", "workspace.restore"), "another undo of "+agent+" is running")
 	}
