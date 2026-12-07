@@ -194,16 +194,19 @@ func cmdGate(args []string) error {
 		for _, r := range fs.Args() {
 			method, params, id := mcp.Request([]byte(r))
 			c.SetDeadline(time.Now().Add(ops.OpWait(method) + 10*time.Second)) // past agentboxd's own wait, so its reply comes first
-			if _, err := c.Write([]byte(strings.TrimSpace(r) + "\n")); err != nil {
+			l := strings.TrimSpace(r)
+			n, err := c.Write([]byte(l + "\n"))
+			if err != nil && n == 0 {
 				return err
 			}
+			// a gate that stopped reading the line, after a cap, may still have answered it (#355)
 			line, err := mcp.ReadLine(br)
 			if err != nil && !errors.Is(err, mcp.ErrLong) {
 				return fmt.Errorf("no reply: %v", err)
 			}
-			// the in-task check (§5.6 Integrity), as agentbox mcp runs it: only a reply that passes is printed, as the gate
-			// encodes one, and any tool in a task can run this
-			rep := mcp.Check(method, params, id, line)
+			// the in-task check (§5.6 Integrity), as agentbox mcp runs it, of the line it sent: only a reply that passes is
+			// printed, as the gate encodes one, and any tool in a task can run this
+			rep := mcp.Check(method, params, id, ops.Sent{Over: len(l) > gate.RequestCap(method), Unfinished: n <= len(l)}, line)
 			os.Stdout.Write(append(rep.Line(), '\n'))
 			if rep.Denial != nil {
 				inTask.RecordLine(*rep.Denial, rep.Witness)

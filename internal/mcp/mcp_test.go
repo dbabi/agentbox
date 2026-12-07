@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/gate"
 	"agentbox/internal/ops"
 	"agentbox/internal/taskrun"
 )
@@ -255,7 +256,8 @@ func TestServeModern(t *testing.T) {
 	if want := []string{"ask.status", "memory.write", "ask.status", "repo.create"}; !slices.Equal(got, want) {
 		t.Errorf("the gate got %v, want %v: no unknown tool or task.* goes out", got, want)
 	}
-	checkWitness(t, wit, []string{"ask.status INVALID_ARGS gate", "- UNKNOWN_OP gate", "- UNKNOWN_OP gate", "- UNKNOWN_OP gate"})
+	// the gate's UNKNOWN_OP names no op, so memory.write's line carries the op the task sent (#355)
+	checkWitness(t, wit, []string{"ask.status INVALID_ARGS gate", "- UNKNOWN_OP gate", "memory.write UNKNOWN_OP gate", "- UNKNOWN_OP gate"})
 }
 
 // The 2025-11-25 era: initialize (any requested version gets 2025-11-25), then its own shapes; ping before it; the
@@ -277,7 +279,7 @@ func TestServeLegacy(t *testing.T) {
 	if want := []string{"ask.status", "memory.write", "ask.status"}; !slices.Equal(got, want) {
 		t.Errorf("the gate got %v, want %v", got, want)
 	}
-	checkWitness(t, wit, []string{"ask.status INVALID_ARGS gate", "- UNKNOWN_OP gate", "- UNKNOWN_OP gate"})
+	checkWitness(t, wit, []string{"ask.status INVALID_ARGS gate", "- UNKNOWN_OP gate", "memory.write UNKNOWN_OP gate"})
 }
 
 func checkWitness(t *testing.T, got, want []string) {
@@ -341,12 +343,11 @@ func TestCheck(t *testing.T) {
 		{"gh.issue.read", `{"remote":"origin","number":7}`, rpcResult(json.RawMessage(issue))},
 		{"net.allow_domain", `{"host":"example.com","port":443,"reason":"x"}`, rpcResult(map[string]any{"opId": "", "result": map[string]any{"alreadyAllowed": true}})},
 		{"memory.write", `{}`, rpcDenial("1", quar)},
-		{"repo.push", push, rpcDenial("null", capped)},
 		{"task.taint_self", `{"source":"cache:go"}`, rpcResult(map[string]any{})},
 		{"task.result", `{"exit":1}`, rpcResult(map[string]any{"stopped": "failed"})},
 	}
 	for _, c := range good {
-		r := Check(c.method, json.RawMessage(c.params), json.RawMessage("1"), []byte(c.line))
+		r := Check(c.method, json.RawMessage(c.params), json.RawMessage("1"), ops.Sent{}, []byte(c.line))
 		if r.Refused || string(r.Line()) != c.line {
 			t.Errorf("%s: an honest reply comes out as %s, want %s", c.method, r.Line(), c.line)
 		}
@@ -379,9 +380,10 @@ func TestCheck(t *testing.T) {
 		{"task.fetch's prompt", "task.fetch", `{}`, rpcResult(map[string]any{"task": "task_x", "cli": "sh", "prompt": canary})},
 		{"a stop reason no gate gives", "task.result", `{}`, rpcResult(map[string]any{"stopped": canary})},
 		{"over 1 MiB", "repo.create", `{}`, rpcResult(map[string]any{"opId": opID, "x": strings.Repeat("a", MaxLine)})},
+		{"an op-less CAP_REACHED{connections}", "repo.push", push, rpcDenial("null", capped)}, // #355
 	}
 	for _, c := range bad {
-		r := Check(c.method, json.RawMessage(c.params), json.RawMessage("1"), []byte(c.line))
+		r := Check(c.method, json.RawMessage(c.params), json.RawMessage("1"), ops.Sent{}, []byte(c.line))
 		w, err := ops.ParseWitness(r.Witness)
 		if !r.Refused || r.Denial == nil || r.Denial.Code != "BROKER_UNAVAILABLE" || r.Denial.What != "gate" || err != nil || !w.Malformed ||
 			bytes.Contains(r.Line(), []byte(canary)) {
@@ -434,6 +436,90 @@ func TestServeRelaysBadReplies(t *testing.T) {
 	}
 	if ds := taskrun.Recent(rec.Log, 10); len(ds) != len(replies) || ds[0].Code != "BROKER_UNAVAILABLE" {
 		t.Errorf("log: %+v", ds)
+	}
+}
+
+// #355: the in-task check knows the line it sent. A gate denial that names no op passes only as one of the gate's own
+// refusals before it reads an op: CAP_REACHED{body_bytes} for a line over the gate's cap for its method,
+// CAP_REACHED{read_timeout} for a line the client didn't finish writing, and UNKNOWN_OP for a method the registry
+// doesn't let an agent call or the gate doesn't build. Its witness line then carries the op the task sent. Any other is
+// BROKER_UNAVAILABLE{gate} with a malformed line. Gate.Call knows its own line: over the cap, or cut short by a gate
+// that answered and stopped reading.
+func TestOplessDenials(t *testing.T) {
+	push := `{"remote":"origin","ref":"refs/heads/agent/a/x","oid":"` + strings.Repeat("a", 40) + `"}`
+	n := int64(gate.MaxAskRequest)
+	body := ops.Deny(ops.CapReached, "body_bytes", ops.Slots{By: "gate", Limit: &n})
+	slow := ops.Deny(ops.CapReached, "read_timeout", ops.Slots{By: "gate", Limit: &n})
+	conns := ops.Deny(ops.CapReached, "connections", ops.Slots{By: "gate", Limit: &n})
+	unknown := ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"})
+	over, cut, both := ops.Sent{Over: true}, ops.Sent{Unfinished: true}, ops.Sent{Over: true, Unfinished: true}
+	for _, c := range []struct {
+		name, method, params string
+		d                    ops.Denial
+		sent                 ops.Sent
+		witness              string // the line's op, code and enforcer; "" for a refusal
+	}{
+		{"body_bytes for a line over the cap", "repo.push", push, body, over, "repo.push CAP_REACHED gate"},
+		{"body_bytes for a line within it", "repo.push", push, body, cut, ""},
+		{"read_timeout for a line not all written", "repo.push", push, slow, cut, "repo.push CAP_REACHED gate"},
+		{"read_timeout for a whole line", "repo.push", push, slow, over, ""},
+		{"UNKNOWN_OP for an op no agent may call", "agent.add", `{}`, unknown, ops.Sent{}, "agent.add UNKNOWN_OP gate"},
+		{"UNKNOWN_OP for an op the gate doesn't build", "memory.write", `{}`, unknown, ops.Sent{}, "memory.write UNKNOWN_OP gate"},
+		{"UNKNOWN_OP for a name the registry lacks", "no.such_op", `{}`, unknown, ops.Sent{}, "- UNKNOWN_OP gate"},
+		{"UNKNOWN_OP for an op the gate runs", "repo.push", push, unknown, both, ""},
+		{"CAP_REACHED{connections}", "repo.push", push, conns, both, ""},
+		{"the floor's BUSY", "repo.push", push, ops.Deny(ops.Busy, "", ops.Slots{By: "floor"}), both, ""},
+		{"the forwarder's BROKER_UNAVAILABLE", "repo.push", push, ops.Deny(ops.BrokerUnavailable, "gate", ops.Slots{By: "forwarder"}), both, ""},
+		{"body_bytes that names the op, any line", "repo.push", push, ops.Deny(ops.CapReached, "body_bytes", ops.Slots{Op: "repo.push", By: "gate", Limit: &n}),
+			ops.Sent{}, "repo.push CAP_REACHED gate"},
+	} {
+		for _, id := range []string{"1", "null"} {
+			r := Check(c.method, json.RawMessage(c.params), json.RawMessage("1"), c.sent, []byte(rpcDenial(id, c.d)))
+			w, err := ops.ParseWitness(r.Witness)
+			switch {
+			case err != nil:
+				t.Errorf("%s: witness %q: %v", c.name, r.Witness, err)
+			case c.witness == "" && (!r.Refused || r.Denial.Code != "BROKER_UNAVAILABLE" || !w.Malformed):
+				t.Errorf("%s: passed as %s, witness %q", c.name, r.Line(), r.Witness)
+			case c.witness != "" && (r.Refused || r.Denial.ID != c.d.ID || w.Malformed || r.Witness != c.d.ID+" "+c.witness):
+				t.Errorf("%s: %s, witness %q, want %s %s", c.name, r.Line(), r.Witness, c.d.ID, c.witness)
+			}
+		}
+	}
+	// Gate.Call: a line over the cap, and one within it, each answered with an op-less body_bytes
+	g := NewGate(newGate(t, func(string, json.RawMessage) string { return rpcDenial("null", body) }).sock)
+	big := json.RawMessage(`{"name":"` + strings.Repeat("a", gate.MaxRequest) + `"}`)
+	if r := g.Call(context.Background(), "repo.create", big); r.Refused || r.Witness != body.ID+" repo.create CAP_REACHED gate" {
+		t.Errorf("a line over the cap: %s, witness %q", r.Line(), r.Witness)
+	}
+	if r := g.Call(context.Background(), "repo.push", json.RawMessage(push)); !r.Refused || !strings.HasSuffix(r.Witness, " repo.push BROKER_UNAVAILABLE forwarder malformed") {
+		t.Errorf("a 1 KiB line: %s, witness %q", r.Line(), r.Witness)
+	}
+	// a gate that reads 1 KiB of the line, answers read_timeout and hangs up: the client is cut short. A line it read
+	// whole gets the same answer refused.
+	sock := filepath.Join(shortDir(t), "gate.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			bufio.NewReaderSize(c, 1<<10).ReadSlice('\n') // the line, or its first KiB
+			io.WriteString(c, rpcDenial("null", slow)+"\n")
+			c.Close()
+		}
+	}()
+	batch := json.RawMessage(`{"shape":"push+pr","ops":[],"x":"` + strings.Repeat("a", 400<<10) + `"}`) // within ask.batch's cap
+	if r := NewGate(sock).Call(context.Background(), "ask.batch", batch); r.Refused || r.Witness != slow.ID+" ask.batch CAP_REACHED gate" {
+		t.Errorf("a line cut short: %s, witness %q", r.Line(), r.Witness)
+	}
+	if r := NewGate(sock).Call(context.Background(), "repo.push", json.RawMessage(push)); !r.Refused {
+		t.Errorf("a whole line: %s", r.Line())
 	}
 }
 

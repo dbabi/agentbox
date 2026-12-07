@@ -12,19 +12,51 @@ import (
 	"agentbox/internal/ids"
 )
 
+// Sent is what the in-task check knows of the request line its client wrote (§5.6 Integrity, #355): whether the line
+// was longer than the gate's cap for its method (gate.RequestCap), and whether the client stopped before it wrote all
+// of it. A check that sees no line, as rootd's and the gate's of a denial they relay, passes the zero Sent: a whole line
+// within the cap.
+type Sent struct {
+	Over, Unfinished bool
+}
+
 // CheckDenial is the in-task check of a gate denial (§5.6 Integrity), run by the in-task agentbox binary before any
-// tool or model sees the reply. req is the request it sent. ok=false means the reply failed: the caller shows the
-// returned BROKER_UNAVAILABLE{gate} instead and writes the returned witness line.
-func CheckDenial(op string, args []byte, reply []byte) (d Denial, witness string, ok bool) {
+// tool or model sees the reply. op and args are the request it sent, and sent its line. ok=false means the reply
+// failed: the caller shows the returned BROKER_UNAVAILABLE{gate} instead and writes the returned witness line. The
+// witness line of a denial that names no op carries op, the op the task sent, when it is a registry op (#355).
+func CheckDenial(op string, args []byte, sent Sent, reply []byte) (d Denial, witness string, ok bool) {
 	d, err := ParseDenial(reply)
 	if err == nil {
-		err = matchRequest(d, op, args)
+		err = matchRequest(d, op, args, sent)
 	}
 	if err != nil {
 		bad := Deny(BrokerUnavailable, "gate", Slots{Op: op, By: "forwarder"})
 		return bad, WitnessMalformed(bad), false
 	}
-	return d, WitnessLine(d), true
+	w := d
+	if _, reg := opDef(op); w.Op == "" && reg {
+		w.Op = op
+	}
+	return d, WitnessLine(w), true
+}
+
+// oplessOK reports whether d, a denial that names no op, may answer op: only the gate's refusals that come before it
+// reads an op an agent may call (gate.go call, conn_linux.go lines): CAP_REACHED{body_bytes} for a line over its cap,
+// CAP_REACHED{read_timeout} for one the client didn't finish writing, and UNKNOWN_OP for a method the registry doesn't
+// let an agent call or the gate doesn't build (only rootd's ops are built in this release). Any other op-less denial
+// would answer a request with no op for the witness check to read (#355).
+func oplessOK(d Denial, op string, sent Sent) bool {
+	if d.By != "gate" {
+		return false
+	}
+	switch d.Code {
+	case CapReached.name:
+		return d.What == "body_bytes" && sent.Over || d.What == "read_timeout" && sent.Unfinished
+	case UnknownOp.name:
+		o, ok := opDef(op)
+		return !ok || !o.AgentCallable() || !o.Rootd
+	}
+	return false
 }
 
 // CheckAskReply is the in-task check of a successful ask.quote or ask.status reply to the request args it sent. An
@@ -148,10 +180,14 @@ func checkResult(op string, b []byte) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// matchRequest: the denial names the op it was for, and its subject only fields of that request.
-func matchRequest(d Denial, op string, args []byte) error {
+// matchRequest: the denial names the op it was for, or names none only as oplessOK lets it, and its subject only
+// fields of that request.
+func matchRequest(d Denial, op string, args []byte, sent Sent) error {
 	if d.Op != "" && d.Op != op {
 		return fmt.Errorf("denial for %s answers %s", d.Op, op)
+	}
+	if d.Op == "" && !oplessOK(d, op, sent) {
+		return fmt.Errorf("an op-less %s by %s answers %s", d.Code, d.By, op)
 	}
 	if d.Code == "ASK_DENIED" && d.Pending == "" {
 		return fmt.Errorf("ASK_DENIED without the denied row's id")

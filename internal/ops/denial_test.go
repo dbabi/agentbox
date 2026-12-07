@@ -372,7 +372,7 @@ func TestArgsDenial(t *testing.T) {
 		if bytes.Contains(d.JSON(), []byte("SECRETVALUE")) && c.ptr != "/SECRETVALUE" {
 			t.Fatalf("a value leaked: %s", d.JSON())
 		}
-		if _, _, ok := CheckDenial(c.op, []byte(c.args), d.JSON()); !ok {
+		if _, _, ok := CheckDenial(c.op, []byte(c.args), Sent{}, d.JSON()); !ok {
 			t.Fatalf("%s %s: the in-task check refuses %s", c.op, c.args, d.JSON())
 		}
 		checkMCP(t, d, true)
@@ -477,7 +477,7 @@ func TestCheckDenial(t *testing.T) {
 	json.Unmarshal(req, &m)
 	honest := Deny(NeedsSignature, "", Slots{Op: "repo.push", Subject: SubjectFrom("repo.push", m), Pending: ids.New(ids.Pending), Reason: "tainted",
 		Taint: &Taint{true, true}, ExpiresAt: i64(1_800_000_000_000)})
-	d, w, ok := CheckDenial("repo.push", req, honest.JSON())
+	d, w, ok := CheckDenial("repo.push", req, Sent{}, honest.JSON())
 	if !ok || !bytes.Equal(d.JSON(), honest.JSON()) || w != honest.ID+" repo.push NEEDS_SIGNATURE floor" {
 		t.Fatalf("honest reply: %v %s %s", ok, d.JSON(), w)
 	}
@@ -502,9 +502,10 @@ func TestCheckDenial(t *testing.T) {
 		"over 1 KiB":          edit(func(d *Denial) { d.Remedy = append(d.Remedy, Remedy{Kind: RemNone, Admin: strings.Repeat("x", 1024)}) }),
 		"dn id on an ask":     edit(func(d *Denial) { d.ID = ids.New(ids.Denial) }),
 		"rule from not cedar": edit(func(d *Denial) { d.Rule = "cedar.custom" }),
-		"free-text expect":    injected.JSON(), // #221
+		"free-text expect":    injected.JSON(),                           // #221
+		"no op, by the floor": Deny(Busy, "", Slots{By: "floor"}).JSON(), // #355: only the gate's own refusals name no op
 	} {
-		d, w, ok := CheckDenial("repo.push", req, reply)
+		d, w, ok := CheckDenial("repo.push", req, Sent{}, reply)
 		if ok || d.Code != "BROKER_UNAVAILABLE" || d.What != "gate" || bytes.Contains(d.JSON(), []byte("CANARY")) || !strings.HasSuffix(w, " malformed") {
 			t.Errorf("%s: ok=%v %s %q", name, ok, d.JSON(), w)
 		}

@@ -300,7 +300,7 @@ func denialOf(t *testing.T, name string, args map[string]any, rep reply) ops.Den
 		t.Fatalf("%s: no denial: %v", name, rep)
 	}
 	b, _ := json.Marshal(args)
-	if _, _, ok := ops.CheckDenial(name, b, d.JSON()); !ok {
+	if _, _, ok := ops.CheckDenial(name, b, ops.Sent{}, d.JSON()); !ok {
 		t.Fatalf("%s: the denial fails the in-task check: %s", name, d.JSON())
 	}
 	return d

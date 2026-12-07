@@ -88,15 +88,15 @@ func call(t *testing.T, s *Server, tk *task, line string) rpcRep {
 	return r
 }
 
-// inTask is the §5.6 in-task check of a gate denial for the request line that got it, read as the gate reads it; the
-// error message must be the denial's code.
+// inTask is the §5.6 in-task check of a gate denial for the request line that got it, read as the gate reads it and
+// known as the in-task client knows its own line (#355); the error message must be the denial's code.
 func inTask(line []byte, msg string, data []byte) bool {
 	var r rpcReq
 	json.NewDecoder(bytes.NewReader(line)).Decode(&r)
 	if r.Params == nil {
 		r.Params = json.RawMessage("{}")
 	}
-	d, _, ok := ops.CheckDenial(r.Method, r.Params, data)
+	d, _, ok := ops.CheckDenial(r.Method, r.Params, ops.Sent{Over: len(line) > RequestCap(r.Method)}, data)
 	return ok && d.Code == msg
 }
 

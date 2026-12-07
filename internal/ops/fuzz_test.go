@@ -91,7 +91,7 @@ func FuzzCheckDenial(f *testing.F) {
 	}
 	req := []byte(`{"remote":"origin","ref":"refs/heads/agent/a/x","oid":"` + strings.Repeat("a", 40) + `"}`)
 	f.Fuzz(func(t *testing.T, reply []byte) {
-		d, w, ok := CheckDenial("repo.push", req, reply)
+		d, w, ok := CheckDenial("repo.push", req, Sent{}, reply)
 		b := d.JSON()
 		if len(b) > MaxDenial || !printable(b) {
 			t.Fatalf("shape %q", b)
@@ -187,7 +187,7 @@ func FuzzBatchArgs(f *testing.F) {
 			case "":
 			case "batch_shape", "batch_text_cap":
 				d := Deny(AdmissionRejected, what, Slots{Op: op, By: "floor"})
-				if dd, _, ok := CheckDenial(op, b, d.JSON()); !ok || dd.What != what {
+				if dd, _, ok := CheckDenial(op, b, Sent{}, d.JSON()); !ok || dd.What != what {
 					t.Fatalf("%q: the in-task check refuses %s", b, d.JSON())
 				}
 			default:
@@ -198,21 +198,31 @@ func FuzzBatchArgs(f *testing.F) {
 }
 
 // checkArgsDenial: the gate's denial for a refused request is an INVALID_ARGS within the limits, and the in-task check
-// accepts it for that request.
+// accepts it for that request if an agent may call op. The gate answers any other op UNKNOWN_OP before its schema,
+// and its INVALID_ARGS names no op, which the in-task check refuses (#355).
 func checkArgsDenial(t *testing.T, op string, args []byte, e *ArgError) {
 	t.Helper()
 	d := e.Denial(op, "gate")
 	if j := d.JSON(); len(j) > MaxDenial || !printable(j) || d.Code != "INVALID_ARGS" {
 		t.Fatalf("%s: %s", op, j)
 	}
-	if _, _, ok := CheckDenial(op, args, d.JSON()); !ok {
-		t.Fatalf("%s %q: the in-task check refuses %s", op, args, d.JSON())
+	_, _, ok := CheckDenial(op, args, Sent{}, d.JSON())
+	if o, _ := Lookup(op); ok != o.AgentCallable() {
+		t.Fatalf("%s %q: the in-task check takes %s for an op an agent may call only", op, args, d.JSON())
 	}
 }
 
 func FuzzWitness(f *testing.F) {
 	f.Add(WitnessLine(Deny(Busy, "", Slots{Op: "app.restart"})))
 	f.Add("END " + strings.Repeat("0", 64))
+	// #355: the lines the witness check reads: an op-less gate refusal's, which carries the op the task sent; an ask's,
+	// under its pending id; and a malformed reply's
+	d := Deny(UnknownOp, "", Slots{By: "gate"})
+	f.Add(d.ID + " agent.add UNKNOWN_OP gate")
+	f.Add(d.ID + " repo.push CAP_REACHED gate")
+	f.Add(ids.New(ids.Pending) + " ask.batch NEEDS_SIGNATURE floor")
+	f.Add(WitnessMalformed(Deny(BrokerUnavailable, "gate", Slots{Op: "repo.push", By: "forwarder"})))
+	f.Add(d.ID + " - DENIED_POLICY cedar malformed")
 	for _, s := range hostile {
 		f.Add(s)
 	}

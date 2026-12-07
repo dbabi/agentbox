@@ -104,7 +104,7 @@ func outcomeOf(name string, args json.RawMessage, m map[string]json.RawMessage) 
 		if args == nil {
 			args = json.RawMessage("{}")
 		}
-		d, _, valid := ops.CheckDenial(name, args, den)
+		d, _, valid := ops.CheckDenial(name, args, ops.Sent{}, den)
 		return cedarOutcome{v: verdictDeny, d: d}, !null && cause == "" && valid && d.By == "cedar" && slices.Contains(cedarCodes, d.Code)
 	}
 	return c, false
