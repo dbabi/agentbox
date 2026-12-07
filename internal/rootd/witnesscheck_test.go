@@ -329,6 +329,14 @@ func TestWitnessAlert(t *testing.T) {
 	}
 }
 
+// live registers a live task of claude's, as task.start does, with no launch or witness: its stop drains nothing.
+func live(t *testing.T, r *rig) string {
+	t.Helper()
+	id := ids.New(ids.Task)
+	register(t, r.db, id, "claude", "human:boxadmin", "agent:claude")
+	return id
+}
+
 // #355: agentboxd's task.stop carries result{sha256, len} and reported. rootd checks each: a bad result is dropped with
 // its list, a reported entry that fails ops.CheckReported is dropped, at most 20 are kept, and the task's first result
 // stays; the stop goes on whatever it finds. rootd-admin.sock's task.stop keeps neither.
@@ -357,7 +365,7 @@ func TestTaskStopReport(t *testing.T) {
 		r.db.QueryRow(`SELECT result_sha256, result_len, reported FROM task_registry WHERE task=?`, id).Scan(&sha, &n, &rep)
 		return sha.String, n.Int64, rep.String, sha.Valid
 	}
-	id, _ := witnessTask(t, r)
+	id := live(t, r)
 	stop := request{Op: "task.stop", Task: id, Reason: "completed", Result: json.RawMessage(`{"sha256":"` + sha + `","len":123}`), Reported: enc(entries)}
 	if rep := s.handle(sockGate, peer{}, stop); rep["ok"] != true {
 		t.Fatal(rep)
@@ -379,7 +387,7 @@ func TestTaskStopReport(t *testing.T) {
 	// each bad result is dropped with its list, and the stop goes on
 	for _, bad := range []string{`{"sha256":"` + sha + `","len":-1}`, `{"sha256":"` + strings.ToUpper(sha) + `","len":1}`, `{"sha256":"` + sha + `"}x`,
 		`{"sha256":"` + sha + `","len":1,"note":"x"}`, `{"sha256":"` + sha + `","len":70000}`, `"x"`, `[1]`} {
-		id, _ := witnessTask(t, r)
+		id := live(t, r)
 		if rep := s.handle(sockGate, peer{}, request{Op: "task.stop", Task: id, Reason: "completed", Result: json.RawMessage(bad), Reported: enc(entries[:1])}); rep["ok"] != true ||
 			rep["stopped"] != true {
 			t.Fatalf("%s: %v", bad, rep)
@@ -389,13 +397,13 @@ func TestTaskStopReport(t *testing.T) {
 		}
 	}
 	// a reported field that is no list keeps the result and none of it
-	id, _ = witnessTask(t, r)
+	id = live(t, r)
 	s.handle(sockGate, peer{}, request{Op: "task.stop", Task: id, Reason: "completed", Result: json.RawMessage(`{"sha256":"` + sha + `","len":5}`), Reported: json.RawMessage(`{"x":1}`)})
 	if gotSha, _, gotRep, _ := stored(id); gotSha != sha || gotRep != "[]" {
 		t.Fatalf("a reported object: %q %q", gotSha, gotRep)
 	}
 	// rootd-admin.sock's task.stop: neither
-	id, _ = witnessTask(t, r)
+	id = live(t, r)
 	if rep := s.handle(sockAdmin, peer{}, request{Op: "task.stop", Task: id, Result: stop.Result, Reported: enc(entries)}); rep["ok"] != true {
 		t.Fatal(rep)
 	}
