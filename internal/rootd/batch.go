@@ -170,7 +170,7 @@ func (s *server) admit(row taskRow, args map[string]any, cedar cedarOutcome, mem
 			return adm, asMember(i, deny(floor(ops.FloorNever, "never_available", bm.o.Name), "floor.not_built")) // no P in this release
 		}
 		var rep reply
-		bm.id = ids.New(ids.Pending) // the member's own row: a gh.* body's op marker names it
+		bm.id = s.pendingID() // the member's own row: a gh.* body's op marker names it
 		if bm.b, rep = m.ex.Bind(s, &bindCtx{row: row, res: c.res, id: bm.id}, m.args); rep != nil {
 			return adm, asMember(i, rep)
 		}
@@ -248,7 +248,7 @@ func (s *server) batchAsk(row taskRow, adm admission, tainted bool, epochs map[s
 		return denyBecause(floor(ops.Busy, "", name), "floor.budgets", "budgets.toml does not parse: "+trunc(err.Error(), 900))
 	}
 	now := s.clock().UnixMilli()
-	b := batchRows{id: ids.New(ids.Pending), kind: "ask", shape: adm.shape, remote: adm.remote, row: row}
+	b := batchRows{id: s.pendingID(), kind: "ask", shape: adm.shape, remote: adm.remote, row: row}
 	for _, m := range adm.ms {
 		b.ins = append(b.ins, pInputs{op: m.o, args: m.b.args, bound: m.b.bound, agent: row.agent, task: row.task, trace: row.trace,
 			chain: row.chain, epochs: epochs, policy: policy})

@@ -1,0 +1,102 @@
+# C-G5 (#26): the floor's outcome for every op an agent may call, clean and tainted, with Cedar's Run: run, or
+# the ask's fine reason (humans only) and the NEEDS_SIGNATURE it answers with. go test ./internal/rootd -run '^TestFloorGolden$' -update
+# rewrites it.
+app.deploy clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+app.deploy tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+app.logs clean: run; no executor in this release: FLOOR_NEVER{never_available}
+app.logs tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+app.remove clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+app.remove tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+app.restart clean: run; no executor in this release: FLOOR_NEVER{never_available}
+app.restart tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+app.rollback clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+app.rollback tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+app.start clean: run; no executor in this release: FLOOR_NEVER{never_available}
+app.start tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+app.status clean: run; no executor in this release: FLOOR_NEVER{never_available}
+app.status tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+app.stop clean: run; no executor in this release: FLOOR_NEVER{never_available}
+app.stop tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+ask.batch clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+ask.batch tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
+ask.quote clean: run
+ask.quote tainted: run
+ask.status clean: run
+ask.status tainted: run
+bus.agents.list clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.agents.list tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.inbox.ack clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.inbox.ack tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.inbox.read clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.inbox.read tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.lease.acquire clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.lease.acquire tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.lease.heartbeat clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.lease.heartbeat tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.lease.release clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.lease.release tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.message.send clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.message.send tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.task.cancel clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.task.cancel tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.task.claim clean: run; no executor in this release: FLOOR_NEVER{never_available}
+bus.task.claim tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+bus.task.get clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.task.get tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.task.send clean: run; no executor in this release: FLOOR_NEVER{never_available}
+bus.task.send tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+bus.task.update clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.task.update tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+disk.usage clean: run; no executor in this release: FLOOR_NEVER{never_available}
+disk.usage tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+file.write clean: run; an executor only on a test box (AGENTBOX_TEST_GATE_EFFECT), else FLOOR_NEVER{never_available}
+file.write tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}; an executor only on a test box (AGENTBOX_TEST_GATE_EFFECT), else FLOOR_NEVER{never_available}
+gh.issue.comment clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+gh.issue.comment tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
+gh.issue.read clean: run
+gh.issue.read tainted: run
+gh.pr.comment clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+gh.pr.comment tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
+gh.pr.create clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+gh.pr.create tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
+gh.pr.read clean: run
+gh.pr.read tainted: run
+memory.forget clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+memory.forget tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}; agentboxd runs it, not built in this release: UNKNOWN_OP
+memory.read clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+memory.read tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+memory.write clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+memory.write tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}; agentboxd runs it, not built in this release: UNKNOWN_OP
+net.allow_domain clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+net.allow_domain tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
+os.generations clean: run; no executor in this release: FLOOR_NEVER{never_available}
+os.generations tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+os.pkg.install clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.pkg.install tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.pkg.remove clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.pkg.remove tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.rollback clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.rollback tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.unit.disable clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.unit.disable tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.unit.enable clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.unit.enable tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+pkg.search clean: run; no executor in this release: FLOOR_NEVER{never_available}
+pkg.search tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+repo.create clean: run
+repo.create tainted: run
+repo.merge clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+repo.merge tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
+repo.push clean, a push policy covers it: run
+repo.push clean, no push policy: ask (no_push_policy): NEEDS_SIGNATURE {reason signed, channel cli}
+repo.push clean, the remote is not private: ask (remote_not_private): NEEDS_SIGNATURE {reason signed, channel cli}
+repo.push clean, it brings in a tainted push's commits: ask (tainted_commits): NEEDS_SIGNATURE {reason signed, channel cli}
+repo.push tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
+system.info clean: run; no executor in this release: FLOOR_NEVER{never_available}
+system.info tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+workbench.add_package clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+workbench.add_package tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+workspace.restore clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli_or_phone}; no executor in this release: FLOOR_NEVER{never_available}
+workspace.restore tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}; no executor in this release: FLOOR_NEVER{never_available}
+workspace.snapshot clean: run; no executor in this release: FLOOR_NEVER{never_available}
+workspace.snapshot tainted: run; no executor in this release: FLOOR_NEVER{never_available}

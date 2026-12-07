@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -158,6 +159,60 @@ func TestFloorOutcome(t *testing.T) {
 	if n != len(want) {
 		t.Errorf("the table names %d ops, the registry has %d agent ops", len(want), n)
 	}
+}
+
+// #26 C-G5: testdata/c-g5-floor.golden pins the floor's outcome for every op an agent may call, clean and tainted, with
+// Cedar's Run: run, or the NEEDS_SIGNATURE an ask answers with, its code, reason and channel, after the finer reason
+// only humans see; repo.push for each standing push policy case. An op this release doesn't run says what a task gets
+// instead: rootd's FLOOR_NEVER{never_available}, or the gate's UNKNOWN_OP for an op only agentboxd runs. A tainted
+// repo.push is {tainted, cli}, a tainted file.write {tainted, cli_or_phone} and a clean gh.pr.create {signed, cli}.
+func TestFloorGolden(t *testing.T) {
+	exp := int64(1_800_000_900_000)
+	outcome := func(o ops.Op, tainted bool, push string) string {
+		v, why, d := floorOutcome(o, taskRow{}, tainted, binding{}, cedarOutcome{v: verdictRun}, push)
+		switch v {
+		case verdictRun:
+			return "run"
+		case verdictAsk:
+			n, _ := needsSig(o.Name, ids.New(ids.Pending), tainted, exp, true, 2)["denial"].(ops.Denial)
+			return fmt.Sprintf("ask (%s): %s {reason %s, channel %s}", why, n.Code, n.Reason, n.Channel)
+		}
+		return "deny " + d.Code
+	}
+	var lines []string
+	for _, o := range slices.SortedFunc(slices.Values(ops.Registry), func(a, b ops.Op) int { return strings.Compare(a.Name, b.Name) }) {
+		if !o.AgentCallable() || o.Group == "" {
+			continue
+		}
+		note := ""
+		switch {
+		case !o.Rootd:
+			note = "; agentboxd runs it, not built in this release: UNKNOWN_OP"
+		case o.Name == "file.write":
+			note = "; an executor only on a test box (AGENTBOX_TEST_GATE_EFFECT), else FLOOR_NEVER{never_available}"
+		case executors[o.Name] == nil && !(o.TaintsOutput && strings.HasPrefix(o.Name, "gh.")) && o.Name != "ask.quote" && o.Name != "ask.status":
+			note = "; no executor in this release: FLOOR_NEVER{never_available}"
+		}
+		if o.Sig == ops.SigPolicy {
+			for _, c := range []struct{ push, what string }{{pushCovered, "a push policy covers it"}, {"", "no push policy"},
+				{"remote_not_private", "the remote is not private"}, {"tainted_commits", "it brings in a tainted push's commits"}} {
+				lines = append(lines, fmt.Sprintf("%s clean, %s: %s%s", o.Name, c.what, outcome(o, false, c.push), note))
+			}
+		} else {
+			lines = append(lines, fmt.Sprintf("%s clean: %s%s", o.Name, outcome(o, false, ""), note))
+		}
+		lines = append(lines, fmt.Sprintf("%s tainted: %s%s", o.Name, outcome(o, true, ""), note))
+	}
+	for _, want := range []string{"repo.push tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}",
+		"file.write tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}",
+		"gh.pr.create clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}"} {
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, want) }) {
+			t.Errorf("no line %q", want)
+		}
+	}
+	golden(t, "testdata/c-g5-floor.golden", "# C-G5 (#26): the floor's outcome for every op an agent may call, clean and tainted, with Cedar's Run: run, or\n"+
+		"# the ask's fine reason (humans only) and the NEEDS_SIGNATURE it answers with. go test ./internal/rootd -run '^TestFloorGolden$' -update\n"+
+		"# rewrites it.\n"+strings.Join(lines, "\n")+"\n")
 }
 
 // #23: the floor's order (§5.2). Each request fails two checks and gets the earlier one's code: the quota fence before
@@ -422,15 +477,17 @@ func TestExecutorTemplates(t *testing.T) {
 
 // #23: the one reply-floor helper, on a fake clock: NOT_FOUND_OR_NOT_OWNED leaves at receipt + 200 ms, NEEDS_SIGNATURE
 // and every ask.quote and ask.batch reply at receipt + 2 s, anything else at once. A reply more than 5 ms past its
-// floor adds one best-effort PAD_OVERRUN{op, code, ms}; one within 5 ms adds none.
+// floor adds one best-effort PAD_OVERRUN{op, code, ms}; one within 5 ms adds none. #26: AGENTBOX_TEST_PAD_LOG gets one
+// line for each padded reply, late ones too, with its op, code and receipt-to-send ms, and none for another reply.
 func TestReplyFloors(t *testing.T) {
 	t0 := time.UnixMilli(1_800_000_000_000)
 	now := t0
 	recs := make(chan map[string]any, 10) // PAD_OVERRUN goes on its own goroutine
+	pad := filepath.Join(t.TempDir(), "pad.log")
 	s := &server{now: func() time.Time { return now }, sleep: func(d time.Duration) { now = now.Add(d) }, audit: func(r map[string]any) error {
 		recs <- r
 		return nil
-	}}
+	}, cfg: Config{PadLog: pad}}
 	pnd := ids.New(ids.Pending)
 	exp, f := int64(1), false
 	sig := reply{"ok": false, "denial": ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: "repo.push", By: "floor", Reason: "signed", Pending: pnd, ExpiresAt: &exp, Notified: &f})}
@@ -478,6 +535,12 @@ func TestReplyFloors(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if len(recs) != 0 {
 		t.Errorf("a reply on time made a PAD_OVERRUN: %v", <-recs)
+	}
+	want := "repo.push NOT_FOUND_OR_NOT_OWNED 200.000\nrepo.push NEEDS_SIGNATURE 2000.000\nask.quote FLOOR_NEVER 2000.000\n" +
+		"ask.batch FLOOR_NEVER 2000.000\nrepo.push NOT_FOUND_OR_NOT_OWNED 205.000\nrepo.push NOT_FOUND_OR_NOT_OWNED 207.000\n" +
+		"repo.push NEEDS_SIGNATURE 3000.000\n"
+	if b, err := os.ReadFile(pad); string(b) != want {
+		t.Errorf("the pad log %q (%v), want %q", b, err, want)
 	}
 }
 
