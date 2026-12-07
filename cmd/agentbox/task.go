@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"agentbox/internal/gate"
-	"agentbox/internal/ids"
 	"agentbox/internal/rootd"
 	"agentbox/internal/secrets"
 	"agentbox/internal/task"
@@ -67,25 +66,11 @@ func cmdTask(args []string) error {
 			return err
 		}
 		req["task"] = *id
-		return taskUndo(req)
+		return pendingCall(req, "task undo") // nothing changes until an approver signs the restore
 	default:
 		return fmt.Errorf("task: unknown subcommand %q", args[0])
 	}
 	return adminCall(req, "task "+args[0])
-}
-
-// taskUndo is task undo (#360): rootd's reply line, then for the workspace.restore P it made the laptop step, an
-// approver's agentbox approve of its id. Nothing changes until it runs.
-func taskUndo(req map[string]any) error {
-	line, err := adminLine(req, "task undo")
-	fmt.Print(printable(string(line)))
-	var rep struct {
-		Pending string `json:"pending"`
-	}
-	if err == nil && json.Unmarshal(line, &rep) == nil && ids.Is(ids.Pending, rep.Pending) {
-		fmt.Printf("%s waits for an approver's signature: on the laptop, run agentbox approve %s\n", rep.Pending, rep.Pending)
-	}
-	return err
 }
 
 // cmdTaskrun is the task container's PID 1.
