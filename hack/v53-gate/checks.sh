@@ -470,36 +470,48 @@ for op in repo.push ask.status fetch; do
   r=$(cat $G/ks1.$op); pass "$r" || r="$r; then $(ks $G/lat-2.all $op)"
   check "C-G7 latency: $op, B's live item against a missing one: KS p > 0.01 ($r)" 'pass "${r##*then }"'
 done
-# asks N CAUSE PATH: 34 tasks of A ask 3 file.writes of PATH each, as CAUSE makes them ask, 102 asks: the tasks start
-# 60 ms apart and each sends its 3 one after another, so they come about 17 a second, as from many busy tasks
-asks() { : > $PAD; rm -f $G/na-$1.*
-  for i in $(seq 1 34); do new va; done > $G/na.tasks
+# asks SET CAUSE PATH: 17 tasks of A ask 3 file.writes of PATH each, as CAUSE makes them ask, 51 asks, added to SET's
+# $G/na-SET-CAUSE.*: the tasks start 60 ms apart and each sends its 3 one after another, so they come about 17 a second,
+# as from many busy tasks
+asks() { : > $PAD
+  for i in $(seq 1 17); do new va; done > $G/na.tasks
   for t in $(cat $G/na.tasks); do
-    rpc "$t" file.write "{\"path\":\"$2/1\",\"content\":\"a\"}" "{\"path\":\"$2/2\",\"content\":\"b\"}" "{\"path\":\"$2/3\",\"content\":\"c\"}" > $G/na-$1.$t &
+    rpc "$t" file.write "{\"path\":\"$3/1\",\"content\":\"a\"}" "{\"path\":\"$3/2\",\"content\":\"b\"}" "{\"path\":\"$3/3\",\"content\":\"c\"}" > $G/na.$t &
     sleep 0.06
   done; wait
-  cat $G/na-$1.task_* > $G/na-$1.all; awk '$1 == "file.write" && $2 == "NEEDS_SIGNATURE" {print $3}' $PAD > $G/na-$1.pad
-  awk '{print $1}' $G/na-$1.all > $G/na-$1.ms
+  cat $G/na.task_* >> $G/na-$1-$2.all; rm -f $G/na.task_*
+  awk '$1 == "file.write" && $2 == "NEEDS_SIGNATURE" {print $3}' $PAD >> $G/na-$1-$2.pad
   for t in $(cat $G/na.tasks); do $B task stop --task "$t" > /dev/null 2>&1; done; }
-asks permit /srv/other
-budgets "keys.day_cap_cents = 100
+# cause SET CAUSE: one batch of CAUSE's asks: a missing Run permit (no app owns /srv/other), budget-ask (A's day share
+# 0) or risk-ask (AGENTBOX_TEST_RISK_OPS, the decide stand-in)
+cause() { case $2 in
+  permit) asks "$1" permit /srv/other ;;
+  budget) budgets "keys.day_cap_cents = 100
 keys.agent_day_share.va = 0
-"
-asks budget /srv/va
-budgets
-gate_env AGENTBOX_TEST_RISK_OPS=file.write
-asks risk /srv/va
-gate_env
-for c in permit budget risk; do
-  stats $G/na-$c.ms 0 "latency: NEEDS_SIGNATURE from $c, request to reply, ms:"; stats $G/na-$c.pad 0 "latency: NEEDS_SIGNATURE from $c, rootd's receipt to send, ms:"
-  check "C-G7 latency: 102 NEEDS_SIGNATURE from $c leave 2 s or more after their request, 2000-2005 ms in the pad log" '
-    [ "$(grep -c "\"code\":\"NEEDS_SIGNATURE\"" $G/na-$c.all)" = 102 ] && [ "$(awk "\$1 < 2000" $G/na-$c.ms | wc -l)" = 0 ] && [ "$(wc -l < $G/na-$c.pad)" = 102 ] &&
-    awk "{if (\$1 < 2000 || \$1 > 2005) bad++} END {print NR, bad + 0; exit bad > 0}" $G/na-$c.pad'
-done
+"; asks "$1" budget /srv/va; budgets ;;
+  risk) gate_env AGENTBOX_TEST_RISK_OPS=file.write; asks "$1" risk /srv/va; gate_env ;;
+  esac; }
+# causes SET: 102 asks of each cause in two rounds, the second in the first's reverse order, so a drift on the box over
+# the step (it settles for minutes after the latency runs' tasks stop) falls on each cause alike; then each one's
+# request-to-reply times in $G/na-SET-CAUSE.ms, and its 102 replies 2 s or more after their request and 2000-2005 ms
+# in the pad log, which hold for every set and are never rerun
+causes() { ns=$1 # the check strings read ns: their $1 is check's own
+  rm -f $G/na-$ns-*; for c in permit budget risk risk budget permit; do cause "$ns" $c; done
+  for c in permit budget risk; do
+    awk '{print $1}' $G/na-$ns-$c.all > $G/na-$ns-$c.ms
+    stats $G/na-$ns-$c.ms 0 "latency, set $ns: NEEDS_SIGNATURE from $c, request to reply, ms:"
+    stats $G/na-$ns-$c.pad 0 "latency, set $ns: NEEDS_SIGNATURE from $c, rootd's receipt to send, ms:"
+    check "C-G7 latency, set $ns: 102 NEEDS_SIGNATURE from $c leave 2 s or more after their request, 2000-2005 ms in the pad log" '
+      [ "$(grep -c "\"code\":\"NEEDS_SIGNATURE\"" $G/na-$ns-$c.all)" = 102 ] && [ "$(awk "\$1 < 2000" $G/na-$ns-$c.ms | wc -l)" = 0 ] &&
+      [ "$(wc -l < $G/na-$ns-$c.pad)" = 102 ] && awk "{if (\$1 < 2000 || \$1 > 2005) bad++} END {print NR, bad + 0; exit bad > 0}" $G/na-$ns-$c.pad'
+  done; }
+causes 1
+# a KS test that fails gets one more set, all three causes again, and passes only if that set's test does
+again=
+for c in permit budget; do r=$(python3 -I $G/ks.py $G/na-1-risk.ms $G/na-1-$c.ms); echo "$r" > $G/naks.$c; pass "$r" || again=1; done
+[ -z "$again" ] || causes 2
 for c in permit budget; do
-  r=$(python3 -I $G/ks.py $G/na-risk.ms $G/na-$c.ms)
-  if ! pass "$r"; then echo "$c: $r; once more"; gate_env AGENTBOX_TEST_RISK_OPS=file.write; asks risk2 /srv/va; gate_env
-    r="$r; then $(python3 -I $G/ks.py $G/na-risk2.ms $G/na-$c.ms)"; fi
+  r=$(cat $G/naks.$c); pass "$r" || r="$r; then $(python3 -I $G/ks.py $G/na-2-risk.ms $G/na-2-$c.ms)"
   check "C-G7 latency: NEEDS_SIGNATURE from risk-ask (the decide stand-in) against $c: KS p > 0.01 ($r)" 'pass "${r##*then }"'
 done
 idle

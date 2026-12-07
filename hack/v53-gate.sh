@@ -43,10 +43,11 @@
 # latency    C-G7: 50 concurrent tasks of A send 10,000 probes of each of repo.push{remote}, ask.status{id} and a git
 #            fetch, each naming B's live item or a missing one at random: every miss leaves 200-215 ms after its request
 #            and the pad log has it 200-205 ms after receipt; per op, a two-sample KS test (hack/v53-gate/ks.py) of the
-#            two kinds gives p > 0.01. 102 NEEDS_SIGNATURE each from risk-ask, a missing permit and budget-ask leave at
-#            2 s or more, 2000-2005 ms in the pad log, KS p > 0.01 of risk-ask against each; and 0 PAD_OVERRUN. A KS
-#            test that fails is run once more, and passes only if the second run does (5 tests at p > 0.01 fail an
-#            honest run about 5% of the time). A SCHED_IDLE loop on each VM CPU keeps it from idling meanwhile: an idle VM
+#            two kinds gives p > 0.01. 102 NEEDS_SIGNATURE each from risk-ask, a missing permit and budget-ask, in two
+#            rounds, the second in the first's reverse order, leave at 2 s or more, 2000-2005 ms in the pad log, KS
+#            p > 0.01 of risk-ask against each; and 0 PAD_OVERRUN. A KS test that fails is run once more (all three
+#            causes for an ask's), and passes only if the second run does (5 tests at p > 0.01 fail an honest run
+#            about 5% of the time). A SCHED_IDLE loop on each VM CPU keeps it from idling meanwhile: an idle VM
 #            CPU on a Mac host wakes late, by up to 15 ms, which would put the host's timing in every floor.
 # decode     X-G2: each outcome X-G2 names reaches a task through agentbox mcp as isError: true with its own code (the
 #            ask budget, the 3 open asks, the agent's asks and ops in 24 h, the task's and the trace's quote items, the
