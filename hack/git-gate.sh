@@ -2,7 +2,7 @@
 # Git service gate (PLAN.md row 7-8; ARCHITECTURE.md §5.2, §5.3, §6.3; issues #19 and #105, and the git items of
 # PROPOSALS-v5.3 C-G4) on the local arm64 QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git
 # and rootless podman.
-#   hack/git-gate.sh [install|release|checks|floor|admit ...]   default: install checks
+#   hack/git-gate.sh [install|release|checks|floor|admit|batch ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so agentbox-git, its units, the hook
 #          and git arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
@@ -109,6 +109,27 @@
 #          push+reply line, its replies' text escaped, reaches admission and passes every step: one NEEDS_SIGNATURE
 #          naming its batch row and its 4 members' rows, with no quote charge (#358); a repo.create line past 64 KiB and
 #          an ask.batch line past 512 KiB are CAP_REACHED{body_bytes}.
+# batch    the same stub and box setup as checks, then a batch's approval and run (#358), with tasks that rootd starts
+#          with no launch, each ask one line on the task's gate socket as gg's uid, ntfy stopped and rootd's runner held
+#          while a file exists (AGENTBOX_TEST_CLAIM_HOLD before each claim, AGENTBOX_TEST_BATCH_HOLD between a batch's
+#          members). Every approval is the laptop CLI's, which types the member count and a reply batch's PR number.
+#          D-G7: push+pr on the private remote is one ask, one NEEDS_SIGNATURE naming its batch row and 2 member rows,
+#          with no quote charge; the laptop shows 2 pages and asks the count alone. On the public acme/pub it is one ask
+#          too, its header DELIVERS TO A PUBLIC REMOTE, and a wrong count signs nothing. push+reply asks the bound PR
+#          number: another signs nothing, the bound one signs it, and P and H are the bytes they were before. Replies
+#          to two PRs and a PR on another head are batch_shape, a 17 KiB reply and a 65 KiB batch batch_text_cap.
+#          D-G8: a deny with no --strike or --all is refused by the CLI; --strike 2 makes the PR ASK_DENIED and the push
+#          batch_denied, audited with the list; the push alone asks again, the same PR is ASK_DENIED naming the struck
+#          page, a new body asks with its page naming the denial; --all makes both final. D-G10: the signed push+pr
+#          runs the push, then the PR, one PR on the stub, one ntfy alert; the push's RESULT comes before the PR's
+#          INTENT, both INTENTs carry the batch's H and a signature that verifies over it, and ask.status shows both
+#          executed with no PR number. The PR refused at its re-check (the stub calls the repo public while the runner
+#          holds between the members) leaves the push executed and the batch refused STALE:remote_changed; rootd killed
+#          between the members (AGENTBOX_TEST_CRASH batch.next) leaves the push executed and the PR BATCH_ABORTED, never
+#          run, through two restarts; the task tainted while the runner holds before the claim refuses member 0
+#          STALE{taint_moved} with no INTENT and re-pends the whole batch, free; a member alone is batch_member, the
+#          batch's H under agentbox-approve-v1 bad_signature, and approve.sock's get and a phone's approval refused. On
+#          the Mac: each batch the laptop approved has one heads line.
 # Not covered: a real GitHub repo and token: the one request to GitHub itself carries the stub's fake token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -167,7 +188,7 @@ signer() {
     [ -n "$id" ] || continue
     case $key in vm) k=$VM/id_vm ;; *) k=$L/$key ;; esac
     if [ "$mode" = cli ]; then
-      printf '%s\n' "$typed" | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dumb "$L/agentbox" approve --box ggbox --ssh-config "$L/ssh.conf" \
+      printf '%s\n' "$typed" | tr , '\n' | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dumb "$L/agentbox" approve --box ggbox --ssh-config "$L/ssh.conf" \
         --key "$k" "$id" > "$L/$id.out" 2>&1
     else
       printf %s "$h" | ssh-keygen -q -Y sign -n "$mode" -f "$k" > "$L/$id.sig" 2>"$L/$id.out" && hack/vm.sh ssh "$A pending approve --id $id" < "$L/$id.sig" > "$L/$id.out" 2>&1
@@ -182,6 +203,10 @@ signer() {
 # line, naming its row, before it went to the box
 heads() { cat "$L/approved"; [ "$(grep -c ' vm$' "$L/approved")" -ge 14 ] && [ "$(grep -c ' lapse$' "$L/approved")" = 1 ] || return 1
   while read -r id _; do grep -q "\"id\":\"$id\"" "$L/home/.agentbox/heads" || return 1; done < "$L/approved"; }
+# bheads: the laptop CLI approved 5 batches with the VM key (batch in checks.sh), and the heads file has one line for
+# each, naming its row
+bheads() { cat "$L/approved"; [ "$(grep -c ' vm$' "$L/approved")" = 5 ] || return 1
+  while read -r id _; do [ "$(grep -c "\"id\":\"$id\"" "$L/home/.agentbox/heads")" = 1 ] || return 1; done < "$L/approved"; }
 # laptop: in $L, the Mac's agentbox, built from this checkout (so its registry is the box's), an ssh config with the VM
 # key, a HOME of its own for the heads file, and the throwaway keys the box half adds as approvers, never the operator's
 laptop() {
@@ -209,7 +234,7 @@ release)
     systemctl restart agentbox-rootd.service agentboxd.service && systemctl start agentbox-git-svc.socket && systemctl restart agentbox-git.service' |
     root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
   log "installed release $V" ;;
-checks|floor|admit)
+checks|floor|admit|batch)
   K="$VM/git-gate"
   rm -rf "$K" && mkdir -p "$K/stub"
   TOKEN=gatetoken-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -223,7 +248,9 @@ checks|floor|admit)
   i=0; until [ -f "$K/stub/ca.pem" ]; do i=$((i+1)); [ $i -lt 50 ] || die "the stub did not start (see $K/stub.log)"; sleep 0.2; done
   up
   { echo x; cat "$K/stub/ca.pem"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/gg && cat > /run/gg/ca.pem"' || die "copy the CA"
-  { echo x; cat "$K/gate-dns"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/gate-dns && chmod 0755 /run/gg/gate-dns"' || die "copy gate-dns"
+  # by rename, as a stage before this one may still run it (cat over a running binary is ETXTBSY)
+  { echo x; cat "$K/gate-dns"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/gate-dns.new && chmod 0755 /run/gg/gate-dns.new && mv /run/gg/gate-dns.new /run/gg/gate-dns"' ||
+    die "copy gate-dns"
   { echo x; cat hack/task-secret-scan.sh; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/task-secret-scan.sh"' || die "copy the task secret scan"
   for k in gone lapse; do
     { echo x; cat "$L/$k.pub"; } | hack/vm.sh ssh "sudo -S -p '' sh -c 'cat > /run/gg/$k.pub'" || die "copy the $k key"
@@ -236,8 +263,11 @@ checks|floor|admit)
   case $s in checks) guest main; guest policy; guest last ;; *) guest "$s" ;; esac
   pkill -P $WPID 2>/dev/null || :; kill $WPID 2>/dev/null || :
   [ "$s" != checks ] || hcheck "#303: every approval was the laptop CLI's, by approver #1's VM key but for approver lapse's one, each with its heads line" heads
-  journal ;;
-*) die "unknown stage $s (install, release, checks, floor, admit)" ;;
+  [ "$s" != batch ] || hcheck "#358: the laptop CLI approved 5 batches, each with one heads line, written before it sent the signature" bheads
+  journal
+  # the next stage starts its own stub on the same port, with a token and CA of its own
+  kill $SPID 2>/dev/null || :; wait $SPID 2>/dev/null || :; rm -rf "$L" ;;
+*) die "unknown stage $s (install, release, checks, floor, admit, batch)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "git gate failed; see $OUT and $LOG"

@@ -1,8 +1,8 @@
 #!/bin/sh
 # The box half of hack/git-gate.sh, run as root on the VM, with UP (the stub's forwarded port) and TOKEN (its fake
 # token) set before it, and the stub's CA in /run/gg/ca.pem. `setup` readies the box; `main`, `policy` (#303) and `last`
-# run the gate items, `floor` the floor's (#23) and `admit` ask.batch admission's (#357). Every approval is the Mac's
-# (laptop, below).
+# run the gate items, `floor` the floor's (#23), `admit` ask.batch admission's (#357) and `batch` a batch's approval and
+# run (#358). Every approval is the Mac's (laptop, below).
 # Prints PASS/FAIL lines, then fails=N. Test VMs only.
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 fails=0
@@ -109,15 +109,22 @@ print(checks)
 sys.exit(not all(checks.values()))
 PY
 }
-# laptop ID MODE [KEY]: the Mac signs row ID's H (#303). With MODE cli, its own agentbox approve, built from this
-# checkout, fetches the op over ssh, checks and shows it, and types what the human would: a merge's first 8 hex digits
-# of the source, a push policy's remote id, or yes. Any other MODE is ssh-keygen -Y sign under that namespace, sent
-# with pending approve. KEY vm, the default, is the VM key, approver #1 boxadmin; any other is a throwaway key the Mac
-# holds. The request waits in $G/sign for the Mac's watcher (git-gate.sh signer); this prints the Mac's exit code, then
-# its output.
+# laptop ID MODE [KEY [TYPED]]: the Mac signs row ID's H (#303). With MODE cli, its own agentbox approve, built from this
+# checkout, fetches the op over ssh, checks and shows it, and types what the human would, or TYPED: a merge's first 8
+# hex digits of the source, a push policy's remote id, a batch's member count and a reply batch's PR number (#358),
+# with a comma between the lines, or yes. Any other MODE is ssh-keygen -Y sign under that namespace, sent with pending
+# approve. KEY vm, the default, is the VM key, approver #1 boxadmin; any other is a throwaway key the Mac holds. The
+# request waits in $G/sign for the Mac's watcher (git-gate.sh signer); this prints the Mac's exit code, then its output.
 laptop() {
-  typed=$(sq $DB 'select case json_extract(op, "$.name") when "repo.merge" then substr(json_extract(bound, "$.srcOid"), 1, 8)
-    when "push.policy.set" then json_extract(bound, "$.remoteId") else "yes" end from pending where id=?' "$1")
+  typed=${4:-}
+  if [ -z "$typed" ]; then
+    typed=$(sq $DB 'select case json_extract(op, "$.name") when "repo.merge" then substr(json_extract(bound, "$.srcOid"), 1, 8)
+      when "push.policy.set" then json_extract(bound, "$.remoteId") when "ask.batch" then json_array_length(op, "$.members")
+      else "yes" end from pending where id=?' "$1")
+    # a name of its own: the callers' checks keep theirs, such as n, across this call
+    laptop_pr=$(sq $DB 'select json_extract(bound, "$.number") from pending where batch=? and json_extract(op, "$.name") = "gh.pr.comment"' "$1")
+    [ -z "$laptop_pr" ] || typed=$typed,$laptop_pr
+  fi
   rm -f "$G/sign/$1.rc"
   printf '%s %s %s %s\n' "$2" "${3:-vm}" "$(sq $DB 'select h from pending where id=?' "$1")" "$typed" > "$G/sign/$1.new" && mv "$G/sign/$1.new" "$G/sign/$1.req"
   i=0; until [ -s "$G/sign/$1.rc" ]; do i=$((i+1)); [ $i -lt 900 ] || { printf '1\nno answer from the laptop for %s\n' "$1"; return 0; }; sleep 0.2; done
@@ -196,6 +203,31 @@ nocol() { python3 -c 'import sqlite3, sys
 c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
 hits = [r[0] for r in c.execute("select * from pending") if any(sys.argv[2] in str(v) for v in r)]
 print(hits); sys.exit(1 if hits else 0)' $DB "$1"; }
+# the batches' helpers (#357, #358). tnew: a task of gg's, which rootd starts with no launch in admit and batch
+tnew() { echo "a batch task" | $B task new --agent gg --cli sh | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
+# bsend TASK OUT SHAPE MEMBERS: ask.batch{shape, ops: MEMBERS} in gg's TASK; OUT gets the ms it took and the reply line
+bsend() { printf '{"jsonrpc":"2.0","id":1,"method":"ask.batch","params":{"shape":"%s","ops":%s}}\n' "$3" "$4" > $G/b.line && chmod 0644 $G/b.line &&
+  runuser -u ag-gg -- python3 $G/line.py /run/agentbox-gate/t/$1/gate.sock @$G/b.line > "$2"; cat "$2"; }
+# refused OUT CODE POINTER: OUT's reply is the denial CODE, its subject the pointer POINTER alone ("-": no subject)
+refused() { python3 - "$@" <<'PY'
+import json, sys
+f, code, ptr = sys.argv[1:]
+ms, rep = open(f).read().split(" ", 1)
+d = json.loads(rep)["error"]["data"]
+want = None if ptr == "-" else {"pointer": ptr}
+print(ms, d.get("code"), d.get("what"), d.get("subject"))
+sys.exit(not (d["op"] == "ask.batch" and (d["code"] + ("{" + d["what"] + "}" if d.get("what") else "")) == code and d.get("subject") == want))
+PY
+}
+# charged TASK ITEMS DENY: the task's and its trace's quote counters
+charged() { [ "$(sq $DB 'select quote_items || " " || quote_deny from task_registry where task=?' "$1")" = "$2 $3" ] &&
+  [ "$(sq $DB 'select quote_items || " " || quote_deny from trace_quota where trace=(select trace from task_registry where task=?)' "$1")" = "$2 $3" ]; }
+# crash POINT: rootd restarted to die at AGENTBOX_TEST_CRASH POINT once (its marker where rootd may write), still with
+# no launch; with no POINT, restarted with none
+CM=/var/lib/agentbox/.git-gate-crashed
+crash() { if [ -n "${1:-}" ]; then rm -f "$CM-$1" && printf '[Service]\nEnvironment=AGENTBOX_TEST_CRASH=%s:%s\n' "$1" "$CM-$1" > $RS/agentbox-rootd.service.d/60-gg-crash.conf
+  else rm -f $RS/agentbox-rootd.service.d/60-gg-crash.conf "$CM"-*; fi
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service; }
 journalctl --rotate >/dev/null 2>&1 || :
 
 case ${1:-} in
@@ -822,12 +854,6 @@ check "#303: off ends it at once, unsigned and audited: remote list shows off, a
   grep -h "\"type\":\"INTENT\"" $A/seg-*.jsonl | grep "\"name\":\"push.policy.set\"" | grep -q "\"args\":{\"policy\":\"off\",\"remote\":\"gp-origin\"}" &&
   pushes no_push_policy'
 check "#303 (§5.2 Compromise bound): with no policy, the clean task runs unsigned repo.create alone" 'u=$(unsigned) && echo "$u" && [ "$u" = "repo.create " ]'
-# crash POINT: rootd restarted to die at AGENTBOX_TEST_CRASH POINT once (its marker where rootd may write), still with
-# no launch; with no POINT, restarted with none
-CM=/var/lib/agentbox/.git-gate-crashed
-crash() { if [ -n "${1:-}" ]; then rm -f "$CM-$1" && printf '[Service]\nEnvironment=AGENTBOX_TEST_CRASH=%s:%s\n' "$1" "$CM-$1" > $RS/agentbox-rootd.service.d/60-gg-crash.conf
-  else rm -f $RS/agentbox-rootd.service.d/60-gg-crash.conf "$CM"-*; fi
-  systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service; }
 crash pending.effect
 PP4=$(allow)
 check "#303: rootd killed after a policy's write (AGENTBOX_TEST_CRASH pending.effect): restarted, recovery reads the row and settles it executed" '
@@ -1012,24 +1038,6 @@ admit)
 mkdir -p $RS/agentbox-rootd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-gg-admit.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service
 linepy
-tnew() { echo "a batch task" | $B task new --agent gg --cli sh | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
-# bsend TASK OUT SHAPE MEMBERS: ask.batch{shape, ops: MEMBERS} in gg's TASK; OUT gets the ms it took and the reply line
-bsend() { printf '{"jsonrpc":"2.0","id":1,"method":"ask.batch","params":{"shape":"%s","ops":%s}}\n' "$3" "$4" > $G/b.line && chmod 0644 $G/b.line &&
-  runuser -u ag-gg -- python3 $G/line.py /run/agentbox-gate/t/$1/gate.sock @$G/b.line > "$2"; cat "$2"; }
-# refused OUT CODE POINTER: OUT's reply is the denial CODE, its subject the pointer POINTER alone ("-": no subject)
-refused() { python3 - "$@" <<'PY'
-import json, sys
-f, code, ptr = sys.argv[1:]
-ms, rep = open(f).read().split(" ", 1)
-d = json.loads(rep)["error"]["data"]
-want = None if ptr == "-" else {"pointer": ptr}
-print(ms, d.get("code"), d.get("what"), d.get("subject"))
-sys.exit(not (d["op"] == "ask.batch" and (d["code"] + ("{" + d["what"] + "}" if d.get("what") else "")) == code and d.get("subject") == want))
-PY
-}
-# charged TASK ITEMS DENY: the task's and its trace's quote counters
-charged() { [ "$(sq $DB 'select quote_items || " " || quote_deny from task_registry where task=?' "$1")" = "$2 $3" ] &&
-  [ "$(sq $DB 'select quote_items || " " || quote_deny from trace_quota where trace=(select trace from task_registry where task=?)' "$1")" = "$2 $3" ]; }
 # quotes TASK N: the task's QUOTE records number N, every item of each marked batchAdmissionDeny
 quotes() { python3 - $A "$1" "$2" <<'PY'
 import glob, json, sys
@@ -1125,6 +1133,223 @@ check "no refused batch made a pending row: the rows are the single the human de
   [ "$(sq $DB "select count(*) from pending where task in (?,?,?,?,?)" $TA $TB $TC $TD $TE)" = 1 ]'
 for t in $TA $TB $TC $TD $TE $TF; do $B task stop --task $t >/dev/null; done
 rm -f $RS/agentbox-rootd.service.d/50-gg-admit.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service
+check "the audit chain verifies" '$B audit verify'
+check "no failed units" 'sleep 2; [ -z "$(systemctl --failed --no-legend --plain)" ]'
+;;
+batch)
+# --- #358: ask.batch's approval and ordered run (§5.2 Batches; D-G7, D-G8, D-G10) ---
+# Tasks start with no launch, and each ask is one line on the task's gate socket as gg's uid. rootd holds its runner
+# before each claim while $G/claim-hold exists (AGENTBOX_TEST_CLAIM_HOLD), and between a batch's members while
+# $G/batch-hold exists (AGENTBOX_TEST_BATCH_HOLD). ntfy is stopped, so each alert stays in rootd's outbox. Every
+# approval is the laptop CLI's on the Mac, which types the member count and a reply batch's PR number.
+rm -f $G/claim-hold $G/batch-hold
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_CLAIM_HOLD=%s AGENTBOX_TEST_BATCH_HOLD=%s\n' $G/claim-hold $G/batch-hold \
+  > $RS/agentbox-rootd.service.d/50-gg-batch.conf
+systemctl stop ntfy.service
+systemctl daemon-reload && systemctl restart agentbox-rootd.service
+linepy
+printf 'ask.agent_24h = 200\nask.agent_ops_24h = 400\n' | $B budget set >/dev/null
+# gg's commit for the batches, in its own repo app, and one namespace ref at it for each batch (ref N)
+GA=$GIT/gg/app.git
+OB=$(git -c user.name=gate -c user.email=gate@example.invalid --git-dir=$GA commit-tree "$(git --git-dir=$GA mktree </dev/null)" -m "batch gate")
+ref() { git --git-dir=$GA update-ref refs/heads/agent/gg/b$1 "$OB" && chown -R agentbox-git:agentbox-git $GA && echo refs/heads/agent/gg/b$1; }
+bpush() { printf '{"name":"repo.push","args":{"remote":"%s","ref":"%s","oid":"%s"}}' "$1" "$2" "$OB"; }
+bpr() { printf '{"name":"gh.pr.create","args":{"remote":"%s","head":"%s","base":"main","title":"a batch PR","body":"%s"}}' "$1" "$2" "$3"; }
+breply() { printf '{"name":"gh.pr.comment","args":{"remote":"%s","number":%s,"body":"%s"}}' "$1" "$2" "$3"; }
+used() { sq $DB 'select asks_used from task_registry where task=?' "$1"; }
+outbox() { sq $DB 'select count(*) from alert_outbox where msg like ?' "%$1%"; }
+member() { sq $DB 'select id from pending where batch=? and batch_idx=?' "$1" "$2"; }
+nextof() { sq $DB 'select coalesce(next, "") from pending where id=?' "$1"; }
+kind() { sq $DB 'select kind from pending where id=?' "$1"; }
+nonces() { sq $DB 'select count(*) from used_nonces'; }
+intents_of() { grep -h '"type":"INTENT"' $A/seg-*.jsonl | grep -c "\"opId\":\"$1\""; }
+# rows ID: batch ID's row, then its members in idx order: each state and reason, | between them
+rows() { python3 - $DB "$1" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+r = c.execute("select state, coalesce(reason, '') from pending where id=?", (sys.argv[2],)).fetchall()
+r += c.execute("select state, coalesce(reason, '') from pending where batch=? order by batch_idx", (sys.argv[2],)).fetchall()
+print("|".join((s + " " + w).strip() for s, w in r))
+PY
+}
+# ph ID: the SHA-256 of batch ID's P and of each member's, and their H
+ph() { python3 - $DB "$1" <<'PY'
+import hashlib, sqlite3, sys
+c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+for op, h in c.execute("select op, h from pending where id=? or batch=? order by coalesce(batch_idx, -1)", (sys.argv[2], sys.argv[2])):
+    print(hashlib.sha256(op.encode()).hexdigest(), h)
+PY
+}
+# waitst ID STATE SECONDS: row ID reaches STATE within SECONDS
+waitst() { i=0; while [ "$(pstate "$1")" != "$2" ]; do i=$((i+1)); [ $i -lt $(( $3 * 5 )) ] || return 1; sleep 0.2; done; }
+# order ID: in the chain, batch ID's members' INTENTs carry its h, batch {id, idx, n} and their own h; each INTENT comes
+# after the RESULT of the member before it; and the batch's signature in them verifies over its h under
+# agentbox-approve-batch-v1 with approver #1's key
+order() {
+  python3 - $DB $A "$1" $G/bsig <<'PY' || return 1
+import glob, json, sqlite3, sys
+db, a, b, out = sys.argv[1:]
+c = sqlite3.connect("file:" + db + "?mode=ro", uri=True)
+bh = c.execute("select h from pending where id=?", (b,)).fetchone()[0]
+ms = c.execute("select id, h from pending where batch=? order by batch_idx", (b,)).fetchall()
+at, pos = {}, 0
+for f in sorted(glob.glob(a + "/seg-*.jsonl")):
+    for l in open(f, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue  # torn bytes
+        pos += 1
+        body = r.get("body", {})
+        if r.get("type") in ("INTENT", "RESULT") and body.get("opId") in dict(ms):
+            at[(r["type"], body["opId"])] = (pos, body)
+ok = True
+for k, (m, h) in enumerate(ms):
+    i = at.get(("INTENT", m), (0, {}))
+    ok = ok and i[1].get("batchH") == bh and i[1].get("batch") == {"id": b, "idx": k, "n": len(ms)} and i[1].get("h") == h
+    ok = ok and (k == 0 or ("RESULT", ms[k - 1][0]) in at and at[("RESULT", ms[k - 1][0])][0] < i[0])
+    print(k, m, {t: at.get((t, m), (None,))[0] for t in ("INTENT", "RESULT")})
+sig = at.get(("INTENT", ms[0][0]), (0, {}))[1].get("sig", {})
+open(out, "w").write(sig.get("armored", ""))
+open(out + ".h", "w").write(bh)
+sys.exit(0 if ok and len(ms) > 1 else 1)
+PY
+  printf 'boxadmin %s\n' "$(cut -d ' ' -f 1,2 /etc/agentbox/approver-1.pub)" > $G/allowed
+  ssh-keygen -Y verify -f $G/allowed -I boxadmin -n agentbox-approve-batch-v1 -s $G/bsig < $G/bsig.h
+}
+# executed FILE: FILE's ask.status reply (an rpc line) shows a batch and every member executed, with no PR number
+executed() { python3 - "$1" <<'PY'
+import json, sys
+ms, rep = open(sys.argv[1]).read().split(" ", 1)
+a = json.loads(rep)["result"]["ask"]
+print(a)
+sys.exit(not (a["state"] == "executed" and len(a["members"]) == 2 and all(m["state"] == "executed" for m in a["members"]) and
+              "number" not in rep and "pull" not in rep))
+PY
+}
+# phone ID: pending.get of ID on approve.sock, then pending.approve_webauthn of ID with an assertion of the right
+# shape, as uid agentbox-approve, as approvald would send them: the two reply lines
+phone() { python3 - "$1" > $G/phone.lines <<'PY'
+import base64, json, os, sys
+b = lambda n: base64.urlsafe_b64encode(os.urandom(n)).decode().rstrip("=")
+print(json.dumps({"op": "pending.get", "id": sys.argv[1]}))
+print(json.dumps({"op": "pending.approve_webauthn", "id": sys.argv[1], "assertion": {"credentialId": b(16), "authenticatorData": b(37),
+      "clientDataJSON": b(32), "signature": b(64)}}))
+PY
+  for l in 1 2; do sed -n ${l}p $G/phone.lines > $G/phone.$l; chmod 0644 $G/phone.$l; done
+  setpriv --reuid=agentbox-approve --regid=agentbox-approve --clear-groups python3 $G/line.py /run/agentbox-rootd-approve/approve.sock @$G/phone.1 @$G/phone.2 |
+    cut -d" " -f2-; }
+# crashed POINT: rootd died at POINT and systemd started it again, within 60 s
+crashed() { i=0; until [ -e "$CM-$1" ] && systemctl is-active -q agentbox-rootd.service &&
+  journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -qx "AGENTBOX_TEST_CRASH: SIGKILL at $1"; do i=$((i+1)); [ $i -lt 300 ] || return 1; sleep 0.2; done; }
+check "gg's commit for the batches is in its repo app; gg-pub is the stub's acme/pub, public" '[ -n "$OB" ] && [ "$(git --git-dir=$GA cat-file -t "$OB")" = commit ] &&
+  { $B remote list --agent gg | grep -q "\"id\":\"gg-pub\"" || $B remote set --id gg-pub --agent gg --project app --url https://github.com/acme/pub >/dev/null; } &&
+  $B remote list --agent gg | grep -q "\"id\":\"gg-pub\"[^}]*\"visibility\":\"public\""'
+
+# D-G7 and D-G10's happy path: push+pr on a private remote
+T1=$(tnew) R1=$(ref 1)
+check "D-G7: push+pr on a private remote is one ask: one NEEDS_SIGNATURE naming its batch row and 2 member rows, 1 of the task's asks, no quote charge, and one ntfy alert" '
+  [ -n "$T1" ] && bsend $T1 $G/b1 push+pr "[$(bpush gg-origin $R1),$(bpr gg-origin $R1 "the batch PR")]" &&
+  grep -qF "\"code\":\"NEEDS_SIGNATURE\",\"by\":\"floor\",\"op\":\"ask.batch\"" $G/b1 && B1=$(pnd $G/b1) && echo "$B1" > $G/b1.id &&
+  [ "$(sq $DB "select count(*) from pending where batch=?" "$B1")" = 2 ] && [ "$(used $T1)" = 1 ] && charged $T1 0 0 && [ "$(outbox "$B1")" = 1 ]'
+B1=$(cat $G/b1.id 2>/dev/null) P0=$(posts)
+check "D-G7, D-G10: the laptop shows 2 pages and asks the member count alone; signed, the push and then the PR run, one PR on the stub, and the batch ends executed" '
+  approve "$B1" > $G/b1.end; cat $G/b1.end; grep -q "^{\"state\":\"executed\"" $G/b1.end && L1=$G/ap-$B1.laptop &&
+  grep -qF "[1/2] repo.push, expires " $L1 && grep -qF "[2/2] gh.pr.create, expires " $L1 && grep -qF "Type the number of ops in this batch: " $L1 &&
+  ! grep -qF "Type the PR number" $L1 && grep -qx "ordered, not atomic" $L1 && [ "$(rows "$B1")" = "executed|executed|executed" ] && [ "$(posts)" = $((P0 + 1)) ]'
+check "D-G10: the push's RESULT comes before the PR's INTENT; both INTENTs carry the batch's H, their own h and place, and the batch's signature, which verifies over its H" 'order "$B1"'
+check "D-G10: ask.status shows the batch and both members executed, with no PR number" '
+  rpc gg $T1 ask.status "{\"id\":\"$B1\"}" > $G/b1.st && cat $G/b1.st && executed $G/b1.st'
+
+# D-G7: a public remote, and push+reply
+T2=$(tnew) R2=$(ref 2)
+check "D-G7: push+pr on a public remote is one ask too; the laptop's header flags DELIVERS TO A PUBLIC REMOTE, and a wrong member count signs nothing" '
+  [ -n "$T2" ] && bsend $T2 $G/b2 push+pr "[$(bpush gg-pub $R2),$(bpr gg-pub $R2 public)]" && B2=$(pnd $G/b2) && [ "$(used $T2)" = 1 ] &&
+  laptop "$B2" cli vm 3 > $G/b2.lap; cat $G/b2.lap; [ "$(head -1 $G/b2.lap)" = 1 ] && grep -qx "DELIVERS TO A PUBLIC REMOTE" $G/b2.lap &&
+  grep -qF "typed_mismatch: " $G/b2.lap && [ "$(pstate "$B2")" = pending ]'
+T3=$(tnew) R3=$(ref 3)
+check "D-G7: push+reply on a private remote is one ask of 3 member rows; the laptop asks the bound PR number, and another number signs nothing" '
+  [ -n "$T3" ] && bsend $T3 $G/b3 push+reply "[$(bpush gg-origin $R3),$(breply gg-origin 7 "the first reply"),$(breply gg-origin 7 "the second reply")]" &&
+  B3=$(pnd $G/b3) && echo "$B3" > $G/b3.id && [ "$(sq $DB "select count(*) from pending where batch=?" "$B3")" = 3 ] && [ "$(used $T3)" = 1 ] &&
+  ph "$B3" > $G/b3.before && laptop "$B3" cli vm 3,8 > $G/b3.lap; cat $G/b3.lap; [ "$(head -1 $G/b3.lap)" = 1 ] &&
+  grep -qF "Type the PR number every reply goes to: " $G/b3.lap && grep -qF "typed_mismatch: " $G/b3.lap && [ "$(pstate "$B3")" = pending ]'
+B3=$(cat $G/b3.id 2>/dev/null)
+check "  ... the bound number signs it, and it runs; P and H, the batch's and each member's, are the bytes they were before anything was typed" '
+  approve "$B3" > $G/b3.end; cat $G/b3.end; grep -q "^{\"state\":\"executed\"" $G/b3.end && [ "$(rows "$B3")" = "executed|executed|executed|executed" ] &&
+  ph "$B3" | diff $G/b3.before -'
+T4=$(tnew) R4=$(ref 4)
+X17=$(head -c 17408 /dev/zero | tr "\0" x) X22=$(head -c 22300 /dev/zero | tr "\0" y)
+check "D-G7, #357's admission: replies to two PR numbers and a PR whose head is not the pushed ref are ADMISSION_REJECTED{batch_shape}, a 17 KiB reply and a 65 KiB batch {batch_text_cap}" '
+  [ -n "$T4" ] && bsend $T4 $G/two push+reply "[$(bpush gg-origin $R4),$(breply gg-origin 7 a),$(breply gg-origin 8 b)]" >/dev/null &&
+  refused $G/two "ADMISSION_REJECTED{batch_shape}" - && bsend $T4 $G/head push+pr "[$(bpush gg-origin $R4),$(bpr gg-origin refs/heads/agent/gg/other c)]" >/dev/null &&
+  refused $G/head "ADMISSION_REJECTED{batch_shape}" - && bsend $T4 $G/k17 push+reply "[$(bpush gg-origin $R4),$(breply gg-origin 7 "$X17")]" >/dev/null &&
+  refused $G/k17 "ADMISSION_REJECTED{batch_text_cap}" - &&
+  bsend $T4 $G/k65 push+reply "[$(bpush gg-origin $R4),$(breply gg-origin 7 "$X22"),$(breply gg-origin 7 "$X22"),$(breply gg-origin 7 "$X22")]" >/dev/null &&
+  refused $G/k65 "ADMISSION_REJECTED{batch_text_cap}" - && [ "$(sq $DB "select count(*) from pending where task=?" $T4)" = 0 ]'
+
+# D-G8: deny is final, the strike list
+T5=$(tnew) R5=$(ref 5)
+check "D-G8: a batch's deny with neither --strike nor --all is refused by the CLI, and the batch still waits" '
+  [ -n "$T5" ] && bsend $T5 $G/b5 push+pr "[$(bpush gg-origin $R5),$(bpr gg-origin $R5 "the struck PR")]" && B5=$(pnd $G/b5) && echo "$B5" > $G/b5.id &&
+  ! $B pending deny --id "$B5" > $G/b5.none 2>&1 && cat $G/b5.none && grep -qF -- "--strike K,..." $G/b5.none && [ "$(pstate "$B5")" = pending ]'
+B5=$(cat $G/b5.id 2>/dev/null)
+check "D-G8: deny --strike 2 makes the PR a final no (ASK_DENIED), the push batch_denied, audited with its strike list" '
+  $B pending deny --id "$B5" --strike 2 && [ "$(rows "$B5")" = "denied ASK_DENIED|denied batch_denied|denied ASK_DENIED" ] &&
+  grep -h "\"type\":\"INTENT\"" $A/seg-*.jsonl | grep "\"name\":\"pending.deny\"" | grep -qF "\"args\":{\"id\":\"$B5\",\"strike\":[1]}"'
+check "D-G8: the push alone makes one new ask; the same PR body is ASK_DENIED, naming the struck page" '
+  rpc gg $T5 repo.push "{\"remote\":\"gg-origin\",\"ref\":\"$R5\",\"oid\":\"$OB\"}" > $G/p5 && cat $G/p5 && [ "$(code $G/p5)" = NEEDS_SIGNATURE ] && [ "$(used $T5)" = 2 ] &&
+  rpc gg $T5 gh.pr.create "{\"remote\":\"gg-origin\",\"head\":\"$R5\",\"base\":\"main\",\"title\":\"a batch PR\",\"body\":\"the struck PR\"}" > $G/pr5 && cat $G/pr5 &&
+  [ "$(code $G/pr5)" = ASK_DENIED ] && grep -qF "\"pending\":\"$(member "$B5" 1)\"" $G/pr5 && [ "$(used $T5)" = 2 ]'
+check "D-G8: a new PR body makes one new ask, whose page names the earlier denial" '
+  rpc gg $T5 gh.pr.create "{\"remote\":\"gg-origin\",\"head\":\"$R5\",\"base\":\"main\",\"title\":\"a batch PR\",\"body\":\"a new body\"}" > $G/pr5b && cat $G/pr5b &&
+  P5=$(pnd $G/pr5b) && [ -n "$P5" ] && [ "$(used $T5)" = 3 ] && pget "$P5" | grep -qF "\"related\":true" && $B pending get --id "$P5" > $G/pr5b.page &&
+  cat $G/pr5b.page && grep -qF "a related gh.pr.create to remote gg-origin, head $R5" $G/pr5b.page'
+T6=$(tnew) R6=$(ref 6)
+check "D-G8: deny --all makes both final: the push alone and the PR alone are each ASK_DENIED" '
+  [ -n "$T6" ] && bsend $T6 $G/b6 push+pr "[$(bpush gg-origin $R6),$(bpr gg-origin $R6 "denied all")]" && B6=$(pnd $G/b6) && $B pending deny --id "$B6" --all &&
+  [ "$(rows "$B6")" = "denied ASK_DENIED|denied ASK_DENIED|denied ASK_DENIED" ] &&
+  rpc gg $T6 repo.push "{\"remote\":\"gg-origin\",\"ref\":\"$R6\",\"oid\":\"$OB\"}" > $G/p6 && [ "$(code $G/p6)" = ASK_DENIED ] &&
+  rpc gg $T6 gh.pr.create "{\"remote\":\"gg-origin\",\"head\":\"$R6\",\"base\":\"main\",\"title\":\"a batch PR\",\"body\":\"denied all\"}" > $G/pr6 &&
+  [ "$(code $G/pr6)" = ASK_DENIED ] && [ "$(used $T6)" = 1 ]'
+
+# D-G10: the stops, a restart, a moved epoch and the refused approvals
+T7=$(tnew) R7=$(ref 7)
+touch $G/batch-hold
+check "D-G10: a PR refused at its re-check (GitHub calls the repo public while the runner holds between the members) leaves the push executed, and the batch refused at member 1" '
+  [ -n "$T7" ] && bsend $T7 $G/b7 push+pr "[$(bpush gg-origin $R7),$(bpr gg-origin $R7 held)]" && B7=$(pnd $G/b7) && echo "$B7" > $G/b7.id &&
+  laptop "$B7" cli > $G/b7.lap && [ "$(head -1 $G/b7.lap)" = 0 ] && waitst "$(member "$B7" 0)" executed 120 &&
+  stub "repo?name=acme/app&visibility=public" >/dev/null && rm -f $G/batch-hold && waitst "$B7" refused 120 &&
+  [ "$(rows "$B7")" = "refused STALE:remote_changed|executed|refused STALE:remote_changed" ] && [ "$(intents_of "$(member "$B7" 1)")" = 0 ]'
+rm -f $G/batch-hold; stub "repo?name=acme/app" >/dev/null
+T8=$(tnew) R8=$(ref 8)
+crash batch.next
+check "D-G10: rootd killed between the members (AGENTBOX_TEST_CRASH batch.next): once systemd starts it again, the push stays executed and the PR is BATCH_ABORTED, never run, and so is the batch" '
+  [ -n "$T8" ] && bsend $T8 $G/b8 push+pr "[$(bpush gg-origin $R8),$(bpr gg-origin $R8 crash)]" && B8=$(pnd $G/b8) && echo "$B8" > $G/b8.id &&
+  p=$(posts) && echo $p > $G/b8.posts && laptop "$B8" cli > $G/b8.lap && [ "$(head -1 $G/b8.lap)" = 0 ] && crashed batch.next && waitst "$B8" refused 120 &&
+  [ "$(rows "$B8")" = "refused BATCH_ABORTED|executed|refused BATCH_ABORTED" ] && [ "$(posts)" = "$p" ] && [ "$(intents_of "$(member "$B8" 1)")" = 0 ]'
+crash
+B8=$(cat $G/b8.id 2>/dev/null)
+check "  ... and another restart runs nothing in it" 'systemctl restart agentbox-rootd.service && sleep 3 &&
+  [ "$(rows "$B8")" = "refused BATCH_ABORTED|executed|refused BATCH_ABORTED" ] && [ "$(posts)" = "$(cat $G/b8.posts)" ] && [ "$(intents_of "$(member "$B8" 1)")" = 0 ]'
+T9=$(tnew) R9=$(ref 9)
+touch $G/claim-hold
+check "D-G10: a moved epoch at member 0 (the task tainted while the runner holds before the batch's claim) refuses it STALE{taint_moved} with no INTENT, and re-pends the whole batch as one free batch that uses no ask" '
+  [ -n "$T9" ] && bsend $T9 $G/b9 push+pr "[$(bpush gg-origin $R9),$(bpr gg-origin $R9 moved)]" && B9=$(pnd $G/b9) && u=$(used $T9) &&
+  laptop "$B9" cli > $G/b9.lap && [ "$(head -1 $G/b9.lap)" = 0 ] && [ "$(pstate "$B9")" = approved ] &&
+  asend "{\"type\":\"TAINT\",\"subject\":\"task:$T9\",\"source\":\"connect:example.com:443\"}" && rm -f $G/claim-hold && waitst "$B9" refused 120 &&
+  [ "$(rows "$B9")" = "refused STALE:taint_moved|refused STALE:taint_moved|refused BATCH_ABORTED" ] && N9=$(nextof "$B9") && [ -n "$N9" ] &&
+  [ "$(rows "$N9")" = "pending|pending|pending" ] && [ "$(kind "$N9")" = free ] && [ "$(used $T9)" = "$u" ] && [ "$(intents_of "$(member "$B9" 0)")" = 0 ]'
+rm -f $G/claim-hold
+T10=$(tnew) R10=$(ref 10)
+check "D-G10: a member approved alone is batch_member, the batch's H signed under agentbox-approve-v1 bad_signature, and approve.sock's pending.get and a phone's approval of it are refused; it still waits, and no nonce is used" '
+  [ -n "$T10" ] && bsend $T10 $G/b10 push+pr "[$(bpush gg-origin $R10),$(bpr gg-origin $R10 refused)]" && B10=$(pnd $G/b10) && n=$(nonces) &&
+  laptop "$(member "$B10" 0)" agentbox-approve-v1 > $G/m10.lap; cat $G/m10.lap; grep -qF "\"reason\":\"batch_member\"" $G/m10.lap &&
+  laptop "$B10" agentbox-approve-v1 > $G/b10.v1; cat $G/b10.v1; grep -qF "\"reason\":\"bad_signature\"" $G/b10.v1 &&
+  phone "$B10" > $G/b10.ph; cat $G/b10.ph; [ "$(sed -n 1p $G/b10.ph)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] &&
+  [ "$(sed -n 2p $G/b10.ph)" = "{\"ok\":false,\"reason\":\"refused\"}" ] && [ "$(rows "$B10")" = "pending|pending|pending" ] && [ "$(nonces)" = "$n" ]'
+for t in $T1 $T2 $T3 $T4 $T5 $T6 $T7 $T8 $T9 $T10; do $B task stop --task $t >/dev/null; done
+rm -f $RS/agentbox-rootd.service.d/50-gg-batch.conf $G/claim-hold $G/batch-hold
+systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl start ntfy.service
 check "the audit chain verifies" '$B audit verify'
 check "no failed units" 'sleep 2; [ -z "$(systemctl --failed --no-legend --plain)" ]'
 ;;
