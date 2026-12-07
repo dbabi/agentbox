@@ -178,7 +178,6 @@ Open the link in the request's alert on the phone. The approval page shows the r
 The button asks the passkey to sign the hash of exactly the request on the screen.
 The page writes the agent's text only as text, so markup in it can't run or change the page.
 
-
 - A phone can approve only four kinds of operation, whose data changes can be reverted: writes to an app's files, memory writes and forgets, and a restore of a workspace snapshot that is not tainted.
   rootd decides this from its own record of the request, whatever the page sends.
   Everything else needs your laptop's SSH signature.
