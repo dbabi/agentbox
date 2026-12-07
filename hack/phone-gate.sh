@@ -838,8 +838,9 @@ printf '{"op":"pending.get","id":"%s"}\n' "$W1" > $G/g1 && printf '{"op":"pendin
 echo "T $T"
 echo "W1 $W1"
 echo "W2 $W2"
-echo "GET W1 $(approve $G/g1)"
-echo "GET W2 $(approve $G/g2)"
+# printf, not echo: dash's echo turns the reply's \n escapes into new lines
+printf 'GET W1 %s\n' "$(approve $G/g1)"
+printf 'GET W2 %s\n' "$(approve $G/g2)"
 echo "fails=$fails"
 EOF
   T=$(sed -n 's/^T //p' "$VM/guest.out") W1=$(sed -n 's/^W1 //p' "$VM/guest.out") W2=$(sed -n 's/^W2 //p' "$VM/guest.out")
