@@ -121,6 +121,9 @@ type Op struct {
 	Fields     []RenderField `json:"fields,omitempty"`     // the template's labeled lines, in order
 	Critical   []string      `json:"critical,omitempty"`   // the footer: field names, the bound one where an arg has the name too
 	Target     []string      `json:"target,omitempty"`     // the arg fields two related asks share (§5.4 step 5)
+
+	// Codes are the denial codes an op an agent may call can get back in this release, set from outcomes.go (§5.6, X-G2).
+	Codes []string `json:"codes,omitempty"`
 }
 
 var (
@@ -158,7 +161,7 @@ func taints(o Op, out ...Field) Op { o.TaintsOutput, o.Out = true, out; return o
 var ghCommentOut = fields(str("remote"), num("id").opt(), str("url").opt())
 
 // Registry is every op in §5.3, sorted by name for review; generation sorts again.
-var Registry = withTemplates(withAskFields([]Op{
+var Registry = withCodes(withTemplates(withAskFields([]Op{
 	admin("agent.add", SigNone, str("name"), num("diskBytes").opt()),
 	admin("agent.attach", SigNone, str("name"), str("workspace"), str("ackControlChanges").opt()), // the digest of the control-path changes it accepts
 	admin("agent.remove", SigNone, str("name")),
@@ -315,7 +318,7 @@ var Registry = withTemplates(withAskFields([]Op{
 		Sig: SigAlways, Rollback: CovWS, Reversible: true, Rootd: true},
 	{Name: "workspace.snapshot", Desc: "Take a read-only snapshot of your workspace.", Class: Safe, Group: GSafe, Resource: []string{"Host", "Repo"},
 		Sig: SigNone, Rollback: CovNone, Rootd: true},
-}))
+})))
 
 // DeputyHosts are the registry constant deputyHosts (§5.3, §6.2): they fetch from any origin a request names, so only
 // a human adds one, per agent, never common.list, and the approval shows the DEPUTY HOST line.

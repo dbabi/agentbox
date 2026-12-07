@@ -189,11 +189,16 @@ func TestGateQuoteControlChars(t *testing.T) {
 	var fwd []map[string]any
 	s, tk := newServer(t, func(r map[string]any) ([]byte, error) {
 		fwd, _ = r["itemsCedar"].([]map[string]any)
+		var a struct{ Ops []struct{ Name string } }
+		json.Unmarshal(r["args"].(json.RawMessage), &a)
 		res := ops.QuoteReply{Items: make([]ops.QuoteItem, len(fwd)), Asks: ops.Asks{Max: 3, Left: 3}}
 		for i, c := range fwd {
 			res.Items[i] = map[any]ops.QuoteItem{"run": {Cost: "run", Exact: true}, "ask": {Cost: "ask_cli", Reason: "signed", Exact: true}}[c["outcome"]]
 			if d, ok := c["denial"].(ops.Denial); ok {
 				res.Items[i] = ops.QuoteItem{Cost: "deny", Reason: d.Code, Exact: true}
+			}
+			if o, _ := ops.Lookup(a.Ops[i].Name); !o.Rootd {
+				res.Items[i] = ops.QuoteItem{Cost: "deny", Reason: "UNKNOWN_OP", Exact: true} // as rootd prices an op only agentboxd runs
 			}
 		}
 		if len(fwd) >= 2 {

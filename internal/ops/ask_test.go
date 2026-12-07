@@ -317,7 +317,7 @@ func TestCheckResult(t *testing.T) {
 		{"repo.push", enc(map[string]any{"opId": op, "result": map[string]any{"oid": oid, "remote": "origin"}})},
 		{"repo.push", enc(map[string]any{"opId": p, "result": map[string]any{"oid": oid, "remote": "origin"}})}, // a resubmission's result
 		{"gh.pr.create", enc(map[string]any{"opId": p, "result": map[string]any{"headOid": oid, "remote": "origin"}})},
-		{"repo.merge", enc(map[string]any{"opId": op, "result": map[string]any{"oid": oid, "tainted": true}})},
+		{"repo.merge", enc(map[string]any{"opId": op, "result": map[string]any{"oid": oid}})},
 		{"net.allow_domain", enc(map[string]any{"opId": "", "result": map[string]any{"alreadyAllowed": true}})},
 		{"os.rollback", enc(map[string]any{"opId": op, "result": map[string]any{"gen": 12}})},
 		{"workspace.restore", enc(map[string]any{"opId": op, "result": map[string]any{"digest": strings.Repeat("0", 64)}})},
@@ -339,6 +339,7 @@ func TestCheckResult(t *testing.T) {
 		{"a negative gen", "os.rollback", enc(map[string]any{"opId": op, "result": map[string]any{"gen": -1}})},
 		{"a fractional gen", "os.rollback", enc(map[string]any{"opId": op, "result": map[string]any{"gen": 1.5}})},
 		{"a string flag", "net.allow_domain", enc(map[string]any{"opId": op, "result": map[string]any{"alreadyAllowed": "yes"}})},
+		{"a taint field but the one shape (X-G1)", "repo.merge", enc(map[string]any{"opId": op, "result": map[string]any{"oid": oid, "tainted": true}})},
 		{"a read output of the wrong type", "gh.pr.read", enc(map[string]any{"opId": op, "result": map[string]any{"pr": "text"}})},
 		{"a denial id as opId", "repo.create", enc(map[string]any{"opId": ids.New(ids.Denial)})},
 		{"text as opId", "repo.create", enc(map[string]any{"opId": "op_1"})},

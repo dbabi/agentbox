@@ -1,0 +1,304 @@
+# X-G2 (#26): every outcome of an agent's op that rootd's tests produce, each through the in-task check of
+# what agentboxd relays: op, code{what} and enforcer for a denial, ok with the result's fields, an ask.quote's items and an
+# ask.status row and its members. go test ./internal/rootd -update rewrites it; it needs every outcome X-G2 names.
+- malformed denial
+app.deploy FLOOR_NEVER{never_available} floor
+app.remove FLOOR_NEVER{never_available} floor
+app.restart FLOOR_NEVER{never_available} floor
+app.rollback FLOOR_NEVER{never_available} floor
+app.start BUSY floor
+app.start FLOOR_NEVER{never_available} floor
+app.stop FLOOR_NEVER{never_available} floor
+ask.batch ADMISSION_REJECTED{batch_member_open} floor
+ask.batch ADMISSION_REJECTED{batch_open} floor
+ask.batch ADMISSION_REJECTED{batch_remote_not_private} floor
+ask.batch ADMISSION_REJECTED{batch_shape} floor
+ask.batch ADMISSION_REJECTED{batch_text_cap} floor
+ask.batch ASK_CAP{agent_ops_24h} floor
+ask.batch ASK_CAP{task_budget} floor
+ask.batch ASK_DENIED floor
+ask.batch AUDIT_UNAVAILABLE floor
+ask.batch BUSY floor
+ask.batch BUS_REFUSED{hop} cedar
+ask.batch CAP_REACHED{body_bytes} floor
+ask.batch CAP_REACHED{quote_items_task} floor
+ask.batch CAP_REACHED{quote_items_trace} floor
+ask.batch DENIED_POLICY cedar
+ask.batch EXFIL_CANARY floor
+ask.batch INVALID_ARGS floor
+ask.batch NEEDS_SIGNATURE floor
+ask.batch NOT_FOUND_OR_NOT_OWNED cedar
+ask.batch NOT_FOUND_OR_NOT_OWNED floor
+ask.batch OID_NOT_IN_REMOTE_REPO floor
+ask.batch POLICY_ERROR cedar
+ask.batch REF_OUTSIDE_NAMESPACE floor
+ask.batch REMOTE_REJECTED{other} floor
+ask.batch TASK_ENDED floor
+ask.quote AUDIT_UNAVAILABLE floor
+ask.quote BUSY floor
+ask.quote CAP_REACHED{body_bytes} floor
+ask.quote CAP_REACHED{quote_items_task} floor
+ask.quote CAP_REACHED{quote_items_trace} floor
+ask.quote DENIED_POLICY cedar
+ask.quote INVALID_ARGS floor
+ask.quote TASK_ENDED floor
+ask.quote batch push+pr
+ask.quote batch push+reply
+ask.quote batch refused batch_member_open
+ask.quote batch refused batch_open
+ask.quote batch refused batch_remote_not_private
+ask.quote batch refused batch_shape
+ask.quote batch refused batch_text_cap
+ask.quote item app.deploy deny FLOOR_NEVER
+ask.quote item app.remove deny FLOOR_NEVER
+ask.quote item app.restart deny FLOOR_NEVER
+ask.quote item app.rollback deny FLOOR_NEVER
+ask.quote item app.start deny FLOOR_NEVER
+ask.quote item app.stop deny FLOOR_NEVER
+ask.quote item file.write ask_phone signed
+ask.quote item file.write ask_phone tainted
+ask.quote item file.write ask_phone unchecked
+ask.quote item file.write deny ASK_CAP
+ask.quote item file.write deny ASK_DENIED
+ask.quote item file.write deny DENIED_POLICY
+ask.quote item file.write deny EFFECT_FAILED
+ask.quote item file.write deny FLOOR_NEVER
+ask.quote item file.write deny INDETERMINATE
+ask.quote item file.write deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item file.write deny POLICY_ERROR
+ask.quote item file.write run
+ask.quote item gh.issue.comment ask_cli signed
+ask.quote item gh.issue.comment ask_cli tainted
+ask.quote item gh.issue.comment deny ASK_CAP
+ask.quote item gh.issue.comment deny DENIED_POLICY
+ask.quote item gh.issue.comment deny INVALID_ARGS
+ask.quote item gh.issue.comment deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item gh.issue.comment deny POLICY_ERROR
+ask.quote item gh.pr.comment ask_cli signed
+ask.quote item gh.pr.comment ask_cli tainted
+ask.quote item gh.pr.comment deny ASK_CAP
+ask.quote item gh.pr.comment deny DENIED_POLICY
+ask.quote item gh.pr.comment deny EXFIL_CANARY
+ask.quote item gh.pr.comment deny INVALID_ARGS
+ask.quote item gh.pr.comment deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item gh.pr.comment deny POLICY_ERROR
+ask.quote item gh.pr.create ask_cli signed
+ask.quote item gh.pr.create ask_cli tainted
+ask.quote item gh.pr.create deny ASK_CAP
+ask.quote item gh.pr.create deny DENIED_POLICY
+ask.quote item gh.pr.create deny INVALID_ARGS
+ask.quote item gh.pr.create deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item gh.pr.create deny POLICY_ERROR
+ask.quote item gh.pr.create deny REF_OUTSIDE_NAMESPACE
+ask.quote item memory.forget deny UNKNOWN_OP
+ask.quote item memory.write deny UNKNOWN_OP
+ask.quote item net.allow_domain ask_cli signed
+ask.quote item net.allow_domain ask_cli tainted
+ask.quote item net.allow_domain deny ASK_CAP
+ask.quote item net.allow_domain deny DENIED_POLICY
+ask.quote item net.allow_domain deny FLOOR_NEVER
+ask.quote item net.allow_domain deny HUMAN_ONLY
+ask.quote item net.allow_domain deny INVALID_ARGS
+ask.quote item net.allow_domain deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item net.allow_domain deny POLICY_ERROR
+ask.quote item net.allow_domain none already_allowed
+ask.quote item os.pkg.install deny FLOOR_NEVER
+ask.quote item os.pkg.remove deny FLOOR_NEVER
+ask.quote item os.rollback deny FLOOR_NEVER
+ask.quote item os.unit.disable deny FLOOR_NEVER
+ask.quote item os.unit.enable deny FLOOR_NEVER
+ask.quote item repo.create ask_cli signed
+ask.quote item repo.create ask_cli tainted
+ask.quote item repo.create deny ASK_CAP
+ask.quote item repo.create deny ASK_DENIED
+ask.quote item repo.create deny DENIED_POLICY
+ask.quote item repo.create deny EFFECT_FAILED
+ask.quote item repo.create deny INDETERMINATE
+ask.quote item repo.create deny INVALID_ARGS
+ask.quote item repo.create deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item repo.create deny POLICY_ERROR
+ask.quote item repo.create run
+ask.quote item repo.merge ask_cli signed
+ask.quote item repo.merge ask_cli tainted
+ask.quote item repo.merge deny ASK_CAP
+ask.quote item repo.merge deny ASK_DENIED
+ask.quote item repo.merge deny DENIED_POLICY
+ask.quote item repo.merge deny INDETERMINATE
+ask.quote item repo.merge deny INVALID_ARGS
+ask.quote item repo.merge deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item repo.merge deny POLICY_ERROR
+ask.quote item repo.merge deny REMOTE_REJECTED
+ask.quote item repo.merge run
+ask.quote item repo.push ask_cli signed
+ask.quote item repo.push ask_cli tainted
+ask.quote item repo.push deny ASK_CAP
+ask.quote item repo.push deny ASK_DENIED
+ask.quote item repo.push deny DENIED_POLICY
+ask.quote item repo.push deny INDETERMINATE
+ask.quote item repo.push deny INVALID_ARGS
+ask.quote item repo.push deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item repo.push deny POLICY_ERROR
+ask.quote item repo.push deny REF_OUTSIDE_NAMESPACE
+ask.quote item repo.push deny REMOTE_REJECTED
+ask.quote item repo.push run
+ask.quote item workbench.add_package deny FLOOR_NEVER
+ask.quote item workspace.restore deny FLOOR_NEVER
+ask.quote item workspace.snapshot deny FLOOR_NEVER
+ask.quote ok
+ask.status INVALID_ARGS floor
+ask.status NOT_FOUND_OR_NOT_OWNED floor
+ask.status member gh.pr.comment executed
+ask.status member gh.pr.create executed
+ask.status member gh.pr.create refused BATCH_ABORTED
+ask.status member repo.push executed
+ask.status member repo.push failed REMOTE_REJECTED
+ask.status member repo.push refused BATCH_ABORTED
+ask.status ok
+ask.status row ask.batch executed result{headOid,oid,remote}
+ask.status row ask.batch executed result{oid,remote}
+ask.status row ask.batch failed REMOTE_REJECTED{other}
+ask.status row ask.batch pending
+ask.status row gh.pr.comment denied ASK_DENIED
+ask.status row gh.pr.comment executed result{remote}
+ask.status row gh.pr.comment expired ASK_EXPIRED
+ask.status row gh.pr.comment pending
+ask.status row gh.pr.comment refused STALE{taint_moved}
+disk.usage FLOOR_NEVER{never_available} floor
+disk.usage TASK_ENDED floor
+file.write ASK_CAP{task_budget} floor
+file.write ASK_DENIED floor
+file.write AUDIT_UNAVAILABLE floor
+file.write BUSY floor
+file.write DENIED_POLICY cedar
+file.write EFFECT_FAILED floor
+file.write FLOOR_NEVER{never_available} floor
+file.write INDETERMINATE floor
+file.write INVALID_ARGS floor
+file.write NEEDS_SIGNATURE floor
+file.write NOT_FOUND_OR_NOT_OWNED cedar
+file.write POLICY_ERROR cedar
+file.write TASK_ENDED floor
+file.write ok
+gh.issue.comment ASK_CAP{task_budget} floor
+gh.issue.comment DENIED_POLICY cedar
+gh.issue.comment EXFIL_CANARY floor
+gh.issue.comment INVALID_ARGS floor
+gh.issue.comment NEEDS_SIGNATURE floor
+gh.issue.comment NOT_FOUND_OR_NOT_OWNED cedar
+gh.issue.comment NOT_FOUND_OR_NOT_OWNED floor
+gh.issue.comment POLICY_ERROR cedar
+gh.issue.read BROKER_UNAVAILABLE{git} forwarder
+gh.issue.read CAP_REACHED{gh_reads_hour} floor
+gh.issue.read NOT_FOUND_OR_NOT_OWNED floor
+gh.issue.read REMOTE_REJECTED{not_found} floor
+gh.issue.read STALE{remote_changed} floor
+gh.issue.read ok result{issue}
+gh.pr.comment ASK_CAP{agent_24h} floor
+gh.pr.comment ASK_CAP{agent_ops_24h} floor
+gh.pr.comment ASK_CAP{task_budget} floor
+gh.pr.comment ASK_CAP{task_open} floor
+gh.pr.comment ASK_DENIED floor
+gh.pr.comment AUDIT_UNAVAILABLE floor
+gh.pr.comment BUSY floor
+gh.pr.comment DENIED_POLICY cedar
+gh.pr.comment EXFIL_CANARY floor
+gh.pr.comment INDETERMINATE floor
+gh.pr.comment INVALID_ARGS floor
+gh.pr.comment NEEDS_SIGNATURE floor
+gh.pr.comment NOT_FOUND_OR_NOT_OWNED cedar
+gh.pr.comment NOT_FOUND_OR_NOT_OWNED floor
+gh.pr.comment POLICY_ERROR cedar
+gh.pr.comment REMOTE_REJECTED{not_found} floor
+gh.pr.comment REMOTE_REJECTED{other} floor
+gh.pr.comment REMOTE_REJECTED{ruleset} floor
+gh.pr.comment TASK_ENDED floor
+gh.pr.comment ok
+gh.pr.comment ok result{remote}
+gh.pr.create ASK_CAP{task_budget} floor
+gh.pr.create ASK_DENIED floor
+gh.pr.create AUDIT_UNAVAILABLE floor
+gh.pr.create DENIED_POLICY cedar
+gh.pr.create EFFECT_FAILED floor
+gh.pr.create EXFIL_CANARY floor
+gh.pr.create INVALID_ARGS floor
+gh.pr.create NEEDS_SIGNATURE floor
+gh.pr.create NOT_FOUND_OR_NOT_OWNED cedar
+gh.pr.create NOT_FOUND_OR_NOT_OWNED floor
+gh.pr.create POLICY_ERROR cedar
+gh.pr.create REF_OUTSIDE_NAMESPACE floor
+gh.pr.create REMOTE_REJECTED{no_commits} floor
+gh.pr.create REMOTE_REJECTED{not_found} floor
+gh.pr.create REMOTE_REJECTED{other} floor
+gh.pr.create REMOTE_REJECTED{pr_exists} floor
+gh.pr.create REMOTE_REJECTED{ruleset} floor
+gh.pr.create STALE{ref_moved} floor
+gh.pr.create ok result{headOid,remote}
+gh.pr.read FLOOR_NEVER{never_available} floor
+gh.pr.read INVALID_ARGS floor
+gh.pr.read TASK_ENDED floor
+gh.pr.read ok result{pr}
+net.allow_domain ASK_CAP{task_budget} floor
+net.allow_domain ASK_DENIED floor
+net.allow_domain BUSY floor
+net.allow_domain DENIED_POLICY cedar
+net.allow_domain EFFECT_FAILED floor
+net.allow_domain FLOOR_NEVER{vendor_host} floor
+net.allow_domain HUMAN_ONLY{deputy_host} floor
+net.allow_domain INVALID_ARGS floor
+net.allow_domain NEEDS_SIGNATURE floor
+net.allow_domain NOT_FOUND_OR_NOT_OWNED cedar
+net.allow_domain POLICY_ERROR cedar
+net.allow_domain ok result{alreadyAllowed}
+os.pkg.install FLOOR_NEVER{never_available} floor
+os.pkg.remove FLOOR_NEVER{never_available} floor
+os.rollback FLOOR_NEVER{never_available} floor
+os.unit.disable FLOOR_NEVER{never_available} floor
+os.unit.enable FLOOR_NEVER{never_available} floor
+repo.create ASK_CAP{task_budget} floor
+repo.create ASK_DENIED floor
+repo.create AUDIT_UNAVAILABLE floor
+repo.create BUSY floor
+repo.create CAP_REACHED{body_bytes} floor
+repo.create DENIED_POLICY cedar
+repo.create EFFECT_FAILED floor
+repo.create INDETERMINATE floor
+repo.create INVALID_ARGS floor
+repo.create NEEDS_SIGNATURE floor
+repo.create NOT_FOUND_OR_NOT_OWNED cedar
+repo.create POLICY_ERROR cedar
+repo.create TASK_ENDED floor
+repo.create ok
+repo.merge ASK_CAP{task_budget} floor
+repo.merge ASK_DENIED floor
+repo.merge DENIED_POLICY cedar
+repo.merge INDETERMINATE floor
+repo.merge INVALID_ARGS floor
+repo.merge NEEDS_SIGNATURE floor
+repo.merge NOT_FOUND_OR_NOT_OWNED cedar
+repo.merge NOT_FOUND_OR_NOT_OWNED floor
+repo.merge POLICY_ERROR cedar
+repo.merge REMOTE_REJECTED{pr_exists} floor
+repo.merge ok result{oid}
+repo.push ASK_CAP{task_budget} floor
+repo.push ASK_DENIED floor
+repo.push AUDIT_UNAVAILABLE floor
+repo.push BUSY floor
+repo.push DENIED_POLICY cedar
+repo.push EXFIL_CANARY floor
+repo.push INDETERMINATE floor
+repo.push INVALID_ARGS floor
+repo.push NEEDS_SIGNATURE floor
+repo.push NOT_FOUND_OR_NOT_OWNED cedar
+repo.push NOT_FOUND_OR_NOT_OWNED floor
+repo.push OID_NOT_IN_REMOTE_REPO floor
+repo.push POLICY_ERROR cedar
+repo.push REF_OUTSIDE_NAMESPACE floor
+repo.push REMOTE_REJECTED{other} floor
+repo.push REMOTE_REJECTED{pr_exists} floor
+repo.push REMOTE_REJECTED{rate_limited} floor
+repo.push STALE{remote_changed} floor
+repo.push TASK_ENDED floor
+repo.push ok result{oid,remote}
+workbench.add_package FLOOR_NEVER{never_available} floor
+workspace.restore FLOOR_NEVER{never_available} floor
+workspace.snapshot FLOOR_NEVER{never_available} floor

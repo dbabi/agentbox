@@ -55,8 +55,16 @@ func (s *server) taskOp(r request) reply {
 	}
 	s.denyAudit(r, rep)
 	s.recordDenial(r.Task, rep)
-	return s.hold(rep, r.Name, receipt)
+	rep = s.hold(rep, r.Name, receipt)
+	if observeTaskOp != nil {
+		observeTaskOp(r, rep)
+	}
+	return rep
 }
+
+// observeTaskOp sees each reply taskOp sends. It is nil but in this package's tests, whose outcome recorder checks
+// every reply with the in-task checks (#26, X-G2).
+var observeTaskOp func(r request, rep reply)
 
 // floorOp is the floor, in its order (§5.2): the live row, the op, its args, the quota fence, the vendor host, an
 // executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read, the

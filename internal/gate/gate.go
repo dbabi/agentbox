@@ -417,6 +417,18 @@ func denied(id json.RawMessage, d ops.Denial) []byte {
 // reply floor; a Safe, live or os request goes to rootd with Cedar's outcome whatever it is, and one that fails the
 // schema with outcome run, so rootd sees each of their denials (the witness check, §5.6).
 func (s *Server) call(t *task, line []byte) []byte {
+	b := s.answer(t, line)
+	if observeCall != nil {
+		observeCall(line, b)
+	}
+	return b
+}
+
+// observeCall sees each request line call answers, and its reply. It is nil but in this package's tests, whose outcome
+// recorder checks every reply with the in-task checks (#26, X-G2).
+var observeCall func(line, reply []byte)
+
+func (s *Server) answer(t *task, line []byte) []byte {
 	receipt := time.Now()
 	var r rpcReq
 	d := json.NewDecoder(bytes.NewReader(line))

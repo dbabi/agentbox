@@ -224,7 +224,11 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 					case k < 7:
 						row(key, "indeterminate", "INDETERMINATE", "", now+60000, "ask")
 					case k < 8:
-						row(key, "failed", "REMOTE_REJECTED:pr_exists", "", now+60000, "ask")
+						reason := "REMOTE_REJECTED:pr_exists" // a failed row holds a code its own op gets back (ops.Op.Codes)
+						if !slices.Contains(o.Codes, "REMOTE_REJECTED") {
+							reason = "EFFECT_FAILED"
+						}
+						row(key, "failed", reason, "", now+60000, "ask")
 					case k < 9:
 						row(key, "failed", "REMOTE_REJECTED:rate_limited", "", now+60000, "ask")
 					case k < 10:

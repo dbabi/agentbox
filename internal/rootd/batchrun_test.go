@@ -313,7 +313,8 @@ func TestBatchRun(t *testing.T) {
 // AGENTBOX_TEST_BATCH_HOLD) leaves the push executed and the batch refused STALE:ref_moved; a push GitHub refuses
 // fails the batch; a push whose effect nothing finds leaves the batch failed INDETERMINATE and the push indeterminate,
 // for op.resolve; a member that starts past its ask's 15 min expires at its claim, and a signer revoked between
-// members denies the rest, each a refused batch.
+// members denies the rest, each a refused batch. The task's ask.status shows a refused push's batch failed, the push
+// failed and the PR refused BATCH_ABORTED, an outcome X-G2 names.
 func TestBatchStops(t *testing.T) {
 	g := newGitRig(t)
 	g.roomy(t)
@@ -364,6 +365,13 @@ func TestBatchStops(t *testing.T) {
 	if rep := g.approveNS(t, g.key, id, approval.BatchNamespace); rep["state"] != "failed" ||
 		g.rowStates(id, ms[0], ms[1]) != "failed REMOTE_REJECTED:other, failed REMOTE_REJECTED:other, refused BATCH_ABORTED" {
 		t.Errorf("a refused push: %v, %s", rep, g.rowStates(id, ms[0], ms[1]))
+	}
+	var task string
+	g.s.db.QueryRow(`SELECT task FROM pending WHERE id=?`, id).Scan(&task)
+	st, _ := g.opIn(task, "ask.status", map[string]any{"id": id})["result"].(ops.StatusReply)
+	if a := st.Ask; a == nil || a.State != "failed" || a.Code != "REMOTE_REJECTED" || len(a.Members) != 2 || a.Members[0].Code != "REMOTE_REJECTED" ||
+		a.Members[1].State != "refused" || a.Members[1].Code != "BATCH_ABORTED" {
+		t.Errorf("a refused push's batch in ask.status: %+v", a)
 	}
 	execMode.Store("unknown")
 	id, ms = run()

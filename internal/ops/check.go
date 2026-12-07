@@ -107,8 +107,9 @@ const MaxResult = 1 << 20
 // resubmission answers with (§5.4 step 5). result holds only the op's agent-visible outputs, each in its grammar: the
 // agentbox-generated ones resultFields names and the op's declared flags (net.allow_domain's alreadyAllowed), or a
 // tainting read's declared outputs, of their declared type: GitHub's text, which taints the task before it is returned
-// (§5.3 Read taint rule). Never a GitHub-assigned number or URL. It returns the reply re-encoded as the gate encodes
-// it; ok=false is as for CheckAskReply.
+// (§5.3 Read taint rule). Never a GitHub-assigned number or URL, and no taint field: repo.merge's tainted flag is its
+// RESULT record's, since a task sees taint only as {tainted, workspaceBound} (§8, X-G1). It returns the reply
+// re-encoded as the gate encodes it; ok=false is as for CheckAskReply.
 func CheckResult(op string, reply []byte) (out []byte, d Denial, witness string, ok bool) {
 	out, err := checkResult(op, reply)
 	if err != nil {
@@ -147,7 +148,7 @@ func checkResult(op string, b []byte) ([]byte, error) {
 			}
 			res[k] = raw
 			continue
-		case i >= 0 && o.Out[i].Type == "boolean":
+		case i >= 0 && o.Out[i].Type == "boolean" && k != "tainted":
 			var v bool
 			if json.Unmarshal(raw, &v) != nil {
 				return nil, fmt.Errorf("flag %s is not a boolean", k)

@@ -1,0 +1,135 @@
+# X-G2 (#26): every outcome of an agent's op that the gate's tests produce, each through the in-task check:
+# op, code{what} and enforcer for a denial, ok with the result's fields, an ask.quote's items and an ask.status row and its
+# members. go test ./internal/gate -update rewrites it; it needs every outcome X-G2 names.
+- UNKNOWN_OP gate
+- rpc -32600
+- rpc -32700
+app.deploy ok
+app.logs DENIED_POLICY cedar
+app.logs ok
+app.remove ok
+app.restart ok
+app.rollback ok
+app.start BROKER_UNAVAILABLE{gate} forwarder
+app.start NOT_FOUND_OR_NOT_OWNED cedar
+app.start ok
+app.status DENIED_POLICY cedar
+app.status INVALID_ARGS gate
+app.status NOT_FOUND_OR_NOT_OWNED cedar
+app.status POLICY_ERROR cedar
+app.status ok
+app.stop ok
+ask.batch ADMISSION_REJECTED{batch_member_open} floor
+ask.batch ADMISSION_REJECTED{batch_remote_not_private} floor
+ask.batch ADMISSION_REJECTED{batch_shape} floor
+ask.batch ADMISSION_REJECTED{batch_text_cap} floor
+ask.batch BROKER_UNAVAILABLE{gate} forwarder
+ask.batch FLOOR_NEVER{never_available} floor
+ask.batch INVALID_ARGS floor
+ask.batch NOT_FOUND_OR_NOT_OWNED floor
+ask.batch ok
+ask.quote BROKER_UNAVAILABLE{gate} forwarder
+ask.quote BUSY floor
+ask.quote CAP_REACHED{quote_items_task} floor
+ask.quote CAP_REACHED{quote_items_trace} floor
+ask.quote DENIED_POLICY cedar
+ask.quote INVALID_ARGS gate
+ask.quote batch refused batch_shape
+ask.quote item app.deploy ask_cli signed
+ask.quote item app.remove ask_cli signed
+ask.quote item app.restart deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item app.rollback ask_cli signed
+ask.quote item app.start deny FLOOR_NEVER
+ask.quote item app.start deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item app.start run
+ask.quote item app.stop deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item file.write ask_cli signed
+ask.quote item file.write run
+ask.quote item gh.issue.comment ask_cli signed
+ask.quote item gh.pr.comment ask_cli signed
+ask.quote item gh.pr.comment run
+ask.quote item gh.pr.create ask_cli signed
+ask.quote item gh.pr.create run
+ask.quote item memory.forget deny UNKNOWN_OP
+ask.quote item memory.write deny UNKNOWN_OP
+ask.quote item net.allow_domain ask_cli signed
+ask.quote item os.unit.disable ask_cli signed
+ask.quote item os.unit.enable ask_cli signed
+ask.quote item repo.create run
+ask.quote item repo.merge ask_cli signed
+ask.quote item repo.push ask_cli signed
+ask.quote item repo.push run
+ask.quote item workbench.add_package ask_cli signed
+ask.quote item workspace.restore ask_cli signed
+ask.quote ok
+ask.status BROKER_UNAVAILABLE{gate} forwarder
+ask.status CAP_REACHED{body_bytes} gate
+ask.status DENIED_POLICY cedar
+ask.status member gh.pr.create refused BATCH_ABORTED
+ask.status member repo.push failed REMOTE_REJECTED
+ask.status ok
+ask.status row ask.batch failed REMOTE_REJECTED{other}
+ask.status row gh.pr.create pending
+bus.agents.list UNKNOWN_OP gate
+bus.inbox.ack UNKNOWN_OP gate
+bus.inbox.read UNKNOWN_OP gate
+bus.lease.acquire UNKNOWN_OP gate
+bus.lease.heartbeat UNKNOWN_OP gate
+bus.lease.release UNKNOWN_OP gate
+bus.message.send UNKNOWN_OP gate
+bus.task.cancel UNKNOWN_OP gate
+bus.task.claim DENIED_POLICY cedar
+bus.task.claim ok
+bus.task.get UNKNOWN_OP gate
+bus.task.send DENIED_POLICY cedar
+bus.task.send INVALID_ARGS gate
+bus.task.send ok
+bus.task.update UNKNOWN_OP gate
+disk.usage DENIED_POLICY cedar
+disk.usage ok
+file.write AUDIT_UNAVAILABLE floor
+file.write BROKER_UNAVAILABLE{gate} forwarder
+file.write TASK_ENDED gate
+file.write malformed result
+file.write ok
+file.write rpc -32600
+file.write rpc -32700
+gh.issue.comment ok
+gh.issue.read DENIED_POLICY cedar
+gh.issue.read ok
+gh.pr.comment ADMISSION_REJECTED{batch_open} floor
+gh.pr.comment ASK_CAP{agent_24h} floor
+gh.pr.comment ASK_CAP{agent_ops_24h} floor
+gh.pr.comment ASK_CAP{task_budget} floor
+gh.pr.comment ASK_CAP{task_open} floor
+gh.pr.comment BUSY floor
+gh.pr.comment ok
+gh.pr.create ASK_DENIED floor
+gh.pr.create ok
+gh.pr.read DENIED_POLICY cedar
+gh.pr.read INVALID_ARGS gate
+gh.pr.read ok
+memory.forget UNKNOWN_OP gate
+memory.read UNKNOWN_OP gate
+memory.write UNKNOWN_OP gate
+net.allow_domain ok
+os.generations DENIED_POLICY cedar
+os.generations ok
+os.pkg.install ok
+os.pkg.remove ok
+os.rollback ok
+os.unit.disable ok
+os.unit.enable ok
+pkg.search DENIED_POLICY cedar
+pkg.search ok
+repo.create BROKER_UNAVAILABLE{gate} forwarder
+repo.create CAP_REACHED{body_bytes} gate
+repo.create DENIED_POLICY cedar
+repo.create ok
+repo.merge ok
+repo.push ok
+system.info DENIED_POLICY cedar
+system.info ok
+workbench.add_package ok
+workspace.restore ok
+workspace.snapshot ok
