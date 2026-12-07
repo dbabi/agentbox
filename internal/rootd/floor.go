@@ -418,12 +418,12 @@ type taskRow struct {
 	chain                      []string
 }
 
-// liveTask is the live task_registry row of task, when agent is its agent. With none (the task ended or never started,
-// or is another agent's) the op is TASK_ENDED; a row rootd can't read refuses it too.
+// liveTask is the live task_registry row of task, when agent is its agent, from the read pool. With none (the task
+// ended or never started, or is another agent's) the op is TASK_ENDED; a row rootd can't read refuses it too.
 func (s *server) liveTask(task, agent, op string) (taskRow, reply) {
 	row := taskRow{task: task}
 	var chain string
-	err := s.db.QueryRow(`SELECT agent, chain, origin, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).
+	err := s.reader().QueryRow(`SELECT agent, chain, origin, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).
 		Scan(&row.agent, &chain, &row.origin, &row.trace)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && row.agent != agent {
 		return taskRow{}, deny(floor(ops.TaskEnded, "", op), "floor.task")

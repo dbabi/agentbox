@@ -167,8 +167,8 @@ func addColumn(db *sql.DB, table, col, decl string) error {
 }
 
 // OpenReader opens a pool that only reads rootd.db, which OpenDB made. In WAL mode its reads don't wait for db's one
-// writer, so a read that comes before a task op's receipt (budget.left, Cedar's context) doesn't queue behind another
-// request's commit (#26, C-G7).
+// writer, so a read before a task op's receipt (budget.left, Cedar's context) or on a miss's way to its reply (the
+// live row, the item it names) doesn't queue behind another request's commit (#26, C-G7).
 func OpenReader(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=query_only(1)")
 	if err != nil {
@@ -481,7 +481,7 @@ type server struct {
 	inflight sync.Map
 	reads    ghReads // gh.*.read per agent per UTC hour
 	db       *sql.DB
-	rdb      *sql.DB // OpenReader's pool, for reads before a task op's receipt; nil: db (tests)
+	rdb      *sql.DB // OpenReader's pool, for a task op's reads before its first write; nil: db (tests)
 	svc      *resolve.Service
 	seal     audit.Sealer
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)

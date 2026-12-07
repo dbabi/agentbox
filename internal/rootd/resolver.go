@@ -26,7 +26,8 @@ var owned = map[string][2]string{
 // resolve is the one resolver (§5.2 Resolution, §5.6 leak rule 3): remotes, projects and snapshots are looked up by
 // the task's own agent, pending rows by the task. A missing item and another owner's are one lookup and one
 // NOT_FOUND_OR_NOT_OWNED, which leaves at receipt + 200 ms. A project is in agentbox-git's git/, so a quote skips that
-// lookup, which can only refuse, as it skips the lookup of an item its partial args leave out.
+// lookup, which can only refuse, as it skips the lookup of an item its partial args leave out. Rows come from
+// rootd.db's read pool, so a miss waits on the one writer only for its task_denials row (#26).
 func (s *server) resolve(c *bindCtx, name string, args map[string]any) reply {
 	item, ok := owned[name]
 	if !ok || c.absent(args, item[0]) {
@@ -62,11 +63,11 @@ func (s *server) resolve(c *bindCtx, name string, args map[string]any) reply {
 		c.res.project = id
 		return nil
 	case "snapshot":
-		if s.db.QueryRow(`SELECT 1 FROM workspace_snapshots WHERE id=? AND agent=?`, id, c.row.agent).Scan(&x) != nil {
+		if s.reader().QueryRow(`SELECT 1 FROM workspace_snapshots WHERE id=? AND agent=?`, id, c.row.agent).Scan(&x) != nil {
 			return miss()
 		}
 	case "pending":
-		if s.db.QueryRow(`SELECT 1 FROM pending WHERE id=? AND task=?`, id, c.row.task).Scan(&x) != nil {
+		if s.reader().QueryRow(`SELECT 1 FROM pending WHERE id=? AND task=?`, id, c.row.task).Scan(&x) != nil {
 			return miss()
 		}
 	}

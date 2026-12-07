@@ -800,6 +800,51 @@ func TestAskStatusReceipt(t *testing.T) {
 	}
 }
 
+// #26 (C-G7): a miss's reads, its live row, the remote or pending row it names and the live check of its DENY
+// record, come from rootd.db's read pool. A miss then waits on the one writer once, for its task_denials row, and not
+// behind every other request's commit for each read.
+func TestMissReadsUnlocked(t *testing.T) {
+	g := newGitRig(t)
+	tx, err := g.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE task_registry SET asks_budget=asks_budget WHERE task=?`, g.task); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []string, 1)
+	go func() {
+		var bad []string
+		if !g.s.liveOf(g.task, "claude") {
+			bad = append(bad, "liveOf")
+		}
+		row, rep := g.s.liveTask(g.task, "claude", "repo.push")
+		if rep != nil || row.agent != "claude" {
+			bad = append(bad, "liveTask")
+		}
+		if _, ok := g.s.remote("origin", "claude"); !ok {
+			bad = append(bad, "remote")
+		}
+		for name, args := range map[string]map[string]any{"ask.status": {"id": ids.New(ids.Pending)}, "repo.push": {"remote": "nosuch"}} {
+			if d, _ := g.s.resolve(&bindCtx{row: row}, name, args)["denial"].(ops.Denial); d.Code != "NOT_FOUND_OR_NOT_OWNED" {
+				bad = append(bad, name+" miss")
+			}
+		}
+		done <- bad
+	}()
+	select {
+	case bad := <-done:
+		if len(bad) > 0 {
+			t.Errorf("with the writer held: %v", bad)
+		}
+	case <-time.After(5 * time.Second):
+		t.Errorf("a miss's reads waited for the writer's transaction")
+		tx.Rollback()
+		<-done
+	}
+}
+
 // ask.status's waits (§5.3, #349): waitMs, 0 to 25000, returns early once the row leaves the open states (with no id,
 // once the open list changes); a second wait of the task releases the first; one task's calls start 1 s apart.
 func TestAskStatusWaits(t *testing.T) {

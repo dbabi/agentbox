@@ -74,10 +74,10 @@ func (s *server) denyRecord(d ops.Denial, task, agent, detail string) {
 	}
 }
 
-// liveOf reports whether task is a live task_registry row of agent's.
+// liveOf reports whether task is a live task_registry row of agent's, from the read pool: a miss reads it twice.
 func (s *server) liveOf(task, agent string) bool {
 	var x int
-	return ids.Is(ids.Task, task) && s.db.QueryRow(`SELECT 1 FROM task_registry WHERE task=? AND agent=? AND ended_at IS NULL`, task, agent).Scan(&x) == nil
+	return ids.Is(ids.Task, task) && s.reader().QueryRow(`SELECT 1 FROM task_registry WHERE task=? AND agent=? AND ended_at IS NULL`, task, agent).Scan(&x) == nil
 }
 
 // resolveCodes maps a resolver refusal reason to its §5.6 code and what (§6.2: the proxy maps them the same way).
