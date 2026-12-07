@@ -17,7 +17,8 @@
 #          and its gate, proxy, keys and git sockets exist, and `agentbox sockets check` passes (#216). Each gate item
 #          of #13 and #14:
 #          - a task plants Claude, Codex and opencode hooks, settings and MCP config, in HOME and in the workspace,
-#            and a SKILL.md frontmatter hook: the next task's HOME holds only the generated configs and hooks are off.
+#            and a SKILL.md frontmatter hook: the next task's HOME holds only the generated configs, hooks are off, and
+#            its MCP config names agentbox mcp alone (#101).
 #            The real Claude Code CLI (linux-arm64, pinned in hack/SHA256SUMS, as in attach-gate.sh) run without the
 #            task flags on the host runs the workspace SessionStart hook and .mcp.json server (the control); run the
 #            same way in a task (the image's managed settings) or as `--cli claude`, it runs neither. A skill's frontmatter hook needs a model turn, so only the shared
@@ -295,8 +296,9 @@ check "  ... the next task's HOME is fresh: only the generated configs, byte for
   wait_end $T3 60 && [ "$(field $T3 end_reason)" = completed ] && [ "$(cat $W/t3.claude $W/t3.codex $W/t3.exports)" = "same
 same
 ro" ] && [ "$(tr "\n" " " < $W/t3.home)" = "/home/agent/.agentbox /home/agent/.agentbox/output /home/agent/.claude /home/agent/.claude/CLAUDE.md /home/agent/.claude/settings.json /home/agent/.codex /home/agent/.codex/AGENTS.md /home/agent/.codex/config.toml /home/agent/.config /home/agent/.config/gh /home/agent/.config/gh/hosts.yml /home/agent/.netrc " ] || { cat $W/t3.home $W/t3.claude $W/t3.codex $W/t3.exports; false; }'
-check "  ... hooks are off for every settings source (disableAllHooks, the skill frontmatter hook included), MCP config empty, git hooks off" '
-  grep -qx "  \"disableAllHooks\": true" /var/lib/agentbox/control/exports/gt/claude-settings.json && grep -q "\"mcpServers\": {}" /var/lib/agentbox/control/exports/gt/mcp.json &&
+check "  ... hooks are off for every settings source (disableAllHooks, the skill frontmatter hook included), the MCP config names agentbox mcp alone (#101), git hooks off" '
+  grep -qx "  \"disableAllHooks\": true" /var/lib/agentbox/control/exports/gt/claude-settings.json &&
+  python3 -c "import json,sys; sys.exit(json.load(open(sys.argv[1])) != {\"mcpServers\": {\"agentbox\": {\"command\": \"/usr/local/bin/agentbox\", \"args\": [\"mcp\"]}}})" /var/lib/agentbox/control/exports/gt/mcp.json &&
   [ "$(cat $W/t3.git)" = /opt/agentbox/exports/nohooks ] && [ -z "$(ls -A /var/lib/agentbox/control/exports/gt/nohooks)" ]'
 # in /usr/bin, which the stub task image mounts from the host
 mkdir -p /tmp/cc && tar -xzf /tmp/claude.tgz -C /tmp/cc package/claude && install -m 0755 /tmp/cc/package/claude /usr/bin/claude
