@@ -423,7 +423,7 @@ func TestTaskShow(t *testing.T) {
 		return v, rep
 	}
 	id, write := witnessTask(t, r)
-	hostile := "https://github.com/acme/app/pull/1\x1b[2J\n‮"
+	hostile := "https://github.com/acme/app/pull/1\x1b[2J\n\u202e"
 	res, _ := json.Marshal(map[string]any{"url": hostile, "number": 1})
 	ask, run := ids.New(ids.Pending), ids.New(ids.Pending)
 	pendingOf(t, r.db, ask, id, "gh.pr.create", "ask", "")

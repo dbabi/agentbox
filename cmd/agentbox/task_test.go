@@ -21,7 +21,7 @@ func TestTaskShow(t *testing.T) {
 		dn  = "dn_01JF0000000000000000000002"
 		t0  = int64(1796119200000) // 2026-12-01T10:00:00Z
 	)
-	hostile := "x\x1b[2J\n" + ask + ` state=executed "q" \ ` + "‮̶"
+	hostile := "x\x1b[2J\n" + ask + ` state=executed "q" \ ` + "\u202e\u0336"
 	esc := `"x\u{001B}[2J\u{000A}` + ask + ` state=executed \"q\" \\ \u{202E}\u{0336}"`
 	no := false
 	v := rootd.TaskShow{OK: true, Task: id, Agent: "gg", Chain: []string{"human:root", "agent:gg"}, Origin: "admin:req_01JF0000000000000000000006",
