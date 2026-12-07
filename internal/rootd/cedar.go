@@ -113,10 +113,11 @@ func outcomeOf(name string, args json.RawMessage, m map[string]json.RawMessage) 
 // budgetLeft is rootd.sock budget.left{task} (§6.3): what the task may still spend, in whole cents, Cedar's
 // budgetLeftCents. rootd takes the agent and trace from the task's live registry row and asks agentbox-keys, which
 // keeps the ledger, on svc-keys.sock: the smaller of what the agent's day share and the trace budget have left. Each
-// hop waits budgetWait at most, and agentboxd counts any refusal as 0.
+// hop waits budgetWait at most, and agentboxd counts any refusal as 0. agentboxd asks before it forwards a task op,
+// so the row comes from the read pool: a commit in flight on db doesn't hold the op's receipt back (#26).
 func (s *server) budgetLeft(task string) reply {
 	var agent, trace string
-	if err := s.db.QueryRow(`SELECT agent, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).Scan(&agent, &trace); err != nil {
+	if err := s.reader().QueryRow(`SELECT agent, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).Scan(&agent, &trace); err != nil {
 		return fail("task_ended")
 	}
 	line, err := svcLineFor("keys", map[string]any{"call": "budget.left", "agent": agent, "trace": trace}, budgetWait)

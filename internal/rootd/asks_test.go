@@ -776,6 +776,30 @@ func TestAskStatus(t *testing.T) {
 	}
 }
 
+// #26 (C-G7): ask.status's floor counts from the call's receipt, before the lookup that finds its task live. A miss
+// whose lookup waits 150 ms for rootd.db's writer, another request's commit, still leaves at receipt + 200 ms, not 350.
+func TestAskStatusReceipt(t *testing.T) {
+	g := newGitRig(t)
+	miss := missFloor
+	missFloor = 200 * time.Millisecond
+	t.Cleanup(func() { missFloor = miss })
+	tx, err := g.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`UPDATE task_registry SET asks_budget=asks_budget WHERE task=?`, g.task); err != nil {
+		t.Fatal(err)
+	}
+	go func() { time.Sleep(150 * time.Millisecond); tx.Rollback() }()
+	args := map[string]any{"id": ids.New(ids.Pending)}
+	start := time.Now()
+	rep := g.opIn(g.task, "ask.status", args)
+	took := time.Since(start)
+	if d := denialOf(t, "ask.status", args, rep); d.Code != "NOT_FOUND_OR_NOT_OWNED" || took < 200*time.Millisecond || took > 300*time.Millisecond {
+		t.Errorf("a miss behind a held writer: %s after %v, want 200 ms", d.JSON(), took)
+	}
+}
+
 // ask.status's waits (§5.3, #349): waitMs, 0 to 25000, returns early once the row leaves the open states (with no id,
 // once the open list changes); a second wait of the task releases the first; one task's calls start 1 s apart.
 func TestAskStatusWaits(t *testing.T) {

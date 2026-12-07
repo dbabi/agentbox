@@ -457,6 +457,59 @@ func TestWritersAndTaintGet(t *testing.T) {
 	b.ok(rootdProducer, `{"type":"op.get","opId":"none"}`)
 }
 
+// #26 (C-G7): a plain taint.get, agentboxd's Cedar context for every task request, is answered from taint.db's read
+// pool while another producer's record holds the lock through its fdatasync and commit. Every line gets the reply the
+// locked path gives it: a plain one from the same rows, and any other (an extra key, a case variant, a duplicate key, a
+// bad or over-long holder, a producer that may not query) goes the locked way.
+func TestTaintGetUnlocked(t *testing.T) {
+	b := newBox(t)
+	b.ok(rootdProducer, `{"type":"WRITER_ADD","holder":"task:T1","workspace":"workspace:alice#1"}`)
+	b.ok(rootdProducer, `{"type":"SUBJECT_ADD","task":"task:T1","subject":"task:P0"}`)
+	b.ok("keys", `{"type":"TAINT","subject":"task:T1","source":"llm"}`)
+	long := `{"type":"taint.get","holder":"task:` + strings.Repeat("a", 1100) + `"}`
+	for _, c := range []struct{ p, line string }{
+		{"agentboxd", `{"type":"taint.get","holder":"task:T1"}`},
+		{rootdProducer, `{"type":"taint.get","holder":"task:T1"}`},
+		{"agentboxd", `{"type":"taint.get","holder":"session:S9"}`},
+		{"agentboxd", `{"type":"taint.get","holder":"task:T1","x":1}`},
+		{"agentboxd", `{"type":"taint.get","Holder":"task:T1"}`},
+		{"agentboxd", `{"type":"taint.get","holder":"task:T1","holder":"task:T2"}`},
+		{"agentboxd", `{"type":"taint.get","holder":"workspace:alice#1"}`},
+		{"agentboxd", `{"type":"taint.get","holder":"task:"}`},
+		{"agentboxd", `{"type":"taint.get","holder":7}`},
+		{"agentboxd", long},
+		{"proxy", `{"type":"taint.get","holder":"task:T1"}`},
+	} {
+		fast, _ := b.send(c.p, c.line)
+		rdb := b.s.rdb
+		b.s.rdb = nil
+		locked, _ := b.send(c.p, c.line)
+		b.s.rdb = rdb
+		f, _ := json.Marshal(fast)
+		l, _ := json.Marshal(locked)
+		if string(f) != string(l) {
+			t.Errorf("%s %.80s: %s, the locked path %s", c.p, c.line, f, l)
+		}
+	}
+	// a record holds the lock: taint.get still answers, with the committed rows
+	b.s.mu.Lock()
+	got := make(chan Reply, 1)
+	go func() { r, _ := b.send("agentboxd", `{"type":"taint.get","holder":"task:T1"}`); got <- r }()
+	var r Reply
+	select {
+	case r = <-got:
+	case <-time.After(5 * time.Second):
+		t.Errorf("taint.get waited for the lock")
+		b.s.mu.Unlock()
+		r = <-got
+		b.s.mu.Lock()
+	}
+	b.s.mu.Unlock()
+	if !r.OK || r.View == nil || len(r.View.Subjects) != 3 || len(r.View.Writers) != 1 {
+		t.Fatalf("taint.get with the lock held: %+v", r)
+	}
+}
+
 func TestDiskFull(t *testing.T) {
 	b := newBox(t)
 	res := filepath.Join(b.dir, ".reserve")

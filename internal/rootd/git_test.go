@@ -90,6 +90,11 @@ func newGitRig(t *testing.T) *gitRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	rdb, err := OpenReader(filepath.Join(g.dir, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rdb.Close() })
 	handle := func(r map[string]any) (map[string]any, error) {
 		b, _ := json.Marshal(r)
 		rep := auditd(b)
@@ -98,7 +103,7 @@ func newGitRig(t *testing.T) *gitRig {
 		json.Unmarshal(rb, &m)
 		return m, nil
 	}
-	g.s = &server{db: db, cfg: Config{Version: "0.6.0", UpdatePolicy: filepath.Join(g.dir, "update-policy"), Alert: func(title, msg string) error {
+	g.s = &server{db: db, rdb: rdb, cfg: Config{Version: "0.6.0", UpdatePolicy: filepath.Join(g.dir, "update-policy"), Alert: func(title, msg string) error {
 		g.mu.Lock()
 		g.alerts = append(g.alerts, title+": "+msg)
 		g.mu.Unlock()

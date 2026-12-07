@@ -166,6 +166,26 @@ func addColumn(db *sql.DB, table, col, decl string) error {
 	return tx.Commit()
 }
 
+// OpenReader opens a pool that only reads rootd.db, which OpenDB made. In WAL mode its reads don't wait for db's one
+// writer, so a read that comes before a task op's receipt (budget.left, Cedar's context) doesn't queue behind another
+// request's commit (#26, C-G7).
+func OpenReader(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=query_only(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	return db, nil
+}
+
+// reader is rootd.db's read pool (OpenReader), or db when the server has none.
+func (s *server) reader() *sql.DB {
+	if s.rdb != nil {
+		return s.rdb
+	}
+	return s.db
+}
+
 // walFull is App. E's mode for rootd.db: WAL with synchronous=FULL. A store in another mode is set up wrong, so a
 // restart would refuse again: ErrRefused.
 func walFull(db *sql.DB) error {
@@ -264,6 +284,11 @@ func Run(cfg Config) error {
 		return err
 	}
 	defer db.Close()
+	rdb, err := OpenReader(cfg.DB)
+	if err != nil {
+		return err
+	}
+	defer rdb.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	var ob *outbox
@@ -302,7 +327,7 @@ func Run(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	s := &server{cfg: cfg, db: db, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
+	s := &server{cfg: cfg, db: db, rdb: rdb, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
 		audit:    func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
 		denyHour: da, denyTask: dt,
 		store: accounts.EnsureStore, nested: nestedIn,
@@ -455,6 +480,7 @@ type server struct {
 	inflight sync.Map
 	reads    ghReads // gh.*.read per agent per UTC hour
 	db       *sql.DB
+	rdb      *sql.DB // OpenReader's pool, for reads before a task op's receipt; nil: db (tests)
 	svc      *resolve.Service
 	seal     audit.Sealer
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)

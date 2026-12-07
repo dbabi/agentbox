@@ -154,6 +154,46 @@ func TestRefillReadsListsUnderLock(t *testing.T) {
 	}
 }
 
+// slowList is logNft whose List says it started on listing, then waits for release.
+type slowList struct {
+	*logNft
+	listing chan<- string
+	release <-chan struct{}
+}
+
+func (n *slowList) List(set string) ([]string, error) {
+	n.listing <- set
+	<-n.release
+	return n.logNft.List(set)
+}
+
+// #26 (C-G7): Refill lists the kernel's sets before its transaction. Each list is an nft run and rootd.db has one
+// connection, so a refill that listed them inside held every task op's write, a miss's task_denials row included,
+// until the last run ended: on a loaded box, past the miss's 200 ms floor. The refill still keeps the live element.
+func TestRefillListsBeforeItsTransaction(t *testing.T) {
+	r := newRefill(t)
+	r.resolve("keys", "a.example.com")
+	listing, release := make(chan string, len(Sets)), make(chan struct{})
+	r.s.Nft = &slowList{logNft: r.nft, listing: listing, release: release}
+	done := make(chan error, 1)
+	go func() { _, err := r.s.Refill(); done <- err }()
+	<-listing
+	wrote := make(chan error, 1)
+	go func() { _, err := r.db.Exec(`CREATE TABLE w26(x INTEGER)`); wrote <- err }()
+	select {
+	case err := <-wrote:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a write waited for the refill's nft list")
+	}
+	close(release)
+	if err := <-done; err != nil || !r.nft.sets["keys_dst4"][elA] {
+		t.Fatalf("refill %v; keys_dst4 %v", err, r.nft.sets["keys_dst4"])
+	}
+}
+
 // #219 R149: a list that fails to load fails closed. Every broker entry is revoked: its elements leave the sets, its
 // flows are cut, its rows go. ntfy's entry is rootd's own and reads no list, so it stays. The error says what happened.
 func TestRefillFailsClosed(t *testing.T) {

@@ -62,6 +62,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	db       *sql.DB
+	rdb      *sql.DB  // taint.db's read pool, for taintGet
 	f        *os.File // the open segment, O_APPEND
 	seg      uint64
 	seq      uint64
@@ -144,7 +145,12 @@ func (s *Server) Start() error {
 		db.Close()
 		return fmt.Errorf("taint.db: rekey workspace subjects: %v", err)
 	}
-	s.db = db
+	rdb, err := openTaintReader(filepath.Join(s.Dir, "taint.db"))
+	if err != nil {
+		db.Close()
+		return err
+	}
+	s.db, s.rdb = db, rdb
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.checkSpace()
@@ -649,6 +655,9 @@ func sender(r *request) string {
 
 // Handle processes one request line from producer p (uid and pid from SO_PEERCRED) and returns the reply.
 func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
+	if rep, ok := s.taintGet(p, line); ok {
+		return rep
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var raw map[string]json.RawMessage
@@ -818,6 +827,33 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	}
 	rep.OK, rep.Seq = true, seq
 	return rep
+}
+
+// taintGet answers a plain taint.get, {"type":"taint.get","holder":H} with no other key, from a producer that may query
+// (§9 Access), out of taint.db's read pool, without the lock that a record holds through its fdatasync and commit: Cedar's
+// context for each task request (agentboxd) waits on no other producer's record (#26, C-G7). The reply is the one Handle's
+// locked path gives that line, from the committed rows. Any other line is false, and the locked path decides it.
+func (s *Server) taintGet(p string, line []byte) (Reply, bool) {
+	if s.rdb == nil || !queryFrom[p] {
+		return Reply{}, false
+	}
+	v, err := ops.Decode(line) // no duplicate key at any depth
+	m, _ := v.(map[string]any)
+	h, _ := m["holder"].(string)
+	if err != nil || len(m) != 2 || m["type"] != "taint.get" || ops.CheckKeep(v, "") != nil ||
+		!strings.HasPrefix(h, "task:") && !strings.HasPrefix(h, "session:") || !validSubject(h) {
+		return Reply{}, false
+	}
+	tx, err := s.rdb.Begin()
+	if err != nil {
+		return Reply{Code: CodeUnavailable, Detail: err.Error()}, true
+	}
+	defer tx.Rollback()
+	vw, err := view(tx, h)
+	if err != nil {
+		return Reply{Code: CodeUnavailable, Detail: err.Error()}, true
+	}
+	return Reply{OK: true, View: vw}, true
 }
 
 // admitDiskFull: in disk-full mode only INTENTs (and their RESULTs) of admin ops that rootd took on rootd-admin.sock
@@ -1253,6 +1289,9 @@ func (s *Server) Close() error {
 	}
 	if s.db != nil {
 		err = errors.Join(err, s.db.Close())
+	}
+	if s.rdb != nil {
+		err = errors.Join(err, s.rdb.Close())
 	}
 	return err
 }

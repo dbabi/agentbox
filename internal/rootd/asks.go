@@ -419,20 +419,22 @@ func (s *server) statusSlot(task string) *statusSlot {
 	return v.(*statusSlot)
 }
 
-// statusTurn waits for live task's next ask.status turn: its calls start statusGap apart, whatever they answer. taskOp
-// waits before it takes the receipt, so a miss still leaves 200 ms after its turn, with no PAD_OVERRUN for the wait.
-func (s *server) statusTurn(task string) {
+// statusTurn waits for live task's next ask.status turn: its calls start statusGap apart, whatever they answer. It
+// returns the turn's start, at or after the call's receipt at: taskOp's floor counts from there, so a miss still leaves
+// 200 ms after its turn, with no PAD_OVERRUN for the wait, and the lookup that found the task live counts inside it.
+func (s *server) statusTurn(task string, at time.Time) time.Time {
 	slot := s.statusSlot(task)
 	slot.mu.Lock()
-	now, start := s.clock(), slot.next
-	if now.After(start) {
-		start = now
+	start := slot.next
+	if at.After(start) {
+		start = at
 	}
 	slot.next = start.Add(statusGap)
 	slot.mu.Unlock()
-	if start.After(now) {
-		s.wait(start.Sub(now))
+	if w := start.Sub(s.clock()); w > 0 {
+		s.wait(w)
 	}
+	return start
 }
 
 // statusOf is task's ask.status view from rootd.db, but for its taint: the budget view and open ids by the one

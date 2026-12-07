@@ -34,10 +34,10 @@ import (
 // live task gets is in task_denials, both before the reply, which leaves at its floor (§5.6). One quote of a task is in
 // flight at a time, from its receipt to its reply (§5.2 Quotes): another meanwhile is BUSY, and charges nothing.
 func (s *server) taskOp(r request) reply {
-	if r.Name == "ask.status" && s.liveOf(r.Task, r.Agent) {
-		s.statusTurn(r.Task) // one task's calls start 1 s apart (§5.3), so its reply floor counts from its turn
-	}
 	receipt := s.clock()
+	if r.Name == "ask.status" && s.liveOf(r.Task, r.Agent) {
+		receipt = s.statusTurn(r.Task, receipt) // one task's calls start 1 s apart (§5.3), so its reply floor counts from its turn
+	}
 	cedar, digest, ok := parseCedar(r.Name, r.Args, r.Cedar)
 	items, iok := parseItems(r.Name, r.Args, r.ItemsCedar, r.MembersCedar)
 	if !ok || !iok {

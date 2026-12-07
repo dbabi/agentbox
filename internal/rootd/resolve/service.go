@@ -337,6 +337,17 @@ func (s *Service) Refill() (RefillResult, error) {
 		lerr = fmt.Errorf("the allowlists do not load, so every broker entry was revoked: %w", lerr)
 	}
 	now := s.Now().UnixMilli()
+	// the kernel's elements, before the transaction: each set's list is an nft run, and rootd.db has one connection,
+	// so every task op's write would wait for all of them (#26, C-G7). Under s.mu no Resolve adds an element meanwhile;
+	// one that times out meanwhile is destroyed again below, which destroy allows.
+	held := map[string][]string{}
+	for _, set := range Sets {
+		keys, err := s.Nft.List(set)
+		if err != nil {
+			return res, err
+		}
+		held[set] = keys
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return res, err
@@ -451,11 +462,7 @@ func (s *Service) Refill() (RefillResult, error) {
 	// elements the kernel holds that are no live answer: past their row's expiry, or never added by rootd. One
 	// within fw.ElementSlack of its expiry stays, as fwcheck accepts it.
 	for _, set := range Sets {
-		keys, err := s.Nft.List(set)
-		if err != nil {
-			return res, err
-		}
-		for _, k := range keys {
+		for _, k := range held[set] {
 			exp, ok := named[set+"\x00"+k]
 			if ok && exp > now-fw.ElementSlack.Milliseconds() {
 				continue

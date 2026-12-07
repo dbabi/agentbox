@@ -437,6 +437,29 @@ func TestCedarBudgetLeft(t *testing.T) {
 	if got := left(ids.New(ids.Task)); got != `false "task_ended"` {
 		t.Errorf("no live row: %s", got)
 	}
+	// #26 (C-G7): agentboxd asks before it forwards a task op, so a write that holds rootd.db's one writer, another
+	// request's commit, doesn't hold the answer back: the row comes from the read pool
+	tx, err := g.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`UPDATE task_registry SET asks_budget=asks_budget WHERE task=?`, g.task); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 1)
+	go func() { got <- left(g.task) }()
+	var v string
+	select {
+	case v = <-got:
+	case <-time.After(5 * time.Second):
+		t.Errorf("budget.left waited for the writer's transaction")
+		tx.Rollback()
+		v = <-got
+	}
+	tx.Rollback()
+	if v != fmt.Sprintf("true %d", int64(math.MaxInt64)) {
+		t.Errorf("with the writer held: %s", v)
+	}
 	set(keys.Limits{}, true)
 	if got := left(g.task); got != `false "unavailable"` {
 		t.Errorf("keys refuses: %s", got)
