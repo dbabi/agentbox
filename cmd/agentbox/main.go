@@ -48,6 +48,7 @@ const usage = `usage:
   agentbox auditd [--segment-bytes N] [--reserve-bytes N]   (agentbox-auditd.service, socket-activated)
   agentbox audit verify [--dir /var/lib/agentbox/audit]
   agentbox audit denial [--dir /var/lib/agentbox/audit] ID   (as root on the box: the DENY records with denial id ID)
+  agentbox audit who PND_ID|COMMIT   (admin, on the box: who made a remote write: agent, task, chain and signer, checked against the audit log)
   agentbox audit send --socket /run/agentbox-audit/<producer>.sock [--timeout 10s] JSON...   (a test producer)
   agentbox rootd [--element-timeout 10m] [--refill-interval 5m]   (agentbox-rootd.service, on the box)
   agentbox sockets check [--root /]   (the live box against the §2.1 socket inventory)

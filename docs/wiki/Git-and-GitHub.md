@@ -51,10 +51,16 @@ A task can call it once a second, and a new wait ends the one before it.
 You need: the box set up, an agent (`agentbox agent add`), and root on the box.
 Run the commands below as root on the box. The `agentbox` binary is not on `PATH`, so they give its full path.
 
-1. On GitHub, make a fine-grained personal access token for only the repos you will register.
-   Give it contents read and write, pull requests read and write, and issues read and write.
-   A classic personal access token with the `repo` scope also works, but it reaches every repo your account can.
+1. On GitHub, make a machine account: an account for the box alone, with write access to the repos you will register and no others.
+   GitHub records each write under the token's account. With your own token, every agent's write would look like yours.
+   Then sign in as the machine account and make its token:
+   - For an organization's repos: a fine-grained personal access token with the organization as its resource owner, for only those repos.
+     Give it contents, pull requests and issues, each read and write.
+   - For a personal account's repos: add the machine account to each repo as a collaborator, then make a classic personal access token with the `repo` scope.
+     A fine-grained token can't reach another personal account's repos.
+     A classic token reaches every repo the machine account can, so give the machine account no other repo.
    A GitHub App installation token does not work here: it expires after one hour, and `secret set` in step 2 refuses one.
+   [Who made a change](#who-made-a-change) shows how to find the agent and approver behind a write.
 2. On the box, store the token. The command asks for it without showing it, or reads it from standard input, so the token never lands in your shell history.
    rootd encrypts it with `systemd-creds` and restarts `agentbox-git`. Only that service can read the plaintext, from its own memory-only credentials directory.
    ```sh
@@ -205,6 +211,36 @@ The box records each push it runs under the policy with the policy's id and the 
 Under a policy, agents push `agent/**` branches with no one looking first.
 So before you set a policy, keep the repo's Actions secrets in environments whose deployment branch rule leaves out `agent/**`, or turn Actions off.
 agentbox can't read the repo's Actions settings. The approval page states this rule, and it is yours to keep.
+
+## Who made a change
+
+GitHub records each write under the account whose token the box holds.
+The box keeps more: for each write, the agent, the task, the human who started the task and the approver who signed it.
+`agentbox audit who` shows them for a commit, or for a pending id.
+Each pull request and comment body ends with its pending id, in its marker `<!-- agentbox-op:pnd_... -->`.
+
+You need: SSH to the box as its admin.
+Run this on your laptop, with a full commit id or a pending id in place of `COMMIT`:
+
+```sh
+ssh box /var/lib/agentbox/current/bin/agentbox audit who COMMIT
+```
+
+For a commit, it prints one line for each operation that pushed it, opened a pull request at it or merged it, oldest first.
+For a pending id, it prints that operation, each later ask for the same write, and a batch's members.
+It prints at most 100 lines of operations, and says so when there are more.
+Each line names the operation, its state, the agent, the task, the task's chain from the human who started it, and the signer.
+The signer comes with its key's fingerprint, or with a passkey's credential hash.
+`signature=none` marks an approval made on the box before approvals were signed.
+A push that a standing push policy let run names that policy's pending id, and whether the policy is still in force.
+`audit who` on that id shows who asked for the policy and who signed it.
+No line holds an agent's own text, such as a pull request body.
+
+The box checks each operation that ran against the audit log.
+A `mismatch` line says where the box's record and the audit log disagree.
+The command exits 0 when it found the operation and the audit log agrees.
+It exits 1 when nothing matches, when a `mismatch` line is printed, or when the audit service didn't answer.
+It exits 2 when `COMMIT` is neither a full commit id nor a pending id.
 
 ## Approver keys
 

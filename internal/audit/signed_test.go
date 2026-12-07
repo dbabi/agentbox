@@ -125,6 +125,41 @@ func TestPendingOpsRootd(t *testing.T) {
 	b.verify()
 }
 
+// #143: op.get also gives the INTENT's origin and signer, which audit who checks a pending row against, with no key for
+// one the INTENT doesn't have; it stays rootd's only.
+func TestOpGetSigner(t *testing.T) {
+	b := newBox(t)
+	run, admin := "pnd_01JF0000000000000000000008", "op_01JF0000000000000000000009"
+	b.ok(rootdProducer, intent(pnd1, ""))
+	b.ok(rootdProducer, `{"type":"RESULT","opId":"`+pnd1+`","status":"executed"}`)
+	b.ok(rootdProducer, `{"type":"INTENT","opId":"`+pnd2+`","name":"push.policy.set","origin":"admin","signer":"boxadmin:pk:`+h1+`",`+
+		`"args":{"remote":"origin","policy":"allow"}}`)
+	b.ok(rootdProducer, `{"type":"INTENT","opId":"`+run+`","name":"repo.create","origin":"gate","args":{"name":"x"}}`) // a run row's: no signer
+	b.ok(rootdProducer, `{"type":"INTENT","opId":"`+admin+`","name":"app.start"}`)
+	for _, c := range []struct{ id, name, origin, signer, status string }{
+		{pnd1, "repo.push", "gate", "boxadmin:ssh", "executed"}, {pnd2, "push.policy.set", "admin", "boxadmin:pk:" + h1, ""},
+		{run, "repo.create", "gate", "", ""}, {admin, "app.start", "", "", ""},
+	} {
+		o := b.ok(rootdProducer, `{"type":"op.get","opId":"`+c.id+`"}`).Op
+		if o == nil || o.OpID != c.id || o.Name != c.name || o.Origin != c.origin || o.Signer != c.signer || o.Status != c.status || o.IntentSeq == 0 {
+			t.Fatalf("op.get %s: %+v, want %+v", c.id, o, c)
+		}
+		j, _ := json.Marshal(o)
+		if strings.Contains(string(j), `"origin"`) != (c.origin != "") || strings.Contains(string(j), `"signer"`) != (c.signer != "") {
+			t.Errorf("op.get %s: %s", c.id, j)
+		}
+	}
+	if o := b.ok(rootdProducer, `{"type":"op.get","opId":"pnd_01JF000000000000000000000A"}`).Op; o != nil {
+		t.Errorf("op.get of an op with no INTENT: %+v", o)
+	}
+	for _, p := range []string{"agentboxd", "proxy", "keys", "git"} {
+		if r := b.nack(p, `{"type":"op.get","opId":"`+pnd1+`"}`, CodeViolation); r.Op != nil {
+			t.Errorf("%s's op.get: %+v", p, r)
+		}
+	}
+	b.verify()
+}
+
 // lastLine is the seq and line hash of seg's last complete record, read from the file.
 func lastLine(t *testing.T, dir string, seg uint64) (uint64, string) {
 	t.Helper()

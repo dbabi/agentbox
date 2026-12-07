@@ -62,28 +62,31 @@
 #          body's marker is in no audit record or journal line, and each RESULT keeps its output as {sha256, len};
 #          gh.issue.read on another agent's remote and a missing one give byte-identical NOT_FOUND_OR_NOT_OWNED 200 to
 #          215 ms after the request; the stub was asked for no timeline or events. #342: the approved push's INTENT
-#          holds its pending row's h and bound. Then: the stub's token in no audit record or journal line, the audit
-#          chain, sockets, fwcheck, no failed units. #347: a waiting gh.pr.create's raw pending.get has p hashing to h,
-#          exactly P's keys, the task's trace and chain, the release floorVersion and an auditHead naming a record on
-#          disk, with the body only in plaintext; a rootd restart keeps p and h; once approved, the body is in no pending
-#          column, audit segment or journal line; a stopped task leaves its waiting comment denied with no plaintext.
+#          holds its pending row's h and bound. #143: agentbox audit who on the pushed commit, and on the pnd_ id the PR
+#          body ends with, names agent gg, the task, the chain's human root and boxadmin:ssh with approver #1's
+#          fingerprint, and the audit log agrees; an unknown commit exits 1. Then: the stub's token in no audit record
+#          or journal line, the audit chain, sockets, fwcheck, no failed units. #347: a waiting gh.pr.create's raw
+#          pending.get has p hashing to h, exactly P's keys, the task's trace and chain, the release floorVersion and an
+#          auditHead naming a record on disk, with the body only in plaintext; a rootd restart keeps p and h; once
+#          approved, the body is in no pending column, audit segment or journal line; a stopped task leaves its waiting
+#          comment denied with no plaintext.
 #          #303, after those, for agent gp, its private remote gp-origin (acme/pp) and public gp-pub (acme/pub): allow on
 #          gp-pub, and on gp-origin while the stub says GitHub moved it, are refused; root's allow on gp-origin waits for
 #          a signature, a P bound to the remote, agent, URL, node id and private. An approval with no signature, one the
 #          Mac signs with the VM key under namespace git, and the laptop CLI's with a removed approver's key are each
 #          refused, and the policy still waits; the laptop CLI's with the VM key approves it, and its INTENT's signature
 #          verifies over H. Under the policy a clean task's push to gp-origin lands with no ask, its run row and INTENT
-#          naming the policy's signer and id with no sig, and its push to gp-pub asks; a tainted task's push asks; a
-#          clean task's push of the tainted task's commit asks (tainted_commits) while its push of a clean one lands;
-#          with the stub answering public the push asks bound to public, and with another node id it is
-#          STALE{remote_changed}. Then rootd launches no task (AGENTBOX_TEST_NO_LAUNCH): a fake agentboxd's clean task
-#          runs unsigned repo.create and repo.push and asks for the four other git ops (§5.2 Compromise bound); a policy
-#          signed by an approver since removed lapses, off ends it (audited, unsigned) and remote set to another repo
-#          ends it, each then asking; with no policy the task runs repo.create alone; rootd killed after the policy's
-#          write (AGENTBOX_TEST_CRASH pending.effect) reconciles it to executed. With a covering policy, PLAN-G15's fake
-#          agentboxd daemon task, sending the cedar object as #348 has it, gets NEEDS_SIGNATURE, and PLAN-G10's clean T2
-#          sharing a workspace that T1 tainted asks tainted. On the Mac: every approval was the laptop CLI's, one heads
-#          line each.
+#          naming the policy's signer and id with no sig, and audit who on its commit naming the policy row and its
+#          signer (#143); its push to gp-pub asks; a tainted task's push asks; a clean task's push of the tainted task's
+#          commit asks (tainted_commits) while its push of a clean one lands; with the stub answering public the push
+#          asks bound to public, and with another node id it is STALE{remote_changed}. Then rootd launches no task
+#          (AGENTBOX_TEST_NO_LAUNCH): a fake agentboxd's clean task runs unsigned repo.create and repo.push and asks for
+#          the four other git ops (§5.2 Compromise bound); a policy signed by an approver since removed lapses, off ends
+#          it (audited, unsigned) and remote set to another repo ends it, each then asking; with no policy the task runs
+#          repo.create alone; rootd killed after the policy's write (AGENTBOX_TEST_CRASH pending.effect) reconciles it to
+#          executed. With a covering policy, PLAN-G15's fake agentboxd daemon task, sending the cedar object as #348 has
+#          it, gets NEEDS_SIGNATURE, and PLAN-G10's clean T2 sharing a workspace that T1 tainted asks tainted. On the
+#          Mac: every approval was the laptop CLI's, one heads line each.
 # floor    the same stub and box setup as checks, then the floor's own items (#23), with tasks that rootd starts with no
 #          launch (AGENTBOX_TEST_NO_LAUNCH): a clean admin task's repo.create INTENT has the registry's chain and the
 #          taint epochs of its own set; another agent's remote and a missing one give one NOT_FOUND_OR_NOT_OWNED 200 ms

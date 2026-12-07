@@ -136,6 +136,12 @@ print(json.dumps({"state": r[0], "reason": r[1], "result": json.loads(r[2])}, se
 }
 # asend REC: one record on auditd's rootd socket, as rootd sends it
 asend() { $B audit send --socket /run/agentbox-audit/rootd.sock "$1"; }
+# named FILE ID AGENT TASK [FIELD...]: in FILE, audit who's output (#143), row ID's line names AGENT, TASK, the chain
+# [human:root, agent:AGENT], signer boxadmin:ssh with approver #1's fingerprint, the audit log's RESULT executed, and
+# each FIELD (key=value); it prints the line, and the first field it lacks
+named() { f=$1 id=$2 ag=$3 tk=$4; shift 4; l=$(grep "^$id " "$f") && echo "$l" && fp=$(ssh-keygen -lf /etc/agentbox/approver-1.pub | cut -d " " -f 2) &&
+  [ -n "$fp" ] && for w in "agent=$ag" "task=$tk" "chain=human:root,agent:$ag" "signer=boxadmin:ssh" "fingerprint=$fp" "audit=executed" "$@"; do
+    case " $l " in *" $w "*) ;; *) echo "no $w"; return 1 ;; esac; done; }
 # linepy: line.py SOCK LINE..., each line on its own connection; it prints the reply and the ms it took. A LINE of
 # @FILE is that file's one line, past what one argument holds (#357); a reply the server sends while it refuses the rest
 # of a line is still read.
@@ -330,6 +336,17 @@ check "#342: the approved push's INTENT in the audit chain holds its row's h and
 check "#19: approved, gh.pr.create opens the PR, its body ends with the op marker; GitHub's number and URL are in the result" '[ -n "$P2" ] &&
   approve $P2 | grep -q "\"state\":\"executed\"" && stub state | grep -q "A pull request from the gate.\\\\n<!-- agentbox-op:$P2 -->" &&
   presult $P2 | grep -q "\"number\":1" && presult $P2 | grep -q "https://github.com/acme/app/pull/1"'
+# --- #143: who made a change: GitHub shows the token's account; audit who names the agent, task, human and signer ---
+check "#143: audit who on the pushed commit names the push and the PR: agent gg, the task, the chain's human and boxadmin:ssh with approver #1's fingerprint" '
+  $B audit who "$(cat $WG/clean.oid)" > $G/who-oid; r=$?; cat $G/who-oid; [ $r = 0 ] && named $G/who-oid "$P1" gg "$T1" op=repo.push &&
+  named $G/who-oid "$P2" gg "$T1" op=gh.pr.create result.number=1'
+check "#143: the PR body's pnd_ id names the same" '
+  m=$(stub state | python3 -c "import json, re, sys; print(re.search(\"agentbox-op:(pnd_[0-9A-Z]+)\", [p for p in json.load(sys.stdin)[\"prs\"][\"acme/app\"] if p[\"number\"] == 1][0][\"body\"]).group(1))") &&
+  echo "the PR body names $m" && [ "$m" = "$P2" ] && $B audit who "$m" > $G/who-pnd; r=$?; cat $G/who-pnd; [ $r = 0 ] &&
+  named $G/who-pnd "$P2" gg "$T1" op=gh.pr.create && [ "$(wc -l < $G/who-pnd)" = 1 ]'
+check "#143: audit who on a commit no operation names exits 1, and on a malformed id 2" '
+  $B audit who 0123456789abcdef0123456789abcdef01234567 > $G/who-none 2>&1; r=$?; cat $G/who-none; [ $r = 1 ] &&
+  grep -q "no operation names 0123456789abcdef0123456789abcdef01234567" $G/who-none && { $B audit who pnd_nope > /dev/null 2>&1; [ $? = 2 ]; }'
 check "#19: rootd resolved GitHub for agentbox-git (git_dst4 has its answers), agentbox-git dialed them (the NAT counter), and the git nft drop counters stay at 0" '
   nft list set inet agentbox git_dst4 | grep -q "$GH_WEB \. 443" && nft list set inet agentbox git_dst4 | grep -q "$GH_API \. 443" &&
   [ "$(dnats)" -gt 0 ] && [ "$D0" = 0 ] && [ "$(drops)" = 0 ]'
@@ -711,6 +728,9 @@ check "  ... its run row, executed, and its INTENT name the policy's signer and 
 check "  ... and its push to gp-pub, a public remote, asks (remote_not_private), with nothing on the stub" '
   [ "$(code $WP/op-p1pub)" = NEEDS_SIGNATURE ] && grep -q "\"reason\":\"signed\"" $WP/op-p1pub && [ "$(why $(pnd $WP/op-p1pub))" = remote_not_private ] &&
   ! stub state | grep -q "acme/pub refs/heads/agent/gp/p1"'
+check "#143: audit who on the policy push's commit names its run row, agent gp, the task, the chain's human, the policy row by its id, in force, and its signer boxadmin:ssh with approver #1's fingerprint" '
+  $B audit who "$(cat $WP/p1.oid)" > $G/who-p1; r=$?; cat $G/who-p1; [ $r = 0 ] && [ -n "$PP1" ] &&
+  named $G/who-p1 "$R1" gp "$TP1" kind=run op=repo.push remote=gp-origin "policy=$PP1" policy.inForce=yes'
 script p2 <<'S'
 op gh.issue.read '{"remote":"gp-origin","number":7}' read
 repo; echo two > two.txt && git add two.txt && git commit -qm two && git rev-parse HEAD > /workspace/p2.oid && push refs/heads/agent/gp/p2 p2
