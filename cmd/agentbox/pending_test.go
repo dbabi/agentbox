@@ -235,3 +235,33 @@ func TestRemotePushPolicyCLI(t *testing.T) {
 		t.Errorf("a refused push-policy called rootd: %q", l)
 	}
 }
+
+// #358, D-G8's CLI half: pending deny sends the id alone, or a batch's --strike K,... as idx values from 0 (the pages
+// from 1, less 1) or --all; it refuses both, and a page that is no page number, before any call. A batch's deny with
+// neither is rootd's refusal, which the CLI prints and exits non-zero on.
+func TestPendingDenyCLI(t *testing.T) {
+	got := fakeAdmin(t, `{"ok":true,"id":"`+pendingID+`","state":"denied"}`)
+	for _, args := range [][]string{{}, {"--strike", "2"}, {"--strike", "1,3"}, {"--all"}} {
+		if _, err := stdout(t, func() error { return run(append([]string{"pending", "deny", "--id", pendingID}, args...)) }); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+	}
+	want := []string{`{"id":"` + pendingID + `","op":"pending.deny"}`, `{"id":"` + pendingID + `","op":"pending.deny","strike":[1]}`,
+		`{"id":"` + pendingID + `","op":"pending.deny","strike":[0,2]}`, `{"all":true,"id":"` + pendingID + `","op":"pending.deny"}`}
+	if !slices.Equal(got(), want) {
+		t.Fatalf("rootd got %q, want %q", got(), want)
+	}
+	for _, args := range [][]string{{"--strike", "0"}, {"--strike", "-1"}, {"--strike", "1,,2"}, {"--strike", "01"}, {"--strike", "x"},
+		{"--strike", "2", "--all"}} {
+		if _, err := stdout(t, func() error { return run(append([]string{"pending", "deny", "--id", pendingID}, args...)) }); err == nil {
+			t.Errorf("%q: no error", args)
+		}
+	}
+	if l := got(); len(l) != 4 {
+		t.Errorf("a refused deny called rootd: %q", l[4:])
+	}
+	fakeAdmin(t, `{"ok":false,"reason":"bad_request","error":"`+pendingID+` is a batch: deny it with --strike K,... (the pages to strike) or --all"}`)
+	if out, err := stdout(t, func() error { return run([]string{"pending", "deny", "--id", pendingID}) }); err == nil || !strings.Contains(string(out), "--strike K,...") {
+		t.Errorf("a batch's deny with neither flag: %q, %v", out, err)
+	}
+}

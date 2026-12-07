@@ -19,8 +19,9 @@ import (
 // gh.*, the remote ref for repo.push) and never runs it again.
 //
 // An approval is an SSH signature over H by an approver key (approvers.go, #24).
-// A clean task's push that a standing push policy covers runs with no ask (pushpolicy.go, #303).
-// shortcut: no batch, quote or ask grant yet (#356, #357, milestone 8). Every ask cap is enforced (asks.go).
+// A clean task's push that a standing push policy covers runs with no ask (pushpolicy.go, #303). A quote prices a plan
+// (quote.go, #356), and one signature approves a batch, whose members run in order (batch.go, #357, #358).
+// shortcut: no ask grant yet (milestone 8). Every ask cap is enforced (asks.go).
 
 // Ask windows (§5.4): an ask expires 15 min after creation, and an approval must start executing within 15 min.
 const (

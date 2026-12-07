@@ -42,23 +42,24 @@ func (s *server) opState(id string) (intent bool, status string, err error) {
 
 // reconcileStart is recovery's first pass (§5.2), before rootd listens: an earlier release's rows first
 // (upgradeRows), then every pending or approved row past its window expires, every executing row with no INTENT is
-// refused BUSY (nothing ran), and one with a RESULT takes its state, an indeterminate one with its re-offer
-// (toIndeterminate). A row with an INTENT and no RESULT needs agentbox-git, which starts after rootd: the sweep settles
-// it; a workspace.restore's is settled here by the live tree's digest (#360). Then each task block an undo held goes,
-// but an executing row's. Each row claimed after it is this process's own execution (#528).
-// shortcut: a batch's members are #358's to settle.
+// refused BUSY (nothing ran; a batch member BATCH_ABORTED), and one with a RESULT takes its state, an indeterminate one
+// with its re-offer (toIndeterminate). A row with an INTENT and no RESULT needs agentbox-git, which starts after rootd:
+// the sweep settles it; a workspace.restore's is settled here by the live tree's digest (#360). Then nothing in a batch
+// runs again (§5.2 Batches): each batch row left approved or executing ends with its members (settleBatch), or once the
+// sweep has settled a member still executing. Then each task block an undo held goes, but an executing row's. Each row
+// claimed after it is this process's own execution (#528).
 func (s *server) reconcileStart() {
 	if err := s.upgradeRows(); err != nil {
 		log.Printf("pending rows of an earlier release: %v; the next start tries again", err)
 	}
 	s.expireAll()
-	for _, id := range s.pendingIDs(`state='executing'`) {
+	for _, id := range s.pendingIDs(`state='executing' AND coalesce(json_extract(op, '$.name'), '') != 'ask.batch'`) {
 		intent, status, err := s.opState(id)
 		switch {
 		case err != nil:
 			log.Printf("pending %s: op.get: %v: left executing for the sweep", id, err)
 		case !intent:
-			s.finish(id, "refused", "BUSY", nil) // rootd stopped between the claim and the INTENT: nothing ran
+			s.finish(id, "refused", s.noIntent(id), nil) // rootd stopped between the claim and the INTENT: nothing ran
 			log.Printf("pending %s: no INTENT: refused", id)
 		case status != "":
 			s.took(id, status)
@@ -67,7 +68,20 @@ func (s *server) reconcileStart() {
 			log.Printf("pending %s: a restore with an INTENT alone: %v", id, s.reconcileRow(id)) // its task block keeps the tree as it was
 		}
 	}
+	for _, id := range s.pendingIDs(`state IN ('approved','executing') AND json_extract(op, '$.name') = 'ask.batch'`) {
+		s.settleBatch(id)
+	}
 	s.releaseUndos()
+}
+
+// noIntent is the reason of an executing row recovery finds with no INTENT, which it refuses: nothing ran (§5.2). A
+// batch member's is BATCH_ABORTED, since nothing in a batch runs again after a restart (§5.2 Batches), any other's BUSY.
+func (s *server) noIntent(id string) string {
+	var n int
+	if s.db.QueryRow(`SELECT count(*) FROM pending WHERE id=? AND batch IS NOT NULL`, id).Scan(&n); n == 1 {
+		return ops.BatchAborted.String()
+	}
+	return ops.Busy.String()
 }
 
 // pendingIDs is the ids of the rows where matches, oldest first.
@@ -138,17 +152,19 @@ func (s *server) sweepLoop(ctx context.Context) {
 
 // sweep is one pass of recovery's sweep: each approved row inside its window, not a batch row or member, goes to the
 // runner, the one path that runs a row a crash left approved (#350); then each executing row this process isn't
-// running goes through its executor's Reconcile, once. A row whose look fails, a broker down, stays executing for the
-// next sweep, and holds up no other (F3.16).
+// running goes through its executor's Reconcile, once, each batch row after its members. A row whose look fails, a
+// broker down, stays executing for the next sweep, and holds up no other (F3.16).
 func (s *server) sweep() {
 	now := s.clock().UnixMilli()
 	for _, id := range s.pendingIDs(`state='approved' AND approved_at > ? AND batch IS NULL AND json_extract(op, '$.name') != 'ask.batch'`,
 		now-approvalTTL.Milliseconds()) {
 		s.executeLater(id)
 	}
-	for _, id := range s.pendingIDs(`state='executing'`) {
-		if rep := s.reconcileRow(id); rep["retry"] == true {
-			log.Printf("pending %s: left executing for the next sweep: %v", id, rep["error"])
+	for _, where := range []string{`coalesce(json_extract(op, '$.name'), '') != 'ask.batch'`, `json_extract(op, '$.name') = 'ask.batch'`} {
+		for _, id := range s.pendingIDs(`state='executing' AND ` + where) {
+			if rep := s.reconcileRow(id); rep["retry"] == true {
+				log.Printf("pending %s: left executing for the next sweep: %v", id, rep["error"])
+			}
 		}
 	}
 }
@@ -167,14 +183,18 @@ func (s *server) reconcileRow(id string) reply {
 const reconciling = "reconciling"
 
 // inspect settles one executing row, which the caller holds in flight: a RESULT already in the chain gives its state;
-// else the op's executor looks for the effect (Reconcile). It never runs the effect.
+// else the op's executor looks for the effect (Reconcile). It never runs the effect. A batch row has no INTENT of its
+// own: its executor settles it from its members (batchOp).
 func (s *server) inspect(id string) reply {
+	if s.isBatch(id) {
+		return s.executor("ask.batch").Reconcile(s, pendingRow{ID: id}, pendingP{})
+	}
 	intent, status, err := s.opState(id)
 	if err != nil {
 		return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "op.get: " + err.Error()}
 	}
 	if !intent {
-		s.finish(id, "refused", "BUSY", nil)
+		s.finish(id, "refused", s.noIntent(id), nil)
 		return reply{"ok": false, "id": id, "state": "refused"}
 	}
 	if status != "" {
@@ -292,21 +312,49 @@ func (s *server) moveIndeterminate(id string, in *pInputs, now int64) (next stri
 	return next, true, tx.Commit()
 }
 
-// pendingDeny is pending.deny{id} (§5.3 Admin ops without an approver signature): an admin's denial of an open ask,
-// audited as an admin op: its INTENT under its own op_ id, naming the row, auditd's ACK, the move to denied
-// ASK_DENIED through settle, then RESULT. It writes no pending.signer, which names only the approver whose signature
-// approved the row (#24). With no ACK, nothing changes.
-func (s *server) pendingDeny(id, admin string) reply {
-	var st string
-	if !ids.Is(ids.Pending, id) || s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st) != nil || st != "pending" && st != "approved" {
+// pendingDeny is pending.deny{id, strike?, all?} (§5.3 Admin ops without an approver signature): an admin's denial
+// of an open ask, audited as an admin op: its INTENT under its own op_ id, naming the row (and the strike list or all),
+// auditd's ACK, the move to denied through settle, then RESULT. A single takes neither strike nor all, and ends
+// ASK_DENIED. A batch takes exactly one of a non-empty strike list of its members' idx values, each once, or all
+// (§5.2 Batches Deny): the batch row and each struck member end ASK_DENIED, final for its match key in the task (§5.4
+// step 5), and each other member batch_denied, which may be asked again. A member is denied only with its batch
+// (batch_member). It writes no pending.signer, which names only the approver whose signature approved the row (#24).
+// With no ACK, nothing changes.
+func (s *server) pendingDeny(r request, admin string) reply {
+	id := r.ID
+	var st, name string
+	var batch sql.NullString
+	var n int64 // the row's members
+	if !ids.Is(ids.Pending, id) || s.db.QueryRow(`SELECT state, coalesce(json_extract(op, '$.name'), ''), batch, (SELECT count(*) FROM pending WHERE batch=?)
+		FROM pending WHERE id=?`, id, id).Scan(&st, &name, &batch, &n) != nil || st != "pending" && st != "approved" {
 		return reply{"ok": false, "error": "no open ask " + id}
 	}
+	if batch.Valid {
+		return reply{"ok": false, "reason": "batch_member", "error": id + " is a member of batch " + batch.String + ": deny the batch, with --strike or --all"}
+	}
+	args, strike := map[string]any{"id": id}, map[int64]bool{}
+	switch {
+	case name != "ask.batch" && (r.Strike != nil || r.All):
+		return reply{"ok": false, "reason": "bad_request", "error": id + " is one op: deny it with no --strike or --all"}
+	case name == "ask.batch" && !(r.All && r.Strike == nil || !r.All && len(r.Strike) > 0):
+		return reply{"ok": false, "reason": "bad_request", "error": id + " is a batch: deny it with --strike K,... (the pages to strike) or --all"}
+	case r.All:
+		args["all"] = true
+	case name == "ask.batch":
+		for _, k := range r.Strike {
+			if k < 0 || k >= n || strike[k] {
+				return reply{"ok": false, "reason": "bad_request", "error": "a strike list names each member once, by its idx: 0 to its member count less 1"}
+			}
+			strike[k] = true
+		}
+		args["strike"] = r.Strike
+	}
 	op := ids.New(ids.Op)
-	if err := s.audit(map[string]any{"type": "INTENT", "opId": op, "name": "pending.deny", "origin": "admin", "args": map[string]any{"id": id},
+	if err := s.audit(map[string]any{"type": "INTENT", "opId": op, "name": "pending.deny", "origin": "admin", "args": args,
 		"ts": time.Now().UnixMilli()}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
 	}
-	moved, err := s.denyOpen(id)
+	moved, err := s.denyOpen(id, strike, r.All)
 	res := map[string]any{"type": "RESULT", "opId": op, "status": "executed"}
 	switch {
 	case err != nil:
@@ -329,20 +377,32 @@ func (s *server) pendingDeny(id, admin string) reply {
 	return rep
 }
 
-// denyOpen is pending.deny's transaction: id, if still pending or approved, moves to denied ASK_DENIED. It reports
-// whether it moved.
-func (s *server) denyOpen(id string) (bool, error) {
+// denyOpen is pending.deny's transaction: id, if still pending or approved, moves to denied ASK_DENIED, and so do a
+// batch's members, each struck one or all of them; any other member batch_denied. A batch whose members are not all open
+// moves nothing. It reports whether it moved.
+func (s *server) denyOpen(id string, strike map[int64]bool, all bool) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	var n int
-	if err := tx.QueryRow(`SELECT count(*) FROM pending WHERE id=? AND state IN ('pending','approved')`, id).Scan(&n); err != nil || n != 1 {
+	var n, members, open int
+	if err := tx.QueryRow(`SELECT (SELECT count(*) FROM pending WHERE id=? AND state IN ('pending','approved')), (SELECT count(*) FROM pending WHERE batch=?),
+		(SELECT count(*) FROM pending WHERE batch=? AND state IN ('pending','approved'))`, id, id, id).Scan(&n, &members, &open); err != nil || n != 1 || open != members {
 		return false, err
 	}
-	if err := settle(tx, final{state: "denied", reason: ops.AskDenied.String()}, `id=:id`, sql.Named("id", id)); err != nil {
+	denied := ops.AskDenied.String()
+	if err := settle(tx, final{state: "denied", reason: denied}, `id=:id`, sql.Named("id", id)); err != nil {
 		return false, err
+	}
+	for k := range members {
+		reason := ops.BatchDenied
+		if all || strike[int64(k)] {
+			reason = denied
+		}
+		if err := settle(tx, final{state: "denied", reason: reason}, `batch=:id AND batch_idx=:k`, sql.Named("id", id), sql.Named("k", k)); err != nil {
+			return false, err
+		}
 	}
 	return true, tx.Commit()
 }

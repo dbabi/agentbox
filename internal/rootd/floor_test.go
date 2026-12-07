@@ -411,10 +411,10 @@ func TestBindQuote(t *testing.T) {
 }
 
 // #23: every op rootd binds and runs has a registry template, so a P for any of them is one a human can read and sign;
-// file.write's test executor too.
+// file.write's test executor too. An ask.batch's BatchP renders as its members' pages (render.Batch, #358).
 func TestExecutorTemplates(t *testing.T) {
 	for _, name := range append(slices.Sorted(maps.Keys(executors)), "file.write") {
-		if o, ok := ops.Lookup(name); !ok || len(o.Fields) == 0 {
+		if o, ok := ops.Lookup(name); !ok || len(o.Fields) == 0 && name != "ask.batch" {
 			t.Errorf("%s has an executor and no registry template", name)
 		}
 	}

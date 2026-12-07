@@ -752,8 +752,18 @@ func TestRecovery(t *testing.T) {
 // texts only in an open row; each next names a free row of the same task and key, which no other row names; asks_used
 // counts the kind ask rows alone; a row agrees with its RESULT; and after a restart with agentbox-git answering, no row
 // is approved inside its window or executing. The runs go on 8 rigs at once; AGENTBOX_MODEL_RUNS sets their number.
-func TestPendingModel(t *testing.T) {
-	runs := 2000
+func TestPendingModel(t *testing.T) { modelTest(t, 2000, false) }
+
+// #358 TestBatchModel: TestPendingModel's walk over 1,000 seeded runs, with ask.batch push+pr batches beside the
+// singles, a third of its steps a batch's own: one submitted, approved under agentbox-approve-batch-v1 (some that crash at
+// one of the six points, batch.next among them) or denied with a strike list or all. After every step, besides the
+// model's checks: a member's effect ran only once every earlier member was executed; a final batch row has no open
+// member, and is executed if every member is, else the first member that isn't in its state and reason (refused for
+// an expired or denied one, failed INDETERMINATE for an indeterminate one); asks_used counts each batch once.
+func TestBatchModel(t *testing.T) { modelTest(t, 1000, true) }
+
+// modelTest runs runs seeded walks (AGENTBOX_MODEL_RUNS sets their number), with batches or not, on 8 rigs at once.
+func modelTest(t *testing.T, runs int, batches bool) {
 	if n, err := strconv.Atoi(os.Getenv("AGENTBOX_MODEL_RUNS")); err == nil {
 		runs = n
 	}
@@ -769,7 +779,7 @@ func TestPendingModel(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for seed := uint64(i); seed < uint64(runs) && !t.Failed(); seed += rigs {
-				modelRun(t, g, seed)
+				modelRun(t, g, seed, batches)
 			}
 		}()
 	}
@@ -797,15 +807,15 @@ func TestPendingModel(t *testing.T) {
 	t.Logf("%d runs reached %s", runs, strings.Join(states, "; "))
 }
 
-// modelRow is one pending row as the model checks it.
+// modelRow is one pending row as the model checks it: batch is a member's batch row, and isBatch marks a batch row.
 type modelRow struct {
-	id, kind, state, key, next string
-	plain                      bool
-	created, exp, approved     int64
+	id, kind, state, reason, key, next, batch string
+	plain, isBatch                            bool
+	created, exp, approved, idx               int64
 }
 
-// modelRun is TestPendingModel's run seed on rig g, in a task of its own.
-func modelRun(t *testing.T, g *gitRig, seed uint64) {
+// modelRun is TestPendingModel's run seed on rig g, in a task of its own, and TestBatchModel's with batches.
+func modelRun(t *testing.T, g *gitRig, seed uint64, batches bool) {
 	rng := rand.New(rand.NewPCG(seed, 351))
 	var mu sync.Mutex
 	execs := map[string]int{}
@@ -823,6 +833,14 @@ func modelRun(t *testing.T, g *gitRig, seed uint64) {
 			mu.Lock()
 			execs[id]++
 			mu.Unlock()
+			var batch string
+			var idx, before int
+			if g.s.db.QueryRow(`SELECT coalesce(batch, ''), coalesce(batch_idx, 0) FROM pending WHERE id=?`, id).Scan(&batch, &idx); batch != "" {
+				g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE batch=? AND batch_idx < ? AND state != 'executed'`, batch, idx).Scan(&before)
+				if before != 0 {
+					t.Errorf("seed %d: member %d of batch %s ran before %d earlier members were executed", seed, idx, batch, before)
+				}
+			}
 			switch em {
 			case "failed":
 				return map[string]any{"ok": false, "what": "other", "detail": "POST: 422"}, nil
@@ -849,8 +867,9 @@ func modelRun(t *testing.T, g *gitRig, seed uint64) {
 		return
 	}
 	rowsOf := func() []modelRow {
-		rs, err := g.s.db.Query(`SELECT id, kind, state, match_key, coalesce(next, ''), plaintext IS NOT NULL, created_at, expires_at, coalesce(approved_at, 0)
-			FROM pending WHERE task=? ORDER BY created_at, id`, task)
+		rs, err := g.s.db.Query(`SELECT id, kind, state, coalesce(reason, ''), match_key, coalesce(next, ''), coalesce(batch, ''),
+			json_extract(op, '$.name') = 'ask.batch', plaintext IS NOT NULL, created_at, expires_at, coalesce(approved_at, 0), coalesce(batch_idx, 0)
+			FROM pending WHERE task=? ORDER BY created_at, batch_idx, id`, task)
 		if err != nil {
 			t.Errorf("seed %d: %v", seed, err)
 			return nil
@@ -859,7 +878,7 @@ func modelRun(t *testing.T, g *gitRig, seed uint64) {
 		var out []modelRow
 		for rs.Next() {
 			var r modelRow
-			rs.Scan(&r.id, &r.kind, &r.state, &r.key, &r.next, &r.plain, &r.created, &r.exp, &r.approved)
+			rs.Scan(&r.id, &r.kind, &r.state, &r.reason, &r.key, &r.next, &r.batch, &r.isBatch, &r.plain, &r.created, &r.exp, &r.approved, &r.idx)
 			out = append(out, r)
 		}
 		return out
@@ -893,7 +912,7 @@ func modelRun(t *testing.T, g *gitRig, seed uint64) {
 			if r.kind != "run" && openState(st) {
 				open[r.key]++
 			}
-			if r.kind == "ask" {
+			if r.kind == "ask" && r.batch == "" { // a batch is one ask
 				asks++
 			}
 			mu.Lock()
@@ -941,9 +960,89 @@ func modelRun(t *testing.T, g *gitRig, seed uint64) {
 		if used != asks {
 			t.Errorf("seed %d %v: asks_used %d for %d ask rows", seed, steps, used, asks)
 		}
+		// a final batch row: no open member, nothing run past the first member not executed, and the batch as that member
+		for _, b := range rs {
+			if !b.isBatch || openState(b.state) {
+				continue
+			}
+			var ms []modelRow
+			for _, r := range rs {
+				if r.batch == b.id {
+					ms = append(ms, r)
+				}
+			}
+			stop := slices.IndexFunc(ms, func(r modelRow) bool { return r.state != "executed" })
+			for i, m := range ms {
+				mu.Lock()
+				ran := execs[m.id]
+				mu.Unlock()
+				if openState(m.state) || stop >= 0 && i > stop && ran > 0 {
+					t.Errorf("seed %d %v: batch %s is %s, its member %d %s and ran %d times", seed, steps, b.id, b.state, i, m.state, ran)
+				}
+			}
+			ok := true
+			switch {
+			case stop < 0:
+				ok = b.state == "executed"
+			case b.state == "denied" || b.state == "expired": // at its claim, or by a human, a revocation or the task's end: every member with it
+				ok = !slices.ContainsFunc(ms, func(r modelRow) bool { return r.state != b.state })
+			case ms[stop].state == "indeterminate":
+				ok = b.state == "failed" && b.reason == ops.Indeterminate.String()
+			default:
+				f := ms[stop]
+				ok = b.reason == f.reason && (b.state == f.state || b.state == "refused" && (f.state == "expired" || f.state == "denied"))
+			}
+			if !ok || len(ms) != 2 {
+				t.Errorf("seed %d %v: batch %s is %s %s, its members %+v", seed, steps, b.id, b.state, b.reason, ms)
+			}
+		}
 	}
 	for step, n := 0, 3+rng.IntN(10); step < n; step++ {
 		restarted = false
+		if batches && rng.IntN(3) == 0 { // a batch's own step
+			switch a := rng.IntN(100); {
+			case a < 40:
+				ref, body := fmt.Sprint("refs/heads/agent/claude/b", rng.IntN(2)), fmt.Sprint("model pr ", rng.IntN(2))
+				g.batchIn(task, "push+pr", []any{bpush("origin", ref, oidA), bpr("origin", ref, "main", body)})
+				steps = append(steps, "batch "+ref+" "+body)
+			case a < 80:
+				r, ok := pick(func(r modelRow) bool { return r.isBatch && shown(r) == "pending" })
+				if !ok {
+					continue
+				}
+				point, fired := "", func() bool { return false }
+				if rng.IntN(3) == 0 {
+					point = []string{"pending.approved", "pending.claimed", "pending.intent", "pending.effect", "pending.verdict", "batch.next"}[rng.IntN(6)]
+					fired = g.crashAt(point)
+				}
+				done := make(chan struct{})
+				go func() { // a crash at pending.approved ends this goroutine
+					defer close(done)
+					g.approveBatchOnly(t, g.key, r.id)
+				}()
+				<-done
+				g.wait()
+				crashed = crashed || fired()
+				g.s.cfg.SealCrash = nil
+				steps = append(steps, "approve batch "+point)
+			default:
+				r, ok := pick(func(r modelRow) bool { return r.isBatch && (r.state == "pending" || r.state == "approved") })
+				if !ok {
+					continue
+				}
+				var strike []int64
+				all := rng.IntN(3) == 0
+				for _, k := range rng.Perm(2)[:1+rng.IntN(2)] {
+					if !all {
+						strike = append(strike, int64(k))
+					}
+				}
+				g.s.pendingAdmin(request{Op: "pending.deny", ID: r.id, Strike: strike, All: all}, "boxadmin:admin")
+				steps = append(steps, fmt.Sprint("deny batch ", strike, " ", all))
+			}
+			check()
+			continue
+		}
 		switch a := rng.IntN(100); {
 		case a < 25:
 			body := fmt.Sprint("model ", rng.IntN(2))

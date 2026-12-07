@@ -1108,9 +1108,10 @@ l = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ask.batch", "params": {"sh
 print(l[:-1] + " " * (290 * 1024 - len(l)) + "}")
 PY
 chmod 0644 $G/big.line
-check "a 290 KiB push+reply line reaches admission and passes every step: FLOOR_NEVER{never_available}, charged its 4 items" '[ -n "$TF" ] &&
+check "a 290 KiB push+reply line reaches admission and passes every step: one NEEDS_SIGNATURE naming its batch row, 4 member rows, no quote charge (#358)" '[ -n "$TF" ] &&
   [ "$(($(wc -c < $G/big.line) - 1))" = 296960 ] && runuser -u ag-gg -- python3 $G/line.py /run/agentbox-gate/t/$TF/gate.sock @$G/big.line > $G/big && cat $G/big &&
-  refused $G/big "FLOOR_NEVER{never_available}" - && charged $TF 4 1 && [ "$(sq $DB "select count(*) from pending where task=?" $TF)" = 0 ]'
+  grep -qF "\"code\":\"NEEDS_SIGNATURE\",\"by\":\"floor\",\"op\":\"ask.batch\"" $G/big && BF=$(pnd $G/big) && charged $TF 0 0 &&
+  [ "$(sq $DB "select count(*) from pending where batch=?" "$BF")" = 4 ]'
 # the line caps: 64 KiB for any other method, 512 KiB for ask.batch, each one byte past it CAP_REACHED{body_bytes}
 python3 -c 'l = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"repo.create\",\"params\":{\"name\":\"capped\"}}"; print(l[:-1] + " " * (64 * 1024 + 1 - len(l)) + "}")' > $G/long.line
 python3 -c 'import sys; l = open(sys.argv[1]).read().rstrip("\n"); print(l[:-1] + " " * (512 * 1024 + 1 - len(l)) + "}")' $G/big.line > $G/huge.line
@@ -1119,8 +1120,9 @@ check "a repo.create line of 64 KiB and 1 byte is CAP_REACHED{body_bytes} with l
   runuser -u ag-gg -- python3 $G/line.py /run/agentbox-gate/t/$TF/gate.sock @$G/long.line @$G/huge.line > $G/caps && cat $G/caps &&
   [ "$(grep -c "\"what\":\"body_bytes\"" $G/caps)" = 2 ] && grep -qF "\"limit\":65536" $G/caps && grep -qF "\"limit\":524288" $G/caps &&
   [ ! -d $GIT/gg/capped.git ]'
-check "no batch made a pending row; the one open ask was the single the human denied" '
-  [ "$(sq $DB "select count(*) from pending where task in (?,?,?,?,?,?)" $TA $TB $TC $TD $TE $TF)" = 1 ] && [ "$(pstate "$P1")" = denied ]'
+check "no refused batch made a pending row: the rows are the single the human denied and the 290 KiB batch's 5" '
+  [ "$(sq $DB "select count(*) from pending where task in (?,?,?,?,?,?)" $TA $TB $TC $TD $TE $TF)" = 6 ] && [ "$(pstate "$P1")" = denied ] &&
+  [ "$(sq $DB "select count(*) from pending where task in (?,?,?,?,?)" $TA $TB $TC $TD $TE)" = 1 ]'
 for t in $TA $TB $TC $TD $TE $TF; do $B task stop --task $t >/dev/null; done
 rm -f $RS/agentbox-rootd.service.d/50-gg-admit.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service
 check "the audit chain verifies" '$B audit verify'

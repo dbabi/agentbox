@@ -168,9 +168,13 @@ func cmdPending(args []string) error {
 		return adminCall(map[string]any{"op": "pending.list"}, "pending list")
 	case "get", "approve", "deny":
 		id := fs.String("id", "", "the pending id (pnd_...)")
-		asJSON := new(bool)
-		if args[0] == "get" {
+		asJSON, strike, all := new(bool), new(string), new(bool)
+		switch args[0] {
+		case "get":
 			fs.BoolVar(asJSON, "json", false, "rootd's reply: its bytes as sent into a pipe, escaped on a terminal")
+		case "deny":
+			fs.StringVar(strike, "strike", "", "a batch's pages to strike, K,... from 1: each a final no for its op in the task, the others asked again")
+			fs.BoolVar(all, "all", false, "strike every page of a batch")
 		}
 		if err := parse(fs, args[1:]); err != nil {
 			return err
@@ -185,7 +189,11 @@ func cmdPending(args []string) error {
 		case args[0] == "get":
 			return pendingShow(*id, os.Stdout)
 		case args[0] == "deny":
-			return adminCall(map[string]any{"op": "pending.deny", "id": *id}, "pending deny")
+			req, err := denyRequest(*id, *strike, *all)
+			if err != nil {
+				return err
+			}
+			return adminCall(req, "pending deny")
 		}
 		sig, err := io.ReadAll(io.LimitReader(os.Stdin, sshsig.MaxArmored+1))
 		if err != nil {
@@ -200,6 +208,29 @@ func cmdPending(args []string) error {
 		return err
 	}
 	return fmt.Errorf("pending: unknown subcommand %q", args[0])
+}
+
+// denyRequest is pending deny's line (§5.2 Batches Deny): a single's id alone; a batch's with --strike K,... (its pages,
+// from 1, which go as idx values from 0) or --all. rootd refuses a batch's with neither, and a single's with either.
+func denyRequest(id, strike string, all bool) (map[string]any, error) {
+	req := map[string]any{"op": "pending.deny", "id": id}
+	switch {
+	case strike != "" && all:
+		return nil, errors.New("pending deny: --strike and --all name the batch's pages two ways: give one")
+	case all:
+		req["all"] = true
+	case strike != "":
+		var idx []int
+		for _, k := range strings.Split(strike, ",") {
+			n, err := strconv.Atoi(k)
+			if err != nil || n < 1 || strconv.Itoa(n) != k {
+				return nil, errors.New("pending deny: --strike takes the batch's page numbers, from 1, with commas between: 2 or 1,3")
+			}
+			idx = append(idx, n-1)
+		}
+		req["strike"] = idx
+	}
+	return req, nil
 }
 
 // cmdOp is the admin CLI for an op only a human settles (§5.2 recovery), over rootd-admin.sock: op resolve tells rootd

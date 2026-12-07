@@ -61,8 +61,8 @@ func (c Config) approverFile() string {
 // pendingApprove is pending.approve{id, sig} (§5.4 CLI step 3): not_found, then batch_member, then bad_signature for no
 // signature or one over 1 KiB. Under the approver lock, sig must verify over Message(h) of the row's stored h, against
 // the unrevoked approvers' keys, under agentbox-approve-batch-v1 for an ask.batch row and agentbox-approve-v1 for any
-// other: unknown_signer or bad_signature. A verified ask.batch row is refused until #358. Then the approval, with signer
-// <name>:ssh and the signature; the effect runs after the reply.
+// other: unknown_signer or bad_signature. Then the approval, with signer <name>:ssh and the signature, of the row, or
+// of an ask.batch row and its members (#358); the effect runs after the reply.
 func (s *server) pendingApprove(id, sig string) reply {
 	var h string
 	var name, batch sql.NullString
@@ -97,8 +97,6 @@ func (s *server) approveSigned(id, h, ns string, msg []byte, sig string) reply {
 		return fail("unknown_signer")
 	case err != nil:
 		return fail("bad_signature")
-	case ns == approval.BatchNamespace:
-		return fail("refused") // an ask.batch is approved and run with #358
 	}
 	return s.approve(id, h, names[i]+":ssh", sigJSON(sig), nil)
 }
