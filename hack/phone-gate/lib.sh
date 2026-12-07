@@ -209,3 +209,23 @@ PY
 logged() { i=0; until journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -qF -- "$1"; do i=$((i+1)); [ $i -lt 150 ] || return 1; sleep 0.2; done; }
 backdate() { python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.execute("update pending set created_at=created_at-960000, expires_at=expires_at-960000 where id=?", (sys.argv[2],)); d.commit()' \
   /var/lib/agentbox/rootd.db "$1"; }
+# #25's task helpers, for agent ph's tasks with no launch (rootd's AGENTBOX_TEST_NO_LAUNCH). task: a new task: its id.
+# rpc TASK METHOD PARAMS: one request on its gate socket as ph's uid: the reply. ask TASK METHOD PARAMS: that request's
+# NEEDS_SIGNATURE, into $G/ask: its pending id
+cat > $G/line.py <<'PY'
+import socket, sys
+c = socket.socket(socket.AF_UNIX)
+c.settimeout(60)
+c.connect(sys.argv[1])
+c.sendall(sys.argv[2].encode() + b"\n")
+b = b""
+while not b.endswith(b"\n"):
+    d = c.recv(65536)
+    if not d:
+        break
+    b += d
+sys.stdout.write(b.decode())
+PY
+task() { echo "a phone gate task" | $A task new --agent ph --cli sh --asks 10 | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
+rpc() { runuser -u ag-ph -- python3 $G/line.py /run/agentbox-gate/t/$1/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":$3}"; }
+ask() { rpc "$@" > $G/ask; cat $G/ask >&2; grep -qF '"code":"NEEDS_SIGNATURE"' $G/ask && sed -n 's/.*"id":"\(pnd_[0-9A-Z]*\)".*/\1/p' $G/ask | head -n 1; }
