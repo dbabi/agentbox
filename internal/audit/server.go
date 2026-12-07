@@ -603,9 +603,13 @@ type request struct {
 	ErrorCode string          `json:"errorCode"`
 }
 
+// opView is op.get's answer: the op's INTENT, its origin and signer as the INTENT has them (#143), and its RESULT's
+// status once there is one.
 type opView struct {
 	OpID      string `json:"opId"`
 	Name      string `json:"name"`
+	Origin    string `json:"origin,omitempty"`
+	Signer    string `json:"signer,omitempty"`
 	IntentSeq int64  `json:"intentSeq"`
 	ResultSeq *int64 `json:"resultSeq,omitempty"`
 	Status    string `json:"status,omitempty"`
@@ -723,7 +727,8 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		var o opView
 		var rs sql.NullInt64
 		var st sql.NullString
-		err := s.db.QueryRow("SELECT op_id, name, intent_seq, result_seq, status FROM ops WHERE op_id=?", r.OpID).Scan(&o.OpID, &o.Name, &o.IntentSeq, &rs, &st)
+		err := s.db.QueryRow("SELECT op_id, name, coalesce(origin, ''), coalesce(signer, ''), intent_seq, result_seq, status FROM ops WHERE op_id=?", r.OpID).
+			Scan(&o.OpID, &o.Name, &o.Origin, &o.Signer, &o.IntentSeq, &rs, &st)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Reply{OK: true}
 		}

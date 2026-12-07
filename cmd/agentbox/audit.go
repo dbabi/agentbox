@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,8 +19,11 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/escape"
+	"agentbox/internal/git"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd"
 )
 
 const auditDir = "/var/lib/agentbox/audit"
@@ -151,7 +155,7 @@ func cmdAuditd(args []string) error {
 
 func cmdAudit(args []string) error {
 	if len(args) == 0 {
-		return errors.New("audit: expected verify, denial or send")
+		return errors.New("audit: expected verify, denial, who or send")
 	}
 	fs := flag.NewFlagSet("audit "+args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -194,6 +198,15 @@ func cmdAudit(args []string) error {
 			return errUsage
 		}
 		return auditDenial(os.Stdout, *dir, fs.Arg(0))
+	case "who":
+		if err := fs.Parse(args[1:]); err != nil {
+			return errUsage
+		}
+		if fs.NArg() != 1 || !ids.Is(ids.Pending, fs.Arg(0)) && !git.ValidOID(fs.Arg(0)) {
+			fmt.Fprintf(os.Stderr, "agentbox: audit who: want one pending id, pnd_<ULID>, or one full commit id, 40 or 64 lowercase hex digits, got %+q\n", fs.Args())
+			return errUsage
+		}
+		return auditWho(os.Stdout, fs.Arg(0))
 	case "send":
 		sock := fs.String("socket", "", "producer socket, e.g. /run/agentbox-audit/rootd.sock")
 		timeout := fs.Duration("timeout", 10*time.Second, "give up on a reply after this long")
@@ -245,7 +258,7 @@ func auditDenial(out io.Writer, dir, id string) error {
 		}
 		return s
 	}
-	at := func(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z") }
+	at := utcMs
 	for _, r := range recs {
 		d, where := r.d, fmt.Sprintf("producer=%s seq=%d at=%s", val(r.Producer), r.Seq, at(r.TsWall))
 		if r.Type == "DENY_FLOOD" {
@@ -273,6 +286,104 @@ func auditDenial(out io.Writer, dir, id string) error {
 		return fmt.Errorf("no DENY record %s", id)
 	}
 	return nil
+}
+
+// utcMs is a time in Unix milliseconds as the audit commands print it.
+func utcMs(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z") }
+
+// auditWho is `agentbox audit who <pnd id|commit>` (#143): rootd-admin.sock's audit.who, each row on one line, then
+// each disagreement with the audit log, and a line when rootd left newer rows out. It fails unless a row names id
+// and auditd agrees with each one that ran.
+func auditWho(out io.Writer, id string) error {
+	req := map[string]any{"op": "audit.who", "id": id}
+	if !ids.Is(ids.Pending, id) {
+		req = map[string]any{"op": "audit.who", "oid": id}
+	}
+	line, err := adminLineFor(req, "audit who", time.Minute)
+	if err != nil {
+		fmt.Fprint(out, printable(string(line)))
+		return err
+	}
+	var rep rootd.WhoReply
+	if err := json.Unmarshal(line, &rep); err != nil {
+		return fmt.Errorf("audit who: rootd's answer does not decode: %v", err)
+	}
+	for _, r := range rep.Ops {
+		fmt.Fprintln(out, whoLine(r))
+	}
+	for _, m := range rep.Mismatches {
+		fmt.Fprintf(out, "mismatch id=%s what=%s rootd=%s audit=%s\n", whoVal(m.ID), whoVal(m.What), whoVal(cmp.Or(m.Rootd, "-")), whoVal(cmp.Or(m.Audit, "-")))
+	}
+	if rep.More {
+		fmt.Fprintf(out, "more: these are the oldest %d, and newer ones name it too\n", len(rep.Ops))
+	}
+	switch {
+	case len(rep.Ops) == 0:
+		return fmt.Errorf("audit who: no operation names %s", id)
+	case rep.AuditUnavailable:
+		return errors.New("audit who: auditd did not answer, so the operations that ran are not checked against the audit log")
+	case len(rep.Mismatches) > 0:
+		return fmt.Errorf("audit who: %d disagreements between rootd's rows and the audit log", len(rep.Mismatches))
+	}
+	return nil
+}
+
+// whoLine is one row of audit who: its id, then key=value for each field it has, in one order.
+func whoLine(r rootd.WhoRow) string {
+	ts := func(ms int64) string {
+		if ms == 0 {
+			return ""
+		}
+		return utcMs(ms)
+	}
+	num := func(n int64) string {
+		if n == 0 {
+			return ""
+		}
+		return strconv.FormatInt(n, 10)
+	}
+	var res rootd.WhoResult
+	if r.Result != nil {
+		res = *r.Result
+	}
+	var pol rootd.WhoPolicy
+	idx, sig, inForce := "", "", ""
+	if r.Policy != nil {
+		pol, inForce = *r.Policy, "no"
+		if pol.InForce {
+			inForce = "yes"
+		}
+	}
+	if r.BatchIdx != nil {
+		idx = strconv.FormatInt(*r.BatchIdx, 10)
+	}
+	if r.NoSignature {
+		sig = "none"
+	}
+	b := []string{whoVal(r.ID)}
+	for _, f := range [][2]string{{"op", r.Op}, {"kind", r.Kind}, {"state", r.State}, {"reason", r.Reason}, {"next", r.Next}, {"batch", r.Batch},
+		{"batchIdx", idx}, {"created", ts(r.CreatedAt)}, {"approved", ts(r.ApprovedAt)}, {"expires", ts(r.ExpiresAt)}, {"agent", r.Agent},
+		{"task", r.Task}, {"chain", strings.Join(r.Chain, ",")}, {"origin", r.Origin}, {"trace", r.Trace}, {"human", r.Human}, {"remote", r.Remote},
+		{"url", r.RemoteURL}, {"project", r.Project}, {"ref", r.Ref}, {"oid", r.OID}, {"srcOid", r.SrcOID}, {"dstOid", r.DstOID},
+		{"number", num(r.Number)}, {"result.oid", res.OID}, {"result.headOid", res.HeadOID}, {"result.number", num(res.Number)},
+		{"result.url", res.URL}, {"signer", r.Signer}, {"fingerprint", r.Fingerprint}, {"credIdHash", r.CredIDHash}, {"signature", sig},
+		{"policy", pol.ID}, {"policy.inForce", inForce}, {"policy.setAt", ts(pol.SetAt)}, {"audit", r.Audit}} {
+		if f[1] != "" {
+			b = append(b, f[0]+"="+whoVal(f[1]))
+		}
+	}
+	return strings.Join(b, " ")
+}
+
+// whoVal is one value of an audit who line: as it is when it holds only printable ASCII and no space, quote or
+// backslash; otherwise quoted, with each quote and backslash escaped and each rune internal/escape refuses written as
+// \u{XXXX}. So no value, a URL GitHub gave included, starts a field, ends its line or drives the terminal.
+func whoVal(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' || r == '"' || r == '\\' }) {
+		return s
+	}
+	e, _ := escape.String(strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s))
+	return `"` + e + `"`
 }
 
 // auditSend is a producer: it sends each record and waits for its reply, which it prints. It fails unless every reply

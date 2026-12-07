@@ -652,8 +652,10 @@ type request struct {
 	AckSecrets int `json:"ackSecrets,omitempty"`
 	// phone.setup --rotate-token (#344)
 	RotateToken bool `json:"rotateToken,omitempty"`
-	// pending.get, pending.approve, pending.deny: the pending id; remote.list: agent
+	// pending.get, pending.approve, pending.deny, audit.who: the pending id; remote.list: agent
 	ID string `json:"id,omitempty"`
+	// audit.who (#143): a full commit id, in place of id
+	OID string `json:"oid,omitempty"`
 	// pending.approve (#24): the approver's SSHSIG over H, armored, at most 1 KiB
 	Sig string `json:"sig,omitempty"`
 	// policy.set (§5.2): the whole custom.cedar
@@ -801,6 +803,8 @@ func (s *server) admin(r request, p peer) reply {
 			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the journal can't name its human", p.uid)}
 		}
 		return s.pendingAdmin(r, u.Username+":admin")
+	case "audit.who":
+		return s.auditWho(r)
 	case "approver.add":
 		return s.approverAdd(r, p)
 	case "approver.remove":

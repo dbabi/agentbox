@@ -7,11 +7,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/rootd"
 )
 
 // segment returns recs as one segment's lines, each chained to the one before it (seq and prev) after prev and seq,
@@ -123,5 +125,114 @@ func TestAuditDenial(t *testing.T) {
 	out, err = denial(broken, hit)
 	if err == nil || !strings.Contains(err.Error(), "must end in close") || !strings.HasPrefix(out, "DENY id="+hit+" ") || strings.Count(out, "\n") != 1 {
 		t.Errorf("audit denial on a broken chain: %v, output %q; want the first record, then the failure", err, out)
+	}
+}
+
+// #143: `agentbox audit who` takes one pending id or one full commit id, and anything else is the usage error, which
+// exits 2, with nothing sent; rootd gets audit.who with id or with oid.
+func TestAuditWhoArgs(t *testing.T) {
+	const pnd, oid = "pnd_01JF0000000000000000000001", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	got := fakeAdmin(t, `{"ok":true,"ops":[],"more":false,"mismatches":[],"auditUnavailable":false}`)
+	for _, bad := range [][]string{{}, {pnd, oid}, {"pnd_bad"}, {strings.ToLower(pnd)}, {"dn_01JF0000000000000000000001"}, {oid[:7]},
+		{strings.ToUpper(oid)}, {oid + "a"}, {"-x", pnd}, {pnd + " "}} {
+		if out, err := stdout(t, func() error { return run(append([]string{"audit", "who"}, bad...)) }); !errors.Is(err, errUsage) || len(out) != 0 {
+			t.Errorf("audit who %q: %v, output %q; want the usage error", bad, err, out)
+		}
+	}
+	if len(got()) != 0 {
+		t.Fatalf("a usage error reached rootd: %q", got())
+	}
+	for _, arg := range []string{pnd, oid, strings.Repeat("b", 64)} {
+		if _, err := stdout(t, func() error { return run([]string{"audit", "who", arg}) }); err == nil || exitStatus(err) != 1 {
+			t.Errorf("audit who %s with no rows: %v, want exit 1", arg, err)
+		}
+	}
+	want := []string{`{"id":"` + pnd + `","op":"audit.who"}`, `{"oid":"` + oid + `","op":"audit.who"}`, `{"oid":"` + strings.Repeat("b", 64) + `","op":"audit.who"}`}
+	if !slices.Equal(got(), want) {
+		t.Errorf("rootd got %q, want %q", got(), want)
+	}
+}
+
+// #143: audit who prints each row on one line, then each mismatch, and exits 0 only on a clean match: rows, none in
+// disagreement with the audit log, and auditd up. Each value goes through internal/escape, quoted when it holds a
+// space, a quote, a backslash or anything but printable ASCII, so a hostile URL can't drive the terminal, end its line
+// or forge a field.
+func TestAuditWhoOutput(t *testing.T) {
+	const (
+		id, re, pol = "pnd_01JF0000000000000000000001", "pnd_01JF0000000000000000000002", "pnd_01JF0000000000000000000003"
+		t0          = int64(1796119200000) // 2026-12-01T10:00:00Z
+	)
+	oid := strings.Repeat("a", 40)
+	hostile := "https://github.com/acme/app/pull/1\x1b[2J\n" + re + ` agent=root "q" \ ` + "\u202e\u0336"
+	idx := int64(1)
+	rows := []rootd.WhoRow{
+		{ID: id, Op: "gh.pr.create", Kind: "ask", State: "executed", CreatedAt: t0, ApprovedAt: t0 + 60_000, ExpiresAt: t0 + 900_000, Agent: "gg",
+			Task: "task_01JF0000000000000000000005", Chain: []string{"human:root", "agent:gg"}, Origin: "admin:req_01JF0000000000000000000006",
+			Trace: "trace_01JF0000000000000000000007", Remote: "gg-origin", RemoteURL: "https://github.com/acme/app", Project: "app",
+			Ref: "refs/heads/agent/gg/x", OID: oid, Result: &rootd.WhoResult{HeadOID: oid, Number: 1, URL: hostile}, Signer: "boxadmin:ssh",
+			Fingerprint: "SHA256:Zm9v+/x", Audit: "executed"},
+		{ID: re, Op: "repo.push", Kind: "run", State: "executed", CreatedAt: t0 + 1, ExpiresAt: t0 + 900_001, Agent: "gg", Signer: "boxadmin:ssh",
+			Policy: &rootd.WhoPolicy{ID: pol, InForce: true, SetAt: t0 - 1000}, Batch: id, BatchIdx: &idx, Audit: "executed"},
+		{ID: pol, Op: "push.policy.set", Kind: "ask", State: "refused", Reason: "STALE:remote_changed", CreatedAt: t0 + 2, ExpiresAt: t0 + 900_002,
+			Agent: "gg", Human: "root", Signer: "root:admin", NoSignature: true, Policy: &rootd.WhoPolicy{ID: re}},
+		{ID: "pnd_01JF0000000000000000000004", Op: "repo.push", Kind: "ask", State: "pending", CreatedAt: t0 + 3, ExpiresAt: t0 + 900_003, Agent: "gg",
+			Signer: "boxadmin:pk:" + strings.Repeat("e", 8), CredIDHash: strings.Repeat("e", 8), Next: re},
+	}
+	lines := []string{
+		id + " op=gh.pr.create kind=ask state=executed created=2026-12-01T10:00:00.000Z approved=2026-12-01T10:01:00.000Z expires=2026-12-01T10:15:00.000Z" +
+			" agent=gg task=task_01JF0000000000000000000005 chain=human:root,agent:gg origin=admin:req_01JF0000000000000000000006" +
+			" trace=trace_01JF0000000000000000000007 remote=gg-origin url=https://github.com/acme/app project=app ref=refs/heads/agent/gg/x oid=" + oid +
+			" result.headOid=" + oid + " result.number=1" +
+			` result.url="https://github.com/acme/app/pull/1\u{001B}[2J\u{000A}` + re + ` agent=root \"q\" \\ \u{202E}\u{0336}"` +
+			" signer=boxadmin:ssh fingerprint=SHA256:Zm9v+/x audit=executed",
+		re + " op=repo.push kind=run state=executed batch=" + id + " batchIdx=1 created=2026-12-01T10:00:00.001Z expires=2026-12-01T10:15:00.001Z agent=gg" +
+			" signer=boxadmin:ssh policy=" + pol + " policy.inForce=yes policy.setAt=2026-12-01T09:59:59.000Z audit=executed",
+		pol + " op=push.policy.set kind=ask state=refused reason=STALE:remote_changed created=2026-12-01T10:00:00.002Z expires=2026-12-01T10:15:00.002Z" +
+			" agent=gg human=root signer=root:admin signature=none policy=" + re + " policy.inForce=no",
+		"pnd_01JF0000000000000000000004 op=repo.push kind=ask state=pending next=" + re + " created=2026-12-01T10:00:00.003Z" +
+			" expires=2026-12-01T10:15:00.003Z agent=gg signer=boxadmin:pk:eeeeeeee credIdHash=eeeeeeee",
+	}
+	who := func(r rootd.WhoReply) (string, error) {
+		t.Helper()
+		b, _ := json.Marshal(r)
+		fakeAdmin(t, string(b))
+		out, err := stdout(t, func() error { return run([]string{"audit", "who", oid}) })
+		if strings.ContainsFunc(string(out), func(r rune) bool { return r != '\n' && (r < ' ' || r > '~') }) {
+			t.Errorf("not printable ASCII: %q", out)
+		}
+		return string(out), err
+	}
+	out, err := who(rootd.WhoReply{OK: true, Ops: rows, Mismatches: []rootd.WhoMismatch{}})
+	if err != nil || out != strings.Join(lines, "\n")+"\n" {
+		t.Errorf("a clean match: %v\n%s\nwant\n%s", err, out, strings.Join(lines, "\n")+"\n")
+	}
+	out, err = who(rootd.WhoReply{OK: true, Ops: rows[:1], More: true, Mismatches: []rootd.WhoMismatch{}})
+	if err != nil || out != lines[0]+"\nmore: these are the oldest 1, and newer ones name it too\n" {
+		t.Errorf("more: %v\n%s", err, out)
+	}
+	// each other answer exits 1
+	for _, c := range []struct {
+		name string
+		rep  rootd.WhoReply
+		tail string
+		err  string
+	}{
+		{"no rows", rootd.WhoReply{OK: true, Ops: []rootd.WhoRow{}}, "", "audit who: no operation names " + oid},
+		{"a mismatch", rootd.WhoReply{OK: true, Ops: rows[:1], Mismatches: []rootd.WhoMismatch{{ID: id, What: "status", Rootd: "executed", Audit: "failed"},
+			{ID: id, What: "intent", Rootd: "executed"}}}, "mismatch id=" + id + " what=status rootd=executed audit=failed\nmismatch id=" + id +
+			" what=intent rootd=executed audit=-\n", "audit who: 2 disagreements between rootd's rows and the audit log"},
+		{"auditd down", rootd.WhoReply{OK: true, Ops: rows[:1], AuditUnavailable: true}, "",
+			"audit who: auditd did not answer, so the operations that ran are not checked against the audit log"},
+	} {
+		out, err := who(c.rep)
+		if err == nil || err.Error() != c.err || exitStatus(err) != 1 || len(c.rep.Ops) > 0 && out != lines[0]+"\n"+c.tail || len(c.rep.Ops) == 0 && out != "" {
+			t.Errorf("%s: %v\n%s", c.name, err, out)
+		}
+	}
+	// a refusal: rootd's line, escaped, and exit 1
+	fakeAdmin(t, `{"ok":false,"reason":"bad_request","error":"x`+"\u001b"+`[2J"}`)
+	if out, err := stdout(t, func() error { return run([]string{"audit", "who", id}) }); err == nil || exitStatus(err) != 1 ||
+		string(out) != `{"ok":false,"reason":"bad_request","error":"x\u001b[2J"}`+"\n" {
+		t.Errorf("a refusal: %v, %q", err, out)
 	}
 }
