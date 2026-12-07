@@ -560,6 +560,7 @@ var executors = map[string]executor{
 	"gh.issue.comment": gitOp{"gh.issue.comment"}, "repo.merge": gitOp{"repo.merge"}, "repo.create": repoCreate{},
 	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
 	"net.allow_domain": egressOp{}, // an agent's ask, or a human-started P (#359)
+	"ask.batch":        batchOp{},  // its members, in order, each through its own (#358)
 }
 
 // humanOnly are the executors of the ops an agent may name but only a human's P runs: the floor finds none for them,

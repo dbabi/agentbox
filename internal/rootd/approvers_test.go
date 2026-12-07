@@ -67,9 +67,10 @@ func (g *gitRig) remove(name string) reply {
 
 // #24, PLAN-G5 and each reply word: pending.approve answers not_found, then batch_member, then bad_signature for no
 // signature or one over 1 KiB. A signature under file, git or the batch namespace, or one made for another P, is
-// bad_signature; another key's, or a removed one's, is unknown_signer; a verified ask.batch row is refused until
-// #358; an expired row is approval_stale. Each leaves the row as it was, and nothing runs. agentbox-approve-v1 by an
-// approver approves at commit, with signer <name>:ssh and the signature, which the INTENT carries and which verifies.
+// bad_signature; another key's, or a removed one's, is unknown_signer; an ask.batch row that holds no BatchP is
+// not_found, verified or not (#358: TestBatchApprove approves one that does); an expired row is approval_stale. Each
+// leaves the row as it was, and nothing runs. agentbox-approve-v1 by an approver approves at commit, with signer
+// <name>:ssh and the signature, which the INTENT carries and which verifies.
 func TestApproveReplies(t *testing.T) {
 	g := newGitRig(t)
 	id1, _ := g.addP(t, "p-one")
@@ -101,7 +102,7 @@ func TestApproveReplies(t *testing.T) {
 		{"P1's signature for P2", id2, sig(id1, v1), "bad_signature"},
 		{"another key", id1, g.sign(t, other, id1, v1), "unknown_signer"},
 		{"a removed key", id1, g.sign(t, gone, id1, v1), "unknown_signer"},
-		{"an ask.batch row, verified", batch, sig(batch, bns), "refused"},
+		{"an ask.batch row with no BatchP, verified", batch, sig(batch, bns), "not_found"},
 		{"an ask.batch row, the one-op namespace", batch, sig(batch, v1), "bad_signature"},
 	} {
 		rep := g.s.pendingAdmin(request{Op: "pending.approve", ID: c.id, Sig: c.sig}, "boxadmin:admin")

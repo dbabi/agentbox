@@ -59,6 +59,7 @@ type Config struct {
 	Alert          func(title, msg string) error
 	QuotaHold      string        // AGENTBOX_TEST_QUOTA_HOLD: while this file exists, a qgroup repair waits before its rescan (test VMs only)
 	ClaimHold      string        // AGENTBOX_TEST_CLAIM_HOLD: while this file exists, the runner waits before each claim (test VMs only)
+	BatchHold      string        // AGENTBOX_TEST_BATCH_HOLD: while this file exists, the runner waits between a batch's members (test VMs only)
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep (§4.1: hourly); 0: an hour
 	Budgets        string        // budgets.toml; "" is budgets.Path
 	Shares         string        // the day shares rootd writes for keys; "" is budgets.SharesPath
@@ -658,6 +659,9 @@ type request struct {
 	OID string `json:"oid,omitempty"`
 	// pending.approve (#24): the approver's SSHSIG over H, armored, at most 1 KiB
 	Sig string `json:"sig,omitempty"`
+	// pending.deny of a batch (#358): the idx values of the members to strike, or all of them
+	Strike []int64 `json:"strike,omitempty"`
+	All    bool    `json:"all,omitempty"`
 	// policy.set (§5.2): the whole custom.cedar
 	Policy *string `json:"policy,omitempty"`
 	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, and the gitleaks rules

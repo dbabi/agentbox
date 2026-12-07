@@ -50,6 +50,7 @@ func cmdRootd(args []string) error {
 	cfg.TestWrite, cfg.RawAudit = testEffects()
 	cfg.QuotaHold = os.Getenv("AGENTBOX_TEST_QUOTA_HOLD") // hack/accounts-gate.sh holds a qgroup repair open; test VMs only
 	cfg.ClaimHold = os.Getenv("AGENTBOX_TEST_CLAIM_HOLD") // hack/pending-gate.sh holds the runner before each claim; test VMs only
+	cfg.BatchHold = os.Getenv("AGENTBOX_TEST_BATCH_HOLD") // hack/git-gate.sh holds the runner between a batch's members; test VMs only
 	cfg.Tasks = rootd.DefaultTaskConfig()
 	cfg.Tasks.NoLaunch = os.Getenv("AGENTBOX_TEST_NO_LAUNCH") == "1" // a gate drives a task's sockets with no task behind them; test VMs only
 	// hack/taskenv-gate.sh: tasks run a full image (image/task, with the pinned Go) the gate loads into each agent's

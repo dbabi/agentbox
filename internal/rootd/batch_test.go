@@ -162,7 +162,6 @@ func TestBatchAdmission(t *testing.T) {
 		}},
 		{name: "a PR to a base the remote lacks", shape: "push+pr", members: []any{bpush("origin", bref, oidA), bpr("origin", bref, "nosuch", "b")},
 			want: "NOT_FOUND_OR_NOT_OWNED /ops/1", charged: true},
-		{name: "every step passed", shape: "push+pr", members: pushPR, want: "FLOOR_NEVER{never_available} -", charged: true},
 	}
 	var replies []string // the missing remote's and the other agent's, ids out
 	for _, c := range steps {
@@ -394,25 +393,24 @@ func TestBatchCharge(t *testing.T) {
 	}
 }
 
-// #357: a batch that passes every step of admission is FLOOR_NEVER{never_available} until #358 adds its rows and their
-// executor, charged as a refusal, with no row, nonce or ntfy alert; a tainted task's and a push a standing policy
-// would let run alone pass the floor's outcome the same way. Every ask.batch reply leaves at receipt + 2 s: passed,
-// refused, the schema's and an uncharged BUSY alike, on rootd's clock.
+// #357, #358: a batch that passes every step of admission is one ask, NEEDS_SIGNATURE with the batch id and no quote
+// charge; a tainted task's and a push a standing policy would let run alone pass the floor's outcome the same way. Every
+// ask.batch reply leaves at receipt + 2 s: passed, refused, the schema's and an uncharged BUSY alike, on rootd's clock.
 func TestBatchFloor(t *testing.T) {
 	g := newGitRig(t)
 	pushPR := []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}
 	pushReply := []any{bpush("origin", bref, oidA), breply("origin", 7, "a"), breply("origin", 7, "b"), breply("origin", 7, "c")}
 	for _, c := range []struct {
-		name, shape string
-		members     []any
-		prep        func(task string)
+		name, shape, reason string
+		members             []any
+		prep                func(task string)
 	}{
-		{"push+pr", "push+pr", pushPR, nil},
-		{"push+reply, 3 replies", "push+reply", pushReply, nil},
-		{"push+pr, tainted", "push+pr", pushPR, func(task string) {
+		{"push+pr", "push+pr", "signed", pushPR, nil},
+		{"push+reply, 3 replies", "push+reply", "signed", pushReply, nil},
+		{"push+pr, tainted", "push+pr", "tainted", pushPR, func(task string) {
 			g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "test"})
 		}},
-		{"push+pr, under a standing push policy", "push+pr", pushPR, func(string) { g.setPolicy(t, "origin") }},
+		{"push+pr, under a standing push policy", "push+pr", "signed", pushPR, func(string) { g.setPolicy(t, "origin") }},
 	} {
 		task := g.startTaskID(t)
 		if c.prep != nil {
@@ -421,11 +419,11 @@ func TestBatchFloor(t *testing.T) {
 		rows := g.asks()
 		d := g.refusal(t, task, c.shape, c.members)
 		n := len(c.members)
-		if pointed(d) != "FLOOR_NEVER{never_available} -" || g.counters(task) != [5]int{n, 1, n, 1, 1} || g.asks() != rows {
+		if d.Code != "NEEDS_SIGNATURE" || d.Reason != c.reason || !g.isBatchRow(d.ID) || g.counters(task) != [5]int{} || g.asks() != rows+n+1 {
 			t.Errorf("%s: %s, counters %v, %d rows then %d", c.name, d.JSON(), g.counters(task), rows, g.asks())
 		}
 	}
-	if g.alertCount() != 0 || g.execs() != 0 {
+	if g.alertCount() != 4 || g.execs() != 0 {
 		t.Fatalf("alerts %v, %d execs", g.alerts, g.execs())
 	}
 	// the reply floor, on a fake clock
@@ -451,6 +449,9 @@ func TestBatchFloor(t *testing.T) {
 	}
 }
 
+// isBatchRow reports whether id is an ask.batch row.
+func (g *gitRig) isBatchRow(id string) bool { return g.s.isBatch(id) }
+
 // #357: rootd checks each op's args against the gate's line cap again: an ask.batch's or ask.quote's up to 512 KiB, a
 // repo.create's up to 64 KiB, each one byte past it CAP_REACHED{body_bytes} by the floor with its limit; and refuses a
 // task new prompt past gate.MaxPrompt before it records a request.
@@ -472,7 +473,7 @@ func TestBatchLineCaps(t *testing.T) {
 		op   string
 		cap  int
 		pass string
-	}{{"ask.batch", 512 << 10, "FLOOR_NEVER"}, {"ask.quote", 512 << 10, ""}, {"repo.create", 64 << 10, ""}} {
+	}{{"ask.batch", 512 << 10, "NEEDS_SIGNATURE"}, {"ask.quote", 512 << 10, ""}, {"repo.create", 64 << 10, ""}} {
 		for _, n := range []int{c.cap, c.cap + 1} {
 			r := runOp(g.s, request{Op: "task.op", Name: c.op, Task: g.startTaskID(t), Agent: "claude", Args: pad(c.op, n)})
 			rep := g.s.taskOp(r)

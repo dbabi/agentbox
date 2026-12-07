@@ -260,8 +260,9 @@ var errNoHead = errors.New("no audit head")
 
 // fill sets P's inputs that come from the box, not from the op (§5.2): the release version, the loaded policy set's
 // digest unless an agent ask names the one that decided it, the update policy's, auditd's head just before the row's
-// transaction, a fresh nonce and the expiry, 15 min from now.
-func (s *server) fill(in *pInputs, now int64) error {
+// transaction, a fresh nonce and the expiry, 15 min from now. more are filled with in, from the same reads: a batch's
+// rows (fillBatch).
+func (s *server) fill(in *pInputs, now int64, more ...*pInputs) error {
 	head, err := s.auditHead()
 	if err != nil {
 		return fmt.Errorf("%w: %v", errNoHead, err)
@@ -270,12 +271,14 @@ func (s *server) fill(in *pInputs, now int64) error {
 	if err != nil {
 		return fmt.Errorf("control/update-policy: %v", err)
 	}
-	if in.policy == "" {
-		in.policy = s.policyDigest()
+	for _, in := range append([]*pInputs{in}, more...) {
+		if in.policy == "" {
+			in.policy = s.policyDigest()
+		}
+		nb := make([]byte, 16)
+		rand.Read(nb)
+		in.version, in.updatePolicy, in.head, in.nonce, in.expiresAt = s.cfg.Version, upd, head, hex.EncodeToString(nb), now+askTTL.Milliseconds()
 	}
-	nb := make([]byte, 16)
-	rand.Read(nb)
-	in.version, in.updatePolicy, in.head, in.nonce, in.expiresAt = s.cfg.Version, upd, head, hex.EncodeToString(nb), now+askTTL.Milliseconds()
 	return nil
 }
 
@@ -456,8 +459,7 @@ func (s *server) pendingGet(id string) reply {
 	shown, why := effState(state, reason.String, exp, approved, s.clock().UnixMilli())
 	rep := reply{"ok": true, "id": id, "state": shown, "h": h, "p": op, "plaintext": map[string]string{}, "registryDigest": ops.Digest(),
 		"related": false, "reason": why, "next": next.String}
-	b, err := approval.ParseBatchP([]byte(op))
-	if err != nil {
+	if _, err := approval.ParseBatchP([]byte(op)); err != nil {
 		p, err := loadP(op, h, plaintext, openState(state))
 		if err != nil {
 			return fail("not_found")
@@ -469,7 +471,8 @@ func (s *server) pendingGet(id string) reply {
 		return rep
 	}
 	// a batch row: its own BatchP, then each member's row, which must be the P whose H the BatchP lists at its place
-	if c, err := b.Canonical(); err != nil || string(c) != op || approval.HashHex(c) != h || plaintext.Valid && plaintext.String != "{}" {
+	b, err := loadBatchP(op, h)
+	if err != nil || plaintext.Valid && plaintext.String != "{}" {
 		return fail("not_found")
 	}
 	ms := []map[string]any{}
@@ -514,7 +517,8 @@ func (s *server) upgradeRows() error {
 			rows.Close()
 			return err
 		}
-		if _, err := loadP(o.op, h, plaintext, openState(o.state)); err != nil {
+		_, perr := loadP(o.op, h, plaintext, openState(o.state))
+		if _, berr := loadBatchP(o.op, h); perr != nil && berr != nil { // a batch row's P is its BatchP (#358)
 			olds = append(olds, o)
 		}
 	}

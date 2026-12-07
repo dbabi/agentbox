@@ -200,11 +200,17 @@ func (g *gitRig) wait() {
 }
 
 func (g *gitRig) approveWith(t *testing.T, k ssh.Signer, id string) reply {
+	return g.approveNS(t, k, id, approval.Namespace)
+}
+
+// approveNS is approveWith with k's signature under namespace ns: agentbox-approve-batch-v1 approves an ask.batch row
+// (#358), and the reply is its run's.
+func (g *gitRig) approveNS(t *testing.T, k ssh.Signer, id, ns string) reply {
 	ch := make(chan reply, 1)
 	g.mu.Lock()
 	g.waits[id] = ch
 	g.mu.Unlock()
-	rep := g.s.pendingAdmin(request{Op: "pending.approve", ID: id, Sig: g.sign(t, k, id, approval.Namespace)}, "boxadmin:admin")
+	rep := g.s.pendingAdmin(request{Op: "pending.approve", ID: id, Sig: g.sign(t, k, id, ns)}, "boxadmin:admin")
 	if rep["ok"] != true || rep["state"] != "approved" || len(rep) != 2 {
 		g.mu.Lock()
 		delete(g.waits, id)

@@ -138,7 +138,7 @@ func (s *server) pendingAdmin(r request, signer string) reply {
 	case "pending.get":
 		return s.pendingGet(r.ID)
 	case "pending.deny":
-		return s.pendingDeny(r.ID, signer)
+		return s.pendingDeny(r, signer)
 	case "pending.approve":
 		return s.pendingApprove(r.ID, r.Sig)
 	case "op.resolve":
@@ -153,21 +153,59 @@ type approvalRow struct {
 	expiresAt    int64
 }
 
-// rowsFor is the rows an approval of id over h moves, read in q: the row alone (#358 adds a batch's members, each at
-// the h its batch P lists). A row that holds no P is errNotP.
+// rowsFor is the rows an approval of id over h moves, read in q: the row alone, or for an ask.batch row the row, whose
+// P must be a BatchP that hashes to the h it stores, then its members in idx order, each at the h the BatchP lists
+// (§5.2 Batches Approval). A row that holds no P is errNotP; a member alone is errMember; members other than the
+// BatchP's list, by count or place, are errMembers.
 func rowsFor(q rowQuerier, id, h string) ([]approvalRow, error) {
-	r := approvalRow{id: id, h: h}
-	var op string
-	if err := q.QueryRow(`SELECT op FROM pending WHERE id=?`, id).Scan(&op); err != nil {
+	var op, stored string
+	var batch sql.NullString
+	if err := q.QueryRow(`SELECT op, h, batch FROM pending WHERE id=?`, id).Scan(&op, &stored, &batch); err != nil {
 		return nil, err
 	}
-	p, err := approval.ParseP([]byte(op))
-	if err != nil {
-		return nil, errNotP
+	if batch.Valid {
+		return nil, errMember
 	}
-	r.nonce, r.expiresAt = p.Nonce, p.ExpiresAt
-	return []approvalRow{r}, nil
+	bp, err := loadBatchP(op, stored)
+	if err != nil {
+		p, err := approval.ParseP([]byte(op)) // ParseP takes no ask.batch: a BatchP that doesn't hold is no P either
+		if err != nil {
+			return nil, errNotP
+		}
+		return []approvalRow{{id: id, h: h, nonce: p.Nonce, expiresAt: p.ExpiresAt}}, nil
+	}
+	out := []approvalRow{{id: id, h: h, nonce: bp.Nonce, expiresAt: bp.ExpiresAt}}
+	rows, err := q.Query(`SELECT id, op FROM pending WHERE batch=? ORDER BY batch_idx`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for i := 0; rows.Next(); i++ {
+		var mid, mop string
+		if err := rows.Scan(&mid, &mop); err != nil {
+			return nil, err
+		}
+		p, err := approval.ParseP([]byte(mop))
+		if err != nil || i >= len(bp.Members) || p.Batch == nil || *p.Batch != (approval.Batch{ID: id, Idx: int64(i), N: int64(len(bp.Members))}) {
+			return nil, errMembers
+		}
+		out = append(out, approvalRow{id: mid, h: bp.Members[i].H, nonce: p.Nonce, expiresAt: p.ExpiresAt})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) != len(bp.Members)+1 {
+		return nil, errMembers
+	}
+	return out, nil
 }
+
+// errMember is a batch member's id where a batch's or a single's belongs; errMembers a batch row whose member rows are
+// not the ones its BatchP lists.
+var (
+	errMember  = errors.New("a member of a batch")
+	errMembers = errors.New("the batch's member rows are not the ones its P lists")
+)
 
 // signerLive reports whether signer may still approve and run what it approved (§5.3 Revocation): <name>:ssh while that
 // approver is unrevoked, and <name>:pk:<credIdHash> while that passkey of that approver is in the lookup of the
@@ -208,9 +246,10 @@ func (s *server) signerBox(id string) string {
 // IMMEDIATE checks that the signer is live, uses each row's nonce once and moves it from pending to approved, only at
 // its h and while unexpired, with the signer, the signature and approved_at :now_ms. A passkey's approval (pk, #25)
 // checks its signer against the lookup for pk's box, and then moves the passkey's counter and last_used_at in one
-// guarded UPDATE. Every row of rowsFor commits, or none does: approval_stale (a row in any other state included), or
-// refused for a signer no longer live or a counter that didn't rise. Only a returned row authorizes execution. The
-// reply comes at commit; the runner then claims the row (executeLater).
+// guarded UPDATE. Every row of rowsFor commits, or none does: approval_stale (a row in any other state included, and a
+// batch's members other than its BatchP's), batch_member for a member alone, or refused for a signer no longer live, a
+// counter that didn't rise, or a batch signer other than an approver's SSH key (CLI only, §5.2 Batches). Only a
+// returned row authorizes execution. The reply comes at commit; the runner then claims the row (executeLater).
 func (s *server) approve(id, h, signer, sig string, pk *pkUse) reply {
 	now := s.clock().UnixMilli()
 	s.expireAt(now) // an ask or approval past its window ends expired here too, not only on the timer (§5.4 Expiry)
@@ -233,8 +272,14 @@ func (s *server) approve(id, h, signer, sig string, pk *pkUse) reply {
 	switch {
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, errNotP):
 		return fail("not_found")
+	case errors.Is(err, errMember):
+		return fail("batch_member")
+	case errors.Is(err, errMembers):
+		return stale(err.Error())
 	case err != nil:
 		return reply{"ok": false, "error": err.Error()}
+	case len(rows) > 1 && (pk != nil || !strings.HasSuffix(signer, ":ssh")):
+		return fail("refused") // a batch is reversible=false: CLI only
 	}
 	for _, r := range rows {
 		if r.expiresAt <= now { // Go's check of P's own expiresAt; the UPDATE's predicate is the second
@@ -299,12 +344,17 @@ func (s *server) approve(id, h, signer, sig string, pk *pkUse) reply {
 
 // claimHold is AGENTBOX_TEST_CLAIM_HOLD: while its file exists, the runner waits before each claim (test VMs only).
 func (s *server) claimHold(id string) {
-	for logged := false; s.cfg.ClaimHold != ""; time.Sleep(100 * time.Millisecond) {
-		if _, err := os.Stat(s.cfg.ClaimHold); err != nil {
+	holdWhile(s.cfg.ClaimHold, "pending "+id+": the runner holds before its claim (AGENTBOX_TEST_CLAIM_HOLD)")
+}
+
+// holdWhile waits while file exists, logging why once: a test hook's hold. An unset hook ("") holds nothing.
+func holdWhile(file, why string) {
+	for logged := false; file != ""; time.Sleep(100 * time.Millisecond) {
+		if _, err := os.Stat(file); err != nil {
 			return
 		}
 		if !logged {
-			log.Printf("pending %s: the runner holds before its claim (AGENTBOX_TEST_CLAIM_HOLD)", id)
+			log.Print(why)
 			logged = true
 		}
 	}
@@ -365,9 +415,7 @@ func (s *server) claim(id string) (pendingRow, pendingP, reply) {
 	case !live:
 		return row, p, end("refused", ops.Deny(ops.Stale, "signer_revoked", slots), "its signer "+row.Signer+" is no longer live")
 	}
-	var got string
-	if err := tx.QueryRow(`UPDATE pending SET state='executing' WHERE id=:id AND state='approved' AND approved_at > :now_ms - 900000 RETURNING id`,
-		sql.Named("id", id), sql.Named("now_ms", now)).Scan(&got); err != nil {
+	if err := claimMove(tx, id, now); err != nil {
 		// no row only if the Go checks above and the predicate disagree; a failed UPDATE (a full disk) leaves it approved
 		return row, p, reply{"ok": false, "id": id, "state": row.State, "error": "the claim moved no row: " + err.Error()}
 	}
@@ -378,6 +426,14 @@ func (s *server) claim(id string) (pendingRow, pendingP, reply) {
 	return row, p, nil
 }
 
+// claimMove is the claim's move (§5.2 execute), a single's and a batch row's (claimBatch): row id from approved to
+// executing, the SQL predicate a second check of the 15 min window since approved_at.
+func claimMove(tx *sql.Tx, id string, now int64) error {
+	var got string
+	return tx.QueryRow(`UPDATE pending SET state='executing' WHERE id=:id AND state='approved' AND approved_at > :now_ms - 900000 RETURNING id`,
+		sql.Named("id", id), sql.Named("now_ms", now)).Scan(&got)
+}
+
 // boundIsP reports whether bound, pending.bound as a row holds it, is P's own bound inputs: the bytes of the bound
 // member of op, P's RFC 8785 bytes, which buildP stores. The re-checks, the effect and the INTENT read the row's bound,
 // so they get only what P binds (§5.2 Exact execution).
@@ -386,9 +442,8 @@ func boundIsP(op []byte, bound json.RawMessage) bool {
 	return json.Unmarshal(op, &m) == nil && m["bound"] != nil && bytes.Equal(m["bound"], bound)
 }
 
-// execute runs an approved row (§5.2 execute), from the runner, after the approval's reply: the claim, then the
-// re-checks in order (the task, the policy set and the release, the executor's own, the taint epochs), INTENT, the
-// executor's effect, RESULT. A stopping rootd claims nothing: the row stays approved.
+// execute runs an approved row (§5.2 execute), from the runner, after the approval's reply: an ask.batch row through
+// runBatch, any other through executeRow. A stopping rootd claims nothing: the row stays approved.
 func (s *server) execute(id string) reply {
 	// in flight from before the claim, so no reconcile settles the row while this runs it (#528)
 	if _, busy := s.inflight.LoadOrStore(id, true); busy {
@@ -400,11 +455,22 @@ func (s *server) execute(id string) reply {
 		log.Printf("pending %s: rootd is stopping, so nothing claims it", id)
 		return reply{"ok": false, "id": id, "state": "approved", "error": "rootd is stopping: the op stays approved"}
 	}
+	if s.isBatch(id) {
+		return s.runBatch(id)
+	}
+	return s.executeRow(id, nil)
+}
+
+// executeRow is execute of row id, held in flight by the caller: the claim, then the re-checks in order (the task, the
+// policy set and the release, the executor's own, the taint epochs), INTENT, the executor's effect, RESULT. in places a
+// batch member in its batch (runBatch): its INTENT carries batch and batchH, and a moved taint re-pends it as
+// rependMember says.
+func (s *server) executeRow(id string, in *inBatch) reply {
 	row, p, rep := s.claim(id)
 	if rep != nil {
 		return rep
 	}
-	s.crash("pending.claimed") // executing with no INTENT: recovery refuses it BUSY
+	s.crash("pending.claimed") // executing with no INTENT: recovery refuses it BUSY, a batch member BATCH_ABORTED
 	ex := s.runner(p.Name)
 	if ex == nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "no executor runs "+p.Name+" in this release")
@@ -440,7 +506,7 @@ func (s *server) execute(id string) reply {
 		case err != nil:
 			return s.refusal(id, floor(ops.AuditUnavailable, "", p.Name), "taint.get: "+err.Error())
 		case taintMoved(p.TaintEpochs, epochs):
-			return s.repend(row, p, nil)
+			return s.rependMember(row, p, nil, in)
 		}
 	}
 	// P's args as stored, and the row's h and bound, so the chain names what the human approved (§9 Records)
@@ -453,6 +519,9 @@ func (s *server) execute(id string) reply {
 		r, _ := readRestore(p)
 		intent["workspace"] = r.ws // auditd moves it to a new epoch at max(its taint, the snapshot's) (§5.3)
 	}
+	if in != nil && p.Batch != nil {
+		intent["batch"], intent["batchH"] = p.Batch, in.h // the H the batch signature covers, which lists this member's h (§9)
+	}
 	if s.cfg.RawAudit {
 		intent["args"] = p.args // AGENTBOX_TEST_AUDIT_RAW: the sink must NACK it
 	}
@@ -462,7 +531,7 @@ func (s *server) execute(id string) reply {
 			return s.intentLost(id, p.Name, err)
 		}
 		if nack.code == audit.CodeStale {
-			return s.repend(row, p, nack.moved)
+			return s.rependMember(row, p, nack.moved, in)
 		}
 		return s.refusal(id, floor(ops.AuditUnavailable, "", p.Name), "INTENT not ACKed: "+err.Error())
 	}

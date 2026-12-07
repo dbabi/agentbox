@@ -81,7 +81,7 @@ const usage = `usage:
   agentbox remote push-policy --id ID --policy allow|off   (admin: push.policy.set; allow waits for an approver's signature)
   agentbox policy check [--file F]   (admin: the Cedar set in force and custom.cedar's problems; --file: F's, here, no daemon)
   agentbox policy set --file F   (admin: policy.set, F becomes custom.cedar, forbids only; --file /dev/null: Appendix D alone)
-  agentbox pending list | get --id ID [--json] | approve --id ID < SIG | deny --id ID   (admin: the asks waiting for a human; SIG is an approver's ssh-keygen -Y sign over H)
+  agentbox pending list | get --id ID [--json] | approve --id ID < SIG | deny --id ID [--strike K,... | --all]   (admin: the asks waiting for a human; SIG is an approver's ssh-keygen -Y sign over H; a batch's deny strikes its pages K, from 1, or all)
   agentbox op resolve --id ID --outcome executed|failed   (admin: op.resolve, settles an indeterminate write as you found it on the remote)
   agentbox approve [--box DEST] [--ssh-config FILE] [--key FILE] ID   (on the laptop: fetches the op, checks and shows it, then signs its H)
   agentbox approver add --name N --pub LINE | remove --name N | list   (admin: the approver keys; add is signed by an approver, or at once as root)

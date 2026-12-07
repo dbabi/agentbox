@@ -106,8 +106,9 @@
 #          on a public remote batch_remote_not_private; a custom forbid on gh.pr.create is DENIED_POLICY at /ops/1 under
 #          agentboxd's DENY record; the PR asked alone and open is batch_member_open, and once a human denies it
 #          ASK_DENIED; the task's canary in a PR body is EXFIL_CANARY, the task tainted and an ALERT; a 290 KiB
-#          push+reply line, its replies' text escaped, reaches admission and passes every step (FLOOR_NEVER until #358);
-#          a repo.create line past 64 KiB and an ask.batch line past 512 KiB are CAP_REACHED{body_bytes}.
+#          push+reply line, its replies' text escaped, reaches admission and passes every step: one NEEDS_SIGNATURE
+#          naming its batch row and its 4 members' rows, with no quote charge (#358); a repo.create line past 64 KiB and
+#          an ask.batch line past 512 KiB are CAP_REACHED{body_bytes}.
 # Not covered: a real GitHub repo and token: the one request to GitHub itself carries the stub's fake token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
