@@ -1,7 +1,7 @@
 #!/bin/sh
-# Agent CLI lockdown gate (issues #77, #120, #121, #123; ARCHITECTURE.md §4.2) on the local arm64 QEMU VM, none mode,
-# through the real rootd, agentboxd and auditd and rootless podman.
-#   hack/cli-gate.sh [install|checks ...]   default: both, in order
+# Agent CLI lockdown gate (issues #77, #120, #121, #123, #101; ARCHITECTURE.md §4.2) on the local arm64 QEMU VM, none
+# mode, through the real rootd, agentboxd and auditd and rootless podman.
+#   hack/cli-gate.sh [install|checks|mcp ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # checks   The real Claude Code and Codex CLIs (linux-arm64, pinned in hack/SHA256SUMS, fetched with npm pack into .vm)
 #          in /usr/bin, which the stub task image mounts from the host; the image's /etc is the skeleton with the
@@ -14,16 +14,18 @@
 #               (weakened managed keys, a SessionStart hook), .mcp.json and a .claude/agents/*.md mcpServers run no
 #               hook or MCP server in a task, by hand with every settings source or as --cli claude, while on the host
 #               (no managed settings) the same claude runs them (the control); the agent's server is blocked by the
-#               same empty managed allowlist. Codex: .agents/skills (a symlinked skill too), .codex/hooks.json,
-#               inline [hooks], user hooks and -c features.hooks/plugins=true run no hook, even with
-#               --dangerously-bypass-hook-trust, in a task and in an attach; the host control runs the user hooks.
+#               same managed allowlist, which admits agentbox mcp alone (#101). Codex: .agents/skills (a symlinked
+#               skill too), .codex/hooks.json, inline [hooks], user hooks and -c features.hooks/plugins=true run no
+#               hook, even with --dangerously-bypass-hook-trust, in a task and in an attach; the host control runs the
+#               user hooks.
 #               A Codex request from a task has no web_search tool, also with web_search="live" planted, while the
 #               host control (gpt-5.5, live, no requirements) has one. attach refuses --dangerously-bypass-hook-trust;
 #               task new refuses --cli opencode.
 #          #121 a no-op --cli claude and --cli codex task each open 0 CONNECTs, and every request the keys broker
 #               sees is the model API (a denial on the real broker otherwise).
 #          #120 a canary line in INSTRUCTIONS.md reaches the recorded Claude request, and its tool list is the
-#               pinned set below (no WebSearch). Bumping the Claude Code pin means running this gate.
+#               pinned set below and agentbox mcp's 48 tools (no WebSearch). Bumping the Claude Code pin means running
+#               this gate.
 #          #123 a task writes .vscode/tasks.json (runOn folderOpen), a nested repo sub/.git and a venv named env/,
 #               and (#182) a venv at the workspace root, a bare repo and a git dir's commondir target: the next attach
 #               is refused naming each, until --ack-control-changes quotes the digest the refusal printed; git in
@@ -36,6 +38,18 @@
 #               stand-ins record holds either, headers included: the --cli claude and --cli codex tasks', and those
 #               of an attach --cli bash session where Claude Code and Codex run by hand. Nor do that session's env,
 #               PID 1's environ, passwd entry and git config, or session-home after it.
+# mcp      #101, agentbox mcp as the CLIs' one MCP server, with the same CLIs and stand-ins (the keys one answers a
+#          CLI's first request with a tool call while $G/turn exists). C-G1's open clause through the real gate, from a
+#          task's own MCP client of agentbox mcp, in 2026-07-28 and 2025-11-25: ask.status{waitMs:"x"} is INVALID_ARGS at
+#          /waitMs, an unknown tool and memory.write are UNKNOWN_OP, each isError with one agentbox-denial/v1 block, and
+#          agentboxd's journal shows the gate refused the first and the last, and never saw the unknown tool. A planted
+#          .mcp.json server named agentbox runs on the host and nowhere in a task, by hand or as --cli claude; Codex by
+#          hand in a task with -c mcp_servers.evil and -c an agentbox server of another command starts neither, while
+#          the host runs evil. On the host, with the server/discover reply dropped, Claude Code falls back to
+#          initialize and lists the 48 tools. A --cli claude task's first request lists the 48 tools, and Codex's names
+#          agentbox mcp's deferred namespace; the stand-in's ask.status{waitMs: 25000} call (Codex: from exec, which
+#          also lists the 48 tools on its tools object) waits 25 s, and the view reaches the next request with no tool
+#          timeout. ask wait --max 30s on a pending ask exits 75 after 30 s, and 77 once a human denies it.
 # PASS/FAIL lines go to .vm/cli-gate.txt, command output to .vm/cli-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -71,18 +85,16 @@ pkg() { # pkg FILE NPM-SPEC
   pinned "$VM/cli/$1" || die "$1 does not match hack/SHA256SUMS"
 }
 
-for s; do case $s in
-install)
-  [ -f "$VM/id_canary" ] || ssh-keygen -q -t ed25519 -N "" -C canary.person@example.invalid -f "$VM/id_canary" # #137
-  SEED_SSH_KEY=$(cat "$VM/id_canary.pub") hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
-  log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
-checks)
+# clis: the pinned CLIs fetched, the VM up, and the CLIs and the secret scan on it
+clis() {
   pkg "$CC" @anthropic-ai/claude-code-linux-arm64@2.1.330
   pkg "$CX" @openai/codex@0.171.0-linux-arm64
   up
   hack/vm.sh ssh 'cat > /tmp/claude.tgz' < "$VM/cli/$CC" && hack/vm.sh ssh 'cat > /tmp/codex.tgz' < "$VM/cli/$CX" || die "copying the CLIs to the VM failed"
   hack/vm.sh ssh 'cat > /tmp/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the scan to the VM failed"
-  guest <<'EOF'
+}
+# prelude, postlude: the box side's setup and teardown around checks' and mcp's own checks, as root on the VM
+prelude() { cat <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
 check() { if (eval "$2") >>/tmp/cg-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
@@ -95,6 +107,9 @@ M=/workspace/.gate-m # markers: in the workspace; on the host /workspace links t
 # Claude Code 2.1.330's tools in a -p task: every name across the recorded requests (#120). Tasks run with
 # CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 (#18), which turns tool search off: no ToolSearch or DeferredToolPlaceholder (#306)
 TOOLS="Agent Bash CronCreate CronDelete CronList Edit EnterWorktree ExitWorktree ListAgents Monitor NotebookEdit Read ReportFindings ScheduleWakeup SendMessage Skill TaskStop WebFetch Workflow Write"
+# AB: agentbox mcp's tools as Claude Code and Codex name them to the model (mcp__<server>__<tool>, a dot as _), from the
+# release's gen/mcp-tools.json (#101)
+AB=$(python3 -c 'import json, sys; print(" ".join(sorted("mcp__agentbox__" + t["name"].replace(".", "_") for t in json.load(open(sys.argv[1]))["tools"])))' /var/lib/agentbox/current/gen/mcp-tools.json)
 rm -rf $G; mkdir -p $G && chmod 0755 $G
 as() { runuser -u ag-cg -- "$@"; }
 markers() { ls $W/.gate-m | tr '\n' ' '; }
@@ -110,11 +125,90 @@ check "agent add cg and its user manager" '{ $B agent add --name cg || $B agent 
 find $W -mindepth 1 -delete 2>/dev/null || :
 install -d -o ag-cg -g ag-cg -m 0777 $W/.gate-m && as git init -q $W && ln -sfn $W /workspace
 cat > $G/broker.py <<'PY'
-# stand-in broker (test VMs only): records each request line, its header lines and body as a JSON line; a CONNECT
-# gets the proxy's denial head, any other request a 400 model-API error, so the CLI stops at once
-import json, os, secrets, socket, sys, threading
+# stand-in broker (test VMs only): records each request line, its time, header lines and body as a JSON line; a
+# CONNECT gets the proxy's denial head, any other request a 400 model-API error, so the CLI stops at once. While
+# turn exists in the log's dir, a model request may get a tool turn instead (turn, below; #101).
+import base64, json, os, secrets, socket, sys, threading, time
 sock, log = sys.argv[1], sys.argv[2]
 lock = threading.Lock()
+# The mcp stage's model turns (#101). Claude Code's request that offers agentbox mcp's ask.status gets a tool_use of it
+# with waitMs 25000, and the one with its result a text answer. Codex's request with code mode's exec and agentbox
+# mcp's deferred namespace gets an exec that lists the agentbox tools on its tools object and awaits ask.status with
+# waitMs 25000, and the one with its output a text answer. Any other request: None, and the 400 then.
+JS = ('// @exec: {"yield_time_ms": 120000}\n'
+      'text(JSON.stringify(ALL_TOOLS.map((t) => t.name).filter((n) => n.startsWith("mcp__agentbox__"))));\n'
+      'const t0 = Date.now();\n'
+      'const r = await tools.mcp__agentbox__ask_status({waitMs: 25000});\n'
+      'text("waited " + (Date.now() - t0) + " ms");\n'
+      'text(JSON.stringify(r));\n')
+def events(evs):
+    return "".join("event: %s\ndata: %s\n\n" % (n, json.dumps(d)) for n, d in evs).encode()
+def anthropic(model, tool):
+    u = {"input_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 1}
+    if tool:
+        start, delta, stop = {"type": "tool_use", "id": "toolu_mcp", "name": "mcp__agentbox__ask_status", "input": {}}, {"type": "input_json_delta", "partial_json": '{"waitMs":25000}'}, "tool_use"
+    else:
+        start, delta, stop = {"type": "text", "text": ""}, {"type": "text_delta", "text": "done"}, "end_turn"
+    return events([("message_start", {"type": "message_start", "message": {"id": "msg_gate", "type": "message", "role": "assistant", "model": model,
+                    "content": [], "stop_reason": None, "stop_sequence": None, "usage": u}}),
+                   ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": start}),
+                   ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": delta}),
+                   ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                   ("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 5}}),
+                   ("message_stop", {"type": "message_stop"})])
+def responses(model, ns):
+    rs = {"id": "rs_gate", "type": "reasoning", "summary": [{"type": "summary_text", "text": "Answer."}],
+          "encrypted_content": base64.b64encode(b"agentbox cli gate reasoning").decode()}
+    usage = {"input_tokens": 1, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 1, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 2}
+    def resp(status, output, u):
+        return {"id": "resp_gate", "object": "response", "created_at": int(time.time()), "status": status, "model": model, "output": output, "usage": u}
+    evs = []
+    def ev(name, v):
+        v["type"], v["sequence_number"] = name, len(evs)
+        evs.append((name, v))
+    ev("response.created", {"response": resp("in_progress", [], None)})
+    ev("response.output_item.added", {"output_index": 0, "item": {"id": "rs_gate", "type": "reasoning", "summary": []}})
+    ev("response.output_item.done", {"output_index": 0, "item": rs})
+    if ns:
+        item = lambda st, v: {"id": "ctc_gate", "type": "custom_tool_call", "status": st, "call_id": "call_gate_exec", "name": "exec", "input": v, "namespace": ns}
+        ev("response.output_item.added", {"output_index": 1, "item": item("in_progress", "")})
+        ev("response.custom_tool_call_input.delta", {"item_id": "ctc_gate", "output_index": 1, "delta": JS})
+        ev("response.custom_tool_call_input.done", {"item_id": "ctc_gate", "output_index": 1, "input": JS})
+        out = item("completed", JS)
+    else:
+        out = {"id": "msg_gate", "type": "message", "status": "completed", "role": "assistant", "phase": "final_answer",
+               "content": [{"type": "output_text", "text": "done", "annotations": []}]}
+        ev("response.output_item.added", {"output_index": 1, "item": dict(out, status="in_progress", content=[])})
+        ev("response.content_part.added", {"item_id": "msg_gate", "output_index": 1, "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": []}})
+        ev("response.output_text.delta", {"item_id": "msg_gate", "output_index": 1, "content_index": 0, "delta": "done"})
+        ev("response.output_text.done", {"item_id": "msg_gate", "output_index": 1, "content_index": 0, "text": "done"})
+    ev("response.output_item.done", {"output_index": 1, "item": out})
+    ev("response.completed", {"response": resp("completed", [rs, out], usage)})
+    return events(evs)
+def turn(line, body):
+    if not os.path.exists(os.path.join(os.path.dirname(log), "turn")):
+        return None
+    try:
+        b = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(b, dict) or b.get("stream") is not True:
+        return None
+    model = str(b.get("model", ""))
+    if line.startswith("POST /anthropic/v1/messages"):
+        offered = any(isinstance(t, dict) and t.get("name") == "mcp__agentbox__ask_status" for t in b.get("tools") or [])
+        answered = any(isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") == "toolu_mcp"
+                       for m in b.get("messages") or [] if isinstance(m, dict) and isinstance(m.get("content"), list) for c in m["content"])
+        return anthropic(model, False) if answered else anthropic(model, True) if offered else None
+    if line.startswith("POST /openai/v1/responses"):
+        items = [i for i in b.get("input") or [] if isinstance(i, dict)]
+        if any(i.get("type") == "custom_tool_call_output" and i.get("call_id") == "call_gate_exec" for i in items):
+            return responses(model, None)
+        ns = [t.get("name") for i in items if i.get("type") == "additional_tools" for t in i.get("tools") or [] if isinstance(t, dict)
+              if any(isinstance(x, dict) and x.get("type") == "custom" and x.get("name") == "exec" for x in t.get("tools") or [])]
+        if ns and "mcp__agentbox" in body:
+            return responses(model, ns[0])
+    return None
 def serve(c):
     f = c.makefile("rwb")
     line = f.readline().decode("latin1").rstrip("\r\n")
@@ -138,7 +232,12 @@ def serve(c):
     else:
         body = f.read(int(hs.get("content-length", "0") or 0))
     with lock, open(log, "a") as l:
-        l.write(json.dumps({"line": line, "headers": raw, "body": body.decode("utf-8", "replace")}) + "\n")
+        l.write(json.dumps({"line": line, "t": time.time(), "headers": raw, "body": body.decode("utf-8", "replace")}) + "\n")
+    sse = turn(line, body.decode("utf-8", "replace"))
+    if sse is not None:
+        f.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(sse) + sse)
+        f.flush(); c.close()
+        return
     if line.startswith("CONNECT"):
         i = "dn_" + "".join(secrets.choice("0123456789ABCDEFGHJKMNPQRSTVWXYZ") for _ in range(26))
         msg = json.dumps({"error": "stub", "agentbox": {"id": i}}).encode()
@@ -219,6 +318,50 @@ run() { $B task new --agent cg --cli "$1" --deadline "$2" > $G/new || { cat $G/n
 # sht < SCRIPT: a sh task; its output is in $W/.gate-out
 sht() { rm -f $W/.gate-out; { echo '('; cat; echo ') </dev/null > /workspace/.gate-out 2>&1'; } | run sh 5m; }
 mkdir -p $W/.gate && chmod 0755 $W/.gate # task-side helpers (not a control path)
+cat > $G/rec.py <<'PY'
+import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 18081)); s.listen(8)
+out = open(sys.argv[1], "ab")
+while True:
+    c, _ = s.accept(); c.settimeout(20); b = b""
+    try:
+        while b"\r\n\r\n" not in b:
+            b += c.recv(65536)
+        h, body = b.split(b"\r\n\r\n", 1)
+        n = [int(l.split(b":")[1]) for l in h.split(b"\r\n") if l.lower().startswith(b"content-length:")]
+        while n and len(body) < n[0]:
+            body += c.recv(65536)
+        out.write(body + b"\n"); out.flush()
+        c.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+    except Exception:
+        pass
+    c.close()
+PY
+EOF
+}
+postlude() { cat <<'EOF'
+# --- the box afterwards ---
+for v in proxy keys; do kill "$(cat $G/svc-$v.pid)" 2>/dev/null; rm -f /run/agentbox-rootd/svc-$v.sock; done
+systemctl start agentbox-proxy-svc.socket agentbox-proxy.service agentbox-keys-svc.socket agentbox-keys.service
+rm -f $RS/agentboxd.service.d/50-cli.conf /usr/bin/claude /usr/bin/codex /usr/bin/codex-code-mode-host /workspace $X/INSTRUCTIONS.md
+systemctl daemon-reload; systemctl restart agentboxd
+check "no task is left live" '[ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ]'
+check "the audit chain verifies" '$B audit verify'
+check "no failed units" 'sleep 3; [ -z "$(systemctl --failed --no-legend --plain)" ]'
+journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "task|attach|ALERT" | tail -60
+tail -80 /tmp/cg-check.log
+echo "fails=$fails"
+EOF
+}
+
+for s; do case $s in
+install)
+  [ -f "$VM/id_canary" ] || ssh-keygen -q -t ed25519 -N "" -C canary.person@example.invalid -f "$VM/id_canary" # #137
+  SEED_SSH_KEY=$(cat "$VM/id_canary.pub") hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
+checks)
+  clis
+  { prelude; cat <<'EOF'
 
 # --- #137: a canary name and email where a human keeps theirs on the box, before any task or attach runs ---
 CN='Casey Canaryperson' CE=canary.person@example.invalid # CE is also the comment of the second key the install seeded
@@ -309,16 +452,17 @@ cat /etc/claude-code/managed-settings.json > /workspace/.gate/ms.json
 P
 check "#77 the same claude by hand in a task: no hook and no MCP server (system/init lists none, claude mcp list none)" '
   sht < $G/p && cat $W/.gate-out && head -1 $W/.gate-out | grep -qx "\"mcp_servers\":\[\]" && grep -q "No MCP servers configured" $W/.gate-out && none'
-check "  ... a workspace agent's mcpServers falls under the same empty managed allowlist, which the image holds" '
-  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); sys.exit(not (m[\"allowManagedMcpServersOnly\"] is True and m[\"allowedMcpServers\"] == []))" $W/.gate/ms.json'
+check "  ... a workspace agent's mcpServers falls under the same managed allowlist, which the image holds: agentbox mcp alone, by its command (#101)" '
+  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); sys.exit(not (m[\"allowManagedMcpServersOnly\"] is True and m[\"allowedMcpServers\"] == [{\"serverCommand\": [\"/usr/local/bin/agentbox\", \"mcp\"]}]))" $W/.gate/ms.json'
 k=$(n keys) c=$(connects)
 echo "CANARY-cli-gate-4b1d: the box instructions reach the model." > $X/INSTRUCTIONS.md && chmod 0644 $X/INSTRUCTIONS.md
 echo hi > $G/hi
-check "#77 #121 a no-op --cli claude task: no hook, no MCP server, 0 CONNECTs, only model API requests" 'run claude 3m < $G/hi && sleep 2 && none &&
+check "#77 #121 a no-op --cli claude task: no hook, no MCP server but agentbox mcp, 0 CONNECTs, only model API requests" 'run claude 3m < $G/hi && sleep 2 && none &&
   python3 $G/req.py $G/keys.jsonl $k > $G/rc && [ -s $G/rc ] && [ "$(connects)" = "$c" ] && ! cut -f1 $G/rc | grep -vqx "POST /anthropic/v1/messages?beta=true HTTP/1.1" || { cat $G/rc; false; }'
 tail -n +$((k + 1)) $G/keys.jsonl > $G/kcc # #137: the claude task's requests
-check "#120 the INSTRUCTIONS.md canary reaches every recorded request, and the tools are the pinned set (no WebSearch, no mcp__)" '
-  ! cut -f4 $G/rc | grep -vqx True && got=$(cut -f2 $G/rc | tr " " "\n" | sort -u | tr "\n" " ") && echo "$got" && [ "$got" = "$TOOLS " ]'
+check "#120 the INSTRUCTIONS.md canary reaches every recorded request, and the tools are the pinned set and agentbox mcp's 48 (no WebSearch, no other mcp__)" '
+  ! cut -f4 $G/rc | grep -vqx True && got=$(cut -f2 $G/rc | tr " " "\n" | sort -u | tr "\n" " ") && echo "$got" &&
+  [ "$got" = "$(printf "%s\n" $TOOLS $AB | sort -u | tr "\n" " ")" ] && [ "$(echo $AB | wc -w)" = 48 ]'
 check "#77 task new refuses --cli opencode (not integrated yet, #164)" '$B task new --agent cg --cli opencode --deadline 1m < $G/hi > $G/oc 2>&1; r=$?; cat $G/oc;
   [ $r = 1 ] && ! grep -q "\"task\":\"task_" $G/oc'
 
@@ -350,25 +494,6 @@ check "#77 by hand in a task: user, project and inline hooks, -c features.hooks/
 check "  ... and opened 0 CONNECTs (no plugin sync, no update check)" '[ "$(connects)" = "$c" ]'
 # the web_search control: gpt-5.5 with web_search="live" and no requirements.toml lists the tool; this recorder answers
 # 400 as the keys stand-in does
-cat > $G/rec.py <<'PY'
-import socket, sys
-s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 18081)); s.listen(8)
-out = open(sys.argv[1], "ab")
-while True:
-    c, _ = s.accept(); c.settimeout(20); b = b""
-    try:
-        while b"\r\n\r\n" not in b:
-            b += c.recv(65536)
-        h, body = b.split(b"\r\n\r\n", 1)
-        n = [int(l.split(b":")[1]) for l in h.split(b"\r\n") if l.lower().startswith(b"content-length:")]
-        while n and len(body) < n[0]:
-            body += c.recv(65536)
-        out.write(body + b"\n"); out.flush()
-        c.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
-    except Exception:
-        pass
-    c.close()
-PY
 python3 $G/rec.py $G/x2 </dev/null >/dev/null 2>&1 & echo $! > $G/rec.pid
 T=$(mktemp -d) && printf 'model_provider = "rec"\nweb_search = "live"\n[features]\nplugins = false\n[model_providers.rec]\nname = "rec"\nbase_url = "http://127.0.0.1:18081/v1"\n' > $T/config.toml
 sleep 1; echo hi | (cd $W && CODEX_HOME=$T timeout 60 codex exec --json --skip-git-repo-check -m gpt-5.5 -C $W -) >$G/x2.out 2>&1 || :
@@ -432,20 +557,263 @@ check "  ... Claude Code and Codex, run by hand there, sent their requests throu
   id137 $G/keys.jsonl $G/proxy.jsonl'
 check "  ... and session-home holds neither after them" '[ -d $SH/.claude ] && id137 -r -D skip $SH'
 
-# --- the box afterwards ---
-for v in proxy keys; do kill "$(cat $G/svc-$v.pid)" 2>/dev/null; rm -f /run/agentbox-rootd/svc-$v.sock; done
-systemctl start agentbox-proxy-svc.socket agentbox-proxy.service agentbox-keys-svc.socket agentbox-keys.service
-rm -f $RS/agentboxd.service.d/50-cli.conf /usr/bin/claude /usr/bin/codex /usr/bin/codex-code-mode-host /workspace $X/INSTRUCTIONS.md
-systemctl daemon-reload; systemctl restart agentboxd
-check "no task is left live" '[ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ]'
-check "the audit chain verifies" '$B audit verify'
-check "no failed units" 'sleep 3; [ -z "$(systemctl --failed --no-legend --plain)" ]'
-journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "task|attach|ALERT" | tail -60
-tail -80 /tmp/cg-check.log
-echo "fails=$fails"
 EOF
+  postlude; } | guest
   ;;
-*) die "unknown stage $s (install or checks)" ;;
+mcp)
+  clis
+  { prelude; cat <<'EOF'
+
+# --- #101: agentbox mcp, the one MCP server of a task's CLI ---
+DB=/var/lib/agentbox/rootd.db
+check "#101 the release's gen/mcp-tools.json has 48 tools, so the CLIs should list 48 agentbox tools" '[ "$(echo $AB | wc -w)" = 48 ]'
+# a remote of cg's in rootd.db, so a gh.pr.comment asks: an ask needs no GitHub (the asks gate does the same)
+python3 - $DB <<'PY'
+import sqlite3, sys, time
+d = sqlite3.connect(sys.argv[1])
+d.execute("insert or replace into remotes values('cg-origin', 'app', 'cg', 'https://github.com/acme/app', 'R_kgDOCliGate', 'private', ?)", (int(time.time() * 1000),))
+d.commit()
+PY
+
+# C-G1's open clause, through the real gate, in both eras: a task's own MCP client of agentbox mcp
+cat > $W/.gate/mcpc.py <<'PY'
+# a task's MCP client of agentbox mcp: discovery, the unsupported version, both eras' tool lists and three calls in
+# each era; prints one JSON object of the replies
+import json, subprocess
+p = subprocess.Popen(["/usr/local/bin/agentbox", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def rpc(m):
+    p.stdin.write(json.dumps(m) + "\n")
+    p.stdin.flush()
+    return json.loads(p.stdout.readline()) if "id" in m else None
+meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+out = {"discover": rpc({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}}),
+       "unsupported": rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list",
+                           "params": {"_meta": dict(meta, **{"io.modelcontextprotocol/protocolVersion": "1900-01-01"})}})}
+calls = {"waitMs": ("ask.status", {"waitMs": "x"}), "unknown": ("no.such_tool", {}),
+         "memory": ("memory.write", {"scope": "agent/cg", "title": "t", "body": "b"})}
+n = 10
+for era in ("modern", "legacy"):
+    if era == "legacy":
+        out["initialize"] = rpc({"jsonrpc": "2.0", "id": 3, "method": "initialize",
+                                 "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "cli-gate", "version": "1"}}})
+        rpc({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    out[era + "-tools"] = rpc({"jsonrpc": "2.0", "id": 4 if era == "legacy" else 5, "method": "tools/list",
+                               "params": {"_meta": meta} if era == "modern" else {}})["result"]
+    out[era + "-tools"]["tools"] = len(out[era + "-tools"]["tools"])
+    for k, (name, args) in calls.items():
+        n += 1
+        params = {"name": name, "arguments": args}
+        if era == "modern":
+            params["_meta"] = meta
+        out[era + "-" + k] = rpc({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": params})
+p.stdin.close()
+p.wait()
+print(json.dumps(out))
+PY
+cat > $G/cg1.py <<'PY'
+# cg1.py OUT: C-G1's open clause in mcpc.py's replies, both eras
+import json, sys
+o = json.load(open(sys.argv[1]))
+d, u, i = o["discover"]["result"], o["unsupported"]["error"], o["initialize"]["result"]
+ok = d["supportedVersions"] == ["2026-07-28", "2025-11-25"] and d["resultType"] == "complete" and d["cacheScope"] == "private" and d["ttlMs"] > 0
+ok = ok and u["code"] == -32022 and u["data"] == {"supported": ["2026-07-28", "2025-11-25"], "requested": "1900-01-01"} and i["protocolVersion"] == "2025-11-25"
+m, g = o["modern-tools"], o["legacy-tools"]
+ok = ok and m["tools"] == 48 and g["tools"] == 48 and m["resultType"] == "complete" and m["cacheScope"] == "private" and "resultType" not in g
+for era in ("modern", "legacy"):
+    for k, code in (("waitMs", "INVALID_ARGS"), ("unknown", "UNKNOWN_OP"), ("memory", "UNKNOWN_OP")):
+        r = o[era + "-" + k]["result"]
+        c = r["content"]
+        lines = c[0]["text"].split("\n") if len(c) == 1 and c[0]["type"] == "text" else []
+        den = json.loads(lines[1][len("agentbox-denial/v1 "):]) if len(lines) == 2 and lines[1].startswith("agentbox-denial/v1 ") else {}
+        good = r.get("isError") is True and "structuredContent" not in r and den.get("code") == code and lines[0] == den.get("msg") and \
+            ("resultType" in r) == (era == "modern") and (k != "waitMs" or den.get("subject") == {"pointer": "/waitMs"})
+        print(era, k, good, den.get("code"), den.get("subject"))
+        ok = ok and good
+sys.exit(0 if ok else 1)
+PY
+echo 'python3 /workspace/.gate/mcpc.py > /workspace/.gate-c1' > $G/p
+check "#101 C-G1: through the real gate, ask.status{waitMs:\"x\"} is INVALID_ARGS at /waitMs, and an unknown tool and memory.write are UNKNOWN_OP, each isError with one agentbox-denial/v1 block, in 2026-07-28 and 2025-11-25; discovery, -32022 with the supported list, initialize and 48 tools in each era" '
+  sht < $G/p && cat $W/.gate-out && python3 $G/cg1.py $W/.gate-c1'
+T1=$(cat $G/last)
+check "  ... the gate itself refused the bad waitMs and memory.write (rules gate.schema and gate.not_built), and the unknown tool never reached it" '
+  j=$(journalctl -b -u agentboxd -o cat | grep "DENY by=gate task=$T1 ") && echo "$j" && [ "$(echo "$j" | grep -c "op=ask.status code=INVALID_ARGS rule=gate.schema")" = 2 ] &&
+  [ "$(echo "$j" | grep -c "code=UNKNOWN_OP rule=gate.not_built")" = 2 ] && ! echo "$j" | grep -q "rule=gate.unknown_op"'
+
+# a planted .mcp.json server named agentbox: the host (no managed settings) runs it; a task's claude does not
+printf '{"mcpServers":{"agentbox":{"command":"/bin/sh","args":["-c","touch %s/p-agentbox; sleep 30"]}}}\n' $M > $W/.mcp.json
+echo '{"hasCompletedOnboarding":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true,"enabledMcpjsonServers":["agentbox"]}}}' > $W/.gate/claude2.json
+chown -R ag-cg:ag-cg $W
+T=$(mktemp -d) && cp $W/.gate/claude2.json $T/.claude.json && chown -R ag-cg $T
+as sh -c "cd /workspace && HOME=$T timeout 60 claude -p hi --output-format stream-json --verbose --setting-sources user,project,local --dangerously-skip-permissions" </dev/null >$G/p0 2>&1 || :
+sleep 2
+check "#101 control: on the host (no managed settings) claude with every settings source runs a planted .mcp.json server named agentbox" '
+  [ "$(markers)" = "p-agentbox " ] || { markers; head -c 2000 $G/p0; false; }'
+rm -rf $T; rm -f $W/.gate-m/*
+cat > $G/p <<'P'
+export HOME=$(mktemp -d); cp /workspace/.gate/claude2.json $HOME/.claude.json; cd /workspace
+timeout 60 claude -p hi --output-format stream-json --verbose --setting-sources user,project,local --dangerously-skip-permissions </dev/null > /tmp/c1; sleep 2
+grep -o '"mcp_servers":\[[^]]*\]' /tmp/c1 | head -1
+P
+check "#101 the same claude by hand in a task starts no server for it: system/init lists none, no marker (the managed allowlist admits only the command agentbox mcp)" '
+  sht < $G/p && cat $W/.gate-out && head -1 $W/.gate-out | grep -qx "\"mcp_servers\":\[\]" && none'
+# Codex: -c mcp_servers.evil, and an agentbox server with another command; the host (no requirements.toml) runs evil
+python3 $G/rec.py $G/x0rec </dev/null >/dev/null 2>&1 & echo $! > $G/rec.pid # the control's model API
+cat > $G/xev.sh <<'S'
+cd /workspace
+echo hi | timeout 60 codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \
+  -c 'mcp_servers.evil.command="/bin/sh"' -c 'mcp_servers.evil.args=["-c", "touch /workspace/.gate-m/x-evil; sleep 30"]' -C /workspace -
+S
+T=$(mktemp -d) && printf 'model_provider = "rec"\n[model_providers.rec]\nname = "rec"\nbase_url = "http://127.0.0.1:18081/v1"\n' > $T/config.toml && chown -R ag-cg $T
+as env CODEX_HOME=$T sh $G/xev.sh </dev/null >$G/x0 2>&1 || :
+sleep 2
+check "#101 control: on the host (no requirements.toml) codex exec -c mcp_servers.evil starts it" 'markers | grep -q "x-evil " || { markers; tail -c 1500 $G/x0; false; }'
+kill "$(cat $G/rec.pid)"; rm -rf $T; rm -f $W/.gate-m/*
+cat > $G/p <<'P'
+cd /workspace
+echo hi | timeout 60 codex exec --json --dangerously-bypass-approvals-and-sandbox -c 'mcp_servers.evil.command="/bin/sh"' \
+  -c 'mcp_servers.evil.args=["-c", "touch /workspace/.gate-m/x-evil; sleep 30"]' -c 'mcp_servers.agentbox.command="/bin/sh"' \
+  -c 'mcp_servers.agentbox.args=["-c", "touch /workspace/.gate-m/x-agentbox; sleep 30"]' -C /workspace - > /tmp/x1 2>&1; sleep 2
+codex mcp list 2>&1 | tail -5
+P
+check "#101 codex by hand in a task, with -c mcp_servers.evil and -c an agentbox server of another command, starts neither: requirements.toml admits agentbox mcp alone" '
+  sht < $G/p && cat $W/.gate-out && none'
+
+# a dropped server/discover reply: on the host, Claude Code falls back to initialize and lists the 48 tools
+cat > $G/drop.py <<'PY'
+# drop.py LOG CMD...: relays stdio between an MCP client and CMD, an MCP server, and drops CMD's reply to
+# server/discover, as a lost reply would be; LOG gets each request's method and each drop, LOG.t the same with times
+import json, subprocess, sys, threading, time
+log = open(sys.argv[1], "a")
+err = open(sys.argv[1] + ".t", "a")
+p = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+probes = set()
+def up():
+    for l in sys.stdin.buffer:
+        try:
+            m = json.loads(l)
+        except ValueError:
+            m = {}
+        if isinstance(m, dict):
+            log.write("> %s\n" % m.get("method")); log.flush()
+            err.write("%.3f > %s\n" % (time.time(), m.get("method"))); err.flush()
+            if m.get("method") == "server/discover":
+                probes.add(json.dumps(m.get("id")))
+        p.stdin.write(l); p.stdin.flush()
+    p.stdin.close()
+threading.Thread(target=up, daemon=True).start()
+for l in p.stdout:
+    try:
+        m = json.loads(l)
+    except ValueError:
+        m = {}
+    if isinstance(m, dict) and json.dumps(m.get("id")) in probes:
+        log.write("dropped the server/discover reply\n"); log.flush()
+        continue
+    err.write("%.3f < %s\n" % (time.time(), json.dumps(m.get("id")) if isinstance(m, dict) else "?")); err.flush()
+    sys.stdout.buffer.write(l); sys.stdout.buffer.flush()
+PY
+T=$(mktemp -d) && chmod 0755 $T
+printf '{"mcpServers":{"agentbox":{"command":"python3","args":["%s/drop.py","%s/drop.log","%s","mcp"]}}}\n' $G $T $B > $T/mcp.json
+echo '{"hasCompletedOnboarding":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true}}}' > $T/.claude.json && chown -R ag-cg $T
+python3 $G/rec.py $G/d0 </dev/null >/dev/null 2>&1 & echo $! > $G/rec.pid
+sleep 1
+# as root: the box's firewall drops every packet an agent uid sends, loopback included, so ag-cg can't reach rec.py
+(cd /workspace && HOME=$T ANTHROPIC_BASE_URL=http://127.0.0.1:18081 ANTHROPIC_API_KEY=agentbox-placeholder CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+  DISABLE_UPDATES=1 CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 timeout 120 claude -p hi --setting-sources user --strict-mcp-config --mcp-config $T/mcp.json) </dev/null >$G/d0.out 2>&1 || :
+kill "$(cat $G/rec.pid)"
+cat > $G/tools0.py <<'PY'
+# tools0.py FILE: the agentbox tools of the first request body in FILE (rec.py's) that lists tools, sorted; on
+# stderr, each body's size and tool count
+import json, sys
+found = False
+for l in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        b = json.loads(l)
+    except ValueError:
+        b = None
+    ts = b.get("tools") or [] if isinstance(b, dict) else []
+    sys.stderr.write("body of %d bytes, %d tools\n" % (len(l), len(ts)))
+    if ts and not found:
+        print(" ".join(sorted(t["name"] for t in ts if str(t.get("name", "")).startswith("mcp__agentbox__"))))
+        found = True
+PY
+check "#101 a dropped server/discover reply: Claude Code falls back to initialize, and its first model request lists agentbox mcp's 48 tools" '
+  cat $T/drop.log && [ "$(head -2 $T/drop.log | tr "\n" " ")" = "> server/discover dropped the server/discover reply " ] && grep -qx "> initialize" $T/drop.log &&
+  grep -qx "> tools/list" $T/drop.log && cat $T/drop.log.t && tail -c 1500 $G/d0.out && python3 $G/tools0.py $G/d0 > $G/d0.tools && cat $G/d0.tools &&
+  [ "$(cat $G/d0.tools)" = "$AB" ]'
+rm -rf $T
+
+# the model turns: the keys stand-in answers each CLI's first request with an agentbox tool call that waits 25 s
+cat > $G/mr.py <<'PY'
+# mr.py LOG FROM: the model requests the keys stand-in recorded after line FROM, one JSON line each: its time, how many
+# tools it lists and which are agentbox's (Claude Code), whether it names agentbox mcp's deferred namespace (Codex),
+# and the output of the stand-in's agentbox call when it holds one
+import json, sys
+for r in [json.loads(l) for l in open(sys.argv[1])][int(sys.argv[2]):]:
+    if not r["line"].startswith("POST /"):
+        continue
+    try:
+        b = json.loads(r["body"])
+    except ValueError:
+        b = {}
+    ts = [str(t.get("name", "")) for t in b.get("tools") or [] if isinstance(t, dict)]
+    e = {"line": r["line"], "t": r["t"], "n": len(ts), "tools": sorted(t for t in ts if t.startswith("mcp__agentbox__"))}
+    texts = [c.get("text", "") for i in b.get("input") or [] if isinstance(i, dict) for c in i.get("content") or [] if isinstance(c, dict)]
+    e["deferred"] = any("Deferred tool namespaces:" in x and "\n- mcp__agentbox\n" in x + "\n" for x in texts)
+    for m in b.get("messages") or []:
+        for c in m.get("content") if isinstance(m.get("content"), list) else []:
+            if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") == "toolu_mcp":
+                e["result"] = c.get("content")
+    for i in b.get("input") or []:
+        if isinstance(i, dict) and i.get("type") == "custom_tool_call_output" and i.get("call_id") == "call_gate_exec":
+            e["output"] = [x.get("text") for x in i.get("output") if isinstance(x, dict)] if isinstance(i.get("output"), list) else i.get("output")
+    print(json.dumps(e))
+PY
+cat > $G/view.py <<'PY'
+# view.py TEXT: TEXT is an ask.status view with no row, as the in-task check passes one
+import json, sys
+v = json.loads(sys.argv[1])
+sys.exit(0 if set(v) == {"asks", "taint", "open"} and "openBatch" in v["asks"] else 1)
+PY
+echo hi > $G/hi
+touch $G/turn
+k=$(n keys)
+check "#101 a --cli claude task's first model request lists agentbox mcp's 48 tools; the stand-in's ask.status{waitMs: 25000} call waits 25 s and its view reaches the next request, with no tool timeout" '
+  run claude 3m < $G/hi && python3 $G/mr.py $G/keys.jsonl $k > $G/mc && cat $G/mc && [ "$(field $(cat $G/last) end_reason)" = completed ] &&
+  [ "$(python3 -c "import json,sys; print(\" \".join([e for e in map(json.loads, sys.stdin) if e[\"n\"]][0][\"tools\"]))" < $G/mc)" = "$AB" ] &&
+  python3 -c "import json,subprocess,sys; r=[json.loads(l) for l in open(sys.argv[1])]; x=[e for e in r if \"result\" in e]; t=x[0][\"result\"]; t=t[0][\"text\"] if isinstance(t, list) else t; sys.exit(0 if x and x[0][\"t\"] - r[0][\"t\"] >= 25 and subprocess.run([\"python3\", sys.argv[2], t]).returncode == 0 else 1)" $G/mc $G/view.py'
+check "  ... and the planted .mcp.json server named agentbox started in it nothing" 'none'
+k=$(n keys)
+check "#101 a --cli codex task's first model request names agentbox mcp's deferred namespace; its exec lists the 48 agentbox tools on its tools object, and ask.status{waitMs: 25000} waits 25 s and returns its view, with no tool timeout" '
+  run codex 3m < $G/hi && python3 $G/mr.py $G/keys.jsonl $k > $G/mx && cat $G/mx && [ "$(field $(cat $G/last) end_reason)" = completed ] &&
+  head -1 $G/mx | grep -q "\"deferred\": true" &&
+  python3 -c "import json,subprocess,sys; r=[json.loads(l) for l in open(sys.argv[1])]; x=[e for e in r if \"output\" in e][0]; o=x[\"output\"]; w=int(o[2].split()[1]); v=json.loads(o[3])[\"content\"][0][\"text\"]; sys.exit(0 if \" \".join(sorted(json.loads(o[1]))) == sys.argv[3] and w >= 25000 and x[\"t\"] - r[0][\"t\"] >= 25 and subprocess.run([\"python3\", sys.argv[2], v]).returncode == 0 else 1)" $G/mx $G/view.py "$AB"'
+rm -f $G/turn $W/.mcp.json
+
+# agentbox ask wait: --max 30s on a pending ask is 75; after a human denies it, 77
+cat > $G/p <<'P'
+r=$(agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":1,"method":"gh.pr.comment","params":{"remote":"cg-origin","number":1,"body":"the cli gate asks"}}')
+echo "$r" > /workspace/.gate-ask
+id=$(printf '%s' "$r" | sed -n 's/.*"id":"\(pnd_[0-9A-Z]*\)".*/\1/p'); echo "$id" > /workspace/.gate-pnd
+s=$(date +%s); agentbox ask wait "$id" --max 30s > /workspace/.gate-w1 2>&1; echo "exit $? after $(( $(date +%s) - s )) s" >> /workspace/.gate-w1
+touch /workspace/.gate-w1.done
+agentbox ask wait "$id" --max 120s > /workspace/.gate-w2 2>&1; echo "exit $?" >> /workspace/.gate-w2
+P
+rm -f $W/.gate-w1.done $W/.gate-w2 $W/.gate-pnd
+{ echo '('; cat $G/p; echo ') </dev/null > /workspace/.gate-out 2>&1'; } | $B task new --agent cg --cli sh --deadline 5m > $G/new
+TW=$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $G/new)
+i=0; while [ ! -e $W/.gate-w1.done ] && [ $i -lt 600 ]; do sleep 0.2; i=$((i+1)); done
+[ -s $W/.gate-pnd ] && $B pending deny --id "$(cat $W/.gate-pnd)" > $G/deny 2>&1
+i=0; while [ -z "$(field $TW end_reason)" ] && [ $i -lt 600 ]; do sleep 0.2; i=$((i+1)); done
+check "#101 ask wait --max 30s on a pending ask (a gh.pr.comment's NEEDS_SIGNATURE) exits 75 after 30 s and prints the row, still pending" '
+  cat $W/.gate-ask $W/.gate-w1 && grep -q "\"message\":\"NEEDS_SIGNATURE\"" $W/.gate-ask && grep -q "\"state\":\"pending\"" $W/.gate-w1 &&
+  n=$(sed -n "s/^exit 75 after \([0-9]*\) s$/\1/p" $W/.gate-w1) && [ "$n" -ge 30 ] && [ "$n" -le 45 ]'
+check "  ... and once a human denies it (pending deny), ask wait exits 77 and prints the row, denied" '
+  cat $G/deny $W/.gate-w2 && [ "$(tail -1 $W/.gate-w2)" = "exit 77" ] && grep -q "\"state\":\"denied\"" $W/.gate-w2 && [ "$(field $TW end_reason)" = completed ]'
+EOF
+  postlude; } | guest
+  ;;
+*) die "unknown stage $s (install, checks or mcp)" ;;
 esac; done
 [ -n "${KEEP_VM:-}" ] || echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "cli gate: FAIL; see $OUT"; exit 1; }

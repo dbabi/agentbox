@@ -17,7 +17,8 @@
 #          and its gate, proxy, keys and git sockets exist, and `agentbox sockets check` passes (#216). Each gate item
 #          of #13 and #14:
 #          - a task plants Claude, Codex and opencode hooks, settings and MCP config, in HOME and in the workspace,
-#            and a SKILL.md frontmatter hook: the next task's HOME holds only the generated configs and hooks are off.
+#            and a SKILL.md frontmatter hook: the next task's HOME holds only the generated configs, hooks are off, and
+#            its MCP config names agentbox mcp alone (#101).
 #            The real Claude Code CLI (linux-arm64, pinned in hack/SHA256SUMS, as in attach-gate.sh) run without the
 #            task flags on the host runs the workspace SessionStart hook and .mcp.json server (the control); run the
 #            same way in a task (the image's managed settings) or as `--cli claude`, it runs neither. A skill's frontmatter hook needs a model turn, so only the shared
@@ -295,8 +296,9 @@ check "  ... the next task's HOME is fresh: only the generated configs, byte for
   wait_end $T3 60 && [ "$(field $T3 end_reason)" = completed ] && [ "$(cat $W/t3.claude $W/t3.codex $W/t3.exports)" = "same
 same
 ro" ] && [ "$(tr "\n" " " < $W/t3.home)" = "/home/agent/.agentbox /home/agent/.agentbox/output /home/agent/.claude /home/agent/.claude/CLAUDE.md /home/agent/.claude/settings.json /home/agent/.codex /home/agent/.codex/AGENTS.md /home/agent/.codex/config.toml /home/agent/.config /home/agent/.config/gh /home/agent/.config/gh/hosts.yml /home/agent/.netrc " ] || { cat $W/t3.home $W/t3.claude $W/t3.codex $W/t3.exports; false; }'
-check "  ... hooks are off for every settings source (disableAllHooks, the skill frontmatter hook included), MCP config empty, git hooks off" '
-  grep -qx "  \"disableAllHooks\": true" /var/lib/agentbox/control/exports/gt/claude-settings.json && grep -q "\"mcpServers\": {}" /var/lib/agentbox/control/exports/gt/mcp.json &&
+check "  ... hooks are off for every settings source (disableAllHooks, the skill frontmatter hook included), the MCP config names agentbox mcp alone (#101), git hooks off" '
+  grep -qx "  \"disableAllHooks\": true" /var/lib/agentbox/control/exports/gt/claude-settings.json &&
+  python3 -c "import json,sys; sys.exit(json.load(open(sys.argv[1])) != {\"mcpServers\": {\"agentbox\": {\"command\": \"/usr/local/bin/agentbox\", \"args\": [\"mcp\"]}}})" /var/lib/agentbox/control/exports/gt/mcp.json &&
   [ "$(cat $W/t3.git)" = /opt/agentbox/exports/nohooks ] && [ -z "$(ls -A /var/lib/agentbox/control/exports/gt/nohooks)" ]'
 # in /usr/bin, which the stub task image mounts from the host
 mkdir -p /tmp/cc && tar -xzf /tmp/claude.tgz -C /tmp/cc package/claude && install -m 0755 /tmp/cc/package/claude /usr/bin/claude
@@ -382,9 +384,13 @@ systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service
 check "  ... auditd back" 'systemctl is-active -q agentbox-auditd.service'
 
 # --- #13: broker restarts mid-task ---
+# the broker stand-ins speak a line protocol of their own: a plain line client asks them, since gate call relays only
+# replies that pass the in-task check as gate replies (#101)
 cat > /tmp/tg-p <<'P'
 i=0; while [ $i -lt 60 ]; do
-  for s in egress/proxy llm/keys git/git; do agentbox gate call --socket /run/agentbox/$s.sock x >> /workspace/b-${s#*/} 2>/dev/null || echo DOWN >> /workspace/b-${s#*/}; done
+  for s in egress/proxy llm/keys git/git; do python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect(sys.argv[1]); s.sendall(b"x\n"); l = s.makefile("rb").readline()
+sys.stdout.write(l.decode()); sys.exit(0 if l.endswith(b"\n") else 1)' /run/agentbox/$s.sock >> /workspace/b-${s#*/} 2>/dev/null || echo DOWN >> /workspace/b-${s#*/}; done
   agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":1,"method":"file.delete","params":{}}' >> /workspace/b-gate 2>/dev/null || echo DOWN >> /workspace/b-gate
   [ $i = 2 ] && touch /workspace/b.up; [ -e /workspace/b.go ] && [ $i -gt 30 ] && break; sleep 0.3; i=$((i+1))
 done

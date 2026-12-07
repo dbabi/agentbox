@@ -449,9 +449,10 @@ stub "fail422?b64=$(printf 'Validation: %s' "$C3" | base64 | tr -d '\n')" >/dev/
 check "C-G4: the fake 422, carrying the task's own canary, gives REMOTE_REJECTED{other}; GitHub's text reaches only the DENY detail" '[ -n "$P4" ] && [ -n "$C3" ] &&
   approve $P4 | grep -q "\"reason\":\"REMOTE_REJECTED:other\"" && grep -qhF "$C3" $A/seg-*.jsonl && ! journalctl -b --no-pager | grep -qF "$C3"'
 touch $WG/go422
-check "C-G4: the task's resubmission gets the stored REMOTE_REJECTED{other} from the floor, and no new ask; no task-visible byte holds GitHub's text or the canary" '
+check "C-G4: the task's resubmission gets the stored REMOTE_REJECTED{other} from the floor, and no new ask; agentbox why lists it, which gate call logged (#101); no task-visible byte holds GitHub's text or the canary" '
   wait_end $T3 120 && cat $WG/op-refused2 $WG/why.txt; [ "$(code $WG/op-refused2)" = REMOTE_REJECTED ] && grep -q "\"what\":\"other\"" $WG/op-refused2 &&
   journalctl -b -u agentbox-rootd -o cat | grep -q "code=REMOTE_REJECTED rule=floor.failed id=$(dn $WG/op-refused2)$" &&
+  grep -q "^REMOTE_REJECTED{other} next=[a-z]* by=floor id=$(dn $WG/op-refused2) op=gh.pr.create$" $WG/why.txt &&
   [ "$(sq $DB "select count(*) from pending where task=?" $T3)" = 1 ] && ! grep -rqsF "$C3" $WG && ! grep -qs Validation $WG/op-refused2 $WG/why.txt'
 
 # --- #105 and #19 with a tainted task: the canary in a push and a PR body; ref, commit and merge taint ---

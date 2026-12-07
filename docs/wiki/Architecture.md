@@ -335,13 +335,18 @@ Each service runs as its own Linux user, with only the access it needs.
 - Tasks run two agent CLIs: Claude Code and Codex.
   Their configs, flags and system policy files are built.
   The policy files sit in the image's read-only `/etc`, so a CLI started by hand in a task obeys them too.
-  They turn off workspace hooks, MCP servers, plugins, web search, updates and telemetry.
+  They turn off workspace hooks, every MCP server but `agentbox mcp`, plugins, web search, updates and telemetry.
   The CLIs are not in the task image yet; the gates install them on the host.
+- Each CLI's one MCP server is `agentbox mcp`, which offers the box's operations as tools.
+  It speaks MCP 2026-07-28 and 2025-11-25 on stdio.
+  The policy files admit only that command, so a server that a workspace names starts nothing.
+  Every reply from the gate passes the in-task check before the CLI sees it.
+  A CLI whose tool calls can't wait 25 s runs `agentbox ask wait <id>` in the shell instead.
 - opencode is not supported yet.
   Version 1.19.6 has no setting that stops a plugin named in a workspace `opencode.json` from running.
   From version 2.2.3, policies in `/etc/opencode/opencode.json` can deny plugins, MCP servers and skills.
   User and project config can't override them.
-  Support is planned after `agentbox mcp`, the MCP server for the box's operations (issue #101).
+  Support is planned, with `agentbox mcp` as the one MCP server that file allows.
   A gate will test each deny first (issue #164).
 - The forwarders listen on `127.0.0.1:8080` for egress, `:8081` for LLM APIs and `:8082` for git.
 - The forwarders lead to the task's own Unix sockets for the proxy, keys and git.
