@@ -41,6 +41,7 @@ type Entry struct {
 	Mode  fs.FileMode // type and permission bits
 	UID   uint32      // the owner
 	GID   uint32
+	Ino   uint64 // the inode number, which a btrfs snapshot keeps
 	Size  int64
 	Ctime time.Time // a session can't set ctime back, so it bounds when the entry last changed
 	dir   int       // the parent's fd, open only during the callback
@@ -164,7 +165,7 @@ func entry(rel, name string, dir int, st *unix.Stat_t) Entry {
 	case unix.S_IFBLK:
 		m |= fs.ModeDevice
 	}
-	return Entry{Rel: rel, Name: name, Mode: m, UID: st.Uid, GID: st.Gid, Size: st.Size, Ctime: time.Unix(st.Ctim.Unix()), dir: dir}
+	return Entry{Rel: rel, Name: name, Mode: m, UID: st.Uid, GID: st.Gid, Ino: uint64(st.Ino), Size: st.Size, Ctime: time.Unix(st.Ctim.Unix()), dir: dir}
 }
 
 var openFn = openat // tests swap in openatNames

@@ -476,8 +476,9 @@ func seq(ns ...node) iter.Seq2[node, error] {
 	}
 }
 
-// #360 TestRestoreDiff: one walk of the two trees, on ctime stamps: a file both share (a hard link here, as in a
-// btrfs snapshot) is no line, and every other difference is one, control paths' first: a changed control file, a .git
+// #360 TestRestoreDiff: one walk of the two trees, on inode and ctime stamps: a file both share (a hard link here, as
+// in a btrfs snapshot) is no line, and every other difference is one, control paths' first, a file of the same size
+// written apart within one clock tick included: a changed control file, a .git
 // dir on one side only (one line with its count of entries and of control paths), a control file on one side, a
 // retargeted link, a dir on one side, a dir on one side and a file on the other, an LF in a name (escaped, with "!"),
 // a replaced file. The counts are exact, and the digests are each tree's. Past 1 MiB the text stops at a line, control

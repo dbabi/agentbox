@@ -47,9 +47,10 @@ func TestWalk(t *testing.T) {
 			if b, err := f.ReadAll(1); string(b) != "x" || err != nil || e.Mode.Perm() != 0o640 {
 				t.Errorf("d/e/f: %q %v %v", b, err, e.Mode)
 			}
-			// the owner, which a restore's diff compares (#360)
-			if fi, err := os.Lstat(filepath.Join(ws, "d/e/f")); err != nil || e.UID != fi.Sys().(*syscall.Stat_t).Uid || e.GID != fi.Sys().(*syscall.Stat_t).Gid {
-				t.Errorf("d/e/f: owner %d:%d, Lstat %v", e.UID, e.GID, err)
+			// the owner and the inode, which a restore's diff compares (#360)
+			if fi, err := os.Lstat(filepath.Join(ws, "d/e/f")); err != nil || e.UID != fi.Sys().(*syscall.Stat_t).Uid || e.GID != fi.Sys().(*syscall.Stat_t).Gid ||
+				e.Ino != uint64(fi.Sys().(*syscall.Stat_t).Ino) {
+				t.Errorf("d/e/f: owner %d:%d, inode %d, Lstat %v", e.UID, e.GID, e.Ino, err)
 			}
 		}
 		return nil

@@ -28,18 +28,21 @@ const maxDiff = 1 << 20
 
 // node is one entry of a walk as a restore's diff compares it and its digests take it: the path, and the metadata.
 // A directory's own size and ctime move with its entries, which are compared one by one, and a swap moves the root's,
-// so a directory's metadata is its type, mode and owner. Anything else's adds its size and ctime, which no session can
-// set back, and a link's target: a change to its content or metadata moves its ctime. So a false difference adds a
-// line, and only a directory's xattrs and ACLs, which move its ctime alone, can change unseen.
+// so a directory's metadata is its type, mode and owner. Anything else's adds its size, its inode number, which a
+// btrfs snapshot keeps and a file written anew and renamed into place doesn't, its ctime, which no session can set
+// back and a write in place moves, and a link's target. So a false difference adds a line, and only a directory's
+// xattrs and ACLs, which move its ctime alone, can change unseen.
 type node struct {
 	rel  string // slash-separated; "." for the root
 	dir  bool
 	meta string
 }
 
-// stamp is what moves whenever an entry that is not a directory changes: its ctime, which no session can set back. A
-// var: tests copy trees, which keeps no ctime, so they stamp a file's content.
-var stamp = func(e wsfs.Entry) (string, error) { return strconv.FormatInt(e.Ctime.UnixNano(), 10), nil }
+// stamp is what moves whenever an entry that is not a directory changes: its inode number and its ctime. A var: tests
+// copy trees, which keeps neither, so they stamp a file's content.
+var stamp = func(e wsfs.Entry) (string, error) {
+	return strconv.FormatUint(e.Ino, 10) + " " + strconv.FormatInt(e.Ctime.UnixNano(), 10), nil
+}
 
 // nodes walks root with wsfs: every entry, depth first in lexical order, with its metadata. A link's target is read,
 // never followed. An error's path shows each name in it that holds a credential as the credential scan shows it, so
