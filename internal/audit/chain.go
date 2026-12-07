@@ -66,8 +66,7 @@ var segRe = regexp.MustCompile(`^seg-([0-9]{6,})\.jsonl$`)
 // SegName is the file name of segment n: named by sequence, never by date (§9), in six digits or more.
 func SegName(n uint64) string { return fmt.Sprintf("seg-%06d.jsonl", n) }
 
-// Segments lists the segment numbers in dir, ascending. A name that SegName does not give (more zeros, or a number
-// past uint64) is no segment, so no file can alias one.
+// Segments lists the segment numbers in dir, ascending.
 func Segments(dir string) ([]uint64, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -75,14 +74,23 @@ func Segments(dir string) ([]uint64, error) {
 	}
 	var ns []uint64
 	for _, e := range ents {
-		if m := segRe.FindStringSubmatch(e.Name()); m != nil && e.Type().IsRegular() {
-			if n, err := strconv.ParseUint(m[1], 10, 64); err == nil && SegName(n) == e.Name() {
-				ns = append(ns, n)
-			}
+		if n, ok := segNum(e.Name()); ok && e.Type().IsRegular() {
+			ns = append(ns, n)
 		}
 	}
 	sort.Slice(ns, func(i, j int) bool { return ns[i] < ns[j] })
 	return ns, nil
+}
+
+// segNum is the number of the segment named name. A name that SegName does not give (more zeros, or a number past
+// uint64) is no segment, so no file can alias one.
+func segNum(name string) (uint64, bool) {
+	m := segRe.FindStringSubmatch(name)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(m[1], 10, 64)
+	return n, err == nil && SegName(n) == name
 }
 
 // Torn is a byte range that a torn record declared: bytes of a write that never completed, so never ACKed.
@@ -113,8 +121,8 @@ func ScanSegment(data []byte, prev string, seq uint64, anchor bool) (*Scan, erro
 	return scanSegment(data, prev, seq, anchor, nil)
 }
 
-// scanSegment is ScanSegment that hands each record to each as it takes it into the chain.
-func scanSegment(data []byte, prev string, seq uint64, anchor bool, each func(Record)) (*Scan, error) {
+// scanSegment is ScanSegment that hands each record, with its line's hash, to each as it takes it into the chain.
+func scanSegment(data []byte, prev string, seq uint64, anchor bool, each func(Record, string)) (*Scan, error) {
 	s := &Scan{Size: int64(len(data)), LastHash: prev}
 	garbage := int64(-1) // start of bytes that are not part of the chain, awaiting their torn record
 	for pos := int64(0); pos < int64(len(data)); {
@@ -175,7 +183,7 @@ func scanSegment(data []byte, prev string, seq uint64, anchor bool, each func(Re
 		s.Last, s.LastHash, seq, s.End = &rr, lineHash(line), r.Seq, next
 		s.Records++
 		if each != nil {
-			each(rr)
+			each(rr, s.LastHash)
 		}
 		pos = next
 	}
@@ -210,48 +218,76 @@ type SegReport struct {
 	Undeclared int64
 }
 
-// VerifyDir checks every segment in dir, in order: each chain, each torn range, every sealed segment ending in close,
-// and each open record chaining to the close before it. The newest segment may still be open, and may end in bytes a
-// crash left (auditd declares them torn at its next start); no other segment may.
+// VerifyDir checks every segment in dir, in order: the chain from seg-000001's first record, with seq 1 and prev all
+// zeros (#133), each torn range, every sealed segment ending in close, and each open record chaining to the close
+// before it. The newest segment may still be open, and may end in bytes a crash left (auditd declares them torn at its
+// next start); no other segment may.
 func VerifyDir(dir string) ([]SegReport, error) { return WalkDir(dir, nil) }
 
-// WalkDir is VerifyDir that hands each record of the chain to each, in chain order, as `agentbox audit denial` reads
-// them: bytes a torn record declares, and lines that don't chain, never reach it. A segment that fails ends the walk
-// after the records before the failure.
-func WalkDir(dir string, each func(Record)) ([]SegReport, error) {
+// WalkDir is VerifyDir that hands each record of the chain to each, in chain order, with its segment's number and its
+// line's SHA-256, as `agentbox audit denial` and the heads check read them: bytes a torn record declares, and lines
+// that don't chain, never reach it. A segment that fails ends the walk after the records before the failure.
+func WalkDir(dir string, each func(seg uint64, r Record, hash string)) ([]SegReport, error) {
 	ns, err := Segments(dir)
 	if err != nil {
 		return nil, err
 	}
-	if len(ns) == 0 {
-		return nil, errors.New("no segments")
-	}
-	var out []SegReport
-	prev, seq, anchor := "", uint64(0), false
-	for i, n := range ns {
-		if i > 0 && n != ns[i-1]+1 {
-			return out, fmt.Errorf("segment %s is missing", SegName(ns[i-1]+1))
-		}
+	w := walk{each: each}
+	for _, n := range ns {
 		data, err := os.ReadFile(filepath.Join(dir, SegName(n)))
+		if err == nil {
+			err = w.add(n, data)
+		}
 		if err != nil {
-			return out, err
+			return w.out, err
 		}
-		s, err := scanSegment(data, prev, seq, anchor, each)
-		if err != nil {
-			return out, fmt.Errorf("%s: %w", SegName(n), err)
-		}
-		last := i == len(ns)-1
-		out = append(out, SegReport{n, s.Records, s.Torn, s.ClockSteps, s.Closed, s.Undeclared()})
-		if !last && (!s.Closed || s.Undeclared() != 0) {
-			return out, fmt.Errorf("%s: a segment with a successor must end in close", SegName(n))
-		}
-		if last && s.Records == 0 && i > 0 {
-			break // created by the seal; auditd writes its open next (bytes here are a crash during that write)
-		}
-		if s.Records == 0 {
-			return out, fmt.Errorf("%s: no records", SegName(n))
-		}
-		prev, seq, anchor = s.LastHash, s.Last.Seq, true
 	}
-	return out, nil
+	return w.out, w.end()
+}
+
+// walk checks a chain one segment at a time, in order, as VerifyDir reads it: it keeps no segment's bytes.
+type walk struct {
+	each func(seg uint64, r Record, hash string)
+	out  []SegReport
+	last *Scan // the segment before the next one, nil before the first
+}
+
+// add checks segment n, the next one. The first must be seg-000001: when retention lands, it keeps an anchor record and
+// the walk starts from it (#133).
+func (w *walk) add(n uint64, data []byte) error {
+	prev, seq := ZeroHash, uint64(0)
+	if w.last != nil {
+		p := w.out[len(w.out)-1].Seg
+		if !w.last.Closed || w.last.Undeclared() != 0 {
+			return fmt.Errorf("%s: a segment with a successor must end in close", SegName(p))
+		}
+		if n != p+1 {
+			return fmt.Errorf("segment %s is missing", SegName(p+1))
+		}
+		prev, seq = w.last.LastHash, w.last.Last.Seq
+	} else if n != 1 {
+		return fmt.Errorf("segment %s is missing: the chain starts there", SegName(1))
+	}
+	s, err := scanSegment(data, prev, seq, true, func(r Record, h string) {
+		if w.each != nil {
+			w.each(n, r, h)
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", SegName(n), err)
+	}
+	w.out = append(w.out, SegReport{n, s.Records, s.Torn, s.ClockSteps, s.Closed, s.Undeclared()})
+	if s.Records == 0 && w.last == nil {
+		return fmt.Errorf("%s: no record starts the chain, at seq 1 after prev all zeros", SegName(n))
+	}
+	w.last = s // an empty newest one, which the seal made, ends the chain: anything after it fails the close check
+	return nil
+}
+
+// end is the walk's result once every segment is in.
+func (w *walk) end() error {
+	if w.last == nil {
+		return errors.New("no segments")
+	}
+	return nil
 }

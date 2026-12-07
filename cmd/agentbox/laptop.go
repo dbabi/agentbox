@@ -23,6 +23,7 @@ import (
 	"github.com/go-json-experiment/json/jsontext"
 
 	"agentbox/internal/approval"
+	"agentbox/internal/audit"
 	"agentbox/internal/escape"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -39,6 +40,8 @@ const (
 	boxCLI   = "/var/lib/agentbox/current/bin/agentbox"
 	maxReply = 4 << 20 // a pending.get line, its LF included
 	deadline = 2 * time.Minute
+	// fetchDeadline bounds audit export's stream (#133), a year of segments at most
+	fetchDeadline = 30 * time.Minute
 )
 
 var (
@@ -330,19 +333,14 @@ func typed(w io.Writer, in io.Reader, ps []render.Prompt) error {
 // standard input (nil: none), for at most deadline. It returns ssh's standard output, of which it keeps maxReply+1
 // bytes; ssh's standard error prints through escape.String.
 func (l laptop) call(in []byte, words ...string) ([]byte, error) {
-	args := slices.Clone(sshPinned)
-	if l.config != "" {
-		args = append(args, "-F", l.config)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", append(append(args, l.box, boxCLI), words...)...)
+	cmd := l.ssh(ctx, words...)
 	if in != nil {
 		cmd.Stdin = bytes.NewReader(in)
 	}
 	out, errw := &capped{max: maxReply + 1}, &escLines{w: l.errw}
 	cmd.Stdout, cmd.Stderr = out, errw
-	cmd.WaitDelay = time.Second // a ProxyCommand child that keeps ssh's stderr open
 	err := cmd.Run()
 	errw.flush()
 	switch {
@@ -352,6 +350,49 @@ func (l laptop) call(in []byte, words ...string) ([]byte, error) {
 		return nil, fmt.Errorf("ssh %s: %v (this needs OpenSSH 8.7 or later)", l.box, err)
 	}
 	return out.Bytes(), nil // a refusal's reply comes with the box CLI's exit status 1
+}
+
+// ssh is a box call's ssh: the pinned options, [-F config], DEST and the box CLI's fixed words.
+func (l laptop) ssh(ctx context.Context, words ...string) *exec.Cmd {
+	args := slices.Clone(sshPinned)
+	if l.config != "" {
+		args = append(args, "-F", l.config)
+	}
+	cmd := exec.CommandContext(ctx, "ssh", append(append(args, l.box, boxCLI), words...)...)
+	cmd.WaitDelay = time.Second // a ProxyCommand child that keeps ssh's stderr open
+	return cmd
+}
+
+// fetch is call for a stream too big to hold, audit export's tar (#133): read gets ssh's standard output as it comes,
+// for at most fetchDeadline, and ssh's standard input is empty. It fails unless read took the stream and ssh exited 0.
+func (l laptop) fetch(read func(io.Reader) error, words ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), fetchDeadline)
+	defer cancel()
+	cmd := l.ssh(ctx, words...)
+	errw := &escLines{w: l.errw}
+	cmd.Stderr = errw
+	out, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		return fmt.Errorf("ssh %s: %v", l.box, err)
+	}
+	rerr := read(out)
+	if rerr != nil {
+		cancel() // ssh need not send the rest
+	}
+	werr := cmd.Wait()
+	errw.flush()
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return fmt.Errorf("ssh %s: no whole answer within %v", l.box, fetchDeadline)
+	case rerr != nil:
+		return rerr
+	case werr != nil:
+		return fmt.Errorf("ssh %s: %v (this needs OpenSSH 8.7 or later)", l.box, werr)
+	}
+	return nil
 }
 
 // sign is ssh-keygen's SSHSIG over msg under namespace by the approver key (§5.4 step 2): at most 1 KiB, as rootd
@@ -371,19 +412,22 @@ func (l laptop) sign(msg []byte, namespace string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// headLine is one line of ~/.agentbox/heads (#133): saveHead writes it, and audit verify --heads reads it.
+type headLine struct {
+	Box      string `json:"box"`
+	ID       string `json:"id"`
+	H        string `json:"h"`
+	Segment  int64  `json:"segment"`
+	Seq      int64  `json:"seq"`
+	Hash     string `json:"hash"`
+	SignedAt int64  `json:"signedAt"`
+}
+
 // saveHead appends the heads line of one signature, {box, id, h, segment, seq, hash, signedAt}, to ~/.agentbox/heads
 // (0600, in a 0700 dir) with one O_APPEND write, then fsyncs it (§5.4, #133). The caller sends the signature only once
 // it returns nil. head is P's auditHead; #358 saves a batch signature's line through it too.
 func saveHead(box, id, h string, head approval.Head, at time.Time) error {
-	line, err := json.Marshal(struct {
-		Box      string `json:"box"`
-		ID       string `json:"id"`
-		H        string `json:"h"`
-		Segment  int64  `json:"segment"`
-		Seq      int64  `json:"seq"`
-		Hash     string `json:"hash"`
-		SignedAt int64  `json:"signedAt"`
-	}{box, id, h, head.Segment, head.Seq, head.Hash, at.UnixMilli()})
+	line, err := json.Marshal(headLine{box, id, h, head.Segment, head.Seq, head.Hash, at.UnixMilli()})
 	if err != nil {
 		return err
 	}
@@ -413,6 +457,99 @@ func saveHead(box, id, h string, head approval.Head, at time.Time) error {
 		err = f.Sync()
 	}
 	return errors.Join(err, f.Close())
+}
+
+// readHeads reads a heads file: each line as saveHead writes it, byte for byte, with valid values and its LF. Any
+// other line fails, with its number: the file is the laptop's only record of what the box showed.
+func readHeads(b []byte) ([]headLine, error) {
+	var out []headLine
+	for i := 1; len(b) > 0; i++ {
+		line, rest, ok := bytes.Cut(b, []byte("\n"))
+		var l headLine
+		err := json.Unmarshal(line, &l)
+		c, _ := json.Marshal(l)
+		if !ok || err != nil || !bytes.Equal(c, line) || !reDest.MatchString(l.Box) || !ids.Is(ids.Pending, l.ID) || !approval.ValidH(l.H) ||
+			!approval.ValidH(l.Hash) || l.Segment < 1 || l.Segment > ops.MaxInt || l.Seq < 1 || l.Seq > ops.MaxInt || l.SignedAt < 0 ||
+			l.SignedAt > ops.MaxInt {
+			return nil, fmt.Errorf("line %d is not a heads line as agentbox approve writes it", i)
+		}
+		out, b = append(out, l), rest
+	}
+	return out, nil
+}
+
+// verifyHeads is audit verify --heads FILE (#133): the chain from l's box over ssh (its audit export), or in dir when
+// local, then each head FILE saved for the box. A saved head must name a record of the chain: its seq in its segment,
+// whose line has its hash. A head past the chain's end, in a segment the chain no longer has, or at another record
+// fails, and so does a file with no head for the box. A head proves only the history before it.
+func verifyHeads(l laptop, file, dir string, local bool) error {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return fmt.Errorf("audit verify: %v", err)
+	}
+	all, err := readHeads(b)
+	if err != nil {
+		return fmt.Errorf("audit verify: %s: %v", file, err)
+	}
+	var mine []headLine
+	want := map[uint64]bool{}
+	for _, h := range all {
+		if h.Box == l.box {
+			mine = append(mine, h)
+			want[uint64(h.Seq)] = true
+		}
+	}
+	if len(mine) == 0 {
+		return fmt.Errorf("audit verify: FAILED: %s holds no head saved for %s", file, l.box)
+	}
+	type at struct {
+		seg  uint64
+		hash string
+	}
+	found, end := map[uint64]at{}, uint64(0)
+	each := func(seg uint64, r audit.Record, hash string) {
+		if want[r.Seq] {
+			found[r.Seq] = at{seg, hash}
+		}
+		end = r.Seq
+	}
+	var rep []audit.SegReport
+	if local {
+		rep, err = audit.WalkDir(dir, each)
+	} else {
+		err = l.fetch(func(r io.Reader) (err error) { rep, err = audit.WalkExport(r, each); return err }, "audit", "export")
+	}
+	if err := verifyReport(rep, err); err != nil {
+		return err
+	}
+	newest, bad, top := rep[len(rep)-1].Seg, 0, mine[0] // top: the newest head
+	for _, h := range mine {
+		if h.Seq > top.Seq {
+			top = h
+		}
+		f, ok := found[uint64(h.Seq)]
+		var why string
+		switch {
+		case ok && f.seg != uint64(h.Segment):
+			why = "the chain holds that seq in " + audit.SegName(f.seg)
+		case ok && f.hash != h.Hash:
+			why = "the chain holds another record at that seq"
+		case ok:
+			continue
+		case uint64(h.Segment) > newest:
+			why = "the chain no longer has that segment"
+		default:
+			why = fmt.Sprintf("it is past the chain's end, seq %d", end)
+		}
+		bad++
+		fmt.Printf("audit verify: the head saved for %s, seq %d in %s: %s\n", h.ID, h.Seq, audit.SegName(uint64(h.Segment)), why)
+	}
+	if bad > 0 {
+		return fmt.Errorf("audit verify: heads: FAILED: %d of the %d heads saved for %s", bad, len(mine), l.box)
+	}
+	fmt.Printf("audit verify: heads: OK: the chain holds the %d heads saved for %s, the newest at seq %d in %s\n", len(mine), l.box, top.Seq,
+		audit.SegName(uint64(top.Segment)))
+	return nil
 }
 
 // capped keeps the first max bytes written to it and drops the rest, so a box can't fill the laptop's memory.

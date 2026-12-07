@@ -107,7 +107,8 @@ A long operation stops after each screen: Enter shows the next one, and `q` skip
 For some operations you type a value the operation holds: the first 8 hex digits of the commit for `repo.merge`, or the host and port for `net.allow_domain`, then the number of workspace credentials that work against that host when it is not 0.
 For the others you type `yes`.
 Only then does `ssh-keygen -Y sign` sign H. The CLI appends a line for the signature to `~/.agentbox/heads`, then sends the signature.
-That line names the audit log's newest record from when the operation was asked, so a later check (issue #133) can show that the log still holds it.
+That line names the audit log's newest record from when the operation was asked.
+`agentbox audit verify --heads ~/.agentbox/heads --box DEST`, on the laptop, then checks that the box's log still holds it ([Architecture](Architecture.md#audit)).
 
 `--box` and `--key` can come from `AGENTBOX_BOX` and `AGENTBOX_KEY` instead. `--ssh-config FILE` hands an ssh config to `ssh -F`.
 Each SSH call pins its options, so your ssh config can't forward your agent, ports or X11 to the box, ask for a terminal or run a local command.

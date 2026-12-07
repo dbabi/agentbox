@@ -983,7 +983,17 @@ It decides when a task's actions need a human signature.
 - Shipping the log off the box is recommended, so tampering on the box can be detected.
 
 Built today: auditd with one socket per producer, sequence-named segments, the hash chain, taint epochs, disk-full mode and rootd's sealing (`chattr +a`, then `+i`).
-`agentbox audit verify` checks the chain.
+`agentbox audit verify` checks the chain, which must start at `seg-000001` with sequence number 1.
+A hash chain shows that no record changed in place.
+It does not show that someone with root rewrote the log from some record on and chained it again.
+So every operation an approver signs carries the audit head: the newest record on disk when the operation was bound.
+`agentbox approve` on the laptop saves that head in `~/.agentbox/heads` before it sends the signature.
+`agentbox audit export`, for admins on the box, writes the log's segments as a tar.
+On the laptop, `agentbox audit verify --heads ~/.agentbox/heads --box DEST` fetches that tar over ssh, checks the chain and finds each head saved for DEST.
+It fails when a saved head is past the log's end, in a segment the log no longer has, or names another record, and when the file has no line for DEST.
+DEST must be the name you gave `agentbox approve`.
+A saved head proves only the log before it: records after the newest head can still be rewritten unseen.
+A reinstalled box starts a new log, so move the heads file aside after a reinstall, for example to `~/.agentbox/heads.old`.
 Only rootd may log the records of an operation that waited for a human.
 Its INTENT holds the operation's H and its bound inputs.
 `agentbox audit denial <id>`, run as root on the box, looks up a refusal by the denial id the task got with it.

@@ -2,10 +2,12 @@ package rootd
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"agentbox/internal/approvald/wire"
+	"agentbox/internal/audit"
 )
 
 // #273: the sockets come from the units, so a missing, miscounted or unexpected one is a refusal, which systemd never
@@ -194,5 +197,38 @@ func TestGateLineLimit(t *testing.T) {
 		if got := len(b) > 0; got != c.reply {
 			t.Errorf("%s, a line of %d bytes: reply %q", c.sock, c.n, b)
 		}
+	}
+}
+
+// #133: on rootd-admin.sock, audit.export's connection turns into its tar, which ends with the connection; while
+// rootd stops it gets the stopping reply. On rootd.sock it is bad_request, and no tar follows.
+func TestAuditExportServe(t *testing.T) {
+	asIDs(t, map[string]uint32{"agentbox": uint32(os.Getuid())}, map[string]uint32{"agentbox-admin": uint32(os.Getgid())})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, audit.SegName(1)), []byte("one\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{cfg: Config{AuditDir: dir}}
+	ask := func(sock string) (string, []byte) {
+		cli, srv := pair(t)
+		go s.serve(sock, srv)
+		cli.Write([]byte(`{"op":"audit.export"}` + "\n"))
+		cli.CloseWrite() // a line-at-a-time socket then ends the connection after its reply
+		b, _ := io.ReadAll(cli)
+		line, rest, _ := bytes.Cut(b, []byte("\n"))
+		return string(line), rest
+	}
+	line, rest := ask(sockAdmin)
+	var got []uint64
+	if err := audit.ReadExport(bytes.NewReader(rest), func(n uint64, _ []byte) error { got = append(got, n); return nil }); line != `{"ok":true}` ||
+		err != nil || len(got) != 1 || got[0] != 1 {
+		t.Errorf("rootd-admin.sock: %s, %v, %v", line, err, got)
+	}
+	if line, rest := ask(sockGate); line != `{"ok":false,"reason":"bad_request"}` || len(rest) != 0 {
+		t.Errorf("rootd.sock: %s, then %q", line, rest)
+	}
+	s.stopping.Store(true)
+	if line, rest := ask(sockAdmin); !strings.Contains(line, `"reason":"stopping"`) || len(rest) != 0 {
+		t.Errorf("while rootd stops: %s, then %q", line, rest)
 	}
 }

@@ -2,10 +2,12 @@ package rootd
 
 import (
 	"bufio"
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/audit"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/resolve"
@@ -416,5 +419,39 @@ func TestStartRefill(t *testing.T) {
 	}
 	if err := startRefill(nil, alert); err != nil || len(alerts) != 1 {
 		t.Fatalf("no error: %v, alerts %q", err, alerts)
+	}
+}
+
+// exportOf is s's audit.export through c's far end, read whole: the reply line, then the rest.
+func exportOf(s *server) (string, []byte) {
+	cli, srv := net.Pipe()
+	go func() { s.export(srv); srv.Close() }()
+	b, _ := io.ReadAll(cli)
+	line, rest, _ := bytes.Cut(b, []byte("\n"))
+	return string(line), rest
+}
+
+// #133: audit.export answers {ok:true}, then the tar of the audit segments, ascending, each as its file holds it,
+// which audit.ReadExport takes. An audit dir it can't read is the reply's error, with no tar after it.
+func TestAuditExport(t *testing.T) {
+	dir := t.TempDir()
+	for n, b := range map[uint64]string{1: "one\n", 2: "two\n", 10: "ten\n"} {
+		if err := os.WriteFile(filepath.Join(dir, audit.SegName(n)), []byte(b), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &server{cfg: Config{AuditDir: dir}}
+	line, tarb := exportOf(s)
+	var got []string
+	err := audit.ReadExport(bytes.NewReader(tarb), func(n uint64, data []byte) error {
+		got = append(got, audit.SegName(n)+":"+string(data))
+		return nil
+	})
+	if line != `{"ok":true}` || err != nil || strings.Join(got, "") != "seg-000001.jsonl:one\nseg-000002.jsonl:two\nseg-000010.jsonl:ten\n" {
+		t.Errorf("audit.export: %s, %v, %q", line, err, got)
+	}
+	s.cfg.AuditDir = filepath.Join(dir, "gone")
+	if line, rest := exportOf(s); !strings.HasPrefix(line, `{"error":"open `) || !strings.Contains(line, `"ok":false`) || len(rest) != 0 {
+		t.Errorf("an audit dir it can't read: %s, then %q", line, rest)
 	}
 }

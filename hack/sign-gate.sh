@@ -1,7 +1,7 @@
 #!/bin/sh
 # Signed approvals gate (PLAN.md row 9-10; ARCHITECTURE.md §5.3, §5.4; issue #343) on the local arm64 QEMU VM, none
 # mode, through the real seed, firstboot, reconcile and sshd.
-#   hack/sign-gate.sh [install|release|checks|sshsig|laptop ...]   default: install checks
+#   hack/sign-gate.sh [install|release|checks|sshsig|laptop|heads ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the seed's approver file, the
 #          admin's group and reconcile's sshd drop-in arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, then runs reconcile
@@ -37,6 +37,15 @@
 #          a fork) gives plain ssh an agent, a tty, the forward and its local command, yet the CLI approves the second
 #          merge through it as before: its sessions see no agent, tty or forward, and neither command runs. The stubs
 #          never run.
+# heads    #133: auditd on 4 KiB segments from a drop-in, and the Mac as the laptop with the release's CLI, as in laptop.
+#          Two approver adds, each after TAINT records that rootd sends, are approved on the Mac, each after its heads
+#          line. The Mac's agentbox audit verify --heads, which fetches the box's audit export over ssh, passes, and so
+#          does the box's own audit verify; under another name for the box it fails, as no heads line names it. With
+#          auditd stopped, root rewrites the chain, from the same backup each time: a record dropped before the newest
+#          head with the chain re-sealed, and the chain cut before it, fail on the Mac while the box's own verify
+#          passes; a deleted seg-000001 fails both; a record dropped after the newest head passes both, as a saved head
+#          proves only the history before it. audit.head from agentboxd's socket is a violation. The segments come
+#          back, and auditd runs on its shipped unit again.
 # PASS/FAIL lines go to .vm/sign-gate.txt, command output to .vm/sign-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -174,6 +183,25 @@ sys.exit(not (len(lines) == n and list(last) == ["box", "id", "h", "segment", "s
               stat.S_IMODE(os.stat(f).st_mode) == 0o600 and stat.S_IMODE(os.stat(os.path.dirname(f)).st_mode) == 0o700))
 PY
 }
+# lap_cli CHECK HOST...: $L/agentbox from the release's CLI archive for the Mac, once minisign verifies it, a check
+# named CHECK; stubs for git, less, more and vi and a logging ssh-keygen in $L/bin; and $L/ssh.conf with a block for
+# each HOST, each the VM as boxadmin with the VM key
+lap_cli() {
+  ver=$(hack/vm.sh ssh 'basename "$(readlink -f /var/lib/agentbox/current)"') arch=$(uname -m)
+  [ "$arch" != x86_64 ] || arch=amd64
+  cli=$VM/release/agentbox-cli-$ver-darwin-$arch.tar.gz
+  hcheck "$1: the release's CLI archive for darwin/$arch verifies with the release key, its target in the trusted comment" \
+    sh -c "minisign -Vm '$cli' -p '$VM/keys/minisign.pub' | grep -qx 'Trusted comment: agentbox-cli $ver darwin/$arch' && tar -xzf '$cli' -C '$L' agentbox"
+  [ -x "$L/agentbox" ] || die "no agentbox from $cli"
+  for p in git less more vi; do printf '#!/bin/sh\necho %s >> "%s/ran"\nexit 1\n' "$p" "$L" > "$L/bin/$p"; done
+  printf '#!/bin/sh\necho "ssh-keygen $*" >> "%s/keygen"\nexec /usr/bin/ssh-keygen "$@"\n' "$L" > "$L/bin/ssh-keygen"
+  chmod 0755 "$L/bin/"*
+  shift
+  for h; do
+    printf 'Host %s\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$h" "$SSH_PORT" "$VM/id_vm"
+    printf '  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n  ConnectTimeout 10\n'
+  done > "$L/ssh.conf"
+}
 # raw: /usr/bin/ssh itself with the hostile config, pinning only what lets the box CLI's words run and answer, as the
 # control for what the CLI's other pins keep out of a session
 raw() { env -i PATH=/usr/bin:/bin HOME="$L/home" SSH_AUTH_SOCK="$AG/agent.sock" /usr/bin/ssh -F "$L/ssh.conf" -o SessionType=default \
@@ -209,6 +237,56 @@ EOF
   hcheck "$1: ssh -A with the gate's agent: the box gets no agent" refused
   vcheck "$1: reconcile ran this boot, and no unit failed" <<'EOF'
 [ "$(systemctl is-active agentbox-reconcile.service)" = active ] && [ -z "$(systemctl --failed --no-legend --plain)" ]
+EOF
+}
+# #133's helpers. AS: auditd's producer sockets. taint SUBJECT...: one TAINT record each, as rootd, so the chain holds
+# records the rewrites find by subject; with a 512-byte source, ten of them fill more than a 4 KiB segment. approved
+# NAME: an admin's approver add of a new throwaway key, NAME, which the Mac's CLI approves with the last 8 characters
+# of its fingerprint typed; the add runs.
+AS="agentbox-auditd-rootd.socket agentbox-auditd-agentboxd.socket agentbox-auditd-proxy.socket agentbox-auditd-keys.socket agentbox-auditd-git.socket"
+taint() { src=$(printf 'sign-gate-%502s' '' | tr ' ' s); { echo set -e; for t; do
+    echo "$A audit send --socket /run/agentbox-audit/rootd.sock '{\"type\":\"TAINT\",\"subject\":\"$t\",\"source\":\"$src\"}'"; done; } | root; }
+approved() { ssh-keygen -q -t ed25519 -N "" -C "sign-gate-$1" -f "$AG/$1" < /dev/null && add "$1" "$AG/$1.pub" && cat "$VM/sg-add.out" && [ -n "$P" ] ||
+    return 1
+  fp=$(ssh-keygen -lf "$AG/$1.pub" | cut -d ' ' -f 2) && fp=${fp#"${fp%????????}"}
+  lap "$1" "$fp" approve --box sgbox --ssh-config "$L/ssh.conf" --key "$VM/id_vm" "$P"
+  cat "$L/$1.out" "$L/$1.err"; [ "$(cat "$L/$1.rc")" = 0 ] && waits "$P" executed; }
+# step NAME PREFIX: TAINT records for PREFIX1 to PREFIX10, then approved NAME
+step() { taint $(seq -f "$2%g" 10) && approved "$1"; }
+# two_heads: the heads file has two lines for sgbox, the second one's head in a later segment
+two_heads() { python3 - "$L/home/.agentbox/heads" <<'PY'
+import json, sys
+h = [json.loads(line) for line in open(sys.argv[1])]
+print(h)
+sys.exit(not (len(h) == 2 and all(x["box"] == "sgbox" for x in h) and h[0]["segment"] < h[1]["segment"] and h[0]["seq"] < h[1]["seq"]))
+PY
+}
+# hverify NAME BOX: the Mac's agentbox audit verify --heads of the heads file for BOX, through the gate's ssh config.
+# passes NAME: it exits 0, and the chain holds both heads. fails NAME: it exits 1 because the chain fails, or because
+# the newest head fails and the other holds.
+hverify() { lap "$1" "" audit verify --heads "$L/home/.agentbox/heads" --box "$2" --ssh-config "$L/ssh.conf"; cat "$L/$1.out" "$L/$1.err"; }
+passes() { hverify "$1" sgbox; [ "$(cat "$L/$1.rc")" = 0 ] && grep -q '^audit verify: heads: OK: the chain holds the 2 heads saved for sgbox,' "$L/$1.out"; }
+fails() { hverify "$1" sgbox; [ "$(cat "$L/$1.rc")" = 1 ] || return 1
+  ! grep -q '^agentbox: audit verify: FAILED: ' "$L/$1.err" || return 0
+  newest=$(sed -n '2s/^{"box":"sgbox","id":"\(pnd_[0-9A-Z]*\)".*/\1/p' "$L/home/.agentbox/heads")
+  grep -qx 'agentbox: audit verify: heads: FAILED: 1 of the 2 heads saved for sgbox' "$L/$1.err" &&
+    [ "$(grep -c '^audit verify: the head saved for ' "$L/$1.out")" = 1 ] && grep -q "^audit verify: the head saved for $newest, " "$L/$1.out"; }
+# noline: for sgbox2, which no heads line names, it exits 1 before any ssh. no_start: it exits 1, as the chain doesn't
+# start at seg-000001
+noline() { hverify noline sgbox2; [ "$(cat "$L/noline.rc")" = 1 ] && grep -q ' holds no head saved for sgbox2$' "$L/noline.err"; }
+no_start() { hverify no1 sgbox; [ "$(cat "$L/no1.rc")" = 1 ] &&
+  grep -qx 'agentbox: audit verify: FAILED: segment seg-000001.jsonl is missing: the chain starts there' "$L/no1.err"; }
+# rewritten EDIT: the segments the backup holds put back and sealed as rootd seals them, then rewritten as rewrite.py's
+# EDIT says, with auditd stopped
+rewritten() { root <<EOF
+set -e
+D=/var/lib/agentbox/audit
+for f in \$D/seg-*.jsonl; do chattr -i -a "\$f"; done
+rm -f \$D/seg-*.jsonl
+cp -p /run/sg/bak/seg-*.jsonl \$D/
+last=\$(ls \$D | grep '^seg-[0-9]*\.jsonl\$' | sort | tail -n 1)
+for f in \$(ls \$D | grep '^seg-[0-9]*\.jsonl\$'); do if [ "\$f" = "\$last" ]; then chattr +a "\$D/\$f"; else chattr +i "\$D/\$f"; fi; done
+[ -z "$1" ] || python3 /run/sg/rewrite.py \$D $1
 EOF
 }
 
@@ -439,25 +517,13 @@ EOF
   hcheck "#352: a task of sl makes two local repos, pushes a commit to each and asks for two merges, which wait for a signature" asked
   [ -n "$P1" ] && [ -n "$P2" ] || die "no merge waits for a signature; see $LOG"
   # the laptop: the release's CLI for the Mac, stubs and a logging ssh-keygen first on PATH, and the gate's ssh config
-  ver=$(hack/vm.sh ssh 'basename "$(readlink -f /var/lib/agentbox/current)"') arch=$(uname -m)
-  [ "$arch" != x86_64 ] || arch=amd64
-  cli=$VM/release/agentbox-cli-$ver-darwin-$arch.tar.gz
-  hcheck "#352: the release's CLI archive for darwin/$arch verifies with the release key, its target in the trusted comment" \
-    sh -c "minisign -Vm '$cli' -p '$VM/keys/minisign.pub' | grep -qx 'Trusted comment: agentbox-cli $ver darwin/$arch' && tar -xzf '$cli' -C '$L' agentbox"
-  [ -x "$L/agentbox" ] || die "no agentbox from $cli"
-  for p in git less more vi; do printf '#!/bin/sh\necho %s >> "%s/ran"\nexit 1\n' "$p" "$L" > "$L/bin/$p"; done
-  printf '#!/bin/sh\necho "ssh-keygen $*" >> "%s/keygen"\nexec /usr/bin/ssh-keygen "$@"\n' "$L" > "$L/bin/ssh-keygen"
-  chmod 0755 "$L/bin/"*
+  lap_cli "#352" sgbox sghostile
   {
-    for h in sgbox sghostile; do
-      printf 'Host %s\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$h" "$SSH_PORT" "$VM/id_vm"
-      printf '  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n  ConnectTimeout 10\n'
-    done
     # each option the CLI pins, the other way
     printf 'Host sghostile\n  ForwardAgent yes\n  ForwardX11 yes\n  RemoteForward 127.0.0.1:%s 127.0.0.1:22\n  LocalForward %s 127.0.0.1:22\n' "$RF" "$L/lf.sock"
     printf '  RequestTTY force\n  PermitLocalCommand yes\n  LocalCommand touch %s\n  RemoteCommand touch /run/sg/l/remote-command\n' "$L/local-command"
     printf '  SessionType none\n  StdinNull yes\n  ForkAfterAuthentication yes\n'
-  } > "$L/ssh.conf"
+  } >> "$L/ssh.conf"
   /usr/bin/ssh -V >>"$LOG" 2>&1
   hack/vm.sh ssh "$A pending get --json --id $P1" > "$L/get1.json" && hack/vm.sh ssh "$A pending get --json --id $P2" > "$L/get2.json" ||
     die "pending get of the merges failed"
@@ -494,7 +560,72 @@ EOF
   hcheck "  ... and the box gets no agent again" refused
   hcheck "#352: the stub git, less, more and vi never ran" sh -c "[ ! -e '$L/ran' ]"
   vm_off ;;
-*) die "unknown stage $s (install, release, checks, sshsig, laptop)" ;;
+heads)
+  [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
+  agent_up
+  L=$AG/h
+  mkdir -p "$L/bin" "$L/home"
+  up
+  CHECKED=1
+  echo 'mkdir -p /run/sg' | root
+  hack/vm.sh ssh 'cat > /tmp/sign-gate-rewrite.py' < hack/sign-gate/rewrite.py &&
+    echo 'install -m 0755 /tmp/sign-gate-rewrite.py /run/sg/rewrite.py' | root || die "could not put rewrite.py on the box"
+  vcheck "#133: auditd runs on 4 KiB segments, from a drop-in" <<EOF
+mkdir -p /run/systemd/system/agentbox-auditd.service.d &&
+  printf '[Service]\nExecStart=\nExecStart=$A auditd --segment-bytes 4096\n' > /run/systemd/system/agentbox-auditd.service.d/50-sign-gate.conf &&
+  systemctl daemon-reload && systemctl restart agentbox-auditd.service && systemctl show -P ExecStart agentbox-auditd.service | grep -q 'segment-bytes 4096'
+EOF
+  lap_cli "#133" sgbox sgbox2
+  hcheck "#133: ten TAINT records as rootd, then an approver add, which the Mac's CLI approves" step sgh1 task:sg-pre
+  hcheck "  ... ten more, then a second approver add, approved the same way" step sgh2 task:sg-mid
+  hcheck "  ... and ten more after it" taint $(seq -f task:sg-post%g 10)
+  hcheck "#133: the heads file has a line for each approval, the second one's head in a later segment" two_heads
+  hcheck "#133: an untouched box: the Mac's audit verify --heads, over ssh, passes" passes untouched
+  vcheck "  ... and so does the box's own audit verify" <<EOF
+$A audit verify
+EOF
+  hcheck "#133: the same box as sgbox2, a name no heads line has, fails" noline
+  vcheck "#133: with auditd and its sockets stopped, the segments go to a backup" <<EOF
+systemctl stop agentbox-auditd.service $AS && rm -rf /run/sg/bak && mkdir /run/sg/bak && cp -p /var/lib/agentbox/audit/seg-*.jsonl /run/sg/bak/ &&
+  ls -l /run/sg/bak
+EOF
+  hcheck "#133: root drops a TAINT record before the newest head and re-seals the chain after it..." rewritten "drop task:sg-mid1"
+  vcheck "  ... the box's own audit verify passes" <<EOF
+$A audit verify
+EOF
+  hcheck "  ... the Mac's fails, on the newest head alone" fails dropped
+  hcheck "#133: root cuts the chain before that record..." rewritten "cut task:sg-mid1"
+  vcheck "  ... the box's own audit verify passes" <<EOF
+$A audit verify
+EOF
+  hcheck "  ... the Mac's fails, on the newest head alone" fails cut
+  hcheck "#133: root deletes seg-000001..." rewritten del1
+  vcheck "  ... the box's own audit verify fails" <<EOF
+$A audit verify; [ \$? = 1 ]
+EOF
+  hcheck "  ... and so does the Mac's, as the chain no longer starts there" no_start
+  hcheck "#133: root drops a TAINT record after the newest head and re-seals the chain after it..." rewritten "drop task:sg-post1"
+  vcheck "  ... the box's own audit verify passes" <<EOF
+$A audit verify
+EOF
+  hcheck "  ... and so does the Mac's: a saved head proves only the history before it" passes after
+  hcheck "#133: the segments back from the backup, as they were" rewritten ""
+  vcheck "  ... auditd and its sockets start on them, and the box's own audit verify passes" <<EOF
+systemctl start $AS agentbox-auditd.service && $A audit verify
+EOF
+  vcheck "#133: audit.head on agentboxd's socket is a violation, with no head" <<EOF
+r=\$(runuser -u agentbox -- $A audit send --socket /run/agentbox-audit/agentboxd.sock '{"type":"audit.head"}'); echo "\$r"
+echo "\$r" | grep -q '"code":"VIOLATION"' && ! echo "\$r" | grep -q '"head"' &&
+  grep -h '"type":"violation"' /var/lib/agentbox/audit/seg-*.jsonl | grep -F '"producer":"agentboxd"' | grep -qF '"reason":"audit.head is rootd'
+EOF
+  vcheck "#133: back on the shipped unit, auditd ACKs, and the box's own audit verify passes" <<EOF
+rm -f /run/systemd/system/agentbox-auditd.service.d/50-sign-gate.conf && systemctl daemon-reload && systemctl restart agentbox-auditd.service &&
+  $A audit send --socket /run/agentbox-audit/rootd.sock '{"type":"TAINT","subject":"task:sg-end","source":"sign-gate"}' && $A audit verify
+EOF
+  hcheck "  ... and so does the Mac's" passes end
+  echo 'journalctl -b -u agentbox-auditd.service -u agentbox-rootd.service -o short-precise --no-pager' | root > "$VM/sign-gate-heads.txt" 2>&1 || :
+  vm_off ;;
+*) die "unknown stage $s (install, release, checks, sshsig, laptop, heads)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "sign gate failed; see $OUT and $LOG"

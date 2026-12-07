@@ -448,6 +448,12 @@ func TestSecretscanStdin(t *testing.T) {
 // the request lines so far.
 func fakeAdmin(t *testing.T, reply string) (got func() []string) {
 	t.Helper()
+	return fakeAdminBytes(t, []byte(reply+"\n"))
+}
+
+// fakeAdminBytes is fakeAdmin with the reply's bytes as they are, a stream's (#133).
+func fakeAdminBytes(t *testing.T, reply []byte) (got func() []string) {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "admin") // sun_path is 104 bytes on macOS: t.TempDir is too long
 	if err != nil {
 		t.Fatal(err)
@@ -473,7 +479,7 @@ func fakeAdmin(t *testing.T, reply string) (got func() []string) {
 			mu.Lock()
 			lines = append(lines, strings.TrimSpace(line))
 			mu.Unlock()
-			c.Write([]byte(reply + "\n"))
+			c.Write(reply)
 			c.Close()
 		}
 	}()

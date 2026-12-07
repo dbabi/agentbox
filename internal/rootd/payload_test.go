@@ -324,18 +324,7 @@ func TestPInputs(t *testing.T) {
 	if len(p.Nonce) != 32 || p.Batch != nil {
 		t.Errorf("nonce %q, batch %v", p.Nonce, p.Batch)
 	}
-	// auditHead names a durable record: the line at its seq in its segment has its hash
-	seg, _ := os.ReadFile(filepath.Join(g.dir, audit.SegName(uint64(p.AuditHead.Segment))))
-	named := false
-	for _, l := range bytes.Split(seg, []byte("\n")) {
-		var r struct {
-			Seq int64 `json:"seq"`
-		}
-		if json.Unmarshal(l, &r) == nil && r.Seq == p.AuditHead.Seq {
-			named = approval.HashHex(l) == p.AuditHead.Hash
-		}
-	}
-	if !named {
+	if !g.durable(p.AuditHead) {
 		t.Errorf("auditHead %+v names no record in its segment", p.AuditHead)
 	}
 	// with no update policy, its digest is of no bytes
@@ -373,6 +362,94 @@ func TestPInputs(t *testing.T) {
 	}
 	if u, c, n := asks(); u != u0 || c != c0 || n != n0 {
 		t.Errorf("auditd down: asks used %d, created %d, rows %d; before %d %d %d", u, c, n, u0, c0, n0)
+	}
+}
+
+// durable is whether head names a record on the disk: the line at its seq in its segment has its hash.
+func (g *gitRig) durable(head approval.Head) bool {
+	seg, _ := os.ReadFile(filepath.Join(g.dir, audit.SegName(uint64(head.Segment))))
+	for _, l := range bytes.Split(seg, []byte("\n")) {
+		var r struct {
+			Seq int64 `json:"seq"`
+		}
+		if json.Unmarshal(l, &r) == nil && r.Seq == head.Seq {
+			return approval.HashHex(l) == head.Hash
+		}
+	}
+	return false
+}
+
+// #133: every P carries auditd's head from its row's making: an agent's ask, a human-started P, a re-pend and a
+// re-offer each bind the head audit.head answered for that row, a durable record, and the row keeps it while the
+// chain moves on.
+func TestPAuditHead(t *testing.T) {
+	g := newGitRig(t)
+	var answered []approval.Head // each head audit.head gave, in order
+	q := g.s.auditQ
+	g.s.auditQ = func(r map[string]any) (map[string]any, error) {
+		rep, err := q(r)
+		if r["type"] == "audit.head" && rep["ok"] == true {
+			var h struct{ Head approval.Head }
+			b, _ := json.Marshal(rep)
+			json.Unmarshal(b, &h)
+			answered = append(answered, h.Head)
+		}
+		return rep, err
+	}
+	type row struct {
+		what, id string
+		head     approval.Head
+	}
+	var rows []row
+	bound := func(what, id string) {
+		t.Helper()
+		p := g.pOf(t, id)
+		if len(answered) == 0 || p.AuditHead != answered[len(answered)-1] || !g.durable(p.AuditHead) {
+			t.Fatalf("%s: P's auditHead %+v, audit.head gave %+v", what, p.AuditHead, answered)
+		}
+		if len(rows) > 0 && p.AuditHead.Seq <= rows[len(rows)-1].head.Seq {
+			t.Errorf("%s: head %+v, not after the last row's %+v", what, p.AuditHead, rows[len(rows)-1].head)
+		}
+		rows = append(rows, row{what, id, p.AuditHead})
+		if err := g.s.audit(map[string]any{"type": "WRITER_DEL", "holder": "task:none"}); err != nil { // the chain moves on
+			t.Fatal(err)
+		}
+	}
+	args := map[string]any{"remote": "origin", "number": 7, "body": "hello"}
+	ask := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)).ID
+	bound("an agent's ask", ask)
+	o, _ := ops.Lookup("approver.add")
+	rep := g.s.humanP(o, "boxadmin", "", map[string]any{"name": "alice", "sshPub": sshKey},
+		map[string]any{"name": "alice", "sshPub": sshKey, "fingerprint": sshFinger}, map[string]int64{})
+	bound("a human-started P", rep["pending"].(string))
+	task := g.taskOf(t, "admin:x", 1)
+	id, release := g.heldApproval(t, task, "gh.pr.comment", with(args, "body", "re-pend me"))
+	if err := g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "connect:example.com:443"}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	bound("a re-pend", g.nextOf(id))
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		switch m["call"] {
+		case "exec": // GitHub's answer doesn't settle the POST
+			return map[string]any{"ok": false, "unknown": true, "what": "unreachable", "detail": "POST: 504 Gateway Timeout"}, nil
+		case "reconcile":
+			return map[string]any{"ok": true, "found": false}, nil
+		}
+		return g.fakeGit(m)
+	}
+	if ap := g.approve(t, ask); ap["state"] != "indeterminate" {
+		t.Fatalf("approve: %v", ap)
+	}
+	bound("a re-offer", g.nextOf(ask))
+	now, err := g.s.auditHead()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if h := g.pOf(t, r.id).AuditHead; h != r.head || h == now {
+			t.Errorf("%s: P's auditHead %+v now, %+v at its making, auditd's head %+v", r.what, h, r.head, now)
+		}
 	}
 }
 

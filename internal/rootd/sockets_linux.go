@@ -189,12 +189,15 @@ func (s *server) serve(name string, c *net.UnixConn) {
 				}
 				return
 			}
-			if r, ok := attachRequest(buf[:i]); ok && name == sockAdmin {
-				if s.stopping.Load() {
+			if r, ok := streamRequest(buf[:i]); ok && name == sockAdmin {
+				switch {
+				case s.stopping.Load():
 					c.Write(encode(stopped(name, r)))
-					return
+				case r.Op == "audit.export":
+					s.export(c)
+				default:
+					s.attach(c, r, buf[i+1:])
 				}
-				s.attach(c, r, buf[i+1:])
 				return
 			}
 			if s.answer(c, name, p, buf[:i]) != nil {
