@@ -336,8 +336,14 @@ func TestTCPEntries(t *testing.T) {
 			t.Errorf("%s: a file-system or wider-bind setting in:\n%s", e.Unit(), u)
 		}
 	}
-	if n == 0 {
-		t.Fatal("no TCP entry: the ntfy front's 127.0.0.1:43200 is missing")
+	// #354: approvald's page and the ntfy front, each from its own socket unit
+	for a, svc := range map[string]string{"127.0.0.1:43100": "agentbox-approvald.service", "127.0.0.1:43200": "agentbox-ntfy-front.service"} {
+		if i := slices.IndexFunc(Inventory(), func(e Entry) bool { return e.Path == a }); i < 0 || Inventory()[i].Service != svc {
+			t.Errorf("no TCP entry %s for %s", a, svc)
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d TCP entries, want approvald's and the ntfy front's", n)
 	}
 }
 

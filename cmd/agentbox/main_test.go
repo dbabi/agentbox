@@ -694,7 +694,8 @@ func TestAlert(t *testing.T) {
 }
 
 // #218: fwcheck --repair also repairs a failed agentbox-firewall.service, since a failed load stopped every unit that
-// Requires= it, even once the table checks out. After the restart it starts those units, rootd first. A failed
+// Requires= it, even once the table checks out. After the restart it starts those units, rootd first, and the TCP
+// sockets (#354). A failed
 // restart starts nothing. Without --repair, fwcheck only checks. #532: until the first boot is done, ntfy's unit is
 // reconcile's to set up and the units firstboot's to start, so a repair leaves ntfy's unit unchecked and restarts only
 // the firewall: no alert and no restart for a first boot whose reconcile fails or runs long.
@@ -706,8 +707,9 @@ func TestFWCheckRepair(t *testing.T) {
 	}()
 	alertDir, alertSock, alertToken = filepath.Join(dir, "alerts"), filepath.Join(dir, "none"), filepath.Join(dir, "token") // no ntfy
 	alertDB, firstbootDone = filepath.Join(dir, "rootd.db"), filepath.Join(dir, ".firstboot-done")
+	// #354: approvald's and the ntfy front's sockets Require= the firewall too
 	all := [][]string{{"restart", "agentbox-firewall.service"}, {"start", "agentbox-rootd.service"},
-		{"start", "agentbox-auditd.service", "agentboxd.service", "agentbox-keys.service", "ntfy.service"}}
+		{"start", "agentbox-auditd.service", "agentboxd.service", "agentbox-keys.service", "ntfy.service", "agentbox-approvald.socket", "agentbox-ntfy-front.socket"}}
 	for _, tc := range []struct {
 		name                          string
 		firstboot                     bool // .firstboot-done is not there yet

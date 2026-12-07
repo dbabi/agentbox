@@ -109,16 +109,16 @@ func WritePhone(path string, p Phone) error {
 	return gens.WriteAtomic(path, append(b, '\n'), 0o600)
 }
 
-// clickFragRE is every fragment approvald serves: a pending id, which the phone approves (#25), or the passkey
+// ClickFragRE is every fragment approvald serves: a pending id, which the phone approves (#25), or the passkey
 // registration form (#353): its reg_ id, the 32-byte challenge and 16-byte user handle in unpadded base64url, and the
-// approver's name.
-var clickFragRE = regexp.MustCompile(`^(pnd_[0-7][0-9A-HJKMNP-TV-Z]{25}|reg=reg_[0-7][0-9A-HJKMNP-TV-Z]{25}&c=[A-Za-z0-9_-]{43}&u=[A-Za-z0-9_-]{22}&n=[a-z][a-z0-9-]{0,31})$`)
+// approver's name. approvald's page takes these and no other (#354).
+var ClickFragRE = regexp.MustCompile(`^(pnd_[0-7][0-9A-HJKMNP-TV-Z]{25}|reg=reg_[0-7][0-9A-HJKMNP-TV-Z]{25}&c=[A-Za-z0-9_-]{43}&u=[A-Za-z0-9_-]{22}&n=[a-z][a-z0-9-]{0,31})$`)
 
 // ClickOK says click is a URL a phone notification may open at a tap: the box's own page, https://<box>/#<fragment>,
 // with a fragment approvald serves. Publish drops any other.
 func ClickOK(box, click string) bool {
 	frag, ok := strings.CutPrefix(click, "https://"+box+"/#")
-	return ok && BoxOK(box) && clickFragRE.MatchString(frag)
+	return ok && BoxOK(box) && ClickFragRE.MatchString(frag)
 }
 
 // tmpfiles: the ntfy dirs of the socket inventory (§2.1); the setgid /run/ntfy gives the socket its group.

@@ -114,6 +114,10 @@ func Inventory() []Entry {
 		// connection to ntfy's socket. The firewall's port_allow lets only uid 0, tailscaled's, connect (§6.1).
 		{Path: "127.0.0.1:43200", Type: s, User: "root", By: "agentbox-ntfy-front.socket", Peers: "tailscale serve's :8443 for the phone, uid 0 only",
 			Service: "agentbox-ntfy-front.service", FDName: "ntfy-front"},
+		// approvald, the phone's review page (§5.4 Phone flow): tailscale serve's :443 proxies here, and only uid 0,
+		// tailscaled's, may connect (§6.1 port_allow)
+		{Path: "127.0.0.1:43100", Type: s, User: "root", By: "agentbox-approvald.socket", Peers: "tailscale serve's :443 for the phone's review page, uid 0 only",
+			Service: "agentbox-approvald.service", FDName: "approvald"},
 	}
 	for _, p := range []struct{ name, group string }{{"rootd", "root"}, {"agentboxd", "agentbox"}, {"proxy", "agentbox-proxy"}, {"keys", "agentbox-keys"}, {"git", "agentbox-git"}} {
 		inv = append(inv, Entry{Path: "/run/agentbox-audit/" + p.name + ".sock", Type: s, User: "agentbox-audit", Group: p.group, Mode: 0o660,

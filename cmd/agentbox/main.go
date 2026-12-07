@@ -3,7 +3,7 @@
 // the firewall (fw, fwcheck), agentbox-auditd and `audit verify`, and agentbox-rootd with its egress CLI; week 4 adds
 // agentboxd's task gate; weeks 5-6 add tasks: one container each (task, taskrun), the task env, the in-task forwarders
 // and `agentbox why`, and the witness; milestone 5 adds agentbox-proxy, agentbox-keys and `secret set`; milestone 6
-// adds signed approvals, with the laptop's `approve` (laptop.go).
+// adds signed approvals, with the laptop's `approve` (laptop.go) and approvald's phone page (approvald.go).
 package main
 
 import (
@@ -87,6 +87,7 @@ const usage = `usage:
   agentbox passkey register --name N | confirm --reg-id ID [--json] | list | revoke --id ID   (admin, on the box: an approver's phone passkeys)
   agentbox passkey confirm [--box DEST] [--ssh-config FILE] [--key FILE] REGID   (on the laptop: shows and signs a new passkey's confirmation)
   agentbox phone setup [--rotate-token] | status   (admin: the phone path through Tailscale serve; setup prints the phone's ntfy token)
+  agentbox approvald   (agentbox-approvald.service: the phone's review page on 127.0.0.1:43100, from its .socket unit)
   agentbox ntfy phone --box B [--rotate-token] | phone-db [--rotate-token]   (phone setup's ntfy step, in the unit rootd starts)
   agentbox why [<CODE> | --errno <E>]   (in a task: recent denials, or fixed guidance; no gate call)
   agentbox mcp   (in a task: the MCP server the task's CLI runs, the registry's tools on stdio)
@@ -250,6 +251,8 @@ func run(args []string) error {
 		return cmdPasskey(args[1:])
 	case "phone":
 		return cmdPhone(args[1:])
+	case "approvald":
+		return cmdApprovald(args[1:])
 	case "ntfy":
 		return cmdNtfy(args[1:])
 	case "why":

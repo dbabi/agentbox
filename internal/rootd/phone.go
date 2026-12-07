@@ -8,6 +8,7 @@ import (
 	"log"
 
 	"agentbox/internal/approval"
+	"agentbox/internal/approvald/wire"
 	"agentbox/internal/ops"
 	"agentbox/internal/webauthn"
 )
@@ -90,10 +91,10 @@ func (s *server) phoneGet(id string) reply {
 // each failed check is refused with an ALERT phone_assertion that names it. Then the approval transaction, with signer
 // <approver>:pk:<credIdHash>, the assertion's parts as its sig, and the counter's move. The reply is {ok: true} at
 // commit, approval_stale or refused.
-func (s *server) phoneApprove(c approveCall) reply {
-	r, ok := s.phoneRow(c.id)
+func (s *server) phoneApprove(c wire.Call) reply {
+	r, ok := s.phoneRow(c.ID)
 	if !ok {
-		more := map[string]any{"id": c.id}
+		more := map[string]any{"id": c.ID}
 		if p, err := approval.ParseP([]byte(r.op)); err == nil {
 			more["op"] = p.Name
 		}
@@ -108,16 +109,16 @@ func (s *server) phoneApprove(c approveCall) reply {
 		return fail("refused")
 	}
 	refuse := func(check string, more map[string]any) reply {
-		more["id"], more["check"] = c.id, check
+		more["id"], more["check"] = c.ID, check
 		s.refusedCall(kindAssertion, more)
 		return fail("refused")
 	}
 	cs, err := credentials(s.db, box)
 	if err != nil {
-		log.Printf("phone: pending.approve_webauthn %s: the passkeys table: %v", c.id, err)
+		log.Printf("phone: pending.approve_webauthn %s: the passkeys table: %v", c.ID, err)
 		return fail("refused")
 	}
-	sent := c.parts["credentialId"]
+	sent := c.Parts["credentialId"]
 	var k *credential
 	for i := range cs {
 		if bytes.Equal(cs[i].credID, sent) {
@@ -128,33 +129,33 @@ func (s *server) phoneApprove(c approveCall) reply {
 		// not a passkey that may approve: in probation, contested, discarded or revoked, another approver's, or none
 		return refuse("credential", map[string]any{"credIdHash": sha(string(sent))})
 	}
-	if uh, has := c.parts["userHandle"]; has && !bytes.Equal(uh, userHandle(k.approver)) {
+	if uh, has := c.Parts["userHandle"]; has && !bytes.Equal(uh, userHandle(k.approver)) {
 		return refuse("user_handle", map[string]any{"regId": k.regID})
 	}
 	ch, _ := approval.Challenge(r.h) // loadP took r.h as P's SHA-256
-	n, err := webauthn.Assert(c.parts["clientDataJSON"], c.parts["authenticatorData"], c.parts["signature"], k.coseKey, k.alg, box, ch)
+	n, err := webauthn.Assert(c.Parts["clientDataJSON"], c.Parts["authenticatorData"], c.Parts["signature"], k.coseKey, k.alg, box, ch)
 	if err != nil {
 		word := webauthn.BadSignature
 		errors.As(err, &word)
 		return refuse(string(word), map[string]any{"regId": k.regID})
 	}
-	rep := s.approve(c.id, r.h, k.approver+":pk:"+k.credIDHash, webauthnSig(c.parts), &pkUse{box: box, reg: k.regID, signCount: int64(n)})
+	rep := s.approve(c.ID, r.h, k.approver+":pk:"+k.credIDHash, webauthnSig(c.Parts), &pkUse{box: box, reg: k.regID, signCount: int64(n)})
 	switch {
 	case rep["ok"] == true:
-		log.Printf("pending %s: approved on the phone with passkey %s of approver %s", c.id, k.regID, k.approver)
+		log.Printf("pending %s: approved on the phone with passkey %s of approver %s", c.ID, k.regID, k.approver)
 		return reply{"ok": true}
 	case rep["reason"] == "approval_stale":
 		return fail("approval_stale")
 	}
 	if e, _ := rep["error"].(string); e != "" {
-		log.Printf("pending %s: a phone approval with passkey %s refused: %s", c.id, k.regID, e)
+		log.Printf("pending %s: a phone approval with passkey %s refused: %s", c.ID, k.regID, e)
 	}
 	return fail("refused")
 }
 
 // webauthnSig is a phone approval's signature as pending.sig and the INTENT keep it (§9 Records): kind webauthn and
 // each part of the assertion but its credential id, which the signer names by its hash, as unpadded base64url of at
-// most 1 KiB (assertionParts).
+// most 1 KiB (wire.AssertionParts).
 func webauthnSig(parts map[string][]byte) string {
 	m := map[string]string{"kind": "webauthn"}
 	for k, b := range parts {

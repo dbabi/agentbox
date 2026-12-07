@@ -5,7 +5,8 @@
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the ntfy front, ntfy's config and
 #          rootd's serve check arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, then runs reconcile,
-#          starts the ntfy front's socket and restarts rootd and agentboxd on it, for iterating on a box install made.
+#          starts the ntfy front's and approvald's sockets and restarts rootd and agentboxd on it, for iterating on a box
+#          install made.
 # serve    #344. With no tailscale CLI the phone path is off and phone setup refuses; with the stand-in's tailscaled up
 #          and an empty serve config it is off too. Setup refuses, writing nothing, with tailscaled down, Tailscale SSH or
 #          the web client on, an operator user, MagicDNS or certificates off, a name outside the grammar, and a serve
@@ -26,10 +27,10 @@
 #          tables rootd's timers refresh, the ALERT approve_method counts in the audit chain add up to the 8 lines, at
 #          least a minute apart, and ntfy gets one alert for them all. agentbox-approve can't use rootd-admin.sock, even
 #          with agentbox-admin from setpriv --groups, root and nobody can't use approve.sock, and the admin still can.
-#          Then registration, after serve, on its stand-in tailscale's ready phone path, with a stand-in approvald (a
-#          unit of uid agentbox-approve that only sleeps, and an approve.sock connection held) and a software
-#          authenticator (hack/phone-gate/authn, built here, that sends passkey.finish as approvald would). passkey
-#          register stops the stand-in, ends the held connection, and its URL goes out as an ntfy Click; a finish makes
+#          Then registration, after serve, on its stand-in tailscale's ready phone path, with approvald running (a request
+#          to its socket starts it) and an approve.sock connection held, and a software authenticator
+#          (hack/phone-gate/authn, built here, that sends passkey.finish as approvald would). passkey register stops
+#          approvald, ends the held connection, and its URL goes out as an ntfy Click; a finish makes
 #          the credential, in probation, which passkey list shows with its AAGUID. The Mac's own agentbox passkey
 #          confirm, built from this checkout, with stub git, less, more and vi and a logging ssh-keygen on PATH, shows
 #          the AAGUID and createdAt and signs once with the VM key, boxadmin's, and the passkey is confirmed. gate2, a
@@ -103,7 +104,7 @@ release)
   hack/vm.sh ssh 'rm -rf /tmp/rel && mkdir /tmp/rel && tar -xz -C /tmp/rel' < "$R/agentbox-$V.tgz"
   rm -rf "$R"
   # install.sh only enables: run the new reconcile (ntfy's config), start the new socket, restart the daemons on the new binary
-  echo "sh /tmp/rel/install.sh --from-firstboot && $A reconcile && systemctl start agentbox-ntfy-front.socket agentbox-rootd-approve.socket && systemctl restart agentbox-rootd.service agentboxd.service ntfy.service" |
+  echo "sh /tmp/rel/install.sh --from-firstboot && $A reconcile && systemctl start agentbox-ntfy-front.socket agentbox-rootd-approve.socket agentbox-approvald.socket && systemctl restart agentbox-rootd.service agentboxd.service ntfy.service" |
     root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
   log "installed release $V" ;;
 serve)
@@ -341,9 +342,7 @@ EOF
   guest <<'EOF'
 no_health_timer
 install -m 0755 /tmp/authn $G/authn
-mkdir -p /run/systemd/system
-printf '[Unit]\nDescription=phone gate stand-in for approvald\n[Service]\nUser=agentbox-approve\nExecStart=/bin/sleep infinity\n' > /run/systemd/system/agentbox-approvald.service
-systemctl daemon-reload && systemctl start agentbox-approvald.service
+curl -s -m 10 -o /dev/null http://127.0.0.1:43100/ # a request starts approvald from its socket (#354)
 cat > $G/hold.py <<'PY'
 import socket
 s = socket.socket(socket.AF_UNIX)
@@ -354,12 +353,12 @@ print("closed", flush=True)
 PY
 setpriv --reuid=agentbox-approve --regid=agentbox-approve --clear-groups python3 $G/hold.py > $G/hold.out 2>&1 &
 for i in $(seq 50); do grep -q open $G/hold.out && break; sleep 0.1; done
-check "#353 the stand-in approvald runs as agentbox-approve, and an approve.sock connection is held" '[ "$(systemctl show -P User agentbox-approvald)" = agentbox-approve ] &&
+check "#353 approvald runs as agentbox-approve, and an approve.sock connection is held" '[ "$(systemctl show -P User agentbox-approvald)" = agentbox-approve ] &&
   systemctl is-active -q agentbox-approvald && [ "$(cat $G/hold.out)" = open ]'
 T0=$(date +%s)
 check "#353 passkey register --name boxadmin opens a window; its URL is https://<box>/#reg=…&c=…&u=…&n=boxadmin" '$A passkey register --name boxadmin > $G/reg1.json &&
   cat $G/reg1.json && field $G/reg1.json url | grep -Eqx "https://$BOX/#reg=reg_[0-9A-Z]{26}&c=[A-Za-z0-9_-]{43}&u=[A-Za-z0-9_-]{22}&n=boxadmin"'
-check "  ... it stopped the stand-in approvald, whose cgroup is empty, and ended the held connection" '! systemctl is-active -q agentbox-approvald &&
+check "  ... it stopped approvald, whose cgroup is empty, and ended the held connection" '! systemctl is-active -q agentbox-approvald &&
   cg_empty agentbox-approvald.service && for i in $(seq 50); do grep -q closed $G/hold.out && break; sleep 0.1; done && [ "$(cat $G/hold.out)" = "open
 closed" ]'
 check "  ... and ntfy got its alert, with the URL as its Click" 'for i in $(seq 30); do [ "$(ntfy_titled $T0 "agentbox: passkey registration")" -ge 1 ] && break; sleep 1; done
@@ -464,7 +463,6 @@ check "#353 15 min after its finish, the credential left in probation reads disc
   $A passkey confirm --json --reg-id $RD | grep -qx "{\"ok\":false,\"reason\":\"no_window\"}"'
 check "  ... and within the next timer tick, its PASSKEY discarded record" 'for i in $(seq 60); do [ "$(pkrec $RD discarded)" = 1 ] && break; sleep 1; done
   [ "$(pkrec $RD discarded)" = 1 ]'
-rm -f /run/systemd/system/agentbox-approvald.service && systemctl daemon-reload
 systemctl start agentbox-health.timer
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"

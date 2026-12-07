@@ -1,0 +1,41 @@
+# agentbox-approvald (ARCHITECTURE.md §2, §5.4 Phone flow): the phone's review page, which tailscale serve's :443
+# proxies to 127.0.0.1:43100, and the relay of its three calls to rootd on approve.sock. PID 1 binds the listener
+# (agentbox-approvald.socket, uid 0 only through the firewall) and passes it in. It holds no key, no state and no
+# credential: no network of its own, nothing writable but its private /tmp, and only the bytes compiled into it. No
+# [Install]: its socket starts it, and passkey register stops it, so the next connection starts it from the release's
+# binary (§5.4 Passkey registration step 2). internal/approvald's TestUnit pins every line.
+[Unit]
+Description=agentbox phone review page
+Requires=agentbox-reconcile.service agentbox-firewall.service agentbox-approvald.socket
+After=agentbox-reconcile.service agentbox-firewall.service agentbox-approvald.socket
+# every firewall repair restarts it through Requires=; the start limit must never leave it down
+StartLimitIntervalSec=0
+
+[Service]
+User=agentbox-approve
+Group=agentbox-approve
+ExecStart=/var/lib/agentbox/current/bin/agentbox approvald
+PrivateNetwork=yes
+# the listener comes from PID 1; approvald itself opens only approve.sock
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+# its own tmpfs for /tmp and /var/tmp, in its memory: yes puts them in the host's /var/tmp, outside every qgroup (#218)
+PrivateTmp=disconnected
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+SystemCallFilter=@system-service
+# the binary installs its own btrfs ioctl filter at start (seccomp(2), which @system-service leaves out), and exits
+# without it (§2 Common hardening)
+SystemCallFilter=seccomp
+SystemCallArchitectures=native
+MemoryMax=256M
+TasksMax=64

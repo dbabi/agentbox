@@ -1,0 +1,15 @@
+# tailscale serve's :443 for the phone's review page, uid 0 only (ARCHITECTURE.md §2.1).
+# PID 1 binds it after the firewall, whose port_allow set lets only the uids it names connect (§6.1).
+# Generated from internal/sockets: go test ./internal/sockets -update
+[Unit]
+Description=agentbox socket 127.0.0.1:43100
+Requires=agentbox-firewall.service
+After=agentbox-firewall.service
+
+[Socket]
+ListenStream=127.0.0.1:43100
+FileDescriptorName=approvald
+Service=agentbox-approvald.service
+
+[Install]
+WantedBy=sockets.target
