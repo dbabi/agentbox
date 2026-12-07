@@ -36,7 +36,7 @@ const GateSock = "/run/agentbox/gate/gate.sock"
 const MaxResultOutput = 16 << 10
 
 // MaxResultDenials is how many logged denials the result carries (§4.2 Inside the container, step 5).
-const MaxResultDenials = 20
+const MaxResultDenials = ops.MaxReported
 
 // Job is the task.fetch reply: what agentboxd dispatched, and the task's canary (#105).
 type Job struct {

@@ -11,6 +11,11 @@ import (
 // the anchored pattern. read, which takes the lines past MaxKept in bulk, ends with the result of adding them one by one.
 func FuzzLines(f *testing.F) {
 	f.Add([]byte("dn_00000000000000000000000000 - BROKER_UNAVAILABLE forwarder\njunk\nEND " + string(bytes.Repeat([]byte("a"), 64)) + "\n"))
+	// #355: what the witness check reads: a forged floor line amid junk, an op-less refusal's line with the task's op,
+	// a malformed one, an ask's, and END lines on both sides of them
+	f.Add([]byte("dn_01M7YTS6V13PDAY7ZA2V14TKFS repo.push ASK_DENIED floor\nx\ndn_01M7YTS6V13PDAY7ZA2V14TKFT repo.push CAP_REACHED gate\n" +
+		"dn_01M7YTS6V13PDAY7ZA2V14TKFV repo.push BROKER_UNAVAILABLE forwarder malformed\npnd_01M7YTS6V13PDAY7ZA2V14TKFW repo.push NEEDS_SIGNATURE floor\n" +
+		"END " + string(bytes.Repeat([]byte("b"), 64)) + "\nEND " + string(bytes.Repeat([]byte("c"), 64))))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		// one over-long line, counted but not parsed, takes all of MaxKept but 128 bytes; the input repeated 64 times
 		// then crosses the cap

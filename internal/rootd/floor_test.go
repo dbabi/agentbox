@@ -534,7 +534,8 @@ func TestTaskDenials(t *testing.T) {
 
 // #23: a rootd.db from before #23 gets pending's kind, ask_reason and next with ALTER TABLE at open, and task_denials;
 // an old row is kind ask and keeps its values. #303: and pending.policy_id, NULL in an old row, and push_policies, one
-// STRICT row per remote.
+// STRICT row per remote. #355: and task_denials.n, 1 in an old row, task_registry's result_sha256, result_len and
+// reported, NULL in an old row, and task_witness.
 func TestPendingMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rootd.db")
 	db, err := sql.Open("sqlite", "file:"+path)
@@ -548,7 +549,15 @@ func TestPendingMigration(t *testing.T) {
 		batch TEXT, batch_idx INTEGER, expires_at INTEGER NOT NULL, approved_at INTEGER, created_at INTEGER NOT NULL,
 		CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
 		INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at)
-		VALUES('pnd_OLD','task_T','claude','{}','{}','h','n','executed','k',2,1)`); err != nil {
+		VALUES('pnd_OLD','task_T','claude','{}','{}','h','n','executed','k',2,1);
+		CREATE TABLE task_denials(task TEXT NOT NULL, id TEXT NOT NULL, code TEXT NOT NULL, what TEXT NOT NULL, op TEXT NOT NULL,
+		by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(task, id)) STRICT;
+		INSERT INTO task_denials VALUES('task_T', 'dn_0', 'BUSY', '', 'repo.push', 'floor', 1);
+		CREATE TABLE task_registry(task TEXT PRIMARY KEY, parent TEXT, agent TEXT NOT NULL, uid INTEGER NOT NULL, chain TEXT NOT NULL CHECK(json_valid(chain)),
+		origin TEXT NOT NULL, trace TEXT NOT NULL, deadline INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, end_reason TEXT,
+		asks_budget INTEGER NOT NULL, asks_used INTEGER NOT NULL DEFAULT 0, asks_granted INTEGER NOT NULL DEFAULT 0, asks_created INTEGER NOT NULL DEFAULT 0,
+		quote_items INTEGER NOT NULL DEFAULT 0, quote_deny INTEGER NOT NULL DEFAULT 0, probed INTEGER NOT NULL DEFAULT 0) STRICT;
+		INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, asks_budget) VALUES('task_T','claude',70001,'[]','daemon','trace_T',9,1)`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -566,8 +575,22 @@ func TestPendingMigration(t *testing.T) {
 		VALUES('pnd_BAD','task_T','claude','{}','{}','h2','n2','pending','k',2,1,'other')`); err == nil {
 		t.Fatal("a kind outside ask, free and run went in")
 	}
-	if _, err := db.Exec(`INSERT INTO task_denials VALUES('task_T', 'dn_1', 'BUSY', '', 'repo.push', 'floor', 1)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO task_denials(task, id, code, what, op, by, created_at) VALUES('task_T', 'dn_1', 'BUSY', '', 'repo.push', 'floor', 1)`); err != nil {
 		t.Fatal(err)
+	}
+	var n0, n1 int
+	var sha, rep sql.NullString
+	var rlen sql.NullInt64
+	if err := db.QueryRow(`SELECT (SELECT n FROM task_denials WHERE id='dn_0'), (SELECT n FROM task_denials WHERE id='dn_1')`).Scan(&n0, &n1); err != nil || n0 != 1 || n1 != 1 {
+		t.Fatalf("task_denials.n: %v, %d %d", err, n0, n1)
+	}
+	if err := db.QueryRow(`SELECT result_sha256, result_len, reported FROM task_registry WHERE task='task_T'`).Scan(&sha, &rlen, &rep); err != nil ||
+		sha.Valid || rlen.Valid || rep.Valid {
+		t.Fatalf("the old task's result columns: %v %v %v %v", err, sha, rlen, rep)
+	}
+	if _, err := db.Exec(`INSERT INTO task_witness(task, lines, kinds, mismatches, bad, dropped, end_sha256, incomplete, alerted, denials, checked_at)
+		VALUES('task_T', '[]', '[]', 0, 0, 0, '', 0, 0, '[]', 'late')`); err == nil {
+		t.Fatal("a text checked_at went into task_witness: it is not STRICT")
 	}
 	var policy sql.NullString
 	if err := db.QueryRow(`SELECT policy_id FROM pending WHERE id='pnd_OLD'`).Scan(&policy); err != nil || policy.Valid {

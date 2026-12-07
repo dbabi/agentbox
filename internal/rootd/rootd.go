@@ -121,7 +121,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
-		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema} {
+		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -130,9 +130,11 @@ func OpenDB(path string) (*sql.DB, error) {
 	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, // #344
 		{"pending", "kind", "TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run'))"}, {"pending", "ask_reason", "TEXT"}, {"pending", "next", "TEXT"}, // #23
 		{"pending", "plaintext", pendingPlaintext}, {"pending", "human", "TEXT"}, // #347
-		{"pending", "notified", pendingNotified},                         // #349
-		{"pending", "sig", "TEXT CHECK(sig IS NULL OR json_valid(sig))"}, // #24
-		{"pending", "policy_id", "TEXT"}} {                               // #303
+		{"pending", "notified", pendingNotified},                                                                                           // #349
+		{"pending", "sig", "TEXT CHECK(sig IS NULL OR json_valid(sig))"},                                                                   // #24
+		{"pending", "policy_id", "TEXT"},                                                                                                   // #303
+		{"task_registry", "result_sha256", "TEXT"}, {"task_registry", "result_len", resultLen}, {"task_registry", "reported", reportedCol}, // #355
+		{"task_denials", "n", denialsN}} { // #355
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err
@@ -263,8 +265,9 @@ func Run(cfg Config) error {
 	defer db.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	var ob *outbox
 	if cfg.Publish != nil { // every alert goes through rootd.db's outbox: one raised while ntfy is down goes out later (§11)
-		ob := &outbox{db: db, send: cfg.Publish, kick: make(chan struct{}, 1)}
+		ob = &outbox{db: db, send: cfg.Publish, kick: make(chan struct{}, 1)}
 		go ob.run(ctx, alertRetry)
 		cfg.Alert, cfg.AlertClick = ob.queue, ob.queueClick
 	}
@@ -319,9 +322,13 @@ func Run(cfg Config) error {
 	}
 	s.tasks = &tasks{cfg: cfg.Tasks, db: db, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
 		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.quoteEnded}
+	if ob != nil {
+		s.tasks.wake = ob.wake // a witness check's alert, queued in its own transaction (#355)
+	}
 	svc.TaskAgent = s.tasks.agentOf // before the accept loops start, so every resolve request sees it
 	s.tasks.reopenWitnesses()
-	s.tasks.resume()
+	s.tasks.resume()                       // sends the audit outbox's records at start
+	go s.tasks.resendLoop(ctx, auditRetry) // and every 10 s: WITNESS and GATE_MISMATCH auditd hasn't ACKed (#355)
 	s.tasks.sweepSnapshots()
 	if s.cfg.Attach == nil {
 		t := s.tasks.cfg
@@ -400,7 +407,6 @@ func Run(cfg Config) error {
 				log.Printf("timer refill: %+v", res)
 			}
 			s.refresh(ctx)
-			go s.tasks.drainAudit() // task.stop's records auditd has not ACKed yet
 			go s.checkQuota()
 		}
 	}
@@ -627,13 +633,17 @@ type request struct {
 	ItemsCedar   json.RawMessage `json:"itemsCedar,omitempty"`
 	MembersCedar json.RawMessage `json:"membersCedar,omitempty"`
 	// task.start, task.stop and task.new (§4.2); agent.attach takes cli too
-	Origin   string `json:"origin,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-	Probe    string `json:"probe,omitempty"` // gate task.stop: the isolation check a task failed (taskrun.ProbeChecks)
-	Prompt   string `json:"prompt,omitempty"`
-	CLI      string `json:"cli,omitempty"`
-	Asks     *int   `json:"asks,omitempty"`
-	Deadline string `json:"deadline,omitempty"` // a Go duration, at most 2h
+	Origin string `json:"origin,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	Probe  string `json:"probe,omitempty"` // gate task.stop: the isolation check a task failed (taskrun.ProbeChecks)
+	// gate task.stop (#355): the digest and length of the result the task posted, as agentboxd got it, and its
+	// task-reported denials. Raw: rootd checks them itself, and a bad one never refuses the stop (keepResult)
+	Result   json.RawMessage `json:"result,omitempty"`
+	Reported json.RawMessage `json:"reported,omitempty"`
+	Prompt   string          `json:"prompt,omitempty"`
+	CLI      string          `json:"cli,omitempty"`
+	Asks     *int            `json:"asks,omitempty"`
+	Deadline string          `json:"deadline,omitempty"` // a Go duration, at most 2h
 	// rootd-admin.sock agent.attach (§4.2): name is the agent; the CLI's extra arguments, the terminal
 	Workspace string   `json:"workspace,omitempty"`
 	Argv      []string `json:"argv,omitempty"`
@@ -743,6 +753,7 @@ func (s *server) handle(sock string, p peer, r request) reply {
 		if r.Probe != "" {
 			s.tasks.probeFailed(r.Task, r.Probe)
 		}
+		s.tasks.keepResult(r.Task, r.Result, r.Reported)
 		return s.tasks.stop(r.Task, r.Reason)
 	case (sock == sockGate || strings.HasPrefix(sock, "resolve-")) && r.Op == "task.list_live":
 		// the proxy gets no canary; the gate and git get no attach session, which has no socket of theirs (#90)
@@ -755,7 +766,7 @@ func (s *server) handle(sock string, p peer, r request) reply {
 
 func (s *server) admin(r request, p peer) reply {
 	switch r.Op {
-	case "task.new", "task.stop", "task.list", "task.undo":
+	case "task.new", "task.stop", "task.list", "task.undo", "task.show":
 		if s.tasks == nil {
 			return fail("bad_request")
 		}
@@ -949,6 +960,8 @@ func (s *server) taskAdmin(r request, p peer) reply {
 	switch r.Op {
 	case "task.list":
 		return s.tasks.list()
+	case "task.show":
+		return s.tasks.show(r.ID)
 	case "task.stop":
 		if r.Reason == "" {
 			r.Reason = "canceled"

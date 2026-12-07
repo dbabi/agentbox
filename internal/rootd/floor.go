@@ -524,14 +524,16 @@ func (s *server) hold(rep reply, op string, receipt time.Time) reply {
 
 // recordDenial is the one helper that keeps each denial rootd returns to a live task in task_denials, before the reply,
 // so the task's witness check finds it (§5.6 Integrity): all but TASK_ENDED, which no live task gets, and
-// NEEDS_SIGNATURE, whose id is the task's pending row.
+// NEEDS_SIGNATURE, whose id is the task's pending row. A reply that carries an id already kept, as a repeat within the
+// DENY window does, counts once more in n, so the check matches one witness line for each reply (#355).
 func (s *server) recordDenial(task string, rep reply) {
 	d, ok := rep["denial"].(ops.Denial)
 	if !ok || d.Code == ops.TaskEnded.String() || d.Code == ops.NeedsSignature.String() || !ids.Is(ids.Denial, d.ID) {
 		return
 	}
-	if _, err := s.db.Exec(`INSERT OR IGNORE INTO task_denials(task, id, code, what, op, by, created_at)
-		SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM task_registry WHERE task=? AND ended_at IS NULL)`,
+	if _, err := s.db.Exec(`INSERT INTO task_denials(task, id, code, what, op, by, created_at)
+		SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM task_registry WHERE task=? AND ended_at IS NULL)
+		ON CONFLICT(task, id) DO UPDATE SET n = n + 1`,
 		task, d.ID, d.Code, d.What, d.Op, d.By, s.clock().UnixMilli(), task); err != nil {
 		log.Printf("task %s: denial %s not kept in task_denials: %v", task, d.ID, err)
 	}

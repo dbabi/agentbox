@@ -15,6 +15,7 @@ package gate
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -540,9 +541,10 @@ func (s *Server) call(t *task, line []byte) []byte {
 // isolation probe passed, just before the CLI starts, and goes on to rootd, and task.result ends the task through
 // rootd's task.stop (completed for exit 0, failed otherwise) before it answers. A failed isolation probe goes on to
 // rootd, which audits it and alerts, unless it comes after task.probed: then the CLI sent it, and the task just fails.
+// The stop carries result{sha256, len} of the params, which taskrun wrote to the witness as END (§5.6), and reported:
+// the id, code, what, op and subject of each of its denials that passes ParseDenial, at most ops.MaxReported (#355).
 //
-// shortcut: the result is only logged, with the sha256 of its params, which taskrun wrote to the witness as END (§5.6);
-// the bus result rows of weeks 7-8 keep it.
+// shortcut: the result itself is only logged; the bus result rows of weeks 7-8 keep it.
 func (s *Server) taskCall(t *task, r rpcReq) []byte {
 	ok := func(v any) []byte {
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": r.ID, "result": v})
@@ -617,7 +619,15 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 	if res.Exit != 0 {
 		reason = "failed"
 	}
-	stop := map[string]any{"op": "task.stop", "task": t.id, "reason": reason}
+	sum := sha256.Sum256(r.Params)
+	reported := []ops.Reported{}
+	for _, raw := range res.Denials {
+		if d, err := ops.ParseDenial(raw); err == nil && len(reported) < ops.MaxReported {
+			reported = append(reported, ops.ReportedOf(d))
+		}
+	}
+	stop := map[string]any{"op": "task.stop", "task": t.id, "reason": reason, "result": map[string]any{"sha256": hex.EncodeToString(sum[:]), "len": len(r.Params)},
+		"reported": reported}
 	probe := res.Probe // the task's own text: only a check taskrun runs is logged or passed on, as rootd alerts (#214)
 	if probe != "" && !slices.Contains(taskrun.ProbeChecks, probe) {
 		probe = "unknown"
@@ -634,7 +644,7 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 		}
 	}
 	log.Printf("task %s result: exit %d, %d output bytes, %d denials, sha256 %x, isolation probe %d ms %q", t.id, res.Exit,
-		res.OutputLen, len(res.Denials), sha256.Sum256(r.Params), res.ProbeMS, probe)
+		res.OutputLen, len(res.Denials), sum, res.ProbeMS, probe)
 	if _, err := s.Forward(stop); err != nil {
 		log.Printf("task %s: task.stop: %v", t.id, err) // rootd still stops it on unit exit
 	}

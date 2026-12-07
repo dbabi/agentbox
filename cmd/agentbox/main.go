@@ -65,6 +65,7 @@ const usage = `usage:
   agentbox gate call --socket /run/agentbox-gate/t/<task>/gate.sock JSON-RPC...   (a task-side client: prints each reply the in-task check passes, else BROKER_UNAVAILABLE{gate} and exits 1)
   agentbox task new --agent A [--cli claude|codex] [--asks N] [--deadline 2h] [--ack-secrets N] < prompt   (admin, on the box)
   agentbox task stop --task T | list   (admin, on the box)
+  agentbox task show --task T [--json]   (admin, on the box: the task from rootd.db, its asks, denials and witness check)
   agentbox task undo --task T   (admin: the signed restore of the workspace to that task's start; an approver runs agentbox approve ID)
   agentbox taskrun   (the task container's PID 1)
   agentbox attachrun --session S -- CLI [ARGS...]   (an attach session container's PID 1)

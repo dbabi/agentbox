@@ -53,24 +53,28 @@ func (t *tasks) openWitness(task string, gid uint32) error {
 	return nil
 }
 
-// closeWitness is task.stop's (Stop steps 2a and 4): once the task's cgroup is empty, drain, queue WITNESS in the audit
-// outbox, which sends it without waiting for the ACK, and remove the dir. The kept lines are checked against
-// task_denials in weeks 9-10.
-func (t *tasks) closeWitness(task string) (witness.Result, bool) {
+// closeWitness is task.stop's (Stop steps 2a and 4): once the task's cgroup is empty, drain the witness, check it against
+// rootd.db (checkWitness), which queues WITNESS and any GATE_MISMATCH and alert without waiting for auditd or ntfy, and
+// remove the dir. A check rootd.db doesn't record keeps the witness held and returns false: the stop goes no further,
+// so its next try checks again before any task_denials row goes.
+func (t *tasks) closeWitness(task string) bool {
 	t.witMu.Lock()
 	w := t.wit[task]
-	delete(t.wit, task)
 	t.witMu.Unlock()
 	if w == nil {
-		return witness.Result{}, false
+		return true
 	}
-	res := w.Drain()
+	if err := t.checkWitness(task, w.Drain()); err != nil {
+		log.Printf("witness %s: the check is not recorded: %v; the stop goes no further, and its next try checks again", task, err)
+		return false
+	}
+	t.witMu.Lock()
+	delete(t.wit, task)
+	t.witMu.Unlock()
 	if err := w.Remove(); err != nil {
 		log.Printf("witness %s: %v", task, err)
 	}
-	t.auditLater(map[string]any{"type": "WITNESS", "task": task, "lines": res.Lines, "bad": res.Bad, "dropped": res.Dropped,
-		"end": res.End, "incomplete": res.Incomplete})
-	return res, true
+	return true
 }
 
 // reopenWitnesses runs at start, before resume: every witness a task still holds is reopened and marked incomplete,

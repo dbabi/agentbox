@@ -16,7 +16,8 @@ import (
 
 // gitSchema is rootd.db's part of the git ops (Appendix E): remotes, which only the admin op remote.set writes;
 // pending and used_nonces, the stored P that each ask waits in for a human (§5.2); task_canaries, each live task's
-// canary (#105); and task_denials, the id of each denial rootd returned to a live task, for its witness check (§5.6).
+// canary (#105); and task_denials, the id of each denial rootd returned to a live task, for its witness check (§5.6),
+// and n, how many replies carried it: a repeat within the DENY window carries the first one's id (#355).
 // A pending row's kind is ask (counted against the task's ask budget), free (a re-offer or re-pend, which is not) or
 // run (an unsigned op's own row, #351); ask_reason is an ask's fine reason, for humans only; next names the row that
 // took a row's place. op is JCS(P) and never changes; plaintext holds the texts of P's hash-class values while the
@@ -35,7 +36,7 @@ CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agen
                      sig TEXT CHECK(sig IS NULL OR json_valid(sig)), policy_id TEXT,
                      CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
 CREATE TABLE IF NOT EXISTS task_denials(task TEXT NOT NULL, id TEXT NOT NULL, code TEXT NOT NULL, what TEXT NOT NULL, op TEXT NOT NULL,
-                     by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(task, id)) STRICT;
+                     by TEXT NOT NULL, created_at INTEGER NOT NULL, n ` + denialsN + `, PRIMARY KEY(task, id)) STRICT;
 CREATE INDEX IF NOT EXISTS pending_task ON pending(task, state);
 CREATE INDEX IF NOT EXISTS pending_match ON pending(task, match_key);
 CREATE INDEX IF NOT EXISTS pending_batch ON pending(batch, batch_idx) WHERE batch IS NOT NULL;

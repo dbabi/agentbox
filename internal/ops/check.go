@@ -267,3 +267,47 @@ func ParseWitness(line string) (WitnessEntry, error) {
 	}
 	return WitnessEntry{ID: m[1], Op: m[2], Code: m[3], By: m[4], Malformed: m[5] != ""}, nil
 }
+
+// MaxReported is how many task-reported denials a task's result carries (§5.6 Surfaces) and rootd keeps of them (#355).
+const MaxReported = 20
+
+// Reported is one task-reported denial as agentboxd passes it on at task.stop and rootd keeps it (§5.6 Surfaces,
+// #355): the id, code, what, op and subject of a logged denial that passed ParseDenial. Task code can write the log, so
+// it is the task's own report, never evidence.
+type Reported struct {
+	ID      string   `json:"id"`
+	Code    string   `json:"code"`
+	What    string   `json:"what,omitempty"`
+	Op      string   `json:"op,omitempty"`
+	Subject *Subject `json:"subject,omitempty"`
+}
+
+// ReportedOf is d's task-reported fields.
+func ReportedOf(d Denial) Reported {
+	return Reported{ID: d.ID, Code: d.Code, What: d.What, Op: d.Op, Subject: d.Subject}
+}
+
+// CheckReported reads one task-reported entry as rootd checks it: exactly Reported's fields, a dn_ id (an ask's pnd_ for
+// NEEDS_SIGNATURE), and a code, what, op and subject that Deny builds as they are from the same slots.
+func CheckReported(b []byte) (Reported, bool) {
+	var e Reported
+	if exactDecode(b, &e) != nil {
+		return Reported{}, false
+	}
+	c, ok := LookupCode(e.Code)
+	if !ok || !ids.Is(ids.Denial, e.ID) && !(e.Code == NeedsSignature.name && ids.Is(ids.Pending, e.ID)) {
+		return Reported{}, false
+	}
+	s := Slots{Op: e.Op}
+	if e.Subject != nil {
+		s.Subject = *e.Subject
+	}
+	if e.Code == NeedsSignature.name {
+		s.Pending = e.ID
+	}
+	d := Deny(c, e.What, s)
+	if d.Code != e.Code || d.What != e.What || d.Op != e.Op || (d.Subject == nil) != (e.Subject == nil) || d.Subject != nil && *d.Subject != *e.Subject {
+		return Reported{}, false
+	}
+	return e, true
+}

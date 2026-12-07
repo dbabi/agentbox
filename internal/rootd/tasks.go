@@ -38,6 +38,7 @@ import (
 // The task registry (Appendix E), each trace's quote counters (trace_quota, §5.2), each agent's quotes of the last
 // 24 h for its recon alert (quote_events, #356) and the human requests behind admin-origin tasks. task_requests is not
 // in Appendix E: §4.2 has rootd record each `agentbox task new` request, its human and its agent, and start it once.
+// result_sha256, result_len and reported are the first result agentboxd's task.stop sent, after rootd's check (#355).
 const taskSchema = `
 CREATE TABLE IF NOT EXISTS task_registry(task TEXT PRIMARY KEY, parent TEXT, agent TEXT NOT NULL, uid INTEGER NOT NULL, chain TEXT NOT NULL CHECK(json_valid(chain)),
                            origin TEXT NOT NULL, trace TEXT NOT NULL, deadline INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
@@ -47,6 +48,7 @@ CREATE TABLE IF NOT EXISTS task_registry(task TEXT PRIMARY KEY, parent TEXT, age
                            asks_created INTEGER NOT NULL DEFAULT 0,
                            quote_items INTEGER NOT NULL DEFAULT 0 CHECK(quote_items >= 0), quote_deny INTEGER NOT NULL DEFAULT 0,
                            probed INTEGER NOT NULL DEFAULT 0 CHECK(probed IN (0,1)),
+                           result_sha256 TEXT, result_len ` + resultLen + `, reported ` + reportedCol + `,
                            CHECK(asks_used + asks_granted <= asks_budget)) STRICT;
 CREATE INDEX IF NOT EXISTS task_registry_parent ON task_registry(parent, ended_at);
 CREATE TABLE IF NOT EXISTS delegations(task TEXT PRIMARY KEY, parent TEXT NOT NULL, executor TEXT NOT NULL, allowed_transitions TEXT NOT NULL CHECK(json_valid(allowed_transitions)),
@@ -135,6 +137,7 @@ type tasks struct {
 	audit   func(map[string]any) error // waits for the ACK
 	query   func(map[string]any) (*auditReply, error)
 	alert   func(title, msg string) error // queues an ntfy alert (Config.Alert); nil: none
+	wake    func()                        // has the alert outbox send what a transaction queued (outbox.wake); nil: none (tests)
 	mu      sync.Mutex
 	stops   map[string]*sync.Mutex // one task.stop at a time per task
 	watch   map[string]bool
@@ -646,8 +649,9 @@ func (t *tasks) stop(id, reason string) reply {
 			}
 		}
 	}
-	// 2a: with no writer left, the witness holds every line the task wrote; WITNESS goes to auditd unwaited
-	t.closeWitness(id)
+	// 2a: with no writer left, the witness holds every line the task wrote: its check (§5.6), with WITNESS, any
+	// GATE_MISMATCH and the alert queued, none of them waited for
+	checked := t.closeWitness(id)
 	// 3: the unit's ExecStopPost already removes the container; this is its backup, outside the user bus
 	acct, err := t.cfg.Accounts.Lookup(agent)
 	if err == nil {
@@ -663,6 +667,10 @@ func (t *tasks) stop(id, reason string) reply {
 		if err := os.RemoveAll(task.SockDir(v.Name, id)); err != nil {
 			log.Printf("task %s: %v", id, err)
 		}
+	}
+	if !checked {
+		// the witness stays held and its task_denials rows stay: the next task.stop checks it, then ends the row
+		return reply{"ok": false, "reason": "registry", "task": id, "empty": empty}
 	}
 	// 5 and 6: the registry, the task's own delegations and, unless it completed, its pending and approved rows
 	n, err := t.end(id, agent, reason, !empty)
