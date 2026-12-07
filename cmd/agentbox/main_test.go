@@ -927,3 +927,42 @@ func TestRootdUnitStop(t *testing.T) {
 		t.Errorf("agentbox-rootd.service is not ordered after agentbox-auditd.service: After=%s", after)
 	}
 }
+
+// #359: egress allow [--agent A] HOST:PORT [--ack-secrets N] sends egress.allow{agent?, host, port, ackSecrets?}, with
+// HOST:PORT between the flags or after them, and prints rootd's reply, then the pending id and the laptop step; remove
+// sends egress.remove{agent?, host, port}. --svc keys|git --entry stay as they were, and take nothing else.
+func TestEgressCLI(t *testing.T) {
+	const pnd = "pnd_01M96BYZT9QVWXBQYNZ8J8446F"
+	got := fakeAdmin(t, `{"h":"`+strings.Repeat("a", 64)+`","ok":true,"pending":"`+pnd+`"}`)
+	for _, args := range [][]string{{"allow", "GitHub.com:443"}, {"allow", "--agent", "ea", "github.com:443", "--ack-secrets", "1"},
+		{"allow", "--agent=ea", "--ack-secrets=2", "github.com:443"}, {"remove", "--agent", "ea", "github.com:443"}, {"remove", "pypi.org:443"},
+		{"allow", "--svc", "keys", "--entry", "api.anthropic.com:443"}, {"remove", "--svc", "git", "--entry", "github.com:443"}} {
+		out, err := stdout(t, func() error { return run(append([]string{"egress"}, args...)) })
+		step := pnd + " waits for an approver's signature: on the laptop, run agentbox approve " + pnd + "\n"
+		if err != nil || strings.HasSuffix(string(out), step) != (args[0] == "allow" && args[1] != "--svc") {
+			t.Errorf("egress %q: %q %v", args, out, err)
+		}
+	}
+	want := []string{`{"host":"github.com","op":"egress.allow","port":443}`, `{"ackSecrets":1,"agent":"ea","host":"github.com","op":"egress.allow","port":443}`,
+		`{"ackSecrets":2,"agent":"ea","host":"github.com","op":"egress.allow","port":443}`, `{"agent":"ea","host":"github.com","op":"egress.remove","port":443}`,
+		`{"host":"pypi.org","op":"egress.remove","port":443}`, `{"entry":"api.anthropic.com:443","op":"egress.allow","svc":"keys"}`,
+		`{"entry":"github.com:443","op":"egress.remove","svc":"git"}`}
+	if !slices.Equal(got(), want) {
+		t.Errorf("rootd got %q, want %q", got(), want)
+	}
+	for _, bad := range [][]string{{"allow"}, {"allow", "a.example:443", "b.example:443"}, {"allow", "a.example"}, {"allow", "a.example:0"},
+		{"allow", "--svc", "keys", "a.example:443"}, {"allow", "--svc", "keys", "--entry", "a.example:443", "--agent", "ea"},
+		{"allow", "--entry", "a.example:443"}, {"remove", "--ack-secrets", "1", "a.example:443"}, {"allow", "--svc", "keys", "--entry", "a.example:443", "--ack-secrets", "1"}} {
+		if _, err := stdout(t, func() error { return run(append([]string{"egress"}, bad...)) }); err == nil {
+			t.Errorf("egress %q: no error", bad)
+		}
+	}
+	if g := got(); len(g) != len(want) {
+		t.Errorf("a refused command reached rootd: %q", g)
+	}
+	// a refusal prints rootd's reply and no laptop step
+	fakeAdmin(t, `{"error":"nothing changed: proxy.golang.org is a deputy host","ok":false,"reason":"refused"}`)
+	if out, err := stdout(t, func() error { return run([]string{"egress", "allow", "proxy.golang.org:443"}) }); err == nil || strings.Contains(string(out), "laptop") {
+		t.Errorf("a refused grant: %q %v", out, err)
+	}
+}

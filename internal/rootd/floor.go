@@ -559,6 +559,7 @@ var executors = map[string]executor{
 	"repo.push": gitOp{"repo.push"}, "gh.pr.create": gitOp{"gh.pr.create"}, "gh.pr.comment": gitOp{"gh.pr.comment"},
 	"gh.issue.comment": gitOp{"gh.issue.comment"}, "repo.merge": gitOp{"repo.merge"}, "repo.create": repoCreate{},
 	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
+	"net.allow_domain": egressOp{}, // an agent's ask, or a human-started P (#359)
 }
 
 func (s *server) executor(name string) executor {

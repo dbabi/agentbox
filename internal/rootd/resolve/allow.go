@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/gens"
 )
 
@@ -134,13 +135,16 @@ func LoadLists(dir string) (*Lists, error) {
 	return l, nil
 }
 
-// listFile is where an admin egress change for svc lands: service.list for keys and git, common.list for the proxy.
-func listFile(dir, svc string) (string, bool) {
-	switch svc {
-	case "keys", "git":
+// listFile is where an egress edit lands: service.list for the keys and git brokers, and for the proxy common.list
+// (agent "") or an agent's own list.
+func listFile(dir, svc, agent string) (string, bool) {
+	switch {
+	case (svc == "keys" || svc == "git") && agent == "":
 		return filepath.Join(dir, "service.list"), true
-	case "proxy":
+	case svc == "proxy" && agent == "":
 		return filepath.Join(dir, "common.list"), false
+	case svc == "proxy" && accounts.ValidName(agent) && !accounts.Reserved(agent):
+		return filepath.Join(dir, agent+".list"), false
 	}
 	return "", false
 }
@@ -149,19 +153,20 @@ func listFile(dir, svc string) (string, bool) {
 // change, and a finished removal would come back.
 var editMu sync.Mutex
 
-// EditList adds (add=true) or removes e for svc and writes the file atomically. It reports whether anything changed.
-// Rows match on the Entry LoadLists parses from them, so a removal takes every row that names e, in any spelling, and
-// the file is written back in canonical form.
-func EditList(dir, svc string, e Entry, add bool) (bool, error) {
-	p, withSvc := listFile(dir, svc)
+// EditList adds (add=true) or removes e for svc, for the proxy on common.list (agent "") or agent's own list, and
+// writes the file with one atomic rename. It reports whether anything changed. Rows match on the Entry LoadLists parses
+// from them, so a removal takes every row that names e, in any spelling, and the file is written back in canonical
+// form. No proxy list takes an LLM vendor host, and common.list no deputy host.
+func EditList(dir, svc, agent string, e Entry, add bool) (bool, error) {
+	p, withSvc := listFile(dir, svc, agent)
 	if p == "" {
-		return false, fmt.Errorf("unknown service %q (proxy, keys or git)", svc)
+		return false, fmt.Errorf("unknown list: service %q, agent %q (keys or git, or proxy with no agent or an agent's name)", svc, agent)
 	}
 	e, err := ParseEntry(e.String())
 	if err != nil {
 		return false, err
 	}
-	if add && svc == "proxy" && slices.Contains(ops.DeputyHosts, e.Host) {
+	if add && svc == "proxy" && agent == "" && slices.Contains(ops.DeputyHosts, e.Host) {
 		return false, fmt.Errorf("%s is a deputy host: never in common.list (§6.2)", e.Host)
 	}
 	if add && svc == "proxy" && slices.Contains(VendorHosts, e.Host) {

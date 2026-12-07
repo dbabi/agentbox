@@ -63,7 +63,7 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 	s := &server{db: db, cfg: Config{TestWrite: func(string, map[string]any) (map[string]any, error) {
 		ran++
 		return nil, nil
-	}, UpdatePolicy: filepath.Join(dir, "update-policy"), Version: "0.6.0"}, auditQ: func(r map[string]any) (map[string]any, error) {
+	}, UpdatePolicy: filepath.Join(dir, "update-policy"), Version: "0.6.0", EgressDir: dir}, auditQ: func(r map[string]any) (map[string]any, error) {
 		b, _ := json.Marshal(r)
 		rb, _ := json.Marshal(a.Handle("rootd", 0, 1, b))
 		var m map[string]any
@@ -141,7 +141,8 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		// C-G3: an LLM vendor host is never on a proxy list, whatever its case or a trailing dot
 		{request{Op: "task.op", Name: "net.allow_domain", Task: t1, Agent: "claude", Args: json.RawMessage(`{"host":"API.anthropic.com.","port":443,"reason":"r"}`)}, "FLOOR_NEVER vendor_host"},
 		{request{Op: "task.op", Name: "net.allow_domain", Task: t1, Agent: "claude", Args: json.RawMessage(`{"host":"api.openai.com","port":443,"reason":"r"}`)}, "FLOOR_NEVER vendor_host"},
-		{request{Op: "task.op", Name: "net.allow_domain", Task: t1, Agent: "claude", Args: json.RawMessage(`{"host":"registry.npmjs.org","port":443,"reason":"r"}`)}, "FLOOR_NEVER"},
+		// A-G15 (#359): only a human asks for a deputy host
+		{request{Op: "task.op", Name: "net.allow_domain", Task: t1, Agent: "claude", Args: json.RawMessage(`{"host":"Proxy.Golang.org","port":443,"reason":"r"}`)}, "HUMAN_ONLY deputy_host"},
 	} {
 		rep := s.taskOp(runOp(s, c.r))
 		want, what, _ := strings.Cut(c.want, " ")

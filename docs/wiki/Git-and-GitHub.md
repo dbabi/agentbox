@@ -96,7 +96,7 @@ The operation must hash to its H, be in its one canonical form, and carry exactl
 The box must run the same release's list of operations, or the CLI refuses with `registry_mismatch`.
 Then it shows the operation: the bound facts first, then the agent's own text under `untrusted text`, with every control and invisible character escaped.
 A long operation stops after each screen: Enter shows the next one, and `q` skips the rest of the agent's text, never the facts after it.
-For some operations you type a value the operation holds: the first 8 hex digits of the commit for `repo.merge`, or the host and port for `net.allow_domain`.
+For some operations you type a value the operation holds: the first 8 hex digits of the commit for `repo.merge`, or the host and port for `net.allow_domain`, then the number of workspace credentials that work against that host when it is not 0.
 For the others you type `yes`.
 Only then does `ssh-keygen -Y sign` sign H. The CLI appends a line for the signature to `~/.agentbox/heads`, then sends the signature.
 That line names the audit log's newest record from when the operation was asked, so a later check (issue #133) can show that the log still holds it.

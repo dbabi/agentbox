@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentbox/internal/fw"
+	"agentbox/internal/ids"
 	"agentbox/internal/ntfy"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/accounts"
@@ -89,7 +90,10 @@ func testEffects() (rootd.Effect, bool) {
 	}, raw
 }
 
-// cmdEgress is the admin CLI for the broker allowlists, over rootd-admin.sock.
+// cmdEgress is the admin CLI for the egress lists (§6.2), over rootd-admin.sock. For the proxy's lists, allow [--agent A]
+// HOST:PORT [--ack-secrets N] makes the net.allow_domain P that an approver signs on the laptop, for agent A's own list
+// or common.list, and prints its id and the laptop step; remove [--agent A] HOST:PORT takes the entry off at once
+// (#359). --svc keys|git --entry HOST:PORT edits the brokers' service.list at once, as before.
 func cmdEgress(args []string) error {
 	if len(args) == 0 {
 		return errors.New("egress: expected list, allow, remove or refill")
@@ -98,21 +102,51 @@ func cmdEgress(args []string) error {
 	req := map[string]any{}
 	switch args[0] {
 	case "allow", "remove":
-		svc := fs.String("svc", "", "broker: keys or git (service.list), or proxy (common.list)")
-		entry := fs.String("entry", "", "host:port")
+		svc := fs.String("svc", "", "keys or git: an edit of that broker's service.list, with --entry")
+		entry := fs.String("entry", "", "host:port, with --svc")
+		agent := fs.String("agent", "", "the agent whose own list the entry goes on or off (default: common.list, which every agent reaches)")
 		ack := new(int)
 		if args[0] == "allow" {
-			fs.IntVar(ack, "ack-secrets", 0, "grant although the workspace scans found this many credentials for the host (the count the refusal reported)")
+			fs.IntVar(ack, "ack-secrets", 0, "grant although the workspace scans found this many credentials that work against the host (the count the refusal reported)")
 		}
-		if err := parse(fs, args[1:]); err != nil {
-			return err
+		// HOST:PORT goes between the flags or after them
+		if err := fs.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return err
+			}
+			return errUsage
 		}
-		if *svc == "" || *entry == "" {
-			return fmt.Errorf("egress %s: --svc and --entry are required", args[0])
+		var pos []string
+		if rest := fs.Args(); len(rest) > 0 {
+			pos = rest[:1]
+			if err := parse(fs, rest[1:]); err != nil {
+				return err
+			}
 		}
-		req = map[string]any{"op": "egress." + args[0], "svc": *svc, "entry": *entry}
-		if *ack > 0 {
-			req["ackSecrets"] = *ack
+		req["op"] = "egress." + args[0]
+		switch {
+		case *svc != "":
+			if *entry == "" || *agent != "" || *ack != 0 || len(pos) > 0 {
+				return fmt.Errorf("egress %s: --svc takes --entry HOST:PORT and nothing else", args[0])
+			}
+			req["svc"], req["entry"] = *svc, *entry
+		case *entry != "" || len(pos) != 1:
+			return fmt.Errorf("egress %s: give one HOST:PORT, or --svc keys|git --entry HOST:PORT", args[0])
+		default:
+			e, err := resolve.ParseEntry(pos[0])
+			if err != nil {
+				return fmt.Errorf("egress %s: %v", args[0], err)
+			}
+			req["host"], req["port"] = e.Host, e.Port
+			if *agent != "" {
+				req["agent"] = *agent
+			}
+			if *ack != 0 {
+				req["ackSecrets"] = *ack
+			}
+		}
+		if args[0] == "allow" && req["svc"] == nil {
+			return egressAllow(req)
 		}
 	case "list", "refill":
 		if err := parse(fs, args[1:]); err != nil {
@@ -123,6 +157,20 @@ func cmdEgress(args []string) error {
 		return fmt.Errorf("egress: unknown subcommand %q", args[0])
 	}
 	return adminCall(req, "egress")
+}
+
+// egressAllow is a proxy grant: rootd's reply line, then for the P it made the laptop step, an approver's agentbox
+// approve of its id.
+func egressAllow(req map[string]any) error {
+	line, err := adminLine(req, "egress allow")
+	fmt.Print(printable(string(line)))
+	var rep struct {
+		Pending string `json:"pending"`
+	}
+	if err == nil && json.Unmarshal(line, &rep) == nil && ids.Is(ids.Pending, rep.Pending) {
+		fmt.Printf("%s waits for an approver's signature: on the laptop, run agentbox approve %s\n", rep.Pending, rep.Pending)
+	}
+	return err
 }
 
 // adminCall sends one request on rootd-admin.sock, prints the reply line, and fails unless it says ok.

@@ -379,17 +379,19 @@ touch $WG/go347
 # --- #289: the canary T1 left in gg's workspace is no credential to the workspace scan; a real-shaped key is ---
 # lastscan AGENT: rootd's log line of the agent's last credential scan
 lastscan() { journalctl -b -u agentbox-rootd -o cat | grep "secret scan $1: " | tail -1; }
-EG=console.anthropic.com:443 # a host the Anthropic key rule names, granted on the proxy list, the one task traffic uses
+EG=console.anthropic.com:443 # a host the Anthropic key rule names, asked for on common.list, the proxy list every agent has
+# the grant waits for an approver's signature (#359): the check denies it, so nothing changes
 check "#289: an egress grant scans gg's workspace, its env.txt holding the canary twice: it names no credential and counts the canary apart" '
-  $B egress allow --svc proxy --entry $EG > $G/eg-canary; r=$?; cat $G/eg-canary; [ $r = 0 ] && grep -q "\"changed\":true" $G/eg-canary && ! grep -q "\"secrets\"" $G/eg-canary &&
-  grep -Eq "\"canaries\":\{\"gg\":2[,}]" $G/eg-canary && lastscan gg | grep -q " 0 hits, canaries found: 2, "'
+  $B egress allow $EG > $G/eg-canary; r=$?; cat $G/eg-canary; P=$(sed -n "s/.*\"pending\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p" $G/eg-canary)
+  [ -z "$P" ] || $B pending deny --id $P >/dev/null || :
+  [ $r = 0 ] && [ -n "$P" ] && ! grep -q "\"secrets\"" $G/eg-canary && grep -Eq "\"canaries\":\{\"gg\":2[,}]" $G/eg-canary && lastscan gg | grep -q " 0 hits, canaries found: 2, "'
 KEY="sk-ant-""api03-$(head -c 900 /dev/urandom | tr -dc A-Za-z0-9 | head -c 93)AA" # fake, made here, never committed
 runuser -u ag-gg -- sh -c 'printf "ANTHROPIC_API_KEY=%s\n" "$1" > "$2"' sh "$KEY" $WG/real.env
 check "#289: a real-shaped key beside it still refuses the grant with secrets_in_workspace, naming only its own file; the key is in no reply, journal, audit or rootd.db" '
-  $B egress allow --svc proxy --entry $EG > $G/eg-key; r=$?; cat $G/eg-key; [ $r != 0 ] && grep -q "\"reason\":\"secrets_in_workspace\"" $G/eg-key &&
+  $B egress allow $EG > $G/eg-key; r=$?; cat $G/eg-key; [ $r != 0 ] && grep -q "\"reason\":\"secrets_in_workspace\"" $G/eg-key &&
   grep -qF "a anthropic-api-key in gg'"'"'s workspace (real.env:1)" $G/eg-key && ! grep -q env.txt $G/eg-key && ! grep -qF "$KEY" $G/eg-key &&
   ! journalctl -b -o cat | grep -qF "$KEY" && ! grep -rqF "$KEY" $A $DB'
-rm -f $WG/real.env; $B egress remove --svc proxy --entry $EG >/dev/null
+rm -f $WG/real.env
 
 # --- reconcile (#19): rootd killed between a comment POST and its RESULT ---
 # The git service still runs the write, so the restarted rootd's reconcile waits for it and records the outcome the

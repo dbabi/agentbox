@@ -333,7 +333,8 @@ func traceQuotes(tx *sql.Tx, trace string, q *approval.Quotes) error {
 }
 
 // matchKey is §5.4 step 5's key of a binding: approval.MatchKey over the op's args minus its free text, and the bound
-// inputs minus the op marker. A body's hash in them is taken before rootd appends the marker.
+// inputs minus the op marker and net.allow_domain's credential count (#359), so a new count is the same question. A
+// body's hash in them is taken before rootd appends the marker.
 func matchKey(o ops.Op, b binding) (string, error) {
 	args := map[string]any{}
 	for k, v := range b.args {
@@ -343,6 +344,9 @@ func matchKey(o ops.Op, b binding) (string, error) {
 	}
 	bound := maps.Clone(b.bound)
 	delete(bound, "marker")
+	if o.Name == "net.allow_domain" {
+		delete(bound, "secrets")
+	}
 	return approval.MatchKey(o.Name, args, bound)
 }
 

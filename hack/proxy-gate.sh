@@ -238,8 +238,12 @@ table ip proxygate {
 NFT
 '
 check "the fake registry answers on 10.0.2.2:$RP (as root)" 'curl -sS --cacert $G/ca.pem --resolve reg.gate.test:$RP:10.0.2.2 https://reg.gate.test:$RP/hello | grep -qx "hello from the fake registry"'
-# common.list, through rootd-admin.sock (audited): every agent may reach the registry
-check "egress allow --svc proxy --entry reg.gate.test:443 (common.list)" '$B egress allow --svc proxy --entry reg.gate.test:443 >/dev/null && grep -qx reg.gate.test:443 $E/common.list'
+# common.list, written as root (a grant to it waits for an approver's signature since #359): every agent may reach the
+# registry. common_add ENTRY appends ENTRY with a rename, so a list read half-written allows nothing; on a fresh box
+# rootd has made no egress dir yet, so it makes it 0755, as rootd does, for the brokers to read
+common_add() { install -d -m 0755 $E && { cat $E/common.list 2>/dev/null; echo "$1"; } > $E/.pg-common && chmod 0644 $E/.pg-common &&
+  mv $E/.pg-common $E/common.list; }
+check "reg.gate.test:443 on common.list, written as root" 'common_add reg.gate.test:443 && grep -qx reg.gate.test:443 $E/common.list'
 # PA's own list names every refused name, so rootd's checks refuse them, not the list; PB's names none of them
 { for n in lan meta6:80 meta:80 lo lo6 ula ll6 mapped nat64 mixed zero cgnat nx; do
     case $n in *:*) echo "${n%%:*}.gate.test:${n#*:}" ;; *) echo "$n.gate.test:443" ;; esac; done; echo "host.gate.test:$RP"; } > $E/$PA.list
@@ -568,7 +572,7 @@ check "  ... its proxy.sock is gone, and its next CONNECT gets the forwarder's 5
 echo reg.gate.test:443 > $E/$PB.list && chmod 0644 $E/$PB.list
 { cat $E/$PA.list; echo reg.gate.test:443; } > $E/.pg-pa && chmod 0644 $E/.pg-pa && mv $E/.pg-pa $E/$PA.list
 check "#365 setup: reg.gate.test:443 is on both agents' own lists, and egress remove takes it off common.list" '
-  $B egress remove --svc proxy --entry reg.gate.test:443 >/dev/null && ! grep -qx reg.gate.test:443 $E/common.list'
+  $B egress remove reg.gate.test:443 >/dev/null && ! grep -qx reg.gate.test:443 $E/common.list'
 cat > $WS/$PA/.pg/lost.sh <<'SH'
 cd /workspace/.pg
 t0=$(date +%s); curl -sS -m 90 --cacert ca.pem -o /tmp/slow https://reg.gate.test/slow; r=$?; echo "slow rc=$r s=$(( $(date +%s) - t0 )) bytes=$(wc -c < /tmp/slow)"
@@ -592,8 +596,8 @@ check "#365: dropping reg.gate.test:443 from $PA's list cuts $PA's live tunnel w
   journalctl -b -u agentbox-proxy.service -o cat | grep -q " task $(cat $G/lostA) CONNECT reg.gate.test:443: agent $PA.s lists no longer allow it: the tunnel closes$"'
 check "  ... while $PB, whose list still names it, keeps its tunnel to the end of its minute-long download" '
   grep -qx "slow rc=0 s=[0-9]* bytes=120" $G/lostB.out && ! journalctl -b -u agentbox-proxy.service -o cat | grep -q " task $(cat $G/lostB) CONNECT .*: the tunnel closes$"'
-check "  ... and egress allow puts reg.gate.test:443 back on common.list" '
-  $B egress allow --svc proxy --entry reg.gate.test:443 >/dev/null && grep -qx reg.gate.test:443 $E/common.list'
+check "  ... and root puts reg.gate.test:443 back on common.list" '
+  common_add reg.gate.test:443 && grep -qx reg.gate.test:443 $E/common.list'
 rm -f $E/$PB.list
 
 # --- the task's proxy socket at its caps (#115, #285): the head caps, 64 tunnels, a 65th straight and through the forwarder ---
@@ -822,7 +826,7 @@ rm -f /run/systemd/resolved.conf.d/90-proxy-gate.conf; systemctl stop pg-dns.ser
 nft delete table ip proxygate 2>/dev/null
 python3 -c "import sqlite3; c=sqlite3.connect(\"$DB\"); c.execute(\"delete from set_elements where set_name=\x27allow_private4\x27 and element=\x27$PU . 10.0.2.2 . $RP\x27\"); c.commit()"
 $B egress refill >/dev/null
-$B egress remove --svc proxy --entry reg.gate.test:443 >/dev/null
+$B egress remove reg.gate.test:443 >/dev/null
 rm -f $RS/agentboxd.service.d/50-proxy-gate.conf $RS/agentbox-rootd.service.d/50-proxy-gate.conf; systemctl daemon-reload
 systemctl restart agentbox-rootd.service agentboxd.service
 podman rmi -f $IMG >/dev/null 2>&1

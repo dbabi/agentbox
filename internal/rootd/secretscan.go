@@ -340,6 +340,26 @@ func (t *tasks) secretGate(acct Account, ack int) reply {
 	return rep
 }
 
+// lastHits is how many hits of the last credential scan of agent's workspace work against host: what an agent's
+// net.allow_domain binds (#359). A workspace with no scan saved has none, and so has every one with no scanner.
+func (t *tasks) lastHits(agent, host string) (int, error) {
+	if t.cfg.SecretScan == nil {
+		return 0, nil
+	}
+	acct, err := t.cfg.Accounts.Lookup(agent)
+	if err != nil {
+		return 0, err
+	}
+	st, _, err := t.loadScan(accounts.WorkspaceSubject(acct.Name, int(acct.UID)))
+	n := 0
+	for _, h := range st.hits {
+		if secrets.ForHost(h.Rule, host) {
+			n++
+		}
+	}
+	return n, err
+}
+
 // grantScan is the scan at an egress grant for host: every active agent's workspace is scanned again, and the reply
 // names each credential that works against host (grantRefusal). Each one blocks that agent's next task until it is
 // acknowledged (again, if it was before the grant: dropAcks) or removed. An agent that is gone has no workspace to

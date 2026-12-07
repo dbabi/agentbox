@@ -758,75 +758,7 @@ func (s *server) admin(r request, p peer) reply {
 		}
 		return s.taskAdmin(r, p)
 	case "egress.allow", "egress.remove":
-		e, err := resolve.ParseEntry(r.Entry)
-		if err != nil {
-			return reply{"ok": false, "error": err.Error()}
-		}
-		// §9: INTENT, its ACK, the effect, RESULT. auditd down means the list stays as it is.
-		// shortcut: rootd logs the edit as an admin op itself; weeks 9-10's net.allow_domain flow replaces this.
-		var found []map[string]any
-		var canaries map[string]int // #289: per agent, the copies of its tasks' canaries the scan counted apart
-		// only the proxy's lists reach tasks: the keys and git brokers' hosts are theirs alone, and they never pass a
-		// task's credential, so a grant there scans nothing and keeps the acks (#363)
-		grant := r.Op == "egress.allow" && r.Svc == "proxy" && s.tasks != nil
-		var agents []string
-		if grant {
-			if agents, err = s.activeAgents(); err != nil {
-				return reply{"ok": false, "reason": SecretScanFailed, "error": "nothing changed: no agent list, so no workspace credential scan: " + err.Error()}
-			}
-			var failed []string
-			found, failed, canaries = s.tasks.grantScan(agents, e.Host) // #104: a workspace token for this host
-			// the grant reaches running tasks at once, so a credential for host refuses it unless acknowledged (#222)
-			if rep := grantRefusal(found, failed, r.AckSecrets, e.Host); rep != nil {
-				if len(canaries) > 0 {
-					rep["canaries"] = canaries
-				}
-				return rep
-			}
-		}
-		id := newDenyID()
-		if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": r.Op, "origin": "admin",
-			"args": map[string]string{"svc": r.Svc, "entry": e.String()}}); err != nil {
-			return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
-		}
-		// the acks go after the ACK, so a grant auditd refuses keeps them, and before the list changes, so no task
-		// starts on an ack from before the grant once host is allowed
-		changed, dropped := false, ""
-		if grant {
-			dropped = "are"
-			if err = s.tasks.dropAcks(agents, e.Host); err != nil {
-				err, dropped = fmt.Errorf("the acknowledgements for %s: %v", e.Host, err), "may be"
-			}
-		}
-		if err == nil {
-			changed, err = resolve.EditList(s.cfg.EgressDir, r.Svc, e, r.Op == "egress.allow")
-		}
-		status, detail := "executed", ""
-		if err != nil {
-			status, detail = "failed", err.Error()
-		}
-		aerr := s.audit(map[string]any{"type": "RESULT", "opId": id, "status": status, "detail": detail, "changed": changed})
-		if err != nil {
-			msg := "the list did not change: " + err.Error()
-			if dropped != "" {
-				msg += "; the task acknowledgements of credentials for " + e.Host + " " + dropped + " dropped, so a task that needs one is refused until --ack-secrets again"
-			}
-			return reply{"ok": false, "error": msg}
-		}
-		rep := s.refill(r) // even with no RESULT ACK: a removal must still revoke
-		rep["changed"] = changed
-		if len(canaries) > 0 {
-			rep["canaries"] = canaries
-		}
-		if len(found) > 0 {
-			rep["secrets"], rep["warning"] = found, "with "+e.Host+" allowed, a task can use "+grantWarning(found)+
-				". Tasks running now can use it at once; the agent's next task is refused until it is removed or acknowledged again (--ack-secrets)"
-		}
-		if aerr != nil {
-			log.Printf("%s %s %s: RESULT not audited: %v", r.Op, r.Svc, r.Entry, aerr)
-			rep["ok"], rep["error"] = false, "the list changed, but its audit RESULT was not ACKed: "+aerr.Error()
-		}
-		return rep
+		return s.egressAdmin(r, p)
 	case "agent.add", "agent.remove":
 		return s.agentOp(r)
 	case "agent.list":

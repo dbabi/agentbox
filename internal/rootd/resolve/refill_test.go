@@ -86,7 +86,7 @@ func (r *refill) service() *Service {
 func (r *refill) resolve(svc, host string) {
 	r.t.Helper()
 	if svc != "ntfy" {
-		if _, err := EditList(r.dir, svc, Entry{host, 443}, true); err != nil {
+		if _, err := EditList(r.dir, svc, "", Entry{host, 443}, true); err != nil {
 			r.t.Fatal(err)
 		}
 	}
@@ -97,7 +97,7 @@ func (r *refill) resolve(svc, host string) {
 
 func (r *refill) remove(svc, host string) {
 	r.t.Helper()
-	if _, err := EditList(r.dir, svc, Entry{host, 443}, false); err != nil {
+	if _, err := EditList(r.dir, svc, "", Entry{host, 443}, false); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -142,7 +142,7 @@ func TestRefillReadsListsUnderLock(t *testing.T) {
 	}()
 	parked(t)
 	// x is listed and resolved meanwhile: another Service on the same rootd.db, lists and nft, whose lock is free
-	if _, err := EditList(r.dir, "keys", Entry{"x.example.com", 443}, true); err != nil {
+	if _, err := EditList(r.dir, "keys", "", Entry{"x.example.com", 443}, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := r.service().Resolve(context.Background(), "keys", "", Entry{"x.example.com", 443}); err != nil {

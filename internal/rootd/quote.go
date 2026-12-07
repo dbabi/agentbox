@@ -134,6 +134,9 @@ func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar 
 		p.rem, exact = bo.c.res.remote, exact && len(bo.c.skips) == 0
 		p.found = p.rem.ID != ""
 	}
+	if rep != nil && rep["ok"] == true { // net.allow_domain's entry already listed: the submit makes no ask (#359)
+		return price("none", "already_allowed", exact)
+	}
 	if rep != nil {
 		return denied(rep, exact)
 	}

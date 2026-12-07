@@ -224,7 +224,8 @@ var Registry = withTemplates(withAskFields([]Op{
 	admin("budget.set", SigNone, obj("budgets").opt(), str("task").opt(), num("asks").opt()),
 	admin("cache.purge", SigNone, str("agent")),
 	rd("disk.usage", "Show disk usage and quotas.", host, ""),
-	// a human's edit of an egress list on rootd-admin.sock, audited; #359 makes a proxy grant a signed net.allow_domain P
+	// a human's edit of an egress list on rootd-admin.sock, audited: svc and entry for the brokers' service.list, at once;
+	// agent, host and port for a proxy list, where a grant is a human-started net.allow_domain P an approver signs (#359)
 	admin("egress.allow", SigNone, str("svc").opt(), str("agent").opt(), str("host").opt(), num("port").opt(), str("entry").opt(), num("ackSecrets").opt()),
 	admin("egress.remove", SigNone, str("svc").opt(), str("agent").opt(), str("host").opt(), num("port").opt(), str("entry").opt()),
 	{Name: "file.write", Desc: "Write a file under /srv/<your app>/.", Class: Live, Group: GSideEffect, Resource: []string{"Path"}, ResourceFrom: "path",

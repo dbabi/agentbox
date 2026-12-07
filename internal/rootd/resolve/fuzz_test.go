@@ -8,13 +8,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"agentbox/internal/ops"
 )
 
 // Fuzz targets for what rootd's resolver reads: broker requests and allowlists, resolved and networkd Varlink replies,
 // nft's set JSON and rootd.db rows (issue #10).
 
 func FuzzParseEntry(f *testing.F) {
-	for _, s := range []string{"api.anthropic.com:443", "API.Example.COM:8443", "1.2.3.4:443", "a.b:0", "a.b:080", "x.y:65536", "-a.b:1", "a..b:1", ":"} {
+	// #359: net.allow_domain's and egress allow's host:port, in any case; a trailing dot never parses
+	for _, s := range []string{"api.anthropic.com:443", "API.Example.COM:8443", "1.2.3.4:443", "a.b:0", "a.b:080", "x.y:65536", "-a.b:1", "a..b:1", ":",
+		"Proxy.Golang.org:443", "sum.golang.org.:443", "API.Anthropic.COM.:443", "registry.npmjs.org:0443", "pypi.org:443:443"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -144,6 +148,9 @@ func FuzzLoadLists(f *testing.F) {
 	f.Add([]byte("nope x.y:1\n"), []byte("a b\n"), []byte(strings.Repeat("x", 70000)))
 	// a vendor host written into common.list by hand loads, and no proxy list admits it (#219 F1.55)
 	f.Add([]byte(""), []byte("api.anthropic.com:443\npypi.org:443\n"), []byte("api.openai.com:443\n"))
+	// #359: a deputy host on common.list, in any case, fails the load; on an agent's own list it is the agent's
+	f.Add([]byte(""), []byte("pypi.org:443\nSum.Golang.org:443\n"), []byte("Proxy.Golang.org:443\nsum.golang.org:8443\n"))
+	f.Add([]byte("git proxy.golang.org:443\n"), []byte(""), []byte("# managed by agentbox egress allow/remove (rootd)\nproxy.golang.org:443\n"))
 	f.Fuzz(func(t *testing.T, svc, common, agent []byte) {
 		dir := t.TempDir()
 		for name, b := range map[string][]byte{"service.list": svc, "common.list": common, "agent-a.list": agent} {
@@ -155,9 +162,10 @@ func FuzzLoadLists(f *testing.F) {
 		if err != nil {
 			return
 		}
-		// every common entry is the proxy's, but an LLM vendor host never is, from any list (§6.2)
+		// every common entry is the proxy's, but an LLM vendor host never is, from any list (§6.2), and a deputy host is
+		// never a common entry (#359)
 		for _, e := range l.Common {
-			if ok := l.Allowed("proxy", "", e); ok == slices.Contains(VendorHosts, e.Host) {
+			if ok := l.Allowed("proxy", "", e); ok == slices.Contains(VendorHosts, e.Host) || slices.Contains(ops.DeputyHosts, e.Host) {
 				t.Fatalf("common entry %v: Allowed = %v", e, ok)
 			}
 		}

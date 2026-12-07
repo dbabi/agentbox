@@ -76,6 +76,13 @@ func FuzzRequest(f *testing.F) {
 		quote(`,"itemsCedar":[` + run + `,{"outcome":"deny","cause":"","denial":` + cedarDeny + `}]`), quote(""), quote(`,"itemsCedar":[` + run + `]`),
 		quote(`,"itemsCedar":[` + run + `,{"outcome":"ask","cause":"review","denial":null}]`),
 		strings.Replace(op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"`+dig+`"}`), `"cedar"`, `"itemsCedar":[`+run+`],"cedar"`, 1)}
+	// #359: net.allow_domain's binder takes a vendor host in any case with a trailing dot, a deputy host on any port and
+	// a host:port that doesn't parse
+	for _, args := range []string{`{"host":"API.Anthropic.com.","port":443,"reason":"r"}`, `{"host":"Proxy.Golang.org","port":8443,"reason":"r"}`,
+		`{"host":"x.example.","port":0,"reason":"\u202e"}`, `{"host":"New.Example","port":443,"reason":"r"}`} {
+		seeds = append(seeds, `{"op":"task.op","name":"net.allow_domain","task":"T1","agent":"claude","args":`+args+
+			`,"cedar":{"outcome":"ask","cause":"","denial":null,"policyDigest":"`+dig+`"}}`)
+	}
 	for _, l := range seeds {
 		for i := range socks {
 			f.Add([]byte{uint8(i)}, []byte(l))

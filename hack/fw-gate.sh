@@ -229,8 +229,9 @@ kill $IL $PL; ip netns del lan; ip netns del ts
 
 check "rootd recorded the fixed port_allow tuples itself (0 . 43100, 0 . 43200) and filled port_allow from them" '[ "$(python3 -c "import sqlite3; print(\",\".join(sorted(r[0] for r in sqlite3.connect(\"file:$DB?mode=ro\", uri=True).execute(\"select element from set_elements where set_name = \x27port_allow\x27\"))))")" = "0 . 43100,0 . 43200" ] && [ "$(pa)" = "$PA" ]'
 # the row rootd would have written before adding the proxy's element (rootd.db set_answers, Appendix E); the answer is
-# for an entry on its allowlist, or rootd's refill revokes it
-$A egress allow --svc proxy --entry ports.ubuntu.com:80 >>$L 2>&1
+# for an entry on its allowlist, or rootd's refill revokes it. root writes common.list: a grant to it waits for an
+# approver's signature (#359)
+mkdir -p /var/lib/agentbox/control/egress && echo ports.ubuntu.com:80 >> /var/lib/agentbox/control/egress/common.list
 sql "INSERT INTO set_answers VALUES ('proxy ports.ubuntu.com:80', 'proxy_dst4', '$IP . 80', $(nowms) + 600000);"
 check "rootd's refill fills proxy_dst4 from rootd.db, with the remaining timeout; fwcheck passes" '$A egress refill && [ "$(pa)" = "$PA" ] && [ "$(elems proxy_dst4)" = "{\"concat\": [\"$IP\", 80]}" ] && [ "$(expires proxy_dst4)" -le 600 ] && $A fwcheck'
 
