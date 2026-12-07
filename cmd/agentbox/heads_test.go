@@ -126,6 +126,14 @@ func TestLaptopVerifyHeads(t *testing.T) {
 	verify("a deleted seg-000001", exportOf(t, no1), "audit verify: FAILED: segment seg-000001.jsonl is missing: the chain starts there", args...)
 	after, _ := chainDir(t, []string{"task:a", "task:b"}, []string{"task:c", "task:d", "task:e"}, []string{"task:g"})
 	verify("rewritten after the newest head", exportOf(t, after), "", args...)
+	// a head whose segment is not the one the chain holds its record in, the record itself the same
+	moved := heads["task:e"]
+	moved.Segment = 3
+	os.WriteFile(file, []byte(headsLine("box", 1, heads["task:b"])+headsLine("box", 3, moved)), 0o600)
+	if out = verify("a head in another segment", exportOf(t, box), "heads: FAILED: 1 of the 2", args...); !strings.Contains(out, "seq 8 in seg-000003.jsonl: the chain holds that seq in seg-000002.jsonl\n") {
+		t.Errorf("a head in another segment:\n%s", out)
+	}
+	os.WriteFile(file, []byte(saved), 0o600)
 	whole := exportOf(t, box)
 	verify("a stream cut short", whole[:len(whole)-1], "the export is cut short", args...)
 	r.set("rc", "1")
