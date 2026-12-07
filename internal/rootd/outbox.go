@@ -62,8 +62,12 @@ const auditOutboxSchema = `CREATE TABLE IF NOT EXISTS audit_outbox(id INTEGER PR
 
 // auditMax bounds the audit outbox, as alertMax does the alert outbox: agentboxd can repeat task.stop{probe} while
 // auditd is down. WRITER_DEL is never refused: it comes once per task, from the transaction that ends its row, and for
-// an attach session once per rootd start or admin rescan.
+// an attach session once per rootd start or admin rescan. Nor are WITNESS and GATE_MISMATCH: each comes once per task,
+// from the transaction that writes its task_witness row (#355), and no task starts while auditd is down.
 const auditMax = 1024
+
+// unbounded are the audit outbox's records that auditMax never refuses.
+var unbounded = map[any]bool{"WRITER_DEL": true, "WITNESS": true, "GATE_MISMATCH": true}
 
 // queueAudit puts rec in the audit outbox; x is a transaction when rec goes with the change it makes.
 func queueAudit(x attach.Execer, rec map[string]any) error {
@@ -72,7 +76,7 @@ func queueAudit(x attach.Execer, rec map[string]any) error {
 		return err
 	}
 	r, err := x.Exec(`INSERT INTO audit_outbox(rec, queued_at) SELECT ?, ? WHERE ? OR (SELECT count(*) FROM audit_outbox) < ?`,
-		string(b), time.Now().UnixMilli(), rec["type"] == "WRITER_DEL", auditMax)
+		string(b), time.Now().UnixMilli(), unbounded[rec["type"]], auditMax)
 	if err != nil {
 		return err
 	}
@@ -90,6 +94,24 @@ func (t *tasks) auditLater(rec map[string]any) {
 		return
 	}
 	go t.drainAudit()
+}
+
+// auditRetry is how often rootd sends the audit outbox's records again (#355): a task's WITNESS and GATE_MISMATCH
+// reach auditd at most 10 s after it is back.
+const auditRetry = 10 * time.Second
+
+// resendLoop sends the audit outbox's records every period until ctx ends; resume sends them at start.
+func (t *tasks) resendLoop(ctx context.Context, every time.Duration) {
+	tk := time.NewTicker(every)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			t.drainAudit()
+		}
+	}
 }
 
 // drainAudit sends the queued records, oldest first, and deletes each one auditd ACKs. auditd down ends the drain. A
@@ -187,11 +209,16 @@ func (o *outbox) queueClick(title, msg, click string) error {
 	if err := queueClick(o.db, title, msg, click); err != nil {
 		return err
 	}
+	o.wake()
+	return nil
+}
+
+// wake has run send what is queued now: an alert this outbox queued, or one a caller's transaction did (#355).
+func (o *outbox) wake() {
 	select {
 	case o.kick <- struct{}{}:
 	default: // a drain is already due
 	}
-	return nil
 }
 
 // drain sends each queued alert, oldest first, and deletes it once ntfy took it. One that fails stays for the next

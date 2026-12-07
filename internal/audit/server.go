@@ -616,7 +616,8 @@ type opView struct {
 }
 
 // Who may send what (§9). Every producer may raise taint; only rootd registers writers and subjects and reads op state;
-// each op's INTENT comes from the one producer that logs it (sender).
+// each op's INTENT comes from the one producer that logs it (sender); and a DENY or DENY_FLOOD by floor comes from
+// rootd alone (Handle, #355).
 var (
 	// bestEffort are the types that are only logged, each with the producers that send it (nil: all five). LLM is
 	// keys' record of each model request (§6.3: INTENT is ACKed before forwarding): it has no registry op, so it is
@@ -755,6 +756,13 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	// The DENY schema from the codes table (§9): an unknown code, a free-text field or an unhashed hash field is NACKed.
 	if err := ops.CheckDenyRecord(r.Type, body); err != nil {
 		return Reply{Code: CodeBadRecord, Detail: err.Error()}
+	}
+	// floor codes come only from rootd (§5.6 Integrity), and so do their records (#355): a DENY or DENY_FLOOD by floor
+	// from another producer would put a denial rootd never issued in the log. CheckDenyRecord took exactly "by".
+	if by := ""; (r.Type == "DENY" || r.Type == "DENY_FLOOD") && !isRootd && json.Unmarshal(raw["by"], &by) == nil && by == "floor" {
+		why := r.Type + " by floor comes only from rootd"
+		s.logf("audit: %s.sock refused: %s", p, why)
+		return Reply{Code: CodeNotAllowed, Detail: why}
 	}
 	if r.Type == "QUOTE" {
 		if err := checkQuote(raw["items"]); err != nil {

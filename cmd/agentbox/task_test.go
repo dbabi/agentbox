@@ -1,0 +1,86 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"agentbox/internal/ops"
+	"agentbox/internal/rootd"
+)
+
+// #355: agentbox task show prints rootd's task.show, every field as key=value through whoVal, so hostile bytes in any
+// of them, GitHub's text in an ask's result most of all, print escaped and quoted: printable ASCII only, no line or
+// field they start. It prints the denial counts, the witness and each line's verdict, and result_altered when the
+// stored digest is not the witness END. --json prints rootd's line with each rune internal/escape refuses as \uXXXX,
+// which decodes to the same answer; a refusal prints rootd's line, escaped, and exits 1.
+func TestTaskShow(t *testing.T) {
+	const (
+		id  = "task_01JF0000000000000000000005"
+		ask = "pnd_01JF0000000000000000000001"
+		dn  = "dn_01JF0000000000000000000002"
+		t0  = int64(1796119200000) // 2026-12-01T10:00:00Z
+	)
+	hostile := "x\x1b[2J\n" + ask + ` state=executed "q" \ ` + "‮̶"
+	esc := `"x\u{001B}[2J\u{000A}` + ask + ` state=executed \"q\" \\ \u{202E}\u{0336}"`
+	no := false
+	v := rootd.TaskShow{OK: true, Task: id, Agent: "gg", Chain: []string{"human:root", "agent:gg"}, Origin: "admin:req_01JF0000000000000000000006",
+		Trace: "trace_01JF0000000000000000000007", Start: t0, End: t0 + 60_000, EndReason: hostile,
+		Asks: []rootd.TaskAsk{{ID: ask, Op: "gh.pr.create", State: "executed", AskReason: "no_push_policy", CreatedAt: t0 + 1,
+			Result: json.RawMessage(`{"url":"https://github.com/acme/app/pull/1\u001b[2J` + "\u202e" + `"}`)}},
+		Denials: []rootd.TaskDenials{{Code: "ASK_DENIED", By: "floor", Count: 2}},
+		Witness: &rootd.TaskWitness{Lines: []rootd.WitnessLine{{Line: dn + " repo.push ASK_DENIED floor", Verdict: "forged"}, {Line: hostile, Verdict: hostile}},
+			Kinds: []string{"forged", "flooded"}, Mismatches: 1, Dropped: 12, End: strings.Repeat("e", 64), Tainted: &no, Alerted: true},
+		Result:   &rootd.TaskResult{SHA256: strings.Repeat("f", 64), Len: 9, Altered: true},
+		Reported: []ops.Reported{{ID: dn, Code: "EGRESS_NOT_ALLOWLISTED", Op: "net.allow_domain", Subject: &ops.Subject{Host: "pypi.org", Port: 443}}},
+	}
+	v.Counters.AsksBudget, v.Counters.AsksUsed, v.Counters.Trace.AsksCreated = 3, 1, 2
+	want := []string{
+		"task " + id + " agent=gg origin=admin:req_01JF0000000000000000000006 trace=trace_01JF0000000000000000000007 chain=human:root,agent:gg" +
+			" start=2026-12-01T10:00:00.000Z end=2026-12-01T10:01:00.000Z endReason=" + esc,
+		"ask " + ask + " op=gh.pr.create state=executed askReason=no_push_policy created=2026-12-01T10:00:00.001Z" +
+			` result="{\"url\":\"https://github.com/acme/app/pull/1\\u001b[2J\u{202E}\"}"`, // JSON's own escape, and the rune escape refuses
+		"counters asksBudget=3 asksUsed=1 asksGranted=0 asksCreated=0 quoteItems=0 quoteDeny=0 trace.quoteItems=0 trace.quoteDeny=0 trace.asksCreated=2",
+		"denials code=ASK_DENIED by=floor count=2",
+		"witness kinds=forged,flooded mismatches=1 bad=0 dropped=12 end=" + strings.Repeat("e", 64) + " incomplete=no tainted=no alerted=yes",
+		`line forged "` + dn + ` repo.push ASK_DENIED floor"`,
+		"line " + esc + " " + esc,
+		"result sha256=" + strings.Repeat("f", 64) + " len=9 altered=yes",
+		"result_altered",
+		"reported " + dn + ` code=EGRESS_NOT_ALLOWLISTED op=net.allow_domain subject="{\"host\":\"pypi.org\",\"port\":443}"`,
+	}
+	b, _ := json.Marshal(v)
+	got := fakeAdmin(t, string(b))
+	out, err := stdout(t, func() error { return run([]string{"task", "show", "--task", id}) })
+	if strings.ContainsFunc(string(out), func(r rune) bool { return r != '\n' && (r < ' ' || r > '~') }) {
+		t.Errorf("not printable ASCII: %q", out)
+	}
+	if err != nil || string(out) != strings.Join(want, "\n")+"\n" {
+		t.Errorf("%v\n%s\nwant\n%s", err, out, strings.Join(want, "\n")+"\n")
+	}
+	if l := got(); len(l) != 1 || l[0] != `{"id":"`+id+`","op":"task.show"}` {
+		t.Errorf("sent %q", l)
+	}
+	// an honest result: no result_altered line
+	v.Result.Altered = false
+	b, _ = json.Marshal(v)
+	fakeAdmin(t, string(b))
+	if out, err := stdout(t, func() error { return run([]string{"task", "show", "--task", id}) }); err != nil || strings.Contains(string(out), "result_altered") ||
+		!strings.Contains(string(out), " altered=no\n") {
+		t.Errorf("an honest result: %v\n%s", err, out)
+	}
+	// --json: the same answer, every rune escape refuses written \uXXXX
+	fakeAdmin(t, string(b))
+	out, err = stdout(t, func() error { return run([]string{"task", "show", "--task", id, "--json"}) })
+	var back rootd.TaskShow
+	if err != nil || strings.ContainsFunc(string(out), func(r rune) bool { return r != '\n' && (r < ' ' || r > '~') }) || json.Unmarshal(out, &back) != nil ||
+		back.EndReason != hostile || back.Witness.Lines[1].Line != hostile {
+		t.Errorf("--json: %v %q", err, out)
+	}
+	// a refusal: rootd's line, escaped, and exit 1
+	fakeAdmin(t, `{"ok":false,"reason":"no_task","error":"x`+"\u001b"+`[2J"}`)
+	if out, err := stdout(t, func() error { return run([]string{"task", "show", "--task", id}) }); err == nil || exitStatus(err) != 1 ||
+		string(out) != `{"ok":false,"reason":"no_task","error":"x\u001b[2J"}`+"\n" {
+		t.Errorf("a refusal: %v, %q", err, out)
+	}
+}

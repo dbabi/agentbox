@@ -1,7 +1,7 @@
 // Package witness is rootd's side of the per-task witness FIFO (ARCHITECTURE.md §2.1, §4.2, §5.6 Witness): create it at
 // task.start, hold the read end and keep at most 64 KiB of lines, drain it at task.stop, and remove the dir. The
-// task's forwarders and agentbox mcp write `<id> <op> <code> <by>` lines; taskrun ends with `END <sha256>`.
-// The check of the kept lines against task_denials is weeks 9-10.
+// task's forwarders and agentbox mcp write `<id> <op> <code> <by>` lines; taskrun ends with `END <sha256>`. rootd
+// checks the kept lines at task.stop (internal/rootd's checkWitness).
 package witness
 
 import (

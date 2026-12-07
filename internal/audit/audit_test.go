@@ -1520,13 +1520,14 @@ func TestNewestFollowsTheClose(t *testing.T) {
 
 // #211 R91: a best-effort record type comes only from the producers §9 names: WITNESS, GATE_MISMATCH, PAD_OVERRUN,
 // PAUSE_PID_STALE, QUOTE and PASSKEY (#353) from rootd, ALERT from rootd and keys, cache records from the proxy, LLM from
-// keys, and DENY and DENY_FLOOD from all five. Any other sender is refused NOT_ALLOWED, with a journal line.
+// keys, and DENY and DENY_FLOOD by any enforcer but floor (TestRootdOnlyRecords) from all five. Any other sender is
+// refused NOT_ALLOWED, with a journal line.
 func TestBestEffortProducers(t *testing.T) {
 	b := newBox(t)
 	var logged []string
 	b.s.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
 	all := []string{rootdProducer, "agentboxd", "proxy", "keys", "git"}
-	const deny = `{"type":"DENY","id":"dn_01JF0000000000000000000000","code":"BUSY","by":"floor","count":1,"first":1,"last":1}`
+	const deny = `{"type":"DENY","id":"dn_01JF0000000000000000000000","code":"UNKNOWN_OP","by":"gate","count":1,"first":1,"last":1}`
 	for rec, from := range map[string][]string{
 		`{"type":"WITNESS","task":"task:T1","lines":1,"dropped":0}`:                                             {rootdProducer},
 		`{"type":"GATE_MISMATCH","task":"task:T1","kinds":["forged"]}`:                                          {rootdProducer},
@@ -1550,6 +1551,48 @@ func TestBestEffortProducers(t *testing.T) {
 				t.Errorf("%s from %s: refused with no journal line", rec, p)
 			}
 		}
+	}
+	b.verify()
+}
+
+// #355: the witness records and the floor's denials come from rootd's socket only (§5.6 Integrity, §9): WITNESS,
+// GATE_MISMATCH, and a DENY or DENY_FLOOD by floor. From agentboxd, the proxy, keys or git each is NOT_ALLOWED with a
+// journal line, and none of them reaches the log; the same DENY by another enforcer is each producer's to send.
+func TestRootdOnlyRecords(t *testing.T) {
+	b := newBox(t)
+	var logged []string
+	b.s.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+	const id = "dn_01JF0000000000000000000000"
+	recs := []string{
+		`{"type":"WITNESS","task":"task_01JF0000000000000000000001","lines":["` + id + ` repo.push ASK_DENIED floor"],"bad":0,"dropped":0,"end":"","incomplete":false}`,
+		`{"type":"GATE_MISMATCH","task":"task_01JF0000000000000000000001","kinds":["forged"],"count":1}`,
+		`{"type":"DENY","id":"` + id + `","code":"ASK_DENIED","by":"floor","task":"task_01JF0000000000000000000001","op":"repo.push","count":1,"first":1,"last":1}`,
+		`{"type":"DENY","id":"` + id + `","code":"NOT_FOUND_OR_NOT_OWNED","by":"floor","count":1,"first":1,"last":1}`,
+		`{"type":"DENY_FLOOD","task":"task_01JF0000000000000000000001","by":"floor","count":501}`,
+	}
+	for _, p := range []string{"agentboxd", "proxy", "keys", "git"} {
+		for _, rec := range recs {
+			n := len(logged)
+			b.nack(p, rec, CodeNotAllowed)
+			if len(logged) == n || !strings.Contains(logged[len(logged)-1], p+".sock refused") {
+				t.Errorf("%s from %s: refused with no journal line", rec, p)
+			}
+		}
+	}
+	for _, typ := range []string{"WITNESS", "GATE_MISMATCH", "DENY", "DENY_FLOOD"} {
+		if n := len(b.reasons(typ)); n != 0 {
+			t.Errorf("%d %s records from a producer that is not rootd", n, typ)
+		}
+	}
+	for _, rec := range recs {
+		b.ok(rootdProducer, rec)
+	}
+	// NOT_FOUND_OR_NOT_OWNED is cedar's and git's too: those records stay each producer's
+	b.ok("agentboxd", `{"type":"DENY","id":"`+id+`","code":"NOT_FOUND_OR_NOT_OWNED","by":"cedar","count":1,"first":1,"last":1}`)
+	b.ok("git", `{"type":"DENY","id":"`+id+`","code":"NOT_FOUND_OR_NOT_OWNED","by":"git","count":1,"first":1,"last":1}`)
+	b.ok("agentboxd", `{"type":"DENY_FLOOD","by":"cedar","count":501}`)
+	if w, g, d, f := len(b.reasons("WITNESS")), len(b.reasons("GATE_MISMATCH")), len(b.reasons("DENY")), len(b.reasons("DENY_FLOOD")); w != 1 || g != 1 || d != 4 || f != 2 {
+		t.Errorf("records: %d WITNESS, %d GATE_MISMATCH, %d DENY, %d DENY_FLOOD", w, g, d, f)
 	}
 	b.verify()
 }

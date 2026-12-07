@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"agentbox/internal/gate"
@@ -20,7 +21,7 @@ import (
 // cmdTask is the human side of tasks (§4.2), on rootd-admin.sock: new reads the prompt on stdin.
 func cmdTask(args []string) error {
 	if len(args) == 0 {
-		return errors.New("task: expected new, stop, list or undo")
+		return errors.New("task: expected new, stop, list, show or undo")
 	}
 	fs := flag.NewFlagSet("task "+args[0], flag.ContinueOnError)
 	req := map[string]any{"op": "task." + args[0]}
@@ -60,6 +61,13 @@ func cmdTask(args []string) error {
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
+	case "show":
+		id := fs.String("task", "", "task id")
+		asJSON := fs.Bool("json", false, `rootd's answer as JSON, each rune internal/escape refuses written \uXXXX`)
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		return taskShow(os.Stdout, *id, *asJSON)
 	case "undo":
 		id := fs.String("task", "", "the task whose start snapshot the workspace goes back to, once an approver signs it")
 		if err := parse(fs, args[1:]); err != nil {
@@ -71,6 +79,92 @@ func cmdTask(args []string) error {
 		return fmt.Errorf("task: unknown subcommand %q", args[0])
 	}
 	return adminCall(req, "task "+args[0])
+}
+
+// taskShow is `agentbox task show --task T [--json]` (#355): rootd-admin.sock's task.show, which answers from rootd.db
+// alone, never agentboxd. Each field prints as key=value through whoVal, so no byte GitHub or a task chose drives the
+// terminal or starts a field, then result_altered when the result agentboxd's stop sent doesn't hash to the witness END.
+// --json prints rootd's line with each rune internal/escape refuses as \uXXXX: the same JSON, safe for a terminal.
+func taskShow(out io.Writer, id string, asJSON bool) error {
+	line, err := adminLineFor(map[string]any{"op": "task.show", "id": id}, "task show", time.Minute)
+	if err != nil || asJSON {
+		fmt.Fprint(out, printable(string(line)))
+		return err
+	}
+	var v rootd.TaskShow
+	if err := json.Unmarshal(line, &v); err != nil {
+		return fmt.Errorf("task show: rootd's answer does not decode: %v", err)
+	}
+	for _, l := range showLines(v) {
+		fmt.Fprintln(out, l)
+	}
+	return nil
+}
+
+// showLines are task show's lines: the task, each ask, the counters, the denial counts, the witness and each of its
+// lines with its verdict, the result, and each task-reported denial.
+func showLines(v rootd.TaskShow) []string {
+	ts := func(ms int64) string {
+		if ms == 0 {
+			return ""
+		}
+		return utcMs(ms)
+	}
+	n := func(x int64) string { return strconv.FormatInt(x, 10) }
+	yes := func(b bool) string {
+		if b {
+			return "yes"
+		}
+		return "no"
+	}
+	kv := func(head string, fs [][2]string) string {
+		b := []string{head}
+		for _, f := range fs {
+			if f[1] != "" {
+				b = append(b, f[0]+"="+whoVal(f[1]))
+			}
+		}
+		return strings.Join(b, " ")
+	}
+	out := []string{kv("task "+whoVal(v.Task), [][2]string{{"agent", v.Agent}, {"origin", v.Origin}, {"trace", v.Trace},
+		{"chain", strings.Join(v.Chain, ",")}, {"start", ts(v.Start)}, {"end", ts(v.End)}, {"endReason", v.EndReason}})}
+	for _, a := range v.Asks {
+		out = append(out, kv("ask "+whoVal(a.ID), [][2]string{{"op", a.Op}, {"state", a.State}, {"reason", a.Reason}, {"askReason", a.AskReason},
+			{"next", a.Next}, {"created", ts(a.CreatedAt)}, {"result", string(a.Result)}}))
+	}
+	c := v.Counters
+	out = append(out, kv("counters", [][2]string{{"asksBudget", n(c.AsksBudget)}, {"asksUsed", n(c.AsksUsed)}, {"asksGranted", n(c.AsksGranted)},
+		{"asksCreated", n(c.AsksCreated)}, {"quoteItems", n(c.QuoteItems)}, {"quoteDeny", n(c.QuoteDeny)}, {"trace.quoteItems", n(c.Trace.QuoteItems)},
+		{"trace.quoteDeny", n(c.Trace.QuoteDeny)}, {"trace.asksCreated", n(c.Trace.AsksCreated)}}))
+	for _, d := range v.Denials {
+		out = append(out, kv("denials", [][2]string{{"code", d.Code}, {"by", d.By}, {"count", n(d.Count)}}))
+	}
+	if w := v.Witness; w != nil {
+		tainted := ""
+		if w.Tainted != nil {
+			tainted = yes(*w.Tainted)
+		}
+		out = append(out, kv("witness", [][2]string{{"kinds", strings.Join(w.Kinds, ",")}, {"mismatches", n(w.Mismatches)}, {"bad", n(w.Bad)},
+			{"dropped", n(w.Dropped)}, {"end", w.End}, {"incomplete", yes(w.Incomplete)}, {"tainted", tainted}, {"alerted", yes(w.Alerted)}}))
+		for _, l := range w.Lines {
+			out = append(out, "line "+whoVal(l.Verdict)+" "+whoVal(l.Line))
+		}
+	}
+	if r := v.Result; r != nil {
+		out = append(out, kv("result", [][2]string{{"sha256", r.SHA256}, {"len", n(r.Len)}, {"altered", yes(r.Altered)}}))
+		if r.Altered {
+			out = append(out, "result_altered")
+		}
+	}
+	for _, e := range v.Reported {
+		sub := ""
+		if e.Subject != nil {
+			b, _ := json.Marshal(e.Subject)
+			sub = string(b)
+		}
+		out = append(out, kv("reported "+whoVal(e.ID), [][2]string{{"code", e.Code}, {"what", e.What}, {"op", e.Op}, {"subject", sub}}))
+	}
+	return out
 }
 
 // cmdTaskrun is the task container's PID 1.

@@ -3,12 +3,14 @@ package gate
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -390,6 +392,37 @@ func TestResultLog(t *testing.T) {
 	if strings.Contains(lb.String(), "FAKE-SECRET") || !strings.Contains(lb.String(), `isolation probe 1 ms "unknown"`) ||
 		!strings.Contains(lb.String(), `a probe failure "unknown" after task.probed`) {
 		t.Fatalf("log %q", lb.String())
+	}
+}
+
+// #355: task.result's task.stop carries result{sha256, len} of the params as sent, which taskrun wrote to the witness as
+// END, and reported: the id, code, what, op and subject of each of its denials that passes ParseDenial, at most 20.
+func TestTaskStopReport(t *testing.T) {
+	var stop map[string]any
+	s, tk := newServer(t, func(r map[string]any) ([]byte, error) { stop = r; return []byte(`{"ok":true}`), nil })
+	sub := ops.Subject{Host: "pypi.org", Port: 443}
+	good := ops.Deny(ops.EgressNotAllowlisted, "", ops.Slots{Op: "net.allow_domain", By: "proxy", Subject: sub})
+	text := strings.Replace(string(good.JSON()), `"msg":"`, `"msg":"CANARY `, 1)
+	ds := []string{string(good.JSON()), text, `{"v":1}`}
+	for len(ds) < 25 {
+		ds = append(ds, string(ops.Deny(ops.Busy, "", ops.Slots{Op: "repo.push", By: "floor"}).JSON()))
+	}
+	p := `{"exit":0,"output":"o","outputLen":1,"probeMs":2,"denials":[` + strings.Join(ds, ",") + `]}`
+	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"task.result","params":`+p+`}`); r.Error != nil || r.Result["stopped"] != "completed" {
+		t.Fatalf("task.result: %+v", r)
+	}
+	sum := sha256.Sum256([]byte(p))
+	res, _ := stop["result"].(map[string]any)
+	rep, _ := stop["reported"].([]ops.Reported)
+	if res["sha256"] != hex.EncodeToString(sum[:]) || res["len"] != len(p) || len(rep) != 20 || !reflect.DeepEqual(rep[0], ops.ReportedOf(good)) || rep[1].Code != "BUSY" {
+		t.Fatalf("task.stop %v", stop)
+	}
+	if b, _ := json.Marshal(stop); strings.Contains(string(b), "CANARY") {
+		t.Fatalf("a denial that fails ParseDenial went on: %s", b)
+	}
+	// no denials: an empty list
+	if call(t, s, tk, `{"jsonrpc":"2.0","id":2,"method":"task.result","params":{"exit":1,"output":"","outputLen":0}}`); stop["reported"] == nil || len(stop["reported"].([]ops.Reported)) != 0 {
+		t.Fatalf("no denials: %v", stop)
 	}
 }
 

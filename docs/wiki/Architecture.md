@@ -357,8 +357,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - The task has no DNS: its `resolv.conf` names only `127.0.0.1`, so a direct lookup fails in under 1 s.
 - Go's settings follow the agent's allowlist. npm and pip skip their update checks, and npm skips its audit.
 - `agentbox why`, run inside the task, explains a recent denial and what would unblock it.
-  Some remedies name `agentbox task show`, which comes later in milestone 6.
-  Until then, `agentbox task list` shows how each task ended, and `agentbox pending get --id <id>` shows an operation's state and the code it ended with.
+  Some remedies name `agentbox task show`, which a human runs on the box ([Stopping a task](#stopping-a-task)).
   [Git and GitHub](Git-and-GitHub.md#approve-or-deny) says what happens to an operation that ends `indeterminate`, and how `agentbox op resolve` settles it.
   The remedy for a deputy host is `agentbox egress allow --agent <name>`, which only a human runs. [The Go module cache](#the-go-module-cache) says how to allow `proxy.golang.org` for one agent.
 
@@ -383,6 +382,18 @@ Each service runs as its own Linux user, with only the access it needs.
 - It never waits for the audit service, because it only removes capability.
 - If processes survive the stop, or rootd can't read whether any did, rootd blocks new tasks for that agent and sends an alert.
   The block survives a rootd restart. `agentbox attach rescan --agent <name>` lifts it once the processes are gone.
+- Every denial a task sees also goes to its witness, a pipe that only rootd reads.
+  At the stop, rootd checks each line against the denials it gave the task and the task's own asks.
+  A floor denial that rootd never gave is `forged`.
+  A denial of a Safe, live or OS operation that never reached rootd is `unseen` ([Operation classes](#operation-classes)).
+  A task that writes more than 64 KiB of lines is `flooded`.
+- Any of these writes a `GATE_MISMATCH` audit record.
+  If the task was not tainted, rootd also sends one ntfy alert: `agentbox: gate mismatch, task <id>`.
+  A witness that was open across a rootd restart gets the record and no alert, since the lines written while rootd was down are lost.
+- `agentbox task show --task <id>`, run as an admin on the box, shows a task from rootd's own records, never agentboxd's.
+  It lists the task's asks with their final states, fine reasons and results, its ask and quote counters, its denial counts, and each witness line with its verdict.
+  It prints `result_altered` when the result agentboxd passed on is not the one the task posted.
+  `--json` prints the same answer as JSON.
 
 ### Undoing a task
 
@@ -995,6 +1006,7 @@ DEST must be the name you gave `agentbox approve`.
 A saved head proves only the log before it: records after the newest head can still be rewritten unseen.
 A reinstalled box starts a new log, so move the heads file aside after a reinstall, for example to `~/.agentbox/heads.old`.
 Only rootd may log the records of an operation that waited for a human.
+Only rootd may log a floor denial, a task's witness or a gate mismatch: auditd refuses them from any other service.
 Its INTENT holds the operation's H and its bound inputs.
 `agentbox audit denial <id>`, run as root on the box, looks up a refusal by the denial id the task got with it.
 It reads the log as `audit verify` does, and prints each record of that refusal on one line: its code, the service that refused, the task, the count, the times and the details.
@@ -1059,7 +1071,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/gate`, `internal/ids` | agentboxd's task gate and the `<kind>_<ULID>` ids | Built (milestone 3) |
 | `internal/sockets` | The socket inventory, the generated tmpfiles.d and `.socket` units, and `agentbox sockets check` | Built (milestone 3) |
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestone 4) |
-| `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads | Built (milestone 4) |
+| `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
 | `internal/image`, `internal/secrets`, `internal/wsfs` | The task image check before `podman load`, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestone 4) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share | Built (milestone 5) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |

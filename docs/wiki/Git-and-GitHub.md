@@ -168,8 +168,8 @@ ssh box /var/lib/agentbox/current/bin/agentbox op resolve --id pnd_01... --outco
 `executed` also denies the new ask, so the write is not sent twice. `failed` leaves the new ask open for you to approve.
 `op resolve` refuses an operation that is not `indeterminate`.
 
-A denial's remedy can name `agentbox task show`, which comes later in milestone 6.
-Until then, `agentbox pending get --id <id>` shows an operation's state and the code it ended with, and `agentbox task list` shows how each task ended.
+A denial's remedy can name `agentbox task show --task <id>`.
+It shows each of the task's asks with its final state and fine reason, and what it made, such as a pull request's URL.
 
 While rootd repairs the disk quota counts, it pauses the git service and refuses `agentbox pending approve` and `agentbox remote set` with `BUSY` and the reason `quota_fence`.
 Run them again once `agentbox quota check` reports `"fenced":false`.
@@ -209,7 +209,7 @@ A push runs with no ask only when all of these hold:
   A commit reaches `main` only through a merge you approved.
 
 Otherwise the push asks, as it would with no policy.
-The task sees only `tainted` or `signed` as the reason. The box keeps the finer one for you: `tainted`, `tainted_commits`, `remote_not_private` or `no_push_policy`. `agentbox task show` (issue #355) will show it.
+The task sees only `tainted` or `signed` as the reason. The box keeps the finer one for you: `tainted`, `tainted_commits`, `remote_not_private` or `no_push_policy`. `agentbox task show --task <id>` shows it.
 If GitHub says the repo is no longer private, the ask shows the remote as public or internal. It can run only after `agentbox remote set` records that.
 If GitHub names another repo or doesn't answer, the push is refused.
 
