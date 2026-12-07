@@ -71,6 +71,20 @@ func newGitRig(t *testing.T) *gitRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { g.a.Close() })
+	// auditd is the rig's one way into its audit dir: once the test's cleanup begins, a record a goroutine sends late (an
+	// ALERT, a coalescer's DENY) is refused, and one in flight ends first, so nothing writes into the temp dir while it
+	// is removed (#384)
+	var amu sync.Mutex
+	shut := false
+	t.Cleanup(func() { amu.Lock(); shut = true; amu.Unlock() })
+	auditd := func(b []byte) audit.Reply {
+		amu.Lock()
+		defer amu.Unlock()
+		if shut {
+			return audit.Reply{Code: audit.CodeUnavailable, Detail: "the test has ended"}
+		}
+		return g.a.Handle("rootd", 0, 1, b)
+	}
 	db, err := OpenDB(filepath.Join(g.dir, "rootd.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +92,7 @@ func newGitRig(t *testing.T) *gitRig {
 	t.Cleanup(func() { db.Close() })
 	handle := func(r map[string]any) (map[string]any, error) {
 		b, _ := json.Marshal(r)
-		rep := g.a.Handle("rootd", 0, 1, b)
+		rep := auditd(b)
 		var m map[string]any
 		rb, _ := json.Marshal(rep)
 		json.Unmarshal(rb, &m)
@@ -93,7 +107,7 @@ func newGitRig(t *testing.T) *gitRig {
 	g.s.policy.Store(mustLoad(t, "")) // P binds its digest (#347)
 	g.s.audit = func(r map[string]any) error {
 		b, _ := json.Marshal(r)
-		if rep := g.a.Handle("rootd", 0, 1, b); !rep.OK {
+		if rep := auditd(b); !rep.OK {
 			return &auditNACK{code: rep.Code, detail: rep.Detail, moved: rep.Moved}
 		}
 		return nil
@@ -110,7 +124,7 @@ func newGitRig(t *testing.T) *gitRig {
 	go g.s.denyTask.Run(ctx)
 	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, flushDeny: g.s.denyTask.Flush, ended: g.s.quoteEnded, query: func(r map[string]any) (*auditReply, error) {
 		b, _ := json.Marshal(r)
-		rep := g.a.Handle("rootd", 0, 1, b)
+		rep := auditd(b)
 		var ar auditReply
 		rb, _ := json.Marshal(rep)
 		return &ar, json.Unmarshal(rb, &ar)
