@@ -84,7 +84,7 @@ func DecodeLimited(raw []byte, depth, values int) (any, error) {
 // ValidateArgs is the gate's and the floor's schema check (§5.2, §5.6): raw is an object with every required field
 // of o, no other field, each of its declared type, and no keep-class string over MaxKeep (the sink would NACK it). A
 // body field may not hold the op marker, which only rootd appends (§5.3). A members field holds 1 to 8 {name, args}
-// items: each name an op memberOK allows (a quotable op; for ask.batch, one with a batch shape), each args checked
+// items: each name an op memberOK allows (one an agent may call; for ask.quote, a quotable one), each args checked
 // against that op's own schema. An ask.quote member's args may be partial (§5.2 Quotes): a missing field passes, every
 // other check holds. The decoded args come back with numbers as json.Number.
 func (o Op) ValidateArgs(raw []byte) (map[string]any, *ArgError) {

@@ -170,3 +170,27 @@ func TestServePeerGone(t *testing.T) {
 		}
 	}
 }
+
+// #357: rootd.sock reads a line of maxGateLine bytes, 640 KiB, which holds a 512 KiB ask.batch or ask.quote request
+// and what agentboxd adds, and closes the connection with no reply at one byte more; rootd-admin.sock keeps maxLine.
+func TestGateLineLimit(t *testing.T) {
+	g := newGitRig(t)
+	asIDs(t, map[string]uint32{"agentbox": uint32(os.Getuid())}, map[string]uint32{"agentbox-admin": uint32(os.Getgid())})
+	pad := func(n int) string {
+		l := `{"op":"budget.left","task":"task_01M9000000000000000000000Z"}`
+		return l[:len(l)-1] + strings.Repeat(" ", n-len(l)) + "}\n"
+	}
+	for _, c := range []struct {
+		sock  string
+		n     int
+		reply bool
+	}{{sockGate, maxGateLine, true}, {sockGate, maxGateLine + 1, false}, {sockAdmin, maxLine + 1, false}} {
+		cli, srv := pair(t)
+		go g.s.serve(c.sock, srv)
+		go cli.Write([]byte(pad(c.n)))
+		b, _ := bufio.NewReader(cli).ReadBytes('\n') // a connection closed with no reply ends with none
+		if got := len(b) > 0; got != c.reply {
+			t.Errorf("%s, a line of %d bytes: reply %q", c.sock, c.n, b)
+		}
+	}
+}

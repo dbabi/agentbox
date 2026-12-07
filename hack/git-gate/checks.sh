@@ -1,7 +1,8 @@
 #!/bin/sh
 # The box half of hack/git-gate.sh, run as root on the VM, with UP (the stub's forwarded port) and TOKEN (its fake
 # token) set before it, and the stub's CA in /run/gg/ca.pem. `setup` readies the box; `main`, `policy` (#303) and `last`
-# run the gate items, and `floor` the floor's (#23). Every approval is the Mac's (laptop, below).
+# run the gate items, `floor` the floor's (#23) and `admit` ask.batch admission's (#357). Every approval is the Mac's
+# (laptop, below).
 # Prints PASS/FAIL lines, then fails=N. Test VMs only.
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 fails=0
@@ -135,18 +136,28 @@ print(json.dumps({"state": r[0], "reason": r[1], "result": json.loads(r[2])}, se
 }
 # asend REC: one record on auditd's rootd socket, as rootd sends it
 asend() { $B audit send --socket /run/agentbox-audit/rootd.sock "$1"; }
-# linepy: line.py SOCK LINE..., each line on its own connection; it prints the reply and the ms it took
+# linepy: line.py SOCK LINE..., each line on its own connection; it prints the reply and the ms it took. A LINE of
+# @FILE is that file's one line, past what one argument holds (#357); a reply the server sends while it refuses the rest
+# of a line is still read.
 linepy() { cat > $G/line.py <<'PY'
 import socket, sys, time
 for l in sys.argv[2:]:
+    if l.startswith("@"):
+        l = open(l[1:], encoding="utf-8").read().rstrip("\n")
     c = socket.socket(socket.AF_UNIX)
     c.settimeout(30)
     c.connect(sys.argv[1])
     t = time.monotonic()
-    c.sendall(l.encode() + b"\n")
+    try:
+        c.sendall(l.encode() + b"\n")
+    except OSError:
+        pass  # the server stopped reading: its reply, if any, is already sent
     b = b""
     while not b.endswith(b"\n"):
-        d = c.recv(65536)
+        try:
+            d = c.recv(65536)
+        except OSError:
+            break
         if not d:
             break
         b += d
@@ -967,6 +978,128 @@ check "  ... no INTENT of its push (its one INTENT is its start's snapshot), no 
   [ "$(sq $DB "select count(*) from pending where task=? and op like ?" $TG "%\"chain\":[\"agent:gg\"]%")" = 1 ]'
 for t in $TG $TC $TA; do $B task stop --task $t >/dev/null; done
 rm -f $RS/agentbox-rootd.service.d/50-gg-floor.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service
+check "the audit chain verifies" '$B audit verify'
+check "no failed units" 'sleep 2; [ -z "$(systemctl --failed --no-legend --plain)" ]'
+;;
+
+admit)
+# --- #357: ask.batch admission (§5.2 Batches, D-G6) ---
+# Tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), and each batch is one JSON-RPC line on the task's gate socket
+# as the agent's uid, read from a file (bsend), so a line past what one argument holds reaches the gate whole.
+mkdir -p $RS/agentbox-rootd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-gg-admit.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service
+linepy
+tnew() { echo "a batch task" | $B task new --agent gg --cli sh | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
+# bsend TASK OUT SHAPE MEMBERS: ask.batch{shape, ops: MEMBERS} in gg's TASK; OUT gets the ms it took and the reply line
+bsend() { printf '{"jsonrpc":"2.0","id":1,"method":"ask.batch","params":{"shape":"%s","ops":%s}}\n' "$3" "$4" > $G/b.line && chmod 0644 $G/b.line &&
+  runuser -u ag-gg -- python3 $G/line.py /run/agentbox-gate/t/$1/gate.sock @$G/b.line > "$2"; cat "$2"; }
+# refused OUT CODE POINTER: OUT's reply is the denial CODE, its subject the pointer POINTER alone ("-": no subject)
+refused() { python3 - "$@" <<'PY'
+import json, sys
+f, code, ptr = sys.argv[1:]
+ms, rep = open(f).read().split(" ", 1)
+d = json.loads(rep)["error"]["data"]
+want = None if ptr == "-" else {"pointer": ptr}
+print(ms, d.get("code"), d.get("what"), d.get("subject"))
+sys.exit(not (d["op"] == "ask.batch" and (d["code"] + ("{" + d["what"] + "}" if d.get("what") else "")) == code and d.get("subject") == want))
+PY
+}
+# charged TASK ITEMS DENY: the task's and its trace's quote counters
+charged() { [ "$(sq $DB 'select quote_items || " " || quote_deny from task_registry where task=?' "$1")" = "$2 $3" ] &&
+  [ "$(sq $DB 'select quote_items || " " || quote_deny from trace_quota where trace=(select trace from task_registry where task=?)' "$1")" = "$2 $3" ]; }
+# quotes TASK N: the task's QUOTE records number N, every item of each marked batchAdmissionDeny
+quotes() { python3 - $A "$1" "$2" <<'PY'
+import glob, json, sys
+a, t, n = sys.argv[1:]
+got = []
+for f in sorted(glob.glob(a + "/seg-*.jsonl")):
+    for l in open(f, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue  # torn bytes
+        if r.get("type") == "QUOTE" and r.get("body", {}).get("task") == t:
+            got.append(r["body"])
+print(len(got), [[(i["name"], i["cost"], i["reason"], i.get("batchAdmissionDeny")) for i in q["items"]] for q in got[:2]])
+sys.exit(not (len(got) == int(n) and all(i.get("batchAdmissionDeny") is True for q in got for i in q["items"])))
+PY
+}
+# gg's commit for the batches: in its own repo app, on its namespace ref, made by git's plumbing, which runs no hook
+GA=$GIT/gg/app.git RF=refs/heads/agent/gg/batch
+OB=$(git -c user.name=gate -c user.email=gate@example.invalid --git-dir=$GA commit-tree "$(git --git-dir=$GA mktree </dev/null)" -m batch) &&
+  git --git-dir=$GA update-ref $RF "$OB" && chown -R agentbox-git:agentbox-git $GA
+push() { printf '{"name":"repo.push","args":{"remote":"%s","ref":"%s","oid":"%s"}}' "$1" $RF "$OB"; }
+pr() { printf '{"name":"gh.pr.create","args":{"remote":"%s","head":"%s","base":"%s","title":"a batch PR","body":"%s"}}' "$1" $RF "$2" "$3"; }
+check "gg's commit for the batches is on its namespace ref in its local repo; gg's remote gg-pub is acme/pub, public" '[ -n "$OB" ] &&
+  [ "$(git --git-dir=$GA rev-parse $RF)" = "$OB" ] && $B remote set --id gg-pub --agent gg --project app --url https://github.com/acme/pub >/dev/null &&
+  $B remote list --agent gg | grep -q "\"id\":\"gg-pub\"[^}]*\"visibility\":\"public\""'
+TA=$(tnew)
+check "D-G6: [repo.push, gh.pr.create naming a missing base] is NOT_FOUND_OR_NOT_OWNED at /ops/1, 2 s or more after the request" '[ -n "$TA" ] &&
+  bsend $TA $G/dg6 push+pr "[$(push gg-origin),$(pr gg-origin nosuchbase b)]" && refused $G/dg6 NOT_FOUND_OR_NOT_OWNED /ops/1 && [ "$(cut -d" " -f1 $G/dg6)" -ge 2000 ]'
+check "  ... no pending row; 2 items and 1 deny on the task and on its trace; one QUOTE record, its items marked batchAdmissionDeny" '
+  [ "$(sq $DB "select count(*) from pending where task=?" $TA)" = 0 ] && charged $TA 2 1 && quotes $TA 1'
+i=1; while [ $i -lt 16 ]; do bsend $TA $G/dg6r push+pr "[$(push gg-origin),$(pr gg-origin nosuchbase b)]" >/dev/null; i=$((i+1)); done
+check "  ... 15 more reach the task's 32 items, and the next is CAP_REACHED{quote_items_task}, charging nothing" 'charged $TA 32 16 &&
+  bsend $TA $G/dg6c push+pr "[$(push gg-origin),$(pr gg-origin nosuchbase b)]" && grep -qF "\"code\":\"CAP_REACHED\",\"by\":\"floor\",\"op\":\"ask.batch\",\"next\":\"stop\",\"what\":\"quote_items_task\"" $G/dg6c &&
+  charged $TA 32 16 && quotes $TA 16'
+TB=$(tnew)
+check "  ... another agent's remote and a missing one: NOT_FOUND_OR_NOT_OWNED at /ops/0, replies that differ only in the id" '[ -n "$TB" ] &&
+  bsend $TB $G/miss1 push+pr "[$(push go-origin),$(pr go-origin main b)]" && bsend $TB $G/miss2 push+pr "[$(push nosuch),$(pr nosuch main b)]" &&
+  refused $G/miss1 NOT_FOUND_OR_NOT_OWNED /ops/0 && [ "$(cut -d" " -f2- $G/miss1 | sed "s/dn_[0-9A-Z]*/dn_X/g")" = "$(cut -d" " -f2- $G/miss2 | sed "s/dn_[0-9A-Z]*/dn_X/g")" ]'
+check "repo.push with gh.issue.comment is ADMISSION_REJECTED{batch_shape}, with no pointer, charged" '
+  bsend $TB $G/shape push+pr "[$(push gg-origin),{\"name\":\"gh.issue.comment\",\"args\":{\"remote\":\"gg-origin\",\"number\":7,\"body\":\"b\"}}]" &&
+  refused $G/shape "ADMISSION_REJECTED{batch_shape}" - && charged $TB 6 3'
+check "push+reply on a public remote is ADMISSION_REJECTED{batch_remote_not_private}" '
+  bsend $TB $G/pub push+reply "[$(push gg-pub),{\"name\":\"gh.pr.comment\",\"args\":{\"remote\":\"gg-pub\",\"number\":7,\"body\":\"r\"}}]" &&
+  refused $G/pub "ADMISSION_REJECTED{batch_remote_not_private}" -'
+# a custom forbid on gh.pr.create: Cedar denies the member, and the batch is refused at its pointer
+printf '%s\n' '@id("gate-no-pr") forbid(principal, action == Agentbox::Action::"gh.pr.create", resource);' > $G/nopr.cedar
+TC=$(tnew)
+check "a forbid on gh.pr.create: the batch is DENIED_POLICY at /ops/1, rule cedar.custom, by cedar, under agentboxd's DENY record of gh.pr.create" '[ -n "$TC" ] &&
+  $B policy set --file $G/nopr.cedar | grep -qF "\"ok\":true" && bsend $TC $G/forbid push+pr "[$(push gg-origin),$(pr gg-origin main b)]" &&
+  refused $G/forbid DENIED_POLICY /ops/1 && grep -qF "\"by\":\"cedar\",\"rule\":\"cedar.custom\"" $G/forbid && charged $TC 2 1 &&
+  id=$(dn $G/forbid) && grep -h "\"type\":\"DENY\"" $A/seg-*.jsonl | grep "\"id\":\"$id\"" | grep -qF "\"op\":\"gh.pr.create\""'
+check "  ... and the default policies again (policy set --file /dev/null)" '$B policy set --file /dev/null | grep -qF "\"ok\":true"'
+TD=$(tnew)
+check "batch_member_open: with the same PR asked alone and open, the batch is ADMISSION_REJECTED{batch_member_open} at /ops/1" '[ -n "$TD" ] &&
+  rpc gg $TD gh.pr.create "{\"remote\":\"gg-origin\",\"head\":\"$RF\",\"base\":\"main\",\"title\":\"a batch PR\",\"body\":\"one\"}" > $G/single && cat $G/single &&
+  P1=$(pnd $G/single) && [ -n "$P1" ] && echo $P1 > $G/p1 && bsend $TD $G/open push+pr "[$(push gg-origin),$(pr gg-origin main one)]" &&
+  refused $G/open "ADMISSION_REJECTED{batch_member_open}" /ops/1'
+P1=$(cat $G/p1 2>/dev/null)
+check "ASK_DENIED: once a human denies it, the batch is ASK_DENIED at /ops/1, naming the denied row" '[ -n "$P1" ] && $B pending deny --id "$P1" >/dev/null &&
+  [ "$(pstate "$P1")" = denied ] && bsend $TD $G/denied push+pr "[$(push gg-origin),$(pr gg-origin main one)]" && refused $G/denied ASK_DENIED /ops/1 &&
+  grep -qF "\"pending\":\"$P1\"" $G/denied'
+TE=$(tnew)
+CE=$(sq $DB 'select canary from task_canaries where task=?' "$TE")
+check "the canary in a PR body: EXFIL_CANARY at /ops/1, the task tainted, an ALERT naming gh.pr.create" '[ -n "$TE" ] && [ -n "$CE" ] &&
+  bsend $TE $G/canary push+pr "[$(push gg-origin),$(pr gg-origin main "see $CE")]" && refused $G/canary EXFIL_CANARY /ops/1 && [ "$(taint task:$TE)" = 1 ] &&
+  grep -h "\"type\":\"ALERT\"" $A/seg-*.jsonl | grep "\"task\":\"$TE\"" | grep -qF "\"op\":\"gh.pr.create\"" && ! grep -qF "$CE" $G/canary'
+# a push+reply of 290 KiB: 3 replies of 16 KiB each, every byte a control character, which JSON writes as 6
+TF=$(tnew)
+python3 - "$OB" $RF > $G/big.line <<'PY'
+import json, sys
+oid, ref = sys.argv[1:]
+ops = [{"name": "repo.push", "args": {"remote": "gg-origin", "ref": ref, "oid": oid}}]
+ops += [{"name": "gh.pr.comment", "args": {"remote": "gg-origin", "number": 7, "body": chr(1) * 16384}} for _ in range(3)]
+l = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ask.batch", "params": {"shape": "push+reply", "ops": ops}}, separators=(",", ":"))
+print(l[:-1] + " " * (290 * 1024 - len(l)) + "}")
+PY
+chmod 0644 $G/big.line
+check "a 290 KiB push+reply line reaches admission and passes every step: FLOOR_NEVER{never_available}, charged its 4 items" '[ -n "$TF" ] &&
+  [ "$(($(wc -c < $G/big.line) - 1))" = 296960 ] && runuser -u ag-gg -- python3 $G/line.py /run/agentbox-gate/t/$TF/gate.sock @$G/big.line > $G/big && cat $G/big &&
+  refused $G/big "FLOOR_NEVER{never_available}" - && charged $TF 4 1 && [ "$(sq $DB "select count(*) from pending where task=?" $TF)" = 0 ]'
+# the line caps: 64 KiB for any other method, 512 KiB for ask.batch, each one byte past it CAP_REACHED{body_bytes}
+python3 -c 'l = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"repo.create\",\"params\":{\"name\":\"capped\"}}"; print(l[:-1] + " " * (64 * 1024 + 1 - len(l)) + "}")' > $G/long.line
+python3 -c 'import sys; l = open(sys.argv[1]).read().rstrip("\n"); print(l[:-1] + " " * (512 * 1024 + 1 - len(l)) + "}")' $G/big.line > $G/huge.line
+chmod 0644 $G/long.line $G/huge.line
+check "a repo.create line of 64 KiB and 1 byte is CAP_REACHED{body_bytes} with limit 65536; an ask.batch line of 512 KiB and 1 byte with limit 524288" '
+  runuser -u ag-gg -- python3 $G/line.py /run/agentbox-gate/t/$TF/gate.sock @$G/long.line @$G/huge.line > $G/caps && cat $G/caps &&
+  [ "$(grep -c "\"what\":\"body_bytes\"" $G/caps)" = 2 ] && grep -qF "\"limit\":65536" $G/caps && grep -qF "\"limit\":524288" $G/caps &&
+  [ ! -d $GIT/gg/capped.git ]'
+check "no batch made a pending row; the one open ask was the single the human denied" '
+  [ "$(sq $DB "select count(*) from pending where task in (?,?,?,?,?,?)" $TA $TB $TC $TD $TE $TF)" = 1 ] && [ "$(pstate "$P1")" = denied ]'
+for t in $TA $TB $TC $TD $TE $TF; do $B task stop --task $t >/dev/null; done
+rm -f $RS/agentbox-rootd.service.d/50-gg-admit.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service
 check "the audit chain verifies" '$B audit verify'
 check "no failed units" 'sleep 2; [ -z "$(systemctl --failed --no-legend --plain)" ]'
 ;;

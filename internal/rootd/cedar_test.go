@@ -37,20 +37,26 @@ func cedarObj(outcome, cause string, d *ops.Denial, digest string) json.RawMessa
 }
 
 // runOp is r as an honest agentboxd forwards a request Cedar runs: its cedar object names s's policy set, Appendix D
-// alone for a test server that loaded none, and an ask.quote has a Run for each item it prices (#356).
+// alone for a test server that loaded none, and an ask.quote has a Run for each item it prices (#356), an ask.batch for
+// each member (#357).
 func runOp(s *server, r request) request {
 	if s.policy.Load() == nil {
 		s.policy.Store(appendixD())
 	}
 	r.Cedar = cedarObj("run", "", nil, s.policy.Load().Digest())
-	if r.Name == "ask.quote" {
+	if r.Name == "ask.quote" || r.Name == "ask.batch" {
 		var req struct{ Ops []json.RawMessage }
 		json.Unmarshal(r.Args, &req)
 		items := make([]map[string]any, len(req.Ops))
 		for i := range items {
 			items[i] = map[string]any{"outcome": "run", "cause": "", "denial": nil}
 		}
-		r.ItemsCedar, _ = json.Marshal(items)
+		b, _ := json.Marshal(items)
+		if r.Name == "ask.quote" {
+			r.ItemsCedar = b
+		} else {
+			r.MembersCedar = b
+		}
 	}
 	return r
 }

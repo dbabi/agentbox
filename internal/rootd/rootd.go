@@ -28,6 +28,7 @@ import (
 	"agentbox/internal/audit"
 	"agentbox/internal/budgets"
 	"agentbox/internal/fw"
+	"agentbox/internal/gate"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 	"agentbox/internal/rootd/accounts"
@@ -619,9 +620,11 @@ type request struct {
 	Args  json.RawMessage `json:"args,omitempty"`
 	Agent string          `json:"agent,omitempty"`
 	// task.op (§5.2): agentboxd's Cedar outcome for the request and the digest of the policy set that decided it,
-	// required (parseCedar); an ask.quote's also has one outcome per item it prices, from the same set (parseItems)
-	Cedar      json.RawMessage `json:"cedar,omitempty"`
-	ItemsCedar json.RawMessage `json:"itemsCedar,omitempty"`
+	// required (parseCedar); an ask.quote's also has one outcome per item it prices, and an ask.batch's one per member,
+	// from the same set (parseItems)
+	Cedar        json.RawMessage `json:"cedar,omitempty"`
+	ItemsCedar   json.RawMessage `json:"itemsCedar,omitempty"`
+	MembersCedar json.RawMessage `json:"membersCedar,omitempty"`
 	// task.start, task.stop and task.new (§4.2); agent.attach takes cli too
 	Origin   string `json:"origin,omitempty"`
 	Reason   string `json:"reason,omitempty"`
@@ -1005,6 +1008,10 @@ func (s *server) taskAdmin(r request, p peer) reply {
 	human := u.Username
 	if r.Op == "task.undo" {
 		return s.tasks.undo(r.Task, "rootd-admin:"+human)
+	}
+	if gate.PromptLen(r.Prompt) > gate.MaxPrompt {
+		// the CLI's and agentboxd's dispatch limit, checked here too: a rootd-admin.sock line holds twice as much (#357)
+		return reply{"ok": false, "error": fmt.Sprintf("the prompt is over %d bytes as JSON, where a newline or quote counts 2 bytes and another control byte 6", gate.MaxPrompt)}
 	}
 	if acct, err := s.tasks.cfg.Accounts.Lookup(r.Agent); err == nil {
 		// here, not only in task.start: the first scan can take longer than agentboxd waits for task.start

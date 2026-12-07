@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/approval"
 	"agentbox/internal/audit"
 	"agentbox/internal/canary"
+	"agentbox/internal/gate"
 	"agentbox/internal/git"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -37,7 +38,7 @@ func (s *server) taskOp(r request) reply {
 	}
 	receipt := s.clock()
 	cedar, digest, ok := parseCedar(r.Name, r.Args, r.Cedar)
-	items, iok := parseItems(r.Name, r.Args, r.ItemsCedar)
+	items, iok := parseItems(r.Name, r.Args, r.ItemsCedar, r.MembersCedar)
 	if !ok || !iok {
 		return fail("bad_request")
 	}
@@ -61,8 +62,8 @@ func (s *server) taskOp(r request) reply {
 // executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read, the
 // standing push policy and the outcome; a push that runs reads GitHub first (§5.3). ask.quote, ask.batch and ask.status
 // leave for their handlers after the args: a quote prices each of its items with this order from the vendor host
-// (bindOp) to the outcome, with no push policy (quote.go). Nothing before the outcome makes a P, an INTENT or a lookup
-// the order puts later.
+// (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission binds each member (batch.go). Nothing
+// before the outcome makes a P, an INTENT or a lookup the order puts later.
 func (s *server) floorOp(r request, cedar cedarOutcome, digest string, items []cedarOutcome) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
 	if ended != nil {
@@ -74,6 +75,10 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string, items []c
 	if !ok || !o.AgentCallable() || !o.Rootd {
 		return deny(floor(ops.FloorNever, "never_available", ""), "floor.unknown_op")
 	}
+	if n := int64(gate.RequestCap(o.Name)); int64(len(r.Args)) > n {
+		// the gate's own cap, checked again: 512 KiB of args for an ask.batch or ask.quote, 64 KiB for any other (#357)
+		return deny(ops.Deny(ops.CapReached, "body_bytes", ops.Slots{Op: o.Name, By: "floor", Limit: &n}), "floor.body_bytes")
+	}
 	args, aerr := o.ValidateArgs(r.Args)
 	if aerr != nil {
 		return deny(aerr.Denial(o.Name, "floor"), "floor.schema")
@@ -82,7 +87,7 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string, items []c
 		return s.quote(row, args, cedar, digest, items) // no fence: a quote never reads it (§5.2 Quotes)
 	}
 	if o.Name == "ask.batch" {
-		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built") // its handler comes with #357
+		return s.batch(row, args, cedar, digest, items) // no fence: admission writes no row (§5.2 Batches)
 	}
 	if o.Name == "ask.status" {
 		return s.askStatus(row, args) // rootd's own read of the task's asks: no fence, no INTENT (#349)

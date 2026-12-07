@@ -350,7 +350,8 @@ func TestArgsDenial(t *testing.T) {
 		{"file.write", `{"path":7,"content":"SECRETVALUE"}`, "/path", "string"},
 		{"file.write", `{"path":"/srv/a","content":"x","SECRETVALUE":1}`, "/SECRETVALUE", "absent"},
 		{"gh.pr.comment", `{"remote":"o","number":1,"body":"hi agentbox-op: x"}`, "/body", "valid"},
-		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"file.write","args":{}}]}`, "/ops/0/name", "valid"},
+		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"file.write","args":{}}]}`, "/ops/0/args/path", "present"},
+		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"agent.add","args":{}}]}`, "/ops/0/name", "valid"},
 		{"ask.quote", `{"ops":[{"name":"repo.push","args":{"remote":"o","ref":7,"oid":"x"}}]}`, "/ops/0/args/ref", "string"},
 		{"ask.status", `[]`, "", "object"},
 		{"ask.quote", `{"ops":[{"name":"file.write","args":{"path":"/srv/a/x","content":"x"},"note":"SECRETVALUE"}]}`, "/ops/0", "object"},
@@ -412,6 +413,8 @@ func TestAuditArgs(t *testing.T) {
 		{"file.write", `{"path":"/srv/a/x","content":` + h + `}`},
 		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"gh.pr.create","args":{"title":` + h + `}}]}`},
 		{"ask.quote", `{"ops":[{"name":"repo.push","args":{"remote":"r"}},{"name":"file.write","args":{}}]}`},
+		// #357: an ask.batch member is any op an agent may call, as the schema check takes it
+		{"ask.batch", `{"ops":[{"name":"file.write","args":{}}]}`},
 	} {
 		if err := sink(c.op, c.args); err != nil {
 			t.Errorf("%s %s: %v", c.op, c.args, err)
@@ -426,7 +429,8 @@ func TestAuditArgs(t *testing.T) {
 		"free text on a member":    {"ask.quote", `{"ops":[{"name":"memory.write","args":{},"note":"FREE TEXT"}]}`},
 		"case-folded member keys":  {"ask.quote", `{"ops":[{"NAME":"file.write","Args":{}}]}`},
 		"non-agent member":         {"ask.batch", `{"ops":[{"name":"secret.set","args":{}}]}`},
-		"non-batch member":         {"ask.batch", `{"ops":[{"name":"file.write","args":{}}]}`},
+		"unhashed batch member":    {"ask.batch", `{"ops":[{"name":"file.write","args":{"content":"secret"}}]}`},
+		"nested batch":             {"ask.batch", `{"ops":[{"name":"ask.batch","args":{"ops":[]}}]}`},
 		"unhashed member hash arg": {"ask.quote", `{"ops":[{"name":"gh.pr.create","args":{"body":"secret"}}]}`},
 		// #221: a member is {name, args} of an op its container may hold, and args is an object
 		"admin member":                  {"ask.quote", `{"ops":[{"name":"agent.add","args":{"name":"a"}}]}`},

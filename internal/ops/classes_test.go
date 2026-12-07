@@ -63,12 +63,19 @@ func TestValidateArgs(t *testing.T) {
 		{"bus.task.send", `{"message":{"` + strings.Repeat("k", MaxKeep+1) + `":"x"}}`, "/message", "valid"},
 		{"bus.task.send", `{"message":{"` + strings.Repeat("k", MaxKeep) + `":"x"}}`, "", ""},
 		{"ask.quote", `{"ops":[{"name":"os.pkg.install","args":{"packages":[{"` + strings.Repeat("k", MaxKeep+1) + `":1}]}}]}`, "/ops/0/args/packages", "valid"},
-		// #221: a member is an op the quote check prices (§5.1), and an ask.batch member also has a batch shape
+		// #221: a member is an op the quote check prices (§5.1). #357: an ask.batch member is any op an agent may call, with
+		// that op's whole args: its role, order and count are ops.CheckBatch's, at admission
 		{"ask.quote", `{"ops":[{"name":"app.logs","args":{"app":"a"}}]}`, "/ops/0/name", "valid"},
 		{"ask.quote", `{"ops":[{"name":"ask.status","args":{}}]}`, "/ops/0/name", "valid"},
 		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"repo.push","args":{"remote":"o","ref":"refs/heads/agent/a/x","oid":"x"}}]}`, "", ""},
-		{"ask.batch", `{"shape":"x","ops":[{"name":"os.pkg.install","args":{"packages":["x"]}}]}`, "/ops/0/name", "valid"},
-		{"ask.batch", `{"shape":"x","ops":[{"name":"memory.write","args":{"scope":"s","title":"t","body":"b"}}]}`, "/ops/0/name", "valid"},
+		{"ask.batch", `{"shape":"x","ops":[{"name":"os.pkg.install","args":{"packages":["x"]}}]}`, "", ""},
+		{"ask.batch", `{"shape":"x","ops":[{"name":"memory.write","args":{"scope":"s","title":"t","body":"b"}}]}`, "", ""},
+		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"gh.issue.comment","args":{"remote":"o","number":7,"body":"b"}},{"name":"app.logs","args":{"app":"a"}}]}`, "", ""},
+		{"ask.batch", `{"shape":"x","ops":[{"name":"memory.write","args":{"scope":"s"}}]}`, "/ops/0/args/title", "present"},
+		{"ask.batch", `{"shape":"x","ops":[{"name":"secret.set","args":{"name":"n","value":"v"}}]}`, "/ops/0/name", "valid"},
+		{"ask.batch", `{"shape":"x","ops":[{"name":"os.update","args":{}}]}`, "/ops/0/name", "valid"},
+		{"ask.batch", `{"shape":"x","ops":[{"name":"ask.quote","args":{"ops":[]}}]}`, "/ops/0/name", "valid"},
+		{"ask.batch", `{"shape":"x","ops":[{"name":"ask.batch","args":{"shape":"x","ops":[]}}]}`, "/ops/0/name", "valid"},
 		// #221: a clean reader opts in to tainted rows with raise: true (§5.3)
 		{"memory.read", `{"scope":"agent/a","raise":true}`, "", ""},
 		{"memory.read", `{"scope":"agent/a"}`, "", ""},

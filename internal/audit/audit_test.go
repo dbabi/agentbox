@@ -1178,8 +1178,11 @@ func TestSinkCheck(t *testing.T) {
 		{`{"type":"INTENT","opId":"s12","args":{"value":"sk-live-noname"}}`, "/name: not a registry op"},
 		{`{"type":"TAINT","subject":"workspace:alice#1","source":"` + big + `"}`, "/source: keep-class string over"},
 		{`{"type":"ALERT","Subject":"sk-live-alert"}`, `/Subject: a case variant of "subject"`},
-		// #221: a member is {name, args} of an op its container may hold, with args an object; a key is a keep string too
-		{`{"type":"INTENT","opId":"s13","name":"ask.batch","args":{"shape":"push+pr","ops":[{"name":"file.write","args":{"path":"/srv/a/x","content":` + h + `}}]}}`, "/args/ops/0: not {name, args}"},
+		// #221: a member is {name, args} of an op its container may hold, with args an object; a key is a keep string too.
+		// #357: an ask.batch holds any op an agent may call, its role CheckBatch's; never an admin op or a container
+		{`{"type":"INTENT","opId":"s13","name":"ask.batch","args":{"shape":"push+pr","ops":[{"name":"agent.add","args":{"name":"a"}}]}}`, "/args/ops/0: not {name, args}"},
+		{`{"type":"INTENT","opId":"s17","name":"ask.batch","args":{"shape":"push+pr","ops":[{"name":"ask.quote","args":{"ops":[]}}]}}`, "/args/ops/0: not {name, args}"},
+		{`{"type":"INTENT","opId":"s18","name":"ask.batch","args":{"shape":"push+pr","ops":[{"name":"file.write","args":{"path":"/srv/a/x","content":"sk-live-member"}}]}}`, "/args/ops/0/args/content: hash-class"},
 		{`{"type":"INTENT","opId":"s14","name":"ask.quote","args":{"ops":[{"name":"agent.add","args":{"name":"a"}}]}}`, "/args/ops/0: not {name, args}"},
 		{`{"type":"INTENT","opId":"s15","name":"ask.quote","args":{"ops":[{"name":"secret.set","value":"sk-live-member"}]}}`, "/args/ops/0: not {name, args}"},
 		{`{"type":"INTENT","opId":"s16","name":"os.pkg.install","args":{"packages":[{"` + big + `":1}]}}`, "/args/packages/0/~x: keep-class string over"},

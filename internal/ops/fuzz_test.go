@@ -161,14 +161,37 @@ func FuzzStatusReply(f *testing.F) {
 
 func FuzzBatchArgs(f *testing.F) {
 	f.Add([]byte(`{"shape":"push+pr","ops":[{"name":"repo.push","args":{"remote":"o","ref":"refs/heads/agent/a/x","oid":"x"}},{"name":"gh.pr.create","args":{"remote":"o","head":"h","base":"main","title":"t","body":"b"}}]}`))
+	// #357: a batch the schema check passes and CheckBatch refuses, as batch_shape and as batch_text_cap
+	f.Add([]byte(`{"shape":"push+pr","ops":[{"name":"repo.push","args":{"remote":"o","ref":"refs/heads/agent/a/x","oid":"x"}},{"name":"gh.issue.comment","args":{"remote":"o","number":7,"body":"b"}}]}`))
+	f.Add([]byte(`{"shape":"push+reply","ops":[{"name":"repo.push","args":{"remote":"o","ref":"refs/heads/agent/a/x","oid":"x"}},{"name":"gh.pr.comment","args":{"remote":"o","number":7,"body":"` +
+		strings.Repeat("b", BatchMemberText+1) + `"}}]}`))
+	f.Add([]byte(`{"shape":"push+reply","ops":[{"name":"repo.push","args":{"remote":"o","ref":"refs/heads/agent/a/x","oid":"x"}},{"name":"gh.pr.comment","args":{"remote":"o","number":7,"body":"` +
+		strings.Repeat(`\u0001`, BatchMemberText) + `"}}]}`))
 	for _, s := range hostile {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		for _, op := range askOps {
 			o, _ := Lookup(op)
-			if _, e := o.ValidateArgs(b); e != nil {
+			args, e := o.ValidateArgs(b)
+			if e != nil {
 				checkArgsDenial(t, op, b, e)
+				continue
+			}
+			if op != "ask.batch" {
+				continue
+			}
+			// #357: admission's batch check of what the schema check passed is "" or a whole-batch refusal, which the
+			// in-task check takes for this request
+			switch what := CheckBatch(args); what {
+			case "":
+			case "batch_shape", "batch_text_cap":
+				d := Deny(AdmissionRejected, what, Slots{Op: op, By: "floor"})
+				if dd, _, ok := CheckDenial(op, b, d.JSON()); !ok || dd.What != what {
+					t.Fatalf("%q: the in-task check refuses %s", b, d.JSON())
+				}
+			default:
+				t.Fatalf("%q: CheckBatch says %q", b, what)
 			}
 		}
 	})

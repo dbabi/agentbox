@@ -68,7 +68,7 @@ func (s *server) quote(row taskRow, args map[string]any, cedar cedarOutcome, dig
 			res.Items[i].Shape = p.shape()
 		}
 	}
-	if rep := s.charge(row, ms, res.Items, now); rep != nil {
+	if rep := s.charge(row, name, ms, res.Items, now); rep != nil {
 		return rep
 	}
 	return reply{"ok": true, "result": res}
@@ -190,18 +190,19 @@ func (s *server) asked(p priced, tainted, raise, exact bool) priced {
 	return p
 }
 
-// charge is a quote's one charge (§5.2 Quotes, App. E), in one BEGIN IMMEDIATE: past ask.quote_items_task or
-// ask.quote_items_trace it is CAP_REACHED, and charges nothing; otherwise the items and the deny items go to the
-// task's row, its trace's trace_quota and quote_events (pruned past 24 h). Then the QUOTE record, with the counters
-// after, must be ACKed before the reply: no ACK takes the charge back (unCharge), AUDIT_UNAVAILABLE. The record goes
-// after the commit, so rootd.db's one connection never waits on auditd. Then the trace's enumeration alert and the
-// agent's 24 h recon alert, for the charge that reaches their thresholds (quoteAlert). ms are the quote's ops, items
-// their prices. A budgets.toml that doesn't parse is BUSY, uncharged.
-func (s *server) charge(row taskRow, ms []any, items []ops.QuoteItem, now int64) reply {
-	const name = "ask.quote"
+// charge is the one charge of a quote and of a refused batch (§5.2 Quotes and Batches, App. E), in one BEGIN
+// IMMEDIATE: past ask.quote_items_task or ask.quote_items_trace it is CAP_REACHED, and charges nothing; otherwise the
+// items and the deny items go to the task's row, its trace's trace_quota and quote_events (pruned past 24 h). Then the
+// QUOTE record, with the counters after, must be ACKed before the reply: no ACK takes the charge back (unCharge),
+// AUDIT_UNAVAILABLE. The record goes after the commit, so rootd.db's one connection never waits on auditd. Then the
+// trace's enumeration alert and the agent's 24 h recon alert, for the charge that reaches their thresholds
+// (quoteAlert). name is ask.quote or ask.batch, ms its ops and items their prices; a refused batch's are its members,
+// one deny item in all, each marked batchAdmissionDeny in the record (#357). A budgets.toml that doesn't parse is BUSY,
+// uncharged.
+func (s *server) charge(row taskRow, name string, ms []any, items []ops.QuoteItem, now int64) reply {
 	b, err := budgets.Read(s.budgetsPath())
 	if err != nil {
-		log.Printf("ask.quote task %s: %v", row.task, err)
+		log.Printf("%s task %s: %v", name, row.task, err)
 		return denyBecause(floor(ops.Busy, "", name), "floor.budgets", "budgets.toml does not parse: "+trunc(err.Error(), 900))
 	}
 	n, d := int64(len(items)), int64(0)
@@ -214,10 +215,17 @@ func (s *server) charge(row taskRow, ms []any, items []ops.QuoteItem, now int64)
 		op, _ := mm["name"].(string)
 		a, _ := mm["args"].(map[string]any)
 		o, _ := ops.Lookup(op)
-		logged[i] = map[string]any{"name": op, "args": ops.Classify(o.Args, a), "cost": it.Cost, "reason": it.Reason, "exact": it.Exact}
+		item := map[string]any{"name": op, "args": ops.Classify(o.Args, a), "cost": it.Cost, "reason": it.Reason, "exact": it.Exact}
+		if name == "ask.batch" {
+			item["batchAdmissionDeny"] = true
+		}
+		logged[i] = item
+	}
+	if name == "ask.batch" {
+		d = 1 // a refused batch is one deny, whatever its member count (§5.2 Batches)
 	}
 	failed := func(err error) reply {
-		log.Printf("ask.quote task %s: not charged: %v", row.task, err)
+		log.Printf("%s task %s: not charged: %v", name, row.task, err)
 		return deny(floor(ops.EffectFailed, "", name), "floor.db")
 	}
 	tx, err := s.db.Begin()
@@ -271,7 +279,7 @@ func (s *server) charge(row taskRow, ms []any, items []ops.QuoteItem, now int64)
 	counters := func(c [2]int64) map[string]any { return map[string]any{"items": c[0] + n, "deny": c[1] + d} }
 	if err := s.audit(map[string]any{"type": "QUOTE", "task": row.task, "trace": row.trace, "agent": row.agent, "items": logged,
 		"taskCounters": counters(task), "traceCounters": counters(trace), "ts": now}); err != nil {
-		log.Printf("ask.quote task %s: QUOTE not ACKed, so the quote is not charged: %v", row.task, err)
+		log.Printf("%s task %s: QUOTE not ACKed, so it is not charged: %v", name, row.task, err)
 		s.unCharge(row, n, d, ev)
 		var nack *auditNACK
 		if errors.As(err, &nack) && nack.code == audit.CodeBadRecord {
@@ -288,8 +296,9 @@ func (s *server) charge(row taskRow, ms []any, items []ops.QuoteItem, now int64)
 	return nil
 }
 
-// unCharge takes back the charge of a quote whose QUOTE record auditd didn't ACK: its n items and d deny items from the
-// task and its trace, and its quote_events row ev. One that fails leaves the quote charged, which only over-counts.
+// unCharge takes back the charge of a quote or a refused batch whose QUOTE record auditd didn't ACK: its n items and d
+// deny items from the task and its trace, and its quote_events row ev. One that fails leaves it charged, which only
+// over-counts.
 func (s *server) unCharge(row taskRow, n, d, ev int64) {
 	tx, err := s.db.Begin()
 	if err == nil {
@@ -306,7 +315,7 @@ func (s *server) unCharge(row taskRow, n, d, ev int64) {
 		err = tx.Commit()
 	}
 	if err != nil {
-		log.Printf("ask.quote task %s: its charge stays, though no QUOTE record was ACKed: %v", row.task, err)
+		log.Printf("task %s: its quote charge stays, though no QUOTE record was ACKed: %v", row.task, err)
 	}
 }
 

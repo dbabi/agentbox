@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 	"testing"
 
 	"agentbox/internal/ops"
@@ -19,7 +20,8 @@ func quietLog(f *testing.F) {
 // object; a refusal carries an agentbox-denial/v1 that passes the in-task check for that request; only an
 // agent-callable, rootd-run op reaches rootd, with the socket's provenance and Cedar's object under the set in force
 // (#348): a Deny only for a Safe, live or os op, with its denial by cedar, and args that fail the registry schema only
-// for those ops, with outcome run. Only an ask.quote carries itemsCedar, one outcome for each item it prices (#356).
+// for those ops, with outcome run. Only an ask.quote carries itemsCedar, one outcome for each item it prices (#356),
+// and only an ask.batch membersCedar, one for each member (#357).
 func FuzzCall(f *testing.F) {
 	quietLog(f)
 	var fwd map[string]any
@@ -46,6 +48,13 @@ func FuzzCall(f *testing.F) {
 		{`{"jsonrpc":"2.0","id":9,"method":"ask.quote","params":{"ops":[{"name":"gh.pr.comment","args":{"remote":"theirs","body":"\u001b[2J"}}]}}`,
 			`{"ok":true,"result":{"items":[],"asks":{"max":3,"used":0,"granted":0,"open":0,"openBatch":0,"left":3},"taint":{"tainted":true,"workspaceBound":false}}}`},
 		{`{"jsonrpc":"2.0","id":10,"method":"ask.quote","params":{"ops":[{"name":"memory.write","args":{"scope":"agent/claude"}}]}}`, `{"ok":false,"denial":` + string(d) + `}`},
+		// #357: a batch, its members' Cedar outcomes, and rootd's refusal at a member's pointer
+		{`{"jsonrpc":"2.0","id":11,"method":"ask.batch","params":{"shape":"push+pr","ops":[{"name":"repo.push","args":{"remote":"r","ref":"refs/heads/agent/claude/x","oid":"` +
+			strings.Repeat("a", 40) + `"}},{"name":"gh.issue.comment","args":{"remote":"r","number":7,"body":"b"}}]}}`,
+			`{"ok":false,"denial":` + string(ops.Deny(ops.AdmissionRejected, "batch_shape", ops.Slots{Op: "ask.batch", By: "floor"}).JSON()) + `}`},
+		{`{"jsonrpc":"2.0","id":12,"method":"ask.batch","params":{"shape":"push+reply","ops":[{"name":"repo.push","args":{"remote":"theirs","ref":"refs/heads/agent/claude/x","oid":"` +
+			strings.Repeat("a", 40) + `"}},{"name":"gh.pr.comment","args":{"remote":"theirs","number":7,"body":"\u001b[2J"}}]}}`,
+			`{"ok":false,"denial":` + string(ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "ask.batch", By: "floor", Subject: ops.Subject{Pointer: "/ops/0"}}).JSON()) + `}`},
 	} {
 		f.Add([]byte(c[0]), []byte(c[1]))
 	}
@@ -95,8 +104,13 @@ func FuzzCall(f *testing.F) {
 			t.Fatalf("%s forwarded the cedar object %v", line, c)
 		}
 		items, has := fwd["itemsCedar"].([]map[string]any)
-		if has != (o.Name == "ask.quote") {
-			t.Fatalf("%s forwarded itemsCedar %v", line, fwd["itemsCedar"])
+		members, hasMembers := fwd["membersCedar"].([]map[string]any)
+		_, aerr := o.ValidateArgs(fwd["args"].(json.RawMessage))
+		if has != (o.Name == "ask.quote") || hasMembers != (o.Name == "ask.batch" && aerr == nil) {
+			t.Fatalf("%s forwarded itemsCedar %v, membersCedar %v", line, fwd["itemsCedar"], fwd["membersCedar"])
+		}
+		if hasMembers {
+			items, has = members, true
 		}
 		var q struct {
 			Ops []struct {
@@ -113,7 +127,7 @@ func FuzzCall(f *testing.F) {
 				t.Fatalf("%s forwarded item %d's outcome %v", line, i, ic)
 			}
 		}
-		if _, aerr := o.ValidateArgs(fwd["args"].(json.RawMessage)); aerr != nil && (!floorClass || c["outcome"] != "run" || c["cause"] != "") {
+		if aerr != nil && (!floorClass || c["outcome"] != "run" || c["cause"] != "") {
 			t.Fatalf("%s forwarded args that fail the schema with %v: %v", line, c, aerr)
 		}
 	})
