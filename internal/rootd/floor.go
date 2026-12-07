@@ -34,10 +34,10 @@ import (
 // live task gets is in task_denials, both before the reply, which leaves at its floor (§5.6). One quote of a task is in
 // flight at a time, from its receipt to its reply (§5.2 Quotes): another meanwhile is BUSY, and charges nothing.
 func (s *server) taskOp(r request) reply {
-	if r.Name == "ask.status" && s.liveOf(r.Task, r.Agent) {
-		s.statusTurn(r.Task) // one task's calls start 1 s apart (§5.3), so its reply floor counts from its turn
-	}
 	receipt := s.clock()
+	if r.Name == "ask.status" && s.liveOf(r.Task, r.Agent) {
+		receipt = s.statusTurn(r.Task, receipt) // one task's calls start 1 s apart (§5.3), so its reply floor counts from its turn
+	}
 	cedar, digest, ok := parseCedar(r.Name, r.Args, r.Cedar)
 	items, iok := parseItems(r.Name, r.Args, r.ItemsCedar, r.MembersCedar)
 	if !ok || !iok {
@@ -418,12 +418,12 @@ type taskRow struct {
 	chain                      []string
 }
 
-// liveTask is the live task_registry row of task, when agent is its agent. With none (the task ended or never started,
-// or is another agent's) the op is TASK_ENDED; a row rootd can't read refuses it too.
+// liveTask is the live task_registry row of task, when agent is its agent, from the read pool. With none (the task
+// ended or never started, or is another agent's) the op is TASK_ENDED; a row rootd can't read refuses it too.
 func (s *server) liveTask(task, agent, op string) (taskRow, reply) {
 	row := taskRow{task: task}
 	var chain string
-	err := s.db.QueryRow(`SELECT agent, chain, origin, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).
+	err := s.reader().QueryRow(`SELECT agent, chain, origin, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).
 		Scan(&row.agent, &chain, &row.origin, &row.trace)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && row.agent != agent {
 		return taskRow{}, deny(floor(ops.TaskEnded, "", op), "floor.task")

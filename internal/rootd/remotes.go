@@ -79,7 +79,7 @@ func (s *server) remote(id, owner string) (remoteRow, bool) {
 	if !reRemoteID.MatchString(id) {
 		return r, false
 	}
-	err := s.db.QueryRow(`SELECT id, project, owner, remote_url, gh_node_id, visibility FROM remotes WHERE id=? AND owner=?`, id, owner).
+	err := s.reader().QueryRow(`SELECT id, project, owner, remote_url, gh_node_id, visibility FROM remotes WHERE id=? AND owner=?`, id, owner).
 		Scan(&r.ID, &r.Project, &r.Owner, &r.URL, &r.NodeID, &r.Visibility)
 	return r, err == nil
 }

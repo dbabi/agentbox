@@ -28,6 +28,21 @@ CREATE TABLE IF NOT EXISTS ops(op_id TEXT PRIMARY KEY, producer TEXT NOT NULL, n
 CREATE TRIGGER IF NOT EXISTS taint_never_deleted BEFORE DELETE ON taint BEGIN SELECT RAISE(ABORT, 'taint rows are never deleted'); END;
 `
 
+// openTaintReader opens a pool that only reads taint.db, beside openTaintDB's one writer: in WAL mode its reads don't
+// wait for a record's commit, so taintGet answers while another record is on its way to the disk (#26).
+func openTaintReader(path string) (*sql.DB, error) {
+	q := url.Values{}
+	for _, p := range []string{"busy_timeout(5000)", "query_only(1)"} {
+		q.Add("_pragma", p)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	return db, nil
+}
+
 // openTaintDB opens taint.db, and makes it on a box with no chain yet. Beside a chain it must exist and hold its
 // tables: a new one would clear every taint the chain records, so auditd does not start (fail closed).
 func openTaintDB(path string, chain bool) (*sql.DB, error) {
