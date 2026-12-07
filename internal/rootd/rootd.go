@@ -327,7 +327,8 @@ func Run(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	s := &server{cfg: cfg, db: db, rdb: rdb, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
+	s := &server{cfg: cfg, db: db, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
+		rdb:      rdb,
 		audit:    func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
 		denyHour: da, denyTask: dt,
 		store: accounts.EnsureStore, nested: nestedIn,
