@@ -869,6 +869,22 @@ func (s *server) refill(r request) reply {
 	return reply{"ok": true, "refill": res}
 }
 
+// export is audit.export on rootd-admin.sock (#133): {ok:true}, then audit.Export's tar of the segments, ascending,
+// then the close. An error before the tar is the reply; one after leaves the tar without its end, which its reader
+// refuses.
+func (s *server) export(c net.Conn) {
+	if _, err := audit.Segments(s.cfg.AuditDir); err != nil {
+		c.Write(encode(reply{"ok": false, "error": err.Error()}))
+		return
+	}
+	if _, err := c.Write(encode(reply{"ok": true})); err != nil {
+		return
+	}
+	if err := audit.Export(c, s.cfg.AuditDir); err != nil {
+		log.Printf("audit.export: %v; the tar stops there, with no end, which its reader refuses", err)
+	}
+}
+
 // line answers one request line from socket name with one reply line.
 func (s *server) line(name string, b []byte) []byte { return s.lineFrom(name, peer{}, b) }
 

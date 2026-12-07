@@ -34,9 +34,10 @@ const (
 var laptopArgv = []string{"approve", "--box", "box", "--ssh-config", "test.conf", "--key", "approver", pendingID}
 
 // rig is the laptop CLI against a fake box. PATH holds only bin: ssh, a stand-in that logs its argv to box/log,
-// answers from box/get, box/approve and box/confirm, writes box/stderr to its standard error, exits with box/rc and
-// keeps pending approve's standard input in box/sig; ssh-keygen, which logs its argv and runs the real one; and git,
-// less, more and vi, which log their names and fail. HOME and the working dir are dir, which holds the approver key.
+// answers from box/get, box/approve, box/confirm and box/export, writes box/stderr to its standard error, exits with
+// box/rc and keeps pending approve's standard input in box/sig; ssh-keygen, which logs its argv and runs the real one;
+// and git, less, more and vi, which log their names and fail. HOME and the working dir are dir, which holds the
+// approver key.
 type rig struct {
 	t        *testing.T
 	dir, box string
@@ -79,6 +80,7 @@ case "$*" in
 *" pending get --json --id "*) [ ! -f "$F/get" ] || /bin/cat "$F/get" ;;
 *" pending approve --id "*) /bin/cat > "$F/sig"; [ ! -f "$F/approve" ] || /bin/cat "$F/approve" ;;
 *" passkey confirm --json --reg-id "*) [ ! -f "$F/confirm" ] || /bin/cat "$F/confirm" ;;
+*" audit export") [ ! -f "$F/export" ] || /bin/cat "$F/export" ;;
 esac
 exit "$rc"`,
 		"ssh-keygen": `printf 'ssh-keygen %s\n' "$*" >> ` + r.box + `/log

@@ -203,7 +203,8 @@ func (b *box) chain() string {
 
 // #342: audit.head names the newest complete record on disk, its segment and its line's SHA-256, for P's auditHead:
 // after records, after a seal, after a restart onto the empty segment a seal made, in disk-full mode, and never
-// while an fdatasync failure is pending. It writes nothing, and it is rootd's only.
+// while an fdatasync failure is pending. It writes nothing, and it is rootd's only. #133 pins it after a failed
+// fdatasync whose bytes did and did not reach the disk, and after a restart in the same boot and in a new one.
 func TestAuditHead(t *testing.T) {
 	b := newBox(t)
 	b.head(t, 1) // the open record alone
@@ -234,6 +235,28 @@ func TestAuditHead(t *testing.T) {
 	}
 	b.ok("proxy", `{"type":"TAINT","subject":"task:T2","source":"s"}`)
 	b.head(t, b.newest())
+	// #133: the same with the bytes on the disk: the reread keeps the record, which the head names after the next one
+	syncFault(t, "task:G", syscall.EIO, false)
+	b.nack("proxy", `{"type":"TAINT","subject":"task:G","source":"s"}`, CodeUnavailable)
+	b.nack(rootdProducer, `{"type":"audit.head"}`, CodeUnavailable)
+	b.ok("proxy", `{"type":"TAINT","subject":"task:T4","source":"s"}`)
+	if !strings.Contains(b.chain(), `"subject":"task:G"`) {
+		t.Fatal("the record whose fdatasync failed is not in the chain")
+	}
+	b.head(t, b.newest())
+	// #133: a restart in the same boot goes on in the open segment; one in a new boot closes it first, so the head is
+	// that close until the seal is done, then the next segment's open
+	b.start()
+	b.head(t, b.newest())
+	n = b.newest()
+	b.bootID = "boot-2"
+	b.up()
+	b.head(t, n)
+	if !strings.Contains(lastRec(t, b.dir, n), `"type":"close"`) {
+		t.Fatalf("a start in a new boot: the last record of %s is not its close", SegName(n))
+	}
+	b.settle()
+	b.head(t, n+1)
 	// disk-full mode: refused records, but the head still answers (its alert record is the newest)
 	b.avail = 1000
 	b.nack("proxy", `{"type":"TAINT","subject":"task:T3","source":"s"}`, CodeDiskFull)

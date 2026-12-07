@@ -1,10 +1,13 @@
 package audit
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -146,6 +149,54 @@ func FuzzReadLine(f *testing.F) {
 		}
 		if len(line) > max || bytes.IndexByte(line, '\n') >= 0 || !bytes.HasPrefix(b, append(line, '\n')) {
 			t.Fatalf("readLine(%q, %d) = %q", b, max, line)
+		}
+	})
+}
+
+// #133 FuzzExport: ReadExport on any stream. What it takes is segment files only, named by SegName, in strictly
+// ascending order, each at most MaxSegment bytes. Export of those files gives a stream it takes again with the same
+// segments, and the stream it took, one byte short, is cut short.
+func FuzzExport(f *testing.F) {
+	_, out := exportBox(f)
+	f.Add(out)
+	f.Add(out[:len(out)-1])
+	f.Add(append(slices.Clone(out), 0))
+	f.Add(tarOf(f, reg(SegName(1), "{}\n"), reg(SegName(1), "{}\n")))
+	f.Add(tarOf(f, reg(SegName(2), "{}\n"), reg(SegName(1), "{}\n")))
+	f.Add(tarOf(f, tarEntry{tar.Header{Typeflag: tar.TypeSymlink, Name: SegName(1), Linkname: "../x"}, ""}))
+	f.Add(tarOf(f, reg("../"+SegName(1), "x")))
+	f.Add(tarOf(f, tarEntry{tar.Header{Typeflag: tar.TypeReg, Name: SegName(1), Format: tar.FormatPAX, PAXRecords: map[string]string{"comment": "x"}}, "x"}))
+	type seg struct {
+		n    uint64
+		data []byte
+	}
+	read := func(b []byte) ([]seg, error) {
+		var got []seg
+		return got, ReadExport(bytes.NewReader(b), func(n uint64, data []byte) error { got = append(got, seg{n, data}); return nil })
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		got, err := read(b)
+		if err != nil {
+			return
+		}
+		dir := t.TempDir()
+		for i, s := range got {
+			if i > 0 && s.n <= got[i-1].n || len(s.data) > MaxSegment {
+				t.Fatalf("took segment %d of %d bytes after %+v", s.n, len(s.data), got[:i])
+			}
+			if err := os.WriteFile(filepath.Join(dir, SegName(s.n)), s.data, 0o640); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var again bytes.Buffer
+		if err := Export(&again, dir); err != nil {
+			t.Fatal(err)
+		}
+		if back, err := read(again.Bytes()); err != nil || !reflect.DeepEqual(back, got) {
+			t.Fatalf("Export of what it took: %v, %d segments, want %d", err, len(back), len(got))
+		}
+		if _, err := read(b[:len(b)-1]); err == nil || !strings.Contains(err.Error(), "cut short") {
+			t.Fatalf("one byte short: %v", err)
 		}
 	})
 }

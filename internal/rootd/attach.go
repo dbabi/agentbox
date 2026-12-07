@@ -31,13 +31,13 @@ var lookupAgent = func(name string) (int, int, error) {
 	return uid, gid, nil
 }
 
-// attachRequest reports whether line is an agent.attach on the admin socket: that connection turns into the session's
-// byte stream once rootd answers it.
-func attachRequest(line []byte) (request, bool) {
+// streamRequest reports whether line is an admin socket request whose connection turns into a byte stream once rootd
+// answers it: agent.attach, the session's, and audit.export, the tar of the audit segments (#133).
+func streamRequest(line []byte) (request, bool) {
 	var r request
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
-	return r, dec.Decode(&r) == nil && r.Op == "agent.attach"
+	return r, dec.Decode(&r) == nil && (r.Op == "agent.attach" || r.Op == "audit.export")
 }
 
 // alert queues a high-priority ntfy message (Config.Alert); a failure only logs (the block already stands).

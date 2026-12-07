@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -155,39 +156,36 @@ func cmdAuditd(args []string) error {
 
 func cmdAudit(args []string) error {
 	if len(args) == 0 {
-		return errors.New("audit: expected verify, denial, who or send")
+		return errors.New("audit: expected verify, export, denial, who or send")
 	}
 	fs := flag.NewFlagSet("audit "+args[0], flag.ContinueOnError)
 	switch args[0] {
 	case "verify":
-		dir := fs.String("dir", auditDir, "audit directory")
+		dir := fs.String("dir", auditDir, "the audit directory, or a copy of one; with --heads, the box's log comes over ssh unless --dir is given")
+		heads := fs.String("heads", "", "a heads file, such as ~/.agentbox/heads: also check that the chain holds each head saved for the box")
+		box := fs.String("box", os.Getenv("AGENTBOX_BOX"), "with --heads: the box, as agentbox approve named it (default $AGENTBOX_BOX)")
+		cfg := fs.String("ssh-config", "", "with --heads and no --dir: an ssh config file, for ssh -F")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
-		rep, err := audit.VerifyDir(*dir)
-		records := 0
-		for i, r := range rep {
-			records += r.Records
-			fmt.Printf("%s: %d records", audit.SegName(r.Seg), r.Records)
-			if r.Closed {
-				fmt.Print(", closed")
-			}
-			for _, t := range r.Torn {
-				fmt.Printf(", torn bytes %d-%d skipped", t.Offset, t.Offset+t.Len)
-			}
-			if r.ClockSteps > 0 {
-				fmt.Printf(", %d clock_step", r.ClockSteps)
-			}
-			if r.Undeclared > 0 && i == len(rep)-1 {
-				fmt.Printf(", %d trailing bytes not yet marked torn (auditd marks them at its next start)", r.Undeclared)
-			}
-			fmt.Println()
+		set := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		switch {
+		case *heads == "" && (set["box"] || set["ssh-config"]):
+			return usageError("audit verify: --box and --ssh-config go with --heads")
+		case *heads != "" && !reDest.MatchString(*box):
+			return usageError("audit verify: --heads needs the box: --box or AGENTBOX_BOX, as agentbox approve named it")
+		case set["dir"] && set["ssh-config"]:
+			return usageError("audit verify: --ssh-config is for the fetch over ssh, and --dir reads a copy here: give one of them")
+		case *heads != "":
+			return verifyHeads(laptop{box: *box, config: *cfg, errw: os.Stderr}, *heads, *dir, set["dir"])
 		}
-		if err != nil {
-			return fmt.Errorf("audit verify: FAILED: %w", err)
+		return verifyReport(audit.VerifyDir(*dir))
+	case "export":
+		if err := parse(fs, args[1:]); err != nil {
+			return err
 		}
-		fmt.Printf("audit verify: OK: %d segments, %d records\n", len(rep), records)
-		return nil
+		return auditExport(os.Stdout)
 	case "denial":
 		dir := fs.String("dir", auditDir, "audit directory")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -221,6 +219,58 @@ func cmdAudit(args []string) error {
 	return fmt.Errorf("audit: unknown subcommand %q", args[0])
 }
 
+// verifyReport prints audit verify's line for each segment in rep, then the chain's result, err.
+func verifyReport(rep []audit.SegReport, err error) error {
+	records := 0
+	for i, r := range rep {
+		records += r.Records
+		fmt.Printf("%s: %d records", audit.SegName(r.Seg), r.Records)
+		if r.Closed {
+			fmt.Print(", closed")
+		}
+		for _, t := range r.Torn {
+			fmt.Printf(", torn bytes %d-%d skipped", t.Offset, t.Offset+t.Len)
+		}
+		if r.ClockSteps > 0 {
+			fmt.Printf(", %d clock_step", r.ClockSteps)
+		}
+		if r.Undeclared > 0 && i == len(rep)-1 {
+			fmt.Printf(", %d trailing bytes not yet marked torn (auditd marks them at its next start)", r.Undeclared)
+		}
+		fmt.Println()
+	}
+	if err != nil {
+		return fmt.Errorf("audit verify: FAILED: %w", err)
+	}
+	fmt.Printf("audit verify: OK: %d segments, %d records\n", len(rep), records)
+	return nil
+}
+
+// auditExport is `agentbox audit export` (#133): rootd-admin.sock's audit.export, a tar of the segments, to out. It
+// reads the tar as the laptop does while it copies it, so a stream cut short exits 1.
+func auditExport(out io.Writer) error {
+	c, err := net.Dial("unix", AdminSocket)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if _, err := c.Write(encodeLine(map[string]any{"op": "audit.export"})); err != nil {
+		return err
+	}
+	br := bufio.NewReader(c)
+	line, err := br.ReadBytes('\n')
+	var rep struct {
+		OK bool `json:"ok"`
+	}
+	if err != nil || json.Unmarshal(line, &rep) != nil || !rep.OK {
+		return fmt.Errorf("audit export: refused: %s", bytes.TrimSpace(line))
+	}
+	if err := audit.ReadExport(io.TeeReader(br, out), nil); err != nil {
+		return fmt.Errorf("audit export: %w", err)
+	}
+	return nil
+}
+
 // auditDenial is `agentbox audit denial <id>` (§9 Access): one line for each DENY record with denial id id, and, in
 // chain order with them, one for each DENY_FLOOD of their task and enforcer, which counts the refusals past the task's
 // cap. It reads the chain as audit verify does, so bytes a torn record declares and lines off the chain are never
@@ -233,7 +283,7 @@ func auditDenial(out io.Writer, dir, id string) error {
 	}
 	var recs []rec // the hits, and every task's DENY_FLOOD: which are the hits' is known only at the end
 	hits := map[group]bool{}
-	_, err := audit.WalkDir(dir, func(r audit.Record) {
+	_, err := audit.WalkDir(dir, func(_ uint64, r audit.Record, _ string) {
 		var d ops.DenyRecord
 		if r.Type != "DENY" && r.Type != "DENY_FLOOD" || json.Unmarshal(r.Body, &d) != nil {
 			return

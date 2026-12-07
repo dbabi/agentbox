@@ -1364,8 +1364,15 @@ func TestSegmentsPastSixDigits(t *testing.T) {
 	if r := b.ok("proxy", rec); r.Seq != seq+1 {
 		t.Fatalf("after the restart: seq %d, want %d", r.Seq, seq+1)
 	}
-	if rep := b.verify(); rep[len(rep)-1].Seg != 1000000 || rep[len(rep)-1].Closed {
-		t.Fatalf("want the chain to end in an open %s: %+v", SegName(1000000), rep)
+	// verify reads a chain from seg-000001 only (#133): the newest follows the close before it, as auditd's start reads it
+	data, _ := os.ReadFile(filepath.Join(b.dir, SegName(1000000)))
+	prev, _ := os.ReadFile(filepath.Join(b.dir, SegName(999999)))
+	sc, err := ScanSegment(data, "", 0, false)
+	if err == nil {
+		_, err = follows(prev, data, sc)
+	}
+	if b.newest() != 1000000 || err != nil || sc.Closed {
+		t.Fatalf("want the chain to end in an open %s after %s: %v, %+v", SegName(1000000), SegName(999999), err, sc)
 	}
 }
 

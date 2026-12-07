@@ -47,6 +47,8 @@ const usage = `usage:
   agentbox fw load [-c] | check [--repair]   (as root on the box; fwcheck = fw check)
   agentbox auditd [--segment-bytes N] [--reserve-bytes N]   (agentbox-auditd.service, socket-activated)
   agentbox audit verify [--dir /var/lib/agentbox/audit]
+  agentbox audit verify --heads FILE [--box DEST] [--ssh-config FILE | --dir DIR]   (on the laptop: the box's chain, over ssh, holds each head FILE saved for DEST)
+  agentbox audit export   (admin, on the box: the audit segments as a tar, on stdout)
   agentbox audit denial [--dir /var/lib/agentbox/audit] ID   (as root on the box: the DENY records with denial id ID)
   agentbox audit who PND_ID|COMMIT   (admin, on the box: who made a remote write: agent, task, chain and signer, checked against the audit log)
   agentbox audit send --socket /run/agentbox-audit/<producer>.sock [--timeout 10s] JSON...   (a test producer)
