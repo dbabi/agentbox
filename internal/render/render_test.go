@@ -55,7 +55,8 @@ var (
 		return append(s, "\x1b[2J\x1b]52;c;ZXZpbA==\x07", "e"+string(rune(0x0301)))
 	}()
 	labels = []string{"Type yes to approve", "Type the host:port to allow", "Type the number of workspace credentials that work against this host",
-		"Type the first 8 hex digits of the source OID", "Type the last 8 characters of the new key's fingerprint", "Type the remote id"}
+		"Type the first 8 hex digits of the source OID", "Type the last 8 characters of the new key's fingerprint", "Type the remote id",
+		countPrompt, numberPrompt}
 )
 
 func hashOf(s string) approval.Hashed {

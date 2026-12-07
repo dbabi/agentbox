@@ -20,7 +20,7 @@ const (
 )
 
 // Pager is the built-in pager (§5.4 step 5): it writes d to w, the header, the fields, the untrusted text and the
-// footer, one line per row. A line wider than cols columns wraps onto rows that start with cont; each rune outside
+// footer, then each of a batch's pages the same way, one line per row. A line wider than cols columns wraps onto rows that start with cont; each rune outside
 // ASCII counts as 2 columns, the most a terminal draws one with. Only when in and w are both terminals does it stop
 // after each rows-1 rows: Enter shows the next page, and q skips the rest of the untrusted text, never the footer.
 // Each line goes through escape.String first, so even a Doc built by hand sends the terminal no control.
@@ -67,10 +67,12 @@ func pager(w io.Writer, in io.Reader, d Doc, rows, cols int, pause bool) error {
 			}
 		}
 	}
-	add(d.Header, false)
-	add(d.Fields, false)
-	add(d.Text, true)
-	add(d.Footer, false)
+	for _, p := range append([]Doc{d}, d.Pages...) {
+		add(p.Header, false)
+		add(p.Fields, false)
+		add(p.Text, true)
+		add(p.Footer, false)
+	}
 	n, skip, noted := 0, false, false
 	for _, r := range all {
 		if pause && n == rows-1 {

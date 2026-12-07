@@ -126,7 +126,7 @@ func laptopPasskeyConfirm(args []string) error {
 		return refusal{"bad_reply", "the box's passkey confirm names no pending id"}
 	}
 	return l.approve(r.Pending, func(p *approval.P, h string) error {
-		if p.Name != "passkey.confirm" || p.Args["regId"] != reg || p.Bound["regId"] != reg || h != r.H {
+		if p == nil || p.Name != "passkey.confirm" || p.Args["regId"] != reg || p.Bound["regId"] != reg || h != r.H {
 			return refusal{"approval_stale", "the pending op is not the confirmation of " + reg + " that the box made"}
 		}
 		return nil
@@ -164,15 +164,17 @@ func laptopArgs(name, kind string, args []string) (laptop, string, error) {
 }
 
 // approve approves pending row id (§5.4 CLI): it fetches the row, checks it, shows P and asks its prompts, signs H,
-// appends the heads line and sends the signature. mine, for passkey confirm, checks that P is the one asked for.
+// appends the heads line and sends the signature; for an ask.batch, its BatchP and each member, one page each, and
+// H under agentbox-approve-batch-v1 (#358). mine, for passkey confirm, checks that P (nil for a batch) is the one asked
+// for.
 func (l laptop) approve(id string, mine func(p *approval.P, h string) error) error {
 	out, err := l.call(nil, "pending", "get", "--json", "--id", id)
 	if err != nil {
 		return err
 	}
-	p, doc, rep, err := checkReply(out, id)
+	c, err := checkReply(out, id)
 	if err == nil && mine != nil {
-		err = mine(p, rep.H)
+		err = mine(c.p, c.rep.H)
 	}
 	if err != nil {
 		return err
@@ -181,21 +183,21 @@ func (l laptop) approve(id string, mine func(p *approval.P, h string) error) err
 	if f, ok := l.out.(*os.File); ok {
 		rows, cols, _ = render.TermSize(f)
 	}
-	if err := render.Pager(l.out, l.in, doc, rows, cols); err != nil {
+	if err := render.Pager(l.out, l.in, c.doc, rows, cols); err != nil {
 		return err
 	}
-	if err := typed(l.out, l.in, doc.Prompts); err != nil {
+	if err := typed(l.out, l.in, c.doc.Prompts); err != nil {
 		return err
 	}
-	msg, err := approval.Message(rep.H)
+	msg, err := approval.Message(c.rep.H)
 	if err != nil {
 		return err
 	}
-	sig, err := l.sign(msg, approval.Namespace)
+	sig, err := l.sign(msg, c.ns)
 	if err != nil {
 		return err
 	}
-	if err := saveHead(l.box, id, rep.H, p.AuditHead, time.Now()); err != nil {
+	if err := saveHead(l.box, id, c.rep.H, c.head, time.Now()); err != nil {
 		return fmt.Errorf("heads file: %v: nothing was sent", err)
 	}
 	out, err = l.call(sig, "pending", "approve", "--id", id)
@@ -235,69 +237,148 @@ type getReply struct {
 	Error          string            `json:"error"`
 }
 
+// checked is a pending.get reply that passed checkReply: its P, or an ask.batch's BatchP; the SSHSIG namespace its H
+// is signed under; the audit head its heads line names; the Doc the human reads; and the reply.
+type checked struct {
+	p    *approval.P
+	bp   *approval.BatchP
+	ns   string
+	head approval.Head
+	doc  render.Doc
+	rep  getReply
+}
+
 // checkReply is every check before anything is shown (§5.4 CLI rendering step 1): out is one JSON line of a
 // pending.get reply for pending row id, in state pending, from a box with the CLI's own op registry; p hashes to h and
-// is P's RFC 8785 JSON; plaintext holds exactly the text of each of P's hash-class values, the one it names; and the
-// op renders. It returns P, its Doc and the reply.
-func checkReply(out []byte, id string) (*approval.P, render.Doc, getReply, error) {
+// is P's RFC 8785 JSON, or for an ask.batch the BatchP's, with each member as its reply lists it (replyOf); plaintext
+// holds exactly the text of each of P's hash-class values, the one it names, a member's its own and a batch's none;
+// and the op renders, a batch as its pages (render.Batch).
+func checkReply(out []byte, id string) (checked, error) {
 	var rep getReply
 	if err := decodeLine(out, &rep, true); err != nil {
-		return nil, render.Doc{}, rep, err
+		return checked{rep: rep}, err
 	}
 	if !rep.OK {
-		return nil, render.Doc{}, rep, boxRefusal(rep.Reason, rep.Error)
+		return checked{rep: rep}, boxRefusal(rep.Reason, rep.Error)
 	}
 	if rep.ID != id || rep.State != "pending" {
 		st, _ := escape.String(rep.State)
-		return nil, render.Doc{}, rep, refusal{"approval_stale", "the box's reply is not for " + id + " while it is pending: its state is " + st}
+		return checked{rep: rep}, refusal{"approval_stale", "the box's reply is not for " + id + " while it is pending: its state is " + st}
 	}
 	if rep.RegistryDigest != ops.Digest() {
-		return nil, render.Doc{}, rep, refusal{"registry_mismatch", "the box runs another op registry than this CLI: install the CLI of the box's release"}
+		return checked{rep: rep}, refusal{"registry_mismatch", "the box runs another op registry than this CLI: install the CLI of the box's release"}
 	}
-	p, err := replyP(rep)
+	p, bp, ms, err := replyOf(rep)
 	if err != nil {
-		return nil, render.Doc{}, rep, err
+		return checked{rep: rep}, err
 	}
+	if bp == nil {
+		if err := texts(p, rep.Plaintext); err != nil {
+			return checked{rep: rep}, err
+		}
+		o, _ := ops.Lookup(p.Name) // ParseP took the name
+		doc, err := render.Single(o, p, rep.Plaintext, rep.Related)
+		if err != nil {
+			return checked{rep: rep}, refusal{"render_refused", err.Error()} // the error names a field, never a value
+		}
+		return checked{p: p, ns: approval.Namespace, head: p.AuditHead, doc: doc, rep: rep}, nil
+	}
+	if len(rep.Plaintext) > 0 {
+		return checked{rep: rep}, refusal{"hash_mismatch", "the reply carries a text the batch's P doesn't hash"}
+	}
+	for _, m := range ms {
+		if err := texts(m.P, m.Plaintext); err != nil {
+			return checked{rep: rep}, err
+		}
+	}
+	doc, err := render.Batch(bp, ms)
+	if err != nil {
+		return checked{rep: rep}, refusal{"render_refused", err.Error()}
+	}
+	return checked{bp: bp, ns: approval.BatchNamespace, head: bp.AuditHead, doc: doc, rep: rep}, nil
+}
+
+// texts checks plaintext against p: exactly the text of each of P's hash-class values, the one its {sha256, len}
+// names.
+func texts(p *approval.P, plaintext map[string]string) error {
 	for _, m := range []map[string]any{p.Args, p.Bound} {
 		for k, v := range m {
 			h, ok := v.(approval.Hashed)
-			t, has := rep.Plaintext[k]
+			t, has := plaintext[k]
 			if ok && (!has || approval.HashHex([]byte(t)) != h.SHA256 || int64(len(t)) != h.Len) {
-				return nil, render.Doc{}, rep, refusal{"hash_mismatch", "a text is not the one P hashes"}
+				return refusal{"hash_mismatch", "a text is not the one P hashes"}
 			}
 		}
 	}
-	for k := range rep.Plaintext {
+	for k := range plaintext {
 		_, a := p.Args[k].(approval.Hashed)
 		_, b := p.Bound[k].(approval.Hashed)
 		if !a && !b {
-			return nil, render.Doc{}, rep, refusal{"hash_mismatch", "the reply carries a text P doesn't hash"}
+			return refusal{"hash_mismatch", "the reply carries a text P doesn't hash"}
 		}
 	}
-	o, _ := ops.Lookup(p.Name) // ParseP took the name
-	doc, err := render.Single(o, p, rep.Plaintext, rep.Related)
-	if err != nil {
-		return nil, render.Doc{}, rep, refusal{"render_refused", err.Error()} // the error names a field, never a value
-	}
-	return p, doc, rep, nil
+	return nil
 }
 
-// replyP is the reply's P once p hashes to h and is P's canonical JSON. An ask.batch renders only as a batch (#358).
-func replyP(rep getReply) (*approval.P, error) {
+// memberReply is one member of a batch's pending.get reply (#347).
+type memberReply struct {
+	Idx       int64             `json:"idx"`
+	ID        string            `json:"id"`
+	H         string            `json:"h"`
+	P         string            `json:"p"`
+	Plaintext map[string]string `json:"plaintext"`
+	Related   bool              `json:"related"`
+}
+
+// replyOf is the reply's P once p hashes to h and is P's canonical JSON; or, for an ask.batch, its BatchP, the same
+// way, and its members, which the reply must list: each at its idx with a pending id, at the h the BatchP lists there,
+// with a p that hashes to it and is its P's canonical JSON.
+func replyOf(rep getReply) (*approval.P, *approval.BatchP, []render.BatchMember, error) {
 	if !approval.ValidH(rep.H) || approval.HashHex([]byte(rep.P)) != rep.H {
-		return nil, refusal{"hash_mismatch", "the reply's p does not hash to its h"}
+		return nil, nil, nil, refusal{"hash_mismatch", "the reply's p does not hash to its h"}
 	}
-	if rep.Members != nil {
-		return nil, refusal{"render_refused", "an ask.batch: this CLI shows no batch yet"}
+	bp, err := approval.ParseBatchP([]byte(rep.P))
+	if err != nil && rep.Members == nil {
+		p, err := canonicalP(rep.P)
+		return p, nil, nil, err
 	}
-	if _, err := approval.ParseBatchP([]byte(rep.P)); err == nil {
-		return nil, refusal{"render_refused", "an ask.batch: this CLI shows no batch yet"}
+	if err != nil || rep.Members == nil {
+		return nil, nil, nil, refusal{"bad_reply", "the box's reply lists members with no batch, or a batch with no members"}
 	}
-	p, err := approval.ParseP([]byte(rep.P))
+	if c, err := bp.Canonical(); err != nil || string(c) != rep.P {
+		return nil, nil, nil, refusal{"not_canonical", "the reply's p is not its BatchP's RFC 8785 JSON"}
+	}
+	var mr []memberReply
+	if jsonv2.Unmarshal(rep.Members, &mr, jsonv2.RejectUnknownMembers(true)) != nil {
+		return nil, nil, nil, refusal{"bad_reply", "the box's reply lists its members in a shape this CLI doesn't read"}
+	}
+	if len(mr) != len(bp.Members) {
+		return nil, nil, nil, refusal{"hash_mismatch", "the reply's members are not the ones the batch lists"}
+	}
+	ms := make([]render.BatchMember, len(mr))
+	for k, m := range mr {
+		switch {
+		case m.Idx != int64(k) || !ids.Is(ids.Pending, m.ID):
+			return nil, nil, nil, refusal{"bad_reply", "the reply's members are not in order, each with a pending id"}
+		case m.H != bp.Members[k].H || approval.HashHex([]byte(m.P)) != m.H:
+			return nil, nil, nil, refusal{"hash_mismatch", "a member's p does not hash to the h the batch lists"}
+		}
+		p, err := canonicalP(m.P)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		ms[k] = render.BatchMember{P: p, Plaintext: m.Plaintext, Related: m.Related}
+	}
+	return nil, bp, ms, nil
+}
+
+// canonicalP is the P whose canonical JSON s is.
+func canonicalP(s string) (*approval.P, error) {
+	p, err := approval.ParseP([]byte(s))
 	if err != nil {
 		return nil, refusal{"not_canonical", "the reply's p is no P: " + err.Error()} // ParseP's error names a pointer, never a value
 	}
-	if c, err := p.Canonical(); err != nil || string(c) != rep.P {
+	if c, err := p.Canonical(); err != nil || string(c) != s {
 		return nil, refusal{"not_canonical", "the reply's p is not P's RFC 8785 JSON"}
 	}
 	return p, nil
@@ -425,7 +506,7 @@ type headLine struct {
 
 // saveHead appends the heads line of one signature, {box, id, h, segment, seq, hash, signedAt}, to ~/.agentbox/heads
 // (0600, in a 0700 dir) with one O_APPEND write, then fsyncs it (§5.4, #133). The caller sends the signature only once
-// it returns nil. head is P's auditHead; #358 saves a batch signature's line through it too.
+// it returns nil. head is P's auditHead, or for a batch signature the BatchP's (#358).
 func saveHead(box, id, h string, head approval.Head, at time.Time) error {
 	line, err := json.Marshal(headLine{box, id, h, head.Segment, head.Seq, head.Hash, at.UnixMilli()})
 	if err != nil {

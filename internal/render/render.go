@@ -2,7 +2,7 @@
 // the op's registry template as one labeled line per field, the fixed DELIVERS TO, DEPUTY HOST and ACTIONS lines, the
 // agent's text through internal/escape, a footer and the values the human types. These are the only words an
 // approval shows, so each op's own code binds values and never adds a line. The laptop and box CLIs print a Doc with
-// Pager, and approvald's page ports Single. Neither this package nor internal/escape runs a program or reads the
+// Pager, an ask.batch's from Batch, and approvald's page ports Single. Neither this package nor internal/escape runs a program or reads the
 // environment: agent data never reaches git, less or any other pager.
 package render
 
@@ -25,11 +25,12 @@ import (
 
 // Doc is one approval as a human reads it, in this order. No line holds LF or a rune escape.Passes refuses.
 type Doc struct {
-	Header  []string `json:"header"`  // the op and its expiry, who asked, the tripwire and the related line
-	Fields  []string `json:"fields"`  // the template's labeled lines in order, each fixed line before its field
-	Text    []string `json:"text"`    // untrusted text, a text field's line too: the only rows Pager lets the human skip
-	Footer  []string `json:"footer"`  // the rule line, then the critical fields' lines again, byte for byte
-	Prompts []Prompt `json:"prompts"` // what the human types before the key signs
+	Header  []string `json:"header"`          // the op and its expiry, who asked, the tripwire and the related line
+	Fields  []string `json:"fields"`          // the template's labeled lines in order, each fixed line before its field
+	Text    []string `json:"text"`            // untrusted text, a text field's line too: the only rows Pager lets the human skip
+	Footer  []string `json:"footer"`          // the rule line, then the critical fields' lines again, byte for byte
+	Pages   []Doc    `json:"pages,omitempty"` // a batch's members, one page each (Batch)
+	Prompts []Prompt `json:"prompts"`         // what the human types before the key signs
 }
 
 // Prompt is one value the human types before the key signs (§5.4 step 4). Label is fixed text. Want is the value P
