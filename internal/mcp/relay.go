@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"agentbox/internal/gate"
 	"agentbox/internal/ops"
 	"agentbox/internal/taskrun"
 )
@@ -89,13 +90,14 @@ func refused(method string, id json.RawMessage) Reply {
 // result, or task.result's stop reason. task.fetch carries the prompt, so the check relays no task.fetch result.
 var taskCalls = map[string][]string{"task.probed": {""}, "task.taint_self": {""}, "task.result": {"completed", "failed"}}
 
-// Check is the in-task check of line, the gate's reply to the request with method, params and id (§5.6 Integrity):
-// one JSON-RPC response to that id. A denial (-32010, its message its code) passes ops.CheckDenial for the request,
-// with the id null only for one a cap gave before the gate read the request; an ask.quote or ask.status result passes
-// ops.CheckAskReply, which also refuses a row view for another id; another op's result passes ops.CheckResult; and
-// taskrun's own calls give an empty result or task.result's stop reason. Any other reply, a non-denial error included,
-// is refused: the caller shows the BROKER_UNAVAILABLE{gate} it returns and writes its malformed witness line.
-func Check(method string, params, id json.RawMessage, line []byte) Reply {
+// Check is the in-task check of line, the gate's reply to the request with method, params and id, whose line the client
+// wrote as sent says (§5.6 Integrity): one JSON-RPC response to that id. A denial (-32010, its message its code) passes
+// ops.CheckDenial for the request and its line, with the id null only for one a cap gave before the gate read the
+// request; an ask.quote or ask.status result passes ops.CheckAskReply, which also refuses a row view for another id;
+// another op's result passes ops.CheckResult; and taskrun's own calls give an empty result or task.result's stop
+// reason. Any other reply, a non-denial error included, is refused: the caller shows the BROKER_UNAVAILABLE{gate} it
+// returns and writes its malformed witness line.
+func Check(method string, params, id json.RawMessage, sent ops.Sent, line []byte) Reply {
 	if params == nil {
 		params = json.RawMessage("{}")
 	}
@@ -116,7 +118,7 @@ func Check(method string, params, id json.RawMessage, line []byte) Reply {
 	}
 	same := sameID(env.ID, id)
 	if e := env.Error; e != nil {
-		d, w, ok := ops.CheckDenial(method, params, e.Data)
+		d, w, ok := ops.CheckDenial(method, params, sent, e.Data)
 		if e.Code != ops.RPCDenial || !ok || d.Code != e.Message || !same && !sameID(env.ID, json.RawMessage("null")) {
 			return refused(method, id)
 		}
@@ -258,7 +260,10 @@ func (g *Gate) Call(ctx context.Context, method string, params json.RawMessage) 
 	e := json.NewEncoder(&req)
 	e.SetEscapeHTML(false) // as gate call sends args: each <, > or & as 6 bytes could pass the gate's line limit
 	e.Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-	if _, err := c.Write(req.Bytes()); err != nil {
+	// the line it sent, for the check (#355): a gate that stops reading, after a cap, may still have answered
+	n, err := c.Write(req.Bytes())
+	sent := ops.Sent{Over: req.Len()-1 > gate.RequestCap(method), Unfinished: n < req.Len()}
+	if err != nil && n == 0 { // nothing reached the gate
 		if ctx.Err() != nil {
 			return Reply{}
 		}
@@ -273,5 +278,5 @@ func (g *Gate) Call(ctx context.Context, method string, params json.RawMessage) 
 	case err != nil:
 		return unavailable()
 	}
-	return Check(method, params, json.RawMessage("1"), line)
+	return Check(method, params, json.RawMessage("1"), sent, line)
 }

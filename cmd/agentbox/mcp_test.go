@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/gate"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/taskrun"
@@ -43,6 +44,7 @@ func lineGate(t *testing.T, reply func(req string) string) (sock string, got fun
 			go func() {
 				defer c.Close()
 				sc := bufio.NewScanner(c)
+				sc.Buffer(make([]byte, 4096), 1<<20) // a line over the gate's cap
 				for sc.Scan() {
 					mu.Lock()
 					reqs = append(reqs, sc.Text())
@@ -101,6 +103,9 @@ func TestGateCallRelay(t *testing.T) {
 			Ask: &ops.AskRow{ID: id, Op: "repo.push", State: "pending", Channel: "cli", ExpiresAt: 1_800_000_000_000}}})
 	}
 	sig := ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: "repo.push", By: "floor", Pending: p, Reason: "signed"})
+	limit := int64(gate.MaxAskRequest)
+	capped := ops.Deny(ops.CapReached, "body_bytes", ops.Slots{By: "gate", Limit: &limit}) // #355: names no op
+	long := `{"jsonrpc":"2.0","id":1,"method":"repo.create","params":{"name":"` + strings.Repeat("a", gate.MaxRequest) + `"}}`
 	for _, c := range []struct {
 		name, req, reply string
 		ok               bool
@@ -121,6 +126,8 @@ func TestGateCallRelay(t *testing.T) {
 			" gh.pr.create BROKER_UNAVAILABLE forwarder malformed"},
 		{"a non-denial error", push, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"` + canary + `"}}`, false, " repo.push BROKER_UNAVAILABLE forwarder malformed"},
 		{"a broker stand-in's line", "x", `{"ok":true,"pid":42,"note":"` + canary + `"}`, false, " - BROKER_UNAVAILABLE forwarder malformed"},
+		{"a cap with no op, for a line over the cap", long, denialLine("null", capped), true, " repo.create CAP_REACHED gate"},
+		{"a cap with no op, for a short line", push, denialLine("null", capped), false, " repo.push BROKER_UNAVAILABLE forwarder malformed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			lines := recordTo(t)

@@ -94,7 +94,7 @@ func FuzzCall(f *testing.F) {
 			case "run", "ask":
 				return c["denial"] == nil, false
 			case "deny":
-				_, _, valid := ops.CheckDenial(op, args, den.JSON())
+				_, _, valid := ops.CheckDenial(op, args, ops.Sent{}, den.JSON())
 				return isDenial && valid && den.By == "cedar", true
 			}
 			return false, false

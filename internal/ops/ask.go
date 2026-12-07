@@ -354,7 +354,7 @@ func SubmitCost(op string, args, reply []byte) QuoteItem {
 	case r.Result != nil:
 		return item("run", "")
 	}
-	d, _, ok := CheckDenial(op, args, r.Error.Data)
+	d, _, ok := CheckDenial(op, args, Sent{}, r.Error.Data)
 	if !ok || r.Error.Code != RPCDenial || r.Error.Message != d.Code {
 		return bad
 	}

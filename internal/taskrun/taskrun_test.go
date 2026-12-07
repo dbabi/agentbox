@@ -306,7 +306,7 @@ func TestRecordLine(t *testing.T) {
 	}
 	rd := os.NewFile(uintptr(fd), "w")
 	defer rd.Close()
-	d, w, ok := ops.CheckDenial("repo.push", []byte(`{}`), []byte(`{"v":1}`))
+	d, w, ok := ops.CheckDenial("repo.push", []byte(`{}`), ops.Sent{}, []byte(`{"v":1}`))
 	if ok {
 		t.Fatal("a bad denial passes")
 	}

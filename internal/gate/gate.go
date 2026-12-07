@@ -510,7 +510,7 @@ func (s *Server) call(t *task, line []byte) []byte {
 	if !rr.OK {
 		// rootd's denial, relayed only if it passes the in-task check for this request (§5.6 Integrity), and sent as Deny
 		// encodes it: the bytes rootd built, with no repeated or case-folded key that another reader would read apart
-		dn, _, ok := ops.CheckDenial(o.Name, r.Params, rr.Denial)
+		dn, _, ok := ops.CheckDenial(o.Name, r.Params, ops.Sent{}, rr.Denial)
 		if !ok {
 			log.Printf("task %s %s: rootd refused without a valid denial: %s", t.id, o.Name, bytes.TrimSpace(rep))
 			return unavailable("gate.rootd_reply")

@@ -82,14 +82,17 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 	}
 	seg := func() string { b, _ := os.ReadFile(filepath.Join(dir, audit.SegName(1))); return string(b) }
 	req := request{Op: "task.op", Name: "file.write", Task: t1, Agent: "claude", Args: json.RawMessage(`{"path":"/srv/a/x","content":"top secret body"}`)}
-	// code is the denial's code, once it passes the in-task check (§5.6) for the request that got it
+	// code is the denial's code, once it passes the in-task check (§5.6) for the request that got it. Only an op an agent
+	// may call reaches rootd from the gate, and the in-task check refuses the floor's denial of any other, which names no
+	// op (#355).
 	code := func(r request, rep reply) string {
 		d, ok := rep["denial"].(ops.Denial)
 		if !ok {
 			return ""
 		}
-		if _, _, ok := ops.CheckDenial(r.Name, r.Args, d.JSON()); !ok {
-			t.Fatalf("%+v: the denial fails the in-task check: %s", r, d.JSON())
+		_, _, ok = ops.CheckDenial(r.Name, r.Args, ops.Sent{}, d.JSON())
+		if o, _ := ops.Lookup(r.Name); ok != o.AgentCallable() {
+			t.Fatalf("%+v: the in-task check passes %v: %s", r, ok, d.JSON())
 		}
 		return d.Code
 	}
