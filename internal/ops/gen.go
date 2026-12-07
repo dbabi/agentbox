@@ -114,7 +114,7 @@ func Validate(reg []Op) error {
 				}
 			}
 		}
-		for _, p := range validateTemplate(o) {
+		for _, p := range append(validateTemplate(o), validateCodeLists(o)...) {
 			bad(o, "%s", p)
 		}
 		for _, fs := range [][]Field{o.Args, o.Out} {

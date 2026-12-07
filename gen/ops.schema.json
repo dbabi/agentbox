@@ -1679,7 +1679,20 @@
       "rootd": true,
       "quotable": true,
       "casBinder": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "app.logs": {
       "class": "read",
@@ -1692,7 +1705,20 @@
       "rollback": "n/a",
       "taintsOutput": true,
       "rootd": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "app.remove": {
       "class": "live",
@@ -1709,7 +1735,20 @@
       "rootd": true,
       "quotable": true,
       "exact": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "app.restart": {
       "class": "Safe",
@@ -1726,7 +1765,20 @@
       "rootd": true,
       "quotable": true,
       "exact": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "app.rollback": {
       "class": "live",
@@ -1744,7 +1796,20 @@
       "rootd": true,
       "quotable": true,
       "exact": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "app.start": {
       "class": "Safe",
@@ -1761,7 +1826,20 @@
       "rootd": true,
       "quotable": true,
       "exact": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "app.status": {
       "class": "read",
@@ -1773,7 +1851,20 @@
       "sig": "none",
       "rollback": "n/a",
       "rootd": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "app.stop": {
       "class": "Safe",
@@ -1790,7 +1881,20 @@
       "rootd": true,
       "quotable": true,
       "exact": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "approver.add": {
       "class": "admin",
@@ -1852,7 +1956,33 @@
       ],
       "sig": "always",
       "rollback": "per member",
-      "rootd": true
+      "rootd": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "NEEDS_SIGNATURE",
+        "ASK_DENIED",
+        "ASK_EXPIRED",
+        "ASK_CAP",
+        "STALE",
+        "BUSY",
+        "ADMISSION_REJECTED",
+        "FLOOR_NEVER",
+        "REF_OUTSIDE_NAMESPACE",
+        "OID_NOT_IN_REMOTE_REPO",
+        "REMOTE_REJECTED",
+        "EFFECT_FAILED",
+        "INDETERMINATE",
+        "BATCH_ABORTED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE",
+        "EXFIL_CANARY"
+      ]
     },
     "ask.quote": {
       "class": "read",
@@ -1862,7 +1992,21 @@
       ],
       "sig": "none",
       "rollback": "n/a",
-      "rootd": true
+      "rootd": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "ask.status": {
       "class": "read",
@@ -1873,7 +2017,20 @@
       "sig": "none",
       "rollback": "n/a",
       "rootd": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "attach.rescan": {
       "class": "admin",
@@ -1894,7 +2051,13 @@
         "Host"
       ],
       "sig": "none",
-      "rollback": "n/a"
+      "rollback": "n/a",
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
+      ]
     },
     "bus.inbox.ack": {
       "class": "coordination",
@@ -1904,7 +2067,13 @@
       ],
       "sig": "none",
       "rollback": "none",
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
+      ]
     },
     "bus.inbox.read": {
       "class": "read",
@@ -1913,7 +2082,13 @@
         "Inbox"
       ],
       "sig": "none",
-      "rollback": "n/a"
+      "rollback": "n/a",
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
+      ]
     },
     "bus.lease.acquire": {
       "class": "coordination",
@@ -1923,7 +2098,13 @@
       ],
       "resourceFrom": "resource",
       "sig": "none",
-      "rollback": "none"
+      "rollback": "none",
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
+      ]
     },
     "bus.lease.heartbeat": {
       "class": "coordination",
@@ -1934,7 +2115,13 @@
       "resourceFrom": "resource",
       "sig": "none",
       "rollback": "none",
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
+      ]
     },
     "bus.lease.release": {
       "class": "coordination",
@@ -1945,7 +2132,13 @@
       "resourceFrom": "resource",
       "sig": "none",
       "rollback": "none",
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
+      ]
     },
     "bus.message.send": {
       "class": "coordination",
@@ -1958,6 +2151,12 @@
       "rollback": "none",
       "freeText": [
         "parts"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
       ]
     },
     "bus.task.cancel": {
@@ -1969,7 +2168,13 @@
       "resourceFrom": "taskId",
       "sig": "none",
       "rollback": "none",
-      "resolution": "shared"
+      "resolution": "shared",
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
+      ]
     },
     "bus.task.claim": {
       "class": "coordination",
@@ -1981,7 +2186,20 @@
       "sig": "none",
       "rollback": "none",
       "rootd": true,
-      "resolution": "shared"
+      "resolution": "shared",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "bus.task.get": {
       "class": "read",
@@ -1992,7 +2210,13 @@
       "resourceFrom": "taskId",
       "sig": "none",
       "rollback": "n/a",
-      "resolution": "shared"
+      "resolution": "shared",
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
+      ]
     },
     "bus.task.send": {
       "class": "coordination",
@@ -2006,6 +2230,19 @@
       "rootd": true,
       "freeText": [
         "message"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "bus.task.update": {
@@ -2021,7 +2258,13 @@
         "message",
         "artifacts"
       ],
-      "resolution": "shared"
+      "resolution": "shared",
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
+      ]
     },
     "cache.purge": {
       "class": "admin",
@@ -2037,7 +2280,20 @@
       ],
       "sig": "none",
       "rollback": "n/a",
-      "rootd": true
+      "rootd": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "egress.allow": {
       "class": "admin",
@@ -2090,6 +2346,27 @@
       ],
       "target": [
         "path"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "NEEDS_SIGNATURE",
+        "ASK_DENIED",
+        "ASK_EXPIRED",
+        "ASK_CAP",
+        "STALE",
+        "BUSY",
+        "ADMISSION_REJECTED",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "INDETERMINATE",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "gh.issue.comment": {
@@ -2172,6 +2449,31 @@
       "target": [
         "remote",
         "number"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "NEEDS_SIGNATURE",
+        "ASK_DENIED",
+        "ASK_EXPIRED",
+        "ASK_CAP",
+        "STALE",
+        "BUSY",
+        "ADMISSION_REJECTED",
+        "FLOOR_NEVER",
+        "REF_OUTSIDE_NAMESPACE",
+        "OID_NOT_IN_REMOTE_REPO",
+        "REMOTE_REJECTED",
+        "EFFECT_FAILED",
+        "INDETERMINATE",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE",
+        "EXFIL_CANARY"
       ]
     },
     "gh.issue.read": {
@@ -2184,7 +2486,23 @@
       "rollback": "n/a",
       "taintsOutput": true,
       "rootd": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "STALE",
+        "BUSY",
+        "FLOOR_NEVER",
+        "REMOTE_REJECTED",
+        "EFFECT_FAILED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "gh.pr.comment": {
       "class": "live",
@@ -2269,6 +2587,32 @@
       "target": [
         "remote",
         "number"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "NEEDS_SIGNATURE",
+        "ASK_DENIED",
+        "ASK_EXPIRED",
+        "ASK_CAP",
+        "STALE",
+        "BUSY",
+        "ADMISSION_REJECTED",
+        "FLOOR_NEVER",
+        "REF_OUTSIDE_NAMESPACE",
+        "OID_NOT_IN_REMOTE_REPO",
+        "REMOTE_REJECTED",
+        "EFFECT_FAILED",
+        "INDETERMINATE",
+        "BATCH_ABORTED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE",
+        "EXFIL_CANARY"
       ]
     },
     "gh.pr.create": {
@@ -2373,6 +2717,32 @@
         "remote",
         "head",
         "base"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "NEEDS_SIGNATURE",
+        "ASK_DENIED",
+        "ASK_EXPIRED",
+        "ASK_CAP",
+        "STALE",
+        "BUSY",
+        "ADMISSION_REJECTED",
+        "FLOOR_NEVER",
+        "REF_OUTSIDE_NAMESPACE",
+        "OID_NOT_IN_REMOTE_REPO",
+        "REMOTE_REJECTED",
+        "EFFECT_FAILED",
+        "INDETERMINATE",
+        "BATCH_ABORTED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE",
+        "EXFIL_CANARY"
       ]
     },
     "gh.pr.read": {
@@ -2385,7 +2755,23 @@
       "rollback": "n/a",
       "taintsOutput": true,
       "rootd": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "STALE",
+        "BUSY",
+        "FLOOR_NEVER",
+        "REMOTE_REJECTED",
+        "EFFECT_FAILED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "go.private.set": {
       "class": "admin",
@@ -2409,7 +2795,13 @@
       "workspaceBindable": true,
       "quotable": true,
       "exact": true,
-      "resolution": "owned"
+      "resolution": "owned",
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
+      ]
     },
     "memory.purge": {
       "class": "admin",
@@ -2432,6 +2824,12 @@
       "rollback": "n/a",
       "freeText": [
         "query"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
       ]
     },
     "memory.review": {
@@ -2463,6 +2861,12 @@
       "freeText": [
         "title",
         "body"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "UNKNOWN_OP",
+        "TASK_ENDED",
+        "CAP_REACHED"
       ]
     },
     "net.allow_domain": {
@@ -2526,6 +2930,28 @@
       "target": [
         "host",
         "port"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "NEEDS_SIGNATURE",
+        "ASK_DENIED",
+        "ASK_EXPIRED",
+        "ASK_CAP",
+        "STALE",
+        "BUSY",
+        "ADMISSION_REJECTED",
+        "FLOOR_NEVER",
+        "HUMAN_ONLY",
+        "EFFECT_FAILED",
+        "INDETERMINATE",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "op.resolve": {
@@ -2542,7 +2968,20 @@
       ],
       "sig": "none",
       "rollback": "n/a",
-      "rootd": true
+      "rootd": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "os.pkg.install": {
       "class": "os",
@@ -2561,7 +3000,20 @@
       "rollback": "full OS",
       "rootd": true,
       "quotable": true,
-      "casBinder": true
+      "casBinder": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "os.pkg.remove": {
       "class": "os",
@@ -2580,7 +3032,20 @@
       "rollback": "full OS",
       "rootd": true,
       "quotable": true,
-      "casBinder": true
+      "casBinder": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "os.rollback": {
       "class": "os",
@@ -2596,7 +3061,20 @@
       "rollback": "full OS",
       "rootd": true,
       "quotable": true,
-      "exact": true
+      "exact": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "os.unit.disable": {
       "class": "os",
@@ -2612,7 +3090,20 @@
       "rollback": "full OS",
       "rootd": true,
       "quotable": true,
-      "exact": true
+      "exact": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "os.unit.enable": {
       "class": "os",
@@ -2628,7 +3119,20 @@
       "rollback": "full OS",
       "rootd": true,
       "quotable": true,
-      "exact": true
+      "exact": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "os.update": {
       "class": "os",
@@ -2732,6 +3236,19 @@
       "rootd": true,
       "freeText": [
         "query"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "policy.set": {
@@ -2852,6 +3369,27 @@
       ],
       "target": [
         "name"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "NEEDS_SIGNATURE",
+        "ASK_DENIED",
+        "ASK_EXPIRED",
+        "ASK_CAP",
+        "STALE",
+        "BUSY",
+        "ADMISSION_REJECTED",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "INDETERMINATE",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "repo.merge": {
@@ -2909,6 +3447,31 @@
       ],
       "target": [
         "p"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "NEEDS_SIGNATURE",
+        "ASK_DENIED",
+        "ASK_EXPIRED",
+        "ASK_CAP",
+        "STALE",
+        "BUSY",
+        "ADMISSION_REJECTED",
+        "FLOOR_NEVER",
+        "REF_OUTSIDE_NAMESPACE",
+        "OID_NOT_IN_REMOTE_REPO",
+        "REMOTE_REJECTED",
+        "EFFECT_FAILED",
+        "INDETERMINATE",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE",
+        "EXFIL_CANARY"
       ]
     },
     "repo.push": {
@@ -2993,6 +3556,32 @@
       "target": [
         "remote",
         "ref"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "NEEDS_SIGNATURE",
+        "ASK_DENIED",
+        "ASK_EXPIRED",
+        "ASK_CAP",
+        "STALE",
+        "BUSY",
+        "ADMISSION_REJECTED",
+        "FLOOR_NEVER",
+        "REF_OUTSIDE_NAMESPACE",
+        "OID_NOT_IN_REMOTE_REPO",
+        "REMOTE_REJECTED",
+        "EFFECT_FAILED",
+        "INDETERMINATE",
+        "BATCH_ABORTED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE",
+        "EXFIL_CANARY"
       ]
     },
     "secret.set": {
@@ -3009,7 +3598,20 @@
       ],
       "sig": "none",
       "rollback": "n/a",
-      "rootd": true
+      "rootd": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "taint.clear": {
       "class": "admin",
@@ -3043,7 +3645,20 @@
       "rollback": "full OS",
       "rootd": true,
       "quotable": true,
-      "casBinder": true
+      "casBinder": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     },
     "workspace.restore": {
       "class": "live",
@@ -3141,6 +3756,19 @@
         "afterTaint",
         "controlPaths",
         "deletes"
+      ],
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "workspace.snapshot": {
@@ -3154,7 +3782,20 @@
       "rollback": "none",
       "rootd": true,
       "quotable": true,
-      "exact": true
+      "exact": true,
+      "codes": [
+        "INVALID_ARGS",
+        "TASK_ENDED",
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
+      ]
     }
   },
   "x-agentbox-kinds": {
