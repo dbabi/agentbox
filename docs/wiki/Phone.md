@@ -189,7 +189,7 @@ The page writes the agent's text only as text, so markup in it can't run or chan
   The answer must carry the box's name, show that you were present and verified, and sign the request's hash with a confirmed passkey.
   Its signature counter must be higher than the last one, unless both are 0, as synced passkeys report.
 - The audit log counts each refused phone approval, and ntfy sends at most one alert an hour about them.
-  A counter that didn't rise gets its own alert each time: the passkey may have been copied.
+  A counter that didn't rise is counted the same way, with its own alert: the passkey may have been copied.
 - When an operation the phone approved ends, ntfy sends one alert with its name, its id and how it ended.
 - While the phone path is not `ready`, phone approvals are refused, and approvals from the laptop keep working.
 - The page refuses a request it can't show in full, one a human started, and one that would need you to type a value. Approve those from your laptop.
