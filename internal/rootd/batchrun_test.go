@@ -548,18 +548,19 @@ func TestBatchRepend(t *testing.T) {
 	// once approved the claim refuses the batch STALE:policy_changed, and nothing runs (#351)
 	task = g.startTaskID(t)
 	id, _ = g.batchOf(t, task, "push+pr", pushPR)
-	release = g.hold(t)
-	g.approveBatchOnly(t, g.key, id)
-	taint(task)
-	decided, tq, gets := g.s.policyDigest(), g.s.tasks.query, 0
+	decided, tq := g.s.policyDigest(), g.s.tasks.query
+	var armed atomic.Bool
+	var gets atomic.Int32
 	g.s.tasks.query = func(r map[string]any) (*auditReply, error) {
-		if r["type"] == "taint.get" {
-			if gets++; gets == 2 { // member 0's re-check, then its re-pass
-				g.s.policy.Store(mustLoad(t, testForbid))
-			}
+		if armed.Load() && r["type"] == "taint.get" && gets.Add(1) == 2 { // member 0's re-check, then its re-pass
+			g.s.policy.Store(mustLoad(t, testForbid))
 		}
 		return tq(r)
 	}
+	release = g.hold(t)
+	g.approveBatchOnly(t, g.key, id)
+	taint(task)
+	armed.Store(true)
 	release()
 	g.wait()
 	g.s.tasks.query = tq
