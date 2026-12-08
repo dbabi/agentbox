@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -17,13 +18,18 @@ const (
 	cont        = "  | "
 	moreLine    = "-- Enter: the next page. q, then Enter: skip the rest of the untrusted text -- "
 	skippedLine = "  (the rest of the untrusted text is skipped)"
+	minCols     = 20 // the narrowest terminal Pager writes to; moreLine takes at most 5 rows there
 )
 
 // Pager is the built-in pager (§5.4 step 5): it writes d to w, the header, the fields, the untrusted text and the
-// footer, then each of a batch's pages the same way, one line per row. A line wider than cols columns wraps onto rows that start with cont; each rune outside
-// ASCII counts as 2 columns, the most a terminal draws one with. Only when in and w are both terminals does it stop
-// after each rows-1 rows: Enter shows the next page, and q skips the rest of the untrusted text, never the footer.
-// Each line goes through escape.String first, so even a Doc built by hand sends the terminal no control.
+// footer, then each of a batch's pages the same way, one line per row. A line wider than cols columns wraps onto rows
+// that start with cont; each rune outside ASCII counts as 2 columns, the most a terminal draws one with. Only when in
+// and w are both terminals does it stop, each time the rows it wrote and the more line, wrapped the same way, fill
+// rows: Enter shows the next page, and q skips the rest of the untrusted text, with a note on each page it skips, but
+// never a footer or a stop. rows or cols 0 is a size TIOCGWINSZ did not give: 24 rows, 80 columns. A terminal under
+// 20 columns is refused, and one too short to show a row above the more line too: there the terminal would wrap rows
+// itself, and agent text would reach column 0 with no cont. Each line goes through escape.String first, so even a
+// Doc built by hand sends the terminal no control.
 func Pager(w io.Writer, in io.Reader, d Doc, rows, cols int) error {
 	return pager(w, in, d, rows, cols, terminal(w) && terminal(in))
 }
@@ -49,35 +55,46 @@ func terminal(x any) bool {
 type row struct {
 	s     string
 	agent bool // the agent's text, which q skips
+	page  int  // 0 for the Doc's own rows, k for its kth page
 }
 
 func pager(w io.Writer, in io.Reader, d Doc, rows, cols int, pause bool) error {
-	if rows < 3 {
+	if rows == 0 {
 		rows = 24
 	}
-	if cols < 20 {
+	if cols == 0 {
 		cols = 80
 	}
+	if cols < minCols {
+		return fmt.Errorf("render: the terminal is %d columns wide: the pager needs %d", cols, minCols)
+	}
+	more := wrap(moreLine, cols)
+	if pause && rows <= len(more) {
+		return fmt.Errorf("render: the terminal is %d rows tall: the pager needs %d at %d columns", rows, len(more)+1, cols)
+	}
 	var all []row
-	add := func(lines []string, agent bool) {
+	add := func(lines []string, agent bool, page int) {
 		for _, l := range lines {
 			s, _ := escape.String(l)
 			for _, r := range wrap(s, cols) {
-				all = append(all, row{r, agent})
+				all = append(all, row{r, agent, page})
 			}
 		}
 	}
-	for _, p := range append([]Doc{d}, d.Pages...) {
-		add(p.Header, false)
-		add(p.Fields, false)
-		add(p.Text, true)
-		add(p.Footer, false)
+	for k, p := range append([]Doc{d}, d.Pages...) {
+		add(p.Header, false, k)
+		add(p.Fields, false, k)
+		add(p.Text, true, k)
+		add(p.Footer, false, k)
 	}
-	n, skip, noted := 0, false, false
+	n, skip, noted := 0, false, -1
 	for _, r := range all {
-		if pause && n == rows-1 {
-			// no LF: the terminal echoes the human's Enter, so the page and this line fill the screen
-			if _, err := io.WriteString(w, moreLine); err != nil {
+		if skip && r.agent && noted == r.page {
+			continue // its page's note is out: no stop for a row the pager doesn't show
+		}
+		if pause && n == rows-len(more) {
+			// its last row with no LF: the terminal echoes the human's Enter, so the page and the more line fill the screen
+			if _, err := io.WriteString(w, strings.Join(more, "\n")); err != nil {
 				return err
 			}
 			a, err := answer(in)
@@ -85,18 +102,16 @@ func pager(w io.Writer, in io.Reader, d Doc, rows, cols int, pause bool) error {
 				if _, err := io.WriteString(w, "\n"); err != nil {
 					return err
 				}
+				pause = false
 			}
 			if err != nil || strings.EqualFold(strings.TrimSpace(a), "q") {
-				skip, pause = true, false
+				skip = true
 			}
 			n = 0
 		}
 		s := r.s
 		if skip && r.agent {
-			if noted {
-				continue
-			}
-			s, noted = skippedLine, true
+			s, noted = skippedLine, r.page
 		}
 		if _, err := io.WriteString(w, s+"\n"); err != nil {
 			return err

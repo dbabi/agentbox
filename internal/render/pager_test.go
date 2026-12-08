@@ -17,8 +17,9 @@ type noRead struct{ t *testing.T }
 func (r noRead) Read([]byte) (int, error) { r.t.Fatal("the pager read its input"); return 0, io.EOF }
 
 // TestPager: long lines wrap after cols columns, a rune outside ASCII counting as 2, onto rows that start with the
-// continuation prefix; the pager stops only when its input and output are both terminals; and q skips the rest of the
-// agent's rows but never the footer.
+// continuation prefix; the pager stops only when its input and output are both terminals, each time its rows and the
+// more line, wrapped too, fill the terminal; q skips the rest of the agent's rows, with a note on each page, but never
+// a footer or a stop; and a terminal under 20 columns, or too short for a row above the more line, is refused.
 func TestPager(t *testing.T) {
 	a := strings.Repeat("a", 100)
 	if got := wrap(a, 40); !slices.Equal(got, []string{a[:40], cont + a[:36], cont + a[:24]}) {
@@ -41,11 +42,12 @@ func TestPager(t *testing.T) {
 		t.Errorf("not a terminal: %q, %v", b.String(), err)
 	}
 	for in, want := range map[string]string{
-		"\n\n\n\n\n": "h1\nh2\n" + moreLine + "f1\nf2\n" + moreLine + strings.Join(d.Text[:2], "\n") + "\n" + moreLine + strings.Join(d.Text[2:4], "\n") + "\n" + moreLine + d.Text[4] + "\n" + ruleLine + "\n" + moreLine + "f1\n",
-		"\nq\n":      "h1\nh2\n" + moreLine + "f1\nf2\n" + moreLine + skippedLine + "\n" + ruleLine + "\nf1\n",
-		"\n\n q \n":  "h1\nh2\n" + moreLine + "f1\nf2\n" + moreLine + strings.Join(d.Text[:2], "\n") + "\n" + moreLine + skippedLine + "\n" + ruleLine + "\nf1\n",
-		"Q\n":        "h1\nh2\n" + moreLine + "f1\nf2\n" + skippedLine + "\n" + ruleLine + "\nf1\n",        // q on the first page still shows the fields
-		"":           "h1\nh2\n" + moreLine + "\n" + "f1\nf2\n" + skippedLine + "\n" + ruleLine + "\nf1\n", // EOF: nothing more can be typed
+		"\n\n\n\n\n":  "h1\nh2\n" + moreLine + "f1\nf2\n" + moreLine + strings.Join(d.Text[:2], "\n") + "\n" + moreLine + strings.Join(d.Text[2:4], "\n") + "\n" + moreLine + d.Text[4] + "\n" + ruleLine + "\n" + moreLine + "f1\n",
+		"\nq\n\n":     "h1\nh2\n" + moreLine + "f1\nf2\n" + moreLine + skippedLine + "\n" + ruleLine + "\n" + moreLine + "f1\n", // q skips rows, not stops
+		"\n\n q \n\n": "h1\nh2\n" + moreLine + "f1\nf2\n" + moreLine + strings.Join(d.Text[:2], "\n") + "\n" + moreLine + skippedLine + "\n" + ruleLine + "\n" + moreLine + "f1\n",
+		"Q\n\n\n":     "h1\nh2\n" + moreLine + "f1\nf2\n" + moreLine + skippedLine + "\n" + ruleLine + "\n" + moreLine + "f1\n", // q on the first page still shows the fields
+		"q\n":         "h1\nh2\n" + moreLine + "f1\nf2\n" + moreLine + "\n" + skippedLine + "\n" + ruleLine + "\nf1\n",
+		"":            "h1\nh2\n" + moreLine + "\n" + "f1\nf2\n" + skippedLine + "\n" + ruleLine + "\nf1\n", // EOF: nothing more can be typed
 	} {
 		b.Reset()
 		if err := pager(&b, strings.NewReader(in), d, 3, 80, true); err != nil || b.String() != want {
@@ -54,14 +56,52 @@ func TestPager(t *testing.T) {
 	}
 	// the pager reads one line at a time, leaving the rest to the prompts after it
 	in := strings.NewReader("q\nyes\n")
-	if err := pager(io.Discard, in, d, 3, 80, true); err != nil || in.Len() != len("yes\n") {
+	if err := pager(io.Discard, in, d, 10, 80, true); err != nil || in.Len() != len("yes\n") {
 		t.Errorf("the pager left %d bytes, %v", in.Len(), err)
 	}
-	// a narrow terminal wraps at 80, and a hand-built Doc's controls are escaped before they reach it
+	// a batch (#358): after q each page's untrusted text is a note, and the pager still stops before each later page's rows
+	page := func(k string) Doc {
+		return Doc{Header: []string{"[" + k + "/3] op"}, Fields: []string{"field " + k}, Text: []string{"untrusted text", "  body " + k}, Footer: []string{ruleLine}}
+	}
 	b.Reset()
-	if err := Pager(&b, noRead{t}, Doc{Header: []string{a, "a\x1bb" + string(rune(0x202E))}}, 2, 5); err != nil ||
+	if err := pager(&b, strings.NewReader("q\n\n\n\n"), Doc{Header: []string{"ask.batch"}, Pages: []Doc{page("1"), page("2"), page("3")}}, 4, 80, true); err != nil ||
+		b.String() != "ask.batch\n[1/3] op\nfield 1\n"+moreLine+skippedLine+"\n"+ruleLine+"\n[2/3] op\n"+moreLine+"field 2\n"+skippedLine+"\n"+ruleLine+"\n"+
+			moreLine+"[3/3] op\nfield 3\n"+skippedLine+"\n"+moreLine+ruleLine+"\n" {
+		t.Errorf("a batch after q:\n%s, %v", b.String(), err)
+	}
+	// the more line wraps as a row does, and a stop leaves room for all of it: at 12 by 60 it takes 2 rows, so 10 rows
+	// of the page come before each stop, and none scrolls off (#346)
+	var many []string
+	for i := range 25 {
+		many = append(many, fmt.Sprintf("row %d", i))
+	}
+	more := moreLine[:60] + "\n" + cont + moreLine[60:]
+	b.Reset()
+	if err := pager(&b, strings.NewReader("\n\n"), Doc{Fields: many}, 12, 60, true); err != nil ||
+		b.String() != strings.Join(many[:10], "\n")+"\n"+more+strings.Join(many[10:20], "\n")+"\n"+more+strings.Join(many[20:], "\n")+"\n" {
+		t.Errorf("12 by 60:\n%s, %v", b.String(), err)
+	}
+	// an unknown size is 24 by 80, and a hand-built Doc's controls are escaped before they reach the terminal
+	b.Reset()
+	if err := Pager(&b, noRead{t}, Doc{Header: []string{a, "a\x1bb" + string(rune(0x202E))}}, 0, 0); err != nil ||
 		b.String() != a[:80]+"\n"+cont+a[:20]+"\n"+`a\u{001B}b\u{202E}`+"\n" {
-		t.Errorf("narrow: %q, %v", b.String(), err)
+		t.Errorf("an unknown size: %q, %v", b.String(), err)
+	}
+	// a terminal under 20 columns would wrap rows itself, agent text reaching column 0 with no prefix, so it is refused,
+	// stops or not; and so is one with no row above the more line, which takes 5 rows at 20 columns and 1 at 80
+	for _, c := range []struct {
+		rows, cols int
+		pause      bool
+	}{{24, 19, true}, {24, 19, false}, {24, 1, false}, {5, 20, true}, {1, 80, true}} {
+		b.Reset()
+		if err := pager(&b, noRead{t}, d, c.rows, c.cols, c.pause); err == nil || b.Len() != 0 {
+			t.Errorf("%d by %d, stops %v: %q, %v", c.rows, c.cols, c.pause, b.String(), err)
+		}
+	}
+	for _, c := range [][2]int{{6, 20}, {2, 80}} {
+		if err := pager(io.Discard, strings.NewReader(strings.Repeat("\n", 20)), d, c[0], c[1], true); err != nil {
+			t.Errorf("%d by %d: %v", c[0], c[1], err)
+		}
 	}
 
 	// terminals: TermSize reads TIOCGWINSZ, and the pager stops only when both ends are terminals
@@ -97,7 +137,7 @@ func TestPager(t *testing.T) {
 			err = Pager(slave, r, d, 3, 80) // the input is no terminal
 		}
 		if err == nil {
-			_, err = master.WriteString("q\n")
+			_, err = master.WriteString("q\n\n\n")
 		}
 		if err == nil {
 			err = Pager(slave, slave, d, 3, 80) // both are: q skips the agent's rows
@@ -122,8 +162,8 @@ func TestPager(t *testing.T) {
 		got = <-out
 	}
 	got = strings.ReplaceAll(got, "\r\n", "\n")
-	if strings.Count(got, moreLine) != 1 || strings.Count(got, skippedLine) != 1 || strings.Count(got, `    "a"`) != 1 ||
-		!strings.HasSuffix(got, skippedLine+"\n"+ruleLine+"\nf1\n") {
+	if strings.Count(got, moreLine) != 3 || strings.Count(got, skippedLine) != 1 || strings.Count(got, `    "a"`) != 1 ||
+		!strings.HasSuffix(got, skippedLine+"\n"+ruleLine+"\n"+moreLine+"f1\n") {
 		t.Errorf("on a terminal:\n%s", got)
 	}
 }
