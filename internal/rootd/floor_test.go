@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/audit"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
@@ -326,8 +325,9 @@ func TestFloorAuditUnavailable(t *testing.T) {
 }
 
 // #23: an unsigned op's INTENT binds the task's effective taintEpochs. An INTENT auditd NACKs because an epoch moved
-// re-runs the floor once, from a new taint read: a task tainted meanwhile now gets an ask for an op that asks when
-// tainted, and no effect runs; a second NACK in a row is BUSY.
+// is BUSY{floor.taint_moved}, and no effect runs: agentboxd's Cedar outcome read the old taint, so rootd neither reuses
+// it nor makes a P from it. Sent again, the op meets Cedar and the floor on the new taint: a tainted task's file.write
+// asks. A push a standing policy runs, under a forbid on a tainted push, makes no P when its INTENT is NACKed.
 func TestFloorRunEpochs(t *testing.T) {
 	g := newGitRig(t)
 	ran := 0
@@ -349,34 +349,49 @@ func TestFloorRunEpochs(t *testing.T) {
 	if e := intent("repo.create"); e == nil || fmt.Sprint(e["taintEpochs"]) != "map[task:"+g.task+":0]" {
 		t.Fatalf("repo.create's INTENT: %v", e)
 	}
-	// the task is tainted between the taint read and the INTENT, which auditd NACKs: the floor reads again and asks
-	nacked := false
+	// the task is tainted between the taint read and the INTENT, which auditd NACKs: BUSY, with no ask and no effect;
+	// sent again, it asks
+	nacked := 0
 	g.s.audit = func(r map[string]any) error {
-		if r["type"] == "INTENT" && r["name"] == "file.write" && !nacked {
-			nacked = true
+		if r["type"] == "INTENT" && r["name"] == "file.write" && nacked == 0 {
+			nacked++
 			if err := ack(map[string]any{"type": "TAINT", "subject": "task:" + g.task, "source": "test"}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		return ack(r)
 	}
+	asks := func(task string) (n int) {
+		g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=? AND kind='ask'`, task).Scan(&n)
+		return n
+	}
 	args := map[string]any{"path": "/srv/a/x", "content": "c"}
 	d := denialOf(t, "file.write", args, g.op("file.write", args))
-	if d.Code != "NEEDS_SIGNATURE" || d.Reason != "tainted" || ran != 0 || !nacked || intent("file.write") != nil {
-		t.Fatalf("file.write after a NACK: %s, ran %d", d.JSON(), ran)
+	if d.Code != "BUSY" || ran != 0 || nacked != 1 || intent("file.write") != nil || asks(g.task) != 0 {
+		t.Fatalf("file.write after a NACK: %s, ran %d, %d asks", d.JSON(), ran, asks(g.task))
 	}
-	// two NACKs in a row: BUSY, and nothing ran
-	n := 0
+	if d := denialOf(t, "file.write", args, g.op("file.write", args)); d.Code != "NEEDS_SIGNATURE" || d.Reason != "tainted" || ran != 0 {
+		t.Fatalf("file.write sent again: %s, ran %d", d.JSON(), ran)
+	}
+	// a push a standing policy runs, under a forbid on a tainted push: the task is tainted before its run row's INTENT,
+	// which auditd NACKs. BUSY, with no P: the push sent again meets agentboxd's Cedar on the new taint, which forbids it
+	g.task, _ = g.startTask(t)
+	g.setPolicy(t, "origin")
+	g.s.policy.Store(mustLoad(t, testForbid))
 	g.s.audit = func(r map[string]any) error {
-		if r["type"] == "INTENT" {
-			n++
-			return &auditNACK{code: audit.CodeStale, detail: "taint_moved"}
+		if r["type"] == "INTENT" && r["name"] == "repo.push" && nacked == 1 {
+			nacked++
+			if err := ack(map[string]any{"type": "TAINT", "subject": "task:" + g.task, "source": "connect:example.com:443"}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return ack(r)
 	}
-	if d := denialOf(t, "repo.create", map[string]any{"name": "lib"}, g.op("repo.create", map[string]any{"name": "lib"})); d.Code != "BUSY" || n != 2 || ran != 0 {
-		t.Fatalf("two NACKs: %s after %d INTENTs", d.JSON(), n)
+	push := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
+	if d := denialOf(t, "repo.push", push, g.op("repo.push", push)); d.Code != "BUSY" || nacked != 2 || asks(g.task) != 0 || g.execs() != 0 {
+		t.Fatalf("a policy push NACKed under a forbid on a tainted push: %s, %d asks, %d execs", d.JSON(), asks(g.task), g.execs())
 	}
+	g.s.policy.Store(mustLoad(t, ""))
 }
 
 // #23: a NEEDS_SIGNATURE reason is only tainted or signed; each ask keeps its fine reason in pending.ask_reason, and as

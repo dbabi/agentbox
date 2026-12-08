@@ -88,8 +88,8 @@ func TestRunRows(t *testing.T) {
 		t.Errorf("counters before %v, after %v: only the two rows should be new", before, after)
 	}
 
-	// auditd NACKs the INTENT for an epoch that moved: the row ends refused STALE:taint_moved, and the floor, which
-	// reads the task tainted now, asks instead
+	// auditd NACKs the INTENT for an epoch that moved: the row ends refused STALE:taint_moved and the op BUSY, since
+	// agentboxd's Cedar outcome read the old taint; sent again, the floor, which reads the task tainted now, asks
 	nacked := ""
 	g.s.audit = func(r map[string]any) error {
 		if r["type"] == "INTENT" && nacked == "" {
@@ -100,10 +100,12 @@ func TestRunRows(t *testing.T) {
 		}
 		return ack(r)
 	}
-	d := denialOf(t, "file.write", args, g.op("file.write", map[string]any{"path": "/srv/a/x", "content": "run row body"}))
-	if d.Code != "NEEDS_SIGNATURE" || d.ID == nacked || g.rowKind(nacked) != "run refused STALE:taint_moved -" || len(ran) != 2 ||
-		g.rowKind(d.ID) != "ask pending  plain" {
-		t.Errorf("after the NACK: %s; the run row %s: %q, the ask: %q, ran %v", d.JSON(), nacked, g.rowKind(nacked), g.rowKind(d.ID), ran)
+	if d := denialOf(t, "file.write", args, g.op("file.write", args)); d.Code != "BUSY" || g.rowKind(nacked) != "run refused STALE:taint_moved -" || len(ran) != 2 {
+		t.Errorf("after the NACK: %s; the run row %s: %q, ran %v", d.JSON(), nacked, g.rowKind(nacked), ran)
+	}
+	d := denialOf(t, "file.write", args, g.op("file.write", args))
+	if d.Code != "NEEDS_SIGNATURE" || d.ID == nacked || len(ran) != 2 || g.rowKind(d.ID) != "ask pending  plain" {
+		t.Errorf("sent again: %s; the ask: %q, ran %v", d.JSON(), g.rowKind(d.ID), ran)
 	}
 
 	// a RESULT auditd doesn't ACK: the task gets EFFECT_FAILED, the row stays executing, and recovery settles it by
