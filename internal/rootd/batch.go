@@ -597,10 +597,11 @@ func (s *server) rependMember(row pendingRow, p pendingP, moved map[string]int64
 // rependBatch ends batch id, whose member 0 (row, p) found its bound taint moved: nothing in it ran (§5.2 Batches). While
 // rootd's own Cedar pass and the floor still let every member ask (repass), one BEGIN IMMEDIATE re-pends the whole batch
 // as one batch of kind free, with each member's op, args and bound inputs, its texts and match key, the task's taint
-// epochs now and fresh nonces, expiry, quote counters, digests, release and audit head (insertBatch): the batch row and
-// member 0 end refused STALE:taint_moved and the other members refused BATCH_ABORTED, each naming its new row in next.
-// It skips every cap, uses no budget and sends the ask's ntfy alert (§5.4). A Deny or any error re-pends nothing:
-// member 0 ends refused STALE:taint_moved, and runBatch's settleBatch the rest.
+// epochs now and fresh nonces, expiry, quote counters, release and audit head (insertBatch), and the digest of the one
+// set that decided every member: the batch row and member 0 end refused STALE:taint_moved and the other members
+// refused BATCH_ABORTED, each naming its new row in next. It skips every cap, uses no budget and queues the ask's ntfy
+// alert in its transaction (§5.4). A Deny or any error re-pends nothing: member 0 ends refused STALE:taint_moved, and
+// runBatch's settleBatch the rest.
 func (s *server) rependBatch(id string, row pendingRow, p pendingP, moved map[string]int64) reply {
 	d, why := ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: p.Name, By: "floor"}), "a taint epoch moved since the batch was bound"
 	now := s.clock().UnixMilli()
@@ -641,6 +642,7 @@ func (s *server) rependBatch(id string, row pendingRow, p pendingP, moved map[st
 		}
 	}
 	if err == nil {
+		s.notifyTx(tx, b.id, "", "agentbox: ask from "+p.Agent, "ask.batch by task "+p.Task+" waits for a human: agentbox approve "+b.id)
 		err = tx.Commit()
 	}
 	if err != nil {
@@ -651,14 +653,14 @@ func (s *server) rependBatch(id string, row pendingRow, p pendingP, moved map[st
 		log.Printf("pending %s: batch %s not re-pended: %v", row.ID, id, err)
 		return s.refusal(row.ID, d, why+"; not re-pended")
 	}
+	s.wakeOutbox()
 	log.Printf("pending %s: refused %s: %s; batch %s re-pended as %s (agentbox approve %s)", row.ID, ops.PendingReason(d), why, id, b.id, b.id)
-	s.notify(b.id, "agentbox: ask from "+p.Agent, "ask.batch by task "+p.Task+" waits for a human: agentbox approve "+b.id)
 	return reply{"ok": false, "id": row.ID, "state": "refused", "reason": ops.PendingReason(d), "next": b.ids[0], "error": why}
 }
 
 // batchRepass is rependBatch's decision for batch id, whose member 0 is row first with P p: each member through repass,
-// its inputs those of its re-pend, with the match key and ids of the rows it replaces (olds), and the batch's shape and
-// remote from its BatchP. Any member's Deny, or any error, is an error.
+// under one policy set, its inputs those of its re-pend, with the match key and ids of the rows it replaces (olds), and
+// the batch's shape and remote from its BatchP. Any member's Deny, or any error, is an error.
 func (s *server) batchRepass(id, first string, p pendingP, moved map[string]int64) (batchRows, error) {
 	var op, h string
 	if err := s.db.QueryRow(`SELECT op, h FROM pending WHERE id=?`, id).Scan(&op, &h); err != nil {
@@ -687,6 +689,7 @@ func (s *server) batchRepass(id, first string, p pendingP, moved map[string]int6
 	if len(b.olds) != len(bp.Members) || len(b.olds) == 0 || b.olds[0] != first {
 		return b, errMembers
 	}
+	set := s.policy.Load() // one set decides every member, and each binds it
 	for i, mid := range b.olds {
 		mp := p
 		if i > 0 {
@@ -694,7 +697,7 @@ func (s *server) batchRepass(id, first string, p pendingP, moved map[string]int6
 				return b, err
 			}
 		}
-		in, why, err := s.repass(mp, moved)
+		in, why, err := s.repass(mp, moved, set)
 		if err != nil {
 			return b, fmt.Errorf("member %d: %v", i, err)
 		}

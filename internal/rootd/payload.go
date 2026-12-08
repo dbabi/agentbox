@@ -615,6 +615,34 @@ func (s *server) notify(id, title, msg string) bool {
 	return true
 }
 
+// notifyTx is notify for row id inside tx, the transaction that makes the row: its alert goes in the outbox and the row
+// is marked notified there, so a crash after the commit loses neither (#351). base is viewBase's, read before tx began:
+// the alert's Click is base + id for a phone-eligible row. A full outbox queues nothing, and the row stays not
+// notified. The caller wakes the outbox after the commit (wakeOutbox).
+func (s *server) notifyTx(tx *sql.Tx, id, base, title, msg string) {
+	if s.cfg.Alert == nil {
+		return
+	}
+	click := ""
+	if base != "" && s.eligible(tx, id) {
+		click = base + id
+	}
+	if err := queueClick(tx, title, msg, click); err != nil {
+		log.Printf("pending %s: alert not queued: %v", id, err)
+		return
+	}
+	if _, err := tx.Exec(`UPDATE pending SET notified=1 WHERE id=?`, id); err != nil {
+		log.Printf("pending %s: its alert is queued, but pending.notified says not: %v", id, err)
+	}
+}
+
+// wakeOutbox has the alert outbox send what a transaction queued now (outbox.wake); with no outbox (tests), nothing.
+func (s *server) wakeOutbox() {
+	if s.tasks != nil && s.tasks.wake != nil {
+		s.tasks.wake()
+	}
+}
+
 // finish moves an executing row to its final state, with its reason code and result, through settle, in one statement
 // that also clears its plaintext (§5.2 Plaintext lifetime). An empty reason or a nil result keeps the row's own:
 // recovery from auditd's RESULT knows only the status, and keep stored the rest before that RESULT. A row that is not

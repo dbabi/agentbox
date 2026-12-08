@@ -387,15 +387,20 @@ func TestRepend(t *testing.T) {
 	if err := g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "connect:example.com:443"}); err != nil {
 		t.Fatal(err)
 	}
-	before, alerts := g.counts(task), g.alertCount()
+	before, alerts := g.counts(task), len(queued(t, g.s.db))
 	release()
 	next := g.nextOf(id)
 	if g.rowKind(id) != "ask refused STALE:taint_moved -" || g.rowKind(next) != "free pending  plain" || g.intents(id) != 0 || g.execs() != 0 {
 		t.Fatalf("a moved epoch at the re-check: row %q, next %q (%q), %d INTENTs, %d execs", g.rowKind(id), next, g.rowKind(next), g.intents(id), g.execs())
 	}
 	first, re := g.pOf(t, id), g.pOf(t, next)
-	if after := g.counts(task); after[0] != before[0] || after[1] != before[1]+1 || after[3] != before[3]+1 || g.alertCount() != alerts+1 {
-		t.Errorf("counters %v, then %v, alerts %d then %d: a re-pend counts in asks_created only, with one alert", before, after, alerts, g.alertCount())
+	// its alert is queued in the re-pend's own transaction, which marks the row notified, so a crash after the commit
+	// loses neither
+	q := queued(t, g.s.db)
+	var notified bool
+	g.s.db.QueryRow(`SELECT notified FROM pending WHERE id=?`, next).Scan(&notified)
+	if after := g.counts(task); after[0] != before[0] || after[1] != before[1]+1 || after[3] != before[3]+1 || len(q) != alerts+1 || !notified {
+		t.Errorf("counters %v, then %v, alerts %d then %d, notified %v: a re-pend counts in asks_created only, with one alert", before, after, alerts, len(q), notified)
 	}
 	if re.Name != first.Name || jsonOf(re.Args) != jsonOf(first.Args) || jsonOf(re.Bound) != jsonOf(first.Bound) || re.Bound["marker"] != id ||
 		re.Agent != first.Agent || re.Task != task || jsonOf(re.Chain) != jsonOf(first.Chain) || re.Trace != first.Trace || re.Nonce == first.Nonce ||
@@ -408,8 +413,8 @@ func TestRepend(t *testing.T) {
 	if k1 != k2 || t1 != "" || !strings.Contains(t2, "re-pend me") || why != "tainted" {
 		t.Errorf("match keys %s and %s, texts %q and %q, ask reason %q", k1, k2, t1, t2, why)
 	}
-	if !strings.Contains(g.alerts[len(g.alerts)-1], "gh.pr.comment by task "+task+" waits for a human: agentbox approve "+next) {
-		t.Errorf("the re-pend's alert: %q", g.alerts[len(g.alerts)-1])
+	if !strings.Contains(q[len(q)-1], "gh.pr.comment by task "+task+" waits for a human: agentbox approve "+next) {
+		t.Errorf("the re-pend's alert: %q", q[len(q)-1])
 	}
 	// the resubmission is the open re-pend, with no new ask; approved, the re-pend runs once, under the first marker
 	if d := denialOf(t, "gh.pr.comment", args, g.opIn(task, "gh.pr.comment", args)); d.ID != next {
@@ -440,6 +445,48 @@ func TestRepend(t *testing.T) {
 	}
 	if e := jsonOf(g.pOf(t, next).TaintEpochs); e != `{"task:`+t2id+`":0,"`+ws+`":1}` {
 		t.Errorf("the re-pend after the NACK binds %s", e)
+	}
+
+	// the same NACK under a custom forbid on a tainted push: the moved workspace left the view, so rootd's Cedar pass
+	// counts it tainted and denies the re-pend, and next stays empty (#351)
+	g.s.policy.Store(mustLoad(t, testForbid))
+	t2b, ws2 := g.startTaskID(t), "workspace:claude#2"
+	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, t2b)
+	if err := g.s.audit(map[string]any{"type": "WRITER_ADD", "holder": "task:" + t2b, "workspace": ws2}); err != nil {
+		t.Fatal(err)
+	}
+	id, release = g.heldApproval(t, t2b, "repo.push", push)
+	for _, r := range []map[string]any{{"type": "WRITER_DEL", "holder": "task:" + t2b}, {"type": "TAINT", "subject": ws2, "source": "connect:example.com:443"}} {
+		if err := g.s.audit(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release()
+	if g.rowKind(id) != "ask refused STALE:taint_moved -" || g.nextOf(id) != "" || g.execs() != 1 {
+		t.Errorf("a NACK for a subject that left the view, under a forbid on a tainted push: row %q, next %q", g.rowKind(id), g.nextOf(id))
+	}
+
+	// a policy set stored while the re-pend is filled: the re-pend binds the set that decided it, so once approved the
+	// claim refuses it STALE:policy_changed, and nothing runs (#351)
+	g.s.policy.Store(mustLoad(t, ""))
+	t5 := g.taskOf(t, "admin:x", 3)
+	id, release = g.heldApproval(t, t5, "repo.push", push)
+	decided, aq := g.s.policyDigest(), g.s.auditQ
+	g.s.auditQ = func(r map[string]any) (map[string]any, error) {
+		if r["type"] == "audit.head" {
+			g.s.policy.Store(mustLoad(t, testForbid))
+		}
+		return aq(r)
+	}
+	g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + t5, "source": "connect:example.com:443"})
+	release()
+	g.s.auditQ = aq
+	next = g.nextOf(id)
+	if g.rowKind(next) != "free pending  plain" || g.pOf(t, next).PolicyDigest != decided || decided == g.s.policyDigest() {
+		t.Fatalf("a re-pend filled under a new set: next %q, binds %s, decided by %s", g.rowKind(next), g.pOf(t, next).PolicyDigest, decided)
+	}
+	if ap := g.approve(t, next); ap["state"] != "refused" || ap["reason"] != "STALE:policy_changed" || g.execs() != 1 {
+		t.Errorf("the approved re-pend of an older set: %v, %d execs", ap, g.execs())
 	}
 
 	// a custom forbid on the tainted push: Cedar denies the re-pend, so the row ends refused with next empty
@@ -545,10 +592,8 @@ func TestRecovery(t *testing.T) {
 		g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE kind='free' AND json_extract(op, '$.bound.marker')=?`, id).Scan(&n)
 		return n
 	}
-	resolveAlerts := func(id string) (n int) {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		for _, a := range g.alerts {
+	resolveAlerts := func(id string) (n int) { // each move queues its alert in its own transaction (#351)
+		for _, a := range queued(t, g.s.db) {
 			if strings.Contains(a, "agentbox op resolve --id "+id+" ") {
 				n++
 			}
@@ -622,6 +667,39 @@ func TestRecovery(t *testing.T) {
 		t.Errorf("a second sweep: %d re-offers, %d alerts", reoffers(down), resolveAlerts(down))
 	}
 	g.gitFn = g.fakeGit
+
+	// a move whose re-offer can't be made yet, an audit head or the re-offer's insert failing once, leaves the row
+	// executing with its body; the next sweep moves it with its one re-offer, which keeps the body, and its one alert
+	q := g.s.auditQ
+	for _, fail := range []string{"audit head", "insert"} {
+		id, args := comment()
+		moveTo(t, g.s.db, id, "executing")
+		g.s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "gh.pr.comment", "origin": "gate", "args": map[string]any{"remote": "origin", "number": 7,
+			"body": ops.Hashed("x")}, "ts": time.Now().UnixMilli()})
+		g.s.audit(map[string]any{"type": "RESULT", "opId": id, "status": "indeterminate", "errorCode": "INDETERMINATE"})
+		if fail == "insert" {
+			g.s.db.Exec(`CREATE TRIGGER no_reoffer BEFORE INSERT ON pending WHEN NEW.kind = 'free' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
+		} else {
+			g.s.auditQ = func(r map[string]any) (map[string]any, error) {
+				if r["type"] == "audit.head" {
+					return map[string]any{"ok": false, "code": "UNAVAILABLE"}, nil
+				}
+				return q(r)
+			}
+		}
+		g.s.sweep()
+		if g.rowKind(id) != "ask executing  plain" || reoffers(id) != 0 || resolveAlerts(id) != 0 {
+			t.Errorf("a re-offer whose %s fails: %q, %d re-offers, %d alerts", fail, g.rowKind(id), reoffers(id), resolveAlerts(id))
+		}
+		g.s.auditQ = q
+		g.s.db.Exec(`DROP TRIGGER IF EXISTS no_reoffer`)
+		g.s.sweep()
+		var text string
+		g.s.db.QueryRow(`SELECT coalesce(plaintext, '') FROM pending WHERE id=?`, g.nextOf(id)).Scan(&text)
+		if g.rowKind(id) != "ask indeterminate  -" || reoffers(id) != 1 || resolveAlerts(id) != 1 || !strings.Contains(text, args["body"].(string)) {
+			t.Errorf("the sweep after a failed %s: %q, %d re-offers, %d alerts, its text %q", fail, g.rowKind(id), reoffers(id), resolveAlerts(id), text)
+		}
+	}
 
 	// approved rows: one inside its window goes to the runner once; a batch member, a batch row and one past its window
 	// stay as they are

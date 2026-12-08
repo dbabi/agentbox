@@ -700,7 +700,7 @@ func TestPushRepass(t *testing.T) {
 		t.Fatal(err)
 	}
 	why := func() string {
-		_, w, err := g.s.repass(p, nil)
+		_, w, err := g.s.repass(p, nil, g.s.policy.Load())
 		if err != nil {
 			t.Fatal(err)
 		}
