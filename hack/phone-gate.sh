@@ -16,7 +16,9 @@
 #          (the one in alerts.topic), can't publish, and gets 403 on every other topic. The front's unit is a dynamic
 #          user with PrivateNetwork=yes, which reaches ntfy's socket and nothing else. Each of 11 tampers (a /x mount, a
 #          Text or Path handler, another target, a third port, Funnel, a Service, an operator, Tailscale SSH, the web
-#          client, a rename) fails os health with one ALERT phone_serve, and ntfy gets one alert for all 11.
+#          client, a rename) fails os health with one ALERT phone_serve, and ntfy gets one alert for all 11. Undone, a
+#          tamper that served content on the box's name leaves it bad, origin_tainted, naming it, until phone setup
+#          runs again, which says to clear the box's website data in the phone's browser (#646); the others, ready.
 #          --rotate-token gives a new token and the old one stops working; serve reset gives off. After a reboot setup's
 #          state holds: ready, the base URL, the token through the front.
 # passkeys #353, approve.sock. PID 1 binds it root:agentbox-approve 0660 in its 0750 dir, for rootd. As uid
@@ -58,7 +60,8 @@
 #          passkey half: passkey revoke after a held phone approval leaves it denied STALE:signer_revoked, no INTENT, and
 #          the released runner claims nothing. PLAN-G7 through the phone: an approved row and an expired one are
 #          approval_stale to the phone and to an SSH signature, unchanged. While the stand-in reports a second handler
-#          on :443, pending.get is not_found and the phone's approval refused, and an SSH signature still approves.
+#          on :443, pending.get is not_found and the phone's approval refused, and an SSH signature still approves;
+#          undone, the path stays bad, origin_tainted, until phone setup runs again (#646).
 # undo     #360, v5.3 B-G3's phone half, after serve, on its stand-in's ready phone path: rootd starting tasks with no
 #          launch, which still take their start snapshots, and a new agent's tasks, whose writes the stage makes as it;
 #          a throwaway approver root adds, whose SSH signatures the stage makes on the box, with a passkey of the
@@ -80,8 +83,11 @@
 #          FLAGGED; no img, a or iframe element, no request for /canary, and innerHTML throws under Trusted Types.
 #          PLAN-G14: with an assertion held in the browser, the stand-in gains /x, a hostile page; the held assertion and
 #          the hostile page's own one, at the exact origin, are refused, /api/get is not_found, and P2 stays pending with
-#          an ALERT phone_serve; the Mac's agentbox approve signs it; with /x gone, the page drops the hostile service
-#          worker, offers no approval until a reload, then approves P3.
+#          an ALERT phone_serve; the Mac's agentbox approve signs it. With /x gone the path stays bad, origin_tainted,
+#          and approvald answers the worker's script URL with a worker that unregisters itself (#646): the hostile
+#          worker, which answers navigations itself, serves its page for the box's link to P3, and its own approval of
+#          P3 is refused; the browser's update check then removes it, and after phone setup, which says to clear the
+#          box's website data, the page approves P3.
 # PASS/FAIL lines go to .vm/phone-gate.txt, command output to .vm/phone-gate.log; exit 1 on any FAIL. Neither file
 # gets the token: the checks read it on the VM. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -662,7 +668,9 @@ check "#25 while the stand-in reports a second :443 handler, pending.get is not_
 check "  ... and an SSH signature still approves it, and it runs" '[ "$(sshsig $W5)" = "{\"ok\":true,\"state\":\"approved\"}" ] &&
   for i in $(seq 50); do [ -e $E/$W5 ] && break; sleep 0.3; done; [ "$(cat $E/$W5)" = five ]'
 cp $G/serve.ready $TS/serve.json
-check "  ... undone: ready again" '[ "$(state)" = "ready " ]'
+check "  ... undone: bad origin_tainted until phone setup runs again, then ready (#646)" '[ "$(state)" = "bad origin_tainted" ] &&
+  $A phone setup >$G/w5.out 2>&1 && grep -qF "clear the website data of https://$BOX in its browser" $G/w5.out && [ "$(state)" = "ready " ]'
+: > $G/w5.out # it held the token
 rm -f $RS/agentbox-rootd.service.d/50-phone.conf $RS/agentboxd.service.d/50-phone.conf $HOLD && systemctl daemon-reload &&
   systemctl restart agentbox-rootd.service agentboxd.service
 systemctl start agentbox-health.timer
