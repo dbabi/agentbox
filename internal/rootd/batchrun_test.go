@@ -547,7 +547,7 @@ func TestBatchRepend(t *testing.T) {
 	// a policy set stored as member 0 is decided: one set, loaded before, decides every member, and each binds it, so
 	// once approved the claim refuses the batch STALE:policy_changed, and nothing runs (#351)
 	task = g.startTaskID(t)
-	id, ms = g.batchOf(t, task, "push+pr", pushPR)
+	id, _ = g.batchOf(t, task, "push+pr", pushPR)
 	release = g.hold(t)
 	g.approveBatchOnly(t, g.key, id)
 	taint(task)
