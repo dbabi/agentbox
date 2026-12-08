@@ -249,8 +249,8 @@ ahwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$apid/status)
 runuser -u ag-gt -- python3 /tmp/gate-conns.py $S /run/agentbox-gate/t/$G2/gate.sock > /tmp/gate-conns; cat /tmp/gate-conns
 apeak=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$apid/status 2>/dev/null)
 echo "agentboxd (pid $apid) across the #115 checks: RSS $arss KiB before (peak $ahwm KiB after the reset), peak $apeak KiB"
-check "#115 a line of 256 MiB on a task's gate socket gets CAP_REACHED{body_bytes}, limit 65536, before the gate hangs up" '
-  grep -qx "long CAP_REACHED body_bytes limit=65536" /tmp/gate-conns'
+check "#115 a line of 256 MiB on a task's gate socket gets CAP_REACHED{body_bytes}, limit 524288 (the cap of a line whose method the gate has not read yet), before the gate hangs up" '
+  grep -qx "long CAP_REACHED body_bytes limit=524288" /tmp/gate-conns'
 check "#115 a task that holds 8 gate connections gets CAP_REACHED{connections} at once for a ninth (id null, limit 8, next retry), which then closes; another task's socket still answers" '
   awk "\$1 == \"ninth\" && \$2 < 1000 && \$3 == \"id=null\" && \$4 == \"code=-32010\" && \$5 == \"CAP_REACHED\" && \$6 == \"connections\" && \$7 == \"limit=8\" && \$8 == \"by=gate\" && \$9 == \"next=retry\" && \$10 == \"closed\" {ok = 1} END {exit !ok}" /tmp/gate-conns &&
   grep -qx "other served" /tmp/gate-conns'
@@ -343,7 +343,7 @@ WT="workspace:gt#$(( $(id -u ag-gt) - 70000 ))" TDB=$A/taint.db
 C1=$(start gt)
 check "task new starts C1, clean" '[ -n "$C1" ] && [ -S /run/agentbox-gate/t/$C1/gate.sock ]'
 check "Cedar runs gt's clean write to /srv/gt/a, and the floor does: INTENT, effect, RESULT" '
-  n=$(ran); rpc $C1 file.write "{\"path\":\"/srv/gt/a\",\"content\":\"one\"}" && has "\"opId\":\"op_" && [ "$(ran)" = $((n+1)) ]'
+  n=$(ran); rpc $C1 file.write "{\"path\":\"/srv/gt/a\",\"content\":\"one\"}" && has "\"opId\":\"pnd_" && [ "$(ran)" = $((n+1)) ]'
 check "  ... /srv/other/a is no app of gt's, so Cedar asks where the floor runs: NEEDS_SIGNATURE reason signed, 2 s or more after the request, with Cedar's cause review in ask_reason only" '
   n=$(ran); rpc $C1 file.write "{\"path\":\"/srv/other/a\",\"content\":\"two\"}" && has "\"code\":\"NEEDS_SIGNATURE\"" && has "\"reason\":\"signed\"" &&
   [ $(ms) -ge 2000 ] && [ "$(ask "$(did)")" = "review ask" ] && ! has review && [ "$(ran)" = $n ]'
@@ -363,13 +363,13 @@ check "budget hook: with gt's day share 0 (budget set), Cedar asks about its cle
   has "\"code\":\"NEEDS_SIGNATURE\"" && has "\"reason\":\"signed\"" && [ "$(ask "$(did)")" = "spend ask" ] && [ "$(ran)" = $n ]'
 : > $T/none.toml
 check "  ... and with the budgets back to their defaults, the same write runs" '$B budget set --file $T/none.toml &&
-  rpc $C2 file.write "{\"path\":\"/srv/gt/b\",\"content\":\"four\"}" && has "\"opId\":\"op_"'
+  rpc $C2 file.write "{\"path\":\"/srv/gt/b\",\"content\":\"four\"}" && has "\"opId\":\"pnd_"'
 check "risk hook: agentboxd with AGENTBOX_TEST_RISK_OPS=file.write,ask.quote asks about a clean write, cause review" '
   gate_env AGENTBOX_TEST_GATE_EFFECT=1 AGENTBOX_TEST_RISK_OPS=file.write,ask.quote && n=$(ran) &&
   journalctl -u $U -o cat --since "-1min" | grep -qF "Cedar: riskEscalated for [file.write ask.quote]" &&
   rpc $C2 file.write "{\"path\":\"/srv/gt/c\",\"content\":\"five\"}" && has "\"code\":\"NEEDS_SIGNATURE\"" && has "\"reason\":\"signed\"" &&
   [ "$(ask "$(did)")" = "review ask" ] && [ "$(ran)" = $n ]'
-check "  ... and without it, a clean write runs again" 'gate_env AGENTBOX_TEST_GATE_EFFECT=1 && rpc $C2 file.write "{\"path\":\"/srv/gt/c\",\"content\":\"six\"}" && has "\"opId\":\"op_"'
+check "  ... and without it, a clean write runs again" 'gate_env AGENTBOX_TEST_GATE_EFFECT=1 && rpc $C2 file.write "{\"path\":\"/srv/gt/c\",\"content\":\"six\"}" && has "\"opId\":\"pnd_"'
 
 cat > $T/forbid.cedar <<'X'
 @id("gate-no-tainted-create") forbid(principal, action == Agentbox::Action::"repo.create", resource) when { context.tainted };
@@ -406,11 +406,11 @@ check "  ... one whose Deny carries a gate denial is bad_request" '
   has "{\"ok\":false,\"reason\":\"bad_request\"}"'
 check "  ... and the same write with rootd's own digest and Run runs" 'n=$(ran) &&
   fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\"}}" > $T/r &&
-  has "\"opId\":\"op_" && [ "$(ran)" = $((n+1)) ]'
+  has "\"opId\":\"pnd_" && [ "$(ran)" = $((n+1)) ]'
 check "an agentboxd restart: C1 is rebound with its provenance, and its clean write to /srv/gt/e still runs" '
   p=$(systemctl show -P MainPID $U) && systemctl restart $U && systemctl is-active -q $U && [ "$(systemctl show -P MainPID $U)" != "$p" ] &&
   for i in 1 2 3 4 5; do [ -S /run/agentbox-gate/t/$C1/gate.sock ] && break; sleep 1; done; [ -S /run/agentbox-gate/t/$C1/gate.sock ] &&
-  ! journalctl -u $U -o cat --since "-1min" | grep -qF "rebind:" && rpc $C1 file.write "{\"path\":\"/srv/gt/e\",\"content\":\"eight\"}" && has "\"opId\":\"op_"'
+  ! journalctl -u $U -o cat --since "-1min" | grep -qF "rebind:" && rpc $C1 file.write "{\"path\":\"/srv/gt/e\",\"content\":\"eight\"}" && has "\"opId\":\"pnd_"'
 for t in $C1 $C2 $C3 $C4 $C5; do $B task stop --task $t >/dev/null 2>&1; done
 check "the audit chain verifies" '$B audit verify'
 systemctl start multi-user.target
