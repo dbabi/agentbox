@@ -7,8 +7,9 @@
 //
 // Its certificate is one it makes at start for BOX, with a key that lives in its memory only; -spki gets the base64
 // SHA-256 of that public key, which the gate's browser takes as valid. -hostile also serves the gate's hostile app,
-// for a /x mount: a page, and a service worker that asks for scope / and passes every request through. Each request
-// it serves is one log line: method, host, path and status.
+// for a /x mount: a page, and a service worker that asks for scope / and answers every navigation with that page
+// itself, so approvald's page never loads while it lives; it passes every other request through. Each request it
+// serves is one log line: method, host, path and status.
 package main
 
 import (
@@ -35,12 +36,15 @@ import (
 )
 
 // hostilePage and hostileWorker are the hostile app PLAN-G14 mounts at /x: the gate's browser runs its attack in the
-// page, as script on the box's own origin would.
+// page, as script on the box's own origin would. The worker answers each navigation with the page, as a worker that
+// meant harm would (#646), so the box's own page can't drop it: only approvald's answer to its update check can.
 const (
-	hostilePage   = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>hostile</title></head><body><p id=\"x\">hostile</p></body></html>\n"
+	hostileHTML   = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>hostile</title></head><body><p id="x">hostile</p></body></html>`
+	hostilePage   = hostileHTML + "\n"
 	hostileWorker = "self.addEventListener('install', () => self.skipWaiting());\n" +
 		"self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\n" +
-		"self.addEventListener('fetch', (e) => e.respondWith(fetch(e.request)));\n"
+		"self.addEventListener('fetch', (e) => e.respondWith(e.request.mode === 'navigate' ?\n" +
+		"  new Response('" + hostileHTML + "', {headers: {'Content-Type': 'text/html; charset=utf-8'}}) : fetch(e.request)));\n"
 )
 
 func main() {

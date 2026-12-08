@@ -16,7 +16,9 @@
 #          (the one in alerts.topic), can't publish, and gets 403 on every other topic. The front's unit is a dynamic
 #          user with PrivateNetwork=yes, which reaches ntfy's socket and nothing else. Each of 11 tampers (a /x mount, a
 #          Text or Path handler, another target, a third port, Funnel, a Service, an operator, Tailscale SSH, the web
-#          client, a rename) fails os health with one ALERT phone_serve, and ntfy gets one alert for all 11.
+#          client, a rename) fails os health with one ALERT phone_serve, and ntfy gets one alert for all 11. Undone, a
+#          tamper that served content on the box's name leaves it bad, origin_tainted, naming it, until phone setup
+#          runs again, which says to clear the box's website data in the phone's browser (#646); the others, ready.
 #          --rotate-token gives a new token and the old one stops working; serve reset gives off. After a reboot setup's
 #          state holds: ready, the base URL, the token through the front.
 # passkeys #353, approve.sock. PID 1 binds it root:agentbox-approve 0660 in its 0750 dir, for rootd. As uid
@@ -58,7 +60,8 @@
 #          passkey half: passkey revoke after a held phone approval leaves it denied STALE:signer_revoked, no INTENT, and
 #          the released runner claims nothing. PLAN-G7 through the phone: an approved row and an expired one are
 #          approval_stale to the phone and to an SSH signature, unchanged. While the stand-in reports a second handler
-#          on :443, pending.get is not_found and the phone's approval refused, and an SSH signature still approves.
+#          on :443, pending.get is not_found and the phone's approval refused, and an SSH signature still approves;
+#          undone, the path stays bad, origin_tainted, until phone setup runs again (#646).
 # undo     #360, v5.3 B-G3's phone half, after serve, on its stand-in's ready phone path: rootd starting tasks with no
 #          launch, which still take their start snapshots, and a new agent's tasks, whose writes the stage makes as it;
 #          a throwaway approver root adds, whose SSH signatures the stage makes on the box, with a passkey of the
@@ -80,8 +83,11 @@
 #          FLAGGED; no img, a or iframe element, no request for /canary, and innerHTML throws under Trusted Types.
 #          PLAN-G14: with an assertion held in the browser, the stand-in gains /x, a hostile page; the held assertion and
 #          the hostile page's own one, at the exact origin, are refused, /api/get is not_found, and P2 stays pending with
-#          an ALERT phone_serve; the Mac's agentbox approve signs it; with /x gone, the page drops the hostile service
-#          worker, offers no approval until a reload, then approves P3.
+#          an ALERT phone_serve; the Mac's agentbox approve signs it. With /x gone the path stays bad, origin_tainted,
+#          and approvald answers the worker's script URL with a worker that unregisters itself (#646): the hostile
+#          worker, which answers navigations itself, serves its page for the box's link to P3, and its own approval of
+#          P3 is refused; the browser's update check then removes it, and after phone setup, which says to clear the
+#          box's website data, the page approves P3.
 # PASS/FAIL lines go to .vm/phone-gate.txt, command output to .vm/phone-gate.log; exit 1 on any FAIL. Neither file
 # gets the token: the checks read it on the VM. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh.
 # Test VMs only (password "x").
@@ -239,8 +245,10 @@ check "  ... it reaches only ntfy's socket: lo alone, no route out, rootd-admin.
   ! as_front python3 -c "import socket; socket.create_connection((\"1.1.1.1\", 443), timeout=3)" &&
   ! as_front python3 -c "import socket; socket.socket(socket.AF_UNIX).connect(\"/run/agentbox-rootd/rootd-admin.sock\")" &&
   as_front python3 -c "import socket; socket.socket(socket.AF_UNIX).connect(\"/run/ntfy/ntfy.sock\")"'
-# tamper NAME REASON FILE CODE: the tamper fails os health with one ALERT phone_serve naming REASON; undone, ready.
-# The ALERTs count from a journal cursor taken first: a whole-second --since could take in the one before it.
+# tamper NAME REASON FILE CODE: the tamper fails os health with one ALERT phone_serve naming REASON; undone, ready. A
+# tamper that serves content on the box's name, undone, is bad origin_tainted, naming it, until phone setup runs
+# again, which says to clear the box's website data in the phone's browser (#646). The ALERTs count from a journal
+# cursor taken first: a whole-second --since could take in the one before it.
 TA=$(date +%s)
 tamper() {
   reason=$2; cur=$(journalctl -u agentbox-rootd -n 1 -o cat --show-cursor | sed -n "s/^-- cursor: //p"); tsed "$3" "$4"
@@ -248,7 +256,15 @@ tamper() {
   check "#344   ... phone status says bad ($reason)" '[ "$(state)" = "bad $reason" ]'
   check "#344   ... one ALERT phone_serve" '[ -n "$cur" ] && [ "$(journalctl -u agentbox-rootd --after-cursor "$cur" -o cat | grep -c "ALERT phone_serve: $reason: ")" = 1 ]'
   for f in status prefs serve; do cp $G/$f.ready $TS/$f.json; done
-  check "#344   ... undone: ready again" '[ "$(state)" = "ready " ]'
+  case $reason in
+  mount|handler|target|funnel|service)
+    check "#646   ... undone: bad origin_tainted, naming it, and os health fails" '[ "$(state)" = "bad origin_tainted" ] &&
+      $A phone status 2>/dev/null | grep -qF "($reason: " && ! healthy'
+    check "#646   ... phone setup again: ready, and it says to clear the box's website data in the phone's browser" '$A phone setup >$G/t.out 2>&1 &&
+      grep -qF "clear the website data of https://$BOX in its browser" $G/t.out && [ "$(state)" = "ready " ]'
+    : > $G/t.out ;; # it held the token
+  *) check "#344   ... undone: ready again" '[ "$(state)" = "ready " ]' ;;
+  esac
 }
 for f in status prefs serve; do cp $TS/$f.json $G/$f.ready; done
 tamper "a /x mount on 443" mount serve.json 'm["Web"][B + ":443"]["Handlers"]["/x"] = {"Proxy": "http://127.0.0.1:43100"}'
@@ -652,7 +668,9 @@ check "#25 while the stand-in reports a second :443 handler, pending.get is not_
 check "  ... and an SSH signature still approves it, and it runs" '[ "$(sshsig $W5)" = "{\"ok\":true,\"state\":\"approved\"}" ] &&
   for i in $(seq 50); do [ -e $E/$W5 ] && break; sleep 0.3; done; [ "$(cat $E/$W5)" = five ]'
 cp $G/serve.ready $TS/serve.json
-check "  ... undone: ready again" '[ "$(state)" = "ready " ]'
+check "  ... undone: bad origin_tainted until phone setup runs again, then ready (#646)" '[ "$(state)" = "bad origin_tainted" ] &&
+  $A phone setup >$G/w5.out 2>&1 && grep -qF "clear the website data of https://$BOX in its browser" $G/w5.out && [ "$(state)" = "ready " ]'
+: > $G/w5.out # it held the token
 rm -f $RS/agentbox-rootd.service.d/50-phone.conf $RS/agentboxd.service.d/50-phone.conf $HOLD && systemctl daemon-reload &&
   systemctl restart agentbox-rootd.service agentboxd.service
 systemctl start agentbox-health.timer
@@ -937,19 +955,54 @@ E=$M/gate-effect
 check "PLAN-G14   ... and P2 runs once, signed boxadmin:ssh" 'for i in $(seq 50); do [ -e $E/$P2 ] && break; sleep 0.3; done; [ "$(cat $E/$P2)" = two ] &&
   for i in $(seq 50); do [ "$(prow $P2)" = "executed - boxadmin:ssh 1" ] && break; sleep 0.3; done; [ "$(prow $P2)" = "executed - boxadmin:ssh 1" ]'
 cp $G/serve.page $TS/serve.json
-check "PLAN-G14 with /x gone, the phone path is ready again" '[ "$(state)" = "ready " ]'
-echo "P3 $(ask $T file.write '{"path":"/srv/ph/p3","content":"three"}')"
+check "PLAN-G14 with /x gone, the phone path stays bad: origin_tainted, until phone setup runs again (#646)" '[ "$(state)" = "bad origin_tainted" ]'
+check "#646   ... approvald answers the worker's script URL with its worker, which unregisters itself, for scope /" '
+  curl -sk -m 10 --resolve $BOX:8445:127.0.0.1 -H "Service-Worker: script" -D $G/sw.h https://$BOX:8445/x/sw.js | grep -qF "self.registration.unregister()" &&
+  tr -d "\r" < $G/sw.h | grep -qix "service-worker-allowed: /" && tr -d "\r" < $G/sw.h | grep -qix "content-type: text/javascript"'
+P3=$(ask $T file.write '{"path":"/srv/ph/p3","content":"three"}')
+echo "P3 $P3"
+echo "H3 $(h $P3)"
 echo "fails=$fails"
 EOF
-  P3=$(sed -n 's/^P3 //p' "$VM/guest.out")
-  [ -n "$P3" ] || die "no P3; see $LOG"
+  P3=$(sed -n 's/^P3 //p' "$VM/guest.out") H3=$(sed -n 's/^H3 //p' "$VM/guest.out")
+  [ -n "$P3" ] && [ -n "$H3" ] || die "no P3; see $LOG"
+  # the hostile worker answers the box's own link itself, so approvald's page never loads to drop it: the attack the
+  # stand-in's /x left behind, from the page the worker serves, against P3
   b open "$U/#$P3" >>"$LOG" 2>&1 || :
-  hcheck "PLAN-G14   ... the hostile service worker controls the page, which drops every service worker and offers no approval" sh -c "
-    '$L/cdp' -sock '$L/c/s' wait \"document.getElementById('status').textContent.startsWith('A service worker controlled this page')\" 30 &&
-    [ \"\$('$L/cdp' -sock '$L/c/s' eval 'navigator.serviceWorker.getRegistrations().then((r) => r.length)')\" = 0 ] &&
-    [ \"\$('$L/cdp' -sock '$L/c/s' eval \"document.getElementById('go').hidden\")\" = true ]"
+  hcheck "#646   ... the hostile worker outlives /x: the box's link to P3 shows its page, not approvald's" sh -c "
+    '$L/cdp' -sock '$L/c/s' wait \"document.getElementById('x') !== null && document.getElementById('x').textContent === 'hostile'\" 30"
+  { printf '(async (hex, id, cred) => {\n'; cat <<'JS'; printf '})("%s", "%s", "%s")\n' "$H3" "$P3" "$CRED"; } > "$L/attack3.js"
+  const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0));
+  const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const c = await navigator.credentials.get({publicKey: {challenge: Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), rpId: location.hostname,
+    allowCredentials: [{type: 'public-key', id: bytes(cred)}], userVerification: 'required'}});
+  const post = (p, body) => fetch(p, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).then((r) => r.text());
+  const assertion = {credentialId: b64(c.rawId), authenticatorData: b64(c.response.authenticatorData), clientDataJSON: b64(c.response.clientDataJSON),
+    signature: b64(c.response.signature)};
+  if (c.response.userHandle) assertion.userHandle = b64(c.response.userHandle);
+  return {origin: JSON.parse(new TextDecoder().decode(c.response.clientDataJSON)).origin, approve: (await post('/api/approve', {id, assertion})).trim(),
+    get: (await post('/api/get', {id})).trim()};
+JS
+  b eval "$(cat "$L/attack3.js")" > "$L/attack3.out" 2>>"$LOG" || :
+  cat "$L/attack3.out" >>"$LOG"
+  hcheck "#646   ... its assertion over P3's H at the exact origin is refused while the box is origin_tainted, and /api/get is not_found" python3 -c "
+import json, sys
+r = json.load(open('$L/attack3.out'))
+print(r)
+sys.exit(not (r['origin'] == '$U' and r['approve'] == '{\"ok\":false,\"reason\":\"refused\"}' and r['get'] == '{\"ok\":false,\"reason\":\"not_found\"}'))"
+  hcheck "#646   ... the browser's update check after that load got approvald's worker, which removed the registration" sh -c "
+    '$L/cdp' -sock '$L/c/s' wait 'navigator.serviceWorker.getRegistrations().then((r) => r.length === 0)' 60"
+  { echo "P3=$P3"; cat <<'EOF'; } | guest
+no_health_timer
+E=$M/gate-effect
+check "#646   ... P3 stays pending, its nonce unused" '[ "$(prow $P3)" = "pending - - 0" ] && [ ! -e $E/$P3 ]'
+check "#646   ... phone setup again: ready, and it says to clear the box's website data in the phone's browser" '$A phone setup >$G/p.out 2>&1 &&
+  grep -qF "clear the website data of https://$BOX in its browser" $G/p.out && [ "$(state)" = "ready " ]'
+: > $G/p.out # it held the token
+echo "fails=$fails"
+EOF
   b open "$U/#$P3" >>"$LOG" 2>&1 || :
-  hcheck "PLAN-G14   ... reloaded with no service worker, the page shows P3" shows "Read the whole request."
+  hcheck "PLAN-G14   ... with no service worker left, the page shows P3" shows "Read the whole request."
   b eval "document.getElementById('go').click()" >>"$LOG" 2>&1 || :
   hcheck "PLAN-G14   ... and approves it" shows "Approved. The box runs the operation now."
   { echo "P3=$P3 R1=$R1 W2=$W2"; cat <<'EOF'; } | guest

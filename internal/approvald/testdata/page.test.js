@@ -149,6 +149,22 @@ function b64Checks() {
   }
 }
 
+// controlled (#354, #646): the page unregisters every service worker of its origin, and reports one that controls it,
+// and an error, as control. The phone gate's hostile worker answers navigations itself, so this is the one check of a
+// worker that lets the page load.
+async function workerChecks() {
+  const script = fs.readFileSync(path.join(dir, 'script.js'), 'utf8');
+  for (const [controller, fail, want] of [[{}, false, true], [null, false, false], [null, true, true]]) {
+    let gone = 0;
+    const reg = {unregister: async () => (gone++, true)};
+    const c = vm.createContext({crypto: webcrypto, TextEncoder, atob, btoa, navigator: {serviceWorker: {controller,
+      getRegistrations: async () => { if (fail) throw new Error('no registrations'); return [reg, reg]; }}}});
+    vm.runInContext(script, c, {filename: 'script.js'});
+    const got = await vm.runInContext('controlled()', c);
+    check(got === want && gone === (fail ? 0 : 2), 'controlled: controller ' + show(controller) + ', failing ' + fail + ': ' + got + ', ' + gone + ' unregistered');
+  }
+}
+
 (async () => {
   jcsChecks();
   escapeChecks();
@@ -156,6 +172,7 @@ function b64Checks() {
   b64Checks();
   await renderChecks();
   await reviewChecks();
+  await workerChecks();
   if (fails > 0) {
     console.log('page.test.js: ' + fails + ' of ' + checks + ' checks failed');
     process.exit(1);

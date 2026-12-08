@@ -193,7 +193,8 @@ The page writes the agent's text only as text, so markup in it can't run or chan
 - When an operation the phone approved ends, ntfy sends one alert with its name, its id and how it ended.
 - While the phone path is not `ready`, phone approvals are refused, and approvals from the laptop keep working.
 - The page refuses a request it can't show in full, one a human started, and one that would need you to type a value. Approve those from your laptop.
-- A service worker on the box's name could change what the page shows. If one controls the page, the page removes every service worker and offers no approval. Reload the page.
+- A service worker on the box's name could change what the page shows. Another handler on port 443 of the box's name, even for a moment, could leave one in the phone's browser. Once rootd's check sees content other than approvald's there, phone approvals stay refused, and `agentbox phone status` says `origin_tainted`, until you run `agentbox phone setup` again. Clear the box's website data in the phone's browser first: setup reminds you.
+- approvald answers a service worker's update check with a worker that removes itself, and the page removes every service worker it finds and offers no approval while one controls it. Reload the page.
 
 ## Not built yet
 

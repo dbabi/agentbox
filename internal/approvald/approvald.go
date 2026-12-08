@@ -41,8 +41,18 @@ var callTimeout = 10 * time.Second
 // routes are the API paths, each with the one call it makes.
 var routes = map[string]string{"/api/get": "pending.get", "/api/approve": "pending.approve_webauthn", "/api/finish": "passkey.finish"}
 
-//go:embed page/page.html page/page.css page/tables.gen.js page/page.js
+//go:embed page/page.html page/page.css page/tables.gen.js page/page.js page/unregister.js
 var files embed.FS
+
+// Unregister is the service worker approvald serves for every worker script fetch (page/unregister.js, #646): it
+// removes a registration another handler left on the box's name at the browser's next update check.
+var Unregister = func() []byte {
+	b, err := files.ReadFile("page/unregister.js")
+	if err != nil {
+		panic(err) // embedded
+	}
+	return b
+}()
 
 // Page is the one HTML document approvald serves, with its one inline style and its one inline script, tables.gen.js
 // then page.js. CSP allows exactly those two by their SHA-256.
@@ -111,10 +121,18 @@ func HTTP(s *Server) *http.Server {
 // ServeHTTP is GET / for the page, and POST /api/get, /api/approve and /api/finish with Content-Type application/json
 // and a Content-Length of at most 64 KiB; anything else is 404. An API request whose Sec-Fetch-Site is not same-origin
 // is 403, and a body that doesn't decode to its call is 400; neither calls rootd. Then rootd's reply, or 502 when
-// approve.sock gives none, or 503 while 8 calls are in flight. It logs no id and no body.
+// approve.sock gives none, or 503 while 8 calls are in flight. It logs no id and no body. A GET that carries
+// Service-Worker: script, which only a browser's fetch of a worker's script does, gets Unregister at any path, with
+// Service-Worker-Allowed: / so that it may take the place of a worker registered for all of the box's origin (#646).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for k, v := range Headers {
 		w.Header()[k] = []string{v}
+	}
+	if r.Method == http.MethodGet && slices.Equal(r.Header.Values("Service-Worker"), []string{"script"}) {
+		w.Header().Set("Content-Type", "text/javascript")
+		w.Header().Set("Service-Worker-Allowed", "/")
+		w.Write(Unregister)
+		return
 	}
 	if r.Method == http.MethodGet && r.RequestURI == "/" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

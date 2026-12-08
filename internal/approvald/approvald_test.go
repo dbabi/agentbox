@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -193,6 +194,62 @@ func TestRoutes(t *testing.T) {
 		case w.Body.Len() != 0:
 			t.Errorf("%s: a body %q", c.name, w.Body.String())
 		}
+	}
+}
+
+// #646: a GET that carries Service-Worker: script, at any path, gets the worker that unregisters itself, with
+// Service-Worker-Allowed: / and the headers, and calls no rootd; any other value, or another method, is no worker
+// fetch. Under node, the worker skips waiting at its install and unregisters its registration at its activation.
+func TestUnregisterWorker(t *testing.T) {
+	st := newStub(t, `{"ok":true}`+"\n")
+	s := New(st.path)
+	worker := func(method, path string, values ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		for _, v := range values {
+			r.Header.Add("Service-Worker", v)
+		}
+		return serve(s, r)
+	}
+	for _, path := range []string{"/x/sw.js", "/", "/sw.js?v=2", "/api/get"} {
+		w := worker(http.MethodGet, path, "script")
+		if w.Code != 200 || w.Header().Get("Content-Type") != "text/javascript" || w.Header().Get("Service-Worker-Allowed") != "/" ||
+			!bytes.Equal(w.Body.Bytes(), Unregister) || w.Header().Get("Content-Security-Policy") != CSP {
+			t.Errorf("%s: %d %q, %d bytes", path, w.Code, w.Header(), w.Body.Len())
+		}
+	}
+	for _, c := range []struct {
+		method string
+		values []string
+	}{{http.MethodGet, []string{"Script"}}, {http.MethodGet, []string{"script", "script"}}, {http.MethodGet, []string{"script, script"}},
+		{http.MethodPost, []string{"script"}}, {http.MethodHead, []string{"script"}}} {
+		if w := worker(c.method, "/x/sw.js", c.values...); w.Code != 404 || w.Header().Get("Service-Worker-Allowed") != "" {
+			t.Errorf("%s with Service-Worker %q: %d", c.method, c.values, w.Code)
+		}
+	}
+	if len(st.got()) != 0 {
+		t.Errorf("approve.sock got %q", st.got())
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("CI needs node (Ubuntu's nodejs)")
+		}
+		t.Skip("node not installed")
+	}
+	harness := `const h = {}; let skipped = false, gone = false;
+globalThis.self = {addEventListener: (k, f) => { h[k] = f; }, skipWaiting: () => { skipped = true; return Promise.resolve(); },
+  registration: {unregister: () => { gone = true; return Promise.resolve(true); }}};
+require(process.argv[1]);
+let waited;
+h.install({});
+h.activate({waitUntil: (p) => { waited = p; }});
+waited.then(() => { if (!skipped || !gone || h.fetch !== undefined) process.exit(1); console.log('unregistered'); });`
+	f := filepath.Join(t.TempDir(), "unregister.js")
+	if err := os.WriteFile(f, Unregister, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, "-e", harness, f).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "unregistered" {
+		t.Errorf("the worker under node: %v %s", err, out)
 	}
 }
 

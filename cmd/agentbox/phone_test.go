@@ -24,6 +24,17 @@ func TestPhoneCLI(t *testing.T) {
 	if _, err := stdout(t, func() error { return run([]string{"phone", "setup", "extra"}) }); err == nil {
 		t.Error("phone setup took a stray argument")
 	}
+	// #646: a setup that clears an origin taint says to clear the box's website data on the phone first; one that
+	// clears none says nothing of it
+	if out, _ := stdout(t, func() error { return run([]string{"phone", "setup"}) }); strings.Contains(string(out), "website data") {
+		t.Errorf("a setup with no taint: %s", out)
+	}
+	fakeAdmin(t, `{"ok":true,"box":"box.tail1234.ts.net","server":"https://box.tail1234.ts.net:8443","topic":"`+topic+`","token":"`+tok+
+		`","tainted":"mount: Web box.tail1234.ts.net:443 mounts \"/x\""}`)
+	if out, err := stdout(t, func() error { return run([]string{"phone", "setup"}) }); err != nil ||
+		!strings.Contains(string(out), "clear the website data of https://box.tail1234.ts.net in its browser") || !strings.Contains(string(out), `mounts "/x"`) {
+		t.Errorf("a setup that clears a taint: %v %s", err, out)
+	}
 	fakeAdmin(t, `{"ok":false,"reason":"refused","error":"phone setup: Tailscale SSH is on"}`)
 	if out, err := stdout(t, func() error { return run([]string{"phone", "setup"}) }); err == nil || !strings.Contains(string(out), "Tailscale SSH is on") {
 		t.Errorf("a refusal: %v %s", err, out)
