@@ -175,25 +175,21 @@ type pkUse struct {
 }
 
 // counterAlert is a phone approval refused for its signature counter: one at or below the one rootd holds, unless
-// both are 0 (WebAuthn §7.2 step 22), so the passkey may be a clone. One ALERT passkey_counter and one ntfy alert,
-// each time: only the passkey's own signature reaches this check.
+// both are 0 (WebAuthn §7.2 step 22), so the passkey may be a clone. The journal keeps each; the audit chain and ntfy
+// get them through refusedCall's throttle, as kind passkey_counter: the first ALERT at once, then at most one a minute
+// with the count since, and one ntfy alert an hour. An assertion held back for a row still pending can be replayed
+// once the counter passed it, as often as approvald likes, so one record each would let it flood both.
 func (s *server) counterAlert(id string, pk *pkUse) {
 	var approver string
 	var stored int64
 	s.db.QueryRow(`SELECT approver, sign_count FROM passkeys WHERE reg_id=?`, pk.reg).Scan(&approver, &stored)
-	log.Printf("ALERT passkey_counter: pending %s: passkey %s of approver %s signed with counter %d, not above the %d rootd holds: refused",
+	log.Printf("passkey_counter: pending %s: passkey %s of approver %s signed with counter %d, not above the %d rootd holds: refused",
 		id, pk.reg, approver, pk.signCount, stored)
-	if s.audit != nil {
-		go s.audit(map[string]any{"type": "ALERT", "reason": "passkey_counter", "id": id, "regId": pk.reg, "approver": approver,
-			"signCount": pk.signCount, "stored": stored})
-	}
-	if s.cfg.Alert != nil {
-		msg := "A phone approval of " + id + " with passkey " + pk.reg + " of approver " + approver + " carried a signature counter " +
-			"that is not above the one rootd holds, so the passkey may be a clone, and rootd refused it. Revoke it: agentbox passkey revoke --id " + pk.reg
-		if err := s.cfg.Alert("agentbox: passkey counter", msg); err != nil {
-			log.Printf("alert not queued: %v", err)
-		}
-	}
+	s.refusedCall(approveKind{"passkey_counter", "agentbox: passkey counter", "A phone approval of " + id + " with passkey " + pk.reg +
+		" of approver " + approver + " carried a signature counter that is not above the one rootd holds, so the passkey may be a clone, and " +
+		"rootd refused it. Revoke it: agentbox passkey revoke --id " + pk.reg + ". The ALERT passkey_counter records in the audit chain count " +
+		"every one; this alert comes at most once an hour."},
+		map[string]any{"id": id, "regId": pk.reg, "approver": approver, "signCount": pk.signCount, "stored": stored})
 }
 
 // viewLink is the Click URL of row id's ntfy push (§5.4 Phone flow step 1): https://<box>/#<id> for a phone-eligible

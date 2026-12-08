@@ -401,8 +401,10 @@ func TestPhoneCredentialStates(t *testing.T) {
 
 // #25: the signature counter moves in the approval's transaction. A count must rise, unless it and the stored one are
 // both 0, as synced passkeys keep them: from 0, 0 approves and 5 approves; then 5, 3 and 0 are each refused with the
-// row and the counter as they were, one ALERT passkey_counter and one ntfy alert each; then 6 approves. A passkey that
-// registered with 10 is refused at 0.
+// row and the counter as they were; then 6 approves. A passkey that registered with 10 is refused at 0. The first
+// refusal's ALERT passkey_counter and ntfy alert go out at once; the ALERTs after it count the rest, at most one a
+// minute, with one ntfy alert an hour. An assertion held back for a row still pending, replayed 40 times once the
+// counter passed it, is refused each time and leaves the row pending, with no more records or alerts than that (#641).
 func TestPhoneCounter(t *testing.T) {
 	x := newPhoneRig(t)
 	x.s.reqs.Lock() // no runner: each approved row stays approved
@@ -440,20 +442,45 @@ func TestPhoneCounter(t *testing.T) {
 	if rep := x.phone(id, k10); rep != refused {
 		t.Errorf("a passkey registered at 10, signing 0: %s", rep)
 	}
-	recs := x.records(4, "ALERT", `"reason":"passkey_counter"`)
-	if len(recs) != 4 || !strings.Contains(recs[0], `"signCount":5`) || !strings.Contains(recs[0], `"stored":5`) || !strings.Contains(recs[0], `"regId":"`+reg+`"`) {
-		t.Errorf("the ALERT passkey_counter records: %v", recs)
+	ntfy := func() (n int) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		for _, a := range x.alerts {
+			if strings.HasPrefix(a, "agentbox: passkey counter: ") {
+				n++
+			}
+		}
+		return n
 	}
-	nt := 0
-	x.mu.Lock()
-	for _, a := range x.alerts {
-		if strings.HasPrefix(a, "agentbox: passkey counter: ") {
-			nt++
+	recs := x.records(1, "ALERT", `"reason":"passkey_counter"`)
+	if len(recs) != 1 || !strings.Contains(recs[0], `"signCount":5`) || !strings.Contains(recs[0], `"stored":5`) || !strings.Contains(recs[0], `"regId":"`+reg+`"`) ||
+		!strings.Contains(recs[0], `"count":1`) || ntfy() != 1 {
+		t.Errorf("the first ALERT passkey_counter %v, and %d ntfy alerts", recs, ntfy())
+	}
+	x.flushed()
+	if sum, _ := x.alertSum("passkey_counter", 4); sum != 4 || len(x.records(2, "ALERT", `"reason":"passkey_counter"`)) != 2 || ntfy() != 1 {
+		t.Errorf("the ALERT passkey_counter records count %d refusals in %d records, with %d ntfy alerts; want 4 in 2, and 1",
+			sum, len(x.records(2, "ALERT", `"reason":"passkey_counter"`)), ntfy())
+	}
+	// a held assertion: made for a row, kept back while the passkey approves another, then replayed 40 times
+	held, after := x.write(t, "/srv/claude/held"), x.write(t, "/srv/claude/after")
+	a, b := x.assertion(held, k), x.assertion(after, k)
+	a.SignCount, b.SignCount = 7, 8
+	if rep := x.send(after, k.CredID, b, nil); rep != ok {
+		t.Fatalf("the approval after the held one: %s", rep)
+	}
+	before, pk := x.rowOf(held), x.counter(reg)
+	for i := 0; i < 40; i++ {
+		x.clk.add(10)
+		if rep := x.send(held, k.CredID, a, nil); rep != refused {
+			t.Fatalf("replay %d: %s", i, rep)
 		}
 	}
-	x.mu.Unlock()
-	if nt != 4 {
-		t.Errorf("%d ntfy alerts for the counter, want 4", nt)
+	x.flushed()
+	sum, _ := x.alertSum("passkey_counter", 44)
+	if recs := x.records(3, "ALERT", `"reason":"passkey_counter"`); sum != 44 || len(recs) != 3 || ntfy() != 1 || x.rowOf(held) != before || x.counter(reg) != pk {
+		t.Errorf("40 replays: %d refusals counted in %d records, %d ntfy alerts, the row %s (was %s), the passkey %s (was %s)", sum, len(recs), ntfy(),
+			x.rowOf(held), before, x.counter(reg), pk)
 	}
 }
 
