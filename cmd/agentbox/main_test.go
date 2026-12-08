@@ -610,6 +610,7 @@ func TestPrintable(t *testing.T) {
 			"\nline 2\tx \u00e9" + `\udb40\udc01`,
 		"s\u0336t \u0489 \u3164\u115f\u1160\uffa0 \u2800 \u2764\ufe0f e\u0301 a\U000e0100 \u034f\u17b4": `s\u0336t \u0489 \u3164\u115f\u1160\uffa0 \u2800 ` +
 			"\u2764" + `\ufe0f e\u0301 a\udb40\udd00 \u034f\u17b4`,
+		"x\u1161y\u11a8 z\ud7b0 \uac00": `x\u1161y\u11a8 z\ud7b0 ` + "\uac00",
 	} {
 		if got := printable(in); got != want {
 			t.Errorf("printable(%q) = %q, want %q", in, got, want)
