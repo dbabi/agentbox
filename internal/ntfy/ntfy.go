@@ -49,13 +49,18 @@ const (
 // ServerYML is /etc/ntfy/server.yml. listen-http "-" turns off ntfy's default :80 on every interface; deny-all needs
 // auth-file to mean anything; upstream-base-url (the iOS push relay, which gets only SHA-256(base-url/topic) and the
 // message id, and publishes them openly: hence alertPrefix) needs base-url, or ntfy refuses to start. The phone app
-// reads its topic through the API, so the web app is off: the front on :8443 serves no page (#344).
+// reads its topic through the API, so the web app is off: the front on :8443 serves no page (#344). ntfy gives every
+// client on its Unix socket the address 0.0.0.0, so without behind-proxy the front's tailnet clients and the box's own
+// publishers would be one rate-limit visitor, and any peer could spend the box's request and auth-failure tokens. With
+// it, ntfy takes the visitor from the X-Forwarded-For that tailscale serve sets to the peer's address, and the box's
+// publishers, which send none, stay 0.0.0.0 (#644).
 func ServerYML(baseURL string) string {
 	return `# Written by agentbox-reconcile (ARCHITECTURE.md §2); local edits are replaced at the next boot.
 base-url: "` + baseURL + `"
 listen-http: "-"
 listen-unix: ` + Socket + `
 listen-unix-mode: 0660
+behind-proxy: true
 web-root: disable
 cache-file: /var/lib/ntfy/cache.db
 auth-file: ` + AuthFile + `

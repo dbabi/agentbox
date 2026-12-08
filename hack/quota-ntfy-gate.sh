@@ -29,7 +29,9 @@
 #          #344: server.yml turns the web app off, and with no phone record its base URL names the hostname and ntfy
 #          has no phone user. The ntfy front on 127.0.0.1:43200 relays to ntfy for root, whose /v1/health answers
 #          through it while / is 404, and ntfy's ACLs hold through it; nobody can't connect; the front runs as a dynamic
-#          user in agentbox-notify with only lo in its network namespace.
+#          user in agentbox-notify with only lo in its network namespace. #644: ntfy is behind-proxy, so a tailnet peer
+#          that spends its rate-limit and auth-failure tokens through the front gets 429, and the box's own publish on
+#          ntfy's socket still gets 200.
 # A run with ntfy first checks that ntfy.sh answers from here, before install, and the ntfy block checks it from the
 # box after the reboot (hack/preflight.sh, #147); there each check that needs ntfy.sh prints ENV, not FAIL, when it
 # doesn't answer. PREFLIGHT_NTFY=host:port (test only) points the first check elsewhere. PASS/FAIL/ENV lines go to
@@ -204,6 +206,16 @@ check "#344   ... nobody can't connect to it (the firewall's port_allow names ui
 check "#344   ... it runs as a dynamic user in agentbox-notify, with only lo in its network namespace" 'p=$(systemctl show -P MainPID agentbox-ntfy-front.service) && [ "$p" -gt 0 ] &&
   u=$(awk "/^Uid:/ {print \$2}" /proc/$p/status) && [ "$u" -ge 61184 ] && [ "$u" -le 65519 ] && awk "/^Groups:/" /proc/$p/status | grep -qw "$(getent group agentbox-notify | cut -d: -f3)" &&
   [ "$(nsenter -t $p -n ip -o link | awk "{print \$2}")" = "lo:" ]'
+# #644: each of the front's clients is its own ntfy visitor. tailscale serve sets X-Forwarded-For to the peer's address
+# and ntfy takes it (behind-proxy), so a peer that spends its request tokens (burst 60) and its auth-failure tokens
+# (burst 30) leaves the box's own publishers, on the Unix socket with no X-Forwarded-For, theirs
+check "#644 server.yml has behind-proxy on" 'grep -qx "behind-proxy: true" /etc/ntfy/server.yml'
+check "#644   ... 61 anonymous and 31 bad-token reads through the front, as one tailnet peer, get it 429, and the box's own publish still gets 200" '
+  bad=$(printf "Bearer tk_bogus" | base64 | tr "+/" "-_" | tr -d "=") &&
+  for i in $(seq 61); do f -H "X-Forwarded-For: 100.64.0.7" "http://127.0.0.1:43200/agentbox-gate/json?poll=1" >/dev/null; done &&
+  [ "$(f -H "X-Forwarded-For: 100.64.0.7" "http://127.0.0.1:43200/agentbox-gate/json?poll=1")" = 429 ] &&
+  for i in $(seq 31); do f -H "X-Forwarded-For: 100.64.0.7" "http://127.0.0.1:43200/agentbox-gate/json?poll=1&auth=$bad" >/dev/null; done &&
+  [ "$(c -H "Authorization: Bearer $T" -d gate-after-a-peer http://localhost/agentbox-gate)" = 200 ]'
 # #220: ntfy forwards each publish to ntfy.sh as a poll request (the iOS push relay), on the topic SHA-256(base-url/
 # topic), with the message id and not the text. ntfy.sh keeps no copy, so a stream that opened first watches for it.
 U=/tmp/gate-upstream; : > $U.json; tu=$(date +%s)

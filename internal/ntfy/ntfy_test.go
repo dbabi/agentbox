@@ -20,7 +20,7 @@ import (
 func TestServerYML(t *testing.T) {
 	y := ServerYML(BaseURL("box"))
 	for _, l := range []string{`base-url: "https://box:8443"`, `listen-http: "-"`, "listen-unix: /run/ntfy/ntfy.sock", "web-root: disable",
-		"listen-unix-mode: 0660", "auth-file: /var/lib/ntfy/user.db", "auth-default-access: deny-all", `upstream-base-url: "https://ntfy.sh"`} {
+		"listen-unix-mode: 0660", "behind-proxy: true", "auth-file: /var/lib/ntfy/user.db", "auth-default-access: deny-all", `upstream-base-url: "https://ntfy.sh"`} {
 		if !strings.Contains("\n"+y, "\n"+l+"\n") {
 			t.Errorf("server.yml has no line %q", l)
 		}
