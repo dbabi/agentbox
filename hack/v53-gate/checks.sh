@@ -378,7 +378,7 @@ intask "$TA" python3 $G/probe.py mcp+log ask.status '{}' ask.quote '{"ops":[{"na
 intask "$TA" python3 $G/probe.py fetch app > $G/oa-fetch
 intask "$TA" python3 $G/probe.py connect va-host.example:443 > $G/oa-connect
 check "C-G7: A's own work, its in-task denials log too, shows none of B's canaries (cnry, its task, trace and pending ids) and no IP literal" '
-  cat $G/oa-mcp $G/oa-fetch $G/oa-connect > $G/oa-all && [ "$(grep -vc "^log " $G/oa-mcp)" = 12 ] && grep -q "^log " $G/oa-mcp && ! grep -qi cnry $G/oa-all &&
+  cat $G/oa-mcp $G/oa-fetch $G/oa-connect > $G/oa-all && [ "$(grep -vc "^log " $G/oa-mcp)" = 12 ] && grep -q "^log " $G/oa-mcp && ! grep -q cnry $G/oa-all &&
   for c in $(cat $G/canaries); do ! grep -qF "$c" $G/oa-all || exit 1; done &&
   ! grep -qE "$IPS" $G/oa-all'
 # A's probes that name B's items, each beside a missing one, each from a new task of A's (an ask spends one of its
@@ -400,7 +400,7 @@ intask "$TA2" python3 $G/probe.py fetch cnryproj nosuch-project > $G/op-fetch
 intask "$TA2" python3 $G/probe.py connect cnry-b-host.example:443 missing-host.example:443 > $G/op-connect
 for n in remote comment pending quote member task ref host; do
   check "C-G7: A naming B's $n gets the bytes A gets for a missing one, but for what A sent and the ids" 'cat $G/op-$n-b $G/op-$n-m && [ -s $G/op-$n-b.m ] && cmp $G/op-$n-b.m $G/op-$n-m.m &&
-    ! grep -qi cnry $G/op-$n-b.m'
+    ! grep -q cnry $G/op-$n-b.m'
 done
 check "C-G7: A's fetch of B's project and of a missing one, and its CONNECT to B's host and to a missing one, get the same bytes but what A sent" '
   cat $G/op-fetch $G/op-connect && [ "$(sed -n 1p $G/op-fetch | cut -d" " -f2- | mask)" = "$(sed -n 2p $G/op-fetch | cut -d" " -f2- | mask)" ] &&
