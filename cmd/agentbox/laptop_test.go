@@ -898,6 +898,11 @@ func TestLaptopBatch(t *testing.T) {
 		{"members out of order", edit(func(m map[string]any) { member(m, 1)["idx"] = 2 }), "bad_reply"},
 		{"a member with no pending id", edit(func(m map[string]any) { member(m, 1)["id"] = "task_01JF0000000000000000000000" }), "bad_reply"},
 		{"a member key the reply has not", edit(func(m map[string]any) { member(m, 1)["state"] = "pending" }), "bad_reply"},
+		{"a re-spaced batch p with a matching h", edit(func(m map[string]any) {
+			var b bytes.Buffer
+			json.Indent(&b, []byte(m["p"].(string)), "", " ")
+			m["p"], m["h"] = b.String(), approval.HashHex(b.Bytes())
+		}), "not_canonical"},
 	} {
 		r.set("get", c.reply)
 		out, _, calls, err := r.run("3\n7\n", laptopArgv...)
