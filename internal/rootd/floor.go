@@ -109,56 +109,54 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string, items []c
 		return rep
 	}
 	ex, read, eff, c, b := bo.ex, bo.read, bo.eff, bo.c, bo.b
-	// the outcome, from one taint read; once more if auditd NACKs the INTENT for an epoch that moved since (§5.2)
-	for try := 0; ; try++ {
-		tainted, epochs, err := s.effectiveTaint(row.task)
-		if err != nil {
-			if o.Class != ops.Read {
-				log.Printf("%s task %s: taint.get: %v", o.Name, row.task, err)
-				return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_taint")
-			}
-			tainted, epochs = true, map[string]int64{} // a read still runs, as a tainted task's
+	// the outcome, from one taint read
+	tainted, epochs, err := s.effectiveTaint(row.task)
+	if err != nil {
+		if o.Class != ops.Read {
+			log.Printf("%s task %s: taint.get: %v", o.Name, row.task, err)
+			return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_taint")
 		}
-		v, why, d := floorOutcome(o, row, tainted, b, cedar, s.pushView(c, o, b, tainted))
-		switch v {
-		case verdictDeny:
-			return deny(d, "floor.outcome")
-		case verdictAsk:
-			return s.submit(o, row, c.id, b, tainted, epochs, why, digest)
-		}
-		var rep reply
-		var moved bool
-		if read {
-			// a read changes nothing, so it has no row: its P exists only in its INTENT
-			p := pendingP{P: approval.P{Name: o.Name, Agent: row.agent, Task: row.task, Chain: row.chain, Trace: row.trace, TaintEpochs: epochs}, args: b.args}
-			rep, moved = s.run(o, p, func(id string) effectOut {
-				out, err := eff(id, args)
-				return effectOf(o.Name, out, err)
-			})
-		} else {
-			rb, ask := b, ""
-			if o.Sig == ops.SigPolicy {
-				// a push a standing policy lets run: GitHub's own answer first, and the policy again in its run row's
-				// transaction (§5.3)
-				if rb, ask, rep = s.pushRead(o, b); rep != nil {
-					return rep
-				}
-			}
-			if ask == "" {
-				// its own id: the binder's stays for an ask a second try may make, whose gh.* marker names it
-				rep, moved, ask = s.runEffect(o, row, ids.New(ids.Pending), rb, epochs, ex, digest)
-			}
-			if ask != "" {
-				return s.submit(o, row, c.id, rb, tainted, epochs, ask, digest)
+		tainted, epochs = true, map[string]int64{} // a read still runs, as a tainted task's
+	}
+	v, why, d := floorOutcome(o, row, tainted, b, cedar, s.pushView(c, o, b, tainted))
+	switch v {
+	case verdictDeny:
+		return deny(d, "floor.outcome")
+	case verdictAsk:
+		return s.submit(o, row, c.id, b, tainted, epochs, why, digest)
+	}
+	var moved bool
+	if read {
+		// a read changes nothing, so it has no row: its P exists only in its INTENT
+		p := pendingP{P: approval.P{Name: o.Name, Agent: row.agent, Task: row.task, Chain: row.chain, Trace: row.trace, TaintEpochs: epochs}, args: b.args}
+		rep, moved = s.run(o, p, func(id string) effectOut {
+			out, err := eff(id, args)
+			return effectOf(o.Name, out, err)
+		})
+	} else {
+		rb, ask := b, ""
+		if o.Sig == ops.SigPolicy {
+			// a push a standing policy lets run: GitHub's own answer first, and the policy again in its run row's
+			// transaction (§5.3)
+			if rb, ask, rep = s.pushRead(o, b); rep != nil {
+				return rep
 			}
 		}
-		if !moved {
-			return rep
+		if ask == "" {
+			// its own id: the binder's stays for the ask a lapsed push policy makes instead, whose gh.* marker names it
+			rep, moved, ask = s.runEffect(o, row, ids.New(ids.Pending), rb, epochs, ex, digest)
 		}
-		if try > 0 {
-			return deny(floor(ops.Busy, "", o.Name), "floor.taint_moved") // two NACKs in a row: the task may send it again
+		if ask != "" {
+			return s.submit(o, row, c.id, rb, tainted, epochs, ask, digest)
 		}
 	}
+	if moved {
+		// auditd NACKed the INTENT for an epoch that moved since the taint read, and nothing ran. agentboxd's Cedar
+		// outcome read the taint from before, so it decides nothing now: the task sends the op again, and Cedar decides
+		// it on the new taint (§5.2)
+		return deny(floor(ops.Busy, "", o.Name), "floor.taint_moved")
+	}
+	return rep
 }
 
 // boundOp is an op past the floor's checks up to its taint read (bindOp): its executor, or a gh.* read's effect, the
@@ -225,7 +223,7 @@ func (s *server) pendingID() string {
 
 // run is a read the floor lets run (§5.2): INTENT with the audit classes applied, bound to the effective taint epochs,
 // auditd's ACK, the read, RESULT. moved reports an INTENT auditd NACKed because an epoch moved since the taint read:
-// nothing ran, and the floor decides again.
+// nothing ran, and the floor answers BUSY.
 func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep reply, moved bool) {
 	logged := ops.Classify(o.Args, p.args)
 	if s.cfg.RawAudit {
@@ -278,7 +276,7 @@ func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep r
 // pending id id and its stored P, before the INTENT, so recovery finds every effect whose INTENT has no RESULT. Then
 // the INTENT (P's h and bound, its args with the audit classes applied, the epochs the floor read), auditd's ACK, the
 // effect of the stored P, RESULT and the row's final state. moved reports an INTENT auditd NACKed because an epoch
-// moved: the row ends refused STALE:taint_moved, nothing ran, and the floor decides again. A run row is never an ask:
+// moved: the row ends refused STALE:taint_moved, nothing ran, and the floor answers BUSY. A run row is never an ask:
 // no budget, cap or match key counts it. policy is the digest of the set that decided Cedar's Run, which P binds (#348).
 // A repo.push's row and INTENT name the standing policy that lets it run, its signer and policy id, and no sig; with
 // none that covers it in the row's transaction, there is no row, and ask is why the push asks instead (§5.3).
