@@ -712,6 +712,40 @@ func TestRestoreRecover(t *testing.T) {
 	if r := u.record("RESULT", id); !strings.Contains(r, `"status":"executed"`) || u.block() != "" || u.s.undoing("claude") != "" {
 		t.Errorf("the sweep: RESULT %s, block %q", r, u.block())
 	}
+	// a RESULT auditd records but whose ACK is lost, and an INTENT that never reached auditd while op.get failed: each
+	// row stays executing with its block, and the sweep settles it from auditd's record alone, and lifts the block
+	state := func(id string) (st string) {
+		u.s.db.QueryRow(`SELECT state || ' ' || coalesce(reason, '') FROM pending WHERE id=?`, id).Scan(&st)
+		return st
+	}
+	q := u.s.auditQ
+	for _, c := range []struct{ lost, want string }{{"RESULT", "executed "}, {"INTENT", "refused BUSY"}} {
+		u.put(t, "b.txt", "two")
+		id := u.undone(t, task)
+		u.s.audit = func(r map[string]any) error {
+			if r["type"] != c.lost || r["opId"] != id {
+				return ack(r)
+			}
+			if c.lost == "RESULT" {
+				ack(r)
+			}
+			return errors.New("no ACK")
+		}
+		u.s.auditQ = func(r map[string]any) (map[string]any, error) {
+			if r["type"] == "op.get" && r["opId"] == id {
+				return nil, errors.New("auditd down")
+			}
+			return q(r)
+		}
+		if rep := u.approve(t, id); rep["state"] != "executing" || u.block() != "undo:"+id {
+			t.Fatalf("no %s ACK: %v, block %q", c.lost, rep, u.block())
+		}
+		u.s.audit, u.s.auditQ = ack, q
+		u.s.sweep()
+		if st := state(id); st != c.want || u.block() != "" || u.s.undoing("claude") != "" {
+			t.Errorf("the sweep after no %s ACK: %q, block %q, undoing %q", c.lost, st, u.block(), u.s.undoing("claude"))
+		}
+	}
 	// a bind's block an earlier rootd left
 	attach.Begin(u.s.db, "claude", "undo:"+ids.New(ids.Snap), time.Now())
 	u.s.reconcileStart()
