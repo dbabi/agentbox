@@ -800,6 +800,28 @@ func TestPhoneViewLink(t *testing.T) {
 	if d, click := ask(x.task, "file.write", w("/srv/claude/v2")); click != "https://"+tsBox+"/#"+d.ID {
 		t.Errorf("a passkey confirmed: click %q", click)
 	}
+	// a re-pend's or re-offer's alert, queued in the transaction that makes its row (notifyTx, #636), has the link
+	// too, from the base read before the transaction; the row is marked notified there
+	t3 := x.startTaskID(t)
+	x.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + t3, "source": "test"})
+	d, _ := ask(t3, "file.write", w("/srv/claude/v5"))
+	x.s.db.Exec(`UPDATE pending SET notified=0 WHERE id=?`, d.ID)
+	base := x.s.viewBase() // before the transaction: it reads rootd.db, whose one connection the transaction holds
+	tx, err := x.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.s.notifyTx(tx, d.ID, base, "agentbox: ask from claude", "notifyTx "+d.ID)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var click string
+	var notified bool
+	x.s.db.QueryRow(`SELECT click FROM alert_outbox WHERE msg=?`, "notifyTx "+d.ID).Scan(&click)
+	x.s.db.QueryRow(`SELECT notified FROM pending WHERE id=?`, d.ID).Scan(&notified)
+	if click != "https://"+tsBox+"/#"+d.ID || !notified {
+		t.Errorf("notifyTx: click %q, notified %v", click, notified)
+	}
 	x.serve(t, false)
 	if _, click := ask(x.task, "file.write", w("/srv/claude/v3")); click != "" {
 		t.Errorf("the phone path off: click %q", click)
