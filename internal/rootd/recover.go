@@ -238,7 +238,7 @@ func (s *server) toIndeterminate(id string, p pendingP) {
 			err = s.fill(&x, now)
 		}
 		switch {
-		case errors.Is(err, errDenied):
+		case errors.As(err, new(denied)):
 			log.Printf("pending %s: not re-offered: %v", id, err)
 		case err != nil:
 			log.Printf("pending %s: indeterminate, but its re-offer: %v; left executing for the sweep", id, err)
@@ -573,21 +573,24 @@ func (s *server) repend(row pendingRow, p pendingP, moved map[string]int64) repl
 	return reply{"ok": false, "id": id, "state": "refused", "reason": d.Code + ":" + d.What, "next": next, "error": why}
 }
 
-// errDenied is repass's answer for an op that may not ask again: a Deny, or a P no pass can take.
-var errDenied = errors.New("denied")
+// denied is repass's answer for an op that may not ask again: a Deny, or a P no pass can take. Its text is the reason
+// alone, as the journal logs it.
+type denied string
+
+func (d denied) Error() string { return string(d) }
 
 // repass is a re-pend's decision (§5.2, Appendix D), and a re-offer's: floorOutcome on the stored P, with the task's
 // taint and the standing push policy as rootd reads them now, and rootd's own Cedar pass: Authorize over set, with P's
 // chain, that taint and the worst case of each value rootd doesn't keep, workspaceBound false, riskEscalated true and
 // budgetLeftCents 0. A subject that moved (auditd's NACK names it) and left the view counts as tainted, the worst
 // case too: rootd can't read its taint. Run or Ask re-pends, as an ask with the floor's fine reason; a Deny is
-// errDenied, and any other error is an error. It returns the re-pend's inputs: P's own, with the epoch of every subject
+// denied, and any other error is an error. It returns the re-pend's inputs: P's own, with the epoch of every subject
 // P bound as moved and the view give it now, and the view's others, and set's digest, so the re-pend binds the set that
 // decided it.
 func (s *server) repass(p pendingP, moved map[string]int64, set *policy.Set) (pInputs, string, error) {
 	o, ok := ops.Lookup(p.Name)
 	if !ok {
-		return pInputs{}, "", fmt.Errorf("%w: %s is no registry op", errDenied, p.Name)
+		return pInputs{}, "", denied(p.Name + " is no registry op")
 	}
 	tainted, view, err := s.effectiveTaint(p.Task)
 	if err != nil {
@@ -613,7 +616,7 @@ func (s *server) repass(p pendingP, moved map[string]int64, set *policy.Set) (pI
 		rs, err = policy.ResourcesFor(p.Name, p.args, p.Agent, nil) // no agent has skills yet (milestone 8)
 	}
 	if err != nil {
-		return pInputs{}, "", fmt.Errorf("%w: the input of rootd's Cedar pass: %v", errDenied, err)
+		return pInputs{}, "", denied(fmt.Sprintf("the input of rootd's Cedar pass: %v", err))
 	}
 	var ds []policy.Decision
 	for _, r := range rs {
@@ -621,12 +624,12 @@ func (s *server) repass(p pendingP, moved map[string]int64, set *policy.Set) (pI
 	}
 	dec := policy.Strictest(ds...)
 	if dec.Outcome == policy.Deny {
-		return pInputs{}, "", fmt.Errorf("%w: rootd's Cedar pass denies it: %s %s (%s)", errDenied, dec.Code, dec.Rule, dec.Diag)
+		return pInputs{}, "", denied(fmt.Sprintf("rootd's Cedar pass denies it: %s %s (%s)", dec.Code, dec.Rule, dec.Diag))
 	}
 	row, b := taskRow{task: p.Task, agent: p.Agent, trace: p.Trace, chain: p.Chain}, binding{args: p.args, bound: p.bound}
 	v, why, _ := floorOutcome(o, row, tainted, b, cedarOutcome{v: verdict(dec.Outcome), cause: dec.Cause}, s.pushView(&bindCtx{row: row}, o, b, tainted))
 	if v == verdictDeny {
-		return pInputs{}, "", fmt.Errorf("%w: the floor denies it", errDenied)
+		return pInputs{}, "", denied("the floor denies it")
 	}
 	epochs := map[string]int64{}
 	maps.Copy(epochs, p.TaintEpochs)
