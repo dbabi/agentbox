@@ -76,11 +76,14 @@ func BaseURL(host string) string { return "https://" + host + ":8443" }
 
 // PhonePath is phone setup's record, which rootd's phone.setup writes last (§5.4): {"box": the box's tailnet name}.
 // ntfy's base URL and every Click URL name that box. No file: the phone path is off. A var: tests point it elsewhere.
+// rootd's serve check adds tainted once it sees foreign content served on the box's name, and only phone setup
+// clears it (#646).
 var PhonePath = "/var/lib/agentbox/control/phone.json"
 
-// Phone is PhonePath's content.
+// Phone is PhonePath's content. Tainted is the serve check's reason and detail for the foreign content it saw, or "".
 type Phone struct {
-	Box string `json:"box"`
+	Box     string `json:"box"`
+	Tainted string `json:"tainted,omitempty"`
 }
 
 // boxRE is the box's tailnet name: <name>.<tailnet>.ts.net, three LDH labels and ts.net, lowercase (#344).

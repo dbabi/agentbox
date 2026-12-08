@@ -363,8 +363,74 @@ func TestPhoneSetup(t *testing.T) {
 	}
 	// setup again on its own config: the same two writes, no refusal
 	os.Remove(filepath.Join(x.dir, "calls"))
-	if rep := x.s.admin(request{Op: "phone.setup"}, peer{}); rep["ok"] != true || strings.Count(x.calls(), "\n") != 2 {
+	if rep := x.s.admin(request{Op: "phone.setup"}, peer{}); rep["ok"] != true || strings.Count(x.calls(), "\n") != 2 || rep["tainted"] != nil {
 		t.Errorf("setup again: %v, calls %q", rep, x.calls())
+	}
+
+	// #646: foreign content on the box's name, even once, taints its origin until setup runs again. Each such tamper,
+	// undone, leaves the check bad origin_tainted and the mark in phone.json; setup clears it, and its reply names it.
+	// A tamper that serves nothing on the box's origin, undone, is ready again with no mark. With no record yet, the
+	// mark goes in a new one, with the box's name.
+	ready := tsServeJSON(nil)
+	for _, c := range []struct {
+		name, reason string
+		edit         func(m map[string]any)
+		record       bool
+	}{
+		{"a /x mount", "mount", func(m map[string]any) {
+			at(m, "Web", tsBox+":443", "Handlers")["/x"] = map[string]any{"Proxy": "http://127.0.0.1:8099"}
+		}, true},
+		{"a Text handler", "handler", func(m map[string]any) { at(m, "Web", tsBox+":443", "Handlers")["/"] = map[string]any{"Text": "hello"} }, true},
+		{"another target", "target", func(m map[string]any) {
+			at(m, "Web", tsBox+":443", "Handlers", "/")["Proxy"] = "http://127.0.0.1:45001"
+		}, true},
+		{"Funnel", "funnel", func(m map[string]any) { m["AllowFunnel"] = map[string]any{tsBox + ":443": true} }, true},
+		{"a Service", "service", func(m map[string]any) { m["Services"] = map[string]any{"svc:x": map[string]any{}} }, true},
+		{"Foreground", "foreground", func(m map[string]any) { m["Foreground"] = map[string]any{"s1": map[string]any{}} }, true},
+		{"an unknown field", "field", func(m map[string]any) { m["Other"] = true }, true},
+		{"a /x mount, before any setup", "mount", func(m map[string]any) {
+			at(m, "Web", tsBox+":443", "Handlers")["/x"] = map[string]any{"Proxy": "http://127.0.0.1:8099"}
+		}, false},
+	} {
+		if !c.record {
+			os.Remove(ntfy.PhonePath)
+		}
+		x.write(t, "serve.json", tsServeJSON(c.edit))
+		if st := x.s.phoneStatus(); st.State != PhoneBad || st.Reason != c.reason {
+			t.Errorf("%s: %+v", c.name, st)
+		}
+		x.write(t, "serve.json", ready)
+		p, _ := ntfy.ReadPhone(ntfy.PhonePath)
+		if st := x.s.phoneStatus(); st.State != PhoneBad || st.Reason != "origin_tainted" || !strings.HasPrefix(p.Tainted, c.reason+": ") || p.Box != tsBox {
+			t.Errorf("%s, undone: %+v, phone.json %+v", c.name, st, p)
+		}
+		if _, ok := x.s.phoneReady(); ok {
+			t.Errorf("%s, undone: phoneReady", c.name)
+		}
+		rep := x.s.admin(request{Op: "phone.setup"}, peer{})
+		if p, _ = ntfy.ReadPhone(ntfy.PhonePath); rep["ok"] != true || !strings.HasPrefix(fmt.Sprint(rep["tainted"]), c.reason+": ") || p.Tainted != "" {
+			t.Errorf("%s: setup again: %v, phone.json %+v", c.name, rep, p)
+		}
+		if st := x.s.phoneStatus(); st.State != PhoneReady {
+			t.Errorf("%s: after setup: %+v", c.name, st)
+		}
+	}
+	for _, c := range []struct {
+		name, file string
+		data       []byte
+	}{{"a third port", "serve.json", tsServeJSON(func(m map[string]any) {
+		at(m, "TCP")["10443"] = map[string]any{"HTTPS": true}
+		at(m, "Web")[tsBox+":10443"] = map[string]any{"Handlers": map[string]any{"/": map[string]any{"Proxy": "http://127.0.0.1:45001"}}}
+	})}, {"Tailscale SSH on", "prefs.json", tsPrefsJSON(func(m map[string]any) { m["RunSSH"] = true })}} {
+		x.write(t, c.file, c.data)
+		if st := x.s.phoneStatus(); st.State != PhoneBad {
+			t.Errorf("%s: %+v", c.name, st)
+		}
+		x.write(t, "serve.json", ready)
+		x.write(t, "prefs.json", tsPrefsJSON(nil))
+		if p, _ := ntfy.ReadPhone(ntfy.PhonePath); x.s.phoneStatus().State != PhoneReady || p.Tainted != "" {
+			t.Errorf("%s, undone: not ready, or phone.json %+v", c.name, p)
+		}
 	}
 }
 
@@ -457,11 +523,15 @@ func TestPhoneStatusAlerts(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	ready := tsServeJSON(nil)
 	x.write(t, "serve.json", ready)
-	funnel := tsServeJSON(func(m map[string]any) { m["AllowFunnel"] = map[string]any{tsBox + ":443": true} })
+	// a third port: bad, but no content on the box's own origin, so it taints nothing (#646)
+	third := tsServeJSON(func(m map[string]any) {
+		at(m, "TCP")["10443"] = map[string]any{"HTTPS": true}
+		at(m, "Web")[tsBox+":10443"] = map[string]any{"Handlers": map[string]any{"/": map[string]any{"Proxy": "http://127.0.0.1:45001"}}}
+	})
 	steps := []struct {
 		serve, prefs []byte
 		state        string
-	}{{funnel, nil, PhoneBad}, {funnel, nil, PhoneBad}, {funnel, nil, PhoneBad}, {ready, nil, PhoneReady}, {funnel, nil, PhoneBad},
+	}{{third, nil, PhoneBad}, {third, nil, PhoneBad}, {third, nil, PhoneBad}, {ready, nil, PhoneReady}, {third, nil, PhoneBad},
 		{ready, tsPrefsJSON(func(m map[string]any) { m["RunSSH"] = true }), PhoneBad}, {[]byte("{}"), nil, PhoneOff}}
 	for i, st := range steps {
 		x.write(t, "serve.json", st.serve)
@@ -477,8 +547,8 @@ func TestPhoneStatusAlerts(t *testing.T) {
 			t.Errorf("step %d: phoneReady %v", i, ok)
 		}
 	}
-	if n := strings.Count(logs.String(), "ALERT phone_serve: funnel: "); n != 2 {
-		t.Errorf("%d funnel ALERTs, want 2 (the condition ended once):\n%s", n, logs.String())
+	if n := strings.Count(logs.String(), "ALERT phone_serve: port: "); n != 2 {
+		t.Errorf("%d port ALERTs, want 2 (the condition ended once):\n%s", n, logs.String())
 	}
 	if n := strings.Count(logs.String(), "ALERT phone_serve: ssh: "); n != 1 {
 		t.Errorf("%d ssh ALERTs, want 1", n)
@@ -488,10 +558,10 @@ func TestPhoneStatusAlerts(t *testing.T) {
 	for _, r := range recs {
 		whats = append(whats, fmt.Sprint(r["reason"], " ", r["what"]))
 	}
-	if !slices.Equal(whats, []string{"phone_serve funnel", "phone_serve funnel", "phone_serve ssh"}) {
+	if !slices.Equal(whats, []string{"phone_serve port", "phone_serve port", "phone_serve ssh"}) {
 		t.Errorf("ALERT records: %q", whats)
 	}
-	if len(x.alerts) != 1 || !strings.HasPrefix(x.alerts[0], "agentbox: phone: the Tailscale serve check failed (funnel)") {
+	if len(x.alerts) != 1 || !strings.HasPrefix(x.alerts[0], "agentbox: phone: the Tailscale serve check failed (port)") {
 		t.Errorf("ntfy alerts, one an hour: %q", x.alerts)
 	}
 	if x.calls() != "" || len(x.records("INTENT")) != 0 {

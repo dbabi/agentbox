@@ -373,8 +373,18 @@ type phoneState struct {
 	setup       sync.RWMutex
 }
 
+// foreign are the serve check's reasons for content on the box's name that isn't approvald's or the ntfy front's: a
+// page served there, even once, may have left a service worker in a browser that controls the box's origin from then
+// on, whatever approvald serves. Each one taints the origin until phone setup runs again (originTainted, #646).
+var foreign = map[string]bool{"mount": true, "handler": true, "target": true, "field": true, "funnel": true, "service": true, "foreground": true}
+
+// originTainted is the reason of a check that would be ready but for the phone record's tainted mark.
+const originTainted = "origin_tainted"
+
 // phoneStatus runs the serve check now and reports it: a state change logs one line, and each new bad reason raises
-// one ALERT phone_serve, in the journal and audit, and an ntfy alert, at most one an hour (taskAlert).
+// one ALERT phone_serve, in the journal and audit, and an ntfy alert, at most one an hour (taskAlert). The first
+// check that sees foreign content records it in the phone record, with the box's name; from then on a check that
+// would be ready is bad origin_tainted, until phone setup writes the record again.
 func (s *server) phoneStatus() PhoneCheck {
 	s.phone.setup.RLock() // a setup half done has one serve entry of two: bad, and a false ALERT
 	defer s.phone.setup.RUnlock()
@@ -382,6 +392,20 @@ func (s *server) phoneStatus() PhoneCheck {
 	c := phoneCheck(readTailscale(s.tsPath()), rec.Box)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && c.State == PhoneReady {
 		c = PhoneCheck{State: PhoneBad, Box: c.Box, Reason: "record", Detail: err.Error()}
+	}
+	switch {
+	case c.State == PhoneBad && foreign[c.Reason] && rec.Tainted == "" && (err == nil || errors.Is(err, fs.ErrNotExist)):
+		if rec.Box == "" {
+			rec.Box = c.Box // no setup yet: a phone that saw this page would carry its worker into the setup to come
+		}
+		rec.Tainted = c.Reason + ": " + c.Detail
+		if werr := ntfy.WritePhone(ntfy.PhonePath, rec); werr != nil {
+			log.Printf("phone: the record of foreign content on %s: %v; the next check tries again", c.Box, werr)
+		}
+	case c.State == PhoneReady && rec.Tainted != "":
+		c = PhoneCheck{State: PhoneBad, Box: c.Box, Reason: originTainted, Detail: "content other than approvald's was served on the box's name (" +
+			rec.Tainted + "), and may have left a service worker in the phone's browser: clear the box's website data in the phone's browser, " +
+			"then run agentbox phone setup again"}
 	}
 	s.phone.mu.Lock()
 	defer s.phone.mu.Unlock()
@@ -444,6 +468,7 @@ func setupRefusal(r tsRead) (string, string) {
 // phoneSetup is phone.setup{rotateToken?} (agentbox phone setup, #344). It refuses, writing nothing, unless setupRefusal
 // passes. Then INTENT, the two tailscale serve entries, a read-back that must be ready, ntfy's base URL and its
 // read-only phone user (phoneNtfy), control/phone.json and RESULT. The token and the alert topic are in the reply only.
+// The new record has no tainted mark; the reply names the one the old record had, for the CLI's warning (#646).
 func (s *server) phoneSetup(r request) reply {
 	s.phone.setup.Lock()
 	defer s.phone.setup.Unlock()
@@ -459,6 +484,7 @@ func (s *server) phoneSetup(r request) reply {
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "phone.setup", "origin": "admin", "args": args}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
 	}
+	old, _ := ntfy.ReadPhone(ntfy.PhonePath) // its tainted mark, which the reply names: the setup clears it
 	topic, token, err := s.phoneApply(box, r.RotateToken)
 	res := map[string]any{"type": "RESULT", "opId": id, "status": "executed", "outputs": map[string]any{"box": box}}
 	if err != nil {
@@ -472,7 +498,11 @@ func (s *server) phoneSetup(r request) reply {
 		return reply{"ok": false, "error": "phone setup ran, but its audit RESULT was not ACKed: " + aerr.Error() + "; run it again for the token"}
 	}
 	log.Printf("phone.setup: %s is ready; ntfy's base URL is %s", box, ntfy.BaseURL(box))
-	return reply{"ok": true, "box": box, "server": ntfy.BaseURL(box), "topic": topic, "token": token}
+	rep := reply{"ok": true, "box": box, "server": ntfy.BaseURL(box), "topic": topic, "token": token}
+	if old.Tainted != "" {
+		rep["tainted"] = old.Tainted
+	}
+	return rep
 }
 
 // phoneApply is phone setup's effect, after its INTENT: it returns the alert topic and the phone user's token.

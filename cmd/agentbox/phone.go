@@ -37,13 +37,18 @@ func cmdPhone(args []string) error {
 			fmt.Print(printable(string(line)))
 			return err
 		}
-		var rep struct{ Box, Server, Topic, Token string }
+		var rep struct{ Box, Server, Topic, Token, Tainted string }
 		if json.Unmarshal(line, &rep) != nil || !ntfy.BoxOK(rep.Box) || !ntfy.TokenOK(rep.Token) || rep.Topic == "" {
 			return errors.New("phone setup: rootd's reply has no box, topic or token")
 		}
 		fmt.Printf("phone setup: %s is ready for the phone.\nIn the ntfy app, add the server %s with the access token below, then subscribe to the topic below.\n"+
 			"server: %s\ntopic:  %s\ntoken:  %s\nKeep the token and the topic private: together they read every alert. agentbox phone setup --rotate-token replaces the token.\n",
 			rep.Box, rep.Server, printable(rep.Server), printable(rep.Topic), printable(rep.Token))
+		if rep.Tainted != "" {
+			// #646: a page that was served on the box's name may have left a service worker in the phone's browser
+			fmt.Printf("Before you approve on the phone, clear the website data of https://%s in its browser: content other than approvald's "+
+				"was served there (%s), and a service worker it left could show you anything.\n", rep.Box, printable(rep.Tainted))
+		}
 		return nil
 	case "status":
 		if err := parse(fs, args[1:]); err != nil {
