@@ -180,6 +180,15 @@ func (s *server) releaseUndo(agent, id string) {
 	}
 }
 
+// undoSettled lifts the task block of row id once recovery settled it from auditd's record alone, if it is an undo's
+// workspace.restore: no Reconcile ran, so none lifted it (#360).
+func (s *server) undoSettled(id string) {
+	var agent string
+	if s.db.QueryRow(`SELECT agent FROM pending WHERE id=? AND json_extract(op, '$.name') = 'workspace.restore'`, id).Scan(&agent) == nil {
+		s.releaseUndo(agent, id)
+	}
+}
+
 // releaseUndos lifts each task block an undo held when an earlier rootd stopped, at start once recovery settled the
 // rows: a bind's, and an execution's that is no longer executing. One still executing keeps its block until the
 // sweep's reconcile settles it.

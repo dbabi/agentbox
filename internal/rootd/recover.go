@@ -184,7 +184,8 @@ const reconciling = "reconciling"
 
 // inspect settles one executing row, which the caller holds in flight: a RESULT already in the chain gives its state;
 // else the op's executor looks for the effect (Reconcile). It never runs the effect. A batch row has no INTENT of its
-// own: its executor settles it from its members (batchOp).
+// own: its executor settles it from its members (batchOp). A restore it settles from auditd's record alone, with no
+// INTENT or with a RESULT, lifts its task block here, since no Reconcile runs (undoSettled).
 func (s *server) inspect(id string) reply {
 	if s.isBatch(id) {
 		return s.executor("ask.batch").Reconcile(s, pendingRow{ID: id}, pendingP{})
@@ -195,10 +196,12 @@ func (s *server) inspect(id string) reply {
 	}
 	if !intent {
 		s.finish(id, "refused", s.noIntent(id), nil)
+		s.undoSettled(id)
 		return reply{"ok": false, "id": id, "state": "refused"}
 	}
 	if status != "" {
 		s.took(id, status)
+		s.undoSettled(id)
 		return reply{"ok": status == "executed", "id": id, "state": status}
 	}
 	row, p, err := s.loadRow(id)
