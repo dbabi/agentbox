@@ -11,16 +11,18 @@ import (
 )
 
 // payloads are the runes §15 row 9-10 and #346 feed every string field: C0 and C1 controls, bidi controls, invisible
-// format characters, a line separator, a tag, combining marks, invisible letters, the braille blank and variation
-// selectors.
+// format characters, a line separator, a tag, combining marks, invisible letters, the braille blank, variation
+// selectors, and Hangul vowel and final jamo, which a terminal draws over the cell before them.
 var payloads = []rune{0x1B, 0x9B, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200B, 0x2028, 0xFEFF, 0xE0001, 0x0336, 0x0489,
-	0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800, 0xFE0F, 0xE0100, 0x0301}
+	0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800, 0xFE0F, 0xE0100, 0x0301, 0x1161, 0x11A8, 0x11FF, 0xD7B0, 0xD7FB}
 
 // TestAllowlist checks every code point against the rule's own categories and properties, not unicode.IsPrint: L, N,
-// P, S and U+0020 pass, minus each mark, variation selector, default-ignorable code point and U+2800.
+// P, S and U+0020 pass, minus each mark, variation selector, default-ignorable code point, Hangul vowel and final jamo
+// (U+1160-U+11FF, U+D7B0-U+D7FF) and U+2800. A precomposed syllable and a leading jamo pass.
 func TestAllowlist(t *testing.T) {
 	for r := rune(0); r <= unicode.MaxRune; r++ {
 		want := (unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) || r == ' ') && r != 0x2800 &&
+			!(r >= 0x1160 && r <= 0x11FF || r >= 0xD7B0 && r <= 0xD7FF) &&
 			!unicode.In(r, unicode.M, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 		if Passes(r) != want {
 			t.Errorf("Passes(%U) = %v", r, !want)
@@ -38,8 +40,14 @@ func TestAllowlist(t *testing.T) {
 			t.Errorf("Passes(%U) is true", r)
 		}
 	}
-	// why IsPrint alone is not the rule: on Go 1.26 it passes marks, invisible letters, U+2800 and variation selectors
-	for _, r := range []rune{0x0336, 0x0489, 0x0301, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800, 0xFE0F, 0xE0100} {
+	for _, r := range []rune{0xAC00, 0xD7A3, 0x1100, 0x115E, 0xA960} {
+		if !Passes(r) {
+			t.Errorf("Passes(%U) is false", r)
+		}
+	}
+	// why IsPrint alone is not the rule: on Go 1.26 it passes marks, invisible letters, U+2800, variation selectors and
+	// the jamo a terminal draws over the cell before them
+	for _, r := range []rune{0x0336, 0x0489, 0x0301, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800, 0xFE0F, 0xE0100, 0x1161, 0x11A8, 0xD7B0} {
 		if !unicode.IsPrint(r) {
 			t.Errorf("unicode.IsPrint(%U) is false", r)
 		}

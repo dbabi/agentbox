@@ -16,6 +16,8 @@
   {"in": "strike o\u0336u\u0336t\u0336", "out": "strike o\\u{0336}u\\u{0336}t\\u{0336}", "flagged": true},
   {"in": "x\u0489 a\u20dd", "out": "x\\u{0489} a\\u{20DD}", "flagged": true},
   {"in": "hangul filler\u3164\u115f\u1160\uffa0", "out": "hangul filler\\u{3164}\\u{115F}\\u{1160}\\u{FFA0}", "flagged": true},
+  {"in": "jamo over a neighbor x\u1161y\u11a8 9\u11ff z\ud7b0 w\ud7fb", "out": "jamo over a neighbor x\\u{1161}y\\u{11A8} 9\\u{11FF} z\\u{D7B0} w\\u{D7FB}", "flagged": true},
+  {"in": "hangul syllables \uac00\ud7a3 and leading jamo \u1100\u115e\ua960", "out": "hangul syllables \uac00\ud7a3 and leading jamo \u1100\u115e\ua960", "flagged": false},
   {"in": "braille\u2800blank\u2801", "out": "braille\\u{2800}blank\u2801", "flagged": true},
   {"in": "heart \u2764\ufe0f", "out": "heart \u2764\\u{FE0F}", "flagged": true},
   {"in": "vs\udb40\udd00\u180b\u180f", "out": "vs\\u{E0100}\\u{180B}\\u{180F}", "flagged": true},
@@ -32,5 +34,5 @@
   {"in": "symbols \ud83d\ude00\ud83c\udde6\ud83c\uddfa\ud83d\udc4d\ud83c\udffd\u20ac\u2192\ufffd", "out": "symbols \ud83d\ude00\ud83c\udde6\ud83c\uddfa\ud83d\udc4d\ud83c\udffd\u20ac\u2192\ufffd", "flagged": false},
   {"in": "zwj \ud83d\udc69\u200d\ud83d\udcbb", "out": "zwj \ud83d\udc69\\u{200D}\ud83d\udcbb", "flagged": true},
   {"in": "supplementary \ud800\udc00\ud835\udc00\ud840\udc00", "out": "supplementary \ud800\udc00\ud835\udc00\ud840\udc00", "flagged": false},
-  {"in": "jamo \u1100\u1161", "out": "jamo \u1100\u1161", "flagged": false}
+  {"in": "jamo \u1100\u1161", "out": "jamo \u1100\\u{1161}", "flagged": true}
 ]}

@@ -45,11 +45,11 @@ var (
 	oidA  = strings.Repeat("a", 40)
 	// payloads are what §15 row 9-10 and #346 feed each string field: C0 and C1 controls, bidi controls, invisible
 	// format characters, a line separator, a tag, combining marks, invisible letters, the braille blank, variation
-	// selectors, ESC/CSI and a letter with a combining mark
+	// selectors, Hangul vowel and final jamo, ESC/CSI and a letter with a combining mark
 	payloads = func() []string {
 		var s []string
 		for _, r := range []rune{0x1B, 0x9B, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200B, 0x2028, 0xFEFF, 0xE0001, 0x0336,
-			0x0489, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800, 0xFE0F, 0xE0100} {
+			0x0489, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800, 0xFE0F, 0xE0100, 0x1161, 0x11A8, 0xD7B0} {
 			s = append(s, string(r))
 		}
 		return append(s, "\x1b[2J\x1b]52;c;ZXZpbA==\x07", "e"+string(rune(0x0301)))

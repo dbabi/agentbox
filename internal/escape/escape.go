@@ -1,9 +1,11 @@
 // Package escape is the one escaper for text a human reads before signing (ARCHITECTURE.md §5.4 CLI rendering step
 // 3): the approval renderer, the box CLI and approvald's page, which ports it, print agent text through it. A rune
 // passes only if unicode.IsPrint takes it and it is not a mark, a Variation_Selector, an
-// Other_Default_Ignorable_Code_Point or U+2800: on Go 1.26 IsPrint passes combining marks such as U+0336, which strikes
-// through its neighbor, and invisible letters such as U+3164, so agent text could overstrike or hide in what a human
-// signs. An escaped mark costs readability, never correctness.
+// Other_Default_Ignorable_Code_Point, a Hangul vowel or final jamo or U+2800: on Go 1.26 IsPrint passes combining marks
+// such as U+0336, which strikes through its neighbor, and invisible letters such as U+3164, so agent text could
+// overstrike or hide in what a human signs. Terminals draw a vowel or final jamo (U+1160-U+11FF, U+D7B0-U+D7FF, width 0
+// in glibc's, xterm's and VTE's tables) in the cell before it, as they do a mark, though it is a letter. An escaped
+// mark costs readability, never correctness. A precomposed Hangul syllable passes.
 package escape
 
 import (
@@ -14,9 +16,9 @@ import (
 )
 
 // Passes reports whether r prints as itself: L, N, P, S or U+0020 as unicode.IsPrint has them, and no mark,
-// variation selector, default-ignorable code point or U+2800 BRAILLE PATTERN BLANK.
+// variation selector, default-ignorable code point, Hangul vowel or final jamo, or U+2800 BRAILLE PATTERN BLANK.
 func Passes(r rune) bool {
-	return unicode.IsPrint(r) && r != 0x2800 &&
+	return unicode.IsPrint(r) && r != 0x2800 && !(r >= 0x1160 && r <= 0x11FF || r >= 0xD7B0 && r <= 0xD7FF) &&
 		!unicode.In(r, unicode.M, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }
 

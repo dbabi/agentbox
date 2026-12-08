@@ -130,9 +130,9 @@ func exitStatus(err error) int {
 }
 
 // printable escapes every rune internal/escape escapes (C0, C1, bidi and other format controls, marks, variation
-// selectors, default-ignorable code points and U+2800) but newline and tab as \uXXXX, which a JSON reply decodes back
-// to the same string: a rootd reply or error can carry names a task chose, and they must not drive the admin's
-// terminal, overstrike a neighbor or hide.
+// selectors, default-ignorable code points, Hangul vowel and final jamo, and U+2800) but newline and tab as \uXXXX,
+// which a JSON reply decodes back to the same string: a rootd reply or error can carry names a task chose, and they
+// must not drive the admin's terminal, overstrike a neighbor or hide.
 func printable(s string) string {
 	var b strings.Builder
 	for _, r := range s {
