@@ -544,6 +544,36 @@ func TestBatchRepend(t *testing.T) {
 		t.Errorf("a Cedar Deny at the re-pend: %s, next %q", got, nextOf(id))
 	}
 	g.s.policy.Store(mustLoad(t, ""))
+	// a policy set stored as member 0 is decided: one set, loaded before, decides every member, and each binds it, so
+	// once approved the claim refuses the batch STALE:policy_changed, and nothing runs (#351)
+	task = g.startTaskID(t)
+	id, ms = g.batchOf(t, task, "push+pr", pushPR)
+	release = g.hold(t)
+	g.approveBatchOnly(t, g.key, id)
+	taint(task)
+	decided, tq, gets := g.s.policyDigest(), g.s.tasks.query, 0
+	g.s.tasks.query = func(r map[string]any) (*auditReply, error) {
+		if r["type"] == "taint.get" {
+			if gets++; gets == 2 { // member 0's re-check, then its re-pass
+				g.s.policy.Store(mustLoad(t, testForbid))
+			}
+		}
+		return tq(r)
+	}
+	release()
+	g.wait()
+	g.s.tasks.query = tq
+	nb, execs := nextOf(id), g.execs()
+	nms := g.membersOf(nb)
+	if len(nms) != 2 || g.pOf(t, nms[0]).PolicyDigest != decided || g.pOf(t, nms[1]).PolicyDigest != decided || decided == g.s.policyDigest() {
+		t.Fatalf("a batch re-pend decided as the set changed: %s %v binds %s and %s, decided by %s", nb, nms, g.pOf(t, nms[0]).PolicyDigest,
+			g.pOf(t, nms[1]).PolicyDigest, decided)
+	}
+	g.approveNS(t, g.key, nb, approval.BatchNamespace)
+	if got := g.rowStates(nms[0]); got != "refused STALE:policy_changed" || g.execs() != execs {
+		t.Errorf("the approved batch re-pend of an older set: %s, %d execs", got, g.execs()-execs)
+	}
+	g.s.policy.Store(mustLoad(t, ""))
 	// on member 1: it re-pends as a free single, the push stays executed
 	task = g.startTaskID(t)
 	id, ms = g.batchOf(t, task, "push+pr", pushPR)

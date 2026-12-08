@@ -199,11 +199,18 @@ func (s *server) counterAlert(id string, pk *pkUse) {
 // viewLink is the Click URL of row id's ntfy push (§5.4 Phone flow step 1): https://<box>/#<id> for a phone-eligible
 // row while the phone path is ready and some passkey may approve, else "".
 func (s *server) viewLink(id string) string {
-	var op, task string
-	var batch sql.NullString
-	if s.db.QueryRow(`SELECT op, task, batch FROM pending WHERE id=?`, id).Scan(&op, &task, &batch) != nil || !phoneEligible(op, task, batch) {
+	if !s.eligible(s.db, id) {
 		return ""
 	}
+	if base := s.viewBase(); base != "" {
+		return base + id
+	}
+	return ""
+}
+
+// viewBase is a view link but for its id, https://<box>/#, while the phone path is ready and some passkey may
+// approve, else "". It reads rootd.db and runs the serve check, so it runs before a transaction that needs it.
+func (s *server) viewBase() string {
 	box, ready := s.phoneReady()
 	if !ready {
 		return ""
@@ -211,5 +218,12 @@ func (s *server) viewLink(id string) string {
 	if cs, err := credentials(s.db, box); err != nil || len(cs) == 0 {
 		return ""
 	}
-	return "https://" + box + "/#" + id
+	return "https://" + box + "/#"
+}
+
+// eligible reports whether row id, as q reads it, is phoneEligible.
+func (s *server) eligible(q rowQuerier, id string) bool {
+	var op, task string
+	var batch sql.NullString
+	return q.QueryRow(`SELECT op, task, batch FROM pending WHERE id=?`, id).Scan(&op, &task, &batch) == nil && phoneEligible(op, task, batch)
 }

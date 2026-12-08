@@ -1836,7 +1836,10 @@ func TestGitReofferFreshEpochs(t *testing.T) {
 // F3.38 (#362): a gh.* write that ends indeterminate after its task ended other than completed is not re-offered,
 // since such a task keeps no ask (§4.2 step 6). One whose task completed is re-offered. Either way its move raises one
 // alert that names agentbox op resolve (#351), and only the re-offered one names agentbox approve. And the execution
-// re-check refuses an approved write of a task that ended other than completed, with TASK_ENDED and no run.
+// re-check refuses an approved write of a task that ended other than completed, with TASK_ENDED and no run. rootd's
+// own Cedar pass decides a re-offer as it does a re-pend: a custom forbid on a tainted comment, with the task tainted
+// while its POST ran, and a set that forbids every comment, stored while it ran, each leave no re-offer; a set that
+// forbids neither, stored then, is the one the re-offer binds, and it runs once approved.
 func TestGitReofferEndedTask(t *testing.T) {
 	g := newGitRig(t)
 	args := map[string]any{"remote": "origin", "number": 7, "body": "hello"}
@@ -1855,7 +1858,7 @@ func TestGitReofferEndedTask(t *testing.T) {
 			}
 			return g.fakeGit(m)
 		}
-		alerts := len(g.alerts)
+		alerts := len(queued(t, g.s.db)) // the move queues its alert in its own transaction (#351)
 		ap := g.approve(t, d.ID)
 		var n int
 		g.s.db.QueryRow(`SELECT count(*) FROM pending WHERE task=? AND state='pending'`, g.task).Scan(&n)
@@ -1863,11 +1866,56 @@ func TestGitReofferEndedTask(t *testing.T) {
 		if reason == "completed" {
 			want = 1
 		}
-		if ap["state"] != "indeterminate" || n != want || len(g.alerts) != alerts+1 || !strings.Contains(g.alerts[alerts], "agentbox op resolve --id "+d.ID) ||
-			strings.Contains(g.alerts[alerts], "agentbox approve") != (want == 1) {
-			t.Errorf("the task ended %s: %v, %d re-offers, alerts %q", reason, ap, n, g.alerts[alerts:])
+		if q := queued(t, g.s.db); ap["state"] != "indeterminate" || n != want || len(q) != alerts+1 || !strings.Contains(q[alerts], "agentbox op resolve --id "+d.ID) ||
+			strings.Contains(q[alerts], "agentbox approve") != (want == 1) {
+			t.Errorf("the task ended %s: %v, %d re-offers, alerts %q", reason, ap, n, q[alerts:])
 		}
 	}
+	noTainted := `@id("no-tainted-comment") forbid(principal, action == Agentbox::Action::"gh.pr.comment", resource) when { context.tainted };`
+	for _, c := range []struct {
+		name, before, during string
+		taint, reoffer       bool
+	}{{"a forbid on a tainted comment", noTainted, "", true, false},
+		{"a set that forbids every comment, stored while the POST ran", "", `@id("no-comment") forbid(principal, action == Agentbox::Action::"gh.pr.comment", resource);`, false, false},
+		{"a set that forbids neither, stored while the POST ran", "", testForbid, false, true}} {
+		g.task, _ = g.startTask(t)
+		g.s.policy.Store(mustLoad(t, c.before))
+		d := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))
+		g.gitFn = func(m map[string]any) (map[string]any, error) {
+			switch m["call"] {
+			case "exec":
+				if c.taint {
+					g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + g.task, "source": "connect:example.com:443"})
+				}
+				if c.during != "" {
+					g.s.policy.Store(mustLoad(t, c.during))
+				}
+				return map[string]any{"ok": false, "unknown": true, "what": "unreachable", "detail": "POST: 504 Gateway Timeout"}, nil
+			case "reconcile":
+				return map[string]any{"ok": true, "found": false}, nil
+			}
+			return g.fakeGit(m)
+		}
+		alerts := len(queued(t, g.s.db))
+		ap := g.approve(t, d.ID)
+		g.gitFn = g.fakeGit
+		next, q := g.nextOf(d.ID), queued(t, g.s.db)
+		if ap["state"] != "indeterminate" || (next != "") != c.reoffer || len(q) != alerts+1 || !strings.Contains(q[alerts], "agentbox op resolve --id "+d.ID) {
+			t.Errorf("%s: %v, re-offer %q, alerts %q", c.name, ap, next, q[alerts:])
+			continue
+		}
+		if !c.reoffer {
+			continue
+		}
+		runs := g.execs()
+		if p := g.pOf(t, next); p.PolicyDigest != g.s.policyDigest() || p.PolicyDigest == mustLoad(t, "").Digest() {
+			t.Errorf("%s: the re-offer binds %s, the set in force is %s", c.name, p.PolicyDigest, g.s.policyDigest())
+		} else if ap := g.approve(t, next); ap["state"] != "executed" || g.execs() != runs+1 {
+			t.Errorf("%s: the approved re-offer: %v, %d execs (was %d)", c.name, ap, g.execs(), runs)
+		}
+	}
+	g.s.policy.Store(mustLoad(t, ""))
+
 	g.task, _ = g.startTask(t)
 	g.gitFn = g.fakeGit
 	d := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args))

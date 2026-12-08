@@ -221,31 +221,43 @@ func (s *server) inspect(id string) reply {
 
 // toIndeterminate is every move of an executing row to indeterminate (§5.2 recovery, §5.3 step 5), after its RESULT
 // said so. One BEGIN IMMEDIATE moves it and, for a gh.* write whose task is live or ended completed, inserts its
-// re-offer: a kind free ask with the same op, texts and marker, the task's taint epochs as they are now, so a taint
-// since the first bind doesn't refuse its INTENT (F3.29), and a fresh nonce, expiry, audit head and quote counters,
-// which next names. The texts move to it as the row's end. So a crash between the move and the re-offer can't lose
-// the body. A row an earlier release stored has no P to re-offer (#347). The move sends one fixed ntfy alert that
-// names agentbox op resolve, and the re-offer's ask if there is one.
+// re-offer: a kind free ask with the same op, texts and marker, decided as a re-pend is (repass), by rootd's own Cedar
+// pass and the floor on the task's taint as it is now, under the policy set it binds; its taint epochs are P's, each
+// subject the task's view holds at its epoch now, so a taint since the first bind doesn't refuse its INTENT (F3.29),
+// and its nonce, expiry, audit head and quote counters are fresh. next names it. The texts move to it as the row's end. So a crash between the move
+// and the re-offer can't lose the body. A Deny of the re-offer, or a row an earlier release stored, which has no P to
+// re-offer (#347), moves with none. Any other error leaves the row executing, for the sweep to move it with its
+// re-offer. The same transaction queues one fixed ntfy alert that names agentbox op resolve, and the re-offer's ask if
+// there is one.
 func (s *server) toIndeterminate(id string, p pendingP) {
 	var in *pInputs
 	now := s.clock().UnixMilli()
-	if o, ok := ops.Lookup(p.Name); ok && strings.HasPrefix(p.Name, "gh.") && p.op != nil {
-		in = &pInputs{op: o, args: p.args, bound: p.bound, agent: p.Agent, task: p.Task, trace: p.Trace, chain: p.Chain, epochs: p.TaintEpochs}
-		if _, epochs, err := s.effectiveTaint(p.Task); err == nil {
-			in.epochs = epochs
-		} else {
-			log.Printf("pending %s: the re-offer keeps the first bind's taint epochs: taint.get: %v", id, err)
+	if strings.HasPrefix(p.Name, "gh.") && p.op != nil && p.Task != "" {
+		x, _, err := s.repass(p, nil, s.policy.Load())
+		if err == nil {
+			err = s.fill(&x, now)
 		}
-		if err := s.fill(in, now); err != nil {
+		switch {
+		case errors.Is(err, errDenied):
 			log.Printf("pending %s: not re-offered: %v", id, err)
-			in = nil
+		case err != nil:
+			log.Printf("pending %s: indeterminate, but its re-offer: %v; left executing for the sweep", id, err)
+			return
+		default:
+			in = &x
 		}
 	}
-	next, moved, err := s.moveIndeterminate(id, in, now)
-	if err != nil && in != nil {
-		log.Printf("pending %s: not re-offered: %v", id, err)
-		next, moved, err = s.moveIndeterminate(id, nil, now)
+	task := p.Task
+	if task == "" {
+		task = "none"
 	}
+	// a fixed template from P only, as an ask's (§5.4 phone flow step 1)
+	msg := p.Name + " " + id + " of task " + task + " may or may not have taken effect: agentbox op resolve --id " + id + " --outcome executed|failed"
+	base := ""
+	if in != nil {
+		base = s.viewBase()
+	}
+	next, moved, err := s.moveIndeterminate(id, in, now, msg, base)
 	switch {
 	case err != nil:
 		log.Printf("pending %s: indeterminate: %v; left executing for the sweep", id, err)
@@ -253,28 +265,19 @@ func (s *server) toIndeterminate(id string, p pendingP) {
 	case !moved:
 		return // another pass moved it
 	}
-	task, title := p.Task, "agentbox: indeterminate op"
-	if task == "" {
-		task = "none"
-	}
-	// a fixed template from P only, as an ask's (§5.4 phone flow step 1)
-	msg := p.Name + " " + id + " of task " + task + " may or may not have taken effect: agentbox op resolve --id " + id + " --outcome executed|failed"
+	s.wakeOutbox()
 	if next != "" {
 		log.Printf("pending %s: indeterminate; re-offered as %s (agentbox approve %s)", id, next, next)
-		s.notify(next, title, msg+"; re-offered: agentbox approve "+next)
 		return
 	}
 	log.Printf("pending %s: indeterminate; agentbox op resolve settles it", id)
-	if s.cfg.Alert != nil {
-		if err := s.cfg.Alert(title, msg); err != nil {
-			log.Printf("alert not queued: %v", err)
-		}
-	}
 }
 
-// moveIndeterminate is toIndeterminate's transaction, with the re-offer of in, or none if in is nil or the task ended
-// other than completed (§4.2 step 6, F3.38). moved is false for a row that is not executing.
-func (s *server) moveIndeterminate(id string, in *pInputs, now int64) (next string, moved bool, err error) {
+// moveIndeterminate is toIndeterminate's transaction, with the re-offer of in, or none if in is nil, the task ended
+// other than completed (§4.2 step 6, F3.38) or buildP refuses in, which it would every time; and the move's alert, msg,
+// with the re-offer's agentbox approve and its view link from base (viewBase) when there is one. moved is false for a
+// row that is not executing.
+func (s *server) moveIndeterminate(id string, in *pInputs, now int64, msg, base string) (next string, moved bool, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", false, err
@@ -288,29 +291,36 @@ func (s *server) moveIndeterminate(id string, in *pInputs, now int64) (next stri
 		// in the transaction that inserts it: tasks.end denies a task's open asks in its own
 		err := tx.QueryRow(`SELECT quote_items, quote_deny FROM task_registry WHERE task=? AND (ended_at IS NULL OR end_reason='completed')`, task).
 			Scan(&in.quotes.TaskItems, &in.quotes.TaskDeny)
-		var stp storedP
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			log.Printf("pending %s: not re-offered: its task ended other than completed", id)
-		case err == nil:
-			if err = traceQuotes(tx, in.trace, &in.quotes); err == nil {
-				stp, err = buildP(*in)
-			}
-			if err == nil {
-				next = ids.New(ids.Pending)
-				// kind free: past every cap, with no budget used (§5.4); next names it (ask.status, #349)
-				err = insertAsk(tx, askRow{id: next, task: task, agent: agent, trace: in.trace, key: key, kind: "free", nonce: in.nonce, st: stp,
-					expiresAt: in.expiresAt, now: now})
-			}
-			if err != nil {
+		case err != nil:
+			return "", false, err
+		default:
+			if err := traceQuotes(tx, in.trace, &in.quotes); err != nil {
 				return "", false, err
 			}
-		default:
-			return "", false, err
+			if stp, err := buildP(*in); err != nil {
+				log.Printf("pending %s: not re-offered: %v", id, err)
+			} else {
+				next = ids.New(ids.Pending)
+				// kind free: past every cap, with no budget used (§5.4); next names it (ask.status, #349)
+				if err := insertAsk(tx, askRow{id: next, task: task, agent: agent, trace: in.trace, key: key, kind: "free", nonce: in.nonce, st: stp,
+					expiresAt: in.expiresAt, now: now}); err != nil {
+					return "", false, err
+				}
+			}
 		}
 	}
 	if err := settle(tx, final{state: "indeterminate", next: next}, `id=:id`, sql.Named("id", id)); err != nil {
 		return "", false, err
+	}
+	if title := "agentbox: indeterminate op"; next != "" {
+		s.notifyTx(tx, next, base, title, msg+"; re-offered: agentbox approve "+next)
+	} else if s.cfg.Alert != nil {
+		if err := queueClick(tx, title, msg, ""); err != nil {
+			log.Printf("alert not queued: %v", err)
+		}
 	}
 	return next, true, tx.Commit()
 }
@@ -503,16 +513,16 @@ func (s *server) resolveRow(id, outcome string) ([]string, error) {
 // refused STALE:taint_moved, and, while the floor and rootd's own Cedar pass (repass) still let the op ask, a new ask
 // of kind free in the same transaction, which the row's next names. The re-pend keeps P's op, args, bound inputs (a
 // gh.* marker too), agent, task, chain and trace, the row's match key and its texts; its nonce, expiry, quote
-// counters, digests, release and audit head are fresh. It skips every cap, uses no budget and sends an ask's ntfy
-// alert (§5.4). Nothing ran. A human-started P is never re-pended, and a Deny or any error makes no re-pend: next
-// stays empty.
+// counters, release and audit head are fresh, and its policy digest is the set that decided it. It skips every cap,
+// uses no budget and queues an ask's ntfy alert in its transaction (§5.4). Nothing ran. A human-started P is never
+// re-pended, and a Deny or any error makes no re-pend: next stays empty.
 func (s *server) repend(row pendingRow, p pendingP, moved map[string]int64) reply {
 	id, d, why := row.ID, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: p.Name, By: "floor"}), "a taint epoch moved since the op was bound"
 	if p.Task == "" {
 		return s.refusal(id, d, why)
 	}
 	now := s.clock().UnixMilli()
-	in, askWhy, err := s.repass(p, moved)
+	in, askWhy, err := s.repass(p, moved, s.policy.Load())
 	if err == nil {
 		err = s.fill(&in, now)
 	}
@@ -520,7 +530,7 @@ func (s *server) repend(row pendingRow, p pendingP, moved map[string]int64) repl
 		log.Printf("pending %s: not re-pended: %v", id, err)
 		return s.refusal(id, d, why+"; not re-pended")
 	}
-	next := ids.New(ids.Pending)
+	next, base := ids.New(ids.Pending), s.viewBase()
 	tx, err := s.db.Begin()
 	if err != nil {
 		log.Printf("pending %s: not re-pended: %v", id, err)
@@ -546,6 +556,8 @@ func (s *server) repend(row pendingRow, p pendingP, moved map[string]int64) repl
 			expiresAt: in.expiresAt, now: now})
 	}
 	if err == nil {
+		// a fixed template from P only, as every ask's (§5.4 phone flow step 1)
+		s.notifyTx(tx, next, base, "agentbox: ask from "+p.Agent, p.Name+" by task "+p.Task+" waits for a human: agentbox approve "+next)
 		err = tx.Commit()
 	}
 	if err != nil {
@@ -556,27 +568,36 @@ func (s *server) repend(row pendingRow, p pendingP, moved map[string]int64) repl
 		log.Printf("pending %s: not re-pended: %v", id, err)
 		return s.refusal(id, d, why+"; not re-pended")
 	}
+	s.wakeOutbox()
 	log.Printf("pending %s: refused %s:%s: %s; re-pended as %s (agentbox approve %s)", id, d.Code, d.What, why, next, next)
-	// a fixed template from P only, as every ask's (§5.4 phone flow step 1)
-	s.notify(next, "agentbox: ask from "+p.Agent, p.Name+" by task "+p.Task+" waits for a human: agentbox approve "+next)
 	return reply{"ok": false, "id": id, "state": "refused", "reason": d.Code + ":" + d.What, "next": next, "error": why}
 }
 
-// repass is a re-pend's decision (§5.2, Appendix D): floorOutcome on the stored P, with the task's taint and the standing
-// push policy as rootd reads them now, and rootd's own Cedar pass: Authorize over rootd's loaded set, with P's chain, that taint and the worst case
-// of each value rootd doesn't keep, workspaceBound false, riskEscalated true and budgetLeftCents 0. Run or Ask
-// re-pends, as an ask with the floor's fine reason; a Deny, or any error, is an error. It returns the re-pend's
-// inputs: P's own, with the epoch of every subject P bound as moved and the view give it now, and the view's others.
-func (s *server) repass(p pendingP, moved map[string]int64) (pInputs, string, error) {
+// errDenied is repass's answer for an op that may not ask again: a Deny, or a P no pass can take.
+var errDenied = errors.New("denied")
+
+// repass is a re-pend's decision (§5.2, Appendix D), and a re-offer's: floorOutcome on the stored P, with the task's
+// taint and the standing push policy as rootd reads them now, and rootd's own Cedar pass: Authorize over set, with P's
+// chain, that taint and the worst case of each value rootd doesn't keep, workspaceBound false, riskEscalated true and
+// budgetLeftCents 0. A subject that moved (auditd's NACK names it) and left the view counts as tainted, the worst
+// case too: rootd can't read its taint. Run or Ask re-pends, as an ask with the floor's fine reason; a Deny is
+// errDenied, and any other error is an error. It returns the re-pend's inputs: P's own, with the epoch of every subject
+// P bound as moved and the view give it now, and the view's others, and set's digest, so the re-pend binds the set that
+// decided it.
+func (s *server) repass(p pendingP, moved map[string]int64, set *policy.Set) (pInputs, string, error) {
 	o, ok := ops.Lookup(p.Name)
 	if !ok {
-		return pInputs{}, "", fmt.Errorf("%s is no registry op", p.Name)
+		return pInputs{}, "", fmt.Errorf("%w: %s is no registry op", errDenied, p.Name)
 	}
 	tainted, view, err := s.effectiveTaint(p.Task)
 	if err != nil {
 		return pInputs{}, "", fmt.Errorf("taint.get: %v", err)
 	}
-	set := s.policy.Load()
+	for sub := range moved {
+		if _, ok := view[sub]; !ok {
+			tainted = true
+		}
+	}
 	if set == nil {
 		return pInputs{}, "", errors.New("no policy set is loaded")
 	}
@@ -592,7 +613,7 @@ func (s *server) repass(p pendingP, moved map[string]int64) (pInputs, string, er
 		rs, err = policy.ResourcesFor(p.Name, p.args, p.Agent, nil) // no agent has skills yet (milestone 8)
 	}
 	if err != nil {
-		return pInputs{}, "", fmt.Errorf("the input of rootd's Cedar pass: %v", err)
+		return pInputs{}, "", fmt.Errorf("%w: the input of rootd's Cedar pass: %v", errDenied, err)
 	}
 	var ds []policy.Decision
 	for _, r := range rs {
@@ -600,16 +621,17 @@ func (s *server) repass(p pendingP, moved map[string]int64) (pInputs, string, er
 	}
 	dec := policy.Strictest(ds...)
 	if dec.Outcome == policy.Deny {
-		return pInputs{}, "", fmt.Errorf("rootd's Cedar pass denies it: %s %s (%s)", dec.Code, dec.Rule, dec.Diag)
+		return pInputs{}, "", fmt.Errorf("%w: rootd's Cedar pass denies it: %s %s (%s)", errDenied, dec.Code, dec.Rule, dec.Diag)
 	}
 	row, b := taskRow{task: p.Task, agent: p.Agent, trace: p.Trace, chain: p.Chain}, binding{args: p.args, bound: p.bound}
 	v, why, _ := floorOutcome(o, row, tainted, b, cedarOutcome{v: verdict(dec.Outcome), cause: dec.Cause}, s.pushView(&bindCtx{row: row}, o, b, tainted))
 	if v == verdictDeny {
-		return pInputs{}, "", errors.New("the floor denies it")
+		return pInputs{}, "", fmt.Errorf("%w: the floor denies it", errDenied)
 	}
 	epochs := map[string]int64{}
 	maps.Copy(epochs, p.TaintEpochs)
 	maps.Copy(epochs, moved)
 	maps.Copy(epochs, view)
-	return pInputs{op: o, args: p.args, bound: p.bound, agent: p.Agent, task: p.Task, trace: p.Trace, chain: p.Chain, epochs: epochs}, why, nil
+	return pInputs{op: o, args: p.args, bound: p.bound, agent: p.Agent, task: p.Task, trace: p.Trace, chain: p.Chain, epochs: epochs,
+		policy: set.Digest()}, why, nil
 }
