@@ -80,7 +80,7 @@ sc_audit() {
   running || { hack/vm.sh boot >>"$LOG" 2>&1 & }
   wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"
   echo 'systemctl is-system-running --wait >/dev/null; : > /run/audit-gate.log' | root >>"$LOG" 2>&1 || :
-  { echo "$guest_lib"; cat <<'EOF'; } | root | tee -a "$OUT"
+  { printf '%s\n' "$guest_lib"; cat <<'EOF'; } | root | tee -a "$OUT"
 check "auditd active as agentbox-audit, PrivateNetwork, no capabilities" '[ "$(systemctl is-active agentbox-auditd.service)" = active ] &&
   [ "$(ps -o user= -p "$(mainpid)")" = agentbox-audit ] && [ "$(systemctl show -P PrivateNetwork agentbox-auditd.service)" = yes ] &&
   [ -z "$(systemctl show -P CapabilityBoundingSet agentbox-auditd.service)" ]'
@@ -247,7 +247,7 @@ EOF
   b=$(bootid)
   echo 'systemctl reboot' | root >/dev/null 2>&1 || :
   wait_boot "$b" 900 || die "no SSH after the reboot"
-  { echo "$guest_lib"; cat <<'EOF'; } | root | tee -a "$OUT"
+  { printf '%s\n' "$guest_lib"; cat <<'EOF'; } | root | tee -a "$OUT"
 systemctl is-system-running --wait >/dev/null
 check "after a reboot: auditd ACKs, and its first start in the new boot rotated to a new segment" '
   send "{\"type\":\"TAINT\",\"subject\":\"task:reboot\",\"source\":\"s\"}" && [ $(nsegs) -gt $(cat /var/tmp/gate-nsegs) ] &&
