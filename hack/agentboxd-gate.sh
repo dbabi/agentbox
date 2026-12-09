@@ -17,8 +17,7 @@
 #          in the audit dir. A line of 256 MiB gets CAP_REACHED{body_bytes}. A task that holds its gate socket's 8
 #          connections gets CAP_REACHED{connections} at once for a ninth, and 200 more each get it or a close; another
 #          task's socket still answers, and agentboxd neither restarts nor grows its peak RSS (VmHWM) 64 MiB past its
-#          RSS before those checks (#115). task stop removes the socket. agent remove takes gt off the box, since
-#          host-gates runs its later gates there and quota-ntfy's expect no agent. The chain verifies.
+#          RSS before those checks (#115). task stop removes the socket. The chain verifies.
 # cedar    #348, Cedar on every request, with tasks rootd starts with no launch and its test file.write effect: a clean
 #          write to /srv/gt/a runs; one to /srv/other/a, which Cedar asks about where the floor runs, is NEEDS_SIGNATURE
 #          reason signed, its ask_reason Cedar's cause; app.status on another agent's app is NOT_FOUND_OR_NOT_OWNED by
@@ -29,6 +28,8 @@
 #          stopped, a clean task's repo.create is denied the same way; a client posing as agentboxd on rootd.sock gets
 #          bad_request with no cedar object or a gate denial in it, and BUSY with no P for another policy digest; after
 #          an agentboxd restart the rebound task's write still runs. The chain verifies.
+# After the last stage, agent remove takes gt and gc off the box: host-gates runs its later gates there, and
+# quota-ntfy's expect no agent.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -263,7 +264,6 @@ check "  ... agentboxd did not restart, and its peak RSS stayed within 64 MiB of
 check "  ... and agentboxd logged DENY by=gate task=G1 code=CAP_REACHED what=connections" 'journalctl -b -u $U -o cat | grep -q "DENY by=gate task=$G1 code=CAP_REACHED what=connections id=dn_"'
 $B task stop --task $G2 >/dev/null 2>&1
 check "task stop G1: the socket is gone and a connect fails" '$B task stop --task $G1 && [ ! -e $S ] && ! call "{}"'
-check "agent remove gt: no agent is left active" '$B agent remove --name gt && ! $B agent list | grep -qF "\"active\":true"'
 check "the audit chain verifies" '$B audit verify'
 systemctl start multi-user.target
 check "no failed units" 'sleep 5; [ -z "$(systemctl --failed --no-legend --plain)" ]'
@@ -424,6 +424,15 @@ EOF
   ;;
 *) die "unknown stage $s (install, checks or cedar)" ;;
 esac; done
+# the agents checks and cedar add go after the last stage, since cedar takes over checks' gt
+! running || guest <<'EOF'
+fails=0
+check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+B=/var/lib/agentbox/current/bin/agentbox
+check "agent remove gt and gc: no agent is left active" 'for a in gt gc; do
+  ! $B agent list | grep -qF "\"name\":\"$a\",\"active\":true" || $B agent remove --name $a || exit 1; done; ! $B agent list | grep -qF "\"active\":true"'
+echo "fails=$fails"
+EOF
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 while running; do sleep 2; done # a gate run next on this disk must not find the box still shutting down
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "agentboxd gate: FAIL; see $OUT"; exit 1; }
