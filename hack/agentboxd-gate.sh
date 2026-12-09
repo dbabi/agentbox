@@ -17,7 +17,8 @@
 #          in the audit dir. A line of 256 MiB gets CAP_REACHED{body_bytes}. A task that holds its gate socket's 8
 #          connections gets CAP_REACHED{connections} at once for a ninth, and 200 more each get it or a close; another
 #          task's socket still answers, and agentboxd neither restarts nor grows its peak RSS (VmHWM) 64 MiB past its
-#          RSS before those checks (#115). task stop removes the socket. The chain verifies.
+#          RSS before those checks (#115). task stop removes the socket. agent remove takes gt off the box, since
+#          host-gates runs its later gates there and quota-ntfy's expect no agent. The chain verifies.
 # cedar    #348, Cedar on every request, with tasks rootd starts with no launch and its test file.write effect: a clean
 #          write to /srv/gt/a runs; one to /srv/other/a, which Cedar asks about where the floor runs, is NEEDS_SIGNATURE
 #          reason signed, its ask_reason Cedar's cause; app.status on another agent's app is NOT_FOUND_OR_NOT_OWNED by
@@ -104,7 +105,7 @@ check "svc-gate.sock is agentbox:root 0600, rootd.sock agentbox:agentbox 0600" '
   [ "$(stat -c "%U:%G %a" /run/agentbox-rootd/rootd.sock)" = "agentbox:agentbox 600" ]'
 check "systemd-analyze verify: agentboxd and its sockets" 'systemd-analyze verify agentboxd.service agentboxd-svc-gate.socket agentbox-rootd-gate.socket'
 
-check "agent gt" '$B agent list | grep -q "\"name\":\"gt\"" || $B agent add --name gt'
+check "agent gt" '$B agent list | grep -qF "\"name\":\"gt\",\"active\":true" || $B agent add --name gt'
 install -d -m 0700 $E
 check "rootd with the test file.write effect" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E"
 check "  ... and agentboxd with its Cedar side: a path under /srv/gt/ is gt's own app" 'gate_env AGENTBOX_TEST_GATE_EFFECT=1 &&
@@ -262,6 +263,7 @@ check "  ... agentboxd did not restart, and its peak RSS stayed within 64 MiB of
 check "  ... and agentboxd logged DENY by=gate task=G1 code=CAP_REACHED what=connections" 'journalctl -b -u $U -o cat | grep -q "DENY by=gate task=$G1 code=CAP_REACHED what=connections id=dn_"'
 $B task stop --task $G2 >/dev/null 2>&1
 check "task stop G1: the socket is gone and a connect fails" '$B task stop --task $G1 && [ ! -e $S ] && ! call "{}"'
+check "agent remove gt: no agent is left active" '$B agent remove --name gt && ! $B agent list | grep -qF "\"active\":true"'
 check "the audit chain verifies" '$B audit verify'
 systemctl start multi-user.target
 check "no failed units" 'sleep 5; [ -z "$(systemctl --failed --no-legend --plain)" ]'
@@ -336,7 +338,7 @@ ask() { sq $DB "select coalesce(ask_reason,'') || ' ' || kind from pending where
 pending() { sq $DB "select count(*) from pending where task=?" "$1"; }
 ran() { ls $E | wc -l; }
 
-check "agents gt and gc" 'for a in gt gc; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
+check "agents gt and gc" 'for a in gt gc; do $B agent list | grep -qF "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done'
 install -d -m 0700 $E
 check "rootd with the test file.write effect and no launch; agentboxd taking /srv/gt/ for gt's own app" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E && gate_env AGENTBOX_TEST_GATE_EFFECT=1"
 WT="workspace:gt#$(( $(id -u ag-gt) - 70000 ))" TDB=$A/taint.db
