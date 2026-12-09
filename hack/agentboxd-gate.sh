@@ -28,6 +28,8 @@
 #          stopped, a clean task's repo.create is denied the same way; a client posing as agentboxd on rootd.sock gets
 #          bad_request with no cedar object or a gate denial in it, and BUSY with no P for another policy digest; after
 #          an agentboxd restart the rebound task's write still runs. The chain verifies.
+# After the last stage, agent remove takes gt and gc off the box: host-gates runs its later gates there, and
+# quota-ntfy's expect no agent.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -104,7 +106,7 @@ check "svc-gate.sock is agentbox:root 0600, rootd.sock agentbox:agentbox 0600" '
   [ "$(stat -c "%U:%G %a" /run/agentbox-rootd/rootd.sock)" = "agentbox:agentbox 600" ]'
 check "systemd-analyze verify: agentboxd and its sockets" 'systemd-analyze verify agentboxd.service agentboxd-svc-gate.socket agentbox-rootd-gate.socket'
 
-check "agent gt" '$B agent list | grep -q "\"name\":\"gt\"" || $B agent add --name gt'
+check "agent gt" '$B agent list | grep -qF "\"name\":\"gt\",\"active\":true" || $B agent add --name gt'
 install -d -m 0700 $E
 check "rootd with the test file.write effect" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E"
 check "  ... and agentboxd with its Cedar side: a path under /srv/gt/ is gt's own app" 'gate_env AGENTBOX_TEST_GATE_EFFECT=1 &&
@@ -336,7 +338,7 @@ ask() { sq $DB "select coalesce(ask_reason,'') || ' ' || kind from pending where
 pending() { sq $DB "select count(*) from pending where task=?" "$1"; }
 ran() { ls $E | wc -l; }
 
-check "agents gt and gc" 'for a in gt gc; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
+check "agents gt and gc" 'for a in gt gc; do $B agent list | grep -qF "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done'
 install -d -m 0700 $E
 check "rootd with the test file.write effect and no launch; agentboxd taking /srv/gt/ for gt's own app" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E && gate_env AGENTBOX_TEST_GATE_EFFECT=1"
 WT="workspace:gt#$(( $(id -u ag-gt) - 70000 ))" TDB=$A/taint.db
@@ -422,6 +424,15 @@ EOF
   ;;
 *) die "unknown stage $s (install, checks or cedar)" ;;
 esac; done
+# the agents checks and cedar add go after the last stage, since cedar takes over checks' gt
+! running || guest <<'EOF'
+fails=0
+check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+B=/var/lib/agentbox/current/bin/agentbox
+check "agent remove gt and gc: no agent is left active" 'for a in gt gc; do
+  ! $B agent list | grep -qF "\"name\":\"$a\",\"active\":true" || $B agent remove --name $a || exit 1; done; ! $B agent list | grep -qF "\"active\":true"'
+echo "fails=$fails"
+EOF
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 while running; do sleep 2; done # a gate run next on this disk must not find the box still shutting down
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "agentboxd gate: FAIL; see $OUT"; exit 1; }
