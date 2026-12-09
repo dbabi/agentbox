@@ -93,8 +93,9 @@ check "audit dir agentbox-audit 0750; open segment 0640, +a not +i; taint.db in 
   ! lsattr $D/$s | cut -d" " -f1 | grep -q i && [ -e $D/taint.db-wal ] && [ "$(stat -c %s $D/.reserve)" = 536870912 ]'
 check "SO_PEERCRED: root on agentboxd.sock is refused" 'nack NOT_ALLOWED root agentboxd "{\"type\":\"TAINT\",\"subject\":\"task:x\",\"source\":\"s\"}"'
 check "socket mode: agentbox-proxy cannot connect to rootd.sock" '! psend agentbox-proxy rootd "{\"type\":\"TAINT\",\"subject\":\"task:x\",\"source\":\"s\"}"'
-check "every producer gets an ACK on its own socket" 'for up in root:rootd agentbox:agentboxd agentbox-proxy:proxy agentbox-keys:keys agentbox-git:git; do
-  psend ${up%%:*} ${up#*:} "{\"type\":\"DENY\",\"id\":\"dn_01JF0000000000000000000000\",\"code\":\"BUSY\",\"by\":\"floor\",\"count\":1,\"first\":1,\"last\":1}" || exit 1; done'
+# each by its own enforcer: a DENY by floor comes only from rootd (#355)
+check "every producer gets an ACK on its own socket" 'for upb in root:rootd:floor agentbox:agentboxd:gate agentbox-proxy:proxy:proxy agentbox-keys:keys:keys agentbox-git:git:git; do
+  p=${upb#*:}; psend ${upb%%:*} ${p%:*} "{\"type\":\"DENY\",\"id\":\"dn_01JF0000000000000000000000\",\"code\":\"CAP_REACHED\",\"by\":\"${upb##*:}\",\"count\":1,\"first\":1,\"last\":1}" || exit 1; done'
 # C-G1: auditd checks DENY records against the schema generated from the codes table
 check "a DENY with an unknown code, an enforcer its code lacks, a free-text field, an unhashed hash field or a repeated key is NACKed BAD_RECORD" '
   d="\"type\":\"DENY\",\"id\":\"dn_01JF0000000000000000000000\",\"by\":\"gate\",\"count\":1,\"first\":1,\"last\":1"
@@ -257,10 +258,9 @@ id=$(cat /var/tmp/gate-denial-id)
 check "audit denial: the refused name's id finds the one DENY record rootd logged, by keys for denial.gate.test:443" '
   $A audit denial "$id" > /run/gate-denial.txt; r=$?; cat /run/gate-denial.txt; [ $r = 0 ] && [ "$(grep -c . /run/gate-denial.txt)" = 1 ] &&
   grep -q "^DENY id=$id code=EGRESS_NOT_ALLOWLISTED what=- by=keys task=- agent=- op=- host=denial.gate.test port=443 count=1 first=[^ ]* last=[^ ]* producer=rootd seq=[0-9]* at=[^ ]* detail=-$" /run/gate-denial.txt'
-check "audit denial: the test DENY id finds its five records, one from each producer socket, in chain order" '
+check "audit denial: the test DENY id finds its five records, one from each producer socket by its own enforcer, in chain order" '
   $A audit denial dn_01JF0000000000000000000000 > /run/gate-denial5.txt; r=$?; cat /run/gate-denial5.txt; [ $r = 0 ] &&
-  [ "$(grep -c "^DENY id=dn_01JF0000000000000000000000 code=BUSY what=- by=floor " /run/gate-denial5.txt)" = 5 ] &&
-  [ "$(grep -o " producer=[a-z]*" /run/gate-denial5.txt | tr -d "\n")" = " producer=rootd producer=agentboxd producer=proxy producer=keys producer=git" ]'
+  [ "$(sed "s/^DENY id=dn_01JF0000000000000000000000 code=CAP_REACHED what=- by=\([a-z]*\) .* producer=\([a-z]*\) .*/\2:\1/" /run/gate-denial5.txt | tr "\n" " ")" = "rootd:floor agentboxd:gate proxy:proxy keys:keys git:git " ]'
 check "audit denial: an id with no DENY record exits 1 and says so; a malformed id exits 2" '
   $A audit denial dn_7ZZZZZZZZZZZZZZZZZZZZZZZZZ 2>/run/gate-denial.err; r=$?; cat /run/gate-denial.err; [ $r = 1 ] &&
   grep -qx "agentbox: no DENY record dn_7ZZZZZZZZZZZZZZZZZZZZZZZZZ" /run/gate-denial.err && { $A audit denial "dn_$id"; [ $? = 2 ]; }'
