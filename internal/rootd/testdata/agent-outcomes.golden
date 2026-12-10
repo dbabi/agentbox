@@ -259,6 +259,7 @@ os.unit.enable FLOOR_NEVER{never_available} floor
 repo.create ASK_CAP{task_budget} floor
 repo.create ASK_DENIED floor
 repo.create AUDIT_UNAVAILABLE floor
+repo.create BUSY floor
 repo.create CAP_REACHED{body_bytes} floor
 repo.create DENIED_POLICY cedar
 repo.create EFFECT_FAILED floor

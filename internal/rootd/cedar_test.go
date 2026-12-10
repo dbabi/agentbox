@@ -232,8 +232,9 @@ func TestCedarDigestBusy(t *testing.T) {
 // CONNECT that taints the task between the two, here while the push's binder asks agentbox-git, leaves Cedar's Run
 // decided on the clean task: under a forbid on a tainted push the push is BUSY, with no P, no INTENT and no effect,
 // never an ask. Sent again, agentboxd's Cedar reads the new taint and denies it. Epochs from before the taint make a
-// read, a quote and a batch BUSY too, the quote and the batch uncharged, and so does a floor read that fails while
-// agentboxd's worked. A Deny passes whatever epochs it names, and a Run on the new epochs asks, tainted.
+// read, a Safe op the floor would run, a quote and a batch BUSY too, the quote and the batch uncharged, and so does a
+// floor read that fails while agentboxd's worked. A Deny passes whatever epochs it names, and a Run on the new epochs
+// asks, tainted.
 func TestCedarTaintEpochs(t *testing.T) {
 	g := newGitRig(t)
 	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
@@ -284,6 +285,8 @@ func TestCedarTaintEpochs(t *testing.T) {
 	}
 	gh := map[string]any{"remote": "origin", "number": 7}
 	busy("gh.pr.read", gh, send("gh.pr.read", gh, "run", nil, clean))
+	create := map[string]any{"name": "lib"} // a Safe op, which the floor runs tainted or not
+	busy("repo.create", create, send("repo.create", create, "run", nil, clean))
 	quote := map[string]any{"ops": []any{it("repo.push", push)}}
 	q := req("ask.quote", quote, "run", nil, clean)
 	q.ItemsCedar = json.RawMessage("[" + run + "]")
