@@ -8,6 +8,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # #361: the decided versions come in a group of their own, since TestModules fails until a bump is decided
     groups:
+      pinned:
+        patterns: ['github.com/cedar-policy/cedar-go', 'github.com/go-json-experiment/json', 'github.com/go-webauthn/webauthn']
       gomod:
         patterns: ['*']

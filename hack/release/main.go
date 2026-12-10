@@ -1,8 +1,9 @@
 // Command release builds an agentbox release; run it as `make release` from the repo root (PLAN.md milestones row
 // 1–2). It writes agentbox-<ver>.tgz (install.sh, the systemd units, the sysusers.d and tmpfiles.d files, the op
-// registry's generated gen/ files, the task seccomp profile, the task image per architecture, SHA256SUMS of all of
-// these, agentbox for linux/arm64 and linux/amd64) and agentbox-<ver>.tgz.minisig, and the laptop CLI (#352):
-// agentbox-cli-<ver>-<os>-<arch>.tar.gz, agentbox alone, for each of cliTargets, each with its .minisig. Each file is
+// registry's generated gen/ files, the task seccomp profile, the task image per architecture, LICENSE,
+// THIRD-PARTY-NOTICES, SHA256SUMS of all of these, agentbox for linux/arm64 and linux/amd64) and
+// agentbox-<ver>.tgz.minisig, and the laptop CLI (#352): agentbox-cli-<ver>-<os>-<arch>.tar.gz, agentbox with LICENSE
+// and its THIRD-PARTY-NOTICES, for each of cliTargets, each with its .minisig. Each file is
 // reproducible (sorted entries, fixed mtime, root:root), so anyone can rebuild a commit with the same Go version and
 // compare the hash a seed pins with --release-sha256. It takes the repo files it packs from git, so it ships only
 // committed regular files.
@@ -13,6 +14,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,6 +31,8 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/seccomp"
 	"agentbox/internal/task"
+
+	"golang.org/x/mod/module"
 )
 
 // The version names /var/lib/agentbox/releases/<ver> on the box (install.sh checks the same charset) and the tarball,
@@ -149,6 +153,13 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 		}
 		files = append(files, file{task.ArchiveName(arch), ip, 0o644})
 	}
+	// THIRD-PARTY-NOTICES: the license and notice files of the modules linked into the box's two binaries (#361);
+	// LICENSE, agentbox's own, is one of inputs
+	np := filepath.Join(tmp, "THIRD-PARTY-NOTICES")
+	if err := writeNotices(np, filepath.Join(tmp, "linux-arm64"), filepath.Join(tmp, "linux-amd64")); err != nil {
+		return "", nil, err
+	}
+	files = append(files, file{"THIRD-PARTY-NOTICES", np, 0o644})
 	// SHA256SUMS: rootd checks the task image against it before every load
 	all := map[string][]byte{}
 	for _, fl := range files {
@@ -175,8 +186,12 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 	}
 	signed := []string{tgz, "agentbox " + version}
 	for _, t := range cliTargets {
-		a := filepath.Join(out, cliArchive(version, t))
-		if _, err := pack(a, []file{{"agentbox", filepath.Join(tmp, strings.ReplaceAll(t, "/", "-")), 0o755}}, 0); err != nil {
+		a, bin := filepath.Join(out, cliArchive(version, t)), filepath.Join(tmp, strings.ReplaceAll(t, "/", "-"))
+		if err := writeNotices(bin+".notices", bin); err != nil {
+			return "", nil, err
+		}
+		cli := []file{{"agentbox", bin, 0o755}, {"LICENSE", "LICENSE", 0o644}, {"THIRD-PARTY-NOTICES", bin + ".notices", 0o644}}
+		if _, err := pack(a, cli, 0); err != nil {
 			return "", nil, err
 		}
 		signed = append(signed, a, "agentbox-cli "+version+" "+t)
@@ -249,11 +264,11 @@ type file struct {
 }
 
 // inputs lists the repo files that the release packs as they are: install.sh, the local repos' pre-receive hook
-// (agentbox-git points core.hooksPath at its dir in the release, §6.3), and every file in systemd/, sysusers.d/ and
-// tmpfiles.d/. It takes them from git and refuses anything git status shows there, so a release holds only committed
+// (agentbox-git points core.hooksPath at its dir in the release, §6.3), LICENSE, and every file in systemd/,
+// sysusers.d/ and tmpfiles.d/. It takes them from git and refuses anything git status shows there, so a release holds only committed
 // files: no untracked, ignored or changed one. It also refuses a symlink or any other input that is not a regular file.
 func inputs() ([]file, error) {
-	paths := []string{"install/install.sh", "git-hooks/pre-receive", "systemd", "sysusers.d", "tmpfiles.d"}
+	paths := []string{"install/install.sh", "git-hooks/pre-receive", "LICENSE", "systemd", "sysusers.d", "tmpfiles.d"}
 	// --error-unmatch: every path must hold a tracked file, so this also fails outside the repo root
 	ls, err := git(append([]string{"ls-files", "-z", "--error-unmatch", "--"}, paths...)...)
 	if err != nil {
@@ -288,6 +303,77 @@ func inputs() ([]file, error) {
 		files = append(files, f)
 	}
 	return files, nil
+}
+
+// noticeFile matches a module's license and notice files: LICENSE, LICENCE, COPYING, NOTICE and PATENTS, alone or with
+// a suffix, such as LICENSE-3RD-PARTY.md.
+var noticeFile = regexp.MustCompile(`(?i)^(licen[cs]e|copying|notice|patents)([-._].*)?$`)
+
+// writeNotices writes THIRD-PARTY-NOTICES for bins to path: each module their build info lists, in path order, with
+// each license and notice file it ships, read from the module cache the builds used. A module that ships no license
+// file is an error, so no archive goes out without one.
+func writeNotices(path string, bins ...string) error {
+	mods := map[string]string{}
+	for _, b := range bins {
+		bi, err := buildinfo.ReadFile(b)
+		if err != nil {
+			return err
+		}
+		for _, d := range bi.Deps {
+			if d.Replace != nil {
+				d = d.Replace
+			}
+			mods[d.Path] = d.Version
+		}
+	}
+	cmd := exec.Command("go", "env", "GOMODCACHE")
+	cmd.Env = append(os.Environ(), "GOENV=off", "GOWORK=off", "GOFLAGS=") // the builds' settings
+	cache, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("go env GOMODCACHE: %w", err)
+	}
+	paths := make([]string, 0, len(mods))
+	for p := range mods {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	w := bytes.NewBufferString("The Go modules linked into agentbox, each with the license and notice files it ships.\n")
+	for _, p := range paths {
+		ep, err := module.EscapePath(p)
+		if err != nil {
+			return err
+		}
+		ev, err := module.EscapeVersion(mods[p])
+		if err != nil {
+			return err
+		}
+		dir := filepath.Join(strings.TrimSpace(string(cache)), ep+"@"+ev)
+		ents, err := os.ReadDir(dir) // in name order
+		if err != nil {
+			return fmt.Errorf("%s %s: %w", p, mods[p], err)
+		}
+		n := 0
+		for _, e := range ents {
+			if !e.Type().IsRegular() || !noticeFile.MatchString(e.Name()) {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(w, "\n==== %s %s: %s ====\n\n%s", p, mods[p], e.Name(), b)
+			if !bytes.HasSuffix(b, []byte("\n")) {
+				w.WriteByte('\n')
+			}
+			if strings.HasPrefix(strings.ToUpper(e.Name()), "LICEN") || strings.HasPrefix(strings.ToUpper(e.Name()), "COPYING") {
+				n++
+			}
+		}
+		if n == 0 {
+			return fmt.Errorf("%s %s ships no license file in %s", p, mods[p], dir)
+		}
+	}
+	return os.WriteFile(path, w.Bytes(), 0o644)
 }
 
 // git runs git in the current directory. Its error carries what git printed on stderr.

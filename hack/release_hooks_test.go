@@ -1,0 +1,177 @@
+package hack
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// unitSection is a systemd unit section header, which every unit and drop-in agentbox writes holds.
+var unitSection = regexp.MustCompile(`\[(Unit|Service|Socket|Slice|Timer|Install)\]`)
+
+// TestNoTestHooksInRelease: a box runs a gate's fault injection or stand-in only when the gate sets it on that box
+// (#361). So no file the release ships from systemd/, sysusers.d/, tmpfiles.d/ or install/, and no unit or drop-in the
+// code generates, names an AGENTBOX_TEST_ variable. And no gate approves without a signature: no hack/ script calls
+// agentbox gate register, which rootd's task.start replaced (#23), and every pending approve a script sends carries a
+// signature, from a .sig file or a pipe, or is a refusal check that sends none.
+func TestNoTestHooksInRelease(t *testing.T) {
+	n := 0
+	for _, dir := range []string{"../systemd", "../sysusers.d", "../tmpfiles.d", "../install"} {
+		filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasSuffix(p, "_test.go") {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n++
+			if strings.Contains(string(b), "AGENTBOX_TEST_") {
+				t.Errorf("%s names an AGENTBOX_TEST_ variable", p)
+			}
+			return nil
+		})
+	}
+	if n < 30 {
+		t.Fatalf("%d release files in systemd/, sysusers.d/, tmpfiles.d/ and install/", n)
+	}
+	// the generators: a file outside the tests whose strings hold a unit section is one, and none of its strings may
+	// name a test variable; a template that holds a section may not name one at all
+	gens := 0
+	for _, root := range []string{"../internal", "../cmd"} {
+		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasSuffix(p, "_test.go") || strings.Contains(p, "/testdata/") {
+				return err
+			}
+			switch {
+			case strings.HasSuffix(p, ".tmpl"):
+				b, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if unitSection.Match(b) {
+					gens++
+					if strings.Contains(string(b), "AGENTBOX_TEST_") {
+						t.Errorf("%s writes a unit and names an AGENTBOX_TEST_ variable", p)
+					}
+				}
+			case strings.HasSuffix(p, ".go"):
+				f, err := parser.ParseFile(token.NewFileSet(), p, nil, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var strs []string
+				ast.Inspect(f, func(x ast.Node) bool {
+					if l, ok := x.(*ast.BasicLit); ok && l.Kind == token.STRING {
+						if s, err := strconv.Unquote(l.Value); err == nil {
+							strs = append(strs, s)
+						}
+					}
+					return true
+				})
+				if all := strings.Join(strs, "\n"); unitSection.MatchString(all) {
+					gens++
+					if strings.Contains(all, "AGENTBOX_TEST_") {
+						t.Errorf("%s writes a unit and names an AGENTBOX_TEST_ variable", p)
+					}
+				}
+			}
+			return nil
+		})
+	}
+	if gens < 4 { // internal/sockets, internal/ntfy, internal/rootd/accounts and the seed's firstboot units
+		t.Fatalf("%d files write units", gens)
+	}
+	// the gate scripts' approvals
+	sig := regexp.MustCompile(`<\s*"?[^\s"]*sig"?(\s|;|\)|$)`)
+	piped := regexp.MustCompile(`\|[^|]*\bpending approve\b`)
+	refusal := regexp.MustCompile(`!\s+\S+ pending approve\b.*<\s*/dev/null`)
+	raw := regexp.MustCompile(`"op":"pending\.approve"`)
+	calls := 0
+	filepath.WalkDir(".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".sh") {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, l := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(l), "#") {
+				continue
+			}
+			if strings.Contains(l, "gate register") {
+				t.Errorf("%s:%d calls agentbox gate register: %s", p, i+1, l)
+			}
+			if regexp.MustCompile(`"pending approve"\)`).MatchString(l) { // a case pattern, not a call
+				continue
+			}
+			if strings.Contains(l, "pending approve") {
+				calls++
+				if !sig.MatchString(l) && !piped.MatchString(l) && !refusal.MatchString(l) {
+					t.Errorf("%s:%d: a pending approve with no signature: %s", p, i+1, l)
+				}
+			}
+			if u := strings.ReplaceAll(l, `\`, ""); raw.MatchString(u) && !strings.Contains(u, `"sig":`) {
+				t.Errorf("%s:%d: a pending.approve line with no sig: %s", p, i+1, l)
+			}
+		}
+		return nil
+	})
+	if calls < 6 {
+		t.Fatalf("%d pending approve calls in hack/", calls)
+	}
+}
+
+// TestNoMilestone6Shortcuts: milestone 6 leaves no shortcut behind (#361). No comment block that marks a shortcut names
+// one of its issues (#22-#26, #303, #133, #143) or weeks 9-10, the plan's name for it.
+func TestNoMilestone6Shortcuts(t *testing.T) {
+	m6 := regexp.MustCompile(`#(2[2-6]|303|133|143)\b|\bweeks? (9|10)\b|\b9-10\b|\b9–10\b`)
+	comment := regexp.MustCompile(`^\s*(//|#|\*|--)`)
+	n := 0
+	filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if p != ".." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "docs" || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		switch filepath.Ext(p) {
+		case ".go", ".sh", ".tmpl", ".py", ".js", ".cedar", ".toml", ".service", ".socket", ".conf", ".yml":
+		default:
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(b), "\n")
+		for i := 0; i < len(lines); i++ {
+			if !strings.Contains(lines[i], "shortcut:") {
+				continue
+			}
+			n++
+			block := lines[i]
+			for j := i + 1; j < len(lines) && comment.MatchString(lines[j]) && !strings.Contains(lines[j], "shortcut:"); j++ {
+				block += "\n" + lines[j]
+			}
+			if m6.MatchString(block) {
+				t.Errorf("%s:%d: a shortcut names milestone 6:\n%s", p, i+1, block)
+			}
+		}
+		return nil
+	})
+	if n < 10 {
+		t.Fatalf("%d shortcut: comments", n)
+	}
+}
