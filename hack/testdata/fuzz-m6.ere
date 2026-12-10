@@ -1,0 +1,1 @@
+^agentbox/(cmd/agentbox Fuzz(Heads|PendingReply)|internal/(approval FuzzParseP|approvald FuzzRequest|audit FuzzExport|budgets FuzzParse|escape FuzzEscape|jcs FuzzCanonical|mcp FuzzServe|policy FuzzLoad|render FuzzRender|rootd Fuzz(ApproveLine|BuildP|PhoneCheck|Request)|sshsig FuzzVerify|webauthn Fuzz(Assertion|Registration)))$

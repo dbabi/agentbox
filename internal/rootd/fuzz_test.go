@@ -40,9 +40,10 @@ func (stubNft) List(string) ([]string, error) { return nil, nil }
 // seal and gate sockets of a fresh rootd whose kernel, resolver and nft are stubs (issue #10). Each input gets its own
 // rootd.db, so a crasher holds every line that built the state it needs and replays the same way under go test. The
 // admin socket is left out: its refill runs the host's nft; its entries go through resolve.ParseEntry, which
-// FuzzParseEntry covers, and its lines through the same decode. The gate socket's task ops carry Cedar's object
-// (#348), with an ask.quote's itemsCedar (#356) or an ask.batch's membersCedar (#357), which rootd checks before
-// anything else; with no task registered, the ones that pass it end at TASK_ENDED.
+// FuzzParseEntry covers, and its lines through the same decode. The gate socket is rootd.sock: its task ops carry
+// Cedar's object (#348), with an ask.quote's itemsCedar (#356) or an ask.batch's membersCedar (#357), which rootd
+// checks before anything else; with no task registered, the ones that pass it end at TASK_ENDED. hack's
+// TestFuzzCoverage checks that the gate socket and those shapes stay in the seeds (#361).
 func FuzzRequest(f *testing.F) {
 	socks := []string{sockSeal, "resolve-keys", "resolve-git", "resolve-proxy", "resolve-ntfy", sockGate}
 	cedarDeny := string(ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "file.write", By: "cedar", Rule: "cedar.custom"}).JSON())
@@ -82,6 +83,12 @@ func FuzzRequest(f *testing.F) {
 		`{"host":"x.example.","port":0,"reason":"\u202e"}`, `{"host":"New.Example","port":443,"reason":"r"}`} {
 		seeds = append(seeds, `{"op":"task.op","name":"net.allow_domain","task":"T1","agent":"claude","args":`+args+
 			`,"cedar":{"outcome":"ask","cause":"","denial":null,"policyDigest":"`+dig+`"}}`)
+	}
+	// #349: ask.status names one of the task's asks, or none for the task's own; a pnd_ id that is not the task's and
+	// one that is not an id at all reach rootd the same way
+	for _, args := range []string{`{}`, `{"id":"pnd_01JH0000000000000000000000"}`, `{"id":"op_x"}`, `{"id":7}`} {
+		seeds = append(seeds, `{"op":"task.op","name":"ask.status","task":"T1","agent":"claude","args":`+args+`,"cedar":`+
+			`{"outcome":"run","cause":"","denial":null,"policyDigest":"`+dig+`"}}`)
 	}
 	for _, l := range seeds {
 		for i := range socks {

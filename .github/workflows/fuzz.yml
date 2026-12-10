@@ -11,6 +11,14 @@ on:
       minutes:
         description: go test -fuzztime per target, in minutes; empty is the day's share
         default: ''
+      # #361: a gate's filtered runs, such as a milestone's new targets at its regression tag, while the nightly keeps
+      # fuzzing FUZZ_REF. Each reaches a step only through env, never inside a script
+      filter:
+        description: an extended regular expression; only the targets whose "<package> <target>" line matches it run (hack/fuzz-all.sh's FUZZ_FILTER); empty is every target
+        default: ''
+      ref:
+        description: the tag or commit to fuzz; empty is FUZZ_REF
+        default: ''
 # a run that outlasts a day must not overlap the next one: that would hold twice the runners (hack TestFuzzWorkflowDay)
 concurrency:
   group: fuzz
@@ -18,7 +26,8 @@ concurrency:
 permissions:
   contents: read
 # the one commit the nightly fuzzes, so its nights add up toward the 24 h gate while main moves on. A tag that never
-# moves; a pull request changes it once the gate passes there or a fix needs a new commit (TestFuzzWorkflowRef)
+# moves; a pull request changes it once the gate passes there or a fix needs a new commit (TestFuzzWorkflowRef). A
+# manual run fuzzes it too, unless its ref input names another
 env:
   FUZZ_REF: m5-rc2
 jobs:
@@ -30,12 +39,16 @@ jobs:
       timeout: ${{ steps.time.outputs.timeout }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: '${{ env.FUZZ_REF }}'}
+        with: {persist-credentials: false, ref: '${{ inputs.ref || env.FUZZ_REF }}'}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
+      # the filter is grep -E's here, as in hack/fuzz-all.sh, so it holds at a ref whose fuzz-all.sh predates it
       - id: list
+        env:
+          FUZZ_FILTER: ${{ inputs.filter }}
         run: | # the list goes to a file first: inside $() a failing fuzz-all.sh would not fail the step
-          hack/fuzz-all.sh -l > "$RUNNER_TEMP/targets"
+          hack/fuzz-all.sh -l > "$RUNNER_TEMP/all"
+          grep -E -e "${FUZZ_FILTER:-.}" "$RUNNER_TEMP/all" > "$RUNNER_TEMP/targets" || { echo "fuzz: no target matches the filter $FUZZ_FILTER" >&2; exit 1; }
           echo "matrix=$(jq -Rnc '[inputs | split(" ") | {pkg: .[0], target: .[1], dir: (.[0] | ltrimstr("agentbox/"))} | .slug = (.dir | gsub("/"; "-"))]' < "$RUNNER_TEMP/targets")" >> "$GITHUB_OUTPUT"
       # the ceil(targets / PAR) waves share the day: each target fuzzes 24 h / waves, less 15 min for its build and
       # queueing, and at most 330 min, under a hosted job's 6 h. So a run fits in a day however many targets there are,
@@ -70,20 +83,24 @@ jobs:
         include: ${{ fromJSON(needs.targets.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: '${{ env.FUZZ_REF }}'}
+        with: {persist-credentials: false, ref: '${{ inputs.ref || env.FUZZ_REF }}'}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
+      # a run of another ref than FUZZ_REF keeps its own corpus, so neither tree's inputs reach the other's runs
       - id: corpus
         env:
           PKG: ${{ matrix.pkg }}
           TARGET: ${{ matrix.target }}
-        run: echo "dir=$(go env GOCACHE)/fuzz/$PKG/$TARGET" >> "$GITHUB_OUTPUT"
+          REF: ${{ inputs.ref }}
+        run: |
+          echo "dir=$(go env GOCACHE)/fuzz/$PKG/$TARGET" >> "$GITHUB_OUTPUT"
+          echo "key=fuzz-${REF:+$REF-}$PKG-$TARGET-" >> "$GITHUB_OUTPUT"
       # each run saves under a new key (a cache entry can't be overwritten); restore takes the newest for this target
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.corpus.outputs.dir }}
-          key: fuzz-${{ matrix.pkg }}-${{ matrix.target }}-${{ github.run_id }}
-          restore-keys: fuzz-${{ matrix.pkg }}-${{ matrix.target }}-
+          key: ${{ steps.corpus.outputs.key }}${{ github.run_id }}
+          restore-keys: ${{ steps.corpus.outputs.key }}
       - name: fuzz
         env:
           PKG: ${{ matrix.pkg }}
@@ -98,7 +115,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.corpus.outputs.dir }}
-          key: fuzz-${{ matrix.pkg }}-${{ matrix.target }}-${{ github.run_id }}
+          key: ${{ steps.corpus.outputs.key }}${{ github.run_id }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

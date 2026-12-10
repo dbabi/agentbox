@@ -63,7 +63,7 @@ type golden struct {
 	} `json:"cases"`
 }
 
-func readGolden(t *testing.T) golden {
+func readGolden(t testing.TB) golden {
 	b, err := os.ReadFile("testdata/golden.json")
 	if err != nil {
 		t.Fatal(err)
@@ -105,8 +105,8 @@ func TestEscapeGolden(t *testing.T) {
 	}
 }
 
-// escapeSeeds are FuzzEscape's seeds, which run here as a table test until #361 adds the target (the fuzz rule).
-func escapeSeeds(t *testing.T) []string {
+// escapeSeeds are FuzzEscape's seeds: the golden cases and each payload rune between two letters.
+func escapeSeeds(t testing.TB) []string {
 	var seeds []string
 	for _, c := range readGolden(t).Cases {
 		seeds = append(seeds, c.In)
@@ -132,8 +132,11 @@ func checkEscape(t *testing.T, s string) {
 	}
 }
 
-func TestEscapeSeeds(t *testing.T) {
-	for _, s := range escapeSeeds(t) {
-		checkEscape(t, s)
+// FuzzEscape: whatever the string, String's output holds only passing runes, is flagged exactly when it differs, and
+// is its own escape (#346, #361).
+func FuzzEscape(f *testing.F) {
+	for _, s := range escapeSeeds(f) {
+		f.Add(s)
 	}
+	f.Fuzz(checkEscape)
 }
