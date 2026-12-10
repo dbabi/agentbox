@@ -370,16 +370,16 @@ func TestInputs(t *testing.T) {
 	}
 }
 
-// noticed are the modules a THIRD-PARTY-NOTICES has a license file for, as "<path> <version>", in order.
+// noticed are the module paths a THIRD-PARTY-NOTICES has a license file for, in order.
 func noticed(b []byte) []string {
 	var out []string
-	for _, m := range regexp.MustCompile(`(?m)^==== (\S+ \S+): (?i:licen[cs]e|copying)\S* ====$`).FindAllSubmatch(b, -1) {
+	for _, m := range regexp.MustCompile(`(?m)^==== (\S+) \S+: (?i:licen[cs]e|copying)\S* ====$`).FindAllSubmatch(b, -1) {
 		out = append(out, string(m[1]))
 	}
 	return slices.Compact(out)
 }
 
-// linked are the modules hack/testdata/modules.txt lists for any of platforms, as "<path> <version>", in path order.
+// linked are the module paths hack/testdata/modules.txt lists for any of platforms, in path order.
 func linked(t *testing.T, platforms ...string) []string {
 	b, err := os.ReadFile("hack/testdata/modules.txt")
 	if err != nil {
@@ -388,11 +388,11 @@ func linked(t *testing.T, platforms ...string) []string {
 	var out []string
 	for _, l := range strings.Split(string(b), "\n") {
 		f := strings.Fields(l)
-		if len(f) != 4 || strings.HasPrefix(l, "#") {
+		if len(f) != 3 || strings.HasPrefix(l, "#") {
 			continue
 		}
-		if f[3] == "all" || slices.ContainsFunc(platforms, func(p string) bool { return slices.Contains(strings.Split(f[3], ","), p) }) {
-			out = append(out, f[0]+" "+f[1])
+		if f[2] == "all" || slices.ContainsFunc(platforms, func(p string) bool { return slices.Contains(strings.Split(f[2], ","), p) }) {
+			out = append(out, f[0])
 		}
 	}
 	if len(out) == 0 {
