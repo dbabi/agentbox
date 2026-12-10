@@ -1,4 +1,4 @@
-package rootd
+package alarm
 
 import (
 	"runtime"
@@ -19,7 +19,7 @@ func TestFloorSleepThroughGC(t *testing.T) {
 	for range 8 << 20 { // a list the GC marks one node after another, for tens of ms on one P
 		head = &node{head}
 	}
-	floorSleep(time.Millisecond) // the alarm starts outside the counted waits
+	Sleep(time.Millisecond) // the alarm starts outside the counted waits
 	const d = 3 * time.Millisecond
 	var late, took []time.Duration
 	for range 7 {
@@ -29,7 +29,7 @@ func TestFloorSleepThroughGC(t *testing.T) {
 			runtime.GC()
 			gc <- time.Since(start)
 		}()
-		floorSleep(d)
+		Sleep(d)
 		late = append(late, time.Since(start)-d)
 		if took = append(took, <-gc); took[len(took)-1] < d+10*time.Millisecond {
 			t.Fatalf("a GC took %v, too short to show a floor waits through it", took[len(took)-1])
@@ -37,8 +37,8 @@ func TestFloorSleepThroughGC(t *testing.T) {
 	}
 	runtime.KeepAlive(head)
 	t.Logf("each floor's time past %v: %v, through GCs of %v", d, late, took)
-	if slices.Sort(late); late[0] > padLate {
-		t.Errorf("each floor through a GC cycle ended more than %v late, the fastest %v", padLate, late[0])
+	if slices.Sort(late); late[0] > 5*time.Millisecond { // rootd's padLate
+		t.Errorf("each floor through a GC cycle ended more than 5ms late, the fastest %v", late[0])
 	}
 }
 
@@ -50,7 +50,7 @@ func TestFloorSleepNeverEarly(t *testing.T) {
 		d := time.Duration(i*37%60+1) * time.Millisecond / 2 // 0.5-30 ms, out of order
 		wg.Go(func() {
 			start := time.Now()
-			floorSleep(d)
+			Sleep(d)
 			if took := time.Since(start); took < d {
 				t.Errorf("a floor of %v ended after %v", d, took)
 			}

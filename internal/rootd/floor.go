@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"agentbox/internal/alarm"
 	"agentbox/internal/approval"
 	"agentbox/internal/audit"
 	"agentbox/internal/canary"
@@ -488,7 +489,7 @@ var (
 	padLate   = 5 * time.Millisecond
 )
 
-// clock is the time a reply floor counts from and to; wait sleeps on it, with floorSleep. Tests set now and sleep.
+// clock is the time a reply floor counts from and to; wait sleeps on it, with alarm.Sleep. Tests set now and sleep.
 func (s *server) clock() time.Time {
 	if s.now != nil {
 		return s.now()
@@ -500,7 +501,7 @@ func (s *server) wait(d time.Duration) {
 	if s.sleep != nil {
 		s.sleep(d)
 	} else {
-		floorSleep(d)
+		alarm.Sleep(d)
 	}
 }
 
