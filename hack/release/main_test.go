@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -27,8 +28,9 @@ import (
 
 // TestBuild builds one release twice: the same bytes both times, root-owned entries with fixed modes, one ELF per
 // architecture carrying the version, and a signature that minisign verifies with the version as trusted comment. The
-// laptop CLI's four archives (#352) hold agentbox alone, a Mach-O or ELF binary of their target, the same bytes both
-// times, each signed with its target in the trusted comment.
+// laptop CLI's four archives (#352) hold agentbox, a Mach-O or ELF binary of their target, LICENSE and
+// THIRD-PARTY-NOTICES, the same bytes both times, each signed with its target in the trusted comment. Each
+// THIRD-PARTY-NOTICES has a license for exactly the modules hack/testdata/modules.txt lists for its binaries (#361).
 func TestBuild(t *testing.T) {
 	if skipUnderRace != "" {
 		t.Skip(skipUnderRace)
@@ -130,7 +132,8 @@ func TestBuild(t *testing.T) {
 	for _, g := range ops.Shipped { // exactly these, whatever else sits in gen/
 		units = append(units, "gen/"+g)
 	}
-	units = append(units, "seccomp/seccomp-task.json", "SHA256SUMS", "image/linux-amd64/task.oci.tar", "image/linux-arm64/task.oci.tar")
+	units = append(units, "seccomp/seccomp-task.json", "SHA256SUMS", "image/linux-amd64/task.oci.tar", "image/linux-arm64/task.oci.tar",
+		"THIRD-PARTY-NOTICES")
 	all := strings.Fields(want)
 	for _, u := range units {
 		mode[u] = 0o644
@@ -138,7 +141,7 @@ func TestBuild(t *testing.T) {
 	}
 	sort.Strings(all) // the tarball's order
 	want = strings.Join(all, " ")
-	if !strings.Contains(want, "systemd/agentbox-reconcile.service") || !strings.Contains(want, "sysusers.d/agentbox.conf") ||
+	if !strings.Contains(want, "systemd/agentbox-reconcile.service") || !strings.Contains(want, "sysusers.d/agentbox.conf") || !strings.Contains(want, "LICENSE ") ||
 		!strings.Contains(want, "tmpfiles.d/agentbox.conf") || !strings.Contains(want, "gen/cedar.schema") {
 		t.Fatal("systemd/agentbox-reconcile.service, sysusers.d/agentbox.conf or tmpfiles.d/agentbox.conf is missing from the repo")
 	}
@@ -171,6 +174,16 @@ func TestBuild(t *testing.T) {
 	if got := strings.Join(names, " "); got != want {
 		t.Errorf("entries: %s, want %s", got, want)
 	}
+	license, err := os.ReadFile("LICENSE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(content["LICENSE"], license) {
+		t.Error("the tarball's LICENSE is not the repo's")
+	}
+	if got, want := noticed(content["THIRD-PARTY-NOTICES"]), linked(t, "linux/amd64", "linux/arm64"); !slices.Equal(got, want) {
+		t.Errorf("the tarball's THIRD-PARTY-NOTICES has licenses for\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
 	cpu := map[string]macho.Cpu{"darwin/arm64": macho.CpuArm64, "darwin/amd64": macho.CpuAmd64}
 	for _, target := range cliTargets {
 		a := filepath.Join(out, cliArchive("1.2.3-test", target))
@@ -182,16 +195,36 @@ func TestBuild(t *testing.T) {
 			t.Fatal(err)
 		}
 		tr := tar.NewReader(zr)
-		h, err := tr.Next()
-		if err != nil {
-			t.Fatal(err)
+		ent := map[string][]byte{}
+		var order []string
+		for {
+			h, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			mode := int64(0o644)
+			if h.Name == "agentbox" {
+				mode = 0o755
+			}
+			if h.Typeflag != tar.TypeReg || h.Mode != mode || h.Uid != 0 || h.Gid != 0 || h.Uname != "root" || !h.ModTime.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
+				t.Errorf("%s: %s: want a root-owned %o file at the fixed time: %c %o %d:%d %s", target, h.Name, mode, h.Typeflag, h.Mode, h.Uid, h.Gid, h.ModTime)
+			}
+			order = append(order, h.Name)
+			ent[h.Name], _ = io.ReadAll(tr)
 		}
-		b, _ := io.ReadAll(tr)
-		if _, err := tr.Next(); err != io.EOF || h.Name != "agentbox" || h.Typeflag != tar.TypeReg || h.Mode != 0o755 || h.Uid != 0 || h.Gid != 0 ||
-			h.Uname != "root" || !h.ModTime.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
-			t.Errorf("%s: want agentbox alone, a root-owned 0755 file at the fixed time: %s %c %o %d:%d %s, then %v", target, h.Name, h.Typeflag, h.Mode,
-				h.Uid, h.Gid, h.ModTime, err)
+		if got := strings.Join(order, " "); got != "agentbox LICENSE THIRD-PARTY-NOTICES" {
+			t.Errorf("%s holds %s, want agentbox LICENSE THIRD-PARTY-NOTICES", target, got)
 		}
+		if !bytes.Equal(ent["LICENSE"], license) {
+			t.Errorf("%s: its LICENSE is not the repo's", target)
+		}
+		if got, want := noticed(ent["THIRD-PARTY-NOTICES"]), linked(t, target); !slices.Equal(got, want) {
+			t.Errorf("%s: THIRD-PARTY-NOTICES has licenses for\n%s\nwant\n%s", target, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		b := ent["agentbox"]
 		if goos, arch, _ := strings.Cut(target, "/"); goos == "linux" {
 			if !bytes.Equal(b, content["bin/linux-"+arch+"/agentbox"]) { // the box's own binary
 				t.Errorf("%s: not the tarball's bin/linux-%s/agentbox", target, arch)
@@ -298,7 +331,7 @@ func TestInputs(t *testing.T) {
 			t.Fatalf("%s: %v\n%s", script, err, out)
 		}
 	}
-	want := []file{{"git-hooks/pre-receive", "git-hooks/pre-receive", 0o755}, {"install.sh", "install/install.sh", 0o755},
+	want := []file{{"LICENSE", "LICENSE", 0o644}, {"git-hooks/pre-receive", "git-hooks/pre-receive", 0o755}, {"install.sh", "install/install.sh", 0o755},
 		{"systemd/a.service", "systemd/a.service", 0o644}, {"sysusers.d/agentbox.conf", "sysusers.d/agentbox.conf", 0o644},
 		{"tmpfiles.d/agentbox.conf", "tmpfiles.d/agentbox.conf", 0o644}}
 	for _, c := range []struct{ name, change, refused string }{
@@ -310,6 +343,7 @@ func TestInputs(t *testing.T) {
 		{"an ignored file", "echo x > systemd/zz.iso", "systemd/zz.iso"},
 		{"a changed unit", "echo x >> systemd/a.service", "systemd/a.service"},
 		{"a changed install.sh", "echo x >> install/install.sh", "install/install.sh"},
+		{"a changed LICENSE", "echo x >> LICENSE", "LICENSE"},
 		{"a staged file", "echo x > tmpfiles.d/b.conf && git add tmpfiles.d/b.conf", "tmpfiles.d/b.conf"},
 		{"a committed symlink", "ln -s a.service systemd/l.service && git add systemd && git commit -qm l", "systemd/l.service"},
 		{"an input git does not track", "git rm -q git-hooks/pre-receive && git commit -qm rm", "git-hooks/pre-receive"},
@@ -318,7 +352,7 @@ func TestInputs(t *testing.T) {
 			dir := t.TempDir()
 			sh(t, dir, "git init -q && mkdir cmd install git-hooks systemd sysusers.d tmpfiles.d && echo '*.iso' > .gitignore && "+
 				"echo 'package main' > cmd/main.go && echo '#!/bin/sh' > install/install.sh && echo '#!/bin/sh' > git-hooks/pre-receive && "+
-				"echo '[Unit]' > systemd/a.service && echo 'u x' > sysusers.d/agentbox.conf && echo 'd /x' > tmpfiles.d/agentbox.conf && "+
+				"echo '[Unit]' > systemd/a.service && echo 'u x' > sysusers.d/agentbox.conf && echo 'd /x' > tmpfiles.d/agentbox.conf && echo L > LICENSE && "+
 				"git add . && git commit -qm base")
 			sh(t, dir, c.change)
 			t.Chdir(dir)
@@ -334,4 +368,35 @@ func TestInputs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// noticed are the modules a THIRD-PARTY-NOTICES has a license file for, as "<path> <version>", in order.
+func noticed(b []byte) []string {
+	var out []string
+	for _, m := range regexp.MustCompile(`(?m)^==== (\S+ \S+): (?i:licen[cs]e|copying)\S* ====$`).FindAllSubmatch(b, -1) {
+		out = append(out, string(m[1]))
+	}
+	return slices.Compact(out)
+}
+
+// linked are the modules hack/testdata/modules.txt lists for any of platforms, as "<path> <version>", in path order.
+func linked(t *testing.T, platforms ...string) []string {
+	b, err := os.ReadFile("hack/testdata/modules.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) != 4 || strings.HasPrefix(l, "#") {
+			continue
+		}
+		if f[3] == "all" || slices.ContainsFunc(platforms, func(p string) bool { return slices.Contains(strings.Split(f[3], ","), p) }) {
+			out = append(out, f[0]+" "+f[1])
+		}
+	}
+	if len(out) == 0 {
+		t.Fatalf("hack/testdata/modules.txt lists no module for %v", platforms)
+	}
+	return out
 }

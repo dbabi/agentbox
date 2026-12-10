@@ -325,8 +325,35 @@ func TestDarwinJob(t *testing.T) {
 			t.Errorf("the darwin job does not run %s and check that it passed", n)
 		}
 	}
-	if !strings.Contains(string(test), "    needs: [unit, cedar, darwin]\n") || !strings.Contains(string(test), `test "$DARWIN" = success`) ||
-		!strings.Contains(string(test), "DARWIN: '${{ needs.darwin.result }}'") {
+	if !needsJob(test, "darwin") {
 		t.Errorf("the test job does not need the darwin job and check its result:\n%s", test)
+	}
+}
+
+// needsJob: the test job, which the ruleset requires, needs job and passes only if its result is success.
+func needsJob(test []byte, job string) bool {
+	up := strings.ToUpper(job)
+	return regexp.MustCompile(`(?m)^    needs: \[[^\]]*\b`+job+`\b[^\]]*\]\n`).Match(test) && strings.Contains(string(test), `test "$`+up+`" = success`) &&
+		strings.Contains(string(test), up+": '${{ needs."+job+".result }}'")
+}
+
+// TestDepsJob: ci.yml's deps job checks the module set from scratch (#361): setup-go with no cache, so the module
+// cache starts empty; every module fetched from its own repository (GOPROXY=direct); go mod verify; and go mod tidy
+// -diff, which fails on an untidy go.mod or go.sum. test needs the job and checks its result.
+func TestDepsJob(t *testing.T) {
+	ci, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := regexp.MustCompile(`(?m)^  deps:\n(?:(?:    .*)?\n)*`).Find(ci)
+	test := regexp.MustCompile(`(?m)^  test:\n(?:(?:    .*)?\n)*`).Find(ci)
+	for _, want := range []string{"        with: {go-version-file: go.mod, cache: false}\n",
+		"      - run: go mod download && go mod verify && go mod tidy -diff\n        env: {GOPROXY: direct}\n"} {
+		if !strings.Contains(string(job), want) {
+			t.Errorf("the deps job lacks %q:\n%s", strings.TrimSpace(want), job)
+		}
+	}
+	if !needsJob(test, "deps") {
+		t.Errorf("the test job does not need the deps job and check its result:\n%s", test)
 	}
 }

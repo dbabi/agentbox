@@ -90,15 +90,26 @@ jobs:
           for t in TestLaptopApprove TestLaptopRefusals TestLaptopPrompts TestLaptopArgs TestLaptopOnBox TestLaptopEscapes TestLaptopExecs TestLaptopHeads TestLaptopPasskeyConfirm TestLaptopVerifyHeads TestLaptopBatch FuzzPendingReply; do
             grep -q -- "--- PASS: $t " laptop.log || { echo "$t did not pass" >&2; exit 1; }
           done
-  # the ruleset requires a check named test; this one passes only if every unit leg, the cedar job and the darwin job
-  # passed
+  # #361: the module set from scratch. An empty module cache, every module fetched from its own repository, each one's
+  # hash checked against go.sum, and go.mod and go.sum tidy (hack TestDepsJob)
+  deps:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - run: go mod download && go mod verify && go mod tidy -diff
+        env: {GOPROXY: direct}
+  # the ruleset requires a check named test; this one passes only if every unit leg, the cedar job, the darwin job and
+  # the deps job passed
   test:
-    needs: [unit, cedar, darwin]
+    needs: [unit, cedar, darwin, deps]
     if: always()
     runs-on: ubuntu-26.04
     steps:
-      - run: test "$UNIT" = success && test "$CEDAR" = success && test "$DARWIN" = success
-        env: {UNIT: '${{ needs.unit.result }}', CEDAR: '${{ needs.cedar.result }}', DARWIN: '${{ needs.darwin.result }}'}
+      - run: test "$UNIT" = success && test "$CEDAR" = success && test "$DARWIN" = success && test "$DEPS" = success
+        env: {UNIT: '${{ needs.unit.result }}', CEDAR: '${{ needs.cedar.result }}', DARWIN: '${{ needs.darwin.result }}', DEPS: '${{ needs.deps.result }}'}
   lint:
     runs-on: ubuntu-26.04
     steps:

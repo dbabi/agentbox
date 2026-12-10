@@ -161,7 +161,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 ### Go
 
-- Prefer the standard library. `go.mod` requires only `golang.org/x/sys`, `golang.org/x/mod` and `modernc.org/sqlite`. Open an issue before you add a module.
+- Prefer the standard library. `go.mod` requires only `cedar-go`, `go-json-experiment/json` and `go-webauthn` at fixed versions, `golang.org/x/crypto`, `golang.org/x/mod`, `golang.org/x/sys` and `modernc.org/sqlite`. Open an issue before you add a module. `TestModules` fails on any other direct module, and on a linked module that `hack/testdata/modules.txt` does not list with its license. Each linked module must be Apache-2.0, BSD-3-Clause or MIT. Dependabot proposes the three fixed versions in a group of their own, and `TestModules` fails on such a bump until someone decides on it.
 - `gofmt -l .` must print nothing, and `go vet ./...` must pass.
 - agentbox is one binary. Add a command to `cmd/agentbox`, not a new binary. Tools under `hack/` are the exception.
 - Keep decisions in pure functions that a unit test can call. Keep the code that runs commands thin. In `internal/rootd/gens`, `gens.go` parses and decides, and `box.go` runs the commands.
