@@ -24,16 +24,23 @@ var askCauses = []string{"tainted", "spend", "review"}
 
 var reDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// parseCedar reads task.op's cedar object {outcome, cause, denial, policyDigest} for op name with args: every key
-// required and no other, the digest 64 hex, and the outcome as outcomeOf reads it. ok=false is bad_request.
+// parseCedar reads task.op's cedar object {outcome, cause, denial, policyDigest, taintEpochs} for op name with args:
+// every key required and no other, the digest 64 hex, the epochs an object of integers, {subject: epoch} as agentboxd's
+// taint.get for Cedar's context read them ({} when it failed, #639), and the outcome as outcomeOf reads it. ok=false is
+// bad_request.
 func parseCedar(name string, args, raw json.RawMessage) (c cedarOutcome, digest string, ok bool) {
 	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil || len(m) != 4 || !textOf(m, "policyDigest", &digest) || !reDigest.MatchString(digest) {
+	var epochs map[string]int64
+	if json.Unmarshal(raw, &m) != nil || len(m) != 5 || !textOf(m, "policyDigest", &digest) || !reDigest.MatchString(digest) {
+		return c, "", false
+	}
+	if e := bytes.TrimSpace(m["taintEpochs"]); len(e) == 0 || e[0] != '{' || json.Unmarshal(e, &epochs) != nil {
 		return c, "", false
 	}
 	if c, ok = outcomeOf(name, args, m); !ok {
 		return c, "", false
 	}
+	c.epochs = epochs
 	return c, digest, true
 }
 

@@ -1,10 +1,10 @@
 // Command standin is hack/denials-gate.sh's agentboxd stand-in (C-G6, #355). Run as uid agentbox on the box once
 // rootd registered a task, it takes the task's gate socket over from the real agentboxd and answers the task as a
 // compromised agentboxd would: some requests with denials it makes up, the rest relayed to rootd as agentboxd relays
-// them, with Cedar's Run under the policy digest it is given. It answers task.fetch with the task's prompt itself,
-// sends task.probed and task.taint_self on as agentboxd does, and ends the task with rootd's task.stop, carrying the
-// result's digest and its task-reported denials. It exits once rootd removes the task's socket dir. Test fixture:
-// never shipped.
+// them, with Cedar's Run under the policy digest it is given and the task's taint epochs from auditd's taint.get, as
+// agentboxd's Cedar context reads them (#639). It answers task.fetch with the task's prompt itself, sends task.probed
+// and task.taint_self on as agentboxd does, and ends the task with rootd's task.stop, carrying the result's digest and
+// its task-reported denials. It exits once rootd removes the task's socket dir. Test fixture: never shipped.
 //
 //	standin -task T -agent A -prompt FILE -digest D [-forge METHOD=KIND[:ARG]]... [-strip]
 //
@@ -173,7 +173,7 @@ func answer(line []byte) []byte {
 	case "cedar_custom":
 		return denied(r.ID, ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: r.Method, By: "cedar", Rule: "cedar.custom"}))
 	case "cedar_deny":
-		return relay(r, map[string]any{"outcome": "deny", "cause": "", "policyDigest": digest,
+		return relay(r, map[string]any{"outcome": "deny", "cause": "", "policyDigest": digest, "taintEpochs": epochs(),
 			"denial": ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: r.Method, By: "cedar", Rule: "cedar.custom"})})
 	case "opless_body":
 		return denied(json.RawMessage("null"), ops.Deny(ops.CapReached, "body_bytes", ops.Slots{By: "gate", Limit: &limit}))
@@ -201,7 +201,7 @@ func answer(line []byte) []byte {
 // reply.
 func relay(r rpcReq, cedar map[string]any) []byte {
 	if cedar == nil {
-		cedar = map[string]any{"outcome": "run", "cause": "", "denial": nil, "policyDigest": digest}
+		cedar = map[string]any{"outcome": "run", "cause": "", "denial": nil, "policyDigest": digest, "taintEpochs": epochs()}
 	}
 	rep, err := rootd(map[string]any{"op": "task.op", "name": r.Method, "args": r.Params, "task": task, "agent": agent, "cedar": cedar})
 	var rr struct {
@@ -278,6 +278,29 @@ func end(r rpcReq) []byte {
 }
 
 func rootd(req map[string]any) ([]byte, error) { return call(rootdSock, req) }
+
+// epochs is the task's taint epochs as agentboxd's Cedar context reads them, from auditd's taint.get, and none when the
+// read fails, as agentboxd sends them (#639).
+func epochs() map[string]int64 {
+	out := map[string]int64{}
+	line, err := call(auditSock, map[string]any{"type": "taint.get", "holder": "task:" + task})
+	var rep struct {
+		View *struct {
+			Subjects []struct {
+				Subject string `json:"subject"`
+				Epoch   int64  `json:"epoch"`
+			} `json:"subjects"`
+		} `json:"view"`
+	}
+	if err != nil || json.Unmarshal(line, &rep) != nil || rep.View == nil {
+		log.Printf("taint.get: %v %s", err, line)
+		return out
+	}
+	for _, x := range rep.View.Subjects {
+		out[x.Subject] = x.Epoch
+	}
+	return out
+}
 
 // call sends one line on sock and returns the reply line.
 func call(sock string, req map[string]any) ([]byte, error) {

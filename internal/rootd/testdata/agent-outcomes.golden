@@ -234,6 +234,7 @@ gh.pr.create REMOTE_REJECTED{pr_exists} floor
 gh.pr.create REMOTE_REJECTED{ruleset} floor
 gh.pr.create STALE{ref_moved} floor
 gh.pr.create ok result{headOid,remote}
+gh.pr.read BUSY floor
 gh.pr.read FLOOR_NEVER{never_available} floor
 gh.pr.read INVALID_ARGS floor
 gh.pr.read TASK_ENDED floor

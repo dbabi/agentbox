@@ -483,12 +483,16 @@ func (s *Server) answer(t *task, line []byte) []byte {
 		log.Printf("task %s %s: no Cedar policy set", t.id, o.Name)
 		return unavailable("gate.no_policy")
 	}
-	cedar := map[string]any{"outcome": string(policy.Run), "cause": "", "denial": nil, "policyDigest": set.Digest()}
+	// taintEpochs: the taint Cedar's context read, which rootd's floor compares with its own (#639); none with no read
+	cedar := map[string]any{"outcome": string(policy.Run), "cause": "", "denial": nil, "policyDigest": set.Digest(), "taintEpochs": map[string]int64{}}
 	fwd := map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent, "cedar": cedar}
 	if aerr == nil {
 		sn := s.snapshot(t, set)
 		d := s.price(t, o, args, sn, false)
 		cedar["outcome"], cedar["cause"] = string(d.Outcome), d.Cause
+		if sn.view.epochs != nil {
+			cedar["taintEpochs"] = sn.view.epochs
+		}
 		if d.Outcome == policy.Deny {
 			den := s.cedarDenial(t, o, r.Params, d)
 			if !floorClass {

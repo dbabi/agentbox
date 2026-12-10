@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 
 	"agentbox/internal/audit"
@@ -23,8 +24,8 @@ import (
 // which leaves at receipt + 2 s (hold).
 
 // quote is ask.quote{ops} for task row, its args checked (ValidateArgs, with partial members), with Cedar's outcome
-// for the request and for each item. A policy set other than rootd's is BUSY, and a failed taint read
-// AUDIT_UNAVAILABLE: neither is charged.
+// for the request and for each item. A policy set other than rootd's is BUSY, and so is a taint read whose epochs
+// aren't the ones Cedar's context read (#639); a failed taint read is AUDIT_UNAVAILABLE. None is charged.
 func (s *server) quote(row taskRow, args map[string]any, cedar cedarOutcome, digest string, items []cedarOutcome) reply {
 	const name = "ask.quote"
 	switch set := s.policy.Load(); {
@@ -35,10 +36,13 @@ func (s *server) quote(row taskRow, args map[string]any, cedar cedarOutcome, dig
 	case cedar.v == verdictAsk:
 		return deny(floor(ops.FloorNever, "never_available", name), "floor.cedar_read_ask") // a Read never asks
 	}
-	tainted, _, err := s.effectiveTaint(row.task)
+	tainted, epochs, err := s.effectiveTaint(row.task)
 	if err != nil {
 		log.Printf("ask.quote task %s: taint.get: %v", row.task, err)
 		return deny(floor(ops.AuditUnavailable, "", name), "audit.no_taint")
+	}
+	if !maps.Equal(epochs, cedar.epochs) {
+		return deny(floor(ops.Busy, "", name), "floor.taint_moved") // the items too: they read agentboxd's taint (#639)
 	}
 	ms, _ := args["ops"].([]any)
 	now := s.clock().UnixMilli()

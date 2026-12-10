@@ -80,7 +80,7 @@ func TestAskCause(t *testing.T) {
 			g.s.db.Exec(`UPDATE push_policies SET remote=? WHERE policy_id=?`, remote, policyID)
 			g.s.policy.Store(k.set)
 			task, _ := g.startTask(t)
-			cedar := askCedar(t, k.set, c.op, c.args, k.budget, k.risk, k.app)
+			cedar := askCedar(t, k.set, c.op, c.args, k.budget, k.risk, k.app, seenEpochs(g.s, task))
 			b, _ := json.Marshal(c.args)
 			receipt := clk.at()
 			rep := g.s.taskOp(request{Op: "task.op", Name: c.op, Task: task, Agent: "claude", Args: b, Cedar: cedar})
@@ -106,8 +106,9 @@ func TestAskCause(t *testing.T) {
 
 // askCedar is agentboxd's cedar object for op with args by the rig's clean task under set: Authorize over each resource
 // policy.ResourcesFor builds, with the context the gate builds for a clean task with budget cents left and risk, and,
-// with app, the gate's test box app (TestApps) for a path under /srv/claude/; the strictest of them.
-func askCedar(t *testing.T, set *policy.Set, op string, args map[string]any, budget int64, risk, app bool) json.RawMessage {
+// with app, the gate's test box app (TestApps) for a path under /srv/claude/; the strictest of them, with the task's
+// taint epochs.
+func askCedar(t *testing.T, set *policy.Set, op string, args map[string]any, budget int64, risk, app bool, epochs map[string]int64) json.RawMessage {
 	t.Helper()
 	c, err := ops.NewCtx(false, false, false, risk, 0, budget, "claude")
 	if err != nil {
@@ -129,7 +130,7 @@ func askCedar(t *testing.T, set *policy.Set, op string, args map[string]any, bud
 	if dec.Outcome == policy.Deny {
 		t.Fatalf("%s: Cedar denies it: %s %s", op, dec.Code, dec.Diag)
 	}
-	return cedarObj(string(dec.Outcome), dec.Cause, nil, set.Digest())
+	return cedarObj(string(dec.Outcome), dec.Cause, nil, set.Digest(), epochs)
 }
 
 var reExpiry = regexp.MustCompile(`"expiresAt":[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z`)
@@ -207,7 +208,7 @@ func isolation(t *testing.T, dirty, quoted bool) isoRun {
 			{"repo.create", map[string]any{"name": isolationPayload}, nil},
 			{"ask.status", map[string]any{"id": "pnd_01JF0000000000000000000NNE"}, nil},
 			{"file.write", map[string]any{"path": "/srv/claude/" + isolationPayload, "content": isolationPayload},
-				cedarObj("deny", "", &den, appendixD().Digest())},
+				cedarObj("deny", "", &den, appendixD().Digest(), seenEpochs(x.s, task))},
 		} {
 			d := denialOf(t, c.name, c.args, op(c.name, c.args, c.cedar))
 			if d.Code == "NEEDS_SIGNATURE" {
@@ -243,7 +244,7 @@ func isolation(t *testing.T, dirty, quoted bool) isoRun {
 	x.clk.set(1_800_000_000_000)
 	alerts := len(x.alerts)
 	asked := map[string]string{}
-	missing := askCedar(t, appendixD(), "file.write", map[string]any{"path": "/srv/claude/x", "content": "the file"}, 100, false, false)
+	missing := askCedar(t, appendixD(), "file.write", map[string]any{"path": "/srv/claude/x", "content": "the file"}, 100, false, false, seenEpochs(x.s, task))
 	for _, a := range []struct {
 		key, name string
 		args      map[string]any
