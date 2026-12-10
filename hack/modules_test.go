@@ -35,8 +35,9 @@ var licenses = map[string][]string{
 
 // TestModules: go.mod's direct requires are exactly the pinned modules at their versions, golang.org/x/crypto at
 // v0.59.0 or later, x/mod, x/sys and sqlite, so no other module comes in unnoticed. hack/testdata/modules.txt lists
-// every module go list -deps links into agentbox for each platform, with the platforms and its license, and each
-// module's LICENSE is that license: Apache-2.0, BSD-3-Clause or MIT (#361).
+// every module go list -deps links into agentbox for each platform, with the platforms and its license, and the
+// LICENSE of each module's version in use is that license: Apache-2.0, BSD-3-Clause or MIT (#361). The list holds no
+// versions, so a routine bump passes, and a new module or a changed license fails.
 func TestModules(t *testing.T) {
 	b, err := os.ReadFile("../go.mod")
 	if err != nil {
@@ -121,7 +122,7 @@ func TestModules(t *testing.T) {
 	}
 	var wantLines []string
 	for _, p := range slices.Sorted(maps.Keys(got)) {
-		wantLines = append(wantLines, p+" "+got[p].version+" "+got[p].license+" "+got[p].platforms)
+		wantLines = append(wantLines, p+" "+got[p].license+" "+got[p].platforms)
 	}
 	if !slices.Equal(lines, wantLines) {
 		t.Errorf("hack/testdata/modules.txt lists\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(wantLines, "\n"))
