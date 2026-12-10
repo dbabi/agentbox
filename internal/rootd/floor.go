@@ -488,7 +488,7 @@ var (
 	padLate   = 5 * time.Millisecond
 )
 
-// clock is the time a reply floor counts from and to; sleep waits on it. Tests set both.
+// clock is the time a reply floor counts from and to; wait sleeps on it, with floorSleep. Tests set now and sleep.
 func (s *server) clock() time.Time {
 	if s.now != nil {
 		return s.now()
@@ -500,7 +500,7 @@ func (s *server) wait(d time.Duration) {
 	if s.sleep != nil {
 		s.sleep(d)
 	} else {
-		time.Sleep(d)
+		floorSleep(d)
 	}
 }
 
