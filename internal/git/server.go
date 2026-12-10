@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"agentbox/internal/alarm"
 	"agentbox/internal/broker"
 	"agentbox/internal/budgets"
 	"agentbox/internal/canary"
@@ -582,7 +583,7 @@ func (s *Server) handler(t *task) http.Handler {
 			(svc == "git-upload-pack" || svc == "git-receive-pack") || m[2] != "info/refs" && r.Method == http.MethodPost)
 		if !okReq {
 			d := s.denyOnce(ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "repo.push", By: "git"}), t, "")
-			time.Sleep(time.Until(receipt.Add(notFoundDelay)))
+			alarm.Sleep(time.Until(receipt.Add(notFoundDelay))) // on time through a GC cycle too (#659)
 			writeDenial(w, d)
 			return
 		}

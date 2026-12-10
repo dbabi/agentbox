@@ -1,4 +1,6 @@
-package rootd
+// Package alarm is the reply floors' sleep (§5.6): rootd's padded replies (#656) and agentbox-git's 404s (#659). Each
+// floor must end on time even while the Go runtime is in a GC cycle.
+package alarm
 
 import (
 	"log"
@@ -12,12 +14,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// floorSleep is wait's sleep on a box (#656). A runtime timer fires only when its P next runs the scheduler, and a GC
-// mark worker can keep a P for 10 ms or more without looking at the P's timers, so a reply floor that came due during
-// a GC cycle left rootd late. So the floors also share ITIMER_REAL: its SIGALRM wakes the runtime's signal thread, which
-// holds no P, and the goroutine that thread readies makes the mark workers yield. A runtime timer of d stays the
-// backstop, so the wait ends no sooner than d, and no later than time.Sleep(d) would if the alarm failed.
-func floorSleep(d time.Duration) {
+// Sleep is a reply floor's sleep on a box (#656, #659). A runtime timer fires only when its P next runs the scheduler,
+// and a GC mark worker can keep a P for 10 ms or more without looking at the P's timers, so a reply floor that came due
+// during a GC cycle left its reply late. So the floors of a process also share ITIMER_REAL: its SIGALRM wakes the
+// runtime's signal thread, which holds no P, and the goroutine that thread readies makes the mark workers yield. A
+// runtime timer of d stays the backstop, so the wait ends no sooner than d, and no later than time.Sleep(d) would if
+// the alarm failed. Nothing else in the process may use ITIMER_REAL or SIGALRM.
+func Sleep(d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
