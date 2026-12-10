@@ -163,9 +163,8 @@ func TestInputUnchanged(t *testing.T) {
 	}
 }
 
-// canonicalSeeds are FuzzCanonical's seeds, which run here as a table test until #361 adds the target (the fuzz
-// rule): every input under testdata, and some more.
-func canonicalSeeds(t *testing.T) [][]byte {
+// canonicalSeeds are FuzzCanonical's seeds: every input under testdata, and some more.
+func canonicalSeeds(t testing.TB) [][]byte {
 	var seeds [][]byte
 	for _, g := range []string{"testdata/rfc/input/*.json", "testdata/rfc/output/*.json", "testdata/shared/*.json", "testdata/shared/*.jcs"} {
 		fs, _ := filepath.Glob(g)
@@ -206,12 +205,15 @@ func checkCanonical(t *testing.T, b []byte) {
 	}
 }
 
-func TestCanonicalSeeds(t *testing.T) {
-	seeds := canonicalSeeds(t)
+// FuzzCanonical: whatever the bytes, Canonical refuses them with ErrInvalid or returns valid JSON in its own canonical
+// form, and leaves its input as it was (#342, #361).
+func FuzzCanonical(f *testing.F) {
+	seeds := canonicalSeeds(f)
 	if len(seeds) < 60 {
-		t.Fatalf("%d seeds", len(seeds))
+		f.Fatalf("%d seeds", len(seeds))
 	}
 	for _, s := range seeds {
-		checkCanonical(t, s)
+		f.Add(s)
 	}
+	f.Fuzz(checkCanonical)
 }

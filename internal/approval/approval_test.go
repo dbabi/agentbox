@@ -537,8 +537,8 @@ func TestCheckBoundAndBatch(t *testing.T) {
 	}
 }
 
-// parsePSeeds are FuzzParseP's seeds, which run here as a table test until #361 adds the target (the fuzz rule).
-func parsePSeeds(t *testing.T) [][]byte {
+// parsePSeeds are FuzzParseP's seeds.
+func parsePSeeds() [][]byte {
 	var seeds [][]byte
 	for _, v := range []any{taskP(), humanP(), memberP(), batchP()} {
 		b, _ := json.Marshal(v)
@@ -577,8 +577,11 @@ func checkParseP(t *testing.T, b []byte) {
 	}
 }
 
-func TestParsePSeeds(t *testing.T) {
-	for _, s := range parsePSeeds(t) {
-		checkParseP(t, s)
+// FuzzParseP: a P or BatchP that parses is the JCS of its input, and its canonical bytes parse back to themselves
+// (#342, #361).
+func FuzzParseP(f *testing.F) {
+	for _, s := range parsePSeeds() {
+		f.Add(s)
 	}
+	f.Fuzz(checkParseP)
 }

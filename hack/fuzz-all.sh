@@ -6,7 +6,7 @@
 # regression test. hack/fuzz-all.sh -l lists "<package> <target>" lines (the fuzz workflow's matrix).
 # Env: OUT (default .fuzz/<UTC start>), FUZZ_PARALLEL (workers per target, default 1), FUZZ_MEM (GOMEMLIMIT of each
 # go test and worker process, default 1GiB), FUZZ_JOBS (targets at a time; default: what half the RAM holds at
-# FUZZ_MEM per process, at most one per CPU), FUZZ_ONLY (an extended regular expression: only the targets whose
+# FUZZ_MEM per process, at most one per CPU), FUZZ_FILTER (an extended regular expression: only the targets whose
 # "<package> <target>" line matches it run, and summary.txt lists only them). On a Mac, run it under caffeinate -i so
 # the machine does not sleep.
 set -eu
@@ -51,8 +51,8 @@ out=${OUT:-.fuzz/$(date -u +%Y%m%dT%H%M%SZ)}
 [ ! -e "$out/targets" ] || { echo "fuzz-all: $out holds an earlier run; set OUT to a new dir" >&2; exit 1; }
 mkdir -p "$out"
 list >"$out/targets" || exit 1
-if [ -n "${FUZZ_ONLY:-}" ]; then
-	grep -E -e "$FUZZ_ONLY" "$out/targets" >"$out/only" || { echo "fuzz-all: no target matches FUZZ_ONLY=$FUZZ_ONLY" >&2; exit 1; }
+if [ -n "${FUZZ_FILTER:-}" ]; then
+	grep -E -e "$FUZZ_FILTER" "$out/targets" >"$out/only" || { echo "fuzz-all: no target matches FUZZ_FILTER=$FUZZ_FILTER" >&2; exit 1; }
 	mv "$out/only" "$out/targets"
 fi
 trap 'trap - INT TERM; kill 0' INT TERM # the go test children and their fuzz workers too
@@ -88,7 +88,7 @@ while read -r p t; do
 	echo "$r $p $t execs=${execs:-0} cpu_s=$cpu${crash:+ crasher=$crash}" >>"$out/results"
 done <"$out/targets"
 {
-	echo "fuzz-all $dur per target, $FUZZ_JOBS at a time, GOMEMLIMIT=$mem${FUZZ_ONLY:+, FUZZ_ONLY=$FUZZ_ONLY}, commit $commit, $start to $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	echo "fuzz-all $dur per target, $FUZZ_JOBS at a time, GOMEMLIMIT=$mem${FUZZ_FILTER:+, FUZZ_FILTER=$FUZZ_FILTER}, commit $commit, $start to $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	echo "targets=$(wc -l <"$out/results" | tr -d ' ') fails=$fail"
 	cat "$out/results"
 } >"$out/summary.txt"

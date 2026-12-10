@@ -147,6 +147,7 @@ ask.quote item workspace.snapshot deny FLOOR_NEVER
 ask.quote ok
 ask.status INVALID_ARGS floor
 ask.status NOT_FOUND_OR_NOT_OWNED floor
+ask.status TASK_ENDED floor
 ask.status member gh.pr.comment executed
 ask.status member gh.pr.create executed
 ask.status member gh.pr.create refused BATCH_ABORTED

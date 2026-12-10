@@ -1,0 +1,57 @@
+package budgets
+
+import (
+	"maps"
+	"strings"
+	"testing"
+)
+
+// FuzzParse: whatever budgets.toml holds, Parse refuses it or returns only known keys, each within its range, whose
+// Render parses back to the same values; and the day shares it gives, for its share agents and one more, never sum
+// above the box cap or go negative (#349, #361).
+func FuzzParse(f *testing.F) {
+	for _, s := range []string{"", "# caps\n", "cache.agent_max_bytes = 1048576\n\nkeys.day_cap_cents=1000\nkeys.agent_day_share.ga = 600\n",
+		"keys.day_cap_cents = 922337203685\nkeys.agent_day_share.ga = 922337203685", "cache.max_idle_days = 36500",
+		"disk.reserve_bytes = 1125899906842624", "ask.per_task = 10\nask.per_daemon_task = 0", "ask.per_task = 11",
+		"keys.day_cap_cents = 100\nkeys.agent_day_share.ga = 60\nkeys.agent_day_share.gb = 41", "keys.agent_day_share.ga = 1",
+		"keys.day_cap_cents = 100\nkeys.agent_day_share.ga = 4611686018427387904\nkeys.agent_day_share.gb = 4611686018427387904",
+		"cache.agent_max_bytes = 1\ncache.agent_max_bytes = 2", "[cache]\nagent_max_bytes = 1", "cache.agent_max_bytes = 1.5",
+		"cache.agent_max_bytes = 99999999999999999999", "keys.agent_day_share.Bad = 1\nkeys.day_cap_cents = 10",
+		"git.push_bytes_day = 0\r\ngit.gh_reads_hour = 100\r\n", "  keys.trace_cents\t=\t2000  ", "ask.unknown = 1"} {
+		f.Add(s)
+	}
+	f.Add(Budgets{"keys.day_cap_cents": 900, SharePrefix + "ga": 500, "ask.agent_24h": 20}.Render())
+	f.Fuzz(func(t *testing.T, s string) {
+		b, err := Parse(s)
+		if err != nil {
+			return
+		}
+		var agents []string
+		for k, v := range b {
+			a, share := strings.CutPrefix(k, SharePrefix)
+			if _, known := Defaults[k]; !known && !(share && reAgent.MatchString(a)) {
+				t.Fatalf("%q: unknown key %s", s, k)
+			}
+			if v < 0 || v > most(k) {
+				t.Fatalf("%q: %s = %d, out of range", s, k, v)
+			}
+			if share {
+				agents = append(agents, a)
+			}
+		}
+		if again, err := Parse(b.Render()); err != nil || !maps.Equal(again, b) {
+			t.Fatalf("%q: Render %q parses to %v, %v", s, b.Render(), again, err)
+		}
+		sh, err := b.Shares(append(agents, "zz"))
+		if err != nil {
+			t.Fatalf("%q: Shares: %v", s, err)
+		}
+		sum := int64(0)
+		for a, c := range sh.Agents {
+			if c < 0 || sh.CapCents > 0 && c > sh.CapCents-sum {
+				t.Fatalf("%q: share %s = %d, the others %d, cap %d", s, a, c, sum, sh.CapCents)
+			}
+			sum += c
+		}
+	})
+}

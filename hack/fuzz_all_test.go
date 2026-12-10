@@ -18,7 +18,7 @@ import (
 // TestFuzzAll runs fuzz-all.sh under dash with a fake go: every listed target runs at the test's own nice value plus 10
 // (#310) for the given time, under GOMEMLIMIT, one at a time with FUZZ_JOBS=1; a crash fails the run, and the summary
 // names the crasher and each target's CPU seconds. A crash does not end its lane: the targets after it still run
-// (#216). Without FUZZ_JOBS, the run picks at least one job and at most one per CPU. FUZZ_ONLY runs and sums only the
+// (#216). Without FUZZ_JOBS, the run picks at least one job and at most one per CPU. FUZZ_FILTER runs and sums only the
 // targets whose "<package> <target>" line matches it.
 func TestFuzzAll(t *testing.T) {
 	dash, err := exec.LookPath("dash")
@@ -45,7 +45,7 @@ esac
 	// fuzz runs fuzz-all.sh 3s one target at a time; CRASH names the target that crashes
 	fuzz := func(out, crash string, env ...string) ([]byte, error) {
 		cmd := exec.Command(dash, filepath.Join(root, "hack", "fuzz-all.sh"), "3s")
-		cmd.Env = append(append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OUT="+out, "FUZZ_JOBS=1", "FUZZ_MEM=300MiB", "CRASH="+crash, "FUZZ_ONLY="), env...)
+		cmd.Env = append(append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OUT="+out, "FUZZ_JOBS=1", "FUZZ_MEM=300MiB", "CRASH="+crash, "FUZZ_FILTER="), env...)
 		return cmd.CombinedOutput()
 	}
 	// nice -n 10 adds 10 to the nice it starts at, up to the system's cap: 19 on Linux, 20 on macOS
@@ -106,24 +106,24 @@ esac
 	if again, _ := os.ReadFile(filepath.Join(out, "calls")); string(again) != string(calls) {
 		t.Errorf("a run into a used OUT ran targets:\n%s", again)
 	}
-	// FUZZ_ONLY: only the targets whose "<package> <target>" line matches the ERE run, and the summary lists only them
+	// FUZZ_FILTER: only the targets whose "<package> <target>" line matches the ERE run, and the summary lists only them
 	out = filepath.Join(t.TempDir(), "out")
-	if b, err = fuzz(out, "none", "FUZZ_ONLY=^x/b Fuzz"); err != nil {
-		t.Fatalf("FUZZ_ONLY=^x/b Fuzz: %v\n%s", err, b)
+	if b, err = fuzz(out, "none", "FUZZ_FILTER=^x/b Fuzz"); err != nil {
+		t.Fatalf("FUZZ_FILTER=^x/b Fuzz: %v\n%s", err, b)
 	}
 	sum, _ = os.ReadFile(filepath.Join(out, "summary.txt"))
 	calls, _ = os.ReadFile(filepath.Join(out, "calls"))
-	if !strings.Contains(string(sum), "GOMEMLIMIT=300MiB, FUZZ_ONLY=^x/b Fuzz, commit ") || !strings.Contains(string(sum), "\ntargets=1 fails=0\nPASS x/b FuzzB execs=42 cpu_s=0\n") ||
+	if !strings.Contains(string(sum), "GOMEMLIMIT=300MiB, FUZZ_FILTER=^x/b Fuzz, commit ") || !strings.Contains(string(sum), "\ntargets=1 fails=0\nPASS x/b FuzzB execs=42 cpu_s=0\n") ||
 		strings.Contains(string(sum)+string(calls), "FuzzA") {
-		t.Errorf("FUZZ_ONLY=^x/b Fuzz: summary or calls:\n%s\n%s\n%s", sum, calls, b)
+		t.Errorf("FUZZ_FILTER=^x/b Fuzz: summary or calls:\n%s\n%s\n%s", sum, calls, b)
 	}
 	// one that matches no target fails, runs nothing and says why
 	out = filepath.Join(t.TempDir(), "out")
-	if b, err = fuzz(out, "none", "FUZZ_ONLY=FuzzC"); err == nil || !strings.Contains(string(b), "fuzz-all: no target matches FUZZ_ONLY=FuzzC") {
-		t.Errorf("FUZZ_ONLY=FuzzC: %v\n%s", err, b)
+	if b, err = fuzz(out, "none", "FUZZ_FILTER=FuzzC"); err == nil || !strings.Contains(string(b), "fuzz-all: no target matches FUZZ_FILTER=FuzzC") {
+		t.Errorf("FUZZ_FILTER=FuzzC: %v\n%s", err, b)
 	}
 	if _, err := os.Stat(filepath.Join(out, "calls")); err == nil {
-		t.Errorf("FUZZ_ONLY=FuzzC ran targets")
+		t.Errorf("FUZZ_FILTER=FuzzC ran targets")
 	}
 	cmd := exec.Command(dash, filepath.Join(root, "hack", "fuzz-all.sh"), "1s")
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OUT="+filepath.Join(t.TempDir(), "out2"), "FUZZ_JOBS=")
@@ -273,7 +273,8 @@ func TestFuzzWorkflowDay(t *testing.T) {
 }
 
 // #550: the nightly fuzzes the one ref FUZZ_REF names, a tag held until the 24 h gate passes at its commit, so the
-// nights add up there while main moves on. Both jobs check it out, so the matrix lists the tests the jobs build.
+// nights add up there while main moves on. Both jobs check it out, so the matrix lists the tests the jobs build; a
+// manual run's ref input stands in for it in both (#361).
 func TestFuzzWorkflowRef(t *testing.T) {
 	y, err := os.ReadFile("../.github/workflows/fuzz.yml")
 	if err != nil {
@@ -287,8 +288,8 @@ func TestFuzzWorkflowRef(t *testing.T) {
 		t.Fatalf("fuzz.yml has %d checkouts, want one in each of its two jobs", len(co))
 	}
 	for _, m := range co {
-		if !strings.Contains(string(m[1]), "ref: '${{ env.FUZZ_REF }}'") {
-			t.Errorf("a checkout takes %s, not FUZZ_REF", m[1])
+		if !strings.Contains(string(m[1]), "ref: '${{ inputs.ref || env.FUZZ_REF }}'") {
+			t.Errorf("a checkout takes %s, not the ref input or FUZZ_REF", m[1])
 		}
 	}
 }
@@ -315,9 +316,9 @@ func fuzzTargets(t *testing.T) (l, dirs []string) {
 	return l, dirs
 }
 
-// Two pairs of fuzz tests share a name: FuzzRequest in internal/rootd and internal/taskrun/gomodfilter, FuzzValidate
-// in internal/keys and internal/seed. The fuzz workflow names each job and crasher artifact after the test and its
-// package dir, so no two collide (upload-artifact refuses a second artifact of the same name), and the artifact holds
+// Fuzz tests can share a name: FuzzRequest in internal/rootd, internal/approvald and internal/taskrun/gomodfilter,
+// FuzzValidate in internal/keys and internal/seed, FuzzParse in internal/rootd/nl and internal/budgets. The fuzz workflow
+// names each job and crasher artifact after the test and its package dir, so no two collide (upload-artifact refuses a second artifact of the same name), and the artifact holds
 // only that package's testdata/fuzz/<test>/. The list step runs as GitHub does (bash -e), on the repo's own tests.
 func TestFuzzWorkflowNames(t *testing.T) {
 	bash, err := exec.LookPath("bash")
@@ -338,7 +339,7 @@ func TestFuzzWorkflowNames(t *testing.T) {
 		}
 		return m[1:]
 	}
-	script := regexp.MustCompile(`(?m)^ {10}`).ReplaceAllString(find(`(?m)^      - id: list\n        run: \|.*\n((?:          .*\n)+)`)[0], "")
+	script := regexp.MustCompile(`(?m)^ {10}`).ReplaceAllString(find(`(?m)^      - id: list\n(?:        .*\n)*?        run: \|.*\n((?:          .*\n)+)`)[0], "")
 	job := find(`(?m)^  fuzz:\n(?:    .*\n)*?    name: (.+?)(?: #.*)?\n`)[0]
 	art := find(`(?m)^        uses: actions/upload-artifact@.*\n        with:\n          name: (.+)\n          path: (.+)\n`)
 	targets, dirs := fuzzTargets(t)

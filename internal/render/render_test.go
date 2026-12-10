@@ -146,7 +146,7 @@ func fixtures() []fixture {
 	}
 }
 
-func lookup(t *testing.T, name string) ops.Op {
+func lookup(t testing.TB, name string) ops.Op {
 	t.Helper()
 	o, ok := ops.Lookup(name)
 	if !ok {
@@ -167,7 +167,7 @@ func render(t *testing.T, f fixture) Doc {
 func lines(d Doc) []string { return slices.Concat(d.Header, d.Fields, d.Text, d.Footer) }
 
 // entries are the untrusted entries of f's op that hold text: its free-text args in P, then its text fields.
-func entries(t *testing.T, f fixture) []string {
+func entries(t testing.TB, f fixture) []string {
 	o := lookup(t, f.p.Name)
 	var out []string
 	for _, n := range o.FreeText {
@@ -626,9 +626,8 @@ func pagerRows(t *testing.T, d Doc) []string {
 	return strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 }
 
-// renderSeeds are FuzzRender's seeds, which run here as a table test until #361 adds the target (the fuzz rule): P's
-// JSON, the plaintext's, and related.
-func renderSeeds(t *testing.T) [][3]string {
+// renderSeeds are FuzzRender's seeds: P's JSON, the plaintext's, and related.
+func renderSeeds(t testing.TB) [][3]string {
 	var seeds [][3]string
 	add := func(f fixture) {
 		c, err := f.p.Canonical()
@@ -679,10 +678,13 @@ func checkRender(t *testing.T, pb, tb string, related bool) {
 	}
 }
 
-func TestRenderSeeds(t *testing.T) {
-	for _, s := range renderSeeds(t) {
-		checkRender(t, s[0], s[1], s[2] == "true")
+// FuzzRender: whatever P, plaintext and related are, a P that parses renders a Doc whose pager rows are printable, or
+// is refused with a printable error (#346, #361).
+func FuzzRender(f *testing.F) {
+	for _, s := range renderSeeds(f) {
+		f.Add(s[0], s[1], s[2] == "true")
 	}
+	f.Fuzz(checkRender)
 }
 
 // TestNoExec: neither package imports os/exec, nor does anything they build on, and neither reads or sets the
