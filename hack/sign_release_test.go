@@ -187,7 +187,7 @@ func TestSignReleaseFailsClosed(t *testing.T) {
 		{"SHA256SUMS lists them in another order", pub, "SHA256SUMS does not list exactly", []string{"REL=" + signDraft(t, dir, "order", "SHA256SUMS",
 			sums(true))}, false},
 		{"version not the tag", pub, "BUILDINFO version 1.0.1 does not match tag v1.0.0", []string{"REL=" + signDraft(t, dir, "version",
-			"BUILDINFO", []byte("commit 0123abc\ngo go1.26.11\nversion 1.0.1\n"))}, false},
+			"BUILDINFO", []byte("commit 0123abc\ngo go1.26.12\nversion 1.0.1\n"))}, false},
 		{"tag elsewhere", pub, "tag v1.0.0 does not point at 0123abc", []string{"TAG_COMMIT=4567def"}, false},
 		{"rebuild differs", pub, "differs from CI's", []string{"REBUILD=another tarball"}, true},
 		{"rebuild fails", pub, "the rebuild as nobody failed", []string{"GO_EXIT=1"}, true},
@@ -242,7 +242,7 @@ func writeRelease(dir string) {
 		os.WriteFile(filepath.Join(dir, n), archive(n), 0o644)
 	}
 	os.WriteFile(filepath.Join(dir, "SHA256SUMS"), sums(false), 0o644)
-	os.WriteFile(filepath.Join(dir, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.11\nversion 1.0.0\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.12\nversion 1.0.0\n"), 0o644)
 }
 
 // signDraft writes a draft in its own dir, with one file changed from the good one.
@@ -370,13 +370,13 @@ func TestReleaseWorkflow(t *testing.T) {
 			os.Symlink("../elsewhere", filepath.Join(d, "agentbox-1.0.0.tgz"))
 		}, false},
 		{"another commit", func(d string) {
-			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 4567def\ngo go1.26.11\nversion 1.0.0\n"), 0o644)
+			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 4567def\ngo go1.26.12\nversion 1.0.0\n"), 0o644)
 		}, false},
 		{"another version", func(d string) {
-			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.11\nversion 1.0.1\n"), 0o644)
+			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.12\nversion 1.0.1\n"), 0o644)
 		}, false},
 		{"a second commit line", func(d string) {
-			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.11\nversion 1.0.0\ncommit 4567def\n"), 0o644)
+			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.12\nversion 1.0.0\ncommit 4567def\n"), 0o644)
 		}, false},
 		{"a changed tarball", func(d string) { os.WriteFile(filepath.Join(d, "agentbox-1.0.0.tgz"), []byte("other"), 0o644) }, false},
 		{"SHA256SUMS of another file", func(d string) {

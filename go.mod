@@ -3,7 +3,7 @@ module agentbox
 go 1.26.0
 
 // setup-go installs this release in CI and for release builds; go 1.26.0 alone pins 1.26.0, which govulncheck flags
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/cedar-policy/cedar-go v1.9.4
