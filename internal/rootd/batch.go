@@ -65,12 +65,12 @@ func memberOpen(open *keyRow, rep reply) bool {
 
 // batch is ask.batch{shape, ops} for task row, its args checked (ValidateArgs: each member an op an agent may call, with
 // that op's whole args), with Cedar's outcome for the request and for each member (membersCedar), from agentboxd's one
-// policy set. A set other than rootd's is BUSY (#348) and a failed taint read AUDIT_UNAVAILABLE, neither charged. A
-// batch that passes admission (admit) stores its rows (batchAsk), and its NEEDS_SIGNATURE uses its ask and no quote
-// charge (#358). Any other answer, admission's first refusal or the rows' own, is charged against the task's and the
-// trace's quote caps as len(ops) items and 1 deny, with a QUOTE record of items marked batchAdmissionDeny (charge); a
-// charge refused is the reply instead. Admission writes no pending row or nonce and sends no ntfy alert; the reply
-// leaves at receipt + 2 s (hold).
+// policy set. A set other than rootd's is BUSY (#348), as is a taint read whose epochs aren't the ones Cedar's context
+// read (#639), and a failed taint read AUDIT_UNAVAILABLE, none charged. A batch that passes admission (admit) stores
+// its rows (batchAsk), and its NEEDS_SIGNATURE uses its ask and no quote charge (#358). Any other answer, admission's
+// first refusal or the rows' own, is charged against the task's and the trace's quote caps as len(ops) items and 1
+// deny, with a QUOTE record of items marked batchAdmissionDeny (charge); a charge refused is the reply instead.
+// Admission writes no pending row or nonce and sends no ntfy alert; the reply leaves at receipt + 2 s (hold).
 func (s *server) batch(row taskRow, args map[string]any, cedar cedarOutcome, digest string, members []cedarOutcome) reply {
 	const name = "ask.batch"
 	if set := s.policy.Load(); set == nil || digest != set.Digest() {
@@ -80,6 +80,9 @@ func (s *server) batch(row taskRow, args map[string]any, cedar cedarOutcome, dig
 	if err != nil {
 		log.Printf("ask.batch task %s: taint.get: %v", row.task, err)
 		return deny(floor(ops.AuditUnavailable, "", name), "audit.no_taint")
+	}
+	if !maps.Equal(epochs, cedar.epochs) {
+		return deny(floor(ops.Busy, "", name), "floor.taint_moved") // the members too: they read agentboxd's taint (#639)
 	}
 	adm, rep := s.admit(row, args, cedar, members, tainted)
 	if rep == nil {

@@ -74,7 +74,7 @@ func TestFuzzCoverage(t *testing.T) {
 	if !regexp.MustCompile(`socks := \[\]string\{[^}\n]*\bsockGate\b`).Match(body[1]) {
 		t.Error("internal/rootd's FuzzRequest sends no line to rootd.sock (sockGate)")
 	}
-	for _, s := range []string{`"cedar":`, `"itemsCedar":[`, `"membersCedar":[`, `"name":"ask.quote"`, `"name":"ask.batch"`, `"name":"ask.status"`} {
+	for _, s := range []string{`"cedar":`, `"taintEpochs":{`, `"itemsCedar":[`, `"membersCedar":[`, `"name":"ask.quote"`, `"name":"ask.batch"`, `"name":"ask.status"`} {
 		if !strings.Contains(string(body[1]), s) {
 			t.Errorf("internal/rootd's FuzzRequest has no seed with %s", s)
 		}

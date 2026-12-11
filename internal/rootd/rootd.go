@@ -657,9 +657,9 @@ type request struct {
 	Name  string          `json:"name,omitempty"`
 	Args  json.RawMessage `json:"args,omitempty"`
 	Agent string          `json:"agent,omitempty"`
-	// task.op (§5.2): agentboxd's Cedar outcome for the request and the digest of the policy set that decided it,
-	// required (parseCedar); an ask.quote's also has one outcome per item it prices, and an ask.batch's one per member,
-	// from the same set (parseItems)
+	// task.op (§5.2): agentboxd's Cedar outcome for the request, the digest of the policy set that decided it and the
+	// taint epochs its context read, required (parseCedar); an ask.quote's also has one outcome per item it prices, and
+	// an ask.batch's one per member, from the same set (parseItems)
 	Cedar        json.RawMessage `json:"cedar,omitempty"`
 	ItemsCedar   json.RawMessage `json:"itemsCedar,omitempty"`
 	MembersCedar json.RawMessage `json:"membersCedar,omitempty"`

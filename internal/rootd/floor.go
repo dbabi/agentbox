@@ -69,11 +69,11 @@ func (s *server) taskOp(r request) reply {
 var observeTaskOp func(r request, rep reply)
 
 // floorOp is the floor, in its order (§5.2): the live row, the op, its args, the quota fence, the vendor host, an
-// executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read, the
-// standing push policy and the outcome; a push that runs reads GitHub first (§5.3). ask.quote, ask.batch and ask.status
-// leave for their handlers after the args: a quote prices each of its items with this order from the vendor host
-// (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission binds each member (batch.go). Nothing
-// before the outcome makes a P, an INTENT or a lookup the order puts later.
+// executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read and
+// the epochs Cedar's context read (#639), the standing push policy and the outcome; a push that runs reads GitHub first
+// (§5.3). ask.quote, ask.batch and ask.status leave for their handlers after the args: a quote prices each of its items
+// with this order from the vendor host (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission
+// binds each member (batch.go). Nothing before the outcome makes a P, an INTENT or a lookup the order puts later.
 func (s *server) floorOp(r request, cedar cedarOutcome, digest string, items []cedarOutcome) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
 	if ended != nil {
@@ -117,7 +117,12 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string, items []c
 			log.Printf("%s task %s: taint.get: %v", o.Name, row.task, err)
 			return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_taint")
 		}
-		tainted, epochs = true, map[string]int64{} // a read still runs, as a tainted task's
+		tainted, epochs = true, map[string]int64{} // a read still runs, as a tainted task's, if agentboxd's read failed too
+	}
+	if !maps.Equal(epochs, cedar.epochs) {
+		// a taint moved between agentboxd's taint.get and this one, so Cedar's outcome read another taint and decides
+		// nothing now: no P and no INTENT, and the task sends the op again, when both reads agree (§5.2, #639)
+		return deny(floor(ops.Busy, "", o.Name), "floor.taint_moved")
 	}
 	v, why, d := floorOutcome(o, row, tainted, b, cedar, s.pushView(c, o, b, tainted))
 	switch v {
@@ -447,11 +452,12 @@ const (
 )
 
 // cedarOutcome is Cedar's outcome for the op (§5.2): the cause of an Ask (its pending.ask_reason when the floor alone
-// would run the op), and the denial of a Deny.
+// would run the op), the denial of a Deny, and for the request's own outcome the taint epochs its context read (#639).
 type cedarOutcome struct {
-	v     verdict
-	cause string
-	d     ops.Denial
+	v      verdict
+	cause  string
+	d      ops.Denial
+	epochs map[string]int64
 }
 
 // floorOutcome is the floor's decision for o, with no side effect (§5.2, §5.3). Read, Safe and Coordination ops run.

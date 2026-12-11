@@ -103,7 +103,7 @@ func TestBatchAdmission(t *testing.T) {
 		{name: "another policy set", shape: "push+pr", members: pushPR, want: "BUSY -", send: func(task string) reply {
 			b, _ := json.Marshal(map[string]any{"shape": "push+pr", "ops": pushPR})
 			mc, _ := json.Marshal([]any{run, run})
-			return g.s.taskOp(request{Op: "task.op", Name: "ask.batch", Task: task, Agent: "claude", Args: b, Cedar: cedarObj("run", "", nil, strings.Repeat("0", 64)),
+			return g.s.taskOp(request{Op: "task.op", Name: "ask.batch", Task: task, Agent: "claude", Args: b, Cedar: cedarObj("run", "", nil, strings.Repeat("0", 64), seenEpochs(g.s, task)),
 				MembersCedar: mc})
 		}},
 		{name: "taint.get fails", shape: "push+pr", members: pushPR, want: "AUDIT_UNAVAILABLE -", send: func(task string) reply {
@@ -122,7 +122,7 @@ func TestBatchAdmission(t *testing.T) {
 			b, _ := json.Marshal(map[string]any{"shape": "push+pr", "ops": pushPR})
 			mc, _ := json.Marshal([]any{run, run})
 			d := ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "ask.batch", By: "cedar", Rule: "cedar.custom"})
-			return g.s.taskOp(request{Op: "task.op", Name: "ask.batch", Task: task, Agent: "claude", Args: b, Cedar: cedarObj("deny", "", &d, digest), MembersCedar: mc})
+			return g.s.taskOp(request{Op: "task.op", Name: "ask.batch", Task: task, Agent: "claude", Args: b, Cedar: cedarObj("deny", "", &d, digest, seenEpochs(g.s, task)), MembersCedar: mc})
 		}},
 		{name: "an open batch", shape: "push+pr", members: pushPR, want: "ADMISSION_REJECTED{batch_open} -", charged: true, prep: func(task string) {
 			now := time.Now().UnixMilli()
@@ -238,7 +238,7 @@ func TestBatchCanary(t *testing.T) {
 	b, _ := json.Marshal(map[string]any{"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", c)}})
 	mc, _ := json.Marshal([]any{map[string]any{"outcome": "run", "cause": "", "denial": nil}, map[string]any{"outcome": "run", "cause": "", "denial": nil}})
 	d := ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "ask.batch", By: "cedar", Rule: "cedar.custom"})
-	rep := g.s.taskOp(request{Op: "task.op", Name: "ask.batch", Task: other, Agent: "claude", Args: b, Cedar: cedarObj("deny", "", &d, appendixD().Digest()), MembersCedar: mc})
+	rep := g.s.taskOp(request{Op: "task.op", Name: "ask.batch", Task: other, Agent: "claude", Args: b, Cedar: cedarObj("deny", "", &d, appendixD().Digest(), seenEpochs(g.s, other)), MembersCedar: mc})
 	if dd, _ := rep["denial"].(ops.Denial); dd.Code != "DENIED_POLICY" || g.alertCount() != 1 {
 		t.Fatalf("Cedar's Deny and the canary: %v, %d alerts", rep, g.alertCount())
 	}
@@ -254,7 +254,7 @@ func TestBatchCedar(t *testing.T) {
 	members := []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}
 	b, _ := json.Marshal(map[string]any{"shape": "push+pr", "ops": members})
 	line := func(name string, items, mc string) reply {
-		r := request{Op: "task.op", Name: name, Task: g.task, Agent: "claude", Args: b, Cedar: cedarObj("run", "", nil, appendixD().Digest())}
+		r := request{Op: "task.op", Name: name, Task: g.task, Agent: "claude", Args: b, Cedar: cedarObj("run", "", nil, appendixD().Digest(), seenEpochs(g.s, g.task))}
 		if items != "" {
 			r.ItemsCedar = json.RawMessage(items)
 		}
@@ -319,7 +319,7 @@ func TestBatchCedar(t *testing.T) {
 	}
 	own := ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "ask.batch", By: "cedar", Rule: "cedar.custom"})
 	mc, _ := json.Marshal([]any{map[string]any{"outcome": "deny", "cause": "", "denial": first}, map[string]any{"outcome": "run", "cause": "", "denial": nil}})
-	rep := g.s.taskOp(request{Op: "task.op", Name: "ask.batch", Task: task, Agent: "claude", Args: b, Cedar: cedarObj("deny", "", &own, appendixD().Digest()), MembersCedar: mc})
+	rep := g.s.taskOp(request{Op: "task.op", Name: "ask.batch", Task: task, Agent: "claude", Args: b, Cedar: cedarObj("deny", "", &own, appendixD().Digest(), seenEpochs(g.s, task)), MembersCedar: mc})
 	if d, _ := rep["denial"].(ops.Denial); d.ID != own.ID || d.Subject != nil {
 		t.Errorf("the request's Deny and a member's: %v", rep)
 	}
@@ -439,7 +439,7 @@ func TestBatchFloor(t *testing.T) {
 		"refused": func() reply { return g.batchIn(task, "push+pr", pushPR[:1]) },
 		"schema":  func() reply { return g.batchIn(task, "push+pr", []any{}) },
 		"BUSY": func() reply {
-			return g.s.taskOp(request{Op: "task.op", Name: "ask.batch", Task: task, Agent: "claude", Args: b, Cedar: cedarObj("run", "", nil, strings.Repeat("0", 64)), MembersCedar: mc})
+			return g.s.taskOp(request{Op: "task.op", Name: "ask.batch", Task: task, Agent: "claude", Args: b, Cedar: cedarObj("run", "", nil, strings.Repeat("0", 64), seenEpochs(g.s, task)), MembersCedar: mc})
 		},
 	} {
 		start := now

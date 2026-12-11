@@ -100,7 +100,7 @@ func FuzzCall(f *testing.F) {
 			return false, false
 		}
 		ok, isDeny := outcome(o.Name, fwd["args"].(json.RawMessage), c)
-		if !ok || isDeny && !floorClass || len(c) != 4 || c["policyDigest"] != digest {
+		if e, _ := c["taintEpochs"].(map[string]int64); !ok || isDeny && !floorClass || len(c) != 5 || c["policyDigest"] != digest || e == nil {
 			t.Fatalf("%s forwarded the cedar object %v", line, c)
 		}
 		items, has := fwd["itemsCedar"].([]map[string]any)

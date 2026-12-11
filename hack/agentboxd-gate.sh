@@ -27,7 +27,9 @@
 #          cedar.custom, the policy id in the DENY record's detail only, task_denials by cedar, and no repo; with auditd
 #          stopped, a clean task's repo.create is denied the same way; a client posing as agentboxd on rootd.sock gets
 #          bad_request with no cedar object or a gate denial in it, and BUSY with no P for another policy digest; after
-#          an agentboxd restart the rebound task's write still runs. The chain verifies.
+#          an agentboxd restart the rebound task's write still runs. #639: under the forbid again, that client's Run of
+#          a clean task's repo.create, on the taint epochs agentboxd's Cedar read before the task tainted itself, is
+#          BUSY with no P and no repo, and the same request through the task's gate is DENIED_POLICY. The chain verifies.
 # After the last stage, agent remove takes gt and gc off the box: host-gates runs its later gates there, and
 # quota-ntfy's expect no agent.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
@@ -316,6 +318,10 @@ ag() { sq $DB "select agent from task_registry where task=?" "$1"; }
 rpc() { runuser -u "ag-$(ag "$1")" -- python3 $T/line.py /run/agentbox-gate/t/$1/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":$3}" > $T/r; cat $T/r; }
 checked() { runuser -u "ag-$(ag "$1")" -- $B gate call --socket /run/agentbox-gate/t/$1/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":$3}"; }
 fake() { runuser -u agentbox -- python3 $T/line.py /run/agentbox-rootd/rootd.sock "$@"; }
+# epochs TASK: TASK's taint epochs as agentboxd's Cedar context reads them, auditd's taint.get on agentboxd's socket:
+# the taintEpochs of the cedar object a fake task.op carries (#639)
+epochs() { runuser -u agentbox -- python3 $T/line.py /run/agentbox-audit/agentboxd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$1\"}" |
+  python3 -c 'import json, sys; v = json.loads(sys.stdin.read().split(" ", 1)[1])["view"]; print(json.dumps({s["subject"]: s["epoch"] for s in v["subjects"]}, separators=(",", ":")))'; }
 ms() { cut -d" " -f1 $T/r; }
 has() { cut -d" " -f2- $T/r | grep -qF -- "$1"; }
 # denyrec ID: the DENY records of denial ID in audit, one JSON body a line
@@ -399,21 +405,36 @@ W="{\"path\":\"/srv/gt/d\",\"content\":\"seven\"}"
 check "a client posing as agentboxd on rootd.sock: a task.op with no cedar object is bad_request" '[ -n "$C5" ] && [ -n "$PD" ] &&
   fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W}" > $T/r && has "{\"ok\":false,\"reason\":\"bad_request\"}"'
 check "  ... one naming another policy digest is BUSY, with no P and no effect" 'n=$(ran) &&
-  fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$(printf %064d 0)\"}}" > $T/r &&
+  fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$(printf %064d 0)\",\"taintEpochs\":$(epochs $C5)}}" > $T/r &&
   has "\"code\":\"BUSY\"" && [ "$(pending $C5)" = 0 ] && [ "$(ran)" = $n ]'
 check "  ... one whose Deny carries a gate denial is bad_request" '
   checked $C5 file.delete "{}" > $T/g; python3 -c "import json,sys; print(json.dumps(json.loads(open(sys.argv[1]).read())[\"error\"][\"data\"]))" $T/g > $T/gd &&
   grep -qF "\"by\": \"gate\"" $T/gd &&
-  fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W,\"cedar\":{\"outcome\":\"deny\",\"cause\":\"\",\"denial\":$(cat $T/gd),\"policyDigest\":\"$PD\"}}" > $T/r &&
+  fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W,\"cedar\":{\"outcome\":\"deny\",\"cause\":\"\",\"denial\":$(cat $T/gd),\"policyDigest\":\"$PD\",\"taintEpochs\":$(epochs $C5)}}" > $T/r &&
   has "{\"ok\":false,\"reason\":\"bad_request\"}"'
 check "  ... and the same write with rootd's own digest and Run runs" 'n=$(ran) &&
-  fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\"}}" > $T/r &&
+  fake "{\"op\":\"task.op\",\"name\":\"file.write\",\"task\":\"$C5\",\"agent\":\"gt\",\"args\":$W,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\",\"taintEpochs\":$(epochs $C5)}}" > $T/r &&
   has "\"opId\":\"pnd_" && [ "$(ran)" = $((n+1)) ]'
 check "an agentboxd restart: C1 is rebound with its provenance, and its clean write to /srv/gt/e still runs" '
   p=$(systemctl show -P MainPID $U) && systemctl restart $U && systemctl is-active -q $U && [ "$(systemctl show -P MainPID $U)" != "$p" ] &&
   for i in 1 2 3 4 5; do [ -S /run/agentbox-gate/t/$C1/gate.sock ] && break; sleep 1; done; [ -S /run/agentbox-gate/t/$C1/gate.sock ] &&
   ! journalctl -u $U -o cat --since "-1min" | grep -qF "rebind:" && rpc $C1 file.write "{\"path\":\"/srv/gt/e\",\"content\":\"eight\"}" && has "\"opId\":\"pnd_"'
-for t in $C1 $C2 $C3 $C4 $C5; do $B task stop --task $t >/dev/null 2>&1; done
+# #639: a taint between agentboxd's taint.get and the floor's own, played by a fake agentboxd whose Cedar read the
+# epochs before the task tainted itself. Last: C6's taint_self taints gt's workspace, so no later task of gt is clean
+C6=$(start gt) E6=
+[ -z "$C6" ] || E6=$(epochs "$C6")
+PF=$($B policy check --file $T/forbid.cedar | sed -n 's/.*"policyDigest":"\([0-9a-f]\{64\}\)".*/\1/p')
+check "#639: the forbid on a tainted repo.create again; gt's clean task C6, whose epochs agentboxd's Cedar reads, then taints itself" '
+  [ -n "$E6" ] && [ -n "$PF" ] && $B policy set --file $T/forbid.cedar && rpc $C6 task.taint_self "{\"source\":\"cache:go\"}" && has "\"result\":{}" &&
+  [ "$(sq $TDB "select tainted from taint where subject=?" task:$C6)" = 1 ] && [ "$(epochs $C6)" != "$E6" ]'
+check "  ... a fake agentboxd's Run of its repo.create on the epochs from before the taint is BUSY, with no P and no repo" '
+  fake "{\"op\":\"task.op\",\"name\":\"repo.create\",\"task\":\"$C6\",\"agent\":\"gt\",\"args\":{\"name\":\"cedarlib3\"},\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PF\",\"taintEpochs\":$E6}}" > $T/r &&
+  has "\"code\":\"BUSY\"" && [ "$(pending $C6)" = 0 ] && [ ! -e $GIT/gt/cedarlib3.git ]'
+check "  ... the same repo.create through C6's gate meets the forbid on the new taint: DENIED_POLICY, rule cedar.custom, no P and no repo" '
+  rpc $C6 repo.create "{\"name\":\"cedarlib3\"}" && has "\"code\":\"DENIED_POLICY\"" && has "\"rule\":\"cedar.custom\"" &&
+  [ "$(pending $C6)" = 0 ] && [ ! -e $GIT/gt/cedarlib3.git ]'
+check "  ... the default policies again" '$B policy set --file /dev/null'
+for t in $C1 $C2 $C3 $C4 $C5 $C6; do $B task stop --task $t >/dev/null 2>&1; done
 check "the audit chain verifies" '$B audit verify'
 systemctl start multi-user.target
 check "no failed units" 'sleep 5; [ -z "$(systemctl --failed --no-legend --plain)" ]'

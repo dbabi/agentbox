@@ -40,7 +40,7 @@ func TestTaskOpProvenance(t *testing.T) {
 		}
 	}
 	// the same lines with no chain get past the decode: the op runs, and the start meets its own checks
-	if rep := line(`{"op":"task.op","name":"file.write","task":"` + g.task + `","agent":"claude","args":` + write + `,"cedar":` + string(runOp(g.s, request{}).Cedar) + `}`); rep["ok"] != true || ran != 1 {
+	if rep := line(`{"op":"task.op","name":"file.write","task":"` + g.task + `","agent":"claude","args":` + write + `,"cedar":` + string(runOp(g.s, request{Task: g.task}).Cedar) + `}`); rep["ok"] != true || ran != 1 {
 		t.Fatalf("file.write with no chain: %v, ran %d", rep, ran)
 	}
 	if rep := line(`{"op":"task.start","task":"T1","agent":"claude","origin":"daemon"}`); rep["reason"] != "bad_task_id" {

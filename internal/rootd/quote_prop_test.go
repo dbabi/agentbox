@@ -276,7 +276,7 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			cb, _ := json.Marshal(cedar)
 			var c map[string]any
 			json.Unmarshal(cb, &c)
-			c["policyDigest"] = g.s.policy.Load().Digest()
+			c["policyDigest"], c["taintEpochs"] = g.s.policy.Load().Digest(), seenEpochs(g.s, task)
 			cb, _ = json.Marshal(c)
 			sub = rpcOf(g.s.taskOp(request{Op: "task.op", Name: o.Name, Task: task, Agent: "claude", Args: args, Cedar: cb}))
 		} else {

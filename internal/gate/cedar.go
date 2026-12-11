@@ -21,19 +21,21 @@ import (
 
 // snapshot is one request's view (§5.2): the policy set read once from the pointer policy.reload swaps, and the task's
 // taint and spend left, from one taint.get and one budget.left. The outcome and the digest rootd checks come from
-// this one set, even across a reload; ask.quote and ask.batch price each item against it (#356, #357).
+// this one set, even across a reload, and the taint epochs rootd checks from this one taint.get (#639); ask.quote and
+// ask.batch price each item against it (#356, #357).
 type snapshot struct {
 	set    *policy.Set
 	view   taintView
 	budget int64
 }
 
-// taintView is auditd's taint.get answer for a task (§9 Access): its effective taint, the writers its holder is and
-// which subjects of its set are tainted.
+// taintView is auditd's taint.get answer for a task (§9 Access): its effective taint, the writers its holder is,
+// which subjects of its set are tainted, and each one's epoch, which task.op's cedar object carries (#639).
 type taintView struct {
 	tainted bool
 	writers []writer
-	marked  map[string]bool // subject -> tainted
+	marked  map[string]bool  // subject -> tainted
+	epochs  map[string]int64 // subject -> epoch; nil for a failed read
 }
 
 type writer struct{ Holder, Kind, Workspace string }
@@ -64,6 +66,7 @@ func (s *Server) taintOf(task string) taintView {
 			Subjects []struct {
 				Subject string `json:"subject"`
 				Tainted bool   `json:"tainted"`
+				Epoch   int64  `json:"epoch"`
 			} `json:"subjects"`
 			Writers []writer `json:"writers"`
 		} `json:"view"`
@@ -72,10 +75,11 @@ func (s *Server) taintOf(task string) taintView {
 		log.Printf("task %s: taint.get: %v %.200s: tainted, and no workspace bound", task, err, bytes.TrimSpace(line))
 		return taintView{tainted: true}
 	}
-	v := taintView{writers: rep.View.Writers, marked: map[string]bool{}}
+	v := taintView{writers: rep.View.Writers, marked: map[string]bool{}, epochs: map[string]int64{}}
 	for _, x := range rep.View.Subjects {
 		v.tainted = v.tainted || x.Tainted
 		v.marked[x.Subject] = x.Tainted
+		v.epochs[x.Subject] = x.Epoch
 	}
 	if _, own := v.marked[holder]; !own {
 		log.Printf("task %s: taint.get: a view without the task's own subject: tainted, and no workspace bound", task)

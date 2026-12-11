@@ -393,8 +393,8 @@ func TestQuoteRefusals(t *testing.T) {
 	}
 	run := `{"outcome":"run","cause":"","denial":null}`
 	two := "[" + run + "," + run + "]"
-	refused("another policy set", "BUSY", line(cedarObj("run", "", nil, strings.Repeat("0", 64)), two))
-	refused("Cedar's Deny of the quote", "DENIED_POLICY", line(cedarObj("deny", "", &other, appendixD().Digest()), two))
+	refused("another policy set", "BUSY", line(cedarObj("run", "", nil, strings.Repeat("0", 64), seenEpochs(g.s, g.task)), two))
+	refused("Cedar's Deny of the quote", "DENIED_POLICY", line(cedarObj("deny", "", &other, appendixD().Digest(), seenEpochs(g.s, g.task)), two))
 	query := g.s.tasks.query
 	g.s.tasks.query = func(map[string]any) (*auditReply, error) { return nil, errors.New("auditd down") }
 	refused("taint.get fails", "AUDIT_UNAVAILABLE", g.quoteIn(g.task, items))
@@ -417,12 +417,12 @@ func TestQuoteRefusals(t *testing.T) {
 		"an ask with no cause": `[` + run + `,{"outcome":"ask","cause":"","denial":null}]`,
 		"another op's denial":  `[` + run + `,{"outcome":"deny","cause":"","denial":` + string(ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "repo.push", By: "cedar", Rule: "cedar.custom"}).JSON()) + `}]`,
 		"null":                 "null"} {
-		if rep := line(cedarObj("run", "", nil, appendixD().Digest()), ic); rep["ok"] != false || rep["reason"] != "bad_request" {
+		if rep := line(cedarObj("run", "", nil, appendixD().Digest(), seenEpochs(g.s, g.task)), ic); rep["ok"] != false || rep["reason"] != "bad_request" {
 			t.Errorf("%s: %v", name, rep)
 		}
 	}
 	if rep := g.s.taskOp(request{Op: "task.op", Name: "repo.create", Task: g.task, Agent: "claude", Args: json.RawMessage(`{"name":"lib"}`),
-		Cedar: cedarObj("run", "", nil, appendixD().Digest()), ItemsCedar: json.RawMessage("[" + run + "]")}); rep["reason"] != "bad_request" {
+		Cedar: cedarObj("run", "", nil, appendixD().Digest(), seenEpochs(g.s, g.task)), ItemsCedar: json.RawMessage("[" + run + "]")}); rep["reason"] != "bad_request" {
 		t.Errorf("itemsCedar on another op: %v", rep)
 	}
 	if g.counters(g.task) != [5]int{} || len(g.records("QUOTE", 0)) != 0 {

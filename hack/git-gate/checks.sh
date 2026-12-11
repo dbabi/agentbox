@@ -181,6 +181,10 @@ PY
 tid() { python3 -c 'import random; a = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; print("task_" + random.choice("01234567") + "".join(random.choice(a) for _ in range(25)))'; }
 # fake LINE...: a fake agentboxd, a line client as uid agentbox on rootd.sock, which only agentboxd speaks (§2.1)
 fake() { runuser -u agentbox -- python3 $G/line.py /run/agentbox-rootd/rootd.sock "$@"; }
+# epochs TASK: TASK's taint epochs as agentboxd's Cedar context reads them, auditd's taint.get on agentboxd's socket:
+# the taintEpochs of the cedar object a fake task.op carries (#639)
+epochs() { runuser -u agentbox -- python3 $G/line.py /run/agentbox-audit/agentboxd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$1\"}" |
+  python3 -c 'import json, sys; v = json.loads(sys.stdin.read().split(" ", 1)[1])["view"]; print(json.dumps({s["subject"]: s["epoch"] for s in v["subjects"]}, separators=(",", ":")))'; }
 # rpc AGENT TASK METHOD PARAMS...: one JSON-RPC line per PARAMS on the task's gate socket, as the agent's uid
 rpc() { a=$1 t=$2 m=$3; shift 3; for p; do printf '{"jsonrpc":"2.0","id":1,"method":"%s","params":%s}\n' "$m" "$p"; done |
   { set --; while IFS= read -r l; do set -- "$@" "$l"; done; runuser -u ag-$a -- python3 $G/line.py /run/agentbox-gate/t/$t/gate.sock "$@"; }; }
@@ -817,9 +821,9 @@ O1=$(cat $WP/p1.oid)
 PD=$($B policy check | sed -n "s/.*\"policyDigest\":\"\([0-9a-f]\{64\}\)\".*/\1/p")
 # tnew: a clean admin task of gp that rootd starts with no launch; its id
 tnew() { echo "a policy task" | $B task new --agent gp --cli sh | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
-# claim TASK NAME ARGS: a fake agentboxd's task.op for TASK, with Cedar's Run under rootd's own set as #348 sends it;
-# ran, or its denial's code
-claim() { fake "{\"op\":\"task.op\",\"name\":\"$2\",\"task\":\"$1\",\"agent\":\"gp\",\"args\":$3,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\"}}" > $G/claim
+# claim TASK NAME ARGS: a fake agentboxd's task.op for TASK, with Cedar's Run under rootd's own set as #348 sends it,
+# on the task's taint epochs (#639); ran, or its denial's code
+claim() { fake "{\"op\":\"task.op\",\"name\":\"$2\",\"task\":\"$1\",\"agent\":\"gp\",\"args\":$3,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\",\"taintEpochs\":$(epochs $1)}}" > $G/claim
   cat $G/claim >> $G/check.log; if grep -q "\"ok\":true" $G/claim; then echo ran; else code $G/claim; fi; }
 # unsigned: of the six git ops with an effect, each claimed for a fresh clean task of gp, the ones that ran with no
 # signature (§5.2 Compromise bound); one that neither ran nor asked shows its code
@@ -880,7 +884,7 @@ check "#303 PLAN-G15 with a covering policy: a fake agentboxd's one daemon start
   fake "{\"op\":\"task.start\",\"task\":\"$TG\",\"agent\":\"gp\",\"origin\":\"daemon\"}" > $G/g15 && cat $G/g15 && grep -qF "\"tainted\":true" $G/g15 &&
   grep -qF "\"chain\":[\"agent:gp\"]" $G/g15'
 check "  ... its repo.push to gp-origin, with the cedar object as #348 has it, is NEEDS_SIGNATURE, reason tainted, 2 s or more after the request, with no INTENT and no push" '
-  fake "{\"op\":\"task.op\",\"name\":\"repo.push\",\"task\":\"$TG\",\"agent\":\"gp\",\"args\":{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/g15\",\"oid\":\"$O1\"},\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\"}}" > $G/g15 &&
+  fake "{\"op\":\"task.op\",\"name\":\"repo.push\",\"task\":\"$TG\",\"agent\":\"gp\",\"args\":{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/g15\",\"oid\":\"$O1\"},\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\",\"taintEpochs\":$(epochs $TG)}}" > $G/g15 &&
   cat $G/g15 && read ms rep < $G/g15 && [ $ms -ge 2000 ] && echo "$rep" | grep -qF "\"code\":\"NEEDS_SIGNATURE\"" && echo "$rep" | grep -qF "\"reason\":\"tainted\"" &&
   i=$(intents $TG) && echo "INTENTs of $TG: $i" && [ "$i" = workspace.snapshot ] && ! stub state | grep -q agent/gp/g15 && [ "$(ppol gp-origin)" = allow ]'
 for t in $TG $T1 $T2; do $B task stop --task $t >/dev/null; done
@@ -1000,7 +1004,8 @@ check "  ... once the parent is tainted (its own task.taint_self), its next gh.p
   grep -qF "\"code\":\"NEEDS_SIGNATURE\"" $G/c2 && grep -qF "\"reason\":\"tainted\"" $G/c2'
 # PLAN-G15: "A fake agentboxd that starts a task with a made-up chain can't push without a signature." Its push names a
 # commit in gg's own repo, made here by git's plumbing, which runs no hook. It claims Cedar's Run under rootd's own
-# policy set (#348), the cedar object every task.op carries, so the floor alone overrules it
+# policy set (#348) on the task's taint epochs (#639), the cedar object every task.op carries, so the floor alone
+# overrules it
 GA=$GIT/gg/app.git
 OF=$(git -c user.name=gate -c user.email=gate@example.invalid --git-dir=$GA commit-tree "$(git --git-dir=$GA mktree </dev/null)" -m floor) &&
   git --git-dir=$GA update-ref refs/heads/agent/gg/floor "$OF" && chown -R agentbox-git:agentbox-git $GA
@@ -1018,7 +1023,7 @@ check "  ... its one start succeeds as daemon: tainted, chain [agent:gg]" '
   [ "$(sq $DB "select chain || origin from task_registry where task=?" $TG)" = "[\"agent:gg\"]daemon" ]'
 check "  ... its repo.push is NEEDS_SIGNATURE, reason tainted, 2 s or more after the request" '[ -n "$OF" ] &&
   PD=$($B policy check | sed -n "s/.*\"policyDigest\":\"\([0-9a-f]\{64\}\)\".*/\1/p") && [ -n "$PD" ] &&
-  fake "{\"op\":\"task.op\",\"name\":\"repo.push\",\"task\":\"$TG\",\"agent\":\"gg\",\"args\":{\"remote\":\"gg-origin\",\"ref\":\"refs/heads/agent/gg/floor\",\"oid\":\"$OF\"},\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\"}}" > $G/g15 &&
+  fake "{\"op\":\"task.op\",\"name\":\"repo.push\",\"task\":\"$TG\",\"agent\":\"gg\",\"args\":{\"remote\":\"gg-origin\",\"ref\":\"refs/heads/agent/gg/floor\",\"oid\":\"$OF\"},\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$PD\",\"taintEpochs\":$(epochs $TG)}}" > $G/g15 &&
   cat $G/g15 && read ms rep < $G/g15 && [ $ms -ge 2000 ] && echo "$rep" | grep -qF "\"code\":\"NEEDS_SIGNATURE\"" && echo "$rep" | grep -qF "\"reason\":\"tainted\""'
 # the start's own snapshot is the task's one INTENT: rootd takes it before anything of the task runs (#103)
 check "  ... no INTENT of its push (its one INTENT is its start's snapshot), no push on the stub, and the made-up chain is in no P or INTENT" '

@@ -53,8 +53,8 @@ func (st *stub) reset(d policy.Decision) {
 // #348: routing over every op, with a stub evaluator. taskrun's calls, ops no agent may call and ops agentboxd doesn't
 // run yet skip Cedar; every other op is decided once per request (once per resource) and goes to rootd with Cedar's
 // object, but for a Read or Coordination Deny, which the gate answers itself as Cedar's denial: none reaches rootd. A
-// schema failure is the gate's for a Read or Coordination op, and goes to rootd with outcome run and no Cedar pass for
-// a Safe, live or os one.
+// schema failure is the gate's for a Read or Coordination op, and goes to rootd with outcome run, no Cedar pass and no
+// taint epochs for a Safe, live or os one.
 func TestCedarRouting(t *testing.T) {
 	var fwd map[string]any
 	st := &stub{}
@@ -88,7 +88,7 @@ func TestCedarRouting(t *testing.T) {
 					t.Errorf("%s with %s: %s, %d Cedar passes, forwarded %v", o.Name, params, r.Error.Data, len(st.ins), fwd)
 				}
 			case aerr != nil:
-				if fwd == nil || c["outcome"] != "run" || c["cause"] != "" || c["denial"] != nil || len(st.ins) != 0 {
+				if fwd == nil || c["outcome"] != "run" || c["cause"] != "" || c["denial"] != nil || fmt.Sprint(c["taintEpochs"]) != "map[]" || len(st.ins) != 0 {
 					t.Errorf("%s with %s: forwarded %v after %d Cedar passes", o.Name, params, c, len(st.ins))
 				}
 			case len(st.ins) == 0:
@@ -115,7 +115,8 @@ func TestCedarRouting(t *testing.T) {
 }
 
 // #348: Cedar's context from its sources, and each source's failure value. taint.get{task:<id>} gives tainted: any
-// error, refusal, view of another holder or view without the task's own subject is tainted. budget.left gives
+// error, refusal, view of another holder or view without the task's own subject is tainted. The cedar object carries
+// the epochs of that one view, as auditd gave them, and none for a read that failed (#639). budget.left gives
 // budgetLeftCents exactly: any error or refusal is 0. The chain gives hop, the registration the executor and skills,
 // AGENTBOX_TEST_RISK_OPS riskEscalated (never for ask.quote or ask.batch), and approved is false. Each request reads
 // each source once, and decides under the one set it read first, though a reload swaps the set meanwhile.
@@ -157,8 +158,13 @@ func TestCedarContext(t *testing.T) {
 		return in.Ctx
 	}
 	write := `{"path":"/srv/claude/a","content":"c"}`
-	if c := ctx("file.write", write); c.Tainted || c.WorkspaceBound || c.BudgetLeftCents != 1234 || c.Hop != 0 || !c.RiskEscalated {
-		t.Errorf("clean, 1234 cents, risk on: %+v", c)
+	epochs := func() string {
+		c, _ := fwd["cedar"].(map[string]any)
+		e, _ := c["taintEpochs"].(map[string]int64)
+		return fmt.Sprint(e == nil, e)
+	}
+	if c := ctx("file.write", write); c.Tainted || c.WorkspaceBound || c.BudgetLeftCents != 1234 || c.Hop != 0 || !c.RiskEscalated || epochs() != "false map[task:T1:0]" {
+		t.Errorf("clean, 1234 cents, risk on: %+v, taintEpochs %s", c, epochs())
 	}
 	if c := ctx("repo.create", `{"name":"lib"}`); c.RiskEscalated {
 		t.Errorf("an op outside the risk list: %+v", c)
@@ -173,7 +179,7 @@ func TestCedarContext(t *testing.T) {
 		taint string
 		err   error
 	}{
-		{`{"ok":true,"view":{"holder":"task:T1","subjects":[{"subject":"task:T1","tainted":false},{"subject":"workspace:claude#1","tainted":true}],"writers":[]}}`, nil},
+		{`{"ok":true,"view":{"holder":"task:T1","subjects":[{"subject":"task:T1","tainted":false,"epoch":2},{"subject":"workspace:claude#1","tainted":true,"epoch":5}],"writers":[]}}`, nil},
 		{taint, errors.New("dial unix /run/agentbox-audit/agentboxd.sock: connect: no such file or directory")},
 		{`{"ok":false,"code":"NOT_ALLOWED"}`, nil}, {`{"ok":true}`, nil}, {`not json`, nil},
 		{`{"ok":true,"view":{"holder":"task:T2","subjects":[{"subject":"task:T2","tainted":false}],"writers":[]}}`, nil},
@@ -181,8 +187,12 @@ func TestCedarContext(t *testing.T) {
 		{`{"ok":true,"view":{"holder":"task:T1","subjects":[],"writers":[]}}`, nil},
 	} {
 		taint, taintErr = c.taint, c.err
-		if got := ctx("file.write", write); !got.Tainted || got.WorkspaceBound {
-			t.Errorf("taint.get %s %v: %+v", c.taint, c.err, got)
+		want := "false map[]" // a read that failed: none
+		if strings.Contains(c.taint, "workspace:claude#1") {
+			want = "false map[task:T1:2 workspace:claude#1:5]"
+		}
+		if got := ctx("file.write", write); !got.Tainted || got.WorkspaceBound || epochs() != want {
+			t.Errorf("taint.get %s %v: %+v, taintEpochs %s", c.taint, c.err, got, epochs())
 		}
 	}
 	taint, taintErr = `{"ok":true,"view":{"holder":"task:T1","subjects":[{"subject":"task:T1","tainted":false}],"writers":[]}}`, nil
