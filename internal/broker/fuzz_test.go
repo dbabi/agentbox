@@ -311,3 +311,34 @@ func quiet(t *testing.T, s *Server, id string) {
 	}
 	t.Fatalf("3 s after the client hung up: %d connections held, %d refused ones answered", n, len(refusing))
 }
+
+// TestQuietBacklog (#673): quiet returns only once the broker has taken every connection from the socket's backlog.
+// A connection that the client hung up on there takes a slot when the broker accepts it, so it could refuse the next
+// input's first connection.
+func TestQuietBacklog(t *testing.T) {
+	s, dir := newServer(t, Limits{Conns: 2}, func(*Task) http.Handler { return http.NotFoundHandler() })
+	free := make(chan struct{})
+	var first atomic.Bool
+	s.Peer = func(net.Conn) (uint32, error) {
+		if first.CompareAndSwap(false, true) {
+			<-free // the broker accepts no further connection until free
+		}
+		return uint32(os.Getuid()), nil
+	}
+	const id = "task_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	sock := addTask(t, s, dir, id)
+	for range 3 {
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	}
+	time.AfterFunc(200*time.Millisecond, func() { close(free) })
+	quiet(t, s, id)
+	select {
+	case <-free:
+	default:
+		t.Fatal("quiet returned before the broker took the client's connections from the backlog")
+	}
+}
