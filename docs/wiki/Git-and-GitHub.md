@@ -212,6 +212,10 @@ Otherwise the push asks, as it would with no policy.
 The task sees only `tainted` or `signed` as the reason. The box keeps the finer one for you: `tainted`, `tainted_commits`, `remote_not_private` or `no_push_policy`. `agentbox task show --task <id>` shows it.
 If GitHub says the repo is no longer private, the ask shows the remote as public or internal. It can run only after `agentbox remote set` records that.
 If GitHub names another repo or doesn't answer, the push is refused.
+The box answers a push it runs before the task stops waiting, 20 minutes after the push.
+A push that could not end by then, for example behind another push of its branch, is refused with `BUSY`, and nothing runs.
+If GitHub's answer is still unknown then, the task gets `EFFECT_FAILED`, and the box keeps looking for the push.
+[`agentbox audit who`](#who-made-a-change) with the commit id shows whether it landed.
 
 The box records each push it runs under the policy with the policy's id and the approver who signed it.
 

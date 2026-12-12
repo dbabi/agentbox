@@ -365,6 +365,7 @@ type pendingP struct {
 	op          []byte
 	plain       map[string]string
 	args, bound map[string]any
+	due         time.Time // when a reply waits on its effect and any reconcile of it: a run push's (#605); zero for any other
 }
 
 // errNotP is a stored row that holds no P this release reads, or a text that isn't the one P hashes.

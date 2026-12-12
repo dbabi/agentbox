@@ -666,6 +666,138 @@ func TestPushWaitsForPRHead(t *testing.T) {
 	}
 }
 
+// slowGit has each agentbox-git call of g's rootd take time on a clock of the rig's own, which rootd reads as its
+// clock: took says how long, given the call and how long rootd waits for it. A call that takes all of its wait is the
+// slowest answer rootd still reads. It returns the clock.
+func (g *gitRig) slowGit(took func(m map[string]any, wait time.Duration) time.Duration) (now func() time.Time) {
+	var mu sync.Mutex
+	at := time.Now()
+	now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return at
+	}
+	g.s.now = now
+	g.s.git = func(m map[string]any, wait time.Duration) (map[string]any, error) {
+		g.mu.Lock()
+		g.calls = append(g.calls, m)
+		g.mu.Unlock()
+		mu.Lock()
+		at = at.Add(took(m, wait))
+		mu.Unlock()
+		return g.gitFn(m)
+	}
+	return now
+}
+
+// #605: a push that a standing policy lets run replies before agentboxd stops waiting for it, a minute early, however
+// long agentbox-git takes, on a clock that only agentbox-git's calls move. Reads that take all their time leave too
+// little for the exec, so the push is BUSY and nothing runs. An exec that takes all its time and whose outcome is
+// unknown leaves its look only the time that is left: one look, not the two of a verdict, so the row stays executing
+// and the sweep finds the push. A push behind a held (remote, ref) lock gives up on it in time, BUSY, with nothing run.
+func TestPushReplyDue(t *testing.T) {
+	due := ops.OpWait("repo.push") - replyMargin // after the push's receipt
+	args := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidB}
+	// unknown is agentbox-git with an exec whose outcome it couldn't read back, and looks that find the push when *found
+	unknown := func(g *gitRig, found *bool) {
+		g.gitFn = func(m map[string]any) (map[string]any, error) {
+			switch m["call"] {
+			case "exec":
+				return map[string]any{"ok": false, "unknown": true, "what": "unreachable", "detail": "push: timed out"}, nil
+			case "reconcile":
+				return map[string]any{"ok": true, "found": *found, "outputs": map[string]any{"remote": "origin", "oid": oidB}}, nil
+			}
+			return g.fakeGit(m)
+		}
+	}
+	run := func(g *gitRig) (id, state, reason string) {
+		g.s.db.QueryRow(`SELECT id, state, coalesce(reason, '') FROM pending WHERE kind='run'`).Scan(&id, &state, &reason)
+		return id, state, reason
+	}
+	t.Run("slow reads", func(t *testing.T) {
+		g := newGitRig(t)
+		g.setPolicy(t, "origin")
+		unknown(g, new(bool))
+		now := g.slowGit(func(_ map[string]any, wait time.Duration) time.Duration { return wait })
+		start := now()
+		d := denialOf(t, "repo.push", args, g.op("repo.push", args))
+		id, state, reason := run(g)
+		if took := now().Sub(start); took > due || d.Code != "BUSY" || g.execs() != 0 || state != "failed" || reason != "BUSY" ||
+			!strings.Contains(g.record("RESULT", id), `"errorCode":"BUSY"`) {
+			t.Errorf("the reply %s after %v (due %v), %d execs; the run row %s %s, RESULT %s", d.JSON(), took, due, g.execs(), state, reason,
+				g.record("RESULT", id))
+		}
+	})
+	t.Run("slow exec and looks", func(t *testing.T) {
+		g := newGitRig(t)
+		g.setPolicy(t, "origin")
+		found := false
+		unknown(g, &found)
+		now := g.slowGit(func(m map[string]any, wait time.Duration) time.Duration {
+			if m["call"] == "exec" || m["call"] == "reconcile" {
+				return wait
+			}
+			return 0
+		})
+		start := now()
+		d := denialOf(t, "repo.push", args, g.op("repo.push", args))
+		id, state, _ := run(g)
+		if took := now().Sub(start); took > due || d.Code != "EFFECT_FAILED" || state != "executing" || g.record("RESULT", id) != "" ||
+			g.callsOf("reconcile") != 1 {
+			t.Errorf("the reply %s after %v (due %v); the run row %s, RESULT %q, %d looks", d.JSON(), took, due, state, g.record("RESULT", id),
+				g.callsOf("reconcile"))
+		}
+		found = true
+		g.s.sweep()
+		if _, state, _ = run(g); state != "executed" || !strings.Contains(g.record("RESULT", id), `"status":"executed"`) {
+			t.Errorf("after the sweep: the run row %s, RESULT %s", state, g.record("RESULT", id))
+		}
+	})
+	t.Run("held lock", func(t *testing.T) {
+		g := newGitRig(t)
+		g.setPolicy(t, "origin")
+		pr := map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"}
+		d := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr))
+		held, release := make(chan bool), make(chan bool)
+		g.gitFn = func(m map[string]any) (map[string]any, error) {
+			if m["call"] == "exec" && m["name"] == "gh.pr.create" {
+				held <- true
+				<-release
+			}
+			return g.fakeGit(m)
+		}
+		ap := make(chan reply, 1)
+		go func() { ap <- g.approve(t, d.ID) }()
+		<-held
+		// the push's GitHub read leaves it 300 ms before its exec must start to end in time
+		g.slowGit(func(m map[string]any, _ time.Duration) time.Duration {
+			if m["call"] == "remote.lookup" {
+				return due - gitExecWait - 300*time.Millisecond
+			}
+			return 0
+		})
+		pushed := make(chan reply, 1)
+		go func() { pushed <- g.op("repo.push", args) }()
+		var rep reply
+		select {
+		case rep = <-pushed:
+		case <-time.After(5 * time.Second):
+			close(release)
+			<-ap
+			t.Fatalf("the push waited on the lock past its due time, then: %v", <-pushed)
+		}
+		close(release)
+		r := <-ap
+		pd := denialOf(t, "repo.push", args, rep)
+		id, state, reason := run(g)
+		if pd.Code != "BUSY" || state != "failed" || reason != "BUSY" || g.callsOf("exec", "name", "repo.push") != 0 || r["state"] != "executed" ||
+			!strings.Contains(g.record("RESULT", id), `"errorCode":"BUSY"`) {
+			t.Errorf("the push %s, its run row %s %s, %d push execs, RESULT %s; the pull request %v", pd.JSON(), state, reason,
+				g.callsOf("exec", "name", "repo.push"), g.record("RESULT", id), r)
+		}
+	})
+}
+
 // #303: a quote reads no push policy, so it never gives Run: pushView in quote mode is "", with no call to
 // agentbox-git, and floorOutcome then asks.
 func TestPushQuoteReadsNoPolicy(t *testing.T) {
