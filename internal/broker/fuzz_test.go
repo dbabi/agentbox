@@ -293,12 +293,26 @@ func (c *fuzzConn) check(prev []*fuzzConn, lim Limits) string {
 	return ""
 }
 
-// quiet waits up to 3 s until the task's socket holds no connection and no refused one is being answered.
+// quiet waits up to 3 s until the broker has taken from the task's socket every connection dialed so far, and then up
+// to 3 s until it holds no connection and answers no refused one. A connection the client hung up on while it was still
+// in the socket's backlog holds no slot yet, but takes one once the broker accepts it (#673). The broker accepts in
+// order, so once it answers one more connection, it has taken every earlier one.
 func quiet(t *testing.T, s *Server, id string) {
 	t.Helper()
 	s.mu.Lock()
 	ln := s.tasks[id].ln
 	s.mu.Unlock()
+	c, err := net.Dial("unix", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	c.Write([]byte("POST /p0 HTTP/1.1\r\nHost: k\r\nContent-Length: 0\r\n\r\n"))
+	_, err = io.Copy(io.Discard, c) // a reply and the close, or a close or reset with none: the broker took it
+	c.Close()
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the broker took no new connection within 3 s: %v", err)
+	}
 	var n int
 	for range 300 {
 		ln.mu.Lock()
