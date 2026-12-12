@@ -13,45 +13,45 @@
 > [!WARNING]
 > **Early alpha. Not for production use.** Tested only in QEMU VMs. No AI agent can do useful work on it yet. Tasks reach a model only through the keys broker, which has never run with a real API key. The git service has never pushed to GitHub itself.
 
-A headless OS for AI coding agents, built on stock Ubuntu Server 26.04. Early alpha: agent accounts, sealed task containers, the egress proxy, the LLM keys broker and the git service are built. Policy and signed approvals are designed, not built.
+A headless OS for AI coding agents, built on stock Ubuntu Server 26.04. Early alpha: agent accounts, sealed task containers, the egress proxy, the LLM keys broker, the git service, policy and signed approvals are built. The agent bus and shared memory are designed, not built.
 
-[Getting started][gs] · [Architecture][arch] · [Security model][sec] · [Roadmap][road] · [Wiki][wiki]
+[Getting started][gs] · [Architecture][arch] · [Approvals][appr] · [Security model][sec] · [Roadmap][road] · [Wiki][wiki]
 
 Website: https://dbabi.github.io/agentbox-web/. It is also a terminal app, and its source is in [dbabi/agentbox-web](https://github.com/dbabi/agentbox-web).
 
 ## What is agentbox
 
-agentbox aims to be an OS where AI agents can work safely. The design rests on four rules. Three are built today:
+agentbox aims to be an OS where AI agents can work safely. The design rests on four rules. Each is built today, one of them in part:
 
 - **No credentials in tasks (built).** LLM API keys stay in the keys broker, and the GitHub token in the git service. A task holds only a fake key. Sending it in a model request, a push or a GitHub write raises an alert. Nothing scans what a task sends through the egress proxy.
 - **No network for agents (built).** Each task runs in a disposable container with no network. Traffic leaves only through the brokers: the egress proxy, the keys broker and the git service.
-- **A human signs risky actions (designed).** The box will run a risky operation only after you sign it. The signature will cover its exact inputs, such as commit IDs and package hashes. Until then, each write to GitHub waits for an admin's approval on the box.
+- **A human signs risky actions (built in part).** The box runs a risky operation, such as a write to GitHub or a new egress host, only after you sign it with an SSH key on your laptop. The signature covers its exact inputs, such as a commit ID, and the box runs exactly what you signed. OS changes still take an admin's approval of the plan's hash on the box, until milestone 7.
 - **OS changes fall back on failure (built).** An OS change builds offline into a new generation. The box keeps it only if it boots healthy. Otherwise it boots the last good generation.
 
 ## Status
 
-The installer, safe OS updates, the first host services (firewall, audit log, root daemon), the checks for agent requests, agent accounts, sealed task containers, the egress proxy and its Go module cache, the LLM keys broker and the git service are built. The request checks and the brokers still need their 24-hour fuzz run, and two fuzz tests of the brokers' connection limits failed in nightly runs on Linux (issues #544 and #552). The keys broker has run only against a stand-in for the vendors, and the git service only against a stand-in for GitHub. The proxy has fetched packages from the real npm and PyPI registries on a test box. Its Go module cache has run only against a stand-in for the Go module proxy. Runs with a real API key and a real GitHub token need the owner, and have not happened yet. agentbox has run only in QEMU virtual machines, never on real hardware. After the OS layer, only the keys broker has also been tested on an encrypted (`tpm2`) install; everything else ran in unencrypted VMs. Agent accounts and tasks ran on arm64 UEFI only; the host services, the request checks and the brokers' shared connection code also ran on amd64 BIOS.
+The installer, safe OS updates, the first host services (firewall, audit log, root daemon), the checks for agent requests, agent accounts, sealed task containers, the egress proxy and its Go module cache, the LLM keys broker and the git service are built. So are policies in Cedar, an open-source policy language, and signed approvals: a request that needs you, an ask, waits for your SSH signature, which you make on your laptop. A phone passkey can approve reversible requests. The request checks, the brokers and the approval code still need their 24-hour fuzz run, and two fuzz tests of the brokers' connection limits still fail in nightly runs on Linux (issue #673). The keys broker has run only against a stand-in for the vendors, and the git service only against a stand-in for GitHub. The proxy has fetched packages from the real npm and PyPI registries on a test box. Its Go module cache has run only against a stand-in for the Go module proxy. Approvals have run only with a stand-in for Tailscale, software SSH keys, and a software passkey in headless Chrome. Runs with a real API key, a real GitHub token, a real Tailscale network with a phone, and a hardware security key need the owner, and have not happened yet. agentbox has run only in QEMU virtual machines, never on real hardware. After the OS layer, only the keys broker has also been tested on an encrypted (`tpm2`) install; everything else ran in unencrypted VMs. Agent accounts and tasks ran on arm64 UEFI only; the host services, the request checks and the brokers' shared connection code also ran on amd64 BIOS.
 
 **Works today**, in VMs on an Apple Silicon Mac:
 
 - Unattended install of Ubuntu Server 26.04.1 from one seed, with disk encryption and a recovery key. Zero-touch installs work on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS.
-- A/B OS generations: a package change builds offline, boots once, and stays only if healthy.
-- Releases you build and sign yourself with `make release`. First boot checks them against a pinned SHA-256 and your minisign key. Do not install the only official release so far, v0.1.0: it has no inbound firewall rules. See [Release pipeline][rel].
+- A/B OS generations: a package change builds offline, boots once, and stays only if healthy. Releases you build and sign yourself with `make release`, which first boot checks against a pinned SHA-256 and your minisign key. Do not install the only official release so far, v0.1.0: it has no inbound firewall rules. See [Release pipeline][rel].
 - A host firewall that limits each agentbox service to its allowed destinations. Inbound, it drops new connections except SSH from the seed's address ranges and Tailscale traffic.
-- Agent accounts and sealed tasks. `agentbox task new` runs each task in a disposable container with no network and a fresh home. Its HTTPS goes only through the egress proxy, to the hosts on its agent's allowlist. It pushes to its agent's own git repos on the box, and each write to GitHub waits for your approval. `agentbox attach` opens a filtered interactive session.
+- Agent accounts and sealed tasks. `agentbox task new` runs each task in a disposable container with no network and a fresh home. Its HTTPS goes only through the egress proxy, to the hosts on its agent's allowlist. It pushes to its agent's own git repos on the box. `agentbox attach` opens a filtered interactive session.
+- Signed approvals. A write to GitHub or a new egress host waits for your SSH signature, which `agentbox approve` makes on your laptop, and the box then runs exactly what you signed. Cedar policies decide which requests ask, and each task has a visible ask budget. See [Approvals][appr].
 
 **Not yet:**
 
-- Policy, signed approvals, the agent bus and memory. All of them are designed. None of them is built.
-- A model request with a real API key, a push to GitHub itself, or a Go module download from the real Go module proxy. The brokers' tests use stand-ins for all of them.
+- The agent bus and shared memory. Both are designed, not built.
+- Signed OS changes, and a phone approval of anything a box runs. A phone may approve only reversible requests, and none of them runs on a box yet.
+- A model request with a real API key, a push to GitHub itself, a Go module download from the real Go module proxy, a real Tailscale network with a phone, or a hardware security key. The tests use stand-ins for all of them.
 - Real hardware. amd64 UEFI has not run anywhere.
-- Automatic security updates.
-- Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
+- Automatic security updates, and updating agentbox itself on an installed box. A new release means a reinstall, and that is out of scope for the first release.
 
 ## Why
 
 - **Agents read untrusted text all day.** Web pages, issues and package READMEs can carry prompt injection. A hijacked task should find nothing to steal and no way to send it out.
-- **Secrets belong outside the task.** In the design, brokers hold the keys and act for the task. A task cannot leak a key it never had.
+- **Secrets belong outside the task.** Brokers hold the keys and act for the task. A task cannot leak a key it never had.
 - **Some actions need a person.** A push or an OS change should run only after a human approves that exact operation.
 - **Updates must not break the box.** A new OS generation boots once and stays only if healthy. Otherwise the box falls back on its own.
 - **Stock parts.** agentbox uses the stock Ubuntu Server installer, archive and packages. There is no custom distro. You trust Ubuntu's packages plus agentbox's own install, boot and update scripts, which are in this repo.
@@ -209,7 +209,7 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 | Egress proxy | Carries each task's HTTPS to the hosts on its agent's allowlist. It holds no secrets, dials only the addresses the root daemon checked, and records taint on the task before any byte flows. |
 | Go module cache | Keeps each agent's downloaded Go modules, so its next Go task skips the downloads. Only the proxy writes it, and only with files that match Go's signed checksum database. Each use taints the task first, as a download would. |
 | Keys broker | Holds the LLM API keys, encrypted on disk, and adds them to the model requests of each task and interactive session. It checks every request against a closed list of fields and against the agent's budget. A reply that carries the key back never reaches the task. |
-| Git service | Hosts each agent's git repos on the box. A root-owned hook keeps pushes in the agent's own branches and under a daily cap. Each write to GitHub waits for an admin's approval, and runs once. It holds the GitHub token, encrypted on disk. See [Git and GitHub][git]. |
+| Git service | Hosts each agent's git repos on the box. A root-owned hook keeps pushes in the agent's own branches and under a daily cap. Each write to GitHub waits for your signature and runs once, except a clean task's push to a private repo that you gave a standing push policy. It holds the GitHub token, encrypted on disk. See [Git and GitHub][git]. |
 | Disk limits | Caps the disk space agent data can use, and keeps a reserve for system services. |
 | Notifications | The Ubuntu `ntfy` package. It takes only local requests, and can reach only `ntfy.sh`. |
 | Operation registry | One list of every operation an agent may request. The policy schema, the JSON schemas and the MCP tool list are generated from it. The root daemon refuses to start if any of them differ. |
@@ -218,6 +218,11 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 | Task environment | Each task gets no DNS, quiet package managers and Go settings that follow its allowlist. `agentbox why` explains a recent denial. |
 | Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a container, with a separate persistent home. It reaches its model only through the keys broker, like a task. Planted hooks don't run, the output is filtered, and tasks wait for a token scan. |
 | Request checks | `agentboxd` gives each task its own socket. It checks each request's caller and arguments before anything privileged runs. A refused request gets a stable denial code, never the raw input. |
+| Policy | Cedar policies decide each request: run, ask or deny. The defaults are built in, and your own policies can only forbid. The root daemon also applies its own fixed rules, the floor, which no policy can loosen. |
+| Signed approvals | An ask waits for your SSH signature. `agentbox approve` on your laptop fetches the request, checks its hash, shows it with every agent string escaped, and signs. The box checks the request again before it runs exactly the stored copy, once. See [Approvals][appr]. |
+| Ask budgets | Each task has a budget of asks that it can see. `ask.quote` prices a plan before the agent acts, and `ask.batch` lets one signature cover a push and its pull request. The agent CLI reaches these and the other operations as MCP tools, through `agentbox mcp`. |
+| Phone approvals | A passkey on your phone can approve reversible requests, through a page that Tailscale serves only on your own Tailscale network. None of those requests runs on a box yet. See [Phone][phone]. |
+| Audit checks from the laptop | Each approval first saves, on your laptop, the audit log's newest record as of the ask: its position and hash. `agentbox audit verify --heads` later checks that the box's log still holds it. `agentbox audit who` names the agent, task and signer behind a remote write. |
 | Socket layout | Every service socket and directory, with its owner and mode, is defined in code. `agentbox sockets check` compares the box with it. |
 | Test harness | Checks installs, OS changes, power cuts and the host services in throwaway QEMU VMs. See [Testing and gates][tests]. |
 
@@ -225,7 +230,7 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 
 | Feature | Plan |
 |---|---|
-| Policy and approvals | Cedar policy. You will sign approvals on your laptop with an SSH key. A phone passkey will cover only low-risk requests. The box will run only the operation you signed. |
+| Signed OS changes | You will sign OS package changes on your laptop, bound to the exact `.deb` hashes, as GitHub writes are today. |
 | Agent bus and memory | Messages between agents. Shared memory with quarantine and taint. |
 | OS updates | Nightly package updates will build into a new generation. Protected packages can't be removed. |
 
@@ -233,15 +238,14 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 
 ```text
    laptop: agentbox CLI                 phone: passkey
-   (designed) signs approvals           (designed) low-risk
-   over SSH                             asks only
+   (built) signs approvals              (built) reversible
+   over SSH                             asks only, via Tailscale
              |                                   |
 +------------v-----------------------------------v-----------------+
 | agentbox host: stock Ubuntu Server 26.04                         |
 |                                                                  |
-|  DESIGNED, NOT BUILT (except where marked)                       |
-|  agentboxd        policy, agent bus, shared memory               |
-|  agentbox-rootd   signed operations, bound to their exact inputs |
+|  DESIGNED, NOT BUILT                                             |
+|  agentboxd        agent bus, shared memory                       |
 |                                                                  |
 |  +----------------------+  unix sockets  +---------------------+ |
 |  | task container       |--------------->| brokers             |----> internet
@@ -254,9 +258,12 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 |                                          +---------------------+ |
 |                                                                  |
 |  BUILT TODAY                                                     |
-|  agentboxd        request checks: caller, arguments, denials     |
-|  agentbox-rootd   agent accounts, task start and stop, attach,   |
-|                   allowed broker destinations                    |
+|  agentboxd        request checks: caller, arguments, denials;    |
+|                   Cedar policy                                   |
+|  agentbox-rootd   signed operations, bound to their exact        |
+|                   inputs; agent accounts, task start and stop,   |
+|                   attach, allowed broker destinations            |
+|  approvald        the phone's approval page, no keys             |
 |  agentbox-auditd  hash-chained audit log and taint ledger        |
 |  Firewall         outbound rules per service,                    |
 |                   restores configured rules after changes        |
@@ -268,7 +275,7 @@ On the operator machine, build `bin/agentbox` as in Mac steps 1 and 3. On a Mac,
 +------------------------------------------------------------------+
 ```
 
-All agentbox services are subcommands of one Go binary, `agentbox`. Today it prepares installs, manages OS generations, checks audit logs, checks agent requests, and runs task containers and the brokers. The [Architecture][arch] page walks through the design part by part.
+All agentbox services are subcommands of one Go binary, `agentbox`. Today it prepares installs, manages OS generations, checks audit logs, checks and decides agent requests, runs task containers and the brokers, and signs approvals on your laptop. The [Architecture][arch] page walks through the design part by part.
 
 ## Security model
 
@@ -279,7 +286,7 @@ The design treats prompt injection as the most likely attack. It also plans for 
 | 1. Tasks have no network. | Built and tested. The egress proxy, the keys broker and the git service carry a task's traffic. |
 | 2. No credential exists inside a task. | Built and tested for the LLM API keys and the GitHub token. |
 | 3. Agents never change the running OS. Changes build offline into a new generation, which commits only after a health check. | Generations built and tested. The agent side is designed. |
-| 4. Privileged operations run only with the exact inputs a human signed. | Designed |
+| 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, standing push policies and workspace restores. OS changes: designed. |
 | 5. Taint is sticky. Work that touched untrusted content stays marked until a human clears it. | Partly built. A tainted task taints its workspace, and the next task there starts tainted. Every connection through the egress proxy taints its task, and so do a use of the Go module cache and a model request that uses a vendor web tool. A tainted task's push taints the branches it updates, and a merge carries that taint into `main`. |
 | 6. Nothing persists between tasks except the tainted workspace. | Built and tested. Two more stores outlive a task. Each agent's git repos on the box keep what its tasks push, and taint follows their branches. Each agent's Go module cache is read-only to tasks. It holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
 | 7. The seed and logs hold no plaintext secrets. | Built and tested |
@@ -294,6 +301,8 @@ Known limits of what is built today:
 - Rootful Docker is unsupported. The ports it publishes bypass the host firewall.
 - There are no automatic security updates.
 - All tasks share the host kernel. A kernel exploit escapes the container.
+- Your own Cedar policies can only forbid, and they hold only while `agentboxd` is honest: the root daemon re-checks only its own fixed rules, not your policies.
+- Once Tailscale runs, every device on your Tailscale network can reach every listener on the box, such as SSH, the approval page and ntfy. Limit that in the network's policy file ([Phone][phone]).
 
 Read the one-page [threat model](docs/THREAT-MODEL.md) and the [Security model][sec] page.
 
@@ -305,8 +314,8 @@ agentbox is built in milestones, in this order. Each one ends with tests that mu
 2. **Firewall and audit log: done.** Outbound limits for agentbox services, an audit log you can verify, disk limits and local notifications. Tested in VMs only.
 3. **Checks for agent requests: in progress.** Built and tested in VMs. Each agent request is checked against one list of allowed operations before anything privileged runs. A 24-hour fuzz run is the last step.
 4. **Isolated tasks: done.** Agent accounts, one disposable container per task with no network, and interactive sessions. Tested in VMs only.
-5. **Brokers: in progress.** The egress proxy, the keys broker and the git service are built, and their tests passed in VMs against stand-ins. They connect only to addresses the root daemon checked. LLM API keys stay outside tasks, in the keys broker, and the GitHub token in the git service. The proxy also keeps a read-only Go module cache for each agent. On a test box, the proxy fetched packages from the real npm and PyPI registries. Left: a 24-hour fuzz run of the brokers' parsers, which waits on fixes for two fuzz tests that failed on Linux (issues #544 and #552), and runs with a real LLM API key and a real GitHub token, which wait on the owner. The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) hold the rest. Among them, the Go module cache stores nothing from the real Go module proxy yet (issue #445).
-6. **Signed approvals: planned.** Risky actions will need your SSH signature. A phone passkey will cover low-risk requests.
+5. **Brokers: in progress.** The egress proxy, the keys broker and the git service are built, and their tests passed in VMs against stand-ins. They connect only to addresses the root daemon checked. LLM API keys stay outside tasks, in the keys broker, and the GitHub token in the git service. The proxy also keeps a read-only Go module cache for each agent. On a test box, the proxy fetched packages from the real npm and PyPI registries. Left: a 24-hour fuzz run of the brokers' parsers, which waits on a fix for two fuzz tests that still fail on Linux (issue #673), and runs with a real LLM API key and a real GitHub token, which wait on the owner. The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) hold the rest. Among them, the Go module cache stores nothing from the real Go module proxy yet (issue #445).
+6. **Signed approvals: in progress.** Built, and its tests passed in VMs against stand-ins for Tailscale and the phone. Cedar policies decide each request, a risky one waits for your SSH signature from the laptop, and a phone passkey can approve reversible requests. Each task sees its ask budget, can price a plan first, and can batch a push with its pull request. Left: the 24-hour fuzz run of its parsers, and runs with a real Tailscale network, phones and a hardware security key, which need the owner (issue #661).
 7. **Apps and OS updates by agents: planned.** Agents will request app installs, file changes and package updates. OS changes will build offline into new generations.
 8. **Agent bus and shared memory: planned.** Tasks will hand work to each other. Facts from untrusted sources will stay marked.
 9. **Benchmark and first release: planned.** Benchmark results, an external security review and the first official signed release.
@@ -342,5 +351,7 @@ agentbox stands on the work of many open-source projects. It builds on Ubuntu Se
 [sec]: docs/wiki/Security-Model.md
 [road]: docs/wiki/Roadmap.md
 [git]: docs/wiki/Git-and-GitHub.md
+[appr]: docs/wiki/Approvals.md
+[phone]: docs/wiki/Phone.md
 [contrib]: docs/wiki/Contributing.md
 [report]: docs/wiki/Security-Model.md#reporting-a-vulnerability

@@ -586,7 +586,7 @@ Control:
 
 - There is no command to boot, pin or roll back to an older generation. Fallback is automatic only.
 - There is no command to cancel a pending trial. It runs at the next boot.
-- Approval is the plan's SHA-256, passed by root to `os apply`. Signed approvals are designed, not built.
+- Approval is the plan's SHA-256, passed by root to `os apply`. Signed OS changes are designed (milestone 7). Other operations already take signed approvals ([Approvals](Approvals.md)).
 
 Protection:
 

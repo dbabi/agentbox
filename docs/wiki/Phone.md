@@ -1,9 +1,10 @@
 # Phone
 
-**Status:** Built in part (milestone 6). `agentbox phone setup`, `agentbox phone status` and the checks behind them are built.
-So are rootd's side of passkey registration, the laptop's confirmation, passkey revocation, phone approvals and the approval page.
+**Status:** Built (milestone 6). `agentbox phone setup`, `agentbox phone status` and the checks behind them are built.
+So are passkey registration, the laptop's confirmation, passkey revocation, phone approvals and the approval page.
 They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI, and the approval page in headless Chrome on a Mac with a software passkey.
-No real tailnet, phone or mobile browser has run them yet.
+No real tailnet, phone or mobile browser has run them yet (issue #661).
+No operation a phone may approve runs on a box yet, so every approval still comes from the laptop ([Approvals](Approvals.md)).
 
 The phone reaches the box over [Tailscale](https://tailscale.com), a private network of your own devices.
 The phone path is off until you run `agentbox phone setup`.
@@ -142,8 +143,7 @@ sudo /var/lib/agentbox/current/bin/agentbox phone setup
 
 ## Passkeys
 
-A passkey on your phone will approve low-risk operations once the approval page is built.
-rootd's side of a passkey's life, and of [phone approvals](#phone-approvals), is built now.
+A passkey on your phone approves reversible operations through the approval page, as [Phone approvals](#phone-approvals) describes.
 The commands below run as root on the box, except the confirmation, which runs on your laptop.
 
 1. Open a registration window for an approver, for example the admin:
@@ -199,7 +199,7 @@ The page writes the agent's text only as text, so markup in it can't run or chan
 ## Not built yet
 
 - An operation a phone may approve that a box runs. [Architecture](Architecture.md) describes the four.
-- A run on a real tailnet, with the ntfy app on a real phone.
+- A run on a real tailnet, with the ntfy app and a passkey on a real phone (issue #661).
 - Updates for Tailscale itself. agentbox doesn't install or update its package, so keep it up to date yourself.
 
 [Testing and Gates](Testing-and-Gates.md) lists what the phone gate checks.
