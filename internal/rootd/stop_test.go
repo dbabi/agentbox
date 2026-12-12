@@ -221,6 +221,9 @@ func TestPopulatedReadError(t *testing.T) {
 	if p, err := populated(filepath.Join(t.TempDir(), "gone")); p || err != nil {
 		t.Fatalf("a cgroup that is gone: %v %v", p, err)
 	}
+	saved := stopWait
+	defer func() { stopWait = saved }()
+	stopWait = 200 * time.Millisecond // cgroup.events stays unreadable: no need to wait 10 s for that
 	r := newRig(t)
 	alerts := make(chan string, 1)
 	r.t.alert = func(_, m string) error { alerts <- m; return nil }

@@ -843,42 +843,46 @@ func TestPendingModel(t *testing.T) { modelTest(t, 2000, false) }
 func TestBatchModel(t *testing.T) { modelTest(t, 1000, true) }
 
 // modelTest runs runs seeded walks (AGENTBOX_MODEL_RUNS sets their number), with batches or not, on 8 rigs at once.
+// A rig takes 25 runs, then the next 8 rigs, fresh, take the next 200: a restart's recovery reads every row of its rig's
+// rootd.db, so on 8 rigs that took every run, each run took longer than the one before (#618).
 func modelTest(t *testing.T, runs int, batches bool) {
 	if n, err := strconv.Atoi(os.Getenv("AGENTBOX_MODEL_RUNS")); err == nil {
 		runs = n
 	}
-	const rigs = 8
-	gs := make([]*gitRig, rigs)
-	for i := range gs { // made here: newGitRig sets the package's waits, and restores them when the test ends
-		gs[i] = newGitRig(t)
-		gs[i].budgets(t, "ask.agent_24h = 1000000\nask.agent_ops_24h = 1000000\n") // every run's task is claude's
-	}
-	var wg sync.WaitGroup
-	for i, g := range gs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for seed := uint64(i); seed < uint64(runs) && !t.Failed(); seed += rigs {
-				modelRun(t, g, seed, batches)
+	const rigs, each = 8, 25
+	reached := map[string]int{} // what the walks reached, so a change that stops reaching a state shows in -v
+	for lo := 0; lo < runs && !t.Failed(); lo += rigs * each {
+		hi := min(lo+rigs*each, runs)
+		t.Run(fmt.Sprintf("seeds %d-%d", lo, hi-1), func(t *testing.T) {
+			gs := make([]*gitRig, rigs)
+			for i := range gs { // made here: newGitRig sets the package's waits, and restores them when the subtest ends
+				gs[i] = newGitRig(t)
+				gs[i].budgets(t, "ask.agent_24h = 1000000\nask.agent_ops_24h = 1000000\n") // every run's task is claude's
 			}
-		}()
-	}
-	wg.Wait()
-	// what the walks reached, so a change that stops reaching a state shows in -v
-	reached := map[string]int{}
-	for _, g := range gs {
-		rs, err := g.s.db.Query(`SELECT kind || ' ' || state || ' ' || coalesce(reason, '') || CASE WHEN next IS NULL THEN '' ELSE ' next' END, count(*)
-			FROM pending GROUP BY 1`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for rs.Next() {
-			var k string
-			var n int
-			rs.Scan(&k, &n)
-			reached[k] += n
-		}
-		rs.Close()
+			var wg sync.WaitGroup
+			for i, g := range gs {
+				wg.Go(func() {
+					for seed := uint64(lo + i); seed < uint64(hi) && !t.Failed(); seed += rigs {
+						modelRun(t, g, seed, batches)
+					}
+				})
+			}
+			wg.Wait()
+			for _, g := range gs {
+				rs, err := g.s.db.Query(`SELECT kind || ' ' || state || ' ' || coalesce(reason, '') || CASE WHEN next IS NULL THEN '' ELSE ' next' END,
+					count(*) FROM pending GROUP BY 1`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for rs.Next() {
+					var k string
+					var n int
+					rs.Scan(&k, &n)
+					reached[k] += n
+				}
+				rs.Close()
+			}
+		})
 	}
 	var states []string
 	for _, k := range slices.Sorted(maps.Keys(reached)) {

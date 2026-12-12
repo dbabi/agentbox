@@ -602,6 +602,9 @@ func (t *tasks) stopLock(id string) *sync.Mutex {
 	return m
 }
 
+// stopWait bounds task.stop's wait for the task's cgroup to empty after cgroup.kill (§4.2 Stop step 2); tests shorten it.
+var stopWait = 10 * time.Second
+
 // stop is task.stop{task, reason} (§4.2), each step idempotent and none waiting for auditd: its records wait in rootd.db's
 // audit_outbox until auditd ACKs them.
 func (t *tasks) stop(id, reason string) reply {
@@ -624,7 +627,7 @@ func (t *tasks) stop(id, reason string) reply {
 	}
 	empty := false
 	var perr error
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	for end := time.Now().Add(stopWait); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		var p bool
 		if p, perr = populated(cg); !p {
 			empty = true
@@ -640,7 +643,7 @@ func (t *tasks) stop(id, reason string) reply {
 		if err := attach.BlockTask(t.db, agent, id, t.cfg.Now()); err != nil {
 			log.Printf("task %s: block agent %s: %v", id, agent, err)
 		}
-		msg := fmt.Sprintf("task %s: its cgroup is not empty 10 s after cgroup.kill: agent %s gets no more tasks (agentbox attach status)", id, agent)
+		msg := fmt.Sprintf("task %s: its cgroup is not empty %v after cgroup.kill: agent %s gets no more tasks (agentbox attach status)", id, stopWait, agent)
 		log.Printf("ALERT %s", msg)
 		t.auditLater(map[string]any{"type": "ALERT", "reason": "task_not_empty", "task": id})
 		if t.alert != nil {

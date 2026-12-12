@@ -432,9 +432,9 @@ func TestTaskStartKeepsRequest(t *testing.T) {
 // §4.2 Stop step 2: a cgroup still populated after cgroup.kill blocks the agent in rootd.db and alerts on ntfy. A
 // restarted rootd (a new tasks struct on the same db) still refuses, and rescan lifts it only once the cgroup is empty.
 func TestTaskNotEmptyBlock(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits 10 s for the cgroup")
-	}
+	saved := stopWait
+	defer func() { stopWait = saved }()
+	stopWait = 200 * time.Millisecond // the cgroup never empties: no need to wait 10 s for that
 	r := newRig(t)
 	alerts := make(chan string, 1)
 	r.t.alert = func(_, m string) error { alerts <- m; return nil }
