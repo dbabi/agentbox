@@ -321,8 +321,14 @@ func TestDenyLeaks(t *testing.T) {
 	}
 	for _, c := range genCodes {
 		d := Deny(c, "", Slots{Op: "gh.pr.create", Subject: sub})
-		if bytes.Contains(d.JSON(), []byte("ZQXJ")) {
-			t.Fatalf("%s leaks: %s", c.name, d.JSON())
+		// A denial id is Crockford base32 in capitals, so its random part can spell the canary's ZQXJ, as this id from
+		// a failed run does (#563).
+		unlucky := d
+		unlucky.ID = "dn_01M90H3TYBJX38TFRR85C3ZQXJ"
+		for _, x := range []Denial{d, unlucky} {
+			if bytes.Contains(x.JSON(), []byte("ZQXJ")) {
+				t.Fatalf("%s leaks: %s", c.name, x.JSON())
+			}
 		}
 	}
 	for _, h := range []string{"192.168.1.10", "10.0.0.1", "[::1]", "a.b\u202e.com", "EXAMPLE.COM", "x.example\x00", "xn--.example", "1.2.3.4.5"} {
