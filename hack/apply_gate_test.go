@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -103,5 +104,70 @@ func TestApplyGateChecks(t *testing.T) {
 		if len(checks) != len(calls) {
 			t.Errorf("%q: %d of %d check calls ran:\n%s\n%s", p, len(checks), len(calls), strings.Join(checks, "\n"), out)
 		}
+	}
+}
+
+// TestApplyGatePCTaskFence runs apply-gate.sh's pc_task against fenceStub (#665): the heredoc as the host expands it,
+// under dash as the VM's sh -s runs it. Linux can mark qgroups inconsistent once it drops a deleted subvolume, seconds
+// after the delete, so rootd can fence between pc_task's quota check and its task new, and refuse that task new BUSY
+// with the reason quota_fence. pc_task then waits the fence out and runs task new again, 3 times at most, as the tasks
+// gate does (#230). Any other refusal fails the step at once, and a fence that never drops ends it after 300 polls.
+func TestApplyGatePCTaskFence(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	if _, err := exec.LookPath("python3"); err != nil { // pc_task reads task list with it, as on the VM
+		t.Skip("python3 not installed")
+	}
+	src, err := os.ReadFile("apply-gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := regexp.MustCompile(`(?ms)^pc_task\(\) \{.*?^EOF\n\}$`).Find(src)
+	if def == nil {
+		t.Fatal("pc_task() not found in apply-gate.sh")
+	}
+	const prompt = "date +%s%N >> /workspace/pc.log\n"
+	n, q, l := "task new --agent pc --cli sh --deadline 2m", "quota check", "task list"
+	polls := strings.Split(strings.Repeat(q+"\n", 300), "\n")[:300]
+	top := t.TempDir()
+	for i, c := range []struct {
+		name, q, r, want string
+		calls            []string
+	}{
+		{"a fence up between the quota check and task new: task new runs again once it is down, and the task completes",
+			"false\ntrue\nfalse\n", "fence\nok\n", "0\n", []string{q, n, q, q, n, l}},
+		{"another refusal: no second try", "false\n", "other\n", "1\n", []string{q, n}},
+		{"a fence that comes back each time: 3 more tries, then the step fails", "false\nfalse\nfalse\nfalse\n",
+			"fence\nfence\nfence\nfence\nok\n", "1\n", []string{q, n, q, n, q, n, q, n}},
+		{"a fence that never drops: 300 polls, then the step fails", "false\n", "fence\n", "1\n", append([]string{q, n}, polls...)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := filepath.Join(top, strconv.Itoa(i))
+			if err := os.Mkdir(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for f, s := range map[string]string{"agentbox": fenceStub, "q": c.q, "r": c.r, "calls": "", "stdin": ""} {
+				if err := os.WriteFile(filepath.Join(d, f), []byte(s), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// root runs its stdin as on the VM, under sh -s; there a sleep function makes the polls' sleeps return at once
+			script := "A=" + d + "/agentbox LOG=" + d + "/log\nroot() { { echo 'sleep() { :; }'; cat; } | " + dash + " -s; }\n" +
+				strings.ReplaceAll(string(def), "/tmp/pc-new", d+"/pc-new") + "\npc_task; echo $?\n"
+			out, err := exec.Command(dash, "-c", script).CombinedOutput()
+			if log, _ := os.ReadFile(filepath.Join(d, "log")); err != nil || string(out) != c.want {
+				t.Errorf("pc_task printed %q (%v), want %q; its log:\n%s", out, err, c.want, log)
+			}
+			calls, _ := os.ReadFile(filepath.Join(d, "calls"))
+			if got := strings.Split(strings.TrimSuffix(string(calls), "\n"), "\n"); strings.Join(got, "|") != strings.Join(c.calls, "|") {
+				t.Errorf("%d calls %q, want %d %q", len(got), got, len(c.calls), c.calls)
+			}
+			tries := strings.Count(strings.Join(c.calls, "\n"), n)
+			if in, _ := os.ReadFile(filepath.Join(d, "stdin")); string(in) != strings.Repeat(prompt, tries) {
+				t.Errorf("task new read %q, want the prompt %d times", in, tries)
+			}
+		})
 	}
 }
