@@ -59,6 +59,8 @@ func FuzzAdmission(f *testing.F) {
 			w.Write([]byte("ok"))
 		})
 	})
+	var took atomic.Int64 // the connections the broker has accepted
+	s.Peer = func(net.Conn) (uint32, error) { took.Add(1); return uint32(os.Getuid()), nil }
 	sock := addTask(f, s, dir, id)
 	pad, fill := bytes.Repeat([]byte("a"), 1<<20), bytes.Repeat([]byte("b"), 4*fuzzBody)
 	heads := []int{0, lim.HeadBytes - 1, lim.HeadBytes, lim.HeadBytes + 1, 4 * lim.HeadBytes, 1 << 20}
@@ -103,6 +105,7 @@ func FuzzAdmission(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, sched []byte) {
 		quiet(t, s, id)
+		took0 := took.Load() // quiet's connection and every earlier one
 		over.Store(false)
 		var m0, m1 runtime.MemStats
 		runtime.GC()
@@ -140,6 +143,11 @@ func FuzzAdmission(f *testing.F) {
 			if err != nil {
 				t.Fatalf("op %d, connection %d: %v", i/3, ci, err)
 			}
+		}
+		// read the heap once the broker has accepted the input's connections: what it allocates for one while the GC
+		// runs, or caches in a sync.Pool, counts as live (#673)
+		for t1 := time.Now(); took.Load()-took0 < int64(len(cs)) && time.Since(t1) < time.Second; {
+			time.Sleep(time.Millisecond)
 		}
 		runtime.GC()
 		runtime.ReadMemStats(&m1)
