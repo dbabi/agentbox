@@ -777,26 +777,40 @@ func TestAskStatus(t *testing.T) {
 }
 
 // #26 (C-G7): ask.status's floor counts from the call's receipt, before the lookup that finds its task live. A miss
-// whose lookup waits 150 ms for rootd.db's writer, another request's commit, still leaves at receipt + 200 ms, not 350.
+// that waits 150 ms for rootd.db's writer, another request's commit, still leaves at receipt + 200 ms, not 350. The
+// test times it on the floor's clock (#667): it moves the clock 150 ms while the miss waits for the writer, and the
+// floor's sleep moves it the rest. A late wake-up on a busy runner then adds nothing to the 200 ms.
 func TestAskStatusReceipt(t *testing.T) {
 	g := newGitRig(t)
 	miss := missFloor
 	missFloor = 200 * time.Millisecond
 	t.Cleanup(func() { missFloor = miss })
+	clk := g.clocked()
+	g.s.sleep = func(d time.Duration) { clk.add(d.Milliseconds()) }
 	tx, err := g.s.db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback()
 	if _, err := tx.Exec(`UPDATE task_registry SET asks_budget=asks_budget WHERE task=?`, g.task); err != nil {
 		t.Fatal(err)
 	}
-	go func() { time.Sleep(150 * time.Millisecond); tx.Rollback() }()
 	args := map[string]any{"id": ids.New(ids.Pending)}
-	start := time.Now()
-	rep := g.opIn(g.task, "ask.status", args)
-	took := time.Since(start)
-	if d := denialOf(t, "ask.status", args, rep); d.Code != "NOT_FOUND_OR_NOT_OWNED" || took < 200*time.Millisecond || took > 300*time.Millisecond {
-		t.Errorf("a miss behind a held writer: %s after %v, want 200 ms", d.JSON(), took)
+	waits, start := g.s.db.Stats().WaitCount, clk.now()
+	done := make(chan reply, 1)
+	go func() { done <- g.opIn(g.task, "ask.status", args) }()
+	for g.s.db.Stats().WaitCount == waits { // until the miss waits for the one connection, which tx holds
+		select {
+		case rep := <-done:
+			t.Fatalf("a miss left without waiting for the writer: %v", rep)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	clk.add(150)
+	tx.Rollback()
+	rep := <-done
+	if d, took := denialOf(t, "ask.status", args, rep), clk.now().Sub(start); d.Code != "NOT_FOUND_OR_NOT_OWNED" || took != missFloor {
+		t.Errorf("a miss behind a held writer: %s after %v, want %v", d.JSON(), took, missFloor)
 	}
 }
 
