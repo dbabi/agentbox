@@ -1,4 +1,4 @@
-> **Early alpha. Not for production use.** Today agentbox is an installer, an OS layer, the first host services (a firewall, an audit daemon and a root daemon), agent accounts, sealed task containers, the egress proxy, the LLM keys broker and the git service. Policy and signed approvals hold most of the rest of the security design, and they are not built. No external security review has happened yet.
+> **Early alpha. Not for production use.** Today agentbox is an installer, an OS layer, the first host services (a firewall, an audit daemon and a root daemon), agent accounts, sealed task containers, the egress proxy, the LLM keys broker, the git service, Cedar policies and signed approvals. The agent bus and shared memory are not built. No external security review has happened yet.
 
 This page summarizes the agentbox threat model. It covers what agentbox protects, who it defends against, the trust boundaries, and the risks that remain.
 
@@ -11,7 +11,7 @@ This page uses the two status words from [Home](README.md):
 - **Built:** the code exists and has passed its tests in QEMU VMs.
 - **Designed:** the design in [`docs/design/`](../design/ARCHITECTURE.md) describes it, but there is no code yet.
 
-Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). Milestones 1, 2 and 4 are built. Milestone 3 is built and waits only for its 24-hour fuzz run. Milestone 5 is built and tested against stand-ins. It waits for its 24-hour fuzz run, for runs with a real API key and a real GitHub token, and for fixes in its [open issues](https://github.com/dbabi/agentbox/milestone/5). v1 is the first release, and v2 is the version after it. Facts on this page describe the `main` branch at the time of writing.
+Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). Milestones 1, 2 and 4 are built. Milestone 3 is built and waits only for its 24-hour fuzz run. Milestone 5 is built and tested against stand-ins. It waits for its 24-hour fuzz run, for runs with a real API key and a real GitHub token, and for fixes in its [open issues](https://github.com/dbabi/agentbox/milestone/5). Milestone 6, policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. It waits for its 24-hour fuzz run and for runs with a real tailnet, phones and a hardware security key (issue #661). v1 is the first release, and v2 is the version after it. Facts on this page describe the `main` branch at the time of writing.
 
 Contents:
 
@@ -38,7 +38,8 @@ Built controls cover part of this today:
 - the LUKS key, and the data on the encrypted disk;
 - the LLM API keys, which only the keys broker can read, and which a task never holds;
 - the GitHub token, which only the git service can read, and which a task never holds;
-- GitHub itself, from a task: each write there waits for an admin's approval;
+- GitHub itself, from a task: each write there waits for your SSH signature over its exact inputs, made on your laptop, except a clean task's push to a private repo under a standing push policy;
+- the approvals themselves: the approval key never reaches the box, the box runs only the stored copy of what you signed, once, and it checks that copy again first ([Approvals](Approvals.md));
 - the agentbox release that firstboot installs;
 - the integrity of OS package changes;
 - outbound traffic from agentbox's own service users, which the host firewall holds to the addresses rootd resolved;
@@ -54,11 +55,11 @@ Everything else depends on parts that are designed, not built.
 
 | Attacker | Way in | Defense today | Planned |
 |---|---|---|---|
-| Prompt injection, the most likely attacker | Web pages, package READMEs, issues and pull requests, logs, other agents' messages, shared memory | Tasks are sealed: no network, and nothing but the workspace carries over to the next task, apart from the agent's git repos on the box and its read-only Go module cache. A task reaches the internet only through the egress proxy, to its agent's allowlist, and a model only through the keys broker. The proxy taints each task it connects. A task pushes only to its agent's repos on the box, and every write to GitHub waits for an admin's approval. An agent you run outside a task is not confined. | Policy and signed approvals (milestones 6-8) |
+| Prompt injection, the most likely attacker | Web pages, package READMEs, issues and pull requests, logs, other agents' messages, shared memory | Tasks are sealed: no network, and nothing but the workspace carries over to the next task, apart from the agent's git repos on the box and its read-only Go module cache. A task reaches the internet only through the egress proxy, to its agent's allowlist, and a model only through the keys broker. The proxy taints each task it connects. A task pushes only to its agent's repos on the box. Cedar policies decide each request, and every operation of a tainted task, except reads and safe ones such as `repo.create`, waits for your signature. An agent you run outside a task is not confined. | The agent bus and shared memory, with quarantine and taint (milestone 8) |
 | A compromised agent CLI or dependency | Code that runs inside a task | One disposable rootless container per task, with no network, no capabilities and a seccomp profile. **Built.** All tasks share the host kernel. | microVM tasks (v2) |
 | A thief | The disk alone, or the whole powered-off machine | Disk encryption. **Built.** | A signed PCR 11 policy for `tpm2` mode (v2) |
-| Someone on your LAN or Tailscale network | Open ports, the approval page | SSH accepts keys only. The host firewall drops inbound traffic by default. From the LAN it accepts SSH only from the seed's `--ssh-from` ranges. Besides SSH and replies to the box's own connections, it lets in only DHCP replies, IPv6 neighbor discovery and multicast listener queries, and Tailscale's UDP port 41641. It accepts everything that arrives over Tailscale. Tailscale and the approval page are not installed or built. | The approval page comes in milestone 6. Each approval needs a passkey, and the page handles low-risk operations only. |
-| A bug in agentbox's own code | Today: the seed generator, the installer, firstboot, `agentbox os`, and the parsers in rootd, auditd, agentboxd, the proxy, the keys broker and the git service. Designed: the parsers in the local model server. | Strict input checks in `agentbox seed`. OS changes build offline. agentbox itself listens on no network port. Fuzz tests for the built services' parsers. The 24-hour fuzz run is pending (milestone 3). | The local model server runs with no network and no secrets. |
+| Someone on your LAN or Tailscale network | Open ports, the approval page | SSH accepts keys only. The host firewall drops inbound traffic by default. From the LAN it accepts SSH only from the seed's `--ssh-from` ranges. Besides SSH and replies to the box's own connections, it lets in only DHCP replies, IPv6 neighbor discovery and multicast listener queries, and Tailscale's UDP port 41641. It accepts everything that arrives over Tailscale. agentbox never installs Tailscale. Once you set up the phone path, `tailscale serve` publishes the approval page on port 443 and ntfy on port 8443 to your tailnet. The page holds no key, and a phone approval needs a confirmed passkey and covers reversible requests only. | Limit the tailnet's access to those two ports in its policy file ([Phone](Phone.md)) |
+| A bug in agentbox's own code | Today: the seed generator, the installer, firstboot, `agentbox os`, the parsers in rootd, auditd, agentboxd, approvald, the proxy, the keys broker and the git service, and the laptop CLI's reader of what it signs. Designed: the parsers in the local model server. | Strict input checks in `agentbox seed`. OS changes build offline. agentbox's own listeners bind only Unix sockets and `127.0.0.1`. Fuzz tests for the built services' parsers. The 24-hour fuzz runs are pending (milestones 3, 5 and 6). | The local model server runs with no network and no secrets. |
 
 ## Trust boundaries
 
@@ -75,7 +76,10 @@ A trust boundary is a place where data or control passes between parts that trus
 | OS generation to persistent data | `/home`, `/var/log`, `/srv`, `/var/lib/agentbox` | This data lives outside the generations. A fallback does not roll it back. |
 | Disk to thief | The disk, or the whole machine | LUKS2, unlocked by clevis with the TPM 2.0 chip, or with the TPM plus Tang |
 | LAN to box | SSH, and Tang requests during boot | SSH accepts keys only. The host firewall drops inbound traffic by default. From the LAN it accepts SSH only from the seed's `--ssh-from` ranges. The default is the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) and IPv6 link-local (`fe80::/10`). It leaves out `100.64.0.0/10`, which ISPs also use for carrier-grade NAT. Tailscale's addresses come from that range, but its traffic arrives on `tailscale0`. From any address, the firewall accepts replies to the box's own connections and Tailscale's UDP port 41641. The same goes for DHCP replies (DHCPv6 only from link-local), IPv6 neighbor discovery and multicast listener queries. A port that a service opens stays closed to the LAN. `fwcheck` checks the input chain and the SSH ranges like the rest of the table. |
-| Tailnet to box | Everything that arrives on the `tailscale0` interface | The host firewall accepts all of it, on every port. agentbox does not install Tailscale yet. |
+| Tailnet to box | Everything that arrives on the `tailscale0` interface | The host firewall accepts all of it, on every port. agentbox never installs Tailscale. After `agentbox phone setup`, rootd owns the `tailscale serve` config: port 443 goes to the approval page, port 8443 to ntfy, and rootd refuses phone approvals while the config holds anything else. |
+| Laptop to box, for approvals | The pending operation P, out; your SSH signature over its hash H, in | `agentbox approve` fetches P over SSH, checks its hash and form, and shows it with every agent string escaped. Your key signs on the laptop, under the namespace `agentbox-approve-v1`. The box's sshd refuses agent forwarding. rootd checks the signature against its registered approver keys. |
+| agentboxd to rootd | Each task request, with agentboxd's Cedar outcome | rootd takes the task, agent and taint from its own records, applies its floor, binds the operation to its exact inputs and runs only the stored copy of a signed one. A forged denial shows up in the task's witness check. A compromised agentboxd can still skip your own Cedar forbids. |
+| Phone to approvald | A passkey's answer for one ask | approvald holds no keys and can make three calls to rootd. rootd checks the answer itself: the exact origin `https://<box>`, that you were present and verified, and a signature by a confirmed passkey over the ask's hash. The approval counts once. |
 | agentbox service users to the network | Outbound connections from the broker uids and `_ntfy` | The `inet agentbox` nftables table: each uid reaches only the address and port pairs in its own set. Private and special-purpose ranges are dropped unless that exact uid, address and port is on an allow list. Only rootd fills the sets, from names it resolved. `fwcheck` restores an altered table within 60 s, and agent units can't start while it fails. |
 | Producers to the audit log | Audit records | One socket per producer, checked with `SO_PEERCRED`. auditd takes each record type, and each operation's records, only from the service that sends them. It acknowledges a record only after it is on disk, and the effect waits for that. rootd seals each finished segment immutable. |
 | Console to box | The keyboard and boot media | Console login needs the admin password. GRUB has no password. |
@@ -83,7 +87,7 @@ A trust boundary is a place where data or control passes between parts that trus
 | Task to the internet, through the proxy | HTTPS `CONNECT` requests | The proxy checks each target against the agent's allowlist and holds no secrets. It dials only the addresses rootd checked, and auditd records the task's taint before any byte flows. |
 | Task to the Go module cache, through its in-task filter and the proxy | `.mod` and `.zip` requests | The filter passes only exact module file requests, and checks each version live at `proxy.golang.org` before it asks the cache. The proxy records the task's taint before any byte, and stores only files that match Go's signed checksum database. Tasks can't write the cache, and no two agents share one. |
 | Task to the LLM vendors, through the keys broker | Model requests and replies | A closed schema for each endpoint. The key is added outside the task. auditd records each request before it leaves. A reply that carries the key never reaches the task. A request that carries the task's canary raises an alert. |
-| Task to GitHub, through the git service | Pushes to the agent's repos on the box, and asks for `repo.push`, `gh.*` writes and merges | A root-owned hook keeps a push inside the agent's `agent/<name>/` branches and its daily cap, and refuses one that holds the task's canary. Each write to GitHub waits for an admin's approval, which re-checks the remote and the commit, and runs once. The exception is a clean task's push to a private remote under a standing push policy, which GitHub re-checks at the push. The token stays in the git service. |
+| Task to GitHub, through the git service | Pushes to the agent's repos on the box, and asks for `repo.push`, `gh.*` writes and merges | A root-owned hook keeps a push inside the agent's `agent/<name>/` branches and its daily cap, and refuses one that holds the task's canary. Each write to GitHub waits for an approver's SSH signature, made on the laptop. rootd then re-checks the remote and the commit, and runs the write once. The exception is a clean task's push to a private remote under a standing push policy, which GitHub re-checks at the push. The token stays in the git service. |
 | Task to its own sockets | Requests from task code | rootd creates a socket directory for each task, and revokes it when the task ends. agentboxd checks the caller of each request from the socket. |
 | Interactive session to the admin's terminal | Session output | rootd relays it through a filter that drops clipboard writes, DCS strings, charset switches and the terminal report requests, whose replies would arrive as input. |
 
@@ -98,15 +102,13 @@ agentbox trusts these anchors today:
 
 ### Designed, not built
 
-In the design, `agentboxd` is the gate and policy daemon, and `agentbox-rootd` (rootd) is the root executor. `approvald` serves the phone approval page.
+In the design, the agent bus and shared memory join `agentboxd`, the gate and policy daemon.
 
 | Boundary | Planned control |
 |---|---|
-| agentboxd to rootd | For operations that need a signature, rootd runs only the stored operation a human signed, bound to its exact inputs. |
 | Agent to agent | A typed message bus with provenance and sticky taint. |
 | Model to policy | Models propose, and code decides. No model output grants a permission. |
 | Memory to prompts | Shared memory with quarantine and taint. |
-| Phone to approvald | Phone approvals with a passkey, for low-risk operations only. |
 
 Taint marks work that has touched untrusted content.
 
@@ -200,7 +202,7 @@ The design sets seven rules, and tests must prove each one. Most of them depend 
 | 1 | Tasks have no network. | **Built** and gate-proven for task containers (milestone 4) and for the proxy, the keys broker and the git service (milestone 5). The firewall that confines the brokers is built (milestone 2). |
 | 2 | No credential exists inside a task. | **Built** and gate-proven for the LLM API keys and the GitHub token (milestone 5): a task holds only a fake key, its canary, and the brokers add the real credentials. A task that sends its canary in a model request, a push or a GitHub write raises an alert. Nothing scans a proxy tunnel. |
 | 3 | Agents never change the running OS. OS changes are built offline into a new generation, and committed only after a health check. | The generation mechanism is **built** and gate-proven. Agents and their path to it are designed. |
-| 4 | rootd runs only the stored operation a human signed. | Designed. Today, root approves a plan by passing its SHA-256 to `os apply`. |
+| 4 | rootd runs only the stored operation a human signed. | **Built** and gate-proven for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores (milestone 6). OS changes are still approved by root, who passes the plan's SHA-256 to `os apply` (milestone 7). |
 | 5 | Taint is sticky. Only a human clears it. | The ledger is **built** (milestone 2): a clear from any socket but rootd's admin path is rejected, and the row stays with its epoch moved on. A tainted task taints its workspace, and the next task there starts tainted (milestone 4). The proxy taints each task it connects or serves from the Go module cache, and the keys broker taints a task that uses a vendor web tool (milestone 5). The git service taints the branches a tainted task pushes, and a merge carries their taint into `main` (milestone 5). The rest of what sets taint is designed. |
 | 6 | Nothing persists between tasks except the tainted workspace. | **Built** and gate-proven for task containers (milestone 4). Two more stores outlive a task (milestone 5). Each agent's git repos on the box keep what its tasks push, and taint follows their branches. Each agent's Go module cache is read-only to tasks, holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
 | 7 | The seed and logs contain no plaintext secrets. | **Built** and gate-proven. The seed holds the password hash, so keep it private. |
@@ -254,8 +256,16 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 - A signed but malicious package in an approved plan runs as root at the trial boot. It can read the LUKS key and rewrite `/bootpart` and the EFI system partition. A/B fallback covers crashes, not hostile code. The v2 plan is a measured trial boot.
 - There is no protected-package floor yet. agentbox does not stop a plan from removing a package the box needs, such as `openssh-server`. Read every line of a plan before you approve it. The floor is planned for milestone 7.
-- Approval is one step by root today: pass the plan's SHA-256 to `os apply`. Signed approvals are planned for milestone 6.
+- An OS change is still approved in one step by root: pass the plan's SHA-256 to `os apply`. Signed OS changes are planned for milestone 7.
 - A write to GitHub, and a merge into a local repo's `main`, is approved by an approver key's SSH signature over the operation's hash, made off the box. Being logged in as the admin is not enough. Root on the box can still add an approver key without a signature, and rootd alerts when it does.
+
+**Policy and approvals**
+
+- Your own Cedar policies can only forbid, and they hold only while `agentboxd` is honest. agentboxd evaluates them, and rootd re-checks only its fixed floor.
+- The phone channel rests on your tailnet's WireGuard encryption and on the passkey's answer, which signs one ask's hash and counts once. agentbox pins no certificate: the box's HTTPS certificate is a public one that Tailscale gets for its name.
+- The approval page runs on the box. If it is compromised, it can mislead you about a reversible operation. During the 2-minute window of a passkey registration, it could also swap in its own passkey, which works only if you then confirm it on your laptop.
+- `agentbox approve` pins the SSH options that would forward your agent, ports or X11 to the box. Your ssh config's `ProxyCommand`, `Match exec` and `KnownHostsCommand` lines still run on your laptop.
+- The milestone 6 gates ran with a stand-in for Tailscale, software SSH keys, and a software passkey in headless Chrome on the test Mac. No real tailnet, phone or hardware security key has run them (issue #661).
 
 **Accounts and the seed**
 
@@ -295,8 +305,8 @@ When the agent runtime is built, the design accepts these risks for v1:
 - A connection to an allowlisted host on a CDN can reach other sites on the same CDN (domain fronting). An allowlisted host that accepts uploads can also receive data.
 - Root can tamper with the audit log on the box. The fix is to ship audit records off the box.
 - Root can always remove confinement. After a root-level firewall flush, brokers are unconfined for up to 60 s, until the next check.
-- A compromised agentbox service can weaken specific checks. Two examples: a broker that omits taint, and an approval daemon that swaps in its own passkey during the 120 s registration window, if you then confirm it. Each case has a planned v2 change.
-- A phone approval page can mislead you about a low-risk operation. Model labels can also bias a human reviewer.
+- A compromised agentbox service can weaken specific checks, such as a broker that omits taint. Each case has a planned v2 change.
+- Model labels can bias a human reviewer.
 
 The full list, with upgrade paths, is in [`docs/THREAT-MODEL.md`](../../docs/THREAT-MODEL.md).
 

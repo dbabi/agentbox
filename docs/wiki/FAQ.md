@@ -1,6 +1,6 @@
 Short answers to common questions. For an overview, start at [Home](README.md).
 
-agentbox is early alpha. Answers about policy and signed approvals describe the design. Those parts are not built yet. The egress proxy, the LLM keys broker and the git service are built.
+agentbox is early alpha. Answers about the agent bus and shared memory describe the design. Those parts are not built yet. The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built.
 
 ## The basics
 
@@ -12,6 +12,7 @@ At the time of writing:
 
 - Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (a firewall, an audit daemon and a root daemon), agent accounts and task containers. Milestone 3, the request checks, waits for its 24-hour fuzz run.
 - Milestone 5, the brokers, is built and its VM tests passed against stand-ins. It waits for its 24-hour fuzz run, for runs with a real API key and a real GitHub token, and for fixes in its [open issues](https://github.com/dbabi/agentbox/milestone/5).
+- Milestone 6, policy and signed approvals, is built and its VM tests passed against stand-ins for Tailscale and the phone. It waits for its 24-hour fuzz run, and for runs with a real tailnet, phones and a hardware security key.
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key.
 - It has run only in QEMU virtual machines. No real hardware has run it.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed and Tailscale traffic (everything on `tailscale0`, and UDP port 41641 from any address). By default the SSH ranges are the private LAN ranges and IPv6 link-local. [Security Model](Security-Model.md) lists the other exceptions.
@@ -26,9 +27,9 @@ Tasks run two agent CLIs: Claude Code and Codex. opencode is not supported yet. 
 
 - Each task runs in its own disposable podman container. The container has no network and a temporary home directory. This part is built.
 - No credential exists inside a task. Broker services outside the container hold the LLM API keys and the GitHub token. This part is built.
-- Each write to GitHub is a typed operation that waits for your approval on the box, and the audit log records it. This part is built. In the design, every action that touches the host, secrets, the network, other agents or shared memory is such an operation, and policy checks each one.
+- Each write to GitHub is a typed operation that waits for your SSH signature, made on your laptop, and the audit log records it. Policy checks each operation. This part is built. In the design, every action that touches the host, secrets, the network, other agents or shared memory is such an operation.
 
-Policy and signed approvals come in milestone 6, and the agent bus and shared memory in milestone 8 (see [Roadmap](Roadmap.md)). Milestones 2 to 5 built what they rely on: the firewall, the audit daemon, the root daemon's resolver, the request checks, the task containers and the brokers.
+Policy and signed approvals were built in milestone 6, and the agent bus and shared memory come in milestone 8 (see [Roadmap](Roadmap.md)). Milestones 2 to 5 built what they rely on: the firewall, the audit daemon, the root daemon's resolver, the request checks, the task containers and the brokers. [Approvals](Approvals.md) explains how you approve a request.
 
 ### Can tasks use my Claude or ChatGPT subscription?
 
@@ -46,7 +47,7 @@ agentbox is the operating system of a dedicated machine. Its goal is to let agen
 | Covers | One project's tools | The whole OS: install, disk encryption, OS changes, automatic fallback |
 | Network in the container | Usually full access | None (built) |
 | Credentials in the container | Whatever you mount or forward | None. Brokers outside the container hold them (built) |
-| Effects outside the container | Whatever its network and mounts allow | Only typed operations. The request checks, the audit log and the git service's GitHub writes, each approved by an admin on the box, are built. Policy and the other operations are planned. |
+| Effects outside the container | Whatever its network and mounts allow | Only typed operations. The request checks, the audit log, Cedar policy and the git service's GitHub writes, each signed by you on your laptop, are built. The other operations are planned. |
 | OS package changes | Rebuild the image | Built offline into a new OS generation, kept only if it boots healthy (built) |
 
 Inside its task container, an agent runs without permission prompts. It can write to its workspace and to a temporary home directory. The container is thrown away when the task ends. This part is built. A task reaches a model only through the keys broker, which has not run with a real API key yet.
