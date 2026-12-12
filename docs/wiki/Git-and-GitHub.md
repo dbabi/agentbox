@@ -112,9 +112,9 @@ The operation must hash to its H, be in its one canonical form, and carry exactl
 The box must run the same release's list of operations, or the CLI refuses with `registry_mismatch`.
 Then it shows the operation: the bound facts first, then the agent's own text under `untrusted text`, with every control and invisible character escaped.
 A long operation stops after each screen: Enter shows the next one, and `q` skips the rest of the agent's text, never the facts after it.
-For some operations you type a value the operation holds: the first 8 hex digits of the commit for `repo.merge`, or the host and port for `net.allow_domain`, then the number of workspace credentials that work against that host when it is not 0.
+For some operations you type a value the operation holds: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, then the number of workspace credentials that work against that host when it is not 0; the last 8 characters of the new key's fingerprint for `approver add`; or the remote id for a standing push policy.
 For the others you type `yes`.
-A batch is a push and its pull request, or a push and up to three replies to one pull request, as one ask.
+A batch is a push and its pull request, or, on a private remote, a push and up to three replies to one pull request, as one ask.
 It shows a header that names its remote and says its operations run in order, then one page for each operation.
 You type the number of operations, and for replies the pull request number they all go to.
 The batch's one signature then covers every operation, and each runs only after the one before it.
@@ -258,12 +258,12 @@ It exits 2 when `COMMIT` is neither a full commit id nor a pending id.
 
 ## Approver keys
 
-On your laptop, with the approver's name in place of `NAME` and the new key's public key file in place of `NEWKEY.pub`:
+On your laptop, with the approver's name in place of `NAME` and the new key's public key file in place of `NEWKEY.pub`. The inner single quotes keep the key's line one argument on the box:
 
 ```sh
-ssh box agentbox approver list
-ssh box agentbox approver add --name NAME --pub "$(cat NEWKEY.pub)"      # waits for an approver's signature
-ssh box agentbox approver remove --name NAME
+ssh box /var/lib/agentbox/current/bin/agentbox approver list
+ssh box /var/lib/agentbox/current/bin/agentbox approver add --name NAME --pub "'$(cat NEWKEY.pub)'"   # waits for an approver's signature
+ssh box /var/lib/agentbox/current/bin/agentbox approver remove --name NAME
 ```
 
 `approver add` from the admin makes an operation that an existing approver signs, like any other.

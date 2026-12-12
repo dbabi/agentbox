@@ -14,7 +14,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | Prompt injection (most likely) | Web pages, package READMEs, issues and PRs, logs, other agents' messages, memory |
 | A compromised agent CLI or dependency | Code running inside a task container |
 | Thief | The disk alone, or the whole powered-off machine |
-| Someone on the LAN or tailnet | Exposed ports, the approval page |
+| Someone on the LAN or tailnet | Exposed ports: SSH, and on the tailnet the two `tailscale serve` listeners, the approval page on port 443 and ntfy on port 8443 |
 | A bug in our own services | Parsers in agentboxd, proxy, keys, git, approvald and auditd; llama-server's tokenizer, chat template and grammar in agentbox-llm |
 
 ## Trust boundaries
@@ -52,8 +52,9 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | Misleading phone page for *reversible* ops | |
 | Model labels can bias a reviewer (bounded: P's deterministic rendering always comes first, §5.5) | |
 | An approvald compromised in memory during the 120 s passkey registration window can swap in its own credential; once the human confirms it, it can approve reversible ops until `passkey.revoke` | v2: attested-only mode for hardware keys |
+| The phone channel rests on the tailnet's WireGuard and on the passkey assertion, which signs a challenge made from H and approves that one P once. agentbox pins no certificate: the box's HTTPS certificate is a public one that Tailscale gets for its name | |
 | The `admin` uid is root-equivalent (subiquity adds it to `sudo`), and admin ops need only `SO_PEERCRED` membership: CLI signatures don't protect against a compromised admin account | v2: no `sudo` for admin; admin ops become signed pending P |
-| A compromised agentboxd acts as any untainted agent for unsigned floor ops, and can skip READ-INTENT on bus and memory reads | v2: an `agentbox-gate` service (own uid) serves the per-task gate sockets; rootd issues per-task gate MAC keys and applies bus and memory READ-INTENT itself |
+| A compromised agentboxd acts as any untainted agent for unsigned floor ops, and can skip READ-INTENT on bus and memory reads. Custom Cedar forbids don't hold against it: agentboxd evaluates Cedar, and rootd re-checks only its floor, so a forbid stops nothing the floor allows once agentboxd lies | v2: an `agentbox-gate` service (own uid) serves the per-task gate sockets; rootd issues per-task gate MAC keys and applies bus and memory READ-INTENT itself |
 | A compromised proxy, keys or git can omit taint for content it delivers | v2: a second taint check at the task gate on response classes |
 | A compromised auditd can forge ACKs and mask taint until off-box verification catches it | v2: rootd keeps its own append-only taint record and refuses on regression |
 | A rootd crash in the middle of an admin op, such as `egress remove`, a stop while one runs for more than 60 s, or auditd going down while one runs, can end it after its INTENT is ACKed: no RESULT says whether the effect ran, and the next start doesn't reconcile it | rootd records each admin op in `rootd.db` and reconciles it at the next start |
@@ -65,7 +66,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | In session-home, only the CLIs' instruction files and what the shells, editors, pagers, Python, ssh, git and go read at startup are control paths: another tool's per-user config, or a cache a tool trusts, can carry code from one attach to a later one | Give each session a fresh HOME that holds only the CLIs' own state from session-home |
 | The attach output filter assumes the admin's terminal is in UTF-8 mode. A terminal outside it, such as xterm in a Latin-1 locale, reads bytes of the text the filter passes as control codes, such as a terminal report request | Issue #497 |
 | Root can always remove confinement: after a root-level flush, brokers are unconfined for up to 60 s, until the next `fwcheck` | |
-| The host firewall accepts everything on `tailscale0`: once Tailscale runs, every listener on the box is open to every device on the tailnet | |
+| The host firewall accepts everything on `tailscale0`: once Tailscale runs, every listener on the box is open to every device on the tailnet, the approval page on port 443 and ntfy on port 8443 among them. The box can't read the tailnet's policy file, so it can't check that the file limits the phone to those two ports | Limit them in the tailnet's policy file ([Phone](wiki/Phone.md#before-you-start)) |
 | With no `--ssh-from`, SSH is open on every interface to the private ranges and IPv6 link-local: any device on the LAN can reach it | `--ssh-from` with your LAN only |
 | One duplicate `gh.*` comment or PR, if a human re-approves an indeterminate op whose first POST landed late | |
 | Under a standing push policy, no one signs each push: a task that stays clean, or a compromised agentboxd, can push to that remote's `agent/**` branches any commit of the agent's repo that no tainted push brought in, and GitHub runs that branch's own workflows. agentbox can't read the repo's Actions settings | Set a policy only on a repo whose Actions secrets leave out `agent/**`, or with Actions off; v2: per-branch and expiring policies |
@@ -87,7 +88,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | `ua-timer`, `motd-news`, `apport-autoreport` and `update-notifier-download` stay enabled and contact the network (they change no packages) | |
 | Ubuntu's podman 5.7 lacks the fix for GHSA-pggw-qqjf-6cxw (podman 5.8.10), where a crafted image matches another image's digest with other layers and config. rootd checks every blob of the task image itself before `podman load` and pins it by its config digest. App images are not built yet, so nothing checks them | Ubuntu's podman with the fix; app images through the same check (#173) |
 | Ubuntu's podman links GPGME before 2.3.0, where a crafted OpenPGP key can cause a double free (CVE-2026-129975). agentbox sets no OpenPGP signature check (`signedBy`) and no signature store (lookaside) for podman, and rootd loads only its own checked task image, so podman never parses an OpenPGP key | Ubuntu's GPGME 2.3.0 or later (the podman CVE watch, #110) |
-| Known bugs that are still open, most of them of low severity | The fixes, each an issue in [milestone 5](https://github.com/dbabi/agentbox/milestone/5) |
+| Known bugs that are still open, most of them of low severity | The fixes, each an issue in [milestone 5](https://github.com/dbabi/agentbox/milestone/5) or [milestone 6](https://github.com/dbabi/agentbox/milestone/6) |
 
 ## Test-model limits (what the gates can't show)
 | Limit | Effect |
@@ -99,5 +100,6 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | The arm64 VM has no hardware watchdog | arm64 tests softdog only; the i6300esb path runs on amd64. Watchdog detection on real x86 hardware is unit-tested only (the old-PC gate checks it). |
 | The milestone 4 gates use stand-in brokers | Broker restart, outage and retry checks run against stubs that bind the same per-task sockets. |
 | The milestone 5 gates use stand-in upstreams | The LLM vendors, GitHub, the npm and PyPI registries and the Go module proxy are test servers: on the Mac, reached through a NAT rule of the gate's own, or in the VM behind a test router for the dialing gate. No VM gate used a real API key or GitHub token. The keys and git gates' last checks reach the real vendors and GitHub only with credentials that those refuse. Two runs on a test box fetched from the real npm and PyPI through the proxy. Only the `gofacts` CI job reaches the real `proxy.golang.org`, from a GitHub runner, not from a box. The local model behind the keys broker is a stand-in too. |
+| The milestone 6 gates use stand-ins for Tailscale and the phone | A stand-in `tailscale` CLI and HTTPS front run on the box. The approval page ran in headless Chrome on the Mac, with a software passkey. Approver keys were throwaway software keys. No gate used a real tailnet, a phone's browser or a hardware security key (issue #661). |
 | A skill's frontmatter hook needs a model reply to fire | The tasks gate checks only the setting that turns hooks off. |
 | HVF guests stop while the Mac sleeps | Long gates need AC power and an open lid. `vm.sh` does not count sleep against the install timeout, but the gates' boot and fallback waits do, so a sleep can fail a run. |

@@ -80,7 +80,7 @@ These eight rules shape the whole design.
 1. **Models propose, code decides.**
    No model output grants a permission.
    A model can only add friction, such as an extra approval.
-   *Designed (milestones 6-7).*
+   *Built in part: Cedar policies and rootd's floor decide every request (milestone 6). The local models that may add friction come in milestone 7.*
 2. **Agents never change the running OS.**
    OS changes are installed offline into a copy of the OS, called a generation.
    The box boots the new generation once, and keeps it only if a health check passes.
@@ -94,11 +94,11 @@ These eight rules shape the whole design.
    `agentbox-rootd` stores every pending operation, bound to its exact inputs, such as commit IDs and package hashes.
    When an operation needs approval, rootd runs only the stored copy that a human signed.
    It checks the state again before it runs.
-   *Designed (milestone 6).*
+   *Built (milestone 6) for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores. Package changes are designed (milestone 7).*
 5. **No credentialed writes outside the registry.**
    Tasks hold no credentials.
    Every write that needs one, such as a git push or a pull request, is a registry operation that a broker carries out.
-   *Built for GitHub (milestone 5): `repo.push`, `gh.pr.create` and the `gh.*` comments are registry operations that the git service runs once an admin approves them on the box. Signed approvals are designed (milestone 6).*
+   *Built for GitHub (milestones 5 and 6): `repo.push`, `gh.pr.create` and the `gh.*` comments are registry operations that the git service runs once an approver signs them on the laptop.*
 6. **Tasks are disposable.**
    Each task gets its own container, home directory and sockets.
    Nothing the task writes outside its workspace survives the task.
@@ -227,12 +227,13 @@ More: [Release Pipeline](Release-Pipeline.md).
 | `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table before the network comes up. Every other agentbox unit `Requires=` it. It needs nothing from reconcile, so a failed reconcile keeps the agents down but not the firewall. |
 | `agentbox-health.service`, `agentbox-health.timer` | the release | Every 50 s: `agentbox fwcheck --repair`, then `agentbox os health`. |
 | `agentbox-auditd.service` and its sockets | the release | The audit daemon. Socket-activated: one socket per producer (agentboxd, rootd, proxy, keys, git). |
-| `agentbox-rootd.service` and its sockets | the release | The root daemon: agent accounts, task start and stop, attach sessions, the resolver sockets for the three brokers, the admin socket, and the seal socket auditd calls. It starts after auditd and stops before it. At a stop it finishes the requests in flight, for up to 60 s, so their audit records still reach auditd. |
+| `agentbox-rootd.service` and its sockets | the release | The root daemon: agent accounts, task start and stop, attach sessions, pending operations and approvals, the resolver sockets for the three brokers, the admin socket, the approve socket approvald calls, and the seal socket auditd calls. It starts after auditd and stops before it. At a stop it finishes the requests in flight, for up to 60 s, so their audit records still reach auditd. |
 | `agentboxd.service` and its socket | the release | The task gate: one socket per task, with no network. |
 | `agentbox-proxy.service` and its socket | the release | The egress proxy, as `agentbox-proxy`: one socket per task. Its socket starts it at the first task. |
 | `agentbox-keys.service` and its socket | the release | The LLM keys broker, as `agentbox-keys`: one socket per task. It starts at boot, and `agentbox secret set` restarts it. |
-| `agentbox-git.service` and its socket | the release | The git service, as `agentbox-git`: the agents' local repos, one socket per task, and the GitHub writes an admin approved. Its socket starts it at the first task or `remote set`, and `agentbox secret set --name github-token` restarts it. |
+| `agentbox-git.service` and its socket | the release | The git service, as `agentbox-git`: the agents' local repos, one socket per task, and the GitHub writes an approver signed. Its socket starts it at the first task or `remote set`, and `agentbox secret set --name github-token` restarts it. |
 | `ntfy.service` | the Ubuntu `ntfy` package | Notifications, as `_ntfy`, on a Unix socket only. `install.sh` installs the package; reconcile configures and enables it. It starts after rootd, once rootd has filled the firewall sets that ntfy's `fwcheck` compares. A `systemctl restart` of rootd, or a firewall repair, restarts it too. It has no systemd start limit, so many rootd restarts in a row can't leave it failed. It runs in a file-system sandbox. It can write only its own state, which has a 256 MiB limit, and its socket directory. Its `/tmp` and `/var/tmp` are private, in memory. `fwcheck` fails if the unit loses the sandbox. Alerts go to a topic with 26 random characters, which reconcile makes once per box. For phone push, `ntfy.sh` publishes a hash of the topic, so a guessable topic would let anyone see when alerts arrive. |
+| `agentbox-approvald.socket`, `agentbox-approvald.service` | the release | The phone's approval page, as `agentbox-approve`, with no network: PID 1 listens on `127.0.0.1:43100` once the firewall is up, and the firewall lets only root connect. The first connection starts approvald, which relays three calls to rootd. [Phone](Phone.md) |
 | `agentbox-ntfy-front.socket`, `agentbox-ntfy-front.service` | the release | The ntfy front, for the phone: PID 1 listens on `127.0.0.1:43200` once the firewall is up, and the firewall lets only root connect. Each connection starts a relay to ntfy's Unix socket, as a throwaway user with no network of its own. `tailscale serve` sends the box's port 8443 there after `agentbox phone setup`. [Phone](Phone.md) |
 | `agentbox-agent-stub.service` | the release | A stand-in for an agent unit, for the gates. Not enabled. |
 
@@ -248,7 +249,7 @@ They are not on the disk, where they would sit outside every quota.
 
 ## The services
 
-**Status:** Mostly designed. `agentbox-auditd` and the packaged ntfy are built, and so are parts of `agentbox-rootd` and `agentboxd` (milestones 2-4). The table says which parts. So are `agentbox-proxy`, `agentbox-keys` and `agentbox-git` (milestone 5). Approvald, the local-model units and tailscaled don't exist yet. [Units on the box today](#units-on-the-box-today) lists what runs today.
+**Status:** Mostly built. `agentbox-auditd` and the packaged ntfy are built (milestone 2), `agentbox-proxy`, `agentbox-keys` and `agentbox-git` (milestone 5), and `agentbox-approvald` (milestone 6). So are most of `agentbox-rootd` and `agentboxd` (milestones 2-6). The table says which parts. The local-model units don't exist yet, and you install tailscaled yourself. [Units on the box today](#units-on-the-box-today) lists what runs today.
 
 In the design, rootd, agentboxd, auditd, approvald and the three brokers are all subcommands of the one `agentbox` binary.
 The local-model units run llama-server, and ntfy and tailscaled come from their own packages.
@@ -256,12 +257,12 @@ Each service runs as its own Linux user, with only the access it needs.
 
 | Service | Runs as | Job | Status |
 |---|---|---|---|
-| `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5). Its generation code is built. The floor, policy and OS operations for agents are designed (milestones 6-7). |
-| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Policy, the agent bus, memory and decide are designed (milestones 6-8). |
+| `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Its generation code is built. OS operations for agents are designed (milestone 7). |
+| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). The agent bus, memory and decide are designed (milestones 7 and 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels task traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it comes in milestone 7. |
-| `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Approvals are made on the box until milestone 6. [Git and GitHub](Git-and-GitHub.md) |
+| `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Each write waits for an approver's signature from the laptop (milestone 6). [Git and GitHub](Git-and-GitHub.md) |
 | `agentbox-approvald` | `agentbox-approve` | Serves the phone approval page. Holds no keys. Has no network: it gets its one listener, `127.0.0.1:43100`, from systemd. | Built (milestone 6): the page and its relay of three calls to rootd, tested in headless Chrome, not yet on a phone. [Phone](Phone.md) |
 | `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Designed (milestone 7) |
 | ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: you install it; rootd writes and checks its serve config (milestone 6). [Phone](Phone.md) |
@@ -516,7 +517,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). So are pending operations for the git service's writes (milestone 5): rootd stores each one bound to its inputs, and an admin approves it on the box. Policy, signed approvals and the other pending operations are designed (milestones 6 and 7). See [Today's stand-in](#todays-stand-in).
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). OS operations, apps and decide are designed (milestone 7), and the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -545,8 +546,8 @@ Each service runs as its own Linux user, with only the access it needs.
 1. A task calls an operation on its gate socket.
    agentboxd checks the arguments against the operation's schema.
    It takes the task and agent from the socket, never from the request.
-   This step is built (milestone 3), and so is auditd's part in step 6. Step 2 is designed.
-   For the git service's writes, steps 3 to 5 are built too (milestone 5), with an admin's approval on the box in place of a signature.
+   Every step is built: steps 1 and 6 in milestone 3, the rest in milestone 6.
+   rootd binds only the operations that have an executor today: the git service's GitHub reads and writes, `repo.create`, `net.allow_domain`, `ask.batch` and the human-started admin operations. Any other operation in the table above that an agent asks for gets `FLOOR_NEVER{never_available}`.
 2. agentboxd evaluates policy for every agent in the task's delegation chain.
    The answer is Run, Ask or Deny.
 3. rootd binds the operation to its exact inputs: commit IDs, content hashes, or package lists with `.deb` hashes.
@@ -568,10 +569,11 @@ Each service runs as its own Linux user, with only the access it needs.
   The strictest answer across the delegation chain wins: Deny, then Ask, then Run.
 - A Cedar evaluation error counts as Deny.
 - The default policies are built into the `agentbox` binary. The box's own policies go in `/var/lib/agentbox/control/policy/custom.cedar`, and they may only forbid.
-  Built today (milestone 6): rootd and agentboxd load and strictly check both sets at start, against the schema the registry generates.
+  rootd and agentboxd load and strictly check both sets at start, against the schema the registry generates.
   A bad file stops both daemons, and `agentbox policy check --file` lists its problems with no daemon running.
-  `agentbox policy set --file F` replaces the file, and both daemons switch to the new set. Each logs its digest, which approvals will bind.
-  The evaluator that decides one request is built. No daemon calls it yet, so requests are not yet decided by Cedar.
+  `agentbox policy set --file F` replaces the file, and both daemons switch to the new set. Every pending operation binds the set's digest.
+  agentboxd evaluates every request with Cedar, for each agent in the task's chain, and sends its outcome to rootd with the request.
+  rootd applies the floor on top. When the taint an approval was decided on moves, rootd decides the operation again with its own Cedar pass.
 - If the task is tainted, every operation except reads, Safe ops and coordination ops needs a human signature.
 
 ### Approvals
@@ -591,7 +593,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - The first approver is the admin SSH key from the seed.
   You can add a hardware key, then remove the first one.
 
-**On your phone (four reversible operations only).**
+**On your phone (four reversible operations only).** None of the four runs on a box yet, so today every approval comes from the laptop.
 
 - Phone approvals cover only four operations whose data changes can be reverted.
   A revert does not undo what happened before it, such as an app serving a file that a phone approval wrote.
@@ -608,7 +610,8 @@ Each service runs as its own Linux user, with only the access it needs.
 
 - An ask expires 15 minutes after it is created.
 - An approval is single use, and it must start running within 15 minutes.
-- rootd allows at most 3 open asks per task, and 20 per agent in any 24 hours.
+- rootd allows at most 3 open asks per task, and 20 per agent in any 24 hours. Each task has an ask budget, 3 by default.
+- `ask.quote` prices a plan first, and `ask.batch` lets one signature cover a push and its pull request ([Approvals](Approvals.md#asks-budgets-quotes-and-batches)).
 - The benchmark target is at most 1 ask per delivered change (a push and its pull request batched into one signature), plus 1 per new egress host.
   Nothing has measured this yet: the benchmark comes in milestone 9.
 
@@ -626,16 +629,10 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### Today's stand-in
 
-Today two kinds of change wait for a human, and neither approval has a signature.
-
-- OS changes. `agentbox os plan` prints the plan's SHA-256.
-  `agentbox os apply --approve <plan-sha256>` builds exactly that plan.
-  It refuses with `stale_base` if the packages changed since the plan.
-  Root access is the approval.
-- The git service's writes: `repo.push`, `gh.pr.create`, `gh.pr.comment`, `gh.issue.comment` and `repo.merge`.
-  rootd stores each one as a pending operation, bound to its inputs, and the task gets `NEEDS_SIGNATURE`.
-  An approver key's SSH signature over its H approves it, and rootd runs the stored copy once.
-  [Git and GitHub](Git-and-GitHub.md) has the details.
+OS changes still have no signature. `agentbox os plan` prints the plan's SHA-256.
+`agentbox os apply --approve <plan-sha256>` builds exactly that plan.
+It refuses with `stale_base` if the packages changed since the plan.
+Root access is the approval, until OS operations get their binders and signatures (milestone 7).
 
 ## Network and secrets
 
