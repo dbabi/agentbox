@@ -19,15 +19,16 @@ func quietLog(f *testing.F) {
 // FuzzCall is a task's request line on its gate socket and rootd's reply line (issue #10). The reply is one JSON-RPC
 // object; a refusal carries an agentbox-denial/v1 that passes the in-task check for that request; only an
 // agent-callable, rootd-run op reaches rootd, with the socket's provenance and Cedar's object under the set in force
-// (#348): a Deny only for a Safe, live or os op, with its denial by cedar, and args that fail the registry schema only
-// for those ops, with outcome run. Only an ask.quote carries itemsCedar, one outcome for each item it prices (#356),
-// and only an ask.batch membersCedar, one for each member (#357).
+// (#348): a Deny only for a Safe, live or os op, with its denial by cedar, and args that fail the registry schema or a
+// line past its cap only for those ops, with outcome run (#615), each with the line's length. Only an ask.quote carries
+// itemsCedar, one outcome for each item it prices (#356), and only an ask.batch membersCedar, one for each member (#357).
 func FuzzCall(f *testing.F) {
 	quietLog(f)
 	var fwd map[string]any
 	var reply []byte
 	s, tk := newServer(f, func(req map[string]any) ([]byte, error) { fwd = req; return reply, nil })
 	d := ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "file.write", By: "floor"}).JSON()
+	limit := int64(MaxRequest)
 	for _, c := range [][2]string{
 		{`{"jsonrpc":"2.0","id":"a","method":"file.write","params":{"path":"/srv/a/x","content":"c"}}`, `{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS","result":{"n":1}}`},
 		{`{"jsonrpc":"2.0","id":1,"method":"file.write","params":{"path":"p","content":"c"}}`, `{"ok":false,"denial":` + string(d) + `}`},
@@ -55,6 +56,9 @@ func FuzzCall(f *testing.F) {
 		{`{"jsonrpc":"2.0","id":12,"method":"ask.batch","params":{"shape":"push+reply","ops":[{"name":"repo.push","args":{"remote":"theirs","ref":"refs/heads/agent/claude/x","oid":"` +
 			strings.Repeat("a", 40) + `"}},{"name":"gh.pr.comment","args":{"remote":"theirs","number":7,"body":"\u001b[2J"}}]}}`,
 			`{"ok":false,"denial":` + string(ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "ask.batch", By: "floor", Subject: ops.Subject{Pointer: "/ops/0"}}).JSON()) + `}`},
+		// #615: a Safe op's line a byte past its cap, and the floor's refusal
+		{`{"jsonrpc":"2.0","id":13,"method":"repo.create","params":{"name":"lib"}` + strings.Repeat(" ", MaxRequest-71) + `}`,
+			`{"ok":false,"denial":` + string(ops.Deny(ops.CapReached, "body_bytes", ops.Slots{Op: "repo.create", By: "floor", Limit: &limit}).JSON()) + `}`},
 	} {
 		f.Add([]byte(c[0]), []byte(c[1]))
 	}
@@ -129,6 +133,9 @@ func FuzzCall(f *testing.F) {
 		}
 		if aerr != nil && (!floorClass || c["outcome"] != "run" || c["cause"] != "") {
 			t.Fatalf("%s forwarded args that fail the schema with %v: %v", line, c, aerr)
+		}
+		if over := len(line) > RequestCap(o.Name); fwd["lineLen"] != len(line) || over && (!floorClass || len(line) > MaxAskRequest || c["outcome"] != "run" || c["cause"] != "") {
+			t.Fatalf("%s forwarded lineLen %v with %v", line, fwd["lineLen"], c)
 		}
 	})
 }

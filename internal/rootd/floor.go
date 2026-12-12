@@ -85,8 +85,9 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string, items []c
 	if !ok || !o.AgentCallable() || !o.Rootd {
 		return deny(floor(ops.FloorNever, "never_available", ""), "floor.unknown_op")
 	}
-	if n := int64(gate.RequestCap(o.Name)); int64(len(r.Args)) > n {
-		// the gate's own cap, checked again: 512 KiB of args for an ask.batch or ask.quote, 64 KiB for any other (#357)
+	if n := int64(gate.RequestCap(o.Name)); int64(max(len(r.Args), r.LineLen)) > n {
+		// the gate's own cap, checked again: 512 KiB of args for an ask.batch or ask.quote, 64 KiB for any other (#357),
+		// and of the line agentboxd read, which it sends on past the cap for a Safe, live or os op (#615)
 		return deny(ops.Deny(ops.CapReached, "body_bytes", ops.Slots{Op: o.Name, By: "floor", Limit: &n}), "floor.body_bytes")
 	}
 	args, aerr := o.ValidateArgs(r.Args)

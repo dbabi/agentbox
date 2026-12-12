@@ -663,6 +663,9 @@ type request struct {
 	Cedar        json.RawMessage `json:"cedar,omitempty"`
 	ItemsCedar   json.RawMessage `json:"itemsCedar,omitempty"`
 	MembersCedar json.RawMessage `json:"membersCedar,omitempty"`
+	// task.op (#615): the length of the task's request line as agentboxd read it, which the floor holds to the gate's
+	// cap with the args. It can only refuse: a request that leaves it out is held to its args' length alone
+	LineLen int `json:"lineLen,omitempty"`
 	// task.start, task.stop and task.new (§4.2); agent.attach takes cli too
 	Origin string `json:"origin,omitempty"`
 	Reason string `json:"reason,omitempty"`

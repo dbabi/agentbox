@@ -76,7 +76,9 @@ func FuzzRequest(f *testing.F) {
 		op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig + `","taintEpochs":{"task:T1":0},"x":1}`), `{"op":"budget.left","task":"T1"}`,
 		quote(`,"itemsCedar":[` + run + `,{"outcome":"deny","cause":"","denial":` + cedarDeny + `}]`), quote(""), quote(`,"itemsCedar":[` + run + `]`),
 		quote(`,"itemsCedar":[` + run + `,{"outcome":"ask","cause":"review","denial":null}]`),
-		strings.Replace(op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"`+dig+`","taintEpochs":{"task:T1":0}}`), `"cedar"`, `"itemsCedar":[`+run+`],"cedar"`, 1)}
+		strings.Replace(op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"`+dig+`","taintEpochs":{"task:T1":0}}`), `"cedar"`, `"itemsCedar":[`+run+`],"cedar"`, 1),
+		// #615: the length of the line agentboxd read, past the op's cap
+		strings.Replace(op(`{"outcome":"run","cause":"","denial":null,"policyDigest":"`+dig+`","taintEpochs":{"task:T1":0}}`), `"cedar"`, `"lineLen":65537,"cedar"`, 1)}
 	// #359: net.allow_domain's binder takes a vendor host in any case with a trailing dot, a deputy host on any port and
 	// a host:port that doesn't parse
 	for _, args := range []string{`{"host":"API.Anthropic.com.","port":443,"reason":"r"}`, `{"host":"Proxy.Golang.org","port":8443,"reason":"r"}`,

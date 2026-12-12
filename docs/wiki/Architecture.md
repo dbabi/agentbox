@@ -387,6 +387,7 @@ Each service runs as its own Linux user, with only the access it needs.
   At the stop, rootd checks each line against the denials it gave the task and the task's own asks.
   A floor denial that rootd never gave is `forged`.
   A denial of a Safe, live or OS operation that never reached rootd is `unseen` ([Operation classes](#operation-classes)).
+  A request over 512 KiB, the most the gate reads, never reaches rootd either, so its refusal is `unseen` too (issue #676).
   A task that writes more than 64 KiB of lines is `flooded`.
 - Any of these writes a `GATE_MISMATCH` audit record.
   If the task was not tainted, rootd also sends one ntfy alert: `agentbox: gate mismatch, task <id>`.
