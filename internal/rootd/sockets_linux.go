@@ -132,8 +132,9 @@ func (s *server) accept(name string, ln *net.UnixListener) {
 }
 
 // maxLine is a line's bytes on rootd's sockets but rootd.sock, and maxGateLine on rootd.sock: a gate request
-// (gate.RequestCap, 512 KiB for an ask.batch or ask.quote, #357) plus the provenance and Cedar outcomes agentboxd adds.
-// floorOp checks each op's args against its gate cap again.
+// (gate.RequestCap, 512 KiB for an ask.batch or ask.quote, #357; a Safe, live or os request past its cap, up to the
+// same 512 KiB, #615) plus the provenance and Cedar outcomes agentboxd adds. floorOp checks each op's args, and the
+// line's length agentboxd sends, against its gate cap again.
 const (
 	maxLine     = 128 << 10
 	maxGateLine = 640 << 10

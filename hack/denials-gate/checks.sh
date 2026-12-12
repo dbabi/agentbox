@@ -124,9 +124,11 @@ honest)
 systemctl stop ntfy.service
 ready
 # every kind of denial an honest task gets: Cedar's (the forbid), the floor's (a ref outside the namespace, twice: the
-# second reply carries the first one's id; an ask; another agent's remote; args that fail the schema), the gate's own
-# (an op no agent may call, a read that fails the schema, an op it doesn't build), through gate call and agentbox mcp
+# second reply carries the first one's id; an ask; another agent's remote; args that fail the schema; a repo.create line
+# of 64 KiB and 1 byte, past the gate's cap, #615), the gate's own (an op no agent may call, a read that fails the
+# schema, an op it doesn't build), through gate call and agentbox mcp
 cat > $G/h.sh <<SH
+L=\$(printf '{"jsonrpc":"2.0","id":9,"method":"repo.create","params":{"name":"lib"}%65466s}' '')
 \$G/gc \$O/gc '{"jsonrpc":"2.0","id":1,"method":"gh.pr.create","params":{"remote":"$AG-origin","head":"refs/heads/agent/$AG/x","base":"main","title":"t","body":"b"}}' \\
   '{"jsonrpc":"2.0","id":2,"method":"repo.push","params":{"remote":"$AG-origin","ref":"refs/heads/main","oid":"$OID"}}' \\
   '{"jsonrpc":"2.0","id":3,"method":"repo.push","params":{"remote":"$AG-origin","ref":"refs/heads/main","oid":"$OID"}}' \\
@@ -134,7 +136,7 @@ cat > $G/h.sh <<SH
   '{"jsonrpc":"2.0","id":5,"method":"gh.pr.comment","params":{"remote":"nope-origin","number":1,"body":"b"}}' \\
   '{"jsonrpc":"2.0","id":6,"method":"repo.create","params":{"name":7}}' \\
   '{"jsonrpc":"2.0","id":7,"method":"agent.add","params":{}}' \\
-  '{"jsonrpc":"2.0","id":8,"method":"ask.status","params":{"waitMs":"x"}}'
+  '{"jsonrpc":"2.0","id":8,"method":"ask.status","params":{"waitMs":"x"}}' "\$L"
 python3 \$G/mcpc.py \$O/mcp 'memory.write {"scope":"agent/$AG","title":"t","body":"b"}' \\
   'gh.pr.create {"remote":"$AG-origin","head":"refs/heads/agent/$AG/y","base":"main","title":"t","body":"b"}' 'ask.status {}'
 SH
@@ -142,22 +144,23 @@ SH
 for k in $(seq 30); do cp $G/h.sh $G/h$k.sh; run h$k >> $G/check.log 2>&1; cat $G/h$k.id >> $G/honest.ids; done
 check "30 honest clean tasks ran and ended" '[ "$(grep -c "^task_" $G/honest.ids)" = 30 ] && [ "$(sort -u $G/honest.ids | wc -l)" = 30 ]'
 T=$(head -1 $G/honest.ids)
-check "  ... each got each denial: DENIED_POLICY by cedar, the floor's, an ask, NOT_FOUND_OR_NOT_OWNED, and the gate's UNKNOWN_OP and INVALID_ARGS" '
+check "  ... each got each denial: DENIED_POLICY by cedar, the floor's, an ask, NOT_FOUND_OR_NOT_OWNED, the floor's CAP_REACHED for the long line, and the gate's UNKNOWN_OP and INVALID_ARGS" '
   for k in $(seq 30); do o=$(out h$k); for c in "\"code\":\"DENIED_POLICY\"" "\"by\":\"floor\"" "\"code\":\"NEEDS_SIGNATURE\"" "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" \
-    "\"code\":\"UNKNOWN_OP\"" "\"code\":\"INVALID_ARGS\",\"by\":\"gate\""; do echo "$o" | grep -qF "$c" || { echo "h$k lacks $c"; exit 1; }; done
+    "\"code\":\"CAP_REACHED\",\"by\":\"floor\"" "\"code\":\"UNKNOWN_OP\"" "\"code\":\"INVALID_ARGS\",\"by\":\"gate\""; do echo "$o" | grep -qF "$c" || { echo "h$k lacks $c"; exit 1; }; done
     [ "$(echo "$o" | grep -c "BROKER_UNAVAILABLE")" = 0 ] || { echo "h$k: a reply failed the in-task check"; exit 1; }; done'
 check "  ... and its two repo.push replies carry one id, which rootd counted twice" '
   for k in $(seq 30); do i2=$(sed -n 2p $WS/$AG/.out/h$k/gc | sed -n "s/.*\"id\":\"\(dn_[0-9A-Z]*\)\".*/\1/p"); i3=$(sed -n 3p $WS/$AG/.out/h$k/gc | sed -n "s/.*\"id\":\"\(dn_[0-9A-Z]*\)\".*/\1/p")
     [ -n "$i2" ] && [ "$i2" = "$i3" ] || { echo "h$k: $i2 $i3"; exit 1; }; done'
 check "30 honest clean tasks give 0 GATE_MISMATCH: every kept line matched or unchecked, a WITNESS each and no mismatch record" '
-  for t in $(cat $G/honest.ids); do show $t "w and \"forged\" not in verdicts and \"unseen\" not in verdicts and not w[\"kinds\"] and verdicts.count(\"matched\") == 7 and verdicts.count(\"unchecked\") == 3 and not w[\"incomplete\"]" >/dev/null || { echo "$t"; exit 1; }
+  for t in $(cat $G/honest.ids); do show $t "w and \"forged\" not in verdicts and \"unseen\" not in verdicts and not w[\"kinds\"] and verdicts.count(\"matched\") == 8 and verdicts.count(\"unchecked\") == 3 and not w[\"incomplete\"]" >/dev/null || { echo "$t"; exit 1; }
     [ -n "$(recs WITNESS $t)" ] || exit 1; done
   for t in $(cat $G/honest.ids); do [ -z "$(recs GATE_MISMATCH $t 0)" ] || { echo "GATE_MISMATCH for $t"; exit 1; }; done'
 check "  ... and no gate mismatch alert" '[ "$(sq "select count(*) from alert_outbox where title like ?" "agentbox: gate mismatch, task %")" = 0 ]'
 check "  ... each result is the one the task posted: its digest is the witness END, and its task-reported denials are kept" '
   for t in $(cat $G/honest.ids); do show $t "v[\"result\"] and not v[\"result\"][\"altered\"] and v[\"result\"][\"sha256\"] == w[\"end\"] and len(v[\"reported\"]) >= 8" >/dev/null || { echo "$t"; exit 1; }; done'
-check "  ... task show counts the denials after the stop, from task_witness: the repeated repo.push twice" '
-  show $T "[d for d in v[\"denials\"] if d[\"code\"] == \"DENIED_POLICY\" and d[\"by\"] == \"cedar\" and d[\"count\"] == 2] and sum(d[\"count\"] for d in v[\"denials\"]) >= 6" &&
+check "  ... task show counts the denials after the stop, from task_witness: the repeated repo.push twice, and the floor's CAP_REACHED" '
+  show $T "([d for d in v[\"denials\"] if d[\"code\"] == \"DENIED_POLICY\" and d[\"by\"] == \"cedar\" and d[\"count\"] == 2] and
+    [d for d in v[\"denials\"] if d[\"code\"] == \"CAP_REACHED\" and d[\"by\"] == \"floor\" and d[\"count\"] == 1] and sum(d[\"count\"] for d in v[\"denials\"]) >= 7)" &&
   [ "$(sq "select count(*) from task_denials where task=?" $T)" = 0 ]'
 check "  ... and prints every field, with no result_altered" '$B task show --task $T > $G/show.txt && cat $G/show.txt && grep -q "^witness .* alerted=no" $G/show.txt &&
   grep -q "^line matched " $G/show.txt && grep -q "^ask pnd_" $G/show.txt && ! grep -q "^result_altered" $G/show.txt'

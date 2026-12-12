@@ -38,7 +38,8 @@ import (
 )
 
 // MaxRequest is the longest request line a task may send for any method but ask.batch and ask.quote, whose lines may
-// be MaxAskRequest: a full batch, its text escaped (#357). rootd.sock checks each op's args against the same caps.
+// be MaxAskRequest: a full batch, its text escaped (#357). rootd.sock checks each op's args, and the length of the line
+// the gate read, against the same caps.
 const (
 	MaxRequest    = 64 << 10
 	MaxAskRequest = 512 << 10
@@ -415,7 +416,8 @@ func denied(id json.RawMessage, d ops.Denial) []byte {
 // field it doesn't declare. Past the registry and schema checks Cedar decides it (§5.2), but for taskrun's own calls,
 // an op no agent may call and one agentboxd doesn't run yet. A Read or Coordination Deny is the gate's answer, at its
 // reply floor; a Safe, live or os request goes to rootd with Cedar's outcome whatever it is, and one that fails the
-// schema with outcome run, so rootd sees each of their denials (the witness check, §5.6).
+// schema or whose line is past its cap with outcome run, so rootd sees each of their denials (the witness check, §5.6,
+// #615). Each carries the length of its line, which the floor holds to the same cap.
 func (s *Server) call(t *task, line []byte) []byte {
 	b := s.answer(t, line)
 	if observeCall != nil {
@@ -448,8 +450,13 @@ func (s *Server) answer(t *task, line []byte) []byte {
 		log.Printf("DENY by=gate task=%s op=%s code=%s rule=%s id=%s", t.id, d.Op, d.Code, rule, d.ID)
 		return denied(r.ID, d)
 	}
-	if n := int64(RequestCap(r.Method)); int64(len(line)) > n {
-		// lines() takes MaxAskRequest; every method but ask.batch and ask.quote keeps MaxRequest, taskrun's calls too (#357)
+	o, known := ops.Lookup(r.Method)
+	floorClass := o.Class == ops.Safe || o.Class == ops.Live || o.Class == ops.OS
+	over := len(line) > RequestCap(r.Method)
+	if over && !(known && o.AgentCallable() && o.Rootd && floorClass && len(line) <= MaxAskRequest) {
+		// lines() takes MaxAskRequest; every method but ask.batch and ask.quote keeps MaxRequest, taskrun's calls too
+		// (#357). A Safe, live or os op's line goes on to the floor's own cap check instead (#615).
+		n := int64(RequestCap(r.Method))
 		return gd(ops.Deny(ops.CapReached, "body_bytes", ops.Slots{Op: r.Method, By: "gate", Limit: &n}), "gate.body_bytes")
 	}
 	if !s.live(t) {
@@ -459,14 +466,12 @@ func (s *Server) answer(t *task, line []byte) []byte {
 	case "task.fetch", "task.probed", "task.result", "task.taint_self":
 		return s.taskCall(t, r)
 	}
-	o, ok := ops.Lookup(r.Method)
-	if !ok || !o.AgentCallable() {
+	if !known || !o.AgentCallable() {
 		return gd(ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"}), "gate.unknown_op")
 	}
 	if r.Params == nil {
 		r.Params = json.RawMessage("{}")
 	}
-	floorClass := o.Class == ops.Safe || o.Class == ops.Live || o.Class == ops.OS
 	args, aerr := o.ValidateArgs(r.Params)
 	if aerr != nil && !(floorClass && o.Rootd) {
 		return gd(aerr.Denial(o.Name, "gate"), "gate.schema")
@@ -485,8 +490,8 @@ func (s *Server) answer(t *task, line []byte) []byte {
 	}
 	// taintEpochs: the taint Cedar's context read, which rootd's floor compares with its own (#639); none with no read
 	cedar := map[string]any{"outcome": string(policy.Run), "cause": "", "denial": nil, "policyDigest": set.Digest(), "taintEpochs": map[string]int64{}}
-	fwd := map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent, "cedar": cedar}
-	if aerr == nil {
+	fwd := map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent, "cedar": cedar, "lineLen": len(line)}
+	if aerr == nil && !over {
 		sn := s.snapshot(t, set)
 		d := s.price(t, o, args, sn, false)
 		cedar["outcome"], cedar["cause"] = string(d.Outcome), d.Cause
