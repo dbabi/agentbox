@@ -1,6 +1,7 @@
 package install
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -184,24 +185,35 @@ func TestPolicyRCD(t *testing.T) {
 	t.Run("TERM during the apt step", func(t *testing.T) {
 		c, box, _ := stage(t, map[string]string{"dpkg": noNtfy, "apt-get": `touch "$BOX/apt"; exec sleep 30`})
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		var out bytes.Buffer
+		c.Stdout, c.Stderr = &out, &out
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
-		for i := 0; ; i++ {
+		done := make(chan error, 1)
+		go func() { done <- c.Wait() }()
+		// A loaded host can take well over 10 s to reach the apt step, so wait for the stub or for install.sh to exit;
+		// the deadline only stops a hung script.
+		deadline := time.After(5 * time.Minute)
+		for {
 			if _, err := os.Stat(filepath.Join(box, "apt")); err == nil {
 				break
 			}
-			if i == 200 {
-				c.Process.Kill()
-				t.Fatal("apt-get never ran")
+			select {
+			case err := <-done:
+				t.Fatalf("install.sh exited before the apt step: %v\n%s", err, out.String())
+			case <-deadline:
+				syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+				<-done
+				t.Fatalf("apt-get never ran in 5 min\n%s", out.String())
+			case <-time.After(50 * time.Millisecond):
 			}
-			time.Sleep(50 * time.Millisecond)
 		}
 		if _, err := os.Stat(filepath.Join(box, "policy-rc.d")); err != nil {
 			t.Errorf("no policy-rc.d during the apt step: %v", err)
 		}
 		syscall.Kill(-c.Process.Pid, syscall.SIGTERM) // the whole group, as systemd's stop does
-		if err := c.Wait(); err == nil {
+		if err := <-done; err == nil {
 			t.Error("install.sh exited 0 after a TERM")
 		}
 		if _, err := os.Stat(filepath.Join(box, "policy-rc.d")); !errors.Is(err, os.ErrNotExist) {
