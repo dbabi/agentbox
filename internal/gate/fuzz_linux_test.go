@@ -59,8 +59,9 @@ func (a echoUp) Dial(ctx context.Context, _ string, _ resolve.Entry) (net.Conn, 
 // the gate's reply to a whole line or the proxy's to a whole head within the caps, CAP_REACHED with a what that the
 // client's own sends allow, or, for a line or head cut off or a gate connection silent from the start, a close with
 // no byte. No more connections are served at once than the cap, every slot and every goroutine that answers a refused
-// connection is free soon after the client hangs up, and the live heap grows by at most 1 MiB, though a client can
-// send 1 MiB on each of 32 connections. Each input gets fresh task sockets, so no slot of an earlier input counts.
+// connection is free soon after the client hangs up, and the live heap grows by at most 1 MiB and 32 KiB a
+// connection, though a client can send 1 MiB on each of 32 connections. Each input gets fresh task sockets, so no slot
+// of an earlier input counts.
 func FuzzConnAdmission(f *testing.F) {
 	const conns, limit = 2, 300 * time.Millisecond
 	quietLog(f)
@@ -171,9 +172,7 @@ func FuzzConnAdmission(f *testing.F) {
 		tasks++
 		id := "F" + strconv.Itoa(tasks)
 		gt, pt := fuzzTask(t, gs, id), fuzzTask(t, ps, id)
-		var m0, m1 runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&m0)
+		h0 := liveHeap()
 		var cs []*admConn
 		defer func() {
 			for _, c := range cs {
@@ -213,9 +212,8 @@ func FuzzConnAdmission(f *testing.F) {
 				t.Fatalf("op %d: %d gate and %d proxy connections served at once, over the cap of %d", i/3, g, p, conns)
 			}
 		}
-		runtime.GC()
-		runtime.ReadMemStats(&m1)
-		if grew := int64(m1.HeapAlloc) - int64(m0.HeapAlloc); grew > 1<<20 {
+		// 32 KiB a connection is the server's own: a refusal's denial id and drain buffer, a tunnel's copy buffers (#693)
+		if grew := int64(liveHeap()) - int64(h0); grew > 1<<20+int64(len(cs))<<15 {
 			t.Errorf("%d connections: the live heap grew %d KiB", len(cs), grew>>10)
 		}
 		// every connection still open gets its answer within 3 s (the caps are 300 ms), then hangs up
@@ -240,6 +238,16 @@ func FuzzConnAdmission(f *testing.F) {
 		}
 		t.Fatalf("3 s after the client hung up: %d gate and %d proxy connections served, %d refused ones answered", g, p, len(refusing))
 	})
+}
+
+// liveHeap is the heap in use after two collections: the first moves each sync.Pool's cache to its victim cache, and
+// the second frees it. So the scratch space a burst of refusals left in pools doesn't count (#693).
+func liveHeap() uint64 {
+	var m runtime.MemStats
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&m)
+	return m.HeapAlloc
 }
 
 // fuzzTask registers task id on s, in a dir made the §2.1 way; the input's end revokes it and removes the dir.
@@ -346,9 +354,9 @@ func (c *admConn) close() {
 	}
 }
 
-// free is the latest time the server can have let go of c's slot, by what c's client saw: zero while it may hold it
-// still. That is end, except after the proxy's CAP_REACHED at a head cap: capped half-closes after the reply, then reads
-// on until the client hangs up or half-closes, for at most 1 s (#168), which soon cuts to limit (#685).
+// free is the latest time the server can have let go of c's slot, by what c's client saw: zero while it may still
+// hold it. That is end, except after the proxy's CAP_REACHED at a head cap: capped half-closes after the reply, then
+// reads on until the client hangs up or half-closes, for at most 1 s (#168), which soon cuts to limit (#685).
 func (c *admConn) free(limit time.Duration) time.Time {
 	if c.end.IsZero() || !c.proxy || c.d.What != "header_bytes" && c.d.What != "header_timeout" {
 		return c.end
@@ -529,10 +537,10 @@ func TestAdmConnReset(t *testing.T) {
 	}
 }
 
-// TestAdmConnDrain (#685): the proxy's CAP_REACHED at a head cap half-closes after its reply, then reads what the client
-// still sends for at most 1 s (soon's limit here), and the connection keeps its slot until the client hangs up or
-// half-closes or that time runs out. Connection 21 of input 7f21a250075c37f0 was refused 263 ms after its client read
-// connection 4's 431 and close: connection 4's drain and connection 15's tunnel held both slots.
+// TestAdmConnDrain (#685): the proxy's CAP_REACHED at a head cap half-closes after its reply, then reads what the
+// client still sends for at most 1 s (soon's limit here), and the connection keeps its slot until the client hangs up
+// or half-closes or that time runs out. Connection 21 of input 7f21a250075c37f0 was refused 263 ms after its client
+// read connection 4's 431 and close: connection 4's drain and connection 15's tunnel held both slots.
 func TestAdmConnDrain(t *testing.T) {
 	const limit = 300 * time.Millisecond
 	two := int64(2)
