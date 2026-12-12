@@ -286,6 +286,7 @@ repo.push ASK_DENIED floor
 repo.push AUDIT_UNAVAILABLE floor
 repo.push BUSY floor
 repo.push DENIED_POLICY cedar
+repo.push EFFECT_FAILED floor
 repo.push EXFIL_CANARY floor
 repo.push INDETERMINATE floor
 repo.push INVALID_ARGS floor
