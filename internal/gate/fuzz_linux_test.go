@@ -268,6 +268,7 @@ type admConn struct {
 	segs            [][]byte // the request: n bytes, a head of size bytes or a line of size bytes and its "\n"
 	n, size, sent   int
 	dial, last, end time.Time     // dialed, the last write, the server's close read or the client's hang-up
+	hup             time.Time     // the client's first hang-up or half-close
 	whole           time.Time     // the request's last byte sent
 	idle, gap       time.Duration // the longest the client sent nothing: before its first byte, and while its request was partway
 	shut, cut, gone bool          // the client half-closed: before its request was whole (cut); a write found the server gone
@@ -327,6 +328,9 @@ func (c *admConn) shutWrite() {
 	}
 	c.c.CloseWrite()
 	c.shut, c.cut = true, c.sent < c.n
+	if c.hup.IsZero() {
+		c.hup = time.Now()
+	}
 }
 
 func (c *admConn) close() {
@@ -335,6 +339,9 @@ func (c *admConn) close() {
 		c.closed = true
 		if c.end.IsZero() {
 			c.end = time.Now()
+		}
+		if c.hup.IsZero() {
+			c.hup = time.Now()
 		}
 	}
 }
@@ -501,5 +508,29 @@ func TestAdmConnReset(t *testing.T) {
 	}
 	if why := c.check(nil, 2, limit); why != "" || !c.got || c.served || c.d.Code != "" {
 		t.Errorf("got %v, served %v, %s: %s", c.got, c.served, c.d.Code, why)
+	}
+}
+
+// TestAdmConnDrain (#685): the proxy's CAP_REACHED at a head cap half-closes after its reply, then reads what the client
+// still sends for at most 1 s (soon's limit here), and the connection keeps its slot until the client hangs up or
+// half-closes or that time runs out. Connection 21 of input 7f21a250075c37f0 was refused 263 ms after its client read
+// connection 4's 431 and close: connection 4's drain and connection 15's tunnel held both slots.
+func TestAdmConnDrain(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	two := int64(2)
+	capped := func(what string) ops.Denial {
+		return ops.Deny(ops.CapReached, what, ops.Slots{By: "proxy", Limit: &two})
+	}
+	t0 := time.Now()
+	drained := &admConn{proxy: true, got: true, st: 431, d: capped("header_bytes"), dial: t0.Add(4 * time.Millisecond),
+		end: t0.Add(39 * time.Millisecond)}
+	tunnel := &admConn{proxy: true, got: true, served: true, st: 200, dial: t0.Add(21 * time.Millisecond)}
+	c := &admConn{proxy: true, got: true, st: 429, d: capped("connections"), dial: t0.Add(302 * time.Millisecond)}
+	if why := c.check([]*admConn{drained, tunnel}, 2, limit); why != "" {
+		t.Errorf("a refusal while a 431's drain holds a slot: %s", why)
+	}
+	drained.hup = t0.Add(50 * time.Millisecond) // the client hung up, so the drain ended then
+	if why := c.check([]*admConn{drained, tunnel}, 2, limit); why == "" {
+		t.Error("a refusal 252 ms after the client hung up on its 431 passes")
 	}
 }
