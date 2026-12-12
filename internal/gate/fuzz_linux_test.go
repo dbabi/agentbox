@@ -346,6 +346,23 @@ func (c *admConn) close() {
 	}
 }
 
+// free is the latest time the server can have let go of c's slot, by what c's client saw: zero while it may hold it
+// still. That is end, except after the proxy's CAP_REACHED at a head cap: capped half-closes after the reply, then reads
+// on until the client hangs up or half-closes, for at most 1 s (#168), which soon cuts to limit (#685).
+func (c *admConn) free(limit time.Duration) time.Time {
+	if c.end.IsZero() || !c.proxy || c.d.What != "header_bytes" && c.d.What != "header_timeout" {
+		return c.end
+	}
+	drained := c.end.Add(limit) // the drain's deadline is set just after the half-close, which the client read at end
+	switch {
+	case c.hup.IsZero() || c.hup.After(drained):
+		return drained
+	case c.hup.After(c.end):
+		return c.hup
+	}
+	return c.end
+}
+
 // read reads the answer within 3 s: the gate's line, the proxy's reply and then its close (a tunnel's once the echo has
 // the half-close this sends), or the server's close with no byte. On Linux the close reads as ECONNRESET if the server
 // left input unread (unix_release_sock): a line sent just as the gate's idle close came (#552), or bytes sent after the
@@ -464,11 +481,12 @@ func (c *admConn) check(prev []*admConn, conns int, limit time.Duration) string 
 			return fmt.Sprintf("the head was whole %v after the dial", c.whole.Sub(c.dial))
 		}
 	case d.What == "connections":
-		// an earlier connection on the socket may hold a slot unless it was refused too, or the server hung up on it
-		// or its client did before this one's dial
+		// an earlier connection on the socket may hold a slot unless it was refused too, or the server let go of it
+		// before this one's dial
 		held := 0
 		for _, p := range prev {
-			if p.proxy == c.proxy && p.d.What != "connections" && (p.end.IsZero() || p.end.After(c.dial.Add(-slack))) {
+			free := p.free(limit)
+			if p.proxy == c.proxy && p.d.What != "connections" && (free.IsZero() || free.After(c.dial.Add(-slack))) {
 				held++
 			}
 		}
