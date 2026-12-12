@@ -25,11 +25,15 @@ const DropIn = "/etc/ssh/sshd_config.d/50-agentbox.conf"
 const dropIn = "# Written by agentbox-reconcile (ARCHITECTURE.md §5.4); local edits are replaced at the next boot.\n" +
 	"AllowAgentForwarding no\n"
 
+// defaultSSH is the EnvironmentFile= of Ubuntu's ssh.service, which runs sshd -D $SSHD_OPTS.
+const defaultSSH = "/etc/default/ssh"
+
 // Reconcile writes DropIn under root ("/" on the box), root:root 0644, atomically. With no sshd installed it stops
 // there. Otherwise it creates /run/sshd (sshd -t fails without it) and runs sshd -t. It requires AllowAgentForwarding
 // no from sshd -T, and from sshd -T -C for each member of agentbox-admin, and refuses a Match block in any file sshd
-// reads that sets it to anything but no. Only then does it run systemctl try-reload-or-restart ssh.service. Any
-// failure returns before the reload, so sshd keeps the config it runs with.
+// reads that sets it to anything but no, and an SSHD_OPTS in /etc/default/ssh that may not be empty. Only then does it
+// run systemctl try-reload-or-restart ssh.service. Any failure returns before the reload, so sshd keeps the config it
+// runs with.
 func Reconcile(root string) error {
 	p := filepath.Join(root, DropIn)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -73,8 +77,40 @@ func Reconcile(root string) error {
 	if err := scan(root, filepath.Join(root, "etc/ssh/sshd_config"), false, 0); err != nil {
 		return err
 	}
+	if err := opts(filepath.Join(root, defaultSSH)); err != nil {
+		return err
+	}
 	_, err = run(filepath.Join(root, "usr/bin/systemctl"), "try-reload-or-restart", "ssh.service")
 	return err
+}
+
+// opts refuses an SSHD_OPTS in file that may not be empty. ssh.service puts it on sshd's command line, where -o
+// overrides every config file and -f names another one, so none of the checks above sees what it sets. Every sshd
+// option has a keyword that sshd_config.d takes, so the box needs none. systemd reads the file (env-file.c) with a
+// line ending at CR as well as LF, and takes a name only from the start of a line that is no comment: so a line that
+// names SSHD_OPTS must be SSHD_OPTS= alone, or with "" or a pair of single quotes, and only a comment line is
+// skipped. That refuses some files systemd would read as empty, never one it would not.
+func opts(file string) error {
+	b, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the - of EnvironmentFile=-: systemd skips a missing file
+	} else if err != nil {
+		return err
+	}
+	for i, l := range strings.Split(string(b), "\n") {
+		for _, l := range strings.Split(l, "\r") {
+			l = strings.Trim(l, " \t") // systemd's whitespace; a \v or \f starts a word
+			if l == "" || l[0] == '#' || l[0] == ';' || !strings.Contains(l, "SSHD_OPTS") {
+				continue
+			}
+			if l != "SSHD_OPTS=" && l != `SSHD_OPTS=""` && l != "SSHD_OPTS=''" {
+				return fmt.Errorf("%s line %d: SSHD_OPTS must be empty (SSHD_OPTS=): ssh.service puts it on sshd's command "+
+					"line, which overrides every config file; set sshd options in %s instead, and restart ssh.service, "+
+					"since a reload keeps sshd's command line", file, i+1, filepath.Dir(DropIn))
+			}
+		}
+	}
+	return nil
 }
 
 func run(name string, args ...string) (string, error) {
