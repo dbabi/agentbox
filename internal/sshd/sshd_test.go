@@ -8,15 +8,21 @@ import (
 	"testing"
 )
 
-// box makes a fake root: Ubuntu's sshd_config head, an agentbox-admin group with members, and a fake sshd and
-// systemctl that log each call to root/calls. The fake sshd prints AllowAgentForwarding $T, or $C for a -C run.
+// ubuntuDefault is /etc/default/ssh as Ubuntu 26.04's openssh-server ships it.
+const ubuntuDefault = "# Default settings for openssh-server. This file is sourced by /bin/sh from\n# /etc/init.d/ssh.\n\n" +
+	"# Options to pass to sshd\nSSHD_OPTS=\n"
+
+// box makes a fake root: Ubuntu's sshd_config head and /etc/default/ssh, an agentbox-admin group with members, and a
+// fake sshd and systemctl that log each call to root/calls. The fake sshd prints AllowAgentForwarding $T, or $C for a
+// -C run.
 func box(t *testing.T, members string) string {
 	t.Helper()
 	root := t.TempDir()
 	for p, body := range map[string]string{
 		"etc/ssh/sshd_config":                      "# a comment\nInclude /etc/ssh/sshd_config.d/*.conf\nKbdInteractiveAuthentication no\n",
 		"etc/ssh/sshd_config.d/50-cloud-init.conf": "PasswordAuthentication no\n",
-		"etc/group": "root:x:0:\nsudo:x:27:boxadmin\nagentbox-admin:x:988:" + members + "\n",
+		"etc/default/ssh":                          ubuntuDefault,
+		"etc/group":                                "root:x:0:\nsudo:x:27:boxadmin\nagentbox-admin:x:988:" + members + "\n",
 	} {
 		os.MkdirAll(filepath.Join(root, filepath.Dir(p)), 0o755)
 		os.WriteFile(filepath.Join(root, p), []byte(body), 0o644)
@@ -118,6 +124,12 @@ func TestReconcileChecks(t *testing.T) {
 	if err := Reconcile(root); err == nil || !strings.Contains(err.Error(), "60-gate.conf line 2") || slices.Contains(calls(t, root), ok[4]) {
 		t.Errorf("a Match block the fake sshd -T -C misses: %v, ran %q; want refused, no reload", err, calls(t, root))
 	}
+	// ssh.service runs sshd -D $SSHD_OPTS: an -o there overrides every config file, and no sshd -T here sees it (#565)
+	root = box(t, "boxadmin,alice")
+	os.WriteFile(filepath.Join(root, "etc/default/ssh"), []byte(ubuntuDefault+"SSHD_OPTS=\"-o AllowAgentForwarding=yes\"\n"), 0o644)
+	if err := Reconcile(root); err == nil || !strings.Contains(err.Error(), "/etc/default/ssh line 6: SSHD_OPTS") || !slices.Equal(calls(t, root), ok[:4]) {
+		t.Errorf("SSHD_OPTS that turns forwarding on: %v, ran %q; want refused after the checks, no reload", err, calls(t, root))
+	}
 	root = box(t, "boxadmin")
 	os.WriteFile(filepath.Join(root, "etc/group"), []byte("root:x:0:\n"), 0o644)
 	if err := Reconcile(root); err == nil || !strings.Contains(err.Error(), "no group agentbox-admin") || slices.Contains(calls(t, root), ok[4]) {
@@ -168,6 +180,41 @@ func TestScan(t *testing.T) {
 			os.WriteFile(p, []byte(body), 0o644)
 		}
 		err := scan(root, filepath.Join(root, "etc/ssh/sshd_config"), false, 0)
+		if tc.bad == "" && err != nil || tc.bad != "" && (err == nil || !strings.Contains(err.Error(), tc.bad)) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.bad)
+		}
+	}
+}
+
+// TestOpts: a line that may set SSHD_OPTS to anything but empty is refused, read as systemd reads an EnvironmentFile=,
+// and a file that leaves it empty, or is missing, passes.
+func TestOpts(t *testing.T) {
+	if err := opts(filepath.Join(t.TempDir(), "ssh")); err != nil {
+		t.Errorf("no file: %v", err)
+	}
+	if err := opts(t.TempDir()); err == nil {
+		t.Error("a file it can't read passed") // as for a config file the scan can't read
+	}
+	for _, tc := range []struct{ name, body, bad string }{ // bad: "" passes; else a part of the error
+		{"Ubuntu's file", ubuntuDefault, ""},
+		{"empty quotes", "SSHD_OPTS=\"\"\nSSHD_OPTS=''\n", ""},
+		{"spaces, tabs and CRLF", " \tSSHD_OPTS= \t\r\n", ""},
+		{"comments that name it", "#SSHD_OPTS=\"-o AllowAgentForwarding=yes\"\n  ; SSHD_OPTS=-p 2222\n", ""},
+		{"another variable", "OTHER_OPTS=-o AllowAgentForwarding=yes\n", ""},
+		{"an -o after Ubuntu's empty one", ubuntuDefault + "SSHD_OPTS=\"-o AllowAgentForwarding=yes\"\n", "line 6: SSHD_OPTS must be empty"},
+		{"any option", "SSHD_OPTS=-p 2222\n", "line 1"},
+		{"another config", "SSHD_OPTS='-f /etc/ssh/other_config'\n", "line 1"},
+		{"spaces around =", "SSHD_OPTS = -oAllowAgentForwarding=yes\n", "line 1"},
+		{"export", "export SSHD_OPTS=-oAllowAgentForwarding=yes\n", "line 1"},
+		{"a CR ends a comment", "# Options to pass to sshd\rSSHD_OPTS=-oAllowAgentForwarding=yes\n", "line 1"},
+		{"lines counted at LF", "SSHD_OPTS=\r\nSSHD_OPTS=-oAllowAgentForwarding=yes\r\n", "line 2"},
+		{"a continued line", "SSHD_OPTS=\\\n-oAllowAgentForwarding=yes\n", "line 1"},
+		{"a # after the =, which systemd keeps", "SSHD_OPTS= # none\n", "line 1"},
+		{"a vertical tab, no space to systemd", "SSHD_OPTS=\v\n", "line 1"},
+	} {
+		p := filepath.Join(t.TempDir(), "ssh")
+		os.WriteFile(p, []byte(tc.body), 0o644)
+		err := opts(p)
 		if tc.bad == "" && err != nil || tc.bad != "" && (err == nil || !strings.Contains(err.Error(), tc.bad)) {
 			t.Errorf("%s: %v, want %q", tc.name, err, tc.bad)
 		}

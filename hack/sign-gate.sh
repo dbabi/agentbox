@@ -12,10 +12,12 @@
 #          and sshd -T, also for boxadmin's login, shows AllowAgentForwarding no. A throwaway key in an ssh-agent of the
 #          gate's own, never the operator's, is forwarded with ssh -A: the box gets no agent, and with the drop-in moved
 #          aside and sshd reloaded it does, until reconcile writes the drop-in back. A planted 10- file with
-#          AllowAgentForwarding yes, a planted Match User boxadmin block that sets it, and a Match Address block that
-#          only reconcile's own scan of the config sees, each fail reconcile, which then reloads nothing: the
-#          forwarded agent stays refused. After a reboot, with the drop-in edited first, reconcile has written it
-#          back and the rest still holds.
+#          AllowAgentForwarding yes, a planted Match User boxadmin block that sets it, a Match Address block that
+#          only reconcile's own scan of the config sees, and #565's SSHD_OPTS="-o AllowAgentForwarding=yes" in
+#          /etc/default/ssh each fail reconcile, which then reloads nothing: the forwarded agent stays refused. With
+#          that SSHD_OPTS and ssh.service restarted, ssh -A gets the agent though sshd -T says no; a reload with the
+#          file put back keeps it, and a restart drops it. After a reboot, with the drop-in edited first, reconcile
+#          has written it back and the rest still holds.
 # sshsig   #24: approver #1 is boxadmin with the VM key, imported as an audited add in rootd's first boot. An admin's
 #          approver add waits for a signature: the VM key's -n file, -n git and batch-namespace signatures are
 #          bad_signature and leave it pending, and -n agentbox-approve-v1 approves it at commit; the add then runs.
@@ -87,11 +89,12 @@ refused() { o=$(fwd 'echo "sock=${SSH_AUTH_SOCK:-unset}"; ssh-add -l; echo "rc=$
 forwarded() { o=$(fwd 'echo "sock=${SSH_AUTH_SOCK:-unset}"; ssh-add -l; echo "rc=$?"' 2>&1) || :; echo "$o"
   case $o in *sock=/*"$AGFP"*rc=0*) ;; *) return 1 ;; esac; }
 # reconcile_fails NAME FILE BODY WANT: with FILE planted, reconcile fails naming WANT, sshd gets no reload, and the
-# forwarded agent stays refused; with FILE gone, reconcile passes and reloads sshd once
+# forwarded agent stays refused; with FILE gone, or put back if it was there, reconcile passes and reloads sshd once
 reconcile_fails() {
   # sleep, then t: any earlier reload is in a second before t
   root >>"$LOG" 2>&1 <<EOF || :
 sleep 1; t=\$(date +%s); echo "\$t" > /run/sg/t
+rm -f /run/sg/kept; [ ! -e $2 ] || cp -p $2 /run/sg/kept
 cat > $2 <<'BODY'
 $3
 BODY
@@ -103,7 +106,7 @@ grep -qx 'rc=[1-9][0-9]*' /run/sg/rec.err && grep -qF -- '$4' /run/sg/rec.err &&
 EOF
   hcheck "  ... the forwarded agent stays refused: sshd runs the config it had" refused
   vcheck "  ... with it gone, reconcile passes and reloads sshd once" <<EOF
-rm $2 && sleep 1 && t=\$(date +%s) && $A reconcile || exit 1
+if [ -e /run/sg/kept ]; then mv /run/sg/kept $2; else rm $2; fi && sleep 1 && t=\$(date +%s) && $A reconcile || exit 1
 for i in \$(seq 20); do [ "\$(journalctl -u ssh.service --since @\$t -o cat | grep -c '^Reloaded')" = 1 ] && exit 0; sleep 0.5; done; exit 1
 EOF
 }
@@ -328,6 +331,24 @@ EOF
     "$(printf 'Match User boxadmin\n    AllowAgentForwarding yes')" 'user=boxadmin,host=localhost,addr=127.0.0.1 gives AllowAgentForwarding "yes"'
   reconcile_fails "a planted Match Address block, which no sshd -T run here matches" /etc/ssh/sshd_config.d/60-sign-gate.conf \
     "$(printf 'Match Address 192.0.2.0/24\n    AllowAgentForwarding yes')" '60-sign-gate.conf line 2: a Match block sets AllowAgentForwarding'
+  # #565: ssh.service runs sshd -D $SSHD_OPTS, with SSHD_OPTS from /etc/default/ssh, and an -o there overrides every
+  # config file. sshd only reads its command line when it starts: a reload re-runs it with the one it had.
+  reconcile_fails "a planted SSHD_OPTS=\"-o AllowAgentForwarding=yes\" in /etc/default/ssh" /etc/default/ssh \
+    'SSHD_OPTS="-o AllowAgentForwarding=yes"' '/etc/default/ssh line 1: SSHD_OPTS must be empty'
+  vcheck "with that SSHD_OPTS planted and ssh.service restarted, sshd -T still shows AllowAgentForwarding no..." <<EOF
+cp -p /etc/default/ssh /run/sg/default-ssh && echo 'SSHD_OPTS="-o AllowAgentForwarding=yes"' >> /etc/default/ssh &&
+  systemctl restart ssh.service && grep -qx 'AllowAgentForwarding no' $D && sshd -T | grep -qix 'allowagentforwarding no'
+EOF
+  hcheck "  ... yet ssh -A gets the gate's agent on the box" forwarded
+  vcheck "  ... with the file put back and sshd reloaded..." <<'EOF'
+cp -p /run/sg/default-ssh /etc/default/ssh && sleep 1 && t=$(date +%s) && systemctl reload ssh.service || exit 1
+for i in $(seq 20); do journalctl -u ssh.service --since @$t -o cat | grep -q '^Received SIGHUP; restarting' && exit 0; sleep 0.5; done; exit 1
+EOF
+  hcheck "  ... ssh -A still gets it: the reload kept sshd's command line" forwarded
+  vcheck "  ... and once ssh.service restarts..." <<'EOF'
+systemctl restart ssh.service
+EOF
+  hcheck "  ... the box gets no agent again" refused
   # reconcile writes the drop-in at every boot: an edit is gone after the reboot
   echo "cp $D /var/tmp/sign-gate-dropin && echo '# edited' >> $D" | root >>"$LOG" 2>&1 || :
   old=$(bootid)
