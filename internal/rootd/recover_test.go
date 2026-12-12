@@ -832,7 +832,7 @@ func TestRecovery(t *testing.T) {
 // texts only in an open row; each next names a free row of the same task and key, which no other row names; asks_used
 // counts the kind ask rows alone; a row agrees with its RESULT; and after a restart with agentbox-git answering, no row
 // is approved inside its window or executing. The runs go on 8 rigs at once; AGENTBOX_MODEL_RUNS sets their number.
-func TestPendingModel(t *testing.T) { modelTest(t, 2000, false) }
+func TestPendingModel(t *testing.T) { modelTest(t, pendingRuns, false) }
 
 // #358 TestBatchModel: TestPendingModel's walk over 1,000 seeded runs, with ask.batch push+pr batches beside the
 // singles, a third of its steps a batch's own: one submitted, approved under agentbox-approve-batch-v1 (some that crash at
@@ -840,11 +840,14 @@ func TestPendingModel(t *testing.T) { modelTest(t, 2000, false) }
 // model's checks: a member's effect ran only once every earlier member was executed; a final batch row has no open
 // member, and is executed if every member is, else the first member that isn't in its state and reason (refused for
 // an expired or denied one, failed INDETERMINATE for an indeterminate one); asks_used counts each batch once.
-func TestBatchModel(t *testing.T) { modelTest(t, 1000, true) }
+func TestBatchModel(t *testing.T) { modelTest(t, batchRuns, true) }
+
+// pendingRuns and batchRuns are the model tests' walks; the race detector's run takes fewer (race_test.go).
+var pendingRuns, batchRuns = 2000, 1000
 
 // modelTest runs runs seeded walks (AGENTBOX_MODEL_RUNS sets their number), with batches or not, on 8 rigs at once.
-// A rig takes 25 runs, then the next 8 rigs, fresh, take the next 200: a restart's recovery reads every row of its rig's
-// rootd.db, so on 8 rigs that took every run, each run took longer than the one before (#618).
+// Each rig takes 25 runs, and the next 200 go to 8 fresh rigs: a restart's recovery reads every row of its rig's
+// rootd.db, so on rigs that took every run, each run took longer than the one before (#618).
 func modelTest(t *testing.T, runs int, batches bool) {
 	if n, err := strconv.Atoi(os.Getenv("AGENTBOX_MODEL_RUNS")); err == nil {
 		runs = n
