@@ -1,8 +1,9 @@
-// Command gate-dns is a test DNS server for hack/rootd-gate.sh and hack/dial-gate.sh, run inside the test VM: it
-// answers A and AAAA queries for names under -zone, and for any other name, from -a flags (NXDOMAIN for any other name
-// in the zone), and relays every other query to -upstream unchanged, so the box keeps working while resolved uses it as
-// its only server. With -hook it is also a systemd 259 resolve hook (io.systemd.Resolve.Hook on a socket in
-// /run/systemd/resolve.hook/), which answers the -hook-a names itself. Test fixture: never shipped.
+// Command gate-dns is a test DNS server for the VM gates' stand-in names (hack/rootd-gate.sh, hack/dial-gate.sh,
+// hack/keys-gate.sh and others), run inside the test VM: it answers A and AAAA queries for names under -zone, and for
+// any other name, from -a flags (NXDOMAIN for any other name in the zone), and ipv4only.arpa with its fixed A records
+// (RFC 8880) unless -a names it, and relays every other query to -upstream unchanged, so the box keeps working while
+// resolved uses it as its only server. With -hook it is also a systemd 259 resolve hook (io.systemd.Resolve.Hook on a
+// socket in /run/systemd/resolve.hook/), which answers the -hook-a names itself. Test fixture: never shipped.
 package main
 
 import (
@@ -182,10 +183,19 @@ func question(q []byte) (string, uint16, int, error) {
 	return strings.Join(labels, "."), binary.BigEndian.Uint16(q[i:]), i + 4, nil
 }
 
+// wellKnown are the names answered here though no -a names them. rootd looks ipv4only.arpa up at every resolution
+// (NAT64 discovery, ARCHITECTURE.md Appendix B check 2), and resolved caches no answer from a server on the box
+// (CacheFromLocalhost=no): relayed, each of a gate's resolutions would wait on the DNS outside the VM, and rootd refuses
+// the name unavailable once that takes its 10 s (#668).
+var wellKnown = records{"ipv4only.arpa": {netip.MustParseAddr("192.0.0.170"), netip.MustParseAddr("192.0.0.171")}}
+
 // answer builds the reply for a query in zone; ok is false for names outside it.
 func answer(q []byte, zone string, recs records) ([]byte, bool) {
 	name, qtype, end, err := question(q)
 	addrs, known := recs[name] // a name given with -a is answered even outside the zone (ipv4only.arpa)
+	if !known {
+		addrs, known = wellKnown[name]
+	}
 	if err != nil || (!known && name != zone && !strings.HasSuffix(name, "."+zone)) {
 		return nil, false
 	}

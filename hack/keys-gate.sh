@@ -516,6 +516,7 @@ check "#18 a beta keys refuses ($DB1): capability_rejected, Claude Code retries 
   journalctl -b -u agentbox-keys -o cat | grep "DENY by=keys task=$T" | grep -q "what=beta_header" && uplog > $G/lbeta && cat $G/lbeta &&
   grep -q "\"path\":\"/v1/messages\"" $G/lbeta && ! grep -q "$DB1" $G/lbeta'
 printf '[Service]\nEnvironment=SSL_CERT_FILE=%s/ca.pem\n' $G > $RS/agentbox-keys.service.d/50-gate.conf
+C4=$(date "+%Y-%m-%d %H:%M:%S") # the C-G4 block's journal goes to the log from here, this restart included (#668)
 systemctl daemon-reload && systemctl restart agentbox-keys.service
 
 # --- C-G4: per-agent day shares ---
@@ -568,6 +569,10 @@ check "C-G4 Codex at its share stops within its own retries, and the task result
   journalctl -b -u agentbox-keys -o cat | grep "task=$T"; journalctl -b -u agentboxd -o cat | grep "task $T result: "; uplog | tee $G/lbud; wrec $T
   budgeted $T /v1/responses'
 printf "keys.day_cap_cents = 0\n" | $B budget set >/dev/null
+# keys' line for a failed request names its step (resolve, connect, tls or request), and rootd's DENY a refusal (#668)
+echo "keys' journal for the C-G4 block, and rootd's lines on keys:"
+journalctl -b -u agentbox-keys -o short-precise --since "$C4"
+journalctl -b -u agentbox-rootd -o short-precise --since "$C4" | grep -E "svc=keys|resolve-keys" || :
 
 # --- #18: the local LLM (a stand-in for agentbox-llm@task) ---
 cat > $RS/agentbox-llm@.socket <<U
