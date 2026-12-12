@@ -133,7 +133,8 @@ func HoldFloor(receipt time.Time, d Denial) { time.Sleep(time.Until(receipt.Add(
 
 // OpWait is how long a task op of name may take to answer: 20 min for a repo.push, which a standing push policy lets
 // run before rootd replies (§5.3), and 60 s for any other. agentboxd waits that long for rootd, and the in-task
-// clients (gate call, agentbox mcp) 10 s more, so the gate's reply comes first.
+// clients (gate call, agentbox mcp) 10 s more, so the gate's reply comes first. rootd's reply to a push it runs is due
+// a minute before agentboxd's wait ends (#605).
 func OpWait(name string) time.Duration {
 	if name == "repo.push" {
 		return 20 * time.Minute

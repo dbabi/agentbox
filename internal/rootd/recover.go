@@ -176,7 +176,7 @@ func (s *server) reconcileRow(id string) reply {
 		return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "running now"}
 	}
 	defer s.inflight.Delete(id)
-	return s.inspect(id)
+	return s.inspect(id, time.Time{})
 }
 
 // reconciling marks an id in flight whose executor's Reconcile runs: its RESULT is a reconcile's verdict.
@@ -185,8 +185,9 @@ const reconciling = "reconciling"
 // inspect settles one executing row, which the caller holds in flight: a RESULT already in the chain gives its state;
 // else the op's executor looks for the effect (Reconcile). It never runs the effect. A batch row has no INTENT of its
 // own: its executor settles it from its members (batchOp). A restore it settles from auditd's record alone, with no
-// INTENT or with a RESULT, lifts its task block here, since no Reconcile runs (undoSettled).
-func (s *server) inspect(id string) reply {
+// INTENT or with a RESULT, lifts its task block here, since no Reconcile runs (undoSettled). due is when a reply waits
+// on the verdict, a run push's (#605), and the executor's looks end by then; zero when none waits.
+func (s *server) inspect(id string, due time.Time) reply {
 	if s.isBatch(id) {
 		return s.executor("ask.batch").Reconcile(s, pendingRow{ID: id}, pendingP{})
 	}
@@ -215,6 +216,7 @@ func (s *server) inspect(id string) reply {
 	if ex == nil {
 		return reply{"ok": false, "id": id, "state": "executing", "error": "no executor inspects " + p.Name + " in this release"}
 	}
+	p.due = due
 	s.inflight.Store(id, reconciling)
 	return ex.Reconcile(s, row, p)
 }

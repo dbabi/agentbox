@@ -53,7 +53,7 @@ func (s *server) taskOp(r request) reply {
 		}
 	}
 	if rep == nil {
-		rep = s.floorOp(r, cedar, digest, items)
+		rep = s.floorOp(r, receipt, cedar, digest, items)
 	}
 	s.denyAudit(r, rep)
 	s.recordDenial(r.Task, rep)
@@ -71,10 +71,11 @@ var observeTaskOp func(r request, rep reply)
 // floorOp is the floor, in its order (§5.2): the live row, the op, its args, the quota fence, the vendor host, an
 // executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read and
 // the epochs Cedar's context read (#639), the standing push policy and the outcome; a push that runs reads GitHub first
-// (§5.3). ask.quote, ask.batch and ask.status leave for their handlers after the args: a quote prices each of its items
-// with this order from the vendor host (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission
-// binds each member (batch.go). Nothing before the outcome makes a P, an INTENT or a lookup the order puts later.
-func (s *server) floorOp(r request, cedar cedarOutcome, digest string, items []cedarOutcome) reply {
+// (§5.3), and replies by receipt plus agentboxd's wait less replyMargin (#605). ask.quote, ask.batch and ask.status
+// leave for their handlers after the args: a quote prices each of its items with this order from the vendor host
+// (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission binds each member (batch.go).
+// Nothing before the outcome makes a P, an INTENT or a lookup the order puts later.
+func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, digest string, items []cedarOutcome) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
 	if ended != nil {
 		return ended
@@ -141,17 +142,18 @@ func (s *server) floorOp(r request, cedar cedarOutcome, digest string, items []c
 			return effectOf(o.Name, out, err)
 		})
 	} else {
-		rb, ask := b, ""
+		rb, ask, due := b, "", time.Time{}
 		if o.Sig == ops.SigPolicy {
 			// a push a standing policy lets run: GitHub's own answer first, and the policy again in its run row's
-			// transaction (§5.3)
+			// transaction (§5.3). Its reply is due replyMargin before agentboxd stops waiting for it (#605)
+			due = receipt.Add(ops.OpWait(o.Name) - replyMargin)
 			if rb, ask, rep = s.pushRead(o, b); rep != nil {
 				return rep
 			}
 		}
 		if ask == "" {
 			// its own id: the binder's stays for the ask a lapsed push policy makes instead, whose gh.* marker names it
-			rep, moved, ask = s.runEffect(o, row, ids.New(ids.Pending), rb, epochs, ex, digest)
+			rep, moved, ask = s.runEffect(o, row, ids.New(ids.Pending), rb, epochs, ex, digest, due)
 		}
 		if ask != "" {
 			return s.submit(o, row, c.id, rb, tainted, epochs, ask, digest)
@@ -286,14 +288,18 @@ func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep r
 // moved: the row ends refused STALE:taint_moved, nothing ran, and the floor answers BUSY. A run row is never an ask:
 // no budget, cap or match key counts it. policy is the digest of the set that decided Cedar's Run, which P binds (#348).
 // A repo.push's row and INTENT name the standing policy that lets it run, its signer and policy id, and no sig; with
-// none that covers it in the row's transaction, there is no row, and ask is why the push asks instead (§5.3).
-func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64, ex executor, policy string) (rep reply, moved bool, ask string) {
+// none that covers it in the row's transaction, there is no row, and ask is why the push asks instead (§5.3). Its
+// reply is due by due (#605): its effect starts only while the exec rootd waits out whole can end by then, else it is
+// BUSY and nothing runs, and a reconcile of an outcome not known looks only until then. Any other op's due is zero.
+func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs map[string]int64, ex executor, policy string,
+	due time.Time) (rep reply, moved bool, ask string) {
 	s.inflight.Store(id, true) // from before the row exists, so no sweep inspects it while this runs it (#528)
 	defer s.inflight.Delete(id)
 	p, st, by, ask, rep := s.runRow(o, row, id, b, epochs, policy)
 	if rep != nil || ask != "" {
 		return rep, false, ask
 	}
+	p.due = due
 	logged := ops.Classify(o.Args, p.args)
 	if s.cfg.RawAudit {
 		logged = p.args // AGENTBOX_TEST_AUDIT_RAW: a producer that forgot its classes; the sink must NACK it
@@ -321,7 +327,7 @@ func (s *server) runEffect(o ops.Op, row taskRow, id string, b binding, epochs m
 	}
 	out := ex.Effect(s, id, p, json.RawMessage(st.bound))
 	if out.unknown { // reconciled now and after any restart, never run again
-		r := s.inspect(id)
+		r := s.inspect(id, due)
 		if r["state"] == "executed" {
 			rep = reply{"ok": true, "opId": id}
 			if res, _ := r["result"].(map[string]any); res != nil {
@@ -886,18 +892,34 @@ func (g gitOp) Recheck(s *server, id string, p pendingP, bound json.RawMessage) 
 	return nil
 }
 
+// gitExecWait is how long rootd waits for agentbox-git's exec of an effect: longer than agentbox-git's own bounds on it
+// (a push's 10 min, then 2 min to read the ref back after a failed one), so a push's lock covers its whole effect.
+const gitExecWait = 15 * time.Minute
+
+// replyMargin is how long before agentboxd stops waiting for a forwarded op (ops.OpWait) a run push's reply is due:
+// what follows the due time, a RESULT, the DENY record and the reply's write, takes seconds (#605).
+const replyMargin = time.Minute
+
 // Effect has agentbox-git run the effect, once: it refuses an id it already started. A lost or unsettled reply is
 // unknown: reconcile decides, now and after any restart, and never runs it again (§5.3, #316). A push holds its
-// (remote, ref) lock, so it never lands between a pull request's head check and its POST.
+// (remote, ref) lock, so it never lands between a pull request's head check and its POST. A run push whose reply is
+// due waits for the lock only while its exec can still end by then (#605): after that it is BUSY, and nothing runs.
 func (g gitOp) Effect(s *server, id string, p pendingP, bound json.RawMessage) effectOut {
 	var b git.Bound
 	if json.Unmarshal(bound, &b) != nil {
 		return effectOut{d: floor(ops.EffectFailed, "", p.Name), err: errors.New("the stored bound inputs do not parse")}
 	}
 	if p.Name == "repo.push" {
-		defer s.refs.lock(refKey(b))()
+		var unlock func()
+		if p.due.IsZero() {
+			unlock = s.refs.lock(refKey(b))
+		} else if unlock = s.refs.lockWithin(refKey(b), p.due.Add(-gitExecWait).Sub(s.clock())); unlock == nil {
+			why := "its exec could not end before its reply is due: nothing ran"
+			return effectOut{d: floor(ops.Busy, "", p.Name), detail: why, err: errors.New(why)}
+		}
+		defer unlock()
 	}
-	rep, err := s.git(map[string]any{"call": "exec", "id": id, "name": p.Name, "agent": p.Agent, "task": p.Task, "args": p.args, "bound": b}, 15*time.Minute)
+	rep, err := s.git(map[string]any{"call": "exec", "id": id, "name": p.Name, "agent": p.Agent, "task": p.Task, "args": p.args, "bound": b}, gitExecWait)
 	if err != nil {
 		log.Printf("pending %s: exec: %v: reconciling", id, err)
 		return effectOut{unknown: true, err: err}
@@ -963,31 +985,53 @@ type keyLocks struct {
 }
 
 type keyLock struct {
-	sync.Mutex
-	n int // its holder and waiters
+	held chan struct{} // one token while the lock is held
+	n    int           // its holder and waiters
 }
 
 // lock takes key's lock and returns its unlock.
-func (k *keyLocks) lock(key string) (unlock func()) {
+func (k *keyLocks) lock(key string) (unlock func()) { return k.take(key, nil) }
+
+// lockWithin is lock that waits at most d, and takes nothing after it, or at once when d isn't positive: unlock is
+// then nil.
+func (k *keyLocks) lockWithin(key string, d time.Duration) (unlock func()) {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	return k.take(key, t.C)
+}
+
+// take takes key's lock, or nothing once give fires: a nil give never does.
+func (k *keyLocks) take(key string, give <-chan time.Time) (unlock func()) {
 	k.mu.Lock()
 	if k.m == nil {
 		k.m = map[string]*keyLock{}
 	}
 	l := k.m[key]
 	if l == nil {
-		l = &keyLock{}
+		l = &keyLock{held: make(chan struct{}, 1)}
 		k.m[key] = l
 	}
 	l.n++
 	k.mu.Unlock()
-	l.Lock()
-	return func() {
-		l.Unlock()
+	drop := func() {
 		k.mu.Lock()
 		if l.n--; l.n == 0 {
 			delete(k.m, key)
 		}
 		k.mu.Unlock()
+	}
+	select {
+	case l.held <- struct{}{}:
+		return func() {
+			<-l.held
+			drop()
+		}
+	case <-give:
+		drop()
+		return nil
 	}
 }
 
@@ -1011,16 +1055,28 @@ func gitEnd(p pendingP, rep map[string]any) effectOut {
 // Reconcile looks for the effect through agentbox-git, twice, reconcileGap apart. Found: RESULT executed. Not found:
 // indeterminate, which re-offers a gh.* write: a new pending P with a fresh nonce and the same marker (toIndeterminate). A look GitHub refuses for good
 // (the repo or the item is gone, the token is refused) found nothing; one that can't reach GitHub, or is rate limited,
-// is tried again later (F3.16).
+// is tried again later (F3.16). A run push whose reply is due looks only until then (#605): with no time left for a
+// look, the row stays executing, as after a look that fails, so the sweep's reconcile decides it.
 func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	id := row.ID
 	var b json.RawMessage = row.Bound
 	since := row.CreatedAt
 	for try := 0; try < 2; try++ {
+		wait := 10 * time.Minute
+		if !p.due.IsZero() {
+			left := p.due.Sub(s.clock())
+			if try > 0 {
+				left -= reconcileGap
+			}
+			if wait = min(wait, left); wait <= 0 {
+				log.Printf("pending %s: its reply is due before a look: left executing for the sweep", id)
+				return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "its reply is due before a look"}
+			}
+		}
 		if try > 0 {
 			time.Sleep(reconcileGap)
 		}
-		rep, err := s.git(map[string]any{"call": "reconcile", "id": id, "name": p.Name, "agent": p.Agent, "bound": b, "since": since}, 10*time.Minute)
+		rep, err := s.git(map[string]any{"call": "reconcile", "id": id, "name": p.Name, "agent": p.Agent, "bound": b, "since": since}, wait)
 		if err == nil && rep["done"] == true && rep["unknown"] != true {
 			// agentbox-git ran the effect and kept the outcome the lost exec reply held (F2.12)
 			log.Printf("pending %s: reconcile got the outcome agentbox-git kept", id)

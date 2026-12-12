@@ -540,7 +540,7 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 	out := ex.Effect(s, id, p, row.Bound)
 	s.crash("pending.effect") // the effect ran, with no RESULT: recovery's reconcile finds it
 	if out.unknown {
-		return s.inspect(id)
+		return s.inspect(id, time.Time{})
 	}
 	return s.ended(id, p, out)
 }
