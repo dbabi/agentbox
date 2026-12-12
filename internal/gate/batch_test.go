@@ -3,6 +3,7 @@ package gate
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -140,15 +141,23 @@ func TestGateBatchReplies(t *testing.T) {
 	}
 }
 
-// #357: the gate's line cap per method. An ask.batch or ask.quote line may be MaxAskRequest (lines() takes that much);
-// every other method's, taskrun's own calls too, MaxRequest: one byte past it is CAP_REACHED{body_bytes} with that
-// limit and the request's id, before anything reaches rootd.
+// #357, #615: the gate's line cap per method. An ask.batch or ask.quote line may be MaxAskRequest (lines() takes that
+// much); every other method's, taskrun's own calls too, MaxRequest: one byte past it is CAP_REACHED{body_bytes} with that
+// limit and the request's id, before anything reaches rootd. But a Safe, live or os op's line within MaxAskRequest goes
+// to rootd as one that fails the schema does, with no Cedar pass and Cedar's Run, so the floor's own cap check answers it
+// and rootd keeps the denial the witness check looks for (#615). Every task.op carries its line's length.
 func TestGateRequestCaps(t *testing.T) {
-	var fwd []string
+	var fwd []map[string]any
+	st := &stub{d: policy.Decision{Outcome: policy.Run}}
 	s, tk := newServer(t, func(r map[string]any) ([]byte, error) {
-		fwd = append(fwd, r["op"].(string))
+		fwd = append(fwd, r)
+		name, _ := r["name"].(string)
+		if n, _ := r["lineLen"].(int); n > RequestCap(name) { // rootd's floor
+			limit := int64(RequestCap(name))
+			return json.Marshal(map[string]any{"ok": false, "denial": ops.Deny(ops.CapReached, "body_bytes", ops.Slots{Op: name, By: "floor", Limit: &limit})})
+		}
 		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS"}`), nil
-	})
+	}, func(s *Server) { s.Decide = st.decide })
 	if RequestCap("ask.batch") != 512<<10 || RequestCap("ask.quote") != 512<<10 || RequestCap("file.write") != 64<<10 || RequestCap("task.result") != 64<<10 ||
 		MaxRequest != 64<<10 || MaxPrompt != MaxRequest-1<<10 {
 		t.Fatal("the caps")
@@ -158,30 +167,75 @@ func TestGateRequestCaps(t *testing.T) {
 		l := `{"jsonrpc":"2.0","id":7,"method":"` + method + `","params":` + params + `}`
 		return l[:len(l)-1] + strings.Repeat(" ", n-len(l)) + "}"
 	}
-	for _, c := range []struct{ method, params string }{
-		{"repo.create", `{"name":"lib"}`},
-		{"task.result", `{"exit":0,"output":"x"}`},
-		{"ask.status", `{}`},
-	} {
-		fwd = nil
-		out := s.call(tk, []byte(pad(c.method, c.params, MaxRequest+1)))
+	// capped checks the reply to a line of n bytes: CAP_REACHED{body_bytes} by its enforcer with limit and the request's id,
+	// which passes the in-task check
+	capped := func(method, params string, n int, by string, limit int) {
+		t.Helper()
+		line := pad(method, params, n)
+		out := s.call(tk, []byte(line))
 		var r struct {
 			ID    json.RawMessage `json:"id"`
 			Error struct {
-				Data ops.Denial `json:"data"`
+				Message string          `json:"message"`
+				Data    json.RawMessage `json:"data"`
 			} `json:"error"`
 		}
 		json.Unmarshal(out, &r)
-		if d := r.Error.Data; d.Code != "CAP_REACHED" || d.What != "body_bytes" || d.Limit == nil || *d.Limit != MaxRequest || string(r.ID) != "7" || len(fwd) != 0 {
-			t.Errorf("%s, a byte past MaxRequest: %s, forwarded %v", c.method, out, fwd)
+		var d ops.Denial
+		json.Unmarshal(r.Error.Data, &d)
+		if d.Code != "CAP_REACHED" || d.What != "body_bytes" || d.By != by || d.Limit == nil || *d.Limit != int64(limit) || string(r.ID) != "7" ||
+			!inTask([]byte(line), r.Error.Message, r.Error.Data) {
+			t.Errorf("%s, a line of %d bytes: %s", method, n, out)
 		}
+	}
+	pr := `{"remote":"origin","head":"refs/heads/agent/claude/x","base":"main","title":"t","body":"b"}`
+	for _, c := range []struct {
+		method, params string
+		rootd          bool // a Safe, live or os op: past the cap, its line goes to rootd
+	}{
+		{"repo.create", `{"name":"lib"}`, true},
+		{"gh.pr.create", pr, true},
+		{"os.pkg.install", `{"packages":["jq"]}`, true},
+		{"task.result", `{"exit":0,"output":"x"}`, false},
+		{"ask.status", `{}`, false},
+	} {
+		fwd = nil
+		st.reset(st.d)
+		if !c.rootd {
+			capped(c.method, c.params, MaxRequest+1, "gate", MaxRequest)
+			if len(fwd) != 0 {
+				t.Errorf("%s, a byte past MaxRequest, reached rootd: %v", c.method, fwd)
+			}
+		} else {
+			capped(c.method, c.params, MaxRequest+1, "floor", MaxRequest)
+			if len(fwd) != 1 || len(st.ins) != 0 {
+				t.Fatalf("%s, a byte past MaxRequest: forwarded %v after %d Cedar passes", c.method, fwd, len(st.ins))
+			}
+			cd, _ := fwd[0]["cedar"].(map[string]any)
+			if args, _ := fwd[0]["args"].(json.RawMessage); fwd[0]["op"] != "task.op" || fwd[0]["name"] != c.method || string(args) != c.params ||
+				fwd[0]["lineLen"] != MaxRequest+1 || cd["outcome"] != "run" || cd["cause"] != "" || cd["denial"] != nil || fmt.Sprint(cd["taintEpochs"]) != "map[]" {
+				t.Errorf("%s, a byte past MaxRequest: forwarded %v", c.method, fwd[0])
+			}
+		}
+		fwd = nil
+		st.reset(st.d)
 		if r := call(t, s, tk, pad(c.method, c.params, MaxRequest)); r.Error != nil && strings.Contains(string(r.Error.Data), "body_bytes") {
 			t.Errorf("%s at MaxRequest: %s", c.method, r.Error.Data)
 		}
+		if c.rootd && (len(fwd) != 1 || fwd[0]["lineLen"] != MaxRequest || len(st.ins) == 0) {
+			t.Errorf("%s at MaxRequest: forwarded %v after %d Cedar passes", c.method, fwd, len(st.ins))
+		}
 	}
+	// a line past MaxAskRequest, which a task socket never passes to call (lines()), is the gate's own for any method
 	fwd = nil
+	capped("repo.create", `{"name":"lib"}`, MaxAskRequest+1, "gate", MaxRequest)
+	capped("ask.batch", `{"shape":"push+pr","ops":[]}`, MaxAskRequest+1, "gate", MaxAskRequest)
+	if len(fwd) != 0 {
+		t.Errorf("a line past MaxAskRequest reached rootd: %v", fwd)
+	}
 	push := `{"name":"repo.push","args":{"remote":"origin","ref":"refs/heads/agent/claude/x","oid":"` + strings.Repeat("a", 40) + `"}}`
-	if r := call(t, s, tk, pad("ask.batch", `{"shape":"push+pr","ops":[`+push+`]}`, 300<<10)); len(fwd) != 1 || r.Error != nil && strings.Contains(string(r.Error.Data), "body_bytes") {
+	if r := call(t, s, tk, pad("ask.batch", `{"shape":"push+pr","ops":[`+push+`]}`, 300<<10)); len(fwd) != 1 || fwd[0]["lineLen"] != 300<<10 ||
+		r.Error != nil && strings.Contains(string(r.Error.Data), "body_bytes") {
 		t.Errorf("a 300 KiB ask.batch: %+v, forwarded %v", r, fwd)
 	}
 }

@@ -453,8 +453,9 @@ func TestBatchFloor(t *testing.T) {
 func (g *gitRig) isBatchRow(id string) bool { return g.s.isBatch(id) }
 
 // #357: rootd checks each op's args against the gate's line cap again: an ask.batch's or ask.quote's up to 512 KiB, a
-// repo.create's up to 64 KiB, each one byte past it CAP_REACHED{body_bytes} by the floor with its limit; and refuses a
-// task new prompt past gate.MaxPrompt before it records a request.
+// repo.create's up to 64 KiB, each one byte past it CAP_REACHED{body_bytes} by the floor with its limit. So is a request
+// whose line agentboxd read past that cap, whatever its args (#615): rootd keeps the denial for the task, so the witness
+// line of the reply is matched. And rootd refuses a task new prompt past gate.MaxPrompt before it records a request.
 func TestBatchLineCaps(t *testing.T) {
 	g := newGitRig(t)
 	pad := func(op string, n int) json.RawMessage {
@@ -483,6 +484,33 @@ func TestBatchLineCaps(t *testing.T) {
 				t.Errorf("%s args of %d bytes: %v", c.op, n, rep)
 			case n == c.cap && d.Code != c.pass:
 				t.Errorf("%s args of %d bytes: %v", c.op, n, rep)
+			}
+		}
+	}
+	// #615: the line's length as agentboxd read it, on rootd.sock: one byte past the cap is the floor's, at the cap the op
+	// runs
+	task, args := g.startTaskID(t), json.RawMessage(`{"name":"lib615"}`)
+	for _, n := range []int{64<<10 + 1, 64 << 10} {
+		r := runOp(g.s, request{Op: "task.op", Name: "repo.create", Task: task, Agent: "claude", Args: args})
+		l, _ := json.Marshal(map[string]any{"op": r.Op, "name": r.Name, "task": r.Task, "agent": r.Agent, "args": r.Args, "cedar": r.Cedar, "lineLen": n})
+		var rep struct {
+			OK     bool            `json:"ok"`
+			Denial json.RawMessage `json:"denial"`
+		}
+		out := g.s.line(sockGate, l)
+		json.Unmarshal(out, &rep)
+		d, w, ok := ops.CheckDenial("repo.create", args, ops.Sent{}, rep.Denial)
+		switch {
+		case n == 64<<10:
+			if !rep.OK {
+				t.Errorf("a repo.create line of %d bytes: %s", n, out)
+			}
+		case !ok || d.Code != "CAP_REACHED" || d.What != "body_bytes" || d.By != "floor" || *d.Limit != 64<<10:
+			t.Errorf("a repo.create line of %d bytes: %s", n, out)
+		default:
+			rows, err := taskDenials(g.s.db, task)
+			if v := checkLines(rows, g.s.tasks.asked(task), []string{w}); err != nil || v[0].Verdict != lineMatched {
+				t.Errorf("the witness line %q: %v %v", w, v, err)
 			}
 		}
 	}
