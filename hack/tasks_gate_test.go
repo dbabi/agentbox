@@ -117,14 +117,16 @@ func TestTasksGatePIDTakeover(t *testing.T) {
 	}
 }
 
-// fenceStub is a stand-in agentbox for TestTasksGateFenceRetry. Each quota check reports the next line of q ("true"
-// once q is used up). Each task or attach call gets the next line of r: fence, other, usage (exit 2) or ok, printed as
-// rootd's CLIs print it. It logs its arguments to calls, and what task calls read on stdin to stdin.
+// fenceStub is a stand-in agentbox for TestTasksGateFenceRetry and TestApplyGatePCTaskFence. Each quota check reports
+// the next line of q ("true" once q is used up), and task list lists task_01FENCE as completed. Each other task call
+// or attach gets the next line of r: fence, other, usage (exit 2) or ok, printed as rootd's CLIs print it. It logs its
+// arguments to calls, and what those task calls read on stdin to stdin.
 const fenceStub = `#!/bin/sh
 D=${0%/*}
 echo "$*" >> $D/calls
 pop() { [ -s $D/$1 ] || { echo "$2"; return; }; { read -r l; cat > $D/$1.rest; } < $D/$1; mv $D/$1.rest $D/$1; echo "$l"; }
 [ "$1" = quota ] && { echo "{\"ok\":true,\"fenced\":$(pop q true)}"; exit 0; }
+[ "$1 $2" = "task list" ] && { echo '{"ok":true,"tasks":[{"task":"task_01FENCE","end_reason":"completed"}]}'; exit 0; }
 [ "$1" = attach ] || cat >> $D/stdin
 case $(pop r ok) in
 fence) [ "$1" = attach ] && echo "agentbox: attach: refused: qgroups are inconsistent: writing ops wait for the rescan" >&2 ||
