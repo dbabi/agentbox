@@ -208,11 +208,18 @@ EOF
 }
 # pc_task: one sh task of agent pc, run to completion; its start snapshots the workspace, then prunes past the newest 5.
 # It waits out a quota fence first: Linux can mark qgroups inconsistent once it has dropped the generations an apply
-# pruned, and rootd then refuses writing ops, task.new among them, until its rescan ends (#209)
+# pruned, and rootd then refuses writing ops, task.new among them, until its rescan ends (#209). A drop can also mark
+# them between that wait and task new (#665). So a task new refused BUSY with the reason quota_fence waits the fence
+# out and runs again, 3 times at most, as nofence does in hack/tasks-gate.sh (#230). Any other refusal fails at once.
 pc_task() { root >>"$LOG" 2>&1 <<EOF
 set -e
-i=0; until $A quota check | grep -q '"fenced":false'; do i=\$((i + 1)); [ \$i -lt 300 ] || exit 1; sleep 1; done
-echo 'date +%s%N >> /workspace/pc.log' | $A task new --agent pc --cli sh --deadline 2m > /tmp/pc-new || { cat /tmp/pc-new; exit 1; }
+n=0
+while :; do
+  i=0; until $A quota check | grep -q '"fenced":false'; do i=\$((i + 1)); [ \$i -lt 300 ] || exit 1; sleep 1; done
+  echo 'date +%s%N >> /workspace/pc.log' | $A task new --agent pc --cli sh --deadline 2m > /tmp/pc-new && break
+  cat /tmp/pc-new; n=\$((n + 1))
+  [ \$n -le 3 ] && grep -q '"code":"BUSY"' /tmp/pc-new && grep -q '"reason":"quota_fence"' /tmp/pc-new || exit 1
+done
 cat /tmp/pc-new
 t=\$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' /tmp/pc-new); [ -n "\$t" ]
 i=0
@@ -223,8 +230,9 @@ sys.exit(0 if r == ["completed"] else 2 if r and r[0] else 1)' "\$t"; do
 done
 EOF
 }
-# pc_snaps TASKS SNAPS: rootd.db has at least TASKS tasks of agent pc (exactly that many on a fresh box) and SNAPS
-# task-start snapshot rows, and its snapshots dir holds those SNAPS subvolumes
+# pc_snaps TASKS SNAPS: rootd.db has at least TASKS tasks of agent pc (on a fresh box exactly that many, and one more
+# for each start the quota fence refused after its snapshot) and SNAPS task-start snapshot rows, and its snapshots dir
+# holds those SNAPS subvolumes
 pc_snaps() { root <<EOF
 python3 - $1 $2 <<'P'
 import glob, sqlite3, sys
