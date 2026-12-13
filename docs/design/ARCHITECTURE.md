@@ -607,7 +607,7 @@ recovery: before rootd listens on any socket (§2.1), it reconciles every 'appro
 
 **CAS cleanup.** When P becomes denied, expired or executed, rootd deletes `cas/debs/<plan-id>/`. It also deletes every `cas/ctx/<sha>` that no pending P, deployed image or kept previous image references. A sweep at startup and every hour removes orphans.
 
-**Plaintext lifetime.** `pending.op` holds plaintext only until the row reaches a final state. rootd then replaces `hash`-class fields with {sha256, len} and removes `drop`-class fields, in the transaction that makes the row final, so no crash leaves a final row with its plaintext (#528). H stays verifiable, because H already covers the hashes. Recovery reads open `pending` rows in rootd.db, never the audit file.
+**Plaintext lifetime.** `pending.op` is P's canonical bytes, written once with the row, so H stays the hash of what is stored. P already holds each `hash`-class arg, and each bound text (`workspace.restore`'s diff), as {sha256, len}. The texts wait beside P in `pending.plaintext`, a JSON object by field name, only while the row may still run: `pending`, `approved` or `executing`. A batch row's is `{}`. The statement that makes a row final also sets `plaintext` to NULL, and the column's CHECK refuses text in any other state, so no crash leaves a final row with an agent's text (#347, #528). rootd reads a stored P only through one loader. It checks H, P's canonical form and each text against its {sha256, len}: an open row must hold every text, and a final row none. `pending.get` shows the texts only for an open row inside its window. No op an agent may submit or a human signs has a `drop`-class arg (the registry's startup check), so P keeps every arg. At each start, before recovery, rootd rewrites the args of rows an earlier release stored as the audit classes leave them. An open one with no P this release reads expires, or stays `executing` for recovery to settle; it never runs. Recovery reads open `pending` rows in rootd.db, never the audit file.
 
 **Compromise bound.** agentboxd writes every task's prompt, inbox and memory reads. It names the task on every op, and it reports bus and memory taint. A compromised agentboxd can therefore drive any clean task, and it can attribute ops to any live clean task. That gives it every op the floor runs unsigned for an untainted task:
 - `app.start/stop/restart`, `workspace.snapshot`, `repo.create`, `file.write` to an own app, an `app.deploy` that changes no signed field, and own-scope `memory.write` / `memory.forget`;
@@ -694,7 +694,7 @@ The table below is generated from the registry. Defaults equal the floor; Cedar 
   - **Enforcement:** rootd rejects a WebAuthn approval for any pending P whose registry op has `reversible=false`, whatever approvald sends and whatever the approver's `phone_allowed` says.
   - **Phone flow:**
     1. ntfy sends a view link. Its title and body are a fixed template that rootd builds from P only: op name, agent and op ID.
-    2. approvald serves a static, root-owned page with inline script and style. It gets P's JSON from rootd with `pending.get`, inserts P's strings only through `textContent` (no `innerHTML`, no markdown, no auto-linking), replaces each `hash`-class field with {sha256, len}, and computes `H = SHA-256(JCS(json))` in WebCrypto from the exact bytes it rendered. That H is the challenge. Response headers: `Content-Security-Policy: default-src 'none'; script-src 'sha256-<page.js>'; style-src 'sha256-<page.css>'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'`, `Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
+    2. approvald serves a static, root-owned page with inline script and style. It gets P's canonical bytes, H and the texts of P's `hash`-class values from rootd with `pending.get`. It refuses unless SHA-256 of those bytes, in WebCrypto, is H, the bytes are JCS of the JSON they hold, and each text matches its {sha256, len} in P (§5.2 Plaintext lifetime). It inserts P's strings only through `textContent` (no `innerHTML`, no markdown, no auto-linking). That H is the challenge. Response headers: `Content-Security-Policy: default-src 'none'; script-src 'sha256-<page.js>'; style-src 'sha256-<page.css>'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'`, `Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
     3. The passkey signs with `UV=1`.
     4. approvald relays the assertion with `pending.approve_webauthn`. rootd verifies with `go-webauthn` (BSD-3 ✓). Checks: the **exact Origin** `https://<box>.<tailnet>.ts.net`, `crossOrigin=false`, no `topOrigin`, the RP ID, a **confirmed** unrevoked credential, `UV`, and challenge == H.
   - **approve.sock calls.** approvald can make exactly three calls. rootd refuses and audits any other method. No `SCM_RIGHTS`.
@@ -2016,7 +2016,7 @@ CREATE TABLE trace_quota(trace TEXT PRIMARY KEY, quote_items INTEGER NOT NULL DE
 CREATE TABLE delegations(task TEXT PRIMARY KEY, parent TEXT NOT NULL, executor TEXT NOT NULL, allowed_transitions TEXT NOT NULL CHECK(json_valid(allowed_transitions)),
                          expires_at INTEGER NOT NULL, version INTEGER NOT NULL,
                          asks INTEGER NOT NULL DEFAULT 0) STRICT;  -- written at bus.task.send (to:) or at a skills: claim; asks = the parent's grant
--- pending.op: plaintext until a final state, then audit classes applied (§5.2)
+-- pending.op: JCS(P), written once; P holds each hash-class value as {sha256, len}, and plaintext its texts while the row may run (§5.2)
 CREATE TABLE pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agent TEXT NOT NULL, op TEXT NOT NULL CHECK(json_valid(op)), bound TEXT NOT NULL CHECK(json_valid(bound)),
                      h TEXT UNIQUE NOT NULL, nonce TEXT UNIQUE NOT NULL,
                      state TEXT NOT NULL CHECK(state IN ('pending','approved','executing','executed','refused','failed','indeterminate','denied','expired')),
@@ -2025,7 +2025,17 @@ CREATE TABLE pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agent TEXT NOT NUL
                      match_key TEXT NOT NULL,   -- SHA-256 of JCS{op, structural args, bound inputs}; body hashes taken before the op marker (§5.4)
                      batch TEXT, batch_idx INTEGER,  -- member of an ask.batch row; NULL otherwise
                      expires_at INTEGER NOT NULL, approved_at INTEGER, created_at INTEGER NOT NULL,
+                     kind TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run')),  -- free: a re-offer or re-pend, which uses no ask budget; run: an unsigned op's own row (§5.4)
+                     ask_reason TEXT,  -- an ask's fine reason, for humans only
+                     next TEXT,  -- the row that took this row's place
+                     plaintext TEXT CHECK(plaintext IS NULL OR json_valid(plaintext) AND state IN ('pending','approved','executing')),  -- the texts of P's {sha256, len} values, by name; NULL from the final move on
+                     human TEXT,  -- the user who started a human-started P, whose task is ''
+                     notified INTEGER NOT NULL DEFAULT 0 CHECK(notified IN (0,1)),  -- the ask's ntfy alert went out (§5.6)
+                     sig TEXT CHECK(sig IS NULL OR json_valid(sig)),  -- the approval's signature, SSHSIG or WebAuthn, which its INTENT carries
+                     policy_id TEXT,  -- a repo.push run row under a standing push policy: the pnd_ id of the P that set the policy; signer is the policy's signer
                      CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
+-- triggers: a row starts pending (kind ask or free) or executing (kind run), and moves only pending → approved, denied or expired;
+-- approved → executing, denied, expired or refused; executing → executed, failed, refused or indeterminate; indeterminate → executed or failed
 CREATE INDEX pending_task ON pending(task, state);
 CREATE INDEX pending_match ON pending(task, match_key);
 CREATE INDEX pending_batch ON pending(batch, batch_idx) WHERE batch IS NOT NULL;
