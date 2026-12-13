@@ -1091,7 +1091,8 @@ func TestFailedFillsAudited(t *testing.T) {
 		t.Errorf("failed fill records %v, want %v last", f, w)
 	}
 
-	// a fill still running at the revoke of a task past 500 failures sends its record: the revoke already sent the count
+	// a fill still running at the revoke of a task past 500 failures sends its record: the revoke already sent the count.
+	// The revoke's cancel returns only once the fill has answered, so the fill fails before the rest of the revoke (#485)
 	y.c.cfg.Free = func(string) (int64, error) { return 0, nil }
 	for range 500 {
 		if st, _ := y.do(t, "T3", "ga", zipA1); st != 404 {
@@ -1110,8 +1111,19 @@ func TestFailedFillsAudited(t *testing.T) {
 	y.mu.Lock()
 	y.live["T3"] = false
 	y.mu.Unlock()
+	y.c.mu.Lock()
+	ts := y.c.tasks["T3"]
+	y.c.mu.Unlock()
+	cancel, st := ts.cancel, 0
+	ts.cancel = func() {
+		cancel()
+		select {
+		case st = <-slow:
+		case <-time.After(10 * time.Second):
+		}
+	}
 	y.c.Revoke("T3")
-	if st := <-slow; st != 404 {
+	if st != 404 {
 		t.Errorf("a fill revoked past 500 failures: %d", st)
 	}
 	var t3 []map[string]any
