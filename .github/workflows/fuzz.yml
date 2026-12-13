@@ -146,4 +146,4 @@ jobs:
           while read -r id name; do
             echo "::error::$name lost its hosted runner and left no log: GitHub infra, not a hang or a crash. Its CPU time does not count; rerun it with gh run rerun --job $id (issue #673)"
           done < "$RUNNER_TEMP/lost"
-          echo "fuzz: $(($(wc -l < "$RUNNER_TEMP/lost"))) jobs lost their runner"
+          echo "fuzz: $(($(wc -l < "$RUNNER_TEMP/lost"))) of the run's jobs lost their runner"

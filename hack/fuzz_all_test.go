@@ -450,7 +450,7 @@ func TestFuzzWorkflowLost(t *testing.T) {
 	}
 	want := "::error::FuzzB (x/b) lost its hosted runner and left no log: GitHub infra, not a hang or a crash. Its CPU time does not count; rerun it with gh run rerun --job 3 (issue #673)\n" +
 		"::error::FuzzD (x/d) lost its hosted runner and left no log: GitHub infra, not a hang or a crash. Its CPU time does not count; rerun it with gh run rerun --job 5 (issue #673)\n" +
-		"fuzz: 2 jobs lost their runner\n"
+		"fuzz: 2 of the run's jobs lost their runner\n"
 	if string(b) != want {
 		t.Errorf("the lost step logged\n%s\nwant\n%s", b, want)
 	}
