@@ -390,3 +390,68 @@ func TestFuzzWorkflowNames(t *testing.T) {
 		}
 	}
 }
+
+// #673: a job whose hosted runner GitHub loses leaves no log, and hack/fuzz-job.sh goes with the runner. The lost job
+// runs after the fuzz jobs whatever they did, reads the run's jobs with nothing but actions: read, and names each one
+// that GitHub ended with a step still in progress or pending: GitHub infra, not a hang or a crash. Its step runs as
+// GitHub does (bash -e), with a fake gh that serves two pages of jobs.
+func TestFuzzWorkflowLost(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not installed")
+	}
+	y, err := os.ReadFile("../.github/workflows/fuzz.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^  lost:\n    needs: fuzz\n    if: always\(\)\n(?:    .*\n)*?    permissions:\n      actions: read\n    steps:\n`).Match(y) {
+		t.Fatal("fuzz.yml has no lost job that runs after the fuzz jobs, always, with only actions: read")
+	}
+	m := regexp.MustCompile(`(?m)^      - id: lost\n(?:        .*\n)*?        run: \|\n((?:          .*\n)+)`).FindSubmatch(y)
+	if m == nil || !strings.Contains(string(y), "          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100\n") {
+		t.Fatal("fuzz.yml has no lost step that reads this run's jobs")
+	}
+	script := regexp.MustCompile(`(?m)^ {10}`).ReplaceAllString(string(m[1]), "")
+	dir := t.TempDir()
+	// a page of jobs as the API lists them: each step's status, in order
+	page := func(jobs ...string) string { return `{"total_count":7,"jobs":[` + strings.Join(jobs, ",") + "]}\n" }
+	job := func(id int, name, status, conclusion, steps string) string {
+		return fmt.Sprintf(`{"id":%d,"name":%q,"status":%q,"conclusion":%q,"steps":%s}`, id, name, status, conclusion, steps)
+	}
+	steps := func(st ...string) string {
+		var l []string
+		for i, s := range st {
+			l = append(l, fmt.Sprintf(`{"number":%d,"status":%q}`, i+1, s))
+		}
+		return "[" + strings.Join(l, ",") + "]"
+	}
+	os.WriteFile(filepath.Join(dir, "pages"), []byte(page(
+		job(1, "targets", "completed", "success", steps("completed", "completed")),
+		job(2, "FuzzA (x/a)", "completed", "failure", steps("completed", "completed", "completed")), // a crash
+		job(3, "FuzzB (x/b)", "completed", "failure", steps("completed", "in_progress", "pending")), // lost in a step
+		job(4, "FuzzC (x/c)", "completed", "cancelled", steps("completed", "completed")),
+	)+page(
+		job(5, "FuzzD (x/d)", "completed", "failure", steps("completed", "completed", "pending")), // lost between steps
+		job(6, "FuzzE (x/e)", "completed", "skipped", "null"),
+		job(7, "lost", "in_progress", "", steps("in_progress")),
+	)), 0o644)
+	os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\necho \"$*\" >\"$RUNNER_TEMP/args\"\ncat \"$RUNNER_TEMP/pages\"\n"), 0o755)
+	cmd := exec.Command(bash, "-e", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "RUNNER_TEMP="+dir, "JOBS=repos/o/r/actions/runs/42/jobs?per_page=100")
+	b, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the lost step: %v\n%s", err, b)
+	}
+	if args, _ := os.ReadFile(filepath.Join(dir, "args")); string(args) != "api --paginate repos/o/r/actions/runs/42/jobs?per_page=100\n" {
+		t.Errorf("gh was called with %q", args)
+	}
+	want := "::error::FuzzB (x/b) lost its hosted runner and left no log: GitHub infra, not a hang or a crash. Its CPU time does not count; rerun it with gh run rerun --job 3 (issue #673)\n" +
+		"::error::FuzzD (x/d) lost its hosted runner and left no log: GitHub infra, not a hang or a crash. Its CPU time does not count; rerun it with gh run rerun --job 5 (issue #673)\n" +
+		"fuzz: 2 jobs lost their runner\n"
+	if string(b) != want {
+		t.Errorf("the lost step logged\n%s\nwant\n%s", b, want)
+	}
+}

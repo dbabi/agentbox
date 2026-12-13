@@ -108,8 +108,9 @@ jobs:
           FUZZTIME: ${{ needs.targets.outputs.minutes }}m
           DIR: ${{ steps.corpus.outputs.dir }}
           GOMEMLIMIT: 3GiB # a standard runner has 16 GB: go test plus its 4 workers stay under it
-        # logs the corpus size and go test's CPU time even on a failure; go1.26.11's "context deadline exceeded" with no
-        # failing input passes with a warning (issue #337)
+        # the fuzzed tree's script: it logs the corpus size and go test's CPU time even on a failure, and go1.26.11's
+        # "context deadline exceeded" with no failing input passes with a warning (issue #337). Its watchdog logs the
+        # memory and disk left, and stops go test and fails the job before the runner runs out of either (issue #673)
         run: hack/fuzz-job.sh
       - if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -122,3 +123,27 @@ jobs:
           name: crasher-${{ matrix.slug }}-${{ matrix.target }}
           path: ${{ matrix.dir }}/testdata/fuzz/${{ matrix.target }}/
           if-no-files-found: ignore
+  # A job whose hosted runner GitHub loses ends with "The hosted runner lost communication with the server" and leaves
+  # no log: its steps went with the runner, hack/fuzz-job.sh too. Once the fuzz jobs end, this job names each one as
+  # GitHub infra, not a hang or a crash (docs/wiki/Testing-and-Gates.md, issue #673)
+  lost:
+    needs: fuzz
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    steps:
+      # GitHub ends a lost runner's job with a step still in progress or pending. A job that fails, times out or is
+      # canceled on a runner that still answers completes every step
+      - id: lost
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100
+        run: |
+          gh api --paginate "$JOBS" > "$RUNNER_TEMP/jobs"
+          jq -r '.jobs[] | select(.status == "completed" and any((.steps // [])[]; .status != "completed")) | "\(.id) \(.name)"' "$RUNNER_TEMP/jobs" > "$RUNNER_TEMP/lost"
+          while read -r id name; do
+            echo "::error::$name lost its hosted runner and left no log: GitHub infra, not a hang or a crash. Its CPU time does not count; rerun it with gh run rerun --job $id (issue #673)"
+          done < "$RUNNER_TEMP/lost"
+          echo "fuzz: $(($(wc -l < "$RUNNER_TEMP/lost"))) jobs lost their runner"
