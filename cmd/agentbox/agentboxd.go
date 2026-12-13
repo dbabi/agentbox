@@ -206,7 +206,7 @@ func cmdGate(args []string) error {
 			}
 			// the in-task check (§5.6 Integrity), as agentbox mcp runs it, of the line it sent: only a reply that passes is
 			// printed, as the gate encodes one, and any tool in a task can run this
-			rep := mcp.Check(method, params, id, ops.Sent{Over: len(l) > gate.RequestCap(method), Unfinished: n <= len(l)}, line)
+			rep := mcp.Check(method, params, id, ops.Sent{Over: len(l) > gate.RequestCap(method), Unread: len(l) > gate.MaxAskRequest, Unfinished: n <= len(l)}, line)
 			os.Stdout.Write(append(rep.Line(), '\n'))
 			if rep.Denial != nil {
 				inTask.RecordLine(*rep.Denial, rep.Witness)

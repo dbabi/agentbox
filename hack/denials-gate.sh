@@ -10,9 +10,10 @@
 #          task can. Each gets every kind of denial: Cedar's (a forbid on gh.pr.create), the floor's (a ref outside the
 #          namespace, twice, so the second reply carries the first one's id; an ask; another agent's remote; args that
 #          fail the schema; a repo.create line of 64 KiB and 1 byte, past the gate's line cap, #615) and the gate's own
-#          (an op no agent may call, a read that fails the schema, an op it doesn't build). 0 GATE_MISMATCH and no
-#          alert: every kept line is matched or unchecked, each result's digest is its witness END, and task show counts
-#          the denials after the stop.
+#          (an op no agent may call, a read that fails the schema, an op it doesn't build, and a file.write of 600 KiB
+#          through agentbox mcp, past the 512 KiB the gate reads of a line, whose witness line names no op, #676). 0
+#          GATE_MISMATCH and no alert: every kept line is matched or unchecked, each result's digest is its witness END,
+#          and task show counts the denials after the stop.
 # fake     C-G6, with a stand-in (hack/denials-gate/standin, built for the guest) that takes over each task's gate
 #          socket from agentboxd as uid agentbox and answers as a compromised agentboxd would: (a) a forged ASK_DENIED
 #          for repo.push gives GATE_MISMATCH{forged} and exactly one alert; (b) an invented DENIED_POLICY{cedar.custom}

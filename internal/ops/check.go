@@ -13,17 +13,19 @@ import (
 )
 
 // Sent is what the in-task check knows of the request line its client wrote (§5.6 Integrity, #355): whether the line
-// was longer than the gate's cap for its method (gate.RequestCap), and whether the client stopped before it wrote all
-// of it. A check that sees no line, as rootd's and the gate's of a denial they relay, passes the zero Sent: a whole line
-// within the cap.
+// was longer than the gate's cap for its method (gate.RequestCap), whether it was longer than the gate reads of a line
+// (gate.MaxAskRequest, #676), and whether the client stopped before it wrote all of it. A check that sees no line, as
+// rootd's and the gate's of a denial they relay, passes the zero Sent: a whole line within the cap.
 type Sent struct {
-	Over, Unfinished bool
+	Over, Unread, Unfinished bool
 }
 
 // CheckDenial is the in-task check of a gate denial (§5.6 Integrity), run by the in-task agentbox binary before any
 // tool or model sees the reply. op and args are the request it sent, and sent its line. ok=false means the reply
 // failed: the caller shows the returned BROKER_UNAVAILABLE{gate} instead and writes the returned witness line. The
-// witness line of a denial that names no op carries op, the op the task sent, when it is a registry op (#355).
+// witness line of a denial that names no op carries op, the op the task sent, when it is a registry op (#355), but for
+// the gate's CAP_REACHED{body_bytes} of a line longer than the gate reads: no gate read that line's op, and none runs
+// it, so a forged refusal of it hides nothing, and the line names no op for the witness check to check (#676).
 func CheckDenial(op string, args []byte, sent Sent, reply []byte) (d Denial, witness string, ok bool) {
 	d, err := ParseDenial(reply)
 	if err == nil {
@@ -34,7 +36,7 @@ func CheckDenial(op string, args []byte, sent Sent, reply []byte) (d Denial, wit
 		return bad, WitnessMalformed(bad), false
 	}
 	w := d
-	if _, reg := opDef(op); w.Op == "" && reg {
+	if _, reg := opDef(op); w.Op == "" && reg && !(sent.Unread && d.Code == CapReached.name && d.What == "body_bytes") {
 		w.Op = op
 	}
 	return d, WitnessLine(w), true
