@@ -104,7 +104,7 @@ type taskState struct {
 	bytes  int64 // with files: the task's stored fills and what its fills in flight hold (hold)
 	files  int
 	failed int // the task's failed fills: the first maxFailRecords sent a record each
-	// Revoke sent the count past maxFailRecords: a fill still running then sends its own record
+	// Revoke took the count past maxFailRecords, before its cancel: each fill that fails after it sends its own record
 	revoked bool
 	client  *http.Client
 }
@@ -296,7 +296,7 @@ func (c *Cache) fill(ts *taskState, task string, s *store, f gomodfilter.File) e
 }
 
 // failed is §6.2 Fill's audit of a failure: a best-effort CACHE record with result failed and why, while the task has
-// sent fewer than maxFailRecords or once its revoke sent the count.
+// sent fewer than maxFailRecords or once its revoke took the count.
 func (c *Cache) failed(ts *taskState, task, agent, key, why string) {
 	ts.mu.Lock()
 	ts.failed++
@@ -634,7 +634,7 @@ func (c *Cache) record(agent string, rec map[string]any) {
 func (c *Cache) alert(agent, reason string) { go c.cfg.Alert(agent, reason) }
 
 // Revoke ends task's state: its fills in flight are cancelled (they insert no row) and its upstream connections close.
-// If its failed fills passed maxFailRecords, one fill_flood record counts the rest.
+// If its failed fills passed maxFailRecords, one fill_flood record counts the rest, all from before the revoke.
 func (c *Cache) Revoke(task string) {
 	c.mu.Lock()
 	ts := c.tasks[task]
@@ -643,13 +643,16 @@ func (c *Cache) Revoke(task string) {
 	if ts == nil {
 		return
 	}
+	// the count before the cancel: a fill the cancel ends fails after it, so it sends its own record (#485)
+	ts.mu.Lock()
+	skipped := ts.failed - maxFailRecords
+	ts.revoked = true
+	ts.mu.Unlock()
 	ts.cancel()
 	ts.mu.Lock()
 	if ts.client != nil {
 		ts.client.CloseIdleConnections()
 	}
-	skipped := ts.failed - maxFailRecords
-	ts.revoked = true
 	ts.mu.Unlock()
 	if skipped > 0 { // a revoke never waits on auditd
 		go c.record(ts.agent, map[string]any{"event": "fill_flood", "task": task, "count": skipped})
