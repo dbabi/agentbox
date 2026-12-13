@@ -174,7 +174,7 @@ func TestSignReleaseFailsClosed(t *testing.T) {
 		{"tarball not in SHA256SUMS", pub, "does not match SHA256SUMS", []string{"REL=" + signDraft(t, dir, "sums", "SHA256SUMS",
 			fmt.Appendf(nil, "%x  agentbox-1.0.0.tgz\n", sha256.Sum256([]byte("another tarball"))))}, false},
 		{"version not the tag", pub, "BUILDINFO version 1.0.1 does not match tag v1.0.0", []string{"REL=" + signDraft(t, dir, "version",
-			"BUILDINFO", []byte("commit 0123abc\ngo go1.26.11\nversion 1.0.1\n"))}, false},
+			"BUILDINFO", []byte("commit 0123abc\ngo go1.26.12\nversion 1.0.1\n"))}, false},
 		{"tag elsewhere", pub, "tag v1.0.0 does not point at 0123abc", []string{"TAG_COMMIT=4567def"}, false},
 		{"rebuild differs", pub, "differs from CI's", []string{"REBUILD=another tarball"}, true},
 		{"rebuild fails", pub, "the rebuild as nobody failed", []string{"GO_EXIT=1"}, true},
@@ -204,7 +204,7 @@ func signDraft(t *testing.T, dir, name, file string, b []byte) string {
 	tgz := []byte("not really a tarball")
 	os.WriteFile(filepath.Join(rel, "agentbox-1.0.0.tgz"), tgz, 0o644)
 	os.WriteFile(filepath.Join(rel, "SHA256SUMS"), fmt.Appendf(nil, "%x  agentbox-1.0.0.tgz\n", sha256.Sum256(tgz)), 0o644)
-	os.WriteFile(filepath.Join(rel, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.11\nversion 1.0.0\n"), 0o644)
+	os.WriteFile(filepath.Join(rel, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.12\nversion 1.0.0\n"), 0o644)
 	if file != "" {
 		os.WriteFile(filepath.Join(rel, file), b, 0o644)
 	}
@@ -238,7 +238,7 @@ func TestSignReleaseBuildUser(t *testing.T) {
 	tgz := []byte("not really a tarball")
 	os.WriteFile(filepath.Join(rel, "agentbox-1.0.0.tgz"), tgz, 0o644)
 	os.WriteFile(filepath.Join(rel, "SHA256SUMS"), fmt.Appendf(nil, "%x  agentbox-1.0.0.tgz\n", sha256.Sum256(tgz)), 0o644)
-	os.WriteFile(filepath.Join(rel, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.11\nversion 1.0.0\n"), 0o644)
+	os.WriteFile(filepath.Join(rel, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.12\nversion 1.0.0\n"), 0o644)
 	os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+signFakes["gh"]+"\n"), 0o755)
 	os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+signFakes["git"]+"\n"), 0o755)
 	os.WriteFile(filepath.Join(bin, "go"), fmt.Appendf(nil, `#!/bin/sh
@@ -320,13 +320,13 @@ func TestReleaseWorkflow(t *testing.T) {
 			os.Symlink("../elsewhere", filepath.Join(d, "agentbox-1.0.0.tgz"))
 		}, false},
 		{"another commit", func(d string) {
-			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 4567def\ngo go1.26.11\nversion 1.0.0\n"), 0o644)
+			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 4567def\ngo go1.26.12\nversion 1.0.0\n"), 0o644)
 		}, false},
 		{"another version", func(d string) {
-			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.11\nversion 1.0.1\n"), 0o644)
+			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.12\nversion 1.0.1\n"), 0o644)
 		}, false},
 		{"a second commit line", func(d string) {
-			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.11\nversion 1.0.0\ncommit 4567def\n"), 0o644)
+			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.12\nversion 1.0.0\ncommit 4567def\n"), 0o644)
 		}, false},
 		{"a changed tarball", func(d string) { os.WriteFile(filepath.Join(d, "agentbox-1.0.0.tgz"), []byte("other"), 0o644) }, false},
 		{"SHA256SUMS of another file", func(d string) {
@@ -340,7 +340,7 @@ func TestReleaseWorkflow(t *testing.T) {
 			os.Mkdir(d, 0o755)
 			os.WriteFile(filepath.Join(d, "agentbox-1.0.0.tgz"), tgz, 0o644)
 			os.WriteFile(filepath.Join(d, "SHA256SUMS"), fmt.Appendf(nil, "%x  agentbox-1.0.0.tgz\n", sha256.Sum256(tgz)), 0o644)
-			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.11\nversion 1.0.0\n"), 0o644)
+			os.WriteFile(filepath.Join(d, "BUILDINFO"), []byte("commit 0123abc\ngo go1.26.12\nversion 1.0.0\n"), 0o644)
 			c.edit(d)
 			cmd := exec.Command("bash", "-e", "-c", check) // a run step's default shell
 			cmd.Dir, cmd.Env = root, append(os.Environ(), "GITHUB_REF_NAME=v1.0.0", "GITHUB_SHA=0123abc")

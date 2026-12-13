@@ -4,6 +4,7 @@
 # go test failed, so every job's CPU time can count toward the 24 h gate (docs/wiki/Testing-and-Gates.md). A failure
 # whose error is only "context deadline exceeded" passes with a warning if go test logged no failing input and wrote
 # none under the target's testdata/fuzz/: go1.26.11 can end -fuzztime with that error (golang/go#75804, issue #337).
+# go1.26.12 has the fix; the check stays, since a job that ends this way still found no crash.
 # Every other failure fails the job, so the workflow uploads the input. Each new input is first replayed once, alone,
 # so the log says whether it fails again (a crash) or passes (a hang: the fuzz worker hung or died, issue #367).
 set -eu
