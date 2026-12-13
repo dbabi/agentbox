@@ -59,6 +59,8 @@ func FuzzAdmission(f *testing.F) {
 			w.Write([]byte("ok"))
 		})
 	})
+	var took atomic.Int64 // the connections the broker has accepted
+	s.Peer = func(net.Conn) (uint32, error) { took.Add(1); return uint32(os.Getuid()), nil }
 	sock := addTask(f, s, dir, id)
 	pad, fill := bytes.Repeat([]byte("a"), 1<<20), bytes.Repeat([]byte("b"), 4*fuzzBody)
 	heads := []int{0, lim.HeadBytes - 1, lim.HeadBytes, lim.HeadBytes + 1, 4 * lim.HeadBytes, 1 << 20}
@@ -103,6 +105,7 @@ func FuzzAdmission(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, sched []byte) {
 		quiet(t, s, id)
+		took0 := took.Load() // quiet's connection and every earlier one
 		over.Store(false)
 		var m0, m1 runtime.MemStats
 		runtime.GC()
@@ -140,6 +143,11 @@ func FuzzAdmission(f *testing.F) {
 			if err != nil {
 				t.Fatalf("op %d, connection %d: %v", i/3, ci, err)
 			}
+		}
+		// read the heap once the broker has accepted the input's connections: what it allocates for one while the GC
+		// runs, or caches in a sync.Pool, counts as live (#673)
+		for t1 := time.Now(); took.Load()-took0 < int64(len(cs)) && time.Since(t1) < time.Second; {
+			time.Sleep(time.Millisecond)
 		}
 		runtime.GC()
 		runtime.ReadMemStats(&m1)
@@ -293,12 +301,26 @@ func (c *fuzzConn) check(prev []*fuzzConn, lim Limits) string {
 	return ""
 }
 
-// quiet waits up to 3 s until the task's socket holds no connection and no refused one is being answered.
+// quiet waits up to 3 s until the broker has taken from the task's socket every connection dialed so far, and then up
+// to 3 s until it holds no connection and answers no refused one. A connection the client hung up on while it was still
+// in the socket's backlog holds no slot yet, but takes one once the broker accepts it (#673). The broker accepts in
+// order, so once it answers one more connection, it has taken every earlier one.
 func quiet(t *testing.T, s *Server, id string) {
 	t.Helper()
 	s.mu.Lock()
 	ln := s.tasks[id].ln
 	s.mu.Unlock()
+	c, err := net.Dial("unix", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	c.Write([]byte("POST /p0 HTTP/1.1\r\nHost: k\r\nContent-Length: 0\r\n\r\n"))
+	_, err = io.Copy(io.Discard, c) // a reply and the close, or a close or reset with none: the broker took it
+	c.Close()
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the broker took no new connection within 3 s: %v", err)
+	}
 	var n int
 	for range 300 {
 		ln.mu.Lock()
@@ -310,4 +332,35 @@ func quiet(t *testing.T, s *Server, id string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("3 s after the client hung up: %d connections held, %d refused ones answered", n, len(refusing))
+}
+
+// TestQuietBacklog (#673): quiet returns only once the broker has taken every connection from the socket's backlog.
+// A connection that the client hung up on there takes a slot when the broker accepts it, so it could refuse the next
+// input's first connection.
+func TestQuietBacklog(t *testing.T) {
+	s, dir := newServer(t, Limits{Conns: 2}, func(*Task) http.Handler { return http.NotFoundHandler() })
+	free := make(chan struct{})
+	var first atomic.Bool
+	s.Peer = func(net.Conn) (uint32, error) {
+		if first.CompareAndSwap(false, true) {
+			<-free // the broker accepts no further connection until free
+		}
+		return uint32(os.Getuid()), nil
+	}
+	const id = "task_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	sock := addTask(t, s, dir, id)
+	for range 3 {
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	}
+	time.AfterFunc(200*time.Millisecond, func() { close(free) })
+	quiet(t, s, id)
+	select {
+	case <-free:
+	default:
+		t.Fatal("quiet returned before the broker took the client's connections from the backlog")
+	}
 }
