@@ -234,7 +234,8 @@ func TestTailscaleCLI(t *testing.T) {
 	if r := readTailscale(cli(`[ "$1" = status ] && exit 1; echo '{}'`)); r.off == "" || !strings.Contains(r.off, "not running") {
 		t.Errorf("status exits 1: %+v", r)
 	}
-	if r := readTailscale(cli(`case "$1" in status) sleep 30 ;; esac`)); r.read == "" || r.off != "" {
+	hangs := cli(`case "$1" in status) sleep 30 ;; esac`) // read as readTailscale does, with 200 ms for tsTimeout's 5 s
+	if r := readWith(func(args ...string) ([]byte, error) { return tailscale(hangs, 200*time.Millisecond, args...) }); r.read == "" || r.off != "" {
 		t.Errorf("status hangs: %+v", r)
 	}
 	if c := phoneCheck(readTailscale(filepath.Join(dir, "none")), ""); c.State != PhoneOff || !strings.Contains(c.Detail, "no tailscale CLI") {

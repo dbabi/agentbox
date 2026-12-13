@@ -29,6 +29,7 @@ func newDenyRig(t *testing.T, at time.Time) *denyRig {
 	d.at.Store(at.UnixNano())
 	d.c = newDenyAudit(func(rec map[string]any) error { d.got <- rec; return nil })
 	d.c.Now = func() time.Time { return time.Unix(0, d.at.Load()) }
+	d.c.Tick = 10 * time.Millisecond // Run reads the fake clock for a window's or period's end every 10 ms, not every 10 s
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go d.c.Run(ctx)
@@ -114,7 +115,7 @@ func TestDenyThrottle(t *testing.T) {
 	if len(got) != 500 {
 		t.Fatalf("want 500 records for git, got %d", len(got))
 	}
-	d.at.Store(t0.Add(denyPeriod).UnixNano()) // Run's next tick, within 10 s, ends the period
+	d.at.Store(t0.Add(denyPeriod).UnixNano()) // Run's next tick ends the period
 	select {
 	case last := <-d.got:
 		all = append(all, last)

@@ -341,6 +341,7 @@ func TestAttachSessionSockets(t *testing.T) {
 	done := make(chan struct{})
 	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
 	out, _ := io.ReadAll(cli)
+	cli.CloseWrite() // as agentbox attach does once it has read the end, or rootd waits 5 s for it
 	<-done
 	if !strings.Contains(string(out), "token scan: clean") || len(during) != 1 || !ids.Is(ids.Session, during[0].Task) || !ids.Is(ids.Trace, during[0].Trace) {
 		t.Fatalf("output %q; listed while it ran: %+v", out, during)
@@ -363,6 +364,7 @@ func TestAttachSessionSockets(t *testing.T) {
 	done = make(chan struct{})
 	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
 	out, _ = io.ReadAll(cli)
+	cli.CloseWrite()
 	<-done
 	note := "\n[agentbox] session sockets: keys register: refused: refused by the test; the session runs without it: its requests there get 503 BROKER_UNAVAILABLE\r\n"
 	if !strings.HasPrefix(string(out), `{"ok":true`) || !strings.Contains(string(out), note) || !strings.Contains(string(out), "token scan: clean") {
@@ -418,6 +420,7 @@ func TestAttachSessionNotGone(t *testing.T) {
 	done := make(chan struct{})
 	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
 	out, _ := io.ReadAll(cli)
+	cli.CloseWrite() // as agentbox attach does once it has read the end, or rootd waits 5 s for it
 	<-done
 	b, on, _ := attach.Blocked(db, "at")
 	id := b.Session

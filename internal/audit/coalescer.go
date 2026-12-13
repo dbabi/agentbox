@@ -31,6 +31,7 @@ type Coalescer struct {
 	Send   func(rec map[string]any) error // one record on the producer's auditd socket; an error is only logged
 	Period time.Duration                  // how often every group's count ends; 0: only at Flush
 	Now    func() time.Time               // nil: time.Now
+	Tick   time.Duration                  // how often Run ends the windows a minute old and checks Period; 0: 10 s
 
 	mu     sync.Mutex
 	q      chan map[string]any
@@ -114,13 +115,17 @@ func (c *Coalescer) Flush(task string) {
 	}
 }
 
-// Run sends the queued records one at a time, and ends windows (and periods) every 10 s, until ctx ends.
+// Run sends the queued records one at a time, and ends windows (and periods) every Tick, until ctx ends.
 func (c *Coalescer) Run(ctx context.Context) {
 	c.mu.Lock()
 	c.init()
 	q := c.q
 	c.mu.Unlock()
-	t := time.NewTicker(denyWindow / 6)
+	every := c.Tick
+	if every <= 0 {
+		every = denyWindow / 6
+	}
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
