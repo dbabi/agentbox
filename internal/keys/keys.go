@@ -10,16 +10,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agentbox/internal/broker"
@@ -439,7 +442,9 @@ var (
 
 // send is the upstream request: the checked body b, the forwarded headers and the injected key. sent runs once keys
 // holds b no more: once the transport has read all of it, a stream's once the reply head is in or the request failed,
-// and at once for a request with no body.
+// and at once for a request with no body. Its error names the step that failed, for keys' log line (#668): resolve
+// (rootd's answer on resolve-keys.sock), connect (the pinned dial), tls (the handshake) or request (the request and
+// the reply head, on a connection that was up).
 func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key string, sent func()) (*http.Response, error) {
 	u := s.Upstream[ep.vendor] + ep.path
 	if r.URL.RawQuery != "" {
@@ -453,7 +458,11 @@ func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key s
 	} else {
 		sent()
 	}
-	req, err := http.NewRequestWithContext(r.Context(), ep.method, u, body)
+	var step atomic.Value // atomic: a dial the request gave up on still runs, and its trace with it
+	step.Store("connect")
+	ctx := httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+		TLSHandshakeStart: func() { step.Store("tls") }, GotConn: func(httptrace.GotConnInfo) { step.Store("request") }})
+	req, err := http.NewRequestWithContext(ctx, ep.method, u, body)
 	if err != nil {
 		return nil, err
 	}
@@ -471,13 +480,27 @@ func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key s
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	req.Header.Set("Accept-Encoding", "identity") // the reply is scanned for the key as sent: no compressed bytes
+	var resp *http.Response
 	if ub == nil {
-		return s.Transport.RoundTrip(req)
+		resp, err = s.Transport.RoundTrip(req)
+	} else {
+		req.ContentLength, req.GetBody = int64(len(b)), ub.rewind
+		resp, err = s.Transport.RoundTrip(req)
+		ub.drop() // the transport sends the body again no more: the reply head is in, or the request failed
 	}
-	req.ContentLength, req.GetBody = int64(len(b)), ub.rewind
-	resp, err := s.Transport.RoundTrip(req)
-	ub.drop() // the transport sends the body again no more: the reply head is in, or the request failed
-	return resp, err
+	if err != nil {
+		var refused *resolve.Refused
+		var unreached *dial.Error
+		at := step.Load()
+		switch {
+		case errors.As(err, &refused):
+			at = "resolve"
+		case errors.As(err, &unreached):
+			at = "connect"
+		}
+		return nil, fmt.Errorf("%s step: %w", at, err)
+	}
+	return resp, nil
 }
 
 // upBody is a request body that keys lets go of once the transport has read it all (#364): a reply that streams for
