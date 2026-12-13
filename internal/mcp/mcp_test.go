@@ -486,11 +486,16 @@ func TestOplessDenials(t *testing.T) {
 			}
 		}
 	}
-	// Gate.Call: a line over the cap, and one within it, each answered with an op-less body_bytes
+	// Gate.Call: a line over the cap, one past what the gate reads, and one within the cap, each answered with an
+	// op-less body_bytes. The one the gate never read names no op in its witness line (#676).
 	g := NewGate(newGate(t, func(string, json.RawMessage) string { return rpcDenial("null", body) }).sock)
 	big := json.RawMessage(`{"name":"` + strings.Repeat("a", gate.MaxRequest) + `"}`)
 	if r := g.Call(context.Background(), "repo.create", big); r.Refused || r.Witness != body.ID+" repo.create CAP_REACHED gate" {
 		t.Errorf("a line over the cap: %s, witness %q", r.Line(), r.Witness)
+	}
+	unread := json.RawMessage(`{"path":"/srv/app/a","content":"` + strings.Repeat("a", gate.MaxAskRequest) + `"}`)
+	if r := g.Call(context.Background(), "file.write", unread); r.Refused || r.Witness != body.ID+" - CAP_REACHED gate" {
+		t.Errorf("a line past what the gate reads: %s, witness %q", r.Line(), r.Witness)
 	}
 	if r := g.Call(context.Background(), "repo.push", json.RawMessage(push)); !r.Refused || !strings.HasSuffix(r.Witness, " repo.push BROKER_UNAVAILABLE forwarder malformed") {
 		t.Errorf("a 1 KiB line: %s, witness %q", r.Line(), r.Witness)

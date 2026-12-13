@@ -521,6 +521,32 @@ func TestCheckDenial(t *testing.T) {
 	}
 }
 
+// #676: the gate's op-less CAP_REACHED{body_bytes} for a file.write line of 512 KiB and 1 byte, past what the gate reads
+// of a line, gives a witness line with no op, which the witness check leaves unchecked: no gate read that line's op. For
+// a line of 64 KiB and 1 byte, which the gate reads, the line names file.write, as does a refusal that names the op.
+func TestOplessWitness(t *testing.T) {
+	n := int64(512 << 10)
+	opless := Deny(CapReached, "body_bytes", Slots{By: "gate", Limit: &n})
+	named := Deny(CapReached, "body_bytes", Slots{Op: "file.write", By: "gate", Limit: &n})
+	for _, c := range []struct {
+		name string
+		line int // the request line's length, without its newline
+		d    Denial
+		op   string // the witness line's op
+	}{
+		{"an op-less refusal of a line of 512 KiB and 1 byte", 512<<10 + 1, opless, "-"},
+		{"an op-less refusal of a line of 64 KiB and 1 byte", 64<<10 + 1, opless, "file.write"},
+		{"a refusal that names the op, of a line of 512 KiB and 1 byte", 512<<10 + 1, named, "file.write"},
+	} {
+		// as agentbox mcp and gate call know their line: file.write's cap is 64 KiB, and the gate reads 512 KiB of a line
+		sent := Sent{Over: c.line > 64<<10, Unread: c.line > 512<<10}
+		d, w, ok := CheckDenial("file.write", []byte(`{"path":"/srv/app/a","content":"x"}`), sent, c.d.JSON())
+		if !ok || d.ID != c.d.ID || w != c.d.ID+" "+c.op+" CAP_REACHED gate" {
+			t.Errorf("%s: ok=%v %s, witness %q, want op %s", c.name, ok, d.JSON(), w, c.op)
+		}
+	}
+}
+
 // #221: a fix remedy's expect is the one Deny keeps from the closed list, so free text there fails ParseDenial for every
 // code and what that has a fix remedy, and so does a listed expect on a code that takes none.
 func TestFixExpectClosed(t *testing.T) {
