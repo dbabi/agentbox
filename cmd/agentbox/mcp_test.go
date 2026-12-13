@@ -106,6 +106,7 @@ func TestGateCallRelay(t *testing.T) {
 	limit := int64(gate.MaxAskRequest)
 	capped := ops.Deny(ops.CapReached, "body_bytes", ops.Slots{By: "gate", Limit: &limit}) // #355: names no op
 	long := `{"jsonrpc":"2.0","id":1,"method":"repo.create","params":{"name":"` + strings.Repeat("a", gate.MaxRequest) + `"}}`
+	unread := `{"jsonrpc":"2.0","id":1,"method":"file.write","params":{"path":"/srv/app/a","content":"` + strings.Repeat("a", gate.MaxAskRequest) + `"}}`
 	for _, c := range []struct {
 		name, req, reply string
 		ok               bool
@@ -127,6 +128,7 @@ func TestGateCallRelay(t *testing.T) {
 		{"a non-denial error", push, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"` + canary + `"}}`, false, " repo.push BROKER_UNAVAILABLE forwarder malformed"},
 		{"a broker stand-in's line", "x", `{"ok":true,"pid":42,"note":"` + canary + `"}`, false, " - BROKER_UNAVAILABLE forwarder malformed"},
 		{"a cap with no op, for a line over the cap", long, denialLine("null", capped), true, " repo.create CAP_REACHED gate"},
+		{"a cap with no op, for a line past what the gate reads", unread, denialLine("null", capped), true, " - CAP_REACHED gate"}, // #676
 		{"a cap with no op, for a short line", push, denialLine("null", capped), false, " repo.push BROKER_UNAVAILABLE forwarder malformed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

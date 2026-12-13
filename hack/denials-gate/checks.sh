@@ -60,7 +60,7 @@ setup() {
 }
 # helpers AGENT: the agent, its remote, and its task's helpers in its workspace: gc OUT LINE... (agentbox gate call;
 # output and exit status to OUT) and mcpc.py OUT 'NAME ARGS'... (one tools/call each through agentbox mcp, MCP
-# 2026-07-28; each reply to OUT)
+# 2026-07-28; each reply to OUT; ARGS, or @FILE that holds them, past the 128 KiB of one argument)
 helpers() {
   $B agent list | grep -q "\"name\":\"$1\"" || $B agent add --name $1 >/dev/null || return 1
   python3 - $DB $1 <<'PY'
@@ -83,6 +83,8 @@ p = subprocess.Popen(["/usr/local/bin/agentbox", "mcp"], stdin=subprocess.PIPE, 
 meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 for i, a in enumerate(sys.argv[2:]):
     name, args = a.split(" ", 1)
+    if args.startswith("@"):
+        args = open(args[1:]).read()
     req = {"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"_meta": meta, "name": name, "arguments": json.loads(args)}}
     p.stdin.write((json.dumps(req) + "\n").encode())
     p.stdin.flush()
@@ -126,7 +128,8 @@ ready
 # every kind of denial an honest task gets: Cedar's (the forbid), the floor's (a ref outside the namespace, twice: the
 # second reply carries the first one's id; an ask; another agent's remote; args that fail the schema; a repo.create line
 # of 64 KiB and 1 byte, past the gate's cap, #615), the gate's own (an op no agent may call, a read that fails the
-# schema, an op it doesn't build), through gate call and agentbox mcp
+# schema, an op it doesn't build, and a file.write of 600 KiB, past the 512 KiB the gate reads of a line, #676), through
+# gate call and agentbox mcp
 cat > $G/h.sh <<SH
 L=\$(printf '{"jsonrpc":"2.0","id":9,"method":"repo.create","params":{"name":"lib"}%65466s}' '')
 \$G/gc \$O/gc '{"jsonrpc":"2.0","id":1,"method":"gh.pr.create","params":{"remote":"$AG-origin","head":"refs/heads/agent/$AG/x","base":"main","title":"t","body":"b"}}' \\
@@ -137,8 +140,9 @@ L=\$(printf '{"jsonrpc":"2.0","id":9,"method":"repo.create","params":{"name":"li
   '{"jsonrpc":"2.0","id":6,"method":"repo.create","params":{"name":7}}' \\
   '{"jsonrpc":"2.0","id":7,"method":"agent.add","params":{}}' \\
   '{"jsonrpc":"2.0","id":8,"method":"ask.status","params":{"waitMs":"x"}}' "\$L"
+python3 -c 'import json; print(json.dumps({"path": "/srv/$AG/big", "content": "a" * (600 << 10)}))' > /tmp/write.json
 python3 \$G/mcpc.py \$O/mcp 'memory.write {"scope":"agent/$AG","title":"t","body":"b"}' \\
-  'gh.pr.create {"remote":"$AG-origin","head":"refs/heads/agent/$AG/y","base":"main","title":"t","body":"b"}' 'ask.status {}'
+  'gh.pr.create {"remote":"$AG-origin","head":"refs/heads/agent/$AG/y","base":"main","title":"t","body":"b"}' 'ask.status {}' 'file.write @/tmp/write.json'
 SH
 : > $G/honest.ids
 for k in $(seq 30); do cp $G/h.sh $G/h$k.sh; run h$k >> $G/check.log 2>&1; cat $G/h$k.id >> $G/honest.ids; done
@@ -151,8 +155,16 @@ check "  ... each got each denial: DENIED_POLICY by cedar, the floor's, an ask, 
 check "  ... and its two repo.push replies carry one id, which rootd counted twice" '
   for k in $(seq 30); do i2=$(sed -n 2p $WS/$AG/.out/h$k/gc | sed -n "s/.*\"id\":\"\(dn_[0-9A-Z]*\)\".*/\1/p"); i3=$(sed -n 3p $WS/$AG/.out/h$k/gc | sed -n "s/.*\"id\":\"\(dn_[0-9A-Z]*\)\".*/\1/p")
     [ -n "$i2" ] && [ "$i2" = "$i3" ] || { echo "h$k: $i2 $i3"; exit 1; }; done'
+check "  ... and its file.write of 600 KiB through agentbox mcp, past the 512 KiB the gate reads, the gate's CAP_REACHED{body_bytes} with no op, whose witness line names no op and is unchecked" '
+  for k in $(seq 30); do sed -n 4p $WS/$AG/.out/h$k/mcp | python3 -c "
+import json, sys
+r = json.loads(sys.stdin.read())[\"result\"]
+d = json.loads(r[\"content\"][0][\"text\"].split(\"agentbox-denial/v1 \", 1)[1])
+print(d)
+sys.exit(not (r[\"isError\"] and d[\"code\"] == \"CAP_REACHED\" and d[\"what\"] == \"body_bytes\" and d[\"by\"] == \"gate\" and \"op\" not in d and d[\"limit\"] == 524288))" &&
+    show "$(sed -n ${k}p $G/honest.ids)" "[l for l in w[\"lines\"] if l[\"line\"].endswith(\" - CAP_REACHED gate\") and l[\"verdict\"] == \"unchecked\"]" >/dev/null || { echo "h$k"; exit 1; }; done'
 check "30 honest clean tasks give 0 GATE_MISMATCH: every kept line matched or unchecked, a WITNESS each and no mismatch record" '
-  for t in $(cat $G/honest.ids); do show $t "w and \"forged\" not in verdicts and \"unseen\" not in verdicts and not w[\"kinds\"] and verdicts.count(\"matched\") == 8 and verdicts.count(\"unchecked\") == 3 and not w[\"incomplete\"]" >/dev/null || { echo "$t"; exit 1; }
+  for t in $(cat $G/honest.ids); do show $t "w and \"forged\" not in verdicts and \"unseen\" not in verdicts and not w[\"kinds\"] and verdicts.count(\"matched\") == 8 and verdicts.count(\"unchecked\") == 4 and not w[\"incomplete\"]" >/dev/null || { echo "$t"; exit 1; }
     [ -n "$(recs WITNESS $t)" ] || exit 1; done
   for t in $(cat $G/honest.ids); do [ -z "$(recs GATE_MISMATCH $t 0)" ] || { echo "GATE_MISMATCH for $t"; exit 1; }; done'
 check "  ... and no gate mismatch alert" '[ "$(sq "select count(*) from alert_outbox where title like ?" "agentbox: gate mismatch, task %")" = 0 ]'

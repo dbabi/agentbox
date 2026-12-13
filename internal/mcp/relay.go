@@ -262,7 +262,7 @@ func (g *Gate) Call(ctx context.Context, method string, params json.RawMessage) 
 	e.Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	// the line it sent, for the check (#355): a gate that stops reading, after a cap, may still have answered
 	n, err := c.Write(req.Bytes())
-	sent := ops.Sent{Over: req.Len()-1 > gate.RequestCap(method), Unfinished: n < req.Len()}
+	sent := ops.Sent{Over: req.Len()-1 > gate.RequestCap(method), Unread: req.Len()-1 > gate.MaxAskRequest, Unfinished: n < req.Len()}
 	if err != nil && n == 0 { // nothing reached the gate
 		if ctx.Err() != nil {
 			return Reply{}
