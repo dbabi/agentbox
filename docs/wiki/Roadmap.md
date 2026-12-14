@@ -150,7 +150,7 @@ Every milestone 6 gate ran on a fresh arm64 UEFI install with Secure Boot on, in
 | Item | State |
 |---|---|
 | A real tailnet and its policy file, Safari and Chrome on phones, and a hardware security key as the approver key | Not run. They need the owner (issue #661). The gates use a stand-in `tailscale` CLI and HTTPS front, a software passkey in headless Chrome, and software SSH keys. |
-| 24 hours of fuzzing of the milestone 6 parsers, with no crash | Pending: two filtered runs of the nightly fuzz workflow at the milestone's final commit ([the 24 h gate](Testing-and-Gates.md#the-24-h-gate)). They wait until the nightly passes milestone 5's gate, which needs a fix first (issue #673). |
+| 24 hours of fuzzing of the milestone 6 parsers, with no crash | Pending: two filtered runs of the nightly fuzz workflow at the milestone's final commit, between the nightly's own runs ([the 24 h gate](Testing-and-Gates.md#the-24-h-gate)). |
 | An operation a phone may approve that a box runs | Not built. `file.write` has an effect only on test boxes, an agent can't ask for `workspace.restore`, and memory comes in milestone 8. |
 | Signed OS changes, and the binders for build snapshots and `.deb` hashes | Moved to milestone 7, with the OS operations. |
 | Delegation between agents, with the part of a task's ask budget it passes on | Moved to milestone 8, with the agent bus. |
