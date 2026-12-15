@@ -1016,6 +1016,8 @@
           "rate_limited",
           "read_timeout",
           "ref_moved",
+          "ref_update_bytes",
+          "ref_updates",
           "reflect",
           "refused",
           "remote_changed",

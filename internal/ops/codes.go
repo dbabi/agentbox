@@ -128,12 +128,13 @@ var CodeTable = []CodeDef{
 	{Name: "CAP_REACHED", Next: Human, By: []string{"gate", "floor", "git", "keys", "proxy"}, HTTP: 429, Msg: "{op} is over a cap of {limit}.",
 		Whats: cat(ws(Human, "memory_writes_task", "memory_rows", "memory_bytes", "bus_messages", "artifacts", "push_bytes_day"),
 			ws(Stop, "quote_items_task", "quote_items_trace"), ws(Fix, "body_bytes", "decoded_bytes", "header_bytes"),
-			ws(Retry, "header_timeout", "read_timeout", "connections"), ws(Human, "gh_reads_hour")),
+			ws(Retry, "header_timeout", "read_timeout", "connections"), ws(Human, "gh_reads_hour"), ws(Fix, "ref_updates", "ref_update_bytes")),
 		Slots: []string{slotWhat, slotLimit, slotResetsAt}, Remedy: rhuman,
 		WhatRemedy: map[string][]RemedyKind{"quote_items_task": rnone, "quote_items_trace": rnone, "body_bytes": rfix, "decoded_bytes": rfix,
-			"header_bytes": rfix, "header_timeout": rretry, "read_timeout": rretry, "connections": rretry},
+			"header_bytes": rfix, "header_timeout": rretry, "read_timeout": rretry, "connections": rretry, "ref_updates": rfix, "ref_update_bytes": rfix},
 		Admin: "agentbox budget set", AfterMs: 1000,
-		Note: "broker admission (#115): `body_bytes` and `decoded_bytes` (413), `header_bytes` (431), `header_timeout` and `read_timeout` (408), `connections` (429) per task"},
+		Note: "broker admission (#115): `body_bytes` and `decoded_bytes` (413), `header_bytes` (431), `header_timeout` and `read_timeout` (408), `connections` (429) per task; " +
+			"a local push's ref update lines (#439): `ref_updates` over 4096 of them, `ref_update_bytes` over the bytes 4096 take (413)"},
 	{Name: "BUS_REFUSED", Next: Stop, By: []string{"gate", "cedar"}, HTTP: 409, Msg: "{op} is refused by a bus limit.", // cedar: hop-limit (§7)
 		Whats: ws(Stop, "hop", "children", "cycle", "deadline", "parent_ended", "not_cancelable"), Slots: []string{slotWhat}, Remedy: rnone},
 	{Name: "LEASE_HELD", Next: Retry, By: []string{"gate"}, HTTP: 409, Msg: "The lease is held; retry after {afterMs} ms.",

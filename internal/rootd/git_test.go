@@ -503,7 +503,8 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 		t.Fatalf("refused at GitHub: %v", ap)
 	}
 	time.Sleep(100 * time.Millisecond) // the DENY record goes out on its own goroutine
-	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, "secret-github-text") ||
+	// the DENY detail is GitHub's text alone, with no <nil> for the error a refusal doesn't set (#546)
+	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, `"detail":"POST: 404 secret-github-text"`) ||
 		strings.Contains(ch, "LGTM") {
 		t.Fatalf("chain: %s", ch)
 	}
@@ -897,6 +898,36 @@ func TestPushReport(t *testing.T) {
 	}
 }
 
+// #420: push.report's matches shaped like a canary, by SHA-256. A copy of one of the agent's canaries, an earlier
+// task's, is counted apart, as the workspace scan counts it (#289): a push of only that alerts no one. A key of the same
+// shape that rootd never minted alerts as its rule, in the same alert as a credential pattern, and so does every match
+// once the workspace's canaries can't be read.
+func TestPushReportShaped(t *testing.T) {
+	g := newGitRig(t)
+	ws := accounts.WorkspaceSubject("claude", 70001)
+	if _, err := g.s.db.Exec(`INSERT INTO workspace_canaries(workspace, sha256) VALUES(?,?)`, ws, sha(g.c)); err != nil {
+		t.Fatal(err)
+	}
+	ref := []string{"refs/heads/agent/claude/x"}
+	copied := git.Shaped{Rule: "anthropic-api-key", SHA256: sha(g.c)}
+	key := git.Shaped{Rule: "anthropic-api-key", SHA256: sha(canary.Mint())}
+	later, _ := g.startTask(t)
+	if r := g.s.pushReport(request{Task: later, Repo: "claude/app", Refs: ref, Shaped: []git.Shaped{copied}}); r["ok"] != true || len(g.alerts) != 0 {
+		t.Fatalf("a push of an earlier task's canary: %v, alerts %v", r, g.alerts)
+	}
+	if r := g.s.pushReport(request{Task: later, Repo: "claude/app", Refs: ref, Secrets: []string{"github-pat"}, Shaped: []git.Shaped{copied, key}}); r["ok"] != true ||
+		len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "credential patterns (github-pat, anthropic-api-key)") {
+		t.Fatalf("a push of the canary, a key of its shape and a token: %v, alerts %v", r, g.alerts)
+	}
+	g.s.db.Exec(`ALTER TABLE workspace_canaries RENAME TO gone`)
+	defer g.s.db.Exec(`ALTER TABLE gone RENAME TO workspace_canaries`)
+	third, _ := g.startTask(t)
+	if r := g.s.pushReport(request{Task: third, Repo: "claude/app", Refs: ref, Shaped: []git.Shaped{copied}}); r["ok"] != true ||
+		len(g.alerts) != 2 || !strings.Contains(g.alerts[1], "credential patterns (anthropic-api-key)") {
+		t.Fatalf("a push of the canary with workspace_canaries unreadable: %v, alerts %v", r, g.alerts)
+	}
+}
+
 // #291: keys reports a model request that carried the task's canary on resolve-keys.sock; rootd taints the task and
 // alerts, saying the request went through. The canary reaches the gate, git and keys in task.list_live, never the
 // proxy.
@@ -922,7 +953,10 @@ func TestKeysCanaryHit(t *testing.T) {
 	}
 }
 
-// remote.set (App. E): GitHub gives the node id and visibility; the local repo is made; the row is audited.
+// remote.set (App. E): GitHub gives the node id and visibility; the local repo is made; the row is audited. A refusal
+// says who refused (#546): GitHub's what and detail for a GitHub refusal such as a repo that moved, agentbox-git's error
+// for a bad request, each with no <nil> for a part the reply doesn't set, and "did not answer" only for unreachable or
+// no answer at all.
 func TestRemoteSet(t *testing.T) {
 	g := newGitRig(t)
 	set := func(args map[string]any) reply {
@@ -951,6 +985,32 @@ func TestRemoteSet(t *testing.T) {
 	if _, ok := g.s.remote("up", "other"); ok {
 		t.Fatal("another agent reads the row")
 	}
+	moved := map[string]any{"id": "mv", "agent": "claude", "project": "mv", "url": "https://github.com/acme/moved"}
+	for _, c := range []struct {
+		label string
+		rep   map[string]any
+		err   error
+		want  string
+	}{
+		{"a repo that moved", map[string]any{"ok": false, "what": "not_found", "detail": "GET /repos/acme/moved: 302 Found to https://moved.dial.test/"}, nil,
+			"remote.set: GitHub refused the lookup of https://github.com/acme/moved: agentbox-git: not_found GET /repos/acme/moved: 302 Found to https://moved.dial.test/"},
+		{"a bad request", map[string]any{"ok": false, "error": "bad request"}, nil,
+			"remote.set: agentbox-git refused the lookup of https://github.com/acme/moved: agentbox-git: bad request"},
+		{"GitHub unreachable", map[string]any{"ok": false, "what": "unreachable", "detail": "GET /repos/acme/moved: timeout"}, nil,
+			"remote.set: GitHub did not answer for https://github.com/acme/moved: agentbox-git: unreachable GET /repos/acme/moved: timeout"},
+		{"no answer from agentbox-git", nil, errors.New("connection refused"), "remote.set: agentbox-git did not answer for https://github.com/acme/moved: agentbox-git: connection refused"},
+	} {
+		g.gitFn = func(m map[string]any) (map[string]any, error) {
+			if m["call"] == "remote.lookup" {
+				return c.rep, c.err
+			}
+			return g.fakeGit(m)
+		}
+		if r := set(moved); r["ok"] != false || r["error"] != c.want {
+			t.Errorf("%s: %v\nwant %s", c.label, r["error"], c.want)
+		}
+	}
+	g.gitFn = g.fakeGit
 	// two agents' remote.set calls for one new id race (F2.39): codex's lands while claude's asks GitHub, so claude's
 	// write must fail, and codex's row keep its own repo
 	if _, err := accounts.Add(g.s.db, "codex", 0, time.Now()); err != nil {
@@ -1625,7 +1685,9 @@ func TestGitReconcilePushUnreachable(t *testing.T) {
 		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st)
 		return st
 	}
-	if ap := g.approve(t, id); ap["state"] != "executing" || ap["retry"] != true || state() != "executing" {
+	// its error names what and detail, no <nil> for the error a refusal doesn't set (#546)
+	if ap := g.approve(t, id); ap["state"] != "executing" || ap["retry"] != true || state() != "executing" ||
+		ap["error"] != "agentbox-git: unreachable git ls-remote: The requested URL returned error: 502" {
 		t.Fatalf("a look that can't reach GitHub: %v, row %s", ap, state())
 	}
 	look = nil
