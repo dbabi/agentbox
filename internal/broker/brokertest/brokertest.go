@@ -3,7 +3,9 @@ package brokertest
 
 import (
 	"bytes"
+	"compress/flate"
 	"encoding/binary"
+	"hash/crc32"
 )
 
 // Refusal is how soon a broker refuses EmptyBlocks of 4 MiB (#506): 100 ms, and a second under the race detector.
@@ -13,34 +15,62 @@ const Refusal = refusal
 // about 155 bytes, each holding only its end-of-block code, then one empty fixed block that ends the stream. Each
 // block's literal code reaches 15 bits under 137 of its 512 9-bit prefixes, so Go's compress/flate builds 137 link
 // tables for each block, about 36 KiB, while it decodes no byte.
-func EmptyBlocks(size int) []byte {
+func EmptyBlocks(size int) []byte { return EmptyBlocksAfter(nil, size) }
+
+// EmptyBlocksAfter is EmptyBlocks after data: one gzip member of at least size bytes that decodes to data, compressed
+// at level 9 and flushed, and then holds only blocks of nothing. Zeros cost little to send: 31 MiB of them deflate to
+// about 31 KiB, so a body of them has room for nearly size bytes of empty blocks.
+func EmptyBlocksAfter(data []byte, size int) []byte {
 	var w bitWriter
 	w.b.Write([]byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff}) // the gzip header: deflate, no name, no mtime
+	if len(data) > 0 {
+		fw, _ := flate.NewWriter(&w.b, flate.BestCompression)
+		fw.Write(data)
+		fw.Flush() // its blocks, then an empty stored one, which ends on a byte: not the last
+	}
+	for w.b.Len()+len(eightBlocks) <= size { // the bits line up with bytes again after 8 blocks
+		w.b.Write(eightBlocks)
+	}
 	for w.b.Len() < size {
-		w.bits(0, 1)  // BFINAL: more blocks follow
-		w.bits(2, 2)  // BTYPE: dynamic codes
-		w.bits(29, 5) // HLIT: 286 literal/length codes
-		w.bits(1, 5)  // HDIST: 2 distance codes
-		w.bits(15, 4) // HCLEN: all 19 code length codes
-		// code length code lengths, in the order 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15:
-		// symbols 0-15 get 4 bits each, a complete code whose canonical code for symbol s is s itself
-		for i := range 19 {
-			w.bits(uint32(min(i/3, 1))*4, 3)
-		}
-		for _, l := range litLens {
-			w.code(uint32(l), 4)
-		}
-		w.code(1, 4) // two distance codes of 1 bit each: complete
-		w.code(1, 4)
-		w.code(eob, 15)
+		emptyBlock(&w)
 	}
 	w.bits(1, 1) // BFINAL
 	w.bits(1, 2) // BTYPE: fixed codes
 	w.bits(0, 7) // end of block
 	w.flush()
-	w.b.Write(binary.LittleEndian.AppendUint64(nil, 0)) // CRC-32 and size of nothing
+	w.b.Write(binary.LittleEndian.AppendUint32(nil, crc32.ChecksumIEEE(data))) // the trailer: data's CRC-32 and size
+	w.b.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(data))))
 	return w.b.Bytes()
 }
+
+// emptyBlock writes a dynamic block that holds only its end-of-block code: 1,241 bits.
+func emptyBlock(w *bitWriter) {
+	w.bits(0, 1)  // BFINAL: more blocks follow
+	w.bits(2, 2)  // BTYPE: dynamic codes
+	w.bits(29, 5) // HLIT: 286 literal/length codes
+	w.bits(1, 5)  // HDIST: 2 distance codes
+	w.bits(15, 4) // HCLEN: all 19 code length codes
+	// code length code lengths, in the order 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15:
+	// symbols 0-15 get 4 bits each, a complete code whose canonical code for symbol s is s itself
+	for i := range 19 {
+		w.bits(uint32(min(i/3, 1))*4, 3)
+	}
+	for _, l := range litLens {
+		w.code(uint32(l), 4)
+	}
+	w.code(1, 4) // two distance codes of 1 bit each: complete
+	w.code(1, 4)
+	w.code(eob, 15)
+}
+
+// eightBlocks is 8 of emptyBlock's blocks, 1,241 bytes.
+var eightBlocks = func() []byte {
+	var w bitWriter
+	for range 8 {
+		emptyBlock(&w)
+	}
+	return w.b.Bytes()
+}()
 
 // litLens are the blocks' literal/length code lengths, a complete code: seven short codes (1, 3, 4, 5, 7, 8 and 9
 // bits) fill 375 of the 512 9-bit prefixes, 136 more hold two 10-bit codes each, and the last one a chain of codes down

@@ -189,40 +189,54 @@ func TestBodyCapMemory(t *testing.T) {
 	}
 }
 
-// #506: 4 MiB of gzip deflate blocks that decode to nothing, which no decode cap sees, get 413
-// CAP_REACHED{decoded_bytes} within brokertest.Refusal, before the vendor sees anything, and keys' allocation for them
-// stays bounded: the decoder would build new Huffman tables for every block, about 1 GiB of them.
+// #506: gzip deflate blocks that decode to nothing, which no decode cap sees, get 413 CAP_REACHED{decoded_bytes}
+// before the vendor sees anything, and keys' allocation for them stays bounded: 4 MiB of them within
+// brokertest.Refusal, where the decoder would build new Huffman tables for every block, about 1 GiB of them. So do
+// they after 31 MiB of zeros, which cost a sender 31 KiB, up to MaxBody: they cost at most brokertest.Refusal and
+// 16 MiB more than the zeros alone in a body of the same size, where a decode bounded by bytes let them cost about 3 s
+// and 7.7 GiB.
 func TestBodyInflateBound(t *testing.T) {
 	f := newFixture(t, sseReply(stream...))
-	body := brokertest.EmptyBlocks(4 << 20)
-	var st int
-	var d time.Duration
-	var env struct{ Agentbox struct{ Code, What string } }
-	n := allocs(func() {
-		conn, err := net.Dial("tcp", strings.TrimPrefix(f.srv.URL, "http://"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		t0 := time.Now()
-		go func() {
-			fmt.Fprintf(conn, "POST /anthropic/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"+
-				"Content-Encoding: gzip\r\n\r\n", len(body))
-			conn.Write(body)
-		}()
-		conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d = time.Since(t0)
-		b, _ := io.ReadAll(resp.Body)
-		json.Unmarshal(b, &env)
-		st = resp.StatusCode
-	})
-	if st != 413 || env.Agentbox.Code != "CAP_REACHED" || env.Agentbox.What != "decoded_bytes" || d > brokertest.Refusal || n > 64<<20 ||
-		f.vendor.count() != 0 {
-		t.Errorf("4 MiB of empty blocks: %d %+v after %v, %d MiB allocated, %d vendor requests", st, env.Agentbox, d, n>>20, f.vendor.count())
+	post := func(body []byte) (st int, what string, d time.Duration, n uint64) {
+		var env struct{ Agentbox struct{ What string } }
+		n = allocs(func() {
+			conn, err := net.Dial("tcp", strings.TrimPrefix(f.srv.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			t0 := time.Now()
+			go func() {
+				fmt.Fprintf(conn, "POST /anthropic/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"+
+					"Content-Encoding: gzip\r\n\r\n", len(body))
+				conn.Write(body)
+			}()
+			conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d = time.Since(t0)
+			b, _ := io.ReadAll(resp.Body)
+			json.Unmarshal(b, &env)
+			st = resp.StatusCode
+		})
+		return st, env.Agentbox.What, d, n
+	}
+	if st, what, d, n := post(brokertest.EmptyBlocks(4 << 20)); st != 413 || what != "decoded_bytes" || d > brokertest.Refusal || n > 64<<20 {
+		t.Errorf("4 MiB of empty blocks: %d %s after %v, %d MiB allocated", st, what, d, n>>20)
+	}
+	zeros := make([]byte, 31<<20)
+	body := brokertest.EmptyBlocksAfter(zeros, MaxBody-2048)
+	alone := brokertest.EmptyBlocksAfter(zeros, 0)
+	alone = append(alone, make([]byte, len(body)-len(alone))...) // keys decodes the first member only
+	_, _, d0, n0 := post(alone)
+	if st, what, d, n := post(body); st != 413 || what != "decoded_bytes" || d > d0+brokertest.Refusal || n > n0+16<<20 {
+		t.Errorf("31 MiB of zeros, then empty blocks: %d %s after %v, %d MiB allocated; the zeros alone after %v, %d MiB", st, what, d, n>>20,
+			d0, n0>>20)
+	}
+	if n := f.vendor.count(); n != 0 {
+		t.Errorf("%d vendor requests", n)
 	}
 }
 

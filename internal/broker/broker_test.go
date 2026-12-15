@@ -543,10 +543,13 @@ func TestDescriptorRefused(t *testing.T) {
 	}
 }
 
-// #506: a gzip body of deflate blocks that decode to nothing costs the decoder new Huffman tables for each block, and
+// #506: a gzip body of deflate blocks that decode to nothing costs the decoder each block's header and tables, and
 // no decode cap sees it: 4 MiB of them get CAP_REACHED{decoded_bytes} within brokertest.Refusal, with the decode's
-// garbage bounded. ReadBody still reads what encoders write: incompressible data, which they store, a sync flush every
-// 16 KiB, and a few bytes, where the gzip framing outweighs the data.
+// garbage bounded. So do they after zeros, which cost a sender about a byte per KiB decoded: the zeros buy one block
+// for each InflateBlockBytes, not room for as many bytes of empty blocks. Up to 31 MiB of zeros, then empty blocks to
+// the cap, cost at most brokertest.Refusal and 1 MiB more than the zeros alone in a body of the same size, where a
+// decode bounded by bytes spent about 3 s and 7.7 GiB on them. ReadBody still reads what encoders write: incompressible
+// data, which they store, a sync flush every 16 KiB, and a few bytes, where the gzip framing outweighs the data.
 func TestReadBodyInflateBound(t *testing.T) {
 	const limit = 32 << 20
 	read := func(body []byte) ([]byte, time.Duration, uint64, error) {
@@ -558,36 +561,37 @@ func TestReadBodyInflateBound(t *testing.T) {
 		n := allocs(func() { b, err = ReadBody(nopWriter{}, r, limit) })
 		return b, time.Since(t0), n, err
 	}
-	_, d, n, err := read(brokertest.EmptyBlocks(4 << 20))
-	if c := (*Capped)(nil); !errors.As(err, &c) || *c != (Capped{"decoded_bytes", limit}) || d > brokertest.Refusal || n > 64<<20 {
+	capped := func(err error) bool {
+		c := (*Capped)(nil)
+		return errors.As(err, &c) && *c == (Capped{"decoded_bytes", limit})
+	}
+	if _, d, n, err := read(brokertest.EmptyBlocks(4 << 20)); !capped(err) || d > brokertest.Refusal || n > 64<<20 {
 		t.Errorf("4 MiB of empty blocks: %v after %v, %d MiB allocated", err, d, n>>20)
+	}
+	for _, z := range []int{1 << 20, 8 << 20, 16 << 20, 31 << 20} {
+		zeros := make([]byte, z)
+		body := brokertest.EmptyBlocksAfter(zeros, limit-1024)
+		alone := brokertest.EmptyBlocksAfter(zeros, 0)
+		alone = append(alone, make([]byte, len(body)-len(alone))...) // ReadBody decodes the first member only
+		b0, d0, n0, err0 := read(alone)
+		_, d, n, err := read(body)
+		if err0 != nil || len(b0) != z || !capped(err) || d > d0+brokertest.Refusal || n > n0+1<<20 {
+			t.Errorf("%d MiB of zeros, then empty blocks: %v after %v, %d MiB allocated; the zeros alone %d bytes, %v, after %v, %d MiB",
+				z>>20, err, d, n>>20, len(b0), err0, d0, n0>>20)
+		}
 	}
 	rnd := make([]byte, 8<<20)
 	for i := range rnd {
 		rnd[i] = byte(i * 2654435761 >> 13) // no run gzip compresses
-	}
-	gz := func(data []byte, flush int) []byte {
-		var z bytes.Buffer
-		w := gzip.NewWriter(&z)
-		for len(data) > 0 {
-			k := min(len(data), max(flush, 1))
-			w.Write(data[:k])
-			if flush > 0 {
-				w.Flush()
-			}
-			data = data[k:]
-		}
-		w.Close()
-		return z.Bytes()
 	}
 	for _, c := range []struct {
 		name string
 		data []byte
 		body []byte
 	}{
-		{"8 MiB stored", rnd, gz(rnd, 0)},
-		{"a sync flush every 16 KiB", rnd[:1<<20], gz(rnd[:1<<20], 16<<10)},
-		{"two bytes", []byte("hi"), gz([]byte("hi"), 0)},
+		{"8 MiB stored", rnd, gz(t, rnd, gzip.DefaultCompression, 0, gzip.Header{})},
+		{"a sync flush every 16 KiB", rnd[:1<<20], gz(t, rnd[:1<<20], gzip.DefaultCompression, 16<<10, gzip.Header{})},
+		{"two bytes", []byte("hi"), gz(t, []byte("hi"), gzip.DefaultCompression, 0, gzip.Header{})},
 	} {
 		if b, _, _, err := read(c.body); err != nil || !bytes.Equal(b, c.data) {
 			t.Errorf("%s: %d bytes from %d, %v", c.name, len(b), len(c.body), err)
@@ -601,6 +605,9 @@ func TestReadBodyInflateBound(t *testing.T) {
 // bytes: never for what a zip bomb decodes to.
 func FuzzReadBody(f *testing.F) {
 	const max = 4096
+	// the model has no bound on deflate blocks (#506): a body of max bytes holds fewer than InflateBlocks, at 10 bits or
+	// more each
+	const _ = uint(InflateBlocks - max*8/10)
 	gz := func(b []byte) []byte {
 		var z bytes.Buffer
 		w := gzip.NewWriter(&z)
