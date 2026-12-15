@@ -897,6 +897,36 @@ func TestPushReport(t *testing.T) {
 	}
 }
 
+// #420: push.report's matches shaped like a canary, by SHA-256. A copy of one of the agent's canaries, an earlier
+// task's, is counted apart, as the workspace scan counts it (#289): a push of only that alerts no one. A key of the same
+// shape that rootd never minted alerts as its rule, in the same alert as a credential pattern, and so does every match
+// once the workspace's canaries can't be read.
+func TestPushReportShaped(t *testing.T) {
+	g := newGitRig(t)
+	ws := accounts.WorkspaceSubject("claude", 70001)
+	if _, err := g.s.db.Exec(`INSERT INTO workspace_canaries(workspace, sha256) VALUES(?,?)`, ws, sha(g.c)); err != nil {
+		t.Fatal(err)
+	}
+	ref := []string{"refs/heads/agent/claude/x"}
+	copied := git.Shaped{Rule: "anthropic-api-key", SHA256: sha(g.c)}
+	key := git.Shaped{Rule: "anthropic-api-key", SHA256: sha(canary.Mint())}
+	later, _ := g.startTask(t)
+	if r := g.s.pushReport(request{Task: later, Repo: "claude/app", Refs: ref, Shaped: []git.Shaped{copied}}); r["ok"] != true || len(g.alerts) != 0 {
+		t.Fatalf("a push of an earlier task's canary: %v, alerts %v", r, g.alerts)
+	}
+	if r := g.s.pushReport(request{Task: later, Repo: "claude/app", Refs: ref, Secrets: []string{"github-pat"}, Shaped: []git.Shaped{copied, key}}); r["ok"] != true ||
+		len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "credential patterns (github-pat, anthropic-api-key)") {
+		t.Fatalf("a push of the canary, a key of its shape and a token: %v, alerts %v", r, g.alerts)
+	}
+	g.s.db.Exec(`ALTER TABLE workspace_canaries RENAME TO gone`)
+	defer g.s.db.Exec(`ALTER TABLE gone RENAME TO workspace_canaries`)
+	third, _ := g.startTask(t)
+	if r := g.s.pushReport(request{Task: third, Repo: "claude/app", Refs: ref, Shaped: []git.Shaped{copied}}); r["ok"] != true ||
+		len(g.alerts) != 2 || !strings.Contains(g.alerts[1], "credential patterns (anthropic-api-key)") {
+		t.Fatalf("a push of the canary with workspace_canaries unreadable: %v, alerts %v", r, g.alerts)
+	}
+}
+
 // #291: keys reports a model request that carried the task's canary on resolve-keys.sock; rootd taints the task and
 // alerts, saying the request went through. The canary reaches the gate, git and keys in task.list_live, never the
 // proxy.

@@ -350,6 +350,7 @@ The task's next hit tries again.
 
 The hook also runs the credential rules of the workspace scan on every pushed file.
 A match alerts you, but the push still lands: only the canary is sure proof of an exfiltration attempt.
+A copy of a canary that one of the agent's tasks was given is no credential, as for the workspace scan, so a pushed copy of an earlier task's saved environment alerts no one.
 As with the canary, these alerts come at most once an hour for each task, and the audit log records each match.
 
 ## Limits
@@ -359,7 +360,6 @@ As with the canary, these alerts come at most once an hour for each task, and th
   All agents share one token, and GitHub counts its rate limit for the token's whole account. So many busy agents can still reach it.
   Reads stop while fewer than 500 of the hour's requests are left, to keep those for writes. Past the limit, reads and writes get `REMOTE_REJECTED` with `rate_limited` until it resets.
 - The canary is a detection aid, not a guarantee. A task can encode it in a way the scan doesn't cover, and tunnels through the proxy are not scanned.
-- The push hook's credential rules don't know earlier tasks' canaries. A pushed copy of one alerts you as a credential pattern (issue #420).
 - In `--encryption none` mode, the key that encrypts the stored token is a file on the same disk, so the encryption only hides the token from a casual look. The [Security Model](Security-Model.md) explains it.
 - Every process of the git service can read the token, including git's own code that reads an agent's push. A git bug that a push reaches could use the token to write to your remotes without an approval.
 - After a cleared TPM or a new mainboard, the stored token no longer decrypts, and the git service fails at every start until you store it again (step 2). rootd alerts you when that happens. [Encryption and Recovery](Encryption-and-Recovery.md#when-the-tpm-is-cleared-or-the-mainboard-is-replaced) has the steps.
