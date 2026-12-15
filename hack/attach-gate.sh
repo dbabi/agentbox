@@ -39,7 +39,9 @@
 #          until the file is regular again (#224). A session whose systemd-run client is killed is stopped by rootd
 #          before the token scan (its unit has memory.oom.group 1, so an OOM kill takes all of it, #218), and one that
 #          a SIGKILL of rootd leaves running is stopped by rootd's next start,
-#          which drops it as a writer of the workspace; its block stays until --ack-restart (#210). A hostile workspace (links to /etc/shadow, rootd.db and a token
+#          which drops it as a writer of the workspace; its block stays until --ack-restart (#210). A session idle at its
+#          prompt whose admin's agentbox attach is killed is stopped once rootd sees the connection hang up, and its
+#          clean token scan lifts the block (#464). A hostile workspace (links to /etc/shadow, rootd.db and a token
 #          file outside, a symlinked .claude/, FIFOs, a 2 GiB sparse go.sum and CLAUDE.md): the control-path gate
 #          names the link, not what is behind it; a session-home credential file linked outside refuses the attach,
 #          naming it; with that link gone the attach and its token scan finish clean within 120 s (#107). Past 50
@@ -315,6 +317,22 @@ check "#210 rootd SIGKILLed mid-attach: its start stops the session, no unit or 
   $B attach status | grep -q "\"session\":\"$S2\",\"reason\":\"attach_live\""'
 check "  ... a clean rescan keeps the block until --ack-restart, which lifts it" '$B attach rescan --agent at > /tmp/gate-rk; r=$?; cat /tmp/gate-rk;
   [ $r = 1 ] && grep -q -- "--ack-restart" /tmp/gate-rk && $B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false"'
+# #464: a session idle at its prompt writes nothing, so no failed write tells rootd that its admin is gone: the hang-up
+# of the admin's connection does. The admin's input stays open, so no half-close comes first.
+printf 'touch %s/hup\n' $M > /tmp/gate-hup-in
+( { typed /tmp/gate-hup-in; sleep 60; } | attach --cli bash >/tmp/gate-hup 2>&1 & )
+for i in $(seq 300); do [ -e $M/hup ] && break; sleep 0.2; done
+S3=$(ses bash)
+pkill -KILL -f "bin/agentbox attach --agent at --cli bash\$" # the admin's agentbox attach, as a dropped SSH connection ends it
+check "#464 an idle session's admin is killed: rootd sees the hang-up within 5 s and stops the session" '
+  echo "session $S3"; [ -e $M/hup ] && [ -n "$S3" ] && [ "$S3" != "$S2" ] &&
+  for i in $(seq 25); do journalctl -b -u agentbox-rootd -o cat | grep -q "agent.attach at $S3: the admin.s connection hung up" && break; sleep 0.2; done;
+  journalctl -b -u agentbox-rootd -o cat | grep -q "agent.attach at $S3: the admin.s connection hung up: stopping the session"'
+# the stop's SIGTERM reaches the session, which interactive bash ignores: its unit's 15 s stop timeout ends it
+check "  ... the session ends within 30 s, and its clean token scan lifts the block" '
+  for i in $(seq 150); do [ -z "$(sesunit $S3)" ] && $B attach status | grep -qF "\"blocks\":[]" && break; sleep 0.2; done;
+  journalctl -b -u agentbox-rootd -o cat | grep -F "$S3"; [ -z "$(sesunit $S3)" ] && [ ! -e $AS/agentbox-attach-$S3.service ] &&
+  journalctl -b -u agentbox-rootd -o cat | grep -q "agent.attach at: session $S3 ended (.*); token scan: clean, tasks may start" && $B attach status | grep -qF "\"blocks\":[]"'
 # #199, #201: a git dir in session-home, behind a .git link or a relative gitdir:, refuses the attach
 as sh -c "mkdir -p $W/gl && ln -s /home/agent/g $W/gl/.git"
 check "#199 a .git link into session-home refuses the attach, naming it" 'attach --cli bash </dev/null >/tmp/gate-g1 2>&1; r=$?; cat /tmp/gate-g1;

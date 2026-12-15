@@ -553,6 +553,101 @@ func TestAttachEndLine(t *testing.T) {
 	}
 }
 
+// ctxRunner is a session that sees the ctx rootd cancels to stop it.
+type ctxRunner func(context.Context, attach.Session) error
+
+func (f ctxRunner) Run(ctx context.Context, s attach.Session) error { return f(ctx, s) }
+func (ctxRunner) Stop(string, string) error                         { return nil }
+
+// #464: a session idle at its prompt writes nothing, so no failed output write tells rootd that its admin is gone.
+// rootd ends the session once the admin's connection hangs up, and the clean token scan lifts the block. A half-close,
+// which agentbox attach makes when its stdin ends, ends input only: the session runs on.
+func TestAttachHangUp(t *testing.T) {
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no /dev/ptmx")
+	}
+	root := t.TempDir()
+	db, err := OpenDB(filepath.Join(root, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	quickStop(t, os.Getuid(), os.Getgid())
+	p := attach.AgentPaths(root, "at", "x")
+	os.MkdirAll(p.Workspace, 0o755)
+	os.MkdirAll(p.SessionHome, 0o700)
+	tk := &tasks{db: db, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
+		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
+	var end chan struct{}        // closed: the session ends by itself
+	ended := make(chan error, 1) // nil when it ended by itself, else rootd stopped it
+	run := ctxRunner(func(ctx context.Context, sess attach.Session) error {
+		tty, err := os.OpenFile(sess.TTY, os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		defer tty.Close()
+		tty.Write([]byte("$ ")) // its prompt, then nothing
+		select {
+		case <-end:
+			ended <- nil
+			return nil
+		case <-ctx.Done():
+			ended <- ctx.Err()
+			return errors.New("session exited 143")
+		}
+	})
+	s := &server{db: db, tasks: tk, audit: func(map[string]any) error { return nil },
+		cfg: Config{AttachRoot: root, Attach: run, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
+	// idle starts an attach and returns once the session sits at its prompt
+	idle := func() (*net.UnixConn, *bufio.Reader, chan struct{}) {
+		t.Helper()
+		end = make(chan struct{})
+		cli, srv := pair(t)
+		done := make(chan struct{})
+		go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
+		r := bufio.NewReader(cli)
+		if l, _ := r.ReadString('\n'); !strings.Contains(l, `"ok":true`) {
+			t.Fatalf("attach: %q", l)
+		}
+		b := make([]byte, 2)
+		if _, err := io.ReadFull(r, b); err != nil || string(b) != "$ " {
+			t.Fatalf("no prompt: %q %v", b, err)
+		}
+		return cli, r, done
+	}
+
+	cli, r, done := idle()
+	cli.CloseWrite()
+	select {
+	case err := <-ended:
+		t.Fatalf("a half-close ended the session: %v", err)
+	case <-time.After(2 * time.Second):
+	}
+	close(end)
+	out, _ := io.ReadAll(r)
+	<-done
+	if err := <-ended; err != nil || !strings.HasSuffix(string(out), "\r\n"+AttachClean+"\r\n") {
+		t.Fatalf("a half-closed attach: stopped %v; the stream ends %q", err, out)
+	}
+
+	cli, _, done = idle()
+	cli.Close() // agentbox attach exits or is killed, as when the admin's SSH connection drops
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the session ended by itself (%v), not by rootd's stop", err)
+		}
+	case <-time.After(10 * time.Second):
+		close(end)
+		<-done
+		t.Fatal("the session outlived its admin's connection by 10 s")
+	}
+	<-done
+	if b, on, _ := attach.Blocked(db, "at"); on {
+		t.Fatalf("the block stands after the clean token scan: %+v", b)
+	}
+}
+
 // anyAccount is the one account every agent name resolves to.
 type anyAccount Account
 

@@ -488,6 +488,8 @@ Each service runs as its own Linux user, with only the access it needs.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.
   The filter drops terminal escape sequences that could write to your clipboard or inject input.
+- If your connection drops, or `agentbox attach` is killed, rootd stops the session.
+  When only the input of `agentbox attach` ends, such as a pipe into it, the session keeps running.
 - When the session ends, rootd stops its unit and checks that none of its processes is left.
   If one is, or rootd can't tell, tasks stay blocked, with an alert, until `agentbox attach rescan` finds none.
 - Then rootd scans the workspace for the login tokens the session held.

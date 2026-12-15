@@ -16,6 +16,8 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+
+	"golang.org/x/sys/unix"
 )
 
 // attach is agent.attach (§4.2): rootd owns the session PTY and relays its output through the filter. Before the
@@ -182,7 +184,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		io.WriteString(c, "[agentbox] session sockets: "+escaped(m)+"; the session runs without it: its requests there get 503 BROKER_UNAVAILABLE\r\n")
 	}
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	out := make(chan struct{})
 	first := &firstRead{r: master, ch: make(chan struct{})}
 	go func() { // admin input, as typed; EOF stops input only
@@ -204,6 +206,13 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			log.Printf("agent.attach %s %s: relay: %v", r.Name, id, err)
 		}
 		cancel()
+	}()
+	go func() { // a session that writes nothing never fails a write: the admin's hang-up stops it too (#464)
+		defer wg.Done()
+		if hungUp(c, out) {
+			log.Printf("agent.attach %s %s: the admin's connection hung up: stopping the session", r.Name, id)
+			cancel()
+		}
 	}()
 	runErr := s.cfg.Attach.Run(ctx, sess)
 	s.tasks.closeSession(id)               // its network ends with it, before the token scan (#90)
@@ -274,6 +283,32 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 
 // drainWait bounds the wait for the session's output to drain once its processes are gone; tests shorten it.
 var drainWait = 5 * time.Second
+
+// hungUp reports whether c's peer closed its end before done closed. poll raises POLLHUP once both directions are shut:
+// agentbox attach's exit or kill does that, its half-close when its stdin ends does not, and the session runs on then.
+func hungUp(c *net.UnixConn, done <-chan struct{}) bool {
+	rc, err := c.SyscallConn()
+	if err != nil {
+		return false
+	}
+	for {
+		hup := false
+		err := rc.Control(func(fd uintptr) {
+			p := []unix.PollFd{{Fd: int32(fd)}}    // no events: poll reports POLLHUP and POLLERR all the same
+			if n, _ := unix.Poll(p, 200); n == 1 { // a bounded wait, so done is seen soon after the session ends
+				hup = p[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
+			}
+		})
+		select {
+		case <-done: // rootd's own CloseWrite at the end raises POLLHUP too, after a half-close
+			return false
+		default:
+		}
+		if err != nil || hup {
+			return hup
+		}
+	}
+}
 
 // firstRead closes ch once its reader has returned a byte.
 type firstRead struct {
