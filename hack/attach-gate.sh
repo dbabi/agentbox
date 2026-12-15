@@ -42,7 +42,9 @@
 #          which drops it as a writer of the workspace; its block stays until --ack-restart (#210). That session's last
 #          line copies the clean end line, which carries no nonce, so its agentbox attach exits 1 (#508). A session
 #          idle at its prompt whose admin's agentbox attach is killed is stopped once rootd sees the connection hang
-#          up, and its clean token scan lifts the block (#464). A hostile workspace (links to /etc/shadow, rootd.db and a token
+#          up, and its clean token scan lifts the block (#464). The session's UTF-8 reaches a terminal (python3 on a
+#          PTY) that answers the attach's probe as a UTF-8 terminal does as sent; one that answers as a Latin-1 terminal
+#          does, and a pipe, get each character past ASCII as ? and no byte past 0x7F (#497). A hostile workspace (links to /etc/shadow, rootd.db and a token
 #          file outside, a symlinked .claude/, FIFOs, a 2 GiB sparse go.sum and CLAUDE.md): the control-path gate
 #          names the link, not what is behind it; a session-home credential file linked outside refuses the attach,
 #          naming it; with that link gone the attach and its token scan finish clean within 120 s (#107). Past 50
@@ -341,6 +343,47 @@ check "  ... the session ends within 30 s, and its clean token scan lifts the bl
   for i in $(seq 150); do [ -z "$(sesunit $S3)" ] && $B attach status | grep -qF "\"blocks\":[]" && break; sleep 0.2; done;
   journalctl -b -u agentbox-rootd -o cat | grep -F "$S3"; [ -z "$(sesunit $S3)" ] && [ ! -e $AS/agentbox-attach-$S3.service ] &&
   journalctl -b -u agentbox-rootd -o cat | grep -q "agent.attach at: session $S3 ended (.*); token scan: clean, tasks may start" && $B attach status | grep -qF "\"blocks\":[]"'
+# #497: rootd passes the session's UTF-8 only to a terminal that agentbox attach saw decode it: its probe writes é (2
+# bytes) and asks for the cursor position. term.py plays the terminal on a PTY, answering column 2 (UTF-8) or 3 (Latin-1, where
+# é shows as two characters), types the input 3 s later, and saves what came after the probe's erase.
+cat > /tmp/gate-term.py <<'PY'
+import os, pty, select, signal, sys, time
+col, typed, out = sys.argv[1].encode(), open(sys.argv[2], "rb").read(), sys.argv[3]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[4], sys.argv[4:])
+buf, answered, sent, end = b"", 0, False, time.time() + 180
+while time.time() < end:
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            b = os.read(fd, 65536)
+        except OSError:  # EIO: the CLI is gone
+            break
+        if not b:
+            break
+        buf += b
+        if not answered and b"\x1b[6n" in buf:
+            os.write(fd, b"\x1b[1;" + col + b"R")
+            answered = time.time()
+    if answered and not sent and time.time() - answered > 3:
+        os.write(fd, typed)
+        sent = True
+else:
+    os.kill(pid, signal.SIGKILL)
+os.waitpid(pid, 0)
+open(out, "wb").write(buf.split(b"\r\x1b[K", 1)[-1])
+PY
+printf 'printf "u8: \\304\\2336n \\303\\251 end\\n"; exit\n' > /tmp/gate-u8-in
+ascii() { python3 -c 'import sys; sys.exit(max(open(sys.argv[1], "rb").read(), default=0) > 127)' "$1"; } # no byte past 0x7F
+check "#497 piped, agentbox attach probes no terminal: each character the session prints past ASCII arrives as ?, and no byte past 0x7F" '
+  typed /tmp/gate-u8-in | attach --cli bash >/tmp/gate-u8p 2>&1; cat -v /tmp/gate-u8p;
+  grep -qF "u8: ?6n ? end" /tmp/gate-u8p && grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-u8p && ascii /tmp/gate-u8p'
+check "  ... a terminal that moved one column for the 2-byte character of the probe decodes UTF-8, and gets the UTF-8 of the session as sent" '
+  python3 /tmp/gate-term.py 2 /tmp/gate-u8-in /tmp/gate-u8t $B attach --agent at --cli bash; cat -v /tmp/gate-u8t;
+  LC_ALL=C grep -qF "$(printf "u8: \304\2336n \303\251 end")" /tmp/gate-u8t && grep -qF "session exited 0; nonce " /tmp/gate-u8t'
+check "  ... one that moved two, as a Latin-1 terminal does, gets each character past ASCII as ?, and no byte past 0x7F" '
+  python3 /tmp/gate-term.py 3 /tmp/gate-u8-in /tmp/gate-u8l $B attach --agent at --cli bash; cat -v /tmp/gate-u8l;
+  grep -qF "u8: ?6n ? end" /tmp/gate-u8l && grep -qF "session exited 0; nonce " /tmp/gate-u8l && ascii /tmp/gate-u8l'
 # #199, #201: a git dir in session-home, behind a .git link or a relative gitdir:, refuses the attach
 as sh -c "mkdir -p $W/gl && ln -s /home/agent/g $W/gl/.git"
 check "#199 a .git link into session-home refuses the attach, naming it" 'attach --cli bash </dev/null >/tmp/gate-g1 2>&1; r=$?; cat /tmp/gate-g1;

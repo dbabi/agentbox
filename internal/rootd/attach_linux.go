@@ -202,9 +202,12 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		}
 		io.Copy(master, c)
 	}()
+	// only a terminal that agentbox attach saw decode UTF-8 gets the session's UTF-8 (#497)
+	filter := attach.NewFilter(c)
+	filter.ASCII = !r.UTF8
 	go func() { // session output, filtered; a gone admin stops the session
 		defer close(out)
-		if _, err := io.Copy(attach.NewFilter(c), first); err != nil && !errors.Is(err, syscall.EIO) {
+		if _, err := io.Copy(filter, first); err != nil && !errors.Is(err, syscall.EIO) {
 			log.Printf("agent.attach %s %s: relay: %v", r.Name, id, err)
 		}
 		cancel()

@@ -64,16 +64,17 @@ func cmdAttach(args []string) error {
 		return errors.New("attach: --agent is required")
 	}
 	rows, cols := termSize(os.Stdout)
+	u8, typed := utf8Term(os.Stdin, os.Stdout) // rootd passes the session's UTF-8 only to a terminal that decodes it (#497)
 	c, err := net.Dial("unix", AdminSocket)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
 	req := map[string]any{"op": "agent.attach", "name": *agent, "cli": *cli, "argv": extra, "rows": rows, "cols": cols, "term": os.Getenv("TERM"),
-		"ackControlChanges": *ack}
+		"ackControlChanges": *ack, "utf8": u8}
 	b, _ := json.Marshal(req)
 	c.SetDeadline(time.Now().Add(60 * time.Second))
-	if _, err := c.Write(append(b, '\n')); err != nil {
+	if _, err := c.Write(append(append(b, '\n'), typed...)); err != nil { // typed: rootd holds it for the session
 		return err
 	}
 	r := bufio.NewReader(c)

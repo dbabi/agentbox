@@ -572,6 +572,52 @@ func nonce(t *testing.T, out string) string {
 	return rep.Nonce
 }
 
+// #497: the session's UTF-8 reaches the admin as sent only when agentbox attach saw the admin's terminal decode UTF-8.
+// Otherwise each character past ASCII arrives as '?', so a terminal outside UTF-8 mode gets no byte it reads as C1.
+func TestAttachASCII(t *testing.T) {
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no /dev/ptmx")
+	}
+	root := t.TempDir()
+	db, err := OpenDB(filepath.Join(root, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	quickStop(t, os.Getuid(), os.Getgid())
+	p := attach.AgentPaths(root, "at", "x")
+	os.MkdirAll(p.Workspace, 0o755)
+	os.MkdirAll(p.SessionHome, 0o700)
+	tk := &tasks{db: db, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
+		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
+	fr := &fakeRunner{run: func(sess attach.Session) error {
+		tty, err := os.OpenFile(sess.TTY, os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		defer tty.Close()
+		_, err = tty.Write([]byte("u8: \u011b6n \u00e9 end\r\n")) // ě is C4 9B: a CSI in a Latin-1 terminal
+		return err
+	}}
+	s := &server{db: db, tasks: tk, audit: func(map[string]any) error { return nil },
+		cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
+	for _, u8 := range []bool{true, false} {
+		cli, srv := pair(t)
+		done := make(chan struct{})
+		go func() {
+			s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash", UTF8: u8}, nil)
+			close(done)
+		}()
+		b, _ := io.ReadAll(cli)
+		cli.CloseWrite()
+		<-done
+		want := map[bool]string{true: "u8: \u011b6n \u00e9 end", false: "u8: ?6n ? end"}[u8]
+		if !strings.Contains(string(b), want) || !u8 && strings.ContainsFunc(string(b), func(r rune) bool { return r > 0x7f }) {
+			t.Errorf("utf8 %v: the admin got %q, want %q in it", u8, b, want)
+		}
+	}
+}
+
 // ctxRunner is a session that sees the ctx rootd cancels to stop it.
 type ctxRunner func(context.Context, attach.Session) error
 

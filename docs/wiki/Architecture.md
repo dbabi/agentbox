@@ -488,6 +488,10 @@ Each service runs as its own Linux user, with only the access it needs.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.
   The filter drops terminal escape sequences that could write to your clipboard or inject input.
+- `agentbox attach` first asks your terminal whether it decodes UTF-8.
+  If it doesn't, or doesn't answer in 2 seconds, each character past ASCII in the session's output shows as `?`.
+  So does it when the input or output of `agentbox attach` is not a terminal.
+  A terminal outside UTF-8 mode would read some bytes of that text as control codes.
 - If your connection drops, or `agentbox attach` is killed, rootd stops the session.
   When only the input of `agentbox attach` ends, such as a pipe into it, the session keeps running.
 - When the session ends, rootd stops its unit and checks that none of its processes is left.
