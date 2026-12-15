@@ -34,7 +34,7 @@ import (
 	"agentbox/internal/taskrun/gomodfilter"
 )
 
-// Upstream is the cache's one upstream, and the allowlist entry that turns it on (proxy.golang.org:443).
+// Upstream is the cache's module upstream: its files come from proxy.golang.org, their checksums from SumHost.
 const Upstream = gomodfilter.Upstream
 
 // Prefix is the cache path on a task's proxy socket.
@@ -65,15 +65,15 @@ func DefaultLimits() Limits {
 type Config struct {
 	Root string // data/cache
 	Key  string // the checksum database's verifier key: SumKey
-	// Upstream is a pinned TCP connection to proxy.golang.org:443 for task: rootd's answers only (§6.3). The cache adds
-	// TLS with SNI proxy.golang.org.
-	Upstream func(ctx context.Context, task string) (net.Conn, error)
+	// Upstream is a pinned TCP connection to host:443 for task, host Upstream or SumHost: rootd's answers only (§6.3).
+	// The cache adds TLS with SNI host.
+	Upstream func(ctx context.Context, task, host string) (net.Conn, error)
 	Roots    *x509.CertPool // the TLS roots; nil: the system's
 	// Audit sends one record on the proxy's auditd producer socket and returns nil only on its ACK: the task's TAINT
 	// before any lookup or byte, and the CACHE records of fills, mismatches, corrupt blobs and purges.
 	Audit   func(rec map[string]any) error
 	Alert   func(agent, reason string)      // cache.alert{agent, reason} on resolve-proxy.sock
-	Allowed func(agent string) bool         // proxy.golang.org:443 is on the agent's allowlist (CONNECT step 1)
+	Allowed func(agent string) bool         // proxy.golang.org:443 and sum.golang.org:443 are on its lists (CONNECT step 1)
 	Private func(agent string) string       // the agent's go.private patterns, "" for none
 	Live    func(task string) bool          // the task is still registered: a revoked task's fill inserts no row
 	Free    func(dir string) (int64, error) // free pool bytes; nil: statfs
@@ -503,9 +503,9 @@ func (c *Cache) free(dir string) (int64, error) {
 	return int64(st.Bavail) * int64(st.Bsize), nil
 }
 
-// client is the task's upstream client: TLS with SNI proxy.golang.org over the pinned dial, GET only, no redirects,
-// no cookies, no credentials, the bytes as sent (no transparent gunzip). One per task, so its connections live only as
-// long as the task; a revoke closes them.
+// client is the task's upstream client for both hosts: TLS with SNI proxy.golang.org or sum.golang.org over the pinned
+// dial for that host, GET only, no redirects, no cookies, no credentials, the bytes as sent (no transparent gunzip).
+// One per task, so its connections live only as long as the task; a revoke closes them.
 func (c *Cache) client(ts *taskState, task string) *http.Client {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
@@ -516,12 +516,16 @@ func (c *Cache) client(ts *taskState, task string) *http.Client {
 			DisableCompression: true,
 			MaxConnsPerHost:    4,
 			IdleConnTimeout:    90 * time.Second,
-			DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				conn, err := c.cfg.Upstream(ctx, task)
+			DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+				host, port, _ := net.SplitHostPort(addr)
+				if host != Upstream && host != SumHost || port != "443" {
+					return nil, fmt.Errorf("gocache: no upstream %s", addr)
+				}
+				conn, err := c.cfg.Upstream(ctx, task, host)
 				if err != nil {
 					return nil, err
 				}
-				tc := tls.Client(conn, &tls.Config{ServerName: Upstream, RootCAs: c.cfg.Roots, NextProtos: []string{"h2", "http/1.1"},
+				tc := tls.Client(conn, &tls.Config{ServerName: host, RootCAs: c.cfg.Roots, NextProtos: []string{"h2", "http/1.1"},
 					MinVersion: tls.VersionTLS12})
 				if err := tc.HandshakeContext(ctx); err != nil {
 					conn.Close()
@@ -687,7 +691,8 @@ func (c *Cache) Purge(agent string) error {
 
 // Open opens the stores of agents, as the proxy does at start: each open is the start sweep (no temp file, no blob
 // without a row, no row without a blob). data/cache is root-owned 0711, so the proxy can't list it: it names the
-// agents whose lists hold proxy.golang.org:443, the only ones that can fill. A missing store is skipped.
+// agents whose lists hold proxy.golang.org:443 and sum.golang.org:443, the only ones that can fill. A missing store is
+// skipped.
 func (c *Cache) Open(agents ...string) error {
 	var errs []error
 	for _, a := range agents {
