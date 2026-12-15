@@ -151,6 +151,13 @@ func (s *store) current() bool {
 	return err == nil && id == s.id
 }
 
+// gone reports whether the store's id file is missing: rootd deleted the store, or made it again and no store opened
+// it yet. Only openStore writes an id, and store() then replaces s. Any other error is no answer, so s stays open.
+func (s *store) gone() bool {
+	_, err := os.Lstat(filepath.Join(s.dir, "id"))
+	return errors.Is(err, os.ErrNotExist)
+}
+
 func (s *store) close() {
 	s.cancel()
 	s.db.Close()
