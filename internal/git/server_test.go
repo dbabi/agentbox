@@ -23,6 +23,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"agentbox/internal/broker"
 	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
@@ -596,14 +597,13 @@ func TestWants(t *testing.T) {
 	}
 	// #506: deflate blocks that decode to nothing stop at broker.Gunzip's bound, and then may want anything, also after
 	// 8 MiB of zeros, after which a decode bounded by bytes read them for about 0.8 s and 2 GiB
-	for name, body := range map[string][]byte{"4 MiB of empty blocks": brokertest.EmptyBlocks(4 << 20),
-		"8 MiB of zeros, then empty blocks to 16 MiB": brokertest.EmptyBlocksAfter(make([]byte, 8<<20), maxWantBody-2048)} {
+	for _, c := range emptyBlockBodies(maxWantBody - 2048) {
 		var ok bool
 		var w []string
 		t0 := time.Now()
-		n := allocs(func() { w, ok = Wants(body, "gzip") })
-		if d := time.Since(t0); ok || d > brokertest.Refusal || n > 64<<20 {
-			t.Errorf("%s: %v %v after %v, %d MiB allocated", name, w, ok, d, n>>20)
+		n := allocs(func() { w, ok = Wants(c.body, "gzip") })
+		if d := time.Since(t0); ok || d > c.in || n > 64<<20 {
+			t.Errorf("%s: %v %v after %v, %d MiB allocated", c.name, w, ok, d, n>>20)
 		}
 	}
 	if _, ok := Wants([]byte(v0), "br"); ok {
@@ -938,7 +938,7 @@ func TestServeGzipPush(t *testing.T) {
 }
 
 // #506: a gzip push of deflate blocks that decode to nothing, which no decode cap sees, gets 413
-// CAP_REACHED{decoded_bytes} within brokertest.Refusal, with the service's allocation bounded, and none of it reaches
+// CAP_REACHED{decoded_bytes} in time (emptyBlockBodies), with the service's allocation bounded, and none of it reaches
 // git: for 4 MiB of them the decoder would build new Huffman tables for every block, about 1 GiB of them. So does one
 // that decodes 8 MiB of zeros first, which a decode bounded by bytes refused only after about 1 s and 2 GiB: there
 // each decoded byte bought room for one more of empty blocks, and a push may decode to MaxPush plus spoolSlack. The
@@ -947,13 +947,12 @@ func TestServeGzipPushInflateBound(t *testing.T) {
 	b := newHTTPBox(t)
 	repo := Repo(b.s.Root, "claude", "app")
 	pushes := len(b.rd.seen("op", "push.report"))
-	for name, body := range map[string][]byte{"4 MiB of empty blocks": brokertest.EmptyBlocks(4 << 20),
-		"8 MiB of zeros, then empty blocks to 16 MiB": brokertest.EmptyBlocksAfter(make([]byte, 8<<20), 16<<20)} {
+	for _, c := range emptyBlockBodies(16 << 20) {
 		var r *http.Response
 		var out []byte
 		var d time.Duration
 		n := allocs(func() {
-			req, _ := http.NewRequest(http.MethodPost, b.url+"/app/git-receive-pack", bytes.NewReader(body))
+			req, _ := http.NewRequest(http.MethodPost, b.url+"/app/git-receive-pack", bytes.NewReader(c.body))
 			req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
 			req.Header.Set("Content-Encoding", "gzip")
 			t0 := time.Now()
@@ -965,9 +964,9 @@ func TestServeGzipPushInflateBound(t *testing.T) {
 			r.Body.Close()
 			d = time.Since(t0)
 		})
-		if c, den, ok := ops.ParseDenialHeader(r.Header.Get(ops.DenialHeaderName)); r.StatusCode != 413 || !ok || c != ops.CapReached ||
-			den.What != "decoded_bytes" || d > brokertest.Refusal || n > 64<<20 {
-			t.Fatalf("%s: %d %q %.200q after %v, %d MiB allocated", name, r.StatusCode, r.Header.Get(ops.DenialHeaderName), out, d, n>>20)
+		if code, den, ok := ops.ParseDenialHeader(r.Header.Get(ops.DenialHeaderName)); r.StatusCode != 413 || !ok || code != ops.CapReached ||
+			den.What != "decoded_bytes" || d > c.in || n > 64<<20 {
+			t.Fatalf("%s: %d %q %.200q after %v, %d MiB allocated", c.name, r.StatusCode, r.Header.Get(ops.DenialHeaderName), out, d, n>>20)
 		}
 		denyRecord(t, b, "decoded_bytes")
 	}
@@ -979,6 +978,27 @@ func TestServeGzipPushInflateBound(t *testing.T) {
 	}
 	if l, _ := os.ReadDir(filepath.Join(b.s.Root, ".spool")); len(l) != 0 {
 		t.Fatalf("spool files left: %v", l)
+	}
+}
+
+// emptyBlockBodies are #506's gzip bodies: 4 MiB of deflate blocks that decode to nothing, and 8 MiB of zeros, then
+// such blocks up to size. in is how soon a refusal must come: brokertest.Refusal for each broker.InflateBlocks blocks
+// the bound lets the body start, as for the 4 MiB.
+func emptyBlockBodies(size int) []struct {
+	name string
+	body []byte
+	in   time.Duration
+} {
+	in := func(zeros int) time.Duration {
+		return brokertest.Refusal * time.Duration(broker.InflateBlocks+zeros/broker.InflateBlockBytes) / broker.InflateBlocks
+	}
+	return []struct {
+		name string
+		body []byte
+		in   time.Duration
+	}{
+		{"4 MiB of empty blocks", brokertest.EmptyBlocks(4 << 20), in(0)},
+		{"8 MiB of zeros, then empty blocks", brokertest.EmptyBlocksAfter(make([]byte, 8<<20), size), in(8 << 20)},
 	}
 }
 

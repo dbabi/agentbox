@@ -807,7 +807,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   A request with the canary still goes to the vendor, but the task is tainted and you get one alert for it.
 - A vendor's `401` or `403` becomes keys' own `502`, with no vendor bytes.
 - It caps each request: the header size and time, the body size, before and after `gzip`, and 16 open connections per task.
-  A `gzip` body with far more deflate blocks than it decodes to gets the same refusal as one that decodes past the cap.
+  A `gzip` body with more deflate blocks than its decoded size allows gets the same refusal as one that decodes past the cap.
   A body must keep arriving at 256 KiB/s after its first 2 s.
   Its JSON may nest at most 64 levels and hold at most 262144 values.
   Keys reads and checks at most 6 bodies at once, 2 per agent, so one agent's slow requests never hold up another's.

@@ -547,8 +547,9 @@ func TestDescriptorRefused(t *testing.T) {
 // no decode cap sees it: 4 MiB of them get CAP_REACHED{decoded_bytes} within brokertest.Refusal, with the decode's
 // garbage bounded. So do they after zeros, which cost a sender about a byte per KiB decoded: the zeros buy one block
 // for each InflateBlockBytes, not room for as many bytes of empty blocks. Up to 31 MiB of zeros, then empty blocks to
-// the cap, cost at most brokertest.Refusal and 1 MiB more than the zeros alone in a body of the same size, where a
-// decode bounded by bytes spent about 3 s and 7.7 GiB on them. ReadBody still reads what encoders write: incompressible
+// the cap, cost at most 1 MiB more than the zeros alone in a body of the same size, and brokertest.Refusal more for
+// each InflateBlocks blocks the bound lets them start, as for the 4 MiB. A decode bounded by bytes spent about 3 s and
+// 7.7 GiB on them. ReadBody still reads what encoders write: incompressible
 // data, which they store, a sync flush every 16 KiB, and a few bytes, where the gzip framing outweighs the data.
 func TestReadBodyInflateBound(t *testing.T) {
 	const limit = 32 << 20
@@ -575,7 +576,8 @@ func TestReadBodyInflateBound(t *testing.T) {
 		alone = append(alone, make([]byte, len(body)-len(alone))...) // ReadBody decodes the first member only
 		b0, d0, n0, err0 := read(alone)
 		_, d, n, err := read(body)
-		if err0 != nil || len(b0) != z || !capped(err) || d > d0+brokertest.Refusal || n > n0+1<<20 {
+		in := brokertest.Refusal * time.Duration(InflateBlocks+z/InflateBlockBytes) / InflateBlocks
+		if err0 != nil || len(b0) != z || !capped(err) || d > d0+in || n > n0+1<<20 {
 			t.Errorf("%d MiB of zeros, then empty blocks: %v after %v, %d MiB allocated; the zeros alone %d bytes, %v, after %v, %d MiB",
 				z>>20, err, d, n>>20, len(b0), err0, d0, n0>>20)
 		}

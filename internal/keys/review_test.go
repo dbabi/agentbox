@@ -192,9 +192,9 @@ func TestBodyCapMemory(t *testing.T) {
 // #506: gzip deflate blocks that decode to nothing, which no decode cap sees, get 413 CAP_REACHED{decoded_bytes}
 // before the vendor sees anything, and keys' allocation for them stays bounded: 4 MiB of them within
 // brokertest.Refusal, where the decoder would build new Huffman tables for every block, about 1 GiB of them. So do
-// they after 31 MiB of zeros, which cost a sender 31 KiB, up to MaxBody: they cost at most brokertest.Refusal and
-// 16 MiB more than the zeros alone in a body of the same size, where a decode bounded by bytes let them cost about 3 s
-// and 7.7 GiB.
+// they after 31 MiB of zeros, which cost a sender 31 KiB, up to MaxBody: they cost at most 16 MiB more than the zeros
+// alone in a body of the same size, and brokertest.Refusal more for each broker.InflateBlocks blocks the bound lets
+// them start, as for the 4 MiB. A decode bounded by bytes let them cost about 3 s and 7.7 GiB.
 func TestBodyInflateBound(t *testing.T) {
 	f := newFixture(t, sseReply(stream...))
 	post := func(body []byte) (st int, what string, d time.Duration, n uint64) {
@@ -231,7 +231,8 @@ func TestBodyInflateBound(t *testing.T) {
 	alone := brokertest.EmptyBlocksAfter(zeros, 0)
 	alone = append(alone, make([]byte, len(body)-len(alone))...) // keys decodes the first member only
 	_, _, d0, n0 := post(alone)
-	if st, what, d, n := post(body); st != 413 || what != "decoded_bytes" || d > d0+brokertest.Refusal || n > n0+16<<20 {
+	in := brokertest.Refusal * time.Duration(broker.InflateBlocks+len(zeros)/broker.InflateBlockBytes) / broker.InflateBlocks
+	if st, what, d, n := post(body); st != 413 || what != "decoded_bytes" || d > d0+in || n > n0+16<<20 {
 		t.Errorf("31 MiB of zeros, then empty blocks: %d %s after %v, %d MiB allocated; the zeros alone after %v, %d MiB", st, what, d, n>>20,
 			d0, n0>>20)
 	}
