@@ -315,7 +315,7 @@ func TestUsage(t *testing.T) {
 		t.Errorf("$4 per million input tokens: %d nanodollars", c)
 	}
 	// 1000 input tokens as 1 h cache writes (2x), 1000 output tokens and 2 web searches
-	if r := p.reserve(1000, 3000, 2); r != 1000*8000+1000*20000+2*10_000_000 {
+	if r := p.reserve(1000, 3000, 2, 0); r != 1000*8000+1000*20000+2*10_000_000 {
 		t.Errorf("reserve %d", r)
 	}
 }

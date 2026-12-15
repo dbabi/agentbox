@@ -798,6 +798,13 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   From the `_20260209` versions on, web search and web fetch filter their results in code execution that the vendor runs for them.
   Keys accepts that code execution's blocks with the web tool.
   Code execution as a tool of its own still needs the policy to name it.
+- Keys allows a vendor tool only if it can bill what the vendor charges for it, even when the policy names the tool.
+  Web search and OpenAI's file search are billed per search.
+  Web fetch, tool search, MCP and computer use cost only their tokens.
+  Keys refuses OpenAI's `code_interpreter` and `image_generation`, and Anthropic's `advisor`, because it can't bill them.
+  The code interpreter is billed by the minute, which no reply reports, and the other two bill another model's tokens.
+  Anthropic bills code execution by its run time, except beside a `_20260209` or later web search or web fetch tool.
+  So keys allows code execution only beside one of those.
 - It strips the client's auth and adds the real key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
 - Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
@@ -806,10 +813,10 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   A split during the day keeps what each agent already spent and shares out only the rest of the cap.
   Over either limit, it answers `429` with `x-should-retry: false`.
   The worst case prices the request's input as a prompt-cache write, the costliest input rate.
-  It also counts the web searches the request allows.
-  A web search costs $10 per 1,000.
-  A tool's `max_uses`, or OpenAI's `max_tool_calls`, caps them; with neither, keys counts 10.
-  Keys then bills what the vendor reports: tokens at each model's own cache rates, and each web search.
+  It also counts the web searches and file searches the request allows.
+  A web search costs $10 per 1,000, and an OpenAI file search $2.50 per 1,000.
+  A tool's `max_uses`, or OpenAI's `max_tool_calls`, caps them; with neither, keys counts 10 for each tool.
+  Keys then bills what the vendor reports: tokens at each model's own cache rates, and each search.
   On a streamed Chat Completions request, it asks OpenAI for usage.
   It drops that usage chunk if the task did not ask for it.
   A stream that ends before its final usage count, because the task or the vendor hung up, is billed the full reservation.

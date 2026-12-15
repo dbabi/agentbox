@@ -290,6 +290,56 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+// #392: a server tool passes only when keys can bill what the vendor charges for it, even when the policy names its
+// family. Code execution bills its run time, which no reply reports, but costs nothing in a request that also has a
+// web search or web fetch tool of version 20260209 or later. OpenAI's code interpreter bills its containers by the
+// minute; image generation and the advisor bill another model's tokens. A file search bills per call, which the reply
+// lists: its reservation holds 10 calls, or max_tool_calls.
+func TestServerToolBilling(t *testing.T) {
+	msgs, resp := endpoints["/anthropic/v1/messages"], endpoints["/openai/v1/responses"]
+	all := func(string) bool { return true }
+	claude := func(tools string) string {
+		return `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"tools":[` + tools + `]}`
+	}
+	const exec = `{"type":"code_execution_20260120","name":"code_execution"}`
+	for _, c := range []struct {
+		name      string
+		ep        endpoint
+		body, ptr string
+	}{
+		{"code execution alone", msgs, claude(exec), "/tools/0/type"},
+		{"code execution beside a web search of 20250305", msgs, claude(exec + `,{"type":"web_search_20250305","name":"web_search"}`), "/tools/0/type"},
+		{"code execution beside a web fetch of 20250910", msgs, claude(`{"type":"web_fetch_20250910","name":"web_fetch"},` + exec), "/tools/1/type"},
+		{"OpenAI's code interpreter", resp, `{"model":"gpt-6.2-sol","input":"hi","tools":[{"type":"code_interpreter","container":{"type":"auto"}}]}`, "/tools/0/type"},
+		{"image generation", resp, `{"model":"gpt-6.2-sol","input":"hi","tools":[{"type":"image_generation"}]}`, "/tools/0/type"},
+		{"the advisor", msgs, claude(`{"type":"advisor_20260301","name":"advisor","model":"claude-opus-5-5"}`), "/tools/0/type"},
+	} {
+		if _, r := validate(c.ep, []byte(c.body), all); r == nil || r.what != "server_tool" || r.ptr != c.ptr {
+			t.Errorf("%s, the policy naming every family: %+v, want server_tool at %s", c.name, r, c.ptr)
+		}
+	}
+	for _, c := range []struct {
+		name         string
+		ep           endpoint
+		body         string
+		server       []string
+		fileSearches int64
+	}{
+		{"code execution beside a web search of 20260209", msgs, claude(exec + `,{"type":"web_search_20260209","name":"web_search"}`),
+			[]string{"code_execution", "web_search"}, 0},
+		{"code execution beside a web fetch of 20260209", msgs, claude(`{"type":"web_fetch_20260209","name":"web_fetch"},{"type":"code_execution_20260521","name":"code_execution"}`),
+			[]string{"web_fetch", "code_execution"}, 0},
+		{"a file search", resp, `{"model":"gpt-6.2-sol","input":"hi","tools":[{"type":"file_search","vector_store_ids":["vs_1"],"max_num_results":50}]}`,
+			[]string{"file_search"}, 10},
+		{"a file search, max_tool_calls 3", resp, `{"model":"gpt-6.2-sol","input":"hi","max_tool_calls":3,"tools":[{"type":"file_search","vector_store_ids":["vs_1"]}]}`,
+			[]string{"file_search"}, 3},
+	} {
+		if ck, r := validate(c.ep, []byte(c.body), all); r != nil || !slices.Equal(ck.server, c.server) || ck.fileSearches != c.fileSearches {
+			t.Errorf("%s: %+v, families %v, %d file searches reserved", c.name, r, ck.server, ck.fileSearches)
+		}
+	}
+}
+
 func TestBetas(t *testing.T) {
 	if r := checkBetas([]string{"claude-code-20250219,interleaved-thinking-2025-05-14", " context-1m-2025-08-07 "}, betas); r != nil {
 		t.Errorf("allowed betas refused: %+v", *r)

@@ -365,7 +365,8 @@ func urlScanAllowed(v any, p path, allowed func(string) bool) *rej {
 }
 
 // serverFamily names the vendor-side tool a typed tool entry asks for, or "" when the type is not a server tool. A
-// server tool passes only if the policy names its family, and then it taints the task (§6.3).
+// server tool passes only if the policy names its family and keys can bill it, and then it taints the task (§6.3). A
+// family added here needs its fees in the price (models.go) or a place in unbilled.
 func serverFamily(t string) string {
 	for _, f := range []string{"web_search", "web_fetch", "code_execution", "tool_search", "advisor", "mcp", "file_search",
 		"code_interpreter", "image_generation", "computer_use"} {
@@ -376,8 +377,28 @@ func serverFamily(t string) string {
 	return ""
 }
 
-// tools is a tools list: client tools by client's schema, and server tools the policy allows, which c collects: their
-// families, and the web searches they let the vendor run.
+// unbilled are the server-tool families keys refuses even when the policy names them, because their fees are outside
+// what it can reserve and settle (#392). OpenAI's code interpreter bills its containers by the minute, which no reply
+// reports. Image generation bills a GPT Image model's tokens, at rates keys has no price for. The advisor bills its
+// own model's tokens, which the reply's usage leaves out of its totals and max_tokens does not bound. Code execution
+// bills its run time too, unless a web tool of 20260209 or later is in the request (freesExec). Sources, opened
+// 2026-12-15: developers.openai.com/api/docs/pricing, platform.claude.com/docs/en/about-claude/pricing and
+// .../agents-and-tools/tool-use/advisor-tool.
+var unbilled = []string{"code_interpreter", "image_generation", "advisor"}
+
+// freesExec reports whether tool type t is a web search or web fetch of version 20260209 or later: Anthropic bills no
+// code execution in a request that has one, whether it runs for that tool's filtering or for Claude itself (#392).
+func freesExec(t string) bool {
+	for _, f := range []string{"web_search_", "web_fetch_"} {
+		if v, ok := strings.CutPrefix(t, f); ok && len(v) == 8 && strings.Trim(v, "0123456789") == "" && v >= "20260209" {
+			return true
+		}
+	}
+	return false
+}
+
+// tools is a tools list: client tools by client's schema, and server tools the policy allows and keys can bill, which
+// c collects: their families, the searches they let the vendor run, and a code execution tool.
 func tools(client map[string]obj, allowed func(string) bool, c *checked) spec {
 	return list(func(v any, p path) *rej {
 		m, ok := v.(map[string]any)
@@ -389,7 +410,7 @@ func tools(client map[string]obj, allowed func(string) bool, c *checked) spec {
 			return o.check(m, p)
 		}
 		if f := serverFamily(t); f != "" {
-			if allowed == nil || !allowed(f) {
+			if allowed == nil || !allowed(f) || slices.Contains(unbilled, f) {
 				r := typeRej("server_tool", p, t)
 				r.wording = ""
 				return r
@@ -397,9 +418,15 @@ func tools(client map[string]obj, allowed func(string) bool, c *checked) spec {
 			if !slices.Contains(c.server, f) {
 				c.server = append(c.server, f)
 			}
-			if f == "web_search" {
+			switch {
+			case f == "web_search":
 				c.searches = min(c.searches+maxUses(m["max_uses"]), maxSearches)
+			case f == "file_search": // it names no cap on its calls; max_tool_calls caps them (validate)
+				c.fileSearches = min(c.fileSearches+searchesUncapped, maxSearches)
+			case f == "code_execution" && c.exec == "":
+				c.exec = p.key("type").ptr()
 			}
+			c.execFree = c.execFree || freesExec(t)
 			return nil // its own config: the URL scan still ran over it
 		}
 		return typeRej("tool_type", p, t)
@@ -631,6 +658,11 @@ type checked struct {
 	server    []string // the server-tool families it uses, which the policy allows and which taint the task
 	searches  int64    // the web searches it lets the vendor run, which its reservation holds
 	dropUsage bool     // keys asked for a Chat Completions stream's usage chunk, which the client did not
+	// fileSearches are the OpenAI file searches it lets the vendor run, which its reservation holds too (#392). exec
+	// is the pointer of its code execution tool's type, "" for none, and execFree whether a web tool makes that free.
+	fileSearches int64
+	exec         string
+	execFree     bool
 	// body is what goes upstream: the request's own bytes, except OpenAI's with store forced to false, and stream
 	// usage asked for
 	body  []byte
@@ -679,6 +711,9 @@ func validate(ep endpoint, body []byte, allowed func(string) bool) (checked, *re
 	if r := schema.check(top, root()); r != nil {
 		return c, r
 	}
+	if c.exec != "" && !c.execFree {
+		return c, &rej{what: "server_tool", ptr: c.exec} // its run time is billed, and no reply reports it (#392)
+	}
 	c.model, _ = top["model"].(string)
 	p, ok := models[ep.vendor][c.model]
 	if !ok {
@@ -704,10 +739,15 @@ func validate(ep endpoint, body []byte, allowed func(string) bool) (checked, *re
 	if ep.vendor != "openai" {
 		return c, nil
 	}
-	// OpenAI's web search takes no max_uses; max_tool_calls caps every built-in tool call of the response
-	if n, ok := top["max_tool_calls"].(json.Number); ok && c.searches > 0 {
+	// OpenAI's web and file searches take no max_uses; max_tool_calls caps every built-in tool call of the response
+	if n, ok := top["max_tool_calls"].(json.Number); ok {
 		if i, err := n.Int64(); err == nil && i >= 0 {
-			c.searches = min(i, maxSearches)
+			if c.searches > 0 {
+				c.searches = min(i, maxSearches)
+			}
+			if c.fileSearches > 0 {
+				c.fileSearches = min(i, maxSearches)
+			}
 		}
 	}
 	set := map[string]any{}

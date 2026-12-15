@@ -271,7 +271,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 	id := ids.New(ids.Denial)[3:] // a ULID for the ledger row, never shown to the task
 	reserved := int64(0)
 	if !ep.free {
-		reserved = c.price.reserve(c.maxOut, int64(len(c.body)), c.searches)
+		reserved = c.price.reserve(c.maxOut, int64(len(c.body)), c.searches, c.fileSearches)
 		if !s.reserve(w, t, id, c.model, reserved) {
 			return
 		}
