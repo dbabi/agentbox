@@ -490,7 +490,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The filter drops terminal escape sequences that could write to your clipboard or inject input.
 - `agentbox attach` first asks your terminal whether it decodes UTF-8.
   If it doesn't, or doesn't answer in 2 seconds, each character past ASCII in the session's output shows as `?`.
-  So does it when the input or output of `agentbox attach` is not a terminal.
+  The same holds when the input or output of `agentbox attach` is not a terminal.
   A terminal outside UTF-8 mode would read some bytes of that text as control codes.
 - If your connection drops, or `agentbox attach` is killed, rootd stops the session.
   When only the input of `agentbox attach` ends, such as a pipe into it, the session keeps running.
@@ -504,7 +504,8 @@ Each service runs as its own Linux user, with only the access it needs.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
 - `agentbox attach` ends with one line from rootd that gives the scan's result and the session's exit status.
   It exits 0 only when the session exited 0 and the scan was clean.
-  The line ends with a random nonce that rootd sent `agentbox attach` at the start, which the session never sees, so a session can't fake the line.
+  The line ends with a nonce, a random value that rootd sent `agentbox attach` at the start.
+  The session never sees it, so it can't fake the line.
 - `agentbox attach rescan --agent <name>` scans again and lifts a clean block.
   It exits 1 while the block stands.
   After a rootd restart, the token versions rootd saw are gone, so it lifts the block only with `--ack-restart`, once you have checked the workspace by hand.
