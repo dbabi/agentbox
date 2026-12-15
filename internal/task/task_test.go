@@ -65,6 +65,34 @@ func TestArgv(t *testing.T) {
 	}
 }
 
+// #522: the release image mounts the host's /etc/ssl/certs read-only, so curl, Python and git in a task find the CA
+// bundle. Its links point into /usr/share/ca-certificates, which the image mounts too. No host mount is
+// /etc/ssl/private, where the host keeps its TLS keys, or a dir above it, and the skeleton holds only the mount point.
+func TestHostMounts(t *testing.T) {
+	s := " " + strings.Join(Argv(Spec{Task: "task_x", Agent: "a", HostUsr: usrDirs}), " ") + " "
+	if !strings.Contains(s, " -v /etc/ssl/certs:/etc/ssl/certs:ro ") {
+		t.Errorf("argv lacks the host's /etc/ssl/certs, read-only:\n%s", s)
+	}
+	for _, d := range usrDirs {
+		if d == "/etc/ssl/private" || strings.HasPrefix("/etc/ssl/private", d+"/") {
+			t.Errorf("host mount %s holds /etc/ssl/private", d)
+		}
+	}
+	if _, err := os.Stat("/etc/ssl/certs"); err == nil && !slices.Contains(HostUsr(), "/etc/ssl/certs") {
+		t.Error("HostUsr leaves out this host's /etc/ssl/certs")
+	}
+	var ssl []string
+	tr := tar.NewReader(bytes.NewReader(Skeleton()))
+	for h, err := tr.Next(); err == nil; h, err = tr.Next() {
+		if strings.HasPrefix(h.Name, "etc/ssl") {
+			ssl = append(ssl, h.Name)
+		}
+	}
+	if !slices.Equal(ssl, []string{"etc/ssl/", "etc/ssl/certs/"}) {
+		t.Errorf("the skeleton's etc/ssl entries are %q, want the mount point alone", ssl)
+	}
+}
+
 // Claude ignores project settings and .mcp.json and runs with hooks off (§4.2); a planted HOME config can't matter,
 // because HOME is a fresh tmpfs, but these flags hold even for a workspace that plants them.
 func TestCLIArgv(t *testing.T) {

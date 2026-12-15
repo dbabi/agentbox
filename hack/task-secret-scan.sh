@@ -45,6 +45,7 @@ MOUNTS='
 /usr/share btrfs */usr/share ro argv?
 /etc/alternatives btrfs */etc/alternatives ro argv?
 /etc/ld.so.cache btrfs */etc/ld.so.cache ro argv?
+/etc/ssl/certs btrfs */etc/ssl/certs ro argv?
 /proc proc / rw podman
 /dev tmpfs / rw podman
 /dev/pts devpts / rw podman

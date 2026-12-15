@@ -367,6 +367,8 @@ Each service runs as its own Linux user, with only the access it needs.
 - Tasks share no package caches but one: each agent's read-only [Go module cache](#the-go-module-cache), which only the proxy writes.
   Tools are baked into the task image.
   Today the default image is a small root file system with the host's `/usr` mounted read-only.
+  It also mounts the host's CA certificates, `/etc/ssl/certs`, read-only, so HTTPS clients can check a server's certificate.
+  The host's TLS keys, in `/etc/ssl/private`, stay out.
   The pinned image with Go, `image/task`, is built only in a test so far. The box builds it from milestone 7.
 
 ### Stopping a task
