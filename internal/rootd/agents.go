@@ -26,9 +26,10 @@ import (
 // tears the account down and archives its subvolumes. A failure after the row leaves it for the next run or reconcile
 // to repair, with the limit the add asked for (#209); a remove can't run again, so its failure says what redoes it.
 // Nothing keyed by the name reaches a new agent of that name (#363): the retire's transaction drops the agent's remotes
-// rows and their push policies and denies its open asks, its list and go.private patterns move into its archive, and
-// agentbox-git moves its repos once the OS half has stopped its tasks. An add of a removed agent's name first clears
-// what a failed or cut removal left, and refuses while agentbox-git can't move the old repos.
+// rows and their push policies and its cache alert window (#471) and denies its open asks, its list and go.private
+// patterns move into its archive, and agentbox-git moves its repos once the OS half has stopped its tasks. An add of a
+// removed agent's name first clears what a failed or cut removal left, and refuses while agentbox-git can't move the
+// old repos.
 func (s *server) agentOp(r request) reply {
 	o, _ := ops.Lookup(r.Op)
 	args, aerr := o.ValidateArgs(r.Args)
@@ -115,13 +116,17 @@ func (s *server) agentOp(r request) reply {
 }
 
 // retireRows is the part of agent.remove in the retire's transaction: the agent's remotes rows and their standing push
-// policies go, and its open asks end denied, as a task's do when it ends other than completed (§4.2 step 6).
+// policies go, and so does its cache alert window (#471), and its open asks end denied, as a task's do when it ends
+// other than completed (§4.2 step 6).
 func retireRows(name string) func(*sql.Tx) error {
 	return func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM push_policies WHERE remote IN (SELECT id FROM remotes WHERE owner=?)`, name); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM remotes WHERE owner=?`, name); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM cache_alerts WHERE agent=?`, name); err != nil {
 			return err
 		}
 		return settle(tx, final{state: "denied", reason: ops.TaskEnded.String()}, `agent=:agent AND state IN ('pending','approved')`, sql.Named("agent", name))
