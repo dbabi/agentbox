@@ -4,9 +4,9 @@ package gocache
 
 // The live tests are issue #309's checks against the real proxy.golang.org, outside the box: go test -tags
 // livegoproxy, which .github/workflows/gofacts.yml runs on a GitHub-hosted runner (the VM gates use a fake
-// proxy.golang.org). Requests take a Go task's path: the in-task filter, the proxy's CONNECT and /_cache/ handling,
-// and the cache, with the pinned sum.golang.org key. Only rootd's pinned dial (the system resolver's answer here),
-// auditd and the filter's taint through the gate are stand-ins.
+// proxy.golang.org and a fake sum.golang.org). Requests take a Go task's path: the in-task filter, the proxy's CONNECT
+// and /_cache/ handling, and the cache, with the pinned sum.golang.org key. Only rootd's pinned dial (the system
+// resolver's answer here), auditd and the filter's taint through the gate are stand-ins.
 
 import (
 	"bufio"
@@ -43,7 +43,7 @@ const (
 )
 
 // live is the box's path to the cache in one process: the proxy and the cache, with one agent, go1, whose own list
-// holds proxy.golang.org:443 (a deputy host: never in common.list).
+// holds proxy.golang.org:443 and sum.golang.org:443 (deputy hosts: never in common.list).
 type live struct {
 	srv *proxy.Server
 	c   *Cache
@@ -52,13 +52,13 @@ type live struct {
 	recs    []map[string]any
 	alerts  []string
 	tunnels map[string]int // per task: the proxy's CONNECT dials
-	dials   map[string]int // per task: the cache's own upstream dials
+	dials   map[string]int // per task and host: the cache's own upstream dials
 }
 
 func newLive(t *testing.T) *live {
 	t.Helper()
 	egress, root := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(egress, "go1.list"), []byte(Upstream+":443\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(egress, "go1.list"), []byte(Upstream+":443\n"+SumHost+":443\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(root, "go1"), 0o700); err != nil {
@@ -66,9 +66,9 @@ func newLive(t *testing.T) *live {
 	}
 	x := &live{tunnels: map[string]int{}, dials: map[string]int{}}
 	x.c = New(Config{Root: root, Key: SumKey, Limits: func() (Limits, error) { return DefaultLimits(), nil },
-		Upstream: func(ctx context.Context, task string) (net.Conn, error) {
-			x.count(x.dials, task)
-			return (&net.Dialer{}).DialContext(ctx, "tcp", Upstream+":443")
+		Upstream: func(ctx context.Context, task, host string) (net.Conn, error) {
+			x.count(x.dials, task+" "+host)
+			return (&net.Dialer{}).DialContext(ctx, "tcp", host+":443")
 		},
 		Audit:   x.audit,
 		Alert:   func(agent, reason string) { x.mu.Lock(); x.alerts = append(x.alerts, agent+" "+reason); x.mu.Unlock() },
@@ -91,10 +91,11 @@ func (x *live) audit(rec map[string]any) error {
 
 func (x *live) count(m map[string]int, task string) { x.mu.Lock(); m[task]++; x.mu.Unlock() }
 
-func (x *live) counts(task string) (tunnels, dials int) {
+// counts are task's tunnels, and its cache's dials to proxy.golang.org and to sum.golang.org.
+func (x *live) counts(task string) (tunnels, dials, sums int) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.tunnels[task], x.dials[task]
+	return x.tunnels[task], x.dials[task+" "+Upstream], x.dials[task+" "+SumHost]
 }
 
 // Dial is rootd's pinned dial for the proxy's CONNECT (proxy.Dialer).
@@ -200,15 +201,15 @@ func TestLiveFacts(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !bytes.Contains(b, []byte("\n"+goneMod+" "+goneVer+" h1:")) {
 		t.Errorf("sum.golang.org's log does not hold %s@%s, so it proves no takedown", goneMod, goneVer)
 	}
-	if tunnels, dials := x.counts("T0"); tunnels == 0 || dials != 0 {
-		t.Errorf("%d tunnels and %d cache dials, want the tunnel only", tunnels, dials)
+	if tunnels, dials, sums := x.counts("T0"); tunnels == 0 || dials+sums != 0 {
+		t.Errorf("%d tunnels and %d cache dials, want the tunnel only", tunnels, dials+sums)
 	}
 }
 
 // TestLiveFill is #309 Gate item 2 outside the box: a Go task's first requests fill the agent's cache from the live
-// proxy.golang.org, checked against the pinned sum.golang.org key, and the next task gets the same bytes from the
-// store with no upstream request: its one tunnel is the filter's live check. It fails until #445: the cache reads the
-// checksum database under proxy.golang.org/sumdb/, which the live service answers 404.
+// proxy.golang.org, checked against sum.golang.org's log with the pinned key, and the next task gets the same bytes
+// from the store with no upstream request: its one tunnel is the filter's live check. The cache reads sum.golang.org
+// itself: proxy.golang.org answers 404 under /sumdb/ (#445).
 func TestLiveFill(t *testing.T) {
 	x := newLive(t)
 	var first map[string][]byte
@@ -266,14 +267,14 @@ func TestLiveFill(t *testing.T) {
 			}
 		}
 		x.mu.Unlock()
-		tunnels, dials := x.counts(task)
-		t.Logf("gofacts: %s: .info .mod .zip 200, zip %d bytes; %d fill records, %d cache dials, %d tunnels", task,
-			len(got["zip"]), fills, dials, tunnels)
+		tunnels, dials, sums := x.counts(task)
+		t.Logf("gofacts: %s: .info .mod .zip 200, zip %d bytes; %d fill records, %d cache dials to %s and %d to %s, %d tunnels",
+			task, len(got["zip"]), fills, dials, Upstream, sums, SumHost, tunnels)
 		if fills != len(wantFills) {
 			t.Errorf("%s: %d fill records, want %d", task, fills, len(wantFills))
 		}
-		if task == "T1" && dials == 0 || task == "T2" && dials != 0 {
-			t.Errorf("%s: the cache dialed proxy.golang.org %d times", task, dials)
+		if task == "T1" && (dials == 0 || sums == 0) || task == "T2" && dials+sums != 0 {
+			t.Errorf("%s: the cache dialed %s %d times and %s %d times", task, Upstream, dials, SumHost, sums)
 		}
 		if tunnels != 1 {
 			t.Errorf("%s: %d tunnels, want the live check's one", task, tunnels)
