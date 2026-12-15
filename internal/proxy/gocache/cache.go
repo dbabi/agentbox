@@ -687,7 +687,7 @@ func (c *Cache) Purge(agent string) error {
 	if err != nil {
 		return err
 	}
-	c.mu.Lock() // after s.mu: store() takes c.mu, then s.mu in the start sweep
+	c.mu.Lock() // with s.mu released: store() holds c.mu while the start sweep takes s.mu
 	defer c.mu.Unlock()
 	if c.stores[agent] == s { // else store() or CloseGone closed it already
 		s.close()
