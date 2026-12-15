@@ -35,7 +35,7 @@ import (
 func testCert(t testing.TB) (tls.Certificate, *x509.CertPool) {
 	t.Helper()
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: Upstream}, DNSNames: []string{Upstream},
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: Upstream}, DNSNames: []string{Upstream, SumHost},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
 		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
@@ -51,6 +51,7 @@ func testCert(t testing.TB) (tls.Certificate, *x509.CertPool) {
 type fixture struct {
 	c       *Cache
 	up      *goproxytest.Server
+	addr    map[string]string // the fake upstreams' listeners, by host: proxy.golang.org's and sum.golang.org's
 	root    string
 	mu      sync.Mutex
 	recs    []map[string]any
@@ -86,24 +87,27 @@ func newFixture(t testing.TB) *fixture {
 		t.Fatal(err)
 	}
 	cert, pool := testCert(t)
-	srv := httptest.NewUnstartedServer(up)
-	srv.EnableHTTP2 = true
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	x := &fixture{up: up, root: t.TempDir(), nack: map[string]bool{}, allowed: map[string]bool{"ga": true, "gb": true},
-		live: map[string]bool{"T1": true, "T2": true, "T3": true}}
+	x := &fixture{up: up, addr: map[string]string{}, root: t.TempDir(), nack: map[string]bool{},
+		allowed: map[string]bool{"ga": true, "gb": true}, live: map[string]bool{"T1": true, "T2": true, "T3": true}}
+	for host, h := range map[string]http.Handler{Upstream: up, SumHost: up.Sum()} { // two servers, as the real hosts are
+		srv := httptest.NewUnstartedServer(h)
+		srv.EnableHTTP2 = true
+		srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+		x.addr[host] = srv.Listener.Addr().String()
+	}
 	for _, a := range []string{"ga", "gb", "gc"} {
 		os.Mkdir(filepath.Join(x.root, a), 0o700)
 	}
 	x.lim = DefaultLimits()
 	x.lim.SlotWait = time.Second
 	x.c = New(Config{Root: x.root, Key: up.VKey, Roots: pool, Limits: func() (Limits, error) { return x.lim, nil },
-		Upstream: func(ctx context.Context, task string) (net.Conn, error) {
+		Upstream: func(ctx context.Context, task, host string) (net.Conn, error) {
 			if !x.isLive(task) {
 				return nil, errors.New("no live task")
 			}
-			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+			return (&net.Dialer{}).DialContext(ctx, "tcp", x.addr[host])
 		},
 		Audit: func(rec map[string]any) error {
 			x.mu.Lock()
@@ -217,7 +221,11 @@ func TestFillAndHit(t *testing.T) {
 	if len(fills) != 2 || fills[0]["key"] != "go:example.com/a@v1.0.0.mod" || fills[1]["agent"] != "ga" || fills[1]["task"] != "T1" {
 		t.Fatalf("fill records %v", fills)
 	}
-	x.up.Log()
+	// the checksums come from sum.golang.org itself: proxy.golang.org answers 404 under /sumdb/ (#445)
+	if l := strings.Join(x.up.Log(), "\n"); !strings.Contains(l, "GET sum.golang.org/lookup/example.com/a@v1.0.0") ||
+		strings.Contains(l, "/sumdb/") {
+		t.Errorf("upstream requests:\n%s", l)
+	}
 	for range 3 {
 		if st, _ := x.do(t, "T2", "ga", zipA); st != 200 {
 			t.Fatalf("hit: %d", st)
@@ -231,6 +239,35 @@ func TestFillAndHit(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Join(x.root, "ga", blobsDir, fills[1]["sha256"].(string))); err != nil || fi.Mode().Perm() != 0o444 {
 		t.Errorf("blob: %v %v", fi, err)
+	}
+}
+
+// The task's upstream client dials only proxy.golang.org:443 and sum.golang.org:443, each through the pinned dial for
+// its own host (#445).
+func TestUpstreamHosts(t *testing.T) {
+	x := newFixture(t)
+	dial := x.c.cfg.Upstream
+	var hosts []string
+	x.c.cfg.Upstream = func(ctx context.Context, task, host string) (net.Conn, error) {
+		x.mu.Lock()
+		hosts = append(hosts, host)
+		x.mu.Unlock()
+		return dial(ctx, task, host)
+	}
+	if st, _ := x.do(t, "T1", "ga", modA); st != 200 {
+		t.Fatalf("a fill: %d", st)
+	}
+	client := x.c.client(x.c.task("T1", "ga"), "T1")
+	for _, u := range []string{"https://example.com/", "https://proxy.golang.org:8443/", "https://sum.golang.org:80/latest"} {
+		if resp, err := client.Get(u); err == nil {
+			resp.Body.Close()
+			t.Errorf("%s: %s", u, resp.Status)
+		}
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if len(hosts) != 2 || hosts[0] != Upstream || hosts[1] != SumHost {
+		t.Errorf("pinned dials for %q, want the file's then the checksum database's", hosts)
 	}
 }
 
@@ -480,12 +517,24 @@ func TestMismatchAndCorrupt(t *testing.T) {
 	}
 }
 
-// A version the checksum database doesn't hold is a plain 404, not an alert. An inconsistent log is sumdb_security:
-// the agent's fills stop until cache.purge, with no upstream request, and another agent's don't.
+// A version the checksum database doesn't hold, though upstream serves its file, is a plain 404, not an alert: one
+// failed fill record, reason lookup, and no stop (#467). An inconsistent log is sumdb_security: the agent's fills stop
+// until cache.purge, with no upstream request, and another agent's don't.
 func TestChecksumDatabase(t *testing.T) {
 	x := newFixture(t)
-	if st, _ := x.do(t, "T1", "ga", "GET /_cache/go/example.com/a/@v/v9.0.0.zip"); st != 404 || len(x.alerts) != 0 {
-		t.Fatalf("unknown version: %d, alerts %v", st, x.alerts)
+	x.up.Unlogged("example.com/b", "v1.1.0", true)
+	x.up.Log()
+	if st, _ := x.do(t, "T1", "ga", "GET /_cache/go/example.com/b/@v/v1.1.0.zip"); st != 404 || len(x.alerts) != 0 {
+		t.Fatalf("a version the log doesn't hold: %d, alerts %v", st, x.alerts)
+	}
+	l := strings.Join(x.up.Log(), "\n") // the file came, and the checksum database said no
+	if f := x.fills("failed"); len(f) != 1 || f[0]["reason"] != "lookup" || f[0]["key"] != "go:example.com/b@v1.1.0.zip" ||
+		len(x.records("CACHE", "sumdb_security")) != 0 || !strings.Contains(l, "GET /example.com/b/@v/v1.1.0.zip") ||
+		!strings.Contains(l, "GET sum.golang.org/lookup/example.com/b@v1.1.0") {
+		t.Fatalf("a version the log doesn't hold: failed fills %v, upstream requests:\n%s", f, l)
+	}
+	if rows, blobs := x.stats(t, "ga"); rows != 0 || blobs != 0 {
+		t.Fatalf("a version the log doesn't hold left %d rows, %d blobs", rows, blobs)
 	}
 	if st, _ := x.do(t, "T1", "ga", zipA); st != 200 {
 		t.Fatal(st)
@@ -524,18 +573,21 @@ func TestFillNoRedirectNoCookie(t *testing.T) {
 		cookies = append(cookies, r.Header.Values("Cookie")...)
 		mu.Unlock()
 		http.SetCookie(w, &http.Cookie{Name: "upstream", Value: "1", Path: "/"})
-		if r.URL.Path == "/example.com/a/@v/v1.1.0.zip" {
+		switch {
+		case r.Host == SumHost: // both hosts' cookies: the client is one for both
+			x.up.Sum().ServeHTTP(w, r)
+		case r.URL.Path == "/example.com/a/@v/v1.1.0.zip":
 			http.Redirect(w, r, "/example.com/a/@v/v1.0.0.zip", http.StatusFound)
-			return
+		default:
+			x.up.ServeHTTP(w, r)
 		}
-		x.up.ServeHTTP(w, r)
 	}))
 	srv.EnableHTTP2 = true
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	x.c.cfg.Roots = pool
-	x.c.cfg.Upstream = func(ctx context.Context, _ string) (net.Conn, error) {
+	x.c.cfg.Upstream = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
 	}
 	if st, _ := x.do(t, "T1", "ga", zipA1); st != 404 {

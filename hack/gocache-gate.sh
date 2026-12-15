@@ -7,30 +7,34 @@
 #          and their units arrive the real way.
 # release  installs this checkout as a new release on the box install made, with its own install.sh, for iterating;
 #          checks boots into it.
-# checks   a fake proxy.golang.org on the host (hack/gocache-gate/upstream: synthetic modules and a checksum database
-#          signed with a test key, TLS from a test CA) on 127.0.0.1:7800+ID, which vm.sh forwards to the guest as
-#          10.0.2.2 for this boot only (AGENTBOX_VM_FWD). On the box, resolved asks hack/gate-dns for this boot only:
-#          proxy.golang.org answers the public-looking 192.88.96.60, which rootd checks and adds to proxy_dst4, and a
-#          nat rule in the gate's own table sends 192.88.96.60:443 on to 10.0.2.2, through an approved allow_private4
-#          tuple for agentbox-proxy (as hack/proxy-gate.sh does). A drop-in gives the release's proxy the test CA
-#          (SSL_CERT_FILE) and the test checksum key (AGENTBOX_TEST_SUMDB). image/task gets the test CA; agents ga to
-#          ge (gc without proxy.golang.org:443). Every task is `agentbox task new` run as a sh script
+# checks   a fake proxy.golang.org on the host (hack/gocache-gate/upstream: synthetic modules, TLS from a test CA) on
+#          127.0.0.1:7800+ID, and a fake sum.golang.org (their checksum database, signed with a test key) on
+#          127.0.0.1:7850+ID, which vm.sh forwards to the guest as 10.0.2.2 for this boot only (AGENTBOX_VM_FWD). As the
+#          real proxy.golang.org does, the fake one answers 404 under /sumdb/ (#445). On the box, resolved asks
+#          hack/gate-dns for this boot only: proxy.golang.org answers the public-looking 192.88.96.60 and sum.golang.org
+#          192.88.96.61, which rootd checks and adds to proxy_dst4, and nat rules in the gate's own table send each on
+#          to its fake at 10.0.2.2, through approved allow_private4 tuples for agentbox-proxy (as hack/proxy-gate.sh
+#          does). A drop-in gives the release's proxy the test CA (SSL_CERT_FILE) and the test checksum key
+#          (AGENTBOX_TEST_SUMDB). image/task gets the test CA; agents ga to ge, each but gc with both deputy hosts on
+#          its list (gc has neither). Every task is `agentbox task new` run as a sh script
 #          (AGENTBOX_TEST_CLI=sh) by taskrun, which starts the Go module filter because rootd set the cache GOPROXY.
 #          The proxy's journal is the socket trace: it logs each cache request line, each tunnel and its bytes, and
 #          each refusal.
 #          A-G3: the go command facts behind the filter, in the image's Go source, and as go behaves with a first
 #          GOPROXY entry that logs what it is asked: go asks it first for every request type, goes on only after its
-#          404 or 410 (also for the checksum database's /supported), takes its 200 or 403 as the answer; an explicit
-#          -mod ignores vendor/; go build and go test resolve no unpinned version. A-G4: a 64-module fixture twice: the
-#          second task opens one CONNECT (the live-check tunnel, under 2 MiB down), and its go mod download takes under
-#          6 s and at most a third of the first; one fill record per file; no proxy nft drops. A-G5: no cache mount in a
-#          task; the filter's and the proxy's grammar refusals, with no proxy request, taint, upstream request or store
-#          change; +incompatible and pseudo-versions served. A-G6: a clean task's first cache use gets one TAINT per
-#          producer (agentboxd, proxy) before its first fill, also for 20 parallel first requests; a proxy that writes
-#          none still leaves the task tainted first; auditd down gives 503 with no body, for a hit and a miss;
-#          agentboxd down leaves go to CONNECT; a vendored build makes no cache request and ends clean. A-G7:
+#          404 or 410 (also for the checksum database's /supported, and past proxy.golang.org's 404 for it to
+#          sum.golang.org itself), takes its 200 or 403 as the answer; an explicit -mod ignores vendor/; go build and go
+#          test resolve no unpinned version. A-G4: a 64-module fixture twice: the second task opens one CONNECT (the
+#          live-check tunnel, under 2 MiB down), and its go mod download takes under 6 s and at most a third of the
+#          first; one fill record per file, each checked against sum.golang.org itself; no proxy nft drops. A-G5: no
+#          cache mount in a task; the filter's and the proxy's grammar refusals, with no proxy request, taint, upstream
+#          request or store change; +incompatible and pseudo-versions served. A-G6: a clean task's first cache use gets
+#          one TAINT per producer (agentboxd, proxy) before its first fill, also for 20 parallel first requests; a proxy
+#          that writes none still leaves the task tainted first; auditd down gives 503 with no body, for a hit and a
+#          miss; agentboxd down leaves go to CONNECT; a vendored build makes no cache request and ends clean. A-G7:
 #          GOPROXY=off and a 404 with no taint for an agent without the entry, and from the next task for an agent
-#          whose list loses it; the same go test output and taint without the filter entry. A-G8: an upstream zip that
+#          whose list loses it; the same go test output and taint without the filter entry; #445: with
+#          proxy.golang.org:443 alone, the filter GOPROXY, no fill, and go test over CONNECT. A-G8: an upstream zip that
 #          is no zip, and a well-formed zip and go.mod with other content, are refused (sum_mismatch, no row, no
 #          blob); a blob altered with its row makes go stop with or without a go.sum line; a flipped byte is refilled;
 #          a hostile proxy's forged lists, @latest and .info never reach go; a withdrawn version gets 404. #115: a cold
@@ -68,7 +72,7 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install checks
 OUT="$VM/gocache-gate.txt" LOG="$VM/gocache-gate.log"
-UP_PORT=$((7800 + ${AGENTBOX_VM_ID:-0}))
+UP_PORT=$((7800 + ${AGENTBOX_VM_ID:-0})) SUM_PORT=$((7850 + ${AGENTBOX_VM_ID:-0}))
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -83,8 +87,8 @@ wait_boot() {
 }
 vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
   while running; do i=$((i+1)); [ $i -lt 60 ] || kill "$(cat "$VM/qemu.pid")"; sleep 2; done; }
-# up: a fresh boot with the upstream's port forwarded, whatever ran before
-up() { ! running || vm_off; { AGENTBOX_VM_FWD=$UP_PORT hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"
+# up: a fresh boot with the upstreams' ports forwarded, whatever ran before
+up() { ! running || vm_off; { AGENTBOX_VM_FWD="$UP_PORT $SUM_PORT" hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"
   echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :; }
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
@@ -111,12 +115,12 @@ checks)
   go build -o "$K/upstream" ./hack/gocache-gate/upstream || die "build the fake upstream"
   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/standin" ./hack/gocache-gate/standin || die "build the proxy test builds"
   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
-  "$K/upstream" -listen "127.0.0.1:$UP_PORT" -token "$TOKEN" -out "$K" >>"$LOG" 2>&1 &
+  "$K/upstream" -listen "127.0.0.1:$UP_PORT" -sum "127.0.0.1:$SUM_PORT" -token "$TOKEN" -out "$K" >>"$LOG" 2>&1 &
   UPID=$!
   trap 'kill $UPID 2>/dev/null' EXIT
   i=0; until [ -s "$K/vkey" ]; do i=$((i+1)); [ $i -lt 50 ] || die "the fake upstream did not start"; sleep 0.2; done
   up
-  printf 'TOKEN=%s\nUP_PORT=%s\n' "$TOKEN" "$UP_PORT" > "$K/env"
+  printf 'TOKEN=%s\nUP_PORT=%s\nSUM_PORT=%s\n' "$TOKEN" "$UP_PORT" "$SUM_PORT" > "$K/env"
   tar -C "$K" -cf - env ca.pem vkey gosum fixture standin gate-dns | hack/vm.sh ssh 'rm -rf /tmp/gate-cache && mkdir /tmp/gate-cache && tar -C /tmp/gate-cache -xf -'
   tar -C image -cf - task | hack/vm.sh ssh 'rm -rf /tmp/gate-image && mkdir /tmp/gate-image && tar -C /tmp/gate-image -xf -'
   guest <<'EOF'
@@ -139,12 +143,12 @@ RS=/run/systemd/system
 G=/var/tmp/gate
 P=$G/standin.log # the test builds' own request log
 RG=/run/gocache-gate # what the release's proxy reads: its PrivateTmp hides /var/tmp
-PUB=192.88.96.60 DROP=192.88.96.64 # proxy.golang.org and a name whose SYNs the gate drops: public by prefix
+PUB=192.88.96.60 SPUB=192.88.96.61 DROP=192.88.96.64 # proxy.golang.org, sum.golang.org and a name whose SYNs the gate drops: public by prefix
 PU=$(id -u agentbox-proxy)
 mkdir -p $G $RG && chmod 0755 $G $RG
 cp $K/standin $K/ca.pem $K/vkey $K/gate-dns $G/ && chmod 0755 $G/standin $G/gate-dns && install -m 0644 $K/ca.pem $RG/ca.pem
-UP=https://proxy.golang.org:$UP_PORT
-up() { curl -sS --cacert $K/ca.pem --resolve proxy.golang.org:$UP_PORT:10.0.2.2 "$@"; } # the fake upstream, as root
+UP=https://proxy.golang.org:$UP_PORT SUM=https://sum.golang.org:$SUM_PORT
+up() { curl -sS --cacert $K/ca.pem --resolve proxy.golang.org:$UP_PORT:10.0.2.2 --resolve sum.golang.org:$SUM_PORT:10.0.2.2 "$@"; } # the fakes, as root
 ctl() { up -X POST "$UP/_ctl/$TOKEN/$1" >/dev/null; }
 uplog() { up "$UP/_ctl/$TOKEN/log"; }
 # arec TYPE [key=value...]: the audit records of TYPE whose body (or producer=) match, as "seq producer body"
@@ -200,6 +204,13 @@ task() { o=$WS/$1/.gate-out; rm -f $o $WS/$1/.gate-rc
     sleep 0.1; done
   i=0; until ended "$(cat $G/last)"; do i=$((i+1)); [ $i -lt 300 ] || break; sleep 0.1; done
   cat $o; return "$(cat $WS/$1/.gate-rc)"; }
+# overconnect AGENT: AGENT's task runs go mod download -x and go test in fx. go test passes, and go itself got files
+# from proxy.golang.org over CONNECT: GETs past the filter in go's own log, and more tunnels to it in the proxy's
+# journal than the filter's one live-check tunnel
+overconnect() { task $1 'cd fx && go mod download -x 2> /tmp/dl; echo "past_filter $(grep -c "^# get https://proxy.golang.org/" /tmp/dl)"; go test ./... 2>&1' > $G/oc
+  oc=$(cat $G/last); cat $G/oc; echo "tunnels $(pj | grep -c "^task $oc CONNECT proxy.golang.org:443: tunnel to ")"
+  grep -q "^ok[[:space:]]*example.com/fx" $G/oc && [ "$(sed -n "s/^past_filter //p" $G/oc)" -gt 0 ] &&
+  [ "$(pj | grep -c "^task $oc CONNECT proxy.golang.org:443: tunnel to ")" -ge 2 ]; }
 # proxyup: the release's proxy runs (a task's register starts it; so does this)
 proxyup() { systemctl start agentbox-proxy.service && for i in $(seq 50); do systemctl is-active -q agentbox-proxy.service && return 0; sleep 0.1; done; return 1; }
 # testbuild OPTS: one of A-G6's and A-G8's test builds of the proxy in place of the release's, under a unit of its own,
@@ -209,7 +220,7 @@ testbuild() { systemctl stop agentbox-proxy.service agentbox-proxy-svc.socket go
   touch $P && chown agentbox-proxy:agentbox-proxy $P # the test builds run as agentbox-proxy, and $G is root's
   systemd-run -q --unit=gocache-standin --socket-property=ListenStream=/run/agentbox-rootd/svc-proxy.sock --socket-property=SocketMode=0600 \
     -p User=agentbox-proxy -p Group=agentbox-proxy -p NoNewPrivileges=yes \
-    $G/standin serve -upstream 10.0.2.2:$UP_PORT -vkey $G/vkey -ca $G/ca.pem -log $P "$@" &&
+    $G/standin serve -upstream 10.0.2.2:$UP_PORT -sum-upstream 10.0.2.2:$SUM_PORT -vkey $G/vkey -ca $G/ca.pem -log $P "$@" &&
   systemctl start gocache-standin.service && for i in $(seq 50); do systemctl is-active -q gocache-standin.service && return 0; sleep 0.1; done; return 1; }
 real() { if systemctl is-active -q gocache-standin.socket || systemctl is-active -q gocache-standin.service; then
     systemctl stop gocache-standin.service gocache-standin.socket; rm -f /run/agentbox-rootd/svc-proxy.sock; fi
@@ -217,12 +228,12 @@ real() { if systemctl is-active -q gocache-standin.socket || systemctl is-active
 # pdrops: packets the ruleset dropped in every drop rule that names agentbox-proxy (nft prints its uid as a number)
 pdrops() { nft list chain inet agentbox output | grep -E "meta skuid (${PU} |\{[^}]*[{ ]${PU}[ ,}])" |
   sed -n 's/.* counter packets \([0-9]*\) .* drop$/\1/p' | awk '{n += $1} END {print n + 0}'; }
-# dns NAME=ADDR,...: gate-dns answers exactly these records (and proxy.golang.org), relays the rest, and resolved forgets
+# dns NAME=ADDR,...: gate-dns answers exactly these records (and the two Go hosts), relays the rest, and resolved forgets
 # what it cached
 dns() { systemctl stop gc-dns.service 2>/dev/null; systemctl reset-failed gc-dns.service 2>/dev/null; dnsargs=
   for dnsrec; do dnsargs="$dnsargs -a $dnsrec"; done # names of its own: the rj loop below runs over $a
   # shellcheck disable=SC2086 # one -a flag per record
-  systemd-run -q --unit=gc-dns $G/gate-dns -listen 127.0.0.153:53 -upstream 10.0.2.3:53 -a proxy.golang.org=$PUB -a ping.gate.test=192.88.96.99 $dnsargs || return 1
+  systemd-run -q --unit=gc-dns $G/gate-dns -listen 127.0.0.153:53 -upstream 10.0.2.3:53 -a proxy.golang.org=$PUB -a sum.golang.org=$SPUB -a ping.gate.test=192.88.96.99 $dnsargs || return 1
   for n in $(seq 50); do resolvectl flush-caches; resolvectl query -4 ping.gate.test >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
 
 # --- setup: the image with the test CA, five agents, proxy.golang.org's name and route, the proxy's test CA and key ---
@@ -242,26 +253,32 @@ for a in $A1 $A2 $A3 $A4 $A5; do
     systemd-run --user -M ag-$a@ --wait --quiet --collect /usr/bin/podman load -q -i $G/image.tar </dev/null'
   find $WS/$a -mindepth 1 -delete 2>/dev/null || :
 done
-mkdir -p $E && for a in $A1 $A2 $A4 $A5; do printf '# gate: the human-added deputy host\nproxy.golang.org:443\n' > $E/$a.list; done
+mkdir -p $E && for a in $A1 $A2 $A4 $A5; do printf '# gate: the human-added deputy hosts\nproxy.golang.org:443\nsum.golang.org:443\n' > $E/$a.list; done
 # C-G3: gc's list has 50 entries and no deputy host; rj and drop are the refusals' names
 { echo "# gate: 50 entries"; for i in $(seq -w 1 47); do echo "e$i.gate.test:443"; done; echo rj.gate.test:443; echo drop.gate.test:443; echo nx.gate.test:443; } > $E/$A3.list
 chmod 0644 $E/*.list
 mkdir -p /run/systemd/resolved.conf.d
 printf '[Resolve]\nDNS=127.0.0.153\nDomains=~.\n' > /run/systemd/resolved.conf.d/90-gocache-gate.conf
 systemctl restart systemd-resolved.service
-check "gate-dns answers proxy.golang.org with $PUB through resolved (this boot only), and the box still resolves public names" '
-  dns drop.gate.test=$DROP && resolvectl query -4 proxy.golang.org | grep -q "$PUB" && resolvectl query -4 example.com >/dev/null'
-check "the fake upstream's port is approved for agentbox-proxy (allow_private4 in rootd.db), $PUB:443 goes to it, and $DROP drops SYNs" '
-  python3 -c "import sqlite3; c=sqlite3.connect(\"$DB\"); c.execute(\"insert or ignore into set_elements values (\x27allow_private4\x27, \x27$PU . 10.0.2.2 . $UP_PORT\x27, NULL)\"); c.commit()" &&
+check "gate-dns answers proxy.golang.org with $PUB and sum.golang.org with $SPUB through resolved (this boot only), and the box still resolves public names" '
+  dns drop.gate.test=$DROP && resolvectl query -4 proxy.golang.org | grep -q "$PUB" && resolvectl query -4 sum.golang.org | grep -q "$SPUB" &&
+  resolvectl query -4 example.com >/dev/null'
+check "the fake upstreams' ports are approved for agentbox-proxy (allow_private4 in rootd.db), $PUB:443 and $SPUB:443 go to them, and $DROP drops SYNs" '
+  for p in $UP_PORT $SUM_PORT; do python3 -c "import sqlite3; c=sqlite3.connect(\"$DB\"); c.execute(\"insert or ignore into set_elements values (\x27allow_private4\x27, \x27$PU . 10.0.2.2 . $p\x27, NULL)\"); c.commit()" || exit 1; done &&
   $B egress refill >/dev/null && nft list set inet agentbox allow_private4 | grep -q "10.0.2.2 . $UP_PORT" &&
+  nft list set inet agentbox allow_private4 | grep -q "10.0.2.2 . $SUM_PORT" &&
   nft -f - <<NFT
 table ip gocachegate {
-  chain nat { type nat hook output priority dstnat; policy accept; ip daddr $PUB tcp dport 443 dnat to 10.0.2.2:$UP_PORT; }
+  chain nat { type nat hook output priority dstnat; policy accept; ip daddr $PUB tcp dport 443 dnat to 10.0.2.2:$UP_PORT
+    ip daddr $SPUB tcp dport 443 dnat to 10.0.2.2:$SUM_PORT; }
   chain synd { type filter hook output priority 10; policy accept; ip daddr $DROP tcp dport 443 counter drop; }
 }
 NFT
 '
-check "the fake upstream answers on 10.0.2.2:$UP_PORT (as root)" 'up -o /dev/null -w "%{http_code}" $UP/example.com/m/@v/list | grep -qx 200'
+check "the fake upstreams answer on 10.0.2.2:$UP_PORT and :$SUM_PORT (as root): proxy.golang.org 404 under /sumdb/ as the real one (#445), sum.golang.org the checksum database" '
+  up -o /dev/null -w "%{http_code}" $UP/example.com/m/@v/list | grep -qx 200 &&
+  up -o /dev/null -w "%{http_code}" $UP/sumdb/sum.golang.org/supported | grep -qx 404 &&
+  up -o /dev/null -w "%{http_code}" $UP/sumdb/sum.golang.org/latest | grep -qx 404 && up $SUM/latest | grep -q "^go.sum database tree$"'
 mkdir -p $RS/agentboxd.service.d $RS/agentbox-rootd.service.d $RS/agentbox-proxy.service.d
 printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-gocache.conf
 printf '[Service]\nEnvironment=AGENTBOX_TEST_TASK_IMAGE=%s-ca\nExecStart=\nExecStart=%s rootd --sweep-interval 10s\n' $IMG $B > $RS/agentbox-rootd.service.d/50-gocache.conf
@@ -358,12 +375,12 @@ check "A-G3 in the image's Go source: GOPROXY falls back only on 404/410 (TryPro
 # as go behaves, with a first entry of the task's own in place of the filter: the fills and the cache see nothing
 uplog > /dev/null
 task $A1 "sh .ag3/behave.sh" > $G/ag3 2>&1; uplog > $G/ag3-up; cat $G/ag3 $G/ag3-up
-check "A-G3 go asks the first GOPROXY entry first for each request type (@v/list, @latest, .info, .mod, .zip, the checksum database's /supported), and after its 404 or 410 goes on to proxy.golang.org" '
+check "A-G3 go asks the first GOPROXY entry first for each request type (@v/list, @latest, .info, .mod, .zip, the checksum database's /supported), and after its 404 or 410 goes on to proxy.golang.org, and past that one's 404 for /supported to sum.golang.org itself (#445)" '
   for p in /example.com/m/@v/list /example.com/pseudo/@latest /example.com/m/@v/v1.1.0.info /example.com/m/@v/v1.1.0.mod /example.com/m/@v/v1.1.0.zip \
     /sumdb/sum.golang.org/supported /example.com/m/@v/v1.2.0.info; do grep -qx "rec $p" $G/ag3 || { echo "the first entry got no $p"; exit 1; }; done &&
   grep -qx "versions example.com/m v1.0.0 v1.1.0 v1.2.0" $G/ag3 && grep -qx "download v1.1.0 ok" $G/ag3 && grep -qx "gone v1.2.0 ok" $G/ag3 &&
-  for p in /example.com/m/@v/list /example.com/m/@v/v1.1.0.zip /sumdb/sum.golang.org/supported /example.com/m/@v/v1.2.0.info; do
-    grep -qx "GET $p" $G/ag3-up || { echo "proxy.golang.org got no $p"; exit 1; }; done'
+  for p in /example.com/m/@v/list /example.com/m/@v/v1.1.0.zip /sumdb/sum.golang.org/supported /example.com/m/@v/v1.2.0.info sum.golang.org/lookup/example.com/m@v1.1.0; do
+    grep -qx "GET $p" $G/ag3-up || { echo "the fakes got no $p"; exit 1; }; done'
 check "  ... and otherwise takes the first entry's answer: its 200 with an empty list ends the @latest query, its 403 the download, with no request to proxy.golang.org" '
   grep -q "^latest .*no matching versions for query \"latest\"" $G/ag3 && grep -qx "rec /example.com/pseudo/@v/list" $G/ag3 &&
   grep -q "^forbidden v1.0.0 .*127.0.0.1:8090/example.com/m/@v/v1.0.0.info: 403 Forbidden" $G/ag3 &&
@@ -376,8 +393,11 @@ check "A-G3 build commands never resolve an unpinned version: go build and go te
 # --- A-G4: warm start, through the release's proxy ---
 ctl "slow?ms=300&rate=2000000" # about a 20 Mbit/s path with 300 ms per file, as a far upstream
 d0=$(pdrops)
+uplog > /dev/null
 task $A1 "cd fx && t0=\$(date +%s%N); go mod download; r=\$?; echo dl_ms=\$(( (\$(date +%s%N)-t0)/1000000 )); go test ./...; echo rc=\$r" > $G/w1 2>&1; T1=$(cat $G/last)
+uplog > $G/w1-up
 task $A1 "cd fx && t0=\$(date +%s%N); go mod download; r=\$?; echo dl_ms=\$(( (\$(date +%s%N)-t0)/1000000 )); go test ./...; echo rc=\$r" > $G/w2 2>&1; T2=$(cat $G/last)
+uplog > $G/w2-up
 cat $G/w1 $G/w2
 d1=$(sed -n 's/^dl_ms=//p' $G/w1) d2=$(sed -n 's/^dl_ms=//p' $G/w2)
 echo "warm start: first go mod download $d1 ms, second $d2 ms"
@@ -388,6 +408,10 @@ check "A-G4 a 64-module fixture: both tasks pass go test" 'grep -q "^ok[[:space:
 check "A-G4 the first task's fills: one ACKed fill record per file (64 .mod, 64 .zip)" '
   [ "$(arec CACHE event=fill result=stored task=$T1 | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.mod\"")" = 64 ] &&
   [ "$(arec CACHE event=fill result=stored task=$T1 | grep -c "\"key\": \"go:example.com/w/m[0-9]*@v1.0.0.zip\"")" = 64 ]'
+check "A-G4 the first task's fills check their files against sum.golang.org itself, a lookup for each module, and never ask proxy.golang.org for the checksum database (#445); the second task's go asks the checksum database nothing" '
+  echo "lookups $(grep -c "^GET sum.golang.org/lookup/example.com/w/m[0-9]*@v1.0.0$" $G/w1-up)" &&
+  [ "$(grep -c "^GET sum.golang.org/lookup/example.com/w/m[0-9]*@v1.0.0$" $G/w1-up)" -ge 64 ] && ! grep -q "^GET /sumdb/" $G/w1-up $G/w2-up &&
+  ! grep -q "^GET sum.golang.org/" $G/w2-up'
 check "A-G4 the second task opens exactly one CONNECT to proxy.golang.org (the live-check tunnel), under 2 MiB down, and fills nothing" '
   [ "$(pj | grep -c "^task $T2 CONNECT proxy.golang.org:443: tunnel to $PUB:443$")" = 1 ] && [ "$(pj | grep -c "^task $T2 CONNECT ")" = 2 ] &&
   down=$(pj | sed -n "s/^task $T2 CONNECT proxy.golang.org:443: tunnel closed, [0-9]* bytes up, \([0-9]*\) down$/\1/p") &&
@@ -511,6 +535,21 @@ task $A1 'cd fx && go clean -modcache && GOPROXY=https://proxy.golang.org,direct
 check "A-G7 without the filter entry, go test gives the same result and the task is tainted all the same" '
   grep -q "^ok[[:space:]]*example.com/fx" $G/p8 && grep "^ok" $G/w2 | cut -f1-2 > $G/ok2 && grep "^ok" $G/p8 | cut -f1-2 | cmp -s - $G/ok2 &&
   arec TAINT subject=task:$T source=proxy:proxy.golang.org:443 | grep -q .'
+
+# #445: proxy.golang.org:443 without sum.golang.org:443 on $A2's list, for one task: the filter GOPROXY all the same,
+# and the cache answers a miss 404 before it asks either host anything, since a fill checks its file against
+# sum.golang.org; go then downloads over CONNECT, as with no cache, and go.sum checks what it gets
+cp -r $K/fixture $WS/$A2/fx && chown -R ag-$A2:ag-$A2 $WS/$A2/fx
+grep -vx sum.golang.org:443 $E/$A2.list > $E/.gc-$A2 && chmod 0644 $E/.gc-$A2 && mv $E/.gc-$A2 $E/$A2.list
+uplog > /dev/null
+task $A2 'env | grep ^GOPROXY=; curl -s -o /dev/null -w "%{http_code}\n" --unix-socket /run/agentbox/egress/proxy.sock http://proxy/_cache/go/example.com/w/m60/@v/v1.0.0.mod' > $G/p445
+T=$(cat $G/last); ul=$(uplog); cat $G/p445
+check "#445 with proxy.golang.org:443 alone on its list, $A2's task has the filter GOPROXY, and the cache answers a miss 404 with no proxy taint, no upstream request and no fill" '
+  grep -qx "GOPROXY=http://127.0.0.1:8083,https://proxy.golang.org,direct" $G/p445 && grep -qx 404 $G/p445 && echo "upstream: [$ul]" && [ -z "$ul" ] &&
+  [ -z "$(arec TAINT subject=task:$T producer=proxy)" ] && [ -z "$(arec CACHE event=fill task=$T)" ]'
+check "  ... and go test passes over CONNECT, as with no cache, and fills nothing" 'overconnect $A2 &&
+  [ -z "$(arec CACHE event=fill task=$(cat $G/last))" ]'
+{ cat $E/$A2.list; echo sum.golang.org:443; } > $E/.gc-$A2 && chmod 0644 $E/.gc-$A2 && mv $E/.gc-$A2 $E/$A2.list
 
 # --- A-G8: poisoning and a hostile proxy ---
 uplog > /dev/null
@@ -648,13 +687,6 @@ check "A-G12 a fill whose task is revoked mid-download, its temp file in tmp/ at
 ctl "slow?ms=0&rate=0"
 
 # --- C-G4 and A-G10: budget.set, day shares, caps; the running proxy reads each change at its next fill ---
-# overconnect AGENT: AGENT's task runs go mod download -x and go test in fx. go test passes, and go itself got files
-# from proxy.golang.org over CONNECT: GETs past the filter in go's own log, and more tunnels to it in the proxy's
-# journal than the filter's one live-check tunnel
-overconnect() { task $1 'cd fx && go mod download -x 2> /tmp/dl; echo "past_filter $(grep -c "^# get https://proxy.golang.org/" /tmp/dl)"; go test ./... 2>&1' > $G/oc
-  oc=$(cat $G/last); cat $G/oc; echo "tunnels $(pj | grep -c "^task $oc CONNECT proxy.golang.org:443: tunnel to ")"
-  grep -q "^ok[[:space:]]*example.com/fx" $G/oc && [ "$(sed -n "s/^past_filter //p" $G/oc)" -gt 0 ] &&
-  [ "$(pj | grep -c "^task $oc CONNECT proxy.golang.org:443: tunnel to ")" -ge 2 ]; }
 # a rerun on the same box finds the last run's files: "changes nothing" compares them
 check "C-G4 budget.set refuses day shares that sum above the box cap, and changes nothing" '
   b0=$(cat /var/lib/agentbox/control/budgets.toml /var/lib/agentbox/control/day-shares.json 2>/dev/null | sha256sum) &&
@@ -840,7 +872,9 @@ check "C-G3 every refusal above left the proxy no tunnel, the task no proxy tain
 real
 rm -f /run/systemd/resolved.conf.d/90-gocache-gate.conf; systemctl stop gc-dns.service 2>/dev/null; systemctl restart systemd-resolved.service
 nft delete table ip gocachegate 2>/dev/null
-python3 -c "import sqlite3; c=sqlite3.connect(\"$DB\"); c.execute(\"delete from set_elements where set_name=\x27allow_private4\x27 and element=\x27$PU . 10.0.2.2 . $UP_PORT\x27\"); c.commit()"
+for p in $UP_PORT $SUM_PORT; do
+  python3 -c "import sqlite3; c=sqlite3.connect(\"$DB\"); c.execute(\"delete from set_elements where set_name=\x27allow_private4\x27 and element=\x27$PU . 10.0.2.2 . $p\x27\"); c.commit()"
+done
 $B egress refill >/dev/null
 rm -f $RS/agentboxd.service.d/50-gocache.conf $RS/agentbox-rootd.service.d/50-gocache.conf $RS/agentbox-proxy.service.d/50-gocache.conf; systemctl daemon-reload
 systemctl restart agentbox-rootd.service agentboxd.service; systemctl try-restart agentbox-proxy.service
