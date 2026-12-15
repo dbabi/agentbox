@@ -53,6 +53,15 @@ func (s *server) agentOp(r request) reply {
 	}
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
+	// a removal purges through the proxy and has agentbox-git move the repos, and an add of a removed agent's name has
+	// agentbox-git move the old repos first: while the quota fence freezes both, each is refused BUSY before any step
+	// runs (#425). shortcut: a fence that comes up after this check still makes the op wait for a frozen broker, a
+	// minute at most each, as before; a check before each call would refuse a removal half done.
+	if s.fenced.Load() {
+		if old, err := s.removedOf(name); r.Op == "agent.remove" || old.N != 0 || err != nil {
+			return fenceReply(r.Op)
+		}
+	}
 	if r.Op == "agent.remove" {
 		a, err := accounts.Lookup(s.db, name)
 		if err != nil {
@@ -189,21 +198,9 @@ func (s *server) gitRetire(a accounts.Agent) error {
 // agentbox-git retire its spend and move its repos if its removal could not. An active agent of the name is a rerun
 // that repairs it, so nothing of its own goes.
 func (s *server) leftovers(name string) error {
-	all, err := accounts.List(s.db)
-	if err != nil {
+	old, err := s.removedOf(name)
+	if err != nil || old.N == 0 {
 		return err
-	}
-	var old accounts.Agent
-	for _, a := range all {
-		if a.Name == name && a.Active {
-			return nil
-		}
-		if a.Name == name {
-			old = a // List is by N: the newest removed agent of the name
-		}
-	}
-	if old.N == 0 {
-		return nil
 	}
 	for _, f := range listFiles(name) {
 		p := filepath.Join(s.cfg.EgressDir, f)
@@ -221,6 +218,25 @@ func (s *server) leftovers(name string) error {
 	}
 	s.keysRetire(old)
 	return s.gitRetire(old)
+}
+
+// removedOf is the newest removed agent of name, whose leftovers an add of the name clears first, or none (N 0). An
+// active agent of the name is a rerun of its add, which clears nothing.
+func (s *server) removedOf(name string) (accounts.Agent, error) {
+	all, err := accounts.List(s.db)
+	if err != nil {
+		return accounts.Agent{}, err
+	}
+	var old accounts.Agent
+	for _, a := range all {
+		if a.Name == name && a.Active {
+			return accounts.Agent{}, nil
+		}
+		if a.Name == name {
+			old = a // List is by N: the newest removed agent of the name
+		}
+	}
+	return old, nil
 }
 
 // keysRetire has agentbox-keys book removed agent a's spend to <name>#<N> (agent.retire, #480), so a new agent of the

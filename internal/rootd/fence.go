@@ -93,8 +93,12 @@ func (s *server) moveLimit() {
 	}
 }
 
-// freeze sets cgroup.freeze on every active agent's user slice (its user manager, tasks and attach) and on the two
-// services that write inside 2/0: the proxy, which fills data/cache (§6.2), and agentbox-git, which writes git/ (#311).
+// frozenSvcs are the two services that write inside 2/0, by their svc-<svc>.sock name: the proxy, which fills
+// data/cache (§6.2), and agentbox-git, which writes git/ (#311). While the fence is up neither answers a call before
+// the thaw (#425).
+var frozenSvcs = map[string]string{"proxy": ProxyUnit, "git": GitUnit}
+
+// freeze sets cgroup.freeze on every active agent's user slice (its user manager, tasks and attach) and on frozenSvcs.
 // A unit with no cgroup has nothing running. shortcut: a service that starts or restarts while the fence is up (its
 // socket, a secret.set, a firewall repair) runs unfrozen until the next check; the tasks that feed it are frozen, and
 // rootd refuses the admin ops that write through it, so it has nothing to write meanwhile.
@@ -108,8 +112,10 @@ func (s *server) freeze(on bool) {
 	if on {
 		v = []byte("1")
 	}
-	cgs := []string{filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", ProxyUnit, "cgroup.freeze"),
-		filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", GitUnit, "cgroup.freeze")}
+	var cgs []string
+	for _, unit := range frozenSvcs {
+		cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", unit, "cgroup.freeze"))
+	}
 	for _, a := range all {
 		if a.Active {
 			cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice", "cgroup.freeze"))
@@ -128,6 +134,7 @@ func (s *server) freeze(on bool) {
 }
 
 // fenceDeny is the writing ops' refusal while the fence is up: BUSY, which never names its reason to the agent (§5.6).
+// It logs the refusal, so call it only for an op the fence refuses (#512).
 func (s *server) fenceDeny(op string) reply {
 	if !s.fenced.Load() {
 		return nil
@@ -137,7 +144,7 @@ func (s *server) fenceDeny(op string) reply {
 
 // fenceReply is the fence's BUSY; reason and error are for the human CLIs (task new, attach), never relayed to a task.
 func fenceReply(op string) reply {
-	rep := deny(floor(ops.Busy, "", op), "floor.quota_fence")
+	rep := denyOp(op, floor(ops.Busy, "", op), "floor.quota_fence")
 	rep["reason"], rep["error"] = "quota_fence", "qgroups are inconsistent: writing ops wait for the rescan"
 	return rep
 }
