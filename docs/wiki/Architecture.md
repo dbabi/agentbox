@@ -374,6 +374,8 @@ Each service runs as its own Linux user, with only the access it needs.
 - Tasks share no package caches but one: each agent's read-only [Go module cache](#the-go-module-cache), which only the proxy writes.
   Tools are baked into the task image.
   Today the default image is a small root file system with the host's `/usr` mounted read-only.
+  It also mounts the host's CA certificates, `/etc/ssl/certs`, read-only, so HTTPS clients can check a server's certificate.
+  The host's TLS keys, in `/etc/ssl/private`, stay out.
   The pinned image with Go, `image/task`, is built only in a test so far. The box builds it from milestone 7.
 
 ### Stopping a task
@@ -859,7 +861,7 @@ No subscription login is used yet (issue #370).
   The read taints the task before the git service asks GitHub, and the audit keeps only a hash of the text.
 - Each comment and pull request body ends with a hidden marker. After a restart, rootd finds an interrupted write on GitHub by that marker and never sends it twice.
   So does a write whose answer leaves it unclear whether GitHub stored it, such as a timeout or a `502`.
-- By default, a push is capped at 512 MiB, and each agent at 4 GiB of pushes per day (`git.push_bytes_day` in the box's budgets).
+- By default, a push is capped at 512 MiB and 4096 branches, and each agent at 4 GiB of pushes per day (`git.push_bytes_day` in the box's budgets).
 - Each task socket has the keys broker's caps: 16 open connections, and a size and time limit on the request header.
   A request body must keep arriving at 256 KiB/s after its first 2 s.
   Each agent spools at most 2 pushes at once, and the service runs under a memory and process limit.
