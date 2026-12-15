@@ -960,9 +960,11 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 		}
 		allClean, allLive := true, true
 		var cleanWants []string
+		seen := map[string]bool{} // a body may want one tip many times
 		for _, w := range q.wants {
 			allClean, allLive = allClean && clean[w], allLive && live[w]
-			if clean[w] && !slices.Contains(cleanWants, w) {
+			if clean[w] && !seen[w] {
+				seen[w] = true
 				cleanWants = append(cleanWants, w)
 			}
 		}
