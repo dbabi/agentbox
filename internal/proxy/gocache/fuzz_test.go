@@ -134,7 +134,7 @@ func FuzzSumdb(f *testing.F) {
 	vkey := up.VKey
 	get := func(p string) []byte {
 		w := httptest.NewRecorder()
-		up.ServeHTTP(w, httptest.NewRequest("GET", "/sumdb/sum.golang.org"+p, nil))
+		up.Sum().ServeHTTP(w, httptest.NewRequest("GET", p, nil))
 		return w.Body.Bytes()
 	}
 	mod := gomodfilter.File{Path: "example.com/a", Version: "v1.0.0", Ext: "mod"}
@@ -165,8 +165,8 @@ func FuzzSumdb(f *testing.F) {
 				}
 			}
 		}
-		up.Override("/sumdb/sum.golang.org/lookup/", lookup)
-		up.Override("/sumdb/sum.golang.org/tile/", tiles)
+		up.Override(SumHost+"/lookup/", lookup)
+		up.Override(SumHost+"/tile/", tiles)
 		want := bare404
 		if h1 == signed {
 			want = served(up.Mod(mod.Path, mod.Version))
