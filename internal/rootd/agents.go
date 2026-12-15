@@ -26,9 +26,10 @@ import (
 // tears the account down and archives its subvolumes. A failure after the row leaves it for the next run or reconcile
 // to repair, with the limit the add asked for (#209); a remove can't run again, so its failure says what redoes it.
 // Nothing keyed by the name reaches a new agent of that name (#363): the retire's transaction drops the agent's remotes
-// rows and their push policies and denies its open asks, its list and go.private patterns move into its archive, and
-// agentbox-git moves its repos once the OS half has stopped its tasks. An add of a removed agent's name first clears
-// what a failed or cut removal left, and refuses while agentbox-git can't move the old repos.
+// rows and their push policies and its cache alert window (#471) and denies its open asks, its list and go.private
+// patterns move into its archive, and once the OS half has stopped its tasks agentbox-git moves its repos and
+// agentbox-keys books its spend to <name>#<N> (#480). An add of a removed agent's name first clears what a failed or
+// cut removal left, and refuses while agentbox-git can't move the old repos.
 func (s *server) agentOp(r request) reply {
 	o, _ := ops.Lookup(r.Op)
 	args, aerr := o.ValidateArgs(r.Args)
@@ -88,6 +89,7 @@ func (s *server) agentOp(r request) reply {
 				oerr, accounts.Unit)
 		}
 		err = errors.Join(lerr, oerr, s.gitRetire(a)) // the repos move once the OS half has killed the agent's tasks
+		s.keysRetire(a)                               // and so does the spend: none of them reserves after it
 	}
 	if err == nil {
 		s.refreshShares() // §6.3: the day shares are recomputed at agent.add and agent.remove
@@ -115,13 +117,17 @@ func (s *server) agentOp(r request) reply {
 }
 
 // retireRows is the part of agent.remove in the retire's transaction: the agent's remotes rows and their standing push
-// policies go, and its open asks end denied, as a task's do when it ends other than completed (§4.2 step 6).
+// policies go, and so does its cache alert window (#471), and its open asks end denied, as a task's do when it ends
+// other than completed (§4.2 step 6).
 func retireRows(name string) func(*sql.Tx) error {
 	return func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM push_policies WHERE remote IN (SELECT id FROM remotes WHERE owner=?)`, name); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM remotes WHERE owner=?`, name); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM cache_alerts WHERE agent=?`, name); err != nil {
 			return err
 		}
 		return settle(tx, final{state: "denied", reason: ops.TaskEnded.String()}, `agent=:agent AND state IN ('pending','approved')`, sql.Named("agent", name))
@@ -182,8 +188,9 @@ func (s *server) gitRetire(a accounts.Agent) error {
 }
 
 // leftovers is agent.add's step before a new agent takes a removed agent's name: the removed agent's list and
-// go.private patterns that a cut removal left are deleted and logged, the egress dir synced, and agentbox-git moves its
-// repos if its removal could not. An active agent of the name is a rerun that repairs it, so nothing of its own goes.
+// go.private patterns that a cut removal left are deleted and logged, the egress dir synced, and agentbox-keys and
+// agentbox-git retire its spend and move its repos if its removal could not. An active agent of the name is a rerun
+// that repairs it, so nothing of its own goes.
 func (s *server) leftovers(name string) error {
 	all, err := accounts.List(s.db)
 	if err != nil {
@@ -210,11 +217,29 @@ func (s *server) leftovers(name string) error {
 		}
 	}
 	// before the new agent's row commits, which syncs rootd.db alone: a power cut must not bring a list back for it
-	// (#533). Also when this add deleted nothing: an earlier, failed one may have
-	if err := syncDir(s.cfg.EgressDir); err != nil {
+	// (#533). Also when this add deleted nothing: an earlier, failed one may have. A box with no list has no egress dir
+	// (the first list write makes it), and a missing dir holds no list to bring back (#657)
+	if err := syncDir(s.cfg.EgressDir); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: %v; agent add %s runs again once it syncs", s.cfg.EgressDir, err, name)
 	}
+	s.keysRetire(old)
 	return s.gitRetire(old)
+}
+
+// keysRetire has agentbox-keys book removed agent a's spend to <name>#<N> (agent.retire, #480), so a new agent of the
+// name starts its day share with nothing spent; the box's day still counts it. It only logs a failure: that leaves the
+// new agent the old spend until 00:00 UTC, which limits it more than its share and gives it nothing.
+func (s *server) keysRetire(a accounts.Agent) {
+	if s.tasks == nil || s.tasks.cfg.Svc == nil {
+		return
+	}
+	rep, err := s.tasks.cfg.Svc("keys", map[string]any{"call": "agent.retire", "agent": a.Name, "n": a.N})
+	if err == nil && rep["ok"] != true {
+		err = fmt.Errorf("%v", rep["error"])
+	}
+	if err != nil && !errors.Is(err, ErrNoSvc) {
+		log.Printf("agent %s (n %d): agentbox-keys kept its spend under the name: %v; the next agent add %s asks again", a.Name, a.N, err, a.Name)
+	}
 }
 
 // syncDir is gens.SyncDir; a var, so a test can fail it.

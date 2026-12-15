@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -24,7 +25,8 @@ type effectDenial struct {
 
 func (e *effectDenial) Error() string { return e.d.Code + " " + e.d.What + ": " + e.detail }
 
-// ghReads counts each agent's reads in the current UTC hour.
+// ghReads counts each agent's reads in the current UTC hour, by name and uid: a new agent of a removed agent's name
+// starts the hour with none (#480).
 // shortcut: in memory, so a rootd restart starts the hour's count again; keep it in rootd.db if that matters.
 type ghReads struct {
 	mu   sync.Mutex
@@ -45,7 +47,7 @@ func (s *server) ghRead(o ops.Op, row taskRow, rem remoteRow, args map[string]an
 	if err != nil {
 		return nil, deny(floor(ops.EffectFailed, "", o.Name), "floor.budgets")
 	}
-	if limit, next, over := s.reads.take(agent, b.Get(ghReadsKey), time.Now()); over {
+	if limit, next, over := s.reads.take(fmt.Sprint(agent, "#", row.uid), b.Get(ghReadsKey), time.Now()); over {
 		return nil, deny(ops.Deny(ops.CapReached, "gh_reads_hour", ops.Slots{Op: o.Name, By: "floor", Limit: &limit, ResetsAt: &next}), "floor.gh_reads")
 	}
 	return func(string, map[string]any) (map[string]any, error) {
@@ -72,7 +74,8 @@ func (s *server) ghRead(o ops.Op, row taskRow, rem remoteRow, args map[string]an
 	}, nil
 }
 
-// take counts one read of agent's against limit in the current UTC hour; over reports the cap, and when it resets.
+// take counts one read of agent's (<name>#<uid>) against limit in the current UTC hour; over reports the cap, and
+// when it resets.
 func (g *ghReads) take(agent string, limit int64, now time.Time) (int64, int64, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
