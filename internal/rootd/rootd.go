@@ -682,6 +682,7 @@ type request struct {
 	Rows      int      `json:"rows,omitempty"`
 	Cols      int      `json:"cols,omitempty"`
 	Term      string   `json:"term,omitempty"`
+	UTF8      bool     `json:"utf8,omitempty"` // agentbox attach saw the terminal decode UTF-8 (#497)
 	// agent.attach --ack-control-changes (§4.2): the digest of the changes the admin accepts; attach.rescan --ack-restart
 	AckControlChanges string `json:"ackControlChanges,omitempty"`
 	AckRestart        bool   `json:"ackRestart,omitempty"`
@@ -803,8 +804,10 @@ func (s *server) admin(r request, p peer) reply {
 		if s.tasks == nil {
 			return fail("bad_request")
 		}
-		if rep := s.fenceDeny(r.Op); (r.Op == "task.new" || r.Op == "task.undo") && rep != nil {
-			return rep
+		if r.Op == "task.new" || r.Op == "task.undo" {
+			if rep := s.fenceDeny(r.Op); rep != nil {
+				return rep
+			}
 		}
 		return s.taskAdmin(r, p)
 	case "egress.allow", "egress.remove":
@@ -820,6 +823,9 @@ func (s *server) admin(r request, p peer) reply {
 	case "go.private.set":
 		return s.goPrivateSet(r)
 	case "cache.purge":
+		if rep := s.fenceDeny(r.Op); rep != nil { // the running proxy purges, and the fence freezes it (#425)
+			return rep
+		}
 		return s.cachePurge(r)
 	case "secret.set":
 		return s.secretSet(r)
@@ -843,8 +849,10 @@ func (s *server) admin(r request, p peer) reply {
 		if s.tasks == nil {
 			return fail("bad_request")
 		}
-		if rep := s.fenceDeny(r.Op); r.Op == "pending.approve" && rep != nil { // its effect runs in the frozen agentbox-git
-			return rep
+		if r.Op == "pending.approve" {
+			if rep := s.fenceDeny(r.Op); rep != nil { // its effect runs in the frozen agentbox-git
+				return rep
+			}
 		}
 		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
 		if err != nil {

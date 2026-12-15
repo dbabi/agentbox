@@ -288,8 +288,13 @@ func Reconcile(db *sql.DB, live bool) error {
 			return err
 		}
 		reload = reload || ch
-		if err := RemoveCache(a); err != nil { // rootd purged it in the proxy first (agent.remove)
-			return err
+		// rootd purged it in the proxy first (agent.remove). An active agent of the name owns data/cache/<name> now: its
+		// ensureCache replaced an old store when its 1/N said so, and after quotas are lost no store is in a 1/N yet,
+		// so RemoveCache would delete the active agent's (#487)
+		if !active[a.Name] {
+			if err := RemoveCache(a); err != nil {
+				return err
+			}
 		}
 		if err := archive(a); err != nil {
 			return err

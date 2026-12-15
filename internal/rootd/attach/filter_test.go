@@ -2,7 +2,9 @@ package attach
 
 import (
 	"bytes"
+	"math/rand/v2"
 	"regexp"
+	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -73,6 +75,48 @@ func TestFilterSplit(t *testing.T) {
 	}
 	if want != "xy\x1b[1mz’w\x1b[?1049h" {
 		t.Fatalf("whole: %q", want)
+	}
+}
+
+// #497: for a terminal outside UTF-8 mode, which reads the bytes 0x80-0x9F inside UTF-8 text as C1 controls, the filter
+// passes ASCII only: each character it would pass as UTF-8 arrives as '?', and what it drops in UTF-8 mode it drops.
+func TestFilterASCII(t *testing.T) {
+	ascii := func(chunks ...string) string {
+		var b bytes.Buffer
+		f := NewFilter(&b)
+		f.ASCII = true
+		for _, c := range chunks {
+			f.Write([]byte(c))
+		}
+		return b.String()
+	}
+	for _, c := range []struct{ in, want string }{
+		{"plain text\r\n", "plain text\r\n"},
+		{"héllo ’ ✓ \U0001F600 �", "h?llo ? ? ? ?"},
+		{"a\u011b6nb\u011d0;x\x07", "a?6nb?0;x\x07"}, // ě (C4 9B) and ĝ (C4 9D): CSI and OSC in a Latin-1 terminal
+		{"a\xc2\x9b6nb\x9b6n\xc4", "a6nb6n"},         // C1, UTF-8 encoded or raw, and a truncated character are dropped
+		{"\x1b[1;31mred\x1b[0m\x1b]52;c;x\x07\x1b[6n", "\x1b[1;31mred\x1b[0m"},
+	} {
+		if got := ascii(c.in); got != c.want {
+			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
+		}
+	}
+	// what Filter promises, and no byte past 0x7F, for random mixes of the bytes that matter, split anywhere
+	rnd := rand.New(rand.NewPCG(497, 0))
+	alpha := []byte("\x1b[]P_^X%;0?6nc\x07\x05\x18\\a\x80\x9b\x9d\xa0\xbf\xc2\xc4\xe2\xf0\xff")
+	for range 20000 {
+		in := make([]byte, rnd.IntN(32))
+		for i := range in {
+			in[i] = alpha[rnd.IntN(len(alpha))]
+		}
+		whole := ascii(string(in))
+		at := rnd.IntN(len(in) + 1)
+		if parts := ascii(string(in[:at]), string(in[at:])); parts != whole {
+			t.Fatalf("%q split at %d: %q vs %q", in, at, parts, whole)
+		}
+		if !filtered([]byte(whole)) || strings.ContainsFunc(whole, func(r rune) bool { return r > 0x7f }) {
+			t.Fatalf("%q let through %q", in, whole)
+		}
 	}
 }
 
