@@ -249,6 +249,49 @@ func TestCallRetries(t *testing.T) {
 	}
 }
 
+// #397: a connection the gate closes before any reply byte, as each service closes one past its 64 refusals at once
+// (§2.1), is sent again like CAP_REACHED{connections}: every call taskrun makes is safe to send twice. The stand-in
+// closes the first connection unread, the second once it read the request, and answers the third. A reply cut off
+// after its first byte is not sent again: the gate had taken the call.
+func TestCallRetriesUnanswered(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "gate.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for i := 0; ; i++ {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if i > 0 {
+				bufio.NewReader(c).ReadBytes('\n')
+			}
+			switch i {
+			case 0, 1:
+			case 2:
+				c.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"stopped":"completed"}}` + "\n"))
+			default:
+				c.Write([]byte(`{"jsonrpc":"2.0",`))
+			}
+			c.Close()
+		}
+	}()
+	now := time.Unix(0, 0)
+	var slept []time.Duration
+	r := &Runner{Sock: sock, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now },
+		Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
+	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err != nil || !slices.Equal(slept, []time.Duration{time.Second, 2 * time.Second}) {
+		t.Fatalf("two connections closed unanswered, then a reply: %v after %v", err, slept)
+	}
+	slept = nil
+	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err == nil || len(slept) != 0 {
+		t.Fatalf("a reply cut off after its first byte: %v after %v, want an error at once", err, slept)
+	}
+}
+
 // #223: 16 KiB of ESC is 96 KiB as JSON. With the most denials the result can carry, the post still fits one gate
 // line: only the oldest output bytes go, and a logged denial over 1 KiB is left out.
 func TestResultFits(t *testing.T) {
