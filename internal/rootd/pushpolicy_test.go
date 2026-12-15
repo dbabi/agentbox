@@ -120,14 +120,18 @@ func TestPushPolicySet(t *testing.T) {
 		}
 	}
 	g.node, g.vis = "R_1", "private"
-	g.gitFn = func(m map[string]any) (map[string]any, error) {
-		if m["call"] == "remote.lookup" {
-			return map[string]any{"ok": false, "what": "unreachable"}, nil
+	// the refusal says who refused (#546): GitHub did not answer only for unreachable
+	for what, who := range map[string]string{"unreachable": "GitHub did not answer for", "not_found": "GitHub refused the lookup of"} {
+		g.gitFn = func(m map[string]any) (map[string]any, error) {
+			if m["call"] == "remote.lookup" {
+				return map[string]any{"ok": false, "what": what, "detail": "GET /repos/acme/app: x"}, nil
+			}
+			return g.fakeGit(m)
 		}
-		return g.fakeGit(m)
-	}
-	if rep := g.policySet(admin, `{"remote":"origin","policy":"allow"}`); rep["reason"] != "remote_rejected" {
-		t.Errorf("GitHub does not answer: %v", rep)
+		want := "push.policy.set: " + who + " https://github.com/acme/app: agentbox-git: " + what + " GET /repos/acme/app: x"
+		if rep := g.policySet(admin, `{"remote":"origin","policy":"allow"}`); rep["reason"] != "remote_rejected" || rep["error"] != want {
+			t.Errorf("GitHub refuses with %s: %v\nwant %s", what, rep, want)
+		}
 	}
 	g.gitFn = g.fakeGit
 	if n := g.asks(); n != 0 || g.policyOf("origin") != "" {
