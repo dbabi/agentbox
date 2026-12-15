@@ -19,7 +19,8 @@
 #          task gate and task new with BUSY and alerts; after its rescan the flag is 0, the slice thaws and 1/N gives
 #          EDQUOT again (#79). Removing the newest
 #          agent deletes its user, sub-ids and drop-ins and archives its subvolumes, its list and go.private patterns,
-#          and agentbox-git moves its repos to git/.retired (#363); adding another never reuses its uid or sub-id range,
+#          and agentbox-git moves its repos to git/.retired (#363); with the proxy running, btrfs finishes deleting its
+#          Go module cache, since the purge closed its store (#412); adding another never reuses its uid or sub-id range,
 #          and re-adding its name gets a new N, deleting a list the old one left. A nested subvolume refuses agent.remove with
 #          NESTED_SUBVOLUME and taints workspace:<name>#<N>; re-adding that name gets a clean workspace subject while the
 #          old one stays tainted. An agent add that a rootd restart catches in its agentbox-accounts.service start
@@ -30,9 +31,10 @@
 #          root-owned stores, in its 1/N or in none, so a new agent of the name gets new ones; a later accounts run
 #          leaves the new agent's linger file alone. With quotas turned off rootd fences and alerts once; reconcile
 #          turns them back on and puts the stores, snapshots and undo leftovers back in 1/N with the limit the add asked
-#          for, and the archives straight under 2/0; a subvolume in data/ that 2/0 doesn't count stops reconcile. A
-#          foreign /etc/subuid entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the
-#          same accounts and nothing failed.
+#          for, and the archives straight under 2/0; it keeps the Go module cache of an agent that took a removed
+#          agent's name (#487); a subvolume in data/ that 2/0 doesn't count stops reconcile. A foreign /etc/subuid
+#          entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the same accounts and
+#          nothing failed.
 # PASS/FAIL lines go to .vm/accounts-gate.txt, command output to .vm/accounts-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -180,6 +182,9 @@ check "  ... qgroups/inconsistent reads 0 and the slice is thawed" '[ "$(cat $Q/
   journalctl -b -u agentbox-rootd -o cat | grep -q "qgroups consistent, writers thawed"'
 check "  ... and 1/$NA limits again: a write past 64 MiB gets EDQUOT" 'e=$(runuser -u ag-$QA -- dd if=/dev/urandom of=$W/fill bs=1M count=200 conv=fsync 2>&1); echo "$e" | grep -aq "Disk quota exceeded" && [ $(stat -c %s $W/fill) -le $((64 << 20)) ]'
 $A gate revoke --task QF$X >/dev/null; rm -f $W/fill /run/systemd/system/agentbox-rootd.service.d/50-gate-hold.conf
+# the proxy runs from here on: each removal below purges the agent's store through it, and the purge closes the store,
+# so btrfs can finish deleting the subvolume (#412). No task of this gate registers with it, so the gate starts it
+systemctl start agentbox-proxy.service
 echo 3 > $Q/drop_subtree_threshold && btrfs subvolume delete $D/qg-gate >/dev/null && btrfs subvolume sync $D && systemctl daemon-reload
 check "  ... threshold back to 3, the test subvolume gone, qgroups still consistent" '[ "$(cat $Q/drop_subtree_threshold)" = 3 ] && [ "$(cat $Q/inconsistent)" = 0 ]'
 check "agent add $QB: the next N" 'ag add --name $QB && [ "$(f n)" = $((NA + 1)) ]'
@@ -194,6 +199,8 @@ printf 'pypi.org:443\n' > $EG/$QB.list && printf 'corp.example/*\n' > $EG/$QB.go
 # #209: an undo leftover beside $QB's workspace, as a rootd that died mid-undo leaves one (in 1/N)
 btrfs subvolume snapshot -i 1/$NB $D/workspaces/$QB $D/workspaces/$QB.undo-gate >/dev/null
 check "agent remove $QB (the newest): ok, retired" 'ag remove --name $QB && [ "$(f active)" = False ]'
+check "  ... with the proxy running, btrfs finishes deleting its Go module cache: subvolume sync returns and lists none deleted (#412)" '
+  systemctl is-active -q agentbox-proxy.service && [ ! -e $D/cache/$QB ] && timeout 120 btrfs subvolume sync $M && [ -z "$(btrfs subvolume list -d $M)" ]'
 check "  ... ag-$QB, its group, sub-ids, linger, drop-ins and processes are gone" '! getent passwd ag-$QB && ! getent group ag-$QB &&
   ! grep -q "^ag-$QB:" /etc/subuid /etc/subgid && [ ! -e /var/lib/systemd/linger/ag-$QB ] && [ ! -e /etc/systemd/system/user@$UB.service.d ] &&
   ! systemctl is-active -q user@$UB.service && ! pgrep -U $UB'
@@ -244,6 +251,7 @@ check "  ... and agent add $QF again makes it new stores, in its new 1/N alone" 
 # as rootd makes them (in 1/N)
 SN=$D/agents/$QA/snapshots
 install -d -m 0700 $SN && btrfs subvolume snapshot -r -i 1/$NA $W $SN/gate >/dev/null && btrfs subvolume snapshot -i 1/$NA $W $W.undo-gate >/dev/null
+CQ=$(qid $D/cache/$QB) NQ=$(( $(id -u ag-$QB) - 70000 )) # #487: the Go module cache of $QB, a removed agent's name added again
 t0=$(date +%s)
 btrfs quota disable $M
 check "quotas off: rootd's quota check fences, as for a set flag: $QA's slice frozen, one ALERT" 'fenced true && fenced true &&
@@ -256,6 +264,8 @@ check "  ... $QA's stores, snapshot and undo leftover are back in 1/$NA, under 2
 check "  ... the removed agents' archives are straight under 2/0, their 1/N gone" '[ "$(qg 1/$NB qgroupid)" = absent ] &&
   for p in $D/archive/agent-$NB/workspace $D/archive/agent-$NB/agent/storage $D/archive/agent-$NB/$QB.undo-gate $D/archive/agent-$NF/workspace; do
   qg "$(qid $p)" parents | tr , "\n" | grep -qx 2/0 || exit 1; done'
+check "  ... $QB keeps its Go module cache, not deleted for the removed $QB: the same subvolume, back in 1/$NQ (#487)" '
+  [ "$(qid $D/cache/$QB)" = "$CQ" ] && qg "$CQ" parents | tr , "\n" | grep -qx 1/$NQ'
 check "  ... rootd's next check reads the flag 0 and thaws, and 2/0's limit leaves the reserve" 'for i in $(seq 30); do fenced false && break; sleep 1; done
   fenced false && grep -qx "frozen 0" $CG/cgroup.events && leaves'
 btrfs subvolume create $D/gate-stray >/dev/null
