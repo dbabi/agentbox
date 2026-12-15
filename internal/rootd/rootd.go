@@ -495,7 +495,7 @@ type server struct {
 	// quoting holds each task with an ask.quote in flight, from its receipt to its reply (#356)
 	quoting sync.Map
 
-	agentMu sync.Mutex // one agent.add, agent.remove or budget.set at a time, and the day shares each writes
+	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
 	nested  func(subvol string) ([]string, error)
 	// applyOS runs accounts.Reconcile in agentbox-accounts.service: rootd's ProtectSystem=strict keeps /etc read-only here
