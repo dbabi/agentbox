@@ -210,8 +210,9 @@ func (s *server) leftovers(name string) error {
 		}
 	}
 	// before the new agent's row commits, which syncs rootd.db alone: a power cut must not bring a list back for it
-	// (#533). Also when this add deleted nothing: an earlier, failed one may have
-	if err := syncDir(s.cfg.EgressDir); err != nil {
+	// (#533). Also when this add deleted nothing: an earlier, failed one may have. A box with no list has no egress dir
+	// (the first list write makes it), and a missing dir holds no list to bring back (#657)
+	if err := syncDir(s.cfg.EgressDir); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: %v; agent add %s runs again once it syncs", s.cfg.EgressDir, err, name)
 	}
 	return s.gitRetire(old)
