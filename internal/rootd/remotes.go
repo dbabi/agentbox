@@ -113,6 +113,20 @@ func gitWhy(rep map[string]any) string {
 	return strings.Join(why, " ")
 }
 
+// lookupWho is who refused a remote.lookup that gitOK failed, rep its reply (#546): GitHub did not answer only for
+// unreachable, and any other what is GitHub's refusal, not_found for a repo that moved too.
+func lookupWho(rep map[string]any, url string) string {
+	switch what, _ := rep["what"].(string); {
+	case rep == nil:
+		return "agentbox-git did not answer for " + url
+	case what == "unreachable":
+		return "GitHub did not answer for " + url
+	case what == "":
+		return "agentbox-git refused the lookup of " + url
+	}
+	return "GitHub refused the lookup of " + url
+}
+
 // remoteSet is the admin op remote.set{id, agent, project, url} (Appendix E remotes): GitHub REST gives the repo's
 // node id and visibility, the agent's local repo project is made if missing, and the row is written (or replaced)
 // between INTENT and RESULT. A standing push policy names the repo a human signed it for: a new URL or node id deletes
@@ -144,16 +158,7 @@ func (s *server) remoteSet(r request) reply {
 	url = git.CanonURL(owner, repo)
 	rep, err := s.gitOK(map[string]any{"call": "remote.lookup", "url": url}, 2*time.Minute)
 	if err != nil {
-		who := "GitHub refused the lookup of " // a GitHub refusal has a what: not_found for a repo that moved too
-		switch what, _ := rep["what"].(string); {
-		case rep == nil:
-			who = "agentbox-git did not answer for "
-		case what == "unreachable":
-			who = "GitHub did not answer for "
-		case what == "":
-			who = "agentbox-git refused the lookup of "
-		}
-		return reply{"ok": false, "error": "remote.set: " + who + url + ": " + err.Error()}
+		return reply{"ok": false, "error": "remote.set: " + lookupWho(rep, url) + ": " + err.Error()}
 	}
 	node, _ := rep["nodeId"].(string)
 	vis, _ := rep["visibility"].(string)

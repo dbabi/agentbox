@@ -503,7 +503,8 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 		t.Fatalf("refused at GitHub: %v", ap)
 	}
 	time.Sleep(100 * time.Millisecond) // the DENY record goes out on its own goroutine
-	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, "secret-github-text") ||
+	// the DENY detail is GitHub's text alone, with no <nil> for the error a refusal doesn't set (#546)
+	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, `"detail":"POST: 404 secret-github-text"`) ||
 		strings.Contains(ch, "LGTM") {
 		t.Fatalf("chain: %s", ch)
 	}
