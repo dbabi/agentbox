@@ -76,7 +76,8 @@ func utf8Term(in, out *os.File) (bool, []byte) {
 			return string(got[m[2]:m[3]]) == "2", append(got[:m[0]:m[0]], got[m[1]:]...)
 		}
 		p := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-		n, err := unix.Poll(p, max(0, int(time.Until(end)/time.Millisecond)))
+		// poll takes whole milliseconds: rounded up, so the wait never ends before end
+		n, err := unix.Poll(p, max(0, int((time.Until(end)+time.Millisecond-1)/time.Millisecond)))
 		if err == unix.EINTR {
 			continue
 		}
