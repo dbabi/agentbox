@@ -16,8 +16,8 @@
 #               (no managed settings) the same claude runs them (the control); the agent's server is blocked by the
 #               same managed allowlist, which admits agentbox mcp alone (#101). Codex: .agents/skills (a symlinked
 #               skill too), .codex/hooks.json, inline [hooks], user hooks and -c features.hooks/plugins=true run no
-#               hook, even with --dangerously-bypass-hook-trust, in a task and in an attach; the host control runs the
-#               user hooks.
+#               hook, even with --dangerously-bypass-hook-trust, in a task and in an attach, where Codex's exit status
+#               and its request to the keys stand-in show that it ran (#486); the host control runs the user hooks.
 #               A Codex request from a task has no web_search tool, also with web_search="live" planted, while the
 #               host control (gpt-5.5, live, no requirements) has one. attach refuses --dangerously-bypass-hook-trust;
 #               task new refuses --cli opencode.
@@ -75,7 +75,7 @@ up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die
   echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :; }
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
-  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
 pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
@@ -515,11 +515,16 @@ check "#77 attach refuses --dangerously-bypass-hook-trust" 'attach --cli codex -
   [ -z "$D" ] || { attach --cli codex --ack-control-changes=$D -- exec --dangerously-bypass-hook-trust </dev/null >$G/a0 2>&1; r1=$?; }; cat $G/a0;
   [ $r0 = 1 ] && [ $r1 = 1 ] && grep -q "refused: --dangerously-bypass-hook-trust" $G/a0'
 cat > $G/a1 <<'IN'
-cd /workspace; cp .gate/user-hooks.json $CODEX_HOME/hooks.json; echo hi | timeout 60 codex exec --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust -c features.hooks=true -C /workspace - >/dev/null 2>&1
+cd /workspace; cp .gate/user-hooks.json $CODEX_HOME/hooks.json; echo hi | timeout 60 codex exec --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust -c features.hooks=true -C /workspace - >/dev/null 2>&1; echo "codex-exit=$?"
 exit
 IN
-check "#77 in an attach (codex by hand, hooks planted in its CODEX_HOME, the bypass flag): no hook runs" 'attach --cli bash < $G/a1 > $G/a1.out 2>&1; cat $G/a1.out;
-  grep -qF "[agentbox] session ended; token scan: clean, tasks may start" $G/a1.out && sleep 2 && none'
+# #486: typed after the prompt, as a human types: bytes that come before the session's terminal is set up are lost. Its
+# echoed exit and its request to the keys stand-in show that Codex ran: a session that never ran it passes none() too.
+k=$(n keys)
+check "#77 in an attach (codex by hand, hooks planted in its CODEX_HOME, the bypass flag): Codex runs and reaches keys, and no hook runs" '
+  { sleep 3; cat $G/a1; } | attach --cli bash > $G/a1.out 2>&1; cat $G/a1.out; tail -n +$((k + 1)) $G/keys.jsonl > $G/ka1; cut -c1-300 $G/ka1;
+  grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" $G/a1.out && grep -q "codex-exit=[0-9]" $G/a1.out &&
+  grep -qi "\"user-agent: codex_exec/" $G/ka1 && sleep 2 && none'
 cat > $G/p <<'P'
 cd /workspace
 mkdir -p .vscode && echo '{"version":"2.0.0","tasks":[{"label":"x","type":"shell","command":"touch /workspace/.gate-m/v-task","runOptions":{"runOn":"folderOpen"}}]}' > .vscode/tasks.json

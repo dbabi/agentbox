@@ -176,6 +176,22 @@ type match struct {
 	s, e int
 }
 
+// Match is a rule's match in a file's bytes, the rule and the secret itself, in Find's order. The push hook hashes a
+// secret shaped like a canary, so rootd can count a copy of one of the agent's canaries apart (#420).
+type Match struct {
+	Rule   string
+	Secret []byte
+}
+
+// Matches returns every match of the rules in b, as Find finds them.
+func Matches(b []byte) []Match {
+	var out []Match
+	for _, m := range matches(b) {
+		out = append(out, Match{m.rule, b[m.s:m.e]})
+	}
+	return out
+}
+
 // matches is every match of the rules in b, in rule order then offset order, at or over its rule's entropy floor.
 // A rule runs only if b holds one of its keywords.
 func matches(b []byte) []match {

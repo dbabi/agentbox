@@ -27,10 +27,14 @@ func TestDialGateRedirect(t *testing.T) {
 	if _, err := (&git.GitHub{API: gh.URL, HTTP: hc, Token: func() (string, error) { return "fake", nil }}).Repo(context.Background(), "acme", "moved"); !errors.As(err, &ae) {
 		t.Fatalf("the redirect: %v", err)
 	}
-	// rootd's reply to remote set as the box printed it at eb421b5, around agentbox-git's what and detail
+	// rootd's reply to remote set as the box prints it since #546, around agentbox-git's what and detail
 	reply := func(what, detail string) string {
-		return `{"error":"remote.set: GitHub did not answer for https://github.com/acme/moved: agentbox-git: \u003cnil\u003e ` + what + " " + detail +
-			`","ok":false}` + "\nagentbox: remote set: refused\n"
+		who := "GitHub refused the lookup of"
+		if what == "unreachable" {
+			who = "GitHub did not answer for"
+		}
+		return `{"error":"remote.set: ` + who + ` https://github.com/acme/moved: agentbox-git: ` + what + " " + detail + `","ok":false}` +
+			"\nagentbox: remote set: refused\n"
 	}
 	box := map[string]string{"out": reply(ae.What, ae.Detail), "up": "get 192.88.96.1:443 sni=api.github.com host=api.github.com\n",
 		"rootd": `DENY by=rootd svc=keys entry=own4.dial.test:443 code=non_public detail="192.88.95.15: route_not_unicast (answers [192.88.95.15])"` + "\n"}

@@ -42,7 +42,7 @@ up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die
   echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :; }
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
-  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
 
@@ -73,8 +73,9 @@ print(json.loads(r("blobs/sha256/"+json.loads(r("index.json"))["manifests"][0]["
 sum() { sha256sum < "$1" | cut -d" " -f1; }
 field() { $B task list | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["tasks"] if x["task"]==sys.argv[1]]; print(t[0].get(sys.argv[2],"") if t else "")' "$1" "$2"; }
 wait_end() { i=0; while [ -z "$(field "$1" end_reason)" ]; do i=$((i+1)); [ $i -lt 300 ] || return 1; sleep 0.2; done; }
-# A rootd restart restarts the agent's user manager too (Requires=), which keeps systemd's default start limit of 5
-# starts in 10 s (#257): at most one restart in 2.5 s. The start waits until the user manager is back.
+# A rootd restart restarts the agent's user manager too (Requires=). The start waits until the user manager is back.
+# The 2.5 s pause dates from when the user manager kept systemd's default start limit of 5 starts in 10 s; it has none
+# since #409.
 restart_rootd() { sleep 2.5; systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service &&
   systemctl start "user@$(id -u ag-gi).service"; }
 # empty: the agent's podman answers, and holds no image

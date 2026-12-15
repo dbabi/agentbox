@@ -22,6 +22,9 @@
 #          the same for two agents and in the CLIs' HOME files; the witness FIFO from task.start to task.stop
 #          (write-only for the task, closed to uid agentbox, 1 MiB kept at 64 KiB, and 1 MiB of END lines or with no
 #          newline counted the same (#222), removed at stop, incomplete after a rootd restart, with no alert).
+#          Last, rootd goes back to the release's own image, the stub skeleton and the host's /usr (#522): in a task
+#          there, /etc/ssl/certs/ca-certificates.crt reads as the host's file, from a read-only mount of the host's
+#          /etc/ssl/certs, the task can't write it, and /etc/ssl holds nothing else.
 # Stand-in until its area lands: stub brokers (python3, until the proxy and keys brokers of milestone 5) on
 # svc-proxy.sock and svc-keys.sock, which bind each task's proxy.sock and keys.sock on rootd's register.
 # PASS/FAIL lines go to .vm/taskenv-gate.txt, command output to .vm/taskenv-gate.log; exit 1 on any FAIL.
@@ -48,7 +51,7 @@ up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die
   echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :; }
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
-  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
 
@@ -344,6 +347,32 @@ check "C-G2 a rootd restart mid-task marks that witness incomplete; the task out
   wrec $T4 > $G/w4 && grep -q "\"incomplete\":true" $G/w4 && grep -qF "dn_00000000000000000000000000 - BROKER_UNAVAILABLE forwarder" $G/w4 &&
   journalctl -b -u agentbox-rootd.service -o cat | grep -q "witness $T4: reopened after a restart, marked incomplete"'
 check "  ... and raises no alert: no GATE_MISMATCH record and no ALERT for that task" '! cat $A/seg-*.jsonl | grep "\"task\":\"$T4\"" | grep -q "\"type\":\"\(GATE_MISMATCH\|ALERT\)\""'
+
+# --- #522: the release's own task image (the stub skeleton and the host's /usr) has the host's CA bundle ---
+rm -f $RS/agentbox-rootd.service.d/50-taskenv.conf; systemctl daemon-reload
+check "#522 rootd and agentboxd restarted without the gate's image: tasks run the release's own image again" '
+  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd agentboxd &&
+  sleep 1 && [ -S /run/agentbox-rootd/svc-proxy.sock ] && [ -S /run/agentbox-rootd/svc-keys.sock ]'
+cat > $WS/ga/ca522.sh <<'SH'
+sha256sum /etc/ssl/certs/ca-certificates.crt
+awk '$5 == "/etc/ssl/certs" { t = $0; sub(/.* - /, "", t); split(t, f, " "); print "mount", $4, $6, f[1] }' /proc/self/mountinfo
+printf x >> /etc/ssl/certs/ca-certificates.crt && echo appended
+touch /etc/ssl/certs/gate-new && echo created
+echo "ssl: $(ls -A /etc/ssl | tr '\n' ' ')"
+SH
+chown ag-ga:ag-ga $WS/ga/ca522.sh
+H522=$(sha256sum /etc/ssl/certs/ca-certificates.crt | cut -d' ' -f1)
+task ga "sh /workspace/ca522.sh" > $G/ca522 2>&1
+# to the host's log: what the checks below read
+echo "#522 task $(cat $G/last), the host's ca-certificates.crt sha256 $H522:"; sed 's/^/  /' $G/ca522
+check "#522 in a task in the release's image, /etc/ssl/certs/ca-certificates.crt reads as the host's file" '
+  [ -n "$H522" ] && [ "$(sed -n "1s/ .*//p" $G/ca522)" = "$H522" ]'
+check "  ... from one read-only mount of the host's /etc/ssl/certs" '[ "$(grep -c "^mount " $G/ca522)" = 1 ] &&
+  grep -qE "^mount [^ ]*/etc/ssl/certs ro(,[^ ]*)? btrfs$" $G/ca522'
+check "  ... which the task can't write: an append and a new file both fail, and the host's file is as it was" '
+  ! grep -qx -e appended -e created $G/ca522 && [ "$(sha256sum /etc/ssl/certs/ca-certificates.crt | cut -d" " -f1)" = "$H522" ] &&
+  [ ! -e /etc/ssl/certs/gate-new ]'
+check "  ... and its /etc/ssl holds nothing else, so no /etc/ssl/private" 'grep -qx "ssl: certs " $G/ca522'
 
 # --- cleanup: the stand-ins go; the box's own state stays ---
 for v in proxy keys; do kill "$(cat $G/svc-$v.pid)" 2>/dev/null; rm -f /run/agentbox-rootd/svc-$v.sock; done

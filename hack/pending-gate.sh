@@ -267,7 +267,7 @@ recover)
   # the git gate's box setup: the stub's CA, gate-dns for GitHub's names, the NAT rule, the token, agents and remotes
   { printf 'mkdir -p /run/gg && cat > /run/gg/checks.sh <<"GGEOF"\nUP=%s TOKEN=%s\n' "$UP_PORT" "$TOKEN"; cat hack/git-gate/checks.sh; printf 'GGEOF\nsh /run/gg/checks.sh setup\n'; } |
     root >"$VM/guest.out" 2>>"$LOG" || :
-  while IFS= read -r l; do case $l in PASS*|FAIL*) log "${l%% *} recover setup (git gate): ${l#* }" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  while IFS= read -r l; do case $l in PASS*|FAIL*) log "${l%% *} recover setup (git gate): ${l#* }" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=0$' "$VM/guest.out" || die "the git gate's box setup failed; see $OUT and $LOG"
   copylib
   vcheck "recover setup: rootd holds each claim while the hold file exists and launches no task; agent pa's repo app; ntfy stopped, so alerts wait in the outbox" <<'EOF'
