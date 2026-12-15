@@ -368,11 +368,16 @@ func urlScanAllowed(v any, p path, allowed func(string) bool) *rej {
 // server tool passes only if the policy names its family and keys can bill it, and then it taints the task (§6.3). A
 // family added here needs its fees in the price (models.go) or a place in unbilled.
 func serverFamily(t string) string {
+	of := func(f string) bool { return t == f || strings.HasPrefix(t, f+"_") }
 	for _, f := range []string{"web_search", "web_fetch", "code_execution", "tool_search", "advisor", "mcp", "file_search",
 		"code_interpreter", "image_generation", "computer_use"} {
-		if t == f || strings.HasPrefix(t, f+"_") {
+		if of(f) {
 			return f
 		}
+	}
+	// code execution's own bash and text editor (code_execution_20250825 on) name their blocks after themselves (#414)
+	if of("bash_code_execution") || of("text_editor_code_execution") {
+		return "code_execution"
 	}
 	return ""
 }

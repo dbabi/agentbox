@@ -798,6 +798,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   From the `_20260209` versions on, web search and web fetch filter their results in code execution that the vendor runs for them.
   Keys accepts that code execution's blocks with the web tool.
   Code execution as a tool of its own still needs the policy to name it.
+  Code execution's blocks include those of the bash and text editor it runs, `bash_code_execution` and `text_editor_code_execution`.
 - Keys allows a vendor tool only if it can bill what the vendor charges for it, even when the policy names the tool.
   Web search and OpenAI's file search are billed per search.
   Web fetch, tool search, MCP and computer use cost only their tokens.
