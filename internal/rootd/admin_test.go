@@ -358,16 +358,19 @@ func TestDrainAnswers(t *testing.T) {
 		t.Fatal("the drain did not end once the reply in flight was written")
 	}
 
-	// a client that never reads its reply
+	// a client that never reads its reply. Its handler says when it runs, so under the read lock: a probe that took the
+	// write lock could make answer's TryRLock fail, and the request would get the stopping refusal instead (#520)
 	defer func(d time.Duration) { replyTimeout = d }(replyTimeout)
 	replyTimeout = 200 * time.Millisecond
-	s2 := &server{db: db}
+	inFlight := make(chan struct{})
+	s2 := &server{db: db, inconsistent: func() (bool, error) { close(inFlight); return false, nil }}
 	c, r := net.Pipe()
 	defer c.Close()
-	go s2.answer(r, sockAdmin, peer{}, []byte(`{"op":"agent.list"}`))
-	for s2.reqs.TryLock() { // until the request is in flight
-		s2.reqs.Unlock()
-		time.Sleep(time.Millisecond)
+	go s2.answer(r, sockAdmin, peer{}, []byte(`{"op":"quota.check"}`))
+	select {
+	case <-inFlight:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request never got in flight")
 	}
 	t0 := time.Now()
 	if !s2.drain(5*time.Second) || time.Since(t0) > 2*time.Second {
