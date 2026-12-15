@@ -702,12 +702,13 @@ func (c *Cache) Purge(agent string) error {
 
 // CloseGone closes each store rootd deleted or made again since it opened, as store() does at the next request for
 // it. The proxy runs it every 5 s, so a request that opened a removed agent's store after its purge doesn't keep the
-// subvolume from going (#412).
+// subvolume from going (#412). It looks with a stat (gone), not current()'s read: every 5 s, no agent's live store
+// sees a file opened or read, so an inotify watch on it sees only its own agent's requests (A-G9).
 func (c *Cache) CloseGone() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for a, s := range c.stores {
-		if !s.current() {
+		if s.gone() {
 			s.close()
 			delete(c.stores, a)
 		}
