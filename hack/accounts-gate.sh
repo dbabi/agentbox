@@ -17,7 +17,8 @@
 #          EDQUOT, also in its storage, while system state keeps writing and 2/0's limit still leaves the reserve. With drop_subtree_threshold 1
 #          a snapshot delete makes qgroups inconsistent: rootd freezes the agent's slice, refuses file.write through the
 #          task gate and task new with BUSY and alerts; after its rescan the flag is 0, the slice thaws and 1/N gives
-#          EDQUOT again (#79). Removing the newest
+#          EDQUOT again (#79). The fence freezes the running agentbox-proxy and agentbox-git too, and thaws them with
+#          the same main PIDs and no failed unit (#436). Removing the newest
 #          agent deletes its user, sub-ids and drop-ins and archives its subvolumes, its list and go.private patterns,
 #          and agentbox-git moves its repos to git/.retired (#363); adding another never reuses its uid or sub-id range,
 #          and re-adding its name gets a new N, deleting a list the old one left. A nested subvolume refuses agent.remove with
@@ -151,15 +152,25 @@ rm -f $M/audit/gate-fill $W/fill $ST/more
 # #79: a snapshot drop past qgroups/drop_subtree_threshold makes qgroups inconsistent; rootd fences the 2/0 writers until
 # a rescan. The hold file keeps the fence up while the checks look; rootd restarts once to read its env, which also
 # has task.start skip the launch (AGENTBOX_TEST_NO_LAUNCH), so a task of $QA's gives the fence check its gate socket.
+# The proxy and agentbox-git run through it, so rootd's writes freeze and thaw two running system services (#436).
 Q=/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n "s/.* uuid: \([0-9a-f-]*\).*/\1/p")/qgroups CG=/sys/fs/cgroup/user.slice/user-$UA.slice
+PC=/sys/fs/cgroup/system.slice/agentbox-proxy.service GC=/sys/fs/cgroup/system.slice/agentbox-git.service
 fenced() { $A quota check > /run/qc.json; grep -q "\"fenced\":$1" /run/qc.json; }
+# frozen V CG...: each cgroup's cgroup.events reads frozen V, polled for 30 s; svcs: both services are active, and
+# their main PIDs
+frozen() { _v=$1; shift; for i in $(seq 30); do _n=0; for c; do grep -qx "frozen $_v" $c/cgroup.events || _n=1; done; [ $_n = 0 ] && return; sleep 1; done; return 1; }
+svcs() { systemctl is-active -q agentbox-proxy.service && systemctl is-active -q agentbox-git.service; }
+pids() { systemctl show -P MainPID agentbox-proxy.service agentbox-git.service | tr "\n" " "; }
 mkdir -p /run/systemd/system/agentbox-rootd.service.d
 printf '[Service]\nEnvironment=AGENTBOX_TEST_QUOTA_HOLD=/run/agentbox-quota-hold AGENTBOX_TEST_NO_LAUNCH=1\n' > /run/systemd/system/agentbox-rootd.service.d/50-gate-hold.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service
 for i in $(seq 60); do systemctl is-active -q user@$UA.service && fenced false && break; sleep 1; done
 QT=$(echo "a gate task" | $A task new --agent $QA | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p')
 check "task new starts a task of $QA's through task.start, with no launch: its gate socket is there" '[ -n "$QT" ] && [ -S /run/agentbox-gate/t/$QT/gate.sock ]'
-check "qgroups consistent and rootd's fence down before the snapshot drop" '[ "$(cat $Q/inconsistent)" = 0 ] && fenced false && grep -qx "frozen 0" $CG/cgroup.events'
+systemctl start agentbox-proxy.service agentbox-git.service; SP=$(pids)
+check "qgroups consistent and rootd's fence down before the snapshot drop; agentbox-proxy and agentbox-git run, not frozen (#436)" '
+  [ "$(cat $Q/inconsistent)" = 0 ] && fenced false && grep -qx "frozen 0" $CG/cgroup.events && svcs && frozen 0 $PC $GC && echo "main PIDs $SP" &&
+  ! echo " $SP" | grep -q " 0 "'
 touch /run/agentbox-quota-hold
 btrfs subvolume create $D/qg-gate >/dev/null
 python3 -c "import os,sys; [open(os.path.join(sys.argv[1], 'f%d' % i), 'wb').write(os.urandom(2000)) for i in range(20000)]" $D/qg-gate
@@ -169,6 +180,7 @@ check "drop_subtree_threshold 1, a snapshot deleted: qgroups/inconsistent reads 
 ( $A quota check > /run/qc-held.json 2>&1 & )
 check "  ... rootd fences: quota check says fenced, ag-$QA's user slice is frozen" 'for i in $(seq 30); do grep -qx "frozen 1" $CG/cgroup.events && break; sleep 1; done &&
   grep -qx "frozen 1" $CG/cgroup.events && fenced true'
+check "  ... and so are agentbox-proxy and agentbox-git (#436)" 'frozen 1 $PC $GC'
 check "  ... a file.write through the task gate gets the typed denial BUSY by floor, with no reason (rootd logged floor.quota_fence for its id)" '
   setpriv --reuid ag-$QA --regid ag-$QA --init-groups $A gate call --socket /run/agentbox-gate/t/$QT/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.write\",\"params\":{\"path\":\"/srv/x\",\"content\":\"x\"}}" > /run/qf.json &&
   grep -qF "\"code\":-32010" /run/qf.json && grep -qF "\"code\":\"BUSY\"" /run/qf.json && grep -qF "\"by\":\"floor\"" /run/qf.json &&
@@ -180,6 +192,8 @@ rm -f /run/agentbox-quota-hold
 check "hold released: the rescan runs, quota check says not fenced" 'for i in $(seq 120); do fenced false && exit 0; sleep 1; done; exit 1'
 check "  ... qgroups/inconsistent reads 0 and the slice is thawed" '[ "$(cat $Q/inconsistent)" = 0 ] && grep -qx "frozen 0" $CG/cgroup.events &&
   journalctl -b -u agentbox-rootd -o cat | grep -q "qgroups consistent, writers thawed"'
+check "  ... agentbox-proxy and agentbox-git are thawed and still active, with the main PIDs they had before the fence, and no unit failed (#436)" '
+  frozen 0 $PC $GC && svcs && [ "$(pids)" = "$SP" ] && [ -z "$(systemctl --failed --no-legend --plain)" ] || { echo "main PIDs $(pids), before $SP"; failed; exit 1; }'
 check "  ... and 1/$NA limits again: a write past 64 MiB gets EDQUOT" 'e=$(runuser -u ag-$QA -- dd if=/dev/urandom of=$W/fill bs=1M count=200 conv=fsync 2>&1); echo "$e" | grep -aq "Disk quota exceeded" && [ $(stat -c %s $W/fill) -le $((64 << 20)) ]'
 # the task's start activated the proxy, which keeps a removed agent's cache store open (#412), so btrfs could never
 # finish the deletes below: the removals run with it stopped, as they did before this task
