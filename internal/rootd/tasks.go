@@ -662,10 +662,20 @@ func (t *tasks) stop(id, reason string) reply {
 			log.Printf("task %s: podman rm: %v", id, err)
 		}
 	}
-	// 4: revoke the sockets, then remove the dirs
+	// 4: revoke the sockets, then remove the dirs. While the quota fence is up, the proxy and agentbox-git answer only
+	// at the thaw: their revoke goes on in the background, and waits in its socket for the broker, which runs it then,
+	// as it does a call rootd stopped waiting for (#425)
+	fenced := t.fenced != nil && t.fenced()
 	for _, v := range task.Svcs {
-		if _, err := t.cfg.Svc(v.Name, map[string]any{"call": "revoke", "task": id}); err != nil && !errors.Is(err, ErrNoSvc) {
-			log.Printf("task %s: %s revoke: %v", id, v.Name, err)
+		revoke := func() {
+			if _, err := t.cfg.Svc(v.Name, map[string]any{"call": "revoke", "task": id}); err != nil && !errors.Is(err, ErrNoSvc) {
+				log.Printf("task %s: %s revoke: %v", id, v.Name, err)
+			}
+		}
+		if _, frozen := frozenSvcs[v.Name]; frozen && fenced {
+			go revoke()
+		} else {
+			revoke()
 		}
 		if err := os.RemoveAll(task.SockDir(v.Name, id)); err != nil {
 			log.Printf("task %s: %v", id, err)

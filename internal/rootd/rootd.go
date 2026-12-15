@@ -826,6 +826,9 @@ func (s *server) admin(r request, p peer) reply {
 	case "go.private.set":
 		return s.goPrivateSet(r)
 	case "cache.purge":
+		if rep := s.fenceDeny(r.Op); rep != nil { // the running proxy purges, and the fence freezes it (#425)
+			return rep
+		}
 		return s.cachePurge(r)
 	case "secret.set":
 		return s.secretSet(r)
