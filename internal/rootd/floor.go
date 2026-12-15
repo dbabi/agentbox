@@ -428,6 +428,7 @@ func (s *server) runRow(o ops.Op, row taskRow, id string, b binding, epochs map[
 // taskRow is a task's live task_registry row (§4.2): the provenance of every op the task sends, read once per op.
 type taskRow struct {
 	task, agent, origin, trace string
+	uid                        int // the agent's, 70000+N: a removed agent's name comes back, its N never does
 	chain                      []string
 }
 
@@ -436,8 +437,8 @@ type taskRow struct {
 func (s *server) liveTask(task, agent, op string) (taskRow, reply) {
 	row := taskRow{task: task}
 	var chain string
-	err := s.reader().QueryRow(`SELECT agent, chain, origin, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).
-		Scan(&row.agent, &chain, &row.origin, &row.trace)
+	err := s.reader().QueryRow(`SELECT agent, uid, chain, origin, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).
+		Scan(&row.agent, &row.uid, &chain, &row.origin, &row.trace)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && row.agent != agent {
 		return taskRow{}, deny(floor(ops.TaskEnded, "", op), "floor.task")
 	}
