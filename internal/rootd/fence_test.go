@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/quota"
 )
 
 // #79: inconsistent qgroups freeze every agent slice and refuse writing ops BUSY with one alert; a failed rescan keeps
@@ -181,6 +182,130 @@ func TestQuotaFenceUnreadable(t *testing.T) {
 	readErr = nil // reconcile turned quotas back on
 	if f, err := s.checkQuota(); f || err != nil || s.fenced.Load() || frozen() != "0" {
 		t.Fatalf("readable and 0 again: fenced %v %v, freeze %q", f, err, frozen())
+	}
+}
+
+// #516: on Linux 7.0 a rescan can leave qgroup accounting off with qgroups/inconsistent at 0, so nothing written
+// counts and no limit holds. quota.Rescan checks its own rescans; a check that finds the flag 0 while the fence is up,
+// as rootd's start does, probes before it thaws, since a rescan rootd didn't run may have left accounting off. Off,
+// it alerts and repairs; a probe that fails holds the fence too. A Rescan that still finds accounting off fails, and
+// the fence holds. With the fence down, a check probes nothing, except the 5-minute timer's, which fences and repairs
+// when its probe goes uncounted.
+func TestQuotaFenceCounting(t *testing.T) {
+	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a, err := accounts.Add(db, "claude", 0, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cg := t.TempDir()
+	slice := filepath.Join(cg, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice")
+	if err := os.MkdirAll(slice, 0o755); err != nil || os.WriteFile(filepath.Join(slice, "cgroup.freeze"), []byte("1"), 0o644) != nil {
+		t.Fatal(err) // a freeze a dead rootd left
+	}
+	frozen := func() string { b, _ := os.ReadFile(filepath.Join(slice, "cgroup.freeze")); return string(b) }
+	counted, rescans, probes := false, 0, 0
+	var rescanErr, probeErr error
+	var alerts []string
+	s := &server{db: db, cfg: Config{Tasks: TaskConfig{Cgroup: cg}, Alert: func(_, m string) error { alerts = append(alerts, m); return nil }},
+		audit:        func(map[string]any) error { return nil },
+		inconsistent: func() (bool, error) { return false, nil },
+		qrescan: func() error {
+			rescans++
+			if rescanErr == nil {
+				counted = true
+			}
+			return rescanErr
+		},
+		qcounting: func() (bool, error) { probes++; return counted, probeErr }}
+	s.fenced.Store(true) // rootd's start
+	if f, err := s.checkQuota(); f || err != nil || probes != 1 || rescans != 1 || frozen() != "0" || s.fenced.Load() || len(alerts) != 1 ||
+		!strings.Contains(alerts[0], "a test write was not counted") {
+		t.Fatalf("start with accounting off: fenced %v %v, %d probes, %d rescans, freeze %q, alerts %q", f, err, probes, rescans, frozen(), alerts)
+	}
+	if f, _ := s.checkQuota(); f || probes != 1 || rescans != 1 {
+		t.Fatalf("fence down: fenced %v, %d probes, %d rescans", f, probes, rescans)
+	}
+	// a probe that fails holds the fence as accounting that is off does; so does a Rescan that finds it still off
+	counted, probeErr, rescanErr = false, errors.New("open /var/lib/agentbox/control/qgroup-probe: no space left on device"), quota.ErrAccountingOff
+	s.fenced.Store(true)
+	if f, err := s.checkQuota(); !f || !errors.Is(err, quota.ErrAccountingOff) || rescans != 2 || frozen() != "1" || s.fenceDeny("file.write") == nil {
+		t.Fatalf("accounting still off: fenced %v %v, %d rescans, freeze %q", f, err, rescans, frozen())
+	}
+	probeErr, rescanErr = nil, nil
+	if f, err := s.checkQuota(); f || err != nil || rescans != 3 || frozen() != "0" {
+		t.Fatalf("the next check: fenced %v %v, %d rescans, freeze %q", f, err, rescans, frozen())
+	}
+	// the 5-minute timer probes with the fence down too: a rescan root ran by hand left accounting off
+	counted, probes = false, 0
+	if f, err := s.check(true); f || err != nil || probes != 1 || rescans != 4 || frozen() != "0" || len(alerts) != 3 ||
+		!strings.Contains(alerts[2], "a test write was not counted") {
+		t.Fatalf("timer, accounting off: fenced %v %v, %d probes, %d rescans, freeze %q, alerts %q", f, err, probes, rescans, frozen(), alerts)
+	}
+	if f, err := s.check(true); f || err != nil || probes != 2 || rescans != 4 {
+		t.Fatalf("timer, accounting on: fenced %v %v, %d probes, %d rescans", f, err, probes, rescans)
+	}
+}
+
+// #516: rootd's first check runs before READY=1, and a repair can take minutes. A flag at 0 whose probe write goes
+// uncounted needs one, so it runs after the start returns, as a set flag's does, with writing ops refused until a
+// probe counts. With accounting on, the start's own check thaws a freeze a dead rootd left before it returns.
+func TestQuotaStartRepairsLate(t *testing.T) {
+	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a, err := accounts.Add(db, "claude", 0, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cg := t.TempDir()
+	slice := filepath.Join(cg, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice")
+	left := func() {
+		if err := os.WriteFile(filepath.Join(slice, "cgroup.freeze"), []byte("1"), 0o644); err != nil {
+			t.Fatal(err) // a freeze a dead rootd left
+		}
+	}
+	if err := os.MkdirAll(slice, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	left()
+	frozen := func() string { b, _ := os.ReadFile(filepath.Join(slice, "cgroup.freeze")); return string(b) }
+	var counted atomic.Bool
+	release := make(chan struct{})
+	s := &server{db: db, cfg: Config{Tasks: TaskConfig{Cgroup: cg}},
+		audit:        func(map[string]any) error { return nil },
+		inconsistent: func() (bool, error) { return false, nil },
+		qrescan:      func() error { <-release; counted.Store(true); return nil },
+		qcounting:    func() (bool, error) { return counted.Load(), nil }}
+	done := make(chan struct{})
+	go func() { s.startQuota(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("accounting off: the start waited for the repair")
+	}
+	if !s.fenced.Load() || s.fenceDeny("file.write") == nil || frozen() != "1" {
+		t.Fatalf("accounting off, after the start: fenced %v, freeze %q", s.fenced.Load(), frozen())
+	}
+	close(release)
+	for end := time.Now().Add(5 * time.Second); s.fenced.Load() || frozen() != "0"; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the repair after the start: fenced %v, freeze %q", s.fenced.Load(), frozen())
+		}
+	}
+	for !s.fenceMu.TryLock() { // the repair's last steps after the thaw
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.fenceMu.Unlock()
+	left() // accounting on
+	if s.startQuota(); s.fenced.Load() || frozen() != "0" {
+		t.Fatalf("accounting on: fenced %v, freeze %q", s.fenced.Load(), frozen())
 	}
 }
 
