@@ -42,8 +42,12 @@ const GitUnit = "agentbox-git.service"
 var errPurgeFailed = errors.New("CACHE_PURGE_FAILED")
 
 // cachePurge is the admin op cache.purge{agent}: INTENT, the purge, RESULT. It needs no approver signature: it only
-// deletes cached public files.
+// deletes cached public files. It holds agentMu from its lookup to its RESULT (#402): a purge with the proxy stopped
+// makes the agent's stores again (EnsureStore), so it runs before or after an agent.add, agent.remove or budget.set,
+// never between their steps.
 func (s *server) cachePurge(r request) reply {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
 	a, err := accounts.Lookup(s.db, r.Agent)
 	if err != nil {
 		return reply{"ok": false, "error": "cache.purge: " + err.Error()}

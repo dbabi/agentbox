@@ -429,6 +429,35 @@ func TestBudgetLeft(t *testing.T) {
 	}
 }
 
+// #480: agent.retire{agent, n} reaches Retire with a valid agent and an n of 1 or more only; its error is a refusal,
+// and with no Retire it is an unknown call.
+func TestAgentRetire(t *testing.T) {
+	s, _ := newServer(t, Limits{}, func(*Task) http.Handler { return http.NotFoundHandler() })
+	const call = `{"call":"agent.retire","agent":"ga","n":2}`
+	if rep := s.Control([]byte(call)); rep["ok"] != false || rep["error"] != "unknown call" {
+		t.Fatalf("no Retire: %v", rep)
+	}
+	var asked []string
+	var err error
+	s.Retire = func(agent string, n int) error { asked = append(asked, fmt.Sprint(agent, "#", n)); return err }
+	for _, bad := range []string{`{"call":"agent.retire","agent":"../x","n":1}`, `{"call":"agent.retire","agent":"ga","n":0}`,
+		`{"call":"agent.retire","agent":"ga"}`, `{"call":"agent.retire","agent":"ga","n":1,"cents":1}`} {
+		if rep := s.Control([]byte(bad)); rep["ok"] != false {
+			t.Errorf("%s: %v", bad, rep)
+		}
+	}
+	if len(asked) != 0 {
+		t.Fatalf("a refused call reached Retire: %q", asked)
+	}
+	if rep := s.Control([]byte(call)); rep["ok"] != true || fmt.Sprint(asked) != "[ga#2]" {
+		t.Fatalf("agent.retire: %v, asked %q", rep, asked)
+	}
+	err = errors.New("ledger: database is locked")
+	if rep := s.Control([]byte(call)); rep["ok"] != false || rep["error"] != err.Error() {
+		t.Fatalf("a ledger error: %v", rep)
+	}
+}
+
 // The task's canary (#105) comes with rootd's register and with task.list_live after a restart, and the handler's task
 // carries it.
 func TestRegisterCanary(t *testing.T) {
