@@ -59,7 +59,7 @@ type fakeProxy struct {
 	connects   atomic.Int32
 	full       atomic.Int32  // refuse this many more connections with 429 CAP_REACHED{connections}, unread
 	refused    atomic.Int32  // connections refused so
-	open, peak atomic.Int32  // cache requests open at once
+	open, peak atomic.Int32  // cache requests read and not yet answered, at once
 	hold       chan struct{} // non-nil: a cache reply waits for it to close
 }
 
@@ -110,12 +110,14 @@ func (p *fakeProxy) serve(t *testing.T) {
 					return
 				}
 				n := p.open.Add(1)
-				defer p.open.Add(-1)
 				for m := p.peak.Load(); n > m && !p.peak.CompareAndSwap(m, n); m = p.peak.Load() {
 				}
 				if p.hold != nil {
 					<-p.hold
 				}
+				// closed before its reply: the filter frees the request's slot once it has read the reply, so its next
+				// request can arrive before a decrement after the write ran, and count 17 open at once (#416)
+				p.open.Add(-1)
 				body, ok := p.files[req.RequestURI]
 				if !ok {
 					io.WriteString(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
