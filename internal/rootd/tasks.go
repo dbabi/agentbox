@@ -782,6 +782,10 @@ func (t *tasks) watchTask(id string, uid uint32, deadline int64) {
 	}()
 }
 
+// runAsTimeout bounds RunAs's systemd-run client: its unit ends by RuntimeMaxSec=4 plus TimeoutStopSec=1. A var:
+// TestRunAsBounded checks the argv RunAs passes, so its stub need not finish within the bound on a loaded host (#423).
+var runAsTimeout = 5 * time.Second
+
 // DefaultTaskConfig is the box's: systemd-run, the svc-<svc>.sock sockets, cgroup2 at /sys/fs/cgroup.
 func DefaultTaskConfig() TaskConfig {
 	return TaskConfig{
@@ -796,7 +800,7 @@ func DefaultTaskConfig() TaskConfig {
 			for _, e := range env {
 				a = append(a, "-E", e)
 			}
-			return runFor(5*time.Second, append(a, argv...)...)
+			return runFor(runAsTimeout, append(a, argv...)...)
 		},
 		Svc:         svcCall,
 		MakeDir:     makeTaskDir,
