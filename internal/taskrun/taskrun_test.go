@@ -465,6 +465,58 @@ func TestClientGone(t *testing.T) {
 	}
 }
 
+// #401: a request the reverse proxy can't relay, a CONNECT on :8081 or :8082 and an Upgrade to a protocol name that
+// isn't printable ASCII, gets the forwarder's own plain refusal before the reverse proxy runs: no 503
+// BROKER_UNAVAILABLE, which says retry and blames a box service that is up, no denial in the log or the witness, and
+// no broker request. A printable Upgrade still reaches the broker.
+func TestUnrelayable(t *testing.T) {
+	const connect = "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+	for _, c := range []struct {
+		ch, req string
+		status  int
+		hits    int32
+	}{
+		{"llm", connect, 405, 0},
+		{"git", connect, 405, 0},
+		{"llm", "GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: \x80ws\r\n\r\n", 400, 0},
+		{"git", "GET /a/info/refs HTTP/1.1\r\nHost: x\r\nConnection: keep-alive, upgrade\r\nUpgrade: ws\xff\r\n\r\n", 400, 0},
+		{"egress", "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: \xe9\r\n\r\n", 400, 0},
+		{"llm", "GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", 200, 1},
+	} {
+		f, sock, rec := setup(t, c.ch, 300*time.Millisecond)
+		fd, err := syscall.Open(rec.Witness, syscall.O_RDWR|syscall.O_NONBLOCK, 0) // rootd's read end
+		if err != nil {
+			t.Fatal(err)
+		}
+		wit := os.NewFile(uintptr(fd), "w")
+		var hits atomic.Int32
+		stop := broker(t, sock, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+		srv := httptest.NewServer(f.Handler())
+		conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, c.req)
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("%s %.30q: %v", c.ch, c.req, err)
+		}
+		resp.Body.Close()
+		conn.Close()
+		srv.Close()
+		stop()
+		wit.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		line, _ := io.ReadAll(wit)
+		wit.Close()
+		if ds := Recent(rec.Log, 10); resp.StatusCode != c.status || resp.Header.Get(ops.DenialHeaderName) != "" || hits.Load() != c.hits ||
+			len(ds) != 0 || len(line) != 0 {
+			t.Errorf("%s %.30q: %d %q, %d broker requests, log %+v, witness %q", c.ch, c.req, resp.StatusCode,
+				resp.Header.Get(ops.DenialHeaderName), hits.Load(), ds, line)
+		}
+	}
+}
+
 // R194: the forwarder logs a broker's denial as the broker built it. It reads code, what, limit and id from the header
 // and renders msg and remedy from its own registry, so agentbox why shows the broker's remedy and cap: a deputy host's
 // remedy is a human's, a missing name's a fix, and a cap names its limit. The forwarder names its own request as the
