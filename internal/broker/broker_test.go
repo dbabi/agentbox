@@ -549,16 +549,16 @@ func TestDescriptorRefused(t *testing.T) {
 // 16 KiB, and a few bytes, where the gzip framing outweighs the data.
 func TestReadBodyInflateBound(t *testing.T) {
 	const limit = 32 << 20
-	read := func(body []byte) ([]byte, error, time.Duration, uint64) {
+	read := func(body []byte) ([]byte, time.Duration, uint64, error) {
 		r, _ := http.NewRequest("POST", "/", bytes.NewReader(body))
 		r.Header.Set("Content-Encoding", "gzip")
 		var b []byte
 		var err error
 		t0 := time.Now()
 		n := allocs(func() { b, err = ReadBody(nopWriter{}, r, limit) })
-		return b, err, time.Since(t0), n
+		return b, time.Since(t0), n, err
 	}
-	_, err, d, n := read(brokertest.EmptyBlocks(4 << 20))
+	_, d, n, err := read(brokertest.EmptyBlocks(4 << 20))
 	if c := (*Capped)(nil); !errors.As(err, &c) || *c != (Capped{"decoded_bytes", limit}) || d > brokertest.Refusal || n > 64<<20 {
 		t.Errorf("4 MiB of empty blocks: %v after %v, %d MiB allocated", err, d, n>>20)
 	}
@@ -589,7 +589,7 @@ func TestReadBodyInflateBound(t *testing.T) {
 		{"a sync flush every 16 KiB", rnd[:1<<20], gz(rnd[:1<<20], 16<<10)},
 		{"two bytes", []byte("hi"), gz([]byte("hi"), 0)},
 	} {
-		if b, err, _, _ := read(c.body); err != nil || !bytes.Equal(b, c.data) {
+		if b, _, _, err := read(c.body); err != nil || !bytes.Equal(b, c.data) {
 			t.Errorf("%s: %d bytes from %d, %v", c.name, len(b), len(c.body), err)
 		}
 	}
