@@ -9,9 +9,10 @@ import (
 )
 
 // #659: a 404's floor that comes due while a GC mark worker holds the only P ends on time, as rootd's reply floors do
-// (#656). As in rootd's TestFloorSleepThroughGC, the floor is 3 ms here, and the fastest of 7 counts: a busy CI runner
+// (#656). As in alarm's TestFloorSleepThroughGC, the floor is 3 ms here, and the fastest of 7 counts: a busy CI runner
 // can hold up any wake-up for its own CPU. Each GC's mark phase is under way before its request comes in and runs past
-// the floor, so no runtime timer fires before the mark workers start: with time.Sleep, every 404 would be late (#696).
+// the floor, so no runtime timer fires before the mark workers start, and a floor on time.Sleep waits for a mark
+// worker to yield (#696).
 func TestServe404FloorThroughGC(t *testing.T) {
 	b := newHTTPBox(t)
 	h := b.s.handler(b.t)
