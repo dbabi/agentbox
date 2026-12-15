@@ -874,7 +874,11 @@ func (g gitOp) Recheck(s *server, id string, p pendingP, bound json.RawMessage) 
 	case "repo.push":
 		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": p.Agent, "project": b.Project, "oid": b.OID}, time.Minute)
 		if err != nil || rep["contains"] != true {
-			return s.refusal(id, ops.Deny(ops.OidNotInRemoteRepo, "", ops.Slots{Op: p.Name, By: "floor"}), fmt.Sprintf("the OID is in no branch now: %v", err))
+			why := "the OID is in no branch now"
+			if err != nil {
+				why += ": " + err.Error()
+			}
+			return s.refusal(id, ops.Deny(ops.OidNotInRemoteRepo, "", ops.Slots{Op: p.Name, By: "floor"}), why)
 		}
 	case "gh.pr.create":
 		rep, err := s.gitOK(map[string]any{"call": "remote.ref", "agent": p.Agent, "project": b.Project, "url": b.URL, "ref": b.Ref}, 2*time.Minute)
@@ -1049,7 +1053,7 @@ func gitEnd(p pendingP, rep map[string]any) effectOut {
 	case rep["what"] != nil:
 		d = ops.Deny(ops.RemoteRejected, str(rep, "what"), ops.Slots{Op: p.Name, By: "floor"})
 	}
-	return effectOut{d: d, detail: trunc(fmt.Sprint(rep["detail"], rep["error"]), 1024)}
+	return effectOut{d: d, detail: trunc(str(rep, "detail")+str(rep, "error"), 1024)} // a refusal sets one of them (#546)
 }
 
 // Reconcile looks for the effect through agentbox-git, twice, reconcileGap apart. Found: RESULT executed. Not found:
@@ -1091,7 +1095,11 @@ func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		}
 		if err != nil || rep["ok"] != true {
 			log.Printf("pending %s: reconcile: %v %v", id, err, rep)
-			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": fmt.Sprintf("agentbox-git: %v %v", err, rep["detail"])}
+			why := gitWhy(rep)
+			if err != nil {
+				why = err.Error()
+			}
+			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "agentbox-git: " + why}
 		}
 		if rep["found"] == true {
 			out, _ := rep["outputs"].(map[string]any)
