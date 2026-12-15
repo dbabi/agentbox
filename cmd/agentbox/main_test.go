@@ -582,6 +582,8 @@ func TestAttachExit(t *testing.T) {
 		// the session's copy of the clean line, the last bytes of a rootd that stopped before its own
 		{start + "\r\n" + rootd.AttachClean + "\r", false},
 		{start + "\r\n" + rootd.AttachClean + "; nonce " + strings.ToLower(nonce) + "\r", false},
+		// a reply with no nonce: even a line that ends with an empty one is no proof
+		{`{"ok":true,"session":"ses_x"}` + "\nhello\r\n\r\n" + rootd.AttachClean + "; nonce \r", false},
 	} {
 		fakeAdmin(t, tc.stream)
 		out, err := stdout(t, func() error { return run([]string{"attach", "--agent", "foo", "--cli", "bash"}) })

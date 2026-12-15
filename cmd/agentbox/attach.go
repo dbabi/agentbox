@@ -105,7 +105,8 @@ func cmdAttach(args []string) error {
 	if _, err := io.Copy(io.MultiWriter(os.Stdout, end), r); err != nil {
 		return err
 	}
-	if !bytes.HasSuffix(end.b, want) {
+	// a reply with no nonce, as from a rootd older than #508, frames nothing: a session's line would match want too
+	if rep.Nonce == "" || !bytes.HasSuffix(end.b, want) {
 		return errors.New("attach: the session failed or tasks stay blocked (agentbox attach status)")
 	}
 	return nil
