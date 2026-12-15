@@ -334,7 +334,7 @@ func Run(cfg Config) error {
 		denyHour: da, denyTask: dt,
 		store: accounts.EnsureStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
-		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh,
+		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting,
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
 		limitCache:  quota.LimitSubvol}
 	s.recreateCache = s.recreateCacheStore
@@ -369,14 +369,7 @@ func Run(cfg Config) error {
 		}}
 	}
 	s.sweepSessions() // after the Runner: it stops the sessions an earlier rootd left
-	// the first qgroup check, before READY=1 so no writing op slips past it; a consistent one also thaws a freeze a dead
-	// rootd left. A repair (a rescan can take minutes) runs after READY=1, with writing ops refused until it ends.
-	s.fenced.Store(true)
-	if bad, err := s.inconsistent(); err != nil || bad {
-		go s.checkQuota()
-	} else {
-		s.checkQuota()
-	}
+	s.startQuota()
 	if s.git = cfg.Git; s.git == nil {
 		s.git = gitCall
 	}
@@ -435,7 +428,7 @@ func Run(cfg Config) error {
 				log.Printf("timer refill: %+v", res)
 			}
 			s.refresh(ctx)
-			go s.checkQuota()
+			go s.check(true)
 		}
 	}
 }
@@ -518,7 +511,8 @@ type server struct {
 	alerted      bool
 	inconsistent func() (bool, error)
 	qrescan      func() error
-	qlimit       func() error // quota.Refresh, on each consistent check; nil: none
+	qlimit       func() error         // quota.Refresh, on each consistent check; nil: none
+	qcounting    func() (bool, error) // quota.Counting, when a check reads the flag 0 with the fence up (#516); nil: none
 
 	// the Go module cache (cache.go): whether the proxy unit runs, how rootd re-makes an empty store without it, and the
 	// store's own limit (quota.LimitSubvol)
