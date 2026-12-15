@@ -3,6 +3,7 @@ package witness
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -174,19 +175,25 @@ func TestWitnessFloodCheap(t *testing.T) {
 			}
 		}
 	}()
-	floor := flood("copy")
+	// three floods through each reader, taken in turn, and the fastest of each counts: CPU that other processes take
+	// during one flood fails nothing (#427)
+	var copies, reads []time.Duration
+	for range 3 {
+		copies = append(copies, flood("copy"))
+		w, err := Create(root, "task_6", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads = append(reads, flood("task_6"))
+		r := w.Drain()
+		w.Remove()
+		if lines := 1024 * 32 << 10; r.Bad != MaxKept/2 || r.Dropped != lines-MaxKept/2 || r.End != strings.Repeat("b", 64) || len(r.Lines) != 0 {
+			t.Fatalf("bad %d, dropped %d, end %q", r.Bad, r.Dropped, r.End)
+		}
+	}
 	cf.Close()
-	w, err := Create(root, "task_6", -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	took := flood("task_6")
-	r := w.Drain()
-	w.Remove()
-	if lines := 1024 * 32 << 10; r.Bad != MaxKept/2 || r.Dropped != lines-MaxKept/2 || r.End != strings.Repeat("b", 64) || len(r.Lines) != 0 {
-		t.Fatalf("bad %d, dropped %d, end %q", r.Bad, r.Dropped, r.End)
-	}
-	t.Logf("64 MiB: rootd's reader %v, a copy %v", took, floor)
+	floor, took := slices.Min(copies), slices.Min(reads)
+	t.Logf("64 MiB, 3 times each: rootd's reader %v, a copy %v", reads, copies)
 	if took > 8*floor+100*time.Millisecond {
 		t.Fatalf("64 MiB of lines past MaxKept took rootd's reader %v, a reader that only copies them %v", took, floor)
 	}
