@@ -477,6 +477,8 @@
         "rate_limited",
         "read_timeout",
         "ref_moved",
+        "ref_update_bytes",
+        "ref_updates",
         "reflect",
         "refused",
         "remote_changed",
@@ -739,7 +741,9 @@
         "push_bytes_day": "human",
         "quote_items_task": "stop",
         "quote_items_trace": "stop",
-        "read_timeout": "retry"
+        "read_timeout": "retry",
+        "ref_update_bytes": "fix",
+        "ref_updates": "fix"
       }
     },
     "DENIED_POLICY": {
