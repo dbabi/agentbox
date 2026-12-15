@@ -518,6 +518,105 @@ func TestReadTaintLiveRefs(t *testing.T) {
 	}
 }
 
+// #450: a clean push can point a branch at a commit a tainted push brought in, once the task has the commit's id, with
+// an empty pack, since the repo holds the commit. The branch is clean, so a fetch of its tip got no read taint, and the
+// tainted commit's files reached a clean reader as clean. A clean branch's tip now counts as clean only if it reaches
+// no commit a tainted push brought in. With the tainted branch deleted, a fetch of the clean one gets every tainted
+// branch's READ_INTENT, the deleted one's too, before the first pack byte, and fails while auditd refuses. With the
+// tainted branch live, it gets the live tainted branches'. Once a merge carried the commit into main, main's taint
+// covers it: a fetch of a clean branch whose history holds it through main gets main's READ_INTENT alone. A clean
+// branch that holds no tainted commit gets none.
+func TestReadTaintReachesTainted(t *testing.T) {
+	b := newHTTPBox(t)
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	repo := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.txt", "a\n")
+	clean := gitIn(t, w, "rev-parse", "HEAD")
+	push := func(ref string) {
+		t.Helper()
+		if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/"+ref); err != nil {
+			t.Fatalf("push %s: %v\n%s", ref, err, out)
+		}
+	}
+	push("clean")
+	b.taintedPush = true
+	tainted := commit(t, w, "t.txt", "tainted\n")
+	push("t")
+	b.taintedPush = false
+	c := exec.Command("git", "pack-objects", "--stdout", "-q") // no objects: the repo has the commit
+	c.Dir = w
+	empty, err := c.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := func(ref, oid string) { // a clean push that only points ref at oid
+		t.Helper()
+		r, err := httpClient.Post(b.url+"/app/git-receive-pack", "application/x-git-receive-pack-request", strings.NewReader(
+			pkt(strings.Repeat("0", 40)+" "+oid+" refs/heads/agent/claude/"+ref+"\x00report-status\n")+"0000"+string(empty)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != 200 || !strings.Contains(string(out), "ok refs/heads/agent/claude/"+ref) {
+			t.Fatalf("a clean push of %s at %s: %d %q", ref, oid, r.StatusCode, out)
+		}
+	}
+	sources := func(ref string) ([]string, error) { // a clean task's fetch of ref, and the READ_INTENTs it sent
+		n := len(b.audit.seen("type", "READ_INTENT"))
+		d := t.TempDir()
+		gitIn(t, d, "init", "-q")
+		_, err := gitTry(d, env, "fetch", "-q", b.url+"/app", "refs/heads/agent/claude/"+ref)
+		var l []string
+		for _, r := range b.audit.seen("type", "READ_INTENT")[n:] {
+			l = append(l, strings.TrimPrefix(r["source"].(string), "ref:claude/app:refs/heads/"))
+		}
+		if err == nil {
+			if _, cerr := gitTry(d, nil, "cat-file", "-e", "FETCH_HEAD"); cerr != nil {
+				err = cerr
+			}
+		}
+		return l, err
+	}
+	// the tainted branch live: a clean branch at its commit
+	point("x", tainted)
+	if got, err := sources("x"); err != nil || fmt.Sprint(got) != "[agent/claude/t]" {
+		t.Errorf("a fetch of a clean branch at a live tainted branch's commit: READ_INTENT %v, %v", got, err)
+	}
+	// the tainted branch deleted: auditd refusing fails the fetch, so the READ_INTENT comes before the pack
+	gitIn(t, repo, "update-ref", "-d", "refs/heads/agent/claude/t")
+	point("y", tainted)
+	b.audit.set(func(map[string]any) map[string]any { return map[string]any{"ok": false, "code": "AUDIT_UNAVAILABLE"} }, 0)
+	if got, err := sources("y"); err == nil || fmt.Sprint(got) != "[agent/claude/t]" {
+		t.Errorf("a fetch of a clean branch at a deleted tainted branch's commit, auditd refusing: READ_INTENT %v, %v", got, err)
+	}
+	b.audit.set(ack, 0)
+	if got, err := sources("y"); err != nil || fmt.Sprint(got) != "[agent/claude/t]" {
+		t.Errorf("a fetch of a clean branch at a deleted tainted branch's commit: READ_INTENT %v, %v", got, err)
+	}
+	if got, err := sources("clean"); err != nil || len(got) != 0 {
+		t.Errorf("a fetch of a clean branch below the tainted commit: READ_INTENT %v, %v", got, err)
+	}
+	// a merge of x carries the commit into main and taints main, so a clean branch on main reaches it through main
+	r := execLine(b.s, map[string]any{"call": "exec", "id": ids.New(ids.Pending), "name": "repo.merge", "agent": "claude", "task": b.t.id,
+		"bound": Bound{Project: "app", SrcOID: tainted}})
+	if out, _ := r["outputs"].(map[string]any); r["ok"] != true || out["tainted"] != true {
+		t.Fatalf("merge: %v", r)
+	}
+	gitIn(t, w, "checkout", "-q", "-b", "on-main", tainted)
+	commit(t, w, "m.txt", "on main\n")
+	push("on-main")
+	if got, err := sources("on-main"); err != nil || fmt.Sprint(got) != "[main]" {
+		t.Errorf("a fetch of a clean branch on the tainted main: READ_INTENT %v, %v", got, err)
+	}
+	gitIn(t, w, "checkout", "-q", "-b", "old", clean)
+	commit(t, w, "o.txt", "before the merge\n")
+	push("old")
+	if got, err := sources("old"); err != nil || len(got) != 0 {
+		t.Errorf("a fetch of a clean branch off main's history before the tainted commit: READ_INTENT %v, %v", got, err)
+	}
+}
+
 // infoRefs is a GET of url's upload-pack info/refs with a Git-Protocol header, and a Git_Protocol one if alt is set.
 func infoRefs(url, query, proto, alt string) (resp, error) {
 	req, err := http.NewRequest(http.MethodGet, url+"/info/refs?"+query, nil)

@@ -316,6 +316,7 @@ Root may do this because root can change the box anyway.
 - A push from a tainted task taints every branch it updates, and the hook records the commits it brings in as tainted.
 - A fetch, a clone or `git ls-remote` that names a tainted branch, or may deliver its commits, taints the task first.
   A tainted task chose that branch's name. Fetching only clean branches, by name, doesn't taint.
+  A clean task can point a branch at a commit a tainted task pushed, if it knows the commit's id. A fetch of that branch taints the task too.
   A deleted branch doesn't taint a fetch of live branches. A fetch of a commit by its id gets the taint of every branch a tainted task ever pushed, since git serves any commit the repo holds, a deleted branch's too.
 - A push sees every branch's name first, so pushing to a repo with a tainted branch taints the task too.
 - Reading an issue or a pull request taints the task before the box asks GitHub for it, so a read that GitHub refuses taints it too.

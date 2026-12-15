@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/cgi"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -921,7 +922,8 @@ func ended(err error) error {
 // so auditd gets a READ_INTENT for each such ref and ACKs it first: a fetch whose wants are all tips of clean refs
 // needs none, and one whose wants are all tips of live refs needs one for each live tainted ref (F3.14). Protocol v2
 // serves any object the repo holds, a deleted ref's too, so any other fetch needs one for each ref a tainted push ever
-// moved. It returns the body to pass on.
+// moved. A clean push can point a ref at any commit the repo holds, a tainted push's too (#450), so a clean ref's tip
+// counts as clean only if it reaches none of those commits (cleanReach). It returns the body to pass on.
 func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadCloser, error) {
 	tainted, err := taintedRefs(s.store, RepoName(t.agent, project))
 	if err != nil {
@@ -957,21 +959,32 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 			}
 		}
 		allClean, allLive := true, true
+		var cleanWants []string
 		for _, w := range q.wants {
 			allClean, allLive = allClean && clean[w], allLive && live[w]
-		}
-		if allClean {
-			return body, nil
+			if clean[w] && !slices.Contains(cleanWants, w) {
+				cleanWants = append(cleanWants, w)
+			}
 		}
 		if allLive {
-			for _, ref := range tainted {
-				if _, ok := tips[ref]; ok {
-					if err := s.readIntent(t, project, ref); err != nil {
-						return nil, err
+			reach, err := s.cleanReach(t.agent, project, cleanWants, tips, tainted)
+			switch {
+			case err != nil:
+				return nil, err
+			case allClean && reach == reachNone:
+				return body, nil
+			case allClean && reach == reachMain:
+				return body, s.readIntent(t, project, "refs/heads/main")
+			case reach != reachUncovered:
+				for _, ref := range tainted {
+					if _, ok := tips[ref]; ok {
+						if err := s.readIntent(t, project, ref); err != nil {
+							return nil, err
+						}
 					}
 				}
+				return body, nil
 			}
-			return body, nil
 		}
 	}
 	for _, ref := range tainted {
@@ -980,6 +993,103 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 		}
 	}
 	return body, nil
+}
+
+// What a fetch's clean wants reach of the commits tainted pushes brought in (cleanReach).
+const (
+	reachNone      = iota // none
+	reachMain             // only ones main reaches, which main's taint covers
+	reachLive             // ones that live tainted refs reach
+	reachUncovered        // one no live tainted ref reaches: its ref was deleted, or never held it
+)
+
+// cleanReach is what wants, tips of clean refs, reach of the commits tainted pushes brought into agent's repo project
+// (#450). A clean push can point a ref at any commit the repo holds, so a clean ref's tip may reach one. main reaches
+// such a commit only through a merge that tainted it (§6.3 Merge taint): its taint covers what it reaches, so a clean
+// branch on a main whose taint a human cleared reads clean, and one on a tainted main gets main's read taint.
+func (s *Server) cleanReach(agent, project string, wants []string, tips map[string]string, tainted []string) (int, error) {
+	if len(wants) == 0 {
+		return reachNone, nil
+	}
+	repo, name := Repo(s.Root, agent, project), RepoName(agent, project)
+	var not, covered []string // main's tip; and the tips of every live tainted ref
+	if main, ok := tips["refs/heads/main"]; ok {
+		not = []string{main}
+	}
+	for _, ref := range tainted {
+		if oid, ok := tips[ref]; ok {
+			covered = append(covered, oid)
+		}
+	}
+	if hit, err := s.reachesTaintedCommit(repo, name, wants, not); err != nil || !hit {
+		if err != nil || !slices.Contains(tainted, "refs/heads/main") {
+			return reachNone, err // a main no tainted merge moved holds none of those commits
+		}
+		if hit, err := s.reachesTaintedCommit(repo, name, wants, nil); err != nil || !hit {
+			return reachNone, err
+		}
+		return reachMain, nil
+	}
+	if hit, err := s.reachesTaintedCommit(repo, name, wants, append(not, covered...)); err != nil || hit {
+		return reachUncovered, err
+	}
+	return reachLive, nil
+}
+
+// reachesTaintedCommit reports whether a commit reachable from from, and from none of not, is one a tainted push
+// brought into the repo name: git rev-list's walk, checked a batch at a time as it goes, and stopped at the first.
+func (s *Server) reachesTaintedCommit(repo, name string, from, not []string) (bool, error) {
+	var in strings.Builder
+	for _, o := range from {
+		in.WriteString(o + "\n")
+	}
+	for _, o := range not {
+		in.WriteString("^" + o + "\n")
+	}
+	var stderr strings.Builder
+	c := exec.Command("git", "-C", repo, "rev-list", "--stdin")
+	c.Env, c.Stdin, c.Stderr = Env(configEnv(fsyncConfig)...), strings.NewReader(in.String()), &stderr
+	out, err := c.StdoutPipe()
+	if err != nil {
+		return false, err
+	}
+	if err := c.Start(); err != nil {
+		return false, err
+	}
+	sc := bufio.NewScanner(out)
+	var batch []string
+	hit := false
+	for err == nil && !hit {
+		more := sc.Scan()
+		if more {
+			if batch = append(batch, sc.Text()); len(batch) < 512 {
+				continue
+			}
+		}
+		if len(batch) > 0 {
+			hit, err = anyTaintedCommit(s.store, name, batch)
+			batch = batch[:0]
+		}
+		if !more {
+			break
+		}
+	}
+	if hit || err != nil {
+		c.Process.Kill() // the rest of the walk is not needed
+	}
+	io.Copy(io.Discard, out)
+	werr := c.Wait()
+	switch {
+	case err != nil:
+		return false, err
+	case hit:
+		return true, nil
+	case sc.Err() != nil:
+		return false, sc.Err()
+	case werr != nil:
+		return false, fmt.Errorf("rev-list: %v: %s", werr, strings.TrimSpace(stderr.String()))
+	}
+	return false, nil
 }
 
 // readRefs applies read taint before a ref listing (§6.3): its ref names and tips are the output of whoever pushed
