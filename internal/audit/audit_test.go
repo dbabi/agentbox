@@ -1716,6 +1716,42 @@ func TestResultStatusAndCode(t *testing.T) {
 	}
 }
 
+// #595: a peer that closes with auditd's reply unread makes auditd's next read fail with ECONNRESET, which ReadMsgUnix
+// returns as -1 bytes. fdFree passes 0 on, so the bufio.Reader over it ends that connection instead of panicking, and
+// auditd goes on serving the others.
+func TestPeerGoneReplyUnread(t *testing.T) {
+	s := fakeServer(t, t.TempDir(), 1<<20)
+	sock := filepath.Join(t.TempDir(), "p.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go s.Serve(l, Producer{"proxy", uint32(os.Getuid())})
+	rec := []byte(`{"type":"TAINT","subject":"task:T1","source":"x"}` + "\n")
+	for range 3 {
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Write(rec)
+		time.Sleep(100 * time.Millisecond) // the ACK is written, and never read
+		c.Close()
+	}
+	time.Sleep(100 * time.Millisecond) // auditd's reads meet ECONNRESET
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.Write(rec)
+	var rep Reply
+	if err := json.NewDecoder(c).Decode(&rep); err != nil || !rep.OK {
+		t.Fatalf("a peer after the ones that left: %+v %v, want an ACK", rep, err)
+	}
+}
+
 // #211 R85: a producer socket refuses descriptor passing (§2.1). A valid record sent with SCM_RIGHTS gets no reply and
 // its connection closes, and auditd closes the descriptor the kernel put in its process; the same record with no
 // descriptor is ACKed. fakeServer needs no chattr, so the unprivileged run covers it too.
