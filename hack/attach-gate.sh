@@ -39,7 +39,12 @@
 #          until the file is regular again (#224). A session whose systemd-run client is killed is stopped by rootd
 #          before the token scan (its unit has memory.oom.group 1, so an OOM kill takes all of it, #218), and one that
 #          a SIGKILL of rootd leaves running is stopped by rootd's next start,
-#          which drops it as a writer of the workspace; its block stays until --ack-restart (#210). A hostile workspace (links to /etc/shadow, rootd.db and a token
+#          which drops it as a writer of the workspace; its block stays until --ack-restart (#210). That session's last
+#          line copies the clean end line, which carries no nonce, so its agentbox attach exits 1 (#508). A session
+#          idle at its prompt whose admin's agentbox attach is killed is stopped once rootd sees the connection hang
+#          up, and its clean token scan lifts the block (#464). The session's UTF-8 reaches a terminal (python3 on a
+#          PTY) that answers the attach's probe as a UTF-8 terminal does as sent; one that answers as a Latin-1 terminal
+#          does, and a pipe, get each character past ASCII as ? and no byte past 0x7F (#497). A hostile workspace (links to /etc/shadow, rootd.db and a token
 #          file outside, a symlinked .claude/, FIFOs, a 2 GiB sparse go.sum and CLAUDE.md): the control-path gate
 #          names the link, not what is behind it; a session-home credential file linked outside refuses the attach,
 #          naming it; with that link gone the attach and its token scan finish clean within 120 s (#107). Past 50
@@ -289,7 +294,9 @@ sesunit() { systemctl --user -M ag-at@ list-units --all --no-legend "agentbox-at
 sesgone() { for i in $(seq 300); do [ -z "$(sesunit "$1")" ] && [ ! -e "$AS/agentbox-attach-$1.service" ] && return; sleep 0.2; done; return 1; }
 printf 'exit\n' > /tmp/gate-k0-in
 printf 'trap "" HUP; touch %s/k1; sleep 600\n' $M > /tmp/gate-k1-in
-printf 'trap "" HUP; touch %s/k2; sleep 600\n' $M > /tmp/gate-k2-in
+# #508: k2's last output is a copy of rootd's clean end line, which a rootd killed before its own leaves last (-opost:
+# the terminal sends the line as printed, with no CR added before its LF)
+printf 'trap "" HUP; stty -opost; printf "\\r\\n[agentbox] session ended; token scan: clean, tasks may start; session exited 0\\r\\n"; touch %s/k2; sleep 600\n' $M > /tmp/gate-k2-in
 typed /tmp/gate-k0-in | attach --cli bash >/tmp/gate-k0 2>&1 # a refusal's digest, if an earlier attach changed a control path
 ( typed /tmp/gate-k1-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-k0) >/tmp/gate-k1 2>&1 & )
 for i in $(seq 300); do [ -e $M/k1 ] && break; sleep 0.2; done
@@ -301,8 +308,9 @@ check "#210 a session whose systemd-run is killed: rootd stops its unit before t
   for i in $(seq 300); do grep -qF "[agentbox] session ended" /tmp/gate-k1 && break; sleep 0.2; done; cat -v /tmp/gate-k1; echo "session $S1";
   [ -e $M/k1 ] && [ -n "$S1" ] && grep -qF "[agentbox] session ended; token scan: clean, tasks may start" /tmp/gate-k1 &&
   [ -z "$(sesunit $S1)" ] && [ ! -e $AS/agentbox-attach-$S1.service ]'
-( typed /tmp/gate-k2-in | attach --cli bash >/tmp/gate-k2 2>&1 & )
-for i in $(seq 300); do [ -e $M/k2 ] && break; sleep 0.2; done
+( { typed /tmp/gate-k2-in | attach --cli bash; echo "attach-exit=$?"; } >/tmp/gate-k2 2>&1 & )
+for i in $(seq 300); do [ -e $M/k2 ] && tail -c 18 /tmp/gate-k2 | grep -q "session exited 0" && break; sleep 0.2; done
+K2L=$(tail -c 18 /tmp/gate-k2 | grep -c "session exited 0") # 1: the copy was the stream's last line when rootd died
 S2=$(ses bash) R1=$(systemctl show -P MainPID agentbox-rootd.service)
 systemctl kill -s KILL agentbox-rootd.service
 for i in $(seq 150); do r=$(systemctl show -P MainPID agentbox-rootd.service); [ "$r" != 0 ] && [ "$r" != "$R1" ] && systemctl is-active -q agentbox-rootd && break; sleep 0.2; done
@@ -313,8 +321,69 @@ check "#210 rootd SIGKILLed mid-attach: its start stops the session, no unit or 
   grep "\"type\":\"WRITER_DEL\"" /tmp/gate-audit-k | grep -q "\"holder\":\"session:$S2\"" &&
   python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/agentbox/audit/taint.db?mode=ro\",uri=True); sys.exit(c.execute(\"select count(*) from writers where holder=?\",(\"session:$S2\",)).fetchone()[0])" &&
   $B attach status | grep -q "\"session\":\"$S2\",\"reason\":\"attach_live\""'
+check "#508 its agentbox attach exits 1: the session's copy of the clean end line came last, and no copy carries the nonce of rootd's reply" '
+  for i in $(seq 50); do grep -q "^attach-exit=" /tmp/gate-k2 && break; sleep 0.2; done; tail -c 600 /tmp/gate-k2 | cat -v; echo;
+  [ "$K2L" = 1 ] && ! grep -q "; nonce " /tmp/gate-k2 &&
+  grep -qF "agentbox: attach: the session failed or tasks stay blocked" /tmp/gate-k2 && grep -qx "attach-exit=1" /tmp/gate-k2'
 check "  ... a clean rescan keeps the block until --ack-restart, which lifts it" '$B attach rescan --agent at > /tmp/gate-rk; r=$?; cat /tmp/gate-rk;
   [ $r = 1 ] && grep -q -- "--ack-restart" /tmp/gate-rk && $B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false"'
+# #464: a session idle at its prompt writes nothing, so no failed write tells rootd that its admin is gone: the hang-up
+# of the admin's connection does. The admin's input stays open, so no half-close comes first.
+printf 'touch %s/hup\n' $M > /tmp/gate-hup-in
+( { typed /tmp/gate-hup-in; sleep 60; } | attach --cli bash >/tmp/gate-hup 2>&1 & )
+for i in $(seq 300); do [ -e $M/hup ] && break; sleep 0.2; done
+S3=$(ses bash)
+pkill -KILL -f "bin/agentbox attach --agent at --cli bash\$" # the admin's agentbox attach, as a dropped SSH connection ends it
+check "#464 an idle session's admin is killed: rootd sees the hang-up within 5 s and stops the session" '
+  echo "session $S3"; [ -e $M/hup ] && [ -n "$S3" ] && [ "$S3" != "$S2" ] &&
+  for i in $(seq 25); do journalctl -b -u agentbox-rootd -o cat | grep -q "agent.attach at $S3: the admin.s connection hung up" && break; sleep 0.2; done;
+  journalctl -b -u agentbox-rootd -o cat | grep -q "agent.attach at $S3: the admin.s connection hung up: stopping the session"'
+# the stop's SIGTERM reaches the session, which interactive bash ignores: its unit's 15 s stop timeout ends it
+check "  ... the session ends within 30 s, and its clean token scan lifts the block" '
+  for i in $(seq 150); do [ -z "$(sesunit $S3)" ] && $B attach status | grep -qF "\"blocks\":[]" && break; sleep 0.2; done;
+  journalctl -b -u agentbox-rootd -o cat | grep -F "$S3"; [ -z "$(sesunit $S3)" ] && [ ! -e $AS/agentbox-attach-$S3.service ] &&
+  journalctl -b -u agentbox-rootd -o cat | grep -q "agent.attach at: session $S3 ended (.*); token scan: clean, tasks may start" && $B attach status | grep -qF "\"blocks\":[]"'
+# #497: rootd passes the session's UTF-8 only to a terminal that agentbox attach saw decode it: its probe writes ä (2
+# bytes) and asks for the cursor position. term.py plays the terminal on a PTY, answering column 2 (UTF-8) or 3 (Latin-1, where
+# ä shows as two characters), types the input 3 s later, and saves what came after the probe's erase.
+cat > /tmp/gate-term.py <<'PY'
+import os, pty, select, signal, sys, time
+col, typed, out = sys.argv[1].encode(), open(sys.argv[2], "rb").read(), sys.argv[3]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[4], sys.argv[4:])
+buf, answered, sent, end = b"", 0, False, time.time() + 180
+while time.time() < end:
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            b = os.read(fd, 65536)
+        except OSError:  # EIO: the CLI is gone
+            break
+        if not b:
+            break
+        buf += b
+        if not answered and b"\x1b[6n" in buf:
+            os.write(fd, b"\x1b[1;" + col + b"R")
+            answered = time.time()
+    if answered and not sent and time.time() - answered > 3:
+        os.write(fd, typed)
+        sent = True
+else:
+    os.kill(pid, signal.SIGKILL)
+os.waitpid(pid, 0)
+open(out, "wb").write(buf.split(b"\r\x1b[K", 1)[-1])
+PY
+printf 'printf "u8: \\304\\2336n \\303\\251 end\\n"; exit\n' > /tmp/gate-u8-in
+ascii() { python3 -c 'import sys; sys.exit(max(open(sys.argv[1], "rb").read(), default=0) > 127)' "$1"; } # no byte past 0x7F
+check "#497 piped, agentbox attach probes no terminal: each character the session prints past ASCII arrives as ?, and no byte past 0x7F" '
+  typed /tmp/gate-u8-in | attach --cli bash >/tmp/gate-u8p 2>&1; cat -v /tmp/gate-u8p;
+  grep -qF "u8: ?6n ? end" /tmp/gate-u8p && grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-u8p && ascii /tmp/gate-u8p'
+check "  ... a terminal that moved one column for the 2-byte character of the probe decodes UTF-8, and gets the UTF-8 of the session as sent" '
+  python3 /tmp/gate-term.py 2 /tmp/gate-u8-in /tmp/gate-u8t $B attach --agent at --cli bash; cat -v /tmp/gate-u8t;
+  LC_ALL=C grep -qF "$(printf "u8: \304\2336n \303\251 end")" /tmp/gate-u8t && grep -qF "session exited 0; nonce " /tmp/gate-u8t'
+check "  ... one that moved two, as a Latin-1 terminal does, gets each character past ASCII as ?, and no byte past 0x7F" '
+  python3 /tmp/gate-term.py 3 /tmp/gate-u8-in /tmp/gate-u8l $B attach --agent at --cli bash; cat -v /tmp/gate-u8l;
+  grep -qF "u8: ?6n ? end" /tmp/gate-u8l && grep -qF "session exited 0; nonce " /tmp/gate-u8l && ascii /tmp/gate-u8l'
 # #199, #201: a git dir in session-home, behind a .git link or a relative gitdir:, refuses the attach
 as sh -c "mkdir -p $W/gl && ln -s /home/agent/g $W/gl/.git"
 check "#199 a .git link into session-home refuses the attach, naming it" 'attach --cli bash </dev/null >/tmp/gate-g1 2>&1; r=$?; cat /tmp/gate-g1;
