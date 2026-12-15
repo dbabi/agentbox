@@ -134,6 +134,7 @@ func (s *server) freeze(on bool) {
 }
 
 // fenceDeny is the writing ops' refusal while the fence is up: BUSY, which never names its reason to the agent (§5.6).
+// It logs the refusal, so call it only for an op the fence refuses (#512).
 func (s *server) fenceDeny(op string) reply {
 	if !s.fenced.Load() {
 		return nil
@@ -143,7 +144,7 @@ func (s *server) fenceDeny(op string) reply {
 
 // fenceReply is the fence's BUSY; reason and error are for the human CLIs (task new, attach), never relayed to a task.
 func fenceReply(op string) reply {
-	rep := deny(floor(ops.Busy, "", op), "floor.quota_fence")
+	rep := denyOp(op, floor(ops.Busy, "", op), "floor.quota_fence")
 	rep["reason"], rep["error"] = "quota_fence", "qgroups are inconsistent: writing ops wait for the rescan"
 	return rep
 }

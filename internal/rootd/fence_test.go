@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -91,8 +92,12 @@ func TestQuotaFence(t *testing.T) {
 		!busy(s.admin(request{Op: "task.new", Agent: "claude"}, peer{})) || !busy(s.admin(request{Op: "task.undo", Task: t1}, peer{})) {
 		t.Fatal("writing ops not refused BUSY while fenced")
 	}
-	if d, _ := s.taskOp(runOp(s, request{Op: "task.op", Name: "disk.usage", Task: t1, Agent: "claude", Args: json.RawMessage(`{}`)}))["denial"].(ops.Denial); d.Code != "FLOOR_NEVER" {
-		t.Fatalf("a read must pass the fence (and stop at not_built): %+v", d)
+	var logs logBuf
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	if d, _ := s.taskOp(runOp(s, request{Op: "task.op", Name: "disk.usage", Task: t1, Agent: "claude", Args: json.RawMessage(`{}`)}))["denial"].(ops.Denial); d.Code != "FLOOR_NEVER" ||
+		strings.Contains(logs.String(), "rule=floor.quota_fence") {
+		t.Fatalf("a read must pass the fence (and stop at not_built), with no fence DENY logged (#512): %+v\n%s", d, logs.String())
 	}
 	// #311: an approval and remote.set run in the frozen agentbox-git, so both are refused instead of waiting
 	approve := request{Op: "pending.approve", ID: ids.New(ids.Pending)}
@@ -392,5 +397,62 @@ func TestFenceRefusesFrozenWork(t *testing.T) {
 	s.fenced.Store(false)
 	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || len(g.retires()) != 2 {
 		t.Fatalf("agent.add of the removed name after the thaw: %v, agent.retire calls %v", rep, g.retires())
+	}
+}
+
+// logBuf takes the log's lines in a test; String reads them while other goroutines still log.
+type logBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// #512: while the quota fence is up, the admin ops it lets run log no DENY: task.list, task.stop and pending.list
+// answer as usual. A refused task.new logs one DENY, which names task.new, though a denial's op slot holds only Cedar
+// actions.
+func TestFenceDenyLogs(t *testing.T) {
+	r := newRig(t)
+	id := ids.New(ids.Task)
+	if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
+		t.Fatalf("start: %v", rep)
+	}
+	var logs logBuf
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	s := &server{db: r.db, tasks: r.t}
+	s.fenced.Store(true)
+	r.t.fenced = s.fenced.Load
+	fenceLines := func() []string {
+		var out []string
+		for _, l := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(l, "rule=floor.quota_fence") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	for _, req := range []request{{Op: "task.list"}, {Op: "task.stop", Task: id}, {Op: "pending.list"}} {
+		if rep := s.admin(req, peer{}); rep["ok"] != true {
+			t.Fatalf("%s while fenced: %v", req.Op, rep)
+		}
+	}
+	if l := fenceLines(); len(l) != 0 {
+		t.Fatalf("ops that ran while fenced logged %q", l)
+	}
+	rep := s.admin(request{Op: "task.new", Agent: "claude"}, peer{})
+	d, _ := rep["denial"].(ops.Denial)
+	if l := fenceLines(); d.Code != "BUSY" || len(l) != 1 || !strings.HasSuffix(l[0], "DENY by=floor op=task.new code=BUSY rule=floor.quota_fence id="+d.ID) {
+		t.Fatalf("task.new while fenced: %v; logged %q", rep, l)
 	}
 }

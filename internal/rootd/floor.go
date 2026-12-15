@@ -104,8 +104,10 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 	if o.Name == "ask.status" {
 		return s.askStatus(row, args) // rootd's own read of the task's asks: no fence, no INTENT (#349)
 	}
-	if rep := s.fenceDeny(o.Name); o.Class != ops.Read && rep != nil {
-		return rep
+	if o.Class != ops.Read {
+		if rep := s.fenceDeny(o.Name); rep != nil {
+			return rep
+		}
 	}
 	bo, rep := s.bindOp(o, row, args, cedar, digest, false)
 	if rep != nil {
