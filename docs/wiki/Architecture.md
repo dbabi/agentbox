@@ -301,6 +301,9 @@ Each service runs as its own Linux user, with only the access it needs.
 - Its workspace, its podman storage and its session-home are subvolumes inside that quota.
 - If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent, the proxy and the git service.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.
+  It also refuses `agentbox cache purge`, `agentbox agent remove` and an `agentbox agent add` of a removed agent's name, since each needs the frozen proxy or git service.
+  Run them again once `agentbox quota check` reports `"fenced":false`.
+  A task stop does not wait for the frozen services.
   It rescans the quotas, and thaws them only once the counts are consistent again. `agentbox quota check` runs this check at once.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.

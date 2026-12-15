@@ -29,7 +29,7 @@ func TestTaskStopDuringLaunch(t *testing.T) {
 	r.t.cfg.Launch = func(a []string) error {
 		close(entered)
 		<-release
-		r.calls = append(r.calls, "launched")
+		r.call("launched")
 		return nil
 	}
 	id := ids.New(ids.Task)

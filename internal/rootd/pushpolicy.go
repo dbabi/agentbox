@@ -205,7 +205,7 @@ type policyBound struct {
 
 // Bind: an admin op, which no task sends.
 func (pushPolicyExec) Bind(*server, *bindCtx, map[string]any) (binding, reply) {
-	return binding{}, deny(floor(ops.FloorNever, "never_available", "push.policy.set"), "floor.admin")
+	return binding{}, denyOp("push.policy.set", floor(ops.FloorNever, "never_available", "push.policy.set"), "floor.admin")
 }
 
 // policyRow is the remotes row an allow binds, as it must still be: its owner's, at the bound URL and node id, private.
