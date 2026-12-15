@@ -147,7 +147,7 @@ func (s *server) pushPolicySet(r request, p peer) reply {
 	gh, err := s.gitOK(map[string]any{"call": "remote.lookup", "url": rem.URL}, 2*time.Minute)
 	switch {
 	case err != nil:
-		return refuse("remote_rejected", "GitHub did not answer for "+rem.URL+": "+err.Error())
+		return refuse("remote_rejected", lookupWho(gh, rem.URL)+": "+err.Error())
 	case gh["nodeId"] != rem.NodeID || gh["visibility"] != "private":
 		return refuse("remote_changed", fmt.Sprintf("GitHub has %v, %v for %s, and remote %s has %s, private: run remote set again", gh["nodeId"],
 			gh["visibility"], rem.URL, id, rem.NodeID))

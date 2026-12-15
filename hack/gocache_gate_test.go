@@ -1,6 +1,7 @@
 package hack
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,8 +72,9 @@ func with(files map[string]string, name, body string) map[string]string {
 	return f
 }
 
-// What hack/gocache-gate.sh's A-G3 task (.ag3/behave.sh) prints, and what the fake upstream logs meanwhile, when go
-// behaves as section 3.2 says.
+// What hack/gocache-gate.sh's A-G3 task (.ag3/behave.sh) prints, and what the fake upstreams log meanwhile, when go
+// behaves as section 3.2 says: past the fake proxy.golang.org's 404 for the checksum database, it asks the fake
+// sum.golang.org (#445).
 const (
 	ag3 = `versions example.com/m v1.0.0 v1.1.0 v1.2.0
 latest go: module example.com/pseudo: no matching versions for query "latest"
@@ -104,12 +106,13 @@ GET /example.com/m/@v/v1.1.0.info
 GET /example.com/m/@v/v1.1.0.mod
 GET /example.com/m/@v/v1.1.0.zip
 GET /sumdb/sum.golang.org/supported
-GET /sumdb/sum.golang.org/lookup/example.com/m@v1.1.0
+GET sum.golang.org/lookup/example.com/m@v1.1.0
+GET sum.golang.org/tile/8/0/000
 GET /example.com/m/@v/v1.2.0.info
 GET /example.com/m/@v/v1.2.0.mod
 GET /example.com/m/@v/v1.2.0.zip
 GET /sumdb/sum.golang.org/supported
-GET /sumdb/sum.golang.org/lookup/example.com/m@v1.2.0
+GET sum.golang.org/lookup/example.com/m@v1.2.0
 GET /example.com/w/m01/@v/v1.0.0.mod
 GET /example.com/w/m01/@v/v1.0.0.zip
 `
@@ -144,6 +147,15 @@ func TestGocacheGateChecksFail(t *testing.T) {
 	oc := map[string]string{"oc.in": "past_filter 70\nok  \texample.com/fx\t0.012s\n",
 		"pj": "task task_X CONNECT proxy.golang.org:443: tunnel to 192.88.96.60:443\ntask task_X CONNECT proxy.golang.org:443: tunnel to 192.88.96.60:443\n"}
 	tunnel := "task task_X CONNECT proxy.golang.org:443: tunnel to 192.88.96.60:443\n"
+	// #445: the first task's fills look up each module at sum.golang.org, the second task's nothing
+	lookups := call("A-G4 the first task's fills check their files against sum.golang.org itself")
+	var w1 strings.Builder
+	for i := 1; i <= 64; i++ {
+		fmt.Fprintf(&w1, "GET /example.com/w/m%02d/@v/v1.0.0.info\nGET sum.golang.org/lookup/example.com/w/m%02d@v1.0.0\n", i, i)
+	}
+	w4 := map[string]string{"w1-up": w1.String(), "w2-up": "GET /example.com/w/m01/@v/v1.0.0.info\n"}
+	alone, aloneGo := call("#445 with proxy.golang.org:443 alone"), call("  ... and go test passes over CONNECT")
+	p445 := map[string]string{"p445": "GOPROXY=http://127.0.0.1:8083,https://proxy.golang.org,direct\n404\n"}
 	cases := []gateCase{
 		{"dd refused with EDQUOT", nil, `setpriv() { echo "dd: error writing 'big': Disk quota exceeded" >&2; return 1; }`, edquot, true},
 		{"dd wrote every byte", nil, `setpriv() { :; }`, edquot, false},
@@ -154,6 +166,7 @@ func TestGocacheGateChecksFail(t *testing.T) {
 		{"no request", nil, "echo v > $G/d0; echo v > $G/d1; : > $P", hostile, false},
 
 		{"A-G3: go behaves as section 3.2 says", base, "", first, true},
+		{"A-G3: go never asked sum.golang.org itself", with(base, "ag3-up", strings.ReplaceAll(ag3up, "GET sum.golang.org/lookup/example.com/m@v1.1.0\n", "")), "", first, false},
 		{"A-G3: the first entry never asked for the checksum database", with(base, "ag3", strings.ReplaceAll(ag3, "rec /sumdb/sum.golang.org/supported\n", "")), "", first, false},
 		{"A-G3: go stops at a 410", with(base, "ag3", strings.Replace(ag3, "gone v1.2.0 ok", "gone v1.2.0 example.com/m@v1.2.0: 410 Gone", 1)), "", first, false},
 		{"A-G3: the first entry's answers taken", base, "", answer, true},
@@ -163,8 +176,20 @@ func TestGocacheGateChecksFail(t *testing.T) {
 		{"A-G3: a build asks no entry", base, "", build, true},
 		{"A-G3: a build asks for a version", with(base, "ag3", strings.Replace(ag3, "asked_after_build 0", "asked_after_build 2", 1)), "", build, false},
 
+		{"A-G4: a lookup at sum.golang.org for each module", w4, "", lookups, true},
+		{"A-G4: the lookups under proxy.golang.org/sumdb/", with(w4, "w1-up", strings.ReplaceAll(w1.String(), "GET sum.golang.org/", "GET /sumdb/sum.golang.org/")), "", lookups, false},
+		{"A-G4: a module with no lookup", with(w4, "w1-up", strings.Replace(w1.String(), "GET sum.golang.org/lookup/example.com/w/m07@v1.0.0\n", "", 1)), "", lookups, false},
+		{"A-G4: the second task looked up a module", with(w4, "w2-up", "GET sum.golang.org/lookup/example.com/w/m01@v1.0.0\n"), "", lookups, false},
+
 		{"A-G7: the filter GOPROXY, then off", p7, `arec() { :; }`, agg7, true},
 		{"A-G7: the same filter GOPROXY after the removal", with(p7, "p7off", "GOPROXY=http://127.0.0.1:8083,https://proxy.golang.org,direct\n404\n"), `arec() { :; }`, agg7, false},
+		{"#445: the filter GOPROXY, a 404, nothing asked", p445, `arec() { :; }`, alone, true},
+		{"#445: GOPROXY=off", with(p445, "p445", "GOPROXY=off\n404\n"), `arec() { :; }`, alone, false},
+		{"#445: the cache asked upstream", p445, `arec() { :; }; ul="GET /example.com/w/m60/@v/v1.0.0.mod"`, alone, false},
+		{"#445: the proxy tainted the task", p445, `arec() { echo '1 proxy {"source": "cache:go"}'; }`, alone, false},
+		{"#445: go test over CONNECT, no fill", oc, overc + `; arec() { :; }`, aloneGo, true},
+		{"#445: a fill", oc, overc + `; arec() { echo '1 proxy {"result": "stored"}'; }`, aloneGo, false},
+
 		{"A-G9: a watch that saw nothing", i9, stubs9, isolated, true},
 		{"A-G9: a watch on no dir", with(i9, "watch", "watching 0 dirs\nevents 0\n"), stubs9, isolated, false},
 		{"A-G9: the control read counted", map[string]string{"watch-ctl": "watching 5 dirs\nevent 0x1 0b1c\nevent 0x10 0b1c\nevents 2\n"}, "", ctl, true},
