@@ -29,6 +29,7 @@ import (
 	"agentbox/internal/budgets"
 	"agentbox/internal/fw"
 	"agentbox/internal/gate"
+	"agentbox/internal/git"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 	"agentbox/internal/rootd/accounts"
@@ -711,11 +712,12 @@ type request struct {
 	All    bool    `json:"all,omitempty"`
 	// policy.set (§5.2): the whole custom.cedar
 	Policy *string `json:"policy,omitempty"`
-	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, and the gitleaks rules
-	// that matched its files
-	Repo    string   `json:"repo,omitempty"`
-	Refs    []string `json:"refs,omitempty"`
-	Secrets []string `json:"secrets,omitempty"`
+	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, the gitleaks rules that
+	// matched its files, and the matches shaped like a canary, by SHA-256 (#420)
+	Repo    string       `json:"repo,omitempty"`
+	Refs    []string     `json:"refs,omitempty"`
+	Secrets []string     `json:"secrets,omitempty"`
+	Shaped  []git.Shaped `json:"shaped,omitempty"`
 }
 
 // peer is a connection's SO_PEERCRED uid and SO_PEERGROUPS groups.

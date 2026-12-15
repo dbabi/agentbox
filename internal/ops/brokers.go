@@ -34,7 +34,7 @@ func Status(d Denial) int {
 
 var capStatus = map[string]int{"body_bytes": http.StatusRequestEntityTooLarge, "decoded_bytes": http.StatusRequestEntityTooLarge,
 	"header_bytes": http.StatusRequestHeaderFieldsTooLarge, "header_timeout": http.StatusRequestTimeout,
-	"read_timeout": http.StatusRequestTimeout}
+	"read_timeout": http.StatusRequestTimeout, "ref_updates": http.StatusRequestEntityTooLarge, "ref_update_bytes": http.StatusRequestEntityTooLarge}
 
 // Full reports a broker's 429 CAP_REACHED{connections} (#115), the only CAP_REACHED whose status is 429 and next retry:
 // the task's socket serves its cap of connections already, and a slot frees when one of them closes. taskrun's own

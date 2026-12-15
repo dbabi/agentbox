@@ -6,10 +6,12 @@ import (
 	"log"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"agentbox/internal/git"
+	"agentbox/internal/rootd/accounts"
 )
 
 // The pending ops (§5.2, §5.3): an op the floor asks a human about (floor.go) waits as P. rootd binds the op's
@@ -56,7 +58,8 @@ func auditCall(sock string, rec map[string]any) (map[string]any, error) {
 // pushReport is the hook's push.report on resolve-git.sock (§6.3 Ref and commit taint): a push from a task whose
 // effective taint is set taints every ref it updates, ACKed by auditd before the hook lets git update them. Credential
 // patterns the hook found (gitleaks rules) raise an alert; the push still lands, since the hook refuses only the
-// canary, the one sure sign.
+// canary, the one sure sign. A match shaped like a canary whose SHA-256 is one of the canaries the agent's tasks were
+// given is no credential, as for the workspace scan (#289, #420): only the others alert.
 func (s *server) pushReport(r request) reply {
 	repoAgent, project, _ := strings.Cut(r.Repo, "/")
 	agent, live, _, err := s.taskAgent(r.Task)
@@ -79,10 +82,10 @@ func (s *server) pushReport(r request) reply {
 			}
 		}
 	}
-	if len(r.Secrets) > 0 {
+	if found := slices.Concat(r.Secrets, s.notCanaries(r.Task, agent, r.Shaped)); len(found) > 0 {
 		var rules []string
-		for _, x := range r.Secrets {
-			if len(rules) < 10 && reRule.MatchString(x) {
+		for _, x := range found {
+			if len(rules) < 10 && reRule.MatchString(x) && !slices.Contains(rules, x) {
 				rules = append(rules, x)
 			}
 		}
@@ -96,6 +99,31 @@ func (s *server) pushReport(r request) reply {
 }
 
 var reRule = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
+
+// notCanaries is the rule of each of shaped whose SHA-256 is that of no canary agent's tasks were given: no row of
+// workspace_canaries for task's workspace (#289, #420). A store that can't answer counts none apart, so each alerts.
+func (s *server) notCanaries(task, agent string, shaped []git.Shaped) []string {
+	if len(shaped) == 0 {
+		return nil
+	}
+	var uid int
+	err := s.db.QueryRow(`SELECT uid FROM task_registry WHERE task=?`, task).Scan(&uid)
+	var out []string
+	for _, m := range shaped {
+		known := false
+		if err == nil {
+			err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM workspace_canaries WHERE workspace=? AND sha256=?)`, accounts.WorkspaceSubject(agent, uid),
+				m.SHA256).Scan(&known)
+		}
+		if !known {
+			out = append(out, m.Rule)
+		}
+	}
+	if err != nil {
+		log.Printf("push.report task %s: workspace canaries: %v", task, err)
+	}
+	return out
+}
 
 // canaryHit records a task that tried to send its canary out (#105): the task is tainted (ACKed), an ALERT goes to
 // auditd and ntfy. The hook calls it on resolve-git.sock and keys on resolve-keys.sock (op llm, #291); rootd's own gh.*

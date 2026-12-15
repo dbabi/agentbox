@@ -291,8 +291,10 @@ Root may do this because root can change the box anyway.
 
 - **Before a push lands** (the local repos' hook): the branch is under `agent/<name>/`, the push fits the agent's daily cap, and no pushed file, commit or branch name holds the task's canary (below).
   A refusal prints two lines that git shows as `remote:` lines: a sentence, then the details as JSON.
+- **A push is on disk before git says it landed.** If the box can't write it to disk, git shows `HTTP 500`. The push may still be in the repo, so a push again can find it there.
 - **Push size:** at most 512 MiB in one push, and 4 GiB per agent per day (UTC). A push over the daily cap is refused before git stores any of it.
   A push over 512 MiB gets git's own refusal, the `remote:` line `fatal: pack exceeds maximum allowed size`.
+  A push of more than 4096 branches at once is refused before the box's git reads it, with `CAP_REACHED`. The task's git shows `HTTP 413`, and `agentbox why` in the task names the cap.
   While the box checks a push, git keeps it compressed, as it was sent.
   The daily cap is `git.push_bytes_day` in the box's budgets, which `agentbox budget set` replaces. The next push uses the new value.
 - **At approval:** the task is still running or finished normally, the remote is unchanged, GitHub still reports the same repo id and visibility, and the bound commit is still in a local branch.
@@ -314,6 +316,7 @@ Root may do this because root can change the box anyway.
 - A push from a tainted task taints every branch it updates, and the hook records the commits it brings in as tainted.
 - A fetch, a clone or `git ls-remote` that names a tainted branch, or may deliver its commits, taints the task first.
   A tainted task chose that branch's name. Fetching only clean branches, by name, doesn't taint.
+  A clean task can point a branch at a commit a tainted task pushed, if it knows the commit's id. A fetch of that branch taints the task too.
   A deleted branch doesn't taint a fetch of live branches. A fetch of a commit by its id gets the taint of every branch a tainted task ever pushed, since git serves any commit the repo holds, a deleted branch's too.
 - A push sees every branch's name first, so pushing to a repo with a tainted branch taints the task too.
 - Reading an issue or a pull request taints the task before the box asks GitHub for it, so a read that GitHub refuses taints it too.
@@ -347,6 +350,7 @@ The task's next hit tries again.
 
 The hook also runs the credential rules of the workspace scan on every pushed file.
 A match alerts you, but the push still lands: only the canary is sure proof of an exfiltration attempt.
+A copy of a canary that one of the agent's tasks was given is no credential, as for the workspace scan. So an earlier task's canary in a pushed file alerts no one.
 As with the canary, these alerts come at most once an hour for each task, and the audit log records each match.
 
 ## Limits
@@ -356,7 +360,6 @@ As with the canary, these alerts come at most once an hour for each task, and th
   All agents share one token, and GitHub counts its rate limit for the token's whole account. So many busy agents can still reach it.
   Reads stop while fewer than 500 of the hour's requests are left, to keep those for writes. Past the limit, reads and writes get `REMOTE_REJECTED` with `rate_limited` until it resets.
 - The canary is a detection aid, not a guarantee. A task can encode it in a way the scan doesn't cover, and tunnels through the proxy are not scanned.
-- The push hook's credential rules don't know earlier tasks' canaries. A pushed copy of one alerts you as a credential pattern (issue #420).
 - In `--encryption none` mode, the key that encrypts the stored token is a file on the same disk, so the encryption only hides the token from a casual look. The [Security Model](Security-Model.md) explains it.
 - Every process of the git service can read the token, including git's own code that reads an agent's push. A git bug that a push reaches could use the token to write to your remotes without an approval.
 - After a cleared TPM or a new mainboard, the stored token no longer decrypts, and the git service fails at every start until you store it again (step 2). rootd alerts you when that happens. [Encryption and Recovery](Encryption-and-Recovery.md#when-the-tpm-is-cleared-or-the-mainboard-is-replaced) has the steps.

@@ -124,18 +124,15 @@ func taintedRefs(db *sql.DB, repo string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// anyTaintedCommit reports whether any of oids is a commit a tainted push brought into repo.
+// anyTaintedCommit reports whether any of oids is a commit a tainted push brought into repo, in one query.
 func anyTaintedCommit(db *sql.DB, repo string, oids []string) (bool, error) {
-	for _, o := range oids {
-		var n int
-		if err := db.QueryRow(`SELECT count(*) FROM tainted_commits WHERE repo=? AND oid=?`, repo, o).Scan(&n); err != nil {
-			return false, err
-		}
-		if n > 0 {
-			return true, nil
-		}
+	b, err := json.Marshal(oids)
+	if err != nil {
+		return false, err
 	}
-	return false, nil
+	var t bool
+	err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM tainted_commits WHERE repo=? AND oid IN (SELECT value FROM json_each(?)))`, repo, string(b)).Scan(&t)
+	return t, err
 }
 
 // errOpSeen is an op id the service already started: rootd's capability is one-shot.
