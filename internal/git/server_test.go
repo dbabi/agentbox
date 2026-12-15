@@ -994,7 +994,7 @@ func TestServePushHeadCap(t *testing.T) {
 
 // readHead counts a push's head as receive-pack reads it (#439): up to the first flush or delim, shallow lines apart
 // from update lines, the bytes framing included. Framing git can't read, or a body that ends, ends the head for git to
-// refuse; a read error is passed on.
+// refuse; a read error is passed on. It names the refs of the update lines.
 func TestReadHead(t *testing.T) {
 	up := pkt(strings.Repeat("0", 40) + " " + strings.Repeat("a", 40) + " refs/heads/agent/claude/x\n")
 	shallow := pkt("shallow " + strings.Repeat("b", 40) + "\n")
@@ -1013,13 +1013,70 @@ func TestReadHead(t *testing.T) {
 		{"an empty body", "", ""},
 	} {
 		var hc *headCap
-		err := readHead(strings.NewReader(c.body))
+		_, err := readHead(strings.NewReader(c.body))
 		if errors.As(err, &hc) != (c.what != "") || c.what != "" && hc.what != c.what || c.what == "" && err != nil {
 			t.Errorf("%s: %v", c.label, err)
 		}
 	}
-	if err := readHead(io.MultiReader(strings.NewReader(up), iotest.ErrReader(os.ErrDeadlineExceeded))); !errors.Is(err, os.ErrDeadlineExceeded) {
+	if _, err := readHead(io.MultiReader(strings.NewReader(up), iotest.ErrReader(os.ErrDeadlineExceeded))); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Errorf("a read error: %v", err)
+	}
+	// the refs it names, for the sync before the report (#433): the first line's capabilities are no part of its ref
+	first := pkt(strings.Repeat("0", 40) + " " + strings.Repeat("a", 40) + " refs/heads/agent/claude/f\x00report-status quiet\n")
+	if refs, err := readHead(strings.NewReader(first + shallow + up + "0000")); err != nil ||
+		fmt.Sprint(refs) != "[refs/heads/agent/claude/f refs/heads/agent/claude/x]" {
+		t.Errorf("the refs: %q %v", refs, err)
+	}
+}
+
+// #433: git syncs a pushed ref's lock file, not its rename into place, and receive-pack then reports the push. The
+// service holds that report until the dirs of each ref the push names, the dirs above them and the repo's packs are
+// synced: a push whose ref the report names ok had its dirs synced first, and one whose sync fails gets 500 and no ok
+// line for its ref. The ref is in the repo then, so the task's push again finds it there.
+func TestServePushSynced(t *testing.T) {
+	b := newHTTPBox(t)
+	repo := Repo(b.s.Root, "claude", "app")
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	var synced []string
+	fail := ""
+	syncDir = func(dir string) error {
+		synced = append(synced, dir)
+		if dir == fail {
+			return errors.New("input/output error")
+		}
+		return orig(dir)
+	}
+	w := work(t, "a.txt", "a\n")
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/x/y"); err != nil {
+		t.Fatalf("push: %v\n%s", err, out)
+	}
+	var want []string
+	for _, d := range []string{"objects/pack", "refs/heads/agent/claude/x", "refs/heads/agent/claude", "refs/heads/agent", "refs/heads", "refs", "."} {
+		want = append(want, filepath.Join(repo, d))
+	}
+	if !slices.Equal(synced, want) {
+		t.Fatalf("a push synced\n%v\nwant\n%v", synced, want)
+	}
+	fail = filepath.Join(repo, "refs", "heads", "agent", "claude")
+	commit(t, w, "b.txt", "b\n")
+	r, err := httpClient.Post(b.url+"/app/git-receive-pack", "application/x-git-receive-pack-request",
+		bytes.NewReader(pushBody(t, w, "refs/heads/agent/claude/z", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if r.StatusCode != 500 || bytes.Contains(reply, []byte("ok refs/heads/agent/claude/z")) {
+		t.Fatalf("a push whose sync failed: %d %q", r.StatusCode, reply)
+	}
+	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/z2"); err == nil || !strings.Contains(out, "500") {
+		t.Fatalf("a git push whose sync failed: %v\n%s", err, out)
+	}
+	fail = ""
+	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/z"); err != nil || !strings.Contains(out, "Everything up-to-date") {
+		t.Fatalf("the push again: %v\n%s", err, out)
 	}
 }
 
