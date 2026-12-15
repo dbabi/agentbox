@@ -294,7 +294,7 @@ Root may do this because root can change the box anyway.
 - **A push is on disk before git says it landed.** If the box can't write it to disk, git shows `HTTP 500`. The push may still be in the repo, so a push again can find it there.
 - **Push size:** at most 512 MiB in one push, and 4 GiB per agent per day (UTC). A push over the daily cap is refused before git stores any of it.
   A push over 512 MiB gets git's own refusal, the `remote:` line `fatal: pack exceeds maximum allowed size`.
-  A push of more than 4096 branches at once is refused before git reads it, with `CAP_REACHED`. git shows `HTTP 413`, and `agentbox why` in the task names the cap.
+  A push of more than 4096 branches at once is refused before the box's git reads it, with `CAP_REACHED`. The task's git shows `HTTP 413`, and `agentbox why` in the task names the cap.
   While the box checks a push, git keeps it compressed, as it was sent.
   The daily cap is `git.push_bytes_day` in the box's budgets, which `agentbox budget set` replaces. The next push uses the new value.
 - **At approval:** the task is still running or finished normally, the remote is unchanged, GitHub still reports the same repo id and visibility, and the bound commit is still in a local branch.
@@ -350,7 +350,7 @@ The task's next hit tries again.
 
 The hook also runs the credential rules of the workspace scan on every pushed file.
 A match alerts you, but the push still lands: only the canary is sure proof of an exfiltration attempt.
-A copy of a canary that one of the agent's tasks was given is no credential, as for the workspace scan, so a pushed copy of an earlier task's saved environment alerts no one.
+A copy of a canary that one of the agent's tasks was given is no credential, as for the workspace scan. So an earlier task's canary in a pushed file alerts no one.
 As with the canary, these alerts come at most once an hour for each task, and the audit log records each match.
 
 ## Limits
