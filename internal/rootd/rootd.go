@@ -27,6 +27,7 @@ import (
 
 	"agentbox/internal/audit"
 	"agentbox/internal/fw"
+	"agentbox/internal/git"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
@@ -539,11 +540,12 @@ type request struct {
 	AckSecrets int `json:"ackSecrets,omitempty"`
 	// pending.get, pending.approve, pending.deny: the pending id; remote.list: agent
 	ID string `json:"id,omitempty"`
-	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, and the gitleaks rules
-	// that matched its files
-	Repo    string   `json:"repo,omitempty"`
-	Refs    []string `json:"refs,omitempty"`
-	Secrets []string `json:"secrets,omitempty"`
+	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, the gitleaks rules that
+	// matched its files, and the matches shaped like a canary, by SHA-256 (#420)
+	Repo    string       `json:"repo,omitempty"`
+	Refs    []string     `json:"refs,omitempty"`
+	Secrets []string     `json:"secrets,omitempty"`
+	Shaped  []git.Shaped `json:"shaped,omitempty"`
 }
 
 // peer is a connection's SO_PEERCRED uid and SO_PEERGROUPS groups.

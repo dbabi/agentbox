@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -459,6 +460,105 @@ func TestReadTaintLiveRefs(t *testing.T) {
 	}
 }
 
+// #450: a clean push can point a branch at a commit a tainted push brought in, once the task has the commit's id, with
+// an empty pack, since the repo holds the commit. The branch is clean, so a fetch of its tip got no read taint, and the
+// tainted commit's files reached a clean reader as clean. A clean branch's tip now counts as clean only if it reaches
+// no commit a tainted push brought in. With the tainted branch deleted, a fetch of the clean one gets every tainted
+// branch's READ_INTENT, the deleted one's too, before the first pack byte, and fails while auditd refuses. With the
+// tainted branch live, it gets the live tainted branches'. Once a merge carried the commit into main, main's taint
+// covers it: a fetch of a clean branch whose history holds it through main gets main's READ_INTENT alone. A clean
+// branch that holds no tainted commit gets none.
+func TestReadTaintReachesTainted(t *testing.T) {
+	b := newHTTPBox(t)
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	repo := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.txt", "a\n")
+	clean := gitIn(t, w, "rev-parse", "HEAD")
+	push := func(ref string) {
+		t.Helper()
+		if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/"+ref); err != nil {
+			t.Fatalf("push %s: %v\n%s", ref, err, out)
+		}
+	}
+	push("clean")
+	b.taintedPush = true
+	tainted := commit(t, w, "t.txt", "tainted\n")
+	push("t")
+	b.taintedPush = false
+	c := exec.Command("git", "pack-objects", "--stdout", "-q") // no objects: the repo has the commit
+	c.Dir = w
+	empty, err := c.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := func(ref, oid string) { // a clean push that only points ref at oid
+		t.Helper()
+		r, err := httpClient.Post(b.url+"/app/git-receive-pack", "application/x-git-receive-pack-request", strings.NewReader(
+			pkt(strings.Repeat("0", 40)+" "+oid+" refs/heads/agent/claude/"+ref+"\x00report-status\n")+"0000"+string(empty)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != 200 || !strings.Contains(string(out), "ok refs/heads/agent/claude/"+ref) {
+			t.Fatalf("a clean push of %s at %s: %d %q", ref, oid, r.StatusCode, out)
+		}
+	}
+	sources := func(ref string) ([]string, error) { // a clean task's fetch of ref, and the READ_INTENTs it sent
+		n := len(b.audit.seen("type", "READ_INTENT"))
+		d := t.TempDir()
+		gitIn(t, d, "init", "-q")
+		_, err := gitTry(d, env, "fetch", "-q", b.url+"/app", "refs/heads/agent/claude/"+ref)
+		var l []string
+		for _, r := range b.audit.seen("type", "READ_INTENT")[n:] {
+			l = append(l, strings.TrimPrefix(r["source"].(string), "ref:claude/app:refs/heads/"))
+		}
+		if err == nil {
+			if _, cerr := gitTry(d, nil, "cat-file", "-e", "FETCH_HEAD"); cerr != nil {
+				err = cerr
+			}
+		}
+		return l, err
+	}
+	// the tainted branch live: a clean branch at its commit
+	point("x", tainted)
+	if got, err := sources("x"); err != nil || fmt.Sprint(got) != "[agent/claude/t]" {
+		t.Errorf("a fetch of a clean branch at a live tainted branch's commit: READ_INTENT %v, %v", got, err)
+	}
+	// the tainted branch deleted: auditd refusing fails the fetch, so the READ_INTENT comes before the pack
+	gitIn(t, repo, "update-ref", "-d", "refs/heads/agent/claude/t")
+	point("y", tainted)
+	b.audit.set(func(map[string]any) map[string]any { return map[string]any{"ok": false, "code": "AUDIT_UNAVAILABLE"} }, 0)
+	if got, err := sources("y"); err == nil || fmt.Sprint(got) != "[agent/claude/t]" {
+		t.Errorf("a fetch of a clean branch at a deleted tainted branch's commit, auditd refusing: READ_INTENT %v, %v", got, err)
+	}
+	b.audit.set(ack, 0)
+	if got, err := sources("y"); err != nil || fmt.Sprint(got) != "[agent/claude/t]" {
+		t.Errorf("a fetch of a clean branch at a deleted tainted branch's commit: READ_INTENT %v, %v", got, err)
+	}
+	if got, err := sources("clean"); err != nil || len(got) != 0 {
+		t.Errorf("a fetch of a clean branch below the tainted commit: READ_INTENT %v, %v", got, err)
+	}
+	// a merge of x carries the commit into main and taints main, so a clean branch on main reaches it through main
+	r := execLine(b.s, map[string]any{"call": "exec", "id": ids.New(ids.Pending), "name": "repo.merge", "agent": "claude", "task": b.t.id,
+		"bound": Bound{Project: "app", SrcOID: tainted}})
+	if out, _ := r["outputs"].(map[string]any); r["ok"] != true || out["tainted"] != true {
+		t.Fatalf("merge: %v", r)
+	}
+	gitIn(t, w, "checkout", "-q", "-b", "on-main", tainted)
+	commit(t, w, "m.txt", "on main\n")
+	push("on-main")
+	if got, err := sources("on-main"); err != nil || fmt.Sprint(got) != "[main]" {
+		t.Errorf("a fetch of a clean branch on the tainted main: READ_INTENT %v, %v", got, err)
+	}
+	gitIn(t, w, "checkout", "-q", "-b", "old", clean)
+	commit(t, w, "o.txt", "before the merge\n")
+	push("old")
+	if got, err := sources("old"); err != nil || len(got) != 0 {
+		t.Errorf("a fetch of a clean branch off main's history before the tainted commit: READ_INTENT %v, %v", got, err)
+	}
+}
+
 // infoRefs is a GET of url's upload-pack info/refs with a Git-Protocol header, and a Git_Protocol one if alt is set.
 func infoRefs(url, query, proto, alt string) (resp, error) {
 	req, err := http.NewRequest(http.MethodGet, url+"/info/refs?"+query, nil)
@@ -802,9 +902,10 @@ func postGzip(t *testing.T, url, hdr string, body []byte) (*http.Response, strin
 	return r, out.String()
 }
 
-// A gzip push body is decoded by the service, under the same cap as a plain one, so http-backend never inflates one
-// without end for receive-pack to read (#366): a small push is stored, and one that decodes past MaxPush + spoolSlack
-// gets 413 CAP_REACHED{decoded_bytes}, and none of it reaches git.
+// A gzip push body is decoded by the service, under the same caps as a plain one, so http-backend never inflates one
+// without end for receive-pack to read (#366): a small push is stored, one that decodes past MaxPush + spoolSlack gets
+// 413 CAP_REACHED{decoded_bytes}, one whose decoded head is over the head's caps CAP_REACHED{ref_updates}, and none of
+// either reaches git.
 func TestServeGzipPush(t *testing.T) {
 	b := newHTTPBox(t)
 	b.s.MaxPush = 64 << 10
@@ -817,28 +918,38 @@ func TestServeGzipPush(t *testing.T) {
 	if got := gitIn(t, repo, "rev-parse", "refs/heads/agent/claude/gz"); got != gitIn(t, w, "rev-parse", "HEAD") {
 		t.Fatalf("gzip push stored %s", got)
 	}
-	// ref update lines that compress well: 20,000 deletes of one ref, 2.3 MB decoded from a few KB
+	// bodies that compress well, 2.3 MB decoded from a few KB: one of 20,000 deletes of one ref, its head, gets
+	// CAP_REACHED{ref_updates} as a plain one would (#439), and one of zeros after its head CAP_REACHED{decoded_bytes}
 	pushes := len(b.rd.seen("op", "push.report"))
 	del := strings.Repeat(pkt(strings.Repeat("1", 40)+" "+strings.Repeat("0", 40)+" refs/heads/agent/claude/del\n"), 20000)
 	commit(t, w, "b.txt", "b\n")
 	bomb := pushBody(t, w, "refs/heads/agent/claude/bomb", del)
-	r, out = postGzip(t, b.url+"/app", "Content-Encoding", bomb)
-	if c, d, ok := ops.ParseDenialHeader(r.Header.Get(ops.DenialHeaderName)); r.StatusCode != 413 || !ok || c != ops.CapReached ||
-		d.What != "decoded_bytes" || d.Limit == nil || *d.Limit != b.s.MaxPush+spoolSlack {
-		t.Fatalf("a gzip push that decodes past the cap: %d %q %.200q", r.StatusCode, r.Header.Get(ops.DenialHeaderName), out)
-	}
-	if !strings.HasPrefix(out, "agentbox CAP_REACHED: ") {
-		t.Fatalf("refusal body %q", out)
-	}
-	denyRecord(t, b, "decoded_bytes")
-	if _, err := gitTry(repo, nil, "rev-parse", "-q", "--verify", "refs/heads/agent/claude/bomb"); err == nil {
-		t.Fatal("the push past the cap was stored")
-	}
-	if n := len(b.rd.seen("op", "push.report")); n != pushes {
-		t.Fatalf("git ran the push past the cap: %d more push.report", n-pushes)
-	}
-	if l, _ := os.ReadDir(filepath.Join(b.s.Root, ".spool")); len(l) != 0 {
-		t.Fatalf("spool files left: %v", l)
+	for _, c := range []struct {
+		what  string
+		body  []byte
+		limit int64
+	}{
+		{"ref_updates", bomb, maxRefUpdates},
+		{"decoded_bytes", append(pushBody(t, w, "refs/heads/agent/claude/bomb", ""), make([]byte, len(del))...), b.s.MaxPush + spoolSlack},
+	} {
+		r, out = postGzip(t, b.url+"/app", "Content-Encoding", c.body)
+		if code, d, ok := ops.ParseDenialHeader(r.Header.Get(ops.DenialHeaderName)); r.StatusCode != 413 || !ok || code != ops.CapReached ||
+			d.What != c.what || d.Limit == nil || *d.Limit != c.limit {
+			t.Fatalf("a gzip push that decodes past the cap: %d %q %.200q", r.StatusCode, r.Header.Get(ops.DenialHeaderName), out)
+		}
+		if !strings.HasPrefix(out, "agentbox CAP_REACHED: ") {
+			t.Fatalf("refusal body %q", out)
+		}
+		denyRecord(t, b, c.what)
+		if _, err := gitTry(repo, nil, "rev-parse", "-q", "--verify", "refs/heads/agent/claude/bomb"); err == nil {
+			t.Fatal("the push past the cap was stored")
+		}
+		if n := len(b.rd.seen("op", "push.report")); n != pushes {
+			t.Fatalf("git ran the push past the cap: %d more push.report", n-pushes)
+		}
+		if l, _ := os.ReadDir(filepath.Join(b.s.Root, ".spool")); len(l) != 0 {
+			t.Fatalf("spool files left: %v", l)
+		}
 	}
 	// net/http/cgi maps a Content_Encoding header to HTTP_CONTENT_ENCODING too: http-backend still never inflates a push
 	r, out = postGzip(t, b.url+"/app", "Content_Encoding", bomb)
@@ -847,6 +958,166 @@ func TestServeGzipPush(t *testing.T) {
 	}
 	if _, err := gitTry(repo, nil, "rev-parse", "-q", "--verify", "refs/heads/agent/claude/bomb"); err == nil {
 		t.Fatal("the push with a Content_Encoding header was stored")
+	}
+}
+
+// #439: receive-pack reads a push's ref update lines, all of them up to the first flush, into memory before the hook
+// can count them. The service reads them as it spools the push, and refuses one with more update lines than the hook
+// takes (4096), or more bytes of them than 4096 of the longest refs take, with 413 CAP_REACHED{ref_updates} or
+// {ref_update_bytes}: receive-pack never runs, and nothing is stored. Through git, a push of 4097 refs fails, and one of
+// 4096 refs with 200-byte names lands, and the hook hears every ref.
+func TestServePushHeadCap(t *testing.T) {
+	b := newHTTPBox(t)
+	ran := filepath.Join(t.TempDir(), "ran")
+	backend := filepath.Join(t.TempDir(), "backend") // http-backend, with a line in ran for each run
+	if err := os.WriteFile(backend, []byte("#!/bin/sh\necho >> '"+ran+"'\nexec '"+b.s.Backend+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b.s.Backend = backend
+	repo := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.txt", "a\n")
+	oid := gitIn(t, w, "rev-parse", "HEAD")
+	lines := func(n, name int) string { // n update lines after pushBody's first, each creating a ref with a name of name bytes
+		var s strings.Builder
+		for i := range n {
+			s.WriteString(pkt(strings.Repeat("0", 40) + " " + oid + " refs/heads/agent/claude/" + fmt.Sprintf("%0*d", name, i) + "\n"))
+		}
+		return s.String()
+	}
+	for _, c := range []struct {
+		label, extra, what string
+		limit              int64
+	}{
+		{"4097 update lines", lines(4096, 200), "ref_updates", maxRefUpdates},
+		{"2 MiB of update lines", lines(33, 64000), "ref_update_bytes", maxHeadBytes},
+	} {
+		r, err := httpClient.Post(b.url+"/app/git-receive-pack", "application/x-git-receive-pack-request",
+			bytes.NewReader(pushBody(t, w, "refs/heads/agent/claude/first", c.extra)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if code, d, ok := ops.ParseDenialHeader(r.Header.Get(ops.DenialHeaderName)); r.StatusCode != 413 || !ok || code != ops.CapReached ||
+			d.What != c.what || d.Limit == nil || *d.Limit != c.limit {
+			t.Errorf("%s: %d %q", c.label, r.StatusCode, r.Header.Get(ops.DenialHeaderName))
+		}
+		denyRecord(t, b, c.what)
+		noObjects(t, repo, "refs/heads/agent/claude/first", c.label)
+	}
+	if _, err := os.Stat(ran); err == nil || len(b.rd.seen("op", "push.report")) != 0 {
+		t.Fatal("receive-pack ran a push over the caps")
+	}
+	// the same through git: 4097 refs, then 4096 of them, each a line of the work tree's packed-refs
+	var refs strings.Builder
+	for i := range 4097 {
+		fmt.Fprintf(&refs, "%s refs/heads/b/%0200d\n", oid, i)
+	}
+	if err := os.WriteFile(filepath.Join(w, ".git", "packed-refs"), []byte(refs.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	if out, err := gitTry(w, env, "push", b.url+"/app", "refs/heads/b/*:refs/heads/agent/claude/*"); err == nil || !strings.Contains(out, "413") {
+		t.Fatalf("a push of 4097 refs: %v\n%.2000s", err, out)
+	}
+	noObjects(t, repo, "refs/heads/agent/claude/"+fmt.Sprintf("%0200d", 0), "a push of 4097 refs")
+	gitIn(t, w, "update-ref", "-d", "refs/heads/b/"+fmt.Sprintf("%0200d", 4096))
+	if out, err := gitTry(w, env, "push", b.url+"/app", "refs/heads/b/*:refs/heads/agent/claude/*"); err != nil {
+		t.Fatalf("a push of 4096 refs: %v\n%.2000s", err, out)
+	}
+	n := 0
+	for _, r := range b.rd.seen("op", "push.report") {
+		n += len(r["refs"].([]any))
+	}
+	if tips, _ := Tips(repo); n != 4096 || len(tips) != 4096 {
+		t.Fatalf("a push of 4096 refs: the hook reported %d refs, and the repo has %d", n, len(tips))
+	}
+}
+
+// readHead counts a push's head as receive-pack reads it (#439): up to the first flush or delim, shallow lines apart
+// from update lines, the bytes framing included. Framing git can't read, or a body that ends, ends the head for git to
+// refuse; a read error is passed on. It names the refs of the update lines.
+func TestReadHead(t *testing.T) {
+	up := pkt(strings.Repeat("0", 40) + " " + strings.Repeat("a", 40) + " refs/heads/agent/claude/x\n")
+	shallow := pkt("shallow " + strings.Repeat("b", 40) + "\n")
+	long := pkt(strings.Repeat("0", 40) + " " + strings.Repeat("a", 40) + " refs/heads/agent/claude/" + strings.Repeat("y", 65000) + "\n")
+	for _, c := range []struct {
+		label, body, what string
+	}{
+		{"4096 update lines and shallow ones", strings.Repeat(shallow, 100) + strings.Repeat(up, maxRefUpdates) + "0000PACK", ""},
+		{"4097 update lines", strings.Repeat(up, maxRefUpdates+1) + "0000", "ref_updates"},
+		{"4097 after a delim", strings.Repeat(up, 2) + "0001" + strings.Repeat(up, maxRefUpdates), ""},
+		{"long lines", strings.Repeat(long, 26) + "0000", "ref_update_bytes"},
+		{"long lines that fit", strings.Repeat(long, 25) + "0000", ""},
+		{"no flush", strings.Repeat(up, 3), ""},
+		{"a cut line", up + up[:20], ""},
+		{"a length git refuses", up + "zzzz" + strings.Repeat(up, maxRefUpdates+1), ""},
+		{"an empty body", "", ""},
+	} {
+		var hc *headCap
+		_, err := readHead(strings.NewReader(c.body))
+		if errors.As(err, &hc) != (c.what != "") || c.what != "" && hc.what != c.what || c.what == "" && err != nil {
+			t.Errorf("%s: %v", c.label, err)
+		}
+	}
+	if _, err := readHead(io.MultiReader(strings.NewReader(up), iotest.ErrReader(os.ErrDeadlineExceeded))); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("a read error: %v", err)
+	}
+	// the refs it names, for the sync before the report (#433): the first line's capabilities are no part of its ref
+	first := pkt(strings.Repeat("0", 40) + " " + strings.Repeat("a", 40) + " refs/heads/agent/claude/f\x00report-status quiet\n")
+	if refs, err := readHead(strings.NewReader(first + shallow + up + "0000")); err != nil ||
+		fmt.Sprint(refs) != "[refs/heads/agent/claude/f refs/heads/agent/claude/x]" {
+		t.Errorf("the refs: %q %v", refs, err)
+	}
+}
+
+// #433: git syncs a pushed ref's lock file, not its rename into place, and receive-pack then reports the push. The
+// service holds that report until the dirs of each ref the push names, the dirs above them and the repo's packs are
+// synced: a push whose ref the report names ok had its dirs synced first, and one whose sync fails gets 500 and no ok
+// line for its ref. The ref is in the repo then, so the task's push again finds it there.
+func TestServePushSynced(t *testing.T) {
+	b := newHTTPBox(t)
+	repo := Repo(b.s.Root, "claude", "app")
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	var synced []string
+	fail := ""
+	syncDir = func(dir string) error {
+		synced = append(synced, dir)
+		if dir == fail {
+			return errors.New("input/output error")
+		}
+		return orig(dir)
+	}
+	w := work(t, "a.txt", "a\n")
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/x/y"); err != nil {
+		t.Fatalf("push: %v\n%s", err, out)
+	}
+	var want []string
+	for _, d := range []string{"objects/pack", "refs/heads/agent/claude/x", "refs/heads/agent/claude", "refs/heads/agent", "refs/heads", "refs", "."} {
+		want = append(want, filepath.Join(repo, d))
+	}
+	if !slices.Equal(synced, want) {
+		t.Fatalf("a push synced\n%v\nwant\n%v", synced, want)
+	}
+	fail = filepath.Join(repo, "refs", "heads", "agent", "claude")
+	commit(t, w, "b.txt", "b\n")
+	r, err := httpClient.Post(b.url+"/app/git-receive-pack", "application/x-git-receive-pack-request",
+		bytes.NewReader(pushBody(t, w, "refs/heads/agent/claude/z", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if r.StatusCode != 500 || bytes.Contains(reply, []byte("ok refs/heads/agent/claude/z")) {
+		t.Fatalf("a push whose sync failed: %d %q", r.StatusCode, reply)
+	}
+	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/z2"); err == nil || !strings.Contains(out, "500") {
+		t.Fatalf("a git push whose sync failed: %v\n%s", err, out)
+	}
+	fail = ""
+	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/z"); err != nil || !strings.Contains(out, "Everything up-to-date") {
+		t.Fatalf("the push again: %v\n%s", err, out)
 	}
 }
 

@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"database/sql"
@@ -11,10 +12,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/cgi"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -599,8 +602,16 @@ func (s *Server) handler(t *task) http.Handler {
 				io.Closer
 			}{broker.Paced(w, r), r.Body}
 		}
+		var refs []string // the refs a push's update lines name
 		if spooled {
-			done, over, err := s.spool(r, limit, gz)
+			done, rs, over, err := s.spool(r, limit, gz, push)
+			refs = rs
+			var hc *headCap
+			if errors.As(err, &hc) {
+				d := ops.Deny(ops.CapReached, hc.what, ops.Slots{Op: "repo.push", By: "git", Limit: &hc.limit})
+				writeStatus(w, s.denyOnce(d, t, hc.detail), ops.Status(d))
+				return
+			}
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				s.readTimedOut(w, t)
 				return
@@ -611,8 +622,8 @@ func (s *Server) handler(t *task) http.Handler {
 			}
 			defer done()
 			// a plain push over the limit goes on cut to its first limit+1 bytes. More than MaxPush of them are pack,
-			// unless its ref updates take more than spoolSlack, so receive.maxInputSize refuses it with git's own
-			// message (#304). Any other body over the limit is refused here
+			// as readHead passed its head, which is at most spoolSlack, so receive.maxInputSize refuses it with git's
+			// own message (#304). Any other body over the limit is refused here
 			if over && (gz || !push) {
 				what := "body_bytes"
 				if gz {
@@ -675,26 +686,99 @@ func (s *Server) handler(t *task) http.Handler {
 		if m[2] == "info/refs" {
 			r2.URL.RawQuery = "service=" + svc
 		}
-		(&cgi.Handler{Path: s.Backend, Root: "/", Dir: s.Root, Env: env, Logger: log.New(io.Discard, "", 0)}).ServeHTTP(w, r2)
+		backend := &cgi.Handler{Path: s.Backend, Root: "/", Dir: s.Root, Env: env, Logger: log.New(io.Discard, "", 0)}
+		if !push {
+			backend.ServeHTTP(w, r2)
+			return
+		}
+		// git syncs each pushed ref's lock file, not its rename into place: the report waits for the push's dirs (#433)
+		var h held
+		backend.ServeHTTP(&h, r2)
+		if err := s.syncPush(Repo(s.Root, t.agent, project), t.agent, refs); err != nil {
+			log.Printf("task %s: push to %s: %v", t.id, project, err)
+			http.Error(w, "agentbox-git: the push did not reach the disk", http.StatusInternalServerError)
+			return
+		}
+		maps.Copy(w.Header(), h.header)
+		w.Header().Set("Content-Length", strconv.Itoa(h.body.Len()))
+		w.WriteHeader(cmp.Or(h.code, http.StatusOK))
+		w.Write(h.body.Bytes())
 	})
 }
 
-// spoolSlack is what a push request holds beyond its pack: the ref update lines and pkt-line framing.
-const spoolSlack = 1 << 20
+// held is receive-pack's reply, as net/http/cgi writes it, kept until the push is on disk (#433).
+type held struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (h *held) Header() http.Header {
+	if h.header == nil {
+		h.header = http.Header{}
+	}
+	return h.header
+}
+
+func (h *held) WriteHeader(code int) {
+	if h.code == 0 {
+		h.code = code
+	}
+}
+
+func (h *held) Write(b []byte) (int, error) {
+	h.WriteHeader(http.StatusOK)
+	return h.body.Write(b)
+}
+
+// syncPush syncs what a push changed in repo before receive-pack's report goes out (#433): git syncs each pack and ref
+// file it writes, not the renames that put them in place. So the packs' dir, then the dir of each ref in agent's
+// namespace that the push names and each dir above it, and the repo, for packed-refs. A dir git removed, the empty
+// parent of a deleted ref, is no error: its parent's sync covers it.
+func (s *Server) syncPush(repo, agent string, refs []string) error {
+	dirs := map[string]bool{}
+	for _, ref := range refs {
+		if !InNamespace(agent, ref) {
+			continue // the hook refused it: git updated no ref
+		}
+		for d := filepath.Dir(filepath.Join(repo, ref)); d != repo; d = filepath.Dir(d) {
+			dirs[d] = true
+		}
+	}
+	order := slices.SortedFunc(maps.Keys(dirs), func(a, b string) int { // a dir before the dirs above it
+		return cmp.Or(strings.Count(b, string(filepath.Separator))-strings.Count(a, string(filepath.Separator)), strings.Compare(a, b))
+	})
+	for _, d := range append(append([]string{filepath.Join(repo, "objects", "pack")}, order...), repo) {
+		if err := syncDir(d); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("sync %s: %w", d, err)
+		}
+	}
+	return nil
+}
+
+// maxHeadBytes caps a push's head, what receive-pack reads into memory before the pack and the hook (#439): room for
+// maxRefUpdates of the longest update lines the hook takes, each a pkt-line of 385 bytes (two sha256 ids and a ref of
+// 250 bytes, refs/heads/agent/ with a 32-byte agent name, a slash and a 200-byte branch name), and one pkt-line more
+// for the first line's capabilities and any shallow lines.
+const maxHeadBytes = maxRefUpdates*(4+64+1+64+1+250+1) + 65520
+
+// spoolSlack is what a push request holds beyond its pack: its head, which readHead caps at maxHeadBytes.
+const spoolSlack = maxHeadBytes
 
 // spool makes a request body plain: net/http/cgi refuses a chunked body, and git sends one for every POST over
 // http.postBuffer. The body goes to a file in git/.spool, so it counts against git/'s quota, gzip-decoded first if gz,
 // and r gets it with its length. The file holds at most limit+1 bytes. over is true when the body had more: then the
 // rest is read and dropped at the body's pace, so the client has sent all of it before any reply, and its write can't
-// fail before it reads the reply. done removes the file.
-func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over bool, err error) {
+// fail before it reads the reply. A push's head is read as it spools (readHead): one over its caps is a *headCap, with
+// the rest of the body read and dropped too, and refs are the refs its update lines name. done removes the file.
+func (s *Server) spool(r *http.Request, limit int64, gz, push bool) (done func(), refs []string, over bool, err error) {
 	dir := filepath.Join(s.Root, ".spool")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	f, err := os.CreateTemp(dir, "body-")
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	done = func() { f.Close(); os.Remove(f.Name()) }
 	var src io.Reader = r.Body
@@ -702,12 +786,28 @@ func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over
 		zr, err := gzip.NewReader(r.Body)
 		if err != nil {
 			done()
-			return nil, false, err
+			return nil, nil, false, err
 		}
 		zr.Multistream(false) // one member, as http-backend inflates it
 		src = zr
 	}
-	n, err := io.Copy(f, io.LimitReader(src, limit+1))
+	src = io.LimitReader(src, limit+1)
+	if push {
+		// the head reaches the file through the tee as readHead reads it, read-ahead included; the rest follows it
+		var hc *headCap
+		if refs, err = readHead(io.TeeReader(src, f)); errors.As(err, &hc) {
+			if _, derr := io.Copy(io.Discard, r.Body); derr != nil {
+				err = derr
+			}
+		}
+	}
+	if err == nil {
+		_, err = io.Copy(f, src)
+	}
+	var n int64
+	if err == nil {
+		n, err = f.Seek(0, io.SeekCurrent)
+	}
 	if err == nil && n > limit {
 		over = true
 		_, err = io.Copy(io.Discard, r.Body)
@@ -717,11 +817,73 @@ func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over
 	}
 	if err != nil {
 		done()
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	r.Body, r.ContentLength, r.TransferEncoding = f, n, nil
 	r.Header.Del("Transfer-Encoding")
-	return done, over, nil
+	return done, refs, over, nil
+}
+
+// headCap is a push refused for its head (#439): what is the cap, ref_updates or ref_update_bytes, and limit its value.
+type headCap struct {
+	what   string
+	limit  int64
+	detail string
+}
+
+func (c *headCap) Error() string { return c.detail }
+
+// readHead reads a push body's head from r: its pkt-lines up to the first flush, delim or response-end packet, all of
+// which receive-pack reads into memory before the pack, and before the hook can count them (#439). It returns the ref
+// each update line names, and a *headCap once more than maxRefUpdates update lines, or more than maxHeadBytes bytes,
+// came. A shallow line is no update line, and a push certificate's lines are, as no git client sends one here: the
+// service never advertises push-cert. A line git can't frame, or a body that ends, ends the head with no error: git
+// refuses that push, having read no more of it.
+func readHead(r io.Reader) ([]string, error) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	buf := make([]byte, 0xffff)
+	var refs []string
+	var n int64
+	lines := 0
+	for {
+		if _, err := io.ReadFull(br, buf[:4]); err != nil {
+			return refs, ended(err)
+		}
+		l, err := strconv.ParseUint(string(buf[:4]), 16, 16)
+		if err != nil || l == 3 {
+			return refs, nil
+		}
+		n += 4
+		if l < 4 { // flush, delim or response-end: the pack, or the end, comes next
+			return refs, nil
+		}
+		line := buf[:l-4]
+		if _, err := io.ReadFull(br, line); err != nil {
+			return refs, ended(err)
+		}
+		n += int64(len(line))
+		if !(len(line) > 8 && string(line[:8]) == "shallow ") {
+			lines++
+			cmd, _, _ := strings.Cut(strings.TrimSuffix(string(line), "\n"), "\x00") // the first line's capabilities follow a NUL
+			if f := strings.SplitN(cmd, " ", 3); len(f) == 3 && ValidOID(f[0]) && ValidOID(f[1]) {
+				refs = append(refs, f[2])
+			}
+		}
+		switch {
+		case lines > maxRefUpdates:
+			return nil, &headCap{"ref_updates", maxRefUpdates, fmt.Sprintf("a push of more than %d ref updates", maxRefUpdates)}
+		case n > maxHeadBytes:
+			return nil, &headCap{"ref_update_bytes", maxHeadBytes, fmt.Sprintf("%d ref update lines in more than %d bytes", lines, maxHeadBytes)}
+		}
+	}
+}
+
+// ended is nil for a body that ended, and any other read error as it is.
+func ended(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil
+	}
+	return err
 }
 
 // readTaint applies read taint before the first byte of an upload-pack reply (§6.3, §9). A protocol v2 ls-refs lists
@@ -729,7 +891,8 @@ func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over
 // so auditd gets a READ_INTENT for each such ref and ACKs it first: a fetch whose wants are all tips of clean refs
 // needs none, and one whose wants are all tips of live refs needs one for each live tainted ref (F3.14). Protocol v2
 // serves any object the repo holds, a deleted ref's too, so any other fetch needs one for each ref a tainted push ever
-// moved. It returns the body to pass on.
+// moved. A clean push can point a ref at any commit the repo holds, a tainted push's too (#450), so a clean ref's tip
+// counts as clean only if it reaches none of those commits (cleanReach). It returns the body to pass on.
 func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadCloser, error) {
 	tainted, err := taintedRefs(s.store, RepoName(t.agent, project))
 	if err != nil {
@@ -765,21 +928,34 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 			}
 		}
 		allClean, allLive := true, true
+		var cleanWants []string
+		seen := map[string]bool{} // a body may want one tip many times
 		for _, w := range q.wants {
 			allClean, allLive = allClean && clean[w], allLive && live[w]
-		}
-		if allClean {
-			return body, nil
+			if clean[w] && !seen[w] {
+				seen[w] = true
+				cleanWants = append(cleanWants, w)
+			}
 		}
 		if allLive {
-			for _, ref := range tainted {
-				if _, ok := tips[ref]; ok {
-					if err := s.readIntent(t, project, ref); err != nil {
-						return nil, err
+			reach, err := s.cleanReach(t.agent, project, cleanWants, tips, tainted)
+			switch {
+			case err != nil:
+				return nil, err
+			case allClean && reach == reachNone:
+				return body, nil
+			case allClean && reach == reachMain:
+				return body, s.readIntent(t, project, "refs/heads/main")
+			case reach != reachUncovered:
+				for _, ref := range tainted {
+					if _, ok := tips[ref]; ok {
+						if err := s.readIntent(t, project, ref); err != nil {
+							return nil, err
+						}
 					}
 				}
+				return body, nil
 			}
-			return body, nil
 		}
 	}
 	for _, ref := range tainted {
@@ -788,6 +964,103 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 		}
 	}
 	return body, nil
+}
+
+// What a fetch's clean wants reach of the commits tainted pushes brought in (cleanReach).
+const (
+	reachNone      = iota // none
+	reachMain             // only ones main reaches, which main's taint covers
+	reachLive             // ones that live tainted refs reach
+	reachUncovered        // one no live tainted ref reaches: its ref was deleted, or never held it
+)
+
+// cleanReach is what wants, tips of clean refs, reach of the commits tainted pushes brought into agent's repo project
+// (#450). A clean push can point a ref at any commit the repo holds, so a clean ref's tip may reach one. main reaches
+// such a commit only through a merge that tainted it (§6.3 Merge taint): its taint covers what it reaches, so a clean
+// branch on a main whose taint a human cleared reads clean, and one on a tainted main gets main's read taint.
+func (s *Server) cleanReach(agent, project string, wants []string, tips map[string]string, tainted []string) (int, error) {
+	if len(wants) == 0 {
+		return reachNone, nil
+	}
+	repo, name := Repo(s.Root, agent, project), RepoName(agent, project)
+	var not, covered []string // main's tip; and the tips of every live tainted ref
+	if main, ok := tips["refs/heads/main"]; ok {
+		not = []string{main}
+	}
+	for _, ref := range tainted {
+		if oid, ok := tips[ref]; ok {
+			covered = append(covered, oid)
+		}
+	}
+	if hit, err := s.reachesTaintedCommit(repo, name, wants, not); err != nil || !hit {
+		if err != nil || !slices.Contains(tainted, "refs/heads/main") {
+			return reachNone, err // a main no tainted merge moved holds none of those commits
+		}
+		if hit, err := s.reachesTaintedCommit(repo, name, wants, nil); err != nil || !hit {
+			return reachNone, err
+		}
+		return reachMain, nil
+	}
+	if hit, err := s.reachesTaintedCommit(repo, name, wants, append(not, covered...)); err != nil || hit {
+		return reachUncovered, err
+	}
+	return reachLive, nil
+}
+
+// reachesTaintedCommit reports whether a commit reachable from from, and from none of not, is one a tainted push
+// brought into the repo name: git rev-list's walk, checked a batch at a time as it goes, and stopped at the first.
+func (s *Server) reachesTaintedCommit(repo, name string, from, not []string) (bool, error) {
+	var in strings.Builder
+	for _, o := range from {
+		in.WriteString(o + "\n")
+	}
+	for _, o := range not {
+		in.WriteString("^" + o + "\n")
+	}
+	var stderr strings.Builder
+	c := exec.Command("git", "-C", repo, "rev-list", "--stdin")
+	c.Env, c.Stdin, c.Stderr = Env(configEnv(fsyncConfig)...), strings.NewReader(in.String()), &stderr
+	out, err := c.StdoutPipe()
+	if err != nil {
+		return false, err
+	}
+	if err := c.Start(); err != nil {
+		return false, err
+	}
+	sc := bufio.NewScanner(out)
+	var batch []string
+	hit := false
+	for err == nil && !hit {
+		more := sc.Scan()
+		if more {
+			if batch = append(batch, sc.Text()); len(batch) < 512 {
+				continue
+			}
+		}
+		if len(batch) > 0 {
+			hit, err = anyTaintedCommit(s.store, name, batch)
+			batch = batch[:0]
+		}
+		if !more {
+			break
+		}
+	}
+	if hit || err != nil {
+		c.Process.Kill() // the rest of the walk is not needed
+	}
+	io.Copy(io.Discard, out)
+	werr := c.Wait()
+	switch {
+	case err != nil:
+		return false, err
+	case hit:
+		return true, nil
+	case sc.Err() != nil:
+		return false, sc.Err()
+	case werr != nil:
+		return false, fmt.Errorf("rev-list: %v: %s", werr, strings.TrimSpace(stderr.String()))
+	}
+	return false, nil
 }
 
 // readRefs applies read taint before a ref listing (§6.3): its ref names and tips are the output of whoever pushed
