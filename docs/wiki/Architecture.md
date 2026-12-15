@@ -820,7 +820,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   On a streamed Chat Completions request, it asks OpenAI for usage.
   It drops that usage chunk if the task did not ask for it.
   A stream that ends before its final usage count, because the task or the vendor hung up, is billed the full reservation.
-  A request that never left the box costs nothing, for example when rootd refused the name or no address answered.
+  A request that never left the box costs nothing, for example when rootd refused the name, no address answered, or the vendor's certificate failed the check.
 - It checks every reply for the key: as sent, base64-encoded or URL-encoded, even when the key is split across chunks.
   A reply with the key never reaches the task. Keys answers `502` instead, or cuts the stream, and raises an alert.
 - It checks every request for the task's canary: in the body, as sent and as decoded, and in the headers it forwards.

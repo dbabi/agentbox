@@ -1,10 +1,14 @@
 package keys
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -430,17 +434,38 @@ type failTransport struct{ err error }
 func (f failTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
 
 // A request that never left the box costs nothing (#364): rootd refused or could not resolve the name, or no address
-// answered. A request that may have reached the vendor keeps its reservation.
+// answered. Nor does one whose TLS handshake failed (#407): the connection was up, but the transport writes a request
+// only after the handshake, and it sends no early data. A request that may have reached the vendor keeps its
+// reservation.
 func TestUnsentRequestFree(t *testing.T) {
+	vendor := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a request reached the vendor past a failed handshake")
+	}))
+	vendor.Config.ErrorLog = log.New(io.Discard, "", 0) // its side of each failed handshake
+	vendor.StartTLS()
+	defer vendor.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(vendor.Certificate()) // it names example.com and 127.0.0.1
+	// box is the transport keys dials with on the box (dial.Dialer.Transport), with c for its certificate check
+	box := func(c *tls.Config) http.RoundTripper {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.TLSClientConfig = c
+		return tr
+	}
 	for _, c := range []struct {
-		name string
-		tr   http.RoundTripper
+		name, upstream string
+		tr             http.RoundTripper
 	}{
-		{"rootd unreachable", dial.Dialer{Sock: filepath.Join(t.TempDir(), "none.sock")}.Transport()},
-		{"no address answered", failTransport{&dial.Error{What: dial.Refused, Err: syscall.ECONNREFUSED}}},
+		{"rootd unreachable", "", dial.Dialer{Sock: filepath.Join(t.TempDir(), "none.sock")}.Transport()},
+		{"no address answered", "", failTransport{&dial.Error{What: dial.Refused, Err: syscall.ECONNREFUSED}}},
+		{"a certificate for another host", vendor.URL, box(&tls.Config{RootCAs: roots, ServerName: "api.anthropic.com"})},
+		{"a certificate that no trusted root signed", vendor.URL, box(nil)},
 	} {
 		f := newFixture(t, sseReply(stream...))
 		f.s.Transport = c.tr
+		if c.upstream != "" {
+			f.s.Upstream["anthropic"] = c.upstream
+		}
 		resp, b := f.do(t, "POST", "/anthropic/v1/messages", ccBody)
 		if code, _, _ := denial(t, resp, b); resp.StatusCode != 502 || code != "KEYS_UPSTREAM{unreachable}" {
 			t.Errorf("%s: %d %s", c.name, resp.StatusCode, b)
@@ -457,5 +482,25 @@ func TestUnsentRequestFree(t *testing.T) {
 	}
 	if reserved, spent := booked(t, f.s.Ledger); spent != reserved || reserved == 0 {
 		t.Errorf("a vendor that hung up: billed %d of %d", spent, reserved)
+	}
+	// so does one over HTTP/2, as the vendors speak it, that read the request and reset its stream
+	h2 := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("the request came over %s", r.Proto)
+		}
+		io.Copy(io.Discard, r.Body)
+		panic(http.ErrAbortHandler)
+	}))
+	h2.EnableHTTP2 = true
+	h2.StartTLS()
+	defer h2.Close()
+	f = newFixture(t, nil)
+	f.s.Transport, f.s.Upstream["anthropic"] = h2.Client().Transport, h2.URL
+	resp, b = f.do(t, "POST", "/anthropic/v1/messages", ccBody)
+	if code, _, _ := denial(t, resp, b); resp.StatusCode != 502 || code != "KEYS_UPSTREAM{unreachable}" {
+		t.Errorf("an HTTP/2 vendor that reset the stream: %d %s", resp.StatusCode, b)
+	}
+	if reserved, spent := booked(t, f.s.Ledger); spent != reserved || reserved == 0 {
+		t.Errorf("an HTTP/2 vendor that reset the stream: billed %d of %d", spent, reserved)
 	}
 }

@@ -314,7 +314,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 	}
 	out := c.body
 	c.body = nil // the request takes the bytes, and lets go of them once sent; relay needs only the price (#364)
-	resp, err := s.send(r, ep, out, c.stream, key, sent)
+	resp, wrote, err := s.send(r, ep, out, c.stream, key, sent)
 	if err != nil {
 		what := "unreachable"
 		var ne net.Error
@@ -322,10 +322,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 			what = "timeout"
 		}
 		log.Printf("task %s: %s %s: %v", t.ID, ep.vendor, ep.path, err)
-		var refused *resolve.Refused
-		var unreached *dial.Error
-		if errors.As(err, &refused) || errors.As(err, &unreached) {
-			settle(0) // the dial failed before any connection: no byte of the request reached the vendor (#364)
+		if !wrote {
+			settle(0) // the dial or the TLS handshake failed: the vendor got no request it could bill (#364, #407)
 		}
 		if errors.Is(err, errDropped) {
 			settle(0) // the vendor turned the request away unprocessed, and its body is gone: it ran nothing (#527)
@@ -454,8 +452,9 @@ var (
 // holds b no more: once the transport has read all of it, a stream's once the reply head is in or the request failed,
 // and at once for a request with no body. Its error names the step that failed, for keys' log line (#668): resolve
 // (rootd's answer on resolve-keys.sock), connect (the pinned dial), tls (the handshake) or request (the request and
-// the reply head, on a connection that was up).
-func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key string, sent func()) (*http.Response, error) {
+// the reply head, on a connection that was up). wrote is whether the transport began to write the request's head:
+// until then the vendor got no request it could run or bill (#407).
+func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key string, sent func()) (_ *http.Response, wrote bool, _ error) {
 	u := s.Upstream[ep.vendor] + ep.path
 	if r.URL.RawQuery != "" {
 		u += "?" + r.URL.RawQuery // only beta=true reaches here
@@ -470,11 +469,15 @@ func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key s
 	}
 	var step atomic.Value // atomic: a dial the request gave up on still runs, and its trace with it
 	step.Store("connect")
+	// set once the transport writes the request's headers, on HTTP/1 and HTTP/2 alike, and never reset: a retry on a
+	// new connection whose handshake fails still bills what the first connection may have sent
+	var started atomic.Bool
 	ctx := httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
-		TLSHandshakeStart: func() { step.Store("tls") }, GotConn: func(httptrace.GotConnInfo) { step.Store("request") }})
+		TLSHandshakeStart: func() { step.Store("tls") }, GotConn: func(httptrace.GotConnInfo) { step.Store("request") },
+		WroteHeaders: func() { started.Store(true) }})
 	req, err := http.NewRequestWithContext(ctx, ep.method, u, body)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, k := range forwardHeaders {
 		for _, v := range r.Header.Values(k) {
@@ -508,9 +511,9 @@ func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key s
 		case errors.As(err, &unreached):
 			at = "connect"
 		}
-		return nil, fmt.Errorf("%s step: %w", at, err)
+		return nil, started.Load(), fmt.Errorf("%s step: %w", at, err)
 	}
-	return resp, nil
+	return resp, true, nil
 }
 
 // upBody is a request body that keys lets go of once the transport has read it all (#364): a reply that streams for
