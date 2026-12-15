@@ -29,7 +29,7 @@ func (f fdFree) Read(p []byte) (int, error) {
 		}
 		return 0, errFDPassing
 	}
-	return n, err
+	return max(n, 0), err // a failed recvmsg gives -1: a peer gone with a reply unread (ECONNRESET), a close (#595)
 }
 
 var errLineTooLong = errors.New("record too long")
