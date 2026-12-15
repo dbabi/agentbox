@@ -1,6 +1,7 @@
 package hack
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -198,5 +199,64 @@ func TestTasksGateFenceRetry(t *testing.T) {
 				t.Errorf("task new read %q, want the prompt %d times", in, c.prompts)
 			}
 		})
+	}
+}
+
+// TestTasksGateLaunchTimes runs tasks-gate.sh's launch time check under dash with a stand-in journalctl (#455). The
+// line the gate keeps, PASS or FAIL, names all 20 times in launch order, also after the first one past 300 ms and for a
+// launch with no time line, so a slow host shows as slow everywhere. Each launch must take under 300 ms.
+func TestTasksGateLaunchTimes(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	src, err := os.ReadFile("tasks-gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, _ := gateChecks(t, "tasks-gate.sh")
+	// from after the 20 launches to the check that counts their login sessions
+	m := regexp.MustCompile(`(?s)\ncheck "20 consecutive launches" '[^\n]*'\n(.*?)\ncheck "  \.\.\. each opened exactly one login session`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("the launch time check not found in tasks-gate.sh")
+	}
+	fast := []int{35, 41, 28, 52, 33, 30, 47, 39, 36, 44, 31, 29, 40, 38, 45, 34, 37, 42, 32, 43}
+	for _, c := range []struct {
+		name string
+		ms   []int // -1: no time line for that launch
+		pass bool
+	}{
+		{"20 fast launches", fast, true},
+		{"the 3rd and 7th past 300 ms", append(append(append([]int{}, fast[:2]...), 334), append(append(append([]int{}, fast[3:6]...), 380), fast[7:]...)...), false},
+		{"one at 300 ms", append(append([]int{}, fast[:19]...), 300), false},
+		{"one with no time line", append(append([]int{}, fast[:10]...), append([]int{-1}, fast[11:]...)...), false},
+	} {
+		dir := t.TempDir()
+		var ids, journal, want strings.Builder
+		for i, ms := range c.ms {
+			id := fmt.Sprintf("task_01GATE%02d", i)
+			fmt.Fprintln(&ids, id)
+			v := "none"
+			if ms >= 0 {
+				v = strconv.Itoa(ms)
+				fmt.Fprintf(&journal, "2026/12/15 10:00:%02d task %s (agent gt): launch %d ms over the user bus: <nil>\n", i, id, ms)
+			}
+			fmt.Fprintf(&want, " %s", v)
+		}
+		fmt.Fprintf(&journal, "2026/12/15 10:01:00 task task_01OTHER (agent gs): launch 999 ms over the user bus: <nil>\n")
+		for n, b := range map[string]string{"tg-20": ids.String(), "journal": journal.String(),
+			"journalctl": "#!/bin/sh\ncat " + filepath.Join(dir, "journal") + "\n"} {
+			if err := os.WriteFile(filepath.Join(dir, n), []byte(b), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script := regexp.MustCompile(`>>/tmp/[a-z-]+\.log`).ReplaceAllLiteralString(def, ">>"+filepath.Join(dir, "check.log")) + "\n" +
+			"PATH=" + dir + ":$PATH\n" + strings.ReplaceAll(string(m[1]), "/tmp/", dir+"/") + "\n"
+		out, err := exec.Command(dash, "-c", script).CombinedOutput()
+		line := strings.TrimSuffix(string(out), "\n")
+		if err != nil || strings.Contains(line, "\n") || strings.HasPrefix(line, "PASS ") != c.pass || !strings.HasSuffix(line, " in ms:"+want.String()) {
+			log, _ := os.ReadFile(filepath.Join(dir, "check.log"))
+			t.Errorf("%s: %q %v, want pass %v and the line to end \"in ms:%s\"; the check printed %q", c.name, out, err, c.pass, want.String(), log)
+		}
 	}
 }

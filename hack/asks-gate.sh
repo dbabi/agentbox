@@ -63,7 +63,7 @@ up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die
 guest() {
   { printf 'mkdir -p /run/ag && cat > /run/ag/checks.sh <<"AGEOF"\n'; cat hack/asks-gate/checks.sh; printf 'AGEOF\nsh /run/ag/checks.sh %s\n' "$1"; } |
     root >"$VM/guest.out" 2>>"$LOG" || :
-  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the $1 block on the VM did not finish (see $LOG)"
 }
 
