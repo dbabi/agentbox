@@ -495,8 +495,10 @@ Each service runs as its own Linux user, with only the access it needs.
   If it doesn't, or doesn't answer in 2 seconds, each character past ASCII in the session's output shows as `?`.
   The same holds when the input or output of `agentbox attach` is not a terminal.
   A terminal outside UTF-8 mode would read some bytes of that text as control codes.
-- If your connection drops, or `agentbox attach` is killed, rootd stops the session.
-  When only the input of `agentbox attach` ends, such as a pipe into it, the session keeps running.
+- If `agentbox attach` exits or is killed, rootd stops the session.
+  When only its input ends, such as a pipe into it, the session keeps running.
+  A dropped SSH connection ends `agentbox attach` if ssh gave it a terminal, as `ssh -t` does.
+  Without a terminal, the drop ends only its input, and the session runs on until it next prints.
 - When the session ends, rootd stops its unit and checks that none of its processes is left.
   If one is, or rootd can't tell, tasks stay blocked, with an alert, until `agentbox attach rescan` finds none.
 - Then rootd scans the workspace for the login tokens the session held.
