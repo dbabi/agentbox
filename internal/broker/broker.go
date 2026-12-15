@@ -86,6 +86,9 @@ type Server struct {
 	// BudgetLeft, if set, answers rootd's budget.left{agent, trace} (keys, §6.3): what the agent's day share and the
 	// trace have left, in whole cents. Unset, it is an unknown call.
 	BudgetLeft func(agent, trace string) (int64, error)
+	// Retire, if set, answers rootd's agent.retire{agent, n} (keys, #480): removed agent n's day spend goes, so a new
+	// agent of the name starts with none. Unset, it is an unknown call.
+	Retire func(agent string, n int) error
 
 	mu    sync.Mutex
 	tasks map[string]*task
@@ -106,11 +109,12 @@ var (
 
 // Control is one request from rootd on svc-<svc>.sock (the caller checked uid 0): register{task, agent, chain, trace,
 // canary} binds the task's socket; revoke{task} unlinks it and closes it and every connection it accepted (§2.1);
-// budget.left{agent, trace} goes to BudgetLeft.
+// budget.left{agent, trace} goes to BudgetLeft, and agent.retire{agent, n} to Retire.
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent, Trace, Canary string
 		Chain                            []string
+		N                                int
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
@@ -145,6 +149,17 @@ func (s *Server) Control(line []byte) map[string]any {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
 		return map[string]any{"ok": true, "cents": n}
+	case "agent.retire":
+		if s.Retire == nil {
+			break
+		}
+		if !agentRe.MatchString(r.Agent) || r.N < 1 {
+			return map[string]any{"ok": false, "error": "bad agent or n"}
+		}
+		if err := s.Retire(r.Agent, r.N); err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
+		return map[string]any{"ok": true}
 	}
 	return map[string]any{"ok": false, "error": "unknown call"}
 }
