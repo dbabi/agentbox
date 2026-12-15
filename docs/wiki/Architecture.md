@@ -803,7 +803,8 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   Web search and OpenAI's file search are billed per search.
   Web fetch, tool search, MCP and computer use cost only their tokens.
   Keys refuses OpenAI's `code_interpreter` and `image_generation`, and Anthropic's `advisor`, because it can't bill them.
-  The code interpreter is billed by the minute, which no reply reports, and the other two bill another model's tokens.
+  The code interpreter is billed by the minute, and no reply reports the minutes.
+  The other two bill another model's tokens.
   Anthropic bills code execution by its run time, except beside a `_20260209` or later web search or web fetch tool.
   So keys allows code execution only beside one of those.
 - It strips the client's auth and adds the real key.
