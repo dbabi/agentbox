@@ -323,7 +323,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		}
 		log.Printf("task %s: %s %s: %v", t.ID, ep.vendor, ep.path, err)
 		if !wrote {
-			settle(0) // the dial or the TLS handshake failed: the vendor got no request it could bill (#364, #407)
+			// no request head was written: the dial or the TLS handshake failed, or the task left first (#364, #407)
+			settle(0)
 		}
 		if errors.Is(err, errDropped) {
 			settle(0) // the vendor turned the request away unprocessed, and its body is gone: it ran nothing (#527)
@@ -452,8 +453,8 @@ var (
 // holds b no more: once the transport has read all of it, a stream's once the reply head is in or the request failed,
 // and at once for a request with no body. Its error names the step that failed, for keys' log line (#668): resolve
 // (rootd's answer on resolve-keys.sock), connect (the pinned dial), tls (the handshake) or request (the request and
-// the reply head, on a connection that was up). wrote is whether the transport began to write the request's head:
-// until then the vendor got no request it could run or bill (#407).
+// the reply head, on a connection that was up). wrote is whether the transport wrote the request's head: until then
+// the vendor got no request it could run or bill (#407).
 func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key string, sent func()) (_ *http.Response, wrote bool, _ error) {
 	u := s.Upstream[ep.vendor] + ep.path
 	if r.URL.RawQuery != "" {

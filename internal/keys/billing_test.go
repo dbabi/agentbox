@@ -279,13 +279,14 @@ func TestWebSearchFees(t *testing.T) {
 }
 
 // #392: each server-tool family keys passes settles through the ledger as the vendor bills it. A web search costs $10
-// per 1,000 and an OpenAI file search $2.50 per 1,000 calls; a web fetch costs its tokens only, and so does code
-// execution in a request that has a web tool of 20260209 or later. A family keys can't bill is refused before anything
-// leaves, even when the policy names it, and books nothing.
+// per 1,000 and an OpenAI file search $2.50 per 1,000 calls; a web fetch, tool search, MCP and computer use cost their
+// tokens only, and so does code execution in a request that has a web tool of 20260209 or later. A family keys can't
+// bill is refused before anything leaves, even when the policy names it, and books nothing.
 func TestServerToolFees(t *testing.T) {
 	const search, file = 10_000_000, 2_500_000
 	policy := func() []string {
-		return []string{"web_search", "web_fetch", "code_execution", "file_search", "code_interpreter", "image_generation", "advisor"}
+		return []string{"web_search", "web_fetch", "code_execution", "tool_search", "mcp", "file_search", "computer_use", "code_interpreter",
+			"image_generation", "advisor"}
 	}
 	opus, sol := models["anthropic"]["claude-opus-5-5"], models["openai"]["gpt-6.2-sol"]
 	for _, c := range []struct {
@@ -295,6 +296,13 @@ func TestServerToolFees(t *testing.T) {
 		{"web search, web fetch and code execution", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}],` +
 			`"tools":[{"type":"web_search_20260209","name":"web_search","max_uses":2},{"type":"web_fetch_20260209","name":"web_fetch"},{"type":"code_execution_20260120","name":"code_execution"}]}`,
 			`{"usage":{"input_tokens":10,"output_tokens":5,"server_tool_use":{"web_search_requests":2,"web_fetch_requests":1,"code_execution_requests":3}}}`, 2 * search, 2 * search},
+		{"tool search and MCP", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}],` +
+			`"tools":[{"type":"tool_search_tool_regex_20251119","name":"tool_search_tool_regex"},{"type":"mcp_toolset","mcp_server_name":"docs"}]}`,
+			`{"usage":{"input_tokens":10,"output_tokens":5}}`, 0, 0},
+		{"computer use and MCP", "/openai/v1/responses", `{"model":"gpt-6.2-sol","max_output_tokens":100,"store":false,"input":"hi",` +
+			`"tools":[{"type":"computer_use_preview","display_width":1024,"display_height":768,"environment":"browser"},{"type":"mcp","server_label":"docs","connector_id":"connector_sharepoint"}]}`,
+			`{"output":[{"type":"computer_call","id":"cu_1","call_id":"call_1","action":{"type":"screenshot"},"status":"completed"},` +
+				`{"type":"mcp_call","id":"mcp_1","server_label":"docs","name":"search","arguments":"{}","output":"ok"}],"usage":{"input_tokens":10,"output_tokens":5}}`, 0, 0},
 		{"a file search, no max_tool_calls", "/openai/v1/responses", `{"model":"gpt-6.2-sol","max_output_tokens":100,"store":false,"input":"hi",` +
 			`"tools":[{"type":"file_search","vector_store_ids":["vs_1"]}]}`,
 			`{"output":[{"type":"file_search_call","id":"fs_1","status":"completed","queries":["a"]},{"type":"file_search_call","id":"fs_2","status":"completed","queries":["b","c"]},` +
