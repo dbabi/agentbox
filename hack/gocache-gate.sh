@@ -547,7 +547,7 @@ T=$(cat $G/last); ul=$(uplog); cat $G/p445
 check "#445 with proxy.golang.org:443 alone on its list, $A2's task has the filter GOPROXY, and the cache answers a miss 404 with no proxy taint, no upstream request and no fill" '
   grep -qx "GOPROXY=http://127.0.0.1:8083,https://proxy.golang.org,direct" $G/p445 && grep -qx 404 $G/p445 && echo "upstream: [$ul]" && [ -z "$ul" ] &&
   [ -z "$(arec TAINT subject=task:$T producer=proxy)" ] && [ -z "$(arec CACHE event=fill task=$T)" ]'
-check "  ... and go test still passes, over CONNECT: go's own GETs to proxy.golang.org, and a tunnel more than the filter's" 'overconnect $A2 &&
+check "  ... and go test passes over CONNECT, as with no cache, and fills nothing" 'overconnect $A2 &&
   [ -z "$(arec CACHE event=fill task=$(cat $G/last))" ]'
 { cat $E/$A2.list; echo sum.golang.org:443; } > $E/.gc-$A2 && chmod 0644 $E/.gc-$A2 && mv $E/.gc-$A2 $E/$A2.list
 
