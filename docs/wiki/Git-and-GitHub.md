@@ -338,7 +338,7 @@ It scans every pushed object and branch name, and every GitHub write: the branch
 It finds the raw value, the value split across lines or quoted pieces, its base64 at any offset, and its hex.
 A hit refuses the request with `EXFIL_CANARY`, taints the task, writes an audit record and sends you an alert.
 You get at most one canary alert an hour for each task, and the next one says how many hits came in between.
-The audit log gets one record a minute for each way a task tries it, with the count of its tries (issue #395).
+The audit log gets one record a minute for each way a task tries to send its canary out, such as a push or a pull request body, with the count of its tries (issue #395).
 A canary left in the workspace blocks nothing.
 The workspace credential scan knows every canary the agent's tasks were given, and counts copies apart from credentials.
 
