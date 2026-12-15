@@ -1,10 +1,11 @@
-// Command upstream is hack/gocache-gate.sh's fake proxy.golang.org, run on the host: synthetic modules and a checksum
-// database signed with a test key (internal/proxy/gocache/goproxytest), over TLS with a certificate a test CA signs.
-// It listens on 127.0.0.1 only; vm.sh forwards that one port to the guest as 10.0.2.2 (AGENTBOX_VM_FWD). Under
-// /_ctl/<token>/ the gate, as root on the box, alters, withdraws or slows files, forks the checksum database and reads
-// the request log; the token never reaches a task. Test fixture: never shipped.
+// Command upstream is hack/gocache-gate.sh's fake proxy.golang.org and fake sum.golang.org, run on the host: synthetic
+// modules, and their checksum database signed with a test key (internal/proxy/gocache/goproxytest), over TLS with a
+// certificate a test CA signs. Each listens on a port of its own on 127.0.0.1 only; vm.sh forwards those ports to the
+// guest as 10.0.2.2 (AGENTBOX_VM_FWD). As the real proxy does, the fake one answers 404 under /sumdb/ (#445). Under
+// /_ctl/<token>/ on the proxy the gate, as root on the box, alters, withdraws or slows files, forks the checksum
+// database and reads the request log of both; the token never reaches a task. Test fixture: never shipped.
 //
-//	upstream -listen 127.0.0.1:7801 -token HEX -out DIR
+//	upstream -listen 127.0.0.1:7801 -sum 127.0.0.1:7851 -token HEX -out DIR
 //
 // DIR gets ca.pem (the CA the gate's task image and proxy stand-in trust), vkey (the checksum database key) and
 // fixture/ (a main module that imports the 64 modules of example.com/w, with go.mod, go.sum and a test).
@@ -39,13 +40,16 @@ import (
 const Width = 64
 
 func main() {
-	listen := flag.String("listen", "127.0.0.1:7801", "the TLS listener (loopback only)")
+	listen := flag.String("listen", "127.0.0.1:7801", "proxy.golang.org's TLS listener (loopback only)")
+	sumListen := flag.String("sum", "127.0.0.1:7851", "sum.golang.org's TLS listener (loopback only)")
 	token := flag.String("token", "", "the control path's secret, at least 16 hex digits")
 	out := flag.String("out", "", "where ca.pem, vkey and fixture/ go")
 	data := flag.Int("data", 96<<10, "bytes of incompressible data in each synthetic module")
 	flag.Parse()
-	if ap, err := netip.ParseAddrPort(*listen); err != nil || !ap.Addr().IsLoopback() {
-		log.Fatalf("%s: must be a loopback address:port", *listen)
+	for _, l := range []string{*listen, *sumListen} {
+		if ap, err := netip.ParseAddrPort(l); err != nil || !ap.Addr().IsLoopback() {
+			log.Fatalf("%s: must be a loopback address:port", l)
+		}
 	}
 	if *out == "" || len(*token) < 16 {
 		log.Fatal("-out and a -token of 16 or more characters are required")
@@ -62,16 +66,20 @@ func main() {
 	if err := writeOut(*out, up, caPEM); err != nil {
 		log.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", *listen)
-	if err != nil {
-		log.Fatal(err)
-	}
 	mux := http.NewServeMux()
 	mux.Handle("/", up)
 	mux.Handle("/_ctl/"+*token+"/", http.StripPrefix("/_ctl/"+*token, control(up)))
-	srv := &http.Server{Handler: mux, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}, ReadHeaderTimeout: 30 * time.Second}
-	log.Printf("upstream: proxy.golang.org on %s, %d modules", *listen, len(mods))
-	log.Fatal(srv.ServeTLS(ln, "", ""))
+	errs := make(chan error)
+	for l, h := range map[string]http.Handler{*listen: mux, *sumListen: up.Sum()} {
+		ln, err := net.Listen("tcp", l)
+		if err != nil {
+			log.Fatal(err)
+		}
+		srv := &http.Server{Handler: h, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}, ReadHeaderTimeout: 30 * time.Second}
+		go func() { errs <- srv.ServeTLS(ln, "", "") }()
+	}
+	log.Printf("upstream: proxy.golang.org on %s, sum.golang.org on %s, %d modules", *listen, *sumListen, len(mods))
+	log.Fatal(<-errs)
 }
 
 // modules: the warm-start set, example.com/w/m01..m64 at v1.0.0, each with incompressible data so a fill takes real
@@ -163,8 +171,8 @@ func writeOut(dir string, up *goproxytest.Server, caPEM []byte) error {
 	return nil
 }
 
-// control is the gate's handle on the upstream: POST /alter (kind=content: well-formed with other content), /gone,
-// /slow, /fork; GET /log returns the request lines since the last read.
+// control is the gate's handle on the upstreams: POST /alter (kind=content: well-formed with other content), /gone,
+// /slow, /fork; GET /log returns both upstreams' request lines since the last read.
 func control(up *goproxytest.Server) http.Handler {
 	m := http.NewServeMux()
 	on := func(r *http.Request) bool { return r.FormValue("on") == "1" }
