@@ -2,11 +2,16 @@ package seccomp
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -75,5 +80,76 @@ func TestInstallService(t *testing.T) {
 	}
 	if len(tasks) < 2 {
 		t.Errorf("%d threads: the TSYNC check needs the Go runtime's", len(tasks))
+	}
+}
+
+// garbage keeps the busy child's allocations on the heap.
+var garbage atomic.Pointer[[]byte]
+
+// skipUnderRace is why TestInstallServiceBusy skips, set by race_linux_test.go under -race only.
+var skipUnderRace string
+
+// #705: a service started without no_new_privs installs the filter, as the tasks gate's broker stand-ins start. Each
+// child runs with GOGC=1 and two goroutines per P allocating, so the GC stops its goroutines for stack scans and the
+// scheduler moves them between threads. no_new_privs is a thread's, and seccomp(2) refuses with EACCES on a thread
+// without it or CAP_SYS_ADMIN. Without the thread held from the prctl through the seccomp call, about 1 child in 15
+// failed, on 4 CPUs.
+func TestInstallServiceBusy(t *testing.T) {
+	if os.Getenv("AGENTBOX_SECCOMP_CHILD") == "busy" {
+		debug.SetGCPercent(1)
+		for range 2 * runtime.GOMAXPROCS(0) {
+			go func() {
+				for {
+					b := make([]byte, 32<<10)
+					garbage.Store(&b)
+				}
+			}()
+		}
+		if _, _, err := InstallService(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if skipUnderRace != "" {
+		t.Skip(skipUnderRace)
+	}
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := map[string]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(l, ":"); ok {
+			st[k] = strings.TrimSpace(v)
+		}
+	}
+	if c, _ := strconv.ParseUint(st["CapEff"], 16, 64); c&(1<<unix.CAP_SYS_ADMIN) != 0 || st["NoNewPrivs"] != "0" {
+		t.Skipf("CapEff %s, NoNewPrivs %s: a child would install the filter from any thread", st["CapEff"], st["NoNewPrivs"])
+	}
+	const children = 200
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		fail []string
+		slot = make(chan struct{}, 4)
+	)
+	for range children {
+		wg.Add(1)
+		slot <- struct{}{}
+		go func() {
+			defer func() { <-slot; wg.Done() }()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestInstallServiceBusy$", "-test.v")
+			cmd.Env = append(os.Environ(), "AGENTBOX_SECCOMP_CHILD=busy")
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "--- PASS: TestInstallServiceBusy") {
+				mu.Lock()
+				fail = append(fail, fmt.Sprintf("%v: %s", err, out))
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if len(fail) > 0 {
+		t.Errorf("%d of %d children could not install the filter; the first:\n%s", len(fail), children, fail[0])
 	}
 }
