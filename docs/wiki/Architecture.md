@@ -500,7 +500,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - If `agentbox attach` exits or is killed, rootd stops the session.
   When only its input ends, such as a pipe into it, the session keeps running.
   A dropped SSH connection ends `agentbox attach` if ssh gave it a terminal, as `ssh -t` does.
-  Without a terminal, the drop ends only its input, and the session runs on until it next prints.
+  Without a terminal, the drop ends only its input: the session runs on until its next output ends `agentbox attach`.
 - When the session ends, rootd stops its unit and checks that none of its processes is left.
   If one is, or rootd can't tell, tasks stay blocked, with an alert, until `agentbox attach rescan` finds none.
 - Then rootd scans the workspace for the login tokens the session held.
