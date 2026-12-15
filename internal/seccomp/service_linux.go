@@ -22,6 +22,10 @@ func InstallService() (before, after int, err error) {
 	if before, err = Filters(); err != nil {
 		return 0, 0, err
 	}
+	// no_new_privs is a thread's, and seccomp(2) checks the calling thread's, so both calls run on one thread: a move
+	// between them failed a start without NoNewPrivileges= with EACCES (#705). TSYNC sets it on the other threads.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return before, 0, fmt.Errorf("seccomp: no_new_privs: %v", err)
 	}
