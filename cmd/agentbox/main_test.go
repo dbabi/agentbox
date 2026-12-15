@@ -585,12 +585,16 @@ func TestAttachExit(t *testing.T) {
 		// a reply with no nonce: even a line that ends with an empty one is no proof
 		{`{"ok":true,"session":"ses_x"}` + "\nhello\r\n\r\n" + rootd.AttachClean + "; nonce \r", false},
 	} {
-		fakeAdmin(t, tc.stream)
+		got := fakeAdmin(t, tc.stream)
 		out, err := stdout(t, func() error { return run([]string{"attach", "--agent", "foo", "--cli", "bash"}) })
 		_, want, _ := strings.Cut(tc.stream+"\n", "\n")
 		if string(out) != want || (err == nil) != tc.clean ||
 			err != nil && err.Error() != "attach: the session failed or tasks stay blocked (agentbox attach status)" {
 			t.Errorf("stream %q: printed %q, %v", tc.stream, out, err)
+		}
+		// #497: stdin and stdout are no terminal, so no terminal said it decodes UTF-8, and rootd must send ASCII
+		if r := got(); len(r) != 1 || !strings.Contains(r[0], `"utf8":false`) {
+			t.Errorf("stream %q: rootd got %q, want utf8 false", tc.stream, r)
 		}
 	}
 	for _, tc := range []struct{ reply, err string }{
