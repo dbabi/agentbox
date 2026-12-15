@@ -234,7 +234,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
   Another tool's per-user config, or a cache that a tool trusts, is not. A session can plant one, and a later attach runs it when you use that tool.
 - The milestone 4 gates ran in `none` mode on arm64 UEFI only, with stand-in brokers.
 - Each agent's Go module cache outlives its tasks. A tainted task can learn which public module versions its agent's cache holds. A task that turns Go's checksum checks off, with `GOSUMDB=off`, trusts whatever files a compromised proxy serves it.
-- `proxy.golang.org` fetches from any origin a module path names. An agent whose allowlist has it can send data out in module paths.
+- `proxy.golang.org` and `sum.golang.org` fetch from any origin a module path names. An agent whose allowlist has either can send data out in module paths. The Go module cache needs both.
 - Each task's canary, a fake credential, is a detection aid. A task can encode it in a way the scans miss, or send it out through a proxy tunnel, which no one scans. [Git and GitHub](Git-and-GitHub.md#the-canary) says where the box looks.
 
 **Brokers**
