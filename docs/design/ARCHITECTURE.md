@@ -350,6 +350,7 @@ Its phases:
   - root-owned `XDG_CONFIG_HOME` and `XDG_DATA_HOME`, with `storage.conf` pointing graphroot at `data/agents/<name>/storage`
   - `CONTAINERS_STORAGE_CONF` set to that `storage.conf`, and `CONTAINERS_STORAGE_CONF_OVERRIDE` unset: podman reads that one file and no `storage.conf.d` drop-in
   - `Requires=` and `After=` on `agentbox-firewall.service`, `agentbox-reconcile.service` and `agentbox-rootd.service`
+  - `StartLimitIntervalSec=0`: every explicit restart of one of those three restarts the user manager through `Requires=`, so it has no start limit, like ntfy. systemd's default of 5 starts in 10 s left it failed after five rootd restarts in a row, and the agent ran no task until a human started it again (#409). Reconcile rewrites each active agent's drop-in, so an existing agent gets it at the next reconcile.
   - `ExecStartPre=+agentbox fwcheck`
 - **Podman 6 checklist.** Recheck these when the base moves past Podman 5.7:
   - Podman 6 reads `storage.conf.d` drop-ins from `/usr/share` and `/etc`, the per-UID `storage.rootless.conf.d/<uid>/` ones too. `CONTAINERS_STORAGE_CONF` keeps them out; `CONTAINERS_STORAGE_CONF_OVERRIDE` would still apply, so the drop-in unsets it.
@@ -1822,6 +1823,7 @@ table inet agentbox {                    # declarative block = add: creates miss
 [Unit]
 Requires=agentbox-firewall.service agentbox-reconcile.service agentbox-rootd.service
 After=agentbox-firewall.service agentbox-reconcile.service agentbox-rootd.service
+StartLimitIntervalSec=0
 [Service]
 Environment=XDG_CONFIG_HOME=/var/lib/agentbox/control/xdg/claude/config XDG_DATA_HOME=/var/lib/agentbox/control/xdg/claude/data
 Environment=CONTAINERS_STORAGE_CONF=/var/lib/agentbox/control/xdg/claude/config/containers/storage.conf
