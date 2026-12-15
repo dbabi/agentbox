@@ -31,8 +31,19 @@ const (
 // 1 s instead of hanging on a resolver timeout (§4.2).
 const ResolvConf = "nameserver 127.0.0.1\noptions timeout:1 attempts:1\n"
 
-// GoProxyEntry is the allowlist entry that turns on the Go module cache path.
+// GoProxyEntry is the allowlist entry that turns on the Go module cache path: the filter GOPROXY.
 var GoProxyEntry = resolve.Entry{Host: "proxy.golang.org", Port: 443}
+
+// GoSumEntry is the checksum database's entry. The proxy's cache reads sum.golang.org itself (#445), so it fills only
+// for an agent whose lists hold both entries (GoCache).
+var GoSumEntry = resolve.Entry{Host: "sum.golang.org", Port: 443}
+
+// GoCache reports whether l lets the proxy's Go module cache serve agent: both deputy hosts, since a fill downloads
+// from proxy.golang.org and checks the file against sum.golang.org. With GoProxyEntry alone the task still gets the
+// filter GOPROXY, the cache answers it 404, and go downloads over CONNECT as it would with no cache.
+func GoCache(l *resolve.Lists, agent string) bool {
+	return l.Allowed("proxy", agent, GoProxyEntry) && l.Allowed("proxy", agent, GoSumEntry)
+}
 
 // FilterGoProxy is the cache GOPROXY (§4.2): taskrun's Go module filter, then proxy.golang.org over CONNECT, then
 // direct. go moves past an entry only on 404 or 410, and the filter answers 404 to everything it doesn't serve.

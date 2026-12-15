@@ -21,13 +21,17 @@ import (
 // for the proxy passes another one.
 const SumKey = "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8"
 
+// SumHost is the checksum database's host, whose entry sum.golang.org:443 the agent's list must hold too: the cache
+// reads it directly, since proxy.golang.org answers 404 for every path under /sumdb/ (#445).
+const SumHost = "sum.golang.org"
+
 // maxSumdb caps one checksum database reply (a lookup record, a tile or the latest tree).
 const maxSumdb = 1 << 20
 
 // sumOps is sumdb.ClientOps for one lookup in one agent's store (§6.2 Fill step 3): the remote is
-// https://proxy.golang.org/sumdb/<name>/ through the filling task's pinned client, and the tree state and tiles live
-// in the agent's sumdb/, never shared with another agent. A cache file name is the SHA-256 of the client's name for
-// it, so no module path becomes a file name.
+// https://sum.golang.org/ through the filling task's pinned client, and the tree state and tiles live in the agent's
+// sumdb/, never shared with another agent. A cache file name is the SHA-256 of the client's name for it, so no module
+// path becomes a file name.
 type sumOps struct {
 	s        *store
 	key      string
@@ -39,7 +43,7 @@ type sumOps struct {
 func (o *sumOps) name() string { n, _, _ := strings.Cut(o.key, "+"); return n }
 
 func (o *sumOps) ReadRemote(path string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(o.ctx, http.MethodGet, "https://"+Upstream+"/sumdb/"+o.name()+path, nil)
+	req, err := http.NewRequestWithContext(o.ctx, http.MethodGet, "https://"+SumHost+path, nil)
 	if err != nil {
 		return nil, err
 	}
