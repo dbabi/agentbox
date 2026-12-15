@@ -477,6 +477,9 @@ func TestRunAsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// the test checks the argv, not the bound: a loaded host can take more than 5 s to start the stub (#423)
+	defer func(d time.Duration) { runAsTimeout = d }(runAsTimeout)
+	runAsTimeout = time.Minute
 	if err := DefaultTaskConfig().RunAs(70001, []string{"HOME=/h"}, "podman", "rm", "task-x"); err != nil {
 		t.Fatal(err)
 	}
