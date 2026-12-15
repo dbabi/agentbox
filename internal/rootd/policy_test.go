@@ -67,6 +67,13 @@ func (b *policyBox) seen(e string) {
 	b.events = append(b.events, e+" file="+strings.TrimSpace(string(file))+" rootd="+b.s.policy.Load().Digest())
 }
 
+// log is a copy of the events so far, taken under mu as the stand-ins append them
+func (b *policyBox) log() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.events)
+}
+
 func newPolicyBox(t *testing.T) *policyBox {
 	dir, err := os.MkdirTemp("/tmp", "rd") // short: a socket path holds 104 bytes on macOS
 	if err != nil {
@@ -103,15 +110,19 @@ func newPolicyBox(t *testing.T) *policyBox {
 			if err != nil {
 				return
 			}
-			line, _ := bufio.NewReader(c).ReadString('\n')
-			b.seen("gate " + strings.TrimSpace(line))
-			b.mu.Lock()
-			f := b.gateFn
-			b.mu.Unlock()
-			if rep := f(); rep != "" {
-				c.Write([]byte(rep + "\n"))
-			}
-			c.Close()
+			// each connection on its own goroutine, as agentboxd serves them: a reply late past rootd's reloadTimeout
+			// holds up no later request, so no case sees an event of the one before (#695)
+			go func() {
+				defer c.Close()
+				line, _ := bufio.NewReader(c).ReadString('\n')
+				b.seen("gate " + strings.TrimSpace(line))
+				b.mu.Lock()
+				f := b.gateFn
+				b.mu.Unlock()
+				if rep := f(); rep != "" {
+					c.Write([]byte(rep + "\n"))
+				}
+			}()
 		}
 	}()
 	b.gate(func() string { // agentboxd as it is: it loads the file now on disk
@@ -236,8 +247,8 @@ func TestPolicyReloadPaths(t *testing.T) {
 		if rep["ok"] != true || rep["policyDigest"] != want || rep["warning"] != nil || !slices.Equal(b.restarts, []string{"agentboxd.service"}) || b.s.policy.Load().Digest() != want {
 			t.Errorf("%s: reply %v, restarts %q", c.name, rep, b.restarts)
 		}
-		if n := len(b.events); n < 3 || !strings.HasPrefix(b.events[n-2], "restart agentboxd.service") || !strings.Contains(b.events[n-1], `"type":"RESULT"`) {
-			t.Errorf("%s: events %q", c.name, b.events)
+		if ev := b.log(); len(ev) < 3 || !strings.HasPrefix(ev[len(ev)-2], "restart agentboxd.service") || !strings.Contains(ev[len(ev)-1], `"type":"RESULT"`) {
+			t.Errorf("%s: events %q", c.name, ev)
 		}
 	}
 	b.s.cfg.Restart = func(string, bool) error { return errors.New("systemctl restart agentboxd.service: exit status 1") }

@@ -305,6 +305,8 @@ Each service runs as its own Linux user, with only the access it needs.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
   The agent's remotes and open asks go, so a new agent with the same name starts with none of them.
+  The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
+  The old agent's spend still counts toward the box's daily cap.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
   It is refused while the git service can't move a removed agent's repos aside.
 
@@ -491,6 +493,14 @@ Each service runs as its own Linux user, with only the access it needs.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.
   The filter drops terminal escape sequences that could write to your clipboard or inject input.
+- `agentbox attach` first asks your terminal whether it decodes UTF-8.
+  If it doesn't, or doesn't answer in 2 seconds, each character past ASCII in the session's output shows as `?`.
+  The same holds when the input or output of `agentbox attach` is not a terminal.
+  A terminal outside UTF-8 mode would read some bytes of that text as control codes.
+- If `agentbox attach` exits or is killed, rootd stops the session.
+  When only its input ends, such as a pipe into it, the session keeps running.
+  A dropped SSH connection ends `agentbox attach` if ssh gave it a terminal, as `ssh -t` does.
+  Without a terminal, the drop ends only its input: the session runs on until its next output ends `agentbox attach`.
 - When the session ends, rootd stops its unit and checks that none of its processes is left.
   If one is, or rootd can't tell, tasks stay blocked, with an alert, until `agentbox attach rescan` finds none.
 - Then rootd scans the workspace for the login tokens the session held.
@@ -501,6 +511,8 @@ Each service runs as its own Linux user, with only the access it needs.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
 - `agentbox attach` ends with one line from rootd that gives the scan's result and the session's exit status.
   It exits 0 only when the session exited 0 and the scan was clean.
+  The line ends with a nonce, a random value that rootd sent `agentbox attach` at the start.
+  The session never sees it, so it can't fake the line.
 - `agentbox attach rescan --agent <name>` scans again and lifts a clean block.
   It exits 1 while the block stands.
   After a rootd restart, the token versions rootd saw are gone, so it lifts the block only with `--ack-restart`, once you have checked the workspace by hand.

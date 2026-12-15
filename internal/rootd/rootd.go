@@ -495,7 +495,7 @@ type server struct {
 	// quoting holds each task with an ask.quote in flight, from its receipt to its reply (#356)
 	quoting sync.Map
 
-	agentMu sync.Mutex // one agent.add, agent.remove or budget.set at a time, and the day shares each writes
+	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
 	nested  func(subvol string) ([]string, error)
 	// applyOS runs accounts.Reconcile in agentbox-accounts.service: rootd's ProtectSystem=strict keeps /etc read-only here
@@ -688,6 +688,7 @@ type request struct {
 	Rows      int      `json:"rows,omitempty"`
 	Cols      int      `json:"cols,omitempty"`
 	Term      string   `json:"term,omitempty"`
+	UTF8      bool     `json:"utf8,omitempty"` // agentbox attach saw the terminal decode UTF-8 (#497)
 	// agent.attach --ack-control-changes (§4.2): the digest of the changes the admin accepts; attach.rescan --ack-restart
 	AckControlChanges string `json:"ackControlChanges,omitempty"`
 	AckRestart        bool   `json:"ackRestart,omitempty"`
