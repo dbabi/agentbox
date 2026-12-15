@@ -25,15 +25,16 @@
 #          NESTED_SUBVOLUME and taints workspace:<name>#<N>; re-adding that name gets a clean workspace subject while the
 #          old one stays tainted. An agent add that a rootd restart catches in its agentbox-accounts.service start
 #          (held 20 s) finishes, with an executed RESULT, and a request during that drain is refused "stopping" at once
-#          (#273). An agent removed while its user manager runs ExecStartPre (held 30 s) leaves no failed user@ unit
-#          (#276). #209: a removal archives the workspace's undo leftover too, and a half-made agent's root-owned
-#          stores, in its 1/N or in none, so a new agent of the name gets new ones; a later accounts run leaves the new
-#          agent's linger file alone. With quotas turned off rootd fences and alerts once; reconcile turns them back on
-#          and puts the stores, snapshots and undo leftovers back in 1/N with the limit the add asked for, and the
-#          archives straight under 2/0; it keeps the Go module cache of an agent that took a removed agent's name (#487);
-#          a subvolume in data/ that 2/0 doesn't count stops reconcile. A foreign
-#          /etc/subuid entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the same
-#          accounts and nothing failed.
+#          (#273). After 8 rootd restarts in a row, an agent's user manager, which has no start limit, is active again,
+#          and none is failed (#409). An agent removed while its user manager runs ExecStartPre (held 30 s) leaves no
+#          failed user@ unit (#276). #209: a removal archives the workspace's undo leftover too, and a half-made agent's
+#          root-owned stores, in its 1/N or in none, so a new agent of the name gets new ones; a later accounts run
+#          leaves the new agent's linger file alone. With quotas turned off rootd fences and alerts once; reconcile
+#          turns them back on and puts the stores, snapshots and undo leftovers back in 1/N with the limit the add asked
+#          for, and the archives straight under 2/0; it keeps the Go module cache of an agent that took a removed
+#          agent's name (#487); a subvolume in data/ that 2/0 doesn't count stops reconcile. A foreign /etc/subuid
+#          entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the same accounts and
+#          nothing failed.
 # PASS/FAIL lines go to .vm/accounts-gate.txt, command output to .vm/accounts-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -293,6 +294,25 @@ check "  ... a request during the drain is refused \"stopping\" at once, nothing
 check "  ... and the restart ends with rootd active" '[ "$(cat /run/qd-restart.rc)" = 0 ] && systemctl is-active -q agentbox-rootd.service'
 rm -f $DR/50-gate-slow.conf; systemctl daemon-reload
 check "  ... and agent remove $QD then goes through" 'ag remove --name $QD'
+# #409: each explicit rootd restart restarts every agent's user manager through Requires=. systemd's default start
+# limit, 5 starts in 10 s, left it failed from the fifth restart in a row on; the drop-in sets no limit, as ntfy's does.
+# restarts8 restarts rootd 8 times in a row and waits up to 60 s for ag-$QA's user manager to settle
+restarts8() { s=$(date +%s) && t0=$(date +%s%N) && for i in $(seq 8); do systemctl restart agentbox-rootd.service || return 1; done &&
+  echo "8 restarts in $(( ($(date +%s%N) - t0) / 1000000 )) ms" && for i in $(seq 60); do
+    case $(systemctl show -P ActiveState user@$UA.service) in active|failed) return 0 ;; esac; sleep 1; done; }
+check "8 rootd restarts in a row: ag-$QA's user manager has no start limit and runs again, and no user manager failed (#409)" '
+  [ "$(systemctl show -P StartLimitIntervalUSec user@$UA.service)" = 0 ] && restarts8 && systemctl is-active -q user@$UA.service &&
+  [ -z "$(systemctl --failed --no-legend --plain "user@*")" ] &&
+  ! journalctl -b -u user@$UA.service --since "@$s" -o cat | grep -q "Start request repeated too quickly"'
+# the control: a start limit back, in a runtime drop-in for ag-$QA's user manager alone. 5 starts in 60 s, where
+# systemd's default is 5 in 10 s: the 8 restarts trip it however long each one takes on a slow host
+UL=/run/systemd/system/user@$UA.service.d
+mkdir -p $UL && printf '[Unit]\nStartLimitIntervalSec=60s\nStartLimitBurst=5\n' > $UL/90-gate-limit.conf && systemctl daemon-reload
+check "  ... the control: with a start limit back for it alone, the same restarts leave it failed" '
+  case $(systemctl show -P StartLimitIntervalUSec user@$UA.service) in 1min|60s) ;; *) exit 1 ;; esac && restarts8 && systemctl is-failed -q user@$UA.service &&
+  journalctl -b -u user@$UA.service --since "@$s" -o cat | grep -q "Start request repeated too quickly"'
+rm -f $UL/90-gate-limit.conf; systemctl daemon-reload; systemctl reset-failed user@$UA.service; systemctl start user@$UA.service
+check "  ... and with that drop-in gone, it runs again" 'systemctl is-active -q user@$UA.service'
 # #276: an agent removed while its user manager is in ExecStartPre (held here 30 s): the stop fails user@ with result
 # signal, and teardown resets that, so the box doesn't stay degraded
 QE=qe$X UR=/run/systemd/system/user@.service.d
