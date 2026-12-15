@@ -293,6 +293,7 @@ Root may do this because root can change the box anyway.
   A refusal prints two lines that git shows as `remote:` lines: a sentence, then the details as JSON.
 - **Push size:** at most 512 MiB in one push, and 4 GiB per agent per day (UTC). A push over the daily cap is refused before git stores any of it.
   A push over 512 MiB gets git's own refusal, the `remote:` line `fatal: pack exceeds maximum allowed size`.
+  A push of more than 4096 branches at once is refused before git reads it, with `CAP_REACHED`. git shows `HTTP 413`, and `agentbox why` in the task names the cap.
   While the box checks a push, git keeps it compressed, as it was sent.
   The daily cap is `git.push_bytes_day` in the box's budgets, which `agentbox budget set` replaces. The next push uses the new value.
 - **At approval:** the task is still running or finished normally, the remote is unchanged, GitHub still reports the same repo id and visibility, and the bound commit is still in a local branch.

@@ -58,7 +58,7 @@ func TestConnectReply(t *testing.T) {
 	}
 	// #115: each admission cap has its own status on every broker surface, the proxy's included
 	for what, want := range map[string]int{"body_bytes": 413, "decoded_bytes": 413, "header_bytes": 431, "header_timeout": 408,
-		"read_timeout": 408, "connections": 429} {
+		"read_timeout": 408, "connections": 429, "ref_updates": 413, "ref_update_bytes": 413} {
 		if st := Status(Deny(CapReached, what, Slots{By: "proxy"})); st != want {
 			t.Errorf("CAP_REACHED{%s}: %d, want %d", what, st, want)
 		}

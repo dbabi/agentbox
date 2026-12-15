@@ -631,7 +631,13 @@ func (s *Server) handler(t *task) http.Handler {
 			}{broker.Paced(w, r), r.Body}
 		}
 		if spooled {
-			done, over, err := s.spool(r, limit, gz)
+			done, over, err := s.spool(r, limit, gz, push)
+			var hc *headCap
+			if errors.As(err, &hc) {
+				d := ops.Deny(ops.CapReached, hc.what, ops.Slots{Op: "repo.push", By: "git", Limit: &hc.limit})
+				writeStatus(w, s.denyOnce(d, t, hc.detail), ops.Status(d))
+				return
+			}
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				s.readTimedOut(w, t)
 				return
@@ -642,8 +648,8 @@ func (s *Server) handler(t *task) http.Handler {
 			}
 			defer done()
 			// a plain push over the limit goes on cut to its first limit+1 bytes. More than MaxPush of them are pack,
-			// unless its ref updates take more than spoolSlack, so receive.maxInputSize refuses it with git's own
-			// message (#304). Any other body over the limit is refused here
+			// as readHead passed its head, which is at most spoolSlack, so receive.maxInputSize refuses it with git's
+			// own message (#304). Any other body over the limit is refused here
 			if over && (gz || !push) {
 				what := "body_bytes"
 				if gz {
@@ -710,15 +716,22 @@ func (s *Server) handler(t *task) http.Handler {
 	})
 }
 
-// spoolSlack is what a push request holds beyond its pack: the ref update lines and pkt-line framing.
-const spoolSlack = 1 << 20
+// maxHeadBytes caps a push's head, what receive-pack reads into memory before the pack and the hook (#439): room for
+// maxRefUpdates of the longest update lines the hook takes, each a pkt-line of 385 bytes (two sha256 ids and a ref of
+// 250 bytes, refs/heads/agent/ with a 32-byte agent name, a slash and a 200-byte branch name), and one pkt-line more
+// for the first line's capabilities and any shallow lines.
+const maxHeadBytes = maxRefUpdates*(4+64+1+64+1+250+1) + 65520
+
+// spoolSlack is what a push request holds beyond its pack: its head, which readHead caps at maxHeadBytes.
+const spoolSlack = maxHeadBytes
 
 // spool makes a request body plain: net/http/cgi refuses a chunked body, and git sends one for every POST over
 // http.postBuffer. The body goes to a file in git/.spool, so it counts against git/'s quota, gzip-decoded first if gz,
 // and r gets it with its length. The file holds at most limit+1 bytes. over is true when the body had more: then the
 // rest is read and dropped at the body's pace, so the client has sent all of it before any reply, and its write can't
-// fail before it reads the reply. done removes the file.
-func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over bool, err error) {
+// fail before it reads the reply. A push's head is read as it spools (readHead): one over its caps is a *headCap, with
+// the rest of the body read and dropped too. done removes the file.
+func (s *Server) spool(r *http.Request, limit int64, gz, push bool) (done func(), over bool, err error) {
 	dir := filepath.Join(s.Root, ".spool")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, false, err
@@ -738,7 +751,23 @@ func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over
 		zr.Multistream(false) // one member, as http-backend inflates it
 		src = zr
 	}
-	n, err := io.Copy(f, io.LimitReader(src, limit+1))
+	src = io.LimitReader(src, limit+1)
+	if push {
+		// the head reaches the file through the tee as readHead reads it, read-ahead included; the rest follows it
+		var hc *headCap
+		if err = readHead(io.TeeReader(src, f)); errors.As(err, &hc) {
+			if _, derr := io.Copy(io.Discard, r.Body); derr != nil {
+				err = derr
+			}
+		}
+	}
+	if err == nil {
+		_, err = io.Copy(f, src)
+	}
+	var n int64
+	if err == nil {
+		n, err = f.Seek(0, io.SeekCurrent)
+	}
 	if err == nil && n > limit {
 		over = true
 		_, err = io.Copy(io.Discard, r.Body)
@@ -753,6 +782,63 @@ func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over
 	r.Body, r.ContentLength, r.TransferEncoding = f, n, nil
 	r.Header.Del("Transfer-Encoding")
 	return done, over, nil
+}
+
+// headCap is a push refused for its head (#439): what is the cap, ref_updates or ref_update_bytes, and limit its value.
+type headCap struct {
+	what   string
+	limit  int64
+	detail string
+}
+
+func (c *headCap) Error() string { return c.detail }
+
+// readHead reads a push body's head from r: its pkt-lines up to the first flush, delim or response-end packet, all of
+// which receive-pack reads into memory before the pack, and before the hook can count them (#439). It returns a
+// *headCap once more than maxRefUpdates update lines, or more than maxHeadBytes bytes, came. A shallow line is no
+// update line, and a push certificate's lines are, as no git client sends one here: the service never advertises
+// push-cert. A line git can't frame, or a body that ends, ends the head with no error: git refuses that push, having
+// read no more of it.
+func readHead(r io.Reader) error {
+	br := bufio.NewReaderSize(r, 64<<10)
+	buf := make([]byte, 0xffff)
+	var n int64
+	lines := 0
+	for {
+		if _, err := io.ReadFull(br, buf[:4]); err != nil {
+			return ended(err)
+		}
+		l, err := strconv.ParseUint(string(buf[:4]), 16, 16)
+		if err != nil || l == 3 {
+			return nil
+		}
+		n += 4
+		if l < 4 { // flush, delim or response-end: the pack, or the end, comes next
+			return nil
+		}
+		line := buf[:l-4]
+		if _, err := io.ReadFull(br, line); err != nil {
+			return ended(err)
+		}
+		n += int64(len(line))
+		if !(len(line) > 8 && string(line[:8]) == "shallow ") {
+			lines++
+		}
+		switch {
+		case lines > maxRefUpdates:
+			return &headCap{"ref_updates", maxRefUpdates, fmt.Sprintf("a push of more than %d ref updates", maxRefUpdates)}
+		case n > maxHeadBytes:
+			return &headCap{"ref_update_bytes", maxHeadBytes, fmt.Sprintf("%d ref update lines in more than %d bytes", lines, maxHeadBytes)}
+		}
+	}
+}
+
+// ended is nil for a body that ended, and any other read error as it is.
+func ended(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil
+	}
+	return err
 }
 
 // readTaint applies read taint before the first byte of an upload-pack reply (§6.3, §9). A protocol v2 ls-refs lists
