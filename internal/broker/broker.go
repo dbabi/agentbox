@@ -86,8 +86,8 @@ type Server struct {
 	// BudgetLeft, if set, answers rootd's budget.left{agent, trace} (keys, §6.3): what the agent's day share and the
 	// trace have left, in whole cents. Unset, it is an unknown call.
 	BudgetLeft func(agent, trace string) (int64, error)
-	// Retire, if set, answers rootd's agent.retire{agent, n} (keys, #480): removed agent n's day spend goes, so a new
-	// agent of the name starts with none. Unset, it is an unknown call.
+	// Retire, if set, answers rootd's agent.retire{agent, n} (keys, #480): removed agent n's spend is booked apart from
+	// its name, so a new agent of the name starts with none. Unset, it is an unknown call.
 	Retire func(agent string, n int) error
 
 	mu    sync.Mutex
