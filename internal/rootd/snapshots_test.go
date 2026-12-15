@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -319,9 +320,13 @@ func TestSnapshotRowAfterSubvolume(t *testing.T) {
 	r, fb, d := snapRig(t)
 	fd := &failDelete{fakeBtrfs: fb, err: errors.New("device or resource busy")}
 	r.t.cfg.Btrfs = fd
+	// the start's executed RESULT fails while refuse is set. r.t.audit is set once: the drain its stop starts reads it,
+	// and nothing waits for that drain (#518)
 	audit := r.t.audit
+	var refuse atomic.Bool
+	refuse.Store(true)
 	r.t.audit = func(m map[string]any) error {
-		if m["type"] == "RESULT" && m["status"] == "executed" {
+		if refuse.Load() && m["type"] == "RESULT" && m["status"] == "executed" {
 			return errors.New("auditd down")
 		}
 		return audit(m)
@@ -338,7 +343,8 @@ func TestSnapshotRowAfterSubvolume(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(d.snaps, failed[0])); err != nil {
 		t.Fatal(err)
 	}
-	r.t.audit, fd.err = audit, nil
+	refuse.Store(false)
+	fd.err = nil
 	if rep := r.undo(task); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "no start snapshot") {
 		t.Fatalf("undo of the task whose snapshot failed: %v", rep)
 	}
