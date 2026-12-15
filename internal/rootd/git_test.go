@@ -1639,10 +1639,10 @@ func TestTaskAlertRecordsBounded(t *testing.T) {
 	if tainted, _, err := g.s.effectiveTaint(g.task); !tainted || err != nil {
 		t.Fatalf("after 1,000 canary hits: tainted %v %v", tainted, err)
 	}
-	g.s.denyTask.Flush(g.task) // the task's stop
-	alerts := g.records("ALERT", 4)
+	g.s.denyTask.Flush(g.task)         // the task's stop
+	g.records("ALERT", 4)              // each first record, and each count the stop sends
 	time.Sleep(200 * time.Millisecond) // any record still on its way
-	alerts = g.records("ALERT", 0)
+	alerts := g.records("ALERT", 0)
 	var taints int
 	for _, r := range g.records("TAINT", 1) {
 		if r["subject"] == "task:"+g.task {
