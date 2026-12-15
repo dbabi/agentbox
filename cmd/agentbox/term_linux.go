@@ -55,10 +55,10 @@ func noEcho(f *os.File) (func(), bool) {
 }
 
 // utf8Term reports whether the admin's terminal decodes UTF-8, and returns what the admin typed meanwhile (#497). With
-// stdin and stdout on a terminal, it writes a CR, é (two bytes in UTF-8) and a cursor position request, and reads the
-// reply: a terminal that decodes UTF-8 moved one column for é, a Latin-1 one two. One that doesn't answer in 2 s counts
-// as not, and so does a stdin or stdout that is no terminal, whose bytes may still reach one (ssh with no -t). It
-// erases the é again.
+// stdin and stdout on a terminal, it writes a CR, ä (two bytes in UTF-8) and a cursor position request, and reads the
+// reply: a terminal that decodes UTF-8 moved one column for ä, a Latin-1 one two. ä, not é: é has ambiguous East Asian
+// width, which a CJK terminal may draw two columns wide. One that doesn't answer in 2 s counts as not, and so does a
+// stdin or stdout that is no terminal, whose bytes may still reach one (ssh with no -t). It erases the ä again.
 func utf8Term(in, out *os.File) (bool, []byte) {
 	fd := int(in.Fd())
 	if _, err := unix.IoctlGetTermios(int(out.Fd()), unix.TCGETS); err != nil {
@@ -68,7 +68,7 @@ func utf8Term(in, out *os.File) (bool, []byte) {
 		return false, nil
 	}
 	defer rawTerm(in)()
-	out.WriteString("\r\u00e9\x1b[6n")
+	out.WriteString("\r\u00e4\x1b[6n")
 	defer out.WriteString("\r\x1b[K")
 	var got []byte
 	for end := time.Now().Add(2 * time.Second); ; {

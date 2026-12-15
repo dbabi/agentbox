@@ -12,9 +12,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// #497: utf8Term asks the terminal where é left the cursor. Column 2 is a terminal that decodes UTF-8; column 3, as a
+// #497: utf8Term asks the terminal where ä left the cursor. Column 2 is a terminal that decodes UTF-8; column 3, as a
 // Latin-1 one answers, and no answer in 2 s are not. What the admin typed meanwhile comes back for the session, the
-// terminal's mode is restored, and é is erased.
+// terminal's mode is restored, and ä is erased.
 func TestUTF8Term(t *testing.T) {
 	for _, c := range []struct {
 		reply string // what the terminal sends once it got the request; "" sends nothing
@@ -54,7 +54,7 @@ func TestUTF8Term(t *testing.T) {
 		m.SetReadDeadline(time.Now().Add(5 * time.Second))
 		erase := make([]byte, 4)
 		_, err = io.ReadFull(m, erase)
-		if p := <-probe; string(p) != "\ré\x1b[6n" || u8 != c.utf8 || string(typed) != c.typed || err != nil || string(erase) != "\r\x1b[K" ||
+		if p := <-probe; string(p) != "\rä\x1b[6n" || u8 != c.utf8 || string(typed) != c.typed || err != nil || string(erase) != "\r\x1b[K" ||
 			*after != *before || c.wait != (took >= 2*time.Second) {
 			t.Errorf("reply %q: probe %q, utf8 %v, typed %q, then %q %v, %v; mode restored %v", c.reply, p, u8, typed, erase, err, took, *after == *before)
 		}

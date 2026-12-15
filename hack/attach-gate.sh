@@ -343,9 +343,9 @@ check "  ... the session ends within 30 s, and its clean token scan lifts the bl
   for i in $(seq 150); do [ -z "$(sesunit $S3)" ] && $B attach status | grep -qF "\"blocks\":[]" && break; sleep 0.2; done;
   journalctl -b -u agentbox-rootd -o cat | grep -F "$S3"; [ -z "$(sesunit $S3)" ] && [ ! -e $AS/agentbox-attach-$S3.service ] &&
   journalctl -b -u agentbox-rootd -o cat | grep -q "agent.attach at: session $S3 ended (.*); token scan: clean, tasks may start" && $B attach status | grep -qF "\"blocks\":[]"'
-# #497: rootd passes the session's UTF-8 only to a terminal that agentbox attach saw decode it: its probe writes é (2
+# #497: rootd passes the session's UTF-8 only to a terminal that agentbox attach saw decode it: its probe writes ä (2
 # bytes) and asks for the cursor position. term.py plays the terminal on a PTY, answering column 2 (UTF-8) or 3 (Latin-1, where
-# é shows as two characters), types the input 3 s later, and saves what came after the probe's erase.
+# ä shows as two characters), types the input 3 s later, and saves what came after the probe's erase.
 cat > /tmp/gate-term.py <<'PY'
 import os, pty, select, signal, sys, time
 col, typed, out = sys.argv[1].encode(), open(sys.argv[2], "rb").read(), sys.argv[3]
