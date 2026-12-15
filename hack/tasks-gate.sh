@@ -33,7 +33,8 @@
 #            since the brokers come in weeks 7-8; and agentboxd, the gate) doesn't break the task: its calls reach
 #            the new process on the same socket path, with no relaunch;
 #          - 20 consecutive launches each take under 300 ms over the user bus, open one login session, and run no
-#            update-motd.d;
+#            update-motd.d; the check's line holds all 20 times, and the host's load average is logged before and
+#            after the checks, so a failure on a busy host can be told apart from a slow launch (#455);
 #          - a btrfs ioctl from a task fails with EOPNOTSUPP, also with high cmd bits set (#14); copy_file_range
 #            from the bind-mounted agentbox binary gets ENOSYS, and cp still copies it, sharing no extent (#205);
 #          - a task opens only AF_UNIX, AF_INET, AF_INET6 and NETLINK_ROUTE sockets, on the low 32 bits of the family,
@@ -98,7 +99,7 @@ up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die
   echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :; }
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
-  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
 pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
@@ -118,6 +119,8 @@ checks)
   up
   hack/vm.sh ssh 'cat > /tmp/claude.tgz' < "$VM/claude/$CC" || die "copying the CLI to the VM failed"
   hack/vm.sh ssh 'cat > /tmp/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the scan to the VM failed"
+  # #455: the host's own load, so a run whose launch times failed on a busy host can be told apart, and run again
+  log "host load average before the checks: $(uptime | sed 's/.*load averages*: //'), $(getconf _NPROCESSORS_ONLN) CPUs"
   guest <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
@@ -557,9 +560,13 @@ since=$(date "+%Y-%m-%d %H:%M:%S")
 echo 'true' > /tmp/tg-p
 : > /tmp/tg-20
 check "20 consecutive launches" 'for i in $(seq 20); do t=$(new 2m < /tmp/tg-p) && echo $t >> /tmp/tg-20 && wait_end $t 60 || exit 1; done; [ "$(wc -l < /tmp/tg-20)" = 20 ]'
-check "  ... each under 300 ms over the user bus" 'for t in $(cat /tmp/tg-20); do
-    ms=$(journalctl -b -u agentbox-rootd -o cat | sed -n "s/^.* task $t (agent gt): launch \([0-9]*\) ms over the user bus: <nil>$/\1/p")
-    echo "$t $ms ms"; [ -n "$ms" ] && [ "$ms" -lt 300 ] || exit 1; done'
+# #455: every launch's time goes into the check's own line, the one the gate keeps, before any is judged: on a loaded
+# host they are all slow, and a slow launch stands out alone. A launch with no time line counts as none.
+journalctl -b -u agentbox-rootd -o cat > /tmp/tg-launch
+ms20=$(for t in $(cat /tmp/tg-20); do ms=$(sed -n "s/^.* task $t (agent gt): launch \([0-9]*\) ms over the user bus: <nil>$/\1/p" /tmp/tg-launch | tail -1)
+  printf "%s " "${ms:-none}"; done); ms20=${ms20% }
+check "  ... each under 300 ms over the user bus, in ms: $ms20" 'n=0; for ms in $ms20; do n=$((n+1)); [ "$ms" != none ] && [ "$ms" -lt 300 ] || exit 1; done
+  [ $n = 20 ]'
 check "  ... each opened exactly one login session for ag-gt" '[ "$(journalctl --since "$since" -o cat | grep -c "^pam_unix(login:session): session opened for user ag-gt(")" = 20 ]'
 check "  ... and none ran update-motd.d" '[ ! -e /run/tg-motd-ran ]'
 rm -f /etc/update-motd.d/00-tg-marker /run/tg-motd-ran
@@ -771,6 +778,7 @@ journalctl -b -u agentboxd -o short-precise --no-pager | tail -30
 cat /tmp/tg-check.log | tail -80
 echo "fails=$fails"
 EOF
+  log "host load average after the checks: $(uptime | sed 's/.*load averages*: //'), $(getconf _NPROCESSORS_ONLN) CPUs"
   ;;
 *) die "unknown stage $s (install or checks)" ;;
 esac; done
