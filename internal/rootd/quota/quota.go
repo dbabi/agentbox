@@ -6,10 +6,12 @@ package quota
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -696,13 +698,165 @@ func parseUUID(s string) (string, error) {
 }
 
 // Rescan starts a qgroup rescan and waits for it (-w; -W only waits for one that already runs). If one already runs,
-// it waits for that one instead.
-func Rescan() error {
+// it waits for that one instead. Linux 7.0 can end a rescan with qgroup accounting off and the flag at 0 (Counting,
+// #516), so Rescan first lets every deleted subvolume finish dropping (`btrfs subvolume sync`) and destroys the
+// stale qgroups those drops leave (destroyStale), and a rescan that leaves the flag at 0 must then pass Counting, or
+// it runs again, rescanTries times at most.
+func Rescan() error { return rescanCounted(rescanOnce, Inconsistent, Counting) }
+
+func rescanOnce() error {
+	if _, err := run("btrfs", "subvolume", "sync", Agentbox); err != nil {
+		return err
+	}
+	if err := destroyStale(); err != nil {
+		return err
+	}
 	_, err := run("btrfs", "quota", "rescan", "-w", Agentbox)
 	if err != nil && strings.Contains(err.Error(), "in progress") {
 		_, err = run("btrfs", "quota", "rescan", "-W", Agentbox)
 	}
 	return err
+}
+
+// rescanTries bounds Rescan's rescans while a probe write goes uncounted: each rescan turns accounting back on as it
+// starts, so only a mark during each one keeps it off, such as one from a stale qgroup a drop left meanwhile.
+const rescanTries = 3
+
+// ErrAccountingOff is Rescan's error when, after rescanTries rescans that left the flag at 0, the kernel still
+// counted no probe write (#516).
+var ErrAccountingOff = errors.New("quota: qgroup accounting is off after 3 rescans: the kernel counted no probe write")
+
+// rescanCounted is Rescan's loop, its steps passed in for tests. A flag that is still set, or can't be read, after a
+// rescan is the caller's to see: a probe then shows nothing.
+func rescanCounted(rescan func() error, inconsistent, counting func() (bool, error)) error {
+	for try := 1; ; try++ {
+		if err := rescan(); err != nil {
+			return err
+		}
+		if bad, err := inconsistent(); err != nil || bad {
+			return nil
+		}
+		ok, err := counting()
+		if err != nil || ok {
+			return err
+		}
+		if try == rescanTries {
+			return ErrAccountingOff
+		}
+	}
+}
+
+// destroyStale destroys each level-0 qgroup that Linux keeps in memory with no item on disk. Linux 7.0 leaves one
+// when it removes a dropped subvolume's qgroup from a parent and that needs a rescan: the qgroup still counts bytes,
+// as a snapshot's does when its drop skipped the accounting at drop_subtree_threshold, which large workspaces reach
+// (Linux 7.4 fixes it: dd906477cc2c, `btrfs: qgroup: do not treat "ret > 0" as error when deleting a qgroup`; the
+// sweep then finds none). Each later rescan fails to write that qgroup's item, which stops all accounting, and
+// clears the flag all the same (#516). The kernel's destroy removes it, but says the item it didn't find is an
+// error, so the qgroup's sysfs dir says whether it went. The kernel refuses a level-0 qgroup whose subvolume still
+// exists.
+func destroyStale() error {
+	dir, err := qgroupsDir()
+	if err != nil {
+		return err
+	}
+	ents, err := os.ReadDir(dir) // before Show: a qgroup Linux makes meanwhile is on disk before it is in memory
+	if err != nil {
+		return err
+	}
+	qs, err := Show()
+	if err != nil {
+		return err
+	}
+	for _, id := range stale(ents, qs) {
+		_, derr := run("btrfs", "qgroup", "destroy", id, Agentbox)
+		if _, err := os.Stat(filepath.Join(dir, strings.Replace(id, "/", "_", 1))); err == nil {
+			return fmt.Errorf("quota: qgroup %s is in memory with no item on disk, and its destroy failed: %v", id, derr)
+		}
+		log.Printf("quota: destroyed qgroup %s, which Linux kept in memory with no item on disk (#516)", id)
+	}
+	return nil
+}
+
+// stale is each level-0 qgroup of the sysfs qgroups dir's entries ents that qs, the qgroups on disk, lacks.
+func stale(ents []fs.DirEntry, qs map[string]Qgroup) []string {
+	var out []string
+	for _, e := range ents {
+		if n, ok := strings.CutPrefix(e.Name(), "0_"); ok && e.IsDir() {
+			if _, on := qs["0/"+n]; !on {
+				out = append(out, "0/"+n)
+			}
+		}
+	}
+	return out
+}
+
+// probePath is the file Counting writes: control state in @var_lib_agentbox, outside 2/0, so a full 2/0 can't refuse
+// it. probeBytes are random, so compression can't shrink them away.
+const (
+	probePath  = Agentbox + "/control/qgroup-probe"
+	probeBytes = 1 << 20
+)
+
+// Counting reports whether full mode's accounting runs. Linux 7.0 can leave it off with qgroups/inconsistent at 0:
+// marking qgroups inconsistent also stops all accounting until the next rescan starts, and a mark that comes in a
+// rescan's last commit, as a stale qgroup's does (destroyStale), is undone at the rescan's end for the flag alone
+// (#516). Nothing written then counts, so no limit holds, until a rescan that ends clean. Counting writes probeBytes
+// to probePath and commits: running accounting moves the referenced count of that file's subvolume, and accounting
+// that is off leaves it exactly as it was.
+func Counting() (bool, error) {
+	dir, err := qgroupsDir()
+	if err != nil {
+		return false, err
+	}
+	id, err := rootID(filepath.Dir(probePath))
+	if err != nil {
+		return false, err
+	}
+	commit := func() error { _, err := run("btrfs", "filesystem", "sync", Agentbox); return err }
+	return counting(dir, id, probePath, commit)
+}
+
+// counting is Counting's probe of qgroup id ("0/<subvolume id>", as rootID gives it) in the sysfs qgroups dir dir,
+// with commit a transaction commit. The probe goes before and after it, each removal committed, so the commit it
+// checks frees no bytes of an earlier probe file that would hide the new ones.
+func counting(dir, id, probe string, commit func() error) (bool, error) {
+	ref := filepath.Join(dir, strings.Replace(id, "/", "_", 1), "referenced")
+	if err := os.Remove(probe); err == nil { // a probe file a rootd that stopped mid-probe left
+		if err := commit(); err != nil {
+			return false, err
+		}
+	}
+	before, err := readCount(ref)
+	if err != nil {
+		return false, err
+	}
+	b := make([]byte, probeBytes)
+	rand.Read(b)
+	if err := os.WriteFile(probe, b, 0o600); err != nil {
+		os.Remove(probe)
+		return false, err
+	}
+	defer func() {
+		if os.Remove(probe) == nil {
+			commit()
+		}
+	}()
+	if err := commit(); err != nil {
+		return false, err
+	}
+	after, err := readCount(ref)
+	if err != nil {
+		return false, err
+	}
+	return after != before, nil
+}
+
+func readCount(p string) (uint64, error) {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
 }
 
 // Nested lists the subvolumes below subvolume p (`btrfs subvolume list -o`): §4.1 refuses NESTED_SUBVOLUME on any.
