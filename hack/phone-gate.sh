@@ -119,7 +119,7 @@ up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die
 # guest: stdin is a check block for the VM, after lib.sh; its PASS/FAIL lines land in OUT, a missing "fails=" is a FAIL
 guest() {
   { cat hack/phone-gate/lib.sh; cat; } | root >"$VM/guest.out" 2>>"$LOG" || :
-  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
 # laptop: $L, the Mac's side as the laptop CLI runs it: agentbox built from this checkout, stub git, less, more and vi

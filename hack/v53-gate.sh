@@ -91,7 +91,7 @@ guest() {
     printf 'cat > /run/gg/checks.sh <<"V53EOF"\n'; cat hack/git-gate/checks.sh; printf 'V53EOF\n'
     printf 'cd / && UP=%s TOKEN=%s sh %s %s\n' "$UP_PORT" "$TOKEN" "$1" "$2"; } |
     root >"$VM/guest.out" 2>>"$LOG" || :
-  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the $2 block on the VM did not finish (see $LOG)"
 }
 # signer, laptop: hack/git-gate.sh's, for the box half's approvals (approve in hack/git-gate/checks.sh): a watcher
