@@ -660,7 +660,9 @@ func (c *Cache) Revoke(task string) {
 }
 
 // Purge is cache.purge{agent} (§6.2): it cancels the agent's fills in flight, waits for them to stop, then deletes the
-// rows, blobs, temp files and checksum database state, and lifts a sumdb_security stop.
+// rows, blobs, temp files and checksum database state, and lifts a sumdb_security stop. Then it closes the store, so
+// the proxy holds no file in it when agent.remove's OS half deletes the subvolume (#412); the next request opens it
+// again. A purge that failed keeps it open, with its stop.
 func (c *Cache) Purge(agent string) error {
 	if !reAgent.MatchString(agent) {
 		return fmt.Errorf("gocache: bad agent name %q", agent)
@@ -677,12 +679,35 @@ func (c *Cache) Purge(agent string) error {
 	s.mu.Unlock()
 	s.wg.Wait()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rows, err := s.wipe()
 	s.purging = false
 	s.stopped = s.stopped && err != nil // a purge that failed keeps the checksum state, and the stop with it
 	c.record(agent, map[string]any{"event": "purge", "bytes": rows})
-	return err
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	c.mu.Lock() // after s.mu: store() takes c.mu, then s.mu in the start sweep
+	defer c.mu.Unlock()
+	if c.stores[agent] == s { // else store() or CloseGone closed it already
+		s.close()
+		delete(c.stores, agent)
+	}
+	return nil
+}
+
+// CloseGone closes each store rootd deleted or made again since it opened, as store() does at the next request for
+// it. The proxy runs it every 5 s, so a request that opened a removed agent's store after its purge doesn't keep the
+// subvolume from going (#412).
+func (c *Cache) CloseGone() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for a, s := range c.stores {
+		if !s.current() {
+			s.close()
+			delete(c.stores, a)
+		}
+	}
 }
 
 // Open opens the stores of agents, as the proxy does at start: each open is the start sweep (no temp file, no blob
