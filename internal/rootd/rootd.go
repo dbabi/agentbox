@@ -365,7 +365,7 @@ type server struct {
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)
 	audit func(map[string]any) error
 
-	agentMu sync.Mutex // one agent.add, agent.remove or budget.set at a time, and the day shares each writes
+	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
 	nested  func(subvol string) ([]string, error)
 	// applyOS runs accounts.Reconcile in agentbox-accounts.service: rootd's ProtectSystem=strict keeps /etc read-only here
