@@ -30,7 +30,8 @@
 #          stores, in its 1/N or in none, so a new agent of the name gets new ones; a later accounts run leaves the new
 #          agent's linger file alone. With quotas turned off rootd fences and alerts once; reconcile turns them back on
 #          and puts the stores, snapshots and undo leftovers back in 1/N with the limit the add asked for, and the
-#          archives straight under 2/0; a subvolume in data/ that 2/0 doesn't count stops reconcile. A foreign
+#          archives straight under 2/0; it keeps the Go module cache of an agent that took a removed agent's name (#487);
+#          a subvolume in data/ that 2/0 doesn't count stops reconcile. A foreign
 #          /etc/subuid entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the same
 #          accounts and nothing failed.
 # PASS/FAIL lines go to .vm/accounts-gate.txt, command output to .vm/accounts-gate.log; exit 1 on any FAIL.
@@ -250,6 +251,7 @@ check "  ... and agent add $QF again makes it new stores, in its new 1/N alone" 
 # as rootd makes them (in 1/N)
 SN=$D/agents/$QA/snapshots
 install -d -m 0700 $SN && btrfs subvolume snapshot -r -i 1/$NA $W $SN/gate >/dev/null && btrfs subvolume snapshot -i 1/$NA $W $W.undo-gate >/dev/null
+CQ=$(qid $D/cache/$QB) NQ=$(( $(id -u ag-$QB) - 70000 )) # #487: the Go module cache of $QB, a removed agent's name added again
 t0=$(date +%s)
 btrfs quota disable $M
 check "quotas off: rootd's quota check fences, as for a set flag: $QA's slice frozen, one ALERT" 'fenced true && fenced true &&
@@ -262,6 +264,8 @@ check "  ... $QA's stores, snapshot and undo leftover are back in 1/$NA, under 2
 check "  ... the removed agents' archives are straight under 2/0, their 1/N gone" '[ "$(qg 1/$NB qgroupid)" = absent ] &&
   for p in $D/archive/agent-$NB/workspace $D/archive/agent-$NB/agent/storage $D/archive/agent-$NB/$QB.undo-gate $D/archive/agent-$NF/workspace; do
   qg "$(qid $p)" parents | tr , "\n" | grep -qx 2/0 || exit 1; done'
+check "  ... $QB keeps its Go module cache, not deleted for the removed $QB: the same subvolume, back in 1/$NQ (#487)" '
+  [ "$(qid $D/cache/$QB)" = "$CQ" ] && qg "$CQ" parents | tr , "\n" | grep -qx 1/$NQ'
 check "  ... rootd's next check reads the flag 0 and thaws, and 2/0's limit leaves the reserve" 'for i in $(seq 30); do fenced false && break; sleep 1; done
   fenced false && grep -qx "frozen 0" $CG/cgroup.events && leaves'
 btrfs subvolume create $D/gate-stray >/dev/null
