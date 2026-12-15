@@ -244,8 +244,11 @@ func WriteExports(dir string) error {
 	return nil
 }
 
-// usrDirs are the host /usr dirs the stub image mounts read-only, when the host has them.
-var usrDirs = []string{"/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share", "/etc/alternatives", "/etc/ld.so.cache"}
+// usrDirs are the host /usr dirs the stub image mounts read-only, when the host has them, and the /etc paths that
+// programs from them read. /etc/ssl/certs holds the CA bundle and the hashed links into /usr/share/ca-certificates
+// that curl, Python and git verify servers with (#522); /etc/ssl/private, the host's TLS keys, stays out.
+var usrDirs = []string{"/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share",
+	"/etc/alternatives", "/etc/ld.so.cache", "/etc/ssl/certs"}
 
 // HostUsr is the part of usrDirs that exists on this host.
 //
@@ -276,7 +279,7 @@ func Skeleton() []byte {
 		tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: n, Mode: 0o644, Size: int64(len(c)), ModTime: mt})
 		tw.Write([]byte(c))
 	}
-	for _, d := range []string{"dev", "etc", "etc/alternatives", "etc/claude-code", "etc/codex", "home", "home/agent", "opt", "opt/agentbox", "opt/agentbox/exports",
+	for _, d := range []string{"dev", "etc", "etc/alternatives", "etc/claude-code", "etc/codex", "etc/ssl", "etc/ssl/certs", "home", "home/agent", "opt", "opt/agentbox", "opt/agentbox/exports",
 		"proc", "root", "run", "sys", "usr", "usr/bin", "usr/lib", "usr/lib64", "usr/libexec", "usr/local", "usr/local/bin", "usr/sbin",
 		"usr/share", "var", "workspace"} {
 		dir(d, 0o755)
