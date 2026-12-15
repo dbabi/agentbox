@@ -53,6 +53,11 @@ type Server struct {
 	// Peer is a connection's SO_PEERCRED uid; nil: peerUID (Linux).
 	Peer func(net.Conn) (uint32, error)
 	Now  func() time.Time
+	// Deny records one of the task sockets' admission refusals (#115) as a DENY (audit.Coalescer.Deny, §9, #457) and
+	// returns the id its reply carries; Revoked runs at each task's revoke, and ends its records (Coalescer.Flush).
+	// nil: none.
+	Deny    func(r ops.DenyRecord) string
+	Revoked func(task string)
 
 	store  *sql.DB
 	adm    *broker.Server // the task sockets' admission (#115): peer uid, connections, head caps
@@ -120,7 +125,7 @@ func (s *Server) Open() error {
 	s.spools = map[string]chan struct{}{}
 	s.denied = map[string]denyWin{}
 	s.running, s.merges = map[string]bool{}, map[string]*sync.Mutex{}
-	s.adm = &broker.Server{By: "git", Peer: s.Peer, Format: func(h http.Header, d ops.Denial, _ int) []byte {
+	s.adm = &broker.Server{By: "git", Peer: s.Peer, Deny: s.Deny, Format: func(h http.Header, d ops.Denial, _ int) []byte {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 		return ops.GitBody(d)
 	}}
@@ -394,7 +399,7 @@ func (s *Server) register(id, agent, c string) error {
 		MaxHeaderBytes: broker.DefaultHeadBytes, ErrorLog: log.New(io.Discard, "", 0)}
 	t.srv.SetKeepAlivesEnabled(false) // the listener checks each connection's first head; the forwarder dials per request
 	s.tasks[id] = t
-	go broker.Serve(t.srv, s.adm.Listen(ul, id, uid), id)
+	go broker.Serve(t.srv, s.adm.Listen(ul, id, agent, uid), id)
 	log.Printf("task %s (agent %s) registered: %s", id, agent, p)
 	return nil
 }
@@ -431,6 +436,9 @@ func (s *Server) revoke(id string) bool {
 		}
 	}
 	s.denyMu.Unlock()
+	if s.Revoked != nil {
+		s.Revoked(id)
+	}
 	log.Printf("task %s revoked", id)
 	return true
 }

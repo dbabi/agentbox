@@ -3,6 +3,7 @@ package gate
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/audit"
 	"agentbox/internal/broker"
 	"agentbox/internal/ops"
 	"agentbox/internal/proxy"
@@ -114,6 +116,84 @@ func TestConnCap(t *testing.T) {
 	}
 }
 
+// #457: each of the gate's own admission refusals on a task's socket, a line over its cap and one connection too many,
+// goes through Deny (agentboxd's audit.Coalescer) as a DENY that names the task and its agent; a repeat in its minute
+// gets the first one's id in its reply and sends no record, and the task's revoke sends each window's count.
+func TestAdmissionDeny(t *testing.T) {
+	recs := make(chan map[string]any, 16)
+	c := &audit.Coalescer{Send: func(r map[string]any) error { recs <- r; return nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+	record := func(task, what string) {
+		t.Helper()
+		select {
+		case r := <-recs:
+			if r["type"] != "DENY" || r["code"] != "CAP_REACHED" || r["what"] != what || r["by"] != "gate" || r["task"] != task ||
+				r["agent"] != "claude" || r["count"] != int64(1) {
+				t.Fatalf("record %v, want CAP_REACHED{%s} by gate for %s", r, what, task)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no record of %s", what)
+		}
+	}
+	// a line over the cap, twice, on a socket with slots to spare
+	s, _ := newServer(t, nil, func(s *Server) { s.Deny, s.Revoked = c.Deny, c.Flush })
+	const line, conns = "task_01JAAAAAAAAAAAAAAAAAAAAAAA", "task_01JBBBBBBBBBBBBBBBBBBBBBBB"
+	tk := addTask(t, s, line)
+	long := func() ops.Denial {
+		cn := dial(t, tk.path)
+		go cn.Write(append(bytes.Repeat([]byte("x"), MaxAskRequest+1), '\n'))
+		cn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		l, _ := bufio.NewReader(cn).ReadBytes('\n')
+		var rep struct{ Error struct{ Data ops.Denial } }
+		json.Unmarshal(l, &rep)
+		cn.Close()
+		return rep.Error.Data
+	}
+	first := long()
+	if first.Code != "CAP_REACHED" || first.What != "body_bytes" {
+		t.Fatalf("a line over the cap: %+v", first)
+	}
+	record(line, "body_bytes")
+	if d := long(); d.ID != first.ID {
+		t.Fatalf("a repeat in the minute: %+v, want the first one's id %s", d, first.ID)
+	}
+	// one connection too many, twice, on a socket of one slot
+	s1, _ := newServer(t, nil, func(s *Server) { s.Deny, s.Revoked, s.Conns = c.Deny, c.Flush, 1 })
+	tk1 := addTask(t, s1, conns)
+	if !served(t, dial(t, tk1.path), 5*time.Second) {
+		t.Fatal("the task's one connection is not served")
+	}
+	var ids []string
+	for range 2 {
+		d, ok := capReply(t, dial(t, tk1.path))
+		if !ok || d.What != "connections" {
+			t.Fatalf("one connection too many: %+v", d)
+		}
+		ids = append(ids, d.ID)
+	}
+	record(conns, "connections")
+	if ids[1] != ids[0] {
+		t.Fatalf("the refusals got ids %v: want the first one's twice", ids)
+	}
+	s.revoke(line)
+	s1.revoke(conns)
+	got := map[string]map[string]any{}
+	for range 2 {
+		select {
+		case r := <-recs:
+			got[r["what"].(string)] = r
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the revokes sent %d window counts, want 2", len(got))
+		}
+	}
+	if got["body_bytes"]["id"] != first.ID || got["body_bytes"]["count"] != int64(2) || got["connections"]["id"] != ids[0] ||
+		got["connections"]["count"] != int64(2) {
+		t.Fatalf("at the revokes: %v, want each window's count of 2 under its id", got)
+	}
+}
+
 // failing fails its first n Accepts with err.
 type failing struct {
 	net.Listener
@@ -190,7 +270,7 @@ func TestReadErrorEndsConnection(t *testing.T) {
 	}
 	done := make(chan bool)
 	go func() {
-		lines(c.(*net.UnixConn), 50*time.Millisecond, MaxRequest, func([]byte) []byte { return nil })
+		(&Server{}).lines(nil, c.(*net.UnixConn), 50*time.Millisecond, MaxRequest, func([]byte) []byte { return nil })
 		close(done)
 	}()
 	select {
@@ -423,7 +503,7 @@ func TestLineCaps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		go lines(sc.(*net.UnixConn), 200*time.Millisecond, MaxRequest, func([]byte) []byte { return []byte("{}") })
+		go (&Server{}).lines(nil, sc.(*net.UnixConn), 200*time.Millisecond, MaxRequest, func([]byte) []byte { return []byte("{}") })
 		go cl.Write(c.send)
 		cl.SetReadDeadline(time.Now().Add(5 * time.Second))
 		line, err := bufio.NewReader(cl).ReadBytes('\n')

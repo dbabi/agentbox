@@ -104,8 +104,8 @@ type Server struct {
 	// BudgetLeft sends budget.left{task} on rootd.sock and returns its reply line (§6.3): the task's spend left in whole
 	// cents, Cedar's budgetLeftCents. nil, an error or a refusal: 0.
 	BudgetLeft func(task string) ([]byte, error)
-	// Deny records one Cedar denial as a DENY (audit.Coalescer.Deny, §9) and returns the id its reply carries. nil:
-	// none is recorded.
+	// Deny records one Cedar denial, or one of a task socket's admission refusals (#115, #457), as a DENY
+	// (audit.Coalescer.Deny, §9) and returns the id its reply carries. nil: none is recorded.
 	Deny func(r ops.DenyRecord) string
 	// RiskOps are the ops whose riskEscalated is true, on a test box (AGENTBOX_TEST_RISK_OPS); never ask.quote or
 	// ask.batch.
