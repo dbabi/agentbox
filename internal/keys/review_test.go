@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"agentbox/internal/broker"
+	"agentbox/internal/broker/brokertest"
 )
 
 // open is how many of the ledger's reservations are not settled yet.
@@ -185,6 +186,43 @@ func TestBodyCapMemory(t *testing.T) {
 		if st != 413 || env.Agentbox.Code != "CAP_REACHED" || env.Agentbox.What != c.what || n > 6*MaxBody {
 			t.Errorf("%s: %d %+v, %d MiB allocated", c.what, st, env.Agentbox, n>>20)
 		}
+	}
+}
+
+// #506: 4 MiB of gzip deflate blocks that decode to nothing, which no decode cap sees, get 413
+// CAP_REACHED{decoded_bytes} within brokertest.Refusal, before the vendor sees anything, and keys' allocation for them
+// stays bounded: the decoder would build new Huffman tables for every block, about 1 GiB of them.
+func TestBodyInflateBound(t *testing.T) {
+	f := newFixture(t, sseReply(stream...))
+	body := brokertest.EmptyBlocks(4 << 20)
+	var st int
+	var d time.Duration
+	var env struct{ Agentbox struct{ Code, What string } }
+	n := allocs(func() {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(f.srv.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		t0 := time.Now()
+		go func() {
+			fmt.Fprintf(conn, "POST /anthropic/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"+
+				"Content-Encoding: gzip\r\n\r\n", len(body))
+			conn.Write(body)
+		}()
+		conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d = time.Since(t0)
+		b, _ := io.ReadAll(resp.Body)
+		json.Unmarshal(b, &env)
+		st = resp.StatusCode
+	})
+	if st != 413 || env.Agentbox.Code != "CAP_REACHED" || env.Agentbox.What != "decoded_bytes" || d > brokertest.Refusal || n > 64<<20 ||
+		f.vendor.count() != 0 {
+		t.Errorf("4 MiB of empty blocks: %d %+v after %v, %d MiB allocated, %d vendor requests", st, env.Agentbox, d, n>>20, f.vendor.count())
 	}
 }
 

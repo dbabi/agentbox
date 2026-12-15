@@ -1,0 +1,110 @@
+// Package brokertest holds test inputs for the brokers' request bodies. It is never part of a release.
+package brokertest
+
+import (
+	"bytes"
+	"encoding/binary"
+)
+
+// Refusal is how soon a broker refuses EmptyBlocks of 4 MiB (#506): 100 ms, and a second under the race detector.
+const Refusal = refusal
+
+// EmptyBlocks is one gzip member of at least size bytes that decodes to nothing (#506): dynamic deflate blocks of
+// about 155 bytes, each holding only its end-of-block code, then one empty fixed block that ends the stream. Each
+// block's literal code reaches 15 bits under 137 of its 512 9-bit prefixes, so Go's compress/flate builds 137 link
+// tables for each block, about 36 KiB, while it decodes no byte.
+func EmptyBlocks(size int) []byte {
+	var w bitWriter
+	w.b.Write([]byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff}) // the gzip header: deflate, no name, no mtime
+	for w.b.Len() < size {
+		w.bits(0, 1)  // BFINAL: more blocks follow
+		w.bits(2, 2)  // BTYPE: dynamic codes
+		w.bits(29, 5) // HLIT: 286 literal/length codes
+		w.bits(1, 5)  // HDIST: 2 distance codes
+		w.bits(15, 4) // HCLEN: all 19 code length codes
+		// code length code lengths, in the order 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15:
+		// symbols 0-15 get 4 bits each, a complete code whose canonical code for symbol s is s itself
+		for i := range 19 {
+			w.bits(uint32(min(i/3, 1))*4, 3)
+		}
+		for _, l := range litLens {
+			w.code(uint32(l), 4)
+		}
+		w.code(1, 4) // two distance codes of 1 bit each: complete
+		w.code(1, 4)
+		w.code(eob, 15)
+	}
+	w.bits(1, 1) // BFINAL
+	w.bits(1, 2) // BTYPE: fixed codes
+	w.bits(0, 7) // end of block
+	w.flush()
+	w.b.Write(binary.LittleEndian.AppendUint64(nil, 0)) // CRC-32 and size of nothing
+	return w.b.Bytes()
+}
+
+// litLens are the blocks' literal/length code lengths, a complete code: seven short codes (1, 3, 4, 5, 7, 8 and 9
+// bits) fill 375 of the 512 9-bit prefixes, 136 more hold two 10-bit codes each, and the last one a chain of codes down
+// to two of 15 bits, one of them end-of-block (256).
+var litLens = func() []int {
+	l := make([]int, 286)
+	copy(l, []int{1, 3, 4, 5, 7, 8, 9})
+	for s := 7; s < 286; s++ {
+		l[s] = 10
+	}
+	copy(l[279:], []int{10, 11, 12, 13, 14, 15})
+	l[256] = 15
+	return l
+}()
+
+// eob is end-of-block's canonical code under litLens (RFC 1951 3.2.2).
+var eob = func() uint32 {
+	var count [16]uint32
+	for _, n := range litLens {
+		count[n]++
+	}
+	count[0] = 0
+	var next [16]uint32
+	for b, code := 1, uint32(0); b < 16; b++ {
+		code = (code + count[b-1]) << 1
+		next[b] = code
+	}
+	for s, n := range litLens {
+		if s == 256 {
+			return next[n]
+		}
+		if n > 0 {
+			next[n]++
+		}
+	}
+	panic("no end-of-block code")
+}()
+
+// bitWriter packs deflate's bits, least significant first.
+type bitWriter struct {
+	b   bytes.Buffer
+	acc uint32
+	n   uint
+}
+
+// bits writes the n low bits of v, least significant first, as deflate writes its header fields.
+func (w *bitWriter) bits(v uint32, n uint) {
+	w.acc |= v << w.n
+	for w.n += n; w.n >= 8; w.n -= 8 {
+		w.b.WriteByte(byte(w.acc))
+		w.acc >>= 8
+	}
+}
+
+// code writes an n-bit Huffman code, most significant bit first.
+func (w *bitWriter) code(c uint32, n uint) {
+	for i := int(n) - 1; i >= 0; i-- {
+		w.bits(c>>uint(i)&1, 1)
+	}
+}
+
+func (w *bitWriter) flush() {
+	if w.n > 0 {
+		w.b.WriteByte(byte(w.acc))
+		w.acc, w.n = 0, 0
+	}
+}

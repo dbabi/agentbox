@@ -235,6 +235,61 @@ func (c *Capped) Error() string { return "CAP_REACHED " + c.What }
 // ErrEncoding is a request body in a Content-Encoding other than identity or gzip.
 var ErrEncoding = errors.New("unsupported Content-Encoding")
 
+// InflateSlack and InflateRatio bound a gzip body's decode by what it decodes to (#506): past InflateSlack bytes, plus
+// one for each InflateRatio it decoded, the decoder may read no more than it wrote. A deflate block that decodes to
+// nothing still costs the decoder new Huffman tables, so blocks of nothing would cost seconds of CPU and GiBs of
+// garbage at a body cap, and no decode cap would see them. No encoder writes such blocks: zlib, Go and miniz store a
+// block that doesn't compress, at 5 bytes in 64 KiB, and the slack covers the decoder's 32 KiB window and read buffer.
+const (
+	InflateSlack = 64 << 10
+	InflateRatio = 1024
+)
+
+// ErrInflate is a gzip body that reads past the bound of InflateSlack and InflateRatio.
+var ErrInflate = errors.New("gzip body: its deflate blocks hold far more than they decode to")
+
+// Gunzip decodes r's first gzip member, as ReadBody and the git service do, and keeps the decoder's reads of r within
+// InflateSlack and InflateRatio of what it decoded: past them, a Read fails with ErrInflate.
+func Gunzip(r io.Reader) (io.Reader, error) {
+	g := &gunzip{}
+	g.in = &inflateIn{r: r, g: g}
+	zr, err := gzip.NewReader(g.in)
+	if err != nil {
+		return nil, err
+	}
+	zr.Multistream(false)
+	g.zr = zr
+	return g, nil
+}
+
+type gunzip struct {
+	zr  *gzip.Reader
+	in  *inflateIn
+	out int64 // bytes decoded
+}
+
+func (g *gunzip) Read(p []byte) (int, error) {
+	n, err := g.zr.Read(p)
+	g.out += int64(n)
+	return n, err
+}
+
+// inflateIn is the compressed side, under gzip's own read buffer.
+type inflateIn struct {
+	r io.Reader
+	g *gunzip
+	n int64 // bytes read
+}
+
+func (i *inflateIn) Read(p []byte) (int, error) {
+	if i.n > i.g.out+i.g.out/InflateRatio+InflateSlack {
+		return 0, ErrInflate
+	}
+	n, err := i.r.Read(p)
+	i.n += int64(n)
+	return n, err
+}
+
 // BodyGrace and MinBodyRate pace a request body (#315): after BodyGrace it must keep arriving at MinBodyRate on
 // average, or it is cut with CAP_REACHED{read_timeout}. A local forwarder sends megabytes a second; a body that
 // trickles in only holds a slot or a spool file.
@@ -277,9 +332,10 @@ func (p *paced) Read(b []byte) (int, error) {
 }
 
 // ReadBody reads r's body within the caps (#115): at most max bytes as sent (body_bytes) and, for a gzip body, at most
-// max bytes decoded (decoded_bytes), so a zip bomb stops at the cap; all within the server's ReadTimeout and at the
-// pace of Paced (read_timeout). Memory stays within about twice max. It then lifts the connection's read deadline, so
-// a long streamed answer is not cut off once ReadTimeout passes.
+// max bytes decoded (decoded_bytes), so a zip bomb stops at the cap, with Gunzip's bound on the decode's work, which
+// refuses as decoded_bytes too (#506); all within the server's ReadTimeout and at the pace of Paced (read_timeout).
+// Memory stays within about twice max. It then lifts the connection's read deadline, so a long streamed answer is not
+// cut off once ReadTimeout passes.
 func ReadBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte, error) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, io.NopCloser(Paced(w, r)), max))
 	var mb *http.MaxBytesError
@@ -300,16 +356,17 @@ func ReadBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte, error)
 	case enc != "gzip":
 		return nil, ErrEncoding
 	}
-	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	zr, err := Gunzip(bytes.NewReader(raw))
 	if err != nil {
 		return nil, ErrEncoding
 	}
-	zr.Multistream(false)
 	out, err := io.ReadAll(io.LimitReader(zr, max+1))
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrInflate):
+		return nil, &Capped{"decoded_bytes", max}
+	case err != nil:
 		return nil, ErrEncoding
-	}
-	if int64(len(out)) > max {
+	case int64(len(out)) > max:
 		return nil, &Capped{"decoded_bytes", max}
 	}
 	return out, nil

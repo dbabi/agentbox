@@ -3,7 +3,6 @@ package git
 import (
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -715,9 +714,10 @@ const spoolSlack = 1 << 20
 
 // spool makes a request body plain: net/http/cgi refuses a chunked body, and git sends one for every POST over
 // http.postBuffer. The body goes to a file in git/.spool, so it counts against git/'s quota, gzip-decoded first if gz,
-// and r gets it with its length. The file holds at most limit+1 bytes. over is true when the body had more: then the
-// rest is read and dropped at the body's pace, so the client has sent all of it before any reply, and its write can't
-// fail before it reads the reply. done removes the file.
+// and r gets it with its length. The file holds at most limit+1 bytes. over is true when the body had more, or when
+// its gzip decode read past broker.Gunzip's bound (#506): then the rest is read and dropped at the body's pace, so the
+// client has sent all of it before any reply, and its write can't fail before it reads the reply. done removes the
+// file.
 func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over bool, err error) {
 	dir := filepath.Join(s.Root, ".spool")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -730,16 +730,15 @@ func (s *Server) spool(r *http.Request, limit int64, gz bool) (done func(), over
 	done = func() { f.Close(); os.Remove(f.Name()) }
 	var src io.Reader = r.Body
 	if gz {
-		zr, err := gzip.NewReader(r.Body)
+		zr, err := broker.Gunzip(r.Body) // one member, as http-backend inflates it
 		if err != nil {
 			done()
 			return nil, false, err
 		}
-		zr.Multistream(false) // one member, as http-backend inflates it
 		src = zr
 	}
 	n, err := io.Copy(f, io.LimitReader(src, limit+1))
-	if err == nil && n > limit {
+	if err == nil && n > limit || errors.Is(err, broker.ErrInflate) {
 		over = true
 		_, err = io.Copy(io.Discard, r.Body)
 	}
@@ -875,7 +874,7 @@ type upload struct {
 func parseUpload(b []byte, enc string) (upload, bool) {
 	var q upload
 	if enc == "gzip" || enc == "x-gzip" {
-		zr, err := gzip.NewReader(bytes.NewReader(b))
+		zr, err := broker.Gunzip(bytes.NewReader(b)) // a decode past its bound doesn't parse (#506)
 		if err != nil {
 			return q, false
 		}

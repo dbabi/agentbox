@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -577,6 +579,10 @@ func TestWants(t *testing.T) {
 	if w, ok := Wants(zb.Bytes(), "gzip"); ok {
 		t.Errorf("a gzip body over %d decoded bytes parsed: %d wants, the last %s", maxWantBody, len(w), w[len(w)-1])
 	}
+	// #506: deflate blocks that decode to nothing stop at broker.Gunzip's bound, and then may want anything
+	if w, ok := Wants(brokertest.EmptyBlocks(4<<20), "gzip"); ok {
+		t.Errorf("4 MiB of empty deflate blocks parsed: %v", w)
+	}
 	if _, ok := Wants([]byte(v0), "br"); ok {
 		t.Error("an unknown encoding parsed")
 	}
@@ -905,6 +911,50 @@ func TestServeGzipPush(t *testing.T) {
 	}
 	if _, err := gitTry(repo, nil, "rev-parse", "-q", "--verify", "refs/heads/agent/claude/bomb"); err == nil {
 		t.Fatal("the push with a Content_Encoding header was stored")
+	}
+}
+
+// #506: a gzip push of 4 MiB of deflate blocks that decode to nothing, which no decode cap sees, gets 413
+// CAP_REACHED{decoded_bytes} within brokertest.Refusal, with the service's allocation bounded, and none of it reaches
+// git: the decoder would build new Huffman tables for every block, about 1 GiB of them. The decode stops at its bound,
+// and the rest of the body is read and dropped, as for a push past the cap.
+func TestServeGzipPushInflateBound(t *testing.T) {
+	b := newHTTPBox(t)
+	repo := Repo(b.s.Root, "claude", "app")
+	pushes := len(b.rd.seen("op", "push.report"))
+	body := brokertest.EmptyBlocks(4 << 20)
+	var r *http.Response
+	var out []byte
+	var d time.Duration
+	var m0, m1 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	req, _ := http.NewRequest(http.MethodPost, b.url+"/app/git-receive-pack", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+	req.Header.Set("Content-Encoding", "gzip")
+	t0 := time.Now()
+	r, err := httpClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ = io.ReadAll(r.Body)
+	r.Body.Close()
+	d = time.Since(t0)
+	runtime.ReadMemStats(&m1)
+	if c, den, ok := ops.ParseDenialHeader(r.Header.Get(ops.DenialHeaderName)); r.StatusCode != 413 || !ok || c != ops.CapReached ||
+		den.What != "decoded_bytes" || d > brokertest.Refusal || m1.TotalAlloc-m0.TotalAlloc > 64<<20 {
+		t.Fatalf("4 MiB of empty blocks: %d %q %.200q after %v, %d MiB allocated", r.StatusCode, r.Header.Get(ops.DenialHeaderName), out, d,
+			(m1.TotalAlloc-m0.TotalAlloc)>>20)
+	}
+	denyRecord(t, b, "decoded_bytes")
+	if n := len(b.rd.seen("op", "push.report")); n != pushes {
+		t.Fatalf("git ran the push: %d more push.report", n-pushes)
+	}
+	if out, err := gitTry(repo, nil, "for-each-ref"); err != nil || strings.TrimSpace(out) != "" {
+		t.Fatalf("refs after the refused push: %q %v", out, err)
+	}
+	if l, _ := os.ReadDir(filepath.Join(b.s.Root, ".spool")); len(l) != 0 {
+		t.Fatalf("spool files left: %v", l)
 	}
 }
 

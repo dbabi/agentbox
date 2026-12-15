@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/canary"
 	"agentbox/internal/ops"
 )
@@ -539,6 +540,58 @@ func TestDescriptorRefused(t *testing.T) {
 	io.WriteString(conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
 	if st, _ := reply(t, conn); st != 200 || served.Load() != 1 {
 		t.Errorf("a request without one: %d, %d served", st, served.Load())
+	}
+}
+
+// #506: a gzip body of deflate blocks that decode to nothing costs the decoder new Huffman tables for each block, and
+// no decode cap sees it: 4 MiB of them get CAP_REACHED{decoded_bytes} within brokertest.Refusal, with the decode's
+// garbage bounded. ReadBody still reads what encoders write: incompressible data, which they store, a sync flush every
+// 16 KiB, and a few bytes, where the gzip framing outweighs the data.
+func TestReadBodyInflateBound(t *testing.T) {
+	const limit = 32 << 20
+	read := func(body []byte) ([]byte, error, time.Duration, uint64) {
+		r, _ := http.NewRequest("POST", "/", bytes.NewReader(body))
+		r.Header.Set("Content-Encoding", "gzip")
+		var b []byte
+		var err error
+		t0 := time.Now()
+		n := allocs(func() { b, err = ReadBody(nopWriter{}, r, limit) })
+		return b, err, time.Since(t0), n
+	}
+	_, err, d, n := read(brokertest.EmptyBlocks(4 << 20))
+	if c := (*Capped)(nil); !errors.As(err, &c) || *c != (Capped{"decoded_bytes", limit}) || d > brokertest.Refusal || n > 64<<20 {
+		t.Errorf("4 MiB of empty blocks: %v after %v, %d MiB allocated", err, d, n>>20)
+	}
+	rnd := make([]byte, 8<<20)
+	for i := range rnd {
+		rnd[i] = byte(i * 2654435761 >> 13) // no run gzip compresses
+	}
+	gz := func(data []byte, flush int) []byte {
+		var z bytes.Buffer
+		w := gzip.NewWriter(&z)
+		for len(data) > 0 {
+			k := min(len(data), max(flush, 1))
+			w.Write(data[:k])
+			if flush > 0 {
+				w.Flush()
+			}
+			data = data[k:]
+		}
+		w.Close()
+		return z.Bytes()
+	}
+	for _, c := range []struct {
+		name string
+		data []byte
+		body []byte
+	}{
+		{"8 MiB stored", rnd, gz(rnd, 0)},
+		{"a sync flush every 16 KiB", rnd[:1<<20], gz(rnd[:1<<20], 16<<10)},
+		{"two bytes", []byte("hi"), gz([]byte("hi"), 0)},
+	} {
+		if b, err, _, _ := read(c.body); err != nil || !bytes.Equal(b, c.data) {
+			t.Errorf("%s: %d bytes from %d, %v", c.name, len(b), len(c.body), err)
+		}
 	}
 }
 
