@@ -67,7 +67,7 @@ reboot_vm() { old=$(bootid); echo 'systemctl reboot' | root >/dev/null 2>&1 || :
 # guest: run the check script on stdin as root; its PASS/FAIL/ENV lines land in OUT, a missing "fails=" counts as a FAIL
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
-  while IFS= read -r l; do case $l in PASS*|FAIL*|ENV*) log "$l" ;; *) echo "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
+  while IFS= read -r l; do case $l in PASS*|FAIL*|ENV*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
 # The guest-side helpers every check block starts with. qg ID FIELD reads one qgroup field from btrfs's JSON.
