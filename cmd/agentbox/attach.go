@@ -84,6 +84,7 @@ func cmdAttach(args []string) error {
 	var rep struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
+		Nonce string `json:"nonce"`
 	}
 	if json.Unmarshal(line, &rep) != nil || !rep.OK {
 		return fmt.Errorf("attach: refused: %s", rep.Error)
@@ -96,25 +97,27 @@ func cmdAttach(args []string) error {
 		io.Copy(c, in)
 		c.(*net.UnixConn).CloseWrite() // the session keeps running; rootd stops forwarding input
 	}()
-	var end tail
-	if _, err := io.Copy(io.MultiWriter(os.Stdout, &end), r); err != nil {
+	// rootd writes its end line after the session's last byte (#213), with the nonce of its reply (#508): a rootd that
+	// stops before it leaves the session's last line last, and no copy there carries the nonce
+	want := []byte("\r\n" + rootd.AttachClean + rootd.AttachEnd(rep.Nonce))
+	end := &tail{n: len(want)}
+	if _, err := io.Copy(io.MultiWriter(os.Stdout, end), r); err != nil {
 		return err
 	}
-	// rootd writes its end line after the session's last byte (#213). shortcut: a rootd that stops before writing it
-	// leaves the session's last line last, which can copy AttachClean (tasks stay blocked); frame rootd's lines if that
-	// exit status must hold.
-	if !bytes.HasSuffix(end, []byte("\r\n"+rootd.AttachClean+"\r\n")) {
+	if !bytes.HasSuffix(end.b, want) {
 		return errors.New("attach: the session failed or tasks stay blocked (agentbox attach status)")
 	}
 	return nil
 }
 
-// tail keeps the last bytes written to it: enough for rootd's end line.
-type tail []byte
+// tail keeps the last n bytes written to it: enough for rootd's end line.
+type tail struct {
+	n int
+	b []byte
+}
 
 func (t *tail) Write(p []byte) (int, error) {
-	n := len(rootd.AttachClean) + 4
-	*t = append(*t, p[max(0, len(p)-n):]...)
-	*t = (*t)[max(0, len(*t)-n):]
+	t.b = append(t.b, p[max(0, len(p)-t.n):]...)
+	t.b = t.b[max(0, len(t.b)-t.n):]
 	return len(p), nil
 }

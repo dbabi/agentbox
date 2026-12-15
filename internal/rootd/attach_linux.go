@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -177,7 +178,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c.SetReadDeadline(time.Time{})
-	if _, err := c.Write(encode(reply{"ok": true, "session": id})); err != nil {
+	nonce := rand.Text() // for the end line: only agentbox attach gets it (#508)
+	if _, err := c.Write(encode(reply{"ok": true, "session": id, "nonce": nonce})); err != nil {
 		cancel()
 	}
 	for _, m := range missing { // before the session's first byte: the broker it goes without (#531)
@@ -275,7 +277,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	result("executed", detail)
 	log.Printf("agent.attach %s: session %s ended (%v); %s", r.Name, id, runErr, status)
 	// one line with both results, the last the admin reads: agentbox attach exits 0 only on AttachClean (#213)
-	c.Write([]byte("\r\n[agentbox] session ended; " + status + "; " + exit + "\r\n"))
+	c.Write([]byte("\r\n[agentbox] session ended; " + status + "; " + exit + AttachEnd(nonce)))
 	c.CloseWrite()
 	c.SetReadDeadline(time.Now().Add(5 * time.Second)) // the admin's side closes once it has read the end
 	wg.Wait()

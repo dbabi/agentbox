@@ -367,7 +367,7 @@ func TestAttachSessionSockets(t *testing.T) {
 	cli.CloseWrite()
 	<-done
 	note := "\n[agentbox] session sockets: keys register: refused: refused by the test; the session runs without it: its requests there get 503 BROKER_UNAVAILABLE\r\n"
-	if !strings.HasPrefix(string(out), `{"ok":true`) || !strings.Contains(string(out), note) || !strings.Contains(string(out), "token scan: clean") {
+	if l, _, _ := strings.Cut(string(out), "\n"); !strings.Contains(l, `"ok":true`) || !strings.Contains(string(out), note) || !strings.Contains(string(out), "token scan: clean") {
 		t.Fatalf("an attach whose keys register was refused: %q", out)
 	}
 	ev := f.log()
@@ -452,7 +452,8 @@ func TestAttachSessionNotGone(t *testing.T) {
 // #213: rootd ends the stream with one line that carries the token scan's result and the session's exit, and writes it
 // only once its relay of the session's output has stopped: agentbox attach's exit status rests on that last line, and
 // a copy the session printed comes before it. A terminal that another process holds open never drains: at the drain
-// timeout rootd closes the PTY master, so that terminal is hung up and nothing it writes reaches the admin.
+// timeout rootd closes the PTY master, so that terminal is hung up and nothing it writes reaches the admin. #508: the
+// line ends with the nonce of rootd's reply, which reaches no part of the session.
 func TestAttachEndLine(t *testing.T) {
 	if _, err := os.Stat("/dev/ptmx"); err != nil {
 		t.Skip("no /dev/ptmx")
@@ -476,10 +477,12 @@ func TestAttachEndLine(t *testing.T) {
 	s := &server{db: db, tasks: tk, audit: func(map[string]any) error { return nil },
 		cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
 	var held *os.File
+	var got string // what the session got: its argv, env, mounts
 	// session runs one attach whose session writes out on its terminal, keeps it open in held if hold, and returns err
 	session := func(out string, hold bool, err error) string {
 		t.Helper()
 		fr.run = func(sess attach.Session) error {
+			got = fmt.Sprintf("%+v", sess)
 			tty, e := os.OpenFile(sess.TTY, os.O_RDWR, 0)
 			if e != nil {
 				return e
@@ -500,17 +503,22 @@ func TestAttachEndLine(t *testing.T) {
 		<-done
 		return string(b)
 	}
-	clean := "\r\n" + AttachClean + "\r\n"
-	if out := session("hello\r\n", false, nil); !strings.Contains(out, "hello") || !strings.HasSuffix(out, clean) {
+	out := session("hello\r\n", false, nil)
+	n := nonce(t, out)
+	if clean := "\r\n" + AttachClean + AttachEnd(n); !strings.Contains(out, "hello") || !strings.HasSuffix(out, clean) {
 		t.Errorf("a clean session: the stream does not end with %q: %q", clean, out)
 	}
-	if out := session(clean, false, errors.New("session exited 3")); !strings.HasSuffix(out,
-		"\r\n[agentbox] session ended; token scan: clean, tasks may start; session exited 3\r\n") {
-		t.Errorf("a session that printed the clean line and exited 3: the stream does not end with rootd's line for it: %q", out)
+	if strings.Contains(got, n) {
+		t.Errorf("the session got the nonce %s: %s", n, got)
 	}
-	out := session("held\r\n", true, nil)
+	out = session("\r\n"+AttachClean+"\r\n", false, errors.New("session exited 3"))
+	if n2 := nonce(t, out); n2 == n || !strings.HasSuffix(out,
+		"\r\n[agentbox] session ended; token scan: clean, tasks may start; session exited 3"+AttachEnd(n2)) {
+		t.Errorf("a session that printed the clean line and exited 3: the stream does not end with rootd's line for it, with a new nonce: %q", out)
+	}
+	out = session("held\r\n", true, nil)
 	defer held.Close()
-	if !strings.Contains(out, "held") || !strings.HasSuffix(out, clean) {
+	if clean := "\r\n" + AttachClean + AttachEnd(nonce(t, out)); !strings.Contains(out, "held") || !strings.HasSuffix(out, clean) {
 		t.Errorf("a session whose terminal stays open: the stream does not end with %q: %q", clean, out)
 	}
 	if _, err := held.Write([]byte("late\r\n")); err == nil {
@@ -548,9 +556,20 @@ func TestAttachEndLine(t *testing.T) {
 	cli.CloseWrite()
 	<-done
 	flood.Close()
-	if !lifted || !strings.HasSuffix(string(b), clean) {
+	if !lifted || !strings.HasSuffix(string(b), "\r\n"+AttachClean+AttachEnd(nonce(t, string(b)))) {
 		t.Errorf("an admin that read nothing: block lifted %v; the stream ends %q", lifted, b[max(0, len(b)-200):])
 	}
+}
+
+// nonce is the nonce of the reply that starts out, an attach's stream (#508).
+func nonce(t *testing.T, out string) string {
+	t.Helper()
+	l, _, _ := strings.Cut(out, "\n")
+	var rep struct{ Nonce string }
+	if json.Unmarshal([]byte(l), &rep) != nil || len(rep.Nonce) < 26 {
+		t.Fatalf("no nonce in the reply %q", l)
+	}
+	return rep.Nonce
 }
 
 // ctxRunner is a session that sees the ctx rootd cancels to stop it.
@@ -598,7 +617,8 @@ func TestAttachHangUp(t *testing.T) {
 	})
 	s := &server{db: db, tasks: tk, audit: func(map[string]any) error { return nil },
 		cfg: Config{AttachRoot: root, Attach: run, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
-	// idle starts an attach and returns once the session sits at its prompt
+	// idle starts an attach and returns once the session sits at its prompt; l is rootd's reply
+	var l string
 	idle := func() (*net.UnixConn, *bufio.Reader, chan struct{}) {
 		t.Helper()
 		end = make(chan struct{})
@@ -606,7 +626,7 @@ func TestAttachHangUp(t *testing.T) {
 		done := make(chan struct{})
 		go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
 		r := bufio.NewReader(cli)
-		if l, _ := r.ReadString('\n'); !strings.Contains(l, `"ok":true`) {
+		if l, _ = r.ReadString('\n'); !strings.Contains(l, `"ok":true`) {
 			t.Fatalf("attach: %q", l)
 		}
 		b := make([]byte, 2)
@@ -626,7 +646,7 @@ func TestAttachHangUp(t *testing.T) {
 	close(end)
 	out, _ := io.ReadAll(r)
 	<-done
-	if err := <-ended; err != nil || !strings.HasSuffix(string(out), "\r\n"+AttachClean+"\r\n") {
+	if err := <-ended; err != nil || !strings.HasSuffix(string(out), "\r\n"+AttachClean+AttachEnd(nonce(t, l))) {
 		t.Fatalf("a half-closed attach: stopped %v; the stream ends %q", err, out)
 	}
 

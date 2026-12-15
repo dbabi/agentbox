@@ -500,6 +500,7 @@ Each service runs as its own Linux user, with only the access it needs.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
 - `agentbox attach` ends with one line from rootd that gives the scan's result and the session's exit status.
   It exits 0 only when the session exited 0 and the scan was clean.
+  The line ends with a random nonce that rootd sent `agentbox attach` at the start, which the session never sees, so a session can't fake the line.
 - `agentbox attach rescan --agent <name>` scans again and lifts a clean block.
   It exits 1 while the block stands.
   After a rootd restart, the token versions rootd saw are gone, so it lifts the block only with `--ack-restart`, once you have checked the workspace by hand.

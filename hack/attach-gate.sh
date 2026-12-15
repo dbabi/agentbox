@@ -39,9 +39,10 @@
 #          until the file is regular again (#224). A session whose systemd-run client is killed is stopped by rootd
 #          before the token scan (its unit has memory.oom.group 1, so an OOM kill takes all of it, #218), and one that
 #          a SIGKILL of rootd leaves running is stopped by rootd's next start,
-#          which drops it as a writer of the workspace; its block stays until --ack-restart (#210). A session idle at its
-#          prompt whose admin's agentbox attach is killed is stopped once rootd sees the connection hang up, and its
-#          clean token scan lifts the block (#464). A hostile workspace (links to /etc/shadow, rootd.db and a token
+#          which drops it as a writer of the workspace; its block stays until --ack-restart (#210). That session's last
+#          line copies the clean end line, which carries no nonce, so its agentbox attach exits 1 (#508). A session
+#          idle at its prompt whose admin's agentbox attach is killed is stopped once rootd sees the connection hang
+#          up, and its clean token scan lifts the block (#464). A hostile workspace (links to /etc/shadow, rootd.db and a token
 #          file outside, a symlinked .claude/, FIFOs, a 2 GiB sparse go.sum and CLAUDE.md): the control-path gate
 #          names the link, not what is behind it; a session-home credential file linked outside refuses the attach,
 #          naming it; with that link gone the attach and its token scan finish clean within 120 s (#107). Past 50
@@ -291,7 +292,9 @@ sesunit() { systemctl --user -M ag-at@ list-units --all --no-legend "agentbox-at
 sesgone() { for i in $(seq 300); do [ -z "$(sesunit "$1")" ] && [ ! -e "$AS/agentbox-attach-$1.service" ] && return; sleep 0.2; done; return 1; }
 printf 'exit\n' > /tmp/gate-k0-in
 printf 'trap "" HUP; touch %s/k1; sleep 600\n' $M > /tmp/gate-k1-in
-printf 'trap "" HUP; touch %s/k2; sleep 600\n' $M > /tmp/gate-k2-in
+# #508: k2's last output is a copy of rootd's clean end line, which a rootd killed before its own leaves last (-opost:
+# the terminal sends the line as printed, with no CR added before its LF)
+printf 'trap "" HUP; stty -opost; printf "\\r\\n[agentbox] session ended; token scan: clean, tasks may start; session exited 0\\r\\n"; touch %s/k2; sleep 600\n' $M > /tmp/gate-k2-in
 typed /tmp/gate-k0-in | attach --cli bash >/tmp/gate-k0 2>&1 # a refusal's digest, if an earlier attach changed a control path
 ( typed /tmp/gate-k1-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-k0) >/tmp/gate-k1 2>&1 & )
 for i in $(seq 300); do [ -e $M/k1 ] && break; sleep 0.2; done
@@ -303,8 +306,9 @@ check "#210 a session whose systemd-run is killed: rootd stops its unit before t
   for i in $(seq 300); do grep -qF "[agentbox] session ended" /tmp/gate-k1 && break; sleep 0.2; done; cat -v /tmp/gate-k1; echo "session $S1";
   [ -e $M/k1 ] && [ -n "$S1" ] && grep -qF "[agentbox] session ended; token scan: clean, tasks may start" /tmp/gate-k1 &&
   [ -z "$(sesunit $S1)" ] && [ ! -e $AS/agentbox-attach-$S1.service ]'
-( typed /tmp/gate-k2-in | attach --cli bash >/tmp/gate-k2 2>&1 & )
-for i in $(seq 300); do [ -e $M/k2 ] && break; sleep 0.2; done
+( { typed /tmp/gate-k2-in | attach --cli bash; echo "attach-exit=$?"; } >/tmp/gate-k2 2>&1 & )
+for i in $(seq 300); do [ -e $M/k2 ] && tail -c 18 /tmp/gate-k2 | grep -q "session exited 0" && break; sleep 0.2; done
+K2L=$(tail -c 18 /tmp/gate-k2 | grep -c "session exited 0") # 1: the copy was the stream's last line when rootd died
 S2=$(ses bash) R1=$(systemctl show -P MainPID agentbox-rootd.service)
 systemctl kill -s KILL agentbox-rootd.service
 for i in $(seq 150); do r=$(systemctl show -P MainPID agentbox-rootd.service); [ "$r" != 0 ] && [ "$r" != "$R1" ] && systemctl is-active -q agentbox-rootd && break; sleep 0.2; done
@@ -315,6 +319,10 @@ check "#210 rootd SIGKILLed mid-attach: its start stops the session, no unit or 
   grep "\"type\":\"WRITER_DEL\"" /tmp/gate-audit-k | grep -q "\"holder\":\"session:$S2\"" &&
   python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:/var/lib/agentbox/audit/taint.db?mode=ro\",uri=True); sys.exit(c.execute(\"select count(*) from writers where holder=?\",(\"session:$S2\",)).fetchone()[0])" &&
   $B attach status | grep -q "\"session\":\"$S2\",\"reason\":\"attach_live\""'
+check "#508 its agentbox attach exits 1: the session's copy of the clean end line came last, and no copy carries the nonce of rootd's reply" '
+  for i in $(seq 50); do grep -q "^attach-exit=" /tmp/gate-k2 && break; sleep 0.2; done; tail -c 600 /tmp/gate-k2 | cat -v; echo;
+  [ "$K2L" = 1 ] && ! grep -q "; nonce " /tmp/gate-k2 &&
+  grep -qF "agentbox: attach: the session failed or tasks stay blocked" /tmp/gate-k2 && grep -qx "attach-exit=1" /tmp/gate-k2'
 check "  ... a clean rescan keeps the block until --ack-restart, which lifts it" '$B attach rescan --agent at > /tmp/gate-rk; r=$?; cat /tmp/gate-rk;
   [ $r = 1 ] && grep -q -- "--ack-restart" /tmp/gate-rk && $B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false"'
 # #464: a session idle at its prompt writes nothing, so no failed write tells rootd that its admin is gone: the hang-up
