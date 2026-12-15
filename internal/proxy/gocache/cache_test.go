@@ -517,12 +517,24 @@ func TestMismatchAndCorrupt(t *testing.T) {
 	}
 }
 
-// A version the checksum database doesn't hold is a plain 404, not an alert. An inconsistent log is sumdb_security:
-// the agent's fills stop until cache.purge, with no upstream request, and another agent's don't.
+// A version the checksum database doesn't hold, though upstream serves its file, is a plain 404, not an alert: one
+// failed fill record, reason lookup, and no stop (#467). An inconsistent log is sumdb_security: the agent's fills stop
+// until cache.purge, with no upstream request, and another agent's don't.
 func TestChecksumDatabase(t *testing.T) {
 	x := newFixture(t)
-	if st, _ := x.do(t, "T1", "ga", "GET /_cache/go/example.com/a/@v/v9.0.0.zip"); st != 404 || len(x.alerts) != 0 {
-		t.Fatalf("unknown version: %d, alerts %v", st, x.alerts)
+	x.up.Unlogged("example.com/b", "v1.1.0", true)
+	x.up.Log()
+	if st, _ := x.do(t, "T1", "ga", "GET /_cache/go/example.com/b/@v/v1.1.0.zip"); st != 404 || len(x.alerts) != 0 {
+		t.Fatalf("a version the log doesn't hold: %d, alerts %v", st, x.alerts)
+	}
+	l := strings.Join(x.up.Log(), "\n") // the file came, and the checksum database said no
+	if f := x.fills("failed"); len(f) != 1 || f[0]["reason"] != "lookup" || f[0]["key"] != "go:example.com/b@v1.1.0.zip" ||
+		len(x.records("CACHE", "sumdb_security")) != 0 || !strings.Contains(l, "GET /example.com/b/@v/v1.1.0.zip") ||
+		!strings.Contains(l, "GET sum.golang.org/lookup/example.com/b@v1.1.0") {
+		t.Fatalf("a version the log doesn't hold: failed fills %v, upstream requests:\n%s", f, l)
+	}
+	if rows, blobs := x.stats(t, "ga"); rows != 0 || blobs != 0 {
+		t.Fatalf("a version the log doesn't hold left %d rows, %d blobs", rows, blobs)
 	}
 	if st, _ := x.do(t, "T1", "ga", zipA); st != 200 {
 		t.Fatal(st)

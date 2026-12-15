@@ -55,6 +55,7 @@ type Server struct {
 	alter   map[string]bool // path@version.ext: served with one byte changed
 	content map[string]bool // path@version.ext: served well-formed with other content
 	gone    map[string]bool // path@version: 410 for every file
+	unlog   map[string]bool // path@version: served, but never in the checksum log
 	delay   time.Duration   // before each module file reply
 	rate    int64           // bytes per second of a module file reply; 0: no limit
 	log     []string
@@ -69,7 +70,8 @@ func New(name string, mods []Module) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{Name: name, VKey: vkey, Time: "2026-01-02T03:04:05Z", skey: skey, mods: map[string]*built{}, vers: map[string][]string{},
-		alter: map[string]bool{}, content: map[string]bool{}, gone: map[string]bool{}, served: map[string][]byte{}}
+		alter: map[string]bool{}, content: map[string]bool{}, gone: map[string]bool{}, unlog: map[string]bool{},
+		served: map[string][]byte{}}
 	for _, m := range mods {
 		b, err := build(m)
 		if err != nil {
@@ -89,8 +91,11 @@ func New(name string, mods []Module) (*Server, error) {
 // inconsistent with it (a security error), and one that saw none takes it.
 func (s *Server) Fork() {
 	ts := sumdb.NewTestServer(s.skey, func(path, vers string) ([]byte, error) {
+		s.mu.Lock()
+		unlog := s.unlog[path+"@"+vers]
+		s.mu.Unlock()
 		b := s.mods[path+"@"+vers]
-		if b == nil {
+		if b == nil || unlog {
 			return nil, fs.ErrNotExist
 		}
 		return []byte(fmt.Sprintf("%s %s %s\n%s %s/go.mod %s\n", path, vers, b.h1, path, vers, b.modH1)), nil
@@ -211,6 +216,15 @@ func (s *Server) Gone(path, version string, on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gone[path+"@"+version] = on
+}
+
+// Unlogged keeps path@version out of the checksum log while the proxy still serves its files, as for a version the
+// log never held, or lets the log take it again. Set it before the version's first lookup: the log is append-only, so
+// it keeps a version it already holds.
+func (s *Server) Unlogged(path, version string, on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unlog[path+"@"+version] = on
 }
 
 // Slow delays each module file reply by d and sends it at rate bytes per second (0: no limit).
