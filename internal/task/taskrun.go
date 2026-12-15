@@ -70,13 +70,17 @@ type Runner struct {
 // Call sends one JSON-RPC request on the gate socket and decodes the result into out. Every call retries on ECONNREFUSED
 // and ENOENT with capped backoff (1 s to 30 s) until 60 s before the deadline (§4.2): a gate that restarts rebinds its
 // socket in the same dir, and the bind mount sees the new one. CAP_REACHED{connections} is retried the same way: the
-// task's own processes hold every connection the gate serves it at once (#115).
+// task's own processes hold every connection the gate serves it at once (#115). So is a connection the gate closes
+// before any reply byte: past its 64 refusals at once, across every task, it closes one with no reply (§2.1, #397).
+// Each call taskrun makes is safe to send twice: task.fetch and task.probed change nothing more, and task.result stops
+// the task it is keyed by.
 func (r *Runner) Call(method string, params, out any) error {
 	req := request(method, params)
 	wait := time.Second
 	for {
 		err := r.call(req, out)
-		if err == nil || !(errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) || errors.Is(err, errBusy)) {
+		if err == nil || !(errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) || errors.Is(err, errBusy) ||
+			errors.Is(err, errUnanswered)) {
 			return err
 		}
 		if r.Now().Add(wait).After(r.Deadline.Add(-60 * time.Second)) {
@@ -89,6 +93,18 @@ func (r *Runner) Call(method string, params, out any) error {
 
 // errBusy is the gate's CAP_REACHED{connections}: every connection it serves this task at once is taken.
 var errBusy = errors.New("gate: CAP_REACHED{connections}")
+
+// errUnanswered is a connection the gate closed before any reply byte.
+var errUnanswered = errors.New("gate closed the connection unanswered")
+
+// unanswered is err as errUnanswered if it says the gate closed the connection: EOF, ECONNRESET or EPIPE, from a write
+// or a read before any reply byte. Else it is nil.
+func unanswered(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return fmt.Errorf("%w: %v", errUnanswered, err)
+	}
+	return nil
+}
 
 // request is the JSON-RPC line Call sends, without its newline.
 func request(method string, params any) []byte {
@@ -104,10 +120,16 @@ func (r *Runner) call(req []byte, out any) error {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(60 * time.Second))
 	if _, err := c.Write(append(req, '\n')); err != nil {
+		if u := unanswered(err); u != nil {
+			return u
+		}
 		return err
 	}
 	line, err := bufio.NewReader(c).ReadBytes('\n')
 	if err != nil {
+		if u := unanswered(err); u != nil && len(line) == 0 {
+			return u
+		}
 		return fmt.Errorf("gate closed the connection: %v", err)
 	}
 	var rep struct {

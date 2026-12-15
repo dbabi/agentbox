@@ -14,6 +14,11 @@ import (
 // reader (the token scan, the session-home token read, the control-path manifest and its roots) refuses or caps:
 // none blocks, and none reads anything outside the tree.
 func TestHostileWorkspace(t *testing.T) {
+	// #468: the 60 s below is for a reader that blocks, which never returns. A capped reader's work grows with its cap,
+	// and a file past the cap shows that the cap holds whatever its size: with hashCap's 64 MiB, the import read of
+	// AGENTS.md ran Go's regexp over 64 MiB, 45 of the 60 s under -race, and a loaded host ran out of the rest.
+	defer func(n int64) { hashCap = n }(hashCap)
+	hashCap = 1 << 20
 	const outTok = "gate-oauth-outside-OOOOOOOOOOOOOOOOOOOO"
 	out, ws, home := t.TempDir(), t.TempDir(), t.TempDir()
 	cred := `{"claudeAiOauth":{"accessToken":"` + outTok + `"}}`
