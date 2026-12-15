@@ -338,6 +338,7 @@ It scans every pushed object and branch name, and every GitHub write: the branch
 It finds the raw value, the value split across lines or quoted pieces, its base64 at any offset, and its hex.
 A hit refuses the request with `EXFIL_CANARY`, taints the task, writes an audit record and sends you an alert.
 You get at most one canary alert an hour for each task, and the next one says how many hits came in between.
+The audit log gets one record a minute for each way a task tries it, with the count of its tries (issue #395).
 A canary left in the workspace blocks nothing.
 The workspace credential scan knows every canary the agent's tasks were given, and counts copies apart from credentials.
 
@@ -351,7 +352,7 @@ The task's next hit tries again.
 The hook also runs the credential rules of the workspace scan on every pushed file.
 A match alerts you, but the push still lands: only the canary is sure proof of an exfiltration attempt.
 A copy of a canary that one of the agent's tasks was given is no credential, as for the workspace scan. So an earlier task's canary in a pushed file alerts no one.
-As with the canary, these alerts come at most once an hour for each task, and the audit log records each match.
+As with the canary, these alerts come at most once an hour for each task, and the audit log counts the matches: one record a minute for each set of rules.
 
 ## Limits
 
