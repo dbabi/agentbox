@@ -360,7 +360,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - `agentbox why`, run inside the task, explains a recent denial and what would unblock it.
   Some remedies name `agentbox task show`, which a human runs on the box ([Stopping a task](#stopping-a-task)).
   [Git and GitHub](Git-and-GitHub.md#approve-or-deny) says what happens to an operation that ends `indeterminate`, and how `agentbox op resolve` settles it.
-  The remedy for a deputy host is `agentbox egress allow --agent <name>`, which only a human runs. [The Go module cache](#the-go-module-cache) says how to allow `proxy.golang.org` for one agent.
+  The remedy for a deputy host is `agentbox egress allow --agent <name>`, which only a human runs. [The Go module cache](#the-go-module-cache) says how to allow `proxy.golang.org` and `sum.golang.org` for one agent.
 
 ### Nothing carries over to the next task
 
@@ -735,7 +735,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
 
 ### The Go module cache
 
-- The proxy keeps one store of Go module files for each agent whose allowlist has `proxy.golang.org:443`.
+- The proxy keeps one store of Go module files for each agent whose allowlist has `proxy.golang.org:443` and `sum.golang.org:443`.
   It is `/var/lib/agentbox/data/cache/<agent>`, a btrfs subvolume with its own size limit, and tasks can't write it.
 - Inside each task, a filter on `127.0.0.1:8083` is the first `GOPROXY` entry.
   It passes only exact `.info`, `.mod` and `.zip` requests.
@@ -743,20 +743,23 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
 - The filter taints the task through its gate socket before its first request, and checks each version live at `proxy.golang.org`.
   The proxy taints the task too, before the first cache byte.
 - The proxy stores a file only if it matches Go's signed checksum database, and `go` checks it again.
+  The proxy reads that database at `sum.golang.org` itself, because `proxy.golang.org` doesn't serve it.
 - Nothing is shared between agents. `agentbox cache purge --agent <name>` empties one agent's store, and removing an agent deletes it.
   `agentbox goprivate set --agent <name> --patterns '<globs>'` keeps an agent's private module paths out of it, and `--patterns ''` clears them.
 - Fills stop at per-task, per-day and disk-reserve limits, which `agentbox budget set` changes. `go` then downloads through the tunnel.
 - Each agentbox service that does not run as root refuses the btrfs call that creates a subvolume, so none can make one in the cache.
-- To turn the cache on for one agent, add `proxy.golang.org:443` to that agent's own allowlist.
-  `proxy.golang.org` is a deputy host: it fetches from any origin a module path names, so only a human adds it, for one agent at port 443, never to `common.list`.
+- To turn the cache on for one agent, add both `proxy.golang.org:443` and `sum.golang.org:443` to that agent's own allowlist.
+  Both are deputy hosts: they fetch from any origin a module path names, so only a human adds them, for one agent at port 443, never to `common.list`.
   On the box, as an admin, with the agent's name in place of `<agent>`:
 
   ```sh
   agentbox egress allow --agent <agent> proxy.golang.org:443
+  agentbox egress allow --agent <agent> sum.golang.org:443
   ```
 
-  It prints a pending id. On the laptop that holds your approver key, run `agentbox approve <id>`. It shows a DEPUTY HOST line before the host, and signs once you type `proxy.golang.org:443`. The agent's next task uses the cache.
-  Until issue #445 is fixed, the cache stores nothing from the real `proxy.golang.org`, so `go` downloads through the tunnel each time.
+  Each prints a pending id. On the laptop that holds your approver key, run `agentbox approve <id>` for each. It shows a DEPUTY HOST line before the host, and signs once you type the host and port. The agent's next task uses the cache.
+- With `proxy.golang.org:443` alone, `go` still asks the filter first, but the cache stores nothing, so `go` downloads through the tunnel each time.
+  `go` also needs `sum.golang.org:443` to check a module that `go.sum` doesn't list yet, as `go get` and `go mod tidy` do.
 
 ### The keys broker
 
