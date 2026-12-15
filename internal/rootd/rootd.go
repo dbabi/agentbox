@@ -535,6 +535,9 @@ type server struct {
 	readPolicy func(string) ([]byte, error) // policy.check's read of custom.cedar; nil: policy.ReadCustom (tests: their files aren't root's)
 
 	phone phoneState // the Tailscale serve check's last state and ALERT, and phone.setup's lock
+	// tsCLI is a test's stand-in for the tailscale CLI, which answers in the test's process and gets each call's bound
+	// (#709); nil: the CLI at tsPath
+	tsCLI func(d time.Duration, args ...string) ([]byte, error)
 
 	// approverMu is the approver lock (#24): pending.approve's key load, Verify and approval, approver.remove's
 	// revocation, and every add. executed is a test's view of an approved row's execution once it ends; nil on a box.

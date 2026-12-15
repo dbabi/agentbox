@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -177,26 +178,13 @@ func TestPhoneCheckTampers(t *testing.T) {
 	}
 }
 
-// fakeTailscale writes a tailscale stand-in into dir: status, serve status and debug prefs print dir's status.json,
-// serve.json and prefs.json (status fails while dir/down exists), and serve --bg --yes --https=P T logs its call and
-// copies serve-P.json over serve.json, once dir/hold-P is gone. It returns the stand-in's path.
-func fakeTailscale(t *testing.T, dir string) string {
+// fakeTailscale writes a ready box's files into dir and returns a tailscale stand-in that answers from them in the
+// test's process: no subprocess, which a loaded host can hold past rootd's 5 s bound on a read (#709). status, serve
+// status and debug prefs return dir's status.json, serve.json and prefs.json (status exits non-zero while dir/down
+// exists), and serve --bg --yes --https=P T logs its call and copies serve-P.json over serve.json, once dir/hold-P is
+// gone. A call that does not get the CLI's bound, tsTimeout for a read and tsWrite for a write, fails.
+func fakeTailscale(t *testing.T, dir string) func(time.Duration, ...string) ([]byte, error) {
 	t.Helper()
-	p := filepath.Join(dir, "tailscale")
-	script := `#!/bin/sh
-D=$(dirname "$0")
-case "$*" in
-"status --json --peers=false") [ ! -e "$D/down" ] || { echo "failed to connect to local tailscaled" >&2; exit 1; }; cat "$D/status.json" ;;
-"serve status --json") cat "$D/serve.json" ;;
-"debug prefs") cat "$D/prefs.json" ;;
-"serve --bg --yes --https="*) echo "$*" >> "$D/calls"; [ ! -e "$D/fail" ] || exit 1; p=${4#--https=}
-  while [ -e "$D/hold-$p" ]; do sleep 0.01; done; [ ! -e "$D/serve-$p.json" ] || cp "$D/serve-$p.json" "$D/serve.json" ;;
-*) echo "unknown: $*" >> "$D/calls"; exit 2 ;;
-esac
-`
-	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	for f, b := range map[string][]byte{"status.json": tsStatusJSON(nil), "serve.json": []byte("{}"), "prefs.json": tsPrefsJSON(nil),
 		"serve-443.json":  tsServeJSON(func(m map[string]any) { delete(at(m, "TCP"), "8443"); delete(at(m, "Web"), tsBox+":8443") }),
 		"serve-8443.json": tsServeJSON(nil)} {
@@ -204,7 +192,54 @@ esac
 			t.Fatal(err)
 		}
 	}
-	return p
+	there := func(f string) bool { _, err := os.Stat(filepath.Join(dir, f)); return err == nil }
+	logCall := func(line string) error {
+		f, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = fmt.Fprintln(f, line)
+		return err
+	}
+	return func(d time.Duration, args ...string) ([]byte, error) {
+		cmd := strings.Join(args, " ")
+		port, write := strings.CutPrefix(cmd, "serve --bg --yes --https=")
+		want := tsTimeout
+		if write {
+			want = tsWrite
+		}
+		if d != want {
+			return nil, fmt.Errorf("tailscale %s for at most %v, not %v", cmd, d, want)
+		}
+		switch {
+		case cmd == "status --json --peers=false" && there("down"):
+			return nil, &exec.ExitError{} // a non-zero exit, as the CLI's while tailscaled is not running
+		case cmd == "status --json --peers=false":
+			return os.ReadFile(filepath.Join(dir, "status.json"))
+		case cmd == "serve status --json":
+			return os.ReadFile(filepath.Join(dir, "serve.json"))
+		case cmd == "debug prefs":
+			return os.ReadFile(filepath.Join(dir, "prefs.json"))
+		case !write:
+			logCall("unknown: " + cmd)
+			return nil, errors.New("exit status 2")
+		}
+		if err := logCall(cmd); err != nil {
+			return nil, err
+		}
+		if there("fail") {
+			return nil, errors.New("exit status 1")
+		}
+		port, _, _ = strings.Cut(port, " ")
+		for there("hold-" + port) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, "serve-"+port+".json")); err == nil {
+			return nil, os.WriteFile(filepath.Join(dir, "serve.json"), b, 0o644)
+		}
+		return nil, nil
+	}
 }
 
 // #344: each read runs the CLI with LC_ALL and PATH alone, for at most its time, keeping at most 1 MiB of output: a
@@ -218,7 +253,9 @@ func TestTailscaleCLI(t *testing.T) {
 		return p
 	}
 	t.Setenv("TS_SOCKET", "/tmp/elsewhere.sock")
-	b, err := tailscale(cli("env"), tsTimeout)
+	// Each CLI here is a real process, which a loaded host can hold past tsTimeout's 5 s (#709). The two that hang get
+	// 200 ms. The others get an hour, so only go test's own timeout would stop them.
+	b, err := tailscale(cli("env"), time.Hour)
 	env := strings.Split(strings.TrimSpace(string(b)), "\n")
 	if err != nil || !slices.Contains(env, "LC_ALL=C") || !slices.Contains(env, "PATH=/usr/sbin:/usr/bin:/sbin:/bin") ||
 		slices.ContainsFunc(env, func(l string) bool { return strings.HasPrefix(l, "TS_") || strings.HasPrefix(l, "HOME=") }) {
@@ -228,17 +265,19 @@ func TestTailscaleCLI(t *testing.T) {
 	if _, err := tailscale(cli("sleep 30"), 200*time.Millisecond); err == nil || !strings.Contains(err.Error(), "timed out") || time.Since(t0) > 5*time.Second {
 		t.Errorf("a CLI that hangs: %v after %v", err, time.Since(t0))
 	}
-	if _, err := tailscale(cli("head -c 2000000 /dev/zero"), tsTimeout); err == nil || !strings.Contains(err.Error(), "over 1 MiB") {
+	if _, err := tailscale(cli("head -c 2000000 /dev/zero"), time.Hour); err == nil || !strings.Contains(err.Error(), "over 1 MiB") {
 		t.Errorf("a CLI that floods: %v", err)
 	}
-	if r := readTailscale(cli(`[ "$1" = status ] && exit 1; echo '{}'`)); r.off == "" || !strings.Contains(r.off, "not running") {
+	exits := cli(`[ "$1" = status ] && exit 1; echo '{}'`) // read as readTailscale does
+	if r := readWith(func(args ...string) ([]byte, error) { return tailscale(exits, time.Hour, args...) }); r.off == "" || !strings.Contains(r.off, "not running") {
 		t.Errorf("status exits 1: %+v", r)
 	}
-	hangs := cli(`case "$1" in status) sleep 30 ;; esac`) // read as readTailscale does, with 200 ms for tsTimeout's 5 s
+	hangs := cli(`case "$1" in status) sleep 30 ;; esac`)
 	if r := readWith(func(args ...string) ([]byte, error) { return tailscale(hangs, 200*time.Millisecond, args...) }); r.read == "" || r.off != "" {
 		t.Errorf("status hangs: %+v", r)
 	}
-	if c := phoneCheck(readTailscale(filepath.Join(dir, "none")), ""); c.State != PhoneOff || !strings.Contains(c.Detail, "no tailscale CLI") {
+	none := &server{cfg: Config{Tailscale: filepath.Join(dir, "none")}}
+	if c := phoneCheck(none.readTailscale(), ""); c.State != PhoneOff || !strings.Contains(c.Detail, "no tailscale CLI") {
 		t.Errorf("no CLI: %+v", c)
 	}
 }
@@ -272,7 +311,7 @@ func newPhoneServer(t *testing.T) *phoneServer {
 	saved := ntfy.PhonePath
 	t.Cleanup(func() { ntfy.PhonePath = saved })
 	ntfy.PhonePath = filepath.Join(x.dir, "phone.json")
-	x.s = &server{db: db, cfg: Config{Tailscale: fakeTailscale(t, x.dir),
+	x.s = &server{db: db, tsCLI: fakeTailscale(t, x.dir), cfg: Config{
 		Alert: func(title, msg string) error {
 			x.mu.Lock()
 			defer x.mu.Unlock()
@@ -623,7 +662,8 @@ func TestPhoneStatusWaitsForSetup(t *testing.T) {
 func TestCLIApprovalsSkipServeCheck(t *testing.T) {
 	x := newPhoneServer(t)
 	x.write(t, "serve.json", tsServeJSON(func(m map[string]any) { m["AllowFunnel"] = map[string]any{tsBox + ":443": true} }))
-	cli := x.s.cfg.Tailscale
+	cli := filepath.Join(x.dir, "tailscale") // no stand-in: a CLI at tsPath, which logs any call rootd makes
+	x.s.tsCLI, x.s.cfg.Tailscale = nil, cli
 	os.WriteFile(cli, []byte("#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/calls\"\nexit 1\n"), 0o755)
 	x.s.tasks = &tasks{db: x.s.db}
 	for _, op := range []string{"pending.list", "pending.get", "pending.approve", "pending.deny"} {

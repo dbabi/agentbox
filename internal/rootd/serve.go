@@ -107,12 +107,22 @@ func (s *server) tsPath() string {
 	return TailscaleCLI
 }
 
-// readTailscale reads Tailscale's state for the check with the CLI at path.
-func readTailscale(path string) tsRead {
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-		return tsRead{off: "no tailscale CLI at " + path}
+// tsRun runs the CLI at tsPath with args for at most d, or a test's stand-in (tsCLI).
+func (s *server) tsRun(d time.Duration, args ...string) ([]byte, error) {
+	if s.tsCLI != nil {
+		return s.tsCLI(d, args...)
 	}
-	return readWith(func(args ...string) ([]byte, error) { return tailscale(path, tsTimeout, args...) })
+	return tailscale(s.tsPath(), d, args...)
+}
+
+// readTailscale reads Tailscale's state for the check, each read for at most tsTimeout. No CLI at tsPath is off.
+func (s *server) readTailscale() tsRead {
+	if s.tsCLI == nil {
+		if _, err := os.Stat(s.tsPath()); errors.Is(err, fs.ErrNotExist) {
+			return tsRead{off: "no tailscale CLI at " + s.tsPath()}
+		}
+	}
+	return readWith(func(args ...string) ([]byte, error) { return s.tsRun(tsTimeout, args...) })
 }
 
 // readWith is readTailscale with run standing in for the CLI. status fails with an exit status when tailscaled does
@@ -389,7 +399,7 @@ func (s *server) phoneStatus() PhoneCheck {
 	s.phone.setup.RLock() // a setup half done has one serve entry of two: bad, and a false ALERT
 	defer s.phone.setup.RUnlock()
 	rec, err := ntfy.ReadPhone(ntfy.PhonePath)
-	c := phoneCheck(readTailscale(s.tsPath()), rec.Box)
+	c := phoneCheck(s.readTailscale(), rec.Box)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && c.State == PhoneReady {
 		c = PhoneCheck{State: PhoneBad, Box: c.Box, Reason: "record", Detail: err.Error()}
 	}
@@ -472,7 +482,7 @@ func setupRefusal(r tsRead) (string, string) {
 func (s *server) phoneSetup(r request) reply {
 	s.phone.setup.Lock()
 	defer s.phone.setup.Unlock()
-	box, why := setupRefusal(readTailscale(s.tsPath()))
+	box, why := setupRefusal(s.readTailscale())
 	if why != "" {
 		return reply{"ok": false, "reason": "refused", "error": "phone setup: " + why}
 	}
@@ -508,11 +518,11 @@ func (s *server) phoneSetup(r request) reply {
 // phoneApply is phone setup's effect, after its INTENT: it returns the alert topic and the phone user's token.
 func (s *server) phoneApply(box string, rotate bool) (string, string, error) {
 	for _, e := range phoneServe {
-		if _, err := tailscale(s.tsPath(), tsWrite, "serve", "--bg", "--yes", "--https="+e.port, e.target); err != nil {
+		if _, err := s.tsRun(tsWrite, "serve", "--bg", "--yes", "--https="+e.port, e.target); err != nil {
 			return "", "", fmt.Errorf("tailscale serve --https=%s: %v", e.port, err)
 		}
 	}
-	if c := phoneCheck(readTailscale(s.tsPath()), ""); c.State != PhoneReady || c.Box != box {
+	if c := phoneCheck(s.readTailscale(), ""); c.State != PhoneReady || c.Box != box {
 		return "", "", fmt.Errorf("the serve config read back %s (%s: %s), not ready for %s", c.State, c.Reason, c.Detail, box)
 	}
 	nt := s.cfg.PhoneNtfy
