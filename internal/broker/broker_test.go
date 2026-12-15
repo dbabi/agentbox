@@ -544,30 +544,30 @@ func TestDescriptorRefused(t *testing.T) {
 }
 
 // #506: a gzip body of deflate blocks that decode to nothing costs the decoder each block's header and tables, and
-// no decode cap sees it: 4 MiB of them get CAP_REACHED{decoded_bytes} within brokertest.Refusal, with the decode's
-// garbage bounded. So do they after zeros, which cost a sender about a byte per KiB decoded: the zeros buy one block
-// for each InflateBlockBytes, not room for as many bytes of empty blocks. Up to 31 MiB of zeros, then empty blocks to
-// the cap, cost at most 1 MiB more than the zeros alone in a body of the same size, and brokertest.Refusal more for
-// each InflateBlocks blocks the bound lets them start, as for the 4 MiB. A decode bounded by bytes spent about 3 s and
-// 7.7 GiB on them. ReadBody still reads what encoders write: incompressible
+// no decode cap sees it: 4 MiB of them get CAP_REACHED{decoded_bytes} within brokertest.Refusal of CPU time, with the
+// decode's garbage bounded. So do they after zeros, which cost a sender about a byte per KiB decoded: the zeros buy one
+// block for each InflateBlockBytes, not room for as many bytes of empty blocks. Up to 31 MiB of zeros, then empty
+// blocks to the cap, cost at most 1 MiB more than the zeros alone in a body of the same size, and brokertest.Refusal
+// more for each InflateBlocks blocks the bound lets them start, as for the 4 MiB. A decode bounded by bytes spent about
+// 3 s and 7.7 GiB on them. ReadBody still reads what encoders write: incompressible
 // data, which they store, a sync flush every 16 KiB, and a few bytes, where the gzip framing outweighs the data.
 func TestReadBodyInflateBound(t *testing.T) {
 	const limit = 32 << 20
-	read := func(body []byte) ([]byte, time.Duration, uint64, error) {
-		r, _ := http.NewRequest("POST", "/", bytes.NewReader(body))
-		r.Header.Set("Content-Encoding", "gzip")
-		var b []byte
-		var err error
-		t0 := time.Now()
-		n := allocs(func() { b, err = ReadBody(nopWriter{}, r, limit) })
-		return b, time.Since(t0), n, err
+	// read is ReadBody's answer to body, with the CPU time and allocation of brokertest.Cost
+	read := func(body []byte) (b []byte, d time.Duration, n uint64, err error) {
+		d, n = brokertest.Cost(func() {
+			r, _ := http.NewRequest("POST", "/", bytes.NewReader(body))
+			r.Header.Set("Content-Encoding", "gzip")
+			b, err = ReadBody(nopWriter{}, r, limit)
+		})
+		return b, d, n, err
 	}
 	capped := func(err error) bool {
 		c := (*Capped)(nil)
 		return errors.As(err, &c) && *c == (Capped{"decoded_bytes", limit})
 	}
 	if _, d, n, err := read(brokertest.EmptyBlocks(4 << 20)); !capped(err) || d > brokertest.Refusal || n > 64<<20 {
-		t.Errorf("4 MiB of empty blocks: %v after %v, %d MiB allocated", err, d, n>>20)
+		t.Errorf("4 MiB of empty blocks: %v in %v of CPU, %d MiB allocated", err, d, n>>20)
 	}
 	for _, z := range []int{1 << 20, 8 << 20, 16 << 20, 31 << 20} {
 		zeros := make([]byte, z)
@@ -578,7 +578,7 @@ func TestReadBodyInflateBound(t *testing.T) {
 		_, d, n, err := read(body)
 		in := brokertest.Refusal * time.Duration(InflateBlocks+z/InflateBlockBytes) / InflateBlocks
 		if err0 != nil || len(b0) != z || !capped(err) || d > d0+in || n > n0+1<<20 {
-			t.Errorf("%d MiB of zeros, then empty blocks: %v after %v, %d MiB allocated; the zeros alone %d bytes, %v, after %v, %d MiB",
+			t.Errorf("%d MiB of zeros, then empty blocks: %v in %v of CPU, %d MiB allocated; the zeros alone %d bytes, %v, in %v, %d MiB",
 				z>>20, err, d, n>>20, len(b0), err0, d0, n0>>20)
 		}
 	}

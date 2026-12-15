@@ -191,21 +191,21 @@ func TestBodyCapMemory(t *testing.T) {
 
 // #506: gzip deflate blocks that decode to nothing, which no decode cap sees, get 413 CAP_REACHED{decoded_bytes}
 // before the vendor sees anything, and keys' allocation for them stays bounded: 4 MiB of them within
-// brokertest.Refusal, where the decoder would build new Huffman tables for every block, about 1 GiB of them. So do
-// they after 31 MiB of zeros, which cost a sender 31 KiB, up to MaxBody: they cost at most 16 MiB more than the zeros
-// alone in a body of the same size, and brokertest.Refusal more for each broker.InflateBlocks blocks the bound lets
-// them start, as for the 4 MiB. A decode bounded by bytes let them cost about 3 s and 7.7 GiB.
+// brokertest.Refusal of CPU time, where the decoder would build new Huffman tables for every block, about 1 GiB of
+// them. So do they after 31 MiB of zeros, which cost a sender 31 KiB, up to MaxBody: they cost at most 16 MiB more
+// than the zeros alone in a body of the same size, and brokertest.Refusal more for each broker.InflateBlocks blocks
+// the bound lets them start, as for the 4 MiB. A decode bounded by bytes let them cost about 3 s and 7.7 GiB.
 func TestBodyInflateBound(t *testing.T) {
 	f := newFixture(t, sseReply(stream...))
+	// post is keys' answer to body, with the CPU time and allocation of brokertest.Cost for the request
 	post := func(body []byte) (st int, what string, d time.Duration, n uint64) {
 		var env struct{ Agentbox struct{ What string } }
-		n = allocs(func() {
+		d, n = brokertest.Cost(func() {
 			conn, err := net.Dial("tcp", strings.TrimPrefix(f.srv.URL, "http://"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			t0 := time.Now()
 			go func() {
 				fmt.Fprintf(conn, "POST /anthropic/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"+
 					"Content-Encoding: gzip\r\n\r\n", len(body))
@@ -216,7 +216,6 @@ func TestBodyInflateBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d = time.Since(t0)
 			b, _ := io.ReadAll(resp.Body)
 			json.Unmarshal(b, &env)
 			st = resp.StatusCode
@@ -224,7 +223,7 @@ func TestBodyInflateBound(t *testing.T) {
 		return st, env.Agentbox.What, d, n
 	}
 	if st, what, d, n := post(brokertest.EmptyBlocks(4 << 20)); st != 413 || what != "decoded_bytes" || d > brokertest.Refusal || n > 64<<20 {
-		t.Errorf("4 MiB of empty blocks: %d %s after %v, %d MiB allocated", st, what, d, n>>20)
+		t.Errorf("4 MiB of empty blocks: %d %s in %v of CPU, %d MiB allocated", st, what, d, n>>20)
 	}
 	zeros := make([]byte, 31<<20)
 	body := brokertest.EmptyBlocksAfter(zeros, MaxBody-2048)
@@ -233,8 +232,8 @@ func TestBodyInflateBound(t *testing.T) {
 	_, _, d0, n0 := post(alone)
 	in := brokertest.Refusal * time.Duration(broker.InflateBlocks+len(zeros)/broker.InflateBlockBytes) / broker.InflateBlocks
 	if st, what, d, n := post(body); st != 413 || what != "decoded_bytes" || d > d0+in || n > n0+16<<20 {
-		t.Errorf("31 MiB of zeros, then empty blocks: %d %s after %v, %d MiB allocated; the zeros alone after %v, %d MiB", st, what, d, n>>20,
-			d0, n0>>20)
+		t.Errorf("31 MiB of zeros, then empty blocks: %d %s in %v of CPU, %d MiB allocated; the zeros alone in %v, %d MiB", st, what, d,
+			n>>20, d0, n0>>20)
 	}
 	if n := f.vendor.count(); n != 0 {
 		t.Errorf("%d vendor requests", n)
