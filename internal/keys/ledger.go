@@ -172,6 +172,14 @@ func (l *Ledger) Settle(id string, nanos int64) error {
 	return nil
 }
 
+// Retire is rootd's agent.retire{agent, n} on svc-keys.sock (#480): removed agent n's rows are booked to <agent>#<n>, as
+// agentbox-git retires its repos, so a new agent of the name starts its day with nothing spent. They still count for
+// the box's day and for their traces.
+func (l *Ledger) Retire(agent string, n int) error {
+	_, err := l.db.Exec(`UPDATE spend SET agent = ? WHERE agent = ?`, fmt.Sprint(agent, "#", n), agent)
+	return err
+}
+
 // Left is what the agent and trace may still spend, in whole cents (§6.3): the smaller of what is left of the agent's
 // day share and of the trace budget, math.MaxInt64 when neither is capped, and never below 0. It is Cedar's
 // budgetLeftCents (rootd's budget.left, Appendix D). The box backstop is no limit an agent's request is held to.
