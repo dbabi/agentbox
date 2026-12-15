@@ -687,7 +687,11 @@ func (s *server) execute(id string) reply {
 	case "repo.push":
 		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": p.Agent, "project": b.Project, "oid": b.OID}, time.Minute)
 		if err != nil || rep["contains"] != true {
-			return s.refusal(id, ops.Deny(ops.OidNotInRemoteRepo, "", ops.Slots{Op: p.Name, By: "floor"}), fmt.Sprintf("the OID is in no branch now: %v", err))
+			why := "the OID is in no branch now"
+			if err != nil {
+				why += ": " + err.Error()
+			}
+			return s.refusal(id, ops.Deny(ops.OidNotInRemoteRepo, "", ops.Slots{Op: p.Name, By: "floor"}), why)
 		}
 	case "gh.pr.create":
 		rep, err := s.gitOK(map[string]any{"call": "remote.ref", "agent": p.Agent, "project": b.Project, "url": b.URL, "ref": b.Ref}, 2*time.Minute)
@@ -747,7 +751,7 @@ func (s *server) effectEnd(id string, p pendingP, rep map[string]any) reply {
 			d = floor(ops.EffectFailed, "", p.Name)
 		}
 		// GitHub's and git's text goes to the DENY detail and the journal, never to the task (§6.3)
-		detail := trunc(fmt.Sprint(rep["detail"], rep["error"]), 1024)
+		detail := trunc(str(rep, "detail")+str(rep, "error"), 1024) // a refusal sets one of them (#546)
 		s.denyRecord(d, p.Task, p.Agent, detail)
 		return s.result(id, p, "failed", d, nil, detail)
 	}
@@ -963,7 +967,11 @@ func (s *server) inspect(id string) reply {
 		}
 		if err != nil || rep["ok"] != true {
 			log.Printf("pending %s: reconcile: %v %v", id, err, rep)
-			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": fmt.Sprintf("agentbox-git: %v %v", err, rep["detail"])}
+			why := gitWhy(rep)
+			if err != nil {
+				why = err.Error()
+			}
+			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "agentbox-git: " + why}
 		}
 		if rep["found"] == true {
 			out, _ := rep["outputs"].(map[string]any)
