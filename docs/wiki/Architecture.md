@@ -350,6 +350,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Support is planned, with `agentbox mcp` as the one MCP server that file allows.
   A gate will test each deny first (issue #164).
 - The forwarders listen on `127.0.0.1:8080` for egress, `:8081` for LLM APIs and `:8082` for git.
+  A CONNECT on `:8081` or `:8082` gets a plain `405`, which names the egress forwarder: only `:8080` opens tunnels.
 - The forwarders lead to the task's own Unix sockets for the proxy, keys and git.
   A fourth socket reaches the gate in agentboxd.
   rootd creates these sockets for this task only, and revokes them when the task ends.

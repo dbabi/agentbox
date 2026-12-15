@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -127,8 +128,39 @@ func (f *Forwarder) Handler() http.Handler {
 			f.tunnel(w, r)
 			return
 		}
+		if st, msg := unrelayable(r); st != 0 {
+			http.Error(w, msg, st)
+			return
+		}
 		f.rp.ServeHTTP(w, r)
 	})
+}
+
+// unrelayable is the plain refusal of a request the reverse proxy would refuse before any broker sees it, which its
+// error handler would answer as 503 BROKER_UNAVAILABLE, retry, with a log line that blames a box service that is up
+// (#401): a CONNECT, which only the egress forwarder tunnels, and an Upgrade to a protocol name that isn't printable
+// ASCII, as httputil.ReverseProxy checks it. The client's request is what must change; status 0 for any other request.
+func unrelayable(r *http.Request) (int, string) {
+	if r.Method == http.MethodConnect {
+		return http.StatusMethodNotAllowed, "CONNECT goes to the egress forwarder, " + Channels[0].Addr
+	}
+	for _, v := range r.Header.Values("Connection") {
+		for _, tok := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.Trim(tok, " \t"), "upgrade") && !printable(r.Header.Get("Upgrade")) {
+				return http.StatusBadRequest, "the Upgrade header names no printable ASCII protocol"
+			}
+		}
+	}
+	return 0, ""
+}
+
+func printable(s string) bool {
+	for i := range len(s) {
+		if s[i] < ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 // saw logs a broker denial from its response head only: code, what, limit and id from the header, and the subject from
