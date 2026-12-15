@@ -272,7 +272,7 @@ func controls(ws, home string) (map[string]string, error) {
 				seen["doc "+at] = true
 				// shortcut: an import past a file's first 64 MiB is missed; that much text is past any CLI's context
 				b, _ := wsfs.ReadFile(dirs[t], d, hashCap) // a dir, FIFO or link imports nothing
-				for _, m := range importRe.FindAllSubmatch(b[:min(len(b), hashCap)], -1) {
+				for _, m := range importRe.FindAllSubmatch(b[:min(int64(len(b)), hashCap)], -1) {
 					imp := strings.ReplaceAll(string(m[1]), `\ `, " ")
 					// "@notes.md," at the end of a clause: the path as written, and without the punctuation
 					for _, imp := range []string{imp, strings.TrimRight(imp, `.,;:!?)]}'"`)} {
@@ -412,8 +412,10 @@ const (
 )
 
 // hashCap is the largest control-path file walk hashes. A larger one is recorded by size and ctime instead: any write
-// to it moves its ctime, and a session can't set ctime back, so a change still shows (a chmod or touch shows too).
-const hashCap = 64 << 20
+// to it moves its ctime, and a session can't set ctime back, so a change still shows (a chmod or touch shows too). It
+// also bounds what is read of an instruction file for its imports and of a git config for its includes (a var: tests
+// lower it).
+var hashCap int64 = 64 << 20
 
 // maxEntries and maxBytes bound one walk's manifest (names and values): a session or task makes the tree, and rootd
 // holds the manifest in its heap and in rootd.db. Past either, the attach is refused.
