@@ -3,11 +3,14 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,13 +106,26 @@ func DirSize(dir string) (int64, error) {
 	return n, err
 }
 
-// pushScan is what a push brings in: its new commits, whether any object holds the canary, and the gitleaks rules
-// that matched a new file.
+// pushScan is what a push brings in: its new commits, whether any object holds the canary, the gitleaks rules that
+// matched a new file, and each match shaped like a canary (#420).
 type pushScan struct {
 	Commits []string
 	Canary  bool
 	Secrets []string
+	Shaped  []Shaped
 }
+
+// Shaped is a credential match shaped like a canary, as push.report carries it: its rule, and the SHA-256 of the match
+// in hex. Every task's canary has an Anthropic key's shape, so a pushed copy of an earlier task's canary matches too.
+// rootd counts one whose hash is one of the agent's canaries apart, as the workspace scan does (#289, #420), and
+// alerts any other as its rule.
+type Shaped struct {
+	Rule   string `json:"rule"`
+	SHA256 string `json:"sha256"`
+}
+
+// maxShaped is how many Shaped one push reports: past it, a match goes as its rule, and alerts.
+const maxShaped = 64
 
 // scanPush lists the objects the push brings in that no ref has yet (`rev-list --objects ... --not --all`) and reads
 // each one through `cat-file --batch`, in pieces, so a large blob costs bounded memory. env is the hook's own: it
@@ -159,7 +175,7 @@ func scanPush(repo string, env, news []string, c string, extra []byte) (pushScan
 		in.Close()
 	}()
 	br := bufio.NewReaderSize(stdout, 64<<10)
-	found := map[string]bool{}
+	found, shaped := map[string]bool{}, map[Shaped]bool{}
 	buf := make([]byte, 1<<20)
 	var serr error
 	for range objs {
@@ -203,9 +219,15 @@ func scanPush(repo string, env, news []string, c string, extra []byte) (pushScan
 			serr = err
 			break
 		}
-		hits, _ := secrets.Find(f[0], keep, secrets.Input{}) // no canary set: Hook refuses a push with the task's canary first
-		for _, h := range hits {
-			found[h.Rule] = true
+		for _, m := range secrets.Matches(keep) { // the task's own canary needs no hash: Hook refuses a push with it first
+			if canary.Valid(string(m.Secret)) {
+				sum := sha256.Sum256(m.Secret)
+				if k := (Shaped{m.Rule, hex.EncodeToString(sum[:])}); shaped[k] || len(shaped) < maxShaped {
+					shaped[k] = true
+					continue
+				}
+			}
+			found[m.Rule] = true
 		}
 	}
 	io.Copy(io.Discard, br)
@@ -216,10 +238,8 @@ func scanPush(repo string, env, news []string, c string, extra []byte) (pushScan
 	if werr != nil {
 		return res, werr
 	}
-	for r := range found {
-		res.Secrets = append(res.Secrets, r)
-	}
-	slices.Sort(res.Secrets)
+	res.Secrets = slices.Sorted(maps.Keys(found))
+	res.Shaped = slices.SortedFunc(maps.Keys(shaped), func(a, b Shaped) int { return strings.Compare(a.SHA256+a.Rule, b.SHA256+b.Rule) })
 	res.Canary = sc.Hit()
 	return res, nil
 }
@@ -303,13 +323,14 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 	if used+size > req.DayCap {
 		return refuse(capDenial(req.DayCap, now), fmt.Sprintf("push of %d bytes, %d used today", size, used))
 	}
-	// the refs go to rootd reportRefs at a time, the first batch with the secrets. A batch rootd answered clean goes
-	// again once a later one answers tainted: the task's taint only rises, so rootd then taints its refs too
+	// the refs go to rootd reportRefs at a time, the first batch with the secrets and shaped matches. A batch rootd
+	// answered clean goes again once a later one answers tainted: the task's taint only rises, so rootd then taints its
+	// refs too
 	var tainted bool
 	var clean [][]string // the batches rootd answered clean
-	report := func(batch, secrets []string) int {
+	report := func(batch, secrets []string, shaped []Shaped) int {
 		rep, err := rd.Call(map[string]any{"op": "push.report", "task": req.Task, "repo": RepoName(req.Agent, req.Project), "refs": batch,
-			"secrets": secrets}, 30*time.Second)
+			"secrets": secrets, "shaped": shaped}, 30*time.Second)
 		if err != nil {
 			if rep != nil && rep["reason"] == "task_ended" {
 				return refuse(ops.Deny(ops.TaskEnded, "", ops.Slots{Op: "repo.push", By: "git"}), "")
@@ -325,17 +346,17 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 		return 0
 	}
 	for i := 0; i == 0 || i < len(refs); i += reportRefs {
-		secrets := scan.Secrets
+		secrets, shaped := scan.Secrets, scan.Shaped
 		if i > 0 {
-			secrets = nil
+			secrets, shaped = nil, nil
 		}
-		if rc := report(refs[i:min(i+reportRefs, len(refs))], secrets); rc != 0 {
+		if rc := report(refs[i:min(i+reportRefs, len(refs))], secrets, shaped); rc != 0 {
 			return rc
 		}
 	}
 	if tainted {
 		for _, batch := range clean {
-			if rc := report(batch, nil); rc != 0 {
+			if rc := report(batch, nil, nil); rc != 0 {
 				return rc
 			}
 		}
