@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -299,5 +300,23 @@ func TestStale(t *testing.T) {
 	qs := map[string]Qgroup{"0/5": {}, "0/272": {}, "1/1": {}, "2/0": {}}
 	if got := stale(ents, qs); !slices.Equal(got, []string{"0/276", "0/285"}) {
 		t.Fatalf("stale %q", got)
+	}
+}
+
+// #516: Rescan's wait for the drops is bounded. Linux drops a deleted subvolume only once no process holds it open, so
+// a `btrfs subvolume sync` can wait for good while the fence is up; past dropWait the rescan runs anyway. A sync that
+// fails is an error.
+func TestSyncDropsBounded(t *testing.T) {
+	defer func(d time.Duration) { dropWait = d }(dropWait)
+	dropWait = 100 * time.Millisecond
+	t0 := time.Now()
+	if err := syncDrops("sleep", "30"); err != nil || time.Since(t0) > 10*time.Second {
+		t.Fatalf("a sync that waits for good: %v after %v", err, time.Since(t0))
+	}
+	if err := syncDrops("sh", "-c", "exit 0"); err != nil {
+		t.Fatalf("a sync that ends: %v", err)
+	}
+	if err := syncDrops("sh", "-c", "echo 'ERROR: cannot find' >&2; exit 1"); err == nil || !strings.Contains(err.Error(), "cannot find") {
+		t.Fatalf("a sync that fails: %v", err)
 	}
 }

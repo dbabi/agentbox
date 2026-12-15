@@ -6,6 +6,7 @@ package quota
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -68,8 +69,13 @@ func ParentLimit(size, free, rfer uint64) uint64 {
 func CASMax(size uint64) uint64 { return size / 10 }
 
 func run(name string, args ...string) ([]byte, error) {
+	return runIn(context.Background(), name, args...)
+}
+
+// runIn is run, killed once ctx ends.
+func runIn(ctx context.Context, name string, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
-	c := exec.Command(name, args...)
+	c := exec.CommandContext(ctx, name, args...)
 	c.Env = append(os.Environ(), "LC_ALL=C")
 	c.Stderr = &stderr
 	out, err := c.Output()
@@ -705,7 +711,7 @@ func parseUUID(s string) (string, error) {
 func Rescan() error { return rescanCounted(rescanOnce, Inconsistent, Counting) }
 
 func rescanOnce() error {
-	if _, err := run("btrfs", "subvolume", "sync", Agentbox); err != nil {
+	if err := syncDrops("btrfs", "subvolume", "sync", Agentbox); err != nil {
 		return err
 	}
 	if err := destroyStale(); err != nil {
@@ -714,6 +720,23 @@ func rescanOnce() error {
 	_, err := run("btrfs", "quota", "rescan", "-w", Agentbox)
 	if err != nil && strings.Contains(err.Error(), "in progress") {
 		_, err = run("btrfs", "quota", "rescan", "-W", Agentbox)
+	}
+	return err
+}
+
+// dropWait bounds Rescan's wait for the deleted subvolumes' drops. Linux drops a deleted subvolume only once no process
+// holds it open, and the fence stays up while Rescan waits (#516). A var for tests.
+var dropWait = time.Minute
+
+// syncDrops runs argv, `btrfs subvolume sync`, for dropWait at most. Past it the rescan runs anyway: a stale qgroup
+// that a later drop leaves stops accounting again, which the probe after the rescan or the next check finds.
+func syncDrops(argv ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), dropWait)
+	defer cancel()
+	_, err := runIn(ctx, argv[0], argv[1:]...)
+	if ctx.Err() != nil {
+		log.Printf("quota: %s still waits after %v: a deleted subvolume still drops, or a process holds it open; the rescan runs anyway", strings.Join(argv, " "), dropWait)
+		return nil
 	}
 	return err
 }
