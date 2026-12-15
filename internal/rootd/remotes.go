@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"strings"
 	"time"
 
 	"agentbox/internal/git"
@@ -84,16 +85,32 @@ func (s *server) remote(id, owner string) (remoteRow, bool) {
 	return r, err == nil
 }
 
-// gitOK calls the git service and returns its reply if it says ok; otherwise an error with the service's reason.
+// gitOK calls the git service and returns its reply if it says ok; otherwise an error with the service's reason
+// (gitWhy). A refusal comes back with its reply, so a caller can tell GitHub's what from no answer, which has none.
 func (s *server) gitOK(req map[string]any, timeout time.Duration) (map[string]any, error) {
 	rep, err := s.git(req, timeout)
 	if err != nil {
 		return nil, fmt.Errorf("agentbox-git: %w", err)
 	}
 	if rep["ok"] != true {
-		return rep, fmt.Errorf("agentbox-git: %v %v %v", rep["error"], rep["what"], rep["detail"])
+		return rep, errors.New("agentbox-git: " + gitWhy(rep))
 	}
 	return rep, nil
+}
+
+// gitWhy is why the git service refused: of a bad request's error and a refusal's what and detail, the ones rep sets
+// (#546), so no part it lacks reads <nil>.
+func gitWhy(rep map[string]any) string {
+	var why []string
+	for _, k := range []string{"error", "what", "detail"} {
+		if v, _ := rep[k].(string); v != "" {
+			why = append(why, v)
+		}
+	}
+	if len(why) == 0 {
+		return "refused, with no reason"
+	}
+	return strings.Join(why, " ")
 }
 
 // remoteSet is the admin op remote.set{id, agent, project, url} (Appendix E remotes): GitHub REST gives the repo's
@@ -127,7 +144,16 @@ func (s *server) remoteSet(r request) reply {
 	url = git.CanonURL(owner, repo)
 	rep, err := s.gitOK(map[string]any{"call": "remote.lookup", "url": url}, 2*time.Minute)
 	if err != nil {
-		return reply{"ok": false, "error": "remote.set: GitHub did not answer for " + url + ": " + err.Error()}
+		who := "GitHub refused the lookup of " // a GitHub refusal has a what: not_found for a repo that moved too
+		switch what, _ := rep["what"].(string); {
+		case rep == nil:
+			who = "agentbox-git did not answer for "
+		case what == "unreachable":
+			who = "GitHub did not answer for "
+		case what == "":
+			who = "agentbox-git refused the lookup of "
+		}
+		return reply{"ok": false, "error": "remote.set: " + who + url + ": " + err.Error()}
 	}
 	node, _ := rep["nodeId"].(string)
 	vis, _ := rep["visibility"].(string)

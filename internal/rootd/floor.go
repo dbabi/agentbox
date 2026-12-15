@@ -1091,7 +1091,11 @@ func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		}
 		if err != nil || rep["ok"] != true {
 			log.Printf("pending %s: reconcile: %v %v", id, err, rep)
-			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": fmt.Sprintf("agentbox-git: %v %v", err, rep["detail"])}
+			why := gitWhy(rep)
+			if err != nil {
+				why = err.Error()
+			}
+			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "agentbox-git: " + why}
 		}
 		if rep["found"] == true {
 			out, _ := rep["outputs"].(map[string]any)
