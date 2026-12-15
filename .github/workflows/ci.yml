@@ -1,4 +1,4 @@
-# diag only, never merged: the #520 group's tests as on main beside the new ones, under the unit job's load
+# diag only, never merged, pass 2: #696 and #427, old beside new, under the unit job's load
 name: ci
 on:
   workflow_dispatch:
