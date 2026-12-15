@@ -448,7 +448,7 @@ Each service runs as its own Linux user, with only the access it needs.
   rootd keeps the SHA-256 of every canary an agent's tasks were given, for as long as the agent's workspace exists.
   The scan counts each copy apart, as no hit. So a task that saves its environment to a file blocks nothing.
   The count is in rootd's log, and in the reply to a refused task or an egress grant.
-  A task that starts while a scan runs, and copies its canary in at once, is a hit for that one scan (issue #421).
+  A task that starts while a scan runs, and copies its canary in at once, is no hit either (issue #421).
 - `agentbox egress allow` is refused while a workspace the list reaches holds a credential that works against the host. The refusal names each one.
   `common.list` reaches every agent's workspace, and an agent's own list only that agent's.
   A private key can work against any host, so it refuses every such grant.
