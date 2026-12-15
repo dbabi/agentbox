@@ -39,7 +39,7 @@ func newPKRig(t *testing.T) *pkRig {
 	saved := ntfy.PhonePath
 	t.Cleanup(func() { ntfy.PhonePath = saved })
 	ntfy.PhonePath = filepath.Join(x.dir, "phone.json")
-	x.s.cfg.Tailscale = fakeTailscale(t, x.dir)
+	x.s.tsCLI = fakeTailscale(t, x.dir)
 	x.serve(t, true)
 	x.clk = x.clocked()
 	x.s.stopApprovald = func() error { x.stops++; return nil }
