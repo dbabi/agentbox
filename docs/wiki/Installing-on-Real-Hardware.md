@@ -330,7 +330,7 @@ The flags:
 | `--hostname` | `agentbox` | A lowercase RFC 1123 label |
 | `--admin` | `boxadmin` | The admin user name: a lowercase letter, then up to 31 lowercase letters, digits or dashes. It is also approver #1's name. The seed refuses names that the Ubuntu installer reserves, such as `root` and `admin`, and names that already exist in the installed system. At first boot the admin joins the `agentbox-admin` group, so it runs agentbox's admin commands without `sudo`. |
 | `--out` | required | The output directory. It must be yours, with no group or other write. Each directory above it must be yours or root's, and not writable by everyone unless it is sticky, as `/tmp` is. |
-| `--iso` | none | Also writes the seed ISO, with the volume label `cidata`. Needs `xorriso`. Give a file path. The seed refuses a device, such as a USB stick. |
+| `--iso` | none | Also writes the seed ISO, with the volume label `cidata`. Needs `xorriso`. Give a file path. The seed refuses a device, such as a USB stick. The file's directory, and each directory above it, must be yours or root's, and not writable by everyone unless it is sticky, as `/tmp` is. |
 
 Do not use `--dev`. It is for the QEMU test VM only.
 
