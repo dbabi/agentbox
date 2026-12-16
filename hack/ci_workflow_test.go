@@ -3,6 +3,7 @@ package hack
 import (
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -355,5 +356,34 @@ func TestDepsJob(t *testing.T) {
 	}
 	if !needsJob(test, "deps") {
 		t.Errorf("the test job does not need the deps job and check its result:\n%s", test)
+	}
+}
+
+// TestShellcheckCoversScripts: ci.yml's lint job runs shellcheck on every *.sh file in the repo. Its globs once left out
+// the gate scripts in hack's subdirectories, and a warning in one reached main unnoticed (#515).
+func TestShellcheckCoversScripts(t *testing.T) {
+	y, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^      - run: shellcheck -S warning (.+)$`).FindSubmatch(y)
+	if m == nil {
+		t.Fatal("ci.yml has no shellcheck -S warning step")
+	}
+	globs := strings.Fields(string(m[1]))
+	c := exec.Command("git", "ls-files", "-z", "--", "*.sh")
+	c.Dir = ".."
+	out, err := c.Output()
+	if err != nil {
+		t.Skipf("git ls-files: %v", err) // not a git checkout
+	}
+	files := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(files) < 40 {
+		t.Fatalf("git ls-files lists only %d *.sh files", len(files))
+	}
+	for _, f := range files {
+		if !slices.ContainsFunc(globs, func(g string) bool { ok, _ := path.Match(g, f); return ok }) {
+			t.Errorf("%s: the shellcheck step of ci.yml's lint job (%s) leaves it out", f, m[1])
+		}
 	}
 }
