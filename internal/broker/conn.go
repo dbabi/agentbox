@@ -71,7 +71,7 @@ func (l *listener) Accept() (net.Conn, error) {
 		if len(l.conns) >= l.lim.Conns {
 			l.mu.Unlock()
 			d, st := Cap(l.s.By, "connections", int64(l.lim.Conns))
-			log.Printf("DENY by=%s task=%s code=%s what=connections id=%s", l.s.By, l.t.ID, d.Code, d.ID)
+			d = l.s.refused(l.t, d)
 			select {
 			case refusing <- struct{}{}:
 				go func() { defer func() { <-refusing }(); answer(uc, l.s.raw(d, st)); uc.Close() }()
@@ -206,7 +206,7 @@ func (c *conn) readHead() error {
 
 func (c *conn) refuse(what string, limit int64) {
 	d, st := Cap(c.l.s.By, what, limit)
-	log.Printf("DENY by=%s task=%s code=%s what=%s id=%s", c.l.s.By, c.l.t.ID, d.Code, what, d.ID)
+	d = c.l.s.refused(c.l.t, d)
 	c.UnixConn.SetReadDeadline(time.Time{})
 	answer(c.UnixConn, c.l.s.raw(d, st))
 }
