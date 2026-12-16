@@ -26,6 +26,7 @@ const (
 	nhaOIF       = 5
 	nhaGateway   = 6
 	rtnUnicast   = 1
+	rtmFFibMatch = 0x2000 // RTM_F_FIB_MATCH: the reply is the FIB entry the lookup matched
 	tableMain    = 254
 	afInet       = 2
 	afInet6      = 10
@@ -56,9 +57,16 @@ func family(a netip.Addr) byte {
 }
 
 // GetRouteReq asks the kernel which route it would use for a (ip route get).
-func GetRouteReq(seq uint32, a netip.Addr) []byte {
+func GetRouteReq(seq uint32, a netip.Addr) []byte { return getRouteReq(seq, a, 0) }
+
+// FibMatchReq asks the kernel which FIB entry routes a (ip route get fibmatch): the route itself, with its prefix
+// length, table, metric and every path.
+func FibMatchReq(seq uint32, a netip.Addr) []byte { return getRouteReq(seq, a, rtmFFibMatch) }
+
+func getRouteReq(seq uint32, a netip.Addr, flags uint32) []byte {
 	rt := make([]byte, 12)
 	rt[0], rt[1] = family(a), byte(a.BitLen())
+	binary.NativeEndian.PutUint32(rt[8:], flags)
 	return Encode(rtmGetRoute, FRequest, seq, Attr(rt, rtaDst, a.AsSlice()))
 }
 
@@ -253,6 +261,18 @@ func Default(rs []Route) (Route, bool) {
 		}
 	}
 	return best, ok
+}
+
+// WithMatched adds to def the paths of fib, the FIB entry the kernel matched for an address (FibMatchReq), when fib is
+// a main-table default route at another metric. IPv6 sends by a default route at a higher metric while no router at
+// the lowest is usable (find_rr_leaf), as a LAN's backup router takes over from a preferred one that failed: for that
+// address, the kernel's default route is then that one (#451). A more specific route through that router, or a default
+// route of another table, adds nothing.
+func WithMatched(def, fib Route) Route {
+	if IsDefault(fib) && fib.Prio != def.Prio {
+		def.Hops = append(slices.Clip(def.Hops), fib.Hops...)
+	}
+	return def
 }
 
 // NoDefaultRoute is RouteCheck's answer when the address's family has no default route.
