@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"agentbox/internal/audit"
 	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/canary"
 	"agentbox/internal/ops"
@@ -239,6 +241,97 @@ func TestAdmission(t *testing.T) {
 	h1.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := h1.Read(make([]byte, 1)); err == nil {
 		t.Error("a connection outlived revoke")
+	}
+}
+
+// #457: each admission refusal of a task socket, a head over its cap and one connection too many, goes through Deny
+// (the service's audit.Coalescer) as a DENY that names the task and its agent; a repeat in its minute gets the first
+// one's id in its reply and sends no record, and the task's revoke sends each window's count.
+func TestAdmissionDeny(t *testing.T) {
+	recs := make(chan map[string]any, 16)
+	c := &audit.Coalescer{Send: func(r map[string]any) error { recs <- r; return nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+	s, dir := newServer(t, Limits{HeadBytes: 4 << 10, Conns: 1}, func(*Task) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { time.Sleep(time.Second) })
+	})
+	s.Deny, s.Revoked = c.Deny, c.Flush
+	const task = "task_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	sock := addTask(t, s, dir, task)
+	id := func(cn net.Conn) (int, string, string) {
+		cn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(cn), nil)
+		if err != nil {
+			t.Fatalf("no reply: %v", err)
+		}
+		resp.Body.Close()
+		cn.Close()
+		_, d, ok := ops.ParseDenialHeader(resp.Header.Get(ops.DenialHeaderName))
+		if !ok {
+			t.Fatalf("%d with no denial header", resp.StatusCode)
+		}
+		return resp.StatusCode, d.What, d.ID
+	}
+	record := func(what string, count int64) {
+		t.Helper()
+		select {
+		case r := <-recs:
+			if r["type"] != "DENY" || r["code"] != "CAP_REACHED" || r["what"] != what || r["by"] != "keys" || r["task"] != task ||
+				r["agent"] != "ga" || r["count"] != count {
+				t.Fatalf("record %v, want CAP_REACHED{%s} by keys for the task, count %d", r, what, count)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no record of %s", what)
+		}
+	}
+	head := func() (int, string, string) {
+		settle(t, s, task, 0)
+		cn := dial(t, sock)
+		fmt.Fprintf(cn, "GET /x HTTP/1.1\r\nHost: x\r\nX-Pad: %s\r\n\r\n", strings.Repeat("a", 8<<10))
+		return id(cn)
+	}
+	st, what, first := head()
+	if st != 431 || what != "header_bytes" {
+		t.Fatalf("a head over the cap: %d %s", st, what)
+	}
+	record("header_bytes", 1)
+	if st, _, again := head(); st != 431 || again != first {
+		t.Fatalf("a repeat in the minute: %d, id %s, want the first one's %s", st, again, first)
+	}
+	settle(t, s, task, 0)
+	held := dial(t, sock)
+	io.WriteString(held, "GET /hold HTTP/1.1\r\nHost: x\r\n\r\n")
+	time.Sleep(200 * time.Millisecond) // the held connection is the task's one
+	var ids []string
+	for range 2 {
+		cn := dial(t, sock)
+		st, what, d := id(cn)
+		if st != 429 || what != "connections" {
+			t.Fatalf("one connection too many: %d %s", st, what)
+		}
+		ids = append(ids, d)
+	}
+	record("connections", 1)
+	if ids[1] != ids[0] || ids[0] == first {
+		t.Fatalf("connection refusals got ids %v (the head's %s): want one id, the first's", ids, first)
+	}
+	held.Close()
+	if rep := s.Control([]byte(`{"call":"revoke","task":"` + task + `"}`)); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	got := map[string]map[string]any{}
+	for range 2 {
+		select {
+		case r := <-recs:
+			got[r["what"].(string)] = r
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the revoke sent %d window counts, want 2", len(got))
+		}
+	}
+	if got["header_bytes"]["id"] != first || got["header_bytes"]["count"] != int64(2) || got["connections"]["id"] != ids[0] ||
+		got["connections"]["count"] != int64(2) {
+		t.Fatalf("at the revoke: %v, want each window's count of 2 under its id", got)
 	}
 }
 
@@ -750,7 +843,7 @@ func TestAcceptRetry(t *testing.T) {
 		}
 		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "served") }),
 			ReadHeaderTimeout: DefaultHeadTimeout}
-		go srv.Serve(s.Listen(&failingListener{ul, 1, e}, "task_01JAAAAAAAAAAAAAAAAAAAAAAA", uint32(os.Getuid())))
+		go srv.Serve(s.Listen(&failingListener{ul, 1, e}, "task_01JAAAAAAAAAAAAAAAAAAAAAAA", "claude", uint32(os.Getuid())))
 		c := dial(t, p)
 		io.WriteString(c, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
 		if st, _ := reply(t, c); st != 200 {

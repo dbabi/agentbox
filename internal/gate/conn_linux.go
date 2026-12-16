@@ -38,9 +38,10 @@ func peerUID(c *net.UnixConn) (uint32, error) {
 
 // lines calls f for each "\n"-terminated line on c and writes its reply. Ancillary data (SCM_RIGHTS included) closes
 // the connection: the gate takes no descriptors (§2.1). So does a line over limit bytes, and a line that stops partway
-// for idle, each after a typed CAP_REACHED reply, body_bytes or read_timeout (#115). A task's gate socket takes
-// MaxAskRequest, and call each method's own cap (RequestCap, #357); every other line protocol MaxRequest.
-func lines(c *net.UnixConn, idle time.Duration, limit int, f func([]byte) []byte) {
+// for idle, each after a typed CAP_REACHED reply, body_bytes or read_timeout (#115), which a task's (t's) socket
+// records (#457). A task's gate socket takes MaxAskRequest, and call each method's own cap (RequestCap, #357); every
+// other line protocol MaxRequest. t is nil on svc-gate.sock.
+func (s *Server) lines(t *task, c *net.UnixConn, idle time.Duration, limit int, f func([]byte) []byte) {
 	var buf []byte
 	b := make([]byte, 4096)
 	oob := make([]byte, unix.CmsgSpace(64*4))
@@ -68,7 +69,7 @@ func lines(c *net.UnixConn, idle time.Duration, limit int, f func([]byte) []byte
 				break
 			}
 			if i > limit {
-				capped(c, "body_bytes", int64(limit))
+				s.capped(t, c, "body_bytes", int64(limit))
 				return
 			}
 			if _, err := c.Write(append(f(buf[:i]), '\n')); err != nil {
@@ -78,10 +79,10 @@ func lines(c *net.UnixConn, idle time.Duration, limit int, f func([]byte) []byte
 		}
 		switch {
 		case len(buf) > limit:
-			capped(c, "body_bytes", int64(limit))
+			s.capped(t, c, "body_bytes", int64(limit))
 			return
 		case err != nil && len(buf) > 0 && errors.Is(err, os.ErrDeadlineExceeded):
-			capped(c, "read_timeout", idle.Milliseconds())
+			s.capped(t, c, "read_timeout", idle.Milliseconds())
 			return
 		case err != nil:
 			return
@@ -120,9 +121,8 @@ func (f *fdFree) Read(p []byte) (int, error) {
 }
 
 // capped is the reply to a line past an admission cap: a JSON-RPC error with no id, since the request never parsed.
-func capped(c *net.UnixConn, what string, limit int64) {
-	d := ops.Deny(ops.CapReached, what, ops.Slots{By: "gate", Limit: &limit})
-	log.Printf("DENY by=gate code=%s what=%s id=%s", d.Code, what, d.ID)
+func (s *Server) capped(t *task, c *net.UnixConn, what string, limit int64) {
+	d := s.refused(t, ops.Deny(ops.CapReached, what, ops.Slots{By: "gate", Limit: &limit}))
 	c.SetWriteDeadline(time.Now().Add(time.Second))
 	c.Write(append(denied(nil, d), '\n'))
 }
@@ -143,8 +143,7 @@ func (s *Server) busy(t *task, c *net.UnixConn, limit int64) {
 		s.Busy(t.id, &fdFree{UnixConn: c}, limit)
 		return
 	}
-	d := ops.Deny(ops.CapReached, "connections", ops.Slots{By: "gate", Limit: &limit})
-	log.Printf("DENY by=gate task=%s code=%s what=connections id=%s", t.id, d.Code, d.ID)
+	d := s.refused(t, ops.Deny(ops.CapReached, "connections", ops.Slots{By: "gate", Limit: &limit}))
 	c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if _, err := c.Write(append(denied(nil, d), '\n')); err != nil {
 		return
@@ -206,10 +205,10 @@ func (s *Server) serve(t *task, c *net.UnixConn) {
 	}
 	idle := cmp.Or(s.Idle, 10*time.Minute)
 	if s.Handle != nil {
-		lines(c, idle, MaxRequest, func(l []byte) []byte { return s.Handle(t.id, l) })
+		s.lines(t, c, idle, MaxRequest, func(l []byte) []byte { return s.Handle(t.id, l) })
 		return
 	}
-	lines(c, idle, MaxAskRequest, func(l []byte) []byte { return s.call(t, l) })
+	s.lines(t, c, idle, MaxAskRequest, func(l []byte) []byte { return s.call(t, l) })
 }
 
 // ServeControl serves svc-gate.sock: rootd's register and revoke, uid 0 only (§2.1).
@@ -225,7 +224,7 @@ func (s *Server) ServeControl(l net.Listener) error {
 				log.Printf("svc-gate.sock: refused peer uid %d: %v", uid, err)
 				return
 			}
-			lines(c, time.Minute, MaxRequest, func(l []byte) []byte { b, _ := json.Marshal(s.Control(l)); return b })
+			s.lines(nil, c, time.Minute, MaxRequest, func(l []byte) []byte { b, _ := json.Marshal(s.Control(l)); return b })
 		}(c.(*net.UnixConn))
 	}
 }
