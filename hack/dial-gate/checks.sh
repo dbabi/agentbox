@@ -211,6 +211,46 @@ main)
   ip -6 addr del 2600:ffff:95::77/128 dev dgl0
   check "with that address gone, dad.dial.test resolves: rootd reads the box's addresses at each resolution" '[ "$(pres dad.dial.test:443)" = "addrs 2600:ffff:95::77" ]'
 
+  echo "== the route check's default routes (#451): a backup IPv6 router while the preferred one is down, multipath, nexthop groups"
+  mark
+  # networkd gives an IPv6 router's default route a metric by the router's preference (512, 1024, 2048), so a LAN with
+  # a backup router has two. The kernel sends by the higher one while no router at the lower is usable (find_rr_leaf).
+  # Here fe80::64:3, which no host has, takes metric 1 as the preferred router, and the LAN router moves to 2 as the
+  # backup. UDP to a public address sends neighbor solicitations to fe80::64:3, which no one answers.
+  ip -6 route del default via fe80::64:1 dev dgl0 metric 1
+  ip -6 route add default via fe80::64:3 dev dgl0 metric 1
+  ip -6 route add default via fe80::64:1 dev dgl0 metric 2
+  python3 -c 'import socket; s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); [s.sendto(b"x", ("2600:ffff:96::1", 9)) for i in range(3)]'; sleep 5
+  check "the preferred router fe80::64:3 answers no neighbor solicitation: its entry failed, and the kernel routes through the backup, fe80::64:1" '
+    ip -6 neigh show fe80::64:3 dev dgl0 | grep -q FAILED && ip -6 route get 2600:ffff:96::1 | grep -q "via fe80::64:1 dev dgl0 .*metric 2"'
+  check "  ... a public name resolves for keys through the backup router, whose metric is not the lowest" '[ "$(pres pub6.dial.test:443)" = "addrs 2600:ffff:96::1" ]'
+  check "  ... and a GET through the dialer reaches it" '[ "$(pget https://pub6.dial.test/)" = "status 200 pinned [2600:ffff:96::1]:443" ]'
+  check "  ... while an address a second LAN router routes is still refused (another gateway)" '[ "$(pdial gw6.dial.test:443)" = "refused non_public" ] && den gw6.dial.test "2600:ffff:94::7: route_other_gateway"'
+  ip -6 route del default via fe80::64:3 dev dgl0 metric 1; ip -6 route del default via fe80::64:1 dev dgl0 metric 2
+  ip -6 neigh del fe80::64:3 dev dgl0 2>/dev/null; ip -6 route add default via fe80::64:1 dev dgl0 metric 1
+  # the other forms of a default route, which only unit tests covered: RTA_MULTIPATH, through the LAN router and
+  # 192.88.97.253 on the LAN, and routes that name only a nexthop group (nexthop_compat_mode=0: the dump lists no path)
+  ip route replace default metric 1 nexthop via 100.127.200.2 dev dgl0 nexthop via 192.88.97.253 dev dgl0
+  mark
+  check "a multipath IPv4 default route: the dump lists both paths" 'ip route show default | grep -q "nexthop via 192.88.97.253 dev dgl0"'
+  check "  ... a public name resolves for keys, and an address a second LAN router routes is still refused (another gateway)" '
+    [ "$(pres alt.dial.test:443)" = "addrs 192.88.96.2" ] && [ "$(pdial gw4.dial.test:443)" = "refused non_public" ] && den gw4.dial.test "192.88.94.7: route_other_gateway"'
+  cat /proc/sys/net/ipv4/nexthop_compat_mode > $D/nhcompat; sysctl -qw net.ipv4.nexthop_compat_mode=0
+  ip nexthop add id 9101 via 100.127.200.2 dev dgl0; ip nexthop add id 9102 via 192.88.97.253 dev dgl0; ip nexthop add id 9100 group 9101/9102
+  ip nexthop add id 9201 via fe80::64:1 dev dgl0; ip nexthop add id 9200 group 9201
+  ip route del default metric 1; ip route add default nhid 9100 metric 1
+  ip -6 route del default via fe80::64:1 dev dgl0 metric 1; ip -6 route add default nhid 9200 metric 1
+  mark
+  check "default routes that name only a nexthop group, for both families: the dump lists no path of their own" '
+    ip route show default | grep -q "^default nhid 9100 " && ! ip route show default | grep -q "nexthop via" && ip -6 route show default | grep -q "^default nhid 9200 "'
+  check "  ... public names resolve for keys through the groups' members, over IPv4 and IPv6" '[ "$(pres alt.dial.test:443)" = "addrs 192.88.96.2" ] && [ "$(pres pub6.dial.test:443)" = "addrs 2600:ffff:96::1" ]'
+  check "  ... and addresses a second LAN router routes are still refused (another gateway)" '[ "$(pdial gw4.dial.test:443)" = "refused non_public" ] && [ "$(pdial gw6.dial.test:443)" = "refused non_public" ] &&
+    den gw4.dial.test "192.88.94.7: route_other_gateway" && den gw6.dial.test "2600:ffff:94::7: route_other_gateway"'
+  ip route del default nhid 9100 metric 1; ip -6 route del default nhid 9200 metric 1
+  for i in 9100 9200 9101 9102 9201; do ip nexthop del id $i; done; sysctl -qw net.ipv4.nexthop_compat_mode="$(cat $D/nhcompat)"
+  ip route add default via 100.127.200.2 dev dgl0 metric 1; ip -6 route add default via fe80::64:1 dev dgl0 metric 1
+  check "the plain default routes are back, for both families" 'ip route get 192.88.96.1 | grep -q "via 100.127.200.2 dev dgl0" && ip -6 route get 2600:ffff:96::1 | grep -q "via fe80::64:1 dev dgl0"'
+
   echo "== a resolve hook's answer (systemd 259, #145)"
   mark
   check "hook.dial.test, which the hook answers with 192.88.96.1, is refused non_public before any dial" '[ "$(pdial hook.dial.test:443)" = "refused non_public" ]'
@@ -300,6 +340,8 @@ cleanup)
   systemctl daemon-reload; systemctl restart agentboxd.service agentbox-keys.service; systemctl try-restart agentbox-git.service
   rm -f $HOOK /run/systemd/resolved.conf.d/90-dial-gate.conf; systemctl restart systemd-resolved.service
   ip route del default via 100.127.200.2 dev dgl0 metric 1 2>/dev/null; ip -6 route del default via fe80::64:1 dev dgl0 metric 1 2>/dev/null
+  # a main phase that stopped in #451's checks: its nexthops go with dgl0, the sysctl goes back here
+  [ ! -e $D/nhcompat ] || sysctl -qw net.ipv4.nexthop_compat_mode="$(cat $D/nhcompat)"
   ip link del dgl0 2>/dev/null; ip link del dgo0 2>/dev/null; ip netns del dg-up 2>/dev/null
   sed -i '/dial.test/d' /etc/hosts
   check "the uplink is the default route again" '[ "$(ip -o route show default | awk "{print \$5; exit}")" = "$(cat $D/uplink)" ]'
