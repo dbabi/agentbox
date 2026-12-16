@@ -115,7 +115,7 @@ check "a CONNECT record is ACKed on the proxy's socket and refused on rootd's an
   psend agentbox-proxy proxy "$c" && nack NOT_ALLOWED root rootd "$c" && nack NOT_ALLOWED agentbox-keys keys "$c" &&
   nack BAD_RECORD agentbox-proxy proxy "${c%\}},\"task\":\"task:x\"}" && grep -qF connect.gate.test $D/$(newest) &&
   [ "$(python3 -c "import sqlite3,sys; print(sqlite3.connect(\"file:\"+sys.argv[1]+\"?mode=ro\",uri=True).execute(\"select count(*) from taint\").fetchone()[0])" $D/taint.db)" = "$n" ]'
-check "an ALERT of a milestone 7 reason is ACKed from rootd with exactly its keys, refused from keys and with a key more" '
+check "an ALERT of a milestone 7 reason is ACKed from rootd with exactly its keys, refused from keys and with an extra key" '
   a="{\"type\":\"ALERT\",\"reason\":\"kernel_stale\",\"days\":8}"
   send "$a" && nack NOT_ALLOWED agentbox-keys keys "$a" && nack BAD_RECORD root rootd "${a%\}},\"task\":\"task:x\"}"'
 # §9 Access: rootd's resolver refuses a name on no list, and its DENY record, by the broker that asked, gets an id of
