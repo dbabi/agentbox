@@ -70,7 +70,7 @@ func (u usageJSON) usage(vendor string) usage {
 func (u *usage) merge(v usage) {
 	u.in, u.out = max(u.in, v.in), max(u.out, v.out)
 	u.cacheRead, u.cacheWrite, u.cacheWriteLong = max(u.cacheRead, v.cacheRead), max(u.cacheWrite, v.cacheWrite), max(u.cacheWriteLong, v.cacheWriteLong)
-	u.searches = max(u.searches, v.searches)
+	u.searches, u.fileSearches = max(u.searches, v.searches), max(u.fileSearches, v.fileSearches)
 	u.known = u.known || v.known
 }
 
@@ -82,7 +82,7 @@ func fromJSON(vendor string, b []byte) (usage, bool) {
 }
 
 // reply is where a reply or event keeps its usage, and OpenAI's output items: a web_search_call bills unless its
-// action is opening a page or finding in one.
+// action is opening a page or finding in one, and each file_search_call bills (#392).
 type reply struct {
 	Usage  *usageJSON `json:"usage"`
 	Output []struct {
@@ -117,8 +117,11 @@ func event(vendor string, b []byte) (usage, bool, bool) {
 			final = ev.Type == "response.completed" || ev.Type == "response.incomplete" || ev.Type == "response.failed" ||
 				ev.Type == "" && ev.Object == "chat.completion.chunk"
 			for _, it := range r.Output {
-				if it.Type == "web_search_call" && (it.Action == nil || it.Action.Type != "open_page" && it.Action.Type != "find_in_page") {
+				switch {
+				case it.Type == "web_search_call" && (it.Action == nil || it.Action.Type != "open_page" && it.Action.Type != "find_in_page"):
 					u.searches++
+				case it.Type == "file_search_call":
+					u.fileSearches++
 				}
 			}
 		}
