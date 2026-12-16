@@ -18,7 +18,7 @@
 #          kernel argument, which health must not commit): each falls back to the committed generation with no console
 #          input. After the GRUB break, health drops the kernel-less entry and retention refuses to prune while a kept
 #          fstab binds the trial. Then a clean apply commits, and an emptied grubenv boots that committed generation,
-#          not entry 0.
+#          not entry 0, as does a saved_entry that names no entry.
 # cuts     QMP power cuts (vm.sh cut) at five points of an apply and right after it returns, then the grubenv a cut can
 #          leave split between GRUB and Linux, a next_entry write that fails after its rename, and a clean apply that
 #          commits and discards every interrupted build. At "boot once" a grub-editenv first on the apply's PATH holds
@@ -458,6 +458,19 @@ EOF
   check "empty grubenv: the boot deadline leaves the committed boot up" '[ -n "$old" ] && [ "$(bootid)" = "$old" ]'
   echo "$A os mark-last-good" | root >>"$LOG" 2>&1
   check "empty grubenv: mark-last-good restores saved_entry" 'vssh "grub-editenv /boot/grub/grubenv list" | grep -qx "saved_entry=$C"'
+  # a saved_entry that names no entry (a damaged value, or a deleted generation's id: no build makes gen-0), set under
+  # the os lock as os commands set it. GRUB's own default then names nothing and boots entry 0. 09_agentbox's last line
+  # tests agentbox_known, which only the entry saved_entry names sets, so the committed entry boots; a test of an empty
+  # saved_entry, which the emptied grubenv above passes, would boot entry 0 here (#417)
+  U=agentbox-gen-0-${C#agentbox-gen-*-} old=$(bootid)
+  echo "flock /var/lib/agentbox/os/lock grub-editenv /boot/grub/grubenv set saved_entry=$U && sync" | root >>"$LOG" 2>&1 || die "unknown saved_entry: could not set it"
+  reboot_vm; wait_boot "$old" 900 || die "unknown saved_entry: no SSH"
+  check "unknown saved_entry: the boot had saved_entry=$U, which no grub.cfg entry has" 'vssh "grub-editenv /boot/grub/grubenv list" | grep -qxF "saved_entry=$U" && [ "$(echo "grep -cF -e $U /boot/grub/grub.cfg" | root)" = 0 ]'
+  check "unknown saved_entry: boots the committed $C, not entry 0 ($Z)" '[ "$(booted)" = "$C" ]'
+  old=$(bootid); sleep $((DEADLINE + 60))
+  check "unknown saved_entry: the boot deadline leaves the committed boot up" '[ -n "$old" ] && [ "$(bootid)" = "$old" ]'
+  echo "$A os mark-last-good" | root >>"$LOG" 2>&1
+  check "unknown saved_entry: mark-last-good restores saved_entry" 'vssh "grub-editenv /boot/grub/grubenv list" | grep -qx "saved_entry=$C"'
 }
 
 # cut_at PHASE DELAY: power-cut the VM DELAY s after apply prints "os: PHASE" (PHASE built: its last line). At
