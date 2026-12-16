@@ -30,7 +30,8 @@
 #          (GRUB reads the old grubenv, Linux the new) boots, where health must settle it. Then the disk boots at 4
 #          flushes from SSH on the failed trial's fallback boot to its settle, and at 4 flushes of the two task starts:
 #          rootd.db must pass integrity_check, and once rootd has started, its snapshot rows and the snapshot subvolumes
-#          must name each other (powercut.sh boot). Needs the podman machine on a Mac, sudo podman on Linux.
+#          must name each other (powercut.sh boot). Needs the podman machine on a Mac, sudo podman on Linux, and the
+#          25 GiB free that powercut.sh log needs, which cuts checks before its first cut (powercut.sh room).
 # proposed dracut's pending update from resolute-proposed (#111), whose initrd has busybox applets in place of
 #          coreutils. The running generation gets a deb822 source for the pocket (the archive the seed checks) and an
 #          apt pin that blocks all of it but dracut's binaries and busybox-initramfs. os plan upgrades every installed
@@ -80,10 +81,25 @@ dpkg-query -W -f '${source:Package} ${Version} ${db:Status-Abbrev}\n' | awk '$1 
 EOF
 }
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
-# wait_boot OLD SECONDS: until SSH answers from a boot other than OLD
+# wait_boot OLD SECONDS [JOB]: until SSH answers from a boot other than OLD; false as soon as JOB, the background job
+# that boots the VM, has exited (it runs until the VM powers off)
 wait_boot() {
   end=$(( $(date +%s) + $2 ))
-  while :; do b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && return 0; [ "$(date +%s)" -lt $end ] || return 1; sleep 5; done
+  while :; do
+    b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && return 0
+    [ "$(date +%s)" -lt $end ] && { [ -z "${3:-}" ] || kill -0 "$3" 2>/dev/null; } || return 1
+    sleep 5
+  done
+}
+# boot_bg CMD...: run CMD, a VM boot that runs until the VM powers off, in the background with its output in LOG, and
+# wait for SSH. If CMD ends first (vm.sh or powercut.sh refused to start the VM), abort with what it printed (#545).
+boot_bg() {
+  n=$(( $(wc -c <"$LOG") ))
+  "$@" >>"$LOG" 2>&1 &
+  j=$!
+  wait_boot none 900 $j && return 0
+  ! kill -0 $j 2>/dev/null || die "$*: no SSH (see $VM/boot-*.log)"
+  die "$* ended before SSH answered: $(tail -c +$((n + 1)) "$LOG" | tail -n 5)"
 }
 # wait_root SECONDS CMD: until CMD succeeds as root on the VM (the health timer runs every minute)
 wait_root() {
@@ -93,8 +109,7 @@ wait_root() {
 settled() { wait_root 300 "test ! -e /var/lib/agentbox/os/pending.json"; }
 up() {
   [ "$ENC" != tpm2+tang ] || hack/vm.sh tang up >>"$LOG"
-  running || { hack/vm.sh boot >>"$LOG" 2>&1 & }
-  wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"
+  if running; then wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; else boot_bg hack/vm.sh boot; fi
 }
 status() { echo "$A os status" | root >>"$LOG" 2>&1 || :; }
 # qstore: a test store in a new qgroup 1/999 under 2/0 with a 64 MiB exclusive limit, as agent add makes a 1/N
@@ -533,6 +548,8 @@ EOF
 }
 
 sc_cuts() {
+  # the logged run at the end needs room on the replay disk: a short one fails now, not after the cuts (#545)
+  r=$(hack/powercut.sh room 2>&1) || die "cuts: $r"
   up
   LEFT=
   cut_at clone 0
@@ -552,8 +569,7 @@ sc_cuts() {
   check "agent pc: added, and its first 5 tasks complete, each start snapshotting the workspace" 'pc_add && for i in 1 2 3 4 5; do pc_task || exit 1; done && pc_snaps 5 5'
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
-  hack/powercut.sh log boot >>"$LOG" 2>&1 &
-  wait_boot none 900 || die "logged apply: no SSH (see $VM/boot-*.log)"
+  boot_bg hack/powercut.sh log boot
   plan --reinstall --install base-files
   build; trial "logged apply"
   # a failed trial, logged. It breaks in its own subvolume, not in /bootpart: a deleted kernel would leave GRUB a
