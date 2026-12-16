@@ -429,7 +429,7 @@ Two tools model a power cut.
 - xfstests' `replay-log` tool rebuilds the disk as it was after any log entry.
 - The disk at a flush is what such a power cut leaves behind.
 
-Replays run as root in the `agentbox-powercut` container. On a Mac, that runs in the podman machine, through its `podman-machine-default-root` connection. On Linux, it runs under `sudo podman`, and the script gives the work directory back to you after each replay. Set `PODMAN` to use another command. The script builds the image on first use. That build needs network access. The base disk and the log live in `$TMPDIR/agentbox-powercut-<ID>`. `log` refuses to start with less than 25 GiB free there. Replayed file systems are opened read-only and never mounted.
+Replays run as root in the `agentbox-powercut` container. On a Mac, that runs in the podman machine, through its `podman-machine-default-root` connection. On Linux, it runs under `sudo podman`, and the script gives the work directory back to you after each replay. Set `PODMAN` to use another command. The script builds the image on first use. That build needs network access. It fetches xfstests by commit id from `git.kernel.org`, or from its mirror `kernel.googlesource.com` when `git.kernel.org` does not answer. The base disk and the log live in `$TMPDIR/agentbox-powercut-<ID>`. `log` refuses to start with less than 25 GiB free there. Replayed file systems are opened read-only and never mounted.
 
 | Command | What it does |
 |---|---|
