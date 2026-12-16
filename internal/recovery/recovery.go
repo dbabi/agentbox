@@ -138,8 +138,9 @@ func PrivateDir(dir string) error {
 // everyone can write to it and it is not sticky: whoever can write there can rename what is below it away and put
 // another in its place. PrivateDir checks the directories above --out with it, and seed the directory of --iso, whose
 // ISO another user could swap before it is copied to a stick (#387). what names the flag and path in the error.
-// shortcut: group write is let through, as above --out (PrivateDir). Ubuntu gives each user a group of their own, but
-// on macOS a group-writable dir trusts every account in staff. Tighten it if seed must run on shared machines.
+// shortcut: as above --out (PrivateDir), group write is let through, and so are ACLs and a symlink on the path that
+// another user can swap. Ubuntu gives each user a group of their own; on macOS a group-writable dir trusts every
+// account in staff. Tighten it if seed must run on shared machines.
 func SafeDirs(what, dir string) error {
 	p, err := filepath.Abs(dir)
 	if err == nil {
