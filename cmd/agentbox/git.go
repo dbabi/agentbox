@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"agentbox/internal/audit"
 	"agentbox/internal/dial"
 	"agentbox/internal/git"
 	"agentbox/internal/ids"
@@ -51,11 +53,13 @@ func cmdGit(args []string) error {
 	if err != nil {
 		return err
 	}
+	deny := &audit.Coalescer{Send: git.Auditor{Sock: git.AuditSock}.Send} // the task sockets' admission refusals (§9, #457)
+	go deny.Run(context.Background())
 	hc := dial.Dialer{Sock: git.ResolveSock}.Client() // pinned dialing (§6.3): rootd's addresses only, no redirect, no cookies
 	hc.Timeout = time.Minute                          // one REST call; a push runs under its op's own deadline
 	s := &git.Server{Root: git.Root, TaskDir: git.TaskDir, Hooks: git.HooksDir, Backend: filepath.Join(strings.TrimSpace(string(out)), "git-http-backend"),
 		MaxPush: *max, AgentIDs: func(a string) (uint32, uint32, error) { return uidOf("ag-" + a) },
-		Audit: git.Auditor{Sock: git.AuditSock}, Rootd: git.Rootd{Sock: git.ResolveSock},
+		Audit: git.Auditor{Sock: git.AuditSock}, Rootd: git.Rootd{Sock: git.ResolveSock}, Deny: deny.Deny, Revoked: deny.Flush,
 		GitHub: &git.GitHub{API: *api, HTTP: hc, Token: git.Token},
 		Pusher: git.Pusher{Sock: git.ResolveSock, Helper: "!" + exe + " git-credential", Env: []string{"CREDENTIALS_DIRECTORY=" + os.Getenv("CREDENTIALS_DIRECTORY")}}}
 	if _, err := os.Stat(s.Backend); err != nil {
