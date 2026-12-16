@@ -408,7 +408,8 @@ func TestReplyWords(t *testing.T) {
 	}
 	all := slices.Concat(HumanReplies, LaptopRefusals, StartRefusals, []string{BatchDenied})
 	for i, w := range all {
-		if !regexp.MustCompile(`^[a-z][a-z_]{2,30}$`).MatchString(w) || slices.Contains(all[i+1:], w) {
+		if !regexp.MustCompile(`^[a-z][a-z_]{2,30}$`).MatchString(w) || slices.Contains(all[i+1:], w) ||
+			slices.Contains(StartRefusals, w) && slices.Contains(allWhats(CodeTable), w) {
 			t.Errorf("reply word %q", w)
 		}
 	}

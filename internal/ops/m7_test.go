@@ -2,6 +2,7 @@ package ops
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -118,27 +119,36 @@ func milestone7AppendOnly(t *testing.T) {
 }
 
 // #736: DENY and DENY_FLOOD take an optional limit, the cap a refusal names (#738), and app, the app form of a
-// refusal on an app's own socket (#750); a negative limit and an app number past MaxApp are NACKed.
+// refusal on an app's own socket (#750); a negative limit and an app number outside 1 to MaxApp are NACKed, as the
+// generated DENY schema refuses them.
 func TestDenyLimitApp(t *testing.T) {
-	const id = `"id":"dn_01JF0000000000000000000000"`
-	for rec, ok := range map[string]bool{
-		`{` + id + `,"code":"ADMISSION_REJECTED","what":"file_too_large","by":"floor","limit":65536,"count":1,"first":1,"last":1}`:                              true,
-		`{` + id + `,"code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":7,"subject":{"host":"a.example","port":443},"count":1,"first":1,"last":1}`: true,
-		`{` + id + `,"code":"ADMISSION_REJECTED","what":"file_too_large","by":"floor","limit":-1,"count":1,"first":1,"last":1}`:                                 false,
-		`{` + id + `,"code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":1000,"count":1,"first":1,"last":1}`:                                        false,
-		`{` + id + `,"code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":-1,"count":1,"first":1,"last":1}`:                                          false,
-		`{` + id + `,"code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":"7","count":1,"first":1,"last":1}`:                                         false,
-	} {
-		if err := CheckDenyRecord("DENY", []byte(rec)); (err == nil) != ok {
-			t.Errorf("%s: %v, want ok=%v", rec, err, ok)
-		}
+	var doc map[string]any
+	if err := json.Unmarshal(denySchema(Registry, CodeTable), &doc); err != nil {
+		t.Fatal(err)
 	}
-	for rec, ok := range map[string]bool{
-		`{"by":"proxy","app":7,"count":3}`: true, `{"by":"floor","limit":3,"count":3}`: true, `{"by":"proxy","app":1000,"count":3}`: false,
-		`{"by":"floor","limit":-3,"count":3}`: false,
+	const id = `"id":"dn_01JF0000000000000000000000"`
+	for _, c := range []struct {
+		typ, rec string
+		ok       bool
+	}{
+		{"DENY", `{` + id + `,"code":"ADMISSION_REJECTED","what":"file_too_large","by":"floor","limit":65536,"count":1,"first":1,"last":1}`, true},
+		{"DENY", `{` + id + `,"code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":7,"subject":{"host":"a.example","port":443},"count":1,"first":1,"last":1}`, true},
+		{"DENY", `{` + id + `,"code":"ADMISSION_REJECTED","what":"file_too_large","by":"floor","limit":-1,"count":1,"first":1,"last":1}`, false},
+		{"DENY", `{` + id + `,"code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":1000,"count":1,"first":1,"last":1}`, false},
+		{"DENY", `{` + id + `,"code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":-1,"count":1,"first":1,"last":1}`, false},
+		{"DENY", `{` + id + `,"code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":0,"count":1,"first":1,"last":1}`, false}, // M starts at 1
+		{"DENY", `{` + id + `,"code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":"7","count":1,"first":1,"last":1}`, false},
+		{"DENY_FLOOD", `{"by":"proxy","app":7,"count":3}`, true}, {"DENY_FLOOD", `{"by":"floor","limit":3,"count":3}`, true},
+		{"DENY_FLOOD", `{"by":"proxy","app":1000,"count":3}`, false}, {"DENY_FLOOD", `{"by":"floor","limit":-3,"count":3}`, false},
+		{"DENY_FLOOD", `{"by":"proxy","app":0,"count":3}`, false},
 	} {
-		if err := CheckDenyRecord("DENY_FLOOD", []byte(rec)); (err == nil) != ok {
-			t.Errorf("DENY_FLOOD %s: %v, want ok=%v", rec, err, ok)
+		var v any
+		json.Unmarshal([]byte(c.rec), &v)
+		if err := CheckDenyRecord(c.typ, []byte(c.rec)); (err == nil) != c.ok {
+			t.Errorf("sink: %s %s: %v, want ok=%v", c.typ, c.rec, err, c.ok)
+		}
+		if e := schemaErr(doc[c.typ].(map[string]any), v, ""); (e == "") != c.ok {
+			t.Errorf("audit-deny.v1.json: %s %s: %q, want ok=%v", c.typ, c.rec, e, c.ok)
 		}
 	}
 }

@@ -153,7 +153,7 @@ func TestEnsureBanner(t *testing.T) {
 }
 
 // #736: rootd's sandbox, pinned. Its ReadWritePaths may gain only /srv and /run/agentbox-apps (milestone 7's app stores
-// and sockets), with or without systemd's - prefix; every other sandbox line stays as it is.
+// and sockets), with or without systemd's - prefix; every other sandbox line stays as it is, and [Service] gains no key.
 func TestRootdUnitSandbox(t *testing.T) {
 	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentbox-rootd.service"))
 	if err != nil {
@@ -170,6 +170,8 @@ func TestRootdUnitSandbox(t *testing.T) {
 		"gains /etc":                        {"/run/user\n", "/run/user /etc\n", false},
 		"gains /srv/x":                      {"/run/user\n", "/run/user /srv/x\n", false},
 		"a second ReadWritePaths line":      {"PrivateTmp=yes\n", "PrivateTmp=yes\nReadWritePaths=/boot\n", false},
+		"a new BindPaths line":              {"PrivateTmp=yes\n", "PrivateTmp=yes\nBindPaths=/bootpart\n", false},
+		"a new [Unit] line":                 {"JobRunningTimeoutSec=3min\n", "JobRunningTimeoutSec=3min\nConditionPathExists=/var/lib/agentbox\n", true},
 		"loses NoNewPrivileges":             {"NoNewPrivileges=yes\n", "", false},
 		"ProtectSystem full":                {"ProtectSystem=strict\n", "ProtectSystem=full\n", false},
 		"AF_INET too":                       {"RestrictAddressFamilies=AF_UNIX AF_NETLINK\n", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET\n", false},
@@ -214,10 +216,21 @@ func rootdSandbox(unit string) error {
 			return errors.New("no " + l + " line")
 		}
 	}
+	// the [Service] keys the unit has today that are not pinned lines: a new key, BindPaths= say, could widen what rootd
+	// may write, so it fails the pin until the pin names it
+	other := []string{"Type", "NotifyAccess", "ExecStart", "Sockets", "RestartMode", "Restart", "RestartPreventExitStatus", "RestartSec",
+		"TimeoutStopSec", "KillMode", "ReadWritePaths"}
+	service := false
 	for _, l := range lines {
-		k, _, _ := strings.Cut(l, "=")
-		if slices.ContainsFunc(pinned, func(p string) bool { return strings.HasPrefix(p, k+"=") }) && !slices.Contains(pinned, l) {
+		k, _, isKey := strings.Cut(l, "=")
+		pin := slices.ContainsFunc(pinned, func(p string) bool { return strings.HasPrefix(p, k+"=") })
+		switch {
+		case strings.HasPrefix(l, "["):
+			service = l == "[Service]"
+		case pin && !slices.Contains(pinned, l):
 			return errors.New("a changed " + k + " line: " + l)
+		case service && isKey && !pin && !slices.Contains(other, k) && !strings.HasPrefix(l, "#"):
+			return errors.New("a new " + k + " line: " + l)
 		}
 	}
 	return nil

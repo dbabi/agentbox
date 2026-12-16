@@ -24,7 +24,7 @@ type DenyRecord struct {
 	Subject *Subject `json:"subject,omitempty"` // the request's structural fields, classes applied; no args (§9)
 	Detail  string   `json:"detail,omitempty"`  // for humans only; never returned by the query call
 	Limit   *int64   `json:"limit,omitempty"`   // the cap a CAP_REACHED, ADMISSION_REJECTED or the like refused at (#738)
-	App     int64    `json:"app,omitempty"`     // the app form: app M's own refusal, with no task (#750)
+	App     *int64   `json:"app,omitempty"`     // the app form: app M's own refusal, with no task (#750)
 	Count   int64    `json:"count"`
 	First   int64    `json:"first"`
 	Last    int64    `json:"last"`
@@ -32,7 +32,7 @@ type DenyRecord struct {
 
 type denyFlood struct {
 	Task  string `json:"task,omitempty"`
-	App   int64  `json:"app,omitempty"`
+	App   *int64 `json:"app,omitempty"`
 	By    string `json:"by"`
 	Limit *int64 `json:"limit,omitempty"`
 	Count int64  `json:"count"`
@@ -41,9 +41,10 @@ type denyFlood struct {
 // MaxApp is the largest app number M (#746): app uids are 71000+M, under the 72000 band.
 const MaxApp = 999
 
-// limitOK and appOK: a DENY's optional limit is no negative, and its app an M.
+// limitOK and appOK: a DENY's optional limit is no negative, and its optional app an M, 1 to MaxApp, as the DENY
+// schema has it: a pointer, so an app 0 the record names is refused, not read as none.
 func limitOK(l *int64) bool { return l == nil || *l >= 0 }
-func appOK(m int64) bool    { return m >= 0 && m <= MaxApp }
+func appOK(m *int64) bool   { return m == nil || *m >= 1 && *m <= MaxApp }
 
 const maxKeep = 1024 // §9: a keep string over 1 KiB is NACKed
 
