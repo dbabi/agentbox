@@ -432,17 +432,19 @@ uplog > /dev/null
 
 # --- #115: the admission caps, on keys.sock itself ---
 cat > $WS/ka/caps.py <<'PY'
-import socket, sys, time, zlib
+import re, socket, sys, time, zlib
 S = "/run/agentbox/llm/keys.sock"
 def conn():
     c = socket.socket(socket.AF_UNIX); c.connect(S); return c
-def status(c):
+last = {}
+def status(c): # the status and the CAP_REACHED mark; the denial id goes to last["dn"]
     c.settimeout(30); b = b""
     while b"\r\n\r\n" not in b:
         d = c.recv(65536)
         if not d: break
         b += d
     head = b.split(b"\r\n\r\n")[0].decode("latin1")
+    m = re.search(r" id=(dn_[0-9A-Z]{26})", head); last["dn"] = m.group(1) if m else "none"
     return (head.split(" ")[1] if head else "none"), ("CAP_REACHED" if "code=CAP_REACHED" in head else "-")
 def post(c, n, parts, hdr=""): # a body of n bytes, sent in parts until keys hangs up
     c.sendall(("POST /anthropic/v1/messages HTTP/1.1\r\nHost: k\r\nContent-Type: application/json\r\nContent-Length: %d\r\n%s\r\n" % (n, hdr)).encode())
@@ -455,12 +457,14 @@ z, zero = zlib.compressobj(9, zlib.DEFLATED, 31), bytes(1 << 20) # gzip: 1 GiB o
 bomb = b"".join(z.compress(zero) for _ in range(1024)) + z.flush()
 c = conn(); post(c, len(bomb), [bomb], "Content-Encoding: gzip\r\n"); print("bomb", *status(c)); c.close()
 c = conn(); c.sendall(b"POST /anthropic/v1/messages HTTP/1.1\r\nHost: k\r\n"); t = time.time(); r = status(c); print("slowhead", *r, int(time.time() - t)); c.close()
+print("dn header_timeout", last["dn"])
 time.sleep(0.5) # the refused ones are closed on both sides now, so only the 16 below count
 held = []
 for i in range(16):
     h = conn(); h.sendall(b"POST /anthropic/v1/messages HTTP/1.1\r\nHost: k\r\nContent-Length: 10\r\n\r\n"); held.append(h)
 time.sleep(1)
 c = conn(); post(c, 2, [b"{}"]); print("conns", *status(c))
+print("dn connections", last["dn"])
 PY
 chown ag-ka $WS/ka/caps.py
 # keys' memory across the checks: its RSS before them, and its peak RSS while they run (VmHWM, reset to the RSS first)
@@ -478,6 +482,13 @@ check "  ... agentbox-keys did not restart, and its peak RSS stayed within 256 M
   [ $((khwm - krss)) -le 4096 ] && [ $((kpeak - krss)) -le 262144 ]'
 check "  ... keys logged each with its what: body_bytes, decoded_bytes, header_timeout, connections" '
   j=$(journalctl -b -u agentbox-keys -o cat | grep "code=CAP_REACHED"); for w in body_bytes decoded_bytes header_timeout connections; do echo "$j" | grep -q "what=$w" || exit 1; done'
+check "  ... #457 the slow head's and the 17th connection's denial ids each have a DENY record by keys in the chain, naming the task and ka" '
+  T=$(cat $G/last); [ -n "$T" ] || exit 1
+  for w in header_timeout connections; do
+    n=$(sed -n "s/^dn $w \(dn_[0-9A-Z]*\)$/\1/p" $G/caps) && [ -n "$n" ] || exit 1
+    i=0; until grep -h "\"type\":\"DENY\"" $A/seg-*.jsonl | grep -F "\"id\":\"$n\"" | grep -F "\"what\":\"$w\"" | grep -F "\"by\":\"keys\"" |
+      grep -F "\"task\":\"$T\"" | grep -qF "\"agent\":\"ka\""; do i=$((i+1)); [ $i -lt 25 ] || exit 1; sleep 0.2; done
+  done'
 
 # --- #18: the real CLIs, recorded for the replay corpus ---
 echo "say hi" > $G/hi

@@ -19,7 +19,9 @@
 #          in the audit dir. A line of 256 MiB gets CAP_REACHED{body_bytes}. A task that holds its gate socket's 8
 #          connections gets CAP_REACHED{connections} at once for a ninth, and 200 more each get it or a close; another
 #          task's socket still answers, and agentboxd neither restarts nor grows its peak RSS (VmHWM) 64 MiB past its
-#          RSS before those checks (#115). task stop removes the socket. The chain verifies.
+#          RSS before those checks (#115). A memory.write line a byte over its 64 KiB cap gets CAP_REACHED{body_bytes}
+#          from the gate, naming the op. Its denial id, the long line's and the ninth's each have a DENY record by gate
+#          (#457). task stop removes the socket. The chain verifies.
 # cedar    #348, Cedar on every request, with tasks rootd starts with no launch and its test file.write effect: a clean
 #          write to /srv/gt/a runs; one to /srv/other/a, which Cedar asks about where the floor runs, is NEEDS_SIGNATURE
 #          reason signed, its ask_reason Cedar's cause; app.status on another agent's app is NOT_FOUND_OR_NOT_OWNED by
@@ -172,8 +174,8 @@ check "  ... and without an effect a valid file.write is FLOOR_NEVER (rule floor
   logged floor.not_built'
 # --- #115: a task's gate socket at its connection cap ---
 cat > /tmp/gate-conns.py <<'PY'
-# gate-conns.py SOCK OTHER: a line of 256 MiB on SOCK; 8 served connections held on SOCK, then a ninth, then 200 more,
-# each with a line partway; then one on OTHER, another task's socket
+# gate-conns.py SOCK OTHER: a memory.write line a byte over its cap on SOCK, then a line of 256 MiB; 8 served connections
+# held on SOCK, then a ninth, then 200 more, each with a line partway; then one on OTHER, another task's socket
 import json, socket, sys, time
 def conn(p):
     c = socket.socket(socket.AF_UNIX)
@@ -197,6 +199,12 @@ def denial(r):
     except ValueError:
         return {}
 c = conn(sys.argv[1])
+head, tail = b'{"jsonrpc":"2.0","id":1,"method":"memory.write","params":{"body":"', b'"}}'
+c.sendall(head + b"x" * ((64 << 10) + 1 - len(head) - len(tail)) + tail + b"\n")
+d = denial(line(c))
+print("over", d.get("code"), d.get("what"), "limit=%s" % d.get("limit"), "by=%s" % d.get("by"), "op=%s" % d.get("op"), "dn=%s" % d.get("id"))
+c.close()
+c = conn(sys.argv[1])
 mib = b"x" * (1 << 20)
 try:
     for i in range(256): # until the gate hangs up
@@ -204,7 +212,7 @@ try:
 except OSError:
     pass
 d = denial(line(c))
-print("long", d.get("code"), d.get("what"), "limit=%s" % d.get("limit"))
+print("long", d.get("code"), d.get("what"), "limit=%s" % d.get("limit"), "dn=%s" % d.get("id"))
 c.close()
 held = []
 for i in range(8):
@@ -227,7 +235,8 @@ e = json.loads(r or b"{}")
 err = e.get("error") or {}
 d = err.get("data") or {}
 print("ninth", ms, "id=%s" % json.dumps(e.get("id")), "code=%s" % err.get("code"), d.get("code"), d.get("what"),
-      "limit=%s" % d.get("limit"), "by=%s" % d.get("by"), "next=%s" % d.get("next"), "closed" if rest == b"" else "open")
+      "limit=%s" % d.get("limit"), "by=%s" % d.get("by"), "next=%s" % d.get("next"), "closed" if rest == b"" else "open",
+      "dn=%s" % d.get("id"))
 flood = []
 for i in range(200): # lines partway too, which would each hold a slot and its buffers if they got one
     f = conn(sys.argv[1])
@@ -261,8 +270,10 @@ ahwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$apid/status)
 runuser -u ag-gt -- python3 /tmp/gate-conns.py $S /run/agentbox-gate/t/$G2/gate.sock > /tmp/gate-conns; cat /tmp/gate-conns
 apeak=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/$apid/status 2>/dev/null)
 echo "agentboxd (pid $apid) across the #115 checks: RSS $arss KiB before (peak $ahwm KiB after the reset), peak $apeak KiB"
+check "#457 a memory.write line a byte over its 64 KiB cap gets CAP_REACHED{body_bytes} from the gate, limit 65536, naming the op" '
+  grep -Eqx "over CAP_REACHED body_bytes limit=65536 by=gate op=memory.write dn=dn_[0-9A-Z]{26}" /tmp/gate-conns'
 check "#115 a line of 256 MiB on a task's gate socket gets CAP_REACHED{body_bytes}, limit 524288 (the cap of a line whose method the gate has not read yet), before the gate hangs up" '
-  grep -qx "long CAP_REACHED body_bytes limit=524288" /tmp/gate-conns'
+  grep -Eqx "long CAP_REACHED body_bytes limit=524288 dn=dn_[0-9A-Z]{26}" /tmp/gate-conns'
 check "#115 a task that holds 8 gate connections gets CAP_REACHED{connections} at once for a ninth (id null, limit 8, next retry), which then closes; another task's socket still answers" '
   awk "\$1 == \"ninth\" && \$2 < 1000 && \$3 == \"id=null\" && \$4 == \"code=-32010\" && \$5 == \"CAP_REACHED\" && \$6 == \"connections\" && \$7 == \"limit=8\" && \$8 == \"by=gate\" && \$9 == \"next=retry\" && \$10 == \"closed\" {ok = 1} END {exit !ok}" /tmp/gate-conns &&
   grep -qx "other served" /tmp/gate-conns'
@@ -272,6 +283,17 @@ check "  ... agentboxd did not restart, and its peak RSS stayed within 64 MiB of
   [ "$(systemctl show -P MainPID $U)" = "$apid" ] && [ -n "$arss" ] && [ -n "$apeak" ] &&
   [ $((ahwm - arss)) -le 4096 ] && [ $((apeak - arss)) -le 65536 ]'
 check "  ... and agentboxd logged DENY by=gate task=G1 code=CAP_REACHED what=connections" 'journalctl -b -u $U -o cat | grep -q "DENY by=gate task=$G1 code=CAP_REACHED what=connections id=dn_"'
+# #457: the gate's own refusals go through agentboxd's DENY sender, as Cedar's do
+check "#457 the long line's and the ninth connection's denial ids each have a DENY record by gate in the chain, naming G1 and gt" '
+  for w in body_bytes connections; do
+    n=$(sed -n "s/^\(long\|ninth\) .* $w .*dn=\(dn_[0-9A-Z]*\)$/\2/p" /tmp/gate-conns) && [ -n "$n" ] || exit 1
+    i=0; until grep -h "\"type\":\"DENY\"" $A/seg-*.jsonl | grep -F "\"id\":\"$n\"" | grep -F "\"what\":\"$w\"" | grep -F "\"by\":\"gate\"" |
+      grep -F "\"task\":\"$G1\"" | grep -qF "\"agent\":\"gt\""; do i=$((i+1)); [ $i -lt 25 ] || exit 1; sleep 0.2; done
+  done'
+check "#457 the memory.write line's denial id has a DENY record by gate in the chain, naming G1, gt and memory.write" '
+  n=$(sed -n "s/^over .*dn=\(dn_[0-9A-Z]*\)$/\1/p" /tmp/gate-conns) && [ -n "$n" ] || exit 1
+  i=0; until grep -h "\"type\":\"DENY\"" $A/seg-*.jsonl | grep -F "\"id\":\"$n\"" | grep -F "\"what\":\"body_bytes\"" | grep -F "\"by\":\"gate\"" |
+    grep -F "\"task\":\"$G1\"" | grep -F "\"agent\":\"gt\"" | grep -qF "\"op\":\"memory.write\""; do i=$((i+1)); [ $i -lt 25 ] || exit 1; sleep 0.2; done'
 $B task stop --task $G2 >/dev/null 2>&1
 check "task stop G1: the socket is gone and a connect fails" '$B task stop --task $G1 && [ ! -e $S ] && ! call "{}"'
 check "the audit chain verifies" '$B audit verify'

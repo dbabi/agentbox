@@ -1,6 +1,7 @@
 # X-G2 (#26): every outcome of an agent's op that the gate's tests produce, each through the in-task check:
 # op, code{what} and enforcer for a denial, ok with the result's fields, an ask.quote's items and an ask.status row and its
 # members. go test ./internal/gate -update rewrites it; it needs every outcome X-G2 names.
+- CAP_REACHED{body_bytes} gate
 - UNKNOWN_OP gate
 - rpc -32600
 - rpc -32700
@@ -117,6 +118,7 @@ gh.pr.read INVALID_ARGS gate
 gh.pr.read ok
 memory.forget UNKNOWN_OP gate
 memory.read UNKNOWN_OP gate
+memory.write CAP_REACHED{body_bytes} gate
 memory.write UNKNOWN_OP gate
 net.allow_domain ok
 os.generations DENIED_POLICY cedar
