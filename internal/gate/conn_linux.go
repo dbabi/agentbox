@@ -127,21 +127,6 @@ func (s *Server) capped(t *task, c *net.UnixConn, what string, limit int64) {
 	c.Write(append(denied(nil, d), '\n'))
 }
 
-// refused records d, one of the gate's own admission refusals on t's socket, through Deny (§9, #457) and logs it. It
-// returns d as its reply carries it: under the id of the record that a repeat in its minute shares. svc-gate.sock's
-// (t nil) has no task, so only its log line.
-func (s *Server) refused(t *task, d ops.Denial) ops.Denial {
-	if t == nil {
-		log.Printf("DENY by=gate code=%s what=%s id=%s", d.Code, d.What, d.ID)
-		return d
-	}
-	if s.Deny != nil {
-		d.ID = s.Deny(ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Task: t.id, Agent: t.agent})
-	}
-	log.Printf("DENY by=gate task=%s code=%s what=%s id=%s", t.id, d.Code, d.What, d.ID)
-	return d
-}
-
 // MaxConns is how many connections one task's socket serves at once; a connection past it gets CAP_REACHED{connections}
 // and is closed (#115). So a task can't fill agentboxd's fd table, which would fail every other task's accept and its
 // dials to rootd.sock.

@@ -411,6 +411,26 @@ func denied(id json.RawMessage, d ops.Denial) []byte {
 	return rpcError(id, ops.RPCDenial, d.Code, d)
 }
 
+// refused records d, one of the gate's own admission refusals on t's socket (#115, #357), through Deny (§9, #457) and
+// logs it. It returns d as its reply carries it: under the id of the record that a repeat in its minute shares. The
+// record names d's op, which ops.Deny sets only to a registry op: auditd's sink refuses any other, and a line over its
+// cap may name any method. svc-gate.sock's (t nil) has no task, so only its log line.
+func (s *Server) refused(t *task, d ops.Denial) ops.Denial {
+	if t == nil {
+		log.Printf("DENY by=gate code=%s what=%s id=%s", d.Code, d.What, d.ID)
+		return d
+	}
+	if s.Deny != nil {
+		d.ID = s.Deny(ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Task: t.id, Agent: t.agent, Op: d.Op})
+	}
+	op := ""
+	if d.Op != "" {
+		op = " op=" + d.Op
+	}
+	log.Printf("DENY by=gate task=%s%s code=%s what=%s id=%s", t.id, op, d.Code, d.What, d.ID)
+	return d
+}
+
 // call is one JSON-RPC request on task t's socket. The task and agent come from the socket, never the request, and rootd
 // takes the chain from its own registry row (§4.2): params are only the op's args, and the registry schema refuses any
 // field it doesn't declare. Past the registry and schema checks Cedar decides it (§5.2), but for taskrun's own calls,
@@ -457,7 +477,7 @@ func (s *Server) answer(t *task, line []byte) []byte {
 		// lines() takes MaxAskRequest; every method but ask.batch and ask.quote keeps MaxRequest, taskrun's calls too
 		// (#357). A Safe, live or os op's line goes on to the floor's own cap check instead (#615).
 		n := int64(RequestCap(r.Method))
-		return gd(ops.Deny(ops.CapReached, "body_bytes", ops.Slots{Op: r.Method, By: "gate", Limit: &n}), "gate.body_bytes")
+		return denied(r.ID, s.refused(t, ops.Deny(ops.CapReached, "body_bytes", ops.Slots{Op: r.Method, By: "gate", Limit: &n})))
 	}
 	if !s.live(t) {
 		return gd(ops.Deny(ops.TaskEnded, "", ops.Slots{Op: r.Method, By: "gate"}), "gate.task_ended")

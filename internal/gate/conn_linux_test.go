@@ -24,23 +24,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// addTask registers task id on s in a dir made the §2.1 way, as newServer does for T1.
-func addTask(t *testing.T, s *Server, id string) *task {
-	t.Helper()
-	td := filepath.Join(s.Dir, "t", id)
-	if err := os.MkdirAll(td, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(td, os.ModeSetgid|0o750); err != nil {
-		t.Fatal(err)
-	}
-	if rep := s.Control([]byte(`{"call":"register","task":"` + id + `","agent":"claude","chain":["agent:claude"]}`)); rep["ok"] != true {
-		t.Fatalf("register %s: %v", id, rep)
-	}
-	t.Cleanup(func() { s.revoke(id) })
-	return s.tasks[id]
-}
-
 // served sends one line on c and reports whether a reply line came back within d.
 func served(t *testing.T, c net.Conn, d time.Duration) bool {
 	t.Helper()
