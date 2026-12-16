@@ -23,6 +23,9 @@ import (
 // drop-in copied from a gate can't switch a floor off on a real box. Tests point it elsewhere.
 var testBox = "/etc/agentbox/test-box"
 
+// onTestBox reports whether this box is a test box, which every test hook needs: the daemons' and the laptop CLI's.
+func onTestBox() bool { _, err := os.Stat(testBox); return err == nil }
+
 // hookPrefix starts every test hook's name: each is a gate's, set in a drop-in on a test VM (#361).
 const hookPrefix = "AGENTBOX_TEST_"
 
@@ -43,10 +46,7 @@ func hookNames(env []string) []string {
 // from restarting, so the journal has one line.
 func hookGuard(daemon string) error {
 	h := hookNames(os.Environ())
-	if len(h) == 0 {
-		return nil
-	}
-	if _, err := os.Stat(testBox); err == nil {
+	if len(h) == 0 || onTestBox() {
 		return nil
 	}
 	return fmt.Errorf("%s: test hooks %s are set but %s is absent, %w: only a gate install writes it, so a test hook runs only on a test box",
@@ -68,10 +68,10 @@ func cmdStatus(args []string) error {
 		return err
 	}
 	hooks, herr := unitHooks(statusUnits(), systemctlShow)
-	_, tberr := os.Stat(testBox)
+	tb := onTestBox()
 	if *banner {
-		if herr == nil && (len(hooks) > 0 || tberr == nil) {
-			fmt.Print(hooksSection(hooks, tberr == nil))
+		if herr == nil && (len(hooks) > 0 || tb) {
+			fmt.Print(hooksSection(hooks, tb))
 		}
 		return nil
 	}
@@ -91,7 +91,7 @@ func cmdStatus(args []string) error {
 	if herr != nil {
 		fmt.Printf("test hooks\n  unknown: %s\n", printable(herr.Error()))
 	} else {
-		fmt.Print(hooksSection(hooks, tberr == nil))
+		fmt.Print(hooksSection(hooks, tb))
 	}
 	return errors.Join(err, herr)
 }
@@ -159,7 +159,8 @@ var systemctlShow = func(units []string) ([]byte, error) {
 }
 
 // unitHooks are the test hooks each of units runs with, as systemd has its Environment= (#736): the units with one,
-// each with its hook names, sorted.
+// each with its hook names, sorted. shortcut: a hook from EnvironmentFile= or the manager's own environment is not
+// listed (hookGuard still refuses it on a box that is not a test box); read those too if a gate ever sets one so.
 func unitHooks(units []string, show func([]string) ([]byte, error)) (map[string][]string, error) {
 	hooks := map[string][]string{}
 	if len(units) == 0 {

@@ -135,9 +135,9 @@ func laptopPasskeyConfirm(args []string) error {
 
 // laptopArgs reads the laptop CLI's flags and its one id, of kind. DEST comes from --box or AGENTBOX_BOX, the key from
 // --key or AGENTBOX_KEY: nothing is guessed, and nothing signs without the prompts. Where rootd's runtime dir exists it
-// refuses, unless AGENTBOX_TEST_APPROVE_ON_BOX=1: the box holds no approver key.
+// refuses, unless AGENTBOX_TEST_APPROVE_ON_BOX=1 on a test box (#736): the box holds no approver key.
 func laptopArgs(name, kind string, args []string) (laptop, string, error) {
-	if _, err := os.Stat(boxDir); err == nil && os.Getenv("AGENTBOX_TEST_APPROVE_ON_BOX") != "1" {
+	if _, err := os.Stat(boxDir); err == nil && (os.Getenv("AGENTBOX_TEST_APPROVE_ON_BOX") != "1" || !onTestBox()) {
 		return laptop{}, "", fmt.Errorf("%s: this is a box (%s exists): run it on the machine that holds your approver key", name, boxDir)
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
