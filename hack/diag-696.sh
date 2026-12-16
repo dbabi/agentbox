@@ -1,7 +1,8 @@
 #!/bin/bash
-# diag only, never merged (#696). plain: TestServe404Floor as on main, the new one, and the new one with 3 ms more on
-# the floor of another agent's repo or of a missing one, in turn, while go test ./... loads the runner as the unit
-# job's plain step does. race: the old and new ones under -race, while go test -race ./... loads it as the race step does
+# diag only, never merged (#696), pass 2: the new test takes 9 requests for each of its six paths. plain:
+# TestServe404Floor as on main, the new one, and the new one with 3 ms more on the floor of another agent's repo or of
+# a missing one, in turn, while go test ./... loads the runner as the unit job's plain step does. race: the old and new
+# ones under -race, while go test -race ./... loads it as the race step does
 set -u
 cd "$(dirname "$0")/.."
 B=$RUNNER_TEMP/diag
@@ -36,7 +37,7 @@ if [ "$1" = race ]; then
     run race-new git-race.test TestServe404Floor
   done
 else
-  for i in $(seq 50); do
+  for i in $(seq 40); do
     run old git.test TestDiagOld404Floor
     run new git.test TestServe404Floor
     run secret3 git-secret.test TestServe404Floor
@@ -81,11 +82,9 @@ for name in ('old', 'new', 'secret3', 'nosuch3', 'race-old', 'race-new'):
         continue
     a = sorted(x for r in runs for v in r.values() for x in v)
     print(f'   {len(a)} 404s past the floor: median {a[len(a)//2]:.2f} ms, p90 {a[int(len(a)*.9)]:.2f}, p99 {a[int(len(a)*.99)]:.2f}, max {a[-1]:.2f}; over 2 ms {sum(x > 2 for x in a)}, over 5 ms {sum(x > 5 for x in a)}')
-    o = [min(v) for r in runs for p, v in r.items() if p not in (NOS, SEC)]
-    print(f"   the other paths' fastest of 3 past the floor: max {max(o):.2f} ms, over 5 ms in {sum(x > 5 for x in o)} of {len(o)}")
     for n in (3, 5, 7, 9):
         sk = [min(r[NOS][:n]) - min(r[SEC][:n]) for r in runs]
-        ce = [max(min(r[NOS][:n]), min(r[SEC][:n])) for r in runs]
-        print(f'   first {n} of each compared: skew min {min(sk):.2f} max {max(sk):.2f} ms, over 2 ms in {sum(abs(x) > 2 for x in sk)} of {len(sk)}; a fastest over 5 ms in {sum(x > 5 for x in ce)}')
+        ce = [max(min(v[:n]) for v in r.values()) for r in runs]
+        print(f"   first {n} rounds: skew min {min(sk):.2f} max {max(sk):.2f} ms, over 2 ms in {sum(abs(x) > 2 for x in sk)} of {len(sk)}; the slowest path's fastest: max {max(ce):.2f} ms, over 5 ms in {sum(x > 5 for x in ce)}")
 PY
 exit 0

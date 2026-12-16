@@ -1,4 +1,4 @@
-# diag only, never merged (#696): TestServe404Floor as on main, the new one, and the new one with 3 ms more on one
+# diag only, never merged (#696), pass 2: TestServe404Floor as on main, the new one, and the new one with 3 ms more on one
 # path's floor, under the unit job's load; and old and new under -race beside go test -race ./...
 name: ci
 on:
