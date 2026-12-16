@@ -44,6 +44,33 @@ func TestServerYML(t *testing.T) {
 			t.Errorf("drop-in has no %s in [Service]", l)
 		}
 	}
+	// #473: journald discards each ntfy line that names an alert topic. ntfy 2.11 logs one in a failed poll request's
+	// warning (topic=) and in a failed request's path (http_path=); its other lines, and other topics', stay.
+	m := regexp.MustCompile(`(?m)^LogFilterPatterns=~(.+)$`).FindAllStringSubmatch(svc, -1)
+	if len(m) != 1 {
+		t.Fatalf("drop-in has %d LogFilterPatterns= lines in [Service], want one that drops the alert topic", len(m))
+	}
+	drop := regexp.MustCompile(m[0][1])
+	topic := alertPrefix + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	if !topicRE.MatchString(topic) {
+		t.Fatalf("%q is no alert topic", topic)
+	}
+	for _, l := range []string{
+		"WARN Unable to publish poll request (error=Post \"https://ntfy.sh/0f3a\": context deadline exceeded (Client.Timeout exceeded while awaiting headers), message_body_size=4, message_event=message, message_id=Aa1, message_time=1765872000, tag=publish, topic=" + topic + ", visitor_ip=0.0.0.0)",
+		"INFO Connection closed with HTTP 500 (ntfy error 50001) (error=internal server error, http_method=GET, http_path=/" + topic + "/json?poll=1, visitor_ip=100.64.0.7)",
+	} {
+		if !drop.MatchString(l) {
+			t.Errorf("journald keeps %q", l)
+		}
+	}
+	for _, l := range []string{
+		"WARN Unable to publish poll request (error=Post \"https://ntfy.sh/0f3a\": dial tcp: i/o timeout, message_id=Bb2, tag=publish, topic=agentbox-gate, visitor_ip=0.0.0.0)",
+		"INFO Listening on /run/ntfy/ntfy.sock[http], ntfy 2.11.0, log level is INFO", "agentbox: alert not sent: ntfy publish: dial unix " + Socket + ": connect: connection refused; queued for rootd to send: firewall altered",
+	} {
+		if drop.MatchString(l) {
+			t.Errorf("journald drops %q", l)
+		}
+	}
 }
 
 // #220: fwcheck fails unless the unit runs as _ntfy inside the drop-in's sandbox, so a package or drop-in change that
