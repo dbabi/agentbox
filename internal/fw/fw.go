@@ -186,7 +186,8 @@ type Table struct {
 
 // ParseTable normalizes nft's JSON: metainfo and every handle go (a reload renumbers rules), set elements are taken out
 // into Elems, objects other than rules are sorted by kind and name (a set added by a later release gets a later
-// handle), and rules keep their order.
+// handle), and rules are sorted by chain, each chain's in nft's order. nft lists the chains in the order they were made,
+// so a chain deleted and made again by the next load lists last (#490).
 func ParseTable(b []byte) (Table, error) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
@@ -221,6 +222,7 @@ func ParseTable(b []byte) (Table, error) {
 				delete(v, "elem")
 			}
 			if k == "rule" {
+				name, _ = v["chain"].(string)
 				rules = append(rules, obj{k, name, o})
 			} else {
 				objs = append(objs, obj{k, name, o})
@@ -233,6 +235,7 @@ func ParseTable(b []byte) (Table, error) {
 	sort.SliceStable(objs, func(i, j int) bool {
 		return objs[i].kind+"\x00"+objs[i].name < objs[j].kind+"\x00"+objs[j].name
 	})
+	sort.SliceStable(rules, func(i, j int) bool { return rules[i].name < rules[j].name })
 	var all []map[string]map[string]any
 	for _, o := range append(objs, rules...) {
 		all = append(all, o.v)

@@ -85,9 +85,10 @@ func rtnh(oif uint32, attrs ...[]byte) []byte {
 // listed in compat mode), and an answer's route must leave on one of them. Default routes that share the lowest metric
 // are one route: IPv4 may use any of them (fib_select_default). #219 F1.5: the answer's route must also go through
 // that path's gateway: one through a second router on the LAN is refused route_other_gateway. RTA_VIA names an IPv6
-// gateway for an IPv4 route.
+// gateway for an IPv4 route. #451: a default route at a higher metric counts while the kernel's FIB match for the
+// answer (fib, when given) is that route: IPv6's failover to a backup router.
 func TestRouteCheckPaths(t *testing.T) {
-	check := func(name string, dump []Msg, got Msg, want string) {
+	check := func(name string, dump []Msg, got Msg, want string, fib ...Msg) {
 		t.Helper()
 		rs, err := ParseRoutes(dump)
 		if err != nil {
@@ -98,6 +99,11 @@ func TestRouteCheckPaths(t *testing.T) {
 			t.Fatalf("%s: answer's route: %v %v", name, g, err)
 		}
 		def, ok := Default(rs)
+		if f, err := ParseRoutes(fib); err != nil || len(f) > 1 {
+			t.Fatalf("%s: FIB match: %v %v", name, f, err)
+		} else if len(f) == 1 {
+			def = WithMatched(def, f[0])
+		}
 		if r := RouteCheck(g[0], def, ok); r != want {
 			t.Errorf("%s: %q, want %q (default %+v, answer's route %+v)", name, r, want, def, g[0])
 		}
@@ -129,6 +135,40 @@ func TestRouteCheckPaths(t *testing.T) {
 		rtMsg(afInet, 0, rtnUnicast, u32(rtaOIF, 9), gwAttr("10.9.0.1"), u32(rtaPriority, 200))}
 	check("two defaults at one metric: the second", same, answer(u32(rtaOIF, 3), gwAttr("10.0.0.1")), "")
 	check("a default at a higher metric", same, answer(u32(rtaOIF, 9), gwAttr("10.9.0.1")), "route_not_default_interface")
+	// #451: the kernel sends by that default because the lower ones' interfaces are down (RTNH_F_DEAD)
+	check("a default at a higher metric that the kernel matched", same, answer(u32(rtaOIF, 9), gwAttr("10.9.0.1")), "",
+		same[2])
+
+	// #451: a LAN's preferred router (networkd's metric 512 for a high preference) and its backup (2048, low)
+	r1 := rtMsg(afInet6, 0, rtnUnicast, u32(rtaOIF, 2), gwAttr("fe80::1"), u32(rtaPriority, 512))
+	r2 := rtMsg(afInet6, 0, rtnUnicast, u32(rtaOIF, 2), gwAttr("fe80::2"), u32(rtaPriority, 2048))
+	lan := []Msg{r1, r2}
+	via2 := rtMsg(afInet6, 128, rtnUnicast, u32(rtaOIF, 2), gwAttr("fe80::2"))
+	check("IPv6 failover: through the backup router, the kernel's FIB match its default", lan, via2, "", r2)
+	check("IPv6 failover: through the backup router, with the preferred router's default matched", lan, via2, "route_other_gateway", r1)
+	check("IPv6 failover: through the backup router, with no FIB match", lan, via2, "route_other_gateway")
+	check("IPv6 failover: through the preferred router, with the backup's default matched", lan,
+		rtMsg(afInet6, 128, rtnUnicast, u32(rtaOIF, 2), gwAttr("fe80::1")), "", r2)
+	// a more specific route through the backup router (an RA route option) adds nothing, and nor does a default route
+	// of another table (an exit node's, say)
+	check("the backup router's own /48: not a default route", lan, via2, "route_other_gateway",
+		rtMsg(afInet6, 48, rtnUnicast, u32(rtaOIF, 2), gwAttr("fe80::2"), u32(rtaPriority, 1024)))
+	other := rtMsg(afInet6, 0, rtnUnicast, u32(rtaOIF, 7), u32(rtaTable, 52), u32(rtaPriority, 0))
+	check("a default route of table 52", lan, rtMsg(afInet6, 128, rtnUnicast, u32(rtaOIF, 7)), "route_not_default_interface", other)
+	// a backup default that names a nexthop object takes its path from it (FillHops), as CheckRoute fills it
+	nh := rtMsg(afInet6, 0, rtnUnicast, u32(rtaNhID, 5), u32(rtaPriority, 2048))
+	fr, _ := ParseRoutes([]Msg{nh})
+	if err := fr[0].FillHops(func(uint32) ([]Msg, error) {
+		return []Msg{nhMsg(u32(nhaID, 5), u32(nhaOIF, 2), Attr(nil, nhaGateway, netip.MustParseAddr("fe80::2").AsSlice()))}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rs, _ := ParseRoutes([]Msg{r1})
+	def, ok := Default(rs)
+	g, _ := ParseRoutes([]Msg{via2})
+	if r := RouteCheck(g[0], WithMatched(def, fr[0]), ok); r != "" {
+		t.Errorf("IPv6 failover to a nexthop-object default: %q", r)
+	}
 }
 
 // nhMsg is one RTM_NEWNEXTHOP: a struct nhmsg, then its attributes.

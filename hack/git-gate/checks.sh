@@ -663,6 +663,36 @@ check "#288: gh.issue.read on another agent's remote and on a missing one: byte-
 check "#288: agentbox-git asked the stub for the issue and its comments, and for no timeline or events" '
   stub state | grep -q "GET /repos/acme/app/issues/7/comments" && ! stub state | grep -q -e /timeline -e /events'
 
+# --- #457: git.sock's connection cap leaves a DENY record for the denial id it answers ---
+# 16 connections each hold an unfinished head (the cap holds one up to its 10 s head time); the 17th and 18th get
+# CAP_REACHED{connections} at once, the second under the first one's id (a repeat in its minute)
+script t10 <<'S'
+python3 - > /workspace/conns.out <<'PY'
+import re, socket, time
+def conn():
+    c = socket.socket(socket.AF_UNIX); c.connect("/run/agentbox/git/git.sock"); return c
+held = []
+for i in range(16):
+    h = conn(); h.sendall(b"GET /app/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: g\r\n"); held.append(h)
+time.sleep(1)
+for i in range(2):
+    c = conn(); c.sendall(b"GET /app/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: g\r\n\r\n"); c.settimeout(10); b = b""
+    while b"\r\n\r\n" not in b:
+        d = c.recv(65536)
+        if not d: break
+        b += d
+    head = b.split(b"\r\n\r\n")[0].decode("latin1"); m = re.search(r" id=(dn_[0-9A-Z]{26})", head)
+    print("conns", head.split(" ")[1] if head else "none", m.group(1) if m else "none"); c.close()
+for h in held: h.close()
+PY
+S
+T10=$(new gg < $G/t10)
+check "#457: a 17th connection on git.sock gets 429 CAP_REACHED{connections}, and an 18th the same id; that id has a DENY record by git naming the task and gg" '
+  wait_end $T10 60 && cat $WG/conns.out && [ "$(grep -c "^conns 429 dn_[0-9A-Z]\{26\}$" $WG/conns.out)" = 2 ] &&
+  n=$(sed -n "1s/^conns 429 //p" $WG/conns.out) && [ "$(sed -n "2s/^conns 429 //p" $WG/conns.out)" = "$n" ] || exit 1
+  i=0; until grep -h "\"type\":\"DENY\"" $A/seg-*.jsonl | grep -F "\"id\":\"$n\"" | grep -F "\"what\":\"connections\"" | grep -F "\"by\":\"git\"" |
+    grep -F "\"task\":\"$T10\"" | grep -qF "\"agent\":\"gg\""; do i=$((i+1)); [ $i -lt 25 ] || exit 1; sleep 0.2; done'
+
 ;;
 
 policy)
