@@ -487,6 +487,9 @@ type server struct {
 	statusSlots sync.Map
 	// quoting holds each task with an ask.quote in flight, from its receipt to its reply (#356)
 	quoting sync.Map
+	// canaryTainted holds each task whose canary TAINT auditd ACKed (#395). taint.clear refuses task subjects, so the
+	// task stays tainted, and its later canary hits send no TAINT. It only grows by tasks that sent their canary out.
+	canaryTainted sync.Map
 
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error

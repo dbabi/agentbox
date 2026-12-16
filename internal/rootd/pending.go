@@ -92,7 +92,10 @@ func (s *server) pushReport(r request) reply {
 		msg := fmt.Sprintf("task %s (agent %s) pushed a file with credential patterns (%s) to its repo %s; agentbox audit shows it", r.Task, agent,
 			strings.Join(rules, ", "), project)
 		log.Printf("ALERT %s", msg)
-		go s.audit(map[string]any{"type": "ALERT", "reason": "push_secret", "task": r.Task, "rules": rules})
+		if s.denyTask != nil { // one record per task and set of rules a minute, with its count (#395)
+			s.denyTask.Alert(strings.Join(slices.Sorted(slices.Values(rules)), " "), map[string]any{"type": "ALERT", "reason": "push_secret",
+				"task": r.Task, "rules": rules})
+		}
 		s.taskAlert(r.Task, "push_secret", "agentbox: credential in a push", msg)
 	}
 	return reply{"ok": true, "tainted": tainted}
@@ -128,18 +131,23 @@ func (s *server) notCanaries(task, agent string, shaped []git.Shaped) []string {
 // canaryHit records a task that tried to send its canary out (#105): the task is tainted (ACKed), an ALERT goes to
 // auditd and ntfy. The hook calls it on resolve-git.sock and keys on resolve-keys.sock (op llm, #291); rootd's own gh.*
 // binder calls it directly. ok only once the TAINT is ACKed: keys forgets a hit it was refused, so its next request
-// that carries the canary reports it again.
+// that carries the canary reports it again. A task's hits after its first ACKed TAINT send none, and its ALERTs follow
+// §9's DENY rule, one per op a minute with its count, so a task that repeats a hit can't grow the audit log (#395).
 func (s *server) canaryHit(task, op string) reply {
-	agent, _, _, err := s.taskAgent(task)
+	agent, live, _, err := s.taskAgent(task)
 	if err != nil || agent == "" {
 		return fail("no_task")
 	}
 	if !reRule.MatchString(strings.ReplaceAll(op, ".", "-")) {
 		op = "unknown"
 	}
-	terr := s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "canary:" + op})
-	if terr != nil {
-		log.Printf("canary hit task %s: TAINT: %v", task, terr)
+	var terr error
+	if _, done := s.canaryTainted.Load(task); !done {
+		if terr = s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "canary:" + op}); terr == nil {
+			s.canaryTainted.Store(task, true)
+		} else {
+			log.Printf("canary hit task %s: TAINT: %v", task, terr)
+		}
 	}
 	what := "tried to send its canary credential out through " + op + "; the request was refused"
 	if op == "llm" { // keys only alerts: the model request went on to the vendor
@@ -150,7 +158,13 @@ func (s *server) canaryHit(task, op string) reply {
 		msg = fmt.Sprintf("task %s (agent %s) %s, but auditd did not record its taint: the task is not tainted yet", task, agent, what)
 	}
 	log.Printf("ALERT %s", msg)
-	go s.audit(map[string]any{"type": "ALERT", "reason": "exfil_canary", "task": task, "op": op})
+	c := s.denyTask
+	if !live { // a hit that raced the task's stop: its count ends with the hour, as a denial of no live task's does
+		c = s.denyHour
+	}
+	if c != nil {
+		c.Alert(op, map[string]any{"type": "ALERT", "reason": "exfil_canary", "task": task, "op": op})
+	}
 	reason := "exfil_canary" // a hit whose taint auditd didn't record has its own alert, so the next one that taints alerts too
 	if terr != nil {
 		reason += " untainted"
