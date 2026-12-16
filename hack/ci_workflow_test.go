@@ -3,6 +3,7 @@ package hack
 import (
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -355,5 +356,48 @@ func TestDepsJob(t *testing.T) {
 	}
 	if !needsJob(test, "deps") {
 		t.Errorf("the test job does not need the deps job and check its result:\n%s", test)
+	}
+}
+
+// TestShellcheckCoversScripts: ci.yml's lint job runs shellcheck on every shell script in the repo, a *.sh file or one
+// whose first line runs sh, bash or dash. Its globs once left out the gate scripts in hack's subdirectories, and a
+// warning in one reached main unnoticed (#515).
+func TestShellcheckCoversScripts(t *testing.T) {
+	y, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^      - run: shellcheck -S warning (.+)$`).FindSubmatch(y)
+	if m == nil {
+		t.Fatal("ci.yml has no shellcheck -S warning step")
+	}
+	globs := strings.Fields(string(m[1]))
+	c := exec.Command("git", "ls-files", "-z")
+	c.Dir = ".."
+	out, err := c.Output()
+	if err != nil {
+		t.Skipf("git ls-files: %v", err) // not a git checkout
+	}
+	shebang := regexp.MustCompile(`^#! ?/(usr/)?bin/(env )?(ba|da)?sh\b`)
+	n := 0
+	for _, f := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		if !strings.HasSuffix(f, ".sh") {
+			head := make([]byte, 64)
+			if r, err := os.Open(filepath.Join("..", f)); err == nil {
+				k, _ := r.Read(head)
+				r.Close()
+				head = head[:k]
+			}
+			if !shebang.Match(head) {
+				continue
+			}
+		}
+		n++
+		if !slices.ContainsFunc(globs, func(g string) bool { ok, _ := path.Match(g, f); return ok }) {
+			t.Errorf("%s: the shellcheck step of ci.yml's lint job (%s) leaves it out", f, m[1])
+		}
+	}
+	if n < 40 {
+		t.Fatalf("git ls-files lists only %d shell scripts", n)
 	}
 }
