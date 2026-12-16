@@ -90,8 +90,10 @@ func (s *stamped) WriteHeader(code int) {
 
 // The git 404 floor (C-G4): a missing repo and another agent's give the same text/plain body apart from the id, sent
 // 200 to 205 ms after receipt, and as long after it as each other (F2.18). The delay is the server's, from the request
-// reaching the handler to its status line. Each request is held to the floor; each path's fastest of 3 is held to the
-// ceiling and compared, so a loaded host's late wakeup fails nothing, and work that only one path does still shows.
+// reaching the handler to its status line. Each request is held to the floor, each path's fastest to the ceiling, and
+// a missing repo's fastest and another agent's are compared. The paths take turns, and those two get 9 requests each,
+// the others 3, so a loaded host's late wake-ups fall on every path alike and fail nothing, and work that only one
+// path does still shows (#696).
 func TestServe404Floor(t *testing.T) {
 	b := newHTTPBox(t)
 	took := make(chan time.Duration, 1)
@@ -102,12 +104,15 @@ func TestServe404Floor(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	var bodies []string
-	fastest := map[string]time.Duration{}
+	times := map[string][]time.Duration{}
 	paths := []string{"/nosuch/info/refs?service=git-upload-pack", "/secret/info/refs?service=git-upload-pack", "/app/HEAD",
 		"/app/objects/info/packs", "/app/info/refs", "/../other/secret.git/info/refs?service=git-upload-pack"}
 	const floor = 200 * time.Millisecond // §5.6 leak rule 3, not notFoundDelay: a lower floor fails here
-	for _, p := range paths {
-		for range 3 {
+	for i := range 9 {
+		for j, p := range paths {
+			if j > 1 && i%3 != 0 { // the paths not compared take every third turn
+				continue
+			}
 			resp, err := httpGet(srv.URL + p)
 			if err != nil {
 				t.Fatal(err)
@@ -116,17 +121,18 @@ func TestServe404Floor(t *testing.T) {
 			if resp.status != 404 || resp.ctype != "text/plain; charset=utf-8" || d < floor {
 				t.Fatalf("%s: %d %q after %v", p, resp.status, resp.ctype, d)
 			}
-			if f, ok := fastest[p]; !ok || d < f {
-				fastest[p] = d
-			}
+			times[p] = append(times[p], d)
 			bodies = append(bodies, reID.ReplaceAllString(resp.body, "dn_X"))
 		}
-		if fastest[p] > floor+5*time.Millisecond {
-			t.Errorf("%s: sent %v after receipt at the fastest, over the 205 ms ceiling", p, fastest[p])
+	}
+	for _, p := range paths {
+		t.Logf("%s: sent %v after receipt", p, times[p])
+		if f := slices.Min(times[p]); f > floor+5*time.Millisecond {
+			t.Errorf("%s: sent %v after receipt at the fastest, over the 205 ms ceiling", p, f)
 		}
 	}
-	if d := fastest[paths[0]] - fastest[paths[1]]; d < -2*time.Millisecond || d > 2*time.Millisecond {
-		t.Errorf("a missing repo's 404 came %v after receipt, another agent's %v", fastest[paths[0]], fastest[paths[1]])
+	if a, o := slices.Min(times[paths[0]]), slices.Min(times[paths[1]]); (a - o).Abs() > 2*time.Millisecond {
+		t.Errorf("a missing repo's 404 came %v after receipt at the fastest, another agent's %v", a, o)
 	}
 	for _, x := range bodies[1:] {
 		if x != bodies[0] {
