@@ -98,7 +98,13 @@ func newGitRig(t *testing.T) *gitRig {
 		}
 		return nil
 	}
-	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, query: func(r map[string]any) (*auditReply, error) {
+	// the ALERTs of a task's repeats go to this auditd too, as Run sends them (#395)
+	g.s.denyHour, g.s.denyTask = &audit.Coalescer{Send: g.s.audit, Period: denyPeriod}, &audit.Coalescer{Send: g.s.audit}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go g.s.denyHour.Run(ctx)
+	go g.s.denyTask.Run(ctx)
+	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, flushDeny: g.s.denyTask.Flush, query: func(r map[string]any) (*auditReply, error) {
 		b, _ := json.Marshal(r)
 		rep := auditd(b)
 		var ar auditReply
@@ -186,6 +192,26 @@ func denialOf(t *testing.T, name string, args map[string]any, rep reply) ops.Den
 		t.Fatalf("%s: the denial fails the in-task check: %s", name, d.JSON())
 	}
 	return d
+}
+
+// records is the body of each chain record of type typ, once there are at least n (or 5 s passed).
+func (g *gitRig) records(typ string, n int) []map[string]any {
+	for i := 0; ; i++ {
+		var out []map[string]any
+		for _, l := range strings.Split(g.chain(), "\n") {
+			var r struct {
+				Type string         `json:"type"`
+				Body map[string]any `json:"body"`
+			}
+			if json.Unmarshal([]byte(l), &r) == nil && r.Type == typ {
+				out = append(out, r.Body)
+			}
+		}
+		if len(out) >= n || i == 250 {
+			return out
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func (g *gitRig) execs() int {
@@ -1482,8 +1508,9 @@ func TestKeysCanaryHitNotAcked(t *testing.T) {
 
 // F3.13 (#362): a task can't fill the alert outbox with the alerts its own pushes raise. A push with credential
 // patterns and a canary hit each alert at most once an hour per task, and the next alert counts the ones held back.
-// Audit keeps every one, and every canary hit still taints. The outbox keeps its last rows for canary and firewall
-// alerts, so a canary alert still queues once other alerts filled the rest.
+// Audit counts them as §9 counts denials, so while their minute runs each has one record (#395), and the task is
+// tainted. The outbox keeps its last rows for canary and firewall alerts, so a canary alert still queues once other
+// alerts filled the rest.
 func TestTaskAlertsThrottled(t *testing.T) {
 	g := newGitRig(t)
 	g.s.cfg.Alert = func(title, msg string) error { return QueueAlert(g.s.db, title, msg) } // Run's outbox, with ntfy down
@@ -1514,12 +1541,12 @@ func TestTaskAlertsThrottled(t *testing.T) {
 		return strings.Count(g.chain(), `"reason":"push_secret"`), strings.Count(g.chain(), `"reason":"exfil_canary"`)
 	}
 	for i := 0; i < 250; i++ {
-		if n, m := count(); n == 301 && m == 51 {
+		if n, m := count(); n == 1 && m == 1 {
 			break
 		}
-		time.Sleep(20 * time.Millisecond) // the ALERT records go out on their own goroutines
+		time.Sleep(20 * time.Millisecond) // the ALERT records go out on the coalescer's goroutine
 	}
-	if n, m := count(); n != 301 || m != 51 {
+	if n, m := count(); n != 1 || m != 1 {
 		t.Fatalf("ALERT records: %d push_secret, %d exfil_canary", n, m)
 	}
 	// other alerts fill the outbox up to its reserve: another task's canary alert still queues
@@ -1531,8 +1558,46 @@ func TestTaskAlertsThrottled(t *testing.T) {
 	if q := queued(t, g.s.db); len(q) != n+1 || !strings.Contains(q[n], "agentbox: canary, task "+other) {
 		t.Fatalf("a canary alert with the outbox full of others: %d queued, then %d", n, len(q))
 	}
-	for i := 0; i < 50 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 52; i++ {
+	for i := 0; i < 50 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 2; i++ {
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// #395: a task that repeats a canary hit or a push with credential patterns writes a bounded number of audit records.
+// Its first canary TAINT is the only one: taint.clear refuses task subjects, so a repeat adds nothing. Its ALERTs follow
+// §9's DENY rule: one record per (task, reason, op or rules) a minute, whose repeats only count, and the task's stop
+// sends each window's count. The task is tainted.
+func TestTaskAlertRecordsBounded(t *testing.T) {
+	g := newGitRig(t)
+	push := request{Task: g.task, Repo: "claude/app", Refs: []string{"refs/heads/agent/claude/x"}, Secrets: []string{"aws-access-token"}}
+	for i := range 1000 {
+		if r := g.s.canaryHit(g.task, "repo.push"); r["ok"] != true {
+			t.Fatalf("canary hit %d: %v", i, r)
+		}
+		if r := g.s.pushReport(push); r["ok"] != true {
+			t.Fatalf("push %d: %v", i, r)
+		}
+	}
+	if tainted, _, err := g.s.effectiveTaint(g.task); !tainted || err != nil {
+		t.Fatalf("after 1,000 canary hits: tainted %v %v", tainted, err)
+	}
+	g.s.denyTask.Flush(g.task)         // the task's stop
+	g.records("ALERT", 4)              // each first record, and each count the stop sends
+	time.Sleep(200 * time.Millisecond) // any record still on its way
+	alerts := g.records("ALERT", 0)
+	var taints int
+	for _, r := range g.records("TAINT", 1) {
+		if r["subject"] == "task:"+g.task {
+			taints++
+		}
+	}
+	count := map[string]float64{}
+	for _, r := range alerts {
+		n, _ := r["count"].(float64)
+		count[r["reason"].(string)] = max(count[r["reason"].(string)], n)
+	}
+	if taints != 1 || len(alerts) != 4 || count["exfil_canary"] != 1000 || count["push_secret"] != 1000 {
+		t.Fatalf("1,000 canary hits and 1,000 pushes with credential patterns: %d task TAINTs, %d ALERTs (counts %v)", taints, len(alerts), count)
 	}
 }
 
