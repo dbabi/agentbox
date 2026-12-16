@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"log"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +24,8 @@ const (
 // repeat in that window gets the first one's id and sends nothing, and when the window ends one more record under
 // that id gives the count. A group, the records of one task (or attach session) by one enforcer, sends at most 500;
 // past that it only counts, and sends the count as one DENY_FLOOD{task, by, count} at Flush (the task's end) or at the
-// end of each Period. Records go out best-effort from Run's one goroutine, so a refusal never waits on auditd.
+// end of each Period. Records go out best-effort from Run's one goroutine, so a refusal never waits on auditd. Alert
+// sends the ALERTs that a task's own repeats raise by the same rule (#395).
 //
 // shortcut: a refusal that races Flush, such as a CONNECT still dialing at its task's revoke, starts a group that
 // only a restart clears; drop a flushed task's late groups if revokes ever leave many.
@@ -46,14 +48,20 @@ type Coalescer struct {
 type denyKey struct {
 	code, what, by, task, agent, op, pending string
 	sub                                      ops.Subject
+	alert                                    bool // an Alert window: code is the ALERT's reason
 }
 
-type denyGroup struct{ task, by string }
+// denyGroup is a task's records by one enforcer, or with alert, its ALERTs of one reason, in by.
+type denyGroup struct {
+	task, by string
+	alert    bool
+}
 
 type denyCount struct{ sent, skipped int }
 
 type denyWin struct {
-	r           ops.DenyRecord
+	r           ops.DenyRecord // a DENY's fields; an ALERT's window keeps only its count here
+	alert       map[string]any // an Alert window's record; nil: a DENY
 	first, last time.Time
 }
 
@@ -63,7 +71,6 @@ func (c *Coalescer) Deny(r ops.DenyRecord) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.init()
-	now := c.now()
 	k := denyKey{code: r.Code, what: r.What, by: r.By, task: r.Task, agent: r.Agent, op: r.Op}
 	if ids.Is(ids.Pending, r.ID) {
 		k.pending = r.ID
@@ -71,15 +78,34 @@ func (c *Coalescer) Deny(r ops.DenyRecord) string {
 	if r.Subject != nil {
 		k.sub = *r.Subject
 	}
-	if w := c.wins[k]; w != nil {
-		if now.Sub(w.first) < denyWindow {
-			w.r.Count++
-			w.last = now
-			return w.r.ID
+	return c.add(k, denyGroup{task: r.Task, by: r.By}, &denyWin{r: r})
+}
+
+// Alert sends rec, an ALERT{reason, task, ...} that a task's own repeated action raises, by the DENY rule (#395): one
+// record per (task, reason, what) per minute, whose repeats only count, and at most 500 per (task, reason). Each record
+// has a count, first and last, as a DENY has, and Flush sends the count past the cap as one ALERT{reason: alert_flood,
+// alert: the reason, task, count}.
+func (c *Coalescer) Alert(what string, rec map[string]any) {
+	task, _ := rec["task"].(string)
+	reason, _ := rec["reason"].(string)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.init()
+	c.add(denyKey{code: reason, what: what, task: task, alert: true}, denyGroup{task: task, by: reason, alert: true}, &denyWin{alert: rec})
+}
+
+// add is one refusal (or alert) of window k in group g: a repeat of k's open window counts in it and gets its id;
+// otherwise w opens k's window and its record goes out, unless g already sent denyCap.
+func (c *Coalescer) add(k denyKey, g denyGroup, w *denyWin) string {
+	now := c.now()
+	if o := c.wins[k]; o != nil {
+		if now.Sub(o.first) < denyWindow {
+			o.r.Count++
+			o.last = now
+			return o.r.ID
 		}
-		c.end(k, w) // past its window, though Run's tick has not ended it yet
+		c.end(k, o) // past its window, though Run's tick has not ended it yet
 	}
-	g := denyGroup{r.Task, r.By}
 	n := c.groups[g]
 	if n == nil {
 		n = &denyCount{}
@@ -87,14 +113,13 @@ func (c *Coalescer) Deny(r ops.DenyRecord) string {
 	}
 	if n.sent >= denyCap {
 		n.skipped++
-		return r.ID
+		return w.r.ID
 	}
 	n.sent++
-	r.Count, r.Detail = 1, cut(r.Detail, 1024)
-	w := &denyWin{r: r, first: now, last: now}
+	w.r.Count, w.r.Detail, w.first, w.last = 1, cut(w.r.Detail, 1024), now, now
 	c.wins[k] = w
 	c.queue(w.record())
-	return r.ID
+	return w.r.ID
 }
 
 // Flush ends task's windows, sending each one's count, then its groups: one DENY_FLOOD per enforcer that skipped
@@ -186,6 +211,9 @@ func (c *Coalescer) end(k denyKey, w *denyWin) {
 func (c *Coalescer) flood(g denyGroup) {
 	if n := c.groups[g]; n.skipped > 0 {
 		rec := map[string]any{"type": "DENY_FLOOD", "by": g.by, "count": n.skipped}
+		if g.alert {
+			rec = map[string]any{"type": "ALERT", "reason": "alert_flood", "alert": g.by, "count": n.skipped}
+		}
 		if ids.Is(ids.Task, g.task) {
 			rec["task"] = g.task
 		}
@@ -202,13 +230,18 @@ func (c *Coalescer) queue(rec map[string]any) {
 	}
 }
 
-// record is the window's DENY record. last is first plus the window's span on the monotonic clock, never less: a
-// wall-clock step can't put it before first, which auditd refuses (#222). The sink takes only a task id as the task, so
-// an attach session's refusal (#90) names none.
+// record is the window's DENY record, or its ALERT with the window's count, first and last. last is first plus the
+// window's span on the monotonic clock, never less: a wall-clock step can't put it before first, which auditd refuses
+// (#222). The sink takes only a task id as the task, so an attach session's refusal (#90) names none.
 func (w *denyWin) record() map[string]any {
 	first := w.first.UnixMilli()
-	rec := map[string]any{"type": "DENY", "id": w.r.ID, "code": w.r.Code, "by": w.r.By, "count": w.r.Count, "first": first,
-		"last": first + max(0, w.last.Sub(w.first).Milliseconds())}
+	last := first + max(0, w.last.Sub(w.first).Milliseconds())
+	if w.alert != nil {
+		rec := maps.Clone(w.alert)
+		rec["count"], rec["first"], rec["last"] = w.r.Count, first, last
+		return rec
+	}
+	rec := map[string]any{"type": "DENY", "id": w.r.ID, "code": w.r.Code, "by": w.r.By, "count": w.r.Count, "first": first, "last": last}
 	for k, v := range map[string]string{"what": w.r.What, "agent": w.r.Agent, "op": w.r.Op, "detail": w.r.Detail} {
 		if v != "" {
 			rec[k] = v

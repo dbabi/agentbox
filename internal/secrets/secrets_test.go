@@ -209,9 +209,9 @@ func TestScanNames(t *testing.T) {
 		if hits, n := Find("p", []byte(h.Path), Input{}); len(hits)+n > 0 || strings.Contains(h.Path, gh) || strings.Contains(h.Path, aws) {
 			t.Errorf("a hit's path holds a credential: %q", h.Path)
 		}
-		want := in.mac([]byte(gh))
+		want := in.MAC([]byte(gh))
 		if h.Rule == "aws-access-token" {
-			want = in.mac([]byte(aws))
+			want = in.MAC([]byte(aws))
 		}
 		if h.MAC != want {
 			t.Errorf("hit %v: MAC %s, want that of its credential", h, h.MAC)
