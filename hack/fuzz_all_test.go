@@ -190,9 +190,11 @@ esac`,
 // #185, #294: the nightly fuzz run fits in a day however many targets there are, so runs don't overlap and every job
 // starts within 24 h of the run (GitHub cancels a self-hosted job queued for 24 h; we assume hosted jobs alike): the
 // time step gives each of the ceil(targets / max-parallel) waves 24 h / waves, less 15 min for the build and
-// queueing, at most 330 min, and a concurrency group queues a run that is late anyway. At main's count each target
-// gets at least 125 min, so three nights give a target that keeps its 4 workers busy the 24 CPU-hours of the 24 h
-// gate (docs/wiki/Testing-and-Gates.md).
+// queueing, at most 330 min, and the concurrency group fuzz queues a run that is late anyway. A dispatch that sets a
+// filter, such as a gate's run at its regression tag, has a group of its own, fuzz-filtered, and runs beside the
+// nightly: in fuzz, the next nightly run would cancel it while it waits (#780). At main's count each target gets at
+// least 125 min, so three nights give a target that keeps its 4 workers busy the 24 CPU-hours of the 24 h gate
+// (docs/wiki/Testing-and-Gates.md).
 func TestFuzzWorkflowDay(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -209,8 +211,10 @@ func TestFuzzWorkflowDay(t *testing.T) {
 		}
 		return string(m[1])
 	}
-	if find(`(?m)^concurrency:\n  group: (\S+)\n  cancel-in-progress: false$`) != "fuzz" {
-		t.Fatal("no fuzz concurrency group")
+	// fuzz for scheduled runs and dispatches with no filter, so no two of them overlap; fuzz-filtered for the rest
+	const group = `${{ github.event_name == 'workflow_dispatch' && inputs.filter != '' && 'fuzz-filtered' || 'fuzz' }}`
+	if g := find(`(?m)^concurrency:\n  group: (.+?)(?: #.*)?\n  cancel-in-progress: false$`); g != group {
+		t.Fatalf("the concurrency group is %s, want %s", g, group)
 	}
 	par, _ := strconv.Atoi(find(`(?m)^\s+max-parallel: (\d+)`))
 	if par < 1 {
