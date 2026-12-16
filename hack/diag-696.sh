@@ -1,5 +1,6 @@
 #!/bin/bash
-# diag only, never merged (#696), pass 2: the new test takes 9 requests for each of its six paths. plain:
+# diag only, never merged (#696), pass 3: the new test takes 18 requests for each of the two paths it compares and 9
+# for each of the other four. plain:
 # TestServe404Floor as on main, the new one, and the new one with 3 ms more on the floor of another agent's repo or of
 # a missing one, in turn, while go test ./... loads the runner as the unit job's plain step does. race: the old and new
 # ones under -race, while go test -race ./... loads it as the race step does
@@ -31,13 +32,13 @@ run() { # run <log> <bin> <test>
 }
 date; uptime
 if [ "$1" = race ]; then
-  for i in $(seq 30); do
+  for i in $(seq 25); do
     run race-old git-race.test TestDiagOld404Floor
     run race-new git-race.test TestServe404Floor
     run race-new git-race.test TestServe404Floor
   done
 else
-  for i in $(seq 40); do
+  for i in $(seq 30); do
     run old git.test TestDiagOld404Floor
     run new git.test TestServe404Floor
     run secret3 git-secret.test TestServe404Floor
@@ -82,9 +83,9 @@ for name in ('old', 'new', 'secret3', 'nosuch3', 'race-old', 'race-new'):
         continue
     a = sorted(x for r in runs for v in r.values() for x in v)
     print(f'   {len(a)} 404s past the floor: median {a[len(a)//2]:.2f} ms, p90 {a[int(len(a)*.9)]:.2f}, p99 {a[int(len(a)*.99)]:.2f}, max {a[-1]:.2f}; over 2 ms {sum(x > 2 for x in a)}, over 5 ms {sum(x > 5 for x in a)}')
-    for n in (3, 5, 7, 9):
+    for n in (3, 6, 9, 12, 18):  # the first n rounds: n requests of each path compared, (n+1)//2 of each other one
         sk = [min(r[NOS][:n]) - min(r[SEC][:n]) for r in runs]
-        ce = [max(min(v[:n]) for v in r.values()) for r in runs]
+        ce = [max(min(v[:n] if p in (NOS, SEC) else v[:(n + 1) // 2]) for p, v in r.items()) for r in runs]
         print(f"   first {n} rounds: skew min {min(sk):.2f} max {max(sk):.2f} ms, over 2 ms in {sum(abs(x) > 2 for x in sk)} of {len(sk)}; the slowest path's fastest: max {max(ce):.2f} ms, over 5 ms in {sum(x > 5 for x in ce)}")
 PY
 exit 0

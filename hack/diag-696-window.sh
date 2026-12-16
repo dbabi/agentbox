@@ -28,7 +28,7 @@ st=$?
 cp "$B/server.go" internal/git/server.go
 [ "$st" -eq 0 ] || exit 1
 : >"$B/window.txt"
-for t in TestDiagOld404Floor:16 TestServe404Floor:52; do
+for t in TestDiagOld404Floor:16 TestServe404Floor:70; do
   name=${t%:*} n=${t#*:}
   for k in $(seq 0 $((n - 1))); do
     out=$(cd internal/git && DIAG_K=$k "$B/git-window.test" -test.run "^$name\$" -test.count=1 -test.v 2>&1)

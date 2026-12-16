@@ -91,8 +91,9 @@ func (s *stamped) WriteHeader(code int) {
 // The git 404 floor (C-G4): a missing repo and another agent's give the same text/plain body apart from the id, sent
 // 200 to 205 ms after receipt, and as long after it as each other (F2.18). The delay is the server's, from the request
 // reaching the handler to its status line. Each request is held to the floor, each path's fastest to the ceiling, and
-// a missing repo's fastest and another agent's are compared. The paths take turns, 9 requests each: a loaded host's
-// late wake-ups then fall on every path alike, and work that only one path does still shows (#696).
+// a missing repo's fastest and another agent's are compared. The paths take turns: those two get 18 requests each, and
+// the other four 9, one every other round. A loaded host's late wake-ups then fall on every path alike, and work that
+// only one path does still shows (#696).
 func TestServe404Floor(t *testing.T) {
 	b := newHTTPBox(t)
 	took := make(chan time.Duration, 1)
@@ -107,8 +108,11 @@ func TestServe404Floor(t *testing.T) {
 	paths := []string{"/nosuch/info/refs?service=git-upload-pack", "/secret/info/refs?service=git-upload-pack", "/app/HEAD",
 		"/app/objects/info/packs", "/app/info/refs", "/../other/secret.git/info/refs?service=git-upload-pack"}
 	const floor = 200 * time.Millisecond // §5.6 leak rule 3, not notFoundDelay: a lower floor fails here
-	for range 9 {
-		for _, p := range paths {
+	for i := range 18 {
+		for j, p := range paths {
+			if j > 1 && i%2 == 1 { // the paths not compared are held only to the floor and the ceiling
+				continue
+			}
 			resp, err := httpGet(srv.URL + p)
 			if err != nil {
 				t.Fatal(err)
