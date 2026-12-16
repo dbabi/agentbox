@@ -1,9 +1,9 @@
 <!-- Code generated from internal/ops/registry.go by go generate; DO NOT EDIT. -->
 # Op registry
 
-Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9).
+Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees.
 
-Registry digest: `22098c3ab5b3cef58bb8748115f64fb75a1e5372aeb56e6775fa911d9fb6ff82`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
+Registry digest: `95bf8d5438feb6f4a7b4589127bee370ccf602c0b366b3d7eaa0010e91eba4fd`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
 
 | Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -11,16 +11,19 @@ Registry digest: `22098c3ab5b3cef58bb8748115f64fb75a1e5372aeb56e6775fa911d9fb6ff
 | `agent.attach` | admin | n/a |  | name, workspace, ackControlChanges? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `agent.remove` | admin | n/a |  | name |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `agent.skills.set` | admin | n/a |  | agent, skills |  | none | n/a | n/a |  |  |  | yes |  |  |  |
-| `app.deploy` | live | SideEffect | App from `app` | app, context |  | if the manifest or exposure changes, or tainted | CAS digest; base digest; manifest hash | previous image |  |  |  | yes | quotable; CAS binder |  | owned |
-| `app.logs` | read | Read | App from `app` | app, lines? | log (hash) | none | n/a | n/a |  | yes |  | yes |  |  | owned |
-| `app.remove` | live | SideEffect | App from `app` | app |  | always | app ID | previous image |  |  |  | yes | quotable; always exact |  | owned |
-| `app.restart` | Safe | Safe | App from `app` | app |  | none | app ID | none |  |  |  | yes | quotable; always exact |  | owned |
-| `app.rollback` | live | SideEffect | App from `app` | app, imageDigest |  | always | app ID; image digest | previous image |  |  |  | yes | quotable; always exact |  | owned |
-| `app.start` | Safe | Safe | App from `app` | app |  | none | app ID | none |  |  |  | yes | quotable; always exact |  | owned |
-| `app.status` | read | Read | App from `app` | app |  | none | n/a | n/a |  |  |  | yes |  |  | owned |
-| `app.stop` | Safe | Safe | App from `app` | app |  | none | app ID | none |  |  |  | yes | quotable; always exact |  | owned |
+| `app.deploy` | live | SideEffect | App from `app` | app: app, context: context | digest: digest | always | CAS digest; base digest; manifest hash | previous image |  |  |  | yes | quotable; CAS binder |  | owned |
+| `app.logs` | read | Read | App from `app` | app: app, lines?: number | log (hash) | none | n/a | n/a |  | yes |  | yes |  |  | owned |
+| `app.remove` | live | SideEffect | App from `app` | app: app |  | always | app ID | previous image |  |  |  | yes | quotable; always exact |  | owned |
+| `app.restart` | Safe | Safe | App from `app` | app: app |  | none | app ID | none |  |  |  | yes | quotable; always exact |  | owned |
+| `app.rollback` | live | SideEffect | App from `app` | app: app, imageDigest: digest |  | always | app ID; image digest | previous image |  |  |  | yes | quotable; always exact |  | owned |
+| `app.start` | Safe | Safe | App from `app` | app: app |  | none | app ID | none |  |  |  | yes | quotable; always exact |  | owned |
+| `app.status` | read | Read | App from `app` | app: app | state: appstate, image?: digest, previous?: digest, context?: digest, exposure: exposure, deployedAt?: count, updatedAt: count | none | n/a | n/a |  |  |  | yes |  |  | owned |
+| `app.stop` | Safe | Safe | App from `app` | app: app |  | none | app ID | none |  |  |  | yes | quotable; always exact |  | owned |
 | `approver.add` | admin | n/a |  | name, sshPub |  | always | name; SSH public key; fingerprint | n/a |  |  |  | yes |  |  |  |
 | `approver.remove` | admin | n/a |  | name |  | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `apps.base.add` | admin | n/a |  | ref |  | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `apps.base.remove` | admin | n/a |  | ref |  | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `apps.stop` | admin | n/a |  | agent: agent, app: app |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `ask.batch` | live | SideEffect | Host | shape, ops (members) |  | always | each member's bound inputs; the member H list | per member |  |  |  | yes |  |  |  |
 | `ask.quote` | read | Read | Host | ops (members) |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `ask.status` | read | Read | Host | id?, waitMs? |  | none | n/a | n/a |  |  |  | yes |  |  | owned |
@@ -42,11 +45,11 @@ Registry digest: `22098c3ab5b3cef58bb8748115f64fb75a1e5372aeb56e6775fa911d9fb6ff
 | `disk.usage` | read | Read | Host |  |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `egress.allow` | admin | n/a |  | svc?, agent?, host?, port?, entry?, ackSecrets? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `egress.remove` | admin | n/a |  | svc?, agent?, host?, port?, entry? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
-| `file.write` | live | SideEffect | Path from `path` | path, content (hash) |  | if tainted | content hash | CAS-revert | yes |  |  | yes | quotable; CAS binder | content | owned |
-| `gh.issue.comment` | live | SideEffect | Repo from `remote` | remote, number, body (hash) | remote, id?, url? | always | body hash (op marker included); gh_node_id | none (external) |  |  |  | yes | quotable; always exact | body | owned |
+| `file.write` | live | SideEffect | Path from `path` | path: path, content (hash) |  | if tainted | content hash | CAS-revert | yes |  |  | yes | quotable; CAS binder | content | owned |
+| `gh.issue.comment` | live | SideEffect | Repo from `remote` | remote, number, body (hash) | remote: remote, id?, url? | always | body hash (op marker included); gh_node_id | none (external) |  |  |  | yes | quotable; always exact | body | owned |
 | `gh.issue.read` | read | Read | Host | remote, number | issue (hash) | none | n/a | n/a |  | yes |  | yes |  |  | owned |
-| `gh.pr.comment` | live | SideEffect | Repo from `remote` | remote, number, body (hash) | remote, id?, url? | always | body hash (op marker included); gh_node_id | none (external) |  |  |  | yes | batch push+reply; quotable; always exact | body | owned |
-| `gh.pr.create` | live | SideEffect | Repo from `remote` | remote, head, base, title (hash), body (hash) | remote, headOid, number?, url? | always | head OID; body hash (op marker included); gh_node_id | none (external) |  |  |  | yes | batch push+pr; quotable | title, body | owned |
+| `gh.pr.comment` | live | SideEffect | Repo from `remote` | remote, number, body (hash) | remote: remote, id?, url? | always | body hash (op marker included); gh_node_id | none (external) |  |  |  | yes | batch push+reply; quotable; always exact | body | owned |
+| `gh.pr.create` | live | SideEffect | Repo from `remote` | remote, head, base, title (hash), body (hash) | remote: remote, headOid: oid, number?, url? | always | head OID; body hash (op marker included); gh_node_id | none (external) |  |  |  | yes | batch push+pr; quotable | title, body | owned |
 | `gh.pr.read` | read | Read | Host | remote, number | pr (hash) | none | n/a | n/a |  | yes |  | yes |  |  | owned |
 | `go.private.set` | admin | n/a |  | agent, patterns |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `memory.forget` | agentboxd | SideEffect | MemoryScope from `factId` | factId |  | if tainted | fact ID | logical | yes |  | yes |  | quotable; always exact |  | owned |
@@ -54,35 +57,39 @@ Registry digest: `22098c3ab5b3cef58bb8748115f64fb75a1e5372aeb56e6775fa911d9fb6ff
 | `memory.read` | read | Read | MemoryScope from `scope` | scope, query?, raise? |  | none | n/a | n/a |  |  |  |  |  | query |  |
 | `memory.review` | admin | n/a |  | factId, decision, bodyHash |  | always | fact ID; body hash | none |  |  |  | yes |  |  |  |
 | `memory.write` | agentboxd | SideEffect | MemoryScope from `scope` | scope, title (hash), body (hash), ttlDays? |  | if tainted | body hash | logical | yes |  | yes |  | quotable; always exact | title, body |  |
-| `net.allow_domain` | live | SideEffect | Domain from `host` | host, port, reason | alreadyAllowed? | always | host:port; agent; the workspace credential count | none |  |  |  | yes | quotable; always exact | reason |  |
+| `net.allow_domain` | live | SideEffect | Domain from `host` | host, port, reason | alreadyAllowed?: bool | always | host:port; agent; the workspace credential count | none |  |  |  | yes | quotable; always exact | reason |  |
+| `onfailure.set` | admin | n/a |  | agent?: agent, cli? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `op.resolve` | admin | n/a |  | id, outcome |  | none | n/a | n/a |  |  |  | yes |  |  |  |
-| `os.generations` | read | Read | Host |  |  | none | n/a | n/a |  |  |  | yes |  |  |  |
-| `os.pkg.install` | os | SideEffect | Package from `packages` | packages |  | always | closure + .deb hashes; base gen; dpkg-status hash; end state | full OS |  |  |  | yes | quotable; CAS binder |  |  |
-| `os.pkg.remove` | os | SideEffect | Package from `packages` | packages |  | always | closure + .deb hashes; base gen; dpkg-status hash; end state | full OS |  |  |  | yes | quotable; CAS binder |  |  |
-| `os.rollback` | os | SideEffect | Generation from `gen` | gen |  | always | gen ID | full OS |  |  |  | yes | quotable; always exact |  |  |
-| `os.unit.disable` | os | SideEffect | Unit from `unit` | unit |  | always | unit name | full OS |  |  |  | yes | quotable; always exact |  |  |
-| `os.unit.enable` | os | SideEffect | Unit from `unit` | unit |  | always | unit name | full OS |  |  |  | yes | quotable; always exact |  |  |
-| `os.update` | os | SideEffect | Host (human only) |  |  | unless the closure is inside the signed update.policy delta | closure + .deb hashes; base; updatePolicyDigest | full OS |  |  |  | yes | CAS binder |  |  |
+| `os.generations` | read | Read | Host |  | generations: generations | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `os.pkg.install` | os | SideEffect | Package from `packages` | packages: pkgspecs | gen: number | always | closure + .deb hashes; base gen; dpkg-status hash; end state | full OS |  |  |  | yes | quotable; CAS binder |  |  |
+| `os.pkg.remove` | os | SideEffect | Package from `packages` | packages: packages | gen: number | always | closure + .deb hashes; base gen; dpkg-status hash; end state | full OS |  |  |  | yes | quotable; CAS binder |  |  |
+| `os.plan` | admin | n/a |  | target, args, now?, noReboot?, reinstall? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `os.rollback` | os | SideEffect | Generation from `gen` | gen: number | gen: number | always | gen ID; kernel; boot entry; base gen | full OS |  |  |  | yes | quotable |  |  |
+| `os.unit.disable` | os | SideEffect | Unit from `unit` | unit: unit | gen: number | always | unit name; base gen; dpkg-status hash | full OS |  |  |  | yes | quotable |  |  |
+| `os.unit.enable` | os | SideEffect | Unit from `unit` | unit: unit | gen: number | always | unit name; base gen; dpkg-status hash | full OS |  |  |  | yes | quotable |  |  |
+| `os.update` | os | SideEffect | Host (human only) |  | gen: number | unless the closure is inside the signed update.policy delta | closure + .deb hashes; base; updatePolicyDigest | full OS |  |  |  | yes | CAS binder |  |  |
 | `passkey.confirm` | admin | n/a |  | regId | credIdHash | always | regId; credIdHash; coseKeyHash; createdAt; aaguid | n/a |  |  |  | yes |  |  |  |
 | `passkey.register` | admin | n/a |  | name | regId, url, expiresAt | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `passkey.revoke` | admin | n/a |  | id | denied | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `pending.deny` | admin | n/a |  | id, strike?, all? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `phone.setup` | admin | n/a |  | rotateToken? | box, token (drop) | none | n/a | n/a |  |  |  | yes |  |  |  |
-| `pkg.search` | read | Read | Host | query |  | none | n/a | n/a |  |  |  | yes |  | query |  |
+| `pkg.search` | read | Read | Host | query: query | packages: pkgrows | none | n/a | n/a |  |  |  | yes |  | query |  |
 | `policy.set` | admin | n/a |  | policy (hash) | policyDigest | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `procedural.set` | admin | n/a |  | body |  | none | n/a | n/a |  |  |  | yes |  | body |  |
 | `push.policy.set` | admin | n/a |  | remote, policy |  | to set allow; off is unsigned | remote ID; owner; remote_url; gh_node_id; visibility; policy | n/a |  |  |  | yes |  |  |  |
 | `remote.set` | admin | n/a |  | id, agent, project, url | nodeId, visibility | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `repo.create` | Safe | Safe | Host, Repo | name |  | none | n/a | none |  |  |  | yes | quotable; always exact |  |  |
-| `repo.merge` | live | SideEffect | Repo from `p` | p, srcOid, dstOid | oid, tainted | always | source and target OIDs | revert commit |  |  |  | yes | quotable |  | owned |
-| `repo.push` | live | SideEffect | Repo from `remote` | remote, ref, oid | remote, oid | unless a standing push policy covers a private remote and the task is clean | OID; remote_url; gh_node_id | none |  |  |  | yes | batch push+pr, push+reply; quotable |  | owned |
+| `repo.merge` | live | SideEffect | Repo from `p` | p, srcOid, dstOid | oid: oid, tainted | always | source and target OIDs | revert commit |  |  |  | yes | quotable |  | owned |
+| `repo.push` | live | SideEffect | Repo from `remote` | remote, ref, oid | remote: remote, oid: oid | unless a standing push policy covers a private remote and the task is clean | OID; remote_url; gh_node_id | none |  |  |  | yes | batch push+pr, push+reply; quotable |  | owned |
 | `secret.set` | admin | n/a |  | name, value (drop) |  | none | n/a | n/a |  |  |  | yes |  |  |  |
-| `system.info` | read | Read | Host |  |  | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `system.info` | read | Read | Host |  | release: release, arch: arch, appBases: bases | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `taint.clear` | admin | n/a |  | subject, contentId |  | always | contentId; the subject's taint epoch; for workspace: the dependency report's SHA-256 and its high-risk count | none |  |  |  | yes |  |  |  |
-| `update.policy.set` | admin | n/a |  | policy |  | none | n/a | n/a |  |  |  | yes |  |  |  |
-| `workbench.add_package` | os | SideEffect | Package from `package` | package |  | always | closure + .deb hashes; base gen | full OS |  |  |  | yes | quotable; CAS binder |  |  |
+| `update.policy.set` | admin | n/a |  | policy |  | to set delta; off is unsigned | policy; reboot; rules | n/a |  |  |  | yes |  |  |  |
+| `workbench.add_package` | os | SideEffect | Package from `packages` | packages: packages | image: digest | always | closure + .deb hashes; base image digest | full OS |  |  |  | yes | quotable; CAS binder |  |  |
+| `workbench.plan` | admin | n/a |  | agent: agent, packages: packages |  | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `workbench.rollback` | admin | n/a |  | agent: agent, taskImage? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `workspace.restore` | live | SideEffect | WorkspaceSnap from `id` | id |  | always | snapshot ID; snapshot taint; tree digest; diff digest vs current | workspace | yes |  |  | yes | quotable |  | owned |
-| `workspace.snapshot` | Safe | Safe | Host, Repo |  |  | none | n/a | none |  |  |  | yes | quotable; always exact |  |  |
+| `workspace.snapshot` | Safe | Safe | Host, Repo |  | id: snapshot | none | n/a | none |  |  |  | yes | quotable; always exact |  |  |
 
 ## Approval templates
 
@@ -105,25 +112,40 @@ Each op a human can approve: the template's lines in order, `a` an arg and `b` a
 
 ## Kinds
 
-The grammar each template field's value passes before a human sees it. An optional field may be empty, and renders as `none`.
+The grammar each template field's value passes before a human sees it, each arg with a kind passes before any check reads it, and each output with a kind passes before a task sees it. An optional template field may be empty, and renders as `none`.
 
 | Kind | Grammar |
 |---|---|
 | `agent` | `^[a-z][a-z0-9-]{0,31}$` |
+| `app` | `^[a-z][a-z0-9]{0,31}$` |
+| `appstate` | `^(building\|running\|stopped\|failed)$` |
+| `arch` | `^(amd64\|arm64)$` |
+| `bases` | at most 16 strings, each `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?/[a-z0-9]+((\.\|_\|__\|-+)[a-z0-9]+)*(/[a-z0-9]+((\.\|_\|__\|-+)[a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$`; <registry>/<repo>[:<tag>]@sha256:<hex> |
+| `bool` | `true` or `false` |
+| `context` | `^(\.\|[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)$`; "." or 1 to 16 components of at most 128 bytes, none starting with a dot |
 | `count` | an integer from 0 to 9007199254740991 |
 | `digest` | `^[0-9a-f]{64}$` |
+| `exposure` | `^(none\|tailnet\|service)$` |
 | `fingerprint` | `^SHA256:[A-Za-z0-9+/]{43}$`; unpadded strict base64 of a 32-byte SHA-256 |
+| `generations` | at most 64 objects of exactly booted a boolean, committed a boolean, gen an integer from 1 to 9007199254740991, kernel `^[0-9][A-Za-z0-9.+~_-]{0,63}$` |
 | `host` | `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?$` |
 | `hostport` | `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?:[1-9][0-9]{0,4}$`; host:port, the port 1 to 65535 |
 | `ident` | `^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$` |
 | `number` | an integer from 1 to 9007199254740991 |
 | `oid` | `^[0-9a-f]{40}([0-9a-f]{24})?$` |
+| `packages` | 1 to 64 strings, each `^[a-z0-9][a-z0-9+.-]{1,62}$`; sorted, unique |
+| `path` | `^/srv/[a-z][a-z0-9]{0,31}(/[!-.0-~]{1,255})+$`; no . or .. component |
+| `pkgrows` | at most 50 objects of exactly arch `^[a-z0-9][a-z0-9-]{0,31}$`, name `^[a-z0-9][a-z0-9+.-]{1,62}$`, suite `^[a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63}$`, version `^[A-Za-z0-9.+~:-]{1,255}$` |
+| `pkgspecs` | 1 to 64 strings, each `^[a-z0-9][a-z0-9+.-]{1,62}(=[A-Za-z0-9.+~:-]{1,255})?$`; sorted, unique, no package named twice |
 | `port` | an integer from 1 to 65535 |
+| `query` | `^[a-z0-9][a-z0-9+.-]{0,63}$` |
 | `ref` | `^refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$`; no '..' or '//', and no trailing '/', '.' or '.lock' |
+| `release` | `^[0-9A-Za-z][0-9A-Za-z._~-]{0,63}$` |
 | `remote` | `^[a-z0-9][a-z0-9._-]{0,63}$` |
 | `snapshot` | `^snap_[0-7][0-9A-HJKMNP-TV-Z]{25}$` |
 | `sshkey` | `^(ssh-ed25519\|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]{4,684}={0,2}$`; strict base64 of at most 512 bytes |
 | `task` | `^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$` |
 | `text` | `{sha256, len}`: 64 lowercase hex and an integer from 0 to 9007199254740991 |
+| `unit` | `^[A-Za-z0-9:_.@-]{1,240}\.(service\|socket\|timer\|path\|mount\|target)$` |
 
 Deputy hosts (`deputyHosts`, §5.3): `proxy.golang.org`, `sum.golang.org`.

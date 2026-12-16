@@ -36,6 +36,9 @@ const (
 // whose agent's lists dropped their entry (§6.2), and the stores rootd deleted or made again. At start it sweeps the
 // stores and rebinds rootd's live tasks, so a running task survives a proxy restart (§2.1).
 func cmdProxy(args []string) error {
+	if err := hookGuard("proxy"); err != nil { // AGENTBOX_TEST_SUMDB swaps the checksum database's key
+		return err
+	}
 	if err := parse(flag.NewFlagSet("proxy", flag.ContinueOnError), args); err != nil {
 		return err
 	}

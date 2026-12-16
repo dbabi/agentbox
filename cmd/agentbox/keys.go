@@ -35,6 +35,9 @@ const (
 // spend a task's agent and trace have left, Cedar's budgetLeftCents (#348), and its agent.retire books a removed
 // agent's spend to <name>#<N>, so a new agent of the name starts its day with none (#480).
 func cmdKeys(args []string) error {
+	if err := hookGuard("keys"); err != nil {
+		return err
+	}
 	if err := parse(flag.NewFlagSet("keys", flag.ContinueOnError), args); err != nil {
 		return err
 	}

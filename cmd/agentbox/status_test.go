@@ -1,0 +1,224 @@
+package main
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"agentbox/internal/rootd"
+)
+
+// #736: a test hook on a box with no test-box file stops each daemon that reads one at its first start check, with
+// rootd's refusal status, which their units keep from restarting: one journal line names the hooks and the file. An
+// empty value is no hook, and the test-box file lets the start go on.
+func TestHookGuard(t *testing.T) {
+	saved := testBox
+	t.Cleanup(func() { testBox = saved })
+	testBox = filepath.Join(t.TempDir(), "test-box")
+	t.Setenv("AGENTBOX_TEST_NO_LAUNCH", "1")
+	t.Setenv("AGENTBOX_TEST_GATE_EFFECT", "/run/x")
+	t.Setenv("AGENTBOX_TEST_CLI", "")
+	for _, d := range []string{"rootd", "agentboxd", "auditd", "proxy", "keys"} {
+		err := run([]string{d})
+		want := d + ": test hooks AGENTBOX_TEST_GATE_EFFECT AGENTBOX_TEST_NO_LAUNCH are set but " + testBox + " is absent, refusing to start: "
+		if !errors.Is(err, rootd.ErrRefused) || !strings.HasPrefix(err.Error(), want) || exitStatus(err) != rootd.ExitRefused || strings.Contains(err.Error(), "/run/x") {
+			t.Errorf("%s with hooks and no test-box file: exit %d: %v", d, exitStatus(err), err)
+		}
+	}
+	if err := os.WriteFile(testBox, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// past the guard, rootd's next check refuses the empty gen/: the hooks run only on a test box
+	if err := run([]string{"rootd", "--gen-dir", t.TempDir()}); err == nil || !strings.HasPrefix(err.Error(), "op registry mismatch") {
+		t.Errorf("rootd with hooks on a test box: %v", err)
+	}
+	if h := hookNames([]string{"AGENTBOX_TEST_B=1", "PATH=/bin", "AGENTBOX_TEST_A=x=y", "AGENTBOX_TEST_C=", "AGENTBOX_TESTX=1", "AGENTBOX_TEST_A=z"}); !slices.Equal(h, []string{"AGENTBOX_TEST_A", "AGENTBOX_TEST_B"}) {
+		t.Errorf("hookNames: %v", h)
+	}
+	for _, u := range []string{"agentbox-rootd.service", "agentboxd.service", "agentbox-auditd.service", "agentbox-proxy.service", "agentbox-keys.service"} {
+		b, err := os.ReadFile(filepath.Join("..", "..", "systemd", u))
+		if err != nil || !slices.Contains(strings.Split(string(b), "\n"), "RestartPreventExitStatus=78") {
+			t.Errorf("%s does not keep a refused start from restarting: %v", u, err)
+		}
+	}
+}
+
+// #736: no file the release installs from systemd/ or install/ names a test hook: only a gate's drop-in sets one.
+func TestNoHookShips(t *testing.T) {
+	n := 0
+	for _, dir := range []string{"systemd", "install"} {
+		err := filepath.WalkDir(filepath.Join("..", "..", dir), func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			n++
+			b, err := os.ReadFile(p)
+			if err == nil && strings.Contains(string(b), hookPrefix) {
+				t.Errorf("%s names a test hook", p)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n < 30 {
+		t.Fatalf("read %d files under systemd/ and install/", n)
+	}
+}
+
+// fakeUnits has agentbox status read the hooks of units from show, the systemctl show output it stands in for.
+func fakeUnits(t *testing.T, units []string, show string) {
+	su, ss := statusUnits, systemctlShow
+	t.Cleanup(func() { statusUnits, systemctlShow = su, ss })
+	statusUnits = func() []string { return units }
+	systemctlShow = func(u []string) ([]byte, error) {
+		if !slices.Equal(u, units) {
+			t.Errorf("systemctl show %v, want %v", u, units)
+		}
+		return []byte(show), nil
+	}
+}
+
+// #736, w4-registry: agentbox status prints rootd's status reply a section at a time, in its fixed order whatever the
+// reply's, then each unit's test hooks; --banner prints only the hooks, only when one is on or the box is a test box,
+// with no call to rootd.
+func TestStatus(t *testing.T) {
+	saved := testBox
+	t.Cleanup(func() { testBox = saved })
+	testBox = filepath.Join(t.TempDir(), "test-box")
+	digest := strings.Repeat("ab", 32)
+	got := fakeAdmin(t, `{"zzz":{"x":1},"kernel":{"lagDays":3},"ok":true,"release":{"version":"0.7.0","registryDigest":"`+digest+`"}}`)
+	fakeUnits(t, []string{"agentbox-rootd.service", "agentboxd.service", "agentbox-proxy.service"},
+		"Id=agentbox-rootd.service\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 \"AGENTBOX_TEST_GATE_EFFECT=/run/a b\" LANG=C\n\n"+
+			"Environment=AGENTBOX_TEST_CLI=\nId=agentboxd.service\n\nId=agentbox-proxy.service\nEnvironment=\n")
+	out, err := stdout(t, func() error { return run([]string{"status"}) })
+	want := "release\n  registryDigest: " + digest + "\n  version: 0.7.0\nkernel\n  lagDays: 3\n" +
+		"test hooks\n  agentbox-rootd.service: AGENTBOX_TEST_GATE_EFFECT AGENTBOX_TEST_NO_LAUNCH\n"
+	if err != nil || string(out) != want {
+		t.Errorf("status: %v\n got %q\nwant %q", err, out, want)
+	}
+	if l := got(); len(l) != 1 || l[0] != `{"op":"status"}` {
+		t.Errorf("status sent %q", l)
+	}
+	if out, err := stdout(t, func() error { return run([]string{"status", "--banner"}) }); err != nil ||
+		string(out) != "test hooks\n  agentbox-rootd.service: AGENTBOX_TEST_GATE_EFFECT AGENTBOX_TEST_NO_LAUNCH\n" {
+		t.Errorf("banner: %v %q", err, out)
+	}
+	if l := got(); len(l) != 1 {
+		t.Errorf("the banner called rootd: %q", l)
+	}
+	// a box with no hook and no test-box file shows no banner; a test box with none says so
+	fakeUnits(t, []string{"agentboxd.service"}, "Id=agentboxd.service\nEnvironment=LANG=C\n")
+	if out, err := stdout(t, func() error { return run([]string{"status", "--banner"}) }); err != nil || len(out) != 0 {
+		t.Errorf("banner on a box with no hooks: %v %q", err, out)
+	}
+	os.WriteFile(testBox, nil, 0o644)
+	if out, err := stdout(t, func() error { return run([]string{"status", "--banner"}) }); err != nil ||
+		string(out) != "test hooks (a test box: "+testBox+" exists)\n  none\n" {
+		t.Errorf("banner on a test box: %v %q", err, out)
+	}
+}
+
+// #736: reconcile writes the login banner's script into update-motd.d at every boot, and only there: it rewrites a
+// changed one and its mode, and writes nothing on a box with no update-motd.d.
+func TestEnsureBanner(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "60-agentbox")
+	for i := range 2 {
+		if err := ensureBanner(dir); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(p)
+		fi, err := os.Stat(p)
+		if err != nil || string(b) != bannerScript || fi.Mode().Perm() != 0o755 {
+			t.Fatalf("run %d: %v %q", i, err, b)
+		}
+		os.WriteFile(p, []byte("#!/bin/sh\necho hi\n"), 0o644)
+	}
+	if !strings.Contains(bannerScript, "exec /var/lib/agentbox/current/bin/agentbox status --banner\n") || strings.Contains(bannerScript, hookPrefix) {
+		t.Errorf("banner script: %q", bannerScript)
+	}
+	none := filepath.Join(dir, "none")
+	if err := ensureBanner(none); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(none); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a box with no update-motd.d got one: %v", err)
+	}
+}
+
+// #736: rootd's sandbox, pinned. Its ReadWritePaths may gain only /srv and /run/agentbox-apps (milestone 7's app stores
+// and sockets), with or without systemd's - prefix; every other sandbox line stays as it is.
+func TestRootdUnitSandbox(t *testing.T) {
+	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentbox-rootd.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rootdSandbox(string(u)); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		old, new string
+		ok       bool
+	}{
+		"gains /srv and /run/agentbox-apps": {"/run/user\n", "/run/user /srv -/run/agentbox-apps\n", true},
+		"gains /etc":                        {"/run/user\n", "/run/user /etc\n", false},
+		"gains /srv/x":                      {"/run/user\n", "/run/user /srv/x\n", false},
+		"a second ReadWritePaths line":      {"PrivateTmp=yes\n", "PrivateTmp=yes\nReadWritePaths=/boot\n", false},
+		"loses NoNewPrivileges":             {"NoNewPrivileges=yes\n", "", false},
+		"ProtectSystem full":                {"ProtectSystem=strict\n", "ProtectSystem=full\n", false},
+		"AF_INET too":                       {"RestrictAddressFamilies=AF_UNIX AF_NETLINK\n", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET\n", false},
+	} {
+		if !strings.Contains(string(u), c.old) {
+			t.Fatalf("%s: no %q", name, c.old)
+		}
+		if err := rootdSandbox(strings.Replace(string(u), c.old, c.new, 1)); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// rootdSandbox checks agentbox-rootd.service's sandbox lines against the pin.
+func rootdSandbox(unit string) error {
+	base := []string{"/var/lib/agentbox", "/run/agentbox-gate", "/run/agentbox-proxy", "/run/agentbox-keys", "/run/agentbox-git", "/run/agentbox-witness", "/run/user"}
+	pinned := []string{"UMask=0077", "CoredumpFilter=elf-headers", "RestrictAddressFamilies=AF_UNIX AF_NETLINK", "InaccessiblePaths=/home /root",
+		"ProtectKernelModules=yes", "ProtectSystem=strict", "PrivateTmp=yes", "NoNewPrivileges=yes", "MemoryDenyWriteExecute=yes",
+		"SystemCallFilter=@system-service", "SystemCallFilter=mknodat", "SystemCallArchitectures=native"}
+	var rw [][]string
+	lines := strings.Split(unit, "\n")
+	for _, l := range lines {
+		if v, ok := strings.CutPrefix(l, "ReadWritePaths="); ok {
+			rw = append(rw, strings.Fields(v))
+		}
+	}
+	if len(rw) != 1 {
+		return errors.New("not one ReadWritePaths= line")
+	}
+	for _, p := range rw[0] {
+		if !slices.Contains(base, p) && !slices.Contains([]string{"/srv", "/run/agentbox-apps"}, strings.TrimPrefix(p, "-")) {
+			return errors.New("ReadWritePaths gains " + p)
+		}
+	}
+	for _, p := range base {
+		if !slices.Contains(rw[0], p) {
+			return errors.New("ReadWritePaths loses " + p)
+		}
+	}
+	for _, l := range pinned {
+		if !slices.Contains(lines, l) {
+			return errors.New("no " + l + " line")
+		}
+	}
+	for _, l := range lines {
+		k, _, _ := strings.Cut(l, "=")
+		if slices.ContainsFunc(pinned, func(p string) bool { return strings.HasPrefix(p, k+"=") }) && !slices.Contains(pinned, l) {
+			return errors.New("a changed " + k + " line: " + l)
+		}
+	}
+	return nil
+}

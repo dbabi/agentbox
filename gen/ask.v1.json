@@ -12,9 +12,6 @@
     "memory.forget",
     "memory.write",
     "net.allow_domain",
-    "os.rollback",
-    "os.unit.disable",
-    "os.unit.enable",
     "repo.create",
     "workspace.snapshot"
   ],
@@ -105,7 +102,8 @@
               "batch_remote_not_private",
               "batch_text_cap",
               "batch_member_open",
-              "batch_open"
+              "batch_open",
+              "file_too_large"
             ],
             "type": "string"
           }
@@ -447,6 +445,10 @@
                 "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
                 "type": "string"
               },
+              "image": {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
               "oid": {
                 "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
                 "type": "string"
@@ -461,10 +463,13 @@
               "app.deploy": [
                 "digest"
               ],
+              "app.status": [
+                "image"
+              ],
               "ask.batch": [
                 "oid",
-                "remote",
-                "headOid"
+                "headOid",
+                "remote"
               ],
               "gh.issue.comment": [
                 "remote"
@@ -475,9 +480,6 @@
               "gh.pr.create": [
                 "headOid",
                 "remote"
-              ],
-              "os.generations": [
-                "gen"
               ],
               "os.pkg.install": [
                 "gen"
@@ -504,11 +506,8 @@
                 "oid",
                 "remote"
               ],
-              "workspace.restore": [
-                "digest"
-              ],
-              "workspace.snapshot": [
-                "digest"
+              "workbench.add_package": [
+                "image"
               ]
             }
           },
@@ -531,6 +530,7 @@
               "agent",
               "agent_24h",
               "agent_ops_24h",
+              "app",
               "approval_expired",
               "artifacts",
               "auth",
@@ -558,12 +558,21 @@
               "endpoint",
               "exposure_443",
               "field",
+              "file_too_large",
               "gate",
               "gh_reads_hour",
               "git",
               "header_bytes",
               "header_timeout",
               "hop",
+              "image_checkpoint",
+              "image_config",
+              "image_env",
+              "image_label",
+              "image_layers",
+              "image_user",
+              "image_workdir",
+              "kernel_floor",
               "llm",
               "llm_vendor",
               "max_tokens",
@@ -601,6 +610,7 @@
               "server_tool",
               "session",
               "signer_revoked",
+              "snapshots_task",
               "source_type",
               "stale_base",
               "taint_moved",

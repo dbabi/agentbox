@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -110,8 +112,13 @@ func TestValidateTemplateRefuses(t *testing.T) {
 		"arg field names no arg":   {edit("repo.create", func(o *Op) { o.Fields = append(slices.Clone(o.Fields), av("agent", KindAgent)) }), "template arg field agent"},
 		"arg field wrong type":     {edit("net.allow_domain", field("port", func(f *RenderField) { f.Kind = KindIdent })), "template arg field port"},
 		"text on a keep arg":       {edit("repo.create", field("name", func(f *RenderField) { f.Kind = KindText })), "template arg field name"},
-		"bad from":                 {edit("repo.create", field("agent", func(f *RenderField) { f.From = "plaintext" })), `from "plaintext"`},
-		"target names no arg":      {edit("repo.push", func(o *Op) { o.Target = []string{"remote", "visibility"} }), "target visibility"},
+		// #736: a kind of another JSON type, and the array ones the page can't show yet (#737)
+		"array kind, string arg": {edit("repo.create", field("name", func(f *RenderField) { f.Kind = KindPackages })), "template arg field name"},
+		"array kind, array arg": {edit("workbench.add_package", func(o *Op) {
+			o.Fields, o.FreeText = []RenderField{av("packages", KindPackages)}, nil
+		}), "template arg field packages"},
+		"bad from":            {edit("repo.create", field("agent", func(f *RenderField) { f.From = "plaintext" })), `from "plaintext"`},
+		"target names no arg": {edit("repo.push", func(o *Op) { o.Target = []string{"remote", "visibility"} }), "target visibility"},
 	} {
 		err := Validate(c.reg)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -134,12 +141,19 @@ var kindSamples = map[Kind]any{
 	KindCount: json.Number("0"), KindSnapshot: ids.New(ids.Snap), KindAgent: "claude", KindTask: ids.New(ids.Task),
 	KindIdent: "https://github.com/acme/app", KindSSHKey: sshKey(51), KindFingerprint: "SHA256:" + strings.Repeat("A", 42) + "E",
 	KindText: map[string]any{"sha256": strings.Repeat("f", 64), "len": json.Number("12")},
+	// #736's arg and output kinds
+	KindApp: "web", KindContext: "apps/web", KindPath: "/srv/web/index.html", KindPackages: []any{"hello", "pandoc"},
+	KindPkgspecs: []any{"hello=2.10-3build2", "pandoc"}, KindUnit: "nginx.service", KindQuery: "libssl3", KindBool: true,
+	KindRelease: "0.7.0", KindArch: "arm64", KindBases: []any{"docker.io/library/debian:13@sha256:" + strings.Repeat("a", 64)},
+	KindGenerations: []any{map[string]any{"gen": json.Number("1"), "kernel": "7.0.0-43-generic", "committed": true, "booted": true}},
+	KindPkgRows:     []any{map[string]any{"name": "hello", "version": "2.10-3build2", "arch": "arm64", "suite": "ubuntu/resolute"}},
+	KindAppState:    "running", KindExposure: "tailnet",
 }
 
 // TestKinds: every kind has a sample that passes, and the boundaries of each grammar.
 func TestKinds(t *testing.T) {
-	if len(kinds) != 16 || len(kindSamples) != len(kinds) {
-		t.Fatalf("%d kinds, %d samples: want 16", len(kinds), len(kindSamples))
+	if len(kinds) != 31 || len(kindSamples) != len(kinds) {
+		t.Fatalf("%d kinds, %d samples: want 31", len(kinds), len(kindSamples))
 	}
 	for k, v := range kindSamples {
 		if !k.Valid(v) {
@@ -181,6 +195,42 @@ func TestKinds(t *testing.T) {
 			Len int64  `json:"len"`
 		}{strings.Repeat("f", 64), 3}, true},
 		{KindText, "abc", false},
+		// #736
+		{KindApp, "a" + strings.Repeat("b", 31), true}, {KindApp, "a" + strings.Repeat("b", 32), false}, {KindApp, "1a", false},
+		{KindApp, "a-b", false}, {KindApp, "A", false},
+		{KindContext, ".", true}, {KindContext, "_x/a.b-c_d", true}, {KindContext, "", false}, {KindContext, "./a", false},
+		{KindContext, "a/./b", false}, {KindContext, "a/../b", false}, {KindContext, "/a", false}, {KindContext, "a/", false},
+		{KindContext, "a//b", false}, {KindContext, ".hidden", false}, {KindContext, strings.Repeat("a/", 15) + "a", true},
+		{KindContext, strings.Repeat("a/", 16) + "a", false}, {KindContext, strings.Repeat("c", 128), true}, {KindContext, strings.Repeat("c", 129), false},
+		{KindContext, strings.Repeat(strings.Repeat("c", 127)+"/", 8) + "c", false}, // 9 components, 1025 bytes
+		{KindPath, "/srv/a/b", true}, {KindPath, "/srv/a/.git", true}, {KindPath, "/srv/a/b/c~d=e+f", true}, {KindPath, "/srv/a", false},
+		{KindPath, "/srv/a/", false}, {KindPath, "/srv/a//b", false}, {KindPath, "/srv/a/./b", false}, {KindPath, "/srv/a/../b", false},
+		{KindPath, "/srv/a/b c", false}, {KindPath, "/srv/a/" + strings.Repeat("p", 255), true}, {KindPath, "/srv/a/" + strings.Repeat("p", 256), false},
+		{KindPath, "/srv/a" + strings.Repeat("/"+strings.Repeat("p", 200), 6), false}, {KindPath, "/srv/A/b", false}, {KindPath, "/srv/a-b/c", false},
+		{KindPath, "/srv/a/b\x7f", false}, {KindPath, "/srv/a/\u00e9", false}, {KindPath, "/etc/passwd", false}, {KindPath, "srv/a/b", false},
+		{KindPackages, []any{"aa"}, true}, {KindPackages, []any{}, false}, {KindPackages, []any{"bb", "aa"}, false}, {KindPackages, []any{"aa", "aa"}, false},
+		{KindPackages, []any{"a"}, false}, {KindPackages, "aa", false}, {KindPackages, []any{json.Number("1")}, false},
+		{KindPackages, packages(64), true}, {KindPackages, packages(65), false}, {KindPackages, []any{"aa=1"}, false},
+		{KindPkgspecs, []any{"aa=1:2.0~rc1+b2"}, true}, {KindPkgspecs, []any{"aa", "aa=1"}, false}, {KindPkgspecs, []any{"aa="}, false},
+		{KindPkgspecs, []any{"aa=1 2"}, false}, {KindPkgspecs, []any{"aa=" + strings.Repeat("1", 256)}, false},
+		{KindUnit, "a.service", true}, {KindUnit, "-.mount", true}, {KindUnit, "getty@tty1.service", true}, {KindUnit, "a.slice", false},
+		{KindUnit, "a", false}, {KindUnit, strings.Repeat("u", 240) + ".service", true}, {KindUnit, strings.Repeat("u", 241) + ".service", false},
+		{KindUnit, "a b.service", false},
+		{KindQuery, "a", true}, {KindQuery, "A", false}, {KindQuery, "", false}, {KindQuery, strings.Repeat("q", 64), true},
+		{KindQuery, strings.Repeat("q", 65), false},
+		{KindBool, false, true}, {KindBool, "true", false}, {KindBool, json.Number("1"), false},
+		{KindRelease, "dev", true}, {KindRelease, "0.7.0-rc1~1", true}, {KindRelease, "-x", false}, {KindRelease, "a b", false},
+		{KindRelease, strings.Repeat("r", 64), true}, {KindRelease, strings.Repeat("r", 65), false},
+		{KindArch, "amd64", true}, {KindArch, "x86_64", false}, {KindArch, "arm64 ", false},
+		{KindBases, []any{}, true}, {KindBases, []any{"localhost:5000/a/b_c@sha256:" + strings.Repeat("0", 64)}, true},
+		{KindBases, []any{"docker.io/library/debian@sha256:" + strings.Repeat("0", 64)}, true},
+		{KindBases, []any{"docker.io/library/debian:13"}, false}, {KindBases, []any{"Docker.io/x@sha256:" + strings.Repeat("0", 64)}, false},
+		{KindBases, slices.Repeat([]any{"r.example/x@sha256:" + strings.Repeat("0", 64)}, 17), false},
+		{KindGenerations, []any{}, true}, {KindGenerations, []any{map[string]any{"gen": json.Number("0"), "kernel": "7.0.0", "committed": true, "booted": true}}, false},
+		{KindGenerations, []any{map[string]any{"gen": json.Number("1"), "kernel": "7.0.0", "committed": "yes", "booted": true}}, false},
+		{KindGenerations, []any{map[string]any{"gen": json.Number("1"), "kernel": "7.0.0", "committed": true}}, false},
+		{KindPkgRows, []any{map[string]any{"name": "hello", "version": "2.10", "arch": "all", "suite": "resolute"}}, false},
+		{KindAppState, "Running", false}, {KindExposure, "service", true}, {KindExposure, "443", false},
 	} {
 		if got := c.k.Valid(c.v); got != c.pass {
 			t.Errorf("%s(%#v) = %v, want %v", c.k, c.v, got, c.pass)
@@ -190,6 +240,15 @@ func TestKinds(t *testing.T) {
 	if !opt.Valid("") || !opt.Valid(strings.Repeat("b", 40)) || opt.Valid("x") || (RenderField{"oid", FromBound, KindOID, false}).Valid("") {
 		t.Error("an Opt field takes \"\" or a valid value, and only an Opt field takes \"\"")
 	}
+}
+
+// packages is n package names, sorted.
+func packages(n int) []any {
+	var p []any
+	for i := range n {
+		p = append(p, fmt.Sprintf("p%03d", i))
+	}
+	return p
 }
 
 // TestKindsHostile: no kind passes a value holding a control, bidi, invisible, line-separator, mark, filler or space
@@ -207,6 +266,21 @@ func TestKindsHostile(t *testing.T) {
 				vs = []any{json.Number(string(s) + h), json.Number(h + string(s)), string(s) + h}
 			case map[string]any:
 				vs = []any{map[string]any{"sha256": s["sha256"].(string) + h, "len": s["len"]}, h}
+			case []any: // #736's lists: the hostile character in each string an item holds
+				for i, it := range s {
+					switch x := it.(type) {
+					case string:
+						vs = append(vs, slices.Concat(s[:i], []any{x + h}, s[i+1:]))
+					case map[string]any:
+						for k, col := range x {
+							if c, ok := col.(string); ok {
+								m := maps.Clone(x)
+								m[k] = c + h
+								vs = append(vs, slices.Concat(s[:i], []any{m}, s[i+1:]))
+							}
+						}
+					}
+				}
 			}
 			for _, x := range vs {
 				if k.Valid(x) {
@@ -327,8 +401,14 @@ func TestReplyWords(t *testing.T) {
 	if g := strings.Join(LaptopRefusals, " "); g != "hash_mismatch registry_mismatch not_canonical typed_mismatch bad_reply render_refused" {
 		t.Errorf("laptop refusals: %s", g)
 	}
-	for _, w := range slices.Concat(HumanReplies, LaptopRefusals, []string{BatchDenied}) {
-		if !regexp.MustCompile(`^[a-z][a-z_]{2,30}$`).MatchString(w) {
+	// #736: milestone 7's start refusals, append-only, and no word another list or a code's what has
+	if g := strings.Join(StartRefusals, " "); g != "kernel_stale os_reboot_pending restore_pending disk_full onfailure_cap task_image_pending "+
+		"cli_below_floor import_pending" {
+		t.Errorf("start refusals: %s", g)
+	}
+	all := slices.Concat(HumanReplies, LaptopRefusals, StartRefusals, []string{BatchDenied})
+	for i, w := range all {
+		if !regexp.MustCompile(`^[a-z][a-z_]{2,30}$`).MatchString(w) || slices.Contains(all[i+1:], w) {
 			t.Errorf("reply word %q", w)
 		}
 	}

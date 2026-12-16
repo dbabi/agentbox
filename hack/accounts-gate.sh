@@ -184,7 +184,7 @@ check "  ... rootd fences: quota check says fenced, ag-$QA's user slice is froze
   grep -qx "frozen 1" $CG/cgroup.events && fenced true'
 check "  ... and so are agentbox-proxy and agentbox-git (#436)" 'frozen 1 $PC $GC'
 check "  ... a file.write through the task gate gets the typed denial BUSY by floor, with no reason (rootd logged floor.quota_fence for its id)" '
-  setpriv --reuid ag-$QA --regid ag-$QA --init-groups $A gate call --socket /run/agentbox-gate/t/$QT/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.write\",\"params\":{\"path\":\"/srv/x\",\"content\":\"x\"}}" > /run/qf.json &&
+  setpriv --reuid ag-$QA --regid ag-$QA --init-groups $A gate call --socket /run/agentbox-gate/t/$QT/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.write\",\"params\":{\"path\":\"/srv/x/a\",\"content\":\"x\"}}" > /run/qf.json &&
   grep -qF "\"code\":-32010" /run/qf.json && grep -qF "\"code\":\"BUSY\"" /run/qf.json && grep -qF "\"by\":\"floor\"" /run/qf.json &&
   ! grep -qE "quota|\"rule\"" /run/qf.json && id=$(sed -n "s/.*\"id\":\"\(dn_[0-9A-Z]*\)\".*/\1/p" /run/qf.json) && [ -n "$id" ] &&
   for n in 1 2 3 4 5; do journalctl -b -u agentbox-rootd -o cat | grep -qF "rule=floor.quota_fence id=$id" && exit 0; sleep 1; done; exit 1'

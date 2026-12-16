@@ -861,6 +861,9 @@ func (s *server) admin(r request, p peer) reply {
 		return s.pendingAdmin(r, u.Username+":admin")
 	case "audit.who":
 		return s.auditWho(r)
+	case "status":
+		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check
+		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}}
 	case "approver.add":
 		return s.approverAdd(r, p)
 	case "approver.remove":

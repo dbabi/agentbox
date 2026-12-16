@@ -27,6 +27,9 @@ var AdminSocket = "/run/agentbox-rootd/rootd-admin.sock"
 
 // cmdRootd is agentbox-rootd.service.
 func cmdRootd(args []string) error {
+	if err := hookGuard("rootd"); err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("rootd", flag.ContinueOnError)
 	cfg := rootd.Config{DB: fw.RootdDB, EgressDir: resolve.EgressDir, AuditDir: auditDir,
 		AuditSocket: "/run/agentbox-audit/rootd.sock", SealCrash: crashHook(), Version: version} // P's floorVersion (#347)

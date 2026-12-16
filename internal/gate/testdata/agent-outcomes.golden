@@ -54,6 +54,9 @@ ask.quote item gh.pr.create run
 ask.quote item memory.forget deny UNKNOWN_OP
 ask.quote item memory.write deny UNKNOWN_OP
 ask.quote item net.allow_domain ask_cli signed
+ask.quote item os.pkg.install ask_cli signed
+ask.quote item os.pkg.remove ask_cli signed
+ask.quote item os.rollback ask_cli signed
 ask.quote item os.unit.disable ask_cli signed
 ask.quote item os.unit.enable ask_cli signed
 ask.quote item repo.create run
@@ -62,6 +65,7 @@ ask.quote item repo.push ask_cli signed
 ask.quote item repo.push run
 ask.quote item workbench.add_package ask_cli signed
 ask.quote item workspace.restore ask_cli signed
+ask.quote item workspace.snapshot run
 ask.quote ok
 ask.status BROKER_UNAVAILABLE{gate} forwarder
 ask.status CAP_REACHED{body_bytes} gate

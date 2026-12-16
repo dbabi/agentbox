@@ -38,8 +38,7 @@ const (
 	askNever  = "Never asks a human."
 	askPhone  = "Asks (1 of your task's ask budget) when this task is tainted or policy requires; CLI or phone."
 	askAlways = "Always asks (1 of your task's ask budget); laptop CLI only."
-	// Not in §5.1's list: the two signature rules its three lines misstate (app.deploy, workspace.restore).
-	askChanged     = "Asks (1 of your task's ask budget) when the manifest or exposure changes or this task is tainted; laptop CLI only."
+	// Not in §5.1's list: the signature rule its three lines misstate (workspace.restore).
 	askAlwaysPhone = "Always asks (1 of your task's ask budget); CLI or phone."
 	askPush        = "Asks unless a standing push policy covers this private remote and the task is clean; CLI only. Send it with its PR as one ask.batch."
 	// memory.write: agentboxd carries out its Ask as quarantine, released by memory review, never as an ask (§8).
@@ -130,6 +129,10 @@ func Validate(reg []Op) error {
 				if !slices.Contains([]Audit{Keep, Hash, Drop, Members}, f.Audit) {
 					bad(o, "field %s: unknown audit class %q", f.Name, f.Audit)
 				}
+				// a kind is a keep-class value's grammar, of the field's own type
+				if d, ok := kinds[f.Kind]; f.Kind != "" && (!ok || d.schema["type"] != f.Type || f.Audit != Keep) {
+					bad(o, "field %s: kind %q is no grammar of a keep-class %s", f.Name, f.Kind, f.Type)
+				}
 				if (f.Audit == Members) != (f.Name == "ops") || f.Audit == Members && f.Type != "array" {
 					bad(o, "field %s: an array of other ops (ops) is members class, and nothing else is (§9)", f.Name)
 				}
@@ -178,12 +181,6 @@ func cedar(reg []Op) []byte {
 	return b.Bytes()
 }
 
-type prop struct {
-	Type  string  `json:"type"`
-	Audit Audit   `json:"x-agentbox-audit"`
-	Items *member `json:"items,omitempty"`
-}
-
 // member is the item schema of a members-class array: args are classed by op name's own args schema.
 type member struct {
 	Type       string         `json:"type"`
@@ -199,22 +196,27 @@ type typ struct {
 var memberItem = &member{"object", map[string]typ{"name": {"string"}, "args": {"object"}}, []string{"name", "args"}, false}
 
 type schema struct {
-	Schema     string          `json:"$schema,omitempty"`
-	Type       string          `json:"type"`
-	Props      map[string]prop `json:"properties"`
-	Required   []string        `json:"required,omitempty"`
-	Additional bool            `json:"additionalProperties"`
+	Schema     string        `json:"$schema,omitempty"`
+	Type       string        `json:"type"`
+	Props      map[string]js `json:"properties"`
+	Required   []string      `json:"required,omitempty"`
+	Additional bool          `json:"additionalProperties"`
 }
 
+// objSchema is fs as a JSON schema object: each field's type and audit class, and its kind's grammar when it has one.
 func objSchema(fs []Field, top bool) schema {
-	s := schema{Type: "object", Props: map[string]prop{}}
+	s := schema{Type: "object", Props: map[string]js{}}
 	if top {
 		s.Schema = "https://json-schema.org/draft/2020-12/schema"
 	}
 	for _, f := range fs {
-		p := prop{Type: f.Type, Audit: f.Audit}
+		p := maps.Clone(kinds[f.Kind].schema) // nil with no kind; Validate holds a kind's type to the field's
+		if p == nil {
+			p = js{}
+		}
+		p["type"], p["x-agentbox-audit"] = f.Type, f.Audit
 		if f.Audit == Members {
-			p.Items = memberItem
+			p["items"] = memberItem
 		}
 		s.Props[f.Name] = p
 		if !f.Opt {
@@ -263,8 +265,6 @@ func askLine(o Op) string {
 		return askNever
 	case o.Sig == SigPolicy:
 		return askPush
-	case o.Sig == SigChanged:
-		return askChanged
 	case o.Name == "memory.write":
 		return askQuarantine
 	case o.Reversible && o.Sig == SigAlways:
@@ -309,6 +309,9 @@ func fieldList(fs []Field) string {
 		if f.Audit != Keep {
 			n += " (" + string(f.Audit) + ")"
 		}
+		if f.Kind != "" {
+			n += ": " + string(f.Kind)
+		}
 		s = append(s, n)
 	}
 	return strings.Join(s, ", ")
@@ -319,7 +322,7 @@ func cell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
 
 func docs(reg []Op, digest string) []byte {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "<!-- %s -->\n# Op registry\n\nEvery op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9).\n\n", header)
+	fmt.Fprintf(&b, "<!-- %s -->\n# Op registry\n\nEvery op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees.\n\n", header)
 	fmt.Fprintf(&b, "Registry digest: `%s`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).\n\n", digest)
 	b.WriteString("| Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |\n")
 	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
@@ -369,26 +372,55 @@ func docs(reg []Op, digest string) []byte {
 		}
 		fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", o.Name, strings.Join(fs, ", "), strings.Join(o.Critical, ", "), strings.Join(o.Target, ", "))
 	}
-	b.WriteString("\n## Kinds\n\nThe grammar each template field's value passes before a human sees it. An optional field may be empty, and renders as `none`.\n\n")
+	b.WriteString("\n## Kinds\n\nThe grammar each template field's value passes before a human sees it, each arg with a kind passes before any check reads it, and each output with a kind passes before a task sees it. An optional template field may be empty, and renders as `none`.\n\n")
 	b.WriteString("| Kind | Grammar |\n|---|---|\n")
 	for _, k := range slices.Sorted(maps.Keys(kinds)) {
 		sc := kinds[k].schema
-		g := ""
+		var g []string
 		switch {
 		case sc["pattern"] != nil:
-			g = "`" + cell(sc["pattern"].(string)) + "`"
+			g = append(g, "`"+cell(sc["pattern"].(string))+"`")
 		case sc["type"] == "integer":
-			g = fmt.Sprintf("an integer from %d to %d", sc["minimum"], sc["maximum"])
-		default:
-			g = "`{sha256, len}`: 64 lowercase hex and an integer from 0 to " + fmt.Sprint(MaxSafe)
+			g = append(g, fmt.Sprintf("an integer from %d to %d", sc["minimum"], sc["maximum"]))
+		case k == KindText:
+			g = append(g, "`{sha256, len}`: 64 lowercase hex and an integer from 0 to "+fmt.Sprint(MaxSafe))
+		case sc["type"] == "boolean":
+			g = append(g, "`true` or `false`")
+		case sc["type"] == "array":
+			g = append(g, arrayGrammar(sc))
 		}
 		if d, ok := sc["description"].(string); ok {
-			g += "; " + d
+			g = append(g, d)
 		}
-		fmt.Fprintf(&b, "| `%s` | %s |\n", k, g)
+		fmt.Fprintf(&b, "| `%s` | %s |\n", k, strings.Join(g, "; "))
 	}
 	fmt.Fprintf(&b, "\nDeputy hosts (`deputyHosts`, §5.3): %s.\n", "`"+strings.Join(DeputyHosts, "`, `")+"`")
 	return b.Bytes()
+}
+
+// arrayGrammar is an array kind's grammar for the docs: its item count, and its items' pattern or columns.
+func arrayGrammar(sc js) string {
+	n := fmt.Sprintf("at most %v", sc["maxItems"])
+	if lo, ok := sc["minItems"]; ok {
+		n = fmt.Sprintf("%v to %v", lo, sc["maxItems"])
+	}
+	it := sc["items"].(js)
+	if p, ok := it["pattern"].(string); ok {
+		return n + " strings, each `" + cell(p) + "`"
+	}
+	var cols []string
+	for _, c := range it["required"].([]string) {
+		col := it["properties"].(js)[c].(js)
+		switch {
+		case col["pattern"] != nil:
+			cols = append(cols, c+" `"+cell(col["pattern"].(string))+"`")
+		case col["type"] == "integer":
+			cols = append(cols, fmt.Sprintf("%s an integer from %d to %d", c, col["minimum"], col["maximum"]))
+		default:
+			cols = append(cols, c+" a boolean")
+		}
+	}
+	return n + " objects of exactly " + strings.Join(cols, ", ")
 }
 
 // shipped is every file a release ships in gen/, as reg generates them.

@@ -3,15 +3,19 @@
   "tools": [
     {
       "name": "app.deploy",
-      "description": "Asks (1 of your task's ask budget) when the manifest or exposure changes or this task is tainted; laptop CLI only. Build and deploy one of your registered apps from its context, offline, from CAS.",
+      "description": "Always asks (1 of your task's ask budget); laptop CLI only. Build and deploy one of your apps, or a new one, from a context dir in your workspace, offline, from CAS.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "app": {
+            "pattern": "^[a-z][a-z0-9]{0,31}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           },
           "context": {
+            "description": "\".\" or 1 to 16 components of at most 128 bytes, none starting with a dot",
+            "maxLength": 1024,
+            "pattern": "^(\\.|[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -30,10 +34,13 @@
         "type": "object",
         "properties": {
           "app": {
+            "pattern": "^[a-z][a-z0-9]{0,31}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           },
           "lines": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
             "type": "integer",
             "x-agentbox-audit": "keep"
           }
@@ -51,6 +58,7 @@
         "type": "object",
         "properties": {
           "app": {
+            "pattern": "^[a-z][a-z0-9]{0,31}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -68,6 +76,7 @@
         "type": "object",
         "properties": {
           "app": {
+            "pattern": "^[a-z][a-z0-9]{0,31}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -85,10 +94,12 @@
         "type": "object",
         "properties": {
           "app": {
+            "pattern": "^[a-z][a-z0-9]{0,31}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           },
           "imageDigest": {
+            "pattern": "^[0-9a-f]{64}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -107,6 +118,7 @@
         "type": "object",
         "properties": {
           "app": {
+            "pattern": "^[a-z][a-z0-9]{0,31}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -119,11 +131,12 @@
     },
     {
       "name": "app.status",
-      "description": "Never asks a human. Show the status of an app.",
+      "description": "Never asks a human. Show the status of one of your apps.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "app": {
+            "pattern": "^[a-z][a-z0-9]{0,31}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -141,6 +154,7 @@
         "type": "object",
         "properties": {
           "app": {
+            "pattern": "^[a-z][a-z0-9]{0,31}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -158,8 +172,6 @@
         "type": "object",
         "properties": {
           "ops": {
-            "type": "array",
-            "x-agentbox-audit": "members",
             "items": {
               "type": "object",
               "properties": {
@@ -175,7 +187,9 @@
                 "args"
               ],
               "additionalProperties": false
-            }
+            },
+            "type": "array",
+            "x-agentbox-audit": "members"
           },
           "shape": {
             "type": "string",
@@ -196,8 +210,6 @@
         "type": "object",
         "properties": {
           "ops": {
-            "type": "array",
-            "x-agentbox-audit": "members",
             "items": {
               "type": "object",
               "properties": {
@@ -213,7 +225,9 @@
                 "args"
               ],
               "additionalProperties": false
-            }
+            },
+            "type": "array",
+            "x-agentbox-audit": "members"
           }
         },
         "required": [
@@ -515,6 +529,9 @@
             "x-agentbox-audit": "hash"
           },
           "path": {
+            "description": "no . or .. component",
+            "maxLength": 1024,
+            "pattern": "^/srv/[a-z][a-z0-9]{0,31}(/[!-.0-~]{1,255})+$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -777,7 +794,15 @@
         "type": "object",
         "properties": {
           "packages": {
+            "description": "sorted, unique, no package named twice",
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}(=[A-Za-z0-9.+~:-]{1,255})?$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
             "type": "array",
+            "uniqueItems": true,
             "x-agentbox-audit": "keep"
           }
         },
@@ -794,7 +819,15 @@
         "type": "object",
         "properties": {
           "packages": {
+            "description": "sorted, unique",
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
             "type": "array",
+            "uniqueItems": true,
             "x-agentbox-audit": "keep"
           }
         },
@@ -811,6 +844,8 @@
         "type": "object",
         "properties": {
           "gen": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
             "type": "integer",
             "x-agentbox-audit": "keep"
           }
@@ -828,6 +863,7 @@
         "type": "object",
         "properties": {
           "unit": {
+            "pattern": "^[A-Za-z0-9:_.@-]{1,240}\\.(service|socket|timer|path|mount|target)$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -845,6 +881,7 @@
         "type": "object",
         "properties": {
           "unit": {
+            "pattern": "^[A-Za-z0-9:_.@-]{1,240}\\.(service|socket|timer|path|mount|target)$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -862,6 +899,7 @@
         "type": "object",
         "properties": {
           "query": {
+            "pattern": "^[a-z0-9][a-z0-9+.-]{0,63}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -954,17 +992,25 @@
     },
     {
       "name": "workbench.add_package",
-      "description": "Always asks (1 of your task's ask budget); laptop CLI only. Add an Ubuntu package to your workbench image.",
+      "description": "Always asks (1 of your task's ask budget); laptop CLI only. Add Ubuntu packages to your workbench image.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "package": {
-            "type": "string",
+          "packages": {
+            "description": "sorted, unique",
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true,
             "x-agentbox-audit": "keep"
           }
         },
         "required": [
-          "package"
+          "packages"
         ],
         "additionalProperties": false
       }

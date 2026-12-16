@@ -220,7 +220,8 @@
                 "quote_items_trace",
                 "read_timeout",
                 "ref_update_bytes",
-                "ref_updates"
+                "ref_updates",
+                "snapshots_task"
               ],
               "type": "string"
             }
@@ -464,6 +465,7 @@
                 "batch_text_cap",
                 "closure_too_large",
                 "context_too_large",
+                "file_too_large",
                 "own_cas_pending"
               ],
               "type": "string"
@@ -490,6 +492,7 @@
             "what": {
               "enum": [
                 "exposure_443",
+                "kernel_floor",
                 "never_available",
                 "protected_package",
                 "protected_unit",
@@ -614,15 +617,22 @@
           }
         },
         "then": {
-          "not": {
-            "required": [
-              "what"
-            ]
-          },
           "properties": {
             "by": {
               "enum": [
                 "floor"
+              ],
+              "type": "string"
+            },
+            "what": {
+              "enum": [
+                "image_checkpoint",
+                "image_config",
+                "image_env",
+                "image_label",
+                "image_layers",
+                "image_user",
+                "image_workdir"
               ],
               "type": "string"
             }
@@ -748,6 +758,7 @@
             },
             "what": {
               "enum": [
+                "app",
                 "deputy_host",
                 "session"
               ],
@@ -1013,6 +1024,11 @@
         "pattern": "^[a-z][a-z0-9-]{0,31}$",
         "type": "string"
       },
+      "app": {
+        "maximum": 999,
+        "minimum": 1,
+        "type": "integer"
+      },
       "by": {
         "enum": [
           "gate",
@@ -1087,6 +1103,10 @@
         "minimum": 0,
         "type": "integer"
       },
+      "limit": {
+        "minimum": 0,
+        "type": "integer"
+      },
       "op": {
         "enum": [
           "agent.add",
@@ -1103,6 +1123,9 @@
           "app.stop",
           "approver.add",
           "approver.remove",
+          "apps.base.add",
+          "apps.base.remove",
+          "apps.stop",
           "ask.batch",
           "ask.quote",
           "ask.status",
@@ -1137,10 +1160,12 @@
           "memory.review",
           "memory.write",
           "net.allow_domain",
+          "onfailure.set",
           "op.resolve",
           "os.generations",
           "os.pkg.install",
           "os.pkg.remove",
+          "os.plan",
           "os.rollback",
           "os.unit.disable",
           "os.unit.enable",
@@ -1163,6 +1188,8 @@
           "taint.clear",
           "update.policy.set",
           "workbench.add_package",
+          "workbench.plan",
+          "workbench.rollback",
           "workspace.restore",
           "workspace.snapshot"
         ],
@@ -1172,7 +1199,7 @@
         "additionalProperties": false,
         "properties": {
           "app": {
-            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "pattern": "^[a-z][a-z0-9]{0,31}$",
             "type": "string"
           },
           "host": {
@@ -1214,7 +1241,7 @@
             "type": "string"
           },
           "unit": {
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}\\.(service|socket|timer|target|path|mount)$",
+            "pattern": "^[A-Za-z0-9:_.@-]{1,240}\\.(service|socket|timer|path|mount|target)$",
             "type": "string"
           }
         },
@@ -1229,6 +1256,7 @@
           "agent",
           "agent_24h",
           "agent_ops_24h",
+          "app",
           "approval_expired",
           "artifacts",
           "auth",
@@ -1256,12 +1284,21 @@
           "endpoint",
           "exposure_443",
           "field",
+          "file_too_large",
           "gate",
           "gh_reads_hour",
           "git",
           "header_bytes",
           "header_timeout",
           "hop",
+          "image_checkpoint",
+          "image_config",
+          "image_env",
+          "image_label",
+          "image_layers",
+          "image_user",
+          "image_workdir",
+          "kernel_floor",
           "llm",
           "llm_vendor",
           "max_tokens",
@@ -1299,6 +1336,7 @@
           "server_tool",
           "session",
           "signer_revoked",
+          "snapshots_task",
           "source_type",
           "stale_base",
           "taint_moved",
@@ -1328,6 +1366,11 @@
   "DENY_FLOOD": {
     "additionalProperties": false,
     "properties": {
+      "app": {
+        "maximum": 999,
+        "minimum": 1,
+        "type": "integer"
+      },
       "by": {
         "enum": [
           "gate",
@@ -1342,6 +1385,10 @@
       },
       "count": {
         "minimum": 1,
+        "type": "integer"
+      },
+      "limit": {
+        "minimum": 0,
         "type": "integer"
       },
       "task": {

@@ -42,6 +42,9 @@ func releaseGen() string {
 
 // cmdAgentboxd is agentboxd.service (§2): the task gate. svc-gate.sock comes from its .socket unit.
 func cmdAgentboxd(args []string) error {
+	if err := hookGuard("agentboxd"); err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("agentboxd", flag.ContinueOnError)
 	genDir := fs.String("gen-dir", releaseGen(), "the generated op registry files agentboxd checks at start")
 	rootdSock := fs.String("rootd-socket", rootdGateSock, "rootd.sock, where gate requests go")

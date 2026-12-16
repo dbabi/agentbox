@@ -336,6 +336,9 @@ check "no failed units"                  '[ -z "\$(systemctl --failed --no-legen
 check "nothing rewrote grubenv during this boot" '[ "\$(stat -c %Y /boot/grub/grubenv)" -lt "\$(awk "/^btime/{print \\\$2}" /proc/stat)" ]'
 echo "fails=\$fails"
 EOF
+# #736: a gate's box is a test box. Only a gate install writes /etc/agentbox/test-box, and rootd and agentboxd refuse to
+# start with a test hook set on a box without it, so a drop-in copied from a gate switches nothing off on a real box
+echo 'install -m 0644 /dev/null /etc/agentbox/test-box' | vmroot
 # #219: a seed with no --ssh-from writes no ssh-from file, and the box takes SSH from the private LAN ranges and
 # link-local only. 100.64.0.0/10 is not among them: ISPs also use it for carrier-grade NAT, and the tailnet's traffic
 # arrives on tailscale0. tr joins the lines that nft may wrap a set's elements onto

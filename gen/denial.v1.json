@@ -345,7 +345,7 @@
       "additionalProperties": false,
       "properties": {
         "app": {
-          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "pattern": "^[a-z][a-z0-9]{0,31}$",
           "type": "string"
         },
         "host": {
@@ -387,7 +387,7 @@
           "type": "string"
         },
         "unit": {
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}\\.(service|socket|timer|target|path|mount)$",
+          "pattern": "^[A-Za-z0-9:_.@-]{1,240}\\.(service|socket|timer|path|mount|target)$",
           "type": "string"
         }
       },
@@ -417,6 +417,7 @@
         "agent",
         "agent_24h",
         "agent_ops_24h",
+        "app",
         "approval_expired",
         "artifacts",
         "auth",
@@ -444,12 +445,21 @@
         "endpoint",
         "exposure_443",
         "field",
+        "file_too_large",
         "gate",
         "gh_reads_hour",
         "git",
         "header_bytes",
         "header_timeout",
         "hop",
+        "image_checkpoint",
+        "image_config",
+        "image_env",
+        "image_label",
+        "image_layers",
+        "image_user",
+        "image_workdir",
+        "kernel_floor",
         "llm",
         "llm_vendor",
         "max_tokens",
@@ -487,6 +497,7 @@
         "server_tool",
         "session",
         "signer_revoked",
+        "snapshots_task",
         "source_type",
         "stale_base",
         "taint_moved",
@@ -515,27 +526,71 @@
   "title": "agentbox denial v1",
   "type": "object",
   "x-agentbox-channels": {
-    "app.deploy": "cli",
-    "app.remove": "cli",
-    "app.rollback": "cli",
-    "ask.batch": "cli",
-    "file.write": "cli_or_phone",
-    "gh.issue.comment": "cli",
-    "gh.pr.comment": "cli",
-    "gh.pr.create": "cli",
-    "memory.forget": "cli_or_phone",
-    "memory.write": "cli_or_phone",
-    "net.allow_domain": "cli",
-    "os.pkg.install": "cli",
-    "os.pkg.remove": "cli",
-    "os.rollback": "cli",
-    "os.unit.disable": "cli",
-    "os.unit.enable": "cli",
-    "os.update": "cli",
-    "repo.merge": "cli",
-    "repo.push": "cli",
-    "workbench.add_package": "cli",
-    "workspace.restore": "cli_or_phone"
+    "app.deploy": [
+      "cli"
+    ],
+    "app.remove": [
+      "cli"
+    ],
+    "app.rollback": [
+      "cli"
+    ],
+    "ask.batch": [
+      "cli"
+    ],
+    "file.write": [
+      "cli",
+      "cli_or_phone"
+    ],
+    "gh.issue.comment": [
+      "cli"
+    ],
+    "gh.pr.comment": [
+      "cli"
+    ],
+    "gh.pr.create": [
+      "cli"
+    ],
+    "memory.forget": [
+      "cli_or_phone"
+    ],
+    "memory.write": [
+      "cli_or_phone"
+    ],
+    "net.allow_domain": [
+      "cli"
+    ],
+    "os.pkg.install": [
+      "cli"
+    ],
+    "os.pkg.remove": [
+      "cli"
+    ],
+    "os.rollback": [
+      "cli"
+    ],
+    "os.unit.disable": [
+      "cli"
+    ],
+    "os.unit.enable": [
+      "cli"
+    ],
+    "os.update": [
+      "cli"
+    ],
+    "repo.merge": [
+      "cli"
+    ],
+    "repo.push": [
+      "cli"
+    ],
+    "workbench.add_package": [
+      "cli"
+    ],
+    "workspace.restore": [
+      "cli",
+      "cli_or_phone"
+    ]
   },
   "x-agentbox-codes": {
     "ADMISSION_REJECTED": {
@@ -561,6 +616,7 @@
         "batch_text_cap": "fix",
         "closure_too_large": "fix",
         "context_too_large": "fix",
+        "file_too_large": "fix",
         "own_cas_pending": "wait"
       }
     },
@@ -743,7 +799,8 @@
         "quote_items_trace": "stop",
         "read_timeout": "retry",
         "ref_update_bytes": "fix",
-        "ref_updates": "fix"
+        "ref_updates": "fix",
+        "snapshots_task": "human"
       }
     },
     "DENIED_POLICY": {
@@ -769,8 +826,18 @@
       "remedy": [
         "human"
       ],
-      "slots": null,
-      "whats": {}
+      "slots": [
+        "what"
+      ],
+      "whats": {
+        "image_checkpoint": "fix",
+        "image_config": "fix",
+        "image_env": "fix",
+        "image_label": "fix",
+        "image_layers": "fix",
+        "image_user": "fix",
+        "image_workdir": "fix"
+      }
     },
     "EGRESS_DIAL_FAILED": {
       "by": [
@@ -827,6 +894,7 @@
         "what"
       ],
       "whats": {
+        "app": "fix",
         "deputy_host": "human",
         "session": "stop"
       }
@@ -901,6 +969,7 @@
       ],
       "whats": {
         "exposure_443": "stop",
+        "kernel_floor": "stop",
         "never_available": "stop",
         "protected_package": "stop",
         "protected_unit": "stop",

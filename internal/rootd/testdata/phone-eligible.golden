@@ -29,6 +29,12 @@ approver.add agent: get not_found, approve refused
 approver.add human: get not_found, approve refused
 approver.remove agent: get not_found, approve refused
 approver.remove human: get not_found, approve refused
+apps.base.add agent: get not_found, approve refused
+apps.base.add human: get not_found, approve refused
+apps.base.remove agent: get not_found, approve refused
+apps.base.remove human: get not_found, approve refused
+apps.stop agent: get not_found, approve refused
+apps.stop human: get not_found, approve refused
 ask.batch agent: no P
 ask.batch human: no P
 ask.quote agent: no P
@@ -97,6 +103,8 @@ memory.write agent: get ok, approve ok
 memory.write human: get not_found, approve refused
 net.allow_domain agent: get not_found, approve refused
 net.allow_domain human: get not_found, approve refused
+onfailure.set agent: get not_found, approve refused
+onfailure.set human: get not_found, approve refused
 op.resolve agent: get not_found, approve refused
 op.resolve human: get not_found, approve refused
 os.generations agent: get not_found, approve refused
@@ -105,6 +113,8 @@ os.pkg.install agent: get not_found, approve refused
 os.pkg.install human: get not_found, approve refused
 os.pkg.remove agent: get not_found, approve refused
 os.pkg.remove human: get not_found, approve refused
+os.plan agent: get not_found, approve refused
+os.plan human: get not_found, approve refused
 os.rollback agent: get not_found, approve refused
 os.rollback human: get not_found, approve refused
 os.unit.disable agent: get not_found, approve refused
@@ -149,6 +159,10 @@ update.policy.set agent: get not_found, approve refused
 update.policy.set human: get not_found, approve refused
 workbench.add_package agent: get not_found, approve refused
 workbench.add_package human: get not_found, approve refused
+workbench.plan agent: get not_found, approve refused
+workbench.plan human: get not_found, approve refused
+workbench.rollback agent: get not_found, approve refused
+workbench.rollback human: get not_found, approve refused
 workspace.restore agent: get ok, approve ok
 workspace.restore human: get not_found, approve refused
 workspace.snapshot agent: get not_found, approve refused

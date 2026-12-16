@@ -21,14 +21,16 @@ func TestValidateArgs(t *testing.T) {
 		{"file.write", `{"path":"a","content":"b"} {}`, "", "object"},
 		{"file.write", `{"path":"a","content":"b"}}`, "", "object"},
 		{"file.write", `{"path":"a","content":"b"}]`, "", "object"},
-		{"file.write", "{\"path\":\"a\",\"content\":\"b\"} \t\r\n", "", ""},
+		{"file.write", "{\"path\":\"/srv/a/x\",\"content\":\"b\"} \t\r\n", "", ""},
 		{"file.write", `{"path":"/srv/a/x","content":"hi","content":"ho"}`, "", "object"},
 		{"file.write", `{"path":"` + strings.Repeat("p", MaxKeep+1) + `","content":"hi"}`, "/path", "valid"},
 		{"file.write", `{"path":"/srv/a/x","content":"` + strings.Repeat("c", MaxKeep+1) + `"}`, "", ""},
 		{"ask.quote", `{"ops":[{"name":"file.write","args":{"path":"` + strings.Repeat("p", MaxKeep+1) + `","content":"c"}}]}`, "/ops/0/args/path", "valid"},
 		{"app.logs", `{"app":"a","lines":1.5}`, "/lines", "integer"},
-		// #342: an integer is 0 to 2^53-1 in digits only, since JCS reads numbers as doubles; in quote and batch members too
-		{"app.logs", `{"app":"a","lines":0}`, "", ""},
+		// #342: an integer is 0 to 2^53-1 in digits only, since JCS reads numbers as doubles; in quote and batch members too.
+		// lines is a number, so 0 is no lines (#736)
+		{"app.logs", `{"app":"a","lines":0}`, "/lines", "valid"},
+		{"app.logs", `{"app":"a","lines":1}`, "", ""},
 		{"app.logs", `{"app":"a","lines":9007199254740991}`, "", ""},
 		{"app.logs", `{"app":"a","lines":9007199254740992}`, "/lines", "integer"},
 		{"app.logs", `{"app":"a","lines":-1}`, "/lines", "integer"},
@@ -43,14 +45,15 @@ func TestValidateArgs(t *testing.T) {
 		{"attach.rescan", `{"name":"a","ackRestart":true}`, "", ""},
 		{"attach.rescan", `{"name":"a","ackRestart":"yes"}`, "/ackRestart", "boolean"},
 		{"gh.pr.comment", `{"remote":"r","number":1,"body":"x agentbox-op: y"}`, "/body", "valid"},
-		{"ask.quote", `{"ops":[{"name":"file.write","args":{"path":"p","content":"c"}}]}`, "", ""},
+		{"ask.quote", `{"ops":[{"name":"file.write","args":{"path":"/srv/a/x","content":"c"}}]}`, "", ""},
 		{"ask.quote", `{"ops":[]}`, "/ops", "array"},
 		{"ask.quote", `{"ops":[7]}`, "/ops/0", "object"},
 		{"ask.quote", `{"ops":[{"NAME":"file.write","Args":{"path":"p","content":"c"}}]}`, "/ops/0/name", "valid"},
 		{"ask.quote", `{"ops":[{"name":"secret.set","args":{"name":"n","value":"v"}}]}`, "/ops/0/name", "valid"},
 		{"ask.quote", `{"ops":[{"name":"ask.quote","args":{"ops":[]}}]}`, "/ops/0/name", "valid"},
 		// #221: a quote's member args may be partial (§5.2 Quotes); every other check still holds. A batch member's may not.
-		{"ask.quote", `{"ops":[{"name":"file.write","args":{"path":"p"}}]}`, "", ""},
+		{"ask.quote", `{"ops":[{"name":"file.write","args":{"path":"/srv/a/x"}}]}`, "", ""},
+		{"ask.quote", `{"ops":[{"name":"file.write","args":{"path":"p"}}]}`, "/ops/0/args/path", "valid"},
 		{"ask.quote", `{"ops":[{"name":"repo.push","args":{"remote":"r"}}]}`, "", ""},
 		{"ask.quote", `{"ops":[{"name":"repo.push","args":{}}]}`, "", ""},
 		{"ask.quote", `{"ops":[{"name":"repo.push","args":{"ref":7}}]}`, "/ops/0/args/ref", "string"},
@@ -68,7 +71,7 @@ func TestValidateArgs(t *testing.T) {
 		{"ask.quote", `{"ops":[{"name":"app.logs","args":{"app":"a"}}]}`, "/ops/0/name", "valid"},
 		{"ask.quote", `{"ops":[{"name":"ask.status","args":{}}]}`, "/ops/0/name", "valid"},
 		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"repo.push","args":{"remote":"o","ref":"refs/heads/agent/a/x","oid":"x"}}]}`, "", ""},
-		{"ask.batch", `{"shape":"x","ops":[{"name":"os.pkg.install","args":{"packages":["x"]}}]}`, "", ""},
+		{"ask.batch", `{"shape":"x","ops":[{"name":"os.pkg.install","args":{"packages":["hello"]}}]}`, "", ""},
 		{"ask.batch", `{"shape":"x","ops":[{"name":"memory.write","args":{"scope":"s","title":"t","body":"b"}}]}`, "", ""},
 		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"gh.issue.comment","args":{"remote":"o","number":7,"body":"b"}},{"name":"app.logs","args":{"app":"a"}}]}`, "", ""},
 		{"ask.batch", `{"shape":"x","ops":[{"name":"memory.write","args":{"scope":"s"}}]}`, "/ops/0/args/title", "present"},
@@ -83,6 +86,43 @@ func TestValidateArgs(t *testing.T) {
 		{"bus.task.get", `{"taskId":"t","raise":true}`, "", ""},
 		{"bus.task.get", `{"taskId":"t","raise":"yes"}`, "/raise", "boolean"},
 		{"bus.inbox.ack", `{"messageId":"m","raise":true}`, "/raise", "absent"},
+		// #736: an arg with a kind passes its grammar, or INVALID_ARGS names its field with expect valid, at the gate for
+		// a read (w4-agentboxd's app.status) and at the floor too
+		{"app.status", `{"app":"Bad-Name"}`, "/app", "valid"},
+		{"app.status", `{"app":"web2"}`, "", ""},
+		{"app.status", `{"app":"my-app"}`, "/app", "valid"}, // no hyphen: svc:<agent>-<app> splits one way
+		{"app.deploy", `{"app":"web","context":"."}`, "", ""},
+		{"app.deploy", `{"app":"web","context":"apps/web_1/v1.2"}`, "", ""},
+		{"app.deploy", `{"app":"web","context":"../web"}`, "/context", "valid"},
+		{"app.deploy", `{"app":"web","context":"/abs"}`, "/context", "valid"},
+		{"app.deploy", `{"app":"web","context":"a//b"}`, "/context", "valid"},
+		{"app.deploy", `{"app":"web","context":"a/.git"}`, "/context", "valid"},
+		{"app.deploy", `{"app":"web","context":"` + strings.Repeat("a/", 15) + `a"}`, "", ""},
+		{"app.deploy", `{"app":"web","context":"` + strings.Repeat("a/", 16) + `a"}`, "/context", "valid"},
+		{"file.write", `{"path":"/srv/web/a b","content":"x"}`, "/path", "valid"},
+		{"file.write", `{"path":"/srv/web/../other/x","content":"x"}`, "/path", "valid"},
+		{"file.write", `{"path":"/srv/web/./x","content":"x"}`, "/path", "valid"},
+		{"file.write", `{"path":"/srv/web","content":"x"}`, "/path", "valid"},
+		{"file.write", `{"path":"/srv/web/x/","content":"x"}`, "/path", "valid"},
+		{"file.write", `{"path":"/srv/web/.well-known/a~b=c","content":"x"}`, "", ""},
+		{"file.write", `{"path":"/srv/Web/x","content":"x"}`, "/path", "valid"},
+		{"file.write", `{"path":"/srv/web/` + strings.Repeat("x", 256) + `","content":"x"}`, "/path", "valid"},
+		{"os.pkg.install", `{"packages":["hello","pandoc=3.1.11-1"]}`, "", ""},
+		{"os.pkg.install", `{"packages":["pandoc","hello"]}`, "/packages", "valid"},
+		{"os.pkg.install", `{"packages":["hello","hello=2"]}`, "/packages", "valid"},
+		{"os.pkg.install", `{"packages":[]}`, "/packages", "valid"},
+		{"os.pkg.remove", `{"packages":["hello=2"]}`, "/packages", "valid"},
+		{"os.pkg.remove", `{"packages":["hello","hello"]}`, "/packages", "valid"},
+		{"workbench.add_package", `{"packages":["pandoc"]}`, "", ""},
+		{"workbench.add_package", `{"package":"pandoc"}`, "/package", "absent"},
+		{"os.unit.enable", `{"unit":"nginx.service"}`, "", ""},
+		{"os.unit.enable", `{"unit":"nginx"}`, "/unit", "valid"},
+		{"os.unit.disable", `{"unit":"-.mount"}`, "", ""},
+		{"os.rollback", `{"gen":0}`, "/gen", "valid"},
+		{"pkg.search", `{"query":"Hello world"}`, "/query", "valid"},
+		{"pkg.search", `{"query":"libssl3"}`, "", ""},
+		{"app.rollback", `{"app":"web","imageDigest":"` + strings.Repeat("a", 40) + `"}`, "/imageDigest", "valid"},
+		{"workbench.plan", `{"agent":"Bad","packages":["hello"]}`, "/agent", "valid"},
 	} {
 		o, _ := Lookup(c.op)
 		_, e := o.ValidateArgs([]byte(c.args))
@@ -182,7 +222,7 @@ func TestCheckKeepDeep(t *testing.T) {
 	raw := []byte(`{"packages":` + strings.Repeat("[", depth) + `"x"` + strings.Repeat("]", depth) + `}`)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	if _, e := mustOp("os.pkg.install").ValidateArgs(raw); e != nil {
+	if _, e := mustOp("os.pkg.install").ValidateArgs(raw); e == nil || e.Field != "/packages" || e.Expect != "valid" { // its kind, not its depth
 		t.Fatal(e)
 	}
 	runtime.ReadMemStats(&after)

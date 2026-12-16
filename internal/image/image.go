@@ -43,6 +43,17 @@ const (
 	autoUpdateKey  = "io.containers.autoupdate"
 )
 
+// Milestone 7's refusal codes (#736), each checked by its issue: a layer entry name over 4096 bytes or 64 components
+// (#173), a box-built image whose archive is not the bytes its rootd.db record names (#757), an OnBuild, Volumes or
+// Healthcheck in any key case (#173), and a label or annotation outside org.opencontainers.image.* and
+// io.buildah.version (#173).
+const (
+	LayerName    = "IMAGE_LAYER_NAME"
+	RecordSha256 = "IMAGE_RECORD_SHA256"
+	ConfigKey    = "IMAGE_CONFIG"
+	Label        = "IMAGE_LABEL"
+)
+
 // Refused is a typed refusal: Code is one of the constants above.
 type Refused struct{ Code, Detail string }
 

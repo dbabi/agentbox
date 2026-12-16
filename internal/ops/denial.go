@@ -97,6 +97,7 @@ type Slots struct {
 	ResetsAt  *int64
 	AsksLeft  *int64
 	Pending   string // NEEDS_SIGNATURE: the pending (or batch) id, used as the denial id; ASK_DENIED, STALE: the row named
+	Channel   string // NEEDS_SIGNATURE: cli for an ask of cliAsks that is CLI only; the op's own channel when unset or not its
 	Open      []string
 	ExpiresAt *int64
 	Notified  *bool
@@ -122,10 +123,10 @@ var (
 	reRef     = regexp.MustCompile(`^refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$`)
 	reOID     = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 	reRemote  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	reApp     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	reApp     = regexp.MustCompile(`^[a-z][a-z0-9]{0,31}$`) // KindApp's: no hyphen, so svc:<agent>-<app> splits one way
 	rePointer = regexp.MustCompile(`^(/([A-Za-z][A-Za-z0-9_]{0,63}|[0-9]{1,3})){1,6}$`)
 	rePackage = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{1,62}$`)
-	reUnit    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}\.(service|socket|timer|target|path|mount)$`)
+	reUnit    = regexp.MustCompile(`^[A-Za-z0-9:_.@-]{1,240}\.(service|socket|timer|path|mount|target)$`) // KindUnit's
 	reModel   = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]{0,63}$`)
 	reOpName  = regexp.MustCompile(`^[a-z]+(\.[a-z_]+)+$`)
 )
@@ -184,12 +185,25 @@ func opDef(name string) (Op, bool) {
 	return Op{}, false
 }
 
-// channelOf is the only source of a NEEDS_SIGNATURE channel: reversible is the only phone input (§5.4).
+// channelOf is an op's NEEDS_SIGNATURE channel: reversible is the only phone input (§5.4).
 func channelOf(o Op) string {
 	if o.Reversible {
 		return "cli_or_phone"
 	}
 	return "cli"
+}
+
+// cliAsks are the reversible ops whose ask can still be CLI only: a restore of a tainted snapshot (§5.3) and a
+// file.write that creates a file (#28), which has no previous content to revert to.
+var cliAsks = []string{"file.write", "workspace.restore"}
+
+// channelsOf are the channels an ask for o may name: its own, and cli for an op of cliAsks. Never cli_or_phone for an op
+// that is not reversible.
+func channelsOf(o Op) []string {
+	if slices.Contains(cliAsks, o.Name) && o.Reversible {
+		return []string{"cli", "cli_or_phone"}
+	}
+	return []string{channelOf(o)}
 }
 
 func nonNeg(p *int64) *int64 {
@@ -285,6 +299,9 @@ func Deny(c Code, what string, s Slots) Denial {
 	d.ID = ids.New(ids.Denial)
 	if def.Name == "NEEDS_SIGNATURE" {
 		d.ID, d.Channel = s.Pending, channelOf(op)
+		if slices.Contains(channelsOf(op), s.Channel) {
+			d.Channel = s.Channel
+		}
 	}
 	expect := ""
 	if has(slotExpect) && slices.Contains(expects, s.Expect) {
@@ -428,7 +445,7 @@ func ParseDenial(b []byte) (Denial, error) {
 // rebuild runs Deny on d's own slots and keeps d's id: a field Deny would drop or render differently makes it differ.
 func rebuild(c Code, d Denial) Denial {
 	s := Slots{Op: d.Op, By: d.By, Rule: d.Rule, Reason: d.Reason, Taint: d.Taint, Limit: d.Limit, ResetsAt: d.ResetsAt,
-		AsksLeft: d.AsksLeft, Pending: d.Pending, Open: d.Open, ExpiresAt: d.ExpiresAt, Notified: d.Notified}
+		AsksLeft: d.AsksLeft, Pending: d.Pending, Channel: d.Channel, Open: d.Open, ExpiresAt: d.ExpiresAt, Notified: d.Notified}
 	if d.Subject != nil {
 		s.Subject = *d.Subject
 	}

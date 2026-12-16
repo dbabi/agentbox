@@ -17,7 +17,10 @@ func FuzzParse(f *testing.F) {
 		"keys.day_cap_cents = 100\nkeys.agent_day_share.ga = 4611686018427387904\nkeys.agent_day_share.gb = 4611686018427387904",
 		"cache.agent_max_bytes = 1\ncache.agent_max_bytes = 2", "[cache]\nagent_max_bytes = 1", "cache.agent_max_bytes = 1.5",
 		"cache.agent_max_bytes = 99999999999999999999", "keys.agent_day_share.Bad = 1\nkeys.day_cap_cents = 10",
-		"git.push_bytes_day = 0\r\ngit.gh_reads_hour = 100\r\n", "  keys.trace_cents\t=\t2000  ", "ask.unknown = 1"} {
+		"git.push_bytes_day = 0\r\ngit.gh_reads_hour = 100\r\n", "  keys.trace_cents\t=\t2000  ", "ask.unknown = 1",
+		// #736: milestone 7's keys, in and out of their ranges
+		"kernel.stale_alert_days = 7\nkernel.stale_deny_days = 14", "kernel.stale_deny_days = 91", "workspace.snapshots_task = 11",
+		"cas.max_bytes = 0\nos.plan_max_bytes = 2147483648\ndeploy.ctx_max_bytes = 536870912\nonfailure.tasks_per_day = 5"} {
 		f.Add(s)
 	}
 	f.Add(Budgets{"keys.day_cap_cents": 900, SharePrefix + "ga": 500, "ask.agent_24h": 20}.Render())

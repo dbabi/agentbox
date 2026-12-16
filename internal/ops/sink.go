@@ -23,6 +23,8 @@ type DenyRecord struct {
 	Op      string   `json:"op,omitempty"`
 	Subject *Subject `json:"subject,omitempty"` // the request's structural fields, classes applied; no args (§9)
 	Detail  string   `json:"detail,omitempty"`  // for humans only; never returned by the query call
+	Limit   *int64   `json:"limit,omitempty"`   // the cap a CAP_REACHED, ADMISSION_REJECTED or the like refused at (#738)
+	App     int64    `json:"app,omitempty"`     // the app form: app M's own refusal, with no task (#750)
 	Count   int64    `json:"count"`
 	First   int64    `json:"first"`
 	Last    int64    `json:"last"`
@@ -30,9 +32,18 @@ type DenyRecord struct {
 
 type denyFlood struct {
 	Task  string `json:"task,omitempty"`
+	App   int64  `json:"app,omitempty"`
 	By    string `json:"by"`
+	Limit *int64 `json:"limit,omitempty"`
 	Count int64  `json:"count"`
 }
+
+// MaxApp is the largest app number M (#746): app uids are 71000+M, under the 72000 band.
+const MaxApp = 999
+
+// limitOK and appOK: a DENY's optional limit is no negative, and its app an M.
+func limitOK(l *int64) bool { return l == nil || *l >= 0 }
+func appOK(m int64) bool    { return m >= 0 && m <= MaxApp }
 
 const maxKeep = 1024 // §9: a keep string over 1 KiB is NACKed
 
@@ -45,8 +56,8 @@ func CheckDenyRecord(typ string, body []byte) error {
 		if err := exactDecode(body, &f); err != nil {
 			return err
 		}
-		if !slices.Contains(enforcers, f.By) || f.Count < 1 || f.Task != "" && !ids.Is(ids.Task, f.Task) {
-			return errors.New("DENY_FLOOD needs a known enforcer, a count and a task id")
+		if !slices.Contains(enforcers, f.By) || f.Count < 1 || f.Task != "" && !ids.Is(ids.Task, f.Task) || !limitOK(f.Limit) || !appOK(f.App) {
+			return errors.New("DENY_FLOOD needs a known enforcer, a count and a task id, and a limit and app in range")
 		}
 		return nil
 	case "DENY":
@@ -82,6 +93,8 @@ func CheckDenyRecord(typ string, body []byte) error {
 		return errors.New("a subject field fails its grammar")
 	case len(r.Detail) > maxKeep:
 		return errors.New("detail over 1 KiB")
+	case !limitOK(r.Limit) || !appOK(r.App):
+		return errors.New("a negative limit, or an app number out of range")
 	case r.Count < 1 || r.First < 0 || r.Last < r.First:
 		return errors.New("bad count or times")
 	}

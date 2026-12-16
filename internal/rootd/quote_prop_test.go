@@ -80,8 +80,9 @@ func rpcOf(rep reply) []byte {
 }
 
 // propArgs is one case's args for op o: each field either left out (a quote's partial args), or one of its values,
-// valid or not; and the args a submit of it sends, each field left out filled with a fresh valid value, so every
-// check of it passes and its match key is new: the worst case of an input the quote skipped.
+// valid or not, but always in its kind's grammar (#736): ValidateArgs refuses the whole quote, as it does a submit,
+// for one that isn't, before any price; and the args a submit of it sends, each field left out filled with a fresh
+// valid value, so every check of it passes and its match key is new: the worst case of an input the quote skipped.
 func propArgs(rng *rand.Rand, o ops.Op, n int) (quoted, filled map[string]any) {
 	ref := "refs/heads/agent/claude/"
 	values := map[string][]any{
@@ -89,10 +90,10 @@ func propArgs(rng *rand.Rand, o ops.Op, n int) (quoted, filled map[string]any) {
 		"head": {ref + "x", ref + "x", "refs/heads/main", "refs/heads/agent/codex/x"}, "base": {"main", "main", "refs/heads/dev", "a..b"},
 		"oid": {oidA, oidB, strings.Repeat("c", 40), "bad"}, "srcOid": {oidA, oidB, "bad"}, "dstOid": {oidA, oidB, strings.Repeat("0", 40), "bad"},
 		"number": {7, 7, 8, 0, 9007199254740991}, "body": {"b", "b", "", "another body"}, "title": {"t", ""}, "p": {"app", "app", "nosuch", "../x"},
-		"name": {"lib", "lib2", "../x", ""}, "path": {"/srv/claude/x", "/srv/other/x", "rel"}, "content": {"c", ""},
-		"host": {"pypi.org", "api.anthropic.com", "API.Anthropic.com."}, "port": {443, 0}, "reason": {"r"}, "app": {"web", "../x"},
-		"imageDigest": {strings.Repeat("d", 64)}, "context": {"ctx"}, "packages": {[]any{"curl"}, []any{}}, "package": {"curl"},
-		"gen": {3, 0}, "unit": {"x.service"}, "id": {"snap_1"}, "scope": {"agent/claude", "project/x"}, "factId": {"fact_1"}, "ttlDays": {1},
+		"name": {"lib", "lib2", "../x", ""}, "path": {"/srv/claude/x", "/srv/other/x", "/srv/claude/a/b"}, "content": {"c", ""},
+		"host": {"pypi.org", "api.anthropic.com", "API.Anthropic.com."}, "port": {443, 0}, "reason": {"r"}, "app": {"web", "other"},
+		"imageDigest": {strings.Repeat("d", 64)}, "context": {"ctx", "."}, "packages": {[]any{"curl"}, []any{"curl", "jq"}},
+		"gen": {3, 1}, "unit": {"x.service"}, "id": {"snap_1"}, "scope": {"agent/claude", "project/x"}, "factId": {"fact_1"}, "ttlDays": {1},
 	}
 	fresh := freshArgs(o, n)
 	quoted, filled = map[string]any{}, map[string]any{}
@@ -342,6 +343,21 @@ func TestQuoteControlChars(t *testing.T) {
 				continue
 			}
 			n++
+			if f.Kind != "" {
+				// #736: a rune in a field with a kind fails ValidateArgs before any price, as a submit's does: the floor's
+				// INVALID_ARGS at the field, which holds no byte of it
+				for _, p := range payloads {
+					a := freshArgs(o, 0)
+					a[f.Name] = fmt.Sprint(a[f.Name]) + p
+					rep := g.quoteIn(g.startTaskID(t), []any{it(o.Name, a)})
+					d, _ := rep["denial"].(ops.Denial)
+					if _, err := ops.ParseDenial(d.JSON()); rep["ok"] == true || err != nil || d.Code != "INVALID_ARGS" || d.Subject == nil ||
+						d.Subject.Pointer != "/ops/0/args/"+f.Name {
+						t.Errorf("%s %s with %q: %v", o.Name, f.Name, p, rep)
+					}
+				}
+				continue
+			}
 			quote := func(items []any) []byte {
 				t.Helper()
 				task := g.startTaskID(t) // a quote's counters are not in its reply, and this keeps each under its caps

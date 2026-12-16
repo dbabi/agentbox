@@ -69,7 +69,7 @@ func TestResourcesFor(t *testing.T) {
 		"repo.merge":            {map[string]any{"p": "x", "srcOid": "1", "dstOid": "2"}, []Resource{{Type: "Repo", ID: "a/x"}}},
 		"repo.push":             {map[string]any{"remote": "gh", "ref": "r", "oid": "1"}, []Resource{{Type: "Repo", ID: "a/gh"}}},
 		"system.info":           {nil, hostR},
-		"workbench.add_package": {map[string]any{"package": "curl"}, []Resource{pkg("curl")}},
+		"workbench.add_package": {map[string]any{"packages": []any{"curl"}}, []Resource{pkg("curl")}},
 		"workspace.restore":     {map[string]any{"id": "snap_1"}, []Resource{{Type: "WorkspaceSnap", ID: "a/snap_1"}}},
 		"workspace.snapshot":    {nil, hostR},
 	}

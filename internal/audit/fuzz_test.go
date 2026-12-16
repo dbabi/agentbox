@@ -80,7 +80,7 @@ func fakeServer(tb testing.TB, dir string, segmentBytes int64) *Server {
 // auditd, so a crasher holds every line that built the state it needs (writers, subjects, ops, rotation) and replays
 // the same way under go test. After every line the chain must still verify.
 func FuzzHandle(f *testing.F) {
-	producers := []string{rootdProducer, "agentboxd", "proxy", "taskrun"}
+	producers := []string{rootdProducer, "agentboxd", "proxy", "taskrun", "keys"}
 	seeds := []string{
 		`{"type":"TAINT","subject":"task:T1","source":"connect:example.com"}`,
 		`{"type":"WRITER_ADD","subject":"workspace:a","holder":"task:T1"}`,
@@ -107,6 +107,14 @@ func FuzzHandle(f *testing.F) {
 			`"exact":false},{"name":"repo.push","args":{},"cost":"deny","reason":"NOT_FOUND_OR_NOT_OWNED","exact":true}],"taskCounters":{"items":2,` +
 			`"deny":1},"traceCounters":{"items":2,"deny":1},"ts":1}`,
 		`{"type":"QUOTE","task":"t","items":[{"name":"gh.pr.comment","args":{"body":"plain"},"cost":"run","exact":true,"note":"x"}]}`,
+		// #736: a milestone 7 ALERT with exactly its keys (rootd's only) and one with a key short, an app's CONNECT (the
+		// proxy's only), and keys' local LLM record, clean and tainted, after a TAINT of its task
+		`{"type":"ALERT","reason":"unit_failed","unit":"agentbox-proxy.service","result":"restart","exit_code":0,"signal":9}`,
+		`{"type":"ALERT","reason":"kernel_floor","entry":"agentbox-gen-3-7.0.0-43-generic"}`,
+		`{"type":"CONNECT","app":7,"owner":"claude#3","host":"api.example.com","port":443,"class":"untrusted"}`,
+		`{"type":"LLM","task":"task_01JF0000000000000000000000","agent":"a","vendor":"local","requestTainted":false}`,
+		`{"type":"TAINT","subject":"task:task_01JF0000000000000000000000","source":"connect:example.com"}`,
+		`{"type":"LLM","task":"task_01JF0000000000000000000000","agent":"a","vendor":"local","requestTainted":true}`,
 	}
 	for _, l := range seeds {
 		for i := range producers {
@@ -114,6 +122,8 @@ func FuzzHandle(f *testing.F) {
 		}
 	}
 	f.Add([]byte{2, 0, 0, 1, 0}, []byte(strings.Join(seeds[:5], "\n"))) // taint, writer, subject, then an op on them
+	clean, taint := seeds[len(seeds)-3], seeds[len(seeds)-2]
+	f.Add([]byte{4, 2, 4}, []byte(clean+"\n"+taint+"\n"+clean)) // a clean LLM record, its task's TAINT, then the same record, which contradicts it
 	f.Fuzz(func(t *testing.T, sel, lines []byte) {
 		dir := t.TempDir()
 		s := fakeServer(t, dir, 4096)

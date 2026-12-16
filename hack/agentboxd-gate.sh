@@ -11,7 +11,9 @@
 #          (body hashed), ACK, effect, RESULT, with the task and agent from the socket and the chain from rootd's
 #          registry. A request that fails its schema (rootd's own check, for a live op), spoofs provenance or names an
 #          op no agent may call gets a typed agentbox-denial/v1 that passes the in-task check and names no rule, and no
-#          INTENT and no effect; a floor denial's rule is only in rootd's journal, under its id. With AGENTBOX_TEST_AUDIT_RAW=1 rootd
+#          INTENT and no effect; a floor denial's rule is only in rootd's journal, under its id. app.status{app:
+#          "Bad-Name"} gets INVALID_ARGS at /app from the gate, an app name being the registry's app kind, and rootd sees
+#          nothing (#736). With AGENTBOX_TEST_AUDIT_RAW=1 rootd
 #          sends the body unhashed: auditd NACKs the INTENT and no effect runs. An INTENT carrying a secret (secret.set's
 #          drop-class value) or an unhashed gh.* body is NACKed too, and no RESULT can follow it. No refused value is
 #          in the audit dir. A line of 256 MiB gets CAP_REACHED{body_bytes}. A task that holds its gate socket's 8
@@ -140,6 +142,12 @@ check "an admin op (secret.set) is UNKNOWN_OP and its value is never logged" 'de
   ! grep -rqF sk-gate-secret-1 $A && ! journalctl -b -o cat | grep -qF sk-gate-secret-1'
 check "a registry op rootd can't run yet is FLOOR_NEVER{never_available} from the floor (rule floor.not_built), relayed" 'denied FLOOR_NEVER "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"app.start\",\"params\":{\"app\":\"a\"}}" &&
   grep -qF "\"what\":\"never_available\"" /tmp/gate-reply && logged floor.not_built'
+# #736: an app name is the registry's app kind, no hyphen or capital: the gate refuses a read whose arg fails its kind,
+# at the field and with no value, and never calls rootd
+check "app.status{app: Bad-Name} is INVALID_ARGS /app by gate, with no rootd call (#736)" 'n=$(journalctl -b -u agentbox-rootd.service -o cat | grep -c "op=app.status" || :)
+  denied INVALID_ARGS "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"app.status\",\"params\":{\"app\":\"Bad-Name\"}}" /app && grep -qF "\"by\":\"gate\"" /tmp/gate-reply &&
+  ! grep -qF Bad-Name /tmp/gate-reply && journalctl -b -u $U -o cat | grep -q "DENY by=gate task=$G1 op=app.status code=INVALID_ARGS rule=gate.schema" &&
+  [ "$(journalctl -b -u agentbox-rootd.service -o cat | grep -c "op=app.status" || :)" = "$n" ]'
 check "  ... and the gate logged a DENY line per refusal of its own; rootd answered the live ops' four schema refusals (#348)" '
   [ "$(journalctl -b -u $U -o cat | grep -c "DENY by=gate task=$G1")" -ge 2 ] &&
   [ "$(journalctl -b -u agentbox-rootd.service -o cat | grep -c "code=INVALID_ARGS rule=floor.schema")" -ge 4 ]'

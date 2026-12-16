@@ -43,6 +43,7 @@ const usage = `usage:
   agentbox os apply --approve SHA256 [--no-reboot]
   agentbox os health | mark-last-good | status
   agentbox version
+  agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs, then the test hooks agentbox's units run with; --banner: only those hooks, as the login banner shows them)
   agentbox reconcile   (agentbox-reconcile.service, on the box)
   agentbox fw load [-c] | check [--repair]   (as root on the box; fwcheck = fw check)
   agentbox auditd [--segment-bytes N] [--reserve-bytes N]   (agentbox-auditd.service, socket-activated)
@@ -180,6 +181,8 @@ func run(args []string) error {
 	case "version":
 		fmt.Println(version)
 		return nil
+	case "status":
+		return cmdStatus(args[1:])
 	case "reconcile":
 		return cmdReconcile(args[1:])
 	case "fw":
@@ -359,6 +362,9 @@ func cmdReconcile(args []string) error {
 	}
 	if err := task.EnsureSkipMotd(task.PAMLogin); err != nil {
 		return fmt.Errorf("%s: %v", task.PAMLogin, err)
+	}
+	if err := ensureBanner("/etc/update-motd.d"); err != nil { // the login banner's test hooks (#736)
+		return fmt.Errorf("the login banner: %v", err)
 	}
 	ch, err := resolve.WritePref64DropIns(resolve.NetworkDirs)
 	if err != nil {
