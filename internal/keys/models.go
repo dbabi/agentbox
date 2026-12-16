@@ -89,14 +89,17 @@ var models = map[string]map[string]price{
 	},
 }
 
-// Web searches: both vendors bill $10 per 1,000 (OpenAI's rate for its reasoning models, which are all keys allows).
-// A web search tool that names no cap reserves searchesUncapped; maxSearches bounds what any request reserves, so a
-// huge max_uses can't wrap the ledger's sums.
+// Searches, which the vendors bill by the call: a web search costs $10 per 1,000 on both (OpenAI's rate for its
+// reasoning models, which are all keys allows), an OpenAI file search $2.50 per 1,000 (#392; the file search's
+// vector storage costs the same whether or not a task searches it, since keys has no endpoint that makes or fills a
+// vector store). A tool that names no cap reserves searchesUncapped; maxSearches bounds what any request reserves, so
+// a huge max_uses can't wrap the ledger's sums.
 //
 // shortcut: 10 searches is an estimate for a tool with no cap, since the vendors set none; a request that runs more
 // settles from usage, and the agent's next request sees the spend.
 const (
 	webSearchFee     = 10_000_000
+	fileSearchFee    = 2_500_000
 	searchesUncapped = 10
 	maxSearches      = 1 << 20
 )
@@ -107,7 +110,7 @@ type usage struct {
 	// cacheWrite is every token written to the cache, and cacheWriteLong how many of them at the longer lifetime: a
 	// stream's last count may give only the total, so each keeps the largest count seen (#364)
 	cacheWrite, cacheWriteLong int64
-	searches                   int64 // web searches the vendor ran
+	searches, fileSearches     int64 // web searches and OpenAI file searches the vendor ran
 	known                      bool  // the reply carried usage
 }
 
@@ -120,12 +123,12 @@ func (p price) cost(u usage) int64 {
 		in, out, rd = p.longIn, p.longOut, p.longRead
 	}
 	return u.in*in + u.out*out + u.cacheRead*rd + (write-u.cacheWriteLong)*in*p.write/4 + u.cacheWriteLong*in*p.writeLong/4 +
-		u.searches*webSearchFee
+		u.searches*webSearchFee + u.fileSearches*fileSearchFee
 }
 
 // reserve is §6.3's reservation: maxOut output tokens at the output price, an input estimate (a token per 3 bytes of
-// request body) at the costliest rate an input token bills at, a cache write at the longer lifetime, and the web
-// searches the request allows.
-func (p price) reserve(maxOut, bodyBytes, searches int64) int64 {
-	return p.cost(usage{cacheWrite: bodyBytes / 3, cacheWriteLong: bodyBytes / 3, out: maxOut, searches: searches})
+// request body) at the costliest rate an input token bills at, a cache write at the longer lifetime, and the web and
+// file searches the request allows.
+func (p price) reserve(maxOut, bodyBytes, searches, fileSearches int64) int64 {
+	return p.cost(usage{cacheWrite: bodyBytes / 3, cacheWriteLong: bodyBytes / 3, out: maxOut, searches: searches, fileSearches: fileSearches})
 }
