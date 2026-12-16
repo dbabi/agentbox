@@ -1,10 +1,14 @@
 package keys
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -274,6 +278,82 @@ func TestWebSearchFees(t *testing.T) {
 	}
 }
 
+// #392: each server-tool family keys passes settles through the ledger as the vendor bills it. A web search costs $10
+// per 1,000 and an OpenAI file search $2.50 per 1,000 calls; a web fetch, tool search, MCP and computer use cost their
+// tokens only, and so does code execution in a request that has a web tool of 20260209 or later. A family keys can't
+// bill is refused before anything leaves, even when the policy names it, and books nothing.
+func TestServerToolFees(t *testing.T) {
+	const search, file = 10_000_000, 2_500_000
+	policy := func() []string {
+		return []string{"web_search", "web_fetch", "code_execution", "tool_search", "mcp", "file_search", "computer_use", "code_interpreter",
+			"image_generation", "advisor"}
+	}
+	opus, sol := models["anthropic"]["claude-opus-5-5"], models["openai"]["gpt-6.2-sol"]
+	for _, c := range []struct {
+		name, path, body, reply string
+		reserve, spend          int64 // what the tools add to the reservation and to the bill
+	}{
+		{"web search, web fetch and code execution", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}],` +
+			`"tools":[{"type":"web_search_20260209","name":"web_search","max_uses":2},{"type":"web_fetch_20260209","name":"web_fetch"},{"type":"code_execution_20260120","name":"code_execution"}]}`,
+			`{"usage":{"input_tokens":10,"output_tokens":5,"server_tool_use":{"web_search_requests":2,"web_fetch_requests":1,"code_execution_requests":3}}}`, 2 * search, 2 * search},
+		{"tool search and MCP", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}],` +
+			`"tools":[{"type":"tool_search_tool_regex_20251119","name":"tool_search_tool_regex"},{"type":"mcp_toolset","mcp_server_name":"docs"}]}`,
+			`{"usage":{"input_tokens":10,"output_tokens":5}}`, 0, 0},
+		{"computer use and MCP", "/openai/v1/responses", `{"model":"gpt-6.2-sol","max_output_tokens":100,"store":false,"input":"hi",` +
+			`"tools":[{"type":"computer_use_preview","display_width":1024,"display_height":768,"environment":"browser"},{"type":"mcp","server_label":"docs","connector_id":"connector_sharepoint"}]}`,
+			`{"output":[{"type":"computer_call","id":"cu_1","call_id":"call_1","action":{"type":"screenshot"},"status":"completed"},` +
+				`{"type":"mcp_call","id":"mcp_1","server_label":"docs","name":"search","arguments":"{}","output":"ok"}],"usage":{"input_tokens":10,"output_tokens":5}}`, 0, 0},
+		{"a file search, no max_tool_calls", "/openai/v1/responses", `{"model":"gpt-6.2-sol","max_output_tokens":100,"store":false,"input":"hi",` +
+			`"tools":[{"type":"file_search","vector_store_ids":["vs_1"]}]}`,
+			`{"output":[{"type":"file_search_call","id":"fs_1","status":"completed","queries":["a"]},{"type":"file_search_call","id":"fs_2","status":"completed","queries":["b","c"]},` +
+				`{"type":"message","role":"assistant","content":[]}],"usage":{"input_tokens":10,"output_tokens":5}}`, 10 * file, 2 * file},
+		{"a file search and a web search, max_tool_calls 4", "/openai/v1/responses", `{"model":"gpt-6.2-sol","max_output_tokens":100,"store":false,"max_tool_calls":4,"input":"hi",` +
+			`"tools":[{"type":"file_search","vector_store_ids":["vs_1"]},{"type":"web_search"}]}`,
+			`{"output":[{"type":"file_search_call","id":"fs_1","status":"completed"},{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search"}},` +
+				`{"type":"file_search_call","id":"fs_2","status":"completed"}],"usage":{"input_tokens":10,"output_tokens":5}}`, 4*search + 4*file, search + 2*file},
+	} {
+		f := newFixture(t, jsonReply(c.reply))
+		f.s.ServerTools = policy
+		if resp, b := f.do(t, "POST", c.path, c.body); resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", c.name, resp.StatusCode, b)
+		}
+		p, est := opus, int64(len(c.body))/3*opus.in*2+100*opus.out
+		if strings.HasPrefix(c.path, "/openai") {
+			p, est = sol, int64(len(c.body))/3*sol.in*10/4+100*sol.out
+		}
+		reserved, spent := booked(t, f.s.Ledger)
+		if reserved != est+c.reserve || spent != p.cost(usage{in: 10, out: 5})+c.spend {
+			t.Errorf("%s: reserved %d, billed %d; want %d and %d", c.name, reserved, spent, est+c.reserve, p.cost(usage{in: 10, out: 5})+c.spend)
+		}
+	}
+	// a stream's file searches: OpenAI lists them in response.completed
+	f := newFixture(t, sseReply("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"file_search_call\"},{\"type\":\"file_search_call\"},{\"type\":\"file_search_call\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n"))
+	f.s.ServerTools = policy
+	f.do(t, "POST", "/openai/v1/responses", `{"model":"gpt-6.2-sol","stream":true,"store":false,"input":"hi","tools":[{"type":"file_search","vector_store_ids":["vs_1"]}]}`)
+	if _, spent := booked(t, f.s.Ledger); spent != sol.cost(usage{in: 10, out: 5})+3*file {
+		t.Errorf("a streamed OpenAI reply with 3 file searches billed %d", spent)
+	}
+	for _, c := range []struct{ name, path, body string }{
+		{"code execution with no web tool of 20260209 or later", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}],` +
+			`"tools":[{"type":"code_execution_20260120","name":"code_execution"},{"type":"web_search_20250305","name":"web_search"}]}`},
+		{"the advisor", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}],` +
+			`"tools":[{"type":"advisor_20260301","name":"advisor","model":"claude-opus-5-5"}]}`},
+		{"OpenAI's code interpreter", "/openai/v1/responses", `{"model":"gpt-6.2-sol","store":false,"input":"hi","tools":[{"type":"code_interpreter","container":{"type":"auto","memory_limit":"64g"}}]}`},
+		{"image generation", "/openai/v1/responses", `{"model":"gpt-6.2-sol","store":false,"input":"hi","tools":[{"type":"image_generation"}]}`},
+	} {
+		f := newFixture(t, jsonReply(`{"usage":{"input_tokens":1,"output_tokens":1}}`))
+		f.s.ServerTools = policy
+		resp, b := f.do(t, "POST", c.path, c.body)
+		var rows int
+		if err := f.s.Ledger.db.QueryRow(`SELECT COUNT(*) FROM spend`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, _ := denial(t, resp, b); resp.StatusCode != 403 || code != "KEYS_REQUEST_REJECTED{server_tool}" || f.vendor.count() != 0 || rows != 0 {
+			t.Errorf("%s, the policy naming it: %d %s, %d upstream requests, %d ledger rows", c.name, resp.StatusCode, b, f.vendor.count(), rows)
+		}
+	}
+}
+
 // A Chat Completions stream carries usage only when the client asks for it (#364): keys asks, settles from it, and
 // drops the usage chunk the client did not ask for. A client that asked gets it as the vendor sent it.
 func TestChatStreamUsage(t *testing.T) {
@@ -362,17 +442,38 @@ type failTransport struct{ err error }
 func (f failTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
 
 // A request that never left the box costs nothing (#364): rootd refused or could not resolve the name, or no address
-// answered. A request that may have reached the vendor keeps its reservation.
+// answered. Nor does one whose TLS handshake failed (#407): the connection was up, but the transport writes a request
+// only after the handshake, and it sends no early data. A request that may have reached the vendor keeps its
+// reservation.
 func TestUnsentRequestFree(t *testing.T) {
+	vendor := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a request reached the vendor past a failed handshake")
+	}))
+	vendor.Config.ErrorLog = log.New(io.Discard, "", 0) // its side of each failed handshake
+	vendor.StartTLS()
+	defer vendor.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(vendor.Certificate()) // it names example.com and 127.0.0.1
+	// box is the transport keys dials with on the box (dial.Dialer.Transport), with c for its certificate check
+	box := func(c *tls.Config) http.RoundTripper {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.TLSClientConfig = c
+		return tr
+	}
 	for _, c := range []struct {
-		name string
-		tr   http.RoundTripper
+		name, upstream string
+		tr             http.RoundTripper
 	}{
-		{"rootd unreachable", dial.Dialer{Sock: filepath.Join(t.TempDir(), "none.sock")}.Transport()},
-		{"no address answered", failTransport{&dial.Error{What: dial.Refused, Err: syscall.ECONNREFUSED}}},
+		{"rootd unreachable", "", dial.Dialer{Sock: filepath.Join(t.TempDir(), "none.sock")}.Transport()},
+		{"no address answered", "", failTransport{&dial.Error{What: dial.Refused, Err: syscall.ECONNREFUSED}}},
+		{"a certificate for another host", vendor.URL, box(&tls.Config{RootCAs: roots, ServerName: "api.anthropic.com"})},
+		{"a certificate that no trusted root signed", vendor.URL, box(nil)},
 	} {
 		f := newFixture(t, sseReply(stream...))
 		f.s.Transport = c.tr
+		if c.upstream != "" {
+			f.s.Upstream["anthropic"] = c.upstream
+		}
 		resp, b := f.do(t, "POST", "/anthropic/v1/messages", ccBody)
 		if code, _, _ := denial(t, resp, b); resp.StatusCode != 502 || code != "KEYS_UPSTREAM{unreachable}" {
 			t.Errorf("%s: %d %s", c.name, resp.StatusCode, b)
@@ -389,5 +490,25 @@ func TestUnsentRequestFree(t *testing.T) {
 	}
 	if reserved, spent := booked(t, f.s.Ledger); spent != reserved || reserved == 0 {
 		t.Errorf("a vendor that hung up: billed %d of %d", spent, reserved)
+	}
+	// so does one over HTTP/2, as the vendors speak it, that read the request and reset its stream
+	h2 := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("the request came over %s", r.Proto)
+		}
+		io.Copy(io.Discard, r.Body)
+		panic(http.ErrAbortHandler)
+	}))
+	h2.EnableHTTP2 = true
+	h2.StartTLS()
+	defer h2.Close()
+	f = newFixture(t, nil)
+	f.s.Transport, f.s.Upstream["anthropic"] = h2.Client().Transport, h2.URL
+	resp, b = f.do(t, "POST", "/anthropic/v1/messages", ccBody)
+	if code, _, _ := denial(t, resp, b); resp.StatusCode != 502 || code != "KEYS_UPSTREAM{unreachable}" {
+		t.Errorf("an HTTP/2 vendor that reset the stream: %d %s", resp.StatusCode, b)
+	}
+	if reserved, spent := booked(t, f.s.Ledger); spent != reserved || reserved == 0 {
+		t.Errorf("an HTTP/2 vendor that reset the stream: billed %d of %d", spent, reserved)
 	}
 }
