@@ -20,7 +20,9 @@
 #          ntfy_dst element rootd didn't add, fwcheck fails and it can't start. With ntfy stopped, the alert of a
 #          `fwcheck --repair` waits in rootd.db's outbox, through the rootd restart the repair makes, and reaches ntfy
 #          once ntfy is back (#220); no line of the failed send names the topic (#473). ntfy has no start limit: after 8 rootd restarts in a row, the first 6 within 10 s,
-#          it is up, and an alert queued in rootd.db after them reaches it (#257). #220: alerts go to the box's own
+#          it is up, and an alert queued in rootd.db after them reaches it (#257). #473: with ntfy.sh dropped, ntfy's
+#          warning for a failed poll request on the alert topic, which names it, never reaches the journal, while the
+#          one for agentbox-gate does; with the drop-in's filter reset, it does. #220: alerts go to the box's own
 #          topic, agentbox-alerts- and 26 random base32 characters, root-only beside the token; reconcile keeps both,
 #          and replaces a token file that holds more than the token. The drop-in sandboxes ntfy: in its mount
 #          namespace _ntfy can't write the pool outside its own dirs, /tmp and /var/tmp are a private tmpfs, and with
@@ -288,6 +290,26 @@ gatealerts() { python3 -c "import sqlite3; print(sqlite3.connect(\"file:/var/lib
 check "  ... and rootd sends an alert queued in rootd.db after them: once in ntfy's cache, the outbox empty" 'queue_alert &&
   for i in $(seq 30); do [ "$(gatealerts)" = 1 ] && [ "$(outbox)" = 0 ] && break; sleep 1; done; echo "ntfy has $(gatealerts), the outbox $(outbox)"
   [ "$(gatealerts)" = 1 ] && [ "$(outbox)" = 0 ]'
+# #473: ntfy names the alert topic in its warning for a poll request that fails (topic=), and more users read the
+# journal than the topic file. The drop-in has journald discard each ntfy line that names an alert topic; ntfy's lines
+# on other topics stay. ntfy.sh in /etc/hosts as 192.0.2.1, which nft drops for _ntfy, fails each poll request after
+# ntfy's 10 s client timeout; rootd's refresh never reads /etc/hosts. A restart first drops ntfy's kept-alive
+# connection to ntfy.sh, which a poll request would reuse.
+tp=$(cat $M/control/ntfy/alerts.topic)
+pollwarn() { journalctl -u ntfy --since "@$1" -o cat | grep -F "Unable to publish poll request"; }
+check "#473 the drop-in has journald discard ntfy's lines that name an alert topic" 'systemctl show -P LogFilterPatterns ntfy | grep -qF "agentbox-alerts-[A-Z2-7]{26}"'
+echo "192.0.2.1 ntfy.sh # gate-473" >> /etc/hosts; systemctl restart ntfy; t4=$(date +%s); sleep 1
+check "  ... with ntfy.sh dropped, publishes on the alert topic and on agentbox-gate both fail their poll request: ntfy logs the warning for agentbox-gate, and no line with the alert topic" '
+  [ "$(c -H "Authorization: Bearer $T" -d gate-473 http://localhost/$tp)" = 200 ] && [ "$(c -H "Authorization: Bearer $T" -d gate-473 http://localhost/agentbox-gate)" = 200 ] &&
+  for i in $(seq 30); do pollwarn $t4 | grep -qF "topic=agentbox-gate" && break; sleep 1; done; sleep 2; pollwarn $t4; pollwarn $t4 | grep -qF "topic=agentbox-gate" &&
+  ! journalctl -u ntfy --since "@$t4" -o cat | grep -qF "${tp#agentbox-alerts-}"'
+mkdir -p /run/systemd/system/ntfy.service.d && printf "[Service]\nLogFilterPatterns=\n" > /run/systemd/system/ntfy.service.d/90-gate.conf
+systemctl daemon-reload; systemctl restart ntfy; t5=$(date +%s); sleep 1
+check "  ... with that filter reset by a runtime drop-in, the same publish on the alert topic logs a warning that names the topic" '[ -z "$(systemctl show -P LogFilterPatterns ntfy)" ] &&
+  [ "$(c -H "Authorization: Bearer $T" -d gate-473 http://localhost/$tp)" = 200 ] &&
+  for i in $(seq 30); do pollwarn $t5 | grep -qF "topic=$tp" && break; sleep 1; done; pollwarn $t5 | grep -qF "topic=$tp"'
+rm /run/systemd/system/ntfy.service.d/90-gate.conf; sed -i "/ # gate-473$/d" /etc/hosts; systemctl daemon-reload; systemctl restart ntfy
+check "  ... the drop-in's filter back, ntfy runs and fwcheck passes" 'systemctl show -P LogFilterPatterns ntfy | grep -qF "agentbox-alerts-" && systemctl is-active -q ntfy && $A fwcheck'
 systemctl start agentbox-agent-stub
 systemctl start agentbox-health.timer
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
