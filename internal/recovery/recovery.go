@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -107,23 +108,12 @@ var euid = os.Geteuid
 
 // PrivateDir refuses an --out dir that another local user could change before what is written there is read back:
 // recovery.pub before `agentbox seed` embeds it (#215), and the seed before its ISO is built (#218). dir must be a real
-// directory of the caller's with no group or other write. Each directory above it, with symlinks resolved, must be
-// root's or the caller's, and not writable by everyone unless it is sticky, as /tmp is: whoever can write there can
-// rename dir away and put another in its place.
+// directory of the caller's with no group or other write. The directories above it must pass SafeDirs: whoever can
+// write to one, or point a symlink on the way elsewhere, can put another dir in its place.
 // shortcut: group write above dir is let through, because macOS volumes often come group-writable (staff); so are
-// macOS ACLs and a symlink on dir's path that another user can swap. keygen and seed print recovery.pub's SHA-256, so a
-// swapped key still shows. Tighten it if keygen or seed must run on shared machines.
+// macOS ACLs. keygen and seed print recovery.pub's SHA-256, so a swapped key still shows. Tighten it if keygen or seed
+// must run on shared machines.
 func PrivateDir(dir string) error {
-	bad := func(p string, fi os.FileInfo, self bool) error {
-		u, m := int(fi.Sys().(*syscall.Stat_t).Uid), fi.Mode()
-		if u != euid() && (self || u != 0) {
-			return fmt.Errorf("--out %s: %s is owned by uid %d, not by you or root: use a directory of your own (mktemp -d makes one)", dir, p, u)
-		}
-		if (self && m.Perm()&0o022 != 0) || (!self && m.Perm()&0o002 != 0 && m&os.ModeSticky == 0) {
-			return fmt.Errorf("--out %s: %s is writable by others (%v): use a directory of your own (mktemp -d makes one)", dir, p, m)
-		}
-		return nil
-	}
 	fi, err := os.Lstat(filepath.Clean(dir)) // Clean: a trailing slash makes Lstat follow a symlink
 	if err != nil {
 		return err
@@ -131,25 +121,93 @@ func PrivateDir(dir string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("--out %s: not a directory (a symlink to one is refused too)", dir)
 	}
-	res, err := filepath.Abs(dir)
-	if err == nil {
-		res, err = filepath.EvalSymlinks(res)
-	}
+	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
-	for p := filepath.Dir(res); ; p = filepath.Dir(p) {
-		pi, err := os.Lstat(p)
+	if err := SafeDirs("--out "+dir, filepath.Dir(abs)); err != nil {
+		return err
+	}
+	return badDir("--out "+dir, dir, fi, true)
+}
+
+// SafeDirs refuses dir unless every directory its path goes through, from / and by way of each symlink on it, is
+// root's or the caller's and not writable by everyone unless it is sticky, and every symlink on it is root's or the
+// caller's: whoever can write to such a directory can rename what is below it away and put another in its place, and
+// whoever owns such a symlink can point it elsewhere, in a sticky dir too. PrivateDir checks the directories above
+// --out with it, and seed the directory of --iso, whose ISO another user could swap before it is copied to a stick
+// (#387). The path is resolved one name at a time, as the kernel does, so a symlink's target is checked where it
+// leads. what names the flag and path in the error.
+// shortcut: as above --out (PrivateDir), group write is let through, and so are ACLs. Ubuntu gives each user a group
+// of their own; on macOS a group-writable dir trusts every account in staff. Tighten it if seed must run on shared
+// machines.
+func SafeDirs(what, dir string) error {
+	p, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	cur, rest, links := "/", strings.Split(p, "/"), 0
+	fi, err := os.Lstat(cur)
+	if err != nil {
+		return err
+	}
+	if err := badDir(what, cur, fi, false); err != nil {
+		return err
+	}
+	for len(rest) > 0 {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur) // cur holds no symlink, so this is the directory the walk came through
+			continue
+		}
+		next := filepath.Join(cur, name)
+		fi, err := os.Lstat(next)
 		if err != nil {
 			return err
 		}
-		if err := bad(p, pi, false); err != nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if u := int(fi.Sys().(*syscall.Stat_t).Uid); u != euid() && u != 0 {
+				return fmt.Errorf("%s: %s is a symlink owned by uid %d, not by you or root: use a directory of your own (mktemp -d makes one)", what, next, u)
+			}
+			if links++; links > 40 { // Linux's limit
+				return fmt.Errorf("%s: %s: too many symlinks", what, dir)
+			}
+			t, err := os.Readlink(next)
+			if err != nil {
+				return err
+			}
+			if filepath.IsAbs(t) {
+				cur = "/"
+			}
+			rest = append(strings.Split(t, "/"), rest...)
+			continue
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("%s: %s is not a directory", what, next)
+		}
+		if err := badDir(what, next, fi, false); err != nil {
 			return err
 		}
-		if p == filepath.Dir(p) {
-			return bad(dir, fi, true)
-		}
+		cur = next
 	}
+	return nil
+}
+
+// badDir refuses p unless the caller or root owns it, and no one else can write to it. The caller's own --out dir
+// (self) must be theirs, with no group write either; a directory above it may be sticky.
+func badDir(what, p string, fi os.FileInfo, self bool) error {
+	u, m := int(fi.Sys().(*syscall.Stat_t).Uid), fi.Mode()
+	if u != euid() && (self || u != 0) {
+		return fmt.Errorf("%s: %s is owned by uid %d, not by you or root: use a directory of your own (mktemp -d makes one)", what, p, u)
+	}
+	if (self && m.Perm()&0o022 != 0) || (!self && m.Perm()&0o002 != 0 && m&os.ModeSticky == 0) {
+		return fmt.Errorf("%s: %s is writable by others (%v): use a directory of your own (mktemp -d makes one)", what, p, m)
+	}
+	return nil
 }
 
 // ParsePublic parses a PKIX PEM RSA public key of at least MinBits.
