@@ -828,12 +828,22 @@ func TestBuildCidataISORefusesSharedDir(t *testing.T) {
 	}
 	shared := mkdir(t, filepath.Join(t.TempDir(), "shared"), 0o777)
 	own := mkdir(t, filepath.Join(shared, "own"), 0o700)
-	for _, iso := range []string{filepath.Join(shared, "seed.iso"), filepath.Join(own, "seed.iso")} {
+	// a symlink in shared, which anyone could point elsewhere once the check is done, to a private dir; and a link of
+	// the caller's, in a private dir, that leads through it
+	priv := mkdir(t, filepath.Join(t.TempDir(), "priv"), 0o700)
+	link, hop := filepath.Join(shared, "link"), filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "hop"), 0o700), "hop")
+	for l, target := range map[string]string{link: priv, hop: link} {
+		if err := os.Symlink(target, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{shared, own, link, hop} {
+		iso := filepath.Join(d, "seed.iso")
 		if err := BuildCidataISO(dir, iso); err == nil || !strings.Contains(err.Error(), shared+" is writable by others") {
 			t.Errorf("BuildCidataISO(%s): %v, want it refused: %s is writable by others", iso, err, shared)
 		}
 	}
-	for d, want := range map[string]int{shared: 1, own: 0} { // shared holds own
+	for d, want := range map[string]int{shared: 2, own: 0, priv: 0} { // shared holds own and link
 		if ents, _ := os.ReadDir(d); len(ents) != want {
 			t.Errorf("the refused builds left %d entries in %s, want %d", len(ents), d, want)
 		}

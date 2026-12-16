@@ -207,7 +207,7 @@ Run this on your operator machine, from the repo root.
 | `recovery.pub` | The public key, PKIX PEM | Pass it to the seed. |
 
 - keygen refuses to overwrite either file.
-- It refuses a directory that is not yours, or that others can write. It also refuses one inside a directory that another user owns, or that everyone can write to and is not sticky, as `/tmp` is. Another user who could change the directory could swap `recovery.pub` before the seed reads it.
+- It refuses a directory that is not yours, or that others can write. It also refuses one inside a directory that another user owns, or that everyone can write to and is not sticky, as `/tmp` is. The same goes for a symlink on the path, and each directory it leads through. Another user who could change the directory could swap `recovery.pub` before the seed reads it.
 - It prints `recovery.pub`'s SHA-256, the value `shasum -a 256` gives. Keep it for step 2.
 - Store `recovery.key` offline, for example on a USB stick in a safe place. Keep a second copy somewhere else.
 
