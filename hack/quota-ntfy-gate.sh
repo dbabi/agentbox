@@ -297,19 +297,21 @@ check "  ... and rootd sends an alert queued in rootd.db after them: once in ntf
 # connection to ntfy.sh, which a poll request would reuse.
 tp=$(cat $M/control/ntfy/alerts.topic)
 pollwarn() { journalctl -u ntfy --since "@$1" -o cat | grep -F "Unable to publish poll request"; }
+# ntfyup: wait until the restarted ntfy answers on its socket
+ntfyup() { for i in $(seq 50); do curl -s -m 2 --unix-socket /run/ntfy/ntfy.sock http://localhost/v1/health | grep -q '"healthy":true' && return 0; sleep 0.2; done; return 1; }
 check "#473 the drop-in has journald discard ntfy's lines that name an alert topic" 'systemctl show -P LogFilterPatterns ntfy | grep -qF "agentbox-alerts-[A-Z2-7]{26}"'
-echo "192.0.2.1 ntfy.sh # gate-473" >> /etc/hosts; systemctl restart ntfy; t4=$(date +%s); sleep 1
+echo "192.0.2.1 ntfy.sh # gate-473" >> /etc/hosts; systemctl restart ntfy; ntfyup; t4=$(date +%s); sleep 1
 check "  ... with ntfy.sh dropped, publishes on the alert topic and on agentbox-gate both fail their poll request: ntfy logs the warning for agentbox-gate, and no line with the alert topic" '
   [ "$(c -H "Authorization: Bearer $T" -d gate-473 http://localhost/$tp)" = 200 ] && [ "$(c -H "Authorization: Bearer $T" -d gate-473 http://localhost/agentbox-gate)" = 200 ] &&
   for i in $(seq 30); do pollwarn $t4 | grep -qF "topic=agentbox-gate" && break; sleep 1; done; sleep 2; pollwarn $t4; pollwarn $t4 | grep -qF "topic=agentbox-gate" &&
   ! journalctl -u ntfy --since "@$t4" -o cat | grep -qF "${tp#agentbox-alerts-}"'
 mkdir -p /run/systemd/system/ntfy.service.d && printf "[Service]\nLogFilterPatterns=\n" > /run/systemd/system/ntfy.service.d/90-gate.conf
-systemctl daemon-reload; systemctl restart ntfy; t5=$(date +%s); sleep 1
+systemctl daemon-reload; systemctl restart ntfy; ntfyup; t5=$(date +%s); sleep 1
 check "  ... with that filter reset by a runtime drop-in, the same publish on the alert topic logs a warning that names the topic" '[ -z "$(systemctl show -P LogFilterPatterns ntfy)" ] &&
   [ "$(c -H "Authorization: Bearer $T" -d gate-473 http://localhost/$tp)" = 200 ] &&
   for i in $(seq 30); do pollwarn $t5 | grep -qF "topic=$tp" && break; sleep 1; done; pollwarn $t5 | grep -qF "topic=$tp"'
 rm /run/systemd/system/ntfy.service.d/90-gate.conf; sed -i "/ # gate-473$/d" /etc/hosts; systemctl daemon-reload; systemctl restart ntfy
-check "  ... the drop-in's filter back, ntfy runs and fwcheck passes" 'systemctl show -P LogFilterPatterns ntfy | grep -qF "agentbox-alerts-" && systemctl is-active -q ntfy && $A fwcheck'
+check "  ... the drop-in's filter back, ntfy runs and fwcheck passes" 'ntfyup && systemctl show -P LogFilterPatterns ntfy | grep -qF "agentbox-alerts-" && systemctl is-active -q ntfy && $A fwcheck'
 systemctl start agentbox-agent-stub
 systemctl start agentbox-health.timer
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
