@@ -84,9 +84,9 @@ hcheck() { n=$1; shift; if "$@" >>"$LOG" 2>&1; then log "PASS $n"; else log "FAI
 fwd() { SSH_AUTH_SOCK="$AG/agent.sock" ssh -F /dev/null -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
   -o IdentitiesOnly=yes -o ForwardAgent=yes -i "$VM/id_vm" -p "$SSH_PORT" boxadmin@127.0.0.1 "$1"; }
 # refused / forwarded: what a forwarded session sees of the gate's agent
-refused() { o=$(fwd 'echo "sock=${SSH_AUTH_SOCK:-unset}"; ssh-add -l; echo "rc=$?"' 2>&1) || :; echo "$o"
+refused() { o=$(fwd 'echo "sock=${SSH_AUTH_SOCK:-unset}"; ssh-add -l; echo "rc=$?"' 2>&1) || :; printf '%s\n' "$o"
   case $o in *sock=unset*rc=2*) ;; *) return 1 ;; esac; }
-forwarded() { o=$(fwd 'echo "sock=${SSH_AUTH_SOCK:-unset}"; ssh-add -l; echo "rc=$?"' 2>&1) || :; echo "$o"
+forwarded() { o=$(fwd 'echo "sock=${SSH_AUTH_SOCK:-unset}"; ssh-add -l; echo "rc=$?"' 2>&1) || :; printf '%s\n' "$o"
   case $o in *sock=/*"$AGFP"*rc=0*) ;; *) return 1 ;; esac; }
 # reconcile_fails NAME FILE BODY WANT: with FILE planted, reconcile fails naming WANT, sshd gets no reload, and the
 # forwarded agent stays refused; with FILE gone, or put back if it was there, reconcile passes and reloads sshd once
@@ -213,12 +213,12 @@ raw() { env -i PATH=/usr/bin:/bin HOME="$L/home" SSH_AUTH_SOCK="$AG/agent.sock" 
 session() { hack/vm.sh ssh 'cat /run/sg/l/session'; }
 clear_session() { hack/vm.sh ssh ': > /run/sg/l/session'; rm -f "$L/local-command" "$L/lf.sock"; }
 # hostile_seen: raw's session had an agent, a tty and the remote forward, and its local command ran on the Mac
-hostile_seen() { raw; seen=$(session); echo "$seen"; [ -e "$L/local-command" ] && echo "$seen" | grep -q '^agent=/.* tty=/dev/pts/' &&
-  echo "$seen" | grep -qx stdin=tty && echo "$seen" | grep -q "127\.0\.0\.1:$RF "; }
+hostile_seen() { raw; seen=$(session); printf '%s\n' "$seen"; [ -e "$L/local-command" ] && printf '%s\n' "$seen" | grep -q '^agent=/.* tty=/dev/pts/' &&
+  printf '%s\n' "$seen" | grep -qx stdin=tty && printf '%s\n' "$seen" | grep -q "127\.0\.0\.1:$RF "; }
 # hostile_kept_out: the CLI's two sessions through the hostile config had none of that, and no command of it ran
-hostile_kept_out() { seen=$(session); echo "$seen"; [ "$(echo "$seen" | grep -c '^agent=')" = 2 ] &&
-  ! echo "$seen" | grep -v '^agent=unset tty=unset$' | grep -q '^agent=' && [ "$(echo "$seen" | grep -cx stdin=notty)" = 2 ] &&
-  ! echo "$seen" | grep -q ":$RF " && [ ! -e "$L/local-command" ] && [ ! -e "$L/lf.sock" ] &&
+hostile_kept_out() { seen=$(session); printf '%s\n' "$seen"; [ "$(printf '%s\n' "$seen" | grep -c '^agent=')" = 2 ] &&
+  ! printf '%s\n' "$seen" | grep -v '^agent=unset tty=unset$' | grep -q '^agent=' && [ "$(printf '%s\n' "$seen" | grep -cx stdin=notty)" = 2 ] &&
+  ! printf '%s\n' "$seen" | grep -q ":$RF " && [ ! -e "$L/local-command" ] && [ ! -e "$L/lf.sock" ] &&
   ! hack/vm.sh ssh 'test -e /run/sg/l/remote-command'; }
 # keeps PHASE: what must hold after the install and after every boot
 keeps() {
