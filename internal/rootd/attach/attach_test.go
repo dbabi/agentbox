@@ -129,7 +129,15 @@ func TestSeenKeepsRotatedTokens(t *testing.T) {
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() { s.Watch(home, 10*time.Millisecond, stop); close(done) }()
-	time.Sleep(50 * time.Millisecond)
+	// the rotation comes after the watcher's first read, however late a loaded host runs it (#405)
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if all, _ := s.All(); slices.Contains(all, access) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the watcher never read the first access token")
+		}
+	}
 	creds(t, home, "gate-oauth-at-rotated-EEEEEEEEEEEEEEEEEEE")
 	close(stop)
 	<-done

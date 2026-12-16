@@ -19,22 +19,46 @@ import (
 // rescans, and thaws only once the rescan succeeded and the flag reads 0. It returns whether the fence is up; while a
 // repair runs, a second call returns at once. Consistent qgroups also get 2/0's limit moved with the usage outside
 // 2/0, so that usage never eats the reserve (#209).
-func (s *server) checkQuota() (bool, error) {
+func (s *server) checkQuota() (bool, error) { return s.check(false) }
+
+// check is checkQuota. With probe, it also probes accounting with the fence down (quota.Counting), as rootd's 5-minute
+// timer does: a rescan that root runs by hand while the fence is down can leave accounting off with the flag at 0,
+// and no other check would see it (#516). The other checks don't probe then: a task start's would add two commits to
+// its launch, and `agentbox quota check` is polled.
+func (s *server) check(probe bool) (bool, error) {
 	if !s.fenceMu.TryLock() {
 		return true, nil
 	}
 	defer s.fenceMu.Unlock()
-	return s.checkLocked()
+	return s.checkLocked(probe)
+}
+
+// startQuota is rootd's first qgroup check, before READY=1 so no writing op slips past it; a consistent one also thaws
+// a freeze a dead rootd left. A repair (a rescan can take minutes) runs after READY=1, with writing ops refused until it
+// ends: for a flag that is set or can't be read, and for a flag at 0 whose probe write goes uncounted (#516).
+// shortcut: a start that finds accounting on probes twice, here and in checkQuota; fold them if a probe grows costly.
+func (s *server) startQuota() {
+	s.fenced.Store(true)
+	if bad, err := s.inconsistent(); err != nil || bad || !s.counting() {
+		go s.checkQuota()
+		return
+	}
+	s.checkQuota()
 }
 
 // checkLocked is checkQuota with fenceMu held by the caller. A flag it can't read (quotas off) fences as a set one
 // does: the rescan then fails, so the fence holds until reconcile turns quotas back on and a check reads 0 (#209).
-func (s *server) checkLocked() (bool, error) {
+// The rescan itself checks that accounting runs (quota.Rescan). A fence that is up when a check reads the flag 0
+// comes down only once a probe write is counted too: on Linux 7.0 a rescan rootd didn't run, such as one a dead
+// rootd started or an admin's, can leave accounting off with the flag at 0 (#516). With probe, a fence that is down
+// comes up the same way when a probe write goes uncounted.
+func (s *server) checkLocked(probe bool) (bool, error) {
 	bad, err := s.inconsistent()
 	if err != nil {
 		log.Printf("quota: qgroups/inconsistent: %v", err)
 	}
-	if !bad && err == nil {
+	off := !bad && err == nil && (probe || s.fenced.Load()) && !s.counting()
+	if !bad && err == nil && !off {
 		// the episode is over, also when a rescan rootd didn't run cleared the flag
 		s.alerted = false
 		if s.fenced.Swap(false) { // at start too: a rootd that died mid-repair left its freeze behind
@@ -49,6 +73,8 @@ func (s *server) checkLocked() (bool, error) {
 		msg := "qgroups are inconsistent, so the disk reserve limits nothing: agents are frozen and writing ops refused until a rescan repairs it"
 		if err != nil {
 			msg = "the qgroup flag can't be read (are quotas off?), so the disk reserve may limit nothing: agents are frozen and writing ops refused until it reads 0"
+		} else if off {
+			msg = "qgroups read consistent, but a test write was not counted or failed, so the disk reserve may limit nothing: agents are frozen and writing ops refused until a rescan turns qgroup accounting back on"
 		}
 		log.Printf("ALERT quota: %s", msg)
 		go s.audit(map[string]any{"type": "ALERT", "reason": "qgroup_inconsistent"})
@@ -82,6 +108,21 @@ func (s *server) checkLocked() (bool, error) {
 	return false, nil
 }
 
+// counting probes qgroup accounting (quota.Counting): true when it runs, and with no probe (tests). A probe that
+// fails counts as accounting that is off, so the fence holds (#516).
+func (s *server) counting() bool {
+	if s.qcounting == nil {
+		return true
+	}
+	ok, err := s.qcounting()
+	if err != nil {
+		log.Printf("quota: accounting probe: %v", err)
+	} else if !ok {
+		log.Printf("quota: qgroups/inconsistent reads 0, but the kernel did not count a probe write: qgroup accounting is off (#516)")
+	}
+	return ok && err == nil
+}
+
 // moveLimit moves 2/0's limit with the usage outside 2/0 (quota.Refresh). Only consistent qgroups count 2/0's bytes
 // right. A failure leaves the limit where it was until the next check.
 func (s *server) moveLimit() {
@@ -93,8 +134,12 @@ func (s *server) moveLimit() {
 	}
 }
 
-// freeze sets cgroup.freeze on every active agent's user slice (its user manager, tasks and attach) and on the two
-// services that write inside 2/0: the proxy, which fills data/cache (§6.2), and agentbox-git, which writes git/ (#311).
+// frozenSvcs are the two services that write inside 2/0, by their svc-<svc>.sock name: the proxy, which fills
+// data/cache (§6.2), and agentbox-git, which writes git/ (#311). While the fence is up neither answers a call before
+// the thaw (#425).
+var frozenSvcs = map[string]string{"proxy": ProxyUnit, "git": GitUnit}
+
+// freeze sets cgroup.freeze on every active agent's user slice (its user manager, tasks and attach) and on frozenSvcs.
 // A unit with no cgroup has nothing running. shortcut: a service that starts or restarts while the fence is up (its
 // socket, a secret.set, a firewall repair) runs unfrozen until the next check; the tasks that feed it are frozen, and
 // rootd refuses the admin ops that write through it, so it has nothing to write meanwhile.
@@ -108,8 +153,10 @@ func (s *server) freeze(on bool) {
 	if on {
 		v = []byte("1")
 	}
-	cgs := []string{filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", ProxyUnit, "cgroup.freeze"),
-		filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", GitUnit, "cgroup.freeze")}
+	var cgs []string
+	for _, unit := range frozenSvcs {
+		cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", unit, "cgroup.freeze"))
+	}
 	for _, a := range all {
 		if a.Active {
 			cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice", "cgroup.freeze"))
@@ -128,6 +175,7 @@ func (s *server) freeze(on bool) {
 }
 
 // fenceDeny is the writing ops' refusal while the fence is up: BUSY, which never names its reason to the agent (§5.6).
+// It logs the refusal, so call it only for an op the fence refuses (#512).
 func (s *server) fenceDeny(op string) reply {
 	if !s.fenced.Load() {
 		return nil
@@ -137,7 +185,7 @@ func (s *server) fenceDeny(op string) reply {
 
 // fenceReply is the fence's BUSY; reason and error are for the human CLIs (task new, attach), never relayed to a task.
 func fenceReply(op string) reply {
-	rep := deny(floor(ops.Busy, "", op), "floor.quota_fence")
+	rep := denyOp(op, floor(ops.Busy, "", op), "floor.quota_fence")
 	rep["reason"], rep["error"] = "quota_fence", "qgroups are inconsistent: writing ops wait for the rescan"
 	return rep
 }
@@ -155,7 +203,7 @@ func (s *server) fenceAfter() {
 	go func() {
 		s.fenceMu.Lock() // waits out a check already running
 		defer s.fenceMu.Unlock()
-		s.checkLocked()
+		s.checkLocked(false)
 	}()
 }
 
