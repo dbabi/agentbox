@@ -450,7 +450,7 @@ type passkeyConfirmExec struct{}
 
 // Bind: an admin op, which no task sends.
 func (passkeyConfirmExec) Bind(*server, *bindCtx, map[string]any) (binding, reply) {
-	return binding{}, deny(floor(ops.FloorNever, "never_available", "passkey.confirm"), "floor.admin")
+	return binding{}, denyOp("passkey.confirm", floor(ops.FloorNever, "never_available", "passkey.confirm"), "floor.admin")
 }
 
 // confirmArgs are the named values of confirmable for row id: its bound inputs, its signer and the time.

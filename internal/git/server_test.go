@@ -23,6 +23,8 @@ import (
 	"testing/iotest"
 	"time"
 
+	"agentbox/internal/broker"
+	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -321,6 +323,21 @@ func TestServePushFetchTaint(t *testing.T) {
 	}
 	if n := len(b.audit.seen("type", "READ_INTENT")); n != before {
 		t.Fatalf("a clean fetch sent READ_INTENT (%d)", n-before)
+	}
+	// git gzips a request over 1 KiB, here the wants of 30 clean branches: its body decodes and parses (#506), so the
+	// fetch needs no read taint either
+	for i := range 30 {
+		commit(t, w, fmt.Sprintf("c%02d.txt", i), "c\n")
+		gitIn(t, w, "push", "-q", Repo(b.s.Root, "claude", "app"), fmt.Sprintf("HEAD:refs/heads/agent/claude/c%02d", i))
+	}
+	before = len(b.audit.seen("type", "READ_INTENT"))
+	out, err := gitTry(filepath.Join(c, "x"), append(env, "GIT_TRACE_CURL=1", "GIT_TRACE_CURL_NO_DATA=1"), "fetch", "-q", "origin",
+		"refs/heads/agent/claude/c*:refs/remotes/origin/c*")
+	if err != nil || !strings.Contains(out, "Content-Encoding: gzip") {
+		t.Fatalf("a fetch of 30 branches: %v, gzip %v", err, strings.Contains(out, "Content-Encoding: gzip"))
+	}
+	if n := len(b.audit.seen("type", "READ_INTENT")); n != before {
+		t.Fatalf("a clean fetch with a gzip body sent READ_INTENT (%d)", n-before)
 	}
 	// auditd down: a fetch that needs read taint fails closed
 	b.audit.reply = func(map[string]any) map[string]any { return map[string]any{"ok": false, "code": "AUDIT_UNAVAILABLE"} }
@@ -677,6 +694,15 @@ func TestWants(t *testing.T) {
 	if w, ok := Wants(zb.Bytes(), "gzip"); ok {
 		t.Errorf("a gzip body over %d decoded bytes parsed: %d wants, the last %s", maxWantBody, len(w), w[len(w)-1])
 	}
+	// #506: deflate blocks that decode to nothing stop at broker.Gunzip's bound, and then may want anything, also after
+	// 8 MiB of zeros, after which a decode bounded by bytes read them for about 0.8 s and 2 GiB
+	for _, c := range emptyBlockBodies(maxWantBody - 2048) {
+		var ok bool
+		var w []string
+		if d, n := brokertest.Cost(func() { w, ok = Wants(c.body, "gzip") }); ok || d > c.decode || n > 64<<20 {
+			t.Errorf("%s: %v %v in %v of CPU, %d MiB allocated", c.name, w, ok, d, n>>20)
+		}
+	}
 	if _, ok := Wants([]byte(v0), "br"); ok {
 		t.Error("an unknown encoding parsed")
 	}
@@ -1016,6 +1042,73 @@ func TestServeGzipPush(t *testing.T) {
 	}
 	if _, err := gitTry(repo, nil, "rev-parse", "-q", "--verify", "refs/heads/agent/claude/bomb"); err == nil {
 		t.Fatal("the push with a Content_Encoding header was stored")
+	}
+}
+
+// #506: a gzip push of deflate blocks that decode to nothing, which no decode cap sees, gets 413
+// CAP_REACHED{decoded_bytes} within its CPU time, with the service's allocation bounded, and none of it reaches
+// git: for 4 MiB of them the decoder would build new Huffman tables for every block, about 1 GiB of them. So does one
+// that decodes 8 MiB of zeros first, which a decode bounded by bytes refused only after about 1 s and 2 GiB: there
+// each decoded byte bought room for one more of empty blocks, and a push may decode to MaxPush plus spoolSlack. The
+// decode stops at its bound, and the rest of the body is read and dropped, as for a push past the cap.
+func TestServeGzipPushInflateBound(t *testing.T) {
+	b := newHTTPBox(t)
+	repo := Repo(b.s.Root, "claude", "app")
+	pushes := len(b.rd.seen("op", "push.report"))
+	for _, c := range emptyBlockBodies(16 << 20) {
+		// the push sends and spools its body too: brokertest.Refusal for each 4 MiB of it, as for the 4 MiB, and for each
+		// broker.InflateBlocks blocks its zeros buy past that
+		in := brokertest.Refusal*time.Duration(len(c.body)>>22) + brokertest.Refusal*time.Duration(c.zeros/broker.InflateBlockBytes)/broker.InflateBlocks
+		var r *http.Response
+		var out []byte
+		d, n := brokertest.Cost(func() {
+			req, _ := http.NewRequest(http.MethodPost, b.url+"/app/git-receive-pack", bytes.NewReader(c.body))
+			req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+			req.Header.Set("Content-Encoding", "gzip")
+			var err error
+			if r, err = httpClient.Do(req); err != nil {
+				t.Fatal(err)
+			}
+			out, _ = io.ReadAll(r.Body)
+			r.Body.Close()
+		})
+		if code, den, ok := ops.ParseDenialHeader(r.Header.Get(ops.DenialHeaderName)); r.StatusCode != 413 || !ok || code != ops.CapReached ||
+			den.What != "decoded_bytes" || d > in || n > 64<<20 {
+			t.Fatalf("%s: %d %q %.200q in %v of CPU, %d MiB allocated", c.name, r.StatusCode, r.Header.Get(ops.DenialHeaderName), out, d, n>>20)
+		}
+		denyRecord(t, b, "decoded_bytes")
+	}
+	if n := len(b.rd.seen("op", "push.report")); n != pushes {
+		t.Fatalf("git ran the push: %d more push.report", n-pushes)
+	}
+	if out, err := gitTry(repo, nil, "for-each-ref"); err != nil || strings.TrimSpace(out) != "" {
+		t.Fatalf("refs after the refused push: %q %v", out, err)
+	}
+	if l, _ := os.ReadDir(filepath.Join(b.s.Root, ".spool")); len(l) != 0 {
+		t.Fatalf("spool files left: %v", l)
+	}
+}
+
+// emptyBlockBodies are #506's gzip bodies: 4 MiB of deflate blocks that decode to nothing, and 8 MiB of zeros, then
+// such blocks up to size. decode is the CPU time a decode may take to refuse one: brokertest.Refusal for each
+// broker.InflateBlocks blocks the bound lets it start, as for the 4 MiB.
+func emptyBlockBodies(size int) []struct {
+	name   string
+	body   []byte
+	zeros  int
+	decode time.Duration
+} {
+	decode := func(zeros int) time.Duration {
+		return brokertest.Refusal * time.Duration(broker.InflateBlocks+zeros/broker.InflateBlockBytes) / broker.InflateBlocks
+	}
+	return []struct {
+		name   string
+		body   []byte
+		zeros  int
+		decode time.Duration
+	}{
+		{"4 MiB of empty blocks", brokertest.EmptyBlocks(4 << 20), 0, decode(0)},
+		{"8 MiB of zeros, then empty blocks", brokertest.EmptyBlocksAfter(make([]byte, 8<<20), size), 8 << 20, decode(8 << 20)},
 	}
 }
 
