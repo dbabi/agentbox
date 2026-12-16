@@ -411,6 +411,12 @@ func WriteNoCloud(c *Config, dir string, now time.Time) error {
 
 // BuildCidataISO packs dir (user-data, meta-data) into a NoCloud "cidata" ISO with xorriso.
 func BuildCidataISO(dir, out string) error {
+	// the ISO decides the admin password hash, SSH keys and release: no other local user may swap it before it is copied.
+	// Clean: the check, the temp file and the rename then all name one directory, also for a path with a link/.. in it
+	out = filepath.Clean(out)
+	if err := recovery.SafeDirs("--iso "+out, filepath.Dir(out)); err != nil {
+		return err
+	}
 	x, err := exec.LookPath("xorriso")
 	if err != nil {
 		return errors.New("xorriso not found (brew install xorriso / apt install xorriso)")
