@@ -246,6 +246,37 @@ func TestValidate(t *testing.T) {
 		ws); r == nil || r.what != "server_tool" {
 		t.Errorf("a code execution tool, only web_search allowed: %+v", r)
 	}
+	// #414: from code_execution_20250825 on, code execution runs its own bash and text editor, whose blocks carry their
+	// names. A later turn sends them back, with the files a command left (file_id); they pass as code execution's own
+	// blocks do: when the policy names code execution, or a web tool whose filtering ran them.
+	ce := `{"model":"claude-opus-5-5","max_tokens":1,"tools":[{"type":"web_search_20260209","name":"web_search"},{"type":"code_execution_20260120","name":"code_execution"}],"messages":[
+		{"role":"user","content":"count the lines"},
+		{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"bash_code_execution","input":{"command":"wc -l data.csv > $OUTPUT_DIR/n"}},
+			{"type":"bash_code_execution_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"bash_code_execution_result","stdout":"","stderr":"","return_code":0,
+				"content":[{"type":"bash_code_execution_output","file_id":"file_1"}]}},
+			{"type":"server_tool_use","id":"srvtoolu_2","name":"text_editor_code_execution","input":{"command":"view","path":"data.csv"}},
+			{"type":"text_editor_code_execution_tool_result","tool_use_id":"srvtoolu_2","content":{"type":"text_editor_code_execution_view_result","file_type":"text",
+				"content":"a\nb\nc","num_lines":3,"start_line":1,"total_lines":3}},
+			{"type":"text","text":"3 lines."}]},
+		{"role":"user","content":"thanks"}]}`
+	if ck, r := validate(msgs, []byte(ce), func(f string) bool { return f == "web_search" || f == "code_execution" }); r != nil ||
+		!slices.Equal(ck.server, []string{"web_search", "code_execution"}) {
+		t.Errorf("code execution's turn 2, web_search and code_execution allowed: %+v %v", r, ck.server)
+	}
+	later := strings.Replace(ce, `"tools":[{"type":"web_search_20260209","name":"web_search"},{"type":"code_execution_20260120","name":"code_execution"}],`, "", 1)
+	for name, allowed := range map[string]func(string) bool{"code_execution": func(f string) bool { return f == "code_execution" }, "web_search": ws,
+		"web_fetch": func(f string) bool { return f == "web_fetch" }} {
+		if _, r := validate(msgs, []byte(later), allowed); r != nil {
+			t.Errorf("code execution's blocks, without the tools, %s allowed: %+v", name, r)
+		}
+	}
+	if _, r := validate(msgs, []byte(later), func(f string) bool { return f == "file_search" }); r == nil {
+		t.Error("code execution's blocks, only file_search allowed: passed")
+	}
+	if _, r := validate(msgs, []byte(strings.Replace(later, `{"type":"bash_code_execution_output","file_id":"file_1"}`, "", 1)), nil); r == nil ||
+		r.what != "block_type" || r.ptr != "/messages/1/content/0/type" {
+		t.Errorf("code execution's blocks, no policy: %+v", r)
+	}
 	// OpenAI's store goes out false, whatever the request said
 	for _, b := range []string{`{"model":"gpt-5.5","input":"hi","store":true}`, `{"model":"gpt-5.5","input":"hi"}`} {
 		c, r := validate(resp, []byte(b), nil)
@@ -287,6 +318,56 @@ func TestValidate(t *testing.T) {
 	}
 	if c, _ := validate(msgs, []byte(cc), nil); c.maxOut != 32000 || !c.stream || c.model != "claude-opus-5-5" {
 		t.Errorf("checked %+v", c)
+	}
+}
+
+// #392: a server tool passes only when keys can bill what the vendor charges for it, even when the policy names its
+// family. Code execution bills its run time, which no reply reports, but costs nothing in a request that also has a
+// web search or web fetch tool of version 20260209 or later. OpenAI's code interpreter bills its containers by the
+// minute; image generation and the advisor bill another model's tokens. A file search bills per call, which the reply
+// lists: its reservation holds 10 calls, or max_tool_calls.
+func TestServerToolBilling(t *testing.T) {
+	msgs, resp := endpoints["/anthropic/v1/messages"], endpoints["/openai/v1/responses"]
+	all := func(string) bool { return true }
+	claude := func(tools string) string {
+		return `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"tools":[` + tools + `]}`
+	}
+	const exec = `{"type":"code_execution_20260120","name":"code_execution"}`
+	for _, c := range []struct {
+		name      string
+		ep        endpoint
+		body, ptr string
+	}{
+		{"code execution alone", msgs, claude(exec), "/tools/0/type"},
+		{"code execution beside a web search of 20250305", msgs, claude(exec + `,{"type":"web_search_20250305","name":"web_search"}`), "/tools/0/type"},
+		{"code execution beside a web fetch of 20250910", msgs, claude(`{"type":"web_fetch_20250910","name":"web_fetch"},` + exec), "/tools/1/type"},
+		{"OpenAI's code interpreter", resp, `{"model":"gpt-6.2-sol","input":"hi","tools":[{"type":"code_interpreter","container":{"type":"auto"}}]}`, "/tools/0/type"},
+		{"image generation", resp, `{"model":"gpt-6.2-sol","input":"hi","tools":[{"type":"image_generation"}]}`, "/tools/0/type"},
+		{"the advisor", msgs, claude(`{"type":"advisor_20260301","name":"advisor","model":"claude-opus-5-5"}`), "/tools/0/type"},
+	} {
+		if _, r := validate(c.ep, []byte(c.body), all); r == nil || r.what != "server_tool" || r.ptr != c.ptr {
+			t.Errorf("%s, the policy naming every family: %+v, want server_tool at %s", c.name, r, c.ptr)
+		}
+	}
+	for _, c := range []struct {
+		name         string
+		ep           endpoint
+		body         string
+		server       []string
+		fileSearches int64
+	}{
+		{"code execution beside a web search of 20260209", msgs, claude(exec + `,{"type":"web_search_20260209","name":"web_search"}`),
+			[]string{"code_execution", "web_search"}, 0},
+		{"code execution beside a web fetch of 20260209", msgs, claude(`{"type":"web_fetch_20260209","name":"web_fetch"},{"type":"code_execution_20260521","name":"code_execution"}`),
+			[]string{"web_fetch", "code_execution"}, 0},
+		{"a file search", resp, `{"model":"gpt-6.2-sol","input":"hi","tools":[{"type":"file_search","vector_store_ids":["vs_1"],"max_num_results":50}]}`,
+			[]string{"file_search"}, 10},
+		{"a file search, max_tool_calls 3", resp, `{"model":"gpt-6.2-sol","input":"hi","max_tool_calls":3,"tools":[{"type":"file_search","vector_store_ids":["vs_1"]}]}`,
+			[]string{"file_search"}, 3},
+	} {
+		if ck, r := validate(c.ep, []byte(c.body), all); r != nil || !slices.Equal(ck.server, c.server) || ck.fileSearches != c.fileSearches {
+			t.Errorf("%s: %+v, families %v, %d file searches reserved", c.name, r, ck.server, ck.fileSearches)
+		}
 	}
 }
 

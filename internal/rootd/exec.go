@@ -18,8 +18,12 @@ var agentRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // deny logs and returns a floor denial (§5.6). rule says why, for the journal only: an agent sees a rule only from
 // Cedar (leak rule 5), and a BUSY never names its reason (leak rule 6).
-func deny(d ops.Denial, rule string) reply {
-	log.Printf("DENY by=floor op=%s code=%s rule=%s id=%s", d.Op, d.Code, rule, d.ID)
+func deny(d ops.Denial, rule string) reply { return denyOp(d.Op, d, rule) }
+
+// denyOp is deny of op, which the journal line names also when d's op slot is empty: the slot holds only Cedar actions,
+// and an admin op such as task.new or agent.remove is none (#512).
+func denyOp(op string, d ops.Denial, rule string) reply {
+	log.Printf("DENY by=floor op=%s code=%s rule=%s id=%s", op, d.Code, rule, d.ID)
 	return reply{"ok": false, "denial": d}
 }
 

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
-	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -806,10 +805,11 @@ const spoolSlack = maxHeadBytes
 
 // spool makes a request body plain: net/http/cgi refuses a chunked body, and git sends one for every POST over
 // http.postBuffer. The body goes to a file in git/.spool, so it counts against git/'s quota, gzip-decoded first if gz,
-// and r gets it with its length. The file holds at most limit+1 bytes. over is true when the body had more: then the
-// rest is read and dropped at the body's pace, so the client has sent all of it before any reply, and its write can't
-// fail before it reads the reply. A push's head is read as it spools (readHead): one over its caps is a *headCap, with
-// the rest of the body read and dropped too, and refs are the refs its update lines name. done removes the file.
+// and r gets it with its length. The file holds at most limit+1 bytes. over is true when the body had more, or when
+// its gzip decode reached broker.Gunzip's bound on deflate blocks (#506): then the rest is read and dropped at the
+// body's pace, so the client has sent all of it before any reply, and its write can't fail before it reads the reply.
+// A push's head is read as it spools (readHead): one over its caps is a *headCap, with the rest of the body read and
+// dropped too, and refs are the refs its update lines name. done removes the file.
 func (s *Server) spool(r *http.Request, limit int64, gz, push bool) (done func(), refs []string, over bool, err error) {
 	dir := filepath.Join(s.Root, ".spool")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -822,12 +822,11 @@ func (s *Server) spool(r *http.Request, limit int64, gz, push bool) (done func()
 	done = func() { f.Close(); os.Remove(f.Name()) }
 	var src io.Reader = r.Body
 	if gz {
-		zr, err := gzip.NewReader(r.Body)
+		zr, err := broker.Gunzip(r.Body) // one member, as http-backend inflates it
 		if err != nil {
 			done()
 			return nil, nil, false, err
 		}
-		zr.Multistream(false) // one member, as http-backend inflates it
 		src = zr
 	}
 	src = io.LimitReader(src, limit+1)
@@ -847,7 +846,7 @@ func (s *Server) spool(r *http.Request, limit int64, gz, push bool) (done func()
 	if err == nil {
 		n, err = f.Seek(0, io.SeekCurrent)
 	}
-	if err == nil && n > limit {
+	if err == nil && n > limit || errors.Is(err, broker.ErrInflate) {
 		over = true
 		_, err = io.Copy(io.Discard, r.Body)
 	}
@@ -1156,7 +1155,7 @@ type upload struct {
 func parseUpload(b []byte, enc string) (upload, bool) {
 	var q upload
 	if enc == "gzip" || enc == "x-gzip" {
-		zr, err := gzip.NewReader(bytes.NewReader(b))
+		zr, err := broker.Gunzip(bytes.NewReader(b)) // a decode past its bound doesn't parse (#506)
 		if err != nil {
 			return q, false
 		}
