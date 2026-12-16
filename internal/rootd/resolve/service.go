@@ -94,6 +94,9 @@ func (s *Service) Resolve(ctx context.Context, svc, task string, e Entry) ([]net
 		}
 	}
 	allowed := func() (bool, error) {
+		if svc == "ntfy" { // rootd's own entry reads no list: a bad line in one stops no ntfy_dst refresh (#432)
+			return e == NtfyEntry, nil
+		}
 		l, err := LoadLists(s.Dir)
 		if err != nil {
 			return false, err
