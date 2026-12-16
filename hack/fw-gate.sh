@@ -40,6 +40,8 @@
 #            box's own connections get their replies; an enabled ufw that allows 11434 opens nothing
 #          - the input chain's policy set to accept, a rule inserted in it, the chain deleted, or a prefix added to
 #            ssh_from4 each keep the stand-in from starting, and a firewall restart repairs each
+#          - the output chain deleted keeps the stand-in from starting; the restart's load makes it again after the
+#            input chain, whose rules nft then lists first, and its own table check passes (#490)
 #          - after a reboot: the sets are back and the stand-in starts at boot, with no failed unit; the firewall was up
 #            before network-pre.target and systemd-networkd, and needs nothing from reconcile
 # The sets rootd fills come from the real agentbox-rootd.service: rootd records the fixed port_allow tuples itself, and
@@ -260,6 +262,7 @@ altered "nftables.service unmasked" 'systemctl unmask nftables.service' 'systemc
 altered "the input chain's policy set to accept" 'nft chain inet agentbox input "{ policy accept; }"'
 altered "an input rule accepting tcp dport 11434" 'nft insert rule inet agentbox input tcp dport 11434 accept'
 altered "the input chain deleted" 'nft flush chain inet agentbox input && nft delete chain inet agentbox input'
+altered "the output chain deleted" 'nft flush chain inet agentbox output && nft delete chain inet agentbox output'
 altered "a prefix the seed never named added to ssh_from4" "nft add element inet agentbox ssh_from4 '{ 203.0.113.0/24 }'"
 check "a table with an extra hooked chain fails the firewall load itself (fail closed)" 'nft add chain inet agentbox evil "{ type filter hook output priority -10; policy accept; }" && ! systemctl restart agentbox-firewall.service && ! systemctl is-active agentbox-firewall.service && journalctl -u agentbox-firewall.service -n 20 -o cat | grep -q "stateless hash"'
 # #218: a restart restarts only the units that run, and the table checks out once the chain is gone: the repair restarts
