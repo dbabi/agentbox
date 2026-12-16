@@ -2,19 +2,23 @@ package gate
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"agentbox/internal/audit"
 	"agentbox/internal/canary"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
@@ -76,6 +80,26 @@ func newServer(t testing.TB, fwd func(map[string]any) ([]byte, error), set ...fu
 
 // trace is T1's trace.
 const trace = "trace_01JF0000000000000000000000"
+
+// addTask registers task id on s in a dir made the §2.1 way, as newServer does for T1.
+func addTask(t *testing.T, s *Server, id string) *task {
+	t.Helper()
+	td := filepath.Join(s.Dir, "t", id)
+	if err := os.MkdirAll(td, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(td, -1, os.Getgid()); err != nil { // BSD dirs take their parent's group
+		t.Fatal(err)
+	}
+	if err := os.Chmod(td, os.ModeSetgid|0o750); err != nil {
+		t.Fatal(err)
+	}
+	if rep := s.Control([]byte(`{"call":"register","task":"` + id + `","agent":"claude","chain":["agent:claude"]}`)); rep["ok"] != true {
+		t.Fatalf("register %s: %v", id, rep)
+	}
+	t.Cleanup(func() { s.revoke(id) })
+	return s.tasks[id]
+}
 
 func call(t *testing.T, s *Server, tk *task, line string) rpcRep {
 	t.Helper()
@@ -140,6 +164,83 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 		if r := call(t, s, tk, bad); r.Error == nil || r.Error.Code == ops.RPCDenial {
 			t.Fatalf("%s: want a JSON-RPC error, got %+v", bad, r)
 		}
+	}
+}
+
+// #457: a line over its method's cap, but within the 512 KiB its socket reads, is the gate's own
+// CAP_REACHED{body_bytes}, and goes through Deny as a DENY by gate that names the task and its agent. A memory.write
+// line a byte over 64 KiB names its op there, and a repeat in its minute carries the first one's id and sends no
+// record. An unknown method's record names no op, as auditd's sink takes only a registry op, and taskrun's
+// task.result, which names none either, repeats it. None of them reaches rootd, and the task's revoke sends each
+// window's count.
+func TestRequestCapDeny(t *testing.T) {
+	recs := make(chan map[string]any, 16)
+	co := &audit.Coalescer{Send: func(r map[string]any) error { recs <- r; return nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go co.Run(ctx)
+	s, _ := newServer(t, func(map[string]any) ([]byte, error) {
+		t.Error("a line over its cap reached rootd")
+		return nil, errors.New("no rootd")
+	}, func(s *Server) { s.Deny, s.Revoked = co.Deny, co.Flush })
+	const id = "task_01JF0000000000000000000000" // minted: auditd's sink takes no other as a record's task
+	tk := addTask(t, s, id)
+	refused := func(method, op string) ops.Denial {
+		t.Helper()
+		head, tail := `{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":{"body":"`, `"}}`
+		r := call(t, s, tk, head+strings.Repeat("x", MaxRequest+1-len(head)-len(tail))+tail)
+		var d ops.Denial
+		if r.Error != nil {
+			json.Unmarshal(r.Error.Data, &d)
+		}
+		if d.Code != "CAP_REACHED" || d.What != "body_bytes" || d.By != "gate" || d.Op != op || d.Limit == nil || *d.Limit != MaxRequest {
+			t.Fatalf("a %s line a byte over 64 KiB: %+v", method, r)
+		}
+		return d
+	}
+	next := func() map[string]any {
+		t.Helper()
+		select {
+		case r := <-recs:
+			return r
+		case <-time.After(5 * time.Second):
+			t.Fatal("no record")
+			return nil
+		}
+	}
+	check := func(r map[string]any, d ops.Denial, count int64) {
+		t.Helper()
+		body := maps.Clone(r)
+		delete(body, "type")
+		b, _ := json.Marshal(body)
+		err := ops.CheckDenyRecord("DENY", b)
+		if op, _ := r["op"].(string); r["type"] != "DENY" || r["id"] != d.ID || r["code"] != "CAP_REACHED" || r["what"] != "body_bytes" ||
+			r["by"] != "gate" || r["task"] != id || r["agent"] != "claude" || op != d.Op || r["count"] != count || err != nil {
+			t.Fatalf("record %s (sink: %v), want CAP_REACHED{body_bytes} by gate for %s and claude, op %q, count %d, id %s", b, err, id, d.Op,
+				count, d.ID)
+		}
+	}
+	first := refused("memory.write", "memory.write")
+	check(next(), first, 1)
+	if d := refused("memory.write", "memory.write"); d.ID != first.ID {
+		t.Fatalf("a repeat in the minute got id %s, want the first one's %s", d.ID, first.ID)
+	}
+	unknown := refused("x.unknown", "")
+	check(next(), unknown, 1)
+	if d := refused("task.result", ""); d.ID != unknown.ID {
+		t.Fatalf("task.result got id %s, want the op-less window's %s", d.ID, unknown.ID)
+	}
+	s.revoke(id)
+	a, b := next(), next()
+	if a["op"] == nil {
+		a, b = b, a
+	}
+	check(a, first, 2)
+	check(b, unknown, 2)
+	select {
+	case r := <-recs:
+		t.Fatalf("one record too many: %v", r)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 

@@ -71,7 +71,7 @@ func cmdAgentboxd(args []string) error {
 		return errors.New("agentboxd: want exactly the svc-gate socket from systemd")
 	}
 	send := func(rec map[string]any) error { return audit.Send(auditAgentboxdSock, rec) }
-	deny := &audit.Coalescer{Send: send} // Cedar's DENY records (§9): DENY_FLOOD{by: cedar} at each task's revoke
+	deny := &audit.Coalescer{Send: send} // Cedar's and the gate's own DENY records (§9, #457), flushed at each task's revoke
 	go deny.Run(context.Background())
 	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, forwardWait(req)) },
 		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) }, CLIs: []string{"claude", "codex"},
