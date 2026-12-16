@@ -1,8 +1,13 @@
 package quota
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -178,5 +183,140 @@ func TestQgroupsGone(t *testing.T) {
 	}
 	if err := qgroupsGone(filepath.Join(dir, "none"), []string{"5"}, 0); err != nil { // quotas off: no qgroups dir
 		t.Fatal(err)
+	}
+}
+
+// #516: Counting's probe. Running accounting counts the probe file at the commit; accounting that Linux left off
+// counts nothing, so the referenced count stays as it was. A probe file that a stopped rootd left goes first, with a
+// commit, or the new probe's commit would free as many bytes as it adds. The qgroup is named as rootID names it, and
+// its count is read from its sysfs dir, 0_<id>.
+func TestCounting(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "0_261"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const id = "0/261"
+	ref, probe := filepath.Join(dir, "0_261", "referenced"), filepath.Join(dir, "qgroup-probe")
+	const base = 16384
+	on, count, commits := true, uint64(base), 0
+	write := func() { os.WriteFile(ref, []byte(strconv.FormatUint(count, 10)+"\n"), 0o644) }
+	write()
+	commit := func() error { // the qgroup's count after a commit: the subvolume's base, plus the probe file once counted
+		commits++
+		if on {
+			count = base
+			if fi, err := os.Stat(probe); err == nil {
+				count += uint64(fi.Size())
+			}
+		}
+		write()
+		return nil
+	}
+	if ok, err := counting(dir, id, probe, commit); !ok || err != nil {
+		t.Fatalf("accounting on: %v %v", ok, err)
+	}
+	if _, err := os.Stat(probe); !errors.Is(err, fs.ErrNotExist) || count != base || commits != 2 {
+		t.Fatalf("after the probe: file %v, count %d, %d commits", err, count, commits)
+	}
+	on = false
+	if ok, err := counting(dir, id, probe, commit); ok || err != nil {
+		t.Fatalf("accounting off: %v %v", ok, err)
+	}
+	on = true
+	os.WriteFile(probe, make([]byte, probeBytes), 0o600)
+	commit()
+	if ok, err := counting(dir, id, probe, commit); !ok || err != nil || count != base {
+		t.Fatalf("with a leftover probe file: %v %v, count %d", ok, err, count)
+	}
+	if _, err := counting(dir, "0/262", probe, commit); err == nil {
+		t.Fatal("a count that can't be read must be an error")
+	}
+	if _, err := counting(dir, id, probe, func() error { return errors.New("sync: input/output error") }); err == nil {
+		t.Fatal("a commit that fails must be an error")
+	}
+}
+
+// #516: Rescan runs again while a rescan leaves the flag at 0 but a probe write goes uncounted, rescanTries times at
+// most, then fails ErrAccountingOff. A flag still set after a rescan is the caller's, with no probe, and so is a
+// probe that fails.
+func TestRescanCounted(t *testing.T) {
+	errProbe := errors.New("open /var/lib/agentbox/control/qgroup-probe: no space left on device")
+	var rescans, probes int
+	var flag bool
+	var counted []bool
+	var probeErr error
+	rescan := func() error { rescans++; return nil }
+	inconsistent := func() (bool, error) { return flag, nil }
+	counting := func() (bool, error) {
+		probes++
+		if probeErr != nil {
+			return false, probeErr
+		}
+		ok := len(counted) == 0 || counted[0]
+		if len(counted) > 0 {
+			counted = counted[1:]
+		}
+		return ok, nil
+	}
+	for _, c := range []struct {
+		name            string
+		flag            bool
+		counted         []bool
+		probeErr        error
+		rescans, probes int
+		err             error
+	}{
+		{"counted at once", false, nil, nil, 1, 1, nil},
+		{"counted after a second rescan", false, []bool{false}, nil, 2, 2, nil},
+		{"never counted", false, []bool{false, false, false}, nil, rescanTries, rescanTries, ErrAccountingOff},
+		{"the flag still set", true, nil, nil, 1, 0, nil},
+		{"a probe that fails", false, nil, errProbe, 1, 1, errProbe},
+	} {
+		rescans, probes, flag, counted, probeErr = 0, 0, c.flag, c.counted, c.probeErr
+		err := rescanCounted(rescan, inconsistent, counting)
+		if rescans != c.rescans || probes != c.probes || (c.err == nil) != (err == nil) || c.err == ErrAccountingOff && !errors.Is(err, ErrAccountingOff) {
+			t.Errorf("%s: %d rescans, %d probes, %v", c.name, rescans, probes, err)
+		}
+	}
+	if err := rescanCounted(func() error { return errors.New("rescan: quota not enabled") }, inconsistent, counting); err == nil {
+		t.Error("a rescan that fails must be an error")
+	}
+}
+
+// #516: a stale qgroup is a level-0 one in sysfs (in memory) with no item on disk, as Linux 7.0 leaves one when a
+// dropped snapshot's qgroup leaves its 1/N with a rescan needed. Higher levels and the dir's files are none.
+func TestStale(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"0_5", "0_272", "0_276", "0_285", "1_1", "2_0"} {
+		os.Mkdir(filepath.Join(dir, d), 0o755)
+	}
+	for _, f := range []string{"inconsistent", "drop_subtree_threshold", "0_999"} { // a file is no qgroup
+		os.WriteFile(filepath.Join(dir, f), []byte("0\n"), 0o644)
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qs := map[string]Qgroup{"0/5": {}, "0/272": {}, "1/1": {}, "2/0": {}}
+	if got := stale(ents, qs); !slices.Equal(got, []string{"0/276", "0/285"}) {
+		t.Fatalf("stale %q", got)
+	}
+}
+
+// #516: Rescan's wait for the drops is bounded. Linux drops a deleted subvolume only once no process holds it open, so
+// a `btrfs subvolume sync` can wait for good while the fence is up; past dropWait the rescan runs anyway. A sync that
+// fails is an error.
+func TestSyncDropsBounded(t *testing.T) {
+	defer func(d time.Duration) { dropWait = d }(dropWait)
+	dropWait = 100 * time.Millisecond
+	t0 := time.Now()
+	if err := syncDrops("sleep", "30"); err != nil || time.Since(t0) > 10*time.Second {
+		t.Fatalf("a sync that waits for good: %v after %v", err, time.Since(t0))
+	}
+	if err := syncDrops("sh", "-c", "exit 0"); err != nil {
+		t.Fatalf("a sync that ends: %v", err)
+	}
+	if err := syncDrops("sh", "-c", "echo 'ERROR: cannot find' >&2; exit 1"); err == nil || !strings.Contains(err.Error(), "cannot find") {
+		t.Fatalf("a sync that fails: %v", err)
 	}
 }

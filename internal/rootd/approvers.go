@@ -230,7 +230,7 @@ type approverBound struct {
 
 // Bind: an admin op, which no task sends.
 func (approverExec) Bind(*server, *bindCtx, map[string]any) (binding, reply) {
-	return binding{}, deny(floor(ops.FloorNever, "never_available", "approver.add"), "floor.admin")
+	return binding{}, denyOp("approver.add", floor(ops.FloorNever, "never_available", "approver.add"), "floor.admin")
 }
 
 func (approverExec) Recheck(*server, string, pendingP, json.RawMessage) reply { return nil }

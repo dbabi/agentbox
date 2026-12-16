@@ -2,7 +2,6 @@ package broker
 
 import (
 	"bytes"
-	"compress/gzip"
 	"errors"
 	"io"
 	"log"
@@ -277,9 +276,10 @@ func (p *paced) Read(b []byte) (int, error) {
 }
 
 // ReadBody reads r's body within the caps (#115): at most max bytes as sent (body_bytes) and, for a gzip body, at most
-// max bytes decoded (decoded_bytes), so a zip bomb stops at the cap; all within the server's ReadTimeout and at the
-// pace of Paced (read_timeout). Memory stays within about twice max. It then lifts the connection's read deadline, so
-// a long streamed answer is not cut off once ReadTimeout passes.
+// max bytes decoded (decoded_bytes), so a zip bomb stops at the cap, with Gunzip's bound on the decode's work, which
+// refuses as decoded_bytes too (#506); all within the server's ReadTimeout and at the pace of Paced (read_timeout).
+// Memory stays within about twice max. It then lifts the connection's read deadline, so a long streamed answer is not
+// cut off once ReadTimeout passes.
 func ReadBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte, error) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, io.NopCloser(Paced(w, r)), max))
 	var mb *http.MaxBytesError
@@ -300,16 +300,17 @@ func ReadBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte, error)
 	case enc != "gzip":
 		return nil, ErrEncoding
 	}
-	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	zr, err := Gunzip(bytes.NewReader(raw))
 	if err != nil {
 		return nil, ErrEncoding
 	}
-	zr.Multistream(false)
 	out, err := io.ReadAll(io.LimitReader(zr, max+1))
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrInflate):
+		return nil, &Capped{"decoded_bytes", max}
+	case err != nil:
 		return nil, ErrEncoding
-	}
-	if int64(len(out)) > max {
+	case int64(len(out)) > max:
 		return nil, &Capped{"decoded_bytes", max}
 	}
 	return out, nil
