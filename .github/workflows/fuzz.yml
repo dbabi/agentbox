@@ -21,7 +21,7 @@ on:
         default: ''
 # a run that outlasts a day must not overlap the next one: that would hold twice the runners (hack TestFuzzWorkflowDay)
 concurrency:
-  group: fuzz
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.filter != '' && 'fuzz-filtered' || 'fuzz' }} # a filtered run goes beside the nightly: waiting in fuzz, the next nightly run would cancel it (#780)
   cancel-in-progress: false
 permissions:
   contents: read
