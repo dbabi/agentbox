@@ -187,9 +187,15 @@ func denialSchema(reg []Op, t []CodeDef) []byte {
 
 func denySchema(reg []Op, t []CodeDef) []byte {
 	keep1k := js{"type": "string", "maxLength": 1024}
-	var byCode []js // by is one of the code's enforcers (§5.6), as CheckDenyRecord checks
+	// by is one of the code's enforcers (§5.6), and what one of the code's whats, or none for a code with none, as
+	// CheckDenyRecord checks (#441)
+	var byCode []js
 	for _, c := range t {
-		byCode = append(byCode, js{"if": js{"properties": js{"code": js{"const": c.Name}}}, "then": js{"properties": js{"by": enum(c.By)}}})
+		then := js{"properties": js{"by": enum(c.By), "what": enum(allWhats([]CodeDef{c}))}}
+		if len(c.Whats) == 0 {
+			then = js{"properties": js{"by": enum(c.By)}, "not": js{"required": []string{"what"}}}
+		}
+		byCode = append(byCode, js{"if": js{"properties": js{"code": js{"const": c.Name}}}, "then": then})
 	}
 	doc := js{
 		"$schema": "https://json-schema.org/draft/2020-12/schema", "$comment": header + " ARCHITECTURE.md §9: what auditd's sink accepts.",

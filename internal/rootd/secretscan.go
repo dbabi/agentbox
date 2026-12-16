@@ -236,6 +236,8 @@ func covered(hits, acked []secrets.Hit) bool {
 // is saved, so a scan that fails, or a rootd that stops mid-scan, leaves the next task to scan again (#208). One scan
 // of a workspace runs at a time, so an older one can't save over a newer one's hits (#224). The scan gets the
 // workspace's canary hashes and counts each copy of a canary apart, as no hit: rescan returns that count too (#289).
+// A task that registers while the scan runs, and copies its canary in at once, is not in those hashes: its copy is a
+// hit whose MAC is its canary's, and rescan counts it apart too, while the task lives (#421).
 // A scan whose row can't be read or saved still returns its hits, so a grant it refuses names them (#224).
 func (t *tasks) rescan(acct Account, ack int, firstTask bool) ([]secrets.Hit, int, reply) {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
@@ -245,8 +247,6 @@ func (t *tasks) rescan(acct Account, ack int, firstTask bool) ([]secrets.Hit, in
 	if _, err := t.db.Exec(`UPDATE secret_scan SET checked=0 WHERE workspace=?`, ws); err != nil {
 		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": err.Error()}
 	}
-	// shortcut: a task that starts while this scan runs and copies its canary into the workspace at once is reported
-	// as a credential, until the next scan; check the matched spans after the scan if that shows up in practice
 	known, err := t.canaries(ws)
 	if err != nil {
 		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": "the workspace's canaries: " + err.Error()}
@@ -260,6 +260,16 @@ func (t *tasks) rescan(acct Account, ack int, firstTask bool) ([]secrets.Hit, in
 	if err != nil && !capped {
 		log.Printf("secret scan %s: %v", acct.Name, err)
 		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": "the workspace credential scan failed, so tasks stay blocked: " + err.Error()}
+	}
+	live, err := t.canaryMACs(acct, key)
+	if err != nil {
+		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": "the workspace's canaries: " + err.Error()}
+	}
+	before := len(hits)
+	hits = slices.DeleteFunc(hits, func(h secrets.Hit) bool { return live[h.MAC] })
+	if late := before - len(hits); late > 0 {
+		n += late
+		log.Printf("secret scan %s: %d hits are canaries of tasks that started during the scan, counted apart", acct.Name, late)
 	}
 	st, _, err := t.loadScan(ws)
 	if err != nil {
@@ -294,6 +304,26 @@ func (t *tasks) rescan(acct Account, ack int, firstTask bool) ([]secrets.Hit, in
 func (t *tasks) scanLock(ws string) *sync.Mutex {
 	v, _ := t.scans.LoadOrStore(ws, &sync.Mutex{})
 	return v.(*sync.Mutex)
+}
+
+// canaryMACs is, under the scan key, the MAC a hit of each canary that a live task of acct's workspace holds would
+// have (#421). A hit with one of them is the canary itself: an HMAC of anything else matches none.
+func (t *tasks) canaryMACs(acct Account, key []byte) (map[string]bool, error) {
+	rows, err := t.db.Query(`SELECT c.canary FROM task_canaries c JOIN task_registry r ON r.task = c.task WHERE r.agent=? AND r.uid=?`,
+		acct.Name, acct.UID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return nil, err
+		}
+		out[secrets.Input{Key: key}.MAC([]byte(c))] = true
+	}
+	return out, rows.Err()
 }
 
 // canaries is the SHA-256 of each canary ws's tasks were given (#289), newest first. Past secrets.MaxCanaries the

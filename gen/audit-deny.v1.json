@@ -13,6 +13,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -33,6 +38,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -52,6 +62,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -77,6 +92,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -99,6 +119,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -118,6 +143,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -137,6 +167,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -166,6 +201,28 @@
                 "proxy"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "artifacts",
+                "body_bytes",
+                "bus_messages",
+                "connections",
+                "decoded_bytes",
+                "gh_reads_hour",
+                "header_bytes",
+                "header_timeout",
+                "memory_bytes",
+                "memory_rows",
+                "memory_writes_task",
+                "push_bytes_day",
+                "quote_items_task",
+                "quote_items_trace",
+                "read_timeout",
+                "ref_update_bytes",
+                "ref_updates"
+              ],
+              "type": "string"
             }
           }
         }
@@ -186,6 +243,17 @@
                 "cedar"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "children",
+                "cycle",
+                "deadline",
+                "hop",
+                "not_cancelable",
+                "parent_ended"
+              ],
+              "type": "string"
             }
           }
         }
@@ -199,6 +267,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -218,6 +291,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -237,6 +315,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -256,6 +339,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -281,6 +369,15 @@
                 "floor"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "agent_24h",
+                "agent_ops_24h",
+                "task_budget",
+                "task_open"
+              ],
+              "type": "string"
             }
           }
         }
@@ -300,6 +397,20 @@
                 "floor"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "approval_expired",
+                "cas_changed",
+                "policy_changed",
+                "ref_moved",
+                "remote_changed",
+                "secrets_changed",
+                "signer_revoked",
+                "stale_base",
+                "taint_moved"
+              ],
+              "type": "string"
             }
           }
         }
@@ -313,6 +424,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -338,6 +454,19 @@
                 "floor"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "batch_member_open",
+                "batch_open",
+                "batch_remote_not_private",
+                "batch_shape",
+                "batch_text_cap",
+                "closure_too_large",
+                "context_too_large",
+                "own_cas_pending"
+              ],
+              "type": "string"
             }
           }
         }
@@ -355,6 +484,16 @@
             "by": {
               "enum": [
                 "floor"
+              ],
+              "type": "string"
+            },
+            "what": {
+              "enum": [
+                "exposure_443",
+                "never_available",
+                "protected_package",
+                "protected_unit",
+                "vendor_host"
               ],
               "type": "string"
             }
@@ -376,6 +515,12 @@
                 "floor"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "deputy_host"
+              ],
+              "type": "string"
             }
           }
         }
@@ -389,6 +534,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -409,6 +559,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -434,6 +589,18 @@
                 "floor"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "no_commits",
+                "not_found",
+                "other",
+                "pr_exists",
+                "rate_limited",
+                "ruleset",
+                "unreachable"
+              ],
+              "type": "string"
             }
           }
         }
@@ -447,6 +614,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -466,6 +638,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -485,6 +662,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -504,6 +686,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -523,6 +710,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
@@ -553,6 +745,13 @@
                 "git"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "deputy_host",
+                "session"
+              ],
+              "type": "string"
             }
           }
         }
@@ -570,6 +769,13 @@
             "by": {
               "enum": [
                 "proxy"
+              ],
+              "type": "string"
+            },
+            "what": {
+              "enum": [
+                "llm_vendor",
+                "plain_http"
               ],
               "type": "string"
             }
@@ -593,6 +799,12 @@
                 "git"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "non_public"
+              ],
+              "type": "string"
             }
           }
         }
@@ -614,6 +826,13 @@
                 "git"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "no_such_name",
+                "unavailable"
+              ],
+              "type": "string"
             }
           }
         }
@@ -631,6 +850,14 @@
             "by": {
               "enum": [
                 "proxy"
+              ],
+              "type": "string"
+            },
+            "what": {
+              "enum": [
+                "blocked",
+                "refused",
+                "timeout"
               ],
               "type": "string"
             }
@@ -652,6 +879,22 @@
                 "keys"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "beta_header",
+                "block_type",
+                "dropped_field",
+                "endpoint",
+                "field",
+                "max_tokens",
+                "model",
+                "server_tool",
+                "source_type",
+                "tool_type",
+                "url_field"
+              ],
+              "type": "string"
             }
           }
         }
@@ -669,6 +912,13 @@
             "by": {
               "enum": [
                 "keys"
+              ],
+              "type": "string"
+            },
+            "what": {
+              "enum": [
+                "agent",
+                "trace"
               ],
               "type": "string"
             }
@@ -690,6 +940,15 @@
                 "keys"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "auth",
+                "reflect",
+                "timeout",
+                "unreachable"
+              ],
+              "type": "string"
             }
           }
         }
@@ -709,6 +968,15 @@
                 "forwarder"
               ],
               "type": "string"
+            },
+            "what": {
+              "enum": [
+                "egress",
+                "gate",
+                "git",
+                "llm"
+              ],
+              "type": "string"
             }
           }
         }
@@ -722,6 +990,11 @@
           }
         },
         "then": {
+          "not": {
+            "required": [
+              "what"
+            ]
+          },
           "properties": {
             "by": {
               "enum": [
