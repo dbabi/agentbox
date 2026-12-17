@@ -1,7 +1,7 @@
 #!/bin/sh
 # Week 3 gates for the disk reserve and packaged ntfy (PLAN.md row 3, ARCHITECTURE.md §2, §2.1, §3.2, §4.1, §6.1) on
 # the local QEMU VM, arm64 UEFI, none mode.
-#   hack/quota-ntfy-gate.sh [uefi|bios] [install|quota|ntfy ...]   default: all three, in order
+#   hack/quota-ntfy-gate.sh [uefi|bios] [install|quota|ntfy|cas ...]   default: install quota ntfy, in order
 # uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline; firstboot's install.sh puts in the
 #          ntfy package and agentbox-reconcile sets up quotas and ntfy.
@@ -34,6 +34,13 @@
 #          user in agentbox-notify with only lo in its network namespace. #644: ntfy is behind-proxy, so a tailnet peer
 #          that spends its rate-limit and auth-failure tokens through the front gets 429, and the box's own publish on
 #          ntfy's socket still gets 200.
+# cas      the content store (#738, milestone 7): rootd.db has STRICT cas, cas_refs and cas_reservations and the
+#          pending_cas trigger beside the move table; cas/ is root:root 0700 with .stage, ctx, debs and files. os-25: cas/'s
+#          limit is 10% of the pool, then 1 GiB after `agentbox budget set` with cas.max_bytes, and still 1 GiB after
+#          reconcile. A root writer filling cas/.stage gets EDQUOT at that limit while control state outside 2/0 still
+#          writes 100 MiB. Planted orphans (objects no row names in ctx/ and files/, a staging leftover, a pnd_ ref and
+#          reservation with no row, a row with no object) go at rootd's start, and again, planted while rootd runs with
+#          --sweep-interval 5s, at its next sweep tick; an untracked plan dir in debs/ stays both times.
 # A run with ntfy first checks that ntfy.sh answers from here, before install, and the ntfy block checks it from the
 # box after the reboot (hack/preflight.sh, #147); there each check that needs ntfy.sh prints ENV, not FAIL, when it
 # doesn't answer. PREFLIGHT_NTFY=host:port (test only) points the first check elsewhere. PASS/FAIL/ENV lines go to
@@ -318,7 +325,63 @@ check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"
 EOF
   ;;
-*) die "unknown scenario $s (install, quota or ntfy)" ;;
+cas)
+  up
+  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+sql() { python3 - "$@" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect("/var/lib/agentbox/rootd.db", timeout=30)
+r = c.execute(sys.argv[1], sys.argv[2:]).fetchall()
+c.commit()
+for row in r:
+    print(*row)
+PY
+}
+check "#738 rootd.db has STRICT cas, cas_refs and cas_reservations, and the pending_cas trigger on pending" '
+  [ "$(sql "select count(*) from sqlite_master where type=? and name in (?, ?, ?) and sql like ?" table cas cas_refs cas_reservations "%STRICT")" = 3 ] &&
+  [ "$(sql "select tbl_name from sqlite_master where type=? and name=?" trigger pending_cas)" = pending ]'
+check "#738 cas/ is root:root 0700, with .stage, ctx, debs and files" '[ "$(stat -c "%U:%G %a" $M/cas)" = "root:root 700" ] &&
+  for d in .stage ctx debs files; do [ -d $M/cas/$d ] || exit 1; done'
+C=$(qid $M/cas)
+check "#738 os-25: cas/'s limit is 10% of the pool ($((S / 10)))" '[ "$(qg $C max_exclusive)" = $((S / 10)) ]'
+printf 'cas.max_bytes = 1073741824\n' > /tmp/gate-cas.toml
+check "  ... 1 GiB after agentbox budget set with cas.max_bytes" '$A budget set --file /tmp/gate-cas.toml && [ "$(qg $C max_exclusive)" = 1073741824 ]'
+check "  ... and still 1 GiB after reconcile" '$A reconcile && [ "$(qg $C max_exclusive)" = 1073741824 ]'
+check "#738 a root writer filling cas/.stage gets EDQUOT at the 1 GiB limit" 'e=$(dd if=/dev/urandom of=$M/cas/.stage/gate-fill bs=1M count=1300 conv=fsync 2>&1)
+  echo "$e" | grep -aq "Disk quota exceeded" && [ $(stat -c %s $M/cas/.stage/gate-fill) -le $((1 << 30)) ]'
+check "  ... while control state outside 2/0 still writes 100 MiB" 'mkdir -p $M/audit && dd if=/dev/urandom of=$M/audit/gate-cas bs=1M count=100 conv=fsync &&
+  [ $(stat -c %s $M/audit/gate-cas) = $((100 << 20)) ]'
+rm -f $M/cas/.stage/gate-fill $M/audit/gate-cas; btrfs filesystem sync $M
+# orphans: each kind the sweep drops, and an untracked plan dir it spares
+D1=$(printf o1 | sha256sum | cut -c1-64) D2=$(printf o2 | sha256sum | cut -c1-64) D3=$(printf o3 | sha256sum | cut -c1-64)
+D4=$(printf o4 | sha256sum | cut -c1-64) DP=$(printf plan | sha256sum | cut -c1-64) H=pnd_0GATE000000000000000000000
+plant() {
+  mkdir -p $M/cas/ctx/$D1/d && echo x > $M/cas/ctx/$D1/d/f && echo y > $M/cas/files/$D2 &&
+  mkdir -p $M/cas/.stage/${H}.t/x && mkdir -p $M/cas/debs/$DP/debs && echo "{}" > $M/cas/debs/$DP/plan.json &&
+  mkdir -p $M/cas/ctx/$D3 && echo z > $M/cas/ctx/$D3/f &&
+  sql "insert or ignore into cas values(?, ?, 2, 1)" ctx $D3 >/dev/null && sql "insert or ignore into cas_refs values(?, ?, ?)" ctx $D3 $H >/dev/null &&
+  sql "insert or ignore into cas_reservations values(?, ?, ?, 5, 1)" $H debs gate >/dev/null &&
+  sql "insert or ignore into cas values(?, ?, 3, 1)" file $D4 >/dev/null
+}
+# gone: no orphan, staging leftover, dangling ref or reservation, or object of either is left; the plan dir stays
+gone() { [ ! -e $M/cas/ctx/$D1 ] && [ ! -e $M/cas/files/$D2 ] && [ ! -e $M/cas/.stage/${H}.t ] && [ ! -e $M/cas/ctx/$D3 ] &&
+  [ "$(sql "select (select count(*) from cas_refs where holder=?) + (select count(*) from cas_reservations where holder=?) + (select count(*) from cas where digest in (?, ?))" $H $H $D3 $D4)" = 0 ] &&
+  [ -f $M/cas/debs/$DP/plan.json ]; }
+check "#738 planted orphans: an object no row names in ctx/ and files/, a staging leftover, a pnd_ ref and reservation with no row, a row with no object" 'plant'
+check "  ... rootd's start sweeps them, and spares the untracked plan dir in debs/" 'systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd && gone'
+RS=/run/systemd/system/agentbox-rootd.service.d
+mkdir -p $RS && printf '[Service]\nExecStart=\nExecStart=%s rootd --sweep-interval 5s\n' $A > $RS/50-gate-cas.conf && systemctl daemon-reload
+check "  ... rootd with a 5 s sweep" 'systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd && systemctl show -P ExecStart agentbox-rootd.service | grep -q "sweep-interval 5s"'
+check "  ... orphans planted while it runs go at its next sweep tick, and the plan dir stays" 'plant && for i in $(seq 30); do gone && break; sleep 1; done; gone'
+rm -f $RS/50-gate-cas.conf; systemctl daemon-reload; systemctl restart agentbox-rootd.service ntfy.service
+rm -rf $M/cas/debs/$DP
+printf '' > /tmp/gate-cas.toml
+check "the budgets back to their defaults: cas/ at 10% of the pool again" '$A budget set --file /tmp/gate-cas.toml && [ "$(qg $C max_exclusive)" = $((S / 10)) ]'
+check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+echo "fails=$fails"
+EOF
+  ;;
+*) die "unknown scenario $s (install, quota, ntfy or cas)" ;;
 esac; done
 # the stand-in goes back off at boot, as shipped: a gate run next on this disk crashes rootd on purpose
 echo 'rm -f /etc/systemd/system/multi-user.target.wants/agentbox-agent-stub.service; systemctl poweroff' | root >/dev/null 2>&1 || :

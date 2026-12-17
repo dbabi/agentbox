@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"agentbox/internal/budgets"
 	"agentbox/internal/rootd/gens"
 )
 
@@ -64,9 +65,32 @@ func ParentLimit(size, free, rfer uint64) uint64 {
 	return min(b-slack, size-min(size, Reserve(size)))
 }
 
-// CASMax is budgets.toml cas.max_bytes' default: 10% of the pool. shortcut: budgets.toml isn't read yet; it lands
-// with the budget ops, and the default applies until then.
-func CASMax(size uint64) uint64 { return size / 10 }
+// CASMax is cas/'s exclusive limit on a pool of size bytes: budgets.toml's cas.max_bytes, 0 being 10% of the pool
+// (§3.2). Ensure and Verify read the file each time, and budget.set applies a new value at once (LimitCAS). A file that
+// doesn't parse reads as the defaults here, as accounts.CacheMax reads it: budget.set writes only a file that parses,
+// and rootd starts no task and binds nothing while one doesn't (#349).
+func CASMax(size uint64) uint64 {
+	b, err := budgets.Read(budgetsPath)
+	if err != nil {
+		b = budgets.Budgets{}
+	}
+	return b.CASMax(size)
+}
+
+// budgetsPath is budgets.toml; tests point it at their own.
+var budgetsPath = budgets.Path
+
+// LimitCAS applies b's cas.max_bytes to cas/ now: budget.set's half of CASMax.
+func LimitCAS(b budgets.Budgets) error {
+	size, err := fsSize(Agentbox)
+	if err != nil {
+		return err
+	}
+	return LimitSubvol(gens.CASDir, b.CASMax(size))
+}
+
+// Space is the pool's size and the bytes free to an unprivileged writer: binding admission's room check (#738).
+func Space() (size, free uint64, err error) { return fsSpace(Agentbox) }
 
 func run(name string, args ...string) ([]byte, error) {
 	return runIn(context.Background(), name, args...)
@@ -505,8 +529,9 @@ func Run(name string, args ...string) ([]byte, error) { return run(name, args...
 // EnsureSubvol creates p as a subvolume, or checks that it is one.
 func EnsureSubvol(p string) error { return ensureSubvol(p) }
 
-// AgentMax is an agent's default 1/N exclusive limit: a quarter of the pool. 2/0 still caps all agents together.
-// shortcut: budgets.toml isn't read yet; budget.set re-applies a per-agent value once it lands.
+// AgentMax is an agent's default 1/N exclusive limit, when agent.add gives no diskBytes: a quarter of the pool. 2/0
+// still caps all agents together. budget.set doesn't move it: the limits budget.set applies are cache.agent_max_bytes
+// on each agent's data/cache/<name> and cas.max_bytes on cas/ (LimitCAS).
 func AgentMax(size uint64) uint64 { return size / 4 }
 
 // AgentQgroup is agent N's level-1 qgroup.

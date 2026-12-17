@@ -253,6 +253,9 @@ func (w *denyWin) record() map[string]any {
 	if w.r.Subject != nil {
 		rec["subject"] = *w.r.Subject
 	}
+	if w.r.Limit != nil { // the cap a refusal met (#738), a BUSY's too, which its reply never shows
+		rec["limit"] = *w.r.Limit
+	}
 	return rec
 }
 
