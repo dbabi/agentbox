@@ -166,6 +166,8 @@ ask.status row gh.pr.comment pending
 ask.status row gh.pr.comment refused STALE{taint_moved}
 disk.usage FLOOR_NEVER{never_available} floor
 disk.usage TASK_ENDED floor
+file.write ADMISSION_REJECTED{file_too_large} floor
+file.write ADMISSION_REJECTED{own_cas_pending} floor
 file.write ASK_CAP{task_budget} floor
 file.write ASK_DENIED floor
 file.write AUDIT_UNAVAILABLE floor

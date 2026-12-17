@@ -21,7 +21,8 @@ import (
 // casWrite is file.write's test executor with a CAS binder, as #28's will bind: admission of kind file for the
 // content, the content kept as the replaced file's bytes, then testWrite's binding. Content "refuse" refuses after
 // its Put, as a binder whose later check fails; content "big" stands for a replaced file one byte over the cap, which
-// no request can carry under the 64 KiB args cap.
+// no request can carry under the 64 KiB args cap; content "swept" drops the ticket's reservation after its Put, as a
+// sweep would have.
 type casWrite struct{ testWrite }
 
 func (w casWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
@@ -42,6 +43,9 @@ func (w casWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, rep
 		if err == nil {
 			_, err = t.Put(filepath.Join(st, "prev"))
 		}
+		if err == nil && content == "swept" {
+			_, err = s.db.Exec(`DELETE FROM cas_reservations WHERE holder=?`, c.id)
+		}
 		if err != nil {
 			return binding{}, deny(floor(ops.EffectFailed, "", "file.write"), "test.cas")
 		}
@@ -53,11 +57,12 @@ func (w casWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, rep
 }
 
 // casRig is the git rig with a content store under its dir and casWrite as file.write's executor, whose effect fails
-// on content "fail"; ran counts the effects that ran.
+// on content "fail"; ran counts the effects that ran, and atRun is what the store held for the last one's row while it
+// ran.
 type casRig struct {
 	*gitRig
-	ran int
-	mu  sync.Mutex
+	ran, atRun int
+	mu         sync.Mutex
 }
 
 func newCASRig(t *testing.T) *casRig {
@@ -82,8 +87,9 @@ func newCASRig(t *testing.T) *casRig {
 		})
 	})
 	executors["file.write"] = casWrite{testWrite{func(id string, args map[string]any) (map[string]any, error) {
+		held := g.held(t, id)
 		g.mu.Lock()
-		g.ran++
+		g.ran, g.atRun = g.ran+1, held
 		g.mu.Unlock()
 		if args["content"] == "fail" {
 			return nil, errors.New("the test effect fails")
@@ -239,13 +245,22 @@ func TestCASTicketExits(t *testing.T) {
 		t.Fatalf("pending.deny: %v", rep)
 	}
 	empty("a denied ask")
-	// a run: its row holds them while it executes, and its final move drops them, executed or failed
+	// a run: its own row holds the ref and the reservation while it executes, and its final move drops them, executed
+	// or failed
 	for _, c := range []struct{ content, code string }{{"runs", ""}, {"fail", "EFFECT_FAILED"}} {
 		before := g.ran
-		if code, _ := codeOf(g.write(task, "claude", c.content, "run")); code != c.code || g.ran != before+1 {
-			t.Fatalf("a run of %q: %s, ran %d", c.content, code, g.ran-before)
+		if code, _ := codeOf(g.write(task, "claude", c.content, "run")); code != c.code || g.ran != before+1 || g.atRun != 2 {
+			t.Fatalf("a run of %q: %s, ran %d, its row held %d", c.content, code, g.ran-before, g.atRun)
 		}
 		empty("a run of " + c.content)
+	}
+	// a reservation a sweep dropped before the row binds no row, asked or run
+	rows := g.n(t, `SELECT count(*) FROM pending`)
+	for _, outcome := range []string{"ask", "run"} {
+		if code, _ := codeOf(g.write(task, "claude", "swept", outcome)); code != "EFFECT_FAILED" || g.n(t, `SELECT count(*) FROM pending`) != rows {
+			t.Fatalf("a %s with its reservation gone: %s", outcome, code)
+		}
+		empty("a " + outcome + " whose reservation went")
 	}
 }
 
