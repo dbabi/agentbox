@@ -104,7 +104,8 @@ leaves() { l=$(qg 2/0 max_referenced) b=$(( $(stat -f -c %a $M) * $(stat -f -c %
 # The apps stage's helpers (#746). sq SQL ARGS... prints rootd.db's rows, read-only, one a line, its columns joined by
 # |. part UID PARTS N: user-UID.slice holds an equal part of PARTS per 10000 of RAM for each of N, as systemd scales a
 # percentage, with no swap and no MemoryHigh, in the unit and in its cgroup once it runs. appusers lists the app
-# accounts; active UNIT waits up to 60 s for UNIT to run.
+# accounts; active UNIT waits up to 60 s for UNIT to run. The stage sends them with printf: sh's echo would turn the
+# \n in sq's Python into a line break.
 APPS='sq() { python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:\"+sys.argv[1]+\"?mode=ro\", uri=True); print(\"\n\".join(\"|\".join(str(v) for v in r) for r in c.execute(sys.argv[2], sys.argv[3:])))" $M/rootd.db "$@"; }
 part() { _m=$(( $(getconf _PHYS_PAGES) * ($2 / $3) / 10000 * $(getconf PAGESIZE) )) _c=/sys/fs/cgroup/user.slice/user-$1.slice
   echo "user-$1.slice: want MemoryMax $_m ($2 per 10000 / $3)"; systemctl show -p MemoryMax -p MemorySwapMax -p MemoryHigh user-$1.slice
@@ -388,7 +389,7 @@ EOF
   ;;
 apps)
   up
-  { echo "$PRELUDE"; echo "$APPS"; cat <<'EOF'; } | guest
+  { echo "$PRELUDE"; printf '%s\n' "$APPS"; cat <<'EOF'; } | guest
 # #746: the AGENTBOX_TEST_APPS hook makes apps as a deploy's Alloc does: rows, stores in the owner's 1/N, then the
 # accounts. Names are unique per run, so the checks also pass on a box that ran them before.
 X=$(date +%s | tail -c 6) PA=pa$X PB=pb$X PC=pc$X W=web$X AP=api$X
@@ -465,7 +466,7 @@ check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"
 EOF
   reboot_vm
-  { echo "$PRELUDE"; echo "$APPS"; cat <<'EOF'; } | guest
+  { echo "$PRELUDE"; printf '%s\n' "$APPS"; cat <<'EOF'; } | guest
 read -r PA PB PC W AP M1 M2 M3 NA NB < /var/tmp/accounts-gate.names
 check "after a reboot, reconcile brings back the same app users, uids and apps rows" '[ -s /var/tmp/accounts-gate.appusers ] && [ "$(appusers)" = "$(cat /var/tmp/accounts-gate.appusers)" ] &&
   [ "$(sq "select m, owner, owner_n, name, state from apps order by m")" = "$(cat /var/tmp/accounts-gate.apps)" ]'
