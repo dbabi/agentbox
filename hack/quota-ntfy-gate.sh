@@ -355,10 +355,12 @@ rm -f $M/cas/.stage/gate-fill $M/audit/gate-cas; btrfs filesystem sync $M
 # orphans: each kind the sweep drops, and an untracked plan dir it spares
 D1=$(printf o1 | sha256sum | cut -c1-64) D2=$(printf o2 | sha256sum | cut -c1-64) D3=$(printf o3 | sha256sum | cut -c1-64)
 D4=$(printf o4 | sha256sum | cut -c1-64) DP=$(printf plan | sha256sum | cut -c1-64) H=pnd_0GATE000000000000000000000
+# plant: each orphan is made whole in cas/gate-plant, a name the sweep leaves alone, then renamed into place, so a sweep
+# tick between two steps can't make a step fail; the rows go in after their objects
 plant() {
-  mkdir -p $M/cas/ctx/$D1/d && echo x > $M/cas/ctx/$D1/d/f && echo y > $M/cas/files/$D2 &&
-  mkdir -p $M/cas/.stage/${H}.t/x && mkdir -p $M/cas/debs/$DP/debs && echo "{}" > $M/cas/debs/$DP/plan.json &&
-  mkdir -p $M/cas/ctx/$D3 && echo z > $M/cas/ctx/$D3/f &&
+  T=$M/cas/gate-plant && rm -rf $T && mkdir -p $T/d1/d $T/d3 $T/st/x && echo x > $T/d1/d/f && echo y > $T/d2 && echo z > $T/d3/f &&
+  mkdir -p $M/cas/debs/$DP/debs && echo "{}" > $M/cas/debs/$DP/plan.json &&
+  mv $T/d1 $M/cas/ctx/$D1 && mv $T/d2 $M/cas/files/$D2 && mv $T/st $M/cas/.stage/${H}.t && mv $T/d3 $M/cas/ctx/$D3 && rmdir $T &&
   sql "insert or ignore into cas values(?, ?, 2, 1)" ctx $D3 >/dev/null && sql "insert or ignore into cas_refs values(?, ?, ?)" ctx $D3 $H >/dev/null &&
   sql "insert or ignore into cas_reservations values(?, ?, ?, 5, 1)" $H debs gate >/dev/null &&
   sql "insert or ignore into cas values(?, ?, 3, 1)" file $D4 >/dev/null
