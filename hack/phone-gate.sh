@@ -573,12 +573,12 @@ check "#25 its file.write asks: NEEDS_SIGNATURE, reason tainted, channel cli_or_
 check "  ... and ntfy's alert of it carries its view link, https://<box>/#<pending id>, as its Click" 'for i in $(seq 30); do
   ntfy_msgs $TN "agentbox: ask from ph" | grep -qx "https://$BOX/#$W1 .*$W1.*" && break; sleep 1; done; ntfy_msgs $TN "agentbox: ask from ph" | grep -qx "https://$BOX/#$W1 .*$W1.*"'
 printf '{"op":"pending.get","id":"%s"}\n' $W1 > $G/get
-check "#25 approve.sock's pending.get of it, as approvald calls it: exactly P, H, its text, rpId the box and allow $GP's passkey" '
+check "#25 approve.sock's pending.get of it, as approvald calls it: exactly P, H, its texts, rpId the box and allow $GP's passkey" '
   approve $G/get > $G/get.out && cat $G/get.out && python3 - $G/get.out $W1 $BOX "$(h $W1)" "$(credb64 $R1)" <<PY
 import json, sys
 r = json.loads(open(sys.argv[1]).read())
 sys.exit(not (sorted(r) == ["allow", "h", "id", "ok", "p", "plaintext", "related", "rpId"] and r["ok"] is True and r["id"] == sys.argv[2] and
-              r["rpId"] == sys.argv[3] and r["h"] == sys.argv[4] and r["allow"] == [sys.argv[5]] and r["plaintext"] == {"content": "one"}))
+              r["rpId"] == sys.argv[3] and r["h"] == sys.argv[4] and r["allow"] == [sys.argv[5]] and r["plaintext"] == {"content": "one", "diff": "one"}))
 PY'
 TM=$(($(date +%s) * 1000))
 check "#25 an assertion for the ntfy front's origin, :8443, is refused" '[ "$(assert -key $KD/k1 -origin https://$BOX:8443 $W1)" = "$REFUSED" ]'
