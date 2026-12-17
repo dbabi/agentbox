@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -199,8 +198,7 @@ func (s *Server) itemResources(t *task, o ops.Op, args map[string]any) ([]policy
 	if err != nil {
 		return nil, err
 	}
-	own := policy.Resource{Type: "App", ID: t.agent + "/", Attrs: map[string]any{"owner": policy.Ref{Type: "Agent", ID: t.agent},
-		"manifestChanged": true, "exposureChanged": true}}
+	own := policy.OwnApp(t.agent+"/", t.agent)
 	for i, r := range rs {
 		switch r.Type {
 		case "App":
@@ -213,8 +211,8 @@ func (s *Server) itemResources(t *task, o ops.Op, args map[string]any) ([]policy
 }
 
 // resources are policy.ResourcesFor's, with the gate's own data: a Domain's id is its host lowercased with one
-// trailing dot removed, and on a test box (TestApps) a clean path under /srv/<executor>/ has App::"<executor>", owned
-// by the executor. Every other App is the missing one until milestone 7 keeps apps.
+// trailing dot removed, and every named app is the executor's own (#746) but, on a test box, one MissingApps names,
+// which is the missing one, as is a path's app under /srv/<that name>/.
 func (s *Server) resources(t *task, o ops.Op, args map[string]any) ([]policy.Resource, error) {
 	rs, err := policy.ResourcesFor(o.Name, args, t.agent, t.skills)
 	if err != nil {
@@ -224,15 +222,23 @@ func (s *Server) resources(t *task, o ops.Op, args map[string]any) ([]policy.Res
 		switch r.Type {
 		case "Domain":
 			rs[i].ID = strings.TrimSuffix(strings.ToLower(r.ID), ".")
+		case "App":
+			rs[i] = s.missing(r)
 		case "Path":
-			p, _ := r.Attrs["path"].(string)
-			if rest, ok := strings.CutPrefix(p, "/srv/"+t.agent+"/"); s.TestApps && ok && rest != "" && path.Clean(p) == p {
-				rs[i].Attrs["app"] = policy.Resource{Type: "App", ID: t.agent,
-					Attrs: map[string]any{"owner": policy.Ref{Type: "Agent", ID: t.agent}, "manifestChanged": true, "exposureChanged": true}}
+			if a, ok := r.Attrs["app"].(policy.Resource); ok {
+				rs[i].Attrs["app"] = s.missing(a)
 			}
 		}
 	}
 	return rs, nil
+}
+
+// missing is App a, or the missing app of its id when MissingApps names it: <executor>/<name>.
+func (s *Server) missing(a policy.Resource) policy.Resource {
+	if _, name, _ := strings.Cut(a.ID, "/"); slices.Contains(s.MissingApps, name) {
+		return policy.MissingApp(a.ID)
+	}
+	return a
 }
 
 // workspaceBound is Cedar's workspaceBound (§8, Appendix D): a workspace-bindable write to the executor's own scope,

@@ -144,6 +144,10 @@ func newGitRig(t *testing.T) *gitRig {
 	if _, err := accounts.Add(db, "claude", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	// claude's apps a (M 1) and claude (M 2), which the test file.write effect's paths name, as AGENTBOX_TEST_APPS makes
+	// them on a test box (#746)
+	testApp(t, db, "claude", "a")
+	testApp(t, db, "claude", "claude")
 	g.task, g.c = g.startTask(t)
 	if _, err := db.Exec(`INSERT INTO remotes VALUES('origin','app','claude','https://github.com/acme/app','R_1','private',1)`); err != nil {
 		t.Fatal(err)

@@ -291,10 +291,11 @@ Each service runs as its own Linux user, with only the access it needs.
 ### Accounts
 
 - `agentbox agent add --name <name>` makes a Linux user `ag-<name>` with uid `70000+N`.
-  In the design, each app is a user `app-<name>` with uid `71000+M` (milestone 7).
+  Each app gets a Linux user `app-<M>` with uid `71000+M`, named by its number alone, so no app name is in the user list (milestone 7). Nothing makes an app yet but a test hook: deploys come with the rest of the app work.
 - rootd allocates N from its `ids` table and never reuses it, so a removed agent's uid and sub-id range never come back.
 - Each agent gets its own 65536-wide sub-uid range, its own disk quota (a btrfs qgroup) and its own CPU, memory and IO limits.
 - The agents share 75% of the box's RAM in equal parts, with no swap. With two agents, each can hold 37.5%.
+  While any app exists, the agents share 60% and the apps 15%.
   A task that goes past its agent's part is killed whole, which frees its tmpfs, and other agents' tasks run on.
   Adding an agent shrinks every agent's part at once, so a task already past its new part is killed.
   `agentbox os health` alerts when the box itself runs short of memory.
@@ -528,7 +529,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### Apps
 
-*Designed (milestone 7).*
+*Designed (milestone 7). Built so far: each app's account and disk space, under its agent's quota, and `app.status`, which shows an agent only its own apps.*
 
 - Agents can deploy small apps.
   Each app runs as a rootless pod with no network.

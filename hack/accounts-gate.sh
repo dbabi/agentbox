@@ -1,6 +1,6 @@
 #!/bin/sh
 # Agent accounts gate (PLAN.md row 5-6, ARCHITECTURE.md §4.1, Appendix C) on the local QEMU VM, arm64 UEFI, none mode.
-#   hack/accounts-gate.sh [install|checks ...]   default: both, in order
+#   hack/accounts-gate.sh [install|checks|apps ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, agentbox-accounts.service and
 #          the regenerated gen/ reach the box by the real path (make release, install.sh).
 # checks   `agentbox agent add` over rootd-admin.sock makes ag-<name> with uid/gid 70000+N, nologin and a root-owned
@@ -36,6 +36,17 @@
 #          agent's name (#487); a subvolume in data/ that 2/0 doesn't count stops reconcile. A foreign /etc/subuid
 #          entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the same accounts and
 #          nothing failed.
+# apps     #746, m7-app-accounts: rootd's AGENTBOX_TEST_APPS hook makes three apps of two agents, as a first deploy's
+#          Alloc does: rows in state stopped beside ids rows <owner>/<app>, then app-<M> with uid/gid 71000+M, nologin
+#          and a root-owned empty home, its 65536-wide sub-id block at 0x74000000+M*65536, root-owned XDG dirs with
+#          storage.conf, the user@ drop-in (an agent's, plus Wants= and After= the proxy), linger and a running user
+#          manager, /srv/app-<M> and data/images/app-<M> as subvolumes in the owner's 1/N. No app name is in /etc/passwd,
+#          /etc/group or the sub-id files. While an app is live the agents share 60% of RAM and the apps 15%. An app at
+#          its owner's quota gets EDQUOT, and so do the owner's other stores; another owner's app writes on. The quota
+#          fence freezes the app slices and the rescan thaws them. With fwcheck broken an app's user manager can't
+#          start. After a reboot the accounts, sub-ids, rows and stores are the same. agent remove retires the agent's
+#          apps: their accounts go, their stores move to /srv/.archive/app-<M> and data/archive/app-<M>/images, still in
+#          the owner's 1/N, and another agent's app stays; with no app live the agents share 75% again.
 # PASS/FAIL lines go to .vm/accounts-gate.txt, command output to .vm/accounts-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -89,6 +100,18 @@ S=$(( $(stat -f -c %b $M) * $(stat -f -c %S $M) )); R=$((S / 10)); [ $R -ge 4294
 # within 256 MiB of it (quota.Refresh sets it 64 MiB below and lets it drift 128 MiB more)
 leaves() { l=$(qg 2/0 max_referenced) b=$(( $(stat -f -c %a $M) * $(stat -f -c %S $M) + $(qg 2/0 referenced) - R )); echo "2/0 limit $l, bound $b"
   [ "$l" -le $b ] && [ "$l" -ge $((b - (256 << 20))) ]; }
+'
+# The apps stage's helpers (#746). sq SQL ARGS... prints rootd.db's rows, read-only, one a line, its columns joined by
+# |. part UID PARTS N: user-UID.slice holds an equal part of PARTS per 10000 of RAM for each of N, as systemd scales a
+# percentage, with no swap and no MemoryHigh, in the unit and in its cgroup once it runs. appusers lists the app
+# accounts; active UNIT waits up to 60 s for UNIT to run.
+APPS='sq() { python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:\"+sys.argv[1]+\"?mode=ro\", uri=True); print(\"\n\".join(\"|\".join(str(v) for v in r) for r in c.execute(sys.argv[2], sys.argv[3:])))" $M/rootd.db "$@"; }
+part() { _m=$(( $(getconf _PHYS_PAGES) * ($2 / $3) / 10000 * $(getconf PAGESIZE) )) _c=/sys/fs/cgroup/user.slice/user-$1.slice
+  echo "user-$1.slice: want MemoryMax $_m ($2 per 10000 / $3)"; systemctl show -p MemoryMax -p MemorySwapMax -p MemoryHigh user-$1.slice
+  [ "$(systemctl show -P MemoryMax user-$1.slice)" = $_m ] && [ "$(systemctl show -P MemorySwapMax user-$1.slice)" = 0 ] &&
+  [ "$(systemctl show -P MemoryHigh user-$1.slice)" = infinity ] && { [ ! -e $_c ] || [ "$(cat $_c/memory.max $_c/memory.swap.max $_c/memory.high | tr "\n" " ")" = "$_m 0 max " ]; }; }
+appusers() { getent passwd | awk -F: "\$3 >= 71000 && \$3 < 72000 {print \$1, \$3, \$4, \$5, \$6, \$7}" | sort; }
+active() { for i in $(seq 60); do systemctl is-active -q "$1" && return 0; sleep 1; done; return 1; }
 '
 
 for s; do case $s in
@@ -363,7 +386,122 @@ rm -f /var/tmp/accounts-gate.*
 echo "fails=$fails"
 EOF
   ;;
-*) die "unknown stage $s (install or checks)" ;;
+apps)
+  up
+  { echo "$PRELUDE"; echo "$APPS"; cat <<'EOF'; } | guest
+# #746: the AGENTBOX_TEST_APPS hook makes apps as a deploy's Alloc does: rows, stores in the owner's 1/N, then the
+# accounts. Names are unique per run, so the checks also pass on a box that ran them before.
+X=$(date +%s | tail -c 6) PA=pa$X PB=pb$X PC=pc$X W=web$X AP=api$X
+check "agent add $PA --disk-bytes 64 MiB, $PB and $PC" 'ag add --name $PA --disk-bytes $((64 << 20)) && ag add --name $PB && ag add --name $PC'
+NA=$(( $(id -u ag-$PA) - 70000 )) NB=$(( $(id -u ag-$PB) - 70000 ))
+RD=/run/systemd/system/agentbox-rootd.service.d
+mkdir -p $RD && printf '[Service]\nEnvironment=AGENTBOX_TEST_APPS=%s/%s,%s/%s,%s/%s AGENTBOX_TEST_QUOTA_HOLD=/run/agentbox-quota-hold\n' $PA $W $PA $AP $PB $W > $RD/50-gate-apps.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service
+M1=$(sq "select m from apps where owner_n=? and name=? and state!='retired'" $NA $W) M2=$(sq "select m from apps where owner_n=? and name=? and state!='retired'" $NA $AP)
+M3=$(sq "select m from apps where owner_n=? and name=? and state!='retired'" $NB $W)
+check "rootd's start with AGENTBOX_TEST_APPS=$PA/$W,$PA/$AP,$PB/$W: three apps of two agents, the next M each, each a stopped row and an active ids row <owner>/<app>" '
+  [ -n "$M1" ] && [ "$M2" = $((M1 + 1)) ] && [ "$M3" = $((M1 + 2)) ] &&
+  [ "$(sq "select owner, state, exposure from apps where m in (?,?,?) order by m" $M1 $M2 $M3 | tr "\n" ,)" = "$PA|stopped|none,$PA|stopped|none,$PB|stopped|none," ] &&
+  [ "$(sq "select name, state from ids where kind=? and n in (?,?,?) order by n" app $M1 $M2 $M3 | tr "\n" ,)" = "$PA/$W|active,$PA/$AP|active,$PB/$W|active," ] &&
+  journalctl -b -u agentbox-rootd -o cat | grep -qF "app $W is app-$M3"'
+check "  ... no app name in /etc/passwd, /etc/group, /etc/subuid or /etc/subgid, and no app account names its owner" '
+  ! grep -qE "$W|$AP" /etc/passwd /etc/group /etc/subuid /etc/subgid && ! getent passwd app-$M1 app-$M2 app-$M3 | grep -qE "$PA|$PB"'
+for m in $M1 $M2 $M3; do
+  U=$((71000 + m)) B=$((0x74000000 + m * 65536)) N=$NA x=$M/control/xdg/app-$m
+  [ $m != $M3 ] || N=$NB
+  check "app-$m: uid and gid 71000+M ($U), nologin, comment agentbox app, its root-owned empty home in data/images/app-$m" '
+    [ "$(getent passwd app-$m | cut -d: -f3-7)" = "$U:$U:agentbox app:$D/images/app-$m/account:/usr/sbin/nologin" ] && [ "$(getent group app-$m | cut -d: -f3)" = $U ] &&
+    [ "$(stat -c "%U %a" $D/images/app-$m/account)" = "root 755" ] && [ -z "$(ls -A $D/images/app-$m/account)" ]'
+  check "  ... sub-ids: one 65536-wide block at 0x74000000+M*65536 in /etc/subuid and /etc/subgid" '[ "$(st app-$m)" = "app-$m:$B:65536" ] && [ "$(sg app-$m)" = "app-$m:$B:65536" ]'
+  check "  ... root-owned XDG dirs it can read, storage.conf with graphroot in data/images/app-$m/storage" '
+    [ "$(stat -c "%U %a" $x/config $x/config/containers $x/data)" = "$(printf "root 755\nroot 755\nroot 755")" ] && [ "$(stat -c "%U %a" $x/config/containers/storage.conf)" = "root 644" ] &&
+    grep -qx "graphroot = \"$D/images/app-$m/storage\"" $x/config/containers/storage.conf && grep -qx "runroot = \"/run/user/$U/containers\"" $x/config/containers/storage.conf &&
+    runuser -u app-$m -- cat $x/config/containers/storage.conf >/dev/null'
+  check "  ... user@$U: Requires= and After= firewall, reconcile and rootd, Wants= and After= the proxy, the XDG env, ExecStartPre=+fwcheck, no start limit" 'u=user@$U.service &&
+    for p in Requires After; do for d in agentbox-firewall agentbox-reconcile agentbox-rootd; do systemctl show -P $p $u | grep -qw $d.service || exit 1; done; done &&
+    systemctl show -P Wants $u | grep -qw agentbox-proxy.service && systemctl show -P After $u | grep -qw agentbox-proxy.service && ! systemctl show -P Requires $u | grep -qw agentbox-proxy.service &&
+    systemctl show -P Environment $u | grep -q "XDG_CONFIG_HOME=$x/config" && systemctl show -P ExecStartPre $u | grep -q "agentbox fwcheck" &&
+    [ "$(systemctl show -P StartLimitIntervalUSec $u)" = 0 ]'
+  check "  ... linger on, and its user manager runs" '[ "$(loginctl show-user app-$m -P Linger)" = yes ] && active user@$U.service'
+  check "  ... /srv/app-$m: a subvolume it owns, 0700; data/images/app-$m: a root-owned 0711 subvolume, storage/ its own 0700; both in its owner's qgroup 1/$N" '
+    [ "$(stat -c "%i %u %a" /srv/app-$m)" = "256 $U 700" ] && [ "$(stat -c "%i %u %a" $D/images/app-$m)" = "256 0 711" ] &&
+    [ "$(stat -c "%u %a" $D/images/app-$m/storage)" = "$U 700" ] && for p in /srv/app-$m $D/images/app-$m; do qg "$(qid $p)" parents | tr , "\n" | grep -qx 1/$N || exit 1; done'
+done
+check "slices: each of the 3 agents holds an equal part of 60% of RAM while an app is live, and each of the 3 apps one of 15%, no swap" 'n=$(users | wc -l) &&
+  for a in $PA $PB $PC; do part $(id -u ag-$a) 6000 $n || exit 1; done && for m in $M1 $M2 $M3; do part $((71000 + m)) 1500 3 || exit 1; done'
+check "$PA's app $W at its owner's 64 MiB quota gets EDQUOT" 'e=$(runuser -u app-$M1 -- dd if=/dev/urandom of=/srv/app-$M1/fill bs=1M count=200 conv=fsync 2>&1); echo "$e" | grep -aq "Disk quota exceeded" &&
+  [ $(stat -c %s /srv/app-$M1/fill) -le $((64 << 20)) ]'
+check "  ... and its owner shares that quota: EDQUOT in $PA's workspace too and in its other app's storage" '! runuser -u ag-$PA -- dd if=/dev/urandom of=$D/workspaces/$PA/more bs=1M count=8 conv=fsync &&
+  ! runuser -u app-$M2 -- dd if=/dev/urandom of=$D/images/app-$M2/storage/more bs=1M count=8 conv=fsync'
+check "  ... while $PB's app, in another 1/N, writes on" 'runuser -u app-$M3 -- dd if=/dev/urandom of=/srv/app-$M3/fill bs=1M count=8 conv=fsync && [ $(stat -c %s /srv/app-$M3/fill) = $((8 << 20)) ]'
+rm -f /srv/app-$M1/fill /srv/app-$M3/fill $D/workspaces/$PA/more $D/images/app-$M2/storage/more
+# #79, #746: inconsistent qgroups fence the 2/0 writers, the app slices among them; the hold file keeps the fence up
+Q=/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n "s/.* uuid: \([0-9a-f-]*\).*/\1/p")/qgroups
+fenced() { $A quota check > /run/qc.json; grep -q "\"fenced\":$1" /run/qc.json; }
+frozen() { _v=$1; shift; for i in $(seq 30); do _n=0; for c; do grep -qx "frozen $_v" /sys/fs/cgroup/user.slice/user-$c.slice/cgroup.events || _n=1; done; [ $_n = 0 ] && return; sleep 1; done; return 1; }
+for i in $(seq 60); do fenced false && break; sleep 1; done
+touch /run/agentbox-quota-hold
+btrfs subvolume create $D/qg-apps >/dev/null
+python3 -c "import os,sys; [open(os.path.join(sys.argv[1], 'f%d' % i), 'wb').write(os.urandom(2000)) for i in range(20000)]" $D/qg-apps
+echo 1 > $Q/drop_subtree_threshold
+btrfs subvolume snapshot $D/qg-apps $D/qg-apps-snap >/dev/null && sync && btrfs subvolume delete $D/qg-apps-snap >/dev/null && btrfs subvolume sync $D
+( $A quota check > /run/qc-apps.json 2>&1 & )
+check "quota fence: with qgroups inconsistent, rootd freezes each app's slice, as it does each agent's" 'frozen 1 $((71000 + M1)) $((71000 + M2)) $((71000 + M3)) $(id -u ag-$PA) && fenced true'
+rm -f /run/agentbox-quota-hold
+check "  ... the rescan thaws them" 'for i in $(seq 120); do fenced false && break; sleep 1; done; fenced false && frozen 0 $((71000 + M1)) $((71000 + M2)) $((71000 + M3)) $(id -u ag-$PA)'
+echo 3 > $Q/drop_subtree_threshold && btrfs subvolume delete $D/qg-apps >/dev/null && btrfs subvolume sync $D
+# with fwcheck broken, an app's user manager does not start, as an agent's doesn't
+nft add element inet agentbox ntfy_dst4 "{ 1.1.1.1 . 443 timeout 10m }"
+check "fwcheck broken (an ntfy_dst element rootd didn't add): user@$((71000 + M3)) can't start and stays inactive" '! $A fwcheck >/dev/null 2>&1 &&
+  ! systemctl restart user@$((71000 + M3)).service && ! systemctl is-active -q user@$((71000 + M3)).service'
+nft delete element inet agentbox ntfy_dst4 "{ 1.1.1.1 . 443 }"; systemctl reset-failed "user@$((71000 + M3)).service"
+check "  ... the element gone, it starts" '$A fwcheck && systemctl start user@$((71000 + M3)).service && active user@$((71000 + M3)).service'
+# what the reboot must bring back (/var/tmp survives it); the hook's drop-in is in /run, so the reboot drops it
+appusers > /var/tmp/accounts-gate.appusers && cat /etc/subuid /etc/subgid > /var/tmp/accounts-gate.subids
+sq "select m, owner, owner_n, name, state from apps order by m" > /var/tmp/accounts-gate.apps
+echo "$PA $PB $PC $W $AP $M1 $M2 $M3 $NA $NB" > /var/tmp/accounts-gate.names
+failed
+check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+echo "fails=$fails"
+EOF
+  reboot_vm
+  { echo "$PRELUDE"; echo "$APPS"; cat <<'EOF'; } | guest
+read -r PA PB PC W AP M1 M2 M3 NA NB < /var/tmp/accounts-gate.names
+check "after a reboot, reconcile brings back the same app users, uids and apps rows" '[ -s /var/tmp/accounts-gate.appusers ] && [ "$(appusers)" = "$(cat /var/tmp/accounts-gate.appusers)" ] &&
+  [ "$(sq "select m, owner, owner_n, name, state from apps order by m")" = "$(cat /var/tmp/accounts-gate.apps)" ]'
+check "  ... and the same /etc/subuid and /etc/subgid" '[ "$(cat /etc/subuid /etc/subgid)" = "$(cat /var/tmp/accounts-gate.subids)" ]'
+check "  ... each app's user manager runs again (linger), and its stores are where they were, in their owner's 1/N" 'for m in $M1 $M2 $M3; do
+  N=$NA; [ $m != $M3 ] || N=$NB; active user@$((71000 + m)).service && [ "$(stat -c "%i %u" /srv/app-$m)" = "256 $((71000 + m))" ] &&
+  qg "$(qid /srv/app-$m)" parents | tr , "\n" | grep -qx 1/$N && qg "$(qid $D/images/app-$m)" parents | tr , "\n" | grep -qx 1/$N || exit 1; done'
+check "  ... a rerun of reconcile changes nothing" 'a=$(appusers; cat /etc/subuid /etc/subgid) && $A reconcile && [ "$(appusers; cat /etc/subuid /etc/subgid)" = "$a" ]'
+UB=$((71000 + M3))
+check "agent remove $PA: ok, and its two apps retire with it, rows and ids rows, while $PB's stays live" 'ag remove --name $PA &&
+  [ "$(sq "select state from apps where m in (?,?,?) order by m" $M1 $M2 $M3 | tr "\n" ,)" = "retired,retired,stopped," ] &&
+  [ "$(sq "select state from ids where kind=? and n in (?,?,?) order by n" app $M1 $M2 $M3 | tr "\n" ,)" = "retired,retired,active," ]'
+check "  ... app-$M1 and app-$M2: users, groups, sub-ids, linger, drop-ins, XDG dirs and processes gone" 'for m in $M1 $M2; do u=$((71000 + m))
+  ! getent passwd app-$m && ! getent group app-$m && ! grep -q "^app-$m:" /etc/subuid /etc/subgid && [ ! -e /var/lib/systemd/linger/app-$m ] &&
+  [ ! -e /etc/systemd/system/user@$u.service.d ] && [ ! -e /etc/systemd/system/user-$u.slice.d ] && [ ! -e $M/control/xdg/app-$m ] &&
+  ! systemctl is-active -q user@$u.service && ! pgrep -U $u || exit 1; done'
+check "  ... their stores archived: /srv/.archive/app-M and data/archive/app-M/images, still subvolumes of their uids in 1/$NA" 'for m in $M1 $M2; do
+  [ ! -e /srv/app-$m ] && [ ! -e $D/images/app-$m ] && [ "$(stat -c "%i %u" /srv/.archive/app-$m)" = "256 $((71000 + m))" ] &&
+  [ "$(stat -c "%i %u" $D/archive/app-$m/images)" = "256 0" ] && [ "$(stat -c %u $D/archive/app-$m/images/storage)" = $((71000 + m)) ] &&
+  qg "$(qid /srv/.archive/app-$m)" parents | tr , "\n" | grep -qx 1/$NA && qg "$(qid $D/archive/app-$m/images)" parents | tr , "\n" | grep -qx 1/$NA || exit 1; done &&
+  [ "$(stat -c "%U %a" /srv/.archive)" = "root 700" ]'
+check "  ... and $PB's app is as it was: its user, store and running user manager" 'getent passwd app-$M3 && [ "$(stat -c "%i %u" /srv/app-$M3)" = "256 $UB" ] && active user@$UB.service'
+check "  ... the agents still share 60% and $PB's app now holds the 15% alone" 'n=$(users | wc -l) && for a in $PB $PC; do part $(id -u ag-$a) 6000 $n || exit 1; done &&
+  part $UB 1500 1'
+check "agent remove $PB: its app retires, its account goes, its stores move to the archives" 'ag remove --name $PB && ! getent passwd app-$M3 &&
+  [ "$(stat -c "%i %u" /srv/.archive/app-$M3)" = "256 $UB" ] && [ -d $D/archive/app-$M3/images ] && [ ! -e $M/control/xdg/app-$M3 ]'
+check "  ... with no app live, the agents share 75% again" 'n=$(users | wc -l) && part $(id -u ag-$PC) 7500 $n'
+check "  ... and no app sub-id line is left, the agents' kept" '! grep -q "^app-" /etc/subuid /etc/subgid && grep -q "^ag-$PC:" /etc/subuid'
+ag remove --name $PC >/dev/null
+failed
+check "  ... no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+rm -f /var/tmp/accounts-gate.*
+echo "fails=$fails"
+EOF
+  ;;
+*) die "unknown stage $s (install, checks or apps)" ;;
 esac; done
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "accounts gate: FAIL; see $OUT"; exit 1; }

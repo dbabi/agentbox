@@ -1,10 +1,13 @@
 package task
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"agentbox/internal/rootd/accounts"
 )
 
 const ubuntuLogin = `auth       optional   pam_faildelay.so  delay=3000000
@@ -22,8 +25,16 @@ func TestSkipMotd(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := strings.Split(out, "\n")
-	if l[3] != "session [success=2 default=ignore] pam_succeed_if.so quiet user =~ ag-*" || !strings.Contains(l[4], "motd=/run/motd.dynamic") {
+	if l[3] != "session [success=2 default=ignore] pam_succeed_if.so quiet uid >= 70001 uid <= 71999" || !strings.Contains(l[4], "motd=/run/motd.dynamic") {
 		t.Fatalf("got:\n%s", out)
+	}
+	// #746: one line for the agent and app uids, which replaces an earlier release's ag-* line wherever it is
+	old := strings.Replace(ubuntuLogin, "# Prints", "session [success=2 default=ignore] pam_succeed_if.so quiet user =~ ag-*\n# Prints", 1)
+	if up, err := SkipMotd(old); err != nil || up != out || strings.Contains(up, "ag-*") {
+		t.Fatalf("an earlier release's line: %v\n%s", err, up)
+	}
+	if lo, hi := accounts.UIDBase+1, accounts.UIDEnd-1; skipMark != fmt.Sprintf("pam_succeed_if.so quiet uid >= %d uid <= %d", lo, hi) {
+		t.Errorf("the skip line's band is not the agent and app uids %d-%d: %s", lo, hi, skipMark)
 	}
 	again, _ := SkipMotd(out)
 	if again != out {

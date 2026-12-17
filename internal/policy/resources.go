@@ -21,11 +21,13 @@ var (
 
 // ResourcesFor builds the Cedar resources of a request for op from its registry entry: the resource type and the arg
 // it comes from. An owned op's ids are <executor>/<id>, so a request names only the executor's own items. A list arg
-// is one resource per element, which Strictest combines. Until the box keeps apps, bus tasks, inbox peers and leases
-// where agentboxd can read them, each is the missing one: an App owned by Agent::"" with both changed flags true, a
-// Task with no executor, skill or originator, an Inbox with no peers, a Lease with no holder. A Path has an app only
-// under a clean /srv/<app>/, a scope is agent/<name>, project/<p> or procedural, and skills are the executor's, for
-// an Agent resource that is the executor. Any other arg is an error, which the caller denies with POLICY_ERROR.
+// is one resource per element, which Strictest combines. Every named app is the executor's own, App::"<executor>/<app>"
+// with both changed flags true (#746): app names resolve only in the executor's namespace, in rootd, so Cedar can't
+// learn whether another agent has one, and rootd answers a name the executor has no app of. Until the box keeps bus
+// tasks, inbox peers and leases where agentboxd can read them, each is the missing one: a Task with no executor, skill
+// or originator, an Inbox with no peers, a Lease with no holder. A Path has an app only under a clean /srv/<app>/, a
+// scope is agent/<name>, project/<p> or procedural, and skills are the executor's, for an Agent resource that is the
+// executor. Any other arg is an error, which the caller denies with POLICY_ERROR.
 func ResourcesFor(op string, args map[string]any, executor string, skills []string) ([]Resource, error) {
 	o, ok := ops.Lookup(op)
 	switch {
@@ -82,12 +84,12 @@ func ResourcesFor(op string, args map[string]any, executor string, skills []stri
 	}
 	switch typ {
 	case "App":
-		return one(synthApp(id))
+		return one(OwnApp(id, executor))
 	case "Path":
 		r := Resource{Type: typ, ID: id, Attrs: map[string]any{"path": s}}
 		if rest, ok := strings.CutPrefix(s, "/srv/"); ok && path.Clean(s) == s {
 			if seg, file, ok := strings.Cut(rest, "/"); ok && file != "" && reAgent.MatchString(seg) {
-				r.Attrs["app"] = synthApp(executor + "/" + seg)
+				r.Attrs["app"] = OwnApp(executor+"/"+seg, executor)
 			}
 		}
 		return one(r)
@@ -112,8 +114,15 @@ func ResourcesFor(op string, args map[string]any, executor string, skills []stri
 	return nil, fmt.Errorf("%s: no resource builder for %s", op, typ)
 }
 
-// synthApp is a missing App: owned by no agent, with both changed flags set, so no own-app permit matches it.
-func synthApp(id string) Resource {
+// OwnApp is App id of the executor: owned by it, with both changed flags set, so its own-app permits match it, and
+// app-identical never does: a deploy's floor decides whether it changes anything signed (#747).
+func OwnApp(id, executor string) Resource {
+	return Resource{Type: "App", ID: id, Attrs: map[string]any{"owner": Ref{"Agent", executor}, "manifestChanged": true, "exposureChanged": true}}
+}
+
+// MissingApp is a missing App: owned by no agent, with both changed flags set, so no own-app permit matches it. Only
+// the gate's strict test hook builds one (AGENTBOX_TEST_MISSING_APPS), and only to take permits away.
+func MissingApp(id string) Resource {
 	return Resource{Type: "App", ID: id, Attrs: map[string]any{"owner": Ref{"Agent", ""}, "manifestChanged": true, "exposureChanged": true}}
 }
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"agentbox/internal/fw"
@@ -51,6 +52,11 @@ func cmdRootd(args []string) error {
 		return errors.New("rootd: need 5s <= --sweep-interval <= 1h")
 	}
 	cfg.TestWrite, cfg.RawAudit = testEffects()
+	apps, err := testApps(os.Getenv("AGENTBOX_TEST_APPS")) // the gates' apps, made as a deploy would; test VMs only
+	if err != nil {
+		return err
+	}
+	cfg.TestApps = apps
 	cfg.QuotaHold = os.Getenv("AGENTBOX_TEST_QUOTA_HOLD") // hack/accounts-gate.sh holds a qgroup repair open; test VMs only
 	cfg.ClaimHold = os.Getenv("AGENTBOX_TEST_CLAIM_HOLD") // hack/pending-gate.sh holds the runner before each claim; test VMs only
 	cfg.BatchHold = os.Getenv("AGENTBOX_TEST_BATCH_HOLD") // hack/git-gate.sh holds the runner between a batch's members; test VMs only
@@ -93,6 +99,23 @@ func testEffects() (rootd.Effect, bool) {
 		c, _ := args["content"].(string)
 		return nil, os.WriteFile(filepath.Join(dir, id), []byte(c), 0o600)
 	}, raw
+}
+
+// testApps reads AGENTBOX_TEST_APPS (#746): comma-separated <agent>/<app> pairs, each an agent name and an app name.
+// One that is neither refuses rootd's start, so a gate's typo never passes as a box with no apps.
+func testApps(v string) ([]string, error) {
+	if v == "" {
+		return nil, nil
+	}
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		agent, app, ok := strings.Cut(p, "/")
+		if !ok || !accounts.ValidName(agent) || !accounts.ValidApp(app) {
+			return nil, fmt.Errorf("rootd: AGENTBOX_TEST_APPS entry %q is not <agent>/<app>, %w", p, rootd.ErrRefused)
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // cmdEgress is the admin CLI for the egress lists (§6.2), over rootd-admin.sock. For the proxy's lists, allow [--agent A]
