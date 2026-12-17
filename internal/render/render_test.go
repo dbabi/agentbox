@@ -645,7 +645,8 @@ func checkDoc(t *testing.T, name string, d Doc) {
 // TestPayloadGoldens is §15 row 9-10, "Control and bidi payloads in any string field leave the bound-field lines
 // byte-identical": each payload goes into each string field of every templated op. In free text and text fields the
 // Doc holds only passing runes, each payload rune shows escaped, the field is FLAGGED, and the header, fields, footer
-// and prompts are the clean Doc's byte for byte. Anywhere else Single refuses and names the field.
+// and prompts are the clean Doc's byte for byte, each list line among them. Anywhere else, inside a list's item or a
+// bound object's key or value too (#737), Single refuses and names the field.
 func TestPayloadGoldens(t *testing.T) {
 	for i, clean := range fixtures() {
 		want := render(t, clean)
