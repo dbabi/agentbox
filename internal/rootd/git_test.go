@@ -58,6 +58,20 @@ func newGitRig(t *testing.T) *gitRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { g.a.Close() })
+	// auditd is the rig's one way into its audit dir: once the test's cleanup begins, a record a goroutine sends late (an
+	// ALERT, a coalescer's DENY) is refused, and one in flight ends first, so nothing writes into the temp dir while it
+	// is removed (#384)
+	var amu sync.Mutex
+	shut := false
+	t.Cleanup(func() { amu.Lock(); shut = true; amu.Unlock() })
+	auditd := func(b []byte) audit.Reply {
+		amu.Lock()
+		defer amu.Unlock()
+		if shut {
+			return audit.Reply{Code: audit.CodeUnavailable, Detail: "the test has ended"}
+		}
+		return g.a.Handle("rootd", 0, 1, b)
+	}
 	db, err := OpenDB(filepath.Join(g.dir, "rootd.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +79,7 @@ func newGitRig(t *testing.T) *gitRig {
 	t.Cleanup(func() { db.Close() })
 	handle := func(r map[string]any) (map[string]any, error) {
 		b, _ := json.Marshal(r)
-		rep := g.a.Handle("rootd", 0, 1, b)
+		rep := auditd(b)
 		var m map[string]any
 		rb, _ := json.Marshal(rep)
 		json.Unmarshal(rb, &m)
@@ -79,14 +93,20 @@ func newGitRig(t *testing.T) *gitRig {
 	}}, auditQ: handle}
 	g.s.audit = func(r map[string]any) error {
 		b, _ := json.Marshal(r)
-		if rep := g.a.Handle("rootd", 0, 1, b); !rep.OK {
+		if rep := auditd(b); !rep.OK {
 			return &auditNACK{rep.Code, rep.Detail}
 		}
 		return nil
 	}
-	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, query: func(r map[string]any) (*auditReply, error) {
+	// the ALERTs of a task's repeats go to this auditd too, as Run sends them (#395)
+	g.s.denyHour, g.s.denyTask = &audit.Coalescer{Send: g.s.audit, Period: denyPeriod}, &audit.Coalescer{Send: g.s.audit}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go g.s.denyHour.Run(ctx)
+	go g.s.denyTask.Run(ctx)
+	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, flushDeny: g.s.denyTask.Flush, query: func(r map[string]any) (*auditReply, error) {
 		b, _ := json.Marshal(r)
-		rep := g.a.Handle("rootd", 0, 1, b)
+		rep := auditd(b)
 		var ar auditReply
 		rb, _ := json.Marshal(rep)
 		return &ar, json.Unmarshal(rb, &ar)
@@ -172,6 +192,26 @@ func denialOf(t *testing.T, name string, args map[string]any, rep reply) ops.Den
 		t.Fatalf("%s: the denial fails the in-task check: %s", name, d.JSON())
 	}
 	return d
+}
+
+// records is the body of each chain record of type typ, once there are at least n (or 5 s passed).
+func (g *gitRig) records(typ string, n int) []map[string]any {
+	for i := 0; ; i++ {
+		var out []map[string]any
+		for _, l := range strings.Split(g.chain(), "\n") {
+			var r struct {
+				Type string         `json:"type"`
+				Body map[string]any `json:"body"`
+			}
+			if json.Unmarshal([]byte(l), &r) == nil && r.Type == typ {
+				out = append(out, r.Body)
+			}
+		}
+		if len(out) >= n || i == 250 {
+			return out
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func (g *gitRig) execs() int {
@@ -329,7 +369,8 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 		t.Fatalf("refused at GitHub: %v", ap)
 	}
 	time.Sleep(100 * time.Millisecond) // the DENY record goes out on its own goroutine
-	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, "secret-github-text") ||
+	// the DENY detail is GitHub's text alone, with no <nil> for the error a refusal doesn't set (#546)
+	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, `"detail":"POST: 404 secret-github-text"`) ||
 		strings.Contains(ch, "LGTM") {
 		t.Fatalf("chain: %s", ch)
 	}
@@ -719,6 +760,36 @@ func TestPushReport(t *testing.T) {
 	}
 }
 
+// #420: push.report's matches shaped like a canary, by SHA-256. A copy of one of the agent's canaries, an earlier
+// task's, is counted apart, as the workspace scan counts it (#289): a push of only that alerts no one. A key of the same
+// shape that rootd never minted alerts as its rule, in the same alert as a credential pattern, and so does every match
+// once the workspace's canaries can't be read.
+func TestPushReportShaped(t *testing.T) {
+	g := newGitRig(t)
+	ws := accounts.WorkspaceSubject("claude", 70001)
+	if _, err := g.s.db.Exec(`INSERT INTO workspace_canaries(workspace, sha256) VALUES(?,?)`, ws, sha(g.c)); err != nil {
+		t.Fatal(err)
+	}
+	ref := []string{"refs/heads/agent/claude/x"}
+	copied := git.Shaped{Rule: "anthropic-api-key", SHA256: sha(g.c)}
+	key := git.Shaped{Rule: "anthropic-api-key", SHA256: sha(canary.Mint())}
+	later, _ := g.startTask(t)
+	if r := g.s.pushReport(request{Task: later, Repo: "claude/app", Refs: ref, Shaped: []git.Shaped{copied}}); r["ok"] != true || len(g.alerts) != 0 {
+		t.Fatalf("a push of an earlier task's canary: %v, alerts %v", r, g.alerts)
+	}
+	if r := g.s.pushReport(request{Task: later, Repo: "claude/app", Refs: ref, Secrets: []string{"github-pat"}, Shaped: []git.Shaped{copied, key}}); r["ok"] != true ||
+		len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "credential patterns (github-pat, anthropic-api-key)") {
+		t.Fatalf("a push of the canary, a key of its shape and a token: %v, alerts %v", r, g.alerts)
+	}
+	g.s.db.Exec(`ALTER TABLE workspace_canaries RENAME TO gone`)
+	defer g.s.db.Exec(`ALTER TABLE gone RENAME TO workspace_canaries`)
+	third, _ := g.startTask(t)
+	if r := g.s.pushReport(request{Task: third, Repo: "claude/app", Refs: ref, Shaped: []git.Shaped{copied}}); r["ok"] != true ||
+		len(g.alerts) != 2 || !strings.Contains(g.alerts[1], "credential patterns (anthropic-api-key)") {
+		t.Fatalf("a push of the canary with workspace_canaries unreadable: %v, alerts %v", r, g.alerts)
+	}
+}
+
 // #291: keys reports a model request that carried the task's canary on resolve-keys.sock; rootd taints the task and
 // alerts, saying the request went through. The canary reaches the gate, git and keys in task.list_live, never the
 // proxy.
@@ -744,7 +815,10 @@ func TestKeysCanaryHit(t *testing.T) {
 	}
 }
 
-// remote.set (App. E): GitHub gives the node id and visibility; the local repo is made; the row is audited.
+// remote.set (App. E): GitHub gives the node id and visibility; the local repo is made; the row is audited. A refusal
+// says who refused (#546): GitHub's what and detail for a GitHub refusal such as a repo that moved, agentbox-git's error
+// for a bad request, each with no <nil> for a part the reply doesn't set, and "did not answer" only for unreachable or
+// no answer at all.
 func TestRemoteSet(t *testing.T) {
 	g := newGitRig(t)
 	set := func(args map[string]any) reply {
@@ -773,6 +847,32 @@ func TestRemoteSet(t *testing.T) {
 	if _, ok := g.s.remote("up", "other"); ok {
 		t.Fatal("another agent reads the row")
 	}
+	moved := map[string]any{"id": "mv", "agent": "claude", "project": "mv", "url": "https://github.com/acme/moved"}
+	for _, c := range []struct {
+		label string
+		rep   map[string]any
+		err   error
+		want  string
+	}{
+		{"a repo that moved", map[string]any{"ok": false, "what": "not_found", "detail": "GET /repos/acme/moved: 302 Found to https://moved.dial.test/"}, nil,
+			"remote.set: GitHub refused the lookup of https://github.com/acme/moved: agentbox-git: not_found GET /repos/acme/moved: 302 Found to https://moved.dial.test/"},
+		{"a bad request", map[string]any{"ok": false, "error": "bad request"}, nil,
+			"remote.set: agentbox-git refused the lookup of https://github.com/acme/moved: agentbox-git: bad request"},
+		{"GitHub unreachable", map[string]any{"ok": false, "what": "unreachable", "detail": "GET /repos/acme/moved: timeout"}, nil,
+			"remote.set: GitHub did not answer for https://github.com/acme/moved: agentbox-git: unreachable GET /repos/acme/moved: timeout"},
+		{"no answer from agentbox-git", nil, errors.New("connection refused"), "remote.set: agentbox-git did not answer for https://github.com/acme/moved: agentbox-git: connection refused"},
+	} {
+		g.gitFn = func(m map[string]any) (map[string]any, error) {
+			if m["call"] == "remote.lookup" {
+				return c.rep, c.err
+			}
+			return g.fakeGit(m)
+		}
+		if r := set(moved); r["ok"] != false || r["error"] != c.want {
+			t.Errorf("%s: %v\nwant %s", c.label, r["error"], c.want)
+		}
+	}
+	g.gitFn = g.fakeGit
 	// two agents' remote.set calls for one new id race (F2.39): codex's lands while claude's asks GitHub, so claude's
 	// write must fail, and codex's row keep its own repo
 	if _, err := accounts.Add(g.s.db, "codex", 0, time.Now()); err != nil {
@@ -1408,8 +1508,9 @@ func TestKeysCanaryHitNotAcked(t *testing.T) {
 
 // F3.13 (#362): a task can't fill the alert outbox with the alerts its own pushes raise. A push with credential
 // patterns and a canary hit each alert at most once an hour per task, and the next alert counts the ones held back.
-// Audit keeps every one, and every canary hit still taints. The outbox keeps its last rows for canary and firewall
-// alerts, so a canary alert still queues once other alerts filled the rest.
+// Audit counts them as §9 counts denials, so while their minute runs each has one record (#395), and the task is
+// tainted. The outbox keeps its last rows for canary and firewall alerts, so a canary alert still queues once other
+// alerts filled the rest.
 func TestTaskAlertsThrottled(t *testing.T) {
 	g := newGitRig(t)
 	g.s.cfg.Alert = func(title, msg string) error { return QueueAlert(g.s.db, title, msg) } // Run's outbox, with ntfy down
@@ -1440,12 +1541,12 @@ func TestTaskAlertsThrottled(t *testing.T) {
 		return strings.Count(g.chain(), `"reason":"push_secret"`), strings.Count(g.chain(), `"reason":"exfil_canary"`)
 	}
 	for i := 0; i < 250; i++ {
-		if n, m := count(); n == 301 && m == 51 {
+		if n, m := count(); n == 1 && m == 1 {
 			break
 		}
-		time.Sleep(20 * time.Millisecond) // the ALERT records go out on their own goroutines
+		time.Sleep(20 * time.Millisecond) // the ALERT records go out on the coalescer's goroutine
 	}
-	if n, m := count(); n != 301 || m != 51 {
+	if n, m := count(); n != 1 || m != 1 {
 		t.Fatalf("ALERT records: %d push_secret, %d exfil_canary", n, m)
 	}
 	// other alerts fill the outbox up to its reserve: another task's canary alert still queues
@@ -1457,8 +1558,46 @@ func TestTaskAlertsThrottled(t *testing.T) {
 	if q := queued(t, g.s.db); len(q) != n+1 || !strings.Contains(q[n], "agentbox: canary, task "+other) {
 		t.Fatalf("a canary alert with the outbox full of others: %d queued, then %d", n, len(q))
 	}
-	for i := 0; i < 50 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 52; i++ {
+	for i := 0; i < 50 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 2; i++ {
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// #395: a task that repeats a canary hit or a push with credential patterns writes a bounded number of audit records.
+// Its first canary TAINT is the only one: taint.clear refuses task subjects, so a repeat adds nothing. Its ALERTs follow
+// §9's DENY rule: one record per (task, reason, op or rules) a minute, whose repeats only count, and the task's stop
+// sends each window's count. The task is tainted.
+func TestTaskAlertRecordsBounded(t *testing.T) {
+	g := newGitRig(t)
+	push := request{Task: g.task, Repo: "claude/app", Refs: []string{"refs/heads/agent/claude/x"}, Secrets: []string{"aws-access-token"}}
+	for i := range 1000 {
+		if r := g.s.canaryHit(g.task, "repo.push"); r["ok"] != true {
+			t.Fatalf("canary hit %d: %v", i, r)
+		}
+		if r := g.s.pushReport(push); r["ok"] != true {
+			t.Fatalf("push %d: %v", i, r)
+		}
+	}
+	if tainted, _, err := g.s.effectiveTaint(g.task); !tainted || err != nil {
+		t.Fatalf("after 1,000 canary hits: tainted %v %v", tainted, err)
+	}
+	g.s.denyTask.Flush(g.task)         // the task's stop
+	g.records("ALERT", 4)              // each first record, and each count the stop sends
+	time.Sleep(200 * time.Millisecond) // any record still on its way
+	alerts := g.records("ALERT", 0)
+	var taints int
+	for _, r := range g.records("TAINT", 1) {
+		if r["subject"] == "task:"+g.task {
+			taints++
+		}
+	}
+	count := map[string]float64{}
+	for _, r := range alerts {
+		n, _ := r["count"].(float64)
+		count[r["reason"].(string)] = max(count[r["reason"].(string)], n)
+	}
+	if taints != 1 || len(alerts) != 4 || count["exfil_canary"] != 1000 || count["push_secret"] != 1000 {
+		t.Fatalf("1,000 canary hits and 1,000 pushes with credential patterns: %d task TAINTs, %d ALERTs (counts %v)", taints, len(alerts), count)
 	}
 }
 
@@ -1527,7 +1666,9 @@ func TestGitReconcilePushUnreachable(t *testing.T) {
 		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&st)
 		return st
 	}
-	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executing" || ap["retry"] != true || state() != "executing" {
+	// its error names what and detail, no <nil> for the error a refusal doesn't set (#546)
+	if ap := g.s.pendingAdmin(request{Op: "pending.approve", ID: id}, "boxadmin:admin"); ap["state"] != "executing" || ap["retry"] != true || state() != "executing" ||
+		ap["error"] != "agentbox-git: unreachable git ls-remote: The requested URL returned error: 502" {
 		t.Fatalf("a look that can't reach GitHub: %v, row %s", ap, state())
 	}
 	look = nil

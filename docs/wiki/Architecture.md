@@ -410,7 +410,7 @@ Each service runs as its own Linux user, with only the access it needs.
   rootd keeps the SHA-256 of every canary an agent's tasks were given, for as long as the agent's workspace exists.
   The scan counts each copy apart, as no hit. So a task that saves its environment to a file blocks nothing.
   The count is in rootd's log, and in the reply to a refused task or an egress grant.
-  A task that starts while a scan runs, and copies its canary in at once, is a hit for that one scan (issue #421).
+  A task that starts while a scan runs, and copies its canary in at once, is no hit either (issue #421).
 - `agentbox egress allow --svc proxy` is refused while a workspace holds a credential that works against the host. The refusal names each one.
   A private key can work against any host, so it refuses every such grant.
   A grant reaches running tasks at once, so a running task could use that credential.
@@ -759,6 +759,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   A request with the canary still goes to the vendor, but the task is tainted and you get one alert for it.
 - A vendor's `401` or `403` becomes keys' own `502`, with no vendor bytes.
 - It caps each request: the header size and time, the body size, before and after `gzip`, and 16 open connections per task.
+  A `gzip` body with more deflate blocks than its decoded size allows gets the same refusal as one that decodes past the cap.
   A body must keep arriving at 256 KiB/s after its first 2 s.
   Its JSON may nest at most 64 levels and hold at most 262144 values.
   Keys reads and checks at most 6 bodies at once, 2 per agent, so one agent's slow requests never hold up another's.
@@ -811,7 +812,7 @@ No subscription login is used yet (issue #370).
   The read taints the task before the git service asks GitHub, and the audit keeps only a hash of the text.
 - Each comment and pull request body ends with a hidden marker. After a restart, rootd finds an interrupted write on GitHub by that marker and never sends it twice.
   So does a write whose answer leaves it unclear whether GitHub stored it, such as a timeout or a `502`.
-- By default, a push is capped at 512 MiB, and each agent at 4 GiB of pushes per day (`git.push_bytes_day` in the box's budgets).
+- By default, a push is capped at 512 MiB and 4096 branches, and each agent at 4 GiB of pushes per day (`git.push_bytes_day` in the box's budgets).
 - Each task socket has the keys broker's caps: 16 open connections, and a size and time limit on the request header.
   A request body must keep arriving at 256 KiB/s after its first 2 s.
   Each agent spools at most 2 pushes at once, and the service runs under a memory and process limit.
