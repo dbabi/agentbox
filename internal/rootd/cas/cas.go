@@ -62,8 +62,8 @@ func (k Kind) Value() (driver.Value, error) { return string(k), nil }
 const stageDir = ".stage"
 
 // Schema is the store's tables in rootd.db. cas_reservations holds one row per live ticket and per pending row that
-// took one (Ticket.Bind): the agent whose slot it is (empty for a human or maint, who count against neither cap) and
-// the bytes it will still write. rootd.db's pending_cas trigger drops a row's refs and reservation on its final move.
+// took one (Ticket.Bind): the agent whose slot it is (rootd names it <name>#<N>; empty for a human or maint, who count
+// against neither cap) and the bytes it will still write. rootd.db's pending_cas trigger drops a row's refs and reservation on its final move.
 const Schema = `CREATE TABLE IF NOT EXISTS cas(kind TEXT NOT NULL CHECK(kind IN ('ctx','debs','file')),
   digest TEXT NOT NULL CHECK(length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
   size INTEGER NOT NULL CHECK(size >= 0), created_at INTEGER NOT NULL, PRIMARY KEY(kind, digest)) STRICT;

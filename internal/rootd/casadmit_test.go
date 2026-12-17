@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -190,7 +191,7 @@ func TestAdmitRace(t *testing.T) {
 				t.Fatalf("%d asks and %d open rows, want %d", asked, open, want)
 			}
 			if r, refs := g.n(t, `SELECT count(*) FROM cas_reservations`), g.n(t, `SELECT count(*) FROM cas_refs`); r != want || refs != want ||
-				g.n(t, `SELECT count(*) FROM cas_reservations r JOIN pending p ON p.id = r.holder AND p.agent = r.agent`) != want {
+				g.n(t, `SELECT count(*) FROM cas_reservations r JOIN pending p ON p.id = r.holder AND r.agent LIKE p.agent || '#%'`) != want {
 				t.Fatalf("%d reservations and %d refs, not one per open ask", r, refs)
 			}
 			if st, _ := os.ReadDir(filepath.Join(g.s.cas.Dir, ".stage")); len(st) != 0 {
@@ -235,7 +236,7 @@ func TestCASTicketExits(t *testing.T) {
 	// an open ask holds its slot, its reservation and the object it bound
 	rep := g.write(task, "claude", "kept", "ask")
 	d, _ := rep["denial"].(ops.Denial)
-	if d.Code != "NEEDS_SIGNATURE" || g.held(t, d.ID) != 2 {
+	if d.Code != "NEEDS_SIGNATURE" || g.held(t, d.ID) != 2 || g.n(t, `SELECT count(*) FROM cas_reservations WHERE holder=? AND agent='claude#1'`, d.ID) != 1 {
 		t.Fatalf("an open ask: %v, holds %d", rep, g.held(t, d.ID))
 	}
 	if code, what := codeOf(g.write(g.taskFor(t, "claude", 3), "claude", "second", "ask")); code != "ADMISSION_REJECTED" || what != "own_cas_pending" {
@@ -447,5 +448,34 @@ func TestBudgetSetCAS(t *testing.T) {
 	text := "cas.max_bytes = 5\n"
 	if rep := g.s.budgetSet(request{Budgets: &text}); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "cas/") {
 		t.Fatalf("a limit that fails: %v", rep)
+	}
+}
+
+// #363 for the store's slots: an agent's slot is its name and N, so a new agent of a removed agent's name doesn't wait
+// on the removed one's indeterminate row, which keeps its own slot and object until op.resolve.
+func TestCASNameReuse(t *testing.T) {
+	g := newCASRig(t)
+	rep := g.write(g.taskFor(t, "codex", 3), "codex", "old", "ask")
+	d, _ := rep["denial"].(ops.Denial)
+	if d.Code != "NEEDS_SIGNATURE" {
+		t.Fatalf("codex's ask: %v", rep)
+	}
+	for _, st := range []string{"approved", "executing", "indeterminate"} { // a final state holds no plaintext
+		if _, err := g.s.db.Exec(`UPDATE pending SET state=:st, plaintext=CASE WHEN :st='indeterminate' THEN NULL ELSE plaintext END WHERE id=:id`,
+			sql.Named("st", st), sql.Named("id", d.ID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, what := codeOf(g.write(g.taskFor(t, "codex", 3), "codex", "again", "ask")); code != "ADMISSION_REJECTED" || what != "own_cas_pending" {
+		t.Fatalf("the same agent, its row indeterminate: %s %s", code, what)
+	}
+	if _, err := accounts.Retire(g.s.db, "codex", time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if rep := g.write(g.taskFor(t, "codex", 3), "codex", "new", "ask"); rep["denial"].(ops.Denial).Code != "NEEDS_SIGNATURE" {
+		t.Fatalf("a new agent of the name: %v", rep)
+	}
+	if g.held(t, d.ID) != 2 {
+		t.Fatal("the removed agent's indeterminate row lost its holds")
 	}
 }

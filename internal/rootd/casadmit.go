@@ -3,10 +3,12 @@ package rootd
 import (
 	"errors"
 	"log"
+	"strconv"
 	"sync"
 	"time"
 
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/cas"
 )
 
@@ -27,8 +29,15 @@ func (s *server) admitCAS(c *bindCtx, op string, kind cas.Kind, n int64) (*cas.T
 	if c.ticket != nil {
 		return nil, deny(floor(ops.EffectFailed, "", op), "floor.cas_twice") // a binder bug: one binding, one ticket
 	}
+	// the slot is the agent's by name and N: a name comes back after agent.remove, N never does, so a new agent of an
+	// old name never waits on a removed one's indeterminate row (#363)
+	a, err := accounts.Lookup(s.db, c.row.agent)
+	if err != nil {
+		log.Printf("%s: admission: agent %s: %v", op, c.row.agent, err)
+		return nil, deny(floor(ops.EffectFailed, "", op), "floor.cas_agent")
+	}
 	s.expireAt(s.clock().UnixMilli()) // an ask past its window holds no slot, though the 30 s tick hasn't moved it yet
-	t, err := s.cas.Admit(c.id, c.row.agent, kind, n)
+	t, err := s.cas.Admit(c.id, a.Name+"#"+strconv.Itoa(a.N), kind, n)
 	if err != nil {
 		return nil, casRefusal(op, err)
 	}
