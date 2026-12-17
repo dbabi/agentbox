@@ -135,7 +135,8 @@ func auditIDs() (uint32, uint32, error) {
 	return uid, gid, nil
 }
 
-func lookupUID(name string) (uint32, bool) {
+// lookupUID and lookupGID are a user's and a group's id on the box. Vars, so the peer tests can name their own.
+var lookupUID = func(name string) (uint32, bool) {
 	u, err := user.Lookup(name)
 	if err != nil {
 		return 0, false
@@ -144,7 +145,7 @@ func lookupUID(name string) (uint32, bool) {
 	return uint32(n), err == nil
 }
 
-func lookupGID(name string) (uint32, bool) {
+var lookupGID = func(name string) (uint32, bool) {
 	g, err := user.LookupGroup(name)
 	if err != nil {
 		return 0, false
