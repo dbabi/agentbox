@@ -1167,7 +1167,7 @@ func (s *server) canaryHit(task, op string) reply {
 	}
 	log.Printf("ALERT %s", msg)
 	c := s.denyTask
-	if !live { // a hit that raced the task's stop: its count ends with the hour, as a denial of no live task's does
+	if !live { // a hit that raced the task's stop: its count ends with the hour, as the resolver's DENY counts do (deny.go)
 		c = s.denyHour
 	}
 	if c != nil {
