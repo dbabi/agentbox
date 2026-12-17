@@ -62,7 +62,7 @@ func (w casWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, rep
 type casRig struct {
 	*gitRig
 	ran, atRun int
-	mu         sync.Mutex
+	runMu      sync.Mutex // ran and atRun's; the git rig's own mu guards its alerts
 }
 
 func newCASRig(t *testing.T) *casRig {
@@ -88,9 +88,9 @@ func newCASRig(t *testing.T) *casRig {
 	})
 	executors["file.write"] = casWrite{testWrite{func(id string, args map[string]any) (map[string]any, error) {
 		held := g.held(t, id)
-		g.mu.Lock()
+		g.runMu.Lock()
 		g.ran, g.atRun = g.ran+1, held
-		g.mu.Unlock()
+		g.runMu.Unlock()
 		if args["content"] == "fail" {
 			return nil, errors.New("the test effect fails")
 		}
