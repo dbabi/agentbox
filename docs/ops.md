@@ -3,7 +3,7 @@
 
 Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees.
 
-Registry digest: `95bf8d5438feb6f4a7b4589127bee370ccf602c0b366b3d7eaa0010e91eba4fd`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
+Registry digest: `55cb14cc888a6b339ea0774da6b6090f12bea61e5f0bce1d3db398b44a186a39`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
 
 | Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|

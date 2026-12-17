@@ -463,9 +463,6 @@
               "app.deploy": [
                 "digest"
               ],
-              "app.status": [
-                "image"
-              ],
               "ask.batch": [
                 "oid",
                 "headOid",

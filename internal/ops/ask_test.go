@@ -222,9 +222,10 @@ func TestStatusRowWhatNext(t *testing.T) {
 		}
 	}
 	for op, want := range map[string]AskResult{"gh.pr.create": {HeadOID: strings.Repeat("a", 40), Remote: "origin"}, "gh.pr.comment": {Remote: "origin"},
-		"gh.issue.comment": {Remote: "origin"}, "repo.push": {OID: strings.Repeat("b", 40), Remote: "origin"}, "repo.merge": {OID: strings.Repeat("b", 40)}} {
+		"gh.issue.comment": {Remote: "origin"}, "repo.push": {OID: strings.Repeat("b", 40), Remote: "origin"}, "repo.merge": {OID: strings.Repeat("b", 40)},
+		"workbench.add_package": {Image: strings.Repeat("e", 64)}, "app.status": {}} {
 		out := map[string]any{"remote": "origin", "headOid": strings.Repeat("a", 40), "oid": strings.Repeat("b", 40), "id": 99.0, "number": 7.0,
-			"url": "https://github.com/acme/app/pull/7", "gen": 4.0, "tainted": true}
+			"url": "https://github.com/acme/app/pull/7", "gen": 4.0, "tainted": true, "image": strings.Repeat("e", 64)}
 		got := ResultOf(op, out)
 		b, _ := json.Marshal(StatusReply{Asks: asks1, Open: []string{}, Ask: &AskRow{ID: p, Op: op, State: "executed", Channel: "cli",
 			ExpiresAt: 1_800_000_000_000, Result: &got}})
@@ -234,6 +235,14 @@ func TestStatusRowWhatNext(t *testing.T) {
 	}
 	if got := ResultOf("repo.push", map[string]any{"remote": "https://github.com/x/y", "oid": "nope"}); got != (AskResult{}) {
 		t.Errorf("fields that fail their grammar: %+v", got)
+	}
+	// #736: a read never asks (policy.Authorize), so no ask row carries its outputs, though app.status's own reply has
+	// an image
+	img := AskResult{Image: strings.Repeat("e", 64)}
+	b, _ := json.Marshal(StatusReply{Asks: asks1, Open: []string{}, Ask: &AskRow{ID: p, Op: "app.status", State: "executed", Channel: "cli",
+		ExpiresAt: 1_800_000_000_000, Result: &img}})
+	if _, err := CheckStatusReply(b); err == nil {
+		t.Error("an app.status row with an image passes")
 	}
 }
 

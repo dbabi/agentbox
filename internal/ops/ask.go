@@ -218,9 +218,12 @@ func outField(o Op, k string) *Field {
 
 // resultFields are the agentbox-generated outputs an op's ask.status result may carry (§5.3 Op outputs): its
 // agent-visible outputs that AskResult holds. Any other field for that op is a channel a gate could put a
-// GitHub-assigned number in.
+// GitHub-assigned number in. A read or coordination op never asks (policy.Authorize), so no row holds its outputs.
 func resultFields(op string) []string {
 	o, _ := opDef(op)
+	if o.Group == GRead || o.Group == GCoord {
+		return nil
+	}
 	var f []string
 	for _, k := range askResultFields {
 		if outField(o, k) != nil {
