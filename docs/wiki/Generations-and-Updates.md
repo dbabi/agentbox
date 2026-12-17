@@ -253,6 +253,7 @@ It prints one progress line per step:
 | `os: nspawn: apt-get -s` | Inside a `systemd-nspawn` container, apt's dry run must match the approved actions. |
 | `os: nspawn: apt-get install` | apt installs the approved `.deb` files, checked again by SHA-256. The container has no network and a fixed private user-ID range. It sees the new generation's root and boot directory; the `.deb` files and package lists are read-only. Service starts are blocked, and `update-grub` and `grub-install` are diverted to no-ops. |
 | `os: scaffolding check` | Those blockers must be gone. The installed packages must equal the plan's end state. |
+| `os: GRUB writer check` | No unit or SysV script in the new generation may run a tool that rewrites GRUB's files in place: `grub-editenv`, `grub-reboot`, `grub-set-default`, `update-grub`, `update-grub2`, `grub-mkconfig` or `grub-install`. Units are judged by what their `Exec` lines and drop-ins run, not by name. Only a masked unit passes. A disabled one still counts, because another unit can start it. |
 | `os: name check` | Every file name in the new boot directory must match `[0-9A-Za-z.+~_-]`. |
 | `os: initrd gate` | Every kernel's initrd must hold `btrfs.ko` and the disk and watchdog drivers recorded at install. The box is in an encrypted mode while its root's LUKS mapping, `croot`, is open, whatever `/etc/crypttab` says. Those modes also need a `croot` line in the initrd's `etc/crypttab`, `clevis-luks-askpass`, `systemd-cryptsetup` and `clevis-decrypt-tpm2`. `tpm2+tang` also needs `clevis-decrypt-sss` and `clevis-decrypt-tang`. Each must be a file of that name. A module may have a compression suffix, such as `.zst`. A systemd unit or a link of the same name does not count. |
 | `os: update-grub` | `grub.cfg` is regenerated and must list the new entry. It is made from the running generation's GRUB settings, so the trial boots with those. |
@@ -274,6 +275,7 @@ os: nspawn: apt-get -s
 os: nspawn: apt-get install
 (apt and dpkg output)
 os: scaffolding check
+os: GRUB writer check
 os: name check
 os: initrd gate
 os: update-grub
@@ -292,6 +294,7 @@ Errors you may see. Each one starts with `agentbox: `.
 | `stale_base: the plan is for gen-N with dpkg status ..., the box runs gen-CUR with ...` | Packages or the running generation changed since the plan. Make a new plan. |
 | `ALERT: retention refused: kept gen-K's fstab still binds /bootpart/agentbox/gens/gen-D` | A kept generation's fstab still mounts a boot directory that retention would delete. Nothing was deleted. Remove the extra line that mounts that boot directory. If gen-K is the running generation, its fstab is `/etc/fstab`. For any other generation, its fstab is `etc/fstab` inside the `@gen-K` subvolume, which is not mounted on the box. Do not delete a `/boot` line: it must point at gen-K's own boot directory, `/bootpart/agentbox/gens/gen-K`. Then run `os apply` again. |
 | `... <entry> stays pending: the next boot tries it once or falls back` | Setting `next_entry` failed after the new value may have reached the disk. The trial stays pending. |
+| `ALERT: build gen-M discarded: GRUB writer check: <unit> runs <tool> (<file>:<line>); ...` | A unit in the new generation would rewrite `grubenv` or `grub.cfg` in place at boot. The message ends with the units to mask. Masking stops a unit from ever starting, so check what each one does first. On the running box, run `sudo systemctl mask <unit>` for each, then run `os apply` again with the same plan. The build copies the running generation, masks included, and a mask also covers a unit file that the plan installs. `systemctl mask` refuses a unit whose own file is in `/etc/systemd/system`: move that file away first. A drop-in that reaches more than one unit, such as one in `service.d`, has no mask: remove it, or make a plan without the package that ships it. |
 
 `os apply` and `os mark-last-good` wait while another `os` command holds the lock. So does `os plan`, but only for its last step: moving the finished plan into its directory.
 
@@ -552,6 +555,7 @@ Other rules:
 - `grubenv` is changed on a copy with `grub-editenv`, replaced as above, then read back with `grub-editenv list`.
 - agentbox never calls `grub-reboot` or `grub-set-default`. They rewrite `grubenv` in place, and a cut can leave it empty.
 - The seed masks `grub2-common.service` and `grub-initrd-fallback.service`. Both would rewrite `grubenv` in place at every boot.
+- Unit names change between releases, so every build also looks for such units by what they run. A unit, drop-in or SysV script in the new generation that runs a GRUB tool fails the build until its unit is masked (`os: GRUB writer check` above).
 - GRUB itself still writes `grubenv` in place when it clears `next_entry`. That is upstream GRUB behavior.
 - If `grubenv` ends up empty anyway, the last line of 09_agentbox boots the committed entry.
 
