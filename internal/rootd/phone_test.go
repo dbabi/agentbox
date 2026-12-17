@@ -73,7 +73,7 @@ func (x *phoneRig) stored(t *testing.T, name, rp, state string, alg, n int64) (*
 func (x *phoneRig) write(t *testing.T, path string) string {
 	t.Helper()
 	c := "content of " + path
-	return x.storeP(t, "file.write", map[string]any{"path": path, "content": c}, map[string]any{"path": path, "contentSha256": sha(c)})
+	return x.storeP(t, "file.write", map[string]any{"path": path, "content": c}, writeBound(map[string]any{"path": path, "content": c}))
 }
 
 func (g *gitRig) hOf(id string) (h string) {
@@ -543,7 +543,7 @@ func TestPhoneGet(t *testing.T) {
 	x.s.db.QueryRow(`SELECT op, h FROM pending WHERE id=?`, id).Scan(&op, &h)
 	keys := slices.Sorted(maps.Keys(r))
 	if fmt.Sprint(keys) != "[allow h id ok p plaintext related rpId]" || r["ok"] != true || r["id"] != id || r["p"] != op || r["h"] != h ||
-		approval.HashHex([]byte(op)) != h || fmt.Sprint(r["plaintext"]) != "map[content:content of /srv/claude/g]" || r["related"] != false ||
+		approval.HashHex([]byte(op)) != h || fmt.Sprint(r["plaintext"]) != "map[content:content of /srv/claude/g diff:content of /srv/claude/g]" || r["related"] != false ||
 		r["rpId"] != tsBox || fmt.Sprint(r["allow"]) != "["+b64url(k.CredID)+"]" {
 		t.Fatalf("pending.get: %v", r)
 	}
@@ -859,13 +859,42 @@ func TestPhoneViewLink(t *testing.T) {
 	}
 }
 
+// kindValue is a value of each kind a template binds (#737), for rows no binder makes.
+var kindValue = map[ops.Kind]any{
+	ops.KindRemote: "origin", ops.KindIdent: "x", ops.KindNumber: json.Number("1"), ops.KindCount: json.Number("0"), ops.KindDigest: sha("x"),
+	ops.KindRef: "refs/heads/agent/claude/x", ops.KindOID: strings.Repeat("a", 40), ops.KindAgent: "claude", ops.KindHost: "x.example",
+	ops.KindPort: json.Number("443"), ops.KindPath: "/srv/web/x", ops.KindApp: "web", ops.KindPrevDigest: "absent",
+	ops.KindTask: "task_01JF0000000000000000000000", ops.KindSnapshot: "snap_01JF0000000000000000000000", ops.KindBool: true,
+	ops.KindSSHKey:      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop",
+	ops.KindFingerprint: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU", ops.KindUnit: "x.service", ops.KindPackages: []any{"xx"},
+	ops.KindRelease: "0.7.0", ops.KindExposure: "none", ops.KindHostPorts: []any{}, ops.KindDebs: []any{},
+	ops.KindLists:   map[string]any{"ubuntu/resolute": sha("x")},
+	ops.KindEntries: []any{map[string]any{"op": "Remv", "package": "xx", "arch": "all", "old": "1", "version": "", "suite": "", "key": ""}},
+}
+
 // anyRow stores a pending row whose P names op o, as no binder may make it: each required arg a value of its type,
-// bound as given, and with agent x's task's ask, else a human-started one (no task, the human alone in its chain); b
-// places it in a batch. ok is false for an op no P can name: ask.batch, a BatchP, and one with a required drop-class
-// arg or member list, which P never holds.
+// each of its template's bound inputs a value of its kind, then bound as given, and with agent x's task's ask, else a
+// human-started one (no task, the human alone in its chain); b places it in a batch. ok is false for an op no P can
+// name: ask.batch, a BatchP, and one with a required drop-class arg or member list, which P never holds.
 func (x *phoneRig) anyRow(t *testing.T, o ops.Op, agent bool, bound map[string]any, b *approval.Batch) (string, bool) {
 	t.Helper()
 	args, plain := map[string]any{}, map[string]string{}
+	bound = maps.Clone(bound)
+	if bound == nil {
+		bound = map[string]any{}
+	}
+	for _, f := range o.Fields {
+		v, ok := kindValue[f.Kind]
+		switch _, set := bound[f.Name]; {
+		case f.From != ops.FromBound || set:
+		case f.Kind == ops.KindText:
+			bound[f.Name], plain[f.Name] = hashOf("y"), "y"
+		case !ok:
+			t.Fatalf("%s: no value of kind %s", o.Name, f.Kind)
+		default:
+			bound[f.Name] = v
+		}
+	}
 	for _, f := range o.Args {
 		switch {
 		case f.Opt:
@@ -883,9 +912,6 @@ func (x *phoneRig) anyRow(t *testing.T, o ops.Op, agent bool, bound map[string]a
 	}
 	if err := x.s.fill(&in, time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
-	}
-	if bound == nil {
-		bound = map[string]any{}
 	}
 	p := approval.P{Name: o.Name, Args: args, Bound: bound, Agent: in.agent, Task: in.task, Chain: in.chain, Trace: in.trace, TaintEpochs: map[string]int64{},
 		FloorVersion: in.version, PolicyDigest: in.policy, UpdatePolicyDigest: in.updatePolicy, Batch: b, AuditHead: in.head, Nonce: in.nonce,

@@ -172,7 +172,7 @@ for up in agentbox:agentboxd agentbox-proxy:proxy agentbox-keys:keys agentbox-gi
 done
 check "#342 rootd.sock: a pending op's INTENT holds h, bound, sig, batch and batchH, its RESULT batch and batchH; h without bound is BAD_RECORD" '
   H=$(printf "%064d" 1) B="{\"id\":\"pnd_01JF000000000000000000000B\",\"idx\":0,\"n\":2},\"batchH\":\"$(printf "%064d" 2)\""
-  send "{\"type\":\"INTENT\",\"opId\":\"pnd_01JF000000000000000000000A\",\"name\":\"app.start\",\"origin\":\"gate\",\"signer\":\"gate:ssh\",\"args\":{\"app\":\"a\"},\"h\":\"$H\",\"bound\":{\"app\":\"a\",\"n\":1},\"sig\":{\"kind\":\"ssh\",\"armored\":\"x\"},\"batch\":$B}" &&
+  send "{\"type\":\"INTENT\",\"opId\":\"pnd_01JF000000000000000000000A\",\"name\":\"app.start\",\"origin\":\"gate\",\"signer\":\"gate:ssh\",\"args\":{\"app\":\"a\"},\"h\":\"$H\",\"bound\":{\"appId\":1},\"sig\":{\"kind\":\"ssh\",\"armored\":\"x\"},\"batch\":$B}" &&
   send "{\"type\":\"RESULT\",\"opId\":\"pnd_01JF000000000000000000000A\",\"status\":\"executed\",\"batch\":$B}" &&
   grep -F "\"opId\":\"pnd_01JF000000000000000000000A\"" $D/$(newest) | grep -F "\"type\":\"INTENT\"" | grep -qF "\"h\":\"$H\"" &&
   nack BAD_RECORD root rootd "{\"type\":\"INTENT\",\"opId\":\"pnd_01JF000000000000000000000C\",\"name\":\"app.start\",\"args\":{\"app\":\"a\"},\"h\":\"$H\"}"'

@@ -1161,8 +1161,15 @@ func (repoCreate) Reconcile(s *server, row pendingRow, p pendingP) reply {
 // gate looks, in rootd.
 type testWrite struct{ write Effect }
 
+// Bind binds every key of file.write's template (#737). A test box has no app rows, so the app is the path's own, as
+// number 1. The write's own target, <dir>/<op id> (cmd/agentbox testEffects), is new: it replaces no bytes, so the
+// previous file is the SHA-256 of none, not absent (a creation, which a phone may not approve), and the diff is the
+// content.
 func (testWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
-	return binding{args: maps.Clone(args), bound: map[string]any{"path": str(args, "path"), "contentSha256": sha(str(args, "content"))}}, nil
+	path, content := str(args, "path"), str(args, "content")
+	app, _, _ := strings.Cut(strings.TrimPrefix(path, "/srv/"), "/")
+	return binding{args: maps.Clone(args), bound: map[string]any{"path": path, "app": app, "appId": int64(1), "contentSha256": sha(content),
+		"contentLen": int64(len(content)), "previousSha256": sha(""), "previousLen": int64(0), "diff": content}}, nil
 }
 
 func (testWrite) Recheck(*server, string, pendingP, json.RawMessage) reply { return nil }

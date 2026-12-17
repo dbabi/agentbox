@@ -74,9 +74,49 @@ var ghComment = template{
 	critical: []string{"remoteUrl", "visibility", "number"}, target: []string{"remote", "number"},
 }
 
-// templates: every op with an effect in this release, repo.create's included, so a Cedar Ask on any of them makes a P
-// a human can read and sign. Each template places every arg that is not free text and every bound key.
+// closure is what an OS closure binds (§5.2, #739): its hash, each action and .deb, the generation and dpkg status it
+// was planned on, the end state's digest, the signed lists it came from and their snapshot.
+var closure = []RenderField{bv("closureHash", KindDigest), bv("entries", KindEntries), bv("debs", KindDebs), bv("baseGen", KindNumber),
+	bv("baseDpkg", KindDigest), bv("endStateDigest", KindDigest), bv("lists", KindLists), bv("snapshot", KindIdent)}
+
+// osUnit is an os.unit.* template: the unit and the base it changes (#743).
+var osUnit = template{fields: []RenderField{av("unit", KindUnit), bv("unit", KindUnit), bv("baseGen", KindNumber), bv("baseDpkg", KindDigest)},
+	critical: []string{"unit", "baseGen"}, target: []string{"unit"}}
+
+// appRun is an app.start, stop or restart template: the app by name, the row it resolved to by number (#746).
+var appRun = template{fields: []RenderField{av("app", KindApp), bv("appId", KindNumber)}, target: []string{"app"}}
+
+// templates: every op with an effect, repo.create's included, so a Cedar Ask on any of them makes a P a human can read
+// and sign; milestone 7's before their binders (#737). Each template places every arg that is not free text and every
+// bound key.
 var templates = map[string]template{
+	"os.pkg.install":  {fields: slices.Concat([]RenderField{av("packages", KindPkgspecs)}, closure), critical: []string{"closureHash", "baseGen"}},
+	"os.pkg.remove":   {fields: slices.Concat([]RenderField{av("packages", KindPackages)}, closure), critical: []string{"closureHash", "baseGen"}},
+	"os.update":       {fields: slices.Concat(closure, []RenderField{bv("inDelta", KindBool)}), critical: []string{"closureHash", "baseGen", "inDelta"}},
+	"os.unit.enable":  osUnit,
+	"os.unit.disable": osUnit,
+	"os.rollback": {fields: []RenderField{av("gen", KindNumber), bv("gen", KindNumber), bv("kernel", KindIdent), bv("entry", KindIdent),
+		bv("baseGen", KindNumber)}, critical: []string{"gen", "kernel", "baseGen"}, target: []string{"gen"}},
+	"workbench.add_package": {fields: []RenderField{av("packages", KindPackages), bv("packages", KindPackages), bv("closureHash", KindDigest),
+		bv("entries", KindEntries), bv("debs", KindDebs), bv("baseImage", KindDigest), bv("snapshot", KindIdent)},
+		critical: []string{"closureHash", "baseImage"}},
+	"update.policy.set": {fields: []RenderField{av("policy", KindIdent), bv("policy", KindIdent), bv("reboot", KindIdent), bv("rules", KindRelease)},
+		critical: []string{"policy", "reboot", "rules"}},
+	// a new app has appId 0, beside new true, as P holds no null; serviceReused is "" unless its Service last served
+	// another owner (#749); the Containerfile rootd renders and the diff are texts
+	"app.deploy": {fields: []RenderField{av("app", KindApp), av("context", KindContext), bv("app", KindApp), bv("appId", KindCount), bv("new", KindBool),
+		bv("casDigest", KindDigest), bv("baseDigest", KindDigest), bv("manifestHash", KindDigest), bv("containerfileDigest", KindDigest),
+		bv("port", KindPort), bv("exposure", KindExposure), bv("egressAdded", KindHostPorts), bv("egressRemoved", KindHostPorts),
+		bv("secretsFound", KindCount), bv("serviceReused", KindIdent).opt(), bv("containerfile", KindText), bv("diff", KindText)},
+		critical: []string{"app", "new", "casDigest", "port", "exposure", "secretsFound", "serviceReused"}, target: []string{"app"}},
+	"app.remove": {fields: []RenderField{av("app", KindApp), bv("app", KindApp), bv("appId", KindNumber)}, critical: []string{"app"}, target: []string{"app"}},
+	"app.rollback": {fields: []RenderField{av("app", KindApp), av("imageDigest", KindDigest), bv("app", KindApp), bv("appId", KindNumber),
+		bv("imageDigest", KindDigest), bv("fromDigest", KindDigest)}, critical: []string{"app", "imageDigest", "fromDigest"}, target: []string{"app"}},
+	"app.start":   appRun,
+	"app.stop":    appRun,
+	"app.restart": appRun,
+	// snapshot is the id the new snapshot gets (#30)
+	"workspace.snapshot": {fields: []RenderField{bv("agent", KindAgent), bv("snapshot", KindSnapshot)}},
 	"repo.push": {
 		fields: slices.Concat([]RenderField{av("remote", KindRemote), av("ref", KindRef), av("oid", KindOID)}, ghRemote,
 			[]RenderField{bv("ref", KindRef), bv("oid", KindOID)}),
@@ -100,8 +140,10 @@ var templates = map[string]template{
 		fields:   []RenderField{av("host", KindHost), av("port", KindPort), bv("host", KindHost), bv("port", KindPort), bv("agent", KindAgent), bv("secrets", KindCount)},
 		critical: []string{"host", "port", "agent", "secrets"}, target: []string{"host", "port"},
 	},
-	// the test effect only (AGENTBOX_TEST_GATE_EFFECT) in this release
-	"file.write": {fields: []RenderField{av("path", KindIdent), bv("path", KindIdent), bv("contentSha256", KindDigest)}, target: []string{"path"}},
+	// the app the path resolves to, the content, and the file it replaces (absent for a new one) with the line diff (#28)
+	"file.write": {fields: []RenderField{av("path", KindPath), bv("path", KindPath), bv("app", KindApp), bv("appId", KindNumber),
+		bv("contentSha256", KindDigest), bv("contentLen", KindCount), bv("previousSha256", KindPrevDigest), bv("previousLen", KindCount),
+		bv("diff", KindText)}, critical: []string{"path", "previousSha256"}, target: []string{"path"}},
 	"workspace.restore": {
 		// taints are 0 (clean) or 1 (tainted); preRestore is the id the pre-restore snapshot gets; the diff's text is plaintext
 		fields: []RenderField{av("id", KindSnapshot), bv("agent", KindAgent), bv("createdBy", KindTask), bv("kind", KindIdent),
@@ -178,15 +220,15 @@ func validateTemplate(o Op) []string {
 		case FromBound:
 		case FromArg:
 			// the arg as P holds it: a hash-class one is {sha256, len}, so only text passes it; any other is of its
-			// kind's JSON type, a string or an integer, the ones the page shows (#736: the array kinds wait for #737)
+			// kind's JSON type
 			a := fieldOf(o.Args, f.Name)
 			ok := a != nil
-			switch t := kinds[f.Kind].schema["type"]; {
+			switch {
 			case !ok:
 			case a.Audit == Hash:
 				ok = f.Kind == KindText
 			default:
-				ok = t == a.Type && (t == "string" || t == "integer")
+				ok = kinds[f.Kind].schema["type"] == a.Type
 			}
 			if !ok {
 				bad = append(bad, fmt.Sprintf("template arg field %s: no arg of the op takes kind %s", f.Name, f.Kind))
@@ -195,14 +237,21 @@ func validateTemplate(o Op) []string {
 			bad = append(bad, fmt.Sprintf("template field %s: from %q, not arg or bound", f.Name, f.From))
 		}
 	}
+	// a list's lines are as many as its items, so it goes in neither the footer nor the related line (#737); the footer
+	// repeats the bound field where an arg has the same name
 	for i, n := range o.Critical {
-		if !slices.ContainsFunc(o.Fields, func(f RenderField) bool { return f.Name == n }) || slices.Index(o.Critical, n) != i {
-			bad = append(bad, fmt.Sprintf("footer name %s is no template field, or is named twice", n))
+		j := slices.IndexFunc(o.Fields, func(f RenderField) bool { return f.From == FromBound && f.Name == n })
+		if j < 0 {
+			j = slices.IndexFunc(o.Fields, func(f RenderField) bool { return f.Name == n })
+		}
+		if j < 0 || slices.Index(o.Critical, n) != i || o.Fields[j].Kind.List() {
+			bad = append(bad, fmt.Sprintf("footer name %s is no template field, is named twice or is a list", n))
 		}
 	}
 	for i, n := range o.Target {
-		if !slices.ContainsFunc(o.Fields, func(f RenderField) bool { return f.From == FromArg && f.Name == n }) || slices.Index(o.Target, n) != i {
-			bad = append(bad, fmt.Sprintf("target %s is no template arg field, or is named twice", n))
+		j := slices.IndexFunc(o.Fields, func(f RenderField) bool { return f.From == FromArg && f.Name == n })
+		if j < 0 || slices.Index(o.Target, n) != i || o.Fields[j].Kind.List() {
+			bad = append(bad, fmt.Sprintf("target %s is no template arg field, is named twice or is a list", n))
 		}
 	}
 	return bad

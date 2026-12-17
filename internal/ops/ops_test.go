@@ -2,6 +2,7 @@ package ops
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,10 +67,12 @@ func TestGoldenSets(t *testing.T) {
 			"app.deploy app.logs app.remove app.restart app.rollback app.start app.status app.stop ask.status bus.inbox.ack bus.lease.heartbeat " +
 				"bus.lease.release file.write gh.issue.comment gh.issue.read gh.pr.comment gh.pr.create gh.pr.read memory.forget repo.merge repo.push " +
 				"workspace.restore"},
-		// every op with an effect in this release, repo.create's included (a Cedar Ask on it is signable)
+		// every op with an effect, repo.create's included (a Cedar Ask on it is signable), milestone 7's before their
+		// binders (#737); taint.clear, memory.review and memory.purge have no executor yet, and the memory writes are agentboxd's
 		{"approval templates", func(o Op) bool { return len(o.Fields) > 0 },
-			"approver.add file.write gh.issue.comment gh.pr.comment gh.pr.create net.allow_domain passkey.confirm push.policy.set repo.create " +
-				"repo.merge repo.push workspace.restore"},
+			"app.deploy app.remove app.restart app.rollback app.start app.stop approver.add file.write gh.issue.comment gh.pr.comment " +
+				"gh.pr.create net.allow_domain os.pkg.install os.pkg.remove os.rollback os.unit.disable os.unit.enable os.update passkey.confirm " +
+				"push.policy.set repo.create repo.merge repo.push update.policy.set workbench.add_package workspace.restore workspace.snapshot"},
 		{"signed unless inside the update delta", func(o Op) bool { return o.Sig == SigDelta }, "os.update"},
 		{"Cedar but no MCP tool", func(o Op) bool { return o.Group != "" && !slices.Contains(names(mcpOps(Registry)), o.Name) }, "os.update"},
 		{"remote writes", func(o Op) bool { return o.Rollback == CovExternal || o.Name == "repo.push" }, "gh.issue.comment gh.pr.comment gh.pr.create repo.push"},
@@ -216,6 +219,32 @@ func copyGen(t *testing.T) string {
 	return d
 }
 
+// bound tampers with ops.schema.json's bound schemas through edit, re-encoding the file.
+func bound(t *testing.T, edit func(b map[string]any)) func(string) {
+	return func(d string) {
+		p := filepath.Join(d, SchemaFile)
+		var doc map[string]any
+		b, _ := os.ReadFile(p)
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		edit(doc["bound"].(map[string]any))
+		b, _ = json.MarshalIndent(doc, "", "  ")
+		os.WriteFile(p, b, 0o644)
+	}
+}
+
+// del drops key k from op's required bound keys; add adds one.
+func del(b map[string]any, op, k string) {
+	s := b[op].(map[string]any)
+	s["required"] = slices.DeleteFunc(s["required"].([]any), func(x any) bool { return x == k })
+}
+
+func add(b map[string]any, op, k string) {
+	s := b[op].(map[string]any)
+	s["required"] = append(s["required"].([]any), k)
+}
+
 // TestCheckRefuses is the gate's unit half: every kind of registry mismatch refuses startup.
 func TestCheckRefuses(t *testing.T) {
 	rewrite := func(f, old, new string) func(string) {
@@ -249,7 +278,14 @@ func TestCheckRefuses(t *testing.T) {
 		"file missing":              {tamper: func(d string) { os.Remove(filepath.Join(d, SchemaFile)) }, want: "no such file"},
 		"extra file":                {tamper: func(d string) { os.WriteFile(filepath.Join(d, "x.json"), nil, 0o644) }, want: "not a generated file"},
 		"registry has more":         {reg: append(slices.Clone(Registry), admin("extra.op", SigNone)), want: "missing extra.op"},
-		"registry invalid":          {reg: edit("repo.push", func(o *Op) { o.Reversible = true }), want: "reversible"},
+		// os-4 (#737): a template's bound keys and the shipped bound schemas differ, either way
+		"a bound key the file lacks": {tamper: bound(t, func(b map[string]any) { del(b, "os.pkg.install", "closureHash") }),
+			want: "binds other inputs than the templates: missing os.pkg.install closureHash"},
+		"a bound key only the file has": {tamper: bound(t, func(b map[string]any) { add(b, "app.deploy", "appUid") }),
+			want: "binds other inputs than the templates: extra app.deploy appUid"},
+		"a template key the file lacks": {reg: edit("file.write", func(o *Op) { o.Fields = append(slices.Clone(o.Fields), bv("mode", KindCount)) }),
+			want: "missing file.write mode"},
+		"registry invalid": {reg: edit("repo.push", func(o *Op) { o.Reversible = true }), want: "reversible"},
 	} {
 		d := copyGen(t)
 		if c.tamper != nil {

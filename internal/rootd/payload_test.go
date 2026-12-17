@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -134,20 +135,24 @@ func with(m map[string]any, kv ...any) map[string]any {
 	return out
 }
 
-// goldenCases are one P of each op with an executor, and a human-started one, from fixed inputs.
-func goldenCases() []struct {
+// writeBound is the test file.write effect's bound inputs for args (#737): its executor's own binding.
+func writeBound(args map[string]any) map[string]any {
+	b, _ := testWrite{}.Bind(nil, nil, args)
+	return b.bound
+}
+
+// pCase is one P's inputs: the op, whether a human started it, its args and its bound inputs.
+type pCase struct {
 	name  string
 	human bool
 	args  map[string]any
 	bound map[string]any
-} {
+}
+
+// goldenCases are one P of each op with an executor, and a human-started one, from fixed inputs.
+func goldenCases() []pCase {
 	body := "A body with <, > & a\ttab.\n" + git.Marker(markerID)
-	return []struct {
-		name  string
-		human bool
-		args  map[string]any
-		bound map[string]any
-	}{
+	return []pCase{
 		{"repo.push", false, map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
 			with(ghBound, "ref", "refs/heads/agent/claude/x", "oid", oidA)},
 		{"gh.pr.create", false, map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "A title", "body": body},
@@ -159,7 +164,7 @@ func goldenCases() []struct {
 		{"repo.merge", false, map[string]any{"p": "app", "srcOid": oidB, "dstOid": strings.Repeat("0", 40)},
 			map[string]any{"project": "app", "srcOid": oidB, "dstOid": ""}},
 		{"repo.create", false, map[string]any{"name": "lib"}, map[string]any{"agent": "claude", "project": "lib"}},
-		{"file.write", false, map[string]any{"path": "/srv/a/x", "content": "c"}, map[string]any{"path": "/srv/a/x", "contentSha256": sha("c")}},
+		{"file.write", false, map[string]any{"path": "/srv/a/x", "content": "c"}, writeBound(map[string]any{"path": "/srv/a/x", "content": "c"})},
 		{"approver.add", true, map[string]any{"name": "alice", "sshPub": sshKey}, map[string]any{"name": "alice", "sshPub": sshKey, "fingerprint": sshFinger}},
 	}
 }
@@ -239,7 +244,10 @@ func TestBuildPRefusals(t *testing.T) {
 		{"an arg that fails its kind", fixedIn(comment.name, with(comment.args, "remote", "Not A Remote"), comment.bound, false)},
 		{"a hash-class arg that is no text", fixedIn(comment.name, with(comment.args, "body", json.Number("1")), comment.bound, false)},
 		{"a hash-class arg that is not UTF-8", fixedIn(comment.name, with(comment.args, "body", "a\xffb"), comment.bound, false)},
-		{"an op with no template", fixedIn("app.start", map[string]any{"app": "a"}, map[string]any{}, false)},
+		{"an op with no template", fixedIn("procedural.set", map[string]any{"body": "a"}, map[string]any{}, false)},
+		// #737: a bound list past its cap, and a text left raw where the template binds a hash
+		{"an op's list past its cap", fixedIn("app.deploy", map[string]any{"app": "web", "context": "."}, deployBound("egressAdded", hosts(17)), false)},
+		{"a bound key of another kind", fixedIn("app.deploy", map[string]any{"app": "web", "context": "."}, deployBound("new", "yes"), false)},
 		{"a dstOid the template doesn't take", fixedIn(merge.name, merge.args, with(merge.bound, "dstOid", "main"), false)},
 		{"no floor version", func() pInputs { in := fixedIn(pr.name, pr.args, pr.bound, false); in.version = ""; return in }()},
 		{"no policy digest", func() pInputs { in := fixedIn(pr.name, pr.args, pr.bound, false); in.policy = ""; return in }()},
@@ -997,10 +1005,47 @@ func TestLegacyRows(t *testing.T) {
 	}
 }
 
-// buildSeeds are FuzzBuildP's seeds: each golden case, as JSON.
+// hosts is n host:port entries, sorted.
+func hosts(n int) []any {
+	var h []any
+	for i := range n {
+		h = append(h, fmt.Sprintf("h%02d.example:443", i))
+	}
+	return h
+}
+
+// deployBound is a new app's app.deploy bound inputs as its binder will bind them (#747), plus kv: the Containerfile and
+// the diff as their texts, which the builder hashes.
+func deployBound(kv ...any) map[string]any {
+	return with(map[string]any{"app": "web", "appId": int64(0), "new": true, "casDigest": sha("ctx"), "baseDigest": sha("base"),
+		"manifestHash": sha("manifest"), "containerfileDigest": sha("cf"), "port": int64(8000), "exposure": "tailnet",
+		"egressAdded": []any{"api.example.com:443"}, "egressRemoved": []any{}, "secretsFound": int64(1), "serviceReused": "",
+		"containerfile": "FROM docker.io/library/debian@sha256:" + sha("base") + "\nCMD [\"/app\"]", "diff": "add Containerfile"}, kv...)
+}
+
+// m7Cases are milestone 7's templated ops (#737), with no executor yet, as their binders will bind them: FuzzBuildP
+// builds them beside the golden cases.
+func m7Cases() []pCase {
+	entry := map[string]any{"op": "Inst", "package": "hello", "arch": "arm64", "old": "", "version": "2.10-3", "suite": "ubuntu/resolute",
+		"key": strings.Repeat("0F", 20)}
+	closure := map[string]any{"closureHash": sha("closure"), "entries": []any{entry}, "debs": []any{map[string]any{"file": "hello_2.10-3_arm64.deb",
+		"size": int64(54012), "algo": "sha256", "hash": sha("deb")}}, "baseGen": int64(3), "baseDpkg": sha("dpkg"), "endStateDigest": sha("end"),
+		"lists": map[string]any{"ubuntu/resolute": sha("InRelease")}, "snapshot": "20261216T030000Z"}
+	return []pCase{
+		{"app.deploy", false, map[string]any{"app": "web", "context": "apps/web"}, deployBound()},
+		{"os.pkg.install", false, map[string]any{"packages": []any{"hello=2.10-3"}}, closure},
+		{"os.update", true, map[string]any{}, with(closure, "inDelta", false)},
+		{"os.rollback", false, map[string]any{"gen": json.Number("2")}, map[string]any{"gen": int64(2), "kernel": "7.0.0-43-generic",
+			"entry": "agentbox-gen-2-7.0.0-43-generic", "baseGen": int64(3)}},
+		{"update.policy.set", true, map[string]any{"policy": "delta"}, map[string]any{"policy": "delta", "reboot": "04:00", "rules": "0.6.0"}},
+		{"workspace.snapshot", false, map[string]any{}, map[string]any{"agent": "claude", "snapshot": "snap_01JF0000000000000000000000"}},
+	}
+}
+
+// buildSeeds are FuzzBuildP's seeds: each golden case and milestone 7's, as JSON.
 func buildSeeds() [][3]any {
 	var out [][3]any
-	for i, c := range goldenCases() {
+	for i, c := range slices.Concat(goldenCases(), m7Cases()) {
 		a, _ := json.Marshal(c.args)
 		b, _ := json.Marshal(c.bound)
 		out = append(out, [3]any{uint8(i), a, b})
@@ -1018,7 +1063,7 @@ func FuzzBuildP(f *testing.F) {
 	}
 	f.Add(uint8(7), []byte(`{"name":"alice","sshPub":"`+sshKey+`"}`), []byte(`{"name":"alice","sshPub":"`+sshKey+`","fingerprint":"`+sshFinger+`"}`), true)
 	f.Add(uint8(2), []byte(`{"remote":"origin","number":7,"body":"\ud800"}`), []byte(`{}`), false)
-	cases := goldenCases()
+	cases := slices.Concat(goldenCases(), m7Cases())
 	f.Fuzz(func(t *testing.T, sel uint8, args, bound []byte, human bool) {
 		c := cases[int(sel)%len(cases)]
 		a, err := ops.Decode(args)

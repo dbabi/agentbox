@@ -715,7 +715,7 @@ func TestExecutorRows(t *testing.T) {
 	if ap := g.approve(t, id); ap["state"] != "executed" || calls("repo.create") != 1 || calls("exec") != 0 {
 		t.Fatalf("an approved repo.create: %v; %d repo.create, %d exec", ap, calls("repo.create"), calls("exec"))
 	}
-	id = row("file.write", map[string]any{"path": "/srv/a/x", "content": "c"}, map[string]any{"path": "/srv/a/x", "contentSha256": sha("c")})
+	id = row("file.write", map[string]any{"path": "/srv/a/x", "content": "c"}, writeBound(map[string]any{"path": "/srv/a/x", "content": "c"}))
 	if ap := g.approve(t, id); ap["state"] != "executed" || ran != 1 || calls("exec") != 0 {
 		t.Fatalf("an approved file.write: %v, ran %d", ap, ran)
 	}

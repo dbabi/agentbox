@@ -30,9 +30,9 @@ for l in sys.stdin:
 PY
 jx() { python3 $G/jx.py "$1"; }
 # hx.py SED < LINE: pending.get's "ms reply" with the digests its own bytes fix checked, then left out: each H (the row's,
-# each member's) is the SHA-256 of its P, and each arg P hashes whose text the reply shows is that text's {sha256, len}
-# (a comment's text holds its marker, so its id). Writes SED, a sed script that masks those digests elsewhere; exit 1,
-# printing nothing, if one is not what the bytes give.
+# each member's) is the SHA-256 of its P, and each arg or bound text P hashes whose text the reply shows (file.write's
+# diff is a bound one, #737) is that text's {sha256, len} (a comment's text holds its marker, so its id). Writes SED, a
+# sed script that masks those digests elsewhere; exit 1, printing nothing, if one is not what the bytes give.
 cat > $G/hx.py <<'PY'
 import hashlib, json, sys
 ms, _, raw = sys.stdin.readline().rstrip("\n").partition(" ")
@@ -40,12 +40,13 @@ v, seen = json.loads(raw), []
 for o in [v] + v.get("members", []):
     if hashlib.sha256(o["p"].encode()).hexdigest() != o["h"]:
         sys.exit("hx: H is not the SHA-256 of P")
-    args = json.loads(o["p"]).get("args", {})
+    p = json.loads(o["p"])
     for k, t in (o.get("plaintext") or {}).items():
         b = t.encode()
-        if args.get(k) != {"sha256": hashlib.sha256(b).hexdigest(), "len": len(b)}:
+        d = {"sha256": hashlib.sha256(b).hexdigest(), "len": len(b)}
+        if d not in (p.get("args", {}).get(k), p.get("bound", {}).get(k)):
             sys.exit("hx: P's " + k + " is not its text's {sha256, len}")
-        seen.append(args[k]["sha256"])
+        seen.append(d["sha256"])
     seen.append(o["h"])
 for d in seen:
     raw = raw.replace(d, "X")

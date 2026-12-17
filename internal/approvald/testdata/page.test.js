@@ -10,7 +10,7 @@ const {webcrypto} = require('crypto');
 const [dir, jcsDir, goldenPath] = process.argv.slice(2);
 const ctx = vm.createContext({crypto: webcrypto, TextEncoder, atob, btoa});
 vm.runInContext(fs.readFileSync(path.join(dir, 'script.js'), 'utf8'), ctx, {filename: 'script.js'});
-const S = vm.runInContext('({parseJSON, jcs, canonical, escapeText, kindValid, render, digests, review, unb64, OPS, MSG, Refused})', ctx);
+const S = vm.runInContext('({parseJSON, jcs, canonical, escapeText, kindValid, render, digests, review, unb64, MSG, Refused})', ctx);
 const read = (name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
 
 let checks = 0;
@@ -118,7 +118,6 @@ async function renderChecks() {
 
 async function reviewChecks() {
   for (const c of read('review.json')) {
-    if (c.flip) S.OPS[c.flip].reversible = true;
     let r = null;
     let err = null;
     try {
@@ -126,10 +125,8 @@ async function reviewChecks() {
     } catch (e) {
       err = e;
     }
-    if (c.flip) S.OPS[c.flip].reversible = false;
     if (!c.ok) {
       check(r === null && err instanceof S.Refused, 'review ' + c.name + ': ' + (r === null ? 'a ' + err : 'taken'));
-      if (c.flip) check(err !== null && err.message === 'an op that needs a typed value', 'review ' + c.name + ': ' + err);
       if (c.name === "rootd's not_found") check(err !== null && err.message === S.MSG.not_found, 'review not_found: ' + err);
       continue;
     }

@@ -3,6 +3,7 @@ package audit
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,10 +18,11 @@ const (
 )
 
 var (
-	h1     = strings.Repeat("1", 64)
-	h2     = strings.Repeat("2", 64)
-	bound1 = `{"remoteUrl":"https://github.com/acme/app","ghNodeId":"R_1","oid":"` + strings.Repeat("a", 40) + `","number":7,"private":true,` +
-		`"body":{"sha256":"` + h2 + `","len":9}}`
+	h1 = strings.Repeat("1", 64)
+	h2 = strings.Repeat("2", 64)
+	// repo.push's bound inputs, as its template has them (#737)
+	bound1 = `{"remote":"origin","remoteUrl":"https://github.com/acme/app","visibility":"private","ghNodeId":"R_1","project":"app",` +
+		`"ref":"refs/heads/agent/claude/x","oid":"` + strings.Repeat("a", 40) + `"}`
 	armored = "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQ==\n-----END SSH SIGNATURE-----"
 )
 
@@ -44,6 +46,9 @@ func TestSignedOpKeys(t *testing.T) {
 	b.ok(rootdProducer, `{"type":"RESULT","opId":"`+pnd2+`","status":"executed"`+mem+`}`)
 	b.ok(rootdProducer, intent("pnd_01JF0000000000000000000006", ""))                          // an INTENT with no H stays valid: an admin op, or today's admin approval
 	b.ok(rootdProducer, intent("pnd_01JF0000000000000000000007", hb+`,"policyId":"`+pnd2+`"`)) // a run push under a standing policy (#303)
+	// #737: an app.deploy with its texts hashed, and an os closure at the 1024-entry cap, still under the 1 MiB record
+	b.ok(rootdProducer, deployIntent("pnd_01JF0000000000000000000008", deployBound))
+	b.ok(rootdProducer, osIntent("pnd_01JF0000000000000000000009", 1024, ""))
 	ch := b.chain()
 	for _, want := range []string{`"h":"` + h1 + `"`, `"bound":` + bound1, `"batchH":"` + h2 + `"`, `"kind":"ssh"`} {
 		if !strings.Contains(ch, want) {
@@ -88,12 +93,48 @@ func TestSignedOpKeys(t *testing.T) {
 		"a policyId with no signer":   strings.Replace(intent("pnd_01JF000000000000000000001Y", hb+`,"policyId":"`+pnd2+`"`), `"signer":"boxadmin:ssh",`, "", 1),
 		"a policyId on an op id":      intent("op_01JF000000000000000000001Z", hb+`,"policyId":"`+pnd2+`"`),
 		"a RESULT with a policyId":    `{"type":"RESULT","opId":"` + pnd1 + `","status":"executed","policyId":"` + pnd2 + `"}`,
+		// #737: each op's own bound schema
+		"another op's bound":             intent("pnd_01JF0000000000000000000020", `,"h":"`+h1+`","bound":{"remote":"origin","number":7}`),
+		"a bound key missing":            intent("pnd_01JF0000000000000000000021", `,"h":"`+h1+`","bound":`+strings.Replace(bound1, `"project":"app",`, "", 1)),
+		"a raw Containerfile":            deployIntent("pnd_01JF0000000000000000000022", strings.Replace(deployBound, cfileHashed, `"FROM scratch"`, 1)),
+		"a raw diff":                     deployIntent("pnd_01JF0000000000000000000023", strings.Replace(deployBound, diffHashed, `"add web/index.html"`, 1)),
+		"an unknown key inside an entry": osIntent("pnd_01JF0000000000000000000024", 1, `,"epoch":"1"`),
+		"1025 entries":                   osIntent("pnd_01JF0000000000000000000025", 1025, ""),
 	} {
 		if r := b.nack(rootdProducer, rec, CodeBadRecord); strings.Contains(r.Detail, "AAAA") || strings.Contains(r.Detail, "R_1") {
 			t.Errorf("%s: the detail quotes a value: %s", name, r.Detail)
 		}
 	}
 	b.verify()
+}
+
+var (
+	cfileHashed = `{"sha256":"` + strings.Repeat("7", 64) + `","len":42}`
+	diffHashed  = `{"sha256":"` + strings.Repeat("8", 64) + `","len":9}`
+	// deployBound is a new app's app.deploy bound inputs: appId 0 beside new true, the texts as {sha256, len} (#737)
+	deployBound = `{"app":"web","appId":0,"new":true,"casDigest":"` + h1 + `","baseDigest":"` + h1 + `","manifestHash":"` + h1 + `",` +
+		`"containerfileDigest":"` + h1 + `","port":8000,"exposure":"tailnet","egressAdded":["api.example.com:443"],"egressRemoved":[],` +
+		`"secretsFound":0,"serviceReused":"","containerfile":` + cfileHashed + `,"diff":` + diffHashed + `}`
+)
+
+// deployIntent is rootd's INTENT of an approved app.deploy, pending op id, with bound.
+func deployIntent(id, bound string) string {
+	return `{"type":"INTENT","opId":"` + id + `","name":"app.deploy","origin":"gate","signer":"boxadmin:ssh","args":{"app":"web",` +
+		`"context":"apps/web"},"h":"` + h1 + `","bound":` + bound + `}`
+}
+
+// osIntent is rootd's INTENT of an approved os.pkg.install of n packages, pending op id, each entry with extra after its
+// keys.
+func osIntent(id string, n int, extra string) string {
+	var e, d []string
+	for i := range n {
+		e = append(e, fmt.Sprintf(`{"op":"Inst","package":"p%04d","arch":"arm64","old":"1.0-1","version":"1.0-2","suite":"ubuntu/resolute",`+
+			`"key":"%s"%s}`, i, strings.Repeat("0F", 20), extra))
+		d = append(d, fmt.Sprintf(`{"file":"p%04d_1.0-2_arm64.deb","size":1000,"algo":"sha512","hash":"%s"}`, i, strings.Repeat("e", 128)))
+	}
+	return `{"type":"INTENT","opId":"` + id + `","name":"os.pkg.install","origin":"gate","signer":"boxadmin:ssh","args":{"packages":["p0000"]},` +
+		`"h":"` + h1 + `","bound":{"closureHash":"` + h1 + `","entries":[` + strings.Join(e, ",") + `],"debs":[` + strings.Join(d, ",") + `],` +
+		`"baseGen":3,"baseDpkg":"` + h1 + `","endStateDigest":"` + h1 + `","lists":{"ubuntu/resolute":"` + h1 + `"},"snapshot":"20261216T030000Z"}}`
 }
 
 // #342: an INTENT or RESULT under a pending id from any producer but rootd is a violation (§5.2: only rootd executes
@@ -290,8 +331,15 @@ func lastRec(t *testing.T, dir string, seg uint64) string {
 func restoreRec(id, ws, snap string) string {
 	agent, _, _ := strings.Cut(strings.TrimPrefix(ws, "workspace:"), "#")
 	return `{"type":"INTENT","opId":"` + id + `","name":"workspace.restore","origin":"admin","signer":"boxadmin:ssh","agent":"` + agent + `",` +
-		`"workspace":"` + ws + `","args":{"id":"` + snap + `"},"h":"` + h1 + `","bound":{"agent":"` + agent + `"},"sig":{"kind":"ssh","armored":"x"},` +
+		`"workspace":"` + ws + `","args":{"id":"` + snap + `"},"h":"` + h1 + `","bound":` + restoreBound(agent) + `,"sig":{"kind":"ssh","armored":"x"},` +
 		`"taintEpochs":{}}`
+}
+
+// restoreBound is a workspace.restore's bound inputs as its template has them (#737).
+func restoreBound(agent string) string {
+	return `{"agent":"` + agent + `","createdBy":"task_01JF0000000000000000000000","kind":"task-start","snapshotTaint":1,"afterTaint":1,` +
+		`"preRestore":"snap_01M835M8X3M3NJE9SMNZESK3EZ","treeDigest":"` + h1 + `","currentDigest":"` + h2 + `","controlPaths":0,` +
+		`"deletes":0,"adds":1,"changes":0,"diff":{"sha256":"` + h2 + `","len":5}}`
 }
 
 // #360: auditd moves a workspace's epoch only for a restore INTENT with an h, a sig and an approver's signer, <name>:ssh
@@ -304,7 +352,7 @@ func TestRestoreNeedsSignature(t *testing.T) {
 	signed := restoreRec("pnd_01JF0000000000000000000R10", ws, snap)
 	for name, rec := range map[string]string{
 		"no sig":                     strings.Replace(signed, `,"sig":{"kind":"ssh","armored":"x"}`, "", 1),
-		"no h, bound or sig":         strings.Replace(signed, `,"h":"`+h1+`","bound":{"agent":"alice"},"sig":{"kind":"ssh","armored":"x"}`, "", 1),
+		"no h, bound or sig":         strings.Replace(signed, `,"h":"`+h1+`","bound":`+restoreBound("alice")+`,"sig":{"kind":"ssh","armored":"x"}`, "", 1),
 		"no signer":                  strings.Replace(signed, `"signer":"boxadmin:ssh",`, "", 1),
 		"an admin's login":           strings.Replace(signed, `"boxadmin:ssh"`, `"rootd-admin:root"`, 1),
 		"the admin peer":             strings.Replace(signed, `"boxadmin:ssh"`, `"boxadmin:admin"`, 1),

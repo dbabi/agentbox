@@ -1133,8 +1133,8 @@ func signedKeys(r *request, v any) error {
 	case has("h") && !approval.ValidH(h), has("batchH") && !approval.ValidH(bh):
 		return errors.New("/h, /batchH: 64 lowercase hex digits")
 	}
-	if has("bound") {
-		if err := approval.CheckBound(rec["bound"]); err != nil {
+	if has("bound") { // the op's own bound schema (#737): one rule for every op can't tell a hash from a slice of a diff
+		if err := approval.CheckBound(r.Name, rec["bound"]); err != nil {
 			return err
 		}
 	}

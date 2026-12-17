@@ -395,9 +395,10 @@
  },
  {
   "name": "file.write",
-  "p": "{\"agent\":\"claude\",\"args\":{\"content\":{\"len\":15,\"sha256\":\"186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a\"},\"path\":\"/srv/web/index.html\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"contentSha256\":\"186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a\",\"path\":\"/srv/web/index.html\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"file.write\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "p": "{\"agent\":\"claude\",\"args\":{\"content\":{\"len\":15,\"sha256\":\"186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a\"},\"path\":\"/srv/web/index.html\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"app\":\"web\",\"appId\":3,\"contentLen\":15,\"contentSha256\":\"186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a\",\"diff\":{\"len\":28,\"sha256\":\"240d4ebaa4cbf7a74e4bed8d4708008028a93201bef445b58cbcda49e63f4f81\"},\"path\":\"/srv/web/index.html\",\"previousLen\":12,\"previousSha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"file.write\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
   "plaintext": {
-   "content": "\u003ch1\u003ehello\u003c/h1\u003e\n"
+   "content": "\u003ch1\u003ehello\u003c/h1\u003e\n",
+   "diff": "-\u003ch1\u003ehi\u003c/h1\u003e\n+\u003ch1\u003ehello\u003c/h1\u003e"
   },
   "related": false,
   "doc": {
@@ -411,16 +412,26 @@
    "fields": [
     "path: /srv/web/index.html",
     "bound path: /srv/web/index.html",
-    "bound contentSha256: 186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a"
+    "bound app: web",
+    "bound appId: 3",
+    "bound contentSha256: 186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a",
+    "bound contentLen: 15",
+    "bound previousSha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "bound previousLen: 12"
    ],
    "text": [
     "untrusted text",
     "  content (15 bytes, 15 code points)",
     "    \"\u003ch1\u003ehello\u003c/h1\u003e\"",
-    "    \"\""
+    "    \"\"",
+    "  bound diff (28 bytes, 28 code points)",
+    "    \"-\u003ch1\u003ehi\u003c/h1\u003e\"",
+    "    \"+\u003ch1\u003ehello\u003c/h1\u003e\""
    ],
    "footer": [
-    "----------------------------------------"
+    "----------------------------------------",
+    "bound path: /srv/web/index.html",
+    "bound previousSha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
    ],
    "prompts": [
     {
@@ -585,6 +596,738 @@
     "bound regId: reg_01JF0000000000000000000000",
     "bound credIdHash: 9999999999999999999999999999999999999999999999999999999999999999",
     "bound aaguid: ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "os.pkg.install",
+  "p": "{\"agent\":\"claude\",\"args\":{\"packages\":[\"curl\",\"hello=2.10-3\"]},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"baseDpkg\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"baseGen\":3,\"closureHash\":\"a1b2c3d400000000000000000000000000000000000000000000000000000000\",\"debs\":[{\"algo\":\"sha512\",\"file\":\"curl_8.5.0-2ubuntu10.7_arm64.deb\",\"hash\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"size\":226010},{\"algo\":\"sha256\",\"file\":\"hello_2.10-3_arm64.deb\",\"hash\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"size\":54012}],\"endStateDigest\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"entries\":[{\"arch\":\"arm64\",\"key\":\"0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F\",\"old\":\"8.5.0-2ubuntu10.6\",\"op\":\"Inst\",\"package\":\"curl\",\"suite\":\"ubuntu/resolute-security\",\"version\":\"8.5.0-2ubuntu10.7\"},{\"arch\":\"arm64\",\"key\":\"0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F\",\"old\":\"\",\"op\":\"Inst\",\"package\":\"hello\",\"suite\":\"ubuntu/resolute\",\"version\":\"2.10-3\"}],\"lists\":{\"tailscale/resolute\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"ubuntu/resolute\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"ubuntu/resolute-security\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"snapshot\":\"20261216T030000Z\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"os.pkg.install\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "os.pkg.install, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "packages[0]: curl",
+    "packages[1]: hello=2.10-3",
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "bound closureHash: a1b2c3d400000000000000000000000000000000000000000000000000000000",
+    "bound entries[0]: op Inst, package curl, arch arm64, old 8.5.0-2ubuntu10.6, version 8.5.0-2ubuntu10.7, suite ubuntu/resolute-security, key 0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F",
+    "bound entries[1]: op Inst, package hello, arch arm64, old none, version 2.10-3, suite ubuntu/resolute, key 0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F",
+    "bound debs[0]: file curl_8.5.0-2ubuntu10.7_arm64.deb, size 226010, algo sha512, hash eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "bound debs[1]: file hello_2.10-3_arm64.deb, size 54012, algo sha256, hash eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "bound baseGen: 3",
+    "bound baseDpkg: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "bound endStateDigest: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "bound lists[tailscale/resolute]: 3333333333333333333333333333333333333333333333333333333333333333",
+    "bound lists[ubuntu/resolute]: 1111111111111111111111111111111111111111111111111111111111111111",
+    "bound lists[ubuntu/resolute-security]: 2222222222222222222222222222222222222222222222222222222222222222",
+    "bound snapshot: 20261216T030000Z"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "bound closureHash: a1b2c3d400000000000000000000000000000000000000000000000000000000",
+    "bound baseGen: 3"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of the closure hash",
+     "want": "a1b2c3d4"
+    }
+   ]
+  }
+ },
+ {
+  "name": "os.pkg.remove",
+  "p": "{\"agent\":\"claude\",\"args\":{\"packages\":[\"hello\"]},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"baseDpkg\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"baseGen\":3,\"closureHash\":\"a1b2c3d400000000000000000000000000000000000000000000000000000000\",\"debs\":[],\"endStateDigest\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"entries\":[{\"arch\":\"arm64\",\"key\":\"\",\"old\":\"2.10-3\",\"op\":\"Remv\",\"package\":\"hello\",\"suite\":\"\",\"version\":\"\"}],\"lists\":{\"tailscale/resolute\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"ubuntu/resolute\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"ubuntu/resolute-security\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"snapshot\":\"20261216T030000Z\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"os.pkg.remove\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "os.pkg.remove, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "packages[0]: hello",
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "bound closureHash: a1b2c3d400000000000000000000000000000000000000000000000000000000",
+    "bound entries[0]: op Remv, package hello, arch arm64, old 2.10-3, version none, suite none, key none",
+    "bound debs: none",
+    "bound baseGen: 3",
+    "bound baseDpkg: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "bound endStateDigest: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "bound lists[tailscale/resolute]: 3333333333333333333333333333333333333333333333333333333333333333",
+    "bound lists[ubuntu/resolute]: 1111111111111111111111111111111111111111111111111111111111111111",
+    "bound lists[ubuntu/resolute-security]: 2222222222222222222222222222222222222222222222222222222222222222",
+    "bound snapshot: 20261216T030000Z"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "bound closureHash: a1b2c3d400000000000000000000000000000000000000000000000000000000",
+    "bound baseGen: 3"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of the closure hash",
+     "want": "a1b2c3d4"
+    }
+   ]
+  }
+ },
+ {
+  "name": "os.update, human-started",
+  "p": "{\"agent\":\"\",\"args\":{},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"baseDpkg\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"baseGen\":3,\"closureHash\":\"a1b2c3d400000000000000000000000000000000000000000000000000000000\",\"debs\":[{\"algo\":\"sha512\",\"file\":\"curl_8.5.0-2ubuntu10.7_arm64.deb\",\"hash\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"size\":226010},{\"algo\":\"sha256\",\"file\":\"hello_2.10-3_arm64.deb\",\"hash\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"size\":54012}],\"endStateDigest\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"entries\":[{\"arch\":\"arm64\",\"key\":\"0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F\",\"old\":\"8.5.0-2ubuntu10.6\",\"op\":\"Inst\",\"package\":\"curl\",\"suite\":\"ubuntu/resolute-security\",\"version\":\"8.5.0-2ubuntu10.7\"},{\"arch\":\"arm64\",\"key\":\"0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F\",\"old\":\"\",\"op\":\"Inst\",\"package\":\"hello\",\"suite\":\"ubuntu/resolute\",\"version\":\"2.10-3\"}],\"inDelta\":true,\"lists\":{\"tailscale/resolute\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"ubuntu/resolute\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"ubuntu/resolute-security\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"snapshot\":\"20261216T030000Z\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"os.update\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "os.update, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "bound closureHash: a1b2c3d400000000000000000000000000000000000000000000000000000000",
+    "bound entries[0]: op Inst, package curl, arch arm64, old 8.5.0-2ubuntu10.6, version 8.5.0-2ubuntu10.7, suite ubuntu/resolute-security, key 0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F",
+    "bound entries[1]: op Inst, package hello, arch arm64, old none, version 2.10-3, suite ubuntu/resolute, key 0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F",
+    "bound debs[0]: file curl_8.5.0-2ubuntu10.7_arm64.deb, size 226010, algo sha512, hash eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "bound debs[1]: file hello_2.10-3_arm64.deb, size 54012, algo sha256, hash eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "bound baseGen: 3",
+    "bound baseDpkg: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "bound endStateDigest: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "bound lists[tailscale/resolute]: 3333333333333333333333333333333333333333333333333333333333333333",
+    "bound lists[ubuntu/resolute]: 1111111111111111111111111111111111111111111111111111111111111111",
+    "bound lists[ubuntu/resolute-security]: 2222222222222222222222222222222222222222222222222222222222222222",
+    "bound snapshot: 20261216T030000Z",
+    "bound inDelta: true"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "bound closureHash: a1b2c3d400000000000000000000000000000000000000000000000000000000",
+    "bound baseGen: 3",
+    "bound inDelta: true"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of the closure hash",
+     "want": "a1b2c3d4"
+    }
+   ]
+  }
+ },
+ {
+  "name": "workbench.add_package",
+  "p": "{\"agent\":\"claude\",\"args\":{\"packages\":[\"pandoc\"]},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"baseImage\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"closureHash\":\"a1b2c3d400000000000000000000000000000000000000000000000000000000\",\"debs\":[{\"algo\":\"sha512\",\"file\":\"pandoc_3.1.11.1-3_arm64.deb\",\"hash\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"size\":30210000}],\"entries\":[{\"arch\":\"arm64\",\"key\":\"0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F\",\"old\":\"\",\"op\":\"Inst\",\"package\":\"pandoc\",\"suite\":\"ubuntu/resolute\",\"version\":\"3.1.11.1-3\"}],\"packages\":[\"pandoc\"],\"snapshot\":\"20261216T030000Z\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"workbench.add_package\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "workbench.add_package, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "packages[0]: pandoc",
+    "bound packages[0]: pandoc",
+    "bound closureHash: a1b2c3d400000000000000000000000000000000000000000000000000000000",
+    "bound entries[0]: op Inst, package pandoc, arch arm64, old none, version 3.1.11.1-3, suite ubuntu/resolute, key 0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F",
+    "bound debs[0]: file pandoc_3.1.11.1-3_arm64.deb, size 30210000, algo sha512, hash eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "bound baseImage: 7777777777777777777777777777777777777777777777777777777777777777",
+    "bound snapshot: 20261216T030000Z"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound closureHash: a1b2c3d400000000000000000000000000000000000000000000000000000000",
+    "bound baseImage: 7777777777777777777777777777777777777777777777777777777777777777"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of the closure hash",
+     "want": "a1b2c3d4"
+    }
+   ]
+  }
+ },
+ {
+  "name": "os.unit.enable",
+  "p": "{\"agent\":\"claude\",\"args\":{\"unit\":\"nginx.service\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"baseDpkg\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"baseGen\":3,\"unit\":\"nginx.service\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"os.unit.enable\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "os.unit.enable, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "unit: nginx.service",
+    "bound unit: nginx.service",
+    "bound baseGen: 3",
+    "bound baseDpkg: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "bound unit: nginx.service",
+    "bound baseGen: 3"
+   ],
+   "prompts": [
+    {
+     "label": "Type the unit's name",
+     "want": "nginx.service"
+    }
+   ]
+  }
+ },
+ {
+  "name": "os.unit.disable",
+  "p": "{\"agent\":\"claude\",\"args\":{\"unit\":\"cups.socket\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"baseDpkg\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"baseGen\":3,\"unit\":\"cups.socket\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"os.unit.disable\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "os.unit.disable, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "unit: cups.socket",
+    "bound unit: cups.socket",
+    "bound baseGen: 3",
+    "bound baseDpkg: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "bound unit: cups.socket",
+    "bound baseGen: 3"
+   ],
+   "prompts": [
+    {
+     "label": "Type the unit's name",
+     "want": "cups.socket"
+    }
+   ]
+  }
+ },
+ {
+  "name": "os.rollback",
+  "p": "{\"agent\":\"claude\",\"args\":{\"gen\":2},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"baseGen\":3,\"entry\":\"agentbox-gen-2-7.0.0-43-generic\",\"gen\":2,\"kernel\":\"7.0.0-43-generic\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"os.rollback\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "os.rollback, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "Unattended updates stop until you sign the update policy again.",
+    "gen: 2",
+    "bound gen: 2",
+    "bound kernel: 7.0.0-43-generic",
+    "bound entry: agentbox-gen-2-7.0.0-43-generic",
+    "bound baseGen: 3"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back.",
+    "Unattended updates stop until you sign the update policy again.",
+    "bound gen: 2",
+    "bound kernel: 7.0.0-43-generic",
+    "bound baseGen: 3"
+   ],
+   "prompts": [
+    {
+     "label": "Type the generation number",
+     "want": "2"
+    }
+   ]
+  }
+ },
+ {
+  "name": "update.policy.set, human-started",
+  "p": "{\"agent\":\"\",\"args\":{\"policy\":\"delta\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"policy\":\"delta\",\"reboot\":\"04:00\",\"rules\":\"0.7.0\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"update.policy.set\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "update.policy.set, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "policy: delta",
+    "bound policy: delta",
+    "bound reboot: 04:00",
+    "bound rules: 0.7.0"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound policy: delta",
+    "bound reboot: 04:00",
+    "bound rules: 0.7.0"
+   ],
+   "prompts": [
+    {
+     "label": "Type the update policy",
+     "want": "delta"
+    }
+   ]
+  }
+ },
+ {
+  "name": "app.deploy of a new app, exposed with egress",
+  "p": "{\"agent\":\"claude\",\"args\":{\"app\":\"web\",\"context\":\"apps/web\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"app\":\"web\",\"appId\":0,\"baseDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"casDigest\":\"c0ffee1200000000000000000000000000000000000000000000000000000000\",\"containerfile\":{\"len\":130,\"sha256\":\"ab50f19a5eba34408bb6813df6c3387d0574514a7959f49e1f86d66dd4aeb21a\"},\"containerfileDigest\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"diff\":{\"len\":64,\"sha256\":\"05a83f7981b046cc0943a4394e17c75cc55c5d5aa33cefb9861ec105d2ac4c17\"},\"egressAdded\":[\"api.example.com:443\",\"cdn.example.com:443\"],\"egressRemoved\":[],\"exposure\":\"tailnet\",\"manifestHash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"new\":true,\"port\":8000,\"secretsFound\":1,\"serviceReused\":\"\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"app.deploy\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "containerfile": "FROM docker.io/library/debian@sha256:0000000000000000000000000000000000000000000000000000000000000000\nCOPY . /app\nCMD [\"/app/web\"]",
+   "diff": "change Containerfile\nchange agentbox-app.json\nadd web/index.html"
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "app.deploy, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "app: web",
+    "context: apps/web",
+    "bound app: web",
+    "bound appId: 0",
+    "bound new: true",
+    "bound casDigest: c0ffee1200000000000000000000000000000000000000000000000000000000",
+    "bound baseDigest: 4444444444444444444444444444444444444444444444444444444444444444",
+    "bound manifestHash: 5555555555555555555555555555555555555555555555555555555555555555",
+    "bound containerfileDigest: 6666666666666666666666666666666666666666666666666666666666666666",
+    "bound port: 8000",
+    "EXPOSED: every device your tailnet policy allows can reach this app. It must authenticate users itself.",
+    "bound exposure: tailnet",
+    "bound egressAdded[0]: api.example.com:443",
+    "bound egressAdded[1]: cdn.example.com:443",
+    "bound egressRemoved: none",
+    "bound secretsFound: 1",
+    "bound serviceReused: none"
+   ],
+   "text": [
+    "untrusted text",
+    "  bound containerfile (130 bytes, 130 code points)",
+    "    \"FROM docker.io/library/debian@sha256:0000000000000000000000000000000000000000000000000000000000000000\"",
+    "    \"COPY . /app\"",
+    "    \"CMD [\"/app/web\"]\"",
+    "  bound diff (64 bytes, 64 code points)",
+    "    \"change Containerfile\"",
+    "    \"change agentbox-app.json\"",
+    "    \"add web/index.html\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound app: web",
+    "bound new: true",
+    "bound casDigest: c0ffee1200000000000000000000000000000000000000000000000000000000",
+    "bound port: 8000",
+    "EXPOSED: every device your tailnet policy allows can reach this app. It must authenticate users itself.",
+    "bound exposure: tailnet",
+    "bound secretsFound: 1",
+    "bound serviceReused: none"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of the CAS digest",
+     "want": "c0ffee12"
+    },
+    {
+     "label": "Type the added egress host:port",
+     "want": "api.example.com:443"
+    },
+    {
+     "label": "Type the added egress host:port",
+     "want": "cdn.example.com:443"
+    },
+    {
+     "label": "Type the number of workspace credentials that work against the added hosts",
+     "want": "1"
+    },
+    {
+     "label": "Type the exposure",
+     "want": "tailnet"
+    }
+   ]
+  }
+ },
+ {
+  "name": "app.deploy as a reused Service",
+  "p": "{\"agent\":\"claude\",\"args\":{\"app\":\"web\",\"context\":\"apps/web\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"app\":\"web\",\"appId\":3,\"baseDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"casDigest\":\"c0ffee1200000000000000000000000000000000000000000000000000000000\",\"containerfile\":{\"len\":130,\"sha256\":\"ab50f19a5eba34408bb6813df6c3387d0574514a7959f49e1f86d66dd4aeb21a\"},\"containerfileDigest\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"diff\":{\"len\":64,\"sha256\":\"05a83f7981b046cc0943a4394e17c75cc55c5d5aa33cefb9861ec105d2ac4c17\"},\"egressAdded\":[],\"egressRemoved\":[\"api.example.com:443\"],\"exposure\":\"service\",\"manifestHash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"new\":false,\"port\":8000,\"secretsFound\":0,\"serviceReused\":\"svc:claude-web\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"app.deploy\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "containerfile": "FROM docker.io/library/debian@sha256:0000000000000000000000000000000000000000000000000000000000000000\nCOPY . /app\nCMD [\"/app/web\"]",
+   "diff": "change Containerfile\nchange agentbox-app.json\nadd web/index.html"
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "app.deploy, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "app: web",
+    "context: apps/web",
+    "bound app: web",
+    "bound appId: 3",
+    "bound new: false",
+    "bound casDigest: c0ffee1200000000000000000000000000000000000000000000000000000000",
+    "bound baseDigest: 4444444444444444444444444444444444444444444444444444444444444444",
+    "bound manifestHash: 5555555555555555555555555555555555555555555555555555555555555555",
+    "bound containerfileDigest: 6666666666666666666666666666666666666666666666666666666666666666",
+    "bound port: 8000",
+    "EXPOSED: every device your tailnet policy allows can reach this app. It must authenticate users itself.",
+    "bound exposure: service",
+    "bound egressAdded: none",
+    "bound egressRemoved[0]: api.example.com:443",
+    "bound secretsFound: 0",
+    "SERVICE REUSED: this Service name last served another owner's app. Every tailnet grant for the name now reaches this app.",
+    "bound serviceReused: svc:claude-web"
+   ],
+   "text": [
+    "untrusted text",
+    "  bound containerfile (130 bytes, 130 code points)",
+    "    \"FROM docker.io/library/debian@sha256:0000000000000000000000000000000000000000000000000000000000000000\"",
+    "    \"COPY . /app\"",
+    "    \"CMD [\"/app/web\"]\"",
+    "  bound diff (64 bytes, 64 code points)",
+    "    \"change Containerfile\"",
+    "    \"change agentbox-app.json\"",
+    "    \"add web/index.html\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound app: web",
+    "bound new: false",
+    "bound casDigest: c0ffee1200000000000000000000000000000000000000000000000000000000",
+    "bound port: 8000",
+    "EXPOSED: every device your tailnet policy allows can reach this app. It must authenticate users itself.",
+    "bound exposure: service",
+    "bound secretsFound: 0",
+    "SERVICE REUSED: this Service name last served another owner's app. Every tailnet grant for the name now reaches this app.",
+    "bound serviceReused: svc:claude-web"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of the CAS digest",
+     "want": "c0ffee12"
+    },
+    {
+     "label": "Type the exposure",
+     "want": "service"
+    },
+    {
+     "label": "Type the reused Service name",
+     "want": "svc:claude-web"
+    }
+   ]
+  }
+ },
+ {
+  "name": "app.remove",
+  "p": "{\"agent\":\"claude\",\"args\":{\"app\":\"web\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"app\":\"web\",\"appId\":3},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"app.remove\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "app.remove, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "app: web",
+    "bound app: web",
+    "bound appId: 3"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound app: web"
+   ],
+   "prompts": [
+    {
+     "label": "Type the app's name",
+     "want": "web"
+    }
+   ]
+  }
+ },
+ {
+  "name": "app.rollback",
+  "p": "{\"agent\":\"claude\",\"args\":{\"app\":\"web\",\"imageDigest\":\"beef567800000000000000000000000000000000000000000000000000000000\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"app\":\"web\",\"appId\":3,\"fromDigest\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"imageDigest\":\"beef567800000000000000000000000000000000000000000000000000000000\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"app.rollback\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "app.rollback, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "app: web",
+    "imageDigest: beef567800000000000000000000000000000000000000000000000000000000",
+    "bound app: web",
+    "bound appId: 3",
+    "bound imageDigest: beef567800000000000000000000000000000000000000000000000000000000",
+    "bound fromDigest: 8888888888888888888888888888888888888888888888888888888888888888"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound app: web",
+    "bound imageDigest: beef567800000000000000000000000000000000000000000000000000000000",
+    "bound fromDigest: 8888888888888888888888888888888888888888888888888888888888888888"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of the image digest",
+     "want": "beef5678"
+    }
+   ]
+  }
+ },
+ {
+  "name": "app.start",
+  "p": "{\"agent\":\"claude\",\"args\":{\"app\":\"web\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"appId\":3},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"app.start\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "app.start, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "app: web",
+    "bound appId: 3"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "app.stop",
+  "p": "{\"agent\":\"claude\",\"args\":{\"app\":\"web\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"appId\":3},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"app.stop\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "app.stop, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "app: web",
+    "bound appId: 3"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "app.restart",
+  "p": "{\"agent\":\"claude\",\"args\":{\"app\":\"web\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"appId\":3},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"app.restart\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "app.restart, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "app: web",
+    "bound appId: 3"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "workspace.snapshot",
+  "p": "{\"agent\":\"claude\",\"args\":{},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"agent\":\"claude\",\"snapshot\":\"snap_01JF0000000000000000000001\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"workspace.snapshot\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "workspace.snapshot, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "bound agent: claude",
+    "bound snapshot: snap_01JF0000000000000000000001"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "file.write of a new file",
+  "p": "{\"agent\":\"claude\",\"args\":{\"content\":{\"len\":15,\"sha256\":\"186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a\"},\"path\":\"/srv/web/index.html\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"app\":\"web\",\"appId\":3,\"contentLen\":15,\"contentSha256\":\"186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a\",\"diff\":{\"len\":15,\"sha256\":\"f3c42b989ab4d87cd673675d5b9dee5cc423f17bd79033925810e398e692a17a\"},\"path\":\"/srv/web/index.html\",\"previousLen\":0,\"previousSha256\":\"absent\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"file.write\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "content": "\u003ch1\u003ehello\u003c/h1\u003e\n",
+   "diff": "+\u003ch1\u003ehello\u003c/h1\u003e"
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "file.write, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "path: /srv/web/index.html",
+    "bound path: /srv/web/index.html",
+    "bound app: web",
+    "bound appId: 3",
+    "bound contentSha256: 186ea20da38447cf0c59fa62a9dfaea3bdcca431517b83d3a9c00ebc2044e95a",
+    "bound contentLen: 15",
+    "bound previousSha256: absent",
+    "bound previousLen: 0"
+   ],
+   "text": [
+    "untrusted text",
+    "  content (15 bytes, 15 code points)",
+    "    \"\u003ch1\u003ehello\u003c/h1\u003e\"",
+    "    \"\"",
+    "  bound diff (15 bytes, 15 code points)",
+    "    \"+\u003ch1\u003ehello\u003c/h1\u003e\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound path: /srv/web/index.html",
+    "bound previousSha256: absent"
    ],
    "prompts": [
     {
