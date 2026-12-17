@@ -56,10 +56,24 @@ const (
 	KindPkgRows     Kind = "pkgrows"     // pkg.search rows: {name, version, arch, suite}
 	KindAppState    Kind = "appstate"    // an app's live state
 	KindExposure    Kind = "exposure"    // an app's signed exposure
+
+	// The milestone 7 bound kinds (#737): what an os or app approval binds, each list item on a checked line of its own.
+	KindEntries    Kind = "entries"    // a closure's actions: {op, package, arch, old, version, suite, key}
+	KindDebs       Kind = "debs"       // a closure's .deb files: {file, size, algo, hash}
+	KindLists      Kind = "lists"      // the signed lists a closure was planned from: <archive>/<suite> to its InRelease's SHA-256
+	KindHostPorts  Kind = "hostports"  // at most 16 host:port, sorted and unique: the egress a deploy adds or removes
+	KindPrevDigest Kind = "prevdigest" // the SHA-256 of the file a write replaces, or absent when there is none
 )
 
 // MaxSafe is the largest integer an arg or P may hold: JCS reads numbers as doubles.
 const MaxSafe = 1<<53 - 1
+
+// MaxBoundItems and MaxBoundKeys are the most items a bound list, and the most strings a bound object, may hold (#737):
+// a closure of 1024 entries and its .debs fit P's 512 KiB.
+const (
+	MaxBoundItems = 1024
+	MaxBoundKeys  = 16
+)
 
 var (
 	reIdent      = regexp.MustCompile(`^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$`)
@@ -72,6 +86,7 @@ var (
 	reDebVersion = regexp.MustCompile(`^[A-Za-z0-9.+~:-]{1,255}$`)                           // a Debian version, as pkgspecs' =<version>
 	reDebArch    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)                           // a Debian architecture: arm64, amd64, all
 	reSuite      = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63}$`) // <archive>/<suite> (#737)
+	reKeyFpr     = regexp.MustCompile(`^[0-9A-F]{40}([0-9A-F]{24})?$`)                       // an OpenPGP fingerprint, as gpgv prints it
 	reImageRef   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?` +
 		`/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$`)
 	reSSHKey      = regexp.MustCompile(`^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]{4,684}={0,2}$`)
@@ -79,6 +94,13 @@ var (
 	rePortNum     = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
 	reUint        = regexp.MustCompile(`^(0|[1-9][0-9]{0,15})$`) // a JSON integer with no sign, fraction or exponent
 	hostPattern   = `([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?`
+)
+
+// reDebFile is apt's <name>_<version>_<arch>.deb, a version's epoch colon as %3a, and reDebHash its SHA-256 or SHA-512
+// (#737).
+var (
+	reDebFile = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{1,62}_[A-Za-z0-9.+~%-]{1,255}_[a-z0-9][a-z0-9-]{0,31}\.deb$`)
+	reDebHash = regexp.MustCompile(`^[0-9a-f]{64}([0-9a-f]{64})?$`)
 )
 
 type kindDef struct {
@@ -162,8 +184,59 @@ func sortedList(item *regexp.Regexp, lo, hi int, more func([]string) bool, desc 
 			}
 		}
 		return more == nil || more(s)
-	}, js{"type": "array", "minItems": lo, "maxItems": hi, "uniqueItems": true, "items": js{"type": "string", "pattern": item.String()},
-		"description": desc}}
+	}, withMin(js{"type": "array", "maxItems": hi, "uniqueItems": true, "items": js{"type": "string", "pattern": item.String()},
+		"description": desc}, lo)}
+}
+
+// withMin is schema s with minItems lo, unless lo is 0.
+func withMin(s js, lo int) js {
+	if lo > 0 {
+		s["minItems"] = lo
+	}
+	return s
+}
+
+// allHostPorts: each item is a host:port with the port 1 to 65535, which its pattern alone can't count.
+func allHostPorts(s []string) bool {
+	return !slices.ContainsFunc(s, func(x string) bool { return !validHostPort(x) })
+}
+
+// orEmpty is re, or the empty string: a column a row leaves "" when it doesn't apply.
+func orEmpty(re *regexp.Regexp) kindDef {
+	return pattern(regexp.MustCompile(`^(`+strings.TrimSuffix(strings.TrimPrefix(re.String(), "^"), "$")+`)?$`), nil)
+}
+
+// filled reports whether row column k holds a string other than "".
+func filled(row map[string]any, k string) bool { s, _ := row[k].(string); return s != "" }
+
+// entryOK: an Inst names the version it installs, the suite it comes from and the key that signed that suite; a Remv
+// names the version it removes and none of them (§3.3: an origin is a suite and its key).
+func entryOK(r map[string]any) bool {
+	if r["op"] == "Inst" {
+		return filled(r, "version") && filled(r, "suite") && filled(r, "key")
+	}
+	return filled(r, "old") && !filled(r, "version") && !filled(r, "suite") && !filled(r, "key")
+}
+
+// debOK: a .deb binds its SHA-512, 128 hex, or else its SHA-256, 64 hex (#739).
+func debOK(r map[string]any) bool {
+	h, _ := r["hash"].(string)
+	return len(h) == map[any]int{"sha512": 128, "sha256": 64}[r["algo"]]
+}
+
+// validLists: 1 to MaxBoundKeys <archive>/<suite> keys, each to its InRelease's SHA-256 (#737). JSON schema's
+// propertyNames states the keys' grammar.
+func validLists(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) < 1 || len(m) > MaxBoundKeys {
+		return false
+	}
+	for k, x := range m {
+		if s, ok := x.(string); !ok || !reSuite.MatchString(k) || !hexSHA.MatchString(s) {
+			return false
+		}
+	}
+	return true
 }
 
 // specNamesOnce: no package is named twice, with or without a version.
@@ -179,15 +252,28 @@ func specNamesOnce(s []string) bool {
 	return true
 }
 
-// rows is a kind of at most hi objects, each with exactly cols' keys, each value passing its column's check.
-func rows(hi int, cols map[string]kindDef) kindDef {
-	props := js{}
-	for k, d := range cols {
-		props[k] = d.schema
+// col is one column of a rows kind: its key and its check.
+type col struct {
+	name string
+	def  kindDef
+}
+
+// rows is a kind of lo to hi objects, each with exactly cols' keys, each value passing its column's check, and then
+// more (nil: none), which desc states. The schema's required list keeps cols' order, the one an approval shows an
+// item's values in (Columns).
+func rows(lo, hi int, more func(map[string]any) bool, desc string, cols ...col) kindDef {
+	props, names := js{}, []string{}
+	for _, c := range cols {
+		props[c.name], names = c.def.schema, append(names, c.name)
+	}
+	s := withMin(js{"type": "array", "maxItems": hi, "items": js{"type": "object", "additionalProperties": false, "required": names,
+		"properties": props}}, lo)
+	if desc != "" {
+		s["description"] = desc
 	}
 	return kindDef{func(v any) bool {
 		a, ok := v.([]any)
-		if !ok || len(a) > hi {
+		if !ok || len(a) < lo || len(a) > hi {
 			return false
 		}
 		for _, it := range a {
@@ -195,15 +281,31 @@ func rows(hi int, cols map[string]kindDef) kindDef {
 			if !ok || len(m) != len(cols) {
 				return false
 			}
-			for k, d := range cols {
-				if x, ok := m[k]; !ok || !d.ok(x) {
+			for _, c := range cols {
+				if x, ok := m[c.name]; !ok || !c.def.ok(x) {
 					return false
 				}
 			}
+			if more != nil && !more(m) {
+				return false
+			}
 		}
 		return true
-	}, js{"type": "array", "maxItems": hi, "items": js{"type": "object", "additionalProperties": false,
-		"required": slices.Sorted(maps.Keys(cols)), "properties": props}}}
+	}, s}
+}
+
+// Columns are a rows kind's keys, in the order an approval shows an item's values; nil for any other kind.
+func (k Kind) Columns() []string {
+	it, _ := kinds[k].schema["items"].(js)
+	c, _ := it["required"].([]string)
+	return c
+}
+
+// List reports whether k's values are a list an approval shows one line per item: an array, or an object of strings
+// (lists); {sha256, len} is text, not a list.
+func (k Kind) List() bool {
+	t := kinds[k].schema["type"]
+	return t == "array" || t == "object" && k != KindText
 }
 
 var boolKind = kindDef{func(v any) bool { _, ok := v.(bool); return ok }, js{"type": "boolean"}}
@@ -250,12 +352,22 @@ var kinds = map[Kind]kindDef{
 		return ok && len(a) <= 16 && !slices.ContainsFunc(a, func(x any) bool { s, ok := x.(string); return !ok || len(s) > 512 || !reImageRef.MatchString(s) })
 	}, js{"type": "array", "maxItems": 16, "items": js{"type": "string", "maxLength": 512, "pattern": reImageRef.String()}}},
 		js{"description": "<registry>/<repo>[:<tag>]@sha256:<hex>"}),
-	KindGenerations: rows(64, map[string]kindDef{"gen": integerIn(1, MaxSafe), "kernel": pattern(reKernel, nil), "committed": boolKind,
-		"booted": boolKind}),
-	KindPkgRows: rows(50, map[string]kindDef{"name": pattern(rePackage, nil), "version": pattern(reDebVersion, nil),
-		"arch": pattern(reDebArch, nil), "suite": pattern(reSuite, nil)}),
+	KindGenerations: rows(0, 64, nil, "", col{"gen", integerIn(1, MaxSafe)}, col{"kernel", pattern(reKernel, nil)}, col{"committed", boolKind},
+		col{"booted", boolKind}),
+	KindPkgRows: rows(0, 50, nil, "", col{"name", pattern(rePackage, nil)}, col{"version", pattern(reDebVersion, nil)},
+		col{"arch", pattern(reDebArch, nil)}, col{"suite", pattern(reSuite, nil)}),
 	KindAppState: enumOf("building", "running", "stopped", "failed"),
 	KindExposure: enumOf("none", "tailnet", "service"),
+
+	KindEntries: rows(1, MaxBoundItems, entryOK, "an Inst has a version, a suite and a key, and a Remv an old version and none of them",
+		col{"op", enumOf("Inst", "Remv")}, col{"package", pattern(rePackage, nil)}, col{"arch", pattern(reDebArch, nil)},
+		col{"old", orEmpty(reDebVersion)}, col{"version", orEmpty(reDebVersion)}, col{"suite", orEmpty(reSuite)}, col{"key", orEmpty(reKeyFpr)}),
+	KindDebs: rows(0, MaxBoundItems, debOK, "the hash is 128 hex digits for sha512, 64 for sha256", col{"file", pattern(reDebFile, nil)},
+		col{"size", integerIn(1, MaxSafe)}, col{"algo", enumOf("sha512", "sha256")}, col{"hash", pattern(reDebHash, nil)}),
+	KindLists: {validLists, js{"type": "object", "minProperties": 1, "maxProperties": MaxBoundKeys, "propertyNames": js{"pattern": reSuite.String()},
+		"additionalProperties": js{"type": "string", "pattern": hexSHA.String()}, "description": "each archive/suite to the SHA-256 of its InRelease"}},
+	KindHostPorts:  sortedList(regexp.MustCompile(`^`+hostPattern+`:[1-9][0-9]{0,4}$`), 0, 16, allHostPorts, "sorted, unique, each port 1 to 65535"),
+	KindPrevDigest: pattern(regexp.MustCompile(`^([0-9a-f]{64}|absent)$`), nil),
 }
 
 // Valid reports whether v passes k. A string or a json.Number is checked as it is; any other value is read as its JSON

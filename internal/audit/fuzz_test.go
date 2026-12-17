@@ -94,8 +94,9 @@ func FuzzHandle(f *testing.F) {
 		`{"type":"open"}`,
 		// #342: a pending op's keys and their pairing, its RESULT, and audit.head: rootd's only, a violation from the rest
 		`{"type":"INTENT","opId":"pnd_01JF0000000000000000000001","name":"repo.push","origin":"gate","signer":"boxadmin:ssh","args":{"remote":"o",` +
-			`"ref":"refs/heads/agent/a/x","oid":"` + strings.Repeat("a", 40) + `"},"h":"` + strings.Repeat("1", 64) + `","bound":{"oid":"` +
-			strings.Repeat("a", 40) + `","number":7,"body":{"sha256":"` + strings.Repeat("2", 64) + `","len":9}},"sig":{"kind":"ssh","armored":"x"},` +
+			`"ref":"refs/heads/agent/a/x","oid":"` + strings.Repeat("a", 40) + `"},"h":"` + strings.Repeat("1", 64) + `","bound":{"remote":"o",` +
+			`"remoteUrl":"https://github.com/a/b","visibility":"private","ghNodeId":"R_1","project":"b","ref":"refs/heads/agent/a/x","oid":"` +
+			strings.Repeat("a", 40) + `"},"sig":{"kind":"ssh","armored":"x"},` +
 			`"batch":{"id":"pnd_01JF0000000000000000000003","idx":0,"n":2},"batchH":"` + strings.Repeat("3", 64) + `"}`,
 		`{"type":"RESULT","opId":"pnd_01JF0000000000000000000001","status":"executed","batch":{"id":"pnd_01JF0000000000000000000003","idx":0,` +
 			`"n":2},"batchH":"` + strings.Repeat("3", 64) + `"}`,

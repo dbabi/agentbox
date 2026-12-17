@@ -47,23 +47,45 @@ func templateLine(o Op) string {
 	return o.Name + ": " + strings.Join(f, " ") + " | footer " + strings.Join(o.Critical, " ") + " | target " + strings.Join(o.Target, " ")
 }
 
-// TestTemplatesGolden pins every approval template (§5.4 step 2).
+// TestTemplatesGolden pins every approval template (§5.4 step 2), milestone 7's (#737) included.
 func TestTemplatesGolden(t *testing.T) {
 	remote := "b remote:remote b remoteUrl:ident b visibility:ident b ghNodeId:ident b project:ident"
+	closure := "b closureHash:digest b entries:entries b debs:debs b baseGen:number b baseDpkg:digest b endStateDigest:digest b lists:lists b snapshot:ident"
+	unit := "a unit:unit b unit:unit b baseGen:number b baseDpkg:digest | footer unit baseGen | target unit"
+	run := "a app:app b appId:number | footer  | target app"
 	want := []string{
+		"app.deploy: a app:app a context:context b app:app b appId:count b new:bool b casDigest:digest b baseDigest:digest b manifestHash:digest " +
+			"b containerfileDigest:digest b port:port b exposure:exposure b egressAdded:hostports b egressRemoved:hostports b secretsFound:count " +
+			"b serviceReused:ident? b containerfile:text b diff:text | footer app new casDigest port exposure secretsFound serviceReused | target app",
+		"app.remove: a app:app b app:app b appId:number | footer app | target app",
+		"app.restart: " + run,
+		"app.rollback: a app:app a imageDigest:digest b app:app b appId:number b imageDigest:digest b fromDigest:digest | footer app imageDigest fromDigest | target app",
+		"app.start: " + run,
+		"app.stop: " + run,
 		"approver.add: a name:ident a sshPub:sshkey b name:ident b sshPub:sshkey b fingerprint:fingerprint | footer name fingerprint | target ",
-		"file.write: a path:ident b path:ident b contentSha256:digest | footer  | target path",
+		"file.write: a path:path b path:path b app:app b appId:number b contentSha256:digest b contentLen:count b previousSha256:prevdigest " +
+			"b previousLen:count b diff:text | footer path previousSha256 | target path",
 		"gh.issue.comment: a remote:remote a number:number " + remote + " b number:number b marker:ident b bodySha256:digest | footer remoteUrl visibility number | target remote number",
 		"gh.pr.comment: a remote:remote a number:number " + remote + " b number:number b marker:ident b bodySha256:digest | footer remoteUrl visibility number | target remote number",
 		"gh.pr.create: a remote:remote a head:ref a base:ident " + remote + " b ref:ref b base:ident b oid:oid b marker:ident b bodySha256:digest | footer remoteUrl visibility ref base oid | target remote head base",
 		"net.allow_domain: a host:host a port:port b host:host b port:port b agent:agent b secrets:count | footer host port agent secrets | target host port",
+		"os.pkg.install: a packages:pkgspecs " + closure + " | footer closureHash baseGen | target ",
+		"os.pkg.remove: a packages:packages " + closure + " | footer closureHash baseGen | target ",
+		"os.rollback: a gen:number b gen:number b kernel:ident b entry:ident b baseGen:number | footer gen kernel baseGen | target gen",
+		"os.unit.disable: " + unit,
+		"os.unit.enable: " + unit,
+		"os.update: " + closure + " b inDelta:bool | footer closureHash baseGen inDelta | target ",
 		"passkey.confirm: a regId:ident b regId:ident b credIdHash:digest b coseKeyHash:digest b createdAt:number b aaguid:ident | footer regId credIdHash aaguid | target ",
 		"push.policy.set: a remote:remote a policy:ident b remoteId:remote b owner:agent b remoteUrl:ident b ghNodeId:ident b visibility:ident b policy:ident | footer remoteId remoteUrl visibility policy | target ",
 		"repo.create: a name:ident b agent:agent b project:ident | footer agent project | target name",
 		"repo.merge: a p:ident a srcOid:oid a dstOid:oid b project:ident b srcOid:oid b dstOid:oid? | footer project srcOid dstOid | target p",
 		"repo.push: a remote:remote a ref:ref a oid:oid " + remote + " b ref:ref b oid:oid | footer remoteUrl visibility ref oid | target remote ref",
+		"update.policy.set: a policy:ident b policy:ident b reboot:ident b rules:release | footer policy reboot rules | target ",
+		"workbench.add_package: a packages:packages b packages:packages b closureHash:digest b entries:entries b debs:debs b baseImage:digest " +
+			"b snapshot:ident | footer closureHash baseImage | target ",
 		"workspace.restore: a id:snapshot b agent:agent b createdBy:task b kind:ident b snapshotTaint:count b afterTaint:count b preRestore:snapshot " +
 			"b treeDigest:digest b currentDigest:digest b controlPaths:count b deletes:count b adds:count b changes:count b diff:text | footer id afterTaint controlPaths deletes | target ",
+		"workspace.snapshot: b agent:agent b snapshot:snapshot | footer  | target ",
 	}
 	var got []string
 	for _, o := range sorted(Registry) {
@@ -112,13 +134,14 @@ func TestValidateTemplateRefuses(t *testing.T) {
 		"arg field names no arg":   {edit("repo.create", func(o *Op) { o.Fields = append(slices.Clone(o.Fields), av("agent", KindAgent)) }), "template arg field agent"},
 		"arg field wrong type":     {edit("net.allow_domain", field("port", func(f *RenderField) { f.Kind = KindIdent })), "template arg field port"},
 		"text on a keep arg":       {edit("repo.create", field("name", func(f *RenderField) { f.Kind = KindText })), "template arg field name"},
-		// #736: a kind of another JSON type, and the array ones the page can't show yet (#737)
-		"array kind, string arg": {edit("repo.create", field("name", func(f *RenderField) { f.Kind = KindPackages })), "template arg field name"},
-		"array kind, array arg": {edit("workbench.add_package", func(o *Op) {
-			o.Fields, o.FreeText = []RenderField{av("packages", KindPackages)}, nil
-		}), "template arg field packages"},
-		"bad from":            {edit("repo.create", field("agent", func(f *RenderField) { f.From = "plaintext" })), `from "plaintext"`},
-		"target names no arg": {edit("repo.push", func(o *Op) { o.Target = []string{"remote", "visibility"} }), "target visibility"},
+		// #736: a kind of another JSON type; #737: no list in a footer or a target, which show one line for a field
+		"array kind, string arg":     {edit("repo.create", field("name", func(f *RenderField) { f.Kind = KindPackages })), "template arg field name"},
+		"a list in the footer":       {edit("os.pkg.install", func(o *Op) { o.Critical = []string{"closureHash", "entries"} }), "footer name entries"},
+		"a bound list in the footer": {edit("app.deploy", func(o *Op) { o.Critical = []string{"egressAdded"} }), "footer name egressAdded"},
+		"an object in the footer":    {edit("os.update", func(o *Op) { o.Critical = []string{"lists"} }), "footer name lists"},
+		"a list as the target":       {edit("os.pkg.remove", func(o *Op) { o.Target = []string{"packages"} }), "target packages"},
+		"bad from":                   {edit("repo.create", field("agent", func(f *RenderField) { f.From = "plaintext" })), `from "plaintext"`},
+		"target names no arg":        {edit("repo.push", func(o *Op) { o.Target = []string{"remote", "visibility"} }), "target visibility"},
 	} {
 		err := Validate(c.reg)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -148,12 +171,21 @@ var kindSamples = map[Kind]any{
 	KindGenerations: []any{map[string]any{"gen": json.Number("1"), "kernel": "7.0.0-43-generic", "committed": true, "booted": true}},
 	KindPkgRows:     []any{map[string]any{"name": "hello", "version": "2.10-3build2", "arch": "arm64", "suite": "ubuntu/resolute"}},
 	KindAppState:    "running", KindExposure: "tailnet",
+	// #737's bound kinds
+	KindEntries: []any{map[string]any{"op": "Inst", "package": "curl", "arch": "arm64", "old": "8.5.0-2", "version": "8.5.0-3",
+		"suite": "ubuntu/resolute-security", "key": strings.Repeat("F", 40)}, map[string]any{"op": "Remv", "package": "hello", "arch": "all",
+		"old": "2.10-3", "version": "", "suite": "", "key": ""}},
+	KindDebs: []any{map[string]any{"file": "curl_8.5.0-3_arm64.deb", "size": json.Number("226010"), "algo": "sha512", "hash": strings.Repeat("e", 128)},
+		map[string]any{"file": "hello_1%3a2.10-3_all.deb", "size": json.Number("1"), "algo": "sha256", "hash": strings.Repeat("e", 64)}},
+	KindLists:      map[string]any{"ubuntu/resolute": strings.Repeat("1", 64), "tailscale/resolute": strings.Repeat("2", 64)},
+	KindHostPorts:  []any{"api.example.com:443", "cdn.example.com:8443"},
+	KindPrevDigest: strings.Repeat("0", 64),
 }
 
 // TestKinds: every kind has a sample that passes, and the boundaries of each grammar.
 func TestKinds(t *testing.T) {
-	if len(kinds) != 31 || len(kindSamples) != len(kinds) {
-		t.Fatalf("%d kinds, %d samples: want 31", len(kinds), len(kindSamples))
+	if len(kinds) != 36 || len(kindSamples) != len(kinds) {
+		t.Fatalf("%d kinds, %d samples: want 36", len(kinds), len(kindSamples))
 	}
 	for k, v := range kindSamples {
 		if !k.Valid(v) {
@@ -231,6 +263,25 @@ func TestKinds(t *testing.T) {
 		{KindGenerations, []any{map[string]any{"gen": json.Number("1"), "kernel": "7.0.0", "committed": true}}, false},
 		{KindPkgRows, []any{map[string]any{"name": "hello", "version": "2.10", "arch": "all", "suite": "resolute"}}, false},
 		{KindAppState, "Running", false}, {KindExposure, "service", true}, {KindExposure, "443", false},
+		// #737
+		{KindPrevDigest, "absent", true}, {KindPrevDigest, "Absent", false}, {KindPrevDigest, "", false}, {KindPrevDigest, strings.Repeat("a", 63), false},
+		{KindHostPorts, []any{}, true}, {KindHostPorts, []any{"b.example:1", "a.example:1"}, false}, {KindHostPorts, []any{"a.example:65536"}, false},
+		{KindHostPorts, []any{"a.example"}, false}, {KindHostPorts, []any{"a.example:1", "a.example:1"}, false}, {KindHostPorts, hostPorts(16), true},
+		{KindHostPorts, hostPorts(17), false}, {KindHostPorts, []any{"A.example:1"}, false},
+		{KindLists, map[string]any{}, false}, {KindLists, lists(16), true}, {KindLists, lists(17), false},
+		{KindLists, map[string]any{"resolute": strings.Repeat("1", 64)}, false}, {KindLists, map[string]any{"ubuntu/resolute": strings.Repeat("1", 63)}, false},
+		{KindLists, map[string]any{"ubuntu/resolute": json.Number("1")}, false},
+		{KindEntries, []any{}, false}, {KindEntries, rowsOf(KindEntries, 1024), true}, {KindEntries, rowsOf(KindEntries, 1025), false},
+		{KindEntries, editRow(KindEntries, "op", "Purg"), false}, {KindEntries, editRow(KindEntries, "key", ""), false},
+		{KindEntries, editRow(KindEntries, "key", strings.Repeat("f", 40)), false}, {KindEntries, editRow(KindEntries, "suite", "resolute"), false},
+		{KindEntries, editRow(KindEntries, "version", ""), false}, {KindEntries, editRow(KindEntries, "old", ""), true}, // a new package
+		{KindEntries, editRow(KindEntries, "package", "curl:arm64"), false}, {KindEntries, editRow(KindEntries, "x", "y"), false},
+		{KindEntries, []any{map[string]any{"op": "Remv", "package": "hello", "arch": "all", "old": "", "version": "", "suite": "", "key": ""}}, false},
+		{KindEntries, []any{map[string]any{"op": "Remv", "package": "hello", "arch": "all", "old": "1", "version": "2", "suite": "", "key": ""}}, false},
+		{KindDebs, []any{}, true}, {KindDebs, rowsOf(KindDebs, 1024), true}, {KindDebs, rowsOf(KindDebs, 1025), false},
+		{KindDebs, editRow(KindDebs, "hash", strings.Repeat("e", 64)), false}, {KindDebs, editRow(KindDebs, "algo", "md5"), false},
+		{KindDebs, editRow(KindDebs, "size", json.Number("0")), false}, {KindDebs, editRow(KindDebs, "file", "curl.deb"), false},
+		{KindDebs, editRow(KindDebs, "file", "../curl_1_arm64.deb"), false},
 	} {
 		if got := c.k.Valid(c.v); got != c.pass {
 			t.Errorf("%s(%#v) = %v, want %v", c.k, c.v, got, c.pass)
@@ -240,6 +291,32 @@ func TestKinds(t *testing.T) {
 	if !opt.Valid("") || !opt.Valid(strings.Repeat("b", 40)) || opt.Valid("x") || (RenderField{"oid", FromBound, KindOID, false}).Valid("") {
 		t.Error("an Opt field takes \"\" or a valid value, and only an Opt field takes \"\"")
 	}
+}
+
+// hostPorts is n host:port entries, sorted; lists is n archive/suite keys.
+func hostPorts(n int) []any {
+	var p []any
+	for i := range n {
+		p = append(p, fmt.Sprintf("h%02d.example:443", i))
+	}
+	return p
+}
+
+func lists(n int) map[string]any {
+	m := map[string]any{}
+	for i := range n {
+		m[fmt.Sprintf("ubuntu/resolute-%02d", i)] = strings.Repeat("1", 64)
+	}
+	return m
+}
+
+// rowsOf is n copies of kind k's first sample row; editRow is that row alone with column c set to v.
+func rowsOf(k Kind, n int) []any { return slices.Repeat(kindSamples[k].([]any)[:1], n) }
+
+func editRow(k Kind, c string, v any) []any {
+	m := maps.Clone(kindSamples[k].([]any)[0].(map[string]any))
+	m[c] = v
+	return []any{m}
 }
 
 // packages is n package names, sorted.
@@ -265,6 +342,18 @@ func TestKindsHostile(t *testing.T) {
 			case json.Number:
 				vs = []any{json.Number(string(s) + h), json.Number(h + string(s)), string(s) + h}
 			case map[string]any:
+				if k == KindLists { // #737: the hostile character in a key, then in a value
+					for key, x := range s {
+						m := maps.Clone(s)
+						delete(m, key)
+						m[key+h] = x
+						vs = append(vs, m)
+						m = maps.Clone(s)
+						m[key] = x.(string) + h
+						vs = append(vs, m)
+					}
+					break
+				}
 				vs = []any{map[string]any{"sha256": s["sha256"].(string) + h, "len": s["len"]}, h}
 			case []any: // #736's lists: the hostile character in each string an item holds
 				for i, it := range s {

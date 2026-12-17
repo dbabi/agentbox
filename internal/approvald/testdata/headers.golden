@@ -1,5 +1,5 @@
 Cache-Control: no-store
-Content-Security-Policy: default-src 'none'; script-src 'sha256-w4uD56Bku6yNmXVvy1WDZEX4Tty1BPbhmcuzowwR/Gg='; style-src 'sha256-2yidrIfwiEc5uwRdYuZ+KRVH/ae2V5RubzhVMestzv0='; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'
+Content-Security-Policy: default-src 'none'; script-src 'sha256-dwV67tpa5xipFKfsyQFWfgW2ix2dPDbuUjF/6XonDh4='; style-src 'sha256-2yidrIfwiEc5uwRdYuZ+KRVH/ae2V5RubzhVMestzv0='; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'
 Cross-Origin-Opener-Policy: same-origin
 Referrer-Policy: no-referrer
 X-Content-Type-Options: nosniff

@@ -3,14 +3,11 @@
 // the passkey to sign any H, so agent text stays data: the page writes text only with textContent, and builds no
 // HTML, URL or code from a string. It shows P first and in full, as internal/render's Single shows it, through its
 // own port of internal/escape and the kinds' checks, and only then offers the passkey: H's 32 bytes are the
-// challenge, so the passkey signs the P on screen or nothing rootd takes.
+// challenge, so the passkey signs the P on screen or nothing rootd takes. tables.gen.js carries only the ops a phone
+// may approve (#737), none of which has a fixed line or asks a human to type a value.
 
 const REPLY_KEYS = ['allow', 'h', 'id', 'ok', 'p', 'plaintext', 'related', 'rpId'];
 const MAX_EXPIRY = 253402300799999; // render's maxExpiry: 9999-12-31T23:59:59.999Z
-const DEPUTY_LINE = 'DEPUTY HOST: it fetches from any origin a request names, so data can leave through it, even from a tainted task.';
-const ACTIONS_LINE = 'ACTIONS: with this policy, agents push agent/** branches here with no signature, and GitHub runs each pushed ' +
-  "branch's own workflows. Keep this repo's Actions secrets in environments whose deployment branch rule leaves out " +
-  'agent/**, or turn Actions off.';
 const RULE_LINE = '-'.repeat(40);
 const YES = 'Type yes to approve';
 const RE_HEX64 = /^[0-9a-f]{64}$/;
@@ -183,52 +180,29 @@ function escapeText(s) {
   return [out, flagged];
 }
 
-const strictB64 = (s, std) => {
-  try {
-    const t = std ? s : s.replace(/-/g, '+').replace(/_/g, '/');
-    const bin = atob(t + '='.repeat((4 - (t.length % 4)) % 4));
-    const b = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-    return b64(b, std) === s ? b : null;
-  } catch {
-    return null;
-  }
-};
-
-// b64 is b's base64url with no padding, or with std its padded standard base64.
-function b64(b, std) {
+// b64 is b's base64url with no padding.
+function b64(b) {
   let bin = '';
   for (const x of new Uint8Array(b)) bin += String.fromCharCode(x);
-  const s = btoa(bin);
-  return std ? s : s.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 // unb64 is the bytes of s, strict unpadded base64url of min to max bytes, or null.
 function unb64(s, min, max) {
   if (typeof s !== 'string' || !/^[A-Za-z0-9_-]*$/.test(s)) return null;
-  const b = strictB64(s, false);
-  return b !== null && b.length >= min && b.length <= max ? b : null;
+  let b;
+  try {
+    const t = s.replace(/-/g, '+').replace(/_/g, '/');
+    b = Uint8Array.from(atob(t + '='.repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+  return b64(b) === s && b.length >= min && b.length <= max ? b : null;
 }
 
-function validHost(h) {
-  return h.length > 0 && h.length <= 253 && new RegExp(KINDS.host.pattern).test(h);
-}
-
-// The checks ops.Kind runs beyond its JSON schema.
+// The checks ops.Kind runs beyond its JSON schema, for the kinds tables.gen.js carries.
 const KIND_MORE = {
-  hostport: (s) => {
-    const i = s.indexOf(':');
-    const p = s.slice(i + 1);
-    return i > 0 && validHost(s.slice(0, i)) && /^[1-9][0-9]{0,4}$/.test(p) && Number(p) <= 65535;
-  },
-  ref: (s) => !s.includes('..') && !s.includes('//') && !s.endsWith('/') && !s.endsWith('.lock') && !s.endsWith('.'),
-  sshkey: (s) => {
-    const b = strictB64(s.slice(s.indexOf(' ') + 1), true);
-    return b !== null && b.length <= 512;
-  },
-  fingerprint: (s) => {
-    const b = strictB64(s.slice(7) + '=', true);
-    return b !== null && b.length === 32;
-  },
+  path: (s) => !s.split('/').some((c) => c === '.' || c === '..'),
 };
 
 // kindValid is ops.Kind's Valid: v passes kind's grammar.
@@ -278,15 +252,8 @@ function render(p, plaintext, sums, related) {
   for (const k of Object.keys(p.args)) if (!op.freeText.includes(k) && !places('arg', k)) refuse('an arg no line places');
   for (const k of Object.keys(p.bound)) if (!places('bound', k)) refuse('a bound input no line places');
 
-  const fixed = Object.create(null);
-  const vis = typeof p.bound.visibility === 'string' ? p.bound.visibility : '';
-  if (places('bound', 'visibility') && vis !== 'private') fixed.visibility = 'DELIVERS TO A ' + vis.toUpperCase() + ' REMOTE';
-  if (p.name === 'net.allow_domain' && (DEPUTY.includes(p.args.host) || DEPUTY.includes(p.bound.host))) fixed.host = DEPUTY_LINE;
-  if (p.name === 'push.policy.set') fixed.policy = ACTIONS_LINE;
-
-  const d = {header: [], fields: [], text: ['untrusted text'], footer: [], prompts: []};
+  const d = {header: [], fields: [], text: ['untrusted text'], footer: [], prompts: [{label: YES, want: 'yes'}]};
   const lines = new Map();
-  const shown = new Set();
   const textFields = [];
   for (const f of op.fields) {
     const m = f.from === 'bound' ? p.bound : p.args;
@@ -299,10 +266,6 @@ function render(p, plaintext, sums, related) {
     }
     const line = label(f) + ': ' + value(v);
     if (escapeText(line)[1]) refuse('a field not printable');
-    if (Object.hasOwn(fixed, f.name) && !shown.has(f.name)) {
-      d.fields.push(fixed[f.name]);
-      shown.add(f.name);
-    }
     d.fields.push(line);
     lines.set(f, line);
   }
@@ -358,57 +321,19 @@ function render(p, plaintext, sums, related) {
   }
 
   d.footer.push(RULE_LINE);
-  shown.clear();
   for (const n of op.critical) {
     let f = op.fields.find((x) => x.from === 'bound' && x.name === n) || op.fields.find((x) => x.name === n);
     if (f === undefined || !lines.has(f)) refuse('a footer name with no field line');
-    if (Object.hasOwn(fixed, n) && !shown.has(n)) {
-      d.footer.push(fixed[n]);
-      shown.add(n);
-    }
     d.footer.push(lines.get(f));
   }
-
-  d.prompts = prompts(p.name, (k) => {
-    const f = op.fields.find((x) => x.from === 'bound' && x.name === k);
-    return f === undefined || f.kind === 'text' ? null : value(p.bound[k]);
-  });
   for (const l of [...d.header, ...d.fields, ...d.text, ...d.footer]) if (l.includes('\n') || escapeText(l)[1]) refuse('a line not printable');
   return d;
 }
 
-// prompts is render's prompts: what the human types before the key signs, for op; bound gives a bound field's value.
-function prompts(op, bound) {
-  const need = (k, n) => {
-    const v = bound(k);
-    if (v === null || v.length < n) refuse("the op's prompt has no value");
-    return v;
-  };
-  switch (op) {
-    case 'net.allow_domain': {
-      const host = need('host', 1);
-      const port = need('port', 1);
-      const secrets = need('secrets', 1);
-      const ps = [{label: 'Type the host:port to allow', want: host + ':' + port}];
-      if (secrets !== '0') ps.push({label: 'Type the number of workspace credentials that work against this host', want: secrets});
-      return ps;
-    }
-    case 'repo.merge':
-      return [{label: 'Type the first 8 hex digits of the source OID', want: need('srcOid', 8).slice(0, 8)}];
-    case 'approver.add': {
-      const fp = need('fingerprint', 8);
-      return [{label: "Type the last 8 characters of the new key's fingerprint", want: fp.slice(-8)}];
-    }
-    case 'push.policy.set':
-      return [{label: 'Type the remote id', want: need('remoteId', 1)}];
-  }
-  return [{label: YES, want: 'yes'}];
-}
-
 // review is the approve flow's check of pending.get's reply text for pending id id, on the page at host: the reply
 // has exactly its keys, its rpId is host, SHA-256(p) is h, p is its own RFC 8785 form, P has exactly P's keys and only
-// safe integers, the op is reversible and a task's, in no batch, each plaintext is its text, and Single's Doc of it
-// asks the human to type nothing. It returns the Doc, H's 32 bytes and the passkeys that may sign.
+// safe integers, the op is one tables.gen.js carries (a reversible one) and a task's, in no batch, and each plaintext is
+// its text. It returns Single's Doc of it, H's 32 bytes and the passkeys that may sign.
 async function review(text, id, host) {
   const r = parseJSON(text);
   if (keysAre(r, ['ok', 'reason']) && r.ok === false) throw new Refused(r.reason === 'not_found' ? MSG.not_found : MSG.refused);
@@ -424,7 +349,7 @@ async function review(text, id, host) {
   if (!keysAre(p, P_KEYS)) refuse("not P's keys");
   const ints = (v) => (typeof v === 'number' ? safe(v, 0, Number.MAX_SAFE_INTEGER) : typeof v !== 'object' || v === null || Object.values(v).every(ints));
   if (!ints(p)) refuse('a number that is not a safe integer');
-  if (typeof p.name !== 'string' || !Object.hasOwn(OPS, p.name) || !OPS[p.name].reversible) refuse('an op a phone may not approve');
+  if (typeof p.name !== 'string' || !Object.hasOwn(OPS, p.name)) refuse('an op a phone may not approve');
   if (typeof p.agent !== 'string' || !RE_AGENT.test(p.agent) || typeof p.task !== 'string' || !RE_TASK.test(p.task)) refuse("not a task's ask");
   if (!Array.isArray(p.chain) || p.chain.length < 1 || p.chain.length > 6 || p.chain.some((c, i) => typeof c !== 'string' || !(i === 0 ? RE_FIRST : RE_MEMBER).test(c)) ||
     p.chain[p.chain.length - 1] !== 'agent:' + p.agent) {
@@ -432,7 +357,6 @@ async function review(text, id, host) {
   }
   if (!keysAre(p.quotes, ['taskDeny', 'taskItems', 'traceDeny', 'traceItems'])) refuse('not quotes');
   const doc = render(p, r.plaintext, await digests(r.plaintext), r.related);
-  if (doc.prompts.length !== 1 || doc.prompts[0].label !== YES || doc.prompts[0].want !== 'yes') refuse('an op that needs a typed value');
   return {doc, challenge: Uint8Array.from(r.h.match(/../g), (x) => parseInt(x, 16)), allow};
 }
 

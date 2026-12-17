@@ -1,5 +1,5 @@
 {
-  "$comment": "Code generated from internal/ops/registry.go by go generate; DO NOT EDIT. ARCHITECTURE.md §5.1, §5.4, §9: x-agentbox-audit is the field's audit class, x-agentbox-ops every op's other registry fields (its free text, resolution and approval template among them), x-agentbox-kinds the template field grammars, and x-agentbox-deputy-hosts the registry's deputyHosts.",
+  "$comment": "Code generated from internal/ops/registry.go by go generate; DO NOT EDIT. ARCHITECTURE.md §5.1, §5.2, §5.4, §9: x-agentbox-audit is the field's audit class, bound each op's bound inputs as P holds them, x-agentbox-ops every op's other registry fields (its free text, resolution and approval template among them), x-agentbox-kinds the template field grammars, and x-agentbox-deputy-hosts the registry's deputyHosts.",
   "args": {
     "agent.add": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1543,6 +1543,1840 @@
       "additionalProperties": false
     }
   },
+  "bound": {
+    "agent.add": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "agent.attach": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "agent.remove": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "agent.skills.set": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "app.deploy": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "pattern": "^[a-z][a-z0-9]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "appId": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "baseDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "casDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "containerfile": {
+          "additionalProperties": false,
+          "properties": {
+            "len": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sha256",
+            "len"
+          ],
+          "type": "object",
+          "x-agentbox-audit": "hash"
+        },
+        "containerfileDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "diff": {
+          "additionalProperties": false,
+          "properties": {
+            "len": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sha256",
+            "len"
+          ],
+          "type": "object",
+          "x-agentbox-audit": "hash"
+        },
+        "egressAdded": {
+          "description": "sorted, unique, each port 1 to 65535",
+          "items": {
+            "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?:[1-9][0-9]{0,4}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array",
+          "uniqueItems": true,
+          "x-agentbox-audit": "keep"
+        },
+        "egressRemoved": {
+          "description": "sorted, unique, each port 1 to 65535",
+          "items": {
+            "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?:[1-9][0-9]{0,4}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array",
+          "uniqueItems": true,
+          "x-agentbox-audit": "keep"
+        },
+        "exposure": {
+          "pattern": "^(none|tailnet|service)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "manifestHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "new": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "secretsFound": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "serviceReused": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+              "type": "string"
+            }
+          ],
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "app",
+        "appId",
+        "new",
+        "casDigest",
+        "baseDigest",
+        "manifestHash",
+        "containerfileDigest",
+        "port",
+        "exposure",
+        "egressAdded",
+        "egressRemoved",
+        "secretsFound",
+        "serviceReused",
+        "containerfile",
+        "diff"
+      ],
+      "additionalProperties": false
+    },
+    "app.logs": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "app.remove": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "pattern": "^[a-z][a-z0-9]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "appId": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "app",
+        "appId"
+      ],
+      "additionalProperties": false
+    },
+    "app.restart": {
+      "type": "object",
+      "properties": {
+        "appId": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "appId"
+      ],
+      "additionalProperties": false
+    },
+    "app.rollback": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "pattern": "^[a-z][a-z0-9]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "appId": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "fromDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "imageDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "app",
+        "appId",
+        "imageDigest",
+        "fromDigest"
+      ],
+      "additionalProperties": false
+    },
+    "app.start": {
+      "type": "object",
+      "properties": {
+        "appId": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "appId"
+      ],
+      "additionalProperties": false
+    },
+    "app.status": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "app.stop": {
+      "type": "object",
+      "properties": {
+        "appId": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "appId"
+      ],
+      "additionalProperties": false
+    },
+    "approver.add": {
+      "type": "object",
+      "properties": {
+        "fingerprint": {
+          "description": "unpadded strict base64 of a 32-byte SHA-256",
+          "pattern": "^SHA256:[A-Za-z0-9+/]{43}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "name": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "sshPub": {
+          "description": "strict base64 of at most 512 bytes",
+          "pattern": "^(ssh-ed25519|sk-ssh-ed25519@openssh\\.com) [A-Za-z0-9+/]{4,684}={0,2}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "name",
+        "sshPub",
+        "fingerprint"
+      ],
+      "additionalProperties": false
+    },
+    "approver.remove": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "apps.base.add": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "apps.base.remove": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "apps.stop": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "ask.batch": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "ask.quote": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "ask.status": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "attach.rescan": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "budget.set": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.agents.list": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.inbox.ack": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.inbox.read": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.lease.acquire": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.lease.heartbeat": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.lease.release": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.message.send": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.task.cancel": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.task.claim": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.task.get": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.task.send": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bus.task.update": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "cache.purge": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "disk.usage": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "egress.allow": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "egress.remove": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "file.write": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "pattern": "^[a-z][a-z0-9]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "appId": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "contentLen": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "contentSha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "diff": {
+          "additionalProperties": false,
+          "properties": {
+            "len": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sha256",
+            "len"
+          ],
+          "type": "object",
+          "x-agentbox-audit": "hash"
+        },
+        "path": {
+          "description": "no . or .. component",
+          "maxLength": 1024,
+          "pattern": "^/srv/[a-z][a-z0-9]{0,31}(/[!-.0-~]{1,255})+$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "previousLen": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "previousSha256": {
+          "pattern": "^([0-9a-f]{64}|absent)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "path",
+        "app",
+        "appId",
+        "contentSha256",
+        "contentLen",
+        "previousSha256",
+        "previousLen",
+        "diff"
+      ],
+      "additionalProperties": false
+    },
+    "gh.issue.comment": {
+      "type": "object",
+      "properties": {
+        "bodySha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "ghNodeId": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "marker": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "project": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "remote": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "remoteUrl": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "visibility": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "remote",
+        "remoteUrl",
+        "visibility",
+        "ghNodeId",
+        "project",
+        "number",
+        "marker",
+        "bodySha256"
+      ],
+      "additionalProperties": false
+    },
+    "gh.issue.read": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "gh.pr.comment": {
+      "type": "object",
+      "properties": {
+        "bodySha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "ghNodeId": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "marker": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "project": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "remote": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "remoteUrl": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "visibility": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "remote",
+        "remoteUrl",
+        "visibility",
+        "ghNodeId",
+        "project",
+        "number",
+        "marker",
+        "bodySha256"
+      ],
+      "additionalProperties": false
+    },
+    "gh.pr.create": {
+      "type": "object",
+      "properties": {
+        "base": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "bodySha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "ghNodeId": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "marker": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "oid": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "project": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "ref": {
+          "description": "no '..' or '//', and no trailing '/', '.' or '.lock'",
+          "pattern": "^refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "remote": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "remoteUrl": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "visibility": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "remote",
+        "remoteUrl",
+        "visibility",
+        "ghNodeId",
+        "project",
+        "ref",
+        "base",
+        "oid",
+        "marker",
+        "bodySha256"
+      ],
+      "additionalProperties": false
+    },
+    "gh.pr.read": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "go.private.set": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "memory.forget": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "memory.purge": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "memory.read": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "memory.review": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "memory.write": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "net.allow_domain": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "host": {
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "secrets": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "agent",
+        "secrets"
+      ],
+      "additionalProperties": false
+    },
+    "onfailure.set": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "op.resolve": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "os.generations": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "os.pkg.install": {
+      "type": "object",
+      "properties": {
+        "baseDpkg": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "baseGen": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "closureHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "debs": {
+          "description": "the hash is 128 hex digits for sha512, 64 for sha256",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "algo": {
+                "pattern": "^(sha512|sha256)$",
+                "type": "string"
+              },
+              "file": {
+                "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}_[A-Za-z0-9.+~%-]{1,255}_[a-z0-9][a-z0-9-]{0,31}\\.deb$",
+                "type": "string"
+              },
+              "hash": {
+                "pattern": "^[0-9a-f]{64}([0-9a-f]{64})?$",
+                "type": "string"
+              },
+              "size": {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "file",
+              "size",
+              "algo",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
+          "type": "array",
+          "x-agentbox-audit": "keep"
+        },
+        "endStateDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "entries": {
+          "description": "an Inst has a version, a suite and a key, and a Remv an old version and none of them",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "arch": {
+                "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+                "type": "string"
+              },
+              "key": {
+                "pattern": "^([0-9A-F]{40}([0-9A-F]{24})?)?$",
+                "type": "string"
+              },
+              "old": {
+                "pattern": "^([A-Za-z0-9.+~:-]{1,255})?$",
+                "type": "string"
+              },
+              "op": {
+                "pattern": "^(Inst|Remv)$",
+                "type": "string"
+              },
+              "package": {
+                "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}$",
+                "type": "string"
+              },
+              "suite": {
+                "pattern": "^([a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63})?$",
+                "type": "string"
+              },
+              "version": {
+                "pattern": "^([A-Za-z0-9.+~:-]{1,255})?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "package",
+              "arch",
+              "old",
+              "version",
+              "suite",
+              "key"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "type": "array",
+          "x-agentbox-audit": "keep"
+        },
+        "lists": {
+          "additionalProperties": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "description": "each archive/suite to the SHA-256 of its InRelease",
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63}$"
+          },
+          "type": "object",
+          "x-agentbox-audit": "keep"
+        },
+        "snapshot": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "closureHash",
+        "entries",
+        "debs",
+        "baseGen",
+        "baseDpkg",
+        "endStateDigest",
+        "lists",
+        "snapshot"
+      ],
+      "additionalProperties": false
+    },
+    "os.pkg.remove": {
+      "type": "object",
+      "properties": {
+        "baseDpkg": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "baseGen": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "closureHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "debs": {
+          "description": "the hash is 128 hex digits for sha512, 64 for sha256",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "algo": {
+                "pattern": "^(sha512|sha256)$",
+                "type": "string"
+              },
+              "file": {
+                "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}_[A-Za-z0-9.+~%-]{1,255}_[a-z0-9][a-z0-9-]{0,31}\\.deb$",
+                "type": "string"
+              },
+              "hash": {
+                "pattern": "^[0-9a-f]{64}([0-9a-f]{64})?$",
+                "type": "string"
+              },
+              "size": {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "file",
+              "size",
+              "algo",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
+          "type": "array",
+          "x-agentbox-audit": "keep"
+        },
+        "endStateDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "entries": {
+          "description": "an Inst has a version, a suite and a key, and a Remv an old version and none of them",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "arch": {
+                "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+                "type": "string"
+              },
+              "key": {
+                "pattern": "^([0-9A-F]{40}([0-9A-F]{24})?)?$",
+                "type": "string"
+              },
+              "old": {
+                "pattern": "^([A-Za-z0-9.+~:-]{1,255})?$",
+                "type": "string"
+              },
+              "op": {
+                "pattern": "^(Inst|Remv)$",
+                "type": "string"
+              },
+              "package": {
+                "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}$",
+                "type": "string"
+              },
+              "suite": {
+                "pattern": "^([a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63})?$",
+                "type": "string"
+              },
+              "version": {
+                "pattern": "^([A-Za-z0-9.+~:-]{1,255})?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "package",
+              "arch",
+              "old",
+              "version",
+              "suite",
+              "key"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "type": "array",
+          "x-agentbox-audit": "keep"
+        },
+        "lists": {
+          "additionalProperties": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "description": "each archive/suite to the SHA-256 of its InRelease",
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63}$"
+          },
+          "type": "object",
+          "x-agentbox-audit": "keep"
+        },
+        "snapshot": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "closureHash",
+        "entries",
+        "debs",
+        "baseGen",
+        "baseDpkg",
+        "endStateDigest",
+        "lists",
+        "snapshot"
+      ],
+      "additionalProperties": false
+    },
+    "os.plan": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "os.rollback": {
+      "type": "object",
+      "properties": {
+        "baseGen": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "entry": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "gen": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "kernel": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "gen",
+        "kernel",
+        "entry",
+        "baseGen"
+      ],
+      "additionalProperties": false
+    },
+    "os.unit.disable": {
+      "type": "object",
+      "properties": {
+        "baseDpkg": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "baseGen": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "unit": {
+          "pattern": "^[A-Za-z0-9:_.@-]{1,240}\\.(service|socket|timer|path|mount|target)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "unit",
+        "baseGen",
+        "baseDpkg"
+      ],
+      "additionalProperties": false
+    },
+    "os.unit.enable": {
+      "type": "object",
+      "properties": {
+        "baseDpkg": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "baseGen": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "unit": {
+          "pattern": "^[A-Za-z0-9:_.@-]{1,240}\\.(service|socket|timer|path|mount|target)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "unit",
+        "baseGen",
+        "baseDpkg"
+      ],
+      "additionalProperties": false
+    },
+    "os.update": {
+      "type": "object",
+      "properties": {
+        "baseDpkg": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "baseGen": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "closureHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "debs": {
+          "description": "the hash is 128 hex digits for sha512, 64 for sha256",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "algo": {
+                "pattern": "^(sha512|sha256)$",
+                "type": "string"
+              },
+              "file": {
+                "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}_[A-Za-z0-9.+~%-]{1,255}_[a-z0-9][a-z0-9-]{0,31}\\.deb$",
+                "type": "string"
+              },
+              "hash": {
+                "pattern": "^[0-9a-f]{64}([0-9a-f]{64})?$",
+                "type": "string"
+              },
+              "size": {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "file",
+              "size",
+              "algo",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
+          "type": "array",
+          "x-agentbox-audit": "keep"
+        },
+        "endStateDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "entries": {
+          "description": "an Inst has a version, a suite and a key, and a Remv an old version and none of them",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "arch": {
+                "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+                "type": "string"
+              },
+              "key": {
+                "pattern": "^([0-9A-F]{40}([0-9A-F]{24})?)?$",
+                "type": "string"
+              },
+              "old": {
+                "pattern": "^([A-Za-z0-9.+~:-]{1,255})?$",
+                "type": "string"
+              },
+              "op": {
+                "pattern": "^(Inst|Remv)$",
+                "type": "string"
+              },
+              "package": {
+                "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}$",
+                "type": "string"
+              },
+              "suite": {
+                "pattern": "^([a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63})?$",
+                "type": "string"
+              },
+              "version": {
+                "pattern": "^([A-Za-z0-9.+~:-]{1,255})?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "package",
+              "arch",
+              "old",
+              "version",
+              "suite",
+              "key"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "type": "array",
+          "x-agentbox-audit": "keep"
+        },
+        "inDelta": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        },
+        "lists": {
+          "additionalProperties": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "description": "each archive/suite to the SHA-256 of its InRelease",
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63}$"
+          },
+          "type": "object",
+          "x-agentbox-audit": "keep"
+        },
+        "snapshot": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "closureHash",
+        "entries",
+        "debs",
+        "baseGen",
+        "baseDpkg",
+        "endStateDigest",
+        "lists",
+        "snapshot",
+        "inDelta"
+      ],
+      "additionalProperties": false
+    },
+    "passkey.confirm": {
+      "type": "object",
+      "properties": {
+        "aaguid": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "coseKeyHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "createdAt": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "credIdHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "regId": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "regId",
+        "credIdHash",
+        "coseKeyHash",
+        "createdAt",
+        "aaguid"
+      ],
+      "additionalProperties": false
+    },
+    "passkey.register": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "passkey.revoke": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "pending.deny": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "phone.setup": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "pkg.search": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "policy.set": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "procedural.set": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "push.policy.set": {
+      "type": "object",
+      "properties": {
+        "ghNodeId": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "owner": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "policy": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "remoteId": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "remoteUrl": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "visibility": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "remoteId",
+        "owner",
+        "remoteUrl",
+        "ghNodeId",
+        "visibility",
+        "policy"
+      ],
+      "additionalProperties": false
+    },
+    "remote.set": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "repo.create": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "project": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "agent",
+        "project"
+      ],
+      "additionalProperties": false
+    },
+    "repo.merge": {
+      "type": "object",
+      "properties": {
+        "dstOid": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            }
+          ],
+          "x-agentbox-audit": "keep"
+        },
+        "project": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "srcOid": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "project",
+        "srcOid",
+        "dstOid"
+      ],
+      "additionalProperties": false
+    },
+    "repo.push": {
+      "type": "object",
+      "properties": {
+        "ghNodeId": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "oid": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "project": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "ref": {
+          "description": "no '..' or '//', and no trailing '/', '.' or '.lock'",
+          "pattern": "^refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "remote": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "remoteUrl": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "visibility": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "remote",
+        "remoteUrl",
+        "visibility",
+        "ghNodeId",
+        "project",
+        "ref",
+        "oid"
+      ],
+      "additionalProperties": false
+    },
+    "secret.set": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "system.info": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "taint.clear": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "update.policy.set": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "reboot": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "rules": {
+          "pattern": "^[0-9A-Za-z][0-9A-Za-z._~-]{0,63}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "policy",
+        "reboot",
+        "rules"
+      ],
+      "additionalProperties": false
+    },
+    "workbench.add_package": {
+      "type": "object",
+      "properties": {
+        "baseImage": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "closureHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "debs": {
+          "description": "the hash is 128 hex digits for sha512, 64 for sha256",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "algo": {
+                "pattern": "^(sha512|sha256)$",
+                "type": "string"
+              },
+              "file": {
+                "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}_[A-Za-z0-9.+~%-]{1,255}_[a-z0-9][a-z0-9-]{0,31}\\.deb$",
+                "type": "string"
+              },
+              "hash": {
+                "pattern": "^[0-9a-f]{64}([0-9a-f]{64})?$",
+                "type": "string"
+              },
+              "size": {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "file",
+              "size",
+              "algo",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
+          "type": "array",
+          "x-agentbox-audit": "keep"
+        },
+        "entries": {
+          "description": "an Inst has a version, a suite and a key, and a Remv an old version and none of them",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "arch": {
+                "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+                "type": "string"
+              },
+              "key": {
+                "pattern": "^([0-9A-F]{40}([0-9A-F]{24})?)?$",
+                "type": "string"
+              },
+              "old": {
+                "pattern": "^([A-Za-z0-9.+~:-]{1,255})?$",
+                "type": "string"
+              },
+              "op": {
+                "pattern": "^(Inst|Remv)$",
+                "type": "string"
+              },
+              "package": {
+                "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}$",
+                "type": "string"
+              },
+              "suite": {
+                "pattern": "^([a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63})?$",
+                "type": "string"
+              },
+              "version": {
+                "pattern": "^([A-Za-z0-9.+~:-]{1,255})?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "package",
+              "arch",
+              "old",
+              "version",
+              "suite",
+              "key"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "type": "array",
+          "x-agentbox-audit": "keep"
+        },
+        "packages": {
+          "description": "sorted, unique",
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true,
+          "x-agentbox-audit": "keep"
+        },
+        "snapshot": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "packages",
+        "closureHash",
+        "entries",
+        "debs",
+        "baseImage",
+        "snapshot"
+      ],
+      "additionalProperties": false
+    },
+    "workbench.plan": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "workbench.rollback": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "workspace.restore": {
+      "type": "object",
+      "properties": {
+        "adds": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "afterTaint": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "agent": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "changes": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "controlPaths": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "createdBy": {
+          "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "currentDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "deletes": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "diff": {
+          "additionalProperties": false,
+          "properties": {
+            "len": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sha256",
+            "len"
+          ],
+          "type": "object",
+          "x-agentbox-audit": "hash"
+        },
+        "kind": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "preRestore": {
+          "pattern": "^snap_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "snapshotTaint": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "treeDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "agent",
+        "createdBy",
+        "kind",
+        "snapshotTaint",
+        "afterTaint",
+        "preRestore",
+        "treeDigest",
+        "currentDigest",
+        "controlPaths",
+        "deletes",
+        "adds",
+        "changes",
+        "diff"
+      ],
+      "additionalProperties": false
+    },
+    "workspace.snapshot": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "snapshot": {
+          "pattern": "^snap_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "agent",
+        "snapshot"
+      ],
+      "additionalProperties": false
+    }
+  },
   "outputs": {
     "app.deploy": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1776,10 +3610,10 @@
               }
             },
             "required": [
-              "booted",
-              "committed",
               "gen",
-              "kernel"
+              "kernel",
+              "committed",
+              "booted"
             ],
             "type": "object"
           },
@@ -1986,10 +3820,10 @@
               }
             },
             "required": [
-              "arch",
               "name",
-              "suite",
-              "version"
+              "version",
+              "arch",
+              "suite"
             ],
             "type": "object"
           },
@@ -2184,6 +4018,106 @@
       "quotable": true,
       "casBinder": true,
       "resolution": "owned",
+      "fields": [
+        {
+          "name": "app",
+          "from": "arg",
+          "kind": "app"
+        },
+        {
+          "name": "context",
+          "from": "arg",
+          "kind": "context"
+        },
+        {
+          "name": "app",
+          "from": "bound",
+          "kind": "app"
+        },
+        {
+          "name": "appId",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "new",
+          "from": "bound",
+          "kind": "bool"
+        },
+        {
+          "name": "casDigest",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "baseDigest",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "manifestHash",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "containerfileDigest",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "port",
+          "from": "bound",
+          "kind": "port"
+        },
+        {
+          "name": "exposure",
+          "from": "bound",
+          "kind": "exposure"
+        },
+        {
+          "name": "egressAdded",
+          "from": "bound",
+          "kind": "hostports"
+        },
+        {
+          "name": "egressRemoved",
+          "from": "bound",
+          "kind": "hostports"
+        },
+        {
+          "name": "secretsFound",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "serviceReused",
+          "from": "bound",
+          "kind": "ident",
+          "opt": true
+        },
+        {
+          "name": "containerfile",
+          "from": "bound",
+          "kind": "text"
+        },
+        {
+          "name": "diff",
+          "from": "bound",
+          "kind": "text"
+        }
+      ],
+      "critical": [
+        "app",
+        "new",
+        "casDigest",
+        "port",
+        "exposure",
+        "secretsFound",
+        "serviceReused"
+      ],
+      "target": [
+        "app"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -2250,6 +4184,29 @@
       "quotable": true,
       "exact": true,
       "resolution": "owned",
+      "fields": [
+        {
+          "name": "app",
+          "from": "arg",
+          "kind": "app"
+        },
+        {
+          "name": "app",
+          "from": "bound",
+          "kind": "app"
+        },
+        {
+          "name": "appId",
+          "from": "bound",
+          "kind": "number"
+        }
+      ],
+      "critical": [
+        "app"
+      ],
+      "target": [
+        "app"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -2288,6 +4245,21 @@
       "quotable": true,
       "exact": true,
       "resolution": "owned",
+      "fields": [
+        {
+          "name": "app",
+          "from": "arg",
+          "kind": "app"
+        },
+        {
+          "name": "appId",
+          "from": "bound",
+          "kind": "number"
+        }
+      ],
+      "target": [
+        "app"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -2327,6 +4299,46 @@
       "quotable": true,
       "exact": true,
       "resolution": "owned",
+      "fields": [
+        {
+          "name": "app",
+          "from": "arg",
+          "kind": "app"
+        },
+        {
+          "name": "imageDigest",
+          "from": "arg",
+          "kind": "digest"
+        },
+        {
+          "name": "app",
+          "from": "bound",
+          "kind": "app"
+        },
+        {
+          "name": "appId",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "imageDigest",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "fromDigest",
+          "from": "bound",
+          "kind": "digest"
+        }
+      ],
+      "critical": [
+        "app",
+        "imageDigest",
+        "fromDigest"
+      ],
+      "target": [
+        "app"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -2365,6 +4377,21 @@
       "quotable": true,
       "exact": true,
       "resolution": "owned",
+      "fields": [
+        {
+          "name": "app",
+          "from": "arg",
+          "kind": "app"
+        },
+        {
+          "name": "appId",
+          "from": "bound",
+          "kind": "number"
+        }
+      ],
+      "target": [
+        "app"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -2428,6 +4455,21 @@
       "quotable": true,
       "exact": true,
       "resolution": "owned",
+      "fields": [
+        {
+          "name": "app",
+          "from": "arg",
+          "kind": "app"
+        },
+        {
+          "name": "appId",
+          "from": "bound",
+          "kind": "number"
+        }
+      ],
+      "target": [
+        "app"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -2903,18 +4945,52 @@
         {
           "name": "path",
           "from": "arg",
-          "kind": "ident"
+          "kind": "path"
         },
         {
           "name": "path",
           "from": "bound",
-          "kind": "ident"
+          "kind": "path"
+        },
+        {
+          "name": "app",
+          "from": "bound",
+          "kind": "app"
+        },
+        {
+          "name": "appId",
+          "from": "bound",
+          "kind": "number"
         },
         {
           "name": "contentSha256",
           "from": "bound",
           "kind": "digest"
+        },
+        {
+          "name": "contentLen",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "previousSha256",
+          "from": "bound",
+          "kind": "prevdigest"
+        },
+        {
+          "name": "previousLen",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "diff",
+          "from": "bound",
+          "kind": "text"
         }
+      ],
+      "critical": [
+        "path",
+        "previousSha256"
       ],
       "target": [
         "path"
@@ -3579,6 +5655,57 @@
       "rootd": true,
       "quotable": true,
       "casBinder": true,
+      "fields": [
+        {
+          "name": "packages",
+          "from": "arg",
+          "kind": "pkgspecs"
+        },
+        {
+          "name": "closureHash",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "entries",
+          "from": "bound",
+          "kind": "entries"
+        },
+        {
+          "name": "debs",
+          "from": "bound",
+          "kind": "debs"
+        },
+        {
+          "name": "baseGen",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "baseDpkg",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "endStateDigest",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "lists",
+          "from": "bound",
+          "kind": "lists"
+        },
+        {
+          "name": "snapshot",
+          "from": "bound",
+          "kind": "ident"
+        }
+      ],
+      "critical": [
+        "closureHash",
+        "baseGen"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -3619,6 +5746,57 @@
       "rootd": true,
       "quotable": true,
       "casBinder": true,
+      "fields": [
+        {
+          "name": "packages",
+          "from": "arg",
+          "kind": "packages"
+        },
+        {
+          "name": "closureHash",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "entries",
+          "from": "bound",
+          "kind": "entries"
+        },
+        {
+          "name": "debs",
+          "from": "bound",
+          "kind": "debs"
+        },
+        {
+          "name": "baseGen",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "baseDpkg",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "endStateDigest",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "lists",
+          "from": "bound",
+          "kind": "lists"
+        },
+        {
+          "name": "snapshot",
+          "from": "bound",
+          "kind": "ident"
+        }
+      ],
+      "critical": [
+        "closureHash",
+        "baseGen"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -3664,6 +5842,41 @@
       "rollback": "full OS",
       "rootd": true,
       "quotable": true,
+      "fields": [
+        {
+          "name": "gen",
+          "from": "arg",
+          "kind": "number"
+        },
+        {
+          "name": "gen",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "kernel",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "entry",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "baseGen",
+          "from": "bound",
+          "kind": "number"
+        }
+      ],
+      "critical": [
+        "gen",
+        "kernel",
+        "baseGen"
+      ],
+      "target": [
+        "gen"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -3702,6 +5915,35 @@
       "rollback": "full OS",
       "rootd": true,
       "quotable": true,
+      "fields": [
+        {
+          "name": "unit",
+          "from": "arg",
+          "kind": "unit"
+        },
+        {
+          "name": "unit",
+          "from": "bound",
+          "kind": "unit"
+        },
+        {
+          "name": "baseGen",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "baseDpkg",
+          "from": "bound",
+          "kind": "digest"
+        }
+      ],
+      "critical": [
+        "unit",
+        "baseGen"
+      ],
+      "target": [
+        "unit"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -3740,6 +5982,35 @@
       "rollback": "full OS",
       "rootd": true,
       "quotable": true,
+      "fields": [
+        {
+          "name": "unit",
+          "from": "arg",
+          "kind": "unit"
+        },
+        {
+          "name": "unit",
+          "from": "bound",
+          "kind": "unit"
+        },
+        {
+          "name": "baseGen",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "baseDpkg",
+          "from": "bound",
+          "kind": "digest"
+        }
+      ],
+      "critical": [
+        "unit",
+        "baseGen"
+      ],
+      "target": [
+        "unit"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -3777,7 +6048,59 @@
       "sig": "unless the closure is inside the signed update.policy delta",
       "rollback": "full OS",
       "rootd": true,
-      "casBinder": true
+      "casBinder": true,
+      "fields": [
+        {
+          "name": "closureHash",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "entries",
+          "from": "bound",
+          "kind": "entries"
+        },
+        {
+          "name": "debs",
+          "from": "bound",
+          "kind": "debs"
+        },
+        {
+          "name": "baseGen",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "baseDpkg",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "endStateDigest",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "lists",
+          "from": "bound",
+          "kind": "lists"
+        },
+        {
+          "name": "snapshot",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "inDelta",
+          "from": "bound",
+          "kind": "bool"
+        }
+      ],
+      "critical": [
+        "closureHash",
+        "baseGen",
+        "inDelta"
+      ]
     },
     "passkey.confirm": {
       "class": "admin",
@@ -4261,7 +6584,34 @@
       ],
       "sig": "to set delta; off is unsigned",
       "rollback": "n/a",
-      "rootd": true
+      "rootd": true,
+      "fields": [
+        {
+          "name": "policy",
+          "from": "arg",
+          "kind": "ident"
+        },
+        {
+          "name": "policy",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "reboot",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "rules",
+          "from": "bound",
+          "kind": "release"
+        }
+      ],
+      "critical": [
+        "policy",
+        "reboot",
+        "rules"
+      ]
     },
     "workbench.add_package": {
       "class": "os",
@@ -4279,6 +6629,47 @@
       "rootd": true,
       "quotable": true,
       "casBinder": true,
+      "fields": [
+        {
+          "name": "packages",
+          "from": "arg",
+          "kind": "packages"
+        },
+        {
+          "name": "packages",
+          "from": "bound",
+          "kind": "packages"
+        },
+        {
+          "name": "closureHash",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "entries",
+          "from": "bound",
+          "kind": "entries"
+        },
+        {
+          "name": "debs",
+          "from": "bound",
+          "kind": "debs"
+        },
+        {
+          "name": "baseImage",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "snapshot",
+          "from": "bound",
+          "kind": "ident"
+        }
+      ],
+      "critical": [
+        "closureHash",
+        "baseImage"
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -4445,6 +6836,18 @@
       "rootd": true,
       "quotable": true,
       "exact": true,
+      "fields": [
+        {
+          "name": "agent",
+          "from": "bound",
+          "kind": "agent"
+        },
+        {
+          "name": "snapshot",
+          "from": "bound",
+          "kind": "snapshot"
+        }
+      ],
       "codes": [
         "INVALID_ARGS",
         "TASK_ENDED",
@@ -4510,9 +6913,92 @@
       "minimum": 0,
       "type": "integer"
     },
+    "debs": {
+      "description": "the hash is 128 hex digits for sha512, 64 for sha256",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "algo": {
+            "pattern": "^(sha512|sha256)$",
+            "type": "string"
+          },
+          "file": {
+            "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}_[A-Za-z0-9.+~%-]{1,255}_[a-z0-9][a-z0-9-]{0,31}\\.deb$",
+            "type": "string"
+          },
+          "hash": {
+            "pattern": "^[0-9a-f]{64}([0-9a-f]{64})?$",
+            "type": "string"
+          },
+          "size": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "size",
+          "algo",
+          "hash"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1024,
+      "type": "array"
+    },
     "digest": {
       "pattern": "^[0-9a-f]{64}$",
       "type": "string"
+    },
+    "entries": {
+      "description": "an Inst has a version, a suite and a key, and a Remv an old version and none of them",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "arch": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "type": "string"
+          },
+          "key": {
+            "pattern": "^([0-9A-F]{40}([0-9A-F]{24})?)?$",
+            "type": "string"
+          },
+          "old": {
+            "pattern": "^([A-Za-z0-9.+~:-]{1,255})?$",
+            "type": "string"
+          },
+          "op": {
+            "pattern": "^(Inst|Remv)$",
+            "type": "string"
+          },
+          "package": {
+            "pattern": "^[a-z0-9][a-z0-9+.-]{1,62}$",
+            "type": "string"
+          },
+          "suite": {
+            "pattern": "^([a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63})?$",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^([A-Za-z0-9.+~:-]{1,255})?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "package",
+          "arch",
+          "old",
+          "version",
+          "suite",
+          "key"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1024,
+      "minItems": 1,
+      "type": "array"
     },
     "exposure": {
       "pattern": "^(none|tailnet|service)$",
@@ -4544,10 +7030,10 @@
           }
         },
         "required": [
-          "booted",
-          "committed",
           "gen",
-          "kernel"
+          "kernel",
+          "committed",
+          "booted"
         ],
         "type": "object"
       },
@@ -4565,9 +7051,32 @@
       "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?:[1-9][0-9]{0,4}$",
       "type": "string"
     },
+    "hostports": {
+      "description": "sorted, unique, each port 1 to 65535",
+      "items": {
+        "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?:[1-9][0-9]{0,4}$",
+        "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array",
+      "uniqueItems": true
+    },
     "ident": {
       "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
       "type": "string"
+    },
+    "lists": {
+      "additionalProperties": {
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+      },
+      "description": "each archive/suite to the SHA-256 of its InRelease",
+      "maxProperties": 16,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63}$"
+      },
+      "type": "object"
     },
     "number": {
       "maximum": 9007199254740991,
@@ -4617,10 +7126,10 @@
           }
         },
         "required": [
-          "arch",
           "name",
-          "suite",
-          "version"
+          "version",
+          "arch",
+          "suite"
         ],
         "type": "object"
       },
@@ -4642,6 +7151,10 @@
       "maximum": 65535,
       "minimum": 1,
       "type": "integer"
+    },
+    "prevdigest": {
+      "pattern": "^([0-9a-f]{64}|absent)$",
+      "type": "string"
     },
     "query": {
       "pattern": "^[a-z0-9][a-z0-9+.-]{0,63}$",

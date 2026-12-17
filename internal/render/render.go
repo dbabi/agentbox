@@ -45,7 +45,13 @@ const (
 	actionsLine = "ACTIONS: with this policy, agents push agent/** branches here with no signature, and GitHub runs each pushed " +
 		"branch's own workflows. Keep this repo's Actions secrets in environments whose deployment branch rule leaves out " +
 		"agent/**, or turn Actions off."
-	ruleLine = "----------------------------------------"
+	// #737: an os op but workbench.add_package reboots the box (§3.3); a rollback switches unattended updates off (#744);
+	// an exposed app and a reused Service name reach devices the human may not expect (#749)
+	rebootLine   = "REBOOT: the box reboots when this runs, which stops every task, attach session and app until it is back."
+	rollbackLine = "Unattended updates stop until you sign the update policy again."
+	exposedLine  = "EXPOSED: every device your tailnet policy allows can reach this app. It must authenticate users itself."
+	reusedLine   = "SERVICE REUSED: this Service name last served another owner's app. Every tailnet grant for the name now reaches this app."
+	ruleLine     = "----------------------------------------"
 	// maxExpiry is 9999-12-31T23:59:59.999Z: a later expiresAt has no four-digit year, and approvald's page can't show it
 	maxExpiry = 253402300799999
 )
@@ -91,15 +97,27 @@ func member(op ops.Op, p *approval.P, plaintext map[string]string, related bool)
 	}
 
 	// a fixed line goes before the first line of the field it is about, in the fields and again in the footer
-	fixed := map[string]string{}
+	fixed := map[string][]string{}
 	if v, _ := p.Bound["visibility"].(string); places(ops.FromBound, "visibility") && v != "private" {
-		fixed["visibility"] = "DELIVERS TO A " + strings.ToUpper(v) + " REMOTE"
+		fixed["visibility"] = []string{"DELIVERS TO A " + strings.ToUpper(v) + " REMOTE"}
 	}
 	if op.Name == "net.allow_domain" && (deputy(p.Args["host"]) || deputy(p.Bound["host"])) {
-		fixed["host"] = deputyLine // on any port
+		fixed["host"] = []string{deputyLine} // on any port
 	}
 	if op.Name == "push.policy.set" {
-		fixed["policy"] = actionsLine
+		fixed["policy"] = []string{actionsLine}
+	}
+	if op.Class == ops.OS && op.Name != "workbench.add_package" && len(op.Critical) > 0 {
+		fixed[op.Critical[0]] = []string{rebootLine} // about the whole op: before its first footer field
+	}
+	if op.Name == "os.rollback" {
+		fixed["gen"] = append(fixed["gen"], rollbackLine)
+	}
+	if v, _ := p.Bound["exposure"].(string); op.Name == "app.deploy" && v != "none" {
+		fixed["exposure"] = []string{exposedLine}
+	}
+	if v, _ := p.Bound["serviceReused"].(string); op.Name == "app.deploy" && v != "" {
+		fixed["serviceReused"] = []string{reusedLine}
 	}
 
 	d := Doc{Text: []string{"untrusted text"}}
@@ -127,14 +145,16 @@ func member(op ops.Op, p *approval.P, plaintext map[string]string, related bool)
 			textFields = append(textFields, text{f, v})
 			continue
 		}
-		line := label(f) + ": " + value(v)
-		if _, bad := escape.String(line); bad { // every kind but text is ASCII, so this is a kind's bug
-			return Doc{}, fmt.Errorf("render: %s%s: not printable", at, f.Name)
+		ls := fieldLines(f, v)
+		for _, l := range ls {
+			if _, bad := escape.String(l); bad { // every kind but text is ASCII, so this is a kind's bug
+				return Doc{}, fmt.Errorf("render: %s%s: not printable", at, f.Name)
+			}
 		}
 		if l, ok := fixed[f.Name]; ok && !shown[f.Name] {
-			d.Fields, shown[f.Name] = append(d.Fields, l), true
+			d.Fields, shown[f.Name] = append(d.Fields, l...), true
 		}
-		d.Fields, lines[f] = append(d.Fields, line), line
+		d.Fields, lines[f] = append(d.Fields, ls...), ls[0] // a footer field is no list (ops.Validate)
 	}
 
 	for _, n := range op.FreeText {
@@ -202,18 +222,18 @@ func member(op ops.Op, p *approval.P, plaintext map[string]string, related bool)
 			return Doc{}, fmt.Errorf("render: the footer's %s has no field line", n)
 		}
 		if x, ok := fixed[n]; ok && !shown[n] {
-			d.Footer, shown[n] = append(d.Footer, x), true
+			d.Footer, shown[n] = append(d.Footer, x...), true
 		}
 		d.Footer = append(d.Footer, l)
 	}
 
 	var err error
-	d.Prompts, err = prompts(op.Name, func(k string) (string, bool) {
+	d.Prompts, err = prompts(op.Name, func(k string) (any, bool) {
 		i := slices.IndexFunc(op.Fields, func(f ops.RenderField) bool { return f.From == ops.FromBound && f.Name == k })
 		if i < 0 || op.Fields[i].Kind == ops.KindText {
-			return "", false
+			return nil, false
 		}
-		return value(p.Bound[k]), true
+		return p.Bound[k], true // checked against its kind above
 	})
 	if err != nil {
 		return Doc{}, err
@@ -228,6 +248,43 @@ func label(f ops.RenderField) string {
 		return "bound " + f.Name
 	}
 	return f.Name
+}
+
+// fieldLines are a checked field's lines (#737): "label: value"; for a list one line per item, "label[i]: item", an
+// object's values in its kind's column order; for a bound object of strings one line per key, "label[key]: value", in
+// key order; and for an empty list "label: none".
+func fieldLines(f ops.RenderField, v any) []string {
+	l := label(f)
+	var out []string
+	switch x := v.(type) {
+	case []any:
+		for i, it := range x {
+			out = append(out, fmt.Sprintf("%s[%d]: %s", l, i, item(f.Kind, it)))
+		}
+	case map[string]any: // lists: a text field's {sha256, len} is under untrusted text
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			out = append(out, l+"["+k+"]: "+value(x[k]))
+		}
+	default:
+		return []string{l + ": " + value(v)}
+	}
+	if len(out) == 0 {
+		return []string{l + ": none"}
+	}
+	return out
+}
+
+// item is one list item as its line shows it: a value, or an object's "column value" pairs in k's column order.
+func item(k ops.Kind, it any) string {
+	row, ok := it.(map[string]any)
+	if !ok {
+		return value(it)
+	}
+	var s []string
+	for _, c := range k.Columns() {
+		s = append(s, c+" "+value(row[c]))
+	}
+	return strings.Join(s, ", ")
 }
 
 // value is a checked field value as its line shows it: a string as it is, an empty (Opt) one as none, an integer in
@@ -287,15 +344,42 @@ func (t texts) add(d *Doc, label, at, name string, v any) error {
 	return nil
 }
 
-// prompts are what the human types for op (§5.4 step 4): the critical value from the bound inputs, or yes. bound
-// gives a bound field's checked value, false when the template has none.
-func prompts(op string, bound func(string) (string, bool)) ([]Prompt, error) {
+// The prompt labels (§5.4 step 4): fixed text, so no P value reaches one.
+const (
+	yesPrompt     = "Type yes to approve"
+	closurePrompt = "Type the first 8 hex digits of the closure hash"
+	unitPrompt    = "Type the unit's name"
+	genPrompt     = "Type the generation number"
+	casPrompt     = "Type the first 8 hex digits of the CAS digest"
+	egressPrompt  = "Type the added egress host:port"
+	secretsPrompt = "Type the number of workspace credentials that work against the added hosts"
+	exposePrompt  = "Type the exposure"
+	servicePrompt = "Type the reused Service name"
+	appPrompt     = "Type the app's name"
+	imagePrompt   = "Type the first 8 hex digits of the image digest"
+	policyPrompt  = "Type the update policy"
+)
+
+// prompts are what the human types for op (§5.4 step 4): each critical value from the bound inputs, or yes. bound
+// gives a bound field's checked value, false when the template has none or it is a text.
+func prompts(op string, bound func(string) (any, bool)) ([]Prompt, error) {
 	need := func(k string, n int) (string, error) {
 		v, ok := bound(k)
-		if !ok || len(v) < n {
-			return "", fmt.Errorf("render: /bound/%s: the op's prompt needs it", k)
+		if s := value(v); ok && len(s) >= n {
+			return s, nil
 		}
-		return v, nil
+		return "", fmt.Errorf("render: /bound/%s: the op's prompt needs it", k)
+	}
+	// one asks for bound value k, or its first prefix characters when prefix is not 0
+	one := func(label, k string, prefix int) ([]Prompt, error) {
+		v, err := need(k, max(prefix, 1))
+		if err != nil {
+			return nil, err
+		}
+		if prefix > 0 {
+			v = v[:prefix]
+		}
+		return []Prompt{{Label: label, Want: v}}, nil
 	}
 	switch op {
 	case "net.allow_domain":
@@ -317,11 +401,7 @@ func prompts(op string, bound func(string) (string, bool)) ([]Prompt, error) {
 		}
 		return ps, nil
 	case "repo.merge":
-		oid, err := need("srcOid", 8)
-		if err != nil {
-			return nil, err
-		}
-		return []Prompt{{Label: "Type the first 8 hex digits of the source OID", Want: oid[:8]}}, nil
+		return one("Type the first 8 hex digits of the source OID", "srcOid", 8)
 	case "approver.add":
 		fp, err := need("fingerprint", 8)
 		if err != nil {
@@ -329,11 +409,62 @@ func prompts(op string, bound func(string) (string, bool)) ([]Prompt, error) {
 		}
 		return []Prompt{{Label: "Type the last 8 characters of the new key's fingerprint", Want: fp[len(fp)-8:]}}, nil
 	case "push.policy.set":
-		id, err := need("remoteId", 1)
-		if err != nil {
-			return nil, err
-		}
-		return []Prompt{{Label: "Type the remote id", Want: id}}, nil
+		return one("Type the remote id", "remoteId", 0)
+	case "os.pkg.install", "os.pkg.remove", "os.update", "workbench.add_package":
+		return one(closurePrompt, "closureHash", 8)
+	case "os.unit.enable", "os.unit.disable":
+		return one(unitPrompt, "unit", 0)
+	case "os.rollback":
+		return one(genPrompt, "gen", 0)
+	case "app.remove":
+		return one(appPrompt, "app", 0)
+	case "app.rollback":
+		return one(imagePrompt, "imageDigest", 8)
+	case "update.policy.set":
+		return one(policyPrompt, "policy", 0)
+	case "app.deploy":
+		return deployPrompts(bound, need)
 	}
-	return []Prompt{{Label: "Type yes to approve", Want: "yes"}}, nil
+	return []Prompt{{Label: yesPrompt, Want: "yes"}}, nil
+}
+
+// deployPrompts are app.deploy's (#747): the CAS digest's first 8 hex digits; each added egress host:port, and the
+// count of workspace credentials that work against them when it is not 0, as net.allow_domain asks; the exposure,
+// unless it is none; and a reused Service name.
+func deployPrompts(bound func(string) (any, bool), need func(string, int) (string, error)) ([]Prompt, error) {
+	cas, err := need("casDigest", 8)
+	if err != nil {
+		return nil, err
+	}
+	ps := []Prompt{{Label: casPrompt, Want: cas[:8]}}
+	added, ok := bound("egressAdded")
+	hosts, _ := added.([]any)
+	if !ok {
+		return nil, errors.New("render: /bound/egressAdded: the op's prompt needs it")
+	}
+	for _, h := range hosts {
+		ps = append(ps, Prompt{Label: egressPrompt, Want: value(h)})
+	}
+	secrets, err := need("secretsFound", 1)
+	if err != nil {
+		return nil, err
+	}
+	if secrets != "0" {
+		ps = append(ps, Prompt{Label: secretsPrompt, Want: secrets})
+	}
+	exposure, err := need("exposure", 1)
+	if err != nil {
+		return nil, err
+	}
+	if exposure != "none" {
+		ps = append(ps, Prompt{Label: exposePrompt, Want: exposure})
+	}
+	reused, ok := bound("serviceReused")
+	if !ok {
+		return nil, errors.New("render: /bound/serviceReused: the op's prompt needs it")
+	}
+	if s, _ := reused.(string); s != "" {
+		ps = append(ps, Prompt{Label: servicePrompt, Want: s})
+	}
+	return ps, nil
 }

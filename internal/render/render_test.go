@@ -10,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,7 +57,10 @@ var (
 	}()
 	labels = []string{"Type yes to approve", "Type the host:port to allow", "Type the number of workspace credentials that work against this host",
 		"Type the first 8 hex digits of the source OID", "Type the last 8 characters of the new key's fingerprint", "Type the remote id",
-		countPrompt, numberPrompt}
+		countPrompt, numberPrompt, closurePrompt, unitPrompt, genPrompt, casPrompt, egressPrompt, secretsPrompt, exposePrompt, servicePrompt,
+		appPrompt, imagePrompt, policyPrompt}
+	// fixedLines are the fixed lines a template adds before a field (§5.4 step 2)
+	fixedLines = []string{deputyLine, actionsLine, rebootLine, rollbackLine, exposedLine, reusedLine}
 )
 
 func hashOf(s string) approval.Hashed {
@@ -104,7 +108,7 @@ func fixtures() []fixture {
 	const title, body, reply, content = "Fix the parser", "It fixed a crash.\nSee the issue.", "Rebased on main.", "<h1>hello</h1>\n"
 	// an undo's diff (#360): control paths first, a one-sided dir as one line with its count, an escaped name after "!"
 	const diff = "change .claude/settings.json\nadd CLAUDE.md\ndelete 3 entries: build/\nchange link\ndelete !new\\u{000A}line\nadd 3 entries: src/"
-	return []fixture{
+	return append([]fixture{
 		{name: "repo.push to a public remote", p: agentP("repo.push", map[string]any{"remote": "origin", "ref": ref, "oid": oidA},
 			remote("public", "ref", ref, "oid", oidA))},
 		{name: "gh.pr.create", p: agentP("gh.pr.create", map[string]any{"remote": "origin", "head": ref, "base": "main",
@@ -127,7 +131,7 @@ func fixtures() []fixture {
 		{name: "net.allow_domain of a deputy host, human-started", p: humanP("net.allow_domain", map[string]any{"host": "proxy.golang.org",
 			"port": num(443), "reason": ""}, map[string]any{"host": "proxy.golang.org", "port": num(443), "agent": "claude", "secrets": num(2)})},
 		{name: "file.write", p: agentP("file.write", map[string]any{"path": "/srv/web/index.html", "content": hashOf(content)},
-			map[string]any{"path": "/srv/web/index.html", "contentSha256": hashOf(content).SHA256}), plaintext: map[string]string{"content": content}},
+			writeBound(content, hexOf("b"), "-<h1>hi</h1>\n+<h1>hello</h1>")), plaintext: map[string]string{"content": content, "diff": "-<h1>hi</h1>\n+<h1>hello</h1>"}},
 		{name: "workspace.restore, human-started", p: func() *approval.P {
 			p := humanP("workspace.restore", map[string]any{"id": snap}, map[string]any{"agent": "claude", "createdBy": task, "kind": "task-start",
 				"snapshotTaint": num(0), "afterTaint": num(1), "preRestore": preSnap, "treeDigest": hexOf("7"), "currentDigest": hexOf("8"),
@@ -143,6 +147,101 @@ func fixtures() []fixture {
 		{name: "passkey.confirm", p: humanP("passkey.confirm", map[string]any{"regId": "reg_01JF0000000000000000000000"},
 			map[string]any{"regId": "reg_01JF0000000000000000000000", "credIdHash": hexOf("9"), "coseKeyHash": hexOf("a"),
 				"createdAt": num(1796000000000), "aaguid": "ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"})},
+	}, m7Fixtures()...)
+}
+
+// keyFpr is the OpenPGP fingerprint milestone 7's fixtures' signed suites name.
+var keyFpr = strings.Repeat("0F", 20)
+
+// The values milestone 7's fixtures bind (#737).
+const (
+	snapshot = "20261216T030000Z"
+	cfile    = "FROM docker.io/library/debian@sha256:" + "0000000000000000000000000000000000000000000000000000000000000000" + "\nCOPY . /app\nCMD [\"/app/web\"]"
+	diffText = "change Containerfile\nchange agentbox-app.json\nadd web/index.html"
+)
+
+func entry(op, pkg, old, version, suite string) map[string]any {
+	key := keyFpr
+	if op == "Remv" {
+		key = ""
+	}
+	return map[string]any{"op": op, "package": pkg, "arch": "arm64", "old": old, "version": version, "suite": suite, "key": key}
+}
+
+func deb(file, algo string, size int64) map[string]any {
+	return map[string]any{"file": file, "size": num(size), "algo": algo, "hash": strings.Repeat("e", map[string]int{"sha512": 128, "sha256": 64}[algo])}
+}
+
+// closure is an os closure's bound inputs, plus kv.
+func closure(entries, debs []any, kv ...any) map[string]any {
+	m := map[string]any{"closureHash": "a1b2c3d4" + strings.Repeat("0", 56), "entries": entries, "debs": debs, "baseGen": num(3),
+		"baseDpkg": hexOf("d"), "endStateDigest": hexOf("e"), "snapshot": snapshot,
+		"lists": map[string]any{"ubuntu/resolute": hexOf("1"), "ubuntu/resolute-security": hexOf("2"), "tailscale/resolute": hexOf("3")}}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i].(string)] = kv[i+1]
+	}
+	return m
+}
+
+// writeBound is a file.write's bound inputs for /srv/web/index.html: the content, the file it replaces, the diff.
+func writeBound(content, previous, diff string) map[string]any {
+	return map[string]any{"path": "/srv/web/index.html", "app": "web", "appId": num(3), "contentSha256": hashOf(content).SHA256,
+		"contentLen": num(int64(len(content))), "previousSha256": previous, "previousLen": num(12), "diff": hashOf(diff)}
+}
+
+// deploy is an app.deploy's bound inputs for app web, plus kv.
+func deploy(kv ...any) map[string]any {
+	m := map[string]any{"app": "web", "appId": num(3), "new": false, "casDigest": "c0ffee12" + strings.Repeat("0", 56), "baseDigest": hexOf("4"),
+		"manifestHash": hexOf("5"), "containerfileDigest": hexOf("6"), "port": num(8000), "exposure": "none", "egressAdded": []any{},
+		"egressRemoved": []any{}, "secretsFound": num(0), "serviceReused": "", "containerfile": hashOf(cfile), "diff": hashOf(diffText)}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i].(string)] = kv[i+1]
+	}
+	return m
+}
+
+// m7Fixtures are milestone 7's templated ops (#737), each with the values its binder will bind.
+func m7Fixtures() []fixture {
+	const content = "<h1>hello</h1>\n"
+	deployText := map[string]string{"containerfile": cfile, "diff": diffText}
+	upgrade := []any{entry("Inst", "curl", "8.5.0-2ubuntu10.6", "8.5.0-2ubuntu10.7", "ubuntu/resolute-security"),
+		entry("Inst", "hello", "", "2.10-3", "ubuntu/resolute")}
+	debs := []any{deb("curl_8.5.0-2ubuntu10.7_arm64.deb", "sha512", 226010), deb("hello_2.10-3_arm64.deb", "sha256", 54012)}
+	return []fixture{
+		{name: "os.pkg.install", p: agentP("os.pkg.install", map[string]any{"packages": []any{"curl", "hello=2.10-3"}}, closure(upgrade, debs))},
+		{name: "os.pkg.remove", p: agentP("os.pkg.remove", map[string]any{"packages": []any{"hello"}},
+			closure([]any{entry("Remv", "hello", "2.10-3", "", "")}, []any{}))},
+		{name: "os.update, human-started", p: humanP("os.update", map[string]any{}, closure(upgrade, debs, "inDelta", true))},
+		{name: "workbench.add_package", p: agentP("workbench.add_package", map[string]any{"packages": []any{"pandoc"}},
+			map[string]any{"packages": []any{"pandoc"}, "closureHash": "a1b2c3d4" + strings.Repeat("0", 56),
+				"entries": []any{entry("Inst", "pandoc", "", "3.1.11.1-3", "ubuntu/resolute")}, "debs": []any{deb("pandoc_3.1.11.1-3_arm64.deb", "sha512", 30210000)},
+				"baseImage": hexOf("7"), "snapshot": snapshot})},
+		{name: "os.unit.enable", p: agentP("os.unit.enable", map[string]any{"unit": "nginx.service"},
+			map[string]any{"unit": "nginx.service", "baseGen": num(3), "baseDpkg": hexOf("d")})},
+		{name: "os.unit.disable", p: agentP("os.unit.disable", map[string]any{"unit": "cups.socket"},
+			map[string]any{"unit": "cups.socket", "baseGen": num(3), "baseDpkg": hexOf("d")})},
+		{name: "os.rollback", p: agentP("os.rollback", map[string]any{"gen": num(2)},
+			map[string]any{"gen": num(2), "kernel": "7.0.0-43-generic", "entry": "agentbox-gen-2-7.0.0-43-generic", "baseGen": num(3)})},
+		{name: "update.policy.set, human-started", p: humanP("update.policy.set", map[string]any{"policy": "delta"},
+			map[string]any{"policy": "delta", "reboot": "04:00", "rules": "0.7.0"})},
+		{name: "app.deploy of a new app, exposed with egress", p: agentP("app.deploy", map[string]any{"app": "web", "context": "apps/web"},
+			deploy("appId", num(0), "new", true, "exposure", "tailnet", "egressAdded", []any{"api.example.com:443", "cdn.example.com:443"},
+				"secretsFound", num(1))), plaintext: deployText},
+		{name: "app.deploy as a reused Service", p: agentP("app.deploy", map[string]any{"app": "web", "context": "apps/web"},
+			deploy("exposure", "service", "serviceReused", "svc:claude-web", "egressRemoved", []any{"api.example.com:443"})), plaintext: deployText},
+		{name: "app.remove", p: agentP("app.remove", map[string]any{"app": "web"}, map[string]any{"app": "web", "appId": num(3)})},
+		{name: "app.rollback", p: agentP("app.rollback", map[string]any{"app": "web", "imageDigest": "beef5678" + strings.Repeat("0", 56)},
+			map[string]any{"app": "web", "appId": num(3), "imageDigest": "beef5678" + strings.Repeat("0", 56), "fromDigest": hexOf("8")})},
+		{name: "app.start", p: agentP("app.start", map[string]any{"app": "web"}, map[string]any{"appId": num(3)})},
+		{name: "app.stop", p: agentP("app.stop", map[string]any{"app": "web"}, map[string]any{"appId": num(3)})},
+		{name: "app.restart", p: agentP("app.restart", map[string]any{"app": "web"}, map[string]any{"appId": num(3)})},
+		{name: "workspace.snapshot", p: agentP("workspace.snapshot", map[string]any{}, map[string]any{"agent": "claude", "snapshot": preSnap})},
+		{name: "file.write of a new file", p: agentP("file.write", map[string]any{"path": "/srv/web/index.html", "content": hashOf(content)},
+			func() map[string]any {
+				b := writeBound(content, "absent", "+<h1>hello</h1>")
+				b["previousLen"] = num(0)
+				return b
+			}()), plaintext: map[string]string{"content": content, "diff": "+<h1>hello</h1>"}},
 	}
 }
 
@@ -225,10 +324,12 @@ func TestTemplates(t *testing.T) {
 		o, d := lookup(t, f.p.Name), render(t, f)
 		var labelled, want []string
 		for _, l := range d.Fields {
-			if k, _, ok := strings.Cut(l, ": "); ok && l != deputyLine && l != actionsLine {
+			if k, _, ok := strings.Cut(l, ": "); ok && !slices.Contains(fixedLines, l) {
+				k, _, _ = strings.Cut(k, "[") // a list's item lines share its label
 				labelled = append(labelled, k)
 			}
 		}
+		labelled = slices.Compact(labelled)
 		for _, fl := range o.Fields {
 			if fl.Kind != ops.KindText {
 				want = append(want, label(fl))
@@ -267,7 +368,7 @@ func TestRefusals(t *testing.T) {
 		edit     func(f *fixture) ops.Op
 	}{
 		{"another op's P", "/name", func(f *fixture) ops.Op { return lookup(t, "repo.push") }},
-		{"an op with no template", "/name", func(f *fixture) ops.Op { f.p.Name = "app.deploy"; return lookup(t, "app.deploy") }},
+		{"an op with no template", "/name", func(f *fixture) ops.Op { f.p.Name = "taint.clear"; return lookup(t, "taint.clear") }},
 		{"an ask.batch", "/batch", func(f *fixture) ops.Op { return lookup(t, "ask.batch") }},
 		{"a batch member", "/batch", func(f *fixture) ops.Op {
 			f.p.Batch = &approval.Batch{ID: marker, Idx: 1, N: 2}
@@ -363,9 +464,11 @@ func TestHeader(t *testing.T) {
 	}
 }
 
-// TestPrompts: what the human types comes from the bound inputs, and each label is fixed text.
+// TestPrompts (code-34, os-62: §5.4 step 4, the human types the critical value before the key signs): what the human
+// types comes from the bound inputs, and each label is fixed text. Every milestone 7 op asks for its own (#737).
 func TestPrompts(t *testing.T) {
 	fs := fixtures()
+	closure := []Prompt{{closurePrompt, "a1b2c3d4"}}
 	want := map[string][]Prompt{
 		"net.allow_domain": {{labels[1], "registry.npmjs.org:443"}},
 		"net.allow_domain of a deputy host, human-started": {{labels[1], "proxy.golang.org:443"}, {labels[2], "2"}},
@@ -373,6 +476,14 @@ func TestPrompts(t *testing.T) {
 		"repo.merge with no main yet": {{labels[3], "01234567"}},
 		"approver.add":                {{labels[4], "Lw0xDhPo"}},
 		"push.policy.set":             {{labels[5], "origin"}},
+		"os.pkg.install":              closure, "os.pkg.remove": closure, "os.update, human-started": closure, "workbench.add_package": closure,
+		"os.unit.enable": {{unitPrompt, "nginx.service"}}, "os.unit.disable": {{unitPrompt, "cups.socket"}}, "os.rollback": {{genPrompt, "2"}},
+		"update.policy.set, human-started": {{policyPrompt, "delta"}},
+		"app.deploy of a new app, exposed with egress": {{casPrompt, "c0ffee12"}, {egressPrompt, "api.example.com:443"},
+			{egressPrompt, "cdn.example.com:443"}, {secretsPrompt, "1"}, {exposePrompt, "tailnet"}},
+		"app.deploy as a reused Service": {{casPrompt, "c0ffee12"}, {exposePrompt, "service"}, {servicePrompt, "svc:claude-web"}},
+		"app.remove":                     {{appPrompt, "web"}},
+		"app.rollback":                   {{imagePrompt, "beef5678"}},
 	}
 	for _, f := range fs {
 		w, ok := want[f.name]
@@ -450,27 +561,59 @@ func TestDeputyHost(t *testing.T) {
 }
 
 // TestFixedLines: a non-private remote shows DELIVERS TO before its visibility and in the footer, and push.policy.set
-// shows ACTIONS the same way.
+// shows ACTIONS the same way. #737: an os op but workbench.add_package shows REBOOT before its first footer field, an
+// os.rollback the unattended-updates line after it, and an exposed or reused-Service deploy EXPOSED or SERVICE REUSED.
 func TestFixedLines(t *testing.T) {
 	fs := fixtures()
+	by := func(name string) fixture {
+		i := slices.IndexFunc(fs, func(f fixture) bool { return f.name == name })
+		if i < 0 {
+			t.Fatalf("no fixture %s", name)
+		}
+		return fs[i]
+	}
+	closure := "bound closureHash: a1b2c3d4" + strings.Repeat("0", 56)
 	for _, c := range []struct {
-		f                 fixture
-		line, field, foot string
+		f           fixture
+		fixed       []string
+		field, foot string
 	}{
-		{fs[0], "DELIVERS TO A PUBLIC REMOTE", "bound visibility: public", "bound visibility: public"},
-		{fs[3], "DELIVERS TO A INTERNAL REMOTE", "bound visibility: internal", "bound visibility: internal"},
-		{fs[12], actionsLine, "policy: allow", "bound policy: allow"},
+		{fs[0], []string{"DELIVERS TO A PUBLIC REMOTE"}, "bound visibility: public", "bound visibility: public"},
+		{fs[3], []string{"DELIVERS TO A INTERNAL REMOTE"}, "bound visibility: internal", "bound visibility: internal"},
+		{fs[12], []string{actionsLine}, "policy: allow", "bound policy: allow"},
+		{by("os.pkg.install"), []string{rebootLine}, closure, closure},
+		{by("os.pkg.remove"), []string{rebootLine}, closure, closure},
+		{by("os.update, human-started"), []string{rebootLine}, closure, closure},
+		{by("os.unit.enable"), []string{rebootLine}, "unit: nginx.service", "bound unit: nginx.service"},
+		{by("os.unit.disable"), []string{rebootLine}, "unit: cups.socket", "bound unit: cups.socket"},
+		{by("os.rollback"), []string{rebootLine, rollbackLine}, "gen: 2", "bound gen: 2"},
+		{by("app.deploy of a new app, exposed with egress"), []string{exposedLine}, "bound exposure: tailnet", "bound exposure: tailnet"},
+		{by("app.deploy as a reused Service"), []string{exposedLine}, "bound exposure: service", "bound exposure: service"},
+		{by("app.deploy as a reused Service"), []string{reusedLine}, "bound serviceReused: svc:claude-web", "bound serviceReused: svc:claude-web"},
 	} {
 		d := render(t, c.f)
-		fi, fo := slices.Index(d.Fields, c.line), slices.Index(d.Footer, c.line)
-		if fi < 0 || fo < 0 || d.Fields[fi+1] != c.field || d.Footer[fo+1] != c.foot ||
-			slices.Index(d.Fields[fi+1:], c.line) >= 0 || slices.Index(d.Footer[fo+1:], c.line) >= 0 {
+		// the fixed lines, then the field's, once each
+		seq := func(ls []string, last string) bool {
+			i := slices.Index(ls, c.fixed[0])
+			return i >= 0 && i+len(c.fixed) < len(ls) && slices.Equal(ls[i:i+len(c.fixed)+1], append(slices.Clone(c.fixed), last)) &&
+				slices.Index(ls[i+1:], c.fixed[0]) < 0
+		}
+		if !seq(d.Fields, c.field) || !seq(d.Footer, c.foot) {
 			t.Errorf("%s: fields %q, footer %q", c.f.name, d.Fields, d.Footer)
 		}
 	}
-	for _, i := range []int{1, 2} { // private remotes
-		if d := render(t, fs[i]); slices.ContainsFunc(lines(d), func(l string) bool { return strings.HasPrefix(l, "DELIVERS TO") }) {
-			t.Errorf("%s: %q", fs[i].name, lines(d))
+	none := by("app.deploy as a reused Service")
+	none.p.Bound["exposure"], none.p.Bound["serviceReused"] = "none", ""
+	for _, c := range []struct {
+		f    fixture
+		line string
+	}{
+		{fs[1], "DELIVERS TO"}, {fs[2], "DELIVERS TO"}, // private remotes
+		{by("workbench.add_package"), rebootLine}, // it rebuilds an image and reboots nothing
+		{none, exposedLine}, {none, reusedLine}, {by("app.remove"), rebootLine}, {by("os.unit.enable"), rollbackLine},
+	} {
+		if d := render(t, c.f); slices.ContainsFunc(lines(d), func(l string) bool { return strings.HasPrefix(l, c.line) }) {
+			t.Errorf("%s: %q", c.f.name, lines(d))
 		}
 	}
 }
@@ -533,17 +676,24 @@ func TestPayloadGoldens(t *testing.T) {
 				}
 			}
 			for _, fl := range o.Fields {
-				if fl.Kind == ops.KindText || fl.Kind == ops.KindPort || fl.Kind == ops.KindNumber || fl.Kind == ops.KindCount {
+				if fl.Kind == ops.KindText {
 					continue
 				}
-				f := fixtures()[i]
-				m, at := f.p.Args, "/args/"
+				m, at := clean.p.Args, "/args/"
 				if fl.From == ops.FromBound {
-					m, at = f.p.Bound, "/bound/"
+					m, at = clean.p.Bound, "/bound/"
 				}
-				m[fl.Name] = m[fl.Name].(string) + p
-				if _, err := Single(o, f.p, f.plaintext, f.related); err == nil || !strings.Contains(err.Error(), at+fl.Name+":") || strings.Contains(err.Error(), p) {
-					t.Fatalf("%s: %q in %s%s: %v", f.name, p, at, fl.Name, err)
+				// #737: the payload in each string a list's item holds, and in each key and value of a bound object
+				for _, v := range poisoned(m[fl.Name], p) {
+					f := fixtures()[i]
+					if fl.From == ops.FromBound {
+						f.p.Bound[fl.Name] = v
+					} else {
+						f.p.Args[fl.Name] = v
+					}
+					if _, err := Single(o, f.p, f.plaintext, f.related); err == nil || !strings.Contains(err.Error(), at+fl.Name+":") || strings.Contains(err.Error(), p) {
+						t.Fatalf("%s: %q in %s%s: %v", f.name, p, at, fl.Name, err)
+					}
 				}
 			}
 			// the header's strings pass ParseP's grammars, so no payload reaches the header either
@@ -559,6 +709,38 @@ func TestPayloadGoldens(t *testing.T) {
 			}
 		}
 	}
+}
+
+// poisoned are copies of v with p in each string it holds, one at a time: v itself, a list item or a column of one, an
+// object's key or value. A number or a boolean holds none.
+func poisoned(v any, p string) []any {
+	switch x := v.(type) {
+	case string:
+		return []any{x + p}
+	case []any:
+		var out []any
+		for i, it := range x {
+			for _, y := range poisoned(it, p) {
+				out = append(out, slices.Concat(x[:i], []any{y}, x[i+1:]))
+			}
+		}
+		return out
+	case map[string]any:
+		var out []any
+		for k, e := range x {
+			for _, y := range poisoned(e, p) {
+				m := maps.Clone(x)
+				m[k] = y
+				out = append(out, m)
+			}
+			m := maps.Clone(x)
+			delete(m, k)
+			m[k+p] = e
+			out = append(out, m)
+		}
+		return out
+	}
+	return nil
 }
 
 // TestFakeLines: free text that copies the header, field, footer, rule, fixed and prompt lines, or a batch page's

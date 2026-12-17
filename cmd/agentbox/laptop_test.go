@@ -182,6 +182,16 @@ func hOf(t testing.TB, p approval.P) string {
 	return approval.HashHex(c)
 }
 
+// osInstallP is a task's os.pkg.install of hello (#737): its closure hash starts c1c2c3c4.
+func osInstallP() approval.P {
+	return taskP("os.pkg.install", map[string]any{"packages": []any{"hello"}}, map[string]any{"closureHash": "c1c2c3c4" + strings.Repeat("0", 56),
+		"entries": []any{map[string]any{"op": "Inst", "package": "hello", "arch": "arm64", "old": "", "version": "2.10-3", "suite": "ubuntu/resolute",
+			"key": strings.Repeat("0F", 20)}},
+		"debs":    []any{map[string]any{"file": "hello_2.10-3_arm64.deb", "size": json.Number("54012"), "algo": "sha256", "hash": strings.Repeat("e", 64)}},
+		"baseGen": json.Number("3"), "baseDpkg": strings.Repeat("d", 64), "endStateDigest": strings.Repeat("e", 64),
+		"lists": map[string]any{"ubuntu/resolute": strings.Repeat("1", 64)}, "snapshot": "20261216T030000Z"})
+}
+
 func mergeP() approval.P {
 	return taskP("repo.merge", map[string]any{"p": "app", "srcOid": srcOid, "dstOid": dstOid},
 		map[string]any{"project": "app", "srcOid": srcOid, "dstOid": dstOid})
@@ -363,6 +373,11 @@ func TestLaptopPrompts(t *testing.T) {
 		{"  ... another port", allowP("2"), nil, "x.example:80\n2\n", false},
 		{"approver.add: the fingerprint's last 8 characters", add, nil, "Lw0xDhPo\n", true},
 		{"  ... in another case", add, nil, "lw0xdhpo\n", false},
+		// code-34, os-62 (#737): an os op's closure prefix, as P binds it
+		{"os.pkg.install: the closure hash's first 8 hex digits", osInstallP(), nil, "c1c2c3c4\n", true},
+		{"  ... a wrong closure prefix", osInstallP(), nil, "c1c2c3c5\n", false},
+		{"  ... 7 digits", osInstallP(), nil, "c1c2c3c\n", false},
+		{"  ... yes", osInstallP(), nil, "yes\n", false},
 		{"gh.pr.create: yes", pr, plain, "yes\n", true},
 		{"  ... y", pr, plain, "y\n", false},
 		{"  ... YES", pr, plain, "YES\n", false},

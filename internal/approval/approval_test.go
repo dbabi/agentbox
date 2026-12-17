@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"agentbox/internal/jcs"
+	"agentbox/internal/ops"
 )
 
 var (
@@ -23,7 +27,18 @@ const (
 	trace  = "trace_01JF0000000000000000000000"
 	marker = "pnd_01JF0000000000000000000001"
 	nonce  = "00112233445566778899aabbccddeeff"
+	sshPub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop"
 )
+
+// ghBound is the bound inputs of a gh.* write's template (#737: P binds exactly its template's keys), plus kv.
+func ghBound(kv ...any) map[string]any {
+	m := map[string]any{"remote": "origin", "remoteUrl": "https://github.com/acme/app", "visibility": "private", "ghNodeId": "R_kgDOAbc",
+		"project": "app", "marker": marker, "bodySha256": hexOf("3")}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i].(string)] = kv[i+1]
+	}
+	return m
+}
 
 // taskP is a task's gh.pr.create as rootd stores it: title and body as {sha256, len}, the body hash taken with the op
 // marker appended.
@@ -31,8 +46,7 @@ func taskP() P {
 	return P{Name: "gh.pr.create",
 		Args: map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/fix", "base": "main",
 			"title": Hashed{SHA256: hexOf("1"), Len: 13}, "body": Hashed{SHA256: hexOf("2"), Len: 4096}},
-		Bound: map[string]any{"remoteUrl": "https://github.com/acme/app", "ghNodeId": "R_kgDOAbc", "headOid": oidA, "marker": marker,
-			"body": Hashed{SHA256: hexOf("3"), Len: 4134}, "private": true},
+		Bound: ghBound("ref", "refs/heads/agent/claude/fix", "base", "main", "oid", oidA),
 		Agent: "claude", Task: task, Chain: []string{"human:boxadmin", "agent:claude"}, Trace: trace,
 		TaintEpochs:  map[string]int64{"task:" + task: 0, "workspace:claude#1": 3},
 		FloorVersion: "0.6.0", PolicyDigest: hexOf("4"), UpdatePolicyDigest: empty,
@@ -43,7 +57,8 @@ func taskP() P {
 // humanP is a human-started approver.add (#347's humanP): no task or trace, the admin alone in the chain.
 func humanP() P {
 	return P{Name: "approver.add", Args: map[string]any{"name": "alice", "sshPub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBbB alice"},
-		Bound: map[string]any{"fingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"}, Chain: []string{"human:boxadmin"},
+		Bound:       map[string]any{"name": "alice", "sshPub": sshPub, "fingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"},
+		Chain:       []string{"human:boxadmin"},
 		TaintEpochs: map[string]int64{}, FloorVersion: "0.6.0", PolicyDigest: hexOf("4"), UpdatePolicyDigest: empty,
 		AuditHead: Head{Segment: 1, Seq: 7, Hash: hexOf("6")}, Nonce: nonce, ExpiresAt: 1796000900000}
 }
@@ -58,9 +73,10 @@ func batchP() BatchP {
 }
 
 // Golden H: P's key set and layout are what the laptop and the phone page hash, so a change here breaks every
-// approval in flight.
+// approval in flight. #737 changed no key: the BatchP is the bytes it was, the singles bind their templates' keys, and
+// an os closure at the item caps hashes as pinned.
 func TestGoldenH(t *testing.T) {
-	tp, hp, bp := taskP(), humanP(), batchP()
+	tp, hp, bp, cp := taskP(), humanP(), batchP(), osP(ops.MaxBoundItems, 5)
 	for _, c := range []struct {
 		name      string
 		canonical func() ([]byte, error)
@@ -70,28 +86,33 @@ func TestGoldenH(t *testing.T) {
 		{"task P", tp.Canonical, func(b []byte) error { _, err := ParseP(b); return err },
 			`{"agent":"claude","args":{"base":"main","body":{"len":4096,"sha256":"` + hexOf("2") + `"},"head":"refs/heads/agent/claude/fix",` +
 				`"remote":"origin","title":{"len":13,"sha256":"` + hexOf("1") + `"}},"auditHead":{"hash":"` + hexOf("5") + `","segment":2,"seq":41},` +
-				`"bound":{"body":{"len":4134,"sha256":"` + hexOf("3") + `"},"ghNodeId":"R_kgDOAbc","headOid":"` + oidA + `","marker":"` + marker + `",` +
-				`"private":true,"remoteUrl":"https://github.com/acme/app"},"chain":["human:boxadmin","agent:claude"],"expiresAt":1796000900000,` +
+				`"bound":{"base":"main","bodySha256":"` + hexOf("3") + `","ghNodeId":"R_kgDOAbc","marker":"` + marker + `","oid":"` + oidA + `",` +
+				`"project":"app","ref":"refs/heads/agent/claude/fix","remote":"origin","remoteUrl":"https://github.com/acme/app","visibility":"private"},` +
+				`"chain":["human:boxadmin","agent:claude"],"expiresAt":1796000900000,` +
 				`"floorVersion":"0.6.0","name":"gh.pr.create","nonce":"` + nonce + `","policyDigest":"` + hexOf("4") + `",` +
 				`"quotes":{"taskDeny":1,"taskItems":3,"traceDeny":2,"traceItems":8},"taintEpochs":{"task:` + task + `":0,"workspace:claude#1":3},` +
 				`"task":"` + task + `","trace":"` + trace + `","updatePolicyDigest":"` + empty + `"}`,
-			"e29c5bbcdd87d9e9124260dc5a3b8b5f40b159b7632eca02637d65ccdd068fe7"},
+			"600dde46c62bbbe7d1674a255f1005517cf62bef02be5a0f8f2c77e9c3cbf8e4"},
 		{"human-started P", hp.Canonical, func(b []byte) error { _, err := ParseP(b); return err },
 			`{"agent":"","args":{"name":"alice","sshPub":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBbB alice"},"auditHead":{"hash":"` + hexOf("6") +
-				`","segment":1,"seq":7},"bound":{"fingerprint":"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"},"chain":["human:boxadmin"],` +
+				`","segment":1,"seq":7},"bound":{"fingerprint":"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU","name":"alice","sshPub":"` + sshPub + `"},` +
+				`"chain":["human:boxadmin"],` +
 				`"expiresAt":1796000900000,"floorVersion":"0.6.0","name":"approver.add","nonce":"` + nonce + `","policyDigest":"` + hexOf("4") + `",` +
 				`"quotes":{"taskDeny":0,"taskItems":0,"traceDeny":0,"traceItems":0},"taintEpochs":{},"task":"","trace":"","updatePolicyDigest":"` + empty + `"}`,
-			"5110086d83078212d43a53272a91807fd0690981e40a99521f1f4cf772b7de95"},
+			"c2459b407c4e1874ee1bca9ef5a350f373202c445a2041adca71656155b3d5ae"},
 		{"BatchP", bp.Canonical, func(b []byte) error { _, err := ParseBatchP(b); return err },
 			`{"agent":"claude","auditHead":{"hash":"` + hexOf("9") + `","segment":2,"seq":42},"chain":["human:boxadmin","agent:claude"],` +
 				`"expiresAt":1796000900000,"members":[{"h":"` + hexOf("7") + `","idx":0,"name":"repo.push"},{"h":"` + hexOf("8") + `","idx":1,` +
 				`"name":"gh.pr.create"}],"name":"ask.batch","nonce":"` + nonce + `","quotes":{"taskDeny":0,"taskItems":2,"traceDeny":0,"traceItems":2},` +
 				`"remote":"origin","shape":"push+pr","task":"` + task + `","trace":"` + trace + `"}`,
 			"c6ad111e8010c2fbc989ae2ec522f189ba4d68fa745398778c0406881b0a4d80"},
+		// 1024 entries and .debs and 16 lists: too long to spell here, so only its H and length
+		{"os closure at the caps", cp.Canonical, func(b []byte) error { _, err := ParseP(b); return err }, "",
+			"63856ef553726f3848097016041e593d852fedf84dba71b427989876df2c8906"},
 	} {
 		got, err := c.canonical()
-		if err != nil || string(got) != c.want {
-			t.Errorf("%s: %s, %v\nwant %s", c.name, got, err, c.want)
+		if err != nil || c.want != "" && string(got) != c.want || c.want == "" && len(got) != 375186 {
+			t.Errorf("%s: %.300s (%d bytes), %v\nwant %s", c.name, got, len(got), err, c.want)
 			continue
 		}
 		if h := HashHex(got); h != c.h {
@@ -168,7 +189,7 @@ func enc(t *testing.T, m map[string]any) []byte {
 func memberP() P {
 	p := taskP()
 	p.Name, p.Args = "gh.pr.comment", map[string]any{"remote": "origin", "number": json.Number("7"), "body": Hashed{SHA256: hexOf("2"), Len: 9}}
-	p.Bound = map[string]any{"ghNodeId": "R_kgDOAbc", "number": int64(7), "body": Hashed{SHA256: hexOf("3"), Len: 47}}
+	p.Bound = ghBound("number", int64(7))
 	p.Batch = &Batch{ID: marker, Idx: 1, N: 2}
 	return p
 }
@@ -200,7 +221,7 @@ func TestParsePRefusals(t *testing.T) {
 	ep := "/taintEpochs/task:" + task
 	for _, lit := range []string{"1.0", "1e2", "-0", "-1", "9007199254740992", "1e400", "1E2", "0.5", "-9007199254740991", "10e-1"} {
 		for _, path := range []string{"/expiresAt", "/quotes/taskItems", "/auditHead/seq", "/auditHead/segment", ep, "/args/number", "/bound/number",
-			"/args/body/len", "/bound/body/len", "/batch/idx", "/batch/n"} {
+			"/args/body/len", "/batch/idx", "/batch/n"} {
 			m := tree(t, base)
 			set(t, m, path, json.Number(lit))
 			want := path
@@ -229,7 +250,7 @@ func TestParsePRefusals(t *testing.T) {
 		}
 	}
 	// an unknown key at each depth
-	for _, path := range []string{"", "/args", "/args/body", "/bound/body", "/quotes", "/auditHead", "/batch"} {
+	for _, path := range []string{"", "/args", "/args/body", "/quotes", "/auditHead", "/batch"} {
 		m := tree(t, base)
 		set(t, m, path+"/sk-x", json.Number("1"))
 		refused(t, "an unknown key at "+path, enc(t, m), path+"/~x", parseP1)
@@ -240,7 +261,7 @@ func TestParsePRefusals(t *testing.T) {
 	// a missing key at each depth: every key of P but batch, a required arg, and each nested key
 	for _, path := range []string{"/name", "/args", "/bound", "/agent", "/task", "/chain", "/trace", "/taintEpochs", "/floorVersion", "/policyDigest",
 		"/updatePolicyDigest", "/quotes", "/auditHead", "/nonce", "/expiresAt", "/args/remote", "/args/number", "/args/body", "/args/body/len",
-		"/bound/body/sha256", "/quotes/traceDeny", "/auditHead/hash", "/batch/id", "/batch/idx", "/batch/n"} {
+		"/bound/marker", "/quotes/traceDeny", "/auditHead/hash", "/batch/id", "/batch/idx", "/batch/n"} {
 		m := tree(t, base)
 		del(t, m, path)
 		refused(t, "no "+path, enc(t, m), path, parseP1)
@@ -287,9 +308,12 @@ func TestParsePRefusals(t *testing.T) {
 		{"/args/number", "7", "/args/number"}, {"/args/remote", json.Number("7"), "/args/remote"}, {"/args/body", "sk-plaintext", "/args/body"},
 		{"/args/body", map[string]any{"sha256": hexOf("2"), "len": json.Number("9"), "text": "sk-x"}, "/args/body/text"},
 		{"/args/remote", strings.Repeat("r", 1025), "/args/remote"},
-		// bound is flat: no other object, no array, no null
+		// bound is the template's keys, each of its kind (#737)
 		{"/bound/x", map[string]any{"a": "b"}, "/bound/x"}, {"/bound/x", []any{"a"}, "/bound/x"}, {"/bound/x", nil, "/bound/x"},
 		{"/bound/x", strings.Repeat("b", 1025), "/bound"}, {"/bound", []any{}, "/bound"}, {"/args", []any{}, "/args"},
+		{"/bound/number", "7", "/bound/number"}, {"/bound/visibility", "", "/bound/visibility"}, {"/bound/marker", nil, "/bound/marker"},
+		{"/bound/bodySha256", map[string]any{"sha256": hexOf("3"), "len": json.Number("9")}, "/bound/bodySha256"},
+		{"/bound/remoteUrl", strings.Repeat("u", 1025), "/bound"},
 	} {
 		m := tree(t, base)
 		set(t, m, c.path, c.v)
@@ -312,6 +336,46 @@ func TestParsePRefusals(t *testing.T) {
 		set(t, h, c.path, c.v)
 		refused(t, "human-started with "+c.path, enc(t, h), "/", parseP1)
 	}
+	// #737 at the caps: an os closure of 1024 entries and .debs passes, as does a P of exactly 512 KiB; past them, and
+	// with a nested array, an object of objects or a null, it is refused
+	capped := tree(t, osP(ops.MaxBoundItems, 5))
+	if err := parseP1(enc(t, capped)); err != nil {
+		t.Fatalf("an os closure at the caps: %v", err)
+	}
+	if err := parseP1(sized(t, MaxP)); err != nil {
+		t.Errorf("a P of 512 KiB: %v", err)
+	}
+	refused(t, "a 513 KiB P", sized(t, MaxP+1024), "/: over 512 KiB", parseP1)
+	for _, c := range []struct {
+		path string
+		v    any
+		want string
+	}{
+		{"/bound/entries/0/old", []any{"1.0-1"}, "/bound/entries/0/old"},
+		{"/bound/entries/0", []any{"Inst"}, "/bound/entries/0"},
+		{"/bound/lists/ubuntu~1resolute-00", map[string]any{"sha256": hexOf("1")}, "/bound/lists/~x"},
+		{"/bound/entries/0/old", nil, "/bound/entries/0/old"},
+		{"/bound/entries/0/sk-epoch", "1", "/bound/entries"},
+		{"/bound/snapshot", nil, "/bound/snapshot"},
+		{"/bound/debs/0/size", json.Number("0"), "/bound/debs"},
+		{"/bound/debs/0/hash", hexOf("e"), "/bound/debs"}, // sha512's hash is 128 hex digits
+		{"/args/packages/0", nil, "/args/packages/0"},     // P holds no null, in an arg either
+	} {
+		m := tree(t, osP(ops.MaxBoundItems, 5))
+		if strings.Contains(c.path, "~1") { // a JSON pointer's / in a key
+			m["bound"].(map[string]any)["lists"].(map[string]any)["ubuntu/resolute-00"] = c.v
+		} else {
+			set(t, m, c.path, c.v)
+		}
+		refused(t, c.path, enc(t, m), c.want, parseP1)
+	}
+	m = tree(t, osP(ops.MaxBoundItems, 5))
+	b := m["bound"].(map[string]any)
+	b["entries"] = append(b["entries"].([]any), osEntry(ops.MaxBoundItems, 5))
+	refused(t, "1025 entries", enc(t, m), "/bound/entries", parseP1)
+	m = tree(t, osP(ops.MaxBoundItems, 5))
+	m["bound"].(map[string]any)["lists"].(map[string]any)["ubuntu/resolute-16"] = hexOf("1")
+	refused(t, "17 lists", enc(t, m), "/bound/lists", parseP1)
 	// args the registry declares but P never holds: a drop-class secret, and members
 	for _, c := range []struct{ name, args, want string }{
 		{"secret.set", `{"name":"n","value":"sk-v"}`, "/args/value"},
@@ -378,15 +442,13 @@ func TestBatchPRefusals(t *testing.T) {
 	}
 }
 
-// Canonical(ParseP(b)) is JCS(b) for any spelling of P: indented, escaped, keys in any order. testdata/shared's
-// p-push is one, so the page's set holds a real P.
+// Canonical(ParseP(b)) is JCS(b) for any spelling of P: indented, escaped, keys in any order; #737, an os closure at
+// the caps and a new app's deploy too.
 func TestRoundTrip(t *testing.T) {
-	shared, err := os.ReadFile("../jcs/testdata/shared/p-push.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ins := [][]byte{shared}
-	for _, v := range []any{taskP(), humanP(), memberP()} {
+	var ins [][]byte
+	deploy := taskP()
+	deploy.Name, deploy.Args, deploy.Bound = "app.deploy", map[string]any{"app": "web", "context": "apps/web"}, deployBound()
+	for _, v := range []any{taskP(), humanP(), memberP(), osP(ops.MaxBoundItems, 5), deploy} {
 		b, _ := json.MarshalIndent(v, " ", "\t")
 		ins = append(ins, b, bytes.ReplaceAll(b, []byte("/"), []byte(`\/`)), bytes.ReplaceAll(b, []byte(`"claude"`), []byte(`"\u0063lau\u0064e"`)))
 	}
@@ -513,16 +575,140 @@ func TestSignedBytes(t *testing.T) {
 	}
 }
 
-// CheckBound and CheckBatch are P's rules for auditd's INTENT and RESULT.
-func TestCheckBoundAndBatch(t *testing.T) {
-	ok := map[string]any{"oid": oidA, "number": json.Number("7"), "private": true, "body": map[string]any{"sha256": hexOf("3"), "len": json.Number("9")}}
-	if err := CheckBound(ok); err != nil {
+// osEntry is an os closure's action for package pkg, its version padded to pad characters.
+func osEntry(i, pad int) map[string]any {
+	v := "1.0-2" + strings.Repeat("~", max(pad-5, 0))
+	return map[string]any{"op": "Inst", "package": fmt.Sprintf("p%04d", i), "arch": "arm64", "old": "1.0-1", "version": v,
+		"suite": "ubuntu/resolute-security", "key": strings.Repeat("0F", 20)}
+}
+
+// osP is a task's os.pkg.install of n packages at the caps' shape (#737): n entries and n .debs, sixteen signed lists,
+// each version pad characters long.
+func osP(n, pad int) P {
+	var entries, debs []any
+	for i := range n {
+		entries = append(entries, osEntry(i, pad))
+		debs = append(debs, map[string]any{"file": fmt.Sprintf("p%04d_1.0-2_arm64.deb", i), "size": json.Number("226010"), "algo": "sha512",
+			"hash": strings.Repeat("e", 128)})
+	}
+	lists := map[string]any{}
+	for i := range ops.MaxBoundKeys {
+		lists[fmt.Sprintf("ubuntu/resolute-%02d", i)] = hexOf("1")
+	}
+	p := taskP()
+	p.Name, p.Args = "os.pkg.install", map[string]any{"packages": []any{"p0000"}}
+	p.Bound = map[string]any{"closureHash": hexOf("c"), "entries": entries, "debs": debs, "baseGen": json.Number("3"), "baseDpkg": hexOf("d"),
+		"endStateDigest": hexOf("e"), "lists": lists, "snapshot": "20261216T030000Z"}
+	return p
+}
+
+// sized is osP padded, by its versions, to exactly n canonical bytes.
+func sized(t *testing.T, n int) []byte {
+	t.Helper()
+	p := osP(ops.MaxBoundItems, 5)
+	c, err := json.Marshal(p)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []any{nil, []any{}, "x", map[string]any{"a": []any{}}, map[string]any{"a": map[string]any{"sha256": hexOf("3")}},
-		map[string]any{"a": json.Number("-1")}, map[string]any{"a": json.Number("1.5")}, map[string]any{"a": nil}} {
-		if err := CheckBound(bad); err == nil {
-			t.Errorf("CheckBound(%v) passed", bad)
+	c, _ = jcs.Canonical(c)
+	add := n - len(c) // each version character is one byte of P
+	for i, e := range p.Bound["entries"].([]any) {
+		k := min(add, 250)
+		e.(map[string]any)["version"] = osEntry(i, 5+k)["version"]
+		add -= k
+	}
+	if add != 0 {
+		t.Fatalf("osP can't reach %d bytes", n)
+	}
+	b, _ := json.Marshal(p)
+	c, _ = jcs.Canonical(b)
+	if len(c) != n {
+		t.Fatalf("sized: %d bytes, want %d", len(c), n)
+	}
+	return c
+}
+
+// deployBound is an app.deploy's bound inputs, a new app's (appId 0 beside new true: no null), plus kv.
+func deployBound(kv ...any) map[string]any {
+	m := map[string]any{"app": "web", "appId": json.Number("0"), "new": true, "casDigest": hexOf("c"), "baseDigest": hexOf("4"),
+		"manifestHash": hexOf("5"), "containerfileDigest": hexOf("6"), "port": json.Number("8000"), "exposure": "tailnet",
+		"egressAdded": []any{"api.example.com:443"}, "egressRemoved": []any{}, "secretsFound": json.Number("0"), "serviceReused": "",
+		"containerfile": map[string]any{"sha256": hexOf("7"), "len": json.Number("42")}, "diff": map[string]any{"sha256": hexOf("8"), "len": json.Number("9")}}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i].(string)] = kv[i+1]
+	}
+	return m
+}
+
+// CheckBound and CheckBatch are P's rules for auditd's INTENT and RESULT. #737: CheckBound takes each op's own bound
+// schema, at its caps: a raw Containerfile or diff, an unknown key inside an entry, a nested array, an object of
+// objects, a null and 1025 items are each refused.
+func TestCheckBoundAndBatch(t *testing.T) {
+	tree := func(v any) any {
+		b, _ := json.Marshal(v)
+		x, err := ops.Decode(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	ok := ghBound("number", json.Number("7"))
+	if err := CheckBound("gh.pr.comment", tree(ok)); err != nil {
+		t.Fatal(err)
+	}
+	capped := osP(ops.MaxBoundItems, 5).Bound
+	for op, v := range map[string]any{"os.pkg.install": capped, "app.deploy": deployBound(), "repo.create": map[string]any{"agent": "claude", "project": "x"},
+		"procedural.set": map[string]any{}} { // no template: nothing bound
+		if err := CheckBound(op, tree(v)); err != nil {
+			t.Errorf("%s at its caps: %v", op, err)
+		}
+	}
+	entry := func(edit func(m map[string]any)) any {
+		m := maps.Clone(capped)
+		e := slices.Clone(m["entries"].([]any))
+		x := maps.Clone(e[0].(map[string]any))
+		edit(x)
+		e[0], m["entries"] = x, e
+		return m
+	}
+	over := maps.Clone(capped)
+	over["entries"] = append(slices.Clone(capped["entries"].([]any)), osEntry(ops.MaxBoundItems, 5))
+	for _, c := range []struct {
+		name, op string
+		v        any
+		want     string
+	}{
+		{"another op's bound", "gh.pr.create", ok, "/bound/number"},
+		{"a missing key", "gh.pr.comment", func() any { m := maps.Clone(ok); delete(m, "marker"); return m }(), "/bound/marker"},
+		{"an unknown key", "gh.pr.comment", ghBound("number", json.Number("7"), "private", true), "/bound/private"},
+		{"a raw Containerfile", "app.deploy", deployBound("containerfile", "FROM scratch"), "/bound/containerfile"},
+		{"a raw diff", "app.deploy", deployBound("diff", "add web/index.html"), "/bound/diff"},
+		{"an unknown key inside an entry", "os.pkg.install", entry(func(m map[string]any) { m["epoch"] = "1" }), "/bound/entries"},
+		{"an entry missing a key", "os.pkg.install", entry(func(m map[string]any) { delete(m, "key") }), "/bound/entries"},
+		{"a nested array", "os.pkg.install", entry(func(m map[string]any) { m["old"] = []any{"1.0-1"} }), "/bound/entries/0/old"},
+		{"an object of objects", "os.pkg.install", func() any {
+			m := maps.Clone(capped)
+			m["lists"] = map[string]any{"ubuntu/resolute": map[string]any{"sha256": hexOf("1")}}
+			return m
+		}(), "/bound/lists/~x"},
+		{"a null", "app.deploy", deployBound("serviceReused", nil), "/bound/serviceReused"},
+		{"a null new app id", "app.deploy", deployBound("appId", nil), "/bound/appId"},
+		{"a null in an entry", "os.pkg.install", entry(func(m map[string]any) { m["old"] = nil }), "/bound/entries/0/old"},
+		{"1025 entries", "os.pkg.install", over, "/bound/entries"},
+		{"17 lists", "os.pkg.install", func() any {
+			m := maps.Clone(capped)
+			l := maps.Clone(m["lists"].(map[string]any))
+			l["ubuntu/resolute-16"] = hexOf("1")
+			m["lists"] = l
+			return m
+		}(), "/bound/lists"},
+		{"an Inst with no key", "os.pkg.install", entry(func(m map[string]any) { m["key"] = "" }), "/bound/entries"},
+		{"a negative count", "app.deploy", deployBound("secretsFound", json.Number("-1")), "/bound/secretsFound"},
+		{"not an object", "gh.pr.comment", []any{}, "/bound"},
+		{"no such op", "no.such.op", ok, "/name"},
+	} {
+		if err := CheckBound(c.op, tree(c.v)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want a refusal at %s", c.name, err, c.want)
 		}
 	}
 	if err := CheckBatch(map[string]any{"id": marker, "idx": json.Number("1"), "n": json.Number("2")}); err != nil {
@@ -537,10 +723,12 @@ func TestCheckBoundAndBatch(t *testing.T) {
 	}
 }
 
-// parsePSeeds are FuzzParseP's seeds.
+// parsePSeeds are FuzzParseP's seeds; #737's are an os closure and a new app's deploy, small so each run stays fast.
 func parsePSeeds() [][]byte {
 	var seeds [][]byte
-	for _, v := range []any{taskP(), humanP(), memberP(), batchP()} {
+	deploy := taskP()
+	deploy.Name, deploy.Args, deploy.Bound = "app.deploy", map[string]any{"app": "web", "context": "apps/web"}, deployBound()
+	for _, v := range []any{taskP(), humanP(), memberP(), batchP(), osP(2, 5), deploy} {
 		b, _ := json.Marshal(v)
 		seeds = append(seeds, b)
 	}

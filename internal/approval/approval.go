@@ -29,9 +29,13 @@ const (
 	BatchNamespace = "agentbox-approve-batch-v1"
 )
 
+// MaxP is the most bytes P's canonical form may take (#737): an INTENT that carries its args and bound inputs stays
+// under auditd's 1 MiB record.
+const MaxP = 512 << 10
+
 // P is one pending op as its H covers it (§5.2). Args and Bound hold what ParseP reads: strings, integers as
-// json.Number, booleans, and Hashed; an array or object arg holds JSON arrays and objects. Args, Bound and TaintEpochs
-// are objects even when empty.
+// json.Number, booleans, and Hashed; an array or object arg, and a list bound input, hold JSON arrays and objects
+// ([]any, map[string]any). Args, Bound and TaintEpochs are objects even when empty.
 type P struct {
 	Name               string           `json:"name"`
 	Args               map[string]any   `json:"args"`
@@ -122,10 +126,11 @@ var (
 	errPlain = errors.New("approval: a string that is not UTF-8, or a value of no kind P holds")
 )
 
-// ParseP reads P from any JSON spelling of it: b must canonicalize (jcs.Canonical) and hold every key of P, no other,
-// with each value in its grammar. An arg must be one the registry declares for the op, of its type, with a hash-class
-// arg as {sha256, len}. Every number, at any depth, is an integer from 0 to ops.MaxInt in digits only. The error names a
-// JSON pointer, never a value.
+// ParseP reads P from any JSON spelling of it: b must canonicalize (jcs.Canonical) to at most MaxP bytes and hold every
+// key of P, no other, with each value in its grammar. An arg must be one the registry declares for the op, of its type,
+// with a hash-class arg as {sha256, len}; the bound inputs are exactly the op's template's, each of its kind (bound).
+// Every number, at any depth, is an integer from 0 to ops.MaxInt in digits only. The error names a JSON pointer, never a
+// value.
 func ParseP(b []byte) (*P, error) {
 	p, _, err := parseP(b)
 	return p, err
@@ -208,11 +213,15 @@ func MatchKey(op string, structural, bound map[string]any) (string, error) {
 	return HashHex(c), nil
 }
 
-// CheckBound is P's rule for bound, for auditd's INTENT: v, decoded with numbers as json.Number (ops.Decode), is an
-// object of strings, integers from 0 to ops.MaxInt, booleans and {sha256, len}.
-func CheckBound(v any) error {
+// CheckBound is P's rule for bound, for auditd's INTENT of op (§9 Enforcement at the sink): v, decoded with numbers as
+// json.Number (ops.Decode), is the bound inputs ParseP reads for op, by the per-op schema of its template.
+func CheckBound(op string, v any) error {
+	o, ok := ops.Lookup(op)
+	if !ok {
+		return errors.New("approval: /name: not a registry op")
+	}
 	var r reader
-	r.bound(v, "/bound")
+	r.bound(o, v, "/bound")
 	return r.err
 }
 
@@ -264,6 +273,9 @@ func parseP(b []byte) (*P, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(c) > MaxP {
+		return nil, nil, fmt.Errorf("approval: /: over %d KiB", MaxP>>10)
+	}
 	var r reader
 	m := r.object(v, "", pKeys, "batch")
 	p := &P{Name: r.str(m["name"], "/name", nil)}
@@ -275,7 +287,7 @@ func parseP(b []byte) (*P, []byte, error) {
 		r.fail("/name", "an ask.batch is a BatchP")
 	}
 	p.Args = r.args(o, m["args"])
-	p.Bound = r.bound(m["bound"], "/bound")
+	p.Bound = r.bound(o, m["bound"], "/bound")
 	p.Agent, p.Task, p.Chain, p.Trace = r.who(m)
 	p.TaintEpochs = r.epochs(m["taintEpochs"])
 	p.FloorVersion = r.str(m["floorVersion"], "/floorVersion", reVersion)
@@ -433,30 +445,34 @@ func (r *reader) keep(typ string, v any, at string) {
 		r.fail(at, "not "+typ)
 		return
 	}
-	r.numbers(v, at)
+	r.values(v, at)
 	if err := ops.CheckKeep(v, at); err != nil {
 		r.fail(at, "over 1 KiB")
 	}
 }
 
-// numbers checks every number in v, at any depth.
-func (r *reader) numbers(v any, at string) {
+// values checks every number in v, at any depth, and refuses a null: P holds none (#737).
+func (r *reader) values(v any, at string) {
 	switch x := v.(type) {
+	case nil:
+		r.fail(at, "a null")
 	case json.Number:
 		r.int(x, at, 0, ops.MaxInt)
 	case []any:
 		for i, e := range x {
-			r.numbers(e, at+"/"+strconv.Itoa(i))
+			r.values(e, at+"/"+strconv.Itoa(i))
 		}
 	case map[string]any:
 		for _, k := range sorted(x) {
-			r.numbers(x[k], at+"/"+ops.Escape(k))
+			r.values(x[k], at+"/"+ops.Escape(k))
 		}
 	}
 }
 
-// bound is flat: strings, integers, booleans and {sha256, len}, each string at most 1 KiB.
-func (r *reader) bound(v any, at string) map[string]any {
+// bound is P's bound inputs for op o (§5.2, #737): exactly the bound keys of o's template, each a value a bound input
+// may be at all (boundValue) that passes its field's kind, a text field as {sha256, len}; each string at most 1 KiB. An
+// op with no template binds nothing.
+func (r *reader) bound(o ops.Op, v any, at string) map[string]any {
 	m, ok := v.(map[string]any)
 	if !ok {
 		r.fail(at, "not an object")
@@ -464,20 +480,77 @@ func (r *reader) bound(v any, at string) map[string]any {
 	}
 	for _, k := range sorted(m) {
 		kat := at + "/" + ops.Escape(k)
-		switch x := m[k].(type) {
-		case string, bool:
-		case json.Number:
-			r.int(x, kat, 0, ops.MaxInt)
-		case map[string]any:
-			m[k] = r.hashed(x, kat)
-		default:
-			r.fail(kat, "not a string, an integer, a boolean or {sha256, len}")
+		i := slices.IndexFunc(o.Fields, func(f ops.RenderField) bool { return f.From == ops.FromBound && f.Name == k })
+		if i < 0 {
+			r.fail(kat, "not a bound input of the op")
+			continue
+		}
+		r.boundValue(m[k], kat)
+		switch f := o.Fields[i]; {
+		case r.err != nil:
+		case f.Kind == ops.KindText:
+			m[k] = r.hashed(m[k], kat)
+		case !f.Valid(m[k]):
+			r.fail(kat, "not of kind "+string(f.Kind))
+		}
+	}
+	for _, f := range o.Fields {
+		if _, ok := m[f.Name]; f.From == ops.FromBound && !ok {
+			r.fail(at+"/"+f.Name, "missing")
 		}
 	}
 	if err := ops.CheckKeep(v, at); err != nil {
 		r.fail(at, "a string over 1 KiB")
 	}
 	return m
+}
+
+// boundValue is what any bound input may be (#737): a string, an integer from 0 to ops.MaxInt, a boolean, {sha256, len},
+// an array of at most ops.MaxBoundItems of the first three or of flat objects of them, or a flat object of at most
+// ops.MaxBoundKeys strings. No null, and nothing nested deeper; each kind is stricter still.
+func (r *reader) boundValue(v any, at string) {
+	switch x := v.(type) {
+	case []any:
+		if len(x) > ops.MaxBoundItems {
+			r.fail(at, fmt.Sprintf("over %d items", ops.MaxBoundItems))
+			return
+		}
+		for i, e := range x {
+			iat := at + "/" + strconv.Itoa(i)
+			if row, ok := e.(map[string]any); ok {
+				for _, k := range sorted(row) {
+					r.scalar(row[k], iat+"/"+ops.Escape(k))
+				}
+				continue
+			}
+			r.scalar(e, iat)
+		}
+	case map[string]any:
+		if _, ok := x["len"]; ok && len(x) == 2 { // {sha256, len}, which its kind checks
+			return
+		}
+		if len(x) > ops.MaxBoundKeys {
+			r.fail(at, fmt.Sprintf("over %d keys", ops.MaxBoundKeys))
+		}
+		for _, k := range sorted(x) {
+			if _, ok := x[k].(string); !ok {
+				r.fail(at+"/"+ops.Escape(k), "not a string")
+			}
+		}
+	default:
+		r.scalar(v, at)
+	}
+}
+
+// scalar is a string, an integer from 0 to ops.MaxInt or a boolean: no null, array or object.
+func (r *reader) scalar(v any, at string) {
+	switch x := v.(type) {
+	case string, bool:
+	case json.Number:
+		r.int(x, at, 0, ops.MaxInt)
+	default:
+		r.fail(at, "not a string, an integer or a boolean")
+	}
 }
 
 // who is who asked: the agent, the task, the chain and the trace (§4.2). A human-started P has task and trace "" and

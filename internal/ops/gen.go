@@ -234,19 +234,43 @@ func marshal(v any) []byte {
 	return append(b, '\n')
 }
 
+// boundSchema is op o's bound inputs as P holds them (#737), from its template: each bound field's kind, a text field
+// as {sha256, len} (x-agentbox-audit hash), an optional one also "", every key required and no other. An op with no
+// template binds nothing.
+func boundSchema(o Op) schema {
+	s := schema{Type: "object", Props: map[string]js{}}
+	for _, f := range o.Fields {
+		if f.From != FromBound {
+			continue
+		}
+		p := maps.Clone(kinds[f.Kind].schema)
+		if f.Opt {
+			p = js{"anyOf": []js{{"const": ""}, p}}
+		}
+		p["x-agentbox-audit"] = Keep
+		if f.Kind == KindText {
+			p["x-agentbox-audit"] = Hash
+		}
+		s.Props[f.Name], s.Required = p, append(s.Required, f.Name)
+	}
+	return s
+}
+
 func schemas(reg []Op) []byte {
 	doc := struct {
 		Comment string            `json:"$comment"`
 		Args    map[string]schema `json:"args"`
+		Bound   map[string]schema `json:"bound"`
 		Outputs map[string]schema `json:"outputs"`
 		Ops     map[string]Op     `json:"x-agentbox-ops"`
 		Kinds   map[Kind]js       `json:"x-agentbox-kinds"`
 		Deputy  []string          `json:"x-agentbox-deputy-hosts"`
-	}{header + " ARCHITECTURE.md §5.1, §5.4, §9: x-agentbox-audit is the field's audit class, x-agentbox-ops every op's other registry " +
-		"fields (its free text, resolution and approval template among them), x-agentbox-kinds the template field grammars, and " +
-		"x-agentbox-deputy-hosts the registry's deputyHosts.", map[string]schema{}, map[string]schema{}, map[string]Op{}, map[Kind]js{}, DeputyHosts}
+	}{header + " ARCHITECTURE.md §5.1, §5.2, §5.4, §9: x-agentbox-audit is the field's audit class, bound each op's bound inputs as P " +
+		"holds them, x-agentbox-ops every op's other registry fields (its free text, resolution and approval template among them), " +
+		"x-agentbox-kinds the template field grammars, and x-agentbox-deputy-hosts the registry's deputyHosts.", map[string]schema{},
+		map[string]schema{}, map[string]schema{}, map[string]Op{}, map[Kind]js{}, DeputyHosts}
 	for _, o := range reg {
-		doc.Args[o.Name] = objSchema(o.Args, true)
+		doc.Args[o.Name], doc.Bound[o.Name] = objSchema(o.Args, true), boundSchema(o)
 		if len(o.Out) > 0 {
 			doc.Outputs[o.Name] = objSchema(o.Out, true)
 		}
@@ -356,7 +380,7 @@ func docs(reg []Op, digest string) []byte {
 			fieldList(o.Out), o.Sig, bound, o.Rollback, yes(o.Reversible), yes(o.TaintsOutput), yes(o.WorkspaceBindable), yes(o.Rootd), strings.Join(ask, "; "),
 			strings.Join(o.FreeText, ", "), o.Resolution)
 	}
-	b.WriteString("\n## Approval templates\n\nEach op a human can approve: the template's lines in order, `a` an arg and `b` a bound input, each with its kind; the footer, which repeats the named fields (the bound one where an arg has the same name); and the target, the args two related asks share (§5.4). Every arg that is not free text and every bound key has a line.\n\n")
+	b.WriteString("\n## Approval templates\n\nEach op a human can approve: the template's lines in order, `a` an arg and `b` a bound input, each with its kind; the footer, which repeats the named fields (the bound one where an arg has the same name); and the target, the args two related asks share (§5.4). Every arg that is not free text and every bound key has a line. A list has a line for each item, in its kind's column order, or one line `none` when it is empty; no list goes in a footer or a target. Each op's bound inputs are exactly its template's, in the `bound` schemas of `gen/ops.schema.json`.\n\n")
 	b.WriteString("| Op | Fields | Footer | Target |\n|---|---|---|---|\n")
 	for _, o := range sorted(reg) {
 		if len(o.Fields) == 0 {
@@ -388,6 +412,9 @@ func docs(reg []Op, digest string) []byte {
 			g = append(g, "`true` or `false`")
 		case sc["type"] == "array":
 			g = append(g, arrayGrammar(sc))
+		case sc["type"] == "object": // lists
+			g = append(g, fmt.Sprintf("%v to %v keys, each `%s`, each to a string `%s`", sc["minProperties"], sc["maxProperties"],
+				cell(sc["propertyNames"].(js)["pattern"].(string)), cell(sc["additionalProperties"].(js)["pattern"].(string))))
 		}
 		if d, ok := sc["description"].(string); ok {
 			g = append(g, d)
@@ -485,6 +512,32 @@ func fileNames(name string, b []byte) ([]string, error) {
 	return n, nil
 }
 
+// boundDiff names each "<op> <key>" that reg's templates bind and b's bound schemas lack, and the reverse (#737): the
+// laptop, approvald and auditd check P's bound inputs by the templates, so a file that binds other keys is refused at
+// start, whatever else it holds.
+func boundDiff(reg []Op, b []byte) (string, error) {
+	var d struct {
+		Bound map[string]struct{ Required []string }
+	}
+	if err := json.Unmarshal(b, &d); err != nil {
+		return "", err
+	}
+	var want, got []string
+	for _, o := range reg {
+		for _, k := range boundSchema(o).Required {
+			want = append(want, o.Name+" "+k)
+		}
+	}
+	for op, s := range d.Bound {
+		for _, k := range s.Required {
+			got = append(got, op+" "+k)
+		}
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	return diff(want, got), nil
+}
+
 // diff names what one sorted name list has and the other lacks.
 func diff(want, got []string) string {
 	var s []string
@@ -532,6 +585,13 @@ func CheckFiles(reg []Op, dir string) error {
 		if f == DenialFile {
 			if err := checkChannels(reg, b); err != nil {
 				return fmt.Errorf("%s: %v", p, err)
+			}
+		}
+		if f == SchemaFile {
+			if d, err := boundDiff(reg, b); err != nil {
+				return fmt.Errorf("%s: %v", p, err)
+			} else if d != "" {
+				return fmt.Errorf("%s binds other inputs than the templates: %s", p, d)
 			}
 		}
 		if w, ok := want[f]; ok {

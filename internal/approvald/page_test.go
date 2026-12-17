@@ -25,8 +25,9 @@ import (
 
 // #354: TestPageUnderNode runs the served script under node, with no DOM: testdata/page.test.js checks its JCS
 // against internal/jcs's vectors and 10,000 seeded documents, its escaper against internal/escape on every scalar
-// value, its kinds against ops.Kind, its render against render.Single on the renderer's own cases and their variants,
-// and its review of pending.get replies, which it must refuse but for the one good reply. CI installs Ubuntu's nodejs.
+// value, its kinds against ops.Kind, its render against render.Single on the renderer's own cases and their variants
+// (#737: it refuses every op a phone may not approve), and its review of pending.get replies, which it must refuse but
+// for the one good reply. CI installs Ubuntu's nodejs.
 func TestPageUnderNode(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -50,7 +51,7 @@ func TestPageUnderNode(t *testing.T) {
 	}
 	write("escape.json", escapeChunks())
 	write("seeds.json", seedDocs(t))
-	write("kinds.json", kindCases())
+	write("kinds.json", kindCases(t))
 	write("render.json", renderCases(t))
 	write("review.json", reviewCases(t))
 	out, err := exec.Command(node, "testdata/page.test.js", dir, "../jcs/testdata", "../escape/testdata/golden.json").CombinedOutput()
@@ -212,9 +213,22 @@ func randNumber(r *rand.Rand) string {
 	}
 }
 
-// kindCases are values for each kind with ops.Kind's verdict: each kind's own good values and their variants, and
-// other kinds' values.
-func kindCases() []map[string]any {
+// pageKinds are the kinds tables.gen.js carries: those of the templates of the ops a phone may approve.
+func pageKinds() map[ops.Kind]bool {
+	k := map[ops.Kind]bool{}
+	for _, o := range ops.Registry {
+		for _, f := range o.Fields {
+			if o.Reversible {
+				k[f.Kind] = true
+			}
+		}
+	}
+	return k
+}
+
+// kindCases are values for each kind the page carries with ops.Kind's verdict: each kind's own good values and their
+// variants, and other kinds' values.
+func kindCases(t *testing.T) []map[string]any {
 	good := map[ops.Kind][]any{
 		ops.KindHost: {"example.com", "a", "xn--bcher-kva.example", "a-b.c-d.e", strings.Repeat("a.", 126) + "a", "proxy.golang.org"},
 		ops.KindPort: {1, 443, 65535}, ops.KindHostPort: {"example.com:443", "a:1", "a.b:65535", strings.Repeat("a.", 126) + "a:9"},
@@ -227,6 +241,16 @@ func kindCases() []map[string]any {
 			"sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIA=="},
 		ops.KindFingerprint: {"SHA256:" + strings.Repeat("A", 43), "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"},
 		ops.KindText:        {map[string]any{"sha256": strings.Repeat("a", 64), "len": 0}, map[string]any{"sha256": strings.Repeat("b", 64), "len": ops.MaxSafe}},
+		// #737
+		ops.KindApp:        {"web", "a", "a" + strings.Repeat("b", 31)},
+		ops.KindPath:       {"/srv/web/index.html", "/srv/a/.git/x", "/srv/a/b~c=d+e", "/srv/a/" + strings.Repeat("p", 255), "/srv/a/..x/...", "/srv/a/x.."},
+		ops.KindPrevDigest: {strings.Repeat("c", 64), "absent"},
+	}
+	page := pageKinds()
+	for k := range page {
+		if len(good[k]) == 0 {
+			t.Fatalf("no good values for kind %s, which the page carries", k)
+		}
 	}
 	var vals []any
 	for _, l := range good {
@@ -246,9 +270,10 @@ func kindCases() []map[string]any {
 			}
 		}
 	}
-	vals = append(vals, true, nil, []any{}, map[string]any{}, 1.5)
+	vals = append(vals, true, nil, []any{}, map[string]any{}, 1.5, "/srv/a/./b", "/srv/a/../b", "/srv/a/.", "/srv/a/..", "/srv/a//b",
+		"/srv/a"+strings.Repeat("/"+strings.Repeat("p", 200), 6), "Absent", "absent ")
 	var out []map[string]any
-	for k := range good {
+	for k := range page {
 		for _, v := range vals {
 			b, _ := json.Marshal(v)
 			d, err := ops.Decode(b)
@@ -280,7 +305,8 @@ func singles(t *testing.T) []single {
 	return s
 }
 
-// renderCase is one P with render.Single's Doc of it, or a nil Doc where Single refuses it.
+// renderCase is one P with render.Single's Doc of it, or a nil Doc where the page must refuse it: Single refuses it, or
+// no phone may approve its op (#737).
 type renderCase struct {
 	Name      string            `json:"name"`
 	P         string            `json:"p"`
@@ -327,17 +353,22 @@ func renderCases(t *testing.T) []renderCase {
 	var out []renderCase
 	add := func(name, p string, plain map[string]string, related bool) {
 		c := renderCase{Name: name, P: p, Plaintext: plain, Related: related}
-		pp, err := approval.ParseP([]byte(p))
-		if err == nil {
-			o, _ := ops.Lookup(pp.Name)
-			if d, err := render.Single(o, pp, plain, related); err == nil {
-				c.Doc = &d
+		if pp, err := approval.ParseP([]byte(p)); err == nil {
+			if o, _ := ops.Lookup(pp.Name); o.Reversible {
+				if d, err := render.Single(o, pp, plain, related); err == nil {
+					c.Doc = &d
+				}
 			}
 		}
 		out = append(out, c)
 	}
 	for _, s := range singles(t) {
 		add(s.Name, s.P, s.Plaintext, s.Related)
+		var named struct{ Name string }
+		json.Unmarshal([]byte(s.P), &named)
+		if o, _ := ops.Lookup(named.Name); !o.Reversible {
+			continue // the page refuses it, and each variant
+		}
 		add(s.Name+", related flipped", s.P, s.Plaintext, !s.Related)
 		v, _ := ops.Decode([]byte(s.P))
 		m := v.(map[string]any)
@@ -413,7 +444,6 @@ type reviewCase struct {
 	OK   bool        `json:"ok"`
 	Doc  *render.Doc `json:"doc,omitempty"`
 	H    string      `json:"h,omitempty"`
-	Flip string      `json:"flip,omitempty"` // an op the page must take as reversible for this case
 }
 
 // reviewCases are a good reply of a task's file.write, then the replies the page must refuse: each key wrong, missing
@@ -485,9 +515,7 @@ func reviewCases(t *testing.T) []reviewCase {
 	bad("a repo.push, which no phone approves", reply(push.P, set("plaintext", nil)))
 	ws := byName["workspace.restore, human-started"]
 	bad("a workspace.restore a human asked for", reply(ws.P, set("plaintext", ws.Plaintext)))
-	// no reversible op asks a human to type a value, so the page's refusal of one is checked with net.allow_domain
-	// taken as reversible
-	nd := byName["net.allow_domain"]
-	out = append(out, reviewCase{Name: "an op that asks a human to type a value", Text: reply(nd.P, set("plaintext", nil)), ID: pnd, Host: box, Flip: "net.allow_domain"})
+	// the page carries no CLI-only op's template (#737), so it shows none: a typed value would be one
+	bad("a net.allow_domain, which asks a human to type a value", reply(byName["net.allow_domain"].P, set("plaintext", nil)))
 	return out
 }
