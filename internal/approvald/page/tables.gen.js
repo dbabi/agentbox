@@ -18,21 +18,36 @@ const OPS = {
 };
 const KINDS = {
   "agent": {"pattern":"^[a-z][a-z0-9-]{0,31}$","type":"string"},
+  "app": {"pattern":"^[a-z][a-z0-9]{0,31}$","type":"string"},
+  "appstate": {"pattern":"^(building|running|stopped|failed)$","type":"string"},
+  "arch": {"pattern":"^(amd64|arm64)$","type":"string"},
+  "bases": {"description":"\u003cregistry\u003e/\u003crepo\u003e[:\u003ctag\u003e]@sha256:\u003chex\u003e","items":{"maxLength":512,"pattern":"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$","type":"string"},"maxItems":16,"type":"array"},
+  "bool": {"type":"boolean"},
+  "context": {"description":"\".\" or 1 to 16 components of at most 128 bytes, none starting with a dot","maxLength":1024,"pattern":"^(\\.|[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)$","type":"string"},
   "count": {"maximum":9007199254740991,"minimum":0,"type":"integer"},
   "digest": {"pattern":"^[0-9a-f]{64}$","type":"string"},
+  "exposure": {"pattern":"^(none|tailnet|service)$","type":"string"},
   "fingerprint": {"description":"unpadded strict base64 of a 32-byte SHA-256","pattern":"^SHA256:[A-Za-z0-9+/]{43}$","type":"string"},
+  "generations": {"items":{"additionalProperties":false,"properties":{"booted":{"type":"boolean"},"committed":{"type":"boolean"},"gen":{"maximum":9007199254740991,"minimum":1,"type":"integer"},"kernel":{"pattern":"^[0-9][A-Za-z0-9.+~_-]{0,63}$","type":"string"}},"required":["booted","committed","gen","kernel"],"type":"object"},"maxItems":64,"type":"array"},
   "host": {"maxLength":253,"pattern":"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?$","type":"string"},
   "hostport": {"description":"host:port, the port 1 to 65535","maxLength":259,"pattern":"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?:[1-9][0-9]{0,4}$","type":"string"},
   "ident": {"pattern":"^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$","type":"string"},
   "number": {"maximum":9007199254740991,"minimum":1,"type":"integer"},
   "oid": {"pattern":"^[0-9a-f]{40}([0-9a-f]{24})?$","type":"string"},
+  "packages": {"description":"sorted, unique","items":{"pattern":"^[a-z0-9][a-z0-9+.-]{1,62}$","type":"string"},"maxItems":64,"minItems":1,"type":"array","uniqueItems":true},
+  "path": {"description":"no . or .. component","maxLength":1024,"pattern":"^/srv/[a-z][a-z0-9]{0,31}(/[!-.0-~]{1,255})+$","type":"string"},
+  "pkgrows": {"items":{"additionalProperties":false,"properties":{"arch":{"pattern":"^[a-z0-9][a-z0-9-]{0,31}$","type":"string"},"name":{"pattern":"^[a-z0-9][a-z0-9+.-]{1,62}$","type":"string"},"suite":{"pattern":"^[a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63}$","type":"string"},"version":{"pattern":"^[A-Za-z0-9.+~:-]{1,255}$","type":"string"}},"required":["arch","name","suite","version"],"type":"object"},"maxItems":50,"type":"array"},
+  "pkgspecs": {"description":"sorted, unique, no package named twice","items":{"pattern":"^[a-z0-9][a-z0-9+.-]{1,62}(=[A-Za-z0-9.+~:-]{1,255})?$","type":"string"},"maxItems":64,"minItems":1,"type":"array","uniqueItems":true},
   "port": {"maximum":65535,"minimum":1,"type":"integer"},
+  "query": {"pattern":"^[a-z0-9][a-z0-9+.-]{0,63}$","type":"string"},
   "ref": {"description":"no '..' or '//', and no trailing '/', '.' or '.lock'","pattern":"^refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$","type":"string"},
+  "release": {"pattern":"^[0-9A-Za-z][0-9A-Za-z._~-]{0,63}$","type":"string"},
   "remote": {"pattern":"^[a-z0-9][a-z0-9._-]{0,63}$","type":"string"},
   "snapshot": {"pattern":"^snap_[0-7][0-9A-HJKMNP-TV-Z]{25}$","type":"string"},
   "sshkey": {"description":"strict base64 of at most 512 bytes","pattern":"^(ssh-ed25519|sk-ssh-ed25519@openssh\\.com) [A-Za-z0-9+/]{4,684}={0,2}$","type":"string"},
   "task": {"pattern":"^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$","type":"string"},
-  "text": {"additionalProperties":false,"properties":{"len":{"maximum":9007199254740991,"minimum":0,"type":"integer"},"sha256":{"pattern":"^[0-9a-f]{64}$","type":"string"}},"required":["sha256","len"],"type":"object"}
+  "text": {"additionalProperties":false,"properties":{"len":{"maximum":9007199254740991,"minimum":0,"type":"integer"},"sha256":{"pattern":"^[0-9a-f]{64}$","type":"string"}},"required":["sha256","len"],"type":"object"},
+  "unit": {"pattern":"^[A-Za-z0-9:_.@-]{1,240}\\.(service|socket|timer|path|mount|target)$","type":"string"}
 };
 const DEPUTY = ["proxy.golang.org","sum.golang.org"];
 const P_KEYS = ["agent","args","auditHead","bound","chain","expiresAt","floorVersion","name","nonce","policyDigest","quotes","taintEpochs","task","trace","updatePolicyDigest"];

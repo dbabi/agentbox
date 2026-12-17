@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -207,6 +208,14 @@ func TestGateQuoteControlChars(t *testing.T) {
 		return json.Marshal(map[string]any{"ok": true, "result": res})
 	})
 	value := map[string]any{"string": "x", "integer": 7, "boolean": false, "array": []any{"curl"}, "object": map[string]any{}}
+	// #736: a field with a kind gets a value in its grammar
+	kindValue := map[ops.Kind]any{ops.KindPath: "/srv/web/x", ops.KindDigest: strings.Repeat("d", 64), ops.KindUnit: "x.service"}
+	valueOf := func(f ops.Field) any {
+		if v, ok := kindValue[f.Kind]; ok {
+			return v
+		}
+		return value[f.Type]
+	}
 	// quote is the gate's reply to a quote of items, and Cedar's outcome for each, its denial id taken out
 	quote := func(items []any) ([]byte, []string) {
 		t.Helper()
@@ -228,6 +237,14 @@ func TestGateQuoteControlChars(t *testing.T) {
 		if !o.Quotable {
 			continue
 		}
+		// each quotable op once with every field in its grammar: a priced item
+		whole := map[string]any{}
+		for _, g := range o.Args {
+			whole[g.Name] = valueOf(g)
+		}
+		if got, _ := quote([]any{map[string]any{"name": o.Name, "args": whole}}); !bytes.Contains(got, []byte(`"result":{"items":[`)) {
+			t.Errorf("%s: %s", o.Name, got)
+		}
 		for _, f := range o.Args {
 			if f.Type != "string" {
 				continue
@@ -236,10 +253,23 @@ func TestGateQuoteControlChars(t *testing.T) {
 			args := func(p string) map[string]any {
 				a := map[string]any{}
 				for _, g := range o.Args {
-					a[g.Name] = value[g.Type]
+					a[g.Name] = valueOf(g)
 				}
-				a[f.Name] = "x" + p
+				a[f.Name] = fmt.Sprint(valueOf(f)) + p
 				return a
+			}
+			if f.Kind != "" {
+				// a rune in a field with a kind fails the gate's schema check, before Cedar or rootd: INVALID_ARGS at the
+				// field, which holds no byte of it, and the gate forwards nothing
+				for _, p := range payloads {
+					fwd = nil
+					got, _ := quote([]any{map[string]any{"name": o.Name, "args": args(p)}})
+					if len(fwd) != 0 || !bytes.Contains(got, []byte(`"message":"INVALID_ARGS"`)) ||
+						!bytes.Contains(got, []byte(`"pointer":"/ops/0/args/`+f.Name+`"`)) || bytes.Contains(got, []byte(p)) {
+						t.Errorf("%s %s with %q: %s", o.Name, f.Name, p, got)
+					}
+				}
+				continue
 			}
 			var marked, first, bare []any
 			for _, p := range payloads {

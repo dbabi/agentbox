@@ -106,6 +106,9 @@ func logf(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args
 
 // cmdAuditd is agentbox-auditd.service (§9): the producer sockets come from its .socket units.
 func cmdAuditd(args []string) error {
+	if err := hookGuard("auditd"); err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("auditd", flag.ContinueOnError)
 	dir := fs.String("dir", auditDir, "audit directory (segments, taint.db, .reserve)")
 	sealSock := fs.String("seal-socket", "/run/agentbox-rootd/audit-seal.sock", "rootd's audit.create/audit.seal socket")

@@ -57,6 +57,7 @@ func ResourcesFor(op string, args map[string]any, executor string, skills []stri
 			if !ok {
 				return nil, fmt.Errorf("%s: a package that is not a string", op)
 			}
+			s, _, _ = strings.Cut(s, "=") // os.pkg.install's name=<version>: Cedar sees the package, so a forbid by name holds
 			rs = append(rs, Resource{Type: typ, ID: s, Attrs: map[string]any{"name": s}})
 		}
 		return rs, nil

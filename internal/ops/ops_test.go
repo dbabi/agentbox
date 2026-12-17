@@ -50,13 +50,17 @@ func TestGoldenSets(t *testing.T) {
 		{"bus and memory ops", func(o Op) bool { return strings.HasPrefix(o.Name, "bus.") || strings.HasPrefix(o.Name, "memory.") },
 			"bus.agents.list bus.inbox.ack bus.inbox.read bus.lease.acquire bus.lease.heartbeat bus.lease.release bus.message.send " +
 				"bus.task.cancel bus.task.claim bus.task.get bus.task.send bus.task.update memory.forget memory.purge memory.read memory.review memory.write"},
+		// #736: milestone 7's seven admin ops, whose handlers are their issues'
 		{"not Cedar-gated", func(o Op) bool { return o.Group == "" },
-			"agent.add agent.attach agent.remove agent.skills.set approver.add approver.remove attach.rescan budget.set cache.purge egress.allow " +
-				"egress.remove go.private.set memory.purge memory.review op.resolve passkey.confirm passkey.register passkey.revoke pending.deny " +
-				"phone.setup policy.set procedural.set push.policy.set remote.set secret.set taint.clear update.policy.set"},
+			"agent.add agent.attach agent.remove agent.skills.set approver.add approver.remove apps.base.add apps.base.remove apps.stop " +
+				"attach.rescan budget.set cache.purge egress.allow egress.remove go.private.set memory.purge memory.review onfailure.set op.resolve " +
+				"os.plan passkey.confirm passkey.register passkey.revoke pending.deny phone.setup policy.set procedural.set push.policy.set " +
+				"remote.set secret.set taint.clear update.policy.set workbench.plan workbench.rollback"},
 		{"signed admin ops (§5.3 admin trust)", func(o Op) bool { return o.Class == Admin && o.Sig != SigNone && len(o.Bound) > 0 },
-			"approver.add memory.purge memory.review passkey.confirm push.policy.set taint.clear"},
+			"approver.add memory.purge memory.review passkey.confirm push.policy.set taint.clear update.policy.set"},
 		{"signed only to set allow", func(o Op) bool { return o.Sig == SigAllow }, "push.policy.set"},
+		// #744: a signed delta lets nightlies run unsigned, so only an approver turns it on; off runs at once
+		{"signed only to set delta", func(o Op) bool { return o.Sig == SigDeltaOn }, "update.policy.set"},
 		{"shared resolution", func(o Op) bool { return o.Resolution == Shared }, "bus.task.cancel bus.task.claim bus.task.get bus.task.update"},
 		{"owned resolution", func(o Op) bool { return o.Resolution == Owned },
 			"app.deploy app.logs app.remove app.restart app.rollback app.start app.status app.stop ask.status bus.inbox.ack bus.lease.heartbeat " +
@@ -116,9 +120,17 @@ func TestAuditClasses(t *testing.T) {
 		}
 	}
 	want = "agent.skills.set.skills attach.rescan.tasks budget.set.budgets bus.message.send.parts bus.task.send.skills bus.task.send.message " +
-		"bus.task.update.message bus.task.update.artifacts os.pkg.install.packages os.pkg.remove.packages pending.deny.strike"
+		"bus.task.update.message bus.task.update.artifacts os.generations.generations os.pkg.install.packages os.pkg.remove.packages os.plan.args " +
+		"pending.deny.strike pkg.search.packages system.info.appBases workbench.add_package.packages workbench.plan.packages"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("keep-class arrays and objects:\n got %s\nwant %s", g, want)
+	}
+	// os.plan's args are a target's (#740): every target's args are keep class with no free text, so they log whole
+	for _, n := range OSPlanTargets {
+		o, ok := Lookup(n)
+		if !ok || o.Class != OS || len(o.FreeText) > 0 || slices.ContainsFunc(o.Args, func(f Field) bool { return f.Audit != Keep }) {
+			t.Errorf("os.plan target %s: not an os op whose args are all keep class", n)
+		}
 	}
 }
 
@@ -126,7 +138,7 @@ func TestAskLines(t *testing.T) {
 	// #221: agentboxd carries out memory.write's Ask as quarantine, released by memory review, never as an ask (§8)
 	quarantine := "Never uses your task's ask budget; a tainted or shared-scope write may be quarantined until a human reviews it."
 	for name, want := range map[string]string{"app.status": askNever, "bus.task.send": askNever, "file.write": askPhone, "memory.forget": askPhone,
-		"memory.write": quarantine, "workspace.restore": askAlwaysPhone, "app.deploy": askChanged, "gh.pr.create": askAlways, "ask.batch": askAlways,
+		"memory.write": quarantine, "workspace.restore": askAlwaysPhone, "app.deploy": askAlways, "gh.pr.create": askAlways, "ask.batch": askAlways,
 		"repo.push": askPush} {
 		i := slices.IndexFunc(Registry, func(o Op) bool { return o.Name == name })
 		if got := askLine(Registry[i]); got != want {
@@ -166,8 +178,12 @@ func TestValidateRefuses(t *testing.T) {
 		"signed op binds nothing":     edit("taint.clear", func(o *Op) { o.Bound = nil }),
 		"members off an ops array":    edit("ask.batch", func(o *Op) { o.Args = fields(str("shape"), list("ops")) }),
 		"members on a non-ops field":  edit("file.write", func(o *Op) { o.Args = fields(str("path"), members("content")) }),
-		"duplicate op":                append(slices.Clone(Registry), Registry[0]),
-		"bad name":                    append(slices.Clone(Registry), admin("Bad", SigNone)),
+		// #736: a kind is the grammar of a keep-class field of its own type
+		"a kind of another type": edit("app.status", func(o *Op) { o.Args = fields(str("app").is(KindPackages)) }),
+		"a kind on a hash field": edit("file.write", func(o *Op) { o.Args = fields(str("path").is(KindPath), str("content").hash().is(KindIdent)) }),
+		"an unknown kind":        edit("app.status", func(o *Op) { o.Args = fields(str("app").is("appname")) }),
+		"duplicate op":           append(slices.Clone(Registry), Registry[0]),
+		"bad name":               append(slices.Clone(Registry), admin("Bad", SigNone)),
 	} {
 		if err := Validate(reg); err == nil {
 			t.Errorf("%s: Validate passed", name)

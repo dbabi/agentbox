@@ -32,11 +32,11 @@ type Sig string
 const (
 	SigNone    Sig = "none"
 	SigTainted Sig = "if tainted"
-	SigChanged Sig = "if the manifest or exposure changes, or tainted"
 	SigAlways  Sig = "always"
 	SigPolicy  Sig = "unless a standing push policy covers a private remote and the task is clean"
 	SigDelta   Sig = "unless the closure is inside the signed update.policy delta"
 	SigAllow   Sig = "to set allow; off is unsigned" // push.policy.set: a standing policy lets pushes run unsigned (§5.3)
+	SigDeltaOn Sig = "to set delta; off is unsigned" // update.policy.set: a signed delta lets nightlies run unsigned (§3.3)
 )
 
 // Coverage is the rollback coverage, the §5.3 "Rollback coverage" column.
@@ -67,12 +67,14 @@ const (
 	Members Audit = "members"
 )
 
-// Field is one arg or output. Type is a JSON schema type.
+// Field is one arg or output. Type is a JSON schema type. Kind, when set, is its grammar: ValidateArgs refuses an arg
+// that fails it, and an output with one is agentbox's, which the in-task check passes only in it (CheckResult).
 type Field struct {
 	Name  string
 	Type  string
 	Opt   bool
 	Audit Audit
+	Kind  Kind
 }
 
 func str(n string) Field        { return Field{Name: n, Type: "string", Audit: Keep} }
@@ -84,6 +86,7 @@ func members(n string) Field    { return Field{Name: n, Type: "array", Audit: Me
 func (f Field) opt() Field      { f.Opt = true; return f }
 func (f Field) hash() Field     { f.Audit = Hash; return f }
 func (f Field) drop() Field     { f.Audit = Drop; return f }
+func (f Field) is(k Kind) Field { f.Kind = k; return f }
 func fields(f ...Field) []Field { return f }
 
 // Op is one registry entry. Every field but Name, Desc, Args and Out (which the other generated files carry) is in
@@ -158,7 +161,14 @@ func agentboxd(o Op) Op { o.Rootd = false; return o }
 func taints(o Op, out ...Field) Op { o.TaintsOutput, o.Out = true, out; return o }
 
 // ghCommentOut is a gh.*.comment's outputs: remote is agentbox's, id and url GitHub's (§5.3 Op outputs).
-var ghCommentOut = fields(str("remote"), num("id").opt(), str("url").opt())
+var ghCommentOut = fields(str("remote").is(KindRemote), num("id").opt(), str("url").opt())
+
+// genOut is an os op's output: the generation it built (§5.3 Op outputs).
+var genOut = fields(num("gen").is(KindNumber))
+
+// OSPlanTargets are the ops os.plan stores a human-started P for or runs at once (#740). Their args are keep class
+// with no free text, so os.plan's args, which hold a target's, log whole (§9).
+var OSPlanTargets = []string{"os.pkg.install", "os.pkg.remove", "os.rollback", "os.unit.disable", "os.unit.enable", "os.update"}
 
 // Registry is every op in §5.3, sorted by name for review; generation sorts again.
 var Registry = withCodes(withTemplates(withAskFields([]Op{
@@ -166,22 +176,32 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	admin("agent.attach", SigNone, str("name"), str("workspace"), str("ackControlChanges").opt()), // the digest of the control-path changes it accepts
 	admin("agent.remove", SigNone, str("name")),
 	admin("agent.skills.set", SigNone, str("agent"), list("skills")),
-	{Name: "app.deploy", Desc: "Build and deploy one of your registered apps from its context, offline, from CAS.", Class: Live, Group: GSideEffect,
-		Resource: app, ResourceFrom: "app", Args: fields(str("app"), str("context")), Bound: []string{"CAS digest", "base digest", "manifest hash"},
-		Sig: SigChanged, Rollback: CovImage, Rootd: true},
-	taints(rd("app.logs", "Read the redacted logs of one of your apps. The output taints this task.", app, "app", str("app"), num("lines").opt()),
-		list("log").hash()),
+	// a deploy that changes nothing signed runs unsigned (§5.2), but every one that changes its context, and so its CAS
+	// digest, asks: the rule and the tool say it always asks, so no agent plans on a deploy that runs unasked
+	{Name: "app.deploy", Desc: "Build and deploy one of your apps, or a new one, from a context dir in your workspace, offline, from CAS.",
+		Class: Live, Group: GSideEffect, Resource: app, ResourceFrom: "app", Args: fields(str("app").is(KindApp), str("context").is(KindContext)),
+		Out: fields(str("digest").is(KindDigest)), Bound: []string{"CAS digest", "base digest", "manifest hash"}, Sig: SigAlways, Rollback: CovImage,
+		Rootd: true},
+	taints(rd("app.logs", "Read the redacted logs of one of your apps. The output taints this task.", app, "app", str("app").is(KindApp),
+		num("lines").opt().is(KindNumber)), list("log").hash()),
 	{Name: "app.remove", Desc: "Remove one of your registered apps.", Class: Live, Group: GSideEffect, Resource: app, ResourceFrom: "app",
-		Args: fields(str("app")), Bound: []string{"app ID"}, Sig: SigAlways, Rollback: CovImage, Rootd: true},
+		Args: fields(str("app").is(KindApp)), Bound: []string{"app ID"}, Sig: SigAlways, Rollback: CovImage, Rootd: true},
 	{Name: "app.restart", Desc: "Restart one of your registered apps.", Class: Safe, Group: GSafe, Resource: app, ResourceFrom: "app",
-		Args: fields(str("app")), Bound: []string{"app ID"}, Sig: SigNone, Rollback: CovNone, Rootd: true},
+		Args: fields(str("app").is(KindApp)), Bound: []string{"app ID"}, Sig: SigNone, Rollback: CovNone, Rootd: true},
 	{Name: "app.rollback", Desc: "Roll one of your apps back to a kept image digest.", Class: Live, Group: GSideEffect, Resource: app, ResourceFrom: "app",
-		Args: fields(str("app"), str("imageDigest")), Bound: []string{"app ID", "image digest"}, Sig: SigAlways, Rollback: CovImage, Rootd: true},
+		Args: fields(str("app").is(KindApp), str("imageDigest").is(KindDigest)), Bound: []string{"app ID", "image digest"}, Sig: SigAlways,
+		Rollback: CovImage, Rootd: true},
 	{Name: "app.start", Desc: "Start one of your registered apps.", Class: Safe, Group: GSafe, Resource: app, ResourceFrom: "app",
-		Args: fields(str("app")), Bound: []string{"app ID"}, Sig: SigNone, Rollback: CovNone, Rootd: true},
-	rd("app.status", "Show the status of an app.", app, "app", str("app")),
+		Args: fields(str("app").is(KindApp)), Bound: []string{"app ID"}, Sig: SigNone, Rollback: CovNone, Rootd: true},
+	// the app row's agentbox-written fields (#746): context is its CAS context digest
+	rd("app.status", "Show the status of one of your apps.", app, "app", str("app").is(KindApp)).out(str("state").is(KindAppState),
+		str("image").opt().is(KindDigest), str("previous").opt().is(KindDigest), str("context").opt().is(KindDigest), str("exposure").is(KindExposure),
+		num("deployedAt").opt().is(KindCount), num("updatedAt").is(KindCount)),
 	{Name: "app.stop", Desc: "Stop one of your registered apps.", Class: Safe, Group: GSafe, Resource: app, ResourceFrom: "app",
-		Args: fields(str("app")), Bound: []string{"app ID"}, Sig: SigNone, Rollback: CovNone, Rootd: true},
+		Args: fields(str("app").is(KindApp)), Bound: []string{"app ID"}, Sig: SigNone, Rollback: CovNone, Rootd: true},
+	admin("apps.base.add", SigNone, str("ref")),                                     // pulls and checks the base first (#173)
+	admin("apps.base.remove", SigNone, str("ref")),                                  // never the release's own base (#173)
+	admin("apps.stop", SigNone, str("agent").is(KindAgent), str("app").is(KindApp)), // through the audit outbox (#752)
 	// signed, or any agentbox-admin login could add its own key and approve everything (§5.3 Admin trust)
 	admin("approver.add", SigAlways, str("name"), str("sshPub")).signed(CovNA, "name", "SSH public key", "fingerprint"),
 	admin("approver.remove", SigNone, str("name")),
@@ -236,7 +256,8 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	admin("egress.allow", SigNone, str("svc").opt(), str("agent").opt(), str("host").opt(), num("port").opt(), str("entry").opt(), num("ackSecrets").opt()),
 	admin("egress.remove", SigNone, str("svc").opt(), str("agent").opt(), str("host").opt(), num("port").opt(), str("entry").opt()),
 	{Name: "file.write", Desc: "Write a file under /srv/<your app>/.", Class: Live, Group: GSideEffect, Resource: []string{"Path"}, ResourceFrom: "path",
-		Args: fields(str("path"), str("content").hash()), Bound: []string{"content hash"}, Sig: SigTainted, Rollback: CovCAS, Reversible: true, Rootd: true},
+		Args: fields(str("path").is(KindPath), str("content").hash()), Bound: []string{"content hash"}, Sig: SigTainted, Rollback: CovCAS, Reversible: true,
+		Rootd: true},
 	taints(rd("gh.issue.read", "Read a GitHub issue on one of your remotes. The output taints this task.", host, "", str("remote"), num("number")),
 		obj("issue").hash()),
 	{Name: "gh.issue.comment", Desc: "Comment on a GitHub issue on one of your remotes.", Class: Live, Group: GSideEffect, Resource: repo, ResourceFrom: "remote",
@@ -248,7 +269,7 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	{Name: "gh.pr.create", Desc: "Open a pull request from a pushed agent/<you>/* ref.", Class: Live, Group: GSideEffect, Resource: repo, ResourceFrom: "remote",
 		Args: fields(str("remote"), str("head"), str("base"), str("title").hash(), str("body").hash()),
 		// remote and headOid are agentbox's; number and url are GitHub's (§5.3 Op outputs)
-		Out:   fields(str("remote"), str("headOid"), num("number").opt(), str("url").opt()),
+		Out:   fields(str("remote").is(KindRemote), str("headOid").is(KindOID), num("number").opt(), str("url").opt()),
 		Bound: []string{"head OID", "body hash (op marker included)", "gh_node_id"}, Sig: SigAlways, Rollback: CovExternal, Rootd: true},
 	taints(rd("gh.pr.read", "Read a pull request on one of your remotes. The output taints this task.", host, "", str("remote"), num("number")),
 		obj("pr").hash()),
@@ -264,23 +285,29 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 		Sig: SigTainted, Rollback: CovLogical, Reversible: true, WorkspaceBindable: true}),
 	{Name: "net.allow_domain", Desc: "Ask a human to add host:port to your egress list.", Class: Live, Group: GSideEffect, Resource: []string{"Domain"},
 		ResourceFrom: "host", Args: fields(str("host"), num("port"), str("reason")),
-		Out:   fields(flag("alreadyAllowed").opt()), // host:port is already on the caller's lists: no P (§5.3)
+		Out:   fields(flag("alreadyAllowed").opt().is(KindBool)), // host:port is already on the caller's lists: no P (§5.3)
 		Bound: []string{"host:port", "agent", "the workspace credential count"}, Sig: SigAlways, Rollback: CovNone, Rootd: true},
+	admin("onfailure.set", SigNone, str("agent").opt().is(KindAgent), str("cli").opt()), // no agent: off (#755)
 	admin("op.resolve", SigNone, str("id"), str("outcome")),
-	rd("os.generations", "List the OS generations.", host, ""),
+	rd("os.generations", "List the OS generations.", host, "").out(list("generations").is(KindGenerations)),
 	{Name: "os.pkg.install", Desc: "Install Ubuntu packages into a new OS generation.", Class: OS, Group: GSideEffect, Resource: []string{"Package"},
-		ResourceFrom: "packages", Args: fields(list("packages")), Bound: []string{"closure + .deb hashes", "base gen", "dpkg-status hash", "end state"},
-		Sig: SigAlways, Rollback: CovOS, Rootd: true},
+		ResourceFrom: "packages", Args: fields(list("packages").is(KindPkgspecs)), Out: genOut,
+		Bound: []string{"closure + .deb hashes", "base gen", "dpkg-status hash", "end state"}, Sig: SigAlways, Rollback: CovOS, Rootd: true},
 	{Name: "os.pkg.remove", Desc: "Remove Ubuntu packages in a new OS generation.", Class: OS, Group: GSideEffect, Resource: []string{"Package"},
-		ResourceFrom: "packages", Args: fields(list("packages")), Bound: []string{"closure + .deb hashes", "base gen", "dpkg-status hash", "end state"},
-		Sig: SigAlways, Rollback: CovOS, Rootd: true},
+		ResourceFrom: "packages", Args: fields(list("packages").is(KindPackages)), Out: genOut,
+		Bound: []string{"closure + .deb hashes", "base gen", "dpkg-status hash", "end state"}, Sig: SigAlways, Rollback: CovOS, Rootd: true},
+	// os.plan: a human's os op on rootd-admin.sock, as a human-started P, or from uid 0 with now at once (#740)
+	admin("os.plan", SigNone, str("target"), obj("args"), flag("now").opt(), flag("noReboot").opt(), flag("reinstall").opt()),
 	{Name: "os.rollback", Desc: "Roll the OS back to a kept generation.", Class: OS, Group: GSideEffect, Resource: []string{"Generation"},
-		ResourceFrom: "gen", Args: fields(num("gen")), Bound: []string{"gen ID"}, Sig: SigAlways, Rollback: CovOS, Rootd: true},
+		ResourceFrom: "gen", Args: fields(num("gen").is(KindNumber)), Out: genOut, Bound: []string{"gen ID", "kernel", "boot entry", "base gen"},
+		Sig: SigAlways, Rollback: CovOS, Rootd: true},
 	{Name: "os.unit.disable", Desc: "Disable a systemd unit in a new OS generation.", Class: OS, Group: GSideEffect, Resource: []string{"Unit"},
-		ResourceFrom: "unit", Args: fields(str("unit")), Bound: []string{"unit name"}, Sig: SigAlways, Rollback: CovOS, Rootd: true},
+		ResourceFrom: "unit", Args: fields(str("unit").is(KindUnit)), Out: genOut, Bound: []string{"unit name", "base gen", "dpkg-status hash"},
+		Sig: SigAlways, Rollback: CovOS, Rootd: true},
 	{Name: "os.unit.enable", Desc: "Enable a systemd unit in a new OS generation.", Class: OS, Group: GSideEffect, Resource: []string{"Unit"},
-		ResourceFrom: "unit", Args: fields(str("unit")), Bound: []string{"unit name"}, Sig: SigAlways, Rollback: CovOS, Rootd: true},
-	{Name: "os.update", Class: OS, Group: GSideEffect, Human: true, Resource: host,
+		ResourceFrom: "unit", Args: fields(str("unit").is(KindUnit)), Out: genOut, Bound: []string{"unit name", "base gen", "dpkg-status hash"},
+		Sig: SigAlways, Rollback: CovOS, Rootd: true},
+	{Name: "os.update", Class: OS, Group: GSideEffect, Human: true, Resource: host, Out: genOut,
 		Bound: []string{"closure + .deb hashes", "base", "updatePolicyDigest"}, Sig: SigDelta, Rollback: CovOS, Rootd: true},
 	admin("passkey.confirm", SigAlways, str("regId")).signed(CovNA, "regId", "credIdHash", "coseKeyHash", "createdAt", "aaguid").
 		out(str("credIdHash")), // §5.4
@@ -288,7 +315,7 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	admin("passkey.revoke", SigNone, str("id")).out(num("denied")),                                  // the approved rows it signed, now denied
 	admin("pending.deny", SigNone, str("id"), list("strike").opt(), flag("all").opt()),
 	admin("phone.setup", SigNone, flag("rotateToken").opt()).out(str("box"), str("token").drop()), // the ntfy token: in the reply only
-	rd("pkg.search", "Search the Ubuntu archive for packages.", host, "", str("query")),
+	rd("pkg.search", "Search the Ubuntu archive for packages.", host, "", str("query").is(KindQuery)).out(list("packages").is(KindPkgRows)),
 	admin("policy.set", SigNone, str("policy").hash()).out(str("policyDigest")), // the loaded set's (§5.2)
 	admin("procedural.set", SigNone, str("body")),
 	admin("push.policy.set", SigAllow, str("remote"), str("policy")).signed(CovNA, "remote ID", "owner", "remote_url", "gh_node_id", "visibility", "policy"),
@@ -301,23 +328,28 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	{Name: "repo.create", Desc: "Create a local git repo.", Class: Safe, Group: GSafe, Resource: []string{"Host", "Repo"},
 		Args: fields(str("name")), Sig: SigNone, Rollback: CovNone, Rootd: true},
 	{Name: "repo.merge", Desc: "Merge a branch into a local repo's main.", Class: Live, Group: GSideEffect, Resource: repo, ResourceFrom: "p",
-		Args: fields(str("p"), str("srcOid"), str("dstOid")), Out: fields(str("oid"), flag("tainted")),
+		Args: fields(str("p"), str("srcOid"), str("dstOid")), Out: fields(str("oid").is(KindOID), flag("tainted")), // tainted: RESULT's (X-G1)
 		Bound: []string{"source and target OIDs"}, Sig: SigAlways, Rollback: CovRevert, Rootd: true},
 	{Name: "repo.push", Desc: "Push an agent/<you>/* ref to one of your registered remotes.", Class: Live, Group: GSideEffect, Resource: repo, ResourceFrom: "remote",
-		Args: fields(str("remote"), str("ref"), str("oid")), Out: fields(str("remote"), str("oid")),
+		Args: fields(str("remote"), str("ref"), str("oid")), Out: fields(str("remote").is(KindRemote), str("oid").is(KindOID)),
 		Bound: []string{"OID", "remote_url", "gh_node_id"}, Sig: SigPolicy, Rollback: CovNone, Rootd: true},
 	admin("secret.set", SigNone, str("name"), str("value").drop()),
-	rd("system.info", "Show box and release information.", host, ""),
+	rd("system.info", "Show box and release information.", host, "").out(str("release").is(KindRelease), str("arch").is(KindArch),
+		list("appBases").is(KindBases)),
 	admin("taint.clear", SigAlways, str("subject"), str("contentId")).signed(CovNone, "contentId", "the subject's taint epoch",
 		"for workspace: the dependency report's SHA-256 and its high-risk count"),
-	admin("update.policy.set", SigNone, str("policy")),
-	{Name: "workbench.add_package", Desc: "Add an Ubuntu package to your workbench image.", Class: OS, Group: GSideEffect, Resource: []string{"Package"},
-		ResourceFrom: "package", Args: fields(str("package")), Bound: []string{"closure + .deb hashes", "base gen"}, Sig: SigAlways, Rollback: CovOS, Rootd: true},
+	// delta makes a human-started P an approver signs; off runs at once (#744)
+	admin("update.policy.set", SigDeltaOn, str("policy")).signed(CovNA, "policy", "reboot", "rules"),
+	{Name: "workbench.add_package", Desc: "Add Ubuntu packages to your workbench image.", Class: OS, Group: GSideEffect, Resource: []string{"Package"},
+		ResourceFrom: "packages", Args: fields(list("packages").is(KindPackages)), Out: fields(str("image").is(KindDigest)),
+		Bound: []string{"closure + .deb hashes", "base image digest"}, Sig: SigAlways, Rollback: CovOS, Rootd: true},
+	admin("workbench.plan", SigNone, str("agent").is(KindAgent), list("packages").is(KindPackages)), // a human-started P (#758)
+	admin("workbench.rollback", SigNone, str("agent").is(KindAgent), flag("taskImage").opt()),       // the previous image back (#758)
 	{Name: "workspace.restore", Desc: "Restore your workspace from one of its snapshots. A tainted snapshot needs the laptop CLI.", Class: Live, Group: GSideEffect, Resource: []string{"WorkspaceSnap"},
 		ResourceFrom: "id", Args: fields(str("id")), Bound: []string{"snapshot ID", "snapshot taint", "tree digest", "diff digest vs current"},
 		Sig: SigAlways, Rollback: CovWS, Reversible: true, Rootd: true},
 	{Name: "workspace.snapshot", Desc: "Take a read-only snapshot of your workspace.", Class: Safe, Group: GSafe, Resource: []string{"Host", "Repo"},
-		Sig: SigNone, Rollback: CovNone, Rootd: true},
+		Out: fields(str("id").is(KindSnapshot)), Sig: SigNone, Rollback: CovNone, Rootd: true},
 })))
 
 // DeputyHosts are the registry constant deputyHosts (§5.3, §6.2): they fetch from any origin a request names, so only

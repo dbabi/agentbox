@@ -241,8 +241,9 @@ func TestCedarContext(t *testing.T) {
 
 // #348: Cedar's resources as the gate builds them: ResourcesFor's, a Domain lowercased with one trailing dot removed,
 // and under the test effect (TestApps) a clean path under /srv/<executor>/ with App::"<executor>", the executor's.
-// Every other path's app is the missing one, owned by Agent::"". A resource ResourcesFor can't build is POLICY_ERROR,
-// which Cedar's pass never reaches.
+// Every other path's app is the missing one, owned by Agent::"". #736: a path that is not clean, and an empty package
+// list, fail their kinds, so Cedar's pass never sees them: the gate sends the os or live op on to rootd with Cedar's
+// Run, and the floor refuses it INVALID_ARGS.
 func TestCedarResources(t *testing.T) {
 	st := &stub{d: policy.Decision{Outcome: policy.Run}}
 	var fwd map[string]any
@@ -276,7 +277,7 @@ func TestCedarResources(t *testing.T) {
 		path      string
 		off, test string
 	}{{"/srv/claude/a", "claude/claude ", "claude claude"}, {"/srv/other/a", "claude/other ", "claude/other "},
-		{"/srv/claude/../x/a", "none", "none"}, {"/srv/claude/", "none", "none"}, {"/srv/claude/d/a", "claude/claude ", "claude claude"}} {
+		{"/srv/claude/d/a", "claude/claude ", "claude claude"}} {
 		for _, test := range []bool{false, true} {
 			s.TestApps = test
 			want := map[bool]string{false: c.off, true: c.test}[test]
@@ -286,13 +287,15 @@ func TestCedarResources(t *testing.T) {
 		}
 	}
 	s.TestApps = false
-	// no packages: ResourcesFor builds no resource, so it is POLICY_ERROR with no Cedar pass, and the Deny of this os
-	// op goes to rootd
-	st.reset(st.d)
-	r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"os.pkg.install","params":{"packages":[]}}`)
-	c, _ := fwd["cedar"].(map[string]any)
-	if d, _ := c["denial"].(ops.Denial); len(st.ins) != 0 || r.Error != nil || c["outcome"] != "deny" || d.Code != "POLICY_ERROR" || d.By != "cedar" {
-		t.Errorf("no packages: %d passes, %v, %+v", len(st.ins), c, r)
+	for _, req := range []string{`"file.write","params":{"path":"/srv/claude/../x/a","content":"c"}`, `"file.write","params":{"path":"/srv/claude/","content":"c"}`,
+		`"os.pkg.install","params":{"packages":[]}`} {
+		st.reset(st.d)
+		fwd = nil
+		r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":`+req+`}`)
+		c, _ := fwd["cedar"].(map[string]any)
+		if len(st.ins) != 0 || r.Error != nil || c["outcome"] != "run" || c["denial"] != nil {
+			t.Errorf("%s: %d passes, %v, %+v", req, len(st.ins), c, r)
+		}
 	}
 }
 

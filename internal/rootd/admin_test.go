@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/resolve"
@@ -456,5 +457,16 @@ func TestAuditExport(t *testing.T) {
 	s.cfg.AuditDir = filepath.Join(dir, "gone")
 	if line, rest := exportOf(s); !strings.HasPrefix(line, `{"error":"open `) || !strings.Contains(line, `"ok":false`) || len(rest) != 0 {
 		t.Errorf("an audit dir it can't read: %s, then %q", line, rest)
+	}
+}
+
+// #736: status on rootd-admin.sock replies {ok, release: {version, registryDigest}}, agentbox status's first section:
+// the release this rootd runs and the digest of the registry it checked at start.
+func TestStatusReply(t *testing.T) {
+	s := &server{cfg: Config{Version: "0.7.0"}}
+	rep := s.admin(request{Op: "status"}, peer{})
+	b, _ := json.Marshal(rep)
+	if want := `{"ok":true,"release":{"registryDigest":"` + ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
+		t.Errorf("status: %s, want %s", b, want)
 	}
 }

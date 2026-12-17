@@ -472,12 +472,15 @@ func TestLaptopArgs(t *testing.T) {
 }
 
 // #352: where /run/agentbox-rootd exists, agentbox approve and passkey confirm refuse and run nothing, unless
-// AGENTBOX_TEST_APPROVE_ON_BOX=1: the box holds no approver key.
+// AGENTBOX_TEST_APPROVE_ON_BOX=1: the box holds no approver key. #736: like every test hook, it needs the test-box file.
 func TestLaptopOnBox(t *testing.T) {
 	r := newRig(t)
 	r.set("get", getLine(t, mergeP(), map[string]string{}, nil))
 	boxDir = r.box // it exists
-	for _, v := range []string{"", "0", "true", "yes", " 1"} {
+	saved := testBox
+	t.Cleanup(func() { testBox = saved })
+	testBox = filepath.Join(t.TempDir(), "test-box")
+	for _, v := range []string{"", "0", "true", "yes", " 1", "1"} { // 1 too: no test-box file yet
 		t.Setenv("AGENTBOX_TEST_APPROVE_ON_BOX", v)
 		for _, args := range [][]string{laptopArgv, {"passkey", "confirm", "--box", "box", "--key", "approver", regID}, {"approve", "--nope"}} {
 			_, _, calls, err := r.run(srcOid[:8]+"\n", args...)
@@ -486,9 +489,11 @@ func TestLaptopOnBox(t *testing.T) {
 			}
 		}
 	}
-	t.Setenv("AGENTBOX_TEST_APPROVE_ON_BOX", "1")
+	if err := os.WriteFile(testBox, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, calls, err := r.run(srcOid[:8]+"\n", laptopArgv...); err != nil || len(calls) != 3 {
-		t.Errorf("AGENTBOX_TEST_APPROVE_ON_BOX=1: %v, calls %q", err, calls)
+		t.Errorf("AGENTBOX_TEST_APPROVE_ON_BOX=1 on a test box: %v, calls %q", err, calls)
 	}
 }
 

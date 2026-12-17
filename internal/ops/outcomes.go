@@ -11,11 +11,14 @@ import (
 // sets Op.Codes from the lists below, Validate checks them, and the outcome recorders in rootd's and the gate's tests
 // fail on a reply whose code its op doesn't declare (#26).
 
-// effectOps are the agent ops rootd runs through an executor in this release (rootd's executors; file.write's only on
-// a test box): each can ask, a human's approval re-checks it, and its INTENT and RESULT settle it. Every other op that
-// reaches rootd is FLOOR_NEVER{never_available} at the executor check, but for the gh.* reads, which run.
-var effectOps = []string{"ask.batch", "file.write", "gh.issue.comment", "gh.pr.comment", "gh.pr.create", "net.allow_domain", "repo.create",
-	"repo.merge", "repo.push"}
+// effectOps are the ops rootd runs through an executor (rootd's executors, and milestone 7's as their issues land):
+// each can ask, a human's approval re-checks it, and its INTENT and RESULT settle it. Until its executor lands, an op
+// here is FLOOR_NEVER{never_available} at the executor check, a code every op that reaches rootd declares. Reads stay
+// out: they never ask, so the effect codes would be declared and never returned. os.update is no agent's, so it
+// declares no codes.
+var effectOps = []string{"app.deploy", "app.remove", "app.restart", "app.rollback", "app.start", "app.stop", "ask.batch", "file.write",
+	"gh.issue.comment", "gh.pr.comment", "gh.pr.create", "net.allow_domain", "os.pkg.install", "os.pkg.remove", "os.rollback", "os.unit.disable",
+	"os.unit.enable", "os.update", "repo.create", "repo.merge", "repo.push", "workbench.add_package", "workspace.restore", "workspace.snapshot"}
 
 var (
 	// every op: the gate's line cap and schema check, and an ended task
@@ -30,8 +33,8 @@ var (
 	effectCodes = []Code{AuditUnavailable, Stale, Indeterminate, NeedsSignature, AskDenied, AskExpired, AskCap, AdmissionRejected}
 	// a git write's canary, namespace and OID checks, and GitHub's refusal
 	gitCodes = []Code{ExfilCanary, RefOutsideNamespace, OidNotInRemoteRepo, RemoteRejected}
-	// a gh.* read: its INTENT, the repo's re-check and GitHub's refusal
-	readCodes = []Code{AuditUnavailable, Stale, RemoteRejected}
+	// a gh.* read past its INTENT: the repo's re-check and GitHub's refusal
+	readCodes = []Code{Stale, RemoteRejected}
 )
 
 // opCodes are the codes o may get back, in table order.
@@ -45,8 +48,11 @@ func opCodes(o Op) []Code {
 		return order(append(c, unbuiltCodes...))
 	case o.Name == "ask.quote":
 		c = append(c, AuditUnavailable) // the quote's one taint read; its items' prices are their own ops' codes
-	case o.TaintsOutput && strings.HasPrefix(o.Name, "gh."):
-		c = append(c, readCodes...)
+	case o.TaintsOutput:
+		c = append(c, AuditUnavailable) // its INTENT, which taints the caller before any output (§5.3 Read taint rule)
+		if strings.HasPrefix(o.Name, "gh.") {
+			c = append(c, readCodes...)
+		}
 	case slices.Contains(effectOps, o.Name):
 		c = append(c, effectCodes...)
 	}
@@ -57,8 +63,11 @@ func opCodes(o Op) []Code {
 	if o.Name == "ask.batch" || len(o.Batch) > 0 {
 		c = append(c, BatchAborted) // a member an earlier one's failure kept from running
 	}
-	if o.Name == "net.allow_domain" {
-		c = append(c, HumanOnly) // a deputy host (#359)
+	if o.Name == "net.allow_domain" || o.Name == "app.deploy" {
+		c = append(c, HumanOnly) // a deputy host, asked for or in a manifest's egress (#359, #747)
+	}
+	if strings.HasPrefix(o.Name, "workspace.") {
+		c = append(c, NestedSubvolume) // a workspace that holds one can't be snapshotted or swapped (§4.1)
 	}
 	return order(c)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -41,10 +42,10 @@ var batchRoles = map[string][]string{
 // exactOps: ops whose quote skips no check (§5.2 Quotes skips decide, resolution, GitHub, osbuild-fetch, file and repo
 // reads, binder writes). Their cost follows from args, the caller's taint and DB rows alone. Every other quotable op
 // reads something a quote skips: repo.push and repo.merge read git/, file.write /srv, app.deploy the context, os.pkg.*
-// and workbench.add_package need osbuild-fetch, gh.pr.create checks the head OID in the remote repo, and
-// workspace.restore digests the tree.
+// and workbench.add_package need osbuild-fetch, os.rollback and os.unit.* the generations and the dpkg status they
+// bind (#743), gh.pr.create checks the head OID in the remote repo, and workspace.restore digests the tree.
 var exactOps = []string{"app.remove", "app.restart", "app.rollback", "app.start", "app.stop", "gh.issue.comment", "gh.pr.comment",
-	"memory.forget", "memory.write", "net.allow_domain", "os.rollback", "os.unit.disable", "os.unit.enable", "repo.create", "workspace.snapshot"}
+	"memory.forget", "memory.write", "net.allow_domain", "repo.create", "workspace.snapshot"}
 
 // casBinders: ops whose binding admission writes CAS objects (§5.2 Binding admission).
 var casBinders = []string{"app.deploy", "file.write", "os.pkg.install", "os.pkg.remove", "os.update", "workbench.add_package"}
@@ -150,7 +151,11 @@ type AskResult struct {
 	Digest  string `json:"digest,omitempty"`
 	Gen     int64  `json:"gen,omitempty"`
 	Remote  string `json:"remote,omitempty"`
+	Image   string `json:"image,omitempty"` // workbench.add_package's image
 }
+
+// askResultFields are AskResult's fields, in its order.
+var askResultFields = []string{"oid", "headOid", "digest", "gen", "remote", "image"}
 
 type AskMember struct {
 	Idx   int64  `json:"idx"`
@@ -193,26 +198,39 @@ var (
 // An ask's expiresAt is a Unix ms time from 2001 to 2100: a small number there could only be a smuggled one.
 const minMs, maxMs = 1_000_000_000_000, 4_102_444_800_000
 
-// resultFields are the agentbox-generated outputs an op's ask.status result may carry (§5.3 Op outputs). Any other
-// field for that op is a channel a gate could put a GitHub-assigned number in.
-func resultFields(op string) []string {
-	switch {
-	case op == "repo.push":
-		return []string{"oid", "remote"}
-	case op == "repo.merge":
-		return []string{"oid"}
-	case op == "gh.pr.create":
-		return []string{"headOid", "remote"}
-	case op == "gh.pr.comment" || op == "gh.issue.comment":
-		return []string{"remote"}
-	case op == "ask.batch":
-		return []string{"oid", "remote", "headOid"} // its repo.push and gh.pr.create members
-	case strings.HasPrefix(op, "os."):
-		return []string{"gen"}
-	case op == "app.deploy", strings.HasPrefix(op, "workspace."):
-		return []string{"digest"}
+// outField is op's agent-visible output k (§5.3 Op outputs): its Out field with a kind, or for ask.batch one of its
+// members'. nil is a field the task never sees: GitHub's numbers and URLs, repo.merge's taint flag, or none at all.
+func outField(o Op, k string) *Field {
+	if o.Name == "ask.batch" {
+		for _, m := range slices.Sorted(maps.Keys(batchRoles)) {
+			mo, _ := opDef(m)
+			if f := outField(mo, k); f != nil {
+				return f
+			}
+		}
+		return nil
+	}
+	if f := fieldOf(o.Out, k); f != nil && f.Kind != "" {
+		return f
 	}
 	return nil
+}
+
+// resultFields are the agentbox-generated outputs an op's ask.status result may carry (§5.3 Op outputs): its
+// agent-visible outputs that AskResult holds. Any other field for that op is a channel a gate could put a
+// GitHub-assigned number in. A read or coordination op never asks (policy.Authorize), so no row holds its outputs.
+func resultFields(op string) []string {
+	o, _ := opDef(op)
+	if o.Group == GRead || o.Group == GCoord {
+		return nil
+	}
+	var f []string
+	for _, k := range askResultFields {
+		if outField(o, k) != nil {
+			f = append(f, k)
+		}
+	}
+	return f
 }
 
 // ResultOf is op's ask.status result from its stored outputs out (§5.3 Op outputs): only the agentbox-generated
@@ -227,7 +245,7 @@ func ResultOf(op string, out map[string]any) AskResult {
 		}
 		return ""
 	}
-	r.OID, r.HeadOID, r.Remote = text("oid", reOID), text("headOid", reOID), text("remote", reRemote)
+	r.OID, r.HeadOID, r.Remote, r.Image = text("oid", reOID), text("headOid", reOID), text("remote", reRemote), text("image", hexSHA)
 	if d := text("digest", reDigest); len(d) == 64 {
 		r.Digest = d
 	}
@@ -251,7 +269,8 @@ func RowCode(reason string) (code, what string) {
 	return code, what
 }
 
-// Channel is o's NEEDS_SIGNATURE and ask.status channel: cli_or_phone only for a reversible op (§5.4).
+// Channel is o's NEEDS_SIGNATURE and ask.status channel: cli_or_phone only for a reversible op (§5.4). An ask of
+// cliAsks may be cli instead (Slots.Channel).
 func (o Op) Channel() string { return channelOf(o) }
 
 func resultFieldsDoc(reg []Op) map[string][]string {
@@ -463,7 +482,8 @@ func CheckStatusReply(b []byte) ([]byte, error) {
 	if a := r.Ask; a != nil {
 		o, ok := opDef(a.Op)
 		ok = ok && o.Group != "" && !o.Human // a row's op is one an agent may submit, never an admin or Human-only op (#221)
-		if !ids.Is(ids.Pending, a.ID) || !ok || !slices.Contains(askStates, a.State) || a.Channel != channelOf(o) || a.ExpiresAt < minMs || a.ExpiresAt > maxMs {
+		if !ids.Is(ids.Pending, a.ID) || !ok || !slices.Contains(askStates, a.State) || !slices.Contains(channelsOf(o), a.Channel) ||
+			a.ExpiresAt < minMs || a.ExpiresAt > maxMs {
 			return nil, errors.New("bad ask row")
 		}
 		if _, ok := LookupCode(a.Code); a.Code != "" && !ok {
@@ -477,10 +497,12 @@ func CheckStatusReply(b []byte) ([]byte, error) {
 		}
 		if x := a.Result; x != nil {
 			if x.OID != "" && !reOID.MatchString(x.OID) || x.HeadOID != "" && !reOID.MatchString(x.HeadOID) ||
-				x.Digest != "" && !(reDigest.MatchString(x.Digest) && len(x.Digest) == 64) || x.Gen < 0 || x.Remote != "" && !reRemote.MatchString(x.Remote) {
+				x.Digest != "" && !(reDigest.MatchString(x.Digest) && len(x.Digest) == 64) || x.Gen < 0 || x.Remote != "" && !reRemote.MatchString(x.Remote) ||
+				x.Image != "" && !hexSHA.MatchString(x.Image) {
 				return nil, errors.New("bad result")
 			}
-			for k, set := range map[string]bool{"oid": x.OID != "", "headOid": x.HeadOID != "", "digest": x.Digest != "", "gen": x.Gen != 0, "remote": x.Remote != ""} {
+			for k, set := range map[string]bool{"oid": x.OID != "", "headOid": x.HeadOID != "", "digest": x.Digest != "", "gen": x.Gen != 0, "remote": x.Remote != "",
+				"image": x.Image != ""} {
 				if set && !slices.Contains(resultFields(a.Op), k) {
 					return nil, fmt.Errorf("result.%s is not an output of %s", k, a.Op)
 				}

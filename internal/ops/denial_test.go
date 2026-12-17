@@ -82,29 +82,58 @@ func TestGoldenAppendOnly(t *testing.T) {
 	if AppendOnly([]byte("A fix x:fix\n"), []byte("A fix x:fixed\n")) == nil {
 		t.Error("x:fix to x:fixed passes")
 	}
+	t.Run("milestone 7", milestone7AppendOnly)
 }
 
-// C-G1: a NEEDS_SIGNATURE channel that disagrees with reversible refuses startup.
+// C-G1: a NEEDS_SIGNATURE channel that disagrees with reversible refuses startup. #736: a restore of a tainted snapshot
+// and a file.write that creates ask on the CLI only, so those two may say cli; no other reversible op may, and no op
+// that is not reversible says cli_or_phone.
 func TestChannelsMatchReversible(t *testing.T) {
+	var both []string
 	for _, o := range cedarOps(Registry) {
 		if o.Sig == SigNone {
 			continue
 		}
-		d := Deny(NeedsSignature, "", Slots{Op: o.Name, Pending: ids.New(ids.Pending)})
-		if want := map[bool]string{true: "cli_or_phone", false: "cli"}[o.Reversible]; d.Channel != want {
-			t.Errorf("%s: channel %s, want %s", o.Name, d.Channel, want)
+		want := map[bool]string{true: "cli_or_phone", false: "cli"}[o.Reversible]
+		for _, asked := range []string{"", "cli", "cli_or_phone", "phone"} {
+			d := Deny(NeedsSignature, "", Slots{Op: o.Name, Pending: ids.New(ids.Pending), Channel: asked})
+			got := want
+			if asked == "cli" && slices.Contains(cliAsks, o.Name) {
+				got = "cli"
+			}
+			if d.Channel != got {
+				t.Errorf("%s asked for %q: channel %s, want %s", o.Name, asked, d.Channel, got)
+			}
+			if p, err := ParseDenial(d.JSON()); err != nil || p.Channel != d.Channel {
+				t.Errorf("%s on %s: %v", o.Name, d.Channel, err)
+			}
+		}
+		if len(channelsOf(o)) > 1 {
+			both = append(both, o.Name)
 		}
 	}
-	dir := t.TempDir()
-	for _, f := range Shipped {
-		b, _ := os.ReadFile(filepath.Join(genDir, f))
-		if f == DenialFile {
-			b = bytes.Replace(b, []byte(`"file.write": "cli_or_phone"`), []byte(`"file.write": "cli"`), 1)
-		}
-		os.WriteFile(filepath.Join(dir, f), b, 0o644)
+	if strings.Join(both, " ") != "file.write workspace.restore" {
+		t.Errorf("ops whose ask may be cli or cli_or_phone: %v", both)
 	}
-	if err := Check(dir); err == nil || !strings.Contains(err.Error(), "channel") {
-		t.Fatalf("a shipped channel that disagrees with reversible: %v", err)
+	for name, tamper := range map[string][2]string{
+		"a phone op on the CLI only":    {"\"memory.write\": [\n      \"cli_or_phone\"\n    ]", "\"memory.write\": [\n      \"cli\"\n    ]"},
+		"a CLI op on the phone":         {"\"repo.push\": [\n      \"cli\"\n    ]", "\"repo.push\": [\n      \"cli\",\n      \"cli_or_phone\"\n    ]"},
+		"a creating write to the phone": {"\"file.write\": [\n      \"cli\",\n      \"cli_or_phone\"\n    ]", "\"file.write\": [\n      \"cli_or_phone\"\n    ]"},
+	} {
+		dir := t.TempDir()
+		for _, f := range Shipped {
+			b, _ := os.ReadFile(filepath.Join(genDir, f))
+			if f == DenialFile {
+				if !bytes.Contains(b, []byte(tamper[0])) {
+					t.Fatalf("%s: no %q in %s", name, tamper[0], f)
+				}
+				b = bytes.Replace(b, []byte(tamper[0]), []byte(tamper[1]), 1)
+			}
+			os.WriteFile(filepath.Join(dir, f), b, 0o644)
+		}
+		if err := Check(dir); err == nil || !strings.Contains(err.Error(), "channel") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

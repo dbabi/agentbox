@@ -18,6 +18,8 @@
 #          their audit.head; rootd's INTENT takes h, bound, sig, batch and batchH, its RESULT batch and batchH, and an h
 #          without its bound is BAD_RECORD; audit.head on rootd.sock names the newest segment's last record (number, seq,
 #          line SHA-256) and writes nothing, also in disk-full mode, after the seal crashes and after the reboot.
+#          #736: an app's CONNECT record is ACKed on the proxy's socket only, with exactly its keys and no taint row, and a
+#          milestone 7 ALERT reason on rootd's only, with exactly its keys.
 # Checks print PASS/FAIL to .vm/audit-gate.txt, command output goes to .vm/audit-gate.log; exit 1 on any FAIL. The VM is
 # powered off at the end. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -105,6 +107,17 @@ check "a DENY with an unknown code, an enforcer its code lacks, a free-text fiel
   nack BAD_RECORD agentbox agentboxd "{$d,\"code\":\"INVALID_ARGS\",\"op\":\"file.write\",\"args\":{\"content\":\"sk-secret\"}}" &&
   nack BAD_RECORD agentbox agentboxd "{$d,\"code\":\"EGRESS_NOT_ALLOWLISTED\",\"subject\":{\"host\":\"sk-dup secret\",\"host\":\"a.example\"}}" &&
   ! grep -qF sk-secret $D/$(newest) && ! grep -qF sk-dup $D/$(newest)'
+# #736: an app's tunnel is a CONNECT record, the proxy's only, which raises no taint row; a milestone 7 ALERT reason is
+# rootd's only, with exactly its keys
+check "a CONNECT record is ACKed on the proxy's socket and refused on rootd's and keys', with no taint row" '
+  c="{\"type\":\"CONNECT\",\"app\":7,\"owner\":\"gate#1\",\"host\":\"connect.gate.test\",\"port\":443,\"class\":\"untrusted\"}"
+  n=$(python3 -c "import sqlite3,sys; print(sqlite3.connect(\"file:\"+sys.argv[1]+\"?mode=ro\",uri=True).execute(\"select count(*) from taint\").fetchone()[0])" $D/taint.db) &&
+  psend agentbox-proxy proxy "$c" && nack NOT_ALLOWED root rootd "$c" && nack NOT_ALLOWED agentbox-keys keys "$c" &&
+  nack BAD_RECORD agentbox-proxy proxy "${c%\}},\"task\":\"task:x\"}" && grep -qF connect.gate.test $D/$(newest) &&
+  [ "$(python3 -c "import sqlite3,sys; print(sqlite3.connect(\"file:\"+sys.argv[1]+\"?mode=ro\",uri=True).execute(\"select count(*) from taint\").fetchone()[0])" $D/taint.db)" = "$n" ]'
+check "an ALERT of a milestone 7 reason is ACKed from rootd with exactly its keys, refused from keys and with an extra key" '
+  a="{\"type\":\"ALERT\",\"reason\":\"kernel_stale\",\"days\":8}"
+  send "$a" && nack NOT_ALLOWED agentbox-keys keys "$a" && nack BAD_RECORD root rootd "${a%\}},\"task\":\"task:x\"}"'
 # §9 Access: rootd's resolver refuses a name on no list, and its DENY record, by the broker that asked, gets an id of
 # rootd's own. `agentbox audit denial` looks it up after the reboot, across every segment this gate makes.
 check "a name on no list, asked on resolve-keys.sock, is refused, and rootd logs a DENY record by keys for it" '

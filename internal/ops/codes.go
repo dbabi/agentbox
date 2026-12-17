@@ -110,7 +110,7 @@ var (
 	rop       = []RemedyKind{RemOp}
 )
 
-// CodeTable is the v1 table: 36 codes plus EXFIL_CANARY (#105), in golden order.
+// CodeTable is the v1 table: 36 codes plus EXFIL_CANARY (#105), in golden order. Milestone 7 appends whats only (#736).
 var CodeTable = []CodeDef{
 	{Name: "INVALID_ARGS", Next: Fix, By: gateFloor, HTTP: 400, Msg: "{op} has an invalid argument: fix the field named in remedy.",
 		Slots: []string{slotExpect}, Remedy: rfix, Note: "`field` (JSON pointer) and `expect`; never the value; also a body that contains `agentbox-op:`"},
@@ -128,13 +128,15 @@ var CodeTable = []CodeDef{
 	{Name: "CAP_REACHED", Next: Human, By: []string{"gate", "floor", "git", "keys", "proxy"}, HTTP: 429, Msg: "{op} is over a cap of {limit}.",
 		Whats: cat(ws(Human, "memory_writes_task", "memory_rows", "memory_bytes", "bus_messages", "artifacts", "push_bytes_day"),
 			ws(Stop, "quote_items_task", "quote_items_trace"), ws(Fix, "body_bytes", "decoded_bytes", "header_bytes"),
-			ws(Retry, "header_timeout", "read_timeout", "connections"), ws(Human, "gh_reads_hour"), ws(Fix, "ref_updates", "ref_update_bytes")),
+			ws(Retry, "header_timeout", "read_timeout", "connections"), ws(Human, "gh_reads_hour"), ws(Fix, "ref_updates", "ref_update_bytes"),
+			ws(Human, "snapshots_task")),
 		Slots: []string{slotWhat, slotLimit, slotResetsAt}, Remedy: rhuman,
 		WhatRemedy: map[string][]RemedyKind{"quote_items_task": rnone, "quote_items_trace": rnone, "body_bytes": rfix, "decoded_bytes": rfix,
 			"header_bytes": rfix, "header_timeout": rretry, "read_timeout": rretry, "connections": rretry, "ref_updates": rfix, "ref_update_bytes": rfix},
 		Admin: "agentbox budget set", AfterMs: 1000,
 		Note: "broker admission (#115): `body_bytes` and `decoded_bytes` (413), `header_bytes` (431), `header_timeout` and `read_timeout` (408), `connections` (429) per task; " +
-			"a local push's ref update lines (#439): `ref_updates` over 4096 of them, `ref_update_bytes` over the bytes 4096 take (413)"},
+			"a local push's ref update lines (#439): `ref_updates` over 4096 of them, `ref_update_bytes` over the bytes 4096 take (413); " +
+			"`snapshots_task`: a task's workspace.snapshot count, `workspace.snapshots_task` (#30)"},
 	{Name: "BUS_REFUSED", Next: Stop, By: []string{"gate", "cedar"}, HTTP: 409, Msg: "{op} is refused by a bus limit.", // cedar: hop-limit (§7)
 		Whats: ws(Stop, "hop", "children", "cycle", "deadline", "parent_ended", "not_cancelable"), Slots: []string{slotWhat}, Remedy: rnone},
 	{Name: "LEASE_HELD", Next: Retry, By: []string{"gate"}, HTTP: 409, Msg: "The lease is held; retry after {afterMs} ms.",
@@ -162,12 +164,16 @@ var CodeTable = []CodeDef{
 		Remedy: rretry, AfterMs: 60000, Note: "OS lock, box CAS-binding cap, disk reserve, box daemon-ask pool; no sub-reason"},
 	{Name: "ADMISSION_REJECTED", Next: Fix, By: floorOnly, HTTP: 400, Msg: "{op} is refused at admission.",
 		Whats: cat(ws(Fix, "closure_too_large", "context_too_large"), []What{w("own_cas_pending", Wait)},
-			ws(Fix, "batch_shape", "batch_remote_not_private", "batch_text_cap", "batch_member_open"), []What{w("batch_open", Wait)}),
+			ws(Fix, "batch_shape", "batch_remote_not_private", "batch_text_cap", "batch_member_open"), []What{w("batch_open", Wait)},
+			ws(Fix, "file_too_large")),
 		Slots: []string{slotWhat, slotLimit, slotPending}, Remedy: rfix,
-		WhatRemedy: map[string][]RemedyKind{"own_cas_pending": {RemPoll}, "batch_open": {RemPoll}}, AfterMs: 30000},
+		WhatRemedy: map[string][]RemedyKind{"own_cas_pending": {RemPoll}, "batch_open": {RemPoll}}, AfterMs: 30000,
+		Note: "`file_too_large`: a file.write's content over its CAS cap, with `limit` (#738)"},
 	{Name: "FLOOR_NEVER", Next: Stop, By: floorOnly, HTTP: 403, Msg: "{op} is never allowed on this box.",
-		Whats: ws(Stop, "protected_package", "protected_unit", "exposure_443", "vendor_host", "never_available"), Slots: []string{slotWhat}, Remedy: rnone,
-		Note: "`never_available`: an op this floor never runs (no effect in this release, or one the gate should have refused)"},
+		Whats: ws(Stop, "protected_package", "protected_unit", "exposure_443", "vendor_host", "never_available", "kernel_floor"), Slots: []string{slotWhat},
+		Remedy: rnone,
+		Note: "`never_available`: an op this floor never runs (no effect in this release, or one the gate should have refused); " +
+			"`kernel_floor`: an os op whose generation would boot a kernel below the release's floor (#116)"},
 	{Name: "HUMAN_ONLY", Next: Human, By: floorOnly, HTTP: 403, Msg: "Only a human can do this.", Whats: ws(Human, "deputy_host"),
 		Slots: []string{slotWhat}, Remedy: rhuman, Admin: "agentbox egress allow"},
 	{Name: "REF_OUTSIDE_NAMESPACE", Next: Fix, By: []string{"floor", "git"}, HTTP: 403, Msg: "Push only refs under refs/heads/agent/<your name>/.",
@@ -179,8 +185,15 @@ var CodeTable = []CodeDef{
 		Slots: []string{slotWhat, slotAfterMs}, Remedy: rhuman,
 		WhatRemedy: map[string][]RemedyKind{"pr_exists": rfix, "no_commits": rfix, "ruleset": rnone, "rate_limited": rretry, "unreachable": rretry},
 		Admin:      "agentbox task show", AfterMs: 60000, Note: "no GitHub text or status"},
-	{Name: "EFFECT_FAILED", Next: Human, By: floorOnly, HTTP: 500, Msg: "{op} failed while running.", Remedy: rhuman, Admin: "agentbox task show",
-		Note: "no effect output"},
+	// #748: an app build whose image fails the image check; the app keeps the image it had, and the human sees the IMAGE_*
+	// code. Only the agent's own Containerfile and context made it, on a checked base, so a changed deploy can pass.
+	{Name: "EFFECT_FAILED", Next: Human, By: floorOnly, HTTP: 500, Msg: "{op} failed while running.",
+		Whats: ws(Fix, "image_env", "image_label", "image_workdir", "image_user", "image_checkpoint", "image_layers", "image_config"),
+		Slots: []string{slotWhat}, Remedy: rhuman,
+		WhatRemedy: map[string][]RemedyKind{"image_env": rfix, "image_label": rfix, "image_workdir": rfix, "image_user": rfix, "image_checkpoint": rfix,
+			"image_layers": rfix, "image_config": rfix},
+		Admin: "agentbox task show",
+		Note:  "no effect output; `image_*`: the app's built image failed the image check, so the app keeps its image (#748)"},
 	{Name: "INDETERMINATE", Next: Human, By: floorOnly, HTTP: 500, Msg: "It is unknown whether {op} took effect; a human resolves it.",
 		Remedy: rhuman, Admin: "agentbox op resolve"},
 	{Name: "BATCH_ABORTED", Next: Ask, By: floorOnly, HTTP: 409, Msg: "An earlier member of the batch failed or was refused; {op} never ran.",
@@ -191,9 +204,10 @@ var CodeTable = []CodeDef{
 		Msg: "The audit log is unavailable; retry after {afterMs} ms.", Slots: []string{slotAfterMs}, Remedy: rretry, AfterMs: 30000,
 		Note: "auditd down or in disk-full mode"},
 	{Name: "EGRESS_NOT_ALLOWLISTED", Next: Ask, By: resolveBy, HTTP: 403, Msg: "This host:port is not on your egress list.",
-		Whats: []What{w("deputy_host", Human), w("session", Stop)}, Slots: []string{slotWhat}, Remedy: rop,
-		WhatRemedy: map[string][]RemedyKind{"deputy_host": rhuman, "session": rnone}, Admin: "agentbox egress allow",
-		Note: "remedy `net.allow_domain{host, port}`, CLI; for a deputy host, `human{agentbox egress allow}`; `session`: a CONNECT on an attach session's socket to any host but an LLM vendor's, with no remedy (#90)"},
+		Whats: []What{w("deputy_host", Human), w("session", Stop), w("app", Fix)}, Slots: []string{slotWhat}, Remedy: rop,
+		WhatRemedy: map[string][]RemedyKind{"deputy_host": rhuman, "session": rnone, "app": rfix}, Admin: "agentbox egress allow",
+		Note: "remedy `net.allow_domain{host, port}`, CLI; for a deputy host, `human{agentbox egress allow}`; `session`: a CONNECT on an attach session's socket to any host but an LLM vendor's, with no remedy (#90); " +
+			"`app`: an app's CONNECT to a host its manifest's egress list doesn't hold, fixed by a deploy that lists it (#750)"},
 	{Name: "EGRESS_WRONG_ROUTE", Next: Fix, By: []string{"proxy"}, HTTP: 400, Msg: "Wrong route for this request.",
 		Whats: ws(Fix, "llm_vendor", "plain_http"), Slots: []string{slotWhat, slotExpect}, Remedy: rfix, Note: "`llm_vendor` (use `:8081`), `plain_http`"},
 	{Name: "EGRESS_NAME_REJECTED", Next: Stop, By: resolveBy, HTTP: 403, Msg: "This name does not resolve to a public address.",

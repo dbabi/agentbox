@@ -82,7 +82,8 @@ func DecodeLimited(raw []byte, depth, values int) (any, error) {
 }
 
 // ValidateArgs is the gate's and the floor's schema check (§5.2, §5.6): raw is an object with every required field
-// of o, no other field, each of its declared type, and no keep-class string over MaxKeep (the sink would NACK it). A
+// of o, no other field, each of its declared type and in its kind's grammar when it has one (INVALID_ARGS expect
+// valid at the field), and no keep-class string over MaxKeep (the sink would NACK it). A
 // body field may not hold the op marker, which only rootd appends (§5.3). A members field holds 1 to 8 {name, args}
 // items: each name an op memberOK allows (one an agent may call; for ask.quote, a quotable one), each args checked
 // against that op's own schema. An ask.quote member's args may be partial (§5.2 Quotes): a missing field passes, every
@@ -155,26 +156,35 @@ func checkType(o Op, f Field, x any, p string, nested bool) *ArgError {
 		if !ok {
 			return &ArgError{p, "array"}
 		}
-		if f.Audit != Members {
-			return nil
+		if f.Audit == Members {
+			return checkMembers(o, a, p, nested)
 		}
-		if !nested || len(a) < 1 || len(a) > 8 {
-			return &ArgError{p, "array"} // 1 to 8 items
+	}
+	if f.Kind != "" && !f.Kind.check(x) {
+		return &ArgError{p, "valid"} // the field's grammar (§5.3), at the field: never the value
+	}
+	return nil
+}
+
+// checkMembers checks a members-class array: 1 to 8 {name, args} items, each name an op memberOK allows in o, each args
+// that op's own.
+func checkMembers(o Op, a []any, p string, nested bool) *ArgError {
+	if !nested || len(a) < 1 || len(a) > 8 {
+		return &ArgError{p, "array"} // 1 to 8 items
+	}
+	for i, it := range a {
+		ip := p + "/" + strconv.Itoa(i)
+		mm, ok := it.(map[string]any)
+		if !ok || len(mm) != 2 {
+			return &ArgError{ip, "object"} // exactly {name, args}
 		}
-		for i, it := range a {
-			ip := p + "/" + strconv.Itoa(i)
-			mm, ok := it.(map[string]any)
-			if !ok || len(mm) != 2 {
-				return &ArgError{ip, "object"} // exactly {name, args}
-			}
-			name, _ := mm["name"].(string)
-			if !memberOK(o, name) {
-				return &ArgError{ip + "/name", "valid"}
-			}
-			mo, _ := Lookup(name)
-			if _, e := checkFields(mo, mm["args"], ip+"/args", false, o.Name == "ask.quote"); e != nil {
-				return e
-			}
+		name, _ := mm["name"].(string)
+		if !memberOK(o, name) {
+			return &ArgError{ip + "/name", "valid"}
+		}
+		mo, _ := Lookup(name)
+		if _, e := checkFields(mo, mm["args"], ip+"/args", false, o.Name == "ask.quote"); e != nil {
+			return e
 		}
 	}
 	return nil

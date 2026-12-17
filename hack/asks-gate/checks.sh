@@ -387,7 +387,9 @@ i=0; until quote qa "$TP" "[$RUN]" > $G/q-pol2-$i && [ "$(code $G/q-pol2-$i)" !=
 check "  ... under which repo.create runs again, once both daemons reloaded" 'cat $G/q-pol2-$i && [ "$(jx result.items < $G/q-pol2-$i)" = "{\"cost\":\"run\",\"exact\":true}" ]'
 
 # --- D-G2's open clause, through the gate ---
-check "D-G2: for every quotable op, ESC/CSI, U+009B, U+202E, U+2066-U+2069 and U+E0001 in each string arg leave the quote reply byte-identical" '
+# #736: a string arg with a kind takes only its grammar, so there each rune refuses the whole quote at the gate's schema
+# check, with the same INVALID_ARGS at the arg each time (but its id) and none of the runes in the reply
+check "D-G2: for every quotable op, ESC/CSI, U+009B, U+202E, U+2066-U+2069 and U+E0001 in each string arg leave the quote reply byte-identical, or refuse it at an arg with a kind" '
   python3 - $G $B /var/lib/agentbox/current/gen/ops.schema.json qa <<"PY"
 import json, re, subprocess, sys
 G, B, gen, agent = sys.argv[1:]
@@ -410,6 +412,29 @@ def quote(items):
     with open(G + "/q-d2", "a") as f:
         f.write(out + "\n")
     return out.partition(" ")[2]
+def strs(v):  # every string in a reply, its keys too
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield k
+            yield from strs(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from strs(x)
+# refusal OUT FIELD: the denial of a reply that refuses the whole quote with INVALID_ARGS at FIELD and holds none of the
+# runes, its id taken out; None for any other reply
+def refusal(out, field):
+    try:
+        r = json.loads(out)
+    except ValueError:
+        return None
+    d = (r.get("error") or {}).get("data") or {}
+    bad = d.get("code") != "INVALID_ARGS" or (d.get("subject") or {}).get("pointer") != "/ops/0/args/" + field
+    if bad or any(p in s for s in strs(r) for p in P):
+        return None
+    d.pop("id", None)
+    return d
 n = fails = 0
 for op, x in sorted(reg["x-agentbox-ops"].items()):
     if not x.get("quotable"):
@@ -424,7 +449,11 @@ for op, x in sorted(reg["x-agentbox-ops"].items()):
         got = quote([{"name": op, "args": args(p)} for p in P])
         items = (json.loads(got).get("result") or {}).get("items") or []
         want = quote([{"name": op, "args": args("" if field in x.get("freeText", []) else P[0])} for _ in P])
-        if len(items) != len(P) or any(i != items[0] for i in items) or got != want:
+        if "pattern" in props[field]:  # a kind: the same refusal both times
+            ok = refusal(got, field) is not None and refusal(got, field) == refusal(want, field)
+        else:
+            ok = len(items) == len(P) and all(i == items[0] for i in items) and got == want
+        if not ok:
             print("%s %s:\n got %s\nwant %s" % (op, field, got, want))
             fails += 1
 print("%d string fields of quotable ops, %d failed" % (n, fails))

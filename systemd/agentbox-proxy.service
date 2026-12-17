@@ -19,6 +19,8 @@ Group=agentbox-proxy
 ExecStart=/var/lib/agentbox/current/bin/agentbox proxy
 Sockets=agentbox-proxy-svc.socket
 Restart=always
+# a test hook on a box with no /etc/agentbox/test-box refuses the start with 78 (#736): a restart would refuse again
+RestartPreventExitStatus=78
 RestartSec=1
 # proxy.sock is bound 0660 inside the setgid dir, so it is agentbox-proxy:ag-<agent> (§2.1)
 UMask=0117

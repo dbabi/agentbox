@@ -177,17 +177,16 @@ func validateTemplate(o Op) []string {
 		switch f.From {
 		case FromBound:
 		case FromArg:
-			// the arg as P holds it: a hash-class one is {sha256, len}, so only text passes it
+			// the arg as P holds it: a hash-class one is {sha256, len}, so only text passes it; any other is of its
+			// kind's JSON type, a string or an integer, the ones the page shows (#736: the array kinds wait for #737)
 			a := fieldOf(o.Args, f.Name)
 			ok := a != nil
-			switch {
+			switch t := kinds[f.Kind].schema["type"]; {
 			case !ok:
 			case a.Audit == Hash:
 				ok = f.Kind == KindText
-			case f.Kind.integer():
-				ok = a.Type == "integer"
 			default:
-				ok = a.Type == "string" && f.Kind != KindText
+				ok = t == a.Type && (t == "string" || t == "integer")
 			}
 			if !ok {
 				bad = append(bad, fmt.Sprintf("template arg field %s: no arg of the op takes kind %s", f.Name, f.Kind))

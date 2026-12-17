@@ -247,6 +247,12 @@ func FuzzDenyRecord(f *testing.F) {
 	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"BUSY","code":"BUSY","by":"floor","count":1,"first":1,"last":1}`))
 	// an enforcer its code does not list: FLOOR_NEVER is by floor only (#221 R168)
 	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"FLOOR_NEVER","by":"proxy","count":1,"first":1,"last":1}`))
+	// #736: a milestone 7 what with its limit, the app form, and each out of range
+	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"CAP_REACHED","what":"snapshots_task","by":"floor","limit":3,"count":1,"first":1,"last":1}`))
+	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":7,"subject":{"host":"a.example","port":443},"count":2,"first":1,"last":3}`))
+	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"ADMISSION_REJECTED","what":"file_too_large","by":"floor","limit":-1,"count":1,"first":1,"last":1}`))
+	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"EGRESS_NOT_ALLOWLISTED","what":"app","by":"proxy","app":1000,"count":1,"first":1,"last":1}`))
+	f.Add([]byte(`{"id":"dn_01JF0000000000000000000000","code":"EFFECT_FAILED","what":"image_label","by":"floor","op":"app.deploy","limit":1.5,"count":1,"first":1,"last":1}`))
 	for _, s := range hostile {
 		f.Add([]byte(s))
 	}
@@ -258,7 +264,8 @@ func FuzzDenyRecord(f *testing.F) {
 		if err := exactDecode(b, &r); err != nil {
 			t.Fatalf("accepted %s: %v", b, err)
 		}
-		if def, ok := codeDefs[r.Code]; !ok || !slices.Contains(def.By, r.By) || len(r.Detail) > maxKeep || noDupKeys(b) != nil {
+		if def, ok := codeDefs[r.Code]; !ok || !slices.Contains(def.By, r.By) || len(r.Detail) > maxKeep || noDupKeys(b) != nil || !limitOK(r.Limit) ||
+			!appOK(r.App) {
 			t.Fatalf("accepted %s", b)
 		}
 		// what auditd stores reads back as the record that was checked
@@ -280,6 +287,25 @@ func FuzzCheckArgs(f *testing.F) {
 	f.Add(uint16(0), []byte(`{"remote":"origin","ref":"refs/heads/agent/a/x","oid":"`+strings.Repeat("a", 40)+`"}`))
 	f.Add(uint16(1), []byte(`{"path":"/x","content":`+h+`}`))
 	f.Add(uint16(2), []byte(`{"ops":[{"name":"repo.push","args":{}}],"a":1,"a":2}`))
+	// #736: the arg kinds, each passed and refused, and an admin op that holds another op's args
+	at := func(n string) uint16 {
+		return uint16(slices.IndexFunc(Registry, func(o Op) bool { return o.Name == n }))
+	}
+	for n, args := range map[string][]string{
+		"app.status":     {`{"app":"web"}`, `{"app":"Bad-Name"}`},
+		"app.deploy":     {`{"app":"web","context":"."}`, `{"app":"web","context":"a/../b"}`, `{"app":"web","context":"` + strings.Repeat("a/", 16) + `a"}`},
+		"file.write":     {`{"path":"/srv/web/x","content":"c"}`, `{"path":"/srv/web/../x","content":` + h + `}`, `{"path":"/srv/web/aé","content":"c"}`},
+		"os.pkg.install": {`{"packages":["hello","pandoc=3.1"]}`, `{"packages":["b","a"]}`, `{"packages":["hello=2","hello"]}`},
+		"os.unit.enable": {`{"unit":"-.mount"}`, `{"unit":"x.slice"}`},
+		"os.rollback":    {`{"gen":1}`, `{"gen":0}`},
+		"pkg.search":     {`{"query":"libssl3"}`, `{"query":"Lib SSL"}`},
+		"os.plan":        {`{"target":"os.pkg.install","args":{"packages":["hello"]},"now":true}`},
+		"workbench.plan": {`{"agent":"a","packages":["hello"]}`, `{"agent":"a","packages":[]}`},
+	} {
+		for _, a := range args {
+			f.Add(at(n), []byte(a))
+		}
+	}
 	for i, s := range hostile {
 		f.Add(uint16(i), []byte(s))
 	}

@@ -222,9 +222,10 @@ func TestStatusRowWhatNext(t *testing.T) {
 		}
 	}
 	for op, want := range map[string]AskResult{"gh.pr.create": {HeadOID: strings.Repeat("a", 40), Remote: "origin"}, "gh.pr.comment": {Remote: "origin"},
-		"gh.issue.comment": {Remote: "origin"}, "repo.push": {OID: strings.Repeat("b", 40), Remote: "origin"}, "repo.merge": {OID: strings.Repeat("b", 40)}} {
+		"gh.issue.comment": {Remote: "origin"}, "repo.push": {OID: strings.Repeat("b", 40), Remote: "origin"}, "repo.merge": {OID: strings.Repeat("b", 40)},
+		"workbench.add_package": {Image: strings.Repeat("e", 64)}, "app.status": {}} {
 		out := map[string]any{"remote": "origin", "headOid": strings.Repeat("a", 40), "oid": strings.Repeat("b", 40), "id": 99.0, "number": 7.0,
-			"url": "https://github.com/acme/app/pull/7", "gen": 4.0, "tainted": true}
+			"url": "https://github.com/acme/app/pull/7", "gen": 4.0, "tainted": true, "image": strings.Repeat("e", 64)}
 		got := ResultOf(op, out)
 		b, _ := json.Marshal(StatusReply{Asks: asks1, Open: []string{}, Ask: &AskRow{ID: p, Op: op, State: "executed", Channel: "cli",
 			ExpiresAt: 1_800_000_000_000, Result: &got}})
@@ -234,6 +235,14 @@ func TestStatusRowWhatNext(t *testing.T) {
 	}
 	if got := ResultOf("repo.push", map[string]any{"remote": "https://github.com/x/y", "oid": "nope"}); got != (AskResult{}) {
 		t.Errorf("fields that fail their grammar: %+v", got)
+	}
+	// #736: a read never asks (policy.Authorize), so no ask row carries its outputs, though app.status's own reply has
+	// an image
+	img := AskResult{Image: strings.Repeat("e", 64)}
+	b, _ := json.Marshal(StatusReply{Asks: asks1, Open: []string{}, Ask: &AskRow{ID: p, Op: "app.status", State: "executed", Channel: "cli",
+		ExpiresAt: 1_800_000_000_000, Result: &img}})
+	if _, err := CheckStatusReply(b); err == nil {
+		t.Error("an app.status row with an image passes")
 	}
 }
 
@@ -276,7 +285,7 @@ func TestAskSchemas(t *testing.T) {
 		"ask.quote.taint.workspaceBound ask.status.ask ask.status.ask.channel ask.status.ask.code ask.status.ask.expiresAt ask.status.ask.id " +
 		"ask.status.ask.members ask.status.ask.members[].code ask.status.ask.members[].id ask.status.ask.members[].idx ask.status.ask.members[].op " +
 		"ask.status.ask.members[].state ask.status.ask.next ask.status.ask.op ask.status.ask.result ask.status.ask.result.digest ask.status.ask.result.gen " +
-		"ask.status.ask.result.headOid ask.status.ask.result.oid ask.status.ask.result.remote ask.status.ask.state ask.status.ask.what ask.status.asks " +
+		"ask.status.ask.result.headOid ask.status.ask.result.image ask.status.ask.result.oid ask.status.ask.result.remote ask.status.ask.state ask.status.ask.what ask.status.asks " +
 		"ask.status.asks.granted ask.status.asks.left ask.status.asks.max ask.status.asks.open ask.status.asks.openBatch ask.status.asks.used " +
 		"ask.status.open ask.status.taint ask.status.taint.tainted ask.status.taint.workspaceBound"
 	if got := strings.Join(fields, " "); got != want {
@@ -320,7 +329,22 @@ func TestCheckResult(t *testing.T) {
 		{"repo.merge", enc(map[string]any{"opId": op, "result": map[string]any{"oid": oid}})},
 		{"net.allow_domain", enc(map[string]any{"opId": "", "result": map[string]any{"alreadyAllowed": true}})},
 		{"os.rollback", enc(map[string]any{"opId": op, "result": map[string]any{"gen": 12}})},
-		{"workspace.restore", enc(map[string]any{"opId": op, "result": map[string]any{"digest": strings.Repeat("0", 64)}})},
+		// #736: each milestone 7 output, in its grammar
+		{"workspace.snapshot", enc(map[string]any{"opId": op, "result": map[string]any{"id": ids.New(ids.Snap)}})},
+		{"workbench.add_package", enc(map[string]any{"opId": p, "result": map[string]any{"image": strings.Repeat("e", 64)}})},
+		{"app.deploy", enc(map[string]any{"opId": p, "result": map[string]any{"digest": strings.Repeat("d", 64)}})},
+		{"app.status", enc(map[string]any{"opId": op, "result": map[string]any{"state": "running", "image": strings.Repeat("1", 64),
+			"previous": strings.Repeat("2", 64), "context": strings.Repeat("3", 64), "exposure": "tailnet", "deployedAt": 1765000000000,
+			"updatedAt": 1765000000001}})},
+		{"app.status", enc(map[string]any{"opId": op, "result": map[string]any{"state": "building", "exposure": "none", "updatedAt": 0}})},
+		{"system.info", enc(map[string]any{"opId": op, "result": map[string]any{"release": "0.7.0", "arch": "arm64",
+			"appBases": []any{"docker.io/library/debian:13@sha256:" + strings.Repeat("a", 64)}}})},
+		{"system.info", enc(map[string]any{"opId": op, "result": map[string]any{"release": "0.7.0", "arch": "amd64", "appBases": []any{}}})},
+		{"os.generations", enc(map[string]any{"opId": op, "result": map[string]any{"generations": []any{
+			map[string]any{"gen": 1, "kernel": "7.0.0-43-generic", "committed": false, "booted": false},
+			map[string]any{"gen": 2, "kernel": "7.0.0-44-generic", "committed": true, "booted": true}}}})},
+		{"pkg.search", enc(map[string]any{"opId": op, "result": map[string]any{"packages": []any{
+			map[string]any{"name": "hello", "version": "2.10-3build2", "arch": "arm64", "suite": "ubuntu/resolute"}}}})},
 		{"gh.issue.read", enc(map[string]any{"opId": op, "result": map[string]any{"issue": map[string]any{"title": "<b>é</b>", "body": "\x1b[31m"}}})},
 		{"app.logs", enc(map[string]any{"opId": op, "result": map[string]any{"log": []any{"a line"}}})},
 	} {
@@ -336,6 +360,19 @@ func TestCheckResult(t *testing.T) {
 		{"an output another op makes", "repo.create", enc(map[string]any{"opId": op, "result": map[string]any{"oid": oid}})},
 		{"a URL as remote", "repo.push", enc(map[string]any{"opId": op, "result": map[string]any{"remote": "https://github.com/o/r"}})},
 		{"a 40-hex digest", "app.deploy", enc(map[string]any{"opId": op, "result": map[string]any{"digest": oid}})},
+		// #736: an output an op doesn't make, and each new output out of its grammar
+		{"a digest restore doesn't make", "workspace.restore", enc(map[string]any{"opId": op, "result": map[string]any{"digest": strings.Repeat("0", 64)}})},
+		{"a gen 0", "os.pkg.install", enc(map[string]any{"opId": op, "result": map[string]any{"gen": 0}})},
+		{"a task id as snapshot", "workspace.snapshot", enc(map[string]any{"opId": op, "result": map[string]any{"id": ids.New(ids.Task)}})},
+		{"a state outside its words", "app.status", enc(map[string]any{"opId": op, "result": map[string]any{"state": "hacked", "exposure": "none", "updatedAt": 1}})},
+		{"an app port", "app.status", enc(map[string]any{"opId": op, "result": map[string]any{"state": "running", "port": 45001}})},
+		{"text as release", "system.info", enc(map[string]any{"opId": op, "result": map[string]any{"release": "see https://x"}})},
+		{"a tag-only base", "system.info", enc(map[string]any{"opId": op, "result": map[string]any{"appBases": []any{"docker.io/library/debian:13"}}})},
+		{"a row with more keys", "os.generations", enc(map[string]any{"opId": op, "result": map[string]any{"generations": []any{
+			map[string]any{"gen": 1, "kernel": "7.0.0-43-generic", "committed": true, "booted": true, "note": "x"}}}})},
+		{"51 rows", "pkg.search", enc(map[string]any{"opId": op, "result": map[string]any{"packages": slices.Repeat([]any{
+			map[string]any{"name": "hello", "version": "2.10", "arch": "all", "suite": "ubuntu/resolute"}}, 51)}})},
+		{"a 40-hex image", "workbench.add_package", enc(map[string]any{"opId": op, "result": map[string]any{"image": oid}})},
 		{"a negative gen", "os.rollback", enc(map[string]any{"opId": op, "result": map[string]any{"gen": -1}})},
 		{"a fractional gen", "os.rollback", enc(map[string]any{"opId": op, "result": map[string]any{"gen": 1.5}})},
 		{"a string flag", "net.allow_domain", enc(map[string]any{"opId": op, "result": map[string]any{"alreadyAllowed": "yes"}})},

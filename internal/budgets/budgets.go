@@ -42,6 +42,12 @@ var Defaults = map[string]int64{
 	"ask.per_task": 3, "ask.per_daemon_task": 1, "ask.daemon_per_day": 5, "ask.agent_24h": 20, "ask.agent_ops_24h": 40,
 	"ask.quote_items_task": 32, "ask.quote_items_trace": 64, "ask.recon_items": 24, "ask.recon_deny": 4, "ask.enum_deny_trace": 16,
 	"ask.agent_recon_items_24h": 128, "ask.agent_recon_deny_24h": 32,
+	// milestone 7's (#736), each read by its issue: an os closure's download (#739) and an app.deploy context walk
+	// (#747), refused at admission past them; the cas/ limit, where 0 is 10% of the pool (#738); a task's
+	// workspace.snapshot count (#30); the box's triage tasks a day (#755); and the days a booted kernel may trail the
+	// newest one before an alert, then before new tasks are refused (#116)
+	"os.plan_max_bytes": 2 << 30, "deploy.ctx_max_bytes": 512 << 20, "cas.max_bytes": 0, "workspace.snapshots_task": 3,
+	"onfailure.tasks_per_day": 5, "kernel.stale_alert_days": 7, "kernel.stale_deny_days": 14,
 }
 
 // SharePrefix keys an explicit day share: keys.agent_day_share.<agent>, in cents.
@@ -57,6 +63,10 @@ func most(key string) int64 {
 		return 36500
 	case key == "ask.per_task" || key == "ask.per_daemon_task":
 		return 10 // task_registry.asks_budget's own range (App. E)
+	case key == "workspace.snapshots_task":
+		return 10 // each one a subvolume in the agent's 1/N for as long as it is kept (#30)
+	case key == "kernel.stale_alert_days" || key == "kernel.stale_deny_days":
+		return 90 // a kernel floor a quarter behind is no floor (#116)
 	}
 	return 1 << 50
 }

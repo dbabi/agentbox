@@ -31,7 +31,8 @@
 #          body hashed); a second quote of a task in flight is BUSY; the gate's own refusal is held too; auditd down,
 #          AUDIT_UNAVAILABLE, charging nothing; every quote reply leaves 2 s or more after its request. A custom ask
 #          policy (repo.create) and the plain floor (gh.issue.comment) quote ask_cli signed byte-identically. D-G2, for
-#          every quotable op: the control and bidi runes in each string arg leave the reply byte-identical. D-G5: the
+#          every quotable op: the control and bidi runes in each string arg leave the reply byte-identical; in an arg
+#          with a kind (#736) each refuses the quote with the same INVALID_ARGS at that arg, holding none. D-G5: the
 #          33rd item in a task is CAP_REACHED{quote_items_task}; a parent and 5 budget-0 children reach 64 and the 65th
 #          is CAP_REACHED{quote_items_trace}; 8 items with 1 deny raise nothing; 6 with 4 deny raise quote_recon{task};
 #          5 children quoting 5 items each raise one quote_recon{trace}, and a later P in a trace shows its totals; 16

@@ -607,6 +607,8 @@ type request struct {
 	Workspace string          `json:"workspace"`
 	Task      string          `json:"task"`
 	ErrorCode string          `json:"errorCode"`
+	// keys' local LLM record (#287): whether keys serves the request as tainted, which the ledger may not contradict
+	RequestTainted *bool `json:"requestTainted"`
 }
 
 // opView is op.get's answer: the op's INTENT, its origin and signer as the INTENT has them (#143), and its RESULT's
@@ -630,7 +632,7 @@ var (
 	// logged like the other records here, and keys forwards only after the ACK
 	bestEffort = map[string][]string{"DENY": nil, "DENY_FLOOD": nil, "WITNESS": {rootdProducer}, "GATE_MISMATCH": {rootdProducer},
 		"PAD_OVERRUN": {rootdProducer}, "QUOTE": {rootdProducer}, "PAUSE_PID_STALE": {rootdProducer},
-		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}, "PASSKEY": {rootdProducer}}
+		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}, "PASSKEY": {rootdProducer}, "CONNECT": {"proxy"}}
 	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true, "audit.head": true}
 	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get
 	// reApproverSigner is an approver's signer as rootd records it (#24, #25): <name>:ssh or <name>:pk:<credIdHash>
@@ -772,6 +774,10 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		why := r.Type + " by floor comes only from rootd"
 		s.logf("audit: %s.sock refused: %s", p, why)
 		return Reply{Code: CodeNotAllowed, Detail: why}
+	}
+	if code, why := checkRecord(p, r.Type, raw); code != "" {
+		s.logf("audit: %s.sock refused: %s", p, why)
+		return Reply{Code: code, Detail: why}
 	}
 	if r.Type == "QUOTE" {
 		if err := checkQuote(raw["items"]); err != nil {
@@ -1048,6 +1054,10 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 		}
 		_, err := tx.Exec("INSERT OR IGNORE INTO task_subjects(task, subject) VALUES(?,?)", r.Task, r.Subject)
 		return Reply{}, nil, err
+	case "LLM":
+		if why, err := llmContradicts(tx, r.Task, r.RequestTainted); why != "" || err != nil {
+			return Reply{Code: CodeBadRecord, Detail: why}, nil, err
+		}
 	}
 	return Reply{}, nil, nil // best-effort records: logged only
 }

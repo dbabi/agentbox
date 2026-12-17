@@ -46,6 +46,9 @@ func TestRanges(t *testing.T) {
 		"cache.max_idle_days = 36500",
 		"disk.reserve_bytes = 1125899906842624", // 2^50: the gocache gate's "below the reserve, nothing fills"
 		"cache.task_fill_max_files = 1125899906842624",
+		// #736: milestone 7's keys at their tops
+		"kernel.stale_deny_days = 90", "kernel.stale_alert_days = 90", "workspace.snapshots_task = 10", "workspace.snapshots_task = 0",
+		"os.plan_max_bytes = 1125899906842624", "deploy.ctx_max_bytes = 0", "cas.max_bytes = 1073741824", "onfailure.tasks_per_day = 0",
 	} {
 		if _, err := Parse(ok); err != nil {
 			t.Errorf("%q: %v", ok, err)
@@ -60,6 +63,9 @@ func TestRanges(t *testing.T) {
 		"cache.agent_max_bytes = 1125899906842625",
 		"cache.task_fill_max_files = 1125899906842625",
 		"git.push_bytes_day = 2000000000000000000",
+		// #736: a kernel floor a quarter behind is no floor, and each kept snapshot is a subvolume in the agent's quota
+		"kernel.stale_deny_days = 91", "kernel.stale_alert_days = 91", "workspace.snapshots_task = 11",
+		"os.plan_max_bytes = 1125899906842625", "cas.max_bytes = -1",
 	} {
 		if _, err := Parse(bad); err == nil {
 			t.Errorf("%q parsed", bad)
@@ -134,5 +140,16 @@ func TestShares(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "s.json")
 	if got, err := ReadShares(p); err != nil || got.CapCents != 0 {
 		t.Fatal("a missing shares file is no cap")
+	}
+}
+
+// #736: milestone 7's seven keys and their defaults; cas.max_bytes 0 is 10% of the pool (#738).
+func TestMilestone7Keys(t *testing.T) {
+	var none Budgets
+	for k, v := range map[string]int64{"os.plan_max_bytes": 2 << 30, "deploy.ctx_max_bytes": 512 << 20, "cas.max_bytes": 0,
+		"workspace.snapshots_task": 3, "onfailure.tasks_per_day": 5, "kernel.stale_alert_days": 7, "kernel.stale_deny_days": 14} {
+		if _, ok := Defaults[k]; !ok || none.Get(k) != v {
+			t.Errorf("%s defaults to %d, want %d", k, none.Get(k), v)
+		}
 	}
 }

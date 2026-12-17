@@ -137,12 +137,12 @@ func allWhats(t []CodeDef) []string {
 	return w
 }
 
-// channels is every signed op's NEEDS_SIGNATURE channel, from reversible (§5.4).
-func channels(reg []Op) map[string]string {
-	m := map[string]string{}
+// channels is every signed op's NEEDS_SIGNATURE channels (§5.4, channelsOf).
+func channels(reg []Op) map[string][]string {
+	m := map[string][]string{}
 	for _, o := range cedarOps(reg) {
 		if o.Sig != SigNone {
-			m[o.Name] = channelOf(o)
+			m[o.Name] = channelsOf(o)
 		}
 	}
 	return m
@@ -186,7 +186,7 @@ func denialSchema(reg []Op, t []CodeDef) []byte {
 }
 
 func denySchema(reg []Op, t []CodeDef) []byte {
-	keep1k := js{"type": "string", "maxLength": 1024}
+	keep1k, appNum := js{"type": "string", "maxLength": 1024}, js{"type": "integer", "minimum": 1, "maximum": MaxApp}
 	// by is one of the code's enforcers (§5.6), and what one of the code's whats, or none for a code with none, as
 	// CheckDenyRecord checks (#441)
 	var byCode []js
@@ -203,10 +203,10 @@ func denySchema(reg []Op, t []CodeDef) []byte {
 			"properties": js{"id": js{"type": "string", "pattern": `^(dn|pnd)_[0-7][0-9A-HJKMNP-TV-Z]{25}$`}, "code": enum(codeNames(t)),
 				"what": enum(allWhats(t)), "by": enum(enforcers), "task": js{"type": "string", "pattern": `^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$`},
 				"agent": js{"type": "string", "pattern": reAgent.String()}, "op": enum(names(sorted(reg))), "subject": subjectSchema,
-				"detail": keep1k, "count": js{"type": "integer", "minimum": 1}, "first": nonNegInt, "last": nonNegInt}},
+				"detail": keep1k, "limit": nonNegInt, "app": appNum, "count": js{"type": "integer", "minimum": 1}, "first": nonNegInt, "last": nonNegInt}},
 		"DENY_FLOOD": js{"type": "object", "additionalProperties": false, "required": []string{"by", "count"},
-			"properties": js{"task": js{"type": "string", "pattern": `^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$`}, "by": enum(enforcers),
-				"count": js{"type": "integer", "minimum": 1}}},
+			"properties": js{"task": js{"type": "string", "pattern": `^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$`}, "app": appNum, "by": enum(enforcers),
+				"limit": nonNegInt, "count": js{"type": "integer", "minimum": 1}}},
 	}
 	return marshal(doc)
 }
@@ -254,7 +254,8 @@ func askSchema(reg []Op) []byte {
 				"result": js{"type": "object", "additionalProperties": false, "description": "agentbox-generated outputs only (§5.3), and only those its op makes",
 					"x-agentbox-result-fields": resultFieldsDoc(reg),
 					"properties": js{"oid": js{"type": "string", "pattern": reOID.String()}, "headOid": js{"type": "string", "pattern": reOID.String()},
-						"digest": js{"type": "string", "pattern": "^[0-9a-f]{64}$"}, "gen": nonNegInt, "remote": js{"type": "string", "pattern": reRemote.String()}}},
+						"digest": js{"type": "string", "pattern": "^[0-9a-f]{64}$"}, "gen": nonNegInt, "remote": js{"type": "string", "pattern": reRemote.String()},
+						"image": js{"type": "string", "pattern": hexSHA.String()}}},
 				"members": js{"type": "array", "maxItems": 1 + BatchMaxReplies, "items": member}}}}}
 	shapeDoc := js{}
 	for _, s := range shapes {
@@ -339,18 +340,19 @@ var (
 	reAgent = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 )
 
-// checkChannels reads the channel map of a shipped denial schema: every channel must equal its op's reversible flag.
+// checkChannels reads the channel map of a shipped denial schema: each op's channels must be channelsOf's, from its
+// reversible flag and cliAsks.
 func checkChannels(reg []Op, b []byte) error {
 	var d struct {
-		C map[string]string `json:"x-agentbox-channels"`
+		C map[string][]string `json:"x-agentbox-channels"`
 	}
 	if err := json.Unmarshal(b, &d); err != nil {
 		return err
 	}
 	want := channels(reg)
 	for op, ch := range d.C {
-		if want[op] != ch {
-			return fmt.Errorf("NEEDS_SIGNATURE channel %q for %s disagrees with its reversible flag", ch, op)
+		if !slices.Equal(want[op], ch) {
+			return fmt.Errorf("NEEDS_SIGNATURE channels %q for %s disagree with its reversible flag", ch, op)
 		}
 	}
 	if len(d.C) != len(want) {

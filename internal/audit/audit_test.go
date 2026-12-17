@@ -1572,9 +1572,10 @@ func TestNewestFollowsTheClose(t *testing.T) {
 }
 
 // #211 R91: a best-effort record type comes only from the producers §9 names: WITNESS, GATE_MISMATCH, PAD_OVERRUN,
-// PAUSE_PID_STALE, QUOTE and PASSKEY (#353) from rootd, ALERT from rootd and keys, cache records from the proxy, LLM from
-// keys, and DENY and DENY_FLOOD by any enforcer but floor (TestRootdOnlyRecords) from all five. Any other sender is
-// refused NOT_ALLOWED, with a journal line.
+// PAUSE_PID_STALE, QUOTE and PASSKEY (#353) from rootd, ALERT from rootd and keys (a milestone 7 reason from rootd
+// alone, TestAlertReasons), cache records and an app's CONNECT (#736) from the proxy, LLM from keys, and DENY and
+// DENY_FLOOD by any enforcer but floor (TestRootdOnlyRecords) from all five. Any other sender is refused NOT_ALLOWED,
+// with a journal line.
 func TestBestEffortProducers(t *testing.T) {
 	b := newBox(t)
 	var logged []string
@@ -1591,6 +1592,7 @@ func TestBestEffortProducers(t *testing.T) {
 		`{"type":"CACHE","event":"fill","agent":"alice","bytes":3}`:                                             {"proxy"},
 		`{"type":"LLM","task":"task:T1","agent":"alice","vendor":"x"}`:                                          {"keys"},
 		`{"type":"PASSKEY","event":"probation","regId":"reg_01JF0000000000000000000000","approver":"boxadmin"}`: {rootdProducer},
+		`{"type":"CONNECT","app":1,"owner":"alice#1","host":"x.example","port":443,"class":"untrusted"}`:        {"proxy"}, // #736
 		deny: all, `{"type":"DENY_FLOOD","by":"gate","count":7}`: all,
 	} {
 		for _, p := range all {
