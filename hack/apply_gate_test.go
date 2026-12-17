@@ -2,13 +2,16 @@ package hack
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestApplyGateChecks runs every check call of apply-gate.sh under dash, with apply-gate.sh's own check(), every
@@ -167,6 +170,101 @@ func TestApplyGatePCTaskFence(t *testing.T) {
 			tries := strings.Count(strings.Join(c.calls, "\n"), n)
 			if in, _ := os.ReadFile(filepath.Join(d, "stdin")); string(in) != strings.Repeat(prompt, tries) {
 				t.Errorf("task new read %q, want the prompt %d times", in, tries)
+			}
+		})
+	}
+}
+
+// TestApplyGateBootJob runs apply-gate.sh's cuts scenario and its up() under dash, with every other helper a stub, and
+// stand-in hack/powercut.sh and hack/vm.sh scripts that fail at once, as the real ones do on a short disk or with no VM
+// disk (#545). cuts checks the replay disk's room before it boots or cuts anything, and a wait for SSH after a
+// background boot ends when that boot's job does: the gate aborts within seconds with the job's error, not 900 s later
+// with "no SSH".
+func TestApplyGateBootJob(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	src, err := os.ReadFile("apply-gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// every helper a stub that notes its name; each case then defines the code under test as apply-gate.sh has it
+	var stubs strings.Builder
+	stubs.WriteString("VM=.vm LOG=log OUT=out ENC=tpm2 DEADLINE=300 A=/agentbox\n")
+	for _, m := range regexp.MustCompile(`(?m)^([a-z_]+)\(\) \{`).FindAllSubmatch(src, -1) {
+		stubs.WriteString(string(m[1]) + "() { cat >/dev/null 2>&1; echo " + string(m[1]) + " >>calls; }\n")
+	}
+	stubs.WriteString("running() { false; }\n") // the VM is off, and bootid's stub prints no boot id: SSH never answers
+	defs := map[string][]byte{}
+	for _, f := range []string{"log", "die", "wait_boot", "boot_bg", "up", "sc_cuts"} {
+		def := regexp.MustCompile(`(?m)^` + f + `\(\) \{.*\}$`).Find(src)
+		if def == nil {
+			def = regexp.MustCompile(`(?ms)^` + f + `\(\) \{\n.*?^\}$`).Find(src)
+		}
+		if def == nil && f != "boot_bg" { // boot_bg is the fix; the test must fail, not stop, where it is missing
+			t.Fatalf("%s() not found in apply-gate.sh", f)
+		}
+		defs[f] = def
+	}
+	const short = "powercut.sh: /tmp/agentbox-powercut-2 has 24 GiB free; a logged run and its replays need 25"
+	const nodisk = "vm.sh: no disk; run install first"
+	for _, c := range []struct {
+		name, room, run, want string
+		calls, none           []string
+	}{
+		{"a short replay disk: cuts aborts before it boots the VM or cuts", "echo '" + short + "' >&2; exit 1", "sc_cuts",
+			"ABORT cuts: " + short, []string{"powercut.sh room"}, []string{"up", "cut_at", "powercut.sh log boot"}},
+		{"powercut.sh log stops at its disk check after the cuts: the wait for SSH ends with it", "exit 0", "sc_cuts",
+			short, []string{"powercut.sh room", "cut_at", "powercut.sh log boot"}, nil},
+		{"vm.sh boot fails: up's wait for SSH ends with it", "exit 0", "up", nodisk, []string{"vm.sh boot"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d := t.TempDir()
+			for f, s := range map[string]string{
+				"hack/powercut.sh": "#!/bin/sh\necho \"powercut.sh $*\" >>calls\ncase $1 in room) " + c.room + " ;; log) echo '" + short + "' >&2; exit 1 ;; esac\nexit 1\n",
+				"hack/vm.sh":       "#!/bin/sh\necho \"vm.sh $*\" >>calls\ncase $1 in boot) echo '" + nodisk + "' >&2; exit 1 ;; esac\nexit 1\n",
+				"log":              "", "out": "", "calls": "",
+			} {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(d, f)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(d, f), []byte(s), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			script := stubs.String()
+			for _, f := range []string{"log", "die", "wait_boot", "boot_bg", c.run} {
+				script += string(defs[f]) + "\n"
+			}
+			cmd := exec.CommandContext(ctx, dash, "-c", script+c.run+"\necho returned\n")
+			cmd.Dir = d
+			start := time.Now()
+			out, err := cmd.CombinedOutput()
+			took := time.Since(start)
+			if took > 30*time.Second {
+				t.Errorf("took %v: the gate waited for SSH after the boot job had ended", took.Round(time.Second))
+			}
+			if b, _ := os.ReadFile(filepath.Join(d, "out")); err == nil || !strings.Contains(string(b), "ABORT") || !strings.Contains(string(b), c.want) {
+				t.Errorf("%s: %v; gate printed:\n%s\nwant an ABORT with %q", c.run, err, b, c.want)
+			}
+			b, _ := os.ReadFile(filepath.Join(d, "calls"))
+			calls := strings.Split(strings.TrimSpace(string(b)), "\n")
+			for _, w := range c.calls {
+				if !slices.Contains(calls, w) {
+					t.Errorf("no %q among the calls %q", w, calls)
+				}
+			}
+			for _, w := range c.none {
+				if slices.Contains(calls, w) {
+					t.Errorf("%q ran before the abort: calls %q", w, calls)
+				}
+			}
+			if t.Failed() {
+				t.Logf("dash output:\n%s", out)
 			}
 		})
 	}
