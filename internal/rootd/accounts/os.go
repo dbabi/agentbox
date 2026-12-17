@@ -45,11 +45,14 @@ func (a Agent) sliceDropIn() string {
 // UserDropIn is Appendix C's user@<uid> drop-in: the user manager starts only behind the firewall, reconcile and rootd,
 // passes fwcheck, and reads its config (systemd user units included) only from the root-owned XDG dirs.
 // CONTAINERS_STORAGE_CONF makes podman read only the root-owned storage.conf, no storage.conf.d drop-in (podman 6).
+// Each explicit restart of one of those three restarts the user manager through Requires=, so it has no start limit,
+// as ntfy's drop-in: systemd's default of 5 starts in 10 s left it failed after five rootd restarts in a row (#409).
 func (a Agent) UserDropIn() string {
 	return `# Written by agentbox from rootd's ids table (ARCHITECTURE.md §4.1, Appendix C).
 [Unit]
 Requires=agentbox-firewall.service agentbox-reconcile.service agentbox-rootd.service
 After=agentbox-firewall.service agentbox-reconcile.service agentbox-rootd.service
+StartLimitIntervalSec=0
 [Service]
 Environment=XDG_CONFIG_HOME=` + a.XDG() + `/config XDG_DATA_HOME=` + a.XDG() + `/data
 Environment=CONTAINERS_STORAGE_CONF=` + a.XDG() + `/config/containers/storage.conf
@@ -285,8 +288,13 @@ func Reconcile(db *sql.DB, live bool) error {
 			return err
 		}
 		reload = reload || ch
-		if err := RemoveCache(a); err != nil { // rootd purged it in the proxy first (agent.remove)
-			return err
+		// rootd purged it in the proxy first (agent.remove). An active agent of the name owns data/cache/<name> now: its
+		// ensureCache replaced an old store when its 1/N said so, and after quotas are lost no store is in a 1/N yet,
+		// so RemoveCache would delete the active agent's (#487)
+		if !active[a.Name] {
+			if err := RemoveCache(a); err != nil {
+				return err
+			}
 		}
 		if err := archive(a); err != nil {
 			return err

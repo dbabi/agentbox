@@ -135,7 +135,8 @@ func auditIDs() (uint32, uint32, error) {
 	return uid, gid, nil
 }
 
-func lookupUID(name string) (uint32, bool) {
+// lookupUID and lookupGID are a user's and a group's id on the box. Vars, so the peer tests can name their own.
+var lookupUID = func(name string) (uint32, bool) {
 	u, err := user.Lookup(name)
 	if err != nil {
 		return 0, false
@@ -144,7 +145,7 @@ func lookupUID(name string) (uint32, bool) {
 	return uint32(n), err == nil
 }
 
-func lookupGID(name string) (uint32, bool) {
+var lookupGID = func(name string) (uint32, bool) {
 	g, err := user.LookupGroup(name)
 	if err != nil {
 		return 0, false
@@ -238,7 +239,7 @@ func Run(cfg Config) error {
 		audit: func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
 		store: accounts.EnsureStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
-		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh,
+		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting,
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
 		limitCache:  quota.LimitSubvol}
 	s.recreateCache = s.recreateCacheStore
@@ -267,14 +268,7 @@ func Run(cfg Config) error {
 		}}
 	}
 	s.sweepSessions() // after the Runner: it stops the sessions an earlier rootd left
-	// the first qgroup check, before READY=1 so no writing op slips past it; a consistent one also thaws a freeze a dead
-	// rootd left. A repair (a rescan can take minutes) runs after READY=1, with writing ops refused until it ends.
-	s.fenced.Store(true)
-	if bad, err := s.inconsistent(); err != nil || bad {
-		go s.checkQuota()
-	} else {
-		s.checkQuota()
-	}
+	s.startQuota()
 	if s.git = cfg.Git; s.git == nil {
 		s.git = gitCall
 	}
@@ -318,7 +312,7 @@ func Run(cfg Config) error {
 			s.refresh(ctx)
 			s.expireAll()
 			go s.tasks.drainAudit() // task.stop's records auditd has not ACKed yet
-			go s.checkQuota()
+			go s.check(true)
 		}
 	}
 }
@@ -364,7 +358,7 @@ type server struct {
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)
 	audit func(map[string]any) error
 
-	agentMu sync.Mutex // one agent.add, agent.remove or budget.set at a time, and the day shares each writes
+	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
 	nested  func(subvol string) ([]string, error)
 	// applyOS runs accounts.Reconcile in agentbox-accounts.service: rootd's ProtectSystem=strict keeps /etc read-only here
@@ -387,7 +381,8 @@ type server struct {
 	alerted      bool
 	inconsistent func() (bool, error)
 	qrescan      func() error
-	qlimit       func() error // quota.Refresh, on each consistent check; nil: none
+	qlimit       func() error         // quota.Refresh, on each consistent check; nil: none
+	qcounting    func() (bool, error) // quota.Counting, when a check reads the flag 0 with the fence up (#516); nil: none
 
 	// the Go module cache (cache.go): whether the proxy unit runs, how rootd re-makes an empty store without it, and the
 	// store's own limit (quota.LimitSubvol)
@@ -632,8 +627,10 @@ func (s *server) admin(r request, p peer) reply {
 		if s.tasks == nil {
 			return fail("bad_request")
 		}
-		if rep := s.fenceDeny(r.Op); (r.Op == "task.new" || r.Op == "task.undo") && rep != nil {
-			return rep
+		if r.Op == "task.new" || r.Op == "task.undo" {
+			if rep := s.fenceDeny(r.Op); rep != nil {
+				return rep
+			}
 		}
 		return s.taskAdmin(r, p)
 	case "egress.allow", "egress.remove":
@@ -717,6 +714,9 @@ func (s *server) admin(r request, p peer) reply {
 	case "go.private.set":
 		return s.goPrivateSet(r)
 	case "cache.purge":
+		if rep := s.fenceDeny(r.Op); rep != nil { // the running proxy purges, and the fence freezes it (#425)
+			return rep
+		}
 		return s.cachePurge(r)
 	case "secret.set":
 		return s.secretSet(r)
@@ -733,8 +733,10 @@ func (s *server) admin(r request, p peer) reply {
 		if s.tasks == nil {
 			return fail("bad_request")
 		}
-		if rep := s.fenceDeny(r.Op); r.Op == "pending.approve" && rep != nil { // its effect runs in the frozen agentbox-git
-			return rep
+		if r.Op == "pending.approve" {
+			if rep := s.fenceDeny(r.Op); rep != nil { // its effect runs in the frozen agentbox-git
+				return rep
+			}
 		}
 		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
 		if err != nil {
