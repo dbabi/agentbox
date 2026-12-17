@@ -374,7 +374,7 @@ check "  ... rootd's start sweeps them, and spares the untracked plan dir in deb
 RS=/run/systemd/system/agentbox-rootd.service.d
 mkdir -p $RS && printf '[Service]\nExecStart=\nExecStart=%s rootd --sweep-interval 5s\n' $A > $RS/50-gate-cas.conf && systemctl daemon-reload
 check "  ... rootd with a 5 s sweep" 'systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd && systemctl show -P ExecStart agentbox-rootd.service | grep -q "sweep-interval 5s"'
-check "  ... orphans planted while it runs go at its next sweep tick, and the plan dir stays" 'plant && for i in $(seq 30); do gone && break; sleep 1; done; gone'
+check "  ... orphans planted while it runs go at its next sweep tick, and the plan dir stays" 'plant || exit 1; for i in $(seq 30); do gone && break; sleep 1; done; gone'
 rm -f $RS/50-gate-cas.conf; systemctl daemon-reload; systemctl restart agentbox-rootd.service ntfy.service
 rm -rf $M/cas/debs/$DP
 printf '' > /tmp/gate-cas.toml
