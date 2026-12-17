@@ -12,6 +12,8 @@
 # Seen once: QEMU 11.1.3 left a 15.7 MiB hole in a 9.9 GB install log (virtio); marks, check and boot stop there.
 #   hack/powercut.sh log <vm.sh command> [args]  run hack/vm.sh <command> (boot or install) with the log on; the disk as
 #                                                it was before the run is the replay base
+#   hack/powercut.sh room                        exit 1 unless the base and log's directory (below) has the 25 GiB
+#                                                free that log needs: apply-gate.sh cuts checks before its first cut
 #   hack/powercut.sh writes [rounds]             in the running VM: fsynced atomic replaces and appends on btrfs and
 #                                                ext4, then the grubenv replace of ARCHITECTURE §3.3 step 8, by the box's
 #                                                own code: hack/powercut/grubenv, built here for the VM (needs go; default
@@ -60,6 +62,13 @@ num() { for a; do case $a in ''|*[!0-9]*) die "not a number: $a" ;; esac; done; 
 # No ssh-agent: with AddKeysToAgent, every checkout's .vm/id_vm piles up in it, and sshd hangs up after 6 wrong offers.
 vmssh() { SSH_AUTH_SOCK='' "$ROOT/hack/vm.sh" ssh "$@"; }
 root_sh() { { echo x; cat; } | vmssh 'sudo -S -p "" sh -s'; } # stdin: a script for root in the VM
+# room: $PC has 25 GiB free. The base is a copy of the disk, the log grows with every write, and each replay writes a
+# whole disk.
+room() {
+  mkdir -p "$PC"
+  free=$(df -Pk "$PC" | awk 'NR == 2 { print $4 }')
+  [ "$free" -ge $((25 << 20)) ] || die "$PC has $((free >> 20)) GiB free; a logged run and its replays need 25"
+}
 
 # replay <replay.sh args>: replay.sh in the podman machine, with $PC as its /w
 replay() {
@@ -80,16 +89,14 @@ log)
   [ $# -gt 0 ] || die "usage: powercut.sh log <vm.sh command> [args]"
   running && die "a VM is running"
   aside
-  mkdir -p "$PC"
-  # the base is a copy of the disk, the log grows with every write, and each replay writes a whole disk
-  free=$(df -Pk "$PC" | awk 'NR == 2 { print $4 }')
-  [ "$free" -ge $((25 << 20)) ] || die "$PC has $((free >> 20)) GiB free; a logged run and its replays need 25"
+  room
   rm -f "$PC/base.qcow2" "$PC/base.size" "$PC/image.qcow2" "$PC/image.expect" "$PC/boot.txt"
   [ ! -f "$VM/disk.qcow2" ] || cp "$VM/disk.qcow2" "$PC/base.qcow2" # none before an install: the base is an empty disk
   : > "$PC/log.bin" # QEMU's file driver opens the log, it never creates it
   export AGENTBOX_BLKLOG="$PC/log.bin"
   exec "$ROOT/hack/vm.sh" "$@"
   ;;
+room) room ;;
 writes)
   rounds=${1:-50}; num "$rounds"
   m=$(vmssh uname -m)
@@ -233,5 +240,5 @@ EOF
   echo "boot: $# entries, $failed failed"
   [ $failed -eq 0 ]
   ;;
-*) die "usage: powercut.sh log <vm.sh command> [args] | writes [rounds] | marks | at | window <from> <to> [n] | check [from [to [every]]] | boot <entry>... | grub [from [to]]" ;;
+*) die "usage: powercut.sh log <vm.sh command> [args] | room | writes [rounds] | marks | at | window <from> <to> [n] | check [from [to [every]]] | boot <entry>... | grub [from [to]]" ;;
 esac
