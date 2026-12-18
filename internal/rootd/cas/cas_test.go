@@ -437,8 +437,12 @@ func TestReserve(t *testing.T) {
 	p := must(f.s.Pin(rows[0]))
 	defer p.Close()
 	src := stage(t, must(p.Stage()), map[string]string{"x.deb": strings.Repeat("d", 4096)})
-	if _, err := p.Put(Debs, src); err != nil {
+	d, err := p.Put(Debs, src)
+	if err != nil {
 		t.Fatalf("a pinned Put with the fence up: %v", err)
+	}
+	if st, err := os.Lstat(filepath.Join(f.s.Dir, "debs", d)); err != nil || !st.IsDir() { // debs/, where the sweep spares untracked dirs
+		t.Fatalf("the plan's debs are not at debs/%s: %v", d, err)
 	}
 	if f.count(t, `SELECT bytes FROM cas_reservations WHERE holder=?`, rows[0]) != 1<<30-4096 || f.count(t, `SELECT sum(size) FROM cas`) != 4096 {
 		t.Fatal("the stored bytes did not come off the reservation")

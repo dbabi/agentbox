@@ -246,6 +246,18 @@ func TestCASTicketExits(t *testing.T) {
 		t.Fatalf("pending.deny: %v", rep)
 	}
 	empty("a denied ask")
+	// an ask past its window holds no slot before a tick moves it: the next binding, from another task, expires it first
+	late, _ := g.write(task, "claude", "late", "ask")["denial"].(ops.Denial)
+	g.s.db.Exec(`UPDATE pending SET created_at=created_at-960000, expires_at=expires_at-960000 WHERE id=?`, late.ID)
+	rep = g.write(g.taskFor(t, "claude", 3), "claude", "after", "ask")
+	if d, _ = rep["denial"].(ops.Denial); d.Code != "NEEDS_SIGNATURE" || g.n(t, `SELECT count(*) FROM pending WHERE id=? AND state='expired'`, late.ID) != 1 ||
+		g.held(t, late.ID) != 0 {
+		t.Fatalf("a binding after an ask's window: %v; that ask holds %d", rep, g.held(t, late.ID))
+	}
+	if rep := g.s.pendingAdmin(request{Op: "pending.deny", ID: d.ID}, "boxadmin"); rep["ok"] != true {
+		t.Fatalf("pending.deny: %v", rep)
+	}
+	empty("an ask past its window")
 	// a run: its own row holds the ref and the reservation while it executes, and its final move drops them, executed
 	// or failed
 	for _, c := range []struct{ content, code string }{{"runs", ""}, {"fail", "EFFECT_FAILED"}} {
