@@ -34,6 +34,8 @@ import (
 	"agentbox/internal/policy"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/rootd/cas"
+	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/nl"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/resolve"
@@ -63,7 +65,7 @@ type Config struct {
 	ClaimHold      string        // AGENTBOX_TEST_CLAIM_HOLD: while this file exists, the runner waits before each claim (test VMs only)
 	BatchHold      string        // AGENTBOX_TEST_BATCH_HOLD: while this file exists, the runner waits between a batch's members (test VMs only)
 	PadLog         string        // AGENTBOX_TEST_PAD_LOG: each padded reply's op, code and receipt-to-send ms are appended here (test VMs only)
-	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep (§4.1: hourly); 0: an hour
+	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep and the CAS sweep (§4.1, §5.2: hourly); 0: an hour
 	Budgets        string        // budgets.toml; "" is budgets.Path
 	Shares         string        // the day shares rootd writes for keys; "" is budgets.SharesPath
 	// the brokers' credentials (#108): the store ("" is CredStore), how a value is encrypted and a stored one checked
@@ -124,7 +126,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
-		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema} {
+		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -143,7 +145,7 @@ func OpenDB(path string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
-	if _, err := db.Exec(pendingMoves); err != nil { // after the columns it reads (#350)
+	if _, err := db.Exec(pendingMoves + pendingCAS); err != nil { // after the columns and the tables they read (#350, #738)
 		db.Close()
 		return nil, err
 	}
@@ -337,8 +339,14 @@ func Run(cfg Config) error {
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting,
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
-		limitCache:  quota.LimitSubvol}
+		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS}
 	s.recreateCache = s.recreateCacheStore
+	s.cas = &cas.Store{DB: db, Dir: gens.CASDir, Budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) },
+		Space: quota.Space, Fenced: s.fenced.Load, Full: s.casFull}
+	if err := s.cas.Init(); err != nil {
+		log.Printf("cas: %v; every CAS binding is refused until a restart finds cas/", err) // reconcile makes it before rootd
+		s.cas = nil
+	}
 	s.policy.Store(pol)
 	if cfg.Tasks.Accounts == nil {
 		cfg.Tasks.Accounts = idsAccounts{db}
@@ -384,6 +392,7 @@ func Run(cfg Config) error {
 	}
 	s.reconcileStart()     // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
 	s.expirePasskeys(true) // no registration window outlives a rootd (§5.4)
+	s.sweepCAS()           // after recovery's final moves, before any binding: nothing live holds the store yet (#738)
 	// approver #1 (§5.4): at first boot auditd starts after rootd, so the import retries after READY=1 until it lands
 	approver, ierr := s.importApprover()
 	if !approver {
@@ -418,10 +427,12 @@ func Run(cfg Config) error {
 		select {
 		case <-sw.C:
 			go s.sweepCaches()
+			go s.sweepCAS()
 		case <-ex.C:
 			s.expireAll() // every read path counts a stale ask expired already; this moves it, with its reason (§5.4 Expiry)
 			s.flushApprove()
 			s.expirePasskeys(false)
+			go s.collectCAS() // after the expiries: their final moves dropped their rows' refs (§5.2 CAS cleanup)
 		case <-ctx.Done():
 			// the listeners stay open: a new request gets "stopping" instead of waiting for the next rootd, and the
 			// seal socket keeps serving the RESULTs in flight
@@ -530,6 +541,13 @@ type server struct {
 	proxyActive   func() bool
 	recreateCache func(accounts.Agent) error
 	limitCache    func(path string, max uint64) error
+
+	// the content store (casadmit.go, #738): nil on a box with none, which refuses every CAS binding; casMu runs one
+	// collect or sweep at a time; limitCAS applies budgets.toml's cas.max_bytes to cas/ (quota.LimitCAS) at budget.set
+	cas      *cas.Store
+	casMu    sync.Mutex
+	casAlert casAlert
+	limitCAS func(budgets.Budgets) error
 
 	llm    llm        // llm.recycle (creds.go)
 	credMu sync.Mutex // secret.set and the placeholders: one credential write and its unit restart at a time

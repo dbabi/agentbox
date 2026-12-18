@@ -336,3 +336,17 @@ func TestCoalescerRun(t *testing.T) {
 		t.Fatal("Run outlived its context")
 	}
 }
+
+// #738: a refusal's limit is its record's, as the sink and gen/audit-deny.v1.json take it: an admission refusal's cap,
+// and a BUSY's too, which its reply never shows. A record with no limit has none.
+func TestCoalescerLimit(t *testing.T) {
+	clk := &clock{t: time.UnixMilli(1_800_000_000_000)}
+	c := &Coalescer{Send: func(map[string]any) error { return nil }, Now: clk.now}
+	task, lim := ids.New(ids.Task), int64(65536)
+	id := c.Deny(ops.DenyRecord{ID: ids.New(ids.Denial), Code: "ADMISSION_REJECTED", What: "file_too_large", By: "floor", Task: task, Op: "file.write", Limit: &lim})
+	one(t, queued(t, c), "DENY", map[string]any{"id": id, "code": "ADMISSION_REJECTED", "what": "file_too_large", "by": "floor", "task": task,
+		"op": "file.write", "limit": int64(65536), "count": int64(1), "first": clk.ms(0), "last": clk.ms(0)})
+	id = c.Deny(ops.DenyRecord{ID: ids.New(ids.Denial), Code: "BUSY", By: "floor", Task: task, Op: "file.write"})
+	one(t, queued(t, c), "DENY", map[string]any{"id": id, "code": "BUSY", "by": "floor", "task": task, "op": "file.write",
+		"count": int64(1), "first": clk.ms(0), "last": clk.ms(0)})
+}

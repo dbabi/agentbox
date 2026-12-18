@@ -31,6 +31,24 @@ CREATE TRIGGER IF NOT EXISTS pending_move BEFORE UPDATE OF state ON pending WHEN
                      BEGIN SELECT RAISE(ABORT, 'a pending row has no such move'); END;
 `
 
+// pendingCAS keeps a row's CAS holds in step with the move table (§5.2 CAS cleanup, #738): on its final move a row's
+// refs and reservation go, copied first to the row next names unless that row is final too (a re-pend's next is
+// inserted after the move, in the same transaction). An indeterminate row keeps them: whether its effect ran is
+// unknown, and only a human's op.resolve moves it on. OpenDB makes it after the tables it writes.
+const pendingCAS = `
+CREATE TRIGGER IF NOT EXISTS pending_cas AFTER UPDATE OF state ON pending
+                     WHEN NEW.state IS NOT OLD.state AND NEW.state IN ('executed','failed','refused','denied','expired')
+                     BEGIN
+                       INSERT OR IGNORE INTO cas_refs(kind, digest, holder) SELECT kind, digest, NEW.next FROM cas_refs WHERE holder = NEW.id AND
+                         NEW.next IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pending WHERE id = NEW.next AND state IN ('executed','failed','refused','denied','expired'));
+                       INSERT OR IGNORE INTO cas_reservations(holder, kind, agent, bytes, created_at) SELECT NEW.next, kind, agent, bytes, created_at
+                         FROM cas_reservations WHERE holder = NEW.id AND
+                         NEW.next IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pending WHERE id = NEW.next AND state IN ('executed','failed','refused','denied','expired'));
+                       DELETE FROM cas_refs WHERE holder = NEW.id;
+                       DELETE FROM cas_reservations WHERE holder = NEW.id;
+                     END;
+`
+
 // pendingRow is one row as the admin CLI sees it.
 type pendingRow struct {
 	ID        string          `json:"id"`

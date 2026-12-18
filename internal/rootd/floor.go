@@ -24,6 +24,7 @@ import (
 	"agentbox/internal/git"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/cas"
 	"agentbox/internal/rootd/resolve"
 )
 
@@ -113,6 +114,9 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 		}
 	}
 	bo, rep := s.bindOp(o, row, args, cedar, digest, false)
+	if bo.c != nil {
+		defer bo.c.ticket.Close() // on every exit: what no row took goes (#738)
+	}
 	if rep != nil {
 		return rep
 	}
@@ -223,6 +227,7 @@ func (s *server) bindOp(o ops.Op, row taskRow, args map[string]any, cedar cedarO
 		bo.b = binding{args: args}
 	} else {
 		bo.b, rep = bo.ex.Bind(s, bo.c, args)
+		bo.b.ticket = bo.c.ticket
 	}
 	return bo, rep
 }
@@ -416,6 +421,9 @@ func (s *server) runRow(o ops.Op, row taskRow, id string, b binding, epochs map[
 		VALUES(?,?,?,?,?,?,?,'executing','',?,?,'run',?,?,?)`, id, row.task, row.agent, st.op, st.bound, st.h, in.nonce, in.expiresAt, now, st.plaintext,
 		signer, policyID); err != nil {
 		return fail(ops.EffectFailed, "floor.db", err)
+	}
+	if err := b.ticket.Bind(tx, id); err != nil { // the run row keeps the binding's objects while it executes (#738)
+		return fail(ops.EffectFailed, "floor.cas", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fail(ops.EffectFailed, "floor.db", err)
@@ -642,11 +650,12 @@ func (s *server) runner(name string) executor {
 // rootd.db (no git/, cas/, /srv or workspace), call no other service, GitHub, DNS or osbuild-fetch, and write nothing;
 // each check they skip goes in skips as raise (it could make the op ask) or refuse (it could only refuse it).
 type bindCtx struct {
-	row   taskRow
-	res   resolved
-	id    string
-	quote bool
-	skips []string
+	row    taskRow
+	res    resolved
+	id     string
+	quote  bool
+	skips  []string
+	ticket *cas.Ticket // the binding's CAS admission (admitCAS), if its binder took one
 }
 
 // skipped reports a check quote mode skips, and whether this is quote mode.
@@ -669,6 +678,7 @@ func (c *bindCtx) absent(args map[string]any, k string) bool {
 // marker (matchKey).
 type binding struct {
 	bound, args map[string]any
+	ticket      *cas.Ticket // bindOp's copy of the binder's admission: the row's insert transaction binds it (#738)
 }
 
 // effectOut is how an effect ended: its outputs, or the denial the task gets (detail is for the RESULT, the DENY record

@@ -25,6 +25,28 @@ func TestLimits(t *testing.T) {
 	}
 }
 
+// #738: cas/'s limit is budgets.toml's cas.max_bytes, 0 being 10% of the pool, read at each Ensure and Verify; a file
+// that doesn't parse reads as the defaults, as accounts.CacheMax reads it.
+func TestCASMax(t *testing.T) {
+	const G = 1 << 30
+	old := budgetsPath
+	t.Cleanup(func() { budgetsPath = old })
+	budgetsPath = filepath.Join(t.TempDir(), "budgets.toml")
+	for _, c := range []struct {
+		file string
+		want uint64
+	}{{"", 10 * G}, {"cas.max_bytes = 0\n", 10 * G}, {"cas.max_bytes = 1073741824\n", G}, {"cas.max_bytes = -1\n", 10 * G}} {
+		if c.file != "" {
+			if err := os.WriteFile(budgetsPath, []byte(c.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := CASMax(100 * G); got != c.want {
+			t.Errorf("%q: %d, want %d", c.file, got, c.want)
+		}
+	}
+}
+
 // #209: 2/0's limit leaves the reserve free whatever lives outside 2/0. A 64 GiB pool with 9 GiB outside 2/0 and
 // 20 GiB in it: 35 GiB free, so 2/0 may grow by 35 - 6.4 GiB, not up to 57.6 GiB in all.
 func TestParentLimit(t *testing.T) {
