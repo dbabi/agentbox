@@ -447,6 +447,11 @@ func TestReserve(t *testing.T) {
 	if f.count(t, `SELECT bytes FROM cas_reservations WHERE holder=?`, rows[0]) != 1<<30-4096 || f.count(t, `SELECT sum(size) FROM cas`) != 4096 {
 		t.Fatal("the stored bytes did not come off the reservation")
 	}
+	// a closed pin stages nothing: its dir would stay live
+	p.Close()
+	if _, err := p.Stage(); err == nil || len(f.s.liveSet()) != 1 { // the third agent's ticket alone
+		t.Fatal("Stage on a closed pin")
+	}
 }
 
 // bind is the floor's insert transaction: row id, then the ticket's Bind.
@@ -499,6 +504,14 @@ func TestTicket(t *testing.T) {
 	}
 	if err := tk.Add(1); err == nil {
 		t.Fatal("Add on a closed ticket")
+	}
+	// a closed ticket stages nothing: a dir made after Close would stay live, with no Close left to free it. A quote's
+	// binding has no ticket (admitCAS), and its Stage is an error, not a panic
+	if _, err := tk.Stage(); err == nil || len(f.s.liveSet()) != 0 {
+		t.Fatal("Stage on a closed ticket")
+	}
+	if _, err := (*Ticket)(nil).Stage(); err == nil {
+		t.Fatal("Stage with no ticket")
 	}
 	if n, err := f.s.Collect(); err != nil || n != 1 {
 		t.Fatalf("Collect: %d %v", n, err)

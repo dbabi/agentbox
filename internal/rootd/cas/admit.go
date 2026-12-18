@@ -190,8 +190,14 @@ func (t *Ticket) Add(n int64) error {
 }
 
 // Stage is the ticket's own staging dir, cas/.stage/<holder>.t, made 0700 on first use: the binder writes the object
-// there, and Put renames it into place.
-func (t *Ticket) Stage() (string, error) { return t.s.stageFor(&t.stage, t.holder+".t") }
+// there, and Put renames it into place. A quote's binding has no ticket (admitCAS), and a closed one stages nothing:
+// a dir made after Close would stay live, with no Close left to free it.
+func (t *Ticket) Stage() (string, error) {
+	if t == nil || t.closed {
+		return "", errors.New("cas: no live ticket")
+	}
+	return t.s.stageFor(&t.stage, t.holder+".t")
+}
 
 // Put stores the object staged at src, inside the ticket's staging dir, as an object of the ticket's kind its holder
 // keeps, and returns its digest. Its bytes are stored now, so they come off the ticket's reservation.
@@ -274,8 +280,13 @@ func (s *Store) Pin(holder string) (*Pin, error) {
 	return &Pin{s: s, holder: holder}, nil
 }
 
-// Stage is the pin's staging dir, cas/.stage/<holder>.p, made 0700 on first use.
-func (p *Pin) Stage() (string, error) { return p.s.stageFor(&p.stage, p.holder+".p") }
+// Stage is the pin's staging dir, cas/.stage/<holder>.p, made 0700 on first use; a closed pin stages nothing.
+func (p *Pin) Stage() (string, error) {
+	if p == nil || p.closed {
+		return "", errors.New("cas: no live pin")
+	}
+	return p.s.stageFor(&p.stage, p.holder+".p")
+}
 
 // Put stores the object staged at src, inside the pin's staging dir, as kind's object the row keeps.
 func (p *Pin) Put(kind Kind, src string) (string, error) {
