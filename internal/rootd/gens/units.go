@@ -168,8 +168,10 @@ func (w GrubWriter) String() string {
 // prefix and the type's service.d and socket.d), and every executable in InitDir. A unit file or drop-in counts if an
 // Exec value names a tool as a whole word, a script if any line but a comment does. Only a mask clears a unit: a
 // disabled unit still starts when another one pulls it in. A unit is masked if the first unit dir with an entry of its
-// name has /dev/null or an empty file there; a drop-in for a name prefix or a whole type reaches other units too, so
-// no mask clears it. Symlinks resolve inside root, as on the booted generation.
+// name has /dev/null or an empty file there, or an alias to a masked unit; a link that systemd skips is no entry. A
+// template's drop-in also counts for each instance with an entry of its own, which the template's mask does not
+// cover, and a drop-in for a name prefix or a whole type reaches other units too, so no mask clears it. Symlinks
+// resolve inside root, as on the booted generation.
 func GrubWriters(root string) ([]GrubWriter, error) {
 	if fi, err := os.Stat(root); err != nil {
 		return nil, err
@@ -186,13 +188,24 @@ func GrubWriters(root string) ([]GrubWriter, error) {
 			t.dirs = append(t.dirs, r)
 		}
 	}
-	var ws []GrubWriter
-	for _, d := range t.dirs {
+	dirEnts := make([][]fs.DirEntry, len(t.dirs))
+	var insts []string // instance names with an entry of their own, which a template's mask does not cover
+	for i, d := range t.dirs {
 		ents, err := os.ReadDir(filepath.Join(root, d))
 		if err != nil {
 			return nil, err
 		}
+		dirEnts[i] = ents
 		for _, e := range ents {
+			n := e.Name()
+			if in, ok := instance(n); ok && in != "" && unitType(n) != "" && !slices.Contains(insts, n) {
+				insts = append(insts, n)
+			}
+		}
+	}
+	var ws []GrubWriter
+	for i, d := range t.dirs {
+		for _, e := range dirEnts[i] {
 			n := e.Name()
 			if unitType(n) != "" {
 				k, f, err := t.entry(d, n)
@@ -221,6 +234,15 @@ func GrubWriters(root string) ([]GrubWriter, error) {
 			if err != nil {
 				return nil, err
 			}
+			// a template's drop-in reaches each instance, also one with a unit file of its own
+			units := []string{stem}
+			if p, ok := strings.CutSuffix(stem, "@."+unitType(stem)); ok {
+				for _, inst := range insts {
+					if strings.HasPrefix(inst, p+"@") && unitType(inst) == unitType(stem) {
+						units = append(units, inst)
+					}
+				}
+			}
 			for _, c := range confs {
 				if !strings.HasSuffix(c.Name(), ".conf") {
 					continue
@@ -229,8 +251,11 @@ func GrubWriters(root string) ([]GrubWriter, error) {
 				if err != nil {
 					return nil, err
 				}
-				if f != "" {
-					if ws, err = t.scan(ws, stem, f, true); err != nil {
+				if f == "" {
+					continue
+				}
+				for _, u := range units {
+					if ws, err = t.scan(ws, u, f, true); err != nil {
 						return nil, err
 					}
 				}
@@ -306,11 +331,26 @@ type unitTree struct {
 }
 
 const (
-	entryNone  = iota // no entry, or one systemd ignores: a directory, a dangling or looping link
+	entryNone  = iota // no entry, or one systemd ignores: a directory, a dangling or looping link, a bad alias
 	entryMask         // a link to /dev/null, or an empty file
 	entryAlias        // a link into a unit dir: the unit is the target's name
 	entryFile         // a unit file, perhaps through a link outside the unit dirs (systemctl link)
 )
+
+// alias: systemd takes a link from the unit name n to the name a in a unit dir as an alias, as
+// unit_validate_alias_symlink_or_warn does: another name of n's type, plain to plain, a template to a template, an
+// instance to the same instance or to a template. It skips any other link there, and reads the next unit dir.
+func alias(n, a string) bool {
+	ni, nt := instance(n)
+	ai, at := instance(a)
+	return a != n && unitType(a) == unitType(n) && nt == at && (ai == ni || ai == "")
+}
+
+// instance is the unit name n's instance, "" for a template, and whether n has an @ at all.
+func instance(n string) (string, bool) {
+	_, i, ok := strings.Cut(n, "@")
+	return strings.TrimSuffix(i, "."+unitType(n)), ok
+}
 
 // entry says what the name n is in the unit dir d: its kind, and the alias's name or the file to read.
 func (t *unitTree) entry(d, n string) (int, string, error) {
@@ -327,7 +367,7 @@ func (t *unitTree) entry(d, n string) (int, string, error) {
 			return 0, "", err
 		}
 		if !path.IsAbs(l) {
-			l = path.Join(d, l)
+			l = d + "/" + l // not path.Join, which would drop a .. before resolve could follow what it needs
 		}
 		s, err := resolve(t.root, l, false)
 		if gone(err) {
@@ -340,7 +380,10 @@ func (t *unitTree) entry(d, n string) (int, string, error) {
 		}
 		for _, u := range t.dirs {
 			if strings.HasPrefix(s, u+"/") {
-				return entryAlias, path.Base(s), nil
+				if a := path.Base(s); alias(n, a) {
+					return entryAlias, a, nil
+				}
+				return entryNone, "", nil
 			}
 		}
 		if p, err = resolve(t.root, l, true); gone(err) {
@@ -373,14 +416,14 @@ func (t *unitTree) masked(n string, hops int) (bool, error) {
 		return false, nil
 	}
 	for _, d := range t.dirs {
-		k, alias, err := t.entry(d, n)
+		k, a, err := t.entry(d, n)
 		switch {
 		case err != nil:
 			return false, err
 		case k == entryNone:
 			continue
 		case k == entryAlias:
-			return t.masked(alias, hops+1)
+			return t.masked(a, hops+1)
 		}
 		return k == entryMask, nil
 	}
@@ -476,8 +519,8 @@ func gone(err error) bool {
 
 // resolve resolves p, an absolute path on the generation at root, as the booted generation would: an absolute symlink
 // starts again at root and ".." stops there, so the walk never leaves root. At the first name that does not exist the
-// rest of p is appended unresolved, so a missing /dev/null comes back as is. With follow false, a symlink in the last
-// name stays unresolved.
+// rest of p is appended unresolved, so a missing /dev/null comes back as is, unless a . or .. in it needs that name:
+// then p does not exist. With follow false, a symlink in the last name stays unresolved.
 func resolve(root, p string, follow bool) (string, error) {
 	todo, cur, links := strings.Split(p, "/"), "/", 0
 	for len(todo) > 0 {
@@ -496,7 +539,15 @@ func resolve(root, p string, follow bool) (string, error) {
 		}
 		fi, err := os.Lstat(filepath.Join(root, next))
 		if errors.Is(err, fs.ErrNotExist) {
-			return path.Join(append([]string{next}, todo...)...), nil
+			// systemd's chase refuses a . or .. after the leading ones of the rest, which it cannot resolve
+			rest := todo
+			for len(rest) > 0 && (rest[0] == "" || rest[0] == ".") {
+				rest = rest[1:]
+			}
+			if slices.ContainsFunc(rest, func(c string) bool { return c == "." || c == ".." }) {
+				return "", err
+			}
+			return path.Join(append([]string{next}, rest...)...), nil
 		} else if err != nil {
 			return "", err
 		}

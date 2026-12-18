@@ -159,7 +159,8 @@ func writerLines(ws []GrubWriter) []string {
 // template and an instance's drop-in, a socket, a unit linked from outside the unit dirs, the drop-ins of a name prefix
 // and of every service, and SysV scripts, in files with CR or CRLF line ends and continuations. It skips what systemd
 // never runs as a GRUB tool: comments, keys that are not Exec, longer names, an alias, a .wants link, a drop-in linked
-// to /dev/null and a script that is not executable. Links resolve inside the generation: one out of it reads nothing.
+// to /dev/null or through a missing dir and .., and a script that is not executable. Links resolve inside the
+// generation: one out of it reads nothing.
 func TestGrubWriters(t *testing.T) {
 	outside := t.TempDir()
 	evil := filepath.Join(outside, "evil.service")
@@ -170,6 +171,8 @@ func TestGrubWriters(t *testing.T) {
 		fsEntry{path: "etc/systemd/system/ssh.service.d/50-gate.conf", body: "[Service]\nExecStartPost=-/usr/sbin/update-grub2\n"},
 		fsEntry{path: "etc/systemd/system/ssh.service.d/60-null.conf", link: "/dev/null"},
 		fsEntry{path: "etc/systemd/system/ssh.service.d/70-other.txt", body: "ExecStart=update-grub\n"},
+		fsEntry{path: "opt/gate/dropin.conf", body: "[Service]\nExecStartPost=grub-editenv x\n"},
+		fsEntry{path: "etc/systemd/system/ssh.service.d/80-broken.conf", link: "/missing/../opt/gate/dropin.conf"},
 		fsEntry{path: "usr/lib/systemd/system/gate-boot@.service", body: "[Unit]\nDescription=boot %i next\n\n[Service]\nType=oneshot\nExecStart=/usr/sbin/grub-reboot %i\n"},
 		fsEntry{path: "etc/systemd/system/multi-user.target.wants/gate-boot@agentbox-gen-2.service", link: "/usr/lib/systemd/system/gate-boot@.service"},
 		fsEntry{path: "etc/systemd/system/gate-boot@x.service.d/10.conf", body: "[Service]\nExecStartPre=grub-set-default 0\n"},
@@ -240,8 +243,9 @@ func TestGrubWriters(t *testing.T) {
 
 // TestGrubWritersMasked: only a mask clears a unit, and only the mask systemd reads first: a link to /dev/null (also
 // relative, also above /etc/systemd/system) or an empty file, for the unit itself, through an alias, or for an
-// instance's template. A unit that is disabled, one masked in a lower unit dir, an instance with its own file and a
-// drop-in for a name prefix or every service stay writers.
+// instance's template. A unit that is disabled, one masked in a lower unit dir or behind a link systemd skips, an
+// instance with its own file, also for its template's drop-in, and a drop-in for a name prefix or every service stay
+// writers.
 func TestGrubWritersMasked(t *testing.T) {
 	root := genTree(t, append(grub2Common(t),
 		// gen-1's masks
@@ -253,11 +257,28 @@ func TestGrubWritersMasked(t *testing.T) {
 		// masked below the writer's own file: systemd reads the writer
 		fsEntry{path: "etc/systemd/system/low.service", body: "[Service]\nExecStart=update-grub\n"},
 		fsEntry{path: "usr/lib/systemd/system/low.service", link: "/dev/null"},
-		// a template mask covers it and its instance's drop-in, not an instance with a file of its own
+		// a template mask covers it and its instance's drop-in, not an instance with a file of its own, which the
+		// template's drop-in reaches too; an instance's alias to the template is the template's
 		fsEntry{path: "usr/lib/systemd/system/gate-boot@.service", body: "[Service]\nExecStart=grub-reboot %i\n"},
 		fsEntry{path: "etc/systemd/system/gate-boot@.service", link: "/dev/null"},
 		fsEntry{path: "etc/systemd/system/gate-boot@x.service.d/10.conf", body: "[Service]\nExecStartPre=grub-set-default 0\n"},
 		fsEntry{path: "usr/lib/systemd/system/gate-boot@y.service", body: "[Service]\nExecStart=grub-reboot y\n"},
+		fsEntry{path: "etc/systemd/system/gate-boot@.service.d/20.conf", body: "[Service]\nExecStartPost=grub-editenv x\n"},
+		fsEntry{path: "etc/systemd/system/gate-boot@z.service", link: "gate-boot@.service"},
+		// links systemd skips, so it reads the writer below them: an alias to another type, from a plain name to a
+		// template or to itself, and links through a missing dir and a . or .. that would reach a mask
+		fsEntry{path: "usr/lib/systemd/system/bad-type.service", body: "[Service]\nExecStart=update-grub\n"},
+		fsEntry{path: "etc/systemd/system/bad-type.service", link: "/usr/lib/systemd/system/real.socket"},
+		fsEntry{path: "usr/lib/systemd/system/bad-name.service", body: "[Service]\nExecStart=update-grub\n"},
+		fsEntry{path: "etc/systemd/system/bad-name.service", link: "gate-boot@.service"},
+		fsEntry{path: "usr/lib/systemd/system/self.service", body: "[Service]\nExecStart=update-grub\n"},
+		fsEntry{path: "etc/systemd/system/self.service", link: "/usr/lib/systemd/system/self.service"},
+		fsEntry{path: "usr/lib/systemd/system/broken.service", body: "[Service]\nExecStart=update-grub\n"},
+		fsEntry{path: "etc/systemd/system/broken.service", link: "/missing/../dev/null"},
+		fsEntry{path: "usr/lib/systemd/system/broken2.service", body: "[Service]\nExecStart=update-grub\n"},
+		fsEntry{path: "etc/systemd/system/broken2.service", link: "/etc/systemd/system/missing/x/./ssh.service"},
+		fsEntry{path: "usr/lib/systemd/system/broken3.service", body: "[Service]\nExecStart=update-grub\n"},
+		fsEntry{path: "etc/systemd/system/broken3.service", link: "missing/../ssh.service"},
 		// a drop-in of a masked unit
 		fsEntry{path: "etc/systemd/system/ssh.service.d/50-gate.conf", body: "[Service]\nExecStartPost=update-grub2\n"},
 		fsEntry{path: "etc/systemd/system/ssh.service", link: "/dev/null"},
@@ -284,9 +305,16 @@ func TestGrubWritersMasked(t *testing.T) {
 	}
 	want := []string{
 		"gate-.service runs update-grub (/etc/systemd/system/gate-.service.d/x.conf:2)",
+		"gate-boot@y.service runs grub-editenv (/etc/systemd/system/gate-boot@.service.d/20.conf:2)",
 		"low.service runs update-grub (/etc/systemd/system/low.service:2)",
+		"bad-name.service runs update-grub (/usr/lib/systemd/system/bad-name.service:2)",
+		"bad-type.service runs update-grub (/usr/lib/systemd/system/bad-type.service:2)",
+		"broken.service runs update-grub (/usr/lib/systemd/system/broken.service:2)",
+		"broken2.service runs update-grub (/usr/lib/systemd/system/broken2.service:2)",
+		"broken3.service runs update-grub (/usr/lib/systemd/system/broken3.service:2)",
 		"gate-boot@y.service runs grub-reboot (/usr/lib/systemd/system/gate-boot@y.service:2)",
 		"gate-off.service runs grub-install (/usr/lib/systemd/system/gate-off.service:2)",
+		"self.service runs update-grub (/usr/lib/systemd/system/self.service:2)",
 		"service runs grub-editenv (/usr/lib/systemd/system/service.d/90-gate.conf:2)",
 		"other.service runs update-grub (/etc/init.d/other.sh:2)",
 	}
