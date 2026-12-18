@@ -266,7 +266,8 @@ func TestGrubWritersMasked(t *testing.T) {
 		fsEntry{path: "etc/systemd/system/gate-boot@.service.d/20.conf", body: "[Service]\nExecStartPost=grub-editenv x\n"},
 		fsEntry{path: "etc/systemd/system/gate-boot@z.service", link: "gate-boot@.service"},
 		// links systemd skips, so it reads the writer below them: an alias to another type, from a plain name to a
-		// template or to itself, and links through a missing dir and a . or .. that would reach a mask
+		// template or to itself, and links through a missing dir and a .. that would reach a mask; a . there is no
+		// matter, so broken2 is an alias of a masked unit
 		fsEntry{path: "usr/lib/systemd/system/bad-type.service", body: "[Service]\nExecStart=update-grub\n"},
 		fsEntry{path: "etc/systemd/system/bad-type.service", link: "/usr/lib/systemd/system/real.socket"},
 		fsEntry{path: "usr/lib/systemd/system/bad-name.service", body: "[Service]\nExecStart=update-grub\n"},
@@ -310,7 +311,6 @@ func TestGrubWritersMasked(t *testing.T) {
 		"bad-name.service runs update-grub (/usr/lib/systemd/system/bad-name.service:2)",
 		"bad-type.service runs update-grub (/usr/lib/systemd/system/bad-type.service:2)",
 		"broken.service runs update-grub (/usr/lib/systemd/system/broken.service:2)",
-		"broken2.service runs update-grub (/usr/lib/systemd/system/broken2.service:2)",
 		"broken3.service runs update-grub (/usr/lib/systemd/system/broken3.service:2)",
 		"gate-boot@y.service runs grub-reboot (/usr/lib/systemd/system/gate-boot@y.service:2)",
 		"gate-off.service runs grub-install (/usr/lib/systemd/system/gate-off.service:2)",

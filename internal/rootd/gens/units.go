@@ -519,8 +519,9 @@ func gone(err error) bool {
 
 // resolve resolves p, an absolute path on the generation at root, as the booted generation would: an absolute symlink
 // starts again at root and ".." stops there, so the walk never leaves root. At the first name that does not exist the
-// rest of p is appended unresolved, so a missing /dev/null comes back as is, unless a . or .. in it needs that name:
-// then p does not exist. With follow false, a symlink in the last name stays unresolved.
+// rest of p is appended unresolved, so a missing /dev/null comes back as is, unless a .. in it needs that name: then p
+// does not exist, as for systemd 259's chase (path_is_safe). With follow false, a symlink in the last name stays
+// unresolved.
 func resolve(root, p string, follow bool) (string, error) {
 	todo, cur, links := strings.Split(p, "/"), "/", 0
 	for len(todo) > 0 {
@@ -539,15 +540,10 @@ func resolve(root, p string, follow bool) (string, error) {
 		}
 		fi, err := os.Lstat(filepath.Join(root, next))
 		if errors.Is(err, fs.ErrNotExist) {
-			// systemd's chase refuses a . or .. after the leading ones of the rest, which it cannot resolve
-			rest := todo
-			for len(rest) > 0 && (rest[0] == "" || rest[0] == ".") {
-				rest = rest[1:]
-			}
-			if slices.ContainsFunc(rest, func(c string) bool { return c == "." || c == ".." }) {
+			if slices.Contains(todo, "..") { // systemd's chase refuses a .. past a name that does not exist
 				return "", err
 			}
-			return path.Join(append([]string{next}, rest...)...), nil
+			return path.Join(append([]string{next}, todo...)...), nil
 		} else if err != nil {
 			return "", err
 		}
