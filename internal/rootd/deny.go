@@ -33,18 +33,24 @@ func newDenyAudit(send func(map[string]any) error) *audit.Coalescer {
 // audit.Coalescer: one per (task, code, what, subject) per 60 s, under the first one's id, which the reply then
 // carries; a NEEDS_SIGNATURE's is under its pending id. A live task's records are its own group, at most 500 until
 // task.stop flushes them with one DENY_FLOOD; a denial that names no live task goes to the hourly bucket and names no
-// task. A cap's true reason, which the task never sees, comes in the reply's detail, which this takes out. Cedar's
+// task. A cap's true reason, which the task never sees, comes in the reply's detail, which this takes out, and so is
+// a BUSY's limit (an admission refusal's, #738): the record carries the denial's limit, else that one. Cedar's
 // denials have agentboxd's record (#348), and ask.status writes no audit record.
 func (s *server) denyAudit(r request, rep reply) {
 	detail, _ := rep["detail"].(string)
+	limit, hasLimit := rep["limit"].(int64)
 	delete(rep, "detail")
+	delete(rep, "limit")
 	d, ok := rep["denial"].(ops.Denial)
 	if !ok || d.By == "cedar" || r.Name == "ask.status" {
 		return
 	}
 	var args map[string]json.RawMessage
 	json.Unmarshal(r.Args, &args)
-	rec := ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Op: d.Op, Detail: detail}
+	rec := ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Op: d.Op, Detail: detail, Limit: d.Limit}
+	if rec.Limit == nil && hasLimit {
+		rec.Limit = &limit
+	}
 	if sub := ops.SubjectFrom(r.Name, args).Clean(); sub != (ops.Subject{}) {
 		rec.Subject = &sub
 	}

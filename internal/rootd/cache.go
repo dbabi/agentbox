@@ -293,14 +293,19 @@ func (s *server) sharesPath() string {
 	return budgets.SharesPath
 }
 
-// applyBudgets applies b, the budgets.toml just written: each active agent's cache limit, and the day shares keys
-// reads. The caller holds agentMu.
+// applyBudgets applies b, the budgets.toml just written: each active agent's cache limit, cas/'s limit
+// (cas.max_bytes, #738), and the day shares keys reads. The caller holds agentMu.
 func (s *server) applyBudgets(b budgets.Budgets) error {
 	all, err := accounts.List(s.db)
 	if err != nil {
 		return err
 	}
 	var errs []error
+	if s.limitCAS != nil {
+		if err := s.limitCAS(b); err != nil {
+			errs = append(errs, fmt.Errorf("cas/: %v", err))
+		}
+	}
 	if s.limitCache != nil {
 		for _, a := range all {
 			if a.Active {

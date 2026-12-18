@@ -153,3 +153,14 @@ func TestMilestone7Keys(t *testing.T) {
 		}
 	}
 }
+
+// #738: cas/'s limit is cas.max_bytes, and 0, its default, is 10% of the pool.
+func TestCASMax(t *testing.T) {
+	const G = 1 << 30
+	if got := (Budgets{}).CASMax(100 * G); got != 10*G {
+		t.Fatalf("the default: %d", got)
+	}
+	if got := (Budgets{"cas.max_bytes": G}).CASMax(100 * G); got != G {
+		t.Fatalf("cas.max_bytes 1 GiB: %d", got)
+	}
+}

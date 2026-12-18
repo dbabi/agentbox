@@ -96,6 +96,11 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 		log.Printf("%s task %s: pending row: %v", o.Name, task, err)
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
+	// the binding's CAS objects and the bytes it writes after approval go with the row (#738)
+	if err := b.ticket.Bind(tx, id); err != nil {
+		log.Printf("%s task %s: CAS: %v", o.Name, task, err)
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.cas")
+	}
 	left := asksLeft(tx, task, now)
 	if err := tx.Commit(); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
