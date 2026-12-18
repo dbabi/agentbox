@@ -133,6 +133,15 @@ func (b Budgets) Get(key string) int64 {
 	return Defaults[key]
 }
 
+// CASMax is cas/'s limit on a pool of size bytes: cas.max_bytes, where 0 is 10% of the pool (§3.2). quota applies it as
+// the subvolume's exclusive limit, and binding admission counts against it (#738).
+func (b Budgets) CASMax(size uint64) uint64 {
+	if v := b.Get("cas.max_bytes"); v > 0 {
+		return uint64(v)
+	}
+	return size / 10
+}
+
 // Render is the file budget.set writes: every key set, sorted.
 func (b Budgets) Render() string {
 	keys := make([]string, 0, len(b))
