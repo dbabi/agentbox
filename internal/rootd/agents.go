@@ -81,11 +81,12 @@ func (s *server) agentOp(r request) reply {
 		if err = s.leftovers(name); err == nil {
 			if a, err = accounts.Add(s.db, name, limit, time.Now()); err == nil {
 				if err = s.store(a, a.Disk); err == nil {
+					s.testApps(name, false) // a test box's apps of the agent (#746), whose OS half the add's makes too
 					err = s.applyOS()
 				}
 			}
 		}
-	} else if a, err = accounts.Retire(s.db, name, time.Now(), retireRows(name)); err == nil {
+	} else if a, err = accounts.Retire(s.db, name, time.Now(), retireRows(name)); err == nil { // its apps retire with it (#746)
 		s.forget(name)
 		// §4.1 Removal: the proxy purges the cache (cancelling its fills) before the OS half deletes data/cache/<name>
 		if _, perr := s.proxyPurge(name); perr != nil {

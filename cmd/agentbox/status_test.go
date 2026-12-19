@@ -47,6 +47,33 @@ func TestHookGuard(t *testing.T) {
 	}
 }
 
+// #746: AGENTBOX_TEST_APPS is <agent>/<app> pairs, and AGENTBOX_TEST_MISSING_APPS app names, each in its grammar: a
+// malformed value refuses rootd's or agentboxd's start with the refusal status, so a gate's typo never passes as a box
+// with no apps or no missing app. An empty value is no hook.
+func TestAppHooks(t *testing.T) {
+	if got, err := testApps("claude/web,codex/web,claude/api"); err != nil || !slices.Equal(got, []string{"claude/web", "codex/web", "claude/api"}) {
+		t.Errorf("AGENTBOX_TEST_APPS: %v %v", got, err)
+	}
+	if got, err := missingApps("other,web"); err != nil || !slices.Equal(got, []string{"other", "web"}) {
+		t.Errorf("AGENTBOX_TEST_MISSING_APPS: %v %v", got, err)
+	}
+	for _, f := range []func(string) ([]string, error){testApps, missingApps} {
+		if got, err := f(""); got != nil || err != nil {
+			t.Errorf("an empty hook: %v %v", got, err)
+		}
+	}
+	for _, v := range []string{"claude", "claude/", "/web", "claude/web/x", "Claude/web", "claude/my-app", "claude/web,", "claude/Web"} {
+		if _, err := testApps(v); !errors.Is(err, rootd.ErrRefused) || exitStatus(err) != rootd.ExitRefused {
+			t.Errorf("AGENTBOX_TEST_APPS=%s: %v", v, err)
+		}
+	}
+	for _, v := range []string{"Web", "my-app", "web,", ",web", "web/x", "1web"} {
+		if _, err := missingApps(v); !errors.Is(err, rootd.ErrRefused) || exitStatus(err) != rootd.ExitRefused {
+			t.Errorf("AGENTBOX_TEST_MISSING_APPS=%s: %v", v, err)
+		}
+	}
+}
+
 // #736: no file the release installs from systemd/ or install/ names a test hook: only a gate's drop-in sets one.
 func TestNoHookShips(t *testing.T) {
 	n := 0
@@ -152,8 +179,9 @@ func TestEnsureBanner(t *testing.T) {
 	}
 }
 
-// #736: rootd's sandbox, pinned. Its ReadWritePaths may gain only /srv and /run/agentbox-apps (milestone 7's app stores
-// and sockets), with or without systemd's - prefix; every other sandbox line stays as it is, and [Service] gains no key.
+// #736: rootd's sandbox, pinned. Its ReadWritePaths may gain only /run/agentbox-apps (the app sockets), with or without
+// systemd's - prefix, and keeps /srv, where it makes each app's data store (#746); every other sandbox line stays as it
+// is, and [Service] gains no key.
 func TestRootdUnitSandbox(t *testing.T) {
 	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentbox-rootd.service"))
 	if err != nil {
@@ -166,15 +194,16 @@ func TestRootdUnitSandbox(t *testing.T) {
 		old, new string
 		ok       bool
 	}{
-		"gains /srv and /run/agentbox-apps": {"/run/user\n", "/run/user /srv -/run/agentbox-apps\n", true},
-		"gains /etc":                        {"/run/user\n", "/run/user /etc\n", false},
-		"gains /srv/x":                      {"/run/user\n", "/run/user /srv/x\n", false},
-		"a second ReadWritePaths line":      {"PrivateTmp=yes\n", "PrivateTmp=yes\nReadWritePaths=/boot\n", false},
-		"a new BindPaths line":              {"PrivateTmp=yes\n", "PrivateTmp=yes\nBindPaths=/bootpart\n", false},
-		"a new [Unit] line":                 {"JobRunningTimeoutSec=3min\n", "JobRunningTimeoutSec=3min\nConditionPathExists=/var/lib/agentbox\n", true},
-		"loses NoNewPrivileges":             {"NoNewPrivileges=yes\n", "", false},
-		"ProtectSystem full":                {"ProtectSystem=strict\n", "ProtectSystem=full\n", false},
-		"AF_INET too":                       {"RestrictAddressFamilies=AF_UNIX AF_NETLINK\n", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET\n", false},
+		"gains /run/agentbox-apps":     {"/run/user /srv\n", "/run/user /srv -/run/agentbox-apps\n", true},
+		"loses /srv":                   {"/run/user /srv\n", "/run/user\n", false}, // the app stores (#746)
+		"gains /etc":                   {"/run/user /srv\n", "/run/user /srv /etc\n", false},
+		"gains /srv/x":                 {"/run/user /srv\n", "/run/user /srv /srv/x\n", false},
+		"a second ReadWritePaths line": {"PrivateTmp=yes\n", "PrivateTmp=yes\nReadWritePaths=/boot\n", false},
+		"a new BindPaths line":         {"PrivateTmp=yes\n", "PrivateTmp=yes\nBindPaths=/bootpart\n", false},
+		"a new [Unit] line":            {"JobRunningTimeoutSec=3min\n", "JobRunningTimeoutSec=3min\nConditionPathExists=/var/lib/agentbox\n", true},
+		"loses NoNewPrivileges":        {"NoNewPrivileges=yes\n", "", false},
+		"ProtectSystem full":           {"ProtectSystem=strict\n", "ProtectSystem=full\n", false},
+		"AF_INET too":                  {"RestrictAddressFamilies=AF_UNIX AF_NETLINK\n", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET\n", false},
 	} {
 		if !strings.Contains(string(u), c.old) {
 			t.Fatalf("%s: no %q", name, c.old)
@@ -187,7 +216,8 @@ func TestRootdUnitSandbox(t *testing.T) {
 
 // rootdSandbox checks agentbox-rootd.service's sandbox lines against the pin.
 func rootdSandbox(unit string) error {
-	base := []string{"/var/lib/agentbox", "/run/agentbox-gate", "/run/agentbox-proxy", "/run/agentbox-keys", "/run/agentbox-git", "/run/agentbox-witness", "/run/user"}
+	base := []string{"/var/lib/agentbox", "/run/agentbox-gate", "/run/agentbox-proxy", "/run/agentbox-keys", "/run/agentbox-git", "/run/agentbox-witness", "/run/user",
+		"/srv"}
 	pinned := []string{"UMask=0077", "CoredumpFilter=elf-headers", "RestrictAddressFamilies=AF_UNIX AF_NETLINK", "InaccessiblePaths=/home /root",
 		"ProtectKernelModules=yes", "ProtectSystem=strict", "PrivateTmp=yes", "NoNewPrivileges=yes", "MemoryDenyWriteExecute=yes",
 		"SystemCallFilter=@system-service", "SystemCallFilter=mknodat", "SystemCallArchitectures=native"}

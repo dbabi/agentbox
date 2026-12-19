@@ -74,10 +74,10 @@ func variants(typ string) []variant {
 		return []variant{{"host", Resource{Type: "Host", ID: hostID}}}
 	case "App":
 		return []variant{{"own", app("a/web", "a", false)}, {"changed", app("a/web", "a", true)}, {"parent", app("p/web", "p", false)},
-			{"other", app("o/web", "o", false)}, {"missing", synthApp("a/web")}}
+			{"other", app("o/web", "o", false)}, {"missing", MissingApp("a/web")}}
 	case "Path":
 		return []variant{{"own", srvPath("/srv/web/x", app("a/web", "a", false))}, {"parent", srvPath("/srv/web/x", app("p/web", "p", false))},
-			{"other", srvPath("/srv/web/x", app("o/web", "o", false))}, {"missing", srvPath("/srv/web/x", synthApp("a/web"))},
+			{"other", srvPath("/srv/web/x", app("o/web", "o", false))}, {"missing", srvPath("/srv/web/x", MissingApp("a/web"))},
 			{"unclean", srvPath("/srv/web/../x", Resource{})}}
 	case "Repo", "WorkspaceSnap":
 		return []variant{{"own", Resource{Type: typ, ID: "a/r"}}, {"parent", Resource{Type: typ, ID: "p/r"}}, {"other", Resource{Type: typ, ID: "o/r"}}}

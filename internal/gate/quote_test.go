@@ -111,15 +111,24 @@ func TestGateQuoteItems(t *testing.T) {
 		t.Errorf("file.write with no path: %+v", ins[5])
 	}
 	// Appendix D decides them, with no spend left: a push asks spend; an app left out is the executor's own, which
-	// safe-own-app runs, while a named app the executor doesn't own is NOT_FOUND_OR_NOT_OWNED
+	// safe-own-app runs, and so is a named app (#746): rootd, not Cedar, answers a name the executor has no app of. A
+	// name the strict test hook makes missing is NOT_FOUND_OR_NOT_OWNED
 	set, _ := policy.Load(nil)
 	s.Decide = nil
 	s.Policy.Store(set)
-	call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"ask.quote","params":{"ops":[`+push+`,{"name":"app.start","args":{}},{"name":"app.start","args":{"app":"web"}}]}}`)
+	quote := `{"jsonrpc":"2.0","id":1,"method":"ask.quote","params":{"ops":[` + push + `,{"name":"app.start","args":{}},{"name":"app.start","args":{"app":"web"}}]}}`
+	call(t, s, tk, quote)
+	b, _ = json.Marshal(fwd["itemsCedar"])
+	if want := `[{"cause":"spend","denial":null,"outcome":"ask"},{"cause":"","denial":null,"outcome":"run"},{"cause":"","denial":null,"outcome":"run"}]`; string(b) != want {
+		t.Errorf("under Appendix D, no budget left: %s", b)
+	}
+	s.MissingApps = []string{"web"}
+	call(t, s, tk, quote)
+	s.MissingApps = nil
 	b, _ = json.Marshal(fwd["itemsCedar"])
 	if want := `[{"cause":"spend","denial":null,"outcome":"ask"},{"cause":"","denial":null,"outcome":"run"},{"cause":"","denial":`; !strings.HasPrefix(string(b), want) ||
 		!strings.Contains(string(b), `"code":"NOT_FOUND_OR_NOT_OWNED"`) {
-		t.Errorf("under Appendix D, no budget left: %s", b)
+		t.Errorf("under Appendix D, no budget left, with web missing: %s", b)
 	}
 	// only ask.quote carries itemsCedar
 	call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"repo.create","params":{"name":"lib"}}`)

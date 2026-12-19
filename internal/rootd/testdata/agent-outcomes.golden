@@ -8,6 +8,12 @@ app.restart FLOOR_NEVER{never_available} floor
 app.rollback FLOOR_NEVER{never_available} floor
 app.start BUSY floor
 app.start FLOOR_NEVER{never_available} floor
+app.status BUSY floor
+app.status DENIED_POLICY cedar
+app.status FLOOR_NEVER{never_available} floor
+app.status NOT_FOUND_OR_NOT_OWNED floor
+app.status ok result{context,deployedAt,exposure,image,previous,state,updatedAt}
+app.status ok result{exposure,state,updatedAt}
 app.stop FLOOR_NEVER{never_available} floor
 ask.batch ADMISSION_REJECTED{batch_member_open} floor
 ask.batch ADMISSION_REJECTED{batch_open} floor
