@@ -361,7 +361,7 @@ func TestWords(t *testing.T) {
 
 // TestClosure: each Inst takes its origin and its .deb's SHA-512, else SHA-256, and size from the index; a version no
 // origin lists, a stanza with only MD5 or SHA1, and apt files that are not the Insts' all fail; a Remv takes the base's
-// architecture and version.
+// architecture and version. A debs unit's words are the closure's own.
 func TestClosure(t *testing.T) {
 	x, _ := index(t)
 	inst := map[string]string{"hello:arm64": "2.10-5", "libfoo:all": "1:1.0-1"}
@@ -387,6 +387,10 @@ func TestClosure(t *testing.T) {
 	}
 	if len(debs) != 2 || debs[0] != (Deb{"hello_2.10-6_arm64.deb", 6, "sha512", sum512("hello6")}) || debs[1] != (Deb{"sha256only_1.0_arm64.deb", 4, "sha256", sumOf("s256")}) {
 		t.Errorf("debs %+v", debs)
+	}
+	// a debs unit downloads the closure at its versions, with its removals
+	if w := DebsWords(es); !slices.Equal(w, []string{"hello=2.10-6", "libfoo-", "sha256only=1.0"}) {
+		t.Errorf("DebsWords = %q", w)
 	}
 	for name, c := range map[string][2]string{
 		"an MD5-only stanza":       {"Inst weak (1.0 x [arm64])\n", fmt.Sprintf("'http://m/w' weak_1.0_arm64.deb 4 MD5Sum:00\n")},
