@@ -53,6 +53,10 @@ func appFields(a accounts.App) map[string]any {
 // A failure leaves the row for reconcile, which makes the same stores and account.
 func (s *server) appStep(a accounts.App, withOS bool) error {
 	owner, err := accounts.Lookup(s.db, a.Owner)
+	if err == nil && owner.N != a.OwnerN {
+		// a new agent of the name: the app's owner is retired, and so is the app, whose stores reconcile archives
+		err = accounts.ErrNotFound
+	}
 	if err != nil {
 		return fmt.Errorf("app %s of %s: its owner: %v", a.User(), a.Owner, err)
 	}

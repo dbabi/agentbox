@@ -264,4 +264,10 @@ func TestAppAccountSteps(t *testing.T) {
 	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || fmt.Sprint(steps) != "[store ag-claude store app-5 claude 0 store app-6 claude 0 os]" {
 		t.Fatalf("agent.add claude again: %v, steps %q", rep, steps)
 	}
+	// the account step finds an app's owner by its N, not by its name alone: the removed claude's web is no app of the
+	// new claude's, so its stores never get the new claude's limit, and no step runs
+	steps = nil
+	if err := s.appStep(accounts.App{M: 3, Owner: "claude", OwnerN: 1, Name: "web", State: "retired"}, true); err == nil || len(steps) != 0 {
+		t.Errorf("the removed claude's web, with a new claude: %v, steps %q", err, steps)
+	}
 }
