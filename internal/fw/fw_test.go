@@ -99,9 +99,8 @@ func TestRender(t *testing.T) {
 // #218: nft resolves user names at load and fails a whole transaction on one it can't, so the input chain and the SSH
 // sources load first, in a transaction that names no user: a missing user fails the load, and every Requires= unit,
 // but leaves the inbound filter. Each transaction stands alone, as nft -c checks it, and flushes only its own chain and
-// static sets, so neither one's load leaves the other's chain open and every set rootd fills keeps its elements. The
-// first adds the output chain, as the second declares it, before the input chain and never flushes it: a new table's
-// chains then come in the order one transaction gave them, and so do the rules nft lists and fwcheck hashes.
+// static sets, so neither one's load leaves the other's chain open and every set rootd fills keeps its elements. Each
+// adds its own chain alone: fwcheck's hash takes the chains in any order (#490).
 func TestTransactions(t *testing.T) {
 	rs := Render(defaultSSH(t))
 	parts := []struct {
@@ -111,7 +110,7 @@ func TestTransactions(t *testing.T) {
 	}{
 		{"input", string(rs[0]), []string{"chain input {", "set ssh_from4 ", "set ssh_from6 "},
 			[]string{"flush chain inet agentbox input", "flush set inet agentbox ssh_from4", "flush set inet agentbox ssh_from6"}},
-		{"output", string(rs[1]), []string{"chain output {", "set confined ", "set port_allow ", "set proxy_dst4 "},
+		{"output", string(rs[1]), []string{"add chain inet agentbox output ", "chain output {", "set confined ", "set port_allow ", "set proxy_dst4 "},
 			[]string{"flush chain inet agentbox output", "flush set inet agentbox confined", "flush set inet agentbox private4", "flush set inet agentbox private6"}},
 	}
 	decl, read := regexp.MustCompile(`(?m)^\s*set ([a-z0-9_]+) +\{`), regexp.MustCompile(`@([a-z0-9_]+)`)
@@ -143,10 +142,6 @@ func TestTransactions(t *testing.T) {
 	// meta skuid and skgid are the keys whose values nft looks up as user and group names
 	if m := regexp.MustCompile(`\bsk[ug]id\b`).FindString(parts[0].text); m != "" {
 		t.Errorf("the input transaction names a user or group (%s)", m)
-	}
-	const oc = "\nadd chain inet agentbox output { type filter hook output priority filter; policy accept; }\n"
-	if i := strings.Index(parts[0].text, oc); i < 0 || !strings.Contains(parts[1].text, oc) || i > strings.Index(parts[0].text, "\nadd chain inet agentbox input ") {
-		t.Errorf("the input transaction must add the output chain, as the output one declares it, before the input chain")
 	}
 }
 
@@ -294,6 +289,19 @@ func TestHash(t *testing.T) {
 		"sets reordered": edit(t, func(o []map[string]map[string]any) []map[string]map[string]any {
 			slices.Reverse(o[3:6])
 			return o
+		}),
+		// the output chain deleted and made again by the next load: nft lists it, then its rules, after the input
+		// chain's (#490)
+		"the output chain made last": edit(t, func(o []map[string]map[string]any) []map[string]map[string]any {
+			var first, last []map[string]map[string]any
+			for _, x := range o {
+				if x["chain"]["name"] == "output" || x["rule"]["chain"] == "output" {
+					last = append(last, x)
+				} else {
+					first = append(first, x)
+				}
+			}
+			return append(first, last...)
 		}),
 	}
 	for name, b := range same {

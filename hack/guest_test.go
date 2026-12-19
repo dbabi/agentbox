@@ -1,0 +1,62 @@
+package hack
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// TestGuestLogVerbatim runs the read loop of each of release/m5's 14 gates over the box's output, in guest(), under sh:
+// the shell the gates run in, bash in POSIX mode on macOS and dash on Linux. Each line that is not a PASS or FAIL line
+// reaches the gate log as the box printed it. echo there turned an escaped name, such as the attach gate's OSC 52 path
+// that rootd prints as \x1b]52;c;ZXZpbA==\a, back into the terminal controls it stood for, and dropped a backslash of
+// \\ (#502).
+func TestGuestLogVerbatim(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := []string{`x\x1b]52;c;ZXZpbA==\a`, `a\\b \033[2J \c cut`, "-n", "-e", "\t tab and  spaces \\t ", "fails=0"}
+	in := strings.Join(box, "\n") + "\nPASS a check\nFAIL another check\n"
+	loop := regexp.MustCompile(`(?m)^ *while IFS= read -r l; do case \$l in .* esac; done <"\$VM/guest\.out"$`)
+	passFail := regexp.MustCompile(`^PASS a check\nFAIL another check\n$`)
+	files, err := filepath.Glob("*.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loops := loop.FindAll(src, -1)
+		if reads := strings.Count(string(src), `<"$VM/guest.out"`); reads != len(loops) {
+			t.Errorf("%s: %d loops read guest.out, and %d of them have the form this test runs", f, reads, len(loops))
+		}
+		for _, l := range loops {
+			n++
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "guest.out"), []byte(in), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			script := "VM=" + dir + " LOG=" + dir + "/log OUT=" + dir + "/out\nlog() { printf '%s\\n' \"$*\" >> \"$OUT\"; }\n" + string(l) + "\n"
+			if out, err := exec.Command(sh, "-c", script).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v\n%s", f, err, out)
+			}
+			got, _ := os.ReadFile(filepath.Join(dir, "log"))
+			if want := strings.Join(box, "\n") + "\n"; string(got) != want {
+				t.Errorf("%s: the gate log holds\n%q\nwant the box's lines byte for byte\n%q", f, got, want)
+			}
+			if b, _ := os.ReadFile(filepath.Join(dir, "out")); !passFail.Match(b) {
+				t.Errorf("%s: the PASS and FAIL lines did not reach log(): %q", f, b)
+			}
+		}
+	}
+	if n != 14 {
+		t.Fatalf("%d read loops over guest.out in hack/*.sh, want one in each of release/m5's 14 gates", n)
+	}
+}

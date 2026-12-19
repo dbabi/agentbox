@@ -178,6 +178,38 @@ func TestRefillFailsClosed(t *testing.T) {
 	}
 }
 
+// #432: the ntfy_dst refresh reads no list, so a list that fails to load stops no ntfy push. The refresh resolves and
+// adds its element; every broker resolution is refused unavailable; ntfy still resolves NtfyEntry alone.
+func TestNtfyRefreshReadsNoList(t *testing.T) {
+	r := newRefill(t)
+	r.s.TaskAgent = func(string) (string, bool) { return "claude", true }
+	var denied []string
+	r.s.Deny = func(svc, entry, reason, detail string) { denied = append(denied, svc+" "+entry+" "+reason) }
+	if err := os.WriteFile(filepath.Join(r.dir, "service.list"), []byte("keys a.example.com:443 by hand\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.s.Resolve(context.Background(), "ntfy", "", NtfyEntry); err != nil {
+		t.Fatalf("ntfy refresh with a bad list: %v", err)
+	}
+	if len(r.nft.sets["ntfy_dst4"]) != 1 || r.count(`SELECT count(*) FROM set_answers WHERE entry = 'ntfy ntfy.sh:443'`) != 1 {
+		t.Fatalf("ntfy element not added: sets %v", r.nft.sets)
+	}
+	for _, svc := range Brokers {
+		_, _, err := r.s.Resolve(context.Background(), svc, "T1", Entry{"a.example.com", 443})
+		if rf, ok := err.(*Refused); !ok || rf.Reason != Unavailable || !strings.Contains(rf.Detail, "service.list:1: bad line") {
+			t.Errorf("%s with a bad list: %v, want unavailable naming the bad line", svc, err)
+		}
+	}
+	if _, _, err := r.s.Resolve(context.Background(), "ntfy", "", Entry{"a.example.com", 443}); err == nil || err.(*Refused).Reason != NotAllowlisted {
+		t.Errorf("ntfy a.example.com:443: %v, want not_allowlisted", err)
+	}
+	want := []string{"proxy a.example.com:443 unavailable", "keys a.example.com:443 unavailable",
+		"git a.example.com:443 unavailable", "ntfy a.example.com:443 not_allowlisted"}
+	if !slices.Equal(denied, want) || len(r.nft.sets["keys_dst4"])+len(r.nft.sets["git_dst4"])+len(r.nft.sets["proxy_dst4"]) != 0 {
+		t.Fatalf("denials %q, want %q; sets %v", denied, want, r.nft.sets)
+	}
+}
+
 // #219 R152: a boot with the wall clock behind. rebase can't see a step across boots, so the refill would re-add an
 // answer from the last boot with all that time left, and fwcheck would accept it. Resolve never writes an expiry past
 // now+Timeout, so rootd caps every later one there: the element gets the 10-min timeout, and an hour on it is gone.
