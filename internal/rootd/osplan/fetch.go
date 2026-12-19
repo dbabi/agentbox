@@ -102,7 +102,9 @@ func (u Unit) Argv() ([]string, error) {
 	for _, p := range append(Props(u.Mode), binds...) {
 		a = append(a, "-p", p)
 	}
-	a = append(a, unitExe, "osbuild", "fetch", u.Mode, "--arch", u.Arch)
+	// systemd-run checks that the command exists where it runs, and /tmp/agentbox is only the unit's: env, which both
+	// have, starts the bound binary
+	a = append(a, "/usr/bin/env", unitExe, "osbuild", "fetch", u.Mode, "--arch", u.Arch)
 	if u.Reinstall {
 		a = append(a, "--reinstall")
 	}

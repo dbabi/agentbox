@@ -253,7 +253,7 @@ func (p *osPlanner) prune(keep []string) {
 
 // writeBase puts the base's dpkg status, and apt's extended_states, in work dir w's state/, as a unit reads them.
 func writeBase(w, status string) error {
-	if err := os.MkdirAll(filepath.Join(w, "state", "lists"), 0o755); err != nil {
+	if err := osplan.Mkdirs(w, "state/lists"); err != nil {
 		return err
 	}
 	b, err := os.ReadFile(status)
@@ -441,10 +441,7 @@ func (p *osPlanner) plan(words []string, snap *osplan.Snapshot, x *osplan.Index,
 		return nil, nil, nil, err
 	}
 	defer os.RemoveAll(w)
-	if err := os.Chmod(w, 0o755); err != nil {
-		return nil, nil, nil, err
-	}
-	if err := os.MkdirAll(filepath.Join(w, "state", "lists"), 0o755); err != nil {
+	if err := osplan.Mkdirs(w, "state/lists"); err != nil { // 0755, as _apt and the unit need, under rootd's 0077 umask
 		return nil, nil, nil, err
 	}
 	if err := os.WriteFile(filepath.Join(w, "state", "status"), status, 0o644); err != nil {
@@ -502,14 +499,9 @@ func (s *server) debs(id string, p pendingP) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	w := filepath.Join(stage, "w")
-	if err := os.Mkdir(w, 0o755); err != nil { // _apt traverses it to its partial dir
+	w := filepath.Join(stage, "w") // the pin's staging dir stays 0700; w and its dirs are 0755, as _apt passes them
+	if err := osplan.Mkdirs(w, "state/lists", "debs"); err != nil {
 		return "", err
-	}
-	for _, d := range []string{"state/lists", "debs"} {
-		if err := os.MkdirAll(filepath.Join(w, d), 0o755); err != nil {
-			return "", err
-		}
 	}
 	if err := os.WriteFile(filepath.Join(w, "state", "status"), status, 0o644); err != nil {
 		return "", err

@@ -5,11 +5,13 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -232,9 +234,15 @@ func TestParseRelease(t *testing.T) {
 		r.Files["main/binary-arm64/Packages"] != (FileSum{sumOf("a"), 1}) || len(r.Files) != 1 {
 		t.Fatalf("ParseRelease = %+v, %v", r, err)
 	}
+	// a real pocket's other paths, such as dep11's icons
+	if r, err := ParseRelease([]byte("Date: Sat, 19 Dec 2026  3:57:02 UTC\nSHA256:\n " + sumOf("i") + "             1024 main/dep11/icons-128x128@2.tar\n")); err != nil ||
+		r.Files["main/dep11/icons-128x128@2.tar"].Size != 1024 {
+		t.Errorf("dep11's icons: %+v, %v", r, err)
+	}
 	for _, bad := range []string{"Suite: a\n", "Date: tomorrow\n", "Date: Sat, 19 Dec 2026 03:57:02 UTC\nDate: Sat, 19 Dec 2026 03:57:02 UTC\n",
 		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n zz 1 a\n", "Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 ../x\n",
-		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 a\n " + sumOf("") + " 2 a\n", "no field\n"} {
+		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 a\n " + sumOf("") + " 2 a\n", "no field\n",
+		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 /etc/x\n", "Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 a b\n"} {
 		if _, err := ParseRelease([]byte(bad)); err == nil {
 			t.Errorf("ParseRelease accepted %q", bad)
 		}
@@ -461,7 +469,7 @@ func TestUnitArgv(t *testing.T) {
 	for _, w := range []string{"--unit=osbuild-fetch@plan-1.service", "--wait", "PrivateNetwork=yes", "Environment=APT_CONFIG=/etc/apt/apt.conf LC_ALL=C DEBIAN_FRONTEND=noninteractive",
 		"TemporaryFileSystem=/var/lib/apt:ro /var/cache/apt:ro", "InaccessiblePaths=/var/lib/agentbox", "BindPaths=" + u.Work + ":/tmp/w",
 		"BindReadOnlyPaths=" + u.Etc + ":/etc/apt", "BindReadOnlyPaths=" + u.Lists + ":/tmp/w/state/lists", "RuntimeMaxSec=25",
-		"/tmp/agentbox\nosbuild\nfetch\nplan\n--arch\narm64\n--\nhello\nhello2=1:1.0-1\ngone-"} {
+		"\n/usr/bin/env\n/tmp/agentbox\nosbuild\nfetch\nplan\n--arch\narm64\n--\nhello\nhello2=1:1.0-1\ngone-"} {
 		if !strings.Contains(s, w) {
 			t.Errorf("plan unit lacks %q:\n%s", w, s)
 		}
@@ -535,9 +543,19 @@ func TestEtc(t *testing.T) {
 	os.WriteFile(key, b, 0o644)
 	d := filepath.Join(t.TempDir(), "etc")
 	tests := []TestOrigin{{URI: "http://ports.ubuntu.com/ubuntu-ports", Suite: "resolute-proposed", KeyFile: key, Packages: []string{"dracut", "dracut-core"}}}
-	if err := Etc(aptDir, d, tests); err != nil {
+	old := syscall.Umask(0o077) // rootd's (its unit's UMask=)
+	err := Etc(aptDir, d, tests)
+	syscall.Umask(old)
+	if err != nil {
 		t.Fatal(err)
 	}
+	// _apt reads the keyrings and every file under 0077: dirs 0755, files 0644
+	filepath.WalkDir(d, func(p string, e fs.DirEntry, err error) error {
+		if st, err := os.Stat(p); err != nil || st.Mode().Perm() != map[bool]fs.FileMode{true: 0o755, false: 0o644}[e.IsDir()] {
+			t.Errorf("%s: %v %v", p, st.Mode(), err)
+		}
+		return nil
+	})
 	for f, want := range map[string]string{"apt.conf": "APT::Sandbox::User", "trusted.gpg.d/ubuntu-archive.gpg": "", "trusted.gpg.d/test-0.gpg": "",
 		"sources.list.d/agentbox-test.list": "deb [signed-by=F8A4872713B3DD7937A94B0AE600C26207A13884] http://ports.ubuntu.com/ubuntu-ports resolute-proposed main\n",
 		"preferences.d/agentbox-test":       "Package: *\nPin: release a=resolute-proposed\nPin-Priority: -1\n\nPackage: dracut dracut-core\nPin: release a=resolute-proposed\nPin-Priority: 500\n"} {
@@ -549,6 +567,25 @@ func TestEtc(t *testing.T) {
 	srcs, err := Sources(d, "arm64", tests)
 	if err != nil || len(srcs) != 5 || srcs[4].Suite != "test/resolute-proposed" || !srcs[4].Test || srcs[4].Key != "F8A4872713B3DD7937A94B0AE600C26207A13884" {
 		t.Errorf("Sources = %+v, %v", srcs, err)
+	}
+}
+
+// TestMkdirs: root, each dir and the dirs between are 0755 under any umask; a dir out of root fails.
+func TestMkdirs(t *testing.T) {
+	w := filepath.Join(t.TempDir(), "w")
+	old := syscall.Umask(0o077)
+	err := Mkdirs(w, "state/lists", "debs")
+	syscall.Umask(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"", "state", "state/lists", "debs"} {
+		if st, err := os.Stat(filepath.Join(w, p)); err != nil || st.Mode().Perm() != 0o755 {
+			t.Errorf("%s: %v %v", p, st.Mode(), err)
+		}
+	}
+	if err := Mkdirs(w, "../x"); err == nil {
+		t.Error("a dir out of root passed")
 	}
 }
 

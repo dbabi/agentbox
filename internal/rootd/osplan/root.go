@@ -65,10 +65,10 @@ func (r RootPlan) Make(req []string, reinstall bool) (*gens.Plan, string, error)
 	if err := Etc(r.AptDir, etc, r.Tests); err != nil {
 		return nil, "", err
 	}
-	if err := os.MkdirAll(filepath.Join(w, "state", "lists"), 0o755); err != nil {
+	if err := Mkdirs(w, "state/lists"); err != nil {
 		return nil, "", err
 	}
-	if err := os.WriteFile(filepath.Join(w, "state", "status"), status, 0o644); err != nil {
+	if err := writeFile(filepath.Join(w, "state", "status"), status); err != nil {
 		return nil, "", err
 	}
 	if b, err := os.ReadFile("/var/lib/apt/extended_states"); err == nil {
@@ -259,13 +259,13 @@ func Etc(aptDir, dir string, tests []TestOrigin) error {
 		dst := filepath.Join(dir, rel)
 		switch {
 		case d.IsDir():
-			return os.MkdirAll(dst, 0o755)
+			return Mkdirs(dir, rel)
 		case !d.Type().IsRegular():
 			return fmt.Errorf("%s: not a regular file", p)
 		}
 		b, err := os.ReadFile(p)
 		if err == nil {
-			err = os.WriteFile(dst, b, 0o644)
+			err = writeFile(dst, b)
 		}
 		return err
 	})
@@ -282,7 +282,7 @@ func Etc(aptDir, dir string, tests []TestOrigin) error {
 		if err != nil || len(fp) != 1 {
 			return fmt.Errorf("test origin %s: %s must hold one primary key", t.Suite, t.KeyFile)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "trusted.gpg.d", fmt.Sprintf("test-%d.gpg", i)), b, 0o644); err != nil {
+		if err := writeFile(filepath.Join(dir, "trusted.gpg.d", fmt.Sprintf("test-%d.gpg", i)), b); err != nil {
 			return err
 		}
 		fmt.Fprintf(&list, "deb [signed-by=%s] %s %s main\n", fp[0], t.URI, t.Suite)
@@ -290,14 +290,51 @@ func Etc(aptDir, dir string, tests []TestOrigin) error {
 			t.Suite, strings.Join(t.Packages, " "), t.Suite)
 	}
 	for d, f := range map[string]string{"sources.list.d/agentbox-test.list": list.String(), "preferences.d/agentbox-test": pin.String()} {
-		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(d)), 0o755); err != nil {
+		if err := Mkdirs(dir, filepath.Dir(d)); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dir, d), []byte(f), 0o644); err != nil {
+		if err := writeFile(filepath.Join(dir, d), []byte(f)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Mkdirs makes root, each dir rel under it and the dirs between, 0755 whatever the umask: rootd's is 0077, and _apt must
+// pass them to its partial dirs and read the keyrings.
+func Mkdirs(root string, rels ...string) error {
+	mk := func(p string) error {
+		if err := os.Mkdir(p, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		return os.Chmod(p, 0o755)
+	}
+	if err := mk(root); err != nil {
+		return err
+	}
+	for _, rel := range rels {
+		p := root
+		for _, c := range strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/") {
+			if c == "." {
+				continue
+			}
+			if p = filepath.Join(p, c); !strings.HasPrefix(p, root+string(filepath.Separator)) {
+				return fmt.Errorf("%s is not under %s", rel, root)
+			}
+			if err := mk(p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// writeFile writes b at p, 0644 whatever the umask (Mkdirs).
+func writeFile(p string, b []byte) error {
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		return err
+	}
+	return os.Chmod(p, 0o644)
 }
 
 // Keep removes every file of lists dir that snapshot s doesn't hold, and apt's lock and partial dir, so whatever reads

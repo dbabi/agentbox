@@ -9,8 +9,8 @@
 #           InRelease signed by its key; a second refresh of the same lists is the same snapshot. A planted apt.conf.d
 #           hook and a trusted=yes source on the host change nothing, and the host's apt dirs stay as they were. From a
 #           unit with osbuild-fetch@'s properties (agentbox osbuild fetch lists --props), connects to approvald's
-#           127.0.0.1:43100 and an app's :45001 fail with EPERM, while resolved's stub still answers; without them root
-#           reaches approvald.
+#           127.0.0.1:43100 and an app's :45001 get no answer (the IP filter drops them: EPERM or a timeout, never a
+#           refusal from the port), while resolved's stub still answers; without them root reaches approvald.
 # plan      a task's os.pkg.install{hello} asks: its plan unit ran, nothing downloaded, and pending get shows each entry's
 #           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. Root's os
 #           plan runs the lists, plan and debs units and keeps the plan, its .debs, lists and apt config in
@@ -48,6 +48,14 @@ wait_boot() {
   while :; do b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && return 0; [ "$(date +%s)" -lt $end ] || return 1; sleep 5; done
 }
 up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; }
+# tsip: an address of pkgs.tailscale.com when this host's DNS gives none (some networks' resolvers hide it), from DNS
+# over HTTPS; the VM's DNS is this host's, so tshosts names it in the VM's /etc/hosts, and the lists unit reaches it
+tsip() {
+  python3 -c 'import socket; socket.getaddrinfo("pkgs.tailscale.com", 443)' 2>/dev/null && return 0
+  curl -s --max-time 15 -H 'accept: application/dns-json' 'https://cloudflare-dns.com/dns-query?name=pkgs.tailscale.com&type=A' |
+    python3 -c 'import json, sys; print(next(a["data"] for a in json.load(sys.stdin).get("Answer", []) if a["type"] == 1))' 2>/dev/null || :
+}
+TSIP=$(tsip)
 # guest: run the check script on stdin as root; its PASS/FAIL lines land in OUT, a missing "fails=" counts as a FAIL
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
@@ -56,6 +64,10 @@ guest() {
 }
 # The guest-side helpers every check block starts with.
 PRELUDE='fails=0
+TSIP='"$TSIP"'
+# tshosts: the hosts line for pkgs.tailscale.com, only where the VM resolves none
+tshosts() { [ -z "$TSIP" ] || getent hosts pkgs.tailscale.com >/dev/null || echo "$TSIP pkgs.tailscale.com # osplan gate: this network hides it" >> /etc/hosts; }
+tshosts
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 M=/var/lib/agentbox A=$M/current/bin/agentbox G=/run/og
 mkdir -p $G
@@ -105,10 +117,10 @@ check "the release's apt/ files are the ones its SHA256SUMS names (sources.list 
   n=apt/$f; [ $f = sources.list ] && n=apt/sources.list.$ARCH; grep -qx "$(sha256sum apt/$f | cut -d" " -f1)  $n" SHA256SUMS || exit 1; done'
 printf 'APT::Update::Post-Invoke {"touch /run/gate-apt-hook";};\nAPT::Update::Pre-Invoke {"touch /run/gate-apt-hook";};\n' > /etc/apt/apt.conf.d/99gate-hook
 echo "deb [trusted=yes] http://ports.ubuntu.com/ubuntu-ports resolute-backports main" > /etc/apt/sources.list.d/gate-trusted.list
-H0=$(hostapt) U0=$(units)
+H0=$(hostapt) U0=$(units) S=$(date "+%Y-%m-%d %H:%M:%S")
 check "maint.run as uid 0 refreshes the lists snapshot" '$A maint | grep -q "\"lists\":\"refreshed\""'
 check "  ... in an osbuild-fetch@lists- unit" '[ "$(units)" -gt "$U0" ] && journalctl -b -o cat --no-pager | grep -q "osbuild-fetch@lists-"'
-check "  ... its downloads ran as _apt: no unsandboxed download" '! journalctl -b -o cat --no-pager -u "osbuild-fetch@*" | grep -qi unsandboxed'
+check "  ... its downloads ran as _apt: no unsandboxed download" '! journalctl -b --since "$S" -o cat --no-pager -u "osbuild-fetch@*" | grep -i unsandboxed'
 check "  ... the snapshot holds ops.Origins' four origins, each with its key" 'python3 - $M/os/lists <<P
 import json, sys
 d = sys.argv[1]
@@ -127,9 +139,7 @@ check "a second refresh of the same lists is the same snapshot, unless a pocket 
   n=$(python3 -c "import json; print(json.load(open(\"$M/os/lists/current.json\"))[\"id\"])") && echo "$ID $n" && [ $(ls -d $M/os/lists/lists-* | wc -l) -le 2 ]'
 rm -f /etc/apt/apt.conf.d/99gate-hook /etc/apt/sources.list.d/gate-trusted.list
 # a unit with osbuild-fetch@'s properties, as its lists and debs modes run
-set --; while IFS= read -r p; do set -- "$@" -p "$p"; done <<P
-$($A osbuild fetch lists --props)
-P
+$A osbuild fetch lists --props > $G/props
 cat > $G/probe.py <<'P'
 import errno, socket
 for port in (43100, 45001):
@@ -138,6 +148,8 @@ for port in (43100, 45001):
     try:
         s.connect(("127.0.0.1", port))
         print(port, "connected")
+    except TimeoutError:  # the unit's IP filter drops the SYN: no answer, not even a refusal
+        print(port, "timeout")
     except OSError as e:
         print(port, errno.errorcode.get(e.errno, e.errno))
 try:
@@ -146,9 +158,11 @@ except OSError as e:
     print("stub", e)
 P
 cp $G/probe.py /run/osplan-probe.py
-check "from a unit with osbuild-fetch@'s properties, 127.0.0.1:43100 and :45001 are EPERM, and resolved's stub answers" 'systemd-run --quiet --wait --pipe --collect "$@" python3 /run/osplan-probe.py > $G/probe.out 2>&1; cat $G/probe.out;
-  grep -qx "43100 EPERM" $G/probe.out && grep -qx "45001 EPERM" $G/probe.out && grep -q "^stub [0-9]" $G/probe.out'
+check "from a unit with osbuild-fetch@'s properties, 127.0.0.1:43100 and :45001 get no answer (EPERM or a timeout, never ECONNREFUSED), and resolved's stub answers" 'set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $G/props;
+  systemd-run --quiet --wait --pipe --collect "$@" python3 /run/osplan-probe.py > $G/probe.out 2>&1; cat $G/probe.out;
+  grep -Eqx "43100 (EPERM|timeout)" $G/probe.out && grep -Eqx "45001 (EPERM|timeout)" $G/probe.out && grep -q "^stub [0-9]" $G/probe.out'
 check "  ... without them, root reaches approvald" 'python3 /run/osplan-probe.py | grep -qx "43100 connected"'
+sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
 EOF
   ;;
@@ -161,8 +175,13 @@ H0=$(hostapt) U0=$(units) C0=$(casls)
 T1=$(tnew oa)
 check "os.pkg.install{hello} from a task asks: NEEDS_SIGNATURE" 'rpc oa $T1 os.pkg.install "{\"packages\":[\"hello\"]}" > $G/p1.out; cat $G/p1.out; pnd $G/p1.out > $G/p1.id && [ -s $G/p1.id ]'
 check "  ... a plan unit ran it, and nothing downloaded: no .deb in cas/" '[ "$(units)" -gt "$U0" ] && journalctl -b -o cat --no-pager | grep -q "osbuild-fetch@plan-" && ! find $M/cas -name "*.deb" | grep -q .'
-check "  ... pending get shows each entry's suite and key and each .deb's SHA-512" '$A pending get --id $(cat $G/p1.id) > $G/p1.get; cat $G/p1.get;
-  grep -q "ubuntu/resolute" $G/p1.get && grep -q F6ECB3762474EDA9D21B7022871920D1991BC93C $G/p1.get && grep -Eq "hello_[^ ]*\.deb.*sha512 [0-9a-f]{128}" $G/p1.get'
+check "  ... pending get shows each entry's suite and key and each .deb's SHA-512" '$A pending get --id $(cat $G/p1.id) > $G/p1.get; cat $G/p1.get; python3 - $G/p1.get <<P
+import re, sys
+t = open(sys.argv[1]).read().replace("\n  | ", "")  # its long lines go on after a "  | "
+e = re.search(r"bound entries\[0\]: op Inst, package hello, .* suite ubuntu/resolute(-[a-z]+)?, key F6ECB3762474EDA9D21B7022871920D1991BC93C", t)
+d = re.search(r"bound debs\[0\]: file hello_[^ ,]+[.]deb, size [0-9]+, algo sha512, hash [0-9a-f]{128}", t)
+sys.exit(not (e and d))
+P'
 check "  ... its CAS reservation is the .deb's size" '[ "$(sq "select bytes from cas_reservations where holder=?" $(cat $G/p1.id))" -gt 0 ]'
 T2=$(tnew ob)
 check "a word the lists don't hold is INVALID_ARGS at its pointer, before any unit" 'u=$(units); rpc ob $T2 os.pkg.install "{\"packages\":[\"hello\",\"no-such-package-x\"]}" > $G/p2.out; cat $G/p2.out;
@@ -174,6 +193,7 @@ check "  ... and keeps the plan, its .debs, lists and apt config in os/plans/<ha
 check "  ... its origins are a suite and a key, never apt's label" 'grep -Eq "Inst hello .*\(\"ubuntu/resolute(-[a-z]+)? F6ECB3762474EDA9D21B7022871920D1991BC93C\"\)" $G/rp.out'
 check "  ... no apt output reached the terminal" '! grep -Eq "^(Get|Hit|Ign|Err|Reading|Building|Fetched|W:|E:)" $G/rp.out $G/rp.err && grep -q "^os: plan: lists" $G/rp.err'
 check "the host's apt config, lists and archives did not change" '[ "$(hostapt)" = "$H0" ]'
+sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
 EOF
   ;;
@@ -185,22 +205,23 @@ $A maint >/dev/null
 T=$(tnew ob)
 check "os.generations lists the generations on disk: the booted one is committed" 'rpc ob $T os.generations "{}" > $G/g.out; cat $G/g.out; python3 - $G/g.out <<P
 import json, sys
-g = json.load(open(sys.argv[1]))["result"]["generations"]
+g = json.load(open(sys.argv[1]))["result"]["result"]["generations"]
 sys.exit(not g or not any(x["booted"] and x["committed"] for x in g))
 P'
 check "pkg.search{hello} gives hello's newest version and its suite" 'rpc ob $T pkg.search "{\"query\":\"hello\"}" > $G/s1.out; cat $G/s1.out; python3 - $G/s1.out <<P
 import json, sys
-r = json.load(open(sys.argv[1]))["result"]["packages"]
+r = json.load(open(sys.argv[1]))["result"]["result"]["packages"]
 sys.exit(not r or r[0]["name"] != "hello" or not r[0]["suite"].startswith("ubuntu/resolute"))
 P'
 check "pkg.search{lib} gives at most 50 rows, each in its grammar" 'rpc ob $T pkg.search "{\"query\":\"lib\"}" > $G/s2.out; python3 - $G/s2.out <<P
 import json, re, sys
-r = json.load(open(sys.argv[1]))["result"]["packages"]
+r = json.load(open(sys.argv[1]))["result"]["result"]["packages"]
 print(len(r))
 ok = all(re.fullmatch(r"[a-z0-9][a-z0-9+.-]{1,62}", x["name"]) and re.fullmatch(r"[A-Za-z0-9.+~:-]{1,255}", x["version"]) and
          re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", x["arch"]) and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,63}/[a-z0-9][a-z0-9.-]{0,63}", x["suite"]) for x in r)
 sys.exit(len(r) != 50 or not ok)
 P'
+sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
 EOF
   ;;
@@ -224,6 +245,7 @@ check "PLAN-6: a second task's ask of oa's gets own_cas_pending" 'rpc oa $T3 os.
 check "  ... before any osbuild-fetch@ unit" '[ "$(units)" = "$U1" ]'
 check "  ... cas/ and the host's apt dirs did not change" '[ "$(casls)" = "$C0" ] && [ "$(hostapt)" = "$H0" ]'
 printf '' | $A budget set >/dev/null
+sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
 EOF
   ;;
@@ -244,6 +266,7 @@ resolvectl revert "$IF"; resolvectl flush-caches
 U=$(getent group agentbox-admin | cut -d: -f4 | cut -d, -f1)
 check "an admin's maint.run is refused" '[ -n "$U" ] && ! runuser -u "$U" -- $A maint'
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
 EOF
   ;;
@@ -315,6 +338,7 @@ check "agent remove executes" '$A agent remove --name of | grep -q "\"ok\":true"
 rm -rf $W
 $A reconcile >/dev/null 2>&1 || :
 check "audit verify passes" '$A audit verify'
+sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
 EOF
   ;;

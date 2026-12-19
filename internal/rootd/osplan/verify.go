@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -97,8 +98,10 @@ type FileSum struct {
 }
 
 var (
-	reField   = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]*):(.*)$`)
-	reSumLine = regexp.MustCompile(`^ ([0-9a-f]{64}) +([0-9]{1,15}) ([A-Za-z0-9][A-Za-z0-9/._+-]{0,255})$`)
+	reField = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]*):(.*)$`)
+	// a SHA256 line: the archive's paths hold more than a package's grammar (dep11's icons-128x128@2.tar), and only the
+	// Packages paths rootd builds are ever looked up
+	reSumLine = regexp.MustCompile(`^ ([0-9a-f]{64}) +([0-9]{1,15}) ([!-~]{1,1000})$`)
 )
 
 // ParseRelease reads a verified InRelease text (a Debian control stanza): Suite, Codename, Date and the SHA256 list. A
@@ -116,7 +119,7 @@ func ParseRelease(text []byte) (*Release, error) {
 		if strings.HasPrefix(l, " ") {
 			if cur == "SHA256" {
 				m := reSumLine.FindStringSubmatch(l)
-				if m == nil {
+				if m == nil || strings.HasPrefix(m[3], "/") || slices.Contains(strings.Split(m[3], "/"), "..") {
 					return nil, fmt.Errorf("InRelease: SHA256 line %q", l)
 				}
 				n, _ := strconv.ParseInt(m[2], 10, 64)
