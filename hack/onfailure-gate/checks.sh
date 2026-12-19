@@ -76,8 +76,10 @@ nalerts() { ualerts "$1" | wc -l | tr -d ' '; }
 # ntfy UNIT: the unit's alerts waiting in rootd.db's outbox (ntfy is stopped, so none leaves)
 ntfy() { sq "select count(*) from alert_outbox where title='agentbox: unit' and msg like ?" "$1 %"; }
 daemons() { sq "select count(*) from task_registry where origin='daemon'"; }
-# kill_unit UNIT: SIGKILL its main process, then wait until systemd restarted it (its NRestarts grew, active again)
+# kill_unit UNIT: start it if it isn't running (the proxy starts at a task's first register), SIGKILL its main process,
+# then wait until systemd restarted it (its NRestarts grew, active again). The manual start counts no restart.
 kill_unit() {
+  systemctl is-active -q "$1" || systemctl start "$1" || return 1
   n=$(systemctl show -p NRestarts --value "$1") pid=$(systemctl show -p MainPID --value "$1")
   [ "${pid:-0}" -gt 1 ] && kill -KILL "$pid" || return 1
   i=0
@@ -110,6 +112,7 @@ mkdir -p $RS/agentbox-rootd.service.d
 printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-onfailure.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
 systemctl stop ntfy.service
+systemctl --failed --no-legend --plain >> $G/check.log # for the log: a unit failed before this block shows here
 check "an agent tr" '$B agent list | grep -q "\"name\":\"tr\"" || $B agent add --name tr'
 python3 - $DB <<'PY'
 import sqlite3, sys, time
