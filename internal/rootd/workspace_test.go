@@ -410,7 +410,7 @@ func TestWorkspaceLock(t *testing.T) {
 	release = u.hookOn(t)
 	t4, t5 := u.live(t), u.live(t)
 	go func() { rep, _ := u.snapOf(t4); done <- rep }()
-	op = u.held(t)
+	u.held(t)
 	var runs int
 	u.s.db.QueryRow(`SELECT count(*) FROM pending WHERE kind='run'`).Scan(&runs)
 	rep, _ := u.snapOf(t5)
