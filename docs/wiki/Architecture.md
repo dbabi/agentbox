@@ -416,7 +416,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The snapshot counts against the agent's disk quota and carries the workspace's taint, including taint another task adds while the snapshot runs.
   If the workspace holds a nested subvolume, the task does not start (`NESTED_SUBVOLUME`), and rootd taints the workspace.
   A snapshot whose audit records fail is deleted, so undo never restores it.
-- rootd keeps the last 5 of these per agent and deletes older ones.
+- rootd keeps the last 5 of these per agent and deletes older ones, but not one that an open restore names.
   It never deletes other snapshots, such as the one an undo takes.
 - `agentbox task undo --task <id>` asks to put the workspace back as it was when that task started.
   It changes nothing yet. It prints a pending id, and an approver signs it on the laptop with `agentbox approve <id>`.
@@ -434,6 +434,25 @@ Each service runs as its own Linux user, with only the access it needs.
 - The restore first snapshots the current tree, under the id the approval shows, so the undo can be undone by hand.
 - The restored workspace is tainted if the snapshot was, even if the workspace was clean before the undo.
 - If rootd stops mid-restore, its next start settles the restore from the workspace's state before it takes any request.
+
+### A task's own snapshots and restores
+
+- A task can snapshot its workspace with the `workspace.snapshot` operation.
+  It needs no approval, even in a tainted task, and replies with the new snapshot's id.
+- Each task can take 3 snapshots. The budget key `workspace.snapshots_task` changes that, up to 10. One more gets `CAP_REACHED`.
+- rootd keeps the newest 10 of these per agent and deletes older ones, but not one that an open restore names.
+- A task can ask to put its workspace back to one of its workspace's snapshots with `workspace.restore`.
+  A snapshot of another agent, or of an earlier agent with the same name, gets the same `NOT_FOUND_OR_NOT_OWNED` as a missing one.
+- The approval shows what an undo's shows, and an approver signs it on the laptop.
+  The phone can approve the restore of a clean snapshot, but never of a tainted one. The alert for a tainted one has no link to the phone page.
+- An approved restore waits until no task or session of that agent runs.
+  It runs when the asking task ends or a session of the agent ends, and rootd also retries it each minute.
+  Meanwhile no new task or session of the agent starts: each gets `restore_pending`.
+  It lapses 15 minutes after its approval, and removing its approver cancels it.
+- Like an undo, it runs only if the workspace and its taint are still as the approval shows them.
+  So a task that asks for a restore should stop writing files.
+- The same request again, with the files unchanged, returns the open ask. Once a human denies it, that task can't ask for it again while the files stay the same.
+- Snapshots, restores and undos of one workspace run one at a time. One that waits too long gets `BUSY` and changes nothing.
 
 ### Credentials in the workspace
 
