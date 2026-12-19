@@ -12,7 +12,10 @@
 #          boots once, where health alerts ntfy once though it runs more than once (#213). (Run again on a used box, the
 #          generation numbers are higher and the oldest one is pruned.)
 # breaks   first a build whose own initrd lacks clevis (btrfs in none mode): the initrd gate refuses it before any
-#          reboot, with one alert and nothing of the new generation left. Then a trial broken in GRUB, in the initrd
+#          reboot, with one alert and nothing of the new generation left. Then GRUB writers under names gen-1 doesn't
+#          mask: a unit that runs grub-editenv, then a drop-in that gives another unit one, each fail the build the same
+#          way, which names the unit, file, line and tool and says to mask the unit; masked, the build passes, and its
+#          trial is the one broken in GRUB. Then a trial broken in GRUB, in the initrd
 #          (clevis removed; btrfs in none mode), in fstab (/boot bound to the parent's dir; a /boot device that never
 #          appears), by a unit that blocks boot forever, and by its own GRUB settings (a grub.d snippet that adds a
 #          kernel argument, which health must not commit): each falls back to the committed generation with no console
@@ -159,6 +162,20 @@ build() {
   M=$(sed -n 's/^built \(gen-[0-9]*\):.*/\1/p' "$VM/apply.out") E=$(sed -n 's/.* tries \(agentbox-[^ ]*\) once.*/\1/p' "$VM/apply.out")
   [ -n "$M" ] && [ -n "$E" ] || die "no generation in the apply output"
   K=${E#agentbox-"$M"-}
+}
+# refused NAME WHY: os apply --approve H must fail, discarding the generation it cloned (M) for WHY in its one ALERT,
+# sent to ntfy once, and leave nothing of M; the committed C stays committed and booted
+# shellcheck disable=SC2034 # WHY is read by the check strings, which check evals
+refused() {
+  WHY=$2 R=0
+  echo "$A os apply --approve $H --no-reboot" | root >"$VM/apply.out" 2>&1 || R=$?
+  cat "$VM/apply.out" >>"$LOG"
+  [ "$R" != 0 ] || die "$1: os apply built a trial"
+  M=$(sed -n 's/^os: clone gen-[0-9]* -> \(gen-[0-9]*\)$/\1/p' "$VM/apply.out")
+  [ -n "$M" ] || die "$1: no 'os: clone' line in the apply output"
+  check "$1: os apply discarded $M, naming the unit, file, line and tool, and the fix" 'grep -qxF "agentbox: ALERT: build $M discarded: $WHY" "$VM/apply.out"'
+  check "$1: one ALERT, sent to ntfy once" '[ "$(grep -c "^agentbox: ALERT:" "$VM/apply.out")" = 1 ] && [ "$(grep -cF "agentbox: alert sent: os apply discarded the generation it was building" "$VM/apply.out")" = 1 ]'
+  check "$1: no subvolume, boot dir, grub.cfg entry, next_entry or pending.json for $M; $C still committed and booted" 'echo "! btrfs subvolume list / | grep -qw @$M && test ! -e /bootpart/agentbox/gens/$M && ! grep -qF agentbox-$M- /boot/grub/grub.cfg && ! grub-editenv /boot/grub/grubenv list | grep -q \"^next_entry=.\" && test ! -e /var/lib/agentbox/os/pending.json" | root && [ "$(committed)" = "$C" ] && [ "$(booted)" = "$C" ]'
 }
 reboot_vm() { echo 'systemctl reboot' | root >/dev/null 2>&1 || :; }
 # the §3.3 build left nothing behind in the running generation
@@ -399,8 +416,37 @@ EOF
   check "initrd gate refusal: one ALERT, sent to ntfy once" '[ "$(grep -c "^agentbox: ALERT:" "$VM/apply.out")" = 1 ] && [ "$(grep -cF "agentbox: alert sent: os apply discarded the generation it was building" "$VM/apply.out")" = 1 ]'
   check "initrd gate refusal: no subvolume, boot dir, grub.cfg entry, next_entry or pending.json for $M; $C still committed and booted" 'echo "! btrfs subvolume list / | grep -qw @$M && test ! -e /bootpart/agentbox/gens/$M && ! grep -qF agentbox-$M- /boot/grub/grub.cfg && ! grub-editenv /boot/grub/grubenv list | grep -q \"^next_entry=.\" && test ! -e /var/lib/agentbox/os/pending.json" | root && [ "$(committed)" = "$C" ] && [ "$(booted)" = "$C" ]'
   status
+  # GRUB writers found by what they run (§3.3 step 8): a unit under a name gen-1 doesn't mask that runs grub-editenv
+  # fails the build, which names its unit, file, line and tool and ends with the fix, and leaves nothing of the new
+  # generation. So does a drop-in that gives another unit an Exec line running it. Neither unit is enabled: a disabled
+  # unit counts, since another unit can pull it in. Masked, the build passes, and its trial is the GRUB break below. The
+  # planted commands would only write a file in /run, should anything start them.
+  WU=agentbox-gate-grubenv.service WD=agentbox-gate-dropin.service
+  FIX="At boot, each would rewrite grubenv or grub.cfg in place and break the one-time boot. Fix it on the running box, then apply again: systemctl mask"
   plan --reinstall --install base-files
+  root >>"$LOG" 2>&1 <<EOF || die "GRUB writer: could not plant $WU"
+set -e
+printf '%s\n' '[Unit]' 'Description=gate: a GRUB writer under a new name' '[Service]' 'Type=oneshot' \
+  'ExecStart=/usr/bin/grub-editenv /run/agentbox-gate.env create' > /usr/lib/systemd/system/$WU
+EOF
+  refused "GRUB writer unit" "GRUB writer check: $WU runs grub-editenv (/usr/lib/systemd/system/$WU:5). $FIX $WU"
+  root >>"$LOG" 2>&1 <<EOF || die "GRUB writer: could not mask $WU or plant the drop-in"
+set -e
+systemctl mask $WU
+printf '%s\n' '[Unit]' 'Description=gate: a unit with no GRUB writer of its own' '[Service]' 'Type=oneshot' 'ExecStart=/bin/true' \
+  > /usr/lib/systemd/system/$WD
+mkdir -p /etc/systemd/system/$WD.d
+printf '%s\n' '[Service]' 'ExecStartPost=/usr/bin/grub-editenv /run/agentbox-gate.env list' > /etc/systemd/system/$WD.d/50-gate.conf
+EOF
+  refused "GRUB writer drop-in" "GRUB writer check: $WD runs grub-editenv (/etc/systemd/system/$WD.d/50-gate.conf:2). $FIX $WD"
+  echo "systemctl mask $WD" | root >>"$LOG" 2>&1 || die "GRUB writer: could not mask $WD"
   build
+  check "GRUB writers masked: os apply built $M past its GRUB writer check" 'grep -qx "os: GRUB writer check" "$VM/apply.out" && grep -q "^built $M: " "$VM/apply.out"'
+  root >>"$LOG" 2>&1 <<EOF || die "GRUB writer: could not remove the planted units"
+set -e
+rm -r /usr/lib/systemd/system/$WU /usr/lib/systemd/system/$WD /etc/systemd/system/$WU /etc/systemd/system/$WD /etc/systemd/system/$WD.d
+systemctl daemon-reload
+EOF
   echo "rm /bootpart/agentbox/gens/$M/vmlinuz-$K" | root >>"$LOG" 2>&1 || die "could not delete vmlinuz-$K"
   fallback "GRUB break (vmlinuz-$K deleted after update-grub)" 600
   check "GRUB break: health drops $E, whose vmlinuz is gone, from grub.cfg" 'wait_root 180 "! grep -qF $E /boot/grub/grub.cfg"'

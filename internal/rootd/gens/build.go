@@ -263,6 +263,13 @@ func build(p *Plan, hash, root, boot, m string, sums []string) (*Pending, error)
 		return nil, fmt.Errorf("installed set differs from the approved end state")
 	}
 
+	logf("GRUB writer check")
+	if ws, err := GrubWriters(root); err != nil {
+		return nil, fmt.Errorf("GRUB writer check: %v", err)
+	} else if len(ws) > 0 {
+		return nil, grubWritersError(ws)
+	}
+
 	logf("name check")
 	rel, err := relPaths(boot)
 	if err != nil {
