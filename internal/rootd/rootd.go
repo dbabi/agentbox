@@ -52,6 +52,7 @@ type Config struct {
 	RefillInterval time.Duration // timer refill and ntfy_dst refresh (§6.1: 5 min)
 	AuditSocket    string        // auditd's rootd producer socket, for DENY records
 	GenDir         string        // the release's gen/: the files generated from the op registry (ops.Check)
+	UnitsDir       string        // the release's systemd/: the units unit.failed may name (#755); "" is beside GenDir
 	SealCrash      func(string)  // AGENTBOX_TEST_CRASH: audit.Files' seal points and the pending points (#351); nil in production
 	TestWrite      Effect        // AGENTBOX_TEST_GATE_EFFECT: file.write's effect on a test box, its one executor; nil in production
 	TestApps       []string      // AGENTBOX_TEST_APPS: the <agent>/<app> pairs rootd makes apps of on a test box (#746); none in production
@@ -126,7 +127,8 @@ func OpenDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
-		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema} {
+		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
+		onfailureSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -742,6 +744,10 @@ type request struct {
 	Refs    []string     `json:"refs,omitempty"`
 	Secrets []string     `json:"secrets,omitempty"`
 	Shaped  []git.Shaped `json:"shaped,omitempty"`
+	// rootd-admin.sock unit.failed (#755): the health check's struct of a unit's failure (onfailure.ParseStruct);
+	// rootd.sock onfailure.wait: how long to wait for a queued failure
+	Struct json.RawMessage `json:"struct,omitempty"`
+	WaitMs *int64          `json:"waitMs,omitempty"`
 }
 
 // peer is a connection's SO_PEERCRED uid and SO_PEERGROUPS groups.
@@ -810,6 +816,8 @@ func (s *server) handle(sock string, p peer, r request) reply {
 			return rep
 		}
 		return s.tasks.start(r.Task, r.Agent, r.Origin)
+	case sock == sockGate && r.Op == "onfailure.wait":
+		return s.onfailureWait(r)
 	case sock == sockGate && r.Op == "task.probed":
 		return s.tasks.probed(r.Task)
 	case sock == sockGate && r.Op == "task.stop":
@@ -891,8 +899,13 @@ func (s *server) admin(r request, p peer) reply {
 	case "audit.who":
 		return s.auditWho(r)
 	case "status":
-		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check
-		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}}
+		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
+		// and the triage agent (#755)
+		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus()}
+	case "unit.failed":
+		return s.unitFailed(r, p)
+	case "onfailure.set":
+		return s.onfailureSet(r)
 	case "approver.add":
 		return s.approverAdd(r, p)
 	case "approver.remove":

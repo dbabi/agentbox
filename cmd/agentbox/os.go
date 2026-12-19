@@ -188,9 +188,11 @@ func commitTrial(p *gens.Pending) error {
 // osHealth runs from agentbox-health.timer. On the booted trial it commits once healthy, and otherwise waits: the
 // boot deadline falls back. On the committed generation it drops deleted generations from grub.cfg (gens.FixGrub), also
 // while a trial waits for its boot (os apply --no-reboot). It exits 0 unless it can't run, so a not-yet-healthy trial
-// never fails a unit. A run while another os command holds the lock is skipped, with exit 0.
+// never fails a unit. A run while another os command holds the lock is skipped, with exit 0, but for its memory and
+// unit checks.
 func osHealth() error {
 	checkMemory() // also on a run that the lock skips
+	checkUnits()  // so is the unit check (#755)
 	b := healthBox
 	unlock, err := b.lock(false)
 	if errors.Is(err, gens.ErrLocked) {
