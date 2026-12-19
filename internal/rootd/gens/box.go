@@ -32,7 +32,8 @@ const (
 	// failed/ records trials that another generation booted instead.
 	StateDir = "/var/lib/agentbox/os"
 	CASDir   = "/var/lib/agentbox/cas"
-	DebsDir  = CASDir + "/debs"
+	// PlansDir holds the root CLI's plans, each with its .debs, lists and apt config, out of CAS (#739)
+	PlansDir = StateDir + "/plans"
 	// The build's fixed user-namespace range: outside nspawn's automatic pool and every agent or app sub-id block (§2, §4.1).
 	nspawnUsers = "--private-users=2130706432:65536" // 0x7F000000
 )
@@ -705,8 +706,8 @@ func MarkLastGood(top string) error {
 	return nil
 }
 
-// hashFile returns a file's SHA-256, its hash under alg (an apt hash name, or "" for none) and its size.
-func hashFile(p, alg string) (sum256, sumAlg string, size int64, err error) {
+// HashFile returns a file's SHA-256, its hash under alg (an apt hash name, or "" for none) and its size.
+func HashFile(p, alg string) (sum256, sumAlg string, size int64, err error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return "", "", 0, err

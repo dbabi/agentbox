@@ -33,8 +33,8 @@
 #          must name each other (powercut.sh boot). Needs the podman machine on a Mac, sudo podman on Linux, and the
 #          25 GiB free that powercut.sh log needs, which cuts checks before its first cut (powercut.sh room).
 # proposed dracut's pending update from resolute-proposed (#111), whose initrd has busybox applets in place of
-#          coreutils. The running generation gets a deb822 source for the pocket (the archive the seed checks) and an
-#          apt pin that blocks all of it but dracut's binaries and busybox-initramfs. os plan upgrades every installed
+#          coreutils. The planner gets the pocket (on the archive the seed checks) as a test origin of
+#          AGENTBOX_TEST_OS_ORIGINS (#739), which may give only dracut's binaries and busybox-initramfs. os plan upgrades every installed
 #          dracut binary and busybox-initramfs to the newest version that leaves, and must take nothing else from the
 #          pocket; the trial boots and commits on those versions, its initrd has busybox, and clevis unlocks LUKS from
 #          it. A second apply from that generation reinstalls the kernel, so that dracut builds the initrd and its
@@ -57,6 +57,7 @@ TAG=$ENC; [ "$BOOT" = uefi ] || TAG=$ENC-bios
 DEADLINE=${DEADLINE:-300}
 OUT="$VM/apply-gate-$TAG.txt" LOG="$VM/apply-gate-$TAG.log"
 A=/var/lib/agentbox/current/bin/agentbox
+PLANENV=
 mkdir -p "$VM"
 fails=0
 # a laptop that idles to sleep freezes the VM and the Tang container mid-scenario, and the wall-clock waits then fail
@@ -133,11 +134,21 @@ EOF
 }
 # stamp: the mtime of the file apt's 15update-stamp hook touches after every successful apt-get update
 stamp() { echo 'stat -c %Y /var/lib/apt/periodic/update-success-stamp 2>/dev/null || :' | root; }
+# tsip: an address of pkgs.tailscale.com when this host's DNS gives none (some networks' resolvers hide it), from DNS
+# over HTTPS. os plan's lists unit fetches every origin of the release (#739), Tailscale's too, and the VM's DNS is this
+# host's, so plan names it in the VM's /etc/hosts first.
+tsip() {
+  python3 -c 'import socket; socket.getaddrinfo("pkgs.tailscale.com", 443)' 2>/dev/null && return 0
+  curl -s --max-time 15 -H 'accept: application/dns-json' 'https://cloudflare-dns.com/dns-query?name=pkgs.tailscale.com&type=A' |
+    python3 -c 'import json, sys; print(next(a["data"] for a in json.load(sys.stdin).get("Answer", []) if a["type"] == 1))' 2>/dev/null || :
+}
+TSIP=$(tsip)
 # plan ARGS: plans on the VM, logs the plan and keeps it in plan.out, sets H. Planning runs none of the running
-# generation's apt hooks.
+# generation's apt hooks. PLANENV is the planner's environment: proposed's test origin (#739).
 plan() {
+  [ -z "$TSIP" ] || echo "getent hosts pkgs.tailscale.com >/dev/null || echo '$TSIP pkgs.tailscale.com # apply gate: this network hides it' >> /etc/hosts" | root
   s=$(stamp)
-  H=$(echo "$A os plan $* 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | tee "$VM/plan.out" | sed -n 's/^plan sha256: //p')
+  H=$(echo "$PLANENV $A os plan $* 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | tee "$VM/plan.out" | sed -n 's/^plan sha256: //p')
   [ -n "$H" ] || die "os plan $* failed: $(echo 'tail -5 /tmp/gate-plan.err' | root)"
   check "plan $*: apt ran no update hook on the running generation" '[ "$(stamp)" = "$s" ]'
 }
@@ -648,12 +659,15 @@ seen() { end=$(( $(date +%s) + $3 )); until [ "$(grep -ac "$1" "$S")" -ge "$2" ]
 sc_proposed() {
   up
   PRO=resolute-proposed ALLOW='dracut dracut-core dracut-install dracut-network busybox-initramfs'
+  # the planner reads only the release's sources: the pocket is a test origin of AGENTBOX_TEST_OS_ORIGINS (#739), signed
+  # by the release's own Ubuntu key, which may give only ALLOW
   root >>"$LOG" 2>&1 <<EOF || die "proposed: could not add $PRO"
 set -e
 M=http://archive.ubuntu.com/ubuntu; [ "\$(dpkg --print-architecture)" = amd64 ] || M=http://ports.ubuntu.com/ubuntu-ports
-printf '%s\n' 'Types: deb' "URIs: \$M" 'Suites: $PRO' 'Components: main' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/gate-proposed.sources
-printf '%s\n' 'Package: *' 'Pin: release a=$PRO' 'Pin-Priority: -1' '' 'Package: $ALLOW' 'Pin: release a=$PRO' 'Pin-Priority: 500' > /etc/apt/preferences.d/gate-proposed
+printf '[{"uri": "%s", "suite": "$PRO", "keyFile": "/var/lib/agentbox/current/apt/trusted.gpg.d/ubuntu-archive.gpg", "packages": [%s]}]\n' \
+  "\$M" "\$(printf '"%s",' $ALLOW | sed 's/,\$//')" > /etc/agentbox/test-os-origins.json
 EOF
+  PLANENV=AGENTBOX_TEST_OS_ORIGINS=/etc/agentbox/test-os-origins.json
   P0=$(vssh findmnt -no FSROOT /); P0=${P0#/@}
   plan "$(dracut_bins)--install busybox-initramfs"
   DV=$(sed -n 's/^  Inst dracut-core [^ ]* -> \([^ ]*\) .*/\1/p' "$VM/plan.out")

@@ -892,20 +892,26 @@ func TestPushPolicyRender(t *testing.T) {
 func TestUnsignedSet(t *testing.T) {
 	g := newGitRig(t)
 	g.roomy(t)
+	withPlanner(t, g.s, g.dir)
+	if err := g.s.osp.refresh(); err != nil {
+		t.Fatal(err)
+	}
 	g.repos["app"] = []string{oidA, oidB}
 	g.headOID = oidA
 	args := map[string]map[string]any{"repo.create": {"name": "lib"}, "repo.push": {"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
 		"gh.pr.create":  {"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"},
 		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}, "gh.issue.comment": {"remote": "origin", "number": 7, "body": "b"},
 		"repo.merge": {"p": "app", "srcOid": oidB, "dstOid": oidA}, "net.allow_domain": {"host": "new.example", "port": 443, "reason": "r"},
-		"ask.batch": {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}}}
+		"ask.batch":      {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}},
+		"os.pkg.install": {"packages": []any{"jq"}}, "os.pkg.remove": {"packages": []any{"curl"}}}
 	unsigned := func() string {
 		var ran []string
 		for _, o := range ops.Registry {
 			if !o.AgentCallable() || g.s.executor(o.Name) == nil {
 				continue
 			}
-			g.task, g.c = g.startTask(t) // a clean task for each: its asks stay under every cap
+			g.task, g.c = g.startTask(t)                // a clean task for each: its asks stay under every cap
+			g.s.db.Exec(`DELETE FROM cas_reservations`) // and no earlier case's ask holds claude's CAS slot (#738)
 			a, ok := args[o.Name]
 			if !ok {
 				t.Fatalf("%s has an effect and no args here", o.Name)

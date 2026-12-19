@@ -37,6 +37,7 @@ import (
 	"agentbox/internal/rootd/cas"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/nl"
+	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/resolve"
 
@@ -93,6 +94,11 @@ type Config struct {
 	PhoneNtfy func(box string, rotate bool) (topic, token string, err error)
 
 	ApproverFile string // approver #1's key line, which rootd imports (#24); "" is seed.ApproverPath
+
+	// the OS planner (#739): the release's apt/ ("" is task.Release's), AGENTBOX_TEST_OS_ORIGINS' test origins on a
+	// test box
+	AptDir      string
+	TestOrigins []osplan.TestOrigin
 }
 
 // Socket names: each .socket unit sets FileDescriptorName= to one of these.
@@ -393,6 +399,7 @@ func Run(cfg Config) error {
 	s.reconcileStart()     // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
 	s.expirePasskeys(true) // no registration window outlives a rootd (§5.4)
 	s.sweepCAS()           // after recovery's final moves, before any binding: nothing live holds the store yet (#738)
+	s.startPlanner()       // the lists snapshot, before any os.pkg binding (#739)
 	// approver #1 (§5.4): at first boot auditd starts after rootd, so the import retries after READY=1 until it lands
 	approver, ierr := s.importApprover()
 	if !approver {
@@ -541,6 +548,9 @@ type server struct {
 	proxyActive   func() bool
 	recreateCache func(accounts.Agent) error
 	limitCache    func(path string, max uint64) error
+
+	// the OS planner (osplan.go, #739): nil in tests that plan nothing
+	osp *osPlanner
 
 	// the content store (casadmit.go, #738): nil on a box with none, which refuses every CAS binding; casMu runs one
 	// collect or sweep at a time; limitCAS applies budgets.toml's cas.max_bytes to cas/ (quota.LimitCAS) at budget.set
@@ -913,6 +923,8 @@ func (s *server) admin(r request, p peer) reply {
 		return s.policyCheck()
 	case "sets.refill":
 		return s.refill(r)
+	case "maint.run":
+		return s.maintRun(p)
 	case "quota.check":
 		fenced, err := s.checkQuota()
 		if err != nil {

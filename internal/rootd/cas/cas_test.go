@@ -441,7 +441,7 @@ func TestReserve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a pinned Put with the fence up: %v", err)
 	}
-	if st, err := os.Lstat(filepath.Join(f.s.Dir, "debs", d)); err != nil || !st.IsDir() { // debs/, where the sweep spares untracked dirs
+	if st, err := os.Lstat(filepath.Join(f.s.Dir, "debs", d)); err != nil || !st.IsDir() { // debs/, its kind's dir
 		t.Fatalf("the plan's debs are not at debs/%s: %v", d, err)
 	}
 	if f.count(t, `SELECT bytes FROM cas_reservations WHERE holder=?`, rows[0]) != 1<<30-4096 || f.count(t, `SELECT sum(size) FROM cas`) != 4096 {
@@ -553,7 +553,8 @@ func TestTicket(t *testing.T) {
 
 // The sweep drops the refs and reservations of pnd_ ids with no open row (none, or a final one) but a live ticket's,
 // rows whose object is missing, objects no row names, and staging leftovers, then collects. It keeps an open or
-// indeterminate row's, a later owner's, a live ticket's staging dir, and untracked plan dirs in debs/.
+// indeterminate row's, a later owner's and a live ticket's staging dir. Untracked dirs in debs/ go too: the root CLI's
+// plans are in os/plans/ since #739, so one there is an orphan.
 func TestSweep(t *testing.T) {
 	f := newFix(t)
 	obj := func(holder string) string {
@@ -585,7 +586,7 @@ func TestSweep(t *testing.T) {
 	os.Chmod(filepath.Join(leftover, "x"), 0o555)
 	f.db.Exec(`INSERT INTO cas VALUES('file', ?, 5, 1)`, sum("missing"))
 	f.db.Exec(`INSERT INTO cas_refs VALUES('file', ?, ?)`, sum("missing"), open)
-	// the root CLI's plan dirs in debs/: a plan and a work dir, which no row tracks
+	// what an older root CLI left in debs/: a plan and a work dir, which no row tracks
 	plan, work := filepath.Join(f.s.Dir, "debs", sum("plan")), filepath.Join(f.s.Dir, "debs", ".plan-123")
 	os.MkdirAll(filepath.Join(plan, "debs"), 0o755)
 	os.MkdirAll(work, 0o755)
@@ -615,18 +616,13 @@ func TestSweep(t *testing.T) {
 	if _, err := os.Lstat(liveStage); err != nil {
 		t.Error("a live ticket's staging dir went")
 	}
-	for _, p := range []string{orphanCtx, orphanFile, leftover} {
+	for _, p := range []string{orphanCtx, orphanFile, leftover, plan, work} {
 		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s stayed", p)
 		}
 	}
 	if f.count(t, `SELECT count(*) FROM cas WHERE digest=?`, sum("missing"))+f.count(t, `SELECT count(*) FROM cas_refs WHERE digest=?`, sum("missing")) != 0 {
 		t.Error("a row with no object stayed")
-	}
-	for _, p := range []string{plan, work} {
-		if _, err := os.Lstat(p); err != nil {
-			t.Errorf("the sweep removed the untracked %s", p)
-		}
 	}
 	// once the live ticket ends with no row, the next sweep has nothing of it left
 	live.Close()

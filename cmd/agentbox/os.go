@@ -9,13 +9,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
+	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/task"
 )
 
 // cmdOS runs `agentbox os ...` as root on the box (ARCHITECTURE.md §3.3). Week 1 runs the os.apply pipeline from
@@ -62,7 +66,11 @@ func cmdOS(args []string) error {
 		if len(req) == 0 {
 			return errors.New("os plan: give at least one --install or --remove")
 		}
-		p, h, err := gens.MakePlan(req, *reinstall)
+		rp, err := rootPlanner()
+		if err != nil {
+			return err
+		}
+		p, h, err := rp.Make(req, *reinstall)
 		if err != nil {
 			return err
 		}
@@ -121,6 +129,31 @@ func cmdOS(args []string) error {
 		return osStatus()
 	}
 	return fmt.Errorf("os: unknown subcommand %q", args[0])
+}
+
+// rootPlanner is os plan's planner (#739): the lists, plan and debs units in osbuild-fetch@, with the release's apt
+// config, which a release switch during the plan doesn't change, and on a test box AGENTBOX_TEST_OS_ORIGINS. Each
+// suite's InRelease may not be older than the one rootd's snapshot holds.
+func rootPlanner() (osplan.RootPlan, error) {
+	rel, err := filepath.EvalSymlinks(task.Release)
+	if err != nil {
+		return osplan.RootPlan{}, err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return osplan.RootPlan{}, err
+	}
+	r := osplan.RootPlan{AptDir: filepath.Join(rel, "apt"), Exe: exe, Arch: runtime.GOARCH, Prev: osplan.ReadPrev(rootd.SnapshotRecord),
+		Logf: func(format string, a ...any) { fmt.Fprintf(os.Stderr, "os: "+format+"\n", a...) }}
+	if f := os.Getenv("AGENTBOX_TEST_OS_ORIGINS"); f != "" {
+		if !onTestBox() {
+			return r, fmt.Errorf("os plan: AGENTBOX_TEST_OS_ORIGINS is set but %s is absent: only a gate install writes it, so a test hook runs only on a test box", testBox)
+		}
+		if r.Tests, err = osplan.ReadTestOrigins(f); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
 }
 
 // qgroupCheck is gens.AfterDelete. Once Linux has dropped the generation subvolumes this command deleted, and removed
