@@ -70,7 +70,9 @@ type snapRecord struct {
 }
 
 // sources are the box's sources, their keyrings under the snapshot's own apt config dir etc.
-func (p *osPlanner) sources(etc string) ([]osplan.Source, error) { return osplan.Sources(etc, p.arch, p.tests) }
+func (p *osPlanner) sources(etc string) ([]osplan.Source, error) {
+	return osplan.Sources(etc, p.arch, p.tests)
+}
 
 // load reads the current snapshot at rootd's start, its Packages files checked against their sums again. A missing or
 // broken one leaves none: the first binding or maint.run refreshes.

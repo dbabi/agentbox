@@ -134,8 +134,8 @@ func (x *Index) Skipped() int { return x.skipped }
 // Stanza is the fields of one Packages stanza a closure reads.
 type Stanza struct {
 	Package, Version, Architecture, Filename, SHA256, SHA512, Depends, PreDepends, Source string
-	Size, InstalledSize                                                                  int64
-	Weak                                                                                 bool // MD5sum or SHA1 only
+	Size, InstalledSize                                                                   int64
+	Weak                                                                                  bool // MD5sum or SHA1 only
 }
 
 // Stanza reads v's stanza again from the lists dir.
