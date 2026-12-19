@@ -235,6 +235,34 @@ func TestTriageQueue(t *testing.T) {
 	}
 }
 
+// #755: a row the caps count stays while they count it. One agentboxd claims and starts 23 h after its failure still
+// holds its unit while its task runs, past the row's first 24 h, and is the day's start for 24 h after it started.
+func TestTriageLateStart(t *testing.T) {
+	r := newOnfRig(t)
+	r.set(map[string]any{"agent": "claude"})
+	os.WriteFile(r.budgets, []byte("onfailure.tasks_per_day = 1\n"), 0o600)
+	if rep := r.failed(0, "agentbox-proxy.service", 1); rep["queued"] != true {
+		t.Fatalf("queue: %v", rep)
+	}
+	r.advance(23 * time.Hour) // agentboxd was down until now
+	task, _ := r.wait(0)["task"].(string)
+	if rep := r.start(task, "claude"); rep["ok"] != true {
+		t.Fatalf("start: %v", rep)
+	}
+	r.advance(2 * time.Hour) // the row came 25 h ago, and its task started 2 h ago
+	if rep := r.failed(0, "agentbox-proxy.service", 2); rep["queued"] != false {
+		t.Fatalf("its task still runs: %v", rep)
+	}
+	r.s.tasks.stop(task, "completed")
+	if rep := r.failed(0, "agentbox-keys.service", 1); rep["queued"] != false {
+		t.Fatalf("the late start is the day's 1: %v", rep)
+	}
+	r.advance(22*time.Hour + time.Minute) // a day and a minute after the start
+	if rep := r.failed(0, "agentbox-keys.service", 2); rep["queued"] != true || r.count(`SELECT count(*) FROM onfailure_queue`) != 1 {
+		t.Fatalf("a day after the start: %v, rows %d", rep, r.count(`SELECT count(*) FROM onfailure_queue`))
+	}
+}
+
 // #755: task.start of a claimed task id starts only while its claim holds: its agent, fresh and unstarted, the triage
 // agent unchanged and the caps' room; otherwise no task, no_claim or onfailure_cap, and the claim turns stale. A
 // daemon start with no claim is a daemon task as before.

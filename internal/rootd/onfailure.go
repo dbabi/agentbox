@@ -19,8 +19,8 @@ import (
 // onfailureSchema is the triage of failed units (§7, #755): the triage agent an admin named, by name and N (one row, or
 // none: off), each unit's last struct and when its ntfy alert last went out, and the queue. A queue row is one failure
 // rootd will start a triage task for: agentboxd claims it under a task id rootd mints (onfailure.wait), then task.start
-// starts it. An app's row (#27) keeps its M and its owner's N, so only that owner's claim takes it. Rows go 24 h after
-// they came; the caps count the started ones until then.
+// starts it. An app's row (#27) keeps its M and its owner's N, so only that owner's claim takes it. A row goes once the
+// caps no longer count it: 24 h after it came when no task started, else 24 h after its start once its task ended.
 const onfailureSchema = `
 CREATE TABLE IF NOT EXISTS onfailure(id INTEGER PRIMARY KEY CHECK(id = 1), agent TEXT NOT NULL, n INTEGER NOT NULL CHECK(n BETWEEN 1 AND 999),
   cli TEXT NOT NULL CHECK(cli IN ('claude','codex')), set_at INTEGER NOT NULL) STRICT;
@@ -162,9 +162,11 @@ func (s *server) queueApp(m int64, st onfailure.Struct) (bool, error) {
 
 // enqueue is a failure's queue row, in tx: when a triage agent is named, for an app (m > 0) only when that agent is
 // its owner N, and only while the caps leave room (triageRoom); past them, only the alert goes out. A budgets.toml
-// that doesn't read (berr) queues nothing. Rows older than the window go.
+// that doesn't read (berr) queues nothing. The rows the caps no longer count go: a started one stays for the window
+// after its start, however long it waited, and while its task is live.
 func enqueue(tx *sql.Tx, unit, structJCS string, m, ownerN, now int64, b budgets.Budgets, berr error) (bool, error) {
-	if _, err := tx.Exec(`DELETE FROM onfailure_queue WHERE queued_at < ?`, now-triageWindow.Milliseconds()); err != nil {
+	if _, err := tx.Exec(`DELETE FROM onfailure_queue WHERE coalesce(started_at, queued_at) < ? AND (started_at IS NULL OR
+		NOT EXISTS(SELECT 1 FROM task_registry r WHERE r.task = onfailure_queue.task AND r.ended_at IS NULL))`, now-triageWindow.Milliseconds()); err != nil {
 		return false, err
 	}
 	var n int64

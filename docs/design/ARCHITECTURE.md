@@ -2104,7 +2104,7 @@ CREATE TABLE onfailure(id INTEGER PRIMARY KEY CHECK(id = 1), agent TEXT NOT NULL
 CREATE TABLE onfailure_units(unit TEXT PRIMARY KEY, last TEXT NOT NULL, alerted_at INTEGER NOT NULL) STRICT;  -- last: the SHA-256 of the struct's JCS
 CREATE TABLE onfailure_queue(id INTEGER PRIMARY KEY, unit TEXT NOT NULL, struct TEXT NOT NULL CHECK(json_valid(struct)),
                              m INTEGER, owner_n INTEGER, queued_at INTEGER NOT NULL,  -- an app's row: its M and its owner's N
-                             task TEXT UNIQUE, agent TEXT, agent_n INTEGER, cli TEXT, claimed_at INTEGER, started_at INTEGER) STRICT;  -- the claim's task id; a dropped claim keeps it with claimed_at 0; rows go after 24 h
+                             task TEXT UNIQUE, agent TEXT, agent_n INTEGER, cli TEXT, claimed_at INTEGER, started_at INTEGER) STRICT;  -- the claim's task id; a dropped claim keeps it with claimed_at 0; a row goes 24 h after it came, or after its start once its task ended
 -- taint.db (auditd, synchronous=FULL)
 -- subject: 'task:<id>' | 'session:<id>' | 'workspace:<agent>#<N>' | 'ref:<repo>:<ref>' | 'snap:<id>' | 'fact:<id>'
 -- content_id: for workspace: the clean-baseline snapshot; for ref: the cleared OID; for fact: the cleared body hash
