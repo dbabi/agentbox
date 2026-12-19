@@ -107,6 +107,7 @@ func cmdAgentboxd(args []string) error {
 		return err
 	}
 	sdNotify("READY=1")
+	go s.Triage() // the onfailure queue's triage tasks (#755)
 	return s.ServeControl(ctl)
 }
 
