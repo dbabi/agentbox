@@ -301,7 +301,7 @@ else: # clears SECONDS: a taint.clear INTENT every 2 s, each answered by a faile
         n += 1
         op = "gate-fill-%d" % n
         dt, r = send({"type": "INTENT", "opId": op, "name": "taint.clear", "origin": "admin", "signer": "gate",
-                      "args": {"subject": "workspace:gatefill", "contentId": "c"}, "taintEpochs": {}})
+                      "args": {"subject": "workspace:gatefill", "contentId": "c"}, "taintEpochs": {"workspace:gatefill": 0}})
         worst, nacks = max(worst, dt), nacks + (not r.get("ok"))
         send({"type": "RESULT", "opId": op, "status": "failed", "errorCode": "EFFECT_FAILED"})
         time.sleep(max(0, 2 - dt))
@@ -319,16 +319,17 @@ CP=$!
 rpc of $T os.pkg.install "{\"packages\":[\"hello\"]}" > $G/f0.out
 i=0 refused=0
 while [ $i -lt 200 ]; do i=$((i + 1))
-  T2=$(tnew of) && rpc of $T2 os.pkg.install "{\"packages\":[\"jq\"]}" > $G/f.out && grep -q "\"code\":\"ADMISSION_REJECTED\"" $G/f.out && refused=$((refused + 1))
+  rpc of $T os.pkg.install "{\"packages\":[\"jq\"]}" > $G/f.out && grep -q "\"code\":\"ADMISSION_REJECTED\"" $G/f.out && refused=$((refused + 1))
 done
 check "200 asks of the tainted agent, each refused" '[ $refused = 200 ]'
 # three 1 GiB pushes into its local repo, which 2/0 holds
 mkdir -p $M/git/of && R=$M/git/of/fill.git && { [ -d $R ] || git init -q --bare $R; }
-W=$G/w && rm -rf $W && git init -q $W && git -C $W config user.email g@g.example && git -C $W config user.name g
+W=/var/tmp/osplan-fill
 p=0
 for k in 1 2 3; do
-  head -c $((1 << 30)) /dev/urandom > $W/blob$k && git -C $W add blob$k && git -C $W commit -qm "fill $k" &&
-    git -C $W -c safe.directory="*" push -q $R HEAD:refs/heads/agent/of/fill$k > $G/push$k.out 2>&1 && p=$((p + 1)); rm -f $W/blob$k
+  rm -rf $W && git init -q $W && head -c $((1 << 30)) /dev/urandom > $W/blob$k &&
+    git -C $W -c core.compression=0 add blob$k && git -C $W -c user.email=g@g.example -c user.name=g commit -qm "fill $k" &&
+    git -C $W -c safe.directory="*" -c pack.compression=0 push -q $R HEAD:refs/heads/agent/of/fill$k > $G/push$k.out 2>&1 && p=$((p + 1))
 done
 echo "pushes that landed: $p"
 wait $CP
