@@ -11,7 +11,7 @@ This page uses the two status words from [Home](README.md):
 - **Built:** the code exists and has passed its tests in QEMU VMs.
 - **Designed:** the design in [`docs/design/`](../design/ARCHITECTURE.md) describes it, but there is no code yet.
 
-Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). Milestones 1, 2 and 4 are built. Milestone 3 is built and waits only for its 24-hour fuzz run. Milestone 5 is built and tested against stand-ins. It waits for its 24-hour fuzz run, for runs with a real API key and a real GitHub token, and for fixes in its [open issues](https://github.com/dbabi/agentbox/milestone/5). Milestone 6, policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. It waits for its 24-hour fuzz run and for runs with a real tailnet, phones and a hardware security key (issue #661). v1 is the first release, and v2 is the version after it. Facts on this page describe the `main` branch at the time of writing.
+Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). Milestones 1, 2 and 4 are built. Milestone 3 is built and waits only for its 24-hour fuzz run. Milestone 5 is built and tested against stand-ins. It waits for its 24-hour fuzz run, for runs with a real API key and a real GitHub token, and for fixes in its [open issues](https://github.com/dbabi/agentbox/milestone/5). Milestone 6, policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. It waits for runs with a real tailnet, phones and a hardware security key (issue #661). v1 is the first release, and v2 is the version after it. Facts on this page describe the `main` branch at the time of writing.
 
 Contents:
 
