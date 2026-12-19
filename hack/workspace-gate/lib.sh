@@ -93,7 +93,7 @@ waits() { i=0; while [ "$(rowst "$1")" != "$2" ]; do i=$((i+1)); [ $i -lt $(( ${
 logged() { i=0; until journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -qF -- "$1"; do i=$((i+1)); [ $i -lt 150 ] || return 1; sleep 0.2; done; }
 # holds WS: how many snapshots of workspace subject WS rootd logged waiting in the hook's hold this boot; holding WS N:
 # until more than N, within 30 s
-holds() { journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -cF " of $1: held between its INTENT's ACK and the btrfs call"; }
+holds() { journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -cF " of $1: held between its INTENT's ACK and the btrfs call" || :; }
 holding() { i=0; until [ "$(holds "$1")" -gt "$2" ]; do i=$((i+1)); [ $i -lt 150 ] || return 1; sleep 0.2; done; }
 # line.py SOCK LINE: LINE on one connection to SOCK; the reply line
 cat > $G/line.py <<'PY'
