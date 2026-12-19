@@ -203,12 +203,14 @@ check "  ... the next kill is only an ALERT: no row, no task" 'sleep 3; [ "$(dae
 
 # --- units.json with rootd stopped: auditd, which needs no rootd to start, is the unit killed ---
 U=agentbox-auditd.service
+SOCKS=$(cd /var/lib/agentbox/current/systemd && ls agentbox-rootd*.socket) # by name: a glob matches only units systemd holds loaded
 systemctl list-units --plain --no-legend --state=active "user@7*.service" agentbox-agent-stub.service | cut -d" " -f1 > $G/deps
 cp $UJ $G/uj.before
 A3=$(nalerts $U)
 check "with rootd and its sockets stopped, a kill of $U and a health run leave units.json as it was" '
-  systemctl stop "agentbox-rootd*.socket" agentbox-rootd.service && kill_unit $U && health && cmp $UJ $G/uj.before'
-systemctl start "agentbox-rootd*.socket" agentbox-rootd.service
+  [ -n "$SOCKS" ] && systemctl stop $SOCKS agentbox-rootd.service && kill_unit $U && health && cmp $UJ $G/uj.before'
+# shellcheck disable=SC2086 # one socket name a word
+systemctl start $SOCKS agentbox-rootd.service
 # shellcheck disable=SC2046 # one unit name a line
 systemctl start $(cat $G/deps)
 health
