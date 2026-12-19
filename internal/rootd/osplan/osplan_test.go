@@ -278,7 +278,9 @@ func TestVerify(t *testing.T) {
 		"a changed Packages": {edit: func(d string, s []Source) {
 			os.WriteFile(filepath.Join(d, ListName(s[1], "main/binary-arm64/Packages")), []byte("Package: evil\n"), 0o644)
 		}},
-		"a missing Packages": {edit: func(d string, s []Source) { os.Remove(filepath.Join(d, ListName(s[1], "universe/binary-arm64/Packages"))) }},
+		"a missing Packages": {edit: func(d string, s []Source) {
+			os.Remove(filepath.Join(d, ListName(s[1], "universe/binary-arm64/Packages")))
+		}},
 		"a missing InRelease": {edit: func(d string, s []Source) { os.Remove(filepath.Join(d, ListName(s[3], "InRelease"))) }},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -345,8 +347,8 @@ func TestWords(t *testing.T) {
 		{false, []string{"hello", "libfoo=1:1.0-1"}, []string{"hello", "libfoo=1:1.0-1"}, -1},
 		{false, []string{"hello", "nosuch"}, nil, 1},
 		{false, []string{"hello=9.9"}, nil, 0},
-		{false, []string{"systemd"}, nil, 0},  // only Tailscale lists it, and Tailscale may give only tailscale
-		{false, []string{"hello-"}, nil, 0},   // apt would read it as a removal
+		{false, []string{"systemd"}, nil, 0}, // only Tailscale lists it, and Tailscale may give only tailscale
+		{false, []string{"hello-"}, nil, 0},  // apt would read it as a removal
 		{true, []string{"hello", "libfoo"}, []string{"hello-", "libfoo-"}, -1},
 		{true, []string{"tailscale"}, nil, 0}, // listed, not installed
 	} {
@@ -365,7 +367,9 @@ func TestClosure(t *testing.T) {
 	inst := map[string]string{"hello:arm64": "2.10-5", "libfoo:all": "1:1.0-1"}
 	sim := "Inst hello [2.10-5] (2.10-6 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])\n" +
 		"Inst sha256only (1.0 Ubuntu:26.04/resolute [arm64])\nRemv libfoo [1:1.0-1]\n"
-	uri := func(f string, n int, h string) string { return fmt.Sprintf("'http://m/%s' %s %d SHA512:%s\n", f, f, n, h) }
+	uri := func(f string, n int, h string) string {
+		return fmt.Sprintf("'http://m/%s' %s %d SHA512:%s\n", f, f, n, h)
+	}
 	uris := uri("hello_2.10-6_arm64.deb", 6, sum512("hello6")) + fmt.Sprintf("'http://m/s.deb' sha256only_1.0_arm64.deb 4 SHA256:%s\n", sumOf("s256"))
 	acts, _ := gens.ParseSim([]byte(sim))
 	us, err := gens.ParseURIs([]byte(uris))
@@ -548,11 +552,11 @@ func TestReadTestOrigins(t *testing.T) {
 	d := t.TempDir()
 	for js, ok := range map[string]bool{
 		`[{"uri":"http://ports.ubuntu.com/ubuntu-ports","suite":"resolute-proposed","keyFile":"/k.gpg","packages":["dracut"]}]`: true,
-		`[{"uri":"file:/srv/repo","suite":"x","keyFile":"/k.gpg","packages":["a1"]}]`:                                         false,
-		`[{"uri":"http://m/x","suite":"x","keyFile":"k.gpg","packages":["a1"]}]`:                                              false,
-		`[{"uri":"http://m/x","suite":"x","keyFile":"/k.gpg","packages":[]}]`:                                                 false,
-		`[{"uri":"http://m/x","suite":"x","keyFile":"/k.gpg","packages":["a1"],"trusted":true}]`:                              false,
-		`[{"uri":"http://m/../x","suite":"x","keyFile":"/k.gpg","packages":["a1"]}]`:                                          false,
+		`[{"uri":"file:/srv/repo","suite":"x","keyFile":"/k.gpg","packages":["a1"]}]`:                                           false,
+		`[{"uri":"http://m/x","suite":"x","keyFile":"k.gpg","packages":["a1"]}]`:                                                false,
+		`[{"uri":"http://m/x","suite":"x","keyFile":"/k.gpg","packages":[]}]`:                                                   false,
+		`[{"uri":"http://m/x","suite":"x","keyFile":"/k.gpg","packages":["a1"],"trusted":true}]`:                                false,
+		`[{"uri":"http://m/../x","suite":"x","keyFile":"/k.gpg","packages":["a1"]}]`:                                            false,
 		`[]`: false,
 	} {
 		p := filepath.Join(d, "o.json")
