@@ -61,6 +61,17 @@ for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")):
             print(json.dumps(b, sort_keys=True, separators=(",", ":")))
 PY
 ualerts() { python3 $G/ualerts.py $A "$1"; }
+# recs.py: the audit chain's records, one JSON object a line, a line that isn't JSON (a torn tail) skipped
+cat > $G/recs.py <<'PY'
+import glob, json
+def recs(a):
+    for f in sorted(glob.glob(a + "/seg-*.jsonl")):
+        for l in open(f, encoding="utf-8", errors="replace"):
+            try:
+                yield json.loads(l)
+            except ValueError:
+                pass
+PY
 nalerts() { ualerts "$1" | wc -l | tr -d ' '; }
 # ntfy UNIT: the unit's alerts waiting in rootd.db's outbox (ntfy is stopped, so none leaves)
 ntfy() { sq "select count(*) from alert_outbox where title='agentbox: unit' and msg like ?" "$1 %"; }
@@ -126,7 +137,14 @@ check "  ... units.json, root 0600, holds the restart count systemd has" '
 check "onfailure set --agent tr names it, and warns that its workspace turns tainted" '
   $B onfailure set --agent tr > $G/set 2> $G/set.err; cat $G/set $G/set.err; grep -q "\"agent\":\"tr\"" $G/set && grep -q "turns tainted" $G/set.err'
 check "  ... agentbox status shows it" '$B status > $G/st1; grep -A2 "^onfailure$" $G/st1 > $G/st1o; cat $G/st1o; grep -qx "  agent: tr" $G/st1o && grep -qx "  cli: claude" $G/st1o'
-check "  ... audited: onfailure.set's INTENT and RESULT" 'grep -h "\"name\":\"onfailure.set\"" $A/seg-*.jsonl | grep -q "\"agent\":\"tr\""'
+check "  ... audited: onfailure.set's INTENT naming tr, and its RESULT executed" 'PYTHONPATH=$G python3 - $A <<"PY"
+import sys
+from recs import recs
+recs = list(recs(sys.argv[1]))
+ops = [r["body"]["opId"] for r in recs if r.get("type") == "INTENT" and r["body"].get("name") == "onfailure.set" and r["body"].get("args") == {"agent": "tr"}]
+print("intents", ops)
+assert len(ops) == 1 and any(r.get("type") == "RESULT" and r["body"].get("opId") == ops[0] and r["body"].get("status") == "executed" for r in recs)
+PY'
 kill_unit $P
 health
 T1=$(triage $P)
@@ -148,12 +166,12 @@ PY'
 check "code-81: the triage task has origin daemon and asks_budget 1" '[ "$(sq "select origin || asks_budget from task_registry where task=?" "$T1")" = daemon1 ]'
 check "llm-decide-52: the task's TAINT record, source origin:daemon, written before rootd's launch step, and its start says tainted" '
   journalctl -b -u agentboxd -o cat --no-pager | grep -q "task $T1 (agent tr, claude) started, tainted true" &&
-  journalctl -b -u agentbox-rootd -o json --no-pager | python3 - $A "$T1" <<"PY"
-import glob, json, sys
-a, t = sys.argv[1:]
-launch = [int(r["__REALTIME_TIMESTAMP"]) for r in map(json.loads, sys.stdin) if "task %s (agent tr): AGENTBOX_TEST_NO_LAUNCH" % t in str(r.get("MESSAGE"))]
-taint = [r["ts_wall"] * 1000 for f in sorted(glob.glob(a + "/seg-*.jsonl")) for r in map(json.loads, open(f))
-         if r.get("type") == "TAINT" and r["body"] == {"source": "origin:daemon", "subject": "task:" + t}]
+  journalctl -b -u agentbox-rootd -o json --no-pager > $G/rootd.json && PYTHONPATH=$G python3 - $A "$T1" $G/rootd.json <<"PY"
+import json, sys
+from recs import recs
+a, t, j = sys.argv[1:]
+launch = [int(r["__REALTIME_TIMESTAMP"]) for r in map(json.loads, open(j)) if "task %s (agent tr): AGENTBOX_TEST_NO_LAUNCH" % t in str(r.get("MESSAGE"))]
+taint = [r["ts_wall"] * 1000 for r in recs(a) if r.get("type") == "TAINT" and r.get("body") == {"source": "origin:daemon", "subject": "task:" + t}]
 print("taint", taint, "launch step", launch)
 assert len(taint) == 1 and len(launch) == 1 and taint[0] <= launch[0]
 PY'
