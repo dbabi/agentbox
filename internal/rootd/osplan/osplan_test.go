@@ -393,7 +393,7 @@ func TestClosure(t *testing.T) {
 		t.Errorf("DebsWords = %q", w)
 	}
 	for name, c := range map[string][2]string{
-		"an MD5-only stanza":       {"Inst weak (1.0 x [arm64])\n", fmt.Sprintf("'http://m/w' weak_1.0_arm64.deb 4 MD5Sum:00\n")},
+		"an MD5-only stanza":       {"Inst weak (1.0 x [arm64])\n", "'http://m/w' weak_1.0_arm64.deb 4 MD5Sum:00\n"},
 		"a version none lists":     {"Inst hello [2.10-5] (2.10-7 x [arm64])\n", uri("hello_2.10-7_arm64.deb", 6, sum512("hello6"))},
 		"a file apt adds":          {"Inst hello [2.10-5] (2.10-6 x [arm64])\n", uri("hello_2.10-6_arm64.deb", 6, sum512("hello6")) + uri("extra_1_arm64.deb", 1, sum512("x"))},
 		"apt's size":               {"Inst hello [2.10-5] (2.10-6 x [arm64])\n", uri("hello_2.10-6_arm64.deb", 7, sum512("hello6"))},

@@ -33,6 +33,7 @@ type osUnits struct {
 	vers  map[string][2]string // a word's version and .deb bytes for the plan it makes
 	debs  map[string]string    // a file name and the bytes a debs unit writes there
 	words []string             // the last debs unit's words
+	hold  chan struct{}        // a lists unit waits for it to close
 	fail  error
 }
 
@@ -107,8 +108,11 @@ func newOSRig(t *testing.T) *osRig {
 func (r *osUnits) unit(u osplan.Unit) error {
 	r.mu.Lock()
 	r.runs[u.Mode]++
-	fail := r.fail
+	fail, hold := r.fail, r.hold
 	r.mu.Unlock()
+	if hold != nil && u.Mode == osplan.ModeLists {
+		<-hold
+	}
 	if _, err := u.Argv(); err != nil {
 		return err
 	}
@@ -174,6 +178,12 @@ func (r *osUnits) unit(u osplan.Unit) error {
 	return nil
 }
 
+// refreshed waits for p's running refresh, if one runs, to end.
+func refreshed(p *osPlanner) {
+	p.refreshMu.Lock()
+	defer p.refreshMu.Unlock()
+}
+
 func (r *osUnits) count(mode string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -203,8 +213,7 @@ func TestOSPkgBind(t *testing.T) {
 	for i := 0; i < 100 && r.count(osplan.ModeLists) == 0; i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
-	r.s.osp.refreshMu.Lock() // the kicked refresh has ended
-	r.s.osp.refreshMu.Unlock()
+	refreshed(r.s.osp) // the kicked refresh has ended
 	if r.count(osplan.ModeLists) != 1 || r.count(osplan.ModePlan) != 0 {
 		t.Fatalf("units %v", r.runs)
 	}
@@ -273,19 +282,26 @@ func TestOSPkgBind(t *testing.T) {
 	if rc["reason"] != "EFFECT_FAILED" || rc["state"] != "refused" || r.intents(d.ID) != 0 {
 		t.Errorf("Recheck = %v, %d INTENTs", rc, r.intents(d.ID))
 	}
-	// a stale snapshot: BUSY, and a refresh once in 5 min
+	// a stale snapshot: BUSY, and a refresh once in 5 min, whose lists unit waits until the asks are done
 	r.s.osp.mu.Lock()
 	r.s.osp.fetched = time.Now().Add(-8 * 24 * time.Hour)
 	r.s.osp.tried = time.Now().Add(-6 * time.Minute)
 	r.s.osp.mu.Unlock()
 	n := r.count(osplan.ModeLists)
+	hold := make(chan struct{})
+	r.mu.Lock()
+	r.hold = hold
+	r.mu.Unlock()
 	for i := 0; i < 3; i++ {
 		if d := denial(r.ask(other, "codex", "os.pkg.install", "hello")); d.Code != "BUSY" {
 			t.Errorf("a stale snapshot: %+v", d)
 		}
 	}
-	r.s.osp.refreshMu.Lock()
-	r.s.osp.refreshMu.Unlock()
+	close(hold)
+	for i := 0; i < 500 && r.count(osplan.ModeLists) == n; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	refreshed(r.s.osp)
 	if r.count(osplan.ModeLists) != n+1 {
 		t.Errorf("%d refreshes for a stale snapshot, want 1", r.count(osplan.ModeLists)-n)
 	}
