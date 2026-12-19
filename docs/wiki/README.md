@@ -36,9 +36,10 @@ Two words mark the state of each part:
 
 ## Status
 
-At the time of writing (2026-12-12), milestones 1, 2 and 4 of 9 are built. Milestone 3, the checks for agent requests, is built and its VM tests passed. Its 24-hour fuzz run is still pending.
-Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run is pending, and two fuzz tests of the brokers' connection limits still fail in nightly runs on Linux (issue #673). The runs with a real API key and a real GitHub token need the owner (issue #336). The proxy has fetched from the real npm and PyPI registries on a test box. The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) list the rest, such as the Go module cache, which stores nothing from the real Go module proxy yet (issue #445).
+At the time of writing (2026-12-19), milestones 1, 2 and 4 of 9 are built. Milestone 3, the checks for agent requests, is built and its VM tests passed. Its 24-hour fuzz run is still pending.
+Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run is pending. The runs with a real API key and a real GitHub token need the owner (issue #336). The proxy has fetched from the real npm and PyPI registries on a test box. The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) list the rest.
 Milestone 6, policy and signed approvals, is in progress: it is built, and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. The runs with a real tailnet, phones and a hardware security key need the owner (issue #661).
+Milestone 7, apps and OS updates by agents, is in progress: its first parts are built, such as the Linux accounts that apps will run under. No app runs yet, and no agent can change the OS.
 The real-hardware test has not run yet.
 
 Built:
@@ -90,13 +91,13 @@ No real machine has run agentbox yet.
 | [Encryption and Recovery](Encryption-and-Recovery.md) | The three encryption modes, what each protects against, the recovery key, and what happens when Tang is down. | Built |
 | [Generations and Updates](Generations-and-Updates.md) | btrfs A/B generations, `os plan` and `os apply`, trial boots, health commits, fallback and retention. | Built |
 | [Release Pipeline](Release-Pipeline.md) | `make release`, the signed tarball, the SHA-256 pin in the seed, and firstboot. | Built |
-| [Architecture](Architecture.md) | The target design: the services, task containers, approvals, network and secrets, the agent bus, memory and audit. | Mostly built; the agent bus, memory, apps and OS operations are designed |
+| [Architecture](Architecture.md) | The target design: the services, task containers, approvals, network and secrets, the agent bus, memory and audit. | Mostly built; the agent bus, memory, app deploys and agents' OS operations are designed |
 | [Approvals](Approvals.md) | How a request becomes an ask, and how you approve it on the laptop or the phone: policies, approver keys, ask budgets, quotes and batches. | Built, not yet run on a real tailnet or phone |
 | [Git and GitHub](Git-and-GitHub.md) | How agents use git: their repos on the box, GitHub access, approvals, taint and the canary. | Built, not yet run against GitHub itself |
 | [Phone](Phone.md) | Alerts and approvals on your phone over Tailscale: `agentbox phone setup`, the check of the Tailscale serve config, passkeys and the approval page. | Built, not yet run on a real tailnet or phone |
 | [Security Model](Security-Model.md) | The threat model: what agentbox defends against, trust boundaries, accepted risks, and how to report a vulnerability. | Mostly built |
-| [Roadmap](Roadmap.md) | The milestones in order, with the state of each. | Milestones 1, 2 and 4 built; milestones 3, 5 and 6 in progress |
-| [Testing and Gates](Testing-and-Gates.md) | Unit tests, fuzz tests, the VM gates (milestones 1-6), power-cut tests, what each gate proves, and the results. | Built |
+| [Roadmap](Roadmap.md) | The milestones in order, with the state of each. | Milestones 1, 2 and 4 built; milestones 3, 5, 6 and 7 in progress |
+| [Testing and Gates](Testing-and-Gates.md) | Unit tests, fuzz tests, the VM gates (milestones 1-7), power-cut tests, what each gate proves, and the results. | Built |
 | [Contributing](Contributing.md) | Dev setup, repo layout, code style, tests and commit style. | n/a |
 
 ## Where to start
@@ -144,7 +145,7 @@ Before you install on a real machine:
 3. [Architecture](Architecture.md): where your change fits in the design.
 4. [Roadmap](Roadmap.md): what each milestone adds.
 
-The code is Go: the standard library plus `golang.org/x/sys` and the pure-Go SQLite driver `modernc.org/sqlite`.
+The code is Go: the standard library plus seven modules, such as the pure-Go SQLite driver `modernc.org/sqlite` and cedar-go ([Architecture](Architecture.md#code-layout) lists them).
 The installer and the VM gate scripts are POSIX `sh`. A few helper scripts are Python 3, such as the seed checker `hack/verify-seed.py`.
 Run the unit tests from the repo root:
 
