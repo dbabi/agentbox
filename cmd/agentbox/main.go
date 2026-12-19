@@ -42,6 +42,8 @@ const usage = `usage:
   agentbox os plan --install PKG[=VER] [--install ...] [--remove PKG] [--reinstall]   (on the box, as root)
   agentbox os apply --approve SHA256 [--no-reboot]
   agentbox os health | mark-last-good | status
+  agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
+  agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox version
   agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs, then the test hooks agentbox's units run with; --banner: only those hooks, as the login banner shows them)
   agentbox reconcile   (agentbox-reconcile.service, on the box)
@@ -195,6 +197,10 @@ func run(args []string) error {
 		return cmdAudit(args[1:])
 	case "rootd":
 		return cmdRootd(args[1:])
+	case "osbuild":
+		return cmdOsbuild(args[1:])
+	case "maint":
+		return cmdMaint(args[1:])
 	case "attach":
 		return cmdAttach(args[1:])
 	case "egress":

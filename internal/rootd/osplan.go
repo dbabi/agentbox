@@ -1,0 +1,595 @@
+package rootd
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"agentbox/internal/ops"
+	"agentbox/internal/rootd/cas"
+	"agentbox/internal/rootd/gens"
+	"agentbox/internal/rootd/osplan"
+	"agentbox/internal/task"
+)
+
+// The OS planner's rootd half (ARCHITECTURE.md §3.3 step 1, §5.2, #739): the verified apt lists snapshot and its
+// refresh, the os.pkg.* binders, which plan in osbuild-fetch@ and never download, os.generations and pkg.search, and
+// maint.run.
+
+// SnapshotRecord is os/lists/current.json: the snapshot rootd plans from, when it last verified it, and each suite's
+// InRelease Date, the floor below which no later snapshot's may fall. The root CLI's os plan reads the dates too.
+var SnapshotRecord = filepath.Join(gens.StateDir, "lists", "current.json")
+
+const (
+	listsStale   = 7 * 24 * time.Hour // a snapshot older than this plans nothing: BUSY, and a refresh
+	refreshEvery = 5 * time.Minute    // the most often a binder's BUSY starts a refresh
+	planUnits    = 2                  // plan units at once, box-wide
+	dpkgStatus   = "/var/lib/dpkg/status"
+)
+
+// osPlanner is rootd's planner state. dir holds the snapshots (os/lists/<id>/{lists,etc,snapshot.json} and
+// current.json), work the plan units' work dirs (os/fetch/).
+type osPlanner struct {
+	dir, work, aptDir, exe, arch string
+	tests                        []osplan.TestOrigin
+	run                          func(osplan.Unit) error
+	now                          func() time.Time
+	status                       string // the base's dpkg status file
+
+	mu      sync.Mutex
+	snap    *osplan.Snapshot
+	idx     *osplan.Index
+	fetched time.Time
+	dates   map[string]time.Time
+	tried   time.Time
+
+	refreshMu sync.Mutex    // one refresh at a time
+	slots     chan struct{} // planUnits
+}
+
+func newPlanner(dir, work, aptDir, exe, arch string, tests []osplan.TestOrigin) *osPlanner {
+	return &osPlanner{dir: dir, work: work, aptDir: aptDir, exe: exe, arch: arch, tests: tests, run: osplan.RunUnit, now: time.Now,
+		status: dpkgStatus, slots: make(chan struct{}, planUnits)}
+}
+
+type snapRecord struct {
+	ID        string               `json:"id"`
+	FetchedAt time.Time            `json:"fetchedAt"`
+	Dates     map[string]time.Time `json:"dates"`
+}
+
+// sources are the box's sources, their keyrings under the snapshot's own apt config dir etc.
+func (p *osPlanner) sources(etc string) ([]osplan.Source, error) { return osplan.Sources(etc, p.arch, p.tests) }
+
+// load reads the current snapshot at rootd's start, its Packages files checked against their sums again. A missing or
+// broken one leaves none: the first binding or maint.run refreshes.
+func (p *osPlanner) load() {
+	var rec snapRecord
+	b, err := os.ReadFile(filepath.Join(p.dir, "current.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &rec)
+	}
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("os plan: %s: %v; no snapshot until a refresh", filepath.Join(p.dir, "current.json"), err)
+		}
+		return
+	}
+	d := filepath.Join(p.dir, filepath.Base(rec.ID))
+	var s osplan.Snapshot
+	b, err = os.ReadFile(filepath.Join(d, "snapshot.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &s)
+	}
+	var x *osplan.Index
+	if err == nil && s.ID != rec.ID {
+		err = fmt.Errorf("it holds snapshot %s", s.ID)
+	}
+	if err == nil {
+		var srcs []osplan.Source
+		if srcs, err = p.sources(filepath.Join(d, "etc")); err == nil {
+			x, err = osplan.LoadIndex(filepath.Join(d, "lists"), &s, srcs, p.arch)
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dates = rec.Dates // the floor holds whether or not the snapshot loads
+	if err != nil {
+		log.Printf("os plan: snapshot %s: %v; no snapshot until a refresh", rec.ID, err)
+		return
+	}
+	p.snap, p.idx, p.fetched = &s, x, rec.FetchedAt
+	log.Printf("os plan: snapshot %s, verified %s, %d origins", s.ID, rec.FetchedAt.Format(time.RFC3339), len(s.Origins))
+}
+
+// current is the snapshot to plan from, its index and its dir, unless there is none or it is over 7 days old.
+func (p *osPlanner) current() (*osplan.Snapshot, *osplan.Index, string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.snap == nil || p.now().Sub(p.fetched) > listsStale {
+		return nil, nil, "", false
+	}
+	return p.snap, p.idx, filepath.Join(p.dir, p.snap.ID), true
+}
+
+// kick starts a refresh in the background, at most once in 5 min, unless one runs.
+func (p *osPlanner) kick() {
+	p.mu.Lock()
+	if now := p.now(); !p.tried.IsZero() && now.Sub(p.tried) < refreshEvery {
+		p.mu.Unlock()
+		return
+	}
+	p.tried = p.now()
+	p.mu.Unlock()
+	go func() {
+		if !p.refreshMu.TryLock() {
+			return
+		}
+		defer p.refreshMu.Unlock()
+		if err := p.refreshLocked(); err != nil {
+			log.Printf("os plan: lists refresh: %v", err)
+		}
+	}()
+}
+
+// refresh runs a lists unit and verifies what it wrote (§3.3, #739), waiting for one that runs; maint.run's first step.
+func (p *osPlanner) refresh() error {
+	p.refreshMu.Lock()
+	defer p.refreshMu.Unlock()
+	p.mu.Lock()
+	p.tried = p.now()
+	p.mu.Unlock()
+	return p.refreshLocked()
+}
+
+func (p *osPlanner) refreshLocked() error {
+	if err := os.MkdirAll(p.dir, 0o700); err != nil {
+		return err
+	}
+	w, err := os.MkdirTemp(p.dir, ".new-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(w)
+	if err := os.Chmod(w, 0o755); err != nil { // _apt traverses it to its partial dir
+		return err
+	}
+	etc := filepath.Join(w, "etc")
+	if err := osplan.Etc(p.aptDir, etc, p.tests); err != nil {
+		return err
+	}
+	if err := writeBase(w, p.status); err != nil {
+		return err
+	}
+	u := osplan.Unit{Mode: osplan.ModeLists, ID: unitID("lists"), Work: w, Etc: etc, Exe: p.exe, Arch: p.arch}
+	if err := p.run(u); err != nil {
+		return err
+	}
+	srcs, err := p.sources(etc)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	prev := maps.Clone(p.dates)
+	p.mu.Unlock()
+	lists := filepath.Join(w, "state", "lists")
+	s, err := osplan.Verify(lists, srcs, p.arch, prev)
+	if err == nil {
+		err = osplan.Keep(lists, s)
+	}
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(p.dir, s.ID)
+	if _, err := os.Stat(filepath.Join(dst, "snapshot.json")); err != nil { // a new snapshot, not the same lists again
+		snap := filepath.Join(w, "snap")
+		b, _ := json.Marshal(s)
+		for _, step := range []func() error{
+			func() error { return os.Mkdir(snap, 0o755) },
+			func() error { return os.Rename(lists, filepath.Join(snap, "lists")) },
+			func() error { return os.Rename(etc, filepath.Join(snap, "etc")) },
+			func() error { return os.WriteFile(filepath.Join(snap, "snapshot.json"), b, 0o644) },
+			func() error { return os.RemoveAll(dst) },
+			func() error { return os.Rename(snap, dst) },
+		} {
+			if err := step(); err != nil {
+				return err
+			}
+		}
+	}
+	srcs, err = p.sources(filepath.Join(dst, "etc"))
+	if err != nil {
+		return err
+	}
+	x, err := osplan.LoadIndex(filepath.Join(dst, "lists"), s, srcs, p.arch)
+	if err != nil {
+		return err
+	}
+	rec := snapRecord{ID: s.ID, FetchedAt: p.now().UTC(), Dates: s.Dates()}
+	b, _ := json.Marshal(rec)
+	if err := gens.WriteAtomic(filepath.Join(p.dir, "current.json"), append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.snap, p.idx, p.fetched, p.dates = s, x, rec.FetchedAt, rec.Dates
+	p.mu.Unlock()
+	log.Printf("os plan: lists refreshed: snapshot %s, %d origins, %d stanzas left out", s.ID, len(s.Origins), x.Skipped())
+	return nil
+}
+
+// prune removes every snapshot but the current one and those keep names: the ones an open os row binds.
+func (p *osPlanner) prune(keep []string) {
+	p.mu.Lock()
+	cur := ""
+	if p.snap != nil {
+		cur = p.snap.ID
+	}
+	p.mu.Unlock()
+	es, err := os.ReadDir(p.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range es {
+		if n := e.Name(); e.IsDir() && n != cur && !slices.Contains(keep, n) {
+			if err := os.RemoveAll(filepath.Join(p.dir, n)); err != nil {
+				log.Printf("os plan: %s: %v", n, err)
+			}
+		}
+	}
+}
+
+// writeBase puts the base's dpkg status, and apt's extended_states, in work dir w's state/, as a unit reads them.
+func writeBase(w, status string) error {
+	if err := os.MkdirAll(filepath.Join(w, "state", "lists"), 0o755); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(status)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(w, "state", "status"), b, 0o644)
+	}
+	if err != nil {
+		return err
+	}
+	if b, err := os.ReadFile(filepath.Join(filepath.Dir(status), "../apt/extended_states")); err == nil {
+		return os.WriteFile(filepath.Join(w, "state", "extended_states"), b, 0o644)
+	}
+	return nil
+}
+
+// unitID is a fresh osbuild-fetch@ instance name of kind.
+func unitID(kind string) string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return kind + "-" + hex.EncodeToString(b)
+}
+
+// boundSnapshots are the snapshots open os rows bind: they stay until those rows end.
+func (s *server) boundSnapshots() []string {
+	rows, err := s.db.Query(`SELECT DISTINCT json_extract(bound, '$.snapshot') FROM pending WHERE json_valid(bound) AND
+		json_type(bound, '$.snapshot') = 'text' AND state IN ('pending','approved','executing','indeterminate')`)
+	if err != nil {
+		log.Printf("os plan: the snapshots open rows bind: %v; none pruned", err)
+		return nil
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	return append(ids, "") // a non-nil list: an empty one prunes all but the current
+}
+
+// startPlanner makes the planner at rootd's start: the snapshot on disk, the leftover work dirs of units an earlier
+// rootd started gone, and the snapshots no open row binds pruned. A box with no release apt/ (an older release's
+// files) plans nothing: every os.pkg binding is EFFECT_FAILED.
+func (s *server) startPlanner() {
+	apt := s.cfg.AptDir
+	if apt == "" {
+		rel, err := filepath.EvalSymlinks(task.Release)
+		if err != nil {
+			log.Printf("os plan: %v; no planner", err)
+			return
+		}
+		apt = filepath.Join(rel, "apt")
+	}
+	if _, err := os.Stat(filepath.Join(apt, "apt.conf")); err != nil {
+		log.Printf("os plan: the release's apt config: %v; no planner", err)
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		log.Printf("os plan: %v; no planner", err)
+		return
+	}
+	s.osp = newPlanner(filepath.Dir(SnapshotRecord), filepath.Join(gens.StateDir, "fetch"), apt, exe, runtime.GOARCH, s.cfg.TestOrigins)
+	os.RemoveAll(s.osp.work)
+	s.osp.load()
+	if keep := s.boundSnapshots(); keep != nil {
+		s.osp.prune(keep)
+	}
+}
+
+// refreshLists is maint.run's first step and a binder's refresh: then the snapshots no open row binds go.
+func (s *server) refreshLists() error {
+	err := s.osp.refresh()
+	if keep := s.boundSnapshots(); keep != nil {
+		s.osp.prune(keep)
+	}
+	return err
+}
+
+// osPkg is the executor of os.pkg.install and os.pkg.remove (#739): its binder plans the closure, and until #29 its
+// execution refuses EFFECT_FAILED before any INTENT.
+type osPkg struct{ name string }
+
+// Bind is the os.pkg binder (§3.3 step 1, §5.2): with the current snapshot, each request word must name a package the
+// index lists (or, to remove, one the base has installed), else INVALID_ARGS at /packages/<i>; then cas.Admit holds the
+// agent's slot before any unit, a plan unit runs apt-get -s and --print-uris with no network, at most two box-wide, and
+// the closure takes its origins and .deb hashes from rootd's index. Its .debs' size goes to Ticket.Add; over 1024
+// entries is closure_too_large. No snapshot, or one over 7 days old, is BUSY and starts a refresh, at most once in 5
+// min. A quote reads and writes nothing and starts no unit: each check it skips can only refuse. Nothing downloads.
+func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
+	b := binding{args: maps.Clone(args)}
+	if c.skipped("refuse") {
+		return b, nil
+	}
+	var pkgs []string
+	if l, ok := args["packages"].([]any); ok {
+		for _, v := range l {
+			p, _ := v.(string)
+			pkgs = append(pkgs, p)
+		}
+	}
+	p := s.osp
+	if p == nil {
+		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan_none")
+	}
+	snap, x, dir, ok := p.current()
+	if !ok {
+		p.kick()
+		return b, denyBecause(floor(ops.Busy, "", k.name), "floor.lists_stale", "no apt lists snapshot, or one over 7 days old: a refresh started")
+	}
+	status, err := os.ReadFile(p.status)
+	var inst map[string]string
+	if err == nil {
+		inst, err = gens.Installed(status)
+	}
+	if err != nil {
+		log.Printf("%s: the base's dpkg status: %v", k.name, err)
+		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan_base")
+	}
+	words, bad := osplan.Words(k.name == "os.pkg.remove", pkgs, x, inst, p.arch)
+	if bad >= 0 {
+		return b, deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: k.name, By: "floor", Subject: ops.Subject{Pointer: "/packages/" + strconv.Itoa(bad)},
+			Expect: "valid"}), "floor.os_words")
+	}
+	t, rep := s.admitCAS(c, k.name, cas.Debs, 0) // the slot, before any unit
+	if rep != nil {
+		return b, rep
+	}
+	select {
+	case p.slots <- struct{}{}:
+		defer func() { <-p.slots }()
+	default:
+		return b, denyBecause(floor(ops.Busy, "", k.name), "floor.plan_units", "two plan units run")
+	}
+	gen, _, err := booted()
+	n, _ := gens.GenNum(gen)
+	if err != nil || n < 1 {
+		log.Printf("%s: the booted generation: %q %v", k.name, gen, err)
+		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan_base")
+	}
+	es, debs, acts, err := p.plan(words, snap, x, dir, status, inst)
+	switch {
+	case errors.Is(err, errNothing):
+		return b, deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: k.name, By: "floor", Subject: ops.Subject{Pointer: "/packages"}, Expect: "valid"}),
+			"floor.os_nothing")
+	case err != nil:
+		log.Printf("%s: plan: %v", k.name, err)
+		return b, denyBecause(floor(ops.EffectFailed, "", k.name), "floor.osplan", trunc(err.Error(), 900))
+	}
+	pl := osplan.Plan{Kind: osplan.KindHost, BaseGen: int64(n), BaseDpkg: gens.Hash(status), Entries: es, Debs: debs, Lists: snap.Lists(), Snapshot: snap.ID}
+	if err := t.Add(pl.Bytes()); err != nil {
+		return b, casRefusal(k.name, err)
+	}
+	if len(es) > ops.MaxBoundItems {
+		lim := int64(ops.MaxBoundItems)
+		return b, denyBecause(ops.Deny(ops.AdmissionRejected, "closure_too_large", ops.Slots{Op: k.name, By: "floor", Limit: &lim}),
+			"floor.cas_admission", fmt.Sprintf("%d entries, over the %d a closure binds", len(es), ops.MaxBoundItems))
+	}
+	if pl.EndState, err = gens.EndState(inst, acts, p.arch); err == nil {
+		b.bound, err = pl.Bound()
+	}
+	if err != nil {
+		log.Printf("%s: bind: %v", k.name, err)
+		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan")
+	}
+	return b, nil
+}
+
+// errNothing is a request whose closure changes nothing: every package is already as asked.
+var errNothing = errors.New("nothing to install or remove")
+
+// plan runs one plan unit, twice if an unsigned kernel needs its signed image (osplan.Unsigned), in a work dir of its
+// own with the base's dpkg status and snapshot dir's lists and apt config bound read-only, and makes the closure.
+func (p *osPlanner) plan(words []string, snap *osplan.Snapshot, x *osplan.Index, dir string, status []byte,
+	inst map[string]string) ([]osplan.Entry, []osplan.Deb, []gens.Action, error) {
+	if err := os.MkdirAll(p.work, 0o700); err != nil {
+		return nil, nil, nil, err
+	}
+	w, err := os.MkdirTemp(p.work, "plan-")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer os.RemoveAll(w)
+	if err := os.Chmod(w, 0o755); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(w, "state", "lists"), 0o755); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := os.WriteFile(filepath.Join(w, "state", "status"), status, 0o644); err != nil {
+		return nil, nil, nil, err
+	}
+	u := osplan.Unit{Mode: osplan.ModePlan, ID: unitID("plan"), Work: w, Etc: filepath.Join(dir, "etc"), Lists: filepath.Join(dir, "lists"),
+		Exe: p.exe, Arch: p.arch}
+	acts, uris, err := osplan.PlanUnit(p.run, u, words, x)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(acts) == 0 {
+		return nil, nil, nil, errNothing
+	}
+	es, debs, err := osplan.Closure(acts, uris, x, inst)
+	return es, debs, acts, err
+}
+
+// Recheck refuses every os.pkg row until #29 builds its executor: EFFECT_FAILED, with no INTENT and nothing run.
+func (k osPkg) Recheck(s *server, id string, p pendingP, _ json.RawMessage) reply {
+	return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "os.pkg.* run no effect until the OS executor (#29)")
+}
+
+// Effect never runs: Recheck refuses first.
+func (k osPkg) Effect(*server, string, pendingP, json.RawMessage) effectOut {
+	return effectOut{d: floor(ops.EffectFailed, "", k.name), err: errors.New("os.pkg.* run no effect until #29")}
+}
+
+// Reconcile: no os.pkg effect ever ran.
+func (k osPkg) Reconcile(s *server, row pendingRow, p pendingP) reply {
+	return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "os.pkg.* run no effect until #29")
+}
+
+// osRead is rootd's own answer to os.generations and pkg.search (§5.3, #739): from the generations on disk and from
+// the snapshot's index, with no INTENT, as ask.status: every field is agentbox's, and each row passes its output kind.
+// Cedar's Deny and another policy set refuse it first, as any op.
+func (s *server) osRead(o ops.Op, args map[string]any, cedar cedarOutcome, digest string) reply {
+	switch set := s.policy.Load(); {
+	case cedar.v == verdictDeny:
+		return deny(cedar.d, "cedar")
+	case set == nil || digest != set.Digest():
+		return deny(floor(ops.Busy, "", o.Name), "floor.policy_digest")
+	case cedar.v == verdictAsk:
+		return deny(floor(ops.FloorNever, "never_available", o.Name), "floor.cedar_read_ask") // Cedar never asks about a read
+	}
+	if o.Name == "os.generations" {
+		rows, err := s.generations()
+		if err != nil {
+			log.Printf("os.generations: %v", err)
+			return deny(floor(ops.EffectFailed, "", o.Name), "floor.os_generations")
+		}
+		return reply{"ok": true, "result": map[string]any{"generations": rows}}
+	}
+	if s.osp == nil {
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.osplan_none")
+	}
+	_, x, _, ok := s.osp.current()
+	if !ok {
+		s.osp.kick()
+		return denyBecause(floor(ops.Busy, "", o.Name), "floor.lists_stale", "no apt lists snapshot, or one over 7 days old: a refresh started")
+	}
+	q, _ := args["query"].(string)
+	rows := []map[string]any{}
+	for _, r := range x.Search(q, 50) {
+		row := map[string]any{"name": r.Name, "version": r.Version, "arch": r.Arch, "suite": r.Suite}
+		if ops.KindPkgRows.Valid([]any{row}) {
+			rows = append(rows, row)
+		}
+	}
+	return reply{"ok": true, "result": map[string]any{"packages": rows}}
+}
+
+// gensDir, committedEntry, failedDir and booted are where os.generations reads the generations; vars, so the tests can
+// stand in for the box.
+var (
+	gensDir        = gens.GensDir
+	committedEntry = gens.CommittedEntry
+	failedDir      = filepath.Join(gens.StateDir, "failed")
+	booted         = gens.Booted
+)
+
+// generations is os.generations' rows (ops.KindGenerations), from the records on disk: each generation's boot dir on
+// /bootpart with its newest kernel, whether it is the committed one, and whether it runs, oldest first, at most the
+// newest 64. A failed trial, which the next build prunes, and a dir with no kernel are left out.
+func (s *server) generations() ([]map[string]any, error) {
+	es, err := os.ReadDir(gensDir)
+	if err != nil {
+		return nil, err
+	}
+	c, _ := committedEntry()
+	bg, bk, _ := booted()
+	type gen struct {
+		n int
+		k string
+	}
+	var all []gen
+	for _, e := range es {
+		n, ok := gens.GenNum(e.Name())
+		if !ok || !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(failedDir, e.Name()+".json")); err == nil {
+			continue
+		}
+		ns, err := os.ReadDir(filepath.Join(gensDir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var names []string
+		for _, f := range ns {
+			names = append(names, f.Name())
+		}
+		if ks := gens.Kernels(names); len(ks) > 0 {
+			all = append(all, gen{n, ks[0]})
+		}
+	}
+	slices.SortFunc(all, func(a, b gen) int { return a.n - b.n })
+	if len(all) > 64 {
+		all = all[len(all)-64:]
+	}
+	rows := []map[string]any{}
+	for _, g := range all {
+		name := gens.Gen(g.n)
+		cg, _, _ := gens.ParseEntry(c)
+		row := map[string]any{"gen": int64(g.n), "kernel": g.k, "committed": cg == name, "booted": bg == name && bk == g.k}
+		if !ops.KindGenerations.Valid([]any{row}) {
+			return nil, fmt.Errorf("generation %s: kernel %q", name, g.k)
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+// maintRun is maint.run from uid 0 (#739): agentbox-maint.timer's root oneshot at 03:00. Its first step refreshes the
+// lists snapshot; an unreachable mirror fails no unit, it is logged, and a snapshot that stays stale is #116's
+// lists_stale to report.
+func (s *server) maintRun(p peer) reply {
+	if p.uid != 0 {
+		return fail("bad_request")
+	}
+	if s.osp == nil {
+		return reply{"ok": true, "lists": "none"}
+	}
+	res := "refreshed"
+	if err := s.refreshLists(); err != nil {
+		log.Printf("maint.run: lists refresh: %v", err)
+		res = "failed"
+	}
+	return reply{"ok": true, "lists": res}
+}

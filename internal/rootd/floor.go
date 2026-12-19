@@ -105,6 +105,9 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 	if o.Name == "ask.status" {
 		return s.askStatus(row, args) // rootd's own read of the task's asks: no fence, no INTENT (#349)
 	}
+	if o.Name == "os.generations" || o.Name == "pkg.search" {
+		return s.osRead(o, args, cedar, digest) // rootd's own read of the generations and its snapshot: no INTENT (#739)
+	}
 	if o.Class != ops.Read {
 		if rep := s.fenceDeny(o.Name); rep != nil {
 			return rep
@@ -621,6 +624,8 @@ var executors = map[string]executor{
 	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
 	"net.allow_domain": egressOp{}, // an agent's ask, or a human-started P (#359)
 	"ask.batch":        batchOp{},  // its members, in order, each through its own (#358)
+	// their binder plans the closure; their execution refuses until the OS executor (#739, #29)
+	"os.pkg.install": osPkg{"os.pkg.install"}, "os.pkg.remove": osPkg{"os.pkg.remove"},
 }
 
 // humanOnly are the executors of the ops an agent may name but only a human's P runs: the floor finds none for them,
