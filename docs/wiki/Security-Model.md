@@ -59,7 +59,7 @@ Everything else depends on parts that are designed, not built.
 | A compromised agent CLI or dependency | Code that runs inside a task | One disposable rootless container per task, with no network, no capabilities and a seccomp profile. **Built.** All tasks share the host kernel. | microVM tasks (v2) |
 | A thief | The disk alone, or the whole powered-off machine | Disk encryption. **Built.** | A signed PCR 11 policy for `tpm2` mode (v2) |
 | Someone on your LAN or Tailscale network | Open ports, the approval page | SSH accepts keys only. The host firewall drops inbound traffic by default. From the LAN it accepts SSH only from the seed's `--ssh-from` ranges. Besides SSH and replies to the box's own connections, it lets in only DHCP replies, IPv6 neighbor discovery and multicast listener queries, and Tailscale's UDP port 41641. It accepts everything that arrives over Tailscale. agentbox never installs Tailscale. Once you set up the phone path, `tailscale serve` publishes the approval page on port 443 and ntfy on port 8443 to your tailnet. The page holds no key, and a phone approval needs a confirmed passkey and covers reversible requests only. | Limit the tailnet's access to those two ports in its policy file ([Phone](Phone.md)) |
-| A bug in agentbox's own code | Today: the seed generator, the installer, firstboot, `agentbox os`, the parsers in rootd, auditd, agentboxd, approvald, the proxy, the keys broker and the git service, and the laptop CLI's reader of what it signs. Designed: the parsers in the local model server. | Strict input checks in `agentbox seed`. OS changes build offline. agentbox's own listeners bind only Unix sockets and `127.0.0.1`. Fuzz tests for the built services' parsers. The 24-hour fuzz runs are pending (milestones 3, 5 and 6). | The local model server runs with no network and no secrets. |
+| A bug in agentbox's own code | Today: the seed generator, the installer, firstboot, `agentbox os`, the parsers in rootd, auditd, agentboxd, approvald, the proxy, the keys broker and the git service, and the laptop CLI's reader of what it signs. Designed: the parsers in the local model server. | Strict input checks in `agentbox seed`. OS changes build offline. agentbox's own listeners bind only Unix sockets and `127.0.0.1`. Fuzz tests for the built services' parsers. The 24-hour fuzz runs of milestones 3 and 5 are pending. Milestone 6's parsers passed theirs. | The local model server runs with no network and no secrets. |
 
 ## Trust boundaries
 
@@ -89,7 +89,7 @@ A trust boundary is a place where data or control passes between parts that trus
 | Task to the LLM vendors, through the keys broker | Model requests and replies | A closed schema for each endpoint. The key is added outside the task. auditd records each request before it leaves. A reply that carries the key never reaches the task. A request that carries the task's canary raises an alert. |
 | Task to GitHub, through the git service | Pushes to the agent's repos on the box, and asks for `repo.push`, `gh.*` writes and merges | A root-owned hook keeps a push inside the agent's `agent/<name>/` branches and its daily cap, and refuses one that holds the task's canary. Each write to GitHub waits for an approver's SSH signature, made on the laptop. rootd then re-checks the remote and the commit, and runs the write once. The exception is a clean task's push to a private remote under a standing push policy, which GitHub re-checks at the push. The token stays in the git service. |
 | Task to its own sockets | Requests from task code | rootd creates a socket directory for each task, and revokes it when the task ends. agentboxd checks the caller of each request from the socket. |
-| Interactive session to the admin's terminal | Session output | rootd relays it through a filter that drops clipboard writes, DCS strings, charset switches and the terminal report requests, whose replies would arrive as input. |
+| Interactive session to the admin's terminal | Session output | rootd relays it through a filter that drops clipboard writes, DCS strings, charset switches and the terminal report requests, whose replies would arrive as input. It passes text past ASCII only to a terminal that `agentbox attach` saw decode UTF-8. Any other gets `?` for each such character. |
 
 agentbox trusts these anchors today:
 
@@ -229,7 +229,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 - All tasks share the host kernel. A kernel exploit escapes the container. The v2 plan is microVM tasks.
 - The token scan after a session looks for each token as written, in the first 256 MiB of each file and in at most 1 GiB of what a file's git objects inflate to. An encoded token, one spliced together inside a git delta, or one past those limits is missed. So is a token version that the CLI replaced before rootd read it.
   So is a file the session changed while the box's clock was set back, if the clock was set forward again before the session ended.
-- The session output filter assumes your terminal is in UTF-8 mode. A terminal outside it, such as xterm in a Latin-1 locale, reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
+- `agentbox attach` asks your terminal whether it decodes UTF-8 once, at the start. A terminal switched out of UTF-8 mode by hand during the session reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
 - Only listed files in `session-home` are control paths: the CLIs' instruction files and what the shells, editors, pagers, Python, ssh, git and go read at startup.
   Another tool's per-user config, or a cache that a tool trusts, is not. A session can plant one, and a later attach runs it when you use that tool.
 - The milestone 4 gates ran in `none` mode on arm64 UEFI only, with stand-in brokers.
@@ -369,7 +369,7 @@ Never send:
 
 Remove any disk serials, host names and addresses that you do not want to share.
 
-In scope: the code in the repository. That covers `agentbox seed`, the installer it renders, firstboot and `install.sh`. It also covers the host services (the firewall, auditd, rootd and agentboxd), task containers, interactive sessions, `agentbox os`, `agentbox recovery`, `make release`, and the test harness, which runs on your machine.
+In scope: the code in the repository. That covers `agentbox seed`, the installer it renders, firstboot and `install.sh`. It also covers the host services (the firewall, auditd, rootd, agentboxd, the three brokers and approvald), task containers, interactive sessions, `agentbox os`, `agentbox recovery`, the laptop's `agentbox approve`, `make release`, and the test harness, which runs on your machine.
 
 Out of scope:
 
