@@ -81,7 +81,7 @@ func (s *server) batch(row taskRow, args map[string]any, cedar cedarOutcome, dig
 		log.Printf("ask.batch task %s: taint.get: %v", row.task, err)
 		return deny(floor(ops.AuditUnavailable, "", name), "audit.no_taint")
 	}
-	if !maps.Equal(epochs, cedar.epochs) {
+	if !sameEpochs(epochs, cedar.epochs) {
 		return deny(floor(ops.Busy, "", name), "floor.taint_moved") // the members too: they read agentboxd's taint (#639)
 	}
 	adm, rep := s.admit(row, args, cedar, members, tainted)
@@ -303,7 +303,7 @@ func (s *server) batchAsk(row taskRow, adm admission, tainted bool, epochs map[s
 		row.agent, tainted, time.UnixMilli(b.own.expiresAt).UTC().Format(time.RFC3339))
 	// a fixed template from P only, as a single's (§5.4 phone flow step 1)
 	notified := s.notify(b.id, "agentbox: ask from "+row.agent, name+" by task "+row.task+" waits for a human: agentbox approve "+b.id)
-	return needsSig(name, b.id, tainted, b.own.expiresAt, notified, left)
+	return needsSig(name, b.id, tainted, b.own.expiresAt, notified, left, "")
 }
 
 // batchRows is one batch as insertBatch stores it: the batch row's id and kind (ask, or free for a re-pend, §5.4),

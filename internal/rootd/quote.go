@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"slices"
 
 	"agentbox/internal/audit"
 	"agentbox/internal/budgets"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
 )
 
 // ask.quote (ARCHITECTURE.md §5.2 Quotes, §5.4, §9, #356): what 1 to 8 planned ops would cost this task, priced by a
@@ -41,9 +41,13 @@ func (s *server) quote(row taskRow, args map[string]any, cedar cedarOutcome, dig
 		log.Printf("ask.quote task %s: taint.get: %v", row.task, err)
 		return deny(floor(ops.AuditUnavailable, "", name), "audit.no_taint")
 	}
-	if !maps.Equal(epochs, cedar.epochs) {
+	if !sameEpochs(epochs, cedar.epochs) {
 		return deny(floor(ops.Busy, "", name), "floor.taint_moved") // the items too: they read agentboxd's taint (#639)
 	}
+	// a clean task's workspace at epoch 0 was never tainted, cleared or restored, so every snapshot of it is clean, and
+	// its restore asks on the phone too (#30)
+	e, held := epochs[accounts.WorkspaceSubject(row.agent, row.uid)]
+	fresh := !tainted && held && e == 0
 	ms, _ := args["ops"].([]any)
 	now := s.clock().UnixMilli()
 	ps := make([]priced, len(ms))
@@ -51,7 +55,7 @@ func (s *server) quote(row taskRow, args map[string]any, cedar cedarOutcome, dig
 		mm, _ := m.(map[string]any)
 		n, _ := mm["name"].(string)
 		a, _ := mm["args"].(map[string]any)
-		ps[i] = s.quoteItem(row, n, a, items[i], tainted, now)
+		ps[i] = s.quoteItem(row, n, a, items[i], tainted, fresh, now)
 	}
 	asks, _, err := shownAsks(s.db, row.task, now)
 	if err != nil {
@@ -80,6 +84,7 @@ func (s *server) quote(row taskRow, args map[string]any, cedar cedarOutcome, dig
 
 // priced is one quoted item, and what the batch view and its shape read of it: its op, whether its match key's rule is
 // an open, executed or indeterminate ask (memberOpen), and the remote the resolver found, or that its args left it out.
+// fresh is the task's workspace clean at epoch 0, which asked reads for a restore.
 type priced struct {
 	item    ops.QuoteItem
 	o       ops.Op
@@ -87,6 +92,7 @@ type priced struct {
 	rem     remoteRow
 	found   bool
 	unnamed bool
+	fresh   bool
 }
 
 // shape is the batch shape p could join (§5.2 Quotes): its op's first, unless it named a remote the resolver didn't
@@ -110,7 +116,7 @@ func (p priced) shape() string {
 // case, with reason unchecked; either clears exact, as a required arg left out does. The match key needs every arg:
 // without them the ask is a new key's, its worst case. A denial is a price, with no denial id, DENY record or
 // task_denials row.
-func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar cedarOutcome, tainted bool, now int64) priced {
+func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar cedarOutcome, tainted, fresh bool, now int64) priced {
 	o, _ := ops.Lookup(name) // a quotable op: ValidateArgs' member check
 	var missing []string
 	for _, f := range o.Args {
@@ -119,7 +125,7 @@ func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar 
 		}
 	}
 	_, named := args["remote"]
-	p := priced{o: o, unnamed: !named}
+	p := priced{o: o, unnamed: !named, fresh: fresh}
 	price := func(cost, reason string, exact bool) priced {
 		p.item = ops.QuoteItem{Cost: cost, Reason: reason, Exact: exact}
 		return p
@@ -181,10 +187,12 @@ func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar 
 }
 
 // asked is p priced as an ask: ask_cli, or ask_phone for a reversible op (§5.4), its reason tainted, else unchecked,
-// else signed (§5.6 leak rule 5: a custom policy, spend and the floor's own rule all ask signed).
+// else signed (§5.6 leak rule 5: a custom policy, spend and the floor's own rule all ask signed). A restore asks on the
+// phone only from a fresh workspace (priced.fresh), and else prices the worst case of the snapshot's taint its quote
+// can't read: CLI only (#30).
 func (s *server) asked(p priced, tainted, raise, exact bool) priced {
 	cost, reason := "ask_cli", "signed"
-	if p.o.Channel() == "cli_or_phone" {
+	if p.o.Channel() == "cli_or_phone" && (p.o.Name != "workspace.restore" || p.fresh) {
 		cost = "ask_phone"
 	}
 	switch {

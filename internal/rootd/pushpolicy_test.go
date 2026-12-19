@@ -887,14 +887,23 @@ func TestPushPolicyRender(t *testing.T) {
 	}
 }
 
-// #303 (§5.2 Compromise bound): of the ops with an effect an agent may call, a clean task runs unsigned repo.create
-// and repo.push under a standing policy that covers the remote, and repo.create alone without one.
+// #303 (§5.2 Compromise bound): of the ops with an effect an agent may call, a clean task runs unsigned repo.create,
+// workspace.snapshot (#30) and repo.push under a standing policy that covers the remote, and repo.create and
+// workspace.snapshot alone without one.
 func TestUnsignedSet(t *testing.T) {
 	g := newGitRig(t)
 	g.roomy(t)
+	g.withSnapshots(t)
 	g.repos["app"] = []string{oidA, oidB}
 	g.headOID = oidA
-	args := map[string]map[string]any{"repo.create": {"name": "lib"}, "repo.push": {"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
+	maker, _ := g.liveWriter(t)
+	acct, _ := g.s.tasks.cfg.Accounts.Lookup("claude")
+	snap := ids.New(ids.Snap)
+	if err := g.s.tasks.snapshot(acct, "task:"+maker, maker, "task-start", snap, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]map[string]any{"repo.create": {"name": "lib"}, "workspace.snapshot": {}, "workspace.restore": {"id": snap},
+		"repo.push":     {"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
 		"gh.pr.create":  {"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"},
 		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}, "gh.issue.comment": {"remote": "origin", "number": 7, "body": "b"},
 		"repo.merge": {"p": "app", "srcOid": oidB, "dstOid": oidA}, "net.allow_domain": {"host": "new.example", "port": 443, "reason": "r"},
@@ -905,7 +914,7 @@ func TestUnsignedSet(t *testing.T) {
 			if !o.AgentCallable() || g.s.executor(o.Name) == nil {
 				continue
 			}
-			g.task, g.c = g.startTask(t) // a clean task for each: its asks stay under every cap
+			g.task, g.c = g.liveWriter(t) // a clean task for each: its asks stay under every cap
 			a, ok := args[o.Name]
 			if !ok {
 				t.Fatalf("%s has an effect and no args here", o.Name)
@@ -918,11 +927,11 @@ func TestUnsignedSet(t *testing.T) {
 		}
 		return fmt.Sprint(ran)
 	}
-	if got := unsigned(); got != "[repo.create]" {
+	if got := unsigned(); got != "[repo.create workspace.snapshot]" {
 		t.Errorf("no push policy: %s", got)
 	}
 	g.setPolicy(t, "origin")
-	if got := unsigned(); got != "[repo.create repo.push]" {
+	if got := unsigned(); got != "[repo.create repo.push workspace.snapshot]" {
 		t.Errorf("a covering policy: %s", got)
 	}
 }

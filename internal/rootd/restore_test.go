@@ -189,7 +189,7 @@ func (u *undoRig) run(t *testing.T, do func()) string {
 		t.Fatal(err)
 	}
 	acct, _ := u.s.tasks.cfg.Accounts.Lookup("claude")
-	if _, err := u.s.tasks.snapshot(acct, "task:"+id, id, "task-start", ids.New(ids.Snap)); err != nil {
+	if err := u.s.tasks.snapshot(acct, "task:"+id, id, "task-start", ids.New(ids.Snap), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if do != nil {

@@ -96,7 +96,7 @@ system.info clean: run; no executor in this release: FLOOR_NEVER{never_available
 system.info tainted: run; no executor in this release: FLOOR_NEVER{never_available}
 workbench.add_package clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
 workbench.add_package tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-workspace.restore clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli_or_phone}; no executor in this release: FLOOR_NEVER{never_available}
-workspace.restore tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}; no executor in this release: FLOOR_NEVER{never_available}
-workspace.snapshot clean: run; no executor in this release: FLOOR_NEVER{never_available}
-workspace.snapshot tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+workspace.restore clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli_or_phone}
+workspace.restore tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}
+workspace.snapshot clean: run
+workspace.snapshot tainted: run
