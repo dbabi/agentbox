@@ -32,6 +32,7 @@ const InitDir = "/etc/init.d"
 const (
 	maxUnitFile = 4 << 20 // a unit file is a few KiB, and systemd refuses a line over 1 MiB
 	maxLinks    = 40      // Linux's limit on symlinks in one path walk
+	chaseLinks  = 31      // systemd 259's chase, which reads the links in unit dirs, stops at its CHASE_MAX 32nd
 )
 
 // Exec is one assignment in a unit file or drop-in whose key starts with Exec.
@@ -153,10 +154,11 @@ func grubToolsIn(s string) []string {
 
 // GrubWriter is a line that runs one of GrubTools: an Exec line of a unit file or drop-in, or a SysV script's line.
 type GrubWriter struct {
-	Unit string // the unit file's or drop-in's unit, or <script>.service
-	File string // on the generation
-	Line int
-	Tool string
+	Unit   string // the unit file's or drop-in's unit, or <script>.service
+	File   string // on the generation
+	Line   int
+	Tool   string
+	Shared bool // a drop-in for a name prefix or a whole type: it reaches units of other names, so no mask clears it
 }
 
 func (w GrubWriter) String() string {
@@ -213,7 +215,7 @@ func GrubWriters(root string) ([]GrubWriter, error) {
 					return nil, err
 				}
 				if k == entryFile {
-					if ws, err = t.scan(ws, n, f, true); err != nil {
+					if ws, err = t.scan(ws, GrubWriter{Unit: n, File: f}, true); err != nil {
 						return nil, err
 					}
 				}
@@ -255,7 +257,7 @@ func GrubWriters(root string) ([]GrubWriter, error) {
 					continue
 				}
 				for _, u := range units {
-					if ws, err = t.scan(ws, u, f, true); err != nil {
+					if ws, err = t.scan(ws, GrubWriter{Unit: u, File: f, Shared: shared(stem)}, true); err != nil {
 						return nil, err
 					}
 				}
@@ -277,7 +279,7 @@ func GrubWriters(root string) ([]GrubWriter, error) {
 				return nil, err
 			}
 			if f != "" {
-				if ws, err = t.scan(ws, strings.TrimSuffix(e.Name(), ".sh")+".service", f, false); err != nil {
+				if ws, err = t.scan(ws, GrubWriter{Unit: strings.TrimSuffix(e.Name(), ".sh") + ".service", File: f}, false); err != nil {
 					return nil, err
 				}
 			}
@@ -287,13 +289,13 @@ func GrubWriters(root string) ([]GrubWriter, error) {
 	masked := map[string]bool{}
 	for _, w := range ws {
 		m, ok := masked[w.Unit]
-		if !ok {
+		if !ok && !w.Shared {
 			if m, err = t.masked(w.Unit, 0); err != nil {
 				return nil, err
 			}
 			masked[w.Unit] = m
 		}
-		if !m {
+		if w.Shared || !m {
 			out = append(out, w)
 		}
 	}
@@ -310,18 +312,27 @@ func unitType(n string) string {
 	return ""
 }
 
-// maskable: a mask of the unit n clears its writers. A drop-in for a name prefix (foo-.service, foo-@.service) or a
-// whole type (service, socket) also reaches units of other names.
-func maskable(n string) bool {
+// shared: the drop-in dir <n>.d also reaches units of other names, as a name prefix's (foo-.service.d,
+// foo-@.service.d) or a whole type's (service.d, socket.d) does, so no mask clears its writers.
+func shared(n string) bool {
 	t := unitType(n)
-	if t == "" {
+	base, _, _ := strings.Cut(strings.TrimSuffix(n, "."+t), "@")
+	return t == "" || strings.HasSuffix(base, "-")
+}
+
+// validUnit: systemd 259 takes n as a .service or .socket unit name (unit_name_is_valid): under 256 bytes, of
+// [0-9A-Za-z:_.\-@] before the type, and not starting with @. It skips an entry or alias of any other name.
+func validUnit(n string) bool {
+	t := unitType(n)
+	if t == "" || len(n) >= 256 || n[0] == '@' {
 		return false
 	}
-	base := strings.TrimSuffix(n, "."+t)
-	if i := strings.IndexByte(base, '@'); i >= 0 {
-		base = base[:i]
+	for _, c := range []byte(n[:len(n)-len(t)-1]) {
+		if !(c == '_' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || strings.IndexByte(`:-.\@`, c) >= 0) {
+			return false
+		}
 	}
-	return base != "" && !strings.HasSuffix(base, "-")
+	return true
 }
 
 // unitTree reads the files of a generation at root.
@@ -338,12 +349,12 @@ const (
 )
 
 // alias: systemd takes a link from the unit name n to the name a in a unit dir as an alias, as
-// unit_validate_alias_symlink_or_warn does: another name of n's type, plain to plain, a template to a template, an
-// instance to the same instance or to a template. It skips any other link there, and reads the next unit dir.
+// unit_validate_alias_symlink_or_warn does: another valid name of n's type, plain to plain, a template to a template,
+// an instance to the same instance or to a template. It skips any other link there, and reads the next unit dir.
 func alias(n, a string) bool {
 	ni, nt := instance(n)
 	ai, at := instance(a)
-	return a != n && unitType(a) == unitType(n) && nt == at && (ai == ni || ai == "")
+	return a != n && validUnit(a) && unitType(a) == unitType(n) && nt == at && (ai == ni || ai == "")
 }
 
 // instance is the unit name n's instance, "" for a template, and whether n has an @ at all.
@@ -412,7 +423,7 @@ func (t *unitTree) entry(d, n string) (int, string, error) {
 // masked reports whether the unit n is masked: the first unit dir with an entry of that name holds a mask, or an
 // alias to a masked unit. An instance with no entry of its own is its template's.
 func (t *unitTree) masked(n string, hops int) (bool, error) {
-	if !maskable(n) || hops > maxLinks {
+	if !validUnit(n) || hops > maxLinks {
 		return false, nil
 	}
 	for _, d := range t.dirs {
@@ -472,17 +483,18 @@ func (t *unitTree) file(p string, exe bool) (string, error) {
 	return r, nil
 }
 
-// scan adds the writers in the file f of the unit u to ws: its Exec values if unit, else each line of the script
-// that is not a comment (a #! first line names what runs it, so it counts).
-func (t *unitTree) scan(ws []GrubWriter, u, f string, unit bool) ([]GrubWriter, error) {
-	b, err := readCapped(filepath.Join(t.root, f))
+// scan adds the writers in w's file to ws, each w with its line and tool: the file's Exec values if unit, else each
+// line of the script that is not a comment (a #! first line names what runs it, so it counts).
+func (t *unitTree) scan(ws []GrubWriter, w GrubWriter, unit bool) ([]GrubWriter, error) {
+	b, err := readCapped(filepath.Join(t.root, w.File))
 	if err != nil {
 		return nil, err
 	}
 	if unit {
 		for _, e := range UnitExecs(b) {
 			for _, tool := range grubToolsIn(e.Value) {
-				ws = append(ws, GrubWriter{Unit: u, File: f, Line: e.Line, Tool: tool})
+				w.Line, w.Tool = e.Line, tool
+				ws = append(ws, w)
 			}
 		}
 		return ws, nil
@@ -492,7 +504,8 @@ func (t *unitTree) scan(ws []GrubWriter, u, f string, unit bool) ([]GrubWriter, 
 			continue
 		}
 		for _, tool := range grubToolsIn(l) {
-			ws = append(ws, GrubWriter{Unit: u, File: f, Line: i + 1, Tool: tool})
+			w.Line, w.Tool = i+1, tool
+			ws = append(ws, w)
 		}
 	}
 	return ws, nil
@@ -551,7 +564,7 @@ func resolve(root, p string, follow bool) (string, error) {
 			cur = next
 			continue
 		}
-		if links++; links > maxLinks {
+		if links++; links > maxLinks || !follow && links > chaseLinks {
 			return "", &fs.PathError{Op: "resolve", Path: p, Err: syscall.ELOOP}
 		}
 		l, err := os.Readlink(filepath.Join(root, next))
@@ -572,7 +585,7 @@ func resolve(root, p string, follow bool) (string, error) {
 func grubWritersError(ws []GrubWriter) error {
 	var units, files []string
 	for _, w := range ws {
-		if maskable(w.Unit) {
+		if !w.Shared {
 			if !slices.Contains(units, w.Unit) {
 				units = append(units, w.Unit)
 			}

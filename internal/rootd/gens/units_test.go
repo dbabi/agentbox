@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -147,6 +148,19 @@ func grub2Common(t *testing.T) []fsEntry {
 	return es
 }
 
+// linkChain: a writer <name>.service in /usr/lib/systemd/system, and in /etc/systemd/system an alias of it to the
+// masked ssh.service through n links to /etc/systemd/system.
+func linkChain(name string, n int) []fsEntry {
+	es := []fsEntry{{path: "usr/lib/systemd/system/" + name + ".service", body: "[Service]\nExecStart=update-grub\n"}}
+	prev := "/etc/systemd/system"
+	for i := 1; i <= n; i++ {
+		l := "opt/" + name + "/" + strconv.Itoa(i)
+		es = append(es, fsEntry{path: l, link: prev})
+		prev = "/" + l
+	}
+	return append(es, fsEntry{path: "etc/systemd/system/" + name + ".service", link: prev + "/ssh.service"})
+}
+
 func writerLines(ws []GrubWriter) []string {
 	var l []string
 	for _, w := range ws {
@@ -182,6 +196,7 @@ func TestGrubWriters(t *testing.T) {
 			"Description=grub-install outside an Exec key\n# ExecStart=grub-install\nExecStop=/usr/lib/grub/grub-mkconfig_lib update-grubx xgrub-install\n"},
 		fsEntry{path: "etc/systemd/system/crlf.service", body: "[Service]\r\nExecStart=grub-editenv x\r\n"},
 		fsEntry{path: "etc/systemd/system/cr.service", body: "[Service]\rExecStart=grub-editenv y\r"},
+		fsEntry{path: "etc/systemd/system/dash-.service", body: "[Service]\nExecStart=update-grub\n"},
 		fsEntry{path: "opt/gate/linked.service", body: "[Service]\nExecStart=/usr/sbin/grub-set-default 1\n"},
 		fsEntry{path: "etc/systemd/system/linked.service", link: "/opt/gate/linked.service"},
 		fsEntry{path: "etc/systemd/system/dbus-org.gate.service", link: "/usr/lib/systemd/system/grub2-common.service"},
@@ -203,6 +218,7 @@ func TestGrubWriters(t *testing.T) {
 		"cont.service runs grub-mkconfig (/etc/systemd/system/cont.service:2)",
 		"cr.service runs grub-editenv (/etc/systemd/system/cr.service:2)",
 		"crlf.service runs grub-editenv (/etc/systemd/system/crlf.service:2)",
+		"dash-.service runs update-grub (/etc/systemd/system/dash-.service:2)",
 		"gate-.service runs update-grub (/etc/systemd/system/gate-.service.d/x.conf:2)",
 		"gate-boot@x.service runs grub-set-default (/etc/systemd/system/gate-boot@x.service.d/10.conf:2)",
 		"linked.service runs grub-set-default (/opt/gate/linked.service:2)",
@@ -224,7 +240,7 @@ func TestGrubWriters(t *testing.T) {
 	// the error names each writer and ends with the fix
 	msg := grubWritersError(ws).Error()
 	if !strings.HasPrefix(msg, "GRUB writer check: "+strings.Join(want, "; ")+". ") || !strings.HasSuffix(msg,
-		"Fix it on the running box, then apply again: systemctl mask cont.service cr.service crlf.service gate-boot@x.service linked.service ssh.service "+
+		"Fix it on the running box, then apply again: systemctl mask cont.service cr.service crlf.service dash-.service gate-boot@x.service linked.service ssh.service "+
 			"gate.socket gate-boot@.service grub-initrd-fallback.service grub2-common.service grub-common.service shebang.service; remove each drop-in "+
 			"that reaches more than one unit, or plan without the package that ships it: /etc/systemd/system/gate-.service.d/x.conf "+
 			"/usr/lib/systemd/system/service.d/90-gate.conf") {
@@ -247,7 +263,7 @@ func TestGrubWriters(t *testing.T) {
 // instance with its own file, also for its template's drop-in, and a drop-in for a name prefix or every service stay
 // writers.
 func TestGrubWritersMasked(t *testing.T) {
-	root := genTree(t, append(grub2Common(t),
+	root := genTree(t, slices.Concat(append(grub2Common(t),
 		// gen-1's masks
 		fsEntry{path: "etc/systemd/system/grub2-common.service", link: "/dev/null"},
 		fsEntry{path: "etc/systemd/system/grub-initrd-fallback.service", body: ""},
@@ -280,6 +296,16 @@ func TestGrubWritersMasked(t *testing.T) {
 		fsEntry{path: "etc/systemd/system/broken2.service", link: "/etc/systemd/system/missing/x/./ssh.service"},
 		fsEntry{path: "usr/lib/systemd/system/broken3.service", body: "[Service]\nExecStart=update-grub\n"},
 		fsEntry{path: "etc/systemd/system/broken3.service", link: "missing/../ssh.service"},
+		// systemd also skips an alias to a name it refuses (unit_name_is_valid), and a link through more links than
+		// its chase follows (31; linkChain below): at 31 the alias of a masked unit clears the writer, at 32 it stays
+		fsEntry{path: "usr/lib/systemd/system/inv.service", body: "[Service]\nExecStart=update-grub\n"},
+		fsEntry{path: "etc/systemd/system/bad!name.service", link: "/dev/null"},
+		fsEntry{path: "etc/systemd/system/inv.service", link: "bad!name.service"},
+		// a unit file's own mask clears it, also when its name ends in -, as a name prefix's drop-in dir does
+		fsEntry{path: "usr/lib/systemd/system/dash-.service", body: "[Service]\nExecStart=update-grub\n"},
+		fsEntry{path: "etc/systemd/system/dash-.service", link: "/dev/null"},
+		fsEntry{path: "usr/lib/systemd/system/dash-@x.service", body: "[Service]\nExecStart=update-grub\n"},
+		fsEntry{path: "etc/systemd/system/dash-@x.service", link: "/dev/null"},
 		// a drop-in of a masked unit
 		fsEntry{path: "etc/systemd/system/ssh.service.d/50-gate.conf", body: "[Service]\nExecStartPost=update-grub2\n"},
 		fsEntry{path: "etc/systemd/system/ssh.service", link: "/dev/null"},
@@ -299,7 +325,7 @@ func TestGrubWritersMasked(t *testing.T) {
 		fsEntry{path: "etc/systemd/system/gate-.service", link: "/dev/null"},
 		fsEntry{path: "usr/lib/systemd/system/service.d/90-gate.conf", body: "[Service]\nExecStopPost=grub-editenv x\n"},
 		fsEntry{path: "etc/systemd/system/service", link: "/dev/null"},
-	))
+	), linkChain("chain31", 31), linkChain("chain32", 32)))
 	ws, err := GrubWriters(root)
 	if err != nil {
 		t.Fatal(err)
@@ -312,8 +338,10 @@ func TestGrubWritersMasked(t *testing.T) {
 		"bad-type.service runs update-grub (/usr/lib/systemd/system/bad-type.service:2)",
 		"broken.service runs update-grub (/usr/lib/systemd/system/broken.service:2)",
 		"broken3.service runs update-grub (/usr/lib/systemd/system/broken3.service:2)",
+		"chain32.service runs update-grub (/usr/lib/systemd/system/chain32.service:2)",
 		"gate-boot@y.service runs grub-reboot (/usr/lib/systemd/system/gate-boot@y.service:2)",
 		"gate-off.service runs grub-install (/usr/lib/systemd/system/gate-off.service:2)",
+		"inv.service runs update-grub (/usr/lib/systemd/system/inv.service:2)",
 		"self.service runs update-grub (/usr/lib/systemd/system/self.service:2)",
 		"service runs grub-editenv (/usr/lib/systemd/system/service.d/90-gate.conf:2)",
 		"other.service runs update-grub (/etc/init.d/other.sh:2)",
