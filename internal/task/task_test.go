@@ -65,6 +65,34 @@ func TestArgv(t *testing.T) {
 	}
 }
 
+// #522: the release image mounts the host's /etc/ssl/certs read-only, so curl, Python and git in a task find the CA
+// bundle. Its links point into /usr/share/ca-certificates, which the image mounts too. No host mount is
+// /etc/ssl/private, where the host keeps its TLS keys, or a dir above it, and the skeleton holds only the mount point.
+func TestHostMounts(t *testing.T) {
+	s := " " + strings.Join(Argv(Spec{Task: "task_x", Agent: "a", HostUsr: usrDirs}), " ") + " "
+	if !strings.Contains(s, " -v /etc/ssl/certs:/etc/ssl/certs:ro ") {
+		t.Errorf("argv lacks the host's /etc/ssl/certs, read-only:\n%s", s)
+	}
+	for _, d := range usrDirs {
+		if d == "/etc/ssl/private" || strings.HasPrefix("/etc/ssl/private", d+"/") {
+			t.Errorf("host mount %s holds /etc/ssl/private", d)
+		}
+	}
+	if _, err := os.Stat("/etc/ssl/certs"); err == nil && !slices.Contains(HostUsr(), "/etc/ssl/certs") {
+		t.Error("HostUsr leaves out this host's /etc/ssl/certs")
+	}
+	var ssl []string
+	tr := tar.NewReader(bytes.NewReader(Skeleton()))
+	for h, err := tr.Next(); err == nil; h, err = tr.Next() {
+		if strings.HasPrefix(h.Name, "etc/ssl") {
+			ssl = append(ssl, h.Name)
+		}
+	}
+	if !slices.Equal(ssl, []string{"etc/ssl/", "etc/ssl/certs/"}) {
+		t.Errorf("the skeleton's etc/ssl entries are %q, want the mount point alone", ssl)
+	}
+}
+
 // Claude ignores project settings and .mcp.json and runs with hooks off (§4.2); a planted HOME config can't matter,
 // because HOME is a fresh tmpfs, but these flags hold even for a workspace that plants them.
 func TestCLIArgv(t *testing.T) {
@@ -233,6 +261,49 @@ func TestCallRetries(t *testing.T) {
 		Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
 	if err := r.Call("task.result", map[string]any{}, nil); err != nil || len(slept) != 2 {
 		t.Fatalf("CAP_REACHED{connections}: %v after %v", err, slept)
+	}
+}
+
+// #397: a connection the gate closes before any reply byte, as each service closes one past its 64 refusals at once
+// (§2.1), is sent again like CAP_REACHED{connections}: every call taskrun makes is safe to send twice. The stand-in
+// closes the first connection unread, the second once it read the request, and answers the third. A reply cut off
+// after its first byte is not sent again: the gate had taken the call.
+func TestCallRetriesUnanswered(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "gate.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for i := 0; ; i++ {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if i > 0 {
+				bufio.NewReader(c).ReadBytes('\n')
+			}
+			switch i {
+			case 0, 1:
+			case 2:
+				c.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"stopped":"completed"}}` + "\n"))
+			default:
+				c.Write([]byte(`{"jsonrpc":"2.0",`))
+			}
+			c.Close()
+		}
+	}()
+	now := time.Unix(0, 0)
+	var slept []time.Duration
+	r := &Runner{Sock: sock, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now },
+		Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
+	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err != nil || !slices.Equal(slept, []time.Duration{time.Second, 2 * time.Second}) {
+		t.Fatalf("two connections closed unanswered, then a reply: %v after %v", err, slept)
+	}
+	slept = nil
+	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err == nil || len(slept) != 0 {
+		t.Fatalf("a reply cut off after its first byte: %v after %v, want an error at once", err, slept)
 	}
 }
 
