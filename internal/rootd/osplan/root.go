@@ -208,10 +208,11 @@ func PlanUnit(run func(Unit) error, u Unit, words []string, x *Index) ([]gens.Ac
 }
 
 // CheckDebs checks the .debs a debs unit downloaded into dir against the closure: each at its size and its SHA-512 or
-// SHA-256, and nothing else there but apt's empty partial dir and lock, which go. It returns each file's SHA-256, as
-// gens.Plan records it.
+// SHA-256, and nothing else there but apt's lock, which goes, and its partial dir, which must be empty. An empty partial
+// dir stays: the build's apt installs from the dir read-only, and its Acquire wants that dir there. It returns each
+// file's SHA-256, as gens.Plan records it.
 func CheckDebs(dir string, debs []Deb) ([]gens.Deb, error) {
-	for _, n := range []string{"partial", "lock"} {
+	for _, n := range []string{"lock", "partial"} { // a partial dir that is not empty fails its Remove
 		if err := os.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
@@ -241,7 +242,7 @@ func CheckDebs(dir string, debs []Deb) ([]gens.Deb, error) {
 		}
 		out = append(out, gens.Deb{File: d.File, Size: n, SHA256: s256})
 	}
-	return out, nil
+	return out, Mkdirs(dir, "partial")
 }
 
 // Etc makes dir the apt config dir a plan reads as /etc/apt, and its build after it: a copy of the release's apt/ and,
@@ -269,6 +270,9 @@ func Etc(aptDir, dir string, tests []TestOrigin) error {
 		}
 		return err
 	})
+	if err == nil {
+		err = Mkdirs(dir, "preferences.d", "sources.list.d") // apt warns of each it doesn't find
+	}
 	if err != nil || len(tests) == 0 {
 		return err
 	}

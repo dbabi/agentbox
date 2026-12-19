@@ -349,8 +349,8 @@ func TestOSPkgDebs(t *testing.T) {
 	}
 	es, _ := os.ReadDir(r.s.cas.Path(cas.Debs, digest))
 	b, _ := os.ReadFile(filepath.Join(r.s.cas.Path(cas.Debs, digest), "hello_2.10-6_arm64.deb"))
-	if len(es) != 1 || string(b) != "hello6" {
-		t.Errorf("the debs object holds %v", es)
+	if len(es) != 2 || es[0].Name() != "hello_2.10-6_arm64.deb" || es[1].Name() != "partial" || string(b) != "hello6" {
+		t.Errorf("the debs object holds %v", es) // the .deb and apt's empty partial dir, as a build reads it
 	}
 	if r.n(t, `SELECT count(*) FROM cas_refs WHERE kind='debs' AND digest=? AND holder=?`, digest, id) != 1 ||
 		r.n(t, `SELECT bytes FROM cas_reservations WHERE holder=?`, id) != 0 {

@@ -525,6 +525,15 @@ func TestCheckDebs(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0] != (gens.Deb{File: "a_1_arm64.deb", Size: 4, SHA256: sumOf("aaaa")}) {
 		t.Fatalf("CheckDebs = %+v, %v", got, err)
 	}
+	// the build's apt reads the dir read-only, and wants its partial dir there, empty
+	if st, err := os.Stat(filepath.Join(d, "partial")); err != nil || !st.IsDir() {
+		t.Errorf("no partial dir: %v", err)
+	}
+	os.WriteFile(filepath.Join(d, "partial", "a_1_arm64.deb"), []byte("aa"), 0o644)
+	if _, err := CheckDebs(d, debs); err == nil {
+		t.Error("a partial download passed")
+	}
+	os.Remove(filepath.Join(d, "partial", "a_1_arm64.deb"))
 	os.WriteFile(filepath.Join(d, "b.deb"), nil, 0o644)
 	if _, err := CheckDebs(d, debs); err == nil {
 		t.Error("an extra file passed")
