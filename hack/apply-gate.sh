@@ -134,9 +134,19 @@ EOF
 }
 # stamp: the mtime of the file apt's 15update-stamp hook touches after every successful apt-get update
 stamp() { echo 'stat -c %Y /var/lib/apt/periodic/update-success-stamp 2>/dev/null || :' | root; }
+# tsip: an address of pkgs.tailscale.com when this host's DNS gives none (some networks' resolvers hide it), from DNS
+# over HTTPS. os plan's lists unit fetches every origin of the release (#739), Tailscale's too, and the VM's DNS is this
+# host's, so plan names it in the VM's /etc/hosts first.
+tsip() {
+  python3 -c 'import socket; socket.getaddrinfo("pkgs.tailscale.com", 443)' 2>/dev/null && return 0
+  curl -s --max-time 15 -H 'accept: application/dns-json' 'https://cloudflare-dns.com/dns-query?name=pkgs.tailscale.com&type=A' |
+    python3 -c 'import json, sys; print(next(a["data"] for a in json.load(sys.stdin).get("Answer", []) if a["type"] == 1))' 2>/dev/null || :
+}
+TSIP=$(tsip)
 # plan ARGS: plans on the VM, logs the plan and keeps it in plan.out, sets H. Planning runs none of the running
 # generation's apt hooks. PLANENV is the planner's environment: proposed's test origin (#739).
 plan() {
+  [ -z "$TSIP" ] || echo "getent hosts pkgs.tailscale.com >/dev/null || echo '$TSIP pkgs.tailscale.com # apply gate: this network hides it' >> /etc/hosts" | root
   s=$(stamp)
   H=$(echo "$PLANENV $A os plan $* 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | tee "$VM/plan.out" | sed -n 's/^plan sha256: //p')
   [ -n "$H" ] || die "os plan $* failed: $(echo 'tail -5 /tmp/gate-plan.err' | root)"

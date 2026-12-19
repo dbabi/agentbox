@@ -860,7 +860,7 @@ It writes `PASS` and `FAIL` lines to `.vm/quota-ntfy-gate.txt`, like the rest of
 - The OS plans bind the store's admission: each ask holds its agent's slot and reserves its `.deb` files' bytes. App deploys and file writes come later, so the unit tests drive the store's other kinds through a test binder.
 - No `os.pkg` ask runs yet: an approved one ends `EFFECT_FAILED` until the OS executor lands (issue #29). So no gate downloads a plan's `.deb` files into the content store; the unit tests do it with stand-in units.
 - `m7-osplan` ran in `none` mode on arm64 UEFI only, against the live archive, whose pockets move each day. Its fetch units' private-address deny is checked from loopback; no mirror's redirect was staged.
-- On a network whose DNS hides `pkgs.tailscale.com`, `hack/osplan-gate.sh` finds an address of it over DNS over HTTPS and names it in the VM's `/etc/hosts`.
+- On a network whose DNS hides `pkgs.tailscale.com`, `hack/osplan-gate.sh` and `hack/apply-gate.sh` find an address of it over DNS over HTTPS and name it in the VM's `/etc/hosts`.
 - `m7-osplan-fill`'s pushes go into the agent's local repository as root, not through a task, and its `taint.clear` INTENTs are the gate's own records on rootd's audit socket. rootd's `taint.clear` under the same load reruns in milestone 8.
 
 ## Several VMs at once
