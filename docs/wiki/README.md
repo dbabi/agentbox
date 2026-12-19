@@ -38,7 +38,7 @@ Two words mark the state of each part:
 
 At the time of writing (2026-12-12), milestones 1, 2 and 4 of 9 are built. Milestone 3, the checks for agent requests, is built and its VM tests passed. Its 24-hour fuzz run is still pending.
 Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run is pending, and two fuzz tests of the brokers' connection limits still fail in nightly runs on Linux (issue #673). The runs with a real API key and a real GitHub token need the owner (issue #336). The proxy has fetched from the real npm and PyPI registries on a test box. The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) list the rest, such as the Go module cache, which stores nothing from the real Go module proxy yet (issue #445).
-Milestone 6, policy and signed approvals, is in progress: it is built, and its VM tests passed against stand-ins for Tailscale and the phone. Its 24-hour fuzz run is pending, and the runs with a real tailnet, phones and a hardware security key need the owner (issue #661).
+Milestone 6, policy and signed approvals, is in progress: it is built, and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. The runs with a real tailnet, phones and a hardware security key need the owner (issue #661).
 The real-hardware test has not run yet.
 
 Built:
