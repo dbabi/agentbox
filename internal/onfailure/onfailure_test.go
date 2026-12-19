@@ -74,6 +74,8 @@ func TestParseStruct(t *testing.T) {
 		`{"unit":"agentbox-proxy.service","result":"restart","exit_code":0,"timestamps":{"activeEnter":1,"inactiveEnter":2,"restarts":3}}`, // no signal
 		`{"unit":"agentbox-proxy.service","result":"restart","exit_code":0,"signal":0,"timestamps":{"activeEnter":1,"restarts":3}}`,
 		strings.Replace(ok, `"signal":0`, `"signal":0,"journal":"x"`, 1),
+		strings.Replace(ok, `"signal":0`, `"journal":0`, 1), // the right count of members, one of them unknown
+		strings.Replace(ok, `"restarts":3`, `"text":3`, 1),
 		strings.Replace(ok, `"restarts":3`, `"restarts":3,"text":"x"`, 1),
 		strings.Replace(ok, `"signal":0`, `"signal":0,"signal":9`, 1),
 		strings.Replace(ok, `"exit_code":0`, `"exit_code":1.5`, 1),
