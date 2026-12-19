@@ -23,8 +23,9 @@
 # maint     agentbox-maint.timer is enabled, at 03:00, not persistent; agentbox-maint.service ends success; with the
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
 # fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
-#           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run while a taint.clear INTENT
-#           every 2 s is ACKed within 1 s; agent remove executes and audit verify passes.
+#           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, raising the quota fence,
+#           while a taint.clear INTENT every 2 s is ACKed within 1 s. Once reconcile gives 2/0 its limit back and the
+#           fence lifts (no removal runs under it, #425), agent remove executes, and audit verify passes.
 # PASS/FAIL lines go to .vm/osplan-gate.txt, command output to .vm/osplan-gate.log; exit 1 on any FAIL or ABORT.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -332,12 +333,15 @@ for k in 1 2 3; do
     git -C $W -c safe.directory="*" -c pack.compression=0 push -q $R HEAD:refs/heads/agent/of/fill$k > $G/push$k.out 2>&1 && p=$((p + 1))
 done
 echo "pushes that landed: $p"
+check "  ... the pushes filled 2/0: the quota fence is up" '$A quota check | grep -q "\"fenced\":true"'
 wait $CP
 cat $G/clears.out
 check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{exit !(\$2 > 100 && \$4 < 1.0 && \$6 == 0)}" $G/clears.out'
-check "agent remove executes" '$A agent remove --name of | grep -q "\"ok\":true"'
 rm -rf $W
+# no agent removal while the fence is up (#425): reconcile gives 2/0 its limit back, and the next qgroup check lifts it
 $A reconcile >/dev/null 2>&1 || :
+check "  ... reconcile gives 2/0 its limit back, and the quota fence lifts" 'for i in $(seq 30); do $A quota check | grep -q "\"fenced\":false" && exit 0; sleep 2; done; exit 1'
+check "agent remove executes" '$A agent remove --name of | grep -q "\"ok\":true"'
 check "audit verify passes" '$A audit verify'
 sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
