@@ -133,9 +133,10 @@ func word(s string) bool {
 }
 
 // ParseShow reads systemctl show's output for several units: blocks of Key=Value lines, one block per unit, apart by
-// a blank line. A block needs a valid Id, its ActiveState and its Result; a unit twice, a line with no '=', a property
-// twice, a word or number of another form, and a timestamp not in tsLayout are refused. A property systemd has not got for the unit type (a
-// socket's NRestarts) is 0, as is an empty timestamp, and properties Props doesn't name are skipped.
+// a blank line. A block needs a valid Id, its ActiveState and its Result; a line with no '=', a property twice, a word
+// or number of another form and a timestamp not in tsLayout are refused. A unit shown twice (an alias and its unit) is
+// kept once, as its first block has it. A property systemd has not got for the unit type (a socket's NRestarts) is 0,
+// as is an empty timestamp, and properties Props doesn't name are skipped.
 func ParseShow(b []byte) ([]Unit, error) {
 	var out []Unit
 	for i, block := range strings.Split(string(b), "\n\n") {
@@ -185,7 +186,7 @@ func ParseShow(b []byte) ([]Unit, error) {
 			return nil, fmt.Errorf("onfailure: block %d: no unit name, state or result", i+1)
 		}
 		if slices.ContainsFunc(out, func(o Unit) bool { return o.ID == u.ID }) {
-			return nil, fmt.Errorf("onfailure: %s twice", u.ID)
+			continue // an alias of a unit read already: systemctl shows the unit again, under its own Id
 		}
 		out = append(out, u)
 	}

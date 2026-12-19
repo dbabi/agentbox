@@ -168,7 +168,6 @@ func TestParseShow(t *testing.T) {
 		"no state":         "Id=a.service\nResult=success\n",
 		"no result":        "Id=a.service\nActiveState=active\n",
 		"bad Id":           "Id=agentbox proxy.service\n",
-		"a unit twice":     "Id=a.service\n\nId=a.service\n",
 		"a property twice": "Id=a.service\nNRestarts=1\nNRestarts=2\n",
 		"no =":             "Id=a.service\nNRestarts\n",
 		"a negative count": "Id=a.service\nNRestarts=-1\n",
@@ -188,6 +187,11 @@ func TestParseShow(t *testing.T) {
 	}
 	if u, err := ParseShow([]byte("Id=a.service\nActiveState=inactive\nResult=success\nLoadState=not-found\nDescription=a = b\n")); err != nil || len(u) != 1 {
 		t.Fatalf("properties Props doesn't name are skipped: %v %v", u, err)
+	}
+	// an alias and its unit (dbus.service and dbus-broker.service on systemd 259): the unit once, as its first block
+	alias := "Id=a.service\nActiveState=active\nResult=success\nNRestarts=1\n\nId=a.service\nActiveState=active\nResult=success\nNRestarts=2\n"
+	if u, err := ParseShow([]byte(alias)); err != nil || len(u) != 1 || u[0].NRestarts != 1 {
+		t.Fatalf("a unit shown twice: %+v %v", u, err)
 	}
 }
 
