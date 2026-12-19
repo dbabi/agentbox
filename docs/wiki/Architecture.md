@@ -184,7 +184,7 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
 - The box keeps the three newest generations at or below the committed one, plus any generation that is booted, committed or pending.
 - Only one `os apply` runs at a time.
   Until `rootd.db` exists, the `os` commands keep their lock and trial records in `/var/lib/agentbox/os/`.
-  Plans and their `.deb` files go in `/var/lib/agentbox/cas/debs/`.
+  Plans, with their `.deb` files, lists and apt config, go in `/var/lib/agentbox/os/plans/`, out of the content store.
 
 On the box, as root. The binary is not on PATH:
 
@@ -270,7 +270,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - rootd is the only agentbox service that runs as root.
   For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds the task image.
 - Today the `agentbox os` commands do rootd's generation work directly, as root.
-  They run apt and `systemd-nspawn` themselves.
+  `os plan` runs apt only in `osbuild-fetch@` units, as rootd's planner does, and `os apply` runs `systemd-nspawn` itself.
   Their code lives in `internal/rootd/gens`.
 - agentboxd parses untrusted input from agents, so it runs unprivileged and with no network.
   An attacker who takes it over can drive tasks that are not tainted.

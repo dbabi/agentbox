@@ -836,17 +836,29 @@ The content store's gate is a block of the quota gate. It needs the `quota` bloc
 caffeinate -i hack/quota-ntfy-gate.sh install quota cas
 ```
 
+The OS planner's gate needs the internet: the Ubuntu archive and Tailscale's package repository. Its `fill` block runs alone, on a box of its own:
+
+```sh
+caffeinate -i hack/osplan-gate.sh install lists plan reads admission maint
+caffeinate -i hack/osplan-gate.sh install fill
+```
+
 It writes `PASS` and `FAIL` lines to `.vm/quota-ntfy-gate.txt`, like the rest of that gate.
 
 ### What the milestone 7 gates prove
 
 | Suite | Script | What it proves |
 |---|---|---|
-| `m7-cas` | `hack/quota-ntfy-gate.sh install quota cas` | rootd's database has the content store's three tables, all STRICT, and the trigger on the pending table. `/var/lib/agentbox/cas` is root-only, mode 0700, with its staging and object directories. The store's limit is 10% of the pool, then 1 GiB after `agentbox budget set` with `cas.max_bytes`, and still 1 GiB after `agentbox reconcile`. A root writer filling the store gets `EDQUOT` at that limit, while control state outside `2/0` still writes 100 MiB. Planted orphans go at rootd's start: objects no row names, a staging leftover, a holder and a reservation of a pending id with no row, and a row with no object. Planted again while rootd runs with a 5 s sweep, they go at its next tick. An untracked plan directory in `debs/` stays both times. |
+| `m7-cas` | `hack/quota-ntfy-gate.sh install quota cas` | rootd's database has the content store's three tables, all STRICT, and the trigger on the pending table. `/var/lib/agentbox/cas` is root-only, mode 0700, with its staging and object directories. The store's limit is 10% of the pool, then 1 GiB after `agentbox budget set` with `cas.max_bytes`, and still 1 GiB after `agentbox reconcile`. A root writer filling the store gets `EDQUOT` at that limit, while control state outside `2/0` still writes 100 MiB. Planted orphans go at rootd's start: objects no row names, a staging leftover, a holder and a reservation of a pending id with no row, and a row with no object. Planted again while rootd runs with a 5 s sweep, they go at its next tick. An untracked plan directory in `debs/` goes both times: plans live in `/var/lib/agentbox/os/plans/` since issue #739. |
+| `m7-osplan` | `hack/osplan-gate.sh install lists plan reads admission maint` | The release's apt files match its `SHA256SUMS`. A maintenance run refreshes the signed lists in an `osbuild-fetch@` unit whose downloads run as `_apt`, and the snapshot holds the four origins, each with its key. A hook planted in the host's `apt.conf.d` and a `trusted=yes` source change nothing, and the host's apt files stay as they were. From a unit with the fetch units' properties, connects to approvald's `127.0.0.1:43100` and an app's `:45001` fail, while resolved's stub answers. A task's `os.pkg.install` asks with nothing downloaded, and `agentbox pending get` shows each entry's suite and key and each `.deb`'s SHA-512. A word the lists don't hold is `INVALID_ARGS` at its pointer. Root's `os plan` runs the three units and keeps its plan in `/var/lib/agentbox/os/plans/`, with no apt output on the terminal. `os.generations` and `pkg.search` answer from the disk and the lists, at most 50 rows. PLAN-6: with `os.plan_max_bytes` at 256 MiB, `texlive-full` gets `closure_too_large`, and a second task's ask gets `own_cas_pending` before any unit starts; the content store and the host's apt files don't change. The 03:00 timer is enabled and not persistent, and a run with the mirror unreachable fails no unit. |
+| `m7-osplan-fill` | `hack/osplan-gate.sh install fill` | ARCH15-3, auditd's half: with about 1 GiB left under `2/0`, a tainted agent's 200 refused asks and three 1 GiB pushes into its local repository run while a `taint.clear` INTENT every 2 s is ACKed within 1 s. `agent remove` then runs, and `audit verify` passes. |
 
 ### What they do not prove
 
-- No operation binds the store yet. Its binders come with app deploys, file writes and OS plans, so the unit tests drive admission through a test binder.
+- The OS plans bind the store's admission: each ask holds its agent's slot and reserves its `.deb` files' bytes. App deploys and file writes come later, so the unit tests drive the store's other kinds through a test binder.
+- No `os.pkg` ask runs yet: an approved one ends `EFFECT_FAILED` until the OS executor lands (issue #29). So no gate downloads a plan's `.deb` files into the content store; the unit tests do it with stand-in units.
+- `m7-osplan` ran in `none` mode on arm64 UEFI only, against the live archive, whose pockets move each day. Its fetch units' private-address deny is checked from loopback; no mirror's redirect was staged.
+- `m7-osplan-fill`'s pushes go into the agent's local repository as root, not through a task, and its `taint.clear` INTENTs are the gate's own records on rootd's audit socket. rootd's `taint.clear` under the same load reruns in milestone 8.
 
 ## Several VMs at once
 

@@ -135,7 +135,7 @@ Yes, for the install and for package changes. The first boot also needs your rel
 | First boot | The release URL from the seed, over HTTPS, and the Ubuntu archive: the release's `install.sh` installs the `ntfy` package. Firstboot retries 60 seconds after each failure, with no limit. |
 | After first boot | ntfy reaches `ntfy.sh` on port 443, for phone push. The firewall lets `_ntfy` reach only the addresses rootd resolved for that name. |
 | A task's work | The hosts you allow for the brokers: the LLM vendors for the keys broker, GitHub for the git service, and each agent's allowlisted hosts for the egress proxy. The firewall lets each broker reach only the addresses rootd resolved for its names. |
-| `agentbox os plan` | The Ubuntu archive, to download the packages for the change. `agentbox os apply` then installs them with no network. |
+| `agentbox os plan`, and rootd's nightly maintenance at 03:00 | The Ubuntu archive and Tailscale's package repository, from short-lived `osbuild-fetch@` units that can't reach private addresses: their signed package lists, and the packages for a change. `agentbox os apply` then installs them with no network. |
 | Disk unlock at each boot | `tpm2+tang`: the Tang server on your LAN. `tpm2` and `none`: nothing. |
 
 Two more points:

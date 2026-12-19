@@ -191,25 +191,28 @@ Give at least one `--install` or `--remove`.
 
 What `os plan` does:
 
-1. It copies the running generation's apt setup and dpkg state into a work directory. apt's hooks are turned off.
-2. It runs `apt-get update` and a dry run, `apt-get -s install`, against that copy.
-3. It downloads every `.deb` into the work directory. Each file must match the size and hash in apt's signed index. Once the plan is complete, the work directory becomes the plan's directory, `/var/lib/agentbox/cas/debs/<plan-sha256>/`, with the files in its `debs/` subdirectory.
-4. It writes `plan.json`: the base generation, the SHA-256 of its dpkg status, the request, every action, every `.deb` with its SHA-256, and the end state (every installed `package:arch=version`).
-5. It prints the plan.
+1. It makes a work directory under `/var/lib/agentbox/os/plans/`. Into it go a copy of the dpkg state of the running generation and a copy of the release's apt config, `/var/lib/agentbox/current/apt/`. That config names the three Ubuntu pockets and Tailscale's stable repository, and the one signing key of each. It takes only `tailscale` from Tailscale's repository. It reads no `apt.conf.d` file and no source of the running generation.
+2. It runs apt only in short-lived `osbuild-fetch@` units, never on the host. A lists unit runs `apt-get update` into the work directory, with apt's downloads running as `_apt`. The command then checks each `InRelease` file with `gpgv` against its origin's key, and each `Packages` file against the hashes in its `InRelease`.
+3. A plan unit, with no network, runs the dry run, `apt-get -s install`, and `apt-get --print-uris`. Each package to install takes its origin from the checked lists: a suite and the key that signed it, `resolute-security` first when two pockets hold the same file. A request word must name a package those lists hold, or, for `--remove`, an installed package.
+4. A debs unit downloads every `.deb`. Each file must match the size and the SHA-512, else SHA-256, of the checked lists. Once the plan is complete, the work directory becomes the plan's directory, `/var/lib/agentbox/os/plans/<plan-sha256>/`: the `.deb` files in `debs/`, the lists in `state/lists/` and the apt config in `etc/`, which the build reads too.
+5. It writes `plan.json`: the base generation, the SHA-256 of its dpkg status, the request, every action with its origin, every `.deb` with its SHA-256, and the end state (every installed `package:arch=version`).
+6. It prints the plan.
 
-`os plan` installs nothing and changes nothing in the running generation.
-It needs the network to reach the Ubuntu archive. The build in step 2 does not.
+`os plan` installs nothing and changes nothing in the running generation, its apt config, lists or archives.
+It needs the network to reach the Ubuntu archive and Tailscale's repository. The build in step 2 does not.
+The units can't reach private addresses: each denies the private ranges of the firewall, but for resolved's DNS stub.
 
-Example output. Hashes are shortened here; the real output prints all 64 hex digits. Versions will differ.
-The `os:` progress lines and apt's own output go to stderr, and the plan goes to stdout. apt's output is left out here.
+Example output. Hashes and keys are shortened here; the real output prints them whole. Versions will differ.
+The `os:` progress lines go to stderr, and the plan goes to stdout. apt's own output goes only to the units' journal.
 
 ```
-os: plan: apt-get update
-os: plan: download 2 .debs
+os: plan: lists (osbuild-fetch@root-0123456)
+os: plan: snapshot lists-4f1c..., 4 origins verified
+os: plan: download 2 .debs (osbuild-fetch@root-0123456)
 base: gen-1, dpkg status sha256 aa9d42cb...
-  Inst base-files 14ubuntu6.2 -> 14ubuntu6.3 [arm64] ("Ubuntu:26.04/resolute-updates")
-  Inst motd-news-config 14ubuntu6.2 -> 14ubuntu6.3 [all] ("Ubuntu:26.04/resolute-updates")
-debs: 2 files, 80148 bytes, in /var/lib/agentbox/cas/debs/41515a95...
+  Inst base-files 14ubuntu6.2 -> 14ubuntu6.3 [arm64] ("ubuntu/resolute-updates F6ECB376...")
+  Inst motd-news-config 14ubuntu6.2 -> 14ubuntu6.3 [all] ("ubuntu/resolute-updates F6ECB376...")
+debs: 2 files, 80148 bytes, in /var/lib/agentbox/os/plans/41515a95...
   8d9fa0c4...  base-files_14ubuntu6.3_arm64.deb
   8c21e5cf...  motd-news-config_14ubuntu6.3_all.deb
 end state: 775 installed packages
@@ -226,7 +229,10 @@ Errors you may see. Each one starts with `agentbox: `.
 |---|---|
 | `os plan: give at least one --install or --remove` | No package was named. |
 | `plan: nothing to install or remove` | apt found nothing to change, for example because the package is already at its newest version. Add `--reinstall` to install it again. |
-| `plan: "<arg>" is not a package, pkg=version or pkg-` | A package name is malformed. |
+| `plan: "<arg>" is not a package or version the signed lists hold` | No checked origin lists that package, or that version of it. |
+| `plan: <package> is not installed` | A `--remove` names a package the running generation doesn't have. |
+| `<suite>: gpgv: no good signature by <key>` | An `InRelease` file is not signed by its origin's key. Nothing was planned. |
+| `<suite>: the InRelease is dated ..., older than the ... the box has already seen` | A mirror served lists older than the ones rootd last checked. Nothing was planned. |
 
 ### Step 2: approve and apply
 
@@ -598,7 +604,7 @@ Upkeep:
 
 - There are no automatic updates. The nightly update job is designed. Today, updates happen only when an admin runs `os plan` and `os apply`.
 - `os apply` updates Ubuntu packages, not agentbox itself. A new agentbox release means a reinstall. See [Release Pipeline](Release-Pipeline.md).
-- Nothing deletes old plans or their `.deb` files in `/var/lib/agentbox/cas/debs/` yet.
+- Nothing deletes old plans or their `.deb` files in `/var/lib/agentbox/os/plans/` yet.
 
 [Roadmap](Roadmap.md) lists when these are planned.
 
