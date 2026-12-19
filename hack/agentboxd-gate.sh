@@ -6,14 +6,16 @@
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the units and gen/ arrive the real way.
 # checks   agentboxd runs with PrivateNetwork and AF_UNIX only. A task that `agentbox task new` starts through rootd's
 #          task.start, with the launch skipped (AGENTBOX_TEST_NO_LAUNCH), gets its gate socket, usable by that agent's
-#          uid only. With rootd's test effect for file.write (AGENTBOX_TEST_GATE_EFFECT), which agentboxd's Cedar pass
-#          takes as the agent's own app: a valid request is INTENT
+#          uid only. With rootd's test effect for file.write (AGENTBOX_TEST_GATE_EFFECT) and gt's app gt, which
+#          AGENTBOX_TEST_APPS makes as a deploy would (#746): a valid request is INTENT
 #          (body hashed), ACK, effect, RESULT, with the task and agent from the socket and the chain from rootd's
 #          registry. A request that fails its schema (rootd's own check, for a live op), spoofs provenance or names an
 #          op no agent may call gets a typed agentbox-denial/v1 that passes the in-task check and names no rule, and no
 #          INTENT and no effect; a floor denial's rule is only in rootd's journal, under its id. app.status{app:
 #          "Bad-Name"} gets INVALID_ARGS at /app from the gate, an app name being the registry's app kind, and rootd sees
-#          nothing (#736). With AGENTBOX_TEST_AUDIT_RAW=1 rootd
+#          nothing (#736). app.status of gt's own app is rootd's read of its row, with no INTENT; gc's app and a missing
+#          name get the same NOT_FOUND_OR_NOT_OWNED bytes from rootd, 200 ms or more after the request (#746). An op
+#          rootd has no executor for, disk.usage, is FLOOR_NEVER{never_available}. With AGENTBOX_TEST_AUDIT_RAW=1 rootd
 #          sends the body unhashed: auditd NACKs the INTENT and no effect runs. An INTENT carrying a secret (secret.set's
 #          drop-class value) or an unhashed gh.* body is NACKed too, and no RESULT can follow it. No refused value is
 #          in the audit dir. A line of 256 MiB gets CAP_REACHED{body_bytes}. A task that holds its gate socket's 8
@@ -23,10 +25,15 @@
 #          from the gate, naming the op. Its denial id, the long line's and the ninth's each have a DENY record by gate
 #          (#457). task stop removes the socket. The chain verifies.
 # cedar    #348, Cedar on every request, with tasks rootd starts with no launch and its test file.write effect: a clean
-#          write to /srv/gt/a runs; one to /srv/other/a, which Cedar asks about where the floor runs, is NEEDS_SIGNATURE
-#          reason signed, its ask_reason Cedar's cause; app.status on another agent's app is NOT_FOUND_OR_NOT_OWNED by
-#          cedar 200 ms or more after the request, from agentboxd alone, and app.start FLOOR_NEVER{never_available} from
-#          rootd, which has no executor for it; a day share of 0 (budget set) and AGENTBOX_TEST_RISK_OPS each make a clean
+#          write to gt's app, /srv/gt/a, runs. #746: every app a request names is the caller's own for Cedar, and rootd
+#          resolves the name in the caller's namespace alone: a write to /srv/other/a, gt having no app other, and
+#          app.status of gc's app and of a missing name each get rootd's NOT_FOUND_OR_NOT_OWNED, the same bytes, 200 ms
+#          or more after the request, and gt's own app.status its fields; disk.usage is FLOOR_NEVER{never_available} from
+#          rootd, which has no executor for it. With gt's app hidden missing for Cedar (the strict test hook
+#          AGENTBOX_TEST_MISSING_APPS), a clean write to it, which the floor runs, is NEEDS_SIGNATURE reason signed, its
+#          ask_reason Cedar's cause; its app.status is NOT_FOUND_OR_NOT_OWNED by cedar 200 ms or more after the request,
+#          from agentboxd alone, and app.start FLOOR_NEVER{never_available} from rootd, whose executor check comes before
+#          Cedar's Deny; a day share of 0 (budget set) and AGENTBOX_TEST_RISK_OPS each make a clean
 #          write ask, as spend and review; a custom forbid on a tainted repo.create denies it with DENIED_POLICY
 #          cedar.custom, the policy id in the DENY record's detail only, task_denials by cedar, and no repo; with auditd
 #          stopped, a clean task's repo.create is denied the same way; a client posing as agentboxd on rootd.sock gets
@@ -96,8 +103,8 @@ logged() { id=$(sed -n 's/.*"id":"\(dn_[0-9A-Z]*\)".*/\1/p' /tmp/gate-reply); [ 
 # watch would find no cgroup and stop it
 rootd_env() { mkdir -p $D && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 %s\n' "$*" > $D/50-gate-test.conf && systemctl daemon-reload &&
   systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service; }
-# gate_env ENV...: agentboxd restarted with ENV. AGENTBOX_TEST_GATE_EFFECT=1 has its Cedar pass take a clean path under
-# /srv/<agent>/ for that agent's own app, where rootd's test effect writes (#348)
+# gate_env ENV...: agentboxd restarted with ENV. Every app a request names is the task's agent's own for its Cedar
+# pass, but the names AGENTBOX_TEST_MISSING_APPS lists, which Cedar takes as missing (#746)
 gate_env() { mkdir -p $DG && printf '[Service]\nEnvironment=%s\n' "$*" > $DG/50-gate-test.conf && systemctl daemon-reload &&
   systemctl restart $U && systemctl is-active -q $U; }
 # start AGENT: a task of AGENT's from task new, which rootd starts with no launch; prints its id
@@ -112,11 +119,11 @@ check "svc-gate.sock is agentbox:root 0600, rootd.sock agentbox:agentbox 0600" '
   [ "$(stat -c "%U:%G %a" /run/agentbox-rootd/rootd.sock)" = "agentbox:agentbox 600" ]'
 check "systemd-analyze verify: agentboxd and its sockets" 'systemd-analyze verify agentboxd.service agentboxd-svc-gate.socket agentbox-rootd-gate.socket'
 
-check "agent gt" '$B agent list | grep -qF "\"name\":\"gt\",\"active\":true" || $B agent add --name gt'
+check "agents gt and gc" 'for a in gt gc; do $B agent list | grep -qF "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done'
 install -d -m 0700 $E
-check "rootd with the test file.write effect" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E"
-check "  ... and agentboxd with its Cedar side: a path under /srv/gt/ is gt's own app" 'gate_env AGENTBOX_TEST_GATE_EFFECT=1 &&
-  journalctl -u $U -o cat --since "-1min" | grep -qF "Cedar: a path under /srv/<agent>/ is that agent"'
+check "rootd with the test file.write effect, and gt's app gt and gc's app web, which AGENTBOX_TEST_APPS makes (#746)" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E AGENTBOX_TEST_APPS=gt/gt,gc/web"
+check "  ... and agentboxd with no test hook: every app a request names is the task agent's own for Cedar (#746)" 'gate_env &&
+  ! journalctl -u $U -o cat --since "-1min" | grep -qF "Cedar: the apps"'
 G1=$(start gt)
 S=/run/agentbox-gate/t/$G1/gate.sock
 check "task new starts G1 (agent gt) through task.start; agentboxd lists it on svc-gate.sock" '[ -n "$G1" ] && $B gate list | grep -qF "\"$G1\""'
@@ -142,7 +149,7 @@ check "schema: a body with the op marker is INVALID_ARGS /body" 'denied INVALID_
 check "an unknown op is UNKNOWN_OP" 'denied UNKNOWN_OP "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"file.delete\",\"params\":{}}"'
 check "an admin op (secret.set) is UNKNOWN_OP and its value is never logged" 'denied UNKNOWN_OP "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"secret.set\",\"params\":{\"name\":\"k\",\"value\":\"sk-gate-secret-1\"}}" &&
   ! grep -rqF sk-gate-secret-1 $A && ! journalctl -b -o cat | grep -qF sk-gate-secret-1'
-check "a registry op rootd can't run yet is FLOOR_NEVER{never_available} from the floor (rule floor.not_built), relayed" 'denied FLOOR_NEVER "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"app.start\",\"params\":{\"app\":\"a\"}}" &&
+check "a registry op rootd can't run yet is FLOOR_NEVER{never_available} from the floor (rule floor.not_built), relayed" 'denied FLOOR_NEVER "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"disk.usage\",\"params\":{}}" &&
   grep -qF "\"what\":\"never_available\"" /tmp/gate-reply && logged floor.not_built'
 # #736: an app name is the registry's app kind, no hyphen or capital: the gate refuses a read whose arg fails its kind,
 # at the field and with no value, and never calls rootd
@@ -150,6 +157,19 @@ check "app.status{app: Bad-Name} is INVALID_ARGS /app by gate, with no rootd cal
   denied INVALID_ARGS "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"app.status\",\"params\":{\"app\":\"Bad-Name\"}}" /app && grep -qF "\"by\":\"gate\"" /tmp/gate-reply &&
   ! grep -qF Bad-Name /tmp/gate-reply && journalctl -b -u $U -o cat | grep -q "DENY by=gate task=$G1 op=app.status code=INVALID_ARGS rule=gate.schema" &&
   [ "$(journalctl -b -u agentbox-rootd.service -o cat | grep -c "op=app.status" || :)" = "$n" ]'
+# #746: app.status is rootd's own read of the caller's app row, with no INTENT; it resolves a name in the caller's
+# namespace only, so gc's app and a missing name get one NOT_FOUND_OR_NOT_OWNED, 200 ms or more after the request
+check "app.status of gt's own app gt: rootd's read of its row, state stopped, exposure none and its time, with no INTENT (#746)" 'i=$(intents)
+  call "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"app.status\",\"params\":{\"app\":\"gt\"}}" &&
+  python3 -c "import json,sys; r=json.load(open(sys.argv[1]))[\"result\"]; v=r[\"result\"]; sys.exit(0 if r[\"opId\"] == \"\" and sorted(v) == [\"exposure\", \"state\", \"updatedAt\"] and v[\"state\"] == \"stopped\" and v[\"exposure\"] == \"none\" else 1)" /tmp/gate-reply &&
+  [ "$(intents)" = "$i" ]'
+# timed NAME: gt's app.status of NAME through the gate, its reply in /tmp/gate-reply and its ms in /tmp/gate-ms
+timed() { t0=$(date +%s%N); call "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"app.status\",\"params\":{\"app\":\"$1\"}}"; r=$?
+  echo $(( ($(date +%s%N) - t0) / 1000000 )) > /tmp/gate-ms; return $r; }
+check "app.status of gc's app web and of a missing name: one NOT_FOUND_OR_NOT_OWNED from rootd, the same bytes but the id, 200 ms or more after the request (#746)" '
+  timed web; sed "s/dn_[0-9A-Z]*/dn_X/" /tmp/gate-reply > /tmp/gate-web && [ "$(cat /tmp/gate-ms)" -ge 200 ] &&
+  grep -qF "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" /tmp/gate-web && grep -qF "\"by\":\"floor\"" /tmp/gate-web && logged floor.resolve &&
+  timed nosuch; [ "$(cat /tmp/gate-ms)" -ge 200 ] && [ "$(sed "s/dn_[0-9A-Z]*/dn_X/" /tmp/gate-reply)" = "$(cat /tmp/gate-web)" ]'
 check "  ... and the gate logged a DENY line per refusal of its own; rootd answered the live ops' four schema refusals (#348)" '
   [ "$(journalctl -b -u $U -o cat | grep -c "DENY by=gate task=$G1")" -ge 2 ] &&
   [ "$(journalctl -b -u agentbox-rootd.service -o cat | grep -c "code=INVALID_ARGS rule=floor.schema")" -ge 4 ]'
@@ -373,26 +393,50 @@ rec() { for i in 1 2 3 4 5; do denyrec "$1" > $T/rec; [ -s $T/rec ] && return 0;
 ask() { sq $DB "select coalesce(ask_reason,'') || ' ' || kind from pending where id=?" "$1"; }
 pending() { sq $DB "select count(*) from pending where task=?" "$1"; }
 ran() { ls $E | wc -l; }
+intents() { cat $A/seg-*.jsonl | grep -c '"type":"INTENT"' || :; }
+rootdlines() { journalctl -b -u agentbox-rootd.service -o cat | grep -c "op=$1" || :; }
 
 check "agents gt and gc" 'for a in gt gc; do $B agent list | grep -qF "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done'
 install -d -m 0700 $E
-check "rootd with the test file.write effect and no launch; agentboxd taking /srv/gt/ for gt's own app" "rootd_env AGENTBOX_TEST_GATE_EFFECT=$E && gate_env AGENTBOX_TEST_GATE_EFFECT=1"
+check "rootd with the test file.write effect, no launch, and the apps gt and hidden of gt's and web of gc's (AGENTBOX_TEST_APPS); agentboxd with no test hook" "
+  rootd_env AGENTBOX_TEST_GATE_EFFECT=$E AGENTBOX_TEST_APPS=gt/gt,gt/hidden,gc/web && gate_env"
 WT="workspace:gt#$(( $(id -u ag-gt) - 70000 ))" TDB=$A/taint.db
 C1=$(start gt)
 check "task new starts C1, clean" '[ -n "$C1" ] && [ -S /run/agentbox-gate/t/$C1/gate.sock ]'
 check "Cedar runs gt's clean write to /srv/gt/a, and the floor does: INTENT, effect, RESULT" '
   n=$(ran); rpc $C1 file.write "{\"path\":\"/srv/gt/a\",\"content\":\"one\"}" && has "\"opId\":\"pnd_" && [ "$(ran)" = $((n+1)) ]'
-check "  ... /srv/other/a is no app of gt's, so Cedar asks where the floor runs: NEEDS_SIGNATURE reason signed, 2 s or more after the request, with Cedar's cause review in ask_reason only" '
-  n=$(ran); rpc $C1 file.write "{\"path\":\"/srv/other/a\",\"content\":\"two\"}" && has "\"code\":\"NEEDS_SIGNATURE\"" && has "\"reason\":\"signed\"" &&
+# #746 (apps-96): every app a request names is the caller's own for Cedar, and rootd resolves the name in the caller's
+# namespace alone, so a miss is rootd's, at receipt + 200 ms, whether another agent has the name or none does
+check "  ... /srv/other/a, gt having no app other: Cedar runs it as gt's own, and rootd's resolver misses it: NOT_FOUND_OR_NOT_OWNED by floor, 200 ms or more after the request, no ask, no effect" '
+  n=$(ran) p=$(pending $C1); rpc $C1 file.write "{\"path\":\"/srv/other/a\",\"content\":\"two\"}" && has "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" && has "\"by\":\"floor\"" &&
+  [ $(ms) -ge 200 ] && [ "$(ran)" = $n ] && [ "$(pending $C1)" = $p ] && [ "$(sq $DB "select by from task_denials where task=? and id=?" $C1 "$(did)")" = floor ]'
+check "app.status of gt's own app gt: rootd's read of its row, state stopped and exposure none, with no INTENT and no M or uid" 'i=$(intents)
+  rpc $C1 app.status "{\"app\":\"gt\"}" && has "\"state\":\"stopped\"" && has "\"exposure\":\"none\"" && has "\"updatedAt\":" && ! has "app-" &&
+  checked $C1 app.status "{\"app\":\"gt\"}" | grep -qF "\"state\":\"stopped\"" && [ "$(intents)" = "$i" ]'
+check "app.status of gc's app web and of a missing name: one NOT_FOUND_OR_NOT_OWNED by floor, the same bytes but the id, each 200 ms or more after the request" '
+  rpc $C1 app.status "{\"app\":\"web\"}" && has "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" && has "\"by\":\"floor\"" && [ $(ms) -ge 200 ] &&
+  cut -d" " -f2- $T/r | sed "s/dn_[0-9A-Z]*/dn_X/g" > $T/r-web && rpc $C1 app.status "{\"app\":\"nosuch\"}" && [ $(ms) -ge 200 ] &&
+  [ "$(cut -d" " -f2- $T/r | sed "s/dn_[0-9A-Z]*/dn_X/g")" = "$(cat $T/r-web)" ] && checked $C1 app.status "{\"app\":\"nosuch\"}" | grep -qF NOT_FOUND_OR_NOT_OWNED'
+check "  ... its DENY record by floor holds its subject, through the coalescer" 'rec "$(did)" && grep -F "\"by\": \"floor\"" $T/rec | grep -F "\"op\": \"app.status\"" | grep -qF "\"subject\": {\"app\": \"nosuch\"}"'
+check "disk.usage: Cedar runs it, and rootd, which has no executor for it, answers FLOOR_NEVER{never_available}" '
+  rpc $C1 disk.usage "{}" && has "\"code\":\"FLOOR_NEVER\"" && has "\"what\":\"never_available\"" && has "\"by\":\"floor\"" &&
+  ! journalctl -b -u $U -o cat | grep -q "DENY by=cedar task=$C1 op=disk.usage"'
+# the strict test hook keeps Cedar's missing-permit checks: with gt's app hidden missing for Cedar, Cedar has no permit
+# for it, while rootd has the app and would run the write
+check "agentboxd with gt's app hidden missing for Cedar (AGENTBOX_TEST_MISSING_APPS=hidden)" 'gate_env AGENTBOX_TEST_MISSING_APPS=hidden &&
+  journalctl -u $U -o cat --since "-1min" | grep -qF "Cedar: the apps [hidden] are missing"'
+check "  ... a clean write to /srv/hidden/a, which the floor runs, asks where Cedar has no permit: NEEDS_SIGNATURE reason signed, 2 s or more after the request, with Cedar's cause review in ask_reason only" '
+  n=$(ran); rpc $C1 file.write "{\"path\":\"/srv/hidden/a\",\"content\":\"two\"}" && has "\"code\":\"NEEDS_SIGNATURE\"" && has "\"reason\":\"signed\"" &&
   [ $(ms) -ge 2000 ] && [ "$(ask "$(did)")" = "review ask" ] && ! has review && [ "$(ran)" = $n ]'
-check "app.status on another agent's app: NOT_FOUND_OR_NOT_OWNED by cedar 200 ms or more after the request, which never reached rootd" '
-  rpc $C1 app.status "{\"app\":\"other\"}" && has "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" && has "\"by\":\"cedar\"" && [ $(ms) -ge 200 ] &&
-  checked $C1 app.status "{\"app\":\"other\"}" | grep -qF NOT_FOUND_OR_NOT_OWNED &&
-  ! journalctl -b -u agentbox-rootd.service -o cat | grep -qF "op=app.status" && [ -z "$(sq $DB "select id from task_denials where op=?" app.status)" ]'
-check "  ... its DENY record by cedar holds its subject, through the coalescer" 'rec "$(did)" && grep -F "\"by\": \"cedar\"" $T/rec | grep -F "\"op\": \"app.status\"" | grep -qF "\"subject\": {\"app\": \"other\"}"'
-check "app.start: Cedar misses it too, and rootd, which has no executor for it, answers FLOOR_NEVER{never_available} first" '
-  rpc $C1 app.start "{\"app\":\"other\"}" && has "\"code\":\"FLOOR_NEVER\"" && has "\"what\":\"never_available\"" && has "\"by\":\"floor\"" &&
+check "  ... app.status of hidden: NOT_FOUND_OR_NOT_OWNED by cedar 200 ms or more after the request, which never reached rootd" 'l=$(rootdlines app.status)
+  rpc $C1 app.status "{\"app\":\"hidden\"}" && has "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" && has "\"by\":\"cedar\"" && [ $(ms) -ge 200 ] &&
+  checked $C1 app.status "{\"app\":\"hidden\"}" | grep -qF NOT_FOUND_OR_NOT_OWNED &&
+  [ "$(rootdlines app.status)" = "$l" ] && [ -z "$(sq $DB "select id from task_denials where id=?" "$(did)")" ]'
+check "  ... its DENY record by cedar holds its subject, through the coalescer" 'rec "$(did)" && grep -F "\"by\": \"cedar\"" $T/rec | grep -F "\"op\": \"app.status\"" | grep -qF "\"subject\": {\"app\": \"hidden\"}"'
+check "  ... app.start of hidden: Cedar misses it too, and rootd, which has no executor for it, answers FLOOR_NEVER{never_available} first" '
+  rpc $C1 app.start "{\"app\":\"hidden\"}" && has "\"code\":\"FLOOR_NEVER\"" && has "\"what\":\"never_available\"" && has "\"by\":\"floor\"" &&
   journalctl -b -u $U -o cat | grep -q "DENY by=cedar task=$C1 op=app.start code=NOT_FOUND_OR_NOT_OWNED"'
+check "  ... and agentboxd back with no test hook" 'gate_env'
 
 C2=$(start gt)
 printf 'keys.day_cap_cents = 100\nkeys.agent_day_share.gt = 0\n' > $T/budgets.toml
@@ -403,11 +447,11 @@ check "budget hook: with gt's day share 0 (budget set), Cedar asks about its cle
 check "  ... and with the budgets back to their defaults, the same write runs" '$B budget set --file $T/none.toml &&
   rpc $C2 file.write "{\"path\":\"/srv/gt/b\",\"content\":\"four\"}" && has "\"opId\":\"pnd_"'
 check "risk hook: agentboxd with AGENTBOX_TEST_RISK_OPS=file.write,ask.quote asks about a clean write, cause review" '
-  gate_env AGENTBOX_TEST_GATE_EFFECT=1 AGENTBOX_TEST_RISK_OPS=file.write,ask.quote && n=$(ran) &&
+  gate_env AGENTBOX_TEST_RISK_OPS=file.write,ask.quote && n=$(ran) &&
   journalctl -u $U -o cat --since "-1min" | grep -qF "Cedar: riskEscalated for [file.write ask.quote]" &&
   rpc $C2 file.write "{\"path\":\"/srv/gt/c\",\"content\":\"five\"}" && has "\"code\":\"NEEDS_SIGNATURE\"" && has "\"reason\":\"signed\"" &&
   [ "$(ask "$(did)")" = "review ask" ] && [ "$(ran)" = $n ]'
-check "  ... and without it, a clean write runs again" 'gate_env AGENTBOX_TEST_GATE_EFFECT=1 && rpc $C2 file.write "{\"path\":\"/srv/gt/c\",\"content\":\"six\"}" && has "\"opId\":\"pnd_"'
+check "  ... and without it, a clean write runs again" 'gate_env && rpc $C2 file.write "{\"path\":\"/srv/gt/c\",\"content\":\"six\"}" && has "\"opId\":\"pnd_"'
 
 cat > $T/forbid.cedar <<'X'
 @id("gate-no-tainted-create") forbid(principal, action == Agentbox::Action::"repo.create", resource) when { context.tainted };

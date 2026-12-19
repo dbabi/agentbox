@@ -10,8 +10,10 @@
 # setup      hack/git-gate.sh's stub GitHub on the host (127.0.0.1:7900+ID, forwarded to the guest for this boot),
 #            readied on the box by hack/git-gate/checks.sh setup, and the Mac's laptop CLI, built from this checkout,
 #            for every approval (approver #1, the VM key). Then hack/v53-gate/checks.sh setup: tasks that rootd starts
-#            with no launch (AGENTBOX_TEST_NO_LAUNCH), the test file.write effect and agentboxd's test box apps
-#            (AGENTBOX_TEST_GATE_EFFECT), rootd's pad log (AGENTBOX_TEST_PAD_LOG), ntfy stopped, the agents va (A) and vb
+#            with no launch (AGENTBOX_TEST_NO_LAUNCH), the test file.write effect (AGENTBOX_TEST_GATE_EFFECT) and the apps
+#            its writes name (AGENTBOX_TEST_APPS), the app other missing for agentboxd's Cedar pass, so a write there
+#            asks for want of a Run permit (AGENTBOX_TEST_MISSING_APPS), rootd's pad log (AGENTBOX_TEST_PAD_LOG), ntfy
+#            stopped, the agents va (A) and vb
 #            (B) and their remotes, a commit in each local repo, and room for many asks. Every in-task call runs as the
 #            in-task probe, hack/v53-gate/probe.py: as the agent's uid, with the task's gate, egress and git sockets, its
 #            witness and a home at their in-task paths, in a mount namespace of its own, through the real agentbox mcp.

@@ -27,8 +27,8 @@ import (
 // custom ask policy, from the context agentboxd builds: gh.pr.comment from the floor's own rule (Appendix D has no Run
 // permit for it either), a custom policy, budget-ask (no spend left) and risk-ask (riskEscalated, the decide stand-in);
 // repo.push from a missing push policy, and under a covering one from a custom policy, budget-ask and risk-ask;
-// file.write (the test effect) from a missing Run permit (no app owns the path until milestone 7), and with the gate's
-// test box app from a custom policy, budget-ask and risk-ask.
+// file.write (the test effect) to the caller's own app from a custom policy, budget-ask and risk-ask, and from a
+// missing Run permit, which only the strict test hook's missing app makes now (AGENTBOX_TEST_MISSING_APPS, #746).
 func TestAskCause(t *testing.T) {
 	g := newGitRig(t)
 	g.roomy(t)
@@ -50,7 +50,7 @@ func TestAskCause(t *testing.T) {
 		set    *policy.Set
 		budget int64 // budgetLeftCents
 		risk   bool  // riskEscalated
-		app    bool  // the gate's test box app owns /srv/<agent>/ (TestApps)
+		miss   bool  // the path's app is the strict test hook's missing one (AGENTBOX_TEST_MISSING_APPS)
 		policy bool  // a standing push policy covers the remote
 		why    string
 	}
@@ -68,8 +68,8 @@ func TestAskCause(t *testing.T) {
 			{"a missing push policy", d, 100, false, false, false, "no_push_policy"}, {"a custom policy", custom("repo.push"), 100, false, false, true, "review"},
 			{"budget-ask", d, 0, false, false, true, "spend"}, {"risk-ask", d, 100, true, false, true, "review"}}},
 		{"file.write", write, []cause{
-			{"a missing Run permit", d, 100, false, false, false, "review"}, {"a custom policy", custom("file.write"), 100, false, true, false, "review"},
-			{"budget-ask", d, 0, false, true, false, "spend"}, {"risk-ask", d, 100, true, true, false, "review"}}},
+			{"a missing Run permit", d, 100, false, true, false, "review"}, {"a custom policy", custom("file.write"), 100, false, false, false, "review"},
+			{"budget-ask", d, 0, false, false, false, "spend"}, {"risk-ask", d, 100, true, false, false, "review"}}},
 	} {
 		var first, firstName string
 		for _, k := range c.causes {
@@ -80,7 +80,7 @@ func TestAskCause(t *testing.T) {
 			g.s.db.Exec(`UPDATE push_policies SET remote=? WHERE policy_id=?`, remote, policyID)
 			g.s.policy.Store(k.set)
 			task, _ := g.startTask(t)
-			cedar := askCedar(t, k.set, c.op, c.args, k.budget, k.risk, k.app, seenEpochs(g.s, task))
+			cedar := askCedar(t, k.set, c.op, c.args, k.budget, k.risk, k.miss, seenEpochs(g.s, task))
 			b, _ := json.Marshal(c.args)
 			receipt := clk.at()
 			rep := g.s.taskOp(request{Op: "task.op", Name: c.op, Task: task, Agent: "claude", Args: b, Cedar: cedar})
@@ -106,9 +106,9 @@ func TestAskCause(t *testing.T) {
 
 // askCedar is agentboxd's cedar object for op with args by the rig's clean task under set: Authorize over each resource
 // policy.ResourcesFor builds, with the context the gate builds for a clean task with budget cents left and risk, and,
-// with app, the gate's test box app (TestApps) for a path under /srv/claude/; the strictest of them, with the task's
-// taint epochs.
-func askCedar(t *testing.T, set *policy.Set, op string, args map[string]any, budget int64, risk, app bool, epochs map[string]int64) json.RawMessage {
+// with miss, a path's app made the missing one, as the gate's strict test hook does (AGENTBOX_TEST_MISSING_APPS); the
+// strictest of them, with the task's taint epochs.
+func askCedar(t *testing.T, set *policy.Set, op string, args map[string]any, budget int64, risk, miss bool, epochs map[string]int64) json.RawMessage {
 	t.Helper()
 	c, err := ops.NewCtx(false, false, false, risk, 0, budget, "claude")
 	if err != nil {
@@ -120,9 +120,8 @@ func askCedar(t *testing.T, set *policy.Set, op string, args map[string]any, bud
 	}
 	var ds []policy.Decision
 	for _, r := range rs {
-		if p, _ := r.Attrs["path"].(string); app && r.Type == "Path" && strings.HasPrefix(p, "/srv/claude/") {
-			r.Attrs["app"] = policy.Resource{Type: "App", ID: "claude",
-				Attrs: map[string]any{"owner": policy.Ref{Type: "Agent", ID: "claude"}, "manifestChanged": true, "exposureChanged": true}}
+		if a, ok := r.Attrs["app"].(policy.Resource); miss && ok {
+			r.Attrs["app"] = policy.MissingApp(a.ID)
 		}
 		ds = append(ds, set.Authorize(policy.Input{Op: op, Chain: []string{"human:boxadmin", "agent:claude"}, Ctx: c, Resource: r}))
 	}
@@ -244,7 +243,7 @@ func isolation(t *testing.T, dirty, quoted bool) isoRun {
 	x.clk.set(1_800_000_000_000)
 	alerts := len(x.alerts)
 	asked := map[string]string{}
-	missing := askCedar(t, appendixD(), "file.write", map[string]any{"path": "/srv/claude/x", "content": "the file"}, 100, false, false, seenEpochs(x.s, task))
+	missing := askCedar(t, appendixD(), "file.write", map[string]any{"path": "/srv/claude/x", "content": "the file"}, 100, false, true, seenEpochs(x.s, task))
 	for _, a := range []struct {
 		key, name string
 		args      map[string]any

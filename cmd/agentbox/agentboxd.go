@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/mcp"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
+	"agentbox/internal/rootd"
 	"agentbox/internal/seccomp"
 )
 
@@ -90,10 +91,13 @@ func cmdAgentboxd(args []string) error {
 	if os.Getenv("AGENTBOX_TEST_CLI") == "sh" {
 		s.CLIs = append(s.CLIs, "sh") // test boxes only: the prompt runs as a shell script in the task
 	}
-	// test boxes only: rootd's test file.write effect, whose paths under /srv/<agent>/ are the agent's own app, and the
-	// ops Cedar sees as escalated by risk
-	if s.TestApps = os.Getenv("AGENTBOX_TEST_GATE_EFFECT") != ""; s.TestApps {
-		log.Printf("Cedar: a path under /srv/<agent>/ is that agent's own app (AGENTBOX_TEST_GATE_EFFECT)")
+	// test boxes only: the app names Cedar sees as missing, and the ops Cedar sees as escalated by risk
+	apps, err := missingApps(os.Getenv("AGENTBOX_TEST_MISSING_APPS"))
+	if err != nil {
+		return err
+	}
+	if s.MissingApps = apps; len(apps) > 0 {
+		log.Printf("Cedar: the apps %v are missing, owned by no agent (AGENTBOX_TEST_MISSING_APPS)", apps)
 	}
 	if r := os.Getenv("AGENTBOX_TEST_RISK_OPS"); r != "" {
 		s.RiskOps = strings.Split(r, ",")
@@ -104,6 +108,22 @@ func cmdAgentboxd(args []string) error {
 	}
 	sdNotify("READY=1")
 	return s.ServeControl(ctl)
+}
+
+// missingApps reads AGENTBOX_TEST_MISSING_APPS (#746): comma-separated app names, which Cedar sees as missing on a test
+// box. The hook only takes permits away. A name that is no app name refuses agentboxd's start, so a gate's typo
+// never passes as a check of Cedar's missing permit.
+func missingApps(v string) ([]string, error) {
+	if v == "" {
+		return nil, nil
+	}
+	names := strings.Split(v, ",")
+	for _, n := range names {
+		if !ops.KindApp.Valid(n) {
+			return nil, fmt.Errorf("agentboxd: AGENTBOX_TEST_MISSING_APPS entry %q is not an app name, %w", n, rootd.ErrRefused)
+		}
+	}
+	return names, nil
 }
 
 // forwardWait is how long agentboxd waits for rootd's reply to a request it forwards: a task op's ops.OpWait, and 60 s

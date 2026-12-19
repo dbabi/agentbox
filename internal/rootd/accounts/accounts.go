@@ -1,7 +1,8 @@
-// Package accounts is one Unix account per agent (ARCHITECTURE.md §4.1, Appendix C): rootd's ids table, the only
-// allocator, and everything derived from an agent's N: uid/gid 70000+N, the sub-id block 0x70000000+N·0x10000, the
-// root-owned XDG dirs, the user@ and slice drop-ins, linger, and the workspace and storage subvolumes in qgroup 1/N
-// under 2/0. ids rows are never deleted and N only grows, so a uid or sub-id range is never reused.
+// Package accounts is one Unix account per agent and per app (ARCHITECTURE.md §4.1, Appendix C): rootd's ids table,
+// the only allocator, and everything derived from an agent's N: uid/gid 70000+N, the sub-id block 0x70000000+N·0x10000,
+// the root-owned XDG dirs, the user@ and slice drop-ins, linger, and the workspace and storage subvolumes in qgroup 1/N
+// under 2/0; and from an app's M the same, at 71000+M and 0x74000000+M·0x10000, its stores in its owner's 1/N (apps.go).
+// ids rows are never deleted and N and M only grow, so a uid or sub-id range is never reused.
 //
 // rootd writes the rows and the persistent stores under /var/lib/agentbox; the OS-domain half (/etc, linger) is
 // Reconcile, which agentbox-reconcile runs at every boot and agentbox-accounts.service runs when rootd asks (§3.2).
@@ -185,8 +186,9 @@ func Lookup(db *sql.DB, name string) (Agent, error) {
 	return a, err
 }
 
-// Retire marks the active agent name retired, in one transaction with also (nil: nothing else), which drops rootd's
-// own rows of the agent. Its row, N and sub-id range stay reserved forever.
+// Retire marks the active agent name retired, and every live app of it (#746), in one transaction with also (nil:
+// nothing else), which drops rootd's own rows of the agent. Its row, N and sub-id range stay reserved forever, as its
+// apps' do.
 func Retire(db *sql.DB, name string, now time.Time, also func(*sql.Tx) error) (Agent, error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -201,6 +203,9 @@ func Retire(db *sql.DB, name string, now time.Time, also func(*sql.Tx) error) (A
 		return Agent{}, err
 	}
 	if _, err := tx.Exec(`UPDATE ids SET state='retired', retired_at=? WHERE kind='agent' AND n=? AND state='active'`, now.UnixMilli(), a.N); err != nil {
+		return Agent{}, err
+	}
+	if err := RetireApps(tx, a.N, now); err != nil {
 		return Agent{}, err
 	}
 	if also != nil {

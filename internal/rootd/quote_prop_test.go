@@ -48,6 +48,7 @@ func newPropRig(t *testing.T) *propRig {
 		}{Subjects: []taintSubject{{Subject: h, Tainted: g.taint[strings.TrimPrefix(h, "task:")], Epoch: 1}}}}, nil
 	}
 	g.s.cfg.TestWrite = func(string, map[string]any) (map[string]any, error) { return nil, nil } // file.write runs, as on a test box
+	testApp(t, g.s.db, "claude", "other")                                                        // so each path the cases write resolves (#746)
 	g.gitFn = func(m map[string]any) (map[string]any, error) {
 		if m["call"] == "repo.check" {
 			return g.ans, nil
@@ -213,7 +214,7 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 		if len(quoted) == len(filled) && o.Rootd {
 			g.ans["exists"], g.ans["contains"], g.ans["tip"] = true, true, str(quoted, "dstOid")
 			dig := g.s.policy.Load().Digest()
-			if bo, rep := g.s.bindOp(o, taskRow{task: task, agent: "claude"}, quoted, cedarOutcome{v: verdictRun}, dig, false); rep == nil && bo.ex != nil {
+			if bo, rep := g.s.bindOp(o, taskRow{task: task, agent: "claude", uid: 70001}, quoted, cedarOutcome{v: verdictRun}, dig, false); rep == nil && bo.ex != nil {
 				if key, err := matchKey(o, bo.b); err == nil {
 					switch k := rng.IntN(20); {
 					case k < 2:

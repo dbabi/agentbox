@@ -14,8 +14,13 @@ import (
 func TestResourcesFor(t *testing.T) {
 	s := mustLoad(t, "")
 	hostR := []Resource{host}
-	// a missing app: no owner and both changed flags, so a forbid on a changed manifest holds for it
-	if a := synthApp("a/web"); !reflect.DeepEqual(a, Resource{Type: "App", ID: "a/web",
+	// #746: every named app is the executor's own, with both changed flags, so a forbid on a changed manifest holds for
+	// it and app-identical never runs a deploy; the missing app of the strict test hook has no owner
+	if a := OwnApp("a/web", "a"); !reflect.DeepEqual(a, Resource{Type: "App", ID: "a/web",
+		Attrs: map[string]any{"owner": Ref{"Agent", "a"}, "manifestChanged": true, "exposureChanged": true}}) {
+		t.Fatalf("an own app: %+v", a)
+	}
+	if a := MissingApp("a/web"); !reflect.DeepEqual(a, Resource{Type: "App", ID: "a/web",
 		Attrs: map[string]any{"owner": Ref{"Agent", ""}, "manifestChanged": true, "exposureChanged": true}}) {
 		t.Fatalf("the missing app: %+v", a)
 	}
@@ -24,14 +29,14 @@ func TestResourcesFor(t *testing.T) {
 		args map[string]any
 		want []Resource
 	}{
-		"app.deploy":          {map[string]any{"app": "web", "context": "."}, []Resource{synthApp("a/web")}},
-		"app.logs":            {map[string]any{"app": "web"}, []Resource{synthApp("a/web")}},
-		"app.remove":          {map[string]any{"app": "web"}, []Resource{synthApp("a/web")}},
-		"app.restart":         {map[string]any{"app": "web"}, []Resource{synthApp("a/web")}},
-		"app.rollback":        {map[string]any{"app": "web", "imageDigest": "sha256:x"}, []Resource{synthApp("a/web")}},
-		"app.start":           {map[string]any{"app": "web"}, []Resource{synthApp("a/web")}},
-		"app.status":          {map[string]any{"app": "web"}, []Resource{synthApp("a/web")}},
-		"app.stop":            {map[string]any{"app": "web"}, []Resource{synthApp("a/web")}},
+		"app.deploy":          {map[string]any{"app": "web", "context": "."}, []Resource{OwnApp("a/web", "a")}},
+		"app.logs":            {map[string]any{"app": "web"}, []Resource{OwnApp("a/web", "a")}},
+		"app.remove":          {map[string]any{"app": "web"}, []Resource{OwnApp("a/web", "a")}},
+		"app.restart":         {map[string]any{"app": "web"}, []Resource{OwnApp("a/web", "a")}},
+		"app.rollback":        {map[string]any{"app": "web", "imageDigest": "sha256:x"}, []Resource{OwnApp("a/web", "a")}},
+		"app.start":           {map[string]any{"app": "web"}, []Resource{OwnApp("a/web", "a")}},
+		"app.status":          {map[string]any{"app": "web"}, []Resource{OwnApp("a/web", "a")}},
+		"app.stop":            {map[string]any{"app": "web"}, []Resource{OwnApp("a/web", "a")}},
 		"ask.batch":           {map[string]any{"shape": "push+pr", "ops": []any{}}, hostR},
 		"ask.quote":           {map[string]any{"ops": []any{}}, hostR},
 		"ask.status":          {map[string]any{}, hostR},
@@ -48,7 +53,7 @@ func TestResourcesFor(t *testing.T) {
 		"bus.task.send":       {map[string]any{"to": "o", "message": map[string]any{}}, []Resource{{Type: "Agent", ID: "o", Attrs: map[string]any{"skills": []string(nil)}}}},
 		"bus.task.update":     {map[string]any{"taskId": "task_1", "state": "working"}, []Resource{{Type: "Task", ID: "task_1"}}},
 		"disk.usage":          {nil, hostR},
-		"file.write":          {map[string]any{"path": "/srv/web/a/b", "content": "x"}, []Resource{srvPath("/srv/web/a/b", synthApp("a/web"))}},
+		"file.write":          {map[string]any{"path": "/srv/web/a/b", "content": "x"}, []Resource{srvPath("/srv/web/a/b", OwnApp("a/web", "a"))}},
 		"gh.issue.comment":    {map[string]any{"remote": "gh", "number": json.Number("1"), "body": "x"}, []Resource{{Type: "Repo", ID: "a/gh"}}},
 		"gh.issue.read":       {map[string]any{"remote": "gh", "number": json.Number("1")}, hostR},
 		"gh.pr.comment":       {map[string]any{"remote": "gh", "number": json.Number("1"), "body": "x"}, []Resource{{Type: "Repo", ID: "a/gh"}}},
@@ -113,7 +118,7 @@ func TestResourcesFor(t *testing.T) {
 		{"memory.write", map[string]any{"scope": "agent/a"}, Resource{Type: "MemoryScope", ID: "agent/a", Attrs: map[string]any{"kind": "agent", "owner": agent("a")}}},
 		{"os.rollback", map[string]any{"gen": int64(12)}, Resource{Type: "Generation", ID: "12"}},
 		{"os.rollback", map[string]any{"gen": 3}, Resource{Type: "Generation", ID: "3"}},
-		{"file.write", map[string]any{"path": "/srv/web/x"}, srvPath("/srv/web/x", synthApp("a/web"))},
+		{"file.write", map[string]any{"path": "/srv/web/x"}, srvPath("/srv/web/x", OwnApp("a/web", "a"))},
 		// an app only under a clean /srv/<app>/
 		{"file.write", map[string]any{"path": "/srv/web"}, srvPath("/srv/web", Resource{})},
 		{"file.write", map[string]any{"path": "/srv/web/"}, srvPath("/srv/web/", Resource{})},
@@ -196,5 +201,60 @@ func TestStrictest(t *testing.T) {
 	if f.Outcome != Deny || f.Code != ops.PolicyError || f.Rule != "" || f.Cause != "" || len(f.Diag) != MaxDiag ||
 		!strings.HasPrefix(f.Diag, `resources: scope "?[2J??`) || Strictest(custom, f, miss) != f {
 		t.Errorf("Failed: %+v", f)
+	}
+}
+
+// #746: every app a request names is the executor's own, so the default set runs a clean task's reads and Safe ops on
+// it and its write under /srv/<app>/, and asks for every deploy, remove and rollback: both changed flags are set, so
+// app-identical never runs one. Another agent's app of the name and a missing one are the same App, so Cedar's answer
+// can't tell them apart; rootd's resolver answers a name the executor has no app of. The strict hook's missing app
+// keeps the old answers: no permit, so a read or Safe op is NOT_FOUND_OR_NOT_OWNED and a write asks.
+func TestOwnApps(t *testing.T) {
+	s := mustLoad(t, "")
+	c := cleanCtx(t, chain2)
+	decide := func(op string, args map[string]any, missing bool) Decision {
+		t.Helper()
+		rs, err := ResourcesFor(op, args, "a", nil)
+		if err != nil || len(rs) != 1 {
+			t.Fatalf("%s: %v %v", op, rs, err)
+		}
+		r := rs[0]
+		if missing {
+			if r.Type == "App" {
+				r = MissingApp(r.ID)
+			} else if app, ok := r.Attrs["app"].(Resource); ok {
+				r.Attrs["app"] = MissingApp(app.ID)
+			}
+		}
+		return s.Authorize(Input{Op: op, Chain: chain2, Ctx: c, Resource: r})
+	}
+	for _, x := range []struct {
+		op         string
+		args       map[string]any
+		own, miss  Outcome
+		missedCode ops.Code
+	}{
+		{"app.status", map[string]any{"app": "web"}, Run, Deny, ops.NotFoundOrNotOwned},
+		{"app.logs", map[string]any{"app": "web"}, Run, Deny, ops.NotFoundOrNotOwned},
+		{"app.start", map[string]any{"app": "web"}, Run, Deny, ops.NotFoundOrNotOwned},
+		{"app.stop", map[string]any{"app": "web"}, Run, Deny, ops.NotFoundOrNotOwned},
+		{"app.restart", map[string]any{"app": "web"}, Run, Deny, ops.NotFoundOrNotOwned},
+		{"app.deploy", map[string]any{"app": "web", "context": "."}, Ask, Ask, ops.Code{}},
+		{"app.remove", map[string]any{"app": "web"}, Ask, Ask, ops.Code{}},
+		{"app.rollback", map[string]any{"app": "web", "imageDigest": "x"}, Ask, Ask, ops.Code{}},
+		{"file.write", map[string]any{"path": "/srv/web/x", "content": "c"}, Run, Ask, ops.Code{}},
+		{"file.write", map[string]any{"path": "/srv/other/x", "content": "c"}, Run, Ask, ops.Code{}},
+	} {
+		if d := decide(x.op, x.args, false); d.Outcome != x.own {
+			t.Errorf("%s %v on the executor's own app: %+v, want %s", x.op, x.args, d, x.own)
+		}
+		if d := decide(x.op, x.args, true); d.Outcome != x.miss || d.Code != x.missedCode {
+			t.Errorf("%s %v on the missing app: %+v, want %s %s", x.op, x.args, d, x.miss, x.missedCode)
+		}
+	}
+	// a tainted task's write to its own app still asks: the taint forbid holds whatever the owner
+	rs, _ := ResourcesFor("file.write", map[string]any{"path": "/srv/web/x", "content": "c"}, "a", nil)
+	if d := s.Authorize(Input{Op: "file.write", Chain: chain2, Ctx: tainted(t, chain2, false), Resource: rs[0]}); d.Outcome != Ask || d.Cause != "tainted" {
+		t.Errorf("a tainted write to its own app: %+v", d)
 	}
 }

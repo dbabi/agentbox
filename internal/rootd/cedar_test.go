@@ -402,8 +402,18 @@ func TestCedarPDigest(t *testing.T) {
 	g.s.policy.Store(custom) // a policy.set lands after the Cedar step
 	row, _ := g.s.liveTask(g.task, "claude", "file.write")
 	o, _ := ops.Lookup("file.write")
+	// bind is the floor's resolver, then the binder, as bindOp runs them: the binder takes the app the path names (#746)
+	bind := func(id string, args map[string]any) binding {
+		t.Helper()
+		c := &bindCtx{row: row, id: id}
+		if rep := g.s.resolve(c, "file.write", args); rep != nil {
+			t.Fatalf("resolve %v: %v", args, rep)
+		}
+		b, _ := g.s.executor("file.write").Bind(g.s, c, args)
+		return b
+	}
 	id := ids.New(ids.Pending)
-	b, _ := g.s.executor("file.write").Bind(g.s, &bindCtx{row: row, id: id}, map[string]any{"path": "/srv/a/y", "content": "c"})
+	b := bind(id, map[string]any{"path": "/srv/a/y", "content": "c"})
 	if rep := g.s.submit(o, row, id, b, false, map[string]int64{"task:" + g.task: 0}, "review", appendixD().Digest()); rep["denial"] == nil {
 		t.Fatalf("submit: %v", rep)
 	}
@@ -412,7 +422,7 @@ func TestCedarPDigest(t *testing.T) {
 	}
 	// a Run's run row (#351) binds the deciding set too
 	run := ids.New(ids.Pending)
-	b, _ = g.s.executor("file.write").Bind(g.s, &bindCtx{row: row, id: run}, map[string]any{"path": "/srv/a/z", "content": "c"})
+	b = bind(run, map[string]any{"path": "/srv/a/z", "content": "c"})
 	if _, _, _, _, rep := g.s.runRow(o, row, run, b, map[string]int64{"task:" + g.task: 0}, appendixD().Digest()); rep != nil {
 		t.Fatalf("runRow: %v", rep)
 	}

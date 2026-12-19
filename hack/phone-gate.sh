@@ -44,7 +44,8 @@
 #          revoke passkeys. A credential left in probation reads discarded 15 min after its finish, its confirm is
 #          no_window, and the timer writes its PASSKEY discarded record.
 # phone    #25, phone approvals, after serve, on its stand-in's ready phone path: rootd with its test file.write
-#          effect (AGENTBOX_TEST_GATE_EFFECT), tasks with no launch and its runner held on request
+#          effect (AGENTBOX_TEST_GATE_EFFECT) and agent ph's app ph (AGENTBOX_TEST_APPS, #746), which its writes name,
+#          tasks with no launch and its runner held on request
 #          (AGENTBOX_TEST_CLAIM_HOLD); a throwaway approver root adds, whose SSH signatures the stage makes on the box;
 #          and the software authenticator, which keeps a passkey's key in a file and approves a row as approvald would
 #          (authn assert: pending.get, then pending.approve_webauthn). A tainted task's file.write gets cli_or_phone,
@@ -532,8 +533,8 @@ install -m 0755 /tmp/authn $G/authn
 E=$M/gate-effect HOLD=/run/agentbox-claim-hold KD=$G/keys RS=/run/systemd/system GIT=$M/git GP=gp-$(date +%s)
 install -d -m 0700 $E && rm -f $E/* $HOLD $G/gp $G/gp.pub $G/gx $G/gx.pub && rm -rf $KD && install -d -o agentbox-approve -g agentbox-approve -m 0700 $KD
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d
-printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_GATE_EFFECT=%s AGENTBOX_TEST_CLAIM_HOLD=%s\n' $E $HOLD > $RS/agentbox-rootd.service.d/50-phone.conf
-printf '[Service]\nEnvironment=AGENTBOX_TEST_GATE_EFFECT=1 AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-phone.conf
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_GATE_EFFECT=%s AGENTBOX_TEST_CLAIM_HOLD=%s AGENTBOX_TEST_APPS=ph/ph\n' $E $HOLD > $RS/agentbox-rootd.service.d/50-phone.conf
+printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-phone.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
 check "#25 rootd runs the test file.write effect, starts tasks with no launch and holds its runner on request, on the stand-in's ready phone path" '
   systemctl is-active -q agentbox-rootd agentboxd && [ "$(state)" = "ready " ]'
@@ -784,8 +785,8 @@ no_health_timer
 E=$M/gate-effect RS=/run/systemd/system
 install -m 0755 /tmp/front $G/front && install -d -m 0700 $E && rm -f "${E:?}"/* $G/spki
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d
-printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_GATE_EFFECT=%s\n' $E > $RS/agentbox-rootd.service.d/50-phone.conf
-printf '[Service]\nEnvironment=AGENTBOX_TEST_GATE_EFFECT=1 AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-phone.conf
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_GATE_EFFECT=%s AGENTBOX_TEST_APPS=ph/ph\n' $E > $RS/agentbox-rootd.service.d/50-phone.conf
+printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-phone.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
 $A agent list | grep -q '"name":"ph"' || $A agent add --name ph >/dev/null
 # the stand-in front, as root as tailscaled runs, on what the stand-in tailscale reports; and the hostile app for /x

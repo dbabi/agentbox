@@ -101,17 +101,24 @@ func newCASRig(t *testing.T) *casRig {
 	return g
 }
 
-// taskFor registers a live task of agent's with an ask budget, adding the agent if it is new.
+// taskFor registers a live task of agent's, as the agent's own uid, with an ask budget, adding the agent if it is new.
+// The agent gets the app its writes name, web, as AGENTBOX_TEST_APPS gives it on a test box: the resolver finds a
+// path's app among the task's agent's own, by the task's uid (#746).
 func (g *casRig) taskFor(t *testing.T, agent string, budget int) string {
 	t.Helper()
-	if _, err := accounts.Lookup(g.s.db, agent); err != nil {
-		if _, err := accounts.Add(g.s.db, agent, 0, time.Now()); err != nil {
+	a, err := accounts.Lookup(g.s.db, agent)
+	if err == nil {
+		_, err = accounts.LookupApp(g.s.db, a.N, "web")
+	}
+	if err != nil {
+		testApp(t, g.s.db, agent, "web") // the agent first, if it is new
+		if a, err = accounts.Lookup(g.s.db, agent); err != nil {
 			t.Fatal(err)
 		}
 	}
 	id := ids.New(ids.Task)
 	if _, err := g.s.db.Exec(`INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, started_at, asks_budget)
-		VALUES(?,?,?,?,?,?,?,?,?)`, id, agent, 70001, `["agent:`+agent+`"]`, "admin:x", ids.New(ids.Trace), time.Now().Add(time.Hour).UnixMilli(),
+		VALUES(?,?,?,?,?,?,?,?,?)`, id, agent, a.UID(), `["agent:`+agent+`"]`, "admin:x", ids.New(ids.Trace), time.Now().Add(time.Hour).UnixMilli(),
 		time.Now().UnixMilli(), budget); err != nil {
 		t.Fatal(err)
 	}

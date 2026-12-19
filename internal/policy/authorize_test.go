@@ -209,7 +209,7 @@ func TestDenyCodes(t *testing.T) {
 	} {
 		r := app("a/web", "a", false)
 		if c.ctx == c1 {
-			r = synthApp("a/web")
+			r = MissingApp("a/web")
 		}
 		if d := s.Authorize(goldenInput(t, "app.deploy", chain1, c.ctx, r)); d.Outcome != Ask || d.Cause != c.cause || d.Code != (ops.Code{}) {
 			t.Errorf("%+v: %+v, want an ask for %s", c.ctx, d, c.cause)
@@ -407,7 +407,7 @@ func TestNoExistenceBit(t *testing.T) {
 @id("hide-o-inbox") forbid(principal, action, resource is Agentbox::Inbox) when { resource.owner == Agentbox::Agent::"o" };`)
 	others := map[string][2]Resource{ // o's item, and the missing one
 		"Task":        {variants("Task")[3].r, task("task_other", nil)},
-		"App":         {app("o/web", "o", false), synthApp("o/web")},
+		"App":         {app("o/web", "o", false), MissingApp("o/web")},
 		"MemoryScope": {memScope("agent/o"), memScope("agent/zz")},
 		"Lease":       {variants("Lease")[2].r, Resource{Type: "Lease", ID: "repo:x:main"}},
 		"Inbox":       {inbox("o"), inbox("zz")},

@@ -206,8 +206,9 @@ rm -f /tmp/tg-fenced # a rerun on the same box starts with no failed fence wait
 # --- setup: the agent, the test CLI, and the broker stand-ins ---
 check "the task seccomp profile is installed, root-owned, from the release" '[ "$(stat -c "%U %a" /var/lib/agentbox/control/seccomp-task.json)" = "root 644" ] &&
   cmp /var/lib/agentbox/control/seccomp-task.json /var/lib/agentbox/current/seccomp/seccomp-task.json && grep -q EOPNOTSUPP /var/lib/agentbox/control/seccomp-task.json'
-check "podman is installed, and PAM login skips pam_motd for ag-* users right before the motd lines" 'podman --version &&
-  grep -B1 -m1 "pam_motd.so" /etc/pam.d/login | head -1 | grep -qx "session \[success=2 default=ignore\] pam_succeed_if.so quiet user =~ ag-\*"'
+check "podman is installed, and PAM login skips pam_motd for the agent and app uids 70001-71999, in one line right before the motd lines (#746)" 'podman --version &&
+  grep -B1 -m1 "pam_motd.so" /etc/pam.d/login | head -1 | grep -qx "session \[success=2 default=ignore\] pam_succeed_if.so quiet uid >= 70001 uid <= 71999" &&
+  ! grep -qF "user =~ ag-*" /etc/pam.d/login'
 check "agent add: ag-gt, uid 70000+N, its sub-id block, linger, root-owned XDG and HOME" '$B agent add --name gt &&
   U=$(id -u ag-gt) && [ $U -gt 70000 ] && N=$((U-70000)) && grep -qx "ag-gt:$((0x70000000 + N*65536)):65536" /etc/subuid &&
   [ -e /var/lib/systemd/linger/ag-gt ] && [ "$(stat -c %U $X/config $X/config/containers/storage.conf $H | sort -u)" = root ] &&

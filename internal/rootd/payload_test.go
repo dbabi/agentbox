@@ -24,6 +24,7 @@ import (
 	"agentbox/internal/jcs"
 	"agentbox/internal/ops"
 	"agentbox/internal/render"
+	"agentbox/internal/rootd/accounts"
 )
 
 var update = flag.Bool("update", false, "rewrite the goldens in testdata (p-golden.json, git-requests.golden, phone-eligible.golden) with what rootd makes now")
@@ -135,9 +136,11 @@ func with(m map[string]any, kv ...any) map[string]any {
 	return out
 }
 
-// writeBound is the test file.write effect's bound inputs for args (#737): its executor's own binding.
+// writeBound is the test file.write effect's bound inputs for args (#737): its executor's own binding, with the path's
+// app the resolver found as number 1, the first app a test box makes (#746).
 func writeBound(args map[string]any) map[string]any {
-	b, _ := testWrite{}.Bind(nil, nil, args)
+	app, _, _ := strings.Cut(strings.TrimPrefix(str(args, "path"), "/srv/"), "/")
+	b, _ := testWrite{}.Bind(nil, &bindCtx{res: resolved{app: accounts.App{M: 1, Name: app}}}, args)
 	return b.bound
 }
 
