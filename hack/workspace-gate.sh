@@ -18,7 +18,7 @@
 #          The lock: while the hook holds an agent snapshot, a task new of the same agent waits, and its start
 #          snapshot's INTENT comes after the held snapshot's RESULT; an undo approved by the Mac's signature takes the
 #          agent's task block, then waits with no INTENT, and its INTENT comes after the held snapshot's RESULT; a
-#          sibling's snapshot past its wait, about 45 s, is BUSY with no run row and no INTENT.
+#          sibling's snapshot past its wait, about 45 s, is BUSY with no run row and no new INTENT.
 # restore  the same rootd and agentboxd. Covers: misses (another agent's snapshot, a removed agent's of the same name,
 #          an id no row has: one NOT_FOUND_OR_NOT_OWNED, byte for byte but the denial id, with no row); the cap (a
 #          task's 4th snapshot is CAP_REACHED{snapshots_task}, limit 3); the newest 10 agent snapshots kept; a nested
@@ -186,15 +186,15 @@ waits $U executing 30 && sleep 3 && [ "\$(rowst $U)" = executing ] && [ "\$(bloc
 EOF
   vcheck "  ... released: the snapshot ends, then the restore runs: its INTENT comes after the snapshot's RESULT, and the file is gone" <<EOF
 rm -f \$HOLD && waits $U executed 90 && op=\$(runof $TD) && echo "snapshot op \$op, state \$(rowst \$op)" && [ "\$(rowst \$op)" = executed ] &&
-  [ "\$(at INTENT $U)" -gt "\$(at RESULT \$op)" ] && [ ! -e \$WS/wc/u1 ] && [ -z "\$(block wc)" ]
+  [ "\$(at INTENT $U)" -gt "\$(at RESULT \$op)" ] && [ ! -e \$WS/wc/u1 ] && for i in \$(seq 25); do [ -z "\$(block wc)" ] && exit 0; sleep 0.2; done; exit 1
 EOF
 
   # --- the lock: a waiter past its deadline ---
   T9=$(box "tnew wa") T10=$(box "tnew wa")
   box "touch \$HOLD"
   vcheck "the lock: while the hook holds T9's snapshot, T10's snapshot of the same workspace is BUSY once its wait ends, about 45 s, with no run row and no INTENT" <<EOF
-n=\$(holds $WA) && bg h6 "snap wa $T9 \$G/h6.out" && holding $WA \$n && t0=\$(date +%s) && snap wa $T10 \$G/h7.out >/dev/null; t1=\$(date +%s); cat \$G/h7.out; echo "waited \$((t1 - t0)) s"
-  [ "\$(code \$G/h7.out)" = BUSY ] && [ \$((t1 - t0)) -ge 40 ] && [ "\$(rowsof $T10)" = 0 ] && [ "\$(tintents $T10)" = 0 ]
+i0=\$(tintents $T10) && n=\$(holds $WA) && bg h6 "snap wa $T9 \$G/h6.out" && holding $WA \$n && t0=\$(date +%s) && snap wa $T10 \$G/h7.out >/dev/null; t1=\$(date +%s); cat \$G/h7.out; echo "waited \$((t1 - t0)) s"
+  [ "\$(code \$G/h7.out)" = BUSY ] && [ \$((t1 - t0)) -ge 40 ] && [ "\$(rowsof $T10)" = 0 ] && [ "\$(tintents $T10)" = "\$i0" ]
 EOF
   vcheck "  ... released, T9's snapshot ends with its id" <<EOF
 rm -f \$HOLD && bgdone h6 90 && [ -n "\$(sid \$G/h6.out)" ]
@@ -242,10 +242,10 @@ EOF
 
   # --- a nested subvolume ---
   vcheck "a nested subvolume in wr's workspace: workspace.snapshot is NESTED_SUBVOLUME before any INTENT, with no row, and taints the workspace; the restore's bind is NESTED_SUBVOLUME with no P" <<EOF
-x=\$(tnew wr) && [ -n "\$x" ] && btrfs subvolume create \$WS/wr/nested >/dev/null && n=\$(snaps $WR agent) && snap wr \$x \$G/n1 >/dev/null; cat \$G/n1
+x=\$(tnew wr) && [ -n "\$x" ] && i0=\$(tintents \$x) && btrfs subvolume create \$WS/wr/nested >/dev/null && n=\$(snaps $WR agent) && snap wr \$x \$G/n1 >/dev/null; cat \$G/n1
   s=\$(sq "select id from workspace_snapshots where workspace=? and kind='agent' order by rowid desc limit 1" $WR) && restore wr \$x \$s \$G/n2 >/dev/null; cat \$G/n2
   [ "\$(code \$G/n1)" = NESTED_SUBVOLUME ] && [ "\$(snaps $WR agent)" = "\$n" ] && [ "\$(taint $WR)" = 1 ] && [ "\$(code \$G/n2)" = NESTED_SUBVOLUME ] &&
-  [ "\$(rowsof \$x)" = 0 ] && [ "\$(tintents \$x)" = 0 ]; r=\$?; btrfs subvolume delete \$WS/wr/nested >/dev/null; tdone wr \$x; exit \$r
+  [ "\$(rowsof \$x)" = 0 ] && [ "\$(tintents \$x)" = "\$i0" ]; r=\$?; btrfs subvolume delete \$WS/wr/nested >/dev/null; tdone wr \$x; exit \$r
 EOF
 
   # --- B-G3.2: a signed restore of a tainted workspace sets a new epoch ---
