@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"agentbox/internal/rootd/resolve"
 )
 
 func TestEnv(t *testing.T) {
@@ -35,6 +37,25 @@ func TestEnv(t *testing.T) {
 	}
 	if a := PodmanArgs(false, ""); a[0] != "-e" || len(a) != 2*len(off) {
 		t.Errorf("PodmanArgs: %q", a)
+	}
+}
+
+// #445: the filter GOPROXY needs proxy.golang.org:443 alone, the cache both deputy hosts, each on the agent's own list:
+// a fill reads sum.golang.org too.
+func TestGoCache(t *testing.T) {
+	dir := t.TempDir()
+	for a, l := range map[string]string{"ga": "proxy.golang.org:443\nsum.golang.org:443\n", "gb": "proxy.golang.org:443\n",
+		"gc": "sum.golang.org:443\n", "gd": "proxy.golang.org:443\nsum.golang.org:8443\n"} {
+		os.WriteFile(filepath.Join(dir, a+".list"), []byte(l), 0o644)
+	}
+	l, err := resolve.LoadLists(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for a, want := range map[string][2]bool{"ga": {true, true}, "gb": {true, false}, "gc": {false, false}, "gd": {true, false}, "ge": {false, false}} {
+		if got := [2]bool{l.Allowed("proxy", a, GoProxyEntry), GoCache(l, a)}; got != want {
+			t.Errorf("%s: filter GOPROXY, cache %v, want %v", a, got, want)
+		}
 	}
 }
 
