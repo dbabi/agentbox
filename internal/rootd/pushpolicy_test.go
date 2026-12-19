@@ -902,7 +902,7 @@ func TestUnsignedSet(t *testing.T) {
 		"gh.pr.create":  {"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"},
 		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}, "gh.issue.comment": {"remote": "origin", "number": 7, "body": "b"},
 		"repo.merge": {"p": "app", "srcOid": oidB, "dstOid": oidA}, "net.allow_domain": {"host": "new.example", "port": 443, "reason": "r"},
-		"ask.batch": {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}},
+		"ask.batch":      {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}},
 		"os.pkg.install": {"packages": []any{"jq"}}, "os.pkg.remove": {"packages": []any{"curl"}}}
 	unsigned := func() string {
 		var ran []string
@@ -910,7 +910,7 @@ func TestUnsignedSet(t *testing.T) {
 			if !o.AgentCallable() || g.s.executor(o.Name) == nil {
 				continue
 			}
-			g.task, g.c = g.startTask(t) // a clean task for each: its asks stay under every cap
+			g.task, g.c = g.startTask(t)                // a clean task for each: its asks stay under every cap
 			g.s.db.Exec(`DELETE FROM cas_reservations`) // and no earlier case's ask holds claude's CAS slot (#738)
 			a, ok := args[o.Name]
 			if !ok {
