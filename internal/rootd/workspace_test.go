@@ -362,8 +362,7 @@ func TestWorkspaceLock(t *testing.T) {
 	if u.intents(start) != 0 || len(cleared) != 0 {
 		t.Fatalf("a waiter ran while the snapshot held the lock: start INTENTs %d, clear %d", u.intents(start), len(cleared))
 	}
-	u.s.tasks.cfg.SnapshotHold = "" // the waiters' own snapshots don't hold
-	release()
+	release() // and the waiters' own snapshots find no hold file
 	if rep := <-done; rep["ok"] != true {
 		t.Fatal(rep, u.record("RESULT", op))
 	}
@@ -395,7 +394,6 @@ func TestWorkspaceLock(t *testing.T) {
 	if u.intents(undo) != 0 {
 		t.Fatal("the restore wrote its INTENT while a snapshot held the lock")
 	}
-	u.s.tasks.cfg.SnapshotHold = ""
 	release()
 	if rep := <-done; rep["ok"] != true {
 		t.Fatal(rep)
@@ -423,7 +421,6 @@ func TestWorkspaceLock(t *testing.T) {
 	if err := u.s.tasks.snapshot(acct, "task:"+t5, t5, "task-start", busy, startWait); !errors.Is(err, errBusy) || u.intents(busy) != 0 {
 		t.Errorf("a start snapshot past its wait: %v, %d INTENTs", err, u.intents(busy))
 	}
-	u.s.tasks.cfg.SnapshotHold = ""
 	release()
 	<-done
 	u.end(t, t4)
