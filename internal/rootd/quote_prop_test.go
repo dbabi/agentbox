@@ -61,6 +61,10 @@ func newPropRig(t *testing.T) *propRig {
 	}
 	// the agent's and the box's caps never reach a quote (D-G3): the cases keep under them
 	g.budgets(t, "ask.agent_24h = 1000000\nask.agent_ops_24h = 1000000\n")
+	withPlanner(t, g.s, g.dir) // os.pkg.*'s binder plans with stand-in units (#739)
+	if err := g.s.osp.refresh(); err != nil {
+		t.Fatal(err)
+	}
 	return g
 }
 
@@ -158,7 +162,8 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 		if o.Quotable {
 			quotable = append(quotable, o)
 		}
-		if o.Quotable && (executors[o.Name] != nil || o.Name == "file.write") {
+		// os.pkg.* bind too (#739), at the share every quotable op gets: the seeded cases of the ops before them stay
+		if o.Quotable && (executors[o.Name] != nil || o.Name == "file.write") && !strings.HasPrefix(o.Name, "os.pkg.") {
 			bound = append(bound, o)
 		}
 	}
@@ -213,7 +218,11 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 		if len(quoted) == len(filled) && o.Rootd {
 			g.ans["exists"], g.ans["contains"], g.ans["tip"] = true, true, str(quoted, "dstOid")
 			dig := g.s.policy.Load().Digest()
-			if bo, rep := g.s.bindOp(o, taskRow{task: task, agent: "claude"}, quoted, cedarOutcome{v: verdictRun}, dig, false); rep == nil && bo.ex != nil {
+			bo, rep := g.s.bindOp(o, taskRow{task: task, agent: "claude"}, quoted, cedarOutcome{v: verdictRun}, dig, false)
+			if bo.c != nil {
+				bo.c.ticket.Close() // a CAS binder's admission: the row below takes none
+			}
+			if rep == nil && bo.ex != nil {
 				if key, err := matchKey(o, bo.b); err == nil {
 					switch k := rng.IntN(20); {
 					case k < 2:
@@ -272,6 +281,11 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			g.ans = map[string]any{"ok": true, "exists": true, "contains": true, "tip": tip}
 		}
 		args, _ := json.Marshal(filled)
+		if strings.HasPrefix(o.Name, "os.pkg.") {
+			// the quote skips admission, which can only refuse: the submit it matches is one admission passes, so the
+			// earlier cases' asks hold no CAS slot of claude's or the box's
+			g.s.db.Exec(`DELETE FROM cas_reservations`)
+		}
 		var sub []byte
 		if o.Rootd {
 			cb, _ := json.Marshal(cedar)

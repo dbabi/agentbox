@@ -355,8 +355,13 @@ func matchKey(o ops.Op, b binding) (string, error) {
 	}
 	bound := maps.Clone(b.bound)
 	delete(bound, "marker")
-	if o.Name == "net.allow_domain" {
+	switch o.Name {
+	case "net.allow_domain":
 		delete(bound, "secrets")
+	case "os.pkg.install", "os.pkg.remove":
+		// the words, not the closure (#739): a quote plans nothing, so only the words give it the submit's key, and a
+		// human's denial of the words holds in the task whatever snapshot a retry would plan against
+		bound = nil
 	}
 	return approval.MatchKey(o.Name, args, bound)
 }

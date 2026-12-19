@@ -160,6 +160,10 @@ func TestFloorOutcome(t *testing.T) {
 	}
 }
 
+// ownReads are the reads rootd answers itself, with no executor: the quote, the task's asks, and the generations and
+// the lists snapshot (#739).
+var ownReads = []string{"ask.quote", "ask.status", "os.generations", "pkg.search"}
+
 // #26 C-G5: testdata/c-g5-floor.golden pins the floor's outcome for every op an agent may call, clean and tainted, with
 // Cedar's Run: run, or the NEEDS_SIGNATURE an ask answers with, its code, reason and channel, after the finer reason
 // only humans see; repo.push for each standing push policy case. An op this release doesn't run says what a task gets
@@ -189,7 +193,7 @@ func TestFloorGolden(t *testing.T) {
 			note = "; agentboxd runs it, not built in this release: UNKNOWN_OP"
 		case o.Name == "file.write":
 			note = "; an executor only on a test box (AGENTBOX_TEST_GATE_EFFECT), else FLOOR_NEVER{never_available}"
-		case executors[o.Name] == nil && !(o.TaintsOutput && strings.HasPrefix(o.Name, "gh.")) && o.Name != "ask.quote" && o.Name != "ask.status":
+		case executors[o.Name] == nil && !(o.TaintsOutput && strings.HasPrefix(o.Name, "gh.")) && !slices.Contains(ownReads, o.Name):
 			note = "; no executor in this release: FLOOR_NEVER{never_available}"
 		}
 		if o.Sig == ops.SigPolicy {

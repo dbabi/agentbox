@@ -14,34 +14,41 @@ import (
 	"time"
 
 	"agentbox/internal/approval"
+	"agentbox/internal/budgets"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/cas"
 	"agentbox/internal/rootd/osplan"
 )
 
-// osRig is the CAS rig with a planner: its units are stand-ins that count each mode's runs. A lists unit writes the
-// lists of pkgs (each origin's main Packages; plain InRelease files, which the test's gpgv passes as signed by the
-// origin's key); a plan unit writes apt's simulation and URIs from plans, by the request's words.
-type osRig struct {
-	*casRig
+// osUnits stand in for the osbuild-fetch@ units, and count each mode's runs. A lists unit writes the lists of pkgs
+// (each origin's main Packages, and plain InRelease files, which the test's gpgv passes as signed by the origin's key);
+// a plan unit writes plans' simulation and URIs for its words, else an Inst of each word's newest listed version and a
+// Remv of each name-.
+type osUnits struct {
 	mu    sync.Mutex
 	runs  map[string]int
 	pkgs  map[string]string
 	plans map[string][2]string // words joined by a space: sim.txt, uris.txt
+	vers  map[string][2]string // a word's version and .deb bytes for the plan it makes
 	fail  error
 }
 
 func sha5(b string) string { h := sha512.Sum512([]byte(b)); return hex.EncodeToString(h[:]) }
+
 func pkgStanza(name, ver, body string) string {
 	return fmt.Sprintf("Package: %s\nVersion: %s\nArchitecture: arm64\nFilename: pool/%s.deb\nSize: %d\nSHA256: %s\nSHA512: %s\n\n", name, ver, name,
 		len(body), sha(body), sha5(body))
 }
 
-func newOSRig(t *testing.T) *osRig {
+// withPlanner gives s a planner whose units are osUnits, a gpgv and a booted generation for the test, and a content
+// store if it has none. Its snapshot lists hello (2.10-5, and 2.10-6 in resolute-security), curl, jq and big; its base
+// has hello 2.10-5, curl 7.0 and jq 1.6, so every word D-G4's cases send passes (quote_prop_test.go).
+func withPlanner(t *testing.T, s *server, dir string) *osUnits {
 	t.Helper()
-	r := &osRig{casRig: newCASRig(t), runs: map[string]int{}, plans: map[string][2]string{}, pkgs: map[string]string{
-		"ubuntu/resolute":          pkgStanza("hello", "2.10-5", "hello5") + pkgStanza("big", "1.0", "0123456789"),
-		"ubuntu/resolute-security": pkgStanza("hello", "2.10-6", "hello6"),
-	}}
+	u := &osUnits{runs: map[string]int{}, plans: map[string][2]string{},
+		pkgs: map[string]string{"ubuntu/resolute": pkgStanza("hello", "2.10-5", "hello5") + pkgStanza("big", "1.0", "0123456789") +
+			pkgStanza("curl", "8.0", "curl8") + pkgStanza("jq", "1.7", "jq17"), "ubuntu/resolute-security": pkgStanza("hello", "2.10-6", "hello6")},
+		vers: map[string][2]string{"hello": {"2.10-6", "hello6"}, "big": {"1.0", "0123456789"}, "curl": {"8.0", "curl8"}, "jq": {"1.7", "jq17"}}}
 	saved, savedBooted := osplan.Gpgv, booted
 	t.Cleanup(func() { osplan.Gpgv, booted = saved, savedBooted })
 	osplan.Gpgv = func(keyring, file string) ([]byte, []byte, error) {
@@ -54,20 +61,47 @@ func newOSRig(t *testing.T) *osRig {
 		return b, []byte("[GNUPG:] VALIDSIG " + fp[0] + " d 1 0 4 0 1 10 01 " + fp[0] + "\n"), err
 	}
 	booted = func() (string, string, error) { return "gen-3", "7.0.0-43-generic", nil }
-	status := filepath.Join(r.dir, "status")
-	os.WriteFile(status, []byte("Package: hello\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.10-5\n\n"), 0o644)
-	p := newPlanner(filepath.Join(r.dir, "os", "lists"), filepath.Join(r.dir, "os", "fetch"), "../../apt", "/bin/agentbox", "arm64", nil)
-	p.status = status
-	p.run = r.unit
-	r.s.osp = p
-	r.plans["hello"] = [2]string{"Inst hello [2.10-5] (2.10-6 Ubuntu:26.04/resolute-security [arm64])\n",
-		fmt.Sprintf("'http://m/pool/hello.deb' hello_2.10-6_arm64.deb 6 SHA512:%s\n", sha5("hello6"))}
-	r.plans["big"] = [2]string{"Inst big (1.0 Ubuntu:26.04/resolute [arm64])\n", fmt.Sprintf("'http://m/pool/big.deb' big_1.0_arm64.deb 10 SHA256:%s\n", sha("0123456789"))}
-	r.plans["hello-"] = [2]string{"Remv hello [2.10-5]\n", ""}
+	status := filepath.Join(dir, "status")
+	os.WriteFile(status, []byte("Package: hello\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.10-5\n\n"+
+		"Package: curl\nStatus: install ok installed\nArchitecture: arm64\nVersion: 7.0\n\n"+
+		"Package: jq\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.6\n\n"), 0o644)
+	if s.cas == nil {
+		d := filepath.Join(dir, "cas")
+		os.Mkdir(d, 0o755)
+		s.cas = &cas.Store{DB: s.db, Dir: d, Budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) },
+			Space: func() (uint64, uint64, error) { return 100 << 30, 50 << 30, nil }, Fenced: s.fenced.Load, Full: s.casFull}
+		if err := s.cas.Init(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			filepath.WalkDir(d, func(p string, e os.DirEntry, err error) error {
+				if err == nil && e.IsDir() {
+					os.Chmod(p, 0o700)
+				}
+				return nil
+			})
+		})
+	}
+	p := newPlanner(filepath.Join(dir, "os", "lists"), filepath.Join(dir, "os", "fetch"), "../../apt", "/bin/agentbox", "arm64", nil)
+	p.status, p.run = status, u.unit
+	s.osp = p
+	return u
+}
+
+// osRig is the CAS rig with a planner.
+type osRig struct {
+	*casRig
+	*osUnits
+}
+
+func newOSRig(t *testing.T) *osRig {
+	t.Helper()
+	r := &osRig{casRig: newCASRig(t)}
+	r.osUnits = withPlanner(t, r.s, r.dir)
 	return r
 }
 
-func (r *osRig) unit(u osplan.Unit) error {
+func (r *osUnits) unit(u osplan.Unit) error {
 	r.mu.Lock()
 	r.runs[u.Mode]++
 	fail := r.fail
@@ -102,7 +136,19 @@ func (r *osRig) unit(u osplan.Unit) error {
 	case osplan.ModePlan:
 		out, ok := r.plans[strings.Join(u.Words, " ")]
 		if !ok {
-			return fmt.Errorf("no plan for %q", u.Words)
+			for _, w := range u.Words {
+				if name, rm := strings.CutSuffix(w, "-"); rm {
+					out[0] += fmt.Sprintf("Remv %s\n", name)
+					continue
+				}
+				name := strings.Split(w, "=")[0]
+				v, ok := r.vers[name]
+				if !ok {
+					return fmt.Errorf("no plan for %q", u.Words)
+				}
+				out[0] += fmt.Sprintf("Inst %s (%s x [arm64])\n", name, v[0])
+				out[1] += fmt.Sprintf("'http://m/pool/%s.deb' %s_%s_arm64.deb %d SHA512:%s\n", name, name, v[0], len(v[1]), sha5(v[1]))
+			}
 		}
 		os.WriteFile(filepath.Join(u.Work, osplan.SimFile), []byte(out[0]), 0o644)
 		os.WriteFile(filepath.Join(u.Work, osplan.URIsFile), []byte(out[1]), 0o644)
@@ -110,7 +156,7 @@ func (r *osRig) unit(u osplan.Unit) error {
 	return nil
 }
 
-func (r *osRig) ran(mode string) int {
+func (r *osUnits) count(mode string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.runs[mode]
@@ -136,12 +182,12 @@ func TestOSPkgBind(t *testing.T) {
 	if d := denial(r.ask(task, "claude", "os.pkg.install", "hello")); d.Code != "BUSY" {
 		t.Fatalf("no snapshot: %+v", d)
 	}
-	for i := 0; i < 100 && r.ran(osplan.ModeLists) == 0; i++ {
+	for i := 0; i < 100 && r.count(osplan.ModeLists) == 0; i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
 	r.s.osp.refreshMu.Lock() // the kicked refresh has ended
 	r.s.osp.refreshMu.Unlock()
-	if r.ran(osplan.ModeLists) != 1 || r.ran(osplan.ModePlan) != 0 {
+	if r.count(osplan.ModeLists) != 1 || r.count(osplan.ModePlan) != 0 {
 		t.Fatalf("units %v", r.runs)
 	}
 	// a quote: no unit, no row, no reservation
@@ -149,23 +195,23 @@ func TestOSPkgBind(t *testing.T) {
 	if rep := r.s.taskOp(runOp(r.s, request{Op: "task.op", Name: "ask.quote", Task: task, Agent: "claude", Args: q})); rep["ok"] != true {
 		t.Fatalf("quote: %v", rep)
 	}
-	if r.ran(osplan.ModePlan) != 0 || r.n(t, `SELECT count(*) FROM cas_reservations`) != 0 || r.n(t, `SELECT count(*) FROM pending`) != 0 {
+	if r.count(osplan.ModePlan) != 0 || r.n(t, `SELECT count(*) FROM cas_reservations`) != 0 || r.n(t, `SELECT count(*) FROM pending`) != 0 {
 		t.Fatal("a quote ran a unit or wrote")
 	}
 	// a word that names nothing, before any unit
 	if d := denial(r.ask(task, "claude", "os.pkg.install", "hello", "nosuch")); d.Code != "INVALID_ARGS" || d.Subject.Pointer != "/packages/1" {
 		t.Errorf("an unlisted word: %+v", d)
 	}
-	if d := denial(r.ask(task, "claude", "os.pkg.remove", "big")); d.Code != "INVALID_ARGS" || d.Subject.Pointer != "/packages/0" {
+	if d := denial(r.ask(task, "claude", "os.pkg.remove", "big", "curl")); d.Code != "INVALID_ARGS" || d.Subject.Pointer != "/packages/0" {
 		t.Errorf("a removal of a package not installed: %+v", d)
 	}
-	if r.ran(osplan.ModePlan) != 0 {
+	if r.count(osplan.ModePlan) != 0 {
 		t.Fatal("a refused word started a unit")
 	}
 	// a third plan unit at once
 	r.s.osp.slots <- struct{}{}
 	r.s.osp.slots <- struct{}{}
-	if d := denial(r.ask(task, "claude", "os.pkg.install", "hello")); d.Code != "BUSY" || r.ran(osplan.ModePlan) != 0 {
+	if d := denial(r.ask(task, "claude", "os.pkg.install", "hello")); d.Code != "BUSY" || r.count(osplan.ModePlan) != 0 {
 		t.Errorf("a third plan unit: %+v", d)
 	}
 	<-r.s.osp.slots
@@ -173,7 +219,7 @@ func TestOSPkgBind(t *testing.T) {
 	// the ask
 	rep := r.ask(task, "claude", "os.pkg.install", "hello")
 	d := denial(rep)
-	if d.Code != "NEEDS_SIGNATURE" || r.ran(osplan.ModePlan) != 1 {
+	if d.Code != "NEEDS_SIGNATURE" || r.count(osplan.ModePlan) != 1 {
 		t.Fatalf("ask: %v", rep)
 	}
 	var bound string
@@ -192,7 +238,7 @@ func TestOSPkgBind(t *testing.T) {
 	}
 	// the agent's second ask, from another task: own_cas_pending, before any unit
 	task2 := r.taskFor(t, "claude", 5)
-	if d := denial(r.ask(task2, "claude", "os.pkg.install", "big")); d.Code != "ADMISSION_REJECTED" || d.What != "own_cas_pending" || r.ran(osplan.ModePlan) != 1 {
+	if d := denial(r.ask(task2, "claude", "os.pkg.install", "big")); d.Code != "ADMISSION_REJECTED" || d.What != "own_cas_pending" || r.count(osplan.ModePlan) != 1 {
 		t.Errorf("a second ask: %+v", d)
 	}
 	// another agent's closure over os.plan_max_bytes
@@ -214,7 +260,7 @@ func TestOSPkgBind(t *testing.T) {
 	r.s.osp.fetched = time.Now().Add(-8 * 24 * time.Hour)
 	r.s.osp.tried = time.Now().Add(-6 * time.Minute)
 	r.s.osp.mu.Unlock()
-	n := r.ran(osplan.ModeLists)
+	n := r.count(osplan.ModeLists)
 	for i := 0; i < 3; i++ {
 		if d := denial(r.ask(other, "codex", "os.pkg.install", "hello")); d.Code != "BUSY" {
 			t.Errorf("a stale snapshot: %+v", d)
@@ -222,8 +268,8 @@ func TestOSPkgBind(t *testing.T) {
 	}
 	r.s.osp.refreshMu.Lock()
 	r.s.osp.refreshMu.Unlock()
-	if r.ran(osplan.ModeLists) != n+1 {
-		t.Errorf("%d refreshes for a stale snapshot, want 1", r.ran(osplan.ModeLists)-n)
+	if r.count(osplan.ModeLists) != n+1 {
+		t.Errorf("%d refreshes for a stale snapshot, want 1", r.count(osplan.ModeLists)-n)
 	}
 }
 
@@ -300,7 +346,7 @@ func TestMaintRun(t *testing.T) {
 	if rep := r.s.admin(request{Op: "maint.run"}, peer{uid: 1000}); rep["ok"] != false {
 		t.Errorf("an admin's maint.run: %v", rep)
 	}
-	if rep := r.s.admin(request{Op: "maint.run"}, peer{uid: 0}); rep["ok"] != true || rep["lists"] != "refreshed" || r.ran(osplan.ModeLists) != 1 {
+	if rep := r.s.admin(request{Op: "maint.run"}, peer{uid: 0}); rep["ok"] != true || rep["lists"] != "refreshed" || r.count(osplan.ModeLists) != 1 {
 		t.Errorf("maint.run: %v", rep)
 	}
 	r.fail = errors.New("the mirror does not answer")
