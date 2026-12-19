@@ -15,7 +15,7 @@ import (
 )
 
 // checkQuota is the qgroup monitor (#79), on rootd's timer and on the admin op quota.check. Inconsistent qgroups mean
-// 2/0 limits nothing, so rootd fences its writers: every agent slice frozen, writing ops refused BUSY. Then it alerts,
+// 2/0 limits nothing, so rootd fences its writers: every agent and app slice frozen, writing ops refused BUSY. Then it alerts,
 // rescans, and thaws only once the rescan succeeded and the flag reads 0. It returns whether the fence is up; while a
 // repair runs, a second call returns at once. Consistent qgroups also get 2/0's limit moved with the usage outside
 // 2/0, so that usage never eats the reserve (#209).
@@ -139,14 +139,20 @@ func (s *server) moveLimit() {
 // the thaw (#425).
 var frozenSvcs = map[string]string{"proxy": ProxyUnit, "git": GitUnit}
 
-// freeze sets cgroup.freeze on every active agent's user slice (its user manager, tasks and attach) and on frozenSvcs.
-// A unit with no cgroup has nothing running. shortcut: a service that starts or restarts while the fence is up (its
-// socket, a secret.set, a firewall repair) runs unfrozen until the next check; the tasks that feed it are frozen, and
-// rootd refuses the admin ops that write through it, so it has nothing to write meanwhile.
+// freeze sets cgroup.freeze on every active agent's user slice (its user manager, tasks and attach), on every live
+// app's (its user manager, builds and pods, #746), and on frozenSvcs. A unit with no cgroup has nothing running.
+// shortcut: a service that starts or restarts while the fence is up (its socket, a secret.set, a firewall repair) runs
+// unfrozen until the next check; the tasks that feed it are frozen, and rootd refuses the admin ops that write through
+// it, so it has nothing to write meanwhile.
 func (s *server) freeze(on bool) {
 	all, err := accounts.List(s.db)
 	if err != nil {
 		log.Printf("quota: freeze %v: agents: %v", on, err)
+		return
+	}
+	apps, err := accounts.ListApps(s.db)
+	if err != nil {
+		log.Printf("quota: freeze %v: apps: %v", on, err)
 		return
 	}
 	v := []byte("0")
@@ -157,9 +163,17 @@ func (s *server) freeze(on bool) {
 	for _, unit := range frozenSvcs {
 		cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", unit, "cgroup.freeze"))
 	}
+	slice := func(uid int) string {
+		return filepath.Join(s.cfg.Tasks.Cgroup, "user.slice", "user-"+strconv.Itoa(uid)+".slice", "cgroup.freeze")
+	}
 	for _, a := range all {
 		if a.Active {
-			cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice", "cgroup.freeze"))
+			cgs = append(cgs, slice(a.UID()))
+		}
+	}
+	for _, a := range apps {
+		if a.Live() {
+			cgs = append(cgs, slice(a.UID()))
 		}
 	}
 	for _, p := range cgs {

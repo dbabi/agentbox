@@ -239,11 +239,12 @@ func TestCedarContext(t *testing.T) {
 	}
 }
 
-// #348: Cedar's resources as the gate builds them: ResourcesFor's, a Domain lowercased with one trailing dot removed,
-// and under the test effect (TestApps) a clean path under /srv/<executor>/ with App::"<executor>", the executor's.
-// Every other path's app is the missing one, owned by Agent::"". #736: a path that is not clean, and an empty package
-// list, fail their kinds, so Cedar's pass never sees them: the gate sends the os or live op on to rootd with Cedar's
-// Run, and the floor refuses it INVALID_ARGS.
+// #348: Cedar's resources as the gate builds them: ResourcesFor's and a Domain lowercased with one trailing dot
+// removed. #746: every named app is the executor's own, App::"<executor>/<app>", whatever its name, and a clean path's
+// app under /srv/<app>/ too; on a test box the names in MissingApps (AGENTBOX_TEST_MISSING_APPS) are the missing app,
+// owned by Agent::"", and no other. #736: a path that is not clean, and an empty package list, fail their kinds, so
+// Cedar's pass never sees them: the gate sends the os or live op on to rootd with Cedar's Run, and the floor refuses it
+// INVALID_ARGS.
 func TestCedarResources(t *testing.T) {
 	st := &stub{d: policy.Decision{Outcome: policy.Run}}
 	var fwd map[string]any
@@ -266,27 +267,48 @@ func TestCedarResources(t *testing.T) {
 			t.Errorf("host %q: %+v, want %q", host, r, want)
 		}
 	}
+	owner := func(a policy.Resource) string { return a.ID + " " + a.Attrs["owner"].(policy.Ref).ID }
 	app := func(r policy.Resource) string {
 		a, ok := r.Attrs["app"].(policy.Resource)
 		if !ok {
 			return "none"
 		}
-		return a.ID + " " + a.Attrs["owner"].(policy.Ref).ID
+		return owner(a)
 	}
 	for _, c := range []struct {
-		path      string
-		off, test string
-	}{{"/srv/claude/a", "claude/claude ", "claude claude"}, {"/srv/other/a", "claude/other ", "claude/other "},
-		{"/srv/claude/d/a", "claude/claude ", "claude claude"}} {
-		for _, test := range []bool{false, true} {
-			s.TestApps = test
-			want := map[bool]string{false: c.off, true: c.test}[test]
+		path          string
+		own, missing  string
+		missingListed bool
+	}{{"/srv/claude/a", "claude/claude claude", "claude/claude claude", false}, {"/srv/other/a", "claude/other claude", "claude/other ", true},
+		{"/srv/claude/d/a", "claude/claude claude", "claude/claude claude", false}, {"/srv/web/a", "claude/web claude", "claude/web ", true}} {
+		for _, hook := range []bool{false, true} {
+			s.MissingApps = nil
+			want := c.own
+			if hook {
+				s.MissingApps, want = []string{"other", "web"}, c.missing
+			}
 			if got := app(res("file.write", `{"path":"`+c.path+`","content":"c"}`)); got != want {
-				t.Errorf("%s, test apps %v: app %q, want %q", c.path, test, got, want)
+				t.Errorf("%s, missing apps %v: app %q, want %q", c.path, s.MissingApps, got, want)
 			}
 		}
 	}
-	s.TestApps = false
+	for _, hook := range []bool{false, true} {
+		s.MissingApps = nil
+		want := "claude/web claude"
+		if hook {
+			s.MissingApps, want = []string{"web"}, "claude/web "
+		}
+		for _, op := range []string{"app.status", "app.start", "app.deploy"} {
+			params := `{"app":"web"}`
+			if op == "app.deploy" {
+				params = `{"app":"web","context":"."}`
+			}
+			if r := res(op, params); r.Type != "App" || owner(r) != want || r.Attrs["manifestChanged"] != true || r.Attrs["exposureChanged"] != true {
+				t.Errorf("%s, missing apps %v: %+v, want %q", op, s.MissingApps, r, want)
+			}
+		}
+	}
+	s.MissingApps = nil
 	for _, req := range []string{`"file.write","params":{"path":"/srv/claude/../x/a","content":"c"}`, `"file.write","params":{"path":"/srv/claude/","content":"c"}`,
 		`"os.pkg.install","params":{"packages":[]}`} {
 		st.reset(st.d)
@@ -375,7 +397,9 @@ func TestCedarDenyRecords(t *testing.T) {
 	again := call(t, s, tk, `{"jsonrpc":"2.0","id":2,"method":"repo.create","params":{"name":"lib"}}`)
 	var d2 ops.Denial
 	json.Unmarshal(again.Error.Data, &d2)
-	miss := call(t, s, tk, `{"jsonrpc":"2.0","id":3,"method":"app.status","params":{"app":"theirs"}}`) // the gate answers a Read miss
+	s.MissingApps = []string{"theirs"} // #746: a Read miss of Cedar's, which only the strict test hook makes now, the gate answers
+	miss := call(t, s, tk, `{"jsonrpc":"2.0","id":3,"method":"app.status","params":{"app":"theirs"}}`)
+	s.MissingApps = nil
 	var d3 ops.Denial
 	json.Unmarshal(miss.Error.Data, &d3)
 	if d2.ID != d.ID || d3.Code != "NOT_FOUND_OR_NOT_OWNED" || d3.By != "cedar" {
@@ -420,8 +444,12 @@ func TestCedarDenyRecords(t *testing.T) {
 	}
 	// 500 records a task (these two and 498 more misses), then only the count, sent at its revoke after the repeat's
 	for i := range 503 {
+		s.MissingApps = append(s.MissingApps, fmt.Sprintf("a%d", i))
+	}
+	for i := range 503 {
 		call(t, s, tk, fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"app.status","params":{"app":"a%d"}}`, i))
 	}
+	s.MissingApps = nil
 	s.revoke(id)
 	all := wait(502)
 	ids := map[any]bool{}

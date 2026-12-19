@@ -42,8 +42,9 @@ RestrictAddressFamilies=AF_UNIX AF_NETLINK
 InaccessiblePaths=/home /root
 ProtectKernelModules=yes
 ProtectSystem=strict
-# per-task socket dirs (§2.1); tasks launch through systemd-run, so their processes don't inherit this sandbox
-ReadWritePaths=/var/lib/agentbox /run/agentbox-gate /run/agentbox-proxy /run/agentbox-keys /run/agentbox-git /run/agentbox-witness /run/user
+# per-task socket dirs (§2.1); tasks launch through systemd-run, so their processes don't inherit this sandbox. /srv
+# holds each app's data store, /srv/app-<M>, which rootd makes as a subvolume in its owner's 1/N (§4.1)
+ReadWritePaths=/var/lib/agentbox /run/agentbox-gate /run/agentbox-proxy /run/agentbox-keys /run/agentbox-git /run/agentbox-witness /run/user /srv
 PrivateTmp=yes
 NoNewPrivileges=yes
 MemoryDenyWriteExecute=yes

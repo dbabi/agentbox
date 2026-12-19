@@ -24,6 +24,7 @@ import (
 // #79: inconsistent qgroups freeze every agent slice and refuse writing ops BUSY with one alert; a failed rescan keeps
 // the fence; only a rescan that leaves the flag at 0 thaws, and reads still pass while it is up. #311: agentbox-git
 // freezes too, and the admin ops whose effect runs in it, an approval and remote.set, are BUSY with no call to it.
+// #746: so does every live app's slice, and a retired app's is left alone.
 func TestQuotaFence(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -35,9 +36,18 @@ func TestQuotaFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slice := filepath.Join(cg, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice")
-	if err := os.MkdirAll(slice, 0o755); err != nil || os.WriteFile(filepath.Join(slice, "cgroup.freeze"), []byte("0"), 0o644) != nil {
+	web := testApp(t, db, "claude", "a") // the app the fence test's write names
+	accounts.Add(db, "gone", 0, time.Now())
+	old := testApp(t, db, "gone", "old")
+	if _, err := accounts.Retire(db, "gone", time.Now(), nil); err != nil {
 		t.Fatal(err)
+	}
+	sliceOf := func(uid int) string { return filepath.Join(cg, "user.slice", "user-"+strconv.Itoa(uid)+".slice") }
+	slice, appSlice, oldSlice := sliceOf(a.UID()), sliceOf(web.UID()), sliceOf(old.UID())
+	for _, d := range []string{slice, appSlice, oldSlice} {
+		if err := os.MkdirAll(d, 0o755); err != nil || os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("0"), 0o644) != nil {
+			t.Fatal(err)
+		}
 	}
 	proxy := filepath.Join(cg, "system.slice", ProxyUnit) // the proxy fills data/cache (§6.2), so it freezes too
 	gitcg := filepath.Join(cg, "system.slice", GitUnit)   // and agentbox-git writes git/ (#311)
@@ -49,8 +59,12 @@ func TestQuotaFence(t *testing.T) {
 	frozen := func() string {
 		b, _ := os.ReadFile(filepath.Join(slice, "cgroup.freeze"))
 		p, _ := os.ReadFile(filepath.Join(proxy, "cgroup.freeze"))
-		if g, _ := os.ReadFile(filepath.Join(gitcg, "cgroup.freeze")); string(p) != string(b) || string(g) != string(b) {
-			return "slice " + string(b) + ", proxy " + string(p) + ", git " + string(g)
+		w, _ := os.ReadFile(filepath.Join(appSlice, "cgroup.freeze"))
+		if o, _ := os.ReadFile(filepath.Join(oldSlice, "cgroup.freeze")); string(o) != "0" {
+			return "the retired app's slice " + string(o)
+		}
+		if g, _ := os.ReadFile(filepath.Join(gitcg, "cgroup.freeze")); string(p) != string(b) || string(g) != string(b) || string(w) != string(b) {
+			return "slice " + string(b) + ", app " + string(w) + ", proxy " + string(p) + ", git " + string(g)
 		}
 		return string(b)
 	}
@@ -131,7 +145,7 @@ func TestQuotaFence(t *testing.T) {
 	if rep := s.admin(set, peer{}); rep["ok"] != true || fmt.Sprint(gitCalls) != "[remote.lookup repo.create]" {
 		t.Fatalf("remote.set after the thaw: %v, agentbox-git calls %v", rep, gitCalls)
 	}
-	for _, d := range []string{slice, proxy, gitcg} { // someone else's freeze: a consistent check keeps it
+	for _, d := range []string{slice, appSlice, proxy, gitcg} { // someone else's freeze: a consistent check keeps it
 		os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("1"), 0o644)
 	}
 	s.checkQuota()

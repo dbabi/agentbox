@@ -88,8 +88,10 @@ print(str(r["isError"]).lower(), d.get("code", "") + ("{" + d["what"] + "}" if d
 budgets() { { for k in "ask.agent_24h = 100000" "ask.agent_ops_24h = 100000" "ask.daemon_per_day = 1000"; do
     case ${1:-} in *"${k%% *} "*) ;; *) echo "$k" ;; esac; done; printf '%s' "${1:-}"; } | $B budget set >/dev/null; }
 policy() { printf '%s\n' "$1" > $G/policy.cedar && $B policy set --file $G/policy.cedar >/dev/null && sleep 2; }
-# gate_env VARS...: agentboxd with its own drop-in's environment and VARS
-gate_env() { printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh AGENTBOX_TEST_GATE_EFFECT=1 %s\n' "$*" > $RS/agentboxd.service.d/50-v53.conf &&
+# gate_env VARS...: agentboxd with its own drop-in's environment and VARS. Every app a request names is the task
+# agent's own for Cedar, but other, which the strict test hook makes missing: a write to /srv/other/ asks for want of
+# a Run permit, while rootd resolves the agent's app other and would run it (#746)
+gate_env() { printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh AGENTBOX_TEST_MISSING_APPS=other %s\n' "$*" > $RS/agentboxd.service.d/50-v53.conf &&
   systemctl daemon-reload && systemctl restart agentboxd.service && systemctl is-active -q agentboxd.service; }
 # mkcommit AGENT PROJECT REF: a commit at REF in the agent's local repo, written as agentbox-git writes them; its OID
 mkcommit() { runuser -u agentbox-git -- env GIT_AUTHOR_NAME=v53 GIT_AUTHOR_EMAIL=v53@gate.example GIT_COMMITTER_NAME=v53 GIT_COMMITTER_EMAIL=v53@gate.example \
@@ -126,10 +128,12 @@ setup)
 # --- the box: no launch, the test file.write effect and apps, the pad log, a claim hold file, ntfy stopped ---
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d $WR && chmod 0700 $WR && rm -f $HOLD
 od -An -N4 -tx1 /dev/urandom | tr -d ' \n' > $G/run
-printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_GATE_EFFECT=%s AGENTBOX_TEST_PAD_LOG=%s AGENTBOX_TEST_CLAIM_HOLD=%s\n' $WR $PAD $HOLD \
-  > $RS/agentbox-rootd.service.d/50-v53.conf
+# the apps the writes name, which AGENTBOX_TEST_APPS makes as each agent is added (#746): va's va and other, vc's vc and
+# other, vi's other
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_GATE_EFFECT=%s AGENTBOX_TEST_PAD_LOG=%s AGENTBOX_TEST_CLAIM_HOLD=%s AGENTBOX_TEST_APPS=%s\n' \
+  $WR $PAD $HOLD va/va,va/other,vc/vc,vc/other,vi/other > $RS/agentbox-rootd.service.d/50-v53.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service
-check "rootd with no launch, the test file.write effect, the pad log and the claim hold; agentboxd with sh and the test box apps" '
+check "rootd with no launch, the test file.write effect and apps, the pad log and the claim hold; agentboxd with sh and the app other missing for Cedar" '
   gate_env && systemctl is-active -q agentbox-rootd.service && systemctl stop ntfy.service'
 chmod 0755 $G && chmod 0644 $G/probe.py $G/ks.py
 check "the agents: va (A), vb (B), vc for the asks, vi for the isolation runs, vu clean and vt tainted for the taint shape, vd for the decoded outcomes" '
@@ -304,7 +308,7 @@ BATCH="{\"shape\":\"push+pr\",\"ops\":[{\"name\":\"repo.push\",\"args\":{\"remot
 # unwrap: the pager's 80-column render with each wrapped row ("  | ", which starts no line of its own) put back on its
 # line, so a time or digest the wrap split is masked whole
 unwrap() { awk 'NR > 1 && substr($0, 1, 4) == "  | " { l = l substr($0, 5); next } NR > 1 { print l } { l = $0 } END { if (NR) print l }'; }
-# iso NAME DIRTY: a task of vi's asks a gh.pr.comment, a file.write (Cedar asks: no app owns the path) and a push+pr
+# iso NAME DIRTY: a task of vi's asks a gh.pr.comment, a file.write (Cedar asks: its app is missing for Cedar) and a push+pr
 # batch, then stops completed; DIRTY first gets denials of requests carrying the payload, through agentbox gate call,
 # writes lines carrying it to its witness and reports denials carrying it at its stop. What a human reads of each ask
 # goes to $G/iso-NAME-*: pending.get's line, the box CLI's render and the ntfy text, each masked, with the digests of
@@ -483,7 +487,7 @@ asks() { : > $PAD
   cat $G/na.task_* >> $G/na-$1-$2.all; rm -f $G/na.task_*
   awk '$1 == "file.write" && $2 == "NEEDS_SIGNATURE" {print $3}' $PAD >> $G/na-$1-$2.pad
   for t in $(cat $G/na.tasks); do $B task stop --task "$t" > /dev/null 2>&1; done; }
-# cause SET CAUSE: one batch of CAUSE's asks: a missing Run permit (no app owns /srv/other), budget-ask (A's day share
+# cause SET CAUSE: one batch of CAUSE's asks: a missing Run permit (Cedar's missing app other), budget-ask (A's day share
 # 0) or risk-ask (AGENTBOX_TEST_RISK_OPS, the decide stand-in)
 cause() { case $2 in
   permit) asks "$1" permit /srv/other ;;

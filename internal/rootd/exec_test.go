@@ -59,6 +59,7 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 	defer db.Close()
 	t1 := ids.New(ids.Task) // a task id P takes (#351)
 	register(t, db, t1, "claude", "human:boxadmin", "agent:claude")
+	testApp(t, db, "claude", "a") // the app the write names (#746)
 	ran := 0
 	s := &server{db: db, cfg: Config{TestWrite: func(string, map[string]any) (map[string]any, error) {
 		ran++

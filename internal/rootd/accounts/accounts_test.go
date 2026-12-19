@@ -21,8 +21,10 @@ func openDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(Schema); err != nil {
-		t.Fatal(err)
+	for _, schema := range []string{Schema, AppSchema} {
+		if _, err := db.Exec(schema); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() { db.Close() })
 	return db
@@ -71,7 +73,7 @@ func TestNeverReused(t *testing.T) {
 	if len(all) != 4 || all[1].Active || !all[2].Active || all[3].Active {
 		t.Fatalf("rows: %+v", all)
 	}
-	sub, err := RenderSubids(nil, all)
+	sub, err := RenderSubids(nil, all, nil)
 	if err != nil || string(sub) != "ag-a:1879113728:65536\nag-c:1879244800:65536\n" {
 		t.Fatalf("subids %q %v", sub, err)
 	}
@@ -116,6 +118,16 @@ func TestInsideConfined(t *testing.T) {
 			t.Errorf("N=%d: uid %d sub-ids %#x outside %v", n, a.UID(), a.SubID(), fw.Confined)
 		}
 	}
+	// #746: app M's uid is in the confined set's app range, its sub-id block in the span, past every agent's
+	var alo, ahi int
+	fmt.Sscanf(fw.Confined[1], "%d-%d", &alo, &ahi)
+	for _, m := range []int{1, MaxN} {
+		a := App{M: m}
+		if a.UID() != 71000+m || a.UID() < alo || a.UID() > ahi || a.SubID() != 0x74000000+m*65536 || a.SubID()+SubSize-1 > shi ||
+			a.SubID()%SubSize != 0 || a.SubID() <= (Agent{N: MaxN}).SubID() || a.UID() >= UIDEnd {
+			t.Errorf("M=%d: uid %d sub-ids %#x outside %v", m, a.UID(), a.SubID(), fw.Confined)
+		}
+	}
 	if SubBase != slo || SubEnd != shi+1 {
 		t.Errorf("sub-id span %#x-%#x, fw.Confined %v", SubBase, SubEnd, fw.Confined)
 	}
@@ -123,16 +135,27 @@ func TestInsideConfined(t *testing.T) {
 
 func TestRenderSubids(t *testing.T) {
 	cur := "# kept\nboxadmin:100000:65536\nag-old:1879113728:65536\n\n"
-	got, err := RenderSubids([]byte(cur), []Agent{{N: 2, Name: "x", Active: true}})
+	got, err := RenderSubids([]byte(cur), []Agent{{N: 2, Name: "x", Active: true}}, nil)
 	if err != nil || string(got) != "# kept\nboxadmin:100000:65536\nag-x:1879179264:65536\n" {
 		t.Fatalf("%q %v", got, err)
 	}
+	// #746: every app-<M> line comes from the live apps, by M, after the agents'; a retired app's goes, and so does any
+	// other app-<digits> line, whatever its range; a user named app-<word> is any other entry
+	cur = "boxadmin:100000:65536\napp-3:1946353664:65536\napp-007:1879048192:65536\napp-web:200000:65536\nag-x:1879179264:65536\n"
+	apps := []App{{M: 1, State: "running"}, {M: 2, State: "retired"}, {M: 999, State: "building"}}
+	got, err = RenderSubids([]byte(cur), []Agent{{N: 2, Name: "x", Active: true}}, apps)
+	if want := "boxadmin:100000:65536\napp-web:200000:65536\nag-x:1879179264:65536\napp-1:1946222592:65536\napp-999:2011627520:65536\n"; err != nil || string(got) != want {
+		t.Fatalf("apps: %q %v, want %q", got, err, want)
+	}
+	if _, err := RenderSubids([]byte("app-web:1946222592:65536\n"), nil, nil); err == nil {
+		t.Error("a user named app-web with a range in the app sub-id blocks was kept")
+	}
 	for _, bad := range []string{"evil:1879048192:1\n", "evil:1879000000:100000\n", "evil:2013265919:1\n", "bad line\n", "x:1:y\n"} {
-		if _, err := RenderSubids([]byte(bad), nil); err == nil {
+		if _, err := RenderSubids([]byte(bad), nil, nil); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	if _, err := RenderSubids([]byte("ok:2013265920:65536\nok2:1878982656:65536\n"), nil); err != nil {
+	if _, err := RenderSubids([]byte("ok:2013265920:65536\nok2:1878982656:65536\n"), nil, nil); err != nil {
 		t.Errorf("entries just outside the span: %v", err)
 	}
 	// #209: lines shadow reads differently (it takes 0-prefixed numbers as octal and a numeric owner as a uid, and
@@ -140,11 +163,11 @@ func TestRenderSubids(t *testing.T) {
 	for _, bad := range []string{"bob:016000200000:65536\n", "bob:0x70010000:65536\n", "bob:1:18446744073709551615\n", "bob:0:0\n",
 		"bob:4294967295:2\n", "bob:4294967296:1\n", "70001:100000:65536\n", "+70001:100000:65536\n", "071999:100000:65536\n",
 		"bob:70000:2000\n", "bob:70001:1\n", "bob:4000:66001\n", "bob:71999:1\n"} {
-		if _, err := RenderSubids([]byte(bad), nil); err == nil {
+		if _, err := RenderSubids([]byte(bad), nil, nil); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	if _, err := RenderSubids([]byte("a:4000:66000\nb:72000:28000\n69999:100000:65536\n72000:100000:65536\nc:4294901760:65536\n"), nil); err != nil {
+	if _, err := RenderSubids([]byte("a:4000:66000\nb:72000:28000\n69999:100000:65536\n72000:100000:65536\nc:4294901760:65536\n"), nil, nil); err != nil {
 		t.Errorf("entries just outside the uid band, and one that ends at 2^32: %v", err)
 	}
 }
@@ -196,6 +219,11 @@ func TestStopCmds(t *testing.T) {
 		"[systemctl reset-failed user@70006.service]]"; got != want {
 		t.Errorf("teardown stops\n%s\nwant\n%s", got, want)
 	}
+	a := App{M: 6}
+	if got, want := fmt.Sprint(stopCmds(a.User(), a.UID())), "[[loginctl disable-linger app-6] [loginctl terminate-user app-6] "+
+		"[systemctl stop user@71006.service] [systemctl reset-failed user@71006.service]]"; got != want {
+		t.Errorf("an app's teardown stops\n%s\nwant\n%s", got, want)
+	}
 }
 
 func TestDropIns(t *testing.T) {
@@ -214,32 +242,72 @@ func TestDropIns(t *testing.T) {
 	if c := a.StorageConf(); c != "[storage]\ndriver = \"overlay\"\ngraphroot = \"/var/lib/agentbox/data/agents/claude/storage\"\nrunroot = \"/run/user/70001/containers\"\n" {
 		t.Errorf("storage.conf:\n%s", c)
 	}
+	// #746: an app's user@ drop-in is an agent's with its own XDG dirs, and Wants= and After= the proxy in [Unit]
+	app := App{M: 7, Owner: "claude", OwnerN: 1, Name: "web", State: "stopped"}
+	want = strings.ReplaceAll(a.UserDropIn(), "/xdg/claude/", "/xdg/app-7/")
+	want = strings.Replace(want, "StartLimitIntervalSec=0\n", "StartLimitIntervalSec=0\nWants=agentbox-proxy.service\nAfter=agentbox-proxy.service\n", 1)
+	if d := app.UserDropIn(); d != want || app.userDropIn() != "/etc/systemd/system/user@71007.service.d/50-agentbox.conf" ||
+		app.sliceDropIn() != "/etc/systemd/system/user-71007.slice.d/50-agentbox.conf" {
+		t.Errorf("an app's user@ drop-in:\n%s\nwant\n%s", d, want)
+	}
+	if unit, _, _ := strings.Cut(app.UserDropIn(), "[Service]\n"); strings.Contains(unit, "Requires=agentbox-proxy") {
+		t.Errorf("an app's user manager requires the proxy, so a proxy stop would stop its pod:\n%s", unit)
+	}
+	if c := app.StorageConf(); c != "[storage]\ndriver = \"overlay\"\ngraphroot = \"/var/lib/agentbox/data/images/app-7/storage\"\nrunroot = \"/run/user/71007/containers\"\n" {
+		t.Errorf("an app's storage.conf:\n%s", c)
+	}
+	// its paths name its M alone, never its name or owner: other agents can list them
+	for _, p := range []string{app.Srv(), app.Images(), app.Storage(), app.Home(), app.XDG(), app.SrvArchive(), app.Archive(), app.User()} {
+		if strings.Contains(p, "web") || strings.Contains(p, "claude") || !strings.Contains(p, "app-7") {
+			t.Errorf("app path %s", p)
+		}
+	}
 }
 
 // #218 R222: each of n active agents' slices gets 1/n of 75% of RAM as MemoryMax= and no swap, so the agents together
 // never hold more than 75% of RAM, however many there are. systemd reads a percentage of MemoryMax= as a share of
 // physical RAM, with at most two decimals. No MemoryHigh=: with no swap it would throttle a task past it instead of
-// letting the OOM killer end it.
+// letting the OOM killer end it. #746: while any app is live the agents share 60%, and the apps 15% in equal parts,
+// with the agents' other limits, so agents and apps together still hold at most 75%.
 func TestSliceDropIn(t *testing.T) {
 	for _, tc := range []struct {
-		n   int
-		max string
-	}{{1, "75.00%"}, {2, "37.50%"}, {3, "25.00%"}, {8, "9.37%"}, {MaxN, "0.07%"}} {
+		d, max string
+	}{{SliceDropIn(1, 0), "75.00%"}, {SliceDropIn(2, 0), "37.50%"}, {SliceDropIn(3, 0), "25.00%"}, {SliceDropIn(8, 0), "9.37%"},
+		{SliceDropIn(MaxN, 0), "0.07%"}, {SliceDropIn(1, 1), "60.00%"}, {SliceDropIn(2, 5), "30.00%"}, {SliceDropIn(7, MaxN), "8.57%"},
+		{SliceDropIn(MaxN, 1), "0.06%"}, {AppSliceDropIn(1), "15.00%"}, {AppSliceDropIn(2), "7.50%"}, {AppSliceDropIn(7), "2.14%"},
+		{AppSliceDropIn(MaxN), "0.01%"}} {
 		want := "\n[Slice]\nCPUWeight=100\nMemoryMax=" + tc.max + "\nMemorySwapMax=0\nTasksMax=4096\nIOWeight=100\n"
-		if d := SliceDropIn(tc.n); !strings.HasPrefix(d, "# Written by agentbox") || !strings.HasSuffix(d, want) || strings.Count(d, "\n") != 7 {
-			t.Errorf("%d agents: slice drop-in\n%s\nwant a comment line, then%s", tc.n, d, want)
+		if !strings.HasPrefix(tc.d, "# Written by agentbox") || !strings.HasSuffix(tc.d, want) || strings.Count(tc.d, "\n") != 7 {
+			t.Errorf("slice drop-in\n%s\nwant a comment line, then%s", tc.d, want)
 		}
 	}
+	if d := SliceDropIn(1, 0); !strings.Contains(d, "Active agents: 1, each with an equal part of 75% of RAM and no swap.") {
+		t.Errorf("an agent's slice drop-in, no app:\n%s", d)
+	}
+	if d := SliceDropIn(2, 1); !strings.Contains(d, "Active agents: 2, each with an equal part of 60% (the live apps hold 15%) of RAM and no swap.") {
+		t.Errorf("an agent's slice drop-in beside an app:\n%s", d)
+	}
+	if d := AppSliceDropIn(3); !strings.Contains(d, "Live apps: 3, each with an equal part of 15% of RAM and no swap.") {
+		t.Errorf("an app's slice drop-in:\n%s", d)
+	}
 	pc := regexp.MustCompile(`(?m)^MemoryMax=([0-9]+)\.([0-9]{2})%$`)
-	for n := 1; n <= MaxN; n++ {
-		m := pc.FindStringSubmatch(SliceDropIn(n))
+	part := func(d string) int {
+		m := pc.FindStringSubmatch(d)
 		if m == nil {
-			t.Fatalf("%d agents: no MemoryMax= in percent with two decimals", n)
+			t.Fatalf("no MemoryMax= in percent with two decimals:\n%s", d)
 		}
 		a, _ := strconv.Atoi(m[1])
 		b, _ := strconv.Atoi(m[2])
-		if v := a*100 + b; v <= 0 || n*v > 7500 {
+		return a*100 + b
+	}
+	for n := 1; n <= MaxN; n++ {
+		if v := part(SliceDropIn(n, 0)); v <= 0 || n*v > 7500 {
 			t.Fatalf("%d agents: MemoryMax=%d‱ each, %d‱ together", n, v, n*v)
+		}
+		for _, m := range []int{1, 2, 3, 7, n, MaxN} {
+			if v, w := part(SliceDropIn(n, m)), part(AppSliceDropIn(m)); v <= 0 || w <= 0 || n*v > 6000 || m*w > 1500 {
+				t.Fatalf("%d agents and %d apps: %d‱ each agent, %d‱ each app", n, m, v, w)
+			}
 		}
 	}
 }

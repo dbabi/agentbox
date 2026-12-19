@@ -55,6 +55,7 @@ type Config struct {
 	GenDir         string        // the release's gen/: the files generated from the op registry (ops.Check)
 	SealCrash      func(string)  // AGENTBOX_TEST_CRASH: audit.Files' seal points and the pending points (#351); nil in production
 	TestWrite      Effect        // AGENTBOX_TEST_GATE_EFFECT: file.write's effect on a test box, its one executor; nil in production
+	TestApps       []string      // AGENTBOX_TEST_APPS: the <agent>/<app> pairs rootd makes apps of on a test box (#746); none in production
 	RawAudit       bool          // AGENTBOX_TEST_AUDIT_RAW: INTENT args without their audit classes (test VMs only)
 	Tasks          TaskConfig    // task.start and task.stop (§4.2)
 	Attach         attach.Runner // runs agent.attach sessions; nil: attach.Podman with the task image
@@ -130,7 +131,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, schema := range []string{resolve.Schema, accounts.Schema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
+	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
@@ -340,7 +341,7 @@ func Run(cfg Config) error {
 		rdb:      rdb,
 		audit:    func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
 		denyHour: da, denyTask: dt,
-		store: accounts.EnsureStore, nested: nestedIn,
+		store: accounts.EnsureStore, storeApp: accounts.EnsureAppStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting,
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
@@ -384,6 +385,11 @@ func Run(cfg Config) error {
 	}
 	s.sweepSessions() // after the Runner: it stops the sessions an earlier rootd left
 	s.startQuota()
+	if len(cfg.TestApps) > 0 { // before rootd listens, so a gate's first request finds the apps
+		s.agentMu.Lock()
+		s.testApps("", true)
+		s.agentMu.Unlock()
+	}
 	if s.git = cfg.Git; s.git == nil {
 		s.git = gitCall
 	}
@@ -511,7 +517,9 @@ type server struct {
 
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
-	nested  func(subvol string) ([]string, error)
+	// storeApp makes an app's stores in its owner's 1/N (accounts.EnsureAppStore, #746); nil: none (tests)
+	storeApp func(accounts.App, uint64) error
+	nested   func(subvol string) ([]string, error)
 	// applyOS runs accounts.Reconcile in agentbox-accounts.service: rootd's ProtectSystem=strict keeps /etc read-only here
 	applyOS func() error
 

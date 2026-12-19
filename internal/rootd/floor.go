@@ -105,6 +105,9 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 	if o.Name == "ask.status" {
 		return s.askStatus(row, args) // rootd's own read of the task's asks: no fence, no INTENT (#349)
 	}
+	if o.Name == "app.status" {
+		return s.appStatus(row, args, cedar, digest) // rootd's own read of the caller's app row: no INTENT (#746)
+	}
 	if o.Name == "os.generations" || o.Name == "pkg.search" {
 		return s.osRead(o, args, cedar, digest) // rootd's own read of the generations and its snapshot: no INTENT (#739)
 	}
@@ -1176,15 +1179,14 @@ func (repoCreate) Reconcile(s *server, row pendingRow, p pendingP) reply {
 // gate looks, in rootd.
 type testWrite struct{ write Effect }
 
-// Bind binds every key of file.write's template (#737). A test box has no app rows, so the app is the path's own, as
-// number 1. The write's own target, <dir>/<op id> (cmd/agentbox testEffects), is new: it replaces no bytes, so the
-// previous file is the SHA-256 of none, not absent (a creation, which a phone may not approve), and the diff is the
-// content.
+// Bind binds every key of file.write's template (#737). The path's app is the caller's own, which the resolver found
+// before the binder runs (#746): a test box has the apps AGENTBOX_TEST_APPS names. The write's own target,
+// <dir>/<op id> (cmd/agentbox testEffects), is new: it replaces no bytes, so the previous file is the SHA-256 of none,
+// not absent (a creation, which a phone may not approve), and the diff is the content.
 func (testWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	path, content := str(args, "path"), str(args, "content")
-	app, _, _ := strings.Cut(strings.TrimPrefix(path, "/srv/"), "/")
-	return binding{args: maps.Clone(args), bound: map[string]any{"path": path, "app": app, "appId": int64(1), "contentSha256": sha(content),
-		"contentLen": int64(len(content)), "previousSha256": sha(""), "previousLen": int64(0), "diff": content}}, nil
+	return binding{args: maps.Clone(args), bound: map[string]any{"path": path, "app": c.res.app.Name, "appId": int64(c.res.app.M),
+		"contentSha256": sha(content), "contentLen": int64(len(content)), "previousSha256": sha(""), "previousLen": int64(0), "diff": content}}, nil
 }
 
 func (testWrite) Recheck(*server, string, pendingP, json.RawMessage) reply { return nil }

@@ -39,12 +39,11 @@ ask.quote INVALID_ARGS gate
 ask.quote batch refused batch_shape
 ask.quote item app.deploy ask_cli signed
 ask.quote item app.remove ask_cli signed
-ask.quote item app.restart deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item app.restart run
 ask.quote item app.rollback ask_cli signed
 ask.quote item app.start deny FLOOR_NEVER
-ask.quote item app.start deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item app.start run
-ask.quote item app.stop deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item app.stop run
 ask.quote item file.write ask_cli signed
 ask.quote item file.write run
 ask.quote item gh.issue.comment ask_cli signed

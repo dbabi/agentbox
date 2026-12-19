@@ -110,9 +110,10 @@ type Server struct {
 	// RiskOps are the ops whose riskEscalated is true, on a test box (AGENTBOX_TEST_RISK_OPS); never ask.quote or
 	// ask.batch.
 	RiskOps []string
-	// TestApps gives a clean path under /srv/<executor>/ the executor's own App, on a test box whose rootd runs
-	// file.write (AGENTBOX_TEST_GATE_EFFECT): apps are kept only from milestone 7.
-	TestApps bool
+	// MissingApps are the app names Cedar sees as missing, owned by no agent, on a test box (AGENTBOX_TEST_MISSING_APPS,
+	// #746): every other named app is the executor's own. The hook only takes permits away, so the gates can still
+	// check what Cedar's missing permit gives, which no real request can get now.
+	MissingApps []string
 	// Decide is Cedar's decision for one resource; nil: (*policy.Set).Authorize. Tests stub it.
 	Decide func(set *policy.Set, in policy.Input) policy.Decision
 
