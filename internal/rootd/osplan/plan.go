@@ -99,6 +99,20 @@ func Unsigned(acts []gens.Action, x *Index) []string {
 	return slices.Compact(add)
 }
 
+// DebsWords are the words a debs unit downloads closure es with: each Inst at its version and each removal, so apt
+// resolves the plan's own transaction, with the signed images Unsigned added.
+func DebsWords(es []Entry) []string {
+	words := make([]string, 0, len(es))
+	for _, e := range es {
+		if e.Op == "Remv" {
+			words = append(words, e.Package+"-")
+		} else {
+			words = append(words, e.Package+"="+e.Version)
+		}
+	}
+	return words
+}
+
 // Closure turns apt-get -s's actions and --print-uris' files into entries and .debs from the index (§3.3, #739). Each
 // Inst takes its origin from the first origin that lists its package, version and architecture, and its .deb's SHA-512,
 // else SHA-256, and size from that stanza; a stanza with only MD5sum or SHA1 fails, as does a version no origin lists.

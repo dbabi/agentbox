@@ -23,13 +23,16 @@ import (
 // osUnits stand in for the osbuild-fetch@ units, and count each mode's runs. A lists unit writes the lists of pkgs
 // (each origin's main Packages, and plain InRelease files, which the test's gpgv passes as signed by the origin's key);
 // a plan unit writes plans' simulation and URIs for its words, else an Inst of each word's newest listed version and a
-// Remv of each name-.
+// Remv of each name-; a debs unit writes each name=version word's .deb, then debs' files over them, and apt's partial
+// dir and lock.
 type osUnits struct {
 	mu    sync.Mutex
 	runs  map[string]int
 	pkgs  map[string]string
 	plans map[string][2]string // words joined by a space: sim.txt, uris.txt
 	vers  map[string][2]string // a word's version and .deb bytes for the plan it makes
+	debs  map[string]string    // a file name and the bytes a debs unit writes there
+	words []string             // the last debs unit's words
 	fail  error
 }
 
@@ -152,6 +155,21 @@ func (r *osUnits) unit(u osplan.Unit) error {
 		}
 		os.WriteFile(filepath.Join(u.Work, osplan.SimFile), []byte(out[0]), 0o644)
 		os.WriteFile(filepath.Join(u.Work, osplan.URIsFile), []byte(out[1]), 0o644)
+	case osplan.ModeDebs:
+		d := filepath.Join(u.Work, "debs")
+		os.MkdirAll(filepath.Join(d, "partial"), 0o700)
+		os.WriteFile(filepath.Join(d, "lock"), nil, 0o640)
+		for _, w := range u.Words {
+			if name, ver, ok := strings.Cut(w, "="); ok {
+				os.WriteFile(filepath.Join(d, fmt.Sprintf("%s_%s_arm64.deb", name, ver)), []byte(r.vers[name][1]), 0o644)
+			}
+		}
+		r.mu.Lock()
+		r.words = u.Words
+		for f, b := range r.debs {
+			os.WriteFile(filepath.Join(d, f), []byte(b), 0o644)
+		}
+		r.mu.Unlock()
 	}
 	return nil
 }
@@ -270,6 +288,71 @@ func TestOSPkgBind(t *testing.T) {
 	r.s.osp.refreshMu.Unlock()
 	if r.count(osplan.ModeLists) != n+1 {
 		t.Errorf("%d refreshes for a stale snapshot, want 1", r.count(osplan.ModeLists)-n)
+	}
+}
+
+// TestOSPkgDebs: after approval, a debs unit downloads a row's closure at its bound versions into the row's pin's
+// staging dir, and the tree goes into CAS as the row's debs object, its bytes off the row's reservation (#739). A .deb
+// that is not its bound bytes, or a file the closure doesn't name, stores nothing; a base changed since the plan runs
+// no unit; a removal downloads nothing.
+func TestOSPkgDebs(t *testing.T) {
+	r := newOSRig(t)
+	if err := r.s.osp.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(agent, op, pkg string) (string, pendingP) {
+		t.Helper()
+		d := denial(r.ask(r.taskFor(t, agent, 5), agent, op, pkg))
+		if d.Code != "NEEDS_SIGNATURE" {
+			t.Fatalf("%s %s: %+v", op, pkg, d)
+		}
+		_, p, err := r.s.loadRow(d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.ID, p
+	}
+	id, p := ask("claude", "os.pkg.install", "hello")
+	stage := filepath.Join(r.s.cas.Dir, ".stage", id+".p")
+	for _, bad := range []map[string]string{{"hello_2.10-6_arm64.deb": "hello7"}, {"evil_1.0_arm64.deb": "x"}} {
+		r.debs = bad
+		if _, err := r.s.debs(id, p); err == nil {
+			t.Errorf("%v: stored", bad)
+		}
+		if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) || r.n(t, `SELECT count(*) FROM cas WHERE kind='debs'`) != 0 {
+			t.Errorf("%v: a staging dir or an object stayed", bad)
+		}
+	}
+	r.debs = nil
+	digest, err := r.s.debs(id, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(r.words, " ") != "hello=2.10-6" {
+		t.Errorf("the debs unit's words %q", r.words)
+	}
+	es, _ := os.ReadDir(r.s.cas.Path(cas.Debs, digest))
+	b, _ := os.ReadFile(filepath.Join(r.s.cas.Path(cas.Debs, digest), "hello_2.10-6_arm64.deb"))
+	if len(es) != 1 || string(b) != "hello6" {
+		t.Errorf("the debs object holds %v", es)
+	}
+	if r.n(t, `SELECT count(*) FROM cas_refs WHERE kind='debs' AND digest=? AND holder=?`, digest, id) != 1 ||
+		r.n(t, `SELECT bytes FROM cas_reservations WHERE holder=?`, id) != 0 {
+		t.Error("the row does not keep its debs, or still reserves their bytes")
+	}
+	if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+		t.Error("the staging dir stayed")
+	}
+	// a removal: nothing to download, and an empty tree
+	n := r.count(osplan.ModeDebs)
+	rid, rp := ask("codex", "os.pkg.remove", "curl")
+	if d, err := r.s.debs(rid, rp); err != nil || r.count(osplan.ModeDebs) != n {
+		t.Errorf("a removal: %q %v, %d debs units", d, err, r.count(osplan.ModeDebs)-n)
+	}
+	// the base changed since the plan: no unit
+	os.WriteFile(r.s.osp.status, []byte("Package: hello\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.10-6\n\n"), 0o644)
+	if _, err := r.s.debs(id, p); err == nil || r.count(osplan.ModeDebs) != n {
+		t.Errorf("a changed base: %v", err)
 	}
 }
 

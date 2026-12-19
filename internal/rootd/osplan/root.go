@@ -119,7 +119,7 @@ func (r RootPlan) Make(req []string, reinstall bool) (*gens.Plan, string, error)
 		return nil, "", err
 	}
 	r.Logf("plan: download %d .debs (osbuild-fetch@%s)", len(debs), id)
-	u.Mode, u.Words = ModeDebs, words
+	u.Mode, u.Words = ModeDebs, DebsWords(es) // the closure's own words: the request's would miss a signed image Unsigned added
 	if len(debs) > 0 {
 		if err := run(u); err != nil {
 			return nil, "", err

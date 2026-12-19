@@ -463,6 +463,70 @@ func (p *osPlanner) plan(words []string, snap *osplan.Snapshot, x *osplan.Index,
 	return es, debs, acts, err
 }
 
+// debs is the download after approval (§5.2), which #29's executor runs after the INTENT: a debs unit fetches row id's
+// closure (osplan.DebsWords) against its bound snapshot and the base it was planned on into the row's pin's staging
+// dir, cas/.stage/<id>.p; each .deb must have its bound size and hash, with nothing else there; and the tree goes into
+// CAS as the row's debs object, its bytes off the row's reservation. A removal downloads nothing: its tree is empty.
+func (s *server) debs(id string, p pendingP) (string, error) {
+	pl := s.osp
+	if pl == nil || s.cas == nil {
+		return "", errors.New("os plan: no planner or content store")
+	}
+	raw, err := json.Marshal(p.bound)
+	var b struct {
+		Entries  []osplan.Entry `json:"entries"`
+		Debs     []osplan.Deb   `json:"debs"`
+		BaseDpkg string         `json:"baseDpkg"`
+		Snapshot string         `json:"snapshot"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &b)
+	}
+	if err != nil || len(b.Entries) == 0 || b.Snapshot == "" || filepath.Base(b.Snapshot) != b.Snapshot {
+		return "", fmt.Errorf("os plan: %s binds no closure: %v", id, err)
+	}
+	status, err := os.ReadFile(pl.status)
+	if err != nil {
+		return "", err
+	}
+	if gens.Hash(status) != b.BaseDpkg {
+		return "", fmt.Errorf("os plan: %s: the base's dpkg status is not the one its plan bound", id)
+	}
+	snap := filepath.Join(pl.dir, b.Snapshot)
+	pin, err := s.cas.Pin(id)
+	if err != nil {
+		return "", err
+	}
+	defer pin.Close()
+	stage, err := pin.Stage()
+	if err != nil {
+		return "", err
+	}
+	w := filepath.Join(stage, "w")
+	if err := os.Mkdir(w, 0o755); err != nil { // _apt traverses it to its partial dir
+		return "", err
+	}
+	for _, d := range []string{"state/lists", "debs"} {
+		if err := os.MkdirAll(filepath.Join(w, d), 0o755); err != nil {
+			return "", err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(w, "state", "status"), status, 0o644); err != nil {
+		return "", err
+	}
+	if len(b.Debs) > 0 {
+		u := osplan.Unit{Mode: osplan.ModeDebs, ID: unitID("debs"), Work: w, Etc: filepath.Join(snap, "etc"), Lists: filepath.Join(snap, "lists"),
+			Exe: pl.exe, Arch: pl.arch, Words: osplan.DebsWords(b.Entries)}
+		if err := pl.run(u); err != nil {
+			return "", err
+		}
+	}
+	if _, err := osplan.CheckDebs(filepath.Join(w, "debs"), b.Debs); err != nil {
+		return "", err
+	}
+	return pin.Put(cas.Debs, filepath.Join(w, "debs"))
+}
+
 // Recheck refuses every os.pkg row until #29 builds its executor: EFFECT_FAILED, with no INTENT and nothing run.
 func (k osPkg) Recheck(s *server, id string, p pendingP, _ json.RawMessage) reply {
 	return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "os.pkg.* run no effect until the OS executor (#29)")
