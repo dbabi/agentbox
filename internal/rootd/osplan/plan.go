@@ -206,7 +206,8 @@ func digest(v any) (string, error) {
 func (p *Plan) ClosureHash() (string, error) { return digest(p.Entries) }
 
 // Bound is the closure's bound inputs, exactly the keys of the closure template (ops' closure): the closure hash, the
-// entries, the .debs, the base, the end state's digest (the SHA-256 of its JCS), the lists and the snapshot.
+// entries, the .debs, the base, the end state's digest (the SHA-256 of its JCS), the lists and the snapshot, as the
+// plain values P holds.
 func (p *Plan) Bound() (map[string]any, error) {
 	ch, err := p.ClosureHash()
 	if err != nil {
@@ -216,10 +217,17 @@ func (p *Plan) Bound() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	debs := p.Debs
-	if debs == nil {
-		debs = []Deb{} // a removal downloads nothing; P holds no null
+	entries, debs, lists := []any{}, []any{}, map[string]any{} // a removal downloads nothing; P holds no null
+	for _, e := range p.Entries {
+		entries = append(entries, map[string]any{"op": e.Op, "package": e.Package, "arch": e.Arch, "old": e.Old, "version": e.Version,
+			"suite": e.Suite, "key": e.Key})
 	}
-	return map[string]any{"closureHash": ch, "entries": p.Entries, "debs": debs, "baseGen": p.BaseGen, "baseDpkg": p.BaseDpkg,
-		"endStateDigest": es, "lists": p.Lists, "snapshot": p.Snapshot}, nil
+	for _, d := range p.Debs {
+		debs = append(debs, map[string]any{"file": d.File, "size": d.Size, "algo": d.Algo, "hash": d.Hash})
+	}
+	for k, v := range p.Lists {
+		lists[k] = v
+	}
+	return map[string]any{"closureHash": ch, "entries": entries, "debs": debs, "baseGen": p.BaseGen, "baseDpkg": p.BaseDpkg,
+		"endStateDigest": es, "lists": lists, "snapshot": p.Snapshot}, nil
 }
