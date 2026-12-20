@@ -4,6 +4,7 @@
 M=/var/lib/agentbox B=/var/lib/agentbox/current/bin/agentbox DB=/var/lib/agentbox/rootd.db AU=/var/lib/agentbox/audit
 WS=/var/lib/agentbox/data/workspaces CAS=/var/lib/agentbox/cas BL=/var/lib/agentbox/control/apps/bases.list
 BD=/var/lib/agentbox/data/images/bases G=/run/ag RS=/run/systemd/system
+CM=/var/lib/agentbox/.app-gate-crashed # the crash hook's marker, CM-<point>: rootd can write only under ReadWritePaths
 # the planted base system.info lists: no build runs before #748, so its archive is never read
 BASE=registry.gate.test/app/base@sha256:$(printf gatebase | sha256sum | cut -c1-64) CFG=sha256:$(printf gatecfg | sha256sum | cut -c1-64)
 mkdir -p $G

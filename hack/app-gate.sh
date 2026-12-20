@@ -350,14 +350,14 @@ recover)
   for pt in app.deploy.building app.deploy.recorded; do
     n=${pt#app.deploy.}
     vcheck "recover $n: rootd will die at $pt; a new app's build asks" <<EOF
-printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_CRASH=%s:%s\n' $pt \$G/crash-$n > \$RS/agentbox-rootd.service.d/50-app-build.conf &&
-  rm -f \$G/hold \$G/crash-$n && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service &&
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_CRASH=%s:%s\n' $pt \$CM-$n > \$RS/agentbox-rootd.service.d/50-app-build.conf &&
+  rm -f \$G/hold \$CM-$n && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service &&
   bctx bb r$n "Containerfile=\$(cf 'COPY . /app' 'RUN sleep 20' 'CMD ["/app/run"]')" && deploy bb r$n r$n && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/r$n.id
 EOF
     approve "  ... a human approves it" "$(rowid r$n)"
     if [ $n = building ]; then
       vcheck "  ... rootd dies with the build unit running; at its restart the reconcile stops the unit, ends the row failed with no second build, and the new app's row is failed, keeping its M, with no image" <<'EOF'
-id=$(cat $G/rbuilding.id) && i=0; until [ -e $G/crash-building ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done && echo "crashed after $i s" &&
+id=$(cat $G/rbuilding.id) && i=0; until [ -e $CM-building ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done && echo "crashed after $i s" &&
   f=$(final $id 300) && echo "$f $(rsn $id)" && [ "$f" = failed ] && [ "$(rsn $id)" = EFFECT_FAILED ] &&
   journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -q 'AGENTBOX_TEST_CRASH: SIGKILL at app.deploy.building' && [ "$(built $id)" = 1 ] &&
   m=$(app bb rbuilding m) && [ -n "$m" ] && [ "$(app bb rbuilding state)" = failed ] && [ -z "$(app bb rbuilding image_digest)" ] &&
@@ -365,7 +365,7 @@ id=$(cat $G/rbuilding.id) && i=0; until [ -e $G/crash-building ]; do i=$((i+1));
 EOF
     else
       vcheck "  ... rootd dies once the row records the build; at its restart the reconcile ends the row executed, its result the recorded image, with no second build" <<'EOF'
-id=$(cat $G/rrecorded.id) && i=0; until [ -e $G/crash-recorded ]; do i=$((i+1)); [ $i -lt 900 ] || exit 1; sleep 1; done && echo "crashed after $i s" &&
+id=$(cat $G/rrecorded.id) && i=0; until [ -e $CM-recorded ]; do i=$((i+1)); [ $i -lt 900 ] || exit 1; sleep 1; done && echo "crashed after $i s" &&
   f=$(final $id 300) && echo "$f $(rsn $id)" && [ "$f" = executed ] && img=$(app bb rrecorded image_digest) && [ -n "$img" ] &&
   [ "$(sq "select json_extract(result, '\$.digest') from pending where id=?" $id)" = "$img" ] && [ "$(built $id)" = 1 ] && [ "$(app bb rrecorded state)" = stopped ] &&
   journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -q 'AGENTBOX_TEST_CRASH: SIGKILL at app.deploy.recorded'
