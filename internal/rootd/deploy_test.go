@@ -2,9 +2,12 @@ package rootd
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -19,6 +22,7 @@ import (
 	"agentbox/internal/jcs"
 	"agentbox/internal/ops"
 	"agentbox/internal/render"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/cas"
 	"agentbox/internal/secrets"
 )
@@ -41,6 +45,12 @@ func newDeployRig(t *testing.T) *deployRig {
 	g.ws = g.withSnapshots(t).ws
 	testApp(t, g.s.db, "claude", "other")
 	g.casDir, g.base, g.cfg = g.withDeploy(t, g.ws)
+	// a deploy rig builds nothing: only the build rig fakes podman (#748)
+	g.s.podman = func(_ context.Context, _ accounts.App, _ string, _ io.Writer, args ...string) error {
+		t.Errorf("podman %v ran", args)
+		return errors.New("no podman in the deploy rig")
+	}
+	g.s.stopBuilds = func(accounts.App) error { t.Error("a build stop ran"); return nil }
 	return g
 }
 
@@ -193,8 +203,8 @@ func TestDeployBind(t *testing.T) {
 
 // #747 the sign rule: with Cedar's Run, as a fake agentboxd claims it, a deploy asks when the app is new, the task is
 // tainted, or the row records another CAS digest, Containerfile digest, base digest, port, exposure or egress; one
-// that changes none of them runs unsigned, and until #748 its effect refuses EFFECT_FAILED, with INTENT and RESULT.
-// Cedar's Ask still asks.
+// that changes none of them runs unsigned, with INTENT and RESULT, and builds nothing: it gives the image the app has
+// (#748). Cedar's Ask still asks.
 func TestDeploySignRule(t *testing.T) {
 	g := newDeployRig(t)
 	app := testApp(t, g.s.db, "claude", "web")
@@ -208,7 +218,7 @@ func TestDeploySignRule(t *testing.T) {
 	set := func(cols map[string]any) {
 		t.Helper()
 		row := map[string]any{"ctx_digest": bound["casDigest"], "containerfile_digest": bound["containerfileDigest"],
-			"base_digest": bound["baseDigest"], "port": 8000, "exposure": "none", "egress": "[]"}
+			"base_digest": bound["baseDigest"], "port": 8000, "exposure": "none", "egress": "[]", "image_digest": sha("image")}
 		maps.Copy(row, cols)
 		var q []string
 		var a []any
@@ -226,7 +236,7 @@ func TestDeploySignRule(t *testing.T) {
 		tainted bool
 		want    string
 	}{
-		{"nothing signed changes", nil, "run", false, "EFFECT_FAILED"},
+		{"nothing signed changes", nil, "run", false, ""},
 		{"another CAS digest", map[string]any{"ctx_digest": sha("other")}, "run", false, "NEEDS_SIGNATURE"},
 		{"another Containerfile digest", map[string]any{"containerfile_digest": sha("other")}, "run", false, "NEEDS_SIGNATURE"},
 		{"another base digest", map[string]any{"base_digest": sha("other")}, "run", false, "NEEDS_SIGNATURE"},
@@ -245,21 +255,21 @@ func TestDeploySignRule(t *testing.T) {
 			}
 			intents := strings.Count(g.chain(), `"type":"INTENT"`)
 			rep := g.deploy(task, "web", "ctx", c.outcome)
+			if c.want == "" { // #748: it runs the image it has and builds nothing
+				var state string
+				g.s.db.QueryRow(`SELECT state FROM pending WHERE kind='run' AND task=?`, task).Scan(&state)
+				if rep["ok"] != true || rep["result"].(map[string]any)["digest"] != sha("image") || state != "executed" ||
+					strings.Count(g.chain(), `"type":"INTENT"`) != intents+1 {
+					t.Errorf("%v, the run row %s", rep, state)
+				}
+				return
+			}
 			d := denialOf(t, "app.deploy", nil, rep)
 			if d.Code != c.want {
 				t.Fatalf("%s", d.JSON())
 			}
-			switch c.want {
-			case "EFFECT_FAILED":
-				var state, reason string
-				g.s.db.QueryRow(`SELECT state, reason FROM pending WHERE kind='run' AND task=?`, task).Scan(&state, &reason)
-				if state != "failed" || !strings.HasPrefix(reason, "EFFECT_FAILED") || strings.Count(g.chain(), `"type":"INTENT"`) != intents+1 {
-					t.Errorf("the run row %s %s, INTENTs %d then %d", state, reason, intents, strings.Count(g.chain(), `"type":"INTENT"`))
-				}
-			case "NEEDS_SIGNATURE":
-				if _, err := g.s.db.Exec(`UPDATE pending SET state='denied', reason='ASK_DENIED', plaintext=NULL WHERE id=?`, d.ID); err != nil {
-					t.Fatal(err)
-				}
+			if _, err := g.s.db.Exec(`UPDATE pending SET state='denied', reason='ASK_DENIED', plaintext=NULL WHERE id=?`, d.ID); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
