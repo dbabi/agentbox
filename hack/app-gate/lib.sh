@@ -1,0 +1,74 @@
+#!/bin/sh
+# The box half of hack/app-gate.sh: helpers it sources, as root on the VM, before each of its calls. Test VMs only.
+# shellcheck disable=SC2034 # the gate's calls read these
+M=/var/lib/agentbox B=/var/lib/agentbox/current/bin/agentbox DB=/var/lib/agentbox/rootd.db AU=/var/lib/agentbox/audit
+WS=/var/lib/agentbox/data/workspaces CAS=/var/lib/agentbox/cas BL=/var/lib/agentbox/control/apps/bases.list
+BD=/var/lib/agentbox/data/images/bases G=/run/ag RS=/run/systemd/system
+# the planted base system.info lists: no build runs before #748, so its archive is never read
+BASE=registry.gate.test/app/base@sha256:$(printf gatebase | sha256sum | cut -c1-64) CFG=sha256:$(printf gatecfg | sha256sum | cut -c1-64)
+mkdir -p $G
+# sq SQL ARGS...: the first column of the first row of rootd.db, read-only
+sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True).execute(sys.argv[2],sys.argv[3:]).fetchone(); print("" if r is None else r[0])' $DB "$@"; }
+# bnd ID KEY: the bound KEY of row ID's P, as JSON
+bnd() { sq "select json_extract(op, '\$.bound.' || ?) from pending where id=?" "$2" "$1"; }
+rows() { sq 'select count(*) from pending'; }
+# stored: what cas/ holds, ctx/ and .stage/, one path a line, sorted; nonew BEFORE: nothing stored now that BEFORE, an
+# earlier stored, lacks (the store's collect may have taken some since); held: the store's refs and reservations
+stored() { find $CAS/ctx $CAS/.stage -mindepth 1 -maxdepth 1 | LC_ALL=C sort; }
+nonew() { ! stored | LC_ALL=C comm -13 "$1" - | grep .; }
+# collected: the store holds no object, once its collect has taken every one no holder keeps, within 90 s
+collected() { i=0; until [ "$(sq 'select count(*) from cas')" = 0 ]; do i=$((i+1)); [ $i -lt 90 ] || return 1; sleep 1; done; }
+held() { sq 'select (select count(*) from cas_refs) + (select count(*) from cas_reservations)'; }
+# line.py SOCK LINE: LINE on one connection to SOCK; the reply line, after the ms it took
+cat > $G/line.py <<'PY'
+import socket, sys, time
+c = socket.socket(socket.AF_UNIX)
+c.settimeout(120)
+c.connect(sys.argv[1])
+t = time.monotonic()
+c.sendall(sys.argv[2].encode() + b"\n")
+b = b""
+while not b.endswith(b"\n"):
+    d = c.recv(65536)
+    if not d:
+        break
+    b += d
+print("%d %s" % ((time.monotonic() - t) * 1000, b.decode().strip()))
+PY
+# fake LINE: a fake agentboxd, a line client as uid agentbox on rootd.sock, which only agentboxd speaks (§2.1)
+fake() { runuser -u agentbox -- python3 $G/line.py /run/agentbox-rootd/rootd.sock "$1"; }
+# epochs TASK: TASK's taint epochs as agentboxd's Cedar context reads them, for the cedar object a fake task.op carries
+epochs() { runuser -u agentbox -- python3 $G/line.py /run/agentbox-audit/agentboxd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$1\"}" |
+  python3 -c 'import json, sys; v = json.loads(sys.stdin.read().split(" ", 1)[1])["view"]; print(json.dumps({s["subject"]: s["epoch"] for s in v["subjects"]}, separators=(",", ":")))'; }
+pd() { $B policy check | sed -n 's/.*"policyDigest":"\([0-9a-f]\{64\}\)".*/\1/p'; }
+# tnew AGENT: a new task of AGENT's, which rootd starts with no launch: its id
+tnew() { echo "an app gate task" | $B task new --agent "$1" --cli sh --asks 10 | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
+# op AGENT TASK NAME ARGS [OUT]: a fake agentboxd's task.op, with Cedar's Run under rootd's own set (a claim of Run), on
+# the task's epochs; the reply line in OUT (default $G/rep)
+op() { o=${5:-$G/rep}; fake "{\"op\":\"task.op\",\"name\":\"$3\",\"task\":\"$2\",\"agent\":\"$1\",\"args\":$4,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$(pd)\",\"taintEpochs\":$(epochs "$2")}}" > "$o"; cat "$o"; }
+# deploy AGENT APP CTX [OUT]: a fresh task of AGENT's deploys APP from CTX, claimed Run
+deploy() { t=$(tnew "$1") && op "$1" "$t" app.deploy "{\"app\":\"$2\",\"context\":\"$3\"}" "${4:-$G/rep}"; }
+# den FILE KEY: the denial's KEY in a reply; code, what, ptr and pnd the parts the checks read
+den() { python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().split(" ",1)[1]); d=r.get("denial") or {}; v=d.get(sys.argv[2]) if sys.argv[2]!="pointer" else (d.get("subject") or {}).get("pointer"); print("" if v is None else v)' "$1" "$2"; }
+code() { den "$1" code; }
+what() { den "$1" what; }
+ptr() { den "$1" pointer; }
+pnd() { [ "$(code "$1")" = NEEDS_SIGNATURE ] && den "$1" id; }
+# deny ID: a human denies the ask, which frees its agent's one CAS-binding slot (§5.2)
+deny() { $B pending deny --id "$1" >/dev/null; }
+# ctx AGENT NAME [FILE=TEXT...]: AGENT's context NAME in its workspace, its own files: the manifest, a Containerfile
+# FROM the planted base, and run; each FILE=TEXT replaces or adds one, an empty TEXT leaves it out
+ctx() { a=$1 d=$WS/$1/$2; shift 2; rm -rf "$d" && mkdir -p "$d" &&
+  printf '{"v":1,"port":8000,"exposure":"none","egress":[]}' > "$d/agentbox-app.json" &&
+  printf 'FROM %s\nCOPY . /app\nCMD ["/app/run"]\n' "$BASE" > "$d/Containerfile" && printf '#!/bin/sh\n' > "$d/run" && chmod 0755 "$d/run" &&
+  for kv; do f=${kv%%=*}; mkdir -p "$(dirname "$d/$f")"; if [ -z "${kv#*=}" ]; then rm -f "$d/$f"; else printf '%s' "${kv#*=}" > "$d/$f"; fi; done &&
+  chown -R "ag-$a" "$d"; }
+# plant: the base in bases.list, sorted, with an archive and its config digest beside it, as a pull leaves them
+plant() { mkdir -p $BD && printf x > "$BD/${BASE##*:}.tar" && printf '%s\n' "$CFG" > "$BD/${BASE##*:}.config" &&
+  { cat $BL; echo "$BASE"; } | LC_ALL=C sort -u > $BL.new && mv $BL.new $BL; }
+# alerts REASON: the ALERT records of REASON in the audit chain
+alerts() { cat $AU/seg-*.jsonl | grep -c "\"type\":\"ALERT\".*\"reason\":\"$1\"" || :; }
+# recs ID TYPE: how many of the chain's records for op ID are of TYPE
+recs() { cat $AU/seg-*.jsonl | grep "\"opId\":\"$1\"" | grep -c "\"type\":\"$2\"" || :; }
+# budget KEY=VALUE...: budgets.toml with just those keys, through budget.set
+budget() { for kv; do echo "${kv%%=*} = ${kv#*=}"; done | $B budget set >/dev/null; }

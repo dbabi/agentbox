@@ -69,6 +69,24 @@ type casRig struct {
 func newCASRig(t *testing.T) *casRig {
 	t.Helper()
 	g := &casRig{gitRig: newGitRig(t)}
+	g.withCAS(t)
+	executors["file.write"] = casWrite{testWrite{func(id string, args map[string]any) (map[string]any, error) {
+		held := g.held(t, id)
+		g.runMu.Lock()
+		g.ran, g.atRun = g.ran+1, held
+		g.runMu.Unlock()
+		if args["content"] == "fail" {
+			return nil, errors.New("the test effect fails")
+		}
+		return nil, nil
+	}}}
+	t.Cleanup(func() { delete(executors, "file.write") })
+	return g
+}
+
+// withCAS gives the rig a content store in its dir, cas/, on a pool with room, and budgets.toml's defaults.
+func (g *gitRig) withCAS(t *testing.T) string {
+	t.Helper()
 	d := filepath.Join(g.dir, "cas")
 	if err := os.Mkdir(d, 0o755); err != nil {
 		t.Fatal(err)
@@ -87,18 +105,7 @@ func newCASRig(t *testing.T) *casRig {
 			return nil
 		})
 	})
-	executors["file.write"] = casWrite{testWrite{func(id string, args map[string]any) (map[string]any, error) {
-		held := g.held(t, id)
-		g.runMu.Lock()
-		g.ran, g.atRun = g.ran+1, held
-		g.runMu.Unlock()
-		if args["content"] == "fail" {
-			return nil, errors.New("the test effect fails")
-		}
-		return nil, nil
-	}}}
-	t.Cleanup(func() { delete(executors, "file.write") })
-	return g
+	return d
 }
 
 // taskFor registers a live task of agent's, as the agent's own uid, with an ask budget, adding the agent if it is new.

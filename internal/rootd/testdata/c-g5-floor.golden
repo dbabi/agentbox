@@ -1,8 +1,8 @@
 # C-G5 (#26): the floor's outcome for every op an agent may call, clean and tainted, with Cedar's Run: run, or
 # the ask's fine reason (humans only) and the NEEDS_SIGNATURE it answers with. go test ./internal/rootd -run '^TestFloorGolden$' -update
 # rewrites it.
-app.deploy clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-app.deploy tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+app.deploy clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+app.deploy tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 app.logs clean: run; no executor in this release: FLOOR_NEVER{never_available}
 app.logs tainted: run; no executor in this release: FLOOR_NEVER{never_available}
 app.remove clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}

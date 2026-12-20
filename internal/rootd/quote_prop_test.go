@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/appspec"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
@@ -86,6 +87,12 @@ func newPropRig(t *testing.T) *propRig {
 	}
 	g.s.cfg.TestWrite = func(string, map[string]any) (map[string]any, error) { return nil, nil } // file.write runs, as on a test box
 	testApp(t, g.s.db, "claude", "other")                                                        // so each path the cases write resolves (#746)
+	_, base, _ := g.withDeploy(t, g.wsDir)                                                       // a deploy's store, base and context (#747), and the workspace root a context too
+	for name, b := range map[string]string{appspec.ManifestFile: deployManifest, appspec.ContainerfileFile: "FROM " + base + "\n" + deployFiles} {
+		if err := os.WriteFile(filepath.Join(g.wsDir, name), []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	g.gitFn = func(m map[string]any) (map[string]any, error) {
 		if m["call"] == "repo.check" {
 			return g.ans, nil
@@ -259,9 +266,9 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 		if len(quoted) == len(filled) && o.Rootd {
 			g.ans["exists"], g.ans["contains"], g.ans["tip"] = true, true, str(quoted, "dstOid")
 			dig := g.s.policy.Load().Digest()
-			bo, rep := g.s.bindOp(o, taskRow{task: task, agent: "claude", uid: 70001}, quoted, cedarOutcome{v: verdictRun}, dig, false)
+			bo, rep := g.s.bindOp(o, taskRow{task: task, agent: "claude", uid: 70001}, quoted, cedarOutcome{v: verdictRun}, dig, false, time.Time{})
 			if bo.c != nil {
-				bo.c.ticket.Close() // a CAS binder's admission: the row below takes none
+				bo.c.ticket.Close() // a CAS binder's admission: its object and the agent's slot go, as a submit's would with no row
 			}
 			if rep == nil && bo.ex != nil {
 				if key, err := matchKey(o, bo.b); err == nil {
@@ -311,9 +318,10 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			t.Fatalf("seed %d case %d: %s, always exact, given whole, priced inexact: %+v", seed, n, o.Name, q)
 		}
 		// the submit from the same state, with the skipped inputs at their worst case
-		if !q.Exact && o.Name == "workspace.restore" {
-			// the live tree a restore's quote doesn't walk, at its worst case: one no row's match key binds (#30)
-			if err := os.WriteFile(filepath.Join(g.wsDir, fmt.Sprintf("case-%d", n)), nil, 0o600); err != nil {
+		if !q.Exact && (o.Name == "workspace.restore" || o.Name == "app.deploy") {
+			// the live tree a restore's or deploy's quote doesn't walk, at its worst case: one no row's match key binds
+			// (#30, #747), the context's case file new each case
+			if err := os.WriteFile(filepath.Join(g.wsDir, "ctx", "case"), []byte(fmt.Sprint(n)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -328,9 +336,9 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			g.ans = map[string]any{"ok": true, "exists": true, "contains": true, "tip": tip}
 		}
 		args, _ := json.Marshal(filled)
-		if strings.HasPrefix(o.Name, "os.pkg.") {
+		if strings.HasPrefix(o.Name, "os.pkg.") || o.Name == "app.deploy" {
 			// the quote skips admission, which can only refuse: the submit it matches is one admission passes, so the
-			// earlier cases' asks hold no CAS slot of claude's or the box's
+			// earlier cases' asks, an os.pkg one's or a deploy's, hold no CAS slot of claude's or the box's
 			g.s.db.Exec(`DELETE FROM cas_reservations`)
 		}
 		var sub []byte
@@ -340,7 +348,13 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			json.Unmarshal(cb, &c)
 			c["policyDigest"], c["taintEpochs"] = g.s.policy.Load().Digest(), seenEpochs(g.s, task)
 			cb, _ = json.Marshal(c)
-			sub = rpcOf(g.s.taskOp(request{Op: "task.op", Name: o.Name, Task: task, Agent: "claude", Args: args, Cedar: cb}))
+			r := g.s.taskOp(request{Op: "task.op", Name: o.Name, Task: task, Agent: "claude", Args: args, Cedar: cb})
+			if d, _ := r["denial"].(ops.Denial); o.Name == "app.deploy" && d.Code == "NEEDS_SIGNATURE" {
+				// a human denies it: its ask holds the agent's one CAS-binding slot, which the next deploy's quote prices as
+				// free, a check it skips that can only refuse (§5.2 Quotes)
+				g.s.db.Exec(`UPDATE pending SET state='denied', reason='ASK_DENIED', plaintext=NULL WHERE id=?`, d.ID)
+			}
+			sub = rpcOf(r)
 		} else {
 			sub = rpcOf(reply{"ok": false, "denial": ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"})})
 		}

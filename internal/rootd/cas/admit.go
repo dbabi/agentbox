@@ -189,6 +189,16 @@ func (t *Ticket) Add(n int64) error {
 	return nil
 }
 
+// Settle drops the bytes the ticket still reserves: its binding stored all it writes, as a deploy's context does
+// (#747), whose charges ran ahead of its copy.
+func (t *Ticket) Settle() error {
+	if t == nil || t.closed {
+		return errors.New("cas: no live ticket")
+	}
+	_, err := t.s.DB.Exec(`UPDATE cas_reservations SET bytes = 0 WHERE holder=?`, t.holder)
+	return err
+}
+
 // Stage is the ticket's own staging dir, cas/.stage/<holder>.t, made 0700 on first use: the binder writes the object
 // there, and Put renames it into place. A quote's binding has no ticket (admitCAS), and a closed one stages nothing:
 // a dir made after Close would stay live, with no Close left to free it.

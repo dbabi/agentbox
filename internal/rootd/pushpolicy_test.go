@@ -893,11 +893,13 @@ func TestPushPolicyRender(t *testing.T) {
 func TestUnsignedSet(t *testing.T) {
 	g := newGitRig(t)
 	g.roomy(t)
-	withPlanner(t, g.s, g.dir)
+	ws := g.withSnapshots(t).ws
+	testApp(t, g.s.db, "claude", "other") // a deploy of web is then a new app's, which asks (#747)
+	g.withDeploy(t, ws)
+	withPlanner(t, g.s, g.dir) // on withDeploy's content store, which the os.pkg binders share (#739)
 	if err := g.s.osp.refresh(); err != nil {
 		t.Fatal(err)
 	}
-	g.withSnapshots(t)
 	g.repos["app"] = []string{oidA, oidB}
 	g.headOID = oidA
 	maker, _ := g.liveWriter(t)
@@ -911,6 +913,7 @@ func TestUnsignedSet(t *testing.T) {
 		"gh.pr.create":  {"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"},
 		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}, "gh.issue.comment": {"remote": "origin", "number": 7, "body": "b"},
 		"repo.merge": {"p": "app", "srcOid": oidB, "dstOid": oidA}, "net.allow_domain": {"host": "new.example", "port": 443, "reason": "r"},
+		"app.deploy":     {"app": "web", "context": "ctx"},
 		"ask.batch":      {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}},
 		"os.pkg.install": {"packages": []any{"jq"}}, "os.pkg.remove": {"packages": []any{"curl"}}}
 	unsigned := func() string {
@@ -929,6 +932,9 @@ func TestUnsignedSet(t *testing.T) {
 				ran = append(ran, o.Name)
 			} else if d := denialOf(t, o.Name, a, rep); d.Code != "NEEDS_SIGNATURE" {
 				t.Errorf("%s: %s", o.Name, d.JSON())
+			} else if o.Name == "app.deploy" {
+				// a human denies it: its ask held the agent's one CAS-binding slot (§5.2), which the next pass needs
+				g.s.db.Exec(`UPDATE pending SET state='denied', reason='ASK_DENIED', plaintext=NULL WHERE id=?`, d.ID)
 			}
 		}
 		return fmt.Sprint(ran)

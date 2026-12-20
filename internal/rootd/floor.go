@@ -119,7 +119,7 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 			return rep
 		}
 	}
-	bo, rep := s.bindOp(o, row, args, cedar, digest, false)
+	bo, rep := s.bindOp(o, row, args, cedar, digest, false, receipt)
 	if bo.c != nil {
 		defer bo.c.ticket.Close() // on every exit: what no row took goes (#738)
 	}
@@ -213,7 +213,7 @@ type boundOp struct {
 // alike: an executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver and the binder. A
 // quote's item (quote) has its policy set checked once for the whole quote, and its resolver and binder read nothing
 // outside rootd.db and write nothing (bindCtx).
-func (s *server) bindOp(o ops.Op, row taskRow, args map[string]any, cedar cedarOutcome, digest string, quote bool) (boundOp, reply) {
+func (s *server) bindOp(o ops.Op, row taskRow, args map[string]any, cedar cedarOutcome, digest string, quote bool, receipt time.Time) (boundOp, reply) {
 	// an LLM vendor host is never on a proxy list: its route is keys (§6.2, C-G3)
 	if h, _ := args["host"].(string); o.Name == "net.allow_domain" && slices.Contains(resolve.VendorHosts, strings.TrimSuffix(strings.ToLower(h), ".")) {
 		return boundOp{}, deny(floor(ops.FloorNever, "vendor_host", o.Name), "floor.vendor_host")
@@ -234,7 +234,7 @@ func (s *server) bindOp(o ops.Op, row taskRow, args map[string]any, cedar cedarO
 		// refuses an op with no executor (#23)
 		return bo, deny(floor(ops.FloorNever, "never_available", o.Name), "floor.cedar_read_ask")
 	}
-	bo.c = &bindCtx{row: row, id: s.pendingID(), quote: quote}
+	bo.c = &bindCtx{row: row, id: s.pendingID(), quote: quote, receipt: receipt}
 	if _, out := bo.ex.(gitOp); out {
 		if rep := s.canaryScan(row.task, o, args); rep != nil {
 			return bo, rep
@@ -506,7 +506,8 @@ type cedarOutcome struct {
 // floorOutcome is the floor's decision for o, with no side effect (§5.2, §5.3). Read, Safe and Coordination ops run.
 // Every other op asks when the task is tainted, or when its signature rule asks: always, the push policy unless push
 // says a standing one covers the push (pushView, which otherwise says why it asks; "" reads as no_push_policy), and
-// every rule this release can't evaluate. The result is the stricter of that and Cedar's. why is the ask's fine reason,
+// every rule this release can't evaluate; app.deploy asks unless its binder found no signed field changed. The result
+// is the stricter of that and Cedar's. why is the ask's fine reason,
 // for pending.ask_reason and humans only: tainted, always, no_push_policy, remote_not_private, tainted_commits, or
 // Cedar's cause. It never reads workspaceBound; row and b are the inputs Cedar's later rules read.
 func floorOutcome(o ops.Op, row taskRow, tainted bool, b binding, cedar cedarOutcome, push string) (v verdict, why string, d ops.Denial) {
@@ -516,6 +517,7 @@ func floorOutcome(o ops.Op, row taskRow, tainted bool, b binding, cedar cedarOut
 	case tainted:
 		v, why = verdictAsk, "tainted"
 	case o.Sig == ops.SigNone || o.Sig == ops.SigTainted || o.Sig == ops.SigPolicy && push == pushCovered:
+	case o.Name == "app.deploy" && b.unchanged: // a redeploy that changes no signed field (§5.2, §5.3, #747)
 	case o.Sig == ops.SigPolicy:
 		v, why = verdictAsk, cmp.Or(push, "no_push_policy")
 	default:
@@ -644,8 +646,9 @@ var executors = map[string]executor{
 	"repo.push": gitOp{"repo.push"}, "gh.pr.create": gitOp{"gh.pr.create"}, "gh.pr.comment": gitOp{"gh.pr.comment"},
 	"gh.issue.comment": gitOp{"gh.issue.comment"}, "repo.merge": gitOp{"repo.merge"}, "repo.create": repoCreate{},
 	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
-	"net.allow_domain": egressOp{}, // an agent's ask, or a human-started P (#359)
-	"ask.batch":        batchOp{},  // its members, in order, each through its own (#358)
+	"net.allow_domain": egressOp{},  // an agent's ask, or a human-started P (#359)
+	"app.deploy":       appDeploy{}, // the bind; its effect refuses until #748's build
+	"ask.batch":        batchOp{},   // its members, in order, each through its own (#358)
 	// their binder plans the closure; their execution refuses until the OS executor (#739, #29)
 	"os.pkg.install": osPkg{"os.pkg.install"}, "os.pkg.remove": osPkg{"os.pkg.remove"},
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
@@ -664,12 +667,13 @@ func (s *server) executor(name string) executor {
 // rootd.db (no git/, cas/, /srv or workspace), call no other service, GitHub, DNS or osbuild-fetch, and write nothing;
 // each check they skip goes in skips as raise (it could make the op ask) or refuse (it could only refuse it).
 type bindCtx struct {
-	row    taskRow
-	res    resolved
-	id     string
-	quote  bool
-	skips  []string
-	ticket *cas.Ticket // the binding's CAS admission (admitCAS), if its binder took one
+	row     taskRow
+	res     resolved
+	id      string
+	quote   bool
+	skips   []string
+	ticket  *cas.Ticket // the binding's CAS admission (admitCAS), if its binder took one
+	receipt time.Time   // the request's, a submit's only: a deploy's bind ends by receipt + 50 s (#747)
 }
 
 // skipped reports a check quote mode skips, and whether this is quote mode.
@@ -694,6 +698,7 @@ type binding struct {
 	bound, args map[string]any
 	ticket      *cas.Ticket      // bindOp's copy of the binder's admission: the row's insert transaction binds it (#738)
 	epochs      map[string]int64 // a restore's: its workspace's and snapshot's, which P binds with the task's own (#30)
+	unchanged   bool             // a deploy that changes no signed field: the floor runs it unsigned (#747)
 }
 
 // effectOut is how an effect ended: its outputs, or the denial the task gets (detail is for the RESULT, the DENY record
