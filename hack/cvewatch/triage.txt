@@ -47,7 +47,7 @@ CVE-2026-114236 golang-github-containers-buildah n/a one leaked fd per call: eve
 # containers/image and containers/storage
 CVE-2019-10214 golang-github-containers-image n/a fixed upstream in 3.0.0 (GHSA-85p9-j7c9-v4gr), before 26.04's 5.38.0
 CVE-2026-111361 golang-github-containers-image gate internal/image/image_test.go:TestCheckRefusesCrafted rootd checks every blob and pins the config digest
-CVE-2026-79699 golang-github-containers-storage open #173, #748: image.Check lets a .wh. entry with no name through; tasks load only the release's image
+CVE-2026-79699 golang-github-containers-storage gate internal/image/image_test.go:TestWhiteoutNames image.Check refuses .wh., .wh.. and .wh... entries (IMAGE_LAYER_NAME); a build commit (#748) fails on one
 
 # psgo
 CVE-2022-1227 golang-github-containers-psgo n/a fixed upstream in 1.7.2 (GHSA-66vw-v2x9-hw75), before 26.04's 1.10.0

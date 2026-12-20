@@ -314,6 +314,39 @@ func TestWorkdirSymlink(t *testing.T) {
 	}
 }
 
+// A whiteout must name an entry of its dir (#816, CVE-2026-79699): with "", "." or ".." after .wh., its target is the
+// dir itself or the one above it, and containers/storage 1.61.0 acts on that dir. The opaque marker is no such
+// whiteout.
+func TestWhiteoutNames(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		layers [][]byte
+		wd     string
+		want   string
+	}{
+		{"victim/.wh.", [][]byte{layer(dir("victim/"), file("victim/.wh."))}, "", LayerName},
+		{"victim/.wh..", [][]byte{layer(dir("victim/"), file("victim/.wh.."))}, "", LayerName},
+		{"victim/.wh...", [][]byte{layer(dir("victim/"), file("victim/.wh..."))}, "", LayerName},
+		{"the root's .wh.", [][]byte{layer(file(".wh."))}, "", LayerName},
+		{"the root's .wh...", [][]byte{layer(file("./.wh..."))}, "", LayerName},
+		{"a dir named victim/.wh.", [][]byte{layer(dir("victim/"), dir("victim/.wh./"), file("victim/.wh./x"))}, "", LayerName},
+		{"a symlink named victim/.wh.", [][]byte{layer(dir("victim/"), link("victim/.wh.", "/etc"))}, "", LayerName},
+		{"in a later layer", [][]byte{base, layer(dir("etc/"), file("etc/.wh."))}, "", LayerName},
+		{"with WORKDIR on its dir", [][]byte{layer(link("work", "/etc")), layer(dir("work/"), file("work/.wh."))}, "/work", LayerName},
+		{"with WORKDIR elsewhere", [][]byte{layer(dir("work/"), dir("victim/"), file("victim/.wh."))}, "/work", LayerName},
+		// whiteouts that name an entry, and the opaque marker, still pass
+		{"victim/.wh.x", [][]byte{base, layer(dir("victim/"), file("victim/.wh.x"))}, "", ""},
+		{"a name of dots", [][]byte{layer(dir("victim/"), file("victim/.wh..x"), file("victim/.wh...."))}, "", ""},
+		{"the root's opaque marker", [][]byte{base, layer(file(".wh..wh..opq"))}, "", ""},
+		{"victim's opaque marker", [][]byte{layer(dir("victim/"), file("victim/.wh..wh..opq"))}, "/victim", ""},
+	} {
+		_, err := check(write(t, Build(c.layers, Config{Config: RunConfig{WorkingDir: c.wd}}, "x")))
+		if got := code(err); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestCheckRelease(t *testing.T) {
 	d := t.TempDir()
 	a := Build([][]byte{base}, Config{}, "x")

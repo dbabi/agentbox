@@ -54,13 +54,17 @@ type repo struct {
 	slow      string            // a blob digest served at 16 KiB/s
 }
 
-func layer(name string, size int) []byte {
+// layer is etc/gate-base of about size bytes, which name fills, and an empty file for each of extra.
+func layer(name string, size int, extra ...string) []byte {
 	var b bytes.Buffer
 	tw := tar.NewWriter(&b)
 	body := bytes.Repeat([]byte(name+"\n"), max(1, size/(len(name)+1)))
 	tw.WriteHeader(&tar.Header{Name: "etc/", Typeflag: tar.TypeDir, Mode: 0o755})
 	tw.WriteHeader(&tar.Header{Name: "etc/gate-base", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(body))})
 	tw.Write(body)
+	for _, n := range extra {
+		tw.WriteHeader(&tar.Header{Name: n, Typeflag: tar.TypeReg, Mode: 0o644})
+	}
 	tw.Close()
 	return b.Bytes()
 }
@@ -116,6 +120,8 @@ func repos(arch, addr string) map[string]*repo {
 	add("diffids", base(arch, `{}`, layerGzip, layer("diffids", 1024), fmt.Sprintf("%q", sha([]byte("another layer")))))
 	add("onbuild", base(arch, `{"OnBuild":["RUN id"]}`, layerGzip, layer("onbuild", 1024), ""))
 	add("label", base(arch, `{"Labels":{"io.containers.seccomp.profile":"/tmp/p.json"}}`, layerGzip, layer("label", 1024), ""))
+	// a whiteout that names no entry, which containers/storage 1.61.0 takes as etc itself (CVE-2026-79699, #816)
+	add("whiteout", base(arch, `{}`, layerGzip, layer("whiteout", 1024, "etc/.wh."), ""))
 	add("zstd", base(arch, `{}`, "application/vnd.oci.image.layer.v1.tar+zstd", layer("zstd", 1024), ""))
 	// a Docker v2 manifest, pinned itself
 	dv := base(arch, `{}`, "application/vnd.docker.image.rootfs.diff.tar.gzip", layer("dockerv2", 1024), "")
