@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"agentbox/internal/git"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
 )
 
 // The pending ops of the git service (§5.2, §5.3): repo.push, gh.pr.create, gh.pr.comment, gh.issue.comment and
@@ -687,7 +689,11 @@ func (s *server) execute(id string) reply {
 	case "repo.push":
 		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": p.Agent, "project": b.Project, "oid": b.OID}, time.Minute)
 		if err != nil || rep["contains"] != true {
-			return s.refusal(id, ops.Deny(ops.OidNotInRemoteRepo, "", ops.Slots{Op: p.Name, By: "floor"}), fmt.Sprintf("the OID is in no branch now: %v", err))
+			why := "the OID is in no branch now"
+			if err != nil {
+				why += ": " + err.Error()
+			}
+			return s.refusal(id, ops.Deny(ops.OidNotInRemoteRepo, "", ops.Slots{Op: p.Name, By: "floor"}), why)
 		}
 	case "gh.pr.create":
 		rep, err := s.gitOK(map[string]any{"call": "remote.ref", "agent": p.Agent, "project": b.Project, "url": b.URL, "ref": b.Ref}, 2*time.Minute)
@@ -747,7 +753,7 @@ func (s *server) effectEnd(id string, p pendingP, rep map[string]any) reply {
 			d = floor(ops.EffectFailed, "", p.Name)
 		}
 		// GitHub's and git's text goes to the DENY detail and the journal, never to the task (§6.3)
-		detail := trunc(fmt.Sprint(rep["detail"], rep["error"]), 1024)
+		detail := trunc(str(rep, "detail")+str(rep, "error"), 1024) // a refusal sets one of them (#546)
 		s.denyRecord(d, p.Task, p.Agent, detail)
 		return s.result(id, p, "failed", d, nil, detail)
 	}
@@ -963,7 +969,11 @@ func (s *server) inspect(id string) reply {
 		}
 		if err != nil || rep["ok"] != true {
 			log.Printf("pending %s: reconcile: %v %v", id, err, rep)
-			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": fmt.Sprintf("agentbox-git: %v %v", err, rep["detail"])}
+			why := gitWhy(rep)
+			if err != nil {
+				why = err.Error()
+			}
+			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "agentbox-git: " + why}
 		}
 		if rep["found"] == true {
 			out, _ := rep["outputs"].(map[string]any)
@@ -1056,7 +1066,8 @@ func auditCall(sock string, rec map[string]any) (map[string]any, error) {
 // pushReport is the hook's push.report on resolve-git.sock (§6.3 Ref and commit taint): a push from a task whose
 // effective taint is set taints every ref it updates, ACKed by auditd before the hook lets git update them. Credential
 // patterns the hook found (gitleaks rules) raise an alert; the push still lands, since the hook refuses only the
-// canary, the one sure sign.
+// canary, the one sure sign. A match shaped like a canary whose SHA-256 is one of the canaries the agent's tasks were
+// given is no credential, as for the workspace scan (#289, #420): only the others alert.
 func (s *server) pushReport(r request) reply {
 	repoAgent, project, _ := strings.Cut(r.Repo, "/")
 	agent, live, _, err := s.taskAgent(r.Task)
@@ -1079,17 +1090,20 @@ func (s *server) pushReport(r request) reply {
 			}
 		}
 	}
-	if len(r.Secrets) > 0 {
+	if found := slices.Concat(r.Secrets, s.notCanaries(r.Task, agent, r.Shaped)); len(found) > 0 {
 		var rules []string
-		for _, x := range r.Secrets {
-			if len(rules) < 10 && reRule.MatchString(x) {
+		for _, x := range found {
+			if len(rules) < 10 && reRule.MatchString(x) && !slices.Contains(rules, x) {
 				rules = append(rules, x)
 			}
 		}
 		msg := fmt.Sprintf("task %s (agent %s) pushed a file with credential patterns (%s) to its repo %s; agentbox audit shows it", r.Task, agent,
 			strings.Join(rules, ", "), project)
 		log.Printf("ALERT %s", msg)
-		go s.audit(map[string]any{"type": "ALERT", "reason": "push_secret", "task": r.Task, "rules": rules})
+		if s.denyTask != nil { // one record per task and set of rules a minute, with its count (#395)
+			s.denyTask.Alert(strings.Join(slices.Sorted(slices.Values(rules)), " "), map[string]any{"type": "ALERT", "reason": "push_secret",
+				"task": r.Task, "rules": rules})
+		}
 		s.taskAlert(r.Task, "push_secret", "agentbox: credential in a push", msg)
 	}
 	return reply{"ok": true, "tainted": tainted}
@@ -1097,21 +1111,51 @@ func (s *server) pushReport(r request) reply {
 
 var reRule = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
 
+// notCanaries is the rule of each of shaped whose SHA-256 is that of no canary agent's tasks were given: no row of
+// workspace_canaries for task's workspace (#289, #420). A store that can't answer counts none apart, so each alerts.
+func (s *server) notCanaries(task, agent string, shaped []git.Shaped) []string {
+	if len(shaped) == 0 {
+		return nil
+	}
+	var uid int
+	err := s.db.QueryRow(`SELECT uid FROM task_registry WHERE task=?`, task).Scan(&uid)
+	var out []string
+	for _, m := range shaped {
+		known := false
+		if err == nil {
+			err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM workspace_canaries WHERE workspace=? AND sha256=?)`, accounts.WorkspaceSubject(agent, uid),
+				m.SHA256).Scan(&known)
+		}
+		if !known {
+			out = append(out, m.Rule)
+		}
+	}
+	if err != nil {
+		log.Printf("push.report task %s: workspace canaries: %v", task, err)
+	}
+	return out
+}
+
 // canaryHit records a task that tried to send its canary out (#105): the task is tainted (ACKed), an ALERT goes to
 // auditd and ntfy. The hook calls it on resolve-git.sock and keys on resolve-keys.sock (op llm, #291); rootd's own gh.*
 // binder calls it directly. ok only once the TAINT is ACKed: keys forgets a hit it was refused, so its next request
-// that carries the canary reports it again.
+// that carries the canary reports it again. A task's hits after its first ACKed TAINT send none, and its ALERTs follow
+// §9's DENY rule, one per op a minute with its count, so a task that repeats a hit can't grow the audit log (#395).
 func (s *server) canaryHit(task, op string) reply {
-	agent, _, _, err := s.taskAgent(task)
+	agent, live, _, err := s.taskAgent(task)
 	if err != nil || agent == "" {
 		return fail("no_task")
 	}
 	if !reRule.MatchString(strings.ReplaceAll(op, ".", "-")) {
 		op = "unknown"
 	}
-	terr := s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "canary:" + op})
-	if terr != nil {
-		log.Printf("canary hit task %s: TAINT: %v", task, terr)
+	var terr error
+	if _, done := s.canaryTainted.Load(task); !done {
+		if terr = s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "canary:" + op}); terr == nil {
+			s.canaryTainted.Store(task, true)
+		} else {
+			log.Printf("canary hit task %s: TAINT: %v", task, terr)
+		}
 	}
 	what := "tried to send its canary credential out through " + op + "; the request was refused"
 	if op == "llm" { // keys only alerts: the model request went on to the vendor
@@ -1122,7 +1166,13 @@ func (s *server) canaryHit(task, op string) reply {
 		msg = fmt.Sprintf("task %s (agent %s) %s, but auditd did not record its taint: the task is not tainted yet", task, agent, what)
 	}
 	log.Printf("ALERT %s", msg)
-	go s.audit(map[string]any{"type": "ALERT", "reason": "exfil_canary", "task": task, "op": op})
+	c := s.denyTask
+	if !live { // a hit that raced the task's stop: its count ends with the hour, as the resolver's DENY counts do (deny.go)
+		c = s.denyHour
+	}
+	if c != nil {
+		c.Alert(op, map[string]any{"type": "ALERT", "reason": "exfil_canary", "task": task, "op": op})
+	}
 	reason := "exfil_canary" // a hit whose taint auditd didn't record has its own alert, so the next one that taints alerts too
 	if terr != nil {
 		reason += " untainted"

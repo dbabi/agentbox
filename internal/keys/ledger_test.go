@@ -170,6 +170,44 @@ func TestMidDaySplit(t *testing.T) {
 	}
 }
 
+// #480: agent.retire books removed agent n's spend to <name>#<n>. A new agent of the name, added the same UTC day,
+// starts with nothing spent and gets its part of what the cap has left, as an agent of another name would, while the
+// box's day and the old trace still count the old spend.
+func TestRetire(t *testing.T) {
+	l, err := OpenLedger(filepath.Join(t.TempDir(), "spend.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	const h = time.Hour
+	d0 := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	alone := Limits{Agent: Cents(100), Capped: true, Box: Cents(100), Split: map[string]int64{"ga": Cents(100)}, SplitAt: d0.UnixMilli()}
+	if err := l.Reserve("r1", "ga", "trace_1", "task_1", "m", Cents(60), alone, d0.Add(9*h)); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // a second call finds nothing to move
+		if err := l.Retire("ga", 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// ga is added again at 12:00 beside gb, 50 each of the cap: the removed ga's 60 leave 40, half of it each
+	two := Limits{Agent: Cents(50), Capped: true, Box: Cents(100), Split: map[string]int64{"ga": Cents(50), "gb": Cents(50)},
+		SplitAt: d0.Add(12 * h).UnixMilli()}
+	now := d0.Add(13 * h)
+	if day, tr, err := l.Spent("ga", "trace_1", now); err != nil || day != 0 || tr != Cents(60) {
+		t.Fatalf("the new ga's day spend %d, the old trace's %d: %v", day, tr, err)
+	}
+	var o *Over
+	for _, a := range []string{"ga", "gb"} {
+		if err := l.Reserve(a+"1", a, "trace_"+a, "task_2", "m", Cents(20), two, now); err != nil {
+			t.Errorf("%s reserves its 20 cents: %v", a, err)
+		}
+		if err := l.Reserve(a+"2", a, "trace_"+a, "task_2", "m", 1, two, now); !errors.As(err, &o) || o.What != "agent" {
+			t.Errorf("%s past its 20 cents: %v", a, err)
+		}
+	}
+}
+
 // Usage from each vendor's reply shape, streamed or whole.
 func TestUsage(t *testing.T) {
 	s := &sseUsage{vendor: "anthropic"}
@@ -212,7 +250,7 @@ func TestUsage(t *testing.T) {
 		t.Errorf("$4 per million input tokens: %d nanodollars", c)
 	}
 	// 1000 input tokens as 1 h cache writes (2x), 1000 output tokens and 2 web searches
-	if r := p.reserve(1000, 3000, 2); r != 1000*8000+1000*20000+2*10_000_000 {
+	if r := p.reserve(1000, 3000, 2, 0); r != 1000*8000+1000*20000+2*10_000_000 {
 		t.Errorf("reserve %d", r)
 	}
 }

@@ -206,6 +206,11 @@ func TestDropIns(t *testing.T) {
 		a.userDropIn() != "/etc/systemd/system/user@70001.service.d/50-agentbox.conf" {
 		t.Errorf("user@ drop-in:\n%s", d)
 	}
+	// #409: each explicit restart of the firewall, reconcile or rootd restarts the user manager through Requires=, so
+	// systemd's default start limit (5 starts in 10 s) left it failed after the fifth rootd restart in a row
+	if unit, _, _ := strings.Cut(a.UserDropIn(), "[Service]\n"); !strings.Contains(unit, "\n[Unit]\n") || !strings.Contains(unit, "\nStartLimitIntervalSec=0\n") {
+		t.Errorf("user@ drop-in: no StartLimitIntervalSec=0 in [Unit]:\n%s", unit)
+	}
 	if c := a.StorageConf(); c != "[storage]\ndriver = \"overlay\"\ngraphroot = \"/var/lib/agentbox/data/agents/claude/storage\"\nrunroot = \"/run/user/70001/containers\"\n" {
 		t.Errorf("storage.conf:\n%s", c)
 	}

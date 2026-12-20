@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/canary"
 	"agentbox/internal/ops"
 )
@@ -398,6 +399,35 @@ func TestPeerAndRegister(t *testing.T) {
 	}
 }
 
+// #480: agent.retire{agent, n} reaches Retire with a valid agent and an n of 1 or more only; its error is a refusal,
+// and with no Retire it is an unknown call.
+func TestAgentRetire(t *testing.T) {
+	s, _ := newServer(t, Limits{}, func(*Task) http.Handler { return http.NotFoundHandler() })
+	const call = `{"call":"agent.retire","agent":"ga","n":2}`
+	if rep := s.Control([]byte(call)); rep["ok"] != false || rep["error"] != "unknown call" {
+		t.Fatalf("no Retire: %v", rep)
+	}
+	var asked []string
+	var err error
+	s.Retire = func(agent string, n int) error { asked = append(asked, fmt.Sprint(agent, "#", n)); return err }
+	for _, bad := range []string{`{"call":"agent.retire","agent":"../x","n":1}`, `{"call":"agent.retire","agent":"ga","n":0}`,
+		`{"call":"agent.retire","agent":"ga"}`, `{"call":"agent.retire","agent":"ga","n":1,"cents":1}`} {
+		if rep := s.Control([]byte(bad)); rep["ok"] != false {
+			t.Errorf("%s: %v", bad, rep)
+		}
+	}
+	if len(asked) != 0 {
+		t.Fatalf("a refused call reached Retire: %q", asked)
+	}
+	if rep := s.Control([]byte(call)); rep["ok"] != true || fmt.Sprint(asked) != "[ga#2]" {
+		t.Fatalf("agent.retire: %v, asked %q", rep, asked)
+	}
+	err = errors.New("ledger: database is locked")
+	if rep := s.Control([]byte(call)); rep["ok"] != false || rep["error"] != err.Error() {
+		t.Fatalf("a ledger error: %v", rep)
+	}
+}
+
 // The task's canary (#105) comes with rootd's register and with task.list_live after a restart, and the handler's task
 // carries it.
 func TestRegisterCanary(t *testing.T) {
@@ -511,12 +541,73 @@ func TestDescriptorRefused(t *testing.T) {
 	}
 }
 
+// #506: a gzip body of deflate blocks that decode to nothing costs the decoder each block's header and tables, and
+// no decode cap sees it: 4 MiB of them get CAP_REACHED{decoded_bytes} within brokertest.Refusal of CPU time, with the
+// decode's garbage bounded. So do they after zeros, which cost a sender about a byte per KiB decoded: the zeros buy one
+// block for each InflateBlockBytes, not room for as many bytes of empty blocks. Up to 31 MiB of zeros, then empty
+// blocks to the cap, cost at most 1 MiB more than the zeros alone in a body of the same size, and brokertest.Refusal
+// more for each InflateBlocks blocks the bound lets them start, as for the 4 MiB. A decode bounded by bytes spent about
+// 3 s and 7.7 GiB on them. ReadBody still reads what encoders write: incompressible
+// data, which they store, a sync flush every 16 KiB, and a few bytes, where the gzip framing outweighs the data.
+func TestReadBodyInflateBound(t *testing.T) {
+	const limit = 32 << 20
+	// read is ReadBody's answer to body, with the CPU time and allocation of brokertest.Cost
+	read := func(body []byte) (b []byte, d time.Duration, n uint64, err error) {
+		d, n = brokertest.Cost(func() {
+			r, _ := http.NewRequest("POST", "/", bytes.NewReader(body))
+			r.Header.Set("Content-Encoding", "gzip")
+			b, err = ReadBody(nopWriter{}, r, limit)
+		})
+		return b, d, n, err
+	}
+	capped := func(err error) bool {
+		c := (*Capped)(nil)
+		return errors.As(err, &c) && *c == (Capped{"decoded_bytes", limit})
+	}
+	if _, d, n, err := read(brokertest.EmptyBlocks(4 << 20)); !capped(err) || d > brokertest.Refusal || n > 64<<20 {
+		t.Errorf("4 MiB of empty blocks: %v in %v of CPU, %d MiB allocated", err, d, n>>20)
+	}
+	for _, z := range []int{1 << 20, 8 << 20, 16 << 20, 31 << 20} {
+		zeros := make([]byte, z)
+		body := brokertest.EmptyBlocksAfter(zeros, limit-1024)
+		alone := brokertest.EmptyBlocksAfter(zeros, 0)
+		alone = append(alone, make([]byte, len(body)-len(alone))...) // ReadBody decodes the first member only
+		b0, d0, n0, err0 := read(alone)
+		_, d, n, err := read(body)
+		in := brokertest.Refusal * time.Duration(InflateBlocks+z/InflateBlockBytes) / InflateBlocks
+		if err0 != nil || len(b0) != z || !capped(err) || d > d0+in || n > n0+1<<20 {
+			t.Errorf("%d MiB of zeros, then empty blocks: %v in %v of CPU, %d MiB allocated; the zeros alone %d bytes, %v, in %v, %d MiB",
+				z>>20, err, d, n>>20, len(b0), err0, d0, n0>>20)
+		}
+	}
+	rnd := make([]byte, 8<<20)
+	for i := range rnd {
+		rnd[i] = byte(i * 2654435761 >> 13) // no run gzip compresses
+	}
+	for _, c := range []struct {
+		name string
+		data []byte
+		body []byte
+	}{
+		{"8 MiB stored", rnd, gz(t, rnd, gzip.DefaultCompression, 0, gzip.Header{})},
+		{"a sync flush every 16 KiB", rnd[:1<<20], gz(t, rnd[:1<<20], gzip.DefaultCompression, 16<<10, gzip.Header{})},
+		{"two bytes", []byte("hi"), gz(t, []byte("hi"), gzip.DefaultCompression, 0, gzip.Header{})},
+	} {
+		if b, _, _, err := read(c.body); err != nil || !bytes.Equal(b, c.data) {
+			t.Errorf("%s: %d bytes from %d, %v", c.name, len(b), len(c.body), err)
+		}
+	}
+}
+
 // FuzzReadBody (#115): whatever the body and its encoding claim, ReadBody gives what bodyModel gives: the body, its
 // first gzip member decoded, ErrEncoding, CAP_REACHED{body_bytes} past max bytes as sent or CAP_REACHED{decoded_bytes}
 // past max decoded. A gzip body's read allocates at most 64 KiB more than the model's, whose decode stops at max+1
 // bytes: never for what a zip bomb decodes to.
 func FuzzReadBody(f *testing.F) {
 	const max = 4096
+	// the model has no bound on deflate blocks (#506): a body of max bytes holds fewer than InflateBlocks, at 10 bits or
+	// more each
+	const _ = uint(InflateBlocks - max*8/10)
 	gz := func(b []byte) []byte {
 		var z bytes.Buffer
 		w := gzip.NewWriter(&z)

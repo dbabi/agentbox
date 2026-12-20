@@ -44,6 +44,15 @@ func TestAnswer(t *testing.T) {
 	if _, ok := answer(query("pub.else", 1, false), "test", recs); ok {
 		t.Error("a name outside the zone was answered")
 	}
+	// ipv4only.arpa is answered here with its fixed A records, never relayed: rootd's NAT64 discovery asks at every
+	// resolution (#668). No AAAA, as from a network with no DNS64.
+	r, ok = answer(query("ipv4only.arpa", 1, false), "test", recs)
+	if !ok || r[3]&0xf != 0 || binary.BigEndian.Uint16(r[6:]) != 2 || !bytes.Contains(r, []byte{192, 0, 0, 170}) || !bytes.Contains(r, []byte{192, 0, 0, 171}) {
+		t.Errorf("ipv4only.arpa A: %v %x", ok, r)
+	}
+	if r, ok := answer(query("ipv4only.arpa", 28, false), "test", recs); !ok || r[3]&0xf != 0 || binary.BigEndian.Uint16(r[6:]) != 0 {
+		t.Errorf("ipv4only.arpa AAAA: %v %x", ok, r)
+	}
 	recs["ipv4only.arpa"] = []netip.Addr{netip.MustParseAddr("2600:ffff:64::c000:aa")}
 	if r, ok := answer(query("ipv4only.arpa", 28, false), "test", recs); !ok || binary.BigEndian.Uint16(r[6:]) != 1 {
 		t.Errorf("a name given with -a outside the zone: %v %x", ok, r)
