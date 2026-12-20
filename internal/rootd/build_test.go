@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +35,8 @@ type buildRig struct {
 
 func newBuildRig(t *testing.T) *buildRig {
 	t.Helper()
+	old := syscall.Umask(0o077) // rootd's unit's UMask: a file rootd writes for the app must set its mode itself
+	t.Cleanup(func() { syscall.Umask(old) })
 	g := &buildRig{deployRig: newDeployRig(t)}
 	layer := image.Tar(map[string][]byte{"etc/os-release": []byte("ID=ubuntu\n")})
 	arch := image.Build([][]byte{layer}, image.Config{Architecture: runtime.GOARCH, OS: "linux", Config: image.RunConfig{Env: []string{"PATH=/usr/bin"}}}, "base")
@@ -91,6 +94,7 @@ type fakePodman struct {
 	units  []string
 	seen   map[string]string // the last build's context: each path, its mode and its bytes
 	cf     string            // the last build's Containerfile
+	cfMode os.FileMode       // and its mode, which the app's podman must be able to read
 	hold   chan struct{}
 	swap   []byte
 	step   func(string)
@@ -161,6 +165,13 @@ func (f *fakePodman) build(out io.Writer, args []string) error {
 	if err != nil {
 		return err
 	}
+	st, err := os.Stat(cf)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.cfMode = st.Mode().Perm()
+	f.mu.Unlock()
 	c := image.Config{Architecture: runtime.GOARCH, OS: "linux", Config: image.RunConfig{Env: []string{"PATH=/usr/bin"},
 		Labels: map[string]string{"io.buildah.version": "1.42.0"}}}
 	sc := bufio.NewScanner(strings.NewReader(string(b)))
@@ -333,8 +344,8 @@ func TestDeployBuild(t *testing.T) {
 	if !slices.Equal(g.pod.units, []string{"agentbox-build-" + d.ID}) || !slices.Equal(g.pod.loaded, []string{g.cfg}) {
 		t.Errorf("units %v, loaded %v", g.pod.units, g.pod.loaded)
 	}
-	if g.pod.cf != plain["containerfile"] {
-		t.Errorf("the build's Containerfile %q, P binds %q", g.pod.cf, plain["containerfile"])
+	if g.pod.cf != plain["containerfile"] || g.pod.cfMode != 0o444 {
+		t.Errorf("the build's Containerfile %q, mode %v; P binds %q", g.pod.cf, g.pod.cfMode, plain["containerfile"])
 	}
 	// the context the build got: the bound copy, the store's modes, not the workspace's later bytes
 	wantSeen := map[string]string{".": "555", "Containerfile": "444 FROM " + g.base + "\n" + deployFiles, "agentbox-app.json": "444 " + deployManifest,
