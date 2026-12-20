@@ -10,7 +10,7 @@ set -u
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 if [ $# -eq 0 ]; then
 	cd "$root" || exit 2
-	set -- README.md SECURITY.md docs/THREAT-MODEL.md docs/wiki/*.md mascot/README.md
+	set -- README.md SECURITY.md docs/THREAT-MODEL.md docs/wiki/*.md docs/demo/README.md mascot/README.md
 	design=$(find docs/design -name '*.md' | sort)
 else
 	design=

@@ -135,7 +135,7 @@ At first boot, the box downloads a signed agentbox release and installs it. Buil
 make release VERSION=0.0.1 MINISIGN_KEY="$HOME/agentbox-keys/minisign.key"
 ```
 
-It asks for the signing key's password. Then it prints:
+It asks for the signing key's password five times, once for each file it signs. It also writes four laptop CLI archives, `dist/agentbox-cli-0.0.1-*`, which the box does not need. The output ends with:
 
 ```
 wrote dist/agentbox-0.0.1.tgz and dist/agentbox-0.0.1.tgz.minisig
@@ -279,7 +279,7 @@ HASH='<paste the $y$ hash here>'
 - `--tang-url` must be `http://<private IPv4>[:port][/path]`. Hostnames, `https` and public addresses are refused: the initramfs has no DNS resolver and no CA bundle.
 - `--tang-thp` is the thumbprint of Tang's signing key. On the Tang host, `tang-show-keys` prints it. If Tang does not listen on port 80, add the port, for example `tang-show-keys 7500` for the test container.
 - agentbox has not tested a real Tang server. [Encryption and Recovery](Encryption-and-Recovery.md) has untested setup steps. The tests use a throwaway Tang container.
-- For a first test on a spare PC, `tpm2` is the shortest encrypted path. On amd64 it is also the only encrypted mode that has run in a test. Use `none` if the PC has no TPM.
+- For a first test on a spare PC, `tpm2` is the shortest encrypted path. On amd64, both encrypted modes have installed in a test, but OS changes have run only in `tpm2`. Use `none` if the PC has no TPM.
 
 More: [Encryption and Recovery](Encryption-and-Recovery.md).
 
@@ -326,7 +326,7 @@ The flags:
 | `--encryption` | `tpm2+tang` | `tpm2+tang`, `tpm2` or `none` |
 | `--tang-url`, `--tang-thp` | none | For `tpm2+tang` only, and required there |
 | `--recovery-pub` | none | Required for `tpm2` and `tpm2+tang`. Refused with `none`. An RSA key of 4096 bits or more. |
-| `--ssh-from` | the private LAN ranges and link-local | An IPv4 or IPv6 prefix the firewall takes SSH from, such as `192.168.1.0/24`. Repeat the flag for more. Prefixes may not overlap. If your LAN uses addresses in `100.64.0.0/10`, give its prefix here: the default leaves that range out. SSH over Tailscale works whatever you set. |
+| `--ssh-from` | the private IPv4 ranges and IPv6 local and link-local addresses | An IPv4 or IPv6 prefix the firewall takes SSH from, such as `192.168.1.0/24`. Repeat the flag for more. Prefixes may not overlap. If your LAN uses addresses in `100.64.0.0/10`, give its prefix here: the default leaves that range out. SSH over Tailscale works whatever you set. |
 | `--hostname` | `agentbox` | A lowercase RFC 1123 label |
 | `--admin` | `boxadmin` | The admin user name: a lowercase letter, then up to 31 lowercase letters, digits or dashes. It is also approver #1's name. The seed refuses names that the Ubuntu installer reserves, such as `root` and `admin`, and names that already exist in the installed system. At first boot the admin joins the `agentbox-admin` group, so it runs agentbox's admin commands without `sudo`. |
 | `--out` | required | The output directory. It must be yours, with no group or other write. Each directory above it must be yours or root's, and not writable by everyone unless it is sticky, as `/tmp` is. A symlink on the path must be yours or root's too, and so must each directory it leads through. |

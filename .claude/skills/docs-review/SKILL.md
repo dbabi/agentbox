@@ -1,6 +1,6 @@
 ---
 name: docs-review
-description: Review a change to agentbox's reader-facing docs (README.md, SECURITY.md, docs/THREAT-MODEL.md, docs/wiki/*.md, mascot/README.md) against docs/STYLE.md. Use for any docs diff or PR, or when asked to check the README or wiki.
+description: Review a change to agentbox's reader-facing docs (README.md, SECURITY.md, docs/THREAT-MODEL.md, docs/wiki/*.md, docs/demo/README.md, mascot/README.md) against docs/STYLE.md. Use for any docs diff or PR, or when asked to check the README or wiki.
 ---
 
 # Review a docs change
