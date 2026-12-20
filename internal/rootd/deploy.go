@@ -10,13 +10,10 @@ import (
 	"io/fs"
 	"log"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"agentbox/internal/appspec"
 	"agentbox/internal/ops"
@@ -151,12 +148,6 @@ func (appDeploy) Bind(s *server, c *bindCtx, args map[string]any) (binding, repl
 // for its files' bytes ahead of the copy a chunk at a time, never past limit, and stopping once late says the bind is
 // past its deadline.
 func (s *server) copyContext(ws, context, dst string, limit int64, t *cas.Ticket, late func() bool) ([]wsfs.Copied, error) {
-	fd, err := unix.Open(ws, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, fmt.Errorf("the workspace: %w", err)
-	}
-	dir := os.NewFile(uintptr(fd), ws)
-	defer dir.Close()
 	var need, charged int64
 	charge := func(n int64) error {
 		if late() {
@@ -172,7 +163,7 @@ func (s *server) copyContext(ws, context, dst string, limit int64, t *cas.Ticket
 		charged += add
 		return nil
 	}
-	return wsfs.WalkAt(dir, context, dst, wsfs.Limits{Bytes: limit, Entries: ctxEntries, Depth: ctxDepth}, charge)
+	return wsfs.WalkAt(ws, context, dst, wsfs.Limits{Bytes: limit, Entries: ctxEntries, Depth: ctxDepth}, charge)
 }
 
 // deployedRow reads app m's deployed context from its row: none for a new app (m 0).
@@ -286,20 +277,16 @@ func (s *server) readyConfigs() map[string]string {
 	return m
 }
 
-// readCopy reads file name of the copy at dst, at most max+1 bytes, so its parser refuses one past its cap. The copy
-// is rootd's own, root-only, of regular files and dirs alone; a file it lacks is missing, and one that is a dir is not
-// valid.
+// readCopy reads file name of the copy at dst, at most max bytes: a file it lacks is missing, and one past max, or a
+// dir, not valid.
 func readCopy(dst, name string, max int) ([]byte, error) {
-	f, err := os.Open(filepath.Join(dst, name))
-	if errors.Is(err, fs.ErrNotExist) {
+	b, err := wsfs.ReadFile(dst, name, int64(max))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return nil, &appspec.Error{File: name, Expect: "present", Why: "missing from the context"}
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
-	if err != nil {
+	case errors.Is(err, wsfs.ErrTooLarge):
+		return nil, &appspec.Error{File: name, Expect: "valid", Why: fmt.Sprintf("over %d bytes", max)}
+	case err != nil:
 		return nil, &appspec.Error{File: name, Expect: "valid", Why: "not a regular file"}
 	}
 	return b, nil
@@ -361,7 +348,7 @@ func metaOf(dir bool, mode fs.FileMode, sum string) string {
 }
 
 // ctxTree is the stored context digest as the diff compares it, path by path: nothing when digest is "" or the store
-// no longer holds it. The object is rootd's own, root-only, so a plain walk reads it.
+// no longer holds it.
 func (s *server) ctxTree(digest string) (map[string]string, error) {
 	if digest == "" || s.cas == nil {
 		return nil, nil
@@ -374,31 +361,24 @@ func (s *server) ctxTree(digest string) (map[string]string, error) {
 		return nil, err
 	}
 	m := map[string]string{}
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || p == root {
-			return err
+	err = wsfs.Walk(root, func(e wsfs.Entry) error {
+		switch {
+		case e.Rel == ".":
+		case e.IsDir():
+			m[e.Rel] = "dir"
+		default:
+			f, err := e.Open()
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			h := sha256.New()
+			if _, err := io.Copy(h, f); err != nil {
+				return err
+			}
+			m[e.Rel] = metaOf(false, e.Mode.Perm(), hex.EncodeToString(h.Sum(nil)))
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			m[filepath.ToSlash(rel)] = "dir"
-			return nil
-		}
-		f, err := os.Open(p)
-		if err != nil {
-			return err
-		}
-		h := sha256.New()
-		_, err = io.Copy(h, f)
-		f.Close()
-		m[filepath.ToSlash(rel)] = metaOf(false, info.Mode().Perm(), hex.EncodeToString(h.Sum(nil)))
-		return err
+		return nil
 	})
 	return m, err
 }

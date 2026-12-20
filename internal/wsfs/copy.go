@@ -69,20 +69,26 @@ func canonical(m fs.FileMode) fs.FileMode {
 	return 0o444
 }
 
-// WalkAt copies the dir rel below dir, a dir the caller opened itself, into dst, which it makes 0700, and returns what
-// it copied in walk order: depth first, names in byte order, the root no entry. rel is opened with openat2 and no
-// symlink, magic link or "..", and every name below it from its parent's open dir, as Walk does; each dir's names are
+// WalkAt copies the dir rel below root into dst, which it makes 0700, and returns what it copied in walk order: depth
+// first, names in byte order, the root no entry. root is trusted, a path rootd built, as Walk's is; rel is opened with
+// openat2 from root's dirfd, with no symlink, magic link or "..", and every name below it from its parent's open dir,
+// as Walk does; each dir's names are
 // read in batches. Only regular files and dirs are copied: a symlink, FIFO, socket or device is ErrNotRegular, and so
 // is a rel that is not a dir. Files are made with their canonical mode and dirs 0700, for the store to seal; each file's
 // bytes are hashed as they are written, at most the size its open fd had, so a file growing under the walk can't stall
 // it. charge is called with each file's size before it is written, and its error ends the walk. Past lim it is a
 // *CapError; a bad name is ErrBadName. On any error the copy is gone.
-func WalkAt(dir *os.File, rel, dst string, lim Limits, charge func(int64) error) (out []Copied, err error) {
-	var fd int
-	if rel == "." {
-		fd, err = unix.Dup(int(dir.Fd()))
+func WalkAt(root, rel, dst string, lim Limits, charge func(int64) error) (out []Copied, err error) {
+	dir, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: root, Err: err}
+	}
+	defer unix.Close(dir)
+	fd := dir
+	if rel != "." {
+		fd, err = openDir(dir, rel)
 	} else {
-		fd, err = openDir(int(dir.Fd()), rel)
+		fd, err = unix.Dup(dir)
 	}
 	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.EXDEV) {
 		err = ErrNotRegular

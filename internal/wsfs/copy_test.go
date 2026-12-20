@@ -19,16 +19,11 @@ var lim = Limits{Bytes: 1 << 20, Entries: 100, Depth: 8}
 
 func walkAt(t *testing.T, ws, rel string, l Limits, charge func(int64) error) ([]Copied, string, error) {
 	t.Helper()
-	d, err := os.Open(ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
 	dst := filepath.Join(t.TempDir(), "copy")
 	if charge == nil {
 		charge = func(int64) error { return nil }
 	}
-	out, err := WalkAt(d, rel, dst, l, charge)
+	out, err := WalkAt(ws, rel, dst, l, charge)
 	return out, dst, err
 }
 
