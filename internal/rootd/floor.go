@@ -130,10 +130,18 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 		}
 		tainted, epochs = true, map[string]int64{} // a read still runs, as a tainted task's, if agentboxd's read failed too
 	}
-	if !maps.Equal(epochs, cedar.epochs) {
+	if !sameEpochs(epochs, cedar.epochs) {
 		// a taint moved between agentboxd's taint.get and this one, so Cedar's outcome read another taint and decides
 		// nothing now: no P and no INTENT, and the task sends the op again, when both reads agree (§5.2, #639)
 		return deny(floor(ops.Busy, "", o.Name), "floor.taint_moved")
+	}
+	// a restore's binder read the workspace and the snapshot through the snapshot's maker's view (#30): P binds the
+	// snapshot's epoch with the task's own, and both reads must agree on the workspace's
+	for sub, e := range b.epochs {
+		if n, ok := epochs[sub]; ok && n != e {
+			return deny(floor(ops.Busy, "", o.Name), "floor.taint_moved")
+		}
+		epochs[sub] = e
 	}
 	v, why, d := floorOutcome(o, row, tainted, b, cedar, s.pushView(c, o, b, tainted))
 	switch v {
@@ -159,6 +167,14 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 			if rb, ask, rep = s.pushRead(o, b); rep != nil {
 				return rep
 			}
+		}
+		if ask == "" && o.Name == "workspace.snapshot" {
+			// in the workspace's lock from before its run row through RESULT, while agentboxd still waits (#30)
+			unlock, rep := s.snapHold(row, receipt.Add(snapWait))
+			if rep != nil {
+				return rep
+			}
+			defer unlock()
 		}
 		if ask == "" {
 			// its own id: the binder's stays for the ask a lapsed push policy makes instead, whose gh.* marker names it
@@ -624,25 +640,15 @@ var executors = map[string]executor{
 	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
 	"net.allow_domain": egressOp{}, // an agent's ask, or a human-started P (#359)
 	"ask.batch":        batchOp{},  // its members, in order, each through its own (#358)
+	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
+	"workspace.snapshot": snapshotExec{}, "workspace.restore": restoreExec{},
 }
-
-// humanOnly are the executors of the ops an agent may name but only a human's P runs: the floor finds none for them,
-// so an agent's workspace.restore stays FLOOR_NEVER{never_available}, and agentbox task undo makes the P (#360).
-var humanOnly = map[string]executor{"workspace.restore": restoreExec{}}
 
 func (s *server) executor(name string) executor {
 	if name == "file.write" && s.cfg.TestWrite != nil {
 		return testWrite{s.cfg.TestWrite}
 	}
 	return executors[name]
-}
-
-// runner is the executor that runs and reconciles a stored P of op name: the floor's, or a human-only one.
-func (s *server) runner(name string) executor {
-	if ex := s.executor(name); ex != nil {
-		return ex
-	}
-	return humanOnly[name]
 }
 
 // bindCtx is a binder's input besides the args: the task's live row, what the resolver found, the op's pending id (the
@@ -678,7 +684,8 @@ func (c *bindCtx) absent(args map[string]any, k string) bool {
 // marker (matchKey).
 type binding struct {
 	bound, args map[string]any
-	ticket      *cas.Ticket // bindOp's copy of the binder's admission: the row's insert transaction binds it (#738)
+	ticket      *cas.Ticket      // bindOp's copy of the binder's admission: the row's insert transaction binds it (#738)
+	epochs      map[string]int64 // a restore's: its workspace's and snapshot's, which P binds with the task's own (#30)
 }
 
 // effectOut is how an effect ended: its outputs, or the denial the task gets (detail is for the RESULT, the DENY record

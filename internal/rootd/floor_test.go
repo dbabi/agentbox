@@ -173,7 +173,7 @@ func TestFloorGolden(t *testing.T) {
 		case verdictRun:
 			return "run"
 		case verdictAsk:
-			n, _ := needsSig(o.Name, ids.New(ids.Pending), tainted, exp, true, 2)["denial"].(ops.Denial)
+			n, _ := needsSig(o.Name, ids.New(ids.Pending), tainted, exp, true, 2, "")["denial"].(ops.Denial)
 			return fmt.Sprintf("ask (%s): %s {reason %s, channel %s}", why, n.Code, n.Reason, n.Channel)
 		}
 		return "deny " + d.Code
@@ -435,15 +435,19 @@ func TestResolverOneMiss(t *testing.T) {
 	}
 	g := newGitRig(t)
 	g.s.db.Exec(`INSERT INTO remotes VALUES('theirs','x','other','https://github.com/acme/x','R_2','private',1)`)
-	g.s.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, kind, created_at) VALUES('snap_MINE','workspace:claude#1','claude','agent',1),
-		('snap_THEIRS','workspace:other#2','other','agent',1)`)
+	// #30: a snapshot is the caller's by its workspace subject: a removed agent's of the same name (#9) and one a failed
+	// snapshot left with no task are misses too
+	g.s.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES('snap_MINE','workspace:claude#1','claude',?,'agent',1),
+		('snap_THEIRS','workspace:other#2','other',?,'agent',1), ('snap_OLD','workspace:claude#9','claude',?,'agent',1),
+		('snap_FAILED','workspace:claude#1','claude',NULL,'agent',1)`, g.task, g.task, g.task)
 	other, _ := g.startTask(t)
 	g.s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at)
 		VALUES('pnd_MINE',?,'claude','{}','{}','h1','n1','pending','k',2,1), ('pnd_THEIRS',?,'claude','{}','{}','h2','n2','pending','k',2,1)`, g.task, other)
-	c := &bindCtx{row: taskRow{task: g.task, agent: "claude"}}
+	c := &bindCtx{row: taskRow{task: g.task, agent: "claude", uid: 70001}}
 	for _, k := range []struct{ op, arg, mine, theirs string }{
 		{"repo.push", "remote", "origin", "theirs"}, {"repo.merge", "p", "app", "other"},
-		{"workspace.restore", "id", "snap_MINE", "snap_THEIRS"}, {"ask.status", "id", "pnd_MINE", "pnd_THEIRS"},
+		{"workspace.restore", "id", "snap_MINE", "snap_THEIRS"}, {"workspace.restore", "id", "snap_MINE", "snap_OLD"},
+		{"workspace.restore", "id", "snap_MINE", "snap_FAILED"}, {"ask.status", "id", "pnd_MINE", "pnd_THEIRS"},
 	} {
 		if rep := g.s.resolve(c, k.op, map[string]any{k.arg: k.mine}); rep != nil {
 			t.Errorf("%s %s: %v", k.op, k.mine, rep)

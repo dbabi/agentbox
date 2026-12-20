@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"bytes"
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -450,15 +451,18 @@ func (s *server) statusOf(task, id string) (ops.StatusReply, error) {
 	if id == "" {
 		return r, nil
 	}
-	var op, state, reason, result, next string
+	var op, state, reason, result, next, bound string
 	var exp, approved int64
 	if err := s.db.QueryRow(`SELECT coalesce(json_extract(op, '$.name'), ''), state, coalesce(reason, ''), coalesce(result, ''), coalesce(next, ''),
-		expires_at, coalesce(approved_at, 0) FROM pending WHERE id=? AND task=?`, id, task).Scan(&op, &state, &reason, &result, &next, &exp, &approved); err != nil {
+		expires_at, coalesce(approved_at, 0), coalesce(bound, '{}') FROM pending WHERE id=? AND task=?`, id, task).Scan(&op, &state, &reason, &result, &next,
+		&exp, &approved, &bound); err != nil {
 		return r, err
 	}
 	o, _ := ops.Lookup(op)
 	state, reason = effState(state, reason, exp, approved, now)
-	row := &ops.AskRow{ID: id, Op: op, State: state, Channel: o.Channel(), ExpiresAt: exp}
+	var b map[string]any
+	json.Unmarshal([]byte(bound), &b)
+	row := &ops.AskRow{ID: id, Op: op, State: state, Channel: cmp.Or(askChannel(op, b), o.Channel()), ExpiresAt: exp}
 	row.Code, row.What = ops.RowCode(reason)
 	if ids.Is(ids.Pending, next) {
 		row.Next = next

@@ -4,7 +4,7 @@
 So are passkey registration, the laptop's confirmation, passkey revocation, phone approvals and the approval page.
 They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI, and the approval page in headless Chrome on a Mac with a software passkey.
 No real tailnet, phone or mobile browser has run them yet (issue #661).
-No operation a phone may approve runs on a box yet, so every approval still comes from the laptop ([Approvals](Approvals.md)).
+Of the operations a phone may approve, a box runs only an agent's restore of a clean workspace snapshot so far (milestone 7), so most approvals still come from the laptop ([Approvals](Approvals.md)).
 
 The phone reaches the box over [Tailscale](https://tailscale.com), a private network of your own devices.
 The phone path is off until you run `agentbox phone setup`.
@@ -181,7 +181,7 @@ The page writes the agent's text only as text, so markup in it can't run or chan
 - A phone can approve only four kinds of operation, whose data changes can be reverted: writes to an app's files, memory writes and forgets, and a restore of a workspace snapshot that is not tainted.
   rootd decides this from its own record of the request, whatever the page sends.
   Everything else needs your laptop's SSH signature.
-- None of the four runs on a box yet, so today every approval still comes from the laptop.
+- Of the four, a box runs only the restore so far. The others still come from the laptop.
 - When a request is one the phone may approve, its ntfy alert links to the approval page, `https://<box>/#pnd_<id>`.
   The link comes only while the phone path is `ready` and a confirmed passkey may approve.
 - rootd checks the passkey's answer itself.

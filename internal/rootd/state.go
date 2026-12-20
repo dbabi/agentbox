@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -476,6 +477,22 @@ func (s *server) execute(id string) reply {
 	if s.isBatch(id) {
 		return s.runBatch(id)
 	}
+	// an agent's approved restore takes its agent's task block before its claim, and stays approved, unclaimed, while
+	// it can't: a live task must not see its workspace replaced, and a claim would refuse at once (#30). It waits out
+	// the quota fence the same way, as it writes the workspace. task.stop, an attach's end and the sweep run it again;
+	// it expires 15 min after its approval, and its signer's revocation denies it
+	if agent := s.waitingRestore(id); agent != "" {
+		if s.fenced.Load() {
+			log.Printf("pending %s: an approved restore waits for the quota fence", id)
+			return reply{"ok": false, "id": id, "state": "approved", "error": "the restore waits for the quota fence"}
+		}
+		release, err := s.takeBlock(id, agent)
+		if err != nil {
+			log.Printf("pending %s: an approved restore waits for %s's task block: %v", id, agent, err)
+			return reply{"ok": false, "id": id, "state": "approved", "error": "the restore waits for the agent's task block: " + err.Error()}
+		}
+		defer release()
+	}
 	return s.executeRow(id, nil)
 }
 
@@ -489,7 +506,7 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 		return rep
 	}
 	s.crash("pending.claimed") // executing with no INTENT: recovery refuses it BUSY, a batch member BATCH_ABORTED
-	ex := s.runner(p.Name)
+	ex := s.executor(p.Name)
 	if ex == nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "no executor runs "+p.Name+" in this release")
 	}
@@ -513,6 +530,14 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 		}
 		defer release()
 	}
+	// then a workspace op's lock, from before the re-checks through RESULT (#30)
+	if p.Name == "workspace.restore" || p.Name == "workspace.snapshot" {
+		unlock, rep := s.wsHold(id, p)
+		if rep != nil {
+			return rep
+		}
+		defer unlock()
+	}
 	if rep := ex.Recheck(s, id, p, row.Bound); rep != nil {
 		return rep
 	}
@@ -534,7 +559,7 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 		intent["sig"] = json.RawMessage(row.Sig) // what the approver signed over h, so the chain alone shows it (#24)
 	}
 	if p.Name == "workspace.restore" {
-		r, _ := readRestore(p)
+		r, _ := restoreOf(p)
 		intent["workspace"] = r.ws // auditd moves it to a new epoch at max(its taint, the snapshot's) (§5.3)
 	}
 	if in != nil && p.Batch != nil {
@@ -574,19 +599,34 @@ func (s *server) policyDigest() string {
 // taintMoved reports whether the task's taint view moved since P bound it (§5.2 Taint fence): a subject P binds whose
 // epoch changed, or one that joined the effective set at an epoch other than 0, so tainted or cleared since. A bound
 // subject that left the view (an ended task's workspace, once WRITER_DEL removed its writer) is auditd's to check: the
-// INTENT binds its epoch, and auditd refuses it STALE if that moved.
+// INTENT binds its epoch, and auditd refuses it STALE if that moved. snap: subjects don't count (snapSubject).
 func taintMoved(bound, now map[string]int64) bool {
 	for sub, e := range bound {
-		if n, ok := now[sub]; ok && n != e {
+		if n, ok := now[sub]; ok && n != e && !snapSubject(sub) {
 			return true
 		}
 	}
 	for sub, e := range now {
-		if _, ok := bound[sub]; !ok && e != 0 {
+		if _, ok := bound[sub]; !ok && e != 0 && !snapSubject(sub) {
 			return true
 		}
 	}
 	return false
+}
+
+// snapSubject reports a snapshot's taint subject, which rootd's epoch compares skip (#30): a restore's binder adds
+// snap:<id> to the view of the task that made the snapshot, which can be the caller, so the caller's set gains it
+// between agentboxd's read and rootd's. A snapshot's taint is set by its RESULT, before any restore can name it, and
+// moves again only by a clear, which milestone 8's taint.clear refuses while a holder runs. A restore's executor
+// checks the snapshot's epoch itself, and auditd every bound epoch at the INTENT.
+func snapSubject(sub string) bool { return strings.HasPrefix(sub, "snap:") }
+
+// sameEpochs is maps.Equal over two taint epoch sets, but for snap: subjects (snapSubject).
+func sameEpochs(a, b map[string]int64) bool {
+	ma, mb := maps.Clone(a), maps.Clone(b)
+	maps.DeleteFunc(ma, func(k string, _ int64) bool { return snapSubject(k) })
+	maps.DeleteFunc(mb, func(k string, _ int64) bool { return snapSubject(k) })
+	return maps.Equal(ma, mb)
 }
 
 // ended records how an effect ended: executed with its outputs, or failed with its denial, whose detail (GitHub's and

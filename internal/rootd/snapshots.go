@@ -2,21 +2,25 @@ package rootd
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
+	"agentbox/internal/budgets"
 	"agentbox/internal/ids"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/quota"
 )
 
 // snapSchema is Appendix E's workspace_snapshots, plus the task-start kind: rootd snapshots the workspace before every
 // task's container starts, so `agentbox task undo` can put back what the task deleted (#103). Taint lives in taint.db
-// as snap:<id>. tree_digest is empty until the first undo of the snapshot binds its tree's digest (§5.4), which every
-// later one must match (#360).
+// as snap:<id>. tree_digest is empty until the first restore of the snapshot binds its tree's digest (§5.4), which
+// every later one must match (#360).
 const snapSchema = `
 CREATE TABLE IF NOT EXISTS workspace_snapshots(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, agent TEXT NOT NULL, task TEXT,
   kind TEXT NOT NULL CHECK(kind IN ('agent','pre-restore','clean-baseline','task-start')),
@@ -24,9 +28,31 @@ CREATE TABLE IF NOT EXISTS workspace_snapshots(id TEXT PRIMARY KEY, workspace TE
 CREATE INDEX IF NOT EXISTS workspace_snapshots_ws ON workspace_snapshots(workspace, kind, id);
 `
 
-// KeepTaskStart is how many task-start snapshots each workspace keeps. Only that kind is pruned: clean-baseline,
-// pre-restore and agent snapshots stay until a human removes them.
-const KeepTaskStart = 5
+// KeepTaskStart and KeepAgent are how many task-start and agent snapshots each workspace keeps (#103, #30). Only those
+// two kinds are pruned: clean-baseline and pre-restore snapshots stay until a human removes them.
+const (
+	KeepTaskStart = 5
+	KeepAgent     = 10
+)
+
+// The workspace lock (§5.3 Snapshots carry taint, #30): workspace.snapshot, workspace.restore and milestone 8's
+// taint.clear run one at a time per workspace subject. A snapshot holds it from before its INTENT through its RESULT,
+// a restore from before its re-checks through its RESULT, its pre-restore snapshot inside; the agent's task block comes
+// first. No lock is held across a human's wait. Each waits at most its wait, and past it is BUSY and runs nothing: an
+// agent's snapshot while agentboxd still waits for its reply, a task's start snapshot while agentboxd still waits for
+// task.start, an approved restore a minute. Vars, so tests shorten them.
+var (
+	snapWait    = ops.OpWait("workspace.snapshot") - 15*time.Second
+	startWait   = 30 * time.Second
+	restoreWait = time.Minute
+)
+
+// errBusy is a workspace op that found its workspace's lock held past its wait: it sent no INTENT and changed nothing.
+var errBusy = errors.New("another snapshot, restore or clear of the workspace held its lock past this op's wait")
+
+// wsLock takes workspace subject ws's lock, waiting at most d, or nothing (nil) past it. Every workspace op takes the
+// lock here, and so does milestone 8's taint.clear.
+func (t *tasks) wsLock(ws string, d time.Duration) (unlock func()) { return t.ws.lockWithin(ws, d) }
 
 // Btrfs is the subvolume calls snapshots make; tests replace it.
 type Btrfs interface {
@@ -72,55 +98,48 @@ func (t *tasks) wsTaint(holder, ws string) (taintSubject, error) {
 			return s, nil
 		}
 	}
-	return taintSubject{}, fmt.Errorf("auditd taint.get: %s is not in %s's view", ws, holder)
+	return taintSubject{}, fmt.Errorf("auditd taint.get: %s is not in %s's view: %w", ws, holder, errNotInView)
 }
 
-// snapshot takes a read-only snapshot of acct's workspace into its qgroup 1/N and records it (§5.3 Snapshots carry
-// taint). It refuses NESTED_SUBVOLUME first (§4.1): a nested subvolume would be an empty dir in the snapshot. The
-// INTENT binds the workspace epoch, so it is ACKed only if the taint is unchanged; snap:<id> then gets the taint the
-// workspace had before or after the snapshot. The row is written only once that TAINT went through, so undo never
-// restores a snapshot with a wrong label. A snapshot whose TAINT, row or RESULT failed is deleted, its subvolume
-// first: if that fails, its row, if written, stays so prune deletes the subvolume later, and names no task, so undo
-// never restores it (#222). holder is a task whose auditd view holds the workspace; id is the snapshot's: a new one, or
-// the pre-restore id an undo's P binds (#360).
-func (t *tasks) snapshot(acct Account, holder, task, kind, id string) (string, error) {
+// errNotInView is a view that doesn't hold the subject read: a task's once it ended, and WRITER_DEL took its writer.
+var errNotInView = errors.New("not in the view")
+
+// snapshot takes a task-start snapshot (#103) in the workspace's lock, which it waits for at most d (errBusy), and
+// prunes the workspace's oldest of the kind before it lets go of the lock.
+func (t *tasks) snapshot(acct Account, holder, task, kind, id string, d time.Duration) error {
+	unlock := t.wsLock(accounts.WorkspaceSubject(acct.Name, int(acct.UID)), d)
+	if unlock == nil {
+		return errBusy
+	}
+	defer unlock()
+	if err := t.snapshotLocked(acct, holder, task, kind, id, "rootd"); err != nil {
+		return err
+	}
+	t.prune(acct, kind)
+	return nil
+}
+
+// snapshotLocked takes a read-only snapshot of acct's workspace into its qgroup 1/N and records it (§5.3 Snapshots carry
+// taint), with the workspace's lock held. It refuses NESTED_SUBVOLUME first (§4.1): a nested subvolume would be an
+// empty dir in the snapshot. The INTENT binds the workspace epoch, so it is ACKed only if the taint is unchanged; take
+// then raises snap:<id> to the taint the workspace has after the btrfs call. A snapshot whose TAINT, row or RESULT
+// failed is deleted, its subvolume first (dropFailed). holder is a task whose auditd view holds the workspace; id is
+// the snapshot's: a new one, or the pre-restore id a restore's P binds (#360); origin is admin for an undo's
+// pre-restore snapshot, which auditd takes in disk-full mode too (#222), and rootd for any other.
+func (t *tasks) snapshotLocked(acct Account, holder, task, kind, id, origin string) error {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
 	if err := t.noNested(acct); err != nil {
-		return "", err
+		return err
 	}
 	cur, err := t.wsTaint(holder, ws)
 	if err != nil {
-		return "", err
-	}
-	origin := "rootd"
-	if kind == "pre-restore" { // part of an admin's undo, which auditd takes in disk-full mode too (#222)
-		origin = "admin"
+		return err
 	}
 	if err := t.audit(map[string]any{"type": "INTENT", "opId": id, "name": "workspace.snapshot", "origin": origin, "agent": acct.Name,
 		"task": task, "taintEpochs": map[string]int64{ws: cur.Epoch}}); err != nil {
-		return "", fmt.Errorf("audit: the snapshot INTENT was not ACKed: %v", err)
+		return fmt.Errorf("audit: the snapshot INTENT was not ACKed: %v", err)
 	}
-	dst, snapped := filepath.Join(acct.Snaps, id), false
-	err = os.MkdirAll(acct.Snaps, 0o700)
-	if err == nil {
-		err = t.cfg.Btrfs.Snapshot(acct.Workspace, dst, quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
-		snapped = err == nil
-	}
-	tainted := cur.Tainted
-	if err == nil && !tainted {
-		// a concurrent task may have tainted the workspace and written to it during the snapshot. Taint only goes up
-		// between the two reads (a clear is its own signed op), so this read bounds what the snapshot holds.
-		var after taintSubject
-		after, err = t.wsTaint(holder, ws)
-		tainted = after.Tainted
-	}
-	if err == nil && tainted {
-		err = t.audit(map[string]any{"type": "TAINT", "subject": "snap:" + id, "source": ws})
-	}
-	if err == nil {
-		_, err = t.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES(?,?,?,?,?,?)`,
-			id, ws, acct.Name, task, kind, t.now())
-	}
+	snapped, err := t.take(acct, holder, task, kind, id)
 	status, detail := "executed", ""
 	if err != nil {
 		status, detail = "failed", err.Error()
@@ -129,24 +148,70 @@ func (t *tasks) snapshot(acct Account, holder, task, kind, id string) (string, e
 		err = fmt.Errorf("audit: the snapshot RESULT was not ACKed: %v", aerr)
 	}
 	if err != nil && snapped {
-		if derr := t.cfg.Btrfs.Delete(dst); derr != nil && !errors.Is(derr, os.ErrNotExist) {
-			log.Printf("snapshot %s: the subvolume of a failed snapshot, %s: %v; its row, if any, stays for prune", id, dst, derr)
-			if _, derr := t.db.Exec(`UPDATE workspace_snapshots SET task=NULL WHERE id=?`, id); derr != nil {
-				log.Printf("snapshot %s: the row of a failed snapshot still names its task: %v", id, derr)
-			}
-		} else if _, derr := t.db.Exec(`DELETE FROM workspace_snapshots WHERE id=?`, id); derr != nil {
-			log.Printf("snapshot %s: the row of a failed snapshot: %v", id, derr)
-		}
+		t.dropFailed(acct, id)
 	}
-	return id, err
+	return err
 }
 
-// prune deletes the workspace's task-start snapshots past the newest KeepTaskStart, in the order their rows went in:
-// ids and created_at come from the wall clock, which can step back (#222). A row goes only once its subvolume's delete
-// is durable, and one whose subvolume is gone goes at the next prune.
-func (t *tasks) prune(acct Account) {
+// take is a snapshot between its INTENT's ACK and its RESULT, in the workspace's lock: AGENTBOX_TEST_SNAPSHOT_HOLD's
+// hold (test VMs only), the btrfs call, then snap:<id> raised to the workspace taint read after it (§5.3). That read
+// bounds what the snapshot holds: taint only rises while a holder is live, and a clear takes this lock. The row goes
+// in last, once that TAINT went through, so a restore never finds a snapshot with a wrong label. snapped reports a
+// subvolume made, which the caller deletes when take or its RESULT fails.
+func (t *tasks) take(acct Account, holder, task, kind, id string) (snapped bool, err error) {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
-	rows, err := t.db.Query(`SELECT id FROM workspace_snapshots WHERE workspace=? AND kind='task-start' ORDER BY rowid DESC LIMIT -1 OFFSET ?`, ws, KeepTaskStart)
+	holdWhile(t.cfg.SnapshotHold, "snapshot "+id+" of "+ws+": held between its INTENT's ACK and the btrfs call (AGENTBOX_TEST_SNAPSHOT_HOLD)")
+	if err = os.MkdirAll(acct.Snaps, 0o700); err == nil {
+		err = t.cfg.Btrfs.Snapshot(acct.Workspace, filepath.Join(acct.Snaps, id), quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
+		snapped = err == nil
+	}
+	var after taintSubject
+	if err == nil {
+		after, err = t.wsTaint(holder, ws)
+	}
+	if errors.Is(err, errNotInView) {
+		// an agent's task that ended mid-snapshot: WRITER_DEL took the workspace out of its view, which gets it back as a
+		// subject, as a restore's binder reads an ended task's
+		if err = t.audit(map[string]any{"type": "SUBJECT_ADD", "task": holder, "subject": ws}); err == nil {
+			after, err = t.wsTaint(holder, ws)
+		}
+	}
+	if err == nil && after.Tainted {
+		err = t.audit(map[string]any{"type": "TAINT", "subject": "snap:" + id, "source": ws})
+	}
+	if err == nil {
+		_, err = t.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES(?,?,?,?,?,?)`,
+			id, ws, acct.Name, task, kind, t.now())
+	}
+	return snapped, err
+}
+
+// dropFailed deletes failed snapshot id, its subvolume first: if that fails, its row, if written, stays so prune
+// deletes the subvolume later, and names no task, so no restore finds it (#222).
+func (t *tasks) dropFailed(acct Account, id string) {
+	if derr := t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)); derr != nil && !errors.Is(derr, os.ErrNotExist) {
+		log.Printf("snapshot %s: the subvolume of a failed snapshot: %v; its row, if any, stays for prune", id, derr)
+		if _, derr := t.db.Exec(`UPDATE workspace_snapshots SET task=NULL WHERE id=?`, id); derr != nil {
+			log.Printf("snapshot %s: the row of a failed snapshot still names its task: %v", id, derr)
+		}
+	} else if _, derr := t.db.Exec(`DELETE FROM workspace_snapshots WHERE id=?`, id); derr != nil {
+		log.Printf("snapshot %s: the row of a failed snapshot: %v", id, derr)
+	}
+}
+
+// prune deletes the workspace's snapshots of kind past its newest KeepTaskStart or KeepAgent, in the order their rows
+// went in: ids and created_at come from the wall clock, which can step back (#222). It spares each that an open
+// workspace.restore row names, which its restore must still find (#30); the caller holds the workspace's lock. A row
+// goes only once its subvolume's delete is durable, and one whose subvolume is gone goes at the next prune.
+func (t *tasks) prune(acct Account, kind string) {
+	keep := KeepTaskStart
+	if kind == "agent" {
+		keep = KeepAgent
+	}
+	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
+	rows, err := t.db.Query(`SELECT s.id FROM (SELECT id FROM workspace_snapshots WHERE workspace=? AND kind=? ORDER BY rowid DESC LIMIT -1 OFFSET ?) s
+		WHERE NOT EXISTS(SELECT 1 FROM pending p WHERE p.state IN ('pending','approved','executing') AND json_extract(p.op, '$.name') = 'workspace.restore'
+		AND json_extract(p.op, '$.args.id') = s.id)`, ws, kind, keep)
 	if err != nil {
 		log.Printf("snapshot prune %s: %v", ws, err)
 		return
@@ -217,4 +282,132 @@ func (t *tasks) sweepSnapshots() {
 			log.Printf("snapshot sweep %s: %s deleted: no row names it, so rootd stopped while it was made", a.Name, id)
 		}
 	}
+}
+
+// snapshotExec is workspace.snapshot's executor (§5.3, #30): a Safe op, so a clean or a tainted task's runs unsigned,
+// and its reply holds the new snapshot's id. It runs in the workspace's lock, from before its INTENT through RESULT,
+// and its records go INTENT, TAINT, RESULT. The snapshot is kind agent, its row naming the task.
+type snapshotExec struct{}
+
+// Bind binds the agent and the id the new snapshot takes, once the task is under its cap. It reads rootd.db alone, so
+// a quote prices it exactly.
+func (snapshotExec) Bind(s *server, c *bindCtx, _ map[string]any) (binding, reply) {
+	if !s.snapshots() {
+		return binding{}, deny(floor(ops.FloorNever, "never_available", "workspace.snapshot"), "floor.not_built")
+	}
+	if rep := s.snapCap(c.row.task, ""); rep != nil {
+		return binding{}, rep
+	}
+	return binding{args: map[string]any{}, bound: map[string]any{"agent": c.row.agent, "snapshot": ids.New(ids.Snap)}}, nil
+}
+
+// snapCap is workspace.snapshots_task (#30): the task's agent snapshots, executed or running (but row self's), against
+// the budget, CAP_REACHED{snapshots_task} at it. Pending rows count, not snapshot rows, which prune deletes. A
+// budgets.toml that doesn't parse is BUSY.
+func (s *server) snapCap(task, self string) reply {
+	const name = "workspace.snapshot"
+	b, err := budgets.Read(s.budgetsPath())
+	if err != nil {
+		return denyBecause(floor(ops.Busy, "", name), "floor.budgets", "budgets.toml does not parse: "+trunc(err.Error(), 900))
+	}
+	limit := b.Get("workspace.snapshots_task")
+	var n int64
+	if err := s.reader().QueryRow(`SELECT count(*) FROM pending WHERE task=? AND id != ? AND json_extract(op, '$.name') = 'workspace.snapshot'
+		AND state IN ('executing','executed')`, task, self).Scan(&n); err != nil {
+		return deny(floor(ops.EffectFailed, "", name), "floor.db")
+	}
+	if n >= limit {
+		return denyBecause(ops.Deny(ops.CapReached, "snapshots_task", ops.Slots{Op: name, By: "floor", Limit: &limit}), "floor.snapshots_task",
+			fmt.Sprintf("snapshots_task: task %s took %d snapshots, workspace.snapshots_task is %d", task, n, limit))
+	}
+	return nil
+}
+
+// snapChecks are a snapshot's checks in its workspace's lock, before its INTENT: the cap again, exact now that one
+// snapshot of the workspace runs at a time, and no nested subvolume, which taints the workspace (§4.1). self is the
+// row that runs it, "" before a run row.
+func (s *server) snapChecks(task, agent, self string) reply {
+	if rep := s.snapCap(task, self); rep != nil {
+		return rep
+	}
+	t := s.tasks
+	if !s.snapshots() {
+		return deny(floor(ops.FloorNever, "never_available", "workspace.snapshot"), "floor.not_built")
+	}
+	acct, err := t.cfg.Accounts.Lookup(agent)
+	if err != nil {
+		return denyBecause(floor(ops.EffectFailed, "", "workspace.snapshot"), "floor.snapshot", fmt.Sprintf("agent %s: %v", agent, err))
+	}
+	if err := t.noNested(acct); err != nil {
+		code := ops.EffectFailed
+		if errors.Is(err, errNested) {
+			code = ops.NestedSubvolume
+		}
+		return denyBecause(floor(code, "", "workspace.snapshot"), "floor.nested", escaped(err.Error()))
+	}
+	return nil
+}
+
+// snapshots reports whether this rootd takes snapshots: a box's does; a test's may not.
+func (s *server) snapshots() bool {
+	return s.tasks != nil && s.tasks.cfg.Accounts != nil && s.tasks.cfg.Btrfs != nil
+}
+
+// snapHold is an agent snapshot's start in the workspace's lock, before its run row and INTENT: the lock, waited for
+// until due (BUSY past it, with no row and no INTENT), then snapChecks.
+func (s *server) snapHold(row taskRow, due time.Time) (unlock func(), rep reply) {
+	if !s.snapshots() {
+		return nil, deny(floor(ops.FloorNever, "never_available", "workspace.snapshot"), "floor.not_built")
+	}
+	if unlock = s.tasks.wsLock(accounts.WorkspaceSubject(row.agent, row.uid), due.Sub(s.clock())); unlock == nil {
+		return nil, denyBecause(floor(ops.Busy, "", "workspace.snapshot"), "floor.workspace_lock", errBusy.Error())
+	}
+	if rep = s.snapChecks(row.task, row.agent, ""); rep != nil {
+		unlock()
+		return nil, rep
+	}
+	return unlock, nil
+}
+
+// Recheck is an approved snapshot's checks, with the workspace's lock held (executeRow): snapChecks, each refusal
+// the row's.
+func (snapshotExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) reply {
+	if rep := s.snapChecks(p.Task, p.Agent, id); rep != nil {
+		d, _ := rep["denial"].(ops.Denial)
+		return s.refusal(id, d, str(rep, "detail"))
+	}
+	return nil
+}
+
+// Effect takes the snapshot P binds once its INTENT is ACKed (take), then the workspace's agent snapshots past
+// KeepAgent go, in the same lock. A failed snapshot's subvolume goes, and the task gets EFFECT_FAILED.
+func (snapshotExec) Effect(s *server, _ string, p pendingP, _ json.RawMessage) effectOut {
+	t, snap := s.tasks, str(p.bound, "snapshot")
+	acct, err := t.cfg.Accounts.Lookup(p.Agent)
+	if err != nil {
+		return effectOf(p.Name, nil, err)
+	}
+	snapped, err := t.take(acct, "task:"+p.Task, p.Task, "agent", snap)
+	if err != nil {
+		if snapped {
+			t.dropFailed(acct, snap)
+		}
+		return effectOf(p.Name, nil, err)
+	}
+	t.prune(acct, "agent")
+	return effectOut{out: map[string]any{"id": snap}}
+}
+
+// Reconcile settles a snapshot whose INTENT has no RESULT by its row, which take writes last: there, it was taken; not
+// there, it never was, and rootd's start deleted any subvolume of it (sweepSnapshots).
+func (snapshotExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
+	snap := str(p.bound, "snapshot")
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM workspace_snapshots WHERE id=? AND task=? AND kind='agent'`, snap, p.Task).Scan(&n); err != nil {
+		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": err.Error()}
+	}
+	if n == 1 {
+		return s.result(row.ID, p, "executed", ops.Denial{}, map[string]any{"id": snap}, "")
+	}
+	return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "no row names snapshot "+snap+": it was never taken")
 }
