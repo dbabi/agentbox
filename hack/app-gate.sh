@@ -137,8 +137,8 @@ n=$(rows) && stored > $G/before && t=$(tnew da) &&
 EOF
   vcheck "a manifest swapped between ports 8000 and 9000 during the walk changes neither the bound port nor manifestHash: each is the stored copy's" <<'EOF'
 ctx da race && python3 -c 'import os,sys; [open(os.path.join(sys.argv[1], "f%04d" % i), "wb").write(b"x" * 4096) for i in range(2000)]' $WS/da/race &&
-  ( d=$WS/da/race; while [ ! -e $G/stop ]; do for p in 8000 9000; do printf '{"v":1,"port":%s,"exposure":"none","egress":[]}' $p > $d/.m && mv $d/.m $d/agentbox-app.json; done; done ) &
-  rm -f $G/stop; ok=0; for i in 1 2 3 4 5 6 7 8; do deploy da web race > /dev/null; id=$(pnd $G/rep) || continue
+  rm -f $G/stop && ( d=$WS/da/race; while [ ! -e $G/stop ]; do for p in 8000 9000; do printf '{"v":1,"port":%s,"exposure":"none","egress":[]}' $p > $d/.m && mv $d/.m $d/agentbox-app.json; done; done ) &
+  ok=0; for i in 1 2 3 4 5 6 7 8; do deploy da web race > /dev/null; id=$(pnd $G/rep) || continue
     o=$CAS/ctx/$(bnd $id casDigest); p=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' $o/agentbox-app.json)
     h=$(python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.load(open(sys.argv[1])),sort_keys=True,separators=(",",":")).encode()).hexdigest())' $o/agentbox-app.json)
     echo "bound $(bnd $id port) $(bnd $id manifestHash); stored $p $h"; [ "$(bnd $id port)" = "$p" ] && [ "$(bnd $id manifestHash)" = "$h" ] || { touch $G/stop; exit 1; }
