@@ -278,6 +278,30 @@ func TestLaptopApprove(t *testing.T) {
 	}
 }
 
+// #31: agentbox approve shows decide's label after the footer, before the prompt, under its fixed heading; it signs
+// the same H with it or without it. A label that is not one of the three words with a p from 0 to 1 is bad_reply, with
+// nothing shown or signed.
+func TestLaptopSummary(t *testing.T) {
+	r := newRig(t)
+	p := mergeP()
+	r.set("get", getLine(t, p, map[string]string{}, func(m map[string]any) { m["label"] = map[string]any{"choice": "suspicious", "p": 0.91} }))
+	out, stderr, _, err := r.run(srcOid[:8]+"\n", laptopArgv...)
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, out, stderr)
+	}
+	doc, d := shown(t, p, map[string]string{})
+	if w := doc + render.SummaryHead + "\n  suspicious (91%)\n" + d.Prompts[0].Label + ": " + approved(pendingID); out != w {
+		t.Errorf("stdout:\n%s\nwant\n%s", out, w)
+	}
+	if i, err := sshsig.Verify(r.read("sig"), approval.Namespace, []byte(hOf(t, p)), []ssh.PublicKey{r.pub}); err != nil || i != 0 {
+		t.Errorf("the signature is not over H: %d, %v", i, err)
+	}
+	r.set("get", getLine(t, p, map[string]string{}, func(m map[string]any) { m["label"] = map[string]any{"choice": "suspicious", "p": 9} }))
+	if out, _, calls, err := r.run(srcOid[:8]+"\n", laptopArgv...); err == nil || !strings.HasPrefix(err.Error(), "bad_reply: ") || out != "" || len(calls) != 1 {
+		t.Errorf("a label with p 9: %v, %q, calls %q", err, out, calls)
+	}
+}
+
 // #352: the checks before anything is shown. Each edit of the reply is refused with its word; none runs ssh-keygen or
 // a second ssh, shows anything or writes a heads line.
 func TestLaptopRefusals(t *testing.T) {

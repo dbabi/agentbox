@@ -23,7 +23,8 @@ import (
 // run (an unsigned op's own row, #351); ask_reason is an ask's fine reason, for humans only; next names the row that
 // took a row's place. op is JCS(P) and never changes; plaintext holds the texts of P's hash-class values while the
 // row is open; human is the user who started a human-started P (#347). A run row of a repo.push names the standing
-// push policy that let it run: its signer, and the pnd_ id of the P that set it, in policy_id (#303).
+// push policy that let it run: its signer, and the pnd_ id of the P that set it, in policy_id (#303). label is
+// decide's {choice, p} for a clean task's ask (#31), outside P and H; only pending.get reads it.
 const gitSchema = `
 CREATE TABLE IF NOT EXISTS remotes(id TEXT PRIMARY KEY, project TEXT NOT NULL, owner TEXT NOT NULL, remote_url TEXT NOT NULL, gh_node_id TEXT NOT NULL,
                      visibility TEXT NOT NULL CHECK(visibility IN ('private','internal','public')), created_at INTEGER) STRICT;
@@ -34,7 +35,7 @@ CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agen
                      batch TEXT, batch_idx INTEGER, expires_at INTEGER NOT NULL, approved_at INTEGER, created_at INTEGER NOT NULL,
                      kind TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run')), ask_reason TEXT, next TEXT,
                      plaintext ` + pendingPlaintext + `, human TEXT, notified ` + pendingNotified + `,
-                     sig TEXT CHECK(sig IS NULL OR json_valid(sig)), policy_id TEXT,
+                     sig TEXT CHECK(sig IS NULL OR json_valid(sig)), policy_id TEXT, label ` + pendingLabel + `,
                      CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
 CREATE TABLE IF NOT EXISTS task_denials(task TEXT NOT NULL, id TEXT NOT NULL, code TEXT NOT NULL, what TEXT NOT NULL, op TEXT NOT NULL,
                      by TEXT NOT NULL, created_at INTEGER NOT NULL, n ` + denialsN + `, PRIMARY KEY(task, id)) STRICT;
@@ -44,6 +45,10 @@ CREATE INDEX IF NOT EXISTS pending_batch ON pending(batch, batch_idx) WHERE batc
 CREATE TABLE IF NOT EXISTS used_nonces(nonce TEXT PRIMARY KEY, used_at INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS task_canaries(task TEXT PRIMARY KEY, canary TEXT NOT NULL) STRICT;
 `
+
+// pendingLabel is pending.label (#31): decide's label as JSON, {choice, p}, or NULL; rootd took it only as ops.ParseLabel
+// does.
+const pendingLabel = `TEXT CHECK(label IS NULL OR json_valid(label))`
 
 // pendingNotified is pending.notified: whether the ask's ntfy alert went out, which every NEEDS_SIGNATURE of it says
 // (§5.6 Asks, #349).

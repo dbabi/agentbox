@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -21,11 +22,13 @@ import (
 const LLMUnit = llm.TaskUnit
 
 // The model watch (#287): rootd looks for the pinned model every modelEvery; one missing for modelMissingAfter raises
-// ALERT model_missing, again every modelAlertEvery while it stays missing.
+// ALERT model_missing, again every modelAlertEvery while it stays missing. decide's watch (#31) looks for its socket
+// on the same tick, and alerts at most every decideAlertEvery.
 const (
 	modelEvery        = time.Minute
 	modelMissingAfter = time.Hour
 	modelAlertEvery   = 24 * time.Hour
+	decideAlertEvery  = time.Hour
 )
 
 // llmStopWait bounds the wait for the old instance's cgroup to empty after its stop. A var for tests.
@@ -40,6 +43,8 @@ type llmState struct {
 	watchMu      sync.Mutex
 	missingSince time.Time
 	alerted      time.Time
+	decideOff    time.Time // when decide's watch first saw its socket missing, with the model in place
+	decideAlert  time.Time // its last decide_off
 }
 
 // llmRecycle answers keys' llm.recycle (§6.3, #287): a fresh agentbox-llm@task, at most once a minute; a call within
@@ -185,6 +190,7 @@ func (s *server) modelLoop(ctx context.Context) {
 	defer t.Stop()
 	for {
 		s.checkModel()
+		s.checkDecide()
 		select {
 		case <-ctx.Done():
 			return
@@ -226,6 +232,75 @@ func (s *server) checkModel() {
 			}
 		}
 	}()
+}
+
+func (s *server) decideSock() string {
+	if s.cfg.DecideSock != "" {
+		return s.cfg.DecideSock
+	}
+	return llm.DecideSock
+}
+
+// decideUp says decide's socket is there: PID 1 binds it only once the pinned model is in place (#287).
+func decideUp(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().Type() == fs.ModeSocket
+}
+
+// checkDecide is decide's watch (#31): with the pinned model in place, decide's socket missing at two ticks in a row
+// raises ALERT decide_off and an ntfy alert, at most once every decideAlertEvery while it stays missing: no op
+// escalates and no ask has a label meanwhile, though agentboxd lets every op through (§5.5). Without the model decide
+// has no instance by design, and model_missing, which says so, is the alert: a box whose fetch fails hears once a day,
+// not once an hour, and a gate box, which fetches no model, never.
+func (s *server) checkDecide() {
+	now, up, model := s.clock(), decideUp(s.decideSock()), modelInPlace(s.modelPath())
+	m := &s.llm
+	m.watchMu.Lock()
+	defer m.watchMu.Unlock()
+	switch {
+	case up || !model:
+		m.decideOff = time.Time{}
+		return
+	case m.decideOff.IsZero():
+		m.decideOff = now // a tick's grace: the model's root step starts the socket just after the model lands
+		return
+	case !m.decideAlert.IsZero() && now.Sub(m.decideAlert) < decideAlertEvery:
+		return
+	}
+	m.decideAlert = now
+	msg := fmt.Sprintf("decide's socket (%s) has been missing since %s, with the model in place: decide checks no op, so no op escalates and "+
+		"no ask has a label. See systemctl status %s.", s.decideSock(), m.decideOff.UTC().Format(time.RFC3339), llm.DecideSocket)
+	log.Printf("ALERT decide_off: %s", msg)
+	go func() {
+		if s.audit != nil {
+			if err := s.audit(map[string]any{"type": "ALERT", "reason": "decide_off"}); err != nil {
+				log.Printf("ALERT decide_off not audited: %v", err)
+			}
+		}
+		if s.cfg.Alert != nil {
+			if err := s.cfg.Alert("agentbox: decide is off", msg); err != nil {
+				log.Printf("alert not queued: %v", err)
+			}
+		}
+	}()
+}
+
+// decideStatus is agentbox status's decide section (#31): its socket, on or off, since when decide's watch saw it off
+// with the model in place, and its last decide_off.
+func (s *server) decideStatus() map[string]any {
+	st := map[string]any{"socket": s.decideSock(), "state": "on"}
+	if !decideUp(s.decideSock()) {
+		st["state"] = "off"
+	}
+	s.llm.watchMu.Lock()
+	defer s.llm.watchMu.Unlock()
+	if !s.llm.decideOff.IsZero() {
+		st["offSince"] = s.llm.decideOff.UTC().Format(time.RFC3339)
+	}
+	if !s.llm.decideAlert.IsZero() {
+		st["alerted"] = s.llm.decideAlert.UTC().Format(time.RFC3339)
+	}
+	return st
 }
 
 // modelStatus is agentbox status's model section (#287): the pin, whether it is in place, since when it is missing,

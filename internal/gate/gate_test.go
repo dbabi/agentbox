@@ -280,8 +280,10 @@ func TestGateForwardsWithServerProvenance(t *testing.T) {
 	if r.Error != nil || r.Result["opId"] != "op_01M7YTS6V13PDAY7ZA2V14TKFS" {
 		t.Fatalf("result %+v", r)
 	}
+	at, _ := got["receivedAt"].(int64) // the receipt in Unix ms, which rootd's 2 s floor counts from (#31)
 	if _, chain := got["chain"]; got["op"] != "task.op" || got["name"] != "file.write" || got["task"] != "T1" || got["agent"] != "claude" ||
-		chain || len(got) != 7 || string(got["args"].(json.RawMessage)) != `{"path":"/srv/a/x","content":"c"}` || got["cedar"] == nil || got["lineLen"] != len(line) {
+		chain || len(got) != 8 || string(got["args"].(json.RawMessage)) != `{"path":"/srv/a/x","content":"c"}` || got["cedar"] == nil || got["lineLen"] != len(line) ||
+		time.Since(time.UnixMilli(at)) > time.Minute || time.UnixMilli(at).After(time.Now().Add(time.Millisecond)) { // rounded up
 		t.Fatalf("forwarded %v", got)
 	}
 	d := string(ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "file.write", By: "floor"}).JSON())

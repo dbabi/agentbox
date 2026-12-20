@@ -234,7 +234,23 @@ type getReply struct {
 	Reason         string            `json:"reason"`
 	Next           string            `json:"next"`
 	Members        jsontext.Value    `json:"members"` // a batch row's
+	Label          jsontext.Value    `json:"label"`   // decide's, or null (#31)
+	Tainted        bool              `json:"tainted"`
 	Error          string            `json:"error"`
+}
+
+// summary is the lines after a single's footer (render.Summary, #31): the reply's label, taken only as ops.ParseLabel
+// takes it, or the tainted line.
+func (rep getReply) summary() ([]string, error) {
+	var l *ops.Label
+	if len(rep.Label) > 0 && string(rep.Label) != "null" {
+		v, err := ops.ParseLabel(rep.Label)
+		if err != nil {
+			return nil, refusal{"bad_reply", "the box's reply holds a label that is not one of the three words with a p from 0 to 1"}
+		}
+		l = &v
+	}
+	return render.Summary(l, rep.Tainted)
 }
 
 // checked is a pending.get reply that passed checkReply: its P, or an ask.batch's BatchP; the SSHSIG namespace its H
@@ -280,6 +296,9 @@ func checkReply(out []byte, id string) (checked, error) {
 		doc, err := render.Single(o, p, rep.Plaintext, rep.Related)
 		if err != nil {
 			return checked{rep: rep}, refusal{"render_refused", err.Error()} // the error names a field, never a value
+		}
+		if doc.Summary, err = rep.summary(); err != nil {
+			return checked{rep: rep}, err
 		}
 		return checked{p: p, ns: approval.Namespace, head: p.AuditHead, doc: doc, rep: rep}, nil
 	}
