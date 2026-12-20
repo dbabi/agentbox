@@ -71,6 +71,8 @@ var tmpfiles = "# Written by agentbox-reconcile (ARCHITECTURE.md §2).\n" + sock
 // It starts after rootd's READY=1 too, which waits for the refill its fwcheck compares (§6.1, #220). No start limit,
 // as rootd's own unit: systemd's default (5 starts in 10 s) left ntfy failed after six rootd restarts (#257). The
 // packaged unit has no file-system sandbox either, so the drop-in adds the one fwcheck checks (sandbox, #220).
+// journald discards each ntfy line that names an alert topic: ntfy logs it in a failed poll request's warning
+// (topic=) and in a failed request's path (http_path=), and more users read the journal than the topic file (#473).
 const dropIn = `# Written by agentbox-reconcile (ARCHITECTURE.md §2).
 [Unit]
 Requires=agentbox-firewall.service agentbox-rootd.service
@@ -89,6 +91,8 @@ ReadWritePaths=/var/lib/ntfy /run/ntfy
 PrivateTmp=disconnected
 ProtectHome=yes
 NoNewPrivileges=yes
+# ntfy's lines that name the alert topic never reach the journal, which the adm and systemd-journal groups read
+LogFilterPatterns=~` + topicPattern + `
 `
 
 func run(name string, args ...string) ([]byte, error) {
@@ -201,7 +205,10 @@ func tokenListed(file, list []byte) bool {
 // half is: crypto/rand's Text, 26 base32 characters (128 bits, #220).
 const alertPrefix = "agentbox-alerts-"
 
-var topicRE = regexp.MustCompile(`^` + alertPrefix + `[A-Z2-7]{26}$`)
+// topicPattern is an alert topic: in topicRE, and in the drop-in's journal filter, which systemd reads as PCRE2.
+const topicPattern = alertPrefix + `[A-Z2-7]{26}`
+
+var topicRE = regexp.MustCompile(`^` + topicPattern + `$`)
 
 // readTopic is the alert topic in path.
 func readTopic(path string) (string, error) {

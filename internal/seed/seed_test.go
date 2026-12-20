@@ -797,6 +797,61 @@ func TestWriteNoCloudRefusesSharedDir(t *testing.T) {
 	// recovery.PrivateDir makes the check; its tests cover a dir, or a directory above it, that another user owns
 }
 
+// TestBuildCidataISORefusesSharedDir: a local user who can write to the ISO's directory, or to a directory above it,
+// could swap the finished ISO before it goes on a stick, so BuildCidataISO refuses those and leaves no file there. A
+// sticky directory, as /tmp is, passes: no one else can rename or delete the ISO in it (#387).
+func TestBuildCidataISORefusesSharedDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "seed")
+	if err := WriteNoCloud(validConfig(t, EncNone, "uefi"), dir, time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	mkdir := func(t *testing.T, p string, mode os.FileMode) string {
+		t.Helper()
+		if err := os.Mkdir(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil { // past the umask
+			t.Fatal(err)
+		}
+		r, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	shared := mkdir(t, filepath.Join(t.TempDir(), "shared"), 0o777)
+	own := mkdir(t, filepath.Join(shared, "own"), 0o700)
+	// a symlink in shared, which anyone could point elsewhere once the check is done, to a private dir; and a link of
+	// the caller's, in a private dir, that leads through it
+	priv := mkdir(t, filepath.Join(t.TempDir(), "priv"), 0o700)
+	link, hop := filepath.Join(shared, "link"), filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "hop"), 0o700), "hop")
+	for l, target := range map[string]string{link: priv, hop: link} {
+		if err := os.Symlink(target, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{shared, own, link, hop} {
+		iso := filepath.Join(d, "seed.iso")
+		if err := BuildCidataISO(dir, iso); err == nil || !strings.Contains(err.Error(), shared+" is writable by others") {
+			t.Errorf("BuildCidataISO(%s): %v, want it refused: %s is writable by others", iso, err, shared)
+		}
+	}
+	for d, want := range map[string]int{shared: 2, own: 0, priv: 0} { // shared holds own and link
+		if ents, _ := os.ReadDir(d); len(ents) != want {
+			t.Errorf("the refused builds left %d entries in %s, want %d", len(ents), d, want)
+		}
+	}
+	if _, err := exec.LookPath("xorriso"); err != nil {
+		t.Skip("xorriso not installed")
+	}
+	iso := filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "sticky"), 0o777|os.ModeSticky), "seed.iso")
+	if err := BuildCidataISO(dir, iso); err != nil {
+		t.Errorf("BuildCidataISO(%s) in a sticky dir: %v", iso, err)
+	} else if fi, err := os.Stat(iso); err != nil || fi.Size() == 0 {
+		t.Errorf("no ISO at %s: %v", iso, err)
+	}
+}
+
 // TestInstallerOpenSSLLine runs the seed's own openssl line and opens the result with `agentbox recovery decrypt`'s code.
 func TestInstallerOpenSSLLine(t *testing.T) {
 	openssl, err := exec.LookPath("openssl")

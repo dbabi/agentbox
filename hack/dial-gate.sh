@@ -14,7 +14,11 @@
 #          link, or under a prefix the router announces off-link), an address a second LAN router routes (IPv4 and
 #          IPv6), 192.168.x, NAT64-wrapped 192.168.x, the box's own or
 #          an on-link IPv4 inside a NAT64 address, 240.0.0.1, when only /etc/hosts names it, and when a systemd 259
-#          resolve hook answers it; rootd reads the box's addresses at each resolution. The health timer's fwcheck
+#          resolve hook answers it; rootd reads the box's addresses at each resolution. The route check takes a
+#          backup IPv6 router's default route at a higher metric while the preferred router's neighbor entry has
+#          failed, as the kernel does, and a GET through it works; a multipath IPv4 default and default routes that
+#          name only a nexthop group (nexthop_compat_mode=0) pass too, and a second LAN router's routes stay refused
+#          (#451). The health timer's fwcheck
 #          sends one ntfy alert for that hook over two runs, none for systemd's own hooks, and none once it is gone
 #          (#297). A broker uid under the broker units' sandbox dials only rootd's addresses, in order, within one
 #          10 s budget, with SNI, the certificate check and Host on the name; never the /etc/hosts answer, no lookup

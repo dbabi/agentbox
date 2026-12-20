@@ -212,6 +212,23 @@ func TestGenerateKeyRefusesSharedDir(t *testing.T) {
 	gen(t, filepath.Join(shared, "keys"), shared+" is writable by others")
 	gen(t, filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "sticky"), 0o777|os.ModeSticky), "keys"), "")
 	gen(t, filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "group"), 0o775), "keys"), "")
+	// a symlink on the path: one of the caller's to a private dir passes. One in a dir everyone can write to, which
+	// anyone could point elsewhere once the check is done, is refused, and so is a path through a link of the caller's
+	// that leads through it (#387)
+	privs := []string{}
+	for _, n := range []string{"priv1", "priv2"} {
+		d := mkdir(t, filepath.Join(t.TempDir(), n), 0o700)
+		privs = append(privs, mkdir(t, filepath.Join(d, "keys"), 0o700))
+	}
+	mine, theirs, hop := filepath.Join(t.TempDir(), "mine"), filepath.Join(shared, "theirs"), filepath.Join(t.TempDir(), "hop")
+	for l, target := range map[string]string{mine: filepath.Dir(privs[0]), theirs: filepath.Dir(privs[1]), hop: theirs} {
+		if err := os.Symlink(target, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gen(t, filepath.Join(mine, "keys"), "")
+	gen(t, filepath.Join(theirs, "keys"), shared+" is writable by others")
+	gen(t, filepath.Join(hop, "keys"), shared+" is writable by others")
 	// another owner, of the dir itself or of a directory above it
 	euid = func() int { return os.Geteuid() + 1 }
 	defer func() { euid = os.Geteuid }()
@@ -221,13 +238,18 @@ func TestGenerateKeyRefusesSharedDir(t *testing.T) {
 	}
 	defer os.RemoveAll(top)
 	gen(t, top, fmt.Sprintf("%s is owned by uid %d", top, os.Geteuid()))
-	if os.Geteuid() != 0 { // a dir above it that root owns passes
-		d := filepath.Join(t.TempDir(), "keys")
-		r, err := filepath.EvalSymlinks(filepath.Dir(d))
-		if err != nil {
+	if os.Geteuid() != 0 { // a symlink another user owns, in /tmp, where only its owner can point it elsewhere
+		link := top + ".link"
+		if err := os.Symlink("/", link); err != nil {
 			t.Fatal(err)
 		}
-		gen(t, d, fmt.Sprintf("%s is owned by uid %d", r, os.Geteuid()))
+		defer os.Remove(link)
+		if err := SafeDirs("--out x", link); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("/%s is a symlink owned by uid %d", filepath.Base(link), os.Geteuid())) {
+			t.Errorf("SafeDirs(%s): %v, want it refused: a symlink owned by uid %d", link, err, os.Geteuid())
+		}
+	}
+	if os.Geteuid() != 0 { // the dirs above it that root owns pass: the first one the caller owns is refused
+		gen(t, filepath.Join(t.TempDir(), "keys"), fmt.Sprintf(" is owned by uid %d,", os.Geteuid()))
 	}
 }
 
