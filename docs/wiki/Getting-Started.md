@@ -303,7 +303,7 @@ minisign -G -p ~/agentbox-keys/minisign.pub -s ~/agentbox-keys/minisign.key
 make release VERSION=0.0.1 MINISIGN_KEY="$HOME/agentbox-keys/minisign.key"
 ```
 
-It asks for the signing key's password. It writes `dist/agentbox-0.0.1.tgz` and `dist/agentbox-0.0.1.tgz.minisig`. Then it prints the seed flags:
+It asks for the signing key's password five times, once for each file it signs. It writes `dist/agentbox-0.0.1.tgz` and `dist/agentbox-0.0.1.tgz.minisig`, and four laptop CLI archives with their signatures. Only the tarball and its `.minisig` go on the release host. Then it prints the seed flags:
 
 ```
 seed flags: --release-url https://<host>/<path>/agentbox-0.0.1.tgz --release-sha256 <64 hex digits>

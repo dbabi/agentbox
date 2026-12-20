@@ -53,6 +53,16 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 
 The times come from one Apple Silicon Mac. The milestone 2 and 3 times come from runs with four VMs at once.
 
+### Where each part has run
+
+No real machine has run agentbox yet.
+
+- **Architectures.** Every part ran on arm64 UEFI with Secure Boot on, in QEMU. The install, OS changes, the host services, the request checks and the brokers' shared connection code also ran on amd64 legacy BIOS. amd64 UEFI has not run.
+- **Encryption.** The install and OS changes ran in all three modes. Of the parts built after them, only the keys broker also ran on an encrypted (`tpm2`) install. Everything else ran on unencrypted installs.
+- **Stand-ins.** The keys broker ran only against a stand-in for the model vendors, and the git service only against a stand-in for GitHub. Approvals ran with a stand-in for Tailscale, software SSH keys and a software passkey in headless Chrome.
+- **Real services.** The egress proxy fetched packages from the real npm and PyPI registries on a test box. The Go module cache ran against the real Go module proxy only from a CI runner, not on a box.
+- **Not run yet.** A real LLM API key, a push to GitHub itself, a real Tailscale network with a phone, and a hardware security key. They need real accounts and hardware, and issues #336 and #661 track them.
+
 ## Unit tests
 
 Run them from the repository root:

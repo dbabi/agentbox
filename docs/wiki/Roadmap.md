@@ -11,7 +11,7 @@ Two terms used below:
 
 ## Milestones
 
-agentbox is built in nine milestones, in this order. Each one ends with a gate: a set of tests that must pass before the next milestone starts.
+agentbox is built in nine milestones, in this order. Each one ends with a gate: a set of tests that must pass. Later milestones start while earlier gates finish.
 
 | # | What it builds | Gate examples | Status |
 |---|---|---|---|

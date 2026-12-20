@@ -127,7 +127,7 @@ func TestDocsLintUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	for _, f := range []string{"README.md", "SECURITY.md", "docs/THREAT-MODEL.md", "docs/wiki/Home.md", "mascot/README.md", "docs/design/PLAN.md"} {
+	for _, f := range []string{"README.md", "SECURITY.md", "docs/THREAT-MODEL.md", "docs/wiki/Home.md", "docs/demo/README.md", "mascot/README.md", "docs/design/PLAN.md"} {
 		os.MkdirAll(filepath.Join(root, filepath.Dir(f)), 0o755)
 		os.WriteFile(filepath.Join(root, f), nil, 0o644)
 	}
@@ -174,6 +174,7 @@ func TestDocsLintTestCount(t *testing.T) {
 		"SECURITY.md":          "",
 		"docs/THREAT-MODEL.md": "",
 		"mascot/README.md":     "",
+		"docs/demo/README.md":  "",
 		"docs/design/PLAN.md":  "",
 		"docs/wiki/Home.md":    "",
 	} {
