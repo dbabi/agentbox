@@ -1,6 +1,6 @@
 # Docs standard
 
-This standard covers every page a reader sees: `README.md`, `SECURITY.md`, `docs/THREAT-MODEL.md`, `docs/wiki/*.md` and `mascot/README.md`.
+This standard covers every page a reader sees: `README.md`, `SECURITY.md`, `docs/THREAT-MODEL.md`, `docs/wiki/*.md`, `docs/demo/README.md` and `mascot/README.md`.
 `docs/design/` is the design record. It may hold internal detail, but the privacy rule (rule 6) applies there too.
 
 The first public README (commit `a73cfa4`) is the reference for tone and shape.

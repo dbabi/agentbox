@@ -246,11 +246,12 @@ def render(cast):
 
 
 def main():
-    for tool in ("minisign", "asciinema", "agg", "ffmpeg"):
+    render_only = "--render-only" in sys.argv
+    for tool in ("agg", "ffmpeg") if render_only else ("minisign", "asciinema", "agg", "ffmpeg"):
         if not shutil.which(tool):
             die(f"{tool} not installed (brew install {tool})")
     cast = os.path.join(OUT, "demo.cast")
-    if "--render-only" in sys.argv:
+    if render_only:
         render(cast)
         return
     try:

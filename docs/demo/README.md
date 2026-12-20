@@ -11,11 +11,11 @@ The demo runs for about a minute. It was recorded live on a QEMU VM on an Apple 
 `laptop$` is the Mac's shell. `box` is the VM, which the Mac reaches over ssh.
 
 1. **The first frame** says what agentbox is, and that this runs on a QEMU VM.
-2. **A sealed shell.** `agentbox attach --agent demo --cli bash` opens a shell for agent `demo`. It runs in a container with a task's hardening.
+2. **A sealed shell.** `agentbox attach --agent demo --cli bash` opens a shell for agent `demo`. It runs in a container with a task's limits: no network, no capabilities and no credentials.
    - `ip -br addr` shows only the loopback interface.
    - The only model credential in the shell's environment is `agentbox-placeholder`. A real key would stay in the keys broker, outside the container. This box has none.
    - `curl https://example.com` fails: the egress proxy answers 403. `agentbox why` names the denial, `EGRESS_NOT_ALLOWLISTED`.
-   - When the shell exits, rootd scans the workspace for login tokens, and reports the scan clean.
+   - When the shell exits, the box's root daemon scans the workspace for the session's login token, and reports the scan clean.
 3. **A change that waits for a signature.** `agentbox egress allow --agent demo example.com:443` asks to put a host on the agent's egress list. The box changes nothing yet. It prints a pending id and waits for an approver.
 4. **The signature on the laptop.** `agentbox approve` on the Mac fetches the request over ssh and checks it. It shows the request and asks the approver to type the host and port. Then `ssh-keygen` signs it with the approver's SSH key, which stays on the Mac.
 5. **What the box ran.** `agentbox pending get` shows the request executed. `agentbox audit verify --heads` runs on the Mac. It checks that the box's audit log still holds the record whose position and hash the Mac saved when it signed.
@@ -49,6 +49,7 @@ You need the Mac from [Getting started](../wiki/Getting-Started.md), steps 1 to 
    brew install asciinema agg ffmpeg
    ```
 2. Install a test box in the VM, then boot it and wait for ssh.
+   **`hack/gate.sh` deletes this checkout's VM disk before it installs. A box you made here is lost.**
    ```sh
    caffeinate -i hack/gate.sh none
    hack/vm.sh boot &
@@ -65,5 +66,4 @@ You need the Mac from [Getting started](../wiki/Getting-Started.md), steps 1 to 
    hack/vm.sh ssh
    sudo poweroff
    ```
-
-**`hack/vm.sh reset` deletes the VM's disk.** Run it only when you no longer need the box.
+5. Optional: when you no longer need the box, delete its disk with `hack/vm.sh reset`. **This deletes the VM's disk.**

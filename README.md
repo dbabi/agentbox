@@ -18,15 +18,15 @@ A headless OS for AI coding agents, built on stock Ubuntu Server 26.04.
 
 ## What is agentbox
 
-agentbox gives AI coding agents a box of their own. A task there holds no credentials, and it reaches the network only through brokers that check each request.
+agentbox gives AI coding agents a box of their own. Each job an agent runs there is a task. A task holds no credentials, and it reaches the network only through brokers: services on the box that check each request.
 
 ![A terminal recording of agentbox on a QEMU VM. An agent's shell in a sealed container is refused a connection. Then a new egress host waits for a signature, which the approver makes on the laptop.](docs/demo/demo.gif)
 
-Recorded live on a QEMU VM. A script types the commands. [How it was made](docs/demo/README.md).
+Recorded live on a QEMU VM. A script types the commands. The approved host is for the agent's tasks: the interactive shell still reaches only its model. [How it was made](docs/demo/README.md).
 
 - **No credentials in tasks (built).** The LLM API keys stay in the keys broker, and the GitHub token in the git service. A task holds only a placeholder key.
-- **No network for tasks (built).** Each task runs in a disposable container with no network. Its traffic leaves only through the brokers.
-- **You sign risky actions (built in part).** A write to GitHub or a new egress host runs only after you sign it with an SSH key on your laptop. The box then runs exactly what you signed. Signed OS changes are planned.
+- **No network for tasks (built).** Each task runs in a disposable container with no network. Its traffic leaves only through the brokers: the egress proxy, the keys broker and the git service.
+- **You sign risky actions (built in part).** A write to GitHub or a new egress host waits for your signature, made with an SSH key on your laptop. The one exception is a clean task's push to a private repo under a push policy you signed. The box then runs exactly what you signed. Signed OS changes are planned.
 - **OS changes fall back on failure (built).** An OS change builds offline into a new generation. The box keeps it only if it boots healthy.
 
 ## Status
@@ -34,11 +34,11 @@ Recorded live on a QEMU VM. A script types the commands. [How it was made](docs/
 Where it has run, all in QEMU:
 
 - arm64 UEFI with Secure Boot on: every part.
-- amd64 legacy BIOS: the install, the host services, the request checks and the brokers' connection code.
+- amd64 legacy BIOS: the install, OS changes, the host services, the request checks and the brokers' connection code.
 - Encrypted installs: the install and OS changes in `tpm2` and `tpm2+tang` modes, and the keys broker in `tpm2` mode.
 - amd64 UEFI and real hardware: not run.
 
-[Testing and gates][tests] says what ran where, at which commit.
+[Testing and gates](docs/wiki/Testing-and-Gates.md#where-each-part-has-run) says what ran where, at which commit.
 
 **Works today:**
 
@@ -46,14 +46,14 @@ Where it has run, all in QEMU:
 - OS changes as A/B generations. A package change builds offline, boots once, and stays only if healthy.
 - Agent accounts and sealed tasks. Each task's HTTPS goes only through the egress proxy, to the hosts its agent may reach.
 - Brokers that keep secrets out of tasks. The keys broker adds the API key to model requests. The git service holds the GitHub token.
-- Signed approvals. `agentbox approve` signs on your laptop, and [Cedar](https://www.cedarpolicy.com) policies decide which requests ask.
+- Signed approvals. `agentbox approve` signs on your laptop. [Cedar](https://www.cedarpolicy.com) policies decide which requests need your signature.
 
 **Not yet:**
 
-- Runs with real services: a real LLM API key, GitHub itself, a real Tailscale network with a phone, and a hardware security key (issues #336 and #661). The tests use stand-ins for them.
+- Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone, and a hardware security key (issues #336 and #661). The tests use stand-ins for them.
 - An agent CLI in the task image. Today a task runs the agent CLI installed on the box, which agentbox does not install (#757).
-- A release to install. Do not install v0.1.0, the only published one: its firewall has no inbound rules. Build and sign your own, as below.
-- Agents that change the OS or run apps, and signed OS changes. They are in progress (milestone 7).
+- A release to install. Do not install v0.1.0, the only published one: its firewall leaves every listening port, SSH included, open to the network. Build and sign your own, as below.
+- Agents that change the OS or run apps, and signed OS changes. They are planned for milestone 7, which is in progress.
 - The agent bus and shared memory. Both are designed, not built.
 
 ## Why
@@ -105,23 +105,23 @@ These steps follow part 1 of [Getting started][gs]. You need:
    - The VM can reach your LAN.
    - `caffeinate -i` stops idle sleep only, not the sleep that closing the lid starts. Keep the Mac on power with the lid open until the gate ends.
 
-Next, try an encrypted install or a new OS generation. [Testing and gates][tests] lists each gate.
+Next, `caffeinate -i hack/gate.sh tpm2` tests an encrypted install, and `caffeinate -i hack/apply-gate.sh tpm2 install setup cycles` builds and boots new OS generations, in about 30 minutes. Both need `brew install swtpm` from step 1. [Testing and gates][tests] lists each gate.
 
 ### On real hardware (zero-touch USB)
 
 > [!CAUTION]
 > No real machine has run agentbox yet. The install erases the disk you name by its serial, with no prompt.
 
-You need two USB sticks and a target machine: amd64 (UEFI or legacy BIOS) or arm64 (UEFI). The machine needs one target disk, and wired Ethernet with DHCP and internet access. The encrypted modes also need a TPM 2.0. [Installing on real hardware][hw] has every command:
+You need an operator machine (macOS or Linux), two USB sticks, an HTTPS host with a CA-trusted certificate, and a target machine: amd64 (UEFI or legacy BIOS) or arm64 (UEFI). The target needs one disk to install on, and wired Ethernet with DHCP and internet access. The encrypted modes also need a TPM 2.0. [Installing on real hardware][hw] has every command:
 
 1. [Build agentbox][hw-1] and [make your keys][hw-2]. Keep `recovery.key` offline: it can unlock the box's disk.
 2. [Build, sign and host a release][hw-3] on an HTTPS server.
 3. [Make the installer stick][hw-4]. Its `dd` command erases the device you name.
 4. [Read the disk serial on the target][hw-5].
-5. [Make a password hash][hw-6], [choose an encryption mode][hw-7], then [render the seed][hw-8] and [write it to the second stick][hw-9]. The seed holds the password hash, so keep it private.
-6. [Install][hw-10], then [check the box][hw-12].
+5. [Make a password hash][hw-6], [choose an encryption mode][hw-7], then [render the seed][hw-8] and [write it to the second stick][hw-9]. That `dd` command also erases the device you name. The seed holds the password hash, so keep it private.
+6. [Install][hw-10], [find the box after first boot][hw-11], then [check the box][hw-12]. In an encrypted mode, step 12 also copies `recovery.bin` off the box and tests it.
 
-The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang server on your LAN. `tpm2` needs no Tang server, but a thief with the whole machine can unlock the disk. [Encryption and recovery][enc] explains both. Then [report your result][hw-report].
+The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang server, a small key server on your LAN. Only a test Tang container has run so far. `tpm2` needs no Tang server, but a thief with the whole machine can unlock the disk. [Encryption and recovery][enc] explains both. Then [report your result][hw-report].
 
 ## Features
 
@@ -137,8 +137,8 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 | Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a sealed container, with filtered output and a home that persists. |
 | Brokers | The egress proxy carries a task's HTTPS to its allowed hosts. The keys broker adds the API key to model requests. The git service hosts each agent's git repos on the box and holds the GitHub token. See [Git and GitHub][git]. |
 | Policy and signed approvals | Cedar policies decide run, ask or deny. An ask waits for your SSH signature, and the box runs exactly what you signed. See [Approvals][appr]. |
-| Phone approvals | A passkey on your phone can approve reversible requests, on a page served only on your Tailscale network. One runs on a box today: an agent's restore of a clean workspace snapshot. See [Phone][phone]. |
-| Workspace snapshots | An agent can snapshot its workspace and ask to restore a clean snapshot, one at a time per workspace. |
+| Phone approvals | A passkey on your phone can approve reversible requests, on a page served only on your Tailscale network. Of these, a box runs only one today: an agent's restore of a clean workspace snapshot. See [Phone][phone]. |
+| Workspace snapshots | An agent can snapshot its workspace and ask to put it back to an earlier snapshot. The restore waits for your approval. |
 
 [Architecture][arch] covers the rest, such as the operation registry, the task environment and `agentbox why`.
 
@@ -147,7 +147,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 | Feature | Plan |
 |---|---|
 | Signed OS changes | You will sign OS package changes on your laptop, bound to the exact `.deb` hashes. |
-| Apps | Apps will run in pods with no network, built offline. They will be reachable only on your Tailscale network, never on port 443. |
+| Apps | Apps will run in pods with no network, built offline. They will be reachable only on your Tailscale network, and never at the approval page's address. |
 | OS updates by agents | Agents will request package changes and nightly updates, built into new generations. Protected packages can't be removed. |
 | Agent bus and memory | Messages between agents. Shared memory with quarantine and taint. |
 
@@ -160,10 +160,12 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 +-----------v----------------------------------v------------------+
 | agentbox box: stock Ubuntu Server 26.04                         |
 |                                                                 |
-|  task container         unix sockets       brokers              |
-|  no network          ---------------->     proxy: no secrets  --+--> internet
-|  fresh home                                keys: LLM API keys   |
-|  no credentials                            git: GitHub token    |
+|  +----------------+  unix sockets  +----------------------+     |
+|  | task container |--------------->| brokers              |-----+--> internet
+|  | no network     |                | proxy: no secrets    |     |
+|  | fresh home     |                | keys: LLM API keys   |     |
+|  | no credentials |                | git: GitHub token    |     |
+|  +----------------+                +----------------------+     |
 |                                                                 |
 |  agentboxd   checks each request; Cedar policy                  |
 |  rootd       runs it, bound to the inputs you signed            |
@@ -182,8 +184,8 @@ The design treats prompt injection as the most likely attack. It also plans for 
 |---|---|
 | 1. Tasks have no network. | Built and tested. The brokers carry a task's traffic. |
 | 2. No credential exists inside a task. | Built and tested for the LLM API keys and the GitHub token. |
-| 3. Agents never change the running OS. Changes build offline into a new generation, which commits only after a health check. | Generations are built and tested. The agent side is in progress. |
-| 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, push policies and workspace restores. OS changes are designed. |
+| 3. Agents never change the running OS. Changes build offline into a new generation, which commits only after a health check. | Generations are built and tested. The agent side is planned (milestone 7). |
+| 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, push policies and workspace restores. Today root approves an OS change on the box by its plan's hash. Signing it on the laptop is planned. |
 | 5. Taint is sticky. Work that touched untrusted content stays marked until a human clears it. | Partly built. Untrusted reads mark the task, and the mark follows its workspace, its pushes and their merges. |
 | 6. Nothing persists between tasks except the tainted workspace. | Built and tested. Each agent's git repos and its read-only Go module cache also outlive a task. Taint follows the repos' branches, and a read of the cache taints the task. |
 | 7. The seed and logs hold no plaintext secrets. | Built and tested. The seed holds the password hash, so keep it private. |
@@ -208,13 +210,13 @@ Read the one-page [threat model](docs/THREAT-MODEL.md) and the [Security model][
 
 agentbox is built in milestones. Each ends with a gate, a set of tests that must pass. Later milestones start while earlier gates finish. The [Roadmap][road] page has the details.
 
-1. **Installer and safe OS updates: done in VMs.** Left: an install on a real PC (#41).
+1. **Installer and safe OS updates: done in VMs.** Left: the install and OS-change checks on a real x86 PC (#41).
 2. **Firewall and audit log: done in VMs.**
-3. **Checks for agent requests: built and tested in VMs.** Left: a 24-hour fuzz run.
+3. **Checks for agent requests: in progress.** Built and tested in VMs. Left: a 24-hour fuzz run.
 4. **Isolated tasks: done in VMs.**
-5. **Brokers: built and tested in VMs, against stand-ins.** Left: a 24-hour fuzz run, and runs with a real LLM API key and a real GitHub token (#336).
-6. **Signed approvals: built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed.** Left: runs with a real Tailscale network, phones and a hardware security key (#661).
-7. **Apps and OS updates by agents: in progress.** Workspace snapshots and the accounts apps will run under are built. Left: apps, OS changes by agents, and a local model.
+5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: a 24-hour fuzz run, and runs with a real LLM API key and a real GitHub token (#336).
+6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
+7. **Apps and OS updates by agents: in progress.** Workspace snapshots and the accounts apps will run under are built. Left: apps, OS changes by agents, and an LLM that runs on the box.
 8. **Agent bus and shared memory: planned.**
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 
@@ -251,6 +253,7 @@ agentbox stands on the work of many open-source projects. It builds on Ubuntu Se
 [hw-8]: docs/wiki/Installing-on-Real-Hardware.md#step-8-render-and-check-the-seed
 [hw-9]: docs/wiki/Installing-on-Real-Hardware.md#step-9-write-the-seed-stick
 [hw-10]: docs/wiki/Installing-on-Real-Hardware.md#step-10-install
+[hw-11]: docs/wiki/Installing-on-Real-Hardware.md#step-11-first-boot
 [hw-12]: docs/wiki/Installing-on-Real-Hardware.md#step-12-check-the-box
 [hw-report]: docs/wiki/Installing-on-Real-Hardware.md#report-your-result
 [enc]: docs/wiki/Encryption-and-Recovery.md
