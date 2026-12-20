@@ -78,6 +78,9 @@ func TestParseStruct(t *testing.T) {
 		strings.Replace(ok, `"restarts":3`, `"text":3`, 1),
 		strings.Replace(ok, `"restarts":3`, `"restarts":3,"text":"x"`, 1),
 		strings.Replace(ok, `"signal":0`, `"signal":0,"signal":9`, 1),
+		strings.Replace(ok, `"unit"`, `"Unit"`, 1),                             // a member named in another case
+		strings.Replace(ok, `"activeEnter"`, `"ActiveEnter"`, 1),               // in timestamps too
+		strings.Replace(ok, `"signal":0`, `"Unit":"agentbox-keys.service"`, 1), // the right count, signal missing
 		strings.Replace(ok, `"exit_code":0`, `"exit_code":1.5`, 1),
 		strings.Replace(ok, `"exit_code":0`, `"exit_code":"0"`, 1),
 		strings.Replace(ok, `"restart"`, `"Restart"`, 1),

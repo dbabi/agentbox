@@ -78,17 +78,24 @@ func (s Struct) Check() error {
 // ParseStruct reads one struct, as unit.failed carries it: one JSON object, in a form JCS takes (no repeated member,
 // no data after it), with exactly the struct's members, then Check. Its errors hold no byte of b.
 func ParseStruct(b []byte) (Struct, error) {
-	if _, err := jcs.Canonical(b); err != nil {
+	c, err := jcs.Canonical(b)
+	if err != nil {
 		return Struct{}, errors.New("onfailure: not one JSON value")
 	}
 	var s Struct
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	var m, ts map[string]json.RawMessage // every member present: a missing one would read as 0
-	if d.Decode(&s) != nil || json.Unmarshal(b, &m) != nil || len(m) != 5 || json.Unmarshal(m["timestamps"], &ts) != nil || len(ts) != 3 {
+	if json.Unmarshal(b, &s) != nil {
 		return Struct{}, errors.New("onfailure: not a struct object with every member")
 	}
-	return s, s.Check()
+	j, err := s.JCS()
+	if err != nil {
+		return Struct{}, err
+	}
+	// exactly the members, each named as the struct names it: a missing one reads as 0, and encoding/json would take
+	// "Unit" for unit
+	if !bytes.Equal(c, j) {
+		return Struct{}, errors.New("onfailure: not a struct object with every member")
+	}
+	return s, nil
 }
 
 // JCS is the struct's RFC 8785 bytes: what rootd queues and the only variable part of a triage prompt.
