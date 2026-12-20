@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/cas"
+	"agentbox/internal/task"
 )
 
 // buildRig is the deploy rig with a real base archive, app image stores in a temp dir, and a fake podman that builds
@@ -594,14 +595,17 @@ func TestCopyTree(t *testing.T) {
 func TestPodmanArgv(t *testing.T) {
 	a := accounts.App{M: 7}
 	got := strings.Join(podmanArgv(a, "agentbox-build-pnd_1", "build", "ctx"), " ")
+	// on the VM, podman's default put each RUN in a scope in app.slice, which the unit's stop left running
 	for _, w := range []string{"systemd-run --user -M app-7@ --pipe --wait --collect --quiet", "--unit=agentbox-build-pnd_1", "-p Delegate=yes",
-		"-p KillMode=mixed", "-p OOMPolicy=kill", "-p RuntimeMaxSec=3600", " build ctx"} {
+		"-p DelegateSubgroup=build", "-p KillMode=mixed", "-p OOMPolicy=kill", "-p RuntimeMaxSec=3600",
+		task.Podman + " --cgroup-manager=cgroupfs build ctx"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("the build's argv %q lacks %q", got, w)
 		}
 	}
 	got = strings.Join(podmanArgv(a, "", "save", "x"), " ")
-	if !strings.Contains(got, "-p RuntimeMaxSec=600") || strings.Contains(got, "--unit") || strings.Contains(got, "Delegate") {
+	if !strings.Contains(got, "-p RuntimeMaxSec=600") || !strings.HasSuffix(got, task.Podman+" save x") || strings.Contains(got, "--unit") ||
+		strings.Contains(got, "Delegate") || strings.Contains(got, "cgroup") {
 		t.Errorf("a save's argv %q", got)
 	}
 }

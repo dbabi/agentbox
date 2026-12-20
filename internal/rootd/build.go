@@ -49,9 +49,11 @@ var reHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 type podmanRun func(ctx context.Context, a accounts.App, unit string, out io.Writer, args ...string) error
 
 // podmanArgv is the systemd-run argv of a podman call as app a: in its user manager, so its pause process lands
-// there (§4.2), with its output on systemd-run's own (--pipe), bounded by RuntimeMaxSec. A build's unit is a task's
-// (task.Argv): Delegate=yes keeps each RUN container in the unit, so its stop, RuntimeMaxSec and an OOM kill
-// (OOMPolicy=kill) end every process the build started.
+// there (§4.2), with its output on systemd-run's own (--pipe), bounded by RuntimeMaxSec. A build's unit stops as a
+// task's does (task.Argv), and holds every RUN container: podman runs in its subgroup build (Delegate=yes,
+// DelegateSubgroup=build), and with --cgroup-manager=cgroupfs crun makes each RUN's cgroup next to its own, inside
+// the unit. podman's default, a scope systemd makes in app.slice, would outlive the unit: so its stop, RuntimeMaxSec
+// and an OOM kill (OOMPolicy=kill) end every process the build started.
 func podmanArgv(a accounts.App, unit string, args ...string) []string {
 	max := podmanMax
 	if unit != "" {
@@ -59,11 +61,12 @@ func podmanArgv(a accounts.App, unit string, args ...string) []string {
 	}
 	argv := []string{"systemd-run", "--user", "-M", a.User() + "@", "--pipe", "--wait", "--collect", "--quiet",
 		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(max.Seconds()))}
-	if unit != "" {
-		argv = append(argv, "--unit="+unit, "-p", "Delegate=yes", "-p", "KillMode=mixed", "-p", "OOMPolicy=kill",
-			"-p", "TimeoutStopSec="+strconv.Itoa(int(task.StopTimeout/time.Second)))
+	if unit == "" {
+		return append(append(argv, task.Podman), args...)
 	}
-	return append(append(argv, task.Podman), args...)
+	argv = append(argv, "--unit="+unit, "-p", "Delegate=yes", "-p", "DelegateSubgroup=build", "-p", "KillMode=mixed",
+		"-p", "OOMPolicy=kill", "-p", "TimeoutStopSec="+strconv.Itoa(int(task.StopTimeout/time.Second)))
+	return append(append(argv, task.Podman, "--cgroup-manager=cgroupfs"), args...)
 }
 
 // runPodman is podmanRun on the box. A build's stderr goes to its log with its stdout; any other call's stays out of
@@ -304,12 +307,15 @@ func (s *server) deployApp(n int, p pendingP) (accounts.App, error) {
 
 // buildApp builds app a's image from the deploy's context and returns its digest, the config digest podman runs it by
 // (64 hex), once it passed the image check. In data/images/app-<M>, root's: build/, which only app-<M> and root can
-// enter, gets each base the Containerfile names, reflinked, checked (ArchiveCheck) and loaded through the app's user
-// manager, after the pause check; then the context, reflinked from cas/ctx/<casDigest> with its canonical modes,
-// root-owned, and re-hashed; then the rendered Containerfile. Unit agentbox-build-<id> builds it, offline, with no
-// cache and the task seccomp profile, its output in logs/build.log. podman saves the image through systemd-run --pipe
-// into a root-owned file, and ArchiveCheck reads a reflink of that, which no fd the app's uid still holds can change:
-// its config digest must be podman's image id. An image that fails is removed. build/ goes in any case.
+// enter, gets each base the Containerfile names, copied, checked (ArchiveCheck) and loaded through the app's user
+// manager, after the pause check; then the context, copied from cas/ctx/<casDigest> with its canonical modes,
+// root-owned, and re-hashed; then the rendered Containerfile. Byte copies, not reflinks: the bases and cas/ are
+// outside the owner's qgroup 1/N, and a file in data/images/app-<M> sharing their extents makes the owner's next
+// snapshot into 1/N, a task start, mark qgroups inconsistent, which fences every agent until a rescan (§4.1, #205).
+// Unit agentbox-build-<id> builds it, offline, with no cache and the task seccomp profile, its output in
+// logs/build.log. podman saves the image through systemd-run --pipe into a root-owned file, and ArchiveCheck reads a
+// reflink of that, which no fd the app's uid still holds can change: its config digest must be podman's image id. An
+// image that fails is removed. build/ goes in any case.
 func (s *server) buildApp(id string, a accounts.App, p pendingP) (string, error) {
 	digest := str(p.bound, "casDigest")
 	root, err := s.cas.Open(cas.Ctx, digest)
@@ -343,7 +349,7 @@ func (s *server) buildApp(id string, a accounts.App, p pendingP) (string, error)
 	ctx := context.Background()
 	for _, c := range slices.Sorted(maps.Keys(archives)) {
 		dst := filepath.Join(build, "base-"+strings.TrimPrefix(c, "sha256:")+".tar")
-		if err := reflink(dst, archives[c], 0o444); err != nil {
+		if err := copyFile(dst, archives[c], 0o444); err != nil {
 			return "", fmt.Errorf("base %s: %v", c, err)
 		}
 		if got, err := image.ArchiveCheck(dst); err != nil || got != c { // a base's own, not the deploy's: no image_* what
@@ -597,8 +603,8 @@ func buildLog(logs string) (io.WriteCloser, error) {
 	}{&capWriter{w: f, left: logMax}, f}, nil
 }
 
-// copyTree copies the stored tree at src to dst, file by file through reflinks, with src's modes, and dirs 0555 once
-// filled. src is a CAS object: root's, of regular files and dirs only.
+// copyTree copies the stored tree at src to dst, file by file (copyFile), with src's modes, and dirs 0555 once filled.
+// src is a CAS object: root's, of regular files and dirs only.
 func copyTree(src, dst string) error {
 	var dirs []string
 	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
@@ -621,7 +627,7 @@ func copyTree(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		return reflink(t, p, fi.Mode().Perm())
+		return copyFile(t, p, fi.Mode().Perm())
 	})
 	for i := len(dirs) - 1; i >= 0 && err == nil; i-- {
 		err = os.Chmod(dirs[i], 0o555)
@@ -641,7 +647,22 @@ func removeTree(p string) error {
 }
 
 // reflink makes dst, a new file, a reflink of regular file src (a copy where the file system has none), with mode.
+// Both must be in one qgroup 1/N (copyFile).
 func reflink(dst, src string, mode os.FileMode) error {
+	return newFile(dst, src, mode, clone)
+}
+
+// copyFile makes dst, a new file, a copy of regular file src's bytes, with mode, through a buffer: never a reflink,
+// nor copy_file_range, which is one within a btrfs (io.Copy's file-to-file path), so dst shares no extent with src.
+func copyFile(dst, src string, mode os.FileMode) error {
+	return newFile(dst, src, mode, func(out, in *os.File) error {
+		_, err := io.CopyBuffer(struct{ io.Writer }{out}, struct{ io.Reader }{in}, make([]byte, 1<<20))
+		return err
+	})
+}
+
+// newFile makes dst, a new file with mode, from regular file src through fill.
+func newFile(dst, src string, mode os.FileMode, fill func(out, in *os.File) error) error {
 	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
@@ -654,7 +675,7 @@ func reflink(dst, src string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	err = clone(out, in)
+	err = fill(out, in)
 	if err == nil {
 		err = out.Chmod(mode)
 	}
