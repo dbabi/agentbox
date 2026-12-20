@@ -16,6 +16,7 @@ import (
 
 	"agentbox/internal/fw"
 	"agentbox/internal/ids"
+	"agentbox/internal/image/pull"
 	"agentbox/internal/ntfy"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/accounts"
@@ -80,6 +81,12 @@ func cmdRootd(args []string) error {
 		}
 	}
 	cfg.Tailscale = os.Getenv("AGENTBOX_TEST_TAILSCALE") // hack/phone-gate.sh's stand-in CLI; test VMs only
+	// hack/image-gate.sh's registry (#173): the one private <ip>:<port> a pull unit may reach; test VMs only, as hookGuard
+	// checked. One that is no address refuses the start, so a typo never passes as a box with no gate registry.
+	cfg.TestRegistry = os.Getenv("AGENTBOX_TEST_REGISTRY")
+	if err := pull.TestRegistry(cfg.TestRegistry); err != nil {
+		return fmt.Errorf("rootd: %v, %w", err, rootd.ErrRefused)
+	}
 	cfg.Publish = func(title, msg, click string) error {
 		return ntfy.Alert(ntfy.Socket, ntfy.TokenPath, ntfy.TopicPath, title, msg, click)
 	}

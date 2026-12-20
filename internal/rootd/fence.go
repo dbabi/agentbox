@@ -140,7 +140,7 @@ func (s *server) moveLimit() {
 var frozenSvcs = map[string]string{"proxy": ProxyUnit, "git": GitUnit}
 
 // freeze sets cgroup.freeze on every active agent's user slice (its user manager, tasks and attach), on every live
-// app's (its user manager, builds and pods, #746), and on frozenSvcs. A unit with no cgroup has nothing running.
+// app's (its user manager, builds and pods, #746), on frozenSvcs and on the image pulls' slice (#173). A unit with no cgroup has nothing running.
 // shortcut: a service that starts or restarts while the fence is up (its socket, a secret.set, a firewall repair) runs
 // unfrozen until the next check; the tasks that feed it are frozen, and rootd refuses the admin ops that write through
 // it, so it has nothing to write meanwhile.
@@ -163,6 +163,8 @@ func (s *server) freeze(on bool) {
 	for _, unit := range frozenSvcs {
 		cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", unit, "cgroup.freeze"))
 	}
+	// every osbuild-pull@ unit's slice: a pull writes a base inside 2/0 (#173)
+	cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", pullSlice, "cgroup.freeze"))
 	slice := func(uid int) string {
 		return filepath.Join(s.cfg.Tasks.Cgroup, "user.slice", "user-"+strconv.Itoa(uid)+".slice", "cgroup.freeze")
 	}

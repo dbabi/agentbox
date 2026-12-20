@@ -34,6 +34,10 @@ const (
 	StopTimeout = 15 * time.Second                // TimeoutStopSec: SIGTERM to SIGKILL
 )
 
+// Base is the task image's base, image/task/Containerfile's FROM: the release's own app base, which a box with no
+// control/apps/bases.list starts with and apps.base.remove keeps (#173).
+const Base = "docker.io/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
+
 // Svcs are the services with a per-task socket dir, and where the container sees each one (Appendix C).
 var Svcs = []struct{ Name, Mount string }{
 	{"gate", "/run/agentbox/gate"}, {"proxy", "/run/agentbox/egress"}, {"keys", "/run/agentbox/llm"}, {"git", "/run/agentbox/git"},
