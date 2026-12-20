@@ -401,3 +401,66 @@ func TestShellcheckCoversScripts(t *testing.T) {
 		t.Fatalf("git ls-files lists only %d shell scripts", n)
 	}
 }
+
+// TestCVEWatchWorkflow: cve-watch.yml runs hack/cvewatch weekly and on dispatch (#110). Only its watch job may open an
+// issue: it runs main's tool alone, so a dispatch on another branch opens nothing, it holds the one issues: write, and
+// its runs queue, so two never open an issue for one change. A pull request that changes the tool or its triage runs
+// the check job instead, which reads every source with a read-only token and opens nothing.
+func TestCVEWatchWorkflow(t *testing.T) {
+	y, err := os.ReadFile("../.github/workflows/cve-watch.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool, err := os.ReadFile("cvewatch/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := string(y)
+	if !regexp.MustCompile(`(?m)^  schedule:\n    - cron: '([0-5]?[0-9]) (1?[0-9]|2[0-3]) \* \* [0-6]'`).MatchString(wf) {
+		t.Error("cve-watch.yml has no weekly schedule: one cron line with a minute, an hour and a day of the week")
+	}
+	for _, want := range []string{
+		"\n  workflow_dispatch:\n",
+		"\n  pull_request:\n    paths: [.github/workflows/cve-watch.yml, hack/cvewatch/**]\n",
+		"\npermissions:\n  contents: read\njobs:\n",
+	} {
+		if !strings.Contains(wf, want) {
+			t.Errorf("cve-watch.yml lacks %q", want)
+		}
+	}
+	job := func(name string) string {
+		return regexp.MustCompile(`(?m)^  ` + name + `:\n(?:(?:    .*)?\n)*`).FindString(wf)
+	}
+	watch, check := job("watch"), job("check")
+	if jobs := regexp.MustCompile(`(?m)^  [\w-]+:$`).FindAllString(wf[strings.Index(wf, "\njobs:\n"):], -1); !slices.Equal(jobs, []string{"  watch:", "  check:"}) {
+		t.Errorf("cve-watch.yml has the jobs %q, not watch and check", jobs)
+	}
+	for j, wants := range map[string][]string{
+		watch: {
+			"    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'\n",
+			"    permissions:\n      contents: read\n      issues: write\n    concurrency: {group: cve-watch, cancel-in-progress: false}",
+			"      - run: go run ./hack/cvewatch -open\n        env: {GH_TOKEN: '${{ github.token }}'}\n",
+		},
+		check: {
+			"    if: github.event_name == 'pull_request'\n",
+			"    permissions:\n      contents: read\n      issues: read\n    steps:\n",
+			"      - run: go run ./hack/cvewatch\n        env: {GH_TOKEN: '${{ github.token }}'}\n",
+		},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(j, want) {
+				t.Errorf("the job lacks %q:\n%s", strings.TrimSpace(want), j)
+			}
+		}
+		uses := regexp.MustCompile(`(?m)^      - uses: [\w./-]+@[0-9a-f]{40} # v[0-9.]+\n`).FindAllString(j, -1)
+		if strings.Count(j, "uses:") != 2 || len(uses) != 2 || strings.Count(j, "        with: {persist-credentials: false}\n") != 1 {
+			t.Errorf("the job's two actions are not each pinned by commit, or checkout keeps its credentials:\n%s", j)
+		}
+	}
+	if strings.Count(wf, "issues: write") != 1 || strings.Count(wf, " -open") != 1 {
+		t.Error("cve-watch.yml grants issues: write or runs -open outside the watch job")
+	}
+	if !strings.Contains(string(tool), `flag.Bool("open", false,`) {
+		t.Error("hack/cvewatch has no -open flag, or it is on by default")
+	}
+}
