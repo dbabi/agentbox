@@ -91,8 +91,7 @@ for s in s0 s1 s2 s3 s4 s5 s6; do deploy da $s web > /dev/null && id=$(pnd $G/re
   [ "$(sort -u $G/sign.s* | wc -l)" = 1 ]
 EOF
   vcheck "the sign rule: rows that record that deploy, but for one signed field each: s1 another CAS digest, s2 Containerfile digest, s3 base digest, s4 port, s5 exposure, s6 egress; s0 none" <<'EOF'
-systemctl stop agentboxd.service agentbox-rootd.service && read -r c f b < $G/sign.s0 && python3 - $DB "$c" "$f" "$b" <<'PY' &&
-  systemctl start agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service
+systemctl stop agentboxd.service agentbox-rootd.service && read -r c f b < $G/sign.s0 && python3 - $DB "$c" "$f" "$b" <<'PY'
 import sqlite3, sys
 db, c, f, b = sys.argv[1:]
 o = "f" * 64
@@ -104,6 +103,7 @@ for name, (cc, ff, bb, port, exp, eg) in {"s0": (c, f, b, 8000, "none", "[]"), "
               (cc, ff, bb, port, exp, eg, name))
 d.commit()
 PY
+r=$?; systemctl start agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service && exit $r
 EOF
   vcheck "  ... claimed Run, s1 to s6 each ask, and s0, which changes no signed field, runs unsigned: its effect is EFFECT_FAILED until #748, its run row failed with its INTENT and RESULT" <<'EOF'
 for s in s1 s2 s3 s4 s5 s6; do deploy da $s web > /dev/null && id=$(pnd $G/rep) && [ -n "$id" ] || { echo "$s did not ask"; exit 1; }; deny $id; done
