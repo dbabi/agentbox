@@ -213,13 +213,13 @@ build)
   copylib
   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$VM/app-probe" ./hack/app-gate/probe || die "build the probe"
   hack/vm.sh ssh 'cat > /tmp/app-probe' < "$VM/app-probe" || die "copy the probe"
-  # ask.agent_24h counts a name's asks, a removed agent's too: a rerun on the same box re-adds ba and bb
-  vcheck "setup: rootd starts tasks with no launch and holds its runner while \$G/hold exists, agentboxd takes the sh CLI; agents ba and bb, 100 asks a day; the release's own base, pulled from Docker Hub, is ready" <<'EOF'
+  # ask.agent_24h and ask.agent_ops_24h count a name's asks, a removed agent's too: a rerun on the same box re-adds ba and bb
+  vcheck "setup: rootd starts tasks with no launch and holds its runner while \$G/hold exists, agentboxd takes the sh CLI; agents ba and bb, 100 asks and 200 ops a day; the release's own base, pulled from Docker Hub, is ready" <<'EOF'
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_CLAIM_HOLD=%s\n' $G/hold > $RS/agentbox-rootd.service.d/50-app-build.conf &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-app-gate.conf && rm -f $G/hold &&
   systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
-  budget ask.agent_24h=100 && for a in ba bb; do $B agent add --name $a >/dev/null || exit 1; done && install -m 0755 /tmp/app-probe $G/probe &&
+  budget ask.agent_24h=100 ask.agent_ops_24h=200 && rm -f $G/*.id && for a in ba bb; do $B agent add --name $a >/dev/null || exit 1; done && install -m 0755 /tmp/app-probe $G/probe &&
   i=0; until r=$(rbase) && [ -n "$r" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; echo "$r" > $G/rbase; echo "base $r ready after $i s"
 EOF
   failed && die "the box setup failed; see $OUT and $LOG"
