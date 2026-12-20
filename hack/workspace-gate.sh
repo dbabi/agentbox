@@ -88,6 +88,7 @@ failed() { grep -q '^[0-9:]* FAIL' "$OUT"; }
 
 for s; do case $s in
 install)
+  rm -f "$VM/workspace-gate.fwd" # gate.sh boots its VM with no forward
   hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 release)
