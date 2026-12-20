@@ -52,10 +52,12 @@ func connect(a string, typ int) error {
 	if err != nil {
 		return err
 	}
-	var sa unix.Sockaddr = &unix.SockaddrInet4{Port: int(ap.Port()), Addr: ap.Addr().As4()}
+	var sa unix.Sockaddr
 	dom := unix.AF_INET
 	if ap.Addr().Is6() {
 		sa, dom = &unix.SockaddrInet6{Port: int(ap.Port()), Addr: ap.Addr().As16()}, unix.AF_INET6
+	} else {
+		sa = &unix.SockaddrInet4{Port: int(ap.Port()), Addr: ap.Addr().As4()}
 	}
 	fd, err := unix.Socket(dom, typ, 0)
 	if err != nil {
