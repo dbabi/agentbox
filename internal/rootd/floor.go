@@ -108,6 +108,9 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 	if o.Name == "app.status" {
 		return s.appStatus(row, args, cedar, digest) // rootd's own read of the caller's app row: no INTENT (#746)
 	}
+	if o.Name == "system.info" {
+		return s.systemInfo(cedar, digest) // rootd's own read of the release and the checked bases: no INTENT (#173)
+	}
 	if o.Class != ops.Read {
 		if rep := s.fenceDeny(o.Name); rep != nil {
 			return rep

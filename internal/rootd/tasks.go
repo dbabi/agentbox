@@ -1104,8 +1104,8 @@ var imported sync.Map // uid: the agent's podman has the checked task image, nam
 
 // ensureImage loads the release's task image into the agent's podman once per uid, through its user manager so
 // podman's pause process lands there (§4.2); with setup, it calls podman there again even if the image is in. The
-// archive must be the bytes the signed release's SHA256SUMS names, and pass image.Check, before podman reads it
-// (#102, #109); then the name points at the checked config digest, so podman runs nothing else under it.
+// archive must be the bytes the signed release's SHA256SUMS names, and pass image.ArchiveCheck, before podman reads it
+// (#102, #109, #173); then the name points at the checked config digest, so podman runs nothing else under it.
 func ensureImage(a Account, setup bool) error {
 	if _, ok := imported.Load(a.UID); ok && !setup {
 		return nil
@@ -1117,19 +1117,20 @@ func ensureImage(a Account, setup bool) error {
 	if err := image.CheckRelease(sums, task.ArchiveName(runtime.GOARCH), p); err != nil {
 		return err
 	}
-	img, err := image.Check(p)
+	cfg, err := image.ArchiveCheck(p)
 	if err != nil {
 		return err
 	}
+	id := strings.TrimPrefix(cfg, "sha256:")
 	user := []string{"systemd-run", "--user", "-M", "ag-" + a.Name + "@", "--wait", "--quiet", "--collect", task.Podman}
-	if runFor(30*time.Second, append(user, "image", "exists", img.ID)...) != nil {
+	if runFor(30*time.Second, append(user, "image", "exists", id)...) != nil {
 		if err := runFor(60*time.Second, append(user, "load", "-q", "-i", p)...); err != nil {
 			return err
 		}
 	}
 	// podman's image ID is the config digest: by ID, not by the name podman load gave it
-	if err := runFor(30*time.Second, append(user, "tag", img.ID, task.Image())...); err != nil {
-		return fmt.Errorf("podman load gave no image %s: %v", img.ID, err)
+	if err := runFor(30*time.Second, append(user, "tag", id, task.Image())...); err != nil {
+		return fmt.Errorf("podman load gave no image %s: %v", id, err)
 	}
 	imported.Store(a.UID, true)
 	return nil

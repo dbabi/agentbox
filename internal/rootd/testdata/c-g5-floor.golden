@@ -13,8 +13,8 @@ app.rollback clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; 
 app.rollback tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
 app.start clean: run; no executor in this release: FLOOR_NEVER{never_available}
 app.start tainted: run; no executor in this release: FLOOR_NEVER{never_available}
-app.status clean: run; no executor in this release: FLOOR_NEVER{never_available}
-app.status tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+app.status clean: run
+app.status tainted: run
 app.stop clean: run; no executor in this release: FLOOR_NEVER{never_available}
 app.stop tainted: run; no executor in this release: FLOOR_NEVER{never_available}
 ask.batch clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
@@ -92,8 +92,8 @@ repo.push clean, no push policy: ask (no_push_policy): NEEDS_SIGNATURE {reason s
 repo.push clean, the remote is not private: ask (remote_not_private): NEEDS_SIGNATURE {reason signed, channel cli}
 repo.push clean, it brings in a tainted push's commits: ask (tainted_commits): NEEDS_SIGNATURE {reason signed, channel cli}
 repo.push tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
-system.info clean: run; no executor in this release: FLOOR_NEVER{never_available}
-system.info tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+system.info clean: run
+system.info tainted: run
 workbench.add_package clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
 workbench.add_package tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
 workspace.restore clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli_or_phone}

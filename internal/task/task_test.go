@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 
 	"agentbox/internal/canary"
 	"agentbox/internal/gate"
+	"agentbox/internal/image"
 	"agentbox/internal/ops"
 	"agentbox/internal/taskenv"
 	"agentbox/internal/taskrun"
@@ -534,5 +536,20 @@ func TestDecoys(t *testing.T) {
 		if err != nil || !canary.Scan(b, c) || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("%s: %q %v", f, b, err)
 		}
+	}
+}
+
+// The release's own app base is the task image's base, pinned by digest (#173): the one FROM of image/task/Containerfile.
+func TestBase(t *testing.T) {
+	b, err := os.ReadFile("../../image/task/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := regexp.MustCompile(`(?m)^FROM .*$`).FindAllString(string(b), -1)
+	if len(from) != 1 || from[0] != "FROM "+Base {
+		t.Errorf("image/task/Containerfile's FROM lines %q: want one, FROM %s", from, Base)
+	}
+	if _, err := image.ParseRef(Base); err != nil {
+		t.Error(err)
 	}
 }

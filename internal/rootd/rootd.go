@@ -30,6 +30,7 @@ import (
 	"agentbox/internal/fw"
 	"agentbox/internal/gate"
 	"agentbox/internal/git"
+	"agentbox/internal/image/pull"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 	"agentbox/internal/rootd/accounts"
@@ -94,6 +95,11 @@ type Config struct {
 	PhoneNtfy func(box string, rotate bool) (topic, token string, err error)
 
 	ApproverFile string // approver #1's key line, which rootd imports (#24); "" is seed.ApproverPath
+
+	// the image bases (bases.go, #173): bases.list, the archives and the pull dirs ("" is BasesList, BasesDir and
+	// PullDir), and AGENTBOX_TEST_REGISTRY's <ip>:<port>, the one private address a pull may reach on a test box
+	BasesList, BasesDir, PullDir string
+	TestRegistry                 string
 }
 
 // Socket names: each .socket unit sets FileDescriptorName= to one of these.
@@ -395,6 +401,7 @@ func Run(cfg Config) error {
 	s.reconcileStart()     // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
 	s.expirePasskeys(true) // no registration window outlives a rootd (§5.4)
 	s.sweepCAS()           // after recovery's final moves, before any binding: nothing live holds the store yet (#738)
+	s.ensureBases()        // bases.list before system.info's first read (#173)
 	// approver #1 (§5.4): at first boot auditd starts after rootd, so the import retries after READY=1 until it lands
 	approver, ierr := s.importApprover()
 	if !approver {
@@ -411,6 +418,7 @@ func Run(cfg Config) error {
 	go s.phoneStatus()             // the serve check at start (§5.4): it logs the state, or an ALERT
 	go s.sweepLoop(ctx)            // recovery's sweep, every 60 s: approved rows to the runner, executing ones to Reconcile
 	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
+	go s.baseLoop(ctx)             // the listed bases with no archive, at once and hourly (#173)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
 	s.refreshShares()
@@ -543,6 +551,14 @@ type server struct {
 	proxyActive   func() bool
 	recreateCache func(accounts.Agent) error
 	limitCache    func(path string, max uint64) error
+
+	// the image bases (bases.go, #173): baseMu runs one pull or bases.list change at a time; basePull runs a pull unit
+	// and stopPulls stops an earlier rootd's (nil: pull.RunUnit and systemctl, tests replace them); bases is what
+	// apps.base.list shows of the pulls
+	baseMu    sync.Mutex
+	basePull  func(context.Context, pull.Unit) error
+	stopPulls func() error
+	bases     baseStates
 
 	// the content store (casadmit.go, #738): nil on a box with none, which refuses every CAS binding; casMu runs one
 	// collect or sweep at a time; limitCAS applies budgets.toml's cas.max_bytes to cas/ (quota.LimitCAS) at budget.set
@@ -906,6 +922,12 @@ func (s *server) admin(r request, p peer) reply {
 		return s.unitFailed(r, p)
 	case "onfailure.set":
 		return s.onfailureSet(r)
+	case "apps.base.add":
+		return s.baseAdd(r)
+	case "apps.base.remove":
+		return s.baseRemove(r)
+	case "apps.base.list":
+		return s.baseList()
 	case "approver.add":
 		return s.approverAdd(r, p)
 	case "approver.remove":

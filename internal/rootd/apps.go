@@ -16,21 +16,30 @@ import (
 // the caller's namespace only, so another agent's app and a missing one are one NOT_FOUND_OR_NOT_OWNED, which leaves
 // at receipt + 200 ms (hold).
 func (s *server) appStatus(row taskRow, args map[string]any, cedar cedarOutcome, digest string) reply {
-	switch set := s.policy.Load(); {
-	case cedar.v == verdictDeny:
-		return deny(cedar.d, "cedar")
-	case set == nil || digest != set.Digest():
-		return deny(floor(ops.Busy, "", "app.status"), "floor.policy_digest")
-	case cedar.v == verdictAsk:
-		// Cedar never asks about a read (policy.Authorize): agentboxd's Ask is a lie, refused as the floor refuses an op
-		// it can't run
-		return deny(floor(ops.FloorNever, "never_available", "app.status"), "floor.cedar_read_ask")
+	if rep := s.ownRead("app.status", cedar, digest); rep != nil {
+		return rep
 	}
 	c := &bindCtx{row: row}
 	if rep := s.resolve(c, "app.status", args); rep != nil {
 		return rep
 	}
 	return reply{"ok": true, "result": appFields(c.res.app)}
+}
+
+// ownRead is the Cedar check of a read rootd answers itself, app.status and system.info: Cedar's Deny refuses it, and
+// a request decided by another policy set is BUSY.
+func (s *server) ownRead(op string, cedar cedarOutcome, digest string) reply {
+	switch set := s.policy.Load(); {
+	case cedar.v == verdictDeny:
+		return deny(cedar.d, "cedar")
+	case set == nil || digest != set.Digest():
+		return deny(floor(ops.Busy, "", op), "floor.policy_digest")
+	case cedar.v == verdictAsk:
+		// Cedar never asks about a read (policy.Authorize): agentboxd's Ask is a lie, refused as the floor refuses an op
+		// it can't run
+		return deny(floor(ops.FloorNever, "never_available", op), "floor.cedar_read_ask")
+	}
+	return nil
 }
 
 // appFields are app.status's seven agentbox-written fields of app a, the optional ones only once they are set.
