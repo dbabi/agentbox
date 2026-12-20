@@ -213,7 +213,7 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 
 // pack writes files, in their order, as a reproducible gzipped tar at path and returns its SHA-256: regular files,
 // root:root, one fixed mtime and a gzip header with no name or time. It removes path's old .minisig first, and refuses
-// a result over limit bytes unless limit is 0.
+// a result over limit bytes unless limit is 0, and any model file (gguf).
 func pack(path string, files []file, limit int64) ([]byte, error) {
 	if err := os.Remove(path + ".minisig"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err // an old signature must never sit next to a new file
@@ -229,6 +229,9 @@ func pack(path string, files []file, limit int64) ([]byte, error) {
 	mtime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) // fixed, so the same commit gives the same bytes
 	for _, fl := range files {
 		b, err := os.ReadFile(fl.src)
+		if err == nil && isModel(fl.name, b) {
+			err = fmt.Errorf("%s is a model file: no release ships one, each box fetches the pinned model itself (#287)", fl.name)
+		}
 		if err != nil {
 			f.Close()
 			return nil, err
@@ -255,6 +258,11 @@ func pack(path string, files []file, limit int64) ([]byte, error) {
 		err = os.Rename(f.Name(), path)
 	}
 	return h.Sum(nil), err
+}
+
+// isModel says a release entry is a GGUF model, by its name or by the format's magic: agentbox ships no weights (#287).
+func isModel(name string, b []byte) bool {
+	return strings.HasSuffix(strings.ToLower(name), ".gguf") || bytes.HasPrefix(b, []byte("GGUF"))
 }
 
 // file is one tarball entry: its name, the file it is read from and its mode.

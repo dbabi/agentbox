@@ -56,7 +56,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 	fakes := map[string]string{"id": "echo 0", "dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo arm64`, "systemctl": `echo "systemctl $*" >> "$TRACE"`, "sync": `echo sync >> "$TRACE"`,
 		"systemd-sysusers": `echo "sysusers $*" >> "$TRACE"`, "systemd-tmpfiles": `echo "tmpfiles $*" >> "$TRACE"`,
 		"systemd-creds": `echo "creds $*" >> "$TRACE"`,
-		"getent":        ":", "apt-get": "exit 1",
+		"getent":        ":", "apt-get": "exit 1", "dpkg-query": "echo 8681+dfsg-1",
 		// GNU mv -T renames onto the link itself; dropping the link first does the same with BSD mv
 		"mv": `echo "mv $*" >> "$TRACE"; [ "$1" != -T ] || { shift; rm -f "$2"; }; exec "` + mv + `" "$@"`}
 	for name, body := range stubs {
@@ -220,4 +220,29 @@ func TestPolicyRCD(t *testing.T) {
 			t.Errorf("policy-rc.d left after a TERM: %v", err)
 		}
 	})
+}
+
+// The local LLM's package (#287): install.sh masks llama-server.service before the apt step, so the package's own unit,
+// which takes its flags from the package's defaults file, can never start; installs llama.cpp-tools with the rest, with no recommends,
+// so no GPU backend comes along; and stops unless the version is 8681, whose flags the instance units fix.
+func TestLlamaServer(t *testing.T) {
+	noLlama := `case $1 in -s) [ "$2" = llama.cpp-tools ] || echo "Status: install ok installed" ;; --configure) ;; *) echo arm64 ;; esac`
+	apt := `l=$(readlink "$BOX/etc/systemd/system/llama-server.service"); echo "apt-get $* mask=$l" >> "$TRACE"`
+	c, box, trace := stage(t, map[string]string{"dpkg": noLlama, "apt-get": apt})
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("install.sh: %v\n%s", err, out)
+	}
+	b, _ := os.ReadFile(trace)
+	if !strings.Contains(string(b), "apt-get -q -y -o DPkg::Lock::Timeout=300 --no-install-recommends install llama.cpp-tools mask=/dev/null\n") {
+		t.Errorf("want llama.cpp-tools installed with no recommends, and llama-server.service masked first; got:\n%s", b)
+	}
+	if l, err := os.Readlink(filepath.Join(box, "etc/systemd/system/llama-server.service")); err != nil || l != "/dev/null" {
+		t.Errorf("llama-server.service: %q %v, want masked", l, err)
+	}
+	for _, v := range []string{"8682+dfsg-1", "8681", ""} {
+		c, _, _ := stage(t, map[string]string{"dpkg-query": "echo " + v})
+		if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "llama.cpp-tools is not 8681") {
+			t.Errorf("llama.cpp-tools %q: %v\n%s", v, err, out)
+		}
+	}
 }

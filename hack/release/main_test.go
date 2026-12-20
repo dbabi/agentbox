@@ -301,6 +301,24 @@ func TestBuild(t *testing.T) {
 	}
 }
 
+// TestNoModel: the release and the CLI archives refuse a model file (#287), named .gguf in any case or with the GGUF
+// magic under any name: each box fetches the pinned model itself, and agentbox ships no weights.
+func TestNoModel(t *testing.T) {
+	dir := t.TempDir()
+	unit := filepath.Join(dir, "unit")
+	os.WriteFile(unit, []byte("[Unit]\n"), 0o644)
+	for name, body := range map[string]string{"systemd/m.gguf": "x", "systemd/M.GGUF": "x", "systemd/weights.bin": "GGUF\x03\x00\x00\x00"} {
+		src := filepath.Join(dir, "model")
+		os.WriteFile(src, []byte(body), 0o644)
+		if _, err := pack(filepath.Join(dir, "r.tgz"), []file{{"systemd/a.service", unit, 0o644}, {name, src, 0o644}}, 0); err == nil || !strings.Contains(err.Error(), name+" is a model file") {
+			t.Errorf("%s: %v, want a refusal", name, err)
+		}
+	}
+	if _, err := pack(filepath.Join(dir, "r.tgz"), []file{{"systemd/a.service", unit, 0o644}}, 0); err != nil {
+		t.Errorf("a unit: %v", err)
+	}
+}
+
 // skipUnderRace is why TestBuild skips, set by race_test.go under -race only.
 var skipUnderRace string
 

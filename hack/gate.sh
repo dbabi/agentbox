@@ -327,7 +327,9 @@ check "reconcile not ordered after multi-user.target or firstboot" '! systemctl 
 check "systemd-analyze verify: reconcile and firstboot units" 'systemd-analyze verify agentbox-reconcile.service agentbox-firstboot.service'
 check "firstboot done, no retry loop"    '[ -e /var/lib/agentbox/.firstboot-done ] && [ "\$(systemctl show -P Result agentbox-firstboot.service)" = success ] && [ "\$(systemctl show -P SubState agentbox-firstboot.service)" = dead ]'
 # #218: install.sh enables the units after this boot's transaction was built, so firstboot starts them itself
-check "firstboot started what it enabled: every release unit with [Install], and ntfy, active; the input chain loaded; no ordering cycle" 'for u in \$(grep -l "^\[Install\]" /var/lib/agentbox/current/systemd/* | sed "s|.*/||") ntfy.service; do systemctl is-active -q \$u || { echo "\$u not active"; exit 1; }; done && nft list chain inet agentbox input | grep -q "policy drop;" && ! journalctl -b -o cat | grep -qi "ordering cycle"'
+# #287: a unit whose ConditionPathExists= path is missing counts as started, as skipped: the local LLM's sockets and
+# decide's instance, until agentbox-model-fetch puts the model in place
+check "firstboot started what it enabled: every release unit with [Install], and ntfy, active or skipped for its missing path; the input chain loaded; no ordering cycle" 'for u in \$(grep -l "^\[Install\]" /var/lib/agentbox/current/systemd/* | sed "s|.*/||") ntfy.service; do systemctl is-active -q \$u && continue; c=\$(sed -n "s/^ConditionPathExists=//p" /var/lib/agentbox/current/systemd/\$u 2>/dev/null); case \$c in ""|"!"*) ;; *) [ -e "\$c" ] || continue ;; esac; echo "\$u not active"; exit 1; done && nft list chain inet agentbox input | grep -q "policy drop;" && ! journalctl -b -o cat | grep -qi "ordering cycle"'
 # #218: they need nothing reconcile writes, so a failing reconcile, which ends firstboot until its next retry, leaves them up
 check "firstboot started the firewall and the health timer before reconcile" 'f=\$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-firewall.service) h=\$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-health.timer) r=\$(systemctl show -P InactiveExitTimestampMonotonic agentbox-reconcile.service); [ "\$f" -gt 0 ] && [ "\$h" -gt 0 ] && [ "\$f" -lt "\$r" ] && [ "\$h" -lt "\$r" ]'
 check "firstboot leaves no /run copies"  '! ls -d /run/agentbox-firstboot*'
@@ -340,6 +342,15 @@ EOF
 # proxy and keys refuse to start with a test hook set on a box without it, so a drop-in copied from a gate switches
 # nothing off on a real box
 echo 'install -m 0644 /dev/null /etc/agentbox/test-box' | vmroot
+# #287: a gate's box fetches no model by itself. The pinned model is 675 MB, and once it is in place decide's instance
+# holds about 0.8 GB from boot, which would change every other gate's box. The fetch's timer first fires 15 min after
+# boot, well after this drop-in; the model gates (hack/llm-gate.sh, hack/keys-gate.sh) remove it, or install the model
+# themselves through the fetch unit's root step.
+vmroot <<'EOF'
+d=/etc/systemd/system/agentbox-model-fetch.service.d
+mkdir -p $d && printf '%s\n' '# hack/gate.sh (#287): a test box fetches no model unless its gate does' '[Unit]' 'ConditionPathExists=/etc/agentbox/gate-model-fetch' > $d/50-gate.conf
+systemctl daemon-reload
+EOF
 # #219: a seed with no --ssh-from writes no ssh-from file, and the box takes SSH from the private LAN ranges and
 # link-local only. 100.64.0.0/10 is not among them: ISPs also use it for carrier-grade NAT, and the tailnet's traffic
 # arrives on tailscale0. tr joins the lines that nft may wrap a set's elements onto
