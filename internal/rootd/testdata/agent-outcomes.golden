@@ -123,6 +123,7 @@ ask.quote item os.pkg.remove ask_cli tainted
 ask.quote item os.pkg.remove deny ASK_CAP
 ask.quote item os.pkg.remove deny ASK_DENIED
 ask.quote item os.pkg.remove deny DENIED_POLICY
+ask.quote item os.pkg.remove deny EFFECT_FAILED
 ask.quote item os.pkg.remove deny INDETERMINATE
 ask.quote item os.pkg.remove deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item os.pkg.remove deny POLICY_ERROR
@@ -305,6 +306,7 @@ os.pkg.install ok
 os.pkg.remove ASK_CAP{task_budget} floor
 os.pkg.remove ASK_DENIED floor
 os.pkg.remove DENIED_POLICY cedar
+os.pkg.remove EFFECT_FAILED floor
 os.pkg.remove INDETERMINATE floor
 os.pkg.remove INVALID_ARGS floor
 os.pkg.remove NEEDS_SIGNATURE floor
@@ -372,7 +374,6 @@ workspace.restore NOT_FOUND_OR_NOT_OWNED cedar
 workspace.restore NOT_FOUND_OR_NOT_OWNED floor
 workspace.restore POLICY_ERROR cedar
 workspace.snapshot ASK_CAP{task_budget} floor
-workspace.snapshot ASK_CAP{task_open} floor
 workspace.snapshot BUSY floor
 workspace.snapshot CAP_REACHED{snapshots_task} floor
 workspace.snapshot DENIED_POLICY cedar
