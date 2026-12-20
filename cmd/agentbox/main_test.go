@@ -916,6 +916,50 @@ func TestRootdRefusalExitStatus(t *testing.T) {
 	}
 }
 
+// #814: a call on one of rootd's sockets starts rootd when it is down, and a start that refuses leaves the call queued,
+// so the socket starts rootd again and again, each start refusing the same way. systemd's trigger limit (20 starts in
+// 2 s) ends that only while 20 starts fit in 2 s. So after a refusal, and only then, ExecStopPost= stops each unit
+// that triggers rootd: its sockets, which a start of rootd starts again (Sockets= wants them). A stop, a crash or a
+// kill leaves them listening, so the calls that queue meanwhile reach the next rootd.
+func TestRootdRefusalStopsSockets(t *testing.T) {
+	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentbox-rootd.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var script string
+	for _, l := range strings.Split(string(u), "\n") {
+		if s, ok := strings.CutPrefix(l, "ExecStopPost=-/bin/sh -c '"); ok && strings.HasSuffix(s, "'") {
+			script = strings.NewReplacer("$$", "$", "%n", "agentbox-rootd.service").Replace(strings.TrimSuffix(s, "'")) // as systemd passes it
+		}
+	}
+	if script == "" {
+		t.Fatal("agentbox-rootd.service has no ExecStopPost=-/bin/sh -c '...' line")
+	}
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	stub := "#!/bin/sh\necho \"$*\" >> " + calls + "\n[ \"$*\" != \"show -P TriggeredBy agentbox-rootd.service\" ] || echo a.socket b.socket\n"
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refused := strconv.Itoa(rootd.ExitRefused)
+	for _, c := range [][2]string{{"exited", refused}, {"exited", "0"}, {"exited", "1"}, {"exited", "7" + refused}, {"killed", "TERM"}, {"dumped", "SEGV"}} {
+		os.Remove(calls)
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "EXIT_CODE=" + c[0], "EXIT_STATUS=" + c[1]}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s %s: %v %s", c[0], c[1], err, out)
+		}
+		got, _ := os.ReadFile(calls)
+		want := ""
+		if c == [2]string{"exited", refused} {
+			want = "show -P TriggeredBy agentbox-rootd.service\nstop --no-block a.socket b.socket\n"
+		}
+		if string(got) != want {
+			t.Errorf("%s %s: systemctl calls %q, want %q", c[0], c[1], got, want)
+		}
+	}
+}
+
 // #273: a stop sends SIGTERM to rootd alone (KillMode=mixed), so the helpers its drained requests wait for keep
 // running; rootd starts after auditd, so it stops first and its drained RESULTs reach auditd; a start job that never
 // sees READY=1 ends.
