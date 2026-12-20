@@ -44,6 +44,7 @@ const usage = `usage:
   agentbox os health | mark-last-good | status
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
+  agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF   (an osbuild-pull@ unit's command; --props: its properties)
   agentbox version
   agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs and the triage agent, then the test hooks agentbox's units run with; --banner: only those hooks, as the login banner shows them)
   agentbox reconcile   (agentbox-reconcile.service, on the box)
@@ -79,6 +80,7 @@ const usage = `usage:
   agentbox broker-stub --svc proxy|keys|git   (test boxes: a broker stand-in for the restart gate)
   agentbox goprivate set --agent A --patterns 'corp.example/*,...'   (admin: go.private.set; "" clears)
   agentbox onfailure set --agent A [--cli claude|codex] | --off   (admin: onfailure.set, the agent whose tainted tasks triage each failed agentbox unit; --off: alerts only)
+  agentbox app base add REF | remove REF | list   (admin: the image bases an app build may start FROM, each <registry>/<repo>[:<tag>]@sha256:<hex>; add pulls and checks first)
   agentbox cache purge --agent A   (admin: cache.purge, empties the agent's Go module cache)
   agentbox budget set [--file budgets.toml] | --task ID --asks N   (admin: budget.set: budgets.toml, default stdin; or a live task's ask budget)
   agentbox git [--max-push-bytes N]   (agentbox-git.service: local repos and the remote writes; budgets.toml caps the day's pushes)
@@ -199,7 +201,10 @@ func run(args []string) error {
 	case "rootd":
 		return cmdRootd(args[1:])
 	case "osbuild":
-		return cmdOsbuild(args[1:])
+		if len(args) > 1 && args[1] == "pull" { // an osbuild-pull@ unit's command (#173)
+			return cmdOsbuildPull(args[1:])
+		}
+		return cmdOsbuild(args[1:]) // an osbuild-fetch@ unit's (#739)
 	case "maint":
 		return cmdMaint(args[1:])
 	case "attach":
@@ -241,6 +246,8 @@ func run(args []string) error {
 		return cmdGoPrivate(args[1:])
 	case "onfailure":
 		return cmdOnfailure(args[1:])
+	case "app":
+		return cmdApp(args[1:])
 	case "cache":
 		return cmdCache(args[1:])
 	case "budget":

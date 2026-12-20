@@ -363,6 +363,10 @@ repo.push REMOTE_REJECTED{rate_limited} floor
 repo.push STALE{remote_changed} floor
 repo.push TASK_ENDED floor
 repo.push ok result{oid,remote}
+system.info BUSY floor
+system.info DENIED_POLICY cedar
+system.info FLOOR_NEVER{never_available} floor
+system.info ok result{appBases,arch,release}
 workbench.add_package FLOOR_NEVER{never_available} floor
 workspace.restore ASK_CAP{task_budget} floor
 workspace.restore ASK_CAP{task_open} floor

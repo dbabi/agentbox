@@ -111,6 +111,9 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 	if o.Name == "os.generations" || o.Name == "pkg.search" {
 		return s.osRead(o, args, cedar, digest) // rootd's own read of the generations and its snapshot: no INTENT (#739)
 	}
+	if o.Name == "system.info" {
+		return s.systemInfo(cedar, digest) // rootd's own read of the release and the checked bases: no INTENT (#173)
+	}
 	if o.Class != ops.Read {
 		if rep := s.fenceDeny(o.Name); rep != nil {
 			return rep

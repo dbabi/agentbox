@@ -270,6 +270,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 - rootd is the only agentbox service that runs as root.
   For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds the task image.
+  For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
 - Today the `agentbox os` commands do rootd's generation work directly, as root.
   `os plan` runs apt only in `osbuild-fetch@` units, as rootd's planner does, and `os apply` runs `systemd-nspawn` itself.
   Their code lives in `internal/rootd/gens`.
@@ -549,7 +550,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### Apps
 
-*Designed (milestone 7). Built so far: each app's account and disk space, under its agent's quota, and `app.status`, which shows an agent only its own apps.*
+*Designed (milestone 7). Built so far: each app's account and disk space, under its agent's quota, `app.status`, which shows an agent only its own apps, and the image bases a build may start from.*
 
 - Agents can deploy small apps.
   Each app runs as a rootless pod with no network.
@@ -557,10 +558,13 @@ Each service runs as its own Linux user, with only the access it needs.
 - An app can be exposed on the tailnet only.
   Exposure to the LAN is out of scope for v1.
 - App images build offline, from a content-addressed snapshot of the build context.
+- A build starts from a base on an allowlist that only a human edits, `agentbox app base add|remove|list`.
+  Each base is pinned by digest. rootd fetches it, checks every blob, the manifest, the config and its labels, and only then keeps it.
+  The box starts with one base, the task image's `ubuntu:26.04`, and `system.info` tells an agent which bases are ready.
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates, but agents can run only `app.status` so far. The rest of milestone 7, such as OS operations, app deploys and decide, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates, but agents can run only `app.status` and `system.info` so far. The rest of milestone 7, such as OS operations, app deploys and decide, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -704,7 +708,7 @@ An agent's user manager comes back with its next task or attach.
 An input chain drops inbound traffic by default.
 It accepts loopback, replies to the box's own connections, the `tailscale0` interface, Tailscale's direct UDP port 41641, IPv6 neighbor discovery and DHCP replies.
 It accepts SSH only from the prefixes in `/etc/agentbox/ssh-from`, which the seed's `--ssh-from` writes.
-Without that file, the defaults are the private LAN ranges and link-local.
+Without that file, the defaults are the private IPv4 ranges and IPv6 local and link-local addresses.
 They leave out `100.64.0.0/10`, which ISPs also use for carrier-grade NAT.
 Tailscale's addresses come from that range, but its traffic arrives on `tailscale0`, which the chain accepts.
 `fwcheck` covers the input chain and the SSH prefixes like the rest of the table.
@@ -1130,7 +1134,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/sockets` | The socket inventory, the generated tmpfiles.d and `.socket` units, and `agentbox sockets check` | Built (milestone 3) |
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
-| `internal/image`, `internal/secrets`, `internal/wsfs` | The task image check before `podman load`, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestone 4) |
+| `internal/image`, `internal/image/pull`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share | Built (milestone 5) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |
 | `internal/git`, `internal/canary` | The git service (local repos, the push hook, remotes, GitHub writes and their reconcile, taint), and each task's canary and the scan that finds it | Built (milestone 5) |

@@ -16,9 +16,9 @@ func TestFixtures(t *testing.T) {
 	if err != nil || len(fx) != len(want) {
 		t.Fatalf("%d fixtures: %v", len(fx), err)
 	}
-	good, _ := image.Check(write(t, task.Archive("arm64")))
+	good, _ := image.ArchiveCheck(write(t, task.Archive("arm64")))
 	for name, b := range fx {
-		img, err := image.Check(write(t, b))
+		cfg, err := image.ArchiveCheck(write(t, b))
 		var r *image.Refused
 		got := ""
 		if errors.As(err, &r) {
@@ -29,7 +29,7 @@ func TestFixtures(t *testing.T) {
 		if got != want[name] {
 			t.Errorf("%s: %q, want %q", name, got, want[name])
 		}
-		if name == "good" && img.ID != good.ID {
+		if name == "good" && cfg != good {
 			t.Error("good is not the release's image")
 		}
 	}

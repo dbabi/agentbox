@@ -1,7 +1,9 @@
-// Package image checks an OCI image archive before rootd hands it to `podman load` (issues #102 and #109): every blob
-// against its own sha256, the manifest, config and layer graph, each layer's diff_id, and the config fields that let
-// a podman image drive host behavior. A digest pin alone is not enough: GHSA-pggw-qqjf-6cxw (fixed in podman 5.8.10,
-// not in Ubuntu's 5.7) let a crafted image match another image's digest with other layers and config.
+// Package image checks an OCI image archive before rootd hands it to `podman load` (issues #102, #109 and #173): every
+// blob against its own sha256, the manifest, config and layer graph, each layer's diff_id, and the config fields,
+// labels and annotations that let a podman image drive host behavior. A digest pin alone is not enough:
+// GHSA-pggw-qqjf-6cxw (fixed in podman 5.8.10, not in Ubuntu's 5.7) let a crafted image match another image's digest
+// with other layers and config. It also reads image refs pinned by digest and the platform entry of an OCI index, and
+// writes the archive of a pulled layout (pin.go).
 package image
 
 import (
@@ -20,6 +22,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -38,6 +41,7 @@ const (
 	configType     = "application/vnd.oci.image.config.v1+json"
 	layerTar       = "application/vnd.oci.image.layer.v1.tar"
 	layerGzip      = "application/vnd.oci.image.layer.v1.tar+gzip"
+	indexType      = "application/vnd.oci.image.index.v1+json"
 	refName        = "org.opencontainers.image.ref.name"
 	checkpointKeys = "io.podman.annotations.checkpoint"
 	autoUpdateKey  = "io.containers.autoupdate"
@@ -53,6 +57,20 @@ const (
 	ConfigKey    = "IMAGE_CONFIG"
 	Label        = "IMAGE_LABEL"
 )
+
+// The caps on what an archive or a pull may hold (#173): a JSON blob is at most maxJSON, a layer entry's name at most
+// maxName bytes and maxDepth components, the layers at most maxUnpacked bytes in all once ungzipped; a manifest names
+// at most MaxLayers layers, each blob at most MaxBlob bytes and all of them at most MaxTotal.
+const (
+	maxName   = 4096
+	maxDepth  = 64
+	MaxLayers = 128
+	MaxBlob   = 8 << 30
+	MaxTotal  = 8 << 30
+	MaxJSON   = maxJSON
+)
+
+var maxUnpacked int64 = 64 << 30 // a var: tests lower it
 
 // Refused is a typed refusal: Code is one of the constants above.
 type Refused struct{ Code, Detail string }
@@ -159,13 +177,37 @@ type blob struct {
 	bytes []byte // kept for blobs up to maxJSON
 }
 
-// Check opens the archive at p and checks it, in order: the layout, every blob's sha256 and size, the
-// manifest-config-layers graph, each layer's diff_id, then the config (Lint) and WORKDIR against the layers. It reads
-// the file twice and keeps only the small blobs in memory.
-func Check(p string) (Image, error) {
+// ArchiveCheck opens the archive at p once, with O_NOFOLLOW, and checks it (#173): the one check of every archive
+// rootd hands to podman load, whether a base, an app build, the task image or a workbench image. It returns the config
+// digest, which podman takes as the image ID.
+func ArchiveCheck(p string) (string, error) {
+	img, err := check(p)
+	if err != nil {
+		return "", err
+	}
+	return "sha256:" + img.ID, nil
+}
+
+// check is ArchiveCheck with all it read: in order, the layout, every blob's sha256 and size, the
+// manifest-config-layers graph, each layer's diff_id, then the config (configOf) and WORKDIR against the layers. It
+// reads the one file it opened twice and keeps only the small blobs in memory.
+func check(p string) (Image, error) {
+	fh, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return Image{}, refuse(BadArchive, "%.80q is a symlink", p)
+	}
+	if err != nil {
+		return Image{}, err
+	}
+	defer fh.Close()
+	if st, err := fh.Stat(); err != nil {
+		return Image{}, err
+	} else if !st.Mode().IsRegular() {
+		return Image{}, refuse(BadArchive, "%.80q is not a regular file", p)
+	}
 	var ix []byte
 	blobs := map[string]*blob{}
-	err := walk(p, func(name string, r io.Reader) error {
+	err = walk(fh, func(name string, r io.Reader) error {
 		switch {
 		case name == "oci-layout":
 			_, err := io.Copy(io.Discard, r)
@@ -200,47 +242,42 @@ func Check(p string) (Image, error) {
 	if err := strict(ix, &x); err != nil || x.SchemaVersion != 2 || len(x.Manifests) != 1 || x.Manifests[0].MediaType != manifestType {
 		return Image{}, refuse(BadArchive, "index.json must name exactly one OCI image manifest (%v)", err)
 	}
-	if err := noCheckpoint(x.Manifests[0].Annotations); err != nil {
+	if err := annotations(x.Manifests[0].Annotations, allowed); err != nil {
 		return Image{}, err
 	}
 	mb, err := content(blobs, x.Manifests[0], true)
 	if err != nil {
 		return Image{}, err
 	}
-	var m manifest
-	if err := strict(mb, &m); err != nil || m.SchemaVersion != 2 || m.MediaType != manifestType || m.Config.MediaType != configType || len(m.Layers) == 0 {
-		return Image{}, refuse(BadArchive, "not an OCI image manifest with a config and layers (%v)", err)
-	}
-	if err := noCheckpoint(m.Annotations); err != nil {
+	m, err := readManifest(mb)
+	if err != nil {
 		return Image{}, err
 	}
 	cb, err := content(blobs, m.Config, true)
 	if err != nil {
 		return Image{}, err
 	}
-	var c Config
-	if err := strict(cb, &c); err != nil || c.RootFS.Type != "layers" || len(c.RootFS.DiffIDs) != len(m.Layers) {
-		return Image{}, refuse(BadArchive, "the config's rootfs does not list one diff_id per layer (%v)", err)
+	c, err := configOf(cb)
+	if err != nil {
+		return Image{}, err
+	}
+	if c.RootFS.Type != "layers" || len(c.RootFS.DiffIDs) != len(m.Layers) {
+		return Image{}, refuse(BadArchive, "the config's rootfs does not list one diff_id per layer")
 	}
 	for _, l := range m.Layers {
-		if l.MediaType != layerTar && l.MediaType != layerGzip {
-			return Image{}, refuse(BadArchive, "layer media type %.80q", l.MediaType)
-		}
 		if _, err := content(blobs, l, false); err != nil {
 			return Image{}, err
 		}
 	}
-	if err := Lint(c.Config); err != nil {
-		return Image{}, err
-	}
 	wd := c.Config.WorkingDir // clean: Lint refused it otherwise
 	// pass 2: each layer's diff_id, and what it does to WORKDIR and the dirs above it
 	layers := map[string]*layerFacts{}
-	err = walk(p, func(name string, r io.Reader) error {
+	left := maxUnpacked // for all the layers: 128 small gzips under a cap each would still take hours
+	err = walk(fh, func(name string, r io.Reader) error {
 		d := "sha256:" + strings.TrimPrefix(name, "blobs/sha256/")
 		for _, l := range m.Layers {
 			if l.Digest == d && layers[d] == nil {
-				f, err := scanLayer(r, l.MediaType == layerGzip, wd)
+				f, err := scanLayer(r, l.MediaType == layerGzip, wd, &left)
 				layers[d] = f
 				return err
 			}
@@ -275,8 +312,82 @@ func Check(p string) (Image, error) {
 	return Image{ID: strings.TrimPrefix(m.Config.Digest, "sha256:"), Manifest: x.Manifests[0].Digest, Config: c}, nil
 }
 
-// Lint refuses the config fields that let an image drive host behavior through podman (#109). WORKDIR's symlinks
-// need the layers, so Check tests those.
+// readManifest reads an OCI image manifest's own bytes (#173): OCI types only, a config of at most maxJSON bytes and 1
+// to MaxLayers layers of tar or gzip, within MaxBlob each and MaxTotal in all, and annotations in the allowlist.
+func readManifest(mb []byte) (manifest, error) {
+	var m manifest
+	if err := strict(mb, &m); err != nil || m.SchemaVersion != 2 || m.MediaType != manifestType || m.Config.MediaType != configType ||
+		len(m.Layers) == 0 || len(m.Layers) > MaxLayers {
+		return manifest{}, refuse(BadArchive, "not an OCI image manifest with a config and 1 to %d layers (%v)", MaxLayers, err)
+	}
+	if err := annotations(m.Annotations, allowed); err != nil {
+		return manifest{}, err
+	}
+	if !reDigest.MatchString(m.Config.Digest) || m.Config.Size < 0 || m.Config.Size > maxJSON {
+		return manifest{}, refuse(BadArchive, "config descriptor %.80s of %d bytes: want a sha256 digest and at most %d bytes", m.Config.Digest, m.Config.Size, maxJSON)
+	}
+	if err := annotations(m.Config.Annotations, allowedBlob); err != nil {
+		return manifest{}, err
+	}
+	var total int64
+	for i, l := range m.Layers {
+		if l.MediaType != layerTar && l.MediaType != layerGzip {
+			return manifest{}, refuse(BadArchive, "layer %d media type %.80q: want an OCI tar or tar+gzip layer", i, l.MediaType)
+		}
+		if !reDigest.MatchString(l.Digest) || l.Size < 0 || l.Size > MaxBlob {
+			return manifest{}, refuse(BadArchive, "layer %d descriptor %.80s of %d bytes: want a sha256 digest and at most %d bytes", i, l.Digest, l.Size, int64(MaxBlob))
+		}
+		if total += l.Size; total > MaxTotal {
+			return manifest{}, refuse(BadArchive, "the layers are over %d bytes in all", int64(MaxTotal))
+		}
+		if err := annotations(l.Annotations, allowedBlob); err != nil {
+			return manifest{}, err
+		}
+	}
+	return m, nil
+}
+
+// configOf reads an image config's bytes: its strict parse, the three keys (configKeys), then Lint.
+func configOf(cb []byte) (Config, error) {
+	var c Config
+	if err := strict(cb, &c); err != nil {
+		return Config{}, refuse(BadArchive, "the config does not parse (%v)", err)
+	}
+	if err := configKeys(cb); err != nil {
+		return Config{}, err
+	}
+	if err := Lint(c.Config); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
+// Blob is a descriptor's digest and size: what a fetch of it must get.
+type Blob struct {
+	Digest string
+	Size   int64
+}
+
+// ParseManifest checks an OCI image manifest's bytes as ArchiveCheck does (readManifest), so a pull refuses it before
+// any blob, and returns its config's blob, then each layer's.
+func ParseManifest(mb []byte) ([]Blob, error) {
+	m, err := readManifest(mb)
+	if err != nil {
+		return nil, err
+	}
+	out := []Blob{{m.Config.Digest, m.Config.Size}}
+	for _, l := range m.Layers {
+		out = append(out, Blob{l.Digest, l.Size})
+	}
+	return out, nil
+}
+
+// CheckConfig checks an image config's bytes as ArchiveCheck does (configOf), but for WORKDIR against the layers, so a
+// pull refuses a base before its layers.
+func CheckConfig(cb []byte) error { _, err := configOf(cb); return err }
+
+// Lint refuses the config fields that let an image drive host behavior through podman (#109), then any label outside
+// the allowlist (#173). WORKDIR's symlinks need the layers, so ArchiveCheck tests those.
 func Lint(c RunConfig) error {
 	for _, e := range c.Env {
 		k, _, ok := strings.Cut(e, "=")
@@ -289,7 +400,7 @@ func Lint(c RunConfig) error {
 			return refuse(AutoUpdate, "label %.80q", k)
 		}
 	}
-	if err := noCheckpoint(c.Labels); err != nil {
+	if err := annotations(c.Labels, allowed); err != nil {
 		return err
 	}
 	if c.User != "" {
@@ -302,13 +413,89 @@ func Lint(c RunConfig) error {
 	return nil
 }
 
-func noCheckpoint(m map[string]string) error {
+// allowed is the label and annotation allowlist (#173): podman acts on some labels and annotations, and every podman
+// build adds io.buildah.version.
+func allowed(k string) bool {
+	return strings.HasPrefix(k, "org.opencontainers.image.") || k == "io.buildah.version"
+}
+
+// allowedBlob is the allowlist of a config or layer descriptor's annotations, which podman applies to no container:
+// also umoci's uncompressed size, which it writes on every layer of ubuntu:26.04, the release's own base.
+func allowedBlob(k string) bool { return allowed(k) || k == "ci.umo.uncompressed_blob_size" }
+
+// annotations refuses a checkpoint key with its own code (#109), then any key ok refuses (IMAGE_LABEL).
+func annotations(m map[string]string, ok func(string) bool) error {
+	keys := make([]string, 0, len(m))
 	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // the same refusal each time
+	for _, k := range keys {
 		if strings.HasPrefix(k, checkpointKeys) {
 			return refuse(Checkpoint, "%.80q", k)
 		}
 	}
+	for _, k := range keys {
+		if !ok(k) {
+			return refuse(Label, "%.80q: labels and annotations take only org.opencontainers.image.* and io.buildah.version", k)
+		}
+	}
 	return nil
+}
+
+// configKeys refuses OnBuild, Volumes and Healthcheck in any key case in the config's config and container_config
+// (#173): encoding/json, which podman and buildah parse with, takes a key in any case, and a key given twice merges
+// into what the first one set, so each member counts every time it appears. Buildah runs an image's ONBUILD triggers
+// in a build FROM it, and podman makes a volume of each VOLUME and a timer of a HEALTHCHECK. A null is unset.
+func configKeys(cb []byte) error {
+	top, err := members(cb)
+	if err != nil {
+		return refuse(BadArchive, "the config is not a JSON object (%v)", err)
+	}
+	for _, t := range top {
+		if !strings.EqualFold(t.k, "config") && !strings.EqualFold(t.k, "container_config") || string(t.v) == "null" {
+			continue
+		}
+		rc, err := members(t.v)
+		if err != nil {
+			return refuse(ConfigKey, "%.80q is not an object", t.k)
+		}
+		for _, f := range rc {
+			for _, bad := range []string{"OnBuild", "Volumes", "Healthcheck"} {
+				if strings.EqualFold(f.k, bad) && string(f.v) != "null" {
+					return refuse(ConfigKey, "%.80q in %.80q: no %s", f.k, t.k, bad)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+type member struct {
+	k string
+	v json.RawMessage
+}
+
+// members reads a JSON object's members in order, a repeated key each time: a map would keep only its last value.
+func members(b []byte) ([]member, error) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, fmt.Errorf("not an object (%v)", err)
+	}
+	var out []member
+	for d.More() {
+		t, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		k, _ := t.(string) // a key: Token refuses anything else there
+		var v json.RawMessage
+		if err := d.Decode(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, member{k, v})
+	}
+	return out, nil
 }
 
 // content is the checked blob of d: present once, its bytes hashing to its name, of d's size.
@@ -327,18 +514,18 @@ func content(blobs map[string]*blob, d descriptor, small bool) ([]byte, error) {
 	return b.bytes, nil
 }
 
+var reDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
 // strict decodes one JSON value with nothing after it but white space: json.Unmarshal, the parser podman reads the
 // manifest and config with. It matches keys as podman does, so both read the same Env, User, WorkingDir and Labels.
 func strict(b []byte, v any) error { return json.Unmarshal(b, v) }
 
-// walk calls f for each regular entry of the tar at p, refusing links, devices and a repeated name. A read error inside
-// an entry is a refusal too, so rootd's reply names its code.
-func walk(p string, f func(name string, r io.Reader) error) error {
-	fh, err := os.Open(p)
-	if err != nil {
+// walk calls f for each regular entry of the tar in fh, from its start, refusing links, devices and a repeated name. A
+// read error inside an entry is a refusal too, so rootd's reply names its code.
+func walk(fh *os.File, f func(name string, r io.Reader) error) error {
+	if _, err := fh.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	defer fh.Close()
 	seen := map[string]bool{}
 	tr := tar.NewReader(bufio.NewReader(fh))
 	for {
@@ -378,7 +565,7 @@ type layerFacts struct {
 	through string
 }
 
-func scanLayer(r io.Reader, gz bool, wd string) (*layerFacts, error) {
+func scanLayer(r io.Reader, gz bool, wd string, left *int64) (*layerFacts, error) {
 	h := sha256.New()
 	src := r
 	if gz {
@@ -390,20 +577,26 @@ func scanLayer(r io.Reader, gz bool, wd string) (*layerFacts, error) {
 	}
 	f := &layerFacts{set: map[string]byte{}, deleted: map[string]bool{}}
 	links := map[string]bool{} // the layer's symlinks and hard links: a hard link can name a symlink
-	tee := io.TeeReader(src, h)
+	tee := io.TeeReader(&unpacked{src, left}, h)
 	tr := tar.NewReader(tee)
 	for {
 		hd, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
+		if r := (*Refused)(nil); errors.As(err, &r) {
+			return nil, err
+		}
 		if err != nil {
 			return nil, refuse(BlobMismatch, "layer tar: %v", err)
 		}
 		p := path.Clean("/" + hd.Name)
+		// the walk below costs a name's length times its depth, and the kernel takes no path over PATH_MAX (#173)
+		if len(hd.Name) > maxName || strings.Count(p, "/") > maxDepth {
+			return nil, refuse(LayerName, "an entry name of %d bytes and %d components: at most %d and %d", len(hd.Name), strings.Count(p, "/"), maxName, maxDepth)
+		}
 		// The overlay driver (accounts.StorageConf) unpacks each layer into a dir of its own and follows that layer's
 		// links on the way, so an entry below one lands where its name does not say. A build writes none there.
-		// shortcut: this walk costs a name's length times its depth; bound names before app images (#173) come here.
 		if wd != "" {
 			for q := path.Dir(p); q != "/" && f.through == ""; q = path.Dir(q) {
 				if links[q] {
@@ -436,10 +629,32 @@ func scanLayer(r io.Reader, gz bool, wd string) (*layerFacts, error) {
 		}
 	}
 	if _, err := io.Copy(io.Discard, tee); err != nil { // the tar's padding counts toward the diff_id
+		if r := (*Refused)(nil); errors.As(err, &r) {
+			return nil, err
+		}
 		return nil, refuse(BlobMismatch, "layer: %v", err)
 	}
 	f.diffID = "sha256:" + hex.EncodeToString(h.Sum(nil))
 	return f, nil
+}
+
+// unpacked refuses the layers past *n bytes ungzipped, which it counts down, so small gzips can't keep the check
+// reading for hours (#173).
+type unpacked struct {
+	r io.Reader
+	n *int64
+}
+
+func (u *unpacked) Read(p []byte) (int, error) {
+	if *u.n < 0 {
+		return 0, refuse(BadArchive, "the layers are over %d bytes ungzipped", maxUnpacked)
+	}
+	n, err := u.r.Read(p[:min(int64(len(p)), *u.n+1)])
+	*u.n -= int64(n)
+	if *u.n < 0 && err == nil {
+		err = refuse(BadArchive, "the layers are over %d bytes ungzipped", maxUnpacked)
+	}
+	return n, err
 }
 
 // on reports whether p is wd or a dir above it.

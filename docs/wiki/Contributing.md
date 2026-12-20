@@ -436,7 +436,7 @@ How the docs relate to the design:
 - The full design lives in [`docs/design/`](../design/): the architecture in [`ARCHITECTURE.md`](../design/ARCHITECTURE.md) and the build plan in [`PLAN.md`](../design/PLAN.md).
 - The design says what is planned. The code and the gates say what is built. When they disagree, the docs follow the code.
 - Code comments cite the design by file and section, for example `ARCHITECTURE.md §3.3` or `PLAN.md week 2`. Keep these citations when you move code.
-- The plan builds in order. Each milestone ends with a gate, and that gate must pass before the next milestone starts. Open an issue before you start on a planned component. [Roadmap](Roadmap.md) lists the milestones.
+- The plan builds in order. Each milestone ends with a gate, a set of tests that must pass. Later milestones start while earlier gates finish. Open an issue before you start on a planned component. [Roadmap](Roadmap.md) lists the milestones.
 - `docs/THREAT-MODEL.md` summarizes the design's security model in one page. `docs/design/` holds copies of the full design notes.
 
 When you change docs:

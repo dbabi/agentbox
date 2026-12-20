@@ -4,7 +4,7 @@ These rules apply to Codex, Claude and every other agent working in this reposit
 
 ## Docs
 
-- Every change to `README.md`, `SECURITY.md`, `docs/THREAT-MODEL.md`, `docs/wiki/*.md` or `mascot/README.md` follows [docs/STYLE.md](docs/STYLE.md).
+- Every change to `README.md`, `SECURITY.md`, `docs/THREAT-MODEL.md`, `docs/wiki/*.md`, `docs/demo/README.md` or `mascot/README.md` follows [docs/STYLE.md](docs/STYLE.md).
 - Run `hack/docs-lint.sh` before you push a docs change. It must pass. CI runs it in the `lint` job.
 - To review a docs change, follow [.claude/skills/docs-review/SKILL.md](.claude/skills/docs-review/SKILL.md).
 

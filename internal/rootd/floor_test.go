@@ -160,9 +160,9 @@ func TestFloorOutcome(t *testing.T) {
 	}
 }
 
-// ownReads are the reads rootd answers itself, with no executor: the quote, the task's asks, and the generations and
-// the lists snapshot (#739).
-var ownReads = []string{"ask.quote", "ask.status", "os.generations", "pkg.search"}
+// ownReads are the reads rootd answers itself, with no executor (floor.go's taskOp): the quote, the task's asks,
+// the generations and the lists snapshot (#739), and the release and its bases (#173).
+var ownReads = []string{"app.status", "ask.quote", "ask.status", "os.generations", "pkg.search", "system.info"}
 
 // #26 C-G5: testdata/c-g5-floor.golden pins the floor's outcome for every op an agent may call, clean and tainted, with
 // Cedar's Run: run, or the NEEDS_SIGNATURE an ask answers with, its code, reason and channel, after the finer reason

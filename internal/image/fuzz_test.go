@@ -59,7 +59,7 @@ func FuzzCheck(f *testing.F) {
 	f.Add(b.Bytes())
 	tmp := f.TempDir()
 	f.Fuzz(func(t *testing.T, b []byte) {
-		_, err := Check(put(t, tmp, "a.tar", b))
+		_, err := check(put(t, tmp, "a.tar", b))
 		refused(t, err)
 	})
 }
@@ -115,7 +115,7 @@ func FuzzCheckParts(f *testing.F) {
 		m = bytes.ReplaceAll(m, []byte("@c"), desc(c))
 		fs[blobPath(digest(c))], fs[blobPath(digest(m))] = c, m
 		fs["index.json"] = bytes.ReplaceAll(ix, []byte("@m"), desc(m))
-		img, err := Check(put(t, tmp, "a.tar", Tar(fs)))
+		img, err := check(put(t, tmp, "a.tar", Tar(fs)))
 		if refused(t, err) {
 			return
 		}

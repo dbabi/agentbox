@@ -106,7 +106,7 @@ func TestBuildCheck(t *testing.T) {
 	if !bytes.Equal(a, Build([][]byte{base}, Config{Architecture: "arm64", OS: "linux", Config: RunConfig{Env: []string{"PATH=/usr/bin"}, WorkingDir: "/usr/bin"}}, "localhost/x:1")) {
 		t.Fatal("Build is not reproducible")
 	}
-	img, err := Check(write(t, a))
+	img, err := check(write(t, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestBuildCheck(t *testing.T) {
 	delete(fs, blobPath(m.Layers[0].Digest))
 	fs[blobPath(digest(z.Bytes()))] = z.Bytes()
 	m.Layers[0] = descriptor{MediaType: layerGzip, Digest: digest(z.Bytes()), Size: int64(z.Len())}
-	if _, err := Check(write(t, reseal(fs, x, m))); err != nil {
+	if _, err := check(write(t, reseal(fs, x, m))); err != nil {
 		t.Errorf("gzip layer: %v", err)
 	}
 }
@@ -203,7 +203,7 @@ func TestCheckRefusesCrafted(t *testing.T) {
 		"an archive that ends inside an entry": {func(fs map[string][]byte) []byte { return Tar(fs)[:512] }, BadArchive},
 	}
 	for name, c := range cases {
-		if got := code(func() error { _, err := Check(write(t, c.edit(untar(t, good)))); return err }()); got != c.want {
+		if got := code(func() error { _, err := check(write(t, c.edit(untar(t, good)))); return err }()); got != c.want {
 			t.Errorf("%s: %s, want %s", name, got, c.want)
 		}
 	}
@@ -214,10 +214,10 @@ func TestCheckRefusesCrafted(t *testing.T) {
 	tw.WriteHeader(&tar.Header{Name: "index.json", Typeflag: tar.TypeReg, Size: 2, Mode: 0o644})
 	tw.Write([]byte("{}"))
 	tw.Close()
-	if _, err := Check(write(t, b.Bytes())); code(err) != BadArchive {
+	if _, err := check(write(t, b.Bytes())); code(err) != BadArchive {
 		t.Errorf("repeated entry: %v", err)
 	}
-	if _, err := Check(write(t, good)); err != nil {
+	if _, err := check(write(t, good)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -254,16 +254,16 @@ func TestLint(t *testing.T) {
 	fs := untar(t, Build([][]byte{base}, Config{}, "localhost/x:1"))
 	x, m := manifestOf(t, fs)
 	m.Annotations = map[string]string{"io.podman.annotations.checkpoint.rootfsImageID": "x"}
-	if _, err := Check(write(t, reseal(fs, x, m))); code(err) != Checkpoint {
+	if _, err := check(write(t, reseal(fs, x, m))); code(err) != Checkpoint {
 		t.Errorf("manifest annotation: %v", err)
 	}
 	fs = untar(t, Build([][]byte{base}, Config{}, "localhost/x:1"))
 	x, m = manifestOf(t, fs)
 	x.Manifests[0].Annotations["io.podman.annotations.checkpoint.name"] = "x"
-	if _, err := Check(write(t, reseal(fs, x, m))); code(err) != Checkpoint {
+	if _, err := check(write(t, reseal(fs, x, m))); code(err) != Checkpoint {
 		t.Errorf("index annotation: %v", err)
 	}
-	if _, err := Check(write(t, Build([][]byte{base}, Config{Config: RunConfig{Env: []string{"HOME"}}}, "x"))); code(err) != BadEnv {
+	if _, err := check(write(t, Build([][]byte{base}, Config{Config: RunConfig{Env: []string{"HOME"}}}, "x"))); code(err) != BadEnv {
 		t.Errorf("Check does not lint the config: %v", err)
 	}
 }
@@ -307,7 +307,7 @@ func TestWorkdirSymlink(t *testing.T) {
 		{"a char device over a lower symlink above it", [][]byte{layer(link("a", "/etc")), layer(ent{"a", tar.TypeChar, ""})}, "/a/x", Workdir},
 		{"a device elsewhere", [][]byte{layer(dir("dev/"), ent{"dev/null", tar.TypeChar, ""})}, "/work", ""},
 	} {
-		_, err := Check(write(t, Build(c.layers, Config{Config: RunConfig{WorkingDir: c.wd}}, "x")))
+		_, err := check(write(t, Build(c.layers, Config{Config: RunConfig{WorkingDir: c.wd}}, "x")))
 		if got := code(err); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
