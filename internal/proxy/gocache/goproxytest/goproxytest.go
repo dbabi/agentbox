@@ -1,6 +1,7 @@
-// Package goproxytest is a fake proxy.golang.org for the Go module cache's tests and the cache gate's upstream:
-// synthetic modules with their .info, .mod and .zip files, and a checksum database at /sumdb/<name>/ signed with a test
-// key. It is never part of a release.
+// Package goproxytest is a fake proxy.golang.org and a fake sum.golang.org for the Go module cache's tests and the cache
+// gate's upstreams: synthetic modules with their .info, .mod and .zip files, and a checksum database signed with a test
+// key. As the real ones do, the fake proxy answers 404 under /sumdb/, and Sum serves the checksum database at its root
+// (#445). It is never part of a release.
 package goproxytest
 
 import (
@@ -40,7 +41,7 @@ type built struct {
 	altMod, altZip []byte // AlterContent's files
 }
 
-// Server serves the modules and their checksum database. Its knobs may change while it serves.
+// Server serves the modules (ServeHTTP) and their checksum database (Sum). Its knobs may change while it serves.
 type Server struct {
 	Name, VKey string // the checksum database's name and verifier key (sum.golang.org+<hash>+<key>)
 	Time       string // every version's .info Time
@@ -54,11 +55,12 @@ type Server struct {
 	alter   map[string]bool // path@version.ext: served with one byte changed
 	content map[string]bool // path@version.ext: served well-formed with other content
 	gone    map[string]bool // path@version: 410 for every file
+	unlog   map[string]bool // path@version: served, but never in the checksum log
 	delay   time.Duration   // before each module file reply
 	rate    int64           // bytes per second of a module file reply; 0: no limit
 	log     []string
 
-	served map[string][]byte // Override's: a path prefix and the bytes every GET under it gets
+	served map[string][]byte // Override's: a logged path's prefix and the bytes every GET under it gets
 }
 
 // New builds mods and signs their go.sum lines with a new test key named name.
@@ -68,7 +70,8 @@ func New(name string, mods []Module) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{Name: name, VKey: vkey, Time: "2026-01-02T03:04:05Z", skey: skey, mods: map[string]*built{}, vers: map[string][]string{},
-		alter: map[string]bool{}, content: map[string]bool{}, gone: map[string]bool{}, served: map[string][]byte{}}
+		alter: map[string]bool{}, content: map[string]bool{}, gone: map[string]bool{}, unlog: map[string]bool{},
+		served: map[string][]byte{}}
 	for _, m := range mods {
 		b, err := build(m)
 		if err != nil {
@@ -88,13 +91,16 @@ func New(name string, mods []Module) (*Server, error) {
 // inconsistent with it (a security error), and one that saw none takes it.
 func (s *Server) Fork() {
 	ts := sumdb.NewTestServer(s.skey, func(path, vers string) ([]byte, error) {
+		s.mu.Lock()
+		unlog := s.unlog[path+"@"+vers]
+		s.mu.Unlock()
 		b := s.mods[path+"@"+vers]
-		if b == nil {
+		if b == nil || unlog {
 			return nil, fs.ErrNotExist
 		}
 		return []byte(fmt.Sprintf("%s %s %s\n%s %s/go.mod %s\n", path, vers, b.h1, path, vers, b.modH1)), nil
 	})
-	h := http.StripPrefix("/sumdb/"+s.Name, sumdb.NewServer(ts))
+	h := sumdb.NewServer(ts)
 	s.mu.Lock()
 	s.sum = h
 	s.mu.Unlock()
@@ -192,8 +198,9 @@ func (s *Server) AlterContent(path, version, ext string, on bool) {
 	s.content[path+"@"+version+"."+ext] = on
 }
 
-// Override answers every GET whose path starts with prefix, a module file or a checksum database path, with 200 and
-// b; a nil b ends it. A fuzz target puts its input on the wire this way.
+// Override answers every GET whose path, as Log names it, starts with prefix, with 200 and b: a module file's path, or
+// a checksum database path after the database's name ("sum.golang.org/lookup/"). A nil b ends it. A fuzz target puts
+// its input on the wire this way.
 func (s *Server) Override(prefix string, b []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -211,6 +218,15 @@ func (s *Server) Gone(path, version string, on bool) {
 	s.gone[path+"@"+version] = on
 }
 
+// Unlogged keeps path@version out of the checksum log while the proxy still serves its files, as for a version the
+// log never held, or lets the log take it again. Set it before the version's first lookup: the log is append-only, so
+// it keeps a version it already holds.
+func (s *Server) Unlogged(path, version string, on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unlog[path+"@"+version] = on
+}
+
 // Slow delays each module file reply by d and sends it at rate bytes per second (0: no limit).
 func (s *Server) Slow(d time.Duration, rate int64) {
 	s.mu.Lock()
@@ -218,7 +234,8 @@ func (s *Server) Slow(d time.Duration, rate int64) {
 	s.delay, s.rate = d, rate
 }
 
-// Log returns every request path served since the last Log, and clears it.
+// Log returns every request served since the last Log, and clears it: "GET /example.com/a/@v/v1.0.0.zip" for the
+// proxy, "GET sum.golang.org/lookup/example.com/a@v1.0.0" for the checksum database.
 func (s *Server) Log() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -227,32 +244,59 @@ func (s *Server) Log() []string {
 	return l
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// logged records one request under its logged path p, and returns Override's bytes for it, nil for none.
+func (s *Server) logged(r *http.Request, p string) []byte {
 	s.mu.Lock()
-	s.log = append(s.log, r.Method+" "+r.URL.EscapedPath())
-	delay, rate, sum := s.delay, s.rate, s.sum
-	p := r.URL.EscapedPath()
+	defer s.mu.Unlock()
+	s.log = append(s.log, r.Method+" "+p)
 	var served []byte
 	for pre, b := range s.served {
 		if strings.HasPrefix(p, pre) {
 			served = b
 		}
 	}
-	s.mu.Unlock()
-	if r.Method != http.MethodGet {
+	return served
+}
+
+// canned answers a request that isn't a GET with 405, and one Override names with its bytes. It reports whether it
+// answered.
+func canned(w http.ResponseWriter, r *http.Request, served []byte) bool {
+	switch {
+	case r.Method != http.MethodGet:
 		http.Error(w, "method", http.StatusMethodNotAllowed)
-		return
-	}
-	if served != nil {
+	case served != nil:
 		w.Header().Set("Content-Length", fmt.Sprint(len(served)))
 		w.Write(served)
-		return
+	default:
+		return false
 	}
-	if strings.HasPrefix(p, "/sumdb/") {
-		if p == "/sumdb/"+s.Name+"/supported" {
+	return true
+}
+
+// Sum is the fake sum.golang.org: the checksum database at its root, /latest, /lookup/ and /tile/.
+func (s *Server) Sum() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if canned(w, r, s.logged(r, s.Name+r.URL.EscapedPath())) {
 			return
 		}
+		s.mu.Lock()
+		sum := s.sum
+		s.mu.Unlock()
 		sum.ServeHTTP(w, r)
+	})
+}
+
+// ServeHTTP is the fake proxy.golang.org.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.EscapedPath()
+	if canned(w, r, s.logged(r, p)) {
+		return
+	}
+	s.mu.Lock()
+	delay, rate := s.delay, s.rate
+	s.mu.Unlock()
+	if strings.HasPrefix(p, "/sumdb/") { // the live proxy.golang.org answers every path under it so (#445)
+		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 	esc, rest, ok := strings.Cut(p[1:], "/@")

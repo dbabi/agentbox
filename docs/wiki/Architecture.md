@@ -359,7 +359,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Some remedies name commands that come with milestone 6: `agentbox task show` and `agentbox op resolve`.
   Until then, `agentbox task list` shows how each task ended, and `agentbox pending get --id <id>` shows an operation's state and result.
   [Git and GitHub](Git-and-GitHub.md#approve-or-deny) says what happens to an operation that ends `indeterminate`.
-  The remedy for a deputy host, `agentbox egress allow`, refuses one today. [The Go module cache](#the-go-module-cache) says how to allow `proxy.golang.org` for one agent.
+  The remedy for a deputy host, `agentbox egress allow`, refuses one today. [The Go module cache](#the-go-module-cache) says how to allow `proxy.golang.org` and `sum.golang.org` for one agent.
 
 ### Nothing carries over to the next task
 
@@ -698,7 +698,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
 
 ### The Go module cache
 
-- The proxy keeps one store of Go module files for each agent whose allowlist has `proxy.golang.org:443`.
+- The proxy keeps one store of Go module files for each agent whose allowlist has `proxy.golang.org:443` and `sum.golang.org:443`.
   It is `/var/lib/agentbox/data/cache/<agent>`, a btrfs subvolume with its own size limit, and tasks can't write it.
 - Inside each task, a filter on `127.0.0.1:8083` is the first `GOPROXY` entry.
   It passes only exact `.info`, `.mod` and `.zip` requests.
@@ -706,19 +706,22 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
 - The filter taints the task through its gate socket before its first request, and checks each version live at `proxy.golang.org`.
   The proxy taints the task too, before the first cache byte.
 - The proxy stores a file only if it matches Go's signed checksum database, and `go` checks it again.
+  The proxy reads that database at `sum.golang.org` itself, because `proxy.golang.org` doesn't serve it.
 - Nothing is shared between agents. `agentbox cache purge --agent <name>` empties one agent's store, and removing an agent deletes it.
   `agentbox goprivate set --agent <name> --patterns '<globs>'` keeps an agent's private module paths out of it, and `--patterns ''` clears them.
 - Fills stop at per-task, per-day and disk-reserve limits, which `agentbox budget set` changes. `go` then downloads through the tunnel.
 - Each agentbox service that does not run as root refuses the btrfs call that creates a subvolume, so none can make one in the cache.
-- To turn the cache on for one agent today, add `proxy.golang.org:443` to that agent's own allowlist.
+- To turn the cache on for one agent today, add both `proxy.golang.org:443` and `sum.golang.org:443` to that agent's own allowlist.
   Run this on the box, with the agent's name in place of `<agent>`. The agent's next task uses the cache:
 
   ```sh
   echo proxy.golang.org:443 | sudo tee -a /var/lib/agentbox/control/egress/<agent>.list
+  echo sum.golang.org:443 | sudo tee -a /var/lib/agentbox/control/egress/<agent>.list
   ```
 
   Unlike `agentbox egress allow`, this edit leaves no audit record. That command can't do it: it edits only the list every agent shares, and it refuses a deputy host there. A signed `agentbox egress allow --agent` comes with milestone 6.
-  Until issue #445 is fixed, the cache stores nothing from the real `proxy.golang.org`, so `go` downloads through the tunnel each time.
+- With `proxy.golang.org:443` alone, `go` still asks the filter first, but the cache stores nothing, so `go` downloads through the tunnel each time.
+  `go` also needs `sum.golang.org:443` to check a module that `go.sum` doesn't list yet, as `go get` and `go mod tidy` do.
 
 ### The keys broker
 
@@ -742,6 +745,16 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   From the `_20260209` versions on, web search and web fetch filter their results in code execution that the vendor runs for them.
   Keys accepts that code execution's blocks with the web tool.
   Code execution as a tool of its own still needs the policy to name it.
+  Code execution's blocks include those of the bash and text editor it runs, `bash_code_execution` and `text_editor_code_execution`.
+- Keys allows a vendor tool only if it can bill what the vendor charges for it, even when the policy names the tool.
+  Web search and OpenAI's file search are billed per search.
+  Web fetch, tool search, MCP and computer use cost only their tokens.
+  Keys refuses OpenAI's `code_interpreter` and `image_generation`, and Anthropic's `advisor`, because it can't bill them.
+  The code interpreter is billed by the minute, and no reply reports the minutes.
+  Image generation bills a GPT Image model's tokens, which keys has no price for.
+  The advisor bills its own model's tokens, which the reply leaves out of its totals.
+  Anthropic bills code execution by its run time, except beside a `_20260209` or later web search or web fetch tool.
+  So keys allows code execution only beside one of those.
 - It strips the client's auth and adds the real key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
 - Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
@@ -750,14 +763,14 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   A split during the day keeps what each agent already spent and shares out only the rest of the cap.
   Over either limit, it answers `429` with `x-should-retry: false`.
   The worst case prices the request's input as a prompt-cache write, the costliest input rate.
-  It also counts the web searches the request allows.
-  A web search costs $10 per 1,000.
-  A tool's `max_uses`, or OpenAI's `max_tool_calls`, caps them; with neither, keys counts 10.
-  Keys then bills what the vendor reports: tokens at each model's own cache rates, and each web search.
+  It also counts the web searches and file searches the request allows.
+  A web search costs $10 per 1,000, and an OpenAI file search $2.50 per 1,000.
+  A tool's `max_uses`, or OpenAI's `max_tool_calls`, caps them; with neither, keys counts 10 for each tool.
+  Keys then bills what the vendor reports: tokens at each model's own cache rates, and each search.
   On a streamed Chat Completions request, it asks OpenAI for usage.
   It drops that usage chunk if the task did not ask for it.
   A stream that ends before its final usage count, because the task or the vendor hung up, is billed the full reservation.
-  A request that never left the box costs nothing, for example when rootd refused the name or no address answered.
+  A request that never left the box costs nothing, for example when rootd refused the name, no address answered, or the vendor's certificate failed the check.
 - It checks every reply for the key: as sent, base64-encoded or URL-encoded, even when the key is split across chunks.
   A reply with the key never reaches the task. Keys answers `502` instead, or cuts the stream, and raises an alert.
 - It checks every request for the task's canary: in the body, as sent and as decoded, and in the headers it forwards.
