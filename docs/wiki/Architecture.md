@@ -1,6 +1,6 @@
 # Architecture
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), agent accounts, task containers and interactive sessions. Milestone 3, the operation registry and the request checks, is built; its 24-hour fuzz run is pending. Milestone 5's brokers are built and tested against stand-ins; its 24-hour fuzz run and the runs with real credentials are pending. The rest of the agent runtime on this page is designed, not built.
+> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), agent accounts, task containers and interactive sessions. Milestone 3, the operation registry and the request checks, is built; its 24-hour fuzz run is pending. Milestone 5's brokers are built and tested against stand-ins; its 24-hour fuzz run and the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7 has begun: the content store and app accounts are built, but no app runs yet. The rest of the agent runtime on this page is designed, not built.
 
 This page explains the target design of agentbox for newcomers.
 The full design is in [`docs/design/`](../design/).
@@ -25,8 +25,8 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Operation registry, the agentboxd request gate, denial codes, the socket layout as code | Built (24-hour fuzz run pending) | 3 |
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
-| Cedar policy, rootd floor, signed approvals | Designed | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Designed | 7 |
+| Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app accounts and `app.status`; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -64,14 +64,15 @@ Risky operations wait for a human to sign them.
 The design has two layers:
 
 1. **The OS layer (Built).** It installs Ubuntu, encrypts the disk and keeps the OS in btrfs A/B generations.
-2. **The agent runtime (Mostly designed).** It runs each task in its own container. A few small services decide what the task may do outside that container.
+2. **The agent runtime (Mostly built).** It runs each task in its own container. A few small services decide what the task may do outside that container.
 
 In the diagram, everything above the OS layer is designed, with these exceptions:
 `agentbox-auditd`, the host firewall, and a skeleton of `agentbox-rootd` (its name resolver, the brokers' firewall sets and audit-segment sealing), built in milestone 2;
 the task gate in `agentboxd`, built in milestone 3;
 the task container, with rootd's agent accounts, task start and stop, and attach sessions, built in milestone 4;
-and the proxy, the keys broker and the git service, built in milestone 5.
-None of the other services exists yet.
+the proxy, the keys broker and the git service, built in milestone 5;
+and Cedar policy in `agentboxd`, rootd's pending operations and signed approvals, and `agentbox-approvald`, built in milestone 6.
+The agent bus, memory and decide don't exist yet.
 
 ## Principles
 
@@ -107,7 +108,7 @@ These eight rules shape the whole design.
    Content from an untrusted source marks, or taints, the task that reads it.
    The mark spreads to what the task touches.
    Only a human can clear it.
-   *Built in part: auditd's taint ledger, where only rootd's admin path clears a subject (milestone 2), taint that spreads from a task to its workspace and the next task (milestone 4), and the taint the proxy, the keys broker and the git service set (milestone 5). The rest of what sets taint is designed (milestones 5-8).*
+   *Built in part: auditd's taint ledger, where only rootd's admin path clears a subject (milestone 2), taint that spreads from a task to its workspace and the next task (milestone 4), and the taint the proxy, the keys broker and the git service set (milestone 5). The rest of what sets taint is designed (milestones 7 and 8).*
 8. **Honest guarantees.**
    The design states what each operation's rollback covers.
    It states the limits of disk encryption and of phone approvals.
@@ -222,8 +223,8 @@ More: [Release Pipeline](Release-Pipeline.md).
 |---|---|---|
 | `agentbox-firstboot.service` | the seed | Installs the signed release once. Retries every 60 s until it succeeds. |
 | `agentbox-boot-deadline.service` | the seed | Reboots an uncommitted generation after 900 s. |
-| `agentbox-reconcile.service` | the release | Re-applies agentbox's control state to the booted generation: the quota groups, the git service's ownership of its repos, the agent accounts, ntfy's config, ACLs, alert topic and unit drop-in, and a systemd-networkd drop-in for every network config that records the NAT64 prefixes routers announce. |
-| `agentbox-accounts.service` | the release | Writes the agent accounts from rootd's `ids` table into `/etc`: users, groups, sub-id lines and the systemd drop-ins. |
+| `agentbox-reconcile.service` | the release | Re-applies agentbox's control state to the booted generation: the quota groups, the git service's ownership of its repos, the agent and app accounts, ntfy's config, ACLs, alert topic and unit drop-in, and a systemd-networkd drop-in for every network config that records the NAT64 prefixes routers announce. |
+| `agentbox-accounts.service` | the release | Writes the agent and app accounts from rootd's `ids` and `apps` tables into `/etc`: users, groups, sub-id lines and the systemd drop-ins. |
 | `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table before the network comes up. Every other agentbox unit `Requires=` it. It needs nothing from reconcile, so a failed reconcile keeps the agents down but not the firewall. |
 | `agentbox-health.service`, `agentbox-health.timer` | the release | Every 50 s: `agentbox fwcheck --repair`, then `agentbox os health`. |
 | `agentbox-auditd.service` and its sockets | the release | The audit daemon. Socket-activated: one socket per producer (agentboxd, rootd, proxy, keys, git). |
@@ -540,7 +541,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). OS operations, apps and decide are designed (milestone 7), and the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates, but agents can run only `app.status` so far. The rest of milestone 7, such as OS operations, app deploys and decide, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -907,7 +908,7 @@ No subscription login is used yet (issue #370).
 | LLM API keys | `agentbox-keys` only, encrypted on disk with `systemd-creds` (see [Setting the keys](#setting-the-keys)) | Built |
 | Subscription logins | Not used: interactive sessions use the LLM API keys through `agentbox-keys` | Planned for Claude's `setup-token` (issue #370) |
 | GitHub token | `agentbox-git` only, scoped to registered repos, encrypted on disk with `systemd-creds` | Built |
-| Approval keys | Your laptop (SSH key) and your phone (passkey). Never on the box. | Designed |
+| Approval keys | Your laptop (SSH key) and your phone (passkey). Never on the box. | Built (milestone 6) |
 
 In the design, no credential of any kind exists inside a task.
 
@@ -921,7 +922,7 @@ In the design, no credential of any kind exists inside a task.
 
 ## Taint
 
-**Status:** Mostly designed (milestones 5-8). auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), and the taint that the proxy, the keys broker and the git service set (milestone 5).
+**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), and approvals that a taint change voids (milestone 6). The rest is designed (milestones 7 and 8).
 
 Taint is how agentbox tracks untrusted content.
 It decides when a task's actions need a human signature.
@@ -1004,7 +1005,7 @@ It decides when a task's actions need a human signature.
 
 ## Audit
 
-**Status:** Built (milestones 2, 3 and 5), except shipping the log off the box. rootd, agentboxd, the proxy, the keys broker and the git service each write to it, on a socket of their own.
+**Status:** Built (milestones 2, 3, 5 and 6), except shipping the log off the box. rootd, agentboxd, the proxy, the keys broker and the git service each write to it, on a socket of their own.
 
 - `agentbox-auditd` is the only writer of the audit log.
   It runs as its own user, with no network.
@@ -1063,7 +1064,7 @@ The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. 
 | Power cut during `os apply` | The committed generation boots, or the finished trial boots and then commits. | Built |
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
 | agentboxd is down | Running tasks keep running. A task's result still arrives if agentboxd is back a minute before the task's deadline. | Built (milestone 4) |
-| rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestone 5): rootd reconciles only the git service's writes, and those that need the git service after it listens. Admin operations are not reconciled yet. |
+| rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
 | auditd is down | No effect runs, and no tainted read is delivered. | Built for rootd, agentboxd and the brokers |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
 | The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
@@ -1073,16 +1074,17 @@ The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. 
 
 ## Security model in brief
 
-**Status:** Mostly designed.
+**Status:** Built in part.
 
 - agentbox protects the host, its secrets, your data and LAN, and the integrity of approvals, audit and memory.
 - Prompt injection is the most likely attack.
   Others are a compromised agent CLI or dependency, a thief, someone on your LAN or tailnet, and bugs in agentbox's own services.
 - The threat model lists seven non-negotiables that tests must prove.
-  Six have built parts today:
+  All seven have built parts today:
   - "Tasks have no network": task containers, the proxy, the keys broker and the git service are built.
   - "No credential exists inside a task": built for the LLM API keys and the GitHub token.
   - "Agents never mutate the running OS": the generation mechanism is built. Agents are not.
+  - "rootd executes only the stored operation a human signed": built for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores. OS changes are not.
   - "Taint is sticky": auditd's taint ledger, the spread from a task to its workspace, and the taint the proxy, the keys broker and the git service set are built. The rest of what sets taint is not.
   - "Nothing persists between tasks": built for task containers. Each agent's git repos on the box, whose branches carry taint, and its read-only Go module cache are the two narrow exceptions.
   - "The seed and logs contain no plaintext secrets": built. The seed still holds the admin password hash, so keep it private.
@@ -1095,7 +1097,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 
 | Path | What it holds | Status |
 |---|---|---|
-| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `pending`, `approve`, `policy` and `why` | Built |
+| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp` and `ask` | Built |
 | `internal/seed` | Seed validation and the autoinstall template | Built |
 | `internal/recovery` | Recovery key generation and decryption | Built |
 | `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention | Built |
@@ -1107,7 +1109,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/ops`, `gen/` | The operation registry, the denial codes table, and the files generated from them: the Cedar schema, the JSON schemas and the MCP tool list | Built (milestone 3) |
 | `internal/gate`, `internal/ids` | agentboxd's task gate and the `<kind>_<ULID>` ids | Built (milestone 3) |
 | `internal/sockets` | The socket inventory, the generated tmpfiles.d and `.socket` units, and `agentbox sockets check` | Built (milestone 3) |
-| `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestone 4) |
+| `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
 | `internal/image`, `internal/secrets`, `internal/wsfs` | The task image check before `podman load`, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestone 4) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share | Built (milestone 5) |
@@ -1119,10 +1121,10 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `install/`, `systemd/` | The release's `install.sh` and its systemd units | Built |
 | `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
 | `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |
-| `internal/{bus,memory,decide,dispatch,webauthn,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
+| `internal/approval`, `internal/jcs`, `internal/render`, `internal/escape`, `internal/sshsig`, `internal/webauthn`, `internal/mcp` | What an approval signs and its canonical JSON, the renderer and escaper that show it, the checks of SSH signatures and passkeys, and `agentbox mcp` | Built (milestone 6) |
+| `internal/{bus,memory,decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
 
-Today the code uses the Go standard library plus five modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database and `rootd.db`), cedar-go (for the policies) and `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash).
-The design adds more later, such as the MCP Go SDK and a WebAuthn library.
+Today the code uses the Go standard library plus seven modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database and `rootd.db`), cedar-go (for the policies), `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash), `golang.org/x/crypto` (for the approvers' SSH keys and signatures) and `github.com/go-webauthn/webauthn` (for the phone's passkeys).
 
 ## Read more
 
