@@ -3,7 +3,7 @@
 # apply>" or "<CVE> <source> open [note]". A gate line names its check as <file>[:<name>], a file in the repo that
 # holds the name. Versions are 26.04's: podman 5.7.0, crun 1.21, buildah 1.42.1, containers-common 0.66.0, image
 # 5.38.0, storage 1.61.0, psgo 1.10.0, llama.cpp 8681, ntfy 2.11.0. The llama.cpp lines judge #287's instance: its
-# fixed llama-server flags, the one pinned model and keys' local path, which sends only its seven fields to
+# fixed llama-server flags, the one pinned model and keys' local path, which sends only its five fields to
 # /v1/chat/completions.
 
 # podman
@@ -59,28 +59,28 @@ CVE-2025-49847 llama.cpp n/a fixed upstream in b5662, before 8681
 CVE-2025-52566 llama.cpp n/a fixed upstream in b5721, before 8681
 CVE-2025-53630 llama.cpp n/a fixed upstream by 26a48ad, which b8681 holds
 CVE-2025-71439 llama.cpp n/a fixed upstream in b5649, before 8681
-CVE-2026-2069 llama.cpp open #287: keys passes tools, whose parameter schemas llama-server turns into a grammar
-CVE-2026-17500 llama.cpp open #287: keys passes tools, whose parameter schemas reach json-schema-to-grammar
-CVE-2026-17501 llama.cpp open #287: keys passes tools, whose parameter schemas reach json-schema-to-grammar
+CVE-2026-2069 llama.cpp gate internal/keys/local_test.go:TestLocal keys drops tools and tool_choice, so no parameter schema reaches json-schema-to-grammar
+CVE-2026-17500 llama.cpp gate internal/keys/local_test.go:TestLocal keys drops tools and tool_choice, so no parameter schema reaches json-schema-to-grammar
+CVE-2026-17501 llama.cpp gate internal/keys/local_test.go:TestLocal keys drops tools and tool_choice, so no parameter schema reaches json-schema-to-grammar
 CVE-2026-18581 llama.cpp n/a the Jinja template parser: the template is the pinned model's, and keys drops chat_template_kwargs
-CVE-2026-21869 llama.cpp gate internal/keys/local_test.go:TestLocal n_discard: keys drops every field but its seven
+CVE-2026-21869 llama.cpp gate internal/keys/local_test.go:TestLocal n_discard: keys drops every field but its five
 CVE-2026-27940 llama.cpp n/a fixed upstream in b8146, before 8681
 CVE-2026-33298 llama.cpp n/a fixed upstream in b7824, before 8681
 CVE-2026-43627 llama.cpp n/a llama_batch_init's sizes come from llama-server's flags, which #287 fixes, and from no request
-CVE-2026-43628 llama.cpp gate internal/keys/local_test.go:TestLocal dry_allowed_length: keys drops every field but its seven
+CVE-2026-43628 llama.cpp gate internal/keys/local_test.go:TestLocal dry_allowed_length: keys drops every field but its five
 CVE-2026-43629 llama.cpp gate internal/keys/local_test.go:TestLocalPaths keys refuses /slots, and #287 sets no --slot-save-path
 CVE-2026-43630 llama.cpp n/a fixed upstream in b8487, before 8681
 CVE-2026-43631 llama.cpp n/a needs --sleep-idle-seconds, which #287's llama-server flags leave out
 CVE-2026-43632 llama.cpp gate internal/keys/local_test.go:TestLocalPaths keys refuses /tokenize and the rest, and #287 sets no sleep
-CVE-2026-52130 llama.cpp open #287: keys passes tools, whose parameter schemas reach json-schema-to-grammar
+CVE-2026-52130 llama.cpp gate internal/keys/local_test.go:TestLocal keys drops tools and tool_choice, so no parameter schema reaches json-schema-to-grammar
 CVE-2026-52131 llama.cpp n/a a crafted model file: the only model is the pinned one, checked by SHA-256 (#287)
 CVE-2026-52132 llama.cpp gate internal/keys/local_test.go:TestLocalPaths keys serves only chat completions, and #287 sets no --reranking
 CVE-2026-78147 llama.cpp n/a the ggml RPC server: agentbox runs no rpc-server
 CVE-2026-78148 llama.cpp n/a the ggml RPC server: agentbox runs no rpc-server
 CVE-2026-86317 llama.cpp n/a the ggml RPC server: agentbox runs no rpc-server
-CVE-2026-107183 llama.cpp gate internal/keys/local_test.go:TestLocal a client chat_parser: keys drops every field but its seven
+CVE-2026-107183 llama.cpp gate internal/keys/local_test.go:TestLocal a client chat_parser: keys drops every field but its five
 CVE-2026-116096 llama.cpp n/a a crafted Pocket-TTS projector: #287 loads no projector
-CVE-2026-116467 llama.cpp gate internal/keys/local_test.go:TestLocal the Mirostat fields: keys drops every field but its seven
+CVE-2026-116467 llama.cpp gate internal/keys/local_test.go:TestLocal the Mirostat fields: keys drops every field but its five
 CVE-2026-116816 llama.cpp n/a a crafted model's tokenizer: the only model is the pinned one, checked by SHA-256 (#287)
 CVE-2026-116829 llama.cpp n/a from b10398, after 8681, and a crafted model file only
 CVE-2026-116840 llama.cpp n/a a crafted model file: the only model is the pinned one, checked by SHA-256 (#287)
@@ -100,8 +100,8 @@ CVE-2026-131836 llama.cpp n/a a crafted vision projector: #287 loads no projecto
 CVE-2026-131837 llama.cpp n/a the server's sleep transition: needs --sleep-idle-seconds, which #287 leaves out
 CVE-2026-132615 llama.cpp n/a the ggml RPC server: agentbox runs no rpc-server
 CVE-2026-133710 llama.cpp n/a from b11003, after 8681, and a crafted model file only
-CVE-2026-134540 llama.cpp gate internal/keys/local_test.go:TestLocal a client grammar_triggers field: keys drops every field but its seven
-CVE-2026-137057 llama.cpp open #287: keys passes tools, whose parameter schemas can set a repetition's max below its min
+CVE-2026-134540 llama.cpp gate internal/keys/local_test.go:TestLocal a client grammar_triggers field: keys drops every field but its five
+CVE-2026-137057 llama.cpp gate internal/keys/local_test.go:TestLocal keys drops tools and tool_choice, so no parameter schema reaches json-schema-to-grammar
 CVE-2026-137567 llama.cpp n/a the ggml RPC server, from b11450, after 8681: agentbox runs no rpc-server
 CVE-2026-138092 llama.cpp n/a ggml_roll's arguments come from the model's graph: the only model is the pinned one (#287)
 CVE-2026-138094 llama.cpp n/a ggml_acc's arguments come from the model's graph: the only model is the pinned one (#287)
