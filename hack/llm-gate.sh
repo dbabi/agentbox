@@ -17,8 +17,8 @@
 #          instances, three network namespaces, the socket owners and peers, no state readable. PLAN-13: /slots,
 #          /props, /lora-adapters, /tokenize and /apply-template get 403 from keys and never reach the instance.
 #          PLAN-12: a tainted call, a keys restart, then a clean call gets a recycled instance, also when the old
-#          instance's stop hangs (SIGSTOP). ARCH15-6: with auditd stopped, a local request gets AUDIT_UNAVAILABLE and
-#          the instance sees nothing. The audit chain verifies.
+#          instance's stop hangs (a drop-in has it ignore its stop signal). ARCH15-6: with auditd stopped, a local
+#          request gets AUDIT_UNAVAILABLE and the instance sees nothing. The audit chain verifies.
 # PASS/FAIL lines go to .vm/llm-gate.txt, command output to .vm/llm-gate.log; exit 1 on any FAIL. The VM needs the
 # internet: the fetch reaches the pinned URL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").

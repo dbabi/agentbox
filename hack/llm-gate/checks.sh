@@ -12,8 +12,8 @@ T=agentbox-llm@task.service D=agentbox-llm@decide.service F=agentbox-model-fetch
 TP=agentbox-llm-proxy@task DP=agentbox-llm-proxy@decide TS=/run/agentbox-llm/llama.sock DS=/run/agentbox-llm-decide/llama.sock
 FLAGS="--host 127.0.0.1 --port 8080 -m $M --no-slots --no-webui --no-webui-mcp-proxy --no-cache-prompt --cache-ram 0 -np 1 --offline -c 8192 --fit off"
 mkdir -p $G
-# a failed check's output goes to the host's log too
-check() { if (eval "$2") >$G/out 2>&1; then echo "PASS $1"; else echo "FAIL $1"; sed 's/^/  | /' $G/out | tail -40; fails=$((fails+1)); fi
+# a failed check's output goes to the host's log too; awk ends its last line, so the next PASS or FAIL starts a line
+check() { if (eval "$2") >$G/out 2>&1; then echo "PASS $1"; else echo "FAIL $1"; awk '{print "  | " $0}' $G/out | tail -40; fails=$((fails+1)); fi
   cat $G/out >> $G/check.log; }
 inv() { systemctl show -P InvocationID $T; }
 pid() { systemctl show -P MainPID "$1"; }
@@ -146,9 +146,14 @@ check "PLAN-12 after a keys restart, a clean call gets a recycled instance: a ne
   I1=$(cat $G/i1) P1=$(pid $T); systemctl restart agentbox-keys.service && task lb "$(ask)" > $G/c1; cat $G/c1
   head -1 $G/c1 | grep -qx 200 && grep -q "\"choices\"" $G/c1 && I2=$(inv) && [ -n "$I2" ] && [ "$I2" != "$I1" ] && [ ! -e /proc/$P1 ] &&
   journalctl -b -u agentbox-rootd -o cat | grep -q "llm.recycle: agentbox-llm@task.service restarted"'
-check "PLAN-12 also when the old instance's stop hangs: a tainted call, the instance stopped with SIGSTOP, a keys restart, then a clean call on a new instance after the stop's SIGKILL" '
-  task la "$TAINT; $(ask)" > $G/t2; head -1 $G/t2 | grep -qx 200 || exit 1; I3=$(inv) P3=$(pid $T); kill -STOP $P3
+# a stop that hangs: the instance ignores its stop signal. SIGSTOP can't do it: systemd sends SIGCONT after the
+# stop signal, so a stopped llama-server just exits on its SIGTERM
+check "PLAN-12 also when the old instance's stop hangs: a tainted call, the instance made to ignore its stop signal, a keys restart, then a clean call on a new instance after the stop's SIGKILL" '
+  task la "$TAINT; $(ask)" > $G/t2; head -1 $G/t2 | grep -qx 200 || exit 1; I3=$(inv) P3=$(pid $T)
+  mkdir -p $RS/$T.d && printf "[Service]\nKillSignal=SIGWINCH\n" > $RS/$T.d/90-llm-gate-hang.conf && systemctl daemon-reload &&
+  [ "$(systemctl show -P KillSignal $T)" = 28 ] || exit 1
   systemctl restart agentbox-keys.service && task lb "$(ask)" > $G/c2; cat $G/c2
+  rm -f $RS/$T.d/90-llm-gate-hang.conf; systemctl daemon-reload
   head -1 $G/c2 | grep -qx 200 && I4=$(inv) && [ -n "$I4" ] && [ "$I4" != "$I3" ] && [ ! -e /proc/$P3 ] &&
   journalctl -b -u $T -o cat | grep -q "stop-sigterm. timed out. Killing"'
 
