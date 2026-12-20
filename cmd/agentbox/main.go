@@ -45,7 +45,7 @@ const usage = `usage:
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox version
-  agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs, then the test hooks agentbox's units run with; --banner: only those hooks, as the login banner shows them)
+  agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs and the triage agent, then the test hooks agentbox's units run with; --banner: only those hooks, as the login banner shows them)
   agentbox reconcile   (agentbox-reconcile.service, on the box)
   agentbox fw load [-c] | check [--repair]   (as root on the box; fwcheck = fw check)
   agentbox auditd [--segment-bytes N] [--reserve-bytes N]   (agentbox-auditd.service, socket-activated)
@@ -78,6 +78,7 @@ const usage = `usage:
   agentbox secret set --name anthropic-api-key|openai-api-key|github-token < value   (admin: secret.set; the value from stdin)
   agentbox broker-stub --svc proxy|keys|git   (test boxes: a broker stand-in for the restart gate)
   agentbox goprivate set --agent A --patterns 'corp.example/*,...'   (admin: go.private.set; "" clears)
+  agentbox onfailure set --agent A [--cli claude|codex] | --off   (admin: onfailure.set, the agent whose tainted tasks triage each failed agentbox unit; --off: alerts only)
   agentbox cache purge --agent A   (admin: cache.purge, empties the agent's Go module cache)
   agentbox budget set [--file budgets.toml] | --task ID --asks N   (admin: budget.set: budgets.toml, default stdin; or a live task's ask budget)
   agentbox git [--max-push-bytes N]   (agentbox-git.service: local repos and the remote writes; budgets.toml caps the day's pushes)
@@ -238,6 +239,8 @@ func run(args []string) error {
 		return cmdBrokerStub(args[1:])
 	case "goprivate":
 		return cmdGoPrivate(args[1:])
+	case "onfailure":
+		return cmdOnfailure(args[1:])
 	case "cache":
 		return cmdCache(args[1:])
 	case "budget":
