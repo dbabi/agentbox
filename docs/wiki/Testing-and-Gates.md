@@ -905,8 +905,9 @@ They write `PASS` and `FAIL` lines to `.vm/image-gate.txt` and command output to
 
 ### What they do not prove
 
-- No operation binds the store yet. Its binders come with app deploys, file writes and OS plans, so the unit tests drive admission through a test binder.
-- Nothing deploys an app yet. A test setting makes the gate's apps with the code a first deploy will call, and no app runs a pod.
+- Of the store's binders, only an app deploy's is built. File writes and OS plans come later, so the unit tests drive their admission through a test binder.
+- No deploy builds or runs an app yet: its effect fails with `EFFECT_FAILED` until app builds land. A test setting makes the gate's apps with the code a first deploy will call, and no app runs a pod.
+- A deploy refuses any exposure but `none`, and any egress, until those land. So the deploy gate checks those two fields only against an app row it edits.
 - No app runs a pod yet, so no app failure reaches the triage queue on a box. The unit tests drive app failures.
 - The gate's triage tasks start with no launch, so no agent CLI reads the prompt. The gate checks the prompt the task would fetch.
 - No taint clear waits for a workspace's lock yet: clears come with milestone 8. A unit test passes a stand-in through the same lock.

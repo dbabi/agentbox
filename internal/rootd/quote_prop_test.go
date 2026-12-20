@@ -1,7 +1,6 @@
 package rootd
 
 import (
-	"agentbox/internal/appspec"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -12,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/appspec"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )

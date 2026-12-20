@@ -68,7 +68,7 @@ plant() { mkdir -p $BD && printf x > "$BD/${BASE##*:}.tar" && printf '%s\n' "$CF
   { cat $BL; echo "$BASE"; } | LC_ALL=C sort -u > $BL.new && mv $BL.new $BL; }
 # alerts REASON: the ALERT records of REASON in the audit chain
 alerts() { cat $AU/seg-*.jsonl | grep -c "\"type\":\"ALERT\".*\"reason\":\"$1\"" || :; }
-# intents ID KIND: the chain's records of TYPE KIND for op ID
+# recs ID TYPE: how many of the chain's records for op ID are of TYPE
 recs() { cat $AU/seg-*.jsonl | grep "\"opId\":\"$1\"" | grep -c "\"type\":\"$2\"" || :; }
 # budget KEY=VALUE...: budgets.toml with just those keys, through budget.set
 budget() { for kv; do echo "${kv%%=*} = ${kv#*=}"; done | $B budget set >/dev/null; }

@@ -178,7 +178,6 @@ rm -f $G/stop $G/probes; s=$(date +%s)
   [ "$(code $G/rep) $(what $G/rep) $(den $G/rep limit)" = "ADMISSION_REJECTED context_too_large 65536" ] &&
   [ "$(grep -c . $G/probes)" -ge 1 ] && [ "$(sort -n $G/probes | tail -1)" -lt 2000 ] && [ "$(held)" = 0 ]
 EOF
-  rm -f /run/systemd/system/agentbox-rootd.service.d/50-app-gate.conf 2>/dev/null || :
   failed && exit 1
   log "app gate: all checks passed" ;;
 *) die "unknown stage $s" ;;
