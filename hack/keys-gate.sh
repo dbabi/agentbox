@@ -591,10 +591,10 @@ journalctl -b -u agentbox-keys -o short-precise --since "$C4"
 journalctl -b -u agentbox-rootd -o short-precise --since "$C4" | grep -E "svc=keys|resolve-keys" || :
 
 # --- #18, #287: the local LLM, the real agentbox-llm@task behind agentbox-llm-proxy@task ---
-# the model the host staged: the fetch unit, its gate drop-in gone, finds a staged file that verifies and fetches
-# nothing, and its root step installs it and starts both proxy sockets and decide's instance
+# the model the host staged: the fetch unit, its gate condition met (hack/gate.sh's drop-in), finds a staged file that
+# verifies and fetches nothing, and its root step installs it and starts both proxy sockets and decide's instance
 LM=/var/lib/agentbox/models/ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e.gguf
-rm -rf /etc/systemd/system/agentbox-model-fetch.service.d && systemctl daemon-reload
+touch /etc/agentbox/gate-model-fetch
 check "#287 the fetch unit installs the staged pinned model with no download, and both proxy sockets listen" '
   systemctl start agentbox-model-fetch.service && [ "$(stat -c "%U %a" $LM)" = "root 444" ] && journalctl -b -u agentbox-model-fetch -o cat | grep -q "model install: .* in place" &&
   i=0; until [ -S /run/agentbox-llm/llama.sock ] && systemctl is-active -q agentbox-llm@decide.service; do i=$((i+1)); [ $i -lt 120 ] || exit 1; sleep 1; done'
@@ -613,8 +613,10 @@ check "  ... a tainted task (task.taint_self) is served by that same instance, w
 check "#18 an untainted agent never gets output from that instance: keys had rootd restart it (llm.recycle) first" '
   task kb "$LQ" > $G/lo3; cat $G/lo3
   head -1 $G/lo3 | grep -qx 200 && I3=$(inv) && [ -n "$I3" ] && [ "$I3" != "$I1" ] && journalctl -b -u agentbox-rootd -o cat | grep -q "llm.recycle: agentbox-llm@task.service restarted"'
-# the rest of this gate runs as it did with no model: decide's instance holds about 0.8 GB from boot
-systemctl stop agentbox-llm-proxy@task.socket agentbox-llm-proxy@decide.socket agentbox-llm@decide.service agentbox-llm@task.service; rm -f $LM
+# the rest of this gate runs as it did with no model: decide's instance holds about 0.8 GB from boot. With the
+# condition file gone, the fetch timer can't fetch the model again before the reboots and os apply cycles
+systemctl stop agentbox-llm-proxy@task.socket agentbox-llm-proxy@decide.socket agentbox-llm@decide.service agentbox-llm@task.service
+rm -f $LM /etc/agentbox/gate-model-fetch
 
 # --- #90: an attach session reaches its model only through keys; its proxy socket only refuses ---
 check "#90 agent add ks, for attach sessions" '{ $B agent add --name ks || $B agent list | grep -q "\"name\":\"ks\""; } && u=$(id -u ag-ks) &&
