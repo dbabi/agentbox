@@ -52,6 +52,12 @@ var Gpgv = func(keyring, file string) (text, status []byte, err error) {
 	if out.over {
 		return nil, st, errors.New("gpgv: the signed text is over 16 MiB")
 	}
+	// gpgv exits 2 when it lacks the key of one signature, even if another is good: a second signer, as in an archive
+	// key rotation, which apt accepts too. Then signedBy decides on the origin's key.
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 2 && missingKeysOnly(st) {
+		err = nil
+	}
 	if err != nil {
 		return nil, st, fmt.Errorf("gpgv %s: %v: %s", filepath.Base(file), err, bytes.TrimSpace(errb.b))
 	}
@@ -81,6 +87,29 @@ func signedBy(status []byte, fpr string) error {
 		return fmt.Errorf("gpgv: no good signature by %s", fpr)
 	}
 	return nil
+}
+
+// missingKeysOnly reports whether gpgv's status lines hold a signature it could not check for want of its key (ERRSIG
+// with reason 9) and no other failure: no ERRSIG of another reason, and no ERROR, FAILURE, NODATA, UNEXPECTED or
+// BADARMOR, as a second message in the file or a damaged one gives.
+func missingKeysOnly(status []byte) bool {
+	missing := false
+	for _, l := range strings.Split(string(status), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 2 || f[0] != "[GNUPG:]" {
+			continue
+		}
+		switch f[1] {
+		case "ERRSIG":
+			if len(f) < 8 || f[7] != "9" {
+				return false
+			}
+			missing = true
+		case "ERROR", "FAILURE", "NODATA", "UNEXPECTED", "BADARMOR":
+			return false
+		}
+	}
+	return missing
 }
 
 // Release is what a verified InRelease says: its suite and codename, its date, and the SHA-256 and size of each index

@@ -455,4 +455,25 @@ func TestMaintRun(t *testing.T) {
 	if _, _, _, ok := r.s.osp.current(); !ok {
 		t.Error("a failed refresh dropped the snapshot")
 	}
+	// a refresh whose lists moved keeps the snapshot it replaced, which a binding that read it may still plan from,
+	// until the next one moves them again
+	r.fail = nil
+	var ids []string
+	for _, add := range []string{pkgStanza("tree", "2.1", "tree21"), pkgStanza("vim", "9.1", "vim91")} {
+		s1, _, _, _ := r.s.osp.current()
+		r.pkgs["ubuntu/resolute"] += add
+		if rep := r.s.admin(request{Op: "maint.run"}, peer{uid: 0}); rep["lists"] != "refreshed" {
+			t.Fatalf("maint.run: %v", rep)
+		}
+		s2, _, _, _ := r.s.osp.current()
+		if s2.ID == s1.ID {
+			t.Fatal("new lists, the same snapshot")
+		}
+		ids = append(ids, s1.ID)
+	}
+	for i, want := range []bool{false, true} {
+		if _, err := os.Stat(filepath.Join(r.s.osp.dir, ids[i])); (err == nil) != want {
+			t.Errorf("snapshot %d of 3: kept %v, want %v", i+1, err == nil, want)
+		}
+	}
 }

@@ -207,6 +207,20 @@ func TestGpgv(t *testing.T) {
 	if _, st, err := Gpgv("testdata/test-key.gpg", bad); err == nil && signedBy(st, fpr) == nil {
 		t.Error("a changed InRelease passed")
 	}
+	// a second signer the keyring doesn't hold, as in a key rotation: gpgv exits 2, and the known key's signature counts
+	const fpr2 = "C22FFF9AAFDBC6DDD0B77AA489331F93FE3B68DE"
+	if text2, st, err := Gpgv("testdata/test-key2.gpg", "testdata/InRelease.two"); err != nil || signedBy(st, fpr2) != nil || string(text2) != string(text) {
+		t.Errorf("two signers, one known: %q, %q, %v", text2, st, err)
+	}
+	if _, st, err := Gpgv("testdata/test-key.gpg", "testdata/InRelease.two"); err == nil && signedBy(st, fpr) == nil {
+		t.Error("two signers, neither the keyring's, passed")
+	}
+	// two signed messages in one file: gpgv exits 2 with an ERROR, which fails whatever else it says
+	twice := filepath.Join(t.TempDir(), "InRelease")
+	os.WriteFile(twice, append(append([]byte{}, b...), b...), 0o644)
+	if _, _, err := Gpgv("testdata/test-key.gpg", twice); err == nil {
+		t.Error("two messages in one InRelease passed")
+	}
 }
 
 func must[T any](v T, err error) T {
@@ -223,6 +237,15 @@ func TestSignedBy(t *testing.T) {
 		good + "[GNUPG:] EXPKEYSIG 2 y\n": false, "[GNUPG:] VALIDSIG " + k + " 2026-12-19 1 0 4 0 1 10 01 " + ops.TailscaleKey + "\n": false, "": false} {
 		if (signedBy([]byte(st), k) == nil) != ok {
 			t.Errorf("signedBy(%q) passed %v", st, !ok)
+		}
+	}
+	// gpgv's exit 2 is a missing key's only with an ERRSIG of reason 9 and no other failure
+	nokey := "[GNUPG:] ERRSIG 2 22 10 01 1 9 X\n[GNUPG:] NO_PUBKEY 2\n"
+	for st, ok := range map[string]bool{good + nokey: true, nokey: true, good: false, good + "[GNUPG:] ERRSIG 2 22 10 01 1 4 X\n": false,
+		good + nokey + "[GNUPG:] ERROR proc_pkt.plaintext 89_BAD_DATA\n": false, nokey + "[GNUPG:] NODATA 1\n": false,
+		nokey + "[GNUPG:] FAILURE gpg-exit 33554433\n": false} {
+		if missingKeysOnly([]byte(st)) != ok {
+			t.Errorf("missingKeysOnly(%q) = %v", st, !ok)
 		}
 	}
 }

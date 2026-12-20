@@ -49,6 +49,7 @@ type osPlanner struct {
 
 	mu      sync.Mutex
 	snap    *osplan.Snapshot
+	prev    string // the snapshot the last refresh replaced: a binding that read it before may still plan from it
 	idx     *osplan.Index
 	fetched time.Time
 	dates   map[string]time.Time
@@ -224,16 +225,21 @@ func (p *osPlanner) refreshLocked() error {
 		return err
 	}
 	p.mu.Lock()
+	if p.snap != nil && p.snap.ID != s.ID {
+		p.prev = p.snap.ID
+	}
 	p.snap, p.idx, p.fetched, p.dates = s, x, rec.FetchedAt, rec.Dates
 	p.mu.Unlock()
 	log.Printf("os plan: lists refreshed: snapshot %s, %d origins, %d stanzas left out", s.ID, len(s.Origins), x.Skipped())
 	return nil
 }
 
-// prune removes every snapshot but the current one and those keep names: the ones an open os row binds.
+// prune removes every snapshot but the current one, the one it replaced, and those keep names: the ones an open os row
+// binds. A binding that read the replaced one before maint.run's refresh is still planning from it, and its row isn't
+// in keep until the binding ends.
 func (p *osPlanner) prune(keep []string) {
 	p.mu.Lock()
-	cur := ""
+	cur, prev := "", p.prev
 	if p.snap != nil {
 		cur = p.snap.ID
 	}
@@ -243,7 +249,7 @@ func (p *osPlanner) prune(keep []string) {
 		return
 	}
 	for _, e := range es {
-		if n := e.Name(); e.IsDir() && n != cur && !slices.Contains(keep, n) {
+		if n := e.Name(); e.IsDir() && n != cur && n != prev && !slices.Contains(keep, n) {
 			if err := os.RemoveAll(filepath.Join(p.dir, n)); err != nil {
 				log.Printf("os plan: %s: %v", n, err)
 			}
