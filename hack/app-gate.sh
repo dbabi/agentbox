@@ -69,7 +69,7 @@ box() { { echo ". /run/ag/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
 # approve ID: approver #1's SSHSIG over row ID's H, made on the Mac with the VM key as the laptop makes it, through
 # pending approve's stdin as the admin; PASS line NAME if rootd answers approved
 approve() { sig=$(mktemp "$VM/sig.XXXXXX") && printf %s "$(box "h $2")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm" > "$sig" &&
-  r=$(hack/vm.sh ssh "$B pending approve --id $2" < "$sig" 2>>"$LOG"); rm -f "$sig"; echo "approve $2: $r" >> "$LOG"
+  r=$(hack/vm.sh ssh "$B pending approve --id $2" < "$sig" 2>>"$LOG" || :); rm -f "$sig"; echo "approve $2: $r" >> "$LOG"
   if [ "$r" = '{"ok":true,"state":"approved"}' ]; then log "PASS $1"; else log "FAIL $1"; fi; }
 # rowid NAME: the pending id a check stored as $G/NAME.id
 rowid() { box "cat \$G/$1.id"; }
@@ -213,12 +213,13 @@ build)
   copylib
   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$VM/app-probe" ./hack/app-gate/probe || die "build the probe"
   hack/vm.sh ssh 'cat > /tmp/app-probe' < "$VM/app-probe" || die "copy the probe"
-  vcheck "setup: rootd starts tasks with no launch and holds its runner while \$G/hold exists, agentboxd takes the sh CLI; agents ba and bb; the release's own base, pulled from Docker Hub, is ready" <<'EOF'
+  # ask.agent_24h counts a name's asks, a removed agent's too: a rerun on the same box re-adds ba and bb
+  vcheck "setup: rootd starts tasks with no launch and holds its runner while \$G/hold exists, agentboxd takes the sh CLI; agents ba and bb, 100 asks a day; the release's own base, pulled from Docker Hub, is ready" <<'EOF'
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_CLAIM_HOLD=%s\n' $G/hold > $RS/agentbox-rootd.service.d/50-app-build.conf &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-app-gate.conf && rm -f $G/hold &&
   systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
-  for a in ba bb; do $B agent add --name $a >/dev/null || exit 1; done && install -m 0755 /tmp/app-probe $G/probe &&
+  budget ask.agent_24h=100 && for a in ba bb; do $B agent add --name $a >/dev/null || exit 1; done && install -m 0755 /tmp/app-probe $G/probe &&
   i=0; until r=$(rbase) && [ -n "$r" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; echo "$r" > $G/rbase; echo "base $r ready after $i s"
 EOF
   failed && die "the box setup failed; see $OUT and $LOG"
@@ -292,11 +293,12 @@ EOF
     "e:image_env:IMAGE_ENV:ENV a*b=1:RUN true"; do
     n=${x%%:*} r=${x#*:}; what=${r%%:*} r=${r#*:}; code=${r%%:*} r=${r#*:}; l1=${r%%:*} l2=${r#*:}
     vcheck "the image check: a build with '$l1' and '$l2' asks" <<EOF
-bctx ba i$n "Containerfile=\$(cf 'COPY . /app' '$l1' '$l2' 'CMD ["/app/run"]')" && deploy ba web i$n && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/i$n.id
+app ba web image_digest > \$G/img.keep && images ba web > \$G/img.before && bctx ba i$n "Containerfile=\$(cf 'COPY . /app' '$l1' '$l2' 'CMD ["/app/run"]')" &&
+  deploy ba web i$n && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/i$n.id
 EOF
     approve "  ... a human approves it" "$(rowid i$n)"
     vcheck "  ... the build runs and the check refuses its image: EFFECT_FAILED{$what} to the agent, $code in the DENY record the human reads with agentbox audit denial; the image is removed, and the app keeps its image" <<EOF
-id=\$(cat \$G/i$n.id) && img=\$(app ba web image_digest) && images ba web > \$G/img.before && waitst \$id failed 900 && [ "\$(rsn \$id)" = EFFECT_FAILED:$what ] &&
+id=\$(cat \$G/i$n.id) && img=\$(cat \$G/img.keep) && [ -n "\$img" ] && waitst \$id failed 900 && [ "\$(rsn \$id)" = EFFECT_FAILED:$what ] &&
   [ "\$(built \$id)" = 1 ] && denied \$id $what $code && [ "\$(app ba web image_digest)" = "\$img" ] && images ba web | cmp -s - \$G/img.before
 EOF
   done

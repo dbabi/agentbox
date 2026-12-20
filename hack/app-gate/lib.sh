@@ -109,4 +109,4 @@ denied() { t=$(sq 'select task from pending where id=?' "$1"); i=$(cat $AU/seg-*
 for l in sys.stdin:
     r=json.loads(l); b=r.get("body") or {}
     if r.get("type")=="DENY" and b.get("op")=="app.deploy" and b.get("task")==sys.argv[1] and b.get("code")=="EFFECT_FAILED" and b.get("what")==sys.argv[2] and b.get("detail","").startswith(sys.argv[3]+":"):
-        print(b["id"])' "$t" "$2" "$3" | tail -1) && [ -n "$i" ] && $B audit denial "$i" | tee /dev/stderr | grep -q "detail=$3:"; }
+        print(b["id"])' "$t" "$2" "$3" | tail -1) && [ -n "$i" ] && $B audit denial "$i" | tee /dev/stderr | grep -Eq "detail=\"?$3:"; }
