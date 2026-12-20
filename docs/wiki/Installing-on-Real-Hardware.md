@@ -135,7 +135,7 @@ At first boot, the box downloads a signed agentbox release and installs it. Buil
 make release VERSION=0.0.1 MINISIGN_KEY="$HOME/agentbox-keys/minisign.key"
 ```
 
-It asks for the signing key's password. Then it prints:
+It asks for the signing key's password five times, once for each file it signs. It also writes four laptop CLI archives, `dist/agentbox-cli-0.0.1-*`, which the box does not need. The output ends with:
 
 ```
 wrote dist/agentbox-0.0.1.tgz and dist/agentbox-0.0.1.tgz.minisig
