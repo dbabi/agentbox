@@ -27,6 +27,9 @@ Restart=on-failure
 # a start check's refusal (rootd.ExitRefused) ends the start as failed: in direct mode a restart never ends the start
 # job, so systemctl start and restart would hang for as long as rootd refuses (#256). A crash still restarts it.
 RestartPreventExitStatus=78
+# a refusal stops rootd's sockets too: a call on one of them would start rootd again, and again, each start refusing,
+# until the socket's trigger limit, which holds only while 20 starts fit in 2 s (#814). A start of rootd starts them.
+ExecStopPost=-/bin/sh -c '[ "$$EXIT_CODE $$EXIT_STATUS" != "exited 78" ] || exec systemctl stop --no-block $$(systemctl show -P TriggeredBy %n)'
 RestartSec=2s
 # at SIGTERM rootd answers new requests "stopping" and waits up to 60 s for those in flight (their effect and audit
 # RESULT). mixed: the SIGTERM goes to rootd alone, so the helpers those requests wait for (systemctl, btrfs, nft, the
