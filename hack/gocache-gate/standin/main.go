@@ -3,11 +3,11 @@
 // Command standin is hack/gocache-gate.sh's two test builds of the proxy (A-G6's that writes no taint record, A-G8's
 // hostile one), built for the guest and run as agentbox-proxy in a transient gocache-standin.service with
 // svc-proxy.sock from systemd, while the release's agentbox-proxy and its socket unit are stopped. It serves the real
-// Go module cache (internal/proxy/gocache) on each task's proxy.sock, tunnels CONNECT proxy.golang.org:443 to the
-// gate's fake upstream after the task's taint record, and refuses every other request in the §5.6 CONNECT format. It
-// logs every request it gets. Test fixture: never shipped.
+// Go module cache (internal/proxy/gocache) on each task's proxy.sock, tunnels CONNECT proxy.golang.org:443 and
+// sum.golang.org:443 to the gate's fake upstreams after the task's taint record, and refuses every other request in
+// the §5.6 CONNECT format. It logs every request it gets. Test fixture: never shipped.
 //
-//	standin serve -upstream 10.0.2.2:7801 -vkey FILE -ca FILE -log FILE [-no-taint] [-hostile]
+//	standin serve -upstream 10.0.2.2:7801 -sum-upstream 10.0.2.2:7851 -vkey FILE -ca FILE -log FILE [-no-taint] [-hostile]
 //	standin btrfs-probe [-no-filter] DIR   BTRFS_IOC_SUBVOL_CREATE on DIR under the service filter, plain and with
 //	                                       0xdead00000000 in cmd; prints each errno
 //	standin watch DIR SECONDS              counts inotify events on DIR and its subdirs for SECONDS, but a dir's own
@@ -77,7 +77,8 @@ func main() {
 
 type standin struct {
 	cache            *gocache.Cache
-	upstream         string
+	upstream         string // the fake proxy.golang.org
+	sumUpstream      string // the fake sum.golang.org
 	noTaint, hostile bool
 	logMu            sync.Mutex
 	logf             *os.File
@@ -95,6 +96,7 @@ type taskSock struct {
 func serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	up := fs.String("upstream", "", "the fake proxy.golang.org, host:port")
+	sumUp := fs.String("sum-upstream", "", "the fake sum.golang.org, host:port")
 	vkey := fs.String("vkey", "", "the checksum database key file")
 	ca := fs.String("ca", "", "the upstream's CA, PEM")
 	logPath := fs.String("log", "", "the request log")
@@ -122,7 +124,7 @@ func serve(args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &standin{upstream: *up, noTaint: *noTaint, hostile: *hostile, logf: lf, tasks: map[string]*taskSock{}}
+	s := &standin{upstream: *up, sumUpstream: *sumUp, noTaint: *noTaint, hostile: *hostile, logf: lf, tasks: map[string]*taskSock{}}
 	b, err := budgets.Read(budgets.Path)
 	if err != nil {
 		log.Fatal(err)
@@ -136,11 +138,11 @@ func serve(args []string) {
 	lim.ReserveBytes = b.Get("disk.reserve_bytes")
 	s.cache = gocache.New(gocache.Config{Root: cacheRoot, Key: strings.TrimSpace(string(k)), Roots: pool,
 		Limits: func() (gocache.Limits, error) { return lim, nil },
-		Upstream: func(ctx context.Context, task string) (net.Conn, error) {
+		Upstream: func(ctx context.Context, task, host string) (net.Conn, error) {
 			if !s.live(task) {
 				return nil, errors.New("no live task") // the proxy makes no upstream request without one
 			}
-			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", s.upstream)
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", s.addr(host))
 		},
 		Audit: s.audit,
 		Alert: func(agent, reason string) {
@@ -150,17 +152,17 @@ func serve(args []string) {
 		},
 		Allowed: func(agent string) bool {
 			l, err := resolve.LoadLists(resolve.EgressDir)
-			return err == nil && l.Allowed("proxy", agent, taskenv.GoProxyEntry)
+			return err == nil && taskenv.GoCache(l, agent)
 		},
 		Private: func(agent string) string { p, _ := taskenv.ReadGoPrivate(resolve.EgressDir, agent); return p },
 		Live:    s.live,
 	})
-	log.Printf("standin: limits %+v, upstream %s, no-taint %v, hostile %v", lim, s.upstream, s.noTaint, s.hostile)
+	log.Printf("standin: limits %+v, upstreams %s and %s, no-taint %v, hostile %v", lim, s.upstream, s.sumUpstream, s.noTaint, s.hostile)
 	// the start sweep, for each agent whose list can fill: data/cache itself is closed to this uid
 	var agents []string
 	if l, err := resolve.LoadLists(resolve.EgressDir); err == nil {
 		for a := range l.Agent {
-			if l.Allowed("proxy", a, taskenv.GoProxyEntry) {
+			if taskenv.GoCache(l, a) {
 				agents = append(agents, a)
 			}
 		}
@@ -206,6 +208,14 @@ func (s *standin) audit(rec map[string]any) error {
 		return nil // the broken build: an ACK it never asked for
 	}
 	return audit.Send(auditSock, rec)
+}
+
+// addr is the fake upstream for host: sum.golang.org's, or proxy.golang.org's.
+func (s *standin) addr(host string) string {
+	if host == gocache.SumHost {
+		return s.sumUpstream
+	}
+	return s.upstream
 }
 
 func (s *standin) live(task string) bool {
@@ -321,8 +331,8 @@ func (s *standin) conn(task string, t *taskSock, c *net.UnixConn) {
 	}
 }
 
-// connect tunnels CONNECT proxy.golang.org:443 to the fake upstream, after the task's taint record; anything else is
-// refused as the proxy would.
+// connect tunnels CONNECT proxy.golang.org:443 and sum.golang.org:443 to their fake upstreams, after the task's taint
+// record; anything else is refused as the proxy would.
 func (s *standin) connect(task string, t *taskSock, c net.Conn, br *bufio.Reader, target string) {
 	e, err := resolve.ParseEntry(target)
 	sub := ops.Subject{Host: e.Host, Port: int64(e.Port)}
@@ -335,7 +345,7 @@ func (s *standin) connect(task string, t *taskSock, c net.Conn, br *bufio.Reader
 		c.Write(ops.ConnectReply(ops.Deny(ops.EgressNotAllowlisted, what, ops.Slots{By: "proxy", Subject: sub})))
 		return
 	}
-	if e != taskenv.GoProxyEntry {
+	if e != taskenv.GoProxyEntry && e != taskenv.GoSumEntry {
 		c.Write(ops.ConnectReply(ops.Deny(ops.EgressResolveFailed, "unavailable", ops.Slots{By: "proxy", Subject: sub})))
 		return
 	}
@@ -343,7 +353,7 @@ func (s *standin) connect(task string, t *taskSock, c net.Conn, br *bufio.Reader
 		c.Write(ops.ConnectReply(ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "proxy", Subject: sub})))
 		return
 	}
-	up, err := net.DialTimeout("tcp", s.upstream, 10*time.Second)
+	up, err := net.DialTimeout("tcp", s.addr(e.Host), 10*time.Second)
 	if err != nil {
 		c.Write(ops.ConnectReply(ops.Deny(ops.EgressDialFailed, "refused", ops.Slots{By: "proxy", Subject: sub})))
 		return

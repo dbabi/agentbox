@@ -12,6 +12,10 @@ import (
 // UTF-8 mode obeys the 8-bit C1 controls inside the UTF-8 text that passes. Other CSI and ESC sequences and all other
 // text pass, so TUIs still work. A sequence split across writes is handled: the state carries over.
 type Filter struct {
+	// ASCII passes no byte past 0x7F: each character that would pass as UTF-8 becomes '?'. It is for a terminal that may
+	// not decode UTF-8, which would read the bytes 0x80-0x9F inside that text as C1 controls (#497).
+	ASCII bool
+
 	w     io.Writer
 	st    state
 	seq   []byte // the CSI or ESC sequence held until its final byte
@@ -181,7 +185,11 @@ func (f *Filter) text(b byte) {
 		return
 	}
 	r, n := utf8.DecodeRune(f.u8)
-	if n == len(f.u8) && !(r == utf8.RuneError && n == 1) && r > 0x9f { // valid, and not C1
+	switch {
+	case n != len(f.u8) || r == utf8.RuneError && n == 1 || r <= 0x9f: // invalid, or C1
+	case f.ASCII:
+		f.out = append(f.out, '?')
+	default:
 		f.out = append(f.out, f.u8...)
 	}
 	f.u8 = f.u8[:0]

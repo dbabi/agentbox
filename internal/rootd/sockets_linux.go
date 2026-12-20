@@ -145,7 +145,7 @@ func (s *server) serve(name string, c *net.UnixConn) {
 			log.Printf("%s: uid %d sent ancillary data: connection closed", name, p.uid)
 			return
 		}
-		buf = append(buf, b[:n]...)
+		buf = append(buf, b[:max(n, 0)]...) // a failed recvmsg gives -1: a peer gone with a reply unread (ECONNRESET), a close
 		for {
 			i := bytes.IndexByte(buf, '\n')
 			if i < 0 {

@@ -33,7 +33,7 @@ func (fakeAccounts) Lookup(a string) (Account, error) {
 type rig struct {
 	t       *tasks
 	db      *sql.DB
-	mu      sync.Mutex // guards records: task.stop sends some records from its own goroutines
+	mu      sync.Mutex // guards records and calls: task.stop sends some records and revokes from its own goroutines
 	records []map[string]any
 	calls   []string
 	launch  [][]string
@@ -55,10 +55,10 @@ func newRig(t *testing.T) *rig {
 		EgressDir: filepath.Join(dir, "egress"), WitnessRoot: dir,
 		Seccomp: "/s.json", Image: "img", Now: func() time.Time { return now },
 		Launch:  func(a []string) error { r.launch = append(r.launch, a); return nil },
-		RunAs:   func(uint32, []string, ...string) error { r.calls = append(r.calls, "podman rm"); return nil },
-		MakeDir: func(p, owner string, gid uint32) error { r.calls = append(r.calls, "mkdir "+p+" "+owner); return nil },
+		RunAs:   func(uint32, []string, ...string) error { r.call("podman rm"); return nil },
+		MakeDir: func(p, owner string, gid uint32) error { r.call("mkdir " + p + " " + owner); return nil },
 		Svc: func(svc string, req map[string]any) (map[string]any, error) {
-			r.calls = append(r.calls, svc+" "+req["call"].(string))
+			r.call(svc + " " + req["call"].(string))
 			if svc != "gate" {
 				return nil, ErrNoSvc
 			}
@@ -82,6 +82,13 @@ func newRig(t *testing.T) *rig {
 			return rep, nil
 		}}
 	return r
+}
+
+// call notes one call of a fake.
+func (r *rig) call(c string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, c)
 }
 
 // recs is a copy of the audit records so far, safe to read while task.stop's goroutines still send.

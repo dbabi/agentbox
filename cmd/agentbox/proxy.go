@@ -32,9 +32,9 @@ const (
 // task's proxy.sock. It installs the service btrfs seccomp filter first (§2 Common hardening). svc-proxy.sock comes
 // from its .socket unit; on rootd's register it binds the task's proxy.sock in the dir rootd made, on revoke it also
 // closes both ends of the task's tunnels (#525), cancels the task's cache fills and ends the task's DENY records (§9:
-// its DENY_FLOOD), and cache.purge{agent} empties that agent's store. Every 5 s it closes the tunnels whose agent's
-// lists dropped their entry (§6.2). At start it sweeps the stores and rebinds rootd's live tasks, so a running task
-// survives a proxy restart (§2.1).
+// its DENY_FLOOD), and cache.purge{agent} empties that agent's store and closes it. Every 5 s it closes the tunnels
+// whose agent's lists dropped their entry (§6.2), and the stores rootd deleted or made again. At start it sweeps the
+// stores and rebinds rootd's live tasks, so a running task survives a proxy restart (§2.1).
 func cmdProxy(args []string) error {
 	if err := parse(flag.NewFlagSet("proxy", flag.ContinueOnError), args); err != nil {
 		return err
@@ -61,12 +61,13 @@ func cmdProxy(args []string) error {
 		log.Printf("cache: checksum database key %s (AGENTBOX_TEST_SUMDB)", k)
 	}
 	cache := gocache.New(gocache.Config{Root: proxyCacheRoot, Key: key, Audit: send, Limits: cacheLimits, Live: s.Live,
-		// a fill dials as a CONNECT does (§6.3): rootd's answers for the task, which must still be live
-		Upstream: func(ctx context.Context, task string) (net.Conn, error) {
+		// a fill dials as a CONNECT does (§6.3): rootd's answers for the task, which must still be live, and for host's
+		// own entry, which rootd checks on the task's agent's lists
+		Upstream: func(ctx context.Context, task, host string) (net.Conn, error) {
 			if !s.Live(task) {
 				return nil, errors.New("no live task")
 			}
-			return dial.Dialer{Sock: proxyResolveSock, Task: task}.DialContext(ctx, "tcp", taskenv.GoProxyEntry.String())
+			return dial.Dialer{Sock: proxyResolveSock, Task: task}.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 		},
 		Alert: func(agent, reason string) {
 			l, err := lineCall(proxyResolveSock, map[string]any{"op": "cache.alert", "agent": agent, "reason": reason}, proxyListLiveWait)
@@ -80,7 +81,7 @@ func cmdProxy(args []string) error {
 		},
 		Allowed: func(agent string) bool {
 			l, err := resolve.LoadLists(resolve.EgressDir)
-			return err == nil && l.Allowed("proxy", agent, taskenv.GoProxyEntry)
+			return err == nil && taskenv.GoCache(l, agent)
 		},
 		Private: func(agent string) string {
 			p, err := taskenv.ReadGoPrivate(resolve.EgressDir, agent)
@@ -100,6 +101,7 @@ func cmdProxy(args []string) error {
 	go func() { // rootd cuts no flow of an entry another agent's list still names
 		for range time.Tick(proxy.RecheckEvery) {
 			ps.Recheck()
+			cache.CloseGone() // so no open store keeps a removed agent's cache subvolume from going (#412)
 		}
 	}()
 	go func() { // idle eviction: local work, no network
@@ -133,8 +135,8 @@ func cacheLimits() (gocache.Limits, error) {
 	return lim, nil
 }
 
-// cacheAgents are the agents whose lists hold proxy.golang.org:443, the only ones whose stores can fill: data/cache is
-// root-owned 0711, so the proxy can't list it. A deputy host is never in common.list (§6.2).
+// cacheAgents are the agents whose lists hold proxy.golang.org:443 and sum.golang.org:443, the only ones whose stores
+// can fill: data/cache is root-owned 0711, so the proxy can't list it. A deputy host is never in common.list (§6.2).
 func cacheAgents() []string {
 	l, err := resolve.LoadLists(resolve.EgressDir)
 	if err != nil {
@@ -143,7 +145,7 @@ func cacheAgents() []string {
 	}
 	var out []string
 	for a := range l.Agent {
-		if l.Allowed("proxy", a, taskenv.GoProxyEntry) {
+		if taskenv.GoCache(l, a) {
 			out = append(out, a)
 		}
 	}
