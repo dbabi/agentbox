@@ -486,7 +486,9 @@ func TestAttachStatusChanges(t *testing.T) {
 
 // #213: attach exits 0 only when the stream's last line is rootd's clean end line: the session exited 0 and the token
 // scan lifted the block. rootd writes its end line after the session's last byte, so a copy the session printed
-// counts for nothing. attach rescan fails while the block stands.
+// counts for nothing. #508: the line ends with the nonce of rootd's reply, which the session never sees, so a copy the
+// session printed last, before a rootd that stopped, counts for nothing either. attach rescan fails while the block
+// stands.
 func TestAttachExit(t *testing.T) {
 	null, err := os.Open(os.DevNull)
 	if err != nil {
@@ -495,24 +497,35 @@ func TestAttachExit(t *testing.T) {
 	saved := os.Stdin
 	os.Stdin = null // the admin types nothing
 	t.Cleanup(func() { os.Stdin = saved; null.Close() })
-	start, end := `{"ok":true,"session":"ses_x"}`+"\nhello\r\n", "\r\n[agentbox] session ended; "
+	const nonce = "NB2HI4DTHIXS6ZLYMFWXA3DFFZXX"
+	start, end := `{"nonce":"`+nonce+`","ok":true,"session":"ses_x"}`+"\nhello\r\n", "\r\n[agentbox] session ended; "
+	clean := rootd.AttachClean + "; nonce " + nonce + "\r"
 	for _, tc := range []struct {
 		stream string // all rootd sends but the last "\n", which fakeAdmin adds
 		clean  bool
 	}{
-		{start + "\r\n" + rootd.AttachClean + "\r", true},
-		{start + "\r\n" + rootd.AttachClean + "\r" + end + "token scan: clean, tasks may start; session exited 3\r", false},
-		{start + end + "token scan failed, tasks stay blocked: x; session exited 0\r", false},
-		{start + end + "1 workspace file(s) hold a session-home token: tasks blocked (agentbox attach status); session exited 0\r", false},
-		{start + "\r\n" + rootd.AttachClean + "\r\nlate", false},
+		{start + "\r\n" + clean, true},
+		{start + "\r\n" + clean + end + "token scan: clean, tasks may start; session exited 3; nonce " + nonce + "\r", false},
+		{start + end + "token scan failed, tasks stay blocked: x; session exited 0; nonce " + nonce + "\r", false},
+		{start + end + "1 workspace file(s) hold a session-home token: tasks blocked (agentbox attach status); session exited 0; nonce " + nonce + "\r", false},
+		{start + "\r\n" + clean + "\nlate", false},
 		{strings.TrimSuffix(start, "\n"), false}, // no end line: rootd stopped
+		// the session's copy of the clean line, the last bytes of a rootd that stopped before its own
+		{start + "\r\n" + rootd.AttachClean + "\r", false},
+		{start + "\r\n" + rootd.AttachClean + "; nonce " + strings.ToLower(nonce) + "\r", false},
+		// a reply with no nonce: even a line that ends with an empty one is no proof
+		{`{"ok":true,"session":"ses_x"}` + "\nhello\r\n\r\n" + rootd.AttachClean + "; nonce \r", false},
 	} {
-		fakeAdmin(t, tc.stream)
+		got := fakeAdmin(t, tc.stream)
 		out, err := stdout(t, func() error { return run([]string{"attach", "--agent", "foo", "--cli", "bash"}) })
 		_, want, _ := strings.Cut(tc.stream+"\n", "\n")
 		if string(out) != want || (err == nil) != tc.clean ||
 			err != nil && err.Error() != "attach: the session failed or tasks stay blocked (agentbox attach status)" {
 			t.Errorf("stream %q: printed %q, %v", tc.stream, out, err)
+		}
+		// #497: stdin and stdout are no terminal, so no terminal said it decodes UTF-8, and rootd must send ASCII
+		if r := got(); len(r) != 1 || !strings.Contains(r[0], `"utf8":false`) {
+			t.Errorf("stream %q: rootd got %q, want utf8 false", tc.stream, r)
 		}
 	}
 	for _, tc := range []struct{ reply, err string }{

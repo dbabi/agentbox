@@ -537,6 +537,7 @@ type request struct {
 	Rows      int      `json:"rows,omitempty"`
 	Cols      int      `json:"cols,omitempty"`
 	Term      string   `json:"term,omitempty"`
+	UTF8      bool     `json:"utf8,omitempty"` // agentbox attach saw the terminal decode UTF-8 (#497)
 	// agent.attach --ack-control-changes (§4.2): the digest of the changes the admin accepts; attach.rescan --ack-restart
 	AckControlChanges string `json:"ackControlChanges,omitempty"`
 	AckRestart        bool   `json:"ackRestart,omitempty"`

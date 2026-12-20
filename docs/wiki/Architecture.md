@@ -348,6 +348,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Support is planned after `agentbox mcp`, the MCP server for the box's operations (issue #101).
   A gate will test each deny first (issue #164).
 - The forwarders listen on `127.0.0.1:8080` for egress, `:8081` for LLM APIs and `:8082` for git.
+  A CONNECT on `:8081` or `:8082` gets a plain `405`, which names the egress forwarder: only `:8080` opens tunnels.
 - The forwarders lead to the task's own Unix sockets for the proxy, keys and git.
   A fourth socket reaches the gate in agentboxd.
   rootd creates these sockets for this task only, and revokes them when the task ends.
@@ -372,6 +373,8 @@ Each service runs as its own Linux user, with only the access it needs.
 - Tasks share no package caches but one: each agent's read-only [Go module cache](#the-go-module-cache), which only the proxy writes.
   Tools are baked into the task image.
   Today the default image is a small root file system with the host's `/usr` mounted read-only.
+  It also mounts the host's CA certificates, `/etc/ssl/certs`, read-only, so HTTPS clients can check a server's certificate.
+  The host's TLS keys, in `/etc/ssl/private`, stay out.
   The pinned image with Go, `image/task`, is built only in a test so far. The box builds it from milestone 7.
 
 ### Stopping a task
@@ -457,6 +460,14 @@ Each service runs as its own Linux user, with only the access it needs.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.
   The filter drops terminal escape sequences that could write to your clipboard or inject input.
+- `agentbox attach` first asks your terminal whether it decodes UTF-8.
+  If it doesn't, or doesn't answer in 2 seconds, each character past ASCII in the session's output shows as `?`.
+  The same holds when the input or output of `agentbox attach` is not a terminal.
+  A terminal outside UTF-8 mode would read some bytes of that text as control codes.
+- If `agentbox attach` exits or is killed, rootd stops the session.
+  When only its input ends, such as a pipe into it, the session keeps running.
+  A dropped SSH connection ends `agentbox attach` if ssh gave it a terminal, as `ssh -t` does.
+  Without a terminal, the drop ends only its input: the session runs on until its next output ends `agentbox attach`.
 - When the session ends, rootd stops its unit and checks that none of its processes is left.
   If one is, or rootd can't tell, tasks stay blocked, with an alert, until `agentbox attach rescan` finds none.
 - Then rootd scans the workspace for the login tokens the session held.
@@ -467,6 +478,8 @@ Each service runs as its own Linux user, with only the access it needs.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
 - `agentbox attach` ends with one line from rootd that gives the scan's result and the session's exit status.
   It exits 0 only when the session exited 0 and the scan was clean.
+  The line ends with a nonce, a random value that rootd sent `agentbox attach` at the start.
+  The session never sees it, so it can't fake the line.
 - `agentbox attach rescan --agent <name>` scans again and lifts a clean block.
   It exits 1 while the block stands.
   After a rootd restart, the token versions rootd saw are gone, so it lifts the block only with `--ack-restart`, once you have checked the workspace by hand.
