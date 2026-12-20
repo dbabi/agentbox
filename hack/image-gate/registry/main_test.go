@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -40,7 +45,7 @@ func TestRepos(t *testing.T) {
 	}
 	for name, want := range map[string]string{"good": "", "swapped": "", "diffids": "", "onbuild": image.ConfigKey, "label": image.Label,
 		"zstd": image.BadArchive, "dockerv2": image.BadArchive, "big": image.BadArchive, "httpredir": "", "privredir": "", "realmhttp": "",
-		"realmpriv": "", "slow": ""} {
+		"realmpriv": "", "slow": "", "whiteout": ""} {
 		r := rs[name]
 		if r == nil {
 			t.Fatalf("no repo %s", name)
@@ -52,6 +57,17 @@ func TestRepos(t *testing.T) {
 		if want == "" && layer != r.layerOf() {
 			t.Errorf("%s: its layer is %s, layerOf says %s", name, layer, r.layerOf())
 		}
+	}
+	// whiteout's layer is the one rootd's own check refuses, after the pull fetched it (#816)
+	zr, err := gzip.NewReader(bytes.NewReader(rs["whiteout"].blobs[rs["whiteout"].layerOf()]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(zr)
+	p := filepath.Join(t.TempDir(), "a.tar")
+	os.WriteFile(p, image.Build([][]byte{raw}, image.Config{}, "x"), 0o644)
+	if _, err := image.ArchiveCheck(p); code(err) != image.LayerName {
+		t.Errorf("whiteout's layer: %v, want %s", err, image.LayerName)
 	}
 	if d := rs["swapped"].layerOf(); sha(rs["swapped"].blobs[d]) == d {
 		t.Error("swapped serves its layer's own bytes")

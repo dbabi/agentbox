@@ -48,9 +48,9 @@ const (
 )
 
 // Milestone 7's refusal codes (#736), each checked by its issue: a layer entry name over 4096 bytes or 64 components
-// (#173), a box-built image whose archive is not the bytes its rootd.db record names (#757), an OnBuild, Volumes or
-// Healthcheck in any key case (#173), and a label or annotation outside org.opencontainers.image.* and
-// io.buildah.version (#173).
+// (#173) or a whiteout that names no entry (#816), a box-built image whose archive is not the bytes its rootd.db record
+// names (#757), an OnBuild, Volumes or Healthcheck in any key case (#173), and a label or annotation outside
+// org.opencontainers.image.* and io.buildah.version (#173).
 const (
 	LayerName    = "IMAGE_LAYER_NAME"
 	RecordSha256 = "IMAGE_RECORD_SHA256"
@@ -613,7 +613,13 @@ func scanLayer(r io.Reader, gz bool, wd string, left *int64) (*layerFacts, error
 		case base == ".wh..wh..opq":
 			f.opaque = append(f.opaque, dir)
 		case strings.HasPrefix(base, ".wh."):
-			f.deleted[path.Join(dir, base[len(".wh."):])] = true
+			// "", "." or ".." name no entry of dir but dir itself or the one above, which containers/storage 1.61.0
+			// acts on (CVE-2026-79699, #816): upstream refuses them too
+			n := base[len(".wh."):]
+			if n == "" || n == "." || n == ".." {
+				return nil, refuse(LayerName, "%.80q is a whiteout that names no entry of its directory", hd.Name)
+			}
+			f.deleted[path.Join(dir, n)] = true
 		default:
 			if hd.Typeflag == tar.TypeDir {
 				delete(f.deleted, p) // overlay: the dir replaces the whiteout before it, and merges with the dirs below
