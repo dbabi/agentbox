@@ -8,7 +8,7 @@ BD=/var/lib/agentbox/data/images/bases G=/run/ag RS=/run/systemd/system
 BASE=registry.gate.test/app/base@sha256:$(printf gatebase | sha256sum | cut -c1-64) CFG=sha256:$(printf gatecfg | sha256sum | cut -c1-64)
 mkdir -p $G
 # sq SQL ARGS...: the first column of the first row of rootd.db, read-only
-sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True).execute(sys.argv[2],sys.argv[3:]).fetchone(); print("" if r is None else r[0])' $DB "$@"; }
+sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True).execute(sys.argv[2],sys.argv[3:]).fetchone(); print("" if r is None or r[0] is None else r[0])' $DB "$@"; }
 # bnd ID KEY: the bound KEY of row ID's P, as JSON
 bnd() { sq "select json_extract(op, '\$.bound.' || ?) from pending where id=?" "$2" "$1"; }
 rows() { sq 'select count(*) from pending'; }
@@ -88,7 +88,7 @@ rbase() { $B app base list | python3 -c 'import json,sys; b=[x["ref"] for x in j
 # context and prints its marker, run, marker (one) and the probe; each FILE=TEXT replaces or adds one, empty removes it
 bctx() { a=$1 d=$WS/$1/$2; shift 2; rm -rf "$d" && mkdir -p "$d" &&
   printf '{"v":1,"port":8000,"exposure":"none","egress":[]}' > "$d/agentbox-app.json" &&
-  printf 'FROM %s\nCOPY . /app\nRUN cat /app/marker\nCMD ["/app/run"]\n' "$(cat $G/rbase)" > "$d/Containerfile" &&
+  printf 'FROM %s\nCOPY . /app\nRUN cat /app/marker && echo\nCMD ["/app/run"]\n' "$(cat $G/rbase)" > "$d/Containerfile" &&
   printf '#!/bin/sh\n' > "$d/run" && chmod 0755 "$d/run" && printf 'one\n' > "$d/marker" && cp $G/probe "$d/probe" && chmod 0755 "$d/probe" &&
   for kv; do f=${kv%%=*}; mkdir -p "$(dirname "$d/$f")"; if [ -z "${kv#*=}" ]; then rm -f "$d/$f"; else printf '%s' "${kv#*=}" > "$d/$f"; fi; done &&
   chown -R "ag-$a" "$d"; }
@@ -96,9 +96,9 @@ bctx() { a=$1 d=$WS/$1/$2; shift 2; rm -rf "$d" && mkdir -p "$d" &&
 cf() { printf 'FROM %s\n' "$(cat $G/rbase)"; printf '%s\n' "$@"; }
 # app AGENT NAME COL: COL of AGENT's live app NAME; ad AGENT NAME: its data/images dir
 app() { sq "select $3 from apps where owner=? and name=? and state!='retired'" "$1" "$2"; }
-ad() { echo $M/data/images/app-$(app "$1" "$2" m); }
+ad() { echo "$M/data/images/app-$(app "$1" "$2" m)"; }
 # images AGENT NAME: the image ids in the app's own podman, through its user manager, sorted
-images() { systemd-run --user -M app-$(app "$1" "$2" m)@ --pipe --wait --quiet --collect podman images -q --no-trunc 2>/dev/null | sed 's/^sha256://' | sort; }
+images() { systemd-run --user -M "app-$(app "$1" "$2" m)@" --pipe --wait --quiet --collect podman images -q --no-trunc 2>/dev/null | sed 's/^sha256://' | sort; }
 # built ID: how many builds rootd started for row ID, in this boot's journal (build.go logs each unit it starts)
 built() { journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -c "pending $1: app-[0-9]* builds cas/ctx/[0-9a-f]* in unit agentbox-build-$1\$" || :; }
 # okdigest FILE: a reply's result digest, ok true only
@@ -107,6 +107,6 @@ okdigest() { python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().
 # detail names CODE, and agentbox audit denial shows it to the human
 denied() { t=$(sq 'select task from pending where id=?' "$1"); i=$(cat $AU/seg-*.jsonl | python3 -c 'import json,sys
 for l in sys.stdin:
-    r=json.loads(l)
-    if r.get("type")=="DENY" and r.get("op")=="app.deploy" and r.get("task")==sys.argv[1] and r.get("code")=="EFFECT_FAILED" and r.get("what")==sys.argv[2] and r.get("detail","").startswith(sys.argv[3]+":"):
-        print(r["id"])' "$t" "$2" "$3" | tail -1) && [ -n "$i" ] && $B audit denial "$i" | tee /dev/stderr | grep -q "detail=$3:"; }
+    r=json.loads(l); b=r.get("body") or {}
+    if r.get("type")=="DENY" and b.get("op")=="app.deploy" and b.get("task")==sys.argv[1] and b.get("code")=="EFFECT_FAILED" and b.get("what")==sys.argv[2] and b.get("detail","").startswith(sys.argv[3]+":"):
+        print(b["id"])' "$t" "$2" "$3" | tail -1) && [ -n "$i" ] && $B audit denial "$i" | tee /dev/stderr | grep -q "detail=$3:"; }

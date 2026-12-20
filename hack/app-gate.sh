@@ -32,8 +32,8 @@
 #          WORKDIR through a link, an autoupdate label and an ENV name with '*' are EFFECT_FAILED{image_workdir},
 #          {image_label} and {image_env}, IMAGE_* in the DENY record agentbox audit denial shows, and the app keeps its
 #          image. 0600, 0700, 0644 and 0755 entries build as 0444, 0555, 0444 and 0555. While a RUN sleeps, build/ and
-#          the context copy are root's and read-only to app-<M> (CVE-2025-4953) and the RUN runs inside the build unit.
-#          With auditd down, nothing builds.
+#          the context copy are root's and read-only to app-<M> (CVE-2025-4953), the RUN runs inside the build unit, and
+#          a task its owner starts meanwhile leaves qgroups consistent (#205). With auditd down, nothing builds.
 # recover  rootd dies (AGENTBOX_TEST_CRASH) at app.deploy.building, with the build unit running, and at
 #          app.deploy.recorded: at its restart each row settles failed and executed, with one build each, the unit
 #          stopped, and a new app's row failed with its M kept. Needs build's setup.
@@ -68,8 +68,8 @@ B=/var/lib/agentbox/current/bin/agentbox
 box() { { echo ". /run/ag/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
 # approve ID: approver #1's SSHSIG over row ID's H, made on the Mac with the VM key as the laptop makes it, through
 # pending approve's stdin as the admin; PASS line NAME if rootd answers approved
-approve() { k=$(mktemp "$VM/sig.XXXXXX") && printf %s "$(box "h $2")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm" > "$k" &&
-  r=$(hack/vm.sh ssh "$B pending approve --id $2" < "$k" 2>>"$LOG"); rm -f "$k"; echo "approve $2: $r" >> "$LOG"
+approve() { sig=$(mktemp "$VM/sig.XXXXXX") && printf %s "$(box "h $2")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm" > "$sig" &&
+  r=$(hack/vm.sh ssh "$B pending approve --id $2" < "$sig" 2>>"$LOG"); rm -f "$sig"; echo "approve $2: $r" >> "$LOG"
   if [ "$r" = '{"ok":true,"state":"approved"}' ]; then log "PASS $1"; else log "FAIL $1"; fi; }
 # rowid NAME: the pending id a check stored as $G/NAME.id
 rowid() { box "cat \$G/$1.id"; }
@@ -311,7 +311,7 @@ id=$(cat $G/md.id) && waitst $id executed 900 && l=$(ad ba web)/logs/build.log &
   grep -qx '555 /app/f700' $l && grep -qx '444 /app/f644' $l && grep -qx '555 /app/f755' $l && [ "$(app ba web ctx_digest)" = "$(bnd $id casDigest)" ]
 EOF
   vcheck "CVE-2025-4953: a build whose RUN sleeps asks" <<'EOF'
-bctx ba sl "Containerfile=$(cf 'COPY . /app' 'RUN sleep 30' 'CMD ["/app/run"]')" && deploy ba web sl && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/sl.id
+bctx ba sl "Containerfile=$(cf 'COPY . /app' 'RUN sleep 40' 'CMD ["/app/run"]')" && deploy ba web sl && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/sl.id
 EOF
   approve "  ... a human approves it" "$(rowid sl)"
   vcheck "  ... while RUN runs, in the build unit's cgroup: build/ is root's 0750 with the app's group and the context copy root's 0555 with files 0444, so app-<M> can't write either, and its RUN's process runs as app-<M> inside agentbox-build-<id>" <<'EOF'
@@ -319,7 +319,15 @@ id=$(cat $G/sl.id) && m=$(app ba web m) && u=$((71000 + m)) && i=0; until p=$(pg
   b=$(ad ba web)/build c=$(ad ba web)/build/$(bnd $id casDigest) && stat -c '%U %G %a %n' $b $c $c/* && cat /proc/$p/cgroup &&
   [ "$(stat -c '%U %G %a' $b)" = "root app-$m 750" ] && [ "$(stat -c '%U %a' $c)" = "root 555" ] && [ "$(stat -c %a $c/marker $c/run | tr '\n' ' ')" = "444 555 " ] &&
   ! runuser -u app-$m -- touch $c/x 2>/dev/null && ! runuser -u app-$m -- touch $b/x 2>/dev/null && ! runuser -u app-$m -- sh -c "echo x >> $c/marker" 2>/dev/null &&
-  grep -q "/agentbox-build-$id.service/" /proc/$p/cgroup && waitst $id executed 900
+  grep -q "/agentbox-build-$id.service/" /proc/$p/cgroup
+EOF
+  vcheck "  ... while RUN runs, the owner starts a task, whose workspace snapshot goes into its qgroup 1/N, and qgroups stay consistent: the build's copies of the base and the context share no extents with the bases or cas/ (§4.1, #205)" <<'EOF'
+id=$(cat $G/sl.id) && k=$(dmesg | grep -c 'qgroup marked inconsistent'); q=$(journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -c 'qgroups are inconsistent')
+  [ "$(st $id)" = executing ] && t=$(tnew ba) && [ -n "$t" ] && echo "task $t" && sleep 3 && [ "$(st $id)" = executing ] &&
+  [ "$(dmesg | grep -c 'qgroup marked inconsistent')" = "$k" ] && [ "$(journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -c 'qgroups are inconsistent')" = "$q" ]
+EOF
+  vcheck "  ... then the build ends executed, and no RUN process of app-<M> outlives it" <<'EOF'
+id=$(cat $G/sl.id) && waitst $id executed 900 && ! pgrep -u $(( 71000 + $(app ba web m) )) -x sleep
 EOF
   vcheck "with auditd down, nothing builds: a deploy asks, and rootd's runner will hold before its claim" <<'EOF'
 bctx ba ad marker=six && deploy ba web ad && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/ad.id && touch $G/hold
