@@ -87,7 +87,7 @@ jobs:
         run: |
           go test -count=1 -v -run '^(TestLaptop[A-Za-z]+|FuzzPendingReply)$' ./cmd/agentbox/ > laptop.log 2>&1 || { cat laptop.log; exit 1; }
           cat laptop.log
-          for t in TestLaptopApprove TestLaptopRefusals TestLaptopPrompts TestLaptopArgs TestLaptopOnBox TestLaptopEscapes TestLaptopExecs TestLaptopHeads TestLaptopPasskeyConfirm TestLaptopVerifyHeads TestLaptopBatch FuzzPendingReply; do
+          for t in TestLaptopApprove TestLaptopRefusals TestLaptopPrompts TestLaptopArgs TestLaptopOnBox TestLaptopEscapes TestLaptopExecs TestLaptopHeads TestLaptopPasskeyConfirm TestLaptopVerifyHeads TestLaptopBatch TestLaptopSummary FuzzPendingReply; do
             grep -q -- "--- PASS: $t " laptop.log || { echo "$t did not pass" >&2; exit 1; }
           done
   # #361: the module set from scratch. An empty module cache, every module fetched from its own repository, each one's
