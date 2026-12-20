@@ -45,8 +45,9 @@
 #                an ALERT), and a gzip reply, which keys asked not to get, is KEYS_UPSTREAM{unreachable} with none of
 #                its bytes (#364); a normal 1 MiB stream passes byte for byte; a key rotated mid-task (secret.set, the
 #                unit restarts, the old key revoked upstream) fails the request in flight with a typed error and the
-#                task's next request works with the new key; the local LLM (a stand-in agentbox-llm@task) never
-#                answers a clean task from an instance that served a tainted one, and its dropped fields are named.
+#                task's next request works with the new key; the local LLM, the real agentbox-llm@task behind
+#                agentbox-llm-proxy@task on the pinned model (#287), never answers a clean task from an instance that
+#                served a tainted one, and its dropped fields are named.
 #          C-G4  an upstream 401 or 403 is 502 KEYS_UPSTREAM{auth} with no upstream byte; an upstream Agentbox-Denial
 #                header and agentbox member are stripped; an agent at its own day share gets 429 KEYS_BUDGET{agent}
 #                with x-should-retry: false, while another agent's reply, its headers too, doesn't change (the first
@@ -83,7 +84,8 @@
 #          and a deleted unused credential gets a new placeholder from rootd's restart. The cleared TPM can't unlock
 #          the disk any more, so that box needs its recovery key at its next boot.
 # Stand-ins until their areas land: the vendors, but for the last checks (the real POST /v1/messages needs a real key:
-# needs_human), the local LLM (llama-server is not packaged yet).
+# needs_human). The local LLM is the real one: the pinned model comes from the host's cache (hack/llm-gate/model.sh),
+# which the fetch unit verifies and its root step installs, and goes again after its checks.
 # PASS/FAIL lines go to .vm/keys-gate.txt, command output to .vm/keys-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x"; fake keys).
 # AGENTBOX_KEYS_MODE=tpm2 installs in tpm2 mode, where rootd encrypts the keys with the TPM: checks then also loads
@@ -123,6 +125,8 @@ guest() { # stdin: the check block; args: more NAME=value lines for it
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
 pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
+# shellcheck source=hack/llm-gate/model.sh
+. hack/llm-gate/model.sh
 pkg() { # pkg FILE NPM-SPEC, as hack/cli-gate.sh fetches them
   pinned "$VM/cli/$1" && return 0
   mkdir -p "$VM/cli" && (cd "$VM/cli" && npm pack --silent "$2") >>"$LOG" 2>&1 || die "npm pack $2 failed"
@@ -150,7 +154,6 @@ start_upstream() {
     "$(key sk-ant-api03-GATE)" "$(key sk-proj-GATE)" "$(key github_pat_GATE)" "$MODE" > "$K/env"
   . "$K/env"
   go build -o "$K/upstream" ./hack/keys-gate/upstream || die "build the upstream"
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/llama" ./hack/keys-gate/upstream || die "build the local-LLM stand-in"
   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
   "$K/upstream" -listen "127.0.0.1:$UP_PORT" -token "$TOKEN" -out "$K" -keys "anthropic=$KEY1,openai=$OKEY" -record "$K/requests.jsonl" >>"$LOG" 2>&1 &
   UPID=$!
@@ -178,7 +181,9 @@ checks)
   start_upstream
   up
   release
-  tar -C "$K" -cf - ca.pem llama gate-dns | hack/vm.sh ssh 'rm -rf /tmp/kg && mkdir /tmp/kg && tar -C /tmp/kg -xf -'
+  tar -C "$K" -cf - ca.pem gate-dns | hack/vm.sh ssh 'rm -rf /tmp/kg && mkdir /tmp/kg && tar -C /tmp/kg -xf -'
+  model_cache || die "the pinned model: no copy on the host that matches the pin ($MODEL_CACHE)"
+  model_stage || die "copying the pinned model into the box's stage dir"
   hack/vm.sh ssh 'cat > /tmp/kg/claude.tgz' < "$VM/cli/$CC" && hack/vm.sh ssh 'cat > /tmp/kg/codex.tgz' < "$VM/cli/$CX" || die "copying the CLIs"
   hack/vm.sh ssh 'cat > /tmp/kg/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the task secret scan"
   guest "$KFORMS" <<'EOF'
@@ -195,7 +200,7 @@ WS=/var/lib/agentbox/data/workspaces
 RS=/run/systemd/system
 DB=/var/lib/agentbox/rootd.db
 G=/run/keys-gate
-mkdir -p $G && chmod 0755 $G && cp /tmp/kg/ca.pem /tmp/kg/llama /tmp/kg/gate-dns $G/ && chmod 0644 $G/ca.pem && chmod 0755 $G/llama $G/gate-dns
+mkdir -p $G && chmod 0755 $G && cp /tmp/kg/ca.pem /tmp/kg/gate-dns $G/ && chmod 0644 $G/ca.pem && chmod 0755 $G/gate-dns
 fp() { printf %s "$1" | sha256sum | cut -c1-8; }
 F1=$(fp "$KEY1") F2=$(fp "$KEY2") FO=$(fp "$OKEY")
 up() { curl -sS --cacert $G/ca.pem --resolve api.anthropic.com:$UP_PORT:10.0.2.2 "$@"; } # the stand-in, as root
@@ -585,38 +590,33 @@ echo "keys' journal for the C-G4 block, and rootd's lines on keys:"
 journalctl -b -u agentbox-keys -o short-precise --since "$C4"
 journalctl -b -u agentbox-rootd -o short-precise --since "$C4" | grep -E "svc=keys|resolve-keys" || :
 
-# --- #18: the local LLM (a stand-in for agentbox-llm@task) ---
-cat > $RS/agentbox-llm@.socket <<U
-[Socket]
-ListenStream=/run/agentbox-llm/llama.sock
-SocketUser=agentbox-llm
-SocketGroup=agentbox-keys
-SocketMode=0660
-U
-cat > $RS/agentbox-llm@.service <<U
-[Unit]
-Requires=agentbox-llm@%i.socket
-[Service]
-User=agentbox-llm
-ExecStart=$G/llama -llama
-U
-systemctl daemon-reload && systemctl start agentbox-llm@task.socket
-L='curl -s -o /tmp/b -D /tmp/h -w "%{http_code}\n" -H "content-type: application/json"'
-body local '{"messages":[{"role":"user","content":"hi"}],"grammar":"root ::= x","n_probs":3}'
+# --- #18, #287: the local LLM, the real agentbox-llm@task behind agentbox-llm-proxy@task ---
+# the model the host staged: the fetch unit, its gate condition met (hack/gate.sh's drop-in), finds a staged file that
+# verifies and fetches nothing, and its root step installs it and starts both proxy sockets and decide's instance
+LM=/var/lib/agentbox/models/ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e.gguf
+touch /etc/agentbox/gate-model-fetch
+check "#287 the fetch unit installs the staged pinned model with no download, and both proxy sockets listen" '
+  systemctl start agentbox-model-fetch.service && [ "$(stat -c "%U %a" $LM)" = "root 444" ] && journalctl -b -u agentbox-model-fetch -o cat | grep -q "model install: .* in place" &&
+  i=0; until [ -S /run/agentbox-llm/llama.sock ] && systemctl is-active -q agentbox-llm@decide.service; do i=$((i+1)); [ $i -lt 120 ] || exit 1; sleep 1; done'
+L='curl -s -m 600 -o /tmp/b -D /tmp/h -w "%{http_code}\n" -H "content-type: application/json"'
+body local '{"messages":[{"role":"user","content":"Say hello in one word."}],"max_tokens":16,"grammar":"root ::= x","n_probs":3}'
 LQ="$L -d @/workspace/local.json http://127.0.0.1:8081/local/v1/chat/completions; cat /tmp/h /tmp/b"
-inst() { sed -n 's/.*instance \([0-9a-f]*\) request.*/\1/p' "$1"; }
-check "#18 local LLM: a clean task's request, rebuilt from the field list, with the dropped fields named on the 200" '
+inv() { systemctl show -P InvocationID agentbox-llm@task.service; }
+check "#18 local LLM: a clean task's request, rebuilt from the field list, with the dropped fields named on the 200, answered by agentbox-llm@task" '
   task kb "$LQ" > $G/lo1; cat $G/lo1
   head -1 $G/lo1 | grep -qx 200 && grep -qi "^agentbox-dropped-fields: grammar,n_probs" $G/lo1 && grep -qi "^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED" $G/lo1 &&
-  [ -n "$(inst $G/lo1)" ] && journalctl -b -u agentbox-llm@task -o cat | grep "request 1 POST" | grep -q "fields max_tokens,messages$"'
-I1=$(inst $G/lo1)
+  grep -q "\"choices\"" $G/lo1 && systemctl is-active -q agentbox-llm@task.service agentbox-llm-proxy@task.service && [ -n "$(inv)" ]'
+I1=$(inv)
 TS='agentbox gate call --socket /run/agentbox/gate/gate.sock '"'"'{"jsonrpc":"2.0","id":1,"method":"task.taint_self","params":{"source":"cache:go"}}'"'"' >/dev/null'
 check "  ... a tainted task (task.taint_self) is served by that same instance, which is dirty from then on" '
-  task ka "$TS; $LQ" > $G/lo2; cat $G/lo2; [ "$(inst $G/lo2)" = "$I1" ]'
+  task ka "$TS; $LQ" > $G/lo2; cat $G/lo2; head -1 $G/lo2 | grep -qx 200 && [ "$(inv)" = "$I1" ]'
 check "#18 an untainted agent never gets output from that instance: keys had rootd restart it (llm.recycle) first" '
   task kb "$LQ" > $G/lo3; cat $G/lo3
-  I3=$(inst $G/lo3) && [ -n "$I3" ] && [ "$I3" != "$I1" ] && journalctl -b -u agentbox-rootd -o cat | grep -q "llm.recycle: agentbox-llm@task.service restarted"'
-systemctl stop agentbox-llm@task.service agentbox-llm@task.socket; rm -f $RS/agentbox-llm@.socket $RS/agentbox-llm@.service; systemctl daemon-reload
+  head -1 $G/lo3 | grep -qx 200 && I3=$(inv) && [ -n "$I3" ] && [ "$I3" != "$I1" ] && journalctl -b -u agentbox-rootd -o cat | grep -q "llm.recycle: agentbox-llm@task.service restarted"'
+# the rest of this gate runs as it did with no model: decide's instance holds about 0.8 GB from boot. With the
+# condition file gone, the fetch timer can't fetch the model again before the reboots and os apply cycles
+systemctl stop agentbox-llm-proxy@task.socket agentbox-llm-proxy@decide.socket agentbox-llm@decide.service agentbox-llm@task.service
+rm -f $LM /etc/agentbox/gate-model-fetch
 
 # --- #90: an attach session reaches its model only through keys; its proxy socket only refuses ---
 check "#90 agent add ks, for attach sessions" '{ $B agent add --name ks || $B agent list | grep -q "\"name\":\"ks\""; } && u=$(id -u ag-ks) &&

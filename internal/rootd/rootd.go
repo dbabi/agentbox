@@ -105,6 +105,13 @@ type Config struct {
 	// PullDir), and AGENTBOX_TEST_REGISTRY's <ip>:<port>, the one private address a pull may reach on a test box
 	BasesList, BasesDir, PullDir string
 	TestRegistry                 string
+
+	// the local LLM (llm.go, #287): how llm.recycle and the status read, stop and start the instance units (nil:
+	// systemctl), the cgroup tree a recycle finds the old instance's processes in ("" is /sys/fs/cgroup), and the
+	// pinned model the status and the model watch look for ("" is llm.Model)
+	Systemctl  func(args ...string) ([]byte, error)
+	CgroupRoot string
+	Model      string
 }
 
 // Socket names: each .socket unit sets FileDescriptorName= to one of these.
@@ -425,6 +432,7 @@ func Run(cfg Config) error {
 	go s.sweepLoop(ctx)            // recovery's sweep, every 60 s: approved rows to the runner, executing ones to Reconcile
 	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
 	go s.baseLoop(ctx)             // the listed bases with no archive, at once and hourly (#173)
+	go s.modelLoop(ctx)            // the pinned local LLM model: ALERT model_missing after an hour without it (#287)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
 	s.refreshShares()
@@ -575,7 +583,7 @@ type server struct {
 	casAlert casAlert
 	limitCAS func(budgets.Budgets) error
 
-	llm    llm        // llm.recycle (creds.go)
+	llm    llmState   // llm.recycle and the model watch (llm.go, #287)
 	credMu sync.Mutex // secret.set and the placeholders: one credential write and its unit restart at a time
 
 	alertMu sync.Mutex // taskAlert and cacheAlert: one decision at a time
@@ -924,8 +932,9 @@ func (s *server) admin(r request, p peer) reply {
 		return s.auditWho(r)
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
-		// and the triage agent (#755)
-		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus()}
+		// the triage agent (#755), and the local LLM's model and instances (#287)
+		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
+			"model": s.modelStatus()}
 	case "unit.failed":
 		return s.unitFailed(r, p)
 	case "onfailure.set":

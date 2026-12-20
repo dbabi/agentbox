@@ -22,6 +22,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf8"
+
+	"agentbox/internal/llm"
 )
 
 // Creators that make an entry at boot or install, so Check requires it.
@@ -42,6 +44,11 @@ type Entry struct {
 	// .socket units only
 	Service, FDName string
 	RemoveOnStop    bool
+	// Condition is a path PID 1 binds the socket only once it exists (ConditionPathExists=): until then the socket is
+	// not there, and Check doesn't require it. NoPeerCred: the service checks no peer, so the owner, group and mode are
+	// the socket's only gate (systemd-socket-proxyd).
+	Condition  string
+	NoPeerCred bool
 }
 
 // Unit is the entry's .socket unit, or "" if PID 1 doesn't bind it.
@@ -57,6 +64,15 @@ func (e Entry) TCP() bool { return !strings.HasPrefix(e.Path, "/") }
 
 func (e Entry) required() bool {
 	return !templated(e.Path) && (e.By == Tmpfiles || e.By == NtfyTmpfiles || e.Unit() != "")
+}
+
+// unmet says e's unit has a condition that root's tree doesn't meet, so PID 1 never bound e there.
+func (e Entry) unmet(root string) bool {
+	if e.Condition == "" {
+		return false
+	}
+	_, err := os.Stat(root + e.Condition)
+	return err != nil
 }
 
 var svcUser = map[string]string{"gate": "agentbox", "proxy": "agentbox-proxy", "keys": "agentbox-keys", "git": "agentbox-git"}
@@ -99,8 +115,18 @@ func Inventory() []Entry {
 		{Path: "/run/agentbox-llm-decide", Type: d, User: "agentbox-llm-decide", Group: "agentbox", Mode: 0o750, By: Tmpfiles},
 		{Path: "/run/agentbox-apps", Type: d, User: "root", Group: "root", Mode: 0o711, By: Tmpfiles},
 		{Path: "/run/agentbox-apps/<m>", Type: d, User: "root", Group: "root", Mode: 0o711, By: "rootd (app start)"},
-		{Path: "/run/agentbox-llm/llama.sock", Type: s, User: "agentbox-llm", Group: "agentbox-keys", Mode: 0o660, By: "agentbox-llm@task (not built yet)", Peers: "agentbox-keys"},
-		{Path: "/run/agentbox-llm-decide/llama.sock", Type: s, User: "agentbox-llm-decide", Group: "agentbox", Mode: 0o660, By: "agentbox-llm@decide (not built yet)", Peers: "agentbox"},
+		// each local LLM instance's one way in (#287): socket-proxyd in the instance's network namespace forwards it,
+		// and PID 1 binds it only once the pinned model is in place
+		{Path: "/run/agentbox-llm/llama.sock", Type: s, User: "agentbox-llm", Group: "agentbox-keys", Mode: 0o660, By: "agentbox-llm-proxy@task.socket",
+			Peers: "agentbox-keys only, for the task instance agentbox-llm@task", Service: "agentbox-llm-proxy@task.service", FDName: "llama",
+			RemoveOnStop: true, Condition: llm.Model, NoPeerCred: true},
+		{Path: "/run/agentbox-llm-decide/llama.sock", Type: s, User: "agentbox-llm-decide", Group: "agentbox", Mode: 0o660, By: "agentbox-llm-proxy@decide.socket",
+			Peers: "agentbox only, for decide's instance agentbox-llm@decide", Service: "agentbox-llm-proxy@decide.service", FDName: "llama",
+			RemoveOnStop: true, Condition: llm.Model, NoPeerCred: true},
+		// the pinned model (#287): root's models dir, which only the fetch's root step writes, and the stage dir that
+		// agentbox-model, the fetch's own user, owns and nothing else of
+		{Path: llm.ModelsDir, Type: d, User: "root", Group: "root", Mode: 0o711, By: Tmpfiles},
+		{Path: llm.StageDir, Type: d, User: llm.FetchUser, Group: llm.FetchUser, Mode: 0o700, By: Tmpfiles},
 		{Path: "/run/agentbox-apps/<m>/in", Type: d, User: "app-<m>", Group: "agentbox-ingress", Mode: 0o2750, By: "rootd (app start)"},
 		// §2.1 names no owner: a rootless pod's shim may bind it as an unmapped subuid; the setgid group and 0660 gate it
 		{Path: "/run/agentbox-apps/<m>/in/in.sock", Type: s, User: "<shim>", Group: "agentbox-ingress", Mode: 0o660, By: "the app's pod shim", Peers: "agentbox-ingress"},
@@ -182,10 +208,18 @@ func Files(inv []Entry) map[string]string {
 		}
 		// DirectoryMode= matters only if tmpfiles hasn't run; keep it the dir's inventory mode anyway
 		var b strings.Builder
-		fmt.Fprintf(&b, "# %s (ARCHITECTURE.md §2.1).\n# PID 1 binds it with this owner and mode; the service checks SO_PEERCRED on every connection.\n", e.Peers)
+		gate := "; the service checks SO_PEERCRED on every connection"
+		if e.NoPeerCred {
+			gate = ", its only gate: the proxy behind it checks no peer"
+		}
+		fmt.Fprintf(&b, "# %s (ARCHITECTURE.md §2.1).\n# PID 1 binds it with this owner and mode%s.\n", e.Peers, gate)
 		b.WriteString("# Generated from internal/sockets: go test ./internal/sockets -update\n[Unit]\n")
-		fmt.Fprintf(&b, "Description=agentbox socket %s\n\n[Socket]\nListenStream=%s\nSocketUser=%s\nSocketGroup=%s\nSocketMode=%04o\nDirectoryMode=%04o\n",
-			e.Path, e.Path, e.User, e.Group, e.Mode, mode[path.Dir(e.Path)])
+		fmt.Fprintf(&b, "Description=agentbox socket %s\n", e.Path)
+		if e.Condition != "" {
+			fmt.Fprintf(&b, "ConditionPathExists=%s\n", e.Condition)
+		}
+		fmt.Fprintf(&b, "\n[Socket]\nListenStream=%s\nSocketUser=%s\nSocketGroup=%s\nSocketMode=%04o\nDirectoryMode=%04o\n",
+			e.Path, e.User, e.Group, e.Mode, mode[path.Dir(e.Path)])
 		fmt.Fprintf(&b, "FileDescriptorName=%s\nService=%s\n", e.FDName, e.Service)
 		if e.RemoveOnStop {
 			b.WriteString("RemoveOnStop=yes\n")
@@ -342,7 +376,7 @@ func Check(root string, inv []Entry) []string {
 		}
 		fi, err := lstat(root + e.Path)
 		switch {
-		case errors.Is(err, fs.ErrNotExist) && !e.required():
+		case errors.Is(err, fs.ErrNotExist) && (!e.required() || e.unmet(root)):
 		case err != nil:
 			bad = append(bad, fmt.Sprintf("%s: %v (made by %s)", e.Path, err, e.By))
 		default:

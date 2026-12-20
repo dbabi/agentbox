@@ -1,0 +1,19 @@
+# agentbox only, for decide's instance agentbox-llm@decide (ARCHITECTURE.md §2.1).
+# PID 1 binds it with this owner and mode, its only gate: the proxy behind it checks no peer.
+# Generated from internal/sockets: go test ./internal/sockets -update
+[Unit]
+Description=agentbox socket /run/agentbox-llm-decide/llama.sock
+ConditionPathExists=/var/lib/agentbox/models/ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e.gguf
+
+[Socket]
+ListenStream=/run/agentbox-llm-decide/llama.sock
+SocketUser=agentbox-llm-decide
+SocketGroup=agentbox
+SocketMode=0660
+DirectoryMode=0750
+FileDescriptorName=llama
+Service=agentbox-llm-proxy@decide.service
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -81,7 +81,7 @@ These eight rules shape the whole design.
 1. **Models propose, code decides.**
    No model output grants a permission.
    A model can only add friction, such as an extra approval.
-   *Built in part: Cedar policies and rootd's floor decide every request (milestone 6). The local models that may add friction come in milestone 7.*
+   *Built in part: Cedar policies and rootd's floor decide every request (milestone 6). decide, the helper on a local model that may add friction, is designed (milestone 7).*
 2. **Agents never change the running OS.**
    OS changes are installed offline into a copy of the OS, called a generation.
    The box boots the new generation once, and keeps it only if a health check passes.
@@ -233,6 +233,9 @@ More: [Release Pipeline](Release-Pipeline.md).
 | `agentbox-proxy.service` and its socket | the release | The egress proxy, as `agentbox-proxy`: one socket per task. Its socket starts it at the first task. |
 | `agentbox-keys.service` and its socket | the release | The LLM keys broker, as `agentbox-keys`: one socket per task. It starts at boot, and `agentbox secret set` restarts it. |
 | `agentbox-git.service` and its socket | the release | The git service, as `agentbox-git`: the agents' local repos, one socket per task, and the GitHub writes an approver signed. Its socket starts it at the first task or `remote set`, and `agentbox secret set --name github-token` restarts it. |
+| `agentbox-model-fetch.service`, `agentbox-model-fetch.timer` | the release | Fetches the pinned local model, 676 MB, as `agentbox-model`. It can reach only public addresses, and keeps the file only if its size and SHA-256 match the pin. A root step then copies it to `/var/lib/agentbox/models`, read-only. The timer runs it 15 min after boot, then every 15 min until the model is in place. |
+| `agentbox-llm@task.service`, `agentbox-llm@decide.service` | the release | llama-server from the Ubuntu `llama.cpp-tools` package, on the CPU, as `agentbox-llm` and `agentbox-llm-decide`. Each runs in its own network namespace with only loopback, and of agentbox's files sees only the model and the agentbox binary. Neither starts until the model is in place. The decide instance starts at boot. `install.sh` masks the package's own `llama-server.service`. |
+| `agentbox-llm-proxy@task.socket`, `agentbox-llm-proxy@decide.socket` and their services | the release | PID 1 listens on `/run/agentbox-llm/llama.sock`, which only the keys broker can open, and `/run/agentbox-llm-decide/llama.sock`, which only agentboxd can open. A connection starts `systemd-socket-proxyd` inside the instance's network namespace, after the instance is up. |
 | `ntfy.service` | the Ubuntu `ntfy` package | Notifications, as `_ntfy`, on a Unix socket only. `install.sh` installs the package; reconcile configures and enables it. It starts after rootd, once rootd has filled the firewall sets that ntfy's `fwcheck` compares. A `systemctl restart` of rootd, or a firewall repair, restarts it too. It has no systemd start limit, so many rootd restarts in a row can't leave it failed. It runs in a file-system sandbox. It can write only its own state, which has a 256 MiB limit, and its socket directory. Its `/tmp` and `/var/tmp` are private, in memory. `fwcheck` fails if the unit loses the sandbox. Alerts go to a topic with 26 random characters, which reconcile makes once per box. For phone push, `ntfy.sh` publishes a hash of the topic, so a guessable topic would let anyone see when alerts arrive. ntfy's own log lines that name the topic never reach the journal; one of them is its warning when a push to `ntfy.sh` fails. |
 | `agentbox-approvald.socket`, `agentbox-approvald.service` | the release | The phone's approval page, as `agentbox-approve`, with no network: PID 1 listens on `127.0.0.1:43100` once the firewall is up, and the firewall lets only root connect. The first connection starts approvald, which relays three calls to rootd. [Phone](Phone.md) |
 | `agentbox-ntfy-front.socket`, `agentbox-ntfy-front.service` | the release | The ntfy front, for the phone: PID 1 listens on `127.0.0.1:43200` once the firewall is up, and the firewall lets only root connect. Each connection starts a relay to ntfy's Unix socket, as a throwaway user with no network of its own. `tailscale serve` sends the box's port 8443 there after `agentbox phone setup`. [Phone](Phone.md) |
@@ -250,7 +253,7 @@ They are not on the disk, where they would sit outside every quota.
 
 ## The services
 
-**Status:** Mostly built. `agentbox-auditd` and the packaged ntfy are built (milestone 2), `agentbox-proxy`, `agentbox-keys` and `agentbox-git` (milestone 5), and `agentbox-approvald` (milestone 6). So are most of `agentbox-rootd` and `agentboxd` (milestones 2-6). The table says which parts. The local-model units don't exist yet, and you install tailscaled yourself. [Units on the box today](#units-on-the-box-today) lists what runs today.
+**Status:** Mostly built. `agentbox-auditd` and the packaged ntfy are built (milestone 2), `agentbox-proxy`, `agentbox-keys` and `agentbox-git` (milestone 5), and `agentbox-approvald` (milestone 6). So are most of `agentbox-rootd` and `agentboxd` (milestones 2-6). The table says which parts. So are the two local-model instances (milestone 7), though nothing calls the decide instance yet. You install tailscaled yourself. [Units on the box today](#units-on-the-box-today) lists what runs today.
 
 In the design, rootd, agentboxd, auditd, approvald and the three brokers are all subcommands of the one `agentbox` binary.
 The local-model units run llama-server, and ntfy and tailscaled come from their own packages.
@@ -262,10 +265,10 @@ Each service runs as its own Linux user, with only the access it needs.
 | `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). The agent bus, memory and decide are designed (milestones 7 and 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels task traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5) |
-| `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it comes in milestone 7. |
+| `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
 | `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Each write waits for an approver's signature from the laptop (milestone 6). [Git and GitHub](Git-and-GitHub.md) |
 | `agentbox-approvald` | `agentbox-approve` | Serves the phone approval page. Holds no keys. Has no network: it gets its one listener, `127.0.0.1:43100`, from systemd. | Built (milestone 6): the page and its relay of three calls to rootd, tested in headless Chrome, not yet on a phone. [Phone](Phone.md) |
-| `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Designed (milestone 7) |
+| `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Built (milestone 7): both instances, on the CPU only, with one pinned model the box fetches. decide, which will call the second instance, is designed. |
 | ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: you install it; rootd writes and checks its serve config (milestone 6). [Phone](Phone.md) |
 
 - rootd is the only agentbox service that runs as root.
@@ -664,7 +667,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### decide
 
-*Designed (milestone 7).*
+*Designed (milestone 7). Its local model, `agentbox-llm@decide`, runs today, but nothing calls it yet.*
 
 - decide is a typed helper on a local model.
   It returns a choice, a score or a yes or no.
@@ -866,11 +869,15 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   Keys reads and checks at most 6 bodies at once, 2 per agent, so one agent's slow requests never hold up another's.
   An agent's 2 stay taken until the vendor has the body, and a streamed request's until its reply starts: until then, keys can send it again if the vendor turns it away unread.
   Keys keeps no copy of a request once it has sent it, or of a streamed one once its reply has started.
-- It also fronts the local model, which no release ships yet (milestone 7).
+- It also fronts the local model, at `/local/v1/chat/completions`.
+  Until the model is in place, keys answers `403`.
   It rebuilds the request from a short field list and names the fields it dropped.
+  Tools are not on the list: five llama.cpp CVEs are in the code that turns a tool's parameter schema into a grammar.
+  It checks the rebuilt request for the canary, and the audit log records the request before the model sees it.
   An instance that served a tainted request serves only tainted requests, until rootd restarts it.
-  Today keys forgets that the instance served a tainted request when keys itself restarts.
-  The fix comes with the local model.
+  When keys starts, it counts the instance as tainted, so its first clean request restarts it.
+  If keys can't learn whether the task is tainted, it sends nothing to the model.
+  Waiting requests take turns by agent, so one agent's requests can't hold the instance.
 
 #### Setting the keys
 

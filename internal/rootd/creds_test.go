@@ -172,41 +172,6 @@ func TestSecretSetConcurrent(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-// llm.recycle restarts the local LLM at most once a minute; task.tainted is auditd's effective taint of a live task.
-func TestLLMRecycleAndTaint(t *testing.T) {
-	var at []time.Time
-	r := newRig(t)
-	s := &server{tasks: r.t, cfg: Config{Restart: func(unit string, ifRunning bool) error {
-		if unit != LLMUnit || ifRunning {
-			t.Errorf("restart %s %v", unit, ifRunning)
-		}
-		at = append(at, time.Now())
-		return nil
-	}}}
-	if rep := s.llmRecycle(); rep["ok"] != true {
-		t.Fatal(rep)
-	}
-	s.llm.last = time.Now().Add(-59*time.Second - 700*time.Millisecond) // as if the first restart was 59.3 s ago
-	if rep := s.llmRecycle(); rep["ok"] != true || len(at) != 2 || at[1].Sub(at[0]) < 250*time.Millisecond {
-		t.Errorf("a second recycle inside the minute did not wait: %v", at)
-	}
-	id := ids.New(ids.Task)
-	req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
-	if rep := r.t.start(id, "claude", "admin:"+req); rep["ok"] != true {
-		t.Fatal(rep)
-	}
-	if rep := s.taskTainted(id); rep["ok"] != true || rep["tainted"] != false {
-		t.Errorf("clean: %v", rep)
-	}
-	r.wsTaint = true
-	if rep := s.taskTainted(id); rep["tainted"] != true {
-		t.Errorf("tainted workspace: %v", rep)
-	}
-	if rep := s.taskTainted(ids.New(ids.Task)); rep["ok"] != false {
-		t.Errorf("a task that isn't live: %v", rep)
-	}
-}
-
 // keys gets the task's trace at register and in task.list_live (§6.3), and the gate its trace and skills, [] for every
 // agent until milestone 8 (#348); the other services' calls stay as they were. The gate, keys and git get the task's
 // canary at register (#105, #291); the proxy never does.

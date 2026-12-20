@@ -1,0 +1,12 @@
+# The local LLM model fetch (#287): every 15 min until the pinned model is in place, the first 15 min after boot. A
+# run with the model in place is skipped (the service's ConditionPathExists=). Firstboot starts this timer right after
+# install.sh, so a new box fetches the model 15 min into its first boot, with no reboot.
+[Unit]
+Description=agentbox local LLM model fetch, every 15 min until the model is in place
+
+[Timer]
+OnBootSec=15min
+OnUnitInactiveSec=15min
+
+[Install]
+WantedBy=timers.target

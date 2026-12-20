@@ -133,7 +133,7 @@ func TestJSONCaps(t *testing.T) {
 	}
 	// the local endpoint decodes under the same caps
 	l := &Local{MaxTokens: LocalMaxTokens}
-	if _, _, r := l.rebuild(deep); r == nil || r.wording != "the request body nests JSON deeper than 64 levels" {
+	if _, _, _, r := l.rebuild(deep); r == nil || r.wording != "the request body nests JSON deeper than 64 levels" {
 		t.Errorf("local, 9999 levels: %+v", r)
 	}
 }

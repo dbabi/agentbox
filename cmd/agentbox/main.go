@@ -45,6 +45,7 @@ const usage = `usage:
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF   (an osbuild-pull@ unit's command; --props: its properties)
+  agentbox model fetch|install|ready   (the local LLM's units: the pinned model's fetch, its root step, an instance's readiness wait)
   agentbox version
   agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs and the triage agent, then the test hooks agentbox's units run with; --banner: only those hooks, as the login banner shows them)
   agentbox reconcile   (agentbox-reconcile.service, on the box)
@@ -248,6 +249,8 @@ func run(args []string) error {
 		return cmdOnfailure(args[1:])
 	case "app":
 		return cmdApp(args[1:])
+	case "model":
+		return cmdModel(args[1:])
 	case "cache":
 		return cmdCache(args[1:])
 	case "budget":
