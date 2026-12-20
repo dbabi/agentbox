@@ -129,6 +129,7 @@ func TestVerdicts(t *testing.T) {
 		if (err == nil) != c.ok || v.Risk != c.want.Risk || v.Label != c.want.Label || !near(v.P, c.want.P) {
 			t.Errorf("%s: %+v, %v; want %+v", c.name, v, err, c.want)
 		}
+		checkDecideReply(t, c.reply) // FuzzDecideReply's body too
 	}
 }
 
