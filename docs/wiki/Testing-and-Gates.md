@@ -1,7 +1,7 @@
 How agentbox is tested, what each test proves, and what it does not. For an overview, start at [Home](README.md).
 
 agentbox is early alpha. Every gate on this page runs in a QEMU virtual machine. No real hardware has run agentbox yet.
-The tests cover the installer, the OS layer, the milestone 2 host services (the firewall, the audit daemon, the root daemon skeleton, disk quotas and ntfy), the milestone 3 request checks, and the milestone 4 agent accounts, task containers and interactive sessions. In milestone 5 they cover the egress proxy and its Go module cache, the keys broker and the git service, with the connection code they share, which reaches only addresses the root daemon checked. They also cover milestone 6's policy and signed approvals, and so far milestone 7's content store and app accounts. The agent bus and memory are not built, so no test covers them yet.
+The tests cover the installer, the OS layer, the milestone 2 host services (the firewall, the audit daemon, the root daemon skeleton, disk quotas and ntfy), the milestone 3 request checks, and the milestone 4 agent accounts, task containers and interactive sessions. In milestone 5 they cover the egress proxy and its Go module cache, the keys broker and the git service, with the connection code they share, which reaches only addresses the root daemon checked. They also cover milestone 6's policy and signed approvals, and so far milestone 7's content store, app accounts and failure triage. The agent bus and memory are not built, so no test covers them yet.
 
 ## Two kinds of tests
 
