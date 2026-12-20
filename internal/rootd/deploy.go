@@ -32,7 +32,6 @@ import (
 // ops.OpWait (60 s) for the reply.
 const (
 	bindDeadline = 50 * time.Second
-	chargeChunk  = 8 << 20 // the walk charges its files' bytes a chunk at a time, so a big context takes few transactions
 )
 
 // ctxEntries and ctxDepth are vars: tests lower them.
@@ -150,23 +149,13 @@ func (appDeploy) Bind(s *server, c *bindCtx, args map[string]any) (binding, repl
 }
 
 // copyContext copies context, a dir below the agent's workspace ws, into dst through wsfs.WalkAt, charging the ticket
-// for its files' bytes ahead of the copy a chunk at a time, never past limit, and stopping once late says the bind is
-// past its deadline.
+// for each dir's files before they are written, and stopping once late says the bind is past its deadline.
 func (s *server) copyContext(ws, context, dst string, limit int64, t *cas.Ticket, late func() bool) ([]wsfs.Copied, error) {
-	var need, charged int64
 	charge := func(n int64) error {
 		if late() {
 			return errLate
 		}
-		if need += n; need <= charged {
-			return nil
-		}
-		add := min(max(need-charged, chargeChunk), limit-charged) // the walk refuses a need past limit before it charges
-		if err := t.Add(add); err != nil {
-			return err
-		}
-		charged += add
-		return nil
+		return t.Add(n)
 	}
 	return wsfs.WalkAt(ws, context, dst, wsfs.Limits{Bytes: limit, Entries: ctxEntries, Depth: ctxDepth}, charge)
 }

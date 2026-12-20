@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -72,12 +73,12 @@ func canonical(m fs.FileMode) fs.FileMode {
 // WalkAt copies the dir rel below root into dst, which it makes 0700, and returns what it copied in walk order: depth
 // first, names in byte order, the root no entry. root is trusted, a path rootd built, as Walk's is; rel is opened with
 // openat2 from root's dirfd, with no symlink, magic link or "..", and every name below it from its parent's open dir,
-// as Walk does; each dir's names are
-// read in batches. Only regular files and dirs are copied: a symlink, FIFO, socket or device is ErrNotRegular, and so
-// is a rel that is not a dir. Files are made with their canonical mode and dirs 0700, for the store to seal; each file's
-// bytes are hashed as they are written, at most the size its open fd had, so a file growing under the walk can't stall
-// it. charge is called with each file's size before it is written, and its error ends the walk. Past lim it is a
-// *CapError; a bad name is ErrBadName. On any error the copy is gone.
+// as Walk does; each dir's names are read in batches. Only regular files and dirs are copied: a symlink, FIFO, socket
+// or device is ErrNotRegular, and so is a rel that is not a dir. Files are made with their canonical mode and dirs
+// 0700, for the store to seal; each file's bytes are hashed as they are written, at most the size it had when its dir
+// was listed and when it was opened, so a file growing under the walk can't stall it or pass its charge. charge is
+// called once a dir, with its files' sizes, before any of them is written, and its error ends the walk. Past lim it is
+// a *CapError; a bad name is ErrBadName. On any error the copy is gone.
 func WalkAt(root, rel, dst string, lim Limits, charge func(int64) error) (out []Copied, err error) {
 	dir, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -118,22 +119,38 @@ type copier struct {
 }
 
 // dir copies the entries of open dir fd, at path rel below the root ("" for the root), into dst; depth is its
-// entries'.
+// entries'. Its files' sizes, from fstatat, are counted against the bytes cap and charged once for the dir before any
+// is written, so the charge is exact and takes one call a dir.
 func (w *copier) dir(fd int, rel, dst string, depth int) error {
 	names, err := w.names(fd, rel)
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
-		r := name
-		if rel != "" {
-			r = rel + "/" + name
-		}
-		var st unix.Stat_t
-		if err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {
-			continue // removed since the listing
+	sts := make([]unix.Stat_t, len(names))
+	var sum int64
+	for i, name := range names {
+		if err := unix.Fstatat(fd, name, &sts[i], unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {
+			sts[i].Mode = 0 // removed since the listing: skipped
 		} else if err != nil {
-			return &fs.PathError{Op: "fstatat", Path: r, Err: err}
+			return &fs.PathError{Op: "fstatat", Path: path.Join(rel, name), Err: err}
+		} else if sts[i].Mode&unix.S_IFMT == unix.S_IFREG {
+			sum += sts[i].Size
+		}
+	}
+	if w.bytes+sum > w.lim.Bytes {
+		return &CapError{"bytes", w.lim.Bytes}
+	}
+	if sum > 0 {
+		if err := w.charge(sum); err != nil {
+			return err
+		}
+	}
+	w.bytes += sum
+	for i, name := range names {
+		r := path.Join(rel, name)
+		st := sts[i]
+		if st.Mode == 0 {
+			continue
 		}
 		switch st.Mode & unix.S_IFMT {
 		case unix.S_IFDIR:
@@ -157,7 +174,7 @@ func (w *copier) dir(fd int, rel, dst string, depth int) error {
 			if depth > w.lim.Depth {
 				return &CapError{"depth", int64(w.lim.Depth)}
 			}
-			if err := w.file(fd, name, r, filepath.Join(dst, name)); err != nil {
+			if err := w.file(fd, name, r, filepath.Join(dst, name), st.Size); err != nil {
 				return err
 			}
 		default:
@@ -199,9 +216,9 @@ func (w *copier) names(fd int, rel string) ([]string, error) {
 	return names, nil
 }
 
-// file copies the regular file name of dir fd, at path rel, to dst: its size charged first and counted against the
-// bytes cap, then at most that many bytes written and hashed.
-func (w *copier) file(fd int, name, rel, dst string) error {
+// file copies the regular file name of dir fd, at path rel, to dst: at most size bytes, the size its dir charged, and
+// at most the size its open fd has, written and hashed.
+func (w *copier) file(fd int, name, rel, dst string, size int64) error {
 	src, err := openFile(fd, name)
 	if err != nil {
 		var pe *fs.PathError
@@ -211,13 +228,7 @@ func (w *copier) file(fd int, name, rel, dst string) error {
 		return err
 	}
 	defer src.Close()
-	if w.bytes+src.Size > w.lim.Bytes {
-		return &CapError{"bytes", w.lim.Bytes}
-	}
-	if err := w.charge(src.Size); err != nil {
-		return err
-	}
-	w.bytes += src.Size
+	size = min(size, src.Size)
 	var st unix.Stat_t
 	if err := unix.Fstat(int(src.Fd()), &st); err != nil {
 		return err
@@ -228,7 +239,7 @@ func (w *copier) file(fd int, name, rel, dst string) error {
 		return err
 	}
 	h := sha256.New()
-	n, err := io.CopyN(io.MultiWriter(f, h), src, src.Size)
+	n, err := io.CopyN(io.MultiWriter(f, h), src, size)
 	if errors.Is(err, io.EOF) {
 		err = nil // it shrank since its open: the copy holds what was read
 	}

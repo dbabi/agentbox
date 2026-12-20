@@ -355,6 +355,22 @@ func TestDeployRefusals(t *testing.T) {
 	})
 }
 
+// #747: the walk charges each dir's files' bytes exactly, so a store with room for the context and little more takes
+// the deploy, with no BUSY and no cas_full alert. A charge a chunk ahead of the copy refused it near the limit.
+func TestDeployNearFull(t *testing.T) {
+	g := newDeployRig(t)
+	if err := os.WriteFile(g.s.cfg.Budgets, []byte("cas.max_bytes = 4096\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := denialOf(t, "app.deploy", nil, g.deploy(g.startTaskID(t), "web", "ctx", "run"))
+	g.s.casAlert.mu.Lock()
+	alerted := !g.s.casAlert.last.IsZero()
+	g.s.casAlert.mu.Unlock()
+	if d.Code != "NEEDS_SIGNATURE" || alerted {
+		t.Errorf("%s; cas_full alerted %v", d.JSON(), alerted)
+	}
+}
+
 // #747: a quote reads no workspace and no CAS and writes nothing: app.deploy prices as a signed CLI ask, inexact.
 func TestDeployQuote(t *testing.T) {
 	g := newDeployRig(t)

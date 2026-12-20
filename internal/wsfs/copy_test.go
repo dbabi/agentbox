@@ -30,7 +30,8 @@ func walkAt(t *testing.T, ws, rel string, l Limits, charge func(int64) error) ([
 func sum(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
 // #747: the copy's files have the content store's modes whatever the workspace's were, its dirs 0700 for the store
-// to seal; each entry comes in walk order with the hash of the bytes written; each file's size is charged first.
+// to seal; each entry comes in walk order with the hash of the bytes written; each dir's files are charged once, their
+// sizes summed, before any is written (b holds no file, so it is no charge).
 func TestWalkAt(t *testing.T) {
 	ws := t.TempDir()
 	ctx := filepath.Join(ws, "apps", "web")
@@ -64,7 +65,7 @@ func TestWalkAt(t *testing.T) {
 	}
 	want := []string{"Containerfile false 444 0", "b true 555 0", "b/c true 555 0", "b/c/x false 444 5", "f600 false 444 4", "f644 false 444 4",
 		"f700 false 555 4", "f755 false 555 4"}
-	if !slices.Equal(got, want) || !slices.Equal(charged, []int64{0, 5, 4, 4, 4, 4}) {
+	if !slices.Equal(got, want) || !slices.Equal(charged, []int64{16, 5}) {
 		t.Errorf("copied %q, charged %v", got, charged)
 	}
 	if out, _, err := walkAt(t, ctx, ".", lim, nil); err != nil || len(out) != len(want) {
