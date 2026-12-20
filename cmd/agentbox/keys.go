@@ -19,6 +19,7 @@ import (
 	"agentbox/internal/budgets"
 	"agentbox/internal/dial"
 	"agentbox/internal/keys"
+	"agentbox/internal/llm"
 )
 
 const (
@@ -27,7 +28,6 @@ const (
 	keysAuditSock   = "/run/agentbox-audit/keys.sock"
 	keysLedger      = "/var/lib/agentbox/keys/spend.db"
 	keysPolicy      = "/var/lib/agentbox/control/keys/server-tools"
-	llamaSock       = "/run/agentbox-llm/llama.sock"
 )
 
 // cmdKeys is agentbox-keys.service (§2, §6.3, #108): the LLM broker. svc-keys.sock comes from its .socket unit; on
@@ -72,8 +72,10 @@ func cmdKeys(args []string) error {
 		Key:      func(vendor string) string { return credential(creds, keys.CredName[vendor]) },
 		Audit:    send,
 		Limits:   keysLimits, ServerTools: func() []string { return readList(keysPolicy) },
-		Local: &keys.Local{Socket: llamaSock, MaxTokens: keys.LocalMaxTokens, Tainted: tainted,
-			Recycle: func() error { return rootdKeysCall(map[string]any{"op": "llm.recycle"}, 3*time.Minute) }},
+		// a new Local counts the instance dirty until rootd restarted it for this process (#287); the restart waits up to a
+		// minute for the last one, then for the stop and a ready new instance
+		Local: &keys.Local{Socket: llm.TaskSock, MaxTokens: keys.LocalMaxTokens, Tainted: tainted,
+			Recycle: func() error { return rootdKeysCall(map[string]any{"op": "llm.recycle"}, 5*time.Minute) }},
 		CanaryHit: func(task string) error {
 			return rootdKeysCall(map[string]any{"op": "canary.hit", "task": task}, 10*time.Second)
 		}}
@@ -158,19 +160,29 @@ func rootdKeysCall(req map[string]any, timeout time.Duration) error {
 	return nil
 }
 
-// tainted is rootd's view of a task's effective taint, for the local LLM's instance taint (§6.3).
+// tainted is rootd's view of a task's effective taint, for the local LLM's instance taint (§6.3). rootd answers
+// unavailable only when auditd, which holds the taint, did not answer it (#287).
 func tainted(task string) (bool, error) {
 	line, err := lineCall(keysResolveSock, map[string]any{"op": "task.tainted", "task": task}, 10*time.Second)
 	if err != nil {
 		return true, err
 	}
+	return taintReply(line)
+}
+
+func taintReply(line []byte) (bool, error) {
 	var rep struct {
 		OK      bool   `json:"ok"`
 		Tainted bool   `json:"tainted"`
 		Reason  string `json:"reason"`
 	}
-	if json.Unmarshal(line, &rep) != nil || !rep.OK {
-		return true, fmt.Errorf("rootd task.tainted: %s", rep.Reason)
+	switch {
+	case json.Unmarshal(line, &rep) != nil:
+		return true, errors.New("rootd task.tainted: a reply that is not JSON")
+	case !rep.OK && rep.Reason == "unavailable":
+		return true, fmt.Errorf("%w: rootd task.tainted: %s", keys.ErrAuditUnavailable, rep.Reason)
+	case !rep.OK:
+		return true, fmt.Errorf("rootd task.tainted: %.64q", rep.Reason)
 	}
 	return rep.Tainted, nil
 }

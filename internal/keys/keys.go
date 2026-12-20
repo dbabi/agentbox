@@ -200,8 +200,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		return
 	}
 	ep, ok := endpoints[r.URL.Path]
-	if ok && ep.vendor == "local" && s.Local == nil {
-		ok = false
+	if ok && ep.vendor == "local" && (s.Local == nil || !s.Local.up()) {
+		ok = false // no instance: before the model is in place, PID 1 binds no socket (#287)
 	}
 	if !ok || r.Method != ep.method || !(r.URL.RawQuery == "" || ep.betaQuery && r.URL.RawQuery == "beta=true") {
 		d := ops.Deny(ops.KeysRequestRejected, "endpoint", ops.Slots{By: "keys"})
@@ -222,7 +222,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 	switch {
 	case err != nil:
 	case ep.vendor == "local":
-		local, dropped, rj = s.Local.rebuild(body) // it builds the same tree as validate, so it holds the slot too
+		var tree map[string]any
+		local, tree, dropped, rj = s.Local.rebuild(body)      // it builds the same tree as validate, so it holds the slot too
+		hit = rj == nil && carriesCanary(nil, t, local, tree) // the rebuilt body: what the instance would get (#287)
 	default:
 		c, rj = validate(ep, body, s.allowed)
 		hit = rj == nil && carriesCanary(r, t, c.body, c.tree) // while the slot holds the tree it reads
@@ -246,6 +248,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		if rj != nil {
 			s.reject(w, t, rj)
 			return
+		}
+		if hit {
+			s.canaryHit(t) // before the taint lookup: rootd's record of the hit taints the task, so it is served tainted
 		}
 		s.Local.serve(w, r, t, local, dropped, s)
 		return
@@ -341,13 +346,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 // carriesCanary is #105's check of what leaves for the vendor: the forwarded headers, the checked body, and each
 // string of tree, the body decoded. A canary that a tool result folds across lines, or base64 wraps at 76 columns, is
 // whole only there: in the body's bytes each line break is a \n escape, whose n the scan keeps (#364). Never the
-// client's auth headers: the canary is the task's key slot, so they always hold it, and they never leave.
+// client's auth headers: the canary is the task's key slot, so they always hold it, and they never leave. With r nil
+// it checks what keys sends the local LLM, the rebuilt body and its tree, with no header (#287).
 func carriesCanary(r *http.Request, t *broker.Task, body []byte, tree any) bool {
 	sc := canary.New(t.Canary)
 	if sc == nil {
 		return false
 	}
 	for _, k := range forwardHeaders {
+		if r == nil {
+			break // the local LLM's request: keys forwards it no client header
+		}
 		for _, v := range r.Header.Values(k) {
 			sc.Write([]byte(v + "\n"))
 		}

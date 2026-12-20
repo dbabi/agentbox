@@ -307,10 +307,11 @@ func TestValidate(t *testing.T) {
 			t.Errorf("%s: forwarded %s (%+v)", c.in, ck.body, r)
 		}
 	}
-	// the local LLM's chat route takes the chat tool_choice too
-	if out, _, r := (&Local{MaxTokens: LocalMaxTokens}).rebuild([]byte(`{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f"}}],
-		"tool_choice":{"type":"function","function":{"name":"f"}}}`)); r != nil || !strings.Contains(string(out), `"tool_choice":{"function":{"name":"f"},"type":"function"}`) {
-		t.Errorf("local, a forced function: %s %+v", out, r)
+	// the local LLM's route drops tools and tool_choice, and names them (#287): no request schema reaches llama-server's
+	// json-schema-to-grammar
+	if out, _, dropped, r := (&Local{MaxTokens: LocalMaxTokens}).rebuild([]byte(`{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f"}}],
+		"tool_choice":{"type":"function","function":{"name":"f"}}}`)); r != nil || strings.Contains(string(out), "tool") || strings.Join(dropped, ",") != "tool_choice,tools" {
+		t.Errorf("local, tools: %s %v %+v", out, dropped, r)
 	}
 	// Anthropic's bytes go out as sent: preserved thinking and the attribution block need the request as Claude Code built it
 	if c, _ := validate(msgs, []byte(cc), nil); string(c.body) != cc {
@@ -400,7 +401,28 @@ func FuzzValidate(f *testing.F) {
 	eps := []endpoint{endpoints["/anthropic/v1/messages"], endpoints["/anthropic/v1/messages/count_tokens"], endpoints["/openai/v1/responses"],
 		endpoints["/openai/v1/chat/completions"]}
 	all := func(string) bool { return true }
+	local := &Local{MaxTokens: LocalMaxTokens}
 	f.Fuzz(func(t *testing.T, body string, n int) {
+		// the local LLM's rebuild (#287) on every input too: only its fields go out, max_tokens within the cap, no URL
+		// key, and the tree it returns is the body it sends
+		if out, tree, _, r := local.rebuild([]byte(body)); r == nil {
+			v, err := decodeJSON(out)
+			top, _ := v.(map[string]any)
+			if err != nil || top == nil {
+				t.Fatalf("local: sent bytes that don't decode: %v", err)
+			}
+			for k := range top {
+				if !slices.Contains(localFields, k) || tree[k] == nil && top[k] != nil {
+					t.Fatalf("local: sent %s", k)
+				}
+			}
+			if m, err := top["max_tokens"].(json.Number).Int64(); err != nil || m < 0 || m > LocalMaxTokens {
+				t.Fatalf("local: max_tokens %v", top["max_tokens"])
+			}
+			if r := urlScanAllowed(top, nil, all); r != nil {
+				t.Fatalf("local: sent a URL key at %s", r.ptr)
+			}
+		}
 		ep := eps[(n%len(eps)+len(eps))%len(eps)]
 		c, r := validate(ep, []byte(body), all)
 		if r != nil {

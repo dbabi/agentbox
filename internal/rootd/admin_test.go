@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/llm"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
@@ -469,10 +470,12 @@ func TestStatusReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := &server{cfg: Config{Version: "0.7.0"}, db: db}
+	units := func(args ...string) ([]byte, error) { return []byte("ActiveState=inactive\n"), nil }
+	s := &server{cfg: Config{Version: "0.7.0", Model: filepath.Join(t.TempDir(), "none.gguf"), Systemctl: units}, db: db}
 	rep := s.admin(request{Op: "status"}, peer{})
 	b, _ := json.Marshal(rep)
-	if want := `{"ok":true,"onfailure":{"agent":"none"},"release":{"registryDigest":"` + ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
+	model := `{"bytes":675710816,"decide":"inactive","name":"Qwen2.5-0.5B-Instruct Q8_0","sha256":"` + llm.ModelSHA256 + `","state":"missing","task":"inactive","url":"` + llm.ModelURL + `"}`
+	if want := `{"model":` + model + `,"ok":true,"onfailure":{"agent":"none"},"release":{"registryDigest":"` + ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
 		t.Errorf("status: %s, want %s", b, want)
 	}
 }

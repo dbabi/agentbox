@@ -27,14 +27,20 @@ const (
 // The units (systemd/): one instance per user of the model, each in a network namespace of its own that only its
 // socket proxy joins, and the fetch with its timer.
 const (
-	TaskUnit    = "agentbox-llm@task.service"
-	DecideUnit  = "agentbox-llm@decide.service"
-	TaskProxy   = "agentbox-llm-proxy@task.service"
-	DecideProxy = "agentbox-llm-proxy@decide.service"
-	TaskSocket  = "agentbox-llm-proxy@task.socket"
-	DecideSock  = "agentbox-llm-proxy@decide.socket"
-	FetchUnit   = "agentbox-model-fetch.service"
-	FetchTimer  = "agentbox-model-fetch.timer"
+	TaskUnit     = "agentbox-llm@task.service"
+	DecideUnit   = "agentbox-llm@decide.service"
+	TaskProxy    = "agentbox-llm-proxy@task.service"
+	DecideProxy  = "agentbox-llm-proxy@decide.service"
+	TaskSocket   = "agentbox-llm-proxy@task.socket"
+	DecideSocket = "agentbox-llm-proxy@decide.socket"
+	FetchUnit    = "agentbox-model-fetch.service"
+	FetchTimer   = "agentbox-model-fetch.timer"
+)
+
+// The instances' sockets (§2.1): PID 1 binds each, from its proxy's .socket unit, once the model is in place.
+const (
+	TaskSock   = "/run/agentbox-llm/llama.sock"
+	DecideSock = "/run/agentbox-llm-decide/llama.sock"
 )
 
 // Listen is where llama-server listens, inside its instance's own network namespace (§2): nothing outside it can
@@ -43,4 +49,4 @@ const Listen = "127.0.0.1:8080"
 
 // AfterInstall are the units the root step starts once the model is in place, so both routes work with no reboot: the
 // two proxy sockets (the task instance starts on first use) and decide's instance (it runs from boot).
-var AfterInstall = []string{TaskSocket, DecideSock, DecideUnit}
+var AfterInstall = []string{TaskSocket, DecideSocket, DecideUnit}
