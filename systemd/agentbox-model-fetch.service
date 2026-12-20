@@ -1,0 +1,63 @@
+# agentbox-model-fetch (ARCHITECTURE.md §2, §6.3, #287): the fetch of the local LLM's one pinned model (internal/llm),
+# which no release ships. It runs as agentbox-model, which owns only its stage dir, never as root: a parser bug in a
+# network fetcher must reach none of root's sockets. Over HTTPS from the pinned URL, with no private address after
+# resolution or on any redirect (the binary checks each connection, and IPAddressDeny= again), it stops one byte past
+# the pinned size and hashes as it streams. The root step then copies the file into place, hashing again, and starts
+# both proxy sockets and decide's instance, so both routes work with no reboot. A failure of the network or the host
+# exits 0, so the unit never ends failed while the host is down; the timer tries again every 15 min, and rootd alerts
+# (ALERT model_missing) once the model has been missing an hour.
+[Unit]
+Description=agentbox local LLM model fetch
+Requires=agentbox-reconcile.service agentbox-firewall.service
+After=agentbox-reconcile.service agentbox-firewall.service network-online.target
+Wants=network-online.target
+# nothing to do once the model is in place
+ConditionPathExists=!/var/lib/agentbox/models/ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e.gguf
+
+[Service]
+Type=oneshot
+User=agentbox-model
+Group=agentbox-model
+ExecStart=/var/lib/agentbox/current/bin/agentbox model fetch
+# +: root, with no user, capability or sandbox limit, but in this unit's mount namespace: systemd applies
+# TemporaryFileSystem= and BindPaths= to a + command too, so it reaches models/ through the bind below. It never
+# trusts the fetch's file: it copies the bytes into a root-owned file, checks that copy's size and hash, and only then
+# renames it to models/<sha256>.gguf, 0444
+ExecStartPost=+/var/lib/agentbox/current/bin/agentbox model install
+# the fetch gives up at 110 min on its own and exits 0; this bounds a hang
+TimeoutStartSec=2h
+# no AF_UNIX socket at all, so no rootd-admin.sock, systemd's private socket or D-Bus; DNS only through resolved's stub
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/3 ::/127 ::ffff:0:0/96 64:ff9b:1::/48 100::/64 2001::/23 2001:db8::/32 3fff::/20 5f00::/16 fc00::/7 fe80::/10 fec0::/10 ff00::/8
+IPAddressAllow=127.0.0.53
+MemoryMax=256M
+TasksMax=64
+# agentbox's state out of view but models/ and the binary; rootd's sockets and systemd's private one gone too. models/
+# is root's, 0711: agentbox-model can write only its stage dir there, and can't list the rest
+TemporaryFileSystem=/var/lib/agentbox:ro
+BindPaths=/var/lib/agentbox/models
+BindReadOnlyPaths=/var/lib/agentbox/current/bin/agentbox
+InaccessiblePaths=-/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve /run/systemd/private -/run/dbus -/srv
+ProtectHome=yes
+ProtectSystem=strict
+# its own tmpfs for /tmp and /var/tmp, in its memory: yes puts them in the host's /var/tmp, outside every qgroup (#218)
+PrivateTmp=disconnected
+PrivateDevices=yes
+PrivateIPC=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+UMask=0077

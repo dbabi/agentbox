@@ -65,8 +65,14 @@ mv -f "$A/control/.seccomp-task.json.new" "$A/control/seccomp-task.json"
 # Rootless podman runs the tasks (§4.2); uidmap brings newuidmap, dbus-user-session the user bus rootd launches over;
 # git brings git http-backend for agentbox-git (§6.3).
 # policy-rc.d keeps the postinst from starting ntfy on its default config (HTTP on :80, every interface).
+# llama.cpp-tools brings llama-server for the local LLM instances (#287), CPU only: the GPU backends are only suggested,
+# and --no-install-recommends leaves them out. Its own unit would run llama-server with the flags of the package's
+# defaults file, so it is masked before the package lands and never starts; agentbox-llm@task and @decide run it with
+# fixed flags.
+mkdir -p "$ETC/systemd/system"
+ln -sfn /dev/null "$ETC/systemd/system/llama-server.service"
 need=
-for p in ntfy podman uidmap dbus-user-session git; do
+for p in ntfy podman uidmap dbus-user-session git llama.cpp-tools; do
   dpkg -s "$p" 2>/dev/null | grep -qx 'Status: install ok installed' || need="$need $p"
 done
 # This exact file is install.sh's own: a run that a power cut or SIGKILL stopped before its trap left it (#218).
@@ -86,6 +92,11 @@ if [ -n "$need" ]; then
   rm -f "$RCD"; trap - EXIT HUP INT TERM
 fi
 getent passwd _ntfy >/dev/null || die "the ntfy package made no _ntfy user"
+# the instances' flags are 8681's (ARCHITECTURE.md §2): another llama.cpp could read them otherwise, or need others
+case $(dpkg-query -W -f '${Version}' llama.cpp-tools 2>/dev/null) in
+  8681+*) ;;
+  *) die "llama.cpp-tools is not 8681, the version whose llama-server flags the local LLM units fix" ;;
+esac
 # The ruleset names those users; it must pass nft -c before any unit is enabled (§2).
 "$R/$VER/bin/agentbox" fw load -c || die "the firewall ruleset does not pass nft -c"
 # No podman auto-update for any user (#109): an image label must never restart a unit. Agent and app uids have no

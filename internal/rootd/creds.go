@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"agentbox/internal/ids"
 	"agentbox/internal/rootd/gens"
@@ -30,9 +28,6 @@ var Credentials = map[string]string{"anthropic-api-key": "keys", "openai-api-key
 
 // MaxSecret is the longest value secret.set takes: vendor keys and GitHub tokens are a few hundred bytes.
 const MaxSecret = 4096
-
-// LLMUnit is the local LLM instance that keys has rootd restart on llm.recycle (§6.3).
-const LLMUnit = "agentbox-llm@task.service"
 
 // credKeyArgs is the systemd-creds key for this box: the TPM2 with an empty PCR list in the tpm2 modes, which the
 // LUKS root's /etc/crypttab marks, so the credential survives kernel, firmware and generation changes on the same
@@ -237,40 +232,4 @@ func (s *server) secretSet(r request) reply {
 		return reply{"ok": false, "error": "the secret changed, but the audit RESULT was not ACKed: " + aerr.Error()}
 	}
 	return reply{"ok": true, "service": "agentbox-" + svc, "restarted": restarted}
-}
-
-// llm is the llm.recycle state: keys asks for a fresh local LLM instance after a dirty one (§6.3), at most once a
-// minute; a call within the minute waits for it.
-type llm struct {
-	mu   sync.Mutex
-	last time.Time
-}
-
-func (s *server) llmRecycle() reply {
-	s.llm.mu.Lock()
-	defer s.llm.mu.Unlock()
-	if wait := time.Until(s.llm.last.Add(time.Minute)); wait > 0 {
-		time.Sleep(wait)
-	}
-	err := s.restartUnit(LLMUnit, false)
-	s.llm.last = time.Now()
-	if err != nil {
-		log.Printf("llm.recycle: %v", err)
-		return reply{"ok": false, "reason": "unavailable"}
-	}
-	log.Printf("llm.recycle: %s restarted", LLMUnit)
-	return reply{"ok": true}
-}
-
-// taskTainted answers keys' task.tainted{task} (§6.3 Instance taint): the effective taint auditd holds for a live
-// task. keys serves an unanswered one as tainted.
-func (s *server) taskTainted(task string) reply {
-	if _, ok := s.tasks.agentOf(task); !ok {
-		return fail("not_live")
-	}
-	t, _, err := s.effectiveTaint(task)
-	if err != nil {
-		return fail("unavailable")
-	}
-	return reply{"ok": true, "tainted": t}
 }

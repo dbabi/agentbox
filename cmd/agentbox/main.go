@@ -43,6 +43,7 @@ const usage = `usage:
   agentbox os apply --approve SHA256 [--no-reboot]
   agentbox os health | mark-last-good | status
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF   (an osbuild-pull@ unit's command; --props: its properties)
+  agentbox model fetch|install|ready   (the local LLM's units: the pinned model's fetch, its root step, an instance's readiness wait)
   agentbox version
   agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs and the triage agent, then the test hooks agentbox's units run with; --banner: only those hooks, as the login banner shows them)
   agentbox reconcile   (agentbox-reconcile.service, on the box)
@@ -241,6 +242,8 @@ func run(args []string) error {
 		return cmdApp(args[1:])
 	case "osbuild":
 		return cmdOsbuildPull(args[1:])
+	case "model":
+		return cmdModel(args[1:])
 	case "cache":
 		return cmdCache(args[1:])
 	case "budget":

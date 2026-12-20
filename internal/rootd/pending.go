@@ -150,8 +150,8 @@ func (s *server) canaryHit(task, op string) reply {
 		}
 	}
 	what := "tried to send its canary credential out through " + op + "; the request was refused"
-	if op == "llm" { // keys only alerts: the model request went on to the vendor
-		what = "sent its canary credential to the LLM vendor in a model request; keys let the request through"
+	if op == "llm" { // keys only alerts: the model request went on, to the vendor or to the local LLM (#287)
+		what = "sent its canary credential in a model request, to an LLM vendor or the local LLM; keys let the request through"
 	}
 	msg := fmt.Sprintf("task %s (agent %s) %s, and the task is tainted", task, agent, what)
 	if terr != nil {
