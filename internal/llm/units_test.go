@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -139,5 +140,32 @@ func TestFetchUnit(t *testing.T) {
 	tm := readUnit(t, FetchTimer)
 	if tm.one(t, FetchTimer, "[Timer]OnUnitInactiveSec") != "15min" || tm.one(t, FetchTimer, "[Install]WantedBy") != "timers.target" {
 		t.Errorf("%s: %v", FetchTimer, tm.keys)
+	}
+}
+
+// The gates' copies of the pin (#287): hack/llm-gate/model.sh's host cache, the box half of hack/llm-gate.sh and
+// hack/keys-gate.sh name the same URL, size, hash and path as the Go constants, so no gate checks another model.
+func TestGatePin(t *testing.T) {
+	read := func(p string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	m := read("hack/llm-gate/model.sh")
+	for _, l := range []string{"MODEL_URL=" + ModelURL + "\n", "MODEL_BYTES=" + strconv.Itoa(ModelBytes) + "\n", "MODEL_SHA256=" + ModelSHA256 + "\n"} {
+		if !strings.Contains(m, l) {
+			t.Errorf("hack/llm-gate/model.sh lacks %q", l)
+		}
+	}
+	c := read("hack/llm-gate/checks.sh")
+	flags := strings.ReplaceAll(strings.TrimPrefix(llamaArgv, "/usr/bin/llama-server "), Model, "$M")
+	if !strings.Contains(c, "SHA="+ModelSHA256+" BYTES="+strconv.Itoa(ModelBytes)+"\n") || !strings.Contains(c, "M=/var/lib/agentbox/models/$SHA.gguf ") ||
+		!strings.Contains(c, `FLAGS="`+flags+`"`+"\n") {
+		t.Error("hack/llm-gate/checks.sh: its SHA, BYTES, M or FLAGS differ from the pin and the units' argv")
+	}
+	if k := read("hack/keys-gate.sh"); !strings.Contains(k, "LM="+Model+"\n") {
+		t.Error("hack/keys-gate.sh: LM is not the pinned model's path")
 	}
 }

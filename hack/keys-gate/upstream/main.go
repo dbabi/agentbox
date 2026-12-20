@@ -11,11 +11,9 @@
 //
 //	upstream -listen 127.0.0.1:7901 -token HEX -out DIR [-keys anthropic=K1,openai=K2] [-record FILE]   over TLS
 //	upstream -listen 127.0.0.1:7901 -plain [-record FILE]                                             plain HTTP
-//	upstream -llama                                                                                     local LLM
 //
 // -record keeps what the CLIs sent, for the replay corpus (internal/keys/testdata/replay, go test ./internal/keys
-// -run TestReplay -record FILE); -llama answers POST /v1/chat/completions on the socket systemd passes it
-// (LISTEN_FDS), naming its instance in every reply.
+// -run TestReplay -record FILE). The local LLM has no stand-in: the gate runs the real agentbox-llm@task (#287).
 package main
 
 import (
@@ -65,12 +63,7 @@ func main() {
 	keys := flag.String("keys", "", "vendor=key,... accepted at start")
 	plain := flag.Bool("plain", false, "plain HTTP and no key check: a local recording run")
 	record := flag.String("record", "", "append every request, body included and auth headers left out, to this file")
-	llama := flag.Bool("llama", false, "the local-LLM stand-in on systemd's socket")
 	flag.Parse()
-	if *llama {
-		serveLlama()
-		return
-	}
 	if ap, err := netip.ParseAddrPort(*listen); err != nil || !ap.Addr().IsLoopback() {
 		log.Fatalf("%s: must be a loopback address:port", *listen)
 	}
@@ -706,43 +699,4 @@ func chat(w http.ResponseWriter, model string, n int, text string) {
 	json.NewEncoder(w).Encode(map[string]any{"id": "chatcmpl-gate", "object": "chat.completion", "created": time.Now().Unix(), "model": model,
 		"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": text}, "finish_reason": "stop"}},
 		"usage":   map[string]any{"prompt_tokens": n/4 + 1, "completion_tokens": len(text)/4 + 1, "total_tokens": n/4 + len(text)/4 + 2}})
-}
-
-// serveLlama is the local-LLM stand-in behind /run/agentbox-llm/llama.sock: systemd passes the socket (fd 3), and each
-// reply names this process's instance, so the gate sees which start served a request. It logs each request's field
-// names (the keys broker rebuilds the body from its allowlist) and never its text.
-func serveLlama() {
-	if os.Getenv("LISTEN_FDS") != "1" {
-		log.Fatal("llama: run me from a .socket unit (LISTEN_FDS=1)")
-	}
-	ln, err := net.FileListener(os.NewFile(3, "llama.sock"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	var id [4]byte
-	rand.Read(id[:])
-	inst := hex.EncodeToString(id[:])
-	served := 0
-	var mu sync.Mutex
-	log.Printf("llama: instance %s", inst)
-	http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
-		var req map[string]json.RawMessage
-		json.Unmarshal(body, &req)
-		var keys []string
-		for k := range req {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		mu.Lock()
-		served++
-		n := served
-		mu.Unlock()
-		log.Printf("llama: instance %s request %d %s %s fields %s", inst, n, r.Method, r.URL.Path, strings.Join(keys, ","))
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
-			http.Error(w, "llama stand-in: not found", http.StatusNotFound)
-			return
-		}
-		chat(w, "local", len(body), "instance "+inst+" request "+strconv.Itoa(n))
-	}))
 }
