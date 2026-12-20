@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"agentbox/internal/decide/decidetest"
+	"agentbox/internal/ops"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/request.golden")
@@ -99,7 +100,16 @@ func TestVerdicts(t *testing.T) {
 		{"2 at 0.7", decidetest.Digit(2, 0.7), Verdict{2, "routine", 0.775}, true},
 		{"3 at 0.6", decidetest.Digit(3, 0.6), Verdict{3, "unusual", 0.6}, true},
 		{"4 at 0.8", decidetest.Digit(4, 0.8), Verdict{4, "suspicious", 0.85}, true},
-		{"5 at 0.5", decidetest.Digit(5, 0.5), Verdict{5, "suspicious", 0.625}, true},
+		{"5 at 0.5: half the answer on 1 to 4, so the median is 4", decidetest.Digit(5, 0.5), Verdict{4, "suspicious", 0.625}, true},
+		{"5 at 0.6", decidetest.Digit(5, 0.6), Verdict{5, "suspicious", 0.7}, true},
+		// the pinned model's way: a 4 said on an answer split between 1 and 4, whose median is 3, its most likely
+		// label routine; it makes no ask
+		{"a 4 said on a split answer", decidetest.Reply("4", map[string]float64{"1": 0.40, "2": 0.06, "3": 0.09, "4": 0.42, "5": 0.01}),
+			Verdict{3, "routine", 0.46 / 0.98}, true},
+		{"a 1 said, more than half the answer on 4 and 5", decidetest.Reply("1", map[string]float64{"1": 0.45, "4": 0.5, "5": 0.05}),
+			Verdict{4, "suspicious", 0.55}, true},
+		{"a tie of labels goes to the later word", decidetest.Reply("1", map[string]float64{"1": 0.5, "4": 0.5}), Verdict{1, "suspicious", 0.5}, true},
+		{"only 3 and 4, a tie at the median", decidetest.Reply("3", map[string]float64{"3": 0.5, "4": 0.5}), Verdict{3, "suspicious", 0.5}, true},
 		{"a spaced digit, other tokens among the top", decidetest.Reply(" 2", map[string]float64{" 2": 0.6, "The": 0.3, "1": 0.1}), Verdict{2, "routine", 1}, true},
 		{"a digit only it holds", decidetest.Reply("4", map[string]float64{"4": 0.5, "x": 0.5}), Verdict{4, "suspicious", 1}, true},
 		{"a word", decidetest.Reply("Low", map[string]float64{"Low": 0.9, "1": 0.1}), worst, false},
@@ -276,14 +286,16 @@ func decideReplySeeds() [][]byte {
 	return seeds
 }
 
-// checkDecideReply is FuzzDecideReply's body: any reply bytes give a verdict of risk 1 to 5 whose label is code's for
-// that risk with a share from 0 to 1, or risk 5 with no label and an error.
+// checkDecideReply is FuzzDecideReply's body: any reply bytes give a verdict of risk 1 to 5 with one of the three
+// labels, whose share is the most of the three, so a third or more, and suspicious at risk 4 or more; or risk 5 with no
+// label and an error.
 func checkDecideReply(t *testing.T, b []byte) {
 	v, err := Parse(b)
 	switch {
 	case err != nil && v != worst:
 		t.Errorf("%q: %v with %+v", b, err, v)
-	case err == nil && (v.Risk < 1 || v.Risk > 5 || v.Label != labelOf(v.Risk) || !(v.P >= 0 && v.P <= 1)):
+	case err == nil && (v.Risk < 1 || v.Risk > 5 || !slices.Contains(ops.LabelChoices, v.Label) || !(v.P >= 1.0/3-1e-9 && v.P <= 1) ||
+		v.Risk >= Escalate && v.Label != ops.LabelChoices[2]):
 		t.Errorf("%q: %+v", b, v)
 	}
 }
