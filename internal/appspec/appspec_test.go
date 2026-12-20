@@ -185,7 +185,7 @@ func TestRender(t *testing.T) {
 		{in: "FROM " + ubuntu + "\nRUN true \\\n", field: ""},
 		{in: "# escape=`\nFROM " + ubuntu + "\n", field: ""},
 		{in: "FROM " + ubuntu + "\nRUN echo \x1b[2J\n", field: ""},
-		{in: "FROM " + ubuntu + "\nRUN echo ‮\n", field: ""},
+		{in: "FROM " + ubuntu + "\nRUN echo \u202e\n", field: ""},
 		{in: "FROM " + ubuntu + "\nRUN echo \x85\n", field: ""},
 		{in: "FROM " + ubuntu + "\rRUN x\n", field: ""},
 		{in: "FROM " + ubuntu + "\nRUN echo \xff\n", field: ""},

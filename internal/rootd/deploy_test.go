@@ -292,7 +292,7 @@ func TestDeployRefusals(t *testing.T) {
 	}
 	cases := []c{
 		{name: "a link", plant: func(ctx string) { os.Symlink("/etc/passwd", filepath.Join(ctx, "l")) }, code: "INVALID_ARGS", ptr: "/context"},
-		{name: "a bidi control in a name", files: map[string]string{"a‮b": "x"}, code: "INVALID_ARGS", ptr: "/context"},
+		{name: "a bidi control in a name", files: map[string]string{"a\u202eb": "x"}, code: "INVALID_ARGS", ptr: "/context"},
 		{name: "past deploy.ctx_max_bytes", files: map[string]string{"big": strings.Repeat("x", 1001)}, code: "ADMISSION_REJECTED", what: "context_too_large"},
 		{name: "past the entries cap", files: map[string]string{"a": "1", "b": "2", "c": "3", "d": "4", "e": "5", "f": "6", "g": "7", "h": "8"},
 			code: "ADMISSION_REJECTED", what: "context_too_large"},

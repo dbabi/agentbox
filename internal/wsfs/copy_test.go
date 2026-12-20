@@ -101,7 +101,7 @@ func TestWalkAtRefusals(t *testing.T) {
 		{"no context", "none", func(string) {}, lim, fs.ErrNotExist},
 		{"ESC in a name", "c", func(ctx string) { os.WriteFile(filepath.Join(ctx, "a\x1b[2J"), nil, 0o644) }, lim, ErrBadName},
 		{"a C1 control", "c", func(ctx string) { os.WriteFile(filepath.Join(ctx, "a\u0085"), nil, 0o644) }, lim, ErrBadName},
-		{"a bidi control", "c", func(ctx string) { os.Mkdir(filepath.Join(ctx, "d", "x‮yz"), 0o755) }, lim, ErrBadName},
+		{"a bidi control", "c", func(ctx string) { os.Mkdir(filepath.Join(ctx, "d", "x\u202eyz"), 0o755) }, lim, ErrBadName},
 		{"not UTF-8", "c", func(ctx string) { os.WriteFile(filepath.Join(ctx, "a\xff"), nil, 0o644) }, lim, ErrBadName},
 		{"DEL", "c", func(ctx string) { os.WriteFile(filepath.Join(ctx, "a\x7f"), nil, 0o644) }, lim, ErrBadName},
 		{"past the bytes cap", "c", func(ctx string) { os.WriteFile(filepath.Join(ctx, "big"), make([]byte, 10), 0o644) },
