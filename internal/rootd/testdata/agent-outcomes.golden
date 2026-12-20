@@ -2,7 +2,20 @@
 # what agentboxd relays: op, code{what} and enforcer for a denial, ok with the result's fields, an ask.quote's items and an
 # ask.status row and its members. go test ./internal/rootd -update rewrites it; it needs every outcome X-G2 names.
 - malformed denial
+app.deploy ADMISSION_REJECTED{context_too_large} floor
+app.deploy ADMISSION_REJECTED{own_cas_pending} floor
+app.deploy ASK_CAP{task_budget} floor
+app.deploy BUSY floor
+app.deploy DENIED_POLICY cedar
+app.deploy EFFECT_FAILED floor
+app.deploy FLOOR_NEVER{exposure_443} floor
 app.deploy FLOOR_NEVER{never_available} floor
+app.deploy FLOOR_NEVER{vendor_host} floor
+app.deploy HUMAN_ONLY{deputy_host} floor
+app.deploy INVALID_ARGS floor
+app.deploy NEEDS_SIGNATURE floor
+app.deploy NOT_FOUND_OR_NOT_OWNED cedar
+app.deploy POLICY_ERROR cedar
 app.remove FLOOR_NEVER{never_available} floor
 app.restart FLOOR_NEVER{never_available} floor
 app.rollback FLOOR_NEVER{never_available} floor
@@ -55,7 +68,12 @@ ask.quote batch refused batch_open
 ask.quote batch refused batch_remote_not_private
 ask.quote batch refused batch_shape
 ask.quote batch refused batch_text_cap
-ask.quote item app.deploy deny FLOOR_NEVER
+ask.quote item app.deploy ask_cli signed
+ask.quote item app.deploy ask_cli tainted
+ask.quote item app.deploy deny ASK_CAP
+ask.quote item app.deploy deny DENIED_POLICY
+ask.quote item app.deploy deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item app.deploy deny POLICY_ERROR
 ask.quote item app.remove deny FLOOR_NEVER
 ask.quote item app.restart deny FLOOR_NEVER
 ask.quote item app.rollback deny FLOOR_NEVER
@@ -337,7 +355,6 @@ workspace.restore NOT_FOUND_OR_NOT_OWNED cedar
 workspace.restore NOT_FOUND_OR_NOT_OWNED floor
 workspace.restore POLICY_ERROR cedar
 workspace.snapshot ASK_CAP{task_budget} floor
-workspace.snapshot ASK_CAP{task_open} floor
 workspace.snapshot BUSY floor
 workspace.snapshot CAP_REACHED{snapshots_task} floor
 workspace.snapshot DENIED_POLICY cedar

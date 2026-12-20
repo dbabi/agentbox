@@ -84,8 +84,8 @@ func TestTaskOpProvenance(t *testing.T) {
 
 // #23: floorOutcome for every op an agent may call, clean and tainted, against each Cedar outcome. Read, Safe and
 // Coordination ops run; every other op asks when tainted, and when clean as its signature rule says: if tainted runs,
-// the push policy asks until one covers the push, and always (and app.deploy's rule, which this release can't
-// evaluate) asks. Cedar's Ask asks with its own cause where the floor would run; its Deny denies.
+// the push policy asks until one covers the push, and always asks, as app.deploy does unless its binder found no signed
+// field changed. Cedar's Ask asks with its own cause where the floor would run; its Deny denies.
 func TestFloorOutcome(t *testing.T) {
 	want := map[string]string{} // clean, then tainted
 	for v, names := range map[string][]string{
@@ -154,6 +154,18 @@ func TestFloorOutcome(t *testing.T) {
 		if g := got(push, false, cedarOutcome{v: verdictRun}, why); g != "ask:"+why {
 			t.Errorf("repo.push, push %s: %s", why, g)
 		}
+	}
+	// a deploy its binder found changing no signed field runs for a clean task, and asks tainted or when Cedar asks (#747)
+	deploy, _ := ops.Lookup("app.deploy")
+	same := binding{unchanged: true}
+	if v, _, _ := floorOutcome(deploy, taskRow{}, false, same, cedarOutcome{v: verdictRun}, ""); v != verdictRun {
+		t.Errorf("an unchanged deploy, clean: %s", v)
+	}
+	if v, why, _ := floorOutcome(deploy, taskRow{}, true, same, cedarOutcome{v: verdictRun}, ""); v != verdictAsk || why != "tainted" {
+		t.Errorf("an unchanged deploy, tainted: %s %s", v, why)
+	}
+	if v, why, _ := floorOutcome(deploy, taskRow{}, false, same, cedarOutcome{v: verdictAsk, cause: "review"}, ""); v != verdictAsk || why != "review" {
+		t.Errorf("an unchanged deploy, Cedar asks: %s %s", v, why)
 	}
 	if n != len(want) {
 		t.Errorf("the table names %d ops, the registry has %d agent ops", len(want), n)
