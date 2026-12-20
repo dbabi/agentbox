@@ -6,7 +6,7 @@
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #          that install made.
 # deploy   rootd starts tasks with no launch (AGENTBOX_TEST_NO_LAUNCH) and makes agent da's apps s0 to s6 as a first
-#          deploy's Alloc does (AGENTBOX_TEST_APPS); agents da, db, dc, dd and dz; a base planted in bases.list with its
+#          deploy's Alloc does (AGENTBOX_TEST_APPS); agents da, db, dc, dd, fa, fb, fc and dz; a base planted in bases.list with its
 #          archive and config digest, as a pull leaves them (no build reads it before #748). Every deploy comes from a
 #          fake agentboxd that claims Cedar's Run. Covers: a new app's deploy asks, and its P binds the copy,
 #          cas/ctx/<casDigest>, root-owned with the store's modes and the context's bytes, the manifest's JCS hash, the
@@ -16,7 +16,7 @@
 #          asks is ADMISSION_REJECTED{own_cas_pending}; a context past deploy.ctx_max_bytes, 65,536 entries or depth 64
 #          is ADMISSION_REJECTED{context_too_large}; a link, USER and tailnet:443 refuse; each refusal with no P and no
 #          new file under cas/; a quote writes nothing; a manifest swapped during the walk changes neither the bound port
-#          nor manifestHash. Then three agents fill a 40 MiB store: the deploy that doesn't fit is BUSY, with one ALERT
+#          nor manifestHash. Then three fresh agents fill a 40 MiB store: the deploy that doesn't fit is BUSY, with one ALERT
 #          cas_full, while a taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s and agent remove executes
 #          (taint.clear's execution reruns in milestone 8); and a context of a million empty files is refused while rootd
 #          keeps answering.
@@ -64,12 +64,12 @@ release)
 deploy)
   up
   copylib
-  vcheck "setup: rootd starts tasks with no launch and makes da's apps s0 to s6, agentboxd takes the sh CLI; agents da, db, dc, dd and dz; the planted base in bases.list" <<'EOF'
+  vcheck "setup: rootd starts tasks with no launch and makes da's apps s0 to s6, agentboxd takes the sh CLI; agents da to dd, fa to fc and dz; the planted base in bases.list" <<'EOF'
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=da/s0,da/s1,da/s2,da/s3,da/s4,da/s5,da/s6\n' > $RS/agentbox-rootd.service.d/50-app-gate.conf &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-app-gate.conf &&
   systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
-  for a in da db dc dd; do $B agent add --name $a >/dev/null || exit 1; done && $B agent add --name dz --disk-bytes 8589934592 >/dev/null &&
+  for a in da db dc dd fa fb fc; do $B agent add --name $a >/dev/null || exit 1; done && $B agent add --name dz --disk-bytes 8589934592 >/dev/null &&
   plant && grep -qxF "$BASE" $BL && [ "$(sq "select count(*) from apps where owner='da' and state='stopped'")" = 7 ]
 EOF
   failed && die "the box setup failed; see $OUT and $LOG"
@@ -148,15 +148,17 @@ ok=0; for i in 1 2 3 4 5 6 7 8; do deploy da web race > /dev/null; id=$(pnd $G/r
     ok=$((ok+1)); deny $id; done; touch $G/stop; wait; [ $ok -ge 1 ]
 EOF
   # --- a full store, and a context of a million names ---
-  vcheck "three agents fill a 40 MiB store: da and db ask, dc's deploy that doesn't fit is BUSY twice, with one ALERT cas_full; meanwhile a taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s, and agent remove of dd executes" <<'EOF'
-collected && budget cas.max_bytes=41943040 && for a in da db dc; do ctx $a fill && head -c 16777216 /dev/urandom > $WS/$a/fill/blob && chown ag-$a $WS/$a/fill/blob; done &&
+  vcheck "three agents fill a 40 MiB store: fa and fb ask, fc's deploy that doesn't fit is BUSY twice, with one ALERT cas_full; meanwhile a taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s, and agent remove of dd executes" <<'EOF'
+collected && budget cas.max_bytes=41943040 && for a in fa fb fc; do ctx $a fill && head -c 16777216 /dev/urandom > $WS/$a/fill/blob && chown ag-$a $WS/$a/fill/blob; done &&
   a0=$(alerts cas_full); rm -f $G/stop $G/acks
 ( i=0; while [ ! -e $G/stop ]; do i=$((i+1)); s=$(date +%s%N)
       $B audit send --timeout 10s --socket /run/agentbox-audit/rootd.sock "{\"type\":\"INTENT\",\"opId\":\"gate-clear-$i\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"workspace:zz#99\",\"contentId\":\"c\"},\"taintEpochs\":{\"workspace:zz#99\":0}}" > /dev/null &&
       echo $(( ($(date +%s%N) - s) / 1000000 )) >> $G/acks || echo fail >> $G/acks; sleep 2; done ) &
-  deploy da web fill > $G/a1 && deploy db web fill > $G/b1 && deploy dc web fill > $G/c1 && deploy dc web fill > $G/c2 &&
+  deploy fa web fill > $G/a1 && deploy fb web fill > $G/b1 && deploy fc web fill > $G/c1 && deploy fc web fill > $G/c2 &&
   $B agent remove --name dd && sleep 6; touch $G/stop; wait
   cat $G/acks; echo "$(code $G/a1) $(code $G/b1) $(code $G/c1) $(code $G/c2) alerts $(( $(alerts cas_full) - a0 ))"
+  cat $AU/seg-*.jsonl | grep '"type":"DENY"' | grep '"op":"app.deploy"' | tail -4; sq "select group_concat(kind || ' ' || size, ', ') from cas"
+  journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -E 'DENY by=floor op=app.deploy|cas' | tail -8
   [ "$(code $G/a1) $(code $G/b1) $(code $G/c1) $(code $G/c2)" = "NEEDS_SIGNATURE NEEDS_SIGNATURE BUSY BUSY" ] && [ $(( $(alerts cas_full) - a0 )) = 1 ] &&
   [ "$(grep -c . $G/acks)" -ge 3 ] && ! grep -qv '^[0-9]*$' $G/acks && [ "$(sort -n $G/acks | tail -1)" -lt 1000 ] &&
   [ "$(sq "select state from ids where kind='agent' and name='dd'")" = retired ]; r=$?
