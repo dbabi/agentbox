@@ -196,7 +196,7 @@ func TestCoalescerSession(t *testing.T) {
 		Agent: "ga", Subject: &ops.Subject{Host: "registry.example.com", Port: 443}}
 	c.Deny(r)
 	c.Deny(r)
-	c.groups[denyGroup{ses, "proxy"}].sent = denyCap
+	c.groups[denyGroup{task: ses, by: "proxy"}].sent = denyCap
 	r.Subject = &ops.Subject{Host: "other.example.com", Port: 443}
 	c.Deny(r)
 	c.Flush(ses)
@@ -220,7 +220,7 @@ func TestCoalescerAuditd(t *testing.T) {
 		Subject: &ops.Subject{Host: "registry.example.com", Port: 443}, Detail: "dial refused: dial tcp 192.0.2.1:443: connect: connection refused"}
 	c.Deny(r)
 	c.Deny(r)
-	c.groups[denyGroup{task, "proxy"}].sent = denyCap
+	c.groups[denyGroup{task: task, by: "proxy"}].sent = denyCap
 	r.Subject = &ops.Subject{Host: "other.example.com", Port: 443}
 	c.Deny(r)
 	c.Flush(task)
@@ -231,6 +231,54 @@ func TestCoalescerAuditd(t *testing.T) {
 	for _, rec := range q {
 		l, _ := json.Marshal(rec)
 		b.ok("proxy", string(l))
+	}
+}
+
+// The ALERTs a task's own repeats raise (#395) follow the same rule: one record per (task, reason, what) a minute,
+// with a count, first and last; a repeat in the window only counts, and the window's end sends the count. A (task,
+// reason) sends at most 500, apart from the task's DENYs and its other reasons, and Flush sends the count past that as
+// one ALERT alert_flood. auditd takes each from rootd.
+func TestCoalescerAlert(t *testing.T) {
+	b := newBox(t)
+	clk := &clock{t: time.UnixMilli(1_800_000_000_000)}
+	c := &Coalescer{Send: func(map[string]any) error { return nil }, Now: clk.now}
+	task := ids.New(ids.Task)
+	var sent []map[string]any
+	drain := func() []map[string]any { q := queued(t, c); sent = append(sent, q...); return q }
+	hit := func(op string) {
+		c.Alert(op, map[string]any{"type": "ALERT", "reason": "exfil_canary", "task": task, "op": op})
+	}
+	hit("repo.push")
+	one(t, drain(), "ALERT", map[string]any{"reason": "exfil_canary", "task": task, "op": "repo.push", "count": int64(1),
+		"first": clk.ms(0), "last": clk.ms(0)})
+	t0 := clk.t
+	clk.add(30 * time.Second)
+	hit("repo.push")
+	hit("llm") // another op: a record of its own
+	if q := drain(); len(q) != 1 || q[0]["op"] != "llm" {
+		t.Fatalf("a repeat and another op sent %v, want the other op's record alone", q)
+	}
+	clk.add(30 * time.Second)
+	c.tick()
+	one(t, drain(), "ALERT", map[string]any{"reason": "exfil_canary", "task": task, "op": "repo.push", "count": int64(2),
+		"first": t0.UnixMilli(), "last": t0.Add(30 * time.Second).UnixMilli()})
+	for range 600 { // a hit a minute: each opens a window, until the 500th record
+		clk.add(time.Minute)
+		hit("repo.push")
+	}
+	if n := len(queued(t, c)); n != 498 {
+		t.Fatalf("600 more hits, a minute apart, sent %d records, want the 498 left of the 500", n)
+	}
+	c.Alert("", map[string]any{"type": "ALERT", "reason": "push_secret", "task": task, "rules": []string{"github-pat"}})
+	d := ops.DenyRecord{ID: ids.New(ids.Denial), Code: "EXFIL_CANARY", By: "floor", Task: task, Op: "repo.push"}
+	if c.Deny(d) != d.ID || len(drain()) != 2 {
+		t.Fatal("past the canary's cap, another reason or a DENY sent no record of its own")
+	}
+	c.Flush(task)
+	one(t, drain(), "ALERT", map[string]any{"reason": "alert_flood", "alert": "exfil_canary", "task": task, "count": 102})
+	for _, rec := range sent {
+		l, _ := json.Marshal(rec)
+		b.ok("rootd", string(l))
 	}
 }
 

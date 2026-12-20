@@ -138,6 +138,9 @@ type tasks struct {
 	undos   sync.Map              // agent -> the hold of the undo of it running in this process (attach rescan keeps it)
 	// sessions is ses_<ULID> -> liveRow: the attach sessions whose proxy and keys sockets this process holds (#90)
 	sessions sync.Map
+	// flushDeny ends a stopped task's ALERT windows (audit.Coalescer.Flush): each window's count, and one alert_flood
+	// per reason past its cap (§9, #395); nil: none (tests)
+	flushDeny func(task string)
 }
 
 type auditReply struct {
@@ -587,6 +590,9 @@ func (t *tasks) stop(id, reason string) reply {
 		return reply{"ok": false, "reason": "registry", "task": id, "empty": empty}
 	}
 	go t.drainAudit() // the WRITER_DEL end queued, never waited for (§4.2)
+	if n == 1 && t.flushDeny != nil {
+		t.flushDeny(id) // the task's ALERT records end: each window's count, and an alert_flood per reason past its 500 (§9)
+	}
 	if n == 1 {
 		log.Printf("task %s stopped (%s) in %d ms", id, reason, time.Since(t0).Milliseconds())
 	}

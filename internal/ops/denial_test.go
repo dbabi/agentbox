@@ -184,6 +184,9 @@ func schemaErr(s map[string]any, v any, at string) string {
 	if c, ok := s["const"]; ok && !reflect.DeepEqual(c, v) {
 		return at + " const"
 	}
+	if n, ok := s["not"].(map[string]any); ok && schemaErr(n, v, at) == "" {
+		return at + " not"
+	}
 	all, _ := s["allOf"].([]any) // audit-deny.v1.json's tie of by to code: one if/then per code
 	for _, x := range all {
 		sub := x.(map[string]any)
@@ -256,8 +259,14 @@ func schemaErr(s map[string]any, v any, at string) string {
 				return e
 			}
 		}
-	case nil: // an if or then: only the properties v has
+	case nil: // an if, then or not: only the properties and required keys v has
 		m, _ := v.(map[string]any)
+		req, _ := s["required"].([]any)
+		for _, r := range req {
+			if _, ok := m[r.(string)]; !ok {
+				return at + "/" + r.(string) + " required"
+			}
+		}
 		props, _ := s["properties"].(map[string]any)
 		for k, p := range props {
 			if x, ok := m[k]; ok {
@@ -268,6 +277,35 @@ func schemaErr(s map[string]any, v any, at string) string {
 		}
 	}
 	return ""
+}
+
+// #441: a DENY record's what is one of its code's whats, at auditd's sink and in audit-deny.v1.json, and a code with no
+// whats takes none. For every code and every what of any code, both accept the record exactly when the what is the
+// code's; both accept it with no what.
+func TestDenyRecordWhat(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(denySchema(Registry, CodeTable), &doc); err != nil {
+		t.Fatal(err)
+	}
+	deny := doc["DENY"].(map[string]any)
+	for _, c := range CodeTable {
+		for _, what := range append(allWhats(CodeTable), "") {
+			rec := map[string]any{"id": "dn_01JF0000000000000000000000", "code": c.Name, "by": c.By[0], "count": 1, "first": 1, "last": 1}
+			if what != "" {
+				rec["what"] = what
+			}
+			b, _ := json.Marshal(rec)
+			var v any
+			json.Unmarshal(b, &v)
+			want := what == "" || slices.ContainsFunc(c.Whats, func(x What) bool { return x.Name == what })
+			if err := CheckDenyRecord("DENY", b); (err == nil) != want {
+				t.Errorf("sink: %s what %q: %v, want ok=%v", c.Name, what, err, want)
+			}
+			if e := schemaErr(deny, v, ""); (e == "") != want {
+				t.Errorf("audit-deny.v1.json: %s what %q: %q, want ok=%v", c.Name, what, e, want)
+			}
+		}
+	}
 }
 
 // #221 R168: a DENY record's by is one of its code's enforcers (§5.6), at auditd's sink and in audit-deny.v1.json.

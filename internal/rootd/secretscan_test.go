@@ -284,6 +284,46 @@ func TestSecretScanCanaries(t *testing.T) {
 	}
 }
 
+// #421: a task that registers while a scan of its workspace runs, and copies its canary in at once, is not in the
+// hashes that scan was given. Its copy is still no hit there: it is counted apart, as a copy of a known canary is, and
+// a real-shaped key beside it is still a hit.
+func TestSecretScanLateCanary(t *testing.T) {
+	r := newRig(t)
+	if _, err := accounts.Add(r.db, "claude", 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	acct, _ := r.t.cfg.Accounts.Lookup("claude")
+	ws := t.TempDir()
+	late, key := canary.Mint(), canary.Mint()
+	file := "ANTHROPIC_API_KEY=" + late + "\n"
+	scans := 0
+	r.t.cfg.SecretScan = func(_ Account, k []byte, canaries []string) ([]secrets.Hit, int, error) {
+		if scans++; scans == 1 {
+			// the task registers after the scan got its canary list, and its env lands in the workspace before the
+			// scan reads it
+			if why := r.t.register(ids.New(ids.Task), acct, startInfo{chain: []string{"agent:claude"}, trace: ids.New(ids.Trace),
+				deadline: time.Now().Add(time.Hour).UnixMilli(), origin: "admin:x", canary: late}); why != "" || len(canaries) != 0 {
+				t.Fatalf("register: %q; the scan was given %v", why, canaries)
+			}
+		}
+		os.WriteFile(filepath.Join(ws, "env.txt"), []byte(file), 0o644)
+		in, err := secrets.ReadInput(strings.NewReader(scanInput(k, canaries)))
+		if err != nil {
+			return nil, 0, err
+		}
+		rep, err := secrets.Scan(ws, in)
+		return rep.Hits, rep.Canaries, err
+	}
+	if hits, n, rep := r.t.rescan(acct, 0, true); len(hits) != 0 || n != 1 || rep != nil {
+		t.Fatalf("a scan the task's canary copy came in during: hits %v, %d canaries counted, %v", hits, n, rep)
+	}
+	file += "OTHER_KEY=" + key + "\n" // a key of the same shape that no task was given
+	if hits, n, rep := r.t.rescan(acct, 0, true); len(hits) != 1 || hits[0].Path != "env.txt" || hits[0].Line != 2 || n != 1 ||
+		rep["reason"] != SecretsInWorkspace {
+		t.Fatalf("a real-shaped key beside the late canary: hits %v, %d canaries counted, %v", hits, n, rep)
+	}
+}
+
 // #363 F3.0: a grant on the keys or git broker's list reaches no task, since tasks get those hosts only through the
 // brokers, which never pass a task's credential: it runs no workspace scan, so a credential for its host refuses
 // nothing and a failed scan neither, and the agent's acks stand, so its next task starts without a scan.

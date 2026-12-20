@@ -27,6 +27,7 @@ import (
 
 	"agentbox/internal/audit"
 	"agentbox/internal/fw"
+	"agentbox/internal/git"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
@@ -210,6 +211,12 @@ func Run(cfg Config) error {
 	}
 	da := newDenyAudit(func(r map[string]any) { sendDeny(cfg.AuditSocket, r) })
 	go da.run(ctx)
+	// the ALERTs a task's own repeats raise (§9's DENY rule, #395): one group per live task, with no period, which
+	// task.stop flushes, and an hourly one for a hit that raced its task's stop
+	send := func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) }
+	dh, dt := &audit.Coalescer{Send: send, Period: denyPeriod}, &audit.Coalescer{Send: send}
+	go dh.Run(ctx)
+	go dt.Run(ctx)
 	svc := &resolve.Service{
 		DB: db, Dir: cfg.EgressDir, Resolver: resolve.Varlink{Path: resolve.ResolvedSocket},
 		Route: nl.CheckRoute, Own: resolve.OwnAddrs, Nft: resolve.Nft{Path: "nft"}, Flows: nl.DeleteFlows, TCPFlows: nl.TCPFlows,
@@ -236,7 +243,8 @@ func Run(cfg Config) error {
 		return err
 	}
 	s := &server{cfg: cfg, db: db, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
-		audit: func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
+		audit:    func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
+		denyHour: dh, denyTask: dt,
 		store: accounts.EnsureStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting,
@@ -252,7 +260,8 @@ func Run(cfg Config) error {
 	if cfg.Tasks.Btrfs != nil {
 		cfg.Tasks.Btrfs = checkedBtrfs{cfg.Tasks.Btrfs, s.fenceAfter}
 	}
-	s.tasks = &tasks{cfg: cfg.Tasks, db: db, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) }}
+	s.tasks = &tasks{cfg: cfg.Tasks, db: db, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
+		flushDeny: dt.Flush}
 	svc.TaskAgent = s.tasks.agentOf // before the accept loops start, so every resolve request sees it
 	s.tasks.reopenWitnesses()
 	s.tasks.resume()
@@ -357,6 +366,13 @@ type server struct {
 	seal     audit.Sealer
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)
 	audit func(map[string]any) error
+	// the ALERTs a task's own repeats raise, by §9's DENY rule (#395): denyTask holds one group per live task until
+	// task.stop flushes it, and denyHour, for a hit that raced its task's stop, ends its groups hourly. nil: no records
+	// (tests).
+	denyHour, denyTask *audit.Coalescer
+	// canaryTainted holds each task whose canary TAINT auditd ACKed (#395). taint.clear refuses task subjects, so the
+	// task stays tainted, and its later canary hits send no TAINT. It only grows by tasks that sent their canary out.
+	canaryTainted sync.Map
 
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
@@ -534,11 +550,12 @@ type request struct {
 	AckSecrets int `json:"ackSecrets,omitempty"`
 	// pending.get, pending.approve, pending.deny: the pending id; remote.list: agent
 	ID string `json:"id,omitempty"`
-	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, and the gitleaks rules
-	// that matched its files
-	Repo    string   `json:"repo,omitempty"`
-	Refs    []string `json:"refs,omitempty"`
-	Secrets []string `json:"secrets,omitempty"`
+	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, the gitleaks rules that
+	// matched its files, and the matches shaped like a canary, by SHA-256 (#420)
+	Repo    string       `json:"repo,omitempty"`
+	Refs    []string     `json:"refs,omitempty"`
+	Secrets []string     `json:"secrets,omitempty"`
+	Shaped  []git.Shaped `json:"shaped,omitempty"`
 }
 
 // peer is a connection's SO_PEERCRED uid and SO_PEERGROUPS groups.
