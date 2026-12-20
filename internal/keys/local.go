@@ -114,7 +114,8 @@ func (l *Local) rebuild(body []byte) ([]byte, map[string]any, []string, *rej) {
 // serve sends out, the body rebuild made with the names it dropped, to the instance (#287). A taint lookup that fails
 // runs nothing: no instance may serve a request of unknown taint, clean or dirty. The LLM record, with the taint keys
 // serves the request as, is ACKed before the instance sees a byte; auditd NACKs a clean one the ledger contradicts.
-func (l *Local) serve(w http.ResponseWriter, r *http.Request, t *broker.Task, out []byte, dropped []string, s *Server) {
+// hit says out carries the task's canary: it is served tainted even if rootd could not record the hit.
+func (l *Local) serve(w http.ResponseWriter, r *http.Request, t *broker.Task, out []byte, dropped []string, hit bool, s *Server) {
 	tainted, err := l.Tainted(t.ID)
 	if err != nil {
 		log.Printf("task %s: local LLM: taint unknown (%v): nothing runs", t.ID, err)
@@ -125,6 +126,7 @@ func (l *Local) serve(w http.ResponseWriter, r *http.Request, t *broker.Task, ou
 		}
 		return
 	}
+	tainted = tainted || hit
 	if err := l.acquire(r.Context(), t.Agent, tainted); err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("task %s: local LLM: %v", t.ID, err)

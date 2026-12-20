@@ -230,7 +230,7 @@ func TestLocalRecord(t *testing.T) {
 	default:
 	}
 	if fl.recycles.Load() != recycled+1 { // the clean caller's recycle ran: the instance turned dirty for the tainted one
-		t.Logf("%d recycles", fl.recycles.Load()-recycled)
+		t.Errorf("%d recycles with auditd down, want the clean caller's 1", fl.recycles.Load()-recycled)
 	}
 }
 
@@ -303,8 +303,8 @@ func TestLocalNoSocket(t *testing.T) {
 }
 
 // The canary check on the rebuilt body (#287): the task's canary in what keys would send the instance tells rootd,
-// which taints the task, before the taint lookup, so the request is served as tainted. A canary only in a field keys
-// drops reaches no instance and raises nothing.
+// which taints the task, before the taint lookup, and the request is served as tainted, also when rootd could not
+// record the hit. A canary only in a field keys drops reaches no instance and raises nothing.
 func TestLocalCanary(t *testing.T) {
 	l, fl := newLocal(t, nil)
 	s, recs := localServer(l)
@@ -325,6 +325,20 @@ func TestLocalCanary(t *testing.T) {
 	<-fl.bodies
 	if r := (*recs)[len(*recs)-1]; r["requestTainted"] != true {
 		t.Errorf("the request after the hit is served as %v", r["requestTainted"])
+	}
+	// rootd could not record the hit, so the taint lookup still says clean: the request is served tainted all the same,
+	// on the dirty instance with no restart, and leaves it dirty
+	tk2 := *tb
+	tk2.ID, tk2.Canary = "task_01JCANARYCCCCCCCCCCCCCCCCC", canary.Mint()
+	tainted = false
+	s.CanaryHit = func(string) error { return errors.New("rootd down") }
+	n := fl.recycles.Load()
+	if resp, _ := localCall(t, s, &tk2, `{"messages":[{"role":"user","content":"key=`+tk2.Canary+`"}]}`); resp.StatusCode != 200 {
+		t.Fatalf("the canary, rootd down: %d", resp.StatusCode)
+	}
+	<-fl.bodies
+	if r := (*recs)[len(*recs)-1]; r["task"] != tk2.ID || r["requestTainted"] != true || fl.recycles.Load() != n {
+		t.Errorf("the canary with its hit not recorded: served as %v, %d recycles", r["requestTainted"], fl.recycles.Load()-n)
 	}
 }
 

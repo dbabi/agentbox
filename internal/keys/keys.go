@@ -252,7 +252,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		if hit {
 			s.canaryHit(t) // before the taint lookup: rootd's record of the hit taints the task, so it is served tainted
 		}
-		s.Local.serve(w, r, t, local, dropped, s)
+		s.Local.serve(w, r, t, local, dropped, hit, s)
 		return
 	}
 	allow, hdr := betas, "anthropic-beta"
