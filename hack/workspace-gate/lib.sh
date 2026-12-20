@@ -114,8 +114,12 @@ PY
 tnew() { echo "a workspace gate task" | $B task new --agent "$1" --cli sh --asks 10 > $G/new.$$.out 2>&1; sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $G/new.$$.out; }
 # rpc AGENT TASK METHOD PARAMS: one call on TASK's gate socket, as AGENT's uid; the reply line
 rpc() { runuser -u "ag-$1" -- python3 $G/line.py "/run/agentbox-gate/t/$2/gate.sock" "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$3\",\"params\":$4}"; }
-# tdone AGENT TASK: TASK's result, exit 0, on its gate socket, as its CLI's end sends it: agentboxd ends it completed
-tdone() { rpc "$1" "$2" task.result '{"exit":0,"output":"","outputLen":0}' | grep -qF '"stopped":"completed"'; }
+# tdone AGENT TASK: TASK's result, exit 0, on its gate socket, as its CLI's end sends it: agentboxd ends it completed.
+# rootd's task.stop revokes the task's socket before agentboxd writes the reply, so this waits for the registry row
+tdone() { rpc "$1" "$2" task.result '{"exit":0,"output":"","outputLen":0}' >/dev/null 2>&1; i=0
+  until [ "$(sq "select coalesce(end_reason, '') from task_registry where task=?" "$2")" = completed ]; do i=$((i+1))
+    [ $i -lt 150 ] || { echo "task $2 did not end completed: $(sq "select coalesce(end_reason, '-') from task_registry where task=?" "$2")" >&2; return 1; }
+    sleep 0.2; done; }
 # snap AGENT TASK [FILE]: TASK's workspace.snapshot, its reply in FILE (default $G/snap.out): the new snapshot's id
 snap() { f=${3:-$G/snap.out}; rpc "$1" "$2" workspace.snapshot '{}' > "$f"; sid "$f"; }
 # sid FILE: the snapshot id of the in-task reply in FILE, {"result":{"opId":..., "result":{"id":...}}}

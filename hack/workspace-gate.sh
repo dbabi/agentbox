@@ -124,8 +124,8 @@ EOF
   failed && die "the box setup failed; see $OUT and $LOG"
 
   # --- B-G3.1, an agent snapshot: a sibling's CONNECT and write while the hook holds it ---
-  WA=$(box "wsub wa") WB=$(box "wsub wb") WC=$(box "wsub wc")
-  T1=$(box "tnew wa") T2=$(box "tnew wa")
+  WA=$(box "wsub wa") WB=$(box "wsub wb") WC=$(box "wsub wc") || die "the workspace subjects of wa, wb and wc"
+  T1=$(box "tnew wa") T2=$(box "tnew wa") || :
   hcheck "B-G3.1: tasks T1 and T2 of agent wa, and the workspace $WA clean at epoch 0" test -n "$T1" -a -n "$T2" -a "$(box "taint $WA; epoch $WA")" = "0
 0"
   box "touch \$HOLD"
@@ -142,7 +142,7 @@ rm -f \$HOLD && bgdone h1 90 && cat \$G/h1.out && s=\$(sid \$G/h1.out) && op=\$(
 EOF
 
   # --- B-G3.1, a task-start snapshot ---
-  T3=$(box "tnew wb")
+  T3=$(box "tnew wb") || :
   hcheck "B-G3.1: task T3 of agent wb runs, and $WB is clean at epoch 0" test -n "$T3" -a "$(box "taint $WB; epoch $WB")" = "0
 0"
   box "touch \$HOLD"
@@ -159,7 +159,7 @@ rm -f \$HOLD && bgdone h2 90 && t=\$(cat \$G/h2.task) && s=\$(startsnap \$t) && 
 EOF
 
   # --- the lock (issues-68, v53-28): a task-start snapshot waits for a held agent snapshot ---
-  T5=$(box "tnew wa")
+  T5=$(box "tnew wa") || :
   box "touch \$HOLD"
   vcheck "the lock: while the hook holds T5's snapshot of wa, a task new of wa waits for its start snapshot" <<EOF
 n=\$(holds $WA) && bg h3 "snap wa $T5 \$G/h3.out" && holding $WA \$n && bg h4 "tnew wa > \$G/h4.task" && sleep 5 && systemctl is-active -q wg-h4
@@ -170,11 +170,11 @@ rm -f \$HOLD && bgdone h3 90 && bgdone h4 90 && op=\$(opof \$G/h3.out) && t=\$(c
 EOF
 
   # --- the lock: a signed restore (an undo) waits for a held agent snapshot ---
-  TC=$(box "tnew wc")
-  box "put wc u1 one && tdone wc $TC"
+  TC=$(box "tnew wc") || :
+  box "put wc u1 one && tdone wc $TC" || die "the lock setup: wc's task $TC did not write u1 and end completed; see $LOG"
   U=$(box "\$B task undo --task $TC | sed -n 's/.*\"pending\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p'")
   hcheck "the lock: agentbox task undo of wc's ended task makes its restore P" test -n "$U"
-  TD=$(box "tnew wc")
+  TD=$(box "tnew wc") || :
   box "touch \$HOLD"
   vcheck "the lock: the hook holds TD's snapshot of wc; TD ends meanwhile" <<EOF
 n=\$(holds $WC) && bg h5 "snap wc $TD \$G/h5.out" && holding $WC \$n && \$B task stop --task $TD >/dev/null
@@ -190,7 +190,7 @@ rm -f \$HOLD && waits $U executed 90 && op=\$(runof $TD) && echo "snapshot op \$
 EOF
 
   # --- the lock: a waiter past its deadline ---
-  T9=$(box "tnew wa") T10=$(box "tnew wa")
+  T9=$(box "tnew wa") T10=$(box "tnew wa") || :
   box "touch \$HOLD"
   vcheck "the lock: while the hook holds T9's snapshot, T10's snapshot of the same workspace is BUSY once its wait ends, about 45 s, with no run row and no INTENT" <<EOF
 i0=\$(tintents $T10) && n=\$(holds $WA) && bg h6 "snap wa $T9 \$G/h6.out" && holding $WA \$n && t0=\$(date +%s) && snap wa $T10 \$G/h7.out >/dev/null; t1=\$(date +%s); cat \$G/h7.out; echo "waited \$((t1 - t0)) s"
@@ -214,15 +214,15 @@ restore)
 setup && for a in wr wt wo wx; do agent $a || exit 1; done
 EOF
   failed && die "the box setup failed; see $OUT and $LOG"
-  WR=$(box "wsub wr") WT=$(box "wsub wt")
+  WR=$(box "wsub wr") WT=$(box "wsub wt") || die "the workspace subjects of wr and wt"
 
   # --- misses ---
-  TO=$(box "tnew wo"); SO=$(box "snap wo $TO")
-  TX=$(box "tnew wx"); SX=$(box "snap wx $TX")
+  TO=$(box "tnew wo") || :; SO=$(box "snap wo $TO") || :
+  TX=$(box "tnew wx") || :; SX=$(box "snap wx $TX") || :
   vcheck "misses setup: wo and wx each snapshot their workspace; wx is removed and added again, a new agent of the name" <<EOF
 [ -n "$SO" ] && [ -n "$SX" ] && tdone wx $TX && \$B agent remove --name wx >/dev/null && \$B agent add --name wx >/dev/null && [ "\$(wsub wx)" != "\$(sq 'select workspace from workspace_snapshots where id=?' $SX)" ]
 EOF
-  TR=$(box "tnew wr") TN=$(box "tnew wx")
+  TR=$(box "tnew wr") TN=$(box "tnew wx") || :
   vcheck "misses: wr's restore of wo's snapshot, the new wx's of the old wx's, and wr's of an id no row has are each NOT_FOUND_OR_NOT_OWNED, byte for byte but the denial id, and make no row" <<EOF
 restore wr $TR $SO \$G/m1 >/dev/null; restore wx $TN $SX \$G/m2 >/dev/null; restore wr $TR snap_01M00000000000000000000000 \$G/m3 >/dev/null
   for f in m1 m2 m3; do sed 's/dn_[0-9A-Z]*/dn_X/' \$G/\$f; echo; done | tee \$G/misses && [ "\$(sort -u \$G/misses | grep -c .)" = 1 ] &&
@@ -249,12 +249,12 @@ x=\$(tnew wr) && [ -n "\$x" ] && i0=\$(tintents \$x) && btrfs subvolume create \
 EOF
 
   # --- B-G3.2: a signed restore of a tainted workspace sets a new epoch ---
-  TT=$(box "tnew wt")
-  ST=$(box "put wt a one && snap wt $TT")
+  TT=$(box "tnew wt") || :
+  ST=$(box "put wt a one && snap wt $TT") || :
   vcheck "B-G3.2 setup: wt's task TT snapshots its clean workspace, then taints itself, which taints the workspace, and writes a file" <<EOF
 [ -n "$ST" ] && [ "\$(taint snap:$ST)" = 0 ] && taintself wt $TT && put wt b two && [ "\$(taint $WT)" = 1 ] && epoch $WT > \$G/e0 && cat \$G/e0
 EOF
-  P=$(box "restore wt $TT $ST")
+  P=$(box "restore wt $TT $ST") || :
   vcheck "B-G3.2: TT's restore of its clean snapshot asks, channel cli_or_phone: P is TT's, names its maker and kind, snapshotTaint 0 and afterTaint 1, and binds TT's own epochs with the snapshot's and the workspace's" <<EOF
 cat \$G/restore.out; [ -n "$P" ] && [ "\$(chan \$G/restore.out)" = cli_or_phone ] && [ "\$(sq 'select task from pending where id=?' $P)" = $TT ] &&
   [ "\$(bnd $P createdBy)" = $TT ] && [ "\$(bnd $P kind)" = agent ] && [ "\$(bnd $P snapshotTaint)" = 0 ] && [ "\$(bnd $P afterTaint)" = 1 ] &&
@@ -310,11 +310,11 @@ EOF
   failed && die "the box setup failed; see $OUT and $LOG"
 
   # --- B-G3.3: a phone approval of a tainted restore is refused ---
-  P1=$(box "tnew pt")
-  SP=$(box "taintself pt $P1 && put pt a one && snap pt $P1")
+  P1=$(box "tnew pt") || :
+  SP=$(box "taintself pt $P1 && put pt a one && snap pt $P1") || :
   TM=$(box 'echo $(($(date +%s) * 1000))') TN=$(box 'date +%s')
-  box "put pt b two"
-  R3=$(box "restore pt $P1 $SP")
+  box "put pt b two" || die "pt's file b"
+  R3=$(box "restore pt $P1 $SP") || :
   pcheck "B-G3.3: a tainted task snapshots its workspace, recorded tainted; its restore asks on channel cli, snapshotTaint 1" <<EOF
 cat \$G/restore.out; [ -n "$SP" ] && [ "\$(taint snap:$SP)" = 1 ] && [ -n "$R3" ] && [ "\$(chan \$G/restore.out)" = cli ] && [ "\$(bnd $R3 snapshotTaint)" = 1 ]
 EOF
@@ -331,11 +331,11 @@ for i in \$(seq 40); do [ "\$(asum $TM phone_ineligible)" -ge 1 ] && break; slee
 EOF
 
   # --- control: a clean snapshot's restore, approved through the phone stand-in on the same box, runs ---
-  P2=$(box "tnew pc")
-  SC=$(box "put pc a one && snap pc $P2")
+  P2=$(box "tnew pc") || :
+  SC=$(box "put pc a one && snap pc $P2") || :
   TN=$(box 'date +%s')
-  box "put pc b two"
-  R4=$(box "restore pc $P2 $SC")
+  box "put pc b two" || die "pc's file b"
+  R4=$(box "restore pc $P2 $SC") || :
   pcheck "control: a clean task's restore of its clean snapshot asks on channel cli_or_phone, and its ntfy message carries its view link https://<box>/#<id>" <<EOF
 cat \$G/restore.out; [ -n "$R4" ] && [ "\$(taint snap:$SC)" = 0 ] && [ "\$(chan \$G/restore.out)" = cli_or_phone ] &&
   for i in \$(seq 30); do ntfy_msgs $TN "agentbox: ask from pc" | grep -qx "https://\$BOX/#$R4 .*$R4.*" && exit 0; sleep 1; done; exit 1
