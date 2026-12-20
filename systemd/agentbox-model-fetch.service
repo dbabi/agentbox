@@ -19,8 +19,10 @@ Type=oneshot
 User=agentbox-model
 Group=agentbox-model
 ExecStart=/var/lib/agentbox/current/bin/agentbox model fetch
-# +: root, outside this sandbox. It never trusts the fetch's file: it copies the bytes into a root-owned file, checks
-# that copy's size and hash, and only then renames it to models/<sha256>.gguf, 0444
+# +: root, with no user, capability or sandbox limit, but in this unit's mount namespace: systemd applies
+# TemporaryFileSystem= and BindPaths= to a + command too, so it reaches models/ through the bind below. It never
+# trusts the fetch's file: it copies the bytes into a root-owned file, checks that copy's size and hash, and only then
+# renames it to models/<sha256>.gguf, 0444
 ExecStartPost=+/var/lib/agentbox/current/bin/agentbox model install
 # the fetch gives up at 110 min on its own and exits 0; this bounds a hang
 TimeoutStartSec=2h
@@ -30,9 +32,10 @@ IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.
 IPAddressAllow=127.0.0.53
 MemoryMax=256M
 TasksMax=64
-# agentbox's state out of view but the stage dir and the binary; rootd's sockets and systemd's private one gone too
+# agentbox's state out of view but models/ and the binary; rootd's sockets and systemd's private one gone too. models/
+# is root's, 0711: agentbox-model can write only its stage dir there, and can't list the rest
 TemporaryFileSystem=/var/lib/agentbox:ro
-BindPaths=/var/lib/agentbox/models/.stage
+BindPaths=/var/lib/agentbox/models
 BindReadOnlyPaths=/var/lib/agentbox/current/bin/agentbox
 InaccessiblePaths=-/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve /run/systemd/private -/run/dbus -/srv
 ProtectHome=yes

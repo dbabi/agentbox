@@ -118,14 +118,16 @@ func TestUnitPair(t *testing.T) {
 }
 
 // The fetch (#287): its own unprivileged user, IPv4 and IPv6 only, Appendix B's private ranges denied but resolved's
-// stub, skipped once the model is in place, and a root step that installs; the timer retries every 15 min.
+// stub, skipped once the model is in place, and a root step that installs; the timer retries every 15 min. The root
+// step runs in the unit's mount namespace too: systemd applies TemporaryFileSystem= and BindPaths= to a + command, so
+// the bind is the models dir itself (root's, 0711), or the step finds models/ read-only, as the first VM run did.
 func TestFetchUnit(t *testing.T) {
 	u := readUnit(t, FetchUnit)
 	for k, want := range map[string]string{"[Service]User": FetchUser, "[Service]Group": FetchUser, "[Service]Type": "oneshot",
 		"[Unit]ConditionPathExists": "!" + Model, "[Service]RestrictAddressFamilies": "AF_INET AF_INET6",
 		"[Service]IPAddressDeny": strings.Join(append(slices.Clone(fw.Private4), fw.Private6...), " "), "[Service]IPAddressAllow": "127.0.0.53",
 		"[Service]ExecStart": "/var/lib/agentbox/current/bin/agentbox model fetch", "[Service]ExecStartPost": "+/var/lib/agentbox/current/bin/agentbox model install",
-		"[Service]BindPaths": StageDir, "[Service]TemporaryFileSystem": "/var/lib/agentbox:ro", "[Service]NoNewPrivileges": "yes",
+		"[Service]BindPaths": ModelsDir, "[Service]TemporaryFileSystem": "/var/lib/agentbox:ro", "[Service]NoNewPrivileges": "yes",
 		"[Service]CapabilityBoundingSet": ""} {
 		if got := u.one(t, FetchUnit, k); got != want {
 			t.Errorf("%s: %s = %q, want %q", FetchUnit, k, got, want)

@@ -49,10 +49,10 @@ check "no model: both proxy sockets and decide's instance are skipped for their 
   for u in $TP.socket $DP.socket $D; do [ "$(systemctl show -P ConditionResult $u)" = no ] && ! systemctl is-active -q $u || { echo "$u"; exit 1; }; done &&
   [ ! -e $TS ] && [ ! -e $DS ] && systemctl is-enabled -q $TP.socket $DP.socket $D'
 check "no model: a task's /local request gets 403 KEYS_REQUEST_REJECTED{endpoint}, and agentbox status says the model is missing" '
-  task la "$(ask)" > $G/nm; cat $G/nm; head -1 $G/nm | grep -qx 403 && grep -qi "^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED what=endpoint" $G/nm &&
-  $B status > $G/st; cat $G/st; grep -q "^  state: missing" $G/st'
+  task la "$(ask)" > $G/nm; cat $G/nm; head -1 $G/nm | grep -qx 403 && grep -qi "^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED .*what=endpoint" $G/nm &&
+  { $B status > $G/st; cat $G/st; grep -q "^  state: missing" $G/st; }'
 check "the fetch timer runs every 15 min, and gate.sh's drop-in keeps a test box from fetching on its own" '
-  systemctl is-active -q agentbox-model-fetch.timer && [ "$(systemctl show -P OnUnitInactiveUSec agentbox-model-fetch.timer)" = 15min ] &&
+  systemctl is-active -q agentbox-model-fetch.timer && systemctl show -P TimersMonotonic agentbox-model-fetch.timer | grep -q "OnUnitInactiveUSec=15min" &&
   [ -e /etc/systemd/system/$F.d/50-gate.conf ]'
 rm -rf /etc/systemd/system/$F.d && systemctl daemon-reload
 
@@ -106,8 +106,8 @@ check "with no reboot, both routes work: a clean task's /local request is answer
   task lb "$(ask)" > $G/r1; cat $G/r1; head -1 $G/r1 | grep -qx 200 && grep -q "\"choices\"" $G/r1 && grep -qi "^agentbox-dropped-fields: grammar,n_probs" $G/r1 &&
   systemctl is-active -q $T $TP.service &&
   journalctl -b -u $T -o cat | grep -q "POST /v1/chat/completions" &&
-  printf "%s" "{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}],\"max_tokens\":8}" |
-    runuser -u agentbox -- curl -s -m 120 --unix-socket $DS -H "content-type: application/json" -d @- http://llama/v1/chat/completions > $G/d1; cat $G/d1; grep -q "\"choices\"" $G/d1'
+  { printf "%s" "{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}],\"max_tokens\":8}" |
+    runuser -u agentbox -- curl -s -m 120 --unix-socket $DS -H "content-type: application/json" -d @- http://llama/v1/chat/completions > $G/d1; cat $G/d1; grep -q "\"choices\"" $G/d1; }'
 check "agentbox status fills its model section: installed, both instances active" '
   $B status > $G/st; cat $G/st; grep -q "^  state: installed" $G/st && grep -q "^  sha256: $SHA" $G/st && grep -q "^  task: active" $G/st && grep -q "^  decide: active" $G/st'
 
@@ -135,7 +135,7 @@ check "socket peers: agentbox-keys reaches the task instance and agentbox does n
 
 # --- PLAN-13: llama-server's other paths are unreachable from a task ---
 check "PLAN-13 /slots, /props, /lora-adapters, /tokenize and /apply-template each get 403 KEYS_REQUEST_REJECTED{endpoint} from keys, GET and POST, and the instance logs none of them" '
-  task la "for p in slots props lora-adapters tokenize apply-template; do for m in GET POST; do curl -s -m 60 -o /tmp/b -D /tmp/h -w \"\$m /\$p %{http_code} \" -X \$m -H \"content-type: application/json\" -d @/workspace/local.json http://127.0.0.1:8081/local/\$p; grep -qi \"^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED what=endpoint\" /tmp/h || echo nodenial; done; done; echo" > $G/p; cat $G/p
+  task la "for p in slots props lora-adapters tokenize apply-template; do for m in GET POST; do curl -s -m 60 -o /tmp/b -D /tmp/h -w \"\$m /\$p %{http_code} \" -X \$m -H \"content-type: application/json\" -d @/workspace/local.json http://127.0.0.1:8081/local/\$p; grep -qi \"^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED .*what=endpoint\" /tmp/h || echo nodenial; done; done; echo" > $G/p; cat $G/p
   [ "$(grep -o " 403 " $G/p | wc -l)" = 10 ] && ! grep -q nodenial $G/p &&
   ! journalctl -b -u $T -o cat | grep -E "(GET|POST) /(slots|props|lora-adapters|tokenize|apply-template)"'
 
