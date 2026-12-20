@@ -171,6 +171,14 @@ func (l *Ledger) Settle(id string, nanos int64) error {
 	return nil
 }
 
+// Retire is rootd's agent.retire{agent, n} on svc-keys.sock (#480): removed agent n's rows are booked to <agent>#<n>, as
+// agentbox-git retires its repos, so a new agent of the name starts its day with nothing spent. They still count for
+// the box's day and for their traces.
+func (l *Ledger) Retire(agent string, n int) error {
+	_, err := l.db.Exec(`UPDATE spend SET agent = ? WHERE agent = ?`, fmt.Sprint(agent, "#", n), agent)
+	return err
+}
+
 // Spent is the agent's spend today and the trace's spend so far, settled or reserved, in nanodollars.
 func (l *Ledger) Spent(agent, trace string, now time.Time) (day, tr int64, err error) {
 	err = l.db.QueryRow(`SELECT COALESCE(SUM(COALESCE(spent, reserved)), 0) FROM spend WHERE day = ? AND agent = ?`, dayOf(now), agent).Scan(&day)

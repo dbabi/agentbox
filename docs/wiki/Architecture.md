@@ -298,10 +298,16 @@ Each service runs as its own Linux user, with only the access it needs.
 - Its workspace, its podman storage and its session-home are subvolumes inside that quota.
 - If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent, the proxy and the git service.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.
-  It rescans the quotas, and thaws them only once the counts are consistent again. `agentbox quota check` runs this check at once.
+  It also refuses `agentbox cache purge`, `agentbox agent remove` and an `agentbox agent add` of a removed agent's name, since each needs the frozen proxy or git service.
+  Run them again once `agentbox quota check` reports `"fenced":false`.
+  A task stop does not wait for the frozen services.
+  It rescans the quotas, and thaws them only once the counts are consistent again and a test write of 1 MiB is counted. `agentbox quota check` runs this check at once.
+  Every 5 minutes rootd also makes that test write, and fences the same way if btrfs did not count it.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
   The agent's remotes and open asks go, so a new agent with the same name starts with none of them.
+  The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
+  The old agent's spend still counts toward the box's daily cap.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
   It is refused while the git service can't move a removed agent's repos aside.
 
@@ -410,7 +416,7 @@ Each service runs as its own Linux user, with only the access it needs.
   rootd keeps the SHA-256 of every canary an agent's tasks were given, for as long as the agent's workspace exists.
   The scan counts each copy apart, as no hit. So a task that saves its environment to a file blocks nothing.
   The count is in rootd's log, and in the reply to a refused task or an egress grant.
-  A task that starts while a scan runs, and copies its canary in at once, is a hit for that one scan (issue #421).
+  A task that starts while a scan runs, and copies its canary in at once, is no hit either (issue #421).
 - `agentbox egress allow --svc proxy` is refused while a workspace holds a credential that works against the host. The refusal names each one.
   A private key can work against any host, so it refuses every such grant.
   A grant reaches running tasks at once, so a running task could use that credential.
@@ -772,6 +778,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
   A request with the canary still goes to the vendor, but the task is tainted and you get one alert for it.
 - A vendor's `401` or `403` becomes keys' own `502`, with no vendor bytes.
 - It caps each request: the header size and time, the body size, before and after `gzip`, and 16 open connections per task.
+  A `gzip` body with more deflate blocks than its decoded size allows gets the same refusal as one that decodes past the cap.
   A body must keep arriving at 256 KiB/s after its first 2 s.
   Its JSON may nest at most 64 levels and hold at most 262144 values.
   Keys reads and checks at most 6 bodies at once, 2 per agent, so one agent's slow requests never hold up another's.
@@ -824,7 +831,7 @@ No subscription login is used yet (issue #370).
   The read taints the task before the git service asks GitHub, and the audit keeps only a hash of the text.
 - Each comment and pull request body ends with a hidden marker. After a restart, rootd finds an interrupted write on GitHub by that marker and never sends it twice.
   So does a write whose answer leaves it unclear whether GitHub stored it, such as a timeout or a `502`.
-- By default, a push is capped at 512 MiB, and each agent at 4 GiB of pushes per day (`git.push_bytes_day` in the box's budgets).
+- By default, a push is capped at 512 MiB and 4096 branches, and each agent at 4 GiB of pushes per day (`git.push_bytes_day` in the box's budgets).
 - Each task socket has the keys broker's caps: 16 open connections, and a size and time limit on the request header.
   A request body must keep arriving at 256 KiB/s after its first 2 s.
   Each agent spools at most 2 pushes at once, and the service runs under a memory and process limit.

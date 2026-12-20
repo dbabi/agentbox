@@ -65,7 +65,8 @@ type Input struct {
 
 func (in Input) canary(b []byte) bool { return len(in.Canaries) > 0 && in.Canaries[sha256.Sum256(b)] }
 
-func (in Input) mac(b []byte) string {
+// MAC is a hit's MAC for the credential b: rootd also makes it for a canary the scan was not given (#421).
+func (in Input) MAC(b []byte) string {
 	if in.Key == nil {
 		return ""
 	}
@@ -98,7 +99,7 @@ func Scan(root string, in Input) (Report, error) {
 				if span := []byte(e.Name[m.s:m.e]); in.canary(span) {
 					r.Canaries++
 				} else {
-					r.Hits = append(r.Hits, Hit{Path: rel, Rule: m.rule, Line: 1, MAC: in.mac(span)})
+					r.Hits = append(r.Hits, Hit{Path: rel, Rule: m.rule, Line: 1, MAC: in.MAC(span)})
 				}
 			}
 		}
@@ -164,7 +165,7 @@ func Find(rel string, b []byte, in Input) ([]Hit, int) {
 			n++
 			continue
 		}
-		out = append(out, Hit{Path: rel, Rule: m.rule, Line: 1 + bytes.Count(b[:m.s], []byte{'\n'}), MAC: in.mac(b[m.s:m.e])})
+		out = append(out, Hit{Path: rel, Rule: m.rule, Line: 1 + bytes.Count(b[:m.s], []byte{'\n'}), MAC: in.MAC(b[m.s:m.e])})
 	}
 	return out, n
 }
@@ -173,6 +174,22 @@ func Find(rel string, b []byte, in Input) ([]Hit, int) {
 type match struct {
 	rule string
 	s, e int
+}
+
+// Match is a rule's match in a file's bytes, the rule and the secret itself, in Find's order. The push hook hashes a
+// secret shaped like a canary, so rootd can count a copy of one of the agent's canaries apart (#420).
+type Match struct {
+	Rule   string
+	Secret []byte
+}
+
+// Matches returns every match of the rules in b, as Find finds them.
+func Matches(b []byte) []Match {
+	var out []Match
+	for _, m := range matches(b) {
+		out = append(out, Match{m.rule, b[m.s:m.e]})
+	}
+	return out
 }
 
 // matches is every match of the rules in b, in rule order then offset order, at or over its rule's entropy floor.

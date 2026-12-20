@@ -34,8 +34,12 @@ const maxChain = 6
 
 // deny logs and returns a floor denial (§5.6). rule says why, for the journal only: an agent sees a rule only from
 // Cedar (leak rule 5), and a BUSY never names its reason (leak rule 6).
-func deny(d ops.Denial, rule string) reply {
-	log.Printf("DENY by=floor op=%s code=%s rule=%s id=%s", d.Op, d.Code, rule, d.ID)
+func deny(d ops.Denial, rule string) reply { return denyOp(d.Op, d, rule) }
+
+// denyOp is deny of op, which the journal line names also when d's op slot is empty: the slot holds only Cedar actions,
+// and an admin op such as task.new or agent.remove is none (#512).
+func denyOp(op string, d ops.Denial, rule string) reply {
+	log.Printf("DENY by=floor op=%s code=%s rule=%s id=%s", op, d.Code, rule, d.ID)
 	return reply{"ok": false, "denial": d}
 }
 
@@ -68,8 +72,10 @@ func (s *server) taskOp(r request) reply {
 	if aerr != nil {
 		return deny(aerr.Denial(o.Name, "floor"), "floor.schema")
 	}
-	if rep := s.fenceDeny(o.Name); o.Class != ops.Read && rep != nil {
-		return rep
+	if o.Class != ops.Read {
+		if rep := s.fenceDeny(o.Name); rep != nil {
+			return rep
+		}
 	}
 	// an LLM vendor host is never on a proxy list: its route is keys (§6.2, C-G3)
 	if h, _ := args["host"].(string); o.Name == "net.allow_domain" && slices.Contains(resolve.VendorHosts, strings.TrimSuffix(strings.ToLower(h), ".")) {
