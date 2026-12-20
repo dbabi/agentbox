@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/cas"
 	"agentbox/internal/rootd/resolve"
+	"agentbox/internal/secrets"
 	"agentbox/internal/wsfs"
 )
 
@@ -97,6 +98,10 @@ func (appDeploy) Bind(s *server, c *bindCtx, args map[string]any) (binding, repl
 		return fail("floor.cas", err)
 	}
 	copied, err := s.copyContext(acct.Workspace, str(args, "context"), filepath.Join(stage, "ctx"), bud.Get("deploy.ctx_max_bytes"), t, late)
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		pe.Path = secrets.Clean(pe.Path) // the journal and the DENY record show no name that holds a credential (#224)
+	}
 	var ce *wsfs.CapError
 	switch {
 	case errors.Is(err, errLate):
@@ -312,7 +317,10 @@ func (s *server) deployDiff(deployed string, copied []wsfs.Copied) (string, erro
 		}
 	}
 	slices.SortFunc(paths, func(a, b string) int {
-		if before(a, b) {
+		switch {
+		case a == b:
+			return 0
+		case before(a, b):
 			return -1
 		}
 		return 1

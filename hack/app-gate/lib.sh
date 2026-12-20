@@ -12,8 +12,12 @@ sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?m
 # bnd ID KEY: the bound KEY of row ID's P, as JSON
 bnd() { sq "select json_extract(op, '\$.bound.' || ?) from pending where id=?" "$2" "$1"; }
 rows() { sq 'select count(*) from pending'; }
-# stored: what cas/ holds, ctx/ and .stage/, one name a line; held: the store's refs and reservations
-stored() { ls -A $CAS/ctx $CAS/.stage; }
+# stored: what cas/ holds, ctx/ and .stage/, one path a line, sorted; nonew BEFORE: nothing stored now that BEFORE, an
+# earlier stored, lacks (the store's collect may have taken some since); held: the store's refs and reservations
+stored() { find $CAS/ctx $CAS/.stage -mindepth 1 -maxdepth 1 | LC_ALL=C sort; }
+nonew() { ! stored | LC_ALL=C comm -13 "$1" - | grep .; }
+# collected: the store holds no object, once its collect has taken every one no holder keeps, within 90 s
+collected() { i=0; until [ "$(sq 'select count(*) from cas')" = 0 ]; do i=$((i+1)); [ $i -lt 90 ] || return 1; sleep 1; done; }
 held() { sq 'select (select count(*) from cas_refs) + (select count(*) from cas_reservations)'; }
 # line.py SOCK LINE: LINE on one connection to SOCK; the reply line, after the ms it took
 cat > $G/line.py <<'PY'
@@ -38,7 +42,7 @@ epochs() { runuser -u agentbox -- python3 $G/line.py /run/agentbox-audit/agentbo
   python3 -c 'import json, sys; v = json.loads(sys.stdin.read().split(" ", 1)[1])["view"]; print(json.dumps({s["subject"]: s["epoch"] for s in v["subjects"]}, separators=(",", ":")))'; }
 pd() { $B policy check | sed -n 's/.*"policyDigest":"\([0-9a-f]\{64\}\)".*/\1/p'; }
 # tnew AGENT: a new task of AGENT's, which rootd starts with no launch: its id
-tnew() { echo "an app gate task" | $B task new --agent "$1" --cli sh --asks 20 | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
+tnew() { echo "an app gate task" | $B task new --agent "$1" --cli sh --asks 10 | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
 # op AGENT TASK NAME ARGS [OUT]: a fake agentboxd's task.op, with Cedar's Run under rootd's own set (a claim of Run), on
 # the task's epochs; the reply line in OUT (default $G/rep)
 op() { o=${5:-$G/rep}; fake "{\"op\":\"task.op\",\"name\":\"$3\",\"task\":\"$2\",\"agent\":\"$1\",\"args\":$4,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$(pd)\",\"taintEpochs\":$(epochs "$2")}}" > "$o"; cat "$o"; }
@@ -58,10 +62,10 @@ ctx() { a=$1 d=$WS/$1/$2; shift 2; rm -rf "$d" && mkdir -p "$d" &&
   printf '{"v":1,"port":8000,"exposure":"none","egress":[]}' > "$d/agentbox-app.json" &&
   printf 'FROM %s\nCOPY . /app\nCMD ["/app/run"]\n' "$BASE" > "$d/Containerfile" && printf '#!/bin/sh\n' > "$d/run" && chmod 0755 "$d/run" &&
   for kv; do f=${kv%%=*}; mkdir -p "$(dirname "$d/$f")"; if [ -z "${kv#*=}" ]; then rm -f "$d/$f"; else printf '%s' "${kv#*=}" > "$d/$f"; fi; done &&
-  chown -R "ag-$a:ag-$a" "$d"; }
+  chown -R "ag-$a" "$d"; }
 # plant: the base in bases.list, sorted, with an archive and its config digest beside it, as a pull leaves them
 plant() { mkdir -p $BD && printf x > "$BD/${BASE##*:}.tar" && printf '%s\n' "$CFG" > "$BD/${BASE##*:}.config" &&
-  { cat $BL; echo "$BASE"; } | sort -u > $BL.new && mv $BL.new $BL; }
+  { cat $BL; echo "$BASE"; } | LC_ALL=C sort -u > $BL.new && mv $BL.new $BL; }
 # alerts REASON: the ALERT records of REASON in the audit chain
 alerts() { cat $AU/seg-*.jsonl | grep -c "\"type\":\"ALERT\".*\"reason\":\"$1\"" || :; }
 # intents ID KIND: the chain's records of TYPE KIND for op ID

@@ -64,10 +64,11 @@ release)
 deploy)
   up
   copylib
-  vcheck "setup: rootd starts tasks with no launch and makes da's apps s0 to s6; agents da, db, dc, dd and dz; the planted base in bases.list" <<'EOF'
-mkdir -p $RS/agentbox-rootd.service.d &&
+  vcheck "setup: rootd starts tasks with no launch and makes da's apps s0 to s6, agentboxd takes the sh CLI; agents da, db, dc, dd and dz; the planted base in bases.list" <<'EOF'
+mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=da/s0,da/s1,da/s2,da/s3,da/s4,da/s5,da/s6\n' > $RS/agentbox-rootd.service.d/50-app-gate.conf &&
-  systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service &&
+  printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-app-gate.conf &&
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
   for a in da db dc dd; do $B agent add --name $a >/dev/null || exit 1; done && $B agent add --name dz --disk-bytes 8589934592 >/dev/null &&
   plant && grep -qxF "$BASE" $BL && [ "$(sq "select count(*) from apps where owner='da' and state='stopped'")" = 7 ]
 EOF
@@ -90,7 +91,8 @@ for s in s0 s1 s2 s3 s4 s5 s6; do deploy da $s web > /dev/null && id=$(pnd $G/re
   [ "$(sort -u $G/sign.s* | wc -l)" = 1 ]
 EOF
   vcheck "the sign rule: rows that record that deploy, but for one signed field each: s1 another CAS digest, s2 Containerfile digest, s3 base digest, s4 port, s5 exposure, s6 egress; s0 none" <<'EOF'
-systemctl stop agentbox-rootd.service && read -r c f b < $G/sign.s0 && python3 - $DB "$c" "$f" "$b" <<'PY' && systemctl start agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service
+systemctl stop agentboxd.service agentbox-rootd.service && read -r c f b < $G/sign.s0 && python3 - $DB "$c" "$f" "$b" <<'PY' &&
+  systemctl start agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service
 import sqlite3, sys
 db, c, f, b = sys.argv[1:]
 o = "f" * 64
@@ -110,7 +112,7 @@ for s in s1 s2 s3 s4 s5 s6; do deploy da $s web > /dev/null && id=$(pnd $G/rep) 
 EOF
   vcheck "a second deploy while the first asks is ADMISSION_REJECTED{own_cas_pending}, with no new file under cas/" <<'EOF'
 deploy da web web > /dev/null && id=$(pnd $G/rep) && [ -n "$id" ] && stored > $G/before && ctx da web2 x=2 && deploy da web2 web2 &&
-  [ "$(code $G/rep) $(what $G/rep)" = "ADMISSION_REJECTED own_cas_pending" ] && stored | diff $G/before - && deny $id
+  [ "$(code $G/rep) $(what $G/rep)" = "ADMISSION_REJECTED own_cas_pending" ] && nonew $G/before && deny $id
 EOF
   vcheck "past deploy.ctx_max_bytes (1 MiB here), 65,536 entries or depth 64: ADMISSION_REJECTED{context_too_large} with each limit, no P and no new file under cas/" <<'EOF'
 budget deploy.ctx_max_bytes=1048576 && ctx da c1 && head -c 1048577 /dev/zero > $WS/da/c1/big &&
@@ -119,7 +121,7 @@ budget deploy.ctx_max_bytes=1048576 && ctx da c1 && head -c 1048577 /dev/zero > 
   n=$(rows) && stored > $G/before &&
   for c in c1:1048576 c2:65536 c3:64; do deploy da web ${c%:*} || exit 1
     [ "$(code $G/rep) $(what $G/rep) $(den $G/rep limit)" = "ADMISSION_REJECTED context_too_large ${c#*:}" ] || exit 1; done &&
-  [ "$(rows)" = "$n" ] && stored | diff $G/before - && [ "$(held)" = 0 ]; r=$?; budget; exit $r
+  [ "$(rows)" = "$n" ] && nonew $G/before && [ "$(held)" = 0 ]; r=$?; budget; exit $r
 EOF
   vcheck "a link, a USER and tailnet:443 refuse: INVALID_ARGS at /context and /context/USER, FLOOR_NEVER{exposure_443}, each with no P and no new file under cas/" <<'EOF'
 ctx da l1 && ln -s /etc/shadow $WS/da/l1/x && ctx da u1 "Containerfile=FROM $BASE
@@ -128,17 +130,18 @@ USER app
   deploy da web l1 && [ "$(code $G/rep) $(ptr $G/rep)" = "INVALID_ARGS /context" ] &&
   deploy da web u1 && [ "$(code $G/rep) $(ptr $G/rep)" = "INVALID_ARGS /context/USER" ] &&
   deploy da web e1 && [ "$(code $G/rep) $(what $G/rep)" = "FLOOR_NEVER exposure_443" ] &&
-  [ "$(rows)" = "$n" ] && stored | diff $G/before - && [ "$(held)" = 0 ]
+  [ "$(rows)" = "$n" ] && nonew $G/before && [ "$(held)" = 0 ]
 EOF
   vcheck "a quote of a deploy reads and writes nothing: a signed CLI ask, inexact, no row, no file under cas/, no reservation" <<'EOF'
 n=$(rows) && stored > $G/before && t=$(tnew da) &&
   fake "{\"op\":\"task.op\",\"name\":\"ask.quote\",\"task\":\"$t\",\"agent\":\"da\",\"args\":{\"ops\":[{\"name\":\"app.deploy\",\"args\":{\"app\":\"web\",\"context\":\"web\"}}]},\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$(pd)\",\"taintEpochs\":$(epochs $t)},\"itemsCedar\":[{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null}]}" > $G/rep &&
-  cat $G/rep && grep -qF '"items":[{"cost":"ask_cli","reason":"signed","exact":false' $G/rep && [ "$(rows)" = "$n" ] && stored | diff $G/before - && [ "$(held)" = 0 ]
+  cat $G/rep && grep -qF '"items":[{"cost":"ask_cli","reason":"signed","exact":false' $G/rep && [ "$(rows)" = "$n" ] && nonew $G/before && [ "$(held)" = 0 ]
 EOF
   vcheck "a manifest swapped between ports 8000 and 9000 during the walk changes neither the bound port nor manifestHash: each is the stored copy's" <<'EOF'
 ctx da race && python3 -c 'import os,sys; [open(os.path.join(sys.argv[1], "f%04d" % i), "wb").write(b"x" * 4096) for i in range(2000)]' $WS/da/race &&
-  rm -f $G/stop && ( d=$WS/da/race; while [ ! -e $G/stop ]; do for p in 8000 9000; do printf '{"v":1,"port":%s,"exposure":"none","egress":[]}' $p > $d/.m && mv $d/.m $d/agentbox-app.json; done; done ) &
-  ok=0; for i in 1 2 3 4 5 6 7 8; do deploy da web race > /dev/null; id=$(pnd $G/rep) || continue
+  rm -f $G/stop
+( d=$WS/da/race; while [ ! -e $G/stop ]; do for p in 8000 9000; do printf '{"v":1,"port":%s,"exposure":"none","egress":[]}' $p > $d/.m && mv $d/.m $d/agentbox-app.json; done; done ) &
+ok=0; for i in 1 2 3 4 5 6 7 8; do deploy da web race > /dev/null; id=$(pnd $G/rep) || continue
     o=$CAS/ctx/$(bnd $id casDigest); p=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' $o/agentbox-app.json)
     h=$(python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.load(open(sys.argv[1])),sort_keys=True,separators=(",",":")).encode()).hexdigest())' $o/agentbox-app.json)
     echo "bound $(bnd $id port) $(bnd $id manifestHash); stored $p $h"; [ "$(bnd $id port)" = "$p" ] && [ "$(bnd $id manifestHash)" = "$h" ] || { touch $G/stop; exit 1; }
@@ -146,9 +149,9 @@ ctx da race && python3 -c 'import os,sys; [open(os.path.join(sys.argv[1], "f%04d
 EOF
   # --- a full store, and a context of a million names ---
   vcheck "three agents fill a 40 MiB store: da and db ask, dc's deploy that doesn't fit is BUSY twice, with one ALERT cas_full; meanwhile a taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s, and agent remove of dd executes" <<'EOF'
-budget cas.max_bytes=41943040 && for a in da db dc; do ctx $a fill && head -c 16777216 /dev/urandom > $WS/$a/fill/blob && chown ag-$a $WS/$a/fill/blob; done &&
-  a0=$(alerts cas_full) && rm -f $G/stop $G/acks &&
-  ( i=0; while [ ! -e $G/stop ]; do i=$((i+1)); s=$(date +%s%N)
+collected && budget cas.max_bytes=41943040 && for a in da db dc; do ctx $a fill && head -c 16777216 /dev/urandom > $WS/$a/fill/blob && chown ag-$a $WS/$a/fill/blob; done &&
+  a0=$(alerts cas_full); rm -f $G/stop $G/acks
+( i=0; while [ ! -e $G/stop ]; do i=$((i+1)); s=$(date +%s%N)
       $B audit send --timeout 10s --socket /run/agentbox-audit/rootd.sock "{\"type\":\"INTENT\",\"opId\":\"gate-clear-$i\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"workspace:zz#99\",\"contentId\":\"c\"},\"taintEpochs\":{\"workspace:zz#99\":0}}" > /dev/null &&
       echo $(( ($(date +%s%N) - s) / 1000000 )) >> $G/acks || echo fail >> $G/acks; sleep 2; done ) &
   deploy da web fill > $G/a1 && deploy db web fill > $G/b1 && deploy dc web fill > $G/c1 && deploy dc web fill > $G/c2 &&
@@ -160,12 +163,14 @@ budget cas.max_bytes=41943040 && for a in da db dc; do ctx $a fill && head -c 16
   deny "$(pnd $G/a1)"; deny "$(pnd $G/b1)"; budget; exit $r
 EOF
   vcheck "a context of a million empty files is ADMISSION_REJECTED{context_too_large} at 65,536 entries, while rootd answers a probe every half second within 2 s" <<'EOF'
-ctx dz m && mkdir -p $WS/dz/m/f && python3 -c 'import os,sys
+c0=$(date +%s) && ctx dz m && mkdir -p $WS/dz/m/f && python3 -c 'import os,sys
 d = os.open(sys.argv[1], os.O_RDONLY)
 for i in range(1000000):
     os.close(os.open("%07d" % i, os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=d))' $WS/dz/m/f && [ "$(ls -f $WS/dz/m/f | wc -l)" -ge 1000000 ] &&
-  t2=$(tnew dz) && rm -f $G/stop $G/probes && s=$(date +%s) &&
-  ( while [ ! -e $G/stop ]; do op dz $t2 system.info '{}' $G/probe > /dev/null; cut -d' ' -f1 $G/probe >> $G/probes; sleep 0.5; done ) &
+  echo "a million files in $(( $(date +%s) - c0 )) s" &&
+  t2=$(tnew dz) && [ -n "$t2" ] || exit 1
+rm -f $G/stop $G/probes; s=$(date +%s)
+( while [ ! -e $G/stop ]; do op dz $t2 system.info '{}' $G/probe > /dev/null; cut -d' ' -f1 $G/probe >> $G/probes; sleep 0.5; done ) &
   deploy dz app m; e=$(date +%s); sleep 1; touch $G/stop; wait
   echo "the deploy took $((e - s)) s; probes $(sort -n $G/probes | tr '\n' ' ')"
   [ "$(code $G/rep) $(what $G/rep) $(den $G/rep limit)" = "ADMISSION_REJECTED context_too_large 65536" ] &&
