@@ -236,7 +236,9 @@ func TestTriageQueue(t *testing.T) {
 }
 
 // #755: a row the caps count stays while they count it. One agentboxd claims and starts 23 h after its failure still
-// holds its unit while its task runs, past the row's first 24 h, and is the day's start for 24 h after it started.
+// holds its unit while its task runs, past the row's first 24 h, and is the day's start for 24 h after it started. A
+// row no task started goes 24 h after it came, so a failure over a day old is never claimed, but a fresh claim stays
+// past that day until its start, which its row caps.
 func TestTriageLateStart(t *testing.T) {
 	r := newOnfRig(t)
 	r.set(map[string]any{"agent": "claude"})
@@ -260,6 +262,21 @@ func TestTriageLateStart(t *testing.T) {
 	r.advance(22*time.Hour + time.Minute) // a day and a minute after the start
 	if rep := r.failed(0, "agentbox-keys.service", 2); rep["queued"] != true || r.count(`SELECT count(*) FROM onfailure_queue`) != 1 {
 		t.Fatalf("a day after the start: %v, rows %d", rep, r.count(`SELECT count(*) FROM onfailure_queue`))
+	}
+	r.advance(24*time.Hour + time.Minute) // agentboxd was down for the keys row's whole day
+	if c := r.wait(0); c["none"] != true || r.count(`SELECT count(*) FROM onfailure_queue`) != 0 {
+		t.Fatalf("a failure over a day old: %v, rows %d", c, r.count(`SELECT count(*) FROM onfailure_queue`))
+	}
+	os.WriteFile(r.budgets, []byte("onfailure.tasks_per_day = 2\n"), 0o600)
+	r.failed(0, "agentbox-proxy.service", 3)
+	r.advance(24*time.Hour - 30*time.Second)
+	task, _ = r.wait(0)["task"].(string)
+	r.advance(time.Minute) // the claim is a minute old, its row a day and 30 s
+	if rep := r.failed(0, "agentbox-git.service", 1); rep["queued"] != true {
+		t.Fatalf("another unit: %v", rep)
+	}
+	if rep := r.start(task, "claude"); rep["ok"] != true || r.count(`SELECT count(*) FROM onfailure_queue WHERE task=? AND started_at IS NOT NULL`, task) != 1 {
+		t.Fatalf("a fresh claim past its row's day: %v, its row went before its start", rep)
 	}
 }
 

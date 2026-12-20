@@ -162,11 +162,9 @@ func (s *server) queueApp(m int64, st onfailure.Struct) (bool, error) {
 
 // enqueue is a failure's queue row, in tx: when a triage agent is named, for an app (m > 0) only when that agent is
 // its owner N, and only while the caps leave room (triageRoom); past them, only the alert goes out. A budgets.toml
-// that doesn't read (berr) queues nothing. The rows the caps no longer count go: a started one stays for the window
-// after its start, however long it waited, and while its task is live.
+// that doesn't read (berr) queues nothing. The rows the caps no longer count go first (expireTriage).
 func enqueue(tx *sql.Tx, unit, structJCS string, m, ownerN, now int64, b budgets.Budgets, berr error) (bool, error) {
-	if _, err := tx.Exec(`DELETE FROM onfailure_queue WHERE coalesce(started_at, queued_at) < ? AND (started_at IS NULL OR
-		NOT EXISTS(SELECT 1 FROM task_registry r WHERE r.task = onfailure_queue.task AND r.ended_at IS NULL))`, now-triageWindow.Milliseconds()); err != nil {
+	if err := expireTriage(tx, now); err != nil {
 		return false, err
 	}
 	var n int64
@@ -189,6 +187,17 @@ func enqueue(tx *sql.Tx, unit, structJCS string, m, ownerN, now int64, b budgets
 	mv, nv := sql.NullInt64{Int64: m, Valid: m > 0}, sql.NullInt64{Int64: ownerN, Valid: m > 0}
 	_, err := tx.Exec(`INSERT INTO onfailure_queue(unit, struct, m, owner_n, queued_at) VALUES(?,?,?,?,?)`, unit, structJCS, mv, nv, now)
 	return err == nil, err
+}
+
+// expireTriage drops the rows the caps no longer count, in tx, at each queue and claim: a row no task started 24 h after
+// it came, so a failure over a day old is never claimed, but not while its claim is fresh, so that claim's task.start
+// still finds it and is capped; a started one 24 h after its start once its task ended, however long it waited.
+func expireTriage(tx *sql.Tx, now int64) error {
+	_, err := tx.Exec(`DELETE FROM onfailure_queue WHERE coalesce(started_at, queued_at) < ?1 AND
+		(started_at IS NULL AND (task IS NULL OR claimed_at <= ?2) OR
+		 started_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM task_registry r WHERE r.task = onfailure_queue.task AND r.ended_at IS NULL))`,
+		now-triageWindow.Milliseconds(), now-claimTTL.Milliseconds())
+	return err
 }
 
 // triageRoom reports whether the caps leave room for one more triage task of unit (§7, #755): no other row of the unit
@@ -273,6 +282,9 @@ func (s *server) claimTriage() (reply, error) {
 	now := s.clock().UnixMilli()
 	var rep reply
 	err := s.inTx(func(tx *sql.Tx) error {
+		if err := expireTriage(tx, now); err != nil {
+			return err
+		}
 		agent, cli, n, ok, err := triageAgent(tx)
 		if err != nil {
 			return err
