@@ -375,8 +375,8 @@ func TestAppClaim(t *testing.T) {
 	if _, err := accounts.Retire(r.s.db, "claude", time.Now(), retireRows("claude")); err != nil {
 		t.Fatal(err)
 	}
-	if rep := r.s.onfailureStatus(); rep["agent"] != "none" || r.count(`SELECT count(*) FROM onfailure_queue`) != 0 {
-		t.Fatalf("agent.remove left %v and %d rows", rep, r.count(`SELECT count(*) FROM onfailure_queue`))
+	if rep := r.s.onfailureStatus(); rep["agent"] != "none" || r.count(`SELECT count(*) FROM onfailure_queue`) != 0 || r.count(`SELECT count(*) FROM onfailure`) != 0 {
+		t.Fatalf("agent.remove left %v, %d rows and %d settings", rep, r.count(`SELECT count(*) FROM onfailure_queue`), r.count(`SELECT count(*) FROM onfailure`))
 	}
 	b, err := accounts.Add(r.s.db, "claude", 0, time.Now())
 	if err != nil || b.N == a.N {
