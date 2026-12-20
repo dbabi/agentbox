@@ -43,7 +43,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Phone gate (milestone 6) | `hack/phone-gate.sh [install\|release\|serve\|passkeys\|phone\|undo\|page ...]` | Apple Silicon Mac; `page` also downloads Chrome for Testing once, about 200 MB | not timed separately |
 | Ask budget gate (milestone 6) | `hack/asks-gate.sh [install\|release\|budget\|quote ...]` | Apple Silicon Mac | not timed separately |
 | Pending ops gate (milestone 6) | `hack/pending-gate.sh [install\|release\|checks\|recover ...]` | Apple Silicon Mac | not timed separately |
-| Workspace gate (milestone 7) | `hack/workspace-gate.sh [install\|release\|hold\|restore\|phone ...]` | Apple Silicon Mac | not timed separately |
+| Workspace gate (milestone 7) | `hack/workspace-gate.sh [install\|release\|hold\|restore\|phone ...]` | Apple Silicon Mac | about 13 min, with the `none` install |
 | Egress grants gate (milestone 6) | `hack/egress-gate.sh [install\|release\|egress ...]` | Apple Silicon Mac | not timed separately |
 | Witness gate (milestone 6) | `hack/denials-gate.sh [install\|release\|honest\|fake\|records ...]` | Apple Silicon Mac | about 13 min, with the `none` install |
 | Ask isolation gate (milestone 6) | `hack/v53-gate.sh [install\|release\|setup\|asks\|isolation\|oracle\|latency\|decode ...]` | Apple Silicon Mac, with no other VM up | about 20 min, with the `none` install |
