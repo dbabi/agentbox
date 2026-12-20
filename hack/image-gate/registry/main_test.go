@@ -16,11 +16,12 @@ func TestRepos(t *testing.T) {
 	// walk is a pull's checks of a repo's pinned content: the platform's manifest, then its config
 	walk := func(r *repo) (cfg []byte, layer string, err error) {
 		top := r.manifests[r.pin]
-		m, d := top, r.pin
+		m := top
 		if strings.Contains(string(top), `"manifests"`) {
 			if len(top) > image.MaxJSON {
 				return nil, "", &image.Refused{Code: image.BadArchive, Detail: "big"}
 			}
+			var d string
 			if d, _, err = image.Platform(top, "arm64"); err != nil {
 				return nil, "", err
 			}

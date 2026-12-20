@@ -256,17 +256,17 @@ func TestPullToken(t *testing.T) {
 
 func TestPullRedirect(t *testing.T) {
 	other := newRegistry(t)
-	for name, loc := range map[string]string{
-		"http":                   "http://%s/elsewhere",
-		"another private server": other.srv.URL + "/elsewhere",
-		"a private name":         "https://localhost:" + other.srv.URL[strings.LastIndex(other.srv.URL, ":")+1:] + "/elsewhere",
+	for name, c := range map[string]struct{ loc, want string }{
+		"http":                   {"http://%s/elsewhere", "https only"},
+		"another private server": {other.srv.URL + "/elsewhere", "private range"},
+		"a private name":         {"https://localhost:" + other.srv.URL[strings.LastIndex(other.srv.URL, ":")+1:] + "/elsewhere", "private range"},
 	} {
 		r := newRegistry(t)
 		b := newBase(`{}`)
 		ref := r.serve(b, "gate/base")
-		r.redirect[sha(b.layer)] = strings.Replace(loc, "%s", r.host(), 1)
-		if _, err := pullTo(t, r, ref, true); err == nil {
-			t.Errorf("a layer redirected to %s: pulled", name)
+		r.redirect[sha(b.layer)] = strings.Replace(c.loc, "%s", r.host(), 1)
+		if _, err := pullTo(t, r, ref, true); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("a layer redirected to %s: %v, want %q", name, err, c.want)
 		}
 	}
 	if len(other.asked) != 0 {
@@ -326,6 +326,22 @@ func TestPullRefusals(t *testing.T) {
 		"a layer short of its size": {edit: func(r *registry, b *base) { r.blobs[sha(b.layer)] = b.layer[:len(b.layer)-1] }, want: image.BlobMismatch, blobOK: true},
 		"a layer past its size":     {edit: func(r *registry, b *base) { r.blobs[sha(b.layer)] = append(b.layer, 0) }, want: image.BlobMismatch, blobOK: true},
 		"a config of other bytes":   {edit: func(r *registry, b *base) { r.blobs[sha(b.config)] = []byte(`{}`) }, want: image.BlobMismatch, blobOK: true},
+		// other bytes of the same size: only the digest check tells them apart
+		"other bytes under the pinned index digest": {edit: func(r *registry, b *base) {
+			r.manifests[sha(b.index)] = bytes.Replace(b.index, []byte(`"schemaVersion":2`), []byte(`"schemaVersion": 2`), 1)
+		}, want: image.BlobMismatch},
+		"same-size other bytes under the manifest digest": {edit: func(r *registry, b *base) {
+			n := len(b.raw)
+			r.manifests[sha(b.manifest)] = bytes.Replace(b.manifest, fmt.Appendf(nil, `_size":"%d"`, n), fmt.Appendf(nil, `_size":"%d"`, n^1), 1)
+		}, want: image.BlobMismatch},
+		"same-size other bytes under the config digest": {edit: func(r *registry, b *base) {
+			r.blobs[sha(b.config)] = bytes.Replace(b.config, []byte(`"arm64"`), []byte(`"arm46"`), 1)
+		}, want: image.BlobMismatch, blobOK: true},
+		"same-size other bytes under the layer digest": {edit: func(r *registry, b *base) {
+			l := slices.Clone(b.layer)
+			l[len(l)-1] ^= 1
+			r.blobs[sha(b.layer)] = l
+		}, want: image.BlobMismatch, blobOK: true},
 	} {
 		r := newRegistry(t)
 		b := newBase(`{}`)
