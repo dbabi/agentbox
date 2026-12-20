@@ -331,8 +331,11 @@ func keepBase(work string, r image.Ref, dir string) (string, error) {
 }
 
 // sweepPulls is a start's cleanup of the pulls an earlier rootd left (#173): their units stopped, their dirs and
-// half-written archives gone.
+// half-written archives gone. It holds baseMu: rootd listens before it runs, and an add that came first keeps its unit,
+// dir and archive.
 func (s *server) sweepPulls() {
+	s.baseMu.Lock()
+	defer s.baseMu.Unlock()
 	stop := s.stopPulls
 	if stop == nil {
 		stop = func() error { return runFor(2*time.Minute, "systemctl", "stop", "osbuild-pull@*.service") }

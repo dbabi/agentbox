@@ -178,6 +178,12 @@ func TestPulledBaseCrafted(t *testing.T) {
 	if _, err := b.checked(t, "arm64"); code(err) != BadArchive {
 		t.Errorf("another name in index.json: %v", err)
 	}
+	// and hold nothing else: index.json is the bytes LayoutIndex writes
+	ix := bytes.Replace(LayoutIndex(b.ref, digest(b.manifest), int64(len(b.manifest))), []byte(`{`), []byte(`{"annotations":{"x":"y"},`), 1)
+	os.WriteFile(filepath.Join(b.dir, "index.json"), ix, 0o644)
+	if _, err := b.checked(t, "arm64"); code(err) != BadArchive {
+		t.Errorf("index.json with another member: %v", err)
+	}
 }
 
 func TestConfigKeys(t *testing.T) {
@@ -192,11 +198,16 @@ func TestConfigKeys(t *testing.T) {
 			t.Errorf("config %s: %v, want %q", c.cfg, err, c.want)
 		}
 	}
-	// container_config, and a second config member in another case, which encoding/json reads too
+	// container_config, and a second config member in another case, which encoding/json reads too; a member given twice,
+	// whose first value encoding/json keeps under a second {} or null
 	for _, cb := range []string{
 		`{"architecture":"arm64","os":"linux","config":{},"container_config":{"OnBuild":["RUN x"]},"rootfs":{"type":"layers","diff_ids":[%q]}}`,
 		`{"architecture":"arm64","os":"linux","config":{},"Config":{"Volumes":{"/v":{}}},"rootfs":{"type":"layers","diff_ids":[%q]}}`,
 		`{"architecture":"arm64","os":"linux","config":{},"container_config":"x","rootfs":{"type":"layers","diff_ids":[%q]}}`,
+		`{"architecture":"arm64","os":"linux","config":{"OnBuild":["RUN x"]},"config":{},"rootfs":{"type":"layers","diff_ids":[%q]}}`,
+		`{"architecture":"arm64","os":"linux","config":{"Volumes":{"/v":{}}},"config":null,"rootfs":{"type":"layers","diff_ids":[%q]}}`,
+		`{"architecture":"arm64","os":"linux","container_config":{"Healthcheck":{"Test":["CMD","x"]}},"container_config":{},"rootfs":{"type":"layers","diff_ids":[%q]}}`,
+		`{"architecture":"arm64","os":"linux","config":{"OnBuild":["RUN x"],"OnBuild":null},"rootfs":{"type":"layers","diff_ids":[%q]}}`,
 	} {
 		if err := CheckConfig(fmt.Appendf(nil, cb, digest(ubuntuLayer))); code(err) != ConfigKey {
 			t.Errorf("%s: %v", cb, err)
@@ -315,6 +326,21 @@ func TestUnpackedCap(t *testing.T) {
 	b := newBase(t, `{}`, w.Bytes()).write(t)
 	if _, err := b.checked(t, "arm64"); code(err) != BadArchive || !strings.Contains(err.Error(), "ungzipped") {
 		t.Errorf("1 MiB ungzipped from %d bytes, the cap 64 KiB: %v", len(b.layers[0]), err)
+	}
+	// the cap is for all the layers: two of 40 KiB, each under it
+	half := func(name string) []byte {
+		var w bytes.Buffer
+		tw := tar.NewWriter(&w)
+		tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Size: 40 << 10, Mode: 0o644})
+		tw.Write(make([]byte, 40<<10))
+		tw.Close()
+		return w.Bytes()
+	}
+	if _, err := newBase(t, `{}`, half("a")).write(t).checked(t, "arm64"); err != nil {
+		t.Fatalf("one layer of 40 KiB: %v", err)
+	}
+	if _, err := newBase(t, `{}`, half("a"), half("b")).write(t).checked(t, "arm64"); code(err) != BadArchive || !strings.Contains(err.Error(), "ungzipped") {
+		t.Errorf("two layers of 40 KiB, the cap 64 KiB: %v", err)
 	}
 }
 

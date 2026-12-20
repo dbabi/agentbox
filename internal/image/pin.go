@@ -2,6 +2,7 @@ package image
 
 import (
 	"archive/tar"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,6 +100,9 @@ func CheckPin(p string, r Ref, arch string) error {
 	d := x.Manifests[0]
 	if len(d.Annotations) != 1 || d.Annotations[refName] != BaseName(r) {
 		return refuse(BadArchive, "index.json's manifest is not named %s", BaseName(r))
+	}
+	if !bytes.Equal(ix, LayoutIndex(r, d.Digest, d.Size)) { // the one file podman reads first: nothing else the unit chose
+		return refuse(BadArchive, "index.json is not the one LayoutIndex writes for %s", BaseName(r))
 	}
 	if d.Digest == r.Digest {
 		return nil // a manifest pin

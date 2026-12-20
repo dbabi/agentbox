@@ -351,7 +351,8 @@ func (c *client) layer(ctx context.Context, u string, l image.Blob, path string)
 func sum(b []byte) string { h := sha256.Sum256(b); return "sha256:" + hex.EncodeToString(h[:]) }
 
 // get is one GET, with the repo's bearer token once a 401's challenge named its realm: an anonymous token for pull,
-// from an https realm, through the same checked dials. A status other than 200 is an error naming only the code.
+// from an https realm, through the same checked dials. A 401 to a request that sent a token asks for a new one, once:
+// Docker Hub's last 5 minutes, and a big base takes longer. A status other than 200 is an error naming only the code.
 func (c *client) get(ctx context.Context, u string) (*http.Response, error) {
 	for try := 0; ; try++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -366,7 +367,7 @@ func (c *client) get(ctx context.Context, u string) (*http.Response, error) {
 		if err != nil {
 			return nil, err
 		}
-		if resp.StatusCode == http.StatusUnauthorized && c.token == "" && try == 0 {
+		if resp.StatusCode == http.StatusUnauthorized && try == 0 {
 			ch := resp.Header.Get("WWW-Authenticate")
 			resp.Body.Close()
 			if c.token, err = c.anonToken(ctx, ch, req.URL); err != nil {

@@ -30,9 +30,11 @@ type registry struct {
 	blobs     map[string][]byte
 	realm     string            // when set, a request with no token gets a 401 whose challenge names it
 	redirect  map[string]string // blob digest: its Location
+	tokenUses int               // when set, a token answers only so many requests, then expires; -1: none
 	mu        sync.Mutex
 	asked     []string
 	scopes    []string // the scope of each token request
+	used      int      // the requests the last token answered
 }
 
 func newRegistry(t *testing.T) *registry {
@@ -45,11 +47,18 @@ func newRegistry(t *testing.T) *registry {
 		if q.URL.Path == "/token" {
 			r.mu.Lock()
 			r.scopes = append(r.scopes, q.URL.Query().Get("scope")+" "+q.URL.Query().Get("service"))
+			r.used = 0
 			r.mu.Unlock()
 			fmt.Fprint(w, `{"token":"t0k3n"}`)
 			return
 		}
-		if realm != "" && q.Header.Get("Authorization") != "Bearer t0k3n" {
+		r.mu.Lock()
+		expired := r.tokenUses != 0 && r.used >= max(r.tokenUses, 0)
+		if !expired && q.Header.Get("Authorization") == "Bearer t0k3n" {
+			r.used++
+		}
+		r.mu.Unlock()
+		if realm != "" && (q.Header.Get("Authorization") != "Bearer t0k3n" || expired) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="`+realm+`",service="gate.test",scope="repository:gate/base:pull"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -239,6 +248,17 @@ func TestPullToken(t *testing.T) {
 	}
 	if len(r.scopes) != 1 || r.scopes[0] != "repository:gate/base:pull gate.test" {
 		t.Errorf("token requests %q: want one, anonymous, for pull of the ref's repo", r.scopes)
+	}
+	// a token that expires mid-pull, as Docker Hub's do after 5 minutes: the next 401 asks for a new one, once
+	ex := newRegistry(t)
+	eref := ex.serve(newBase(`{}`), "gate/base")
+	ex.realm, ex.tokenUses = ex.srv.URL+"/token", 2
+	if _, err := pullTo(t, ex, eref, true); err != nil || len(ex.scopes) != 2 {
+		t.Errorf("a token that expires after 2 requests: %v, token requests %q, want 2", err, ex.scopes)
+	}
+	ex.tokenUses = -1 // every token expires at once: a second 401 for one request fails it
+	if _, err := pullTo(t, ex, eref, true); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Errorf("a token that never answers: %v", err)
 	}
 	// a realm over http, and one on another private server, get no request
 	other := newRegistry(t)

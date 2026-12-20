@@ -59,8 +59,8 @@ const (
 )
 
 // The caps on what an archive or a pull may hold (#173): a JSON blob is at most maxJSON, a layer entry's name at most
-// maxName bytes and maxDepth components, a layer at most maxUnpacked bytes once ungzipped; a manifest names at most
-// MaxLayers layers, each blob at most MaxBlob bytes and all of them at most MaxTotal.
+// maxName bytes and maxDepth components, the layers at most maxUnpacked bytes in all once ungzipped; a manifest names
+// at most MaxLayers layers, each blob at most MaxBlob bytes and all of them at most MaxTotal.
 const (
 	maxName   = 4096
 	maxDepth  = 64
@@ -272,11 +272,12 @@ func check(p string) (Image, error) {
 	wd := c.Config.WorkingDir // clean: Lint refused it otherwise
 	// pass 2: each layer's diff_id, and what it does to WORKDIR and the dirs above it
 	layers := map[string]*layerFacts{}
+	left := maxUnpacked // for all the layers: 128 small gzips under a cap each would still take hours
 	err = walk(fh, func(name string, r io.Reader) error {
 		d := "sha256:" + strings.TrimPrefix(name, "blobs/sha256/")
 		for _, l := range m.Layers {
 			if l.Digest == d && layers[d] == nil {
-				f, err := scanLayer(r, l.MediaType == layerGzip, wd)
+				f, err := scanLayer(r, l.MediaType == layerGzip, wd, &left)
 				layers[d] = f
 				return err
 			}
@@ -443,30 +444,58 @@ func annotations(m map[string]string, ok func(string) bool) error {
 }
 
 // configKeys refuses OnBuild, Volumes and Healthcheck in any key case in the config's config and container_config
-// (#173): encoding/json, which podman and buildah parse with, takes a key in any case. Buildah runs an image's ONBUILD
-// triggers in a build FROM it, and podman makes a volume of each VOLUME and a timer of a HEALTHCHECK. A null is unset.
+// (#173): encoding/json, which podman and buildah parse with, takes a key in any case, and a key given twice merges
+// into what the first one set, so each member counts every time it appears. Buildah runs an image's ONBUILD triggers
+// in a build FROM it, and podman makes a volume of each VOLUME and a timer of a HEALTHCHECK. A null is unset.
 func configKeys(cb []byte) error {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(cb, &top); err != nil {
+	top, err := members(cb)
+	if err != nil {
 		return refuse(BadArchive, "the config is not a JSON object (%v)", err)
 	}
-	for k, v := range top {
-		if !strings.EqualFold(k, "config") && !strings.EqualFold(k, "container_config") || string(v) == "null" {
+	for _, t := range top {
+		if !strings.EqualFold(t.k, "config") && !strings.EqualFold(t.k, "container_config") || string(t.v) == "null" {
 			continue
 		}
-		var rc map[string]json.RawMessage
-		if err := json.Unmarshal(v, &rc); err != nil {
-			return refuse(ConfigKey, "%.80q is not an object", k)
+		rc, err := members(t.v)
+		if err != nil {
+			return refuse(ConfigKey, "%.80q is not an object", t.k)
 		}
-		for f, fv := range rc {
+		for _, f := range rc {
 			for _, bad := range []string{"OnBuild", "Volumes", "Healthcheck"} {
-				if strings.EqualFold(f, bad) && string(fv) != "null" {
-					return refuse(ConfigKey, "%.80q in %.80q: no %s", f, k, bad)
+				if strings.EqualFold(f.k, bad) && string(f.v) != "null" {
+					return refuse(ConfigKey, "%.80q in %.80q: no %s", f.k, t.k, bad)
 				}
 			}
 		}
 	}
 	return nil
+}
+
+type member struct {
+	k string
+	v json.RawMessage
+}
+
+// members reads a JSON object's members in order, a repeated key each time: a map would keep only its last value.
+func members(b []byte) ([]member, error) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, fmt.Errorf("not an object (%v)", err)
+	}
+	var out []member
+	for d.More() {
+		t, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		k, _ := t.(string) // a key: Token refuses anything else there
+		var v json.RawMessage
+		if err := d.Decode(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, member{k, v})
+	}
+	return out, nil
 }
 
 // content is the checked blob of d: present once, its bytes hashing to its name, of d's size.
@@ -536,7 +565,7 @@ type layerFacts struct {
 	through string
 }
 
-func scanLayer(r io.Reader, gz bool, wd string) (*layerFacts, error) {
+func scanLayer(r io.Reader, gz bool, wd string, left *int64) (*layerFacts, error) {
 	h := sha256.New()
 	src := r
 	if gz {
@@ -548,7 +577,7 @@ func scanLayer(r io.Reader, gz bool, wd string) (*layerFacts, error) {
 	}
 	f := &layerFacts{set: map[string]byte{}, deleted: map[string]bool{}}
 	links := map[string]bool{} // the layer's symlinks and hard links: a hard link can name a symlink
-	tee := io.TeeReader(&unpacked{src, maxUnpacked}, h)
+	tee := io.TeeReader(&unpacked{src, left}, h)
 	tr := tar.NewReader(tee)
 	for {
 		hd, err := tr.Next()
@@ -609,20 +638,21 @@ func scanLayer(r io.Reader, gz bool, wd string) (*layerFacts, error) {
 	return f, nil
 }
 
-// unpacked refuses a layer past n bytes ungzipped, so a small gzip can't keep the check reading for hours (#173).
+// unpacked refuses the layers past *n bytes ungzipped, which it counts down, so small gzips can't keep the check
+// reading for hours (#173).
 type unpacked struct {
 	r io.Reader
-	n int64
+	n *int64
 }
 
 func (u *unpacked) Read(p []byte) (int, error) {
-	if u.n < 0 {
-		return 0, refuse(BadArchive, "a layer over %d bytes ungzipped", maxUnpacked)
+	if *u.n < 0 {
+		return 0, refuse(BadArchive, "the layers are over %d bytes ungzipped", maxUnpacked)
 	}
-	n, err := u.r.Read(p[:min(int64(len(p)), u.n+1)])
-	u.n -= int64(n)
-	if u.n < 0 && err == nil {
-		err = refuse(BadArchive, "a layer over %d bytes ungzipped", maxUnpacked)
+	n, err := u.r.Read(p[:min(int64(len(p)), *u.n+1)])
+	*u.n -= int64(n)
+	if *u.n < 0 && err == nil {
+		err = refuse(BadArchive, "the layers are over %d bytes ungzipped", maxUnpacked)
 	}
 	return n, err
 }

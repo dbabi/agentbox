@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -510,6 +511,36 @@ func TestPullMissing(t *testing.T) {
 	if stopped != 1 || len(b.leftovers()) != 0 || b.s.baseReady(good) == "" {
 		t.Errorf("stopped %d, left %q", stopped, b.leftovers())
 	}
+	// rootd listens before the sweep: an add that came first keeps its unit and its dir, and the sweep runs after it
+	var swept atomic.Int32
+	b.s.stopPulls = func() error { swept.Add(1); return nil }
+	late := b.serve(t, image.Config{}, baseLayer("etc/late"))
+	b.hold = make(chan struct{})
+	added := make(chan reply)
+	go func() { added <- b.admin("apps.base.add", late.String()) }()
+	for i := 0; len(b.leftovers()) == 0; i++ { // the add's pull dir
+		if i == 500 {
+			t.Fatal("the add made no pull dir")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	done := make(chan struct{})
+	go func() { b.s.sweepPulls(); close(done) }()
+	time.Sleep(100 * time.Millisecond)
+	if swept.Load() != 0 || len(b.leftovers()) != 1 {
+		t.Errorf("the sweep ran during an add: stopped %d, left %q", swept.Load(), b.leftovers())
+	}
+	b.mu.Lock()
+	close(b.hold)
+	b.hold = nil
+	b.mu.Unlock()
+	if rep := <-added; rep["ok"] != true {
+		t.Errorf("the add: %v", rep)
+	}
+	<-done
+	if swept.Load() != 1 || b.s.baseReady(late) == "" {
+		t.Errorf("after the add: stopped %d, ready %q", swept.Load(), b.s.baseReady(late))
+	}
 	// the fence: no pull starts while it is up
 	b.s.fenced.Store(true)
 	n := len(b.units)
@@ -617,6 +648,12 @@ func TestSystemInfo(t *testing.T) {
 	}
 	if d := denialOf(t, "system.info", map[string]any{}, b.cedarOp("system.info", map[string]any{}, "run", "", nil, strings.Repeat("0", 64))); d.Code != ops.Busy.String() {
 		t.Errorf("another policy set: %+v", d)
+	}
+	// Cedar never asks about a read: an Ask is refused as an op rootd can't run
+	before := b.chain()
+	if d := denialOf(t, "system.info", map[string]any{}, b.cedarOp("system.info", map[string]any{}, "ask", "review", nil, dig)); d.Code != ops.FloorNever.String() ||
+		strings.Contains(strings.TrimPrefix(b.chain(), before), `"type":"INTENT"`) {
+		t.Errorf("Cedar's Ask: %+v", d)
 	}
 }
 
