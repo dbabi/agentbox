@@ -222,6 +222,13 @@ func (s *server) taskAgent(task string) (agent string, live, completed bool, err
 	return agent, err == nil && !ended.Valid, why.String == "completed", err
 }
 
+// taskUID is task's uid in task_registry, its agent's 70000+N: a removed agent's name comes back, its N never does
+// (#480).
+func (s *server) taskUID(task string) (uid int64, err error) {
+	err = s.db.QueryRow(`SELECT uid FROM task_registry WHERE task=?`, task).Scan(&uid)
+	return uid, err
+}
+
 // effectiveTaint is the task's effective taint (§5.2) from auditd: whether any subject of its set is tainted, and
 // the {subject: epoch} map that the op's INTENT binds.
 func (s *server) effectiveTaint(task string) (bool, map[string]int64, error) {

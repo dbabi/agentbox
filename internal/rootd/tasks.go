@@ -563,10 +563,20 @@ func (t *tasks) stop(id, reason string) reply {
 			log.Printf("task %s: podman rm: %v", id, err)
 		}
 	}
-	// 4: revoke the sockets, then remove the dirs
+	// 4: revoke the sockets, then remove the dirs. While the quota fence is up, the proxy and agentbox-git answer only
+	// at the thaw: their revoke goes on in the background, and waits in its socket for the broker, which runs it then,
+	// as it does a call rootd stopped waiting for (#425)
+	fenced := t.fenced != nil && t.fenced()
 	for _, v := range task.Svcs {
-		if _, err := t.cfg.Svc(v.Name, map[string]any{"call": "revoke", "task": id}); err != nil && !errors.Is(err, ErrNoSvc) {
-			log.Printf("task %s: %s revoke: %v", id, v.Name, err)
+		revoke := func() {
+			if _, err := t.cfg.Svc(v.Name, map[string]any{"call": "revoke", "task": id}); err != nil && !errors.Is(err, ErrNoSvc) {
+				log.Printf("task %s: %s revoke: %v", id, v.Name, err)
+			}
+		}
+		if _, frozen := frozenSvcs[v.Name]; frozen && fenced {
+			go revoke()
+		} else {
+			revoke()
 		}
 		if err := os.RemoveAll(task.SockDir(v.Name, id)); err != nil {
 			log.Printf("task %s: %v", id, err)
@@ -788,6 +798,10 @@ func (t *tasks) watchTask(id string, uid uint32, deadline int64) {
 	}()
 }
 
+// runAsTimeout bounds RunAs's systemd-run client: its unit ends by RuntimeMaxSec=4 plus TimeoutStopSec=1. A var:
+// TestRunAsBounded checks the argv RunAs passes, so its stub need not finish within the bound on a loaded host (#423).
+var runAsTimeout = 5 * time.Second
+
 // DefaultTaskConfig is the box's: systemd-run, the svc-<svc>.sock sockets, cgroup2 at /sys/fs/cgroup.
 func DefaultTaskConfig() TaskConfig {
 	return TaskConfig{
@@ -802,7 +816,7 @@ func DefaultTaskConfig() TaskConfig {
 			for _, e := range env {
 				a = append(a, "-E", e)
 			}
-			return runFor(5*time.Second, append(a, argv...)...)
+			return runFor(runAsTimeout, append(a, argv...)...)
 		},
 		Svc:         svcCall,
 		MakeDir:     makeTaskDir,

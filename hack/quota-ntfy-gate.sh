@@ -246,7 +246,7 @@ check "#473 fwcheck's failed send, and rootd's and agentbox-health's journals si
   [ ${#tp} = 26 ] && grep -q "alert not sent: " /tmp/gate-q.log && ! grep -qF "$tp" /tmp/gate-q.log && ! journalctl -u agentbox-rootd -u agentbox-health --since @$t0 -o cat | grep -qF "$tp"'
 # #257: each rootd restart restarts ntfy (Requires=). systemd's default start limit, 5 starts in 10 s, left ntfy failed
 # at the 6th, and alerts waited in rootd.db until a reboot. reset-failed starts ntfy's count from 0. The stand-in keeps
-# that limit, as an agent's user@ does, so it sits the restarts out.
+# that limit, which an agent's user@ drop-in no longer has (#409), so it sits the restarts out.
 check "#257 ntfy has no start limit, and restarts 2 s after a failure" '[ "$(systemctl show -P StartLimitIntervalUSec ntfy)" = 0 ] && [ "$(systemctl show -P RestartUSec ntfy)" = 2s ]'
 systemctl stop agentbox-agent-stub; systemctl reset-failed ntfy
 check "  ... 8 rootd restarts in a row, the first 6 within 10 s: ntfy is up after them" 't1=$(date +%s%N); for i in $(seq 8); do
