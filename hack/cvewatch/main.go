@@ -75,9 +75,7 @@ func main() {
 		os.Exit(2)
 	}
 	c := &client{
-		http: &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse // a redirect fails the run: no host but these two gets a request
-		}},
+		http: newHTTP(),
 		cves: "https://ubuntu.com/security/cves.json", api: "https://api.github.com",
 		token: os.Getenv("GH_TOKEN"), sleep: time.Sleep, log: os.Stderr,
 	}
@@ -436,6 +434,13 @@ type client struct {
 	token     string // sent to the GitHub API only
 	sleep     func(time.Duration)
 	log       io.Writer
+}
+
+// newHTTP is the client the run sends every request with, the tests' too.
+func newHTTP() *http.Client {
+	return &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse // a redirect fails the run: no host but these two gets a request
+	}}
 }
 
 // delays are the waits before each later try: a reply of 429 or 5xx, or none, is tried 4 times in all.

@@ -92,6 +92,7 @@ type hub struct {
 	list   func() []byte // a list reply to send instead
 	// dropLabels opens issues without the labels asked for, as GitHub does for a token that may not set them
 	dropLabels bool
+	postStatus int // a status to answer each POST with instead
 }
 
 type ghIssue struct {
@@ -137,6 +138,10 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		if h.postStatus != 0 {
+			w.WriteHeader(h.postStatus)
+			return
+		}
 		var in struct {
 			Title, Body string
 			Labels      []string
@@ -169,11 +174,11 @@ func watch(t *testing.T, tr, h http.Handler, open bool) (string, []time.Duration
 	defer ts.Close()
 	defer hs.Close()
 	var slept []time.Duration
+	hc := newHTTP()
+	// no keep-alive: net/http sends a GET again by itself when a reused connection drops, which would hide a try
+	hc.Transport = &http.Transport{DisableKeepAlives: true}
 	c := &client{
-		// no keep-alive: net/http sends a GET again by itself when a reused connection drops, which would hide a try
-		http: &http.Client{Transport: &http.Transport{DisableKeepAlives: true},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		cves: ts.URL + "/cves.json", api: hs.URL, token: "t", log: io.Discard,
+		http: hc, cves: ts.URL + "/cves.json", api: hs.URL, token: "t", log: io.Discard,
 		sleep: func(d time.Duration) { slept = append(slept, d) },
 	}
 	var out bytes.Buffer
@@ -528,9 +533,9 @@ func TestState(t *testing.T) {
 	}
 }
 
-// TestRequests: the token goes to the GitHub API only, and a redirect fails the run and is not followed. An issue that
-// GitHub opened without the label fails the run, since the next run would not find it. -open needs a token and
-// owner/name.
+// TestRequests: the token goes to the GitHub API only, and a redirect fails the run and is not followed. The POST that
+// opens the issue is sent once: a 502 to it fails the run, since GitHub may have opened the issue. An issue that GitHub
+// opened without the label fails the run, since the next run would not find it. -open needs a token and owner/name.
 func TestRequests(t *testing.T) {
 	var stolen []string
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -541,6 +546,11 @@ func TestRequests(t *testing.T) {
 	redirect := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, hs.URL+"/x", http.StatusFound) })
 	if _, _, err := watch(t, redirect, h, true); err == nil || !strings.Contains(err.Error(), "302 Found") || stolen != nil {
 		t.Errorf("a redirect: %v, the other host saw %q", err, stolen)
+	}
+	h = &hub{t: t, postStatus: http.StatusBadGateway}
+	if _, slept, err := watch(t, newTracker(t), h, true); err == nil || !strings.Contains(err.Error(), "502 Bad Gateway") ||
+		h.posts != 1 || slept != nil {
+		t.Errorf("a 502 to the issue's POST: %v, %d posts, slept %v", err, h.posts, slept)
 	}
 	h = &hub{t: t, dropLabels: true}
 	if _, _, err := watch(t, newTracker(t), h, true); err == nil || err.Error() != "issue #1 has no cve-watch label, so the next run won't read it" {
