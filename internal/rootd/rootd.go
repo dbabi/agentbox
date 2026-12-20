@@ -601,7 +601,7 @@ type server struct {
 	// podman runs podman as an app and stopBuilds stops an app's build units (nil: systemd-run and systemctl; tests fake them)
 	appLocks   keyLocks
 	podman     podmanRun
-	stopBuilds func(accounts.App) error
+	stopBuilds func(a accounts.App, start bool) error
 
 	// approve.sock (#353): the open connections, and the ALERTs and ntfy alert its refused lines raised
 	approveConns connSet

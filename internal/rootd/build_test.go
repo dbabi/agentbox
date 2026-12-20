@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"agentbox/internal/image"
 	"agentbox/internal/rootd/accounts"
@@ -49,7 +50,10 @@ func newBuildRig(t *testing.T) *buildRig {
 	g.s.cfg.AppImages = g.images
 	g.pod = &fakePodman{t: t, base: layer, images: map[string][]byte{}, tags: map[string]string{}, step: g.step}
 	g.s.podman = g.pod.run
-	g.s.stopBuilds = func(a accounts.App) error { g.step("stop " + a.User()); return nil }
+	g.s.stopBuilds = func(a accounts.App, start bool) error {
+		g.step(fmt.Sprintf("stop %s start=%v", a.User(), start))
+		return nil
+	}
 	// the account step, as agent.add's: the stores, then agentbox-accounts.service; each makes the app's image store
 	g.s.storeApp = func(a accounts.App, _ uint64) error {
 		g.step("store " + a.User())
@@ -311,7 +315,7 @@ func TestDeployBuild(t *testing.T) {
 	}
 	img := rep["result"].(map[string]any)["digest"].(string)
 	user := "app-" + row["m"]
-	want := []string{"store " + user, "os", "stop " + user, "pause " + user, user + " load", user + " build", user + " image", user + " save"}
+	want := []string{"store " + user, "os", "stop " + user + " start=true", "pause " + user, user + " load", user + " build", user + " image", user + " save"}
 	if got := g.stepsNow(); !slices.Equal(got, want) {
 		t.Errorf("the effect's steps:\n got %v\nwant %v", got, want)
 	}
@@ -488,8 +492,9 @@ func TestDeployRecheck(t *testing.T) {
 }
 
 // #748: a crash at app.deploy.building, with the build unit running, and one at app.deploy.recorded settle failed and
-// executed at the restart: the reconcile stops the app's build units, empties build/, never builds again, and a new
-// app's row that was still building is failed, keeping its M.
+// executed at the restart: the reconcile stops the app's build units, but starts no user manager (user@ waits for
+// rootd), empties build/ and removes a saved archive left behind, never builds again, and a new app's row that was
+// still building is failed, keeping its M.
 func TestDeployReconcile(t *testing.T) {
 	g := newBuildRig(t)
 	for _, c := range []struct {
@@ -513,15 +518,20 @@ func TestDeployReconcile(t *testing.T) {
 				t.Fatalf("%s never fired", c.point)
 			}
 			g.steps = nil
+			left := filepath.Join(g.images, "app-"+g.appRow(t, app)["m"], "image.tar")
+			must(t, os.WriteFile(left, []byte("a save cut short"), 0o600))
 			g.restart()
 			close(hold)
 			g.pod.hold = nil
 			row := g.appRow(t, app)
-			if g.rowKind(d.ID) != c.state || g.pod.builds != builds+1 || row == nil || row["state"] != c.appState || !slices.Contains(g.stepsNow(), "stop app-"+row["m"]) {
+			if g.rowKind(d.ID) != c.state || g.pod.builds != builds+1 || row == nil || row["state"] != c.appState ||
+				!slices.Contains(g.stepsNow(), "stop app-"+row["m"]+" start=false") {
 				t.Errorf("after %s: %q, %d builds, row %v, steps %v", c.point, g.rowKind(d.ID), g.pod.builds-builds, row, g.stepsNow())
 			}
-			if _, err := os.Lstat(filepath.Join(g.images, "app-"+row["m"], "build")); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("build/ after the restart: %v", err)
+			for _, p := range []string{filepath.Join(g.images, "app-"+row["m"], "build"), left} {
+				if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s after the restart: %v", p, err)
+				}
 			}
 		})
 	}
@@ -553,5 +563,41 @@ func TestCopyTree(t *testing.T) {
 	}
 	if err := removeTree(dst); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// #748: a build unit runs in the app's user manager as a task's does (task.Argv): delegated, so podman keeps each RUN
+// container in the unit, and stopped, timed out or OOM-killed whole; any other podman call is bounded too, and none
+// names a unit.
+func TestPodmanArgv(t *testing.T) {
+	a := accounts.App{M: 7}
+	got := strings.Join(podmanArgv(a, "agentbox-build-pnd_1", "build", "ctx"), " ")
+	for _, w := range []string{"systemd-run --user -M app-7@ --pipe --wait --collect --quiet", "--unit=agentbox-build-pnd_1", "-p Delegate=yes",
+		"-p KillMode=mixed", "-p OOMPolicy=kill", "-p RuntimeMaxSec=3600", " build ctx"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("the build's argv %q lacks %q", got, w)
+		}
+	}
+	got = strings.Join(podmanArgv(a, "", "save", "x"), " ")
+	if !strings.Contains(got, "-p RuntimeMaxSec=600") || strings.Contains(got, "--unit") || strings.Contains(got, "Delegate") {
+		t.Errorf("a save's argv %q", got)
+	}
+}
+
+// #748: agent.remove's retire drops what its apps kept in CAS, the deployed context and the previous one: no app of a
+// retired agent ever runs again, and a holder no row frees would keep its context for good.
+func TestDeployRetireHolders(t *testing.T) {
+	g := newBuildRig(t)
+	_, b1, rep := g.approved(t, "web", "ctx")
+	g.context(t, "v2", map[string]string{"run": "#!/bin/sh\necho v2\n"})
+	_, b2, rep2 := g.approved(t, "web", "v2")
+	if rep["ok"] != true || rep2["ok"] != true || len(g.holders(t, b1["casDigest"].(string))) != 1 || len(g.holders(t, b2["casDigest"].(string))) != 1 {
+		t.Fatalf("two deploys: %v %v, holders %v %v", rep, rep2, g.holders(t, b1["casDigest"].(string)), g.holders(t, b2["casDigest"].(string)))
+	}
+	if _, err := accounts.Retire(g.s.db, "claude", time.Now(), retireRows("claude")); err != nil {
+		t.Fatal(err)
+	}
+	if h1, h2 := g.holders(t, b1["casDigest"].(string)), g.holders(t, b2["casDigest"].(string)); len(h1)+len(h2) != 0 {
+		t.Errorf("after agent.remove: holders %v and %v", h1, h2)
 	}
 }

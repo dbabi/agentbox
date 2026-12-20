@@ -34,8 +34,8 @@ import (
 // every image it hands to podman, and only then records it on the app's row. The build never reads the workspace.
 
 const (
-	buildMax  = time.Hour   // a build unit's RuntimeMaxSec: a hung build ends, and frees its app
-	podmanMax = time.Minute // RuntimeMaxSec of any other podman call: a load, an inspect, a save or an rmi
+	buildMax  = time.Hour        // a build unit's RuntimeMaxSec: a hung build ends, and frees its app
+	podmanMax = 10 * time.Minute // RuntimeMaxSec of any other podman call: a load or save of an image up to 8 GiB, an inspect, an rmi
 	// logMax is how much of a build's output logs/build.log keeps. shortcut: it keeps the first 16 MiB; keep the tail
 	// if a build's error ever falls past it.
 	logMax   = 16 << 20
@@ -49,7 +49,9 @@ var reHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 type podmanRun func(ctx context.Context, a accounts.App, unit string, out io.Writer, args ...string) error
 
 // podmanArgv is the systemd-run argv of a podman call as app a: in its user manager, so its pause process lands
-// there (§4.2), with its output on systemd-run's own (--pipe), bounded by RuntimeMaxSec.
+// there (§4.2), with its output on systemd-run's own (--pipe), bounded by RuntimeMaxSec. A build's unit is a task's
+// (task.Argv): Delegate=yes keeps each RUN container in the unit, so its stop, RuntimeMaxSec and an OOM kill
+// (OOMPolicy=kill) end every process the build started.
 func podmanArgv(a accounts.App, unit string, args ...string) []string {
 	max := podmanMax
 	if unit != "" {
@@ -58,7 +60,8 @@ func podmanArgv(a accounts.App, unit string, args ...string) []string {
 	argv := []string{"systemd-run", "--user", "-M", a.User() + "@", "--pipe", "--wait", "--collect", "--quiet",
 		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(max.Seconds()))}
 	if unit != "" {
-		argv = append(argv, "--unit="+unit)
+		argv = append(argv, "--unit="+unit, "-p", "Delegate=yes", "-p", "KillMode=mixed", "-p", "OOMPolicy=kill",
+			"-p", "TimeoutStopSec="+strconv.Itoa(int(task.StopTimeout/time.Second)))
 	}
 	return append(append(argv, task.Podman), args...)
 }
@@ -85,8 +88,15 @@ func runPodman(ctx context.Context, a accounts.App, unit string, out io.Writer, 
 	return nil
 }
 
-// stopBuildUnits stops every build unit app a's user manager runs: one an earlier rootd started and left (#748).
-func stopBuildUnits(a accounts.App) error {
+// stopBuildUnits stops every build unit app a's user manager runs: one an earlier rootd started and left (#748). With
+// start, as before a build, it starts that user manager first: a new app's linger starts it at its own pace. A
+// reconcile at rootd's start must not, as user@ waits for rootd.
+func stopBuildUnits(a accounts.App, start bool) error {
+	if start {
+		if err := runFor(2*time.Minute, "systemctl", "start", "user@"+strconv.Itoa(a.UID())+".service"); err != nil {
+			return err
+		}
+	}
 	return runFor(2*time.Minute, "systemctl", "--user", "-M", a.User()+"@", "stop", "agentbox-build-*.service")
 }
 
@@ -97,7 +107,7 @@ func (s *server) podmanFn() podmanRun {
 	return runPodman
 }
 
-func (s *server) stopBuildsFn() func(accounts.App) error {
+func (s *server) stopBuildsFn() func(accounts.App, bool) error {
 	if s.stopBuilds != nil {
 		return s.stopBuilds
 	}
@@ -314,7 +324,7 @@ func (s *server) buildApp(id string, a accounts.App, p pendingP) (string, error)
 		return "", err
 	}
 	podman, dir := s.podmanFn(), s.appImages(a)
-	if err := s.stopBuildsFn()(a); err != nil {
+	if err := s.stopBuildsFn()(a, true); err != nil {
 		return "", fmt.Errorf("stopping %s's leftover builds: %v", a.User(), err)
 	}
 	build := filepath.Join(dir, "build")
@@ -516,7 +526,7 @@ func (s *server) recordDeploy(a accounts.App, p pendingP, img string) (dropped s
 }
 
 // Reconcile settles a deploy whose INTENT has no RESULT, under its app lock, and never builds again: it stops any
-// build unit the app's user manager still runs and empties its build dir, then the row decides. The deploy's context
+// build unit the app's user manager still runs and removes its build dir and any saved archive, then the row decides. The deploy's context
 // recorded on the app's row is executed, with its image; anything else failed, and a new app's row still building is
 // failed, keeping its M.
 func (appDeploy) Reconcile(s *server, row pendingRow, p pendingP) reply {
@@ -531,10 +541,13 @@ func (appDeploy) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		err = errors.New("another app has its name now")
 	}
 	if err == nil {
-		if err := s.stopBuildsFn()(a); err != nil {
+		if err := s.stopBuildsFn()(a, false); err != nil {
 			log.Printf("pending %s: %v", row.ID, err) // the next build stops it first
 		}
-		removeTree(filepath.Join(s.appImages(a), "build"))
+		dir := s.appImages(a)
+		removeTree(filepath.Join(dir, "build"))
+		os.Remove(filepath.Join(dir, "image.tar"))
+		os.Remove(filepath.Join(dir, "image.check"))
 		if a.Context == digest && a.Image != "" {
 			return s.result(row.ID, p, "executed", ops.Denial{}, map[string]any{"digest": a.Image}, "")
 		}

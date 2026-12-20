@@ -50,7 +50,7 @@ func newDeployRig(t *testing.T) *deployRig {
 		t.Errorf("podman %v ran", args)
 		return errors.New("no podman in the deploy rig")
 	}
-	g.s.stopBuilds = func(accounts.App) error { t.Error("a build stop ran"); return nil }
+	g.s.stopBuilds = func(accounts.App, bool) error { t.Error("a build stop ran"); return nil }
 	return g
 }
 
