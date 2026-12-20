@@ -140,6 +140,13 @@ func (f *fakePodman) run(_ context.Context, a accounts.App, unit string, out io.
 	return fmt.Errorf("podman %s: not faked", args[0])
 }
 
+// setHold sets the hold the next build waits on after its first line, under the fake's lock.
+func (f *fakePodman) setHold(h chan struct{}) {
+	f.mu.Lock()
+	f.hold = h
+	f.mu.Unlock()
+}
+
 func (f *fakePodman) build(out io.Writer, args []string) error {
 	cf, ctx, tag := "", args[len(args)-1], ""
 	for i, a := range args {
@@ -160,8 +167,12 @@ func (f *fakePodman) build(out io.Writer, args []string) error {
 	for n := 1; sc.Scan(); n++ {
 		l := sc.Text()
 		fmt.Fprintf(out, "STEP %d: %s\n", n, l)
-		if n == 1 && f.hold != nil {
-			<-f.hold
+		if f.mu.Lock(); n == 1 && f.hold != nil {
+			h := f.hold
+			f.mu.Unlock()
+			<-h
+		} else {
+			f.mu.Unlock()
 		}
 		k, v, _ := strings.Cut(l, " ")
 		switch k {
@@ -509,7 +520,7 @@ func TestDeployReconcile(t *testing.T) {
 			builds := g.pod.builds
 			hold := make(chan struct{})
 			if c.point == "app.deploy.building" {
-				g.pod.hold = hold
+				g.pod.setHold(hold)
 			}
 			fired := g.crashAt(c.point)
 			g.approveOnly(t, g.key, d.ID)
@@ -522,7 +533,7 @@ func TestDeployReconcile(t *testing.T) {
 			must(t, os.WriteFile(left, []byte("a save cut short"), 0o600))
 			g.restart()
 			close(hold)
-			g.pod.hold = nil
+			g.pod.setHold(nil) // the crashed run's build goroutine still runs: the fake's lock orders the two
 			row := g.appRow(t, app)
 			if g.rowKind(d.ID) != c.state || g.pod.builds != builds+1 || row == nil || row["state"] != c.appState ||
 				!slices.Contains(g.stepsNow(), "stop app-"+row["m"]+" start=false") {
