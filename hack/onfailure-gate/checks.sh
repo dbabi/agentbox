@@ -89,10 +89,13 @@ kill_unit() {
 }
 # health: one run of the health check now; the timer's own runs go on
 health() { systemctl start agentbox-health.service; }
-# triage UNIT [OLD]: the task of UNIT's newest started triage row but OLD, once agentboxd started it (up to 30 s)
+# triage UNIT [OLD]: the task of UNIT's newest started triage row but OLD, once agentboxd started it (up to 30 s). rootd
+# sets started_at as it registers the task, before its TAINT and launch step, so this waits for agentboxd's log of the
+# start's reply too: a check that reads the task's start, its gate socket or rootd's launch step must not race them.
 triage() {
   i=0
-  until t=$(sq "select task from onfailure_queue where unit=? and started_at is not null and task != ? order by id desc limit 1" "$1" "${2:-}") && [ -n "$t" ]; do
+  until t=$(sq "select task from onfailure_queue where unit=? and started_at is not null and task != ? order by id desc limit 1" "$1" "${2:-}") &&
+    [ -n "$t" ] && journalctl -b -u agentboxd -o cat --no-pager | grep -q "task $t (agent .*) started"; do
     i=$((i+1)); [ $i -lt 60 ] || return 1; sleep 0.5
   done
   echo "$t"
