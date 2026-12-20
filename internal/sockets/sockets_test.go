@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"agentbox/internal/llm"
 )
 
 var update = flag.Bool("update", false, "rewrite the generated files in the repo")
@@ -299,6 +301,35 @@ func TestCheck(t *testing.T) {
 	want("a missing unit socket", "/run/a/s.sock: lstat")
 	if bad := strings.Join(Check(root, inv), "\n"); strings.Contains(bad, "later.sock") {
 		t.Errorf("a socket of an unbuilt service is required: %q", bad)
+	}
+}
+
+// A socket whose unit has a ConditionPathExists= (the local LLM's, #287, bound only once the pinned model is in place) is
+// not required while the path is missing, and is required once it exists.
+func TestCheckCondition(t *testing.T) {
+	root, err := os.MkdirTemp("", "sk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	u, _ := user.Current()
+	g, _ := user.LookupGroupId(u.Gid)
+	inv := []Entry{{Path: "/run/a", Type: fs.ModeDir, User: u.Username, Group: g.Name, Mode: 0o711, By: Tmpfiles},
+		{Path: "/run/a/llama.sock", Type: fs.ModeSocket, User: u.Username, Group: g.Name, Mode: 0o660, By: "l.socket", Condition: "/m/model.gguf"}}
+	os.MkdirAll(root+"/run/a", 0o711)
+	os.Chmod(root+"/run/a", 0o711)
+	if bad := Check(root, inv); len(bad) != 0 {
+		t.Errorf("no model, no socket: %q", bad)
+	}
+	os.MkdirAll(root+"/m", 0o755)
+	os.WriteFile(root+"/m/model.gguf", nil, 0o444)
+	if bad := strings.Join(Check(root, inv), "\n"); !strings.Contains(bad, "/run/a/llama.sock: lstat") {
+		t.Errorf("the model in place and no socket: %q", bad)
+	}
+	for _, e := range Inventory() {
+		if strings.HasPrefix(e.Path, "/run/agentbox-llm") && e.Type == fs.ModeSocket && (e.Condition != llm.Model || !e.NoPeerCred || !e.RemoveOnStop) {
+			t.Errorf("%s: condition %q, no peer check %v, removed on stop %v", e.Path, e.Condition, e.NoPeerCred, e.RemoveOnStop)
+		}
 	}
 }
 
