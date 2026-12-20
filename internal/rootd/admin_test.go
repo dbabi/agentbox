@@ -461,12 +461,18 @@ func TestAuditExport(t *testing.T) {
 }
 
 // #736: status on rootd-admin.sock replies {ok, release: {version, registryDigest}}, agentbox status's first section:
-// the release this rootd runs and the digest of the registry it checked at start.
+// the release this rootd runs and the digest of the registry it checked at start. #755 adds its onfailure section: the
+// triage agent, none until onfailure.set names one.
 func TestStatusReply(t *testing.T) {
-	s := &server{cfg: Config{Version: "0.7.0"}}
+	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &server{cfg: Config{Version: "0.7.0"}, db: db}
 	rep := s.admin(request{Op: "status"}, peer{})
 	b, _ := json.Marshal(rep)
-	if want := `{"ok":true,"release":{"registryDigest":"` + ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
+	if want := `{"ok":true,"onfailure":{"agent":"none"},"release":{"registryDigest":"` + ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
 		t.Errorf("status: %s, want %s", b, want)
 	}
 }

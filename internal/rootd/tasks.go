@@ -237,6 +237,9 @@ type startInfo struct {
 	source, origin string
 	request        string // admin:<request>: used up in the transaction that registers the task
 	canary         string // #105: planted in the task, watched for at git push, the gh.* binders and keys
+	// a triage task's claim (#755), started in the transaction that registers the task, and onfailure.tasks_per_day
+	claim     *triageClaim
+	triageCap int64
 }
 
 // start is task.start{task, agent, origin} from agentboxd (§4.2): rootd derives the provenance, registers the task, makes
@@ -257,8 +260,15 @@ func (t *tasks) start(id, agent, origin string) reply {
 	}
 	si, why := t.provenance(id, agent, origin, b)
 	si.canary = canary.Mint()
+	// a refused triage start leaves only its alert: its claim turns stale, so it holds no cap's room (#755)
+	stale := func() {
+		if si.claim != nil {
+			t.db.Exec(`UPDATE onfailure_queue SET claimed_at = 0 WHERE id=? AND started_at IS NULL`, si.claim.id)
+		}
+	}
 	if why == "" {
 		if rep := t.secretGate(acct, 0); rep != nil {
+			stale()
 			log.Printf("task.start %s: %s: %v", id, rep["reason"], rep["error"])
 			return rep
 		}
@@ -271,6 +281,7 @@ func (t *tasks) start(id, agent, origin string) reply {
 	}
 	if why != "" {
 		m.Unlock()
+		stale()
 		log.Printf("task.start %s: %s", id, why)
 		return fail(why)
 	}
@@ -350,6 +361,11 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 			return "no_unused_request"
 		}
 	}
+	if si.claim != nil {
+		if why := startClaim(tx, si.claim, t.now(), si.triageCap); why != "" {
+			return why
+		}
+	}
 	chain, _ := json.Marshal(si.chain)
 	if _, err := tx.Exec(`INSERT INTO task_registry(task, parent, agent, uid, chain, origin, trace, deadline, started_at, asks_budget)
 		VALUES(?,?,?,?,?,?,?,?,?,?)`, id, si.parent, acct.Name, acct.UID, string(chain), si.origin, si.trace, si.deadline, t.now(), si.asks); err != nil {
@@ -384,6 +400,16 @@ func (t *tasks) provenance(id, agent, origin string, b budgets.Budgets) (startIn
 		// no parent and no human request: registered tainted, so every non-read, non-Safe op needs a signature
 		si.chain, si.trace, si.deadline, si.asks = []string{"agent:" + agent}, ids.New(ids.Trace), now+DefaultDeadline.Milliseconds(), int(b.Get("ask.per_daemon_task"))
 		si.taint, si.source = true, "origin:daemon"
+		// a task id onfailure.wait claimed is a triage task (#755), which starts only while its claim holds; any other
+		// daemon start has no claim
+		c, err := t.claimOf(id)
+		if err != nil {
+			return si, "registry"
+		}
+		if c != nil && (c.agent != agent || c.started || c.claimedAt <= now-claimTTL.Milliseconds()) {
+			return si, "no_claim"
+		}
+		si.claim, si.triageCap = c, b.Get("onfailure.tasks_per_day")
 	case strings.HasPrefix(origin, "admin:"):
 		req := origin[6:]
 		var human, ragent string
