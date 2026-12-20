@@ -1,18 +1,18 @@
 #!/bin/sh
-# App gate (PLAN.md row 11-12; ARCHITECTURE.md §5.2, §5.3, §5.4; issue #747) on the local arm64 QEMU VM, none mode,
-# through the real rootd and auditd, with a fake agentboxd: app.deploy's bind.
-#   hack/app-gate.sh [install|release|deploy ...]   default: install deploy
+# App gate (PLAN.md row 11-12; ARCHITECTURE.md §4.2, §5.2, §5.3, §5.4; issues #747, #748) on the local arm64 QEMU VM,
+# none mode, through the real rootd, auditd and podman, with a fake agentboxd: app.deploy's bind, then its build.
+#   hack/app-gate.sh [install|release|deploy|build|recover ...]   default: install deploy
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #          that install made.
 # deploy   rootd starts tasks with no launch (AGENTBOX_TEST_NO_LAUNCH) and makes agent da's apps s0 to s6 as a first
 #          deploy's Alloc does (AGENTBOX_TEST_APPS); agents da, db, dc, dd, fa, fb, fc and dz; a base planted in bases.list with its
-#          archive and config digest, as a pull leaves them (no build reads it before #748). Every deploy comes from a
+#          archive and config digest, as a pull leaves them (no stage builds FROM it). Every deploy comes from a
 #          fake agentboxd that claims Cedar's Run. Covers: a new app's deploy asks, and its P binds the copy,
 #          cas/ctx/<casDigest>, root-owned with the store's modes and the context's bytes, the manifest's JCS hash, the
 #          Containerfile's digest and its render FROM the base's config digest; each signed field changed against the
 #          app's row (CAS, Containerfile and base digests, port, exposure, egress) asks, and a deploy that changes none
-#          runs unsigned, its effect EFFECT_FAILED until #748, with its INTENT and RESULT; a second deploy while the first
+#          runs unsigned and builds nothing, its result the image the row records, with its INTENT and RESULT; a second deploy while the first
 #          asks is ADMISSION_REJECTED{own_cas_pending}; a context past deploy.ctx_max_bytes, 65,536 entries or depth 64
 #          is ADMISSION_REJECTED{context_too_large}; a link, USER and tailnet:443 refuse; each refusal with no P and no
 #          new file under cas/; a quote writes nothing; a manifest swapped during the walk changes neither the bound port
@@ -20,6 +20,23 @@
 #          cas_full, while a taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s and agent remove executes
 #          (taint.clear's execution reruns in milestone 8); and a context of a million empty files is refused while rootd
 #          keeps answering.
+# build    rootd starts tasks with no launch and holds its runner while $G/hold exists (AGENTBOX_TEST_CLAIM_HOLD); agents ba
+#          and bb; the release's own base, which rootd pulls from Docker Hub at its start (needs the internet), and the
+#          probe (hack/app-gate/probe) in each context. Approvals are approver #1's SSH signatures made on the Mac. Covers
+#          PLAN-11: a new app's deploy, and a changed Containerfile, ask, and until the approval there is no M, build unit
+#          or new image; after it the build runs once as app-<M> and the row records the image with every digest and
+#          its previous, the holders moved; with a fake agentboxd's Run claim an unchanged redeploy runs unsigned and
+#          builds nothing. ARCH15-1: a marker changed after the submit, and one changed while the claim is held, don't
+#          reach the build's output, and a snapshot gone while the claim is held is STALE{cas_changed} with no INTENT
+#          and no build. Inside RUN only lo, ENETUNREACH to public IPv4 and IPv6, and EOPNOTSUPP for btrfs ioctls. A
+#          WORKDIR through a link, an autoupdate label and an ENV name with '*' are EFFECT_FAILED{image_workdir},
+#          {image_label} and {image_env}, IMAGE_* in the DENY record agentbox audit denial shows, and the app keeps its
+#          image. 0600, 0700, 0644 and 0755 entries build as 0444, 0555, 0444 and 0555. While a RUN sleeps, build/ and
+#          the context copy are root's and read-only to app-<M> (CVE-2025-4953) and the RUN runs inside the build unit.
+#          With auditd down, nothing builds.
+# recover  rootd dies (AGENTBOX_TEST_CRASH) at app.deploy.building, with the build unit running, and at
+#          app.deploy.recorded: at its restart each row settles failed and executed, with one build each, the unit
+#          stopped, and a new app's row failed with its M kept. Needs build's setup.
 # PASS/FAIL lines go to .vm/app-gate.txt, command output to .vm/app-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -46,6 +63,16 @@ up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die
 vcheck() { if { echo ". /run/ag/lib.sh"; cat; } | root >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
 copylib() { { echo 'mkdir -p /run/ag && cat > /run/ag/lib.sh <<"AGEOF"'; cat hack/app-gate/lib.sh; echo 'AGEOF'; } | root || die "copy the box half"; }
 failed() { grep -q '^[0-9:]* FAIL' "$OUT"; }
+B=/var/lib/agentbox/current/bin/agentbox
+# box CMD: CMD as root on the VM, after the box half's helpers; its stdout
+box() { { echo ". /run/ag/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+# approve ID: approver #1's SSHSIG over row ID's H, made on the Mac with the VM key as the laptop makes it, through
+# pending approve's stdin as the admin; PASS line NAME if rootd answers approved
+approve() { k=$(mktemp "$VM/sig.XXXXXX") && printf %s "$(box "h $2")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm" > "$k" &&
+  r=$(hack/vm.sh ssh "$B pending approve --id $2" < "$k" 2>>"$LOG"); rm -f "$k"; echo "approve $2: $r" >> "$LOG"
+  if [ "$r" = '{"ok":true,"state":"approved"}' ]; then log "PASS $1"; else log "FAIL $1"; fi; }
+# id NAME: the pending id a check stored as $G/NAME.id
+id() { box "cat \$G/$1.id"; }
 
 for s; do case $s in
 install)
@@ -90,25 +117,26 @@ for s in s0 s1 s2 s3 s4 s5 s6; do deploy da $s web > /dev/null && id=$(pnd $G/re
   echo "$(bnd $id casDigest) $(bnd $id containerfileDigest) $(bnd $id baseDigest)" > $G/sign.$s; deny $id; done
   [ "$(sort -u $G/sign.s* | wc -l)" = 1 ]
 EOF
-  vcheck "the sign rule: rows that record that deploy, but for one signed field each: s1 another CAS digest, s2 Containerfile digest, s3 base digest, s4 port, s5 exposure, s6 egress; s0 none" <<'EOF'
+  vcheck "the sign rule: rows that record that deploy and an image, but for one signed field each: s1 another CAS digest, s2 Containerfile digest, s3 base digest, s4 port, s5 exposure, s6 egress; s0 none" <<'EOF'
 systemctl stop agentboxd.service agentbox-rootd.service && read -r c f b < $G/sign.s0 && python3 - $DB "$c" "$f" "$b" <<'PY'
 import sqlite3, sys
 db, c, f, b = sys.argv[1:]
-o = "f" * 64
+o, img = "f" * 64, "e" * 64
 d = sqlite3.connect(db)
 for name, (cc, ff, bb, port, exp, eg) in {"s0": (c, f, b, 8000, "none", "[]"), "s1": (o, f, b, 8000, "none", "[]"), "s2": (c, o, b, 8000, "none", "[]"),
         "s3": (c, f, o, 8000, "none", "[]"), "s4": (c, f, b, 9000, "none", "[]"), "s5": (c, f, b, 8000, "tailnet", "[]"),
         "s6": (c, f, b, 8000, "none", '["api.example.com:443"]')}.items():
-    d.execute("update apps set ctx_digest=?, containerfile_digest=?, base_digest=?, port=?, exposure=?, egress=? where owner='da' and name=?",
-              (cc, ff, bb, port, exp, eg, name))
+    d.execute("update apps set ctx_digest=?, containerfile_digest=?, base_digest=?, port=?, exposure=?, egress=?, image_digest=? where owner='da' and name=?",
+              (cc, ff, bb, port, exp, eg, img, name))
 d.commit()
 PY
 r=$?; systemctl start agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service && exit $r
 EOF
-  vcheck "  ... claimed Run, s1 to s6 each ask, and s0, which changes no signed field, runs unsigned: its effect is EFFECT_FAILED until #748, its run row failed with its INTENT and RESULT" <<'EOF'
+  vcheck "  ... claimed Run, s1 to s6 each ask, and s0, which changes no signed field, runs unsigned and builds nothing (#748): its run row executed with the image its row records, with its INTENT and RESULT" <<'EOF'
 for s in s1 s2 s3 s4 s5 s6; do deploy da $s web > /dev/null && id=$(pnd $G/rep) && [ -n "$id" ] || { echo "$s did not ask"; exit 1; }; deny $id; done
-  deploy da s0 web && [ "$(code $G/rep)" = EFFECT_FAILED ] && r=$(sq "select id from pending where task=? and kind='run'" "$t") && [ -n "$r" ] &&
-  [ "$(sq 'select state from pending where id=?' $r)" = failed ] && [ "$(recs $r INTENT)" = 1 ] && [ "$(recs $r RESULT)" = 1 ]
+  deploy da s0 web && [ "$(okdigest $G/rep)" = "$(printf 'e%.0s' $(seq 64))" ] && r=$(sq "select id from pending where task=? and kind='run'" "$t") && [ -n "$r" ] &&
+  [ "$(sq 'select state from pending where id=?' $r)" = executed ] && [ "$(recs $r INTENT)" = 1 ] && [ "$(recs $r RESULT)" = 1 ] &&
+  ! journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -q "pending $r: .* builds cas/ctx/"
 EOF
   vcheck "a second deploy while the first asks is ADMISSION_REJECTED{own_cas_pending}, with no new file under cas/" <<'EOF'
 deploy da web web > /dev/null && id=$(pnd $G/rep) && [ -n "$id" ] && stored > $G/before && ctx da web2 x=2 && deploy da web2 web2 &&
@@ -180,5 +208,164 @@ rm -f $G/stop $G/probes; s=$(date +%s)
 EOF
   failed && exit 1
   log "app gate: all checks passed" ;;
+build)
+  up
+  copylib
+  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$VM/app-probe" ./hack/app-gate/probe || die "build the probe"
+  hack/vm.sh ssh 'cat > /tmp/app-probe' < "$VM/app-probe" || die "copy the probe"
+  vcheck "setup: rootd starts tasks with no launch and holds its runner while \$G/hold exists, agentboxd takes the sh CLI; agents ba and bb; the release's own base, pulled from Docker Hub, is ready" <<'EOF'
+mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
+  printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_CLAIM_HOLD=%s\n' $G/hold > $RS/agentbox-rootd.service.d/50-app-build.conf &&
+  printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-app-gate.conf && rm -f $G/hold &&
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
+  for a in ba bb; do $B agent add --name $a >/dev/null || exit 1; done && install -m 0755 /tmp/app-probe $G/probe &&
+  i=0; until r=$(rbase) && [ -n "$r" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; echo "$r" > $G/rbase; echo "base $r ready after $i s"
+EOF
+  failed && die "the box setup failed; see $OUT and $LOG"
+
+  # --- PLAN-11: a signature before any build step ---
+  vcheck "PLAN-11: a new app's deploy asks, and until its approval there is no M, no app account, no build unit and no image" <<'EOF'
+bctx ba web "Containerfile=$(cf 'COPY . /app' 'RUN /app/probe' 'RUN cat /app/marker' 'CMD ["/app/run"]')" && deploy ba web web && id=$(pnd $G/rep) &&
+  [ -n "$id" ] && echo $id > $G/web1.id && sleep 3 && [ -z "$(app ba web m)" ] && ! getent passwd | grep -q '^app-' && [ "$(built $id)" = 0 ]
+EOF
+  approve "  ... a human approves it" "$(id web1)"
+  vcheck "  ... then the build runs once, as app-<M>: the row records the image, the context, manifest, Containerfile and base digests and deployed_at, CAS holds the context for app:<M>, logs/build.log has the build's output, and build/ and the saved archive are gone" <<'EOF'
+id=$(cat $G/web1.id) && waitst $id executed 900 && m=$(app ba web m) && img=$(app ba web image_digest) && echo "app-$m image $img" && echo $img > $G/web.img1 &&
+  [ -n "$img" ] && [ "$(sq "select json_extract(result, '\$.digest') from pending where id=?" $id)" = "$img" ] && [ "$(built $id)" = 1 ] &&
+  [ "$(app ba web ctx_digest)" = "$(bnd $id casDigest)" ] && [ "$(app ba web containerfile_digest)" = "$(bnd $id containerfileDigest)" ] &&
+  [ "$(app ba web base_digest)" = "$(bnd $id baseDigest)" ] && [ "$(app ba web manifest_hash)" = "$(bnd $id manifestHash)" ] &&
+  [ "$(app ba web state)" = stopped ] && [ "$(app ba web 'deployed_at > 0')" = 1 ] && [ -z "$(app ba web prev_image_digest)" ] &&
+  [ "$(sq "select group_concat(holder) from cas_refs where kind='ctx' and digest=?" "$(bnd $id casDigest)")" = "app:$m" ] &&
+  images ba web | grep -qx "$img" && [ -s $(ad ba web)/logs/build.log ] && [ ! -e $(ad ba web)/build ] && [ ! -e $(ad ba web)/image.tar ]
+EOF
+  vcheck "  ... inside RUN, /sys/class/net lists only lo, a UDP and a TCP connect to public IPv4 and IPv6 addresses get ENETUNREACH, and BTRFS_IOC_SUBVOL_CREATE gets EOPNOTSUPP, with the high cmd bits set too (TCGETS ENOTTY)" <<'EOF'
+l=$(ad ba web)/logs/build.log && grep '^probe ' $l && grep -qx 'probe net lo <nil>' $l && [ "$(grep -c '^probe connect .* errno 101$' $l)" = 8 ] &&
+  grep -qx 'probe ioctl 0x5000940e errno 95' $l && grep -qx 'probe ioctl 0xffffffff5000940e errno 95' $l && grep -qx 'probe ioctl 0x5401 errno 25' $l
+EOF
+  vcheck "PLAN-11: a changed Containerfile asks, and until its approval no build unit, podman build or new image exists" <<'EOF'
+images ba web > $G/img.before && bctx ba web2 "Containerfile=$(cf 'COPY . /app' 'RUN cat /app/marker' 'LABEL org.opencontainers.image.title=two' 'CMD ["/app/run"]')" &&
+  deploy ba web web2 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/web2.id && [ "$(bnd $id containerfileDigest)" != "$(app ba web containerfile_digest)" ] &&
+  sleep 5 && [ "$(built $id)" = 0 ] && images ba web | cmp -s - $G/img.before && [ "$(app ba web image_digest)" = "$(cat $G/web.img1)" ]
+EOF
+  approve "  ... a human approves it" "$(id web2)"
+  vcheck "  ... after it the build runs once, and the row records the new image with the first as its previous, and moves the holders" <<'EOF'
+id=$(cat $G/web2.id) && old=$(cat $G/web.img1) && waitst $id executed 900 && new=$(app ba web image_digest) && echo $new > $G/web.img2 &&
+  [ "$(built $id)" = 1 ] && [ -n "$new" ] && [ "$new" != "$old" ] && [ "$(app ba web prev_image_digest)" = "$old" ] &&
+  [ "$(app ba web prev_ctx_digest)" = "$(bnd $(cat $G/web1.id) casDigest)" ] && m=$(app ba web m) &&
+  [ "$(sq "select group_concat(holder) from cas_refs where kind='ctx' and digest=?" "$(app ba web prev_ctx_digest)")" = "app:$m:prev" ] &&
+  images ba web | grep -qx "$new" && images ba web | grep -qx "$old"
+EOF
+  vcheck "  control: with the fake agentboxd's Run claim, an unchanged redeploy runs unsigned and builds nothing: its result is the image the row records, with its INTENT and RESULT" <<'EOF'
+img=$(cat $G/web.img2) && images ba web > $G/img.before && n=$(journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -c ' builds cas/ctx/') &&
+  deploy ba web web2 && [ "$(okdigest $G/rep)" = "$img" ] && r=$(sq "select id from pending where task=? and kind='run'" "$t") && [ -n "$r" ] &&
+  [ "$(st $r)" = executed ] && [ "$(recs $r INTENT)" = 1 ] && [ "$(recs $r RESULT)" = 1 ] && [ "$(app ba web image_digest)" = "$img" ] &&
+  [ "$(journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -c ' builds cas/ctx/')" = "$n" ] && images ba web | cmp -s - $G/img.before
+EOF
+
+  # --- ARCH15-1: a context changed after approval doesn't build ---
+  vcheck "ARCH15-1: a deploy asks; its context's marker is changed in the workspace after the submit" <<'EOF'
+bctx ba m1 marker=one && deploy ba web m1 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/m1.id && printf 'two\n' > $WS/ba/m1/marker
+EOF
+  approve "  ... a human approves it" "$(id m1)"
+  vcheck "  ... the build got the bound bytes: RUN printed one, never two" <<'EOF'
+id=$(cat $G/m1.id) && waitst $id executed 900 && l=$(ad ba web)/logs/build.log && grep -qx one $l && ! grep -qx two $l && [ "$(built $id)" = 1 ]
+EOF
+  vcheck "ARCH15-1: a deploy asks, and rootd's runner will hold before its claim" <<'EOF'
+bctx ba m2 marker=three && deploy ba web m2 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/m2.id && touch $G/hold
+EOF
+  approve "  ... a human approves it" "$(id m2)"
+  vcheck "  ... while the claim is held, its marker changes in the workspace; then the build got the bound bytes: three, never four" <<'EOF'
+id=$(cat $G/m2.id) && sleep 2 && [ "$(st $id)" = approved ] && printf 'four\n' > $WS/ba/m2/marker && rm -f $G/hold && waitst $id executed 900 &&
+  l=$(ad ba web)/logs/build.log && grep -qx three $l && ! grep -qx four $l && [ "$(built $id)" = 1 ]
+EOF
+  vcheck "ARCH15-1: a deploy asks, and rootd's runner will hold before its claim" <<'EOF'
+bctx ba m3 marker=five && deploy ba web m3 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/m3.id && touch $G/hold
+EOF
+  approve "  ... a human approves it" "$(id m3)"
+  vcheck "  ... its snapshot cas/ctx/<casDigest> goes while the claim is held: the row is refused STALE{cas_changed} with no INTENT and no build, and the app keeps its image" <<'EOF'
+id=$(cat $G/m3.id) && img=$(app ba web image_digest) && sleep 2 && [ "$(st $id)" = approved ] && rm -rf $CAS/ctx/$(bnd $id casDigest) && rm -f $G/hold &&
+  waitst $id refused 120 && [ "$(rsn $id)" = STALE:cas_changed ] && [ "$(recs $id INTENT)" = 0 ] && [ "$(built $id)" = 0 ] && [ "$(app ba web image_digest)" = "$img" ]
+EOF
+
+  # --- the image check on what the build made ---
+  for x in "w:image_workdir:IMAGE_WORKDIR:RUN ln -s /tmp /l:WORKDIR /l/x" "l:image_label:IMAGE_AUTOUPDATE_LABEL:LABEL io.containers.autoupdate=registry:RUN true" \
+    "e:image_env:IMAGE_ENV:ENV a*b=1:RUN true"; do
+    n=${x%%:*} r=${x#*:}; what=${r%%:*} r=${r#*:}; code=${r%%:*} r=${r#*:}; l1=${r%%:*} l2=${r#*:}
+    vcheck "the image check: a build with '$l1' and '$l2' asks" <<EOF
+bctx ba i$n "Containerfile=\$(cf 'COPY . /app' '$l1' '$l2' 'CMD ["/app/run"]')" && deploy ba web i$n && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/i$n.id
+EOF
+    approve "  ... a human approves it" "$(id i$n)"
+    vcheck "  ... the build runs and the check refuses its image: EFFECT_FAILED{$what} to the agent, $code in the DENY record the human reads with agentbox audit denial; the image is removed, and the app keeps its image" <<EOF
+id=\$(cat \$G/i$n.id) && img=\$(app ba web image_digest) && images ba web > \$G/img.before && waitst \$id failed 900 && [ "\$(rsn \$id)" = EFFECT_FAILED:$what ] &&
+  [ "\$(built \$id)" = 1 ] && denied \$id $what $code && [ "\$(app ba web image_digest)" = "\$img" ] && images ba web | cmp -s - \$G/img.before
+EOF
+  done
+  vcheck "a context with 0600, 0700, 0644 and 0755 entries builds: the build got them 0444, 0555, 0444 and 0555, and the row's context is the bound casDigest, the copy's hash" <<'EOF'
+bctx ba md "Containerfile=$(cf 'COPY . /app' 'RUN stat -c "%a %n" /app/d700 /app/d700/f600 /app/f700 /app/f644 /app/f755' 'CMD ["/app/run"]')" &&
+  d=$WS/ba/md && mkdir -m 0700 $d/d700 && printf a > $d/d700/f600 && chmod 0600 $d/d700/f600 && printf b > $d/f700 && chmod 0700 $d/f700 &&
+  printf c > $d/f644 && chmod 0644 $d/f644 && printf e > $d/f755 && chmod 0755 $d/f755 && chown -R ag-ba $d && deploy ba web md && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/md.id
+EOF
+  approve "  ... a human approves it" "$(id md)"
+  vcheck "  ... (the build's stat)" <<'EOF'
+id=$(cat $G/md.id) && waitst $id executed 900 && l=$(ad ba web)/logs/build.log && grep -qx '555 /app/d700' $l && grep -qx '444 /app/d700/f600' $l &&
+  grep -qx '555 /app/f700' $l && grep -qx '444 /app/f644' $l && grep -qx '555 /app/f755' $l && [ "$(app ba web ctx_digest)" = "$(bnd $id casDigest)" ]
+EOF
+  vcheck "CVE-2025-4953: a build whose RUN sleeps asks" <<'EOF'
+bctx ba sl "Containerfile=$(cf 'COPY . /app' 'RUN sleep 30' 'CMD ["/app/run"]')" && deploy ba web sl && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/sl.id
+EOF
+  approve "  ... a human approves it" "$(id sl)"
+  vcheck "  ... while RUN runs, in the build unit's cgroup: build/ is root's 0750 with the app's group and the context copy root's 0555 with files 0444, so app-<M> can't write either, and its RUN's process runs as app-<M> inside agentbox-build-<id>" <<'EOF'
+id=$(cat $G/sl.id) && m=$(app ba web m) && u=$((71000 + m)) && i=0; until p=$(pgrep -u $u -x sleep | head -1) && [ -n "$p" ]; do i=$((i+1)); [ $i -lt 300 ] || exit 1; sleep 1; done
+  b=$(ad ba web)/build c=$(ad ba web)/build/$(bnd $id casDigest) && stat -c '%U %G %a %n' $b $c $c/* && cat /proc/$p/cgroup &&
+  [ "$(stat -c '%U %G %a' $b)" = "root app-$m 750" ] && [ "$(stat -c '%U %a' $c)" = "root 555" ] && [ "$(stat -c %a $c/marker $c/run | tr '\n' ' ')" = "444 555 " ] &&
+  ! runuser -u app-$m -- touch $c/x 2>/dev/null && ! runuser -u app-$m -- touch $b/x 2>/dev/null && ! runuser -u app-$m -- sh -c "echo x >> $c/marker" 2>/dev/null &&
+  grep -q "/agentbox-build-$id.service/" /proc/$p/cgroup && waitst $id executed 900
+EOF
+  vcheck "with auditd down, nothing builds: a deploy asks, and rootd's runner will hold before its claim" <<'EOF'
+bctx ba ad marker=six && deploy ba web ad && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/ad.id && touch $G/hold
+EOF
+  approve "  ... a human approves it" "$(id ad)"
+  vcheck "  ... auditd stops before the claim: no INTENT is ACKed, no build runs, and once auditd is back the row ends unexecuted, the app keeping its image" <<'EOF'
+id=$(cat $G/ad.id) && img=$(app ba web image_digest) && sleep 2 && [ "$(st $id)" = approved ] &&
+  systemctl stop agentbox-auditd.service 'agentbox-auditd-*.socket' && rm -f $G/hold && sleep 15 && [ "$(built $id)" = 0 ] && echo "auditd down: $(st $id) $(rsn $id)"
+  r=$?; systemctl start agentbox-auditd.service && [ $r = 0 ] && f=$(final $id 180) && echo "after: $f $(rsn $id)" && [ "$f" != executed ] && [ "$(built $id)" = 0 ] &&
+  [ "$(app ba web image_digest)" = "$img" ]
+EOF
+  failed && exit 1
+  log "app gate build: all checks passed" ;;
+recover)
+  up
+  copylib
+  # crash POINT: rootd dies at POINT once (AGENTBOX_TEST_CRASH), after a restart that takes the hook
+  for pt in app.deploy.building app.deploy.recorded; do
+    n=${pt#app.deploy.}
+    vcheck "recover $n: rootd will die at $pt; a new app's build asks" <<EOF
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_CRASH=%s:%s\n' $pt \$G/crash-$n > \$RS/agentbox-rootd.service.d/50-app-build.conf &&
+  rm -f \$G/hold \$G/crash-$n && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service &&
+  bctx bb r$n "Containerfile=\$(cf 'COPY . /app' 'RUN sleep 20' 'CMD ["/app/run"]')" && deploy bb r$n r$n && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/r$n.id
+EOF
+    approve "  ... a human approves it" "$(id r$n)"
+    if [ $n = building ]; then
+      vcheck "  ... rootd dies with the build unit running; at its restart the reconcile stops the unit, ends the row failed with no second build, and the new app's row is failed, keeping its M, with no image" <<'EOF'
+id=$(cat $G/rbuilding.id) && i=0; until [ -e $G/crash-building ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done && echo "crashed after $i s" &&
+  f=$(final $id 300) && echo "$f $(rsn $id)" && [ "$f" = failed ] && [ "$(rsn $id)" = EFFECT_FAILED ] &&
+  journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -q 'AGENTBOX_TEST_CRASH: SIGKILL at app.deploy.building' && [ "$(built $id)" = 1 ] &&
+  m=$(app bb rbuilding m) && [ -n "$m" ] && [ "$(app bb rbuilding state)" = failed ] && [ -z "$(app bb rbuilding image_digest)" ] &&
+  [ -z "$(systemctl --user -M app-$m@ list-units --plain --no-legend 'agentbox-build-*')" ] && ! pgrep -u $((71000 + m)) -x sleep && [ ! -e $(ad bb rbuilding)/build ]
+EOF
+    else
+      vcheck "  ... rootd dies once the row records the build; at its restart the reconcile ends the row executed, its result the recorded image, with no second build" <<'EOF'
+id=$(cat $G/rrecorded.id) && i=0; until [ -e $G/crash-recorded ]; do i=$((i+1)); [ $i -lt 900 ] || exit 1; sleep 1; done && echo "crashed after $i s" &&
+  f=$(final $id 300) && echo "$f $(rsn $id)" && [ "$f" = executed ] && img=$(app bb rrecorded image_digest) && [ -n "$img" ] &&
+  [ "$(sq "select json_extract(result, '\$.digest') from pending where id=?" $id)" = "$img" ] && [ "$(built $id)" = 1 ] && [ "$(app bb rrecorded state)" = stopped ] &&
+  journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -q 'AGENTBOX_TEST_CRASH: SIGKILL at app.deploy.recorded'
+EOF
+    fi
+  done
+  vcheck "recover: rootd without the crash hook" <<'EOF'
+rm -f $RS/agentbox-rootd.service.d/50-app-build.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service
+EOF
+  failed && exit 1
+  log "app gate recover: all checks passed" ;;
 *) die "unknown stage $s" ;;
 esac; done

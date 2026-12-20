@@ -365,6 +365,7 @@ func (s *server) buildApp(id string, a accounts.App, p pendingP) (string, error)
 		return "", err
 	}
 	unit := "agentbox-build-" + id
+	log.Printf("pending %s: %s builds cas/ctx/%s in unit %s", id, a.User(), digest, unit) // the gates count builds by this line
 	if err := s.runBuild(ctx, a, unit, logw, "build", "--network=none", "--pull=never", "--no-cache", "--layers=false", "--format", "oci",
 		"--security-opt=seccomp="+s.seccompPath(), "-f", cf, "-t", buildTag, tree); err != nil {
 		return "", fmt.Errorf("unit %s: %v (logs/build.log)", unit, err)

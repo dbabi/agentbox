@@ -72,3 +72,41 @@ alerts() { cat $AU/seg-*.jsonl | grep -c "\"type\":\"ALERT\".*\"reason\":\"$1\""
 recs() { cat $AU/seg-*.jsonl | grep "\"opId\":\"$1\"" | grep -c "\"type\":\"$2\"" || :; }
 # budget KEY=VALUE...: budgets.toml with just those keys, through budget.set
 budget() { for kv; do echo "${kv%%=*} = ${kv#*=}"; done | $B budget set >/dev/null; }
+
+# --- the build and recover stages (#748) ---
+# h ID: row ID's H, which approver #1 signs on the Mac; st ID: its state; rsn ID: its reason
+h() { sq 'select h from pending where id=?' "$1"; }
+st() { sq 'select state from pending where id=?' "$1"; }
+rsn() { sq "select coalesce(reason,'') from pending where id=?" "$1"; }
+# waitst ID STATE SECS: row ID reaches STATE within SECS seconds
+waitst() { i=0; until [ "$(st "$1")" = "$2" ]; do i=$((i+1)); [ $i -lt "$3" ] || { echo "row $1 is $(st "$1") $(rsn "$1") after $3 s"; return 1; }; sleep 1; done; }
+# final ID SECS: row ID leaves pending, approved and executing within SECS seconds; its state
+final() { i=0; while case $(st "$1") in pending|approved|executing) true ;; *) false ;; esac; do i=$((i+1)); [ $i -lt "$2" ] || break; sleep 1; done; st "$1"; }
+# rbase: the release's own base, which rootd pulls at its start (the internet), once system.info lists it ready
+rbase() { $B app base list | python3 -c 'import json,sys; b=[x["ref"] for x in json.load(sys.stdin)["bases"] if x["state"]=="ready" and x["ref"].startswith("docker.io/library/ubuntu:")]; print(b[0] if b else "")'; }
+# bctx AGENT NAME [FILE=TEXT...]: a build context: the manifest, a Containerfile FROM the release's base that copies the
+# context and prints its marker, run, marker (one) and the probe; each FILE=TEXT replaces or adds one, empty removes it
+bctx() { a=$1 d=$WS/$1/$2; shift 2; rm -rf "$d" && mkdir -p "$d" &&
+  printf '{"v":1,"port":8000,"exposure":"none","egress":[]}' > "$d/agentbox-app.json" &&
+  printf 'FROM %s\nCOPY . /app\nRUN cat /app/marker\nCMD ["/app/run"]\n' "$(cat $G/rbase)" > "$d/Containerfile" &&
+  printf '#!/bin/sh\n' > "$d/run" && chmod 0755 "$d/run" && printf 'one\n' > "$d/marker" && cp $G/probe "$d/probe" && chmod 0755 "$d/probe" &&
+  for kv; do f=${kv%%=*}; mkdir -p "$(dirname "$d/$f")"; if [ -z "${kv#*=}" ]; then rm -f "$d/$f"; else printf '%s' "${kv#*=}" > "$d/$f"; fi; done &&
+  chown -R "ag-$a" "$d"; }
+# cf LINES...: a Containerfile FROM the release's base, one instruction an argument
+cf() { printf 'FROM %s\n' "$(cat $G/rbase)"; printf '%s\n' "$@"; }
+# app AGENT NAME COL: COL of AGENT's live app NAME; ad AGENT NAME: its data/images dir
+app() { sq "select $3 from apps where owner=? and name=? and state!='retired'" "$1" "$2"; }
+ad() { echo $M/data/images/app-$(app "$1" "$2" m); }
+# images AGENT NAME: the image ids in the app's own podman, through its user manager, sorted
+images() { systemd-run --user -M app-$(app "$1" "$2" m)@ --pipe --wait --quiet --collect podman images -q --no-trunc 2>/dev/null | sed 's/^sha256://' | sort; }
+# built ID: how many builds rootd started for row ID, in this boot's journal (build.go logs each unit it starts)
+built() { journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -c "pending $1: app-[0-9]* builds cas/ctx/[0-9a-f]* in unit agentbox-build-$1\$" || :; }
+# okdigest FILE: a reply's result digest, ok true only
+okdigest() { python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().split(" ",1)[1]); print((r.get("result") or {}).get("digest","") if r.get("ok") is True else "")' "$1"; }
+# denied ID WHAT CODE: the chain holds a DENY by floor of app.deploy, EFFECT_FAILED WHAT, for row ID's task, whose
+# detail names CODE, and agentbox audit denial shows it to the human
+denied() { t=$(sq 'select task from pending where id=?' "$1"); i=$(cat $AU/seg-*.jsonl | python3 -c 'import json,sys
+for l in sys.stdin:
+    r=json.loads(l)
+    if r.get("type")=="DENY" and r.get("op")=="app.deploy" and r.get("task")==sys.argv[1] and r.get("code")=="EFFECT_FAILED" and r.get("what")==sys.argv[2] and r.get("detail","").startswith(sys.argv[3]+":"):
+        print(r["id"])' "$t" "$2" "$3" | tail -1) && [ -n "$i" ] && $B audit denial "$i" | tee /dev/stderr | grep -q "detail=$3:"; }
