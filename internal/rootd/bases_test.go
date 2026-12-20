@@ -353,7 +353,7 @@ func sizeOfManifest(t *testing.T, dir string) int64 {
 }
 
 // The config refusals reach rootd's own check too: an ONBUILD, a label outside the allowlist, layers that miss the
-// config's diff_ids, a name over the bound.
+// config's diff_ids, a name over the bound, a whiteout that names no entry (#816).
 func TestBaseRefusals(t *testing.T) {
 	b := newBaseRig(t)
 	for name, c := range map[string]struct {
@@ -364,7 +364,8 @@ func TestBaseRefusals(t *testing.T) {
 	}{
 		"a label outside the allowlist": {cfg: image.Config{Config: image.RunConfig{Labels: map[string]string{"io.containers.seccomp.profile": "x"}}},
 			layers: [][]byte{baseLayer("etc/x")}, want: image.Label},
-		"a name over 64 components": {layers: [][]byte{baseLayer(strings.Repeat("a/", 64) + "a")}, want: image.LayerName},
+		"a name over 64 components":      {layers: [][]byte{baseLayer(strings.Repeat("a/", 64) + "a")}, want: image.LayerName},
+		"a whiteout that names no entry": {layers: [][]byte{baseLayer("etc/x", "etc/.wh.")}, want: image.LayerName},
 		"layers that miss the config's diff_ids": {layers: [][]byte{baseLayer("etc/x")}, edit: func(dir string) {
 			// the config names another layer's diff_id, and the manifest, index and index.json follow it
 			mutateConfig(t, dir, func(c map[string]any) { c["rootfs"].(map[string]any)["diff_ids"] = []any{shaOf([]byte("x"))} })
