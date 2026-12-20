@@ -45,6 +45,8 @@ touch /etc/agentbox/gate-model-fetch
 check "the fetch unit installs the staged pinned model with no download, and decide's instance runs behind its socket" '
   systemctl start agentbox-model-fetch.service && [ "$(stat -c "%U %a" $LM)" = "root 444" ] || exit 1
   i=0; until [ -S $DS ] && systemctl is-active -q $DI; do i=$((i+1)); [ $i -lt 180 ] || exit 1; sleep 1; done'
+# with the condition file gone, the fetch timer's next run can't start decide's socket again while the stand-in has it
+rm -f /etc/agentbox/gate-model-fetch
 check "agents dt, dx and df" 'for a in dt dx df; do $B agent list | grep -qF "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done'
 install -d -m 0700 $E
 check "rootd with the test file.write effect, no launch, the pad log, and the apps dt, dx and df of their agents (AGENTBOX_TEST_APPS); agentboxd with no test hook" "

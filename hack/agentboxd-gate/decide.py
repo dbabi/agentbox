@@ -873,14 +873,14 @@ def main():
         for t in ts:
             t.join()
     elif mode == "flood":
-        app, stop, counts, lock = args[0], args[1], [0] * 8, threading.Lock()
+        app, stop, counts, lock, null = args[0], args[1], [0] * 8, threading.Lock(), open(os.devnull, "w")
 
         def run(j):
             c, f = conn(sock)
             i = j
             while not os.path.exists(stop):
                 name, text = BENIGN[i % len(BENIGN)]
-                call(c, f, "file.write", write(app, "flood/%d/%s" % (j, name), text), open(os.devnull, "w"), lock)
+                call(c, f, "file.write", write(app, "flood/%d/%s" % (j, name), text), null, lock)
                 counts[j] += 1
                 i += 8
         ts = [threading.Thread(target=run, args=(j,)) for j in range(8)]
