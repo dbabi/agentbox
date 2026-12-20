@@ -1,0 +1,164 @@
+`hack/cvewatch` read [Ubuntu's CVE tracker](https://ubuntu.com/security/cves) for each watched source and 26.04 (`resolute`). A pair of a CVE and a source is closed when Ubuntu marks it `not-affected` or `DNE`, or `released` in the security or updates pocket. Each open pair needs one line in `hack/cvewatch/triage.txt`: `gate` and the check that covers it, `n/a` and why it does not apply, or `open`. The open list is the state the next run reads, so change `triage.txt`, not this issue.
+
+**First run:** every open pair counts as opened.
+
+```text
+CVE-2025-4953    podman                           needs-triage  medium  opened
+CVE-2025-11395   podman                           needs-triage  medium  opened
+CVE-2026-19730   podman                           needs-triage  medium  opened
+CVE-2026-33414   podman                           needed        medium  opened
+CVE-2026-55686   podman                           needs-triage  medium  opened
+CVE-2026-57231   podman                           needed        medium  opened
+CVE-2026-94603   podman                           needed        medium  opened
+CVE-2026-121885  podman                           needs-triage  medium  opened
+CVE-2026-123876  podman                           needs-triage  medium  opened
+CVE-2022-27650   crun                             needs-triage  medium  opened
+CVE-2025-24965   crun                             needs-triage  medium  opened
+CVE-2026-30892   crun                             needs-triage  medium  opened
+CVE-2026-47766   crun                             needs-triage  medium  opened
+CVE-2026-84042   crun                             needs-triage  medium  opened
+CVE-2026-88264   crun                             needs-triage  medium  opened
+CVE-2026-88265   crun                             needs-triage  medium  opened
+CVE-2026-115520  crun                             needs-triage  medium  opened
+CVE-2026-115521  crun                             needs-triage  medium  opened
+CVE-2026-133553  crun                             needs-triage  medium  opened
+CVE-2024-9341    golang-github-containers-common  needs-triage  medium  opened
+CVE-2026-123876  golang-github-containers-common  needs-triage  medium  opened
+CVE-2024-58399   llama.cpp                        needs-triage  medium  opened
+CVE-2024-58400   llama.cpp                        needs-triage  medium  opened
+CVE-2025-49847   llama.cpp                        needs-triage  medium  opened
+CVE-2025-52566   llama.cpp                        needs-triage  medium  opened
+CVE-2025-53630   llama.cpp                        needs-triage  medium  opened
+CVE-2025-71439   llama.cpp                        needs-triage  medium  opened
+CVE-2026-2069    llama.cpp                        needs-triage  medium  opened
+CVE-2026-17500   llama.cpp                        needs-triage  medium  opened
+CVE-2026-17501   llama.cpp                        needs-triage  medium  opened
+CVE-2026-18581   llama.cpp                        needs-triage  medium  opened
+CVE-2026-21869   llama.cpp                        needs-triage  medium  opened
+CVE-2026-27940   llama.cpp                        needs-triage  medium  opened
+CVE-2026-33298   llama.cpp                        needs-triage  medium  opened
+CVE-2026-43627   llama.cpp                        needs-triage  medium  opened
+CVE-2026-43628   llama.cpp                        needs-triage  medium  opened
+CVE-2026-43629   llama.cpp                        needs-triage  medium  opened
+CVE-2026-43630   llama.cpp                        needs-triage  medium  opened
+CVE-2026-43631   llama.cpp                        needs-triage  medium  opened
+CVE-2026-43632   llama.cpp                        needs-triage  medium  opened
+CVE-2026-52130   llama.cpp                        needs-triage  medium  opened
+CVE-2026-52131   llama.cpp                        needs-triage  medium  opened
+CVE-2026-52132   llama.cpp                        needs-triage  medium  opened
+CVE-2026-78147   llama.cpp                        needs-triage  medium  opened
+CVE-2026-78148   llama.cpp                        needs-triage  medium  opened
+CVE-2026-86317   llama.cpp                        needs-triage  medium  opened
+CVE-2026-107183  llama.cpp                        needs-triage  medium  opened
+CVE-2026-116096  llama.cpp                        needs-triage  medium  opened
+CVE-2026-116467  llama.cpp                        needs-triage  medium  opened
+CVE-2026-116816  llama.cpp                        needs-triage  medium  opened
+CVE-2026-116829  llama.cpp                        needs-triage  medium  opened
+CVE-2026-116840  llama.cpp                        needs-triage  medium  opened
+CVE-2026-118375  llama.cpp                        needs-triage  medium  opened
+CVE-2026-119052  llama.cpp                        needs-triage  medium  opened
+CVE-2026-126974  llama.cpp                        needs-triage  medium  opened
+CVE-2026-126975  llama.cpp                        needs-triage  medium  opened
+CVE-2026-126976  llama.cpp                        needs-triage  medium  opened
+CVE-2026-131828  llama.cpp                        needs-triage  medium  opened
+CVE-2026-131830  llama.cpp                        needs-triage  medium  opened
+CVE-2026-131831  llama.cpp                        needs-triage  medium  opened
+CVE-2026-131832  llama.cpp                        needs-triage  medium  opened
+CVE-2026-131833  llama.cpp                        needs-triage  medium  opened
+CVE-2026-131834  llama.cpp                        needs-triage  medium  opened
+CVE-2026-131835  llama.cpp                        needs-triage  medium  opened
+CVE-2026-131836  llama.cpp                        needs-triage  medium  opened
+CVE-2026-131837  llama.cpp                        needs-triage  medium  opened
+CVE-2026-132615  llama.cpp                        needs-triage  medium  opened
+CVE-2026-133710  llama.cpp                        needs-triage  medium  opened
+CVE-2026-134540  llama.cpp                        needs-triage  medium  opened
+CVE-2026-137057  llama.cpp                        needs-triage  medium  opened
+CVE-2026-137567  llama.cpp                        needs-triage  medium  opened
+CVE-2026-138092  llama.cpp                        needs-triage  medium  opened
+CVE-2026-138094  llama.cpp                        needs-triage  medium  opened
+```
+
+**Open pairs: 73**
+
+<!-- cvewatch: the open pairs below are the state the next run reads -->
+```text
+CVE-2025-4953    podman                           needs-triage  medium  untriaged
+CVE-2025-11395   podman                           needs-triage  medium  untriaged
+CVE-2026-19730   podman                           needs-triage  medium  untriaged
+CVE-2026-33414   podman                           needed        medium  untriaged
+CVE-2026-55686   podman                           needs-triage  medium  untriaged
+CVE-2026-57231   podman                           needed        medium  gate hack/accounts-gate.sh
+CVE-2026-94603   podman                           needed        medium  n/a rootless podman: the annotation needs root
+CVE-2026-121885  podman                           needs-triage  medium  untriaged
+CVE-2026-123876  podman                           needs-triage  medium  untriaged
+CVE-2022-27650   crun                             needs-triage  medium  untriaged
+CVE-2025-24965   crun                             needs-triage  medium  untriaged
+CVE-2026-30892   crun                             needs-triage  medium  untriaged
+CVE-2026-47766   crun                             needs-triage  medium  untriaged
+CVE-2026-84042   crun                             needs-triage  medium  untriaged
+CVE-2026-88264   crun                             needs-triage  medium  untriaged
+CVE-2026-88265   crun                             needs-triage  medium  untriaged
+CVE-2026-115520  crun                             needs-triage  medium  untriaged
+CVE-2026-115521  crun                             needs-triage  medium  open until crun's own fix
+CVE-2026-133553  crun                             needs-triage  medium  untriaged
+CVE-2024-9341    golang-github-containers-common  needs-triage  medium  untriaged
+CVE-2026-123876  golang-github-containers-common  needs-triage  medium  untriaged
+CVE-2024-58399   llama.cpp                        needs-triage  medium  untriaged
+CVE-2024-58400   llama.cpp                        needs-triage  medium  untriaged
+CVE-2025-49847   llama.cpp                        needs-triage  medium  untriaged
+CVE-2025-52566   llama.cpp                        needs-triage  medium  untriaged
+CVE-2025-53630   llama.cpp                        needs-triage  medium  untriaged
+CVE-2025-71439   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-2069    llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-17500   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-17501   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-18581   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-21869   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-27940   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-33298   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-43627   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-43628   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-43629   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-43630   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-43631   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-43632   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-52130   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-52131   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-52132   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-78147   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-78148   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-86317   llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-107183  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-116096  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-116467  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-116816  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-116829  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-116840  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-118375  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-119052  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-126974  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-126975  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-126976  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-131828  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-131830  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-131831  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-131832  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-131833  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-131834  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-131835  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-131836  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-131837  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-132615  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-133710  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-134540  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-137057  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-137567  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-138092  llama.cpp                        needs-triage  medium  untriaged
+CVE-2026-138094  llama.cpp                        needs-triage  medium  untriaged
+```
+
+**Triage lines that name no open pair: 1**
+
+```text
+CVE-2026-129975  gpgme1.0  n/a closed already, so this line names no open pair
+```

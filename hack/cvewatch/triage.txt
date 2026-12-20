@@ -1,0 +1,121 @@
+# The CVE watch's triage (#110): one line per open pair of a CVE and a watched source, as the newest watch issue
+# lists them. A line is "<CVE> <source> gate <check> <how it covers the pair>", "<CVE> <source> n/a <why it does not
+# apply>" or "<CVE> <source> open [note]". A gate line names its check as <file>[:<name>], a file in the repo that
+# holds the name. Versions are 26.04's: podman 5.7.0, crun 1.21, buildah 1.42.1, containers-common 0.66.0, image
+# 5.38.0, storage 1.61.0, psgo 1.10.0, llama.cpp 8681, ntfy 2.11.0. The llama.cpp lines judge #287's instance: its
+# fixed llama-server flags, the one pinned model and keys' local path, which sends only its seven fields to
+# /v1/chat/completions.
+
+# podman
+CVE-2025-4953 podman open #748: a RUN bind mount can write back into the build context, a copy app-<M> owns
+CVE-2025-11395 podman gate internal/image/image_test.go:TestCheckRefusesCrafted podman load gets only archives image.Check passed: OCI layout files alone
+CVE-2026-19730 podman n/a agentbox runs no podman quadlet install: rootd writes an app's Quadlet files itself (#27)
+CVE-2026-33414 podman n/a the HyperV backend of podman machine, on Windows only
+CVE-2026-55686 podman gate internal/image/image_test.go:TestWorkdirSymlink rootd refuses a WORKDIR that resolves through a link (IMAGE_WORKDIR)
+CVE-2026-57231 podman gate internal/image/image_test.go:TestLint rootd refuses an Env entry with no = or with a * (IMAGE_ENV)
+CVE-2026-94603 podman gate internal/image/image_test.go:TestLint rootd refuses checkpoint annotations (IMAGE_CHECKPOINT), and rootless podman restores none
+CVE-2026-121885 podman gate hack/image-gate.sh:podman-auto-update masked for agents, and rootd refuses io.containers.autoupdate labels (TestLint)
+CVE-2026-123876 podman gate internal/seccomp/seccomp_test.go:TestTaskSocketsAndNamespaces every container runs agentbox's profile: socket rules on the low 32 bits
+
+# crun
+CVE-2022-27650 crun n/a fixed upstream in 1.4.4, before 26.04's 1.21
+CVE-2025-24965 crun n/a the krun handler, fixed in 1.20: 26.04's 1.21 has the fix, and the box runs no krun
+CVE-2026-30892 crun n/a crun exec's -u: agentbox runs no podman exec, and tasks and attach start with podman run --user
+CVE-2026-47766 crun n/a a bundle whose config mounts no /dev: podman mounts a fresh /dev in every container
+CVE-2026-84042 crun n/a crun built with libkrun, rootful, from 1.29: 26.04's 1.21 runs rootless, with no krun
+CVE-2026-88264 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
+CVE-2026-88265 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
+CVE-2026-115520 crun n/a checkpoint and restore only: rootless podman has neither, and agentbox runs neither
+CVE-2026-115521 crun n/a a crafted image or mount list leaves only the container's own root writable: tasks run the release's image (#27)
+CVE-2026-133553 crun n/a needs a tmpcopyup tmpfs inside a volume another container shares: /tmp and /home/agent are on the root
+
+# containers-common
+CVE-2024-9341 golang-github-containers-common n/a fixed upstream in 0.60.4 (GHSA-mc76-5925-c5p6), before 26.04's 0.66.0
+CVE-2026-123876 golang-github-containers-common gate internal/seccomp/seccomp_test.go:TestTaskSocketsAndNamespaces the distro's seccomp.json is never read
+
+# buildah, as podman build
+CVE-2021-3602 golang-github-containers-buildah n/a fixed upstream in 1.21.3 (GHSA-7638-r9r3-rmjj), before 26.04's 1.42.1
+CVE-2022-2990 golang-github-containers-buildah n/a fixed upstream in 1.27.1 (GHSA-fjm8-m7m6-2fjp), before 26.04's 1.42.1
+CVE-2022-4122 golang-github-containers-buildah n/a fixed in podman 4.5.0 (GHSA-4crw-w8pw-2hmf), before 26.04's 5.7.0
+CVE-2022-4123 golang-github-containers-buildah n/a podman 4.1 to 4.4.1 only (GHSA-rprg-4v7q-87v7): 26.04 has 5.7.0
+CVE-2022-27651 golang-github-containers-buildah n/a fixed upstream in 1.25.0 (GHSA-c3g4-w6cv-6v7h), before 26.04's 1.42.1
+CVE-2024-1753 golang-github-containers-buildah n/a fixed upstream in 1.35.1 (GHSA-pmf3-c36m-g5cf), before 26.04's 1.42.1
+CVE-2026-44517 golang-github-containers-buildah n/a a build context from a git or tar URL: app builds take theirs from a CAS copy (#748)
+CVE-2026-79705 golang-github-containers-buildah n/a buildah's copier used outside buildah: buildah itself confines it, says the advisory
+CVE-2026-114236 golang-github-containers-buildah n/a one leaked fd per call: every podman command on the box is a process of its own
+
+# containers/image and containers/storage
+CVE-2019-10214 golang-github-containers-image n/a fixed upstream in 3.0.0 (GHSA-85p9-j7c9-v4gr), before 26.04's 5.38.0
+CVE-2026-111361 golang-github-containers-image gate internal/image/image_test.go:TestCheckRefusesCrafted rootd checks every blob and pins the config digest
+CVE-2026-79699 golang-github-containers-storage open #173, #748: image.Check lets a .wh. entry with no name through; tasks load only the release's image
+
+# psgo
+CVE-2022-1227 golang-github-containers-psgo n/a fixed upstream in 1.7.2 (GHSA-66vw-v2x9-hw75), before 26.04's 1.10.0
+
+# llama.cpp
+CVE-2024-58399 llama.cpp n/a fixed upstream in b2731, before 8681
+CVE-2024-58400 llama.cpp n/a fixed upstream in b3701, before 8681
+CVE-2025-49847 llama.cpp n/a fixed upstream in b5662, before 8681
+CVE-2025-52566 llama.cpp n/a fixed upstream in b5721, before 8681
+CVE-2025-53630 llama.cpp n/a fixed upstream by 26a48ad, which b8681 holds
+CVE-2025-71439 llama.cpp n/a fixed upstream in b5649, before 8681
+CVE-2026-2069 llama.cpp open #287: keys passes tools, whose parameter schemas llama-server turns into a grammar
+CVE-2026-17500 llama.cpp open #287: keys passes tools, whose parameter schemas reach json-schema-to-grammar
+CVE-2026-17501 llama.cpp open #287: keys passes tools, whose parameter schemas reach json-schema-to-grammar
+CVE-2026-18581 llama.cpp n/a the Jinja template parser: the template is the pinned model's, and keys drops chat_template_kwargs
+CVE-2026-21869 llama.cpp gate internal/keys/local_test.go:TestLocal n_discard: keys drops every field but its seven
+CVE-2026-27940 llama.cpp n/a fixed upstream in b8146, before 8681
+CVE-2026-33298 llama.cpp n/a fixed upstream in b7824, before 8681
+CVE-2026-43627 llama.cpp n/a llama_batch_init's sizes come from llama-server's flags, which #287 fixes, and from no request
+CVE-2026-43628 llama.cpp gate internal/keys/local_test.go:TestLocal dry_allowed_length: keys drops every field but its seven
+CVE-2026-43629 llama.cpp gate internal/keys/local_test.go:TestLocalPaths keys refuses /slots, and #287 sets no --slot-save-path
+CVE-2026-43630 llama.cpp n/a fixed upstream in b8487, before 8681
+CVE-2026-43631 llama.cpp n/a needs --sleep-idle-seconds, which #287's llama-server flags leave out
+CVE-2026-43632 llama.cpp gate internal/keys/local_test.go:TestLocalPaths keys refuses /tokenize and the rest, and #287 sets no sleep
+CVE-2026-52130 llama.cpp open #287: keys passes tools, whose parameter schemas reach json-schema-to-grammar
+CVE-2026-52131 llama.cpp n/a a crafted model file: the only model is the pinned one, checked by SHA-256 (#287)
+CVE-2026-52132 llama.cpp gate internal/keys/local_test.go:TestLocalPaths keys serves only chat completions, and #287 sets no --reranking
+CVE-2026-78147 llama.cpp n/a the ggml RPC server: agentbox runs no rpc-server
+CVE-2026-78148 llama.cpp n/a the ggml RPC server: agentbox runs no rpc-server
+CVE-2026-86317 llama.cpp n/a the ggml RPC server: agentbox runs no rpc-server
+CVE-2026-107183 llama.cpp gate internal/keys/local_test.go:TestLocal a client chat_parser: keys drops every field but its seven
+CVE-2026-116096 llama.cpp n/a a crafted Pocket-TTS projector: #287 loads no projector
+CVE-2026-116467 llama.cpp gate internal/keys/local_test.go:TestLocal the Mirostat fields: keys drops every field but its seven
+CVE-2026-116816 llama.cpp n/a a crafted model's tokenizer: the only model is the pinned one, checked by SHA-256 (#287)
+CVE-2026-116829 llama.cpp n/a from b10398, after 8681, and a crafted model file only
+CVE-2026-116840 llama.cpp n/a a crafted model file: the only model is the pinned one, checked by SHA-256 (#287)
+CVE-2026-118375 llama.cpp n/a the ggml RPC RDMA transport, from b8841, after 8681: agentbox runs no rpc-server
+CVE-2026-119052 llama.cpp n/a the ggml RPC server: agentbox runs no rpc-server
+CVE-2026-126974 llama.cpp n/a a crafted model file: the only model is the pinned one, checked by SHA-256 (#287)
+CVE-2026-126975 llama.cpp n/a a crafted model file: the only model is the pinned one, checked by SHA-256 (#287)
+CVE-2026-126976 llama.cpp n/a a crafted audio projector: #287 loads no projector
+CVE-2026-131828 llama.cpp n/a a crafted model file: the only model is the pinned one, checked by SHA-256 (#287)
+CVE-2026-131830 llama.cpp n/a a crafted projector: #287 loads no projector
+CVE-2026-131831 llama.cpp n/a a crafted projector: #287 loads no projector
+CVE-2026-131832 llama.cpp n/a a crafted audio projector: #287 loads no projector
+CVE-2026-131833 llama.cpp n/a a crafted model file: the only model is the pinned one, checked by SHA-256 (#287)
+CVE-2026-131834 llama.cpp n/a a crafted projector: #287 loads no projector
+CVE-2026-131835 llama.cpp n/a a crafted vision projector: #287 loads no projector
+CVE-2026-131836 llama.cpp n/a a crafted vision projector: #287 loads no projector
+CVE-2026-131837 llama.cpp n/a the server's sleep transition: needs --sleep-idle-seconds, which #287 leaves out
+CVE-2026-132615 llama.cpp n/a the ggml RPC server: agentbox runs no rpc-server
+CVE-2026-133710 llama.cpp n/a from b11003, after 8681, and a crafted model file only
+CVE-2026-134540 llama.cpp gate internal/keys/local_test.go:TestLocal a client grammar_triggers field: keys drops every field but its seven
+CVE-2026-137057 llama.cpp open #287: keys passes tools, whose parameter schemas can set a repetition's max below its min
+CVE-2026-137567 llama.cpp n/a the ggml RPC server, from b11450, after 8681: agentbox runs no rpc-server
+CVE-2026-138092 llama.cpp n/a ggml_roll's arguments come from the model's graph: the only model is the pinned one (#287)
+CVE-2026-138094 llama.cpp n/a ggml_acc's arguments come from the model's graph: the only model is the pinned one (#287)
+
+# ggml
+CVE-2026-132615 ggml n/a the ggml RPC server: agentbox runs no rpc-server
+CVE-2026-137567 ggml n/a the ggml RPC server, from b11450, after 8681: agentbox runs no rpc-server
+
+# ntfy
+CVE-2026-39087 ntfy gate internal/ntfy/ntfy_test.go:TestServerYML web push: web-root: disable, so ntfy 2.11 answers /v1/webpush 404
+CVE-2026-138048 ntfy gate internal/ntfy/ntfy_test.go:TestServerYML web push: web-root: disable, so ntfy 2.11 answers /v1/webpush 404
+CVE-2026-149062 ntfy gate internal/ntfy/ntfy_test.go:TestServerYML web push: web-root: disable, so ntfy 2.11 answers /v1/webpush 404
+CVE-2026-150763 ntfy n/a a topic reservation: ntfy 2.11 refuses one from a user with no tier, and the box's ntfy users have none
+CVE-2026-150764 ntfy n/a a topic reservation: ntfy 2.11 refuses one from a user with no tier, and the box's ntfy users have none
+
+# minisign
+CVE-2026-95625 minisign n/a Tauri's updater, not minisign: firstboot checks the seed's SHA-256 pin before minisign, so an older release fails
