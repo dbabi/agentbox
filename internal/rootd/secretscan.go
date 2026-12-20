@@ -370,9 +370,10 @@ func (t *tasks) secretGate(acct Account, ack int) reply {
 	return rep
 }
 
-// lastHits is how many hits of the last credential scan of agent's workspace work against host: what an agent's
-// net.allow_domain binds (#359). A workspace with no scan saved has none, and so has every one with no scanner.
-func (t *tasks) lastHits(agent, host string) (int, error) {
+// lastHits is how many hits of the last credential scan of agent's workspace work against any of hosts: what an agent's
+// net.allow_domain binds for its host (#359), and a deploy for the hosts it adds (#747). A workspace with no scan saved
+// has none, and so has every one with no scanner.
+func (t *tasks) lastHits(agent string, hosts ...string) (int, error) {
 	if t.cfg.SecretScan == nil {
 		return 0, nil
 	}
@@ -383,7 +384,7 @@ func (t *tasks) lastHits(agent, host string) (int, error) {
 	st, _, err := t.loadScan(accounts.WorkspaceSubject(acct.Name, int(acct.UID)))
 	n := 0
 	for _, h := range st.hits {
-		if secrets.ForHost(h.Rule, host) {
+		if slices.ContainsFunc(hosts, func(host string) bool { return secrets.ForHost(h.Rule, host) }) {
 			n++
 		}
 	}
