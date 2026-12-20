@@ -310,13 +310,21 @@ else: # clears SECONDS: a taint.clear INTENT every 2 s, each answered by a faile
 P
 python3 $G/aud.py taint "workspace:of#$N" > $G/taint.out
 check "the agent's task is tainted" 'rpc of $T ask.status "{}" | grep -q "\"tainted\":true"'
-# about 1 GiB left under 2/0: its limit L0 lowered for the test. rootd's qgroup check moves it back up (quota.Refresh,
-# every 5 min), so it is lowered again before each push; reconcile restores it at the end
+# about 1 GiB left under 2/0, for the whole run: a filler in git/of takes the rest of 2/0's limit L0. A limit lowered
+# instead would not hold: rootd's qgroup check moves it back up within 5 min (quota.Refresh), while bytes written into
+# 2/0 leave its bound, and so its limit, as they were. agentbox-git owns git/of and writes in it, as the service does:
+# agent remove has agentbox-git move git/of to git/.retired, and a rename to another dir needs write access to the dir
+# moved. Its git runs as the service's does, with no system or global config.
 qg() { btrfs --format=json qgroup show -p -r -e $M | python3 -c "import json,sys; r=[q for q in json.load(sys.stdin)[\"qgroup-show\"] if q[\"qgroupid\"]==sys.argv[1]]; print(r[0][sys.argv[2]])" "$1" "$2"; }
+room() { btrfs filesystem sync $M >/dev/null && echo $(( $(qg 2/0 max_referenced) - $(qg 2/0 referenced) )); }
+R=$M/git/of/fill.git W=/var/tmp/osplan-fill F=$M/git/of/filler
+asgit() { runuser -u agentbox-git -- env HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$@"; }
 btrfs quota rescan -W $M >/dev/null 2>&1 || :
-L0=$(qg 2/0 max_referenced)
-low() { btrfs qgroup limit $(( $(qg 2/0 referenced) + (1 << 30) )) 2/0 $M; }
-low
+asgit sh -c "mkdir -p -m 0700 $M/git/of && { [ -d $R ] || git init -q --bare $R; }"
+L0=$(qg 2/0 max_referenced) n=$(( $(room) - (1 << 30) ))
+[ $n -le 0 ] || asgit fallocate -l $n $F
+echo "2/0: limit $L0, filler $n bytes, $(room) bytes left"
+check "2/0 has about 1 GiB left" 'h=$(room); [ $h -gt $((768 << 20)) ] && [ $h -le $(((1 << 30) + (128 << 20))) ]'
 python3 $G/aud.py clears 600 > $G/clears.out &
 CP=$!
 # its one pending ask, then 200 more, each refused
@@ -326,29 +334,25 @@ while [ $i -lt 200 ]; do i=$((i + 1))
   rpc of $T os.pkg.install "{\"packages\":[\"jq\"]}" > $G/f.out && grep -q "\"code\":\"ADMISSION_REJECTED\"" $G/f.out && refused=$((refused + 1))
 done
 check "200 asks of the tainted agent, each refused" '[ $refused = 200 ]'
-# three 1 GiB pushes into its local repo in git/, which 2/0 holds, each run into 2/0's limit. agentbox-git writes git/
-# and owns git/of, as the service makes it: agent remove has agentbox-git move git/of to git/.retired, and a rename to
-# another dir needs write access to the dir moved. Its git runs as the service's does: no system or global config.
-R=$M/git/of/fill.git W=/var/tmp/osplan-fill
-asgit() { runuser -u agentbox-git -- env HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$@"; }
-asgit sh -c "mkdir -p -m 0700 $M/git/of && { [ -d $R ] || git init -q --bare $R; }"
+# three 1 GiB pushes into its local repo in git/, which 2/0 holds: each runs into the limit
 p=0
 for k in 1 2 3; do
   rm -rf $W && asgit sh -c "git init -q $W && head -c $((1 << 30)) /dev/urandom > $W/blob$k && git -C $W -c core.compression=0 add blob$k &&
     git -C $W -c user.email=g@g.example -c user.name=g commit -qm fill$k" &&
-    low && asgit git -C $W -c pack.compression=0 push -q $R HEAD:refs/heads/agent/of/fill$k > $G/push$k.out 2>&1 && p=$((p + 1))
-  echo "push $k: $(tail -c 240 $G/push$k.out 2>&1 | tr "\n" " ")"
+    asgit git -C $W -c pack.compression=0 push -q $R HEAD:refs/heads/agent/of/fill$k > $G/push$k.out 2>&1 && p=$((p + 1))
+  echo "push $k: $(grep -i -m 1 -E "quota|no space" $G/push$k.out || tail -c 200 $G/push$k.out | tr "\n" " ")"
 done
 echo "pushes that landed: $p"
 check "  ... each 1 GiB push ran into 2/0's limit: none landed, each refused for the quota" '[ $p = 0 ] && [ "$(grep -l -i -E "quota|no space" $G/push1.out $G/push2.out $G/push3.out | wc -l)" -eq 3 ]'
 wait $CP
 cat $G/clears.out
 check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{exit !(\$2 > 100 && \$4 < 1.0 && \$6 == 0)}" $G/clears.out'
-rm -rf $W
-# reconcile gives 2/0 its limit back (quota.Refresh), as rootd's next qgroup check would; a full 2/0 raises no fence,
-# which only inconsistent qgroups do, and no removal runs under one (#425)
+rm -rf $W && rm -f $F
+# the work repo outside 2/0 may have made rootd lower 2/0's limit; with it and the filler gone, reconcile moves it back
+# (quota.Refresh). A full 2/0 raises no quota fence, which only inconsistent qgroups do, and no removal runs under one
+# (#425)
 $A reconcile >/dev/null 2>&1 || :
-check "  ... reconcile gives 2/0 its limit back" 'for i in $(seq 30); do [ "$(qg 2/0 max_referenced)" -ge $((L0 - (256 << 20))) ] && exit 0; $A quota check >/dev/null; sleep 2; done; exit 1'
+check "  ... with the filler gone, reconcile gives 2/0 its limit and its room back" 'for i in $(seq 30); do [ "$(qg 2/0 max_referenced)" -ge $((L0 - (256 << 20))) ] && [ $(room) -gt $((2 << 30)) ] && exit 0; $A quota check >/dev/null; sleep 2; done; exit 1'
 check "  ... and the quota fence is down" '$A quota check | grep -q "\"fenced\":false"'
 check "agent remove executes" '$A agent remove --name of > $G/remove.out 2>&1; r=$?; cat $G/remove.out; [ $r = 0 ] && grep -q "\"ok\":true" $G/remove.out'
 check "audit verify passes" '$A audit verify'
