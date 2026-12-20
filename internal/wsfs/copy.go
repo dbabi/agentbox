@@ -77,8 +77,9 @@ func canonical(m fs.FileMode) fs.FileMode {
 // or device is ErrNotRegular, and so is a rel that is not a dir. Files are made with their canonical mode and dirs
 // 0700, for the store to seal; each file's bytes are hashed as they are written, at most the size it had when its dir
 // was listed and when it was opened, so a file growing under the walk can't stall it or pass its charge. charge is
-// called once a dir, with its files' sizes, before any of them is written, and its error ends the walk. Past lim it is
-// a *CapError; a bad name is ErrBadName. On any error the copy is gone.
+// called once a dir with its files' sizes summed, before any of them is written, and with 0 before each entry it
+// copies, so its caller can end the walk at a deadline; its error ends the walk. Past lim it is a *CapError; a bad name
+// is ErrBadName. On any error the copy is gone.
 func WalkAt(root, rel, dst string, lim Limits, charge func(int64) error) (out []Copied, err error) {
 	dir, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -151,6 +152,9 @@ func (w *copier) dir(fd int, rel, dst string, depth int) error {
 		st := sts[i]
 		if st.Mode == 0 {
 			continue
+		}
+		if err := w.charge(0); err != nil {
+			return err
 		}
 		switch st.Mode & unix.S_IFMT {
 		case unix.S_IFDIR:

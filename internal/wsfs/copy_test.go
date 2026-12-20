@@ -31,7 +31,7 @@ func sum(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToSt
 
 // #747: the copy's files have the content store's modes whatever the workspace's were, its dirs 0700 for the store
 // to seal; each entry comes in walk order with the hash of the bytes written; each dir's files are charged once, their
-// sizes summed, before any is written (b holds no file, so it is no charge).
+// sizes summed, before any is written (b holds no file, so it is no charge), and charge gets a 0 before each entry.
 func TestWalkAt(t *testing.T) {
 	ws := t.TempDir()
 	ctx := filepath.Join(ws, "apps", "web")
@@ -45,7 +45,15 @@ func TestWalkAt(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(ctx, "Containerfile"), nil, 0o644)
 	var charged []int64
-	out, dst, err := walkAt(t, ws, "apps/web", lim, func(n int64) error { charged = append(charged, n); return nil })
+	checks := 0
+	out, dst, err := walkAt(t, ws, "apps/web", lim, func(n int64) error {
+		if n == 0 {
+			checks++
+		} else {
+			charged = append(charged, n)
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +73,8 @@ func TestWalkAt(t *testing.T) {
 	}
 	want := []string{"Containerfile false 444 0", "b true 555 0", "b/c true 555 0", "b/c/x false 444 5", "f600 false 444 4", "f644 false 444 4",
 		"f700 false 555 4", "f755 false 555 4"}
-	if !slices.Equal(got, want) || !slices.Equal(charged, []int64{16, 5}) {
-		t.Errorf("copied %q, charged %v", got, charged)
+	if !slices.Equal(got, want) || !slices.Equal(charged, []int64{16, 5}) || checks != len(want) {
+		t.Errorf("copied %q, charged %v, %d checks", got, charged, checks)
 	}
 	if out, _, err := walkAt(t, ctx, ".", lim, nil); err != nil || len(out) != len(want) {
 		t.Errorf("the workspace's root: %d entries, %v", len(out), err)
@@ -150,6 +158,23 @@ func TestWalkAtRefusals(t *testing.T) {
 		no := errors.New("no room")
 		if _, dst, err := walkAt(t, ws, "c", lim, func(int64) error { return no }); !errors.Is(err, no) {
 			t.Errorf("%v", err)
+		} else if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the copy is still there: %v", err)
+		}
+	})
+	t.Run("charge stops the walk between two files", func(t *testing.T) {
+		ws := mk(t, func(ctx string) { os.WriteFile(filepath.Join(ctx, "d", "g"), []byte("y"), 0o644) })
+		late, checks := errors.New("late"), 0
+		out, dst, err := walkAt(t, ws, "c", lim, func(n int64) error {
+			if n == 0 {
+				if checks++; checks == 3 { // d, then d/f, then d/g
+					return late
+				}
+			}
+			return nil
+		})
+		if !errors.Is(err, late) || out != nil {
+			t.Errorf("%v, copied %v", err, out)
 		} else if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("the copy is still there: %v", err)
 		}

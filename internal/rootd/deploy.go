@@ -28,13 +28,10 @@ import (
 // ticket's staging dir, parses agentbox-app.json and the Containerfile from that copy only, and stores it in CAS as
 // cas/ctx/<casDigest>, so P binds exactly the bytes the build gets, whatever the agent writes later. The build is #748's.
 
-// The context walk's caps beside deploy.ctx_max_bytes, and how long the bind may take after receipt: agentboxd waits
-// ops.OpWait (60 s) for the reply.
-const (
-	bindDeadline = 50 * time.Second
-)
+// bindDeadline is how long the bind may take after receipt: agentboxd waits ops.OpWait (60 s) for the reply.
+const bindDeadline = 50 * time.Second
 
-// ctxEntries and ctxDepth are vars: tests lower them.
+// ctxEntries and ctxDepth are the context walk's caps beside deploy.ctx_max_bytes, vars as tests lower them.
 var ctxEntries, ctxDepth = 65536, 64
 
 // appDeploy is app.deploy's executor. Until #748 lands its effect refuses with EFFECT_FAILED, so nothing builds.
@@ -149,11 +146,15 @@ func (appDeploy) Bind(s *server, c *bindCtx, args map[string]any) (binding, repl
 }
 
 // copyContext copies context, a dir below the agent's workspace ws, into dst through wsfs.WalkAt, charging the ticket
-// for each dir's files before they are written, and stopping once late says the bind is past its deadline.
+// for each dir's files before they are written, and stopping before the next entry once late says the bind is past
+// its deadline.
 func (s *server) copyContext(ws, context, dst string, limit int64, t *cas.Ticket, late func() bool) ([]wsfs.Copied, error) {
 	charge := func(n int64) error {
-		if late() {
+		switch {
+		case late():
 			return errLate
+		case n == 0: // the walk's check before each entry
+			return nil
 		}
 		return t.Add(n)
 	}
