@@ -926,15 +926,20 @@ func TestRootdRefusalStopsSockets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var script string
+	var lines []string
 	for _, l := range strings.Split(string(u), "\n") {
-		if s, ok := strings.CutPrefix(l, "ExecStopPost=-/bin/sh -c '"); ok && strings.HasSuffix(s, "'") {
-			script = strings.NewReplacer("$$", "$", "%n", "agentbox-rootd.service").Replace(strings.TrimSuffix(s, "'")) // as systemd passes it
+		if strings.HasPrefix(l, "ExecStopPost=") {
+			lines = append(lines, l)
 		}
 	}
-	if script == "" {
-		t.Fatal("agentbox-rootd.service has no ExecStopPost=-/bin/sh -c '...' line")
+	s, ok := "", len(lines) == 1
+	if ok {
+		s, ok = strings.CutPrefix(lines[0], "ExecStopPost=-/bin/sh -c '")
 	}
+	if !ok || !strings.HasSuffix(s, "'") {
+		t.Fatalf("agentbox-rootd.service: ExecStopPost= lines %q, want one, ExecStopPost=-/bin/sh -c '...'", lines)
+	}
+	script := strings.NewReplacer("$$", "$", "%n", "agentbox-rootd.service").Replace(strings.TrimSuffix(s, "'")) // as systemd passes it
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
 	stub := "#!/bin/sh\necho \"$*\" >> " + calls + "\n[ \"$*\" != \"show -P TriggeredBy agentbox-rootd.service\" ] || echo a.socket b.socket\n"
