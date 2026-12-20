@@ -494,6 +494,10 @@ func TestTicket(t *testing.T) {
 	if err := tk.Add(60); err != nil {
 		t.Fatal(err)
 	}
+	// a binding that stored all it writes settles: a deploy's context charged ahead of its copy (#747)
+	if err := tk.Settle(); err != nil || f.count(t, `SELECT bytes FROM cas_reservations WHERE holder=?`, h) != 0 {
+		t.Fatalf("Settle: %v", err)
+	}
 	os.WriteFile(filepath.Join(st, "partial"), []byte("x"), 0o600) // a copy the binding left half done
 	tk.Close()
 	if f.count(t, `SELECT count(*) FROM cas_reservations`)+f.count(t, `SELECT count(*) FROM cas_refs`) != 0 || len(f.s.liveSet()) != 0 {
@@ -504,6 +508,9 @@ func TestTicket(t *testing.T) {
 	}
 	if err := tk.Add(1); err == nil {
 		t.Fatal("Add on a closed ticket")
+	}
+	if err := tk.Settle(); err == nil {
+		t.Fatal("Settle on a closed ticket")
 	}
 	// a closed ticket stages nothing: a dir made after Close would stay live, with no Close left to free it. A quote's
 	// binding has no ticket (admitCAS), and its Stage is an error, not a panic
