@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -225,7 +226,6 @@ func TestSnapshotNested(t *testing.T) {
 	if d := denialOf(t, "workspace.restore", args, rep); d.Code != "NESTED_SUBVOLUME" || asks != 0 {
 		t.Errorf("a restore's bind: %s, %d asks", d.JSON(), asks)
 	}
-	_ = fmt.Sprint
 }
 
 // at is the line of the chain's first record of type typ for op id, -1 with none.
@@ -266,7 +266,7 @@ func (u *undoRig) hookOn(t *testing.T) (release func()) {
 	return func() { os.Remove(f) }
 }
 
-// waits shortens the workspace lock's waits for the test.
+// shortWaits shortens the workspace lock's waits for the test.
 func shortWaits(t *testing.T, d time.Duration) {
 	s, st, r := snapWait, startWait, restoreWait
 	snapWait, startWait, restoreWait = d, d, d
@@ -493,6 +493,20 @@ func TestAgentRestore(t *testing.T) {
 	}
 	if _, ok := p.TaintEpochs["snap:"+snap]; !ok {
 		t.Errorf("P binds no epoch of snap:%s: %v", snap, p.TaintEpochs)
+	}
+	// its reader takes only a task's P that binds the task's own subject, the snapshot's and one workspace of the agent's
+	for name, edit := range map[string]func(q *pendingP){
+		"no own subject": func(q *pendingP) { delete(q.TaintEpochs, "task:"+task) },
+		"no snapshot":    func(q *pendingP) { delete(q.TaintEpochs, "snap:"+snap) },
+		"two workspaces": func(q *pendingP) { q.TaintEpochs["workspace:claude#9"] = 0 },
+		"no task":        func(q *pendingP) { q.Task = "" },
+	} {
+		q := p
+		q.TaintEpochs = maps.Clone(p.TaintEpochs)
+		edit(&q)
+		if _, ok := readAgentRestore(q); ok {
+			t.Errorf("the agent restore reader takes a P with %s: %v", name, q.TaintEpochs)
+		}
 	}
 	if c := u.clicks[len(u.clicks)-1]; c != "https://"+tsBox+"/#"+id {
 		t.Errorf("its alert's view link: %q", c)

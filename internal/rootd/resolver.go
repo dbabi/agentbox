@@ -22,8 +22,8 @@ type resolved struct {
 	snap snapRow
 }
 
-// snapRow is a workspace_snapshots row the resolver found: its id, kind, the task that made it and its tree digest.
-type snapRow struct{ id, kind, task, tree string }
+// snapRow is a workspace_snapshots row the resolver found: its id, kind and the task that made it.
+type snapRow struct{ id, kind, task string }
 
 // owned is each op that names an owned item (§5.2 Resolution): the arg that names it, and its kind. A pending row is
 // ask.status's, looked up by the task. An app is the arg of every app op, and file.write's path's first component.
@@ -38,11 +38,11 @@ var owned = map[string][2]string{
 
 // resolve is the one resolver (§5.2 Resolution, §5.6 leak rule 3): remotes, projects and apps are looked up by the
 // task's own agent, snapshots by its workspace, pending rows by the task. A missing item and another owner's are one
-// lookup and one NOT_FOUND_OR_NOT_OWNED, which leaves at receipt + 200 ms. An app is looked up by its owner's N, never its name, so a
-// new agent of a removed agent's name has none of its apps (#746); app.deploy's miss is a new app, no denial. A project
-// is in agentbox-git's git/, so a quote skips that lookup, which can only refuse, as it skips the lookup of an item its
-// partial args leave out. Rows come from rootd.db's read pool, so a miss waits on the one writer only for its
-// task_denials row (#26).
+// lookup and one NOT_FOUND_OR_NOT_OWNED, which leaves at receipt + 200 ms. An app is looked up by its owner's N, never
+// its name, so a new agent of a removed agent's name has none of its apps (#746); app.deploy's miss is a new app, no
+// denial. A project is in agentbox-git's git/, so a quote skips that lookup, which can only refuse, as it skips the
+// lookup of an item its partial args leave out. Rows come from rootd.db's read pool, so a miss waits on the one writer
+// only for its task_denials row (#26).
 func (s *server) resolve(c *bindCtx, name string, args map[string]any) reply {
 	item, ok := owned[name]
 	if !ok || c.absent(args, item[0]) {
@@ -81,8 +81,8 @@ func (s *server) resolve(c *bindCtx, name string, args map[string]any) reply {
 		// by the caller's current workspace subject, so a new agent of a removed agent's name finds none of its
 		// snapshots, and never one that a failed snapshot's row keeps with no task (#30)
 		r := snapRow{id: id}
-		if s.reader().QueryRow(`SELECT kind, task, tree_digest FROM workspace_snapshots WHERE id=? AND workspace=? AND task IS NOT NULL`,
-			id, accounts.WorkspaceSubject(c.row.agent, c.row.uid)).Scan(&r.kind, &r.task, &r.tree) != nil {
+		if s.reader().QueryRow(`SELECT kind, task FROM workspace_snapshots WHERE id=? AND workspace=? AND task IS NOT NULL`,
+			id, accounts.WorkspaceSubject(c.row.agent, c.row.uid)).Scan(&r.kind, &r.task) != nil {
 			return miss()
 		}
 		c.res.snap = r

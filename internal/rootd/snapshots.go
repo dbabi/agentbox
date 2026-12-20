@@ -19,8 +19,8 @@ import (
 
 // snapSchema is Appendix E's workspace_snapshots, plus the task-start kind: rootd snapshots the workspace before every
 // task's container starts, so `agentbox task undo` can put back what the task deleted (#103). Taint lives in taint.db
-// as snap:<id>. tree_digest is empty until the first undo of the snapshot binds its tree's digest (§5.4), which every
-// later one must match (#360).
+// as snap:<id>. tree_digest is empty until the first restore of the snapshot binds its tree's digest (§5.4), which
+// every later one must match (#360).
 const snapSchema = `
 CREATE TABLE IF NOT EXISTS workspace_snapshots(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, agent TEXT NOT NULL, task TEXT,
   kind TEXT NOT NULL CHECK(kind IN ('agent','pre-restore','clean-baseline','task-start')),

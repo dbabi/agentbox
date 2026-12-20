@@ -61,9 +61,10 @@ func (s *server) taskUndo(task, user string) reply {
 	return s.humanP(o, user, agent, map[string]any{"id": snap}, bound, epochs)
 }
 
-// bindRestore is an undo's bound inputs and taint epochs (§5.2), under the agent's task block: no nested subvolume,
-// the taint of the workspace and of snap:<snap> in the view of the task that made the snapshot, then the diff of the
-// live tree against the snapshot's, whose digest the snapshot's row keeps. taintEpochs is exactly those two subjects'.
+// bindRestore is a restore's bound inputs and taint epochs (§5.2), an undo's under the agent's task block and an
+// agent's beside its live task (restoreExec.Bind): no nested subvolume, the taint of the workspace and of snap:<snap>
+// in the view of the task that made the snapshot, then the diff of the live tree against the snapshot's, whose digest
+// the snapshot's row keeps. taintEpochs is exactly those two subjects'.
 func (s *server) bindRestore(acct Account, task, snap, ws, kind, pre string) (map[string]any, map[string]int64, error) {
 	t := s.tasks
 	if err := t.noNested(acct); err != nil {
@@ -80,7 +81,7 @@ func (s *server) bindRestore(acct Account, task, snap, ws, kind, pre string) (ma
 	res, err := s.db.Exec(`UPDATE workspace_snapshots SET tree_digest=:d WHERE id=:id AND tree_digest IN ('', :d)`, sql.Named("d", d.snap), sql.Named("id", snap))
 	if err == nil {
 		if n, _ := res.RowsAffected(); n != 1 {
-			err = errors.New("the snapshot's tree is not the one its first undo read")
+			err = errors.New("the snapshot's tree is not the one its first restore read")
 		}
 	}
 	if err != nil {
@@ -490,7 +491,7 @@ func (restoreExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	}
 	acct, err := s.tasks.cfg.Accounts.Lookup(r.agent)
 	if err != nil {
-		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": fmt.Sprintf("the undo's agent %s: %v", r.agent, err)}
+		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": fmt.Sprintf("the restore's agent %s: %v", r.agent, err)}
 	}
 	d, err := treeDigest(acct.Workspace)
 	if err != nil {
@@ -506,9 +507,9 @@ func (restoreExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	case r.tree:
 		rep = s.result(row.ID, p, "executed", ops.Denial{}, nil, "")
 	case r.cur:
-		rep = s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "the live tree is the one the undo bound: the swap never ran")
+		rep = s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "the live tree is the one the restore bound: the swap never ran")
 	default:
-		rep = s.result(row.ID, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the live tree is neither the snapshot's nor the one the undo bound")
+		rep = s.result(row.ID, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the live tree is neither the snapshot's nor the one the restore bound")
 	}
 	s.releaseUndo(r.agent, row.ID)
 	return rep
