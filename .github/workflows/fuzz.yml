@@ -29,7 +29,7 @@ permissions:
 # moves; a pull request changes it once the gate passes there or a fix needs a new commit (TestFuzzWorkflowRef). A
 # manual run fuzzes it too, unless its ref input names another
 env:
-  FUZZ_REF: m5-rc3
+  FUZZ_REF: m5-rc4
 jobs:
   targets:
     runs-on: ubuntu-26.04
