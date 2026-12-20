@@ -1,0 +1,5 @@
+# The dry run's triage: a line of each verdict, and one that names a closed pair.
+CVE-2026-57231 podman gate hack/accounts-gate.sh
+CVE-2026-94603 podman n/a rootless podman: the annotation needs root
+CVE-2026-115521 crun open until crun's own fix
+CVE-2026-129975 gpgme1.0 n/a closed already, so this line names no open pair
