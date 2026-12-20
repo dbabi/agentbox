@@ -212,7 +212,7 @@ func (s *server) inspect(id string, due time.Time) reply {
 			return reply{"ok": false, "id": id, "error": "the stored P does not hold"}
 		}
 	}
-	ex := s.runner(p.Name)
+	ex := s.executor(p.Name)
 	if ex == nil {
 		return reply{"ok": false, "id": id, "state": "executing", "error": "no executor inspects " + p.Name + " in this release"}
 	}
@@ -520,7 +520,9 @@ func (s *server) resolveRow(id, outcome string) ([]string, error) {
 // re-pended, and a Deny or any error makes no re-pend: next stays empty.
 func (s *server) repend(row pendingRow, p pendingP, moved map[string]int64) reply {
 	id, d, why := row.ID, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: p.Name, By: "floor"}), "a taint epoch moved since the op was bound"
-	if p.Task == "" {
+	// a restore is never re-pended (#30): its P shows the taints its bind read, which a re-pend would show again, and
+	// its pre-restore id may name a snapshot already; the task asks again
+	if p.Task == "" || p.Name == "workspace.restore" {
 		return s.refusal(id, d, why)
 	}
 	now := s.clock().UnixMilli()

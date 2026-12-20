@@ -165,8 +165,20 @@ ask.quote item repo.push deny REF_OUTSIDE_NAMESPACE
 ask.quote item repo.push deny REMOTE_REJECTED
 ask.quote item repo.push run
 ask.quote item workbench.add_package deny FLOOR_NEVER
-ask.quote item workspace.restore deny FLOOR_NEVER
-ask.quote item workspace.snapshot deny FLOOR_NEVER
+ask.quote item workspace.restore ask_cli tainted
+ask.quote item workspace.restore ask_cli unchecked
+ask.quote item workspace.restore ask_phone unchecked
+ask.quote item workspace.restore deny ASK_CAP
+ask.quote item workspace.restore deny DENIED_POLICY
+ask.quote item workspace.restore deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item workspace.restore deny POLICY_ERROR
+ask.quote item workspace.snapshot ask_cli signed
+ask.quote item workspace.snapshot ask_cli tainted
+ask.quote item workspace.snapshot deny ASK_CAP
+ask.quote item workspace.snapshot deny DENIED_POLICY
+ask.quote item workspace.snapshot deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item workspace.snapshot deny POLICY_ERROR
+ask.quote item workspace.snapshot run
 ask.quote ok
 ask.status INVALID_ARGS floor
 ask.status NOT_FOUND_OR_NOT_OWNED floor
@@ -350,5 +362,22 @@ repo.push STALE{remote_changed} floor
 repo.push TASK_ENDED floor
 repo.push ok result{oid,remote}
 workbench.add_package FLOOR_NEVER{never_available} floor
-workspace.restore FLOOR_NEVER{never_available} floor
-workspace.snapshot FLOOR_NEVER{never_available} floor
+workspace.restore ASK_CAP{task_budget} floor
+workspace.restore ASK_CAP{task_open} floor
+workspace.restore ASK_DENIED floor
+workspace.restore DENIED_POLICY cedar
+workspace.restore NEEDS_SIGNATURE floor
+workspace.restore NESTED_SUBVOLUME floor
+workspace.restore NOT_FOUND_OR_NOT_OWNED cedar
+workspace.restore NOT_FOUND_OR_NOT_OWNED floor
+workspace.restore POLICY_ERROR cedar
+workspace.snapshot ASK_CAP{task_budget} floor
+workspace.snapshot ASK_CAP{task_open} floor
+workspace.snapshot BUSY floor
+workspace.snapshot CAP_REACHED{snapshots_task} floor
+workspace.snapshot DENIED_POLICY cedar
+workspace.snapshot NEEDS_SIGNATURE floor
+workspace.snapshot NESTED_SUBVOLUME floor
+workspace.snapshot NOT_FOUND_OR_NOT_OWNED cedar
+workspace.snapshot POLICY_ERROR cedar
+workspace.snapshot ok result{id}

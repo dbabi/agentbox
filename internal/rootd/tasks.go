@@ -25,6 +25,7 @@ import (
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
 	"agentbox/internal/image"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/witness"
@@ -117,7 +118,10 @@ type TaskConfig struct {
 	Exports     string // control/exports
 	EgressDir   string // control/egress: the allowlists and go.private patterns the task env comes from; rootd's own if ""
 	WitnessRoot string // /run/agentbox-witness/t (§5.6 Witness)
-	Btrfs       Btrfs  // the task-start snapshot and a signed undo's restore; nil: none (tests)
+	Btrfs       Btrfs  // the task-start snapshot, an agent's snapshot and a signed restore; nil: none (tests)
+	// SnapshotHold is AGENTBOX_TEST_SNAPSHOT_HOLD: while this file exists, a snapshot waits in its workspace's lock,
+	// between its INTENT's ACK and the btrfs call (#30). Test VMs only.
+	SnapshotHold string
 	// SecretScan runs the offline credential scan of a workspace (#104), given the box's key for the hits' MACs (#224)
 	// and the SHA-256 (hex) of each canary its tasks were given, and returns the hits and how many matches were one of
 	// those canaries (#289); nil: none (tests)
@@ -149,6 +153,7 @@ type tasks struct {
 	outMu   sync.Mutex            // one drain of audit_outbox at a time
 	scans   sync.Map              // workspace subject -> *sync.Mutex (scanLock): one credential scan or ack drop at a time per workspace
 	undos   sync.Map              // agent -> the hold of an undo's bind or restore of it in this process (attach rescan keeps it)
+	ws      keyLocks              // workspace subject -> its lock: one snapshot, restore or clear at a time (wsLock, #30)
 	// sessions is ses_<ULID> -> liveRow: the attach sessions whose proxy and keys sockets this process holds (#90)
 	sessions sync.Map
 	// budgets reads budgets.toml: a daemon task's ask budget (§4.2), and a file that doesn't parse refuses task.start
@@ -157,7 +162,8 @@ type tasks struct {
 	// flushDeny ends a stopped task's DENY records (audit.Coalescer.Flush): one DENY_FLOOD per enforcer past its cap
 	// (§9, #349); nil: none (tests)
 	flushDeny func(task string)
-	// ended runs once a stop ended a task's row: its quote recon alerts (server.quoteEnded, #356); nil: none (tests)
+	// ended runs once a stop ended a task's row: its quote recon alerts (#356) and its agent's waiting restores (#30),
+	// server.taskEnded; nil: none (tests)
 	ended func(task string)
 }
 
@@ -287,6 +293,13 @@ func (t *tasks) start(id, agent, origin string) reply {
 		if errors.Is(err, errFenced) {
 			return fenceReply("task.start")
 		}
+		if errors.Is(err, errBusy) {
+			// past its wait for the workspace's lock: no snapshot INTENT, and the task never ran (#30). BUSY says retry;
+			// no reason word, as ops.StartRefusals holds milestone 7's whole list
+			rep := denyOp("task.start", floor(ops.Busy, "", "task.start"), "floor.workspace_lock")
+			rep["error"] = err.Error()
+			return rep
+		}
 		reason := "launch_failed"
 		if errors.Is(err, errSnapshot) {
 			reason = "snapshot_failed"
@@ -319,6 +332,13 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 			return "agent_blocked"
 		}
 		return "attach_blocked"
+	}
+	// an approved restore of the agent waits for its task block: no new task may keep it (#30)
+	if on, err := restorePending(tx, acct.Name, t.now()); err != nil {
+		log.Printf("task.start %s: the agent's approved restores: %v", id, err)
+		return "registry"
+	} else if on {
+		return "restore_pending"
 	}
 	if si.parent.Valid {
 		// provenance's checks again, in this transaction: a parent's task.stop (end) or the delegation's expiry since
@@ -459,10 +479,11 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 	tainted = tainted || si.taint // auditd ACKed the start's own TAINT
 	if t.cfg.Btrfs != nil {
 		// before anything of the task runs: `agentbox task undo` restores this tree (#103)
-		if _, err := t.snapshot(acct, "task:"+id, id, "task-start", ids.New(ids.Snap)); err != nil {
+		if err := t.snapshot(acct, "task:"+id, id, "task-start", ids.New(ids.Snap), startWait); errors.Is(err, errBusy) {
+			return false, err
+		} else if err != nil {
 			return false, fmt.Errorf("%w: %v", errSnapshot, err)
 		}
-		defer t.prune(acct)
 		if t.fenced != nil && t.fenced() {
 			return false, errFenced
 		}

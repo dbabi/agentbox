@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +18,9 @@ import (
 // quoteCases is D-G4's count of seeded cases; the race detector's run takes fewer (race_test.go).
 var quoteCases = 10000
 
+// propSnap is the snapshot of claude's workspace the cases' restores name (#30).
+const propSnap = "snap_01JF0000000000000000000001"
+
 // propRig is a gitRig made fast for D-G4's cases: auditd's records, its taint view and its audit head are stubs that
 // never fsync, a task's taint is taint[task], and records counts the records rootd sent, by type, under gitRig's mu
 // (an alert's ALERT goes from its own goroutine). agentbox-git answers repo.check with ans.
@@ -24,6 +29,8 @@ type propRig struct {
 	taint   map[string]bool
 	records map[string]int
 	ans     map[string]any
+	wsDir   string // claude's workspace, which a restore's submit walks (#30)
+	wsTaint bool   // its taint in the case: the case task's, which holds it as a writer
 }
 
 func newPropRig(t *testing.T) *propRig {
@@ -41,11 +48,41 @@ func newPropRig(t *testing.T) *propRig {
 		}
 		return map[string]any{"ok": true}, nil
 	}
+	// a task's view holds its own subject and the workspace, each at epoch 1 once tainted, else 0. propSnap's maker, an
+	// ended task, also holds propSnap, at the worst case of the snapshot taint a quote of a restore can't read (#30):
+	// tainted with a tainted workspace, whose restore is then CLI only, and clean with a clean one at epoch 0, which no
+	// taint, clear or restore ever moved
+	maker := ids.New(ids.Task)
+	epoch := func(tainted bool) int64 {
+		if tainted {
+			return 1
+		}
+		return 0
+	}
 	g.s.tasks.query = func(r map[string]any) (*auditReply, error) {
 		h := fmt.Sprint(r["holder"])
+		tainted := g.taint[strings.TrimPrefix(h, "task:")]
+		g.mu.Lock()
+		ws := g.wsTaint
+		g.mu.Unlock()
+		subs := []taintSubject{{Subject: h, Tainted: tainted, Epoch: epoch(tainted)}, {Subject: undoWS, Tainted: ws, Epoch: epoch(ws)}}
+		if h == "task:"+maker {
+			subs = append(subs, taintSubject{Subject: "snap:" + propSnap, Tainted: ws, Epoch: epoch(ws)})
+		}
 		return &auditReply{OK: true, View: &struct {
 			Subjects []taintSubject `json:"subjects"`
-		}{Subjects: []taintSubject{{Subject: h, Tainted: g.taint[strings.TrimPrefix(h, "task:")], Epoch: 1}}}}, nil
+		}{Subjects: subs}}, nil
+	}
+	// workspace snapshots, and propSnap, which the cases' restores name, of a kind no prune deletes
+	d := g.withSnapshots(t)
+	g.wsDir = d.ws
+	g.s.tasks.audit = g.s.audit
+	if err := os.MkdirAll(filepath.Join(d.snaps, propSnap), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES(?,?,'claude',?,'pre-restore',1)`,
+		propSnap, undoWS, maker); err != nil {
+		t.Fatal(err)
 	}
 	g.s.cfg.TestWrite = func(string, map[string]any) (map[string]any, error) { return nil, nil } // file.write runs, as on a test box
 	testApp(t, g.s.db, "claude", "other")                                                        // so each path the cases write resolves (#746)
@@ -98,7 +135,7 @@ func propArgs(rng *rand.Rand, o ops.Op, n int) (quoted, filled map[string]any) {
 		"name": {"lib", "lib2", "../x", ""}, "path": {"/srv/claude/x", "/srv/other/x", "/srv/claude/a/b"}, "content": {"c", ""},
 		"host": {"pypi.org", "api.anthropic.com", "API.Anthropic.com."}, "port": {443, 0}, "reason": {"r"}, "app": {"web", "other"},
 		"imageDigest": {strings.Repeat("d", 64)}, "context": {"ctx", "."}, "packages": {[]any{"curl"}, []any{"curl", "jq"}},
-		"gen": {3, 1}, "unit": {"x.service"}, "id": {"snap_1"}, "scope": {"agent/claude", "project/x"}, "factId": {"fact_1"}, "ttlDays": {1},
+		"gen": {3, 1}, "unit": {"x.service"}, "id": {propSnap}, "scope": {"agent/claude", "project/x"}, "factId": {"fact_1"}, "ttlDays": {1},
 	}
 	fresh := freshArgs(o, n)
 	quoted, filled = map[string]any{}, map[string]any{}
@@ -124,7 +161,7 @@ func freshArgs(o ops.Op, n int) map[string]any {
 		"srcOid": oidA, "dstOid": oidB, "number": 10 + n, "body": fmt.Sprintf("fresh %d", n), "title": fmt.Sprintf("fresh %d", n), "p": "app",
 		"name": fmt.Sprintf("f%d", n), "path": fmt.Sprintf("/srv/claude/f%d", n), "content": fmt.Sprintf("fresh %d", n), "host": "pypi.org", "port": 443,
 		"reason": "r", "app": "web", "imageDigest": strings.Repeat("d", 64), "context": "ctx", "packages": []any{"curl"}, "package": "curl", "gen": 3,
-		"unit": "x.service", "id": "snap_1", "scope": "agent/claude", "factId": "fact_1"}
+		"unit": "x.service", "id": propSnap, "scope": "agent/claude", "factId": "fact_1"}
 	a := map[string]any{}
 	for _, f := range o.Args {
 		if !f.Opt {
@@ -192,6 +229,9 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			t.Fatal(err)
 		}
 		g.taint[task] = rng.IntN(10) < 3
+		g.mu.Lock()
+		g.wsTaint = g.taint[task]
+		g.mu.Unlock()
 		now := time.Now().UnixMilli()
 		// row is a pending row of the task's with match key key that moved to state through the move table
 		row := func(key, state, reason, result string, expires int64, kind string) {
@@ -234,7 +274,7 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 						row(key, "executed", "", `{"remote":"origin","oid":"`+oidA+`"}`, now+60000, "ask")
 					case k < 7:
 						row(key, "indeterminate", "INDETERMINATE", "", now+60000, "ask")
-					case k < 8:
+					case k < 8 || k >= 18: // three in 20: the workspace ops (#30) took part of the git ops' cases
 						reason := "REMOTE_REJECTED:pr_exists" // a failed row holds a code its own op gets back (ops.Op.Codes)
 						if !slices.Contains(o.Codes, "REMOTE_REJECTED") {
 							reason = "EFFECT_FAILED"
@@ -271,6 +311,12 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			t.Fatalf("seed %d case %d: %s, always exact, given whole, priced inexact: %+v", seed, n, o.Name, q)
 		}
 		// the submit from the same state, with the skipped inputs at their worst case
+		if !q.Exact && o.Name == "workspace.restore" {
+			// the live tree a restore's quote doesn't walk, at its worst case: one no row's match key binds (#30)
+			if err := os.WriteFile(filepath.Join(g.wsDir, fmt.Sprintf("case-%d", n)), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if !q.Exact {
 			tip := oidOf(n)
 			if o.Name == "repo.merge" {

@@ -139,7 +139,7 @@ Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `
 
 A phone passkey can approve only an agent's ask for an operation whose data change can be reverted: a write to an app's files, a memory write or forget, and a restore of an untainted workspace snapshot. Everything else needs your laptop.
 
-None of those runs on a box yet, so every approval today still comes from your laptop. [Phone](Phone.md) covers the setup through Tailscale, passkeys and the approval page.
+Of those, a box runs only an agent's restore of a clean snapshot so far ([Architecture](Architecture.md#a-tasks-own-snapshots-and-restores)), so most approvals still come from your laptop. [Phone](Phone.md) covers the setup through Tailscale, passkeys and the approval page.
 
 ## Not built yet
 

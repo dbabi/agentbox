@@ -53,6 +53,16 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	root := s.attachRoot()
 	id, opID := ids.New(ids.Session), ids.New(ids.Op)
 	start := time.Now()
+	// an approved restore of the agent waits for its task block: no session may keep it (#30)
+	if on, err := restorePending(s.db, r.Name, s.clock().UnixMilli()); err != nil {
+		refuse("the agent's approved restores: %v", err)
+		return
+	} else if on {
+		log.Printf("agent.attach %s: refused: restore_pending", r.Name)
+		c.Write(encode(reply{"ok": false, "reason": "restore_pending", "error": "an approved workspace.restore of " + r.Name +
+			" waits for its task block: attach after it runs (agentbox pending list)"}))
+		return
+	}
 	if err := attach.Begin(s.db, r.Name, id, start); err != nil {
 		refuse("%v", err)
 		return
@@ -272,6 +282,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		log.Printf("agent.attach %s %s: no WRITER_DEL: the session may still write the workspace", r.Name, id)
 	} else if err := s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder}); err != nil {
 		log.Printf("agent.attach %s %s: WRITER_DEL not audited: %v", r.Name, id, err)
+	} else if serr == nil && len(hits) == 0 {
+		s.retryRestores(r.Name) // the block is lifted: an approved restore may run now (#30)
 	}
 	detail, exit := "", "session exited 0"
 	if runErr != nil {

@@ -79,7 +79,7 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 	case err != nil:
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	case open != nil:
-		return needsSig(o.Name, open.id, tainted, open.expiresAt, open.notified, asksLeft(tx, task, now))
+		return needsSig(o.Name, open.id, tainted, open.expiresAt, open.notified, asksLeft(tx, task, now), askChannel(o.Name, b.bound))
 	case rep != nil:
 		return rep
 	}
@@ -108,7 +108,7 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 	log.Printf("pending %s: %s by task %s (agent %s), tainted %v, expires %s", id, o.Name, task, agent, tainted, time.UnixMilli(in.expiresAt).UTC().Format(time.RFC3339))
 	// a fixed template from P only (§5.4 phone flow step 1): op name, agent, ids
 	notified := s.notify(id, "agentbox: ask from "+agent, o.Name+" by task "+task+" waits for a human: agentbox approve "+id)
-	return needsSig(o.Name, id, tainted, in.expiresAt, notified, left)
+	return needsSig(o.Name, id, tainted, in.expiresAt, notified, left, askChannel(o.Name, b.bound))
 }
 
 // humanP stores a human-started P (§5.4, #347): an admin op that a human asked for on rootd-admin.sock and that an
@@ -344,7 +344,8 @@ func traceQuotes(tx *sql.Tx, trace string, q *approval.Quotes) error {
 }
 
 // matchKey is §5.4 step 5's key of a binding: approval.MatchKey over the op's args minus its free text, and the bound
-// inputs minus the op marker and net.allow_domain's credential count (#359), so a new count is the same question. A
+// inputs minus the op marker, net.allow_domain's credential count (#359), so a new count is the same question, and a
+// restore's pre-restore id, which rootd makes new at each bind (#30), so the same restore of the same tree is too. A
 // body's hash in them is taken before rootd appends the marker.
 func matchKey(o ops.Op, b binding) (string, error) {
 	args := map[string]any{}
@@ -362,6 +363,8 @@ func matchKey(o ops.Op, b binding) (string, error) {
 		// the words, not the closure (#739): a quote plans nothing, so only the words give it the submit's key, and a
 		// human's denial of the words holds in the task whatever snapshot a retry would plan against
 		bound = nil
+	case "workspace.restore":
+		delete(bound, "preRestore")
 	}
 	return approval.MatchKey(o.Name, args, bound)
 }
@@ -594,13 +597,22 @@ func scrubLegacy(op string) string {
 
 // needsSig is the NEEDS_SIGNATURE for pending row id (§5.6 Asks): its reason and taint from the floor's one taint
 // read, the row's channel and expiry, whether its ntfy alert went out (pending.notified), and the task's asks left.
-func needsSig(op, id string, tainted bool, exp int64, notified bool, left int64) reply {
+func needsSig(op, id string, tainted bool, exp int64, notified bool, left int64, channel string) reply {
 	reason := "signed"
 	if tainted {
 		reason = "tainted"
 	}
 	return deny(ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: op, By: "floor", Reason: reason, Taint: taintView(tainted, nil), Pending: id,
-		ExpiresAt: &exp, Notified: &notified, AsksLeft: &left}), "floor.ask")
+		ExpiresAt: &exp, Notified: &notified, AsksLeft: &left, Channel: channel}), "floor.ask")
+}
+
+// askChannel is an ask's channel when it is not its op's own: cli for a restore of a snapshot P binds as other than
+// clean (§5.3 CLI only if the snapshot is tainted, #30), which no phone may approve (phoneEligible). "" is the op's own.
+func askChannel(op string, bound map[string]any) string {
+	if op == "workspace.restore" && fmt.Sprint(bound["snapshotTaint"]) != "0" {
+		return "cli"
+	}
+	return ""
 }
 
 // asksLeft is the asks left in task's budget view in q, 0 if q can't say.

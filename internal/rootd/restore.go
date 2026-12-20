@@ -17,12 +17,13 @@ import (
 	"agentbox/internal/rootd/quota"
 )
 
-// A task undo is a signed workspace.restore (ARCHITECTURE.md §5.3 Snapshots carry taint, §5.4; #360). agentbox task
-// undo makes a human-started P of the task's start snapshot that shows its kind and taint, the task that made it and a
-// file-level diff against the live tree, and nothing changes until an approver signs it on the laptop: the phone never
-// gets one (phoneEligible). Its executor holds the agent's task block from before its re-checks through RESULT, so no
-// task or attach starts mid-restore, and recovery settles one a crash left by the live tree's digest, before rootd
-// listens.
+// A workspace.restore is a signed restore of one of the workspace's snapshots (ARCHITECTURE.md §5.3 Snapshots carry
+// taint, §5.4): a human's agentbox task undo of a task's start snapshot (#360), or an agent's own ask (#30). Its P shows
+// the snapshot's kind and taint, the task that made it and a file-level diff against the live tree, and nothing changes
+// until an approver signs it: on the laptop, or for an agent's ask of a clean snapshot, on the phone (phoneEligible).
+// Its executor holds the agent's task block from before its re-checks through RESULT, so no task or attach starts
+// mid-restore, then the workspace's lock, and recovery settles one a crash left by the live tree's digest, before rootd
+// listens. An agent's approved restore takes the task block before its claim, and waits unclaimed while it can't.
 
 // taskUndo is task.undo{task} on rootd-admin.sock from user: the workspace.restore P of the task's start snapshot,
 // {ok, pending, h}. It refuses what an undo refused before it was signed: a task with no start snapshot (pruned, or
@@ -60,9 +61,10 @@ func (s *server) taskUndo(task, user string) reply {
 	return s.humanP(o, user, agent, map[string]any{"id": snap}, bound, epochs)
 }
 
-// bindRestore is an undo's bound inputs and taint epochs (§5.2), under the agent's task block: no nested subvolume,
-// the taint of the workspace and of snap:<snap> in the view of the task that made the snapshot, then the diff of the
-// live tree against the snapshot's, whose digest the snapshot's row keeps. taintEpochs is exactly those two subjects'.
+// bindRestore is a restore's bound inputs and taint epochs (§5.2), an undo's under the agent's task block and an
+// agent's beside its live task (restoreExec.Bind): no nested subvolume, the taint of the workspace and of snap:<snap>
+// in the view of the task that made the snapshot, then the diff of the live tree against the snapshot's, whose digest
+// the snapshot's row keeps. taintEpochs is exactly those two subjects'.
 func (s *server) bindRestore(acct Account, task, snap, ws, kind, pre string) (map[string]any, map[string]int64, error) {
 	t := s.tasks
 	if err := t.noNested(acct); err != nil {
@@ -79,7 +81,7 @@ func (s *server) bindRestore(acct Account, task, snap, ws, kind, pre string) (ma
 	res, err := s.db.Exec(`UPDATE workspace_snapshots SET tree_digest=:d WHERE id=:id AND tree_digest IN ('', :d)`, sql.Named("d", d.snap), sql.Named("id", snap))
 	if err == nil {
 		if n, _ := res.RowsAffected(); n != 1 {
-			err = errors.New("the snapshot's tree is not the one its first undo read")
+			err = errors.New("the snapshot's tree is not the one its first restore read")
 		}
 	}
 	if err != nil {
@@ -105,12 +107,12 @@ func (t *tasks) undoView(holder, ws, snap string) ([2]taintSubject, error) {
 	var v [2]taintSubject
 	for _, sub := range []string{ws, "snap:" + snap} {
 		if err := t.audit(map[string]any{"type": "SUBJECT_ADD", "task": holder, "subject": sub}); err != nil {
-			return v, fmt.Errorf("audit: %v", err)
+			return v, fmt.Errorf("%w SUBJECT_ADD: %v", errView, err)
 		}
 	}
 	rep, err := t.query(map[string]any{"type": "taint.get", "holder": holder})
 	if err != nil || !rep.OK || rep.View == nil {
-		return v, fmt.Errorf("auditd taint.get: %v", err)
+		return v, fmt.Errorf("%w taint.get: %v", errView, err)
 	}
 	found := 0
 	for _, x := range rep.View.Subjects {
@@ -122,10 +124,13 @@ func (t *tasks) undoView(holder, ws, snap string) ([2]taintSubject, error) {
 		}
 	}
 	if found != 3 {
-		return v, fmt.Errorf("auditd taint.get: %s's view lacks %s or snap:%s", holder, ws, snap)
+		return v, fmt.Errorf("%w taint.get: %s's view lacks %s or snap:%s", errView, holder, ws, snap)
 	}
 	return v, nil
 }
+
+// errView is a taint view of auditd's that a restore could not read: AUDIT_UNAVAILABLE.
+var errView = errors.New("auditd")
 
 // hold takes agent's task block as h (attach.Begin): it refuses while another undo of the agent runs in this process,
 // or a task, attach or leftover of the agent stands. The mark goes before the block and outlives it, so attach rescan
@@ -147,22 +152,99 @@ func (t *tasks) hold(agent, h string) (release func(), err error) {
 	}, nil
 }
 
-// restoreHold takes agent's task block for undo execution id, as undo:<id>, before the re-checks: BUSY while a task,
-// an attach or a leftover of the agent stands, or another undo of it runs here. release lifts it once the row is
-// final; a row left executing keeps it until its reconcile settles the row (releaseUndo).
+// restoreHold takes agent's task block for restore execution id before the re-checks (takeBlock): BUSY, the row
+// refused, while it can't.
 func (s *server) restoreHold(id, agent string) (release func(), rep reply) {
-	h := "undo:" + id
 	if s.tasks == nil {
 		return nil, s.refusal(id, floor(ops.EffectFailed, "", "workspace.restore"), "this rootd runs no tasks, so it restores no workspace")
 	}
-	if _, busy := s.tasks.undos.LoadOrStore(agent, h); busy {
-		return nil, s.refusal(id, floor(ops.Busy, "", "workspace.restore"), "another undo of "+agent+" is running")
+	release, err := s.takeBlock(id, agent)
+	if err != nil {
+		return nil, s.refusal(id, floor(ops.Busy, "", "workspace.restore"), err.Error())
+	}
+	return release, nil
+}
+
+// takeBlock takes agent's task block for restore execution id, as undo:<id> (attach.Begin): an error while a task, an
+// attach or a leftover of the agent stands, or another undo or restore of it runs here. release lifts it once the row
+// is final; a row left executing keeps it until its reconcile settles the row (releaseUndo). A block this execution
+// took already, before its claim (an agent's restore, #30), is its own: release is then a no-op, and the first
+// release lifts it.
+func (s *server) takeBlock(id, agent string) (release func(), err error) {
+	h := "undo:" + id
+	if v, busy := s.tasks.undos.LoadOrStore(agent, h); busy {
+		if v == h {
+			return func() {}, nil
+		}
+		return nil, errors.New("another undo of " + agent + " is running")
 	}
 	if err := attach.Begin(s.db, agent, h, s.clock()); err != nil {
 		s.tasks.undos.CompareAndDelete(agent, h)
-		return nil, s.refusal(id, floor(ops.Busy, "", "workspace.restore"), "the agent's task block: "+err.Error())
+		return nil, errors.New("the agent's task block: " + err.Error())
 	}
 	return func() { s.releaseUndo(agent, id) }, nil
+}
+
+// waitingRestore is the agent of row id when it is an agent's approved restore, which takes its agent's task block
+// before its claim (execute, #30); "" for any other row.
+func (s *server) waitingRestore(id string) string {
+	var agent string
+	if s.tasks == nil || s.db.QueryRow(`SELECT agent FROM pending WHERE id=? AND state='approved' AND task != ''
+		AND json_extract(op, '$.name') = 'workspace.restore'`, id).Scan(&agent) != nil {
+		return ""
+	}
+	return agent
+}
+
+// restorePending reports an approved restore of agent's, which waits for its claim: task.start and agent.attach refuse
+// with restore_pending meanwhile, so no new task or session keeps the agent's task block from it (#30).
+func restorePending(q rowQuerier, agent string, now int64) (bool, error) {
+	var n int
+	err := q.QueryRow(`SELECT count(*) FROM pending WHERE agent=? AND state='approved' AND approved_at > ? AND
+		json_extract(op, '$.name') = 'workspace.restore'`, agent, now-approvalTTL.Milliseconds()).Scan(&n)
+	return n > 0, err
+}
+
+// retryRestores runs again each approved restore of agent's that waits for the task block (#30), once a task's end or
+// an attach's may have let it go; the sweep runs each every minute too.
+func (s *server) retryRestores(agent string) {
+	for _, id := range s.pendingIDs(`agent=? AND task != '' AND state='approved' AND approved_at > ? AND json_extract(op, '$.name') = 'workspace.restore'`,
+		agent, s.clock().UnixMilli()-approvalTTL.Milliseconds()) {
+		s.executeLater(id)
+	}
+}
+
+// taskEnded runs once a stop ended task's registry row: its quote recon alerts (#356), then its agent's approved
+// restores, which may wait for that task's end (#30).
+func (s *server) taskEnded(task string) {
+	s.quoteEnded(task)
+	if agent, _, _, err := s.taskAgent(task); err == nil && agent != "" {
+		s.retryRestores(agent)
+	}
+}
+
+// wsHold takes the lock of the workspace an approved snapshot or restore names, for its execution id, before its
+// re-checks (#30): BUSY past restoreWait, the row refused with no INTENT. A P whose workspace this can't name takes
+// none, and its Recheck refuses it.
+func (s *server) wsHold(id string, p pendingP) (unlock func(), rep reply) {
+	ws := ""
+	switch {
+	case s.tasks == nil:
+	case p.Name == "workspace.restore":
+		r, _ := restoreOf(p)
+		ws = r.ws
+	case s.tasks.cfg.Accounts != nil:
+		if acct, err := s.tasks.cfg.Accounts.Lookup(p.Agent); err == nil {
+			ws = accounts.WorkspaceSubject(acct.Name, int(acct.UID))
+		}
+	}
+	if ws == "" {
+		return func() {}, nil
+	}
+	if unlock = s.tasks.wsLock(ws, restoreWait); unlock == nil {
+		return nil, s.refusal(id, floor(ops.Busy, "", p.Name), errBusy.Error())
+	}
+	return unlock, nil
 }
 
 // releaseUndo lifts undo:<id>, the task block of agent that undo execution id took, unless its row is still
@@ -216,33 +298,88 @@ func (s *server) releaseUndos() {
 	}
 }
 
-// restoreP is an undo's P as its executor reads it: the snapshot, the workspace subject its taint epochs bind, and its
-// bound inputs.
+// restoreP is a restore's P as its executor reads it: the snapshot, the workspace subject its taint epochs bind, and
+// its bound inputs; task is the task that made the snapshot (createdBy).
 type restoreP struct {
 	snap, ws, agent, task, kind, pre, tree, cur string
+}
+
+// restoreOf reads p with its own reader: an undo's (readRestore), or with a task, an agent's (readAgentRestore).
+func restoreOf(p pendingP) (restoreP, bool) {
+	if p.Task == "" {
+		return readRestore(p)
+	}
+	return readAgentRestore(p)
+}
+
+// restoreFields are the snapshot and bound inputs every restore's P holds, and its one workspace subject of the
+// agent's among the taint epochs P binds.
+func restoreFields(p pendingP) (restoreP, bool) {
+	r := restoreP{snap: str(p.args, "id"), agent: str(p.bound, "agent"), task: str(p.bound, "createdBy"), kind: str(p.bound, "kind"),
+		pre: str(p.bound, "preRestore"), tree: str(p.bound, "treeDigest"), cur: str(p.bound, "currentDigest")}
+	n := 0
+	for sub := range p.TaintEpochs {
+		if strings.HasPrefix(sub, "workspace:"+r.agent+"#") {
+			r.ws, n = sub, n+1
+		}
+	}
+	_, snapBound := p.TaintEpochs["snap:"+r.snap]
+	return r, p.Agent == r.agent && n == 1 && snapBound && ids.Is(ids.Snap, r.snap) && ids.Is(ids.Snap, r.pre) && ids.Is(ids.Task, r.task)
 }
 
 // readRestore reads p as an undo's P: human-started, the restore of a snapshot P names, its taintEpochs exactly the
 // agent's workspace and the snapshot.
 func readRestore(p pendingP) (restoreP, bool) {
-	r := restoreP{snap: str(p.args, "id"), agent: str(p.bound, "agent"), task: str(p.bound, "createdBy"), kind: str(p.bound, "kind"),
-		pre: str(p.bound, "preRestore"), tree: str(p.bound, "treeDigest"), cur: str(p.bound, "currentDigest")}
-	for sub := range p.TaintEpochs {
-		if strings.HasPrefix(sub, "workspace:"+r.agent+"#") {
-			r.ws = sub
-		}
-	}
-	_, snapBound := p.TaintEpochs["snap:"+r.snap]
-	return r, p.Task == "" && p.Agent == r.agent && r.ws != "" && snapBound && len(p.TaintEpochs) == 2 && ids.Is(ids.Snap, r.snap) &&
-		ids.Is(ids.Snap, r.pre) && ids.Is(ids.Task, r.task)
+	r, ok := restoreFields(p)
+	return r, ok && p.Task == "" && len(p.TaintEpochs) == 2
 }
 
-// restoreExec is workspace.restore's executor for an undo's P, a human-only one (humanOnly). It runs in rootd.
+// readAgentRestore reads p as an agent's restore P (#30): the ask of a task, P's own, of a snapshot P names, its
+// taintEpochs that task's full set, its own subject included, with the snapshot's, which its binder read through the
+// view of the task that made it, createdBy.
+func readAgentRestore(p pendingP) (restoreP, bool) {
+	r, ok := restoreFields(p)
+	_, own := p.TaintEpochs["task:"+p.Task]
+	return r, ok && ids.Is(ids.Task, p.Task) && own
+}
+
+// restoreExec is workspace.restore's executor, for a human's undo and an agent's ask alike. It runs in rootd.
 type restoreExec struct{}
 
-// Bind: the floor never binds a restore (humanOnly); only a human's undo makes its P.
-func (restoreExec) Bind(*server, *bindCtx, map[string]any) (binding, reply) {
-	return binding{}, deny(floor(ops.FloorNever, "never_available", "workspace.restore"), "floor.not_built")
+// Bind is an agent's restore of one of its workspace's snapshots (#30), which the resolver found by id in the caller's
+// own workspace: what an undo binds (bindRestore), so no nested subvolume (NESTED_SUBVOLUME, the workspace tainted),
+// the taint of the workspace and of snap:<id> in the view of the task that made the snapshot, and the diff of the live
+// tree against it. P's taint epochs are the task's own, with the snapshot's (floorOp). The task runs, so the walk runs
+// beside its writes: a tree that changes after it is the executor's STALE{cas_changed}. A quote reads no workspace file
+// and calls no service, so its price is never exact: the nested check and the walk can only refuse, and the snapshot's
+// taint can raise the ask to the CLI.
+func (restoreExec) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
+	const name = "workspace.restore"
+	b := binding{args: args}
+	if c.skipped("refuse") {
+		c.skipped("raise")
+		return b, nil
+	}
+	t, snap := s.tasks, c.res.snap
+	if !s.snapshots() {
+		return b, deny(floor(ops.FloorNever, "never_available", name), "floor.not_built")
+	}
+	ws := accounts.WorkspaceSubject(c.row.agent, c.row.uid)
+	acct, err := t.cfg.Accounts.Lookup(c.row.agent)
+	if err != nil || accounts.WorkspaceSubject(acct.Name, int(acct.UID)) != ws {
+		return b, denyBecause(floor(ops.EffectFailed, "", name), "floor.restore", fmt.Sprintf("agent %s is not the task's: %v", c.row.agent, err))
+	}
+	bound, epochs, err := s.bindRestore(acct, snap.task, snap.id, ws, snap.kind, ids.New(ids.Snap))
+	switch {
+	case errors.Is(err, errNested):
+		return b, denyBecause(floor(ops.NestedSubvolume, "", name), "floor.nested", escaped(err.Error()))
+	case errors.Is(err, errView):
+		return b, denyBecause(floor(ops.AuditUnavailable, "", name), "audit.no_taint", err.Error())
+	case err != nil:
+		return b, denyBecause(floor(ops.EffectFailed, "", name), "floor.restore", err.Error())
+	}
+	b.bound, b.epochs = bound, epochs
+	return b, nil
 }
 
 // Recheck runs with the agent's task block held (restoreHold), so no task or attach is live: the agent is the one P
@@ -251,9 +388,9 @@ func (restoreExec) Bind(*server, *bindCtx, map[string]any) (binding, reply) {
 // live tree has the bound digest (STALE{cas_changed}). Then a leftover copy from an earlier restore goes, and the
 // pre-restore snapshot, with the id P binds, keeps the live tree before the INTENT.
 func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) reply {
-	r, ok := readRestore(p)
+	r, ok := restoreOf(p)
 	if !ok || s.tasks == nil || s.tasks.cfg.Btrfs == nil {
-		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the stored P is not an undo's, or this rootd takes no snapshots")
+		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the stored P is not a restore's, or this rootd takes no snapshots")
 	}
 	t := s.tasks
 	gone := func(why string) reply { return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", p.Name), why) }
@@ -267,7 +404,7 @@ func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) 
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the workspace_snapshots table: "+err.Error())
 	}
 	if n != 1 {
-		return gone("snapshot " + r.snap + " is gone, or is not the one the undo bound")
+		return gone("snapshot " + r.snap + " is gone, or is not the one the restore bound")
 	}
 	if err := t.noNested(acct); err != nil {
 		return s.refusal(id, floor(ops.Busy, "", p.Name), err.Error())
@@ -278,7 +415,7 @@ func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) 
 	}
 	if v[0].Epoch != p.TaintEpochs[r.ws] || v[1].Epoch != p.TaintEpochs["snap:"+r.snap] {
 		return s.refusal(id, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: p.Name, By: "floor"}),
-			"a taint epoch moved since the undo was bound: agentbox task undo makes a new one")
+			"a taint epoch moved since the restore was bound: a new ask or agentbox task undo binds it again")
 	}
 	d, err := treeDigest(acct.Workspace)
 	if err != nil {
@@ -286,7 +423,7 @@ func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) 
 	}
 	if d != r.cur {
 		return s.refusal(id, ops.Deny(ops.Stale, "cas_changed", ops.Slots{Op: p.Name, By: "floor"}),
-			"the workspace changed since the undo was bound: agentbox task undo makes a new one")
+			"the workspace changed since the restore was bound: a new ask or agentbox task undo binds it again")
 	}
 	// a rootd that died mid-restore left it: before the swap a copy of the snapshot, after it the tree the pre-restore
 	// snapshot holds, so neither is lost
@@ -296,7 +433,11 @@ func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) 
 		}
 		log.Printf("pending %s: deleted %s, left by an earlier restore", id, next)
 	}
-	if _, err := t.snapshot(acct, "task:"+r.task, r.task, "pre-restore", r.pre); err != nil {
+	origin := "rootd" // an agent's restore: its INTENT is the gate's, which auditd refuses in disk-full mode
+	if p.Task == "" {
+		origin = "admin"
+	}
+	if err := t.snapshotLocked(acct, "task:"+r.task, r.task, "pre-restore", r.pre, origin); err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the pre-restore snapshot: "+err.Error())
 	}
 	return nil
@@ -310,7 +451,7 @@ func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 // rename, both under the scan lock, so a scan of the replaced tree can't check the workspace again (#222). The old
 // tree goes after: the pre-restore snapshot holds it.
 func (restoreExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
-	r, _ := readRestore(p)
+	r, _ := restoreOf(p)
 	t := s.tasks
 	acct, err := t.cfg.Accounts.Lookup(r.agent)
 	if err != nil {
@@ -334,7 +475,7 @@ func (restoreExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) e
 	if err := t.cfg.Btrfs.Delete(next); err != nil {
 		log.Printf("pending %s: the replaced workspace %s: %v", id, next, err)
 	}
-	log.Printf("pending %s: workspace %s restored from %s (task %s's start; pre-restore %s)", id, r.ws, r.snap, r.task, r.pre)
+	log.Printf("pending %s: workspace %s restored from %s (%s, made by task %s; pre-restore %s)", id, r.ws, r.snap, r.kind, r.task, r.pre)
 	return effectOut{}
 }
 
@@ -342,15 +483,15 @@ func (restoreExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) e
 // the claim, nothing else wrote the workspace. The snapshot's tree is there: executed; the one P bound: failed, the
 // swap never ran; any other: indeterminate, for op resolve. A leftover copy goes, and then the task block.
 func (restoreExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
-	r, ok := readRestore(p)
+	r, ok := restoreOf(p)
 	if !ok || s.tasks == nil {
-		rep := s.result(row.ID, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the stored P is not an undo's, or this rootd has no tasks")
+		rep := s.result(row.ID, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the stored P is not a restore's, or this rootd has no tasks")
 		s.releaseUndo(p.Agent, row.ID)
 		return rep
 	}
 	acct, err := s.tasks.cfg.Accounts.Lookup(r.agent)
 	if err != nil {
-		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": fmt.Sprintf("the undo's agent %s: %v", r.agent, err)}
+		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": fmt.Sprintf("the restore's agent %s: %v", r.agent, err)}
 	}
 	d, err := treeDigest(acct.Workspace)
 	if err != nil {
@@ -366,9 +507,9 @@ func (restoreExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	case r.tree:
 		rep = s.result(row.ID, p, "executed", ops.Denial{}, nil, "")
 	case r.cur:
-		rep = s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "the live tree is the one the undo bound: the swap never ran")
+		rep = s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "the live tree is the one the restore bound: the swap never ran")
 	default:
-		rep = s.result(row.ID, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the live tree is neither the snapshot's nor the one the undo bound")
+		rep = s.result(row.ID, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the live tree is neither the snapshot's nor the one the restore bound")
 	}
 	s.releaseUndo(r.agent, row.ID)
 	return rep
@@ -388,5 +529,8 @@ func (t *tasks) noNested(acct Account) error {
 	if err := t.audit(map[string]any{"type": "TAINT", "subject": ws, "source": "nested_subvolume"}); err != nil {
 		log.Printf("%s: NESTED_SUBVOLUME: the workspace taint was not ACKed: %v", ws, err)
 	}
-	return fmt.Errorf("%s: the workspace holds nested subvolumes %q; remove them by hand first", ops.NestedSubvolume, n)
+	return fmt.Errorf("%w: the workspace holds nested subvolumes %q; remove them by hand first", errNested, n)
 }
+
+// errNested is a workspace that holds nested subvolumes: NESTED_SUBVOLUME (§4.1).
+var errNested = errors.New(ops.NestedSubvolume.String())
