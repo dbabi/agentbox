@@ -315,7 +315,8 @@ func TestWorkdirSymlink(t *testing.T) {
 }
 
 // A whiteout must name an entry of its dir (#816, CVE-2026-79699): with "", "." or ".." after .wh., its target is the
-// dir itself or the one above it, and containers/storage 1.61.0 acts on that dir. The opaque marker is no such whiteout.
+// dir itself or the one above it, and containers/storage 1.61.0 acts on that dir. The opaque marker is no such
+// whiteout.
 func TestWhiteoutNames(t *testing.T) {
 	for _, c := range []struct {
 		name   string
