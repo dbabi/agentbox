@@ -841,6 +841,8 @@ The content store's gate is a block of the quota gate. It needs the `quota` bloc
 caffeinate -i hack/quota-ntfy-gate.sh install quota cas
 ```
 
+It writes `PASS` and `FAIL` lines to `.vm/quota-ntfy-gate.txt`, like the rest of that gate.
+
 The OS planner's gate needs the internet: the Ubuntu archive and Tailscale's package repository. Its `fill` block runs alone, on a box of its own:
 
 ```sh
@@ -848,7 +850,7 @@ caffeinate -i hack/osplan-gate.sh install lists plan reads admission maint
 caffeinate -i hack/osplan-gate.sh install fill
 ```
 
-It writes `PASS` and `FAIL` lines to `.vm/quota-ntfy-gate.txt`, like the rest of that gate.
+It writes `PASS` and `FAIL` lines to `.vm/osplan-gate.txt`.
 
 The app accounts gate is a block of the accounts gate. It runs after `install`, on a fresh box:
 
