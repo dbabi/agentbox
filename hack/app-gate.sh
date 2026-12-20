@@ -71,8 +71,8 @@ box() { { echo ". /run/ag/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
 approve() { k=$(mktemp "$VM/sig.XXXXXX") && printf %s "$(box "h $2")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm" > "$k" &&
   r=$(hack/vm.sh ssh "$B pending approve --id $2" < "$k" 2>>"$LOG"); rm -f "$k"; echo "approve $2: $r" >> "$LOG"
   if [ "$r" = '{"ok":true,"state":"approved"}' ]; then log "PASS $1"; else log "FAIL $1"; fi; }
-# id NAME: the pending id a check stored as $G/NAME.id
-id() { box "cat \$G/$1.id"; }
+# rowid NAME: the pending id a check stored as $G/NAME.id
+rowid() { box "cat \$G/$1.id"; }
 
 for s; do case $s in
 install)
@@ -228,7 +228,7 @@ EOF
 bctx ba web "Containerfile=$(cf 'COPY . /app' 'RUN /app/probe' 'RUN cat /app/marker' 'CMD ["/app/run"]')" && deploy ba web web && id=$(pnd $G/rep) &&
   [ -n "$id" ] && echo $id > $G/web1.id && sleep 3 && [ -z "$(app ba web m)" ] && ! getent passwd | grep -q '^app-' && [ "$(built $id)" = 0 ]
 EOF
-  approve "  ... a human approves it" "$(id web1)"
+  approve "  ... a human approves it" "$(rowid web1)"
   vcheck "  ... then the build runs once, as app-<M>: the row records the image, the context, manifest, Containerfile and base digests and deployed_at, CAS holds the context for app:<M>, logs/build.log has the build's output, and build/ and the saved archive are gone" <<'EOF'
 id=$(cat $G/web1.id) && waitst $id executed 900 && m=$(app ba web m) && img=$(app ba web image_digest) && echo "app-$m image $img" && echo $img > $G/web.img1 &&
   [ -n "$img" ] && [ "$(sq "select json_extract(result, '\$.digest') from pending where id=?" $id)" = "$img" ] && [ "$(built $id)" = 1 ] &&
@@ -247,7 +247,7 @@ images ba web > $G/img.before && bctx ba web2 "Containerfile=$(cf 'COPY . /app' 
   deploy ba web web2 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/web2.id && [ "$(bnd $id containerfileDigest)" != "$(app ba web containerfile_digest)" ] &&
   sleep 5 && [ "$(built $id)" = 0 ] && images ba web | cmp -s - $G/img.before && [ "$(app ba web image_digest)" = "$(cat $G/web.img1)" ]
 EOF
-  approve "  ... a human approves it" "$(id web2)"
+  approve "  ... a human approves it" "$(rowid web2)"
   vcheck "  ... after it the build runs once, and the row records the new image with the first as its previous, and moves the holders" <<'EOF'
 id=$(cat $G/web2.id) && old=$(cat $G/web.img1) && waitst $id executed 900 && new=$(app ba web image_digest) && echo $new > $G/web.img2 &&
   [ "$(built $id)" = 1 ] && [ -n "$new" ] && [ "$new" != "$old" ] && [ "$(app ba web prev_image_digest)" = "$old" ] &&
@@ -266,14 +266,14 @@ EOF
   vcheck "ARCH15-1: a deploy asks; its context's marker is changed in the workspace after the submit" <<'EOF'
 bctx ba m1 marker=one && deploy ba web m1 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/m1.id && printf 'two\n' > $WS/ba/m1/marker
 EOF
-  approve "  ... a human approves it" "$(id m1)"
+  approve "  ... a human approves it" "$(rowid m1)"
   vcheck "  ... the build got the bound bytes: RUN printed one, never two" <<'EOF'
 id=$(cat $G/m1.id) && waitst $id executed 900 && l=$(ad ba web)/logs/build.log && grep -qx one $l && ! grep -qx two $l && [ "$(built $id)" = 1 ]
 EOF
   vcheck "ARCH15-1: a deploy asks, and rootd's runner will hold before its claim" <<'EOF'
 bctx ba m2 marker=three && deploy ba web m2 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/m2.id && touch $G/hold
 EOF
-  approve "  ... a human approves it" "$(id m2)"
+  approve "  ... a human approves it" "$(rowid m2)"
   vcheck "  ... while the claim is held, its marker changes in the workspace; then the build got the bound bytes: three, never four" <<'EOF'
 id=$(cat $G/m2.id) && sleep 2 && [ "$(st $id)" = approved ] && printf 'four\n' > $WS/ba/m2/marker && rm -f $G/hold && waitst $id executed 900 &&
   l=$(ad ba web)/logs/build.log && grep -qx three $l && ! grep -qx four $l && [ "$(built $id)" = 1 ]
@@ -281,7 +281,7 @@ EOF
   vcheck "ARCH15-1: a deploy asks, and rootd's runner will hold before its claim" <<'EOF'
 bctx ba m3 marker=five && deploy ba web m3 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/m3.id && touch $G/hold
 EOF
-  approve "  ... a human approves it" "$(id m3)"
+  approve "  ... a human approves it" "$(rowid m3)"
   vcheck "  ... its snapshot cas/ctx/<casDigest> goes while the claim is held: the row is refused STALE{cas_changed} with no INTENT and no build, and the app keeps its image" <<'EOF'
 id=$(cat $G/m3.id) && img=$(app ba web image_digest) && sleep 2 && [ "$(st $id)" = approved ] && rm -rf $CAS/ctx/$(bnd $id casDigest) && rm -f $G/hold &&
   waitst $id refused 120 && [ "$(rsn $id)" = STALE:cas_changed ] && [ "$(recs $id INTENT)" = 0 ] && [ "$(built $id)" = 0 ] && [ "$(app ba web image_digest)" = "$img" ]
@@ -294,7 +294,7 @@ EOF
     vcheck "the image check: a build with '$l1' and '$l2' asks" <<EOF
 bctx ba i$n "Containerfile=\$(cf 'COPY . /app' '$l1' '$l2' 'CMD ["/app/run"]')" && deploy ba web i$n && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/i$n.id
 EOF
-    approve "  ... a human approves it" "$(id i$n)"
+    approve "  ... a human approves it" "$(rowid i$n)"
     vcheck "  ... the build runs and the check refuses its image: EFFECT_FAILED{$what} to the agent, $code in the DENY record the human reads with agentbox audit denial; the image is removed, and the app keeps its image" <<EOF
 id=\$(cat \$G/i$n.id) && img=\$(app ba web image_digest) && images ba web > \$G/img.before && waitst \$id failed 900 && [ "\$(rsn \$id)" = EFFECT_FAILED:$what ] &&
   [ "\$(built \$id)" = 1 ] && denied \$id $what $code && [ "\$(app ba web image_digest)" = "\$img" ] && images ba web | cmp -s - \$G/img.before
@@ -305,7 +305,7 @@ bctx ba md "Containerfile=$(cf 'COPY . /app' 'RUN stat -c "%a %n" /app/d700 /app
   d=$WS/ba/md && mkdir -m 0700 $d/d700 && printf a > $d/d700/f600 && chmod 0600 $d/d700/f600 && printf b > $d/f700 && chmod 0700 $d/f700 &&
   printf c > $d/f644 && chmod 0644 $d/f644 && printf e > $d/f755 && chmod 0755 $d/f755 && chown -R ag-ba $d && deploy ba web md && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/md.id
 EOF
-  approve "  ... a human approves it" "$(id md)"
+  approve "  ... a human approves it" "$(rowid md)"
   vcheck "  ... (the build's stat)" <<'EOF'
 id=$(cat $G/md.id) && waitst $id executed 900 && l=$(ad ba web)/logs/build.log && grep -qx '555 /app/d700' $l && grep -qx '444 /app/d700/f600' $l &&
   grep -qx '555 /app/f700' $l && grep -qx '444 /app/f644' $l && grep -qx '555 /app/f755' $l && [ "$(app ba web ctx_digest)" = "$(bnd $id casDigest)" ]
@@ -313,7 +313,7 @@ EOF
   vcheck "CVE-2025-4953: a build whose RUN sleeps asks" <<'EOF'
 bctx ba sl "Containerfile=$(cf 'COPY . /app' 'RUN sleep 30' 'CMD ["/app/run"]')" && deploy ba web sl && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/sl.id
 EOF
-  approve "  ... a human approves it" "$(id sl)"
+  approve "  ... a human approves it" "$(rowid sl)"
   vcheck "  ... while RUN runs, in the build unit's cgroup: build/ is root's 0750 with the app's group and the context copy root's 0555 with files 0444, so app-<M> can't write either, and its RUN's process runs as app-<M> inside agentbox-build-<id>" <<'EOF'
 id=$(cat $G/sl.id) && m=$(app ba web m) && u=$((71000 + m)) && i=0; until p=$(pgrep -u $u -x sleep | head -1) && [ -n "$p" ]; do i=$((i+1)); [ $i -lt 300 ] || exit 1; sleep 1; done
   b=$(ad ba web)/build c=$(ad ba web)/build/$(bnd $id casDigest) && stat -c '%U %G %a %n' $b $c $c/* && cat /proc/$p/cgroup &&
@@ -324,7 +324,7 @@ EOF
   vcheck "with auditd down, nothing builds: a deploy asks, and rootd's runner will hold before its claim" <<'EOF'
 bctx ba ad marker=six && deploy ba web ad && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/ad.id && touch $G/hold
 EOF
-  approve "  ... a human approves it" "$(id ad)"
+  approve "  ... a human approves it" "$(rowid ad)"
   vcheck "  ... auditd stops before the claim: no INTENT is ACKed, no build runs, and once auditd is back the row ends unexecuted, the app keeping its image" <<'EOF'
 id=$(cat $G/ad.id) && img=$(app ba web image_digest) && sleep 2 && [ "$(st $id)" = approved ] &&
   systemctl stop agentbox-auditd.service 'agentbox-auditd-*.socket' && rm -f $G/hold && sleep 15 && [ "$(built $id)" = 0 ] && echo "auditd down: $(st $id) $(rsn $id)"
@@ -344,7 +344,7 @@ printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_CRASH=%s:
   rm -f \$G/hold \$G/crash-$n && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service &&
   bctx bb r$n "Containerfile=\$(cf 'COPY . /app' 'RUN sleep 20' 'CMD ["/app/run"]')" && deploy bb r$n r$n && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/r$n.id
 EOF
-    approve "  ... a human approves it" "$(id r$n)"
+    approve "  ... a human approves it" "$(rowid r$n)"
     if [ $n = building ]; then
       vcheck "  ... rootd dies with the build unit running; at its restart the reconcile stops the unit, ends the row failed with no second build, and the new app's row is failed, keeping its M, with no image" <<'EOF'
 id=$(cat $G/rbuilding.id) && i=0; until [ -e $G/crash-building ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done && echo "crashed after $i s" &&
