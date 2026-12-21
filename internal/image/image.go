@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"os"
 	"path"
@@ -71,6 +72,13 @@ const (
 )
 
 var maxUnpacked int64 = 64 << 30 // a var: tests lower it
+
+// maxBlobs is how many blobs an archive may hold: a manifest's MaxLayers layers, its config and itself, and a pulled
+// base's index (FromLayout writes no more). maxLinks is how many links one layer may hold while WORKDIR is set: its
+// check keeps each one (scanLayer), and an app's build output is the agent's to fill (#748). A var: tests lower it.
+const maxBlobs = MaxLayers + 4
+
+var maxLinks = 1 << 20
 
 // Refused is a typed refusal: Code is one of the constants above.
 type Refused struct{ Code, Detail string }
@@ -172,9 +180,8 @@ func Tar(files map[string][]byte) []byte {
 var blobName = regexp.MustCompile(`^blobs/sha256/[0-9a-f]{64}$`)
 
 type blob struct {
-	size  int64
-	ok    bool   // its bytes hash to its name
-	bytes []byte // kept for blobs up to maxJSON
+	size int64
+	ok   bool // its bytes hash to its name
 }
 
 // ArchiveCheck opens the archive at p once, with O_NOFOLLOW, and checks it (#173): the one check of every archive
@@ -190,7 +197,8 @@ func ArchiveCheck(p string) (string, error) {
 
 // check is ArchiveCheck with all it read: in order, the layout, every blob's sha256 and size, the
 // manifest-config-layers graph, each layer's diff_id, then the config (configOf) and WORKDIR against the layers. It
-// reads the one file it opened twice and keeps only the small blobs in memory.
+// reads the one file it opened twice, and the manifest and the config a third time each (smallBlob): the first read
+// keeps no blob's bytes, so no number of small blobs costs memory (#748).
 func check(p string) (Image, error) {
 	fh, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, syscall.ELOOP) {
@@ -220,17 +228,15 @@ func check(p string) (Image, error) {
 			}
 			return err
 		case blobName.MatchString(name):
+			if len(blobs) == maxBlobs {
+				return refuse(BadArchive, "more than %d blobs", maxBlobs)
+			}
 			h := sha256.New()
-			var keep bytes.Buffer
-			n, err := io.Copy(io.MultiWriter(h, &capWriter{&keep, maxJSON}), r)
+			n, err := io.Copy(h, r)
 			if err != nil {
 				return err
 			}
-			b := &blob{size: n, ok: hex.EncodeToString(h.Sum(nil)) == name[len("blobs/sha256/"):]}
-			if n <= maxJSON {
-				b.bytes = keep.Bytes()
-			}
-			blobs["sha256:"+name[len("blobs/sha256/"):]] = b
+			blobs["sha256:"+name[len("blobs/sha256/"):]] = &blob{size: n, ok: hex.EncodeToString(h.Sum(nil)) == name[len("blobs/sha256/"):]}
 			return nil
 		}
 		return refuse(BadArchive, "unexpected entry %.80q", name)
@@ -245,7 +251,7 @@ func check(p string) (Image, error) {
 	if err := annotations(x.Manifests[0].Annotations, allowed); err != nil {
 		return Image{}, err
 	}
-	mb, err := content(blobs, x.Manifests[0], true)
+	mb, err := content(fh, blobs, x.Manifests[0], true)
 	if err != nil {
 		return Image{}, err
 	}
@@ -253,7 +259,7 @@ func check(p string) (Image, error) {
 	if err != nil {
 		return Image{}, err
 	}
-	cb, err := content(blobs, m.Config, true)
+	cb, err := content(fh, blobs, m.Config, true)
 	if err != nil {
 		return Image{}, err
 	}
@@ -265,7 +271,7 @@ func check(p string) (Image, error) {
 		return Image{}, refuse(BadArchive, "the config's rootfs does not list one diff_id per layer")
 	}
 	for _, l := range m.Layers {
-		if _, err := content(blobs, l, false); err != nil {
+		if _, err := content(fh, blobs, l, false); err != nil {
 			return Image{}, err
 		}
 	}
@@ -498,8 +504,9 @@ func members(b []byte) ([]member, error) {
 	return out, nil
 }
 
-// content is the checked blob of d: present once, its bytes hashing to its name, of d's size.
-func content(blobs map[string]*blob, d descriptor, small bool) ([]byte, error) {
+// content is the checked blob of d: present once, its bytes hashing to its name, of d's size; with small, its bytes,
+// at most maxJSON, read again from fh (smallBlob).
+func content(fh *os.File, blobs map[string]*blob, d descriptor, small bool) ([]byte, error) {
 	b := blobs[d.Digest]
 	switch {
 	case b == nil:
@@ -508,10 +515,36 @@ func content(blobs map[string]*blob, d descriptor, small bool) ([]byte, error) {
 		return nil, refuse(BlobMismatch, "blob %.80s does not hash to its name", d.Digest)
 	case b.size != d.Size:
 		return nil, refuse(BlobMismatch, "blob %.80s is %d bytes, its descriptor says %d", d.Digest, b.size, d.Size)
-	case small && b.bytes == nil:
+	case !small:
+		return nil, nil
+	case b.size > maxJSON:
 		return nil, refuse(BadArchive, "blob %.80s over %d bytes", d.Digest, maxJSON)
 	}
-	return b.bytes, nil
+	return smallBlob(fh, d)
+}
+
+// smallBlob reads blob d again from the archive in fh: the first entry of its name, which the first read found once
+// and regular, past every other entry by a seek of the file (archive/tar seeks an io.Seeker), and its bytes must hash
+// to d's digest and be d's size again.
+func smallBlob(fh *os.File, d descriptor) ([]byte, error) {
+	if _, err := fh.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	want := "blobs/sha256/" + strings.TrimPrefix(d.Digest, "sha256:")
+	for tr := tar.NewReader(fh); ; {
+		h, err := tr.Next()
+		if err != nil {
+			return nil, refuse(BlobMismatch, "blob %.80s changed between the reads (%v)", d.Digest, err)
+		}
+		if strings.TrimPrefix(path.Clean(h.Name), "./") != want {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(tr, maxJSON+1))
+		if err != nil || digestOf(b) != d.Digest || int64(len(b)) != d.Size {
+			return nil, refuse(BlobMismatch, "blob %.80s changed between the reads (%v)", d.Digest, err)
+		}
+		return b, nil
+	}
 }
 
 var reDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -556,12 +589,13 @@ func walk(fh *os.File, f func(name string, r io.Reader) error) error {
 
 // layerFacts is one layer's diff_id and what it does to WORKDIR's path: entries set a type, whiteouts delete unless a
 // dir of the same layer replaces them, an opaque marker empties a dir of what the layers below put in it. through is an
-// entry the layer writes below one of its own symlinks or hard links, if WORKDIR is set.
+// entry the layer writes below one of its own symlinks or hard links, if WORKDIR is set. Each map holds only paths on
+// WORKDIR's path, the only ones apply reads, so a layer of any number of entries keeps at most maxDepth+1 in each.
 type layerFacts struct {
 	diffID  string
 	set     map[string]byte
 	deleted map[string]bool
-	opaque  []string
+	opaque  map[string]bool
 	through string
 }
 
@@ -575,8 +609,10 @@ func scanLayer(r io.Reader, gz bool, wd string, left *int64) (*layerFacts, error
 		}
 		src = z
 	}
-	f := &layerFacts{set: map[string]byte{}, deleted: map[string]bool{}}
-	links := map[string]bool{} // the layer's symlinks and hard links: a hard link can name a symlink
+	f := &layerFacts{set: map[string]byte{}, deleted: map[string]bool{}, opaque: map[string]bool{}}
+	// the layer's symlinks and hard links (a hard link can name a symlink), by a hash of each path: a collision can only
+	// refuse a layer, never pass one
+	links, seed := map[uint64]bool{}, maphash.MakeSeed()
 	tee := io.TeeReader(&unpacked{src, left}, h)
 	tr := tar.NewReader(tee)
 	for {
@@ -599,19 +635,24 @@ func scanLayer(r io.Reader, gz bool, wd string, left *int64) (*layerFacts, error
 		// links on the way, so an entry below one lands where its name does not say. A build writes none there.
 		if wd != "" {
 			for q := path.Dir(p); q != "/" && f.through == ""; q = path.Dir(q) {
-				if links[q] {
+				if links[maphash.String(seed, q)] {
 					f.through = p
 				}
 			}
 			if hd.Typeflag == tar.TypeSymlink || hd.Typeflag == tar.TypeLink {
-				links[p] = true
+				if len(links) == maxLinks {
+					return nil, refuse(Workdir, "a layer of more than %d links, with WORKDIR %.80q: its check keeps each", maxLinks, wd)
+				}
+				links[maphash.String(seed, p)] = true
 			}
 		}
 		dir, base := path.Split(p)
 		dir = path.Clean(dir)
 		switch {
 		case base == ".wh..wh..opq":
-			f.opaque = append(f.opaque, dir)
+			if dir == "/" || on(dir, wd) {
+				f.opaque[dir] = true
+			}
 		case strings.HasPrefix(base, ".wh."):
 			// "", "." or ".." name no entry of dir but dir itself or the one above, which containers/storage 1.61.0
 			// acts on (CVE-2026-79699, #816): upstream refuses them too
@@ -619,7 +660,9 @@ func scanLayer(r io.Reader, gz bool, wd string, left *int64) (*layerFacts, error
 			if n == "" || n == "." || n == ".." {
 				return nil, refuse(LayerName, "%.80q is a whiteout that names no entry of its directory", hd.Name)
 			}
-			f.deleted[path.Join(dir, n)] = true
+			if d := path.Join(dir, n); on(d, wd) {
+				f.deleted[d] = true
+			}
 		default:
 			if hd.Typeflag == tar.TypeDir {
 				delete(f.deleted, p) // overlay: the dir replaces the whiteout before it, and merges with the dirs below
@@ -669,7 +712,7 @@ func on(p, wd string) bool { return p != "/" && (p == wd || strings.HasPrefix(wd
 func (f *layerFacts) apply(fs map[string]byte) map[string]byte {
 	out := map[string]byte{}
 	gone := func(p string) bool {
-		for _, d := range f.opaque {
+		for d := range f.opaque {
 			if strings.HasPrefix(p, d+"/") || d == "/" {
 				return true
 			}
@@ -690,19 +733,6 @@ func (f *layerFacts) apply(fs map[string]byte) map[string]byte {
 		out[p] = t
 	}
 	return out
-}
-
-// capWriter keeps at most n bytes and drops the rest.
-type capWriter struct {
-	b *bytes.Buffer
-	n int
-}
-
-func (w *capWriter) Write(p []byte) (int, error) {
-	if room := w.n + 1 - w.b.Len(); room > 0 {
-		w.b.Write(p[:min(len(p), room)])
-	}
-	return len(p), nil
 }
 
 // CheckRelease checks that the file at p is the one the signed release's SHA256SUMS (sha256sum format) lists as name.

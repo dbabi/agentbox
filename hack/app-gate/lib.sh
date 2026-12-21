@@ -4,11 +4,12 @@
 M=/var/lib/agentbox B=/var/lib/agentbox/current/bin/agentbox DB=/var/lib/agentbox/rootd.db AU=/var/lib/agentbox/audit
 WS=/var/lib/agentbox/data/workspaces CAS=/var/lib/agentbox/cas BL=/var/lib/agentbox/control/apps/bases.list
 BD=/var/lib/agentbox/data/images/bases G=/run/ag RS=/run/systemd/system
+CM=/var/lib/agentbox/.app-gate-crashed # the crash hook's marker, CM-<point>: rootd can write only under ReadWritePaths
 # the planted base system.info lists: no build runs before #748, so its archive is never read
 BASE=registry.gate.test/app/base@sha256:$(printf gatebase | sha256sum | cut -c1-64) CFG=sha256:$(printf gatecfg | sha256sum | cut -c1-64)
 mkdir -p $G
 # sq SQL ARGS...: the first column of the first row of rootd.db, read-only
-sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True).execute(sys.argv[2],sys.argv[3:]).fetchone(); print("" if r is None else r[0])' $DB "$@"; }
+sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True).execute(sys.argv[2],sys.argv[3:]).fetchone(); print("" if r is None or r[0] is None else r[0])' $DB "$@"; }
 # bnd ID KEY: the bound KEY of row ID's P, as JSON
 bnd() { sq "select json_extract(op, '\$.bound.' || ?) from pending where id=?" "$2" "$1"; }
 rows() { sq 'select count(*) from pending'; }
@@ -72,3 +73,41 @@ alerts() { cat $AU/seg-*.jsonl | grep -c "\"type\":\"ALERT\".*\"reason\":\"$1\""
 recs() { cat $AU/seg-*.jsonl | grep "\"opId\":\"$1\"" | grep -c "\"type\":\"$2\"" || :; }
 # budget KEY=VALUE...: budgets.toml with just those keys, through budget.set
 budget() { for kv; do echo "${kv%%=*} = ${kv#*=}"; done | $B budget set >/dev/null; }
+
+# --- the build and recover stages (#748) ---
+# h ID: row ID's H, which approver #1 signs on the Mac; st ID: its state; rsn ID: its reason
+h() { sq 'select h from pending where id=?' "$1"; }
+st() { sq 'select state from pending where id=?' "$1"; }
+rsn() { sq "select coalesce(reason,'') from pending where id=?" "$1"; }
+# waitst ID STATE SECS: row ID reaches STATE within SECS seconds
+waitst() { i=0; until [ "$(st "$1")" = "$2" ]; do i=$((i+1)); [ $i -lt "$3" ] || { echo "row $1 is $(st "$1") $(rsn "$1") after $3 s"; return 1; }; sleep 1; done; }
+# final ID SECS: row ID leaves pending, approved and executing within SECS seconds; its state
+final() { i=0; while case $(st "$1") in pending|approved|executing) true ;; *) false ;; esac; do i=$((i+1)); [ $i -lt "$2" ] || break; sleep 1; done; st "$1"; }
+# rbase: the release's own base, which rootd pulls at its start (the internet), once system.info lists it ready
+rbase() { $B app base list | python3 -c 'import json,sys; b=[x["ref"] for x in json.load(sys.stdin)["bases"] if x["state"]=="ready" and x["ref"].startswith("docker.io/library/ubuntu:")]; print(b[0] if b else "")'; }
+# bctx AGENT NAME [FILE=TEXT...]: a build context: the manifest, a Containerfile FROM the release's base that copies the
+# context and prints its marker, run, marker (one) and the probe; each FILE=TEXT replaces or adds one, empty removes it
+bctx() { a=$1 d=$WS/$1/$2; shift 2; rm -rf "$d" && mkdir -p "$d" &&
+  printf '{"v":1,"port":8000,"exposure":"none","egress":[]}' > "$d/agentbox-app.json" &&
+  printf 'FROM %s\nCOPY . /app\nRUN cat /app/marker && echo\nCMD ["/app/run"]\n' "$(cat $G/rbase)" > "$d/Containerfile" &&
+  printf '#!/bin/sh\n' > "$d/run" && chmod 0755 "$d/run" && printf 'one\n' > "$d/marker" && cp $G/probe "$d/probe" && chmod 0755 "$d/probe" &&
+  for kv; do f=${kv%%=*}; mkdir -p "$(dirname "$d/$f")"; if [ -z "${kv#*=}" ]; then rm -f "$d/$f"; else printf '%s' "${kv#*=}" > "$d/$f"; fi; done &&
+  chown -R "ag-$a" "$d"; }
+# cf LINES...: a Containerfile FROM the release's base, one instruction an argument
+cf() { printf 'FROM %s\n' "$(cat $G/rbase)"; printf '%s\n' "$@"; }
+# app AGENT NAME COL: COL of AGENT's live app NAME; ad AGENT NAME: its data/images dir
+app() { sq "select $3 from apps where owner=? and name=? and state!='retired'" "$1" "$2"; }
+ad() { echo "$M/data/images/app-$(app "$1" "$2" m)"; }
+# images AGENT NAME: the image ids in the app's own podman, through its user manager, sorted
+images() { systemd-run --user -M "app-$(app "$1" "$2" m)@" --pipe --wait --quiet --collect podman images -q --no-trunc 2>/dev/null | sed 's/^sha256://' | sort; }
+# built ID: how many builds rootd started for row ID, in this boot's journal (build.go logs each unit it starts)
+built() { journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -c "pending $1: app-[0-9]* builds cas/ctx/[0-9a-f]* in unit agentbox-build-$1\$" || :; }
+# okdigest FILE: a reply's result digest, ok true only
+okdigest() { python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().split(" ",1)[1]); print((r.get("result") or {}).get("digest","") if r.get("ok") is True else "")' "$1"; }
+# denied ID WHAT CODE: the chain holds a DENY by floor of app.deploy, EFFECT_FAILED WHAT, for row ID's task, whose
+# detail names CODE, and agentbox audit denial shows it to the human
+denied() { t=$(sq 'select task from pending where id=?' "$1"); i=$(cat $AU/seg-*.jsonl | python3 -c 'import json,sys
+for l in sys.stdin:
+    r=json.loads(l); b=r.get("body") or {}
+    if r.get("type")=="DENY" and b.get("op")=="app.deploy" and b.get("task")==sys.argv[1] and b.get("code")=="EFFECT_FAILED" and b.get("what")==sys.argv[2] and b.get("detail","").startswith(sys.argv[3]+":"):
+        print(b["id"])' "$t" "$2" "$3" | tail -1) && [ -n "$i" ] && $B audit denial "$i" | tee /dev/stderr | grep -Eq "detail=\"?$3:"; }
