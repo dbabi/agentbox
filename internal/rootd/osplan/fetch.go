@@ -33,6 +33,12 @@ const (
 	unitExe  = "/tmp/agentbox"
 )
 
+// hidden is what a unit can't see (Props): agentbox's state; /etc/agentbox; agentboxd's, rootd's and auditd's
+// runtime dirs, whose sockets take uid 0 as rootd or an admin, so root there may add an approver or write rootd's
+// records; systemd's private socket and the system bus, which would run anything for it; the apps' sockets and data.
+const hidden = "/var/lib/agentbox -/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve " +
+	"/run/agentbox-audit -/run/agentbox-apps /run/systemd/private -/run/dbus -/srv"
+
 // Its files: apt's simulation and its URIs, which plan mode writes.
 const (
 	SimFile  = "sim.txt"
@@ -62,16 +68,17 @@ var (
 )
 
 // Props are a unit's properties in mode (#739): the release's APT_CONFIG; the host's apt dirs hidden, its /etc/apt by
-// the config dir bound over it, its lists and cache by empty read-only dirs; agentbox's own state out of reach; only
-// the capabilities apt needs to drop to _apt; and either no network (plan) or no private address but resolved's stub
-// (lists, debs): the firewall lets uid 0 open approvald's and each app's loopback port (Appendix B), and a mirror's
-// redirect must not reach them.
+// the config dir bound over it, its lists and cache by empty read-only dirs; agentbox's own state, the apps' data and
+// each socket that trusts uid 0 out of reach (hidden), as in the other fetchers' units; only the capabilities apt
+// needs to drop to _apt; and either no network (plan) or no private address but resolved's stub (lists, debs): the
+// firewall lets uid 0 open approvald's and each app's loopback port (Appendix B), and a mirror's redirect must not
+// reach them.
 func Props(mode string) []string {
 	p := []string{"PrivateTmp=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
 		"ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes",
 		"CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_KILL CAP_SETGID CAP_SETUID",
-		"TemporaryFileSystem=/var/lib/apt:ro /var/cache/apt:ro", "InaccessiblePaths=/var/lib/agentbox",
+		"TemporaryFileSystem=/var/lib/apt:ro /var/cache/apt:ro", "InaccessiblePaths=" + hidden,
 		"Environment=APT_CONFIG=/etc/apt/apt.conf LC_ALL=C DEBIAN_FRONTEND=noninteractive", "MemoryMax=2G",
 		"RuntimeMaxSec=" + strconv.Itoa(int(Timeouts[mode].Seconds()))}
 	if mode == ModePlan {

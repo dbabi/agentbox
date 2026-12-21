@@ -479,8 +479,9 @@ func TestPlanBound(t *testing.T) {
 }
 
 // TestUnitArgv: each unit runs in osbuild-fetch@<id> with the release's APT_CONFIG, the host's apt dirs hidden, its one
-// writable dir and its binds; plan mode has no network, lists and debs deny every private range of Appendix B but
-// resolved's stub. Words outside apt's grammar never reach a unit.
+// writable dir and its binds; agentbox's state, the apps' data and every socket that takes uid 0 hidden, in each mode;
+// plan mode has no network, lists and debs deny every private range of Appendix B but resolved's stub. Words outside
+// apt's grammar never reach a unit.
 func TestUnitArgv(t *testing.T) {
 	u := Unit{Mode: ModePlan, ID: "plan-1", Work: "/var/lib/agentbox/os/fetch/plan-1", Etc: "/var/lib/agentbox/os/lists/x/etc",
 		Lists: "/var/lib/agentbox/os/lists/x/lists", Exe: "/var/lib/agentbox/releases/1/bin/agentbox", Arch: "arm64", Words: []string{"hello", "hello2=1:1.0-1", "gone-"}}
@@ -490,7 +491,7 @@ func TestUnitArgv(t *testing.T) {
 	}
 	s := strings.Join(a, "\n")
 	for _, w := range []string{"--unit=osbuild-fetch@plan-1.service", "--wait", "PrivateNetwork=yes", "Environment=APT_CONFIG=/etc/apt/apt.conf LC_ALL=C DEBIAN_FRONTEND=noninteractive",
-		"TemporaryFileSystem=/var/lib/apt:ro /var/cache/apt:ro", "InaccessiblePaths=/var/lib/agentbox", "BindPaths=" + u.Work + ":/tmp/w",
+		"TemporaryFileSystem=/var/lib/apt:ro /var/cache/apt:ro", "BindPaths=" + u.Work + ":/tmp/w",
 		"BindReadOnlyPaths=" + u.Etc + ":/etc/apt", "BindReadOnlyPaths=" + u.Lists + ":/tmp/w/state/lists", "RuntimeMaxSec=25",
 		"\n/usr/bin/env\n/tmp/agentbox\nosbuild\nfetch\nplan\n--arch\narm64\n--\nhello\nhello2=1:1.0-1\ngone-"} {
 		if !strings.Contains(s, w) {
@@ -499,6 +500,22 @@ func TestUnitArgv(t *testing.T) {
 	}
 	if strings.Contains(s, "IPAddress") || strings.Contains(s, "--pipe") {
 		t.Errorf("plan unit: %s", s)
+	}
+	for _, m := range []string{ModePlan, ModeLists, ModeDebs} {
+		var hid []string
+		for _, p := range Props(m) {
+			if v, ok := strings.CutPrefix(p, "InaccessiblePaths="); ok {
+				hid = append(hid, strings.Fields(v)...)
+			}
+		}
+		// rootd's admin socket and auditd's rootd.sock take uid 0 as an admin and as rootd; systemd's private socket
+		// and the bus run anything root asks
+		for _, w := range []string{"/var/lib/agentbox", "/run/agentbox", "/run/agentbox-rootd", "/run/agentbox-rootd-approve",
+			"/run/agentbox-audit", "/run/systemd/private", "-/run/dbus", "-/srv", "-/etc/agentbox", "-/run/agentbox-apps"} {
+			if !slices.Contains(hid, w) {
+				t.Errorf("%s unit: %s is not hidden: %q", m, w, hid)
+			}
+		}
 	}
 	for _, m := range []string{ModeLists, ModeDebs} {
 		p := strings.Join(Props(m), "\n")
@@ -666,7 +683,7 @@ func checkOrigin(t *testing.T, b []byte) {
 			t.Fatal("a Release with no Date")
 		}
 		for p, f := range r.Files {
-			if !reSumLine.MatchString(fmt.Sprintf(" %s %d %s", f.SHA256, f.Size, p)) || strings.Contains(p, "..") && strings.HasPrefix(p, "..") {
+			if !reSumLine.MatchString(fmt.Sprintf(" %s %d %s", f.SHA256, f.Size, p)) || strings.HasPrefix(p, "/") || slices.Contains(strings.Split(p, "/"), "..") {
 				t.Fatalf("a file %q %+v outside the grammar", p, f)
 			}
 		}
