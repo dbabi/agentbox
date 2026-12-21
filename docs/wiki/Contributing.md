@@ -116,7 +116,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 | Path | What it holds |
 |---|---|
-| `cmd/agentbox/` | The `agentbox` CLI, one binary. `seed`, `recovery`, `approve`, and the laptop forms of `passkey confirm` and `audit verify --heads`, run on your laptop. `version` runs on both. The other commands run on the box, some of them inside a task. See the `cmd/agentbox/` table below. |
+| `cmd/agentbox/` | The `agentbox` CLI, one binary. Your laptop runs `seed`, `recovery`, `approve`, `audit verify --heads` and the laptop form of `passkey confirm`. `version` runs on both. The other commands run on the box, some of them inside a task. See the `cmd/agentbox/` table below. |
 | `internal/seed/` | The seed generator. `user-data.tmpl` is the autoinstall template. It holds the installer's shell steps and the firstboot script. `reserved.go` lists admin names the seed refuses. |
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
 | `internal/rootd/gens/` | A/B generations: `os plan`, the offline build, the fstab rewrite, the initrd gate, commit, failed trials and retention. |
@@ -140,8 +140,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/sshsig/`, `internal/webauthn/`, `internal/sshd/` | `sshsig/` checks an approver's SSH signature, and `webauthn/` a phone's passkey. `sshd/` writes the sshd drop-in that keeps SSH agent forwarding to the box off. |
 | `internal/approvald/` | `agentbox-approvald`: the phone's approval page and the relay of its three calls to rootd. `page/` holds the page, and `wire/` the grammar of those calls. |
 | `internal/appspec/`, `internal/image/pull/` | `appspec/` reads an app's manifest, `agentbox-app.json`, and its `Containerfile`. It refuses any key or instruction it does not know. `image/pull/` fetches the base images an app build may start from, each pinned by digest. |
-| `internal/onfailure/` | What the triage task gets when an agentbox unit fails: a record built from systemd's own values, never from a log line. |
-| `internal/alarm/` | The timer that makes some replies of rootd and agentbox-git take a fixed minimum time. It fires on time even while Go's garbage collector runs. |
+| `internal/onfailure/` | What the [triage task](Architecture.md#when-things-fail) gets when an agentbox unit fails: a record built from systemd's own values, never from a log line. |
+| `internal/alarm/` | The timer that makes some replies of rootd and the git service take a fixed minimum time. It fires on time even while Go's garbage collector runs. |
 | `internal/broker/brokertest/`, `internal/ops/opstest/`, `internal/proxy/gocache/goproxytest/`, `internal/sshsig/sshsigtest/`, `internal/webauthn/webauthntest/` | Test helpers for the unit tests and some gates. No release ships them. They hold request bodies for the brokers, a fake `proxy.golang.org` and `sum.golang.org`, an SSH signer and a software passkey. `opstest/` checks every reply an agent gets in rootd's and the gate's tests. |
 | `sysusers.d/`, `tmpfiles.d/` | The service users and runtime directories the release installs under `/usr/lib`. |
 | `install/install.sh` | The release installer. Firstboot runs it with `--from-firstboot`. |
