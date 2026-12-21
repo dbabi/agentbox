@@ -69,6 +69,10 @@ func (p parent) close() { unix.Close(p.dir) }
 
 var openDirFn = openDirX // tests swap in openDirNames
 
+// raceHook, nil but in tests, runs at a read's steps ("opened": the target's open, before its fstat; "read": after its
+// read, before the name's check), where a test renames or links as the app's racer would.
+var raceHook func(step string)
+
 // openParent opens root, a path rootd built, with O_DIRECTORY|O_NOFOLLOW, then rel's parent from it (openDirX): a
 // missing dir is ErrNoDir; a link, a file, another file system or a FIFO on the way is ErrNotRegular. No dir is made.
 func openParent(root, rel string) (parent, error) {
@@ -139,6 +143,9 @@ func closeBelow(fd, dir int) {
 // the root's device: else ErrNotRegular or ErrLinked. A name that holds nothing is fs.ErrNotExist.
 func (p parent) target() (*File, error) {
 	fd, err := unix.Openat(p.dir, p.name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err == nil && raceHook != nil {
+		raceHook("opened")
+	}
 	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENXIO) || errors.Is(err, unix.EOPNOTSUPP) {
 		err = ErrNotRegular // a link, a socket, a device with no driver
 	}
@@ -173,27 +180,57 @@ func OpenTarget(root, rel string) (*File, error) {
 	return p.target()
 }
 
-// sum is the SHA-256 of p's target, read as OpenTarget reads it, and its mode; Absent for none. One over MaxWrite is
-// ErrTooLarge.
-func (p parent) sum() (string, uint32, error) {
+// read is p's target whole, opened as OpenTarget opens it, at most MaxWrite bytes (else ErrTooLarge), and its mode.
+// After the read its name must still hold the file read, of one link, else ErrChanged: the fd's file can have one link
+// by its fstat though the name holds another, when the name was a second name of another file, a canary's, at the open
+// and the app renamed a file over it before the fstat (#28).
+func (p parent) read() ([]byte, uint32, error) {
 	f, err := p.target()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return nil, 0, err
+	}
+	b, err := f.ReadAll(MaxWrite)
+	if err != nil {
+		return nil, 0, err
+	}
+	if raceHook != nil {
+		raceHook("read")
+	}
+	var now unix.Stat_t
+	if err := unix.Fstatat(p.dir, p.name, &now, unix.AT_SYMLINK_NOFOLLOW); err != nil || now.Dev != st.Dev || now.Ino != st.Ino || now.Nlink != 1 {
+		return nil, 0, &fs.PathError{Op: "reread", Path: p.name, Err: ErrChanged}
+	}
+	return b, uint32(st.Mode) & 0o7777, nil
+}
+
+// ReadTarget is the file a write of rel below root would replace, read as WriteFile reads it before it writes: at most
+// MaxWrite bytes (else ErrTooLarge), fs.ErrNotExist for none, and the refusals of OpenTarget.
+func ReadTarget(root, rel string) ([]byte, error) {
+	p, err := openParent(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer p.close()
+	b, _, err := p.read()
+	return b, err
+}
+
+// sum is the SHA-256 of p's target, read as read reads it, and its mode; Absent for none.
+func (p parent) sum() (string, uint32, error) {
+	b, mode, err := p.read()
 	if errors.Is(err, fs.ErrNotExist) {
 		return Absent, 0, nil
 	}
 	if err != nil {
 		return "", 0, err
 	}
-	defer f.Close()
-	var st unix.Stat_t
-	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
-		return "", 0, err
-	}
-	b, err := f.ReadAll(MaxWrite)
-	if err != nil {
-		return "", 0, err
-	}
 	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:]), uint32(st.Mode) & 0o7777, nil
+	return hex.EncodeToString(h[:]), mode, nil
 }
 
 // TargetSum is the SHA-256 of the file rel below root names, read as OpenTarget reads it, or Absent when there is

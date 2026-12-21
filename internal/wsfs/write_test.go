@@ -351,3 +351,51 @@ func TestWriteNoRoot(t *testing.T) {
 		t.Error("WriteFile on a missing root wrote")
 	}
 }
+
+// #28: a read of the target holds only while its name holds the file read, of one link. The canary race: the name is
+// a second name of a canary at the open, then the app renames another file over it, so the open fd's file, the canary,
+// has one link by its fstat. A second name added after the fstat is caught the same way. Both are ErrChanged, and the
+// canary's bytes reach no caller.
+func TestReadTargetRaces(t *testing.T) {
+	byBoth(t, func(t *testing.T) {
+		root, _ := store(t)
+		canary, f := filepath.Join(root, "d", ".canary"), filepath.Join(root, "d", "f")
+		defer func() { raceHook = nil }()
+		os.WriteFile(canary, []byte("canary"), 0o600)
+		os.Remove(f)
+		if err := os.Link(canary, f); err != nil {
+			t.Fatal(err)
+		}
+		raceHook = func(step string) {
+			if step == "opened" {
+				os.WriteFile(f+".racer", []byte("racer"), 0o600)
+				os.Rename(f+".racer", f)
+			}
+		}
+		if b, err := ReadTarget(root, "d/f"); !errors.Is(err, ErrChanged) || b != nil {
+			t.Errorf("the canary's second name renamed over at the open: %q, %v", b, err)
+		}
+		os.Remove(f)
+		os.Link(canary, f)
+		if s, err := TargetSum(root, "d/f"); !errors.Is(err, ErrChanged) || s == hexsum("canary") {
+			t.Errorf("TargetSum with the canary's second name renamed over: %q, %v", s, err)
+		}
+		raceHook = func(step string) {
+			if step == "read" {
+				os.Link(f, f+".second")
+			}
+		}
+		os.Remove(f + ".second")
+		if b, err := ReadTarget(root, "d/f"); !errors.Is(err, ErrChanged) || b != nil {
+			t.Errorf("a second name added after the fstat: %q, %v", b, err)
+		}
+		raceHook = nil
+		os.Remove(f + ".second")
+		if b, err := ReadTarget(root, "d/f"); err != nil || string(b) != "racer" {
+			t.Errorf("the file at rest: %q, %v", b, err)
+		}
+		if _, err := ReadTarget(root, "d/none"); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("no file: %v", err)
+		}
+	})
+}

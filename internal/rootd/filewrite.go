@@ -126,27 +126,20 @@ func (fileWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, repl
 }
 
 // readReplaced reads the file a write of rel replaces in app a's store, as the bind reads it: absent when there is none.
+// A file the app rearranged during the read, so that its name no longer holds the file read (wsfs.ErrChanged), is
+// INVALID_ARGS as a link is, and nothing of it is kept.
 func (s *server) readReplaced(a accounts.App, rel string) (prev []byte, absent bool, rep reply) {
-	f, err := wsfs.OpenTarget(s.srv(a), rel)
+	prev, err := wsfs.ReadTarget(s.srv(a), rel)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, true, nil
-	case errors.Is(err, wsfs.ErrNoDir) || errors.Is(err, wsfs.ErrNotRegular) || errors.Is(err, wsfs.ErrLinked):
+	case errors.Is(err, wsfs.ErrNoDir) || errors.Is(err, wsfs.ErrNotRegular) || errors.Is(err, wsfs.ErrLinked) || errors.Is(err, wsfs.ErrChanged):
 		return nil, false, invalidPath(err)
+	case errors.Is(err, wsfs.ErrTooLarge):
+		return nil, false, tooLarge("the file it replaces", cas.FileMax+1)
 	case err != nil:
 		log.Printf("file.write: %s's store: %v", a.User(), err)
 		return nil, false, denyBecause(floor(ops.EffectFailed, "", "file.write"), "floor.file_store", escaped(err.Error()))
-	}
-	defer f.Close()
-	if f.Size > cas.FileMax {
-		return nil, false, tooLarge("the file it replaces", int(f.Size))
-	}
-	prev, err = f.ReadAll(cas.FileMax)
-	if errors.Is(err, wsfs.ErrTooLarge) {
-		return nil, false, tooLarge("the file it replaces", cas.FileMax+1)
-	}
-	if err != nil {
-		return nil, false, denyBecause(floor(ops.EffectFailed, "", "file.write"), "floor.file_read", escaped(err.Error()))
 	}
 	if !utf8.Valid(prev) {
 		return nil, false, invalidPath(errors.New("the file it replaces is not UTF-8 text"))
