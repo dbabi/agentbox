@@ -111,7 +111,7 @@ mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
     $B agent add --name $a >/dev/null || exit 1; done && install -m 0755 /tmp/app-probe $G/probe || exit 1
 i=0; until r=$(rbase) && [ -n "$r" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; echo "$r" > $G/rbase && touch $G/rsetup
 EOF
-  failed && die "the box setup failed; see $OUT and $LOG"
+  ! failed || die "the box setup failed; see $OUT and $LOG" # the function's status: set -e ends the gate on a 1
 }
 # rdeploy AGENT APP: AGENT's first deploy of APP from a context whose command is the probe's serve, which a human
 # approves; then it builds and runs
