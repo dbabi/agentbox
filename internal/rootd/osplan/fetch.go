@@ -35,9 +35,11 @@ const (
 
 // hidden is what a unit can't see (Props): agentbox's state; /etc/agentbox; agentboxd's, rootd's and auditd's
 // runtime dirs, whose sockets take uid 0 as rootd or an admin, so root there may add an approver or write rootd's
-// records; systemd's private socket and the system bus, which would run anything for it; the apps' sockets and data.
+// records; systemd's private socket and the system bus, which would run anything for it; the apps' sockets and data;
+// tailscaled's state and sshd's host keys, the box's identity on the tailnet and to SSH, which root could read and
+// send to a public address.
 const hidden = "/var/lib/agentbox -/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve " +
-	"/run/agentbox-audit -/run/agentbox-apps /run/systemd/private -/run/dbus -/srv"
+	"/run/agentbox-audit -/run/agentbox-apps /run/systemd/private -/run/dbus -/srv -/var/lib/tailscale -/etc/ssh"
 
 // Its files: apt's simulation and its URIs, which plan mode writes.
 const (
@@ -70,9 +72,10 @@ var (
 // Props are a unit's properties in mode (#739): the release's APT_CONFIG; the host's apt dirs hidden, its /etc/apt by
 // the config dir bound over it, its lists and cache by empty read-only dirs; agentbox's own state, the apps' data and
 // each socket that trusts uid 0 out of reach (hidden), as in the other fetchers' units; only the capabilities apt
-// needs to drop to _apt; and either no network (plan) or no private address but resolved's stub (lists, debs): the
-// firewall lets uid 0 open approvald's and each app's loopback port (Appendix B), and a mirror's redirect must not
-// reach them.
+// needs to drop to _apt; no unix socket at all, as in those units, since sockets outside agentbox's dirs take uid 0
+// too (tailscaled's gives it the box's whole tailnet node); and either no network (plan) or no private address but
+// resolved's stub (lists, debs): the firewall lets uid 0 open approvald's and each app's loopback port (Appendix B),
+// and a mirror's redirect must not reach them.
 func Props(mode string) []string {
 	p := []string{"PrivateTmp=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
 		"ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
@@ -82,10 +85,10 @@ func Props(mode string) []string {
 		"Environment=APT_CONFIG=/etc/apt/apt.conf LC_ALL=C DEBIAN_FRONTEND=noninteractive", "MemoryMax=2G",
 		"RuntimeMaxSec=" + strconv.Itoa(int(Timeouts[mode].Seconds()))}
 	if mode == ModePlan {
-		return append(p, "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX")
+		return append(p, "PrivateNetwork=yes", "RestrictAddressFamilies=none")
 	}
 	return append(p, "IPAddressDeny="+strings.Join(append(append([]string{}, fw.Private4...), fw.Private6...), " "),
-		"IPAddressAllow=127.0.0.53", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK")
+		"IPAddressAllow=127.0.0.53", "RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK")
 }
 
 // Argv is the unit's one systemd-run: no --pipe, so apt's output goes only to the unit's journal.

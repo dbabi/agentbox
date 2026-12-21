@@ -509,12 +509,28 @@ func TestUnitArgv(t *testing.T) {
 			}
 		}
 		// rootd's admin socket and auditd's rootd.sock take uid 0 as an admin and as rootd; systemd's private socket
-		// and the bus run anything root asks
+		// and the bus run anything root asks; tailscaled's state and sshd's host keys are the box's network identity
 		for _, w := range []string{"/var/lib/agentbox", "/run/agentbox", "/run/agentbox-rootd", "/run/agentbox-rootd-approve",
-			"/run/agentbox-audit", "/run/systemd/private", "-/run/dbus", "-/srv", "-/etc/agentbox", "-/run/agentbox-apps"} {
+			"/run/agentbox-audit", "/run/systemd/private", "-/run/dbus", "-/srv", "-/etc/agentbox", "-/run/agentbox-apps",
+			"-/var/lib/tailscale", "-/etc/ssh"} {
 			if !slices.Contains(hid, w) {
 				t.Errorf("%s unit: %s is not hidden: %q", m, w, hid)
 			}
+		}
+		// no unix socket at all, as in osbuild-pull@ and the model fetch: sockets outside agentbox's dirs, such as
+		// tailscaled's, take uid 0 too, and an _apt download would reach them
+		want := "RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK"
+		if m == ModePlan {
+			want = "RestrictAddressFamilies=none"
+		}
+		var fam []string
+		for _, p := range Props(m) {
+			if strings.HasPrefix(p, "RestrictAddressFamilies=") {
+				fam = append(fam, p)
+			}
+		}
+		if len(fam) != 1 || fam[0] != want {
+			t.Errorf("%s unit's address families: %q, want %q", m, fam, want)
 		}
 	}
 	for _, m := range []string{ModeLists, ModeDebs} {

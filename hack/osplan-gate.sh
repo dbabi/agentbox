@@ -10,8 +10,9 @@
 #           hook and a trusted=yes source on the host change nothing, and the host's apt dirs stay as they were. From a
 #           unit with osbuild-fetch@'s properties (agentbox osbuild fetch lists --props), connects to approvald's
 #           127.0.0.1:43100 and an app's :45001 get no answer (the IP filter drops them: EPERM or a timeout, never a
-#           refusal from the port), while resolved's stub still answers, and rootd's admin socket, auditd's rootd.sock
-#           and systemd's private socket can't be reached; without them root reaches approvald and those sockets.
+#           refusal from the port), while resolved's stub still answers; it can open no unix socket, so rootd's admin
+#           socket, auditd's rootd.sock and systemd's private socket can't be reached, and it can't read sshd's host key;
+#           without them root reaches approvald and those sockets and reads the key.
 # plan      a task's os.pkg.install{hello} asks: its plan unit ran, nothing downloaded, and pending get shows each entry's
 #           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. Root's os
 #           plan runs the lists, plan and debs units and keeps the plan, its .debs, lists and apt config in
@@ -158,24 +159,38 @@ try:
     print("stub", socket.getaddrinfo("ports.ubuntu.com", 80, proto=socket.IPPROTO_TCP)[0][4][0])
 except OSError as e:
     print("stub", e)
-# the sockets that take uid 0 as an admin, as rootd, or as PID 1's own client: connected only with nothing sent
+# no unix socket at all, so none that takes uid 0, here or outside agentbox's dirs (tailscaled's); the three that take
+# it as an admin, as rootd, or as PID 1's own client: connected only with nothing sent
+try:
+    socket.socket(socket.AF_UNIX).close()
+    print("af_unix allowed")
+except OSError as e:
+    print("af_unix", errno.errorcode.get(e.errno, e.errno))
 for path in ("/run/agentbox-rootd/rootd-admin.sock", "/run/agentbox-audit/rootd.sock", "/run/systemd/private"):
-    u = socket.socket(socket.AF_UNIX)
-    u.settimeout(5)
     try:
+        u = socket.socket(socket.AF_UNIX)
+        u.settimeout(5)
         u.connect(path)
         print("unix", path, "connected")
+        u.close()
     except OSError as e:
         print("unix", path, errno.errorcode.get(e.errno, e.errno))
-    u.close()
+# sshd's host key, part of the box's identity, as tailscaled's state is
+try:
+    open("/etc/ssh/ssh_host_ed25519_key", "rb").read(1)
+    print("hostkey read")
+except OSError as e:
+    print("hostkey", errno.errorcode.get(e.errno, e.errno))
 P
 cp $G/probe.py /run/osplan-probe.py
 check "from a unit with osbuild-fetch@'s properties, 127.0.0.1:43100 and :45001 get no answer (EPERM or a timeout, never ECONNREFUSED), and resolved's stub answers" 'set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $G/props;
   systemd-run --quiet --wait --pipe --collect "$@" python3 /run/osplan-probe.py > $G/probe.out 2>&1; cat $G/probe.out;
   grep -Eqx "43100 (EPERM|timeout)" $G/probe.out && grep -Eqx "45001 (EPERM|timeout)" $G/probe.out && grep -q "^stub [0-9]" $G/probe.out'
-check "  ... and rootd's admin socket, auditd's rootd.sock and systemd's private socket are out of its reach" '[ "$(grep -c "^unix " $G/probe.out)" = 3 ] && ! grep -q "^unix .* connected$" $G/probe.out'
+check "  ... and it opens no unix socket, so rootd's admin socket, auditd's rootd.sock and systemd's private socket are out of its reach, nor reads sshd's host key" 'grep -qx "af_unix EAFNOSUPPORT" $G/probe.out &&
+  [ "$(grep -c "^unix " $G/probe.out)" = 3 ] && ! grep -q "^unix .* connected$" $G/probe.out && grep -q "^hostkey " $G/probe.out && ! grep -qx "hostkey read" $G/probe.out'
 python3 /run/osplan-probe.py > $G/probe-root.out 2>&1
-check "  ... without them, root reaches approvald and those sockets" 'cat $G/probe-root.out; grep -qx "43100 connected" $G/probe-root.out && [ "$(grep -c "^unix .* connected$" $G/probe-root.out)" = 3 ]'
+check "  ... without them, root reaches approvald and those sockets, and reads the host key" 'cat $G/probe-root.out; grep -qx "43100 connected" $G/probe-root.out && grep -qx "af_unix allowed" $G/probe-root.out &&
+  [ "$(grep -c "^unix .* connected$" $G/probe-root.out)" = 3 ] && grep -qx "hostkey read" $G/probe-root.out'
 sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
 EOF
