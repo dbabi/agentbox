@@ -598,6 +598,7 @@ func TestPhoneStatusAlerts(t *testing.T) {
 	for _, r := range recs {
 		whats = append(whats, fmt.Sprint(r["reason"], " ", r["what"]))
 	}
+	slices.Sort(whats) // phoneStatus sends each ALERT record on its own goroutine, so they can arrive in any order
 	if !slices.Equal(whats, []string{"phone_serve port", "phone_serve port", "phone_serve ssh"}) {
 		t.Errorf("ALERT records: %q", whats)
 	}
