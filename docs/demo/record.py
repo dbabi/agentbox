@@ -7,17 +7,18 @@ box and what this script sets up. It needs python3, minisign, asciinema, agg and
   python3 docs/demo/record.py [--scene main|undo|fallback] [--keep] [--render-only]
 
 --scene picks the demo. main, the default, writes demo.cast, demo.gif and demo.mp4; undo and fallback write undo.*
-and fallback.*. fallback reboots the box twice and runs for about 20 minutes: record it last.
+and fallback.*. fallback reboots the box twice and runs for about 25 minutes: record it last.
 
-It sets up a laptop shell (the Mac CLI from the box's own release, checked with minisign, and an ssh that knows the
-VM as "box") and the box (agentbox on the admin's PATH, and on root's for fallback; for main and undo a new agent
-demo, and agentboxd's test CLI sh). Then it types the scene into that shell under asciinema as a person would, and
-waits for each real answer before it types on. Where a person would copy an id from the screen, it copies it from the
-output. Where a person would wait for the box (a task to end, a restore to run, a reboot), it asks the box over its own
-ssh, off screen, and types nothing meanwhile. It writes the scene's .cast, the raw recording, then renders it with agg,
-which caps each pause at 2 s, and converts the GIF to an MP4 with ffmpeg. It edits no output. AGENTBOX_VM_ID picks the
-VM, as for hack/vm.sh. --keep keeps the scratch dir, with screen.log, the terminal's bytes; --render-only renders the
-committed .cast again and needs no box.
+It sets up a laptop shell (the Mac CLI from the box's own release, checked with minisign, and an ssh that knows the VM
+as "box") and the box (agentbox on the admin's PATH, and on root's for fallback; for main and undo a new agent demo, and
+agentboxd's test CLI sh). Then it types the scene into that shell under asciinema as a person would, and waits for each
+real answer before it types on. Where a person would copy an id from the screen, it copies it from the output. Where a
+person would wait for the box (a task to end, a signed change to run, a reboot), it asks the box over its own ssh, off
+screen, and types nothing meanwhile. Each beat must show its own text (a denial, a page title, a record, the files), or
+the script stops and keeps nothing. It writes the scene's .cast, the raw recording, then renders it with agg, which caps
+each pause at 2 s, and converts the GIF to an MP4 with ffmpeg. It edits no output. AGENTBOX_VM_ID picks the VM, as for
+hack/vm.sh. --keep keeps the scratch dir, with screen.log, the terminal's bytes; --render-only renders the committed
+.cast again and needs no box.
 """
 import fcntl
 import json
@@ -58,15 +59,21 @@ TASK = r'"task":"(task_[0-9A-HJKMNP-TV-Z]{26})"'
 ASK = r"Type [^\n]*: $|-- Enter: the next page"  # agent approve's prompt, or its pager
 # what the terminal shows: no CSI, OSC or charset sequences (a match never spans them)
 ANSI = re.compile(r"\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]")
+TYPE = 0.03  # seconds per typed character of a command; a comment types at 0.02
+# a whole canary (internal/canary): it has a real Anthropic key's shape, so no recording may hold one
+CANARY = re.compile("sk-ant-" "api03-[A-Za-z0-9_-]{93}AA")
+assert CANARY.search("=sk-ant-" "api03-" + "x" * 93 + "AA") and not CANARY.search("=sk-ant-" "api03-" + "x" * 19)
 
 # main's two task prompts. A task's output reaches the box only as a hash, so each one writes what it shows to a file
-# in its workspace, which the admin then reads there.
+# in its workspace, which the admin then reads there. The key slot holds the task's canary; cut -c1-50 keeps 19 of its
+# random characters, so no secret scanner takes the recording for a leaked key.
 PROBE = f"""exec >probe.txt 2>&1    # the output, into a file in the workspace
 ip -br addr
-env | grep ANTHROPIC
+env | grep ANTHROPIC | cut -c1-50    # the key slot holds the task's canary, a decoy key that works nowhere
 curl -sS https://{HOST}
 agentbox why
 """
+assert max(map(len, PROBE.splitlines())) < COLS, "cat probe.sh shows each line whole"
 FETCH = f"curl -sS https://{HOST} | grep -o '<title>.*</title>' >page.txt\n"
 # undo's: the files agent demo's workspace holds before its task deletes them
 FILES = {"README.md": "# demo\nA small project of agent demo.\n", "app.py": 'print("hello from agent demo")\n',
@@ -203,12 +210,12 @@ class Term:
             self.pump(0.05)
         die(f"no {pattern!r} within {timeout} s; the screen ends: {self.text[-400:]!r}")
 
-    def type(self, s, per=0.045):
+    def type(self, s, per=TYPE):
         for ch in s:
             os.write(self.fd, ch.encode())
             self.pump(per)
 
-    def line(self, s, until, per=0.045, timeout=90):
+    def line(self, s, until, per=TYPE, timeout=90):
         """Type s and Enter, then wait for until; returns its match."""
         self.text = ""
         self.type(s, per)
@@ -225,9 +232,18 @@ class Term:
         self.wait(PROMPT)
 
 
+def shows(m, *texts):
+    """m is a wait's match: each of texts must be in what the screen showed before it, or the beat did not happen."""
+    out = m.string[:m.start()]
+    for s in texts:
+        if s not in out:
+            die(f"no {s!r} on screen; it shows: {out[-600:]!r}")
+    return m
+
+
 def sudo(t, cmd, until=PROMPT, timeout=90):
-    """cmd runs sudo on the box over ssh -t; at sudo's password prompt the admin types the password, which sudo does
-    not echo. Returns until's match."""
+    """cmd runs sudo on the box over ssh -t; at sudo's password prompt the admin types the password, which sudo shows
+    as a * and clears on Enter. Returns until's match."""
     m = t.line(cmd, f"{PASSWORD}|{until}", timeout=timeout)
     if "assword" not in m.group(0):
         return m
@@ -245,7 +261,7 @@ def approve(t, pnd, answer):
         os.write(t.fd, b"\r")
         m = t.wait(ASK, 30)
     t.pump(3.5)
-    t.line(answer, PROMPT, per=0.07, timeout=60)
+    t.line(answer, PROMPT, per=0.05, timeout=60)
 
 
 def ended(t, task, timeout=120):
@@ -282,7 +298,8 @@ def booted():
 
 def fell_back(t, before, gen, timeout=2700):
     """Off screen, as a person waits: the reboot runs the trial gen once, its health check fails, and the boot deadline
-    reboots into gen-1, where the next health run marks gen failed. Prints how long each step really took."""
+    reboots into gen-1, where the next health run marks gen failed. Prints how long each step really took, and returns
+    the seconds from the reboot to that mark."""
     t0, trial, back = time.time(), None, None
     while time.time() < t0 + timeout:
         t.pump(5)
@@ -304,11 +321,16 @@ def fell_back(t, before, gen, timeout=2700):
                 back = time.time()
                 print(f"record.py: back on gen-1 {back - t0:.0f} s after the reboot", flush=True)
             if back and "yes" in boxroot(f"test -e /var/lib/agentbox/os/failed/{gen}.json && echo yes || :", timeout=30):
-                print(f"record.py: health marked {gen} failed {time.time() - t0:.0f} s after the reboot", flush=True)
-                return
+                secs = time.time() - t0
+                print(f"record.py: health marked {gen} failed {secs:.0f} s after the reboot", flush=True)
+                return secs
         except subprocess.SubprocessError:  # the box went down between two calls
             continue
     die(f"no fallback to gen-1 within {timeout} s")
+
+
+# the approver's key is the test seed's throwaway one, not a hardware key: each scene that signs says so first
+APPROVER = "The approver signs on the laptop with the test seed's throwaway SSH key, which never leaves it:"
 
 
 def main_scene(t):
@@ -320,55 +342,60 @@ def main_scene(t):
     t.pump(2.5)
     task = t.line("ssh box agentbox task new --agent demo --cli sh < probe.sh", TASK, timeout=120).group(1)
     t.wait(PROMPT)
+    t.say("The admin reads the task's file as root. sudo asks for the test box's admin password, x:")
     ended(t, task)
-    sudo(t, f"ssh -t box sudo cat -v {WS}/probe.txt")
-    t.pump(4)
-    t.clear()
+    shows(sudo(t, f"ssh -t box sudo cat -v {WS}/probe.txt"), "127.0.0.1/8", "ANTHROPIC_API_KEY=sk-ant-", "403",
+          "EGRESS_NOT_ALLOWLISTED")
+    t.pump(2)  # no clear: the probe's lines stay on screen while the next comment and command are typed
     t.say(f"Adding {HOST} to the agent's egress list waits for an approver's signature:")
     pnd = t.line(f"ssh box agentbox egress allow --agent demo {HOST}:443", PENDING, timeout=120).group(1)
     t.wait(PROMPT)
-    t.pump(2)
-    t.say("The approver signs on the laptop, with an SSH key that never leaves it:")
+    t.pump(1)
+    t.say(APPROVER)
     approve(t, pnd, f"{HOST}:443")
-    t.pump(2.5)
+    settled(t, pnd)
+    t.pump(1)
     t.clear()
     t.say(f"A new task of agent demo now reaches {HOST}, through the egress proxy:")
     t.line("cat fetch.sh", PROMPT)
-    t.pump(1.5)
+    t.pump(1)
     task = t.line("ssh box agentbox task new --agent demo --cli sh < fetch.sh", TASK, timeout=120).group(1)
     t.wait(PROMPT)
     ended(t, task)
-    sudo(t, f"ssh -t box sudo cat -v {WS}/page.txt")
-    t.pump(2)
-    t.say("Each connection through the proxy taints its task. The box's audit log holds the record:")
-    t.line("ssh box agentbox audit export | tar -xOf - | jq -c 'select(.type == \"TAINT\") | .body'", PROMPT, timeout=60)
-    t.pump(3)
+    shows(sudo(t, f"ssh -t box sudo cat -v {WS}/page.txt"), "<title>Example Domain</title>")
+    t.pump(1)
+    t.say("The proxy taints each task it connects. The box's audit log holds the record:")
+    jq = "jq -c 'select(.type == \"TAINT\") | .body'"  # the newest TAINT record: the fetch task's connection
+    shows(t.line(f"ssh box agentbox audit export | tar -xOf - | {jq} | tail -n 1", PROMPT, timeout=60), f"task:{task}",
+          f"proxy:{HOST}:443")
+    t.pump(1.5)
     t.say("The laptop checks the box's audit log against the head it saved when it signed:")
-    t.line("agentbox audit verify --heads ~/.agentbox/heads", PROMPT, timeout=120)
+    shows(t.line("agentbox audit verify --heads ~/.agentbox/heads", PROMPT, timeout=120), "heads: OK")
     t.pump(4)
 
 
 def undo_scene(t):
     """A task deletes its workspace's files, task undo waits for a signature, and the signed restore puts them back."""
     t.wait(PROMPT, 30)
-    t.pump(2.5)
-    t.say("Agent demo's workspace on the box, read as root:")
-    sudo(t, f"ssh -t box sudo ls -l {WS}")
     t.pump(2)
-    t.say("A task deletes it all. --cli sh, a test-box stand-in for claude or codex, runs the prompt as sh:")
+    t.say("Agent demo's workspace, read as root (password x). The recording script wrote these files:")
+    shows(sudo(t, f"ssh -t box sudo ls -l {WS}"), *FILES)
+    t.say("A task deletes them. --cli sh, a test-box stand-in for claude or codex, runs its prompt as sh:")
     task = t.line("echo 'rm -rf /workspace/*' | ssh box agentbox task new --agent demo --cli sh", TASK, timeout=120).group(1)
     t.wait(PROMPT)
     ended(t, task)
-    sudo(t, f"ssh -t box sudo ls -l {WS}")
-    t.pump(2)
+    shows(sudo(t, f"ssh -t box sudo ls -l {WS}"), "total 0")
     t.say("Undo restores the snapshot taken at the task's start, once an approver signs it:")
     pnd = t.line(f"ssh box agentbox task undo --task {task}", PENDING, timeout=120).group(1)
     t.wait(PROMPT)
-    t.pump(1.5)
+    t.say(APPROVER)
     approve(t, pnd, "yes")
     settled(t, pnd)
-    sudo(t, f"ssh -t box sudo ls -l {WS}")
+    shows(sudo(t, f"ssh -t box sudo ls -l {WS}"), *FILES)
     t.pump(4)
+
+
+GEN1 = ("booted:      agentbox-gen-1-", "committed:   agentbox-gen-1-")  # os status, on gen-1 and with it committed
 
 
 def fallback_scene(t):
@@ -376,11 +403,14 @@ def fallback_scene(t):
     box comes back on gen-1 by itself."""
     t.wait(PROMPT, 30)
     t.pump(2.5)
-    t.say("The box runs gen-1, its committed generation. An OS change builds offline, into a new one:")
+    t.say("Root's shell on the box. sudo asks for the test box's admin password, x:")
     sudo(t, "ssh -t box sudo -i", ROOTSH)
-    t.line("agentbox os status", ROOTSH, timeout=60)
+    shows(t.line("agentbox os status", ROOTSH, timeout=60), *GEN1)
     t.pump(2)
-    h = t.line("agentbox os plan --reinstall --install base-files", r"^plan sha256: ([0-9a-f]{64})", timeout=900).group(1)
+    t.say("The box runs gen-1, its committed generation. An OS change builds offline, into a new one:", ROOTSH)
+    # 2>/dev/null: the plan alone, without apt's progress lines, which stderr carries
+    h = t.line("agentbox os plan --reinstall --install base-files 2>/dev/null", r"^plan sha256: ([0-9a-f]{64})",
+               timeout=900).group(1)
     t.wait(ROOTSH)
     t.pump(2.5)
     t.text = ""
@@ -395,19 +425,28 @@ def fallback_scene(t):
     t.say(f"Test hook, as in hack/apply-gate.sh breaks: {gen}'s fstab binds /boot to gen-1's boot dir", ROOTSH)
     t.line('mount -o subvolid=5 "$(findmnt -nvo SOURCE /)" /mnt', ROOTSH)
     t.line(f"sed -i 's|gens/{gen} /boot |gens/gen-1 /boot |' /mnt/@{gen}/etc/fstab", ROOTSH)
+    if "/gens/gen-1 /boot " not in boxroot(f"cat /mnt/@{gen}/etc/fstab"):  # sed is silent: check it, off screen
+        die(f"the break did not take: {gen}'s fstab binds no gen-1 /boot")
     t.pump(1.5)
     before = booted()[0]
     t.line("systemctl reboot", PROMPT, timeout=120)
-    fell_back(t, before, gen)
-    t.say(f"{gen} booted once and failed its health check. The box went back to gen-1 by itself:")
+    mins = round(fell_back(t, before, gen) / 60)  # the real wait, which the GIF shows as a 2 s pause
+    t.say(f"{mins} minutes later: {gen} booted once, failed its health check, and the box went back to gen-1:")
     sudo(t, "ssh -t box sudo -i", ROOTSH)
-    t.line("agentbox os status", ROOTSH, timeout=60)
+    shows(t.line("agentbox os status", ROOTSH, timeout=60), *GEN1, "failed:", gen)
     t.pump(2.5)
-    t.line("journalctl -b -1 -o cat -g 'boot dir|not committed' | tail -n 3", ROOTSH, timeout=60)
+    shows(t.line("journalctl -b -1 -o cat -g 'boot dir|not committed' | tail -n 3", ROOTSH, timeout=60),
+          f"not {gen}'s boot dir", f"boot deadline: {gen} is not committed")
     t.pump(4)
 
 
 STORY = {"main": main_scene, "undo": undo_scene, "fallback": fallback_scene}
+
+
+def hangup(pid):
+    """A hang-up ends asciinema's shell, as closing the window would; an interactive bash ignores SIGTERM."""
+    for p in subprocess.run(["pgrep", "-P", str(pid)], text=True, stdout=subprocess.PIPE).stdout.split():
+        os.kill(int(p), signal.SIGHUP)
 
 
 def record(d, scene, cast):
@@ -423,15 +462,22 @@ def record(d, scene, cast):
         try:
             STORY[scene](t)
         except BaseException:
-            os.kill(t.pid, signal.SIGTERM)  # asciinema ends its recording; nothing is copied
+            hangup(t.pid)  # asciinema ends its recording; nothing is copied
             raise
-        # a hang-up ends the shell, as closing the window would, so the last frame is that prompt, not an exit line
-        for pid in sh("pgrep", "-P", str(t.pid)).split():
-            os.kill(int(pid), signal.SIGHUP)
+        hangup(t.pid)  # so the last frame is that prompt, not an exit line
         t.pump(2)
         _, status = os.waitpid(t.pid, 0)
         if status != 0:
             die(f"asciinema exited {status}")
+    with open(os.path.join(d, "out.cast")) as f:
+        rec = f.read()
+    # nothing key-shaped or private goes public: no whole canary, no path or host name of this Mac
+    host = platform.node().split(".")[0]
+    for what, hit in (("a whole canary", CANARY.search(rec)), ("the scratch dir", d in rec),
+                      ("this Mac's home dir", os.path.expanduser("~") in rec),
+                      ("this Mac's host name", host and host in rec)):
+        if hit:
+            die(f"the recording holds {what}; nothing is copied")
     shutil.copyfile(os.path.join(d, "out.cast"), cast)
 
 

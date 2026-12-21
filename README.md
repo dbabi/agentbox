@@ -20,9 +20,9 @@ A headless OS for AI coding agents, built on stock Ubuntu Server 26.04.
 
 agentbox gives AI coding agents a box of their own. Each job an agent runs there is a task. A task holds no credentials, and it reaches the network only through brokers: services on the box that check each request.
 
-![A terminal recording of agentbox on a QEMU VM. An agent's shell in a sealed container is refused a connection. Then a new egress host waits for a signature, which the approver makes on the laptop.](docs/demo/demo.gif)
+![A terminal recording of agentbox on a QEMU VM. An agent's task runs in a sealed container. It has only loopback and a decoy model key, and the egress proxy refuses its connection. A new egress host waits for a signature, which the approver makes on the laptop. A new task then reaches the host, and the box's audit log records it as tainted.](docs/demo/demo.gif)
 
-Recorded live on a QEMU VM. A script types the commands. The approved host is for the agent's tasks: the interactive shell still reaches only its model. [How it was made](docs/demo/README.md).
+Recorded live on a QEMU VM. A script types the commands. A shell script stands in for the agent. Another recording shows [an undo signed on the laptop](docs/demo/undo.gif). [How they were made](docs/demo/README.md).
 
 - **No credentials in tasks (built).** The LLM API keys stay in the keys broker, and the GitHub token in the git service. A task holds only a placeholder key.
 - **No network for tasks (built).** Each task runs in a disposable container with no network. Its traffic leaves only through the brokers: the egress proxy, the keys broker and the git service.
