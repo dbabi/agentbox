@@ -116,46 +116,103 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 | Path | What it holds |
 |---|---|
-| `cmd/agentbox/` | The `agentbox` CLI. `main.go` has `seed`, `recovery`, `version`, `reconcile` and `quota`. `os.go` has the `os` commands, `fw.go` the firewall commands, `audit.go` `auditd` and `audit`, and `rootd.go` `rootd`, `egress`, `agent` and `accounts`. `agentboxd.go` has `agentboxd` and `gate`, `sockets.go` `sockets`, `attach.go` `attach`, `task.go` `task`, `taskrun`, `secretscan` and `broker-stub`, and `tasks.go` `goprivate`, `cache`, `budget` and `why`. `proxy.go` has `proxy`, `keys.go` `keys` and `secret`, `git.go` `git`, `git-hook`, `git-credential`, `remote`, `pending` and `approve`, and `policy.go` `policy`. All but `seed` and `recovery` run on the box. |
+| `cmd/agentbox/` | The `agentbox` CLI, one binary. `seed`, `recovery`, `approve`, and the laptop forms of `passkey confirm` and `audit verify --heads`, run on your laptop. `version` runs on both. The other commands run on the box, some of them inside a task. See the `cmd/agentbox/` table below. |
 | `internal/seed/` | The seed generator. `user-data.tmpl` is the autoinstall template. It holds the installer's shell steps and the firstboot script. `reserved.go` lists admin names the seed refuses. |
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
 | `internal/rootd/gens/` | A/B generations: `os plan`, the offline build, the fstab rewrite, the initrd gate, commit, failed trials and retention. |
-| `internal/rootd/` | The rootd skeleton: its sockets, `resolve/` (the resolver), `quota/` (qgroups) and `nl/` (netlink for nftables sets and conntrack). |
-| `internal/fw/` | The nftables ruleset (`agentbox.nft`), `fw load` and `fwcheck`. |
+| `internal/rootd/` | `agentbox-rootd`, the root daemon and the only process that runs operations. It holds `rootd.db`, its sockets, pending operations with their approvals, and the floor, its own fixed rules. It starts tasks and manages agents, apps and workspace snapshots. `resolve/` is its resolver, `quota/` its qgroups and `nl/` its netlink for route lookups and conntrack. `cas/` is its content store. It keeps the exact inputs an operation is bound to, such as an app's build context. |
+| `internal/fw/` | The nftables rulesets (`agentbox-input.nft` and `agentbox.nft`), `fw load` and `fwcheck`. |
 | `internal/audit/` | `agentbox-auditd`: segments, the hash chain, the taint database, sealing and `audit verify`. |
-| `internal/ntfy/` | ntfy's config, ACLs, unit drop-in and fwcheck's ntfy check. |
-| `internal/ops/`, `gen/` | The operation registry, the denial codes table, and the files generated from them: the Cedar schema, the JSON schemas and the MCP tool list. |
+| `internal/ntfy/` | ntfy's config, ACLs, unit drop-in, the phone's ntfy token and fwcheck's ntfy check. |
+| `internal/ops/`, `gen/`, `docs/ops.md`, `docs/denials.md` | The operation registry and the denial codes table. `go generate ./internal/ops` runs `opsgen/`, which writes the files made from them: `gen/`, `internal/ops/codes_gen.go`, `docs/ops.md` and `docs/denials.md`. `gen/` holds the Cedar schema, the JSON schemas and the MCP tool list. It also holds `codes.golden`, the pinned list of denial codes, which may only grow. |
 | `internal/policy/` | The Cedar policies: `default/app-d.cedar` (the default set, built into the binary), the loader with its checks, and the policy digest. |
 | `internal/gate/`, `internal/ids/`, `internal/sockets/` | agentboxd's task gate, the `<kind>_<ULID>` ids, and the socket inventory with its generated tmpfiles.d and `.socket` units. |
-| `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent accounts, the task container and its seccomp profile, and interactive sessions. |
-| `internal/controlpaths/`, `internal/wsfs/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, the walker every root-side reader of a workspace uses, the workspace credential scan, and the task image check before `podman load`. |
+| `internal/mcp/` | `agentbox mcp`, the MCP server that a task's agent CLI runs. Every gate reply passes a check inside the task before a tool or the model sees it. |
+| `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent and app accounts, the task container and its seccomp profile, and interactive sessions. |
+| `internal/controlpaths/`, `internal/wsfs/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. The workspace credential scan, and the image check before every `podman load`. |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/`, `image/task/` | The task environment, the in-task forwarders and `agentbox why`, the witness pipe, and the test task image. |
 | `internal/proxy/`, `internal/dial/` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share, which asks the root daemon and dials only its addresses. |
-| `internal/keys/`, `internal/broker/`, `internal/budgets/` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server it runs on, and the agents' daily shares. |
+| `internal/keys/`, `internal/broker/`, `internal/budgets/` | The keys broker: request schemas, the key, the reply scan and spend. `broker/` is the per-task socket server that it and the git service run on. `budgets/` reads `budgets.toml`: the box's caps and the agents' daily shares. |
+| `internal/llm/` | The local LLM's pinned model: its fetch in `fetch/`, and the root step that installs it. It also waits until the two instances that load the model are ready. No release ships the model. |
 | `internal/proxy/gocache/`, `internal/taskrun/gomodfilter/` | The Go module cache the proxy keeps for each agent, and its in-task filter. |
 | `internal/git/`, `internal/canary/` | The git service: local repos, the push hook, the remotes, GitHub writes and their reconcile, and taint. Each task's canary and the scan that finds it. |
+| `internal/approval/`, `internal/jcs/`, `internal/render/`, `internal/escape/` | `approval/` is what an approval signs: a pending operation P and its hash H. `jcs/` is the canonical JSON (RFC 8785) that H covers. `render/` makes the text a human reads before signing, and `escape/` escapes the agent's text in it. |
+| `internal/sshsig/`, `internal/webauthn/`, `internal/sshd/` | `sshsig/` checks an approver's SSH signature, and `webauthn/` a phone's passkey. `sshd/` writes the sshd drop-in that keeps SSH agent forwarding to the box off. |
+| `internal/approvald/` | `agentbox-approvald`: the phone's approval page and the relay of its three calls to rootd. `page/` holds the page, and `wire/` the grammar of those calls. |
+| `internal/appspec/`, `internal/image/pull/` | `appspec/` reads an app's manifest, `agentbox-app.json`, and its `Containerfile`. It refuses any key or instruction it does not know. `image/pull/` fetches the base images an app build may start from, each pinned by digest. |
+| `internal/onfailure/` | What the triage task gets when an agentbox unit fails: a record built from systemd's own values, never from a log line. |
+| `internal/alarm/` | The timer that makes some replies of rootd and agentbox-git take a fixed minimum time. It fires on time even while Go's garbage collector runs. |
+| `internal/broker/brokertest/`, `internal/ops/opstest/`, `internal/proxy/gocache/goproxytest/`, `internal/sshsig/sshsigtest/`, `internal/webauthn/webauthntest/` | Test helpers for the unit tests and some gates. No release ships them. They hold request bodies for the brokers, a fake `proxy.golang.org` and `sum.golang.org`, an SSH signer and a software passkey. `opstest/` checks every reply an agent gets in rootd's and the gate's tests. |
 | `sysusers.d/`, `tmpfiles.d/` | The service users and runtime directories the release installs under `/usr/lib`. |
 | `install/install.sh` | The release installer. Firstboot runs it with `--from-firstboot`. |
-| `systemd/` | The units in the release: health and reconcile, accounts, the firewall, auditd and its sockets, rootd and its sockets, agentboxd and its socket, the proxy, the keys broker and the git service with their sockets, and the agent stand-in the gates use. |
-| `hack/` | Build and test tools. See the next table. |
-| `docs/THREAT-MODEL.md` | The one-page threat model. |
-| `.github/workflows/ci.yml` | CI. |
+| `systemd/` | The units in the release: health and reconcile, accounts, the firewall, and auditd, rootd and agentboxd with their sockets. The proxy, the keys broker and the git service, with their sockets. The phone's approval page, and the relay for the phone's ntfy requests. The local LLM's two instances with their proxies, and the model fetch. The agent stand-in the gates use. |
+| `git-hooks/` | The pre-receive hook of the box's local git repos. It runs `agentbox git-hook pre-receive`. |
+| `keys/` | `release-minisign.pub`, the public half of the release signing key. |
+| `hack/` | Build and test tools. See the `hack/` table below. |
+| `docs/wiki/` | These wiki pages. The `wiki` workflow copies them to the GitHub wiki. |
+| `docs/design/` | The full design notes, with the architecture and the build plan. |
+| `docs/THREAT-MODEL.md`, `SECURITY.md` | The one-page threat model, and how to report a vulnerability. |
+| `docs/STYLE.md`, `AGENTS.md`, `.claude/skills/docs-review/` | The docs standard, the rules for AI agents in this repo, and the skill an agent follows to review a docs change. |
+| `docs/demo/` | The README's terminal demo, and `record.py`, which records it. |
+| `mascot/` | Snib, the mascot: its art, the scripts that draw it and its style guide. |
+| `.github/` | The workflows: `ci.yml` is CI. The others run the amd64 host gates, the power-cut tests, the nightly fuzzing and the live Go module checks. They also run the CVE watch, the release build, the install check of the latest release and the wiki copy. [CI](Testing-and-Gates.md#ci) describes the test workflows. `.github/` also holds the issue and pull request templates and Dependabot's settings. |
 | `Makefile` | `make release`. |
-| `bin/`, `dist/`, `.vm/` | Build output, release output and the test VM. Git ignores them. |
+| `README.md`, `LICENSE`, `go.mod`, `go.sum`, `.gitignore` | The README, the license, the Go module with its checksums, and the files git ignores. |
+| `bin/`, `dist/`, `.vm/`, `.fuzz/` | Build output, release output, the test VM, and the output of `hack/fuzz-all.sh`. Git ignores them. |
+
+| File in `cmd/agentbox/` | What it holds |
+|---|---|
+| `main.go` | `seed`, `recovery`, `version`, `reconcile` and `quota`, and the dispatch of every other command |
+| `os.go` | `os` |
+| `status.go` | `status` |
+| `fw.go` | `fw` and `fwcheck` |
+| `audit.go` | `auditd` and `audit` |
+| `rootd.go` | `rootd`, `egress`, `agent` and `accounts` |
+| `sockets.go` | `sockets` |
+| `agentboxd.go` | `agentboxd` and `gate` |
+| `attach.go` | `attach` |
+| `attachrun.go` | `attachrun`, an attach session's PID 1 |
+| `term_linux.go`, `term_other.go` | The terminal settings that `attach` and `secret set` use, and their stand-ins off Linux |
+| `task.go` | `task`, `taskrun` (a task container's PID 1), `secretscan` and `broker-stub` |
+| `tasks.go` | `goprivate`, `cache`, `budget` and `why` |
+| `onfailure.go` | `onfailure` |
+| `pull.go` | `app base` and `osbuild pull` |
+| `model.go` | `model` |
+| `proxy.go` | `proxy` |
+| `keys.go` | `keys` and `secret` |
+| `git.go` | `git`, `git-hook`, `git-credential`, `remote`, `pending`, `op`, `approver` and `passkey` |
+| `policy.go` | `policy` |
+| `laptop.go` | `approve`, and the laptop's side of `passkey confirm` and `audit verify --heads` |
+| `phone.go` | `phone` and `ntfy` |
+| `approvald.go` | `approvald` |
+| `mcp.go` | `mcp` and `ask` |
 
 | Path in `hack/` | What it does |
 |---|---|
 | `gate.sh` | The install gates. |
 | `apply-gate.sh` | The `os apply` gates. |
+| `*-gate.sh`, `*-gate/` | The other VM gates, and the helpers some of them use, such as check scripts, stand-ins, probes and fake upstreams. [Testing and Gates](Testing-and-Gates.md) lists what each gate checks. |
 | `vm.sh` | Runs the QEMU test VM. |
+| `vmnet/` | The test VM's network: QEMU's user network with the host's loopback cut off. `vm.sh` builds it. |
+| `gate-dns/` | A test DNS server for the gates' stand-in host names. It runs in the VM. |
+| `preflight.sh` | Checks that a gate's public host answers over HTTP. If it does not, the gate exits 3, not 1: the network failed, not the code. |
 | `powercut.sh`, `powercut/` | Logs every VM disk write, then replays the disk at any point. |
 | `remaster-iso.sh` | Builds the zero-touch install ISO. |
 | `release/` | The release builder behind `make release`. |
 | `release-serve/` | Serves test releases to the VM during a gate. |
+| `sign-release.sh` | Signs and publishes a release that CI drafted. [Release Pipeline](Release-Pipeline.md) says how. |
 | `tang/` | A throwaway Tang server container for the `tpm2+tang` gates. |
+| `image-fixtures/` | Writes the task image archives that `image-gate.sh` swaps in for the release's. |
+| `task-secret-scan.sh` | Checks from inside a task that the task can read no credential and has only its expected mounts. |
 | `verify-seed.py` | Checks a rendered seed. |
-| `SHA256SUMS` | Pins the Ubuntu ISOs and the UEFI firmware. |
-| `*_test.go` | Go tests for the shell scripts. |
+| `docs-lint.sh` | Checks the reader-facing docs against `docs/STYLE.md`. CI runs it. |
+| `wiki-sync.py` | Copies `docs/wiki/` into the GitHub wiki, for the `wiki` workflow. |
+| `fuzz-all.sh`, `fuzz-job.sh` | Run the Go fuzz targets. `fuzz-all.sh` runs every target, and lists them for the nightly `fuzz` workflow. `fuzz-job.sh` fuzzes one target in a job of that workflow. |
+| `ciskips/` | Fails CI if a test skips that `testdata/ci-skips.txt` does not list. |
+| `cvewatch/` | The weekly CVE watch for the packages the box runs. `triage.txt` holds the decision on each open advisory. |
+| `SHA256SUMS` | Pins the Ubuntu ISOs, the UEFI firmware, and the Claude Code and Codex packages that some gates install. |
+| `testdata/` | `ci-skips.txt`, the skips CI allows, and `modules.txt`, the linked Go modules with their licenses. `fuzz-m6.ere` selects milestone 6's fuzz tests. The rest are inputs for the tests here. |
+| `*_test.go` | Go tests for the scripts here and the CI workflows. Others check the module list, milestone 6's fuzz list and that the release ships no test hook. |
 
 ## Code style
 
@@ -178,7 +235,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 ### Python
 
-`hack/verify-seed.py` is the only Python file. It is a test tool. Nothing in a release uses Python.
+Python is only for tools: `hack/verify-seed.py`, `hack/wiki-sync.py`, some gate helpers under `hack/`, `docs/demo/record.py` and the mascot's scripts. Nothing in a release uses Python.
 
 ### Tests
 
