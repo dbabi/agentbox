@@ -551,7 +551,7 @@ decide)
   hl=$!
   { printf 'mkdir -p /run/dg && cat > /run/dg/decide.py <<"DGEOF"\n'; cat hack/agentboxd-gate/decide.py; printf 'DGEOF\n'
     cat hack/agentboxd-gate/decide.sh; } | guest
-  kill $hl 2>/dev/null || :
+  { kill $hl && wait $hl; } 2>/dev/null || : # the shell reports a killed job on stderr: not for the log
   ;;
 *) die "unknown stage $s (install, checks, cedar or decide)" ;;
 esac; done
