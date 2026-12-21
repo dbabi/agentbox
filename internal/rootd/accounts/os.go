@@ -293,7 +293,7 @@ func teardown(a Agent, live, nameActive bool) (changed bool, err error) {
 // file always goes, and so do its ingress socket and the socket's drop-in and wants link.
 func teardownApp(a App, live bool) (changed bool, err error) {
 	if live {
-		exec.Command("systemctl", "stop", a.IngressSocket(), strings.TrimSuffix(a.IngressSocket(), ".socket")+".service").Run()
+		exec.Command("systemctl", "stop", a.IngressSocket(), a.IngressService()).Run()
 	}
 	if err := os.Remove(a.ingressWants()); err == nil {
 		changed = true

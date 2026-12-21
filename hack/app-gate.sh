@@ -471,9 +471,10 @@ for x in app.start app.stop app.restart app.status; do for n in web nosuch; do o
     [ "$(code $G/rep)" = NOT_FOUND_OR_NOT_OWNED ] || { echo "$x $n: $(cat $G/rep)"; exit 1; }; done; done
 [ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ]
 EOF
-  vcheck "runtime: ra's app.stop runs unsigned: the row says stopped, no unit of its pod is up, its pod file has no [Install], its run dir is gone, and no probe runs" <<'EOF'
+  vcheck "runtime: ra's app.stop runs unsigned: the row says stopped, no unit of its pod is up, its pod file has no [Install], its run dir is gone, and no probe runs; a GET of its port gets no answer, and its ingress instance doesn't fail" <<'EOF'
 m=$(app ra web m) && t=$(tnew ra) && op ra $t app.stop '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(app ra web state)" = stopped ] && down ra web &&
-  ! grep -q '^\[Install\]' $M/control/xdg/app-$m/config/containers/systemd/app-$m.pod && [ ! -e /run/agentbox-apps/$m ] && ! pgrep -u $(auid ra web) -f '^/app/probe'
+  ! grep -q '^\[Install\]' $M/control/xdg/app-$m/config/containers/systemd/app-$m.pod && [ ! -e /run/agentbox-apps/$m ] && ! pgrep -u $(auid ra web) -f '^/app/probe' &&
+  ! get http://127.0.0.1:$(aport ra web)/ && sleep 1 && ! systemctl is-failed -q agentbox-ingress@$m.service
 EOF
   vcheck "runtime: ra's app.start runs unsigned, and so does a tainted task's app.restart: the app runs again, its pod wanted at boot, its run dirs remade root 0711 and app-<M>:agentbox-ingress 2750, and its in.sock 0660" <<'EOF'
 t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(units ra web)" = "active active active " ] &&
@@ -590,8 +591,9 @@ EOF
 i=0; until get http://127.0.0.1:$(aport ra web)/data 2>/dev/null | cmp -s - $M/.app-gate-data; do i=$((i+1)); [ $i -lt 180 ] || { echo "row $(app ra web state), units $(units ra web)"; exit 1; }; sleep 1; done
 [ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ] && [ "$(alerts app_failed)" = "$(cat $M/.app-gate-alerts)" ]
 EOF
-    vcheck "reboot: $when, rb's two stays stopped: its row, no unit of its pod up, no process of its probe, and no answer from it on its port" <<'EOF'
-[ "$(app rb two state)" = stopped ] && down rb two && ! pgrep -u $(auid rb two) -f '^/app/probe' && ! get http://127.0.0.1:$(aport rb two)/ 2>/dev/null | grep -q 'probe ok'
+    vcheck "reboot: $when, rb's two stays stopped: its row, no unit of its pod up, no process of its probe, no answer from it on its port, and its ingress instance doesn't fail" <<'EOF'
+[ "$(app rb two state)" = stopped ] && down rb two && ! pgrep -u $(auid rb two) -f '^/app/probe' && ! get http://127.0.0.1:$(aport rb two)/ 2>/dev/null | grep -q 'probe ok' &&
+  sleep 1 && ! systemctl is-failed -q agentbox-ingress@$(app rb two m).service
 EOF
   done
   failed && exit 1

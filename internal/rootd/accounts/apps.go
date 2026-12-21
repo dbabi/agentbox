@@ -94,6 +94,9 @@ func (a App) XDG() string  { return Control + "/xdg/" + a.User() }
 // and agentbox-ingress@<M>.service relays each connection to the shim's in.sock.
 func (a App) IngressSocket() string { return "agentbox-ingress@" + strconv.Itoa(a.M) + ".socket" }
 
+// IngressService is the instance the socket starts, agentbox-ingress@<M>.service.
+func (a App) IngressService() string { return "agentbox-ingress@" + strconv.Itoa(a.M) + ".service" }
+
 // IngressPort is the loopback port PID 1 binds for app M: 45000+M, in the reserved 43000-45999 (§6.1).
 func (a App) IngressPort() int { return 45000 + a.M }
 

@@ -377,9 +377,11 @@ func (s *server) appStart(a accounts.App) error {
 
 // appUp starts app a's pod: its user manager, the pause check (appPause, as before a build's podman calls), its
 // image's command (podman image inspect, as the app), its three Quadlet files with [Install], its run dirs and its log,
-// then a reload and its three units, whose start ends only once app-exec and app-shim both passed the boundary check.
-// Only then does the row say running, and the watch begins. A start that fails is the app's failure (appFailure):
-// failed, stopped, alerted on and queued for triage.
+// a stop of agentbox-ingress@M, then a reload and its three units, whose start ends only once app-exec and app-shim
+// both passed the boundary check. Only then does the row say running, and the watch begins. A start that fails is the
+// app's failure (appFailure): failed, stopped, alerted on and queued for triage. The ingress instance binds in/ when a
+// connection starts it, and one started while the app was down (at boot before rootd, say) has none: after the stop
+// the next connection starts one that binds this start's dir. A start of a running app drops its open connections.
 func (s *server) appUp(a accounts.App) error {
 	gen := s.appGen(a.M, true)
 	err := s.appUserStart(a)
@@ -398,6 +400,9 @@ func (s *server) appUp(a accounts.App) error {
 	}
 	if err == nil {
 		err = s.appLog(a)
+	}
+	if err == nil {
+		_, err = s.systemctl("stop", a.IngressService())
 	}
 	if err == nil {
 		_, err = s.appCtl(a, "daemon-reload")
@@ -442,7 +447,7 @@ func (s *server) appDown(a accounts.App) error {
 	_, rerr := s.appCtl(a, "daemon-reload")
 	units := apprun.Units(a)
 	_, serr := s.appCtl(a, append([]string{"stop"}, units...)...)
-	if _, err := s.systemctl("stop", strings.TrimSuffix(a.IngressSocket(), ".socket")+".service"); err != nil {
+	if _, err := s.systemctl("stop", a.IngressService()); err != nil {
 		log.Printf("%s: its ingress service: %v", a.User(), err)
 	}
 	backstop := time.Now().Add(appStopWait)

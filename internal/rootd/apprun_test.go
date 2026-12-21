@@ -188,8 +188,9 @@ func TestAppRun(t *testing.T) {
 	if rep["ok"] != true {
 		t.Fatalf("app.start: %v", rep)
 	}
-	want := []string{"accounts", "refill", "start user@" + strconv.Itoa(a.UID()) + ".service", "--user -M " + u + "@ daemon-reload",
-		"--user -M " + u + "@ start " + u + "-pod.service " + u + "-app.service " + u + "-shim.service"}
+	// the ingress instance stops before the units start: one a connection started while the app was down has no in/
+	want := []string{"accounts", "refill", "start user@" + strconv.Itoa(a.UID()) + ".service", "stop agentbox-ingress@" + strconv.Itoa(a.M) + ".service",
+		"--user -M " + u + "@ daemon-reload", "--user -M " + u + "@ start " + u + "-pod.service " + u + "-app.service " + u + "-shim.service"}
 	if got := f.take(); !slices.Equal(got, want) {
 		t.Errorf("the start's calls:\n got %q\nwant %q", got, want)
 	}
@@ -261,7 +262,7 @@ func TestAppRun(t *testing.T) {
 	if rep := g.op("app.restart", map[string]any{"app": "a"}); rep["ok"] != true {
 		t.Fatalf("a tainted app.restart: %v", rep)
 	}
-	if got := f.take(); len(got) != 8 || !strings.Contains(got[1], " stop ") || !strings.Contains(got[7], " start "+u+"-pod.service") {
+	if got := f.take(); len(got) != 9 || !strings.Contains(got[1], " stop ") || !strings.Contains(got[8], " start "+u+"-pod.service") {
 		t.Errorf("the restart's calls: %q", got)
 	}
 	if cur, _ = accounts.LookupApp(g.s.db, 1, "a"); cur.State != "running" || osRuns != 2 {

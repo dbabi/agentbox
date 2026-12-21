@@ -2,8 +2,10 @@
 # (agentbox-ingress@M.socket, its address in the drop-in agentbox-accounts.service writes), and the firewall's
 # port_allow lets only root and the agentbox-admin members connect (§6.1). This relays each connection to the shim's
 # in.sock, which the shim binds in the app's pod. As agentbox-ingress, the socket's group, with no network of its own,
-# and with /run/agentbox-apps holding only app M's in/: it can reach no other app's socket. rootd stops it when the app
-# stops, so the next connection starts one that sees the next start's dir. No [Install]: the socket starts it.
+# and with /run/agentbox-apps holding only app M's in/: it can reach no other app's socket. rootd stops it at each start
+# and stop of the app, so the next connection starts one that binds the start's dir. A connection while the app is
+# down starts one with no in/, which closes it: a failed unit would fail the OS health check. No [Install]: the socket
+# starts it.
 [Unit]
 Description=agentbox app %i ingress
 Requires=agentbox-ingress@%i.socket
@@ -19,7 +21,7 @@ RestrictAddressFamilies=AF_UNIX
 ProtectSystem=strict
 ProtectHome=yes
 TemporaryFileSystem=/run/agentbox-apps
-BindReadOnlyPaths=/run/agentbox-apps/%i/in
+BindReadOnlyPaths=-/run/agentbox-apps/%i/in
 TemporaryFileSystem=/var/lib/agentbox:ro /srv:ro
 # its own tmpfs for /tmp and /var/tmp, in its memory: yes puts them in the host's /var/tmp, outside every qgroup (#218)
 PrivateTmp=disconnected

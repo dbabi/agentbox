@@ -420,7 +420,7 @@ func TestIngressUnit(t *testing.T) {
 		"[Service]ProtectSystem":           {"strict"},
 		"[Service]NoNewPrivileges":         {"yes"},
 		"[Service]TemporaryFileSystem":     {"/run/agentbox-apps", "/var/lib/agentbox:ro /srv:ro"},
-		"[Service]BindReadOnlyPaths":       {"/run/agentbox-apps/%i/in"},
+		"[Service]BindReadOnlyPaths":       {"-/run/agentbox-apps/%i/in"}, // a stopped app has none: no failed unit
 		"[Service]CapabilityBoundingSet":   {""},
 		"[Unit]Requires":                   {"agentbox-ingress@%i.socket"},
 	} {
