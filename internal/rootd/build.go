@@ -53,14 +53,16 @@ type podmanRun func(ctx context.Context, a accounts.App, unit string, out io.Wri
 // task's does (task.Argv), and holds every RUN container: podman runs in its subgroup build (Delegate=yes,
 // DelegateSubgroup=build), and with --cgroup-manager=cgroupfs crun makes each RUN's cgroup next to its own, inside
 // the unit. podman's default, a scope systemd makes in app.slice, would outlive the unit: so its stop, RuntimeMaxSec
-// and an OOM kill (OOMPolicy=kill) end every process the build started.
+// and an OOM kill (OOMPolicy=kill) end every process the build started. podman stages each image it loads, commits or
+// saves in TMPDIR, by default the host's /var/tmp, outside every qgroup (§4.1): TMPDIR is the app's own store, so
+// those copies count in its owner's 1/N.
 func podmanArgv(a accounts.App, unit string, args ...string) []string {
 	max := podmanMax
 	if unit != "" {
 		max = buildMax
 	}
 	argv := []string{"systemd-run", "--user", "-M", a.User() + "@", "--pipe", "--wait", "--collect", "--quiet",
-		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(max.Seconds()))}
+		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(max.Seconds())), "--setenv=TMPDIR=" + a.Storage()}
 	if unit == "" {
 		return append(append(argv, task.Podman), args...)
 	}

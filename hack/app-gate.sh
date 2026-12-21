@@ -32,8 +32,9 @@
 #          WORKDIR through a link, an autoupdate label and an ENV name with '*' are EFFECT_FAILED{image_workdir},
 #          {image_label} and {image_env}, IMAGE_* in the DENY record agentbox audit denial shows, and the app keeps its
 #          image. 0600, 0700, 0644 and 0755 entries build as 0444, 0555, 0444 and 0555. While a RUN sleeps, build/ and
-#          the context copy are root's and read-only to app-<M> (CVE-2025-4953), the RUN runs inside the build unit, and
-#          a task its owner starts meanwhile leaves qgroups consistent (#205). With auditd down, nothing builds.
+#          the context copy are root's and read-only to app-<M> (CVE-2025-4953), the RUN runs inside the build unit, podman
+#          stages its image copies in the app's store (TMPDIR), and a task its owner starts meanwhile leaves qgroups
+#          consistent (#205). With auditd down, nothing builds.
 # recover  rootd dies (AGENTBOX_TEST_CRASH) at app.deploy.building, with the build unit running, and at
 #          app.deploy.recorded: at its restart each row settles failed and executed, with one build each, the unit
 #          stopped, and a new app's row failed with its M kept. Needs build's setup.
@@ -223,6 +224,12 @@ mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
   i=0; until r=$(rbase) && [ -n "$r" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; echo "$r" > $G/rbase; echo "base $r ready after $i s"
 EOF
   failed && die "the box setup failed; see $OUT and $LOG"
+  # podman stages each image it loads, commits or saves in TMPDIR, the host's /var/tmp unless set, outside every qgroup
+  vcheck "setup: a watch lists every entry an app's uid makes in the host's /var/tmp, each 0.2 s, while the builds run" <<'EOF'
+systemctl stop app-gate-vartmp.service 2>/dev/null; rm -f $G/vartmp && touch $G/vartmp &&
+  systemd-run --unit=app-gate-vartmp --collect --quiet sh -c "while :; do find /var/tmp -mindepth 1 -maxdepth 1 -uid +71000 -printf '%TT %u %p\\n' >> $G/vartmp; sleep 0.2; done" &&
+  sleep 1 && systemctl is-active -q app-gate-vartmp.service
+EOF
 
   # --- PLAN-11: a signature before any build step ---
   vcheck "PLAN-11: a new app's deploy asks, and until its approval there is no M, no app account, no build unit and no image" <<'EOF'
@@ -323,6 +330,10 @@ id=$(cat $G/sl.id) && m=$(app ba web m) && u=$((71000 + m)) && i=0; until p=$(pg
   ! runuser -u app-$m -- touch $c/x 2>/dev/null && ! runuser -u app-$m -- touch $b/x 2>/dev/null && ! runuser -u app-$m -- sh -c "echo x >> $c/marker" 2>/dev/null &&
   grep -q "/agentbox-build-$id.service/" /proc/$p/cgroup
 EOF
+  vcheck "  ... while RUN runs, the build unit's TMPDIR, where podman stages its image copies, is app-<M>'s own store, in the owner's 1/N" <<'EOF'
+id=$(cat $G/sl.id) && s=$(ad ba web)/storage && e=$(systemctl --user -M app-$(app ba web m)@ show -p Environment --value agentbox-build-$id.service) &&
+  echo "unit environment: $e" && case " $e " in *" TMPDIR=$s "*) ;; *) exit 1 ;; esac
+EOF
   vcheck "  ... while RUN runs, the owner starts a task, whose workspace snapshot goes into its qgroup 1/N, and qgroups stay consistent: the build's copies of the base and the context share no extents with the bases or cas/ (§4.1, #205)" <<'EOF'
 id=$(cat $G/sl.id) && k=$(dmesg | grep -c 'qgroup marked inconsistent'); q=$(journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -c 'qgroups are inconsistent')
   [ "$(st $id)" = executing ] && t=$(tnew ba) && [ -n "$t" ] && echo "task $t" && sleep 3 && [ "$(st $id)" = executing ] &&
@@ -340,6 +351,9 @@ id=$(cat $G/ad.id) && img=$(app ba web image_digest) && sleep 2 && [ "$(st $id)"
   systemctl stop agentbox-auditd.service 'agentbox-auditd-*.socket' && rm -f $G/hold && sleep 15 && [ "$(built $id)" = 0 ] && echo "auditd down: $(st $id) $(rsn $id)"
   r=$?; systemctl start agentbox-auditd.service && [ $r = 0 ] && f=$(final $id 180) && echo "after: $f $(rsn $id)" && [ "$f" != executed ] && [ "$(built $id)" = 0 ] &&
   [ "$(app ba web image_digest)" = "$img" ]
+EOF
+  vcheck "no build staged an image copy in the host's /var/tmp: no entry of an app's uid appeared there while they ran (TMPDIR is the app's own store)" <<'EOF'
+systemctl is-active -q app-gate-vartmp.service && systemctl stop app-gate-vartmp.service && head -5 $G/vartmp && [ ! -s $G/vartmp ]
 EOF
   failed && exit 1
   log "app gate build: all checks passed" ;;

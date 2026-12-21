@@ -618,21 +618,23 @@ func TestCopyTree(t *testing.T) {
 
 // #748: a build unit runs in the app's user manager as a task's does (task.Argv): delegated, so podman keeps each RUN
 // container in the unit, and stopped, timed out or OOM-killed whole; any other podman call is bounded too, and none
-// names a unit.
+// names a unit. Every call stages its image copies in the app's own store, not the host's /var/tmp.
 func TestPodmanArgv(t *testing.T) {
 	a := accounts.App{M: 7}
 	got := strings.Join(podmanArgv(a, "agentbox-build-pnd_1", "build", "ctx"), " ")
-	// on the VM, podman's default put each RUN in a scope in app.slice, which the unit's stop left running
+	// on the VM, podman's default put each RUN in a scope in app.slice, which the unit's stop left running; and podman
+	// stages its image copies in TMPDIR, the host's /var/tmp unless set
+	tmp := "--setenv=TMPDIR=" + a.Storage()
 	for _, w := range []string{"systemd-run --user -M app-7@ --pipe --wait --collect --quiet", "--unit=agentbox-build-pnd_1", "-p Delegate=yes",
-		"-p DelegateSubgroup=build", "-p KillMode=mixed", "-p OOMPolicy=kill", "-p RuntimeMaxSec=3600",
+		"-p DelegateSubgroup=build", "-p KillMode=mixed", "-p OOMPolicy=kill", "-p RuntimeMaxSec=3600", tmp,
 		task.Podman + " --cgroup-manager=cgroupfs build ctx"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("the build's argv %q lacks %q", got, w)
 		}
 	}
 	got = strings.Join(podmanArgv(a, "", "save", "x"), " ")
-	if !strings.Contains(got, "-p RuntimeMaxSec=600") || !strings.HasSuffix(got, task.Podman+" save x") || strings.Contains(got, "--unit") ||
-		strings.Contains(got, "Delegate") || strings.Contains(got, "cgroup") {
+	if !strings.Contains(got, "-p RuntimeMaxSec=600") || !strings.Contains(got, tmp) || !strings.HasSuffix(got, task.Podman+" save x") ||
+		strings.Contains(got, "--unit") || strings.Contains(got, "Delegate") || strings.Contains(got, "cgroup") {
 		t.Errorf("a save's argv %q", got)
 	}
 }
