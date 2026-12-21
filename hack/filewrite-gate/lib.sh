@@ -22,6 +22,10 @@ srv() { echo "/srv/app-$(app "$1" "$2")"; }
 as() { d=$(srv "$1" "$2"); shift 2; (cd "$d" && runuser -u "app-${d##*-}" -- "$@"); }
 # put AGENT NAME REL TEXT [MODE]: REL in the app's store holds TEXT, written as the app
 put() { as "$1" "$2" sh -c 'mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1" && chmod "$3" "$1"' sh "$3" "$4" "${5:-0644}"; }
+# denyall AGENT: each of AGENT's asks still pending denied, so a check that stopped part way leaves the next one its
+# CAS slot (an agent has one ask that binds CAS objects at a time)
+denyall() { python3 -c 'import sqlite3,sys; [print(r[0]) for r in sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True).execute("select id from pending where agent=? and state=?",(sys.argv[2],"pending"))]' $DB "$1" |
+  while read -r p; do $B pending deny --id "$p" >/dev/null || return 1; done; }
 # temps AGENT NAME: the write temps in the app's store, one a line
 temps() { find "$(srv "$1" "$2")" -name '.agentbox-*' 2>/dev/null; }
 # line.py SOCK LINE: LINE on one connection to SOCK; the ms the reply took, then the reply line

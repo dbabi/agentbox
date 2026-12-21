@@ -127,13 +127,14 @@ t=$(tnew fw) && : > $G/miss && for i in 1 2 3 4 5; do
   for p in site nope; do m=$(awk -v p=$p '$1 == p {print $2}' $G/miss | sort -n | sed -n 3p) && [ "$m" -le 205 ] || exit 1; done
 EOF
   vcheck "a tainted task's write asks, reason tainted, on cli_or_phone; its P binds the file's digest and a line diff; a human denies it" <<'EOF'
-t=$(tnew ft) && taint $t && write ft $t /srv/web/index.html 'newer\n' >/dev/null && id=$(pnd $G/rep) && [ -n "$id" ] &&
+denyall ft && put ft web conf 'new
+' && t=$(tnew ft) && taint $t && write ft $t /srv/web/conf 'newer\n' >/dev/null && id=$(pnd $G/rep) && [ -n "$id" ] &&
   [ "$(den $G/rep reason)" = tainted ] && [ "$(den $G/rep channel)" = cli_or_phone ] &&
   [ "$(bnd $id previousSha256)" = "$(printf 'new\n' | sha256sum | cut -c1-64)" ] && [ "$(pl $id diff)" = "$(printf '@@ -1,1 +1,1 @@\n-new\n+newer')" ] &&
   $B pending deny --id $id >/dev/null
 EOF
   vcheck "a tainted task's creation asks on cli; approve.sock's pending.get is not_found, a phone approval is refused with an ALERT phone_ineligible, and the file is not made" <<'EOF'
-t=$(tnew ft) && taint $t && write ft $t /srv/web/created.txt 'x' >/dev/null && id=$(pnd $G/rep) && [ -n "$id" ] && [ "$(den $G/rep channel)" = cli ] &&
+denyall ft && t=$(tnew ft) && taint $t && write ft $t /srv/web/created.txt 'x' >/dev/null && id=$(pnd $G/rep) && [ -n "$id" ] && [ "$(den $G/rep channel)" = cli ] &&
   [ "$(bnd $id previousSha256)" = absent ] &&
   printf '{"op":"pending.get","id":"%s"}\n' $id | phone | tee /dev/stderr | grep -qF '"reason":"not_found"' &&
   a=$(python3 -c 'import base64; b=lambda n: base64.urlsafe_b64encode(b"x"*n).decode().rstrip("="); print("""{"credentialId":"%s","authenticatorData":"%s","clientDataJSON":"%s","signature":"%s","userHandle":"%s"}""" % (b(16), b(37), b(120), b(70), b(16)))') &&
@@ -141,7 +142,7 @@ t=$(tnew ft) && taint $t && write ft $t /srv/web/created.txt 'x' >/dev/null && i
   sleep 2 && alerted phone_ineligible $id && [ "$(st $id)" = pending ] && [ ! -e $(srv ft web)/created.txt ] && $B pending deny --id $id >/dev/null
 EOF
   vcheck "a tainted write's ask, the file given a second name by the app before the approval: the approved write is refused STALE{cas_changed}, with no INTENT" <<'EOF'
-put ft web linked 'one
+denyall ft && put ft web linked 'one
 ' && t=$(tnew ft) && taint $t && write ft $t /srv/web/linked 'two\n' >/dev/null && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/linked.id &&
   as ft web ln linked linked.second
 EOF
@@ -213,7 +214,7 @@ recover)
     vcheck "recover $pt: rootd will die there once; a tainted task's write asks" <<EOF
 printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web AGENTBOX_TEST_CRASH=%s:%s\n' $pt \$CM-$n > \$RS/agentbox-rootd.service.d/50-filewrite.conf &&
   rm -f \$CM-$n && systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service &&
-  put ft web $n 'old
+  denyall ft && put ft web $n 'old
 ' && t=\$(tnew ft) && taint \$t && write ft \$t /srv/web/$n 'new\n' >/dev/null && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/$n.id
 EOF
     approve "  ... a human approves it on the Mac" "$(rowid "$n")"
