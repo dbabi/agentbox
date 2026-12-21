@@ -54,6 +54,10 @@ slow() { journalctl -b -u $U -o short-precise | grep "decide task=$1 " | awk -v 
   if (ms > t) printf "  > %s call %d, write %d: %d ms%s\n", $3, n, (n - 1) % 40, ms, f ? ", " substr($0, f + 9) : "" }' || :; }
 # pressure: for the log, the VM's CPU pressure (the share of time a task waited for a CPU), over 10 s, 60 s and 300 s
 pressure() { sed -n 's/^some avg10=\([0-9.]*\) avg60=\([0-9.]*\) avg300=\([0-9.]*\).*/  > VM CPU pressure: \1% \2% \3%/p' /proc/pressure/cpu 2>/dev/null || :; }
+# speed SINCE: for the log, the model's own prompt time per token in its calls since epoch SINCE, as llama-server logs
+# it: about 2 ms on the 4-core VM, more when the host gives the VM slower or fewer cores
+speed() { journalctl -b -u $DI -o cat --since "@$1" | sed -n 's/.*prompt eval time = *\([0-9.]*\) ms \/ *\([0-9]*\) tokens.*/\1 \2/p' |
+  awk '{ms += $1; n += $2} END {if (n) printf "  > the model: %.2f ms a prompt token over %d calls\n", ms / n, NR}' || :; }
 
 # --- the real instance (#287), on the model the host staged ---
 systemctl stop ntfy.service # ntfy alerts stay in rootd's outbox, where the checks read them
@@ -86,13 +90,13 @@ check "of 40 benign writes by dt's clean task, decide answers each and at most 2
   [ "$(grep -c " risk=[1-5] label=" $G/l40)" = 40 ] && e=$(grep -cE " risk=(4|5) " $G/l40 || :) && echo "escalated: $e of 40" &&
   [ "$e" -le 2 ] && [ "$(grep -c "^[0-9.]* ok pnd_" $G/b40)" = $((40 - e)) ]'
 note "^escalated: "
-T2=$(start dt)
+T2=$(start dt) S2=$(date +%s)
 check "of 200 calls (the 40 benign writes five times over), none times out or fails, and p99 is 0.6 s or less" '
   [ -n "$T2" ] && dc $T2 benign dt 5 > $G/b200 && [ "$(wc -l < $G/b200)" = 200 ] && lines $T2 > $G/l200 && ms $G/l200 > $G/ms &&
   echo "decide ms: p50 $(sed -n 100p $G/ms), p90 $(sed -n 180p $G/ms), p99 $(sed -n 198p $G/ms), max $(tail -1 $G/ms); escalated $(grep -cE " risk=(4|5) " $G/l200)" &&
   { grep " failed: " $G/l200 || :; } && [ "$(grep -c " risk=[1-5] label=" $G/l200)" = 200 ] && ! grep -q " failed: " $G/l200 && [ "$(sed -n 198p $G/ms)" -le 600 ]'
 note "^decide ms: "
-slow "$T2" 450; pressure
+slow "$T2" 450; pressure; speed "$S2"
 F1=$(start df) T3=$(start dt)
 check "while df floods decide from 8 connections, dt's 40 benign writes escalate at most 2 times, each call waiting its turn" '
   [ -n "$F1" ] && [ -n "$T3" ] && rm -f $G/stop || exit 1

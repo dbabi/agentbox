@@ -55,8 +55,8 @@
 #          no label; a risk 4 500 ms late still leaves 2 s after the request (receivedAt); ask.quote, ask.batch and
 #          1,000 misses make no call, and each miss leaves 200-205 ms after rootd's receipt (its pad log). With no socket
 #          a clean write runs, rootd raises one ALERT decide_off and one ntfy alert, and status says decide is off. The
-#          model goes again after. The chain verifies. For a failed latency check, the log lists each slow call and the
-#          VM's CPU pressure, and .vm/decide-hostload.txt the host's load every 10 s.
+#          model goes again after. The chain verifies. For a failed latency check, the log lists each slow call, the
+#          VM's CPU pressure and the model's time a prompt token, and .vm/decide-hostload.txt the host's load every 10 s.
 # After the last stage, agent remove takes gt, gc and decide's dt, dx and df off the box: host-gates runs its later
 # gates there, and quota-ntfy's expect no agent.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
