@@ -90,8 +90,16 @@ func openParent(root, rel string) (parent, error) {
 	var fd int
 	if dir == "" {
 		fd, err = unix.FcntlInt(uintptr(r), unix.F_DUPFD_CLOEXEC, 0)
-	} else {
-		fd, err = openDirFn(r, strings.TrimSuffix(dir, "/"), uint64(st.Dev))
+	} else if fd, err = openDirFn(r, strings.TrimSuffix(dir, "/"), uint64(st.Dev)); err == nil {
+		// RESOLVE_NO_XDEV stops at a mount, not at a nested btrfs subvolume: the parent's fd is on root's device, as
+		// the walk one name at a time checks each dir
+		var pst unix.Stat_t
+		if err = unix.Fstat(fd, &pst); err == nil && pst.Dev != st.Dev {
+			err = unix.EXDEV
+		}
+		if err != nil {
+			unix.Close(fd)
+		}
 	}
 	switch {
 	case errors.Is(err, unix.ENOENT):

@@ -305,8 +305,9 @@ func TestRemoveTemp(t *testing.T) {
 	}
 }
 
-// #28: the walk one name at a time refuses a dir on another device, as RESOLVE_NO_XDEV does, and a target on another
-// device than the root's is refused on its fd.
+// #28: the walk one name at a time refuses a dir on another device, as RESOLVE_NO_XDEV does, and so does the open of
+// any write's parent on its fd, which a nested subvolume would pass in openat2 (/dev stands in for one); a target on
+// another device than the root's is refused on its fd.
 func TestWriteOtherDevice(t *testing.T) {
 	root, _ := store(t)
 	fd, err := syscall.Open(root, syscall.O_RDONLY|syscall.O_DIRECTORY, 0)
@@ -324,6 +325,21 @@ func TestWriteOtherDevice(t *testing.T) {
 	if d, err := openDirNames(fd, "d/e", uint64(st.Dev)+1); !errors.Is(err, syscall.EXDEV) {
 		t.Errorf("on another device: %d, %v", d, err)
 	}
+	var dev syscall.Stat_t
+	if err := syscall.Stat("/dev", &dev); err != nil || dev.Dev == st.Dev {
+		t.Fatalf("/dev is no other device: %v", err)
+	}
+	old := openDirFn
+	openDirFn = func(int, string, uint64) (int, error) {
+		return syscall.Open("/dev", syscall.O_RDONLY|syscall.O_DIRECTORY, 0)
+	}
+	if p, err := openParent(root, "d/f"); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("a parent on another device: %v", err)
+		if err == nil {
+			p.close()
+		}
+	}
+	openDirFn = old
 	p, err := openParent(root, "d/f")
 	if err != nil {
 		t.Fatal(err)
