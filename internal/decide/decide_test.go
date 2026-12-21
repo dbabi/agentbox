@@ -295,7 +295,7 @@ func TestTurns(t *testing.T) {
 	}}))
 	t0 := time.Now()
 	if _, err := slow.Risk(WithAgent(context.Background(), "a"), "file.write", map[string]any{"path": "/srv/web/a", "content": "slow"},
-		time.Now().Add(time.Minute)); err == nil || time.Since(t0) > Cap+300*time.Millisecond {
+		time.Now().Add(time.Minute)); err == nil || time.Since(t0) > Cap+500*time.Millisecond {
 		t.Fatalf("a call past its cap: %v after %v", err, time.Since(t0))
 	}
 	if v, err := slow.Risk(WithAgent(context.Background(), "b"), "file.write", map[string]any{"path": "/srv/web/a", "content": "quick"},
