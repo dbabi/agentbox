@@ -12,11 +12,12 @@
 #          INTENT and RESULT, the file the content's, the app's, its mode kept, no temp left and the replaced bytes
 #          kept in CAS under file:<M>:<sha256 of path>; a path with NUL, LF, .., // or a space is INVALID_ARGS at
 #          /path, from agentboxd and from rootd's own check; another agent's app and a missing one are the same
-#          NOT_FOUND_OR_NOT_OWNED bytes, each at 200 ms or more and their median at 205 ms or less; a tainted task's
-#          write asks on cli_or_phone, its P a line diff; a tainted creation asks on cli, approve.sock's pending.get
-#          is not_found and its approve_webauthn refused, with an ALERT phone_ineligible; a second name added after
-#          the bind refuses the approved write STALE{cas_changed}, with no INTENT; agentbox file revert, signed on the
-#          Mac, puts the replaced bytes back.
+#          NOT_FOUND_OR_NOT_OWNED bytes, each 200-215 ms after the request and 200-205 ms from rootd's receipt to its
+#          send in its pad log (AGENTBOX_TEST_PAD_LOG), as m6-v53 times them; a tainted task's write asks on
+#          cli_or_phone, its P a line diff; a tainted creation asks on cli, approve.sock's pending.get is not_found
+#          and its approve_webauthn refused, with an ALERT phone_ineligible; a second name added after the bind
+#          refuses the approved write STALE{cas_changed}, with no INTENT; agentbox file revert, signed on the Mac,
+#          puts the replaced bytes back.
 # races    PLAN-1, symlink and hardlink races fail: 1,000 writes of a clean task against each racer, run as the app in
 #          its store: a dir swapped for a link out of the store, the file for a link out or a FIFO, a second name of
 #          the file, the file for a second name of a canary in the store; then 1,000 tainted writes of three agents,
@@ -72,7 +73,7 @@ prep() {
   [ "$(box '[ -e $G/prepped ] && echo yes')" = yes ] && return 0
   vcheck "setup: rootd starts tasks with no launch and makes fw/web, ft/web, fz/site and fp1/web to fp3/web; agentboxd takes the sh CLI; no file.write test effect" <<'EOF'
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
-  printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web\n' > $RS/agentbox-rootd.service.d/50-filewrite.conf &&
+  printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web AGENTBOX_TEST_PAD_LOG=/var/lib/agentbox/.fw-pad.log\n' > $RS/agentbox-rootd.service.d/50-filewrite.conf &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-filewrite.conf &&
   ! systemctl show -P Environment agentbox-rootd.service | grep -q AGENTBOX_TEST_GATE_EFFECT &&
   systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
@@ -119,12 +120,12 @@ t=$(tnew fw) && n=$(sq 'select count(*) from pending') &&
       write fw $t "$p" x >/dev/null && [ "$(code $G/rep)" = INVALID_ARGS ] && [ "$(den $G/rep pointer)" = /path ] && [ "$(den $G/rep by)" = floor ] || { echo "$p: $(cat $G/rep)"; exit 1; }
   done && [ "$(sq 'select count(*) from pending')" = "$n" ]
 EOF
-  vcheck "another agent's app and a missing one get the same NOT_FOUND_OR_NOT_OWNED bytes, each at 200 ms or more and the median of each at 205 ms or less" <<'EOF'
-t=$(tnew fw) && : > $G/miss && for i in 1 2 3 4 5; do
+  vcheck "another agent's app and a missing one get the same NOT_FOUND_OR_NOT_OWNED bytes, each 200-215 ms after the request and 200-205 ms from rootd's receipt to its send (the pad log)" <<'EOF'
+t=$(tnew fw) && : > $PAD && : > $G/miss && for i in 1 2 3 4 5; do
     for p in site nope; do write fw $t "/srv/$p/x" x >/dev/null && [ "$(code $G/rep)" = NOT_FOUND_OR_NOT_OWNED ] || exit 1
       echo "$p $(ms $G/rep) $(cut -d' ' -f2- $G/rep | python3 -c 'import json,sys; r=json.load(sys.stdin); r["denial"].pop("id"); print(json.dumps(r, sort_keys=True))')" >> $G/miss; done; done &&
-  cat $G/miss && [ "$(cut -d' ' -f3- $G/miss | sort -u | wc -l)" = 1 ] && [ "$(awk '$2 < 200' $G/miss | wc -l)" = 0 ] &&
-  for p in site nope; do m=$(awk -v p=$p '$1 == p {print $2}' $G/miss | sort -n | sed -n 3p) && [ "$m" -le 205 ] || exit 1; done
+  cat $G/miss $PAD && [ "$(cut -d' ' -f3- $G/miss | sort -u | wc -l)" = 1 ] && [ "$(awk '$2 < 200 || $2 > 215' $G/miss | wc -l)" = 0 ] &&
+  awk '$1 == "file.write" && $2 == "NOT_FOUND_OR_NOT_OWNED" {n++; if ($3 < 200 || $3 > 205) bad++} END {exit n != 10 || bad > 0}' $PAD
 EOF
   vcheck "a tainted task's write asks, reason tainted, on cli_or_phone; its P binds the file's digest and a line diff; a human denies it" <<'EOF'
 denyall ft && put ft web conf 'new
@@ -212,7 +213,7 @@ recover)
   for pt in pending.intent file.write.temp pending.effect; do
     n=$(echo $pt | tr . -)
     vcheck "recover $pt: rootd will die there once; a tainted task's write asks" <<EOF
-printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web AGENTBOX_TEST_CRASH=%s:%s\n' $pt \$CM-$n > \$RS/agentbox-rootd.service.d/50-filewrite.conf &&
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web AGENTBOX_TEST_PAD_LOG=/var/lib/agentbox/.fw-pad.log AGENTBOX_TEST_CRASH=%s:%s\n' $pt \$CM-$n > \$RS/agentbox-rootd.service.d/50-filewrite.conf &&
   rm -f \$CM-$n && systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service &&
   denyall ft && put ft web $n 'old
 ' && t=\$(tnew ft) && taint \$t && write ft \$t /srv/web/$n 'new\n' >/dev/null && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/$n.id
@@ -228,7 +229,7 @@ id=\$(cat \$G/$n.id) && i=0; until [ -e \$CM-$n ]; do i=\$((i+1)); [ \$i -lt 300
 EOF
   done
   vcheck "recover: rootd without the crash hook" <<'EOF'
-printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web\n' > $RS/agentbox-rootd.service.d/50-filewrite.conf &&
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web AGENTBOX_TEST_PAD_LOG=/var/lib/agentbox/.fw-pad.log\n' > $RS/agentbox-rootd.service.d/50-filewrite.conf &&
   systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service
 EOF
   failed && exit 1

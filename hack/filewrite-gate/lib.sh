@@ -5,6 +5,7 @@ M=/var/lib/agentbox B=/var/lib/agentbox/current/bin/agentbox DB=/var/lib/agentbo
 CAS=/var/lib/agentbox/cas G=/run/fw RS=/run/systemd/system
 OUT=/var/lib/agentbox/.fw-out # outside every app's store: what a link swapped in points at
 CM=/var/lib/agentbox/.fw-crashed # the crash hook's marker, CM-<point>: rootd writes only under ReadWritePaths
+PAD=/var/lib/agentbox/.fw-pad.log # rootd's pad log (AGENTBOX_TEST_PAD_LOG): op, code and ms from receipt to send
 mkdir -p $G
 # sq SQL ARGS...: the first column of the first row of rootd.db, read-only
 sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True).execute(sys.argv[2],sys.argv[3:]).fetchone(); print("" if r is None or r[0] is None else r[0])' $DB "$@"; }
