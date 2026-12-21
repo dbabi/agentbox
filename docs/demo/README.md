@@ -2,12 +2,14 @@
 
 ![A terminal recording of agentbox on a QEMU VM. An agent's task runs in a sealed container. It has only loopback and a decoy model key, and the egress proxy refuses its connection. A new egress host waits for a signature, which the approver makes on the laptop. A new task then reaches the host, and the box's audit log records it as tainted.](demo.gif)
 
-Two recordings, each made live on a QEMU VM on an Apple Silicon Mac, which plays the laptop. A third, of an OS change that falls back, is not recorded yet:
+Two recordings, each made live on a QEMU VM on an Apple Silicon Mac, which plays the laptop:
 
 | Recording | What it shows | Runs for |
 |---|---|---|
 | [demo.gif](demo.gif) | A sealed task, a new egress host that waits for a signature, and a task that reaches it | 68 s |
 | [undo.gif](undo.gif) | A task deletes its workspace's files, and a signed undo puts them back | 43 s |
+
+A third recording, fallback.gif, is not made yet. It shows a broken OS change that boots once, fails its health check, and falls back by itself. Step 4 of [How to re-record](#how-to-re-record) makes it.
 
 Each GIF has an MP4 of the same recording: [demo.mp4](demo.mp4) and [undo.mp4](undo.mp4). The `.cast` files are the raw recordings: [demo.cast](demo.cast) and [undo.cast](undo.cast). [asciinema](https://asciinema.org) plays one in a terminal: `asciinema play docs/demo/undo.cast`.
 
