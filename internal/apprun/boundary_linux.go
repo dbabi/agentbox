@@ -19,10 +19,10 @@ const (
 	rtnUnicast = 1
 )
 
-// Read reads the boundary facts of this process's network namespace: the links from netlink and from sysfs, the
-// default routes, and a UDP connect to each probe.
-func Read() Facts {
-	var f Facts
+// Read reads the boundary facts of this process's network namespace: the links from netlink and, with sysfs, from
+// /sys/class/net (else the facts are Joined), the default routes, and a UDP connect to each probe.
+func Read(sysfs bool) Facts {
+	f := Facts{Joined: !sysfs}
 	var errs []string
 	note := func(what string, err error) {
 		if err != nil {
@@ -32,8 +32,10 @@ func Read() Facts {
 	var err error
 	f.Links, err = links()
 	note("netlink links", err)
-	f.SysNet, err = sysNet("/sys/class/net")
-	note("/sys/class/net", err)
+	if sysfs {
+		f.SysNet, err = sysNet("/sys/class/net")
+		note("/sys/class/net", err)
+	}
 	for _, fam := range []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()} {
 		msgs, err := nl.Do(unix.NETLINK_ROUTE, nl.DumpRoutesReq(1, fam), true)
 		note("netlink routes", err)

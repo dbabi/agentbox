@@ -173,8 +173,9 @@ PodmanArgs=--share=ipc,uts --security-opt=seccomp=` + seccomp.Path + ` --securit
 }
 
 // ShimRootEntries are ShimRoot's mount points, root's and empty: the dirs and files the shim container's mounts land
-// on, which crun can't make in a root it doesn't own. Dirs end in "/".
-var ShimRootEntries = []string{"agentbox", "dev/", "etc/", "etc/group", "etc/hostname", "etc/hosts", "etc/passwd", "etc/resolv.conf",
+// on, which crun can't make in a root it doesn't own. Dirs end in "/". etc/mtab is there because podman links it to
+// /proc/mounts at each start unless something is at the path, and fails the start when it can't.
+var ShimRootEntries = []string{"agentbox", "dev/", "etc/", "etc/group", "etc/hostname", "etc/hosts", "etc/mtab", "etc/passwd", "etc/resolv.conf",
 	"in/", "proc/", "run/", "sys/", "tmp/", "var/", "var/tmp/"}
 
 // EnsureShimRoot makes ShimRootEntries under root (ShimRoot on the box), root-owned when run as root: dirs 0755 and

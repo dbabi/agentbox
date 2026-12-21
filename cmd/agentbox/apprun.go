@@ -20,8 +20,9 @@ func cmdAppExec(args []string) error {
 	return nil
 }
 
-// cmdAppShim is app-shim, the shim container's PID 1 (§2.1): the boundary check, then in.sock in /in relayed to the
-// app's port. SIGTERM ends it: PID 1 gets no signal it has no handler for.
+// cmdAppShim is app-shim, the shim container's PID 1 (§2.1): the boundary check of the network namespace it joined
+// (apprun.ShimBoundary), then in.sock in /in relayed to the app's port. SIGTERM ends it: PID 1 gets no signal it has
+// no handler for.
 func cmdAppShim(args []string) error {
 	fs := flag.NewFlagSet("app-shim", flag.ContinueOnError)
 	port := fs.Int("port", 0, "the app's port in its pod")
@@ -34,6 +35,6 @@ func cmdAppShim(args []string) error {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	go func() { <-sig; os.Exit(0) }()
-	os.Exit(apprun.Shim("/in", *port, apprun.Boundary, apprun.Ready))
+	os.Exit(apprun.Shim("/in", *port, apprun.ShimBoundary, apprun.Ready))
 	return nil
 }

@@ -270,6 +270,16 @@ func TestJudge(t *testing.T) {
 	if err := f.Judge(); err != nil {
 		t.Errorf("IPv6 off: %v", err)
 	}
+	// the shim's: the namespace it joined has the host's /sys bound in, so only netlink's links count
+	f = good()
+	f.Joined, f.SysNet = true, nil
+	if err := f.Judge(); err != nil {
+		t.Errorf("the shim's, with no sysfs read: %v", err)
+	}
+	f.Links = []string{"eth0", "lo"}
+	if err := f.Judge(); err == nil || !strings.Contains(err.Error(), "links") {
+		t.Errorf("the shim's, with a second link: %v", err)
+	}
 	for name, c := range map[string]struct {
 		f    func(*Facts)
 		want string
@@ -337,9 +347,12 @@ func TestReadHere(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("netlink is Linux's")
 	}
-	f := Read()
+	f := Read(true)
 	if f.Err != nil {
 		t.Fatal(f.Err)
+	}
+	if j := Read(false); j.Err != nil || !j.Joined || j.SysNet != nil || !slices.Equal(j.Links, f.Links) {
+		t.Errorf("the shim's read: %+v", j)
 	}
 	if err := f.Judge(); (err == nil) != slices.Equal(f.Links, []string{"lo"}) {
 		t.Fatalf("links %q, sysfs %q, %d default routes, dials %v: %v", f.Links, f.SysNet, f.Routes, f.Dials, err)

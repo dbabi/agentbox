@@ -33,6 +33,9 @@ type Facts struct {
 	Routes int              // unicast routes with prefix length 0, IPv4 and IPv6, in any table
 	Dials  map[string]error // each probe's UDP connect
 	Err    error            // a read that failed: the check fails too
+	// Joined is the shim's: it runs in the app container's network namespace, which it joined, and crun gives such a
+	// container a bind of the host's /sys, so SysNet is not read. app-exec read that namespace's own sysfs.
+	Joined bool
 }
 
 // Judge is the boundary rule: only lo, in netlink and in /sys/class/net; no default route; ENETUNREACH from every
@@ -47,7 +50,7 @@ func (f Facts) Judge() error {
 	if !slices.Equal(f.Links, []string{"lo"}) {
 		bad = append(bad, fmt.Sprintf("links %q, not lo alone", f.Links))
 	}
-	if !slices.Equal(f.SysNet, []string{"lo"}) {
+	if !f.Joined && !slices.Equal(f.SysNet, []string{"lo"}) {
 		bad = append(bad, fmt.Sprintf("/sys/class/net lists %q, not lo alone", f.SysNet))
 	}
 	if f.Routes > 0 {
@@ -69,8 +72,12 @@ func (f Facts) Judge() error {
 	return nil
 }
 
-// Boundary is the check in the namespace this process runs in.
-func Boundary() error { return Read().Judge() }
+// Boundary is app-exec's check in the namespace this process runs in, its own container's: netlink and sysfs both.
+func Boundary() error { return Read(true).Judge() }
+
+// ShimBoundary is app-shim's: netlink, the routes and the connects of the namespace it joined, the app container's
+// (Facts.Joined).
+func ShimBoundary() error { return Read(false).Judge() }
 
 // iffUp is Linux's IFF_UP, in a link's flags.
 const iffUp = 0x1
