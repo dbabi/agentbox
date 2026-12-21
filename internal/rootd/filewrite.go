@@ -241,7 +241,7 @@ func (fileWrite) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 
 // Effect writes the file once its INTENT is ACKed (§5.2), under the app's write lock: wsfs.WriteFile, which re-reads
 // it against previousSha256, records the temp's device and inode before writing it (madeTemp), and renames it over.
-// A target that changed, or that a link, FIFO or second name took, is STALE{cas_changed}, and a taken temp name
+// A target that changed, or that a link, FIFO, dir or second name took, is STALE{cas_changed}, and a taken temp name
 // EFFECT_FAILED; nothing changed either way. Any other failure is reconciled by the file's hash, never run again. A
 // write that landed keeps its replaced copy (keepCopy).
 func (fileWrite) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {

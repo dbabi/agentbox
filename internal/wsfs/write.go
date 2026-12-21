@@ -266,8 +266,9 @@ type Hooks struct {
 // (ErrChanged otherwise), then makes the temp TempName(id) beside it with O_CREAT|O_EXCL|O_NOFOLLOW, where a taken name
 // is ErrTempTaken and nothing is unlinked. On the temp's fd it writes content, sets owner uid:gid and the replaced
 // file's mode less setuid, setgid and sticky (0640 for a new file), and fsyncs; then it renames the temp over the
-// target, with RENAME_NOREPLACE for a new file, makes no call by path after, and fsyncs the parent. Until the rename,
-// a failure unlinks the temp, if its name still holds it.
+// target, with RENAME_NOREPLACE for a new file, makes no call by path after, and fsyncs the parent. A dir that took the
+// target's name by the rename is ErrChanged too. Until the rename, a failure unlinks the temp, if its name still holds
+// it.
 func WriteFile(root, rel, id string, content []byte, prev string, uid, gid int, h Hooks) error {
 	if len(content) > MaxWrite {
 		return &fs.PathError{Op: "write", Path: rel, Err: ErrTooLarge}
@@ -330,6 +331,9 @@ func WriteFile(root, rel, id string, content []byte, prev string, uid, gid int, 
 		h.Written()
 	}
 	if err := rename(p.dir, temp, p.name, prev == Absent); err != nil {
+		if errors.Is(err, unix.EISDIR) {
+			err = ErrChanged // a dir took the target's name: a rename replaces no dir, so nothing was written
+		}
 		return fail(&fs.PathError{Op: "renameat2", Path: rel, Err: err})
 	}
 	return unix.Fsync(p.dir)

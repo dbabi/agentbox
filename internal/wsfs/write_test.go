@@ -278,6 +278,21 @@ func TestWriteFileRaces(t *testing.T) {
 		if b, _, names := written(t, root, "d/taken"); b != "first" || strings.Contains(strings.Join(names, " "), ".agentbox-") {
 			t.Errorf("d/taken is %q, names %q", b, names)
 		}
+		// the target swapped for a dir once the temp is written: a rename replaces no dir (EISDIR), so the file
+		// changed and nothing was written, and the temp goes
+		dir := Hooks{Written: func() {
+			os.Remove(filepath.Join(root, "d/f"))
+			os.Mkdir(filepath.Join(root, "d/f"), 0o755)
+		}}
+		if err := WriteFile(root, "d/f", "pnd_8", []byte("newer"), hexsum("new"), uid, gid, dir); !errors.Is(err, ErrChanged) {
+			t.Errorf("a target swapped for a dir: %v", err)
+		}
+		if fi, err := os.Lstat(filepath.Join(root, "d/f")); err != nil || !fi.IsDir() {
+			t.Errorf("d/f is %v, %v", fi, err)
+		}
+		if _, _, names := written(t, root, "d/taken"); strings.Contains(strings.Join(names, " "), ".agentbox-") {
+			t.Errorf("a temp stayed: %q", names)
+		}
 	})
 }
 
