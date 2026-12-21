@@ -118,9 +118,10 @@ actl() { _m=$(app "$1" "$2" m); shift 2; systemctl --user -M "app-$_m@" "$@"; }
 # aport AGENT NAME: the app's ingress port, 45000+M; auid: its uid, 71000+M
 aport() { echo $((45000 + $(app "$1" "$2" m))); }
 auid() { echo $((71000 + $(app "$1" "$2" m))); }
-# units AGENT NAME: the ActiveState of the app's pod, app and shim units, on one line; down: none of them is up or on
-# its way up (a stopped app's may read failed: its process ended on the stop's SIGTERM with its own status)
-units() { _m=$(app "$1" "$2" m); actl "$1" "$2" show -p ActiveState --value "app-$_m-pod.service" "app-$_m-app.service" "app-$_m-shim.service" | tr '\n' ' '; }
+# units AGENT NAME: the ActiveState of the app's pod, app and shim units, on one line, one space apart (systemctl show
+# puts a blank line between units); down: none of them is up or on its way up (a stopped app's may read failed: its
+# process ended on the stop's SIGTERM with its own status)
+units() { _m=$(app "$1" "$2" m); actl "$1" "$2" show -p ActiveState --value "app-$_m-pod.service" "app-$_m-app.service" "app-$_m-shim.service" | tr -s '\n' ' '; }
 down() { _u=$(units "$1" "$2") && echo "units: $_u" && ! echo "$_u" | grep -Eqw 'active|activating|deactivating|reloading|refreshing'; }
 # alog AGENT NAME: the text of the app's log, logs/app.log, each k8s-file record's time, stream and tag cut
 alog() { sed 's/^[^ ]* [^ ]* [^ ]* //' "$(ad "$1" "$2")/logs/app.log"; }
