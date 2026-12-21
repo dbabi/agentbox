@@ -77,8 +77,19 @@ func TestUpstreamStepLogged(t *testing.T) {
 			c.Close()
 		}
 	}()
-	closed, _ := net.Listen("tcp", "127.0.0.1:0") // a port nothing listens on
-	closed.Close()
+	// a port nothing listens on: the local end of a connection the test holds open. The kernel resets a connect to it,
+	// and no bind to 127.0.0.1:0 can take it, the listeners' below or another process's, as one could a closed port (#803)
+	peer, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	held, err := net.Dial("tcp", peer.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	refused := strconv.Itoa(held.LocalAddr().(*net.TCPAddr).Port)
 	hangup, _ := net.Listen("tcp", "127.0.0.1:0") // a vendor that hangs up before the handshake
 	defer hangup.Close()
 	go func() {
@@ -99,7 +110,7 @@ func TestUpstreamStepLogged(t *testing.T) {
 	roots.AddCert(vendor.Certificate())
 	for _, c := range []struct{ step, upstream string }{
 		{"resolve", "https://refused.test"},
-		{"connect", "https://example.com:" + port(closed)},
+		{"connect", "https://example.com:" + refused},
 		{"tls", "https://example.com:" + port(hangup)},
 		{"request", "https://example.com:" + port(vendor.Listener)},
 	} {
