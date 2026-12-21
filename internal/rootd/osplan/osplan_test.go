@@ -295,6 +295,13 @@ func TestVerify(t *testing.T) {
 	if err := run(t, "", nil, map[string]time.Time{"ubuntu/resolute": time.Date(2026, 4, 23, 17, 7, 15, 0, time.UTC)}); err != nil {
 		t.Errorf("the same Date again: %v", err)
 	}
+	if err := run(t, "", func(d string, s []Source) { // as Tailscale's: no Suite field, its Codename the suite
+		p := filepath.Join(d, ListName(s[3], "InRelease"))
+		b, _ := os.ReadFile(p)
+		os.WriteFile(p, []byte(strings.Replace(string(b), "Suite: resolute\n", "", 1)), 0o644)
+	}, nil); err != nil {
+		t.Errorf("an InRelease with no Suite, named by its Codename: %v", err)
+	}
 	for name, c := range map[string]struct {
 		signer string
 		edit   func(string, []Source)
@@ -302,9 +309,16 @@ func TestVerify(t *testing.T) {
 	}{
 		"another signer": {signer: ops.TailscaleKey},
 		"an older Date":  {prev: map[string]time.Time{"ubuntu/resolute": time.Date(2026, 4, 24, 0, 0, 0, 0, time.UTC)}},
-		"another suite's InRelease": {edit: func(d string, s []Source) {
-			b, _ := os.ReadFile(filepath.Join(d, ListName(s[0], "InRelease")))
-			os.WriteFile(filepath.Join(d, ListName(s[2], "InRelease")), b, 0o644)
+		"another pocket's InRelease, with its Packages": {edit: func(d string, s []Source) {
+			// resolute-security's, signed by the same key, its Codename resolute: only its Suite tells it from resolute's
+			paths := []string{"InRelease"}
+			for _, c := range s[0].Components {
+				paths = append(paths, c+"/binary-arm64/Packages")
+			}
+			for _, p := range paths {
+				b, _ := os.ReadFile(filepath.Join(d, ListName(s[0], p)))
+				os.WriteFile(filepath.Join(d, ListName(s[2], p)), b, 0o644)
+			}
 		}},
 		"a changed Packages": {edit: func(d string, s []Source) {
 			os.WriteFile(filepath.Join(d, ListName(s[1], "main/binary-arm64/Packages")), []byte("Package: evil\n"), 0o644)
