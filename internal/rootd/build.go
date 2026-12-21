@@ -83,7 +83,10 @@ func runPodman(ctx context.Context, a accounts.App, unit string, out io.Writer, 
 	var errb strings.Builder
 	cmd.Stdout, cmd.Stderr = out, &capWriter{w: &errb, left: 4096}
 	if unit != "" {
-		cmd.Stderr = out
+		// one pipe for both, so one goroutine writes out: os/exec copies each pipe in a goroutine of its own, and the
+		// build's log counts its cap with no lock
+		w := &struct{ io.Writer }{out}
+		cmd.Stdout, cmd.Stderr = w, w
 	}
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("podman %s as %s: %v: %s", args[0], a.User(), err, strings.TrimSpace(errb.String()))

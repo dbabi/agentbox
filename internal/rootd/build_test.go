@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -607,6 +608,33 @@ func TestPodmanArgv(t *testing.T) {
 	if !strings.Contains(got, "-p RuntimeMaxSec=600") || !strings.HasSuffix(got, task.Podman+" save x") || strings.Contains(got, "--unit") ||
 		strings.Contains(got, "Delegate") || strings.Contains(got, "cgroup") {
 		t.Errorf("a save's argv %q", got)
+	}
+}
+
+// #748: a build's stdout and stderr reach its log through one pipe, so one goroutine writes the log. With two pipes
+// os/exec copies each in a goroutine of its own, and a RUN that writes to both near the log's cap drove it below zero.
+func TestRunPodmanOneWriter(t *testing.T) {
+	bin := t.TempDir()
+	// systemd-run's stand-in: 4 MiB on stdout and on stderr at once
+	must(t, os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/sh\nhead -c 4194304 /dev/zero >&2 &\nhead -c 4194304 /dev/zero\nwait\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var in atomic.Int32
+	var n atomic.Int64
+	var two atomic.Bool
+	w := writeFunc(func(b []byte) (int, error) {
+		if in.Add(1) > 1 {
+			two.Store(true)
+		}
+		time.Sleep(100 * time.Microsecond)
+		n.Add(int64(len(b)))
+		in.Add(-1)
+		return len(b), nil
+	})
+	if err := runPodman(context.Background(), accounts.App{M: 7}, "agentbox-build-pnd_1", w, "build"); err != nil {
+		t.Fatal(err)
+	}
+	if two.Load() || n.Load() != 8<<20 {
+		t.Errorf("two writes at once %v, %d bytes", two.Load(), n.Load())
 	}
 }
 
