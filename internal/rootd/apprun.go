@@ -538,8 +538,20 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 		if s.appGen(a.M, false) != gen || err != nil || cur.M != a.M || cur.State != "running" {
 			return
 		}
+		if !s.appManagerUp(cur) {
+			log.Printf("%s's pod stopped with its user manager: its row stays running, and its pod starts with the manager", cur.User())
+			return
+		}
 		s.appFailure(cur, errors.New("a container of its pod ended"))
 	}()
+}
+
+// appManagerUp reports whether app a's user manager is active. A pod that stops while its manager stops did not end
+// on its own: a shutdown stops each user@ before rootd, and rootd's own stop or restart stops the user@ units that
+// Require it, while rootd still watches.
+func (s *server) appManagerUp(a accounts.App) bool {
+	out, err := s.systemctl("show", "-p", "ActiveState", "--value", "user@"+strconv.Itoa(a.UID())+".service")
+	return err == nil && strings.TrimSpace(string(out)) == "active"
 }
 
 // appsUp is rootd's app step after READY=1, in the background: each live app in turn, under its lock, its pod

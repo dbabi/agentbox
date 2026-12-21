@@ -567,7 +567,8 @@ t=$(tnew ra) && op ra $t app.start '{"app":"web"}' > /dev/null && grep -q '"ok":
   install -o app-$m -g app-$m -m 0600 $M/.app-gate-data /srv/app-$m/data && get http://127.0.0.1:$(aport ra web)/data | cmp - $M/.app-gate-data &&
   t=$(tnew rb) && op rb $t app.stop '{"app":"two"}' && grep -q '"ok":true' $G/rep && [ "$(app rb two state)" = stopped ] && down rb two || exit 1
 live="select task from task_registry where ended_at is null and agent in ('ra','rb') limit 1"
-n=0; while t=$(sq "$live") && [ -n "$t" ] && [ $n -lt 100 ]; do $B task stop --task $t > /dev/null; n=$((n+1)); done; [ -z "$(sq "$live")" ]
+n=0; while t=$(sq "$live") && [ -n "$t" ] && [ $n -lt 100 ]; do $B task stop --task $t > /dev/null; n=$((n+1)); done; [ -z "$(sq "$live")" ] &&
+  alerts app_failed > $M/.app-gate-alerts
 EOF
   failed && die "the apps before the update failed; see $OUT and $LOG"
   # a committed update, as apply-gate.sh makes one: os plan and os apply as root, then the trial boot, which health commits
@@ -583,13 +584,13 @@ EOF
 grep -qw "rootflags=subvol=@$GEN" /proc/cmdline || exit 1
 i=0; until [ "\$(cat /bootpart/agentbox/committed)" = $E ] && [ ! -e \$M/os/pending.json ]; do i=\$((i+1)); [ \$i -lt 60 ] || exit 1; sleep 10; done
 EOF
-  for b in "after the committed update's boot" "after one more reboot"; do
-    [ "$b" = "after one more reboot" ] && { reboot_vm; copylib; }
-    vcheck "reboot: $b, ra's web runs again with its file: the row running, its pod, app and shim units active, and its port serving the file it keeps in /srv" <<'EOF'
-i=0; until get http://127.0.0.1:$(aport ra web)/data 2>/dev/null | cmp -s - $M/.app-gate-data; do i=$((i+1)); [ $i -lt 180 ] || exit 1; sleep 1; done
-[ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ]
+  for when in "after the committed update's boot" "after one more reboot"; do
+    [ "$when" = "after one more reboot" ] && { reboot_vm; copylib; }
+    vcheck "reboot: $when, ra's web runs again with its file: the row running, its pod, app and shim units active, its port serving the file it keeps in /srv, and no ALERT app_failed from the shutdown" <<'EOF'
+i=0; until get http://127.0.0.1:$(aport ra web)/data 2>/dev/null | cmp -s - $M/.app-gate-data; do i=$((i+1)); [ $i -lt 180 ] || { echo "row $(app ra web state), units $(units ra web)"; exit 1; }; sleep 1; done
+[ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ] && [ "$(alerts app_failed)" = "$(cat $M/.app-gate-alerts)" ]
 EOF
-    vcheck "reboot: $b, rb's two stays stopped: its row, no unit of its pod up, no process of its probe, and no answer from it on its port" <<'EOF'
+    vcheck "reboot: $when, rb's two stays stopped: its row, no unit of its pod up, no process of its probe, and no answer from it on its port" <<'EOF'
 [ "$(app rb two state)" = stopped ] && down rb two && ! pgrep -u $(auid rb two) -f '^/app/probe' && ! get http://127.0.0.1:$(aport rb two)/ 2>/dev/null | grep -q 'probe ok'
 EOF
   done

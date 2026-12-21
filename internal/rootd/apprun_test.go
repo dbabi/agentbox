@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,14 +24,16 @@ import (
 
 // fakeRuntime is a test server's app runtime: temp dirs for the Quadlet dirs, run dirs and cgroups, and a systemctl
 // that records each call and makes or empties each app unit's cgroup as a start and a stop would. fail names a unit
-// whose start fails, with the ExecMainStatus its show then reports.
+// whose start fails, with the ExecMainStatus its show then reports. manager is each user@'s ActiveState, active by
+// default.
 type fakeRuntime struct {
-	t     *testing.T
-	s     *server
-	mu    sync.Mutex
-	calls []string
-	fail  map[string]int64
-	dirs  []string // the dirs MakeDir made, with owner and gid
+	t       *testing.T
+	s       *server
+	mu      sync.Mutex
+	calls   []string
+	fail    map[string]int64
+	dirs    []string // the dirs MakeDir made, with owner and gid
+	manager string
 }
 
 func withRuntime(t *testing.T, s *server, dir string) *fakeRuntime {
@@ -94,6 +97,11 @@ func (f *fakeRuntime) setLive(a accounts.App, unit string, live bool) {
 }
 
 func (f *fakeRuntime) systemctl(args ...string) ([]byte, error) {
+	if len(args) == 5 && args[0] == "show" && strings.HasPrefix(args[4], "user@") { // the watch's look at the manager
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return []byte(cmp.Or(f.manager, "active") + "\n"), nil
+	}
 	f.call(strings.Join(args, " "))
 	if len(args) < 4 || args[0] != "--user" {
 		return nil, nil
@@ -411,6 +419,18 @@ func TestAppWatch(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond) // past the watch's poll
 	if n := strings.Count(g.chain(), `"reason":"app_failed"`); n != 1 {
 		t.Errorf("a stop made %d failures in all", n)
+	}
+	// a pod that stops with its user manager, as at a shutdown or rootd's restart: no failure, and the row stays running
+	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	f.mu.Lock()
+	f.manager = "deactivating"
+	f.mu.Unlock()
+	f.setLive(a, apprun.AppUnit(a), false)
+	time.Sleep(1500 * time.Millisecond)
+	if cur, _ := accounts.LookupApp(g.s.db, 1, "a"); cur.State != "running" || strings.Count(g.chain(), `"reason":"app_failed"`) != 1 {
+		t.Errorf("a pod stopped with its manager: row %s, %d failures in all", cur.State, strings.Count(g.chain(), `"reason":"app_failed"`))
 	}
 }
 
