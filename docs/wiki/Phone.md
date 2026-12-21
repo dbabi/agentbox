@@ -178,10 +178,10 @@ Open the link in the request's alert on the phone. The approval page shows the r
 The button asks the passkey to sign the hash of exactly the request on the screen.
 The page writes the agent's text only as text, so markup in it can't run or change the page.
 
-- A phone can approve only four kinds of operation, whose data changes can be reverted: writes to an app's files, memory writes and forgets, and a restore of a workspace snapshot that is not tainted.
+- A phone can approve only four kinds of operation, whose data changes can be reverted: writes that replace one of an app's files, memory writes and forgets, and a restore of a workspace snapshot that is not tainted.
   rootd decides this from its own record of the request, whatever the page sends.
   Everything else needs your laptop's SSH signature.
-- Of the four, a box runs only the restore so far. The others still come from the laptop.
+- Of the four, a box runs the restore and the file write so far. Memory comes in milestone 8.
 - When a request is one the phone may approve, its ntfy alert links to the approval page, `https://<box>/#pnd_<id>`.
   The link comes only while the phone path is `ready` and a confirmed passkey may approve.
 - rootd checks the passkey's answer itself.

@@ -79,6 +79,7 @@ ask.quote item app.restart deny FLOOR_NEVER
 ask.quote item app.rollback deny FLOOR_NEVER
 ask.quote item app.start deny FLOOR_NEVER
 ask.quote item app.stop deny FLOOR_NEVER
+ask.quote item file.write ask_cli tainted
 ask.quote item file.write ask_phone signed
 ask.quote item file.write ask_phone tainted
 ask.quote item file.write ask_phone unchecked
@@ -86,7 +87,6 @@ ask.quote item file.write deny ASK_CAP
 ask.quote item file.write deny ASK_DENIED
 ask.quote item file.write deny DENIED_POLICY
 ask.quote item file.write deny EFFECT_FAILED
-ask.quote item file.write deny FLOOR_NEVER
 ask.quote item file.write deny INDETERMINATE
 ask.quote item file.write deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item file.write deny POLICY_ERROR
@@ -208,13 +208,14 @@ file.write ASK_CAP{task_budget} floor
 file.write ASK_DENIED floor
 file.write AUDIT_UNAVAILABLE floor
 file.write BUSY floor
+file.write BUS_REFUSED{hop} cedar
 file.write DENIED_POLICY cedar
 file.write EFFECT_FAILED floor
-file.write FLOOR_NEVER{never_available} floor
 file.write INDETERMINATE floor
 file.write INVALID_ARGS floor
 file.write NEEDS_SIGNATURE floor
 file.write NOT_FOUND_OR_NOT_OWNED cedar
+file.write NOT_FOUND_OR_NOT_OWNED floor
 file.write POLICY_ERROR cedar
 file.write TASK_ENDED floor
 file.write ok

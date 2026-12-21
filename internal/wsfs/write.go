@@ -1,0 +1,324 @@
+package wsfs
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+// file.write (ARCHITECTURE.md §5.3, #28) writes one file below an app's store, /srv/app-<M>, which the app's own
+// processes write too and can rearrange between any two calls. So every step runs from a dir this package just opened:
+// the root with O_DIRECTORY|O_NOFOLLOW, the target's parent from it with openat2 and RESOLVE_NO_XDEV beside the read
+// flags, the target and the temp by one name from the parent's fd. The target must be a regular file of one link on
+// the fd, and the temp's owner, mode and bytes are set on its own fd.
+
+var (
+	// ErrNoDir is a write path whose parent, or a dir above it, is missing: a write makes no dir.
+	ErrNoDir = errors.New("a dir on the path is missing")
+	// ErrLinked is a file with more than one link: a write neither reads nor replaces one, so no other name sees or
+	// keeps what it writes, or holds what it keeps.
+	ErrLinked = errors.New("a file with more than one link")
+	// ErrChanged is a target that is not the one the write was bound to: other bytes, a file where there was none, or
+	// none where there was one.
+	ErrChanged = errors.New("the file is not the one the write was bound to")
+	// ErrTempTaken is a write whose temp name something holds already: the write fails and unlinks nothing.
+	ErrTempTaken = errors.New("the write's temp name is taken")
+)
+
+// Absent is a write's prev when its path names no file: it creates one.
+const Absent = "absent"
+
+// MaxWrite is the most a write writes, or reads of the file it replaces: the content store's file cap
+// (internal/rootd/cas FileMax).
+const MaxWrite = 64 << 10
+
+// TempName is the temp file that write id makes beside its target.
+func TempName(id string) string { return ".agentbox-" + id + ".tmp" }
+
+// rePath is the registry's path kind (internal/ops KindPath): /srv/<app>/<rel>, each component of rel 1 to 255 bytes
+// of 0x21-0x7E but '/'.
+var rePath = regexp.MustCompile(`^/srv/([a-z][a-z0-9]{0,31})/([!-.0-~]{1,255}(?:/[!-.0-~]{1,255})*)$`)
+
+// SplitWritePath splits p, a file.write path in the registry's path grammar (at most 1024 bytes, no "." or ".."
+// component), into its app's name and rel, the path below the app's store.
+func SplitWritePath(p string) (app, rel string, err error) {
+	m := rePath.FindStringSubmatch(p)
+	if m == nil || len(p) > 1024 || slices.ContainsFunc(strings.Split(m[2], "/"), func(c string) bool { return c == "." || c == ".." }) {
+		return "", "", &fs.PathError{Op: "split", Path: p, Err: fs.ErrInvalid}
+	}
+	return m[1], m[2], nil
+}
+
+// parent is a write's open parent dir below its root, the target's name in it, and the root's device.
+type parent struct {
+	dir  int
+	name string
+	dev  uint64
+}
+
+func (p parent) close() { unix.Close(p.dir) }
+
+var openDirFn = openDirX // tests swap in openDirNames
+
+// openParent opens root, a path rootd built, with O_DIRECTORY|O_NOFOLLOW, then rel's parent from it (openDirX): a
+// missing dir is ErrNoDir; a link, a file, another file system or a FIFO on the way is ErrNotRegular. No dir is made.
+func openParent(root, rel string) (parent, error) {
+	r, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		// %v, not %w: a missing root is no missing target, which OpenTarget's callers read as a file to create
+		return parent{}, fmt.Errorf("the write's root %s: %v", root, err)
+	}
+	defer unix.Close(r)
+	var st unix.Stat_t
+	if err := unix.Fstat(r, &st); err != nil {
+		return parent{}, err
+	}
+	dir, name := path.Split(rel)
+	var fd int
+	if dir == "" {
+		fd, err = unix.FcntlInt(uintptr(r), unix.F_DUPFD_CLOEXEC, 0)
+	} else {
+		fd, err = openDirFn(r, strings.TrimSuffix(dir, "/"), uint64(st.Dev))
+	}
+	switch {
+	case errors.Is(err, unix.ENOENT):
+		err = ErrNoDir
+	case err != nil && !errors.Is(err, unix.EMFILE) && !errors.Is(err, unix.ENFILE) && !errors.Is(err, unix.ENOMEM):
+		err = ErrNotRegular
+	}
+	if err != nil {
+		return parent{}, &fs.PathError{Op: "openat2", Path: dir, Err: err}
+	}
+	return parent{fd, name, uint64(st.Dev)}, nil
+}
+
+// openDirNames is openDirX one name at a time, as openatNames walks, each dir on dev, root's device: what
+// RESOLVE_NO_XDEV refuses is EXDEV here too.
+func openDirNames(dir int, rel string, dev uint64) (int, error) {
+	fd := dir
+	for _, c := range strings.Split(rel, "/") {
+		if c == "" || c == "." || c == ".." {
+			closeBelow(fd, dir)
+			return -1, unix.EXDEV
+		}
+		next, err := unix.Openat(fd, c, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		closeBelow(fd, dir)
+		if err != nil {
+			return -1, err
+		}
+		var st unix.Stat_t
+		if err := unix.Fstat(next, &st); err != nil || uint64(st.Dev) != dev {
+			unix.Close(next)
+			if err == nil {
+				err = unix.EXDEV
+			}
+			return -1, err
+		}
+		fd = next
+	}
+	return fd, nil
+}
+
+func closeBelow(fd, dir int) {
+	if fd != dir {
+		unix.Close(fd)
+	}
+}
+
+// target opens p's target for reading, never through a link, with O_NONBLOCK, so a FIFO swapped in can't block, and
+// O_NOCTTY, so a terminal can't become the controlling one. On the open fd it must be a regular file of one link on
+// the root's device: else ErrNotRegular or ErrLinked. A name that holds nothing is fs.ErrNotExist.
+func (p parent) target() (*File, error) {
+	fd, err := unix.Openat(p.dir, p.name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENXIO) || errors.Is(err, unix.EOPNOTSUPP) {
+		err = ErrNotRegular // a link, a socket, a device with no driver
+	}
+	if err != nil {
+		return nil, &fs.PathError{Op: "openat", Path: p.name, Err: err}
+	}
+	var st unix.Stat_t
+	err = unix.Fstat(fd, &st)
+	switch {
+	case err != nil:
+	case st.Mode&unix.S_IFMT != unix.S_IFREG || uint64(st.Dev) != p.dev:
+		err = ErrNotRegular
+	case st.Nlink != 1:
+		err = ErrLinked
+	}
+	if err != nil {
+		unix.Close(fd)
+		return nil, &fs.PathError{Op: "open", Path: p.name, Err: err}
+	}
+	return &File{os.NewFile(uintptr(fd), p.name), st.Size}, nil
+}
+
+// OpenTarget opens the file a write of rel below root would replace (§5.3), as WriteFile does before it writes:
+// root, then rel's parent through openParent, then the file by its one name, which on the open fd must be a regular
+// file of one link. A file the path doesn't name is fs.ErrNotExist; a missing dir ErrNoDir.
+func OpenTarget(root, rel string) (*File, error) {
+	p, err := openParent(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer p.close()
+	return p.target()
+}
+
+// sum is the SHA-256 of p's target, read as OpenTarget reads it, and its mode; Absent for none. One over MaxWrite is
+// ErrTooLarge.
+func (p parent) sum() (string, uint32, error) {
+	f, err := p.target()
+	if errors.Is(err, fs.ErrNotExist) {
+		return Absent, 0, nil
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return "", 0, err
+	}
+	b, err := f.ReadAll(MaxWrite)
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:]), uint32(st.Mode) & 0o7777, nil
+}
+
+// TargetSum is the SHA-256 of the file rel below root names, read as OpenTarget reads it, or Absent when there is
+// none: a write's re-check and its recovery compare it with what the write was bound to.
+func TargetSum(root, rel string) (string, error) {
+	p, err := openParent(root, rel)
+	if err != nil {
+		return "", err
+	}
+	defer p.close()
+	s, _, err := p.sum()
+	return s, err
+}
+
+// Hooks are the steps WriteFile gives its caller. Made runs once the temp exists, with its device and inode, before
+// any byte goes into it, so the caller can record which file is its own; its error ends the write, and the temp goes.
+// Written runs once the temp holds the content, its owner and mode, fsynced, just before the rename. Either may be nil.
+type Hooks struct {
+	Made    func(dev, ino uint64) error
+	Written func()
+}
+
+// WriteFile writes content to rel below root (§5.3, #28): it replaces the file whose SHA-256 is prev, or with prev
+// Absent creates one where there is none. From the dirs openParent opens it re-reads the target against prev
+// (ErrChanged otherwise), then makes the temp TempName(id) beside it with O_CREAT|O_EXCL|O_NOFOLLOW, where a taken name
+// is ErrTempTaken and nothing is unlinked. On the temp's fd it writes content, sets owner uid:gid and the replaced
+// file's mode less setuid, setgid and sticky (0640 for a new file), and fsyncs; then it renames the temp over the
+// target, with RENAME_NOREPLACE for a new file, makes no call by path after, and fsyncs the parent. Until the rename,
+// a failure unlinks the temp, if its name still holds it.
+func WriteFile(root, rel, id string, content []byte, prev string, uid, gid int, h Hooks) error {
+	if len(content) > MaxWrite {
+		return &fs.PathError{Op: "write", Path: rel, Err: ErrTooLarge}
+	}
+	p, err := openParent(root, rel)
+	if err != nil {
+		return err
+	}
+	defer p.close()
+	sum, mode, err := p.sum()
+	if errors.Is(err, ErrTooLarge) || err == nil && sum != prev {
+		err = &fs.PathError{Op: "reread", Path: rel, Err: ErrChanged}
+	}
+	if err != nil {
+		return err
+	}
+	mode &^= unix.S_ISUID | unix.S_ISGID | unix.S_ISVTX
+	if prev == Absent {
+		mode = 0o640
+	}
+	temp := TempName(id)
+	fd, err := unix.Openat(p.dir, temp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if errors.Is(err, unix.EEXIST) {
+		return &fs.PathError{Op: "create", Path: temp, Err: ErrTempTaken}
+	}
+	if err != nil {
+		return &fs.PathError{Op: "create", Path: temp, Err: err}
+	}
+	f := os.NewFile(uintptr(fd), temp)
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		unix.Unlinkat(p.dir, temp, 0) // made this instant by O_EXCL, with no fd but this one: its name is still ours
+		return err
+	}
+	// each failure before the rename unlinks the temp, in its own path rather than in a defer, so a crash point in a
+	// hook leaves the temp as a power cut would
+	fail := func(err error) error {
+		p.removeTemp(temp, uint64(st.Dev), st.Ino)
+		return err
+	}
+	if h.Made != nil {
+		if err := h.Made(uint64(st.Dev), st.Ino); err != nil {
+			return fail(err)
+		}
+	}
+	if _, err := f.Write(content); err != nil {
+		return fail(err)
+	}
+	if err := unix.Fchown(fd, uid, gid); err != nil {
+		return fail(&fs.PathError{Op: "fchown", Path: temp, Err: err})
+	}
+	if err := unix.Fchmod(fd, mode); err != nil {
+		return fail(&fs.PathError{Op: "fchmod", Path: temp, Err: err})
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if h.Written != nil {
+		h.Written()
+	}
+	if err := rename(p.dir, temp, p.name, prev == Absent); err != nil {
+		return fail(&fs.PathError{Op: "renameat2", Path: rel, Err: err})
+	}
+	return unix.Fsync(p.dir)
+}
+
+// removeTemp unlinks temp from p's dir when the name still holds the file of device dev and inode ino: one planted
+// under the name stays.
+func (p parent) removeTemp(temp string, dev, ino uint64) (bool, error) {
+	var st unix.Stat_t
+	if err := unix.Fstatat(p.dir, temp, &st, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || uint64(st.Dev) != dev || st.Ino != ino {
+		return false, nil
+	}
+	if err := unix.Unlinkat(p.dir, temp, 0); err != nil {
+		return false, err
+	}
+	return true, unix.Fsync(p.dir)
+}
+
+// RemoveTemp unlinks the temp that write id left beside rel below root, when the name still holds the file of device
+// dev and inode ino, the one the write made and recorded (Hooks.Made). removed reports whether it did; a file of
+// another device or inode under the name, planted there, stays. A path whose parent is gone has no temp.
+func RemoveTemp(root, rel, id string, dev, ino uint64) (removed bool, err error) {
+	p, err := openParent(root, rel)
+	if errors.Is(err, ErrNoDir) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer p.close()
+	return p.removeTemp(TempName(id), dev, ino)
+}

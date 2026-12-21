@@ -134,7 +134,8 @@ func TestQuoteItems(t *testing.T) {
 	if r.Items[0].Reason != "tainted" || r.Items[1] != (ops.QuoteItem{Cost: "run", Exact: true}) || !r.Taint.Tainted || r.Taint.WorkspaceBound {
 		t.Fatalf("tainted: %+v", r)
 	}
-	if r.Items[2] != (ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER", Exact: true}) {
+	// file.write's own executor: its quote reads no /srv file, so its price is a creation's, CLI only, and not exact (#28)
+	if r.Items[2] != (ops.QuoteItem{Cost: "ask_cli", Reason: "tainted"}) {
 		t.Fatalf("file.write with no test effect: %+v", r.Items[2])
 	}
 	// file.write on a test box: reversible, so a tainted one asks on the phone; with its path left out, inexact

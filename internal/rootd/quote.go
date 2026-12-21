@@ -190,10 +190,18 @@ func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar 
 // asked is p priced as an ask: ask_cli, or ask_phone for a reversible op (§5.4), its reason tainted, else unchecked,
 // else signed (§5.6 leak rule 5: a custom policy, spend and the floor's own rule all ask signed). A restore asks on the
 // phone only from a fresh workspace (priced.fresh), and else prices the worst case of the snapshot's taint its quote
-// can't read: CLI only (#30).
+// can't read: CLI only (#30). A file.write prices the worst case of the file its quote can't read: a creation, CLI
+// only (#28); the test effect's write never creates one.
 func (s *server) asked(p priced, tainted, raise, exact bool) priced {
 	cost, reason := "ask_cli", "signed"
-	if p.o.Channel() == "cli_or_phone" && (p.o.Name != "workspace.restore" || p.fresh) {
+	phone := p.o.Channel() == "cli_or_phone"
+	switch p.o.Name {
+	case "workspace.restore":
+		phone = phone && p.fresh
+	case "file.write":
+		phone = phone && s.cfg.TestWrite != nil
+	}
+	if phone {
 		cost = "ask_phone"
 	}
 	switch {

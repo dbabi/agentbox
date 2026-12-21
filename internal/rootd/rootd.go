@@ -109,6 +109,8 @@ type Config struct {
 	Model      string
 	// AppImages holds each app's image store, app-<M>, where its builds run (#748); "" is accounts.App.Images's dir
 	AppImages string
+	// SrvDir holds each app's data store, app-<M>, which file.write writes (#28); "" is accounts.Srv
+	SrvDir string
 }
 
 // Socket names: each .socket unit sets FileDescriptorName= to one of these.
@@ -143,7 +145,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema} {
+		onfailureSchema, fileSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -938,6 +940,12 @@ func (s *server) admin(r request, p peer) reply {
 		return s.unitFailed(r, p)
 	case "onfailure.set":
 		return s.onfailureSet(r)
+	case "file.revert":
+		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
+		if err != nil { // the name goes into the revert's P (#222)
+			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the audit can't name the human: %v", p.uid, err)}
+		}
+		return s.fileRevert(r.ID, u.Username)
 	case "apps.base.add":
 		return s.baseAdd(r)
 	case "apps.base.remove":
