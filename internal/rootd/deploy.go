@@ -26,7 +26,7 @@ import (
 
 // app.deploy's bind (ARCHITECTURE.md §5.2, §5.3, #747): rootd copies the context from the task's workspace into the
 // ticket's staging dir, parses agentbox-app.json and the Containerfile from that copy only, and stores it in CAS as
-// cas/ctx/<casDigest>, so P binds exactly the bytes the build gets, whatever the agent writes later. The build is #748's.
+// cas/ctx/<casDigest>, so P binds exactly the bytes the build gets, whatever the agent writes later (build.go, #748).
 
 // bindDeadline is how long the bind may take after receipt: agentboxd waits ops.OpWait (60 s) for the reply.
 const bindDeadline = 50 * time.Second
@@ -34,7 +34,7 @@ const bindDeadline = 50 * time.Second
 // ctxEntries and ctxDepth are the context walk's caps beside deploy.ctx_max_bytes, vars as tests lower them.
 var ctxEntries, ctxDepth = 65536, 64
 
-// appDeploy is app.deploy's executor. Until #748 lands its effect refuses with EFFECT_FAILED, so nothing builds.
+// appDeploy is app.deploy's executor: this file's bind, and build.go's re-check, build and reconcile (#748).
 type appDeploy struct{}
 
 // errLate is a bind past its deadline: BUSY, and nothing is kept.
@@ -379,18 +379,4 @@ func (s *server) ctxTree(digest string) (map[string]string, error) {
 		return nil
 	})
 	return m, err
-}
-
-func (appDeploy) Recheck(*server, string, pendingP, json.RawMessage) reply { return nil }
-
-// Effect is #748's build. Until it lands, an approved deploy, or an unchanged one the floor ran, fails here and builds
-// nothing.
-func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
-	why := "app builds are not in this release (#748): nothing was built"
-	return effectOut{d: floor(ops.EffectFailed, "", p.Name), detail: why, err: errors.New(why)}
-}
-
-// Reconcile settles a deploy whose INTENT has no RESULT: its effect does nothing in this release, so it failed.
-func (appDeploy) Reconcile(s *server, row pendingRow, p pendingP) reply {
-	return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "app builds are not in this release (#748): nothing was built")
 }

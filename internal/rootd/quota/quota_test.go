@@ -329,12 +329,16 @@ func TestStale(t *testing.T) {
 // a `btrfs subvolume sync` can wait for good while the fence is up; past dropWait the rescan runs anyway. A sync that
 // fails is an error.
 func TestSyncDropsBounded(t *testing.T) {
-	defer func(d time.Duration) { dropWait = d }(dropWait)
+	bound := dropWait
+	defer func() { dropWait = bound }()
 	dropWait = 100 * time.Millisecond
 	t0 := time.Now()
 	if err := syncDrops("sleep", "30"); err != nil || time.Since(t0) > 10*time.Second {
 		t.Fatalf("a sync that waits for good: %v after %v", err, time.Since(t0))
 	}
+	// the syncs below end on their own, under Rescan's own bound: a loaded host can take past 100 ms to start and
+	// end sh, and a sync that fails would then read as one that still waits (#804)
+	dropWait = bound
 	if err := syncDrops("sh", "-c", "exit 0"); err != nil {
 		t.Fatalf("a sync that ends: %v", err)
 	}
