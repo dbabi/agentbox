@@ -121,7 +121,9 @@ pctx $1 $2 && deploy $1 $2 $2 && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$i
 EOF
   approve "  ... a human approves it" "$(rowid "$2")"
   vcheck "  ... then it builds and runs: the row says running, its pod, app and shim units are active, and the probe serves in it" <<EOF
-id=\$(cat \$G/$2.id) && waitst \$id executed 900 && [ "\$(app $1 $2 state)" = running ] && [ "\$(units $1 $2)" = "active active active " ] || exit 1
+id=\$(cat \$G/$2.id) && waitst \$id executed 900 && [ "\$(app $1 $2 state)" = running ] && [ "\$(units $1 $2)" = "active active active " ] || {
+  echo "row \$(app $1 $2 state), units \$(units $1 $2)"; journalctl -b -u agentbox-rootd.service -o cat --no-pager | tail -30
+  journalctl -b _UID=\$(auid $1 $2) -o cat --no-pager | tail -40; exit 1; }
 i=0; until alog $1 $2 | grep -qx 'probe serve 127.0.0.1:8000'; do i=\$((i+1)); [ \$i -lt 60 ] || exit 1; sleep 1; done
 EOF
 }
@@ -462,8 +464,8 @@ alog ra web | grep '^probe ' && alog ra web | grep -qx 'probe net lo <nil>' && !
 EOF
   vcheck "runtime: rb's app.start, app.stop, app.restart and app.status of ra's web are NOT_FOUND_OR_NOT_OWNED, as a missing app's are, and web runs on" <<'EOF'
 t=$(tnew rb) && [ -n "$t" ] || exit 1
-for o in app.start app.stop app.restart app.status; do for n in web nosuch; do op rb $t $o "{\"app\":\"$n\"}" > /dev/null || exit 1
-    [ "$(code $G/rep)" = NOT_FOUND_OR_NOT_OWNED ] || { echo "$o $n: $(cat $G/rep)"; exit 1; }; done; done
+for x in app.start app.stop app.restart app.status; do for n in web nosuch; do op rb $t $x "{\"app\":\"$n\"}" > /dev/null || exit 1
+    [ "$(code $G/rep)" = NOT_FOUND_OR_NOT_OWNED ] || { echo "$x $n: $(cat $G/rep)"; exit 1; }; done; done
 [ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ]
 EOF
   vcheck "runtime: ra's app.stop runs unsigned: the row says stopped, no unit of its pod is up, its pod file has no [Install], its run dir is gone, and no probe runs" <<'EOF'
@@ -479,7 +481,7 @@ t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep
 EOF
   vcheck "runtime: the app container switched to Network=host (a drop-in on its unit) exits 78 before its command runs: app.start is EFFECT_FAILED, the row failed, the pod down, app-exec's refusal in the app's log and no new probe line, one ALERT app_failed, and a triage row for its owner with exit code 78" <<'EOF'
 m=$(app ra web m) && u=app-$m-app.service && a0=$(alerts app_failed) && $B onfailure set --agent ra > /dev/null && t=$(tnew ra) &&
-  op ra $t app.stop '{"app":"web"}' > /dev/null && x=$(actl ra web cat $u | sed -n 's/^ExecStart=//p' | head -1) && printf '%s\n' "$x" | cut -c1-400 &&
+  op ra $t app.stop '{"app":"web"}' > /dev/null && x=$(sed -n 's/^ExecStart=//p' /run/user/$(auid ra web)/systemd/generator/$u | head -1) && printf '%s\n' "$x" | cut -c1-400 &&
   printf '%s\n' "$x" | grep -Eq -- '--network[= ]none( |$)' || exit 1
 mkdir -p /etc/systemd/user/$u.d && printf '[Service]\nExecStart=\nExecStart=%s\n' "$(printf '%s\n' "$x" | sed -E 's/--network[= ]none( |$)/--network host\1/')" > /etc/systemd/user/$u.d/50-gate.conf || exit 1
 n0=$(alog ra web | grep -c '^probe net '); q0=$(sq "select count(*) from onfailure_queue where unit='app:web' and m=?" $m)
