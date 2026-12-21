@@ -13,7 +13,7 @@ import (
 )
 
 // checkPause (#125, #149): only a live pause process of the agent uid, in the agent's user namespace and its user
-// manager outside any task unit, keeps pause.pid; anything else is removed and named.
+// manager outside any task or build unit, keeps pause.pid; anything else is removed and named.
 func TestCheckPause(t *testing.T) {
 	a := Account{Name: "claude", UID: 70001, SubID: 0x70010000}
 	good := map[string]string{
@@ -31,6 +31,8 @@ func TestCheckPause(t *testing.T) {
 		{"no user namespace", "4242", "uid_map", "0 0 4294967295\n", "wrong_userns"},
 		{"a namespace the agent made", "4242", "uid_map", "0 70001 1\n", "wrong_userns"},
 		{"in a task unit", "4242", "cgroup", "0::/user.slice/user-70001.slice/user@70001.service/app.slice/agentbox-task-T1.service/x\n", "outside_user_manager"},
+		// #748: an app build's unit ends, and its stop would kill the pause process too
+		{"in a build unit", "4242", "cgroup", "0::/user.slice/user-70001.slice/user@70001.service/app.slice/agentbox-build-pnd_1.service/x\n", "outside_user_manager"},
 		{"outside the user manager", "4242", "cgroup", "0::/system.slice/run-u1.service\n", "outside_user_manager"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

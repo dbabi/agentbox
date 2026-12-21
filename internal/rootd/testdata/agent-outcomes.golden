@@ -7,7 +7,6 @@ app.deploy ADMISSION_REJECTED{own_cas_pending} floor
 app.deploy ASK_CAP{task_budget} floor
 app.deploy BUSY floor
 app.deploy DENIED_POLICY cedar
-app.deploy EFFECT_FAILED floor
 app.deploy FLOOR_NEVER{exposure_443} floor
 app.deploy FLOOR_NEVER{never_available} floor
 app.deploy FLOOR_NEVER{vendor_host} floor
@@ -16,6 +15,7 @@ app.deploy INVALID_ARGS floor
 app.deploy NEEDS_SIGNATURE floor
 app.deploy NOT_FOUND_OR_NOT_OWNED cedar
 app.deploy POLICY_ERROR cedar
+app.deploy ok result{digest}
 app.remove FLOOR_NEVER{never_available} floor
 app.restart FLOOR_NEVER{never_available} floor
 app.rollback FLOOR_NEVER{never_available} floor
