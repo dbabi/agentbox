@@ -28,9 +28,7 @@ type pushBox struct {
 func newPushBox(t *testing.T, dayCap int64, c string) *pushBox {
 	t.Helper()
 	b := &pushBox{root: t.TempDir(), hooks: hooksDir(t)}
-	if err := CreateRepo(b.root, "claude", "app"); err != nil {
-		t.Fatal(err)
-	}
+	testRepo(t, b.root, "claude", "app")
 	b.bare = Repo(b.root, "claude", "app")
 	// in the repo's own config: a local push clears GIT_CONFIG_* for receive-pack (git's local_repo_env), which the
 	// service's http-backend path doesn't
