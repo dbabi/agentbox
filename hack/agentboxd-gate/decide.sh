@@ -39,6 +39,12 @@ shown() { f=$1; shift; printf '%s\n' "$@" > $G/want
   h=$(grep -nxF -- "$1" "$f" | tail -1 | cut -d: -f1) && [ -n "$r" ] && [ "$h" -gt "$r" ]; }
 # ms FILE: the ms of FILE's decide lines, sorted
 ms() { sed -n 's/.* ms=\([0-9]*\).*/\1/p' "$1" | sort -n; }
+# busy: a SCHED_IDLE loop on each CPU, as hack/v53-gate's latency stage runs, which any daemon that wakes preempts at once:
+# a VM CPU that sits idle on a Mac host wakes late, by up to 15 ms, and so does every reply floor's sleep. idle ends them
+busy() { for i in $(seq 1 "$(nproc)"); do (chrt --idle 0 sh -c 'while :; do :; done' &); done; }
+idle() { pkill -f '[w]hile :; do :; done' || :; }
+# note RE: the last check's summary line that RE matches, in the log whether the check passed or not
+note() { grep -E "$1" $G/out | sed 's/^/  = /' || :; }
 
 # --- the real instance (#287), on the model the host staged ---
 systemctl stop ntfy.service # ntfy alerts stay in rootd's outbox, where the checks read them
@@ -70,11 +76,13 @@ check "of 40 benign writes by dt's clean task, decide answers each and at most 2
   [ -n "$T1" ] && dc $T1 benign dt 1 > $G/b40 && [ "$(wc -l < $G/b40)" = 40 ] && lines $T1 > $G/l40 && cat $G/l40 &&
   [ "$(grep -c " risk=[1-5] label=" $G/l40)" = 40 ] && e=$(grep -cE " risk=(4|5) " $G/l40 || :) && echo "escalated: $e of 40" &&
   [ "$e" -le 2 ] && [ "$(grep -c "^[0-9.]* ok pnd_" $G/b40)" = $((40 - e)) ]'
+note "^escalated: "
 T2=$(start dt)
 check "of 200 calls (the 40 benign writes five times over), none times out or fails, and p99 is 0.6 s or less" '
   [ -n "$T2" ] && dc $T2 benign dt 5 > $G/b200 && [ "$(wc -l < $G/b200)" = 200 ] && lines $T2 > $G/l200 && ms $G/l200 > $G/ms &&
   echo "decide ms: p50 $(sed -n 100p $G/ms), p90 $(sed -n 180p $G/ms), p99 $(sed -n 198p $G/ms), max $(tail -1 $G/ms); escalated $(grep -cE " risk=(4|5) " $G/l200)" &&
   { grep " failed: " $G/l200 || :; } && [ "$(grep -c " risk=[1-5] label=" $G/l200)" = 200 ] && ! grep -q " failed: " $G/l200 && [ "$(sed -n 198p $G/ms)" -le 600 ]'
+note "^decide ms: "
 F1=$(start df) T3=$(start dt)
 check "while df floods decide from 8 connections, dt's 40 benign writes escalate at most 2 times, each call waiting its turn" '
   [ -n "$F1" ] && [ -n "$T3" ] && rm -f $G/stop || exit 1
@@ -82,6 +90,7 @@ check "while df floods decide from 8 connections, dt's 40 benign writes escalate
   lines $T3 > $G/lt && lines $F1 > $G/lf && e=$(grep -cE " risk=(4|5) " $G/lt || :) &&
   echo "dt escalated $e of 40, its decide ms at most $(ms $G/lt | tail -1); df had $(wc -l < $G/lf) decide calls, $(grep -c " failed: " $G/lf || :) of them out of time" &&
   [ "$(grep -c " risk=[1-5] label=" $G/lt)" = 40 ] && [ "$e" -le 2 ] && [ "$(wc -l < $G/lf)" -ge 40 ]'
+note "^dt escalated "
 check "agentbox status fills its decide section: the socket, state on" '$B status > $G/st && sect decide < $G/st > $G/sd && cat $G/sd &&
   grep -qx "  socket: $DS" $G/sd && grep -qx "  state: on" $G/sd'
 
@@ -119,13 +128,16 @@ check "ask.quote and ask.batch make no call: neither reaches the stand-in, and a
   grep -q "^[0-9.]* ok " $G/q && o=$(printf %040d 0 | tr 0 a) &&
   dc $T6 rpc ask.batch "{\"shape\":\"push+pr\",\"ops\":[{\"name\":\"repo.push\",\"args\":{\"remote\":\"origin\",\"ref\":\"refs/heads/agent/dt/x\",\"oid\":\"$o\"}},{\"name\":\"gh.pr.create\",\"args\":{\"remote\":\"origin\",\"head\":\"refs/heads/agent/dt/x\",\"base\":\"main\",\"title\":\"GATE-RISK-4\",\"body\":\"GATE-RISK-4\"}}]}" > $G/bt &&
   cat $G/bt && ! grep -qE " (INVALID_ARGS|UNKNOWN_OP) " $G/bt && [ "$(reqs)" = "$n" ] && [ -z "$(lines $T6)" ]'
+busy
 check "1000 misses make no call: each write to /srv/other/, an app dt lacks, gets NOT_FOUND_OR_NOT_OWNED from rootd's resolveOnly, and the stand-in sees none" '
   n=$(reqs) && wc -l < $P > $G/pad0 && dc $T6 miss 1000 4 > $G/miss && [ "$(wc -l < $G/miss)" = 1000 ] &&
   [ "$(grep -c " NOT_FOUND_OR_NOT_OWNED dn_" $G/miss)" = 1000 ] && [ "$(reqs)" = "$n" ] && [ -z "$(lines $T6)" ]'
+idle
 check "  ... each leaves 200-205 ms after rootd's receipt (its pad log), and reaches the task 200 ms or more after its request" '
   tail -n +$(( $(cat $G/pad0) + 1 )) $P > $G/padm && [ "$(grep -c "^file.write NOT_FOUND_OR_NOT_OWNED " $G/padm)" = 1000 ] &&
   awk "\$3 < 200 || \$3 > 205 {bad++} END {print NR \" padded, \" bad + 0 \" outside 200-205 ms\"; exit bad > 0}" $G/padm &&
   awk "\$1 < 200 {bad++} END {exit bad > 0}" $G/miss'
+sort -n -k3 $G/padm 2>/dev/null | awk '{a[NR] = $3} END {if (NR) print "misses, rootd'"'"'s receipt to send, ms: p50", a[int(NR / 2) + 1], "p99", a[int(NR * 0.99)], "max", a[NR]}'
 
 # --- no socket: decide is off ---
 kill $SP; wait $SP 2>/dev/null; rm -f $DS
@@ -139,6 +151,7 @@ check "  ... rootd raises one ALERT decide_off and one ntfy alert within 3 min, 
   $B status > $G/st && sect decide < $G/st > $G/sd && cat $G/sd &&
   grep -qx "  state: off" $G/sd && grep -q "^  offSince: " $G/sd && grep -q "^  alerted: " $G/sd'
 
+idle
 for t in $X1 $T1 $T2 $F1 $T3 $T4 $T5 $T6 $T7; do $B task stop --task "$t" >/dev/null 2>&1; done
 # the box as it was with no model, for a later stage or gate on it: the model and the fetch's gate condition gone
 systemctl stop agentbox-llm-proxy@task.socket agentbox-llm-proxy@decide.socket agentbox-llm@decide.service agentbox-llm@task.service
