@@ -356,12 +356,20 @@ func TestAppWatch(t *testing.T) {
 	}
 }
 
-func waitFor(t *testing.T, ok func() bool) {
-	t.Helper()
+// eventually reports whether ok holds within 10 s; waitFor fails the test when it doesn't.
+func eventually(ok func() bool) bool {
 	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
-			t.Fatal("timed out")
+			return false
 		}
+	}
+	return true
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	if !eventually(ok) {
+		t.Fatal("timed out")
 	}
 }
 

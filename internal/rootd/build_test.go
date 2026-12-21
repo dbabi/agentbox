@@ -446,7 +446,8 @@ func TestDeployBuildRefusals(t *testing.T) {
 			if len(g.pod.images) != images {
 				t.Errorf("%d images, %d before: the failed one stays", len(g.pod.images), images)
 			}
-			if c.code != "" && !strings.Contains(g.chain(), `"detail":"`+c.code) {
+			// a DENY record goes out from its coalescer's goroutine (deny.go), after the reply
+			if c.code != "" && !eventually(func() bool { return strings.Contains(g.chain(), `"detail":"`+c.code) }) {
 				t.Errorf("no DENY record names %s for %s", c.code, id)
 			}
 		})

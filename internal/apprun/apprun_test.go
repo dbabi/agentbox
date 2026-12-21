@@ -240,7 +240,8 @@ func TestShim(t *testing.T) {
 		held = append(held, c)
 	}
 	time.Sleep(200 * time.Millisecond) // the shim takes each, and each dials the app
-	if got, err := call("over"); got != "" || err != nil {
+	// closed with "over" unread, so Linux resets it where other systems end it
+	if got, err := call("over"); got != "" || err != nil && !errors.Is(err, syscall.ECONNRESET) {
 		t.Errorf("connection %d: %q %v, want closed at once", MaxConns+1, got, err)
 	}
 	close(hold)
