@@ -181,7 +181,7 @@ func TestEnsureBanner(t *testing.T) {
 
 // #736: rootd's sandbox, pinned. Its ReadWritePaths may gain only /run/agentbox-apps (the app sockets), with or without
 // systemd's - prefix, and keeps /srv, where it makes each app's data store (#746); every other sandbox line stays as it
-// is, and [Service] gains no key.
+// is, and [Service] gains no key but ExecStopPost=, whose one line TestRootdRefusalStopsSockets runs (#814).
 func TestRootdUnitSandbox(t *testing.T) {
 	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentbox-rootd.service"))
 	if err != nil {
@@ -248,8 +248,8 @@ func rootdSandbox(unit string) error {
 	}
 	// the [Service] keys the unit has today that are not pinned lines: a new key, BindPaths= say, could widen what rootd
 	// may write, so it fails the pin until the pin names it
-	other := []string{"Type", "NotifyAccess", "ExecStart", "Sockets", "RestartMode", "Restart", "RestartPreventExitStatus", "RestartSec",
-		"TimeoutStopSec", "KillMode", "ReadWritePaths"}
+	other := []string{"Type", "NotifyAccess", "ExecStart", "Sockets", "RestartMode", "Restart", "RestartPreventExitStatus", "ExecStopPost",
+		"RestartSec", "TimeoutStopSec", "KillMode", "ReadWritePaths"}
 	service := false
 	for _, l := range lines {
 		k, _, isKey := strings.Cut(l, "=")
