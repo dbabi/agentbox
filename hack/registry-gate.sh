@@ -10,12 +10,13 @@
 #          x-agentbox-ops entry changed (a resolution): each time rootd refuses to start and the journal names the mismatch.
 #          The restart fails at once, and the unit stays failed with rootd's refusal status, never restarted. The refusal
 #          stops rootd's sockets too, so a call on rootd.sock, as agentboxd makes, is refused and does not start rootd
-#          again: the journal has one refusal (#814). The changed x-agentbox-ops entry stops agentboxd too. With the files
-#          restored, both start again and log one digest, the Mac's, and no unit is failed. #736: agentbox status shows
-#          the release's version and the Mac's registry digest, then the test hooks (none, on a test box), as the login
-#          banner does; with the test-box file moved away, a test hook in a drop-in stops rootd (and its sockets) and
-#          agentboxd at start, failed with the refusal status and never restarted, each with one journal line, while
-#          status and the banner list the hook. With the file back, both start again.
+#          again: the journal has one refusal (#814). It stops nothing else: auditd still runs. The changed x-agentbox-ops
+#          entry stops agentboxd too. With the files restored, both start again and log one digest, the Mac's, and no
+#          unit is failed. #736: agentbox status shows the release's version and the Mac's registry digest, then the test
+#          hooks (none, on a test box), as the login banner does; with the test-box file moved away, a test hook in a
+#          drop-in stops rootd (and its sockets) and agentboxd at start, failed with the refusal status and never
+#          restarted, each with one journal line, while status and the banner list the hook. With the file back, both
+#          start again.
 # PASS/FAIL lines go to .vm/registry-gate.txt, command output to .vm/registry-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -67,10 +68,11 @@ S=$(systemctl show -P TriggeredBy $U) # the units that start rootd on a call whi
 # stays UNIT: UNIT is failed with its refusal status (78, RestartPreventExitStatus=) and was never restarted (#256)
 stays() { systemctl is-failed -q $1 && [ "$(systemctl show -P ExecMainStatus $1)" = 78 ] && [ "$(systemctl show -P NRestarts $1)" = 0 ]; }
 # shut: rootd's refusal stopped each socket that starts it (ExecStopPost=), so a call on rootd.sock, as agentboxd's
-# onfailure.wait loop makes while rootd is down, is refused at once and starts nothing: 2 s later rootd stays (#814)
+# onfailure.wait loop makes while rootd is down, is refused at once and starts nothing: 2 s later rootd stays (#814).
+# It stopped the sockets alone: auditd, which Requires= the seal socket, still runs
 shut() { case " $S " in *" agentbox-rootd-gate.socket "*) ;; *) return 1 ;; esac && ! systemctl is-active -q $S &&
   runuser -u agentbox -- python3 -c "import errno, socket; raise SystemExit(socket.socket(socket.AF_UNIX).connect_ex('/run/agentbox-rootd/rootd.sock') != errno.ECONNREFUSED)" &&
-  sleep 2 && stays $U; }
+  sleep 2 && stays $U && systemctl is-active -q agentbox-auditd.service; }
 # one UNIT SINCE: UNIT's journal since SINCE has one refusal, put in /tmp/refusals.txt: nothing started UNIT again
 one() { journalctl -u $1 -o cat --since "@$2" | grep -F "refusing to start" > /tmp/refusals.txt; cat /tmp/refusals.txt
   [ "$(wc -l < /tmp/refusals.txt)" = 1 ]; }
