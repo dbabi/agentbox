@@ -220,7 +220,6 @@ func TestApplyGateBootJob(t *testing.T) {
 		{"vm.sh boot fails: up's wait for SSH ends with it", "exit 0", "up", nodisk, []string{"vm.sh boot"}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
 			d := t.TempDir()
 			for f, s := range map[string]string{
 				"hack/powercut.sh": "#!/bin/sh\necho \"powercut.sh $*\" >>calls\ncase $1 in room) " + c.room + " ;; log) echo '" + short + "' >&2; exit 1 ;; esac\nexit 1\n",
@@ -234,6 +233,10 @@ func TestApplyGateBootJob(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// after the writes: a case's fork while another case writes a stub gives the child that stub's descriptor until
+			// the child execs, and a run of the stub meanwhile fails with ETXTBSY (golang/go#22315). So each case writes its
+			// stubs before any case runs (#815)
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			script := stubs.String()

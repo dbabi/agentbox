@@ -62,7 +62,7 @@ func TestUpstreamStepLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rootd.Close()
-	go func() { // rootd: refused.test is unavailable, any other name 127.0.0.1
+	go func() { // rootd: refused.test is unavailable, unroutable.test 224.0.0.1, any other name 127.0.0.1
 		for {
 			c, err := rootd.Accept()
 			if err != nil {
@@ -70,15 +70,18 @@ func TestUpstreamStepLogged(t *testing.T) {
 			}
 			line, _ := bufio.NewReader(c).ReadString('\n')
 			rep := `{"ok":true,"addrs":["127.0.0.1"]}`
-			if strings.Contains(line, `"host":"refused.test"`) {
+			switch {
+			case strings.Contains(line, `"host":"refused.test"`):
 				rep = `{"ok":false,"reason":"unavailable"}`
+			case strings.Contains(line, `"host":"unroutable.test"`):
+				// a multicast address, which no TCP connect reaches: the kernel fails each one at once, on any port. A port
+				// a closed listener freed could go to the listeners below, or another process's, before the dial (#803)
+				rep = `{"ok":true,"addrs":["224.0.0.1"]}`
 			}
 			io.WriteString(c, rep+"\n")
 			c.Close()
 		}
 	}()
-	closed, _ := net.Listen("tcp", "127.0.0.1:0") // a port nothing listens on
-	closed.Close()
 	hangup, _ := net.Listen("tcp", "127.0.0.1:0") // a vendor that hangs up before the handshake
 	defer hangup.Close()
 	go func() {
@@ -99,7 +102,7 @@ func TestUpstreamStepLogged(t *testing.T) {
 	roots.AddCert(vendor.Certificate())
 	for _, c := range []struct{ step, upstream string }{
 		{"resolve", "https://refused.test"},
-		{"connect", "https://example.com:" + port(closed)},
+		{"connect", "https://unroutable.test"},
 		{"tls", "https://example.com:" + port(hangup)},
 		{"request", "https://example.com:" + port(vendor.Listener)},
 	} {
