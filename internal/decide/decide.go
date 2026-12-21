@@ -31,6 +31,9 @@ import (
 const (
 	// Cap is one call's longest time, from the moment it has the instance.
 	Cap = 600 * time.Millisecond
+	// Hold is how long a turn waits for the instance's answer after its caller stopped waiting: llama-server works on a
+	// request to its end whether or not anyone still reads the reply, so the next turn starts only once it has (#31).
+	Hold = 5 * time.Second
 	// TextMax is how much of each free-text arg the model sees, in bytes.
 	TextMax = 512
 	// Escalate is the lowest risk that makes a Run an Ask (Appendix D).
@@ -66,7 +69,9 @@ type Verdict struct {
 var worst = Verdict{Risk: 5}
 
 // Client asks decide's instance, one call at a time. A waiting call goes by agent turn: the agent served longest ago
-// first, so one agent's flood can make another wait for one call at most.
+// first, so one agent's flood can make another wait for one call at most. A turn lasts until the instance answers, also
+// past its caller's Cap, so the instance never holds more than one request: a request its caller gave up on would
+// otherwise hold up the next turn's, and under a flood each call after it would run out of time too.
 type Client struct {
 	Socket string
 	http   *http.Client
@@ -109,8 +114,8 @@ func AgentOf(ctx context.Context) string {
 
 // Risk asks how risky op with args looks, by deadline at the latest: a fixed system prompt, then the op's name, its
 // structural args and each free-text arg cut to TextMax bytes (Request). The call waits for its agent's turn
-// (WithAgent) and then has Cap. A missing socket is ErrOff, with the zero Verdict; every other failure is an error
-// with risk 5 and no label.
+// (WithAgent) and then has Cap; its turn goes on once the instance answers, or after Hold. A missing socket is ErrOff,
+// with the zero Verdict; every other failure is an error with risk 5 and no label.
 func (c *Client) Risk(ctx context.Context, op string, args map[string]any, deadline time.Time) (Verdict, error) {
 	if _, err := os.Stat(c.Socket); errors.Is(err, fs.ErrNotExist) {
 		return Verdict{}, ErrOff
@@ -124,17 +129,33 @@ func (c *Client) Risk(ctx context.Context, op string, args map[string]any, deadl
 	if err := c.acquire(ctx, AgentOf(ctx)); err != nil {
 		return worst, fmt.Errorf("decide: no turn by the deadline: %w", err)
 	}
-	defer c.release()
+	type answer struct {
+		b   []byte
+		err error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		defer c.release()
+		held, cancel := context.WithTimeout(context.Background(), Hold)
+		defer cancel()
+		b, err := c.post(held, body)
+		got <- answer{b, err}
+	}()
 	call, cancel := context.WithTimeout(ctx, Cap)
 	defer cancel()
-	b, err := c.post(call, body)
-	switch {
-	case errors.Is(err, syscall.ENOENT):
-		return Verdict{}, ErrOff
-	case err != nil:
-		return worst, err
+	var a answer
+	select {
+	case a = <-got:
+	case <-call.Done():
+		return worst, fmt.Errorf("decide: no answer by its cap or deadline: %w", call.Err())
 	}
-	return Parse(b)
+	switch {
+	case errors.Is(a.err, syscall.ENOENT):
+		return Verdict{}, ErrOff
+	case a.err != nil:
+		return worst, a.err
+	}
+	return Parse(a.b)
 }
 
 func (c *Client) post(ctx context.Context, body []byte) ([]byte, error) {

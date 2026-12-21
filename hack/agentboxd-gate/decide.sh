@@ -10,6 +10,7 @@ U=agentboxd.service E=/var/lib/agentbox/gate-effect
 D=/run/systemd/system/agentbox-rootd.service.d DG=/run/systemd/system/agentboxd.service.d
 DS=/run/agentbox-llm-decide/llama.sock DI=agentbox-llm@decide.service DP=agentbox-llm-proxy@decide
 LM=/var/lib/agentbox/models/ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e.gguf
+P=/var/lib/agentbox/decide-pad.log # rootd's pad log: rootd writes only under its ReadWritePaths, which /run/dg is not
 HEAD="Untrusted model summary (may be attacker-influenced)"
 # a failed check's output goes to the host's log too
 check() { if (eval "$2") >$G/out 2>&1; then echo "PASS $1"; else echo "FAIL $1"; sed 's/^/  | /' $G/out | tail -40; fails=$((fails+1)); fi
@@ -48,9 +49,9 @@ check "the fetch unit installs the staged pinned model with no download, and dec
 # with the condition file gone, the fetch timer's next run can't start decide's socket again while the stand-in has it
 rm -f /etc/agentbox/gate-model-fetch
 check "agents dt, dx and df" 'for a in dt dx df; do $B agent list | grep -qF "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done'
-install -d -m 0700 $E
+install -d -m 0700 $E && rm -f $P
 check "rootd with the test file.write effect, no launch, the pad log, and the apps dt, dx and df of their agents (AGENTBOX_TEST_APPS); agentboxd with no test hook" "
-  rootd_env AGENTBOX_TEST_GATE_EFFECT=$E AGENTBOX_TEST_APPS=dt/dt,dx/dx,df/df AGENTBOX_TEST_PAD_LOG=$G/pad.log && gate_env"
+  rootd_env AGENTBOX_TEST_GATE_EFFECT=$E AGENTBOX_TEST_APPS=dt/dt,dx/dx,df/df AGENTBOX_TEST_PAD_LOG=$P && gate_env"
 check "only agentbox connects to decide's socket: agentbox-llm-decide:agentbox 0660, group agentbox has no member but agentbox, which agentboxd runs as; agentbox-keys, an agent and nobody can't connect" '
   [ "$(stat -c "%U:%G %a" $DS)" = "agentbox-llm-decide:agentbox 660" ] && [ -z "$(getent group agentbox | cut -d: -f4)" ] &&
   [ "$(getent passwd | awk -F: -v g="$(getent group agentbox | cut -d: -f3)" "\$4 == g {print \$1}")" = agentbox ] &&
@@ -109,8 +110,8 @@ check "a bad reply (a word, no digit): dt's clean write asks, ask_reason review,
   [ "$(row $id ask_reason)" = review ] && [ "$(row $id "label is null")" = 1 ] && lines $T5 | grep -q " risk=5 label=none .* failed: " &&
   $B pending get --id $id > $G/show && cat $G/show && ! grep -qF "$HEAD" $G/show && ! grep -q "tainted task" $G/show'
 check "a risk 4 that comes 500 ms late: the ask still leaves 2 s after the request, its floor counted from the gate's receipt (receivedAt)" '
-  dc $T5 one dt slow.txt "GATE-SLOW-4 a write" > $G/r && cat $G/r && grep -q " NEEDS_SIGNATURE pnd_" $G/r && tail -1 $G/pad.log &&
-  awk "{exit !(\$1 >= 2000 && \$1 < 2150)}" $G/r && tail -1 $G/pad.log | awk "{exit !(\$1 == \"file.write\" && \$2 == \"NEEDS_SIGNATURE\" && \$3 >= 2000 && \$3 < 2010)}"'
+  dc $T5 one dt slow.txt "GATE-SLOW-4 a write" > $G/r && cat $G/r && grep -q " NEEDS_SIGNATURE pnd_" $G/r && tail -1 $P &&
+  awk "{exit !(\$1 >= 2000 && \$1 < 2150)}" $G/r && tail -1 $P | awk "{exit !(\$1 == \"file.write\" && \$2 == \"NEEDS_SIGNATURE\" && \$3 >= 2000 && \$3 < 2010)}"'
 T6=$(start dt)
 check "ask.quote and ask.batch make no call: neither reaches the stand-in, and agentboxd logs no decide line" '
   [ -n "$T6" ] && n=$(reqs) &&
@@ -119,10 +120,10 @@ check "ask.quote and ask.batch make no call: neither reaches the stand-in, and a
   dc $T6 rpc ask.batch "{\"shape\":\"push+pr\",\"ops\":[{\"name\":\"repo.push\",\"args\":{\"remote\":\"origin\",\"ref\":\"refs/heads/agent/dt/x\",\"oid\":\"$o\"}},{\"name\":\"gh.pr.create\",\"args\":{\"remote\":\"origin\",\"head\":\"refs/heads/agent/dt/x\",\"base\":\"main\",\"title\":\"GATE-RISK-4\",\"body\":\"GATE-RISK-4\"}}]}" > $G/bt &&
   cat $G/bt && ! grep -qE " (INVALID_ARGS|UNKNOWN_OP) " $G/bt && [ "$(reqs)" = "$n" ] && [ -z "$(lines $T6)" ]'
 check "1000 misses make no call: each write to /srv/other/, an app dt lacks, gets NOT_FOUND_OR_NOT_OWNED from rootd's resolveOnly, and the stand-in sees none" '
-  n=$(reqs) && wc -l < $G/pad.log > $G/pad0 && dc $T6 miss 1000 4 > $G/miss && [ "$(wc -l < $G/miss)" = 1000 ] &&
+  n=$(reqs) && wc -l < $P > $G/pad0 && dc $T6 miss 1000 4 > $G/miss && [ "$(wc -l < $G/miss)" = 1000 ] &&
   [ "$(grep -c " NOT_FOUND_OR_NOT_OWNED dn_" $G/miss)" = 1000 ] && [ "$(reqs)" = "$n" ] && [ -z "$(lines $T6)" ]'
 check "  ... each leaves 200-205 ms after rootd's receipt (its pad log), and reaches the task 200 ms or more after its request" '
-  tail -n +$(( $(cat $G/pad0) + 1 )) $G/pad.log > $G/padm && [ "$(grep -c "^file.write NOT_FOUND_OR_NOT_OWNED " $G/padm)" = 1000 ] &&
+  tail -n +$(( $(cat $G/pad0) + 1 )) $P > $G/padm && [ "$(grep -c "^file.write NOT_FOUND_OR_NOT_OWNED " $G/padm)" = 1000 ] &&
   awk "\$3 < 200 || \$3 > 205 {bad++} END {print NR \" padded, \" bad + 0 \" outside 200-205 ms\"; exit bad > 0}" $G/padm &&
   awk "\$1 < 200 {bad++} END {exit bad > 0}" $G/miss'
 
@@ -146,5 +147,5 @@ check "the audit chain verifies" '$B audit verify'
 systemctl start ntfy.service multi-user.target
 check "no failed units" 'sleep 5; [ -z "$(systemctl --failed --no-legend --plain)" ]'
 journalctl -b -u $U -o short-precise --no-pager | grep "decide task=" | tail -20
-rm -f $D/50-gate-test.conf $DG/50-gate-test.conf; systemctl daemon-reload; rm -rf $E
+rm -f $D/50-gate-test.conf $DG/50-gate-test.conf $P; systemctl daemon-reload; rm -rf $E
 echo "fails=$fails"

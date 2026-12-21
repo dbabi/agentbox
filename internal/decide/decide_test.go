@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -273,6 +274,38 @@ func TestTurns(t *testing.T) {
 	}
 	if fmt.Sprint(order) != "[b1 a2 a3]" || len(s.Requests()) != 4 {
 		t.Errorf("the turns after a1: %v, %d requests", order, len(s.Requests()))
+	}
+
+	// a call whose caller stopped waiting at Cap keeps its turn until the instance answers it, so the instance never
+	// holds two requests and the next call gets all of its own Cap
+	var mu sync.Mutex
+	active, most := 0, 0
+	slow := New(serve(t, &decidetest.Server{Answer: func(r decidetest.Request) []byte {
+		mu.Lock()
+		active++
+		most = max(most, active)
+		mu.Unlock()
+		if strings.Contains(r.User, "slow") {
+			time.Sleep(2 * Cap)
+		}
+		mu.Lock()
+		active--
+		mu.Unlock()
+		return decidetest.Digit(1, 0.9)
+	}}))
+	t0 := time.Now()
+	if _, err := slow.Risk(WithAgent(context.Background(), "a"), "file.write", map[string]any{"path": "/srv/web/a", "content": "slow"},
+		time.Now().Add(time.Minute)); err == nil || time.Since(t0) > Cap+300*time.Millisecond {
+		t.Fatalf("a call past its cap: %v after %v", err, time.Since(t0))
+	}
+	if v, err := slow.Risk(WithAgent(context.Background(), "b"), "file.write", map[string]any{"path": "/srv/web/a", "content": "quick"},
+		time.Now().Add(time.Minute)); err != nil || v.Risk != 1 || time.Since(t0) < 2*Cap {
+		t.Errorf("the next call: %+v, %v after %v, while the instance still worked on the first", v, err, time.Since(t0))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if most != 1 {
+		t.Errorf("the instance held %d requests at once", most)
 	}
 }
 
