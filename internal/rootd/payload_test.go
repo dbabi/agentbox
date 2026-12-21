@@ -740,7 +740,7 @@ func TestPendingGet(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := slices.Sorted(maps.Keys(rep))
-	if want := []string{"h", "id", "next", "ok", "p", "plaintext", "reason", "registryDigest", "related", "state"}; !slices.Equal(keys, want) {
+	if want := []string{"h", "id", "label", "next", "ok", "p", "plaintext", "reason", "registryDigest", "related", "state", "tainted"}; !slices.Equal(keys, want) {
 		t.Errorf("reply keys %v, want %v", keys, want)
 	}
 	p, _ := rep["p"].(string)

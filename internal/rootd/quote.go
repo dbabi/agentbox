@@ -139,7 +139,7 @@ func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar 
 		// agentboxd answers its submit UNKNOWN_OP (gate.not_built) until it runs memory ops (milestone 8)
 		return price("deny", ops.UnknownOp.String(), len(missing) == 0)
 	}
-	bo, rep := s.bindOp(o, row, args, cedar, "", true, time.Time{})
+	bo, rep := s.bindOp(o, row, args, cedar, "", true, time.Time{}, false)
 	exact := len(missing) == 0
 	if bo.c != nil {
 		p.rem, exact = bo.c.res.remote, exact && len(bo.c.skips) == 0

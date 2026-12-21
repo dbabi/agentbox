@@ -108,10 +108,11 @@ func (s *Server) budgetOf(task string) int64 {
 
 // price is Cedar's decision for op o with args by task t under sn: the one submit function, which ask.quote and
 // ask.batch call for each item (#356, #357). Each resource ResourcesFor builds gets one Authorize, and Strictest
-// combines them. An input that can't be built is POLICY_ERROR. A quote's item or a batch's member (item) has no
+// combines them. An input that can't be built is POLICY_ERROR. riskEscalated is escalated, a risk of 4 or more from
+// decide (#31), ORed with the test box's AGENTBOX_TEST_RISK_OPS. A quote's item or a batch's member (item) has no
 // decide, so riskEscalated is false, and a resource a quote's partial args leave out is the caller's own at its worst
 // case (itemResources); a member's args are whole.
-func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, item bool) policy.Decision {
+func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, item, escalated bool) policy.Decision {
 	resources := s.resources
 	if item {
 		resources = s.itemResources
@@ -126,8 +127,7 @@ func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, item
 			hop++
 		}
 	}
-	// shortcut: riskEscalated is false until milestone 7's decide; AGENTBOX_TEST_RISK_OPS sets it on a test box
-	risk := !item && slices.Contains(s.RiskOps, o.Name) && o.Name != "ask.quote" && o.Name != "ask.batch"
+	risk := !item && (escalated || slices.Contains(s.RiskOps, o.Name)) && o.Name != "ask.quote" && o.Name != "ask.batch"
 	c, err := ops.NewCtx(false, sn.view.tainted, workspaceBound(o, args, t, sn.view), risk, hop, sn.budget, t.agent)
 	if err != nil {
 		return policy.Failed("context: " + err.Error())
@@ -156,7 +156,7 @@ func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members b
 		name, _ := mm["name"].(string)
 		a, _ := mm["args"].(map[string]any)
 		o, _ := ops.Lookup(name) // ValidateArgs' member check: an op an agent may call
-		d := s.price(t, o, a, sn, true)
+		d := s.price(t, o, a, sn, true, false)
 		c := map[string]any{"outcome": string(d.Outcome), "cause": d.Cause, "denial": nil}
 		switch {
 		case d.Outcome == policy.Deny && members:

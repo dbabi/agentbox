@@ -263,7 +263,7 @@ func render(t *testing.T, f fixture) Doc {
 	return d
 }
 
-func lines(d Doc) []string { return slices.Concat(d.Header, d.Fields, d.Text, d.Footer) }
+func lines(d Doc) []string { return slices.Concat(d.Header, d.Fields, d.Text, d.Footer, d.Summary) }
 
 // entries are the untrusted entries of f's op that hold text: its free-text args in P, then its text fields.
 func entries(t testing.TB, f fixture) []string {
@@ -917,5 +917,40 @@ func TestNoExec(t *testing.T) {
 	}
 	if deps := strings.Fields(string(out)); !slices.Contains(deps, "agentbox/internal/ops") || slices.Contains(deps, "os/exec") {
 		t.Errorf("the packages' dependencies: %q", deps)
+	}
+}
+
+// #31 TestSummary: after a single's footer, decide's label under its fixed heading, its p a whole percent rounded half
+// up; the tainted line for a tainted task's ask, whatever label came with it; nothing with neither. A label that is not
+// one of the three words with a p from 0 to 1 is refused. The pager prints the summary after the footer, and no q skips
+// it.
+func TestSummary(t *testing.T) {
+	for _, c := range []struct {
+		label   *ops.Label
+		tainted bool
+		want    []string
+	}{
+		{&ops.Label{Choice: "suspicious", P: 0.875}, false, []string{SummaryHead, "  suspicious (88%)"}},
+		{&ops.Label{Choice: "routine", P: 1}, false, []string{SummaryHead, "  routine (100%)"}},
+		{&ops.Label{Choice: "unusual", P: 0}, false, []string{SummaryHead, "  unusual (0%)"}},
+		{&ops.Label{Choice: "routine", P: 0.9}, true, []string{TaintedLine}},
+		{nil, true, []string{TaintedLine}},
+		{nil, false, nil},
+	} {
+		if got, err := Summary(c.label, c.tainted); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%+v, tainted %v: %q, %v", c.label, c.tainted, got, err)
+		}
+	}
+	for _, l := range []ops.Label{{Choice: "safe", P: 0.5}, {Choice: "routine", P: 1.01}, {Choice: "routine", P: -0.5}, {Choice: "Routine", P: 0.5}} {
+		if got, err := Summary(&l, false); err == nil {
+			t.Errorf("%+v: %q", l, got)
+		}
+	}
+	d := Doc{Header: []string{"h"}, Fields: []string{"f"}, Text: []string{"untrusted text", "  none"}, Footer: []string{ruleLine, "f"},
+		Summary: []string{SummaryHead, "  suspicious (88%)"}}
+	var b strings.Builder
+	if err := pager(&b, strings.NewReader("q\n\n\n"), d, 3, 80, true); err != nil ||
+		!strings.HasSuffix(strings.ReplaceAll(b.String(), moreLine, ""), ruleLine+"\nf\n"+SummaryHead+"\n  suspicious (88%)\n") {
+		t.Errorf("the pager:\n%s", b.String())
 	}
 }

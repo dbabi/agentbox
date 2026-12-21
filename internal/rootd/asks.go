@@ -181,11 +181,13 @@ func resets(at, w []int64, over int64) *int64 {
 	return nil
 }
 
-// askRow is one ask row of a task's, as insertAsk writes it; batch and idx place a batch member (#358).
+// askRow is one ask row of a task's, as insertAsk writes it; batch and idx place a batch member (#358); label is
+// decide's, a clean task's single ask's (#31).
 type askRow struct {
 	id, task, agent, trace, key, kind, why, nonce, batch string
 	st                                                   storedP
 	expiresAt, now, idx                                  int64
+	label                                                *ops.Label
 }
 
 // insertAsk is the one insert of a task's ask row (§5.4, App. E): kind ask uses 1 of the task's budget and counts in
@@ -193,16 +195,19 @@ type askRow struct {
 // their trace's trace_quota.asks_created. The caller checked the caps for kind ask in the same transaction. A batch
 // member counts in neither: its batch row is the ask.
 func insertAsk(tx *sql.Tx, r askRow) error {
-	var why, batch, idx any
+	var why, batch, idx, label any
 	if r.why != "" {
 		why = r.why
 	}
 	if r.batch != "" {
 		batch, idx = r.batch, r.idx
 	}
+	if r.label != nil {
+		label = jsonText(r.label)
+	}
 	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, ask_reason, plaintext,
-		batch, batch_idx) VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?)`, r.id, r.task, r.agent, r.st.op, r.st.bound, r.st.h, r.nonce, r.key, r.expiresAt,
-		r.now, r.kind, why, r.st.plaintext, batch, idx); err != nil {
+		batch, batch_idx, label) VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?)`, r.id, r.task, r.agent, r.st.op, r.st.bound, r.st.h, r.nonce, r.key, r.expiresAt,
+		r.now, r.kind, why, r.st.plaintext, batch, idx, label); err != nil {
 		return err
 	}
 	if r.batch != "" {

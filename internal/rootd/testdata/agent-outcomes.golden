@@ -215,6 +215,7 @@ file.write INDETERMINATE floor
 file.write INVALID_ARGS floor
 file.write NEEDS_SIGNATURE floor
 file.write NOT_FOUND_OR_NOT_OWNED cedar
+file.write NOT_FOUND_OR_NOT_OWNED floor
 file.write POLICY_ERROR cedar
 file.write TASK_ENDED floor
 file.write ok
