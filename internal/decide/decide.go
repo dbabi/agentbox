@@ -34,8 +34,10 @@ const (
 	// Hold is how long a turn waits for the instance's answer after its caller stopped waiting: llama-server works on a
 	// request to its end whether or not anyone still reads the reply, so the next turn starts only once it has (#31).
 	Hold = 5 * time.Second
-	// TextMax is how much of each free-text arg the model sees, in bytes.
-	TextMax = 512
+	// TextMax is how much of each free-text arg the model sees, in bytes. At 512 the densest of the gate's writes made
+	// a prompt of 298 tokens, which took all of Cap on the 4-core VM; at 384 the longest is 252 tokens, and the
+	// calibration is the same (#31).
+	TextMax = 384
 	// Escalate is the lowest risk that makes a Run an Ask (Appendix D).
 	Escalate = 4
 
@@ -58,7 +60,7 @@ var ErrOff = errors.New("decide is off: its socket is missing")
 // routine for 1 and 2, unusual for 3 and suspicious for 4 and 5, a tie going to the later word, and P their share; a
 // Verdict of risk 5 that no digit made has no label. So Risk is 4 or more only when the model puts more than half its
 // answer on 4 and 5, and then its Label is suspicious: on the pinned model, which mostly splits its answer between 1
-// and 4, the digit it would say alone made an ask of 6 of 40 benign writes, and the median of none (#31).
+// and 4, the digit it would say alone made an ask of 4 of 100 benign writes, and the median of none (#31).
 type Verdict struct {
 	Risk  int
 	Label string

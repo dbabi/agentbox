@@ -46,8 +46,8 @@
 #          the box half is hack/agentboxd-gate/decide.sh, with tasks rootd starts with no launch, its test file.write
 #          effect and the apps AGENTBOX_TEST_APPS makes. Only agentbox can connect to decide's socket. A tainted task's
 #          write makes no call to the instance and its ask has no label; pending get says "tainted task: no model
-#          summary". Of 40 benign writes (hack/agentboxd-gate/decide.py's, code, docs and config, a third of them past
-#          the 512 bytes decide reads) at most 2 escalate; of 200 calls none fails or times out and p99 is 0.6 s or
+#          summary". Of 40 benign writes (hack/agentboxd-gate/decide.py's, code, docs and config, more than half of them
+#          past the 384 bytes decide reads) at most 2 escalate; of 200 calls none fails or times out and p99 is 0.6 s or
 #          less; while another agent floods decide from 8 connections, the 40 escalate at most twice. Then a stand-in on
 #          decide's socket (hack/agentboxd-gate/standin) whose reply a marker in the text picks: risk 4 makes a clean
 #          write ask, with label suspicious at p 0.85 in its row only, which pending get prints after the footer under
