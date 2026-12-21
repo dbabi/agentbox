@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,10 +138,42 @@ func TestFetchRefusals(t *testing.T) {
 			}
 		})
 	}
+	// The stall's cut can end the body with a clean EOF (#817). The stand-in body always does, once the cut fires: a
+	// short body still fails as the stall, and a full one that is the pin's is still staged.
+	t.Run("a stall that ends clean", func(t *testing.T) {
+		stall = 10 * time.Millisecond
+		defer func() { stall = 2 * time.Minute }()
+		get := func(b []byte) error {
+			c := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, ContentLength: -1,
+					Body: io.NopCloser(io.MultiReader(bytes.NewReader(b), cutEOF{r.Context()}))}, nil
+			})}
+			return fetch(context.Background(), c, "https://model.test/m.gguf", t.TempDir(), int64(len(body)), sum(body))
+		}
+		var o *Outside
+		if err := get(body[:100]); !errors.As(err, &o) || !strings.Contains(err.Error(), "no byte in") {
+			t.Errorf("100 bytes, then a clean EOF on the cut: %v, want an outside failure with %q", err, "no byte in")
+		}
+		if err := get(body); err != nil {
+			t.Errorf("the pinned bytes, then a clean EOF on the cut: %v", err)
+		}
+	})
 	if err := fetch(context.Background(), Client(nil, ""), "http://example.com/m.gguf", t.TempDir(), 1, sum(nil)); err == nil || !strings.Contains(err.Error(), "https only") {
 		t.Errorf("http URL: %v", err)
 	}
 }
+
+// roundTrip is a stand-in transport that dials nothing.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// cutEOF ends a body with a clean io.EOF once its request's context is done. Go's HTTP/1 transport can end a body the
+// stall cut that way (#817): the cut closes the connection, but when the host's last chunk is read first, the body's
+// end is a plain io.EOF, not the cut's cause.
+type cutEOF struct{ ctx context.Context }
+
+func (c cutEOF) Read([]byte) (int, error) { <-c.ctx.Done(); return 0, io.EOF }
 
 // A stage dir the fetch can't write is the box's own failure, not the host's: the unit fails, and that alerts.
 func TestFetchStageError(t *testing.T) {
