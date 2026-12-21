@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -160,6 +161,32 @@ func commit(t *testing.T, d, name, body string) string {
 	gitIn(t, d, "add", name)
 	gitIn(t, d, "commit", "-q", "-m", "add "+name)
 	return gitIn(t, d, "rev-parse", "HEAD")
+}
+
+// waitMaintenance is a cleanup that waits, before t's temp dirs go, until git's automatic maintenance is done in every
+// repo under dir (#801). After a push receive-pack runs `git maintenance run --auto --detach`, and since git 2.54 that
+// repacks geometrically, so two pushes' small packs get merged: in the background, after the push returned. The
+// maintenance holds objects/maintenance.lock from before it detaches until it is done, so a repo without the file has
+// no writer left. A minute is far past any repack of a test's few packs; past it a lock nothing removes fails the test.
+func waitMaintenance(t *testing.T, dir string) {
+	t.Cleanup(func() {
+		for end := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+			var held []string
+			filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+				if err == nil && e.Name() == "maintenance.lock" {
+					held = append(held, p)
+				}
+				return nil
+			})
+			if len(held) == 0 {
+				return
+			}
+			if time.Now().After(end) {
+				t.Errorf("git maintenance still holds %q after a minute", held)
+				return
+			}
+		}
+	})
 }
 
 // emfile fails its first n accepts with EMFILE, as accept4 does when agentbox-git's descriptor table is full.

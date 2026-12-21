@@ -58,6 +58,7 @@ func newHTTPBox(t *testing.T) *httpBox {
 	})
 	b.s = &Server{Root: t.TempDir(), TaskDir: shortDir(t), Hooks: hooksDir(t), Backend: backend(t), Audit: Auditor{b.audit.path},
 		Rootd: Rootd{b.rd.path}, Budgets: filepath.Join(t.TempDir(), "budgets.toml"), Peer: func(net.Conn) (uint32, error) { return 0, nil }}
+	waitMaintenance(t, filepath.Dir(b.s.Root)) // the store, and the test's work trees and clones beside it
 	if err := b.s.Open(); err != nil {
 		t.Fatal(err)
 	}

@@ -28,6 +28,7 @@ type pushBox struct {
 func newPushBox(t *testing.T, dayCap int64, c string) *pushBox {
 	t.Helper()
 	b := &pushBox{root: t.TempDir(), hooks: hooksDir(t)}
+	waitMaintenance(t, filepath.Dir(b.root))
 	if err := CreateRepo(b.root, "claude", "app"); err != nil {
 		t.Fatal(err)
 	}
