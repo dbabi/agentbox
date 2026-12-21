@@ -264,6 +264,12 @@ func TestJudge(t *testing.T) {
 	if err := good().Judge(); err != nil {
 		t.Fatal(err)
 	}
+	// IPv6 off (ipv6.disable=1): no AF_INET6, which is no way out, as for the task probe (#183)
+	f := good()
+	f.Dials[Probes[1]] = syscall.EAFNOSUPPORT
+	if err := f.Judge(); err != nil {
+		t.Errorf("IPv6 off: %v", err)
+	}
 	for name, c := range map[string]struct {
 		f    func(*Facts)
 		want string
@@ -274,6 +280,7 @@ func TestJudge(t *testing.T) {
 		"a default route":    {func(f *Facts) { f.Routes = 1 }, "default routes"},
 		"v4 reaches":         {func(f *Facts) { f.Dials[Probes[0]] = nil }, Probes[0]},
 		"v6 other errno":     {func(f *Facts) { f.Dials[Probes[1]] = syscall.EACCES }, Probes[1]},
+		"v4 no AF_INET":      {func(f *Facts) { f.Dials[Probes[0]] = syscall.EAFNOSUPPORT }, Probes[0]},
 		"v6 not probed":      {func(f *Facts) { delete(f.Dials, Probes[1]) }, "not probed"},
 		"a read that failed": {func(f *Facts) { f.Err = errors.New("netlink links: EPERM") }, "EPERM"},
 	} {
@@ -287,6 +294,45 @@ func TestJudge(t *testing.T) {
 
 // Read on this host: every read works, and the verdict is the one its links call for. In a namespace with only lo
 // (podman run --network=none), the check passes; on a host with a link out, it fails.
+// /sys/class/net's devices count as the task probe counts them (#223): bonding's class file is no device, and a
+// fallback tunnel counts only while it is up; any other device counts, down or not, as does a tunnel whose flags
+// can't be read. counted keeps the order, and netlink's links go through it too.
+func TestSysNet(t *testing.T) {
+	d := t.TempDir()
+	net := filepath.Join(d, "class", "net")
+	if err := os.MkdirAll(net, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for dev, flags := range map[string]string{"lo": "0x9", "eth0": "0x1002", "sit0": "0x80", "tunl0": "0x81", "gre0": "", "ip6tnl0": "junk"} {
+		dir := filepath.Join(d, "devices", dev)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if flags != "" {
+			if err := os.WriteFile(filepath.Join(dir, "flags"), []byte(flags+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(dir, filepath.Join(net, dev)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(net, "bonding_masters"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := sysNet(net)
+	if want := []string{"eth0", "gre0", "ip6tnl0", "lo", "tunl0"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("devices %q (%v), want %q", got, err, want)
+	}
+	if _, err := sysNet(filepath.Join(d, "nosuch")); err == nil {
+		t.Error("a sysfs that can't be read: no error")
+	}
+	down := func(string) bool { return false }
+	if got := counted([]string{"tunl0", "lo", "sit0", "veth1"}, down); !slices.Equal(got, []string{"lo", "veth1"}) {
+		t.Errorf("down links: %q", got)
+	}
+}
+
 func TestReadHere(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("netlink is Linux's")

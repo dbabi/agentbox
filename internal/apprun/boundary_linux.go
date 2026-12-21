@@ -1,9 +1,9 @@
 package apprun
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net/netip"
-	"os"
 	"slices"
 	"strings"
 
@@ -32,11 +32,8 @@ func Read() Facts {
 	var err error
 	f.Links, err = links()
 	note("netlink links", err)
-	ents, err := os.ReadDir("/sys/class/net")
+	f.SysNet, err = sysNet("/sys/class/net")
 	note("/sys/class/net", err)
-	for _, e := range ents {
-		f.SysNet = append(f.SysNet, e.Name())
-	}
 	for _, fam := range []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()} {
 		msgs, err := nl.Do(unix.NETLINK_ROUTE, nl.DumpRoutesReq(1, fam), true)
 		note("netlink routes", err)
@@ -58,13 +55,15 @@ func Read() Facts {
 	return f
 }
 
-// links lists the names of this namespace's links, sorted (RTM_GETLINK dump, IFLA_IFNAME).
+// links lists the names of this namespace's links that count (counted), sorted (RTM_GETLINK dump: IFLA_IFNAME, and
+// ifi_flags for IFF_UP).
 func links() ([]string, error) {
 	msgs, err := nl.Do(unix.NETLINK_ROUTE, nl.Encode(rtmGetLink, nl.FRequest|nl.FDump, 1, make([]byte, 16)), true)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
+	up := map[string]bool{}
 	for _, m := range msgs {
 		if m.Type != rtmNewLink {
 			continue
@@ -76,8 +75,11 @@ func links() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, strings.TrimRight(string(at[iflaIfname]), "\x00"))
+		n := strings.TrimRight(string(at[iflaIfname]), "\x00")
+		up[n] = binary.NativeEndian.Uint32(m.Data[8:12])&iffUp != 0 // ifinfomsg's ifi_flags
+		out = append(out, n)
 	}
+	out = counted(out, func(n string) bool { return up[n] })
 	slices.Sort(out)
 	return out, nil
 }
