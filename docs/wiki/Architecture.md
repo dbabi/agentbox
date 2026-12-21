@@ -576,6 +576,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - The registry declares each operation's schema, policy action, floor rule, bound inputs, rollback coverage and audit rules.
 - The policy schema, the JSON schemas, the MCP tools and the docs are generated from it.
   agentboxd and rootd refuse to start if the Cedar schema, JSON schemas or MCP tools don't match the registry.
+  A rootd that refuses stays stopped, and its sockets stop too, so no call can start it again. Fix the cause, then run `sudo systemctl start agentbox-rootd` on the box.
 - Built today: the registry in `internal/ops`, the generated files in `gen/`, and rootd's startup check.
   A refusal is a typed denial with a stable code from one table. It never echoes the refused value.
 - There is no generic shell, no host file read, no `/etc` write and no LAN exposure.
