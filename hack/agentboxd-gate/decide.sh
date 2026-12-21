@@ -31,7 +31,9 @@ posts() { journalctl -b -u $DI -o cat | grep -c "POST /v1/chat/completions" || :
 reqs() { grep -c . $G/standin.log || :; } # the requests the stand-in got
 conn() { runuser -u "$1" -- curl -s -m 30 -o /dev/null -w "%{http_code}" --unix-socket $DS http://llama/health; }
 alerts() { grep -h '"type":"ALERT"' $A/seg-*.jsonl | grep -c '"reason":"decide_off"' || :; }
-said() { sq $DB "select count(*) from alert_outbox where title like ? or msg like ?" "%$1%" "%$1%"; } # ntfy alerts in the outbox
+# said TEXT: the ntfy alerts in the outbox whose title or text holds TEXT, as it is: instr, as like would read the % of
+# 85% as any text, and an alert that names a pending id with 85 in it would count
+said() { sq $DB "select count(*) from alert_outbox where instr(title, ?) > 0 or instr(msg, ?) > 0" "$1" "$1"; }
 sect() { awk -v s="$1" '$0 == s {f = 1; next} /^[^ ]/ {f = 0} f'; } # agentbox status's section $1
 # shown FILE LINE...: pending get's output FILE ends with the LINEs, just before its H line, after the footer's rule
 shown() { f=$1; shift; printf '%s\n' "$@" > $G/want
@@ -112,7 +114,8 @@ check "  ... pending get prints it after the footer, under \"$HEAD\": suspicious
   $B pending get --id "$(cat $G/r4)" > $G/show && cat $G/show && shown $G/show "$HEAD" "  suspicious (85%)"'
 check "  ... and no label reaches the task: not its reply, its ask.status, a denial or an ntfy alert" '
   dc $T4 rpc ask.status "{}" > $G/as && cat $G/as && grep -q "^[0-9.]* ok " $G/as &&
-  ! grep -qiE "suspicious|routine|unusual|label|0\.85|85%" $G/r $G/as $G/b40 $G/b200 $G/fb && [ "$(said suspicious)" = 0 ] && [ "$(said 85%)" = 0 ]'
+  ! grep -inE "suspicious|routine|unusual|label|0\.85|85%" $G/r $G/as $G/b40 $G/b200 $G/fb && echo "ntfy alerts: $(said suspicious) say suspicious, $(said 85%) say 85%" &&
+  [ "$(said suspicious)" = 0 ] && [ "$(said 85%)" = 0 ]'
 T5=$(start dt)
 check "a bad reply (a word, no digit): dt's clean write asks, ask_reason review, with no label, and pending get prints no model summary" '
   [ -n "$T5" ] && dc $T5 one dt bad.txt "GATE-BAD a write" > $G/r && cat $G/r && grep -q " NEEDS_SIGNATURE pnd_" $G/r && id=$(idof $G/r) &&
