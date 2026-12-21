@@ -62,10 +62,11 @@ func (s *server) phoneRow(id string) (r phoneRow, ok bool) {
 	return r, err == nil
 }
 
-// phoneGet is approve.sock's pending.get{id} (§5.4 approve.sock calls): {ok, id, p, h, plaintext, related, rpId,
-// allow} for a phone-eligible row that is pending and unexpired by P's own expiresAt on Go's clock, while phoneReady
-// passes. p is P's bytes as a JSON string, rpId the box, and allow the unpadded base64url ids of the passkeys that may
-// approve (credentials). Anything else is one not_found, the same bytes whatever failed.
+// phoneGet is approve.sock's pending.get{id} (§5.4 approve.sock calls): {ok, id, p, h, plaintext, related, label,
+// tainted, rpId, allow} for a phone-eligible row that is pending and unexpired by P's own expiresAt on Go's clock,
+// while phoneReady passes. p is P's bytes as a JSON string, label and tainted the page's summary (summaryOf, #31), rpId
+// the box, and allow the unpadded base64url ids of the passkeys that may approve (credentials). Anything else is one
+// not_found, the same bytes whatever failed.
 func (s *server) phoneGet(id string) reply {
 	r, ok := s.phoneRow(id)
 	if !ok || r.state != "pending" || r.p.ExpiresAt <= s.clock().UnixMilli() {
@@ -84,8 +85,9 @@ func (s *server) phoneGet(id string) reply {
 	for _, c := range cs {
 		allow = append(allow, b64url(c.credID))
 	}
+	label, tainted := s.summaryOf(id)
 	return reply{"ok": true, "id": id, "p": r.op, "h": r.h, "plaintext": r.p.plain, "related": s.related(id, r.task, r.p.Name), "rpId": box,
-		"allow": allow}
+		"allow": allow, "label": label, "tainted": tainted}
 }
 
 // phoneApprove is approve.sock's pending.approve_webauthn{id, assertion} (§5.4 Phone flow step 4). Before it parses a

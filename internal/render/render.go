@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -25,12 +26,13 @@ import (
 
 // Doc is one approval as a human reads it, in this order. No line holds LF or a rune escape.Passes refuses.
 type Doc struct {
-	Header  []string `json:"header"`          // the op and its expiry, who asked, the tripwire and the related line
-	Fields  []string `json:"fields"`          // the template's labeled lines in order, each fixed line before its field
-	Text    []string `json:"text"`            // untrusted text, a text field's line too: the only rows Pager lets the human skip
-	Footer  []string `json:"footer"`          // the rule line, then the critical fields' lines again, byte for byte
-	Pages   []Doc    `json:"pages,omitempty"` // a batch's members, one page each (Batch)
-	Prompts []Prompt `json:"prompts"`         // what the human types before the key signs
+	Header  []string `json:"header"`            // the op and its expiry, who asked, the tripwire and the related line
+	Fields  []string `json:"fields"`            // the template's labeled lines in order, each fixed line before its field
+	Text    []string `json:"text"`              // untrusted text, a text field's line too: the only rows Pager lets the human skip
+	Footer  []string `json:"footer"`            // the rule line, then the critical fields' lines again, byte for byte
+	Summary []string `json:"summary,omitempty"` // after the footer: decide's untrusted label, or why none (Summary)
+	Pages   []Doc    `json:"pages,omitempty"`   // a batch's members, one page each (Batch)
+	Prompts []Prompt `json:"prompts"`           // what the human types before the key signs
 }
 
 // Prompt is one value the human types before the key signs (§5.4 step 4). Label is fixed text. Want is the value P
@@ -55,6 +57,28 @@ const (
 	// maxExpiry is 9999-12-31T23:59:59.999Z: a later expiresAt has no four-digit year, and approvald's page can't show it
 	maxExpiry = 253402300799999
 )
+
+// The summary's fixed lines (§5.5 Labels are untrusted, #31).
+const (
+	SummaryHead = "Untrusted model summary (may be attacker-influenced)"
+	TaintedLine = "tainted task: no model summary"
+)
+
+// Summary is what follows a single's footer (§5.5): for a tainted task's ask, which has no label, TaintedLine; else for
+// label, SummaryHead and one line of code's words, the label's choice and its p as a whole percent, rounded half up as
+// the page's Math.round does; else nothing. pending.get gives both. A label ops.Label.Valid refuses is an error: no
+// other word reaches a line.
+func Summary(label *ops.Label, tainted bool) ([]string, error) {
+	switch {
+	case tainted:
+		return []string{TaintedLine}, nil
+	case label == nil:
+		return nil, nil
+	case !label.Valid():
+		return nil, errors.New("render: /label: not one of the three words with a p from 0 to 1")
+	}
+	return []string{SummaryHead, fmt.Sprintf("  %s (%d%%)", label.Choice, int(math.Round(label.P*100)))}, nil
+}
 
 // Single renders the P of one op. op is the registry entry for p.Name; plaintext holds the text of each hash-class
 // arg and text field, by name; related is pending.get's related. It refuses an ask.batch and a batch member, which only

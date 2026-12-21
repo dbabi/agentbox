@@ -16,7 +16,12 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	observeTaskOp = func(r request, rep reply) { outcomes.Rootd(r.Name, r.Args, encode(rep)) }
+	observeTaskOp = func(r request, rep reply) {
+		if r.ResolveOnly && rep["ok"] == true { // a resolveOnly hit's reply stays in agentboxd, which asks decide next (#31)
+			return
+		}
+		outcomes.Rootd(r.Name, r.Args, encode(rep))
+	}
 	os.Exit(outcomes.Main(m, "testdata/agent-outcomes.golden", "# X-G2 (#26): every outcome of an agent's op that rootd's tests produce, each through the in-task check of\n"+
 		"# what agentboxd relays: op, code{what} and enforcer for a denial, ok with the result's fields, an ask.quote's items and an\n"+
 		"# ask.status row and its members. go test ./internal/rootd -update rewrites it; it needs every outcome X-G2 names.\n", update, exactOutcomes))

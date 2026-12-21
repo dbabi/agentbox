@@ -14,12 +14,14 @@ package gate
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -31,6 +33,7 @@ import (
 	"time"
 
 	"agentbox/internal/canary"
+	"agentbox/internal/decide"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
@@ -116,6 +119,9 @@ type Server struct {
 	MissingApps []string
 	// Decide is Cedar's decision for one resource; nil: (*policy.Set).Authorize. Tests stub it.
 	Decide func(set *policy.Set, in policy.Input) policy.Decision
+	// Risk is decide's verdict on a side-effect op of a clean task (decide.Client.Risk, §5.5, #31). nil: no decide, as
+	// with its socket missing.
+	Risk func(ctx context.Context, op string, args map[string]any, deadline time.Time) (decide.Verdict, error)
 
 	mu    sync.Mutex
 	tasks map[string]*task
@@ -511,10 +517,22 @@ func (s *Server) answer(t *task, line []byte) []byte {
 	}
 	// taintEpochs: the taint Cedar's context read, which rootd's floor compares with its own (#639); none with no read
 	cedar := map[string]any{"outcome": string(policy.Run), "cause": "", "denial": nil, "policyDigest": set.Digest(), "taintEpochs": map[string]int64{}}
-	fwd := map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent, "cedar": cedar, "lineLen": len(line)}
+	// receivedAt, the receipt in Unix ms rounded up: rootd's 2 s floor counts from it, so decide's time doesn't show (#31)
+	fwd := map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent, "cedar": cedar, "lineLen": len(line),
+		"receivedAt": (receipt.UnixMicro() + 999) / 1000}
+	// refusal relays rootd's denial, only if it passes the in-task check for this request (§5.6 Integrity), and sent as
+	// Deny encodes it: the bytes rootd built, with no repeated or case-folded key that another reader would read apart
+	refusal := func(rep []byte, raw json.RawMessage) []byte {
+		dn, _, ok := ops.CheckDenial(o.Name, r.Params, ops.Sent{}, raw)
+		if !ok {
+			log.Printf("task %s %s: rootd refused without a valid denial: %s", t.id, o.Name, bytes.TrimSpace(rep))
+			return unavailable("gate.rootd_reply")
+		}
+		return denied(r.ID, dn)
+	}
 	if aerr == nil && !over {
 		sn := s.snapshot(t, set)
-		d := s.price(t, o, args, sn, false)
+		d := s.price(t, o, args, sn, false, false)
 		cedar["outcome"], cedar["cause"] = string(d.Outcome), d.Cause
 		if sn.view.epochs != nil {
 			cedar["taintEpochs"] = sn.view.epochs
@@ -535,6 +553,40 @@ func (s *Server) answer(t *task, line []byte) []byte {
 		case "ask.batch":
 			fwd["membersCedar"] = s.priceItems(t, args, sn, true)
 		}
+		if s.decides(o, sn, d) {
+			// resolveOnly first (#31): a miss leaves at rootd's receipt + 200 ms, and decide never sees it
+			ro := maps.Clone(fwd)
+			ro["resolveOnly"], ro["cedar"] = true, maps.Clone(cedar)
+			rep, err := s.Forward(ro)
+			var rr struct {
+				OK     bool            `json:"ok"`
+				Denial json.RawMessage `json:"denial"`
+			}
+			switch {
+			case err != nil:
+				log.Printf("task %s %s: rootd: %v", t.id, o.Name, err)
+				return unavailable("gate.rootd_unreachable")
+			case string(bytes.TrimSpace(rep)) == resolvedReply:
+			case json.Unmarshal(rep, &rr) != nil || rr.OK:
+				return unavailable("gate.rootd_reply")
+			default:
+				return refusal(rep, rr.Denial)
+			}
+			v := s.risk(t, o, args, receipt)
+			if v.Risk >= decide.Escalate {
+				// priced again with riskEscalated, and the stricter outcome stands (Appendix D)
+				if e := policy.Strictest(d, s.price(t, o, args, sn, false, true)); e != d {
+					d = e
+					cedar["outcome"], cedar["cause"] = string(d.Outcome), d.Cause
+					if d.Outcome == policy.Deny {
+						cedar["denial"] = s.cedarDenial(t, o, r.Params, d)
+					}
+				}
+			}
+			if v.Label != "" {
+				fwd["label"] = ops.Label{Choice: v.Label, P: v.P}
+			}
+		}
 	}
 	rep, err := s.Forward(fwd)
 	if err != nil {
@@ -551,14 +603,7 @@ func (s *Server) answer(t *task, line []byte) []byte {
 		return unavailable("gate.rootd_reply")
 	}
 	if !rr.OK {
-		// rootd's denial, relayed only if it passes the in-task check for this request (§5.6 Integrity), and sent as Deny
-		// encodes it: the bytes rootd built, with no repeated or case-folded key that another reader would read apart
-		dn, _, ok := ops.CheckDenial(o.Name, r.Params, ops.Sent{}, rr.Denial)
-		if !ok {
-			log.Printf("task %s %s: rootd refused without a valid denial: %s", t.id, o.Name, bytes.TrimSpace(rep))
-			return unavailable("gate.rootd_reply")
-		}
-		return denied(r.ID, dn)
+		return refusal(rep, rr.Denial)
 	}
 	if o.Name == "ask.status" || o.Name == "ask.quote" {
 		// rootd's view of the task's asks, or its quote, relayed only as the in-task check re-encodes it (§5.6

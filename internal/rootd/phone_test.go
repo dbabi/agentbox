@@ -542,7 +542,7 @@ func TestPhoneGet(t *testing.T) {
 	var op, h string
 	x.s.db.QueryRow(`SELECT op, h FROM pending WHERE id=?`, id).Scan(&op, &h)
 	keys := slices.Sorted(maps.Keys(r))
-	if fmt.Sprint(keys) != "[allow h id ok p plaintext related rpId]" || r["ok"] != true || r["id"] != id || r["p"] != op || r["h"] != h ||
+	if fmt.Sprint(keys) != "[allow h id label ok p plaintext related rpId tainted]" || r["label"] != nil || r["tainted"] != false || r["ok"] != true || r["id"] != id || r["p"] != op || r["h"] != h ||
 		approval.HashHex([]byte(op)) != h || fmt.Sprint(r["plaintext"]) != "map[content:content of /srv/claude/g diff:content of /srv/claude/g]" || r["related"] != false ||
 		r["rpId"] != tsBox || fmt.Sprint(r["allow"]) != "["+b64url(k.CredID)+"]" {
 		t.Fatalf("pending.get: %v", r)
