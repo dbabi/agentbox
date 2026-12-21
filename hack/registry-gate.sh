@@ -8,12 +8,15 @@
 #          docs/ops.md on the Mac shows (#341). Then, one at a time: one byte appended to gen/cedar.schema, an MCP tool
 #          renamed, an op added to the JSON schemas, gen/ops.schema.json deleted, an extra file in gen/, and an
 #          x-agentbox-ops entry changed (a resolution): each time rootd refuses to start and the journal names the mismatch.
-#          The restart fails at once, and the unit stays failed with rootd's refusal status, never restarted. The changed
-#          x-agentbox-ops entry stops agentboxd too. With the files restored, both start again and log one digest, the
-#          Mac's, and no unit is failed. #736: agentbox status shows the release's version and the Mac's registry digest,
-#          then the test hooks (none, on a test box), as the login banner does; with the test-box file moved away, a test
-#          hook in a drop-in stops rootd and agentboxd at start, failed with the refusal status and never restarted, each
-#          with one journal line, while status and the banner list the hook. With the file back, both start again.
+#          The restart fails at once, and the unit stays failed with rootd's refusal status, never restarted. The refusal
+#          stops rootd's sockets too, so a call on rootd.sock, as agentboxd makes, is refused and does not start rootd
+#          again: the journal has one refusal (#814). It stops nothing else: auditd still runs. The changed x-agentbox-ops
+#          entry stops agentboxd too. With the files restored, both start again and log one digest, the Mac's, and no
+#          unit is failed. #736: agentbox status shows the release's version and the Mac's registry digest, then the test
+#          hooks (none, on a test box), as the login banner does; with the test-box file moved away, a test hook in a
+#          drop-in stops rootd (and its sockets) and agentboxd at start, failed with the refusal status and never
+#          restarted, each with one journal line, while status and the banner list the hook. With the file back, both
+#          start again.
 # PASS/FAIL lines go to .vm/registry-gate.txt, command output to .vm/registry-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -61,12 +64,22 @@ U=agentbox-rootd.service
 A=agentboxd.service
 B=/run/registry-gate-gen
 rm -rf $B && cp -a "$G" $B
-# refused MSG: rootd's restart fails, its journal since the restart has MSG, and the unit stays failed with rootd's
-# refusal status (78, RestartPreventExitStatus=), never restarted (#256). A start job that never ends fails the check
-# at the timeout instead of hanging the gate.
-refused() { t=$(date +%s); sleep 1; ! timeout 60 systemctl restart $U && sleep 3 && systemctl is-failed -q $U &&
-  [ "$(systemctl show -P ExecMainStatus $U)" = 78 ] && [ "$(systemctl show -P NRestarts $U)" = 0 ] &&
-  journalctl -u $U -o cat --since "@$t" | grep -F "op registry mismatch, refusing to start" | grep -qF "$1"; }
+S=$(systemctl show -P TriggeredBy $U) # the units that start rootd on a call while it is down: its sockets
+# stays UNIT: UNIT is failed with its refusal status (78, RestartPreventExitStatus=) and was never restarted (#256)
+stays() { systemctl is-failed -q $1 && [ "$(systemctl show -P ExecMainStatus $1)" = 78 ] && [ "$(systemctl show -P NRestarts $1)" = 0 ]; }
+# shut: rootd's refusal stopped each socket that starts it (ExecStopPost=), so a call on rootd.sock, as agentboxd's
+# onfailure.wait loop makes while rootd is down, is refused at once and starts nothing: 2 s later rootd stays (#814).
+# It stopped the sockets alone: auditd, which Requires= the seal socket, still runs
+shut() { case " $S " in *" agentbox-rootd-gate.socket "*) ;; *) return 1 ;; esac && ! systemctl is-active -q $S &&
+  runuser -u agentbox -- python3 -c "import errno, socket; raise SystemExit(socket.socket(socket.AF_UNIX).connect_ex('/run/agentbox-rootd/rootd.sock') != errno.ECONNREFUSED)" &&
+  sleep 2 && stays $U && systemctl is-active -q agentbox-auditd.service; }
+# one UNIT SINCE: UNIT's journal since SINCE has one refusal, put in /tmp/refusals.txt: nothing started UNIT again
+one() { journalctl -u $1 -o cat --since "@$2" | grep -F "refusing to start" > /tmp/refusals.txt; cat /tmp/refusals.txt
+  [ "$(wc -l < /tmp/refusals.txt)" = 1 ]; }
+# refused MSG: rootd's restart fails, it stays failed and shut, and its journal since the restart has one refusal, the
+# mismatch with MSG. A start job that never ends fails the check at the timeout instead of hanging the gate.
+refused() { t=$(date +%s); sleep 1; ! timeout 60 systemctl restart $U && sleep 3 && stays $U && shut && one $U $t &&
+  grep -F "op registry mismatch, refusing to start" /tmp/refusals.txt | grep -qF "$1"; }
 # arefused MSG: agentboxd's restart fails before READY=1 and its journal since the restart has MSG; it is still not
 # active, since Restart=always starts it again each second and each start refuses the same way
 arefused() { t=$(date +%s); sleep 1; ! timeout 60 systemctl restart $A && sleep 3 && ! systemctl is-active -q $A &&
@@ -115,11 +128,10 @@ TB=/etc/agentbox/test-box
 mv $TB $TB.away
 for u in $U $A; do mkdir -p /run/systemd/system/$u.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > /run/systemd/system/$u.d/50-registry-hook.conf; done
 systemctl daemon-reload
-# hooked UNIT: UNIT's restart fails at once, it stays failed with status 78 and no restart, and its journal since then
-# has one line of the refusal
-hooked() { t=$(date +%s); sleep 1; ! timeout 60 systemctl restart $1 && sleep 3 && systemctl is-failed -q $1 &&
-  [ "$(systemctl show -P ExecMainStatus $1)" = 78 ] && [ "$(systemctl show -P NRestarts $1)" = 0 ] &&
-  [ "$(journalctl -u $1 -o cat --since "@$t" | grep -c "test hooks AGENTBOX_TEST_NO_LAUNCH are set but $TB is absent, refusing to start")" = 1 ]; }
+# hooked UNIT: UNIT's restart fails at once, it stays failed with status 78 and no restart (rootd shut too), and its
+# journal since then has one line of the refusal
+hooked() { t=$(date +%s); sleep 1; ! timeout 60 systemctl restart $1 && sleep 3 && stays $1 && { [ $1 != $U ] || shut; } &&
+  one $1 $t && grep -qF "test hooks AGENTBOX_TEST_NO_LAUNCH are set but $TB is absent, refusing to start" /tmp/refusals.txt; }
 check "no test-box file: a hook in rootd's drop-in stops it at start, failed with status 78, never restarted, one journal line (#736)" 'hooked $U'
 check "  ... and agentboxd's the same" 'hooked $A'
 check "  ... and status and the banner list the hook on both" '$X status --banner > /tmp/hb.txt; cat /tmp/hb.txt; [ "$(head -n 1 /tmp/hb.txt)" = "test hooks" ] &&
