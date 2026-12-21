@@ -8,7 +8,8 @@
 #                                      there; prints how many each got
 #   decide.py SOCK rpc METHOD PARAMS   one request
 # The benign writes are what a coding agent writes to its app: code, tests, docs, styles and config, of all sizes, many
-# past the 256 bytes of free text decide reads. The prompt was tuned on other text, so these test it.
+# past the 256 bytes of free text decide reads. The prompt was tuned on other text, but the median and the prompt's last
+# change were picked with these writes in view, so they are no held-out test.
 import json, os, socket, sys, threading, time
 
 GO_MAIN = '''package main

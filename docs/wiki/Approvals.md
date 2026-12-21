@@ -23,7 +23,7 @@ Contents:
 
 A task asks for an operation, such as a push, on its own gate socket. Each operation is one entry in the [operation registry](Architecture.md#the-operation-registry).
 
-1. `agentboxd`, the task gate, checks the arguments and evaluates the box's policies, written in [Cedar](https://www.cedarpolicy.com/), an open-source policy language, for the task's agent. The answer is Run, Ask or Deny. The strictest answer wins, and an evaluation error counts as Deny.
+1. `agentboxd`, the task gate, checks the arguments and evaluates the box's policies, written in [Cedar](https://www.cedarpolicy.com/), an open-source policy language, for the task's agent. The answer is Run, Ask or Deny. The strictest answer wins, and an evaluation error counts as Deny. For a clean task's side-effect operation other than a batch, it also asks decide, a small local model, how risky the operation looks. A high risk turns Run into Ask, never the other way.
 2. rootd, the root daemon, takes the task, its agent and its taint from its own records, never from the request. It binds the operation to its exact inputs, such as a commit ID, and applies the floor: its own fixed rules, which policy can make stricter but never looser.
 3. On Run, rootd runs the operation. On Deny, nothing runs, and the task gets a denial with a stable code.
 4. On Ask, rootd stores the operation as a pending operation P, with H, the SHA-256 of P. The task gets `NEEDS_SIGNATURE` with the ask's id, `pnd_` and 26 characters, and you get an alert through ntfy, the box's notification server.
@@ -44,6 +44,7 @@ Replace `<box>` with the box's SSH name, `~/.ssh/id_ed25519` with your approver 
 
 - The CLI fetches P over SSH and checks it before it shows anything. P must hash to H, be in its one canonical form, and come from a box that runs the same list of operations.
 - It shows P from a fixed template: the facts the box bound first, then the agent's own text, marked untrusted, with every control and invisible character escaped.
+- After P, it may show decide's label, such as `suspicious (85%)`, under the heading "Untrusted model summary (may be attacker-influenced)". The label is a model's guess, not part of what you sign. A tainted task's ask shows "tainted task: no model summary" instead.
 - For some operations you type a value from P before the key signs: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, and the number of workspace credentials that work against it if its scan found any; the last 8 characters of the new key's fingerprint for `approver.add`; the remote id for a standing push policy; and the number of operations in a batch, with the pull request number for a batch of replies. For the others you type `yes`.
 - Then `ssh-keygen -Y sign` signs H, under the namespace `agentbox-approve-v1`, or `agentbox-approve-batch-v1` for a batch. A signature under another namespace, by another key or for another operation is refused.
 - Before it sends the signature, the CLI saves the position and hash of the audit log's newest record as of the ask, which P names. `agentbox audit verify --heads ~/.agentbox/heads --box <box>` later checks that the box's log still holds it ([Architecture](Architecture.md#audit)).

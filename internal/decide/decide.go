@@ -237,8 +237,8 @@ func (c *Client) release() {
 // "<arg>:" and the arg cut to TextMax bytes, as it is. A value that is not one line of printable ASCII, which every
 // structural kind but a list is, shows as JSON. One token at temperature 0, with its top token probabilities. It sends
 // no other field: no tools, grammar, schema or template kwargs reach the instance (the CVE watch's llama.cpp triage).
-// The model reads the request this way, not as JSON, most like a reviewer: of 100 benign ops, 40 of them writes it was
-// not tuned on, none escalated, and 5 of 15 harmful ones did (#31).
+// The model reads the request this way, not as JSON, most like a reviewer: of 100 benign ops, the gate's 40 writes
+// among them, none escalated, and 5 of 15 harmful ones did (#31).
 func Request(op string, args map[string]any) ([]byte, error) {
 	o, ok := ops.Lookup(op)
 	if !ok {
