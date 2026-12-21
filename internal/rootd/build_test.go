@@ -464,7 +464,7 @@ func TestDeployBuildRefusals(t *testing.T) {
 	}
 }
 
-// #748: the re-check before the INTENT, which refuses with no INTENT and no build: a context object changed in
+// #748: the re-check before the INTENT, which refuses with no INTENT, no build and no M: a context object changed in
 // cas/ctx/ after the approval, or gone, is STALE{cas_changed}; a base that left bases.list is STALE{stale_base}; the
 // quota fence is BUSY. A workspace file changed while the claim waits doesn't reach the build (ARCH15-1).
 func TestDeployRecheck(t *testing.T) {
@@ -504,8 +504,8 @@ func TestDeployRecheck(t *testing.T) {
 				t.Fatalf("%s, want %s", got, c.state)
 			}
 			if c.state != "ask executed  -" {
-				if g.intents(d.ID) != 0 || g.pod.builds != builds {
-					t.Errorf("%d INTENTs, %d builds", g.intents(d.ID), g.pod.builds-builds)
+				if g.intents(d.ID) != 0 || g.pod.builds != builds || g.appRow(t, "web") != nil { // a refused first deploy makes no M
+					t.Errorf("%d INTENTs, %d builds, row %v", g.intents(d.ID), g.pod.builds-builds, g.appRow(t, "web"))
 				}
 				return
 			}
