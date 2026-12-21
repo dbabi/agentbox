@@ -125,6 +125,19 @@ func (f *fake) seen(k, v string) []map[string]any {
 
 func ack(map[string]any) map[string]any { return map[string]any{"ok": true} }
 
+// testRepo makes agent's bare repo project under root as CreateRepo does, with git's automatic maintenance in the
+// foreground (#801). After a push receive-pack runs `git maintenance run --auto`, which detaches by default, and since
+// git 2.54 its repack merges two pushes' packs: in the background, after the push returned, still writing in the repo
+// when t.TempDir's cleanup removes it. With gc.autoDetach off, which the maintenance follows when maintenance.autoDetach
+// is unset, the push returns once the maintenance is done. The box's own repos keep it detached.
+func testRepo(t *testing.T, root, agent, project string) {
+	t.Helper()
+	if err := CreateRepo(root, agent, project); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, Repo(root, agent, project), "config", "gc.autoDetach", "false")
+}
+
 // gitIn runs git in dir with a fixed identity and returns its combined output.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()

@@ -7,3 +7,6 @@ recovery.key
 luks.key
 /dist/
 /.fuzz/
+
+# Python bytecode
+__pycache__/
