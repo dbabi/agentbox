@@ -342,13 +342,12 @@ func allocs(f func()) uint64 {
 	return m1.TotalAlloc - m0.TotalAlloc
 }
 
-// flooded is how many goroutines and how many bytes of live heap the process added since g0 and m0.
-func flooded(g0 int, m0 *runtime.MemStats) (int, int64) {
-	var m1 runtime.MemStats
+// flooded is how many goroutines and how many bytes of live heap the process added since g0 and h0, a liveHeap. Both
+// heap reads collect twice, so the regexp scratch space that a burst of denials leaves in a sync.Pool, about 36 KiB for
+// each denial made at once, counts at neither end (#785, as #693 found in FuzzConnAdmission).
+func flooded(g0 int, h0 uint64) (int, int64) {
 	g := runtime.NumGoroutine() - g0
-	runtime.GC()
-	runtime.ReadMemStats(&m1)
-	return g, int64(m1.HeapAlloc) - int64(m0.HeapAlloc)
+	return g, int64(liveHeap()) - int64(h0)
 }
 
 // #115: the gate socket's caps hold with bounded memory. A line of 16 MiB, 32 times MaxAskRequest (#357), gets
@@ -374,9 +373,7 @@ func TestConnCapMemory(t *testing.T) {
 		t.Errorf("a 16 MiB line: %+v, %d KiB allocated", d, n>>10)
 	}
 	t.Logf("a 16 MiB line: %s{%s}, %d KiB allocated", d.Code, d.What, n>>10)
-	var m0 runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&m0)
+	h0 := liveHeap()
 	g0 := runtime.NumGoroutine()
 	var held []net.Conn
 	for range MaxConns {
@@ -393,7 +390,7 @@ func TestConnCapMemory(t *testing.T) {
 		flood[i].Write([]byte(`{"jsonrpc":"2.0"`))
 	}
 	time.Sleep(100 * time.Millisecond) // the gate accepts them all
-	g, heap := flooded(g0, &m0)
+	g, heap := flooded(g0, h0)
 	if g > MaxConns+64+8 || heap > 1<<20 {
 		t.Errorf("%d held connections and 100 more: %d more goroutines, %d KiB more heap", MaxConns, g, heap>>10)
 	}
@@ -425,9 +422,7 @@ func TestProxyConnCapMemory(t *testing.T) {
 	px := &proxy.Server{Deny: func(r ops.DenyRecord) string { return r.ID }}
 	_, tk := newServer(t, nil, func(s *Server) { s.Name, s.Conns, s.Conn, s.Busy = "proxy", proxy.MaxConns, px.Serve, px.Busy })
 	head := "CONNECT reg.example.com:443 HTTP/1.1\r\nX: a\r\n" // the proxy waits 10 s for the rest of it
-	var m0 runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&m0)
+	h0 := liveHeap()
 	g0 := runtime.NumGoroutine()
 	for range proxy.MaxConns {
 		io.WriteString(dial(t, tk.path), head)
@@ -449,7 +444,7 @@ func TestProxyConnCapMemory(t *testing.T) {
 		io.WriteString(flood[i], head)
 	}
 	time.Sleep(100 * time.Millisecond) // the gate accepts them all
-	g, heap := flooded(g0, &m0)
+	g, heap := flooded(g0, h0)
 	if g > 2*proxy.MaxConns+8 || heap > 2<<20 {
 		t.Errorf("%d held connections and 100 more: %d more goroutines, %d KiB more heap", proxy.MaxConns, g, heap>>10)
 	}
