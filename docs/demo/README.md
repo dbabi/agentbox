@@ -1,6 +1,6 @@
 # Terminal demos
 
-![A terminal recording of agentbox on a QEMU VM. An agent's task runs in a sealed container. It has only loopback and a decoy model key, and the egress proxy refuses its connection. A new egress host waits for a signature, which the approver makes on the laptop. A new task then reaches the host, and the box's audit log records it as tainted.](demo.gif)
+![A terminal recording of agentbox on a QEMU VM. An agent's task runs in a container with only loopback and a fake model key. The egress proxy refuses its connection to example.com. Adding that host waits for a signature, made on the laptop. A new task then reaches the host, and the box's audit log marks that task tainted. The laptop then checks the audit log.](demo.gif)
 
 Two recordings, each made live on a QEMU VM on an Apple Silicon Mac, which plays the laptop:
 

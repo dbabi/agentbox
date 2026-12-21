@@ -7,3 +7,6 @@ recovery.key
 luks.key
 /dist/
 /.fuzz/
+
+# Python bytecode, from running docs/demo/record.py without -B
+__pycache__/

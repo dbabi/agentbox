@@ -20,11 +20,11 @@ A headless OS for AI coding agents, built on stock Ubuntu Server 26.04.
 
 agentbox gives AI coding agents a box of their own. Each job an agent runs there is a task. A task holds no credentials, and it reaches the network only through brokers: services on the box that check each request.
 
-![A terminal recording of agentbox on a QEMU VM. An agent's task runs in a sealed container. It has only loopback and a decoy model key, and the egress proxy refuses its connection. A new egress host waits for a signature, which the approver makes on the laptop. A new task then reaches the host, and the box's audit log records it as tainted.](docs/demo/demo.gif)
+![A terminal recording of agentbox on a QEMU VM. An agent's task runs in a container with only loopback and a fake model key. The egress proxy refuses its connection to example.com. Adding that host waits for a signature, made on the laptop. A new task then reaches the host, and the box's audit log marks that task tainted. The laptop then checks the audit log.](docs/demo/demo.gif)
 
 Recorded live on a QEMU VM. A script types the commands. A shell script stands in for the agent. Another recording shows [an undo signed on the laptop](docs/demo/undo.gif). [How they were made](docs/demo/README.md).
 
-- **No credentials in tasks (built).** The LLM API keys stay in the keys broker, and the GitHub token in the git service. A task holds only a placeholder key.
+- **No credentials in tasks (built).** The LLM API keys stay in the keys broker, and the GitHub token in the git service. A task holds only a fake key, its canary. A task that sends its canary in a model request or a push raises an alert.
 - **No network for tasks (built).** Each task runs in a disposable container with no network. Its traffic leaves only through the brokers: the egress proxy, the keys broker and the git service.
 - **You sign risky actions (built in part).** A write to GitHub or a new egress host waits for your signature, made with an SSH key on your laptop. The one exception is a clean task's push to a private repo under a push policy you signed. The box then runs exactly what you signed. Signed OS changes are planned.
 - **OS changes fall back on failure (built).** An OS change builds offline into a new generation. The box keeps it only if it boots healthy.
