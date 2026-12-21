@@ -153,7 +153,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `docs/design/` | The full design notes, with the architecture and the build plan. |
 | `docs/THREAT-MODEL.md`, `SECURITY.md` | The one-page threat model, and how to report a vulnerability. |
 | `docs/STYLE.md`, `AGENTS.md`, `.claude/skills/docs-review/` | The docs standard, the rules for AI agents in this repo, and the skill an agent follows to review a docs change. |
-| `docs/demo/` | The README's terminal demo, and `record.py`, which records it. |
+| `docs/demo/` | The README's terminal recordings, and `record.py`, which makes them. |
 | `mascot/` | Snib, the mascot: its art, the scripts that draw it and its style guide. |
 | `.github/` | The workflows: `ci.yml` is CI. The others run the amd64 host gates, the power-cut tests, the nightly fuzzing and the live Go module checks. They also run the CVE watch, the release build, the install check of the latest release and the wiki copy. [CI](Testing-and-Gates.md#ci) describes the test workflows. `.github/` also holds the issue and pull request templates and Dependabot's settings. |
 | `Makefile` | `make release`. |
