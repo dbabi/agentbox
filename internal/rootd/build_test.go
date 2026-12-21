@@ -344,9 +344,10 @@ func TestDeployBuild(t *testing.T) {
 	}
 	img := rep["result"].(map[string]any)["digest"].(string)
 	user := "app-" + row["m"]
-	// then the new image runs: agentbox-accounts.service for its ingress socket, then the image's command, as the app
+	// then the new image runs: agentbox-accounts.service for its ingress socket, the pause check, then the image's
+	// command, as the app
 	want := []string{"store " + user, "os", "stop " + user + " start=true", "pause " + user, user + " load", user + " build", user + " image", user + " save",
-		"os", user + " image"}
+		"os", "pause " + user, user + " image"}
 	if got := g.stepsNow(); !slices.Equal(got, want) {
 		t.Errorf("the effect's steps:\n got %v\nwant %v", got, want)
 	}
@@ -570,10 +571,16 @@ func TestDeployReconcile(t *testing.T) {
 }
 
 // #748: the pause check before a build: a stale pause.pid of the app is removed and audited as PAUSE_PID_STALE naming
-// app-<M>, and the build runs on.
+// app-<M>, and the build runs on. The start's check after the record finds the pause process the build's podman made.
 func TestDeployBuildPause(t *testing.T) {
 	g := newBuildRig(t)
-	g.s.tasks.cfg.Pause = func(a Account) (string, error) { g.step("pause " + a.Name); return "dead", nil }
+	why := "dead"
+	g.s.tasks.cfg.Pause = func(a Account) (string, error) {
+		g.step("pause " + a.Name)
+		w := why
+		why = ""
+		return w, nil
+	}
 	_, _, rep := g.approved(t, "web", "ctx")
 	user := "app-" + g.appRow(t, "web")["m"]
 	n := 0

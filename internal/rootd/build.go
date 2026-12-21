@@ -474,9 +474,10 @@ func (s *server) seccompPath() string {
 	return seccomp.Path
 }
 
-// appPause is the pause check before an app's podman calls (§4.2), as before a task's launch: a stale pause.pid is
-// removed and sent to auditd as PAUSE_PID_STALE naming app-<M>. The base loads then run through the user manager
-// before the build unit, so a new pause process lands there.
+// appPause is the pause check before an app's podman calls (§4.2), its build's and its start's, as before a task's
+// launch: a stale pause.pid is removed and sent to auditd as PAUSE_PID_STALE naming app-<M>. The base loads, and a
+// start's image inspect, then run through the user manager before the build unit or the pod, so a new pause process
+// lands there.
 func (s *server) appPause(a accounts.App) error {
 	if s.tasks == nil || s.tasks.cfg.Pause == nil {
 		return nil

@@ -372,13 +372,17 @@ func (s *server) appStart(a accounts.App) error {
 	return s.appUp(a)
 }
 
-// appUp starts app a's pod: its user manager, its image's command (podman image inspect, as the app), its three
-// Quadlet files with [Install], its run dirs and its log, then a reload and its three units, whose start ends only once
-// app-exec and app-shim both passed the boundary check. Only then does the row say running, and the watch begins. A
-// start that fails is the app's failure (appFailure): failed, stopped, alerted on and queued for triage.
+// appUp starts app a's pod: its user manager, the pause check (appPause, as before a build's podman calls), its
+// image's command (podman image inspect, as the app), its three Quadlet files with [Install], its run dirs and its log,
+// then a reload and its three units, whose start ends only once app-exec and app-shim both passed the boundary check.
+// Only then does the row say running, and the watch begins. A start that fails is the app's failure (appFailure):
+// failed, stopped, alerted on and queued for triage.
 func (s *server) appUp(a accounts.App) error {
 	gen := s.appGen(a.M, true)
 	err := s.appUserStart(a)
+	if err == nil {
+		err = s.appPause(a)
+	}
 	var argv string
 	if err == nil {
 		argv, err = s.readArgv(a, true)
@@ -577,7 +581,10 @@ func (s *server) appsUp() {
 
 // reconcileApps is rootd's app step before READY=1 (§4.2): every live app's Quadlet files rewritten from its row, with
 // the command its last start kept, and the shim root. No user manager runs yet at boot, so nothing here calls
-// systemctl; appsUp does, after READY=1. A running app's run dirs and log are made here, for its [Install] start.
+// systemctl; appsUp does, after READY=1. A running app's run dirs and log are made here, for its [Install] start. A
+// running app with no command kept for the row's image (a deploy recorded it, and rootd stopped before its start)
+// gets no [Install]: the boot would start the container files of the image before, and appsUp's start would find
+// them running. appsUp writes all three and starts it.
 func (s *server) reconcileApps() {
 	if err := apprun.EnsureShimRoot(s.shimRoot()); err != nil {
 		log.Printf("apps at start: %s: %v", s.shimRoot(), err)
@@ -592,8 +599,9 @@ func (s *server) reconcileApps() {
 			continue
 		}
 		argv, _ := s.readArgv(a, false)
-		err := s.writeUnits(a, argv, a.State == "running")
-		if err == nil && a.State == "running" {
+		running := a.State == "running" && argv != ""
+		err := s.writeUnits(a, argv, running)
+		if err == nil && running {
 			if err = s.appDirs(a); err == nil {
 				err = s.appLog(a)
 			}

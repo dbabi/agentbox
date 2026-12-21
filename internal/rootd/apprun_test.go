@@ -248,6 +248,51 @@ func TestAppRun(t *testing.T) {
 	}
 }
 
+// A start runs the pause check before its podman calls (§4.2), as a build does: a stale pause.pid of the app is
+// removed and audited as PAUSE_PID_STALE naming app-<M>, and the start goes on; a check that can't read the file
+// fails the start before any podman call or unit start, as the app's failure.
+func TestAppStartPause(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	var steps []string
+	g.s.podman = func(ctx context.Context, a accounts.App, unit string, out io.Writer, args ...string) error {
+		steps = append(steps, "podman "+args[0])
+		return imagePodman("/app/run")(ctx, a, unit, out, args...)
+	}
+	g.s.applyOS = func() error { return nil }
+	a := deployed(t, g, "a")
+	why, perr := "dead", error(nil)
+	g.s.tasks.cfg.Pause = func(p Account) (string, error) {
+		steps = append(steps, "pause "+p.Name)
+		if p.UID != uint32(a.UID()) || p.SubID != uint32(a.SubID()) {
+			t.Errorf("the check's account: %+v", p)
+		}
+		return why, perr
+	}
+	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatalf("app.start: %v", rep)
+	}
+	if want := []string{"pause " + a.User(), "podman image"}; !slices.Equal(steps, want) {
+		t.Errorf("the start's steps %q, want %q", steps, want)
+	}
+	if !eventually(func() bool {
+		return strings.Contains(g.chain(), `"type":"PAUSE_PID_STALE"`) && strings.Contains(g.chain(), `"app":"`+a.User()+`","reason":"dead"`)
+	}) {
+		t.Errorf("no PAUSE_PID_STALE naming %s:\n%s", a.User(), g.chain())
+	}
+	if rep := g.op("app.stop", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	steps, why, perr = nil, "", errors.New("pause.pid: EMFILE")
+	f.take()
+	d := denialOf(t, "app.start", map[string]any{"app": "a"}, g.op("app.start", map[string]any{"app": "a"}))
+	cur, _ := accounts.LookupApp(g.s.db, 1, "a")
+	if d.Code != "EFFECT_FAILED" || cur.State != "failed" || !slices.Equal(steps, []string{"pause " + a.User()}) ||
+		slices.ContainsFunc(f.take(), func(c string) bool { return strings.Contains(c, " start "+a.User()+"-pod.service") }) {
+		t.Errorf("a check that fails: %s, row %s, steps %q", d.JSON(), cur.State, steps)
+	}
+}
+
 // An app with no image can't start: EFFECT_FAILED, with INTENT and RESULT, and no unit starts. Another agent's app is
 // one NOT_FOUND_OR_NOT_OWNED with a missing one. While the app's lock is held, as a build holds it, the op is BUSY with
 // no run row and no INTENT.
@@ -495,6 +540,17 @@ func TestReconcileApps(t *testing.T) {
 	pod, _ = os.ReadFile(filepath.Join(g.s.appUnits(b), b.User()+".pod"))
 	if got := ls(b); !slices.Equal(got, []string{b.User() + ".pod"}) || strings.Contains(string(pod), "[Install]") {
 		t.Errorf("the stopped app with no kept command: %q %s", got, pod)
+	}
+	// a running app whose kept command is another image's (a deploy recorded the image, and rootd stopped before its
+	// start): no [Install], so the boot starts none of its earlier containers; appsUp starts it
+	if _, err := g.s.db.Exec(`UPDATE apps SET state='running' WHERE m=?`, b.M); err != nil {
+		t.Fatal(err)
+	}
+	must(t, os.WriteFile(filepath.Join(g.s.appImages(b), "exec.json"), []byte(`{"image":"`+strings.Repeat("cd", 32)+`","argv":"`+argv+`"}`), 0o600))
+	g.s.reconcileApps()
+	pod, _ = os.ReadFile(filepath.Join(g.s.appUnits(b), b.User()+".pod"))
+	if _, err := os.Lstat(filepath.Join(g.dir, "run", strconv.Itoa(b.M))); strings.Contains(string(pod), "[Install]") || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a running app with no command kept for its image: %s, run dir %v", pod, err)
 	}
 	if _, err := os.Lstat(filepath.Join(g.dir, "run", strconv.Itoa(a.M), "in")); err != nil {
 		t.Errorf("the running app's in/: %v", err)
