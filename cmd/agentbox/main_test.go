@@ -920,7 +920,8 @@ func TestRootdRefusalExitStatus(t *testing.T) {
 // so the socket starts rootd again and again, each start refusing the same way. systemd's trigger limit (20 starts in
 // 2 s) ends that only while 20 starts fit in 2 s. So after a refusal, and only then, ExecStopPost= stops each unit
 // that triggers rootd: its sockets, which a start of rootd starts again (Sockets= wants them). A stop, a crash or a
-// kill leaves them listening, so the calls that queue meanwhile reach the next rootd.
+// kill leaves them listening, so the calls that queue meanwhile reach the next rootd. The stop ignores requirements:
+// auditd Requires= the seal socket, and a plain stop of that socket would stop auditd too.
 func TestRootdRefusalStopsSockets(t *testing.T) {
 	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentbox-rootd.service"))
 	if err != nil {
@@ -957,7 +958,7 @@ func TestRootdRefusalStopsSockets(t *testing.T) {
 		got, _ := os.ReadFile(calls)
 		want := ""
 		if c == [2]string{"exited", refused} {
-			want = "show -P TriggeredBy agentbox-rootd.service\nstop --no-block a.socket b.socket\n"
+			want = "show -P TriggeredBy agentbox-rootd.service\nstop --no-block --job-mode=ignore-requirements a.socket b.socket\n"
 		}
 		if string(got) != want {
 			t.Errorf("%s %s: systemctl calls %q, want %q", c[0], c[1], got, want)
