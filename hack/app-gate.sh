@@ -510,9 +510,11 @@ ingress)
   vcheck "ingress: rb's first deploy reaches its port with no reboot: a GET of 127.0.0.1:45000+M answers from the app" <<'EOF'
 get http://127.0.0.1:$(aport rb two)/ | grep -qx 'probe ok'
 EOF
-  vcheck "ingress: only PID 1 listens on each app's port, on 127.0.0.1 alone, nothing listens on [::1] there, and nothing on :443" <<'EOF'
+  vcheck "ingress: only PID 1 listens on each app's port, on 127.0.0.1 alone, its socket passed only to that app's agentbox-ingress@M, nothing listens on [::1] there, and nothing on :443" <<'EOF'
 for p in $(aport ra web) $(aport rb two); do ss -Hltnp "sport = :$p" > $G/ss || exit 1; cat $G/ss
-  [ "$(wc -l < $G/ss)" = 1 ] && grep -q "127.0.0.1:$p " $G/ss && grep -q 'users:(("systemd",pid=1,' $G/ss && ! ss -Hltn | grep -qF "[::1]:$p " || exit 1; done
+  [ "$(wc -l < $G/ss)" = 1 ] && grep -q "127.0.0.1:$p " $G/ss && grep -q '("systemd",pid=1,' $G/ss && ! ss -Hltn | grep -qF "[::1]:$p " || exit 1
+  ip=$(systemctl show -p MainPID --value agentbox-ingress@$((p - 45000)).service)
+  for x in $(grep -o '",pid=[0-9]*' $G/ss | sed 's/.*=//'); do [ "$x" = 1 ] || [ "$x" = "$ip" ] || { echo "pid $x holds port $p"; exit 1; }; done; done
 [ -z "$(ss -Hltn 'sport = :443')" ]
 EOF
   vcheck "ingress: each app's socket needs the firewall and comes after it, and has listened since after the firewall started" <<'EOF'
