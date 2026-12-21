@@ -3,6 +3,7 @@ package rootd
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -558,6 +559,31 @@ func TestDeployReconcile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// #748: the pause check before a build: a stale pause.pid of the app is removed and audited as PAUSE_PID_STALE naming
+// app-<M>, and the build runs on.
+func TestDeployBuildPause(t *testing.T) {
+	g := newBuildRig(t)
+	g.s.tasks.cfg.Pause = func(a Account) (string, error) { g.step("pause " + a.Name); return "dead", nil }
+	_, _, rep := g.approved(t, "web", "ctx")
+	user := "app-" + g.appRow(t, "web")["m"]
+	n := 0
+	for _, l := range strings.Split(g.chain(), "\n") {
+		var r struct {
+			Type string
+			Body map[string]any
+		}
+		if json.Unmarshal([]byte(l), &r) != nil || r.Type != "PAUSE_PID_STALE" {
+			continue
+		}
+		if n++; r.Body["app"] != user || r.Body["reason"] != "dead" || r.Body["agent"] != nil {
+			t.Errorf("record %v", r.Body)
+		}
+	}
+	if rep["ok"] != true || n != 1 || g.pod.builds != 1 {
+		t.Errorf("%v: %d PAUSE_PID_STALE records, %d builds", rep, n, g.pod.builds)
 	}
 }
 
