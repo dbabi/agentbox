@@ -58,7 +58,6 @@ func newHTTPBox(t *testing.T) *httpBox {
 	})
 	b.s = &Server{Root: t.TempDir(), TaskDir: shortDir(t), Hooks: hooksDir(t), Backend: backend(t), Audit: Auditor{b.audit.path},
 		Rootd: Rootd{b.rd.path}, Budgets: filepath.Join(t.TempDir(), "budgets.toml"), Peer: func(net.Conn) (uint32, error) { return 0, nil }}
-	waitMaintenance(t, filepath.Dir(b.s.Root)) // the store, and the test's work trees and clones beside it
 	if err := b.s.Open(); err != nil {
 		t.Fatal(err)
 	}
@@ -69,9 +68,7 @@ func newHTTPBox(t *testing.T) *httpBox {
 	t.Cleanup(srv.Close)
 	b.url = srv.URL
 	for _, p := range [][2]string{{"claude", "app"}, {"other", "secret"}} {
-		if err := CreateRepo(b.s.Root, p[0], p[1]); err != nil {
-			t.Fatal(err)
-		}
+		testRepo(t, b.s.Root, p[0], p[1])
 	}
 	return b
 }
@@ -174,9 +171,7 @@ func TestDenyRepeatID(t *testing.T) {
 // OID_NOT_IN_REMOTE_REPO.
 func TestRepoCheckProjects(t *testing.T) {
 	b := newHTTPBox(t)
-	if err := CreateRepo(b.s.Root, "claude", "lib"); err != nil {
-		t.Fatal(err)
-	}
+	testRepo(t, b.s.Root, "claude", "lib")
 	w := work(t, "a.txt", "a\n")
 	oid := gitIn(t, w, "rev-parse", "HEAD")
 	if out, err := gitTry(w, []string{"GIT_TERMINAL_PROMPT=0"}, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/x"); err != nil {

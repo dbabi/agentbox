@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -126,6 +125,19 @@ func (f *fake) seen(k, v string) []map[string]any {
 
 func ack(map[string]any) map[string]any { return map[string]any{"ok": true} }
 
+// testRepo makes agent's bare repo project under root as CreateRepo does, with git's automatic maintenance in the
+// foreground (#801). After a push receive-pack runs `git maintenance run --auto`, which detaches by default, and since
+// git 2.54 its repack merges two pushes' packs: in the background, after the push returned, still writing in the repo
+// when t.TempDir's cleanup removes it. With gc.autoDetach off, which the maintenance follows when maintenance.autoDetach
+// is unset, the push returns once the maintenance is done. The box's own repos keep it detached.
+func testRepo(t *testing.T, root, agent, project string) {
+	t.Helper()
+	if err := CreateRepo(root, agent, project); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, Repo(root, agent, project), "config", "gc.autoDetach", "false")
+}
+
 // gitIn runs git in dir with a fixed identity and returns its combined output.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
@@ -161,32 +173,6 @@ func commit(t *testing.T, d, name, body string) string {
 	gitIn(t, d, "add", name)
 	gitIn(t, d, "commit", "-q", "-m", "add "+name)
 	return gitIn(t, d, "rev-parse", "HEAD")
-}
-
-// waitMaintenance is a cleanup that waits, before t's temp dirs go, until git's automatic maintenance is done in every
-// repo under dir (#801). After a push receive-pack runs `git maintenance run --auto --detach`, and since git 2.54 that
-// repacks geometrically, so two pushes' small packs get merged: in the background, after the push returned. The
-// maintenance holds objects/maintenance.lock from before it detaches until it is done, so a repo without the file has
-// no writer left. A minute is far past any repack of a test's few packs; past it a lock nothing removes fails the test.
-func waitMaintenance(t *testing.T, dir string) {
-	t.Cleanup(func() {
-		for end := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
-			var held []string
-			filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
-				if err == nil && e.Name() == "maintenance.lock" {
-					held = append(held, p)
-				}
-				return nil
-			})
-			if len(held) == 0 {
-				return
-			}
-			if time.Now().After(end) {
-				t.Errorf("git maintenance still holds %q after a minute", held)
-				return
-			}
-		}
-	})
 }
 
 // emfile fails its first n accepts with EMFILE, as accept4 does when agentbox-git's descriptor table is full.
