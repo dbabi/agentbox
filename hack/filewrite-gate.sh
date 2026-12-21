@@ -135,9 +135,9 @@ EOF
   vcheck "a tainted task's creation asks on cli; approve.sock's pending.get is not_found, a phone approval is refused with an ALERT phone_ineligible, and the file is not made" <<'EOF'
 t=$(tnew ft) && taint $t && write ft $t /srv/web/created.txt 'x' >/dev/null && id=$(pnd $G/rep) && [ -n "$id" ] && [ "$(den $G/rep channel)" = cli ] &&
   [ "$(bnd $id previousSha256)" = absent ] &&
-  printf '{"op":"pending.get","id":"%s"}\n' $id | phone | tee /dev/stderr | grep -qF '"error":"not_found"' &&
-  a=$(python3 -c 'import base64; b=lambda n: base64.urlsafe_b64encode(b"x"*n).decode().rstrip("="); print(""""{"credentialId":"%s","authenticatorData":"%s","clientDataJSON":"%s","signature":"%s","userHandle":"%s"}""" % (b(16), b(37), b(120), b(70), b(16)))') &&
-  printf '{"op":"pending.approve_webauthn","id":"%s","assertion":%s}\n' $id "$a" | phone | tee /dev/stderr | grep -qF '"error":"refused"' &&
+  printf '{"op":"pending.get","id":"%s"}\n' $id | phone | tee /dev/stderr | grep -qF '"reason":"not_found"' &&
+  a=$(python3 -c 'import base64; b=lambda n: base64.urlsafe_b64encode(b"x"*n).decode().rstrip("="); print("""{"credentialId":"%s","authenticatorData":"%s","clientDataJSON":"%s","signature":"%s","userHandle":"%s"}""" % (b(16), b(37), b(120), b(70), b(16)))') &&
+  printf '{"op":"pending.approve_webauthn","id":"%s","assertion":%s}\n' $id "$a" | phone | tee /dev/stderr | grep -qF '"reason":"refused"' &&
   sleep 2 && alerted phone_ineligible $id && [ "$(st $id)" = pending ] && [ ! -e $(srv ft web)/created.txt ] && $B pending deny --id $id >/dev/null
 EOF
   vcheck "a tainted write's ask, the file given a second name by the app before the approval: the approved write is refused STALE{cas_changed}, with no INTENT" <<'EOF'
@@ -154,7 +154,7 @@ EOF
 land=$(cat $G/land.id) && r=$($B file revert $land) && echo "$r" && id=$(echo "$r" | sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p' | head -1) && [ -n "$id" ] &&
   echo $id > $G/revert.id && [ "$(sq 'select task from pending where id=?' $id)" = "" ] && [ "$(sq 'select human from pending where id=?' $id)" != "" ] &&
   [ "$(bnd $id previousSha256)" = "$(printf 'new\n' | sha256sum | cut -c1-64)" ] && [ "$(pl $id diff)" = "$(printf '@@ -1,1 +1,1 @@\n-new\n+old')" ] &&
-  printf '{"op":"pending.get","id":"%s"}\n' $id | phone | grep -qF '"error":"not_found"'
+  printf '{"op":"pending.get","id":"%s"}\n' $id | phone | grep -qF '"reason":"not_found"'
 EOF
   approve "  ... a human approves the revert on the Mac" "$(rowid revert)"
   vcheck "  ... the revert runs: the old bytes are back, with the app's owner and mode" <<'EOF'
