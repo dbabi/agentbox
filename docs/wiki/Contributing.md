@@ -119,7 +119,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `cmd/agentbox/` | The `agentbox` CLI, one binary. Your laptop runs `seed`, `recovery`, `approve`, `audit verify --heads` and the laptop form of `passkey confirm`. `version` runs on both. The other commands run on the box, some of them inside a task. See the `cmd/agentbox/` table below. |
 | `internal/seed/` | The seed generator. `user-data.tmpl` is the autoinstall template. It holds the installer's shell steps and the firstboot script. `reserved.go` lists admin names the seed refuses. |
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
-| `internal/rootd/gens/` | A/B generations: `os plan`, the offline build, the fstab rewrite, the initrd gate, commit, failed trials and retention. |
+| `internal/rootd/osplan/` | The OS planner. apt runs only in its `osbuild-fetch@` units. It checks each signed package list against its origin's key. It gives each package its origin, and each `.deb` its hash. rootd plans an agent's `os.pkg` ask with it, and so does `os plan`. |
+| `internal/rootd/gens/` | A/B generations: the plan `os plan` prints, the offline build, the fstab rewrite, the initrd gate, commit, failed trials and retention. |
 | `internal/rootd/` | `agentbox-rootd`, the root daemon and the only process that runs operations. It holds `rootd.db`, its sockets, pending operations with their approvals, and the floor, its own fixed rules. It starts tasks and manages agents, apps and workspace snapshots. `resolve/` is its resolver, `quota/` its qgroups and `nl/` its netlink for route lookups and conntrack. `cas/` is its content store. It keeps the exact inputs an operation is bound to, such as an app's build context. |
 | `internal/fw/` | The nftables rulesets (`agentbox-input.nft` and `agentbox.nft`), `fw load` and `fwcheck`. |
 | `internal/audit/` | `agentbox-auditd`: segments, the hash chain, the taint database, sealing and `audit verify`. |
@@ -144,9 +145,10 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/onfailure/` | What the [triage task](Architecture.md#when-things-fail) gets when an agentbox unit fails: a record built from systemd's own values, never from a log line. |
 | `internal/alarm/` | The timer that makes some replies of rootd and the git service take a fixed minimum time. It fires on time even while Go's garbage collector runs. |
 | `internal/broker/brokertest/`, `internal/ops/opstest/`, `internal/proxy/gocache/goproxytest/`, `internal/sshsig/sshsigtest/`, `internal/webauthn/webauthntest/` | Test helpers for the unit tests and some gates. No release ships them. They hold request bodies for the brokers, a fake `proxy.golang.org` and `sum.golang.org`, an SSH signer and a software passkey. `opstest/` checks every reply an agent gets in rootd's and the gate's tests. |
+| `apt/` | The release's apt config for the OS planner and the build: `apt.conf`, `preferences`, a `sources.list` for each architecture, and the keyrings of the Ubuntu archive and Tailscale's repository. |
 | `sysusers.d/`, `tmpfiles.d/` | The service users and runtime directories the release installs under `/usr/lib`. |
 | `install/install.sh` | The release installer. Firstboot runs it with `--from-firstboot`. |
-| `systemd/` | The units in the release: health and reconcile, accounts, the firewall, and auditd, rootd and agentboxd with their sockets. The proxy, the keys broker and the git service, with their sockets. The phone's approval page, and the relay for the phone's ntfy requests. The local LLM's two instances with their proxies, and the model fetch. The agent stand-in the gates use. |
+| `systemd/` | The units in the release: health and reconcile, accounts, the firewall, and auditd, rootd and agentboxd with their sockets. The proxy, the keys broker and the git service, with their sockets. The phone's approval page, and the relay for the phone's ntfy requests. The local LLM's two instances with their proxies, and the model fetch. The nightly maintenance timer. The agent stand-in the gates use. |
 | `git-hooks/` | The pre-receive hook of the box's local git repos. It runs `agentbox git-hook pre-receive`. |
 | `keys/` | `release-minisign.pub`, the public half of the release signing key. |
 | `hack/` | Build and test tools. See the `hack/` table below. |
@@ -178,6 +180,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `tasks.go` | `goprivate`, `cache`, `budget` and `why` |
 | `onfailure.go` | `onfailure` |
 | `pull.go` | `app base` and `osbuild pull` |
+| `osbuild.go` | `osbuild fetch`, an `osbuild-fetch@` unit's command, and `maint` |
 | `model.go` | `model` |
 | `proxy.go` | `proxy` |
 | `keys.go` | `keys` and `secret` |
@@ -369,6 +372,7 @@ Then run the gate that covers what you changed:
 | `internal/rootd/gens/`, `cmd/agentbox/os.go` | `hack/apply-gate.sh <mode> install setup cycles breaks`. Add `cuts` if it changes what is written to disk, or in what order. |
 | `internal/fw/`, `cmd/agentbox/fw.go` | `hack/fw-gate.sh` |
 | `internal/audit/`, `cmd/agentbox/audit.go` | `hack/audit-gate.sh` |
+| `internal/rootd/osplan/`, `apt/`, the `os.pkg` binders in `internal/rootd/` | `hack/osplan-gate.sh`, then `hack/apply-gate.sh tpm2 install setup cycles` |
 | `internal/rootd/` (outside `gens/`), `cmd/agentbox/rootd.go` | `hack/rootd-gate.sh`, and `hack/fw-gate.sh` if it touches the firewall sets |
 | `internal/rootd/quota/`, `internal/ntfy/` | `hack/quota-ntfy-gate.sh` |
 | `internal/ops/`, `gen/` | `hack/registry-gate.sh` |
