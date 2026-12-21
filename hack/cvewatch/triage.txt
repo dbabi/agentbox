@@ -14,7 +14,7 @@ CVE-2026-33414 podman n/a the HyperV backend of podman machine, on Windows only
 CVE-2026-55686 podman gate internal/image/image_test.go:TestWorkdirSymlink rootd refuses a WORKDIR that resolves through a link (IMAGE_WORKDIR)
 CVE-2026-57231 podman gate internal/image/image_test.go:TestLint rootd refuses an Env entry with no = or with a * (IMAGE_ENV)
 CVE-2026-94603 podman gate internal/image/image_test.go:TestLint rootd refuses checkpoint annotations (IMAGE_CHECKPOINT), and rootless podman restores none
-CVE-2026-121885 podman gate hack/image-gate.sh:podman-auto-update masked for agents, and rootd refuses io.containers.autoupdate labels (TestLint)
+CVE-2026-121885 podman gate hack/image-gate.sh:podman-auto-update masked in every user manager, apps' too (app-gate.sh); rootd refuses io.containers.autoupdate labels (TestLint)
 CVE-2026-123876 podman gate internal/seccomp/seccomp_test.go:TestTaskSocketsAndNamespaces every container runs agentbox's profile: socket rules on the low 32 bits
 
 # crun

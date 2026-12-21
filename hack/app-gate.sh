@@ -456,6 +456,9 @@ u=$(auid ra web) && p=$(pgrep -u $u -f '^/app/probe serve' | head -1) && [ -n "$
   alog ra web | grep -qx "probe status Uid: $u $u $u $u" && alog ra web | grep -qx 'probe status CapEff: 0000000000000000' &&
   alog ra web | grep -qx 'probe status CapBnd: 0000000000000000'
 EOF
+  vcheck "runtime: podman auto-update is masked in the app's user manager, as in every user's (CVE-2026-121885)" <<'EOF'
+[ "$(actl ra web is-enabled podman-auto-update.timer)" = masked ] && [ "$(actl ra web is-enabled podman-auto-update.service)" = masked ]
+EOF
   vcheck "runtime: inside the app, /sys/class/net lists only lo, a UDP and a TCP connect to public IPv4 and IPv6 addresses get ENETUNREACH, and BTRFS_IOC_SUBVOL_CREATE gets EOPNOTSUPP, with the high cmd bits set too (TCGETS ENOTTY)" <<'EOF'
 alog ra web | grep '^probe ' && alog ra web | grep -qx 'probe net lo <nil>' && ! alog ra web | grep '^probe net ' | grep -qvx 'probe net lo <nil>' &&
   [ "$(alog ra web | grep -c '^probe connect .* errno 101$')" -ge 8 ] && ! alog ra web | grep '^probe connect ' | grep -qv ' errno 101$' &&
