@@ -281,18 +281,23 @@ func Diff(last State, cur []Unit) []Struct {
 		default:
 			continue
 		}
-		s := Struct{Unit: u.ID, Result: result, Timestamps: Timestamps{ActiveEnter: u.ActiveEnter, InactiveEnter: u.InactiveEnter, Restarts: u.NRestarts}}
-		switch u.ExecMainCode {
-		case 1: // CLD_EXITED: the status is the exit status
-			s.ExitCode = u.ExecMainStatus
-		case 2, 3: // CLD_KILLED, CLD_DUMPED: the status is the signal
-			if u.ExecMainStatus <= 64 {
-				s.Signal = u.ExecMainStatus
-			}
-		}
-		out = append(out, s)
+		out = append(out, StructOf(u, result))
 	}
 	return out
+}
+
+// StructOf is u's struct with result: its exit status when its main process exited, the signal when one killed it.
+func StructOf(u Unit, result string) Struct {
+	s := Struct{Unit: u.ID, Result: result, Timestamps: Timestamps{ActiveEnter: u.ActiveEnter, InactiveEnter: u.InactiveEnter, Restarts: u.NRestarts}}
+	switch u.ExecMainCode {
+	case 1: // CLD_EXITED: the status is the exit status
+		s.ExitCode = u.ExecMainStatus
+	case 2, 3: // CLD_KILLED, CLD_DUMPED: the status is the signal
+		if u.ExecMainStatus <= 64 {
+			s.Signal = u.ExecMainStatus
+		}
+	}
+	return s
 }
 
 // ReleaseUnits are the unit files in a release's systemd dir that a struct may name, sorted: each of a type the unit

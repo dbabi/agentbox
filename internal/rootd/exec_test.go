@@ -141,7 +141,7 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		// UNKNOWN_OP is the gate's code: what the floor never runs (an op the gate should have refused, or one with no
 		// effect yet) is FLOOR_NEVER{never_available}, by floor
 		{request{Op: "task.op", Name: "secret.set", Task: t1, Agent: "claude", Args: json.RawMessage(`{"name":"k","value":"v"}`)}, "FLOOR_NEVER"},
-		{request{Op: "task.op", Name: "app.start", Task: t1, Agent: "claude", Args: json.RawMessage(`{"app":"a"}`)}, "FLOOR_NEVER"},
+		{request{Op: "task.op", Name: "app.remove", Task: t1, Agent: "claude", Args: json.RawMessage(`{"app":"a"}`)}, "FLOOR_NEVER"},
 		// C-G3: an LLM vendor host is never on a proxy list, whatever its case or a trailing dot
 		{request{Op: "task.op", Name: "net.allow_domain", Task: t1, Agent: "claude", Args: json.RawMessage(`{"host":"API.anthropic.com.","port":443,"reason":"r"}`)}, "FLOOR_NEVER vendor_host"},
 		{request{Op: "task.op", Name: "net.allow_domain", Task: t1, Agent: "claude", Args: json.RawMessage(`{"host":"api.openai.com","port":443,"reason":"r"}`)}, "FLOOR_NEVER vendor_host"},

@@ -179,6 +179,14 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 			}
 			defer unlock()
 		}
+		if ask == "" && appRunOps[o.Name] {
+			// in its app's lock from before its run row through RESULT: BUSY while a build holds it
+			unlock, rep := s.appRunHold(o.Name, row.agent, str(args, "app"))
+			if rep != nil {
+				return rep
+			}
+			defer unlock()
+		}
 		if ask == "" {
 			// its own id: the binder's stays for the ask a lapsed push policy makes instead, whose gh.* marker names it
 			rep, moved, ask = s.runEffect(o, row, ids.New(ids.Pending), rb, epochs, ex, digest, due)
@@ -645,7 +653,9 @@ var executors = map[string]executor{
 	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
 	"net.allow_domain": egressOp{},  // an agent's ask, or a human-started P (#359)
 	"app.deploy":       appDeploy{}, // the bind (#747), then the build (#748)
-	"ask.batch":        batchOp{},   // its members, in order, each through its own (#358)
+	// an agent's own app's pod, Safe and unsigned (§5.3, apprun.go)
+	"app.start": appRunExec{}, "app.stop": appRunExec{}, "app.restart": appRunExec{},
+	"ask.batch": batchOp{}, // its members, in order, each through its own (#358)
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
 	"workspace.snapshot": snapshotExec{}, "workspace.restore": restoreExec{},
 }

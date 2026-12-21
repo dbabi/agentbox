@@ -131,12 +131,16 @@ func (s *server) appImages(a accounts.App) string {
 }
 
 // deployHold is a deploy's app lock, from its re-check through its RESULT, and a reconcile's: one build or settle of
-// an app at a time, so no two share its build dir or race its row.
+// an app at a time, so no two share its build dir or race its row. An approved app.start, stop or restart takes the
+// same lock (appRunHold is a run op's).
 func (s *server) deployHold(p pendingP) (unlock func()) {
-	if p.Name != "app.deploy" {
-		return func() {}
+	switch {
+	case p.Name == "app.deploy":
+		return s.appLocks.lock(appLockKey(p.Agent, str(p.bound, "app"))) // a new app has its name before its M
+	case appRunOps[p.Name]:
+		return s.appLocks.lock(appLockKey(p.Agent, str(p.args, "app")))
 	}
-	return s.appLocks.lock(p.Agent + "/" + str(p.bound, "app")) // a new app has its name before its M
+	return func() {}
 }
 
 // Recheck is the deploy's re-check, before its INTENT (§5.2): cas/ctx/<casDigest> is there and re-hashes to its
@@ -236,8 +240,15 @@ func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		img, err = s.buildApp(id, a, p)
 	}
 	if err == nil {
-		// #27 stops the old pod here, and #749 writes the serve entry, before the record
-		dropped, err = s.recordDeploy(a, p, img)
+		// the old pod stops before the record (§5.3), and #749 writes the serve entry here
+		if err = s.appDown(a); err == nil {
+			dropped, err = s.recordDeploy(a, p, img)
+		}
+		if err != nil && a.State == "running" {
+			if serr := s.appStart(a); serr != nil { // the app keeps its image, and runs it again
+				log.Printf("pending %s: %v", id, serr)
+			}
+		}
 	}
 	if err != nil {
 		s.buildFailed(id, a)
@@ -248,7 +259,12 @@ func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		return fail(floor(ops.EffectFailed, "", p.Name), err)
 	}
 	s.crash("app.deploy.recorded") // recorded, with no RESULT: the reconcile finds the row and settles executed
-	// #27 starts the new image here
+	// then the new image runs: a failed start is the app's failure (appFailure), not the deploy's, which recorded it
+	if cur, err := accounts.LookupApp(s.db, a.OwnerN, a.Name); err != nil || cur.M != a.M {
+		log.Printf("pending %s: %s's row after the record: %v", id, a.User(), err)
+	} else if err := s.appStart(cur); err != nil {
+		log.Printf("pending %s: %v", id, err)
+	}
 	if dropped != "" { // no longer the image or the kept previous one: its disk goes back to the owner's 1/N
 		if err := s.podmanFn()(context.Background(), a, "", nil, "rmi", dropped); err != nil {
 			log.Printf("pending %s: %v", id, err)
@@ -481,8 +497,8 @@ func (s *server) appPause(a accounts.App) error {
 // recordDeploy is the one transaction that records the build on app a's row: the image, context, manifest,
 // Containerfile and base digests, each with its previous value, the port, exposure, egress and deployed_at; and the
 // CAS holders: app:<M> keeps the new context, app:<M>:prev the one it replaces. A retired row doesn't change. A row
-// building, or failed, is stopped: it has an image, which #27 starts. dropped is the previous image the row no
-// longer keeps, if any.
+// building, or failed, is stopped: it has an image, which the effect then starts. dropped is the previous image the
+// row no longer keeps, if any.
 func (s *server) recordDeploy(a accounts.App, p pendingP, img string) (dropped string, err error) {
 	digest := str(p.bound, "casDigest")
 	root, err := s.cas.Open(cas.Ctx, digest)

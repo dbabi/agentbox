@@ -351,6 +351,16 @@ func TestTCPEntries(t *testing.T) {
 		if !e.TCP() {
 			continue
 		}
+		if templated(e.Path) {
+			// the apps' ingress (§2.1): each instance's address is its drop-in, so the template has none, and no
+			// [Install], which would make install.sh enable a template with no instance
+			u := Files(Inventory())["systemd/"+e.Unit()]
+			if !reTCPTemplate.MatchString(e.Path) || !strings.Contains(u, "\nRequires=agentbox-firewall.service\nAfter=agentbox-firewall.service\n") ||
+				!strings.Contains(u, "\nFileDescriptorName="+e.FDName+"\n") || strings.Contains(u, "ListenStream=") || strings.Contains(u, "[Install]") {
+				t.Errorf("%s: %s", e.Path, u)
+			}
+			continue
+		}
 		n++
 		a, err := netip.ParseAddrPort(e.Path)
 		if err != nil || !a.Addr().Is4() || !a.Addr().IsLoopback() {
@@ -435,6 +445,41 @@ func TestCheckTCP(t *testing.T) {
 			}
 			os.WriteFile(root+"/proc/net/"+f, []byte(b), 0o644)
 		}
+		got := Check(root, inv)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			continue
+		}
+		for i := range got {
+			if !strings.HasPrefix(got[i], c.want[i]) {
+				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			}
+		}
+	}
+}
+
+// An app's ingress port (§2.1): every listener on 45001 to 45999 is PID 1's, root's, on 127.0.0.1, and none is
+// required, since only live apps have one. Another owner, another address and IPv6 are each reported; ports past the
+// range are not the template's.
+func TestCheckTCPTemplate(t *testing.T) {
+	inv := []Entry{{Path: "127.0.0.1:<45000+m>", Type: fs.ModeSocket, User: "root", By: "agentbox-ingress@.socket", Service: "agentbox-ingress@.service", FDName: "ingress"}}
+	const hdr = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	p := netip.MustParseAddrPort
+	for _, c := range []struct {
+		name, tcp, tcp6 string
+		want            []string
+	}{
+		{"no app", procLine(p("127.0.0.1:43100"), "0A", "0"), hdr, nil},
+		{"two apps", procLine(p("127.0.0.1:45001"), "0A", "0") + procLine(p("127.0.0.1:45999"), "0A", "0") + procLine(p("127.0.0.1:46000"), "0A", "4242424") +
+			procLine(p("127.0.0.1:45000"), "0A", "4242424"), hdr, nil},
+		{"another owner", procLine(p("127.0.0.1:45003"), "0A", "4242424"), hdr, []string{"127.0.0.1:45003: a listener owned by 4242424"}},
+		{"every address", procLine(p("0.0.0.0:45003"), "0A", "0"), hdr, []string{"0.0.0.0:45003: a listener owned by " + userName("0")}},
+		{"IPv6 loopback", "", hdr + procLine(p("[::1]:45003"), "0A", "0"), []string{"[::1]:45003: a listener owned by " + userName("0")}},
+	} {
+		root := t.TempDir()
+		os.MkdirAll(root+"/proc/net", 0o755)
+		os.WriteFile(root+"/proc/net/tcp", []byte(hdr+c.tcp), 0o644)
+		os.WriteFile(root+"/proc/net/tcp6", []byte(c.tcp6), 0o644)
 		got := Check(root, inv)
 		if len(got) != len(c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)

@@ -140,6 +140,11 @@ func Inventory() []Entry {
 		// connection to ntfy's socket. The firewall's port_allow lets only uid 0, tailscaled's, connect (§6.1).
 		{Path: "127.0.0.1:43200", Type: s, User: "root", By: "agentbox-ntfy-front.socket", Peers: "tailscale serve's :8443 for the phone, uid 0 only",
 			Service: "agentbox-ntfy-front.service", FDName: "ntfy-front"},
+		// each live app M's way in (§2.1): PID 1 binds 127.0.0.1:45000+M for agentbox-ingress@M, which relays to the
+		// shim's in.sock; port_allow lets only uid 0 and the agentbox-admin members connect (§6.1). The template names
+		// no address: agentbox-accounts.service writes each instance's drop-in.
+		{Path: "127.0.0.1:<45000+m>", Type: s, User: "root", By: "agentbox-ingress@.socket", Peers: "app M's way in, for root and the agentbox-admin members",
+			Service: "agentbox-ingress@.service", FDName: "ingress"},
 		// approvald, the phone's review page (§5.4 Phone flow): tailscale serve's :443 proxies here, and only uid 0,
 		// tailscaled's, may connect (§6.1 port_allow)
 		{Path: "127.0.0.1:43100", Type: s, User: "root", By: "agentbox-approvald.socket", Peers: "tailscale serve's :443 for the phone's review page, uid 0 only",
@@ -231,8 +236,24 @@ func Files(inv []Entry) map[string]string {
 }
 
 // tcpUnit is a TCP entry's .socket unit. PID 1 binds it only once the firewall is up: until then nothing keeps other
-// uids from connecting (§6.1 port_allow). Requires= also stops the socket while a repair restarts the firewall.
+// uids from connecting (§6.1 port_allow). Requires= also stops the socket while a repair restarts the firewall. A
+// template's instances get their address from a drop-in, and their service is the instance's.
 func tcpUnit(e Entry) string {
+	if templated(e.Path) {
+		return fmt.Sprintf(`# %s (ARCHITECTURE.md §2.1).
+# PID 1 binds it after the firewall, whose port_allow set lets only the uids it names connect (§6.1). Each live
+# app's instance gets its address, %s, from a drop-in, and its start at boot from a link in
+# sockets.target.wants: agentbox-accounts.service writes both. No install section: a template has no instance to enable.
+# Generated from internal/sockets: go test ./internal/sockets -update
+[Unit]
+Description=agentbox socket %%i
+Requires=agentbox-firewall.service
+After=agentbox-firewall.service
+
+[Socket]
+FileDescriptorName=%s
+`, e.Peers, e.Path, e.FDName)
+	}
 	return fmt.Sprintf(`# %s (ARCHITECTURE.md §2.1).
 # PID 1 binds it after the firewall, whose port_allow set lets only the uids it names connect (§6.1).
 # Generated from internal/sockets: go test ./internal/sockets -update
@@ -320,6 +341,8 @@ func Check(root string, inv []Entry) []string {
 			case !e.TCP():
 			case err != nil:
 				bad = append(bad, fmt.Sprintf("%s: %v", e.Path, err))
+			case templated(e.Path):
+				bad = append(bad, checkTCPTemplate(e, ls)...)
 			default:
 				bad = append(bad, checkTCP(e, ls)...)
 			}
@@ -457,6 +480,28 @@ func checkTCP(e Entry, ls []listener) []string {
 	}
 	if !found && e.required() {
 		bad = append(bad, fmt.Sprintf("%s: no listener (made by %s)", e.Path, e.By))
+	}
+	return bad
+}
+
+// reTCPTemplate is a templated listener: an address and <base+m>, one port per app M, base+1 to base+999.
+var reTCPTemplate = regexp.MustCompile(`^(127\.0\.0\.1):<([0-9]+)\+m>$`)
+
+// checkTCPTemplate checks every listener on a templated entry's ports, which no instance needs: each must be on the
+// entry's address and owned by its user, PID 1's root.
+func checkTCPTemplate(e Entry, ls []listener) []string {
+	m := reTCPTemplate.FindStringSubmatch(e.Path)
+	if m == nil {
+		return []string{e.Path + ": not an address and <base+m>"}
+	}
+	base, _ := strconv.Atoi(m[2])
+	var bad []string
+	for _, l := range ls {
+		if p := int(l.addr.Port()); p > base && p <= base+999 {
+			if l.addr.Addr().String() != m[1] || userName(l.uid) != e.User {
+				bad = append(bad, fmt.Sprintf("%s: a listener owned by %s on an app's ingress port, want %s on %s", l.addr, userName(l.uid), e.User, m[1]))
+			}
+		}
 	}
 	return bad
 }

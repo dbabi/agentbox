@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"agentbox/internal/apprun"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -74,10 +75,24 @@ func TestAppStatus(t *testing.T) {
 			h1, h2, h3, h3); err != nil {
 			t.Fatal(err)
 		}
+		rt := withRuntime(t, g.s, g.dir)
+		a, _ := accounts.LookupApp(g.s.db, 1, "a")
+		rt.setLive(a, apprun.AppUnit(a), true) // its app container runs: the live state is the row's
 		before := g.chain()
 		rep := g.op("app.status", map[string]any{"app": "a"})
 		if rep["ok"] != true || g.chain() != before {
 			t.Fatalf("app.status of M %d: %v, audit records %q", m, rep, strings.TrimPrefix(g.chain(), before))
+		}
+		// the live state, from the cgroups: a running row whose app container ended is failed, and a stopped one whose
+		// app container still runs is running
+		rt.setLive(a, apprun.AppUnit(a), false)
+		if r := g.op("app.status", map[string]any{"app": "a"}); r["result"].(map[string]any)["state"] != "failed" {
+			t.Errorf("a running row with no process: %v", r)
+		}
+		rt.setLive(a, apprun.AppUnit(a), true)
+		g.s.db.Exec(`UPDATE apps SET state='stopped' WHERE m=?`, a.M)
+		if r := g.op("app.status", map[string]any{"app": "a"}); r["result"].(map[string]any)["state"] != "running" {
+			t.Errorf("a stopped row whose container runs: %v", r)
 		}
 		b, _ := json.Marshal(rep)
 		return b

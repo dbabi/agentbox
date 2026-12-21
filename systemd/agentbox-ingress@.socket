@@ -1,0 +1,12 @@
+# app M's way in, for root and the agentbox-admin members (ARCHITECTURE.md §2.1).
+# PID 1 binds it after the firewall, whose port_allow set lets only the uids it names connect (§6.1). Each live
+# app's instance gets its address, 127.0.0.1:<45000+m>, from a drop-in, and its start at boot from a link in
+# sockets.target.wants: agentbox-accounts.service writes both. No install section: a template has no instance to enable.
+# Generated from internal/sockets: go test ./internal/sockets -update
+[Unit]
+Description=agentbox socket %i
+Requires=agentbox-firewall.service
+After=agentbox-firewall.service
+
+[Socket]
+FileDescriptorName=ingress

@@ -246,6 +246,9 @@ func TestDropIns(t *testing.T) {
 	app := App{M: 7, Owner: "claude", OwnerN: 1, Name: "web", State: "stopped"}
 	want = strings.ReplaceAll(a.UserDropIn(), "/xdg/claude/", "/xdg/app-7/")
 	want = strings.Replace(want, "StartLimitIntervalSec=0\n", "StartLimitIntervalSec=0\nWants=agentbox-proxy.service\nAfter=agentbox-proxy.service\n", 1)
+	// Quadlet reads only the app's root-owned dir: never /run/user/<uid>/containers/systemd, which the app's uid writes,
+	// nor /etc/containers/systemd/users
+	want += "Environment=QUADLET_UNIT_DIRS=/var/lib/agentbox/control/xdg/app-7/config/containers/systemd\n"
 	if d := app.UserDropIn(); d != want || app.userDropIn() != "/etc/systemd/system/user@71007.service.d/50-agentbox.conf" ||
 		app.sliceDropIn() != "/etc/systemd/system/user-71007.slice.d/50-agentbox.conf" {
 		t.Errorf("an app's user@ drop-in:\n%s\nwant\n%s", d, want)

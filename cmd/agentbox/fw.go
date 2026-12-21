@@ -14,6 +14,7 @@ import (
 	"agentbox/internal/fw"
 	"agentbox/internal/ntfy"
 	"agentbox/internal/rootd"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/sockets"
 )
 
@@ -109,12 +110,28 @@ func cmdFWCheck(args []string) error {
 	return errors.New("fwcheck: still altered after the restart: " + strings.Join(bad, "; "))
 }
 
-// tcpSockets are the inventory's TCP socket units, which PID 1 binds only while the firewall is up (§2.1).
+// tcpSockets are the inventory's TCP socket units, which PID 1 binds only while the firewall is up (§2.1), and each
+// live app's instance of the template agentbox-ingress@.socket, from rootd.db's apps table. A rootd.db that can't be
+// read adds no app: their sockets start again with the next app start.
 func tcpSockets() []string {
 	var out []string
 	for _, e := range sockets.Inventory() {
-		if e.TCP() && e.Unit() != "" {
+		if e.TCP() && e.Unit() != "" && !strings.Contains(e.Path, "<") {
 			out = append(out, e.Unit())
+		}
+	}
+	if _, err := os.Stat(alertDB); err != nil {
+		return out
+	}
+	db, err := rootd.OpenReader(alertDB)
+	if err != nil {
+		return out
+	}
+	defer db.Close()
+	apps, _ := accounts.ListApps(db)
+	for _, a := range apps {
+		if a.Live() {
+			out = append(out, a.IngressSocket())
 		}
 	}
 	return out

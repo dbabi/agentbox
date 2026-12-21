@@ -127,6 +127,10 @@ func (f *fakePodman) run(_ context.Context, a accounts.App, unit string, out io.
 	case "image":
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if slices.Contains(args, "{{json .Config}}") { // a start's read of the image's command
+			_, err := fmt.Fprint(out, `{"Entrypoint":null,"Cmd":["/app/run"]}`)
+			return err
+		}
 		_, err := fmt.Fprintln(out, f.tags[args[len(args)-1]])
 		return err
 	case "save":
@@ -340,7 +344,9 @@ func TestDeployBuild(t *testing.T) {
 	}
 	img := rep["result"].(map[string]any)["digest"].(string)
 	user := "app-" + row["m"]
-	want := []string{"store " + user, "os", "stop " + user + " start=true", "pause " + user, user + " load", user + " build", user + " image", user + " save"}
+	// then the new image runs: agentbox-accounts.service for its ingress socket, then the image's command, as the app
+	want := []string{"store " + user, "os", "stop " + user + " start=true", "pause " + user, user + " load", user + " build", user + " image", user + " save",
+		"os", user + " image"}
 	if got := g.stepsNow(); !slices.Equal(got, want) {
 		t.Errorf("the effect's steps:\n got %v\nwant %v", got, want)
 	}
@@ -356,7 +362,7 @@ func TestDeployBuild(t *testing.T) {
 	if fmt.Sprint(g.pod.seen) != fmt.Sprint(wantSeen) {
 		t.Errorf("the build's context:\n got %v\nwant %v", g.pod.seen, wantSeen)
 	}
-	wantRow := map[string]string{"m": row["m"], "state": "stopped", "ctx": bound["casDigest"].(string), "image": img, "manifest": bound["manifestHash"].(string),
+	wantRow := map[string]string{"m": row["m"], "state": "running", "ctx": bound["casDigest"].(string), "image": img, "manifest": bound["manifestHash"].(string),
 		"containerfile": bound["containerfileDigest"].(string), "base": bound["baseDigest"].(string), "prevCtx": "", "prevImage": "", "prevManifest": "",
 		"prevContainerfile": "", "prevBase": "", "port": "8000", "exposure": "none", "egress": "[]", "deployed": "1"}
 	if fmt.Sprint(row) != fmt.Sprint(wantRow) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -55,8 +56,11 @@ func (a Agent) UserDropIn() string { return userDropIn(a.XDG(), "") }
 
 // UserDropIn is an app's user@<uid> drop-in (#746): an agent's, and after the proxy too, which serves the app's egress
 // socket. Wants=, not Requires=: a proxy that stops or fails leaves the app's user manager, and so its pod, running.
+// QUADLET_UNIT_DIRS names the app's root-owned Quadlet dir alone, so Quadlet reads no unit from a dir the app's uid can
+// write (it would read /run/user/<uid>/containers/systemd first) nor from /etc/containers/systemd/users (§4.2).
 func (a App) UserDropIn() string {
-	return userDropIn(a.XDG(), "Wants=agentbox-proxy.service\nAfter=agentbox-proxy.service\n")
+	return userDropIn(a.XDG(), "Wants=agentbox-proxy.service\nAfter=agentbox-proxy.service\n") +
+		"Environment=QUADLET_UNIT_DIRS=" + a.XDG() + "/config/containers/systemd\n"
 }
 
 // userDropIn is the user@ drop-in of a user whose XDG dirs are xdg, with unit's lines after the [Unit] lines all have.
@@ -286,9 +290,38 @@ func teardown(a Agent, live, nameActive bool) (changed bool, err error) {
 }
 
 // teardownApp is teardown for a retired app (#746). Its user name is its M, which is never reused, so its linger
-// file always goes.
+// file always goes, and so do its ingress socket and the socket's drop-in and wants link.
 func teardownApp(a App, live bool) (changed bool, err error) {
-	return teardownUser(a.User(), a.UID(), live, true, a.userDropIn(), a.sliceDropIn())
+	if live {
+		exec.Command("systemctl", "stop", a.IngressSocket(), strings.TrimSuffix(a.IngressSocket(), ".socket")+".service").Run()
+	}
+	if err := os.Remove(a.ingressWants()); err == nil {
+		changed = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	ch, err := teardownUser(a.User(), a.UID(), live, true, a.userDropIn(), a.sliceDropIn(), a.ingressDropIn())
+	return changed || ch, err
+}
+
+// ensureIngress gives live app a its ingress socket (§2.1): the instance's drop-in and its link in sockets.target's
+// wants, so PID 1 binds it at boot. It reports a change, which needs a daemon-reload.
+func ensureIngress(a App) (bool, error) {
+	ch, err := writeChanged(a.ingressDropIn(), a.IngressDropIn())
+	if err != nil {
+		return false, err
+	}
+	const tmpl = unitDir + "/agentbox-ingress@.socket"
+	if t, err := os.Readlink(a.ingressWants()); err == nil && t == tmpl {
+		return ch, nil
+	}
+	if err := mkdirRoot(filepath.Dir(a.ingressWants()), 0o755); err != nil {
+		return false, err
+	}
+	if err := os.Remove(a.ingressWants()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return true, os.Symlink(tmpl, a.ingressWants())
 }
 
 // teardownUser takes down user name with uid id: (live) its sessions, user@ and processes, then the user, its group,
@@ -485,6 +518,11 @@ func Reconcile(db *sql.DB, live bool) error {
 			}
 			reload = reload || ch
 		}
+		ch, err := ensureIngress(a)
+		if err != nil {
+			return err
+		}
+		reload = reload || ch
 	}
 	for n, subs := range ownArchived {
 		if len(subs) > 0 {
@@ -536,6 +574,20 @@ func Reconcile(db *sql.DB, live bool) error {
 				return err
 			}
 		} else if err := writeIfChanged(lingerDir+"/"+u, ""); err != nil {
+			return err
+		}
+	}
+	// each live app's ingress socket listens from now on: rootd runs this before an app's start, and its first deploy
+	// reaches its port with no reboot. At boot sockets.target has its wants link, and the start doesn't wait.
+	for _, a := range apps {
+		if !a.Live() {
+			continue
+		}
+		args := []string{"start", a.IngressSocket()}
+		if !live {
+			args = []string{"start", "--no-block", a.IngressSocket()}
+		}
+		if err := run("systemctl", args...); err != nil {
 			return err
 		}
 	}

@@ -87,7 +87,10 @@ func newPropRig(t *testing.T) *propRig {
 	}
 	g.s.cfg.TestWrite = func(string, map[string]any) (map[string]any, error) { return nil, nil } // file.write runs, as on a test box
 	testApp(t, g.s.db, "claude", "other")                                                        // so each path the cases write resolves (#746)
-	_, base, _ := g.withDeploy(t, g.wsDir)                                                       // a deploy's store, base and context (#747), and the workspace root a context too
+	withRuntime(t, g.s, g.dir)                                                                   // its app.start, stop and restart run, as on a box
+	g.s.podman = imagePodman("/app/run")
+	deployed(t, g.gitRig, "other")
+	_, base, _ := g.withDeploy(t, g.wsDir) // a deploy's store, base and context (#747), and the workspace root a context too
 	for name, b := range map[string]string{appspec.ManifestFile: deployManifest, appspec.ContainerfileFile: "FROM " + base + "\n" + deployFiles} {
 		if err := os.WriteFile(filepath.Join(g.wsDir, name), []byte(b), 0o644); err != nil {
 			t.Fatal(err)
@@ -165,6 +168,9 @@ func freshArgs(o ops.Op, n int) map[string]any {
 		"name": fmt.Sprintf("f%d", n), "path": fmt.Sprintf("/srv/claude/f%d", n), "content": fmt.Sprintf("fresh %d", n), "host": "pypi.org", "port": 443,
 		"reason": "r", "app": "web", "imageDigest": strings.Repeat("d", 64), "context": "ctx", "packages": []any{"curl"}, "package": "curl", "gen": 3,
 		"unit": "x.service", "id": propSnap, "scope": "agent/claude", "factId": "fact_1"}
+	if appRunOps[o.Name] {
+		fresh["app"] = "other" // an app the agent has: web is a deploy's new app
+	}
 	a := map[string]any{}
 	for _, f := range o.Args {
 		if !f.Opt {

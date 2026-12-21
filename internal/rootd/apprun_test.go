@@ -1,0 +1,523 @@
+package rootd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"agentbox/internal/apprun"
+	"agentbox/internal/fw"
+	"agentbox/internal/rootd/accounts"
+)
+
+// fakeRuntime is a test server's app runtime: temp dirs for the Quadlet dirs, run dirs and cgroups, and a systemctl
+// that records each call and makes or empties each app unit's cgroup as a start and a stop would. fail names a unit
+// whose start fails, with the ExecMainStatus its show then reports.
+type fakeRuntime struct {
+	t     *testing.T
+	s     *server
+	mu    sync.Mutex
+	calls []string
+	fail  map[string]int64
+	dirs  []string // the dirs MakeDir made, with owner and gid
+}
+
+func withRuntime(t *testing.T, s *server, dir string) *fakeRuntime {
+	t.Helper()
+	f := &fakeRuntime{t: t, s: s, fail: map[string]int64{}}
+	for _, d := range []string{"units", "run", "cgroup"} {
+		must(t, os.MkdirAll(filepath.Join(dir, d), 0o755))
+	}
+	s.cfg.AppUnits, s.cfg.AppRun, s.cfg.Tasks.Cgroup = filepath.Join(dir, "units"), filepath.Join(dir, "run"), filepath.Join(dir, "cgroup")
+	if s.cfg.AppImages == "" {
+		s.cfg.AppImages = filepath.Join(dir, "images")
+	}
+	if s.cfg.Systemctl == nil {
+		s.cfg.Systemctl = f.systemctl
+	}
+	s.admins = func() ([]int, error) { return []int{1000}, nil }
+	s.refillPorts = func() error { f.call("refill"); return nil }
+	s.noAppWatch = true
+	if s.tasks != nil {
+		s.tasks.cfg.MakeDir = func(p, owner string, gid uint32) error {
+			f.mu.Lock()
+			f.dirs = append(f.dirs, fmt.Sprintf("%s %s %d", p, owner, gid))
+			f.mu.Unlock()
+			if err := os.Mkdir(p, 0o700); err != nil {
+				return err
+			}
+			return os.Chmod(p, 0o750|os.ModeSetgid)
+		}
+	}
+	gid := lookupGID
+	lookupGID = func(name string) (uint32, bool) {
+		if name == "agentbox-ingress" {
+			return 4242, true
+		}
+		return gid(name)
+	}
+	t.Cleanup(func() { lookupGID = gid })
+	return f
+}
+
+func (f *fakeRuntime) call(c string) {
+	f.mu.Lock()
+	f.calls = append(f.calls, c)
+	f.mu.Unlock()
+}
+
+// callsNow are the calls so far, and none after.
+func (f *fakeRuntime) take() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.calls
+	f.calls = nil
+	return c
+}
+
+// setLive writes app a's unit's cgroup.events as systemd would: populated 1 while it runs.
+func (f *fakeRuntime) setLive(a accounts.App, unit string, live bool) {
+	cg := f.s.unitCgroup(a, unit)
+	must(f.t, os.MkdirAll(cg, 0o755))
+	must(f.t, os.WriteFile(filepath.Join(cg, "cgroup.events"), []byte(fmt.Sprintf("populated %d\nfrozen 0\n", map[bool]int{true: 1}[live])), 0o644))
+}
+
+func (f *fakeRuntime) systemctl(args ...string) ([]byte, error) {
+	f.call(strings.Join(args, " "))
+	if len(args) < 4 || args[0] != "--user" {
+		return nil, nil
+	}
+	m, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(args[2], "app-"), "@"))
+	a := accounts.App{M: m}
+	switch args[3] {
+	case "start":
+		for _, u := range args[4:] {
+			if st, ok := f.fail[u]; ok {
+				return nil, fmt.Errorf("systemctl start %s: exit %d", u, st)
+			}
+			f.setLive(a, u, true)
+		}
+	case "stop":
+		for _, u := range args[4:] {
+			f.setLive(a, u, false)
+		}
+	case "show":
+		var b strings.Builder
+		for _, u := range args[len(args)-2:] {
+			st, failed := f.fail[u]
+			state, result, code := "inactive", "success", 0
+			if failed {
+				state, result, code = "failed", "exit-code", 1
+			}
+			fmt.Fprintf(&b, "Id=%s\nActiveState=%s\nResult=%s\nExecMainCode=%d\nExecMainStatus=%d\nNRestarts=0\nActiveEnterTimestamp=\nInactiveEnterTimestamp=\n\n",
+				u, state, result, code, st)
+		}
+		return []byte(b.String()), nil
+	}
+	return nil, nil
+}
+
+// imagePodman is podman as an app for image inspect: the image's config, with its command.
+func imagePodman(cmd ...string) podmanRun {
+	return func(_ context.Context, _ accounts.App, _ string, out io.Writer, args ...string) error {
+		if len(args) < 2 || args[0] != "image" || args[1] != "inspect" {
+			return fmt.Errorf("podman %v: not faked", args)
+		}
+		q := make([]string, len(cmd))
+		for i, c := range cmd {
+			q[i] = strconv.Quote(c)
+		}
+		_, err := fmt.Fprintf(out, `{"Entrypoint":null,"Cmd":[%s],"Env":["PATH=/usr/bin"]}`, strings.Join(q, ","))
+		return err
+	}
+}
+
+// deployed gives claude's app name an image and a port, as a deploy records them.
+func deployed(t *testing.T, g *gitRig, name string) accounts.App {
+	t.Helper()
+	if _, err := g.s.db.Exec(`UPDATE apps SET image_digest=?, port=8000, deployed_at=1 WHERE owner='claude' AND name=?`, strings.Repeat("ab", 32), name); err != nil {
+		t.Fatal(err)
+	}
+	a, err := accounts.LookupApp(g.s.db, 1, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.s.cfg.AppImages != "" { // the app's image store, as its account step makes it
+		must(t, os.MkdirAll(g.s.appImages(a), 0o711))
+	}
+	return a
+}
+
+// app.start, app.stop and app.restart (§5.3): Safe and unsigned on the caller's own app, clean or tainted, each with
+// its INTENT and RESULT. A start runs agentbox-accounts.service, then the port tuples into rows and nft, then the
+// app's user manager, its three Quadlet files with [Install], its run dirs and log, a reload and its three units, and
+// only then says running. A stop takes [Install] away first, stops the units and the ingress service, and removes the
+// run dirs once the cgroups are empty. app.status reads the live state.
+func TestAppRun(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	g.s.podman = imagePodman("/app/run", "--port", "8000")
+	var osRuns int
+	g.s.applyOS = func() error { osRuns++; f.call("accounts"); return nil }
+	a := deployed(t, g, "a")
+	u := a.User()
+	f.take()
+
+	rep := g.op("app.start", map[string]any{"app": "a"})
+	if rep["ok"] != true {
+		t.Fatalf("app.start: %v", rep)
+	}
+	want := []string{"accounts", "refill", "start user@" + strconv.Itoa(a.UID()) + ".service", "--user -M " + u + "@ daemon-reload",
+		"--user -M " + u + "@ start " + u + "-pod.service " + u + "-app.service " + u + "-shim.service"}
+	if got := f.take(); !slices.Equal(got, want) {
+		t.Errorf("the start's calls:\n got %q\nwant %q", got, want)
+	}
+	cur, _ := accounts.LookupApp(g.s.db, 1, "a")
+	if cur.State != "running" || g.s.appState(cur) != "running" {
+		t.Errorf("after the start: row %s, state %s", cur.State, g.s.appState(cur))
+	}
+	pod, err := os.ReadFile(filepath.Join(g.s.appUnits(a), u+".pod"))
+	if err != nil || !strings.Contains(string(pod), "[Install]\nWantedBy=default.target\n") {
+		t.Errorf("the pod file: %s %v", pod, err)
+	}
+	argv, _ := apprun.Argv(nil, []string{"/app/run", "--port", "8000"})
+	if b, err := os.ReadFile(filepath.Join(g.s.appUnits(a), u+"-app.container")); err != nil || !strings.Contains(string(b), "\nExec=app-exec "+argv+"\n") {
+		t.Errorf("the app container: %s %v", b, err)
+	}
+	for _, p := range []string{"run/" + strconv.Itoa(a.M), "run/" + strconv.Itoa(a.M) + "/in", "images/" + u + "/logs/app.log", "images/" + u + "/exec.json"} {
+		if _, err := os.Lstat(filepath.Join(g.dir, p)); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if !slices.Equal(f.dirs, []string{filepath.Join(g.dir, "run", strconv.Itoa(a.M), "in") + " " + u + " 4242"}) {
+		t.Errorf("in/: %q", f.dirs)
+	}
+	var tuples []string
+	rows, _ := g.s.db.Query(`SELECT element FROM set_elements WHERE set_name='port_allow' ORDER BY element`)
+	for rows.Next() {
+		var e string
+		rows.Scan(&e)
+		tuples = append(tuples, e)
+	}
+	rows.Close()
+	if p := strconv.Itoa(a.IngressPort()); !slices.Contains(tuples, "0 . "+p) || !slices.Contains(tuples, "1000 . "+p) {
+		t.Errorf("port_allow: %q", tuples)
+	}
+	if n := strings.Count(g.chain(), `"name":"app.start"`); n != 1 || !strings.Contains(g.chain(), `"status":"executed"`) {
+		t.Errorf("app.start's INTENT and RESULT: %d INTENTs\n%s", n, g.chain())
+	}
+	st := g.op("app.status", map[string]any{"app": "a"})
+	if res, _ := st["result"].(map[string]any); res["state"] != "running" {
+		t.Errorf("app.status: %v", st)
+	}
+
+	// a stop: the row first, then the pod file without [Install], the units, the ingress service, and the run dir
+	if rep := g.op("app.stop", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatalf("app.stop: %v", rep)
+	}
+	want = []string{"--user -M " + u + "@ daemon-reload", "--user -M " + u + "@ stop " + u + "-pod.service " + u + "-app.service " + u + "-shim.service",
+		"stop agentbox-ingress@" + strconv.Itoa(a.M) + ".service"}
+	if got := f.take(); !slices.Equal(got, want) {
+		t.Errorf("the stop's calls:\n got %q\nwant %q", got, want)
+	}
+	cur, _ = accounts.LookupApp(g.s.db, 1, "a")
+	pod, _ = os.ReadFile(filepath.Join(g.s.appUnits(a), u+".pod"))
+	if _, err := os.Lstat(filepath.Join(g.dir, "run", strconv.Itoa(a.M))); cur.State != "stopped" || strings.Contains(string(pod), "[Install]") || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("after the stop: row %s, pod %s, run dir %v", cur.State, pod, err)
+	}
+
+	// a tainted task's restart runs unsigned too: a stop, then a start
+	g.taintTask(t, g.task)
+	if rep := g.op("app.restart", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatalf("a tainted app.restart: %v", rep)
+	}
+	if got := f.take(); len(got) != 8 || !strings.Contains(got[1], " stop ") || !strings.Contains(got[7], " start "+u+"-pod.service") {
+		t.Errorf("the restart's calls: %q", got)
+	}
+	if cur, _ = accounts.LookupApp(g.s.db, 1, "a"); cur.State != "running" || osRuns != 2 {
+		t.Errorf("after the restart: %s, agentbox-accounts.service ran %d times", cur.State, osRuns)
+	}
+}
+
+// An app with no image can't start: EFFECT_FAILED, with INTENT and RESULT, and no unit starts. Another agent's app is
+// one NOT_FOUND_OR_NOT_OWNED with a missing one. While the app's lock is held, as a build holds it, the op is BUSY with
+// no run row and no INTENT.
+func TestAppRunRefusals(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	g.s.podman = imagePodman("/app/run")
+	g.s.applyOS = func() error { return nil }
+	f.take()
+	d := denialOf(t, "app.start", map[string]any{"app": "claude"}, g.op("app.start", map[string]any{"app": "claude"}))
+	if d.Code != "EFFECT_FAILED" || slices.ContainsFunc(f.take(), func(c string) bool { return strings.Contains(c, " start ") }) {
+		t.Errorf("no image: %s", d.JSON())
+	}
+	otherApp(t, g, "codex", "theirs")
+	for _, name := range []string{"theirs", "nosuch"} {
+		if d := denialOf(t, "app.stop", map[string]any{"app": name}, g.op("app.stop", map[string]any{"app": name})); d.Code != "NOT_FOUND_OR_NOT_OWNED" {
+			t.Errorf("%s: %s", name, d.JSON())
+		}
+	}
+	deployed(t, g, "a")
+	appWait0 := appWait
+	appWait = 50 * time.Millisecond
+	t.Cleanup(func() { appWait = appWait0 })
+	unlock := g.s.appLocks.lock(appLockKey("claude", "a"))
+	var n0, n1 int
+	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&n0)
+	d = denialOf(t, "app.start", map[string]any{"app": "a"}, g.op("app.start", map[string]any{"app": "a"}))
+	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&n1)
+	unlock()
+	if d.Code != "BUSY" || n1 != n0 || len(f.take()) != 0 {
+		t.Errorf("during a build: %s, rows %d to %d", d.JSON(), n0, n1)
+	}
+	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Errorf("after the build: %v", rep)
+	}
+}
+
+// A start whose app container fails the boundary check (exit 78): the row is failed, the pod stopped, one ALERT
+// app_failed naming app-<M>, one ntfy alert naming exit 78, the owner's triage row with the struct of the app
+// container, and EFFECT_FAILED to the agent.
+func TestAppStartFails(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	g.s.podman = imagePodman("/app/run")
+	g.s.applyOS = func() error { return nil }
+	a := deployed(t, g, "a")
+	if rep := g.s.admin(request{Op: "onfailure.set", Args: []byte(`{"agent":"claude"}`)}, peer{}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	f.fail[apprun.AppUnit(a)] = apprun.ExitBoundary
+	d := denialOf(t, "app.start", map[string]any{"app": "a"}, g.op("app.start", map[string]any{"app": "a"}))
+	cur, _ := accounts.LookupApp(g.s.db, 1, "a")
+	if d.Code != "EFFECT_FAILED" || cur.State != "failed" {
+		t.Fatalf("%s, row %s", d.JSON(), cur.State)
+	}
+	if n := strings.Count(g.chain(), `"reason":"app_failed"`); n != 1 || !strings.Contains(g.chain(), `"app":"`+a.User()+`"`) {
+		t.Errorf("%d ALERT app_failed:\n%s", n, g.chain())
+	}
+	if len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "Exit 78 is the network boundary check") {
+		t.Errorf("alerts: %q", g.alerts)
+	}
+	var unit, st string
+	g.s.db.QueryRow(`SELECT unit, struct FROM onfailure_queue WHERE m=?`, a.M).Scan(&unit, &st)
+	if unit != "app:a" || !strings.Contains(st, `"exit_code":78`) || !strings.Contains(st, `"result":"exit-code"`) {
+		t.Errorf("triage row: %q %s", unit, st)
+	}
+	if _, err := os.Lstat(filepath.Join(g.dir, "run", strconv.Itoa(a.M))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the run dir after the failure: %v", err)
+	}
+}
+
+// The watch: a running pod's container whose cgroup empties with no stop of rootd's is the app's failure, once; a
+// stop of rootd's, and a start since the watch began, are not.
+func TestAppWatch(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	g.s.podman = imagePodman("/app/run")
+	g.s.applyOS = func() error { return nil }
+	g.s.noAppWatch = false
+	a := deployed(t, g, "a")
+	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	f.setLive(a, apprun.ShimUnit(a), false) // the shim ended
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if cur, _ := accounts.LookupApp(g.s.db, 1, "a"); cur.State == "failed" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the watch never saw the shim end")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	waitFor(t, func() bool { return strings.Count(g.chain(), `"reason":"app_failed"`) == 1 })
+	// a stop of rootd's: no failure
+	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	if rep := g.op("app.stop", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	time.Sleep(1500 * time.Millisecond) // past the watch's poll
+	if n := strings.Count(g.chain(), `"reason":"app_failed"`); n != 1 {
+		t.Errorf("a stop made %d failures in all", n)
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("timed out")
+		}
+	}
+}
+
+// A start whose INTENT has no RESULT settles by the app container's cgroup at rootd's next start: a start that ran
+// before the crash is executed, with the row running; one that never ran its effect is failed, and no unit started.
+func TestAppRunReconcile(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	g.s.podman = imagePodman("/app/run")
+	g.s.applyOS = func() error { return nil }
+	a := deployed(t, g, "a")
+	digest := g.s.policy.Load().Digest()
+	for _, c := range []struct {
+		point, want, row string
+		starts           int
+	}{{"pending.effect", "executed", "running", 1}, {"pending.intent", "failed", "stopped", 0}} {
+		g.s.db.Exec(`UPDATE apps SET state='stopped' WHERE m=?`, a.M)
+		f.setLive(a, apprun.AppUnit(a), false)
+		g.task, g.c = g.startTask(t)
+		d := denialOf(t, "app.start", map[string]any{"app": "a"}, g.cedarOp("app.start", map[string]any{"app": "a"}, "ask", "review", nil, digest))
+		if d.Code != "NEEDS_SIGNATURE" {
+			t.Fatalf("Cedar's ask: %s", d.JSON())
+		}
+		f.take()
+		fired := g.crashAt(c.point)
+		g.approveOnly(t, g.key, d.ID)
+		g.wait()
+		if !fired() {
+			t.Fatalf("%s never fired", c.point)
+		}
+		g.restart()
+		var state string
+		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, d.ID).Scan(&state)
+		cur, _ := accounts.LookupApp(g.s.db, 1, "a")
+		starts := 0
+		for _, call := range f.take() {
+			if strings.Contains(call, " start "+a.User()+"-pod.service") {
+				starts++
+			}
+		}
+		if state != c.want || cur.State != c.row || starts != c.starts {
+			t.Errorf("%s: row %s, app %s, %d starts", c.point, state, cur.State, starts)
+		}
+	}
+}
+
+// The port tuples (§6.1): 0 and each admin for every live app's 45000+M, none for a retired app's, and the fixed
+// tuples kept.
+func TestSyncAppPorts(t *testing.T) {
+	g := newGitRig(t)
+	db := g.s.db
+	must(t, fw.RecordFixed(db))
+	admins := []int{1000, 1001}
+	sync := func() []string {
+		must(t, syncAppPorts(db, func() ([]int, error) { return admins, nil }))
+		var out []string
+		rows, _ := db.Query(`SELECT element FROM set_elements WHERE set_name='port_allow' ORDER BY element`)
+		for rows.Next() {
+			var e string
+			rows.Scan(&e)
+			out = append(out, e)
+		}
+		rows.Close()
+		return out
+	}
+	if got := sync(); !slices.Equal(got, []string{"0 . 43100", "0 . 43200", "0 . 45001", "0 . 45002", "1000 . 45001", "1000 . 45002", "1001 . 45001", "1001 . 45002"}) {
+		t.Errorf("two apps, two admins: %q", got)
+	}
+	admins = []int{1000}
+	if _, err := db.Exec(`UPDATE apps SET state='retired' WHERE m=2`); err != nil {
+		t.Fatal(err)
+	}
+	if got := sync(); !slices.Equal(got, []string{"0 . 43100", "0 . 43200", "0 . 45001", "1000 . 45001"}) {
+		t.Errorf("an admin gone, an app retired: %q", got)
+	}
+}
+
+// adminUIDs reads the group's members and the users whose primary group it is, each once, sorted.
+func TestAdminUIDsFrom(t *testing.T) {
+	d := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(d, "group"), []byte("root:x:0:\nagentbox-admin:x:990:boxadmin,ops\nsudo:x:27:boxadmin\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(d, "passwd"), []byte("root:x:0:0::/root:/bin/sh\nboxadmin:x:1000:1000::/home/b:/bin/sh\nops:x:1002:1002::/:/bin/sh\n"+
+		"svc:x:1003:990::/:/bin/sh\nother:x:1004:1004::/:/bin/sh\n"), 0o644))
+	got, err := adminUIDsFrom(filepath.Join(d, "group"), filepath.Join(d, "passwd"))
+	if err != nil || !slices.Equal(got, []int{1000, 1002, 1003}) {
+		t.Errorf("%v %v", got, err)
+	}
+	if got, err := adminUIDsFrom(filepath.Join(d, "passwd"), filepath.Join(d, "passwd")); err != nil || len(got) != 0 {
+		t.Errorf("no such group: %v %v", got, err)
+	}
+}
+
+// rootd's start rewrites every live app's units from its row: [Install] only for a running one, the containers only
+// with the command a start kept for the row's image, and the run dirs of a running one; nothing calls systemctl.
+func TestReconcileApps(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	a := deployed(t, g, "a")
+	b := deployed(t, g, "claude")
+	argv, _ := apprun.Argv(nil, []string{"/app/run"})
+	must(t, os.MkdirAll(g.s.appImages(a), 0o711))
+	must(t, os.WriteFile(filepath.Join(g.s.appImages(a), "exec.json"), []byte(`{"image":"`+a.Image+`","argv":"`+argv+`"}`), 0o600))
+	if _, err := g.s.db.Exec(`UPDATE apps SET state='running' WHERE m=?`, a.M); err != nil {
+		t.Fatal(err)
+	}
+	f.take()
+	g.s.reconcileApps()
+	if got := f.take(); len(got) != 0 {
+		t.Errorf("systemctl ran: %q", got)
+	}
+	ls := func(a accounts.App) []string {
+		es, _ := os.ReadDir(g.s.appUnits(a))
+		var out []string
+		for _, e := range es {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	pod, _ := os.ReadFile(filepath.Join(g.s.appUnits(a), a.User()+".pod"))
+	if got := ls(a); len(got) != 3 || !strings.Contains(string(pod), "[Install]") {
+		t.Errorf("the running app: %q %s", got, pod)
+	}
+	pod, _ = os.ReadFile(filepath.Join(g.s.appUnits(b), b.User()+".pod"))
+	if got := ls(b); !slices.Equal(got, []string{b.User() + ".pod"}) || strings.Contains(string(pod), "[Install]") {
+		t.Errorf("the stopped app with no kept command: %q %s", got, pod)
+	}
+	if _, err := os.Lstat(filepath.Join(g.dir, "run", strconv.Itoa(a.M), "in")); err != nil {
+		t.Errorf("the running app's in/: %v", err)
+	}
+	for _, e := range apprun.ShimRootEntries {
+		if _, err := os.Lstat(filepath.Join(g.s.shimRoot(), e)); err != nil {
+			t.Errorf("shim root %s: %v", e, err)
+		}
+	}
+}
+
+// ALERT shared_stores_full (§11): once at 92% of 2/0's limit, not again while above 85%, again after a dip below.
+func TestStoresFull(t *testing.T) {
+	g := newGitRig(t)
+	var use uint64
+	g.s.qparent = func() (uint64, uint64, error) { return use, 1000, nil }
+	n := func() int {
+		time.Sleep(50 * time.Millisecond) // the ALERT goes to auditd in the background
+		return strings.Count(g.chain(), `"reason":"shared_stores_full"`)
+	}
+	for _, c := range []struct {
+		use  uint64
+		want int
+	}{{910, 0}, {920, 1}, {990, 1}, {860, 1}, {849, 1}, {930, 2}} {
+		use = c.use
+		g.s.storesFull()
+		if got := n(); got != c.want {
+			t.Errorf("at %d‰: %d ALERTs, want %d", c.use, got, c.want)
+		}
+	}
+	if len(g.alerts) != 2 || !strings.HasPrefix(g.alerts[0], "agentbox: disk: ") {
+		t.Errorf("alerts: %q", g.alerts)
+	}
+}

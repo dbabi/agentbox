@@ -172,9 +172,9 @@ func TestCedarDeny(t *testing.T) {
 			t.Errorf("Cedar's %s: replied %s, task_denials %q", c.code, got.JSON(), row)
 		}
 	}
-	d := ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "app.start", By: "cedar"})
-	if got := denialOf(t, "app.start", map[string]any{"app": "a"}, g.cedarOp("app.start", map[string]any{"app": "a"}, "deny", "", &d, appendixD().Digest())); got.Code != "FLOOR_NEVER" || got.What != "never_available" {
-		t.Errorf("app.start, which has no executor: %s", got.JSON())
+	d := ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "app.remove", By: "cedar"})
+	if got := denialOf(t, "app.remove", map[string]any{"app": "a"}, g.cedarOp("app.remove", map[string]any{"app": "a"}, "deny", "", &d, appendixD().Digest())); got.Code != "FLOOR_NEVER" || got.What != "never_available" {
+		t.Errorf("app.remove, which has no executor: %s", got.JSON())
 	}
 	if g.asks() != 0 || len(g.calls) != 0 || strings.Contains(g.chain(), `"type":"INTENT"`) {
 		t.Fatalf("a Cedar Deny made %d asks, %d agentbox-git calls or an INTENT", g.asks(), len(g.calls))

@@ -1,0 +1,15 @@
+# Written by agentbox rootd from app-3's row in rootd.db (ARCHITECTURE.md §4.2); rootd rewrites it.
+[Unit]
+Description=agentbox app-3 pod
+
+[Pod]
+PodName=app-3
+UserNS=keep-id
+Network=none
+PodmanArgs=--share=ipc,uts --security-opt=seccomp=/var/lib/agentbox/control/seccomp-task.json --security-opt=no-new-privileges
+
+[Service]
+Environment=TMPDIR=/var/lib/agentbox/data/images/app-3/storage
+
+[Install]
+WantedBy=default.target

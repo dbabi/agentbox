@@ -74,6 +74,7 @@ type App struct {
 	Owner, Name, State       string
 	Image, Previous, Context string
 	Exposure                 string
+	Port                     int // the deployed manifest's port in the pod, 0 before a deploy records one
 	DeployedAt, UpdatedAt    int64
 }
 
@@ -88,6 +89,22 @@ func (a App) Storage() string {
 }
 func (a App) Home() string { return a.Images() + "/account" } // root-owned and empty
 func (a App) XDG() string  { return Control + "/xdg/" + a.User() }
+
+// IngressSocket is app M's instance of agentbox-ingress@.socket (§2.1): PID 1 binds 127.0.0.1:IngressPort for it,
+// and agentbox-ingress@<M>.service relays each connection to the shim's in.sock.
+func (a App) IngressSocket() string { return "agentbox-ingress@" + strconv.Itoa(a.M) + ".socket" }
+
+// IngressPort is the loopback port PID 1 binds for app M: 45000+M, in the reserved 43000-45999 (§6.1).
+func (a App) IngressPort() int { return 45000 + a.M }
+
+// IngressDropIn is the instance's drop-in: the template names no address, since a unit can't compute 45000+M.
+func (a App) IngressDropIn() string {
+	return fmt.Sprintf("# Written by agentbox from rootd's apps table (ARCHITECTURE.md §2.1): %s's ingress port.\n[Socket]\nListenStream=127.0.0.1:%d\n",
+		a.User(), a.IngressPort())
+}
+
+func (a App) ingressDropIn() string { return unitDir + "/" + a.IngressSocket() + ".d/50-agentbox.conf" }
+func (a App) ingressWants() string  { return unitDir + "/sockets.target.wants/" + a.IngressSocket() }
 
 // SrvArchive and Archive are where a retired app's stores move: they still own files in its sub-id range.
 func (a App) SrvArchive() string { return Srv + "/.archive/" + a.User() }
@@ -104,13 +121,13 @@ type querier interface {
 }
 
 const appCols = `m, owner, owner_n, name, state, coalesce(image_digest, ''), coalesce(prev_image_digest, ''), coalesce(ctx_digest, ''),
-	exposure, coalesce(deployed_at, 0), updated_at`
+	exposure, coalesce(port, 0), coalesce(deployed_at, 0), updated_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanApp(r scanner) (App, error) {
 	var a App
-	err := r.Scan(&a.M, &a.Owner, &a.OwnerN, &a.Name, &a.State, &a.Image, &a.Previous, &a.Context, &a.Exposure, &a.DeployedAt, &a.UpdatedAt)
+	err := r.Scan(&a.M, &a.Owner, &a.OwnerN, &a.Name, &a.State, &a.Image, &a.Previous, &a.Context, &a.Exposure, &a.Port, &a.DeployedAt, &a.UpdatedAt)
 	return a, err
 }
 

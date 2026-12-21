@@ -9,7 +9,7 @@
 # podman
 CVE-2025-4953 podman gate hack/app-gate.sh:CVE-2025-4953 an app's RUN takes no --mount, and its build reads a root-owned copy app-<M> can't write (#748)
 CVE-2025-11395 podman gate internal/image/image_test.go:TestCheckRefusesCrafted podman load gets only archives image.Check passed: OCI layout files alone
-CVE-2026-19730 podman n/a agentbox runs no podman quadlet install: rootd writes an app's Quadlet files itself (#27)
+CVE-2026-19730 podman n/a agentbox runs no podman quadlet install: rootd writes each app's Quadlet files itself (internal/apprun)
 CVE-2026-33414 podman n/a the HyperV backend of podman machine, on Windows only
 CVE-2026-55686 podman gate internal/image/image_test.go:TestWorkdirSymlink rootd refuses a WORKDIR that resolves through a link (IMAGE_WORKDIR)
 CVE-2026-57231 podman gate internal/image/image_test.go:TestLint rootd refuses an Env entry with no = or with a * (IMAGE_ENV)
@@ -26,7 +26,7 @@ CVE-2026-84042 crun n/a crun built with libkrun, rootful, from 1.29: 26.04's 1.2
 CVE-2026-88264 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
 CVE-2026-88265 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
 CVE-2026-115520 crun n/a checkpoint and restore only: rootless podman has neither, and agentbox runs neither
-CVE-2026-115521 crun n/a a crafted image or mount list leaves only the container's own root writable: tasks run the release's image (#27)
+CVE-2026-115521 crun n/a a crafted image or mount list leaves only the container's own root writable: an app's is its own layer, in its owner's 1/N, gone at its stop (--rm)
 CVE-2026-133553 crun n/a needs a tmpcopyup tmpfs inside a volume another container shares: /tmp and /home/agent are on the root
 
 # containers-common
