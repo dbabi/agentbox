@@ -81,9 +81,10 @@ while not b.endswith(b"\n"):
     if not c: break
     b += c
 sys.stdout.buffer.write(b)' "$1"; }
-# pcheck FILE TASK VERSION TEXT: FILE is the pending.get reply of a waiting ask of TASK: p hashes to h and holds exactly
-# P's keys, the task's trace and chain from rootd.db, floorVersion VERSION and an auditHead that names a record on disk;
-# TEXT is in plaintext and not in P (#347)
+# pcheck FILE TASK VERSION TEXT: FILE is the pending.get reply of a waiting ask of clean TASK: p hashes to h and holds
+# exactly P's keys, the task's trace and chain from rootd.db, floorVersion VERSION and an auditHead that names a record
+# on disk; TEXT is in plaintext and not in P (#347); no label, as this box has no model and so no decide, and tainted
+# false (#31)
 pcheck() { python3 - "$@" $DB $A <<'PY'
 import hashlib, json, sqlite3, sys
 f, task, version, text, db, a = sys.argv[1:]
@@ -100,8 +101,9 @@ for l in open("%s/seg-%06d.jsonl" % (a, h["segment"]), "rb"):
         pass  # torn bytes
 keys = ["agent", "args", "auditHead", "bound", "chain", "expiresAt", "floorVersion", "name", "nonce", "policyDigest", "quotes",
         "taintEpochs", "task", "trace", "updatePolicyDigest"]
-checks = {"reply keys": sorted(r) == sorted(["ok", "id", "state", "h", "p", "plaintext", "registryDigest", "related", "reason", "next"]),
-          "pending": r["state"] == "pending", "sha256(p) == h": hashlib.sha256(p.encode()).hexdigest() == r["h"], "P's keys": sorted(P) == keys,
+checks = {"reply keys": sorted(r) == sorted(["ok", "id", "state", "h", "p", "plaintext", "registryDigest", "related", "reason", "next", "label",
+                                             "tainted"]),
+          "no label, clean": r.get("label", 0) is None and r.get("tainted") is False, "pending": r["state"] == "pending", "sha256(p) == h": hashlib.sha256(p.encode()).hexdigest() == r["h"], "P's keys": sorted(P) == keys,
           "task": P["task"] == task, "trace": P["trace"] == trace, "chain": P["chain"] == json.loads(chain),
           "floorVersion": P["floorVersion"] == version, "auditHead": named, "plaintext": any(text in t for t in r["plaintext"].values()),
           "no text in P": text not in p}
