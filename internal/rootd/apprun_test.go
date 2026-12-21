@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -163,6 +165,8 @@ func deployed(t *testing.T, g *gitRig, name string) accounts.App {
 // only then says running. A stop takes [Install] away first, stops the units and the ingress service, and removes the
 // run dirs once the cgroups are empty. app.status reads the live state.
 func TestAppRun(t *testing.T) {
+	old := syscall.Umask(0o077) // rootd's unit's UMask: the app's generator reads its Quadlet dir as the app
+	t.Cleanup(func() { syscall.Umask(old) })
 	g := newGitRig(t)
 	f := withRuntime(t, g.s, g.dir)
 	g.s.podman = imagePodman("/app/run", "--port", "8000")
@@ -188,6 +192,15 @@ func TestAppRun(t *testing.T) {
 	pod, err := os.ReadFile(filepath.Join(g.s.appUnits(a), u+".pod"))
 	if err != nil || !strings.Contains(string(pod), "[Install]\nWantedBy=default.target\n") {
 		t.Errorf("the pod file: %s %v", pod, err)
+	}
+	for _, name := range []string{"", u + ".pod", u + "-app.container", u + "-shim.container"} {
+		want := fs.FileMode(0o644)
+		if name == "" {
+			want = fs.ModeDir | 0o755
+		}
+		if fi, err := os.Stat(filepath.Join(g.s.appUnits(a), name)); err != nil || fi.Mode() != want {
+			t.Errorf("Quadlet %q: %v %v, want %v", name, fi.Mode(), err, want)
+		}
 	}
 	argv, _ := apprun.Argv(nil, []string{"/app/run", "--port", "8000"})
 	if b, err := os.ReadFile(filepath.Join(g.s.appUnits(a), u+"-app.container")); err != nil || !strings.Contains(string(b), "\nExec=app-exec "+argv+"\n") {

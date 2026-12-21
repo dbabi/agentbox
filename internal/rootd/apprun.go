@@ -243,12 +243,15 @@ func (s *server) readArgv(a accounts.App, podman bool) (string, error) {
 	return argv, replaceFile(p, b, 0o600)
 }
 
-// writeUnits writes app a's Quadlet files, root's 0644 in its root-owned Quadlet dir: all three with argv, or the pod
-// alone with argv "" (a stop, or a start of rootd's that has no command kept for the image). running gives the pod its
-// [Install], which the row's state decides.
+// writeUnits writes app a's Quadlet files, root's 0644 in its root-owned Quadlet dir, 0755 for the app's generator,
+// whatever rootd's umask (0077): all three with argv, or the pod alone with argv "" (a stop, or a start of rootd's that
+// has no command kept for the image). running gives the pod its [Install], which the row's state decides.
 func (s *server) writeUnits(a accounts.App, argv string, running bool) error {
 	dir := s.appUnits(a)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
 		return err
 	}
 	files := map[string]string{}
@@ -510,15 +513,16 @@ func (s *server) appStruct(a accounts.App) onfailure.Struct {
 }
 
 // watchApp watches running app a's two containers from its start gen: once either one's cgroup is empty, and no start
-// or stop came since, under the app's lock, a row that still says running is the app's failure.
+// or stop came since, under the app's lock, a row that still says running is the app's failure. It reads the cgroups
+// each second: an inotify watch would hold its fd until the cgroup goes, so each start that found the pod running
+// would leave two behind.
 func (s *server) watchApp(a accounts.App, gen int64) {
 	if s.noAppWatch {
 		return
 	}
 	cgs := []string{s.unitCgroup(a, apprun.AppUnit(a)), s.unitCgroup(a, apprun.ShimUnit(a))}
 	go func() {
-		wakes := []<-chan struct{}{watchEvents(filepath.Join(cgs[0], "cgroup.events")), watchEvents(filepath.Join(cgs[1], "cgroup.events"))}
-		for {
+		for ; ; time.Sleep(time.Second) {
 			if s.appGen(a.M, false) != gen {
 				return
 			}
@@ -527,11 +531,6 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 			}
 			if p1, _ := populated(cgs[1]); !p1 {
 				break
-			}
-			select {
-			case <-wakes[0]:
-			case <-wakes[1]:
-			case <-time.After(time.Second):
 			}
 		}
 		defer s.appLocks.lock(appLockKey(a.Owner, a.Name))()
