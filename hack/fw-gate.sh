@@ -151,9 +151,12 @@ P
 check "boot: agentbox-firewall.service active, /etc/nftables.d/agentbox-input.nft, agentbox.nft and 60-agentbox.conf written" 'systemctl is-active agentbox-firewall.service && test -s /etc/nftables.d/agentbox-input.nft && test -s /etc/nftables.d/agentbox.nft && grep -qx "net.ipv4.ip_local_reserved_ports = 43000-45999" /etc/sysctl.d/60-agentbox.conf'
 check "boot: no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 # #218: PrivateTmp=yes would keep them in the host's /var/tmp, on the root subvolume outside every qgroup. proxy and git
-# start with their sockets, so only the units that run at boot are looked into
+# start with their sockets, so only the units that run at boot are looked into. A template (agentbox-ingress@, #27) has
+# no instance to show at boot, so its file is read: each instance runs what it says.
 check "boot: every release unit that runs as a user has PrivateTmp=disconnected; agentboxd's, auditd's and keys' /tmp and /var/tmp are a tmpfs" 'n=0 bad=0
-  for u in $(grep -l "^User=" /var/lib/agentbox/current/systemd/*.service | sed "s|.*/||"); do t=$(systemctl show -P PrivateTmpEx $u) p=$(systemctl show -P MainPID $u)
+  for u in $(grep -l "^User=" /var/lib/agentbox/current/systemd/*.service | sed "s|.*/||"); do
+    case $u in *@.service) t=$(sed -n "s/^PrivateTmp=//p" /var/lib/agentbox/current/systemd/$u) p=0 ;;
+      *) t=$(systemctl show -P PrivateTmpEx $u) p=$(systemctl show -P MainPID $u) ;; esac
     echo "$u: PrivateTmpEx=$t MainPID=$p"; [ "$t" = disconnected ] || bad=1; [ "$p" = 0 ] && continue
     m=$(nsenter -t $p -m stat -f -c %T /tmp /var/tmp | sort -u); echo "  /tmp and /var/tmp: $m"; [ "$m" = tmpfs ] && n=$((n + 1)) || bad=1; done; [ $bad = 0 ] && [ $n -ge 3 ]'
 check "nftables.service masked; ntfy.service User=_ntfy; ip_local_reserved_ports covers 43000-45999" '[ "$(systemctl is-enabled nftables.service)" = masked ] && [ "$(systemctl show -p User --value ntfy.service)" = _ntfy ] && grep -q 43000-45999 /proc/sys/net/ipv4/ip_local_reserved_ports'
