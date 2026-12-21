@@ -42,7 +42,8 @@ func (s *server) taskOp(r request) reply {
 	}
 	cedar, digest, ok := parseCedar(r.Name, r.Args, r.Cedar)
 	items, iok := parseItems(r.Name, r.Args, r.ItemsCedar, r.MembersCedar)
-	if !ok || !iok {
+	label, lok := parseLabel(r)
+	if !ok || !iok || !lok {
 		return fail("bad_request")
 	}
 	var rep reply
@@ -54,11 +55,11 @@ func (s *server) taskOp(r request) reply {
 		}
 	}
 	if rep == nil {
-		rep = s.floorOp(r, receipt, cedar, digest, items)
+		rep = s.floorOp(r, receipt, cedar, digest, items, label)
 	}
 	s.denyAudit(r, rep)
 	s.recordDenial(r.Task, rep)
-	rep = s.hold(rep, r.Name, receipt)
+	rep = s.hold(rep, r.Name, receipt, sigBase(r.ReceivedAt, receipt))
 	if observeTaskOp != nil {
 		observeTaskOp(r, rep)
 	}
@@ -69,6 +70,31 @@ func (s *server) taskOp(r request) reply {
 // every reply with the in-task checks (#26, X-G2).
 var observeTaskOp func(r request, rep reply)
 
+// parseLabel reads task.op's label and resolveOnly (#31): each only on a side-effect op but ask.batch, the two of decide's
+// ops, never together, and a label only as ops.ParseLabel takes it. ok=false is bad_request.
+func parseLabel(r request) (*ops.Label, bool) {
+	o, _ := ops.Lookup(r.Name)
+	decided := o.Group == ops.GSideEffect && o.Name != "ask.batch"
+	switch {
+	case r.ResolveOnly && (!decided || r.Label != nil):
+		return nil, false
+	case r.Label == nil:
+		return nil, true
+	}
+	l, err := ops.ParseLabel(r.Label)
+	return &l, decided && err == nil
+}
+
+// sigBase is when a reply's 2 s floor counts from (#31): the gate's receipt, receivedAt, when it lies within the floor
+// before rootd's receipt, so an op decide held leaves when one it never saw would; else rootd's receipt. The 200 ms
+// floor keeps rootd's receipt: a miss leaves before decide is asked.
+func sigBase(receivedAt int64, receipt time.Time) time.Time {
+	if at := time.UnixMilli(receivedAt); !at.After(receipt) && receipt.Sub(at) <= sigFloor {
+		return at
+	}
+	return receipt
+}
+
 // floorOp is the floor, in its order (§5.2): the live row, the op, its args, the quota fence, the vendor host, an
 // executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver, the binder, the taint read and
 // the epochs Cedar's context read (#639), the standing push policy and the outcome; a push that runs reads GitHub first
@@ -76,7 +102,7 @@ var observeTaskOp func(r request, rep reply)
 // leave for their handlers after the args: a quote prices each of its items with this order from the vendor host
 // (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission binds each member (batch.go).
 // Nothing before the outcome makes a P, an INTENT or a lookup the order puts later.
-func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, digest string, items []cedarOutcome) reply {
+func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, digest string, items []cedarOutcome, label *ops.Label) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
 	if ended != nil {
 		return ended
@@ -116,7 +142,7 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 			return rep
 		}
 	}
-	bo, rep := s.bindOp(o, row, args, cedar, digest, false, receipt)
+	bo, rep := s.bindOp(o, row, args, cedar, digest, false, receipt, r.ResolveOnly)
 	if bo.c != nil {
 		defer bo.c.ticket.Close() // on every exit: what no row took goes (#738)
 	}
@@ -151,7 +177,7 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 	case verdictDeny:
 		return deny(d, "floor.outcome")
 	case verdictAsk:
-		return s.submit(o, row, c.id, b, tainted, epochs, why, digest)
+		return s.submit(o, row, c.id, b, tainted, epochs, why, digest, label)
 	}
 	var moved bool
 	if read {
@@ -192,7 +218,7 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 			rep, moved, ask = s.runEffect(o, row, ids.New(ids.Pending), rb, epochs, ex, digest, due)
 		}
 		if ask != "" {
-			return s.submit(o, row, c.id, rb, tainted, epochs, ask, digest)
+			return s.submit(o, row, c.id, rb, tainted, epochs, ask, digest, label)
 		}
 	}
 	if moved {
@@ -217,8 +243,10 @@ type boundOp struct {
 // bindOp is the floor's order from the vendor host to the binder (§5.2), for a submit and for each item of a quote
 // alike: an executor or effect, Cedar's Deny and agentboxd's policy set, the canary, the resolver and the binder. A
 // quote's item (quote) has its policy set checked once for the whole quote, and its resolver and binder read nothing
-// outside rootd.db and write nothing (bindCtx).
-func (s *server) bindOp(o ops.Op, row taskRow, args map[string]any, cedar cedarOutcome, digest string, quote bool, receipt time.Time) (boundOp, reply) {
+// outside rootd.db and write nothing (bindCtx). A resolveOnly request (#31) stops after the resolver: a hit is the
+// fixed resolved reply, with no binder, admission, INTENT or effect, and the op that follows resolves again.
+func (s *server) bindOp(o ops.Op, row taskRow, args map[string]any, cedar cedarOutcome, digest string, quote bool, receipt time.Time,
+	resolveOnly bool) (boundOp, reply) {
 	// an LLM vendor host is never on a proxy list: its route is keys (§6.2, C-G3)
 	if h, _ := args["host"].(string); o.Name == "net.allow_domain" && slices.Contains(resolve.VendorHosts, strings.TrimSuffix(strings.ToLower(h), ".")) {
 		return boundOp{}, deny(floor(ops.FloorNever, "vendor_host", o.Name), "floor.vendor_host")
@@ -247,6 +275,9 @@ func (s *server) bindOp(o ops.Op, row taskRow, args map[string]any, cedar cedarO
 	}
 	if rep := s.resolve(bo.c, o.Name, args); rep != nil {
 		return bo, rep
+	}
+	if resolveOnly {
+		return bo, reply{"ok": true, "resolveOnly": true} // the same bytes for every hit
 	}
 	var rep reply
 	if bo.read {
@@ -562,15 +593,15 @@ func (s *server) wait(d time.Duration) {
 }
 
 // hold is the one helper that holds a task op's reply after receipt (§5.2 Resolution, §5.6): NOT_FOUND_OR_NOT_OWNED
-// leaves at receipt + 200 ms, NEEDS_SIGNATURE and every ask.quote and ask.batch reply at receipt + 2 s. A reply that
+// leaves at receipt + 200 ms, NEEDS_SIGNATURE and every ask.quote and ask.batch reply at sigBase + 2 s. A reply that
 // leaves more than padLate after its floor is still sent, and adds a best-effort PAD_OVERRUN{op, code, ms}. A test
 // box's AGENTBOX_TEST_PAD_LOG gets a line for every padded reply (padLog).
-func (s *server) hold(rep reply, op string, receipt time.Time) reply {
+func (s *server) hold(rep reply, op string, receipt, sigBase time.Time) reply {
 	d, _ := rep["denial"].(ops.Denial)
 	var floor time.Duration
 	switch {
 	case op == "ask.quote" || op == "ask.batch" || d.Code == ops.NeedsSignature.String():
-		floor = sigFloor
+		floor, receipt = sigFloor, sigBase
 	case d.Code == ops.NotFoundOrNotOwned.String():
 		floor = missFloor
 	default:

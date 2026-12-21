@@ -50,7 +50,7 @@
 #          and the software authenticator, which keeps a passkey's key in a file and approves a row as approvald would
 #          (authn assert: pending.get, then pending.approve_webauthn). A tainted task's file.write gets cli_or_phone,
 #          and ntfy's alert carries its view link https://<box>/#<id> as its Click; pending.get returns exactly its P, H,
-#          text, rpId and the allow list. Assertions for :8443 and :10001 are refused, and so are a probation and a
+#          text, rpId and the allow list, with no label and tainted true (#31). Assertions for :8443 and :10001 are refused, and so are a probation and a
 #          contested passkey's, with ALERT phone_assertion records that count all four, and the row stays as it was;
 #          the passkey in probation, once confirmed, approves it, and the effect runs once, its INTENT signed
 #          <approver>:pk:<credIdHash> with a webauthn sig, and ntfy gets the settle alert "file.write <id>: executed".
@@ -574,12 +574,13 @@ check "#25 its file.write asks: NEEDS_SIGNATURE, reason tainted, channel cli_or_
 check "  ... and ntfy's alert of it carries its view link, https://<box>/#<pending id>, as its Click" 'for i in $(seq 30); do
   ntfy_msgs $TN "agentbox: ask from ph" | grep -qx "https://$BOX/#$W1 .*$W1.*" && break; sleep 1; done; ntfy_msgs $TN "agentbox: ask from ph" | grep -qx "https://$BOX/#$W1 .*$W1.*"'
 printf '{"op":"pending.get","id":"%s"}\n' $W1 > $G/get
-check "#25 approve.sock's pending.get of it, as approvald calls it: exactly P, H, its texts, rpId the box and allow $GP's passkey" '
+check "#25 approve.sock's pending.get of it, as approvald calls it: exactly P, H, its texts, rpId the box and allow $GP's passkey, and no label for a tainted task's ask (#31)" '
   approve $G/get > $G/get.out && cat $G/get.out && python3 - $G/get.out $W1 $BOX "$(h $W1)" "$(credb64 $R1)" <<PY
 import json, sys
 r = json.loads(open(sys.argv[1]).read())
-sys.exit(not (sorted(r) == ["allow", "h", "id", "ok", "p", "plaintext", "related", "rpId"] and r["ok"] is True and r["id"] == sys.argv[2] and
-              r["rpId"] == sys.argv[3] and r["h"] == sys.argv[4] and r["allow"] == [sys.argv[5]] and r["plaintext"] == {"content": "one", "diff": "one"}))
+sys.exit(not (sorted(r) == ["allow", "h", "id", "label", "ok", "p", "plaintext", "related", "rpId", "tainted"] and r["ok"] is True and r["id"] == sys.argv[2] and
+              r["rpId"] == sys.argv[3] and r["h"] == sys.argv[4] and r["allow"] == [sys.argv[5]] and r["plaintext"] == {"content": "one", "diff": "one"} and
+              r["label"] is None and r["tainted"] is True))
 PY'
 TM=$(($(date +%s) * 1000))
 check "#25 an assertion for the ntfy front's origin, :8443, is refused" '[ "$(assert -key $KD/k1 -origin https://$BOX:8443 $W1)" = "$REFUSED" ]'

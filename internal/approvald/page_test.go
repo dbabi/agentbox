@@ -459,7 +459,7 @@ func reviewCases(t *testing.T) []reviewCase {
 	reply := func(p string, edit func(m map[string]any)) string {
 		sum := sha256.Sum256([]byte(p))
 		m := map[string]any{"ok": true, "id": pnd, "p": p, "h": hex.EncodeToString(sum[:]), "plaintext": fw.Plaintext, "related": false, "rpId": box,
-			"allow": []string{"AQID"}}
+			"allow": []string{"AQID"}, "label": nil, "tainted": false}
 		if edit != nil {
 			edit(m)
 		}
@@ -474,11 +474,30 @@ func reviewCases(t *testing.T) []reviewCase {
 	}
 	sum := sha256.Sum256([]byte(fw.P))
 	out := []reviewCase{{Name: "a task's file.write", Text: reply(fw.P, nil), ID: pnd, Host: box, OK: true, Doc: &doc, H: hex.EncodeToString(sum[:])}}
-	bad := func(name, text string) { out = append(out, reviewCase{Name: name, Text: text, ID: pnd, Host: box}) }
 	set := func(k string, v any) func(m map[string]any) { return func(m map[string]any) { m[k] = v } }
-	for _, k := range []string{"ok", "id", "p", "h", "plaintext", "related", "rpId", "allow"} {
+	// #31: decide's label after the footer, render.Summary's lines, or the tainted line for a tainted task's ask
+	for name, c := range map[string]struct {
+		label   *ops.Label
+		tainted bool
+	}{"with decide's label": {&ops.Label{Choice: "suspicious", P: 0.875}, false}, "from a tainted task": {nil, true}} {
+		d := doc
+		var err error
+		if d.Summary, err = render.Summary(c.label, c.tainted); err != nil {
+			t.Fatal(err)
+		}
+		text := reply(fw.P, func(m map[string]any) { m["label"], m["tainted"] = c.label, c.tainted })
+		out = append(out, reviewCase{Name: "a task's file.write, " + name, Text: text, ID: pnd, Host: box, OK: true, Doc: &d, H: hex.EncodeToString(sum[:])})
+	}
+	bad := func(name, text string) { out = append(out, reviewCase{Name: name, Text: text, ID: pnd, Host: box}) }
+	for _, k := range []string{"ok", "id", "p", "h", "plaintext", "related", "rpId", "allow", "label", "tainted"} {
 		bad("no "+k, reply(fw.P, func(m map[string]any) { delete(m, k) }))
 	}
+	for name, l := range map[string]any{"another word": map[string]any{"choice": "safe", "p": 0.5}, "a p over 1": map[string]any{"choice": "routine", "p": 1.5},
+		"a p below 0": map[string]any{"choice": "routine", "p": -0.1}, "a p that is a string": map[string]any{"choice": "routine", "p": "0.5"},
+		"no p": map[string]any{"choice": "routine"}, "an extra key": map[string]any{"choice": "routine", "p": 0.5, "why": "trust me"}, "a string": "routine"} {
+		bad("a label with "+name, reply(fw.P, set("label", l)))
+	}
+	bad("tainted a string", reply(fw.P, set("tainted", "false")))
 	for name, e := range map[string]func(map[string]any){
 		"an extra key": set("x", 1), "ok false": set("ok", false), "another id": set("id", "pnd_01M90Q8680Y1Y2C05BDH67YDC0"),
 		"another rpId": set("rpId", "evil.tail1234.ts.net"), "the rpId with a dot": set("rpId", box+"."), "an upper-case rpId": set("rpId", strings.ToUpper(box)),

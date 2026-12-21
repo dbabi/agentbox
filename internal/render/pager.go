@@ -21,8 +21,8 @@ const (
 	minCols     = 20 // the narrowest terminal Pager writes to; moreLine takes at most 5 rows there
 )
 
-// Pager is the built-in pager (§5.4 step 5): it writes d to w, the header, the fields, the untrusted text and the
-// footer, then each of a batch's pages the same way, one line per row. A line wider than cols columns wraps onto rows
+// Pager is the built-in pager (§5.4 step 5): it writes d to w, the header, the fields, the untrusted text, the footer
+// and the summary, then each of a batch's pages the same way, one line per row. A line wider than cols columns wraps onto rows
 // that start with cont; each rune outside ASCII counts as 2 columns, the most a terminal draws one with. Only when in
 // and w are both terminals does it stop, each time the rows it wrote and the more line, wrapped the same way, fill
 // rows: Enter shows the next page, and q skips the rest of the untrusted text, with a note on each page it skips, but
@@ -86,6 +86,7 @@ func pager(w io.Writer, in io.Reader, d Doc, rows, cols int, pause bool) error {
 		add(p.Fields, false, k)
 		add(p.Text, true, k)
 		add(p.Footer, false, k)
+		add(p.Summary, false, k)
 	}
 	n, skip, noted := 0, false, -1
 	for _, r := range all {

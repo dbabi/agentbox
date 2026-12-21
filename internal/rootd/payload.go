@@ -32,9 +32,13 @@ import (
 // no counter and sends no ntfy alert (#349). A budgets.toml that doesn't parse refuses every new ask BUSY. With no
 // audit head from auditd there is no row and no budget used (#347). policy is the digest of the set that decided
 // Cedar's outcome, which rootd checked against its own: P binds it, so a policy.set since leaves a P that execute's
-// policy check refuses (#348).
-func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted bool, epochs map[string]int64, why, policy string) reply {
+// policy check refuses (#348). label is decide's (#31): the row keeps it in pending.label, outside P and H, unless the
+// task is tainted, whose ask has none; nothing else here reads it.
+func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted bool, epochs map[string]int64, why, policy string, label *ops.Label) reply {
 	agent, task := row.agent, row.task
+	if tainted {
+		label = nil
+	}
 	key, err := matchKey(o, b)
 	if err != nil {
 		log.Printf("%s task %s: match key: %v", o.Name, task, err)
@@ -92,7 +96,7 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.p")
 	}
 	if err := insertAsk(tx, askRow{id: id, task: task, agent: agent, trace: row.trace, key: key, kind: "ask", why: why, nonce: in.nonce, st: st,
-		expiresAt: in.expiresAt, now: now}); err != nil {
+		expiresAt: in.expiresAt, now: now, label: label}); err != nil {
 		log.Printf("%s task %s: pending row: %v", o.Name, task, err)
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
@@ -456,11 +460,12 @@ func legacyP(op []byte) (pendingP, bool) {
 }
 
 // pendingGet is rootd-admin.sock's pending.get{id} (§5.4 CLI step 1, #347): {ok, id, state, h, p, plaintext,
-// registryDigest, related, reason, next}. p is P's own bytes as a JSON string, which every decoder and encoder on the
-// way keeps byte for byte; plaintext holds the texts of its hash-class values while the row is open, and is {} once
-// it is final, or past its window (effState); registryDigest is the registry the laptop must share; related is
-// whether a human denied a related ask of the task (#349). A batch row adds members[{idx, id, h, p, plaintext,
-// related}]. A malformed id, a missing row and a row that isn't a valid P are one not_found.
+// registryDigest, related, reason, next, label, tainted}. p is P's own bytes as a JSON string, which every decoder and
+// encoder on the way keeps byte for byte; plaintext holds the texts of its hash-class values while the row is open,
+// and is {} once it is final, or past its window (effState); registryDigest is the registry the laptop must share;
+// related is whether a human denied a related ask of the task (#349); label and tainted are what the renderers show
+// after the footer (summaryOf, #31). A batch row adds members[{idx, id, h, p, plaintext, related}]. A malformed id, a
+// missing row and a row that isn't a valid P are one not_found.
 func (s *server) pendingGet(id string) reply {
 	var op, h, state, task string
 	var plaintext, reason, next sql.NullString
@@ -472,6 +477,7 @@ func (s *server) pendingGet(id string) reply {
 	shown, why := effState(state, reason.String, exp, approved, s.clock().UnixMilli())
 	rep := reply{"ok": true, "id": id, "state": shown, "h": h, "p": op, "plaintext": map[string]string{}, "registryDigest": ops.Digest(),
 		"related": false, "reason": why, "next": next.String}
+	rep["label"], rep["tainted"] = s.summaryOf(id)
 	if _, err := approval.ParseBatchP([]byte(op)); err != nil {
 		p, err := loadP(op, h, plaintext, openState(state))
 		if err != nil {
@@ -503,6 +509,20 @@ func (s *server) pendingGet(id string) reply {
 	}
 	rep["members"] = ms
 	return rep
+}
+
+// summaryOf is what pending.get says of row id for the renderers' summary (§5.5, #31): decide's label, nil for a row
+// with none, and whether the task was tainted when it asked, whose ask has none. A human-started P has neither.
+func (s *server) summaryOf(id string) (label any, tainted bool) {
+	var raw sql.NullString
+	var why, task string
+	if s.db.QueryRow(`SELECT label, coalesce(ask_reason, ''), task FROM pending WHERE id=?`, id).Scan(&raw, &why, &task) != nil || task == "" {
+		return nil, false
+	}
+	if l, err := ops.ParseLabel([]byte(raw.String)); raw.Valid && err == nil {
+		label = l
+	}
+	return label, why == "tainted"
 }
 
 // upgradeRows runs at every start, before recovery (#347): a row an earlier release stored holds no P this release

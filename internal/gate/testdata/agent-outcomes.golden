@@ -94,6 +94,7 @@ disk.usage DENIED_POLICY cedar
 disk.usage ok
 file.write AUDIT_UNAVAILABLE floor
 file.write BROKER_UNAVAILABLE{gate} forwarder
+file.write NOT_FOUND_OR_NOT_OWNED floor
 file.write TASK_ENDED gate
 file.write malformed result
 file.write ok

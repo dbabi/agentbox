@@ -304,3 +304,32 @@ func TestPendingGetBatch(t *testing.T) {
 		t.Errorf("a member that doesn't hold: %v\n%s", err, out)
 	}
 }
+
+// #31: the box's pending get prints decide's label after the footer, under its fixed heading, and a tainted task's
+// ask the tainted line; a reply whose label is not one of the three words with a p from 0 to 1 is refused, and none of
+// it is shown.
+func TestPendingGetSummary(t *testing.T) {
+	p := allowP("0")
+	head, tail := pendingID+`: state "pending", reason "", next ""`+"\n", "H \""+hOf(t, p)+"\"\n"
+	doc, _ := shown(t, p, map[string]string{})
+	for _, c := range []struct {
+		name    string
+		label   any
+		tainted bool
+		summary string
+	}{
+		{"a label", map[string]any{"choice": "unusual", "p": 0.42}, false, render.SummaryHead + "\n  unusual (42%)\n"},
+		{"a tainted task's ask", nil, true, render.TaintedLine + "\n"},
+		{"neither", nil, false, ""},
+	} {
+		fakeAdmin(t, strings.TrimSuffix(getLine(t, p, map[string]string{}, func(m map[string]any) { m["label"], m["tainted"] = c.label, c.tainted }), "\n"))
+		out, err := stdout(t, func() error { return run([]string{"pending", "get", "--id", pendingID}) })
+		if want := head + doc + c.summary + tail; err != nil || string(out) != want {
+			t.Errorf("%s: %v\n%s\nwant\n%s", c.name, err, out, want)
+		}
+	}
+	fakeAdmin(t, strings.TrimSuffix(getLine(t, p, map[string]string{}, func(m map[string]any) { m["label"] = map[string]any{"choice": "fine", "p": 0.4} }), "\n"))
+	if out, err := stdout(t, func() error { return run([]string{"pending", "get", "--id", pendingID}) }); err == nil || strings.Contains(string(out), "fine") {
+		t.Errorf("a label of another word: %v\n%s", err, out)
+	}
+}

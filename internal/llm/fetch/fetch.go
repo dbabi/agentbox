@@ -126,7 +126,7 @@ func fetch(ctx context.Context, c *http.Client, src, dir string, size int64, sum
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	switch {
-	case rerr != nil:
+	case rerr != nil, n < size && context.Cause(ctx) != nil: // Go's transport can end a cut body with a clean EOF (#817)
 		if c := context.Cause(ctx); c != nil {
 			rerr = c // the stall cut, or the unit's own deadline
 		}

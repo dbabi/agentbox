@@ -414,7 +414,7 @@ func TestCedarPDigest(t *testing.T) {
 	}
 	id := ids.New(ids.Pending)
 	b := bind(id, map[string]any{"path": "/srv/a/y", "content": "c"})
-	if rep := g.s.submit(o, row, id, b, false, map[string]int64{"task:" + g.task: 0}, "review", appendixD().Digest()); rep["denial"] == nil {
+	if rep := g.s.submit(o, row, id, b, false, map[string]int64{"task:" + g.task: 0}, "review", appendixD().Digest(), nil); rep["denial"] == nil {
 		t.Fatalf("submit: %v", rep)
 	}
 	if got := digestOf(id); got != appendixD().Digest() {
@@ -454,7 +454,7 @@ func TestCedarAskSameP(t *testing.T) {
 		if rep != nil {
 			t.Fatal(rep)
 		}
-		rep = g.s.submit(o, row, id, b, false, map[string]int64{"task:" + g.task: 0}, why, appendixD().Digest())
+		rep = g.s.submit(o, row, id, b, false, map[string]int64{"task:" + g.task: 0}, why, appendixD().Digest(), nil)
 		d, _ := rep["denial"].(ops.Denial)
 		var op, reason string
 		g.s.db.QueryRow(`SELECT op, coalesce(ask_reason,'') FROM pending WHERE id=?`, id).Scan(&op, &reason)
