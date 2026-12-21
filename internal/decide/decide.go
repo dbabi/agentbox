@@ -34,10 +34,11 @@ const (
 	// Hold is how long a turn waits for the instance's answer after its caller stopped waiting: llama-server works on a
 	// request to its end whether or not anyone still reads the reply, so the next turn starts only once it has (#31).
 	Hold = 5 * time.Second
-	// TextMax is how much of each free-text arg the model sees, in bytes. At 512 the densest of the gate's writes made
-	// a prompt of 298 tokens, which took all of Cap on the 4-core VM; at 384 the longest is 252 tokens, and the
-	// calibration is the same (#31).
-	TextMax = 384
+	// TextMax is how much of each free-text arg the model sees, in bytes. The model reads about 2 ms a prompt token on
+	// the 4-core test VM, and up to a fifth more while the host is busy. The densest of the gate's writes made a prompt
+	// of 298 tokens at 512 and of 252 at 384, and both ran past Cap there; at 256 it is 203 tokens, about 410 ms. The
+	// calibration is the same at all three (#31).
+	TextMax = 256
 	// Escalate is the lowest risk that makes a Run an Ask (Appendix D).
 	Escalate = 4
 

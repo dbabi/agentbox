@@ -28,10 +28,11 @@ var update = flag.Bool("update", false, "rewrite testdata/request.golden")
 // #31 TestRequestGolden: the body Risk sends, byte for byte, for an op with free text past TextMax, with a rune that
 // spans the cut, one with two free-text args and one with none. Each holds exactly its five fields: no tools, grammar,
 // schema, template kwargs or any other field reaches the instance (the CVE watch's llama.cpp triage), and the model
-// sees at most TextMax bytes of each free-text arg, cut on a rune boundary. A structural value that is not one line of
-// printable ASCII shows as JSON, so it adds no line of its own.
+// sees at most 256 bytes of each free-text arg (§5.5), cut on a rune boundary. A structural value that is not one line
+// of printable ASCII shows as JSON, so it adds no line of its own.
 func TestRequestGolden(t *testing.T) {
-	long := strings.Repeat("a", TextMax-1) + "é and the rest"
+	const cut = 256 // §5.5: of each free-text arg the model reads 256 bytes, which TextMax must be
+	long := strings.Repeat("a", cut-1) + "é and the rest" + strings.Repeat("b", 600)
 	var got bytes.Buffer
 	for _, c := range []struct {
 		op   string
@@ -70,7 +71,7 @@ func TestRequestGolden(t *testing.T) {
 	var req struct{ Messages []struct{ Content string } }
 	json.Unmarshal(b, &req)
 	_, text, _ := strings.Cut(req.Messages[1].Content, "content:\n")
-	if text != strings.Repeat("a", TextMax-1) || !utf8.ValidString(text) {
+	if text != strings.Repeat("a", cut-1) || !utf8.ValidString(text) {
 		t.Errorf("the content the model sees: %d bytes, %q...", len(text), text[len(text)-3:])
 	}
 	// a structural value that is not one line of printable ASCII goes as JSON, so it adds no line of its own
