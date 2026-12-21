@@ -6,10 +6,13 @@
 // challenge, so the passkey signs the P on screen or nothing rootd takes. tables.gen.js carries only the ops a phone
 // may approve (#737), none of which has a fixed line or asks a human to type a value.
 
-const REPLY_KEYS = ['allow', 'h', 'id', 'ok', 'p', 'plaintext', 'related', 'rpId'];
+const REPLY_KEYS = ['allow', 'h', 'id', 'label', 'ok', 'p', 'plaintext', 'related', 'rpId', 'tainted'];
 const MAX_EXPIRY = 253402300799999; // render's maxExpiry: 9999-12-31T23:59:59.999Z
 const RULE_LINE = '-'.repeat(40);
 const YES = 'Type yes to approve';
+const SUMMARY_HEAD = 'Untrusted model summary (may be attacker-influenced)';
+const TAINTED_LINE = 'tainted task: no model summary';
+const LABELS = ['routine', 'unusual', 'suspicious'];
 const RE_HEX64 = /^[0-9a-f]{64}$/;
 const RE_AGENT = /^[a-z][a-z0-9-]{0,28}$/; // approval's agent grammar
 const RE_TASK = /^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -330,6 +333,18 @@ function render(p, plaintext, sums, related) {
   return d;
 }
 
+// summary is internal/render's Summary (#31): after the footer, the tainted line for a tainted task's ask, which has no
+// label; else decide's label under its fixed heading, one of the three words and its p as a whole percent; else
+// nothing. A label that is anything else is refused.
+function summary(label, tainted) {
+  if (tainted) return [TAINTED_LINE];
+  if (label === null) return [];
+  if (!keysAre(label, ['choice', 'p']) || !LABELS.includes(label.choice) || typeof label.p !== 'number' || !(label.p >= 0 && label.p <= 1)) {
+    refuse('a label that is not one of the three words with a p from 0 to 1');
+  }
+  return [SUMMARY_HEAD, '  ' + label.choice + ' (' + Math.round(label.p * 100) + '%)'];
+}
+
 // review is the approve flow's check of pending.get's reply text for pending id id, on the page at host: the reply
 // has exactly its keys, its rpId is host, SHA-256(p) is h, p is its own RFC 8785 form, P has exactly P's keys and only
 // safe integers, the op is one tables.gen.js carries (a reversible one) and a task's, in no batch, and each plaintext is
@@ -338,7 +353,7 @@ async function review(text, id, host) {
   const r = parseJSON(text);
   if (keysAre(r, ['ok', 'reason']) && r.ok === false) throw new Refused(r.reason === 'not_found' ? MSG.not_found : MSG.refused);
   if (!keysAre(r, REPLY_KEYS) || r.ok !== true || r.id !== id || r.rpId !== host || typeof r.p !== 'string' || typeof r.h !== 'string' ||
-    !RE_HEX64.test(r.h) || typeof r.related !== 'boolean' || !Array.isArray(r.allow) || r.allow.length === 0) {
+    !RE_HEX64.test(r.h) || typeof r.related !== 'boolean' || typeof r.tainted !== 'boolean' || !Array.isArray(r.allow) || r.allow.length === 0) {
     refuse('not a pending.get reply');
   }
   const allow = r.allow.map((c) => unb64(c, 1, 1023) || refuse('not a credential id'));
@@ -357,6 +372,7 @@ async function review(text, id, host) {
   }
   if (!keysAre(p.quotes, ['taskDeny', 'taskItems', 'traceDeny', 'traceItems'])) refuse('not quotes');
   const doc = render(p, r.plaintext, await digests(r.plaintext), r.related);
+  doc.summary = summary(r.label, r.tainted);
   return {doc, challenge: Uint8Array.from(r.h.match(/../g), (x) => parseInt(x, 16)), allow};
 }
 
@@ -431,7 +447,7 @@ async function approvePage(id) {
     say(e instanceof Refused && Object.values(MSG).includes(e.message) ? e.message : MSG.refused);
     return;
   }
-  for (const k of ['header', 'fields', 'text', 'footer']) $(k).textContent = r.doc[k].join('\n');
+  for (const k of ['header', 'fields', 'text', 'footer', 'summary']) $(k).textContent = r.doc[k].join('\n');
   $('doc').hidden = false;
   say(MSG.read);
   once('Approve with passkey', async () => {

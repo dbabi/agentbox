@@ -97,7 +97,7 @@ function kindChecks() {
   for (const c of read('kinds.json')) check(S.kindValid(c.kind, c.v) === c.ok, 'kind ' + c.kind + ' ' + show(c.v) + ': want ' + c.ok);
 }
 
-const same = (a, b) => ['header', 'fields', 'text', 'footer', 'prompts'].every((k) => JSON.stringify(a[k] || []) === JSON.stringify(b[k] || []));
+const same = (a, b) => ['header', 'fields', 'text', 'footer', 'summary', 'prompts'].every((k) => JSON.stringify(a[k] || []) === JSON.stringify(b[k] || []));
 
 async function renderChecks() {
   let took = 0;

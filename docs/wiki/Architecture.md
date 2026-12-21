@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app accounts and `app.status`; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app accounts, `app.status` and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -72,7 +72,7 @@ the task gate in `agentboxd`, built in milestone 3;
 the task container, with rootd's agent accounts, task start and stop, and attach sessions, built in milestone 4;
 the proxy, the keys broker and the git service, built in milestone 5;
 and Cedar policy in `agentboxd`, rootd's pending operations and signed approvals, and `agentbox-approvald`, built in milestone 6.
-The agent bus, memory and decide don't exist yet.
+The agent bus and memory don't exist yet. Of decide, only its risk check is built (milestone 7).
 
 ## Principles
 
@@ -81,7 +81,7 @@ These eight rules shape the whole design.
 1. **Models propose, code decides.**
    No model output grants a permission.
    A model can only add friction, such as an extra approval.
-   *Built in part: Cedar policies and rootd's floor decide every request (milestone 6). decide, the helper on a local model that may add friction, is designed (milestone 7).*
+   *Built in part: Cedar policies and rootd's floor decide every request (milestone 6). decide, the helper on a local model, can only turn a run into an ask (milestone 7).*
 2. **Agents never change the running OS.**
    OS changes are installed offline into a copy of the OS, called a generation.
    The box boots the new generation once, and keeps it only if a health check passes.
@@ -262,13 +262,13 @@ Each service runs as its own Linux user, with only the access it needs.
 | Service | Runs as | Job | Status |
 |---|---|---|---|
 | `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Its generation code is built. OS operations for agents are designed (milestone 7). |
-| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). The agent bus, memory and decide are designed (milestones 7 and 8). |
+| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). The agent bus and memory are designed (milestone 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels task traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
 | `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Each write waits for an approver's signature from the laptop (milestone 6). [Git and GitHub](Git-and-GitHub.md) |
 | `agentbox-approvald` | `agentbox-approve` | Serves the phone approval page. Holds no keys. Has no network: it gets its one listener, `127.0.0.1:43100`, from systemd. | Built (milestone 6): the page and its relay of three calls to rootd, tested in headless Chrome, not yet on a phone. [Phone](Phone.md) |
-| `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Built (milestone 7): both instances, on the CPU only, with one pinned model the box fetches. decide, which will call the second instance, is designed. |
+| `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Built (milestone 7): both instances, on the CPU only, with one pinned model the box fetches. decide, in `agentboxd`, calls the second instance. |
 | ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: you install it; rootd writes and checks its serve config (milestone 6). [Phone](Phone.md) |
 
 - rootd is the only agentbox service that runs as root.
@@ -668,7 +668,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### decide
 
-*Designed (milestone 7). Its local model, `agentbox-llm@decide`, runs today, but nothing calls it yet.*
+*Built in part (milestone 7): the risk check and its labels for approvers. Event triage, injection screening and memory labels are designed.*
 
 - decide is a typed helper on a local model.
   It returns a choice, a score or a yes or no.
@@ -677,6 +677,9 @@ Each service runs as its own Linux user, with only the access it needs.
   It never removes one.
 - Its labels never enter P or H.
   Reviewers see them last, under a heading that marks them as untrusted.
+- For a clean task's side-effect operation other than a batch, `agentboxd` asks decide how risky it looks.
+  A high risk turns a run into an ask.
+  A tainted task's operations never reach decide.
 
 ### Today's stand-in
 

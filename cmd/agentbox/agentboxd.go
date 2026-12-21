@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/decide"
 	"agentbox/internal/gate"
+	"agentbox/internal/llm"
 	"agentbox/internal/mcp"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
@@ -86,7 +88,9 @@ func cmdAgentboxd(args []string) error {
 		},
 		BudgetLeft: func(task string) ([]byte, error) {
 			return lineCall(*rootdSock, map[string]any{"op": "budget.left", "task": task}, cedarWait)
-		}}
+		},
+		// decide's instance (§5.5, #31): with no model there is no socket, and decide is off
+		Risk: decide.New(llm.DecideSock).Risk}
 	s.Policy.Store(set)
 	if os.Getenv("AGENTBOX_TEST_CLI") == "sh" {
 		s.CLIs = append(s.CLIs, "sh") // test boxes only: the prompt runs as a shell script in the task

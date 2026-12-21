@@ -327,7 +327,9 @@ func pendingShow(id string, w io.Writer) error {
 		d, err = render.Batch(bp, ms) // an ask.batch: one page per member (#358)
 	} else {
 		o, _ := ops.Lookup(p.Name)
-		d, err = render.Single(o, p, rep.Plaintext, rep.Related)
+		if d, err = render.Single(o, p, rep.Plaintext, rep.Related); err == nil {
+			d.Summary, err = rep.summary() // after the footer: decide's label, untrusted (#31)
+		}
 	}
 	if err == nil {
 		rows, cols := 0, 0

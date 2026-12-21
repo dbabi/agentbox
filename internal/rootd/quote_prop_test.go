@@ -266,7 +266,7 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 		if len(quoted) == len(filled) && o.Rootd {
 			g.ans["exists"], g.ans["contains"], g.ans["tip"] = true, true, str(quoted, "dstOid")
 			dig := g.s.policy.Load().Digest()
-			bo, rep := g.s.bindOp(o, taskRow{task: task, agent: "claude", uid: 70001}, quoted, cedarOutcome{v: verdictRun}, dig, false, time.Time{})
+			bo, rep := g.s.bindOp(o, taskRow{task: task, agent: "claude", uid: 70001}, quoted, cedarOutcome{v: verdictRun}, dig, false, time.Time{}, false)
 			if bo.c != nil {
 				bo.c.ticket.Close() // a CAS binder's admission: its object and the agent's slot go, as a submit's would with no row
 			}

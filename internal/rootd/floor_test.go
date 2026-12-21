@@ -547,7 +547,7 @@ func TestReplyFloors(t *testing.T) {
 		{sig, "repo.push", sigFloor + time.Second, sigFloor + time.Second, 1},
 	} {
 		now = t0.Add(c.took)
-		s.hold(c.rep, c.op, t0)
+		s.hold(c.rep, c.op, t0, t0)
 		var got []map[string]any
 		if c.overs == 1 {
 			select {

@@ -107,11 +107,13 @@ type Config struct {
 	TestRegistry                 string
 
 	// the local LLM (llm.go, #287): how llm.recycle and the status read, stop and start the instance units (nil:
-	// systemctl), the cgroup tree a recycle finds the old instance's processes in ("" is /sys/fs/cgroup), and the
-	// pinned model the status and the model watch look for ("" is llm.Model)
+	// systemctl), the cgroup tree a recycle finds the old instance's processes in ("" is /sys/fs/cgroup), the pinned
+	// model the status and the model watch look for ("" is llm.Model), and decide's socket the decide watch looks for
+	// ("" is llm.DecideSock, #31)
 	Systemctl  func(args ...string) ([]byte, error)
 	CgroupRoot string
 	Model      string
+	DecideSock string
 	// AppImages holds each app's image store, app-<M>, where its builds run (#748); "" is accounts.App.Images's dir
 	AppImages string
 }
@@ -160,6 +162,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		{"pending", "notified", pendingNotified},                                                                                           // #349
 		{"pending", "sig", "TEXT CHECK(sig IS NULL OR json_valid(sig))"},                                                                   // #24
 		{"pending", "policy_id", "TEXT"},                                                                                                   // #303
+		{"pending", "label", pendingLabel},                                                                                                 // #31
 		{"task_registry", "result_sha256", "TEXT"}, {"task_registry", "result_len", resultLen}, {"task_registry", "reported", reportedCol}, // #355
 		{"task_denials", "n", denialsN}} { // #355
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
@@ -434,7 +437,7 @@ func Run(cfg Config) error {
 	go s.sweepLoop(ctx)            // recovery's sweep, every 60 s: approved rows to the runner, executing ones to Reconcile
 	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
 	go s.baseLoop(ctx)             // the listed bases with no archive, at once and hourly (#173)
-	go s.modelLoop(ctx)            // the pinned local LLM model: ALERT model_missing after an hour without it (#287)
+	go s.modelLoop(ctx)            // the pinned local LLM model, and decide's socket: ALERT model_missing, decide_off (#287, #31)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
 	s.refreshShares()
@@ -734,6 +737,12 @@ type request struct {
 	// task.op (#615): the length of the task's request line as agentboxd read it, which the floor holds to the gate's
 	// cap with the args. It can only refuse: a request that leaves it out is held to its args' length alone
 	LineLen int `json:"lineLen,omitempty"`
+	// task.op (#31): resolveOnly has the floor validate and resolve the op and nothing more, before agentboxd asks decide;
+	// label is decide's {choice, p} for a side-effect op of a clean task, outside P and H; receivedAt is the gate's
+	// receipt in Unix ms, which the 2 s floor counts from when it lies within 2 s before rootd's own
+	ResolveOnly bool            `json:"resolveOnly,omitempty"`
+	Label       json.RawMessage `json:"label,omitempty"`
+	ReceivedAt  int64           `json:"receivedAt,omitempty"`
 	// task.start, task.stop and task.new (§4.2); agent.attach takes cli too
 	Origin string `json:"origin,omitempty"`
 	Reason string `json:"reason,omitempty"`
@@ -939,9 +948,9 @@ func (s *server) admin(r request, p peer) reply {
 		return s.auditWho(r)
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
-		// the triage agent (#755), and the local LLM's model and instances (#287)
+		// the triage agent (#755), the local LLM's model and instances (#287), and decide's socket (#31)
 		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
-			"model": s.modelStatus()}
+			"model": s.modelStatus(), "decide": s.decideStatus()}
 	case "unit.failed":
 		return s.unitFailed(r, p)
 	case "onfailure.set":

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Week 4 agentboxd gate (PLAN.md row 4; ARCHITECTURE.md §2, §2.1, §5.2, §5.6, §9) on the local QEMU VM, arm64 UEFI,
 # none mode, through the real agentboxd, rootd and auditd.
-#   hack/agentboxd-gate.sh [uefi|bios] [install|checks|cedar ...]   default: install checks, in order
+#   hack/agentboxd-gate.sh [uefi|bios] [install|checks|cedar|decide ...]   default: install checks, in order
 # uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the units and gen/ arrive the real way.
 # checks   agentboxd runs with PrivateNetwork and AF_UNIX only. A task that `agentbox task new` starts through rootd's
@@ -41,8 +41,24 @@
 #          an agentboxd restart the rebound task's write still runs. #639: under the forbid again, that client's Run of
 #          a clean task's repo.create, on the taint epochs agentboxd's Cedar read before the task tainted itself, is
 #          BUSY with no P and no repo, and the same request through the task's gate is DENIED_POLICY. The chain verifies.
-# After the last stage, agent remove takes gt and gc off the box: host-gates runs its later gates there, and
-# quota-ntfy's expect no agent.
+# decide   #31 (ARCHITECTURE.md §5.5, §10, Appendix D), agentboxd's decide on the real agentbox-llm@decide: the host
+#          stages the pinned model from its cache (hack/llm-gate/model.sh) for the fetch unit's root step to install, and
+#          the box half is hack/agentboxd-gate/decide.sh, with tasks rootd starts with no launch, its test file.write
+#          effect and the apps AGENTBOX_TEST_APPS makes. Only agentbox can connect to decide's socket. A tainted task's
+#          write makes no call to the instance and its ask has no label; pending get says "tainted task: no model
+#          summary". Of 40 benign writes (hack/agentboxd-gate/decide.py's, code, docs and config, more than half of them
+#          past the 256 bytes decide reads) at most 2 escalate; of 200 calls none fails or times out and p99 is 0.6 s or
+#          less; while another agent floods decide from 8 connections, the 40 escalate at most twice. Then a stand-in on
+#          decide's socket (hack/agentboxd-gate/standin) whose reply a marker in the text picks: risk 4 makes a clean
+#          write ask, with label suspicious at p 0.85 in its row only, which pending get prints after the footer under
+#          the untrusted heading, and which no task reply, ask.status or ntfy alert holds; a bad reply makes it ask with
+#          no label; a risk 4 500 ms late still leaves 2 s after the request (receivedAt); ask.quote, ask.batch and
+#          1,000 misses make no call, and each miss leaves 200-205 ms after rootd's receipt (its pad log). With no socket
+#          a clean write runs, rootd raises one ALERT decide_off and one ntfy alert, and status says decide is off. The
+#          model goes again after. The chain verifies. For a failed latency check, the log lists each slow call, the
+#          VM's CPU pressure and the model's time a prompt token, and .vm/decide-hostload.txt the host's load every 10 s.
+# After the last stage, agent remove takes gt, gc and decide's dt, dx and df off the box: host-gates runs its later
+# gates there, and quota-ntfy's expect no agent.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -517,14 +533,34 @@ rm -f $D/50-gate-test.conf $DG/50-gate-test.conf; systemctl daemon-reload; rm -r
 echo "fails=$fails"
 EOF
   ;;
-*) die "unknown stage $s (install, checks or cedar)" ;;
+decide)
+  up
+  # shellcheck source=hack/llm-gate/model.sh
+  . hack/llm-gate/model.sh
+  model_cache || die "the pinned model: no copy on the host that matches the pin ($MODEL_CACHE)"
+  model_stage || die "copying the pinned model into the box's stage dir"
+  GA=arm64; [ "$BOOT" = uefi ] || GA=amd64
+  GOOS=linux GOARCH=$GA CGO_ENABLED=0 go build -o "$VM/decide-standin" ./hack/agentboxd-gate/standin || die "build the decide stand-in"
+  { echo x; cat "$VM/decide-standin"; } |
+    hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/dg && cat > /run/dg/standin && chmod 0755 /run/dg/standin"' || die "copy the stand-in"
+  # the host's load every 10 s while the box half runs, in UTC as the box's journal is: its latency checks need a quiet
+  # host, and a failed one is read against this. It ends with the stage, or with this script
+  while kill -0 $$ 2>/dev/null; do printf '%s load %s; busiest: %s\n' "$(date -u +%H:%M:%S)" "$(uptime | sed 's/.*load average[s]*: //')" \
+    "$(ps -A -o pcpu= -o comm= | sort -rn | head -3 | awk '{c = $0; sub(/^ *[0-9.]+ +/, "", c); n = split(c, p, "/"); printf "%s %s%%  ", p[n], $1}')"; sleep 10; done \
+    > "$VM/decide-hostload.txt" 2>&1 &
+  hl=$!
+  { printf 'mkdir -p /run/dg && cat > /run/dg/decide.py <<"DGEOF"\n'; cat hack/agentboxd-gate/decide.py; printf 'DGEOF\n'
+    cat hack/agentboxd-gate/decide.sh; } | guest
+  { kill $hl && wait $hl; } 2>/dev/null || : # the shell reports a killed job on stderr: not for the log
+  ;;
+*) die "unknown stage $s (install, checks, cedar or decide)" ;;
 esac; done
-# the agents checks and cedar add go after the last stage, since cedar takes over checks' gt
+# the agents checks, cedar and decide add go after the last stage, since cedar takes over checks' gt
 ! running || guest <<'EOF'
 fails=0
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 B=/var/lib/agentbox/current/bin/agentbox
-check "agent remove gt and gc: no agent is left active" 'for a in gt gc; do
+check "agent remove gt, gc, dt, dx and df: no agent is left active" 'for a in gt gc dt dx df; do
   ! $B agent list | grep -qF "\"name\":\"$a\",\"active\":true" || $B agent remove --name $a || exit 1; done; ! $B agent list | grep -qF "\"active\":true"'
 echo "fails=$fails"
 EOF
