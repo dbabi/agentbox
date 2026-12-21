@@ -8,5 +8,5 @@ luks.key
 /dist/
 /.fuzz/
 
-# Python bytecode, from running docs/demo/record.py without -B
+# Python bytecode
 __pycache__/

@@ -2,7 +2,7 @@
 """Record the agentbox demos from a real box, then render each as a GIF and an MP4.
 
 Run it from the top of the checkout, on the Mac whose QEMU VM is the box. docs/demo/README.md says how to make the
-box and what this script sets up. It needs python3, minisign, asciinema, agg and ffmpeg.
+box and what this script sets up. It needs python3, minisign, asciinema, agg, ffmpeg and jq.
 
   python3 docs/demo/record.py [--scene main|undo|fallback] [--keep] [--render-only]
 
@@ -114,6 +114,7 @@ def laptop(d):
     os.makedirs(os.path.join(d, "bin"))
     os.makedirs(os.path.join(d, "home", ".ssh"), mode=0o700)
     sh("tar", "-xzf", cli, "-C", os.path.join(d, "bin"), "agentbox")
+    os.symlink(shutil.which("jq"), os.path.join(d, "bin", "jq"))  # main's TAINT step runs it here; Homebrew's is off PATH
     key = os.path.join(d, "home", ".ssh", "approver")  # the test seed's approver #1, a throwaway key in .vm
     shutil.copyfile(os.path.join(VM, "id_vm"), key)
     os.chmod(key, 0o600)
@@ -435,8 +436,10 @@ def fallback_scene(t):
     sudo(t, "ssh -t box sudo -i", ROOTSH)
     shows(t.line("agentbox os status", ROOTSH, timeout=60), *GEN1, "failed:", gen)
     t.pump(2.5)
-    shows(t.line("journalctl -b -1 -o cat -g 'boot dir|not committed' | tail -n 3", ROOTSH, timeout=60),
-          f"not {gen}'s boot dir", f"boot deadline: {gen} is not committed")
+    # the deadline names the boot entry, agentbox-gen-N-<kernel>. "boot deadline:", with its colon, is the deadline's own
+    # line: health's "trial ... not committed yet" line names the boot deadline too, without one
+    shows(t.line("journalctl -b -1 -o cat -g 'boot dir|boot deadline:' | tail -n 2", ROOTSH, timeout=60),
+          f"not {gen}'s boot dir", f"boot deadline: agentbox-{gen}-", "is not committed; rebooting")
     t.pump(4)
 
 
@@ -471,7 +474,9 @@ def record(d, scene, cast):
             die(f"asciinema exited {status}")
     with open(os.path.join(d, "out.cast")) as f:
         rec = f.read()
-    # nothing key-shaped or private goes public: no whole canary, no path or host name of this Mac
+    # typed text is one event per character, and output splits at the pty's reads: check the joined screen too
+    rec += "\n" + ANSI.sub("", "".join(e[2] for e in (json.loads(l) for l in rec.split("\n")[1:] if l) if e[1] == "o"))
+    # nothing key-shaped or private goes public: no whole canary, and not this Mac's scratch dir, home dir or host name
     host = platform.node().split(".")[0]
     for what, hit in (("a whole canary", CANARY.search(rec)), ("the scratch dir", d in rec),
                       ("this Mac's home dir", os.path.expanduser("~") in rec),
@@ -503,7 +508,7 @@ def main():
     if scene not in SCENES or set(args) - {"--keep", "--render-only"}:
         die("usage: python3 docs/demo/record.py [--scene main|undo|fallback] [--keep] [--render-only]")
     render_only = "--render-only" in args
-    for tool in ("agg", "ffmpeg", "ffprobe") if render_only else ("minisign", "asciinema", "agg", "ffmpeg", "ffprobe"):
+    for tool in ("agg", "ffmpeg", "ffprobe") if render_only else ("minisign", "asciinema", "agg", "ffmpeg", "ffprobe", "jq"):
         if not shutil.which(tool):
             die(f"{tool} not installed (brew install {'ffmpeg' if tool == 'ffprobe' else tool})")
     cast = os.path.join(OUT, SCENES[scene] + ".cast")
