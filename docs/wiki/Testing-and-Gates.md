@@ -911,6 +911,9 @@ caffeinate -i hack/agentboxd-gate.sh install decide
 
 It writes `PASS` and `FAIL` lines to `.vm/agentboxd-gate.txt` and command output to `.vm/agentboxd-gate.log`.
 Its latency checks need a quiet Mac: run no other VM or heavy job beside it.
+While the stage runs, `.vm/decide-hostload.txt` records the Mac's load and its three busiest processes every 10 s.
+The log also lists each slow call to the model, and the share of time the VM's processes waited for a CPU.
+With these, a failed latency check shows whether the Mac or the model was slow.
 
 ### What the milestone 7 gates prove
 

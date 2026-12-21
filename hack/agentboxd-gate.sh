@@ -55,7 +55,8 @@
 #          no label; a risk 4 500 ms late still leaves 2 s after the request (receivedAt); ask.quote, ask.batch and
 #          1,000 misses make no call, and each miss leaves 200-205 ms after rootd's receipt (its pad log). With no socket
 #          a clean write runs, rootd raises one ALERT decide_off and one ntfy alert, and status says decide is off. The
-#          model goes again after. The chain verifies.
+#          model goes again after. The chain verifies. For a failed latency check, the log lists each slow call and the
+#          VM's CPU pressure, and .vm/decide-hostload.txt the host's load every 10 s.
 # After the last stage, agent remove takes gt, gc and decide's dt, dx and df off the box: host-gates runs its later
 # gates there, and quota-ntfy's expect no agent.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
@@ -542,8 +543,15 @@ decide)
   GOOS=linux GOARCH=$GA CGO_ENABLED=0 go build -o "$VM/decide-standin" ./hack/agentboxd-gate/standin || die "build the decide stand-in"
   { echo x; cat "$VM/decide-standin"; } |
     hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/dg && cat > /run/dg/standin && chmod 0755 /run/dg/standin"' || die "copy the stand-in"
+  # the host's load every 10 s while the box half runs, in UTC as the box's journal is: its latency checks need a quiet
+  # host, and a failed one is read against this. It ends with the stage, or with this script
+  while kill -0 $$ 2>/dev/null; do printf '%s load %s; busiest: %s\n' "$(date -u +%H:%M:%S)" "$(uptime | sed 's/.*load average[s]*: //')" \
+    "$(ps -A -o pcpu= -o comm= | sort -rn | head -3 | awk '{c = $0; sub(/^ *[0-9.]+ +/, "", c); n = split(c, p, "/"); printf "%s %s%%  ", p[n], $1}')"; sleep 10; done \
+    > "$VM/decide-hostload.txt" 2>&1 &
+  hl=$!
   { printf 'mkdir -p /run/dg && cat > /run/dg/decide.py <<"DGEOF"\n'; cat hack/agentboxd-gate/decide.py; printf 'DGEOF\n'
     cat hack/agentboxd-gate/decide.sh; } | guest
+  kill $hl 2>/dev/null || :
   ;;
 *) die "unknown stage $s (install, checks, cedar or decide)" ;;
 esac; done

@@ -47,6 +47,13 @@ busy() { for i in $(seq 1 "$(nproc)"); do (chrt --idle 0 sh -c 'while :; do :; d
 idle() { pkill -f '[w]hile :; do :; done' || :; }
 # note RE: the last check's summary line that RE matches, in the log whether the check passed or not
 note() { grep -E "$1" $G/out | sed 's/^/  = /' || :; }
+# slow TASK MS: for the log, each of TASK's decide calls over MS ms: its time, its place among the task's calls and in
+# decide.py's 40 writes, its ms and why it failed. A host stall hits any write; the densest write's own time, one place
+slow() { journalctl -b -u $U -o short-precise | grep "decide task=$1 " | awk -v t="$2" 'match($0, / ms=[0-9]+/) {
+  ms = substr($0, RSTART + 4, RLENGTH - 4) + 0; n++; f = index($0, " failed: ")
+  if (ms > t) printf "  > %s call %d, write %d: %d ms%s\n", $3, n, (n - 1) % 40, ms, f ? ", " substr($0, f + 9) : "" }' || :; }
+# pressure: for the log, the VM's CPU pressure (the share of time a task waited for a CPU), over 10 s, 60 s and 300 s
+pressure() { sed -n 's/^some avg10=\([0-9.]*\) avg60=\([0-9.]*\) avg300=\([0-9.]*\).*/  > VM CPU pressure: \1% \2% \3%/p' /proc/pressure/cpu 2>/dev/null || :; }
 
 # --- the real instance (#287), on the model the host staged ---
 systemctl stop ntfy.service # ntfy alerts stay in rootd's outbox, where the checks read them
@@ -85,6 +92,7 @@ check "of 200 calls (the 40 benign writes five times over), none times out or fa
   echo "decide ms: p50 $(sed -n 100p $G/ms), p90 $(sed -n 180p $G/ms), p99 $(sed -n 198p $G/ms), max $(tail -1 $G/ms); escalated $(grep -cE " risk=(4|5) " $G/l200)" &&
   { grep " failed: " $G/l200 || :; } && [ "$(grep -c " risk=[1-5] label=" $G/l200)" = 200 ] && ! grep -q " failed: " $G/l200 && [ "$(sed -n 198p $G/ms)" -le 600 ]'
 note "^decide ms: "
+slow "$T2" 450; pressure
 F1=$(start df) T3=$(start dt)
 check "while df floods decide from 8 connections, dt's 40 benign writes escalate at most 2 times, each call waiting its turn" '
   [ -n "$F1" ] && [ -n "$T3" ] && rm -f $G/stop || exit 1
@@ -93,6 +101,8 @@ check "while df floods decide from 8 connections, dt's 40 benign writes escalate
   echo "dt escalated $e of 40, its decide ms at most $(ms $G/lt | tail -1); df had $(wc -l < $G/lf) decide calls, $(grep -c " failed: " $G/lf || :) of them out of time" &&
   [ "$(grep -c " risk=[1-5] label=" $G/lt)" = 40 ] && [ "$e" -le 2 ] && [ "$(wc -l < $G/lf)" -ge 40 ]'
 note "^dt escalated "
+slow "$T3" 1000; pressure
+grep -o " failed: .*" $G/lf 2>/dev/null | sort | uniq -c | sed 's/^ */  > df: /' || :
 check "agentbox status fills its decide section: the socket, state on" '$B status > $G/st && sect decide < $G/st > $G/sd && cat $G/sd &&
   grep -qx "  socket: $DS" $G/sd && grep -qx "  state: on" $G/sd'
 
