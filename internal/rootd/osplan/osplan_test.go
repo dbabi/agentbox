@@ -519,9 +519,11 @@ func TestUnitArgv(t *testing.T) {
 		}
 		// no unix socket at all, as in osbuild-pull@ and the model fetch: sockets outside agentbox's dirs, such as
 		// tailscaled's, take uid 0 too, and an _apt download would reach them
+		// plan: an empty allow-list, which systemd-run sends as one that denies every family; "none" would go to
+		// PID 1 as a family name, and it refuses the unit
 		want := "RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK"
 		if m == ModePlan {
-			want = "RestrictAddressFamilies=none"
+			want = "RestrictAddressFamilies="
 		}
 		var fam []string
 		for _, p := range Props(m) {

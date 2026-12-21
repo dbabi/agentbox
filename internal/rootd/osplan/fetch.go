@@ -85,7 +85,9 @@ func Props(mode string) []string {
 		"Environment=APT_CONFIG=/etc/apt/apt.conf LC_ALL=C DEBIAN_FRONTEND=noninteractive", "MemoryMax=2G",
 		"RuntimeMaxSec=" + strconv.Itoa(int(Timeouts[mode].Seconds()))}
 	if mode == ModePlan {
-		return append(p, "PrivateNetwork=yes", "RestrictAddressFamilies=none")
+		// an empty allow-list: over D-Bus it denies every family (systemd 259's PID 1 takes "none" as a family name
+		// there, and refuses the unit)
+		return append(p, "PrivateNetwork=yes", "RestrictAddressFamilies=")
 	}
 	return append(p, "IPAddressDeny="+strings.Join(append(append([]string{}, fw.Private4...), fw.Private6...), " "),
 		"IPAddressAllow=127.0.0.53", "RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK")

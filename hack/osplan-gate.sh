@@ -12,7 +12,8 @@
 #           127.0.0.1:43100 and an app's :45001 get no answer (the IP filter drops them: EPERM or a timeout, never a
 #           refusal from the port), while resolved's stub still answers; it can open no unix socket, so rootd's admin
 #           socket, auditd's rootd.sock and systemd's private socket can't be reached, and it can't read sshd's host key;
-#           without them root reaches approvald and those sockets and reads the key.
+#           a unit with the plan unit's properties opens no socket of any family; without them root reaches approvald
+#           and those sockets and reads the key.
 # plan      a task's os.pkg.install{hello} asks: its plan unit ran, nothing downloaded, and pending get shows each entry's
 #           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. Root's os
 #           plan runs the lists, plan and debs units and keeps the plan, its .debs, lists and apt config in
@@ -146,9 +147,9 @@ $A osbuild fetch lists --props > $G/props
 cat > $G/probe.py <<'P'
 import errno, socket
 for port in (43100, 45001):
-    s = socket.socket()
-    s.settimeout(5)
     try:
+        s = socket.socket()
+        s.settimeout(5)
         s.connect(("127.0.0.1", port))
         print(port, "connected")
     except TimeoutError:  # the unit's IP filter drops the SYN: no answer, not even a refusal
@@ -188,6 +189,10 @@ check "from a unit with osbuild-fetch@'s properties, 127.0.0.1:43100 and :45001 
   grep -Eqx "43100 (EPERM|timeout)" $G/probe.out && grep -Eqx "45001 (EPERM|timeout)" $G/probe.out && grep -q "^stub [0-9]" $G/probe.out'
 check "  ... and it opens no unix socket, so rootd's admin socket, auditd's rootd.sock and systemd's private socket are out of its reach, nor reads sshd's host key" 'grep -qx "af_unix EAFNOSUPPORT" $G/probe.out &&
   [ "$(grep -c "^unix " $G/probe.out)" = 3 ] && ! grep -q "^unix .* connected$" $G/probe.out && grep -q "^hostkey " $G/probe.out && ! grep -qx "hostkey read" $G/probe.out'
+$A osbuild fetch plan --props > $G/props-plan
+check "  ... and from a unit with the plan unit's properties, no socket opens: neither 127.0.0.1:43100 nor a unix socket" 'set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $G/props-plan;
+  systemd-run --quiet --wait --pipe --collect "$@" python3 /run/osplan-probe.py > $G/probe-plan.out 2>&1; cat $G/probe-plan.out;
+  grep -qx "43100 EAFNOSUPPORT" $G/probe-plan.out && grep -qx "af_unix EAFNOSUPPORT" $G/probe-plan.out && ! grep -q " connected$" $G/probe-plan.out'
 python3 /run/osplan-probe.py > $G/probe-root.out 2>&1
 check "  ... without them, root reaches approvald and those sockets, and reads the host key" 'cat $G/probe-root.out; grep -qx "43100 connected" $G/probe-root.out && grep -qx "af_unix allowed" $G/probe-root.out &&
   [ "$(grep -c "^unix .* connected$" $G/probe-root.out)" = 3 ] && grep -qx "hostkey read" $G/probe-root.out'
