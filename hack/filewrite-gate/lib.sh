@@ -92,6 +92,12 @@ phone() { setpriv --reuid=agentbox-approve --regid=agentbox-approve --clear-grou
 tree() { find "$1" -mindepth 1 \( -type f -exec sha256sum {} + -o -type d -print -o -type l -print \) 2>/dev/null | LC_ALL=C sort; }
 # budget KEY=VALUE...: budgets.toml with just those keys, through budget.set
 budget() { for kv; do echo "${kv%%=*} = ${kv#*=}"; done | $B budget set >/dev/null; }
+# busy: a SCHED_IDLE loop on each CPU while the floors are timed, as m6-v53 runs (hack/v53-gate/checks.sh): any daemon
+# or probe that wakes preempts it at once. A VM CPU that sits idle on a Mac host wakes late, by up to 15 ms, and so
+# does every sleep it runs, so without the loops the floors' times would be the host's. idle stops them
+busy() { for i in $(seq 1 "$(nproc)"); do (chrt --idle 0 sh -c 'while :; do :; done' &); done; }
+idle() { pkill -f '[w]hile :; do :; done' || :; }
+busyn() { ps -eo cls=,args= | grep -c '^ *IDL sh -c while :; do :; done'; }
 
 # writer.py SOCK AGENT TASK DIGEST EPOCHS PATH N TAG: N file.write requests of a fake agentboxd on rootd.sock, one
 # connection each, each a new content; a JSON summary: the count of each outcome (ok, or code:what), the slowest

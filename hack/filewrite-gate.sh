@@ -13,7 +13,8 @@
 #          kept in CAS under file:<M>:<sha256 of path>; a path with NUL, LF, .., // or a space is INVALID_ARGS at
 #          /path, from agentboxd and from rootd's own check; another agent's app and a missing one are the same
 #          NOT_FOUND_OR_NOT_OWNED bytes, each 200-215 ms after the request and 200-205 ms from rootd's receipt to its
-#          send in its pad log (AGENTBOX_TEST_PAD_LOG), as m6-v53 times them; a tainted task's write asks on
+#          send in its pad log (AGENTBOX_TEST_PAD_LOG), timed as m6-v53 times them, with a SCHED_IDLE loop on each
+#          VM CPU (an idle one on a Mac host wakes up to 15 ms late); a tainted task's write asks on
 #          cli_or_phone, its P a line diff; a tainted creation asks on cli, approve.sock's pending.get is not_found
 #          and its approve_webauthn refused, with an ALERT phone_ineligible; a second name added after the bind
 #          refuses the approved write STALE{cas_changed}, with no INTENT; agentbox file revert, signed on the Mac,
@@ -120,8 +121,9 @@ t=$(tnew fw) && n=$(sq 'select count(*) from pending') &&
       write fw $t "$p" x >/dev/null && [ "$(code $G/rep)" = INVALID_ARGS ] && [ "$(den $G/rep pointer)" = /path ] && [ "$(den $G/rep by)" = floor ] || { echo "$p: $(cat $G/rep)"; exit 1; }
   done && [ "$(sq 'select count(*) from pending')" = "$n" ]
 EOF
-  vcheck "another agent's app and a missing one get the same NOT_FOUND_OR_NOT_OWNED bytes, each 200-215 ms after the request and 200-205 ms from rootd's receipt to its send (the pad log)" <<'EOF'
-t=$(tnew fw) && : > $PAD && : > $G/miss && for i in 1 2 3 4 5; do
+  vcheck "another agent's app and a missing one get the same NOT_FOUND_OR_NOT_OWNED bytes, each 200-215 ms after the request and 200-205 ms from rootd's receipt to its send (the pad log), with a SCHED_IDLE loop on each VM CPU" <<'EOF'
+trap idle EXIT && busy && sleep 1 && echo "SCHED_IDLE loops: $(busyn) of $(nproc) CPUs" && [ "$(busyn)" = "$(nproc)" ] &&
+  t=$(tnew fw) && : > $PAD && : > $G/miss && for i in 1 2 3 4 5; do
     for p in site nope; do write fw $t "/srv/$p/x" x >/dev/null && [ "$(code $G/rep)" = NOT_FOUND_OR_NOT_OWNED ] || exit 1
       echo "$p $(ms $G/rep) $(cut -d' ' -f2- $G/rep | python3 -c 'import json,sys; r=json.load(sys.stdin); r["denial"].pop("id"); print(json.dumps(r, sort_keys=True))')" >> $G/miss; done; done &&
   cat $G/miss $PAD && [ "$(cut -d' ' -f3- $G/miss | sort -u | wc -l)" = 1 ] && [ "$(awk '$2 < 200 || $2 > 215' $G/miss | wc -l)" = 0 ] &&
