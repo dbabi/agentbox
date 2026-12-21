@@ -675,7 +675,7 @@ var executors = map[string]executor{
 	"gh.issue.comment": gitOp{"gh.issue.comment"}, "repo.merge": gitOp{"repo.merge"}, "repo.create": repoCreate{},
 	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
 	"net.allow_domain": egressOp{},  // an agent's ask, or a human-started P (#359)
-	"app.deploy":       appDeploy{}, // the bind; its effect refuses until #748's build
+	"app.deploy":       appDeploy{}, // the bind (#747), then the build (#748)
 	"ask.batch":        batchOp{},   // its members, in order, each through its own (#358)
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
 	"workspace.snapshot": snapshotExec{}, "workspace.restore": restoreExec{},

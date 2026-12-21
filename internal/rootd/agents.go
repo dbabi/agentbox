@@ -128,9 +128,14 @@ func (s *server) agentOp(r request) reply {
 
 // retireRows is the part of agent.remove in the retire's transaction: the agent's remotes rows and their standing push
 // policies go, and so does its cache alert window (#471), the triage setting that names it with the triage rows no
-// task started yet (#755), and its open asks end denied, as a task's do when it ends other than completed (§4.2 step 6).
+// task started yet (#755), what its apps kept in CAS, the deployed and the previous context (#748), and its open asks
+// end denied, as a task's do when it ends other than completed (§4.2 step 6).
 func retireRows(name string) func(*sql.Tx) error {
 	return func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM cas_refs WHERE holder IN (SELECT 'app:' || m FROM apps WHERE owner=?1
+			UNION SELECT 'app:' || m || ':prev' FROM apps WHERE owner=?1)`, name); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM push_policies WHERE remote IN (SELECT id FROM remotes WHERE owner=?)`, name); err != nil {
 			return err
 		}

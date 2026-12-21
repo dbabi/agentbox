@@ -109,6 +109,8 @@ type Config struct {
 	CgroupRoot string
 	Model      string
 	DecideSock string
+	// AppImages holds each app's image store, app-<M>, where its builds run (#748); "" is accounts.App.Images's dir
+	AppImages string
 }
 
 // Socket names: each .socket unit sets FileDescriptorName= to one of these.
@@ -598,6 +600,11 @@ type server struct {
 	executed   func(id string, rep reply)
 
 	refs keyLocks // one lock per (remote, ref): gh.pr.create from its Recheck through its effect, and every repo.push effect (§5.3)
+	// app builds (build.go, #748): one lock per app, a deploy's from its Recheck through its RESULT and a reconcile's;
+	// podman runs podman as an app and stopBuilds stops an app's build units (nil: systemd-run and systemctl; tests fake them)
+	appLocks   keyLocks
+	podman     podmanRun
+	stopBuilds func(a accounts.App, start bool) error
 
 	// approve.sock (#353): the open connections, and the ALERTs and ntfy alert its refused lines raised
 	approveConns connSet

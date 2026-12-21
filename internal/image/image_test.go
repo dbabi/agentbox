@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -367,5 +369,60 @@ func TestCheckRelease(t *testing.T) {
 	must(os.WriteFile(p, append(a, 0), 0o644))
 	if err := CheckRelease(sums, "image/linux-arm64/task.oci.tar", p); code(err) != ReleaseSha256 {
 		t.Errorf("a changed file: %v", err)
+	}
+}
+
+// The check keeps no blob's bytes from its first read: an archive with 100 small blobs of 512 KiB, which the manifest
+// names none of, allocates far less than they hold, and one with more blobs than a manifest of MaxLayers layers can
+// name, with its config and manifest and a pulled base's index, is refused as it is read.
+func TestCheckBounds(t *testing.T) {
+	fs := untar(t, Build([][]byte{base}, Config{Architecture: "arm64", OS: "linux"}, "x"))
+	for i := range 100 {
+		b := bytes.Repeat([]byte{byte(i)}, 512<<10)
+		fs[blobPath(digest(b))] = b
+	}
+	p := write(t, Tar(fs))
+	var m0, m1 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	_, err := check(p)
+	runtime.ReadMemStats(&m1)
+	t.Logf("100 small blobs: %d KiB allocated", (m1.TotalAlloc-m0.TotalAlloc)>>10)
+	if err != nil || m1.TotalAlloc-m0.TotalAlloc > 16<<20 {
+		t.Errorf("100 small blobs: %v, %d MiB allocated", err, (m1.TotalAlloc-m0.TotalAlloc)>>20)
+	}
+	for i := range MaxLayers + 5 - 100 {
+		b := []byte{byte(i), 1}
+		fs[blobPath(digest(b))] = b
+	}
+	if _, err := check(write(t, Tar(fs))); code(err) != BadArchive {
+		t.Errorf("%d blobs: %v", len(fs)-2, err)
+	}
+}
+
+// scanLayer keeps what WORKDIR's check reads, and no more (#748): a whiteout or opaque marker off WORKDIR's path keeps
+// nothing, one on it is kept, and past maxLinks a layer's links refuse WORKDIR's check, which needs all of them.
+func TestScanBounds(t *testing.T) {
+	var es []ent
+	for i := range 10000 {
+		es = append(es, file(fmt.Sprintf("d%d/.wh.f", i)), file(fmt.Sprintf("d%d/.wh..wh..opq", i)))
+	}
+	es = append(es, file(".wh.work"), file(".wh..wh..opq"), file("srv/.wh..wh..opq"))
+	left := int64(1 << 30)
+	f, err := scanLayer(bytes.NewReader(layer(es...)), false, "/srv/work", &left)
+	if err != nil || len(f.deleted) != 0 || len(f.opaque) != 2 {
+		t.Errorf("off the path: %v, %d whiteouts, %d opaque dirs kept", err, len(f.deleted), len(f.opaque))
+	}
+	if f, err = scanLayer(bytes.NewReader(layer(es...)), false, "/work", &left); err != nil || len(f.deleted) != 1 || !f.deleted["/work"] {
+		t.Errorf("on the path: %v, whiteouts %v", err, f.deleted)
+	}
+	defer func(n int) { maxLinks = n }(maxLinks)
+	maxLinks = 4
+	links := layer(link("a", "x"), link("b", "x"), link("c", "x"), link("d", "x"), link("e", "x"))
+	if _, err := scanLayer(bytes.NewReader(links), false, "/work", &left); code(err) != Workdir {
+		t.Errorf("5 links, WORKDIR set: %v", err)
+	}
+	if _, err := scanLayer(bytes.NewReader(links), false, "", &left); err != nil {
+		t.Errorf("5 links, no WORKDIR: %v", err)
 	}
 }
