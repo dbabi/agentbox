@@ -279,7 +279,7 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 						row(key, "denied", "ASK_DENIED", "", now+60000, "ask")
 					case k < 6:
 						row(key, "executed", "", `{"remote":"origin","oid":"`+oidA+`"}`, now+60000, "ask")
-					case k < 7:
+					case k < 7 || k == 17: // two in 20: app.start, app.stop and app.restart took part of the git ops' cases
 						row(key, "indeterminate", "INDETERMINATE", "", now+60000, "ask")
 					case k < 8 || k >= 18: // three in 20: the workspace ops (#30) took part of the git ops' cases
 						reason := "REMOTE_REJECTED:pr_exists" // a failed row holds a code its own op gets back (ops.Op.Codes)

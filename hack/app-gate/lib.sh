@@ -111,3 +111,26 @@ for l in sys.stdin:
     r=json.loads(l); b=r.get("body") or {}
     if r.get("type")=="DENY" and b.get("op")=="app.deploy" and b.get("task")==sys.argv[1] and b.get("code")=="EFFECT_FAILED" and b.get("what")==sys.argv[2] and b.get("detail","").startswith(sys.argv[3]+":"):
         print(b["id"])' "$t" "$2" "$3" | tail -1) && [ -n "$i" ] && $B audit denial "$i" | tee /dev/stderr | grep -Eq "detail=\"?$3:"; }
+
+# --- the runtime, ingress, full and reboot stages ---
+# actl AGENT NAME ARGS...: systemctl in the app's user manager
+actl() { _m=$(app "$1" "$2" m); shift 2; systemctl --user -M "app-$_m@" "$@"; }
+# aport AGENT NAME: the app's ingress port, 45000+M; auid: its uid, 71000+M
+aport() { echo $((45000 + $(app "$1" "$2" m))); }
+auid() { echo $((71000 + $(app "$1" "$2" m))); }
+# units AGENT NAME: the ActiveState of the app's pod, app and shim units, on one line; down: none of them is up or on
+# its way up (a stopped app's may read failed: its process ended on the stop's SIGTERM with its own status)
+units() { _m=$(app "$1" "$2" m); actl "$1" "$2" show -p ActiveState --value "app-$_m-pod.service" "app-$_m-app.service" "app-$_m-shim.service" | tr '\n' ' '; }
+down() { _u=$(units "$1" "$2") && echo "units: $_u" && ! echo "$_u" | grep -Eqw 'active|activating|deactivating|reloading|refreshing'; }
+# alog AGENT NAME: the text of the app's log, logs/app.log, each k8s-file record's time, stream and tag cut
+alog() { sed 's/^[^ ]* [^ ]* [^ ]* //' "$(ad "$1" "$2")/logs/app.log"; }
+# pctx AGENT APP: a context for app APP whose command is the probe's serve on port 8000, its data /srv/APP/data
+pctx() { bctx "$1" "$2" "Containerfile=$(cf 'COPY . /app' "CMD [\"/app/probe\",\"serve\",\"8000\",\"/srv/$2/data\"]")"; }
+# get URL [USER]: curl's body of URL within 10 s, as USER if given; curl's exit status on a failure
+get() { if [ -n "${2:-}" ]; then runuser -u "$2" -- curl -sS --max-time 10 "$1"; else curl -sS --max-time 10 "$1"; fi; }
+# taint TASK: the task tainted, as agentboxd's taint_self records it
+taint() { runuser -u agentbox -- $B audit send --timeout 20s --socket /run/agentbox-audit/agentboxd.sock "{\"type\":\"TAINT\",\"subject\":\"task:$1\",\"source\":\"gate\"}" >/dev/null; }
+# rejects: the packets the firewall's reset of a new connection to a 127.0.0.1 service port counted (as fw-gate.sh reads it)
+rejects() { nft list chain inet agentbox output | grep -F 'ip daddr 127.0.0.1' | grep -F 'reject with tcp reset' | grep -o 'packets [0-9]*' | awk '{print $2}'; }
+# usage: 2/0's referenced bytes and its limit, raw
+usage() { btrfs qgroup show --raw -re $M | awk '$1 == "2/0" {print $2, $4}'; }

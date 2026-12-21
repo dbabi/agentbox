@@ -24,7 +24,7 @@ import (
 // every failure the run found, so a failure rootd never saw is sent again.
 const Path = "/var/lib/agentbox/os/units.json"
 
-// AppPrefix starts the unit name of an app's failure (#27): app:<app>.
+// AppPrefix starts the unit name of an app's failure, which rootd queues for its owner (ARCHITECTURE.md §4.1): app:<app>.
 const AppPrefix = "app:"
 
 // Results are a struct's result words: systemd's Result= of a failed unit, restart for a unit systemd restarted, and
