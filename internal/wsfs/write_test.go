@@ -244,9 +244,10 @@ func TestWriteFileRaces(t *testing.T) {
 		}
 		// the temp swapped for a file of the racer's before a failure: the racer's stays
 		swap := Hooks{Made: func(uint64, uint64) error {
-			os.Remove(tmp)
-			os.WriteFile(tmp, []byte("racer"), 0o600)
-			return boom
+			// made while the temp holds its inode, then renamed over it: after a remove, tmpfs and ext4 can give a
+			// new file the temp's own inode number
+			os.WriteFile(tmp+".racer", []byte("racer"), 0o600)
+			return errors.Join(boom, os.Rename(tmp+".racer", tmp))
 		}}
 		if err := WriteFile(root, "d/f", "pnd_5", []byte("new"), hexsum("old\n"), uid, gid, swap); !errors.Is(err, boom) {
 			t.Errorf("a swapped temp: %v", err)

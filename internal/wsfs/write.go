@@ -291,7 +291,9 @@ func WriteFile(root, rel, id string, content []byte, prev string, uid, gid int, 
 }
 
 // removeTemp unlinks temp from p's dir when the name still holds the file of device dev and inode ino: one planted
-// under the name stays.
+// under the name stays. The pair names the temp only while it exists: had the app removed it, a file system that
+// reuses inode numbers (btrfs only after a remount) could give the app's next file the same pair, and that file, the
+// app's own under the temp's name in its own dir, would go.
 func (p parent) removeTemp(temp string, dev, ino uint64) (bool, error) {
 	var st unix.Stat_t
 	if err := unix.Fstatat(p.dir, temp, &st, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {

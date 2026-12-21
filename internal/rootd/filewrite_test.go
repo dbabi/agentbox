@@ -402,8 +402,10 @@ func TestFileWriteRecovery(t *testing.T) {
 	g.approveOnly(t, g.key, d.ID)
 	g.wait()
 	tmp := filepath.Join(g.root, wsfs.TempName(d.ID))
-	os.Remove(tmp)
-	os.WriteFile(tmp, []byte("planted"), 0o600)
+	// renamed over the temp, made while the temp still holds its inode: a file system that reuses a freed inode
+	// number at once (tmpfs, ext4) would give a file made after a remove the temp's own (#28)
+	os.WriteFile(tmp+".racer", []byte("planted"), 0o600)
+	os.Rename(tmp+".racer", tmp)
 	g.s.cfg.SealCrash = nil
 	g.s.reconcileStart()
 	if got := g.state(d.ID); got != "failed EFFECT_FAILED" || g.get(t, wsfs.TempName(d.ID)) != "planted" {
