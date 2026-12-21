@@ -121,6 +121,7 @@ check "a bad reply (a word, no digit): dt's clean write asks, ask_reason review,
   [ -n "$T5" ] && dc $T5 one dt bad.txt "GATE-BAD a write" > $G/r && cat $G/r && grep -q " NEEDS_SIGNATURE pnd_" $G/r && id=$(idof $G/r) &&
   [ "$(row $id ask_reason)" = review ] && [ "$(row $id "label is null")" = 1 ] && lines $T5 | grep -q " risk=5 label=none .* failed: " &&
   $B pending get --id $id > $G/show && cat $G/show && ! grep -qF "$HEAD" $G/show && ! grep -q "tainted task" $G/show'
+busy
 check "a risk 4 that comes 500 ms late: the ask still leaves 2 s after the request, its floor counted from the gate's receipt (receivedAt)" '
   dc $T5 one dt slow.txt "GATE-SLOW-4 a write" > $G/r && cat $G/r && grep -q " NEEDS_SIGNATURE pnd_" $G/r && tail -1 $P &&
   awk "{exit !(\$1 >= 2000 && \$1 < 2150)}" $G/r && tail -1 $P | awk "{exit !(\$1 == \"file.write\" && \$2 == \"NEEDS_SIGNATURE\" && \$3 >= 2000 && \$3 < 2010)}"'
@@ -131,7 +132,6 @@ check "ask.quote and ask.batch make no call: neither reaches the stand-in, and a
   grep -q "^[0-9.]* ok " $G/q && o=$(printf %040d 0 | tr 0 a) &&
   dc $T6 rpc ask.batch "{\"shape\":\"push+pr\",\"ops\":[{\"name\":\"repo.push\",\"args\":{\"remote\":\"origin\",\"ref\":\"refs/heads/agent/dt/x\",\"oid\":\"$o\"}},{\"name\":\"gh.pr.create\",\"args\":{\"remote\":\"origin\",\"head\":\"refs/heads/agent/dt/x\",\"base\":\"main\",\"title\":\"GATE-RISK-4\",\"body\":\"GATE-RISK-4\"}}]}" > $G/bt &&
   cat $G/bt && ! grep -qE " (INVALID_ARGS|UNKNOWN_OP) " $G/bt && [ "$(reqs)" = "$n" ] && [ -z "$(lines $T6)" ]'
-busy
 check "1000 misses make no call: each write to /srv/other/, an app dt lacks, gets NOT_FOUND_OR_NOT_OWNED from rootd's resolveOnly, and the stand-in sees none" '
   n=$(reqs) && wc -l < $P > $G/pad0 && dc $T6 miss 1000 4 > $G/miss && [ "$(wc -l < $G/miss)" = 1000 ] &&
   [ "$(grep -c " NOT_FOUND_OR_NOT_OWNED dn_" $G/miss)" = 1000 ] && [ "$(reqs)" = "$n" ] && [ -z "$(lines $T6)" ]'
