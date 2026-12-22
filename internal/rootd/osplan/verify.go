@@ -309,8 +309,14 @@ func Verify(dir string, srcs []Source, arch string, prev map[string]time.Time) (
 	return s, nil
 }
 
-// fileSum is the SHA-256 and size of regular file p.
+// fileSum is the SHA-256 and size of regular file p, never a symlink's target: a lists unit wrote p, and root in it
+// could have made a symlink to any host file.
 func fileSum(p string) (string, int64, error) {
+	if fi, err := os.Lstat(p); err != nil {
+		return "", 0, err
+	} else if !fi.Mode().IsRegular() {
+		return "", 0, fmt.Errorf("%s: not a regular file", filepath.Base(p))
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		return "", 0, err

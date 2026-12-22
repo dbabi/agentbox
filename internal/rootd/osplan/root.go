@@ -65,19 +65,22 @@ func (r RootPlan) Make(req []string, reinstall bool) (*gens.Plan, string, error)
 	if err := Etc(r.AptDir, etc, r.Tests); err != nil {
 		return nil, "", err
 	}
-	if err := Mkdirs(w, "state/lists"); err != nil {
+	// the units' one writable dir: the apt config, and the lists once checked, lie outside it, so root in a unit can't
+	// change what a later unit, this plan or the build reads
+	uw := filepath.Join(w, "unit")
+	if err := Mkdirs(uw, "state/lists"); err != nil {
 		return nil, "", err
 	}
-	if err := writeFile(filepath.Join(w, "state", "status"), status); err != nil {
+	if err := writeFile(filepath.Join(uw, "state", "status"), status); err != nil {
 		return nil, "", err
 	}
 	if b, err := os.ReadFile("/var/lib/apt/extended_states"); err == nil {
-		if err := os.WriteFile(filepath.Join(w, "state", "extended_states"), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(uw, "state", "extended_states"), b, 0o644); err != nil {
 			return nil, "", err
 		}
 	}
 	id := "root-" + strings.TrimPrefix(filepath.Base(w), ".plan-")
-	unit := Unit{ID: id, Work: w, Etc: etc, Exe: r.Exe, Arch: r.Arch}
+	unit := Unit{ID: id, Work: uw, Etc: etc, Exe: r.Exe, Arch: r.Arch}
 	r.Logf("plan: lists (osbuild-fetch@%s)", id)
 	u := unit
 	u.Mode = ModeLists
@@ -88,14 +91,29 @@ func (r RootPlan) Make(req []string, reinstall bool) (*gens.Plan, string, error)
 	if err != nil {
 		return nil, "", err
 	}
-	lists := filepath.Join(w, "state", "lists")
-	snap, err := Verify(lists, srcs, r.Arch, r.Prev)
+	if err := Dirs(uw, "state/lists"); err != nil {
+		return nil, "", err
+	}
+	got := filepath.Join(uw, "state", "lists")
+	snap, err := Verify(got, srcs, r.Arch, r.Prev)
 	if err != nil {
 		return nil, "", err
 	}
-	if err := Keep(lists, snap); err != nil {
+	if err := Keep(got, snap); err != nil {
 		return nil, "", err
 	}
+	// the checked lists leave the work dir, which keeps an empty state/lists for the plan and debs units' read-only bind
+	lists := filepath.Join(w, "state", "lists")
+	for _, step := range []func() error{
+		func() error { return Mkdirs(w, "state") },
+		func() error { return os.Rename(got, lists) },
+		func() error { return Mkdirs(uw, "state/lists") },
+	} {
+		if err := step(); err != nil {
+			return nil, "", err
+		}
+	}
+	unit.Lists = lists
 	x, err := LoadIndex(lists, snap, srcs, r.Arch)
 	if err != nil {
 		return nil, "", err
@@ -125,7 +143,13 @@ func (r RootPlan) Make(req []string, reinstall bool) (*gens.Plan, string, error)
 			return nil, "", err
 		}
 	}
-	sums, err := CheckDebs(filepath.Join(w, "debs"), debs)
+	sums, err := CheckDebs(filepath.Join(uw, "debs"), debs)
+	if err == nil {
+		err = os.Rename(filepath.Join(uw, "debs"), filepath.Join(w, "debs"))
+	}
+	if err == nil {
+		err = os.RemoveAll(uw) // what else the units wrote: no plan or build reads it
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -212,6 +236,9 @@ func PlanUnit(run func(Unit) error, u Unit, words []string, x *Index) ([]gens.Ac
 // dir stays: the build's apt installs from the dir read-only, and its Acquire wants that dir there. It returns each
 // file's SHA-256, as gens.Plan records it.
 func CheckDebs(dir string, debs []Deb) ([]gens.Deb, error) {
+	if fi, err := os.Lstat(dir); err == nil && !fi.IsDir() { // a symlink root in the unit made would point anywhere
+		return nil, fmt.Errorf("debs: %s is not a dir", dir)
+	}
 	for _, n := range []string{"lock", "partial"} { // a partial dir that is not empty fails its Remove
 		if err := os.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
@@ -339,6 +366,19 @@ func writeFile(p string, b []byte) error {
 		return err
 	}
 	return os.Chmod(p, 0o644)
+}
+
+// Dirs checks that rel under a unit's work dir w is a dir all the way down, with no symlink: once the unit ends, rootd
+// or the root CLI acts on it as root, and root in the unit could have made a symlink to any host path.
+func Dirs(w, rel string) error {
+	p := w
+	for _, c := range strings.Split(rel, "/") {
+		p = filepath.Join(p, c)
+		if fi, err := os.Lstat(p); err != nil || !fi.IsDir() {
+			return fmt.Errorf("%s is not a dir (%v)", p, err)
+		}
+	}
+	return nil
 }
 
 // Keep removes every file of lists dir that snapshot s doesn't hold, and apt's lock and partial dir, so whatever reads

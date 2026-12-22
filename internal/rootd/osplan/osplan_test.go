@@ -327,6 +327,9 @@ func TestVerify(t *testing.T) {
 			os.Remove(filepath.Join(d, ListName(s[1], "universe/binary-arm64/Packages")))
 		}},
 		"a missing InRelease": {edit: func(d string, s []Source) { os.Remove(filepath.Join(d, ListName(s[3], "InRelease"))) }},
+		// a symlink root in the lists unit made, even to the same bytes: it would point anywhere on the host
+		"a symlinked InRelease": {edit: func(d string, s []Source) { symlinkTo(filepath.Join(d, ListName(s[3], "InRelease"))) }},
+		"a symlinked Packages":  {edit: func(d string, s []Source) { symlinkTo(filepath.Join(d, ListName(s[1], "main/binary-arm64/Packages"))) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := run(t, c.signer, c.edit, c.prev); err == nil {
@@ -334,6 +337,12 @@ func TestVerify(t *testing.T) {
 			}
 		})
 	}
+}
+
+// symlinkTo moves file p aside and leaves a symlink to it in its place.
+func symlinkTo(p string) {
+	os.Rename(p, p+".moved")
+	os.Symlink(p+".moved", p)
 }
 
 // TestIndex: the index takes each version from its first origin (security before updates), leaves out what its origin
@@ -557,12 +566,36 @@ func TestUnitArgv(t *testing.T) {
 		}
 	}
 	for _, bad := range [][]string{{"-o", "APT::x"}, {"a b"}, {"hello/resolute"}, {"$(x)"}} {
-		u.Words = bad
-		if _, err := u.Argv(); err == nil {
+		v := u
+		v.Words = bad
+		if _, err := v.Argv(); err == nil {
 			t.Errorf("words %q passed", bad)
 		}
 	}
-	u.Words, u.Mode = nil, ModeLists
+	// the unit writes only its work dir: root in it must not reach the apt config, lists or binary a later unit, rootd
+	// or the build reads, and plan and debs read the checked lists, never the work dir's own
+	for name, f := range map[string]func(*Unit){
+		"the apt config in the work dir": func(v *Unit) { v.Etc = v.Work + "/etc" },
+		"the lists in the work dir":      func(v *Unit) { v.Lists = v.Work + "/state/lists" },
+		"the binary in the work dir":     func(v *Unit) { v.Exe = v.Work + "/agentbox" },
+		"the work dir the apt config":    func(v *Unit) { v.Work = v.Etc },
+		"the work dir in the lists":      func(v *Unit) { v.Work = v.Lists + "/w" },
+		"a plan with no checked lists":   func(v *Unit) { v.Lists = "" },
+		"a lists unit with lists bound":  func(v *Unit) { v.Mode, v.Words = ModeLists, nil },
+	} {
+		v := u
+		f(&v)
+		if _, err := v.Argv(); err == nil {
+			t.Errorf("%s passed", name)
+		}
+	}
+	if v := u; true {
+		v.Etc = u.Work + "-etc" // a sibling whose name starts with the work dir's
+		if _, err := v.Argv(); err != nil {
+			t.Error(err)
+		}
+	}
+	u.Words, u.Mode, u.Lists = nil, ModeLists, ""
 	if _, err := u.Argv(); err != nil {
 		t.Error(err)
 	}
@@ -587,7 +620,8 @@ func TestAptArgv(t *testing.T) {
 	}
 }
 
-// TestCheckDebs: the downloaded .debs must be the closure's, each at its size and hash; anything else fails.
+// TestCheckDebs: the downloaded .debs must be the closure's, each at its size and hash; anything else fails, and
+// nothing behind a symlink in a unit's work dir is removed or read.
 func TestCheckDebs(t *testing.T) {
 	d := t.TempDir()
 	os.WriteFile(filepath.Join(d, "a_1_arm64.deb"), []byte("aaaa"), 0o644)
@@ -613,6 +647,26 @@ func TestCheckDebs(t *testing.T) {
 	os.Remove(filepath.Join(d, "b.deb"))
 	if _, err := CheckDebs(d, []Deb{{"a_1_arm64.deb", 4, "sha256", sumOf("bbbb")}}); err == nil {
 		t.Error("a wrong hash passed")
+	}
+	// a symlink root in the unit made in place of debs/: refused before anything behind it goes, such as the os lock
+	host := t.TempDir()
+	os.WriteFile(filepath.Join(host, "lock"), nil, 0o600)
+	l := filepath.Join(t.TempDir(), "debs")
+	os.Symlink(host, l)
+	if _, err := CheckDebs(l, nil); err == nil {
+		t.Error("a symlinked debs dir passed")
+	}
+	if _, err := os.Stat(filepath.Join(host, "lock")); err != nil {
+		t.Errorf("CheckDebs removed the lock behind a symlink: %v", err)
+	}
+	// and ReadOut reads only a file the unit wrote, never a symlink's target
+	os.WriteFile(filepath.Join(host, SimFile), []byte("Inst a"), 0o644)
+	os.Symlink(filepath.Join(host, SimFile), filepath.Join(d, SimFile))
+	if b, err := ReadOut(d, SimFile, MaxOut); err == nil {
+		t.Errorf("ReadOut read %q through a symlink", b)
+	}
+	if b, err := ReadOut(host, SimFile, MaxOut); err != nil || string(b) != "Inst a" {
+		t.Errorf("ReadOut = %q, %v", b, err)
 	}
 }
 
@@ -703,6 +757,20 @@ func TestKeep(t *testing.T) {
 	es, _ := os.ReadDir(d)
 	if len(es) != 1 || es[0].Name() != s.Origins[0].Packages[0] {
 		t.Errorf("left %v", es)
+	}
+	// Dirs: what rootd keeps of a lists unit is a dir all the way down, never a symlink root in the unit made
+	w := t.TempDir()
+	os.MkdirAll(filepath.Join(w, "state", "lists"), 0o755)
+	if err := Dirs(w, "state/lists"); err != nil {
+		t.Error(err)
+	}
+	evil := t.TempDir()
+	os.Symlink(filepath.Join(w, "state"), filepath.Join(evil, "state"))
+	if err := Dirs(evil, "state/lists"); err == nil {
+		t.Error("Dirs passed a symlinked state/")
+	}
+	if err := Dirs(w, "state/none"); err == nil {
+		t.Error("Dirs passed a missing dir")
 	}
 }
 

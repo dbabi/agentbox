@@ -165,18 +165,21 @@ func (p *osPlanner) refreshLocked() error {
 		return err
 	}
 	defer os.RemoveAll(w)
-	if err := os.Chmod(w, 0o755); err != nil { // _apt traverses it to its partial dir
-		return err
-	}
 	etc := filepath.Join(w, "etc")
 	if err := osplan.Etc(p.aptDir, etc, p.tests); err != nil {
 		return err
 	}
-	if err := writeBase(w, p.status); err != nil {
+	// the unit's one writable dir: the apt config it reads lies outside it, so root in the unit can't change the
+	// snapshot's, which every later unit reads
+	work := filepath.Join(w, "w")
+	if err := writeBase(work, p.status); err != nil {
 		return err
 	}
-	u := osplan.Unit{Mode: osplan.ModeLists, ID: unitID("lists"), Work: w, Etc: etc, Exe: p.exe, Arch: p.arch}
+	u := osplan.Unit{Mode: osplan.ModeLists, ID: unitID("lists"), Work: work, Etc: etc, Exe: p.exe, Arch: p.arch}
 	if err := p.run(u); err != nil {
+		return err
+	}
+	if err := osplan.Dirs(work, "state/lists"); err != nil {
 		return err
 	}
 	srcs, err := p.sources(etc)
@@ -186,7 +189,7 @@ func (p *osPlanner) refreshLocked() error {
 	p.mu.Lock()
 	prev := maps.Clone(p.dates)
 	p.mu.Unlock()
-	lists := filepath.Join(w, "state", "lists")
+	lists := filepath.Join(work, "state", "lists")
 	s, err := osplan.Verify(lists, srcs, p.arch, prev)
 	if err == nil {
 		err = osplan.Keep(lists, s)

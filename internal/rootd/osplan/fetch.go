@@ -52,8 +52,8 @@ const (
 var Timeouts = map[string]time.Duration{ModeLists: 10 * time.Minute, ModePlan: 25 * time.Second, ModeDebs: 30 * time.Minute}
 
 // Unit is one osbuild-fetch@<ID> run: its mode, the host dirs it binds (its writable work dir at /tmp/w, the apt
-// config dir it reads as /etc/apt and, in plan and debs modes, the snapshot's lists at /tmp/w/state/lists or "" for the
-// work dir's own), the agentbox binary, the box's architecture, and apt's words.
+// config dir it reads as /etc/apt and, in plan and debs modes, the checked lists at /tmp/w/state/lists, both read-only
+// and outside the work dir), the agentbox binary, the box's architecture, and apt's words.
 type Unit struct {
 	Mode, ID         string
 	Work, Etc, Lists string
@@ -98,9 +98,19 @@ func (u Unit) Argv() ([]string, error) {
 	if Timeouts[u.Mode] == 0 || !reUnitID.MatchString(u.ID) || !reArch.MatchString(u.Arch) {
 		return nil, fmt.Errorf("osbuild-fetch: bad unit %q %q %q", u.Mode, u.ID, u.Arch)
 	}
+	if (u.Mode == ModeLists) != (u.Lists == "") { // lists mode writes the lists; plan and debs read checked ones
+		return nil, fmt.Errorf("osbuild-fetch %s: lists %q", u.Mode, u.Lists)
+	}
 	for _, p := range []string{u.Work, u.Etc, u.Exe, u.Lists} {
 		if p != "" && !reHostPath.MatchString(p) {
 			return nil, fmt.Errorf("osbuild-fetch: bad path %q", p)
+		}
+	}
+	// the unit writes only its work dir: the apt config, lists and binary it reads lie outside it, or root in the unit
+	// could change what a later unit, rootd or the build reads as checked
+	for _, p := range []string{u.Etc, u.Lists, u.Exe} {
+		if p != "" && (within(p, u.Work) || within(u.Work, p)) {
+			return nil, fmt.Errorf("osbuild-fetch: %s and the work dir %s overlap", p, u.Work)
 		}
 	}
 	if err := checkWords(u.Mode, u.Words); err != nil {
@@ -122,6 +132,9 @@ func (u Unit) Argv() ([]string, error) {
 	}
 	return append(append(a, "--"), u.Words...), nil
 }
+
+// within reports whether path p is dir or under it.
+func within(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
 
 // checkWords: lists mode takes none; plan and debs take 1 to 1088 of apt's words (a request's 64 plus the signed images
 // Unsigned adds, or a closure's 1024 entries).
@@ -241,8 +254,12 @@ func Run(mode, arch string, words []string, reinstall bool) error {
 	return nil
 }
 
-// ReadOut reads a unit's output file name from its work dir, at most max bytes.
+// ReadOut reads a unit's output file name from its work dir, at most max bytes. It must be a regular file: root in
+// the unit could have made a symlink to a host file the unit can't see.
 func ReadOut(work, name string, max int64) ([]byte, error) {
+	if fi, err := os.Lstat(filepath.Join(work, name)); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a file the unit wrote (%v)", name, err)
+	}
 	f, err := os.Open(filepath.Join(work, name))
 	if err != nil {
 		return nil, err
