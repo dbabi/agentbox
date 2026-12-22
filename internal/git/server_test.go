@@ -1066,7 +1066,7 @@ func TestServeGzipPushInflateBound(t *testing.T) {
 			req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
 			req.Header.Set("Content-Encoding", "gzip")
 			var err error
-			if r, err = httpClient.Do(req); err != nil {
+			if r, err = srv.Client().Do(req); err != nil { // with no timeout of its own, as httpClient has
 				t.Fatal(err)
 			}
 			out, _ = io.ReadAll(r.Body)
