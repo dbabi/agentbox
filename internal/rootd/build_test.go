@@ -393,9 +393,20 @@ func TestDeployBuild(t *testing.T) {
 	}
 
 	// a changed context asks; its build records the first as previous, and the holders move
+	// §5.3's order: the old pod stops while the row still names its image, and the new image starts after the record
 	g.context(t, "v2", map[string]string{"run": "#!/bin/sh\necho v2\n"})
+	var atStop []string
+	g.rt.onStop = func() { atStop = append(atStop, g.appRow(t, "web")["image"]) }
+	g.rt.take()
 	_, b2, rep := g.approved(t, "web", "v2")
+	g.rt.onStop = nil
 	row2 := g.appRow(t, "web")
+	calls := g.rt.take()
+	stop := slices.IndexFunc(calls, func(c string) bool { return strings.Contains(c, " stop "+user+"-pod.service") })
+	start := slices.IndexFunc(calls, func(c string) bool { return strings.Contains(c, " start "+user+"-pod.service") })
+	if !slices.Equal(atStop, []string{img}) || stop < 0 || start < stop || row2["state"] != "running" {
+		t.Errorf("the old pod: stopped with the row at %q, calls %q, row %s", atStop, calls, row2["state"])
+	}
 	if rep["ok"] != true || row2["ctx"] != b2["casDigest"] || row2["prevCtx"] != row["ctx"] || row2["prevImage"] != img || row2["prevManifest"] != row["manifest"] ||
 		row2["prevContainerfile"] != row["containerfile"] || row2["prevBase"] != row["base"] || row2["image"] == img {
 		t.Errorf("the second deploy: %v, row %v", rep, row2)

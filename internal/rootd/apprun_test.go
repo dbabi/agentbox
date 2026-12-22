@@ -25,7 +25,7 @@ import (
 // fakeRuntime is a test server's app runtime: temp dirs for the Quadlet dirs, run dirs and cgroups, and a systemctl
 // that records each call and makes or empties each app unit's cgroup as a start and a stop would. fail names a unit
 // whose start fails, with the ExecMainStatus its show then reports. manager is each user@'s ActiveState, active by
-// default.
+// default, and onStop runs at each stop of a pod.
 type fakeRuntime struct {
 	t       *testing.T
 	s       *server
@@ -34,6 +34,7 @@ type fakeRuntime struct {
 	fail    map[string]int64
 	dirs    []string // the dirs MakeDir made, with owner and gid
 	manager string
+	onStop  func()
 }
 
 func withRuntime(t *testing.T, s *server, dir string) *fakeRuntime {
@@ -119,6 +120,9 @@ func (f *fakeRuntime) systemctl(args ...string) ([]byte, error) {
 	case "stop":
 		for _, u := range args[4:] {
 			f.setLive(a, u, false)
+		}
+		if f.onStop != nil {
+			f.onStop()
 		}
 	case "show":
 		var b strings.Builder
@@ -540,10 +544,21 @@ func TestAppWatch(t *testing.T) {
 	if n := strings.Count(g.chain(), `"reason":"app_failed"`); n != 1 {
 		t.Errorf("a stop made %d failures in all", n)
 	}
-	// a pod that stops with its user manager, as at a shutdown or rootd's restart: no failure, and the row stays running
+	// a start since the watch began, as app.restart makes one: the older watch saw the stop, and says nothing
 	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
 		t.Fatal(rep)
 	}
+	unlock := g.s.appLocks.lock(appLockKey("claude", "a"))
+	f.setLive(a, apprun.AppUnit(a), false)
+	time.Sleep(1500 * time.Millisecond) // the watch saw it, and waits for the lock
+	cur, _ := accounts.LookupApp(g.s.db, 1, "a")
+	must(t, g.s.appUp(cur))
+	unlock()
+	time.Sleep(200 * time.Millisecond)
+	if cur, _ := accounts.LookupApp(g.s.db, 1, "a"); cur.State != "running" || strings.Count(g.chain(), `"reason":"app_failed"`) != 1 {
+		t.Errorf("a start since: row %s, %d failures in all", cur.State, strings.Count(g.chain(), `"reason":"app_failed"`))
+	}
+	// a pod that stops with its user manager, as at a shutdown or rootd's restart: no failure, and the row stays running
 	f.mu.Lock()
 	f.manager = "deactivating"
 	f.mu.Unlock()
