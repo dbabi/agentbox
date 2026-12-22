@@ -366,12 +366,19 @@ func TestIndex(t *testing.T) {
 	if rows := x.Search("l", 2); len(rows) != 2 || rows[0].Name != "libfoo" {
 		t.Errorf("Search(l, 2) = %+v", rows)
 	}
-	// a Packages file changed since its snapshot
-	p := filepath.Join(x.Dir, s.Origins[1].Packages[0])
-	os.WriteFile(p, []byte("Package: evil\n"), 0o644)
+	// a file changed since its snapshot: an InRelease left empty, a Packages file with other bytes
 	srcs, _ := Sources(aptDir, "arm64", nil)
-	if _, err := LoadIndex(x.Dir, s, srcs, "arm64"); err == nil {
-		t.Error("LoadIndex read a changed file")
+	for f, b := range map[string]string{ListName(srcs[3], "InRelease"): "", s.Origins[1].Packages[0]: "Package: evil\n"} {
+		p := filepath.Join(x.Dir, f)
+		was, _ := os.ReadFile(p)
+		os.WriteFile(p, []byte(b), 0o644)
+		if _, err := LoadIndex(x.Dir, s, srcs, "arm64"); err == nil {
+			t.Errorf("LoadIndex read %s changed", f)
+		}
+		os.WriteFile(p, was, 0o644)
+	}
+	if _, err := LoadIndex(x.Dir, s, srcs, "arm64"); err != nil {
+		t.Errorf("LoadIndex of the snapshot as it was: %v", err)
 	}
 }
 

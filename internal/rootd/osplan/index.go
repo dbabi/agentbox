@@ -37,10 +37,10 @@ type Ver struct {
 // maxStanza bounds one Packages stanza: Ubuntu's longest are a few KiB.
 const maxStanza = 1 << 20
 
-// LoadIndex reads snapshot s, which Verify made of dir for srcs, into an index for arch. Each Packages file must still
-// hash to its snapshot sum. A stanza whose package, version or architecture is outside the grammar of a closure entry
-// (ops.KindEntries), of another architecture, or of a package its origin may not give is left out: apt can't install
-// it through agentbox.
+// LoadIndex reads snapshot s, which Verify made of dir for srcs, into an index for arch. Each file must still hash to
+// its snapshot sum, the InRelease files too, as each unit's apt reads them. A stanza whose package, version or
+// architecture is outside the grammar of a closure entry (ops.KindEntries), of another architecture, or of a package
+// its origin may not give is left out: apt can't install it through agentbox.
 func LoadIndex(dir string, s *Snapshot, srcs []Source, arch string) (*Index, error) {
 	if len(s.Origins) != len(srcs) {
 		return nil, fmt.Errorf("snapshot %s has %d origins, the box %d", s.ID, len(s.Origins), len(srcs))
@@ -49,6 +49,14 @@ func LoadIndex(dir string, s *Snapshot, srcs []Source, arch string) (*Index, err
 	for i, o := range s.Origins {
 		if o.Suite != srcs[i].Suite || o.Key != srcs[i].Key {
 			return nil, fmt.Errorf("snapshot %s: origin %d is %s, the box's %s", s.ID, i, o.Suite, srcs[i].Suite)
+		}
+		for ln, want := range o.Files {
+			if slices.Contains(o.Packages, ln) {
+				continue // read hashes it as it goes
+			}
+			if got, n, err := fileSum(filepath.Join(dir, ln)); err != nil || got != want.SHA256 || n != want.Size {
+				return nil, fmt.Errorf("%s: %s changed since its snapshot (%v)", o.Suite, ln, err)
+			}
 		}
 		for _, ln := range o.Packages {
 			if err := x.read(i, ln, o.Files[ln], srcs[i], arch); err != nil {

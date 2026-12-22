@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"agentbox/internal/ops"
@@ -201,6 +202,7 @@ func (p *osPlanner) refreshLocked() error {
 			func() error { return os.Rename(lists, filepath.Join(snap, "lists")) },
 			func() error { return os.Rename(etc, filepath.Join(snap, "etc")) },
 			func() error { return os.WriteFile(filepath.Join(snap, "snapshot.json"), b, 0o644) },
+			func() error { syscall.Sync(); return nil }, // the dir shows under its id only once its files are on disk, as gens.Publish's
 			func() error { return os.RemoveAll(dst) },
 			func() error { return os.Rename(snap, dst) },
 		} {
