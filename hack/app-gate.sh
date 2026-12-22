@@ -49,7 +49,8 @@
 #          client after each, run, with no start limit on a unit; agents an admin adds and removes while an app starts
 #          again and again get and lose their accounts; the app container switched to Network=host (a drop-in on its unit)
 #          exits 78 before its command runs: EFFECT_FAILED, the row failed, the pod stopped, one ALERT app_failed;
-#          without the drop-in it runs again; its user manager killed is one ALERT app_failed, and app.start runs it again.
+#          without the drop-in it runs again; a restart of rootd or the firewall and a rootd crash leave it running and
+#          watched; its user manager killed is one ALERT app_failed, and app.start runs it again.
 # ingress  rb's first deploy of two reaches its port 127.0.0.1:45000+M with no reboot. Only PID 1 listens on each app's
 #          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; the
 #          port tuples are in nft and fwcheck passes; root and an agentbox-admin member reach the app, nobody and
@@ -516,6 +517,15 @@ $B onfailure set --off > /dev/null; exit $r
 EOF
   vcheck "  ... with the drop-in gone, app.start runs it again" <<'EOF'
 t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ]
+EOF
+  vcheck "runtime: a restart of rootd, one of the firewall and a rootd crash each leave ra's web running: it answers again, its row running, with no ALERT app_failed; and it is still watched, so killing its probe is one" <<'EOF'
+u=$(auid ra web) a0=$(alerts app_failed)
+for x in "restart agentbox-rootd.service" "restart agentbox-firewall.service" "kill -s KILL agentbox-rootd.service"; do systemctl $x && sleep 3 || exit 1
+  i=0; until get http://127.0.0.1:$(aport ra web)/ 2>/dev/null | grep -qx 'probe ok' && [ "$(units ra web)" = "active active active " ] &&
+    systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 60 ] || { echo "$x: row $(app ra web state), units $(units ra web)"; exit 1; }; sleep 1; done
+  echo "$x: answers after $((i + 3)) s"; [ "$(app ra web state)" = running ] && [ "$(alerts app_failed)" = "$a0" ] || exit 1; done
+sleep 3; pkill -KILL -U $u -f '^/app/probe'; i=0; until [ "$(app ra web state)" = failed ] && [ "$(alerts app_failed)" -gt "$a0" ]; do i=$((i+1)); [ $i -lt 20 ] || exit 1; sleep 1; done
+[ $(( $(alerts app_failed) - a0 )) = 1 ] && t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(app ra web state)" = running ]
 EOF
   vcheck "runtime: the app's user manager killed takes its pod down: one ALERT app_failed, the row failed; then app.start runs the app again, though podman's state held the dead containers" <<'EOF'
 m=$(app ra web m) u=$(auid ra web) a0=$(alerts app_failed) t=$(tnew ra) && systemctl kill -s KILL --kill-whom=main user@$u.service || exit 1

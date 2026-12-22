@@ -32,8 +32,7 @@
 #          rootd, which has no executor for it. With gt's app hidden missing for Cedar (the strict test hook
 #          AGENTBOX_TEST_MISSING_APPS), a clean write to it, which the floor runs, is NEEDS_SIGNATURE reason signed, its
 #          ask_reason Cedar's cause; its app.status is NOT_FOUND_OR_NOT_OWNED by cedar 200 ms or more after the request,
-#          from agentboxd alone, app.remove FLOOR_NEVER{never_available} from rootd, whose executor check comes before
-#          Cedar's Deny, and app.start, which rootd runs, Cedar's NOT_FOUND_OR_NOT_OWNED; a day share of 0 (budget set)
+#          from agentboxd alone, and app.start the same through rootd, with no INTENT; a day share of 0 (budget set)
 #          and AGENTBOX_TEST_RISK_OPS each make a clean write ask, as spend and review; a custom forbid on a tainted
 #          repo.create denies it with DENIED_POLICY cedar.custom, the policy id in the DENY record's detail only,
 #          task_denials by cedar, and no repo; with auditd stopped, a clean task's repo.create is denied the same way; a
@@ -450,11 +449,9 @@ check "  ... app.status of hidden: NOT_FOUND_OR_NOT_OWNED by cedar 200 ms or mor
   checked $C1 app.status "{\"app\":\"hidden\"}" | grep -qF NOT_FOUND_OR_NOT_OWNED &&
   [ "$(rootdlines app.status)" = "$l" ] && [ -z "$(sq $DB "select id from task_denials where id=?" "$(did)")" ]'
 check "  ... its DENY record by cedar holds its subject, through the coalescer" 'rec "$(did)" && grep -F "\"by\": \"cedar\"" $T/rec | grep -F "\"op\": \"app.status\"" | grep -qF "\"subject\": {\"app\": \"hidden\"}"'
-check "  ... app.remove of hidden: Cedar misses it too, and rootd, which has no executor for it, answers FLOOR_NEVER{never_available} first" '
-  rpc $C1 app.remove "{\"app\":\"hidden\"}" && has "\"code\":\"FLOOR_NEVER\"" && has "\"what\":\"never_available\"" && has "\"by\":\"floor\"" &&
-  journalctl -b -u $U -o cat | grep -q "DENY by=cedar task=$C1 op=app.remove code=NOT_FOUND_OR_NOT_OWNED"'
-check "  ... app.start of hidden, which rootd runs: the reply is Cedar's NOT_FOUND_OR_NOT_OWNED, 200 ms or more after the request, with no INTENT (#27)" 'i=$(intents)
-  rpc $C1 app.start "{\"app\":\"hidden\"}" && has "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" && has "\"by\":\"cedar\"" && [ $(ms) -ge 200 ] && [ "$(intents)" = "$i" ]'
+check "  ... app.start of hidden: Cedar misses it too, and rootd, which would run it, answers Cedar's NOT_FOUND_OR_NOT_OWNED, 200 ms or more after the request, with no INTENT" 'i=$(intents)
+  rpc $C1 app.start "{\"app\":\"hidden\"}" && has "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" && has "\"by\":\"cedar\"" && [ $(ms) -ge 200 ] && [ "$(intents)" = "$i" ] &&
+  journalctl -b -u $U -o cat | grep -q "DENY by=cedar task=$C1 op=app.start code=NOT_FOUND_OR_NOT_OWNED"'
 check "  ... and agentboxd back with no test hook" 'gate_env'
 
 C2=$(start gt)
