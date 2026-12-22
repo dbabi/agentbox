@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"maps"
 	"net"
@@ -69,6 +70,7 @@ type Server struct {
 	opMu    sync.Mutex
 	running map[string]bool        // the effect ops exec runs now
 	merges  map[string]*sync.Mutex // each repo's repo.merge, from its check of main to its swap
+	cleared map[string]*sync.Once  // each repo's clearLocks, before its first push or merge since Open
 }
 
 // denyWin is a DENY record that went out: when, and its id, which a repeat in its minute carries.
@@ -123,7 +125,7 @@ func (s *Server) Open() error {
 	s.tasks = map[string]*task{}
 	s.spools = map[string]chan struct{}{}
 	s.denied = map[string]denyWin{}
-	s.running, s.merges = map[string]bool{}, map[string]*sync.Mutex{}
+	s.running, s.merges, s.cleared = map[string]bool{}, map[string]*sync.Mutex{}, map[string]*sync.Once{}
 	s.adm = &broker.Server{By: "git", Peer: s.Peer, Deny: s.Deny, Format: func(h http.Header, d ops.Denial, _ int) []byte {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 		return ops.GitBody(d)
@@ -677,6 +679,7 @@ func (s *Server) handler(t *task) http.Handler {
 		}
 		switch {
 		case m[2] == "git-receive-pack":
+			s.clearLocks(Repo(s.Root, t.agent, project))
 			dir, err := os.MkdirTemp("", "agentbox-push-")
 			if err != nil {
 				http.Error(w, "agentbox-git: no temp dir", http.StatusInternalServerError)
@@ -741,6 +744,38 @@ func (s *Server) handler(t *task) http.Handler {
 		w.Header().Set("Content-Length", strconv.Itoa(h.body.Len()))
 		w.WriteHeader(cmp.Or(h.code, http.StatusOK))
 		w.Write(h.body.Bytes())
+	})
+}
+
+// clearLocks removes the lock files that a git left in repo when a SIGKILL or a power cut ended it, once, before the
+// first push or merge into repo since the service started (#829). To git a lock is held as long as its file is there:
+// with a stale objects/maintenance.lock every later maintenance of the repo skips, and says nothing, so each push adds a
+// pack that none removes; with a stale lock of a ref, every push to it fails. Each lock file here is stale: only this
+// service's pushes and merges write in a repo, systemd ends every process of the service's last run, a detached
+// maintenance too, before it starts this one, and no push or merge of this run goes on before this has.
+// shortcut: a git that is killed alone, while the service runs on, leaves its lock until the next start. The OOM killer
+// leaves none: systemd stops the service whose process it took, and starts it again.
+func (s *Server) clearLocks(repo string) {
+	s.opMu.Lock()
+	o := s.cleared[repo]
+	if o == nil {
+		o = &sync.Once{}
+		s.cleared[repo] = o // one per repo, kept: repos are few
+	}
+	s.opMu.Unlock()
+	o.Do(func() {
+		filepath.WalkDir(repo, func(p string, e fs.DirEntry, err error) error {
+			// git gives no other file this suffix, and takes no ref with it in its name
+			if err == nil && e.Type().IsRegular() && strings.HasSuffix(p, ".lock") {
+				if err = os.Remove(p); err == nil {
+					log.Printf("removed %s: the git that held it was killed", p)
+				}
+			}
+			if err != nil {
+				log.Printf("stale locks: %v", err)
+			}
+			return nil
+		})
 	})
 }
 
