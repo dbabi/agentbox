@@ -482,7 +482,8 @@ func (s *server) appFailure(a accounts.App, cause error) error {
 		msg := fmt.Sprintf("%s's app %s (%s) failed: %s, exit code %d, signal %d. rootd stopped it; it starts again with app.start or a deploy.",
 			a.Owner, a.Name, a.User(), st.Result, st.ExitCode, st.Signal)
 		if st.ExitCode == apprun.ExitBoundary {
-			msg += " Exit 78 is the network boundary check: the pod had a way out, and none of the app's code ran."
+			// the app's own exit status can be 78 too, once it runs
+			msg += " Exit 78 is the network boundary check's (the pod had a way out, and none of the app's code ran), unless the app itself exits with 78: its log says which."
 		}
 		if queued {
 			msg += " Its triage task is queued."
