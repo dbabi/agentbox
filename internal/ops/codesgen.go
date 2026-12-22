@@ -276,8 +276,12 @@ func denialDocs(t []CodeDef) []byte {
 	b.WriteString("| Code | next | By | HTTP | Message | what (next) | Remedy | Notes |\n|---|---|---|---|---|---|---|---|\n")
 	for _, c := range t {
 		var wh []string
+		msg := c.Msg
 		for _, x := range c.Whats {
 			wh = append(wh, fmt.Sprintf("`%s` (%s)", x.Name, x.Next))
+			if m := c.WhatMsg[x.Name]; m != "" {
+				msg += fmt.Sprintf(" `%s`: %s", x.Name, m)
+			}
 		}
 		var rem []string
 		for _, k := range c.Remedy {
@@ -287,7 +291,7 @@ func denialDocs(t []CodeDef) []byte {
 			}
 			rem = append(rem, s)
 		}
-		fmt.Fprintf(&b, "| `%s` | %s | %s | %d | %s | %s | %s | %s |\n", c.Name, c.Next, strings.Join(c.By, ", "), c.HTTP, c.Msg,
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %d | %s | %s | %s | %s |\n", c.Name, c.Next, strings.Join(c.By, ", "), c.HTTP, msg,
 			strings.Join(wh, ", "), strings.Join(rem, ", "), c.Note)
 	}
 	return b.Bytes()
@@ -326,6 +330,11 @@ func validateCodes(t []CodeDef, gen []Code) []error {
 		for k := range c.WhatRemedy {
 			if !slices.ContainsFunc(c.Whats, func(x What) bool { return x.Name == k }) {
 				bad("remedy for unknown what %q", k)
+			}
+		}
+		for k, m := range c.WhatMsg {
+			if !slices.ContainsFunc(c.Whats, func(x What) bool { return x.Name == k }) || m == "" || len(m) > MaxMsg || !printable([]byte(m)) {
+				bad("message for unknown what %q, or not printable of 1 to %d bytes", k, MaxMsg)
 			}
 		}
 		if slices.Contains(c.Remedy, RemRetry) && c.AfterMs == 0 {
