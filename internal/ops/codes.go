@@ -172,7 +172,8 @@ var CodeTable = []CodeDef{
 	{Name: "FLOOR_NEVER", Next: Stop, By: floorOnly, HTTP: 403, Msg: "{op} is never allowed on this box.",
 		Whats: ws(Stop, "protected_package", "protected_unit", "exposure_443", "vendor_host", "never_available", "kernel_floor"), Slots: []string{slotWhat},
 		Remedy: rnone,
-		Note: "`never_available`: an op this floor never runs (no effect in this release, or one the gate should have refused); " +
+		Note: "`protected_package`: an OS closure the protected floor refuses, whose entries only the DENY record names (#126); " +
+			"`never_available`: an op this floor never runs (no effect in this release, or one the gate should have refused); " +
 			"`kernel_floor`: an os op whose generation would boot a kernel below the release's floor (#116)"},
 	{Name: "HUMAN_ONLY", Next: Human, By: floorOnly, HTTP: 403, Msg: "Only a human can do this.", Whats: ws(Human, "deputy_host"),
 		Slots: []string{slotWhat}, Remedy: rhuman, Admin: "agentbox egress allow"},

@@ -18,13 +18,14 @@ import (
 	"agentbox/internal/budgets"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/cas"
+	"agentbox/internal/rootd/osfloor"
 	"agentbox/internal/rootd/osplan"
 )
 
 // osUnits stand in for the osbuild-fetch@ units, and count each mode's runs. A lists unit writes the lists of pkgs
 // (each origin's main Packages, and plain InRelease files, which the test's gpgv passes as signed by the origin's key);
-// a plan unit writes plans' simulation and URIs for its words, else an Inst of each word's newest listed version and a
-// Remv of each name-; a debs unit writes each name=version word's .deb, then debs' files over them, and apt's partial
+// a plan unit writes plans' simulation and URIs for its words, else an Inst of each word's newest listed version over the
+// base's and a Remv of each name-; a debs unit writes each name=version word's .deb, then debs' files over them, and apt's partial
 // dir and lock.
 type osUnits struct {
 	mu    sync.Mutex
@@ -32,6 +33,8 @@ type osUnits struct {
 	pkgs  map[string]string
 	plans map[string][2]string // words joined by a space: sim.txt, uris.txt
 	vers  map[string][2]string // a word's version and .deb bytes for the plan it makes
+	inst  map[string]string    // the base's version of each installed package
+	tests []osplan.TestOrigin  // the planner's test origins, whose lists a lists unit writes too
 	debs  map[string]string    // a file name and the bytes a debs unit writes there
 	words []string             // the last debs unit's words
 	hold  chan struct{}        // a lists unit waits for it to close
@@ -45,17 +48,19 @@ func pkgStanza(name, ver, body string) string {
 		len(body), sha(body), sha5(body))
 }
 
-// withPlanner gives s a planner whose units are osUnits, a gpgv and a booted generation for the test, and a content
-// store if it has none. Its snapshot lists hello (2.10-5, and 2.10-6 in resolute-security), curl, jq and big; its base
+// withPlanner gives s a planner whose units are osUnits, a gpgv, a dpkg and a booted generation for the test, and a
+// content store if it has none. Its snapshot lists hello (2.10-5, and 2.10-6 in resolute-security), curl, jq and big; its base
 // has hello 2.10-5, curl 7.0 and jq 1.6, so every word D-G4's cases send passes (quote_prop_test.go).
 func withPlanner(t *testing.T, s *server, dir string) *osUnits {
 	t.Helper()
 	u := &osUnits{runs: map[string]int{}, plans: map[string][2]string{},
 		pkgs: map[string]string{"ubuntu/resolute": pkgStanza("hello", "2.10-5", "hello5") + pkgStanza("big", "1.0", "0123456789") +
 			pkgStanza("curl", "8.0", "curl8") + pkgStanza("jq", "1.7", "jq17"), "ubuntu/resolute-security": pkgStanza("hello", "2.10-6", "hello6")},
-		vers: map[string][2]string{"hello": {"2.10-6", "hello6"}, "big": {"1.0", "0123456789"}, "curl": {"8.0", "curl8"}, "jq": {"1.7", "jq17"}}}
-	saved, savedBooted := osplan.Gpgv, booted
-	t.Cleanup(func() { osplan.Gpgv, booted = saved, savedBooted })
+		vers: map[string][2]string{"hello": {"2.10-6", "hello6"}, "big": {"1.0", "0123456789"}, "curl": {"8.0", "curl8"}, "jq": {"1.7", "jq17"}},
+		inst: map[string]string{"hello": "2.10-5", "curl": "7.0", "jq": "1.6"}}
+	saved, savedOlder, savedBooted := osplan.Gpgv, osfloor.Older, booted
+	t.Cleanup(func() { osplan.Gpgv, osfloor.Older, booted = saved, savedOlder, savedBooted })
+	osfloor.Older = func(a, b string) (bool, error) { return osplan.CompareVersions(a, b) < 0, nil }
 	osplan.Gpgv = func(keyring, file string) ([]byte, []byte, error) {
 		kb, _ := os.ReadFile(keyring)
 		fp, err := osplan.Fingerprints(kb)
@@ -131,7 +136,7 @@ func (r *osUnits) unit(u osplan.Unit) error {
 	}
 	switch u.Mode {
 	case osplan.ModeLists:
-		srcs, err := osplan.Sources(u.Etc, u.Arch, nil)
+		srcs, err := osplan.Sources(u.Etc, u.Arch, r.tests)
 		if err != nil {
 			return err
 		}
@@ -155,7 +160,7 @@ func (r *osUnits) unit(u osplan.Unit) error {
 		if !ok {
 			for _, w := range u.Words {
 				if name, rm := strings.CutSuffix(w, "-"); rm {
-					out[0] += fmt.Sprintf("Remv %s\n", name)
+					out[0] += fmt.Sprintf("Remv %s [%s]\n", name, r.inst[name])
 					continue
 				}
 				name := strings.Split(w, "=")[0]
@@ -163,7 +168,11 @@ func (r *osUnits) unit(u osplan.Unit) error {
 				if !ok {
 					return fmt.Errorf("no plan for %q", u.Words)
 				}
-				out[0] += fmt.Sprintf("Inst %s (%s x [arm64])\n", name, v[0])
+				old := ""
+				if o := r.inst[name]; o != "" {
+					old = "[" + o + "] "
+				}
+				out[0] += fmt.Sprintf("Inst %s %s(%s x [arm64])\n", name, old, v[0])
 				out[1] += fmt.Sprintf("'http://m/pool/%s.deb' %s_%s_arm64.deb %d SHA512:%s\n", name, name, v[0], len(v[1]), sha5(v[1]))
 			}
 		}
@@ -332,6 +341,71 @@ func TestOSPkgBind(t *testing.T) {
 	refreshed(r.s.osp)
 	if r.count(osplan.ModeLists) != n+1 {
 		t.Errorf("%d refreshes for a stale snapshot, want 1", r.count(osplan.ModeLists)-n)
+	}
+}
+
+// TestOSPkgFloor: the protected floor refuses an os.pkg ask FLOOR_NEVER{protected_package} (#126), before any unit for a
+// package or a downgrade the request itself names, else once a plan unit shows what apt would change with it: nftables
+// with the library a removal names, an Essential package, a downgrade. A refusal leaves no pending row, no
+// reservation, no object and no download; its DENY record names each refused entry, and the agent's denial none. A
+// closure the floor can't judge is EFFECT_FAILED. A test origin's package asks on a test box.
+func TestOSPkgFloor(t *testing.T) {
+	r := newOSRig(t)
+	for n, v := range map[string]string{"nftables": "1.1.6-1", "libnftables1": "1.1.6-1", "libc-bin": "2.43"} {
+		r.inst[n] = v
+	}
+	st, _ := os.ReadFile(r.s.osp.status)
+	st = append(st, "Package: nftables\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.1.6-1\nDepends: libnftables1 (= 1.1.6-1)\n\n"+
+		"Package: libnftables1\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.1.6-1\n\n"+
+		"Package: libc-bin\nEssential: yes\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.43\n\n"...)
+	os.WriteFile(r.s.osp.status, st, 0o644)
+	r.pkgs["ubuntu/resolute"] += pkgStanza("podman", "5.7.0", "podman") + pkgStanza("hello", "2.10-4", "hello4") + pkgStanza("libssl", "3", "ssl")
+	r.tests = []osplan.TestOrigin{{URI: "http://t.example/ubuntu", Suite: "proposed", KeyFile: "osplan/testdata/test-key.gpg", Packages: []string{"tree"}}}
+	r.s.osp.tests = r.tests
+	r.pkgs["test/proposed"] = pkgStanza("tree", "2.3", "tree23")
+	r.vers["tree"] = [2]string{"2.3", "tree23"}
+	r.plans["libnftables1-"] = [2]string{"Remv nftables [1.1.6-1]\nRemv libnftables1 [1.1.6-1]\n", ""}
+	r.plans["curl-"] = [2]string{"Remv libc-bin [2.43]\nRemv curl [7.0]\n", ""}
+	hello4 := fmt.Sprintf("'http://m/h' hello_2.10-4_arm64.deb 6 SHA512:%s\n", sha5("hello4"))
+	libssl := fmt.Sprintf("'http://m/s' libssl_3_arm64.deb 3 SHA512:%s\n", sha5("ssl"))
+	r.plans["libssl"] = [2]string{"Inst hello [2.10-5] (2.10-4 x [arm64])\nInst libssl (3 x [arm64])\n", hello4 + libssl}
+	r.plans["libssl=3"] = [2]string{"Inst libssl [2] (3 x [arm64])\n", libssl}
+	if err := r.s.refreshLists(); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(op, pkg, code, detail string, units int) {
+		t.Helper()
+		task := r.taskFor(t, "claude", 1) // its own: a task's repeats of one denial share a DENY record
+		n, recs := r.count(osplan.ModePlan), len(r.records("DENY", 0))
+		rep := r.ask(task, "claude", op, pkg)
+		d := denial(rep)
+		if d.Code != code || code == "FLOOR_NEVER" && d.What != "protected_package" || r.count(osplan.ModePlan)-n != units {
+			t.Errorf("%s %s: %+v after %d plan units", op, pkg, d, r.count(osplan.ModePlan)-n)
+		}
+		out, _ := json.Marshal(rep)
+		if strings.Contains(string(out), "nftables") || strings.Contains(string(out), "libc-bin") || strings.Contains(string(out), "detail") {
+			t.Errorf("%s %s: the agent's denial names what the floor refused: %s", op, pkg, out)
+		}
+		if l := r.records("DENY", recs+1); len(l) != recs+1 || l[recs]["detail"] != detail {
+			t.Errorf("%s %s: DENY records %v, want one more, with detail %q", op, pkg, l[min(recs, len(l)):], detail)
+		}
+		if r.n(t, `SELECT (SELECT count(*) FROM pending) + (SELECT count(*) FROM cas_reservations) + (SELECT count(*) FROM cas)`) != 0 || r.count(osplan.ModeDebs) != 0 {
+			t.Errorf("%s %s: a refusal left a row, a reservation, an object or a download", op, pkg)
+		}
+	}
+	refuse("os.pkg.remove", "nftables", "FLOOR_NEVER", "Remv nftables 1.1.6-1: a protected package", 0)
+	refuse("os.pkg.install", "podman", "FLOOR_NEVER", "Inst podman: a protected package", 0)
+	refuse("os.pkg.remove", "libc-bin", "FLOOR_NEVER", "Remv libc-bin 2.43: an Essential package", 0)
+	refuse("os.pkg.remove", "libnftables1", "FLOOR_NEVER", "Remv nftables 1.1.6-1: a protected package", 1)
+	refuse("os.pkg.remove", "curl", "FLOOR_NEVER", "Remv libc-bin 2.43: an Essential package", 1)
+	refuse("os.pkg.install", "hello=2.10-4", "FLOOR_NEVER", "Inst hello 2.10-5 -> 2.10-4: a downgrade", 0)
+	refuse("os.pkg.install", "libssl", "FLOOR_NEVER", "Inst hello 2.10-5 -> 2.10-4: a downgrade", 1)
+	refuse("os.pkg.install", "libssl=3", "EFFECT_FAILED", `osfloor: Inst libssl:arm64 [2]: the base has ""`, 1)
+	osfloor.Older = func(a, b string) (bool, error) { return false, errors.New("no dpkg") }
+	refuse("os.pkg.install", "hello", "EFFECT_FAILED", "no dpkg", 1)
+	refuse("os.pkg.install", "hello=2.10-6", "EFFECT_FAILED", "no dpkg", 0)
+	if d := denial(r.ask(r.taskFor(t, "claude", 1), "claude", "os.pkg.install", "tree")); d.Code != "NEEDS_SIGNATURE" {
+		t.Errorf("a test origin's package on a test box: %+v", d)
 	}
 }
 

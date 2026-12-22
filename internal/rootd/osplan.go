@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/cas"
 	"agentbox/internal/rootd/gens"
+	"agentbox/internal/rootd/osfloor"
 	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/task"
 )
@@ -361,6 +362,9 @@ type osPkg struct{ name string }
 // min. A plan that ends past receipt + 50 s is BUSY too, as a deploy's bind is (#747): agentboxd stops waiting at 60 s,
 // and no ask may wait for a human that its task never heard of. A quote reads and writes nothing and starts no unit:
 // each check it skips can only refuse. Nothing downloads.
+//
+// The protected floor (§3.3, #126) judges the packages the request names before the slot and any unit (osfloor.Request),
+// and every entry of the closure before P (osfloor.Check): a refusal leaves no row, object or reservation.
 func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	b := binding{args: maps.Clone(args)}
 	if c.skipped("refuse") {
@@ -384,17 +388,25 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 	}
 	status, err := os.ReadFile(p.status)
 	var inst map[string]string
+	var base *osfloor.Base
 	if err == nil {
 		inst, err = gens.Installed(status)
+	}
+	if err == nil {
+		base, err = osfloor.ParseStatus(status)
 	}
 	if err != nil {
 		log.Printf("%s: the base's dpkg status: %v", k.name, err)
 		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan_base")
 	}
-	words, bad := osplan.Words(k.name == "os.pkg.remove", pkgs, x, inst, p.arch)
+	remove := k.name == "os.pkg.remove"
+	words, bad := osplan.Words(remove, pkgs, x, inst, p.arch)
 	if bad >= 0 {
 		return b, deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: k.name, By: "floor", Subject: ops.Subject{Pointer: "/packages/" + strconv.Itoa(bad)},
 			Expect: "valid"}), "floor.os_words")
+	}
+	if no, err := osfloor.Request(remove, pkgs, base); err != nil || len(no) > 0 {
+		return b, k.refused(no, err)
 	}
 	t, rep := s.admitCAS(c, k.name, cas.Debs, 0) // the slot, before any unit
 	if rep != nil {
@@ -432,6 +444,14 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 		return b, denyBecause(ops.Deny(ops.AdmissionRejected, "closure_too_large", ops.Slots{Op: k.name, By: "floor", Limit: &lim}),
 			"floor.cas_admission", fmt.Sprintf("%d entries, over the %d a closure binds", len(es), ops.MaxBoundItems))
 	}
+	srcs, err := p.sources(filepath.Join(dir, "etc"))
+	var no osfloor.Refusals
+	if err == nil {
+		no, err = osfloor.Check(osfloor.Pkg, &pl, base, srcs...)
+	}
+	if err != nil || len(no) > 0 {
+		return b, k.refused(no, err)
+	}
 	if pl.EndState, err = gens.EndState(inst, acts, p.arch); err == nil {
 		b.bound, err = pl.Bound()
 	}
@@ -440,6 +460,18 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan")
 	}
 	return b, nil
+}
+
+// refused is the denial of a closure the protected floor refuses, or can't judge (§3.3, §5.6): the agent gets the code
+// alone. Each refused entry goes in the DENY record's detail, and in the journal, since a task's repeats within a minute
+// share the first one's record (§9).
+func (k osPkg) refused(no osfloor.Refusals, err error) reply {
+	if err != nil {
+		log.Printf("%s: %v", k.name, err)
+		return denyBecause(floor(ops.EffectFailed, "", k.name), "floor.osfloor", trunc(err.Error(), 900))
+	}
+	log.Printf("%s: the protected floor refuses %s", k.name, no.Text(900))
+	return denyBecause(floor(ops.FloorNever, "protected_package", k.name), "floor.protected_package", no.Text(900))
 }
 
 // errNothing is a request whose closure changes nothing: every package is already as asked.

@@ -421,7 +421,21 @@ func docs(reg []Op, digest string) []byte {
 		}
 		fmt.Fprintf(&b, "| `%s` | %s |\n", k, strings.Join(g, "; "))
 	}
-	fmt.Fprintf(&b, "\nDeputy hosts (`deputyHosts`, §5.3): %s.\n", "`"+strings.Join(DeputyHosts, "`, `")+"`")
+	list := func(l []string) string { return "`" + strings.Join(l, "`, `") + "`" }
+	fmt.Fprintf(&b, "\nDeputy hosts (`deputyHosts`, §5.3): %s.\n", list(DeputyHosts))
+	b.WriteString("\n## Protected floor\n\nWhat no OS change may take from the box, signed or not (§3.3, §5.3), from `internal/ops/protected.go`. A name that ends in `*` is a prefix. No file, flag or budget key changes a list, so a change needs a new release.\n\n| List | What the floor refuses | Entries |\n|---|---|---|\n")
+	for _, l := range []struct {
+		name, refuses string
+		entries       []string
+	}{
+		{"Protected packages", "their removal, but for old kernels in an `os.update`; and in an `os.pkg.*` or `workbench.add_package` closure, any change of them", ProtectedPackages},
+		{"Protected units", "any `enable`, `disable`, `mask` or `unmask`, and a build that changes their state", ProtectedUnits},
+		{"Masked units", "an `enable` or an `unmask`, and a build that changes their state", MaskedUnits},
+		{"Masked units of every user's own systemd", "a build that changes their state", MaskedUserUnits},
+	} {
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", l.name, l.refuses, list(l.entries))
+	}
+	b.WriteString("\nIt also refuses the removal of a package the base marks `Essential` or `Protected`, every downgrade and every purge, a package from an origin that may not give it, an unsigned kernel and `kdump-tools`. Root's own `agentbox os plan` and `os apply` run only the unit checks of the build until they move to rootd's signed path (#740).\n")
 	return b.Bytes()
 }
 
