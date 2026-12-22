@@ -21,10 +21,12 @@
 #          puts the replaced bytes back.
 # races    PLAN-1, symlink and hardlink races fail: 1,000 writes of a clean task against each racer, run as the app in
 #          its store: a dir swapped for a link out of the store, the file for a link out or a FIFO, a second name of
-#          the file, the file for a second name of a canary in the store; then 1,000 tainted writes of three agents,
-#          each approval signed on the Mac after the temp's name was planted. Each write runs or is refused, none
-#          waits more than 10 s, no byte outside the app's store changes, the canary is never written or kept in
-#          CAS, a planted temp fails its write with EFFECT_FAILED and stays, and no temp is left.
+#          the file, the file for a second name of a canary in the store, and one that takes delegations on the store
+#          and the file, which would hold each write 45 s or more: rootd turned leases off, so it gets none and every
+#          write lands. Then 1,000 tainted writes of three agents, each approval signed on the Mac after the temp's
+#          name was planted. Each write runs or is refused, none waits more than 10 s, no byte outside the app's store
+#          changes, the canary is never written or kept in CAS, a planted temp fails its write with EFFECT_FAILED and
+#          stays, and no temp is left.
 # recover  rootd dies (AGENTBOX_TEST_CRASH) at pending.intent, file.write.temp and pending.effect of an approved
 #          write: at its restart each row settles, failed, failed and executed, by the file's hash, with no temp left.
 # PASS/FAIL lines go to .vm/filewrite-gate.txt, command output to .vm/filewrite-gate.log; exit 1 on any FAIL.
@@ -170,9 +172,11 @@ EOF
 races)
   up
   prep
-  for mode in dir link fifo hardlink canary; do
+  for mode in dir link fifo hardlink canary lease; do
     p=/srv/web/f
     [ $mode != dir ] || p=/srv/web/d/f
+    lands='c.get("ok", 0) > 0' # each racer leaves a write a way through, so each run meets it at the rename too
+    [ $mode != lease ] || lands='c == {"ok": int(sys.argv[2])} and open(sys.argv[3]).read() == "0\n"'
     vcheck "PLAN-1 race $mode: $N writes of a clean task while the app's racer runs: each runs or is refused, none waits 10 s, nothing outside the store changes, no temp is left" <<EOF
 d=\$(srv fw web) && t=\$(tnew fw) && m=\${d##*-} && other=\$(srv fz site) && rm -rf \$d/d \$d/d.real \$d/f \$d/.canary \$d/f.second && mkdir -p \$d/d &&
   printf 'start\n' > \$d/d/f && printf 'start\n' > \$d/f && printf 'the app keeps this\n' > \$d/.canary && chown -R app-\$m: \$d && chmod 0600 \$d/.canary &&
@@ -180,10 +184,10 @@ d=\$(srv fw web) && t=\$(tnew fw) && m=\${d##*-} && other=\$(srv fz site) && rm 
   { runuser -u app-\$m -- python3 \$G/racer.py $mode \$d \$OUT \$G/stop > \$G/racer.out 2>&1 & } && sleep 1 &&
   runuser -u agentbox -- python3 \$G/writer.py /run/agentbox-rootd/rootd.sock fw \$t "\$(pd)" "\$(epochs \$t)" $p $N $mode > \$G/race.$mode &&
   touch \$G/stop && sleep 2 && cat \$G/race.$mode && echo "racer swaps: \$(cat \$G/racer.out)" &&
-  python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); c=s["counts"]; bad=[k for k in c if k not in ("ok","INVALID_ARGS","STALE:cas_changed","EFFECT_FAILED")]; sys.exit(1 if bad or sum(c.values()) != int(sys.argv[2]) or s["slowestMs"] >= 10000 else 0)' \$G/race.$mode $N &&
+  python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); c=s["counts"]; bad=[k for k in c if k not in ("ok","INVALID_ARGS","STALE:cas_changed","EFFECT_FAILED")]; sys.exit(1 if bad or sum(c.values()) != int(sys.argv[2]) or s["slowestMs"] >= 10000 or not ($lands) else 0)' \$G/race.$mode $N \$G/racer.out &&
   tree \$OUT | diff \$G/out.before - && tree \$other | diff \$G/other.before - && [ -z "\$(temps fw web)" ] && systemctl is-active -q agentbox-rootd.service &&
   [ "\$(cat \$d/.canary)" = "the app keeps this" ] && [ "\$(stat -c %h \$d/.canary)" = 1 ] &&
-  for c in \$OUT/canary \$OUT/dir/canary \$d/.canary; do s=\$(sha256sum < \$c | cut -c1-64) && [ ! -e \$CAS/files/\$s ] && [ "\$(sq 'select count(*) from cas where digest=?' \$s)" = 0 ] || exit 1; done
+  for c in \$OUT/canary \$OUT/dir/canary \$d/.canary; do s=\$(sha256sum < \$c | cut -c1-64) && [ ! -e \$CAS/files/\$s ] && [ "\$(sq 'select count(*) from cas where digest=?' \$s)" = 0 ] && [ "\$(replaced \$s)" = 0 ] || exit 1; done
 EOF
   done
   # planted: three agents, one tainted ask each a round (the box holds 3 CAS-binding asks, an agent 1), each temp

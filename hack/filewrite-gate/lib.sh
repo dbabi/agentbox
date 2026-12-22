@@ -13,6 +13,8 @@ sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?m
 bnd() { sq "select json_extract(op, '\$.bound.' || ?) from pending where id=?" "$2" "$1"; }
 pl() { sq "select json_extract(plaintext, '\$.' || ?) from pending where id=?" "$2" "$1"; }
 st() { sq "select state || ' ' || coalesce(reason, '') from pending where id=?" "$1" | sed 's/ $//'; }
+# replaced SHA: how many rows bound a file of digest SHA as the one they replace, though cas/files may hold it no more
+replaced() { sq "select count(*) from pending where json_extract(op, '\$.bound.previousSha256')=?" "$1"; }
 h() { sq 'select h from pending where id=?' "$1"; }
 # final ID SECS: row ID leaves pending, approved and executing within SECS seconds; its state and reason
 final() { i=0; while case $(st "$1") in pending|approved|executing*) true ;; *) false ;; esac; do i=$((i+1)); [ $i -lt "$2" ] || break; sleep 0.2; done; st "$1"; }
@@ -134,41 +136,68 @@ print(json.dumps({"counts": counts, "slowestMs": int(slowest), "last": last}, so
 PY
 # racer.py MODE DIR OUT STOP: as the app, swaps names in its store DIR until the file STOP exists: dir (d for a link
 # to OUT), link (f for a link to OUT/canary), fifo (f for a FIFO), hardlink (a second name of f), canary (f for a
-# second name of DIR/.canary), each back to a regular file or dir after
+# second name of DIR/.canary), each back to a dir, or a regular file of one text, after. Half of the time it swaps as
+# fast as it can; the other half each name stays up to 1 ms, so many writes pass their re-read and rename over the
+# swapped name. lease takes delegations (F_SETDELEG, Linux 6.19) on DIR and f instead, for which another's create or
+# rename there waits up to fs.lease-break-time, 45 s. Prints its swaps, or the delegations it got
 cat > $G/racer.py <<'PY'
-import os, sys
+import fcntl, os, random, signal, struct, sys, time
 mode, d, out, stop = sys.argv[1:5]
 os.chdir(d)
-def regular(name, text):
+signal.signal(signal.SIGIO, signal.SIG_IGN)  # what the kernel sends the holder when another waits
+held = []
+def stay():
+    if int(time.monotonic() * 10) % 2:
+        time.sleep(random.random() / 1000)
+def regular():
+    stay()
     with open(".r", "w") as f:
-        f.write(text)
-    os.rename(".r", name)
+        f.write("racer\n")
+    os.rename(".r", "f")
+def delegation(name):
+    fd = os.open(name, os.O_RDONLY)
+    try:
+        fcntl.fcntl(fd, 1040, struct.pack("=IHH", 0, fcntl.F_RDLCK, 0))
+    except OSError:
+        os.close(fd)
+        return 0
+    held.append(fd)
+    return 1
 i = 0
 while not os.path.exists(stop):
+    if mode == "lease":
+        i += delegation(".") + delegation("f")
+        while len(held) > 8:
+            os.close(held.pop(0))
+        time.sleep(0.001)
+        continue
     i += 1
     try:
         if mode == "dir":
             os.rename("d", "d.real")
             os.symlink(out, "d")
+            stay()
             os.remove("d")
             os.rename("d.real", "d")
         elif mode == "link":
             os.symlink(os.path.join(out, "canary"), ".l")
             os.rename(".l", "f")
-            regular("f", "racer %d\n" % i)
+            regular()
         elif mode == "fifo":
             os.mkfifo(".p")
             os.rename(".p", "f")
-            regular("f", "racer %d\n" % i)
+            regular()
         elif mode == "hardlink":
             os.link("f", "f.second")
+            stay()
             os.remove("f.second")
         elif mode == "canary":
             os.link(".canary", ".c")
             os.rename(".c", "f")
-            regular("f", "racer %d\n" % i)
+            regular()
     except OSError:
         pass
+    stay()
 print(i)
 PY
 # plant ROUND: one tainted ask of each of fp1 to fp3, a new task every 10 asks, each write's temp name then planted by

@@ -412,6 +412,7 @@ func Run(cfg Config) error {
 	if err := s.denyUnsigned(); err != nil { // before recovery: no admin's approval of an earlier release runs (#24)
 		return fmt.Errorf("pending rows approved unsigned: %v", err)
 	}
+	noLeases()             // before recovery's unlink of a write's temp: no app can hold it up (#28)
 	s.reconcileStart()     // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
 	s.expirePasskeys(true) // no registration window outlives a rootd (§5.4)
 	s.sweepCAS()           // after recovery's final moves, before any binding: nothing live holds the store yet (#738)

@@ -568,6 +568,7 @@ Each service runs as its own Linux user, with only the access it needs.
   A clean task's write runs at once. A tainted task's write asks, and the approval shows a line diff from the file it replaces.
 - rootd opens the path from the app's own directory, never through a link, and refuses a FIFO, a directory or a file with a second name.
   It writes a temp file beside the target and renames it over, so the file changes whole or not at all.
+- rootd turns file leases off for the whole box (`fs.leases-enable = 0`). With a lease on its own files, an app could hold up a write for as long as it likes.
 - A write that replaces a file keeps the old bytes, up to 1,024 copies per app, oldest first out.
   On the box, `agentbox file revert pnd_<id>`, with the id in the write's audit records, makes a write that puts the old bytes back. An approver signs it on the laptop.
 - A write that makes a new file keeps nothing to revert to, so only the laptop can approve it.

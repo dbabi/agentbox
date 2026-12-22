@@ -27,8 +27,8 @@ var (
 	// ErrLinked is a file with more than one link: a write neither reads nor replaces one, so no other name sees or
 	// keeps what it writes, or holds what it keeps.
 	ErrLinked = errors.New("a file with more than one link")
-	// ErrChanged is a target that is not the one the write was bound to: other bytes, a file where there was none, or
-	// none where there was one.
+	// ErrChanged is a target that is not the one the write was bound to (other bytes, a file where there was none, or
+	// none where there was one), or one that changed while it was read.
 	ErrChanged = errors.New("the file is not the one the write was bound to")
 	// ErrTempTaken is a write whose temp name something holds already: the write fails and unlinks nothing.
 	ErrTempTaken = errors.New("the write's temp name is taken")
@@ -194,9 +194,13 @@ func OpenTarget(root, rel string) (*File, error) {
 }
 
 // read is p's target whole, opened as OpenTarget opens it, at most MaxWrite bytes (else ErrTooLarge), and its mode.
-// After the read its name must still hold the file read, of one link, else ErrChanged: the fd's file can have one link
-// by its fstat though the name holds another, when the name was a second name of another file, a canary's, at the open
-// and the app renamed a file over it before the fstat (#28).
+// After the read its name must still hold the file read, of one link and unchanged since its fstat, else ErrChanged. The
+// name can be a second name of another file, a canary's, at the open, and the app can rename a file over it before the
+// fstat, which then counts one link (#28). Two things would hide that from the name's check, so read rules both out:
+//   - a rename drops the replaced file's link count before its name goes, so until it ends the name still leads to the
+//     canary, of one link: read lists the dir first, which waits for the dir's lock, and so for that rename's end;
+//   - the app can link the canary in again: each link, rename and unlink of a file moves its ctime, which Linux keeps
+//     distinct once a stat has read it (6.13's multigrain times, on btrfs).
 func (p parent) read() ([]byte, uint32, error) {
 	f, err := p.target()
 	if err != nil {
@@ -214,8 +218,10 @@ func (p parent) read() ([]byte, uint32, error) {
 	if raceHook != nil {
 		raceHook("read")
 	}
+	_, lerr := unix.ReadDirent(p.dir, make([]byte, 4096)) // for its wait alone
 	var now unix.Stat_t
-	if err := unix.Fstatat(p.dir, p.name, &now, unix.AT_SYMLINK_NOFOLLOW); err != nil || now.Dev != st.Dev || now.Ino != st.Ino || now.Nlink != 1 {
+	if err := unix.Fstatat(p.dir, p.name, &now, unix.AT_SYMLINK_NOFOLLOW); lerr != nil || err != nil || now.Dev != st.Dev || now.Ino != st.Ino ||
+		now.Nlink != 1 || now.Ctim != st.Ctim {
 		return nil, 0, &fs.PathError{Op: "reread", Path: p.name, Err: ErrChanged}
 	}
 	return b, uint32(st.Mode) & 0o7777, nil

@@ -48,6 +48,18 @@ var keptMax = 1024
 // user, not root, owns what it writes.
 var writeOwner = func(a accounts.App) (uid, gid int) { return a.UID(), a.UID() }
 
+// leasesSysctl turns file leases and delegations (fcntl's F_SETLEASE and F_SETDELEG) on or off, box-wide.
+const leasesSysctl = "/proc/sys/fs/leases-enable"
+
+// noLeases turns them off at rootd's start, before recovery (#28). An app owns its store, so it could take a delegation
+// on a dir or file there: each create, rename or unlink of rootd's then waits for it, 45 s (fs.lease-break-time) or for as
+// long as the app keeps taking new ones, and so do the write, its CAS slot and rootd's stop. Nothing on the box needs one.
+func noLeases() {
+	if err := os.WriteFile(leasesSysctl, []byte("0\n"), 0o644); err != nil {
+		log.Printf("file leases stay on, so an app can hold up the writes to its files: %v", err)
+	}
+}
+
 // keptHolder is the CAS holder of app m's copies of path, its replaced files.
 func keptHolder(m int, path string) string { return "file:" + strconv.Itoa(m) + ":" + sha(path) }
 
@@ -127,8 +139,8 @@ func (fileWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, repl
 }
 
 // readReplaced reads the file a write of rel replaces in app a's store, as the bind reads it: absent when there is none.
-// A file the app rearranged during the read, so that its name no longer holds the file read (wsfs.ErrChanged), is
-// INVALID_ARGS as a link is, and nothing of it is kept.
+// A file the app changed during the read, or whose name no longer holds the file read (wsfs.ErrChanged), is INVALID_ARGS
+// as a link is, and nothing of it is kept.
 func (s *server) readReplaced(a accounts.App, rel string) (prev []byte, absent bool, rep reply) {
 	prev, err := wsfs.ReadTarget(s.srv(a), rel)
 	switch {

@@ -405,10 +405,11 @@ func TestWriteNoRoot(t *testing.T) {
 	}
 }
 
-// #28: a read of the target holds only while its name holds the file read, of one link. The canary race: the name is
-// a second name of a canary at the open, then the app renames another file over it, so the open fd's file, the canary,
-// has one link by its fstat. A second name added after the fstat is caught the same way. Both are ErrChanged, and the
-// canary's bytes reach no caller.
+// #28: a read of the target holds only while its name holds the file read, of one link and unchanged. The canary race:
+// the name is a second name of a canary at the open, then the app renames another file over it, so the open fd's file,
+// the canary, has one link by its fstat. A second name added after the fstat is caught the same way, and so is one that
+// is gone again by the name's check, or new bytes, by the file's ctime. Each is ErrChanged, and the canary's bytes reach
+// no caller.
 func TestReadTargetRaces(t *testing.T) {
 	byBoth(t, func(t *testing.T) {
 		root, _ := store(t)
@@ -442,8 +443,20 @@ func TestReadTargetRaces(t *testing.T) {
 		if b, err := ReadTarget(root, "d/f"); !errors.Is(err, ErrChanged) || b != nil {
 			t.Errorf("a second name added after the fstat: %q, %v", b, err)
 		}
-		raceHook = nil
 		os.Remove(f + ".second")
+		for name, change := range map[string]func(){
+			"a second name added and removed": func() { os.Link(f, f+".second"); os.Remove(f + ".second") },
+			"the same bytes written again":    func() { os.WriteFile(f, []byte("racer"), 0o600) }} {
+			raceHook = func(step string) {
+				if step == "read" {
+					change()
+				}
+			}
+			if b, err := ReadTarget(root, "d/f"); !errors.Is(err, ErrChanged) || b != nil {
+				t.Errorf("%s after the fstat: %q, %v", name, b, err)
+			}
+		}
+		raceHook = nil
 		if b, err := ReadTarget(root, "d/f"); err != nil || string(b) != "racer" {
 			t.Errorf("the file at rest: %q, %v", b, err)
 		}
