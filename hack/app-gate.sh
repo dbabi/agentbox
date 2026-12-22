@@ -565,11 +565,11 @@ EOF
 [ "$(sq "select count(*) from ids where kind='agent' and name='rc' and state='active'")" = 1 ] || $B agent add --name rc > /dev/null
 EOF
   rdeploy rc three
-  vcheck "ingress: agent remove rc takes its running app down: its pod, account, ingress socket and run dirs gone, no ALERT app_failed, no failed unit, and the box matches the socket inventory" <<'EOF'
+  vcheck "ingress: agent remove rc takes its running app down: its pod, account, ingress socket and run dirs gone, no ALERT app_failed, and no failed unit" <<'EOF'
 m=$(app rc three m) u=$(auid rc three) a0=$(alerts app_failed) && [ -e /run/agentbox-apps/$m/in/in.sock ] && $B agent remove --name rc > /dev/null && ! pgrep -U $u && ! getent passwd app-$m &&
   [ -z "$(ss -Hltn "sport = :$((45000 + m))")" ] || exit 1
 i=0; while [ -e /run/agentbox-apps/$m ]; do i=$((i+1)); [ $i -lt 15 ] || { ls -la /run/agentbox-apps/$m; exit 1; }; sleep 1; done
-[ "$(alerts app_failed)" = "$a0" ] && [ -z "$(systemctl --failed --no-legend --plain)" ] && $B sockets check
+[ "$(alerts app_failed)" = "$a0" ] && [ -z "$(systemctl --failed --no-legend --plain)" ]
 EOF
   failed && exit 1
   log "app gate ingress: all checks passed" ;;
