@@ -39,17 +39,18 @@
 # recover  rootd dies (AGENTBOX_TEST_CRASH) at app.deploy.building, with the build unit running, and at
 #          app.deploy.recorded: at its restart each row settles failed and executed, with one build each, the unit
 #          stopped, and a new app's row failed with its M kept. Needs build's setup.
-# runtime  rootd starts tasks with no launch, agentboxd takes the sh CLI; agents ra and rb; the release's own base (needs
-#          the internet) and the probe as the app's command, serving HTTP on its port 8000 and its file in /srv. ra's
-#          first deploy of web, which a human approves, builds and runs it. Covers: the app runs as uid 71000+M with no
-#          capabilities, no new privileges and the seccomp filter; inside, /sys/class/net lists only lo, public connects
-#          give ENETUNREACH and a btrfs subvolume ioctl EOPNOTSUPP; rb's app.start, app.stop, app.restart and app.status
-#          of web are NOT_FOUND_OR_NOT_OWNED, as a missing app's are; ra's app.stop and app.start, and a tainted task's
-#          app.restart, run unsigned, the run dirs gone at the stop and remade at the start; eight starts in a row, with a
-#          client after each, run, with no start limit on a unit; agents an admin adds and removes while an app starts
-#          again and again get and lose their accounts; the app container switched to Network=host (a drop-in on its unit)
-#          exits 78 before its command runs: EFFECT_FAILED, the row failed, the pod stopped, one ALERT app_failed;
-#          without the drop-in it runs again; a restart of rootd or the firewall and a rootd crash leave it running and
+# runtime  rootd starts tasks with no launch, agentboxd takes the sh CLI; agents ra and rb; the release's own base
+#          (needs the internet) and the probe as the app's command, serving HTTP on its port 8000 and its file in /srv.
+#          ra's first deploy of web, which a human approves, builds and runs it. Covers: the app runs as uid 71000+M
+#          with no capabilities, no new privileges and the seccomp filter; inside, /sys/class/net lists only lo, public
+#          connects give ENETUNREACH and a btrfs subvolume ioctl EOPNOTSUPP; rb's app.start, app.stop, app.restart and
+#          app.status of web are NOT_FOUND_OR_NOT_OWNED, as a missing app's are; ra's app.stop and app.start, and a
+#          tainted task's app.restart, run unsigned, the run dirs gone at the stop and remade at the start; eight
+#          starts in a row, with a client after each, run; a pod that can't start is started again by systemd only to
+#          its limit, and app.start then runs the app; agents an admin adds and removes while an app starts again and
+#          again get and lose their accounts; the app container switched to Network=host (a drop-in on its unit) exits
+#          78 before its command runs: EFFECT_FAILED, the row failed, the pod stopped, one ALERT app_failed; without
+#          the drop-in it runs again; a restart of rootd or the firewall and a rootd crash leave it running and
 #          watched; its user manager killed is one ALERT app_failed, and app.start runs it again.
 # ingress  rb's first deploy of two reaches its port 127.0.0.1:45000+M with no reboot. Only PID 1 listens on each app's
 #          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; the
@@ -488,12 +489,19 @@ t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep
   stat -c '%U %G %a %n' /run/agentbox-apps/$m /run/agentbox-apps/$m/in /run/agentbox-apps/$m/in/in.sock &&
   [ "$(stat -c '%U %G %a' /run/agentbox-apps/$m /run/agentbox-apps/$m/in /run/agentbox-apps/$m/in/in.sock | tr '\n' ' ')" = "root root 711 app-$m agentbox-ingress 2750 app-$m agentbox-ingress 660 " ]
 EOF
-  vcheck "runtime: ra starts web eight times in a row, and root connects after each: each start runs, the app answers, and neither agentbox-ingress@M nor its socket fails; none of the units has a start limit" <<'EOF'
+  vcheck "runtime: ra starts web eight times in a row, and root connects after each: each start runs, the app answers, and neither agentbox-ingress@M, which has no start limit, nor its socket fails" <<'EOF'
 m=$(app ra web m) && t=$(tnew ra) && s=$(date +%s) || exit 1
 for i in 1 2 3 4 5 6 7 8; do op ra $t app.start '{"app":"web"}' > /dev/null; grep -q '"ok":true' $G/rep || { echo "start $i: $(cat $G/rep)"; exit 1; }
   get http://127.0.0.1:$(aport ra web)/ | grep -qx 'probe ok' || { echo "no answer after start $i"; exit 1; }; done; echo "8 starts in $(( $(date +%s) - s )) s"
-! systemctl is-failed -q agentbox-ingress@$m.service agentbox-ingress@$m.socket && [ "$(systemctl show -P StartLimitIntervalUSec agentbox-ingress@$m.service)" = 0 ] &&
-  [ "$(actl ra web show -P StartLimitIntervalUSec app-$m-pod.service app-$m-app.service app-$m-shim.service | sort -u | xargs)" = 0 ]
+! systemctl is-failed -q agentbox-ingress@$m.service agentbox-ingress@$m.socket && [ "$(systemctl show -P StartLimitIntervalUSec agentbox-ingress@$m.service)" = 0 ]
+EOF
+  vcheck "runtime: a pod that can't start (a drop-in fails its unit, with systemd's 5 starts in 10 s made 5 in an hour) is started again by systemd only to that limit, then stays failed; with the unit mended, app.start runs the app within the same hour" <<'EOF'
+m=$(app ra web m) && t=$(tnew ra) && p=app-$m-pod.service && d=/etc/systemd/user/$p.d && op ra $t app.stop '{"app":"web"}' > /dev/null && mkdir -p $d &&
+  printf '[Unit]\nStartLimitIntervalSec=1h\n' > $d/50-gate.conf && printf '[Service]\nExecStartPre=\nExecStartPre=/bin/false\n' > $d/60-gate.conf && actl ra web daemon-reload || exit 1
+actl ra web start $p; sleep 5; actl ra web show -p ActiveState -p NRestarts -p Restart -p StartLimitBurst $p; n=$(actl ra web show -P NRestarts $p)
+[ "$(actl ra web show -P ActiveState $p)" = failed ] && [ "$n" -ge 1 ] && [ "$n" -le 5 ]; r=$?
+rm $d/60-gate.conf; op ra $t app.start '{"app":"web"}'; grep -q '"ok":true' $G/rep && [ "$(units ra web)" = "active active active " ] || r=1
+rm -rf $d; actl ra web daemon-reload; exit $r
 EOF
   vcheck "runtime: while ra starts web again and again, an admin adds four agents and removes them: each has its account once agent add returns, and none once agent remove does" <<'EOF'
 t=$(tnew ra) && touch $G/spin && { while [ -e $G/spin ]; do op ra $t app.start '{"app":"web"}' $G/spin.rep > /dev/null; done & } && sleep 1; r=$?

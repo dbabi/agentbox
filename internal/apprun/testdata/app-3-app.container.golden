@@ -1,7 +1,6 @@
 # Written by agentbox rootd from app-3's row in rootd.db (ARCHITECTURE.md §4.2); rootd rewrites it.
 [Unit]
 Description=agentbox app-3
-StartLimitIntervalSec=0
 
 [Container]
 ContainerName=app-3-app

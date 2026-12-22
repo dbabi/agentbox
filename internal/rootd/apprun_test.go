@@ -192,9 +192,11 @@ func TestAppRun(t *testing.T) {
 	if rep["ok"] != true {
 		t.Fatalf("app.start: %v", rep)
 	}
-	// the ingress instance stops before the units start: one a connection started while the app was down has no in/
+	// the ingress instance stops before the units start: one a connection started while the app was down has no in/.
+	// systemd's count of the units' starts goes back to 0 first, so no number of starts in a row meets its limit
+	units := u + "-pod.service " + u + "-app.service " + u + "-shim.service"
 	want := []string{"accounts", "refill", "start user@" + strconv.Itoa(a.UID()) + ".service", "stop agentbox-ingress@" + strconv.Itoa(a.M) + ".service",
-		"--user -M " + u + "@ daemon-reload", "--user -M " + u + "@ start " + u + "-pod.service " + u + "-app.service " + u + "-shim.service"}
+		"--user -M " + u + "@ daemon-reload", "--user -M " + u + "@ reset-failed " + units, "--user -M " + u + "@ start " + units}
 	if got := f.take(); !slices.Equal(got, want) {
 		t.Errorf("the start's calls:\n got %q\nwant %q", got, want)
 	}
@@ -250,7 +252,7 @@ func TestAppRun(t *testing.T) {
 	if rep := g.op("app.stop", map[string]any{"app": "a"}); rep["ok"] != true {
 		t.Fatalf("app.stop: %v", rep)
 	}
-	want = []string{"--user -M " + u + "@ daemon-reload", "--user -M " + u + "@ stop " + u + "-pod.service " + u + "-app.service " + u + "-shim.service",
+	want = []string{"--user -M " + u + "@ daemon-reload", "--user -M " + u + "@ stop " + units,
 		"stop agentbox-ingress@" + strconv.Itoa(a.M) + ".service"}
 	if got := f.take(); !slices.Equal(got, want) {
 		t.Errorf("the stop's calls:\n got %q\nwant %q", got, want)
@@ -266,7 +268,7 @@ func TestAppRun(t *testing.T) {
 	if rep := g.op("app.restart", map[string]any{"app": "a"}); rep["ok"] != true {
 		t.Fatalf("a tainted app.restart: %v", rep)
 	}
-	if got := f.take(); len(got) != 9 || !strings.Contains(got[1], " stop ") || !strings.Contains(got[8], " start "+u+"-pod.service") {
+	if got := f.take(); len(got) != 10 || !strings.Contains(got[1], " stop ") || !strings.Contains(got[9], " start "+u+"-pod.service") {
 		t.Errorf("the restart's calls: %q", got)
 	}
 	if cur, _ = accounts.LookupApp(g.s.db, 1, "a"); cur.State != "running" || osRuns != 2 {

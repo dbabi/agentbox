@@ -441,7 +441,11 @@ func (s *server) appUp(a accounts.App) error {
 	if err != nil {
 		return s.appNotUp(a, err)
 	}
-	if _, err := s.appCtl(a, append([]string{"start"}, apprun.Units(a)...)...); err != nil {
+	units := apprun.Units(a)
+	// Quadlet gives the pod's unit Restart=on-failure, and systemd's limit of 5 starts in 10 s is what ends its restarts of a
+	// pod that can't start. The limit must not refuse this start for the ones before it
+	s.appCtl(a, append([]string{"reset-failed"}, units...)...)
+	if _, err := s.appCtl(a, append([]string{"start"}, units...)...); err != nil {
 		return s.appFailure(a, err, s.appStruct(a))
 	}
 	if _, err := s.db.Exec(`UPDATE apps SET state='running', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M); err != nil {
