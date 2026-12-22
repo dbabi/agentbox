@@ -101,7 +101,7 @@ func Files(s Spec) (map[string]string, error) {
 	}
 	a := s.App
 	u, uid := a.User(), strconv.Itoa(a.UID())
-	head, svc := header(a)
+	head, svc := header(a, "")
 	limits := `User=` + uid + `
 Group=` + uid + `
 DropCapability=all
@@ -113,10 +113,7 @@ Notify=true
 Volume=` + task.Binary + `:/agentbox:ro
 Entrypoint=/agentbox
 `
-	app := head + `[Unit]
-Description=agentbox ` + u + `
-
-[Container]
+	app := head + `[Container]
 ContainerName=` + u + `-app
 Pod=` + u + `.pod
 Image=` + s.Image + `
@@ -130,10 +127,8 @@ LogDriver=k8s-file
 LogOpt=path=` + LogPath(a) + `
 Exec=app-exec ` + s.Argv + `
 ` + svc
-	shim := head + `[Unit]
-Description=agentbox ` + u + ` ingress shim
-
-[Container]
+	head, svc = header(a, " ingress shim")
+	shim := head + `[Container]
 ContainerName=` + u + `-shim
 Pod=` + u + `.pod
 Rootfs=` + ShimRoot + `
@@ -146,21 +141,20 @@ Exec=app-shim --port ` + strconv.Itoa(s.Port) + `
 	return map[string]string{u + ".pod": Pod(a, s.Running), u + "-app.container": app, u + "-shim.container": shim}, nil
 }
 
-// header is each file's comment, and the [Service] section each ends with: every podman command of the app stages in
-// its own store (TMPDIR), as its builds do.
-func header(a accounts.App) (head, svc string) {
-	return "# Written by agentbox rootd from " + a.User() + "'s row in rootd.db (ARCHITECTURE.md §4.2); rootd rewrites it.\n",
+// header is each file's comment and [Unit] section, the unit desc, and the [Service] section each ends with: every
+// podman command of the app stages in its own store (TMPDIR), as its builds do. No start limit: rootd starts the units,
+// and systemd's 5 starts in 10 s would fail an app its agent restarts a few times in a row.
+func header(a accounts.App, desc string) (head, svc string) {
+	return "# Written by agentbox rootd from " + a.User() + "'s row in rootd.db (ARCHITECTURE.md §4.2); rootd rewrites it.\n" +
+			"[Unit]\nDescription=agentbox " + a.User() + desc + "\nStartLimitIntervalSec=0\n\n",
 		"\n[Service]\nEnvironment=TMPDIR=" + a.Storage() + "\n"
 }
 
 // Pod is the app's pod file (Files), alone for a stop, which takes its [Install] away.
 func Pod(a accounts.App, running bool) string {
 	u := a.User()
-	head, svc := header(a)
-	pod := head + `[Unit]
-Description=agentbox ` + u + ` pod
-
-[Pod]
+	head, svc := header(a, " pod")
+	pod := head + `[Pod]
 PodName=` + u + `
 UserNS=keep-id
 Network=none

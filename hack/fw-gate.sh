@@ -259,6 +259,12 @@ altered "70001-70999 removed from the static confined set" "nft delete element i
 altered "192.168.0.0/16 removed from private4" "nft delete element inet agentbox private4 '{ 192.168.0.0/16 }'"
 altered "an answer rootd never recorded in proxy_dst4" "nft add element inet agentbox proxy_dst4 '{ 9.9.9.9 . 443 timeout 10m }'"
 altered "a (uid . port) tuple rootd never recorded in port_allow" "nft add element inet agentbox port_allow '{ 65534 . 43100 }'"
+# rootd writes a port tuple's row before its element (§6.1), so at an app's first start a look between the two sees one
+row() { sql "INSERT INTO set_elements VALUES ('port_allow', '65534 . 45999', NULL);"; }
+norow() { sql "DELETE FROM set_elements WHERE element = '65534 . 45999';"; nft delete element inet agentbox port_allow '{ 65534 . 45999 }' 2>/dev/null; }
+check "a port tuple whose row comes half a second before its element, as an app's first start writes them, is no alteration: fwcheck looks again" 'row
+  { sleep 0.5; nft add element inet agentbox port_allow "{ 65534 . 45999 }"; } & $A fwcheck; r=$?; wait; norow; [ $r = 0 ]'
+check "  ... and one whose element never comes is" 'row; $A fwcheck; r=$?; norow; [ $r != 0 ] && [ "$(pa)" = "$PA" ] && $A fwcheck'
 altered "ntfy.service under another uid" 'mkdir -p /run/systemd/system/ntfy.service.d && printf "[Service]\nUser=nobody\n" > /run/systemd/system/ntfy.service.d/gate.conf && systemctl daemon-reload' 'rm -r /run/systemd/system/ntfy.service.d && systemctl daemon-reload'
 altered "ip_local_reserved_ports cleared" 'echo 0 > /proc/sys/net/ipv4/ip_local_reserved_ports'
 altered "nftables.service unmasked" 'systemctl unmask nftables.service' 'systemctl mask nftables.service'
@@ -282,8 +288,9 @@ cp /run/subuid.ok /etc/subuid
 check "  ... with the entry gone, reconcile and rootd start, rootd refills its sets, and auditd, agentboxd and ntfy start" 'systemctl reset-failed && systemctl start agentbox-reconcile.service agentbox-rootd.service &&
   systemctl start agentbox-auditd.service agentboxd.service ntfy.service && [ "$(pa)" = "$PA" ] && $A fwcheck'
 # #218: nft resolves each user name at load and fails a whole transaction on one it can't. The input chain names none,
-# so a user the output chain names (agentbox-ingress, which runs nothing yet) gone from /etc/passwd fails the load, but
-# not the inbound filter. The table is deleted first, as at boot, so nothing of it can be left from an earlier load
+# so a user the output chain names (agentbox-ingress, which runs nothing on a box with no app) gone from /etc/passwd
+# fails the load, but not the inbound filter. The table is deleted first, as at boot, so nothing of it can be left from
+# an earlier load
 inbound() { nft list chain inet agentbox input && nft list set inet agentbox ssh_from4 && nft list set inet agentbox ssh_from6; }
 inbound > /run/inbound.ok; cp /etc/passwd /run/passwd.ok; grep -v "^agentbox-ingress:" /run/passwd.ok > /etc/passwd; t=$(date +%s)
 check "a service user missing: a firewall restart on the deleted table fails on it, yet loads the input chain and the SSH sources as before; rootd, auditd, agentboxd and ntfy stay down" 'nft delete table inet agentbox &&

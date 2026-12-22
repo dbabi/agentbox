@@ -45,13 +45,16 @@
 #          capabilities, no new privileges and the seccomp filter; inside, /sys/class/net lists only lo, public connects
 #          give ENETUNREACH and a btrfs subvolume ioctl EOPNOTSUPP; rb's app.start, app.stop, app.restart and app.status
 #          of web are NOT_FOUND_OR_NOT_OWNED, as a missing app's are; ra's app.stop and app.start, and a tainted task's
-#          app.restart, run unsigned, the run dirs gone at the stop and remade at the start; the app container switched
-#          to Network=host (a drop-in on its unit) exits 78 before its command runs: EFFECT_FAILED, the row failed, the
-#          pod stopped, one ALERT app_failed; without the drop-in it runs again.
+#          app.restart, run unsigned, the run dirs gone at the stop and remade at the start; eight starts in a row, with a
+#          client after each, run, with no start limit on a unit; agents an admin adds and removes while an app starts
+#          again and again get and lose their accounts; the app container switched to Network=host (a drop-in on its unit)
+#          exits 78 before its command runs: EFFECT_FAILED, the row failed, the pod stopped, one ALERT app_failed;
+#          without the drop-in it runs again.
 # ingress  rb's first deploy of two reaches its port 127.0.0.1:45000+M with no reboot. Only PID 1 listens on each app's
-#          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; root
-#          and an agentbox-admin member reach the app, nobody and agentbox-proxy get the firewall's reset; the ingress
-#          instance of app M sees only M's in/, so it can't reach app M+1's socket. Makes runtime's setup if missing.
+#          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; the
+#          port tuples are in nft and fwcheck passes; root and an agentbox-admin member reach the app, nobody and
+#          agentbox-proxy get the firewall's reset; the ingress instance of app M sees only M's in/, so it can't reach
+#          app M+1's socket. Makes runtime's setup if missing.
 # full     2/0 filled to 95% of its limit (a file in data/images) alerts once over two qgroup checks: one ALERT
 #          shared_stores_full.
 # reboot   ra's web runs and serves a file in /srv, rb's two is stopped; then a committed update (os plan --reinstall
@@ -289,12 +292,12 @@ bctx ba web "Containerfile=$(cf 'COPY . /app' 'RUN /app/probe' 'RUN cat /app/mar
   [ -n "$id" ] && echo $id > $G/web1.id && sleep 3 && [ -z "$(app ba web m)" ] && ! getent passwd | grep -q '^app-' && [ "$(built $id)" = 0 ]
 EOF
   approve "  ... a human approves it" "$(rowid web1)"
-  vcheck "  ... then the build runs once, as app-<M>: the row records the image, the context, manifest, Containerfile and base digests and deployed_at, CAS holds the context for app:<M>, logs/build.log has the build's output, and build/ and the saved archive are gone" <<'EOF'
+  vcheck "  ... then the build runs once, as app-<M>, and its app runs: the row records the image, the context, manifest, Containerfile and base digests and deployed_at, CAS holds the context for app:<M>, logs/build.log has the build's output, and build/ and the saved archive are gone" <<'EOF'
 id=$(cat $G/web1.id) && waitst $id executed 900 && m=$(app ba web m) && img=$(app ba web image_digest) && echo "app-$m image $img" && echo $img > $G/web.img1 &&
   [ -n "$img" ] && [ "$(sq "select json_extract(result, '\$.digest') from pending where id=?" $id)" = "$img" ] && [ "$(built $id)" = 1 ] &&
   [ "$(app ba web ctx_digest)" = "$(bnd $id casDigest)" ] && [ "$(app ba web containerfile_digest)" = "$(bnd $id containerfileDigest)" ] &&
   [ "$(app ba web base_digest)" = "$(bnd $id baseDigest)" ] && [ "$(app ba web manifest_hash)" = "$(bnd $id manifestHash)" ] &&
-  [ "$(app ba web state)" = stopped ] && [ "$(app ba web 'deployed_at > 0')" = 1 ] && [ -z "$(app ba web prev_image_digest)" ] &&
+  [ "$(app ba web state)" = running ] && [ "$(app ba web 'deployed_at > 0')" = 1 ] && [ -z "$(app ba web prev_image_digest)" ] &&
   [ "$(sq "select group_concat(holder) from cas_refs where kind='ctx' and digest=?" "$(bnd $id casDigest)")" = "app:$m" ] &&
   images ba web | grep -qx "$img" && [ -s $(ad ba web)/logs/build.log ] && [ ! -e $(ad ba web)/build ] && [ ! -e $(ad ba web)/image.tar ]
 EOF
@@ -483,6 +486,19 @@ t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep
   stat -c '%U %G %a %n' /run/agentbox-apps/$m /run/agentbox-apps/$m/in /run/agentbox-apps/$m/in/in.sock &&
   [ "$(stat -c '%U %G %a' /run/agentbox-apps/$m /run/agentbox-apps/$m/in /run/agentbox-apps/$m/in/in.sock | tr '\n' ' ')" = "root root 711 app-$m agentbox-ingress 2750 app-$m agentbox-ingress 660 " ]
 EOF
+  vcheck "runtime: ra starts web eight times in a row, and root connects after each: each start runs, the app answers, and neither agentbox-ingress@M nor its socket fails; none of the units has a start limit" <<'EOF'
+m=$(app ra web m) && t=$(tnew ra) && s=$(date +%s) || exit 1
+for i in 1 2 3 4 5 6 7 8; do op ra $t app.start '{"app":"web"}' > /dev/null; grep -q '"ok":true' $G/rep || { echo "start $i: $(cat $G/rep)"; exit 1; }
+  get http://127.0.0.1:$(aport ra web)/ | grep -qx 'probe ok' || { echo "no answer after start $i"; exit 1; }; done; echo "8 starts in $(( $(date +%s) - s )) s"
+! systemctl is-failed -q agentbox-ingress@$m.service agentbox-ingress@$m.socket && [ "$(systemctl show -P StartLimitIntervalUSec agentbox-ingress@$m.service)" = 0 ] &&
+  [ "$(actl ra web show -P StartLimitIntervalUSec app-$m-pod.service app-$m-app.service app-$m-shim.service | sort -u | xargs)" = 0 ]
+EOF
+  vcheck "runtime: while ra starts web again and again, an admin adds four agents and removes them: each has its account once agent add returns, and none once agent remove does" <<'EOF'
+t=$(tnew ra) && touch $G/spin && { while [ -e $G/spin ]; do op ra $t app.start '{"app":"web"}' $G/spin.rep > /dev/null; done & } && sleep 1; r=$?
+for a in rs1 rs2 rs3 rs4; do $B agent add --name $a > /dev/null && getent passwd ag-$a || { echo "$a: no account"; r=1; }; done
+for a in rs1 rs2 rs3 rs4; do $B agent remove --name $a > /dev/null && ! getent passwd ag-$a || { echo "$a: its account stays"; r=1; }; done
+rm -f $G/spin; wait; cat $G/spin.rep; [ $r = 0 ] && grep -q '"ok":true' $G/spin.rep && [ "$(app ra web state)" = running ]
+EOF
   vcheck "runtime: the app container switched to Network=host (a drop-in on its unit) exits 78 before its command runs: app.start is EFFECT_FAILED, the row failed, the pod down, app-exec's refusal in the app's log and no new probe line, one ALERT app_failed, and a triage row for its owner with exit code 78" <<'EOF'
 m=$(app ra web m) && u=app-$m-app.service && a0=$(alerts app_failed) && $B onfailure set --agent ra > /dev/null && t=$(tnew ra) &&
   op ra $t app.stop '{"app":"web"}' > /dev/null && x=$(sed -n 's/^ExecStart=//p' /run/user/$(auid ra web)/systemd/generator/$u | head -1) && printf '%s\n' "$x" | cut -c1-400 &&
@@ -523,6 +539,9 @@ f=$(systemctl show -p ActiveEnterTimestampMonotonic --value agentbox-firewall.se
 for m in $(app ra web m) $(app rb two m); do s=agentbox-ingress@$m.socket; echo "$s: $(systemctl show -p Requires -p After -p ActiveEnterTimestampMonotonic $s | tr '\n' ' ')"
   systemctl show -p Requires --value $s | grep -qw agentbox-firewall.service && systemctl show -p After --value $s | grep -qw agentbox-firewall.service &&
     systemctl is-active -q $s && [ "$(systemctl show -p ActiveEnterTimestampMonotonic --value $s)" -gt "$f" ] || exit 1; done
+EOF
+  vcheck "ingress: port_allow holds root's and boxadmin's tuple for each app's port, as rootd.db does, and fwcheck passes" <<'EOF'
+for p in $(aport ra web) $(aport rb two); do for u in 0 $(id -u boxadmin); do nft get element inet agentbox port_allow "{ $u . $p }" > /dev/null || exit 1; done; done; $B fwcheck
 EOF
   vcheck "ingress: root and an agentbox-admin member reach the app; nobody and agentbox-proxy get the firewall's reset, which its reject rule counts" <<'EOF'
 p=$(aport ra web) && id -nG boxadmin | grep -qw agentbox-admin && get http://127.0.0.1:$p/ | grep -qx 'probe ok' && get http://127.0.0.1:$p/ boxadmin | grep -qx 'probe ok' &&

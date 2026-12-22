@@ -307,8 +307,6 @@ func TestJudge(t *testing.T) {
 	}
 }
 
-// Read on this host: every read works, and the verdict is the one its links call for. In a namespace with only lo
-// (podman run --network=none), the check passes; on a host with a link out, it fails.
 // /sys/class/net's devices count as the task probe counts them (#223): bonding's class file is no device, and a
 // fallback tunnel counts only while it is up; any other device counts, down or not, as does a tunnel whose flags
 // can't be read. counted keeps the order, and netlink's links go through it too.
@@ -348,6 +346,8 @@ func TestSysNet(t *testing.T) {
 	}
 }
 
+// Read on this host: every read works, and the verdict is the one its links call for. In a namespace with only lo
+// (podman run --network=none), the check passes; on a host with a link out, it fails.
 func TestReadHere(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("netlink is Linux's")
@@ -399,46 +399,61 @@ func TestNames(t *testing.T) {
 	}
 }
 
-// agentbox-ingress@.service's sandbox, pinned (§2.1): socket-proxyd -c 64 to the instance's in.sock, as
-// agentbox-ingress, with no network, AF_UNIX only, a read-only system, no new privileges, and /run/agentbox-apps a
-// tmpfs that holds only the instance's in/, read-only. No other path is writable, and no other app's dir is bound.
+// agentbox-ingress@.service, pinned line by line but for its comments (§2.1): socket-proxyd -c 64 to the instance's
+// in.sock, as agentbox-ingress, with no network, AF_UNIX only, a read-only system, no new privileges, no capabilities,
+// and /run/agentbox-apps a tmpfs that holds only the instance's in/, if it is there: a stopped app has none, and its
+// instance must not fail. No other path is writable, no other app's dir is bound, only its socket starts it, and no
+// start limit leaves it or its socket failed.
 func TestIngressUnit(t *testing.T) {
 	b, err := os.ReadFile("../../systemd/agentbox-ingress@.service")
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := map[string][]string{}
-	sec := ""
+	var got []string
 	for _, l := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(l, "[") {
-			sec = l
-		} else if k, v, ok := strings.Cut(l, "="); ok && !strings.HasPrefix(l, "#") {
-			keys[sec+k] = append(keys[sec+k], v)
+		if l != "" && !strings.HasPrefix(l, "#") {
+			got = append(got, l)
 		}
 	}
-	for k, want := range map[string][]string{
-		"[Service]ExecStart":               {"/usr/lib/systemd/systemd-socket-proxyd -c 64 /run/agentbox-apps/%i/in/in.sock"},
-		"[Service]User":                    {"agentbox-ingress"},
-		"[Service]Group":                   {"agentbox-ingress"},
-		"[Service]PrivateNetwork":          {"yes"},
-		"[Service]RestrictAddressFamilies": {"AF_UNIX"},
-		"[Service]ProtectSystem":           {"strict"},
-		"[Service]NoNewPrivileges":         {"yes"},
-		"[Service]TemporaryFileSystem":     {"/run/agentbox-apps", "/var/lib/agentbox:ro /srv:ro"},
-		"[Service]BindReadOnlyPaths":       {"-/run/agentbox-apps/%i/in"}, // a stopped app has none: no failed unit
-		"[Service]CapabilityBoundingSet":   {""},
-		"[Unit]Requires":                   {"agentbox-ingress@%i.socket"},
-	} {
-		if !slices.Equal(keys[k], want) {
-			t.Errorf("%s: %q, want %q", k, keys[k], want)
-		}
-	}
-	for _, k := range []string{"ReadWritePaths", "BindPaths", "DynamicUser", "AmbientCapabilities", "Sockets", "SupplementaryGroups"} {
-		if keys["[Service]"+k] != nil {
-			t.Errorf("%s=%q", k, keys["[Service]"+k])
-		}
-	}
-	if strings.Contains(string(b), "\n[Install]") {
-		t.Error("an [Install]: only its socket starts it")
+	const want = `[Unit]
+Description=agentbox app %i ingress
+Requires=agentbox-ingress@%i.socket
+After=agentbox-ingress@%i.socket
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd -c 64 /run/agentbox-apps/%i/in/in.sock
+User=agentbox-ingress
+Group=agentbox-ingress
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+TemporaryFileSystem=/run/agentbox-apps
+BindReadOnlyPaths=-/run/agentbox-apps/%i/in
+TemporaryFileSystem=/var/lib/agentbox:ro /srv:ro
+PrivateTmp=disconnected
+PrivateDevices=yes
+PrivateIPC=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+UMask=0077
+MemoryMax=64M
+TasksMax=16`
+	if g := strings.Join(got, "\n"); g != want {
+		t.Errorf("the unit differs from the pinned one:\n%s", g)
 	}
 }

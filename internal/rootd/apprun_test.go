@@ -313,6 +313,16 @@ func TestAppStartPause(t *testing.T) {
 		slices.ContainsFunc(f.take(), func(c string) bool { return strings.Contains(c, " start "+a.User()+"-pod.service") }) {
 		t.Errorf("a check that fails: %s, row %s, steps %q", d.JSON(), cur.State, steps)
 	}
+	// a running app's start that fails so leaves it running
+	perr = nil
+	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	perr = errors.New("pause.pid: EMFILE")
+	d = denialOf(t, "app.start", map[string]any{"app": "a"}, g.op("app.start", map[string]any{"app": "a"}))
+	if cur, _ = accounts.LookupApp(g.s.db, 1, "a"); d.Code != "EFFECT_FAILED" || cur.State != "running" || !g.s.appLive(a) || strings.Count(g.chain(), `"reason":"app_failed"`) != 1 {
+		t.Errorf("a running app's: %s, row %s, live %v", d.JSON(), cur.State, g.s.appLive(a))
+	}
 }
 
 // An app with no image can't start: EFFECT_FAILED, with INTENT and RESULT, and no unit starts. Another agent's app is
@@ -384,6 +394,71 @@ func TestAppStartFails(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(g.dir, "run", strconv.Itoa(a.M))); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the run dir after the failure: %v", err)
 	}
+	// its agent can start it again and again: each failure is audited, but only one an hour alerts, and says how many didn't
+	for n := 2; n <= 3; n++ {
+		g.op("app.start", map[string]any{"app": "a"})
+		if got := strings.Count(g.chain(), `"reason":"app_failed"`); got != n || len(g.alerts) != 1 {
+			t.Errorf("failure %d within the hour: %d ALERTs, %d ntfy alerts", n, got, len(g.alerts))
+		}
+	}
+	g.s.db.Exec(`UPDATE task_alerts SET sent_at=sent_at-3600000`)
+	g.op("app.start", map[string]any{"app": "a"})
+	if len(g.alerts) != 2 || !strings.HasSuffix(g.alerts[1], "(2 more since the last alert)") {
+		t.Errorf("an hour later: %q", g.alerts)
+	}
+}
+
+// A start whose ingress fails (agentbox-accounts.service, the port tuples) is the app's failure: failed, audited and
+// alerted on, since after a deploy's stop nothing else says that the app is down. An app whose pod runs keeps running.
+func TestAppIngressFails(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	g.s.podman = imagePodman("/app/run")
+	var fails error
+	g.s.applyOS = func() error { return fails }
+	a := deployed(t, g, "a")
+	fails = errors.New("accounts: a foreign sub-id line")
+	f.fail[apprun.AppUnit(a)] = 143 // its unit still shows the end an earlier stop gave it, which is not this failure's
+	d := denialOf(t, "app.start", map[string]any{"app": "a"}, g.op("app.start", map[string]any{"app": "a"}))
+	cur, _ := accounts.LookupApp(g.s.db, 1, "a")
+	if n := strings.Count(g.chain(), `"reason":"app_failed"`); d.Code != "EFFECT_FAILED" || cur.State != "failed" || n != 1 || len(g.alerts) != 1 ||
+		!strings.Contains(g.alerts[0], "failed: other, exit code 0, signal 0") {
+		t.Errorf("a stopped app: %s, row %s, %d ALERTs, alerts %q", d.JSON(), cur.State, n, g.alerts)
+	}
+	fails = nil
+	delete(f.fail, apprun.AppUnit(a))
+	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	f.take()
+	fails = errors.New("accounts: a foreign sub-id line")
+	d = denialOf(t, "app.start", map[string]any{"app": "a"}, g.op("app.start", map[string]any{"app": "a"}))
+	cur, _ = accounts.LookupApp(g.s.db, 1, "a")
+	if n := strings.Count(g.chain(), `"reason":"app_failed"`); d.Code != "EFFECT_FAILED" || cur.State != "running" || n != 1 || !g.s.appLive(a) || len(f.take()) != 0 {
+		t.Errorf("a running app: %s, row %s, %d ALERTs in all", d.JSON(), cur.State, n)
+	}
+}
+
+// A start's account step waits for agentMu, which agent.add and agent.remove hold from their row to their own step: a
+// systemctl start that joins a run already going would leave that row unread.
+func TestAppIngressSerial(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	g.s.podman = imagePodman("/app/run")
+	g.s.applyOS = func() error { f.call("accounts"); return nil }
+	deployed(t, g, "a")
+	f.take()
+	g.s.agentMu.Lock() // an agent.add between its row and its account step
+	done := make(chan reply, 1)
+	go func() { done <- g.op("app.start", map[string]any{"app": "a"}) }()
+	time.Sleep(300 * time.Millisecond)
+	if got := f.take(); len(got) != 0 {
+		t.Errorf("while agentMu is held: %q", got)
+	}
+	g.s.agentMu.Unlock()
+	if rep := <-done; rep["ok"] != true || !slices.Contains(f.take(), "accounts") {
+		t.Errorf("then: %v", rep)
+	}
 }
 
 // The watch: a running pod's container whose cgroup empties with no stop of rootd's is the app's failure, once; a
@@ -452,8 +527,9 @@ func waitFor(t *testing.T, ok func() bool) {
 	}
 }
 
-// A start whose INTENT has no RESULT settles by the app container's cgroup at rootd's next start: a start that ran
-// before the crash is executed, with the row running; one that never ran its effect is failed, and no unit started.
+// An app op whose INTENT has no RESULT settles at rootd's next start, and never runs again: a start that ran before the
+// crash is executed, with the row running; one that never ran its effect is failed, and no unit started. A stop or a
+// restart that never began is failed too, though its app runs: nobody stopped it. One that ran is executed.
 func TestAppRunReconcile(t *testing.T) {
 	g := newGitRig(t)
 	f := withRuntime(t, g.s, g.dir)
@@ -462,22 +538,30 @@ func TestAppRunReconcile(t *testing.T) {
 	a := deployed(t, g, "a")
 	digest := g.s.policy.Load().Digest()
 	for _, c := range []struct {
-		point, want, row string
-		starts           int
-	}{{"pending.effect", "executed", "running", 1}, {"pending.intent", "failed", "stopped", 0}} {
-		g.s.db.Exec(`UPDATE apps SET state='stopped' WHERE m=?`, a.M)
-		f.setLive(a, apprun.AppUnit(a), false)
+		op, before, point, want, row string
+		starts                       int
+	}{
+		{"app.start", "stopped", "pending.effect", "executed", "running", 1}, {"app.start", "stopped", "pending.intent", "failed", "stopped", 0},
+		{"app.stop", "running", "pending.effect", "executed", "stopped", 0}, {"app.stop", "running", "pending.intent", "failed", "running", 0},
+		{"app.stop", "stopped", "pending.intent", "executed", "stopped", 0},
+		{"app.restart", "running", "pending.effect", "executed", "running", 1}, {"app.restart", "running", "pending.intent", "failed", "running", 0},
+	} {
+		g.s.db.Exec(`UPDATE apps SET state=?, updated_at=1 WHERE m=?`, c.before, a.M)
+		f.setLive(a, apprun.AppUnit(a), c.before == "running")
 		g.task, g.c = g.startTask(t)
-		d := denialOf(t, "app.start", map[string]any{"app": "a"}, g.cedarOp("app.start", map[string]any{"app": "a"}, "ask", "review", nil, digest))
+		d := denialOf(t, c.op, map[string]any{"app": "a"}, g.cedarOp(c.op, map[string]any{"app": "a"}, "ask", "review", nil, digest))
 		if d.Code != "NEEDS_SIGNATURE" {
 			t.Fatalf("Cedar's ask: %s", d.JSON())
 		}
+		time.Sleep(2 * time.Millisecond)
+		g.s.db.Exec(`UPDATE apps SET updated_at=? WHERE m=?`, time.Now().UnixMilli(), a.M) // another op, between the ask and its approval
+		time.Sleep(2 * time.Millisecond)
 		f.take()
 		fired := g.crashAt(c.point)
 		g.approveOnly(t, g.key, d.ID)
 		g.wait()
 		if !fired() {
-			t.Fatalf("%s never fired", c.point)
+			t.Fatalf("%s %s never fired", c.op, c.point)
 		}
 		g.restart()
 		var state string
@@ -490,8 +574,66 @@ func TestAppRunReconcile(t *testing.T) {
 			}
 		}
 		if state != c.want || cur.State != c.row || starts != c.starts {
-			t.Errorf("%s: row %s, app %s, %d starts", c.point, state, cur.State, starts)
+			t.Errorf("%s of a %s app at %s: row %s, app %s, %d starts", c.op, c.before, c.point, state, cur.State, starts)
 		}
+	}
+	// while the quota fence is up, which froze the app's user manager, an approved one is refused BUSY, and nothing runs
+	g.task, g.c = g.startTask(t)
+	d := denialOf(t, "app.stop", map[string]any{"app": "a"}, g.cedarOp("app.stop", map[string]any{"app": "a"}, "ask", "review", nil, digest))
+	f.take()
+	g.s.fenced.Store(true)
+	rep := g.approve(t, d.ID)
+	g.s.fenced.Store(false)
+	if rep["state"] != "refused" || rep["reason"] != "BUSY" || len(f.take()) != 0 {
+		t.Errorf("under the fence: %v", rep)
+	}
+}
+
+// rootd's app step after READY=1: a running app is started and a pod still up for a stopped one stops, each once, with
+// one ingress step for them all; a stopped app with no pod is left alone. While the quota fence is up, which freezes
+// the app slices, no app is touched.
+func TestAppsUp(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	g.s.podman = imagePodman("/app/run")
+	g.s.applyOS = func() error { f.call("accounts"); return nil }
+	poll := fencePoll
+	fencePoll = 10 * time.Millisecond
+	t.Cleanup(func() { fencePoll = poll })
+	a, b := deployed(t, g, "a"), deployed(t, g, "claude")
+	g.s.db.Exec(`UPDATE apps SET state='running' WHERE m=?`, a.M)
+	f.setLive(b, apprun.AppUnit(b), true)
+	f.take()
+	g.s.fenced.Store(true)
+	done := make(chan struct{})
+	go func() { g.s.appsUp(); close(done) }()
+	time.Sleep(200 * time.Millisecond)
+	if got := f.take(); len(got) != 0 {
+		t.Errorf("under the fence: %q", got)
+	}
+	g.s.fenced.Store(false)
+	<-done
+	got := f.take()
+	n := func(want string) (n int) {
+		for _, c := range got {
+			if strings.Contains(c, want) {
+				n++
+			}
+		}
+		return n
+	}
+	if n("accounts") != 1 || n(" start "+a.User()+"-pod.service") != 1 || n(" stop "+b.User()+"-pod.service") != 1 || n(" start "+b.User()+"-pod.service") != 0 {
+		t.Errorf("the step's calls: %q", got)
+	}
+	if !g.s.appLive(a) || g.s.appLive(b) {
+		t.Errorf("live: %v %v", g.s.appLive(a), g.s.appLive(b))
+	}
+	f.take()
+	g.s.db.Exec(`UPDATE apps SET state='stopped' WHERE m=?`, a.M)
+	f.setLive(a, apprun.AppUnit(a), false)
+	g.s.appsUp()
+	if got := f.take(); len(got) != 0 {
+		t.Errorf("two stopped apps: %q", got)
 	}
 }
 

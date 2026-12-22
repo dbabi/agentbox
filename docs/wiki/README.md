@@ -39,7 +39,7 @@ Two words mark the state of each part:
 At the time of writing (2026-12-19), milestones 1, 2 and 4 of 9 are built. Milestone 3, the checks for agent requests, is built and its VM tests passed. Its 24-hour fuzz run is still pending.
 Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run is pending. The runs with a real API key and a real GitHub token need the owner (issue #336). The proxy has fetched from the real npm and PyPI registries on a test box. The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) list the rest.
 Milestone 6, policy and signed approvals, is in progress: it is built, and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. The runs with a real tailnet, phones and a hardware security key need the owner (issue #661).
-Milestone 7, apps and OS updates by agents, is in progress: its first parts are built, such as the Linux accounts that apps will run under. No app runs yet, and no agent can change the OS.
+Milestone 7, apps and OS updates by agents, is in progress: its first parts are built. An agent can deploy an app, which runs in a pod with no network. So far only root and the box's admins can open it, from the box itself. No agent can change the OS.
 The real-hardware test has not run yet.
 
 Built:

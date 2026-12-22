@@ -10,6 +10,9 @@
 Description=agentbox app %i ingress
 Requires=agentbox-ingress@%i.socket
 After=agentbox-ingress@%i.socket
+# an agent may start its app as often as it likes, and a client that connects after each start starts this again: past
+# systemd's limit of 5 in 10 s it and its socket would fail, the port dead and the box degraded
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/lib/systemd/systemd-socket-proxyd -c 64 /run/agentbox-apps/%i/in/in.sock

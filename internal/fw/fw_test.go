@@ -445,6 +445,71 @@ add element inet agentbox port_allow { 0 . 43200 }
 	}
 }
 
+// fwcheck looks at rootd's sets a second time before it calls them altered: rootd writes an app's port row before its
+// element (§6.1), and a look between the two must not restart the firewall. A difference that stays is reported, as
+// the second look sees it, and an error of either look, or of the listing between them, is Check's.
+func TestSettled(t *testing.T) {
+	diff, gone, boom := []string{"set port_allow: missing element 0 . 45001"}, []string(nil), errors.New("boom")
+	for name, c := range map[string]struct {
+		looks     [][]string
+		errs      []error
+		again     error
+		want      []string
+		wantErr   bool
+		wantAgain int
+	}{
+		"no difference":        {[][]string{gone}, []error{nil}, nil, nil, false, 0},
+		"gone at the second":   {[][]string{diff, gone}, []error{nil, nil}, nil, nil, false, 1},
+		"stays":                {[][]string{diff, diff}, []error{nil, nil}, nil, diff, false, 1},
+		"the first look fails": {[][]string{nil}, []error{boom}, nil, nil, true, 0},
+		"the listing fails":    {[][]string{diff}, []error{nil}, boom, nil, true, 1},
+		"the second fails":     {[][]string{diff, nil}, []error{nil, boom}, nil, nil, true, 1},
+	} {
+		n, agains := 0, 0
+		got, err := settled(func() ([]string, error) { n++; return c.looks[n-1], c.errs[n-1] }, func() error { agains++; return c.again })
+		if !slices.Equal(got, c.want) || (err != nil) != c.wantErr || agains != c.wantAgain || n != len(c.looks) {
+			t.Errorf("%s: %q %v after %d looks and %d listings", name, got, err, n, agains)
+		}
+	}
+}
+
+// Refills run one at a time: rootd's timer and an app's start each run one, and one that read the rows before the
+// other's came would delete that one's element. The stand-in nft notes a call that overlaps another refill's.
+func TestRefillSerial(t *testing.T) {
+	d := t.TempDir()
+	table, err := filepath.Abs("testdata/table.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ncd " + d + "\nmkdir busy 2>/dev/null || touch overlap\nsleep 0.1\ncase $1 in -j) cat " + table + " ;; *) cat >> adds ;; esac\nrmdir busy 2>/dev/null || :\n"
+	if err := os.WriteFile(filepath.Join(d, "nft"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", d+":"+os.Getenv("PATH"))
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(d, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE set_elements(set_name TEXT NOT NULL, element TEXT NOT NULL, expires_at INTEGER,
+		PRIMARY KEY(set_name, element)) STRICT; INSERT INTO set_elements VALUES ('port_allow', '0 . 45001', NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- Refill(db) }()
+	}
+	if err := errors.Join(<-errs, <-errs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(d, "overlap")); err == nil {
+		t.Error("two refills ran at once")
+	}
+	if b, _ := os.ReadFile(filepath.Join(d, "adds")); strings.Count(string(b), "add element inet agentbox port_allow { 0 . 45001 }") != 2 {
+		t.Errorf("nft got %q", b)
+	}
+}
+
 func TestReadDB(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "rootd.db")
 	if rows, _, err := readDB(p, "b", 0); rows != nil || err != nil {

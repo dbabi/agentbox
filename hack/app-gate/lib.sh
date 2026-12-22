@@ -86,11 +86,12 @@ final() { i=0; while case $(st "$1") in pending|approved|executing) true ;; *) f
 # rbase: the release's own base, which rootd pulls at its start (the internet), once system.info lists it ready
 rbase() { $B app base list | python3 -c 'import json,sys; b=[x["ref"] for x in json.load(sys.stdin)["bases"] if x["state"]=="ready" and x["ref"].startswith("docker.io/library/ubuntu:")]; print(b[0] if b else "")'; }
 # bctx AGENT NAME [FILE=TEXT...]: a build context: the manifest, a Containerfile FROM the release's base that copies the
-# context and prints its marker, run, marker (one) and the probe; each FILE=TEXT replaces or adds one, empty removes it
+# context and prints its marker, run, which serves the probe once a deploy starts it, marker (one) and the probe; each
+# FILE=TEXT replaces or adds one, empty removes it
 bctx() { a=$1 d=$WS/$1/$2; shift 2; rm -rf "$d" && mkdir -p "$d" &&
   printf '{"v":1,"port":8000,"exposure":"none","egress":[]}' > "$d/agentbox-app.json" &&
   printf 'FROM %s\nCOPY . /app\nRUN cat /app/marker && echo\nCMD ["/app/run"]\n' "$(cat $G/rbase)" > "$d/Containerfile" &&
-  printf '#!/bin/sh\n' > "$d/run" && chmod 0755 "$d/run" && printf 'one\n' > "$d/marker" && cp $G/probe "$d/probe" && chmod 0755 "$d/probe" &&
+  printf '#!/bin/sh\nexec /app/probe serve 8000 /srv/none\n' > "$d/run" && chmod 0755 "$d/run" && printf 'one\n' > "$d/marker" && cp $G/probe "$d/probe" && chmod 0755 "$d/probe" &&
   for kv; do f=${kv%%=*}; mkdir -p "$(dirname "$d/$f")"; if [ -z "${kv#*=}" ]; then rm -f "$d/$f"; else printf '%s' "${kv#*=}" > "$d/$f"; fi; done &&
   chown -R "ag-$a" "$d"; }
 # cf LINES...: a Containerfile FROM the release's base, one instruction an argument

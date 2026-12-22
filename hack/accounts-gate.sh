@@ -407,6 +407,7 @@ check "rootd's start with AGENTBOX_TEST_APPS=$PA/$W,$PA/$AP,$PB/$W: three apps o
   journalctl -b -u agentbox-rootd -o cat | grep -qF "app $W is app-$M3"'
 check "  ... no app name in /etc/passwd, /etc/group, /etc/subuid or /etc/subgid, and no app account names its owner" '
   ! grep -qE "$W|$AP" /etc/passwd /etc/group /etc/subuid /etc/subgid && ! getent passwd app-$M1 app-$M2 app-$M3 | grep -qE "$PA|$PB"'
+I=/etc/systemd/system/agentbox-ingress SW=/etc/systemd/system/sockets.target.wants/agentbox-ingress
 for m in $M1 $M2 $M3; do
   U=$((71000 + m)) B=$((0x74000000 + m * 65536)) N=$NA x=$M/control/xdg/app-$m
   [ $m != $M3 ] || N=$NB
@@ -424,6 +425,9 @@ for m in $M1 $M2 $M3; do
     systemctl show -P Environment $u | grep -q "XDG_CONFIG_HOME=$x/config" && systemctl show -P ExecStartPre $u | grep -q "agentbox fwcheck" &&
     [ "$(systemctl show -P StartLimitIntervalUSec $u)" = 0 ]'
   check "  ... linger on, and its user manager runs" '[ "$(loginctl show-user app-$m -P Linger)" = yes ] && active user@$U.service'
+  check "  ... its ingress socket: PID 1 listens on 127.0.0.1:$((45000 + m)) from agentbox-ingress@$m.socket's drop-in, which sockets.target wants" '
+    grep -qx "ListenStream=127.0.0.1:$((45000 + m))" $I@$m.socket.d/50-agentbox.conf && [ "$(readlink $SW@$m.socket)" = $I@.socket ] &&
+    ss -Hltnp "sport = :$((45000 + m))" | grep "127.0.0.1:$((45000 + m)) " | grep -q pid=1,'
   check "  ... /srv/app-$m: a subvolume it owns, 0700; data/images/app-$m: a root-owned 0711 subvolume, storage/ its own 0700; both in its owner's qgroup 1/$N" '
     [ "$(stat -c "%i %u %a" /srv/app-$m)" = "256 $U 700" ] && [ "$(stat -c "%i %u %a" $D/images/app-$m)" = "256 0 711" ] &&
     [ "$(stat -c "%u %a" $D/images/app-$m/storage)" = "$U 700" ] && for p in /srv/app-$m $D/images/app-$m; do qg "$(qid $p)" parents | tr , "\n" | grep -qx 1/$N || exit 1; done'
@@ -471,7 +475,8 @@ read -r PA PB PC W AP M1 M2 M3 NA NB < /var/tmp/accounts-gate.names
 check "after a reboot, reconcile brings back the same app users, uids and apps rows" '[ -s /var/tmp/accounts-gate.appusers ] && [ "$(appusers)" = "$(cat /var/tmp/accounts-gate.appusers)" ] &&
   [ "$(sq "select m, owner, owner_n, name, state from apps order by m")" = "$(cat /var/tmp/accounts-gate.apps)" ]'
 check "  ... and the same /etc/subuid and /etc/subgid" '[ "$(cat /etc/subuid /etc/subgid)" = "$(cat /var/tmp/accounts-gate.subids)" ]'
-check "  ... each app's user manager runs again (linger), and its stores are where they were, in their owner's 1/N" 'for m in $M1 $M2 $M3; do
+check "  ... each app's user manager runs again (linger), its ingress socket listens, and its stores are where they were, in their owner's 1/N" 'for m in $M1 $M2 $M3; do
+  [ -n "$(ss -Hltn "src 127.0.0.1:$((45000 + m))")" ] || exit 1
   N=$NA; [ $m != $M3 ] || N=$NB; active user@$((71000 + m)).service && [ "$(stat -c "%i %u" /srv/app-$m)" = "256 $((71000 + m))" ] &&
   qg "$(qid /srv/app-$m)" parents | tr , "\n" | grep -qx 1/$N && qg "$(qid $D/images/app-$m)" parents | tr , "\n" | grep -qx 1/$N || exit 1; done'
 check "  ... a rerun of reconcile changes nothing" 'a=$(appusers; cat /etc/subuid /etc/subgid) && $A reconcile && [ "$(appusers; cat /etc/subuid /etc/subgid)" = "$a" ]'
@@ -479,7 +484,9 @@ UB=$((71000 + M3))
 check "agent remove $PA: ok, and its two apps retire with it, rows and ids rows, while $PB's stays live" 'ag remove --name $PA &&
   [ "$(sq "select state from apps where m in (?,?,?) order by m" $M1 $M2 $M3 | tr "\n" ,)" = "retired,retired,stopped," ] &&
   [ "$(sq "select state from ids where kind=? and n in (?,?,?) order by n" app $M1 $M2 $M3 | tr "\n" ,)" = "retired,retired,active," ]'
-check "  ... app-$M1 and app-$M2: users, groups, sub-ids, linger, drop-ins, XDG dirs and processes gone" 'for m in $M1 $M2; do u=$((71000 + m))
+I=/etc/systemd/system/agentbox-ingress SW=/etc/systemd/system/sockets.target.wants/agentbox-ingress
+check "  ... app-$M1 and app-$M2: users, groups, sub-ids, linger, drop-ins, XDG dirs, processes and ingress sockets gone" 'for m in $M1 $M2; do u=$((71000 + m))
+  [ ! -e $I@$m.socket.d ] && [ ! -L $SW@$m.socket ] && [ -z "$(ss -Hltn "sport = :$((45000 + m))")" ] || exit 1
   ! getent passwd app-$m && ! getent group app-$m && ! grep -q "^app-$m:" /etc/subuid /etc/subgid && [ ! -e /var/lib/systemd/linger/app-$m ] &&
   [ ! -e /etc/systemd/system/user@$u.service.d ] && [ ! -e /etc/systemd/system/user-$u.slice.d ] && [ ! -e $M/control/xdg/app-$m ] &&
   ! systemctl is-active -q user@$u.service && ! pgrep -U $u || exit 1; done'

@@ -35,9 +35,9 @@ import (
 
 const appStopWait = 30 * time.Second // after a stop, the wait for the pod's cgroups to empty before the run dirs go
 
-// appWait is how long an app op waits for its app's lock, then is BUSY: a build holds it for its run. A var, so tests
-// shorten it.
-var appWait = 10 * time.Second
+// appWait is how long an app op waits for its app's lock, then is BUSY: a build holds it for its run. fencePoll is how
+// often appsUp looks whether the quota fence is down. Vars, so tests shorten them.
+var appWait, fencePoll = 10 * time.Second, time.Second
 
 // appRunOps are the ops appRunExec runs.
 var appRunOps = map[string]bool{"app.start": true, "app.stop": true, "app.restart": true}
@@ -52,8 +52,14 @@ func (appRunExec) Bind(_ *server, c *bindCtx, args map[string]any) (binding, rep
 	return binding{args: args, bound: map[string]any{"appId": int64(c.res.app.M)}}, nil
 }
 
-// Recheck has nothing to check that the effect doesn't: the app must still be the one P binds (boundApp).
-func (appRunExec) Recheck(*server, string, pendingP, json.RawMessage) reply { return nil }
+// Recheck refuses an approved one BUSY while the quota fence is up, as the floor refuses a run one: the fence froze the
+// app's user manager, so no systemctl call into it would answer. The effect checks that the app is the one P binds.
+func (appRunExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) reply {
+	if s.fenced.Load() {
+		return s.refusal(id, floor(ops.Busy, "", p.Name), "the quota fence is up: the app's user manager is frozen until the rescan ends")
+	}
+	return nil
+}
 
 // Effect starts, stops or restarts the app. One with no image is EFFECT_FAILED: a deploy gives it one.
 func (appRunExec) Effect(s *server, _ string, p pendingP, _ json.RawMessage) effectOut {
@@ -77,22 +83,33 @@ func (appRunExec) Effect(s *server, _ string, p pendingP, _ json.RawMessage) eff
 	return effectOf(p.Name, nil, err)
 }
 
-// Reconcile settles an app op whose INTENT has no RESULT by the app's cgroups, and never runs it again: a stop is
-// executed (its row says stopped, and appsUp stops what still runs); a start or restart is executed when the app
-// container runs, the row then moved to running, else failed.
+// Reconcile settles an app op whose INTENT has no RESULT, under its app's lock, since appsUp may stop or start the pod
+// meanwhile, and never runs it again. A stop or restart moves the app's row first, so with that row older than the op,
+// or than its approval, it never began, and failed. A stop that began is executed: its row says stopped, and appsUp
+// stops what still runs. A start or restart is executed when the app container runs, the row then moved to running and
+// the pod watched, else failed.
 func (appRunExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
+	defer s.deployHold(p)()
 	a, err := s.boundApp(p)
+	var began bool
+	if err == nil {
+		err = s.db.QueryRow(`SELECT ? >= coalesce(approved_at, created_at) FROM pending WHERE id=?`, a.UpdatedAt, row.ID).Scan(&began)
+	}
+	switch {
+	case err != nil:
+	case !began && (p.Name == "app.restart" || p.Name == "app.stop" && a.State == "running"):
+		err = errors.New("rootd stopped before it began")
+	case p.Name != "app.stop" && !s.appLive(a):
+		err = errors.New("the app's pod did not run when rootd started again")
+	}
 	if err != nil {
 		return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, err.Error())
 	}
-	if p.Name == "app.stop" {
-		return s.result(row.ID, p, "executed", ops.Denial{}, nil, "")
-	}
-	if !s.appLive(a) {
-		return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "the app's pod did not run when rootd started again")
-	}
-	if _, err := s.db.Exec(`UPDATE apps SET state='running', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M); err != nil {
-		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": err.Error()}
+	if p.Name != "app.stop" {
+		if _, err := s.db.Exec(`UPDATE apps SET state='running', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M); err != nil {
+			return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": err.Error()}
+		}
+		s.watchApp(a, s.appGen(a.M, true))
 	}
 	return s.result(row.ID, p, "executed", ops.Denial{}, nil, "")
 }
@@ -343,8 +360,11 @@ func (s *server) appLog(a accounts.App) error {
 }
 
 // appIngress is the ingress before an app's start (§2.1): agentbox-accounts.service writes each live app's socket
-// drop-in and starts its socket, then the port tuples, rows first.
+// drop-in and starts its socket, then the port tuples, rows first. It holds agentMu, as every account step does: an
+// agent.add or agent.remove whose systemctl start joined this one's run would find its row unread and its account undone.
 func (s *server) appIngress() error {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
 	if s.applyOS != nil {
 		if err := s.applyOS(); err != nil {
 			return fmt.Errorf("%s: %v", accounts.Unit, err)
@@ -370,18 +390,29 @@ func (s *server) appStart(a accounts.App) error {
 		return fmt.Errorf("%s has no image: deploy it first", a.User())
 	}
 	if err := s.appIngress(); err != nil {
-		return err
+		return s.appNotUp(a, err)
 	}
 	return s.appUp(a)
+}
+
+// appNotUp is a start of app a that failed (cause) before it started the units. It is the app's failure, with a struct
+// of its own, since the units still show an earlier stop's end. But an app whose pod runs keeps running, watched.
+func (s *server) appNotUp(a accounts.App, cause error) error {
+	if s.appLive(a) {
+		s.watchApp(a, s.appGen(a.M, true))
+		return cause
+	}
+	return s.appFailure(a, cause, onfailure.Struct{Result: "other"})
 }
 
 // appUp starts app a's pod: its user manager, the pause check (appPause, as before a build's podman calls), its
 // image's command (podman image inspect, as the app), its three Quadlet files with [Install], its run dirs and its log,
 // a stop of agentbox-ingress@M, then a reload and its three units, whose start ends only once app-exec and app-shim
 // both passed the boundary check. Only then does the row say running, and the watch begins. A start that fails is the
-// app's failure (appFailure): failed, stopped, alerted on and queued for triage. The ingress instance binds in/ when a
-// connection starts it, and one started while the app was down (at boot before rootd, say) has none: after the stop
-// the next connection starts one that binds this start's dir. A start of a running app drops its open connections.
+// app's failure (appFailure, appNotUp): failed, stopped, alerted on and queued for triage. The ingress instance binds
+// in/ when a connection starts it, and one started while the app was down (at boot before rootd, say) has none: after
+// the stop the next connection starts one that binds this start's dir. A start of a running app drops its open
+// connections.
 func (s *server) appUp(a accounts.App) error {
 	gen := s.appGen(a.M, true)
 	err := s.appUserStart(a)
@@ -407,11 +438,11 @@ func (s *server) appUp(a accounts.App) error {
 	if err == nil {
 		_, err = s.appCtl(a, "daemon-reload")
 	}
-	if err == nil {
-		_, err = s.appCtl(a, append([]string{"start"}, apprun.Units(a)...)...)
-	}
 	if err != nil {
-		return s.appFailure(a, err)
+		return s.appNotUp(a, err)
+	}
+	if _, err := s.appCtl(a, append([]string{"start"}, apprun.Units(a)...)...); err != nil {
+		return s.appFailure(a, err, s.appStruct(a))
 	}
 	if _, err := s.db.Exec(`UPDATE apps SET state='running', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M); err != nil {
 		return err
@@ -460,10 +491,10 @@ func (s *server) appDown(a accounts.App) error {
 }
 
 // appFailure is app a's pod going down when no stop of rootd's made it: its start failed (cause), or its watch saw a
-// unit end. The row moves to failed and the pod stops (appDown); then ALERT app_failed{app}, an ntfy alert, and the
-// owner's triage row with the struct of the unit that ended (queueApp, #755). It returns the start's error.
-func (s *server) appFailure(a accounts.App, cause error) error {
-	st := s.appStruct(a)
+// unit end; st is the struct of the unit that ended (appStruct). The row moves to failed and the pod stops (appDown);
+// then ALERT app_failed{app}, the owner's triage row with st (queueApp, #755), and an ntfy alert, at most one an hour for
+// each app (taskAlert). It returns the start's error.
+func (s *server) appFailure(a accounts.App, cause error, st onfailure.Struct) error {
 	log.Printf("ALERT app_failed: %s's app %s (%s): %v (%s, exit %d, signal %d)", a.Owner, a.Name, a.User(), cause, st.Result, st.ExitCode, st.Signal)
 	if _, err := s.db.Exec(`UPDATE apps SET state='failed', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M); err != nil {
 		log.Printf("%s's row: %v", a.User(), err)
@@ -478,20 +509,17 @@ func (s *server) appFailure(a accounts.App, cause error) error {
 	if err != nil {
 		log.Printf("%s: triage: %v", a.User(), err)
 	}
-	if s.cfg.Alert != nil {
-		msg := fmt.Sprintf("%s's app %s (%s) failed: %s, exit code %d, signal %d. rootd stopped it; it starts again with app.start or a deploy.",
-			a.Owner, a.Name, a.User(), st.Result, st.ExitCode, st.Signal)
-		if st.ExitCode == apprun.ExitBoundary {
-			// the app's own exit status can be 78 too, once it runs
-			msg += " Exit 78 is the network boundary check's (the pod had a way out, and none of the app's code ran), unless the app itself exits with 78: its log says which."
-		}
-		if queued {
-			msg += " Its triage task is queued."
-		}
-		if err := s.cfg.Alert("agentbox: app", msg); err != nil {
-			log.Printf("app_failed alert not queued: %v", err)
-		}
+	msg := fmt.Sprintf("%s's app %s (%s) failed: %s, exit code %d, signal %d. rootd stopped it; it starts again with app.start or a deploy.",
+		a.Owner, a.Name, a.User(), st.Result, st.ExitCode, st.Signal)
+	if st.ExitCode == apprun.ExitBoundary {
+		// the app's own exit status can be 78 too, once it runs
+		msg += " Exit 78 is the network boundary check's (the pod had a way out, and none of the app's code ran), unless the app itself exits with 78: its log says which."
 	}
+	if queued {
+		msg += " Its triage task is queued."
+	}
+	// its agent can start it again and again, unsigned and tainted, so its failures can't fill the outbox or the phone
+	s.taskAlert(a.User(), "app_failed", "agentbox: app", msg+" More of this app's failures in the next hour send no alert.")
 	return fmt.Errorf("%s did not start: %v", a.User(), cause)
 }
 
@@ -548,7 +576,7 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 			log.Printf("%s's pod stopped with its user manager: its row stays running, and its pod starts with the manager", cur.User())
 			return
 		}
-		s.appFailure(cur, errors.New("a container of its pod ended"))
+		s.appFailure(cur, errors.New("a container of its pod ended"), s.appStruct(cur))
 	}()
 }
 
@@ -563,6 +591,8 @@ func (s *server) appManagerUp(a accounts.App) bool {
 // appsUp is rootd's app step after READY=1, in the background: each live app in turn, under its lock, its pod
 // started (appUp) when its row says running, and stopped (appDown) when it doesn't and its app container still runs.
 // At boot a running app's [Install] has started its pod as its user manager came up, and the start finds it running.
+// While the quota fence is up it waits: the fence freezes the app slices, and a start that got no answer from a frozen
+// user manager would fail an app that runs.
 func (s *server) appsUp() {
 	apps, err := accounts.ListApps(s.db)
 	if err != nil {
@@ -573,6 +603,9 @@ func (s *server) appsUp() {
 	for _, a := range apps {
 		if !a.Live() || a.State != "running" && !s.appLive(a) {
 			continue
+		}
+		for s.fenced.Load() {
+			time.Sleep(fencePoll)
 		}
 		unlock := s.appLocks.lock(appLockKey(a.Owner, a.Name))
 		cur, err := accounts.LookupApp(s.db, a.OwnerN, a.Name)
