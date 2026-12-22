@@ -271,14 +271,26 @@ func TestAppRun(t *testing.T) {
 }
 
 // A start runs the pause check before its podman calls (§4.2), as a build does: a stale pause.pid of the app is
-// removed and audited as PAUSE_PID_STALE naming app-<M>, and the start goes on; a check that can't read the file
-// fails the start before any podman call or unit start, as the app's failure.
+// removed and audited as PAUSE_PID_STALE naming app-<M>, one podman call makes a new pause process, and the start goes
+// on; a check that can't read the file fails the start before any podman call or unit start, as the app's failure. A
+// podman whose state is of containers that died with the user manager fails that call: its runtime dirs go while the
+// user manager is stopped, and the start goes on. While the app's pod runs, they stay.
 func TestAppStartPause(t *testing.T) {
 	g := newGitRig(t)
 	f := withRuntime(t, g.s, g.dir)
 	var steps []string
+	var stuck bool
+	run := userRun
+	userRun = filepath.Join(g.dir, "user")
+	t.Cleanup(func() { userRun = run })
 	g.s.podman = func(ctx context.Context, a accounts.App, unit string, out io.Writer, args ...string) error {
 		steps = append(steps, "podman "+args[0])
+		if _, err := os.Lstat(filepath.Join(userRun, strconv.Itoa(a.UID()), "libpod")); stuck && err == nil {
+			return errors.New("invalid internal status: could not find any running process")
+		}
+		if args[0] == "ps" {
+			return nil
+		}
 		return imagePodman("/app/run")(ctx, a, unit, out, args...)
 	}
 	g.s.applyOS = func() error { return nil }
@@ -294,7 +306,7 @@ func TestAppStartPause(t *testing.T) {
 	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
 		t.Fatalf("app.start: %v", rep)
 	}
-	if want := []string{"pause " + a.User(), "podman image"}; !slices.Equal(steps, want) {
+	if want := []string{"pause " + a.User(), "podman ps", "podman image"}; !slices.Equal(steps, want) {
 		t.Errorf("the start's steps %q, want %q", steps, want)
 	}
 	if !eventually(func() bool {
@@ -322,6 +334,38 @@ func TestAppStartPause(t *testing.T) {
 	d = denialOf(t, "app.start", map[string]any{"app": "a"}, g.op("app.start", map[string]any{"app": "a"}))
 	if cur, _ = accounts.LookupApp(g.s.db, 1, "a"); d.Code != "EFFECT_FAILED" || cur.State != "running" || !g.s.appLive(a) || strings.Count(g.chain(), `"reason":"app_failed"`) != 1 {
 		t.Errorf("a running app's: %s, row %s, live %v", d.JSON(), cur.State, g.s.appLive(a))
+	}
+	// podman's state of containers that died with the user manager
+	mk := func() {
+		for _, d := range []string{"libpod/tmp", "containers", "crun", "systemd"} {
+			must(t, os.MkdirAll(filepath.Join(userRun, strconv.Itoa(a.UID()), d), 0o700))
+		}
+	}
+	left := func() string {
+		es, _ := os.ReadDir(filepath.Join(userRun, strconv.Itoa(a.UID())))
+		var out []string
+		for _, e := range es {
+			out = append(out, e.Name())
+		}
+		return strings.Join(out, " ")
+	}
+	mk()
+	perr, why, stuck, steps = nil, PauseAbsent, true, nil
+	d = denialOf(t, "app.start", map[string]any{"app": "a"}, g.op("app.start", map[string]any{"app": "a"}))
+	if d.Code != "EFFECT_FAILED" || left() != "containers crun libpod systemd" || !g.s.appLive(a) {
+		t.Errorf("while its pod runs: %s, left %q", d.JSON(), left())
+	}
+	f.setLive(a, apprun.AppUnit(a), false)
+	f.setLive(a, apprun.ShimUnit(a), false)
+	steps = nil
+	f.take()
+	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true || left() != "systemd" {
+		t.Errorf("a stuck podman: %v, left %q", rep, left())
+	}
+	u := "user@" + strconv.Itoa(a.UID()) + ".service"
+	if got, want := f.take()[:5], []string{"refill", "start " + u, "stop " + u, "start " + u, "stop agentbox-ingress@1.service"}; !slices.Equal(got, want) ||
+		!slices.Equal(steps, []string{"pause " + a.User(), "podman ps", "podman ps", "podman image"}) {
+		t.Errorf("its calls %q, steps %q", got, steps)
 	}
 }
 
@@ -507,6 +551,18 @@ func TestAppWatch(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	if cur, _ := accounts.LookupApp(g.s.db, 1, "a"); cur.State != "running" || strings.Count(g.chain(), `"reason":"app_failed"`) != 1 {
 		t.Errorf("a pod stopped with its manager: row %s, %d failures in all", cur.State, strings.Count(g.chain(), `"reason":"app_failed"`))
+	}
+	// one whose user manager was killed is the app's failure: nothing starts that manager again but a start
+	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	f.mu.Lock()
+	f.manager = "failed"
+	f.mu.Unlock()
+	f.setLive(a, apprun.AppUnit(a), false)
+	waitFor(t, func() bool { return strings.Count(g.chain(), `"reason":"app_failed"`) == 2 })
+	if cur, _ := accounts.LookupApp(g.s.db, 1, "a"); cur.State != "failed" {
+		t.Errorf("a killed manager: row %s", cur.State)
 	}
 }
 

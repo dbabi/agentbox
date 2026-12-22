@@ -147,6 +147,8 @@ func (f *fakePodman) run(_ context.Context, a accounts.App, unit string, out io.
 		delete(f.images, args[len(args)-1])
 		f.mu.Unlock()
 		return nil
+	case "ps": // the call that makes a new pause process
+		return nil
 	}
 	return fmt.Errorf("podman %s: not faked", args[0])
 }

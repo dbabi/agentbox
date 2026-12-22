@@ -475,9 +475,9 @@ func (s *server) seccompPath() string {
 }
 
 // appPause is the pause check before an app's podman calls (§4.2), its build's and its start's, as before a task's
-// launch: a stale pause.pid is removed and sent to auditd as PAUSE_PID_STALE naming app-<M>. The base loads, and a
-// start's image inspect, then run through the user manager before the build unit or the pod, so a new pause process
-// lands there.
+// launch: a stale pause.pid is removed and sent to auditd as PAUSE_PID_STALE naming app-<M>. With no live pause process,
+// one podman call through the user manager makes a new one there, before the build unit or the pod. It fails while
+// podman's state holds containers that died with the user manager (appFresh); then it runs once more.
 func (s *server) appPause(a accounts.App) error {
 	if s.tasks == nil || s.tasks.cfg.Pause == nil {
 		return nil
@@ -492,7 +492,39 @@ func (s *server) appPause(a accounts.App) error {
 			log.Printf("%s: PAUSE_PID_STALE not audited: %v", a.User(), err)
 		}
 	}
-	return nil
+	if why == "" {
+		return nil
+	}
+	ps := func() error { return s.podmanFn()(context.Background(), a, "", nil, "ps", "-q") }
+	if err = ps(); err == nil || s.appLive(a) {
+		return err
+	}
+	log.Printf("%s: %v: its podman state goes, as at a reboot", a.User(), err)
+	if err := s.appFresh(a); err != nil {
+		return fmt.Errorf("%s's podman state: %v", a.User(), err)
+	}
+	return ps()
+}
+
+// userRun holds each user's runtime dir, <uid>. A var, for tests.
+var userRun = "/run/user"
+
+// appFresh is a reboot for app a's podman: with its user manager stopped, podman's runtime state goes, then the manager
+// starts. podman keeps in the app's store which containers run, and knows a boot by files in the runtime dir, which
+// linger keeps mounted. A user manager that was killed with its containers leaves a state that fails every podman call,
+// podman system migrate too, until a reboot. agentMu: the account step's enable-linger would start the manager meanwhile.
+func (s *server) appFresh(a accounts.App) error {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	if _, err := s.systemctl("stop", "user@"+strconv.Itoa(a.UID())+".service"); err != nil {
+		return err
+	}
+	for _, d := range []string{"libpod", "containers", "crun"} {
+		if err := os.RemoveAll(filepath.Join(userRun, strconv.Itoa(a.UID()), d)); err != nil { // it follows no link
+			return err
+		}
+	}
+	return s.appUserStart(a)
 }
 
 // recordDeploy is the one transaction that records the build on app a's row: the image, context, manifest,

@@ -49,7 +49,7 @@
 #          client after each, run, with no start limit on a unit; agents an admin adds and removes while an app starts
 #          again and again get and lose their accounts; the app container switched to Network=host (a drop-in on its unit)
 #          exits 78 before its command runs: EFFECT_FAILED, the row failed, the pod stopped, one ALERT app_failed;
-#          without the drop-in it runs again.
+#          without the drop-in it runs again; its user manager killed is one ALERT app_failed, and app.start runs it again.
 # ingress  rb's first deploy of two reaches its port 127.0.0.1:45000+M with no reboot. Only PID 1 listens on each app's
 #          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; the
 #          port tuples are in nft and fwcheck passes; root and an agentbox-admin member reach the app, nobody and
@@ -516,6 +516,13 @@ $B onfailure set --off > /dev/null; exit $r
 EOF
   vcheck "  ... with the drop-in gone, app.start runs it again" <<'EOF'
 t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ]
+EOF
+  vcheck "runtime: the app's user manager killed takes its pod down: one ALERT app_failed, the row failed; then app.start runs the app again, though podman's state held the dead containers" <<'EOF'
+m=$(app ra web m) u=$(auid ra web) a0=$(alerts app_failed) t=$(tnew ra) && systemctl kill -s KILL --kill-whom=main user@$u.service || exit 1
+i=0; until [ "$(app ra web state)" = failed ] && [ "$(alerts app_failed)" -gt "$a0" ]; do i=$((i+1)); [ $i -lt 30 ] || { echo "row $(app ra web state)"; exit 1; }; sleep 1; done
+! pgrep -u $u -f '^/app/probe' && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(units ra web)" = "active active active " ] &&
+  get http://127.0.0.1:$(aport ra web)/ | grep -qx 'probe ok' && [ $(( $(alerts app_failed) - a0 )) = 1 ] && [ -z "$(systemctl --failed --no-legend --plain)" ] &&
+  journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep "app-$m: .*its podman state goes, as at a reboot" | tail -1 | cut -c1-300 | grep .
 EOF
   failed && exit 1
   log "app gate runtime: all checks passed" ;;
