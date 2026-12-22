@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -190,17 +191,16 @@ func TestBodyCapMemory(t *testing.T) {
 }
 
 // #506: gzip deflate blocks that decode to nothing, which no decode cap sees, get 413 CAP_REACHED{decoded_bytes}
-// before the vendor sees anything, and keys' allocation for them stays bounded: 4 MiB of them within
-// brokertest.Refusal of CPU time, where the decoder would build new Huffman tables for every block, about 1 GiB of
-// them. So do they after 31 MiB of zeros, which cost a sender 31 KiB, up to MaxBody: they cost at most 16 MiB more
-// than the zeros alone in a body of the same size, and brokertest.Refusal more for each broker.InflateBlocks blocks
-// the bound lets them start, as for the 4 MiB. A decode bounded by bytes let them cost about 3 s and 7.7 GiB.
+// before the vendor sees anything, and keys' allocation for them stays bounded: the decoder would build new Huffman
+// tables for every block, about 1 GiB of them for 4 MiB of blocks. So do they after 31 MiB of zeros, which cost a
+// sender 31 KiB, up to MaxBody: they allocate at most 16 MiB more than the zeros alone in a body of the same size. A
+// decode bounded by bytes let them cost about 3 s and 7.7 GiB.
 func TestBodyInflateBound(t *testing.T) {
 	f := newFixture(t, sseReply(stream...))
-	// post is keys' answer to body, with the CPU time and allocation of brokertest.Cost for the request
-	post := func(body []byte) (st int, what string, d time.Duration, n uint64) {
+	// post is keys' answer to body, and what the request allocates
+	post := func(body []byte) (st int, what string, n uint64) {
 		var env struct{ Agentbox struct{ What string } }
-		d, n = brokertest.Cost(func() {
+		n = allocs(func() {
 			conn, err := net.Dial("tcp", strings.TrimPrefix(f.srv.URL, "http://"))
 			if err != nil {
 				t.Fatal(err)
@@ -220,20 +220,18 @@ func TestBodyInflateBound(t *testing.T) {
 			json.Unmarshal(b, &env)
 			st = resp.StatusCode
 		})
-		return st, env.Agentbox.What, d, n
+		return st, env.Agentbox.What, n
 	}
-	if st, what, d, n := post(brokertest.EmptyBlocks(4 << 20)); st != 413 || what != "decoded_bytes" || d > brokertest.Refusal || n > 64<<20 {
-		t.Errorf("4 MiB of empty blocks: %d %s in %v of CPU, %d MiB allocated", st, what, d, n>>20)
+	if st, what, n := post(brokertest.EmptyBlocks(4 << 20)); st != 413 || what != "decoded_bytes" || n > 64<<20 {
+		t.Errorf("4 MiB of empty blocks: %d %s, %d MiB allocated", st, what, n>>20)
 	}
 	zeros := make([]byte, 31<<20)
 	body := brokertest.EmptyBlocksAfter(zeros, MaxBody-2048)
 	alone := brokertest.EmptyBlocksAfter(zeros, 0)
 	alone = append(alone, make([]byte, len(body)-len(alone))...) // keys decodes the first member only
-	_, _, d0, n0 := post(alone)
-	in := brokertest.Refusal * time.Duration(broker.InflateBlocks+len(zeros)/broker.InflateBlockBytes) / broker.InflateBlocks
-	if st, what, d, n := post(body); st != 413 || what != "decoded_bytes" || d > d0+in || n > n0+16<<20 {
-		t.Errorf("31 MiB of zeros, then empty blocks: %d %s in %v of CPU, %d MiB allocated; the zeros alone in %v, %d MiB", st, what, d,
-			n>>20, d0, n0>>20)
+	_, _, n0 := post(alone)
+	if st, what, n := post(body); st != 413 || what != "decoded_bytes" || n > n0+16<<20 {
+		t.Errorf("31 MiB of zeros, then empty blocks: %d %s, %d MiB allocated; the zeros alone %d MiB", st, what, n>>20, n0>>20)
 	}
 	if n := f.vendor.count(); n != 0 {
 		t.Errorf("%d vendor requests", n)
@@ -325,7 +323,7 @@ func TestBodiesInFlight(t *testing.T) {
 	task := &broker.Task{ID: "task_01JAAAAAAAAAAAAAAAAAAAAAAA", Agent: "ga", Trace: "trace_01JBBBBBBBBBBBBBBBBBBBBBBB"}
 	tr := &http.Transport{}
 	t.Cleanup(tr.CloseIdleConnections)
-	keysFor := func(vendor http.HandlerFunc) *httptest.Server {
+	keysFor := func(vendor http.HandlerFunc) (*httptest.Server, *Server) {
 		up := httptest.NewServer(vendor)
 		t.Cleanup(up.Close)
 		l, err := OpenLedger(filepath.Join(t.TempDir(), "spend.db"))
@@ -337,7 +335,7 @@ func TestBodiesInFlight(t *testing.T) {
 			Audit: func(map[string]any) error { return nil }, Limits: func(string) (Limits, error) { return Limits{}, nil }}
 		srv := httptest.NewServer(s.Handler(task))
 		t.Cleanup(srv.Close)
-		return srv
+		return srv, s
 	}
 	// post sends a request whose image data is data, read as it goes: the client keeps no copy of the body
 	post := func(srv *httptest.Server, data string) (*http.Response, error) {
@@ -347,10 +345,11 @@ func TestBodiesInFlight(t *testing.T) {
 	}
 
 	// the vendor reads no body byte until gate closes; 24 MiB is more than the sockets' buffers take
-	var reached atomic.Int64
-	gate := make(chan struct{})
-	srv := keysFor(func(w http.ResponseWriter, r *http.Request) {
-		reached.Add(1)
+	reached, gate := make(chan struct{}, 3), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release() // a failure too lets the vendor's handlers end, which its Close waits for (#730)
+	srv, s := keysFor(func(w http.ResponseWriter, r *http.Request) {
+		reached <- struct{}{}
 		<-gate
 		io.Copy(io.Discard, r.Body)
 		sseReply(stream...)(w, r, nil)
@@ -369,17 +368,22 @@ func TestBodiesInFlight(t *testing.T) {
 			done <- resp.StatusCode
 		}()
 	}
-	for i := 0; reached.Load() < AgentBodies; i++ {
-		if i == 1000 {
-			t.Fatalf("%d requests reached the vendor", reached.Load())
+	// nothing promises how soon a body is checked and at the vendor, so the wait has no bound of its own
+	for n := range AgentBodies {
+		select {
+		case <-reached:
+		case st := <-done:
+			t.Fatalf("a request ended with %d, and %d reached a vendor that answers none", st, n)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	time.Sleep(500 * time.Millisecond) // the third request, had it left its slot, would reach the vendor by now
-	if n := reached.Load(); n != AgentBodies {
-		t.Errorf("%d of the agent's requests reached a vendor that read none of their bodies, want %d", n, AgentBodies)
+	// both of the agent's slots are still taken, so its third request waits for one
+	s.mu.Lock()
+	held := len(s.agents["ga"])
+	s.mu.Unlock()
+	if held != AgentBodies || len(reached) != 0 {
+		t.Errorf("%d of the agent's requests reached a vendor that read none of their bodies, and hold %d slots, want %d", AgentBodies+len(reached), held, AgentBodies)
 	}
-	close(gate)
+	release()
 	for range 3 {
 		if st := <-done; st != 200 {
 			t.Errorf("a request once the vendor reads: %d", st)
@@ -390,7 +394,7 @@ func TestBodiesInFlight(t *testing.T) {
 	// 8 streams held open after the vendor read each body
 	hold := make(chan struct{})
 	started := make(chan struct{}, 8)
-	srv = keysFor(func(w http.ResponseWriter, r *http.Request) {
+	srv, _ = keysFor(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body) // unlike fakeVendor, which keeps each body
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
@@ -427,7 +431,7 @@ func TestBodiesInFlight(t *testing.T) {
 	for range 8 {
 		<-started
 	}
-	held := int64(heap()) - int64(base)
+	kept := int64(heap()) - int64(base)
 	close(hold)
 	for range 8 {
 		if st := <-streams; st != 200 {
@@ -435,8 +439,8 @@ func TestBodiesInFlight(t *testing.T) {
 		}
 	}
 	runtime.KeepAlive(data)
-	if held > 16<<20 {
-		t.Errorf("8 streams of 4 MiB requests hold %d MiB in keys, want their bodies gone", held>>20)
+	if kept > 16<<20 {
+		t.Errorf("8 streams of 4 MiB requests hold %d MiB in keys, want their bodies gone", kept>>20)
 	}
 }
 

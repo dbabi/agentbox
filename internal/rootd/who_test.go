@@ -365,7 +365,10 @@ func TestAuditWhoFlow(t *testing.T) {
 	const title, body = "a title only the PR has", "a body only the PR has"
 	pa := map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}
 	ra := map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": title, "body": body}
-	push, pr := denialOf(t, "repo.push", pa, g.op("repo.push", pa)).ID, denialOf(t, "gh.pr.create", ra, g.op("gh.pr.create", ra)).ID
+	clk := g.clocked()
+	push := denialOf(t, "repo.push", pa, g.op("repo.push", pa)).ID
+	clk.add(1) // audit.who is oldest first by the ms, and by the ids' random bits within one (#733)
+	pr := denialOf(t, "gh.pr.create", ra, g.op("gh.pr.create", ra)).ID
 	for _, id := range []string{push, pr} {
 		if ap := g.approve(t, id); ap["state"] != "executed" {
 			t.Fatalf("%s: %v", id, ap)

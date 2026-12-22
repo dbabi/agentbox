@@ -524,6 +524,7 @@ func TestPasskeyRevoke(t *testing.T) {
 		}
 	}
 	// approver.remove: its passkeys revoked, its open window expired
+	x.clk.add(1) // passkey.list below is oldest first by the ms, and by the ids' random bits within one (#767)
 	reg2, _ := x.probation(t, "gate2", webauthn.AlgEdDSA)
 	open, _ := x.register(t, "gate2")
 	if rep := x.remove("gate2"); rep["ok"] != true || x.passkey(reg2) != "probation revoked" || x.window(open) != "expired" {
