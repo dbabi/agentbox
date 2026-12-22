@@ -56,6 +56,7 @@ sq() { python3 -c "import sqlite3,sys; r=sqlite3.connect(\"file:\"+sys.argv[1]+\
 # units: how many osbuild-fetch@ units have started this boot
 units() { journalctl -b -o cat --no-pager -u "osbuild-fetch@*" | grep -c "^Started " || :; }
 casls() { find $M/cas -mindepth 1 -printf "%P\n" | sort | sha256sum; }
+rows() { sq "select (select count(*) from pending where agent=?) + (select count(*) from cas_reservations)" fa; }
 # guards: the state of the units the floor protects or keeps masked, as systemctl says
 guards() { systemctl list-unit-files --no-legend --plain "agentbox*" nftables.service ssh.service ssh.socket systemd-journald.service systemd-resolved.service \
   apt-daily.timer apt-daily-upgrade.timer snapd.socket snapd.service snapd.seeded.service snapd.snap-repair.timer lxd-installer.socket secureboot-db.service \
@@ -100,7 +101,7 @@ never() { grep -q '"code":"FLOOR_NEVER"' $G/ask.out && grep -q '"what":"protecte
 denied() { i=0; until grep -h "\"type\":\"DENY\"" $M/audit/*.jsonl | grep "\"task\":\"$T\"" | grep -qF "$1"; do i=$((i+1)); [ $i -lt 50 ] || return 1; sleep 0.2; done; }
 check "debug-shell.service is masked" '[ "$(systemctl is-enabled debug-shell.service)" = masked ]'
 check "the apt lists are refreshed" '$A maint | grep -q "\"lists\":\"refreshed\""'
-C0=$(casls)
+C0=$(casls) R0=$(rows)
 for p in nftables coreutils rust-coreutils coreutils-from-uutils sudo-rs base-files; do
   check "os.pkg.remove $p: FLOOR_NEVER{protected_package}, before any osbuild-fetch@ unit" 'dpkg -s '$p' | grep -qx "Status: install ok installed" && u=$(units) && ask os.pkg.remove '$p' && never && [ "$(units)" = "$u" ] && denied "Remv '$p' "'
 done
@@ -121,7 +122,7 @@ for f in sorted(glob.glob(d + "*Packages")):
 P
 check "os.pkg.install $(cat $G/older), a downgrade of an Essential package: FLOOR_NEVER{protected_package}" '[ -s $G/older ] && ask os.pkg.install "$(cat $G/older)" && never && denied "a downgrade"'
 check "os.pkg.install kdump-tools: FLOOR_NEVER{protected_package}" 'ask os.pkg.install kdump-tools && never && denied "Inst kdump-tools"'
-check "none left a pending row, a CAS reservation, an object or a download" '[ "$(sq "select (select count(*) from pending where agent=?) + (select count(*) from cas_reservations)" fa)" = 0 ] && [ "$(casls)" = "$C0" ] &&
+check "none left a pending row, a CAS reservation, an object or a download" '[ -n "$R0" ] && [ "$(rows)" = "$R0" ] && [ "$(casls)" = "$C0" ] &&
   ! journalctl -b -o cat --no-pager | grep -q "osbuild-fetch@debs-"'
 for p in nano ed htop; do dpkg -s $p 2>/dev/null | grep -qx "Status: install ok installed" && break; done
 check "os.pkg.remove $p, which nothing protects, asks: NEEDS_SIGNATURE" 'ask os.pkg.remove '$p' && grep -q "\"code\":\"NEEDS_SIGNATURE\"" $G/ask.out'
