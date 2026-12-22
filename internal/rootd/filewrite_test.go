@@ -587,3 +587,21 @@ func TestFileKeptRemove(t *testing.T) {
 		t.Errorf("left: %s", g.dump(t))
 	}
 }
+
+// #28: each clean write leaves a final row for good, so what runs under rootd.db's one writer at each binding and each ask
+// finds its rows by an index, however many final rows there are: both moves of the expiry pass (expireAsks) and the
+// agent's asks in 24 h (askCaps).
+func TestPendingIndexes(t *testing.T) {
+	g := newGitRig(t)
+	for q, index := range map[string]string{
+		`UPDATE pending SET reason=NULL WHERE state='pending' AND expires_at <= 1`:                                                      "pending_state (state=? AND expires_at<?)",
+		`UPDATE pending SET reason=NULL WHERE state='approved' AND approved_at <= 1`:                                                    "pending_state (state=?)",
+		`SELECT op FROM pending WHERE agent='a' AND task != '' AND kind='ask' AND batch IS NULL AND created_at > 1 ORDER BY created_at`: "pending_asks (agent=? AND created_at>?)",
+	} {
+		var id, parent, unused int
+		var plan string
+		if err := g.s.db.QueryRow(`EXPLAIN QUERY PLAN `+q).Scan(&id, &parent, &unused, &plan); err != nil || plan != "SEARCH pending USING INDEX "+index {
+			t.Errorf("%s: %q, %v", q, plan, err)
+		}
+	}
+}
