@@ -376,12 +376,12 @@ func TestBodiesInFlight(t *testing.T) {
 			t.Fatalf("a request ended with %d, and %d reached a vendor that answers none", st, n)
 		}
 	}
-	// both of the agent's slots are still taken, so its third request waits for one
+	time.Sleep(500 * time.Millisecond) // a slot given back early goes to the third request by now
 	s.mu.Lock()
 	held := len(s.agents["ga"])
 	s.mu.Unlock()
 	if held != AgentBodies || len(reached) != 0 {
-		t.Errorf("%d of the agent's requests reached a vendor that read none of their bodies, and hold %d slots, want %d", AgentBodies+len(reached), held, AgentBodies)
+		t.Errorf("%d of the agent's requests reached a vendor that read none of their bodies, with %d of its slots taken, want %d", AgentBodies+len(reached), held, AgentBodies)
 	}
 	release()
 	for range 3 {

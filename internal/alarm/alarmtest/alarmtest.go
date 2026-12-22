@@ -26,7 +26,7 @@ func ThroughGC(t *testing.T, d, late time.Duration, floor func() time.Time) {
 	}
 	var past []time.Duration // when each floor ended, past its time
 	for end := time.Now().Add(time.Minute); time.Now().Before(end); {
-		marking, waiting, marked := make(chan struct{}), make(chan time.Time, 1), make(chan time.Time)
+		marking, waiting, marked := make(chan struct{}), make(chan time.Time, 1), make(chan time.Time, 1)
 		go func() {
 			close(marking)
 			runtime.GC()
