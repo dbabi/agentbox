@@ -152,3 +152,14 @@ func TestLockBusy(t *testing.T) {
 		}
 	}
 }
+
+// TestBootDirProblem checks the /boot message: a mount that points at the wrong directory
+// shows the path and no error, and only a failed lookup adds the error.
+func TestBootDirProblem(t *testing.T) {
+	if got, want := bootDirProblem("/agentbox/gens/gen-1", "gen-2", nil), "/boot is \"/agentbox/gens/gen-1\", not gen-2's boot dir"; got != want {
+		t.Errorf("wrong dir: got %q, want %q", got, want)
+	}
+	if got, want := bootDirProblem("", "gen-2", errors.New("no such file or directory")), "/boot is \"\", not gen-2's boot dir (no such file or directory)"; got != want {
+		t.Errorf("lookup failed: got %q, want %q", got, want)
+	}
+}

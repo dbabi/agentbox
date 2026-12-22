@@ -567,7 +567,7 @@ func Health() []string {
 		return append(bad, err.Error())
 	}
 	if root, err := mountRoot("/boot"); err != nil || root != "/agentbox/gens/"+gen {
-		bad = append(bad, fmt.Sprintf("/boot is %q, not %s's boot dir (%v)", root, gen, err))
+		bad = append(bad, bootDirProblem(root, gen, err))
 	}
 	if _, err := os.Stat("/lib/modules/" + k); err != nil {
 		bad = append(bad, "no /lib/modules/"+k)
@@ -580,6 +580,15 @@ func Health() []string {
 		bad = append(bad, "no IPv4 default route")
 	}
 	return bad
+}
+
+// bootDirProblem formats the /boot mount problem. The lookup error is only added when
+// mountRoot failed, so a mount that points at the wrong directory does not end in "(<nil>)".
+func bootDirProblem(root, gen string, err error) string {
+	if err != nil {
+		return fmt.Sprintf("/boot is %q, not %s's boot dir (%v)", root, gen, err)
+	}
+	return fmt.Sprintf("/boot is %q, not %s's boot dir", root, gen)
 }
 
 func defaultRoute() bool {
