@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -241,9 +242,7 @@ func (fileWrite) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 
 // Effect writes the file once its INTENT is ACKed (§5.2), under the app's write lock: wsfs.WriteFile, which re-reads
 // it against previousSha256, records the temp's device and inode before writing it (madeTemp), and renames it over.
-// A target that changed, or that a link, FIFO, dir or second name took, is STALE{cas_changed}, and a taken temp name
-// EFFECT_FAILED; nothing changed either way. Any other failure is reconciled by the file's hash, never run again. A
-// write that landed keeps its replaced copy (keepCopy).
+// writeFailed says how its error ends the write. A write that landed keeps its replaced copy (keepCopy).
 func (fileWrite) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
 	f, err := readFileP(p)
 	if err != nil {
@@ -262,22 +261,35 @@ func (fileWrite) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		Made:    func(dev, ino uint64) error { return s.madeTemp(id, f, dev, ino) },
 		Written: func() { s.crash("file.write.temp") },
 	})
-	switch {
-	case errors.Is(err, wsfs.ErrTempTaken):
-		s.dropWrite(id)
-		return effectOut{d: floor(ops.EffectFailed, "", p.Name), detail: "the write's temp name is taken, and the write unlinked nothing", err: err}
-	case errors.Is(err, wsfs.ErrChanged) || errors.Is(err, wsfs.ErrLinked) || errors.Is(err, wsfs.ErrNotRegular) || errors.Is(err, wsfs.ErrNoDir) ||
-		errors.Is(err, fs.ErrExist): // a new file's name taken before its rename (RENAME_NOREPLACE)
-		s.dropWrite(id)
-		return effectOut{d: ops.Deny(ops.Stale, "cas_changed", ops.Slots{Op: p.Name, By: "floor"}), detail: escaped(err.Error()), err: err}
-	case err != nil:
-		return effectOut{unknown: true, err: err} // the rename may have run: the reconcile reads the file
+	if err != nil {
+		out := writeFailed(err)
+		if !out.unknown {
+			s.dropWrite(id)
+		}
+		return out
 	}
 	if err := s.keepCopy(id, f); err != nil {
 		log.Printf("pending %s: the write landed, but its replaced copy is not kept: %v", id, err)
 	}
 	log.Printf("pending %s: %s wrote %s (%d bytes, replaced %s)", id, a.User(), f.rel, len(f.content), f.prev)
 	return effectOut{}
+}
+
+// writeFailed is how wsfs.WriteFile's error ends a write. A target that changed, or that a link, FIFO, dir or second name
+// took, is STALE{cas_changed}, and any other failure up to the rename, such as a taken temp name, a full disk or a temp the
+// app took away, EFFECT_FAILED: nothing changed either way. So, short of a crash, no app can leave its agent's approved
+// write indeterminate, a row that holds the agent's one CAS slot until a human's op resolve. Only a rename whose dir isn't
+// synced is unknown, since a power cut may undo it: the file's hash settles it, and it never runs again.
+func writeFailed(err error) effectOut {
+	const op = "file.write"
+	switch {
+	case errors.Is(err, wsfs.ErrUnsynced):
+		return effectOut{unknown: true, err: err}
+	case errors.Is(err, wsfs.ErrChanged) || errors.Is(err, wsfs.ErrLinked) || errors.Is(err, wsfs.ErrNotRegular) || errors.Is(err, wsfs.ErrNoDir) ||
+		errors.Is(err, fs.ErrExist): // a new file's name taken before its rename (RENAME_NOREPLACE)
+		return effectOut{d: ops.Deny(ops.Stale, "cas_changed", ops.Slots{Op: op, By: "floor"}), detail: escaped(err.Error()), err: err}
+	}
+	return effectOut{d: floor(ops.EffectFailed, "", op), detail: escaped(err.Error()), err: err}
 }
 
 // madeTemp records write id's temp, by device and inode, before any byte goes into it: recovery unlinks a leftover
@@ -295,10 +307,11 @@ func (s *server) dropWrite(id string) {
 	}
 }
 
-// keepCopy is a landed write's keep (#28), in one transaction: a creation's row goes, it keeps nothing; else the row is
-// kept and its replaced copy held by file:<M>:<sha256 of path>, then the app's kept copies past keptMax go, oldest
-// first, each copy's hold with the last row that names it. The pending row's own hold ends at its final move, so the
-// copy stays in CAS only through this one.
+// keepCopy is a landed write's keep (#28), in one transaction: a creation's row goes, it keeps nothing, and so does the
+// row of an app that agent.remove retired while the write ran, whose copies its transaction dropped (dropKept); else the
+// row is kept and its replaced copy held by file:<M>:<sha256 of path>, then the app's kept copies past keptMax go,
+// oldest first, each copy's hold with the last row that names it. The pending row's own hold ends at its final move, so
+// the copy stays in CAS only through this one.
 func (s *server) keepCopy(id string, f fileP) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -309,7 +322,11 @@ func (s *server) keepCopy(id string, f fileP) error {
 		id, f.m, f.path, f.prev, s.clock().UnixMilli()); err != nil {
 		return err
 	}
-	if f.prev == wsfs.Absent {
+	var live int
+	if err := tx.QueryRow(`SELECT count(*) FROM apps WHERE m=? AND state!='retired'`, f.m).Scan(&live); err != nil {
+		return err
+	}
+	if f.prev == wsfs.Absent || live == 0 {
 		if _, err := tx.Exec(`DELETE FROM file_writes WHERE id=?`, id); err != nil {
 			return err
 		}
@@ -454,21 +471,29 @@ func (s *server) fileRevert(id, user string) reply {
 	if err != nil {
 		return reply{"ok": false, "error": "the kept copy: " + err.Error()}
 	}
+	// refused is the binder's refusal: its DENY record, which no task op writes for a human's binder (casRefusal), and the
+	// admin's answer
+	refused := func(rep reply) reply {
+		d, _ := rep["denial"].(ops.Denial)
+		if n, ok := rep["limit"].(int64); ok {
+			d.Limit = &n
+		}
+		s.denyRecord(d, "", a.Owner, str(rep, "detail"))
+		return reply{"ok": false, "error": "file revert: " + d.Code + ": " + cmp.Or(str(rep, "detail"), "rootd's journal says why")}
+	}
 	pid := ids.New(ids.Pending)
 	t, err := s.cas.Admit(pid, "", cas.File, 0)
 	if err != nil {
-		return reply{"ok": false, "error": "file revert: " + err.Error()}
+		return refused(casRefusal("file.write", err))
 	}
 	defer t.Close()
 	cur, absent, rep := s.readReplaced(a, rel)
-	if rep != nil {
-		return reply{"ok": false, "error": "file revert: the file the write replaced can't be read now: " + str(rep, "detail")}
-	}
 	digest := wsfs.Absent
-	if !absent {
-		if digest, rep = keepPrev(t, cur); rep != nil {
-			return reply{"ok": false, "error": "file revert: the file the write replaced can't be kept: " + str(rep, "detail")}
-		}
+	if rep == nil && !absent {
+		digest, rep = keepPrev(t, cur)
+	}
+	if rep != nil {
+		return refused(rep)
 	}
 	o, _ := ops.Lookup("file.write")
 	bound := map[string]any{"path": p, "app": a.Name, "appId": int64(a.M), "contentSha256": prev, "contentLen": int64(len(content)),

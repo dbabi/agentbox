@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"agentbox/internal/ops"
 )
 
@@ -221,7 +223,9 @@ func TestWriteFile(t *testing.T) {
 
 // #28: a name planted at the temp's fails the write, which unlinks nothing; a Made that fails ends it with the temp
 // gone; a temp swapped for another file before a failure stays; a target swapped for a link after the temp is written
-// is replaced as a name, never written through; a new file's name taken before the rename fails RENAME_NOREPLACE.
+// is replaced as a name, never written through; a new file's name taken before the rename fails RENAME_NOREPLACE. A temp
+// taken away before the rename fails the write with the target as it was, never as ErrUnsynced: only a dir's failed fsync,
+// after the rename, is that.
 func TestWriteFileRaces(t *testing.T) {
 	byBoth(t, func(t *testing.T) {
 		root, out := store(t)
@@ -278,13 +282,28 @@ func TestWriteFileRaces(t *testing.T) {
 		if b, _, names := written(t, root, "d/taken"); b != "first" || strings.Contains(strings.Join(names, " "), ".agentbox-") {
 			t.Errorf("d/taken is %q, names %q", b, names)
 		}
+		// the temp unlinked once it is written: the rename finds none, and the target is as it was
+		away := Hooks{Written: func() { os.Remove(filepath.Join(root, "d", TempName("pnd_9"))) }}
+		if err := WriteFile(root, "d/f", "pnd_9", []byte("newer"), hexsum("new"), uid, gid, away); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrUnsynced) {
+			t.Errorf("a temp taken away: %v", err)
+		}
+		if b, _, _ := written(t, root, "d/f"); b != "new" {
+			t.Errorf("after a temp taken away, d/f is %q", b)
+		}
+		// the dir's fsync fails: the file is replaced, and the caller learns that a power cut may undo it
+		fsyncDir = func(int) error { return syscall.EIO }
+		err := WriteFile(root, "d/f", "pnd_10", []byte("renamed"), hexsum("new"), uid, gid, Hooks{})
+		fsyncDir = unix.Fsync
+		if b, _, names := written(t, root, "d/f"); !errors.Is(err, ErrUnsynced) || b != "renamed" || strings.Contains(strings.Join(names, " "), ".agentbox-") {
+			t.Errorf("a failed fsync of the dir: %v, d/f is %q, names %q", err, b, names)
+		}
 		// the target swapped for a dir once the temp is written: a rename replaces no dir (EISDIR), so the file
 		// changed and nothing was written, and the temp goes
 		dir := Hooks{Written: func() {
 			os.Remove(filepath.Join(root, "d/f"))
 			os.Mkdir(filepath.Join(root, "d/f"), 0o755)
 		}}
-		if err := WriteFile(root, "d/f", "pnd_8", []byte("newer"), hexsum("new"), uid, gid, dir); !errors.Is(err, ErrChanged) {
+		if err := WriteFile(root, "d/f", "pnd_8", []byte("newer"), hexsum("renamed"), uid, gid, dir); !errors.Is(err, ErrChanged) {
 			t.Errorf("a target swapped for a dir: %v", err)
 		}
 		if fi, err := os.Lstat(filepath.Join(root, "d/f")); err != nil || !fi.IsDir() {
@@ -296,7 +315,8 @@ func TestWriteFileRaces(t *testing.T) {
 	})
 }
 
-// #28: RemoveTemp unlinks a write's temp only while the name holds the file the write made.
+// #28: RemoveTemp unlinks a write's temp only while the name holds the file the write made. A path that no longer leads to
+// its dir, gone or a link now, has no temp: an error there would keep recovery from ever settling the write.
 func TestRemoveTemp(t *testing.T) {
 	root, _ := store(t)
 	tmp := filepath.Join(root, "d", TempName("pnd_8"))
@@ -315,8 +335,10 @@ func TestRemoveTemp(t *testing.T) {
 	if ok, err := RemoveTemp(root, "d/f", "pnd_8", uint64(st.Dev), st.Ino); ok || err != nil {
 		t.Errorf("none left: %v %v", ok, err)
 	}
-	if ok, err := RemoveTemp(root, "gone/f", "pnd_8", 0, 0); ok || err != nil {
-		t.Errorf("a gone dir: %v %v", ok, err)
+	for _, rel := range []string{"gone/f", "lout/f", "top/f"} { // no dir, a link and a file
+		if ok, err := RemoveTemp(root, rel, "pnd_8", 0, 0); ok || err != nil {
+			t.Errorf("%s: %v %v", rel, ok, err)
+		}
 	}
 }
 

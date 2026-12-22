@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -308,7 +309,9 @@ func TestFileWritePGolden(t *testing.T) {
 
 // #28: the re-check before the INTENT: a file that changed since the bind, a second name added to it, and the bound
 // copy gone from CAS are STALE{cas_changed}; an app removed since, NOT_FOUND_OR_NOT_OWNED; with no INTENT and nothing
-// written. A temp name planted at the write's own fails it with EFFECT_FAILED and unlinks nothing.
+// written. A temp name planted at the write's own fails it with EFFECT_FAILED and unlinks nothing. So does a temp the app
+// takes away before the rename, though it changes its file too: the rename never ran, so the row is not indeterminate,
+// which would hold the agent's CAS slot until a human's op resolve.
 func TestFileWriteRecheck(t *testing.T) {
 	g := newFileRig(t)
 	ask := func(rel string) string {
@@ -333,16 +336,28 @@ func TestFileWriteRecheck(t *testing.T) {
 			os.Remove(p)
 		}},
 		{"planted", "failed EFFECT_FAILED", func(id string) { g.put(t, wsfs.TempName(id), "planted", 0o600) }},
+		{"taken", "failed EFFECT_FAILED", func(id string) {
+			g.s.cfg.SealCrash = func(p string) {
+				if p == "file.write.temp" {
+					os.Remove(filepath.Join(g.root, wsfs.TempName(id)))
+					g.put(t, "taken", "the app's own", 0o644)
+				}
+			}
+		}},
 	} {
 		g.put(t, c.rel, "old", 0o644)
 		id := ask(c.rel)
 		c.change(id)
 		g.approve(t, id)
+		g.s.cfg.SealCrash = nil
 		if got := g.state(id); got != c.want {
 			t.Errorf("%s: %s, want %s", c.rel, got, c.want)
 		}
-		if c.rel != "planted" && g.intents(id) != 0 {
-			t.Errorf("%s: an INTENT", c.rel)
+		if refused := strings.HasPrefix(c.want, "refused"); refused != (g.intents(id) == 0) {
+			t.Errorf("%s: %d INTENTs", c.rel, g.intents(id))
+		}
+		if g.n(t, `SELECT count(*) FROM cas_reservations`)+g.n(t, `SELECT count(*) FROM file_writes`) != 0 {
+			t.Errorf("%s: a CAS slot or a file_writes row is left: %s", c.rel, g.dump(t))
 		}
 		if c.rel == "planted" && g.get(t, wsfs.TempName(id)) != "planted" {
 			t.Errorf("the planted temp holds %q", g.get(t, wsfs.TempName(id)))
@@ -350,6 +365,10 @@ func TestFileWriteRecheck(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(g.root, c.rel)); err == nil && string(b) == "new" {
 			t.Errorf("%s: written", c.rel)
 		}
+	}
+	// a rename whose dir isn't synced did replace the file: only the reconcile, which reads it, may settle that write
+	if out := writeFailed(&fs.PathError{Op: "fsync", Path: "f", Err: wsfs.ErrUnsynced}); !out.unknown || out.d.Code != "" {
+		t.Errorf("an unsynced rename: %+v", out)
 	}
 	g.put(t, "kept", "old", 0o644)
 	id := ask("kept")
@@ -365,7 +384,8 @@ func TestFileWriteRecheck(t *testing.T) {
 // #28 recovery: rootd dies at pending.intent, at file.write.temp with the temp written and at pending.effect; at its
 // restart, before it listens (its first pass alone), each row settles by the file's hash, failed, failed and executed,
 // with no temp left, and the landed write's copy kept. A file planted under a dead write's temp name, of another
-// inode, stays.
+// inode, stays. A link where the target's dir was hides both the temp and the file: the row ends indeterminate, for op
+// resolve, and never stays executing.
 func TestFileWriteRecovery(t *testing.T) {
 	g := newFileRig(t)
 	for _, c := range []struct{ point, want, file string }{
@@ -411,6 +431,20 @@ func TestFileWriteRecovery(t *testing.T) {
 	if got := g.state(d.ID); got != "failed EFFECT_FAILED" || g.get(t, wsfs.TempName(d.ID)) != "planted" {
 		t.Errorf("a swapped temp: %s, %q", got, g.get(t, wsfs.TempName(d.ID)))
 	}
+	g.put(t, "d/f", "old", 0o644)
+	task = g.startTaskID(t)
+	g.taintTask(t, task)
+	d = denialOf(t, "file.write", nil, g.write(task, "/srv/web/d/f", "new"))
+	g.crashAt("file.write.temp")
+	g.approveOnly(t, g.key, d.ID)
+	g.wait()
+	os.Rename(filepath.Join(g.root, "d"), filepath.Join(g.root, "moved"))
+	os.Symlink("moved", filepath.Join(g.root, "d"))
+	g.s.cfg.SealCrash = nil
+	g.s.reconcileStart()
+	if got := g.state(d.ID); got != "indeterminate INDETERMINATE" {
+		t.Errorf("a link where the target's dir was: %s", got)
+	}
 }
 
 // #28: an app keeps at most keptMax replaced copies, oldest first out; a copy goes from its holder only with the last
@@ -451,7 +485,8 @@ func TestFileKeptCap(t *testing.T) {
 
 // #28: agentbox file revert makes a human-started P, the laptop's alone, that writes back the copy a write kept: it
 // binds the file there now, which it keeps in turn, and an approval puts the old bytes back. A creation keeps nothing
-// to revert to, and a write it doesn't know is refused.
+// to revert to, and a write it doesn't know is refused. A refusal of its binder, admission's (BUSY while the quota fence is
+// up) or the replaced file's (over the cap), makes no P and writes its own DENY record, with the limit (#738).
 func TestFileRevert(t *testing.T) {
 	g := newFileRig(t)
 	g.put(t, "page", "first\n", 0o644)
@@ -484,6 +519,34 @@ func TestFileRevert(t *testing.T) {
 			t.Errorf("file revert %s: %v", bad, rv)
 		}
 	}
+	asks := g.n(t, `SELECT count(*) FROM pending`)
+	for _, c := range []struct {
+		code, detail string
+		limit        any
+		set          func()
+	}{
+		{"BUSY", "the quota fence is up", nil, func() { g.s.fenced.Store(true) }},
+		{"ADMISSION_REJECTED", "the file it replaces: 65537 bytes, over the file cap", float64(cas.FileMax), func() {
+			g.s.fenced.Store(false)
+			g.put(t, "page", strings.Repeat("x", cas.FileMax+1), 0o644)
+		}},
+	} {
+		c.set()
+		n := len(g.denies(0))
+		if rv := g.s.fileRevert(id, "boxadmin"); rv["ok"] == true || str(rv, "error") != "file revert: "+c.code+": "+c.detail {
+			t.Errorf("%s: %v", c.code, rv)
+		}
+		ds := g.denies(n + 1)
+		if len(ds) != n+1 {
+			t.Fatalf("%s: %d DENY records more, want 1", c.code, len(ds)-n)
+		}
+		if d := ds[n]; d["code"] != c.code || d["op"] != "file.write" || d["agent"] != "claude" || d["detail"] != c.detail || d["limit"] != c.limit {
+			t.Errorf("%s: its DENY record %v", c.code, d)
+		}
+	}
+	if n := g.n(t, `SELECT count(*) FROM pending`); n != asks || g.n(t, `SELECT count(*) FROM cas_reservations`) != 0 {
+		t.Errorf("the refused reverts made %d P: %s", n-asks, g.dump(t))
+	}
 }
 
 // #28: a quote reads no /srv or CAS file, so a tainted write's price is its worst case, a creation's CLI-only ask, and
@@ -501,19 +564,24 @@ func TestFileWriteQuote(t *testing.T) {
 	}
 }
 
-// #28: agent remove drops what its apps' writes kept: the copies' holds and their rows.
+// #28: agent.remove's retire drops what its apps' writes kept, the copies' holds and their rows, and a write that was
+// running then lands but keeps nothing: no app of a retired agent comes back to free it.
 func TestFileKeptRemove(t *testing.T) {
 	g := newFileRig(t)
 	g.put(t, "f", "old", 0o644)
-	if rep := g.write(g.task, "/srv/web/f", "new"); rep["ok"] != true {
-		t.Fatal(rep)
+	if rep := g.write(g.task, "/srv/web/f", "new"); rep["ok"] != true || g.n(t, `SELECT count(*) FROM file_writes WHERE kept=1`) != 1 {
+		t.Fatalf("%v: %s", rep, g.dump(t))
 	}
-	tx, err := g.s.db.Begin()
-	if err != nil {
-		t.Fatal(err)
+	g.s.cfg.SealCrash = func(p string) {
+		if p != "file.write.temp" {
+			return
+		}
+		if _, err := accounts.Retire(g.s.db, "claude", time.Now(), retireRows("claude")); err != nil {
+			t.Error(err)
+		}
 	}
-	if err := dropKept(tx, "claude"); err != nil || tx.Commit() != nil {
-		t.Fatal(err)
+	if rep := g.write(g.startTaskID(t), "/srv/web/f", "newer"); rep["ok"] != true || g.get(t, "f") != "newer" {
+		t.Errorf("a write that ran during the retire: %v, the file %q", rep, g.get(t, "f"))
 	}
 	if g.n(t, `SELECT count(*) FROM file_writes`)+g.n(t, `SELECT count(*) FROM cas_refs WHERE holder LIKE 'file:%'`) != 0 {
 		t.Errorf("left: %s", g.dump(t))

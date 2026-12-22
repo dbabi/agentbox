@@ -168,7 +168,7 @@ var CodeTable = []CodeDef{
 			ws(Fix, "file_too_large")),
 		Slots: []string{slotWhat, slotLimit, slotPending}, Remedy: rfix,
 		WhatRemedy: map[string][]RemedyKind{"own_cas_pending": {RemPoll}, "batch_open": {RemPoll}}, AfterMs: 30000,
-		Note: "`file_too_large`: a file.write's content over its CAS cap, with `limit` (#738)"},
+		Note: "`file_too_large`: a file.write's content, or the file it replaces, over the file cap, with `limit` (#738, #28)"},
 	{Name: "FLOOR_NEVER", Next: Stop, By: floorOnly, HTTP: 403, Msg: "{op} is never allowed on this box.",
 		Whats: ws(Stop, "protected_package", "protected_unit", "exposure_443", "vendor_host", "never_available", "kernel_floor"), Slots: []string{slotWhat},
 		Remedy: rnone,

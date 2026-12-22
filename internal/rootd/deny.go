@@ -67,10 +67,10 @@ func (s *server) denyAudit(r request, rep reply) {
 	rep["denial"] = d
 }
 
-// denyRecord is the DENY record of an execution refusal (§9): the effect of an approved row ended failed. Its detail
-// holds GitHub's and git's text, for humans only.
+// denyRecord is the DENY record of a denial no task op's reply carries (§9): the effect of an approved row ended failed,
+// or a human's binder refused (a file revert's, #28). Its detail holds GitHub's and git's text, for humans only.
 func (s *server) denyRecord(d ops.Denial, task, agent, detail string) {
-	rec := ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Op: d.Op, Task: task, Agent: agent, Subject: d.Subject, Detail: detail}
+	rec := ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Op: d.Op, Task: task, Agent: agent, Subject: d.Subject, Detail: detail, Limit: d.Limit}
 	c := s.denyHour
 	if s.liveOf(task, agent) {
 		c = s.denyTask

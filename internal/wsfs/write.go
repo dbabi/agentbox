@@ -32,6 +32,9 @@ var (
 	ErrChanged = errors.New("the file is not the one the write was bound to")
 	// ErrTempTaken is a write whose temp name something holds already: the write fails and unlinks nothing.
 	ErrTempTaken = errors.New("the write's temp name is taken")
+	// ErrUnsynced is a write that renamed its temp over the target but couldn't sync the dir, so a power cut may undo it.
+	// After any other error of WriteFile the target is as it was.
+	ErrUnsynced = errors.New("the target is replaced, but its dir is not synced")
 )
 
 // Absent is a write's prev when its path names no file: it creates one.
@@ -68,6 +71,8 @@ type parent struct {
 func (p parent) close() { unix.Close(p.dir) }
 
 var openDirFn = openDirX // tests swap in openDirNames
+
+var fsyncDir = unix.Fsync // tests swap in one that fails
 
 // raceHook, nil but in tests, runs at a read's steps ("opened": the target's open, before its fstat; "read": after its
 // read, before the name's check), where a test renames or links as the app's racer would.
@@ -267,8 +272,8 @@ type Hooks struct {
 // is ErrTempTaken and nothing is unlinked. On the temp's fd it writes content, sets owner uid:gid and the replaced
 // file's mode less setuid, setgid and sticky (0640 for a new file), and fsyncs; then it renames the temp over the
 // target, with RENAME_NOREPLACE for a new file, makes no call by path after, and fsyncs the parent. A dir that took the
-// target's name by the rename is ErrChanged too. Until the rename, a failure unlinks the temp, if its name still holds
-// it.
+// target's name by the rename is ErrChanged too. A failure up to the rename leaves the target as it was and unlinks the
+// temp, if its name still holds it; the parent's fsync failing after it is ErrUnsynced.
 func WriteFile(root, rel, id string, content []byte, prev string, uid, gid int, h Hooks) error {
 	if len(content) > MaxWrite {
 		return &fs.PathError{Op: "write", Path: rel, Err: ErrTooLarge}
@@ -336,7 +341,10 @@ func WriteFile(root, rel, id string, content []byte, prev string, uid, gid int, 
 		}
 		return fail(&fs.PathError{Op: "renameat2", Path: rel, Err: err})
 	}
-	return unix.Fsync(p.dir)
+	if err := fsyncDir(p.dir); err != nil {
+		return &fs.PathError{Op: "fsync", Path: rel, Err: fmt.Errorf("%w: %v", ErrUnsynced, err)}
+	}
+	return nil
 }
 
 // removeTemp unlinks temp from p's dir when the name still holds the file of device dev and inode ino: one planted
@@ -361,10 +369,11 @@ func (p parent) removeTemp(temp string, dev, ino uint64) (bool, error) {
 
 // RemoveTemp unlinks the temp that write id left beside rel below root, when the name still holds the file of device
 // dev and inode ino, the one the write made and recorded (Hooks.Made). removed reports whether it did; a file of
-// another device or inode under the name, planted there, stays. A path whose parent is gone has no temp.
+// another device or inode under the name, planted there, stays. A path whose parent is gone, or is a link or a file now,
+// has no temp.
 func RemoveTemp(root, rel, id string, dev, ino uint64) (removed bool, err error) {
 	p, err := openParent(root, rel)
-	if errors.Is(err, ErrNoDir) {
+	if errors.Is(err, ErrNoDir) || errors.Is(err, ErrNotRegular) {
 		return false, nil
 	}
 	if err != nil {
