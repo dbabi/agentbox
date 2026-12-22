@@ -33,13 +33,9 @@ const (
 	unitExe  = "/tmp/agentbox"
 )
 
-// hidden is what a unit can't see (Props): agentbox's state; /etc/agentbox; agentboxd's, rootd's and auditd's
-// runtime dirs, whose sockets take uid 0 as rootd or an admin, so root there may add an approver or write rootd's
-// records; systemd's private socket and the system bus, which would run anything for it; the apps' sockets and data;
-// tailscaled's state and sshd's host keys, the box's identity on the tailnet and to SSH, which root could read and
-// send to a public address.
-const hidden = "/var/lib/agentbox -/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve " +
-	"/run/agentbox-audit -/run/agentbox-apps /run/systemd/private -/run/dbus -/srv -/var/lib/tailscale -/etc/ssh"
+// hidden is what a unit can't see of /etc (Props): agentbox's own config, and sshd's host keys, the box's identity to
+// SSH, which root there could read and send to a public address.
+const hidden = "-/etc/agentbox -/etc/ssh"
 
 // Its files: apt's simulation and its URIs, which plan mode writes.
 const (
@@ -64,24 +60,30 @@ type Unit struct {
 
 var (
 	reUnitID   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	reHostPath = regexp.MustCompile(`^(/[A-Za-z0-9._+-]+)+$`)
+	reHostPath = regexp.MustCompile(`^(/[A-Za-z0-9._+~-]+)+$`) // a release dir may hold a '~' (install.sh's versions)
 	// reWord is one of apt's words: name, name=version or name- (Words)
 	reWord = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{1,62}(=[A-Za-z0-9.+~:-]{1,255})?$`)
 )
 
-// Props are a unit's properties in mode (#739): the release's APT_CONFIG; the host's apt dirs hidden, its /etc/apt by
-// the config dir bound over it, its lists and cache by empty read-only dirs; agentbox's own state, the apps' data and
-// each socket that trusts uid 0 out of reach (hidden), as in the other fetchers' units; only the capabilities apt
-// needs to drop to _apt; no unix socket at all, as in those units, since sockets outside agentbox's dirs take uid 0
-// too (tailscaled's gives it the box's whole tailnet node); and either no network (plan) or no private address but
-// resolved's stub (lists, debs): the firewall lets uid 0 open approvald's and each app's loopback port (Appendix B),
-// and a mirror's redirect must not reach them.
+// Props are a unit's properties in mode (#739). apt runs as root there, and a bug in it could hand that root to a mirror,
+// so the unit gets:
+//   - the release's APT_CONFIG, with its config dir bound over /etc/apt, never the host's;
+//   - an empty, read-only /run, /srv and /var: no agentbox or tailscaled state, no apt dirs of the host, no app data, no
+//     broker's credential, which systemd decrypts into /run/credentials, and no socket;
+//   - its own processes only (PrivatePIDs): with CAP_SETUID, root could read and write every file of the host through the
+//     /proc/<pid>/root of a process outside;
+//   - no unix socket at all, as sockets such as tailscaled's take uid 0. RestrictAddressFamilies filters socket(2) only,
+//     and not on 32-bit x86, so io_uring, which makes sockets too (@aio), and other ABIs are refused (systemd.exec(5));
+//   - only the capabilities apt needs to drop to _apt;
+//   - no network (plan), or no private address but resolved's stub (lists, debs): the firewall lets uid 0 open approvald's
+//     and each app's loopback port (Appendix B), and a mirror's redirect must not reach them.
 func Props(mode string) []string {
-	p := []string{"PrivateTmp=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
+	p := []string{"PrivateTmp=yes", "PrivatePIDs=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
 		"ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes",
+		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallArchitectures=native",
 		"CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_KILL CAP_SETGID CAP_SETUID",
-		"TemporaryFileSystem=/var/lib/apt:ro /var/cache/apt:ro", "InaccessiblePaths=" + hidden,
+		"TemporaryFileSystem=/run:ro /srv:ro /var:ro", "InaccessiblePaths=" + hidden,
 		"Environment=APT_CONFIG=/etc/apt/apt.conf LC_ALL=C DEBIAN_FRONTEND=noninteractive", "MemoryMax=2G",
 		"RuntimeMaxSec=" + strconv.Itoa(int(Timeouts[mode].Seconds()))}
 	if mode == ModePlan {
@@ -89,7 +91,8 @@ func Props(mode string) []string {
 		// there, and refuses the unit)
 		return append(p, "PrivateNetwork=yes", "RestrictAddressFamilies=")
 	}
-	return append(p, "IPAddressDeny="+strings.Join(append(append([]string{}, fw.Private4...), fw.Private6...), " "),
+	return append(p, "BindReadOnlyPaths=-/run/systemd/resolve", // what /etc/resolv.conf links to
+		"IPAddressDeny="+strings.Join(append(append([]string{}, fw.Private4...), fw.Private6...), " "),
 		"IPAddressAllow=127.0.0.53", "RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK")
 }
 

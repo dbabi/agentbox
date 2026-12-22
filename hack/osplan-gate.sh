@@ -10,10 +10,11 @@
 #           hook and a trusted=yes source on the host change nothing, and the host's apt dirs stay as they were. From a
 #           unit with osbuild-fetch@'s properties (agentbox osbuild fetch lists --props), connects to approvald's
 #           127.0.0.1:43100 and an app's :45001 get no answer (the IP filter drops them: EPERM or a timeout, never a
-#           refusal from the port), while resolved's stub still answers; it can open no unix socket, so rootd's admin
-#           socket, auditd's rootd.sock and systemd's private socket can't be reached, and it can't read sshd's host key;
-#           a unit with the plan unit's properties opens no socket of any family; without them root reaches approvald
-#           and those sockets and reads the key.
+#           refusal from the port), while resolved's stub still answers; it can open no unix socket, nor set up io_uring,
+#           which makes them past that filter, so rootd's admin socket, auditd's rootd.sock and systemd's private socket
+#           can't be reached; it can't read rootd.db, a credential in /run/credentials or sshd's host key; and it sees no
+#           process but its own, so no host file through another's /proc/<pid>/root. A unit with the plan unit's
+#           properties opens no socket of any family. Without them root does all of that.
 # plan      a task's os.pkg.install{hello} asks: its plan unit ran, nothing downloaded, and pending get shows each entry's
 #           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. Root's os
 #           plan runs the lists, plan and debs units and keeps the plan, its .debs, lists and apt config in
@@ -52,14 +53,8 @@ wait_boot() {
   while :; do b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && return 0; [ "$(date +%s)" -lt $end ] || return 1; sleep 5; done
 }
 up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; }
-# tsip: an address of pkgs.tailscale.com when this host's DNS gives none (some networks' resolvers hide it), from DNS
-# over HTTPS; the VM's DNS is this host's, so tshosts names it in the VM's /etc/hosts, and the lists unit reaches it
-tsip() {
-  python3 -c 'import socket; socket.getaddrinfo("pkgs.tailscale.com", 443)' 2>/dev/null && return 0
-  curl -s --max-time 15 -H 'accept: application/dns-json' 'https://cloudflare-dns.com/dns-query?name=pkgs.tailscale.com&type=A' |
-    python3 -c 'import json, sys; print(next(a["data"] for a in json.load(sys.stdin).get("Answer", []) if a["type"] == 1))' 2>/dev/null || :
-}
-TSIP=$(tsip)
+# shellcheck source=hack/tshosts.sh
+. hack/tshosts.sh
 # guest: run the check script on stdin as root; its PASS/FAIL lines land in OUT, a missing "fails=" counts as a FAIL
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
@@ -68,10 +63,7 @@ guest() {
 }
 # The guest-side helpers every check block starts with.
 PRELUDE='fails=0
-TSIP='"$TSIP"'
-# tshosts: the hosts line for pkgs.tailscale.com, only where the VM resolves none
-tshosts() { [ -z "$TSIP" ] || getent hosts pkgs.tailscale.com >/dev/null || echo "$TSIP pkgs.tailscale.com # osplan gate: this network hides it" >> /etc/hosts; }
-tshosts
+'"$TSHOSTS"'
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 M=/var/lib/agentbox A=$M/current/bin/agentbox G=/run/og
 mkdir -p $G
@@ -145,7 +137,7 @@ rm -f /etc/apt/apt.conf.d/99gate-hook /etc/apt/sources.list.d/gate-trusted.list
 # a unit with osbuild-fetch@'s properties, as its lists and debs modes run
 $A osbuild fetch lists --props > $G/props
 cat > $G/probe.py <<'P'
-import errno, socket
+import ctypes, errno, os, signal, socket
 for port in (43100, 45001):
     try:
         s = socket.socket()
@@ -160,8 +152,8 @@ try:
     print("stub", socket.getaddrinfo("ports.ubuntu.com", 80, proto=socket.IPPROTO_TCP)[0][4][0])
 except OSError as e:
     print("stub", e)
-# no unix socket at all, so none that takes uid 0, here or outside agentbox's dirs (tailscaled's); the three that take
-# it as an admin, as rootd, or as PID 1's own client: connected only with nothing sent
+# no unix socket at all, so none that takes uid 0, wherever it is (tailscaled's); the three that take it as an admin, as
+# rootd, or as PID 1's own client: connected only with nothing sent
 try:
     socket.socket(socket.AF_UNIX).close()
     print("af_unix allowed")
@@ -176,26 +168,43 @@ for path in ("/run/agentbox-rootd/rootd-admin.sock", "/run/agentbox-audit/rootd.
         u.close()
     except OSError as e:
         print("unix", path, errno.errorcode.get(e.errno, e.errno))
-# sshd's host key, part of the box's identity, as tailscaled's state is
-try:
-    open("/etc/ssh/ssh_host_ed25519_key", "rb").read(1)
-    print("hostkey read")
-except OSError as e:
-    print("hostkey", errno.errorcode.get(e.errno, e.errno))
+# io_uring makes sockets that a filter on socket() never sees: its setup call must kill the caller
+pid = os.fork()
+if pid == 0:
+    ctypes.CDLL(None).syscall(425, 1, None)  # io_uring_setup, on arm64 and amd64
+    os._exit(0)
+st = os.waitpid(pid, 0)[1]
+print("io_uring", "SIGSYS" if os.WIFSIGNALED(st) and os.WTERMSIG(st) == signal.SIGSYS else "allowed")
+# agentbox's state, a credential as systemd decrypts a broker's, and sshd's host key
+for path in ("/var/lib/agentbox/rootd.db", "/run/credentials/osplan-gate/secret", "/etc/ssh/ssh_host_ed25519_key"):
+    try:
+        open(path, "rb").read(1)
+        print("file", path, "read")
+    except OSError as e:
+        print("file", path, errno.errorcode.get(e.errno, e.errno))
+# root with CAP_SETUID may take any uid, and so read and write host files through /proc/<pid>/root of its processes
+print("processes", "own only" if os.getpid() == 1 and [p for p in os.listdir("/proc") if p.isdigit()] == ["1"] else "the host's")
 P
-cp $G/probe.py /run/osplan-probe.py
+PR=/usr/local/lib/osplan-probe.py
+cp $G/probe.py $PR
+mkdir -p -m 0711 /run/credentials && mkdir -p -m 0500 /run/credentials/osplan-gate && echo gate > /run/credentials/osplan-gate/secret && chmod 0400 /run/credentials/osplan-gate/secret
 check "from a unit with osbuild-fetch@'s properties, 127.0.0.1:43100 and :45001 get no answer (EPERM or a timeout, never ECONNREFUSED), and resolved's stub answers" 'set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $G/props;
-  systemd-run --quiet --wait --pipe --collect "$@" python3 /run/osplan-probe.py > $G/probe.out 2>&1; cat $G/probe.out;
+  systemd-run --quiet --wait --pipe --collect "$@" python3 $PR > $G/probe.out 2>&1; cat $G/probe.out;
   grep -Eqx "43100 (EPERM|timeout)" $G/probe.out && grep -Eqx "45001 (EPERM|timeout)" $G/probe.out && grep -q "^stub [0-9]" $G/probe.out'
-check "  ... and it opens no unix socket, so rootd's admin socket, auditd's rootd.sock and systemd's private socket are out of its reach, nor reads sshd's host key" 'grep -qx "af_unix EAFNOSUPPORT" $G/probe.out &&
-  [ "$(grep -c "^unix " $G/probe.out)" = 3 ] && ! grep -q "^unix .* connected$" $G/probe.out && grep -q "^hostkey " $G/probe.out && ! grep -qx "hostkey read" $G/probe.out'
+check "  ... and it opens no unix socket, by socket() or io_uring, so rootd's admin socket, auditd's rootd.sock and systemd's private socket are out of its reach" 'grep -qx "af_unix EAFNOSUPPORT" $G/probe.out &&
+  [ "$(grep -c "^unix " $G/probe.out)" = 3 ] && ! grep -q "^unix .* connected$" $G/probe.out && grep -qx "io_uring SIGSYS" $G/probe.out'
+check "  ... and it reads neither rootd.db, a credential in /run/credentials nor sshd's host key, and sees no process but its own" '[ "$(grep -c "^file " $G/probe.out)" = 3 ] &&
+  ! grep -q "^file .* read$" $G/probe.out && grep -qx "processes own only" $G/probe.out'
 $A osbuild fetch plan --props > $G/props-plan
-check "  ... and from a unit with the plan unit's properties, no socket opens: neither 127.0.0.1:43100 nor a unix socket" 'set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $G/props-plan;
-  systemd-run --quiet --wait --pipe --collect "$@" python3 /run/osplan-probe.py > $G/probe-plan.out 2>&1; cat $G/probe-plan.out;
-  grep -qx "43100 EAFNOSUPPORT" $G/probe-plan.out && grep -qx "af_unix EAFNOSUPPORT" $G/probe-plan.out && ! grep -q " connected$" $G/probe-plan.out'
-python3 /run/osplan-probe.py > $G/probe-root.out 2>&1
-check "  ... without them, root reaches approvald and those sockets, and reads the host key" 'cat $G/probe-root.out; grep -qx "43100 connected" $G/probe-root.out && grep -qx "af_unix allowed" $G/probe-root.out &&
-  [ "$(grep -c "^unix .* connected$" $G/probe-root.out)" = 3 ] && grep -qx "hostkey read" $G/probe-root.out'
+check "  ... and from a unit with the plan unit's properties, no socket opens: neither 127.0.0.1:43100 nor a unix socket, and no such file or process either" 'set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $G/props-plan;
+  systemd-run --quiet --wait --pipe --collect "$@" python3 $PR > $G/probe-plan.out 2>&1; cat $G/probe-plan.out;
+  grep -qx "43100 EAFNOSUPPORT" $G/probe-plan.out && grep -qx "af_unix EAFNOSUPPORT" $G/probe-plan.out && ! grep -q " connected$" $G/probe-plan.out &&
+  grep -qx "io_uring SIGSYS" $G/probe-plan.out && ! grep -q "^file .* read$" $G/probe-plan.out && grep -qx "processes own only" $G/probe-plan.out'
+python3 $PR > $G/probe-root.out 2>&1
+check "  ... without them, root reaches approvald and those sockets, sets up io_uring, and reads those files" 'cat $G/probe-root.out; grep -qx "43100 connected" $G/probe-root.out && grep -qx "af_unix allowed" $G/probe-root.out &&
+  [ "$(grep -c "^unix .* connected$" $G/probe-root.out)" = 3 ] && grep -qx "io_uring allowed" $G/probe-root.out && [ "$(grep -c "^file .* read$" $G/probe-root.out)" = 3 ] &&
+  grep -qx "processes the host.s" $G/probe-root.out'
+rm -rf $PR /run/credentials/osplan-gate
 sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
 EOF

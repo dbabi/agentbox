@@ -388,7 +388,7 @@ func TestCompareVersions(t *testing.T) {
 }
 
 // TestWords: each word must name a listed package (at a listed version), or for a removal an installed one, else its
-// index is the INVALID_ARGS pointer; apt gets name, name=version or name-.
+// index is the INVALID_ARGS pointer; apt gets name, name=version or name-. The root CLI's words are held to the same.
 func TestWords(t *testing.T) {
 	x, _ := index(t)
 	inst := map[string]string{"hello:arm64": "2.10-5", "libfoo:all": "1:1.0-1"}
@@ -409,6 +409,15 @@ func TestWords(t *testing.T) {
 		w, bad := Words(c.remove, c.pkgs, x, inst, "arm64")
 		if bad != c.bad || !slices.Equal(w, c.want) {
 			t.Errorf("Words(%v, %v) = %v, %d; want %v, %d", c.remove, c.pkgs, w, bad, c.want, c.bad)
+		}
+	}
+	req := []string{"hello=2.10-6", "libfoo-"}
+	if w, err := rootWords(req, x, inst, "arm64"); err != nil || !slices.Equal(w, req) {
+		t.Errorf("rootWords(%q) = %q, %v", req, w, err)
+	}
+	for _, bad := range []string{"nosuch", "tailscale-", "hello=9.9", "hello=2.10-6-"} { // the last is no removal, and must not install 2.10-6
+		if w, err := rootWords([]string{bad}, x, inst, "arm64"); err == nil {
+			t.Errorf("rootWords(%q) = %q", bad, w)
 		}
 	}
 }
@@ -501,20 +510,21 @@ func TestPlanBound(t *testing.T) {
 	}
 }
 
-// TestUnitArgv: each unit runs in osbuild-fetch@<id> with the release's APT_CONFIG, the host's apt dirs hidden, its one
-// writable dir and its binds; agentbox's state, the apps' data and every socket that takes uid 0 hidden, in each mode;
-// plan mode has no network, lists and debs deny every private range of Appendix B but resolved's stub. Words outside
-// apt's grammar never reach a unit.
+// TestUnitArgv: each unit runs in osbuild-fetch@<id> with the release's APT_CONFIG, its one writable dir and its binds. In
+// each mode it has an empty /run, /srv and /var, so none of agentbox's state, credentials or sockets, the host's apt dirs
+// or the apps' data; it sees no process but its own, and opens no unix socket by any system call. Plan mode has no
+// network, lists and debs deny every private range of Appendix B but resolved's stub. Words outside apt's grammar never
+// reach a unit.
 func TestUnitArgv(t *testing.T) {
 	u := Unit{Mode: ModePlan, ID: "plan-1", Work: "/var/lib/agentbox/os/fetch/plan-1", Etc: "/var/lib/agentbox/os/lists/x/etc",
-		Lists: "/var/lib/agentbox/os/lists/x/lists", Exe: "/var/lib/agentbox/releases/1/bin/agentbox", Arch: "arm64", Words: []string{"hello", "hello2=1:1.0-1", "gone-"}}
+		Lists: "/var/lib/agentbox/os/lists/x/lists", Exe: "/var/lib/agentbox/releases/0.3.0~rc1/bin/agentbox", Arch: "arm64", Words: []string{"hello", "hello2=1:1.0-1", "gone-"}}
 	a, err := u.Argv()
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := strings.Join(a, "\n")
 	for _, w := range []string{"--unit=osbuild-fetch@plan-1.service", "--wait", "PrivateNetwork=yes", "Environment=APT_CONFIG=/etc/apt/apt.conf LC_ALL=C DEBIAN_FRONTEND=noninteractive",
-		"TemporaryFileSystem=/var/lib/apt:ro /var/cache/apt:ro", "BindPaths=" + u.Work + ":/tmp/w",
+		"BindPaths=" + u.Work + ":/tmp/w", "BindReadOnlyPaths=" + u.Exe + ":/tmp/agentbox",
 		"BindReadOnlyPaths=" + u.Etc + ":/etc/apt", "BindReadOnlyPaths=" + u.Lists + ":/tmp/w/state/lists", "RuntimeMaxSec=25",
 		"\n/usr/bin/env\n/tmp/agentbox\nosbuild\nfetch\nplan\n--arch\narm64\n--\nhello\nhello2=1:1.0-1\ngone-"} {
 		if !strings.Contains(s, w) {
@@ -525,37 +535,36 @@ func TestUnitArgv(t *testing.T) {
 		t.Errorf("plan unit: %s", s)
 	}
 	for _, m := range []string{ModePlan, ModeLists, ModeDebs} {
-		var hid []string
-		for _, p := range Props(m) {
-			if v, ok := strings.CutPrefix(p, "InaccessiblePaths="); ok {
-				hid = append(hid, strings.Fields(v)...)
+		props := Props(m)
+		for _, w := range []string{
+			// rootd's, auditd's and systemd's sockets, which take uid 0, and the brokers' decrypted credentials are in
+			// /run, agentbox's and tailscaled's state in /var, the apps' data in /srv
+			"TemporaryFileSystem=/run:ro /srv:ro /var:ro", "InaccessiblePaths=-/etc/agentbox -/etc/ssh",
+			// root there has CAP_SETUID, so the /proc/<pid>/root of any process of the host would give it every host file
+			"PrivatePIDs=yes", "ProtectSystem=strict",
+			// RestrictAddressFamilies sees no io_uring socket (@aio) and no call of the 32-bit x86 ABI
+			"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallArchitectures=native"} {
+			if !slices.Contains(props, w) {
+				t.Errorf("%s unit lacks %s: %q", m, w, props)
 			}
 		}
-		// rootd's admin socket and auditd's rootd.sock take uid 0 as an admin and as rootd; systemd's private socket
-		// and the bus run anything root asks; tailscaled's state and sshd's host keys are the box's network identity
-		for _, w := range []string{"/var/lib/agentbox", "/run/agentbox", "/run/agentbox-rootd", "/run/agentbox-rootd-approve",
-			"/run/agentbox-audit", "/run/systemd/private", "-/run/dbus", "-/srv", "-/etc/agentbox", "-/run/agentbox-apps",
-			"-/var/lib/tailscale", "-/etc/ssh"} {
-			if !slices.Contains(hid, w) {
-				t.Errorf("%s unit: %s is not hidden: %q", m, w, hid)
-			}
+		if i, j := slices.Index(props, "SystemCallFilter=@system-service"), slices.Index(props, "SystemCallFilter=~@aio"); i > j {
+			t.Errorf("%s unit: a deny-list before the allow-list allows every other call", m)
 		}
-		// no unix socket at all, as in osbuild-pull@ and the model fetch: sockets outside agentbox's dirs, such as
-		// tailscaled's, take uid 0 too, and an _apt download would reach them
+		// no unix socket at all, as in osbuild-pull@ and the model fetch: a socket that takes uid 0 may be anywhere
 		// plan: an empty allow-list, which systemd-run sends as one that denies every family; "none" would go to
 		// PID 1 as a family name, and it refuses the unit
-		want := "RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK"
+		want := []string{"RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK"}
 		if m == ModePlan {
-			want = "RestrictAddressFamilies="
+			want = []string{"RestrictAddressFamilies="}
 		}
-		var fam []string
-		for _, p := range Props(m) {
-			if strings.HasPrefix(p, "RestrictAddressFamilies=") {
-				fam = append(fam, p)
-			}
-		}
-		if len(fam) != 1 || fam[0] != want {
+		fam := slices.DeleteFunc(slices.Clone(props), func(p string) bool { return !strings.HasPrefix(p, "RestrictAddressFamilies=") })
+		if !slices.Equal(fam, want) {
 			t.Errorf("%s unit's address families: %q, want %q", m, fam, want)
+		}
+		// resolved's dir, for /etc/resolv.conf's target, only where a unit has a network
+		if slices.Contains(props, "BindReadOnlyPaths=-/run/systemd/resolve") != (m != ModePlan) {
+			t.Errorf("%s unit: resolved's dir: %q", m, props)
 		}
 	}
 	for _, m := range []string{ModeLists, ModeDebs} {

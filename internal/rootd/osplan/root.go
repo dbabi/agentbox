@@ -181,11 +181,11 @@ func (r RootPlan) Make(req []string, reinstall bool) (*gens.Plan, string, error)
 func rootWords(req []string, x *Index, inst map[string]string, arch string) ([]string, error) {
 	var words []string
 	for _, r := range req {
-		name, rm := strings.CutSuffix(r, "-")
-		if !rm {
-			name = r
+		name, rm := r, false
+		if !strings.Contains(r, "=") { // name=version- is no removal: its - is part of a version no list holds
+			name, rm = strings.CutSuffix(r, "-")
 		}
-		w, bad := Words(rm && !strings.Contains(r, "="), []string{name}, x, inst, arch)
+		w, bad := Words(rm, []string{name}, x, inst, arch)
 		switch {
 		case bad >= 0 && rm:
 			return nil, fmt.Errorf("plan: %s is not installed", name)

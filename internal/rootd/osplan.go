@@ -55,7 +55,7 @@ type osPlanner struct {
 	dates   map[string]time.Time
 	tried   time.Time
 
-	refreshMu sync.Mutex    // one refresh at a time
+	refreshMu sync.Mutex    // one refresh at a time, and maint.run's prune after it
 	slots     chan struct{} // planUnits
 }
 
@@ -146,16 +146,7 @@ func (p *osPlanner) kick() {
 	}()
 }
 
-// refresh runs a lists unit and verifies what it wrote (§3.3, #739), waiting for one that runs; maint.run's first step.
-func (p *osPlanner) refresh() error {
-	p.refreshMu.Lock()
-	defer p.refreshMu.Unlock()
-	p.mu.Lock()
-	p.tried = p.now()
-	p.mu.Unlock()
-	return p.refreshLocked()
-}
-
+// refreshLocked runs a lists unit and verifies what it wrote (§3.3, #739). The caller holds refreshMu.
 func (p *osPlanner) refreshLocked() error {
 	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return err
@@ -172,7 +163,11 @@ func (p *osPlanner) refreshLocked() error {
 	// the unit's one writable dir: the apt config it reads lies outside it, so root in the unit can't change the
 	// snapshot's, which every later unit reads
 	work := filepath.Join(w, "w")
-	if err := writeBase(work, p.status); err != nil {
+	status, err := os.ReadFile(p.status)
+	if err == nil {
+		err = p.writeBase(work, status)
+	}
+	if err != nil {
 		return err
 	}
 	u := osplan.Unit{Mode: osplan.ModeLists, ID: unitID("lists"), Work: work, Etc: etc, Exe: p.exe, Arch: p.arch}
@@ -239,7 +234,8 @@ func (p *osPlanner) refreshLocked() error {
 
 // prune removes every snapshot but the current one, the one it replaced, and those keep names: the ones an open os row
 // binds. A binding that read the replaced one before maint.run's refresh is still planning from it, and its row isn't
-// in keep until the binding ends.
+// in keep until the binding ends. No refresh runs meanwhile: prune would take its work dir, or the snapshot it is about
+// to make current.
 func (p *osPlanner) prune(keep []string) {
 	p.mu.Lock()
 	cur, prev := "", p.prev
@@ -260,19 +256,17 @@ func (p *osPlanner) prune(keep []string) {
 	}
 }
 
-// writeBase puts the base's dpkg status, and apt's extended_states, in work dir w's state/, as a unit reads them.
-func writeBase(w, status string) error {
+// writeBase makes work dir w's state/, 0755 under rootd's 0077 umask as _apt passes it, with the base as each unit's apt
+// reads it: its dpkg status and, where the base has them, apt's extended_states, which say what was installed only as a
+// dependency.
+func (p *osPlanner) writeBase(w string, status []byte) error {
 	if err := osplan.Mkdirs(w, "state/lists"); err != nil {
 		return err
 	}
-	b, err := os.ReadFile(status)
-	if err == nil {
-		err = os.WriteFile(filepath.Join(w, "state", "status"), b, 0o644)
-	}
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(w, "state", "status"), status, 0o644); err != nil {
 		return err
 	}
-	if b, err := os.ReadFile(filepath.Join(filepath.Dir(status), "../apt/extended_states")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(filepath.Dir(p.status), "../apt/extended_states")); err == nil {
 		return os.WriteFile(filepath.Join(w, "state", "extended_states"), b, 0o644)
 	}
 	return nil
@@ -337,11 +331,18 @@ func (s *server) startPlanner() {
 	}
 }
 
-// refreshLists is maint.run's first step and a binder's refresh: then the snapshots no open row binds go.
+// refreshLists is maint.run's first step: a refresh, after any that runs, and then the snapshots no open row binds go,
+// before a binder may start the next refresh.
 func (s *server) refreshLists() error {
-	err := s.osp.refresh()
+	p := s.osp
+	p.refreshMu.Lock()
+	defer p.refreshMu.Unlock()
+	p.mu.Lock()
+	p.tried = p.now()
+	p.mu.Unlock()
+	err := p.refreshLocked()
 	if keep := s.boundSnapshots(); keep != nil {
-		s.osp.prune(keep)
+		p.prune(keep)
 	}
 	return err
 }
@@ -355,7 +356,9 @@ type osPkg struct{ name string }
 // agent's slot before any unit, a plan unit runs apt-get -s and --print-uris with no network, at most two box-wide, and
 // the closure takes its origins and .deb hashes from rootd's index. Its .debs' size goes to Ticket.Add; over 1024
 // entries is closure_too_large. No snapshot, or one over 7 days old, is BUSY and starts a refresh, at most once in 5
-// min. A quote reads and writes nothing and starts no unit: each check it skips can only refuse. Nothing downloads.
+// min. A plan that ends past receipt + 50 s is BUSY too, as a deploy's bind is (#747): agentboxd stops waiting at 60 s,
+// and no ask may wait for a human that its task never heard of. A quote reads and writes nothing and starts no unit:
+// each check it skips can only refuse. Nothing downloads.
 func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	b := binding{args: maps.Clone(args)}
 	if c.skipped("refuse") {
@@ -415,6 +418,8 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 	case err != nil:
 		log.Printf("%s: plan: %v", k.name, err)
 		return b, denyBecause(floor(ops.EffectFailed, "", k.name), "floor.osplan", trunc(err.Error(), 900))
+	case !c.receipt.IsZero() && s.clock().After(c.receipt.Add(bindDeadline)):
+		return b, denyBecause(floor(ops.Busy, "", k.name), "floor.osplan_deadline", errLate.Error())
 	}
 	pl := osplan.Plan{Kind: osplan.KindHost, BaseGen: int64(n), BaseDpkg: gens.Hash(status), Entries: es, Debs: debs, Lists: snap.Lists(), Snapshot: snap.ID}
 	if err := t.Add(pl.Bytes()); err != nil {
@@ -450,10 +455,7 @@ func (p *osPlanner) plan(words []string, snap *osplan.Snapshot, x *osplan.Index,
 		return nil, nil, nil, err
 	}
 	defer os.RemoveAll(w)
-	if err := osplan.Mkdirs(w, "state/lists"); err != nil { // 0755, as _apt and the unit need, under rootd's 0077 umask
-		return nil, nil, nil, err
-	}
-	if err := os.WriteFile(filepath.Join(w, "state", "status"), status, 0o644); err != nil {
+	if err := p.writeBase(w, status); err != nil {
 		return nil, nil, nil, err
 	}
 	u := osplan.Unit{Mode: osplan.ModePlan, ID: unitID("plan"), Work: w, Etc: filepath.Join(dir, "etc"), Lists: filepath.Join(dir, "lists"),
@@ -509,10 +511,10 @@ func (s *server) debs(id string, p pendingP) (string, error) {
 		return "", err
 	}
 	w := filepath.Join(stage, "w") // the pin's staging dir stays 0700; w and its dirs are 0755, as _apt passes them
-	if err := osplan.Mkdirs(w, "state/lists", "debs"); err != nil {
+	if err := pl.writeBase(w, status); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(w, "state", "status"), status, 0o644); err != nil {
+	if err := osplan.Mkdirs(w, "debs"); err != nil {
 		return "", err
 	}
 	if len(b.Debs) > 0 {

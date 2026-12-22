@@ -107,7 +107,7 @@ func newPropRig(t *testing.T) *propRig {
 	// the agent's and the box's caps never reach a quote (D-G3): the cases keep under them
 	g.budgets(t, "ask.agent_24h = 1000000\nask.agent_ops_24h = 1000000\n")
 	withPlanner(t, g.s, g.dir) // os.pkg.*'s binder plans with stand-in units (#739)
-	if err := g.s.osp.refresh(); err != nil {
+	if err := g.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
 	return g

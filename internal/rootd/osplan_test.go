@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,7 +66,11 @@ func withPlanner(t *testing.T, s *server, dir string) *osUnits {
 		return b, []byte("[GNUPG:] VALIDSIG " + fp[0] + " d 1 0 4 0 1 10 01 " + fp[0] + "\n"), err
 	}
 	booted = func() (string, string, error) { return "gen-3", "7.0.0-43-generic", nil }
-	status := filepath.Join(dir, "status")
+	status := filepath.Join(dir, "base", "dpkg", "status")
+	ext := filepath.Join(dir, "base", "apt", "extended_states")
+	os.MkdirAll(filepath.Dir(status), 0o755)
+	os.MkdirAll(filepath.Dir(ext), 0o755)
+	os.WriteFile(ext, []byte("Package: jq\nArchitecture: arm64\nAuto-Installed: 1\n\n"), 0o644)
 	os.WriteFile(status, []byte("Package: hello\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.10-5\n\n"+
 		"Package: curl\nStatus: install ok installed\nArchitecture: arm64\nVersion: 7.0\n\n"+
 		"Package: jq\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.6\n\n"), 0o644)
@@ -115,6 +120,11 @@ func (r *osUnits) unit(u osplan.Unit) error {
 	}
 	if _, err := u.Argv(); err != nil {
 		return err
+	}
+	for _, f := range []string{"status", "extended_states"} { // each mode's apt reads the base it was given
+		if b, err := os.ReadFile(filepath.Join(u.Work, "state", f)); err != nil || len(b) == 0 {
+			return fmt.Errorf("%s unit: the base's %s: %q, %v", u.Mode, f, b, err)
+		}
 	}
 	if fail != nil {
 		return fail
@@ -202,7 +212,8 @@ func denial(rep reply) ops.Denial { d, _ := rep["denial"].(ops.Denial); return d
 // SHA-512 (else SHA-256) and size, the base, the lists and the snapshot, in a P the floor asks about. Words that name
 // nothing are INVALID_ARGS at their pointer, and an agent's second ask is own_cas_pending, each before any unit. The
 // closure's size goes to Ticket.Add: over os.plan_max_bytes it is closure_too_large. A third plan unit at once is
-// BUSY. No snapshot is BUSY and starts one refresh, at most once in 5 min. A quote starts no unit and writes nothing.
+// BUSY, and so is a plan that ends once agentboxd may have stopped waiting. No snapshot is BUSY and starts one refresh,
+// at most once in 5 min. A quote starts no unit and writes nothing.
 func TestOSPkgBind(t *testing.T) {
 	r := newOSRig(t)
 	task := r.taskFor(t, "claude", 5)
@@ -243,6 +254,23 @@ func TestOSPkgBind(t *testing.T) {
 	}
 	<-r.s.osp.slots
 	<-r.s.osp.slots
+	// a plan unit that ends 51 s after the receipt: no ask, and no slot held
+	var late atomic.Bool
+	r.s.now = func() time.Time {
+		if late.Load() {
+			return time.Now().Add(51 * time.Second)
+		}
+		return time.Now()
+	}
+	r.s.osp.run = func(u osplan.Unit) error { late.Store(true); return r.unit(u) }
+	if d := denial(r.ask(task, "claude", "os.pkg.install", "hello")); d.Code != "BUSY" || r.count(osplan.ModePlan) != 1 ||
+		r.n(t, `SELECT count(*) FROM pending`) != 0 || r.n(t, `SELECT count(*) FROM cas_reservations`) != 0 {
+		t.Errorf("a plan past receipt + 50 s: %+v", d)
+	}
+	r.s.now, r.s.osp.run = nil, r.unit
+	r.mu.Lock()
+	r.runs[osplan.ModePlan] = 0
+	r.mu.Unlock()
 	// the ask
 	rep := r.ask(task, "claude", "os.pkg.install", "hello")
 	d := denial(rep)
@@ -313,7 +341,7 @@ func TestOSPkgBind(t *testing.T) {
 // no unit; a removal downloads nothing.
 func TestOSPkgDebs(t *testing.T) {
 	r := newOSRig(t)
-	if err := r.s.osp.refresh(); err != nil {
+	if err := r.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
 	ask := func(agent, op, pkg string) (string, pendingP) {
@@ -385,7 +413,7 @@ func TestOSPkgEntries(t *testing.T) {
 	words.WriteString("p0000")
 	r.pkgs["ubuntu/resolute"] = pk.String()
 	r.plans["p0000"] = [2]string{sim.String(), uris.String()}
-	if err := r.s.osp.refresh(); err != nil {
+	if err := r.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
 	task := r.taskFor(t, "claude", 5)
@@ -426,7 +454,7 @@ func TestOSReads(t *testing.T) {
 	if rep["ok"] != true || string(got) != want {
 		t.Errorf("os.generations = %v\n%s", rep, got)
 	}
-	if err := r.s.osp.refresh(); err != nil {
+	if err := r.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
 	rep = r.s.taskOp(runOp(r.s, request{Op: "task.op", Name: "pkg.search", Task: task, Agent: "claude", Args: []byte(`{"query":"hel"}`)}))

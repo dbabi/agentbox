@@ -897,7 +897,7 @@ func TestUnsignedSet(t *testing.T) {
 	testApp(t, g.s.db, "claude", "other") // a deploy of web is then a new app's, which asks (#747)
 	g.withDeploy(t, ws)
 	withPlanner(t, g.s, g.dir) // on withDeploy's content store, which the os.pkg binders share (#739)
-	if err := g.s.osp.refresh(); err != nil {
+	if err := g.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
 	g.repos["app"] = []string{oidA, oidB}
