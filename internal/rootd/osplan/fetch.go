@@ -74,6 +74,7 @@ var (
 //     /proc/<pid>/root of a process outside;
 //   - no unix socket at all, as sockets such as tailscaled's take uid 0. RestrictAddressFamilies filters socket(2) only,
 //     and not on 32-bit x86, so io_uring, which makes sockets too (@aio), and other ABIs are refused (systemd.exec(5));
+//   - no kernel keyring: root's holds the disk's passphrase for 2.5 min after an unlock (systemd's ask-password cache);
 //   - only the capabilities apt needs to drop to _apt;
 //   - no network (plan), or no private address but resolved's stub (lists, debs): the firewall lets uid 0 open approvald's
 //     and each app's loopback port (Appendix B), and a mirror's redirect must not reach them.
@@ -81,7 +82,7 @@ func Props(mode string) []string {
 	p := []string{"PrivateTmp=yes", "PrivatePIDs=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
 		"ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes",
-		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallArchitectures=native",
+		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallArchitectures=native",
 		"CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_KILL CAP_SETGID CAP_SETUID",
 		"TemporaryFileSystem=/run:ro /srv:ro /var:ro", "InaccessiblePaths=" + hidden,
 		"Environment=APT_CONFIG=/etc/apt/apt.conf LC_ALL=C DEBIAN_FRONTEND=noninteractive", "MemoryMax=2G",

@@ -40,7 +40,7 @@ const (
 	ntfyMax = 256 << 20
 )
 
-// Fillable are the nested subvolumes this package creates (cas/ may already exist: `os plan` creates it too).
+// Fillable are the nested subvolumes this package creates.
 var Fillable = []string{Agentbox + "/state", Agentbox + "/memory", gens.CASDir, Agentbox + "/git", Data + "/images"}
 
 // Members are the subvolumes assigned to 2/0 here. Agent subvolumes join through their 1/N, which rootd assigns at

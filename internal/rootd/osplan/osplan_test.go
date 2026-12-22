@@ -542,13 +542,14 @@ func TestUnitArgv(t *testing.T) {
 			"TemporaryFileSystem=/run:ro /srv:ro /var:ro", "InaccessiblePaths=-/etc/agentbox -/etc/ssh",
 			// root there has CAP_SETUID, so the /proc/<pid>/root of any process of the host would give it every host file
 			"PrivatePIDs=yes", "ProtectSystem=strict",
-			// RestrictAddressFamilies sees no io_uring socket (@aio) and no call of the 32-bit x86 ABI
-			"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallArchitectures=native"} {
+			// RestrictAddressFamilies sees no io_uring socket (@aio) and no call of the 32-bit x86 ABI; root's keyring may
+			// hold the disk's passphrase
+			"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallArchitectures=native"} {
 			if !slices.Contains(props, w) {
 				t.Errorf("%s unit lacks %s: %q", m, w, props)
 			}
 		}
-		if i, j := slices.Index(props, "SystemCallFilter=@system-service"), slices.Index(props, "SystemCallFilter=~@aio"); i > j {
+		if i, j := slices.Index(props, "SystemCallFilter=@system-service"), slices.Index(props, "SystemCallFilter=~@aio @keyring"); i > j {
 			t.Errorf("%s unit: a deny-list before the allow-list allows every other call", m)
 		}
 		// no unix socket at all, as in osbuild-pull@ and the model fetch: a socket that takes uid 0 may be anywhere
