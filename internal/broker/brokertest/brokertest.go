@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/binary"
+	"hash/adler32"
 	"hash/crc32"
 	"runtime"
 	"time"
@@ -77,6 +78,13 @@ func EmptyBlocksAfter(data []byte, size int) []byte {
 	w.b.Write(binary.LittleEndian.AppendUint32(nil, crc32.ChecksumIEEE(data))) // the trailer: data's CRC-32 and size
 	w.b.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(data))))
 	return w.b.Bytes()
+}
+
+// Zlib is gzip member b, from EmptyBlocksAfter(data, ...), as a zlib stream (RFC 1950), git's framing of an object
+// (#760).
+func Zlib(b, data []byte) []byte {
+	z := append([]byte{0x78, 0x9c}, b[10:len(b)-8]...)
+	return binary.BigEndian.AppendUint32(z, adler32.Checksum(data))
 }
 
 // emptyBlock writes a dynamic block that holds only its end-of-block code: 1,241 bits.

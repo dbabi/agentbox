@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,13 +37,15 @@ func TestAgentRetireSpend(t *testing.T) {
 	}
 }
 
-// #480: rootd counts gh.*.read per agent N, not per name. A new agent of a removed agent's name, added in the same UTC
-// hour, starts the hour with no reads, not at the cap the old agent reached.
-func TestAgentReAddGhReads(t *testing.T) {
+// #480, #763: rootd counts an agent's reads of the hour, and its asks and quotes of 24 h, per agent N, not per name. A new
+// agent of a removed agent's name, added within the hour, starts with none of them: its first read and its first ask are
+// not refused at the caps the old agent reached, and its own quotes up to the line raise its recon alert, which the old
+// agent's alert of that hour doesn't hold back.
+func TestAgentReAddCounts(t *testing.T) {
 	g, dir := agentRig(t)
 	s := g.s
-	s.cfg.Budgets, s.cfg.Shares = filepath.Join(dir, "budgets.toml"), filepath.Join(dir, "day-shares.json")
-	os.WriteFile(s.cfg.Budgets, []byte("git.gh_reads_hour = 1\n"), 0o644)
+	s.cfg.Shares = filepath.Join(dir, "day-shares.json")
+	g.budgets(t, "git.gh_reads_hour = 1\nask.agent_24h = 2\nask.agent_recon_items_24h = 8\n")
 	g.gitFn = func(m map[string]any) (map[string]any, error) {
 		if m["call"] == "gh.read" {
 			return map[string]any{"ok": true, "outputs": map[string]any{"issue": map[string]any{"number": 7}}}, nil
@@ -50,12 +53,34 @@ func TestAgentReAddGhReads(t *testing.T) {
 		return g.fakeGit(m)
 	}
 	args := map[string]any{"remote": "origin", "number": 7}
-	if rep := g.op("gh.issue.read", args); rep["ok"] != true {
-		t.Fatalf("the first read of the hour: %v", rep)
+	recon := func() []string {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return slices.DeleteFunc(slices.Clone(g.alerts), func(a string) bool { return !strings.Contains(a, "quote recon") })
 	}
-	if d := denialOf(t, "gh.issue.read", args, g.op("gh.issue.read", args)); d.Code != "CAP_REACHED" {
-		t.Fatalf("the second: %s", d.JSON())
+	const alert = "agentbox: quote recon: agent claude quoted 8 items, 0 denied, in 24 h"
+	reach := func(who string, alerts int) { // every cap, one step at a time
+		if rep := g.op("gh.issue.read", args); rep["ok"] != true {
+			t.Fatalf("%s's first read of the hour: %v", who, rep)
+		}
+		if d := denialOf(t, "gh.issue.read", args, g.op("gh.issue.read", args)); d.Code != "CAP_REACHED" {
+			t.Fatalf("%s's second: %s", who, d.JSON())
+		}
+		for n, want := range []string{"NEEDS_SIGNATURE", "NEEDS_SIGNATURE", "ASK_CAP"} {
+			if d := g.comment(t, g.task, n+1); d.Code != want {
+				t.Fatalf("%s's ask %d of 2 in 24 h: %s, want %s", who, n+1, d.JSON(), want)
+			}
+		}
+		g.quoted(t, g.task, eight(7))
+		if a := recon(); len(a) != alerts {
+			t.Fatalf("%s's first 7 quotes: alerts %q", who, a)
+		}
+		g.quoted(t, g.task, eight(1))
+		if a := recon(); len(a) != alerts+1 || a[alerts] != alert {
+			t.Fatalf("%s's 8 quotes: alerts %q, want one more: %q", who, a, alert)
+		}
 	}
+	reach("claude", 0)
 	for _, op := range []string{"agent.remove", "agent.add"} {
 		if rep := agentCall(s, op, "claude"); rep["ok"] != true {
 			t.Fatalf("%s: %v", op, rep)
@@ -71,9 +96,7 @@ func TestAgentReAddGhReads(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO remotes VALUES('origin','app','claude','https://github.com/acme/app','R_1','private',1)`); err != nil {
 		t.Fatal(err)
 	}
-	if rep := g.op("gh.issue.read", args); rep["ok"] != true {
-		t.Fatalf("the new claude's first read of the hour: %v", rep)
-	}
+	reach("the new claude", 1)
 }
 
 // #402: cache.purge holds agentMu from its agent lookup to its RESULT. An agent.remove sent while the purge's INTENT

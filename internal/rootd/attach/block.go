@@ -23,7 +23,7 @@ DELETE FROM task_block WHERE reason='task_not_empty';
 // Block reasons.
 const (
 	Live  = "attach_live"        // the session is running, or rootd stopped before its scan
-	Token = "token_in_workspace" // the scan found a session-home token
+	Token = "token_in_workspace" // the scan found a session-home token, or a git object it can't read to its end
 	// TaskNotEmpty is §4.2 Stop step 2 failing closed: a stopped task's unit cgroup still had processes
 	TaskNotEmpty = "task_not_empty"
 )
@@ -99,7 +99,8 @@ func Clear(db *sql.DB, agent string) error {
 	return err
 }
 
-// End records the scan of session id: no hits lifts the block, a hit turns it into Token.
+// End records the scan of session id: no hits lifts the block, a hit turns it into Token. Its detail names the first 10
+// hits, and says which of them the scan couldn't read to their end.
 func End(db *sql.DB, agent, id string, hits []Hit) error {
 	if len(hits) == 0 {
 		_, err := db.Exec(`DELETE FROM task_block WHERE agent=? AND session=?`, agent, id)
@@ -115,6 +116,9 @@ func End(db *sql.DB, agent, id string, hits []Hit) error {
 			detail += " "
 		}
 		detail += strconv.QuoteToASCII(h.Path) // the agent named it; attach status shows it
+		if h.Unread {
+			detail += " (not read to its end)"
+		}
 	}
 	_, err := db.Exec(`UPDATE task_block SET reason=?, detail=? WHERE agent=? AND session=?`, Token, detail, agent, id)
 	return err

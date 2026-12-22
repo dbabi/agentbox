@@ -1,8 +1,10 @@
 package broker
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -17,7 +19,8 @@ import (
 // Gunzip accepts, decodes and fails as compress/gzip does with Multistream(false) (#506): on what encoders write, on
 // streams made to break each rule of RFC 1951 and 1952, and on thousands of random corruptions of them. The bytes
 // before an error match too, and so does what a read capped at about the decoded size gets, as ReadBody reads: the
-// cap, or the error that the last byte brings.
+// cap, or the error that the last byte brings. Unzlib does the same against compress/zlib on the deflate data of each
+// (#760), one stream after another in one decoder.
 func TestGunzipMatchesGzip(t *testing.T) {
 	text := bytes.Repeat([]byte("want 0123456789abcdef0123456789abcdef01234567 multi_ack side-band-64k ofs-delta\n"), 2000)
 	rnd := rand.New(rand.NewPCG(1, 2))
@@ -40,6 +43,11 @@ func TestGunzipMatchesGzip(t *testing.T) {
 	valid = append(valid, two, append(slicesClone(plain), "trailing bytes"...))
 	for _, b := range valid {
 		matchGzip(t, b)
+	}
+	// zlib headers cut short, with a wrong check, method or window size, and one that names a dictionary
+	for _, h := range [][]byte{nil, {0x78}, {0x78, 0x9d}, {0x79, 0x18}, {0x88, 0x1c}, {0x78, 0xbb}} {
+		matchZlib(t, append(slicesClone(h), plain[10:]...))
+		matchZlib(t, h)
 	}
 
 	// the gzip header and trailer
@@ -212,10 +220,40 @@ func TestGunzipMatchesGzip(t *testing.T) {
 	}
 }
 
+// matchZlib fails t unless Unzlib, which has read other streams before, and compress/zlib read z alike and leave the same
+// bytes after its stream unread. A checksum alone may differ: Unzlib checks none.
+func matchZlib(t *testing.T, z []byte) {
+	t.Helper()
+	obr, tbr := bufio.NewReader(bytes.NewReader(z)), bufio.NewReader(bytes.NewReader(z))
+	oerr := unzlib.Reset(obr)
+	zr, terr := zlib.NewReader(tbr)
+	if (oerr == nil) != (terr == nil) {
+		t.Fatalf("% x: zlib header %v; compress/zlib %v", z[:min(len(z), 8)], oerr, terr)
+	}
+	if oerr != nil {
+		return
+	}
+	ours, oerr := io.ReadAll(&unzlib)
+	theirs, terr := io.ReadAll(zr)
+	if terr == zlib.ErrChecksum {
+		terr = nil
+	}
+	orest, _ := io.ReadAll(obr)
+	trest, _ := io.ReadAll(tbr)
+	if !bytes.Equal(ours, theirs) || (oerr == nil) != (terr == nil) || oerr == nil && len(orest) != len(trest) {
+		t.Fatalf("%d bytes of zlib: %d decoded, %v, %d left; compress/zlib %d, %v, %d", len(z), len(ours), oerr, len(orest), len(theirs), terr, len(trest))
+	}
+}
+
+var unzlib Unzlib // matchZlib's
+
 // matchGzip fails t unless Gunzip and compress/gzip read b alike, also when b comes through a reader without
-// ReadByte, and under a cap near the decoded size.
+// ReadByte, and under a cap near the decoded size; and unless Unzlib and compress/zlib do on its deflate data.
 func matchGzip(t *testing.T, b []byte) {
 	t.Helper()
+	if len(b) >= 10 && b[3] == 0 {
+		matchZlib(t, append([]byte{0x78, 0x9c}, b[10:]...)) // gzip's trailer in place of the checksum
+	}
 	zr, oerr := Gunzip(bytes.NewReader(b))
 	_, terr := gzip.NewReader(bytes.NewReader(b))
 	if (oerr == nil) != (terr == nil) {
@@ -248,6 +286,7 @@ func matchGzip(t *testing.T, b []byte) {
 
 // Past InflateBlocks blocks, each further block needs InflateBlockBytes decoded before it, exactly; and blocks of
 // nothing cost the decode no allocation, also after 31 MiB of zeros, which would give a bound on bytes 31 MiB of room.
+// Unzlib stops at the same block, and counts them.
 func TestGunzipBlockBound(t *testing.T) {
 	read := func(b []byte) (int64, error) {
 		zr, err := Gunzip(bytes.NewReader(b))
@@ -294,6 +333,14 @@ func TestGunzipBlockBound(t *testing.T) {
 		if a := allocs(func() { n, err = read(body) }); err != ErrInflate || n != int64(z) || a > 64<<10 {
 			t.Errorf("%d MiB of zeros, then blocks of nothing: %d decoded, %v, %d KiB allocated", z>>20, n, err, a>>10)
 		}
+	}
+	var u Unzlib
+	z := brokertest.Zlib(brokertest.EmptyBlocks(1<<20), nil)
+	if err := u.Reset(bufio.NewReader(bytes.NewReader(z))); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := io.Copy(io.Discard, &u); err != ErrInflate || n != 0 || u.Blocks() != InflateBlocks+1 {
+		t.Errorf("a zlib stream of blocks of nothing: %d decoded, %v, after %d blocks", n, err, u.Blocks())
 	}
 }
 

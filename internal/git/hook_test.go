@@ -315,6 +315,15 @@ func TestHookRootdDown(t *testing.T) {
 	if err == nil || !strings.Contains(out, "remote: agentbox AUDIT_UNAVAILABLE: ") {
 		t.Fatalf("rootd refusing push.report: %v\n%s", err, out)
 	}
+	// #770: a tainted task whose pushes tainted as many refs as one task may
+	b.rootd.set(func(map[string]any) map[string]any { return map[string]any{"ok": false, "reason": "ref_taints"} }, 1<<20)
+	out, err = b.push(w, "refs/heads/agent/claude/a")
+	if err == nil || !strings.Contains(out, "remote: agentbox CAP_REACHED: ") || !strings.Contains(out, `"what":"ref_updates"`) || !strings.Contains(out, `"limit":4096`) {
+		t.Fatalf("a push past the task's ref taints: %v\n%s", err, out)
+	}
+	if _, err := gitTry(b.bare, nil, "rev-parse", "--verify", "refs/heads/agent/claude/a"); err == nil {
+		t.Fatal("a refused push moved its ref")
+	}
 	// and with no request file at all, the hook refuses
 	out, err = gitTry(w, nil, "push", b.bare, "HEAD:refs/heads/agent/claude/a")
 	if err == nil || !strings.Contains(out, "no push request") {
