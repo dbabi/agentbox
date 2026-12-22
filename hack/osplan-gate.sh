@@ -62,7 +62,7 @@ guest() {
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-# The guest-side helpers every check block starts with.
+# The guest-side helpers every check block starts with: printf sends them, as dash's echo would read their \1 as a byte.
 PRELUDE='fails=0
 '"$TSHOSTS"'
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
@@ -107,7 +107,7 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, reconcile, no failed units)" ;;
 lists)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 setup || echo "FAIL setup"
 R=$(readlink -f $M/current) ARCH=$(dpkg --print-architecture)
 check "the release's apt/ files are the ones its SHA256SUMS names (sources.list as sources.list.$ARCH)" 'cd $R && for f in apt.conf preferences trusted.gpg.d/ubuntu-archive.gpg trusted.gpg.d/tailscale-archive.gpg sources.list; do
@@ -223,7 +223,7 @@ EOF
   ;;
 plan)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 setup || echo "FAIL setup"
 $A maint >/dev/null
 H0=$(hostapt) U0=$(units) C0=$(casls)
@@ -254,7 +254,7 @@ EOF
   ;;
 reads)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 setup || echo "FAIL setup"
 $A maint >/dev/null
 T=$(tnew ob)
@@ -282,7 +282,7 @@ EOF
   ;;
 admission)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 setup || echo "FAIL setup"
 $A maint >/dev/null
 printf 'os.plan_max_bytes = 268435456\n' | $A budget set >/dev/null
@@ -306,7 +306,7 @@ EOF
   ;;
 maint)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 check "agentbox-maint.timer is enabled, at 03:00, and catches up on no missed run" 'systemctl is-enabled -q agentbox-maint.timer && systemctl is-active -q agentbox-maint.timer &&
   systemctl show -P TimersCalendar agentbox-maint.timer | grep -q "03:00:00" && [ "$(systemctl show -P Persistent agentbox-maint.timer)" = no ]'
 check "agentbox-maint.service runs maint.run as root and ends success" 'systemctl start agentbox-maint.service && [ "$(systemctl show -P Result agentbox-maint.service)" = success ] &&
@@ -327,7 +327,7 @@ EOF
   ;;
 fill)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 setup || echo "FAIL setup"
 $A maint >/dev/null
 N=$(( $(id -u ag-of) - 70000 ))

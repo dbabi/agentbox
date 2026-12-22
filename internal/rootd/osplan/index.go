@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"agentbox/internal/rootd/gens"
 )
 
 // Index is a snapshot's packages for this box's architecture (#739): each version its Packages files list, with the
@@ -251,8 +253,8 @@ func (x *Index) Search(q string, n int) []Row {
 	return rows
 }
 
-// CompareVersions orders Debian versions as dpkg does (deb-version(7)): by epoch, then upstream version, then
-// revision, each part by dpkg's verrevcmp, where ~ sorts before anything, even the end.
+// CompareVersions orders Debian versions as dpkg does (deb-version(7)): by epoch, then upstream version, then revision,
+// each of the two by dpkg's verrevcmp (gens.VerCmp).
 func CompareVersions(a, b string) int {
 	split := func(v string) (int, string, string) {
 		e := 0
@@ -271,58 +273,8 @@ func CompareVersions(a, b string) int {
 	if ae != be {
 		return ae - be
 	}
-	if c := verrevcmp(au, bu); c != 0 {
+	if c := gens.VerCmp(au, bu); c != 0 {
 		return c
 	}
-	return verrevcmp(ar, br)
-}
-
-func verrevcmp(a, b string) int {
-	order := func(s string, i int) int {
-		if i >= len(s) {
-			return 0
-		}
-		switch c := s[i]; {
-		case c >= '0' && c <= '9':
-			return 0
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z':
-			return int(c)
-		case c == '~':
-			return -1
-		default:
-			return int(c) + 256
-		}
-	}
-	digit := func(s string, i int) bool { return i < len(s) && s[i] >= '0' && s[i] <= '9' }
-	i, j := 0, 0
-	for i < len(a) || j < len(b) {
-		for i < len(a) && !digit(a, i) || j < len(b) && !digit(b, j) {
-			if ac, bc := order(a, i), order(b, j); ac != bc {
-				return ac - bc
-			}
-			i, j = i+1, j+1
-		}
-		for i < len(a) && a[i] == '0' {
-			i++
-		}
-		for j < len(b) && b[j] == '0' {
-			j++
-		}
-		first := 0
-		for digit(a, i) && digit(b, j) {
-			if first == 0 {
-				first = int(a[i]) - int(b[j])
-			}
-			i, j = i+1, j+1
-		}
-		switch {
-		case digit(a, i):
-			return 1
-		case digit(b, j):
-			return -1
-		case first != 0:
-			return first
-		}
-	}
-	return 0
+	return gens.VerCmp(ar, br)
 }
