@@ -167,7 +167,7 @@ func OpenDB(path string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
-	if _, err := db.Exec(pendingMoves + pendingCAS); err != nil { // after the columns and the tables they read (#350, #738)
+	if _, err := db.Exec(pendingMoves + pendingCAS + pendingAsks); err != nil { // after the columns and the tables they read (#350, #738)
 		db.Close()
 		return nil, err
 	}

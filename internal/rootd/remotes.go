@@ -26,7 +26,7 @@ import (
 // push policy that let it run: its signer, and the pnd_ id of the P that set it, in policy_id (#303). label is
 // decide's {choice, p} for a clean task's ask (#31), outside P and H; only pending.get reads it. No row is ever deleted, and
 // each clean write to an app's file adds one (#28), so pending_state and pending_asks keep what runs under rootd.db's one
-// writer off those rows: expiry, at every CAS binding, and the agent's cap on asks in 24 h, at every ask.
+// writer off those rows: expiry, at every CAS binding, and the agent's caps on asks in 24 h, at every ask.
 const gitSchema = `
 CREATE TABLE IF NOT EXISTS remotes(id TEXT PRIMARY KEY, project TEXT NOT NULL, owner TEXT NOT NULL, remote_url TEXT NOT NULL, gh_node_id TEXT NOT NULL,
                      visibility TEXT NOT NULL CHECK(visibility IN ('private','internal','public')), created_at INTEGER) STRICT;
@@ -45,10 +45,13 @@ CREATE INDEX IF NOT EXISTS pending_task ON pending(task, state);
 CREATE INDEX IF NOT EXISTS pending_match ON pending(task, match_key);
 CREATE INDEX IF NOT EXISTS pending_batch ON pending(batch, batch_idx) WHERE batch IS NOT NULL;
 CREATE INDEX IF NOT EXISTS pending_state ON pending(state, expires_at);
-CREATE INDEX IF NOT EXISTS pending_asks ON pending(agent, created_at) WHERE kind = 'ask';
 CREATE TABLE IF NOT EXISTS used_nonces(nonce TEXT PRIMARY KEY, used_at INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS task_canaries(task TEXT PRIMARY KEY, canary TEXT NOT NULL) STRICT;
 `
+
+// pendingAsks is the index of asks (#28), made once pending has its kind column, which a table from before #23 gets at open.
+const pendingAsks = `
+CREATE INDEX IF NOT EXISTS pending_asks ON pending(agent, created_at) WHERE kind = 'ask';`
 
 // pendingLabel is pending.label (#31): decide's label as JSON, {choice, p}, or NULL; rootd took it only as ops.ParseLabel
 // does.
