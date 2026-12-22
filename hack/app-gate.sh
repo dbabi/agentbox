@@ -54,7 +54,8 @@
 #          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; the
 #          port tuples are in nft and fwcheck passes; root and an agentbox-admin member reach the app, nobody and
 #          agentbox-proxy get the firewall's reset; the ingress instance of app M sees only M's in/, so it can't reach
-#          app M+1's socket. Makes runtime's setup if missing.
+#          app M+1's socket; agent remove of a third agent takes its running app down, with no app_failed. Makes
+#          runtime's setup if missing.
 # full     2/0 filled to 95% of its limit (a file in data/images) alerts once over two qgroup checks: one ALERT
 #          shared_stores_full.
 # reboot   ra's web runs and serves a file in /srv, rb's two is stopped; then a committed update (os plan --reinstall
@@ -559,6 +560,16 @@ c='import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])'
   ! nsenter -t $pid -m -S $iu -G $ig python3 -c "$c" /run/agentbox-apps/$m2/in/in.sock 2>/dev/null &&
   setpriv --reuid=$iu --regid=$ig --clear-groups python3 -c "$c" /run/agentbox-apps/$m2/in/in.sock &&
   ! runuser -u nobody -- python3 -c "$c" /run/agentbox-apps/$m1/in/in.sock 2>/dev/null
+EOF
+  vcheck "ingress: a third agent, rc, for an app that its removal takes down" <<'EOF'
+[ "$(sq "select count(*) from ids where kind='agent' and name='rc' and state='active'")" = 1 ] || $B agent add --name rc > /dev/null
+EOF
+  rdeploy rc three
+  vcheck "ingress: agent remove rc takes its running app down: its pod, account, ingress socket and run dirs gone, no ALERT app_failed, no failed unit, and the box matches the socket inventory" <<'EOF'
+m=$(app rc three m) u=$(auid rc three) a0=$(alerts app_failed) && [ -e /run/agentbox-apps/$m/in/in.sock ] && $B agent remove --name rc > /dev/null && ! pgrep -U $u && ! getent passwd app-$m &&
+  [ -z "$(ss -Hltn "sport = :$((45000 + m))")" ] || exit 1
+i=0; while [ -e /run/agentbox-apps/$m ]; do i=$((i+1)); [ $i -lt 15 ] || { ls -la /run/agentbox-apps/$m; exit 1; }; sleep 1; done
+[ "$(alerts app_failed)" = "$a0" ] && [ -z "$(systemctl --failed --no-legend --plain)" ] && $B sockets check
 EOF
   failed && exit 1
   log "app gate ingress: all checks passed" ;;

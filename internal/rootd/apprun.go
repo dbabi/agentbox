@@ -547,9 +547,9 @@ func (s *server) appStruct(a accounts.App) onfailure.Struct {
 }
 
 // watchApp watches running app a's two containers from its start gen: once either one's cgroup is empty, and no start
-// or stop came since, under the app's lock, a row that still says running is the app's failure. It reads the cgroups
-// each second: an inotify watch would hold its fd until the cgroup goes, so each start that found the pod running
-// would leave two behind.
+// or stop came since, under the app's lock, a row that still says running is the app's failure, and an app that
+// agent.remove retired loses its run dirs. It reads the cgroups each second: an inotify watch would hold its fd until the
+// cgroup goes, so each start that found the pod running would leave two behind.
 func (s *server) watchApp(a accounts.App, gen int64) {
 	if s.noAppWatch {
 		return
@@ -569,7 +569,15 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 		}
 		defer s.appLocks.lock(appLockKey(a.Owner, a.Name))()
 		cur, err := accounts.LookupApp(s.db, a.OwnerN, a.Name)
-		if s.appGen(a.M, false) != gen || err != nil || cur.M != a.M || cur.State != "running" {
+		switch {
+		case s.appGen(a.M, false) != gen:
+			return
+		case errors.Is(err, accounts.ErrNoApp), err == nil && cur.M != a.M: // retired: its agent's removal ended its pod
+			if err := os.RemoveAll(filepath.Join(s.appRun(), strconv.Itoa(a.M))); err != nil {
+				log.Printf("%s: its run dirs: %v", a.User(), err)
+			}
+			return
+		case err != nil || cur.State != "running":
 			return
 		}
 		if !s.appManagerUp(cur) {

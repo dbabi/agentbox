@@ -510,6 +510,30 @@ func TestAppWatch(t *testing.T) {
 	}
 }
 
+// A running app whose agent is removed ends with its account: no failure of the app's, and its run dirs go.
+func TestAppWatchRemoved(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	g.s.podman = imagePodman("/app/run")
+	g.s.applyOS = func() error { return nil }
+	g.s.noAppWatch = false
+	a := deployed(t, g, "a")
+	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	run := filepath.Join(g.dir, "run", strconv.Itoa(a.M))
+	if _, err := os.Lstat(run); err != nil {
+		t.Fatal(err)
+	}
+	g.s.db.Exec(`UPDATE apps SET state='retired' WHERE m=?`, a.M)
+	f.setLive(a, apprun.AppUnit(a), false)
+	f.setLive(a, apprun.ShimUnit(a), false)
+	waitFor(t, func() bool { _, err := os.Lstat(run); return errors.Is(err, os.ErrNotExist) })
+	if n := strings.Count(g.chain(), `"reason":"app_failed"`); n != 0 || len(g.alerts) != 0 {
+		t.Errorf("%d failures, alerts %q", n, g.alerts)
+	}
+}
+
 // eventually reports whether ok holds within 10 s; waitFor fails the test when it doesn't.
 func eventually(ok func() bool) bool {
 	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
