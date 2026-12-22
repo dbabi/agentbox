@@ -10,11 +10,12 @@
 #           hook and a trusted=yes source on the host change nothing, and the host's apt dirs stay as they were. From a
 #           unit with osbuild-fetch@'s properties (agentbox osbuild fetch lists --props), connects to approvald's
 #           127.0.0.1:43100 and an app's :45001 get no answer (the IP filter drops them: EPERM or a timeout, never a
-#           refusal from the port), while resolved's stub still answers; it can open no unix socket, nor set up io_uring,
-#           which makes them past that filter, so rootd's admin socket, auditd's rootd.sock and systemd's private socket
-#           can't be reached; it can't read rootd.db, a credential in /run/credentials, sshd's host key or root's kernel
-#           keyring; and it sees no process but its own, so no host file through another's /proc/<pid>/root. A unit with
-#           the plan unit's properties opens no socket of any family. Without them root does all of that.
+#           refusal from the port), while resolved's stub still answers; it can open no unix socket, so rootd's admin
+#           socket, auditd's rootd.sock and systemd's private socket can't be reached; an io_uring call or, on amd64, a
+#           32-bit one, which make sockets past that filter, kills it, as does a keyring call; it can't read rootd.db, a
+#           credential in /run/credentials or sshd's host key; and it sees no process but its own, so no host file
+#           through another's /proc/<pid>/root. A unit with the plan unit's properties opens no socket of any family.
+#           Without them root does all of that.
 # plan      a task's os.pkg.install{hello} asks: its plan unit ran, nothing downloaded, and pending get shows each entry's
 #           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. Root's os
 #           plan runs the lists, plan and debs units and keeps the plan, its .debs, lists and apt config in
@@ -137,7 +138,7 @@ rm -f /etc/apt/apt.conf.d/99gate-hook /etc/apt/sources.list.d/gate-trusted.list
 # a unit with osbuild-fetch@'s properties, as its lists and debs modes run
 $A osbuild fetch lists --props > $G/props
 cat > $G/probe.py <<'P'
-import ctypes, errno, os, signal, socket
+import ctypes, errno, mmap, os, signal, socket
 for port in (43100, 45001):
     try:
         s = socket.socket()
@@ -168,16 +169,23 @@ for path in ("/run/agentbox-rootd/rootd-admin.sock", "/run/agentbox-audit/rootd.
         u.close()
     except OSError as e:
         print("unix", path, errno.errorcode.get(e.errno, e.errno))
-# io_uring makes sockets that a filter on socket() never sees, and root's keyring may hold the disk's passphrase: each
-# call must kill its caller
-arm = os.uname().machine == "aarch64"
-for name, args in (("io_uring", (425, 1, None)), ("keyring", (219 if arm else 250, 0, -4, 0))):  # io_uring_setup; keyctl
+# io_uring and a 32-bit x86 call make sockets that a filter on socket() never sees, and root's keyring may hold the
+# disk's passphrase: each call must kill its caller
+def int80():  # socket(AF_UNIX, SOCK_STREAM, 0) by int 0x80, from executable memory
+    m = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+    m.write(bytes.fromhex("53b867010000bb01000000b90100000031d2cd805bc3"))
+    ctypes.CFUNCTYPE(ctypes.c_int)(ctypes.addressof(ctypes.c_char.from_buffer(m)))()
+arm, call = os.uname().machine == "aarch64", ctypes.CDLL(None).syscall
+calls = {"io_uring": lambda: call(425, 1, None), "keyring": lambda: call(219 if arm else 250, 0, -4, 0)}  # io_uring_setup, keyctl
+if not arm:
+    calls["int80"] = int80
+for name, f in calls.items():
     pid = os.fork()
     if pid == 0:
-        ctypes.CDLL(None).syscall(*args)
+        f()
         os._exit(0)
     st = os.waitpid(pid, 0)[1]
-    print(name, "SIGSYS" if os.WIFSIGNALED(st) and os.WTERMSIG(st) == signal.SIGSYS else "allowed")
+    print("call", name, "SIGSYS" if os.WIFSIGNALED(st) and os.WTERMSIG(st) == signal.SIGSYS else "status %d" % st)
 # agentbox's state, a credential as systemd decrypts a broker's, and sshd's host key
 for path in ("/var/lib/agentbox/rootd.db", "/run/credentials/osplan-gate/secret", "/etc/ssh/ssh_host_ed25519_key"):
     try:
@@ -194,19 +202,19 @@ mkdir -p -m 0711 /run/credentials && mkdir -p -m 0500 /run/credentials/osplan-ga
 check "from a unit with osbuild-fetch@'s properties, 127.0.0.1:43100 and :45001 get no answer (EPERM or a timeout, never ECONNREFUSED), and resolved's stub answers" 'set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $G/props;
   systemd-run --quiet --wait --pipe --collect "$@" python3 $PR > $G/probe.out 2>&1; cat $G/probe.out;
   grep -Eqx "43100 (EPERM|timeout)" $G/probe.out && grep -Eqx "45001 (EPERM|timeout)" $G/probe.out && grep -q "^stub [0-9]" $G/probe.out'
-check "  ... and it opens no unix socket, by socket() or io_uring, so rootd's admin socket, auditd's rootd.sock and systemd's private socket are out of its reach" 'grep -qx "af_unix EAFNOSUPPORT" $G/probe.out &&
-  [ "$(grep -c "^unix " $G/probe.out)" = 3 ] && ! grep -q "^unix .* connected$" $G/probe.out && grep -qx "io_uring SIGSYS" $G/probe.out'
-check "  ... and it reads neither rootd.db, a credential in /run/credentials, sshd's host key nor root's kernel keyring, and sees no process but its own" '[ "$(grep -c "^file " $G/probe.out)" = 3 ] &&
-  ! grep -q "^file .* read$" $G/probe.out && grep -qx "keyring SIGSYS" $G/probe.out && grep -qx "processes own only" $G/probe.out'
+check "  ... and it opens no unix socket, so rootd's admin socket, auditd's rootd.sock and systemd's private socket are out of its reach; an io_uring, keyring or 32-bit call kills it" 'grep -qx "af_unix EAFNOSUPPORT" $G/probe.out &&
+  [ "$(grep -c "^unix " $G/probe.out)" = 3 ] && ! grep -q "^unix .* connected$" $G/probe.out && grep -qx "call io_uring SIGSYS" $G/probe.out && ! grep "^call " $G/probe.out | grep -v " SIGSYS$"'
+check "  ... and it reads neither rootd.db, a credential in /run/credentials nor sshd's host key, and sees no process but its own" '[ "$(grep -c "^file " $G/probe.out)" = 3 ] &&
+  ! grep -q "^file .* read$" $G/probe.out && grep -qx "processes own only" $G/probe.out'
 $A osbuild fetch plan --props > $G/props-plan
 check "  ... and from a unit with the plan unit's properties, no socket opens: neither 127.0.0.1:43100 nor a unix socket, and no such file or process either" 'set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $G/props-plan;
   systemd-run --quiet --wait --pipe --collect "$@" python3 $PR > $G/probe-plan.out 2>&1; cat $G/probe-plan.out;
   grep -qx "43100 EAFNOSUPPORT" $G/probe-plan.out && grep -qx "af_unix EAFNOSUPPORT" $G/probe-plan.out && ! grep -q " connected$" $G/probe-plan.out &&
-  grep -qx "io_uring SIGSYS" $G/probe-plan.out && grep -qx "keyring SIGSYS" $G/probe-plan.out && ! grep -q "^file .* read$" $G/probe-plan.out &&
+  grep -qx "call io_uring SIGSYS" $G/probe-plan.out && ! grep "^call " $G/probe-plan.out | grep -v " SIGSYS$" && ! grep -q "^file .* read$" $G/probe-plan.out &&
   grep -qx "processes own only" $G/probe-plan.out'
 python3 $PR > $G/probe-root.out 2>&1
-check "  ... without them, root reaches approvald and those sockets, sets up io_uring, and reads those files and the keyring" 'cat $G/probe-root.out; grep -qx "43100 connected" $G/probe-root.out && grep -qx "af_unix allowed" $G/probe-root.out &&
-  [ "$(grep -c "^unix .* connected$" $G/probe-root.out)" = 3 ] && grep -qx "io_uring allowed" $G/probe-root.out && grep -qx "keyring allowed" $G/probe-root.out && [ "$(grep -c "^file .* read$" $G/probe-root.out)" = 3 ] &&
+check "  ... without them, root reaches approvald and those sockets, makes those calls, and reads those files" 'cat $G/probe-root.out; grep -qx "43100 connected" $G/probe-root.out && grep -qx "af_unix allowed" $G/probe-root.out &&
+  [ "$(grep -c "^unix .* connected$" $G/probe-root.out)" = 3 ] && grep -qx "call io_uring status 0" $G/probe-root.out && ! grep "^call " $G/probe-root.out | grep -v " status 0$" && [ "$(grep -c "^file .* read$" $G/probe-root.out)" = 3 ] &&
   grep -qx "processes the host.s" $G/probe-root.out'
 rm -rf $PR /run/credentials/osplan-gate
 sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
