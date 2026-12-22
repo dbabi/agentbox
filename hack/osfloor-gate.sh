@@ -161,16 +161,17 @@ cat $G/plan.out
 H=$(sed -n 's/^plan sha256: //p' $G/plan.out)
 check "a reinstall of the packages that own the protected and masked units builds past the unit check" '$A os apply --approve "$H" --no-reboot > $G/apply.out 2>&1; r=$?; cat $G/apply.out;
   [ $r = 0 ] && grep -qx "os: unit check" $G/apply.out && grep -q "^built gen-" $G/apply.out && ! grep -q "ALERT" $G/apply.out'
-cp $G/guards /var/tmp/osfloor-guards
-sed -n 's/.* tries \(agentbox-[^ ]*\) once.*/\1/p' $G/apply.out > /var/tmp/osfloor-entry
+# for the block after the trial's boot, in /home, which the generations share
+cp $G/guards /home/osfloor-guards
+sed -n 's/.* tries \(agentbox-[^ ]*\) once.*/\1/p' $G/apply.out > /home/osfloor-entry
 done_
 EOF
   old=$(bootid); echo 'systemctl reboot' | root >/dev/null 2>&1 || :
   wait_boot "$old" 900 || die "no SSH after the trial's reboot"
   { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
-E=$(cat /var/tmp/osfloor-entry)
+E=$(cat /home/osfloor-entry)
 check "its trial boots and commits" 'i=0; until [ -n "$E" ] && [ "$(cat /bootpart/agentbox/committed)" = "$E" ] && [ ! -e $M/os/pending.json ]; do i=$((i+1)); [ $i -lt 42 ] || exit 1; sleep 10; done'
-check "  ... with every protected and masked unit as it was" 'guards | diff /var/tmp/osfloor-guards -'
+check "  ... with every protected and masked unit as it was" 'guards | diff /home/osfloor-guards -'
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 done_
 EOF
