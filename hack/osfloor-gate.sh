@@ -45,7 +45,7 @@ guest() {
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-# The guest-side helpers every check block starts with.
+# The guest-side helpers every check block starts with: printf sends them, as dash's echo would read their \n and \1.
 PRELUDE='fails=0
 '"$TSHOSTS"'
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
@@ -69,7 +69,7 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, reconcile, no failed units)" ;;
 floor)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 # rootd starts tasks with no launch, so the gate drives their sockets
 mkdir -p /run/systemd/system/agentbox-rootd.service.d /run/systemd/system/agentboxd.service.d
 printf "[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n" > /run/systemd/system/agentbox-rootd.service.d/50-osfloor.conf
@@ -128,7 +128,7 @@ for p in nano ed htop; do dpkg -s $p 2>/dev/null | grep -qx "Status: install ok 
 check "os.pkg.remove $p, which nothing protects, asks: NEEDS_SIGNATURE" 'ask os.pkg.remove '$p' && grep -q "\"code\":\"NEEDS_SIGNATURE\"" $G/ask.out'
 done_
 EOF
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 guards > $G/guards; cat $G/guards
 C=$(cat /bootpart/agentbox/committed)
 PI=/var/lib/dpkg/info/man-db.postinst
@@ -167,7 +167,7 @@ done_
 EOF
   old=$(bootid); echo 'systemctl reboot' | root >/dev/null 2>&1 || :
   wait_boot "$old" 900 || die "no SSH after the trial's reboot"
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 E=$(cat /var/tmp/osfloor-entry)
 check "its trial boots and commits" 'i=0; until [ -n "$E" ] && [ "$(cat /bootpart/agentbox/committed)" = "$E" ] && [ ! -e $M/os/pending.json ]; do i=$((i+1)); [ $i -lt 42 ] || exit 1; sleep 10; done'
 check "  ... with every protected and masked unit as it was" 'guards | diff /var/tmp/osfloor-guards -'
