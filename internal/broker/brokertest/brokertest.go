@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"encoding/binary"
 	"hash/crc32"
+	"net/http"
 	"runtime"
 )
 
@@ -20,6 +21,17 @@ func Allocs(f func()) uint64 {
 	f()
 	runtime.ReadMemStats(&m1)
 	return m1.TotalAlloc - m0.TotalAlloc
+}
+
+// Unpaced is h behind a writer that takes no read deadline, so broker.Paced cuts no body that a starved host is slow to
+// send (#845).
+func Unpaced(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(struct {
+			http.ResponseWriter
+			http.Flusher
+		}{w, w.(http.Flusher)}, r)
+	})
 }
 
 // EmptyBlocks is one gzip member of at least size bytes that decodes to nothing (#506): dynamic deflate blocks of

@@ -1054,13 +1054,15 @@ func TestServeGzipPush(t *testing.T) {
 // and the rest of the body is read and dropped, as for a push past the cap.
 func TestServeGzipPushInflateBound(t *testing.T) {
 	b := newHTTPBox(t)
+	srv := httptest.NewServer(brokertest.Unpaced(b.s.handler(b.t)))
+	t.Cleanup(srv.Close)
 	repo := Repo(b.s.Root, "claude", "app")
 	pushes := len(b.rd.seen("op", "push.report"))
 	for _, c := range emptyBlockBodies(16 << 20) {
 		var r *http.Response
 		var out []byte
 		n := brokertest.Allocs(func() {
-			req, _ := http.NewRequest(http.MethodPost, b.url+"/app/git-receive-pack", bytes.NewReader(c.body))
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/app/git-receive-pack", bytes.NewReader(c.body))
 			req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
 			req.Header.Set("Content-Encoding", "gzip")
 			var err error

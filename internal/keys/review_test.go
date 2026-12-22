@@ -197,11 +197,13 @@ func TestBodyCapMemory(t *testing.T) {
 // decode bounded by bytes let them cost about 3 s and 7.7 GiB.
 func TestBodyInflateBound(t *testing.T) {
 	f := newFixture(t, sseReply(stream...))
+	srv := httptest.NewServer(brokertest.Unpaced(f.s.Handler(f.t)))
+	t.Cleanup(srv.Close)
 	// post is keys' answer to body, and what the request allocates
 	post := func(body []byte) (st int, what string, n uint64) {
 		var env struct{ Agentbox struct{ What string } }
 		n = allocs(func() {
-			conn, err := net.Dial("tcp", strings.TrimPrefix(f.srv.URL, "http://"))
+			conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -211,7 +213,6 @@ func TestBodyInflateBound(t *testing.T) {
 					"Content-Encoding: gzip\r\n\r\n", len(body))
 				conn.Write(body)
 			}()
-			conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 			if err != nil {
 				t.Fatal(err)
@@ -333,15 +334,7 @@ func TestBodiesInFlight(t *testing.T) {
 		t.Cleanup(func() { l.Close() })
 		s := &Server{Ledger: l, Transport: tr, Upstream: map[string]string{"anthropic": up.URL}, Key: func(string) string { return fakeKey },
 			Audit: func(map[string]any) error { return nil }, Limits: func(string) (Limits, error) { return Limits{}, nil }}
-		// a writer that takes no read deadline: broker.Paced, which TestBodySlotsPerAgent checks, would cut the bodies that a
-		// starved host is slow to send
-		h := s.Handler(task)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.ServeHTTP(struct {
-				http.ResponseWriter
-				http.Flusher
-			}{w, w.(http.Flusher)}, r)
-		}))
+		srv := httptest.NewServer(brokertest.Unpaced(s.Handler(task)))
 		t.Cleanup(srv.Close)
 		return srv, s
 	}
