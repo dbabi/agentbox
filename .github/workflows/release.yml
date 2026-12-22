@@ -23,7 +23,8 @@ jobs:
           # off on purpose: the signed build starts from a clean module download checked against go.sum, never from a
           # cache another workflow run wrote
           cache: false
-      - run: sudo apt-get update && sudo apt-get install -y minisign xorriso python3-yaml
+      # ci.yml's unit job's packages: GitHub sets CI=true, so a test whose tool is missing fails instead of skipping
+      - run: sudo apt-get update && sudo apt-get install -y minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf
       - run: go vet ./... && go test ./...
       - name: build unsigned
         run: |
