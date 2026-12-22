@@ -344,7 +344,7 @@ func TestBindRefusesNonUTF8(t *testing.T) {
 }
 
 // #344: every TCP listener binds loopback, and PID 1 binds it only after the firewall, whose port_allow set picks the
-// uids that may connect: until then any uid could.
+// uids that may connect: until then any uid could. Each firewall restart restarts it, so it has no start limit.
 func TestTCPEntries(t *testing.T) {
 	n := 0
 	for _, e := range Inventory() {
@@ -356,7 +356,8 @@ func TestTCPEntries(t *testing.T) {
 			// [Install], which would make install.sh enable a template with no instance
 			u := Files(Inventory())["systemd/"+e.Unit()]
 			if !reTCPTemplate.MatchString(e.Path) || !strings.Contains(u, "\nRequires=agentbox-firewall.service\nAfter=agentbox-firewall.service\n") ||
-				!strings.Contains(u, "\nFileDescriptorName="+e.FDName+"\n") || strings.Contains(u, "ListenStream=") || strings.Contains(u, "[Install]") {
+				!strings.Contains(u, "\nStartLimitIntervalSec=0\n") || !strings.Contains(u, "\nFileDescriptorName="+e.FDName+"\n") ||
+				strings.Contains(u, "ListenStream=") || strings.Contains(u, "[Install]") {
 				t.Errorf("%s: %s", e.Path, u)
 			}
 			continue
@@ -367,7 +368,7 @@ func TestTCPEntries(t *testing.T) {
 			t.Errorf("%s: a TCP listener must be on 127.0.0.1: %v", e.Path, err)
 		}
 		u := Files(Inventory())["systemd/"+e.Unit()]
-		for _, l := range []string{"Requires=agentbox-firewall.service", "After=agentbox-firewall.service", "ListenStream=" + e.Path,
+		for _, l := range []string{"Requires=agentbox-firewall.service", "After=agentbox-firewall.service", "StartLimitIntervalSec=0", "ListenStream=" + e.Path,
 			"FileDescriptorName=" + e.FDName, "Service=" + e.Service, "WantedBy=sockets.target"} {
 			if !strings.Contains("\n"+u, "\n"+l+"\n") {
 				t.Errorf("%s: no line %q in:\n%s", e.Unit(), l, u)

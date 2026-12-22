@@ -265,6 +265,10 @@ norow() { sql "DELETE FROM set_elements WHERE element = '65534 . 45999';"; nft d
 check "a port tuple whose row comes half a second before its element, as an app's first start writes them, is no alteration: fwcheck looks again" 'row
   { sleep 0.5; nft add element inet agentbox port_allow "{ 65534 . 45999 }"; } & $A fwcheck; r=$?; wait; norow; [ $r = 0 ]'
 check "  ... and one whose element never comes is" 'row; $A fwcheck; r=$?; norow; [ $r != 0 ] && [ "$(pa)" = "$PA" ] && $A fwcheck'
+# each firewall restart restarts the TCP sockets through Requires=: systemd's limit, 5 starts in 10 s, left them failed
+check "eight firewall restarts in a row leave the TCP sockets listening: none has a start limit" 'for i in 1 2 3 4 5 6 7 8; do systemctl restart agentbox-firewall.service || exit 1; done
+  for i in 1 2 3 4 5 6 7 8 9 10; do $A fwcheck && break; sleep 1; done
+  for u in $TCPS; do echo "$u $(systemctl show -P ActiveState $u) $(systemctl show -P StartLimitIntervalUSec $u)"; systemctl is-active -q $u && [ "$(systemctl show -P StartLimitIntervalUSec $u)" = 0 ] || exit 1; done'
 altered "ntfy.service under another uid" 'mkdir -p /run/systemd/system/ntfy.service.d && printf "[Service]\nUser=nobody\n" > /run/systemd/system/ntfy.service.d/gate.conf && systemctl daemon-reload' 'rm -r /run/systemd/system/ntfy.service.d && systemctl daemon-reload'
 altered "ip_local_reserved_ports cleared" 'echo 0 > /proc/sys/net/ipv4/ip_local_reserved_ports'
 altered "nftables.service unmasked" 'systemctl unmask nftables.service' 'systemctl mask nftables.service'

@@ -7,6 +7,8 @@
 Description=agentbox socket %i
 Requires=agentbox-firewall.service
 After=agentbox-firewall.service
+# each restart of the firewall restarts it: past systemd's limit of 5 starts in 10 s it would stay down
+StartLimitIntervalSec=0
 
 [Socket]
 FileDescriptorName=ingress

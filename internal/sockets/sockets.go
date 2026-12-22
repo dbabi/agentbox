@@ -236,8 +236,8 @@ func Files(inv []Entry) map[string]string {
 }
 
 // tcpUnit is a TCP entry's .socket unit. PID 1 binds it only once the firewall is up: until then nothing keeps other
-// uids from connecting (§6.1 port_allow). Requires= also stops the socket while a repair restarts the firewall. A
-// template's instances get their address from a drop-in, and their service is the instance's.
+// uids from connecting (§6.1 port_allow). Requires= also stops the socket while a repair restarts the firewall, so it
+// has no start limit. A template's instances get their address from a drop-in, and their service is the instance's.
 func tcpUnit(e Entry) string {
 	if templated(e.Path) {
 		return fmt.Sprintf(`# %s (ARCHITECTURE.md §2.1).
@@ -249,6 +249,8 @@ func tcpUnit(e Entry) string {
 Description=agentbox socket %%i
 Requires=agentbox-firewall.service
 After=agentbox-firewall.service
+# each restart of the firewall restarts it: past systemd's limit of 5 starts in 10 s it would stay down
+StartLimitIntervalSec=0
 
 [Socket]
 FileDescriptorName=%s
@@ -261,6 +263,8 @@ FileDescriptorName=%s
 Description=agentbox socket %s
 Requires=agentbox-firewall.service
 After=agentbox-firewall.service
+# each restart of the firewall restarts it: past systemd's limit of 5 starts in 10 s it would stay down
+StartLimitIntervalSec=0
 
 [Socket]
 ListenStream=%s
