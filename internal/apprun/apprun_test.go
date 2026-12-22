@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -165,7 +166,7 @@ func mustArgv(t *testing.T, cmd ...string) string {
 }
 
 // app-shim: a failed check is 78 with no socket; else in.sock is 0660, READY follows the bind, and each connection
-// relays both ways to the app's port, half-closes included; past MaxConns a connection is closed at once.
+// relays both ways to the app's port, half-closes included; past MaxConns a connection waits until one ends.
 func TestShim(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "shim") // a socket path must fit sun_path
 	if err != nil {
@@ -184,12 +185,14 @@ func TestShim(t *testing.T) {
 	}
 	defer app.Close()
 	hold := make(chan struct{})
-	go func() { // the app: echoes each connection, upper-cased, until its client half-closes, then writes "end"
+	var taken atomic.Int32 // the connections the app took
+	go func() {            // the app: echoes each connection, upper-cased, until its client half-closes, then writes "end"
 		for {
 			c, err := app.Accept()
 			if err != nil {
 				return
 			}
+			taken.Add(1)
 			go func() {
 				defer c.Close()
 				b, _ := io.ReadAll(c)
@@ -230,7 +233,7 @@ func TestShim(t *testing.T) {
 		t.Fatalf("relay: %q %v", got, err)
 	}
 	var held []*net.UnixConn
-	for i := 0; i < MaxConns; i++ {
+	for i := 0; i < MaxConns+1; i++ {
 		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: sock, Net: "unix"})
 		if err != nil {
 			t.Fatal(err)
@@ -239,10 +242,12 @@ func TestShim(t *testing.T) {
 		c.CloseWrite()
 		held = append(held, c)
 	}
-	time.Sleep(200 * time.Millisecond) // the shim takes each, and each dials the app
-	// closed with "over" unread, so Linux resets it where other systems end it
-	if got, err := call("over"); got != "" || err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Errorf("connection %d: %q %v, want closed at once", MaxConns+1, got, err)
+	for end := time.Now().Add(5 * time.Second); taken.Load() < 1+MaxConns && time.Now().Before(end); { // hello's, then these
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond) // time for the shim to dial the app for one more, which it must not
+	if n := taken.Load() - 1; n != MaxConns {
+		t.Errorf("the app has %d connections at once, want %d", n, MaxConns)
 	}
 	close(hold)
 	for _, c := range held {

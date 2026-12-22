@@ -20,7 +20,7 @@ const (
 	// SockName is the socket the shim binds in its dir, /run/agentbox-apps/<M>/in on the host (§2.1).
 	SockName = "in.sock"
 	// MaxConns is how many connections the shim relays at once, as systemd-socket-proxyd -c in front of it does; one
-	// more is closed at once.
+	// more waits for a slot.
 	MaxConns = 64
 	dialWait = 5 * time.Second
 )
@@ -62,17 +62,14 @@ func listen(p string) (*net.UnixListener, error) {
 func relay(ln *net.UnixListener, addr string) error {
 	slots := make(chan struct{}, MaxConns)
 	for {
+		// before the accept: socket-proxyd counts a connection gone before its slot here is free, so one more waits in
+		// the backlog, never closed while proxyd has room
+		slots <- struct{}{}
 		nc, err := broker.AcceptRetry(ln, "app-shim") // a full fd table backs off, never ends the listener (§2.1)
 		if err != nil {
 			return err
 		}
 		c := nc.(*net.UnixConn)
-		select {
-		case slots <- struct{}{}:
-		default:
-			c.Close() // past the cap: socket-proxyd's own cap is the same, so only a peer other than it gets here
-			continue
-		}
 		go func() {
 			defer func() { <-slots }()
 			pipe(c, addr)
