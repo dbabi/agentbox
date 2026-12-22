@@ -5,7 +5,7 @@
 // live table is the one the ruleset makes. Check is fwcheck: the normalized stateless hash, the static sets, the sets
 // rootd fills (compared to rootd.db's set_elements rows, Appendix E), the reserved loopback ports and the masked
 // nftables.service. Refill makes the exact sets (port_allow, allow_private*) match rootd.db; rootd runs it at start,
-// before READY=1, next to its own dst set refill (internal/rootd/resolve).
+// before READY=1, next to its own dst set refill (internal/rootd/resolve), on its timer, and at an app's start.
 package fw
 
 import (
@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -621,6 +622,9 @@ func Load() error {
 	return err
 }
 
+// setsSettle is how long Check waits before its second look at rootd's sets.
+const setsSettle = time.Second
+
 // Check is fwcheck; it returns every problem found, or an error if it could not look.
 func Check(db string, now time.Time) ([]string, error) {
 	t, bad, err := verifyTable()
@@ -628,13 +632,24 @@ func Check(db string, now time.Time) ([]string, error) {
 		return nil, err
 	}
 	if t.Elems != nil {
-		boot, off := Clock()
-		rows, step, err := readDB(db, boot, off)
+		start := time.Now()
+		sets, err := settled(func() ([]string, error) {
+			boot, off := Clock()
+			rows, step, err := readDB(db, boot, off)
+			if err != nil {
+				return nil, err
+			}
+			// a wall step since rootd's last write moved now, not the kernel's timeouts: compare on the rows' clock
+			return Compare(t.Elems, rows, now.Add(time.Since(start)-time.Duration(step)*time.Millisecond)), nil
+		}, func() (err error) {
+			time.Sleep(setsSettle)
+			t, err = live()
+			return err
+		})
 		if err != nil {
 			return nil, err
 		}
-		// a wall step since rootd's last write moved now, not the kernel's timeouts: compare on the rows' clock
-		bad = append(bad, Compare(t.Elems, rows, now.Add(-time.Duration(step)*time.Millisecond))...)
+		bad = append(bad, sets...)
 	}
 	if b, err := os.ReadFile(reservedSysctl); err != nil || !ReservedOK(string(b)) {
 		bad = append(bad, fmt.Sprintf("%s is %q, not covering %d-%d", reservedSysctl, strings.TrimSpace(string(b)), ReservedLo, ReservedHi))
@@ -643,6 +658,20 @@ func Check(db string, now time.Time) ([]string, error) {
 		bad = append(bad, fmt.Sprintf("nftables.service is %q, not masked (its config and ExecStop flush the whole ruleset)", strings.TrimSpace(string(s))))
 	}
 	return bad, nil
+}
+
+// settled is look's answer, and look's again after again when the first found a difference. rootd writes a port tuple's
+// row before its element while the box runs, at an app's first start (§6.1), so a look between the two finds one that is
+// gone a moment later: only a difference that stays is an altered set, which restarts the firewall and kills every task.
+func settled(look func() ([]string, error), again func() error) ([]string, error) {
+	bad, err := look()
+	if err != nil || len(bad) == 0 {
+		return bad, err
+	}
+	if err := again(); err != nil {
+		return nil, err
+	}
+	return look()
 }
 
 // RefillScript returns the nft commands that make the exact sets match rootd's rows: add what is missing, delete what
@@ -700,8 +729,14 @@ func RecordFixed(db *sql.DB) error {
 	return nil
 }
 
+// refillMu runs one Refill at a time: rootd's timer and an app's start each run one, and one that read the rows before
+// the other's row came would delete its element.
+var refillMu sync.Mutex
+
 // Refill runs RefillScript on rootd's open rootd.db as one nft transaction.
 func Refill(db *sql.DB) error {
+	refillMu.Lock()
+	defer refillMu.Unlock()
 	rows, err := ReadRows(db)
 	if err != nil {
 		return err

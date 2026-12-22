@@ -246,12 +246,20 @@ func TestDropIns(t *testing.T) {
 	app := App{M: 7, Owner: "claude", OwnerN: 1, Name: "web", State: "stopped"}
 	want = strings.ReplaceAll(a.UserDropIn(), "/xdg/claude/", "/xdg/app-7/")
 	want = strings.Replace(want, "StartLimitIntervalSec=0\n", "StartLimitIntervalSec=0\nWants=agentbox-proxy.service\nAfter=agentbox-proxy.service\n", 1)
+	// Quadlet reads only the app's root-owned dir: never /run/user/<uid>/containers/systemd, which the app's uid writes,
+	// nor /etc/containers/systemd/users
+	want += "Environment=QUADLET_UNIT_DIRS=/var/lib/agentbox/control/xdg/app-7/config/containers/systemd\n"
 	if d := app.UserDropIn(); d != want || app.userDropIn() != "/etc/systemd/system/user@71007.service.d/50-agentbox.conf" ||
 		app.sliceDropIn() != "/etc/systemd/system/user-71007.slice.d/50-agentbox.conf" {
 		t.Errorf("an app's user@ drop-in:\n%s\nwant\n%s", d, want)
 	}
 	if unit, _, _ := strings.Cut(app.UserDropIn(), "[Service]\n"); strings.Contains(unit, "Requires=agentbox-proxy") {
 		t.Errorf("an app's user manager requires the proxy, so a proxy stop would stop its pod:\n%s", unit)
+	}
+	// PID 1 binds its ingress port on 127.0.0.1 alone, from its own instance's drop-in and wants link
+	if d := app.IngressDropIn(); d != "# Written by agentbox from rootd's apps table (ARCHITECTURE.md §2.1): app-7's ingress port.\n[Socket]\nListenStream=127.0.0.1:45007\n" ||
+		app.ingressDropIn() != "/etc/systemd/system/agentbox-ingress@7.socket.d/50-agentbox.conf" || app.ingressWants() != "/etc/systemd/system/sockets.target.wants/agentbox-ingress@7.socket" {
+		t.Errorf("an app's ingress socket: %s, %s:\n%s", app.ingressDropIn(), app.ingressWants(), d)
 	}
 	if c := app.StorageConf(); c != "[storage]\ndriver = \"overlay\"\ngraphroot = \"/var/lib/agentbox/data/images/app-7/storage\"\nrunroot = \"/run/user/71007/containers\"\n" {
 		t.Errorf("an app's storage.conf:\n%s", c)

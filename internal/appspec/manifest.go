@@ -24,7 +24,7 @@ const (
 	MaxContainerfile  = 64 << 10
 )
 
-// ShimPort is the pod shim's egress listener (#27): no app may take it.
+// ShimPort is the pod shim's egress listener, 127.0.0.1:8080 in the app's network namespace (#750): no app may take it.
 const ShimPort = 8080
 
 // Manifest is agentbox-app.json: {v: 1, port, exposure, egress}. Port is the app's own listen port in its pod, exposure

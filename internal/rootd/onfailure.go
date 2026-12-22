@@ -19,7 +19,7 @@ import (
 // onfailureSchema is the triage of failed units (§7, #755): the triage agent an admin named, by name and N (one row, or
 // none: off), each unit's last struct and when its ntfy alert last went out, and the queue. A queue row is one failure
 // rootd will start a triage task for: agentboxd claims it under a task id rootd mints (onfailure.wait), then task.start
-// starts it. An app's row (#27) keeps its M and its owner's N, so only that owner's claim takes it. A row goes once the
+// starts it. An app's row (apprun.go) keeps its M and its owner's N, so only that owner's claim takes it. A row goes once the
 // caps no longer count it: 24 h after it came when no task started, else 24 h after its start once its task ended.
 const onfailureSchema = `
 CREATE TABLE IF NOT EXISTS onfailure(id INTEGER PRIMARY KEY CHECK(id = 1), agent TEXT NOT NULL, n INTEGER NOT NULL CHECK(n BETWEEN 1 AND 999),
@@ -133,9 +133,10 @@ func (s *server) unitFailed(r request, p peer) reply {
 	return reply{"ok": true, "queued": queued}
 }
 
-// queueApp queues app m's failure (#27 calls it for a failed pod): the struct named app:<name>, from rootd's own apps
-// row, keyed by M and its owner's N, only when the triage agent is that owner, so a box-wide triage agent never
-// learns another agent's app (C-G7). It reports whether a row was queued. Its ALERT and alert are #27's app_failed.
+// queueApp queues app m's failure (appFailure calls it for a failed pod): the struct named app:<name>, from rootd's own
+// apps row, keyed by M and its owner's N, only when the triage agent is that owner, so a box-wide triage agent never
+// learns another agent's app (C-G7). It reports whether a row was queued. Its ALERT and alert are appFailure's
+// app_failed.
 func (s *server) queueApp(m int64, st onfailure.Struct) (bool, error) {
 	var name, state string
 	var ownerN int64

@@ -1,0 +1,26 @@
+# Written by agentbox rootd from app-3's row in rootd.db (ARCHITECTURE.md §4.2); rootd rewrites it.
+[Unit]
+Description=agentbox app-3 ingress shim
+
+[Container]
+ContainerName=app-3-shim
+Pod=app-3.pod
+Rootfs=/var/lib/agentbox/control/apps/shim-root
+Network=app-3-app.container
+User=71003
+Group=71003
+DropCapability=all
+NoNewPrivileges=true
+SeccompProfile=/var/lib/agentbox/control/seccomp-task.json
+ReadOnly=true
+HealthCmd=none
+Notify=true
+Volume=/var/lib/agentbox/current/bin/agentbox:/agentbox:ro
+Entrypoint=/agentbox
+PidsLimit=64
+Volume=/run/agentbox-apps/3/in:/in:rw,nosuid,nodev,noexec
+LogDriver=journald
+Exec=app-shim --port 8000
+
+[Service]
+Environment=TMPDIR=/var/lib/agentbox/data/images/app-3/storage

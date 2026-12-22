@@ -32,6 +32,7 @@ import (
 type deployRig struct {
 	*gitRig
 	ws, casDir, base, cfg string
+	rt                    *fakeRuntime
 }
 
 const (
@@ -51,6 +52,7 @@ func newDeployRig(t *testing.T) *deployRig {
 		return errors.New("no podman in the deploy rig")
 	}
 	g.s.stopBuilds = func(accounts.App, bool) error { t.Error("a build stop ran"); return nil }
+	g.rt = withRuntime(t, g.s, g.dir) // a deploy stops and starts the app's pod
 	return g
 }
 

@@ -194,10 +194,11 @@ func TestRootdUnitSandbox(t *testing.T) {
 		old, new string
 		ok       bool
 	}{
-		"gains /run/agentbox-apps":     {"/run/user /srv\n", "/run/user /srv -/run/agentbox-apps\n", true},
-		"loses /srv":                   {"/run/user /srv\n", "/run/user\n", false}, // the app stores (#746)
-		"gains /etc":                   {"/run/user /srv\n", "/run/user /srv /etc\n", false},
-		"gains /srv/x":                 {"/run/user /srv\n", "/run/user /srv /srv/x\n", false},
+		"loses /run/agentbox-apps":     {"/run/user /srv -/run/agentbox-apps\n", "/run/user /srv\n", true},
+		"loses /srv":                   {"/run/user /srv -/run/agentbox-apps\n", "/run/user -/run/agentbox-apps\n", false}, // the app stores (#746)
+		"gains /etc":                   {"/run/user /srv -/run/agentbox-apps\n", "/run/user /srv -/run/agentbox-apps /etc\n", false},
+		"gains /srv/x":                 {"/run/user /srv -/run/agentbox-apps\n", "/run/user /srv -/run/agentbox-apps /srv/x\n", false},
+		"gains /run/agentbox-apps/x":   {"/run/user /srv -/run/agentbox-apps\n", "/run/user /srv -/run/agentbox-apps /run/agentbox-apps/x\n", false},
 		"a second ReadWritePaths line": {"PrivateTmp=yes\n", "PrivateTmp=yes\nReadWritePaths=/boot\n", false},
 		"a new BindPaths line":         {"PrivateTmp=yes\n", "PrivateTmp=yes\nBindPaths=/bootpart\n", false},
 		"a new [Unit] line":            {"JobRunningTimeoutSec=3min\n", "JobRunningTimeoutSec=3min\nConditionPathExists=/var/lib/agentbox\n", true},

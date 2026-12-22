@@ -111,6 +111,9 @@ type Config struct {
 	DecideSock string
 	// AppImages holds each app's image store, app-<M>, where its builds run (#748); "" is accounts.App.Images's dir
 	AppImages string
+	// AppRun holds the apps' run dirs, <M>/in ("" is apprun.RunDir), and AppUnits each app's Quadlet dir, app-<M>, and
+	// the shim root ("" is the app's XDG config dir and apprun.ShimRoot): tests set them
+	AppRun, AppUnits string
 }
 
 // Socket names: each .socket unit sets FileDescriptorName= to one of these.
@@ -340,6 +343,9 @@ func Run(cfg Config) error {
 	if err := fw.RecordFixed(db); err != nil { // the fixed port_allow rows, before the refill puts them in the set
 		return fmt.Errorf("port_allow rows: %v", err)
 	}
+	if err := syncAppPorts(db, nil); err != nil { // the apps' tuples too (§6.1): an admin may have come or gone
+		log.Printf("apps' port_allow rows: %v; the refill keeps the rows rootd.db has", err)
+	}
 	res, err := refill(db, svc)
 	if err = startRefill(err, cfg.Alert); err != nil {
 		return fmt.Errorf("sets do not match rootd.db: %v", err)
@@ -357,7 +363,7 @@ func Run(cfg Config) error {
 		denyHour: da, denyTask: dt,
 		store: accounts.EnsureStore, storeApp: accounts.EnsureAppStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
-		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting,
+		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse,
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
 		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS}
 	s.recreateCache = s.recreateCacheStore
@@ -411,6 +417,7 @@ func Run(cfg Config) error {
 		return fmt.Errorf("pending rows approved unsigned: %v", err)
 	}
 	s.reconcileStart()     // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
+	s.reconcileApps()      // every live app's units from its row as recovery left it, before any user manager starts
 	s.expirePasskeys(true) // no registration window outlives a rootd (§5.4)
 	s.sweepCAS()           // after recovery's final moves, before any binding: nothing live holds the store yet (#738)
 	s.ensureBases()        // bases.list before system.info's first read (#173)
@@ -427,6 +434,7 @@ func Run(cfg Config) error {
 		return err
 	}
 	go s.checkCreds()              // after READY=1: a TPM unseal takes a while, and no start waits on the check
+	go s.appsUp()                  // after READY=1: the app user managers order after rootd
 	go s.phoneStatus()             // the serve check at start (§5.4): it logs the state, or an ALERT
 	go s.sweepLoop(ctx)            // recovery's sweep, every 60 s: approved rows to the runner, executing ones to Reconcile
 	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
@@ -556,8 +564,12 @@ type server struct {
 	alerted      bool
 	inconsistent func() (bool, error)
 	qrescan      func() error
-	qlimit       func() error         // quota.Refresh, on each consistent check; nil: none
-	qcounting    func() (bool, error) // quota.Counting, when a check reads the flag 0 with the fence up (#516); nil: none
+	qlimit       func() error // quota.Refresh, on each consistent check; nil: none
+	// qparent is 2/0's referenced bytes and limit (quota.ParentUse), for ALERT shared_stores_full; nil: none.
+	// fullAlerted is that alert's episode, under fenceMu as the checks are.
+	qparent     func() (rfer, limit uint64, err error)
+	fullAlerted bool
+	qcounting   func() (bool, error) // quota.Counting, when a check reads the flag 0 with the fence up (#516); nil: none
 
 	// the Go module cache (cache.go): whether the proxy unit runs, how rootd re-makes an empty store without it, and the
 	// store's own limit (quota.LimitSubvol)
@@ -605,6 +617,13 @@ type server struct {
 	appLocks   keyLocks
 	podman     podmanRun
 	stopBuilds func(a accounts.App, start bool) error
+	// the app runtime (apprun.go): each app's start and stop count (appGen), the agentbox-admin members' uids and the
+	// port tuples' nft refill (nil: adminUIDs and fw.Refill), and no failure watches (tests)
+	appGensMu   sync.Mutex
+	appGens     map[int]int64
+	admins      func() ([]int, error)
+	refillPorts func() error
+	noAppWatch  bool
 
 	// approve.sock (#353): the open connections, and the ALERTs and ntfy alert its refused lines raised
 	approveConns connSet

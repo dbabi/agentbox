@@ -72,6 +72,8 @@ const usage = `usage:
   agentbox task undo --task T   (admin: the signed restore of the workspace to that task's start; an approver runs agentbox approve ID)
   agentbox taskrun   (the task container's PID 1)
   agentbox attachrun --session S -- CLI [ARGS...]   (an attach session container's PID 1)
+  agentbox app-exec COMMAND   (an app container's entrypoint: the boundary check, then the image's command)
+  agentbox app-shim --port P   (an app pod's ingress shim: the boundary check, then in.sock to the app's port)
   agentbox secretscan --dir D   (rootd's workspace credential scan, in its no-network unit: a JSON report on stdout)
   agentbox proxy   (agentbox-proxy.service: the tasks' CONNECT egress, on the box)
   agentbox keys   (agentbox-keys.service: the LLM broker, on the box)
@@ -224,6 +226,10 @@ func run(args []string) error {
 		return cmdSecretscan(args[1:])
 	case "taskrun":
 		return cmdTaskrun(args[1:])
+	case "app-exec":
+		return cmdAppExec(args[1:])
+	case "app-shim":
+		return cmdAppShim(args[1:])
 	case "attachrun":
 		return cmdAttachrun(args[1:])
 	case "proxy":
