@@ -4,7 +4,7 @@
 So are passkey registration, the laptop's confirmation, passkey revocation, phone approvals and the approval page.
 They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI, and the approval page in headless Chrome on a Mac with a software passkey.
 No real tailnet, phone or mobile browser has run them yet (issue #661).
-Of the operations a phone may approve, a box runs only an agent's restore of a clean workspace snapshot so far (milestone 7), so most approvals still come from the laptop ([Approvals](Approvals.md)).
+Of the operations a phone may approve, a box runs two so far (milestone 7): an agent's restore of a clean workspace snapshot, and an agent's write that replaces one of its app's files. Most approvals still come from the laptop ([Approvals](Approvals.md)).
 
 The phone reaches the box over [Tailscale](https://tailscale.com), a private network of your own devices.
 The phone path is off until you run `agentbox phone setup`.
@@ -198,7 +198,7 @@ The page writes the agent's text only as text, so markup in it can't run or chan
 
 ## Not built yet
 
-- An operation a phone may approve that a box runs. [Architecture](Architecture.md) describes the four.
+- Memory writes and forgets, the other two operations a phone may approve (milestone 8). [Architecture](Architecture.md) describes the four.
 - A run on a real tailnet, with the ntfy app and a passkey on a real phone (issue #661).
 - Updates for Tailscale itself. agentbox doesn't install or update its package, so keep it up to date yourself.
 
