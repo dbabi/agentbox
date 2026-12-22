@@ -55,7 +55,7 @@ type Config struct {
 	GenDir         string        // the release's gen/: the files generated from the op registry (ops.Check)
 	UnitsDir       string        // the release's systemd/: the units unit.failed may name (#755); "" is beside GenDir
 	SealCrash      func(string)  // AGENTBOX_TEST_CRASH: audit.Files' seal points and the pending points (#351); nil in production
-	TestWrite      Effect        // AGENTBOX_TEST_GATE_EFFECT: file.write's effect on a test box, its one executor; nil in production
+	TestWrite      Effect        // AGENTBOX_TEST_GATE_EFFECT: a test effect in place of file.write's own executor (#28); nil in production
 	TestApps       []string      // AGENTBOX_TEST_APPS: the <agent>/<app> pairs rootd makes apps of on a test box (#746); none in production
 	RawAudit       bool          // AGENTBOX_TEST_AUDIT_RAW: INTENT args without their audit classes (test VMs only)
 	Tasks          TaskConfig    // task.start and task.stop (§4.2)

@@ -136,7 +136,7 @@ func TestCedarObject(t *testing.T) {
 	if n != 0 || g.asks() != 0 || strings.Contains(g.chain(), `"type":"INTENT"`) {
 		t.Fatalf("a malformed cedar object left %d denials, %d asks or an INTENT", n, g.asks())
 	}
-	// the well-formed ones get past it, to the floor (file.write has no executor here), a failed read's epochs too
+	// the well-formed ones get past it, to the floor (the path names no app of claude's here), a failed read's epochs too
 	for _, good := range []string{obj(o, c, dn, pd, te), obj(o, c, dn, pd, `"taintEpochs":{}`), obj(`"outcome":"ask"`, `"cause":"spend"`, dn, pd, te),
 		obj(`"outcome":"deny"`, c, `"denial":`+den(cedarDeny), pd, te), obj(`"outcome":"deny"`, c, `"denial":`+den(ops.Deny(ops.PolicyError, "", ops.Slots{Op: "file.write", By: "cedar"})), pd, te),
 		obj(`"outcome":"deny"`, c, `"denial":`+den(ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "file.write", By: "cedar"})), pd, te),
