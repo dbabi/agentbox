@@ -382,7 +382,8 @@ func Dirs(w, rel string) error {
 }
 
 // Keep removes every file of lists dir that snapshot s doesn't hold, and apt's lock and partial dir, so whatever reads
-// the dir after (a plan unit, the build's nspawn) reads only what Verify checked.
+// the dir after (a plan unit, the build's nspawn) reads only what Verify checked. It leaves an empty partial dir: the
+// apt package has that dir, and dpkg can't make it on the build's read-only bind when apt itself is upgraded (#126).
 func Keep(dir string, s *Snapshot) error {
 	keep := map[string]bool{}
 	for _, o := range s.Origins {
@@ -401,7 +402,7 @@ func Keep(dir string, s *Snapshot) error {
 			}
 		}
 	}
-	return nil
+	return Mkdirs(dir, "partial")
 }
 
 // ReadPrev reads each suite's InRelease Date from the snapshot record rootd keeps (Current), or none.
