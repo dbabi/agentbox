@@ -781,7 +781,8 @@ func TestAdminUIDsFrom(t *testing.T) {
 }
 
 // rootd's start rewrites every live app's units from its row: [Install] only for a running one, the containers only
-// with the command a start kept for the row's image, and the run dirs of a running one; nothing calls systemctl.
+// with the command a start kept for the row's image, and the run dirs of a running one. A stopped or retired app's run
+// dirs go, unless its pod still runs, which appsUp stops. Nothing calls systemctl.
 func TestReconcileApps(t *testing.T) {
 	g := newGitRig(t)
 	f := withRuntime(t, g.s, g.dir)
@@ -794,7 +795,21 @@ func TestReconcileApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.take()
-	g.s.reconcileApps()
+	left := func(state string, live, gone bool) {
+		t.Helper()
+		dir := filepath.Join(g.dir, "run", strconv.Itoa(b.M))
+		must(t, os.MkdirAll(filepath.Join(dir, "in"), 0o711))
+		if _, err := g.s.db.Exec(`UPDATE apps SET state=? WHERE m=?`, state, b.M); err != nil {
+			t.Fatal(err)
+		}
+		f.setLive(b, apprun.AppUnit(b), live)
+		g.s.reconcileApps()
+		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) != gone {
+			t.Errorf("the run dirs of a %s app (its pod runs: %v): %v", state, live, err)
+		}
+	}
+	left("stopped", true, false)
+	left("stopped", false, true)
 	if got := f.take(); len(got) != 0 {
 		t.Errorf("systemctl ran: %q", got)
 	}
@@ -833,6 +848,7 @@ func TestReconcileApps(t *testing.T) {
 			t.Errorf("shim root %s: %v", e, err)
 		}
 	}
+	left("retired", false, true)
 }
 
 // ALERT shared_stores_full (§11): once at 92% of 2/0's limit, not again while above 85%, again after a dip below.

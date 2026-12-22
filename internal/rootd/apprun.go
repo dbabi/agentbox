@@ -642,10 +642,11 @@ func (s *server) appsUp() {
 
 // reconcileApps is rootd's app step before READY=1 (§4.2): every live app's Quadlet files rewritten from its row, with
 // the command its last start kept, and the shim root. No user manager runs yet at boot, so nothing here calls
-// systemctl; appsUp does, after READY=1. A running app's run dirs and log are made here, for its [Install] start. A
-// running app with no command kept for the row's image (a deploy recorded it, and rootd stopped before its start)
-// gets no [Install]: the boot would start the container files of the image before, and appsUp's start would find
-// them running. appsUp writes all three and starts it.
+// systemctl; appsUp does, after READY=1. A running app's run dirs and log are made here, for its [Install] start, and
+// any other app's run dirs go: an op, or an agent.remove, that rootd's stop cut off can leave them. A running app with
+// no command kept for the row's image (a deploy recorded it, and rootd stopped before its start) gets no [Install]: the
+// boot would start the container files of the image before, and appsUp's start would find them running. appsUp writes
+// all three and starts it.
 func (s *server) reconcileApps() {
 	if err := apprun.EnsureShimRoot(s.shimRoot()); err != nil {
 		log.Printf("apps at start: %s: %v", s.shimRoot(), err)
@@ -656,6 +657,11 @@ func (s *server) reconcileApps() {
 		return
 	}
 	for _, a := range apps {
+		if a.State != "running" && !s.appLive(a) {
+			if err := os.RemoveAll(filepath.Join(s.appRun(), strconv.Itoa(a.M))); err != nil {
+				log.Printf("apps at start: %s: its run dirs: %v", a.User(), err)
+			}
+		}
 		if !a.Live() || a.Image == "" {
 			continue
 		}
