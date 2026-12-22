@@ -333,7 +333,15 @@ func TestBodiesInFlight(t *testing.T) {
 		t.Cleanup(func() { l.Close() })
 		s := &Server{Ledger: l, Transport: tr, Upstream: map[string]string{"anthropic": up.URL}, Key: func(string) string { return fakeKey },
 			Audit: func(map[string]any) error { return nil }, Limits: func(string) (Limits, error) { return Limits{}, nil }}
-		srv := httptest.NewServer(s.Handler(task))
+		// a writer that takes no read deadline: broker.Paced, which TestBodySlotsPerAgent checks, would cut the bodies that a
+		// starved host is slow to send
+		h := s.Handler(task)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(struct {
+				http.ResponseWriter
+				http.Flusher
+			}{w, w.(http.Flusher)}, r)
+		}))
 		t.Cleanup(srv.Close)
 		return srv, s
 	}
