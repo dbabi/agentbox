@@ -286,7 +286,6 @@ func matchGzip(t *testing.T, b []byte) {
 
 // Past InflateBlocks blocks, each further block needs InflateBlockBytes decoded before it, exactly; and blocks of
 // nothing cost the decode no allocation, also after 31 MiB of zeros, which would give a bound on bytes 31 MiB of room.
-// Unzlib stops at the same block, and counts them.
 func TestGunzipBlockBound(t *testing.T) {
 	read := func(b []byte) (int64, error) {
 		zr, err := Gunzip(bytes.NewReader(b))
@@ -322,8 +321,16 @@ func TestGunzipBlockBound(t *testing.T) {
 		{data, InflateBlocks + 4, ErrInflate},
 		{data[:len(data)-1], InflateBlocks + 3, ErrInflate},
 	} {
-		if n, err := read(flushes(c.data, c.blocks)); err != c.err || err == nil && n != int64(len(c.data)) {
+		b := flushes(c.data, c.blocks)
+		if n, err := read(b); err != c.err || err == nil && n != int64(len(c.data)) {
 			t.Errorf("%d bytes in %d blocks: %d decoded, %v; want %v", len(c.data), c.blocks, n, err, c.err)
+		}
+		// Unzlib ends at the same block, and counts them (#760)
+		if err := unzlib.Reset(bufio.NewReader(bytes.NewReader(brokertest.Zlib(b, c.data)))); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := io.Copy(io.Discard, &unzlib); err != c.err || err == nil && n != int64(len(c.data)) || unzlib.Blocks() != int64(c.blocks) {
+			t.Errorf("%d bytes in %d blocks of zlib: %d decoded, %v, after %d blocks; want %v", len(c.data), c.blocks, n, err, unzlib.Blocks(), c.err)
 		}
 	}
 	for _, z := range []int{0, 1 << 20, 31 << 20} {
@@ -333,14 +340,6 @@ func TestGunzipBlockBound(t *testing.T) {
 		if a := allocs(func() { n, err = read(body) }); err != ErrInflate || n != int64(z) || a > 64<<10 {
 			t.Errorf("%d MiB of zeros, then blocks of nothing: %d decoded, %v, %d KiB allocated", z>>20, n, err, a>>10)
 		}
-	}
-	var u Unzlib
-	z := brokertest.Zlib(brokertest.EmptyBlocks(1<<20), nil)
-	if err := u.Reset(bufio.NewReader(bytes.NewReader(z))); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := io.Copy(io.Discard, &u); err != ErrInflate || n != 0 || u.Blocks() != InflateBlocks+1 {
-		t.Errorf("a zlib stream of blocks of nothing: %d decoded, %v, after %d blocks", n, err, u.Blocks())
 	}
 }
 

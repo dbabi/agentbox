@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/broker"
 	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/task"
 
@@ -720,6 +722,13 @@ func TestInPackBudget(t *testing.T) {
 		w.Close()
 		return z.Bytes()
 	}
+	allocated := func(f func()) uint64 {
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		f()
+		runtime.ReadMemStats(&m1)
+		return m1.TotalAlloc - m0.TotalAlloc
+	}
 	defer func(c, m int64) { inflateCap, inflateMax = c, m }(inflateCap, inflateMax)
 
 	// a file's objects share one budget, and a delta's inserts count against it as a whole object's body does
@@ -750,7 +759,8 @@ func TestInPackBudget(t *testing.T) {
 	// would hand a task. compress/zlib spent 356 ms and 995 MiB on the blocks
 	t.Run("blocks of nothing", func(t *testing.T) {
 		inflateCap = 8 << 30
-		blocks := brokertest.EmptyBlocks(10 + 1241*3379) // whole eights of them, so the stream can go on after its last byte
+		const eight = 1241                                // bytes: 8 blocks of 1,241 bits
+		blocks := brokertest.EmptyBlocks(10 + eight*3379) // whole eights of them, so the stream can go on after its last byte
 		var tail bytes.Buffer
 		fw, _ := flate.NewWriter(&tail, flate.BestCompression)
 		fw.Write([]byte(access))
@@ -769,14 +779,25 @@ func TestInPackBudget(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			put  func(ws string, b []byte) string
+			in   func(m *matcher, r io.Reader) (bool, error)
 			b    []byte
-		}{{"loose", func(ws string, b []byte) string { return object(ws, 1, b) }, z}, {"in a pack", pack, inPack}} {
+		}{{"loose", func(ws string, b []byte) string { return object(ws, 1, b) }, (*matcher).inLoose, z},
+			{"in a pack", pack, func(m *matcher, r io.Reader) (bool, error) { return m.inPack(r, 20) }, inPack}} {
 			ws := t.TempDir()
 			want := []Hit{{Path: tc.put(ws, tc.b), Unread: true}}
 			var hits []Hit
-			d, n := brokertest.Cost(func() { hits, err = Scan(ws, time.Time{}, []string{access}) })
-			if err != nil || !slices.Equal(hits, want) || d > brokertest.Refusal || n > 4<<20 {
-				t.Errorf("%s: %v %v after %v of CPU time and %d KiB, want %v within %v and 4 MiB", tc.name, hits, err, d, n>>10, want, brokertest.Refusal)
+			if n := allocated(func() { hits, err = Scan(ws, time.Time{}, []string{access}) }); err != nil || !slices.Equal(hits, want) || n > 4<<20 {
+				t.Errorf("%s: %v %v, %d KiB allocated, want %v within 4 MiB", tc.name, hits, err, n>>10, want)
+			}
+			// the scan decodes the blocks up to the bound and none past it, and what one costs is the time between two reads of
+			// the file, 8 blocks each, at the median. A host that takes the CPU away lengthens the few reads it falls in. A clock
+			// over the whole scan counts it all, and so does the process's CPU time in a VM, whose kernel can't see it (#845)
+			r := &laps{b: tc.b, n: eight}
+			_, err := tc.in(newMatcher([]string{access}), r)
+			slices.Sort(r.took)
+			d := r.took[len(r.took)/2] / 8 * broker.InflateBlocks
+			if err != broker.ErrInflate || r.read > (broker.InflateBlocks/8+2)*eight || d > brokertest.Refusal {
+				t.Errorf("%s: %v after %d bytes read, %v for %d blocks; want %v at most", tc.name, err, r.read, d, broker.InflateBlocks, brokertest.Refusal)
 			}
 		}
 	})
@@ -795,7 +816,7 @@ func TestInPackBudget(t *testing.T) {
 		}
 		var hits []Hit
 		var err error
-		if _, n := brokertest.Cost(func() { hits, err = Scan(ws, time.Time{}, []string{access}) }); err != nil || len(hits) != 1 || n > 4<<20 {
+		if n := allocated(func() { hits, err = Scan(ws, time.Time{}, []string{access}) }); err != nil || len(hits) != 1 || n > 4<<20 {
 			t.Fatalf("2,000 objects in a pack, 200 loose ones and 200 files: %v %v, %d KiB allocated, want the pack within 4 MiB", hits, err, n>>10)
 		}
 	})
@@ -823,6 +844,26 @@ func TestInPackBudget(t *testing.T) {
 			}
 		}
 	})
+}
+
+// laps hands out b in reads of n bytes, and times how long its reader takes from one read to the next.
+type laps struct {
+	b       []byte
+	n, read int
+	end     time.Time
+	took    []time.Duration
+}
+
+func (l *laps) Read(p []byte) (int, error) {
+	if l.read > 0 {
+		l.took = append(l.took, time.Since(l.end))
+	}
+	n := copy(p, l.b[:min(l.n, len(l.b))])
+	if n == 0 {
+		return 0, io.EOF
+	}
+	l.b, l.read, l.end = l.b[n:], l.read+n, time.Now()
+	return n, nil
 }
 
 // #123: an IDE task file, a nested repo, a gitdir file and the git dir it names, and a venv not named .venv each
