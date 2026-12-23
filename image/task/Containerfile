@@ -1,30 +1,38 @@
-# The task image (ARCHITECTURE.md §13, Appendix C): ubuntu:26.04, the apt tools, and mise's pinned tools.
-# shortcut: Go, the package managers and git only; the CLIs (claude, codex), the rest of the apt list and
-# Playwright join it with osbuild-image@ (weeks 11-12), which builds this file on the box.
-# Every input is pinned (§10 Supply chain): the base by digest, apt by an archive snapshot (ubuntu.sources), mise by
-# SHA-256 and its tools by mise.lock. internal/taskenv's TestImagePins checks each pin.
+# The task image (ARCHITECTURE.md §4.2, §13, Appendix C): ubuntu:26.04, the apt tools, the agent CLIs, a headless Chromium
+# and markitdown. osbuild-image@ builds it on the box, with no network (#757): rootd fetches every input first, and
+# mounts them read-only at /in, each checked against its pin. The base is pinned by digest; the .debs (packages) by the
+# snapshot in ubuntu.sources and InRelease.sha256; the archives by mise.lock and archives. TestImagePins checks each pin.
+# No USER, ENV, LABEL, VOLUME, HEALTHCHECK or ONBUILD: rootd refuses an image with one it doesn't know (internal/image).
 FROM docker.io/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
-# apt checks the archive's signature and every file's hash itself. The base has no CA bundle yet, so the snapshot
-# host's TLS certificate goes unchecked; the base's own sources use plain http.
-COPY ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
-RUN o='-o Acquire::https::snapshot.ubuntu.com::Verify-Peer=false' && apt-get update -qq $o && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends $o \
-      ca-certificates curl git python3 python3-pip nodejs npm >/dev/null && rm -rf /var/lib/apt/lists/*
-# mise, pinned by version and SHA-256 (release v2026.11.9, SHASUMS256.txt). A download that stalls for 60 s fails and
-# is tried again (#283).
-ARG TARGETARCH
-RUN set -e; case "$TARGETARCH" in \
-      arm64) a=arm64 s=b8dd05af6447cee933928664982a8cb2fa646e6951cfc8539db23ce2554a7b04 ;; \
-      amd64) a=x64 s=f13f3e5ec88807e0161669b3aa07a91d84478cdf1e95b5b92b63f85a25d42395 ;; \
-      *) echo "no mise for $TARGETARCH" >&2; exit 1 ;; esac; \
-    curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 -o /usr/local/bin/mise \
-      "https://github.com/jdx/mise/releases/download/v2026.11.9/mise-v2026.11.9-linux-$a"; \
-    echo "$s  /usr/local/bin/mise" | sha256sum -c -; chmod 0755 /usr/local/bin/mise
-COPY mise.toml /etc/mise/config.toml
-COPY mise.lock /etc/mise/mise.lock
-# Tools live in the read-only image, never in the task's tmpfs HOME.
-ENV MISE_DATA_DIR=/opt/mise MISE_CACHE_DIR=/tmp/mise-cache
-RUN mise install --yes && ln -s "$(mise where go)/bin/go" "$(mise where go)/bin/gofmt" /usr/local/bin/ && rm -rf /tmp/mise-cache
+RUN set -eu; export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8; \
+    apt-get -o APT::Sandbox::User=root install -qq -y --no-install-recommends /in/debs/*.deb; \
+    ln -s /usr/bin/fdfind /usr/local/bin/fd
+# Each archive's name is its URL's last element, and /in/archives holds this architecture's alone, so each pattern names
+# one file. tar runs as root: the files are root's, whoever the archive names.
+RUN set -eu; cd /in/archives; b=/usr/local/bin; x() { tar --no-same-owner -xzf "$@"; }; \
+    x claude-linux-*.tar.gz -C "$b" claude; \
+    x codex-package-*.tar.gz -C /usr/local bin/codex bin/codex-code-mode-host; \
+    x uv-*-linux-gnu.tar.gz -C "$b" --strip-components=1; \
+    unzip -q app-*-linux-gnu.zip ast-grep -d "$b"; \
+    x go[0-9]*.linux-*.tar.gz -C /opt; ln -s /opt/go/bin/go /opt/go/bin/gofmt "$b"; \
+    n=/usr/local/lib/node_modules/npm; mkdir -p "$n"; x npm-[0-9]*.tgz -C "$n" --strip-components=1; \
+    ln -s "$n/bin/npm-cli.js" "$b/npm"; ln -s "$n/bin/npx-cli.js" "$b/npx"; \
+    p=/opt/playwright/node_modules; mkdir -p "$p/@playwright/mcp" "$p/playwright" "$p/playwright-core"; \
+    x mcp-[0-9]*.tgz -C "$p/@playwright/mcp" --strip-components=1; \
+    x playwright-[0-9]*.tgz -C "$p/playwright" --strip-components=1; \
+    x playwright-core-[0-9]*.tgz -C "$p/playwright-core" --strip-components=1; \
+    unzip -q chrome-headless-shell-linux*.zip -d /opt/playwright; \
+    mv /opt/playwright/chrome-headless-shell-linux* /opt/playwright/chromium; \
+    python3 -m venv /opt/markitdown; \
+    /opt/markitdown/bin/pip --disable-pip-version-check install -q --no-cache-dir --no-index --no-deps ./*.whl; \
+    ln -s /opt/markitdown/bin/markitdown "$b/markitdown"
+COPY --chmod=0755 playwright-mcp /usr/local/bin/playwright-mcp
+# what rootd mounts into a task, so the read-only root has each mount point
+RUN mkdir -p /etc/claude-code /etc/codex /home/agent /opt/agentbox/exports /workspace && install -m 0644 /dev/null /usr/local/bin/agentbox
+# the policy files (§4.2): the bytes internal/task and internal/taskenv hold
+COPY --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json
+COPY --chmod=0644 requirements.toml /etc/codex/requirements.toml
+COPY --chmod=0644 ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
 # No DNS in a task (§4.2): nothing listens on 127.0.0.1:53, so a direct lookup fails in under 1 s. Tasks run with
 # --network=none, so podman leaves this file as it is.
-COPY resolv.conf /etc/resolv.conf
+COPY --chmod=0644 resolv.conf /etc/resolv.conf

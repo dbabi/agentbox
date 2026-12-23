@@ -1,0 +1,6 @@
+# The SHA-256 of each InRelease of ubuntu.sources' snapshot (#757). A snapshot never changes, so rootd refuses one whose
+# InRelease differs, even one the archive's key signed. For a new snapshot time, hash dists/<suite>/InRelease there.
+45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c  resolute
+ba8c48a49b8ac9edefc9a4d64aaf7576b941b1eb34693c03586285c7f238e663  resolute-updates
+882d9a90db0c6856a2b78ce0acb10b863ba77510d96c75889f9eeb9185f4c048  resolute-backports
+9edda69eeff17410458fa56c3147bf745f84b371ee68fa3bd0c817f40c808b5c  resolute-security

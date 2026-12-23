@@ -38,6 +38,11 @@ func host(t *testing.T, h http.HandlerFunc) (*httptest.Server, *x509.CertPool) {
 
 func addr(s *httptest.Server) string { return strings.TrimPrefix(s.URL, "https://") }
 
+// fetch is File as Fetch calls it: into the stage dir, as llm.Staged.
+func fetch(ctx context.Context, c *http.Client, src, dir string, size int64, sum string) error {
+	return File(ctx, c, src, filepath.Join(dir, llm.Staged), size, sum)
+}
+
 // The fetch (#287) streams the pinned bytes into the stage dir and leaves them there as llm.Staged, and only when their
 // size and hash are the pin's; a staged file that already verifies is kept, and nothing is fetched again.
 func TestFetch(t *testing.T) {
@@ -174,6 +179,50 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 type cutEOF struct{ ctx context.Context }
 
 func (c cutEOF) Read([]byte) (int, error) { <-c.ctx.Done(); return 0, io.EOF }
+
+// A pin with no size (#757) takes the bytes that hash to it, whatever length the host says, keeps a file that already
+// verifies, and stops at maxUnsized: a stall, other bytes and a body the host says is past it are outside failures that
+// leave nothing.
+func TestFileUnsized(t *testing.T) {
+	stall = 300 * time.Millisecond
+	defer func() { stall = 2 * time.Minute }()
+	get := func(dst string, h http.HandlerFunc) error {
+		srv, roots := host(t, h)
+		return File(context.Background(), Client(roots, addr(srv)), srv.URL+"/a.tgz", dst, -1, sum(body))
+	}
+	dst := filepath.Join(t.TempDir(), "a.tgz")
+	if err := get(dst, func(w http.ResponseWriter, r *http.Request) { w.(http.Flusher).Flush(); w.Write(body) }); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(dst); err != nil || !bytes.Equal(b, body) {
+		t.Fatalf("%v, same bytes %v", err, bytes.Equal(b, body))
+	}
+	if err := get(dst, func(w http.ResponseWriter, r *http.Request) { t.Error("fetched again"); http.NotFound(w, r) }); err != nil {
+		t.Errorf("a file that verifies: %v", err)
+	}
+	for want, h := range map[string]http.HandlerFunc{
+		"SHA-256": func(w http.ResponseWriter, r *http.Request) { w.Write(body[1:]) },
+		"the pin takes": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(maxUnsized+1))
+			w.WriteHeader(http.StatusOK)
+		},
+		"no byte in": func(w http.ResponseWriter, r *http.Request) {
+			w.(http.Flusher).Flush()
+			w.Write(body[:100])
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		},
+	} {
+		dir := t.TempDir()
+		err := get(filepath.Join(dir, "a.tgz"), h)
+		if o := (*Outside)(nil); !errors.As(err, &o) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v, want an outside failure with %q", err, want)
+		}
+		if left, _ := os.ReadDir(dir); len(left) != 0 {
+			t.Errorf("%s: left %v", want, left)
+		}
+	}
+}
 
 // A stage dir the fetch can't write is the box's own failure, not the host's: the unit fails, and that alerts.
 func TestFetchStageError(t *testing.T) {
