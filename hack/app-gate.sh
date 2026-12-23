@@ -159,6 +159,9 @@ i=0; until alog $1 $2 | grep -qx 'probe serve 127.0.0.1:8000'; do i=\$((i+1)); [
 EOF
 }
 
+# shellcheck source=hack/preflight.sh
+. hack/preflight.sh
+case " $* " in *" reboot "*) tsrepo ;; esac
 for s; do case $s in
 install)
   hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
@@ -680,9 +683,6 @@ n=0; while t=$(sq "$live") && [ -n "$t" ] && [ $n -lt 100 ]; do $B task stop --t
 EOF
   failed && die "the apps before the update failed; see $OUT and $LOG"
   # a committed update, as apply-gate.sh makes one: os plan and os apply as root, then the trial boot, which health commits
-  # shellcheck source=hack/tshosts.sh
-  . hack/tshosts.sh
-  [ -z "$TSHOSTS" ] || echo "$TSHOSTS" | root
   P=$(echo "$B os plan --reinstall --install base-files 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | sed -n 's/^plan sha256: //p')
   [ -n "$P" ] || die "os plan failed: $(echo 'tail -5 /tmp/gate-plan.err' | root)"
   echo "$B os apply --approve $P --no-reboot" | root > "$VM/apply.out" 2>&1 || { cat "$VM/apply.out" >> "$LOG"; die "os apply failed"; }
