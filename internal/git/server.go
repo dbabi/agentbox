@@ -509,6 +509,48 @@ func (s *Server) deny(d ops.Denial, t *task, detail string) ops.Denial {
 	return d
 }
 
+// hookDenials serves hook.sock, the socket of one push of t's, until l closes. The push hook, a process of its own, sends
+// it the refusal it made and prints that refusal under the id it gets back (§9, #863). One the service can't take the
+// hook records itself.
+func (s *Server) hookDenials(l net.Listener, t *task) {
+	for {
+		c, err := broker.AcceptRetry(l, "hook.sock")
+		if err != nil {
+			return // the push ended
+		}
+		if err := s.hookDenial(c, t); err != nil {
+			log.Printf("task %s: hook.sock: %v", t.id, err)
+		}
+		c.Close()
+	}
+}
+
+// hookDenial answers one line {denial, detail} with {id}. Only this service's own uid may connect, and the record names
+// t and its agent, whatever the line holds.
+func (s *Server) hookDenial(c net.Conn, t *task) error {
+	if u, err := s.Peer(c); err != nil || u != uint32(os.Getuid()) {
+		return errors.New("refused a peer that is not this service")
+	}
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	line, err := bufio.NewReader(io.LimitReader(c, 8<<10)).ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	var m struct {
+		Denial json.RawMessage `json:"denial"`
+		Detail string          `json:"detail"`
+	}
+	if err := json.Unmarshal(line, &m); err != nil {
+		return err
+	}
+	d, err := ops.ParseDenial(m.Denial)
+	if err != nil || d.By != "git" {
+		return fmt.Errorf("not a denial of git's: %v", err)
+	}
+	_, err = c.Write(replyLine(map[string]any{"id": s.deny(d, t, m.Detail).ID}))
+	return err
+}
+
 // writeDenial writes a smart-HTTP refusal (§5.6 Surfaces): text/plain, msg then the denial JSON, 404 for
 // NOT_FOUND_OR_NOT_OWNED, else the code's status.
 func writeDenial(w http.ResponseWriter, d ops.Denial) {
@@ -670,8 +712,17 @@ func (s *Server) handler(t *task) http.Handler {
 				http.Error(w, "agentbox-git: the push budget can't be read", http.StatusInternalServerError)
 				return
 			}
+			sock := filepath.Join(dir, "hook.sock") // in the push's own 0700 dir: no other user reaches it
+			l, err := net.Listen("unix", sock)
+			if err != nil {
+				log.Printf("task %s: push: %v", t.id, err)
+				http.Error(w, "agentbox-git: no hook socket", http.StatusInternalServerError)
+				return
+			}
+			defer l.Close()
+			go s.hookDenials(l, t)
 			req, _ := json.Marshal(HookRequest{Task: t.id, Agent: t.agent, Project: project, Canary: t.canary, DayCap: b.Get(DayCapKey),
-				Store: s.Root, Resolve: s.Rootd.Sock, Audit: s.Audit.Sock})
+				Store: s.Root, Resolve: s.Rootd.Sock, Deny: sock, Audit: s.Audit.Sock})
 			p := filepath.Join(dir, "push.json")
 			if err := os.WriteFile(p, req, 0o600); err != nil {
 				http.Error(w, "agentbox-git: no push request", http.StatusInternalServerError)

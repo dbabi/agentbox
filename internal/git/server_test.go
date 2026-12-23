@@ -58,7 +58,7 @@ func newHTTPBox(t *testing.T) *httpBox {
 		return map[string]any{"ok": true, "tainted": b.taintedPush}
 	})
 	b.s = &Server{Root: t.TempDir(), TaskDir: shortDir(t), Hooks: hooksDir(t), Backend: backend(t), Audit: Auditor{b.audit.path},
-		Rootd: Rootd{b.rd.path}, Budgets: filepath.Join(t.TempDir(), "budgets.toml"), Peer: func(net.Conn) (uint32, error) { return 0, nil }}
+		Rootd: Rootd{b.rd.path}, Budgets: filepath.Join(t.TempDir(), "budgets.toml"), Peer: func(net.Conn) (uint32, error) { return uint32(os.Getuid()), nil }}
 	deny := &audit.Coalescer{Send: b.s.Audit.Send} // as cmd/agentbox wires it
 	b.s.Deny, b.s.Revoked = deny.Deny, deny.Flush
 	ctx, cancel := context.WithCancel(context.Background())
@@ -197,6 +197,109 @@ func TestDenyRepeatID(t *testing.T) {
 	check(denies(t, b, 3)[2], ended, 1)
 }
 
+// A loop of refused pushes writes a bounded number of DENY records, and each reply carries the id of one (#863). The
+// hook, a new process in each push, hands its refusal to the service, which counts it as one of its own: one record per
+// refusal a minute, at most 500 a task, and every other push in a count. A refusal that the service does not take gets a
+// record from the hook itself.
+func TestHookRefusalLoop(t *testing.T) {
+	b := newHTTPBox(t)
+	b.t.srv = &http.Server{} // for revoke
+	sock := filepath.Join(shortDir(t), "hook.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go b.s.hookDenials(l, b.t)
+	req, _ := json.Marshal(HookRequest{Task: b.t.id, Agent: "claude", Project: "app", Store: b.s.Root, Resolve: b.rd.path, Deny: sock, Audit: b.audit.path})
+	file := filepath.Join(t.TempDir(), "push.json")
+	if err := os.WriteFile(file, req, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	push := func(ref string) (id, stderr string) { // it deletes ref, so the hook runs no git
+		t.Helper()
+		var out, errs bytes.Buffer
+		rc := Hook(strings.NewReader(strings.Repeat("1", 40)+" "+strings.Repeat("0", 40)+" "+ref+"\n"), &out, &errs, func(string) string { return file }, time.Now())
+		if rc != 1 || !strings.HasPrefix(out.String(), "agentbox REF_OUTSIDE_NAMESPACE: ") {
+			t.Fatalf("a push to %s: %d %s%s", ref, rc, &out, &errs)
+		}
+		return reID.FindString(out.String()), errs.String()
+	}
+	given := map[string]bool{}
+	for i := range 1000 {
+		ref := "refs/heads/main" // 400 times
+		if i%5 > 1 {
+			ref = fmt.Sprintf("refs/heads/r%d", i)
+		}
+		id, _ := push(ref)
+		given[id] = true
+	}
+	b.s.revoke(b.t.id)
+	var flood []map[string]any // the last record of the flush
+	for range 250 {
+		if flood = b.audit.seen("type", "DENY_FLOOD"); len(flood) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	recs, pushes, last := b.audit.seen("type", "DENY"), 0.0, map[any]float64{}
+	for _, r := range recs {
+		if r["by"] != "git" || r["task"] != b.t.id || r["agent"] != "claude" {
+			t.Fatalf("record %v, want one by git that names the task", r)
+		}
+		last[r["id"]] = r["count"].(float64) // main's second record has the count of them all
+	}
+	for _, n := range last {
+		pushes += n
+	}
+	for id := range given {
+		if last[id] == 0 {
+			t.Fatalf("a push got %s, which has no record", id)
+		}
+	}
+	if len(recs) != 501 || len(flood) != 1 || pushes+flood[0]["count"].(float64) != 1000 {
+		t.Fatalf("1,000 refused pushes: %d records for %v of them, then %v", len(recs), pushes, flood)
+	}
+	l.Close()
+	id, stderr := push("refs/heads/main")
+	if r := b.audit.seen("id", id); len(r) != 1 || r[0]["task"] != b.t.id || r[0]["count"] != 1.0 || stderr != "" {
+		t.Fatalf("a refusal with no service to take it: %v %q, want the hook's own record", r, stderr)
+	}
+	b.audit.set(func(map[string]any) map[string]any { return map[string]any{"ok": false} }, 0)
+	if _, stderr := push("refs/heads/main"); !strings.Contains(stderr, "no audit record") {
+		t.Fatalf("a refusal that nothing recorded: %q", stderr)
+	}
+}
+
+// A push's hook.sock takes only what its hook sends: a denial of git's, from the service's own uid. Anything else gets
+// no id and leaves no record.
+func TestHookSocketRefuses(t *testing.T) {
+	b := newHTTPBox(t)
+	call := func(uid int, d ops.Denial) error {
+		b.s.Peer = func(net.Conn) (uint32, error) { return uint32(uid), nil }
+		c, hook := net.Pipe()
+		defer hook.Close()
+		go func() {
+			fmt.Fprintf(hook, `{"denial":%s}`+"\n", d.JSON())
+			io.Copy(io.Discard, hook)
+		}()
+		return b.s.hookDenial(c, b.t)
+	}
+	mine := ops.Deny(ops.RefOutsideNamespace, "", ops.Slots{By: "git"})
+	if call(os.Getuid()+1, mine) == nil {
+		t.Error("hook.sock took a line of another uid")
+	}
+	if call(os.Getuid(), ops.Deny(ops.EgressNotAllowlisted, "", ops.Slots{By: "proxy"})) == nil {
+		t.Error("hook.sock took a denial of the proxy's")
+	}
+	if err := call(os.Getuid(), mine); err != nil {
+		t.Error(err)
+	}
+	if r := denies(t, b, 1)[0]; r["id"] != mine.ID {
+		t.Errorf("record %v, want %s only", r, mine.ID)
+	}
+}
+
 // repo.check answers for the one repo it names (F2.19): a commit pushed to the agent's project app is in no branch of
 // its project lib, nor of another agent's repo, so rootd's binder refuses it through those remotes with
 // OID_NOT_IN_REMOTE_REPO.
@@ -307,8 +410,17 @@ func TestServePushFetchTaint(t *testing.T) {
 	if out, err := gitTry(w, env, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/x"); err != nil {
 		t.Fatalf("push: %v\n%s", err, out)
 	}
-	if out, err := gitTry(w, env, "push", b.url+"/app.git", "HEAD:refs/heads/main"); err == nil || !strings.Contains(out, "REF_OUTSIDE_NAMESPACE") {
-		t.Fatalf("push to main: %v\n%s", err, out)
+	// the hook's refusal goes through the service (#863): a repeat in the minute carries the first one's id, the one record's
+	var id string
+	for range 2 {
+		out, err := gitTry(w, env, "push", b.url+"/app.git", "HEAD:refs/heads/main")
+		if err == nil || !strings.Contains(out, "REF_OUTSIDE_NAMESPACE") || id != "" && id != reID.FindString(out) {
+			t.Fatalf("push to main: %v, want %s\n%s", err, id, out)
+		}
+		id = reID.FindString(out)
+	}
+	if r := denies(t, b, 1)[0]; r["id"] != id || fmt.Sprint(r["subject"]) != "map[ref:refs/heads/main]" || r["task"] != b.t.id {
+		t.Fatalf("the refused push's record %v, want %s", r, id)
 	}
 	// the canary in a push over smart HTTP: refused, canary.hit to rootd
 	w2 := work(t, "k.txt", "key "+b.c+"\n")

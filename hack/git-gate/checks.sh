@@ -315,6 +315,7 @@ script t1 <<'S'
 repo; echo hello > a.txt && git add a.txt && git commit -qm clean && git rev-parse HEAD > /workspace/clean.oid
 push refs/heads/agent/gg/clean clean
 push refs/heads/main main
+push refs/heads/main main2
 # timed on CLOCK_MONOTONIC, the clock the service's floor sleeps on. curl times on CLOCK_MONOTONIC_RAW, which runs up to
 # 8% apart from it while chrony slews a fresh boot's clock
 for p in nosuch other; do python3 -c 'import http.client, sys, time
@@ -354,6 +355,8 @@ check "#105: a clean push still succeeds; the commit lands under refs/heads/agen
 check "C-G4: a push to refs/heads/main prints remote: agentbox REF_OUTSIDE_NAMESPACE and the JSON line, and makes no ref" '[ "$(cat $WG/main.rc)" != 0 ] &&
   grep -q "^remote: agentbox REF_OUTSIDE_NAMESPACE: " $WG/main.out && grep -q "^remote: agentbox-denial/v1 {.*\"code\":\"REF_OUTSIDE_NAMESPACE\"" $WG/main.out &&
   ! git -C $GIT/gg/app.git rev-parse -q --verify refs/heads/main'
+check "#863: the id that push printed has a DENY record by git in the chain, naming the task and gg, and the same push again prints that id" '
+  denyrec "$(dn $WG/main.out)" REF_OUTSIDE_NAMESPACE $T1 gg && [ "$(cat $WG/main2.rc)" != 0 ] && [ "$(dn $WG/main2.out)" = "$(dn $WG/main.out)" ]'
 check "C-G4: a missing repo and another agent's give byte-identical text/plain 404s apart from the id, 200 to 215 ms after the request (client side)" '
   read c1 t1 < $WG/404-nosuch.meta && read c2 t2 < $WG/404-other.meta && [ $c1 = 404 ] && [ $c2 = 404 ] && same $WG/404-nosuch.body $WG/404-other.body &&
   grep -q "^agentbox NOT_FOUND_OR_NOT_OWNED: " $WG/404-nosuch.body && [ -d $GIT/go/other.git ] &&

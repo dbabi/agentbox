@@ -243,7 +243,7 @@ func (c *Coalescer) queue(rec map[string]any) {
 
 // record is the window's DENY record, or its ALERT with the window's count, first and last. last is first plus the
 // window's span on the monotonic clock, never less: a wall-clock step can't put it before first, which auditd refuses
-// (#222). The sink takes only a task id as the task, so an attach session's refusal (#90) names none.
+// (#222).
 func (w *denyWin) record() map[string]any {
 	first := w.first.UnixMilli()
 	last := first + max(0, w.last.Sub(w.first).Milliseconds())
@@ -252,20 +252,28 @@ func (w *denyWin) record() map[string]any {
 		rec["count"], rec["first"], rec["last"] = w.r.Count, first, last
 		return rec
 	}
-	rec := map[string]any{"type": "DENY", "id": w.r.ID, "code": w.r.Code, "by": w.r.By, "count": w.r.Count, "first": first, "last": last}
-	for k, v := range map[string]string{"what": w.r.What, "agent": w.r.Agent, "op": w.r.Op, "detail": w.r.Detail} {
+	r := w.r
+	r.First, r.Last = first, last
+	return DenyRecord(r)
+}
+
+// DenyRecord is r as the DENY record its producer sends: the fields r has, and its task only if that is a task's id, as
+// the sink takes no other, so an attach session's refusal (#90) names none.
+func DenyRecord(r ops.DenyRecord) map[string]any {
+	rec := map[string]any{"type": "DENY", "id": r.ID, "code": r.Code, "by": r.By, "count": r.Count, "first": r.First, "last": r.Last}
+	for k, v := range map[string]string{"what": r.What, "agent": r.Agent, "op": r.Op, "detail": r.Detail} {
 		if v != "" {
 			rec[k] = v
 		}
 	}
-	if ids.Is(ids.Task, w.r.Task) {
-		rec["task"] = w.r.Task
+	if ids.Is(ids.Task, r.Task) {
+		rec["task"] = r.Task
 	}
-	if w.r.Subject != nil {
-		rec["subject"] = *w.r.Subject
+	if r.Subject != nil {
+		rec["subject"] = *r.Subject
 	}
-	if w.r.Limit != nil { // the cap a refusal met (#738), a BUSY's too, which its reply never shows
-		rec["limit"] = *w.r.Limit
+	if r.Limit != nil { // the cap a refusal met (#738), a BUSY's too, which its reply never shows
+		rec["limit"] = *r.Limit
 	}
 	return rec
 }
