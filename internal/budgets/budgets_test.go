@@ -49,6 +49,7 @@ func TestRanges(t *testing.T) {
 		// #736: milestone 7's keys at their tops
 		"kernel.stale_deny_days = 90", "kernel.stale_alert_days = 90", "workspace.snapshots_task = 10", "workspace.snapshots_task = 0",
 		"os.plan_max_bytes = 1125899906842624", "deploy.ctx_max_bytes = 0", "cas.max_bytes = 1073741824", "onfailure.tasks_per_day = 0",
+		"alerts.task_ends_hour = 10", "alerts.task_ends_hour = 0",
 	} {
 		if _, err := Parse(ok); err != nil {
 			t.Errorf("%q: %v", ok, err)
@@ -66,6 +67,7 @@ func TestRanges(t *testing.T) {
 		// #736: a kernel floor a quarter behind is no floor, and each kept snapshot is a subvolume in the agent's quota
 		"kernel.stale_deny_days = 91", "kernel.stale_alert_days = 91", "workspace.snapshots_task = 11",
 		"os.plan_max_bytes = 1125899906842625", "cas.max_bytes = -1",
+		"alerts.task_ends_hour = 11", // #136: over 240 a day could use up ntfy.sh's 250, and no other alert would wake an iPhone
 	} {
 		if _, err := Parse(bad); err == nil {
 			t.Errorf("%q parsed", bad)
