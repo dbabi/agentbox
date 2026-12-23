@@ -6,18 +6,20 @@
 # fixed llama-server flags, the one pinned model and keys' local path, which sends only its five fields to
 # /v1/chat/completions. They hold for decide's instance too (#31): its one client, agentboxd, sends only messages,
 # max_tokens, temperature, logprobs and top_logprobs to the same path (internal/decide/decide_test.go:
-# TestRequestGolden), so no field a line says keys drops reaches it either.
+# TestRequestGolden), so no field a line says keys drops reaches it either. The task image's build (#757) is the one
+# rootful podman, buildah and crun here: no network, a base ArchiveCheck passed, agentbox's seccomp profile, and the
+# release's own Containerfile, with no RUN --mount, on inputs mounted read-only.
 
 # podman
-CVE-2025-4953 podman gate hack/app-gate.sh:CVE-2025-4953 an app's RUN takes no --mount, and its build reads a root-owned copy app-<M> can't write (#748); the task image's Containerfile has no RUN --mount, and its inputs are read-only (#757)
+CVE-2025-4953 podman gate hack/app-gate.sh:CVE-2025-4953 an app's RUN takes no --mount, and its build reads a root-owned copy app-<M> can't write (#748)
 CVE-2025-11395 podman gate internal/image/image_test.go:TestCheckRefusesCrafted podman load gets only archives image.Check passed: OCI layout files alone
 CVE-2026-19730 podman n/a agentbox runs no podman quadlet install: rootd writes each app's Quadlet files itself (internal/apprun)
 CVE-2026-33414 podman n/a the HyperV backend of podman machine, on Windows only
 CVE-2026-55686 podman gate internal/image/image_test.go:TestWorkdirSymlink rootd refuses a WORKDIR that resolves through a link (IMAGE_WORKDIR)
 CVE-2026-57231 podman gate internal/image/image_test.go:TestLint rootd refuses an Env entry with no = or with a * (IMAGE_ENV)
-CVE-2026-94603 podman gate internal/image/image_test.go:TestLint rootd refuses checkpoint annotations (IMAGE_CHECKPOINT), rootless podman restores none, and the rootful build starts from a checked base (#757)
+CVE-2026-94603 podman gate internal/image/image_test.go:TestLint rootd refuses checkpoint annotations (IMAGE_CHECKPOINT), and rootless podman restores none
 CVE-2026-121885 podman gate hack/image-gate.sh:podman-auto-update masked in every user manager, apps' too (app-gate.sh); rootd refuses io.containers.autoupdate labels (TestLint)
-CVE-2026-123876 podman gate internal/seccomp/seccomp_test.go:TestTaskSocketsAndNamespaces every container runs agentbox's profile, the task image's build too (#757): socket rules on the low 32 bits
+CVE-2026-123876 podman gate internal/seccomp/seccomp_test.go:TestTaskSocketsAndNamespaces every container runs agentbox's profile, a build's RUN too: socket rules on the low 32 bits
 
 # crun
 CVE-2022-27650 crun n/a fixed upstream in 1.4.4, before 26.04's 1.21
