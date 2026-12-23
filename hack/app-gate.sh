@@ -1,8 +1,9 @@
 #!/bin/sh
 # App gate (PLAN.md row 11-12; ARCHITECTURE.md §2, §2.1, §4.1, §4.2, §5.2, §5.3, §5.4, §6.1, §6.2, §11; issues #747,
-# #748, #27, #750) on the local arm64 QEMU VM, none mode, through the real rootd, auditd, proxy and podman, with a fake
-# agentboxd: app.deploy's bind, then its build, then the app's pod, shim, ingress and egress.
-#   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot|egress|boot ...]
+# #748, #27, #750, #749) on the local arm64 QEMU VM, none mode, through the real rootd, auditd, proxy and podman, with a
+# fake agentboxd: app.deploy's bind, then its build, then the app's pod, shim, ingress and egress, then its exposure on
+# the tailnet.
+#   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot|egress|boot|exposure ...]
 # With no stage: install deploy.
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
@@ -84,6 +85,22 @@
 #          pod stops, leave nothing. Needs the internet; makes runtime's setup if missing.
 # boot     a reboot with net running: it answers and goes out again, its socket bound again from task.list_live before
 #          its pod started. Makes egress's setup and app if missing.
+# exposure an app on the tailnet (#749), on a stand-in for Tailscale (hack/phone-gate: its CLI, its HTTPS front, a pinned
+#          Chrome on the Mac with a virtual authenticator): no tailnet, login or key of anyone's. rootd runs the test
+#          file.write effect, for asks a phone may approve. Covers: a first deploy with exposure tailnet runs exactly
+#          the write of its port, 10000+M, and the front reaches the app there; what its agent reads names no port, URL,
+#          Service or app number. §5.4 Origin isolation item 3: tailnet:443, and a Service on a box that has its name, are
+#          FLOOR_NEVER{exposure_443} with no P. A redeploy as a Service on a box with no tag fails, and the app keeps
+#          its image, port and entry, and runs; on a tagged box another agent's app is served as svc:<agent>-<app>.
+#          Item 2: a confirmed passkey's assertion at each app's origin is refused, from the software authenticator, and
+#          from the app's own page in the browser, which the Service's page can't even get; the approval page's on :443
+#          approves, and the op runs. A foreign port, a foreign Service and, PLAN row 9-10 again, a /x handler on :443
+#          each refuse phone approvals with one ALERT phone_serve, while an SSH signature approves, and writing them
+#          off again rewrites no app's entry. tailscale serve reset turns the phone path off; phone setup brings all four
+#          entries back. rootd dead right after a serve write (AGENTBOX_TEST_CRASH): the deploy fails, and rootd's start
+#          removes the entry. agent remove takes its app's Service away; a new agent of the name that deploys the same
+#          Service gets the reuse line, and the Mac's agentbox approve signs only once the name is typed. After a reboot
+#          both apps answer, with no write. Needs the internet; makes runtime's setup if missing.
 # PASS/FAIL lines go to .vm/app-gate.txt, command output to .vm/app-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -108,11 +125,18 @@ settle() { echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running
 up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; settle; }
 # vcheck NAME: stdin runs as root on the VM, after the box half's helpers; PASS if it exits 0
 vcheck() { if { echo ". /run/ag/lib.sh"; cat; } | root >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
-copylib() { { echo 'mkdir -p /run/ag && cat > /run/ag/lib.sh <<"AGEOF"'; cat hack/app-gate/lib.sh; echo 'AGEOF'; } | root || die "copy the box half"; }
+copylib() { { echo 'mkdir -p /run/ag && cat > /run/ag/lib.sh <<"AGEOF"'; cat hack/app-gate/lib.sh; echo 'AGEOF'
+  echo 'cat > /run/ag/phone.sh <<"PHEOF"'; sed 's|^G=.*|G=/run/ag|' hack/phone-gate/lib.sh; echo 'PHEOF'; } | root || die "copy the box half"; }
 failed() { grep -q '^[0-9:]* FAIL' "$OUT"; }
 B=/var/lib/agentbox/current/bin/agentbox
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
 box() { { echo ". /run/ag/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+# xcheck NAME and xbox CMD: vcheck and box with the phone gate's helpers (hack/phone-gate/lib.sh) too
+xcheck() { if { echo ". /run/ag/phone.sh; . /run/ag/lib.sh"; cat; } | root >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
+xbox() { { echo ". /run/ag/phone.sh; . /run/ag/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+# hcheck, standin, guestbin, laptop, confirm, lapprove and the browser: the Mac's half of the phone gate
+# shellcheck source=hack/phone-gate/host.sh
+. hack/phone-gate/host.sh
 # approve ID: approver #1's SSHSIG over row ID's H, made on the Mac with the VM key as the laptop makes it, through
 # pending approve's stdin as the admin; PASS line NAME if rootd answers approved
 approve() { sig=$(mktemp "$VM/sig.XXXXXX") && printf %s "$(box "h $2")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm" > "$sig" &&
@@ -886,5 +910,225 @@ rsince $m0 req | grep ' host=reg.gate.test GET /hello' && [ "$(arec CONNECT $m |
 EOF
   failed && exit 1
   log "app gate boot: all checks passed" ;;
+exposure)
+  up
+  copylib
+  rsetup
+  chrome
+  laptop
+  standin
+  guestbin front
+  guestbin authn
+  U=https://agentbox.tail1234.ts.net
+  xcheck "setup: the stand-in tailscale runs with no tag, and the stand-in front serves what it reports; rootd runs the test file.write effect; phone setup makes the phone path ready" <<'EOF'
+no_health_timer; E=$M/gate-effect; install -d -m 0700 $E && rm -f "${E:?}"/* && rm -rf $G/xk && install -d -o agentbox-approve -g agentbox-approve -m 0700 $G/xk &&
+  install -m 0755 /tmp/authn $G/authn && printf '[Service]\nEnvironment=AGENTBOX_TEST_GATE_EFFECT=%s\n' $E > $RS/agentbox-rootd.service.d/60-app-exposure.conf &&
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
+  date +%s > $G/x0 && front_up && [ "$(state)" = "off " ] && psetup && [ "$(state)" = "ready " ] && front https://$BOX/ | grep -q '<title>agentbox approval</title>'
+EOF
+  failed && die "the box setup failed; see $OUT and $LOG"
+
+  # --- a deploy's serve write ---
+  xcheck "exposure: ra's first deploy of web, with exposure tailnet, asks: P binds it, with no reused Service, and nothing is written before the approval" <<'EOF'
+: > $TS/calls; ectx ra web w1 tailnet && deploy ra web w1 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/w1.id && echo $t > $G/w1.task &&
+  [ "$(bnd $id exposure)|$(bnd $id serviceReused)" = "tailnet|" ] && [ ! -s $TS/calls ]
+EOF
+  approve "  ... a human approves it" "$(rowid w1)"
+  xcheck "  ... it builds and runs, and rootd ran exactly one write, serve --bg --yes --https=<10000+M> http://127.0.0.1:<45000+M>: the tailnet reaches the app there, and the phone path stays ready" <<'EOF'
+id=$(cat $G/w1.id) && waitst $id executed 900 && m=$(app ra web m) && app ra web image_digest > $G/web.img && cat $TS/calls && srows &&
+  [ "$(cat $TS/calls)" = "serve --bg --yes --https=$((10000 + m)) http://127.0.0.1:$((45000 + m))" ] && [ "$(srows)" = "$m tailnet - live" ] &&
+  [ "$(app ra web state) $(app ra web exposure)" = "running tailnet" ] && answers https://$BOX:$((10000 + m))/ && [ "$(state)" = "ready " ]
+EOF
+  xcheck "  ... what ra's task reads of it, app.status and the deploy's ask.status, names no port, URL, Service or app number, and a human finds its address in rootd's journal" <<'EOF'
+m=$(app ra web m) && t=$(cat $G/w1.task) && op ra $t app.status '{"app":"web"}' $G/st1 && op ra $t ask.status "{\"id\":\"$(cat $G/w1.id)\"}" $G/st2 &&
+  grep -q '"exposure":"tailnet"' $G/st1 && grep -q "$(cat $G/web.img)" $G/st2 && nameless $G/st1 $m && nameless $G/st2 $m && logged "ra's app web (app-$m) is served at https://$BOX:$((10000 + m))"
+EOF
+  xcheck "§5.4 Origin isolation item 3: a manifest of tailnet:443, and a Service on a box that has its name, are FLOOR_NEVER{exposure_443}, with no P" <<'EOF'
+n=$(rows) r=0; cp $TS/status.json $G/status.keep
+ectx ra web w2 tailnet:443 && deploy ra web w2 && [ "$(code $G/rep) $(what $G/rep)" = "FLOOR_NEVER exposure_443" ] || r=1
+tsed status.json 'm["Self"]["DNSName"] = "ra-web.tail1234.ts.net."; m["CertDomains"] = ["ra-web.tail1234.ts.net"]'
+ectx ra web w3 service && deploy ra web w3 && [ "$(code $G/rep) $(what $G/rep)" = "FLOOR_NEVER exposure_443" ] || r=1
+cp $G/status.keep $TS/status.json; [ $r = 0 ] && [ "$(rows)" = "$n" ] && [ "$(state)" = "ready " ]
+EOF
+  xcheck "exposure: ra's redeploy of web as a Service asks" <<'EOF'
+: > $TS/calls; ectx ra web w4 service two && deploy ra web w4 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/w4.id && echo $t > $G/w4.task && [ "$(bnd $id exposure)" = service ]
+EOF
+  approve "  ... a human approves it" "$(rowid w4)"
+  xcheck "  ... the box has no tag, so the one write fails: the deploy is EFFECT_FAILED, agentbox audit denial says why and ra's ask.status doesn't, and web keeps its image, its port and its entry, and runs" <<'EOF'
+id=$(cat $G/w4.id) m=$(app ra web m) && f=$(final $id 900) && echo "$f $(rsn $id)" && cat $TS/calls && srows && [ "$f $(rsn $id)" = "failed EFFECT_FAILED" ] &&
+  denied $id "" "ra's app web (app-$m) is not served: tailscale $(cat $TS/calls): exit status 1" 2> $G/den && cat $G/den && grep -q 'service hosts must be tagged nodes' $G/den &&
+  op ra "$(cat $G/w4.task)" ask.status "{\"id\":\"$id\"}" $G/st4 && grep -q EFFECT_FAILED $G/st4 && ! grep -q 'tagged' $G/st4 && nameless $G/st4 $m &&
+  [ "$(cat $TS/calls)" = "serve --bg --yes --service=svc:ra-web --https=443 http://127.0.0.1:$((45000 + m))" ] && [ "$(srows)" = "$m tailnet - live; $m service svc:ra-web removed" ] &&
+  [ "$(app ra web image_digest)" = "$(cat $G/web.img)" ] && [ "$(app ra web state) $(app ra web exposure)" = "running tailnet" ] && [ "$(units ra web)" = "active active active " ] &&
+  answers https://$BOX:$((10000 + m))/ && [ "$(state)" = "ready " ]
+EOF
+  xcheck "exposure: on the box with a tag, rb's first deploy of two as a Service asks" <<'EOF'
+: > $TS/calls; tsed status.json 'm["Self"]["Tags"] = ["tag:agentbox"]' && ectx rb two t1 service && deploy rb two t1 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/t1.id &&
+  [ "$(bnd $id exposure)|$(bnd $id serviceReused)" = "service|" ]
+EOF
+  approve "  ... a human approves it" "$(rowid t1)"
+  xcheck "  ... rootd ran exactly one write, serve --bg --yes --service=svc:rb-two --https=443 http://127.0.0.1:<45000+M>: the tailnet reaches two under its Service's name, web on its port still, and the phone path stays ready" <<'EOF'
+id=$(cat $G/t1.id) && waitst $id executed 900 && m=$(app rb two m) w=$(app ra web m) && cat $TS/calls && srows &&
+  [ "$(cat $TS/calls)" = "serve --bg --yes --service=svc:rb-two --https=443 http://127.0.0.1:$((45000 + m))" ] && [ "$(srows)" = "$w tailnet - live; $w service svc:ra-web removed; $m service svc:rb-two live" ] &&
+  answers https://rb-two.tail1234.ts.net/ && answers https://$BOX:$((10000 + w))/ && [ "$(state)" = "ready " ]
+EOF
+  failed && exit 1
+
+  # --- §5.4 Origin isolation item 2: a passkey's assertion from an app's origin ---
+  WP=$(box 'echo $((10000 + $(app ra web m)))')
+  browser "$(box 'cat $G/spki')" "agentbox.tail1234.ts.net,rb-two.tail1234.ts.net"
+  xbox '$A passkey register --name boxadmin > $G/reg1.json; field $G/reg1.json regId; field $G/reg1.json url' > "$L/reg1"
+  R1=$(sed -n 1p "$L/reg1") URL=$(sed -n 2p "$L/reg1")
+  [ -n "$URL" ] || die "no registration window; see $LOG"
+  b open "$U/#${URL#*#}" >>"$LOG" 2>&1 || :
+  shows "Register a passkey on this phone for approver boxadmin." >>"$LOG" 2>&1 || :
+  b eval "document.getElementById('go').click()" >>"$LOG" 2>&1 || :
+  hcheck "setup: Chrome for Testing $CFT_VERSION makes a passkey on the approval page" shows "Registered. Confirm it on your laptop with agentbox passkey confirm $R1."
+  CRED=$(b creds | awk 'NR == 1 {print $1}')
+  confirm pc1 "$VM/id_vm" "$R1" || :
+  # the software authenticator's passkey: it signs for an origin no browser would
+  R2=$(xbox '$A passkey register --name boxadmin > $G/reg2.json; fin -key $G/xk/k2 "$(field $G/reg2.json url)" >&2; field $G/reg2.json regId')
+  confirm pc2 "$VM/id_vm" "$R2" || :
+  { echo "R1=$R1 R2=$R2"; cat <<'EOF'; } | xcheck "setup: the Mac's agentbox passkey confirm confirms it, and the software authenticator's; ra's tainted task asks for a file.write that a phone may approve"
+i=0; until [ "$(pstate $R1) $(pstate $R2)" = "confirmed confirmed" ]; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done; pwrite p1 one
+EOF
+  P1=$(rowid p1)
+  xcheck "§5.4 Origin isolation item 2: with web on the box's port and two on its Service, a confirmed passkey's assertion over the ask's H at each app's origin is refused, and the row stays as it was" <<'EOF'
+id=$(cat $G/p1.id) && for o in https://$BOX:$((10000 + $(app ra web m))) https://rb-two.tail1234.ts.net; do r=$(assert -key $G/xk/k2 -origin $o $id); echo "$o: $r"
+  [ "$r" = '{"ok":false,"reason":"refused"}' ] || exit 1; done; [ "$(prow $id)" = "pending - - 0" ] && [ "$(intents $id)" = 0 ]
+EOF
+  # what a hostile app's page can do: ask the visitor's passkey for the box's RP ID, then send what it gets to the approval page
+  { printf '(async (hex, id, cred, rp) => {\n'; cat <<'JS'; printf '})("%s", "%s", "%s", "agentbox.tail1234.ts.net")\n' "$(box "h $P1")" "$P1" "$CRED"; } > "$L/app.js"
+  const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0));
+  const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  let c;
+  try {
+    c = await navigator.credentials.get({publicKey: {challenge: Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), rpId: rp,
+      allowCredentials: [{type: 'public-key', id: bytes(cred)}], userVerification: 'required'}});
+  } catch (e) { return {page: location.origin, error: e.name}; }
+  const assertion = {credentialId: b64(c.rawId), authenticatorData: b64(c.response.authenticatorData), clientDataJSON: b64(c.response.clientDataJSON),
+    signature: b64(c.response.signature)};
+  if (c.response.userHandle) assertion.userHandle = b64(c.response.userHandle);
+  const body = JSON.stringify({id, assertion}), to = `https://${rp}/api/approve`;
+  const cors = await fetch(to, {method: 'POST', headers: {'Content-Type': 'application/json'}, body}).then((r) => r.status, (e) => e.name);
+  const blind = await fetch(to, {method: 'POST', mode: 'no-cors', body}).then((r) => r.type, (e) => e.name);
+  return {page: location.origin, origin: JSON.parse(new TextDecoder().decode(c.response.clientDataJSON)).origin, cors, blind, assertion};
+JS
+  b open "$U:$WP/" >>"$LOG" 2>&1 || :
+  b eval "$(cat "$L/app.js")" > "$L/app.out" 2>>"$LOG" || :
+  cat "$L/app.out" >>"$LOG"
+  hcheck "  ... in the browser, web's own page gets a real assertion by the visitor's passkey, for the origin $U:<10000+M>, and can't read a reply of the approval page's" python3 -c "
+import json
+r = json.load(open('$L/app.out'))
+json.dump({'op': 'pending.approve_webauthn', 'id': '$P1', 'assertion': r['assertion']}, open('$L/app.line', 'w'))
+raise SystemExit(not (r['page'] == r['origin'] == '$U:$WP' and r['cors'] == 'TypeError' and r['blind'] == 'opaque'))"
+  { echo "printf '%s\n' '$(cat "$L/app.line" 2>/dev/null)' > \$G/app.line"; cat <<'EOF'; } | xcheck "  ... rootd refuses that assertion too when approvald relays it, and the row stays as it was: the ALERT phone_assertion records count the three, the first naming check origin"
+id=$(cat $G/p1.id) && [ "$(approve $G/app.line)" = '{"ok":false,"reason":"refused"}' ] && [ "$(prow $id)" = "pending - - 0" ] && [ "$(intents $id)" = 0 ] || exit 1
+t0=$(($(cat $G/x0) * 1000)); i=0; until [ "$(asum $t0 phone_assertion)" = 3 ]; do i=$((i+1)); [ $i -lt 90 ] || { alerts_since $t0 phone_assertion; exit 1; }; sleep 2; done
+alerts_since $t0 phone_assertion | head -n 1 | grep -qF '"check": "origin"'
+EOF
+  b open "https://rb-two.tail1234.ts.net/" >>"$LOG" 2>&1 || :
+  b eval "$(cat "$L/app.js")" > "$L/svc.out" 2>>"$LOG" || :
+  cat "$L/svc.out" >>"$LOG"
+  hcheck "  ... and two's page, under its Service's name, gets none: the browser refuses it the box's RP ID" python3 -c "
+import json
+r = json.load(open('$L/svc.out'))
+raise SystemExit(r != {'page': 'https://rb-two.tail1234.ts.net', 'error': 'SecurityError'})"
+  b open "$U/#$P1" >>"$LOG" 2>&1 || :
+  shows "Read the whole request." >>"$LOG" 2>&1 || :
+  b eval "document.getElementById('go').click()" >>"$LOG" 2>&1 || :
+  hcheck "  ... while the approval page, on :443, approves it with the same passkey" shows "Approved. The box runs the operation now."
+  { echo "R1=$R1"; cat <<'EOF'; } | xcheck "  ... and it runs once, signed boxadmin:pk:<credIdHash>"
+id=$(cat $G/p1.id) && waitst $id executed 60 && [ "$(prow $id)" = "executed - boxadmin:pk:$(credhash $R1) 1" ] && [ "$(cat $M/gate-effect/$id)" = one ] && [ "$(intents $id)" = 1 ]
+EOF
+
+  # --- a serve config with something that isn't rootd's, with both apps served ---
+  # planted WHAT REASON CODE: CODE changes the stand-in's serve.json (tsed). A port taints no origin; the others do (#646)
+  planted() {
+    xcheck "$1 beside both apps: the phone path is bad ($2), with one ALERT phone_serve however often it is checked; approve.sock finds no row and refuses a confirmed passkey's valid assertion over it, and both apps stay served" <<EOF
+pwrite $2 $2 && id=\$(cat \$G/$2.id) && a0=\$(alerts phone_serve) && cp \$TS/serve.json \$G/serve.keep && tsed serve.json '$3' && [ "\$(state)" = "bad $2" ] || exit 1
+printf '{"op":"pending.get","id":"%s"}\n' \$id > \$G/pg && [ "\$(approve \$G/pg)" = '{"ok":false,"reason":"not_found"}' ] &&
+  [ "\$(assert -key \$G/xk/k2 -h "\$(h \$id)" -box \$BOX \$id)" = '{"ok":false,"reason":"refused"}' ] && [ "\$(prow \$id)" = "pending - - 0" ] && [ "\$(state)" = "bad $2" ] &&
+  answers https://\$BOX:$WP/ && answers https://rb-two.tail1234.ts.net/ && sleep 1 && [ \$((\$(alerts phone_serve) - a0)) = 1 ]
+EOF
+    approve "  ... while a human's SSH signature approves the op" "$(rowid "$2")"
+    xcheck "  ... which runs; with the change undone, the path is ready again, for a change on the box's own origin once phone setup ran, which writes its own two entries and no app's" <<EOF
+id=\$(cat \$G/$2.id) && waitst \$id executed 60 && [ "\$(cat \$M/gate-effect/\$id)" = $2 ] && cp \$G/serve.keep \$TS/serve.json && : > \$TS/calls || exit 1
+[ $2 = port ] || { [ "\$(state)" = "bad origin_tainted" ] && psetup && [ "\$(cat \$TS/calls)" = "serve --bg --yes --https=443 http://127.0.0.1:43100
+serve --bg --yes --https=8443 http://127.0.0.1:43200" ] || exit 1; }
+[ "\$(state)" = "ready " ] && samejson \$TS/serve.json \$G/serve.keep
+EOF
+  }
+  planted "a foreign port" port 'm["TCP"]["10443"] = {"HTTPS": True}; m["Web"][B + ":10443"] = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:45001"}}}'
+  planted "a foreign Service" service 'm["Services"]["svc:gate"] = {"TCP": {"443": {"HTTPS": True}}, "Web": {"gate.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:45001"}}}}}'
+  planted "PLAN row 9-10: a handler mounted at /x on :443," mount 'm["Web"][B + ":443"]["Handlers"]["/x"] = {"Proxy": "http://127.0.0.1:43100"}'
+  xcheck "  ... ntfy sent the phone one alert for the three: one an hour" <<'EOF'
+x=$(cat $G/x0) i=0; until [ "$(phone_alerts $x)" != 0 ]; do i=$((i+1)); [ $i -lt 30 ] || break; sleep 1; done; [ "$(phone_alerts $x)" = 1 ]
+EOF
+
+  # --- phone setup after a reset, a cut after a write, and a reused Service ---
+  xcheck "exposure: tailscale serve reset takes all four entries: the phone path is off, which os health passes, and neither app answers on the tailnet" <<'EOF'
+$TS/tailscale serve reset && [ "$(state)" = "off " ] && healthy && for a in https://$BOX:$((10000 + $(app ra web m)))/ https://rb-two.tail1234.ts.net/; do [ "$(front -o /dev/null -w '%{http_code}' $a)" = 404 ] || exit 1; done
+EOF
+  xcheck "  ... phone setup writes its own two and both apps' entries back, each once: both apps answer, and the phone path is ready" <<'EOF'
+: > $TS/calls; w=$(app ra web m) m=$(app rb two m) && psetup && cat $TS/calls && [ "$(cat $TS/calls)" = "serve --bg --yes --https=443 http://127.0.0.1:43100
+serve --bg --yes --https=8443 http://127.0.0.1:43200
+serve --bg --yes --https=$((10000 + w)) http://127.0.0.1:$((45000 + w))
+serve --bg --yes --service=svc:rb-two --https=443 http://127.0.0.1:$((45000 + m))" ] && samejson $TS/serve.json $G/serve.keep && answers https://$BOX:$((10000 + w))/ && answers https://rb-two.tail1234.ts.net/ && [ "$(state)" = "ready " ]
+EOF
+  xcheck "exposure: rootd will die right after its next serve write; ra's redeploy of web as a Service, on the box that has a tag now, asks" <<'EOF'
+printf '[Service]\nEnvironment=AGENTBOX_TEST_CRASH=app.deploy.served:%s\n' $CM-served > $RS/agentbox-rootd.service.d/70-app-cut.conf && rm -f $CM-served && systemctl daemon-reload &&
+  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && : > $TS/calls && ectx ra web w5 service three && deploy ra web w5 &&
+  id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/w5.id
+EOF
+  approve "  ... a human approves it" "$(rowid w5)"
+  xcheck "  ... rootd dies there; back, it settles the deploy failed and takes the entry its row never recorded away, with one serve clear: web keeps its image and its port, answers, and the phone path is ready" <<'EOF'
+id=$(cat $G/w5.id) w=$(app ra web m) && i=0; until [ -e $CM-served ]; do i=$((i+1)); [ $i -lt 900 ] || exit 1; sleep 1; done
+f=$(final $id 300); i=0; until [ "$(wc -l < $TS/calls)" = 2 ]; do i=$((i+1)); [ $i -lt 90 ] || break; sleep 1; done; echo "$f $(rsn $id)"; cat $TS/calls; srows
+[ "$f $(rsn $id)" = "failed EFFECT_FAILED" ] && [ "$(cat $TS/calls)" = "serve --bg --yes --service=svc:ra-web --https=443 http://127.0.0.1:$((45000 + w))
+serve clear svc:ra-web" ] && samejson $TS/serve.json $G/serve.keep && [ "$(app ra web image_digest)" = "$(cat $G/web.img)" ] && [ "$(app ra web state) $(app ra web exposure)" = "running tailnet" ] &&
+  answers https://$BOX:$((10000 + w))/ && [ "$(state)" = "ready " ]; r=$?
+rm -f $RS/agentbox-rootd.service.d/70-app-cut.conf $CM-served; systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && exit $r
+EOF
+  xcheck "exposure: agent remove rb takes two off the tailnet with one serve clear, and keeps the Service's row" <<'EOF'
+: > $TS/calls; w=$(app ra web m) m=$(app rb two m) && echo $m > $G/two.m && $B agent remove --name rb > /dev/null && cat $TS/calls && srows && [ "$(cat $TS/calls)" = "serve clear svc:rb-two" ] &&
+  srows | grep -q "; $m service svc:rb-two removed; $w service svc:ra-web removed\$" && [ "$(front -o /dev/null -w '%{http_code}' https://rb-two.tail1234.ts.net/)" = 404 ] && [ "$(state)" = "ready " ]
+EOF
+  xcheck "  ... a new agent rb deploys its two as the same Service: it asks, and P binds serviceReused svc:rb-two" <<'EOF'
+$B agent add --name rb > /dev/null && ectx rb two t2 service four && deploy rb two t2 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/t2.id && [ "$(bnd $id serviceReused)" = svc:rb-two ]
+EOF
+  T2=$(rowid t2) C8=$(box 'bnd $(cat $G/t2.id) casDigest | cut -c1-8')
+  TYPED="$C8\nservice\n"
+  lapprove re1 "$VM/id_vm" "$T2" || :
+  hcheck "  ... the Mac's agentbox approve shows the exposure and the reuse line, and with the Service's name not typed it signs nothing" sh -c "
+    [ \"\$(cat '$L/re1.rc')\" != 0 ] && grep -q '^EXPOSED: every device your tailnet policy allows can reach this app' '$L/re1.out' && grep -q '^SERVICE REUSED: this Service name last served another owner' '$L/re1.out' &&
+    grep -qx 'bound serviceReused: svc:rb-two' '$L/re1.out' && [ ! -e '$L/keygen' ]"
+  TYPED="$C8\nservice\nsvc:rb-two\n"
+  lapprove re2 "$VM/id_vm" "$T2" || :
+  TYPED='yes\n'
+  hcheck "  ... and with the name typed it signs once, and the box takes it" sh -c "[ \"\$(cat '$L/re2.rc')\" = 0 ] && grep -q ': approved; ' '$L/re2.out' && [ \"\$(wc -l < '$L/keygen')\" -eq 1 ]"
+  xcheck "  ... the deploy runs, with exactly one write: the Service leads to the new agent's app, at a port the old one never had" <<'EOF'
+id=$(cat $G/t2.id) && waitst $id executed 900 && m=$(app rb two m) && cat $TS/calls && [ "$m" != "$(cat $G/two.m)" ] && [ "$(tail -n +2 $TS/calls)" = "serve --bg --yes --service=svc:rb-two --https=443 http://127.0.0.1:$((45000 + m))" ] &&
+  answers https://rb-two.tail1234.ts.net/ && [ "$(state)" = "ready " ]
+EOF
+
+  # --- a reboot ---
+  xcheck "exposure: what is served before the reboot" <<'EOF'
+cp $TS/serve.json $M/.app-gate-serve && : > $TS/calls
+EOF
+  unbrowser
+  reboot_vm
+  copylib
+  guestbin front
+  xcheck "exposure: after a reboot both apps answer on the tailnet, at the entries that were there: rootd wrote none again, the phone path is ready, and os health passes it" <<'EOF'
+front_up && answers https://$BOX:$((10000 + $(app ra web m)))/ && answers https://rb-two.tail1234.ts.net/ && [ ! -s $TS/calls ] && samejson $TS/serve.json $M/.app-gate-serve && [ "$(state)" = "ready " ] && healthy
+EOF
+  xcheck "exposure: the audit chain verifies, and no unit failed" <<'EOF'
+$A audit verify && [ -z "$(systemctl --failed --no-legend --plain)" ]
+EOF
+  hcheck "exposure: the stub git, less, more and vi on the Mac never ran" sh -c "[ ! -e '$L/ran' ]"
+  rm -rf "${L:?}"
+  failed && exit 1
+  log "app gate exposure: all checks passed" ;;
 *) die "unknown stage $s" ;;
 esac; done

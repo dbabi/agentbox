@@ -105,13 +105,13 @@ images() { systemd-run --user -M "app-$(app "$1" "$2" m)@" --pipe --wait --quiet
 built() { journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -c "pending $1: app-[0-9]* builds cas/ctx/[0-9a-f]* in unit agentbox-build-$1\$" || :; }
 # okdigest FILE: a reply's result digest, ok true only
 okdigest() { python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().split(" ",1)[1]); print((r.get("result") or {}).get("digest","") if r.get("ok") is True else "")' "$1"; }
-# denied ID WHAT CODE: the chain holds a DENY by floor of app.deploy, EFFECT_FAILED WHAT, for row ID's task, whose
-# detail names CODE, and agentbox audit denial shows it to the human
+# denied ID WHAT CODE: the chain holds a DENY by floor of app.deploy, EFFECT_FAILED WHAT ("" for none), for row ID's task,
+# whose detail names CODE, and agentbox audit denial shows it to the human
 denied() { t=$(sq 'select task from pending where id=?' "$1"); i=$(cat $AU/seg-*.jsonl | python3 -c 'import json,sys
 for l in sys.stdin:
     r=json.loads(l); b=r.get("body") or {}
-    if r.get("type")=="DENY" and b.get("op")=="app.deploy" and b.get("task")==sys.argv[1] and b.get("code")=="EFFECT_FAILED" and b.get("what")==sys.argv[2] and b.get("detail","").startswith(sys.argv[3]+":"):
-        print(b["id"])' "$t" "$2" "$3" | tail -1) && [ -n "$i" ] && $B audit denial "$i" | tee /dev/stderr | grep -Eq "detail=\"?$3:"; }
+    if r.get("type")=="DENY" and b.get("op")=="app.deploy" and b.get("task")==sys.argv[1] and b.get("code")=="EFFECT_FAILED" and b.get("what","")==sys.argv[2] and b.get("detail","").startswith(sys.argv[3]+":"):
+        print(b["id"])' "$t" "$2" "$3" | tail -1) && [ -n "$i" ] && $B audit denial "$i" | tee /dev/stderr | grep -qF -e "detail=\"$3:" -e "detail=$3:"; }
 
 # --- the runtime, ingress, full and reboot stages ---
 # actl AGENT NAME ARGS...: systemctl in the app's user manager
@@ -208,3 +208,21 @@ elist() { grep -v '^#' "$E/app-$(app "$1" "$2" m).list"; }
 pdown() { for x in agentbox-proxy.service agentbox-proxy-svc.socket; do mkdir -p $RS/$x.d && printf '[Unit]\nConditionPathExists=/nonexistent\n' > $RS/$x.d/60-app-gate.conf || return 1; done
   systemctl daemon-reload && systemctl stop agentbox-proxy.service agentbox-proxy-svc.socket; }
 pup() { rm -f $RS/agentbox-proxy.service.d/60-app-gate.conf $RS/agentbox-proxy-svc.socket.d/60-app-gate.conf && systemctl daemon-reload && systemctl start agentbox-proxy-svc.socket agentbox-proxy.service; }
+# --- the exposure stage (#749), which sources hack/phone-gate/lib.sh first ---
+# ectx AGENT APP NAME EXPOSURE [MARKER]: context NAME for app APP, whose command is pctx's, with EXPOSURE in its manifest;
+# another MARKER makes another context
+ectx() { bctx "$1" "$3" "agentbox-app.json={\"v\":1,\"port\":8000,\"exposure\":\"$4\",\"egress\":[]}" "marker=${5:-one}" \
+  "Containerfile=$(cf 'COPY . /app' "CMD [\"/app/probe\",\"serve\",\"8000\",\"/srv/$2/data\"]")"; }
+# srows: app_serve's rows, "<m> <kind> <service> live|removed", in order, "; " between them
+srows() { sq "select group_concat(m || ' ' || kind || ' ' || coalesce(service, '-') || iif(removed_at is null, ' live', ' removed'), '; ') from (select * from app_serve order by rowid)"; }
+# psetup: phone setup, its output less the token and the topic
+psetup() { $B phone setup > $G/ps.out 2>&1; r=$?; grep -Ev '^(token|topic):|tk_|agentbox-alerts-' $G/ps.out; rm -f $G/ps.out; return $r; }
+# samejson A B: the two files hold the same JSON, whatever the order of its keys
+samejson() { python3 -c 'import json, sys; a, b = (json.load(open(f)) for f in sys.argv[1:]); print(a, b) if a != b else None; raise SystemExit(a != b)' "$1" "$2"; }
+# answers URL: the app's probe answers URL through the stand-in front within 120 s
+answers() { i=0; until [ "$(front "$1")" = "probe ok" ]; do i=$((i+1)); [ $i -lt 120 ] || { echo "$1: no answer"; return 1; }; sleep 1; done; }
+# nameless FILE M: a reply in FILE, which an agent got, names no port, URL, Service or number of app M
+nameless() { ! grep -E "(^|[^0-9])($((10000 + $2))|$((45000 + $2)))([^0-9]|\$)|ts\.net|svc:|app-$2([^0-9]|\$)" "$1"; }
+# pwrite NAME TEXT: a tainted task of ra's asks for a file.write of TEXT in web's /srv, which a phone may approve; its id in
+# $G/NAME.id
+pwrite() { t=$(tnew ra) && taint "$t" && op ra "$t" file.write "{\"path\":\"/srv/web/$1\",\"content\":\"$2\"}" && id=$(pnd $G/rep) && [ -n "$id" ] && [ "$(den $G/rep channel)" = cli_or_phone ] && echo "$id" > "$G/$1.id"; }

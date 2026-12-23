@@ -385,11 +385,21 @@ func (s *server) refillFW() error {
 	return fw.Refill(s.db)
 }
 
-// appStart is app a's start (§4.2): the ingress (appIngress), then appUp.
+// appStart is app a's start (§4.2). A serve entry its row doesn't sign for goes first (§5.4): the app doesn't start while
+// a deploy's dropped entry may still serve it where no human wants it now. Then appResume.
 func (s *server) appStart(a accounts.App) error {
 	if a.Image == "" {
 		return fmt.Errorf("%s has no image: deploy it first", a.User())
 	}
+	if err := s.serveRemove(a.M); err != nil {
+		return s.appNotUp(a, err)
+	}
+	return s.appResume(a)
+}
+
+// appResume starts app a with its serve entries as they are: the ingress (appIngress), then appUp. A deploy that failed
+// starts the image the app keeps with it.
+func (s *server) appResume(a accounts.App) error {
 	if err := s.appIngress(); err != nil {
 		return s.appNotUp(a, err)
 	}
@@ -629,7 +639,8 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 }
 
 // appsUp is rootd's app step after READY=1, in the background: each live app in turn, under its lock, its pod
-// started (appUp) when its row says running, and stopped (appDown) when it doesn't and its app container still runs.
+// started (appUp) when its row says running, and stopped (appDown) when it doesn't and its app container still runs. A
+// serve entry that a crash in a deploy left goes first, as in appStart.
 // At boot a running app's [Install] has started its pod as its user manager came up, and the start finds it running.
 // While the quota fence is up it waits: the fence freezes the app slices, and a start that got no answer from a frozen
 // user manager would fail an app that runs.
@@ -658,7 +669,11 @@ func (s *server) appsUp() {
 				}
 				ingress = true
 			}
-			err = s.appUp(cur)
+			if err = s.serveRemove(cur.M); err == nil {
+				err = s.appUp(cur)
+			} else {
+				err = s.appNotUp(cur, err)
+			}
 		default:
 			s.egressOff(cur)
 			err = s.appDown(cur)

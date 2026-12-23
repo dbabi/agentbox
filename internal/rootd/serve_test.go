@@ -268,6 +268,18 @@ func TestTailscaleCLI(t *testing.T) {
 	if _, err := tailscale(cli("head -c 2000000 /dev/zero"), time.Hour); err == nil || !strings.Contains(err.Error(), "over 1 MiB") {
 		t.Errorf("a CLI that floods: %v", err)
 	}
+	// a failure's error ends with the start of its stderr (#749); a long one on a call that succeeds is no failure, and is
+	// read to its end, so no SIGPIPE stops the CLI before its write
+	warns := "head -c 300000 /dev/zero | tr '\\0' w >&2"
+	if b, err := tailscale(cli(warns+" || exit 3; echo '{}'"), time.Hour); err != nil || string(b) != "{}\n" {
+		t.Errorf("a CLI that warns at length and exits 0: %q, %v", b, err)
+	}
+	if _, err := tailscale(cli(warns+"; exit 1"), time.Hour); err == nil || err.Error() != "exit status 1: "+strings.Repeat("w", 256) {
+		t.Errorf("a CLI that fails with a long stderr: %v", err)
+	}
+	if _, err := tailscale(cli("printf 'service hosts\\n must be tagged nodes\\n' >&2; exit 1"), time.Hour); err == nil || err.Error() != "exit status 1: service hosts must be tagged nodes" {
+		t.Errorf("a CLI that says why it fails: %v", err)
+	}
 	exits := cli(`[ "$1" = status ] && exit 1; echo '{}'`) // read as readTailscale does
 	if r := readWith(func(args ...string) ([]byte, error) { return tailscale(exits, time.Hour, args...) }); r.off == "" || !strings.Contains(r.off, "not running") {
 		t.Errorf("status exits 1: %+v", r)

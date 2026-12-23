@@ -15,6 +15,7 @@ agentbox never installs Tailscale, never logs it in and never runs `tailscale up
 - `tailscale serve` publishes two HTTPS addresses on the box's tailnet name, `<box>.<tailnet>.ts.net`:
   - port 443 goes to the approval page, on `127.0.0.1:43100`;
   - port 8443 goes to the box's ntfy server, through the ntfy front on `127.0.0.1:43200`.
+- An app that you approved for the tailnet has an address of its own, never on port 443 of the box's name ([Architecture](Architecture.md#apps-on-your-tailnet)).
 - rootd, agentbox's root daemon, is the only writer of that serve config, and it checks the config.
   It checks at its start, for `agentbox phone status`, in `agentbox os health` (about every 50 seconds), and later before each phone call.
 - The approval page runs as `agentbox-approve`, with no network of its own and nothing it can write.
@@ -71,9 +72,10 @@ Setup refuses, and changes nothing, unless all of these hold:
 - The box's tailnet name has the form `<name>.<tailnet>.ts.net`.
 - MagicDNS and HTTPS certificates are on.
 - There is no operator user, and Tailscale SSH and the web client are off.
-- The serve config is empty, or holds only agentbox's own two entries.
+- The serve config is empty, or holds only agentbox's own entries: its two, and those of the apps you approved for the tailnet.
 
-Then it writes the two serve entries, reads the config back, points ntfy at the box's name and makes the phone's ntfy user.
+Then it writes the two serve entries and any app's entry that is missing, reads the config back, points ntfy at the box's name and makes the phone's ntfy user.
+If it can't write an app's entry, it says which and why, and the phone path is ready all the same.
 It prints the server, the topic and a token:
 
 ```
@@ -102,8 +104,8 @@ It prints one of three states:
 
 | State | Meaning |
 |---|---|
-| `off` | No Tailscale CLI, `tailscaled` not running or logged out, or an empty serve config. |
-| `ready` | The serve config is exactly the two entries, and every condition above holds. |
+| `off` | No Tailscale CLI, `tailscaled` not running or logged out, or a serve config that is empty or holds only apps' entries. |
+| `ready` | The serve config is exactly the two entries and those of the apps you approved for the tailnet, and every condition above holds. |
 | `bad` | Anything else. Phone calls are refused, and approvals from the CLI keep working. |
 
 While the state is `bad`, `agentbox phone status` exits with an error, and `agentbox os health` counts the box as unhealthy.
@@ -115,10 +117,10 @@ The reply names the reason and the field:
 | `mount` | A path other than `/` on port 443 or 8443. |
 | `handler` | A handler that is not a plain proxy, such as text, a file path or a redirect, or a port that is not HTTPS. |
 | `target` | A proxy to another address. |
-| `port` | A port other than 443 and 8443. |
+| `port` | A port other than 443 and 8443 that isn't exactly the entry of an app you approved for the tailnet. |
 | `missing` | One of the two entries is missing. |
 | `funnel` | Funnel is on. |
-| `service` | The box hosts a Tailscale Service. |
+| `service` | The box hosts a Tailscale Service that isn't exactly the entry of an app you approved, or that has the box's own name. |
 | `foreground` | A `tailscale serve` runs in the foreground. |
 | `field` | A field in the serve config that the check doesn't know. |
 | `operator` | Tailscale has an operator user. |
@@ -139,7 +141,8 @@ sudo tailscale serve reset
 sudo /var/lib/agentbox/current/bin/agentbox phone setup
 ```
 
-`tailscale serve reset` alone turns the phone path off.
+`tailscale serve reset` alone turns the phone path off, and takes every app off the tailnet too.
+`agentbox phone setup` puts the apps' entries back. So does the next start of rootd, such as at a reboot.
 
 ## An alert when a task ends
 
@@ -241,7 +244,7 @@ The page writes the agent's text only as text, so markup in it can't run or chan
 - When a request is one the phone may approve, its ntfy alert links to the approval page, `https://<box>/#pnd_<id>`.
   The link comes only while the phone path is `ready` and a confirmed passkey may approve.
 - rootd checks the passkey's answer itself.
-  The origin must be exactly `https://<box>`, so a page on another port, such as ntfy's 8443, can't approve.
+  The origin must be exactly `https://<box>`, so a page on another port or name, such as ntfy's 8443 or an app's, can't approve.
   The answer must carry the box's name, show that you were present and verified, and sign the request's hash with a confirmed passkey.
   Its signature counter must be higher than the last one, unless both are 0, as synced passkeys report.
 - The audit log counts each refused phone approval, and ntfy sends at most one alert an hour about them.

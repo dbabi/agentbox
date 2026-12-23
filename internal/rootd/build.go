@@ -218,8 +218,9 @@ func (s *server) taskOwner(task string) (int, error) {
 }
 
 // Effect is the deploy's build, once its INTENT is ACKed, in this order (§5.3): a new app gets its M (deployApp); a
-// redeploy of the deployed casDigest builds nothing; the build (buildApp); then the recording transaction
-// (recordDeploy). A failed build keeps the app's image, and a new app whose first build fails keeps its M, failed.
+// redeploy of the deployed casDigest builds nothing; the build (buildApp); then the old pod's stop, the serve write and
+// the recording transaction (deployServe), and the start (appStart), which first removes the entry the deploy dropped. A
+// failed build or serve write keeps the app's image, and a new app whose first build fails keeps its M, failed.
 // Refusals of the image check are EFFECT_FAILED{image_*} to the agent, with the IMAGE_* code in the detail for the
 // human.
 func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
@@ -240,15 +241,18 @@ func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		img, err = s.buildApp(id, a, p)
 	}
 	if err == nil {
-		// the old pod stops before the record (§5.3), its egress first, and #749 writes the serve entry here
+		// the old pod stops before the serve write and the record (§5.3), its egress first
 		s.egressOff(a)
 		if err = s.appDown(a); err == nil {
-			dropped, err = s.recordDeploy(a, p, img)
+			dropped, err = s.deployServe(a, p, img)
 		}
-		if err != nil && a.State == "running" {
-			if serr := s.appStart(a); serr != nil { // the app keeps its image, and runs it again
-				log.Printf("pending %s: %v", id, serr)
+		if err != nil {
+			if a.State == "running" {
+				if serr := s.appResume(a); serr != nil { // the app keeps its image, and runs it again
+					log.Printf("pending %s: %v", id, serr)
+				}
 			}
+			s.dropBuilt(id, a, img)
 		}
 	}
 	if err != nil {
@@ -260,7 +264,8 @@ func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		return fail(floor(ops.EffectFailed, "", p.Name), err)
 	}
 	s.crash("app.deploy.recorded") // recorded, with no RESULT: the reconcile finds the row and settles executed
-	// then the new image runs: a failed start is the app's failure (appFailure), not the deploy's, which recorded it
+	// then the entry the deploy dropped goes, and the new image runs: a failed start is the app's failure (appFailure), not
+	// the deploy's, which recorded it
 	if cur, err := accounts.LookupApp(s.db, a.OwnerN, a.Name); err != nil || cur.M != a.M {
 		log.Printf("pending %s: %s's row after the record: %v", id, a.User(), err)
 	} else if err := s.appStart(cur); err != nil {
@@ -273,6 +278,17 @@ func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 	}
 	log.Printf("pending %s: %s's app %s (%s) has image %s", id, p.Agent, a.Name, a.User(), img)
 	return effectOut{out: map[string]any{"digest": img}}
+}
+
+// dropBuilt removes the image a deploy built for app a and no row records, but never one the app keeps: it would fill the
+// owner's 1/N.
+func (s *server) dropBuilt(id string, a accounts.App, img string) {
+	if img == a.Image || img == a.Previous {
+		return
+	}
+	if err := s.podmanFn()(context.Background(), a, "", nil, "rmi", "-f", img); err != nil {
+		log.Printf("pending %s: %v", id, err)
+	}
 }
 
 // buildFailed is a failed deploy's end on app a's row: a new app's, still building, is failed and keeps its M; any
@@ -409,11 +425,8 @@ func (s *server) buildApp(id string, a accounts.App, p pendingP) (string, error)
 	if !reHex64.MatchString(img) {
 		return "", fmt.Errorf("podman names the built image %q", trunc(img, 80))
 	}
-	err = s.saveCheck(ctx, a, dir, img)
-	if err != nil && img != a.Image && img != a.Previous {
-		if rerr := podman(ctx, a, "", nil, "rmi", "-f", img); rerr != nil {
-			log.Printf("pending %s: %v", id, rerr)
-		}
+	if err = s.saveCheck(ctx, a, dir, img); err != nil {
+		s.dropBuilt(id, a, img)
 	}
 	return img, err
 }

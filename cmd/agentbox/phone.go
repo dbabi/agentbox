@@ -37,7 +37,7 @@ func cmdPhone(args []string) error {
 			fmt.Print(printable(string(line)))
 			return err
 		}
-		var rep struct{ Box, Server, Topic, Token, Tainted string }
+		var rep struct{ Box, Server, Topic, Token, Tainted, Apps string }
 		if json.Unmarshal(line, &rep) != nil || !ntfy.BoxOK(rep.Box) || !ntfy.TokenOK(rep.Token) || rep.Topic == "" {
 			return errors.New("phone setup: rootd's reply has no box, topic or token")
 		}
@@ -48,6 +48,9 @@ func cmdPhone(args []string) error {
 			// #646: a page that was served on the box's name may have left a service worker in the phone's browser
 			fmt.Printf("Before you approve on the phone, clear the website data of https://%s in its browser: content other than approvald's "+
 				"was served there (%s), and a service worker it left could show you anything.\n", rep.Box, printable(rep.Tainted))
+		}
+		if rep.Apps != "" {
+			fmt.Printf("Not every app is served as its approval says: %s\n", printable(rep.Apps)) // the phone path is ready all the same (#749)
 		}
 		return nil
 	case "status":

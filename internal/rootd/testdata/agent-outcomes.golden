@@ -44,6 +44,7 @@ app.status DENIED_POLICY cedar
 app.status FLOOR_NEVER{never_available} floor
 app.status NOT_FOUND_OR_NOT_OWNED floor
 app.status ok result{context,deployedAt,exposure,image,previous,state,updatedAt}
+app.status ok result{context,deployedAt,exposure,image,state,updatedAt}
 app.status ok result{deployedAt,exposure,image,state,updatedAt}
 app.status ok result{exposure,state,updatedAt}
 app.stop ASK_CAP{task_budget} floor
