@@ -183,7 +183,7 @@ func (f *fakePodman) build(out io.Writer, args []string) error {
 	f.mu.Unlock()
 	c := image.Config{Architecture: runtime.GOARCH, OS: "linux", Config: image.RunConfig{Env: []string{"PATH=/usr/bin"},
 		Labels: map[string]string{"io.buildah.version": "1.42.0"}}}
-	sc := bufio.NewScanner(strings.NewReader(string(b)))
+	sc, from := bufio.NewScanner(strings.NewReader(string(b))), "."
 	for n := 1; sc.Scan(); n++ {
 		l := sc.Text()
 		fmt.Fprintf(out, "STEP %d: %s\n", n, l)
@@ -203,6 +203,8 @@ func (f *fakePodman) build(out io.Writer, args []string) error {
 			if !ok {
 				return fmt.Errorf("FROM %s: no such image, and --pull=never", v)
 			}
+		case "COPY": // the whole context, or one file of it
+			from, _, _ = strings.Cut(v, " ")
 		case "ENV":
 			c.Config.Env = append(c.Config.Env, v)
 		case "LABEL":
@@ -231,7 +233,10 @@ func (f *fakePodman) build(out io.Writer, args []string) error {
 			return nil
 		}
 		b, err := os.ReadFile(p)
-		files["app/"+rel], seen[rel] = b, fmt.Sprintf("%o %s", fi.Mode().Perm(), b)
+		seen[rel] = fmt.Sprintf("%o %s", fi.Mode().Perm(), b)
+		if from == "." || from == rel {
+			files["app/"+rel] = b
+		}
 		return err
 	})
 	if err != nil {

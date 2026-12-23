@@ -144,6 +144,8 @@ autoinstall:
       # grub2-common and grub-initrd-fallback run grub-editenv at every boot, which truncates and rewrites grubenv in
       # place (§3.3 step 8), only to clear 10_linux's recordfail and initrdfail; 09_agentbox entries set neither
       chroot /mnt/new systemctl mask grub2-common.service grub-initrd-fallback.service
+      # debug-shell is a root shell on tty9 with no login, and in tpm2 mode the disk unlocks unattended
+      chroot /mnt/new systemctl mask debug-shell.service
       # kdump's grub.d snippet adds crashkernel= even when disabled, and its crash kernel can't unlock the LUKS root
       chroot /mnt/new env DEBIAN_FRONTEND=noninteractive apt-get purge -y kdump-tools
       test ! -e /mnt/new/etc/default/grub.d/kdump-tools.cfg

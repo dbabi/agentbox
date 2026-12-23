@@ -169,3 +169,16 @@ The grammar each template field's value passes before a human sees it, each arg 
 | `unit` | `^[A-Za-z0-9:_.@-]{1,240}\.(service\|socket\|timer\|path\|mount\|target)$` |
 
 Deputy hosts (`deputyHosts`, §5.3): `proxy.golang.org`, `sum.golang.org`.
+
+## Protected floor
+
+What no OS change may take from the box, signed or not (§3.3, §5.3), from `internal/ops/protected.go`. A name that ends in `*` is a prefix. No file, flag or budget key changes a list, so a change needs a new release.
+
+| List | What the floor refuses | Entries |
+|---|---|---|
+| Protected packages | their removal, but for old kernels in an `os.update`; and in an `os.pkg.*` or `workbench.add_package` closure, any change of them | `linux-image-*`, `linux-modules-*`, `systemd*`, `udev`, `dracut*`, `grub*`, `shim*`, `cryptsetup*`, `clevis*`, `tpm2-tools`, `nftables`, `podman`, `crun`, `openssh-server`, `sudo`, `sudo-rs`, `coreutils`, `rust-coreutils`, `coreutils-from-*`, `tailscale`, `minisign`, `kdump-tools`, `agentbox*`, `apt`, `btrfs-progs`, `uidmap`, `dbus-user-session`, `git`, `ntfy`, `llama.cpp-tools`, `catatonit` |
+| Protected units | any `enable`, `disable`, `mask` or `unmask`, and a build that changes their state | `agentbox*`, `nftables.service`, `ssh.service`, `ssh.socket`, `tailscaled.service`, `systemd-journald.service`, `systemd-resolved.service` |
+| Masked units | an `enable` or an `unmask`, and a build that changes their state | `apt-daily.timer`, `apt-daily-upgrade.timer`, `nftables.service`, `snapd.socket`, `snapd.service`, `snapd.seeded.service`, `snapd.snap-repair.timer`, `lxd-installer.socket`, `secureboot-db.service`, `grub2-common.service`, `grub-initrd-fallback.service`, `llama-server.service`, `debug-shell.service` |
+| Masked units of every user's own systemd | a build that changes their state | `podman-auto-update.service`, `podman-auto-update.timer` |
+
+It also refuses the removal of a package the base marks `Essential` or `Protected`, every downgrade and every purge, a package from an origin that may not give it, an unsigned kernel and `kdump-tools`. Root's own `agentbox os plan` and `os apply` run only the unit checks of the build until they move to rootd's signed path (#740).

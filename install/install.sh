@@ -74,9 +74,10 @@ mv -f "$A/control/.seccomp-task.json.new" "$A/control/seccomp-task.json"
 # llama.cpp-tools brings llama-server for the local LLM instances (#287), CPU only: the GPU backends are only suggested,
 # and --no-install-recommends leaves them out. Its own unit would run llama-server with the flags of the package's
 # defaults file, so it is masked before the package lands and never starts; agentbox-llm@task and @decide run it with
-# fixed flags.
+# fixed flags. debug-shell.service, a root shell on tty9 with no login, is masked too, as the seed masks it (#126).
 mkdir -p "$ETC/systemd/system"
 ln -sfn /dev/null "$ETC/systemd/system/llama-server.service"
+ln -sfn /dev/null "$ETC/systemd/system/debug-shell.service"
 need=
 for p in ntfy podman uidmap dbus-user-session catatonit git llama.cpp-tools; do
   dpkg -s "$p" 2>/dev/null | grep -qx 'Status: install ok installed' || need="$need $p"

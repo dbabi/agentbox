@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"agentbox/internal/rootd/osfloor/units"
 )
 
 // AptDir is where the build's nspawn reads its plan's apt config dir, which the plan copied from the release's apt/
@@ -219,6 +221,10 @@ func build(p *Plan, hash, root, boot, m string, sums []string) (*Pending, error)
 	if err := WriteAtomic(filepath.Join(root, "etc/fstab"), fstab, 0o644); err != nil {
 		return nil, err
 	}
+	guards, err := units.Read(root) // the clone's protected and masked units, before apt runs any script in it
+	if err != nil {
+		return nil, fmt.Errorf("unit check: %v", err)
+	}
 
 	logf("nspawn: apt-get -s")
 	sim, err := run("systemd-nspawn", nspawnArgs(root, boot, planDir, nil, simScript, p.AptArgs())...)
@@ -261,6 +267,14 @@ func build(p *Plan, hash, root, boot, m string, sums []string) (*Pending, error)
 	end, _ := EndState(inst, nil, "")
 	if !slices.Equal(end, p.EndState) {
 		return nil, fmt.Errorf("installed set differs from the approved end state")
+	}
+
+	// a maintainer script may have enabled, disabled, masked or unmasked a unit that guards the box (§5.3, #126)
+	logf("unit check")
+	if us, err := units.Read(root); err != nil {
+		return nil, fmt.Errorf("unit check: %v", err)
+	} else if diffs := units.Same(guards, us); len(diffs) > 0 {
+		return nil, fmt.Errorf("unit check: %s", strings.Join(diffs, "; "))
 	}
 
 	logf("GRUB writer check")
