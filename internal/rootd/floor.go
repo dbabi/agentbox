@@ -690,7 +690,7 @@ var executors = map[string]executor{
 	// an agent's own app's pod, Safe and unsigned (§5.3, apprun.go)
 	"app.start": appRunExec{}, "app.stop": appRunExec{}, "app.restart": appRunExec{},
 	"ask.batch": batchOp{}, // its members, in order, each through its own (#358)
-	// their binder plans the closure; their execution refuses until the OS executor (#739, #29)
+	// their binder plans the closure (#739); their effect builds it as a generation and reboots into its trial (#29)
 	"os.pkg.install": osPkg{"os.pkg.install"}, "os.pkg.remove": osPkg{"os.pkg.remove"},
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
 	"workspace.snapshot": snapshotExec{}, "workspace.restore": restoreExec{},

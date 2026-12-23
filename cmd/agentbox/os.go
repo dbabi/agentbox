@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"agentbox/internal/fw"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/osplan"
@@ -22,8 +23,8 @@ import (
 	"agentbox/internal/task"
 )
 
-// cmdOS runs `agentbox os ...` as root on the box (ARCHITECTURE.md §3.3). Week 1 runs the os.apply pipeline from
-// the CLI; rootd takes it over with signed approvals in weeks 9-12.
+// cmdOS runs `agentbox os ...` as root on the box (ARCHITECTURE.md §3.3). An agent's OS change runs through rootd's row
+// and osbuild-apply@ (#29); root's own apply still builds and arms its trial here, until #740 moves it onto a row.
 func cmdOS(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("os: expected plan, apply, health, mark-last-good or status\n%s", usage)
@@ -49,6 +50,7 @@ func cmdOS(args []string) error {
 	}
 	gens.AfterDelete = qgroupCheck
 	gens.Alert = alert
+	gens.Settled = trialSettled
 	fs := flag.NewFlagSet("os "+args[0], flag.ContinueOnError)
 	switch args[0] {
 	case "plan":
@@ -85,6 +87,14 @@ func cmdOS(args []string) error {
 		if len(*approve) != 64 || strings.Trim(*approve, "0123456789abcdef") != "" {
 			return errors.New("os apply: --approve needs the plan's sha256 (64 hex digits)")
 		}
+		db, err := rootd.OpenDB(fw.RootdDB) // its os_lock and generation counter (#29)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		if err := rootd.OSFree(db); err != nil { // before the flock, which that row's build holds for minutes
+			return fmt.Errorf("os apply: %v", err)
+		}
 		unlock, err := gens.Lock(true)
 		if err != nil {
 			return err
@@ -94,7 +104,16 @@ func cmdOS(args []string) error {
 		if err != nil {
 			return err
 		}
-		p, err := gens.Build(*approve, top)
+		j, err := gens.PlanJob(*approve)
+		if err != nil {
+			return err
+		}
+		j.Take = func(last int) (string, error) { return rootd.TakeGen(db, last) }
+		b, err := gens.Build(j, top)
+		if err != nil {
+			return err
+		}
+		p, err := gens.Arm(b, "", *approve, top)
 		if err != nil {
 			return err
 		}
@@ -186,6 +205,14 @@ func qgroupCheck(ids []string) error {
 	return nil
 }
 
+// trialSettled is gens.Settled: rootd's row of the trial, if one waits, settles now and not at the next sweep (#29). It is
+// told only which generation to look for; a rootd that can't be told finds it within a minute.
+func trialSettled(gen string) {
+	if _, err := adminLineFor(map[string]any{"op": "os.settled", "gen": gen}, "os.settled", 10*time.Second); err != nil {
+		fmt.Fprintf(os.Stderr, "agentbox: rootd not told that %s settled: %v; its next sweep finds it\n", gen, err)
+	}
+}
+
 // mountTop mounts the btrfs top level at a fixed dir (gens.Mounts); the mounts exist only in this command's namespace.
 func mountTop() (string, error) {
 	top := "/run/agentbox-os"
@@ -253,6 +280,10 @@ func osHealth() error {
 			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s not committed yet; the boot deadline falls back unless it gets healthy\n", p.Entry)
 			return nil
 		}
+		if commitHeld() {
+			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s is healthy and held (AGENTBOX_TEST_OS_HOLD)\n", p.Entry)
+			return nil
+		}
 		return b.commit(p)
 	}
 	if c, err := b.committed(); err != nil || c != gens.Entry(gen, k) {
@@ -268,6 +299,18 @@ func osHealth() error {
 		alertClear("unhealthy")
 	}
 	return b.fixGrub()
+}
+
+// commitHeld reports a gate's hold on the trial's commit: while <dir>/commit exists, with AGENTBOX_TEST_OS_HOLD=<dir> in
+// the health unit's environment, a healthy trial waits, as an unhealthy one does. Only on a test box: elsewhere the hook
+// is not read, as a drop-in copied from a gate must not keep a box from committing.
+func commitHeld() bool {
+	dir := os.Getenv("AGENTBOX_TEST_OS_HOLD")
+	if dir == "" || !onTestBox() {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, "commit"))
+	return err == nil
 }
 
 // memPressure is the kernel's memory PSI; a var so tests can stand in for the box.

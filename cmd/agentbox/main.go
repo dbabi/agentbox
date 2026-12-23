@@ -43,12 +43,13 @@ const usage = `usage:
   agentbox os apply --approve SHA256 [--no-reboot]
   agentbox os health | mark-last-good | status
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
+  agentbox osbuild apply --gen gen-N --op ID [--arm | --disarm] ...   (an osbuild-apply@ unit's command: builds rootd's generation, arms its trial or takes it back)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF | --archives   (an osbuild-pull@ unit's command; --props: its properties)
   agentbox osbuild image build-task --arch A --base sha256:HEX   (an osbuild-image@ unit's command; --props: its properties)
   agentbox model fetch|install|ready   (the local LLM's units: the pinned model's fetch, its root step, an instance's readiness wait)
   agentbox version
-  agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs and the triage agent, then the test hooks agentbox's units run with; --banner: only those hooks, as the login banner shows them)
+  agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs and the triage agent, and the OS lock, then the test hooks agentbox's units run with; --banner: only an OS change under way and those hooks, as the login banner shows them)
   agentbox reconcile   (agentbox-reconcile.service, on the box)
   agentbox fw load [-c] | check [--repair]   (as root on the box; fwcheck = fw check)
   agentbox auditd [--segment-bytes N] [--reserve-bytes N]   (agentbox-auditd.service, socket-activated)
@@ -211,6 +212,9 @@ func run(args []string) error {
 		}
 		if len(args) > 1 && args[1] == "image" { // an osbuild-image@ unit's (#757)
 			return cmdOsbuildImage(args[1:])
+		}
+		if len(args) > 1 && args[1] == "apply" { // an osbuild-apply@ unit's (#29)
+			return cmdOsbuildApply(args[2:])
 		}
 		return cmdOsbuild(args[1:]) // an osbuild-fetch@ unit's (#739)
 	case "maint":

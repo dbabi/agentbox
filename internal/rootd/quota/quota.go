@@ -92,6 +92,36 @@ func LimitCAS(b budgets.Budgets) error {
 // Space is the pool's size and the bytes free to an unprivileged writer: binding admission's room check (#738).
 func Space() (size, free uint64, err error) { return fsSpace(Agentbox) }
 
+// Free is the pool's free bytes with every write counted (#29): statfs counts a write only once btrfs has committed it, up
+// to 30 s later, so what buffered and allocated data waits to take comes off it. dir is the pool's AllocationDir.
+func Free(dir string) (uint64, error) {
+	_, free, err := fsSpace(Agentbox)
+	if err != nil {
+		return 0, err
+	}
+	w, err := waiting(dir)
+	return free - min(free, w), err
+}
+
+// waiting is the data bytes that btrfs has promised to writers and not committed yet.
+func waiting(dir string) (uint64, error) {
+	var sum uint64
+	for _, f := range []string{"bytes_may_use", "bytes_reserved"} {
+		n, err := readCount(filepath.Join(dir, f))
+		if err != nil {
+			return 0, err
+		}
+		sum += n
+	}
+	return sum, nil
+}
+
+// AllocationDir is where btrfs counts the pool's data space: /sys/fs/btrfs/<fsid>/allocation/data.
+func AllocationDir() (string, error) {
+	q, err := qgroupsDir()
+	return filepath.Join(filepath.Dir(q), "allocation/data"), err
+}
+
 func run(name string, args ...string) ([]byte, error) {
 	return runIn(context.Background(), name, args...)
 }

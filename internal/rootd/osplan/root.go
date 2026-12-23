@@ -231,6 +231,9 @@ func PlanUnit(run func(Unit) error, u Unit, words []string, x *Index) ([]gens.Ac
 	}
 }
 
+// aptHash is apt's name for each of a Deb's algorithms.
+var aptHash = map[string]string{"sha512": "SHA512", "sha256": "SHA256"}
+
 // CheckDebs checks the .debs a debs unit downloaded into dir against the closure: each at its size and its SHA-512 or
 // SHA-256, and nothing else there but apt's lock, which goes, and its partial dir, which must be empty. An empty partial
 // dir stays: the build's apt installs from the dir read-only, and its Acquire wants that dir there. It returns each
@@ -260,7 +263,7 @@ func CheckDebs(dir string, debs []Deb) ([]gens.Deb, error) {
 	var out []gens.Deb
 	for _, d := range debs {
 		p := filepath.Join(dir, d.File)
-		s256, sAlg, n, err := gens.HashFile(p, map[string]string{"sha512": "SHA512", "sha256": "SHA256"}[d.Algo])
+		s256, sAlg, n, err := gens.HashFile(p, aptHash[d.Algo])
 		if err != nil {
 			return nil, err
 		}

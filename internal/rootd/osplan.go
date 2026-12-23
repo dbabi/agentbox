@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -91,22 +92,7 @@ func (p *osPlanner) load() {
 		}
 		return
 	}
-	d := filepath.Join(p.dir, filepath.Base(rec.ID))
-	var s osplan.Snapshot
-	b, err = os.ReadFile(filepath.Join(d, "snapshot.json"))
-	if err == nil {
-		err = json.Unmarshal(b, &s)
-	}
-	var x *osplan.Index
-	if err == nil && s.ID != rec.ID {
-		err = fmt.Errorf("it holds snapshot %s", s.ID)
-	}
-	if err == nil {
-		var srcs []osplan.Source
-		if srcs, err = p.sources(filepath.Join(d, "etc")); err == nil {
-			x, err = osplan.LoadIndex(filepath.Join(d, "lists"), &s, srcs, p.arch)
-		}
-	}
+	s, x, err := p.read(rec.ID)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.dates = rec.Dates // the floor holds whether or not the snapshot loads
@@ -114,8 +100,45 @@ func (p *osPlanner) load() {
 		log.Printf("os plan: snapshot %s: %v; no snapshot until a refresh", rec.ID, err)
 		return
 	}
-	p.snap, p.idx, p.fetched = &s, x, rec.FetchedAt
+	p.snap, p.idx, p.fetched = s, x, rec.FetchedAt
 	log.Printf("os plan: snapshot %s, verified %s, %d origins", s.ID, rec.FetchedAt.Format(time.RFC3339), len(s.Origins))
+}
+
+// read is snapshot id from its dir, with its index.
+func (p *osPlanner) read(id string) (*osplan.Snapshot, *osplan.Index, error) {
+	d := filepath.Join(p.dir, filepath.Base(id))
+	var s osplan.Snapshot
+	b, err := os.ReadFile(filepath.Join(d, "snapshot.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &s)
+	}
+	if err == nil && s.ID != id {
+		err = fmt.Errorf("it holds snapshot %s", s.ID)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	srcs, err := p.sources(filepath.Join(d, "etc"))
+	if err != nil {
+		return nil, nil, err
+	}
+	x, err := osplan.LoadIndex(filepath.Join(d, "lists"), &s, srcs, p.arch)
+	return &s, x, err
+}
+
+// open is snapshot id, which an open row binds: the current one, or read again from its dir, where prune keeps it.
+func (p *osPlanner) open(id string) (*osplan.Snapshot, *osplan.Index, error) {
+	p.mu.Lock()
+	s, x := p.snap, p.idx
+	p.mu.Unlock()
+	if s != nil && s.ID == id {
+		return s, x, nil
+	}
+	s, x, err := p.read(id)
+	if err != nil {
+		err = fmt.Errorf("snapshot %s: %v", id, err)
+	}
+	return s, x, err
 }
 
 // current is the snapshot to plan from, its index and its dir, unless there is none or it is over 7 days old.
@@ -350,8 +373,8 @@ func (s *server) refreshLists() error {
 	return err
 }
 
-// osPkg is the executor of os.pkg.install and os.pkg.remove (#739): its binder plans the closure, and until #29 its
-// execution refuses EFFECT_FAILED before any INTENT.
+// osPkg is the executor of os.pkg.install and os.pkg.remove: its binder plans the closure (#739), and osexec.go runs it
+// (#29).
 type osPkg struct{ name string }
 
 // Bind is the os.pkg binder (§3.3 step 1, §5.2): with the current snapshot, each request word must name a package the
@@ -363,7 +386,8 @@ type osPkg struct{ name string }
 // and no ask may wait for a human that its task never heard of. A quote reads and writes nothing and starts no unit:
 // each check it skips can only refuse. Nothing downloads.
 //
-// The protected floor (§3.3, #126) judges the packages the request names before the slot and any unit (osfloor.Request),
+// While another OS change runs (osBusy, #29) it is BUSY before anything else. The protected floor (§3.3, #126) judges the
+// packages the request names before the slot and any unit (osfloor.Request),
 // and every entry of the closure before P (osfloor.Check): a refusal leaves no row, object or reservation.
 func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	b := binding{args: maps.Clone(args)}
@@ -376,6 +400,9 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 			p, _ := v.(string)
 			pkgs = append(pkgs, p)
 		}
+	}
+	if why := s.osBusy(); why != "" {
+		return b, denyBecause(floor(ops.Busy, "", k.name), "floor.os_busy", why)
 	}
 	p := s.osp
 	if p == nil {
@@ -506,8 +533,8 @@ func (p *osPlanner) plan(words []string, snap *osplan.Snapshot, x *osplan.Index,
 	return es, debs, acts, err
 }
 
-// debs is the download after approval (§5.2), which #29's executor runs after the INTENT: a debs unit fetches row id's
-// closure (osplan.DebsWords) against its bound snapshot and the base it was planned on into the row's pin's staging
+// debs is the download after approval (§5.2), which the effect runs after the INTENT (osBuild): a debs unit fetches row
+// id's closure (osplan.DebsWords) against its bound snapshot and the base it was planned on into the row's pin's staging
 // dir, cas/.stage/<id>.p; each .deb must have its bound size and hash, with nothing else there; and the tree goes into
 // CAS as the row's debs object, its bytes off the row's reservation. A removal downloads nothing: its tree is empty.
 func (s *server) debs(id string, p pendingP) (string, error) {
@@ -516,17 +543,12 @@ func (s *server) debs(id string, p pendingP) (string, error) {
 		return "", errors.New("os plan: no planner or content store")
 	}
 	raw, err := json.Marshal(p.bound)
-	var b struct {
-		Entries  []osplan.Entry `json:"entries"`
-		Debs     []osplan.Deb   `json:"debs"`
-		BaseDpkg string         `json:"baseDpkg"`
-		Snapshot string         `json:"snapshot"`
-	}
+	var b osplan.Bound
 	if err == nil {
-		err = json.Unmarshal(raw, &b)
+		b, err = osplan.ParseBound(raw)
 	}
-	if err != nil || len(b.Entries) == 0 || b.Snapshot == "" || filepath.Base(b.Snapshot) != b.Snapshot {
-		return "", fmt.Errorf("os plan: %s binds no closure: %v", id, err)
+	if err != nil {
+		return "", fmt.Errorf("os plan: %s: %v", id, err)
 	}
 	status, err := os.ReadFile(pl.status)
 	if err != nil {
@@ -553,7 +575,8 @@ func (s *server) debs(id string, p pendingP) (string, error) {
 		return "", err
 	}
 	if len(b.Debs) > 0 {
-		u := osplan.Unit{Mode: osplan.ModeDebs, ID: unitID("debs"), Work: w, Etc: filepath.Join(snap, "etc"), Lists: filepath.Join(snap, "lists"),
+		_, unit, _ := strings.Cut(debsUnit(id), "@") // a reconcile stops it by its row's id
+		u := osplan.Unit{Mode: osplan.ModeDebs, ID: unit, Work: w, Etc: filepath.Join(snap, "etc"), Lists: filepath.Join(snap, "lists"),
 			Exe: pl.exe, Arch: pl.arch, Words: osplan.DebsWords(b.Entries)}
 		if err := pl.run(u); err != nil {
 			return "", err
@@ -563,21 +586,6 @@ func (s *server) debs(id string, p pendingP) (string, error) {
 		return "", err
 	}
 	return pin.Put(cas.Debs, filepath.Join(w, "debs"))
-}
-
-// Recheck refuses every os.pkg row until #29 builds its executor: EFFECT_FAILED, with no INTENT and nothing run.
-func (k osPkg) Recheck(s *server, id string, p pendingP, _ json.RawMessage) reply {
-	return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "os.pkg.* run no effect until the OS executor (#29)")
-}
-
-// Effect never runs: Recheck refuses first.
-func (k osPkg) Effect(*server, string, pendingP, json.RawMessage) effectOut {
-	return effectOut{d: floor(ops.EffectFailed, "", k.name), err: errors.New("os.pkg.* run no effect until #29")}
-}
-
-// Reconcile: no os.pkg effect ever ran.
-func (k osPkg) Reconcile(s *server, row pendingRow, p pendingP) reply {
-	return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "os.pkg.* run no effect until #29")
 }
 
 // osRead is rootd's own answer to os.generations and pkg.search (§5.3, #739): from the generations on disk and from
@@ -682,7 +690,8 @@ func (s *server) generations() ([]map[string]any, error) {
 
 // maintRun is maint.run from uid 0 (#739): agentbox-maint.timer's root oneshot at 03:00. Its first step refreshes the
 // lists snapshot; an unreachable mirror fails no unit, it is logged, and a snapshot that stays stale is #116's
-// lists_stale to report.
+// lists_stale to report. While another OS change runs (osBusy, #29) it changes nothing after that step, and says busy:
+// the next night's run tries again.
 func (s *server) maintRun(p peer) reply {
 	if p.uid != 0 {
 		return fail("bad_request")
@@ -690,10 +699,14 @@ func (s *server) maintRun(p peer) reply {
 	if s.osp == nil {
 		return reply{"ok": true, "lists": "none"}
 	}
-	res := "refreshed"
+	rep := reply{"ok": true, "lists": "refreshed"}
 	if err := s.refreshLists(); err != nil {
 		log.Printf("maint.run: lists refresh: %v", err)
-		res = "failed"
+		rep["lists"] = "failed"
 	}
-	return reply{"ok": true, "lists": res}
+	if why := s.osBusy(); why != "" {
+		log.Printf("maint.run: busy: %s", why)
+		rep["os"] = "busy"
+	}
+	return rep
 }
