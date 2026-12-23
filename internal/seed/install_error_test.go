@@ -14,7 +14,7 @@ import (
 // installErrors takes the error command and its script out of c's rendered seed. The function it returns runs the command
 // under dash, as subiquity's server does in the live installer, on a journal with those start and finish events and that
 // log, and returns what the consoles show. The fake journalctl answers the script's own calls only, with this process as
-// the server, so a wrong $PPID finds nothing.
+// the server, so a wrong $PPID finds nothing, and the log is there only after a sync.
 func installErrors(t *testing.T, c *Config) func(start, finish, log string) string {
 	t.Helper()
 	dash, err := exec.LookPath("dash")
@@ -38,7 +38,7 @@ func installErrors(t *testing.T, c *Config) func(start, finish, log string) stri
 	path, journal := filepath.Join(dir, "install-error"), "-q -b -o cat --no-pager -t subiquity_"
 	for name, body := range map[string]string{"install-error": script, "journalctl": fmt.Sprintf(`#!/bin/sh
 cd "${0%%/*}" && case "$*" in
---sync) ;;
+--sync) mv unsynced log ;;
 "%[1]sevent.%[2]d SUBIQUITY_EVENT_TYPE=start") cat start ;;
 "%[1]sevent.%[2]d SUBIQUITY_EVENT_TYPE=finish") cat finish ;;
 "%[1]slog.%[2]d") cat log ;;
@@ -51,7 +51,7 @@ esac
 	}
 	return func(start, finish, log string) string {
 		t.Helper()
-		for name, s := range map[string]string{"start": start, "finish": finish, "log": log} {
+		for name, s := range map[string]string{"start": start, "finish": finish, "unsynced": log} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
 				t.Fatal(err)
 			}
