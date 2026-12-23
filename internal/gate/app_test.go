@@ -115,6 +115,9 @@ func TestAppRegisterRefuses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, m := range []int{0, -7, ops.MaxApp + 1} { // no app's numbers, each with a good dir: the number alone refuses it
+		appDir(t, s, m)
+	}
 	os.MkdirAll(filepath.Join(s.Apps.Dir, "4"), 0o755)
 	if err := os.Symlink(filepath.Dir(good), filepath.Join(s.Apps.Dir, "4", "egress")); err != nil {
 		t.Fatal(err)
@@ -126,7 +129,8 @@ func TestAppRegisterRefuses(t *testing.T) {
 	for _, l := range []string{
 		appRegister(0, "ga#1"), appRegister(-7, "ga#1"), appRegister(ops.MaxApp+1, "ga#1"),
 		appRegister(7, ""), appRegister(7, "ga"), appRegister(7, "ga#0"), appRegister(7, "Ga#1"), appRegister(7, "ga#1000"), appRegister(7, "ga#1 "),
-		fmt.Sprintf(`{"call":"app.register","app":7,"uid":%d,"owner":"ga#1"}`, uid+1), `{"call":"app.register","app":7,"owner":"ga#1","uid":-1}`,
+		fmt.Sprintf(`{"call":"app.register","app":7,"uid":%d,"owner":"ga#1"}`, uid+1), fmt.Sprintf(`{"call":"app.register","app":7,"uid":%d,"owner":"ga#1"}`, uid+1<<32),
+		`{"call":"app.register","app":7,"owner":"ga#1","uid":-1}`,
 		fmt.Sprintf(`{"call":"app.register","app":7,"uid":%d,"owner":"ga#1","port":1}`, uid),
 		fmt.Sprintf(`{"call":"app.register","app":"7","uid":%d,"owner":"ga#1"}`, uid),
 		appRegister(1, "ga#1"), appRegister(2, "ga#1"), appRegister(3, "ga#1"), appRegister(4, "ga#1"), appRegister(5, "ga#1"),

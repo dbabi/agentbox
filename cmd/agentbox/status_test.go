@@ -263,8 +263,8 @@ func proxySandbox(unit string) error {
 	pinned := []string{"User=agentbox-proxy", "Group=agentbox-proxy", "UMask=0117", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
 		"InaccessiblePaths=/run/systemd/resolve /run/dbus/system_bus_socket", "ProtectSystem=strict", "ProtectHome=yes",
 		"ReadWritePaths=/run/agentbox-proxy -/var/lib/agentbox/data/cache -/run/agentbox-apps", "PrivateTmp=disconnected", "NoNewPrivileges=yes",
-		"MemoryDenyWriteExecute=yes", "SystemCallFilter=@system-service", "SystemCallFilter=seccomp", "SystemCallArchitectures=native",
-		"CapabilityBoundingSet="}
+		"MemoryDenyWriteExecute=yes", "SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallFilter=seccomp",
+		"SystemCallArchitectures=native", "CapabilityBoundingSet="}
 	other := []string{"Type", "NotifyAccess", "ExecStart", "Sockets", "Restart", "RestartPreventExitStatus", "RestartSec"}
 	_, service, _ := strings.Cut(unit, "\n[Service]\n")
 	var got []string
@@ -291,7 +291,7 @@ func rootdSandbox(unit string) error {
 		"/srv"}
 	pinned := []string{"UMask=0077", "CoredumpFilter=elf-headers", "RestrictAddressFamilies=AF_UNIX AF_NETLINK", "InaccessiblePaths=/home /root",
 		"ProtectKernelModules=yes", "ProtectSystem=strict", "PrivateTmp=yes", "NoNewPrivileges=yes", "MemoryDenyWriteExecute=yes",
-		"SystemCallFilter=@system-service", "SystemCallFilter=mknodat", "SystemCallArchitectures=native"}
+		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallFilter=mknodat", "SystemCallArchitectures=native"}
 	var rw [][]string
 	lines := strings.Split(unit, "\n")
 	for _, l := range lines {

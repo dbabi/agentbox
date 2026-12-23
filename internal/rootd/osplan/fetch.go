@@ -33,10 +33,6 @@ const (
 	unitExe  = "/tmp/agentbox"
 )
 
-// hidden is what a unit can't see of /etc (Props): agentbox's own config, and sshd's host keys, the box's identity to
-// SSH, which root there could read and send to a public address.
-const hidden = "-/etc/agentbox -/etc/ssh"
-
 // Its files: apt's simulation and its URIs, which plan mode writes.
 const (
 	SimFile  = "sim.txt"
@@ -65,11 +61,30 @@ var (
 	reWord = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{1,62}(=[A-Za-z0-9.+~:-]{1,255})?$`)
 )
 
+// etcFiles are the host's files that a unit in mode has in its /etc: the ones apt, its methods, gpgv, libc and this binary
+// read there in traced runs over HTTP and HTTPS, IPv4 and IPv6 (#877), each world-readable. A plan reads neither group nor
+// nsswitch.conf, but has no network to send them over. libc reads /etc/localtime too, but apt works in UTC, and the zone
+// tells a mirror where the box is.
+func etcFiles(mode string) []string {
+	f := []string{"passwd", "group", "nsswitch.conf", "ld.so.cache"}
+	if mode != ModeLists {
+		f = append(f, "machine-id") // apt takes a phased update by it: a plan, its download and its build must take the same
+	}
+	if mode != ModePlan { // names, addresses, ports and TLS
+		f = append(f, "hosts", "host.conf", "resolv.conf", "gai.conf", "services", "ssl/openssl.cnf", "ssl/certs/ca-certificates.crt")
+	}
+	return f
+}
+
 // Props are a unit's properties in mode (#739). apt runs as root there, and a bug in it could hand that root to a mirror,
 // so the unit gets:
-//   - the release's APT_CONFIG, with its config dir bound over /etc/apt, never the host's;
-//   - an empty, read-only /run, /srv and /var: no agentbox or tailscaled state, no apt dirs of the host, no app data, no
-//     broker's credential, which systemd decrypts into /run/credentials, and no socket;
+//   - an empty, read-only root, with only /usr, less /usr/local, the root's links into it and etcFiles bound in, read-only
+//     (#877). So it sees what packages install in /usr and those files, but no password hash (dracut copies root's into each
+//     initrd too), sshd host key, agentbox or tailscaled state or snapshot of it, broker's credential (systemd decrypts
+//     those into /run/credentials), app data, socket, admin's terminal or /sys: root there could read each and send it to a
+//     public address. No ProtectSystem=strict: it is a mount on / too, and systemd keeps only the stricter of two on one
+//     path;
+//   - the release's APT_CONFIG, with its config dir bound at /etc/apt, never the host's;
 //   - its own processes only (PrivatePIDs): with CAP_SETUID, root could read and write every file of the host through the
 //     /proc/<pid>/root of a process outside;
 //   - no unix socket at all, as sockets such as tailscaled's take uid 0. RestrictAddressFamilies filters socket(2) only,
@@ -79,12 +94,15 @@ var (
 //   - no network (plan), or no private address but resolved's stub (lists, debs): the firewall lets uid 0 open approvald's
 //     and each app's loopback port (Appendix B), and a mirror's redirect must not reach them.
 func Props(mode string) []string {
-	p := []string{"PrivateTmp=yes", "PrivatePIDs=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
+	p := []string{"PrivateTmp=yes", "PrivatePIDs=yes", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
 		"ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes",
 		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallArchitectures=native",
 		"CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_KILL CAP_SETGID CAP_SETUID",
-		"TemporaryFileSystem=/run:ro /srv:ro /var:ro", "InaccessiblePaths=" + hidden,
+		// systemd would add a writable /run and the host's /sys to that root (ProtectKernelTunables= implies MountAPIVFS=),
+		// and PrivateDevices= binds four of the host's own dirs into its /dev, the terminals among them
+		"TemporaryFileSystem=/:ro /run:ro", "BindReadOnlyPaths=/usr /bin /lib -/lib64 /sbin -/etc/" + strings.Join(etcFiles(mode), " -/etc/"),
+		"InaccessiblePaths=-/sys -/usr/local -/dev/hugepages -/dev/mqueue -/dev/pts -/dev/shm",
 		"Environment=APT_CONFIG=/etc/apt/apt.conf LC_ALL=C DEBIAN_FRONTEND=noninteractive", "MemoryMax=2G",
 		"RuntimeMaxSec=" + strconv.Itoa(int(Timeouts[mode].Seconds()))}
 	if mode == ModePlan {
@@ -92,8 +110,7 @@ func Props(mode string) []string {
 		// there, and refuses the unit)
 		return append(p, "PrivateNetwork=yes", "RestrictAddressFamilies=")
 	}
-	return append(p, "BindReadOnlyPaths=-/run/systemd/resolve", // what /etc/resolv.conf links to
-		"IPAddressDeny="+strings.Join(append(append([]string{}, fw.Private4...), fw.Private6...), " "),
+	return append(p, "IPAddressDeny="+strings.Join(append(append([]string{}, fw.Private4...), fw.Private6...), " "),
 		"IPAddressAllow=127.0.0.53", "RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK")
 }
 

@@ -385,8 +385,9 @@ func TestAppEgressReconcile(t *testing.T) {
 	}
 }
 
-// agent.remove revokes the egress of the agent's apps before its transaction retires them, and a removal that fails puts
-// back that of the ones that run. A start under way at the removal, which turned it on again, has it off at its end.
+// agent.remove revokes the egress of the agent's apps, and of no other agent's, before its transaction retires them, and
+// a removal that fails puts back that of the ones that run. A start under way at the removal, which turned it on again,
+// has it off at its end, and task.list_live doesn't name the app even before that.
 func TestAppEgressRemoved(t *testing.T) {
 	g, _ := agentRig(t)
 	f := withRuntime(t, g.s, g.dir)
@@ -396,6 +397,17 @@ func TestAppEgressRemoved(t *testing.T) {
 	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
 		t.Fatal(rep)
 	}
+	must(t, setEgress(g, "claude", "other.example.com:443"))
+	b := deployed(t, g, "claude")
+	c := otherApp(t, g, "codex", "web")
+	if _, err := g.s.db.Exec(`UPDATE apps SET state='failed' WHERE m=?`, b.M); err != nil {
+		t.Fatal(err)
+	}
+	must(t, os.MkdirAll(filepath.Dir(g.s.egressDir(b)), 0o755)) // left by a stop that failed
+	if _, err := g.s.db.Exec(`UPDATE apps SET state='running', egress='["other.example.com:443"]' WHERE m=?`, c.M); err != nil {
+		t.Fatal(err)
+	}
+	must(t, resolve.WriteAppList(g.s.cfg.EgressDir, c.M, []string{"other.example.com:443"}))
 	f.take()
 	revoke := revokes(a, "running", true)
 	if _, err := g.s.db.Exec(`CREATE TRIGGER no_retire BEFORE UPDATE ON apps WHEN NEW.state='retired' BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
@@ -404,7 +416,7 @@ func TestAppEgressRemoved(t *testing.T) {
 	if rep := agentCall(g.s, "agent.remove", "claude"); rep["ok"] == true {
 		t.Fatal("the injected failure did not fail the removal")
 	}
-	if got := f.take(); !slices.Equal(got, []string{revoke, registers(a, "running", aList)}) || !resolve.HasAppList(g.s.cfg.EgressDir, a.M) {
+	if got := f.take(); !slices.Equal(got, []string{revoke, revokes(b, "failed", false), registers(a, "running", aList)}) || !resolve.HasAppList(g.s.cfg.EgressDir, a.M) {
 		t.Errorf("a removal that fails: %q", got)
 	}
 	if _, err := g.s.db.Exec(`DROP TRIGGER no_retire`); err != nil {
@@ -416,8 +428,14 @@ func TestAppEgressRemoved(t *testing.T) {
 	if got := f.take(); !slices.Contains(got, revoke) || resolve.HasAppList(g.s.cfg.EgressDir, a.M) {
 		t.Errorf("a removal: %q", got)
 	}
+	if !resolve.HasAppList(g.s.cfg.EgressDir, c.M) {
+		t.Error("a removal took the egress of another agent's app")
+	}
 	must(t, resolve.WriteAppList(g.s.cfg.EgressDir, a.M, a.Egress)) // a start under way wrote it after the removal's revoke
-	f.setLive(a, apprun.AppUnit(a), false)                          // and its pod ended with the account
+	if got, want := liveApps(t, g.s), fmt.Sprintf(`[{"app":%d,"owner":"codex#%d","uid":%d}]`, c.M, c.OwnerN, c.UID()); got != want {
+		t.Errorf("task.list_live's apps %s, want codex's alone, %s", got, want)
+	}
+	f.setLive(a, apprun.AppUnit(a), false) // and its pod ended with the account
 	var got []string
 	waitFor(t, func() bool { got = append(got, f.take()...); return slices.Contains(got, revokes(a, "retired", true)) })
 	if resolve.HasAppList(g.s.cfg.EgressDir, a.M) {

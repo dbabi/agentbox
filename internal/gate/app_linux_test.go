@@ -7,11 +7,14 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // #750: an app's socket is served as a task's is. Conn gets each connection of the app's own uid with the app and its
-// owner; one past Conns gets Busy's answer; a peer of another uid is closed with no reply, before either. A revoke
-// closes every connection the socket accepted, the one Busy still answers among them.
+// owner; one past Conns gets Busy's answer; a peer of another uid is closed with no reply, before either; and one that
+// passes a descriptor is closed. A revoke closes every connection the socket accepted, the one Busy still answers among
+// them.
 func TestAppSocket(t *testing.T) {
 	who, held := make(chan string, 8), make(chan struct{}, 8)
 	s, _ := appServer(t, func(s *Server) {
@@ -71,8 +74,16 @@ func TestAppSocket(t *testing.T) {
 	if len(who) != 0 {
 		t.Fatalf("Conn got %q too", <-who)
 	}
+	if _, _, err := cs[1].(*net.UnixConn).WriteMsgUnix([]byte("x"), unix.UnixRights(0), nil); err != nil {
+		t.Fatal(err)
+	}
+	end(cs[1])
+	sock := s.Apps.socks[7]
 	if rep := s.Control([]byte(`{"call":"app.revoke","app":7}`)); rep["ok"] != true {
 		t.Fatal(rep)
+	}
+	if sock.hold(cs[0]) {
+		t.Error("a connection accepted as the revoke ran would be served")
 	}
 	for _, c := range append(cs, busy) {
 		end(c)

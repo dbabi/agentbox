@@ -522,10 +522,10 @@ func TestPlanBound(t *testing.T) {
 }
 
 // TestUnitArgv: each unit runs in osbuild-fetch@<id> with the release's APT_CONFIG, its one writable dir and its binds. In
-// each mode it has an empty /run, /srv and /var, so none of agentbox's state, credentials or sockets, the host's apt dirs
-// or the apps' data; it sees no process but its own, and opens no unix socket by any system call. Plan mode has no
-// network, lists and debs deny every private range of Appendix B but resolved's stub. Words outside apt's grammar never
-// reach a unit.
+// each mode its root is empty but for /usr and the /etc files which that mode reads (#877), so it has none of agentbox's
+// state, credentials or sockets, the host's apt dirs or the apps' data; it sees no process but its own, and opens no unix
+// socket by any system call. Plan mode has no network, lists and debs deny every private range of Appendix B but resolved's
+// stub. Words outside apt's grammar never reach a unit.
 func TestUnitArgv(t *testing.T) {
 	u := Unit{Mode: ModePlan, ID: "plan-1", Work: "/var/lib/agentbox/os/fetch/plan-1", Etc: "/var/lib/agentbox/os/lists/x/etc",
 		Lists: "/var/lib/agentbox/os/lists/x/lists", Exe: "/var/lib/agentbox/releases/0.3.0~rc1/bin/agentbox", Arch: "arm64", Words: []string{"hello", "hello2=1:1.0-1", "gone-"}}
@@ -548,17 +548,22 @@ func TestUnitArgv(t *testing.T) {
 	for _, m := range []string{ModePlan, ModeLists, ModeDebs} {
 		props := Props(m)
 		for _, w := range []string{
-			// rootd's, auditd's and systemd's sockets, which take uid 0, and the brokers' decrypted credentials are in
-			// /run, agentbox's and tailscaled's state in /var, the apps' data in /srv
-			"TemporaryFileSystem=/run:ro /srv:ro /var:ro", "InaccessiblePaths=-/etc/agentbox -/etc/ssh",
+			// the host's root dirs hold the password hashes, agentbox's and tailscaled's state, the brokers' decrypted
+			// credentials, the sockets that take uid 0, and more: none is there but what is bound in (below). An owner's
+			// programs are in /usr/local, and an admin types a password at a terminal in /dev/pts
+			"TemporaryFileSystem=/:ro /run:ro", "InaccessiblePaths=-/sys -/usr/local -/dev/hugepages -/dev/mqueue -/dev/pts -/dev/shm",
 			// root there has CAP_SETUID, so the /proc/<pid>/root of any process of the host would give it every host file
-			"PrivatePIDs=yes", "ProtectSystem=strict",
+			"PrivatePIDs=yes",
 			// RestrictAddressFamilies sees no io_uring socket (@aio) and no call of the 32-bit x86 ABI; root's keyring may
 			// hold the disk's passphrase
 			"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallArchitectures=native"} {
 			if !slices.Contains(props, w) {
 				t.Errorf("%s unit lacks %s: %q", m, w, props)
 			}
+		}
+		// systemd keeps the stricter of two mounts on one path, so ProtectSystem=strict would leave the host's root there
+		if slices.ContainsFunc(props, func(p string) bool { return strings.HasPrefix(p, "ProtectSystem=") }) {
+			t.Errorf("%s unit sets ProtectSystem=, so it may lose its empty root: %q", m, props)
 		}
 		if i, j := slices.Index(props, "SystemCallFilter=@system-service"), slices.Index(props, "SystemCallFilter=~@aio @keyring"); i > j {
 			t.Errorf("%s unit: a deny-list before the allow-list allows every other call", m)
@@ -574,9 +579,17 @@ func TestUnitArgv(t *testing.T) {
 		if !slices.Equal(fam, want) {
 			t.Errorf("%s unit's address families: %q, want %q", m, fam, want)
 		}
-		// resolved's dir, for /etc/resolv.conf's target, only where a unit has a network
-		if slices.Contains(props, "BindReadOnlyPaths=-/run/systemd/resolve") != (m != ModePlan) {
-			t.Errorf("%s unit: resolved's dir: %q", m, props)
+		// all it has of the host, whole: a file more is a file root there could send away
+		etc := map[string]string{
+			ModeLists: "-/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/ld.so.cache -/etc/hosts -/etc/host.conf -/etc/resolv.conf " +
+				"-/etc/gai.conf -/etc/services -/etc/ssl/openssl.cnf -/etc/ssl/certs/ca-certificates.crt",
+			ModePlan: "-/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/ld.so.cache -/etc/machine-id",
+			ModeDebs: "-/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/ld.so.cache -/etc/machine-id -/etc/hosts -/etc/host.conf " +
+				"-/etc/resolv.conf -/etc/gai.conf -/etc/services -/etc/ssl/openssl.cnf -/etc/ssl/certs/ca-certificates.crt",
+		}
+		binds := slices.DeleteFunc(slices.Clone(props), func(p string) bool { return !strings.HasPrefix(p, "Bind") })
+		if want := []string{"BindReadOnlyPaths=/usr /bin /lib -/lib64 /sbin " + etc[m]}; !slices.Equal(binds, want) {
+			t.Errorf("%s unit's binds: %q, want %q", m, binds, want)
 		}
 	}
 	for _, m := range []string{ModeLists, ModeDebs} {
