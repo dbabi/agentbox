@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,11 +10,12 @@ import (
 	"testing"
 
 	"agentbox/internal/rootd/gens"
+	"agentbox/internal/rootd/osplan"
 )
 
 // TestOsbuildApply: each mode of agentbox osbuild apply first checks that it runs in a private mount namespace, then has
 // gens.Mounts' view of the box, then gens' flock, and only then works (#29): in the host's namespace it mounts nothing.
-// Words rootd would not send are refused before any of it.
+// Words rootd would not send are refused before any of it, and a build reads only the closure its row binds.
 func TestOsbuildApply(t *testing.T) {
 	saved := applyBox
 	defer func() { applyBox = saved }()
@@ -75,6 +77,24 @@ func TestOsbuildApply(t *testing.T) {
 	}
 	if gens.AfterDelete == nil || gens.Alert == nil || gens.Settled == nil {
 		t.Error("the modes tell rootd of no delete, alert or settled trial")
+	}
+	// the closure on disk is not the one the row binds: nothing is built, and rootd reads why in the result
+	defer func(d string) { gens.StateDir = d }(gens.StateDir)
+	gens.StateDir = t.TempDir()
+	m, err := (&osplan.Plan{BaseGen: 3, Snapshot: "lists-0", Entries: []osplan.Entry{{Op: "Remv", Package: "hello", Arch: "arm64", Old: "1"}}}).Bound()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(m)
+	job := filepath.Join(gens.StateDir, gens.JobFile("pnd_1"))
+	os.MkdirAll(filepath.Dir(job), 0o700)
+	os.WriteFile(job, raw, 0o600)
+	err = buildRow(gens.ApplyUnit{Gen: "gen-4", Op: "pnd_1", Closure: h}, t.TempDir())
+	var r gens.Result
+	res, rerr := os.ReadFile(filepath.Join(gens.StateDir, gens.ResultFile("pnd_1")))
+	json.Unmarshal(res, &r)
+	if err == nil || rerr != nil || r.OK || !strings.HasSuffix(r.Error, "not the bound "+h) {
+		t.Errorf("another closure than the bound one: %v; result %s (%v)", err, res, rerr)
 	}
 }
 

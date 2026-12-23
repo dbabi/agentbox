@@ -173,6 +173,21 @@ func TestArm(t *testing.T) {
 	if q, _ := ReadPending(); q == nil || *q != want || alerts != 2 {
 		t.Errorf("pending.json = %+v; %d alerts, want one for each discard", q, alerts)
 	}
+	// a next_entry write that lands and then fails: GRUB may boot gen-3, so nothing discards it or tries to
+	b = newBox(t)
+	checkpoint = func(string) error {
+		if b.grub()["next_entry"] != "" {
+			return errors.New("EIO")
+		}
+		return nil
+	}
+	if p, err := Arm(trial3, "pnd_1", "h1", b.top); p == nil || *p != want || err == nil || !strings.Contains(err.Error(), "stays pending") ||
+		strings.Contains(err.Error(), "discard") || !b.has("gen-3") || alerts != 2 {
+		t.Errorf("a next_entry write that lands: %+v, %v; %d alerts", p, err, alerts)
+	}
+	if q, _ := ReadPending(); q == nil || *q != want {
+		t.Errorf("a next_entry write that lands: pending.json = %+v", q)
+	}
 
 	for _, tc := range []struct {
 		name string
@@ -209,6 +224,13 @@ func TestDisarm(t *testing.T) {
 	b := newBox(t)
 	var deleted []string
 	AfterDelete = func(ids []string) error { deleted = append(deleted, ids...); return nil }
+	b.boot("gen-3", "boot-0") // root picked it in GRUB's menu: gen-2 is still the committed one
+	for _, g := range []string{"gen-2", "gen-3"} {
+		if err := Disarm(g, "pnd_1", b.top); err == nil || !b.has(g) {
+			t.Errorf("disarmed %s, which is booted or committed: %v", g, err)
+		}
+	}
+	b.boot("gen-2", "boot-1")
 	if _, err := Arm(trial3, "pnd_1", "h1", b.top); err != nil {
 		t.Fatal(err)
 	}
@@ -284,8 +306,12 @@ func TestSettled(t *testing.T) {
 		}
 	}
 	b.boot("gen-2", "boot-2")
+	b.env("saved_entry="+trial3.Entry, "next_entry="+trial3.Entry) // a cut in a commit, or in the arm, can leave either
 	if p, err := Settle(); p != nil || err != nil || !slices.Equal(told, []string{"gen-3"}) {
 		t.Fatalf("a fallback: %+v, %v; told %q", p, err, told)
+	}
+	if env := b.grub(); env["saved_entry"] != "agentbox-gen-2-7.0-1" || env["next_entry"] != "" {
+		t.Errorf("after the fallback GRUB still boots the trial: %v", env)
 	}
 	if f, err := ReadFailed("gen-3"); err != nil || f == nil || f.Op != "pnd_1" {
 		t.Errorf("failed/gen-3.json = %+v, %v", f, err)

@@ -266,8 +266,8 @@ func TestOSLock(t *testing.T) {
 		t.Error("a move back, or of no holder, passed")
 	}
 	g.s.db.Exec(`UPDATE pending SET state='indeterminate' WHERE id=?`, id)
-	if held() != id+" armed" {
-		t.Errorf("an indeterminate row lost its lock: %s", held())
+	if _, err := g.s.db.Exec(`DELETE FROM os_lock`); err == nil || held() != id+" armed" {
+		t.Errorf("an indeterminate row lost its lock: %s (%v)", held(), err)
 	}
 	for _, st := range []string{"failed", "executed"} { // each a final move, from indeterminate and from executing
 		if _, err := g.s.db.Exec(`UPDATE pending SET state=? WHERE id=?`, st, id); err != nil || held() != " " {
