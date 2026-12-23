@@ -983,9 +983,7 @@ func TestPinned(t *testing.T) {
 		}
 	}()
 	port := netip.MustParseAddrPort(ln.Addr().String()).Port()
-	closed, _ := net.Listen("tcp", "127.0.0.1:0")
-	cport := netip.MustParseAddrPort(closed.Addr().String()).Port()
-	closed.Close()
+	const cport = 1 // nothing listens on it, and the kernel gives it to no other test, unlike a closed listener's port (#896)
 	e := resolve.Entry{Host: "registry.example.com", Port: port}
 
 	sock, reqs := fakeRootd(t, `{"ok":true,"addrs":["127.0.0.1"],"expires_at":1}`)

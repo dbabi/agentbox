@@ -2,7 +2,6 @@ package hack
 
 import (
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,13 +33,10 @@ func TestGatePreflight(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler()) // a 404 is still an answer
 	defer srv.Close()
 	up := strings.TrimPrefix(srv.URL, "http://")
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	down := l.Addr().String()
-	l.Close()
-	_, dport, _ := net.SplitHostPort(down)
+	// Nobody answers on port 1, and the kernel never gives it to a program that asks for any free port. It does give away
+	// a closed listener's port, so another test's server once answered here (#896).
+	const dport = "1"
+	const down = "127.0.0.1:" + dport
 	// the ENV line's tail for down (connection refused), and for a .invalid name (RFC 6761: it never resolves)
 	refused := regexp.QuoteMeta(down) + ` unreachable: resolved \[127\.0\.0\.1\]: curl: \(7\) `
 	unknown := func(hp string) string { return regexp.QuoteMeta(hp) + ` unreachable: resolved \[\]: curl: \(6\) ` }

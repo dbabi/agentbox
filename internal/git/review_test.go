@@ -70,9 +70,7 @@ func TestGitHubUnknown(t *testing.T) {
 			t.Errorf("GET, %s: a read is never unknown: %+v", c.mode, ae)
 		}
 	}
-	dead := httptest.NewServer(http.NotFoundHandler())
-	dead.Close() // nothing listens: the request never leaves
-	g.API = dead.URL
+	g.API = "http://127.0.0.1:1" // nothing listens there: the request never leaves
 	var ae *APIError
 	if _, err := g.Comment(ctx, "acme", "app", 7, "hello"); !errors.As(err, &ae) || ae.What != "unreachable" || ae.Unknown {
 		t.Errorf("a refused dial: %+v", err)
