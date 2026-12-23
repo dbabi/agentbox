@@ -67,7 +67,9 @@ func TestOSPlanLines(t *testing.T) {
 	got := fakeAdmin(t, `{"h":"ab","ok":true,"pending":"`+pnd+`"}`)
 	for i, tc := range []struct{ args, line string }{
 		{"os plan --install hello --install jq=1.7.1-3", `{"args":{"packages":["hello","jq=1.7.1-3"]},"op":"os.plan","target":"os.pkg.install"}`},
-		{"os plan --remove hello", `{"args":{"packages":["hello"]},"op":"os.plan","target":"os.pkg.remove"}`},
+		{"os plan --install systemd --install base-files --install apt=3.2.1 --install systemd", // the op takes a sorted list
+			`{"args":{"packages":["apt=3.2.1","base-files","systemd"]},"op":"os.plan","target":"os.pkg.install"}`},
+		{"os plan --remove jq --remove hello", `{"args":{"packages":["hello","jq"]},"op":"os.plan","target":"os.pkg.remove"}`},
 		{"os unit enable fstrim.timer", `{"args":{"unit":"fstrim.timer"},"op":"os.plan","target":"os.unit.enable"}`},
 		{"os unit disable fstrim.timer", `{"args":{"unit":"fstrim.timer"},"op":"os.plan","target":"os.unit.disable"}`},
 		{"os rollback gen-2", `{"args":{"gen":2},"op":"os.plan","target":"os.rollback"}`},

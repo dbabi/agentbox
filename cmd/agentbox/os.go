@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +89,9 @@ func osTarget(name string, args []string, apply bool) (map[string]any, error) {
 		}
 		words, args = append(words, fs.Arg(0)), fs.Args()[1:]
 	}
+	slices.Sort(inst) // the ops take a package list sorted, each item once
+	slices.Sort(rm)
+	inst, rm = slices.Compact(inst), slices.Compact(rm)
 	req := map[string]any{"op": "os.plan"}
 	w := append(words, "", "", "")
 	switch {
