@@ -2,20 +2,29 @@ package attach
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/zlib"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash/adler32"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"agentbox/internal/broker"
+	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/task"
 
 	_ "modernc.org/sqlite"
@@ -368,9 +377,12 @@ func TestBlock(t *testing.T) {
 	if b, ok, _ := Blocked(db, "a"); !ok || b.Reason != Live {
 		t.Fatalf("live attach must block tasks: %+v", b)
 	}
-	End(db, "a", "ses_1", []Hit{{"x"}, {"y\x1b[2K z"}}) // #198: the agent names the files, so the detail quotes them
+	End(db, "a", "ses_1", []Hit{{Path: "x"}, {Path: "y\x1b[2K z"}}) // #198: the agent names the files, so the detail quotes them
 	if b, ok, _ := Blocked(db, "a"); !ok || b.Reason != Token || b.Detail != `"x" "y\x1b[2K z"` {
 		t.Fatalf("a hit must keep tasks blocked: %+v", b)
+	}
+	if s := fmt.Sprintf("%v", []Hit{{Path: "x\n2026/01/01 clean", Unread: true}}); s != `["x\n2026/01/01 clean" (not read to its end)]` { // rootd's journal line
+		t.Fatalf("a hit in the journal: %s", s)
 	}
 	End(db, "a", "ses_1", nil)
 	if _, ok, _ := Blocked(db, "a"); ok {
@@ -691,24 +703,183 @@ func TestScanPack(t *testing.T) {
 	}
 }
 
-// #224: the bytes a delta inserts count against the inflate budget a pack's objects share, as a whole object's do, so
-// a token past it is not read.
+// The bounds on what the scan inflates (#224, #760). Each stops a file, or the scan, that costs rootd more than a real
+// repo does, and none lets a token past it through as clean: the file is a hit, not read to its end, or the scan fails.
 func TestInPackBudget(t *testing.T) {
-	defer func(n int64) { inflateCap = n }(inflateCap)
-	inflateCap = 1 << 20
-	m := newMatcher([]string{access})
-	for _, typ := range []byte{3, 6, 7} {
-		for _, tc := range []struct {
-			before, pad int // the blob before the object, and the bytes before the token in it
-			want        bool
-		}{{4, 1 << 19, true}, {4, 1 << 20, false}, {3 << 18, 1 << 19, false}} {
-			body := append(bytes.Repeat([]byte("x"), tc.pad), access...)
-			pack := packOf(20, packObj{3, bytes.Repeat([]byte("b"), tc.before)}, packObj{typ, body})
-			if got := m.inPack(bytes.NewReader(pack), 20); got != tc.want {
-				t.Errorf("type %d object after a %d-byte blob, the token at %d: found %v", typ, tc.before, tc.pad, got)
+	object := func(ws string, i int, b []byte) string {
+		rel := filepath.Join(".git", "objects", fmt.Sprintf("%02x", i%256), fmt.Sprintf("%038x", i))
+		os.MkdirAll(filepath.Dir(filepath.Join(ws, rel)), 0o755)
+		os.WriteFile(filepath.Join(ws, rel), b, 0o444)
+		return filepath.ToSlash(rel)
+	}
+	pack := func(ws string, b []byte) string {
+		rel := filepath.Join(".git", "objects", "pack", "pack-"+strings.Repeat("a", 40)+".pack")
+		os.MkdirAll(filepath.Dir(filepath.Join(ws, rel)), 0o755)
+		os.WriteFile(filepath.Join(ws, rel), b, 0o444)
+		return filepath.ToSlash(rel)
+	}
+	deflated := func(b []byte) []byte {
+		var z bytes.Buffer
+		w := zlib.NewWriter(&z)
+		w.Write(b)
+		w.Close()
+		return z.Bytes()
+	}
+	allocated := func(f func()) uint64 {
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		f()
+		runtime.ReadMemStats(&m1)
+		return m1.TotalAlloc - m0.TotalAlloc
+	}
+	defer func(c, m int64) { inflateCap, inflateMax = c, m }(inflateCap, inflateMax)
+
+	// a file's objects share one budget, and a delta's inserts count against it as a whole object's body does
+	t.Run("a file's objects", func(t *testing.T) {
+		inflateCap = 1 << 20
+		m := newMatcher([]string{access})
+		for _, typ := range []byte{3, 6, 7} {
+			for _, tc := range []struct {
+				before, pad int // the blob before the object, and the bytes before the token in it
+				err         error
+			}{{4, 1 << 19, nil}, {4, 1 << 20, errInflateCap}, {3 << 18, 1 << 19, errInflateCap}} {
+				body := append(bytes.Repeat([]byte("x"), tc.pad), access...)
+				p := packOf(20, packObj{3, bytes.Repeat([]byte("b"), tc.before)}, packObj{typ, body})
+				if got, err := m.inPack(bytes.NewReader(p), 20); got != (tc.err == nil) || err != tc.err {
+					t.Errorf("type %d object after a %d-byte blob, the token at %d: found %v, %v; want %v", typ, tc.before, tc.pad, got, err, tc.err)
+				}
 			}
 		}
+		ws := t.TempDir()
+		want := []Hit{{Path: object(ws, 1, deflated(append(make([]byte, 1<<20), access...))), Unread: true}, {Path: "notes.md"}}
+		os.WriteFile(filepath.Join(ws, "notes.md"), []byte(access), 0o644)
+		if hits, err := Scan(ws, time.Time{}, []string{access}); err != nil || !slices.Equal(hits, want) {
+			t.Fatalf("a token behind 1 MiB of zeros, and one in a file: %v %v, want %v", hits, err, want)
+		}
+	})
+
+	// #760's gate: 4 MiB of deflate blocks that hold nothing, then a token that git, which takes any number of blocks,
+	// would hand a task. compress/zlib spent 356 ms and 995 MiB on the blocks
+	t.Run("blocks of nothing", func(t *testing.T) {
+		inflateCap = 8 << 30
+		const eight = 1241                                // bytes: 8 blocks of 1,241 bits
+		blocks := brokertest.EmptyBlocks(10 + eight*3379) // whole eights of them, so the stream can go on after its last byte
+		var tail bytes.Buffer
+		fw, _ := flate.NewWriter(&tail, flate.BestCompression)
+		fw.Write([]byte(access))
+		fw.Close()
+		z := append([]byte{0x78, 0x9c}, blocks[10:len(blocks)-10]...) // no gzip header or trailer, and no final block
+		z = binary.BigEndian.AppendUint32(append(z, tail.Bytes()...), adler32.Checksum([]byte(access)))
+		zr, err := zlib.NewReader(bytes.NewReader(z))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := io.ReadAll(zr); err != nil || string(b) != access {
+			t.Fatalf("the object decodes to %d bytes, %v; want the token", len(b), err)
+		}
+		inPack := packOf(20, packObj{3, nil})
+		inPack = append(append(inPack[:13:13], z...), make([]byte, 20)...)
+		for _, tc := range []struct {
+			name string
+			put  func(ws string, b []byte) string
+			in   func(m *matcher, r io.Reader) (bool, error)
+			b    []byte
+		}{{"loose", func(ws string, b []byte) string { return object(ws, 1, b) }, (*matcher).inLoose, z},
+			{"in a pack", pack, func(m *matcher, r io.Reader) (bool, error) { return m.inPack(r, 20) }, inPack}} {
+			ws := t.TempDir()
+			want := []Hit{{Path: tc.put(ws, tc.b), Unread: true}}
+			var hits []Hit
+			if n := allocated(func() { hits, err = Scan(ws, time.Time{}, []string{access}) }); err != nil || !slices.Equal(hits, want) || n > 4<<20 {
+				t.Errorf("%s: %v %v, %d KiB allocated, want %v within 4 MiB", tc.name, hits, err, n>>10, want)
+			}
+			// the scan decodes the blocks up to the bound and none past it, and what one costs is the time between two reads of
+			// the file, 8 blocks each, at the median. A host that takes the CPU away lengthens the few reads it falls in. A clock
+			// over the whole scan counts it all, and so does the process's CPU time in a VM, whose kernel can't see it (#845)
+			r := &laps{b: tc.b, n: eight}
+			_, err := tc.in(newMatcher([]string{access}), r)
+			slices.Sort(r.took)
+			d := r.took[len(r.took)/2] / 8 * broker.InflateBlocks
+			if err != broker.ErrInflate || r.read > (broker.InflateBlocks/8+2)*eight || d > brokertest.Refusal {
+				t.Errorf("%s: %v after %d bytes read, %v for %d blocks; want %v at most", tc.name, err, r.read, d, broker.InflateBlocks, brokertest.Refusal)
+			}
+		}
+	})
+
+	// however many files and objects there are, they share one set of buffers: each took 1 MiB and more before #760
+	t.Run("small files and objects", func(t *testing.T) {
+		ws := t.TempDir()
+		objs := make([]packObj, 2000)
+		for i := range objs {
+			objs[i] = packObj{[]byte{3, 7}[i%2], []byte(strconv.Itoa(i))}
+		}
+		pack(ws, packOf(20, append(objs, packObj{6, []byte(access)})...))
+		for i := range 200 {
+			object(ws, i, deflated([]byte("blob 1\x00x")))
+			os.WriteFile(filepath.Join(ws, strconv.Itoa(i)), []byte("x"), 0o644)
+		}
+		var hits []Hit
+		var err error
+		if n := allocated(func() { hits, err = Scan(ws, time.Time{}, []string{access}) }); err != nil || len(hits) != 1 || n > 4<<20 {
+			t.Fatalf("2,000 objects in a pack, 200 loose ones and 200 files: %v %v, %d KiB allocated, want the pack within 4 MiB", hits, err, n>>10)
+		}
+	})
+
+	// one hit keeps tasks blocked, and a task can leave thousands of names of one such object: the scan ends at maxHits
+	t.Run("more hits than a scan lists", func(t *testing.T) {
+		ws := t.TempDir()
+		b := append([]byte{0x78, 0x9c}, bytes.Repeat([]byte("\x02\x08\x20\x80\x00"), broker.InflateBlocks/4+1)...) // 4 blocks take 5 bytes
+		var want []Hit
+		for i := range maxHits + 1 {
+			want = append(want, Hit{Path: object(ws, i, b), Unread: true})
+		}
+		if hits, err := Scan(ws, time.Time{}, []string{access}); err != nil || !slices.Equal(hits, want[:maxHits]) {
+			t.Fatalf("%d objects of empty blocks: %d hits, %v, want the first %d", len(want), len(hits), err, maxHits)
+		}
+	})
+
+	// the whole scan's bound: objects that are each well inside their own, and there each block counts too
+	t.Run("a workspace's objects", func(t *testing.T) {
+		inflateMax = 64 << 20
+		for name, tc := range map[string]struct {
+			b  []byte
+			ok int // how many of it a scan reads
+		}{
+			"4 MiB of zeros":          {brokertest.Zlib(brokertest.EmptyBlocksAfter(make([]byte, 4<<20), 0), make([]byte, 4<<20)), 15},
+			"1,024 blocks of nothing": {brokertest.Zlib(brokertest.EmptyBlocks(1241*1024/8), nil), 15},
+		} {
+			ws := t.TempDir()
+			for i := range tc.ok {
+				object(ws, i, tc.b)
+			}
+			if hits, err := Scan(ws, time.Time{}, []string{access}); err != nil || len(hits) != 0 {
+				t.Errorf("%d objects of %s: %v %v", tc.ok, name, hits, err)
+			}
+			last := object(ws, tc.ok, tc.b)
+			if hits, err := Scan(ws, time.Time{}, []string{access}); !errors.Is(err, errInflateMax) || !strings.Contains(err.Error(), last) {
+				t.Errorf("%d objects of %s: %v %v, want an error that names the last", tc.ok+1, name, hits, err)
+			}
+		}
+	})
+}
+
+// laps hands out b in reads of n bytes, and times how long its reader takes from one read to the next.
+type laps struct {
+	b       []byte
+	n, read int
+	end     time.Time
+	took    []time.Duration
+}
+
+func (l *laps) Read(p []byte) (int, error) {
+	if l.read > 0 {
+		l.took = append(l.took, time.Since(l.end))
 	}
+	n := copy(p, l.b[:min(l.n, len(l.b))])
+	if n == 0 {
+		return 0, io.EOF
+	}
+	l.b, l.read, l.end = l.b[n:], l.read+n, time.Now()
+	return n, nil
 }
 
 // #123: an IDE task file, a nested repo, a gitdir file and the git dir it names, and a venv not named .venv each

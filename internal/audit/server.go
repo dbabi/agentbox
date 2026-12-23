@@ -558,7 +558,8 @@ func (s *Server) writeAlerts() error {
 	return nil
 }
 
-// Reply is auditd's answer to one request line. An INTENT is ACKed only with OK.
+// Reply is auditd's answer to one request line. An INTENT is ACKed only with OK. An ACK with no Seq wrote no record: the
+// TAINT of a ref that is tainted already (#770).
 type Reply struct {
 	OK      bool             `json:"ok"`
 	Seq     uint64           `json:"seq,omitempty"`
@@ -814,7 +815,7 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	if err != nil {
 		return Reply{Code: CodeUnavailable, Detail: err.Error()}
 	}
-	if rep.Code != "" {
+	if rep.Code != "" || rep.OK {
 		return rep
 	}
 	seq, err := s.append(r.Type, p, uid, pid, body)
@@ -889,8 +890,8 @@ func (s *Server) failed(err error) {
 	s.logf("audit: %v", err)
 }
 
-// apply validates r and makes its taint.db changes in tx. A non-empty Code refuses it; after, if set, runs once the
-// record has its seq.
+// apply validates r and makes its taint.db changes in tx. A non-empty Code refuses it, and OK ACKs it with no record;
+// after, if set, runs once the record has its seq.
 func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func(int64) error, error) {
 	bad := func(d string) (Reply, func(int64) error, error) {
 		return Reply{Code: CodeBadRecord, Detail: d}, nil, nil
@@ -1016,6 +1017,13 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 	case "TAINT":
 		if !validSubject(r.Subject) || r.Source == "" || len(r.Source) > 1024 {
 			return bad("TAINT needs a subject and a source")
+		}
+		if strings.HasPrefix(r.Subject, "ref:") {
+			// a ref that is tainted now stays so, and the chain has the record that tainted it: another would only let a task
+			// that pushes in a loop grow the log (#770). One cleared since is clean in this transaction, so it gets its record
+			if ref, err := get(tx, r.Subject); err != nil || ref.Tainted {
+				return Reply{OK: err == nil}, nil, err
+			}
 		}
 		return Reply{}, nil, raise(tx, r.Subject, r.Source, now)
 	case "READ_INTENT":

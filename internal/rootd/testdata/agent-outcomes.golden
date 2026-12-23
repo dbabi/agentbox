@@ -137,6 +137,7 @@ ask.quote item app.stop deny INDETERMINATE
 ask.quote item app.stop deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item app.stop deny POLICY_ERROR
 ask.quote item app.stop run
+ask.quote item file.write ask_cli tainted
 ask.quote item file.write ask_phone signed
 ask.quote item file.write ask_phone tainted
 ask.quote item file.write ask_phone unchecked
@@ -144,7 +145,6 @@ ask.quote item file.write deny ASK_CAP
 ask.quote item file.write deny ASK_DENIED
 ask.quote item file.write deny DENIED_POLICY
 ask.quote item file.write deny EFFECT_FAILED
-ask.quote item file.write deny FLOOR_NEVER
 ask.quote item file.write deny INDETERMINATE
 ask.quote item file.write deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item file.write deny POLICY_ERROR
@@ -184,8 +184,26 @@ ask.quote item net.allow_domain deny INVALID_ARGS
 ask.quote item net.allow_domain deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item net.allow_domain deny POLICY_ERROR
 ask.quote item net.allow_domain none already_allowed
-ask.quote item os.pkg.install deny FLOOR_NEVER
-ask.quote item os.pkg.remove deny FLOOR_NEVER
+ask.quote item os.pkg.install ask_cli signed
+ask.quote item os.pkg.install ask_cli tainted
+ask.quote item os.pkg.install deny ASK_CAP
+ask.quote item os.pkg.install deny ASK_DENIED
+ask.quote item os.pkg.install deny DENIED_POLICY
+ask.quote item os.pkg.install deny EFFECT_FAILED
+ask.quote item os.pkg.install deny INDETERMINATE
+ask.quote item os.pkg.install deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item os.pkg.install deny POLICY_ERROR
+ask.quote item os.pkg.install run
+ask.quote item os.pkg.remove ask_cli signed
+ask.quote item os.pkg.remove ask_cli tainted
+ask.quote item os.pkg.remove deny ASK_CAP
+ask.quote item os.pkg.remove deny ASK_DENIED
+ask.quote item os.pkg.remove deny DENIED_POLICY
+ask.quote item os.pkg.remove deny EFFECT_FAILED
+ask.quote item os.pkg.remove deny INDETERMINATE
+ask.quote item os.pkg.remove deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item os.pkg.remove deny POLICY_ERROR
+ask.quote item os.pkg.remove run
 ask.quote item os.rollback deny FLOOR_NEVER
 ask.quote item os.unit.disable deny FLOOR_NEVER
 ask.quote item os.unit.enable deny FLOOR_NEVER
@@ -266,15 +284,16 @@ file.write ASK_CAP{task_budget} floor
 file.write ASK_DENIED floor
 file.write AUDIT_UNAVAILABLE floor
 file.write BUSY floor
+file.write BUS_REFUSED{hop} cedar
 file.write DENIED_POLICY cedar
 file.write EFFECT_FAILED floor
-file.write FLOOR_NEVER{never_available} floor
 file.write INDETERMINATE floor
 file.write INVALID_ARGS floor
 file.write NEEDS_SIGNATURE floor
 file.write NOT_FOUND_OR_NOT_OWNED cedar
 file.write NOT_FOUND_OR_NOT_OWNED floor
 file.write POLICY_ERROR cedar
+file.write STALE{cas_changed} floor
 file.write TASK_ENDED floor
 file.write ok
 gh.issue.comment ASK_CAP{task_budget} floor
@@ -348,11 +367,34 @@ net.allow_domain NEEDS_SIGNATURE floor
 net.allow_domain NOT_FOUND_OR_NOT_OWNED cedar
 net.allow_domain POLICY_ERROR cedar
 net.allow_domain ok result{alreadyAllowed}
-os.pkg.install FLOOR_NEVER{never_available} floor
-os.pkg.remove FLOOR_NEVER{never_available} floor
+os.generations ok result{generations}
+os.pkg.install ADMISSION_REJECTED{closure_too_large} floor
+os.pkg.install ADMISSION_REJECTED{own_cas_pending} floor
+os.pkg.install ASK_CAP{task_budget} floor
+os.pkg.install ASK_DENIED floor
+os.pkg.install BUSY floor
+os.pkg.install DENIED_POLICY cedar
+os.pkg.install EFFECT_FAILED floor
+os.pkg.install INDETERMINATE floor
+os.pkg.install INVALID_ARGS floor
+os.pkg.install NEEDS_SIGNATURE floor
+os.pkg.install NOT_FOUND_OR_NOT_OWNED cedar
+os.pkg.install POLICY_ERROR cedar
+os.pkg.install ok
+os.pkg.remove ASK_CAP{task_budget} floor
+os.pkg.remove ASK_DENIED floor
+os.pkg.remove DENIED_POLICY cedar
+os.pkg.remove EFFECT_FAILED floor
+os.pkg.remove INDETERMINATE floor
+os.pkg.remove INVALID_ARGS floor
+os.pkg.remove NEEDS_SIGNATURE floor
+os.pkg.remove NOT_FOUND_OR_NOT_OWNED cedar
+os.pkg.remove POLICY_ERROR cedar
+os.pkg.remove ok
 os.rollback FLOOR_NEVER{never_available} floor
 os.unit.disable FLOOR_NEVER{never_available} floor
 os.unit.enable FLOOR_NEVER{never_available} floor
+pkg.search ok result{packages}
 repo.create ASK_CAP{task_budget} floor
 repo.create ASK_DENIED floor
 repo.create AUDIT_UNAVAILABLE floor

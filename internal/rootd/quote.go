@@ -190,10 +190,18 @@ func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar 
 // asked is p priced as an ask: ask_cli, or ask_phone for a reversible op (§5.4), its reason tainted, else unchecked,
 // else signed (§5.6 leak rule 5: a custom policy, spend and the floor's own rule all ask signed). A restore asks on the
 // phone only from a fresh workspace (priced.fresh), and else prices the worst case of the snapshot's taint its quote
-// can't read: CLI only (#30).
+// can't read: CLI only (#30). A file.write prices the worst case of the file its quote can't read: a creation, CLI
+// only (#28); the test effect's write never creates one.
 func (s *server) asked(p priced, tainted, raise, exact bool) priced {
 	cost, reason := "ask_cli", "signed"
-	if p.o.Channel() == "cli_or_phone" && (p.o.Name != "workspace.restore" || p.fresh) {
+	phone := p.o.Channel() == "cli_or_phone"
+	switch p.o.Name {
+	case "workspace.restore":
+		phone = phone && p.fresh
+	case "file.write":
+		phone = phone && s.cfg.TestWrite != nil
+	}
+	if phone {
 		cost = "ask_phone"
 	}
 	switch {
@@ -276,8 +284,9 @@ func (s *server) charge(row taskRow, name string, ms []any, items []ops.QuoteIte
 	if err == nil {
 		_, err = tx.Exec(`DELETE FROM quote_events WHERE at_ms <= ?`, now-capWindow.Milliseconds())
 	}
-	if err == nil {
-		err = tx.QueryRow(`SELECT coalesce(sum(items), 0), coalesce(sum(deny), 0) FROM quote_events WHERE agent=?`, row.agent).Scan(&agent[0], &agent[1])
+	if err == nil { // by its tasks' uid, 70000+N: a new agent of a removed agent's name starts with none (#763)
+		err = tx.QueryRow(`SELECT coalesce(sum(q.items), 0), coalesce(sum(q.deny), 0) FROM quote_events q JOIN task_registry t ON t.task = q.task
+			WHERE q.agent=? AND t.uid=?`, row.agent, row.uid).Scan(&agent[0], &agent[1])
 	}
 	var ev int64 // the quote_events row, for unCharge
 	if err == nil {
@@ -337,7 +346,8 @@ func (s *server) unCharge(row taskRow, n, d, ev int64) {
 
 // quoteAlert raises one quote alert (§9 ALERT, #356) about task row's agent: an ALERT record, and an ntfy alert at
 // most once per (agent, reason, scope) an hour (taskAlert), in fixed words with ids and counts. scope is the task, its
-// trace or the agent's last 24 h. No reply, row or cap follows from it, so none reaches a task.
+// trace or the agent's last 24 h. No reply, row or cap follows from it, so none reaches a task. The hour is the agent's
+// name and uid's: the alerts of a removed agent hold back none of a new one of its name (#763).
 func (s *server) quoteAlert(row taskRow, reason, scope string, items, deny int64) {
 	rec := map[string]any{"type": "ALERT", "reason": reason, "scope": scope, "agent": row.agent, "items": items, "deny": deny}
 	var msg string
@@ -364,7 +374,7 @@ func (s *server) quoteAlert(row taskRow, reason, scope string, items, deny int64
 	if reason == "quote_enum" {
 		title = "agentbox: quote enumeration"
 	}
-	s.taskAlert("agent:"+row.agent, reason+" "+scope, title, msg)
+	s.taskAlert(fmt.Sprint("agent:", row.agent, "#", row.uid), reason+" "+scope, title, msg)
 }
 
 // quoteEnded raises a task's recon alerts once task.stop ended its row (#356): quote_recon{task} when the task made
@@ -374,8 +384,8 @@ func (s *server) quoteEnded(task string) {
 	row := taskRow{task: task}
 	var parent sql.NullString
 	var asks, items, deny int64
-	if err := s.db.QueryRow(`SELECT agent, trace, parent, asks_created, quote_items, quote_deny FROM task_registry WHERE task=?`, task).
-		Scan(&row.agent, &row.trace, &parent, &asks, &items, &deny); err != nil {
+	if err := s.db.QueryRow(`SELECT agent, uid, trace, parent, asks_created, quote_items, quote_deny FROM task_registry WHERE task=?`, task).
+		Scan(&row.agent, &row.uid, &row.trace, &parent, &asks, &items, &deny); err != nil {
 		log.Printf("task %s: its quote counters: %v", task, err)
 		return
 	}

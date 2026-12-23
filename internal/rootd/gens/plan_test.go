@@ -253,7 +253,7 @@ func TestPlanHash(t *testing.T) {
 }
 
 // TestPublishWaitsForTheLock: plan B of the same closure read the plan dir's slot before plan A renamed its dir there,
-// and removed it after: A's dir, printed for approval and perhaps under an apply, was gone (#215). publish holds the
+// and removed it after: A's dir, printed for approval and perhaps under an apply, was gone (#215). Publish holds the
 // os lock from that read to its rename, so B waits for A and then keeps A's copy.
 func TestPublishWaitsForTheLock(t *testing.T) {
 	d := t.TempDir()
@@ -272,7 +272,7 @@ func TestPublishWaitsForTheLock(t *testing.T) {
 	}
 	dst := filepath.Join(d, "debs", Hash(b))
 	os.MkdirAll(filepath.Dir(dst), 0o755)
-	if err := publish(work("first"), dst, b); err != nil {
+	if err := Publish(work("first"), dst, b); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dst, "debs", "first.deb")); err != nil {
@@ -286,7 +286,7 @@ func TestPublishWaitsForTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- publish(wB, dst, b) }()
+	go func() { done <- Publish(wB, dst, b) }()
 	select {
 	case err := <-done:
 		unlock()

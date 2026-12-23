@@ -71,7 +71,7 @@ A trust boundary is a place where data or control passes between parts that trus
 |---|---|---|
 | Operator machine to box, through the seed | SSH keys, the password hash, release pins, the recovery public key, the Tang URL and thumbprint | `agentbox seed` checks every input. It writes the seed files with mode 0600. The seed is not signed: whoever writes it controls the box. |
 | Release host to box | The agentbox release tarball | Firstboot checks the seed's SHA-256 pin, then the minisign signature. It downloads over HTTPS only. |
-| Ubuntu archive to box | `.deb` packages | apt checks the archive's signed index. `os plan` records each `.deb` SHA-256, and `os apply` checks them again. |
+| Ubuntu archive and Tailscale's repository to box | `.deb` packages | `os plan` checks each signed package list against the one key the release names for it, and each `.deb` against those lists. apt runs in a sandbox that sees no agentbox state and no API key or GitHub token. `os plan` records each `.deb` SHA-256, and `os apply` checks them again. |
 | Running generation to a new generation | Package changes | An offline build in `systemd-nspawn`, with a private user-ID range and no network. One trial boot, then a commit only if the health check passes. |
 | OS generation to persistent data | `/home`, `/var/log`, `/srv`, `/var/lib/agentbox` | This data lives outside the generations. A fallback does not roll it back. |
 | Disk to thief | The disk, or the whole machine | LUKS2, unlocked by clevis with the TPM 2.0 chip, or with the TPM plus Tang |
@@ -159,7 +159,7 @@ The VM gates check these, with a software TPM (swtpm): unattended unlock in `tpm
 
 `os plan` and `os apply` change packages without changing the running generation. Both run as root on the box. [Generations and Updates](Generations-and-Updates.md) has the details.
 
-1. `os plan` resolves the change against a copy of the running generation's package state. It downloads every `.deb` and checks it against apt's signed index. It prints every action and every `.deb` SHA-256. It installs nothing.
+1. `os plan` resolves the change against a copy of the running generation's package state. It downloads every `.deb` and checks it against package lists signed by the keys the release names. It prints every action and every `.deb` SHA-256. It installs nothing.
 2. The plan's SHA-256 is the approval. `os apply --approve <plan sha256>` builds exactly that plan. It refuses if the installed packages changed since the plan.
 3. The build clones the running generation. It runs apt inside `systemd-nspawn`, with a private user-ID range and no network. apt sees only the approved `.deb` files, checked again by SHA-256. Service starts and GRUB writes are blocked.
 4. Every new initrd must hold the modules that unlock and mount the root file system. If one does not, the build is discarded.
@@ -227,8 +227,11 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Tasks and interactive sessions**
 
 - All tasks share the host kernel. A kernel exploit escapes the container. The v2 plan is microVM tasks.
-- The token scan after a session looks for each token as written, in the first 256 MiB of each file and in at most 1 GiB of what a file's git objects inflate to. An encoded token, one spliced together inside a git delta, or one past those limits is missed. So is a token version that the CLI replaced before rootd read it.
-  So is a file the session changed while the box's clock was set back, if the clock was set forward again before the session ended.
+- The token scan after a session looks for each token as written, in the first 256 MiB of each file and in what the git objects there inflate to.
+  It misses an encoded token, one spliced together inside a git delta, and one past that limit.
+  It misses one in a git object hidden from it on purpose, such as behind a damaged object in a packfile (issue #842).
+  It misses a token version that the CLI replaced before rootd read it.
+  It also misses a file the session changed while the box's clock was set back, if the clock was set forward again before the session ended.
 - `agentbox attach` asks your terminal whether it decodes UTF-8 once, at the start. A terminal switched out of UTF-8 mode by hand during the session reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
 - Only listed files in `session-home` are control paths: the CLIs' instruction files and what the shells, editors, pagers, Python, ssh, git and go read at startup.
   Another tool's per-user config, or a cache that a tool trusts, is not. A session can plant one, and a later attach runs it when you use that tool.

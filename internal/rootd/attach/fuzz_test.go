@@ -64,11 +64,12 @@ func FuzzInPack(f *testing.F) {
 		if len(raw)+len(body) > 1<<20 {
 			return
 		}
+		m.left = inflateMax // each input is a scan of its own: the inputs of a long run would use it up
 		m.inPack(bytes.NewReader(raw), 20)
 		m.inPack(bytes.NewReader(raw), 32)
 		want := bytes.Contains(body, []byte(access))
 		for _, typ := range []byte{3, 6, 7} {
-			if got := m.inPack(bytes.NewReader(packOf(20, packObj{3, []byte("base")}, packObj{typ, body})), 20); got != want {
+			if got, _ := m.inPack(bytes.NewReader(packOf(20, packObj{3, []byte("base")}, packObj{typ, body})), 20); got != want {
 				t.Fatalf("type %d object %q: found %v", typ, body, got)
 			}
 		}
