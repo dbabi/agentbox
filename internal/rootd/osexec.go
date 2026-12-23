@@ -123,9 +123,12 @@ type osBox struct {
 	free    func() (uint64, error)                       // the pool's free bytes, every write counted
 	boot    func(gen string) (dir, free uint64, e error) // the bytes of gen's boot dir, and /bootpart's free ones
 	apply   func(gens.ApplyUnit) error
+	// how long a row waits for gens' flock, and an armed one for the reboot rootd asked for
+	flockWait, rebootWait time.Duration
 }
 
-var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, lastGen, gens.Lock, poolFree, bootRoom, gens.RunApply}
+var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, lastGen, gens.Lock, poolFree, bootRoom, gens.RunApply,
+	time.Minute, 10 * time.Minute}
 
 func (s *server) box() *osBox {
 	if s.osb != nil {
@@ -221,12 +224,12 @@ func (s *server) osBusy() string {
 }
 
 // takeOS takes os_lock for row id, which builds plan, with gen-M's number in the same transaction, or says why not. It
-// holds gens' flock meanwhile, as an os command of root's does for its whole build, and waits up to osFlockWait for it:
-// a health run holds it for seconds.
+// holds gens' flock meanwhile, as an os command of root's does for its whole build, and waits up to flockWait for it: a
+// health run holds it for seconds.
 func (s *server) takeOS(id, plan string) (busy string, err error) {
 	b := s.box()
 	var unlock func()
-	for end := time.Now().Add(osFlockWait); ; time.Sleep(200 * time.Millisecond) {
+	for end := time.Now().Add(b.flockWait); ; time.Sleep(200 * time.Millisecond) {
 		if unlock, err = b.flock(false); !errors.Is(err, gens.ErrLocked) {
 			break
 		}
@@ -279,10 +282,6 @@ func (s *server) moveOS(id, state string) error {
 	}
 	return err
 }
-
-// osFlockWait is how long a row waits for gens' flock, and osRebootWait how long an armed one for the reboot rootd asked
-// for. Vars, so tests can shorten them.
-var osFlockWait, osRebootWait = time.Minute, 10 * time.Minute
 
 // Recheck is the os row's re-check before its INTENT (§5.2), in this order: the quota fence and any other OS change,
 // BUSY; the room for the closure on the pool and /bootpart, BUSY; the base it was planned on, STALE{stale_base}; then it
@@ -528,8 +527,9 @@ func (s *server) osReboot(id, gen, entry string, b osplan.Bound) error {
 		if _, err := s.systemctl("reboot"); err != nil {
 			return err
 		}
-		time.Sleep(osRebootWait)
-		return fmt.Errorf("no reboot came within %v", osRebootWait)
+		wait := s.box().rebootWait
+		time.Sleep(wait)
+		return fmt.Errorf("no reboot came within %v", wait)
 	})
 }
 

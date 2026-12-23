@@ -62,9 +62,8 @@ func newOSSim(t *testing.T) *osSim {
 	m := &osSim{osRig: newOSRig(t), gen: "gen-3", boot: "boot-1", disk: []int{1, 2, 3}, failed: map[string]*gens.Failed{}, free: 50 << 30, bootDir: 200 << 20,
 		bootFree: 3 << 30, active: map[string]bool{}, applyErr: map[string]error{}}
 	m.committed = gens.Entry("gen-3", genKernel)
-	savedC, fw, rw := committedEntry, osFlockWait, osRebootWait
-	t.Cleanup(func() { committedEntry, osFlockWait, osRebootWait = savedC, fw, rw })
-	osFlockWait, osRebootWait = 10*time.Millisecond, time.Minute
+	savedC := committedEntry
+	t.Cleanup(func() { committedEntry = savedC })
 	booted = func() (string, string, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.gen, genKernel, nil } // withPlanner restores it
 	committedEntry = func() (string, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.committed, nil }
 	m.s.osb = &osBox{dir: filepath.Join(m.dir, "os"),
@@ -83,9 +82,10 @@ func newOSSim(t *testing.T) *osSim {
 			}
 			return func() {}, nil
 		},
-		free:  func() (uint64, error) { return m.free, nil },
-		boot:  func(string) (uint64, uint64, error) { return m.bootDir, m.bootFree, nil },
-		apply: m.apply}
+		free:      func() (uint64, error) { return m.free, nil },
+		boot:      func(string) (uint64, uint64, error) { return m.bootDir, m.bootFree, nil },
+		apply:     m.apply,
+		flockWait: 10 * time.Millisecond, rebootWait: time.Minute}
 	m.s.cfg.Systemctl = func(args ...string) ([]byte, error) {
 		if args[0] == "show" {
 			st := "inactive"
@@ -561,7 +561,7 @@ func TestOSEffectFails(t *testing.T) {
 		{"the arm", func(m *osSim) { m.applyErr[gens.ApplyArm] = errors.New("no entry") }, []string{"build gen-4", "arm gen-4", "disarm gen-4"}, "no entry"},
 		{"an arm that may have landed", func(m *osSim) { m.applyErr[gens.ApplyArm], m.armed = errors.New("cut"), true },
 			[]string{"build gen-4", "arm gen-4", "disarm gen-4"}, "cut"},
-		{"no reboot comes", func(m *osSim) { osRebootWait = 10 * time.Millisecond }, []string{"build gen-4", "arm gen-4", "systemctl reboot", "disarm gen-4"}, "no reboot came within"},
+		{"no reboot comes", func(m *osSim) { m.s.osb.rebootWait = 10 * time.Millisecond }, []string{"build gen-4", "arm gen-4", "systemctl reboot", "disarm gen-4"}, "no reboot came within"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newOSSim(t)
@@ -587,7 +587,7 @@ func TestOSEffectFails(t *testing.T) {
 	}
 	// a disarm that fails while the trial is armed keeps the row and the lock, and the next sweep ends both
 	m := newOSSim(t)
-	osRebootWait = 10 * time.Millisecond
+	m.s.osb.rebootWait = 10 * time.Millisecond
 	id := m.askFor(t, "claude", "hello")
 	m.applyErr[gens.ApplyDisarm] = errors.New("the flock")
 	if rep := m.approve(t, id); rep["state"] != "executing" || m.lock(t).op != id {
