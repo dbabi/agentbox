@@ -105,8 +105,10 @@ rm -f /etc/systemd/system/agentbox-rootd.service.d/50-gate.conf
 systemctl daemon-reload && systemctl restart agentboxd.service
 
 # --- one byte of the Containerfile changed ---
-alerts() { cat $A/audit/seg-*.jsonl | grep '"type":"ALERT"' | grep '"reason":"task_image_failed"' > $G/alerts; cat $G/alerts; wc -l < $G/alerts; }
+alerts() { cat $A/audit/seg-*.jsonl | grep '"type":"ALERT"' | grep '"reason":"task_image_failed"' > $G/alerts; wc -l < $G/alerts; }
 sent() { sql /var/lib/ntfy/cache.db "select count(*) from messages where topic='$(cat $A/control/ntfy/alerts.topic)' and title='agentbox: task image'"; }
+queued() { sql $A/rootd.db "select (select count(*) from alert_outbox) + (select count(*) from audit_outbox)"; }
+units() { journalctl -q -o cat --since "$T0" -u "osbuild-image@*" -u "osbuild-fetch@task-*"; }
 failed() { i=0; until [ "$(img state)" = failed ]; do i=$((i+1)); [ $i -lt 120 ] || return 1; sleep 0.5; done; $B status; }
 cp -p "$(readlink -f $CF)" $G/Containerfile
 printf ' ' | dd of=$CF bs=1 seek=$(( $(stat -Lc %s $CF) - 1 )) conv=notrunc status=none
@@ -114,9 +116,12 @@ T0=$(date '+%Y-%m-%d %H:%M:%S')
 check "a Containerfile changed by one byte: agentbox status says failed, with IMAGE_RELEASE_SHA256 and the next try" '
   [ "$(cmp -l $G/Containerfile $CF | wc -l)" = 1 ] && restart_rootd && failed && img error | grep -q IMAGE_RELEASE_SHA256 && [ -n "$(img nextTry)" ]'
 check "  ... it wrote nothing: no unit of the image ran, no data/images/task and no task_images row" '
-  [ ! -e $IMG ] && [ -z "$(row)" ] && [ -z "$(journalctl -q -o cat --since "$T0" -u "osbuild-image@*" -u "osbuild-fetch@task-*")" ]'
+  [ ! -e $IMG ] && [ -z "$(row)" ] && [ -z "$(units)" ]'
+# ntfy restarts with rootd (Requires=), so an alert of rootd's first second goes out with the outbox's next try, 10 s later
 check "  ... one ALERT task_image_failed with the release, and one ntfy alert, though rootd started again" '
-  sleep 5; restart_rootd && failed && sleep 5 && [ "$(alerts | tail -1)" = 1 ] && grep -qF "\"release\":\"$V\"" $G/alerts && [ "$(sent)" = 1 ]'
+  sleep 5; restart_rootd && failed || exit 1; sleep 5; i=0; until [ "$(queued)" = 0 ]; do i=$((i+1)); [ $i -lt 30 ] || break; sleep 1; done
+  echo "$(alerts) ALERT, $(sent) ntfy alert, $(queued) queued"; cat $G/alerts
+  [ "$(queued)" = 0 ] && [ "$(alerts)" = 1 ] && grep -qF "\"release\":\"$V\"" $G/alerts && [ "$(sent)" = 1 ]'
 check "agent add works before the first image" '$B agent add --name ti && only ti ""'
 check "  ... and task new is refused task_image_pending" 'refused ti "\"reason\":\"task_image_pending\""'
 check "  ... and attach says why" '$B attach --agent ti --cli bash </dev/null >$G/at 2>&1; r=$?; cat $G/at; [ $r = 1 ] && grep -q "has not built its first task image yet" $G/at'
@@ -134,7 +139,7 @@ step() { c=/sys/fs/cgroup/system.slice/system-osbuild\\x2dimage.slice; end=$(( $
   done; }
 rm -f $G/step $G/step.stop; step & S=$!
 check "with the release's own bytes, the box fetches its inputs, builds the image and records it within an hour" '
-  cmp $G/Containerfile $CF && restart_rootd && reaches ready 3600; r=$?; journalctl -q -b -u agentbox-rootd.service -o cat --since "$T0" | grep "task image: "; exit $r'
+  cmp $G/Containerfile $CF && restart_rootd && reaches ready 3600 && [ -n "$(units)" ]; r=$?; journalctl -q -b -u agentbox-rootd.service -o cat --since "$T0" | grep "task image: "; exit $r'
 touch $G/step.stop; wait $S
 row > $G/row
 read -r ID SUM CFG RELEASE < $G/row
