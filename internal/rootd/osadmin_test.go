@@ -518,6 +518,13 @@ func TestTendOS(t *testing.T) {
 	m.flocked = true
 	m.s.settleOS() // another os command works: this look runs nothing, and the next ones do
 	m.flocked = false
+	m.during = func(string) { m.s.stopping.Store(true) }
+	m.s.settleOS() // a stop of rootd ends its systemd-run, not the unit: no failure to alert on
+	if got := m.did(); len(got) != 1 || m.alerted("boot state") != 0 {
+		t.Errorf("rootd stopped while the unit ran: ran %q, alerts %q", got, m.alerts)
+	}
+	m.during = nil
+	m.s.stopping.Store(false)
 	for range 3 {
 		m.s.settleOS()
 	}
