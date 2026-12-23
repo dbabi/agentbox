@@ -238,7 +238,8 @@ func (t *tasks) endHow(id, reason string) (how string, limit int64) {
 // whenever rootd stops. Its words are fixed, and what fills them is rootd's own: the id, the agent's name, how (endHow),
 // the new commits agentbox-git counted in the task's pushes, and its asks still open. The ends of one hour send at most
 // limit, and at most limit wait for ntfy, so none pile up while it is down. The one that reaches limit says so, and the next
-// one after it counts the ends that sent none. A failure is only logged: no alert keeps a task from ending.
+// one after it counts the ends that sent none, also in the same millisecond: a rootd restart ends every task at once. A
+// failure is only logged: no alert keeps a task from ending.
 func (t *tasks) endAlert(tx *sql.Tx, id, agent, how string, limit, now int64) {
 	var commits, sent, silent int64
 	a, _, err := asksOf(tx, id, now)
@@ -246,7 +247,7 @@ func (t *tasks) endAlert(tx *sql.Tx, id, agent, how string, limit, now int64) {
 		err = tx.QueryRow(`SELECT commits,
 			max((SELECT count(*) FROM task_registry WHERE parent IS NULL AND alerted=1 AND ended_at > ? AND ended_at <= ?),
 				(SELECT count(*) FROM alert_outbox WHERE msg LIKE '%. Commits pushed: %')),
-			(SELECT count(*) FROM task_registry WHERE parent IS NULL AND alerted=0 AND task != ? AND ended_at >
+			(SELECT count(*) FROM task_registry WHERE parent IS NULL AND alerted=0 AND task != ? AND ended_at >=
 				(SELECT max(ended_at) FROM task_registry WHERE parent IS NULL AND alerted=1))
 			FROM task_registry WHERE task=?`, now-time.Hour.Milliseconds(), now, id, id).Scan(&commits, &sent, &silent)
 	}

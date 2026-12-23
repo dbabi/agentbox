@@ -106,6 +106,7 @@ func TestEndAlertOff(t *testing.T) {
 	r := newEndRig(t)
 	check := func(name string, want int) {
 		t.Helper()
+		r.advance(2 * time.Hour) // past the limit's hour, so only the case itself can keep an alert back
 		if a := r.ends(t, r.live(t, nil, nil), "completed"); len(a) != want {
 			t.Errorf("%s: %q, want %d", name, a, want)
 		}
@@ -187,15 +188,16 @@ func TestEndAlertAcrossRestarts(t *testing.T) {
 }
 
 // #136: a loop of short tasks can't flood the phone. At most alerts.task_ends_hour end alerts, 6 unless set, go out in
-// any hour. The one that reaches the limit says so, and the next one after it counts the ends that sent none, also one a
-// full outbox had no room for. While ntfy is down, no more of them wait for it than go out in an hour. A child's end is
-// none of them.
+// any hour. The one that reaches the limit says so, and the next one after it counts the ends that sent none, also those in
+// the same millisecond and one a full outbox had no room for. While ntfy is down, no more of them wait for it than go out
+// in an hour. A child's end is none of them.
 func TestEndAlertCap(t *testing.T) {
 	r := newEndRig(t)
 	const last = " No more of these alerts for now: at most %d go out in an hour, and agentbox task list shows every task."
 	const none = " Other tasks that ended without an alert since the last one: %d."
 	down := false // ntfy, which else takes each alert before the next task ends
-	// check ends one task a minute and compares what each alert says past its counts, or "-" for no alert
+	step := time.Minute
+	// check ends one task every step and compares what each alert says past its counts, or "-" for no alert
 	check := func(when string, want ...string) {
 		t.Helper()
 		for i, w := range want {
@@ -209,13 +211,19 @@ func TestEndAlertCap(t *testing.T) {
 			if !down {
 				r.s.db.Exec(`DELETE FROM alert_outbox`)
 			}
-			r.advance(time.Minute)
+			r.advance(step)
 		}
 	}
 	check("the default", "", "", "", "", "", fmt.Sprintf(last, 6), "-", "-")
 	r.advance(52*time.Minute - time.Millisecond) // 1 ms before the first is an hour old
 	check("still 6 in the hour", "-")
 	check("one of them an hour old", fmt.Sprintf(none+last, 3, 6), fmt.Sprintf(last, 6))
+	r.advance(2 * time.Hour)
+	step = 0 // a rootd restart ends every running task at once
+	check("8 ends in one millisecond", "", "", "", "", "", fmt.Sprintf(last, 6), "-", "-")
+	step = time.Minute
+	r.advance(2 * time.Hour)
+	check("the next one", fmt.Sprintf(none, 2))
 	r.advance(2 * time.Hour)
 	os.WriteFile(r.budgets, []byte("alerts.task_ends_hour = 2\n"), 0o600)
 	check("a limit of 2", "", fmt.Sprintf(last, 2), "-")

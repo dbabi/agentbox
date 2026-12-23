@@ -151,8 +151,8 @@ task_<26 characters> (agent claude) finished. Commits pushed: 3. Asks open: 1.
 ```
 
 - **Commits pushed** counts the new commits in the task's pushes to its git repos on the box.
-- **Asks open** counts the task's requests that are still open, such as one that waits for your approval. Each one also had an alert of its own.
-  Only a task that finished leaves any open: any other end denies them.
+- **Asks open** counts the task's requests that are still open, such as one that waits for your approval or one the box is running. Each one also had an alert of its own.
+  Unless the task finished, its end denies the ones that wait.
 
 | The alert says that the task | What happened | `agentbox task list` shows |
 |---|---|---|
