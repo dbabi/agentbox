@@ -521,7 +521,10 @@ func TestApplyUnit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", mode, err)
 		}
-		limit := map[string]string{ApplyBuild: "RuntimeMaxSec=7200", ApplyArm: "RuntimeMaxSec=1800", ApplyDisarm: "RuntimeMaxSec=1800"}[mode]
+		limit := "RuntimeMaxSec=1800"
+		if mode == ApplyBuild {
+			limit = "RuntimeMaxSec=7200"
+		}
 		for _, p := range []string{"--unit=osbuild-apply@gen-7.service", "--service-type=exec", "PrivateMounts=yes", "PrivateNetwork=yes", "Delegate=yes", limit,
 			"--wait", "--collect"} {
 			if !slices.Contains(argv, p) {
