@@ -14,12 +14,10 @@ import (
 	"log"
 	"maps"
 	"os"
-	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -167,15 +165,7 @@ func (s *server) ensureBases() {
 }
 
 // pullUser is the pull unit's uid and gid; a var: tests take their own.
-var pullUser = func() (int, int, error) {
-	u, err := user.Lookup(pull.User)
-	if err != nil {
-		return 0, 0, fmt.Errorf("the pull user: %v", err)
-	}
-	uid, _ := strconv.Atoi(u.Uid)
-	gid, _ := strconv.Atoi(u.Gid)
-	return uid, gid, nil
-}
+var pullUser = pull.Account
 
 var reConfigFile = regexp.MustCompile(`^sha256:[0-9a-f]{64}\n$`)
 
