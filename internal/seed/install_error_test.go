@@ -140,6 +140,7 @@ func TestInstallErrorApt(t *testing.T) {
 		{"dpkg", gets + readsLists + dpkg + "\n", apt(dpkg)},
 		{"a download that worked when apt tried again", failed + readsLists + gets, failedAt + "\n"},
 		{"a download that worked when apt tried again, then dpkg", failed + readsLists + gets + dpkg + "\n", apt(dpkg)},
+		{"a failed download, then an apt run that needed none", failed + readsLists, failedAt + "\n"},
 		{"the box's clock is wrong", gets + readsLists + clock + "\n", apt(clock)},
 		{"a server's own text", gets + "E: Failed to fetch " + deb + "  503  \x1b[2J\x1b[31mred agentbox: a package download failed [IP: 127.0.0.1 7891]\n" + dpkg + "\n",
 			apt("E: Failed to fetch "+deb+"  "+notShown, dpkg) + again},
