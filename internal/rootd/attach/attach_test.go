@@ -745,7 +745,7 @@ func TestInPackBudget(t *testing.T) {
 			}{{4, 1 << 19, nil}, {4, 1 << 20, errInflateCap}, {3 << 18, 1 << 19, errInflateCap}} {
 				body := append(bytes.Repeat([]byte("x"), tc.pad), access...)
 				p := packOf(20, packObj{3, bytes.Repeat([]byte("b"), tc.before)}, packObj{typ, body})
-				if got, err := m.inPack(bytes.NewReader(p)); got != (tc.err == nil) || err != tc.err {
+				if got, err := m.inPack(memFile(p), inflateCap); got != (tc.err == nil) || err != tc.err {
 					t.Errorf("type %d object after a %d-byte blob, the token at %d: found %v, %v; want %v", typ, tc.before, tc.pad, got, err, tc.err)
 				}
 			}
@@ -783,7 +783,7 @@ func TestInPackBudget(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			put  func(ws string, b []byte) string
-			in   func(m *matcher, f io.ReaderAt) (bool, error)
+			in   func(m *matcher, f file, left int64) (bool, error)
 			b    []byte
 		}{{"loose", func(ws string, b []byte) string { return object(ws, 1, b) }, (*matcher).inLoose, z}, {"in a pack", pack, (*matcher).inPack, inPack}} {
 			ws := t.TempDir()
@@ -795,8 +795,8 @@ func TestInPackBudget(t *testing.T) {
 			// the scan decodes the blocks up to the bound and none past it, and what one costs is the time between two reads of
 			// the file, 8 blocks each, at the median. A host that takes the CPU away lengthens the few reads it falls in. A clock
 			// over the whole scan counts it all, and so does the process's CPU time in a VM, whose kernel can't see it (#845)
-			r := &laps{b: tc.b, n: eight}
-			_, err := tc.in(newMatcher([]string{access}), r)
+			r := &laps{mem: memFile(tc.b), n: eight}
+			_, err := tc.in(newMatcher([]string{access}), r, inflateCap)
 			slices.Sort(r.took)
 			d := r.took[len(r.took)/2] / 8 * broker.InflateBlocks
 			if err != broker.ErrInflate || r.read > (broker.InflateBlocks/8+2)*eight || d > brokertest.Refusal {
@@ -866,7 +866,7 @@ func TestInPackBudget(t *testing.T) {
 
 // laps hands out a file in reads of at most n bytes, and times how long its reader takes from one read to the next.
 type laps struct {
-	b       []byte
+	mem
 	n, read int
 	end     time.Time
 	took    []time.Duration
@@ -876,7 +876,7 @@ func (l *laps) ReadAt(p []byte, off int64) (int, error) {
 	if l.read > 0 {
 		l.took = append(l.took, time.Since(l.end))
 	}
-	n, err := bytes.NewReader(l.b).ReadAt(p[:min(l.n, len(p))], off)
+	n, err := l.mem.ReadAt(p[:min(l.n, len(p))], off)
 	l.read, l.end = l.read+n, time.Now()
 	return n, err
 }

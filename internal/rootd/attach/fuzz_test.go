@@ -54,6 +54,13 @@ func packOf(idLen int, objs ...packObj) []byte {
 	return b.Bytes()
 }
 
+// mem is a file in memory, all of it data.
+type mem struct{ *bytes.Reader }
+
+func memFile(b []byte) mem { return mem{bytes.NewReader(b)} }
+
+func (m mem) NextData(off int64) (int64, int64, error) { return min(off, m.Size()), m.Size(), nil }
+
 // FuzzInPack: a session writes the packs that the post-attach scan reads in rootd, so inPack takes any bytes. It never
 // panics, and in a pack that git reads, a token in a blob or in what a delta inserts is found, and only then: inPack
 // reads every object as both.
@@ -71,13 +78,13 @@ func FuzzInPack(f *testing.F) {
 		if len(raw)+len(body) > 1<<20 {
 			return
 		}
-		m.left = inflateMax // each input is a scan of its own: the inputs of a long run would use it up
-		m.inPack(bytes.NewReader(raw))
+		m.left, m.near = inflateMax, nearMax // each input is a scan of its own: the inputs of a long run would use them up
+		m.inPack(memFile(raw), inflateCap)
 		for _, typ := range []byte{3, 6, 7} {
 			o := packObj{typ, body}
 			want := bytes.Contains(body, []byte(access)) || bytes.Contains(o.data(), []byte(access)) ||
 				bytes.Contains(new(delta).inserts(nil, o.data()), []byte(access))
-			if got, _ := m.inPack(bytes.NewReader(packOf(20, packObj{3, []byte("base")}, o))); got != want {
+			if got, _ := m.inPack(memFile(packOf(20, packObj{3, []byte("base")}, o)), inflateCap); got != want {
 				t.Fatalf("type %d object %q: found %v", typ, body, got)
 			}
 		}
