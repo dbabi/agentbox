@@ -240,26 +240,43 @@ func TestWikiSyncMain(t *testing.T) {
 }
 
 // TestDockerMirror (#886): Docker Hub limits the pulls of an address without a login, and the runners share theirs. So
-// each job of ci.yml and powercut.yml that installs podman has it ask a mirror first.
+// each workflow job that uses podman, or a script that does, has it ask Google's mirror first, over TLS. The runners
+// have a podman of their own, so a job that installs none counts too. A job that only installs it, as release.yml's does
+// for a test, pulls no image.
 func TestDockerMirror(t *testing.T) {
+	conf, err := os.ReadFile("docker-mirror.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "[[registry]]\nlocation = \"docker.io\"\n[[registry.mirror]]\nlocation = \"mirror.gcr.io\"\n"
+	if got := regexp.MustCompile(`(?m)^#.*\n`).ReplaceAllString(string(conf), ""); got != want {
+		t.Errorf("docker-mirror.conf sets\n%swant\n%s", got, want)
+	}
 	const mirror = " sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf\n"
-	for _, f := range []string{"ci.yml", "powercut.yml"} {
-		y, err := os.ReadFile("../.github/workflows/" + f)
+	skip := regexp.MustCompile(`(?m)(^| +)#.*|^      - run: hack/ci-apt\.sh .*`) // comments, and what a job installs
+	uses := regexp.MustCompile(`\bpodman\b|\btang\b|hack/(powercut|apply-gate)\.sh`)
+	fs, err := filepath.Glob("../.github/workflows/*.y*ml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, f := range fs {
+		y, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		n := 0
-		for _, job := range regexp.MustCompile(`(?m)^  [\w-]+:$`).Split(string(y), -1) {
-			if !regexp.MustCompile(`(?m)^      - run: .* podman\b`).MatchString(job) {
+		_, jobs, _ := strings.Cut(skip.ReplaceAllString(string(y), ""), "\njobs:\n")
+		for _, job := range regexp.MustCompile(`(?m)^  [\w-]+:$`).Split(jobs, -1) {
+			if !uses.MatchString(job) {
 				continue
 			}
 			if n++; !strings.Contains(job, mirror) {
-				t.Errorf("%s: a job installs podman and lacks%s", f, mirror)
+				t.Errorf("%s: a job uses podman and lacks%s", filepath.Base(f), mirror)
 			}
 		}
-		if n < 2 {
-			t.Errorf("%s: %d jobs install podman, want 2 or more", f, n)
-		}
+	}
+	if n < 4 { // unit and bios in ci.yml, fidelity and cuts in powercut.yml
+		t.Errorf("%d jobs use podman, want 4 or more", n)
 	}
 }
 
