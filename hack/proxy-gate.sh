@@ -215,11 +215,11 @@ build() { build1 || { sleep 10; build1; }; }
 for i in $(seq 30); do getent hosts registry-1.docker.io >/dev/null && break; sleep 2; done
 check "hack/gate-image builds on the box (ubuntu:26.04, curl, python3-pip, nodejs, npm, mise's Go)" '
   build && rm -f $G/image.tar && podman save -o $G/image.tar $IMG && chmod 0644 $G/image.tar'
-# podman load runs through the agent's user manager, as rootd's own image load does
+# podman load runs through the agent's user manager, with a bound on its page cache, as rootd's own image load does (#757)
 for a in $PA $PB; do
   check "agent add $a (rootd's agent.add), and the image in its podman" '$B agent add --name $a >/dev/null && u=$(id -u ag-$a) &&
     i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done &&
-    systemd-run --user -M ag-$a@ --wait --quiet --collect /usr/bin/podman load -q -i $G/image.tar </dev/null'
+    systemd-run --user -M ag-$a@ --wait --quiet --collect -p MemoryHigh=256M /usr/bin/podman load -q -i $G/image.tar </dev/null'
   mkdir -p $WS/$a/.pg && cp $G/ca.pem $WS/$a/.pg/ca.pem
 done
 mkdir -p /run/systemd/resolved.conf.d

@@ -247,10 +247,11 @@ build() { build1 || { sleep 10; build1; }; }
 check "hack/gate-image builds on the box, with the gate's CA in its trust store" 'build &&
   cp $K/ca.pem $G/gate-ca.crt && printf "FROM %s\nCOPY gate-ca.crt /usr/local/share/ca-certificates/gate-ca.crt\nRUN update-ca-certificates >/dev/null\n" $IMG > $G/Containerfile &&
   podman build -q -t $IMG-ca -f $G/Containerfile $G </dev/null >/dev/null && rm -f $G/image.tar && podman save -o $G/image.tar $IMG-ca && chmod 0644 $G/image.tar'
+# the load as rootd's own: in the agent's user manager, with a bound on its page cache (#757)
 for a in $A1 $A2 $A3 $A4 $A5; do
   check "agent add $a, and the task image in its podman" '{ $B agent add --name $a || $B agent list | grep -q "\"name\":\"$a\""; } && u=$(id -u ag-$a) &&
     i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done &&
-    systemd-run --user -M ag-$a@ --wait --quiet --collect /usr/bin/podman load -q -i $G/image.tar </dev/null'
+    systemd-run --user -M ag-$a@ --wait --quiet --collect -p MemoryHigh=256M /usr/bin/podman load -q -i $G/image.tar </dev/null'
   find $WS/$a -mindepth 1 -delete 2>/dev/null || :
 done
 mkdir -p $E && for a in $A1 $A2 $A4 $A5; do printf '# gate: the human-added deputy hosts\nproxy.golang.org:443\nsum.golang.org:443\n' > $E/$a.list; done

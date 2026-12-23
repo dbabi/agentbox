@@ -89,11 +89,11 @@ printf 'FROM %s\nENV GOFLAGS=-mod=mod GONOSUMDB=corp.example GONOPROXY=corp.exam
 # podman save won't write over the archive an earlier run on this box left
 podman build -q -t $IMG-env -f $G/Containerfile $G </dev/null >/dev/null && rm -f $G/image.tar && podman save -o $G/image.tar $IMG-env && chmod 0644 $G/image.tar
 # podman load runs through the agent's user manager, as rootd's ensureImage does, so podman's pause process gets its
-# own scope there, not a root session's
+# own scope there, not a root session's. Its page cache has the bound of rootd's loads (#757)
 for a in ga gb; do
   check "agent add $a (rootd's agent.add), and the task image in its podman" '{ $B agent add --name $a || $B agent list | grep -q "\"name\":\"$a\""; } && u=$(id -u ag-$a) &&
     i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done &&
-    systemd-run --user -M ag-$a@ --wait --quiet --collect /usr/bin/podman load -q -i $G/image.tar </dev/null'
+    systemd-run --user -M ag-$a@ --wait --quiet --collect -p MemoryHigh=256M /usr/bin/podman load -q -i $G/image.tar </dev/null'
   find $WS/$a -mindepth 1 -delete 2>/dev/null || : # a rerun on the same box starts from an empty workspace
 done
 mkdir -p $E && printf '# gate: the human-added deputy host for ga\nproxy.golang.org:443\n' > $E/ga.list
