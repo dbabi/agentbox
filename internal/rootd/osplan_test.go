@@ -382,7 +382,8 @@ func TestOSPkgFloor(t *testing.T) {
 		"Package: libnftables1\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.1.6-1\n\n"+
 		"Package: libc-bin\nEssential: yes\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.43\n\n"...)
 	os.WriteFile(r.s.osp.status, st, 0o644)
-	r.pkgs["ubuntu/resolute"] += pkgStanza("podman", "5.7.0", "podman") + pkgStanza("hello", "2.10-4", "hello4") + pkgStanza("libssl", "3", "ssl")
+	r.pkgs["ubuntu/resolute"] += pkgStanza("podman", "5.7.0", "podman") + pkgStanza("hello", "2.10-4", "hello4") + pkgStanza("libssl", "3", "ssl") +
+		pkgStanza("nftables", "1.1.6-2", "nft2")
 	r.tests = []osplan.TestOrigin{{URI: "http://t.example/ubuntu", Suite: "proposed", KeyFile: "osplan/testdata/test-key.gpg", Packages: []string{"tree"}}}
 	r.s.osp.tests = r.tests
 	r.pkgs["test/proposed"] = pkgStanza("tree", "2.3", "tree23")
@@ -393,6 +394,8 @@ func TestOSPkgFloor(t *testing.T) {
 	libssl := fmt.Sprintf("'http://m/s' libssl_3_arm64.deb 3 SHA512:%s\n", sha5("ssl"))
 	r.plans["libssl"] = [2]string{"Inst hello [2.10-5] (2.10-4 x [arm64])\nInst libssl (3 x [arm64])\n", hello4 + libssl}
 	r.plans["libssl=3"] = [2]string{"Inst libssl [2] (3 x [arm64])\n", libssl}
+	r.plans["hello=2.10-6"] = [2]string{"Inst nftables [1.1.6-1] (1.1.6-2 x [arm64])\nInst hello [2.10-5] (2.10-6 x [arm64])\n",
+		fmt.Sprintf("'http://m/n' nftables_1.1.6-2_arm64.deb 4 SHA512:%s\n'http://m/h' hello_2.10-6_arm64.deb 6 SHA512:%s\n", sha5("nft2"), sha5("hello6"))}
 	if err := r.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +405,9 @@ func TestOSPkgFloor(t *testing.T) {
 		n, recs := r.count(osplan.ModePlan), len(r.records("DENY", 0))
 		rep := r.ask(task, "claude", op, pkg)
 		d := denial(rep)
-		if d.Code != code || code == "FLOOR_NEVER" && d.What != "protected_package" || r.count(osplan.ModePlan)-n != units {
+		// its message is about these packages: another removal of the same op asks
+		if d.Code != code || code == "FLOOR_NEVER" && (d.What != "protected_package" || d.Msg != op+" needs a package change that this box never allows.") ||
+			r.count(osplan.ModePlan)-n != units {
 			t.Errorf("%s %s: %+v after %d plan units", op, pkg, d, r.count(osplan.ModePlan)-n)
 		}
 		out, _ := json.Marshal(rep)
@@ -423,6 +428,7 @@ func TestOSPkgFloor(t *testing.T) {
 	refuse("os.pkg.remove", "curl", "FLOOR_NEVER", "Remv libc-bin 2.43: an Essential package", 1)
 	refuse("os.pkg.install", "hello=2.10-4", "FLOOR_NEVER", "Inst hello 2.10-5 -> 2.10-4: a downgrade", 0)
 	refuse("os.pkg.install", "libssl", "FLOOR_NEVER", "Inst hello 2.10-5 -> 2.10-4: a downgrade", 1)
+	refuse("os.pkg.install", "hello=2.10-6", "FLOOR_NEVER", "Inst nftables 1.1.6-1 -> 1.1.6-2: a protected package", 1)
 	refuse("os.pkg.install", "libssl=3", "EFFECT_FAILED", `osfloor: Inst libssl:arm64 [2]: the base has ""`, 1)
 	osfloor.Older = func(a, b string) (bool, error) { return false, errors.New("no dpkg") }
 	refuse("os.pkg.install", "hello", "EFFECT_FAILED", "no dpkg", 1)

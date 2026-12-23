@@ -808,7 +808,7 @@ Every refusal, ask, cap and broker failure that a task can hit returns one denia
 - `next`: `fix` (change the request); `wait` (a human is deciding: run `agentbox ask wait <id>`); `ask` (you may submit the remedy op; a human signs it); `retry` (after `afterMs`); `human` (only a human can unblock: report the code and id, and go on without it); `stop` (never retry).
 - `subject`: the caller's own structural fields that pass their grammar: host (A-label), port, ref, OID, remote, app or snapshot id, JSON pointer, package, unit or model name.
 - `what`: from the code's closed list. `reason` and `taint` (asks only). `limit`; `resetsAt` (own scope only, rounded up to 15 min); `asksLeft` (equal to `asks.left`, §5.4).
-- `msg`: one fixed sentence from the registry template, at most 200 bytes. A `what` has its own where the code's sentence names another cause (`session`, #808).
+- `msg`: one fixed sentence from the registry template, at most 200 bytes. A `what` has its own where the code's sentence names another cause (`session`, #808; `protected_package`, #126).
 - `remedy`, at most 3 of: `op{op, args, approval}`, `fix{field, expect}`, `wait{pending, approval, expiresAt, notified, human}`, `poll{op: ask.status, afterMs}`, `retry{afterMs}`, `human{admin}`, `none`.
 
 **Leak rules.**

@@ -221,8 +221,8 @@ func TestCheck(t *testing.T) {
 		e.Suite, e.Key = test.Suite, test.Key
 		return e
 	}
-	wrongKey := inst(base, "nano", "8.8-1", security)
-	wrongKey.Key = ops.TailscaleKey
+	wrongKey, wrongTest := inst(base, "nano", "8.8-1", security), tested("nano", "8.8-1")
+	wrongKey.Key, wrongTest.Key = ops.TailscaleKey, ops.UbuntuArchiveKey
 	proposed := inst(base, "nano", "8.8-1", security)
 	proposed.Suite = "ubuntu/resolute-proposed" // the archive signs every pocket with one key
 	for _, c := range []struct {
@@ -258,6 +258,7 @@ func TestCheck(t *testing.T) {
 		{"an Ubuntu pocket that is no origin", nil, proposed, nil, origin(proposed)},
 		{"a test origin's package on a test box", nil, tested("nano", "8.8-1"), []osplan.Source{test}, ""},
 		{"  ... on any other box", nil, tested("nano", "8.8-1"), nil, origin(tested("nano", "8.8-1"))},
+		{"  ... its suite with another key", nil, wrongTest, []osplan.Source{test}, origin(wrongTest)},
 		{"  ... one the origin may not give", nil, tested("vim", "2:9.2"), []osplan.Source{test}, origin(tested("vim", "2:9.2"))},
 		{"  ... a protected one", []Kind{Pkg, Workbench}, tested("dracut", "111-1"), []osplan.Source{test}, "a protected package"},
 		{"a source that is no test origin counts for nothing", nil, tested("nano", "8.8-1"), []osplan.Source{{Suite: test.Suite, Key: test.Key}}, origin(tested("nano", "8.8-1"))},
@@ -293,10 +294,11 @@ func TestCheckFailsClosed(t *testing.T) {
 	base := box(t)
 	up := inst(base, "nano", "8.8-1", updates)
 	edit := func(e osplan.Entry, f func(*osplan.Entry)) osplan.Entry { f(&e); return e }
-	noHash, noDeb, other := plan(base, up), plan(base, up), plan(base, up)
+	noHash, noDeb, other, conf := plan(base, up), plan(base, up), plan(base, up), plan(base, up)
 	noHash.Debs[0].Hash = ""
 	noDeb.Debs[0].File = "nano_8.8-2_arm64.deb"
 	other.BaseDpkg = strings.Repeat("0", 64)
+	conf.Entries[0].Op = "Conf"
 	if rs, err := Check(Pkg, plan(base, up), base); err != nil || len(rs) != 0 {
 		t.Fatalf("the closure these cases change: %v, %v", rs, err)
 	}
@@ -314,7 +316,7 @@ func TestCheckFailsClosed(t *testing.T) {
 		"a Remv with no arch either": plan(base, osplan.Entry{Op: "Remv", Package: "micro"}),
 		"a Remv of another version":  plan(base, edit(remv(base, "nano"), func(e *osplan.Entry) { e.Old = "8.6-1" })),
 		"a Remv of another arch":     plan(base, edit(remv(base, "nano"), func(e *osplan.Entry) { e.Arch = "all" })),
-		"another action":             plan(base, edit(up, func(e *osplan.Entry) { e.Op = "Conf" })),
+		"another action":             conf,
 	} {
 		for _, k := range []Kind{Pkg, Workbench, Update} {
 			if rs, err := Check(k, p, base); err == nil {
@@ -401,9 +403,10 @@ func TestRefusalsText(t *testing.T) {
 // that a new dependency group of an upgraded one names, unless the base already has what the group asks for; it takes no
 // dependency of a package that is itself new. (c) takes only what OldKernels names.
 func TestInDelta(t *testing.T) {
-	base := box(t, stanza("app", "1.0", "Depends: libc6 (>= 2.38), liba (>= 1)", "Pre-Depends: init"), stanza("liba", "1.0"), stanza("postfix", "3.10", "Provides: mail-transport-agent"))
+	base := box(t, stanza("app", "1.0", "Depends: libc6 (>= 2.38), liba (>= 1)", "Pre-Depends: init"), stanza("liba", "1.0"), stanza("postfix", "3.10", "Provides: mail-transport-agent"), stanza("broken", "1.0", "Depends: libg1"))
 	x := index(t, stanza("app", "2.0", "Pre-Depends: init, libpre1", "Depends: libc6 (>= 2.41), liba (>= 2), libb1:any (>= 1) | libb1-compat <!nocheck>,\n libc1 [arm64], default-mta | mail-transport-agent")+
-		stanza("libb1", "1.0", "Depends: libd1")+stanza("nano", "8.8-1", "Depends: libe1")+stanza("nano", "8.6-1", "Depends: libf1"))
+		stanza("libb1", "1.0", "Depends: libd1")+stanza("nano", "8.8-1", "Depends: libe1")+stanza("nano", "8.6-1", "Depends: libf1")+
+		stanza("broken", "2.0", "Depends: libg1"))
 	up := inst(base, "app", "2.0", security)
 	other := func(e osplan.Entry, suite, key string) osplan.Entry { e.Suite, e.Key = suite, key; return e }
 	for _, c := range []struct {
@@ -422,6 +425,7 @@ func TestInDelta(t *testing.T) {
 		{"(b) one another repository gives", []osplan.Entry{up, other(inst(base, "libc1", "1", ""), "test/proposed", ops.UbuntuArchiveKey)}, "a-"},
 		{"(b) a dependency of a new package", []osplan.Entry{up, inst(base, "libb1", "1.0", updates), inst(base, "libd1", "1", updates)}, "ab-"},
 		{"(b) an alternative the base already provides", []osplan.Entry{up, inst(base, "default-mta", "1", updates)}, "a-"},
+		{"(b) a dependency the installed version has too", []osplan.Entry{inst(base, "broken", "2.0", updates), inst(base, "libg1", "1", updates)}, "a-"},
 		{"(b) a dependency of no upgrade", []osplan.Entry{inst(base, "libc1", "1", updates)}, "-"},
 		{"(b) a dependency of a downgrade", []osplan.Entry{inst(base, "nano", "8.6-1", updates), inst(base, "libf1", "1", updates)}, "--"},
 		{"(b) a dependency of a version the lists don't hold", []osplan.Entry{inst(base, "nano", "8.9-1", updates), inst(base, "libe1", "1", updates)}, "a-"},
