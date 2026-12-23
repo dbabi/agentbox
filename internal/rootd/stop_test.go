@@ -304,6 +304,45 @@ func TestWatchTaskClockStep(t *testing.T) {
 	}
 }
 
+// #136: a task that fails at its deadline ends timeout, whoever tells rootd first: agentboxd, with the exit of a CLI that
+// the unit's SIGTERM ended, or the watcher, once the cgroup is empty. One that failed before it, completed or was stopped
+// by a person keeps its reason.
+func TestStopAtDeadline(t *testing.T) {
+	r := newRig(t)
+	start := func() string {
+		id := ids.New(ids.Task)
+		if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
+			t.Fatal(rep)
+		}
+		return id
+	}
+	why := func(id string) (s sql.NullString) {
+		r.db.QueryRow(`SELECT end_reason FROM task_registry WHERE task=?`, id).Scan(&s)
+		return s
+	}
+	for _, c := range []struct {
+		left         time.Duration
+		reason, want string
+	}{{900 * time.Millisecond, "failed", "timeout"}, {-3 * time.Second, "failed", "timeout"}, {time.Minute, "failed", "failed"},
+		{0, "completed", "completed"}, {0, "canceled", "canceled"}} {
+		id := start()
+		r.t.watch = map[string]time.Time{id: time.Now().Add(c.left)}
+		if rep := r.t.stop(id, c.reason); rep["stopped"] != true || why(id).String != c.want {
+			t.Errorf("%s, %v before the deadline: %v, end_reason %q, want %q", c.reason, c.left, rep, why(id).String, c.want)
+		}
+	}
+	for left, want := range map[time.Duration]string{900 * time.Millisecond: "timeout", time.Minute: "failed"} {
+		id := start()
+		r.t.noWatch = false
+		r.t.watchTask(id, 70001, r.t.now()+left.Milliseconds()) // its cgroup is gone
+		r.t.noWatch = true
+		waitFor(t, func() bool { return why(id).Valid })
+		if why(id).String != want {
+			t.Errorf("the watcher, %v before the deadline: end_reason %q, want %q", left, why(id).String, want)
+		}
+	}
+}
+
 // #222: an admin whose uid names no user is refused, never recorded as root.
 func TestTaskAdminUnknownUID(t *testing.T) {
 	r := newRig(t)

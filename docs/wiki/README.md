@@ -94,7 +94,7 @@ No real machine has run agentbox yet.
 | [Architecture](Architecture.md) | The target design: the services, task containers, approvals, network and secrets, the agent bus, memory and audit. | Mostly built; the agent bus, memory, apps on the tailnet and nightly updates are designed |
 | [Approvals](Approvals.md) | How a request becomes an ask, and how you approve it on the laptop or the phone: policies, approver keys, ask budgets, quotes and batches. | Built, not yet run on a real tailnet or phone |
 | [Git and GitHub](Git-and-GitHub.md) | How agents use git: their repos on the box, GitHub access, approvals, taint and the canary. | Built, not yet run against GitHub itself |
-| [Phone](Phone.md) | Alerts and approvals on your phone over Tailscale: `agentbox phone setup`, the check of the Tailscale serve config, passkeys and the approval page. | Built, not yet run on a real tailnet or phone |
+| [Phone](Phone.md) | Alerts and approvals on your phone over Tailscale: `agentbox phone setup`, the check of the Tailscale serve config, the alert when a task ends, passkeys and the approval page. | Built, not yet run on a real tailnet or phone |
 | [Security Model](Security-Model.md) | The threat model: what agentbox defends against, trust boundaries, accepted risks, and how to report a vulnerability. | Mostly built |
 | [Roadmap](Roadmap.md) | The milestones in order, with the state of each. | Milestones 1, 2 and 4 built; milestones 3, 5, 6 and 7 in progress |
 | [Testing and Gates](Testing-and-Gates.md) | Unit tests, fuzz tests, the VM gates (milestones 1-7), power-cut tests, what each gate proves, and the results. | Built |

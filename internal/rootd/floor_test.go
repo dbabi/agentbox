@@ -686,6 +686,11 @@ func TestPendingMigration(t *testing.T) {
 		sha.Valid || rlen.Valid || rep.Valid {
 		t.Fatalf("the old task's result columns: %v %v %v %v", err, sha, rlen, rep)
 	}
+	var commits, alerted int
+	var boot sql.NullString
+	if err := db.QueryRow(`SELECT commits, boot, alerted FROM task_registry WHERE task='task_T'`).Scan(&commits, &boot, &alerted); err != nil || commits != 0 || boot.Valid || alerted != 0 {
+		t.Fatalf("the old task's end alert columns (#136): %v %d %v %d", err, commits, boot, alerted)
+	}
 	if _, err := db.Exec(`INSERT INTO task_witness(task, lines, kinds, mismatches, bad, dropped, end_sha256, incomplete, alerted, denials, checked_at)
 		VALUES('task_T', '[]', '[]', 0, 0, 0, '', 0, 0, '[]', 'late')`); err == nil {
 		t.Fatal("a text checked_at went into task_witness: it is not STRICT")

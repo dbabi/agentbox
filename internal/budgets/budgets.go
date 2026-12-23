@@ -48,6 +48,7 @@ var Defaults = map[string]int64{
 	// newest one before an alert, then before new tasks are refused (#116)
 	"os.plan_max_bytes": 2 << 30, "deploy.ctx_max_bytes": 512 << 20, "cas.max_bytes": 0, "workspace.snapshots_task": 3,
 	"onfailure.tasks_per_day": 5, "kernel.stale_alert_days": 7, "kernel.stale_deny_days": 14,
+	"alerts.task_ends_hour": 6, // the alerts an hour that say a task ended (#136); 0 sends none
 }
 
 // SharePrefix keys an explicit day share: keys.agent_day_share.<agent>, in cents.
@@ -67,6 +68,8 @@ func most(key string) int64 {
 		return 10 // each one a subvolume in the agent's 1/N for as long as it is kept (#30)
 	case key == "kernel.stale_alert_days" || key == "kernel.stale_deny_days":
 		return 90 // a kernel floor a quarter behind is no floor (#116)
+	case key == "alerts.task_ends_hour":
+		return 10 // 240 a day: ntfy.sh takes 250 a day from one address, and each of the box's alerts is one (#136)
 	}
 	return 1 << 50
 }
