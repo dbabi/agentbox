@@ -531,7 +531,7 @@ func (s *server) osDiscard(id, gen string) error {
 func debsUnit(id string) string { return "osbuild-fetch@debs-" + id }
 
 // osStop stops what still fetches, builds or arms row id's gen. A commit and a settle of gen have the same unit name, so
-// the caller knows that no reboot has tried gen.
+// the caller knows that no reboot has tried gen, or holds osUnits' leave.
 func (s *server) osStop(id, gen string) error {
 	for _, u := range []string{debsUnit(id) + ".service", gens.UnitName(gen)} {
 		m, err := s.unitProps(u, "ActiveState")

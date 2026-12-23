@@ -515,6 +515,9 @@ func TestTendOS(t *testing.T) {
 	if rep := m.s.admin(request{Op: "os.settled", Gen: "gen-3"}, peer{uid: 1000}); rep["reason"] != "bad_request" {
 		t.Errorf("os.settled from an admin: %v", rep)
 	}
+	m.flocked = true
+	m.s.settleOS() // another os command works: this look runs nothing, and the next ones do
+	m.flocked = false
 	for range 3 {
 		m.s.settleOS()
 	}
