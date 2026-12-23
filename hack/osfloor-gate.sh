@@ -5,9 +5,9 @@
 # install  hack/gate.sh none: the unattended install and the release pipeline; debug-shell.service is masked.
 # floor    asks: a task's os.pkg asks that would remove nftables, by its name or with libnftables1, each package that
 #          the coreutils and sudo rewrites added, an Essential package, or e2fsprogs, which has only apt's older mark
-#          (Important), downgrade an Essential package or install kdump-tools each get FLOOR_NEVER{protected_package}. None leaves a pending row, a CAS reservation or object, or
-#          a download; the DENY record names what was refused, and the agent's reply doesn't. A removal of an
-#          unprotected package asks.
+#          (Important), downgrade an Essential package or install kdump-tools each get FLOOR_NEVER{protected_package}.
+#          None leaves a pending row, a CAS reservation or object, or a download; the DENY record names what was
+#          refused, and the agent's reply doesn't. A removal of an unprotected package asks.
 #          builds: root's os apply of a plan whose build runs a postinst that disables ssh.socket, unmasks
 #          grub2-common.service, or unmasks and enables debug-shell.service discards the generation with one ALERT that
 #          names the unit, and leaves nothing of it. The postinst is man-db's, which every package with a manual page
