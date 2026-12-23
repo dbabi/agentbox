@@ -349,6 +349,29 @@ func TestWhiteoutNames(t *testing.T) {
 	}
 }
 
+// The layer's root can only be a dir (#873): podman 5.7 fails on any other entry there, or skips it and then can't save
+// the image again if the entry holds bytes.
+func TestRootEntry(t *testing.T) {
+	run := func(what, wd, want string, layers ...[]byte) {
+		t.Helper()
+		_, err := check(write(t, Build(layers, Config{Config: RunConfig{WorkingDir: wd}}, "x")))
+		if got := code(err); got != want {
+			t.Errorf("%s: %q, want %q", what, got, want)
+		}
+	}
+	for _, n := range []string{".", "/.", "..", "a/..", "/a/../.."} {
+		for _, typ := range []byte{tar.TypeReg, tar.TypeLink, tar.TypeSymlink, tar.TypeChar, tar.TypeFifo, tar.TypeXGlobalHeader} {
+			run(fmt.Sprintf("%q of type %q", n, typ), "", LayerName, layer(dir("etc/"), ent{n, typ, "etc"}, file("etc/x")))
+		}
+	}
+	run("a file with an empty name", "", LayerName, layer(file("")))
+	run("a symlink named /", "", LayerName, layer(link("/", "etc")))
+	run("in a later layer, with WORKDIR", "/work", LayerName, layer(dir("work/")), layer(dir("./"), file(".")))
+	for _, n := range []string{"./", "/", ".", ""} {
+		run(fmt.Sprintf("a dir named %q", n), "/etc", "", layer(dir(n), dir("etc/")))
+	}
+}
+
 func TestCheckRelease(t *testing.T) {
 	d := t.TempDir()
 	a := Build([][]byte{base}, Config{}, "x")

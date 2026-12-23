@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -307,6 +308,91 @@ func TestTurns(t *testing.T) {
 	defer mu.Unlock()
 	if most != 1 {
 		t.Errorf("the instance held %d requests at once", most)
+	}
+}
+
+// #871 TestMessageMax: decide's user message is at most 512 bytes. An op with a longer one, by a byte, by 1 KiB of a
+// structural arg or by a structural value that only its JSON makes long, gets risk 5 with no label: its request never
+// waits for a turn or reaches the instance, and nothing cuts the arg. What TextMax cuts from a free text doesn't count.
+func TestMessageMax(t *testing.T) {
+	const most = 512 // §5.5, which MessageMax must be
+	// sized is the args of a file.write whose message is n bytes
+	sized := func(n int) map[string]any {
+		return map[string]any{"path": "/srv/web/" + strings.Repeat("7", n-TextMax-len("op: file.write\npath: /srv/web/\ncontent:\n")),
+			"content": strings.Repeat("7", 10*TextMax)}
+	}
+	c, s := standin(t, nil)
+	if v, err := c.Risk(context.Background(), "file.write", sized(most), time.Now().Add(5*time.Second)); err != nil || v.Risk != 1 {
+		t.Fatalf("a message of %d bytes: %+v, %v", most, v, err)
+	}
+	if r := s.Requests(); len(r) != 1 || len(r[0].User) != most {
+		t.Fatalf("the stand-in got %d requests, the first with a message of %d bytes", len(r), len(r[0].User))
+	}
+	full := New(c.Socket)
+	full.busy = true // a call in flight, so a call that waits for a turn runs out of time
+	for _, x := range []struct {
+		name, op string
+		args     map[string]any
+	}{
+		{"a byte over", "file.write", sized(most + 1)},
+		{"1 KiB of head", "gh.pr.create", map[string]any{"remote": "origin", "head": strings.Repeat("7", 1024), "base": "main", "title": "t", "body": "b"}},
+		{"100 bytes that are 600 as JSON", "repo.push", map[string]any{"remote": "origin", "ref": strings.Repeat("\x01", 100), "oid": strings.Repeat("a", 40)}},
+	} {
+		v, err := full.Risk(context.Background(), x.op, x.args, time.Now().Add(time.Second))
+		if err == nil || errors.Is(err, context.DeadlineExceeded) || v != worst {
+			t.Errorf("%s: %+v, %v", x.name, v, err)
+		}
+	}
+	if n := len(s.Requests()); n != 1 {
+		t.Errorf("the stand-in got %d requests, want the first alone", n)
+	}
+}
+
+// late is a context that ends when its test says so and closes no channel: a select sees only the turn that came at
+// the same time.
+type late struct {
+	context.Context
+	over atomic.Bool
+}
+
+func (l *late) Err() error {
+	if l.over.Load() {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// #871 TestLateCall: a call past its deadline gets no turn. A free instance sees no request of it, and a turn that comes
+// as the deadline passes goes on.
+func TestLateCall(t *testing.T) {
+	c, s := standin(t, nil)
+	if v, err := c.Risk(context.Background(), "file.write", write, time.Now()); !errors.Is(err, context.DeadlineExceeded) || v != worst {
+		t.Errorf("a call at its deadline: %+v, %v", v, err)
+	}
+	// this one would wait for the first call's turn, and so for its request, had it taken one
+	if _, err := c.Risk(context.Background(), "os.rollback", map[string]any{"gen": json.Number("3")}, time.Now().Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.Requests(); len(r) != 1 || r[0].Op != "os.rollback" {
+		t.Errorf("the instance got %d requests, the first for %s; want the second call's alone", len(r), r[0].Op)
+	}
+
+	c = New("")
+	c.busy = true
+	ctx, got := &late{Context: context.Background()}, make(chan error, 1)
+	go func() { got <- c.acquire(ctx, "a") }()
+	queued := func() int {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.queue)
+	}
+	for queued() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	ctx.over.Store(true)
+	c.release()
+	if err := <-got; !errors.Is(err, context.DeadlineExceeded) || c.busy {
+		t.Errorf("a turn that came as the deadline passed: %v, the instance still held: %v", err, c.busy)
 	}
 }
 
