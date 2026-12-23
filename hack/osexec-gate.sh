@@ -21,7 +21,7 @@
 #           grub.cfg as it was.
 # trial     PLAN-8: with the trial booted and its commit held, another agent's approved row ends refused BUSY with no
 #           INTENT, its next ask is BUSY with no pending row, maint logs busy and no further generation appears. Released,
-#           health commits the trial, the row ends executed {gen: M}, and the package is there.
+#           the trial commits, the row ends executed {gen: M}, and the package is there.
 # room      with 2/0 full but for the next .debs, a plan larger than the room is refused BUSY with nothing downloaded,
 #           and a build whose postinst writes without end stops at disk.reserve_bytes, before auditd's disk-full mode.
 #           The postinst is man-db's in the running generation, which the build clones and each package with a manual
@@ -314,7 +314,7 @@ EOF
   vcheck "PLAN-8: maint logs busy, and no further generation appears" <<'EOF'
 $B maint | tee /dev/stderr | grep -q '"os":"busy"' && rlog | grep "maint.run: busy: $(cat $N/first) holds the OS lock for $(cat $N/m)" && [ "$(gens)" = "$(cat $N/gens)" ]
 EOF
-  vcheck "  ... released, health commits the trial, and the row ends executed with its generation" <<'EOF'
+  vcheck "  ... released, the trial commits, and the row ends executed with its generation" <<'EOF'
 m=$(cat $N/m); go commit; ends first 240 "executed  {\"gen\":${m#gen-}}" && [ "$(committed)" = "agentbox-$m-$(uname -r)" ] && within 60 idle && unarmed
 EOF
   vcheck "  ... hello runs, agentbox status shows a free lock and the banner none, and no unit failed" <<'EOF'

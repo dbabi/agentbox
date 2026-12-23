@@ -153,7 +153,7 @@ func osApply(args []string) error {
 	if p == nil || p.Op != rep.Op {
 		return fmt.Errorf("os apply: %s has no trial of %s pending", rep.Op, gen)
 	}
-	fmt.Printf("built %s: the next boot tries %s once; health commits it, anything else falls back\n", p.Gen, p.Entry)
+	fmt.Printf("built %s: the next boot tries %s once; it commits once healthy, anything else falls back\n", p.Gen, p.Entry)
 	return nil
 }
 

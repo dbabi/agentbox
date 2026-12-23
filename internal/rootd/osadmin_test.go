@@ -236,7 +236,7 @@ func TestOSPlanNow(t *testing.T) {
 }
 
 // TestOSPlanNoReboot: root's noReboot leaves the trial armed and its row executing, quietly, whatever looks at it, until
-// root reboots (#740): then health commits it or the box falls back, as any trial.
+// root reboots (#740): then it commits once healthy or the box falls back, as any trial.
 func TestOSPlanNoReboot(t *testing.T) {
 	for _, tc := range []struct {
 		name, gen string

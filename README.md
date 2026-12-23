@@ -130,7 +130,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 | Feature | What it does |
 |---|---|
 | Install and encryption | Installs stock Ubuntu Server 26.04.1 with no console input, onto the one disk whose serial you name. LUKS2 encryption and a recovery key. See [Encryption and recovery][enc]. |
-| OS generations and releases | Each OS version is a btrfs subvolume. A package change builds offline and boots once, and the box keeps it only if healthy. First boot installs a release you built and signed. See [Generations and updates][gens] and [Release pipeline][rel]. |
+| OS generations and releases | Each OS version is a btrfs subvolume. A package change you sign builds offline and boots once, and the box keeps it only if healthy. First boot installs a release you built and signed. See [Generations and updates][gens] and [Release pipeline][rel]. |
 | Firewall, audit log and disk limits | Each agentbox service may reach only its allowed destinations. The audit log stores each record before it acknowledges it, in a hash chain you can verify. Agent data has a disk cap. |
 | Request checks | `agentboxd` checks each task request's caller and arguments before anything privileged runs. A refusal gets a stable denial code. |
 | Agent accounts and sealed tasks | One Linux account per agent. Each task runs in a disposable rootless container with no network, no capabilities and a fresh home. `agentbox task undo` restores the workspace once you sign it. |
@@ -185,7 +185,7 @@ The design treats prompt injection as the most likely attack. It also plans for 
 | 1. Tasks have no network. | Built and tested. The brokers carry a task's traffic. |
 | 2. No credential exists inside a task. | Built and tested for the LLM API keys and the GitHub token. |
 | 3. Agents never change the running OS. Changes build offline into a new generation, which commits only after a health check. | Built and tested for package changes. |
-| 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, push policies, workspace restores and an agent's OS package changes. Root approves its own OS change on the box by its plan's hash. |
+| 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, push policies, workspace restores and OS package changes. Root on the box can change its packages at once, with no signature. Each such change sends an alert. |
 | 5. Taint is sticky. Work that touched untrusted content stays marked until a human clears it. | Partly built. Untrusted reads mark the task, and the mark follows its workspace, its pushes and their merges. |
 | 6. Nothing persists between tasks except the tainted workspace. | Built and tested. Each agent's git repos and its read-only Go module cache also outlive a task. Taint follows the repos' branches, and a read of the cache taints the task. |
 | 7. The seed and logs hold no plaintext secrets. | Built and tested. The seed holds the password hash, so keep it private. |
@@ -198,7 +198,7 @@ Known limits of what is built today:
 - The admin account is root-equivalent.
 - The host firewall takes SSH only from the address ranges in the seed. By default, those are the private IPv4 ranges and IPv6 local and link-local addresses. Do not give the box a public IP address.
 - Rootful Docker is unsupported. The ports it publishes bypass the host firewall.
-- There are no automatic security updates, and a new release means a reinstall.
+- There are no automatic security updates, and a new release means a reinstall. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
 - All tasks share the host kernel. A kernel exploit escapes the container.
 - Nothing scans what a task sends through the egress proxy.
 - Your own Cedar policies can only forbid. They hold only while `agentboxd` is honest: the root daemon re-checks only its own fixed rules.

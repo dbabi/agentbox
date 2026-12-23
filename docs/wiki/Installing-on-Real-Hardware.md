@@ -43,7 +43,7 @@ Know these limits before the box joins your network:
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key. Today agentbox is an installer, an OS layer, the first host services, the checks for agent requests, agent accounts, sealed task containers and the brokers.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed (`--ssh-from`) and Tailscale traffic: everything on `tailscale0`, and UDP port 41641 from any address. Put the box on a network you trust.
 - The host services (firewall, audit daemon, root daemon, quotas, ntfy) and the request checks have passed their gates in `none` mode only. They ran on arm64 UEFI, and on amd64 BIOS in a weekly CI job. Agent accounts and task containers have passed theirs on arm64 UEFI only. The brokers' gates passed on arm64 UEFI in `none` mode, against stand-ins for the services they reach. The keys broker's gate also passed in `tpm2` mode, and the pinned dialing gate also on amd64 BIOS.
-- Nothing updates packages by itself. An admin updates them with `os plan` and `os apply`. See [Generations and Updates](Generations-and-Updates.md).
+- Nothing updates packages by itself. An admin asks for each change with `os plan` and signs it on the laptop. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH. See [Generations and Updates](Generations-and-Updates.md).
 - The agentbox release on the box cannot be updated. A new release means a reinstall.
 
 Time: the project estimates about one hour of hands-on work, plus the install itself. No install has been timed on real hardware.
@@ -148,7 +148,7 @@ seed flags: --release-url https://<host>/<path>/agentbox-0.0.1.tgz --release-sha
 - Details: [Release Pipeline](Release-Pipeline.md).
 - To use an official release instead, render the seed with an `agentbox` built from that release's tag, and do not use v0.1.0. See [The release key](Release-Pipeline.md#the-release-key).
 
-No release host yet? Any well-formed `https://` URL and SHA-256 still let the OS install finish. Firstboot then fails and retries every 60 seconds. `os plan` and `os apply` are not available either, because the box gets its `agentbox` binary from the release.
+No release host yet? Any well-formed `https://` URL and SHA-256 still let the OS install finish. Firstboot then fails and retries every 60 seconds. You can't change packages with agentbox until then, because the box gets its `agentbox` binary from the release.
 
 ## Step 4: make the installer stick
 
@@ -461,7 +461,7 @@ ssh -t boxadmin@<box-ip> 'cat /proc/cmdline; findmnt -n -o SOURCE,FSROOT /; find
 4. Check the generations. The `agentbox` binary is not on `PATH`, so use its full path:
 
 ```sh
-sudo /var/lib/agentbox/current/bin/agentbox os status
+/var/lib/agentbox/current/bin/agentbox os status
 ```
 
 You should see:
@@ -489,27 +489,23 @@ Then test it on the machine that holds `recovery.key`:
 - `wc -c` prints `48`. The disk key is 48 digits. `--out -` writes it to the pipe and to no file.
 - To unlock the disk by hand, see [Encryption and Recovery](Encryption-and-Recovery.md).
 
-6. Optional: try one OS change with `os plan` and `os apply`. At the time of writing, `os apply` has passed its VM tests on arm64 UEFI. On amd64 it has passed once, in the BIOS VM, on a fix branch before that branch merged. First, make a plan:
+6. Optional: try one OS change. This one reinstalls the `base-files` package, or upgrades it if Ubuntu has a newer one. Run it as root, which needs no signature and sends an alert:
 
 ```sh
-sudo /var/lib/agentbox/current/bin/agentbox os plan --reinstall --install base-files
+sudo /var/lib/agentbox/current/bin/agentbox os apply --reinstall --install base-files
 ```
 
-It prints each package action, each `.deb` SHA-256, and a line `plan sha256: <H>`. It installs nothing on the running system. Its `approve:` line shows a bare `agentbox`. Use the full path. Approve the plan by its hash:
-
-```sh
-sudo /var/lib/agentbox/current/bin/agentbox os apply --approve <H>
-```
+If it answers `busy: no apt lists snapshot`, the box is fetching its package lists. Run it again after a minute.
 
 It builds `gen-2`, sets it up for one trial boot and reboots. Log in again and check:
 
 ```sh
 cat /proc/cmdline
-sudo /var/lib/agentbox/current/bin/agentbox os status
+/var/lib/agentbox/current/bin/agentbox os status
 ```
 
 - `/proc/cmdline` shows `rootflags=subvol=@gen-2`.
-- The health timer commits a healthy `gen-2`. In the VM tests, that took about a minute after boot. Then `os status` shows `committed:   agentbox-gen-2-<kernel>`.
+- The box commits `gen-2` once its health check passes. In the VM tests, that took about a minute after boot. Then `os status` shows `committed:   agentbox-gen-2-<kernel>`.
 - If `gen-2` stays unhealthy, the box falls back to `gen-1` by itself, about 15 minutes after the trial boot.
 
 A trial is healthy only when all of these hold:
@@ -530,7 +526,7 @@ No physical machine has run agentbox yet, so every report helps. Open an issue a
 
 - the CPU architecture, the firmware mode, and the `mokutil --sb-state` line;
 - the encryption mode;
-- the output of the step 12 checks, and of the `os apply` test if you ran it;
+- the output of the step 12 checks, and of the OS change if you tried it;
 - if something failed: the step, and the messages from `journalctl -b | grep agentbox:` or `journalctl -u agentbox-firstboot`.
 
 Do not post your seed, your keys or `recovery.bin`. Remove anything else you consider private.
@@ -596,7 +592,7 @@ After the install:
 
 - [Getting Started](Getting-Started.md): a test install in a QEMU VM, and a shorter version of this page.
 - [Encryption and Recovery](Encryption-and-Recovery.md): the three modes, Tang, and unlocking the disk by hand.
-- [Generations and Updates](Generations-and-Updates.md): `os plan`, `os apply` and automatic fallback.
+- [Generations and Updates](Generations-and-Updates.md): package changes, trial boots and automatic fallback.
 - [Release Pipeline](Release-Pipeline.md): `make release`, hosting and firstboot.
 - [Security Model](Security-Model.md): what each mode protects, and what it does not.
 - [Testing and Gates](Testing-and-Gates.md): the VM tests behind every "passed" on this page.

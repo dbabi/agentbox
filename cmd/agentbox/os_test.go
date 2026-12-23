@@ -141,11 +141,11 @@ func TestOSApply(t *testing.T) {
 	}{
 		{"it is armed", "--install hello --no-reboot --reinstall", `{"args":{"packages":["hello"]},"noReboot":true,"now":true,"op":"os.plan","reinstall":true,"target":"os.pkg.install"}`,
 			started, []string{"build", "build", "built", "armed"}, built, pnd, "",
-			pnd + " builds gen-4\nbuilt gen-4: the next boot tries agentbox-gen-4-7.0.0-43-generic once; health commits it, anything else falls back\n",
+			pnd + " builds gen-4\nbuilt gen-4: the next boot tries agentbox-gen-4-7.0.0-43-generic once; it commits once healthy, anything else falls back\n",
 			"os: clone gen-3 -> gen-4\nos: dracut 7.0.0-43-generic\nos: boot once: agentbox-gen-4-7.0.0-43-generic\nagentbox: \\u001b[2Jx\n", ""},
 		{"rootd restarts", "--remove hello", `{"args":{"packages":["hello"]},"now":true,"op":"os.plan","target":"os.pkg.remove"}`,
 			started, []string{"build", "down", "down", "armed"}, built, pnd, "",
-			pnd + " builds gen-4\nbuilt gen-4: the next boot tries agentbox-gen-4-7.0.0-43-generic once; health commits it, anything else falls back\n",
+			pnd + " builds gen-4\nbuilt gen-4: the next boot tries agentbox-gen-4-7.0.0-43-generic once; it commits once healthy, anything else falls back\n",
 			"os: clone gen-3 -> gen-4\nos: dracut 7.0.0-43-generic\nos: boot once: agentbox-gen-4-7.0.0-43-generic\nagentbox: \\u001b[2Jx\n", ""},
 		{"the build fails", "unit enable fstrim.timer --no-reboot", `{"args":{"unit":"fstrim.timer"},"noReboot":true,"now":true,"op":"os.plan","target":"os.unit.enable"}`,
 			started, []string{"build", ""}, []string{"os: clone gen-3 -> gen-4\n", "agentbox: ALERT: build gen-4 discarded: no btrfs.ko\n"}, "",

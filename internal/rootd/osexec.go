@@ -478,10 +478,10 @@ func (s *server) crashOnce(dir string) {
 }
 
 // osReboot is an os row's one reboot step (§3.3 step 5), which nothing follows but the reboot: an armed trial boots at
-// the next reboot of any cause, and health commits it, so nothing may end the row after the arm but its trial. Under the
-// lock it checks the base once more, arms gen in osbuild-apply@ --arm, and reboots; root's noReboot (#740) leaves that
-// reboot to root, and is the one nil. An error means the box still runs the base, with gen armed or not: osDiscard takes it
-// back.
+// the next reboot of any cause and commits once healthy, so nothing may end the row after the arm but its trial. Under
+// the lock it checks the base once more, arms gen in osbuild-apply@ --arm, and reboots; root's noReboot (#740) leaves
+// that reboot to root, and is the one nil. An error means the box still runs the base, with gen armed or not: osDiscard
+// takes it back.
 func (s *server) osReboot(id, gen, entry string, b osplan.Bound, noReboot bool) error {
 	if err := s.osStep(id, "arm", func() error {
 		if why := s.osStale(b); why != "" {
@@ -589,7 +589,7 @@ func (k osPkg) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	case trial != nil && trial.Op != id:
 		return wait("another trial is pending: " + trial.Entry)
 	case trial != nil && trial.BootID != bid && trial.Entry == gens.Entry(bg, bk):
-		return wait("the trial of " + trial.Entry + " runs: health commits it, or the boot deadline falls back")
+		return wait("the trial of " + trial.Entry + " runs: it commits once healthy, or the boot deadline falls back")
 	case trial != nil && trial.BootID != bid:
 		return wait(fmt.Sprintf("the box fell back from %s, which no unit marked failed yet: %v", trial.Entry, held))
 	case trial != nil && trial.NoReboot: // no retry, so no sweep logs it: armedAlert says it once a day

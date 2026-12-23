@@ -493,7 +493,7 @@ func TestOSRecheck(t *testing.T) {
 
 // TestOSExecute: an approved os.pkg.install runs to its end (#29): its INTENT, the download, the build, then the arm and
 // the reboot, in that order, with the lock at each step. The row stays executing across the reboot, holding the OS,
-// until health committed the trial: then it is executed with {gen: M}, the lock and the .debs go, and the next row
+// until the trial committed: then it is executed with {gen: M}, the lock and the .debs go, and the next row
 // builds the next number.
 func TestOSExecute(t *testing.T) {
 	m := newOSSim(t)
@@ -544,7 +544,7 @@ func TestOSExecute(t *testing.T) {
 	if d := denial(m.osRig.ask(other, "codex", "os.pkg.install", "jq")); d.Code != "BUSY" {
 		t.Errorf("an ask during the trial: %+v", d)
 	}
-	// health commits: committed names gen-4, pending.json goes, os.settled
+	// the trial commits: committed names gen-4, pending.json goes, os.settled
 	m.committed, m.trial = gens.Entry("gen-4", genKernel), nil
 	if rep := m.s.admin(request{Op: "os.settled", Gen: "gen-4"}, peer{uid: 1000}); rep["reason"] != "bad_request" {
 		t.Errorf("os.settled from an admin: %v", rep)
