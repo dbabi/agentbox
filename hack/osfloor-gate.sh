@@ -4,8 +4,8 @@
 #   hack/osfloor-gate.sh [uefi|bios] [install|floor ...]      default: install floor (m7-osfloor)
 # install  hack/gate.sh none: the unattended install and the release pipeline; debug-shell.service is masked.
 # floor    asks: a task's os.pkg asks that would remove nftables, by its name or with libnftables1, each package that
-#          the coreutils and sudo rewrites added, an Essential package, downgrade an Essential package or install
-#          kdump-tools each get FLOOR_NEVER{protected_package}. None leaves a pending row, a CAS reservation or object, or
+#          the coreutils and sudo rewrites added, an Essential package, or e2fsprogs, which has only apt's older mark
+#          (Important), downgrade an Essential package or install kdump-tools each get FLOOR_NEVER{protected_package}. None leaves a pending row, a CAS reservation or object, or
 #          a download; the DENY record names what was refused, and the agent's reply doesn't. A removal of an
 #          unprotected package asks.
 #          builds: root's os apply of a plan whose build runs a postinst that disables ssh.socket, unmasks
@@ -102,7 +102,7 @@ denied() { i=0; until grep -h "\"type\":\"DENY\"" $M/audit/*.jsonl | grep "\"tas
 check "debug-shell.service is masked" '[ "$(systemctl is-enabled debug-shell.service)" = masked ]'
 check "the apt lists are refreshed" '$A maint | grep -q "\"lists\":\"refreshed\""'
 C0=$(casls) R0=$(rows)
-for p in nftables coreutils rust-coreutils coreutils-from-uutils sudo-rs base-files; do
+for p in nftables coreutils rust-coreutils coreutils-from-uutils sudo-rs base-files e2fsprogs; do
   check "os.pkg.remove $p: FLOOR_NEVER{protected_package}, before any osbuild-fetch@ unit" 'dpkg -s '$p' | grep -qx "Status: install ok installed" && u=$(units) && ask os.pkg.remove '$p' && never && [ "$(units)" = "$u" ] && denied "Remv '$p' "'
 done
 check "os.pkg.remove libnftables1, which takes nftables with it: FLOOR_NEVER{protected_package}, once a plan unit shows it" 'u=$(units); ask os.pkg.remove libnftables1 && never && [ "$(units)" -gt "$u" ] && denied "Remv nftables "'
