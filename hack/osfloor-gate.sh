@@ -14,7 +14,10 @@
 #          triggers: the gate adds a line to the running generation's copy, which the build clones. Then a build that
 #          reinstalls the packages that own the protected and masked units passes the check, and its trial boots, commits
 #          and still has every one of them as it was.
-# PASS/FAIL lines go to .vm/osfloor-gate.txt, command output to .vm/osfloor-gate.log; exit 1 on any FAIL or ABORT.
+# The VM's DNS is this host's. If Tailscale's repository doesn't answer this host, floor can't refresh the lists: the gate
+# then prints ENV and exits 3 before its install (hack/preflight.sh). It looks for no other way there, as a network may
+# block that name on purpose.
+# PASS/FAIL/ENV lines go to .vm/osfloor-gate.txt, command output to .vm/osfloor-gate.log; exit 1 on any FAIL or ABORT.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,8 +40,9 @@ wait_boot() {
   while :; do b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && return 0; [ "$(date +%s)" -lt $end ] || return 1; sleep 5; done
 }
 up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; }
-# shellcheck source=hack/tshosts.sh
-. hack/tshosts.sh
+TS=${PREFLIGHT_TS:-pkgs.tailscale.com:443} # PREFLIGHT_TS=host:port (test only) points the check elsewhere
+# shellcheck source=hack/preflight.sh
+. hack/preflight.sh
 # guest: run the check script on stdin as root; its PASS/FAIL lines land in OUT, a missing "fails=" counts as a FAIL
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
@@ -47,7 +51,6 @@ guest() {
 }
 # The guest-side helpers every check block starts with: printf sends them, as dash's echo would read their \n and \1.
 PRELUDE='fails=0
-'"$TSHOSTS"'
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 done_() { sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log; echo "fails=$fails"; }
 M=/var/lib/agentbox A=$M/current/bin/agentbox G=/run/og
@@ -63,6 +66,10 @@ guards() { systemctl list-unit-files --no-legend --plain "agentbox*" nftables.se
   grub2-common.service grub-initrd-fallback.service llama-server.service debug-shell.service | awk "{print \$1, \$2}" | sort; }
 '
 
+case " $* " in *" floor "*)
+  l=$(preflight "${TS%:*}" "${TS##*:}" "https://$TS/") || {
+    log "$l"; echo "osfloor gate: ENV (network): run it where ${TS%:*} answers; see $OUT"; exit 3; } ;;
+esac
 for s; do case $s in
 install)
   hack/gate.sh none "$BOOT" >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-$G.txt"

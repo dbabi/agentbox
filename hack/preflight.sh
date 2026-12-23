@@ -1,7 +1,7 @@
 # shellcheck shell=sh
-# Sourced by the gates that need a live public host (#147): hack/rootd-gate.sh (FLOW), hack/quota-ntfy-gate.sh (ntfy.sh)
-# and hack/osexec-gate.sh (Tailscale's repository) on the Mac, and by the first two's check scripts on the box, whose
-# traffic goes out through slirp.
+# Sourced by the gates that need a live public host (#147): hack/rootd-gate.sh (FLOW), hack/quota-ntfy-gate.sh (ntfy.sh),
+# hack/osfloor-gate.sh and hack/osexec-gate.sh (Tailscale's repository) on the Mac, and by the first two's check scripts
+# on the box, whose traffic goes out through slirp.
 # preflight HOST PORT URL: curl fetches URL; any HTTP answer will do. If it fails, preflight prints
 #   ENV HOST:PORT unreachable: resolved [IPS]: ERROR
 # with python3's getaddrinfo answers for HOST and curl's error, and returns 3. A gate with an ENV line exits 3, not 1:
