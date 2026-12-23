@@ -170,7 +170,7 @@ func TestBuild(t *testing.T) {
 			}
 		}
 		for n, s := range archives {
-			os.WriteFile(filepath.Join(p.inputs, archivesDir, n), []byte(s), 0o444)
+			os.WriteFile(filepath.Join(p.inputs, archivesDir, n), []byte(s), 0o644)
 		}
 		os.WriteFile(filepath.Join(p.inputs, debsDir, "git_1_arm64.deb"), []byte("git"), 0o644)
 		b, _ := json.Marshal([]gens.Deb{{File: "git_1_arm64.deb", Size: 3, SHA256: sha256Hex([]byte("git"))}})
