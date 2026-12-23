@@ -68,7 +68,7 @@ Built:
 Not built yet:
 
 - The agent bus and shared memory.
-- Signed OS changes, and a phone approval of anything a box runs.
+- Signed OS changes.
 - A run with a real API key, a real GitHub token, the real Go module proxy, a real tailnet with a phone, or a hardware security key. The tests use stand-ins for them.
 - Automatic security updates. Today an admin runs `os plan` and `os apply` by hand.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.

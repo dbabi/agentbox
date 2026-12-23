@@ -70,6 +70,7 @@ func newCASRig(t *testing.T) *casRig {
 	t.Helper()
 	g := &casRig{gitRig: newGitRig(t)}
 	g.withCAS(t)
+	real := executors["file.write"]
 	executors["file.write"] = casWrite{testWrite{func(id string, args map[string]any) (map[string]any, error) {
 		held := g.held(t, id)
 		g.runMu.Lock()
@@ -80,7 +81,7 @@ func newCASRig(t *testing.T) *casRig {
 		}
 		return nil, nil
 	}}}
-	t.Cleanup(func() { delete(executors, "file.write") })
+	t.Cleanup(func() { executors["file.write"] = real })
 	return g
 }
 
