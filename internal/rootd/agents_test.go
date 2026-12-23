@@ -39,13 +39,13 @@ func TestAgentRetireSpend(t *testing.T) {
 
 // #480, #763: rootd counts an agent's reads of the hour, and its asks and quotes of 24 h, per agent N, not per name. A new
 // agent of a removed agent's name, added within the hour, starts with none of them: its first read and its first ask are
-// not refused at the caps the old agent reached, and its own quotes up to the line raise its recon alert, which the old
-// agent's alert of that hour doesn't hold back.
+// not refused at the caps the old agent reached, and its own quotes up to the line raise its recon alerts, which the old
+// agent's alerts of that hour don't hold back.
 func TestAgentReAddCounts(t *testing.T) {
 	g, dir := agentRig(t)
 	s := g.s
 	s.cfg.Shares = filepath.Join(dir, "day-shares.json")
-	g.budgets(t, "git.gh_reads_hour = 1\nask.agent_24h = 2\nask.agent_recon_items_24h = 8\n")
+	g.budgets(t, "git.gh_reads_hour = 1\nask.agent_24h = 2\nask.agent_recon_items_24h = 8\nask.recon_items = 8\n")
 	g.gitFn = func(m map[string]any) (map[string]any, error) {
 		if m["call"] == "gh.read" {
 			return map[string]any{"ok": true, "outputs": map[string]any{"issue": map[string]any{"number": 7}}}, nil
@@ -79,6 +79,11 @@ func TestAgentReAddCounts(t *testing.T) {
 		if a := recon(); len(a) != alerts+1 || a[alerts] != alert {
 			t.Fatalf("%s's 8 quotes: alerts %q, want one more: %q", who, a, alert)
 		}
+		s.db.Exec(`UPDATE task_registry SET asks_created=0 WHERE task=?`, g.task) // the end of a task that only quoted has its own alert
+		s.quoteEnded(g.task)
+		if a := recon(); len(a) != alerts+2 || !strings.Contains(a[alerts+1], "task "+g.task+" (agent claude) quoted 8 items") {
+			t.Fatalf("%s's task ended with 8 quotes and no ask: alerts %q", who, a)
+		}
 	}
 	reach("claude", 0)
 	for _, op := range []string{"agent.remove", "agent.add"} {
@@ -96,7 +101,7 @@ func TestAgentReAddCounts(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO remotes VALUES('origin','app','claude','https://github.com/acme/app','R_1','private',1)`); err != nil {
 		t.Fatal(err)
 	}
-	reach("the new claude", 1)
+	reach("the new claude", 2)
 }
 
 // #402: cache.purge holds agentMu from its agent lookup to its RESULT. An agent.remove sent while the purge's INTENT
