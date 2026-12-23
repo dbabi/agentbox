@@ -32,12 +32,12 @@ import (
 // a creation, which keeps no copy to revert to, on the laptop only.
 
 // fileSchema is rootd.db's file_writes table: a row for each write whose effect made its temp, by its pending id: the
-// app, the path, the replaced file's digest (absent for a creation), the temp's device and inode, which recovery checks
+// app, the path, the replaced file's digest (absent for a creation), the temp's inode number, which recovery checks
 // before it unlinks a leftover temp, and kept once the write landed and its replaced copy is kept in CAS. A creation's
 // row goes when it lands: it keeps nothing.
 const fileSchema = `CREATE TABLE IF NOT EXISTS file_writes(id TEXT PRIMARY KEY, m INTEGER NOT NULL CHECK(m BETWEEN 1 AND 999),
   path TEXT NOT NULL, prev TEXT NOT NULL CHECK(prev = 'absent' OR length(prev) = 64 AND prev NOT GLOB '*[^0-9a-f]*'),
-  dev INTEGER, ino INTEGER, kept INTEGER NOT NULL DEFAULT 0 CHECK(kept IN (0,1)), at INTEGER NOT NULL) STRICT;
+  ino INTEGER, kept INTEGER NOT NULL DEFAULT 0 CHECK(kept IN (0,1)), at INTEGER NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS file_writes_kept ON file_writes(m, at) WHERE kept = 1;`
 
 // keptMax is how many replaced copies one app keeps, oldest first out: one app must not fill the shared store (#28). A
@@ -98,9 +98,9 @@ func tempLike(rel string) bool {
 // {file_too_large}); binding admission of kind file before any read (own_cas_pending, BUSY); the file the path names
 // below the app's store, which the resolver found (#746), opened as a write opens it (wsfs.OpenTarget): a link, FIFO,
 // dir, file of more than one link, missing dir or temp name is INVALID_ARGS at /path, and so are bytes that are not
-// UTF-8, a file over the cap ADMISSION_REJECTED{file_too_large}; its bytes charged and put in CAS as cas/files/<sha>,
-// which P binds as previousSha256 (absent for a creation, which keeps nothing); then the line diff of the file to the
-// content.
+// UTF-8, a file over the cap ADMISSION_REJECTED{file_too_large}, one that the app changed meanwhile STALE{cas_changed};
+// its bytes charged and put in CAS as cas/files/<sha>, which P binds as previousSha256 (absent for a creation, which
+// keeps nothing); then the line diff of the file to the content.
 func (fileWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	const op = "file.write"
 	b := binding{args: maps.Clone(args)}
@@ -138,16 +138,22 @@ func (fileWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, repl
 	return b, nil
 }
 
+// readTarget is wsfs.ReadTarget; tests swap in one whose file the app changes meanwhile.
+var readTarget = wsfs.ReadTarget
+
 // readReplaced reads the file a write of rel replaces in app a's store, as the bind reads it: absent when there is none.
-// A file the app changed during the read, or whose name no longer holds the file read (wsfs.ErrChanged), is INVALID_ARGS
-// as a link is, and nothing of it is kept.
+// A file the app changed during the read, or whose name no longer holds the file read (wsfs.ErrChanged), is
+// STALE{cas_changed}, as one changed after the bind is: the path is a good one, and the same request can run next time.
+// Nothing of it is kept.
 func (s *server) readReplaced(a accounts.App, rel string) (prev []byte, absent bool, rep reply) {
-	prev, err := wsfs.ReadTarget(s.srv(a), rel)
+	prev, err := readTarget(s.srv(a), rel)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, true, nil
-	case errors.Is(err, wsfs.ErrNoDir) || errors.Is(err, wsfs.ErrNotRegular) || errors.Is(err, wsfs.ErrLinked) || errors.Is(err, wsfs.ErrChanged):
+	case errors.Is(err, wsfs.ErrNoDir) || errors.Is(err, wsfs.ErrNotRegular) || errors.Is(err, wsfs.ErrLinked):
 		return nil, false, invalidPath(err)
+	case errors.Is(err, wsfs.ErrChanged):
+		return nil, false, denyBecause(ops.Deny(ops.Stale, "cas_changed", ops.Slots{Op: "file.write", By: "floor"}), "floor.file_changed", escaped(err.Error()))
 	case errors.Is(err, wsfs.ErrTooLarge):
 		return nil, false, tooLarge("the file it replaces", cas.FileMax+1)
 	case err != nil:
@@ -253,7 +259,7 @@ func (fileWrite) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 }
 
 // Effect writes the file once its INTENT is ACKed (§5.2), under the app's write lock: wsfs.WriteFile, which re-reads
-// it against previousSha256, records the temp's device and inode before writing it (madeTemp), and renames it over.
+// it against previousSha256, records the temp's inode number before writing it (madeTemp), and renames it over.
 // writeFailed says how its error ends the write. A write that landed keeps its replaced copy (keepCopy).
 func (fileWrite) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
 	f, err := readFileP(p)
@@ -270,7 +276,7 @@ func (fileWrite) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 	defer s.appLocks.lock("file:" + strconv.Itoa(a.M))()
 	uid, gid := writeOwner(a)
 	err = wsfs.WriteFile(s.srv(a), f.rel, id, []byte(f.content), f.prev, uid, gid, wsfs.Hooks{
-		Made:    func(dev, ino uint64) error { return s.madeTemp(id, f, dev, ino) },
+		Made:    func(ino uint64) error { return s.madeTemp(id, f, ino) },
 		Written: func() { s.crash("file.write.temp") },
 	})
 	if err != nil {
@@ -304,11 +310,11 @@ func writeFailed(err error) effectOut {
 	return effectOut{d: floor(ops.EffectFailed, "", op), detail: escaped(err.Error()), err: err}
 }
 
-// madeTemp records write id's temp, by device and inode, before any byte goes into it: recovery unlinks a leftover
+// madeTemp records write id's temp, by its inode number, before any byte goes into it: recovery unlinks a leftover
 // temp only when it is this file, never one planted under its name.
-func (s *server) madeTemp(id string, f fileP, dev, ino uint64) error {
-	_, err := s.db.Exec(`INSERT INTO file_writes(id, m, path, prev, dev, ino, kept, at) VALUES(?,?,?,?,?,?,0,?)
-		ON CONFLICT(id) DO UPDATE SET dev=excluded.dev, ino=excluded.ino`, id, f.m, f.path, f.prev, int64(dev), int64(ino), s.clock().UnixMilli())
+func (s *server) madeTemp(id string, f fileP, ino uint64) error {
+	_, err := s.db.Exec(`INSERT INTO file_writes(id, m, path, prev, ino, kept, at) VALUES(?,?,?,?,?,0,?)
+		ON CONFLICT(id) DO UPDATE SET ino=excluded.ino`, id, f.m, f.path, f.prev, int64(ino), s.clock().UnixMilli())
 	return err
 }
 
@@ -347,7 +353,7 @@ func (s *server) keepCopy(id string, f fileP) error {
 	if err := cas.Ref(tx, cas.File, f.prev, keptHolder(f.m, f.path)); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE file_writes SET kept=1, dev=NULL, ino=NULL WHERE id=?`, id); err != nil {
+	if _, err := tx.Exec(`UPDATE file_writes SET kept=1, ino=NULL WHERE id=?`, id); err != nil {
 		return err
 	}
 	if err := trimKept(tx, f.m); err != nil {
@@ -413,12 +419,12 @@ func (fileWrite) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	}
 	defer s.appLocks.lock("file:" + strconv.Itoa(a.M))()
 	root := s.srv(a)
-	var dev, ino sql.NullInt64
-	if err := s.db.QueryRow(`SELECT dev, ino FROM file_writes WHERE id=?`, row.ID).Scan(&dev, &ino); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var ino sql.NullInt64
+	if err := s.db.QueryRow(`SELECT ino FROM file_writes WHERE id=?`, row.ID).Scan(&ino); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": "the file_writes table: " + err.Error()}
 	}
-	if dev.Valid && ino.Valid {
-		removed, err := wsfs.RemoveTemp(root, f.rel, row.ID, uint64(dev.Int64), uint64(ino.Int64))
+	if ino.Valid {
+		removed, err := wsfs.RemoveTemp(root, f.rel, row.ID, uint64(ino.Int64))
 		if err != nil {
 			return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": "the leftover temp: " + escaped(err.Error())}
 		}

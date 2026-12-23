@@ -275,6 +275,7 @@ file.write NEEDS_SIGNATURE floor
 file.write NOT_FOUND_OR_NOT_OWNED cedar
 file.write NOT_FOUND_OR_NOT_OWNED floor
 file.write POLICY_ERROR cedar
+file.write STALE{cas_changed} floor
 file.write TASK_ENDED floor
 file.write ok
 gh.issue.comment ASK_CAP{task_budget} floor

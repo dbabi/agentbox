@@ -124,7 +124,7 @@ func TestFileWriteRuns(t *testing.T) {
 	}
 	holder := keptHolder(g.app.M, "/srv/web/site/index.html")
 	if g.n(t, `SELECT count(*) FROM cas_refs WHERE kind='file' AND digest=? AND holder=?`, sha("old\n"), holder) != 1 ||
-		g.n(t, `SELECT count(*) FROM file_writes WHERE id=? AND kept=1 AND prev=? AND dev IS NULL`, id, sha("old\n")) != 1 {
+		g.n(t, `SELECT count(*) FROM file_writes WHERE id=? AND kept=1 AND prev=? AND ino IS NULL`, id, sha("old\n")) != 1 {
 		t.Errorf("the replaced copy is not kept: %s", g.dump(t))
 	}
 	if p, err := g.s.cas.Open(cas.File, sha("old\n")); err != nil {
@@ -175,8 +175,9 @@ func (g *fileRig) dump(t *testing.T) string {
 
 // #28: what the bind refuses, before any P and with nothing new in CAS: a link, a FIFO, a dir, a file of two links, a
 // path through a link, a temp's name and bytes that are not UTF-8 are INVALID_ARGS at /path; a replaced file over 64
-// KiB ADMISSION_REJECTED{file_too_large}, and content over it too (the args cap keeps it from a task); another agent's
-// app and a missing one are one NOT_FOUND_OR_NOT_OWNED, byte for byte but the id.
+// KiB ADMISSION_REJECTED{file_too_large}, and content over it too (the args cap keeps it from a task); a file the app
+// changes while the bind reads it is STALE{cas_changed}, since its path is a good one; another agent's app and a missing
+// one are one NOT_FOUND_OR_NOT_OWNED, byte for byte but the id.
 func TestFileWriteRefusals(t *testing.T) {
 	g := newFileRig(t)
 	out := filepath.Join(g.dir, "outside")
@@ -205,6 +206,14 @@ func TestFileWriteRefusals(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(out); string(b) != "canary" {
 		t.Errorf("the canary holds %q", b)
+	}
+	readTarget = func(string, string) ([]byte, error) {
+		return nil, &fs.PathError{Op: "reread", Path: "f", Err: wsfs.ErrChanged}
+	}
+	d := denialOf(t, "file.write", nil, g.write(g.startTaskID(t), "/srv/web/f", "new"))
+	readTarget = wsfs.ReadTarget
+	if d.Code != "STALE" || d.What != "cas_changed" {
+		t.Errorf("a file changed while the bind reads it: %s", d.JSON())
 	}
 	var miss []string
 	for _, path := range []string{"/srv/theirs/x", "/srv/nope/x"} {

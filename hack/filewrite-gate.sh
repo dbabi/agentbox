@@ -29,6 +29,8 @@
 #          stays, and no temp is left.
 # recover  rootd dies (AGENTBOX_TEST_CRASH) at pending.intent, file.write.temp and pending.effect of an approved
 #          write: at its restart each row settles, failed, failed and executed, by the file's hash, with no temp left.
+#          Then it dies at file.write.temp, stays down, and the VM is power-cut (vm.sh cut): the boot's rootd settles
+#          the row failed and unlinks the temp, whatever device number btrfs gives the app's store at that boot.
 # PASS/FAIL lines go to .vm/filewrite-gate.txt, command output to .vm/filewrite-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh; RACES sets the writes per racer (1000).
 # Test VMs only (password "x").
@@ -237,6 +239,28 @@ EOF
   vcheck "recover: rootd without the crash hook" <<'EOF'
 printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web AGENTBOX_TEST_PAD_LOG=/var/lib/agentbox/.fw-pad.log\n' > $RS/agentbox-rootd.service.d/50-filewrite.conf &&
   systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service
+EOF
+  # the drop-in is in /run, so only this boot's rootd has the hook, and once its marker is made it can't start again
+  vcheck "recover power cut: rootd will die at file.write.temp and stay down; a tainted task's write asks" <<'EOF'
+printf '[Service]\nExecStartPre=/bin/sh -c "[ ! -e %s ]"\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web AGENTBOX_TEST_CRASH=file.write.temp:%s\n' $CM-cut $CM-cut > $RS/agentbox-rootd.service.d/50-filewrite.conf &&
+  rm -f $CM-cut && systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service &&
+  denyall ft && put ft web cut 'old
+' && t=$(tnew ft) && taint $t && write ft $t /srv/web/cut 'new\n' >/dev/null && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/cut.id
+EOF
+  id=$(rowid cut)
+  approve "  ... a human approves it on the Mac" "$id"
+  vcheck "  ... rootd dies at file.write.temp with the temp written, and stays down" <<EOF
+i=0; until [ -e \$CM-cut ]; do i=\$((i+1)); [ \$i -lt 300 ] || exit 1; sleep 1; done; sleep 5
+! systemctl is-active -q agentbox-rootd.service && d=\$(srv ft web) && [ "\$(temps ft web)" = "\$d/.agentbox-$id.tmp" ] && echo "the store is device \$(stat -c %d \$d)"
+EOF
+  failed && exit 1
+  old=$(bootid)
+  hack/vm.sh cut >>"$LOG" 2>&1 || die "vm.sh cut failed"
+  wait_boot "$old" 900 || die "no SSH after the power cut (see $VM/boot-*.log)"
+  settle; copylib
+  vcheck "  ... the VM is power-cut: at its boot the row settles failed by the file's hash, the file holds old, and the temp is gone" <<EOF
+f=\$(final $id 300) && d=\$(srv ft web) && echo "\$f; the store is device \$(stat -c %d \$d)" && [ "\$f" = "failed EFFECT_FAILED" ] && [ "\$(cat \$d/cut)" = old ] && [ -z "\$(temps ft web)" ] &&
+  journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -q "pending $id: removed the temp"
 EOF
   failed && exit 1
   log "file.write gate recover: all checks passed" ;;

@@ -165,7 +165,7 @@ func written(t *testing.T, root, rel string) (string, fs.FileMode, []string) {
 
 func me() (int, int) { return os.Getuid(), os.Getgid() }
 
-// #28: a write re-reads the target, makes its temp beside it, records the temp's device and inode before writing a
+// #28: a write re-reads the target, makes its temp beside it, records the temp's inode number before writing a
 // byte, sets owner and mode on the temp's fd, renames it over the target and leaves no temp: the replaced mode less
 // setuid, setgid and sticky, 0640 for a new file; RENAME_NOREPLACE for a new one.
 func TestWriteFile(t *testing.T) {
@@ -174,11 +174,11 @@ func TestWriteFile(t *testing.T) {
 		uid, gid := me()
 		syscall.Chmod(filepath.Join(root, "d/f"), 0o6755) // setuid and setgid: the write drops both
 		var made, wrote int
-		h := Hooks{Made: func(dev, ino uint64) error {
+		h := Hooks{Made: func(ino uint64) error {
 			made++
 			var st syscall.Stat_t
-			if err := syscall.Lstat(filepath.Join(root, "d", TempName("pnd_1")), &st); err != nil || uint64(st.Dev) != dev || st.Ino != ino || st.Size != 0 {
-				t.Errorf("Made(%d, %d): the temp is %+v, %v", dev, ino, st, err)
+			if err := syscall.Lstat(filepath.Join(root, "d", TempName("pnd_1")), &st); err != nil || st.Ino != ino || st.Size != 0 {
+				t.Errorf("Made(%d): the temp is %+v, %v", ino, st, err)
 			}
 			return nil
 		}, Written: func() {
@@ -240,14 +240,14 @@ func TestWriteFileRaces(t *testing.T) {
 		}
 		os.Remove(tmp)
 		boom := errors.New("no record")
-		if err := WriteFile(root, "d/f", "pnd_5", []byte("new"), hexsum("old\n"), uid, gid, Hooks{Made: func(uint64, uint64) error { return boom }}); !errors.Is(err, boom) {
+		if err := WriteFile(root, "d/f", "pnd_5", []byte("new"), hexsum("old\n"), uid, gid, Hooks{Made: func(uint64) error { return boom }}); !errors.Is(err, boom) {
 			t.Errorf("Made fails: %v", err)
 		}
 		if _, err := os.Lstat(tmp); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("the temp stayed after Made failed: %v", err)
 		}
 		// the temp swapped for a file of the racer's before a failure: the racer's stays
-		swap := Hooks{Made: func(uint64, uint64) error {
+		swap := Hooks{Made: func(uint64) error {
 			// made while the temp holds its inode, then renamed over it: after a remove, tmpfs and ext4 can give a
 			// new file the temp's own inode number
 			os.WriteFile(tmp+".racer", []byte("racer"), 0o600)
@@ -315,28 +315,36 @@ func TestWriteFileRaces(t *testing.T) {
 	})
 }
 
-// #28: RemoveTemp unlinks a write's temp only while the name holds the file the write made. A path that no longer leads to
-// its dir, gone or a link now, has no temp: an error there would keep recovery from ever settling the write.
+// #28: RemoveTemp unlinks a write's temp only while the name holds the file the write made, by its inode alone: a
+// store's device number can change at the boot after a power cut. With none left it syncs the dir, whose rename a dead
+// rootd may not have synced, and a failed sync is its error. A path that no longer leads to its dir, gone or a link now,
+// has no temp: an error there would keep recovery from ever settling the write.
 func TestRemoveTemp(t *testing.T) {
 	root, _ := store(t)
 	tmp := filepath.Join(root, "d", TempName("pnd_8"))
 	os.WriteFile(tmp, []byte("mine"), 0o600)
 	var st syscall.Stat_t
 	syscall.Lstat(tmp, &st)
-	if ok, err := RemoveTemp(root, "d/f", "pnd_8", uint64(st.Dev), st.Ino+1); ok || err != nil {
+	if ok, err := RemoveTemp(root, "d/f", "pnd_8", st.Ino+1); ok || err != nil {
 		t.Errorf("another inode: %v %v", ok, err)
 	}
 	if _, err := os.Lstat(tmp); err != nil {
 		t.Fatalf("a temp of another inode went: %v", err)
 	}
-	if ok, err := RemoveTemp(root, "d/f", "pnd_8", uint64(st.Dev), st.Ino); !ok || err != nil {
+	if ok, err := RemoveTemp(root, "d/f", "pnd_8", st.Ino); !ok || err != nil {
 		t.Errorf("its own: %v %v", ok, err)
 	}
-	if ok, err := RemoveTemp(root, "d/f", "pnd_8", uint64(st.Dev), st.Ino); ok || err != nil {
+	if ok, err := RemoveTemp(root, "d/f", "pnd_8", st.Ino); ok || err != nil {
 		t.Errorf("none left: %v %v", ok, err)
 	}
+	fsyncDir = func(int) error { return syscall.EIO }
+	ok, err := RemoveTemp(root, "d/f", "pnd_8", st.Ino)
+	fsyncDir = unix.Fsync
+	if ok || !errors.Is(err, syscall.EIO) {
+		t.Errorf("none left, and the dir's sync fails: %v %v", ok, err)
+	}
 	for _, rel := range []string{"gone/f", "lout/f", "top/f"} { // no dir, a link and a file
-		if ok, err := RemoveTemp(root, rel, "pnd_8", 0, 0); ok || err != nil {
+		if ok, err := RemoveTemp(root, rel, "pnd_8", 0); ok || err != nil {
 			t.Errorf("%s: %v %v", rel, ok, err)
 		}
 	}

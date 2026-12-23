@@ -264,11 +264,11 @@ func TargetSum(root, rel string) (string, error) {
 	return s, err
 }
 
-// Hooks are the steps WriteFile gives its caller. Made runs once the temp exists, with its device and inode, before
-// any byte goes into it, so the caller can record which file is its own; its error ends the write, and the temp goes.
+// Hooks are the steps WriteFile gives its caller. Made runs once the temp exists, with its inode number, before any
+// byte goes into it, so the caller can record which file is its own; its error ends the write, and the temp goes.
 // Written runs once the temp holds the content, its owner and mode, fsynced, just before the rename. Either may be nil.
 type Hooks struct {
-	Made    func(dev, ino uint64) error
+	Made    func(ino uint64) error
 	Written func()
 }
 
@@ -318,11 +318,11 @@ func WriteFile(root, rel, id string, content []byte, prev string, uid, gid int, 
 	// each failure before the rename unlinks the temp, in its own path rather than in a defer, so a crash point in a
 	// hook leaves the temp as a power cut would
 	fail := func(err error) error {
-		p.removeTemp(temp, uint64(st.Dev), st.Ino)
+		p.removeTemp(temp, st.Ino)
 		return err
 	}
 	if h.Made != nil {
-		if err := h.Made(uint64(st.Dev), st.Ino); err != nil {
+		if err := h.Made(st.Ino); err != nil {
 			return fail(err)
 		}
 	}
@@ -353,18 +353,20 @@ func WriteFile(root, rel, id string, content []byte, prev string, uid, gid int, 
 	return nil
 }
 
-// removeTemp unlinks temp from p's dir when the name still holds the file of device dev and inode ino: one planted
-// under the name stays. The pair names the temp only while it exists: had the app removed it, a file system that
-// reuses inode numbers (btrfs only after a remount) could give the app's next file the same pair, and that file, the
-// app's own under the temp's name in its own dir, would go.
-func (p parent) removeTemp(temp string, dev, ino uint64) (bool, error) {
+// removeTemp unlinks temp from p's dir when the name still holds the file of inode ino, on the root's device: one
+// planted under the name stays. The device is the root's as it is now, never one recorded with ino: btrfs numbers a
+// subvolume's device anew at each mount, so after the power cut that left a temp the recorded one need not match. The
+// inode names the temp only while it exists: had the app removed it, a file system that reuses inode numbers (btrfs
+// only after a remount) could give the app's next file the same one, and that file, the app's own under the temp's name
+// in its own dir, would go.
+func (p parent) removeTemp(temp string, ino uint64) (bool, error) {
 	var st unix.Stat_t
 	if err := unix.Fstatat(p.dir, temp, &st, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {
 		return false, nil
 	} else if err != nil {
 		return false, err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || uint64(st.Dev) != dev || st.Ino != ino {
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || uint64(st.Dev) != p.dev || st.Ino != ino {
 		return false, nil
 	}
 	if err := unix.Unlinkat(p.dir, temp, 0); err != nil {
@@ -373,11 +375,11 @@ func (p parent) removeTemp(temp string, dev, ino uint64) (bool, error) {
 	return true, unix.Fsync(p.dir)
 }
 
-// RemoveTemp unlinks the temp that write id left beside rel below root, when the name still holds the file of device
-// dev and inode ino, the one the write made and recorded (Hooks.Made). removed reports whether it did; a file of
-// another device or inode under the name, planted there, stays. A path whose parent is gone, or is a link or a file now,
-// has no temp.
-func RemoveTemp(root, rel, id string, dev, ino uint64) (removed bool, err error) {
+// RemoveTemp unlinks the temp that write id left beside rel below root, when the name still holds the file of inode
+// ino, the one the write made and recorded (Hooks.Made). removed reports whether it did; a file of another inode under
+// the name, planted there, stays. With no temp to unlink it syncs the dir: the write may have renamed it over rel and
+// died before its own sync. A path whose parent is gone, or is a link or a file now, has no temp.
+func RemoveTemp(root, rel, id string, ino uint64) (removed bool, err error) {
 	p, err := openParent(root, rel)
 	if errors.Is(err, ErrNoDir) || errors.Is(err, ErrNotRegular) {
 		return false, nil
@@ -386,5 +388,9 @@ func RemoveTemp(root, rel, id string, dev, ino uint64) (removed bool, err error)
 		return false, err
 	}
 	defer p.close()
-	return p.removeTemp(TempName(id), dev, ino)
+	removed, err = p.removeTemp(TempName(id), ino)
+	if err == nil && !removed {
+		err = fsyncDir(p.dir)
+	}
+	return removed, err
 }
