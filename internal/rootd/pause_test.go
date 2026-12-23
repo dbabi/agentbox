@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -158,8 +159,9 @@ type newAgent struct{}
 func (newAgent) Lookup(a string) (Account, error) { return Account{Name: a, UID: 70002}, nil }
 
 // #851: while podman's state names a container that died with the agent's user manager, every podman call of the agent
-// fails. The next start clears that state as a reboot would, and goes on: once, with agentMu held, and never while a
-// unit of the agent runs in its user manager. A failure that stays comes back as podman first gave it.
+// fails. The next start clears that state as a reboot would, and goes on: once, with agentMu and fenceMu held, and never
+// while a unit of the agent runs in its user manager or the quota fence is up. A failure that stays comes back as podman
+// first gave it.
 func TestEnsurePodmanReset(t *testing.T) {
 	run := userRun
 	t.Cleanup(func() { userRun = run })
@@ -167,12 +169,12 @@ func TestEnsurePodmanReset(t *testing.T) {
 	const all = "containers crun libpod systemd"
 	for _, c := range []struct {
 		name    string
-		live    string   // app.slice's cgroup.events; "" is one that can't be read
-		other   bool     // podman's failure isn't about its state
-		fence   bool     // the quota fence is up, so the user manager is frozen
-		stopErr error    // the user manager's stop
-		now     Accounts // the agents once the reset got agentMu, if agent.remove retired this one before
-		errs    []string // in the refusal; none is a start
+		live    string        // app.slice's cgroup.events; "" is one that can't be read
+		other   bool          // podman's failure isn't about its state
+		fence   func(*server) // raises the quota fence, which freezes the user manager
+		stopErr error         // the user manager's stop
+		now     Accounts      // the agents once the reset got agentMu, if agent.remove retired this one before
+		errs    []string      // in the refusal; none is a start
 		calls   []string
 		left    string // the agent's runtime dir
 	}{
@@ -180,7 +182,12 @@ func TestEnsurePodmanReset(t *testing.T) {
 		{name: "a unit runs", live: "populated 1\n", errs: []string{stuck}, left: all},
 		{name: "a cgroup that can't be read", errs: []string{stuck}, left: all},
 		{name: "another failure", live: "populated 0\n", other: true, errs: []string{"failure 1"}, calls: []string{stop, start}, left: "systemd"},
-		{name: "the quota fence", live: "populated 0\n", fence: true, errs: []string{stuck, "the quota fence is up"}, left: all},
+		{name: "the quota fence, in its rescan", live: "populated 0\n", fence: func(s *server) { s.fenceMu.Lock(); s.fenced.Store(true) },
+			errs: []string{stuck, "the quota fence is up"}, left: all},
+		{name: "a quota check that raises the fence", live: "populated 0\n", fence: func(s *server) {
+			s.fenceMu.Lock()
+			time.AfterFunc(200*time.Millisecond, func() { s.fenced.Store(true); s.fenceMu.Unlock() })
+		}, errs: []string{stuck, "the quota fence is up"}, left: all},
 		{name: "a user manager that won't stop", live: "populated 0\n", stopErr: errors.New("job timed out"), errs: []string{stuck, "job timed out"},
 			calls: []string{stop}, left: all},
 		{name: "an agent removed meanwhile", live: "populated 0\n", now: noAccounts{}, errs: []string{stuck, accounts.ErrNotFound.Error()}, calls: []string{stop}, left: "systemd"},
@@ -202,12 +209,17 @@ func TestEnsurePodmanReset(t *testing.T) {
 			}
 			var calls []string
 			s := &server{tasks: r.t}
-			s.fenced.Store(c.fence)
+			if c.fence != nil {
+				c.fence(s)
+			}
 			r.t.podmanReset = s.agentReset
 			s.cfg.Systemctl = func(args ...string) ([]byte, error) {
-				if s.agentMu.TryLock() { // an account step's enable-linger would start the manager
-					s.agentMu.Unlock()
-					t.Errorf("systemctl %q without agentMu", args)
+				// an account step's enable-linger would start the manager, and the quota fence would freeze its slice
+				for name, mu := range map[string]*sync.Mutex{"agentMu": &s.agentMu, "fenceMu": &s.fenceMu} {
+					if mu.TryLock() {
+						mu.Unlock()
+						t.Errorf("systemctl %q without %s", args, name)
+					}
 				}
 				calls = append(calls, strings.Join(args, " "))
 				if args[0] != "stop" {

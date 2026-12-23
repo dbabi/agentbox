@@ -88,13 +88,20 @@ var userRun = "/run/user"
 // then start starts the manager. podman keeps in the user's store which containers run, and knows a boot by files in the
 // runtime dir, which linger keeps mounted. A user manager that ended with its containers, by a SIGKILL or with a restart
 // of rootd or the firewall, leaves a state that fails every podman call, podman system migrate too, until a reboot.
-// agentMu: the account step's enable-linger would start the manager meanwhile. It does nothing while the quota fence is
-// up: the user manager is frozen, not broken, and works again after the thaw.
+// agentMu: the account step's enable-linger would start the manager meanwhile. fenceMu: the quota fence must not freeze
+// the user's slice before start ends. PID 1 hangs when it starts a unit in a frozen slice, until the thaw or until the
+// watchdog resets the box. With the fence up there is no reset: the user manager is frozen then, not broken.
 func (s *server) podmanReset(uid int, start func() error) error {
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
-	if s.fenced.Load() {
-		return errors.New("the quota fence is up")
+	fenced := errors.New("the quota fence is up")
+	if s.fenced.Load() { // it holds fenceMu until its rescan ends
+		return fenced
+	}
+	s.fenceMu.Lock()
+	defer s.fenceMu.Unlock()
+	if s.fenced.Load() { // by the check that held fenceMu
+		return fenced
 	}
 	if _, err := s.systemctl("stop", "user@"+strconv.Itoa(uid)+".service"); err != nil {
 		return err
