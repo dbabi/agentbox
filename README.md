@@ -36,7 +36,8 @@ Where it has run, all in QEMU:
 - arm64 UEFI with Secure Boot on: every part.
 - amd64 legacy BIOS: the install, OS changes, the host services, the request checks and the brokers' connection code.
 - Encrypted installs: the install and OS changes in `tpm2` and `tpm2+tang` modes, and the keys broker in `tpm2` mode.
-- amd64 UEFI and real hardware: not run.
+- amd64 UEFI with Secure Boot on: only an unencrypted install and agents' package changes, on a test branch.
+- Real hardware: not run.
 
 [Testing and gates](docs/wiki/Testing-and-Gates.md#where-each-part-has-run) says what ran where, at which commit.
 
@@ -53,7 +54,7 @@ Where it has run, all in QEMU:
 - Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone, and a hardware security key (issues #336 and #661). The tests use stand-ins for them.
 - An agent CLI in the task image. Today a task runs the agent CLI installed on the box, which agentbox does not install (#757).
 - A release to install. Do not install v0.1.0, the only published one: its firewall leaves every listening port, SSH included, open to the network. Build and sign your own, as below.
-- Apps on your Tailscale network, and nightly OS updates. They are planned for milestone 7, which is in progress.
+- Nightly OS updates. They are planned for milestone 7, which is in progress.
 - The agent bus and shared memory. Both are designed, not built.
 
 ## Why
@@ -139,6 +140,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 | Policy and signed approvals | Cedar policies decide run, ask or deny. An ask waits for your SSH signature, and the box runs exactly what you signed. See [Approvals][appr]. |
 | Phone approvals | A passkey on your phone can approve reversible requests, on a page served only on your Tailscale network. Of these, a box runs two today: an agent's restore of a clean workspace snapshot, and an agent's write that replaces one of its app's files. See [Phone][phone]. |
 | Workspace snapshots | An agent can snapshot its workspace and ask to put it back to an earlier snapshot. The restore waits for your approval. |
+| Apps | An agent can deploy an app. The box builds it offline and runs it in a pod with no network. With your signature it is served on your Tailscale network, never at the approval page's address. That has run only against a stand-in for Tailscale. |
 | Alerts on your phone | The box's own [ntfy](https://ntfy.sh) server sends its alerts to your phone over Tailscale: a request that waits for you, a failure, or a task that ended. See [Phone][phone]. |
 
 [Architecture][arch] covers the rest, such as the operation registry, the task environment and `agentbox why`.
@@ -147,7 +149,6 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 
 | Feature | Plan |
 |---|---|
-| Apps | Apps will run in pods with no network, built offline. They will be reachable only on your Tailscale network, and never at the approval page's address. |
 | Nightly OS updates | The box will update itself at night within a policy you sign, and build each update into a new generation. |
 | Agent bus and memory | Messages between agents. Shared memory with quarantine and taint. |
 
@@ -216,7 +217,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 4. **Isolated tasks: done in VMs.**
 5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: a 24-hour fuzz run, and runs with a real LLM API key and a real GitHub token (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
-7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps with no network, file writes and package changes by agents, and an LLM that runs on the box. Left: apps on the Tailscale network and nightly updates.
+7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps with no network, apps on the Tailscale network, file writes and package changes by agents, and an LLM that runs on the box. Left: network access for apps, other OS changes by agents, and nightly updates.
 8. **Agent bus and shared memory: planned.**
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 
