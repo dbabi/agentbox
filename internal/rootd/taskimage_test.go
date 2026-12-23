@@ -245,7 +245,7 @@ func TestTaskImageLoads(t *testing.T) {
 	im, _ := r.m.recorded()
 	for _, a := range []string{"claude", "codex"} {
 		steps = append(steps, a+": pause", a+": image exists "+id, a+": load -q -i "+r.m.archive(im), a+": image exists "+id,
-			a+": run --rm --pull=never --network=none --userns=keep-id --read-only --cap-drop=all --security-opt=no-new-privileges --log-driver=none "+cfgOf("one")+" /usr/bin/true")
+			a+": run --rm --pull=never --network=none --userns=keep-id --read-only --cap-drop=all --security-opt=no-new-privileges --security-opt=seccomp=/s.json --log-driver=none "+cfgOf("one")+" /usr/bin/true")
 	}
 	if got := r.podman(); !slices.Equal(got, steps) {
 		t.Fatalf("podman calls\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(steps, "\n"))

@@ -421,7 +421,7 @@ func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
 	// the first container under keep-id has podman copy the image's files to the ids it maps, seconds that no task
 	// should wait for; later ones take that copy
 	if err := m.podman(loadMax, a, "run", "--rm", "--pull=never", "--network=none", "--userns=keep-id", "--read-only", "--cap-drop=all",
-		"--security-opt=no-new-privileges", "--log-driver=none", r.Config, "/usr/bin/true"); err != nil {
+		"--security-opt=no-new-privileges", "--security-opt=seccomp="+m.t.cfg.Seccomp, "--log-driver=none", r.Config, "/usr/bin/true"); err != nil {
 		return "", err
 	}
 	if had {
