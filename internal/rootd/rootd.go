@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"os"
 	"os/signal"
@@ -243,6 +244,9 @@ func auditIDs() (uint32, uint32, error) {
 	if !uok || !gok {
 		return 0, 0, fmt.Errorf("no agentbox-audit user or group (sysusers.d/agentbox.conf): %w", ErrRefused)
 	}
+	if uid > math.MaxInt32 || gid > math.MaxInt32 { // chown takes ints; -1 there would mean "unchanged"
+		return 0, 0, fmt.Errorf("agentbox-audit's uid %d or gid %d is out of range: %w", uid, gid, ErrRefused)
+	}
 	return uid, gid, nil
 }
 
@@ -279,7 +283,7 @@ func approveNotAdmin() error {
 	if err != nil {
 		return fmt.Errorf("agentbox-approve's groups: %v", err)
 	}
-	if slices.Contains(ids, strconv.Itoa(int(g))) {
+	if slices.Contains(ids, strconv.FormatUint(uint64(g), 10)) {
 		return fmt.Errorf("agentbox-approve is a member of agentbox-admin: %w (§2.1)", ErrRefused)
 	}
 	return nil
