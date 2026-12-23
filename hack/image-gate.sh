@@ -24,7 +24,8 @@
 #          digest beside it, and podman loads the archive under that digest. The #173 gate: other bytes under a pinned
 #          layer digest and layers that miss the config's diff_ids are refused IMAGE_BLOB_MISMATCH, an ONBUILD
 #          IMAGE_CONFIG and a label podman acts on IMAGE_LABEL, the last two before any layer is asked for, and a layer
-#          whose whiteout names no entry (etc/.wh., CVE-2026-79699, #816) IMAGE_LAYER_NAME once fetched; a Docker v2
+#          whose whiteout names no entry (etc/.wh., CVE-2026-79699, #816) or whose root is a file (/., #873)
+#          IMAGE_LAYER_NAME once fetched; a Docker v2
 #          manifest, a zstd layer and an index over 1 MiB are refused before any blob; a layer redirected to http:// or
 #          to 127.0.0.2, and a token realm over http:// or on 127.0.0.2, fail with the registry on 127.0.0.2 never
 #          asked. None of them leaves an archive, a list line or a pull dir. A rootd restart mid-pull stops the unit and
@@ -231,6 +232,8 @@ done
 check "  ... onbuild and label: refused before any layer was asked for" '[ "$(layer onbuild)" = 0 ] && [ "$(layer label)" = 0 ]'
 check "whiteout: a layer whose whiteout names no entry is refused IMAGE_LAYER_NAME once fetched, with nothing left (#816)" '
   refused whiteout IMAGE_LAYER_NAME && [ "$(layer whiteout)" -gt 0 ]'
+check "rootfile: a layer with a file at its root is refused IMAGE_LAYER_NAME once fetched, with nothing left (#873)" '
+  refused rootfile IMAGE_LAYER_NAME && [ "$(layer rootfile)" -gt 0 ]'
 for n in dockerv2 zstd big; do
   check "$n: refused IMAGE_BAD_ARCHIVE before any blob was asked for" 'refused $n IMAGE_BAD_ARCHIVE && [ "$(blobs $n)" = 0 ]'
 done
