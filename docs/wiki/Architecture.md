@@ -322,6 +322,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
   The agent's remotes and open asks go, so a new agent with the same name starts with none of them.
   The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
+  The old agent's asks and quotes of the last 24 hours don't count for it either.
   The old agent's spend still counts toward the box's daily cap.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
   It is refused while the git service can't move a removed agent's repos aside.
@@ -543,6 +544,10 @@ Each service runs as its own Linux user, with only the access it needs.
   rootd re-reads the login files on every change and every 2 seconds, so most token versions the CLI rotates away count too; one it replaces before rootd reads it is missed.
   The scan reads git objects and packfiles.
   Tasks stay blocked until the scan is clean, and a hit sends an alert.
+  A git object built to keep the scan busy is a hit too: the scan stops partway, and a token may follow.
+  `agentbox attach status` lists it as `not read to its end`. Delete the file, then run `agentbox attach rescan`.
+  A scan stops at 100 hits. The next rescan lists the rest.
+  If the workspace's git objects inflate past 256 GiB in all, the scan fails, and tasks stay blocked too.
   A login file the scan can't read, such as a symlink, refuses the attach.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
 - `agentbox attach` ends with one line from rootd that gives the scan's result and the session's exit status.

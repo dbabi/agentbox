@@ -136,7 +136,8 @@ var CodeTable = []CodeDef{
 			"header_bytes": rfix, "header_timeout": rretry, "read_timeout": rretry, "connections": rretry, "ref_updates": rfix, "ref_update_bytes": rfix},
 		Admin: "agentbox budget set", AfterMs: 1000,
 		Note: "broker admission (#115): `body_bytes` and `decoded_bytes` (413), `header_bytes` (431), `header_timeout` and `read_timeout` (408), `connections` (429) per task; " +
-			"a local push's ref update lines (#439): `ref_updates` over 4096 of them, `ref_update_bytes` over the bytes 4096 take (413); " +
+			"a local push's ref update lines (#439): `ref_updates` over 4096 of them, or a tainted task's once its pushes tainted 4096 refs (#770), " +
+			"`ref_update_bytes` over the bytes 4096 take (413); " +
 			"`snapshots_task`: a task's workspace.snapshot count, `workspace.snapshots_task` (#30)"},
 	{Name: "BUS_REFUSED", Next: Stop, By: []string{"gate", "cedar"}, HTTP: 409, Msg: "{op} is refused by a bus limit.", // cedar: hop-limit (§7)
 		Whats: ws(Stop, "hop", "children", "cycle", "deadline", "parent_ended", "not_cancelable"), Slots: []string{slotWhat}, Remedy: rnone},
