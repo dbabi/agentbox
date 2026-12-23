@@ -197,11 +197,7 @@ func TestImagePins(t *testing.T) {
 		}
 	}
 	// the policy files and resolv.conf are the bytes the Go code holds (§4.2)
-	managed, err := task.ClaudeManagedJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for n, want := range map[string]string{"managed-settings.json": string(managed), "requirements.toml": task.CodexRequirements, "resolv.conf": taskenv.ResolvConf} {
+	for n, want := range map[string]string{"managed-settings.json": task.ClaudeManagedJSON(), "requirements.toml": task.CodexRequirements, "resolv.conf": taskenv.ResolvConf} {
 		if string(c.Files[n]) != want {
 			t.Errorf("%s is %q, the code has %q", n, c.Files[n], want)
 		}
