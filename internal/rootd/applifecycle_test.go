@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/approval"
 	"agentbox/internal/appspec"
 	"agentbox/internal/audit"
 	"agentbox/internal/ids"
@@ -112,7 +113,7 @@ func TestAppLogs(t *testing.T) {
 // each one's row had.
 func (g *buildRig) revisions(t *testing.T) (v1, v2 map[string]string) {
 	t.Helper()
-	g.context(t, "v2", map[string]string{"run": "#!/bin/sh\necho v2\n"})
+	g.context(t, "v2", map[string]string{appspec.ContainerfileFile: "FROM " + g.base + "\nENV V=2\n" + deployFiles, "run": "#!/bin/sh\necho v2\n"})
 	for _, rel := range []string{"ctx", "v2"} {
 		if _, _, rep := g.approved(t, "web", rel); rep["ok"] != true {
 			t.Fatalf("the deploy of %s: %v", rel, rep)
@@ -198,6 +199,41 @@ func TestAppRollback(t *testing.T) {
 	}
 }
 
+// A rollback of an app with egress takes its way out off before the pod stops, as a deploy does, and the older image's
+// start gives it back with the same list (§2.1 Revocation, #750).
+func TestAppRollbackEgress(t *testing.T) {
+	g := newBuildRig(t)
+	egressProxy(t, g.gitRig, g.rt)
+	var image string
+	for _, rel := range []string{"v1", "v2"} {
+		image = g.appRow(t, "web")["image"]
+		g.context(t, rel, map[string]string{appspec.ManifestFile: `{"v":1,"port":8000,"exposure":"none","egress":["api.example.com:443"]}`, "run": "#!/bin/sh\necho " + rel + "\n"})
+		if _, _, rep := g.approved(t, "web", rel); rep["ok"] != true {
+			t.Fatal(rep)
+		}
+	}
+	a, err := accounts.LookupApp(g.s.db, 1, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.rt.take()
+	rep := g.approve(t, g.asked(t, "app.rollback", map[string]any{"app": "web", "imageDigest": image}))
+	var got []string
+	for _, c := range g.rt.take() {
+		for _, verb := range []string{"stop", "start"} {
+			if strings.Contains(c, " "+verb+" "+a.User()+"-pod.service") {
+				got = append(got, verb)
+			}
+		}
+		if strings.HasPrefix(c, "proxy ") {
+			got = append(got, c)
+		}
+	}
+	if want := []string{revokes(a, "running", true), "stop", registers(a, "running", "[api.example.com:443]"), "start"}; rep["ok"] != true || !slices.Equal(got, want) {
+		t.Errorf("the rollback: %v, calls\n got %q\nwant %q", rep, got, want)
+	}
+}
+
 // #752: a rollback to any image but the previous one is INVALID_ARGS at /imageDigest, with no ask, and so is one to a
 // previous image whose deploy had another manifest: a human signed the port, exposure and egress it would run with. A
 // quote prices it the same. Once asked, a deploy that lands first makes the rollback STALE{cas_changed}, and it changes
@@ -226,7 +262,22 @@ func TestAppRollbackRefusals(t *testing.T) {
 		t.Errorf("a quote with no digest: %+v", q)
 	}
 
-	id := g.asked(t, "app.rollback", map[string]any{"app": "web", "imageDigest": v1["image"]})
+	// a human signs the image it goes from too: v1's is the previous one again, but another image runs
+	args := map[string]any{"app": "web", "imageDigest": v1["image"]}
+	first, second := g.asked(t, "app.rollback", args), g.asked(t, "app.rollback", args)
+	if rep := g.approve(t, first); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	g.context(t, "v2b", map[string]string{"run": "#!/bin/sh\necho v2b\n"})
+	if _, _, rep := g.approved(t, "web", "v2b"); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	v2 = g.appRow(t, "web")
+	if rep := g.approve(t, second); v2["prevImage"] != v1["image"] || rep["state"] != "refused" || rep["reason"] != "STALE:cas_changed" {
+		t.Errorf("a rollback from an image that is gone, with the same previous one: %v, row %v", rep, v2)
+	}
+
+	id := g.asked(t, "app.rollback", args)
 	g.context(t, "v3", map[string]string{appspec.ManifestFile: `{"v":1,"port":8001,"exposure":"none","egress":[]}`})
 	if _, _, rep := g.approved(t, "web", "v3"); rep["ok"] != true {
 		t.Fatal(rep)
@@ -250,11 +301,11 @@ func TestAppRollbackRefusals(t *testing.T) {
 	}
 }
 
-// #752: a rollback that can't go through leaves the app as it was, running: one whose older image podman lacks doesn't
-// even stop the pod, and one whose transaction fails starts it again.
+// #752: a rollback that can't go through leaves the app as it was: one whose older image podman lacks doesn't even stop
+// the pod, and one whose transaction fails starts it again, unless the app was stopped.
 func TestAppRollbackFails(t *testing.T) {
 	g := newBuildRig(t)
-	v1, v2 := g.revisions(t)
+	v1, _ := g.revisions(t)
 	args := map[string]any{"app": "web", "imageDigest": v1["image"]}
 	podman := g.s.podman
 	g.s.podman = func(ctx context.Context, a accounts.App, unit string, out io.Writer, argv ...string) error {
@@ -271,22 +322,27 @@ func TestAppRollbackFails(t *testing.T) {
 		}
 		return n
 	}
-	check := func(what string, want int) {
+	check := func(what string, want int, live bool) {
 		t.Helper()
+		was := g.appRow(t, "web")
 		g.rt.take()
 		id := g.asked(t, "app.rollback", args)
 		rep := g.approve(t, id)
 		a, _ := accounts.LookupApp(g.s.db, 1, "web")
-		if n := stops(); rep["state"] != "failed" || rep["reason"] != "EFFECT_FAILED" || n != want || !g.s.appLive(a) || fmt.Sprint(g.appRow(t, "web")) != fmt.Sprint(v2) {
+		if n := stops(); rep["state"] != "failed" || rep["reason"] != "EFFECT_FAILED" || n != want || g.s.appLive(a) != live || fmt.Sprint(g.appRow(t, "web")) != fmt.Sprint(was) {
 			t.Errorf("%s: %v, %d stops, live %v, row %v", what, rep, n, g.s.appLive(a), g.appRow(t, "web"))
 		}
 	}
-	check("podman lacks the older image", 0)
+	check("podman lacks the older image", 0, true)
 	g.s.podman = podman
 	if _, err := g.s.db.Exec(`CREATE TRIGGER no_swap BEFORE UPDATE OF image_digest ON apps BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
 		t.Fatal(err)
 	}
-	check("the swap fails", 1)
+	check("the swap fails", 1, true)
+	if rep := g.opIn(g.startTaskID(t), "app.stop", map[string]any{"app": "web"}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	check("the swap of a stopped app fails", 1, false)
 }
 
 // #752: a rollback that rootd's stop cut off settles by the app's row before rootd listens: executed once the revisions are
@@ -295,12 +351,14 @@ func TestAppRollbackCrash(t *testing.T) {
 	for _, c := range []struct{ point, want string }{{"app.rollback.swapped", "ask executed  -"}, {"pending.intent", "ask failed EFFECT_FAILED -"}} {
 		t.Run(c.point, func(t *testing.T) {
 			g := newBuildRig(t)
-			v1, v2 := g.revisions(t)
-			id := g.asked(t, "app.rollback", map[string]any{"app": "web", "imageDigest": v1["image"]})
-			want := v2
-			if c.point == "app.rollback.swapped" {
-				want = rolledBack(v2)
+			v1, want := g.revisions(t)
+			if c.point == "app.rollback.swapped" { // of a stopped app, whose base is newer than its previous one's
+				if _, err := g.s.db.Exec(`UPDATE apps SET state='stopped', prev_base_digest=? WHERE name='web'`, sha("older base")); err != nil {
+					t.Fatal(err)
+				}
+				want = rolledBack(g.appRow(t, "web"))
 			}
+			id := g.asked(t, "app.rollback", map[string]any{"app": "web", "imageDigest": v1["image"]})
 			fired := g.crashAt(c.point)
 			g.approveOnly(t, g.key, id)
 			g.wait()
@@ -486,6 +544,10 @@ func TestAppRemove(t *testing.T) {
 			}
 		}
 	}
+	tenfold := `file:` + strconv.Itoa(a.M) + `0:` + sha("/srv/x") // another app's, whose number starts with web's
+	if _, err := g.s.db.Exec(`INSERT INTO cas_refs(kind, digest, holder) VALUES('file', ?, ?)`, sha("p"), tenfold); err != nil {
+		t.Fatal(err)
+	}
 	must(t, syncAppPorts(g.s.db, g.s.admins))
 	left := func(b accounts.App) string {
 		t.Helper()
@@ -525,7 +587,7 @@ func TestAppRemove(t *testing.T) {
 	if got := g.rt.take(); rep["ok"] != true || !slices.Equal(got, want) {
 		t.Errorf("the removal: %v; its steps:\n got %q\nwant %q", rep, got, want)
 	}
-	if runDirs() || queuedTeardowns(t, g.s) != "" || left(other) != "0 contexts, 2 files, 2 ports, 1 triage" {
+	if runDirs() || queuedTeardowns(t, g.s) != "" || left(other) != "0 contexts, 2 files, 2 ports, 1 triage" || g.n(t, `SELECT count(*) FROM cas_refs WHERE holder=?`, tenfold) != 1 {
 		t.Errorf("after: its run dirs %v, teardowns queued %q, other has %s", runDirs(), queuedTeardowns(t, g.s), left(other))
 	}
 	if _, err := accounts.AppByM(g.s.db, a.M); !errors.Is(err, accounts.ErrNoApp) {
@@ -568,10 +630,10 @@ func removes(t *testing.T) (*serveRig, accounts.App) {
 	return x, a
 }
 
-// #752: a removal whose transaction fails leaves the app as it was, with its egress on again. Once the app is retired it
-// is gone for good: a step of its teardown that fails fails the op, and the approver reads which one; the app stays in the
-// queue, and rootd's next start runs its whole teardown again. agent.remove's teardown of its apps is the same one, but
-// only the account step, which is also the agent's own, fails the agent's removal.
+// #752: a removal whose transaction fails leaves the app as it was, with its egress on again if it runs. Once the app is
+// retired it is gone for good: a step of its teardown that fails fails the op, and the approver reads which one; the app
+// stays in the queue, and rootd's next start runs its whole teardown again. agent.remove's teardown of its apps is the
+// same one, but only the account step, which is also the agent's own, fails the agent's removal.
 func TestAppRemoveFails(t *testing.T) {
 	steps := map[string]func(x *serveRig) (mend func()){
 		"serve": func(x *serveRig) func() {
@@ -625,24 +687,36 @@ func TestAppRemoveFails(t *testing.T) {
 		}
 	}
 
-	x, a := removes(t)
-	row := x.appRow(t, "web")
-	if _, err := x.s.db.Exec(`CREATE TRIGGER no_retire BEFORE UPDATE ON apps WHEN NEW.state='retired' BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
-		t.Fatal(err)
-	}
-	id := x.asked(t, "app.remove", map[string]any{"app": "web"})
-	x.rt.take()
-	want := []string{revokes(a, "running", true), registers(a, "running", "[api.example.com:443]")}
-	if rep, got := x.approve(t, id), x.rt.take(); rep["state"] != "failed" || !slices.Equal(got, want) || fmt.Sprint(x.appRow(t, "web")) != fmt.Sprint(row) ||
-		!x.s.appLive(a) || queuedTeardowns(t, x.s) != "" {
-		t.Errorf("a removal whose transaction fails: %v, steps %q, row %v, teardowns queued %q", rep, got, x.appRow(t, "web"), queuedTeardowns(t, x.s))
+	for _, state := range []string{"running", "stopped"} {
+		x, a := removes(t)
+		want := []string{revokes(a, state, state == "running"), registers(a, state, "[api.example.com:443]")}
+		if state == "stopped" { // it has no egress to get back
+			if rep := x.opIn(x.startTaskID(t), "app.stop", map[string]any{"app": "web"}); rep["ok"] != true {
+				t.Fatal(rep)
+			}
+			want = want[:1]
+		}
+		row := x.appRow(t, "web")
+		if _, err := x.s.db.Exec(`CREATE TRIGGER no_retire BEFORE UPDATE ON apps WHEN NEW.state='retired' BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
+			t.Fatal(err)
+		}
+		id := x.asked(t, "app.remove", map[string]any{"app": "web"})
+		x.rt.take()
+		if rep, got := x.approve(t, id), x.rt.take(); rep["state"] != "failed" || !slices.Equal(got, want) || fmt.Sprint(x.appRow(t, "web")) != fmt.Sprint(row) ||
+			x.s.appLive(a) != (state == "running") || queuedTeardowns(t, x.s) != "" {
+			t.Errorf("a removal of a %s app whose transaction fails: %v, steps %q, row %v, teardowns queued %q", state, rep, got, x.appRow(t, "web"), queuedTeardowns(t, x.s))
+		}
 	}
 }
 
 // #752: rootd stops within a removal. After the transaction, the app is gone and its teardown is queued: whichever comes
 // first at the next start, the apps' step or the sweep, runs it once, and the removal is executed. Before it nothing is
-// gone: the removal failed, and the app comes back up. While the quota fence is up neither is settled.
+// gone: the removal failed, and the app comes back up. While the quota fence is up, or another op holds the app's lock,
+// neither is settled.
 func TestAppRemoveCrash(t *testing.T) {
+	wait := appWait
+	appWait = 20 * time.Millisecond
+	t.Cleanup(func() { appWait = wait })
 	for _, c := range []struct{ point, want string }{{"app.remove.retired", "ask executed  -"}, {"pending.intent", "ask failed EFFECT_FAILED -"}} {
 		for _, first := range []string{"apps", "sweep"} {
 			t.Run(c.point+" "+first, func(t *testing.T) {
@@ -663,12 +737,20 @@ func TestAppRemoveCrash(t *testing.T) {
 					t.Errorf("under the fence: %v", rep)
 				}
 				x.s.fenced.Store(false)
+				unlock := x.s.appLocks.lock(appLockKey("claude", "web"))
+				if rep := x.s.reconcileRow(id); rep["retry"] != true || !strings.Contains(str(rep, "error"), "another op on it runs") {
+					t.Errorf("while another op holds the app's lock: %v", rep)
+				}
+				unlock()
 				was := len(x.stepsNow())
 				if first == "apps" {
 					x.s.appsUp()
 				}
 				x.s.sweep()
 				x.wait()
+				if q := queuedTeardowns(t, x.s); q != "" {
+					t.Errorf("settled as %q, with teardowns queued: %q", x.rowKind(id), q)
+				}
 				if first == "sweep" {
 					x.s.appsUp()
 				}
@@ -680,6 +762,83 @@ func TestAppRemoveCrash(t *testing.T) {
 				}
 			})
 		}
+	}
+
+	// a teardown that fails in the sweep fails the removal, and rootd's next start runs it again
+	x, a := removes(t)
+	id := x.asked(t, "app.remove", map[string]any{"app": "web"})
+	fired := x.crashAt("app.remove.retired")
+	x.approveOnly(t, x.key, id)
+	x.wait()
+	x.s.cfg.SealCrash = nil
+	step := x.s.applyOS
+	x.s.applyOS = func() error { return errInjected }
+	x.s.sweep()
+	x.wait()
+	if !fired() || x.rowKind(id) != "ask failed EFFECT_FAILED -" || queuedTeardowns(t, x.s) != a.User() {
+		t.Errorf("a teardown that fails in the sweep: fired %v, %q, teardowns queued %q", fired(), x.rowKind(id), queuedTeardowns(t, x.s))
+	}
+	x.s.applyOS = step
+	if x.s.appsUp(); queuedTeardowns(t, x.s) != "" {
+		t.Errorf("after rootd's next start, teardowns queued %q", queuedTeardowns(t, x.s))
+	}
+}
+
+// boundApp finds the app P binds by its number, and only while it is live and has the owner and the name P has for it.
+func TestBoundApp(t *testing.T) {
+	g := newGitRig(t)
+	web := testApp(t, g.s.db, "claude", "web")
+	testApp(t, g.s.db, "codex", "web")
+	for _, c := range []struct {
+		agent, app string
+		m          int
+		ok         bool
+	}{{"claude", "web", web.M, true}, {"codex", "web", web.M, false}, {"claude", "blog", web.M, false}, {"claude", "web", 999, false}, {"claude", "web", 0, false}} {
+		p := pendingP{P: approval.P{Name: "app.remove", Agent: c.agent}, args: map[string]any{"app": c.app}, bound: map[string]any{"app": c.app, "appId": json.Number(strconv.Itoa(c.m))}}
+		if a, err := g.s.boundApp(p); (err == nil) != c.ok || err != nil && !errors.Is(err, accounts.ErrNoApp) || c.ok && a.M != web.M {
+			t.Errorf("%s's %s, app %d: %v, %v", c.agent, c.app, c.m, a, err)
+		}
+	}
+}
+
+// agent.remove takes no app's lock, so it can retire the app after an op's re-check, before its effect or while a rollback
+// stops the pod: the op fails, no pod starts, and the app's teardown is agent.remove's alone.
+func TestAppRetiredMidway(t *testing.T) {
+	for _, c := range []struct{ op, at string }{{"app.remove", "INTENT"}, {"app.rollback", "INTENT"}, {"app.rollback", "stop"}} {
+		t.Run(c.op+" at its "+c.at, func(t *testing.T) {
+			g := newBuildRig(t)
+			v1, _ := g.revisions(t)
+			args := map[string]any{"app": "web"}
+			if c.op == "app.rollback" {
+				args["imageDigest"] = v1["image"]
+			}
+			id := g.asked(t, c.op, args)
+			retire := func() {
+				if _, err := accounts.Retire(g.s.db, "claude", time.Now(), nil); err != nil {
+					t.Error(err)
+				}
+				g.rt.take()
+			}
+			if ack := g.s.audit; c.at == "INTENT" {
+				g.s.audit = func(r map[string]any) error {
+					if r["type"] == "INTENT" && r["opId"] == id {
+						retire()
+					}
+					return ack(r)
+				}
+			} else {
+				g.rt.onStop = retire
+			}
+			rep := g.approve(t, id)
+			for _, l := range g.rt.take() {
+				if strings.Contains(l, " start ") {
+					t.Errorf("then rootd ran %q", l)
+				}
+			}
+			if rep["state"] != "failed" || rep["reason"] != "EFFECT_FAILED" || queuedTeardowns(t, g.s) == "" || g.n(t, `SELECT count(*) FROM onfailure_queue`) != 0 {
+				t.Errorf("%v, teardowns queued %q", rep, queuedTeardowns(t, g.s))
+			}
+		})
 	}
 }
 
@@ -853,6 +1012,21 @@ func TestAppsStop(t *testing.T) {
 	if rep["ok"] == true || !strings.Contains(str(rep, "error"), a.User()+".pod") || g.body("RESULT", id)["status"] != "failed" || state() != "stopped" {
 		t.Errorf("a stop that fails: %v, RESULT %v, the app %s", rep, g.body("RESULT", id), state())
 	}
+
+	// one that waited while the app was removed stops nothing
+	appWait = 10 * time.Second
+	unlock = g.s.appLocks.lock(appLockKey("claude", "web"))
+	done := make(chan reply)
+	go func() { done <- g.adminApps("apps.stop", "claude", "web") }()
+	time.Sleep(100 * time.Millisecond) // it waits for the lock by now
+	if _, err := accounts.Retire(g.s.db, "claude", time.Now(), nil); err != nil {
+		t.Error(err)
+	}
+	g.rt.take()
+	unlock()
+	if rep, calls := <-done, g.rt.take(); rep["ok"] == true || str(rep, "opId") != "" || len(calls) != 0 {
+		t.Errorf("a stop of an app removed meanwhile: %v, calls %q", rep, calls)
+	}
 }
 
 // #752: while auditd refuses an op's INTENT for now, the RESULT queued behind it waits, since auditd takes none without its
@@ -867,7 +1041,7 @@ func TestDrainAuditOrder(t *testing.T) {
 	full := true
 	ts := &tasks{db: db, audit: func(r map[string]any) error {
 		rec := fmt.Sprint(r["type"], " ", r["opId"])
-		if full && rec == "INTENT one" {
+		if full && (rec == "INTENT one" || rec == "ALERT <nil>") {
 			return &auditNACK{code: audit.CodeUnavailable}
 		}
 		got = append(got, rec)
@@ -876,6 +1050,7 @@ func TestDrainAuditOrder(t *testing.T) {
 	for _, r := range [][2]string{{"INTENT", "one"}, {"RESULT", "one"}, {"INTENT", "two"}, {"RESULT", "two"}} {
 		must(t, queueAudit(db, map[string]any{"type": r[0], "opId": r[1]}))
 	}
+	must(t, queueAudit(db, map[string]any{"type": "ALERT", "reason": "x"})) // of no op, as the next one is
 	must(t, queueAudit(db, map[string]any{"type": "WRITER_DEL", "holder": "task:x"}))
 	ts.drainAudit()
 	if want := []string{"INTENT two", "RESULT two", "WRITER_DEL <nil>"}; !slices.Equal(got, want) {
@@ -883,7 +1058,7 @@ func TestDrainAuditOrder(t *testing.T) {
 	}
 	got, full = nil, false
 	ts.drainAudit()
-	if want := []string{"INTENT one", "RESULT one"}; !slices.Equal(got, want) {
+	if want := []string{"INTENT one", "RESULT one", "ALERT <nil>"}; !slices.Equal(got, want) {
 		t.Errorf("then %q, want %q", got, want)
 	}
 }
