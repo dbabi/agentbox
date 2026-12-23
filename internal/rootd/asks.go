@@ -102,10 +102,10 @@ func askCaps(q rowQuerier, o ops.Op, row taskRow, b budgets.Budgets, n int64, ba
 		return rep
 	}
 	// the agent's asks in 24 h, every task's (a batch is one ask of its member count's ops); a human-started P has no task.
-	// By its tasks' uid, 70000+N: a new agent of a removed agent's name starts with none (#763)
+	// By its tasks' uid too, 70000+N: a new agent of a removed agent's name starts with none (#763)
 	rows, err := q.Query(`SELECT p.created_at, CASE WHEN json_extract(p.op, '$.name') = 'ask.batch' THEN json_array_length(p.op, '$.members') ELSE 1 END
-		FROM pending p JOIN task_registry t ON t.task = p.task WHERE t.uid=? AND p.kind='ask' AND p.batch IS NULL AND p.created_at > ?
-		ORDER BY p.created_at`, row.uid, now-capWindow.Milliseconds())
+		FROM pending p JOIN task_registry t ON t.task = p.task WHERE p.agent=? AND t.uid=? AND p.kind='ask' AND p.batch IS NULL AND
+		p.created_at > ? ORDER BY p.created_at`, row.agent, row.uid, now-capWindow.Milliseconds())
 	if err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
