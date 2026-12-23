@@ -300,7 +300,7 @@ func TestDarwinJob(t *testing.T) {
 	if job == nil || run == nil || loop == nil {
 		t.Fatalf("ci.yml has no darwin job that runs the laptop tests and checks each passed:\n%s", job)
 	}
-	for _, want := range []string{"    runs-on: macos-latest\n", "      - run: go vet ./... && go build -o "} {
+	for _, want := range []string{"    runs-on: macos-26-intel ", "      - run: go vet ./... && go build -o "} {
 		if !strings.Contains(string(job), want) {
 			t.Errorf("the darwin job lacks %q", strings.TrimSpace(want))
 		}
