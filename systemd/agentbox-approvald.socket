@@ -5,6 +5,8 @@
 Description=agentbox socket 127.0.0.1:43100
 Requires=agentbox-firewall.service
 After=agentbox-firewall.service
+# each restart of the firewall restarts it: past systemd's limit of 5 starts in 10 s it would stay down
+StartLimitIntervalSec=0
 
 [Socket]
 ListenStream=127.0.0.1:43100

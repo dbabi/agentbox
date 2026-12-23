@@ -143,6 +143,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/sshsig/`, `internal/webauthn/`, `internal/sshd/` | `sshsig/` checks an approver's SSH signature, and `webauthn/` a phone's passkey. `sshd/` writes the sshd drop-in that keeps SSH agent forwarding to the box off. |
 | `internal/approvald/` | `agentbox-approvald`: the phone's approval page and the relay of its three calls to rootd. `page/` holds the page, and `wire/` the grammar of those calls. |
 | `internal/appspec/`, `internal/image/pull/` | `appspec/` reads an app's manifest, `agentbox-app.json`, and its `Containerfile`. It refuses any key or instruction it does not know. `image/pull/` fetches the base images an app build may start from, each pinned by digest. |
+| `internal/apprun/` | An app's pod: the unit files rootd writes for it, the network check that runs before any of the app's code, and the relay from the app's socket to its port. |
 | `internal/onfailure/` | What the [triage task](Architecture.md#when-things-fail) gets when an agentbox unit fails: a record built from systemd's own values, never from a log line. |
 | `internal/alarm/` | The timer that makes some replies of rootd and the git service take a fixed minimum time. It fires on time even while Go's garbage collector runs. |
 | `internal/broker/brokertest/`, `internal/ops/opstest/`, `internal/proxy/gocache/goproxytest/`, `internal/sshsig/sshsigtest/`, `internal/webauthn/webauthntest/` | Test helpers for the unit tests and some gates. No release ships them. They hold request bodies for the brokers, a fake `proxy.golang.org` and `sum.golang.org`, an SSH signer and a software passkey. `opstest/` checks every reply an agent gets in rootd's and the gate's tests. |
@@ -182,6 +183,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `onfailure.go` | `onfailure` |
 | `pull.go` | `app base` and `osbuild pull` |
 | `osbuild.go` | `osbuild fetch`, an `osbuild-fetch@` unit's command, and `maint` |
+| `apprun.go` | `app-exec` and `app-shim`, the two programs that run in an app's pod |
 | `model.go` | `model` |
 | `proxy.go` | `proxy` |
 | `keys.go` | `keys` and `secret` |
@@ -384,6 +386,7 @@ Then run the gate that covers what you changed:
 | `internal/sockets/`, `tmpfiles.d/` | `hack/sockets-gate.sh` |
 | `internal/rootd/accounts/` | `hack/accounts-gate.sh` |
 | `internal/task/`, `internal/seccomp/`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh` |
+| `internal/apprun/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/`, `image/task/` | `hack/taskenv-gate.sh` |
 | The in-task check in `internal/mcp/` and `internal/ops/`, the witness check and `task.show` in `internal/rootd/` | `hack/denials-gate.sh`, then `hack/taskenv-gate.sh` |

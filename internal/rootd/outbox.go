@@ -156,16 +156,18 @@ func (t *tasks) drainAudit() {
 	}
 }
 
-// taskAlertSchema rate-limits the alerts a task's own pushes raise (taskAlert), across rootd restarts.
+// taskAlertSchema rate-limits the alerts a task's own pushes raise, and an app's failures, under its user name
+// (taskAlert), across rootd restarts.
 const taskAlertSchema = `CREATE TABLE IF NOT EXISTS task_alerts(task TEXT NOT NULL, reason TEXT NOT NULL, sent_at INTEGER NOT NULL,
   held INTEGER NOT NULL, PRIMARY KEY(task, reason)) STRICT;`
 
 // taskAlertEvery is how often one task's alert for one reason goes out.
 const taskAlertEvery = time.Hour
 
-// taskAlert queues an alert that task's own action raised (a push with credential patterns, a canary hit) at most once
-// per taskAlertEvery for each reason, so a task that repeats it can't fill the outbox (F3.13). It counts the ones it
-// holds back, and the next one that goes out says how many. The journal and audit keep each one.
+// taskAlert queues an alert that task's own action raised (a push with credential patterns, a canary hit), or an app's
+// failure (appFailure; task is then app-<M>), at most once per taskAlertEvery for each reason, so a task that repeats it
+// can't fill the outbox (F3.13). It counts the ones it holds back, and the next one that goes out says how many. The
+// journal and audit keep each one.
 func (s *server) taskAlert(task, reason, title, msg string) {
 	if s.cfg.Alert == nil {
 		return

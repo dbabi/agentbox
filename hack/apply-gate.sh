@@ -349,6 +349,8 @@ EOF
   plan --reinstall --install base-files
   qstore || die "cycles: could not make the 1/999 test store" # before the prune: no assign or rescan after it
   build; trial "cycle 3"
+  # the health run that commits the trial prunes after it: wait for its end
+  wait_root 300 '[ "$(systemctl show -P ActiveState agentbox-health.service)" != activating ]' || :
   check "cycle 3: gen-$O pruned with its boot dir, gone from grub.cfg" 'echo "test ! -e /bootpart/agentbox/gens/gen-$O && ! grep -q agentbox-gen-$O- /boot/grub/grub.cfg && ! btrfs subvolume list / | grep -qw @gen-$O" | root'
   # #209: Linux drops @gen-$O after the commit and can mark qgroups inconsistent at the very end, so 1/N and 2/0 limit
   # nothing. os health waits for that and has rootd check at once; rootd's 5-minute timer has not run yet here.

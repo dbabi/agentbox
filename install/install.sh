@@ -68,7 +68,8 @@ install -m 0644 "$R/$VER/seccomp/seccomp-task.json" "$A/control/.seccomp-task.js
 mv -f "$A/control/.seccomp-task.json.new" "$A/control/seccomp-task.json"
 # Packaged ntfy (§2): agentbox-reconcile then writes its config, tmpfiles, ACLs and firewall drop-in, and enables it.
 # Rootless podman runs the tasks (§4.2); uidmap brings newuidmap, dbus-user-session the user bus rootd launches over;
-# git brings git http-backend for agentbox-git (§6.3).
+# catatonit is the infra container of each app's pod, which podman builds its pause image from (§4.2); git brings git
+# http-backend for agentbox-git (§6.3).
 # policy-rc.d keeps the postinst from starting ntfy on its default config (HTTP on :80, every interface).
 # llama.cpp-tools brings llama-server for the local LLM instances (#287), CPU only: the GPU backends are only suggested,
 # and --no-install-recommends leaves them out. Its own unit would run llama-server with the flags of the package's
@@ -78,7 +79,7 @@ mkdir -p "$ETC/systemd/system"
 ln -sfn /dev/null "$ETC/systemd/system/llama-server.service"
 ln -sfn /dev/null "$ETC/systemd/system/debug-shell.service"
 need=
-for p in ntfy podman uidmap dbus-user-session git llama.cpp-tools; do
+for p in ntfy podman uidmap dbus-user-session catatonit git llama.cpp-tools; do
   dpkg -s "$p" 2>/dev/null | grep -qx 'Status: install ok installed' || need="$need $p"
 done
 # This exact file is install.sh's own: a run that a power cut or SIGKILL stopped before its trap left it (#218).

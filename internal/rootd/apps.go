@@ -23,7 +23,9 @@ func (s *server) appStatus(row taskRow, args map[string]any, cedar cedarOutcome,
 	if rep := s.resolve(c, "app.status", args); rep != nil {
 		return rep
 	}
-	return reply{"ok": true, "result": appFields(c.res.app)}
+	f := appFields(c.res.app)
+	f["state"] = s.appState(c.res.app) // the live state, from the pod's cgroups (apprun.go)
+	return reply{"ok": true, "result": f}
 }
 
 // ownRead is the Cedar check of a read rootd answers itself, app.status and system.info: Cedar's Deny refuses it, and
