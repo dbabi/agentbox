@@ -20,8 +20,8 @@ import (
 // The unit job has two legs on each runner: the plain tests, and every test under the race detector (#852). GitHub skips
 // a step whose leg does not exist, and the job would pass without that step's tests. So each step that runs go test
 // names its leg here. The race step has its own time limit: go test's is 10 minutes a package, and internal/rootd comes
-// near it. Only a new push to the same pull request cancels a run: a group that pushes to main shared would cancel
-// their BIOS gates.
+// near it. Only a new push to the same pull request cancels these jobs: with a group that pushes to main shared, a run
+// would lose them, and its BIOS gates, which wait for them.
 func TestCISkipGate(t *testing.T) {
 	y, err := os.ReadFile("../.github/workflows/ci.yml")
 	if err != nil {
@@ -45,8 +45,8 @@ func TestCISkipGate(t *testing.T) {
 	if n == 0 {
 		t.Fatal("no ci.yml step pipes go test into hack/ciskips")
 	}
-	if !strings.Contains(string(y), "\nconcurrency:\n  group: ci-${{ github.event.pull_request.number || github.run_id }}\n  cancel-in-progress: true\n") {
-		t.Error("ci.yml's concurrency group is not one for each pull request and one for each other run")
+	if !strings.Contains(string(y), "\n    concurrency:\n      group: unit-${{ matrix.os }}-${{ matrix.tests }}-${{ github.event.pull_request.number || github.run_id }}\n      cancel-in-progress: true\n") {
+		t.Error("the unit job's concurrency group is not one for each leg of a pull request and one for each leg of any other run")
 	}
 
 	unit := regexp.MustCompile(`(?m)^  unit:\n(?:(?:    .*)?\n)*`).FindString(string(y))

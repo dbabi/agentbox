@@ -8,11 +8,6 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '17 6 * * 1' # weekly, so the gates also catch drift in the Ubuntu archive
-# a new push to a pull request cancels the run of the push before it, whose result nothing waits for (#852). Every other
-# run has a group of its own, so nothing cancels it: a release is signed only on a finished push run
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -24,6 +19,12 @@ jobs:
       fail-fast: false
       matrix: {os: [ubuntu-26.04, ubuntu-26.04-arm], tests: [plain, race]}
     runs-on: ${{ matrix.os }}
+    # a new push to a pull request cancels these four jobs of the push before it, whose result nothing waits for (#852).
+    # Every other run has groups of its own, so nothing cancels it: a release is signed only on a finished push run. One
+    # group for the whole run would make the new run wait for the old one's test job, which runs even then
+    concurrency:
+      group: unit-${{ matrix.os }}-${{ matrix.tests }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
