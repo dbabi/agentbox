@@ -1008,6 +1008,11 @@ func TestPhoneSetupApps(t *testing.T) {
 	if rep := setup(); rep["ok"] != false || rep["reason"] != "refused" || !strings.Contains(fmt.Sprint(rep["error"]), "(port: ") || len(ts.take()) != 0 {
 		t.Errorf("setup over an entry no row holds: %v", rep)
 	}
+	// rows rootd can't read: no phone approval, and the reason says so
+	x.s.db.Exec(`DROP TABLE app_serve`)
+	if c := x.s.phoneStatus(); c.State != PhoneBad || c.Reason != "read" || !strings.Contains(c.Detail, "app_serve") {
+		t.Errorf("app_serve can't be read: %+v", c)
+	}
 }
 
 // #749: a deploy binds tailnet and service, with serviceReused empty unless another owner had the Service last: then P
@@ -1084,6 +1089,12 @@ func TestDeployExposure(t *testing.T) {
 	x.s.db.Exec(`INSERT INTO app_serve VALUES(91, 1, 'service', 'svc:claude-web', 3, 4)`)
 	if _, b := bind("service"); b["serviceReused"] != "" {
 		t.Errorf("a Service its own agent had last binds serviceReused %v", b["serviceReused"])
+	}
+	// tailscaled is down, so the box has no name to compare: the deploy asks, and the write compares it
+	x.s.db.Exec(`UPDATE pending SET state='denied', reason='ASK_DENIED', plaintext=NULL WHERE state='pending'`)
+	x.ts.down = true
+	if d, _ := bind("service"); d.Code != "NEEDS_SIGNATURE" {
+		t.Errorf("a Service with tailscaled down: %s", d.JSON())
 	}
 }
 
