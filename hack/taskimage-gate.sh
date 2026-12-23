@@ -94,7 +94,9 @@ EOF
 
 for s; do case $s in
 install)
-  hack/gate.sh none "$BOOT" >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-$G.txt"
+  # the second key that hack/cli-gate.sh's install seeds: its checks, which clis runs, look for the comment
+  [ -f "$VM/id_canary" ] || ssh-keygen -q -t ed25519 -N "" -C canary.person@example.invalid -f "$VM/id_canary"
+  SEED_SSH_KEY=$(cat "$VM/id_canary.pub") hack/gate.sh none "$BOOT" >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-$G.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 build)
   up
