@@ -263,17 +263,18 @@ func TestDockerMirror(t *testing.T) {
 	}
 }
 
-// TestImagePackages (#890): while archive.ubuntu.com syncs, its package lists don't match its release file, and apt-get
-// update fails. The images that CI's jobs build then take their packages from a second mirror.
+// TestImagePackages (#890): while Ubuntu's archive syncs, its package lists don't match its release file, and apt-get
+// update fails. The same servers answer for archive.ubuntu.com and security.ubuntu.com, so either can fail, and so can a
+// package's download. The images that CI's jobs build then take all their packages from a second mirror.
 func TestImagePackages(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
-		t.Fatal(err)
+		t.Skip("dash not installed")
 	}
-	bin := t.TempDir() // an apt-get that prints its arguments and its first mirror, and fails while $BAD is a mirror
+	bin := t.TempDir() // an apt-get that prints its command and its mirrors; $FAIL fails while $BAD is one of them
 	apt := `#!/bin/sh
-echo "$* from $(grep -o '//[a-z.]*archive' "$SRC")"
-! grep -q "//$BAD" "$SRC"
+echo "$1 $2 from" $(grep -o '//[a-z.]*' "$SRC")
+[ "$1" != "$FAIL" ] || ! grep -qE "//($BAD)\." "$SRC"
 `
 	if err := os.WriteFile(filepath.Join(bin, "apt-get"), []byte(apt), 0o755); err != nil {
 		t.Fatal(err)
@@ -282,19 +283,27 @@ echo "$* from $(grep -o '//[a-z.]*archive' "$SRC")"
 	if err != nil || len(fs) < 2 {
 		t.Fatal(fs, err)
 	}
+	const lists, files = "update --error-on=any from ", "install -y from "
+	const first, second = "//archive.ubuntu.com //security.ubuntu.com\n", "//azure.archive.ubuntu.com //azure.archive.ubuntu.com\n"
 	for _, f := range fs {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := regexp.MustCompile(`(?m)^RUN (\{ apt-get update .*; \}) \\$`).FindSubmatch(b)
+		m := regexp.MustCompile(`(?ms)^RUN (get\(\) \{ apt-get update .*?&& get; \}) \\$`).FindSubmatch(b)
 		if m == nil {
-			t.Errorf("%s: no apt-get update with a second mirror", f)
+			t.Errorf("%s: no packages from a second mirror", f)
 			continue
 		}
-		for bad, want := range map[string]string{
-			"none":    "update --error-on=any from //archive\n",
-			"archive": "update --error-on=any from //archive\nupdate from //azure.archive\n",
+		for _, c := range []struct {
+			name, fail, bad, want string
+			ok                    bool
+		}{
+			{"good mirrors", "", "", lists + first + files + first, true},
+			{"archive.ubuntu.com in a sync", "update", "archive", lists + first + lists + second + files + second, true},
+			{"security.ubuntu.com in a sync", "update", "security", lists + first + lists + second + files + second, true},
+			{"a package is missing", "install", "archive", lists + first + files + first + lists + second + files + second, true},
+			{"the second mirror fails too", "update", "archive|azure", lists + first + lists + second, false},
 		} {
 			src := filepath.Join(t.TempDir(), "ubuntu.sources")
 			if err := os.WriteFile(src, []byte("URIs: http://archive.ubuntu.com/ubuntu/\nURIs: http://security.ubuntu.com/ubuntu/\n"), 0o644); err != nil {
@@ -302,9 +311,9 @@ echo "$* from $(grep -o '//[a-z.]*archive' "$SRC")"
 			}
 			// macOS's sed wants a suffix after -i
 			cmd := exec.Command(dash, "-c", strings.NewReplacer("/etc/apt/sources.list.d/ubuntu.sources", src, "sed -i ", "sed -i.bak ").Replace(string(m[1])))
-			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "SRC="+src, "BAD="+bad)
-			if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
-				t.Errorf("%s, mirror in a sync: %s: %v\n%swant\n%s", f, bad, err, out, want)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "SRC="+src, "FAIL="+c.fail, "BAD="+c.bad)
+			if out, err := cmd.CombinedOutput(); (err == nil) != c.ok || string(out) != c.want {
+				t.Errorf("%s, %s: %v\n%swant\n%s", f, c.name, err, out, c.want)
 			}
 		}
 	}
