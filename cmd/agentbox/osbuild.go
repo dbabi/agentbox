@@ -16,9 +16,8 @@ import (
 )
 
 // cmdOsbuild is `agentbox osbuild fetch lists|plan|debs`, the one command an osbuild-fetch@ unit runs (#739): apt
-// against the unit's work dir and the apt config bound at /etc/apt. rootd and the root CLI start the unit and read what
-// it wrote; apt's output stays in the unit's journal. --props prints a mode's unit properties, one per line, for the
-// gate's probe unit.
+// against the unit's work dir and the apt config bound at /etc/apt. rootd starts the unit and reads what it wrote; apt's
+// output stays in the unit's journal. --props prints a mode's unit properties, one per line, for the gate's probe unit.
 func cmdOsbuild(args []string) error {
 	if len(args) < 2 || args[0] != "fetch" {
 		return errors.New("osbuild: expected fetch lists|plan|debs")
