@@ -227,8 +227,11 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Tasks and interactive sessions**
 
 - All tasks share the host kernel. A kernel exploit escapes the container. The v2 plan is microVM tasks.
-- The token scan after a session looks for each token as written, in the first 256 MiB of each file and in at most 1 GiB of what a file's git objects inflate to. An encoded token, one spliced together inside a git delta, or one past those limits is missed. So is a token version that the CLI replaced before rootd read it.
-  So is a file the session changed while the box's clock was set back, if the clock was set forward again before the session ended.
+- The token scan after a session looks for each token as written, in the first 256 MiB of each file and in what the git objects there inflate to.
+  It misses an encoded token, one spliced together inside a git delta, and one past that limit.
+  It misses one in a git object hidden from it on purpose, such as behind a damaged object in a packfile (issue #842).
+  It misses a token version that the CLI replaced before rootd read it.
+  It also misses a file the session changed while the box's clock was set back, if the clock was set forward again before the session ended.
 - `agentbox attach` asks your terminal whether it decodes UTF-8 once, at the start. A terminal switched out of UTF-8 mode by hand during the session reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
 - Only listed files in `session-home` are control paths: the CLIs' instruction files and what the shells, editors, pagers, Python, ssh, git and go read at startup.
   Another tool's per-user config, or a cache that a tool trusts, is not. A session can plant one, and a later attach runs it when you use that tool.
