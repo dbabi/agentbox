@@ -1217,9 +1217,11 @@ func (t *tasks) agentLive(uid uint32) bool {
 // userPodman is one podman call of agent a in its user manager, so podman's pause process lands there (§4.2), for at
 // most d. --pipe brings podman's own words into the error. As in an app's calls (podmanArgv), TMPDIR is the agent's own
 // store: podman load copies the archive there first, and the default, the host's /var/tmp, is outside every qgroup.
+// MemoryHigh= bounds the call's page cache. A load of the task image (#757) would fill the agent's share of memory with it
+// (#218), and when a slow disk can't take it in time, the kernel kills the share's largest process, a live task for one.
 func userPodman(d time.Duration, a Account, args ...string) error {
 	argv := []string{"systemd-run", "--user", "-M", "ag-" + a.Name + "@", "--pipe", "--wait", "--quiet", "--collect",
-		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(d.Seconds())), "--setenv=TMPDIR=" + a.Storage, task.Podman}
+		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(d.Seconds())), "-p", "MemoryHigh=256M", "--setenv=TMPDIR=" + a.Storage, task.Podman}
 	if err := runFor(d+5*time.Second, append(argv, args...)...); err != nil {
 		return fmt.Errorf("podman %s as ag-%s: %w", args[0], a.Name, err)
 	}

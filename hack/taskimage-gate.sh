@@ -18,7 +18,8 @@
 # checks   A task's container runs the recorded digest, with --pull=never and no mount of the host's /usr or /etc, and so
 #          does an attach session's. hack/taskimage-tools.sh runs each tool in a task. #522: the CA bundle is root's, and
 #          the task can't write it. One byte appended to the archive refuses a new agent's load, IMAGE_RECORD_SHA256,
-#          and its podman holds no image; with that byte gone, the agent gets the image. After a reboot a task runs.
+#          and its podman holds no image; with that byte gone, the agent gets the image, by a load whose page cache is
+#          bounded (#218). After a reboot a task runs.
 # fetch    #336 C.2: a task's curl fetches https://registry.npmjs.org/left-pad and https://pypi.org/simple/pip/ through
 #          the egress proxy, with both on common.list.
 # clis     hack/cli-gate.sh checks on this box, whose tasks run the image it built (its lines are in .vm/cli-gate.txt).
@@ -219,9 +220,14 @@ check "one byte appended to the archive: a new agent's load is refused IMAGE_REC
 check "  ... an agent that has the image still runs a task" 'runs ti true'
 check "  ... and the box builds the image again" 'i=0; until [ "$(img state)" = building ]; do i=$((i+1)); [ $i -lt 60 ] || { $B status; exit 1; }; sleep 0.5; done'
 truncate -s -1 $IMG/$ID.tar
+# high: memory.high of the unit that loads tj's image, once it runs
+high() { i=0; until p=$(pgrep -of "^/usr/bin/podman load") && cat "/sys/fs/cgroup$(cut -d: -f3 /proc/$p/cgroup)/memory.high" > $G/high; do i=$((i+1)); [ $i -lt 3000 ] || return; sleep 0.2; done; }
+rm -f $G/high; high 2>/dev/null & H=$!
 check "  ... with that byte gone and rootd started again, that build ends with nothing left, and tj gets the image and runs a task" '
   restart_rootd && reaches ready 600 && [ "$(row | cut -d" " -f3)" = "$CFG" ] && [ "$(ls -A $IMG)" = "$ID.tar" ] && [ -z "$(systemctl list-units --plain --no-legend "osbuild-image@*" "osbuild-fetch@task-*")" ] &&
   only tj "$CFG" && runs tj true && [ "$(img agents)" = "[\"ti\",\"tj\"]" ]'
+wait $H
+check "  ... that load ran with a bound on its page cache, so it can't fill tj's share of memory with it (#218)" 'echo "memory.high $(cat $G/high)"; [ "$(cat $G/high)" = 268435456 ]'
 check "agent remove tj" '$B agent remove --name tj'
 EOF
   postlude; } | guest

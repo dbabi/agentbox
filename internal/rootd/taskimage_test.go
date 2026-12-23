@@ -320,6 +320,22 @@ func TestTaskImageLoadFails(t *testing.T) {
 	}
 }
 
+// A load runs in the agent's user manager, so within its share of memory and beside its live tasks (#218): MemoryHigh=
+// bounds the page cache of the gigabytes it reads and writes. Its copy of the archive goes to the agent's own store.
+func TestUserPodman(t *testing.T) {
+	bin := t.TempDir()
+	out := filepath.Join(bin, "argv")
+	must(t, os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/sh\necho \"$*\" >'"+out+"'\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	must(t, userPodman(time.Minute, Account{Name: "a1", Storage: "/s/a1"}, "load", "-q", "-i", "/i.tar"))
+	got, err := os.ReadFile(out)
+	must(t, err)
+	if want := "--user -M ag-a1@ --pipe --wait --quiet --collect -p RuntimeMaxSec=60 -p MemoryHigh=256M --setenv=TMPDIR=/s/a1 " +
+		task.Podman + " load -q -i /i.tar\n"; string(got) != want {
+		t.Errorf("systemd-run %swant        %s", got, want)
+	}
+}
+
 // #757's gate: one byte appended to the recorded archive refuses the load for a new agent, IMAGE_RECORD_SHA256, before
 // its podman reads it. An agent that has the image still runs, and the box builds the image again.
 func TestTaskImageRecordSHA256(t *testing.T) {
