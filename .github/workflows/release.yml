@@ -25,7 +25,7 @@ jobs:
           # cache another workflow run wrote
           cache: false
       # ci.yml's unit job's packages: GitHub sets CI=true, so a test whose tool is missing fails instead of skipping
-      - run: sudo apt-get update && sudo apt-get install -y minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf nodejs
+      - run: hack/ci-apt.sh minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf nodejs
       - run: go vet ./... && go test ./...
       - name: build unsigned
         run: |
