@@ -222,6 +222,7 @@ A refusal prints rootd's reply, whose `error` says why:
 |---|---|
 | `busy: no apt lists snapshot, or one over 7 days old` | rootd fetches the lists now. Ask again in a minute. If the answer stays the same, `sudo journalctl -u agentbox-rootd.service \| grep 'lists refresh'` says why: no network, a list its origin's key did not sign, or a mirror with older lists than the box has seen. |
 | `busy: pnd_<id> holds the OS lock for gen-N (<state>)` | Another change is under way. Wait until it has ended ([below](#one-os-change-at-a-time)). |
+| `busy: the quota fence is up` | rootd repairs the disk quota counts, for example after a commit deleted an old generation. Ask again once `agentbox quota check` reports `"fenced":false`. |
 | `INVALID_ARGS: <package>: the apt lists have no such package or version` | No signed list has that package, or that version of it. |
 | `INVALID_ARGS: <package>: no such package is installed` | A `--remove` names a package the running generation does not have. |
 | `INVALID_ARGS: nothing to install or remove` | The package is already at its newest version. |

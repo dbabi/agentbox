@@ -261,12 +261,14 @@ trial() {
   wait_boot "$old" 900 || die "$1: no SSH after the trial reboot"
   commits "$1"
 }
-# commits NAME: the box runs the trial E; health finds it healthy, and rootd starts the unit that commits it and ends its row
+# commits NAME: the box runs the trial E; health finds it healthy, and rootd starts the unit that commits it and ends its
+# row. That unit then prunes and has rootd check qgroups, whose rescan refuses the next apply as busy: wait for its end.
 commits() {
   check "$1: boots $M (rootflags=subvol=@$M)" 'vssh grep -qw "rootflags=subvol=@$M" /proc/cmdline'
   wait_root 420 "[ \"\$(cat /bootpart/agentbox/committed)\" = $E ] && test ! -e /var/lib/agentbox/os/pending.json" || :
   check "$1: osbuild-apply@$M committed $E" '[ "$(committed)" = "$E" ] && vssh "grub-editenv /boot/grub/grubenv list" | grep -qx "saved_entry=$E" && echo "journalctl -b -o cat -u osbuild-apply@$M.service" | root | grep -qxF "os: committed $E"'
   check "$1: its row $OP is executed" 'ended "executed {\"gen\":${M#gen-}}"'
+  wait_root 600 "! systemctl is-active -q osbuild-apply@$M.service" || die "$1: osbuild-apply@$M still runs 10 minutes after its commit"
   clean_root "$1"
   status
 }
@@ -440,8 +442,6 @@ EOF
   [ "$ENC" = none ] || check "cycle 2: LUKS unlocked by clevis from the nspawn-built initrd" "vssh 'journalctl -b -o cat' | grep -q 'Finished systemd-cryptsetup@croot.service' && echo 'journalctl -b -t clevis-luks-askpass -o cat' | root | grep -q '^Unlocked '"
   qstore || die "cycles: could not make the 1/999 test store" # before the prune: no assign or rescan after it
   build --reinstall --install base-files --install apt; trial "cycle 3"
-  # the unit that commits the trial prunes after it, and then has rootd check qgroups: wait for its end
-  wait_root 600 "! systemctl is-active -q osbuild-apply@$M.service" || :
   check "cycle 3: gen-$O pruned with its boot dir, gone from grub.cfg" 'echo "test ! -e /bootpart/agentbox/gens/gen-$O && ! grep -q agentbox-gen-$O- /boot/grub/grub.cfg && ! btrfs subvolume list / | grep -qw @gen-$O" | root'
   # #209: Linux drops @gen-$O after the commit and can mark qgroups inconsistent at the very end, so 1/N and 2/0 limit
   # nothing. The unit waits for that and has rootd check at once; rootd's 5-minute timer has not run yet here.
