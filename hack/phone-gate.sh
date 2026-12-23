@@ -99,15 +99,11 @@ VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install serve passkeys phone undo page
 OUT="$VM/phone-gate.txt" LOG="$VM/phone-gate.log"
 A=/var/lib/agentbox/current/bin/agentbox
-# the page stage's browser: Chrome for Testing for mac-arm64, pinned by its version and its zip's SHA-256
-CFT_VERSION=158.0.8127.107 CFT_SHA256=e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
 die() { log "ABORT $*"; exit 1; }
-# hcheck NAME CMD...: CMD runs on the Mac; PASS if it exits 0
-hcheck() { n=$1; shift; if "$@" >>"$LOG" 2>&1; then log "PASS $n"; else log "FAIL $n"; fi; }
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
 bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
@@ -123,24 +119,9 @@ guest() {
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-# laptop: $L, the Mac's side as the laptop CLI runs it: agentbox built from this checkout, stub git, less, more and vi
-# that log their names and fail, a logging ssh-keygen, and an ssh config with the VM key, boxadmin's. mac NAME CMD...:
-# that agentbox's CMD, with yes typed, into $L/NAME.out, .err and .rc; confirm NAME KEY REG is its passkey confirm of
-# REG, and lapprove NAME KEY ID its approve of ID, signed with KEY. Call them with || :, so set -e lets them write .rc
-laptop() {
-  L=$(mktemp -d /tmp/agentbox-phone.XXXXXX)
-  mkdir -p "$L/bin" "$L/home"
-  go build -o "$L/agentbox" ./cmd/agentbox || die "build the Mac's agentbox"
-  for p in git less more vi; do printf '#!/bin/sh\necho %s >> "%s/ran"\nexit 1\n' "$p" "$L" > "$L/bin/$p"; done
-  printf '#!/bin/sh\necho "ssh-keygen $*" >> "%s/keygen"\nexec /usr/bin/ssh-keygen "$@"\n' "$L" > "$L/bin/ssh-keygen"
-  chmod 0755 "$L/bin/"*
-  { printf 'Host pgbox\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$((2222 + ${AGENTBOX_VM_ID:-0}))" "$VM/id_vm"
-    printf '  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n  ConnectTimeout 10\n'; } > "$L/ssh.conf"
-}
-mac() { n=$1; shift; rm -f "$L/keygen"; printf 'yes\n' | env -i PATH="$L/bin:/usr/bin:/bin" HOME="$L/home" TERM=dumb "$L/agentbox" "$@" > "$L/$n.out" 2> "$L/$n.err"
-  echo $? > "$L/$n.rc"; cat "$L/$n.out" "$L/$n.err" >>"$LOG"; }
-confirm() { mac "$1" passkey confirm --box pgbox --ssh-config "$L/ssh.conf" --key "$2" "$3"; }
-lapprove() { mac "$1" approve --box pgbox --ssh-config "$L/ssh.conf" --key "$2" "$3"; }
+# hcheck, standin, guestbin, laptop, mac, confirm, lapprove and the browser: the Mac's half, app-gate.sh's too
+# shellcheck source=hack/phone-gate/host.sh
+. hack/phone-gate/host.sh
 
 for s; do case $s in
 install)
@@ -174,23 +155,7 @@ check "  ... os health passes it" 'healthy'
 check "  ... phone setup refuses, naming the missing CLI" '! $A phone setup >$G/s.out 2>&1 && grep -q "no tailscale CLI" $G/s.out'
 echo "fails=$fails"
 EOF
-  # the stand-in, in rootd's writable state (its sandbox keeps the rest read-only), and rootd pointed at it
-  hack/vm.sh ssh 'cat > /tmp/ts-standin' < hack/phone-gate/tailscale
-  root >>"$LOG" 2>&1 <<'EOF' || die "could not install the stand-in tailscale CLI"
-set -e
-T=/var/lib/agentbox/test-tailscale B=agentbox.tail1234.ts.net
-install -d -m 0700 $T && install -m 0755 /tmp/ts-standin $T/tailscale
-cat > $T/status.json <<J
-{"Version": "1.92.3", "BackendState": "Running", "Self": {"HostName": "agentbox", "DNSName": "$B.", "Online": true},
- "CurrentTailnet": {"Name": "gate", "MagicDNSSuffix": "tail1234.ts.net", "MagicDNSEnabled": true}, "CertDomains": ["$B"]}
-J
-printf '{"ControlURL": "https://controlplane.tailscale.com", "RunSSH": false, "RunWebClient": false, "WantRunning": true, "CorpDNS": true}\n' > $T/prefs.json
-echo '{}' > $T/serve.json
-for f in status prefs serve; do cp $T/$f.json $T/$f.ok; done
-mkdir -p /etc/systemd/system/agentbox-rootd.service.d
-printf '[Service]\nEnvironment=AGENTBOX_TEST_TAILSCALE=%s/tailscale\n' $T > /etc/systemd/system/agentbox-rootd.service.d/90-phone-gate.conf
-systemctl daemon-reload && systemctl restart agentbox-rootd.service
-EOF
+  standin
   guest <<'EOF'
 no_health_timer
 check "#344 the stand-in's tailscaled runs, with an empty serve config: off" '[ "$(state)" = "off " ] && $A phone status | grep -q "the serve config is empty"'
@@ -383,10 +348,8 @@ check "  ... while the admin still runs pending list" 'runuser -u boxadmin -- $A
 echo "fails=$fails"
 EOF
   # registration: the software authenticator for the VM, the Mac's own CLI, its ssh config with the VM key, gate2's key
-  GA=$(cat "$VM/arch" 2>/dev/null || echo arm64)
   laptop
-  CGO_ENABLED=0 GOOS=linux GOARCH=$GA go build -o "$VM/authn" ./hack/phone-gate/authn || die "build the software authenticator"
-  hack/vm.sh ssh 'cat > /tmp/authn' < "$VM/authn" || die "copy the software authenticator"
+  guestbin authn
   ssh-keygen -q -t ed25519 -N "" -C phone-gate-gate2 -f "$L/gate2" < /dev/null
   guest <<'EOF'
 no_health_timer
@@ -523,9 +486,7 @@ EOF
 phone)
   up
   CHECKED=1
-  GA=$(cat "$VM/arch" 2>/dev/null || echo arm64)
-  CGO_ENABLED=0 GOOS=linux GOARCH=$GA go build -o "$VM/authn" ./hack/phone-gate/authn || die "build the software authenticator"
-  hack/vm.sh ssh 'cat > /tmp/authn' < "$VM/authn" || die "copy the software authenticator"
+  guestbin authn
   guest <<'EOF'
 no_health_timer
 : > /tmp/gate-check.log # this stage's check output goes to the log at its end; it holds no token or key
@@ -686,9 +647,7 @@ EOF
 undo)
   up
   CHECKED=1
-  GA=$(cat "$VM/arch" 2>/dev/null || echo arm64)
-  CGO_ENABLED=0 GOOS=linux GOARCH=$GA go build -o "$VM/authn" ./hack/phone-gate/authn || die "build the software authenticator"
-  hack/vm.sh ssh 'cat > /tmp/authn' < "$VM/authn" || die "copy the software authenticator"
+  guestbin authn
   guest <<'EOF'
 no_health_timer
 : > /tmp/gate-check.log # this stage's check output goes to the log at its end; it holds no token or key
@@ -766,36 +725,22 @@ EOF
 page)
   up
   CHECKED=1
-  [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || die "the page stage runs pinned Chrome for Testing for an Apple Silicon Mac"
-  # pinned Chrome for Testing, kept beside the ISOs; the download is checked against its SHA-256 before it unpacks
-  CD=${AGENTBOX_ISO_DIR:-$VM}/cft-$CFT_VERSION CHROME="Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
-  if [ ! -x "$CD/x/chrome-mac-arm64/$CHROME" ]; then
-    rm -rf "$CD.new" && mkdir -p "$CD.new/x" &&
-      curl -fsS -m 900 -o "$CD.new/chrome.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/mac-arm64/chrome-mac-arm64.zip" &&
-      [ "$(shasum -a 256 "$CD.new/chrome.zip" | cut -d ' ' -f 1)" = "$CFT_SHA256" ] && ditto -x -k "$CD.new/chrome.zip" "$CD.new/x" && mv "$CD.new" "$CD" ||
-      die "Chrome for Testing $CFT_VERSION: no download, or not the pinned SHA-256"
-  fi
-  GA=$(cat "$VM/arch" 2>/dev/null || echo arm64)
+  chrome
   laptop
-  CGO_ENABLED=0 GOOS=linux GOARCH=$GA go build -o "$VM/front" ./hack/phone-gate/front || die "build the stand-in front"
-  go build -o "$L/cdp" ./hack/phone-gate/cdp || die "build the browser driver"
-  hack/vm.sh ssh 'cat > /tmp/front' < "$VM/front" || die "copy the stand-in front"
+  guestbin front
   guest <<'EOF'
 no_health_timer
 : > /tmp/gate-check.log # this stage's check output goes to the log at its end; it holds no token or key
 E=$M/gate-effect RS=/run/systemd/system
-install -m 0755 /tmp/front $G/front && install -d -m 0700 $E && rm -f "${E:?}"/* $G/spki
+install -d -m 0700 $E && rm -f "${E:?}"/*
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d
 printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_GATE_EFFECT=%s AGENTBOX_TEST_APPS=ph/ph\n' $E > $RS/agentbox-rootd.service.d/50-phone.conf
 printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-phone.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
 $A agent list | grep -q '"name":"ph"' || $A agent add --name ph >/dev/null
-# the stand-in front, as root as tailscaled runs, on what the stand-in tailscale reports; and the hostile app for /x
-systemctl stop phone-gate-front.service 2>/dev/null; systemctl reset-failed phone-gate-front.service 2>/dev/null
-systemd-run -q --unit=phone-gate-front $G/front -serve $TS/serve.json -box $BOX -listen 127.0.0.1:8445 -spki $G/spki -hostile 127.0.0.1:8099
-for i in $(seq 50); do [ -s $G/spki ] && break; sleep 0.2; done
+front_up
 check "#354 the phone path is ready, and the stand-in front serves the page from approvald on https://$BOX/" '[ "$(state)" = "ready " ] &&
-  curl -sk -m 10 --resolve $BOX:8445:127.0.0.1 https://$BOX:8445/ | grep -q "<title>agentbox approval</title>"'
+  front https://$BOX/ | grep -q "<title>agentbox approval</title>"'
 check "#354 only uid 0 reaches 127.0.0.1:43100: nobody and boxadmin get no page, root does" '! runuser -u nobody -- curl -s -m 5 -o /dev/null http://127.0.0.1:43100/ &&
   ! runuser -u boxadmin -- curl -s -m 5 -o /dev/null http://127.0.0.1:43100/ && curl -s -m 5 -o /dev/null http://127.0.0.1:43100/'
 echo "SPKI $(cat $G/spki)"
@@ -803,19 +748,9 @@ echo "fails=$fails"
 EOF
   SPKI=$(sed -n 's/^SPKI //p' "$VM/guest.out")
   [ -n "$SPKI" ] || die "the stand-in front gave no key; see $LOG"
-  # the box's name reaches the front through an SSH tunnel bound to the Mac's loopback; no other name resolves
-  MP=$((9440 + ${AGENTBOX_VM_ID:-0}))
-  hack/vm.sh ssh -N -o ExitOnForwardFailure=yes -L "127.0.0.1:$MP:127.0.0.1:8445" 2>>"$LOG" &
-  TUN=$!
-  mkdir -m 0700 "$L/c"
-  "$L/cdp" serve -sock "$L/c/s" -chrome "$CD/x/chrome-mac-arm64/$CHROME" -profile "$L/profile" -map "agentbox.tail1234.ts.net=127.0.0.1:$MP" -spki "$SPKI" 2>>"$LOG" &
-  CDP=$!
-  for _ in $(seq 100); do [ -S "$L/c/s" ] && break; sleep 0.2; done
-  b() { "$L/cdp" -sock "$L/c/s" "$@"; }
-  # shows TEXT: the page's status starts with TEXT within 30 s. lines: the page's shown lines, one a line. same NAME:
-  # they are render.Single's lines of the P in $L/NAME.json, the reply to approve.sock's pending.get the box gave the
-  # gate as approvald
-  shows() { b wait "document.getElementById('status').textContent.startsWith($(printf %s "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'))" 30; }
+  browser "$SPKI" agentbox.tail1234.ts.net
+  # lines: the page's shown lines, one a line. same NAME: they are render.Single's lines of the P in $L/NAME.json, the
+  # reply to approve.sock's pending.get the box gave the gate as approvald
   lines() { b eval "['header','fields','text','footer'].map(k => document.getElementById(k).textContent).join('\n')" | python3 -c 'import json,sys; print(json.load(sys.stdin))'; }
   same() { "$L/cdp" render < "$L/$1.json" > "$L/want.txt" && lines > "$L/got.txt" && cat "$L/want.txt" "$L/got.txt" && cmp "$L/want.txt" "$L/got.txt"; }
   U="https://agentbox.tail1234.ts.net"
@@ -912,7 +847,7 @@ cp $TS/serve.json $G/serve.page
 echo "TM $(($(date +%s) * 1000))"
 tsed serve.json 'm["Web"][B + ":443"]["Handlers"]["/x"] = {"Proxy": "http://127.0.0.1:8099"}'
 check "PLAN-G14 the stand-in gains /x, which serves a hostile page: the phone path is bad (mount)" '[ "$(state)" = "bad mount" ] &&
-  curl -sk -m 10 --resolve $BOX:8445:127.0.0.1 https://$BOX:8445/x/ | grep -q hostile'
+  front https://$BOX/x/ | grep -q hostile'
 echo "H2 $(h $P2)"
 echo "fails=$fails"
 EOF
@@ -959,7 +894,7 @@ check "PLAN-G14   ... and P2 runs once, signed boxadmin:ssh" 'for i in $(seq 50)
 cp $G/serve.page $TS/serve.json
 check "PLAN-G14 with /x gone, the phone path stays bad: origin_tainted, until phone setup runs again (#646)" '[ "$(state)" = "bad origin_tainted" ]'
 check "#646   ... approvald answers the worker's script URL with its worker, which unregisters itself, for scope /" '
-  curl -sk -m 10 --resolve $BOX:8445:127.0.0.1 -H "Service-Worker: script" -D $G/sw.h https://$BOX:8445/x/sw.js | grep -qF "self.registration.unregister()" &&
+  front -H "Service-Worker: script" -D $G/sw.h https://$BOX/x/sw.js | grep -qF "self.registration.unregister()" &&
   tr -d "\r" < $G/sw.h | grep -qix "service-worker-allowed: /" && tr -d "\r" < $G/sw.h | grep -qix "content-type: text/javascript"'
 P3=$(ask $T file.write '{"path":"/srv/ph/p3","content":"three"}')
 echo "P3 $P3"
@@ -1022,8 +957,7 @@ check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 cat /tmp/gate-check.log >&2
 echo "fails=$fails"
 EOF
-  b stop >>"$LOG" 2>&1 || :
-  kill "$CDP" "$TUN" 2>/dev/null || :
+  unbrowser
   hcheck "#354 the stub git, less, more and vi never ran" sh -c "[ ! -e '$L/ran' ]"
   rm -rf "${L:?}"
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :

@@ -1,11 +1,13 @@
-// Command front is hack/phone-gate.sh's stand-in for tailscaled's HTTPS front on the box (#354): no tailnet, no login
-// and no key of anyone's. It serves https://<box>/ as Tailscale serve would, from the stand-in tailscale CLI's own
-// serve.json, read at each request: the handlers of <box>:443, each Proxy one to its target with its mount stripped,
-// the longest mount first. Run it as root, as tailscaled runs, since only uid 0 may reach approvald's 127.0.0.1:43100.
+// Command front is hack/phone-gate.sh's and hack/app-gate.sh's stand-in for tailscaled's HTTPS front on the box (#354,
+// #749): no tailnet, no login and no key of anyone's. It serves each https address of the stand-in tailscale CLI's own
+// serve.json as Tailscale serve would, all of them on one port, told apart by the Host header: <box>:443, <box>:<port>
+// for an app's, and a Service's own name. It reads the file at each request: the handlers of the address, each Proxy
+// one to its target with its mount stripped, the longest mount first. Run it as root, as tailscaled runs, since only
+// uid 0 may reach approvald's 127.0.0.1:43100 and an app's ingress port.
 //
 //	front -serve FILE -box BOX -listen 127.0.0.1:PORT -spki FILE [-hostile 127.0.0.1:PORT]
 //
-// Its certificate is one it makes at start for BOX, with a key that lives in its memory only; -spki gets the base64
+// Its certificate is one it makes at start for BOX's tailnet, with a key that lives in its memory only; -spki gets the base64
 // SHA-256 of that public key, which the gate's browser takes as valid. -hostile also serves the gate's hostile app,
 // for a /x mount: a page, and a service worker that asks for scope / and answers every navigation with that page
 // itself, so approvald's page never loads while it lives; it passes every other request through. Each request it
@@ -81,20 +83,21 @@ func main() {
 			})))
 		}()
 	}
-	srv := &http.Server{Addr: *listen, Handler: front{*serveFile, *box}, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
+	srv := &http.Server{Addr: *listen, Handler: front{*serveFile}, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
 		ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("front: https://%s/ on %s", *box, *listen)
 	log.Fatal(srv.ListenAndServeTLS("", ""))
 }
 
-// certificate makes a self-signed certificate for box, its key in memory only, and the base64 SHA-256 of its public
-// key.
+// certificate makes a self-signed certificate for box and every other name of its tailnet, a Service's, its key in
+// memory only, and the base64 SHA-256 of its public key.
 func certificate(box string) (tls.Certificate, string, error) {
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, "", err
 	}
-	t := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: box}, DNSNames: []string{box},
+	_, tailnet, _ := strings.Cut(box, ".")
+	t := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: box}, DNSNames: []string{box, "*." + tailnet},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, t, t, &k.PublicKey, k)
@@ -109,12 +112,15 @@ func certificate(box string) (tls.Certificate, string, error) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k}, base64.StdEncoding.EncodeToString(sum[:]), nil
 }
 
-type front struct{ serve, box string }
+type front struct{ serve string }
 
 // handler is one serve.json handler: Tailscale's Proxy, Text or Path. The front serves Proxy and Text.
 type handler struct {
 	Proxy, Text, Path string
 }
+
+// web is serve.json's Web, the box's or a Service's: "<name>:<port>" to its handlers by mount.
+type web map[string]struct{ Handlers map[string]handler }
 
 func (f front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rw := &status{ResponseWriter: w, code: 200}
@@ -146,24 +152,32 @@ func (f front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// route is the longest mount of <box>:443 that holds r's path, and its handler.
+// route is the longest mount that holds r's path at the address r names, and its handler: an address with no port is
+// :443's, and one no entry serves has none.
 func (f front) route(r *http.Request) (string, handler, error) {
-	host, _, _ := strings.Cut(r.Host, ":")
-	if host != f.box {
-		return "", handler{}, errors.New("not the box's name")
+	addr := r.Host
+	if !strings.Contains(addr, ":") {
+		addr += ":443"
 	}
 	b, err := os.ReadFile(f.serve)
 	if err != nil {
 		return "", handler{}, err
 	}
 	var sc struct {
-		Web map[string]struct{ Handlers map[string]handler }
+		Web      web
+		Services map[string]struct{ Web web }
 	}
 	if err := json.Unmarshal(b, &sc); err != nil {
 		return "", handler{}, err
 	}
+	handlers := sc.Web[addr].Handlers
+	for _, s := range sc.Services {
+		if w, ok := s.Web[addr]; ok {
+			handlers = w.Handlers
+		}
+	}
 	best := ""
-	for m := range sc.Web[f.box+":443"].Handlers {
+	for m := range handlers {
 		if (m == "/" || r.URL.Path == m || strings.HasPrefix(r.URL.Path, strings.TrimSuffix(m, "/")+"/")) && len(m) > len(best) {
 			best = m
 		}
@@ -171,7 +185,7 @@ func (f front) route(r *http.Request) (string, handler, error) {
 	if best == "" {
 		return "", handler{}, errors.New("no handler")
 	}
-	return best, sc.Web[f.box+":443"].Handlers[best], nil
+	return best, handlers[best], nil
 }
 
 type status struct {
