@@ -54,6 +54,8 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
+# less @aio: io_uring makes sockets too, and RestrictAddressFamilies= filters socket(2) only (systemd.exec(5))
+SystemCallFilter=~@aio
 # mknodat: the per-task witness FIFO (§5.6)
 SystemCallFilter=mknodat
 SystemCallArchitectures=native

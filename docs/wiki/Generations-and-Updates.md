@@ -232,7 +232,7 @@ How rootd fetches the lists:
 - It gives a lists unit a copy of the release's apt config, `/var/lib/agentbox/current/apt/`. That config names the three Ubuntu pockets and Tailscale's stable repository, and the one signing key of each. It takes only `tailscale` from Tailscale's repository. It reads no `apt.conf.d` file and no source of the running generation.
 - The unit runs `apt-get update` into its own work directory, with apt's downloads running as `_apt`. rootd then checks each `InRelease` file with `gpgv` against its origin's key, and each `Packages` file against the hashes in its `InRelease`.
 - The units can't reach private addresses: each denies the private ranges of the firewall, but for resolved's DNS stub.
-- They can't see agentbox's state, the brokers' API keys and GitHub token, Tailscale's state or the SSH host keys. They see no process but their own.
+- They can't see agentbox's state, the brokers' API keys and GitHub token, Tailscale's state, the SSH host keys or the password hashes. They see no process but their own.
 - They can open no Unix socket, so they can't reach any socket that trusts root, such as rootd's admin socket.
 
 ### Step 2: sign it on your laptop

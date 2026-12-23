@@ -56,5 +56,7 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
+# less @aio: io_uring makes sockets too, and RestrictAddressFamilies= filters socket(2) only (systemd.exec(5))
+SystemCallFilter=~@aio
 SystemCallArchitectures=native
 UMask=0077
