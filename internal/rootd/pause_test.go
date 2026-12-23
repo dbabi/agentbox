@@ -169,6 +169,7 @@ func TestEnsurePodmanReset(t *testing.T) {
 		name    string
 		live    string   // app.slice's cgroup.events; "" is one that can't be read
 		other   bool     // podman's failure isn't about its state
+		fence   bool     // the quota fence is up, so the user manager is frozen
 		stopErr error    // the user manager's stop
 		now     Accounts // the agents once the reset got agentMu, if agent.remove retired this one before
 		errs    []string // in the refusal; none is a start
@@ -179,6 +180,7 @@ func TestEnsurePodmanReset(t *testing.T) {
 		{name: "a unit runs", live: "populated 1\n", errs: []string{stuck}, left: all},
 		{name: "a cgroup that can't be read", errs: []string{stuck}, left: all},
 		{name: "another failure", live: "populated 0\n", other: true, errs: []string{"failure 1"}, calls: []string{stop, start}, left: "systemd"},
+		{name: "the quota fence", live: "populated 0\n", fence: true, errs: []string{stuck, "the quota fence is up"}, left: all},
 		{name: "a user manager that won't stop", live: "populated 0\n", stopErr: errors.New("job timed out"), errs: []string{stuck, "job timed out"},
 			calls: []string{stop}, left: all},
 		{name: "an agent removed meanwhile", live: "populated 0\n", now: noAccounts{}, errs: []string{stuck, accounts.ErrNotFound.Error()}, calls: []string{stop}, left: "systemd"},
@@ -200,6 +202,7 @@ func TestEnsurePodmanReset(t *testing.T) {
 			}
 			var calls []string
 			s := &server{tasks: r.t}
+			s.fenced.Store(c.fence)
 			r.t.podmanReset = s.agentReset
 			s.cfg.Systemctl = func(args ...string) ([]byte, error) {
 				if s.agentMu.TryLock() { // an account step's enable-linger would start the manager
