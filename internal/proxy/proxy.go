@@ -1,11 +1,11 @@
 // Package proxy is agentbox-proxy (ARCHITECTURE.md §6.2): the egress path of every task and app. It holds no secrets.
-// Each connection on a task's proxy.sock (bound through internal/gate) carries one HTTP request. A CONNECT to a host:port
-// on the agent's allowlist is resolved by rootd, dialed only at rootd's answers, recorded as taint on the task with an
-// auditd ACK before any byte flows, and then tunneled as bytes: no TLS interception, no redirects. An origin-form
-// /_cache/ request is the Go module cache's (internal/proxy/gocache). Anything else gets a §5.6 refusal in the CONNECT
-// format. An attach session's socket only refuses (#90): no allowlist applies to it, and /_cache/ gets a bare 404. An
-// app's egress.sock (#750) takes the same CONNECT, off the app's own signed list alone, and records it as CONNECT, not
-// as taint, since an app is an untrusted end to begin with; /_cache/ gets the bare 404 there too.
+// Each connection on a task's proxy.sock (bound through internal/gate) carries one HTTP request. A CONNECT to a
+// host:port on the agent's allowlist is resolved by rootd, dialed only at rootd's answers, recorded as taint on the
+// task with an auditd ACK before any byte flows, and then tunneled as bytes: no TLS interception, no redirects. An
+// origin-form /_cache/ request is the Go module cache's (internal/proxy/gocache). Anything else gets a §5.6 refusal in
+// the CONNECT format. An attach session's socket only refuses (#90): no allowlist applies to it, and /_cache/ gets a
+// bare 404. An app's egress.sock (#750) takes the same CONNECT, off the app's own signed list alone, and records it as
+// CONNECT, not as taint, since an app is an untrusted end to begin with; /_cache/ gets the bare 404 there too.
 package proxy
 
 import (
@@ -52,8 +52,8 @@ func (h Holder) allowed(l *resolve.Lists, e resolve.Entry) bool {
 	return l.Allowed("proxy", h.Agent, e)
 }
 
-// offList is EGRESS_NOT_ALLOWLISTED's what for h and e: an app's list changes only with a deploy, and a deputy host gets
-// next human, since only a human adds one (§6.2).
+// offList is EGRESS_NOT_ALLOWLISTED's what for h and e: an app's list changes only with a deploy, and a deputy host
+// gets next human, since only a human adds one (§6.2).
 func (h Holder) offList(e resolve.Entry) string {
 	switch {
 	case h.App != 0:
@@ -108,9 +108,9 @@ type tunnelOf struct {
 	up net.Conn
 }
 
-// MaxConns is how many connections, so tunnels, one proxy.sock or egress.sock serves at once. §2.1's 8 for a per-task socket
-// would hang npm for good: it keeps up to 15 keep-alive tunnels open per registry, so its fetches on the sockets past
-// the cap wait on tunnels that never close (#285).
+// MaxConns is how many connections, so tunnels, one proxy.sock or egress.sock serves at once. §2.1's 8 for a per-task
+// socket would hang npm for good: it keeps up to 15 keep-alive tunnels open per registry, so its fetches on the sockets
+// past the cap wait on tunnels that never close (#285).
 const MaxConns = 64
 
 const (
@@ -218,9 +218,9 @@ func (r *lastErr) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Recheck closes each open tunnel whose agent's lists, or whose app's own, no longer allow its entry. rootd's refill cuts
-// an entry's flows only once no list names it (Appendix B), so without this an agent whose list drops an entry that
-// another agent's list still names keeps its tunnels to it. Lists that don't load allow nothing, as at step 1.
+// Recheck closes each open tunnel whose agent's lists, or whose app's own, no longer allow its entry. rootd's refill
+// cuts an entry's flows only once no list names it (Appendix B), so without this an agent whose list drops an entry
+// that another agent's list still names keeps its tunnels to it. Lists that don't load allow nothing, as at step 1.
 func (s *Server) Recheck() {
 	l, err := resolve.LoadLists(s.Egress)
 	if err != nil {
@@ -348,8 +348,8 @@ func (s *Server) refuse(c net.Conn, h Holder, code ops.Code, what string, sub op
 	c.Write(ops.ConnectReply(s.deny(h, ops.Deny(code, what, ops.Slots{By: "proxy", Subject: sub, Expect: expect}), detail)))
 }
 
-// deny records d as a DENY (§9), an app's in the app form, and logs its journal line. It returns d with the id the record
-// holds, which the reply carries.
+// deny records d as a DENY (§9), an app's in the app form, and logs its journal line. It returns d with the id the
+// record holds, which the reply carries.
 func (s *Server) deny(h Holder, d ops.Denial, detail string) ops.Denial {
 	r := ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Task: h.Task, Agent: h.Agent, Subject: d.Subject, Detail: detail}
 	who := "task=" + h.Task
@@ -393,8 +393,9 @@ func tunnel(c net.Conn, br io.Reader, up net.Conn) (sent, got int64) {
 	return sent, got
 }
 
-// Pinned is the Dialer on rootd's resolve socket at this path: internal/dial's pinned dialing, naming the task or the app,
-// so rootd checks the entry against that task's agent or the app's own list, and refuses a task or an app that ended.
+// Pinned is the Dialer on rootd's resolve socket at this path: internal/dial's pinned dialing, naming the task or the
+// app, so rootd checks the entry against that task's agent or the app's own list, and refuses a task or an app that
+// ended.
 type Pinned string
 
 // Dial is Dialer.Dial.

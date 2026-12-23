@@ -133,7 +133,6 @@ Every milestone 5 gate ran on a fresh arm64 UEFI install with Secure Boot on, in
 | The local model behind the keys broker | Built in milestone 7 (issue #287), and its checks ran on a box with the real model. decide's local model runs too, and decide's risk check calls it (issue #31). |
 | Three `os apply` suites at milestone 5's final commit: the power cuts, and the dracut update in Ubuntu's `-proposed` pocket in two modes | Not run to their end in the final regression, while they waited for disk space on the test Mac. Each passed in the rerun after the fixes of two fuzz tests, and again in milestone 6's regression. |
 | The milestone 5 gates in `tpm2+tang`, and on amd64 BIOS except the pinned dialing gate | Not run. The keys gate ran in `tpm2` mode, and the other broker code doesn't touch unlock or boot. |
-| The Go module cache for apps | Not testable yet: apps have no egress socket (issue #750). |
 
 ## Milestone 6: what passed
 

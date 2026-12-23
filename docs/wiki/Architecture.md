@@ -230,7 +230,7 @@ More: [Release Pipeline](Release-Pipeline.md).
 | `agentbox-auditd.service` and its sockets | the release | The audit daemon. Socket-activated: one socket per producer (agentboxd, rootd, proxy, keys, git). |
 | `agentbox-rootd.service` and its sockets | the release | The root daemon: agent accounts, task start and stop, attach sessions, pending operations and approvals, the resolver sockets for the three brokers, the admin socket, the approve socket approvald calls, and the seal socket auditd calls. It starts after auditd and stops before it. At a stop it finishes the requests in flight, for up to 60 s, so their audit records still reach auditd. |
 | `agentboxd.service` and its socket | the release | The task gate: one socket per task, with no network. |
-| `agentbox-proxy.service` and its socket | the release | The egress proxy, as `agentbox-proxy`: one socket per task. Its socket starts it at the first task. |
+| `agentbox-proxy.service` and its socket | the release | The egress proxy, as `agentbox-proxy`: one socket per task, and one per running app that may reach a host. The first task or app starts it. |
 | `agentbox-keys.service` and its socket | the release | The LLM keys broker, as `agentbox-keys`: one socket per task. It starts at boot, and `agentbox secret set` restarts it. |
 | `agentbox-git.service` and its socket | the release | The git service, as `agentbox-git`: the agents' local repos, one socket per task, and the GitHub writes an approver signed. Its socket starts it at the first task or `remote set`, and `agentbox secret set --name github-token` restarts it. |
 | `agentbox-model-fetch.service`, `agentbox-model-fetch.timer` | the release | Fetches the pinned local model, 676 MB, as `agentbox-model`. It can reach only public addresses, and keeps the file only if its size and SHA-256 match the pin. A root step then copies it to `/var/lib/agentbox/models`, read-only. The timer runs it 15 min after boot, then every 15 min until the model is in place. |
@@ -264,7 +264,7 @@ Each service runs as its own Linux user, with only the access it needs.
 | `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Its generation code is built. OS operations for agents are designed (milestone 7). |
 | `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). The agent bus and memory are designed (milestone 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
-| `agentbox-proxy` | `agentbox-proxy` | Tunnels task traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5) |
+| `agentbox-proxy` | `agentbox-proxy` | Tunnels tasks' and apps' traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5; apps, milestone 7) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
 | `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Each write waits for an approver's signature from the laptop (milestone 6). [Git and GitHub](Git-and-GitHub.md) |
 | `agentbox-approvald` | `agentbox-approve` | Serves the phone approval page. Holds no keys. Has no network: it gets its one listener, `127.0.0.1:43100`, from systemd. | Built (milestone 6): the page and its relay of three calls to rootd, tested in headless Chrome, not yet on a phone. [Phone](Phone.md) |
@@ -559,13 +559,16 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### Apps
 
-*Built in part (milestone 7): deploys, builds and pods, and an agent's writes to its app's files. Still designed: exposure on the tailnet, egress, `app.logs`, `app.rollback` and `app.remove`.*
+*Built in part (milestone 7): deploys, builds and pods, and an agent's writes to its app's files. Still designed: exposure on the tailnet, `app.logs`, `app.rollback` and `app.remove`.*
 
 - Agents can deploy small apps.
   Each app runs as a rootless pod with no network. A check at each start refuses to run the app's code if the pod has a way out.
 - Requests reach an app through a socket bridge on loopback, which only root and the box's admins can open.
 - An agent starts, stops and restarts its own apps without a signature.
   An app that ends on its own is stopped, and the admin gets an alert.
+- An app reaches the internet only through the egress proxy, and only the hosts its manifest lists.
+  The approver signs that list with the deploy, so another host needs a new deploy and a new signature. The agent's own list and `common.list` don't count for an app.
+  Inside the app, `HTTPS_PROXY` is `http://127.0.0.1:8080`. An app that lists no host has no proxy and no way out.
 - An app can be exposed on the tailnet only.
   Exposure to the LAN is out of scope for v1.
 - App images build offline, from a content-addressed snapshot of the build context.
@@ -787,6 +790,7 @@ The proxy, the keys broker and the git service use it. For a push, the git servi
 - The proxy holds no secrets.
 
 Built today (milestone 5): the proxy and its Go module cache.
+Milestone 7 adds the apps' sockets.
 Each task's socket takes one request per connection.
 A CONNECT to an IP address, an unlisted name or an LLM vendor host is refused before rootd is asked.
 rootd re-checks the agent's list and resolves the name.
@@ -799,6 +803,14 @@ One more connection gets a `CAP_REACHED` refusal at once, so no client waits on 
 taskrun's forwarder and Go module filter ask again for 5 s first, so a burst from go or several npm installs passes.
 The filter sends at most 16 module requests at once.
 A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHED` refusal too.
+
+An app's socket works the same way, with three differences:
+
+- Only the app's own signed list counts, and an LLM vendor host or a deputy host never passes. Any other host gets `EGRESS_NOT_ALLOWLISTED`, which tells the app's author to deploy it again with the host listed.
+- A connection taints nothing. It gets an audit record of its own, `CONNECT`, with the app, its owner, the host and the port, before any byte flows.
+- The Go module cache answers it `404`.
+
+rootd turns an app's egress on before the app starts, and off before it stops. That closes the app's open connections. The app keeps its egress when the proxy restarts, and after a reboot.
 
 ### The Go module cache
 
@@ -1164,7 +1176,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
 | `internal/image`, `internal/image/pull`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/linediff` | The line diff a file write's approval shows | Built (milestone 7) |
-| `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share | Built (milestone 5) |
+| `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint or an app's record, and tunnels), and the pinned dialer the brokers share | Built (milestone 5; apps, milestone 7) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |
 | `internal/git`, `internal/canary` | The git service (local repos, the push hook, remotes, GitHub writes and their reconcile, taint), and each task's canary and the scan that finds it | Built (milestone 5) |
 | `internal/policy` | The Cedar policies: the default set, the box's custom forbids, the strict check, the digest and the evaluator | Built (milestone 6) |

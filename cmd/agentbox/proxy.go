@@ -31,14 +31,15 @@ const (
 	proxyListLiveWait = 10 * time.Second
 )
 
-// cmdProxy is agentbox-proxy.service (§2, §6.2): the CONNECT egress of every task, and of every app whose signed manifest
-// lists hosts (#750), and the Go module cache behind each task's proxy.sock. It installs the service btrfs seccomp filter
-// first (§2 Common hardening). svc-proxy.sock comes from its .socket unit; on rootd's register it binds the task's
-// proxy.sock in the dir rootd made, on revoke it also closes both ends of the task's tunnels (#525), cancels the task's
-// cache fills and ends the task's DENY records (§9: its DENY_FLOOD), and cache.purge{agent} empties that agent's store
-// and closes it. app.register and app.revoke do the same for an app's egress.sock, which has no cache. Every 5 s it
-// closes the tunnels whose agent's or app's lists dropped their entry (§6.2), and the stores rootd deleted or made again.
-// At start it sweeps the stores and rebinds rootd's live tasks and apps, so both survive a proxy restart (§2.1).
+// cmdProxy is agentbox-proxy.service (§2, §6.2): the CONNECT egress of every task, and of every app whose signed
+// manifest lists hosts (#750), and the Go module cache behind each task's proxy.sock. It installs the service btrfs
+// seccomp filter first (§2 Common hardening). svc-proxy.sock comes from its .socket unit; on rootd's register it binds
+// the task's proxy.sock in the dir rootd made, on revoke it also closes both ends of the task's tunnels (#525), cancels
+// the task's cache fills and ends the task's DENY records (§9: its DENY_FLOOD), and cache.purge{agent} empties that
+// agent's store and closes it. app.register and app.revoke do the same for an app's egress.sock, which has no cache.
+// Every 5 s it closes the tunnels whose agent's or app's lists dropped their entry (§6.2), and the stores rootd deleted
+// or made again. At start it sweeps the stores and rebinds rootd's live tasks and apps, so both survive a proxy restart
+// (§2.1).
 func cmdProxy(args []string) error {
 	if err := hookGuard("proxy"); err != nil { // AGENTBOX_TEST_SUMDB swaps the checksum database's key
 		return err

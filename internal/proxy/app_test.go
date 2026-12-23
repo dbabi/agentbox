@@ -25,8 +25,8 @@ func (r *rig) app(t *testing.T, m int, head string) (*http.Response, *bufio.Read
 	return send(t, func(c net.Conn) { r.s.ServeApp(m, "ga#1", c) }, head)
 }
 
-// appRig is a rig whose app 7, of agent ga, lists up.example.com:443 and, as no signed manifest can, a vendor and a deputy
-// host; app 8 and ga have entries of their own, and common.list one.
+// appRig is a rig whose app 7, of agent ga, lists up.example.com:443 and, as no signed manifest can, a vendor and a
+// deputy host; app 8 and ga have entries of their own, and common.list one.
 func appRig(t *testing.T) *rig {
 	return newRig(t, map[string]string{"common.list": "common.example.com:443\n", "ga.list": "owner.example.com:443\nproxy.golang.org:443\n",
 		"app-7.list": "up.example.com:443\napi.anthropic.com:443\nproxy.golang.org:443\n", "app-8.list": "other.example.com:443\n"})
@@ -130,9 +130,9 @@ func TestAppCache(t *testing.T) {
 	}
 }
 
-// A listed CONNECT on an app's socket is dialed for the app, then recorded as CONNECT, exactly the record auditd takes, with
-// no taint, before any byte flows: with auditd down it is 503 AUDIT_UNAVAILABLE, in the app form, and the upstream gets
-// nothing. rootd's own refusals and a failed dial answer as a task's do.
+// A listed CONNECT on an app's socket is dialed for the app, then recorded as CONNECT, exactly the record auditd takes,
+// with no taint, before any byte flows: with auditd down it is 503 AUDIT_UNAVAILABLE, in the app form, and the upstream
+// gets nothing. rootd's own refusals and a failed dial answer as a task's do.
 func TestAppTunnel(t *testing.T) {
 	r := appRig(t)
 	up, got := upstream(t)

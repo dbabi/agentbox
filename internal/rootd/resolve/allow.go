@@ -132,7 +132,8 @@ func LoadLists(dir string) (*Lists, error) {
 		if err != nil {
 			return nil, err
 		}
-		// no agent is named app-... (accounts.Reserved), so such a file is an app's list or, when its name is no M's, no one's
+		// no agent is named app-... (accounts.Reserved), so such a file is an app's list or, when its name is no M's,
+		// no one's
 		app, isApp := strings.CutPrefix(base, "app-")
 		m, _ := strconv.Atoi(app)
 		for _, r := range rows {
