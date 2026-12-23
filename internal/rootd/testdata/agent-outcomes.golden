@@ -383,6 +383,7 @@ os.pkg.install POLICY_ERROR cedar
 os.pkg.install ok
 os.pkg.remove ASK_CAP{task_budget} floor
 os.pkg.remove ASK_DENIED floor
+os.pkg.remove BUSY floor
 os.pkg.remove DENIED_POLICY cedar
 os.pkg.remove EFFECT_FAILED floor
 os.pkg.remove FLOOR_NEVER{protected_package} floor

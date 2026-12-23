@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -610,12 +611,19 @@ func TestOSEffectFails(t *testing.T) {
 	if st, reason := m.state(id); st != "failed" || reason != "EFFECT_FAILED" || m.lock(t).op != "" || m.trial != nil {
 		t.Errorf("after a sweep: %s %s, the lock %+v", st, reason, m.lock(t))
 	}
-	// one that fails once nothing is armed ends the row: the next build's prune deletes what is left
+	// one that fails once nothing is armed ends the row: the next build's prune deletes what is left. A line break in what
+	// the build says, as a file a package made can have in its name, starts no line of rootd's log
 	m = newOSSim(t)
 	id = m.askFor(t, "claude", "hello")
-	m.buildErr, m.applyErr[gens.ApplyDisarm] = "x", errors.New("btrfs")
+	m.buildErr, m.applyErr[gens.ApplyDisarm] = "a unit\npending pnd_x: approved", errors.New("btrfs")
+	var logs logBuf
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	if rep := m.approve(t, id); rep["state"] != "failed" || m.lock(t).op != "" {
 		t.Errorf("a leftover that can't boot: %v, the lock %+v", rep, m.lock(t))
+	}
+	if l := logs.String(); strings.Contains(l, "\npending pnd_x") || !strings.Contains(l, `gen-4: a unit\npending pnd_x: approved`) {
+		t.Errorf("the log of a build whose error has a line break:\n%s", l)
 	}
 }
 

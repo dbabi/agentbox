@@ -888,7 +888,7 @@ caffeinate -i hack/osfloor-gate.sh install floor
 
 It writes `PASS` and `FAIL` lines to `.vm/osfloor-gate.txt`.
 
-The OS executor's gate needs the internet too, and a fresh box. It runs its blocks in this order:
+The OS executor's gate needs the internet too, and a fresh box. If `pkgs.tailscale.com` does not answer, it stops before the install with exit 3. It runs its blocks in this order:
 
 ```sh
 caffeinate -i hack/osexec-gate.sh install refused stops fallback trial room
@@ -985,7 +985,7 @@ They write `PASS` and `FAIL` lines to `.vm/app-gate.txt` and command output to `
 - The OS plans and app deploys bind the store's admission: each ask holds its agent's slot and reserves the bytes it binds. File writes come later, so the unit tests drive their admission through a test binder.
 - The deploy gate's apps come from a test setting that runs the code a first deploy calls.
 - A deploy refuses any exposure but `none`, and any egress, until those land. So the deploy gate checks those two fields only against an app row it edits.
-- `m7-os-exec` ran in `none` mode on arm64 UEFI only. Its power cut is a QMP reset with the generation built and no boot set up. Cuts at the steps that write `/bootpart` are `hack/apply-gate.sh`'s, which runs the same code. Its endless install script is a line the gate adds to `man-db`'s own, and a test setting holds the commits. The approvals come from `ssh-keygen`, not from `agentbox approve`.
+- `m7-os-exec` ran in `none` mode on arm64 UEFI only. Its power cut is a QMP reset with the generation built and no boot set up. Cuts at the steps that write `/bootpart` are `hack/apply-gate.sh`'s, which runs the same code. Its endless install script is a line the gate adds to `man-db`'s own, and a test setting holds the commits. The approvals come from `ssh-keygen`, not from `agentbox approve`. The gate does not use `hack/tshosts.sh`: a network may block Tailscale's repository on purpose, so run it where that host answers.
 - `m7-osplan` runs in `none` mode on arm64 UEFI, against the live archive, whose pockets move each day. It has passed on amd64 too, with BIOS, on a GitHub runner. Its fetch units' private-address deny is checked from loopback; no mirror's redirect was staged.
 - On a network whose DNS hides `pkgs.tailscale.com`, the gates that run `os plan` find an address of it over DNS over HTTPS and name it in the VM's `/etc/hosts`.
 - `m7-osplan-fill`'s pushes go into the agent's local repository as `agentbox-git`, not through a task, and its `taint.clear` INTENTs are the gate's own records on rootd's audit socket. rootd's `taint.clear` under the same load reruns in milestone 8.

@@ -17,7 +17,7 @@ import (
 // host that answers, any HTTP status included, and prints one ENV line with what the name resolved to for one that
 // doesn't, under set -e as the gates run it, also for a name that doesn't resolve. With FLOW (rootd gate) or
 // PREFLIGHT_NTFY (quota gate) on a port nothing listens on, or on a name that doesn't resolve, the gate exits 3 before
-// its install; a run without the checks that need the host doesn't check it. An ENV line from the box makes the rootd
+// its install, and so does the OS executor's gate for an origin of the release, PREFLIGHT_ORIGIN (#29); a run without the checks that need the host doesn't check it. An ENV line from the box makes the rootd
 // gate's verdict ENV (exit 3), not the FAILs the dead host caused.
 func TestGatePreflight(t *testing.T) {
 	dash, err := exec.LookPath("dash")
@@ -83,7 +83,7 @@ func TestGatePreflight(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "hack"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "preflight.sh"} {
+	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osexec-gate.sh", "preflight.sh"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -113,6 +113,9 @@ func TestGatePreflight(t *testing.T) {
 		{"quota gate, ntfy down", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=" + down, nil, 3, false, "quota-ntfy-gate.txt", `^[0-9:]+ ENV ` + refused, "quota-ntfy gate: ENV (network): rerun when 127.0.0.1 answers"},
 		{"quota gate, ntfy's name doesn't resolve", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=ntfy.invalid:443", nil, 3, false, "quota-ntfy-gate.txt", `^[0-9:]+ ENV ` + unknown("ntfy.invalid:443"), "quota-ntfy gate: ENV (network): rerun when ntfy.invalid answers"},
 		{"quota gate without ntfy: no preflight", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=" + down, []string{"install", "quota"}, 1, true, "", "", ""},
+		{"osexec gate, an origin down", "osexec-gate.sh", "PREFLIGHT_ORIGIN=" + down, nil, 3, false, "osexec-gate.txt", `^[0-9:]+ ENV ` + refused, "osexec gate: ENV (network): run it where 127.0.0.1 answers"},
+		{"osexec gate, an origin's name doesn't resolve", "osexec-gate.sh", "PREFLIGHT_ORIGIN=nohost.invalid:443", []string{"room"}, 3, false, "osexec-gate.txt", `^[0-9:]+ ENV ` + unknown("nohost.invalid:443"), "osexec gate: ENV (network): run it where nohost.invalid answers"},
+		{"osexec gate, the install alone: no preflight", "osexec-gate.sh", "PREFLIGHT_ORIGIN=" + down, []string{"install"}, 1, true, "", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			os.Remove(called)

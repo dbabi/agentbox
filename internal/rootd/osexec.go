@@ -432,7 +432,7 @@ func (k osPkg) Effect(s *server, id string, p pendingP, raw json.RawMessage) eff
 	if errors.Is(err, errOSLeft) {
 		return effectOut{unknown: true, err: err}
 	}
-	log.Printf("pending %s: %s: %v", id, gen, err)
+	log.Printf("pending %s: %s: %s", id, gen, escaped(err.Error())) // one line: a package's file names can be in it
 	if derr := s.osDiscard(id, gen); derr != nil {
 		return effectOut{unknown: true, err: errors.Join(err, derr)} // it may still be armed: the row can't end yet
 	}

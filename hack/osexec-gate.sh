@@ -26,6 +26,9 @@
 #           and a build whose postinst writes without end stops at disk.reserve_bytes, before auditd's disk-full mode.
 #           The postinst is man-db's in the running generation, which the build clones and each package with a manual
 #           page triggers.
+# Every plan needs the lists of each release origin, Tailscale's too. Where pkgs.tailscale.com doesn't answer this host, the
+# gate stops before the install with an ENV line and exit 3 (hack/preflight.sh), and never looks for another way there: the
+# network may block it on purpose. PREFLIGHT_ORIGIN=host:port (test only) points that check elsewhere.
 # PASS/FAIL lines go to .vm/osexec-gate.txt, command output to .vm/osexec-gate.log; exit 1 on any FAIL or ABORT.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. DEADLINE is the boot deadline in seconds
 # (default 180). Test VMs only (password "x").
@@ -54,8 +57,11 @@ wait_boot() {
   while :; do b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && break; [ "$(date +%s)" -lt $end ] || return 1; sleep 5; done
   echo 'timeout 300 systemctl is-system-running --wait' | root >>"$LOG" 2>&1 || :
 }
-# shellcheck source=hack/tshosts.sh
-. hack/tshosts.sh
+. hack/preflight.sh
+ORIGIN=${PREFLIGHT_ORIGIN:-pkgs.tailscale.com:443}
+# stop in seconds, not after the install; the install alone plans nothing
+[ "$*" = install ] || e=$(preflight "${ORIGIN%:*}" "${ORIGIN##*:}" "https://$ORIGIN/") ||
+  { log "$e"; echo "osexec gate: ENV (network): run it where ${ORIGIN%:*} answers; see $OUT" >&2; exit 3; }
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
 box() { { echo ". $N/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
@@ -76,7 +82,7 @@ approve() {
 # so the gate drives their sockets. It waits before a claim while the hold "claim" stands, and before a step of an os row
 # while that step's does; the stops block has it die once at os.build. health holds a trial's commit while "commit" stands.
 setup() {
-  { [ -z "$TSHOSTS" ] || echo "$TSHOSTS"; echo "DEADLINE=$DEADLINE"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "setup failed (see $LOG)"
+  { echo "DEADLINE=$DEADLINE"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "setup failed (see $LOG)"
 set -e
 N=/var/lib/agentbox/osexec-gate
 mkdir -p $N/hold && chmod 0700 $N
