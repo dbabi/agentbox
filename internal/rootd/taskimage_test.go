@@ -1,0 +1,622 @@
+package rootd
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"agentbox/internal/ids"
+	"agentbox/internal/image"
+	"agentbox/internal/image/build"
+	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/task"
+)
+
+// imageAgents are agents by name, each with its uid.
+type imageAgents map[string]uint32
+
+func (m imageAgents) Lookup(a string) (Account, error) {
+	uid, ok := m[a]
+	if !ok {
+		return Account{}, accounts.ErrNotFound
+	}
+	return Account{Name: a, UID: uid, GID: uint32(os.Getgid()), Workspace: "/ws/" + a}, nil
+}
+
+// imageRig is a rig whose tasks run the image the box builds. Its release holds the repo's own image/task. Each agent's
+// podman is a list of image ids, and a build writes a small archive, whose bytes text decides, with no unit.
+type imageRig struct {
+	*rig
+	m      *taskImages
+	dir    string // the image dir's parent
+	rel    string
+	agents imageAgents
+
+	mu      sync.Mutex
+	text    string // the next build's image
+	fail    error  // and its error
+	builds  int
+	stores  map[string][]string                  // by agent: the image ids its podman has
+	calls   []string                             // podman's, as "<agent>: <args>"
+	busy    int                                  // podman calls that run
+	loading func(a Account)                      // runs in each podman load; nil: nothing
+	refuse  func(a Account, args []string) error // podman's error; nil: none
+}
+
+func newImageRig(t *testing.T, names ...string) *imageRig {
+	r := &imageRig{rig: newRig(t), dir: t.TempDir(), rel: t.TempDir(), agents: imageAgents{}, text: "one", stores: map[string][]string{}}
+	for i, n := range names {
+		r.agents[n] = uint32(70001 + i)
+	}
+	r.t.cfg.Accounts, r.t.cfg.Image = r.agents, ""
+	src := filepath.Join("..", "..", build.Dir)
+	if err := os.CopyFS(filepath.Join(r.rel, build.Dir), os.DirFS(src)); err != nil {
+		t.Fatal(err)
+	}
+	r.sums(t)
+	r.boot("0.7.0")
+	return r
+}
+
+// sums makes the release's SHA256SUMS name the files it has.
+func (r *imageRig) sums(t *testing.T) {
+	t.Helper()
+	var b strings.Builder
+	es, err := os.ReadDir(filepath.Join(r.rel, build.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range es {
+		f, err := os.ReadFile(filepath.Join(r.rel, build.Dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "%x  %s/%s\n", sha256.Sum256(f), build.Dir, e.Name())
+	}
+	must(t, os.WriteFile(filepath.Join(r.rel, "SHA256SUMS"), []byte(b.String()), 0o644))
+}
+
+// touch appends a line to the Containerfile, which SHA256SUMS doesn't know yet.
+func (r *imageRig) touch(t *testing.T) {
+	t.Helper()
+	p := filepath.Join(r.rel, build.Dir, build.Containerfile)
+	b, err := os.ReadFile(p)
+	must(t, err, os.WriteFile(p, append(b, '\n'), 0o644))
+}
+
+// boot is a start of rootd at release version: the same rootd.db, image dir and podmans, with nothing in memory.
+func (r *imageRig) boot(version string) {
+	r.m = &taskImages{t: r.t, dir: filepath.Join(r.dir, "task"), version: version, release: func() (string, error) { return r.rel, nil },
+		build: func(_ context.Context, _ string, c *build.Context) (build.Image, error) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.builds++
+			if r.fail != nil {
+				return build.Image{}, r.fail
+			}
+			os.MkdirAll(r.m.dir, 0o755)
+			im := build.Image{ID: c.ID, Archive: filepath.Join(r.m.dir, c.ID+".tar")}
+			err := os.WriteFile(im.Archive, []byte(r.text), 0o600)
+			im.SHA256, im.Config = sumHex(r.text), "sha256:"+sumHex("config of "+r.text)
+			return im, err
+		},
+		podman: r.runPodman,
+		agents: func() ([]string, error) {
+			var out []string
+			for n := range r.agents {
+				out = append(out, n)
+			}
+			slices.Sort(out)
+			return out, nil
+		},
+		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, loads: map[uint32]*imageLoad{}, state: "checking"}
+	r.t.images = r.m
+}
+
+func sumHex(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+
+// cfgOf is the config digest of the image a build of text gives.
+func cfgOf(text string) string { return "sha256:" + sumHex("config of "+text) }
+
+func (r *imageRig) runPodman(_ time.Duration, a Account, args ...string) error {
+	r.mu.Lock()
+	r.calls = append(r.calls, a.Name+": "+strings.Join(args, " "))
+	r.busy++
+	busy, loading, refuse := r.busy, r.loading, r.refuse
+	r.mu.Unlock()
+	defer func() { r.mu.Lock(); r.busy--; r.mu.Unlock() }()
+	if busy > 1 {
+		return errors.New("two podman calls at once")
+	}
+	if refuse != nil {
+		if err := refuse(a, args); err != nil {
+			return err
+		}
+	}
+	if args[0] == "load" && loading != nil {
+		loading(a)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch args[0] {
+	case "image":
+		if !slices.Contains(r.stores[a.Name], args[2]) {
+			return errors.New("no such image")
+		}
+	case "load":
+		b, err := os.ReadFile(args[3])
+		if err != nil {
+			return err
+		}
+		r.stores[a.Name] = append(r.stores[a.Name], sumHex("config of "+string(b)))
+	case "run":
+		if !slices.Contains(r.stores[a.Name], strings.TrimPrefix(args[len(args)-2], "sha256:")) {
+			return errors.New("image not known")
+		}
+	case "rmi":
+		r.stores[a.Name] = slices.DeleteFunc(r.stores[a.Name], func(id string) bool { return slices.Contains(args[2:], id) })
+	}
+	return nil
+}
+
+// podman is podman's calls since the last one, and set changes the rig's fakes.
+func (r *imageRig) podman() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.calls
+	r.calls = nil
+	return c
+}
+
+func (r *imageRig) set(f func()) { r.mu.Lock(); defer r.mu.Unlock(); f() }
+
+func (r *imageRig) begin(agent string) reply { return r.t.start(ids.New(ids.Task), agent, "daemon") }
+
+func (r *imageRig) ensure(t *testing.T) {
+	t.Helper()
+	if err := r.m.ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func patience(t *testing.T, d time.Duration) {
+	saved := imageWait
+	imageWait = d
+	t.Cleanup(func() { imageWait = saved })
+}
+
+// #757's gate: before the box has its first image, task.start answers task_image_pending with nothing registered, and
+// the admin's request stays good for the next try. Then a task runs the recorded image by its config digest, never
+// pulls, and mounts no host /usr.
+func TestTaskImagePending(t *testing.T) {
+	r := newImageRig(t, "claude")
+	req, err := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
+	must(t, err)
+	id := ids.New(ids.Task)
+	if rep := r.t.start(id, "claude", "admin:"+req); rep["ok"] != false || rep["reason"] != "task_image_pending" || rep["error"] == "" {
+		t.Fatalf("before the first image: %v", rep)
+	}
+	var rows int
+	must(t, r.db.QueryRow(`SELECT count(*) FROM task_registry`).Scan(&rows))
+	if rows != 0 || len(r.launch) != 0 || len(r.recs()) != 0 || len(r.podman()) != 0 {
+		t.Fatalf("a refused start left %d rows, launches %q, records %v", rows, r.launch, r.recs())
+	}
+	r.ensure(t)
+	if rep := r.t.start(id, "claude", "admin:"+req); rep["ok"] != true {
+		t.Fatalf("with the image: %v", rep)
+	}
+	argv := strings.Join(r.launch[0], " ")
+	if !strings.HasSuffix(argv, " "+cfgOf("one")+" /usr/local/bin/agentbox taskrun") || !strings.Contains(argv, " --pull=never ") || strings.Contains(argv, ":/usr/bin:") || strings.Contains(argv, ":/usr/lib:") {
+		t.Errorf("argv %s", argv)
+	}
+	// one record of the image, and the archive alone in its dir
+	var im builtImage
+	if im, err = r.m.recorded(); err != nil || im.Config != cfgOf("one") || im.SHA256 != sumHex("one") || im.Release != "0.7.0" || im.Built == 0 {
+		t.Errorf("recorded %+v, %v", im, err)
+	}
+	r.ensure(t)
+	if es, _ := os.ReadDir(r.m.dir); r.builds != 1 || len(es) != 1 || es[0].Name() != im.ID+".tar" {
+		t.Errorf("%d builds, the image dir holds %v", r.builds, es)
+	}
+}
+
+// Agents get the image one at a time, each in a podman that works, after a hash of the archive, and each load ends with
+// the first container under keep-id. A start waits for its own agent's load, and for no other's once it has an image.
+func TestTaskImageLoads(t *testing.T) {
+	r := newImageRig(t, "claude", "codex")
+	var steps []string
+	r.t.cfg.Pause = func(a Account) (string, error) {
+		r.set(func() { r.calls = append(r.calls, a.Name+": pause") })
+		return "", nil
+	}
+	r.ensure(t)
+	id := strings.TrimPrefix(cfgOf("one"), "sha256:")
+	im, _ := r.m.recorded()
+	for _, a := range []string{"claude", "codex"} {
+		steps = append(steps, a+": pause", a+": image exists "+id, a+": load -q -i "+r.m.archive(im), a+": image exists "+id,
+			a+": run --rm --pull=never --network=none --userns=keep-id --read-only --cap-drop=all --security-opt=no-new-privileges --log-driver=none "+cfgOf("one")+" /usr/bin/true")
+	}
+	if got := r.podman(); !slices.Equal(got, steps) {
+		t.Fatalf("podman calls\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(steps, "\n"))
+	}
+	// the next release's image: claude's load is held, codex waits its turn and runs the older image meanwhile
+	patience(t, 50*time.Millisecond)
+	r.touch(t)
+	r.sums(t)
+	in, out := make(chan bool), make(chan bool)
+	r.set(func() { r.text, r.loading = "two", func(a Account) { in <- true; <-out } })
+	done := make(chan error)
+	go func() { done <- r.m.ensure(context.Background()) }()
+	<-in
+	second := r.m.load(Account{Name: "codex", UID: r.agents["codex"], GID: uint32(os.Getgid()), Workspace: "/ws/codex"})
+	if rep := r.begin("claude"); rep["reason"] != "task_image_pending" || !strings.Contains(fmt.Sprint(rep["error"]), "being loaded for agent claude") {
+		t.Errorf("a start while its agent's load runs: %v", rep)
+	}
+	if rep := r.begin("codex"); rep["ok"] != true || !slices.Contains(r.launch[len(r.launch)-1], cfgOf("one")) {
+		t.Errorf("a start while another agent's load runs: %v, %q", rep, r.launch)
+	}
+	out <- true
+	<-in
+	out <- true
+	<-second.done
+	if err := <-done; err != nil || second.err != nil {
+		t.Fatal(err, second.err)
+	}
+	for i, a := range []string{"claude", "codex"} {
+		if rep := r.begin(a); rep["ok"] != true || !slices.Contains(r.launch[1+i], cfgOf("two")) {
+			t.Errorf("%s after the upgrade: %v, %q", a, rep, r.launch)
+		}
+	}
+	// the older image goes from an agent's podman a pass later, and its archive went with the record of the newer
+	for _, a := range []string{"claude", "codex"} {
+		if len(r.stores[a]) != 2 {
+			t.Errorf("%s's podman has %q right after the load", a, r.stores[a])
+		}
+	}
+	r.set(func() { r.loading = nil })
+	r.ensure(t)
+	for _, a := range []string{"claude", "codex"} {
+		if want := []string{strings.TrimPrefix(cfgOf("two"), "sha256:")}; !slices.Equal(r.stores[a], want) {
+			t.Errorf("%s's podman has %q, want %q", a, r.stores[a], want)
+		}
+	}
+	if es, _ := os.ReadDir(r.m.dir); len(es) != 1 {
+		t.Errorf("the image dir holds %v", es)
+	}
+}
+
+// A load that fails refuses that agent's start with podman's words, and the next start loads again.
+func TestTaskImageLoadFails(t *testing.T) {
+	r := newImageRig(t, "claude", "codex")
+	r.set(func() {
+		r.refuse = func(a Account, args []string) error {
+			if a.Name == "claude" && args[0] == "load" {
+				return errors.New("disk quota exceeded")
+			}
+			return nil
+		}
+	})
+	r.ensure(t) // one agent's full disk is no failed build
+	if rep := r.begin("codex"); rep["ok"] != true {
+		t.Errorf("codex: %v", rep)
+	}
+	if rep := r.begin("claude"); rep["reason"] != "launch_failed" || !strings.Contains(fmt.Sprint(rep["error"]), "disk quota exceeded") {
+		t.Errorf("claude: %v", rep)
+	}
+	r.set(func() { r.refuse = nil })
+	if rep := r.begin("claude"); rep["ok"] != true {
+		t.Errorf("claude, with room again: %v", rep)
+	}
+}
+
+// #757's gate: one byte appended to the recorded archive refuses the load for a new agent, IMAGE_RECORD_SHA256, before
+// its podman reads it. An agent that has the image still runs, and the box builds the image again.
+func TestTaskImageRecordSHA256(t *testing.T) {
+	r := newImageRig(t, "claude")
+	r.ensure(t)
+	im, _ := r.m.recorded()
+	f, err := os.OpenFile(r.m.archive(im), os.O_APPEND|os.O_WRONLY, 0)
+	must(t, err)
+	_, err = f.Write([]byte{0})
+	must(t, err, f.Close())
+	r.podman()
+	r.agents["codex"] = 70002
+	if rep := r.begin("codex"); rep["reason"] != "image_refused" || rep["code"] != image.RecordSha256 {
+		t.Errorf("a new agent: %v", rep)
+	}
+	for _, c := range r.podman() {
+		if strings.Contains(c, " load ") {
+			t.Errorf("podman read the archive: %s", c)
+		}
+	}
+	if rep := r.begin("claude"); rep["ok"] != true {
+		t.Errorf("an agent with the image: %v", rep)
+	}
+	select {
+	case <-r.m.recheck:
+	default:
+		t.Error("the refusal asks for no new build")
+	}
+	r.set(func() { r.text = "one, again" }) // no build gives the same bytes twice
+	r.ensure(t)
+	if now, err := r.m.recorded(); r.builds != 2 || err != nil || now.ID != im.ID || now.SHA256 != sumHex("one, again") {
+		t.Errorf("%d builds, recorded %+v, %v", r.builds, now, err)
+	}
+	for _, a := range []string{"codex", "claude"} {
+		if rep := r.begin(a); rep["ok"] != true || !slices.Contains(r.launch[len(r.launch)-1], cfgOf("one, again")) {
+			t.Errorf("%s after the build: %v", a, rep)
+		}
+	}
+	// an archive that is gone is built again too, at the next check
+	must(t, os.Remove(r.m.archive(im)))
+	r.ensure(t)
+	if r.builds != 3 {
+		t.Errorf("%d builds", r.builds)
+	}
+}
+
+// The image a box ran serves until the release's own is built: through a failed build, and after a rollback, whose
+// image the box built before but keeps no archive of.
+func TestTaskImageUpgrade(t *testing.T) {
+	r := newImageRig(t, "claude")
+	r.ensure(t)
+	old := filepath.Join(r.dir, "old")
+	must(t, os.CopyFS(old, os.DirFS(r.rel)))
+	r.touch(t)
+	r.sums(t)
+	r.boot("0.8.0")
+	r.set(func() { r.text, r.fail = "two", errors.New("no route") })
+	if err := r.m.ensure(context.Background()); err == nil {
+		t.Fatal("a failed build passed")
+	}
+	if rep := r.begin("claude"); rep["ok"] != true || !slices.Contains(r.launch[0], cfgOf("one")) {
+		t.Errorf("while the build fails: %v, %q", rep, r.launch)
+	}
+	r.set(func() { r.fail = nil })
+	r.ensure(t)
+	if rep := r.begin("claude"); rep["ok"] != true || !slices.Contains(r.launch[1], cfgOf("two")) {
+		t.Errorf("after the upgrade: %v, %q", rep, r.launch)
+	}
+	r.rel = old
+	r.boot("0.7.0")
+	if rep := r.begin("claude"); rep["ok"] != true || !slices.Contains(r.launch[2], cfgOf("two")) {
+		t.Errorf("right after the rollback: %v, %q", rep, r.launch)
+	}
+	r.set(func() { r.text = "one" })
+	r.ensure(t)
+	if im, err := r.m.recorded(); err != nil || im.Config != cfgOf("one") || im.Release != "0.7.0" || r.builds != 4 {
+		t.Errorf("after the rollback: %+v, %v, %d builds", im, err, r.builds)
+	}
+	if rep := r.begin("claude"); rep["ok"] != true || !slices.Contains(r.launch[3], cfgOf("one")) {
+		t.Errorf("after the rollback's build: %v, %q", rep, r.launch)
+	}
+}
+
+// alerts are the ALERT task_image_failed records so far.
+func (r *imageRig) alerts() []map[string]any {
+	var out []map[string]any
+	for _, m := range r.recs() {
+		if m["type"] == "ALERT" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// until waits for the loop to reach state.
+func (r *imageRig) until(t *testing.T, state string) map[string]any {
+	t.Helper()
+	for range 500 {
+		if st := r.m.status(); st["state"] == state {
+			return st
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the image never got %s: %v", state, r.m.status())
+	return nil
+}
+
+// #757's gate: a Containerfile changed by one byte fails its check. The box writes nothing, alerts once for the release,
+// whatever restarts, and says why in agentbox status. An image recorded since makes a later failure alert again.
+func TestTaskImageAlert(t *testing.T) {
+	r := newImageRig(t, "claude")
+	r.t.alert = func(string, string) error { return nil }
+	r.touch(t)
+	for range 2 { // rootd's start, and a restart
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { r.m.run(ctx); close(done) }()
+		st := r.until(t, "failed")
+		if !strings.Contains(fmt.Sprint(st["error"]), image.ReleaseSha256) || st["nextTry"] == nil || st["image"] != nil {
+			t.Errorf("status %v", st)
+		}
+		if rep := r.begin("claude"); rep["reason"] != "task_image_pending" {
+			t.Errorf("a start: %v", rep)
+		}
+		cancel()
+		<-done
+		if es, err := os.ReadDir(r.dir); err != nil || len(es) != 0 || r.builds != 0 {
+			t.Errorf("a refused context: %d builds, wrote %v, %v", r.builds, es, err)
+		}
+		r.boot("0.7.0")
+	}
+	if a := r.alerts(); len(a) != 1 || a[0]["reason"] != "task_image_failed" || a[0]["release"] != "0.7.0" || len(a[0]) != 3 {
+		t.Errorf("alerts %v", a)
+	}
+	var title, msg string
+	if err := r.db.QueryRow(`SELECT title, msg FROM alert_outbox`).Scan(&title, &msg); err != nil || !strings.Contains(msg, "release 0.7.0 was not built: no task starts") {
+		t.Errorf("the phone's alert %q %q, %v", title, msg, err)
+	}
+	r.sums(t)
+	r.ensure(t)
+	r.m.alert(errors.New("x"), time.Minute)
+	if a := r.alerts(); len(a) != 2 {
+		t.Errorf("a failure after a good build: %d alerts, want 2", len(a))
+	}
+	r.boot("0.8.0")
+	r.m.alert(errors.New("x"), time.Minute)
+	r.m.alert(errors.New("x"), time.Minute)
+	if a := r.alerts(); len(a) != 3 || a[2]["release"] != "0.8.0" {
+		t.Errorf("another release's failure: alerts %v", a)
+	}
+	// auditd down: the record waits in the outbox
+	r.boot("0.9.0")
+	r.set(func() {})
+	r.rig.mu.Lock()
+	r.auditUp = false
+	r.rig.mu.Unlock()
+	r.m.alert(errors.New("x"), time.Minute)
+	r.rig.mu.Lock()
+	r.auditUp = true
+	r.rig.mu.Unlock()
+	r.t.drainAudit()
+	if a := r.alerts(); len(a) != 4 || a[3]["release"] != "0.9.0" {
+		t.Errorf("after auditd came back: alerts %v", a)
+	}
+}
+
+// A failed build is tried again after 5 minutes, and each time after twice as long, at most a day.
+func TestImageBackoff(t *testing.T) {
+	want := []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 40 * time.Minute, 80 * time.Minute, 160 * time.Minute, 320 * time.Minute, 640 * time.Minute, 1280 * time.Minute, 24 * time.Hour, 24 * time.Hour}
+	for i, w := range want {
+		if d := imageBackoff(i + 1); d != w {
+			t.Errorf("after failure %d: %v, want %v", i+1, d, w)
+		}
+	}
+	if d := imageBackoff(1000); d != 24*time.Hour {
+		t.Errorf("after 1000 failures: %v", d)
+	}
+}
+
+// The quota fence: a build or a load it stops is no failure, and a start meanwhile is BUSY, as the fence's own refusal.
+func TestTaskImageHeld(t *testing.T) {
+	r := newImageRig(t, "claude")
+	r.t.alert = func(string, string) error { return nil }
+	r.set(func() { r.fail = fmt.Errorf("the base: %w", errHeld) })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.m.run(ctx); close(done) }()
+	if st := r.until(t, "held"); st["nextTry"] == nil {
+		t.Errorf("status %v", st)
+	}
+	cancel()
+	<-done
+	if a := r.alerts(); len(a) != 0 {
+		t.Errorf("alerts %v", a)
+	}
+	r.set(func() { r.fail = nil })
+	r.ensure(t)
+	r.boot("0.7.0")
+	r.t.fenced = func() bool { return true }
+	r.podman()
+	if rep := r.begin("claude"); rep["reason"] != "quota_fence" || len(r.podman()) != 0 {
+		t.Errorf("a start under the fence: %v", rep)
+	}
+	// a unit the fence froze until its time ended fails the build with an error of its own
+	r.touch(t)
+	r.sums(t)
+	r.set(func() { r.fail = errors.New("timeout") })
+	ctx, cancel = context.WithCancel(context.Background())
+	done = make(chan struct{})
+	go func() { r.m.run(ctx); close(done) }()
+	r.until(t, "held")
+	cancel()
+	<-done
+	if a := r.alerts(); len(a) != 0 {
+		t.Errorf("alerts %v", a)
+	}
+}
+
+// The status names the image, its release and the agents whose podman has it.
+func TestTaskImageStatus(t *testing.T) {
+	r := newImageRig(t, "claude", "codex")
+	if st := r.m.status(); len(st) != 1 || st["state"] != "checking" {
+		t.Errorf("at the start: %v", st)
+	}
+	r.ensure(t)
+	r.m.set("ready", "", time.Hour)
+	r.agents["new"] = 70003
+	st := r.m.status()
+	if st["state"] != "ready" || st["image"] != cfgOf("one") || st["release"] != "0.7.0" || fmt.Sprint(st["agents"]) != "[claude codex]" || st["error"] != nil ||
+		st["builtAt"] != time.UnixMilli(1_800_000_000_000).UTC().Format(time.RFC3339) {
+		t.Errorf("with the image: %v", st)
+	}
+}
+
+// The quota fence freezes the build unit's slice, and of the osbuild-fetch@ units the task image's alone: an OS plan's
+// writes outside 2/0.
+func TestImageFreeze(t *testing.T) {
+	g := newGitRig(t)
+	g.s.cfg.Tasks.Cgroup = t.TempDir()
+	at := func(rel string) string {
+		d := filepath.Join(g.s.cfg.Tasks.Cgroup, "system.slice", rel)
+		must(t, os.MkdirAll(d, 0o755), os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("0"), 0o644))
+		return filepath.Join(d, "cgroup.freeze")
+	}
+	files := map[string]string{at(`system-osbuild\x2dimage.slice`): "1", at(`system-osbuild\x2dfetch.slice/osbuild-fetch@task-0123.service`): "1",
+		at(`system-osbuild\x2dfetch.slice/osbuild-fetch@pln_1.service`): "0", at(`system-osbuild\x2dfetch.slice`): "0"}
+	g.s.freeze(true)
+	for p, want := range files {
+		if b, _ := os.ReadFile(p); string(b) != want {
+			t.Errorf("%s: %q, want %q", p, b, want)
+		}
+	}
+	g.s.freeze(false)
+	for p := range files {
+		if b, _ := os.ReadFile(p); string(b) != "0" {
+			t.Errorf("%s after the thaw: %q", p, b)
+		}
+	}
+}
+
+// #757, #173: the build's base is the release's own FROM ref. A box whose bases.list predates it pulls it and lists it,
+// next to the ref of the release before; a full list keeps its 16, and the build has its base all the same.
+func TestReleaseBase(t *testing.T) {
+	b := newBaseRig(t)
+	if task.Base != mustRef(t, task.Base).String() {
+		t.Fatalf("task.Base %q is not in the list's own form", task.Base)
+	}
+	own := mustRef(t, task.Base)
+	other := b.serve(t, image.Config{}, baseLayer("etc/old"))
+	must(t, writeBases(b.list, []image.Ref{other}))
+	b.fail[task.Base] = errors.New("registry-1.docker.io: no route")
+	if _, _, err := b.s.releaseBase(context.Background()); err == nil || strings.Contains(b.listed(), task.Base) {
+		t.Errorf("a pull that failed: %v, listed %q", err, b.listed())
+	}
+	// no layout has the real base's digest, so its pulled archive is a file of the test's own
+	delete(b.fail, task.Base)
+	arch := filepath.Join(b.dir, own.Hex()+".tar")
+	must(t, os.WriteFile(arch, image.Build([][]byte{baseLayer("etc/hostname")}, image.Config{Architecture: runtime.GOARCH, OS: "linux"}, "x"), 0o600))
+	cfg, err := image.ArchiveCheck(arch)
+	must(t, err, os.WriteFile(filepath.Join(b.dir, own.Hex()+".config"), []byte(cfg+"\n"), 0o600))
+	if b.s.baseReady(own) != cfg {
+		t.Fatalf("the fake base is not ready: %q", b.s.baseReady(own))
+	}
+	n := len(b.units)
+	got, digest, err := b.s.releaseBase(context.Background())
+	if err != nil || got != arch || digest != cfg || len(b.units) != n {
+		t.Errorf("a base that is there: %s, %s, %v, %d pulls", got, digest, err, len(b.units)-n)
+	}
+	if l := b.listed(); !strings.Contains(l, task.Base+"\n") || !strings.Contains(l, other.String()+"\n") {
+		t.Errorf("listed %q", l)
+	}
+	var full []image.Ref
+	for i := range maxBases {
+		full = append(full, mustRef(t, fmt.Sprintf("r.example/a%02d@sha256:%s", i, strings.Repeat("a", 64))))
+	}
+	must(t, writeBases(b.list, full))
+	before := b.listed()
+	if _, digest, err := b.s.releaseBase(context.Background()); err != nil || digest != cfg || b.listed() != before {
+		t.Errorf("with a full list: %s, %v, listed %q", digest, err, b.listed())
+	}
+}

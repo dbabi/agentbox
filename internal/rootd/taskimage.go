@@ -87,10 +87,12 @@ type taskImages struct {
 	next   time.Time             // the next try
 }
 
-// imageLoad is one agent's load; err is set once done is closed.
+// imageLoad is one agent's load. running, which taskImages.mu guards, is its turn: it holds the agent's starts lock, or is
+// about to. err is set once done is closed.
 type imageLoad struct {
-	done chan struct{}
-	err  error
+	running bool
+	done    chan struct{}
+	err     error
 }
 
 // newTaskImages is the box's: the release current names, built by systemd units.
@@ -357,7 +359,7 @@ func (m *taskImages) load(a Account) *imageLoad {
 	l := &imageLoad{done: make(chan struct{})}
 	m.loads[a.UID] = l
 	go func() {
-		cfg, err := m.loadNow(a)
+		cfg, err := m.loadNow(a, l)
 		m.mu.Lock()
 		if l.err = err; err == nil {
 			m.loaded[a.UID] = cfg
@@ -373,12 +375,15 @@ func (m *taskImages) load(a Account) *imageLoad {
 	return l
 }
 
-// loadNow gives a's podman the recorded image and returns its config digest. The agent's starts lock is held, so no
-// start of the agent runs meanwhile, and podman works before the first call (ensurePodman). podman reads an archive only
-// once its bytes are the recorded ones: IMAGE_RECORD_SHA256 has the box build it again.
-func (m *taskImages) loadNow(a Account) (string, error) {
+// loadNow gives a's podman the recorded image and returns its config digest, once no other load runs. The agent's starts
+// lock is held, so no start of the agent runs meanwhile, and podman works before the first call (ensurePodman). podman
+// reads an archive only once its bytes are the recorded ones: IMAGE_RECORD_SHA256 has the box build it again.
+func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
 	m.loadMu.Lock()
 	defer m.loadMu.Unlock()
+	m.mu.Lock()
+	l.running = true
+	m.mu.Unlock()
 	defer m.t.starts.lock(a.Name)()
 	if m.t.fenced != nil && m.t.fenced() { // the agent's user manager is frozen
 		return "", errHeld
@@ -447,16 +452,18 @@ func (m *taskImages) dropOld(a Account, r builtImage) {
 	}
 }
 
-// ready returns once agent a's podman has an image to run, an older one while a newer is built too, or why it has none:
-// *imagePending past imageWait. A start calls it before it registers anything.
+// ready returns once agent a's podman has an image to run, or why it has none: *imagePending past imageWait. It waits for
+// no build, and for no load but a's own that runs: until then a runs the image it has. A start calls it before it
+// registers anything.
 func (m *taskImages) ready(a Account) error {
 	m.mu.Lock()
-	ok := m.loaded[a.UID] != "" && m.loads[a.UID] == nil // a load holds the starts lock, which a launch takes
+	l := m.loads[a.UID]
+	ok := m.loaded[a.UID] != "" && (l == nil || !l.running) // a load that runs holds the starts lock, which a launch takes
 	m.mu.Unlock()
 	if ok {
 		return nil
 	}
-	l := m.load(a)
+	l = m.load(a)
 	t := time.NewTimer(imageWait)
 	defer t.Stop()
 	select {
