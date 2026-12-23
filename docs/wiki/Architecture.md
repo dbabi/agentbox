@@ -400,7 +400,7 @@ Each service runs as its own Linux user, with only the access it needs.
   It checks that hash again before each agent's podman reads the image.
 - The first build starts once the box is up and online.
   Until it ends, `task new` and `attach` answer that the box has not built its first task image yet.
-  `sudo /var/lib/agentbox/current/bin/agentbox status` shows how far it is.
+  `sudo /var/lib/agentbox/current/bin/agentbox status` shows the state of the build, and why the last one failed.
 - A failed build runs again after 5 minutes, then less and less often, at least once a day.
   The first failure of a release sends an alert.
   After an upgrade, tasks keep the older image until the new one is built.

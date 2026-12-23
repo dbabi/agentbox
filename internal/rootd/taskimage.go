@@ -392,7 +392,7 @@ func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
 	}
 	r, err := m.recorded()
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", &imagePending{"this box has not built its first task image yet: agentbox status shows how far it is"}
+		return "", &imagePending{"this box has not built its first task image yet: agentbox status shows the state of the build"}
 	} else if err != nil {
 		return "", err
 	}

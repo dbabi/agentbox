@@ -12,7 +12,9 @@ on:
       - 'apt/**'
       - 'internal/image/**'
       - 'internal/llm/fetch/**'
+      - 'internal/rootd/gens/**'
       - 'internal/rootd/osplan/**'
+      - 'internal/seccomp/**'
       - 'hack/taskimage/**'
       - hack/taskimage-tools.sh
   workflow_dispatch:
