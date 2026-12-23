@@ -3,7 +3,9 @@ package apprun
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -216,15 +218,19 @@ func TestExecEgress(t *testing.T) {
 	}
 }
 
-// freeAddr is a loopback address with nothing on it.
+// freeAddr is a loopback address with nothing on it. Its port is below those that Linux and macOS give to a program
+// that asks for any free one, so no other test's socket takes it before this test's listener does.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		addr := fmt.Sprintf("127.0.0.1:%d", 20000+rand.IntN(10000))
+		if ln, err := net.Listen("tcp", addr); err == nil {
+			ln.Close()
+			return addr
+		}
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	t.Fatal("no free port from 20000 to 29999")
+	return ""
 }
 
 func mustArgv(t *testing.T, cmd ...string) string {
