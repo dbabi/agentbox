@@ -87,7 +87,7 @@ The arm64 UEFI gates use macOS's hypervisor (HVF), so they run only on a Mac.
 
 ### Linux
 
-CI runs on GitHub Actions on Ubuntu 26.04. `lint` and `test` run on pushes to `main`, on pull requests, weekly and on manual dispatch. The amd64 BIOS gates run under KVM on the same events, except pull requests.
+CI runs on GitHub Actions on Ubuntu 26.04. `lint` and `test` run on pushes to `main` and to `release/` branches, on pull requests, weekly and on manual dispatch. The amd64 BIOS gates run under KVM on the same events, except pull requests.
 
 For the unit tests:
 
