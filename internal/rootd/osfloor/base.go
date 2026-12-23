@@ -47,8 +47,9 @@ func ParseStatus(b []byte) (*Base, error) {
 			continue
 		}
 		n := f["Package"]
-		p := Package{Arch: f["Architecture"], Version: f["Version"], Essential: f["Essential"] == "yes", Protected: f["Protected"] == "yes",
-			Depends: append(groups(f["Pre-Depends"]), groups(f["Depends"])...)}
+		p := Package{Arch: f["Architecture"], Version: f["Version"], Essential: f["Essential"] == "yes",
+			Protected: f["Protected"] == "yes" || f["Important"] == "yes", // apt's older name for it, the only one e2fsprogs has
+			Depends:   append(groups(f["Pre-Depends"]), groups(f["Depends"])...)}
 		for _, v := range []string{n, p.Arch, p.Version} {
 			if len(strings.Fields(v)) != 1 {
 				return nil, fmt.Errorf("dpkg status: package %q %q %q: an installed package has a name, an architecture and a version", n, p.Arch, p.Version)

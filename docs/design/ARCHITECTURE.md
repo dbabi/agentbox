@@ -257,7 +257,7 @@ Its phases:
    - **Floor for every closure**, signed or not, checked per entry by package, action and origin (`internal/rootd/osfloor`, #126), before any P: a refusal leaves no row, CAS object or download. Origin is the suite plus the key that signed its `Release` file, not the label string, which any repo can set. The floor rejects:
      - an `Inst` from an origin outside `ops.Origins`, or one that may not give the package: only `tailscale` comes from Tailscale's repository;
      - any downgrade (`dpkg --compare-versions`), since it can bring back a fixed bug and the build applies none; and any `Purg`;
-     - a `Remv` of a package on the list (except old kernels under (c) below), or of one that the base marks `Essential: yes` or `Protected: yes`;
+     - a `Remv` of a package on the list (except old kernels under (c) below), or of one that the base marks `Essential: yes` or `Protected: yes` (`e2fsprogs` has only the older `Important: yes`);
      - an `Inst` of `linux-image-unsigned-*`, which shim refuses, or of `kdump-tools`.
    - **It fails closed.** A closure of another base, an entry whose old version is not the base's, an `Inst` with no origin or bound hash, or a `dpkg` call that fails is `EFFECT_FAILED`. A refusal is `FLOOR_NEVER{protected_package}`: the DENY record's detail and a human's reply name each refused entry, and the agent sees only the code. The packages a request itself names are judged before any plan unit, since apt plans no removal of an Essential package and no downgrade.
    - **`os.pkg.*` and `workbench.add_package`:** a protected package anywhere in the closure (install, remove, upgrade or downgrade) is rejected, even when signed.

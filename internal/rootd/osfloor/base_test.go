@@ -41,6 +41,10 @@ func TestParseStatus(t *testing.T) {
 	if p, ok := base.Instance("ed", ""); ok {
 		t.Errorf("ed, whose config files are all that is left: %+v", p)
 	}
+	old, err := ParseStatus([]byte(stanza("e2fsprogs", "1.47.2-3ubuntu4", "Important: yes")))
+	if err != nil || !old.Pkgs["e2fsprogs"][0].Protected {
+		t.Errorf("e2fsprogs, which has only the mark's older name: %+v, %v", old, err)
+	}
 	for name, s := range map[string]string{
 		"a line that is no field":        stanza("a", "1") + "no field\n",
 		"a field with no name":           ": x\n",
