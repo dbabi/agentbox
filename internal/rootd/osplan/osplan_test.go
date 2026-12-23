@@ -760,7 +760,8 @@ func TestReadTestOrigins(t *testing.T) {
 	}
 }
 
-// TestKeep: once verified, a lists dir holds only what its snapshot checked.
+// TestKeep: once verified, a lists dir holds only what its snapshot checked, and an empty partial dir. The build binds
+// the dir read-only, and an upgrade of apt, whose package has that dir, fails there without it.
 func TestKeep(t *testing.T) {
 	_, s := index(t)
 	d := t.TempDir()
@@ -768,12 +769,16 @@ func TestKeep(t *testing.T) {
 		os.WriteFile(filepath.Join(d, f), nil, 0o644)
 	}
 	os.Mkdir(filepath.Join(d, "partial"), 0o700)
+	os.WriteFile(filepath.Join(d, "partial", "x_InRelease"), nil, 0o644)
 	if err := Keep(d, s); err != nil {
 		t.Fatal(err)
 	}
 	es, _ := os.ReadDir(d)
-	if len(es) != 1 || es[0].Name() != s.Origins[0].Packages[0] {
+	if len(es) != 2 || es[0].Name() != "partial" || !es[0].IsDir() || es[1].Name() != s.Origins[0].Packages[0] {
 		t.Errorf("left %v", es)
+	}
+	if in, err := os.ReadDir(filepath.Join(d, "partial")); err != nil || len(in) != 0 {
+		t.Errorf("partial holds %v (%v)", in, err)
 	}
 	// Dirs: what rootd keeps of a lists unit is a dir all the way down, never a symlink root in the unit made
 	w := t.TempDir()
