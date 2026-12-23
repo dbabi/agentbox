@@ -45,7 +45,7 @@ Replace `<box>` with the box's SSH name, `~/.ssh/id_ed25519` with your approver 
 - The CLI fetches P over SSH and checks it before it shows anything. P must hash to H, be in its one canonical form, and come from a box that runs the same list of operations.
 - It shows P from a fixed template: the facts the box bound first, then the agent's own text, marked untrusted, with every control and invisible character escaped.
 - After P, it may show decide's label, such as `suspicious (85%)`, under the heading "Untrusted model summary (may be attacker-influenced)". The label is a model's guess, not part of what you sign. A tainted task's ask shows "tainted task: no model summary" instead.
-- For some operations you type a value from P before the key signs: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, and the number of workspace credentials that work against it if its scan found any; the last 8 characters of the new key's fingerprint for `approver.add`; the remote id for a standing push policy; and the number of operations in a batch, with the pull request number for a batch of replies. For the others you type `yes`.
+- For some operations you type a value from P before the key signs: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, and the number of workspace credentials that work against it if its scan found any; the last 8 characters of the new key's fingerprint for `approver.add`; the remote id for a standing push policy; the first 8 hex digits of the package set's hash for `os.pkg.install` and `os.pkg.remove`; and the number of operations in a batch, with the pull request number for a batch of replies. For the others you type `yes`.
 - Then `ssh-keygen -Y sign` signs H, under the namespace `agentbox-approve-v1`, or `agentbox-approve-batch-v1` for a batch. A signature under another namespace, by another key or for another operation is refused.
 - Before it sends the signature, the CLI saves the position and hash of the audit log's newest record as of the ask, which P names. `agentbox audit verify --heads ~/.agentbox/heads --box <box>` later checks that the box's log still holds it ([Architecture](Architecture.md#audit)).
 
@@ -77,7 +77,7 @@ rootd runs an approved operation once, from its own stored copy of P, never from
 - the approver's key is still registered;
 - the task still runs, or has completed;
 - the box's policies and its list of operations are the ones P was made under;
-- what P names hasn't moved, such as a branch or a remote;
+- what P names hasn't moved, such as a branch, a remote or, for a package change, the packages on the box;
 - the taint P was decided on hasn't moved.
 
 If any check fails, the operation ends `refused` with its reason, and nothing runs. When the reason is a taint that moved, rootd also decides the operation again on the new taint, with its own Cedar pass. A new ask comes back if one is needed, and it doesn't count against the task's ask budget.
@@ -144,7 +144,7 @@ Of those, a box runs only an agent's restore of a clean snapshot so far ([Archit
 
 ## Not built yet
 
-- Signatures for OS changes. `agentbox os apply --approve <plan-sha256>` as root is still the approval (milestone 7).
+- Signatures for root's own OS changes. `agentbox os apply --approve <plan-sha256>` as root is still the approval. An agent's package change needs a signature ([Generations and Updates](Generations-and-Updates.md#package-changes-that-an-agent-asks-for)).
 - An operation a phone may approve that a box runs (milestones 7 and 8).
 - Delegation, where one agent's task hands work to another, with part of its ask budget (milestone 8).
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).

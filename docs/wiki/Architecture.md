@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, workspace snapshots, OS package plans and decide's risk check; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, workspace snapshots, agents' OS package changes and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -183,8 +183,9 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   - rootd's check of the Tailscale serve config answers and is not `bad` ([Phone](Phone.md)).
 - Before those checks, `agentbox-health.service` runs `fwcheck --repair` (milestone 2). Health checks for agentbox services and DNS are designed.
 - The box keeps the three newest generations at or below the committed one, plus any generation that is booted, committed or pending.
-- Only one `os apply` runs at a time.
-  Until `rootd.db` exists, the `os` commands keep their lock and trial records in `/var/lib/agentbox/os/`.
+- Only one OS change runs at a time.
+  For an agent's change, a row in `rootd.db` is the OS lock, from the last check before the build to the end of the trial, across the reboot.
+  The trial's own records are in `/var/lib/agentbox/os/`.
   Plans, with their `.deb` files, lists and apt config, go in `/var/lib/agentbox/os/plans/`, out of the content store.
 
 On the box, as root. The binary is not on PATH:
@@ -244,10 +245,14 @@ More: [Release Pipeline](Release-Pipeline.md).
 Each release unit that runs as a non-root user gets its own `/tmp` and `/var/tmp` in memory, counted against that unit's memory.
 They are not on the disk, where they would sit outside every quota.
 
+### OS operations for agents
+
+- **Package changes** (*built, milestone 7*). An agent may request `os.pkg.install` and `os.pkg.remove`. Each one needs a signature on the laptop. rootd then builds the change as a new generation, reboots into it once, and records how the trial ended ([Generations and Updates](Generations-and-Updates.md#package-changes-that-an-agent-asks-for)).
+- **A protected-package floor** (*built, milestone 7*). `os.pkg` operations can't touch protected packages, even when signed. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. rootd refuses such a request before a human sees it.
+
 ### Designed parts of the OS layer
 
-- **OS operations for agents** (milestone 7). Agents may request `os.pkg.install`, `os.pkg.remove` and similar operations. Each one needs a signature on the laptop.
-- **A protected-package floor** (milestone 7). `os.pkg` operations can't touch protected packages, even when signed. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. The floor is built: rootd refuses such a request before a human sees it. No approved package operation runs yet.
+- **Unit changes by agents** (milestone 7). Agents may request `os.unit.enable` and `os.unit.disable`, which will change the next generation too.
 - **Nightly `os.update`** (milestone 7). It runs unsigned only if the whole change stays inside a signed update policy. Today no update runs on its own: the seed masks apt's daily timers.
 - **An `os.rollback` operation** (milestone 7). Today fallback is automatic, but no command boots or pins an older generation.
 
@@ -261,7 +266,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 | Service | Runs as | Job | Status |
 |---|---|---|---|
-| `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Its generation code is built. OS operations for agents are designed (milestone 7). |
+| `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Agents' package changes, each built and tried as a generation, are built too; their other OS operations are designed (milestone 7). |
 | `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). The agent bus and memory are designed (milestone 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels task traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5) |
@@ -274,9 +279,10 @@ Each service runs as its own Linux user, with only the access it needs.
 - rootd is the only agentbox service that runs as root.
   For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds the task image.
   For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
-- Today the `agentbox os` commands do rootd's generation work directly, as root.
+- For an agent's package change, `osbuild-apply@` also sets up the trial's one-time boot, and takes it back if the reboot never comes. rootd's own sandbox can't write to `/bootpart`.
+- Root's own `agentbox os` commands do this work directly.
   `os plan` runs apt only in `osbuild-fetch@` units, as rootd's planner does, and `os apply` runs `systemd-nspawn` itself.
-  Their code lives in `internal/rootd/gens`.
+  Both paths share the code in `internal/rootd/gens`.
 - agentboxd parses untrusted input from agents, so it runs unprivileged and with no network.
   An attacker who takes it over can drive tasks that are not tainted.
   They still can't run any operation that needs a signature.
@@ -569,7 +575,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, the workspace snapshot and restore, and an app's deploy, start, stop, restart and status so far. An `os.pkg` request gets its plan and waits for a human, but nothing installs it yet. The rest of milestone 7, such as OS changes and file writes, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, the workspace snapshot and restore, and an app's deploy, start, stop, restart and status so far. They can also change the OS's packages, once a human has signed the change. The rest of milestone 7, such as nightly updates and file writes, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -683,12 +689,12 @@ Each service runs as its own Linux user, with only the access it needs.
   A high risk turns a run into an ask.
   A tainted task's operations never reach decide.
 
-### Today's stand-in
+### Root's own OS changes
 
-OS changes still have no signature. `agentbox os plan` prints the plan's SHA-256.
+Root's own OS changes have no signature. `agentbox os plan` prints the plan's SHA-256.
 `agentbox os apply --approve <plan-sha256>` builds exactly that plan.
 It refuses with `stale_base` if the packages changed since the plan.
-Root access is the approval, until OS operations get their binders and signatures (milestone 7).
+Root access is the approval.
 
 ## Network and secrets
 
@@ -1098,6 +1104,7 @@ The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. 
 |---|---|---|
 | A new generation fails to boot, or fails its health check | The box falls back to the committed generation, with no console input. | Built |
 | Power cut during `os apply` | The committed generation boots, or the finished trial boots and then commits. | Built |
+| rootd stops, or the power is cut, while an agent's package change builds | rootd's next start deletes the unfinished generation and takes back its one-time boot, with no further reboot. The ask ends failed, and the box keeps its committed generation. | Built (milestone 7) |
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
 | agentboxd is down | Running tasks keep running. A task's result still arrives if agentboxd is back a minute before the task's deadline. | Built (milestone 4) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
@@ -1119,8 +1126,8 @@ The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. 
   All seven have built parts today:
   - "Tasks have no network": task containers, the proxy, the keys broker and the git service are built.
   - "No credential exists inside a task": built for the LLM API keys and the GitHub token.
-  - "Agents never mutate the running OS": the generation mechanism is built. Agents are not.
-  - "rootd executes only the stored operation a human signed": built for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores. OS changes are not.
+  - "Agents never mutate the running OS": built. An agent's package change builds into a new generation.
+  - "rootd executes only the stored operation a human signed": built for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies, workspace restores and agents' package changes.
   - "Taint is sticky": auditd's taint ledger, the spread from a task to its workspace, and the taint the proxy, the keys broker and the git service set are built. The rest of what sets taint is not.
   - "Nothing persists between tasks": built for task containers. Each agent's git repos on the box, whose branches carry taint, and its read-only Go module cache are the two narrow exceptions.
   - "The seed and logs contain no plaintext secrets": built. The seed still holds the admin password hash, so keep it private.
