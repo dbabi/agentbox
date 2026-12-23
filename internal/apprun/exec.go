@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // MaxArgv bounds the argv rootd puts in an app's unit: the image's entrypoint and command, JSON, before base64.
@@ -57,8 +58,11 @@ func DecodeArgv(s string) ([]string, error) {
 // Notify=true, so its start ends only here, past the check), then the image's own entrypoint and command in place of
 // this process, with NOTIFY_SOCKET gone from the environment as podman leaves it for a unit that is not Notify.
 // argv[0] is found on the PATH of the environment podman gave the container, as crun finds it. A failed check
-// returns ExitBoundary before any of the app's code runs; a command that can't run returns 127, as crun's does.
-func Exec(arg string, check func() error, ready func() error, execve func(string, []string, []string) error) int {
+// returns ExitBoundary before any of the app's code runs; a command that can't run returns 127, as crun's does. proxy
+// is the shim's egress listener, "" for an app with no egress: the shim starts only after READY, so the command waits
+// for that listener, and the app's first request finds its HTTPS_PROXY. One that isn't there in egressWait doesn't
+// keep the app from running.
+func Exec(arg, proxy string, check func() error, ready func() error, execve func(string, []string, []string) error) int {
 	if err := check(); err != nil {
 		fmt.Fprintln(os.Stderr, "agentbox app-exec:", err)
 		return ExitBoundary
@@ -80,6 +84,9 @@ func Exec(arg string, check func() error, ready func() error, execve func(string
 		fmt.Fprintln(os.Stderr, "agentbox app-exec: READY:", err)
 		return 127
 	}
+	if err := waitProxy(proxy); err != nil {
+		fmt.Fprintf(os.Stderr, "agentbox app-exec: no egress proxy after %v: %v; the command runs without it\n", egressWait, err)
+	}
 	var env []string
 	for _, e := range os.Environ() {
 		if !strings.HasPrefix(e, "NOTIFY_SOCKET=") {
@@ -89,6 +96,23 @@ func Exec(arg string, check func() error, ready func() error, execve func(string
 	err = execve(path, argv, env)
 	fmt.Fprintln(os.Stderr, "agentbox app-exec:", err)
 	return 127
+}
+
+// egressWait bounds waitProxy: podman takes about a second to start the shim, and longer on a busy box. A var for tests.
+var egressWait = 30 * time.Second
+
+// waitProxy waits until addr takes a connection; "" is no wait.
+func waitProxy(addr string) error {
+	for end := time.Now().Add(egressWait); addr != ""; time.Sleep(50 * time.Millisecond) {
+		c, err := net.DialTimeout("tcp", addr, time.Second)
+		if err == nil {
+			return c.Close()
+		}
+		if time.Now().After(end) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Ready sends READY=1 to $NOTIFY_SOCKET, conmon's relay to the unit: a Notify=true unit is started only then.

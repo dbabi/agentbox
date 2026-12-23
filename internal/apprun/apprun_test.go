@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/taskenv"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/*.golden with the units Files writes now")
@@ -30,10 +31,17 @@ func testSpec(running bool) Spec {
 // The pod and container units, pinned: the pod's keep-id, Network=none, ipc and uts only and its infra's seccomp; the
 // app container's digest, Pull=never, own Network=none, uid, no capabilities, no new privileges, seccomp, read-only
 // root with /tmp alone writable, 512 pids, no health check, /srv/<app>, log path and app-exec; the shim's root, the
-// app's network namespace, the uid, in/ and app-shim. [Install] only while the row says running.
+// app's network namespace, the uid, in/ and app-shim. [Install] only while the row says running. An app with an egress
+// list has, beside these, its proxy env and app-exec's wait, and the shim's egress/, read-only, and relay (#750).
 func TestFiles(t *testing.T) {
-	for _, running := range []bool{true, false} {
-		fs, err := Files(testSpec(running))
+	egress := testSpec(true)
+	egress.App.Egress = []string{"api.example.com:443"}
+	plain := map[string]string{}
+	for _, c := range []struct {
+		name string // of the goldens; "" has app-3's, and stopped has none
+		s    Spec
+	}{{"", testSpec(true)}, {"stopped", testSpec(false)}, {".egress", egress}} {
+		fs, err := Files(c.s)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,13 +49,16 @@ func TestFiles(t *testing.T) {
 			t.Fatalf("%d files", len(fs))
 		}
 		for name, text := range fs {
-			if strings.Contains(text, "[Install]") != (running && name == "app-3.pod") {
-				t.Errorf("running %v: %s has [Install]: %v", running, name, strings.Contains(text, "[Install]"))
+			if strings.Contains(text, "[Install]") != (c.s.Running && name == "app-3.pod") {
+				t.Errorf("%q: %s has [Install]: %v", c.name, name, strings.Contains(text, "[Install]"))
 			}
-			if !running {
+			if c.name == "" {
+				plain[name] = text
+			}
+			if c.name == "stopped" || text == plain[name] && c.name != "" {
 				continue
 			}
-			p := filepath.Join("testdata", name+".golden")
+			p := filepath.Join("testdata", name+c.name+".golden")
 			if *update {
 				if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
 					t.Fatal(err)
@@ -58,6 +69,13 @@ func TestFiles(t *testing.T) {
 				t.Errorf("%s differs from %s (go test ./internal/apprun -update):\n%s", name, p, text)
 			}
 		}
+		if c.name == ".egress" && (fs["app-3.pod"] != plain["app-3.pod"] || fs["app-3-app.container"] == plain["app-3-app.container"] ||
+			fs["app-3-shim.container"] == plain["app-3-shim.container"]) {
+			t.Error("an egress list changes the two containers and not the pod")
+		}
+	}
+	if taskenv.ProxyURL != "http://"+AppEgress.Listen {
+		t.Errorf("the app's HTTPS_PROXY %s is not the shim's listener %s", taskenv.ProxyURL, AppEgress.Listen)
 	}
 }
 
@@ -140,21 +158,73 @@ func TestExec(t *testing.T) {
 		return errors.New("stub")
 	}
 	ready := func() error { steps = append(steps, "ready"); return nil }
-	if got := Exec(argv, func() error { return errors.New("boundary: links") }, ready, execve); got != ExitBoundary || len(steps) > 0 {
+	if got := Exec(argv, "", func() error { return errors.New("boundary: links") }, ready, execve); got != ExitBoundary || len(steps) > 0 {
 		t.Fatalf("a failed check: exit %d, steps %q", got, steps)
 	}
-	if got := Exec(argv, ok, ready, execve); got != 127 || !slices.Equal(steps, []string{"ready", "exec " + filepath.Join(bin, "run") + " run,a b"}) {
+	if got := Exec(argv, "", ok, ready, execve); got != 127 || !slices.Equal(steps, []string{"ready", "exec " + filepath.Join(bin, "run") + " run,a b"}) {
 		t.Fatalf("exit %d, steps %q", got, steps)
 	}
 	steps = nil
 	for name, arg := range map[string]string{"bad base64": "!!", "not found": mustArgv(t, "nothere")} {
-		if got := Exec(arg, ok, ready, execve); got != 127 || len(steps) > 0 {
+		if got := Exec(arg, "", ok, ready, execve); got != 127 || len(steps) > 0 {
 			t.Errorf("%s: exit %d, steps %q", name, got, steps)
 		}
 	}
-	if got := Exec(argv, ok, func() error { return errors.New("no socket") }, execve); got != 127 || len(steps) > 0 {
+	if got := Exec(argv, "", ok, func() error { return errors.New("no socket") }, execve); got != 127 || len(steps) > 0 {
 		t.Errorf("READY failed: exit %d, steps %q", got, steps)
 	}
+}
+
+// With egress, the command starts only once the shim, which starts after READY, listens: the app's first request finds
+// its proxy. An egress listener that never comes keeps no app from running.
+func TestExecEgress(t *testing.T) {
+	addr := freeAddr(t)
+	t.Setenv("PATH", "/bin:/usr/bin")
+	argv := mustArgv(t, "true")
+	ok := func() error { return nil }
+	var readied, listens atomic.Bool
+	ready := func() error {
+		readied.Store(true)
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			listens.Store(true)
+			t.Cleanup(func() { ln.Close() })
+		}()
+		return nil
+	}
+	ran := false
+	execve := func(string, []string, []string) error {
+		if ran = true; !readied.Load() || !listens.Load() {
+			t.Errorf("the command ran with READY sent %v and the listener there %v", readied.Load(), listens.Load())
+		}
+		return nil
+	}
+	if Exec(argv, addr, ok, ready, execve); !ran {
+		t.Fatal("the command did not run")
+	}
+	wait := egressWait
+	egressWait = 100 * time.Millisecond
+	t.Cleanup(func() { egressWait = wait })
+	ran = false
+	if Exec(argv, freeAddr(t), ok, ok, func(string, []string, []string) error { ran = true; return nil }); !ran {
+		t.Error("with no listener the command did not run")
+	}
+}
+
+// freeAddr is a loopback address with nothing on it.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
 }
 
 func mustArgv(t *testing.T, cmd ...string) string {
@@ -173,7 +243,7 @@ func TestShim(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	if got := Shim(dir, 1, func() error { return errors.New("boundary: routes") }, nil); got != ExitBoundary {
+	if got := Shim(dir, 1, Egress{}, func() error { return errors.New("boundary: routes") }, nil); got != ExitBoundary {
 		t.Fatalf("a failed check: exit %d", got)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, SockName)); !errors.Is(err, os.ErrNotExist) {
@@ -206,7 +276,7 @@ func TestShim(t *testing.T) {
 	port := app.Addr().(*net.TCPAddr).Port
 	readied := make(chan struct{})
 	os.WriteFile(filepath.Join(dir, SockName), nil, 0o644) // a stale file is replaced
-	go Shim(dir, port, func() error { return nil }, func() error { close(readied); return nil })
+	go Shim(dir, port, Egress{}, func() error { return nil }, func() error { close(readied); return nil })
 	select {
 	case <-readied:
 	case <-time.After(5 * time.Second):
@@ -256,6 +326,107 @@ func TestShim(t *testing.T) {
 			t.Errorf("a held connection got %q", b)
 		}
 		c.Close()
+	}
+}
+
+// app-shim with egress (#750): its listener is there at READY, not after a failed check, and each connection relays to
+// the socket agentbox-proxy binds, half-closes included. A proxy that restarts, so its socket is gone for a moment, is
+// waited for. The shim has room past the proxy's own cap, so the proxy's refusal is what the app reads.
+func TestShimEgress(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "shim")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	out := Egress{Listen: freeAddr(t), Sock: filepath.Join(dir, "egress.sock")}
+	if got := Shim(dir, 1, out, func() error { return errors.New("boundary: routes") }, nil); got != ExitBoundary {
+		t.Fatalf("a failed check: exit %d", got)
+	}
+	if c, err := net.Dial("tcp", out.Listen); err == nil {
+		c.Close()
+		t.Fatal("a failed check left the egress listener")
+	}
+	readied := make(chan struct{})
+	go Shim(dir, 1, out, func() error { return nil }, func() error { close(readied); return nil })
+	select {
+	case <-readied:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no READY")
+	}
+	hold := make(chan struct{})
+	var taken atomic.Int32
+	proxy := func() *net.UnixListener { // answers each connection once its client half-closes
+		ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: out.Sock, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				taken.Add(1)
+				go func() {
+					defer c.Close()
+					b, _ := io.ReadAll(c)
+					if string(b) == "hold" {
+						<-hold
+					}
+					c.Write([]byte("proxy got " + string(b)))
+				}()
+			}
+		}()
+		return ln
+	}
+	send := func(msg string) net.Conn {
+		c, err := net.Dial("tcp", out.Listen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Write([]byte(msg))
+		c.(*net.TCPConn).CloseWrite()
+		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		return c
+	}
+	read := func(c net.Conn) string {
+		defer c.Close()
+		b, err := io.ReadAll(c)
+		if err != nil {
+			return err.Error()
+		}
+		return string(b)
+	}
+	first := send("one") // before the proxy has the socket
+	time.Sleep(300 * time.Millisecond)
+	ln := proxy()
+	if got := read(first); got != "proxy got one" {
+		t.Errorf("a connection made while the proxy was away: %q", got)
+	}
+	ln.Close() // a proxy that ends takes its socket with it, and the next one binds it again
+	second := send("two")
+	time.Sleep(300 * time.Millisecond)
+	ln = proxy()
+	defer ln.Close()
+	if got := read(second); got != "proxy got two" {
+		t.Errorf("a connection made while the proxy restarted: %q", got)
+	}
+	taken.Store(0)
+	var held []net.Conn
+	for range MaxConns + 1 {
+		held = append(held, send("hold"))
+	}
+	for end := time.Now().Add(5 * time.Second); taken.Load() < MaxConns+1 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if n := taken.Load(); n != MaxConns+1 {
+		t.Errorf("%d of %d connections reach the proxy", n, MaxConns+1)
+	}
+	close(hold)
+	for _, c := range held {
+		if got := read(c); got != "proxy got hold" {
+			t.Errorf("a held connection got %q", got)
+		}
 	}
 }
 
@@ -393,9 +564,9 @@ func TestNames(t *testing.T) {
 	if got := strings.Join(Units(testApp), " "); got != "app-3-pod.service app-3-app.service app-3-shim.service" {
 		t.Error(got)
 	}
-	if InDir(testApp) != "/run/agentbox-apps/3/in" || testApp.IngressPort() != 45003 ||
+	if InDir(testApp) != "/run/agentbox-apps/3/in" || EgressDir(testApp) != "/run/agentbox-apps/3/egress" || testApp.IngressPort() != 45003 ||
 		QuadletDir(testApp) != "/var/lib/agentbox/control/xdg/app-3/config/containers/systemd" || LogPath(testApp) != "/var/lib/agentbox/data/images/app-3/logs/app.log" {
-		t.Error(InDir(testApp), testApp.IngressPort(), QuadletDir(testApp), LogPath(testApp))
+		t.Error(InDir(testApp), EgressDir(testApp), testApp.IngressPort(), QuadletDir(testApp), LogPath(testApp))
 	}
 }
 
