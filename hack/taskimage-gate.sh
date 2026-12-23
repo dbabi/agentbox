@@ -11,10 +11,13 @@
 #          status says failed, with IMAGE_RELEASE_SHA256 and the next try, no unit ran, and data/images/task and
 #          task_images are empty. A second start of rootd makes no second ALERT task_image_failed{release} and no second
 #          ntfy alert. agentbox task new is refused task_image_pending, and attach says why. Then, with the release's own
-#          bytes, the box fetches the inputs, builds the image and records it. A RUN step of that build runs as a host
-#          uid from 0x7E000000 up, with a seccomp filter, no_new_privs and no network device but lo, and a unit with the
-#          build's properties sees no agentbox state, no socket of the host and no other process. The record has the
-#          archive's SHA-256 and config digest, and no input is left.
+#          bytes, the box fetches the inputs. A restart of rootd cuts that off, and the next attempt keeps the .debs that
+#          came, builds the image and records it. A RUN step of that build runs as a host uid from 0x7E000000 up, with a
+#          seccomp filter, no_new_privs and no network device but lo. A unit with the build's properties has /usr, less
+#          /usr/local, and podman's policy of the host and nothing else: no file more in /etc, no state, no socket, no
+#          terminal and no other process, and io_uring answers ENOSYS there. podman ran under one seccomp filter more
+#          than those give, which takes btrfs's ioctls away. The record has the archive's SHA-256 and config digest, and
+#          no input is left.
 # checks   A task's container runs the recorded digest, with --pull=never and no mount of the host's /usr or /etc, and so
 #          does an attach session's. hack/taskimage-tools.sh runs each tool in a task. #522: the CA bundle is root's, and
 #          the task can't write it. One byte appended to the archive refuses a new agent's load, IMAGE_RECORD_SHA256,
@@ -131,18 +134,24 @@ check "  ... and attach says why" '$B attach --agent ti --cli bash </dev/null >$
 cat $G/Containerfile > $CF
 
 # --- the real build, a RUN step of it on the way ---
-# step: while the build runs, one process of a RUN step: its ids, privileges and network devices
+# came: ten .debs of the image have come
+came() { i=0; until [ "$(ls $IMG/task-*/fetch/debs/*.deb 2>/dev/null | wc -l)" -ge 10 ]; do i=$((i+1)); [ $i -lt 1200 ] || return 1; sleep 0.5; done; }
+check "with the release's own bytes, the box fetches its inputs, until a restart of rootd once ten .debs have come" '
+  cmp $G/Containerfile $CF && restart_rootd && came && restart_rootd'
+# step: while the build runs, one process of a RUN step: its ids, privileges and network devices, and the fewest seccomp
+# filters that a process of podman's has
 step() { c=/sys/fs/cgroup/system.slice/system-osbuild\\x2dimage.slice; end=$(( $(date +%s) + 3600 ))
   while [ "$(date +%s)" -lt $end ] && [ ! -e $G/step.stop ]; do
     for p in $(find "$c" -path '*/build/*' -name cgroup.procs -exec cat {} + 2>/dev/null); do
       u=$(stat -c %u /proc/$p 2>/dev/null) && [ "${u:-0}" -ge 2113929216 ] || continue
-      { grep -E '^(Name|Uid|Gid|NoNewPrivs|Seccomp):' /proc/$p/status && echo "uid_map $(cat /proc/$p/uid_map)" && echo "devices $(awk -F: 'NR > 2 {print $1}' /proc/$p/net/dev | xargs)"; } > $G/step.new 2>/dev/null &&
-        grep -q '^devices .' $G/step.new && mv $G/step.new $G/step && return
+      { grep -E '^(Name|Uid|Gid|NoNewPrivs|Seccomp):' /proc/$p/status && echo "uid_map $(cat /proc/$p/uid_map)" && echo "devices $(awk -F: 'NR > 2 {print $1}' /proc/$p/net/dev | xargs)"
+        echo "filters $(cat "$c"/*/podman/cgroup.procs | while read -r q; do sed -n 's/^Seccomp_filters:.//p' /proc/$q/status; done | sort -n | head -1)"; } > $G/step.new 2>/dev/null &&
+        grep -q '^devices .' $G/step.new && grep -q '^filters .' $G/step.new && mv $G/step.new $G/step && return
     done; sleep 0.2
   done; }
 rm -f $G/step $G/step.stop; step & S=$!
-check "with the release's own bytes, the box fetches its inputs, builds the image and records it within an hour" '
-  cmp $G/Containerfile $CF && restart_rootd && reaches ready 3600 && [ -n "$(units)" ]; r=$?; journalctl -q -b -u agentbox-rootd.service -o cat --since "$T0" | grep "task image: "; exit $r'
+check "  ... the next attempt keeps those .debs, builds the image and records it within an hour" '
+  reaches ready 3600 && units | grep "Need to get [0-9.,]* [kM]B/[0-9.,]* [kM]B of archives"; r=$?; journalctl -q -b -u agentbox-rootd.service -o cat --since "$T0" | grep "task image: "; exit $r'
 touch $G/step.stop; wait $S
 row > $G/row
 read -r ID SUM CFG RELEASE < $G/row
@@ -156,21 +165,31 @@ t = tarfile.open(sys.argv[1]); r = lambda n: json.loads(t.extractfile(n).read())
 print(r(\"blobs/sha256/\" + r(\"index.json\")[\"manifests\"][0][\"digest\"][7:])[\"config\"][\"digest\"])" $IMG/$ID.tar)" = "$CFG" ]'
 check "  ... agentbox status names it, and ti, whose podman holds it alone" '$B status; [ "$(img image)" = "$CFG" ] && [ "$(img release)" = "$V" ] && [ "$(img agents)" = "[\"ti\"]" ] && only ti "$CFG"'
 cat > $G/probe.py <<'PY'
-import os, socket
-for d in ("/var", "/run", "/srv", "/etc/agentbox", "/etc/ssh", "/sys/class/net"):
-    try: print(d, *sorted(os.listdir(d)))
-    except OSError as e: print(d, "refused", e.errno)
+import ctypes, errno, os, re, socket
+print("root", *sorted(os.listdir("/")))
+print("etc", *sorted(os.path.relpath(os.path.join(d, f), "/etc") for d, _, fs in os.walk("/etc") for f in fs))
+print("others", *sorted(e for d in ("/var", "/run", "/usr/local", "/dev/pts", "/dev/shm") for e in os.listdir(d)))
+print("writable", *(d for d in ("/", "/etc", "/etc/containers/policy.json", "/usr") if os.access(d, os.W_OK)))
+print("devices", *sorted(os.listdir("/sys/class/net")))
 print("processes", sum(p.isdigit() for p in os.listdir("/proc")))
 for p in ("/run/agentbox-rootd/rootd-admin.sock", "/run/systemd/private", "/run/dbus/system_bus_socket"):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try: s.connect(p); print("connected", p)
     except OSError as e: print("refused", p, e.errno)
+c = ctypes.CDLL(None, use_errno=True)
+c.syscall(425, 1, None)  # io_uring_setup, on arm64 and amd64
+print("io_uring", errno.errorcode.get(ctypes.get_errno()))
+print("filters", re.search(r"^Seccomp_filters:\s*(\d+)", open("/proc/self/status").read(), re.M)[1])
 PY
-check "a unit with the build's properties sees nothing in /var, /srv, /etc/agentbox and /etc/ssh, no socket of the host, no other process and no network" '
+check "a unit with the build's properties has /usr and podman's policy of the host, read-only, and no more: no state, socket, terminal, /usr/local, other process or network" '
   $B osbuild image build-task --props > $G/props && { set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $G/props
     systemd-run --wait --pipe --quiet --collect "$@" /usr/bin/python3 -I -c "$(cat $G/probe.py)" < /dev/null > $G/probe.out; cat $G/probe.out; } &&
-  grep -qx "/sys/class/net lo" $G/probe.out && grep -qxE "/var( tmp)?" $G/probe.out && grep -qx "/srv" $G/probe.out && grep -qx "/etc/agentbox" $G/probe.out &&
-  grep -qx "/etc/ssh" $G/probe.out && [ "$(sed -n "s/^processes //p" $G/probe.out)" -le 2 ] && [ "$(grep -c "^refused /run" $G/probe.out)" = 3 ]'
+  grep -qxE "root bin dev etc lib( lib64)? proc run sbin sys tmp usr var" $G/probe.out && grep -qx "etc containers/policy.json" $G/probe.out && grep -qxE "others( tmp)?" $G/probe.out &&
+  grep -qx writable $G/probe.out && grep -qx "devices lo" $G/probe.out && [ "$(sed -n "s/^processes //p" $G/probe.out)" -le 2 ] && [ "$(grep -c "^refused /run" $G/probe.out)" = 3 ]'
+check "  ... io_uring, which makes sockets that the unit's limit on them never sees, answers ENOSYS there and not outside (#876)" '
+  grep -qx "io_uring ENOSYS" $G/probe.out && python3 -I $G/probe.py | grep "^io_uring" | grep -vx "io_uring ENOSYS"'
+check "  ... and each process of podman's in the build had one seccomp filter more than those properties give: the services', which refuses btrfs's ioctls" '
+  grep "^filters" $G/step $G/probe.out && [ "$(sed -n "s/^filters //p" $G/step)" = $(( $(sed -n "s/^filters //p" $G/probe.out) + 1 )) ]'
 EOF
   postlude; } | guest ;;
 checks)

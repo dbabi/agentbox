@@ -24,6 +24,7 @@ import (
 	"agentbox/internal/image/pull"
 	"agentbox/internal/llm/fetch"
 	"agentbox/internal/rootd/gens"
+	"agentbox/internal/seccomp"
 )
 
 // A unit's fixed paths, in its own /tmp (PrivateTmp). Only unitWork is writable.
@@ -71,22 +72,30 @@ var (
 
 // Props are the build unit's properties (#757). podman runs as root there, and the .debs' maintainer scripts as root of
 // a user namespace that maps no real user (UIDBase), so the unit gets:
-//   - no network at all, and no socket of the host: an empty /run and /srv;
-//   - of /var, nothing but its binds: no agentbox state, no CAS, no app's data;
-//   - its own processes only (PrivatePIDs);
+//   - no network at all;
+//   - an empty, read-only root, with only /usr, less /usr/local, the root's links into it and podman's signature policy
+//     bound in, read-only, as osbuild-fetch@ has (#877): podman needs no other file of /etc. So a bug in podman that copies
+//     a host file into the image, which every agent reads, or shows a RUN step one, has no password hash, key, credential
+//     or state to give, nor a snapshot of one. No ProtectSystem=strict: it is a mount on / too, and systemd keeps only the
+//     stricter of two on one path;
+//   - no socket of the host: an empty /run. A /dev/shm of its own, as podman's lock file lies there;
+//   - its own processes only (PrivatePIDs), and no terminal: PrivateDevices= binds the host's /dev/pts into its /dev;
 //   - only the capabilities podman's overlay mounts, user namespaces and layer unpacking take, and no kernel module,
-//     clock, raw I/O, reboot, swap or debug call;
+//     clock, raw I/O, reboot, swap or debug call. Run takes btrfs's ioctls away too;
+//   - no io_uring (@aio), which makes sockets that RestrictAddressFamilies=, a filter of socket(2) only, never sees (#876).
+//     It answers ENOSYS, as the task seccomp profile has it do, so a program in a RUN step falls back;
 //   - a cgroup tree of its own (Delegate), so the unit's stop and the quota fence's freeze reach every RUN step.
 //
 // ProtectKernelTunables, ProtectKernelLogs and ProtectControlGroups stay off: each mounts over a part of /proc or /sys,
 // and the kernel then refuses a RUN step's own /proc in its user namespace. PrivateNetwork alone replaces /sys.
 func Props() []string {
-	return []string{"PrivateNetwork=yes", "PrivateTmp=yes", "PrivatePIDs=yes", "PrivateIPC=yes", "ProtectSystem=strict", "ProtectHome=yes",
+	return []string{"PrivateNetwork=yes", "PrivateTmp=yes", "PrivatePIDs=yes", "PrivateIPC=yes", "ProtectHome=yes",
 		"PrivateDevices=yes", "ProtectKernelModules=yes", "ProtectClock=yes", "NoNewPrivileges=yes", "RestrictRealtime=yes", "LockPersonality=yes",
-		"SystemCallFilter=~@clock @cpu-emulation @debug @module @obsolete @raw-io @reboot @swap", "SystemCallArchitectures=native",
-		"RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",
+		"SystemCallFilter=~@clock @cpu-emulation @debug @module @obsolete @raw-io @reboot @swap", "SystemCallFilter=~@aio:ENOSYS",
+		"SystemCallArchitectures=native", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",
 		"CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_FSETID CAP_KILL CAP_NET_ADMIN CAP_SETFCAP CAP_SETGID CAP_SETPCAP CAP_SETUID CAP_SYS_ADMIN CAP_SYS_CHROOT",
-		"TemporaryFileSystem=/run /srv:ro /var:ro", "InaccessiblePaths=-/etc/agentbox -/etc/ssh", "UMask=0022",
+		"TemporaryFileSystem=/:ro /run /dev/shm:mode=1777", "BindReadOnlyPaths=/usr /bin /lib -/lib64 /sbin /etc/containers/policy.json",
+		"InaccessiblePaths=-/usr/local -/dev/hugepages -/dev/mqueue -/dev/pts", "UMask=0022",
 		"Environment=HOME=" + unitWork + " TMPDIR=" + unitWork + "/tmp LC_ALL=C.UTF-8",
 		// podman gives each RUN step these two limits, and raising one would take CAP_SYS_RESOURCE
 		"LimitNOFILE=1048576", "LimitNPROC=1048576",
@@ -209,7 +218,12 @@ func FetchArchives(arch string) error {
 }
 
 // Run is `agentbox osbuild image build-task` in its unit: the task image from the bound inputs into /tmp/w/image.tar.
+// First it takes the services' filter (§2 Common hardening), which podman, crun and each RUN step inherit: with
+// CAP_SYS_ADMIN, btrfs's own ioctls would read small files of any subvolume, whatever the unit's view, and delete one.
 func Run(arch, cfg string) error {
+	if _, _, err := seccomp.InstallService(); err != nil {
+		return err
+	}
 	return build(paths{release: unitRelease, inputs: unitInputs, base: unitBase, seccomp: unitSeccomp, work: unitWork}, arch, cfg, podman)
 }
 

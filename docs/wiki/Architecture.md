@@ -393,8 +393,9 @@ Each service runs as its own Linux user, with only the access it needs.
 - The box fetches the inputs first: the `ubuntu:26.04` base, about 400 packages and about 50 archives.
   Units with no access to agentbox's state download them, from public addresses only.
   rootd checks each one's SHA-256. The packages' pins are Ubuntu's own signed lists of one fixed date.
+  A fetch that fails goes on later from the files that came.
 - Then `osbuild-image@` runs `podman build` with no network.
-  That unit sees only its work directory, not agentbox's state, credentials or sockets.
+  Of the box, that unit sees only its inputs, its work directory and `/usr`: no state, password hash, credential or socket.
   Install scripts run as root of a user namespace that maps no user of the box.
 - rootd checks the finished image before it keeps it, and records its SHA-256.
   It checks that hash again before each agent's podman reads the image.

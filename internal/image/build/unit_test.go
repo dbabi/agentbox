@@ -19,8 +19,9 @@ import (
 
 const testID = "task-0123456789abcdef0123456789abcdef"
 
-// The build unit has no network, no socket of the host and no agentbox state, writes its work dir alone, and holds none
-// of the capabilities a container escape would want most. A path or an id that could add a bind or an option is refused.
+// The build unit has no network and, of the host, /usr, podman's policy and its inputs alone, so no socket, credential or
+// agentbox state. It writes its work dir alone, and holds none of the capabilities a container escape would want most. A
+// path or an id that could add a bind or an option is refused.
 func TestUnitArgv(t *testing.T) {
 	good := Unit{ID: testID, Release: "/opt/agentbox/releases/1.0~2", Inputs: "/var/lib/agentbox/data/images/task/" + testID + "/in", Base: "/var/lib/agentbox/data/images/bases/x.tar",
 		Seccomp: "/var/lib/agentbox/control/seccomp-task.json", Work: "/var/lib/agentbox/data/images/task/" + testID + "/build", Exe: "/opt/agentbox/bin/agentbox", Arch: "arm64",
@@ -41,27 +42,29 @@ func TestUnitArgv(t *testing.T) {
 			props = append(props, a[i+1])
 		}
 	}
-	for _, p := range []string{"PrivateNetwork=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivatePIDs=yes", "NoNewPrivileges=yes", "PrivateDevices=yes", "SystemCallArchitectures=native",
-		"TemporaryFileSystem=/run /srv:ro /var:ro", "InaccessiblePaths=-/etc/agentbox -/etc/ssh", "Delegate=yes", "MemoryMax=3G", "RuntimeMaxSec=3600",
-		"BindPaths=" + good.Work + ":/tmp/w", "BindReadOnlyPaths=" + good.Release + ":/tmp/release", "BindReadOnlyPaths=" + good.Inputs + ":/tmp/in",
-		"BindReadOnlyPaths=" + good.Base + ":/tmp/base.tar", "BindReadOnlyPaths=" + good.Seccomp + ":/tmp/seccomp.json", "BindReadOnlyPaths=" + good.Exe + ":/tmp/agentbox"} {
+	for _, p := range []string{"PrivateNetwork=yes", "ProtectHome=yes", "PrivatePIDs=yes", "NoNewPrivileges=yes", "PrivateDevices=yes", "SystemCallArchitectures=native",
+		"RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6", "SystemCallFilter=~@aio:ENOSYS", // io_uring makes sockets too (#876)
+		"TemporaryFileSystem=/:ro /run /dev/shm:mode=1777", "InaccessiblePaths=-/usr/local -/dev/hugepages -/dev/mqueue -/dev/pts",
+		"Delegate=yes", "MemoryMax=3G", "RuntimeMaxSec=3600"} {
 		if !slices.Contains(props, p) {
 			t.Errorf("no property %s", p)
 		}
 	}
-	n := 0
+	// all it has of the host, whole: podman could copy a file more into the image, which every agent reads
+	binds := slices.DeleteFunc(slices.Clone(props), func(p string) bool { return !strings.HasPrefix(p, "Bind") })
+	if want := []string{"BindReadOnlyPaths=/usr /bin /lib -/lib64 /sbin /etc/containers/policy.json", "BindPaths=" + good.Work + ":/tmp/w",
+		"BindReadOnlyPaths=" + good.Exe + ":/tmp/agentbox", "BindReadOnlyPaths=" + good.Release + ":/tmp/release", "BindReadOnlyPaths=" + good.Inputs + ":/tmp/in",
+		"BindReadOnlyPaths=" + good.Base + ":/tmp/base.tar", "BindReadOnlyPaths=" + good.Seccomp + ":/tmp/seccomp.json"}; !slices.Equal(binds, want) {
+		t.Errorf("binds %q, want %q", binds, want)
+	}
 	for _, p := range props {
-		if strings.HasPrefix(p, "BindPaths=") || strings.HasPrefix(p, "ReadWritePaths=") {
-			n++
-		}
-		for _, bad := range []string{"IPAddressAllow=", "CAP_SYS_MODULE", "CAP_SYS_RAWIO", "CAP_SYS_PTRACE", "CAP_MKNOD", "CAP_NET_RAW", "CAP_BPF", "CAP_SYS_BOOT", "CAP_DAC_READ_SEARCH"} {
+		// systemd keeps the stricter of two mounts on one path, so ProtectSystem=strict would leave the host's root there
+		for _, bad := range []string{"ProtectSystem=", "ReadWritePaths=", "IPAddressAllow=", "CAP_SYS_MODULE", "CAP_SYS_RAWIO", "CAP_SYS_PTRACE", "CAP_MKNOD", "CAP_NET_RAW",
+			"CAP_BPF", "CAP_SYS_BOOT", "CAP_DAC_READ_SEARCH"} {
 			if strings.Contains(p, bad) {
 				t.Errorf("property %s", p)
 			}
 		}
-	}
-	if n != 1 {
-		t.Errorf("%d writable paths, want the work dir alone", n)
 	}
 	for name, edit := range map[string]func(*Unit){
 		"an id with a slash":       func(u *Unit) { u.ID = "../x" },
