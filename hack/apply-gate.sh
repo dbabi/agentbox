@@ -8,9 +8,10 @@
 #          `os mark-last-good` run) and sets a boot deadline of DEADLINE s (default 300).
 # cycles   holds systemd one archive version back (in place, a test fixture: the install took the newest), then gen-2
 #          removes the newest kernel and gen-3 brings it back with every systemd binary upgraded (a kernel and systemd
-#          change whose initrd dracut builds inside the nspawn), gen-4 prunes gen-1; then current cold-boots and previous
-#          boots once, where health alerts ntfy once though it runs more than once (#213). (Run again on a used box, the
-#          generation numbers are higher and the oldest one is pruned.)
+#          change whose initrd dracut builds inside the nspawn), gen-4 reinstalls apt itself, over the lists and .debs its
+#          build binds read-only (#739), and prunes gen-1; then current cold-boots and previous boots once, where health
+#          alerts ntfy once though it runs more than once (#213). (Run again on a used box, the generation numbers are
+#          higher and the oldest one is pruned.)
 # breaks   first a build whose own initrd lacks clevis (btrfs in none mode): the initrd gate refuses it before any
 #          reboot, with one alert and nothing of the new generation left. Then GRUB writers under names gen-1 doesn't
 #          mask: a unit that runs grub-editenv, then a drop-in that gives another unit one, each fail the build the same
@@ -36,8 +37,8 @@
 #          must name each other (powercut.sh boot). Needs the podman machine on a Mac, sudo podman on Linux, and the
 #          25 GiB free that powercut.sh log needs, which cuts checks before its first cut (powercut.sh room).
 # proposed dracut's pending update from resolute-proposed (#111), whose initrd has busybox applets in place of
-#          coreutils. The running generation gets a deb822 source for the pocket (the archive the seed checks) and an
-#          apt pin that blocks all of it but dracut's binaries and busybox-initramfs. os plan upgrades every installed
+#          coreutils. The planner gets the pocket (on the archive the seed checks) as a test origin of
+#          AGENTBOX_TEST_OS_ORIGINS (#739), which may give only dracut's binaries and busybox-initramfs. os plan upgrades every installed
 #          dracut binary and busybox-initramfs to the newest version that leaves, and must take nothing else from the
 #          pocket; the trial boots and commits on those versions, its initrd has busybox, and clevis unlocks LUKS from
 #          it. A second apply from that generation reinstalls the kernel, so that dracut builds the initrd and its
@@ -60,6 +61,7 @@ TAG=$ENC; [ "$BOOT" = uefi ] || TAG=$ENC-bios
 DEADLINE=${DEADLINE:-300}
 OUT="$VM/apply-gate-$TAG.txt" LOG="$VM/apply-gate-$TAG.log"
 A=/var/lib/agentbox/current/bin/agentbox
+PLANENV=
 mkdir -p "$VM"
 fails=0
 # a laptop that idles to sleep freezes the VM and the Tang container mid-scenario, and the wall-clock waits then fail
@@ -136,11 +138,14 @@ EOF
 }
 # stamp: the mtime of the file apt's 15update-stamp hook touches after every successful apt-get update
 stamp() { echo 'stat -c %Y /var/lib/apt/periodic/update-success-stamp 2>/dev/null || :' | root; }
+# shellcheck source=hack/tshosts.sh
+. hack/tshosts.sh
 # plan ARGS: plans on the VM, logs the plan and keeps it in plan.out, sets H. Planning runs none of the running
-# generation's apt hooks.
+# generation's apt hooks. PLANENV is the planner's environment: proposed's test origin (#739).
 plan() {
+  [ -z "$TSHOSTS" ] || echo "$TSHOSTS" | root
   s=$(stamp)
-  H=$(echo "$A os plan $* 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | tee "$VM/plan.out" | sed -n 's/^plan sha256: //p')
+  H=$(echo "$PLANENV $A os plan $* 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | tee "$VM/plan.out" | sed -n 's/^plan sha256: //p')
   [ -n "$H" ] || die "os plan $* failed: $(echo 'tail -5 /tmp/gate-plan.err' | root)"
   check "plan $*: apt ran no update hook on the running generation" '[ "$(stamp)" = "$s" ]'
 }
@@ -342,9 +347,11 @@ EOF
   check "cycle 2: every systemd binary upgraded to $SN" '[ "$(sysd)" = "$SN" ]'
   check "cycle 2: the nspawn-built initrd loads the watchdog driver (force_drivers), PID 1 arms it" "echo 'grep -qx active /sys/class/watchdog/watchdog0/state' | root"
   [ "$ENC" = none ] || check "cycle 2: LUKS unlocked by clevis from the nspawn-built initrd" "vssh 'journalctl -b -o cat' | grep -q 'Finished systemd-cryptsetup@croot.service' && echo 'journalctl -b -t clevis-luks-askpass -o cat' | root | grep -q '^Unlocked '"
-  plan --reinstall --install base-files
+  plan --reinstall --install base-files --install apt
   qstore || die "cycles: could not make the 1/999 test store" # before the prune: no assign or rescan after it
   build; trial "cycle 3"
+  # the health run that commits the trial prunes after it: wait for its end
+  wait_root 300 '[ "$(systemctl show -P ActiveState agentbox-health.service)" != activating ]' || :
   check "cycle 3: gen-$O pruned with its boot dir, gone from grub.cfg" 'echo "test ! -e /bootpart/agentbox/gens/gen-$O && ! grep -q agentbox-gen-$O- /boot/grub/grub.cfg && ! btrfs subvolume list / | grep -qw @gen-$O" | root'
   # #209: Linux drops @gen-$O after the commit and can mark qgroups inconsistent at the very end, so 1/N and 2/0 limit
   # nothing. os health waits for that and has rootd check at once; rootd's 5-minute timer has not run yet here.
@@ -694,12 +701,15 @@ seen() { end=$(( $(date +%s) + $3 )); until [ "$(grep -ac "$1" "$S")" -ge "$2" ]
 sc_proposed() {
   up
   PRO=resolute-proposed ALLOW='dracut dracut-core dracut-install dracut-network busybox-initramfs'
+  # the planner reads only the release's sources: the pocket is a test origin of AGENTBOX_TEST_OS_ORIGINS (#739), signed
+  # by the release's own Ubuntu key, which may give only ALLOW
   root >>"$LOG" 2>&1 <<EOF || die "proposed: could not add $PRO"
 set -e
 M=http://archive.ubuntu.com/ubuntu; [ "\$(dpkg --print-architecture)" = amd64 ] || M=http://ports.ubuntu.com/ubuntu-ports
-printf '%s\n' 'Types: deb' "URIs: \$M" 'Suites: $PRO' 'Components: main' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/gate-proposed.sources
-printf '%s\n' 'Package: *' 'Pin: release a=$PRO' 'Pin-Priority: -1' '' 'Package: $ALLOW' 'Pin: release a=$PRO' 'Pin-Priority: 500' > /etc/apt/preferences.d/gate-proposed
+printf '[{"uri": "%s", "suite": "$PRO", "keyFile": "/var/lib/agentbox/current/apt/trusted.gpg.d/ubuntu-archive.gpg", "packages": [%s]}]\n' \
+  "\$M" "\$(printf '"%s",' $ALLOW | sed 's/,\$//')" > /etc/agentbox/test-os-origins.json
 EOF
+  PLANENV=AGENTBOX_TEST_OS_ORIGINS=/etc/agentbox/test-os-origins.json
   P0=$(vssh findmnt -no FSROOT /); P0=${P0#/@}
   plan "$(dracut_bins)--install busybox-initramfs"
   DV=$(sed -n 's/^  Inst dracut-core [^ ]* -> \([^ ]*\) .*/\1/p' "$VM/plan.out")

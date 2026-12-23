@@ -331,8 +331,8 @@ func cliPaths(out, version string) []string {
 	return p
 }
 
-// TestInputs: the release takes install.sh, the pre-receive hook and the files in systemd/, sysusers.d/ and tmpfiles.d/
-// from git (#212). It refuses an untracked file there, even where git config hides those, and an ignored file, a change
+// TestInputs: the release takes install.sh, the pre-receive hook and the files in apt/, systemd/, sysusers.d/ and
+// tmpfiles.d/ from git (#212, #739). It refuses an untracked file there, even where git config hides those, and an ignored file, a change
 // or a staged file that is not committed, a symlink, and an input that git does not track. A change elsewhere in the
 // tree is not its business.
 func TestInputs(t *testing.T) {
@@ -350,7 +350,8 @@ func TestInputs(t *testing.T) {
 			t.Fatalf("%s: %v\n%s", script, err, out)
 		}
 	}
-	want := []file{{"LICENSE", "LICENSE", 0o644}, {"git-hooks/pre-receive", "git-hooks/pre-receive", 0o755}, {"install.sh", "install/install.sh", 0o755},
+	want := []file{{"LICENSE", "LICENSE", 0o644}, {"apt/apt.conf", "apt/apt.conf", 0o644}, {"git-hooks/pre-receive", "git-hooks/pre-receive", 0o755},
+		{"install.sh", "install/install.sh", 0o755},
 		{"systemd/a.service", "systemd/a.service", 0o644}, {"sysusers.d/agentbox.conf", "sysusers.d/agentbox.conf", 0o644},
 		{"tmpfiles.d/agentbox.conf", "tmpfiles.d/agentbox.conf", 0o644}}
 	for _, c := range []struct{ name, change, refused string }{
@@ -369,7 +370,7 @@ func TestInputs(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
-			sh(t, dir, "git init -q && mkdir cmd install git-hooks systemd sysusers.d tmpfiles.d && echo '*.iso' > .gitignore && "+
+			sh(t, dir, "git init -q && mkdir apt cmd install git-hooks systemd sysusers.d tmpfiles.d && echo '*.iso' > .gitignore && echo a > apt/apt.conf && "+
 				"echo 'package main' > cmd/main.go && echo '#!/bin/sh' > install/install.sh && echo '#!/bin/sh' > git-hooks/pre-receive && "+
 				"echo '[Unit]' > systemd/a.service && echo 'u x' > sysusers.d/agentbox.conf && echo 'd /x' > tmpfiles.d/agentbox.conf && echo L > LICENSE && "+
 				"git add . && git commit -qm base")

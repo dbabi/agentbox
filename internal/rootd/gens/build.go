@@ -13,166 +13,15 @@ import (
 	"syscall"
 )
 
-// planConf clears apt's hooks for planning: apt reads /etc/apt/apt.conf{,.d} before any -c or -o, so without it the
-// running generation's update and JSON hooks run as root against /.
-const planConf = "#clear APT::Update::Pre-Invoke;\n#clear APT::Update::Post-Invoke;\n#clear APT::Update::Post-Invoke-Success;\n" +
-	"#clear APT::Update::Post-Invoke-Stats;\n#clear AptCli::Hooks;\n"
+// AptDir is where the build's nspawn reads its plan's apt config dir, which the plan copied from the release's apt/
+// (#739): APT_CONFIG and Dir::Etc there, so the build's apt reads the sources, pins and keyrings its plan read and
+// nothing from the new generation's own /etc/apt.
+const AptDir = "/run/agentbox-apt"
 
-// aptOpts point apt at a plan directory: a copy of the running generation's /etc/apt (sources, keyrings and
-// preferences) and dpkg state, its own lists, cache and archive dir. apt.conf{,.d} still come from /etc/apt, minus the
-// hooks plan.conf clears, so planning never writes to the running generation.
-func aptOpts(w string) []string {
-	return []string{"-c", w + "/plan.conf", "-o", "Dir::Etc=" + w + "/etc", "-o", "Dir::State=" + w + "/state",
-		"-o", "Dir::State::status=" + w + "/state/status", "-o", "Dir::Cache=" + w + "/cache",
-		"-o", "Dir::Cache::Archives=" + w + "/debs/"}
-}
-
-// MakePlan resolves req (apt-get install arguments: pkg, pkg=version, pkg-) on the running generation, downloads
-// the closure into cas/debs/<sha256 of the plan>/ and returns the plan and that hash (§3.3 step 1). reinstall
-// also re-installs named packages that are already at their version.
-func MakePlan(req []string, reinstall bool) (*Plan, string, error) {
-	for _, r := range req {
-		if strings.HasPrefix(r, "-") || !rePkg.MatchString(strings.TrimSuffix(strings.SplitN(r, "=", 2)[0], "-")) {
-			return nil, "", fmt.Errorf("plan: %q is not a package, pkg=version or pkg-", r)
-		}
-	}
-	if reinstall {
-		req = append([]string{"--reinstall"}, req...)
-	}
-	gen, _, err := Booted()
-	if err != nil {
-		return nil, "", err
-	}
-	status, err := os.ReadFile("/var/lib/dpkg/status")
-	if err != nil {
-		return nil, "", err
-	}
-	// cas/ is its own subvolume (§3.2): a plain directory can't become one in place, or go under qgroup 2/0 in week 3
-	if _, err := os.Stat(CASDir); errors.Is(err, fs.ErrNotExist) {
-		if _, err := run("btrfs", "subvolume", "create", CASDir); err != nil {
-			return nil, "", err
-		}
-	}
-	var st syscall.Stat_t
-	if err := syscall.Stat(CASDir, &st); err != nil {
-		return nil, "", err
-	}
-	if st.Ino != 256 { // the root directory of every btrfs subvolume
-		return nil, "", fmt.Errorf("plan: %s is a plain directory, not a btrfs subvolume (§3.2); it holds only plans: remove it and plan again", CASDir)
-	}
-	if err := os.MkdirAll(DebsDir, 0o755); err != nil {
-		return nil, "", err
-	}
-	w, err := os.MkdirTemp(DebsDir, ".plan-")
-	if err != nil {
-		return nil, "", err
-	}
-	defer os.RemoveAll(w)                      // renamed away on success
-	if err := os.Chmod(w, 0o755); err != nil { // the build reads debs/ and lists/ as an unprivileged container root
-		return nil, "", err
-	}
-	for _, d := range []string{"state/lists/partial", "cache", "debs/partial"} {
-		if err := os.MkdirAll(filepath.Join(w, d), 0o755); err != nil {
-			return nil, "", err
-		}
-	}
-	if _, err := run("cp", "-a", "/etc/apt", w+"/etc"); err != nil {
-		return nil, "", err
-	}
-	if err := os.WriteFile(w+"/plan.conf", []byte(planConf), 0o644); err != nil {
-		return nil, "", err
-	}
-	if err := os.WriteFile(w+"/state/status", status, 0o644); err != nil {
-		return nil, "", err
-	}
-	if b, err := os.ReadFile("/var/lib/apt/extended_states"); err == nil {
-		if err := os.WriteFile(w+"/state/extended_states", b, 0o644); err != nil {
-			return nil, "", err
-		}
-	}
-	o := aptOpts(w)
-	logf("plan: apt-get update")
-	if err := stream("apt-get", append(o, "-q", "update")...); err != nil {
-		return nil, "", err
-	}
-	sim, err := run("apt-get", append(append(o, "-s", "install"), req...)...)
-	if err != nil {
-		return nil, "", err
-	}
-	acts, err := ParseSim(sim)
-	if err != nil {
-		return nil, "", err
-	}
-	if len(acts) == 0 {
-		return nil, "", errors.New("plan: nothing to install or remove")
-	}
-	out, err := run("apt-get", append(append(o, "-qq", "--print-uris", "install"), req...)...)
-	if err != nil {
-		return nil, "", err
-	}
-	uris, err := ParseURIs(out)
-	if err != nil {
-		return nil, "", err
-	}
-	var want, got []string
-	for _, a := range acts {
-		if a.Op == "Inst" {
-			want = append(want, DebFile(a))
-		}
-	}
-	for _, u := range uris {
-		got = append(got, u.File)
-	}
-	slices.Sort(want)
-	slices.Sort(got)
-	if !slices.Equal(want, got) {
-		return nil, "", fmt.Errorf("plan: apt would download %v for the installs %v", got, want)
-	}
-	logf("plan: download %d .debs", len(uris))
-	if err := stream("apt-get", append(append(o, "-q", "-y", "--download-only", "install"), req...)...); err != nil {
-		return nil, "", err
-	}
-	// apt in the build opens archives/lock read-write; on the read-only bind only a missing lock is tolerated (EROFS)
-	if err := os.Remove(filepath.Join(w, "debs", "lock")); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, "", err
-	}
-	var debs []Deb
-	for _, u := range uris {
-		s256, sAlg, size, err := hashFile(filepath.Join(w, "debs", u.File), u.HashType)
-		if err != nil {
-			return nil, "", err
-		}
-		if size != u.Size || sAlg != u.Hash {
-			return nil, "", fmt.Errorf("plan: %s does not match the signed index (%d bytes, want %d)", u.File, size, u.Size)
-		}
-		debs = append(debs, Deb{File: u.File, Size: size, SHA256: s256})
-	}
-	slices.SortFunc(debs, func(a, b Deb) int { return strings.Compare(a.File, b.File) })
-	inst, err := Installed(status)
-	if err != nil {
-		return nil, "", err
-	}
-	native, err := run("dpkg", "--print-architecture")
-	if err != nil {
-		return nil, "", err
-	}
-	end, err := EndState(inst, acts, strings.TrimSpace(string(native)))
-	if err != nil {
-		return nil, "", err
-	}
-	p := &Plan{BaseGen: gen, BaseDpkg: Hash(status), Request: req, Actions: acts, Debs: debs, EndState: end}
-	b := p.Marshal()
-	h := Hash(b)
-	if err := os.WriteFile(filepath.Join(w, "plan.json"), b, 0o644); err != nil {
-		return nil, "", err
-	}
-	return p, h, publish(w, filepath.Join(DebsDir, h), b)
-}
-
-// publish moves the finished work dir w to dst, its content address, under the os lock. Unlocked, a plan of the same
+// Publish moves the finished plan dir w to dst, its content address, under the os lock. Unlocked, a plan of the same
 // closure could read dst before another one's rename and RemoveAll it after: the dir that one printed for approval
 // would be gone, maybe under an apply (#215). Only this step holds the lock: health skips a run while it is busy.
-func publish(w, dst string, b []byte) error {
+func Publish(w, dst string, b []byte) error {
 	unlock, err := Lock(true)
 	if err != nil {
 		return err
@@ -191,8 +40,9 @@ func publish(w, dst string, b []byte) error {
 	return SyncDir(filepath.Dir(dst))
 }
 
-// Print shows the plan for approval: every action, every .deb with its SHA-256, the base and the plan hash. Origins are
-// repository Release text, so they are quoted with only printable characters (§5.4); every other field has a grammar.
+// Print shows the plan for approval: every action, every .deb with its SHA-256, the base and the plan hash. An origin is
+// the suite and key rootd's index found the version in (#739), quoted with only printable characters (§5.4); every
+// other field has a grammar.
 func (p *Plan) Print(h string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "base: %s, dpkg status sha256 %s\n", p.BaseGen, p.BaseDpkg)
@@ -210,7 +60,7 @@ func (p *Plan) Print(h string) string {
 	for _, d := range p.Debs {
 		total += d.Size
 	}
-	fmt.Fprintf(&b, "debs: %d files, %d bytes, in %s\n", len(p.Debs), total, filepath.Join(DebsDir, h))
+	fmt.Fprintf(&b, "debs: %d files, %d bytes, in %s\n", len(p.Debs), total, filepath.Join(PlansDir, h))
 	for _, d := range p.Debs {
 		fmt.Fprintf(&b, "  %s  %s\n", d.SHA256, d.File)
 	}
@@ -221,7 +71,7 @@ func (p *Plan) Print(h string) string {
 // The build's scripts run inside the nspawn as the generation's own root. Scaffolding (§3.3 Build): policy-rc.d
 // stops service starts, and update-grub and grub-install are diverted to no-ops because GRUB files and the ESP
 // change only on the host. The trap removes it all on every exit path; the host checks that it did.
-const simScript = `exec apt-get -s install "$@"`
+const simScript = `exec apt-get -o Dir::Etc=` + AptDir + `/ -s install "$@"`
 
 const installScript = `set -eu
 undo() {
@@ -241,17 +91,19 @@ for f in /usr/sbin/update-grub /usr/sbin/grub-install; do
 done
 cd /var/cache/apt/archives
 if [ -n "$AGENTBOX_SUMS" ]; then printf '%s\n' "$AGENTBOX_SUMS" | sha256sum --strict --quiet -c -; fi
-apt-get install -y --no-download -o APT::Get::AutomaticRemove=false \
+apt-get -o Dir::Etc=` + AptDir + `/ install -y --no-download -o APT::Get::AutomaticRemove=false \
 	-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
 `
 
 // nspawnArgs runs script in gen's subvolume: fixed user-namespace range with id-mapped ownership, no network, only
-// the generation's own /boot, the approved .debs and the plan's package lists, all but /boot read-only.
+// the generation's own /boot, the approved .debs, the plan's package lists and its apt config, all but /boot
+// read-only.
 func nspawnArgs(root, boot, planDir string, env []string, script string, args []string) []string {
 	a := []string{"--quiet", "--register=no", "--as-pid2", "--console=pipe", "--resolv-conf=off", "--timezone=off",
 		"--link-journal=no", nspawnUsers, "--private-users-ownership=map", "--private-network",
 		"-D", root, "--bind=" + boot + ":/boot:rootidmap", "--tmpfs=/var/log",
 		"--bind-ro=" + planDir + "/debs:/var/cache/apt/archives", "--bind-ro=" + planDir + "/state/lists:/var/lib/apt/lists",
+		"--bind-ro=" + planDir + "/etc:" + AptDir, "--setenv=APT_CONFIG=" + AptDir + "/apt.conf",
 		"--setenv=LC_ALL=C", "--setenv=DEBIAN_FRONTEND=noninteractive"}
 	for _, e := range env {
 		a = append(a, "--setenv="+e)
@@ -268,7 +120,7 @@ func Build(hash, top string) (*Pending, error) {
 	} else if p != nil {
 		return nil, fmt.Errorf("%w (%s)", ErrBusy, p.Entry)
 	}
-	planDir := filepath.Join(DebsDir, hash)
+	planDir := filepath.Join(PlansDir, hash)
 	b, err := os.ReadFile(filepath.Join(planDir, "plan.json"))
 	if err != nil {
 		return nil, fmt.Errorf("no plan %s: %v", hash, err)
@@ -303,7 +155,7 @@ func Build(hash, top string) (*Pending, error) {
 	}
 	var sums []string
 	for _, d := range p.Debs {
-		s, _, _, err := hashFile(filepath.Join(planDir, "debs", d.File), "")
+		s, _, _, err := HashFile(filepath.Join(planDir, "debs", d.File), "")
 		if err != nil || s != d.SHA256 {
 			return nil, fmt.Errorf("%s does not match the approved sha256 (%v)", d.File, err)
 		}
@@ -343,7 +195,7 @@ func Build(hash, top string) (*Pending, error) {
 }
 
 func build(p *Plan, hash, root, boot, m string, sums []string) (*Pending, error) {
-	planDir := filepath.Join(DebsDir, hash)
+	planDir := filepath.Join(PlansDir, hash)
 	st, err := os.ReadFile(filepath.Join(root, "var/lib/dpkg/status"))
 	if err != nil || Hash(st) != p.BaseDpkg {
 		return nil, fmt.Errorf("stale_base: the clone's dpkg status changed (%v)", err)

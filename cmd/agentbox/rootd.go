@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/ntfy"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/resolve"
 	"agentbox/internal/task"
 )
@@ -81,6 +82,15 @@ func cmdRootd(args []string) error {
 		}
 	}
 	cfg.Tailscale = os.Getenv("AGENTBOX_TEST_TAILSCALE") // hack/phone-gate.sh's stand-in CLI; test VMs only
+	// hack/apply-gate.sh proposed and hack/osplan-gate.sh: test origins the planner adds to the release's (#739); test
+	// VMs only, as hookGuard checked
+	if f := os.Getenv("AGENTBOX_TEST_OS_ORIGINS"); f != "" {
+		t, err := osplan.ReadTestOrigins(f)
+		if err != nil {
+			return err
+		}
+		cfg.TestOrigins = t
+	}
 	// hack/image-gate.sh's registry (#173): the one private <ip>:<port> a pull unit may reach; test VMs only, as hookGuard
 	// checked. One that is no address refuses the start, so a typo never passes as a box with no gate registry.
 	cfg.TestRegistry = os.Getenv("AGENTBOX_TEST_REGISTRY")

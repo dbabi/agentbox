@@ -134,6 +134,9 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 	if o.Name == "app.status" {
 		return s.appStatus(row, args, cedar, digest) // rootd's own read of the caller's app row: no INTENT (#746)
 	}
+	if o.Name == "os.generations" || o.Name == "pkg.search" {
+		return s.osRead(o, args, cedar, digest) // rootd's own read of the generations and its snapshot: no INTENT (#739)
+	}
 	if o.Name == "system.info" {
 		return s.systemInfo(cedar, digest) // rootd's own read of the release and the checked bases: no INTENT (#173)
 	}
@@ -687,6 +690,8 @@ var executors = map[string]executor{
 	// an agent's own app's pod, Safe and unsigned (§5.3, apprun.go)
 	"app.start": appRunExec{}, "app.stop": appRunExec{}, "app.restart": appRunExec{},
 	"ask.batch": batchOp{}, // its members, in order, each through its own (#358)
+	// their binder plans the closure; their execution refuses until the OS executor (#739, #29)
+	"os.pkg.install": osPkg{"os.pkg.install"}, "os.pkg.remove": osPkg{"os.pkg.remove"},
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
 	"workspace.snapshot": snapshotExec{}, "workspace.restore": restoreExec{},
 	"file.write": fileWrite{}, // an agent's own app's file, and agentbox file revert's human-started P (#28)
