@@ -350,6 +350,7 @@ func TestAppEgressRemoved(t *testing.T) {
 	g, _ := agentRig(t)
 	f := withRuntime(t, g.s, g.dir)
 	g.s.podman = imagePodman("/app/run")
+	g.s.noAppWatch = false
 	a, _ := egressApps(t, g, f)
 	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
 		t.Fatal(rep)
@@ -375,6 +376,13 @@ func TestAppEgressRemoved(t *testing.T) {
 		t.Errorf("a removal: %q", got)
 	}
 	must(t, resolve.WriteAppList(g.s.cfg.EgressDir, a.M, a.Egress)) // a start under way wrote it after the removal's revoke
+	f.setLive(a, apprun.AppUnit(a), false)                          // and its pod ended with the account
+	var got []string
+	waitFor(t, func() bool { got = append(got, f.take()...); return slices.Contains(got, revokes(a, "retired", true)) })
+	if resolve.HasAppList(g.s.cfg.EgressDir, a.M) {
+		t.Error("a removed app whose pod ended keeps its list")
+	}
+	must(t, resolve.WriteAppList(g.s.cfg.EgressDir, a.M, a.Egress))
 	if err := g.s.appFailure(a, errors.New("no user"), g.s.appStruct(a)); err == nil || resolve.HasAppList(g.s.cfg.EgressDir, a.M) {
 		t.Errorf("a start whose app was removed: %v, its list there: %v", err, resolve.HasAppList(g.s.cfg.EgressDir, a.M))
 	}
