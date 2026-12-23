@@ -876,7 +876,7 @@ caffeinate -i hack/osplan-gate.sh install fill
 It writes `PASS` and `FAIL` lines to `.vm/osplan-gate.txt`.
 The `fill` block needs a quiet Mac: run no other VM or heavy job beside it.
 An audit record counts only once the disk has flushed it, so another load on the same disk delays the answer.
-The log has the slowest plain disk flush of the run beside the slowest audit answer.
+The log says how much of the slowest answer the disk spent flushing.
 
 The protected floor's gate needs the internet too, and a fresh box:
 

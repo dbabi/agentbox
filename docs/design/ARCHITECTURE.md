@@ -1315,7 +1315,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 /var/lib/agentbox/releases/<ver>/{bin/agentbox,apt/,systemd/,sysusers.d/,tmpfiles.d/,gen/,seccomp/,image/,git-hooks/,SHA256SUMS}       current, previous
 /var/lib/agentbox/control/{policy/custom.cedar,egress/{*.list,<agent>.goprivate},budgets.toml,phone.json,prices.toml,procedural,xdg/<agent>,apps,exports/<agent>,update-policy,seccomp-task.json,credstore.encrypted/{keys/{anthropic-api-key,openai-api-key},git/github-token}}
 /var/lib/agentbox/{rootd.db,audit/{seg-*.jsonl,taint.db,.reserve},state/state.db,memory/,cas/{ctx,debs},git/}
-/var/lib/agentbox/os/{pending.json,failed/,lists/{current.json,<snapshot>/{lists/,etc/,snapshot.json}},plans/<hash>/{plan.json,debs/,state/lists/,etc/}}     root's and rootd's OS planner (§3.3, #739)
+/var/lib/agentbox/os/{pending.json,failed/,fetch/,lists/{current.json,<snapshot>/{lists/,etc/,snapshot.json}},plans/<hash>/{plan.json,debs/,state/lists/,etc/}}     root's and rootd's OS planner (§3.3, #739)
 /var/lib/agentbox/data/{images/,agents/<name>/{account,storage,session-home},workspaces/<name>,cache/<name>/{index.db,blobs/,sumdb/,tmp/,stopped}}     (@var_lib_agentbox_data)
 /run/agentbox*/ … (full inventory in §2.1; dirs from /usr/lib/tmpfiles.d/agentbox.conf)
 /etc/grub.d/09_agentbox   /etc/nftables.d/{agentbox-input.nft,agentbox.nft}   /etc/sysctl.d/60-agentbox.conf   /etc/dracut.conf.d/90-agentbox.conf
