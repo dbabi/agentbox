@@ -398,7 +398,8 @@ Once you have approved it, rootd does the rest:
 5. It checks once more that the box didn't change, sets the one-time boot up, and reboots.
 6. [Health](#step-4-health-check-and-commit) commits the trial, or the box falls back.
 
-To follow a build, on the box: `sudo journalctl -f -u 'osbuild-apply@*'`.
+To follow a build, on the box: `sudo journalctl -f -u 'osbuild-apply@*' -u 'gen-*.scope'`.
+The first unit logs the build's steps. The second is the container, and has what apt and the packages' own scripts print.
 
 | What happens | How the ask ends |
 |---|---|
