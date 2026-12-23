@@ -2,7 +2,6 @@ package hack
 
 import (
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,13 +33,10 @@ func TestGatePreflight(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler()) // a 404 is still an answer
 	defer srv.Close()
 	up := strings.TrimPrefix(srv.URL, "http://")
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	down := l.Addr().String()
-	l.Close()
-	_, dport, _ := net.SplitHostPort(down)
+	// Nobody answers on port 1, and the kernel never gives it to a program that asks for any free port. It does give away
+	// a closed listener's port, so another test's server once answered here (#896).
+	const dport = "1"
+	const down = "127.0.0.1:" + dport
 	// the ENV line's tail for down (connection refused), and for a .invalid name (RFC 6761: it never resolves)
 	refused := regexp.QuoteMeta(down) + ` unreachable: resolved \[127\.0\.0\.1\]: curl: \(7\) `
 	unknown := func(hp string) string { return regexp.QuoteMeta(hp) + ` unreachable: resolved \[\]: curl: \(6\) ` }
@@ -273,6 +269,60 @@ func TestGatePreflight(t *testing.T) {
 			out, err := exec.Command(dash, "-u", "-c", script).CombinedOutput()
 			if err != nil || !regexp.MustCompile(`^ENV needs the host .*\nfails=0\nFAIL needs the host\nfails=1\n$`).Match(out) {
 				t.Errorf("%s: %v\n%s", g.file, err, out)
+			}
+		}
+	})
+
+	// #865: ntfy.sh takes 250 messages a day from one address. A check that publishes to it and fails since none is left
+	// prints ENV with the time the count starts again, and counts no fail. Any other failure is a FAIL: messages left for
+	// both of the box's addresses, no 429 in ntfy's journal, or no answer about the count
+	t.Run("ntfy.sh out of messages", func(t *testing.T) {
+		src, err := os.ReadFile("quota-ntfy-gate.sh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		def := regexp.MustCompile(`(?ms)^ntfy_spent\(\) .*?^qcheck\(\) [^\n]*$`).Find(src)
+		if def == nil {
+			t.Fatal("ntfy_spent and qcheck not found in quota-ntfy-gate.sh")
+		}
+		script := "fails=0 tu=1798026110\n" + strings.ReplaceAll(string(def), "/tmp/gate-check.log", "/dev/null") + "\n" +
+			`qcheck "a publish arrives" "$1"; echo "fails=$fails"`
+		bin := t.TempDir()
+		for name, sh := range map[string]string{
+			// ntfy.sh's count for the address family curl is told to use; nothing answers for an empty one
+			"curl":       `case $* in "-4 "*" https://ntfy.sh/v1/account") a=$V4 ;; "-6 "*" https://ntfy.sh/v1/account") a=$V6 ;; *) exit 2 ;; esac; [ -n "$a" ] || exit 7; echo "$a"`,
+			"journalctl": `[ "$*" = "-u ntfy --since @1798026110 -o cat" ] && echo "$JOURNAL"`,
+		} {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+sh+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const (
+			refused = "WARN Unable to publish poll request, the upstream server https://ntfy.sh responded with HTTP 429 Too Many Requests; you may solve this by sending fewer daily messages"
+			dropped = `WARN Unable to publish poll request (error=Post "https://ntfy.sh/911f": context deadline exceeded)`
+			spent   = `{"stats":{"messages":250,"messages_remaining":0,"reset_at":1798084221}}` // as on 2026-12-23
+			spent6  = `{"stats":{"messages":250,"messages_remaining":0,"reset_at":1798061573}}`
+			left    = `{"stats":{"messages":112,"messages_remaining":138,"reset_at":1798061573}}`
+			fail    = "FAIL a publish arrives\nfails=1\n"
+		)
+		env := func(until string) string {
+			return "ENV a publish arrives (ntfy.sh takes no more messages from this address until " + until + " UTC)\nfails=0\n"
+		}
+		for _, c := range []struct{ name, check, journal, v4, v6, want string }{
+			{"none left for IPv4, which ntfy used", "false", refused, spent, left, env("2026-12-24 03:50:21")},
+			{"none left for IPv6", "false", refused, left, spent6, env("2026-12-23 21:32:53")},
+			{"none left for both: the later time", "false", refused, spent, spent6, env("2026-12-24 03:50:21")},
+			{"none left, no IPv6", "false", refused, spent, "", env("2026-12-24 03:50:21")},
+			{"none left, and the check passes", "true", refused, spent, spent6, "PASS a publish arrives\nfails=0\n"},
+			{"none left, but the publish failed another way", "false", dropped, spent, spent6, fail},
+			{"a 429 with messages left", "false", refused, left, left, fail},
+			{"an answer without the count", "false", refused, `{"code":50001,"http":500,"error":"internal server error"}`, "", fail},
+			{"no answer", "false", refused, "", "", fail},
+		} {
+			cmd := exec.Command(dash, "-u", "-c", script, "dash", c.check)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "JOURNAL="+c.journal, "V4="+c.v4, "V6="+c.v6)
+			if out, err := cmd.Output(); err != nil || string(out) != c.want {
+				t.Errorf("%s: %v\n%swant %s", c.name, err, out, c.want)
 			}
 		}
 	})

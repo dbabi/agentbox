@@ -420,7 +420,7 @@ func TestTaskNewPromptLimit(t *testing.T) {
 // flag it reads nothing from stdin, and a hit has no MAC.
 func TestSecretscanStdin(t *testing.T) {
 	ws := t.TempDir()
-	c, key := canary.Mint(), canary.Mint()
+	c, key := canary.Prefix+strings.Repeat("c", 93)+"AA", canary.Prefix+strings.Repeat("k", 93)+"AA" // a minted one can hold a token's shape (#881)
 	os.WriteFile(filepath.Join(ws, "env.txt"), []byte("ANTHROPIC_API_KEY="+c+"\nKEY="+key+"\n"), 0o644)
 	h := sha256.Sum256([]byte(c))
 	line := strings.Repeat("07", secrets.KeyLen) + "\n" + hex.EncodeToString(h[:]) + "\n"

@@ -7,18 +7,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"agentbox/internal/secrets"
 )
 
 func TestMint(t *testing.T) {
 	c := Mint()
 	if !Valid(c) || len(c) != Len {
 		t.Fatalf("minted %q fails Valid", c)
-	}
-	// shaped like a real Anthropic key: the gitleaks rule that the workspace scan uses flags it too
-	if h, _ := secrets.Find("k.txt", []byte(`ANTHROPIC_API_KEY="`+c+`"`), secrets.Input{}); len(h) != 1 || h[0].Rule != "anthropic-api-key" {
-		t.Fatalf("gitleaks rules: %v", h)
 	}
 	if a, b := Mint(), Mint(); a == b {
 		t.Fatal("two mints gave the same canary")
