@@ -351,6 +351,15 @@ d=/etc/systemd/system/agentbox-model-fetch.service.d
 mkdir -p $d && printf '%s\n' '# hack/gate.sh (#287): a test box fetches no model unless its gate does' '[Unit]' 'ConditionPathExists=/etc/agentbox/gate-model-fetch' > $d/50-gate.conf
 systemctl daemon-reload
 EOF
+# #865: a gate's box forwards no alert to ntfy.sh, which takes 250 messages a day from one address: a day of gates used
+# them up, and then hack/quota-ntfy-gate.sh, which checks that a publish arrives there, failed. That gate puts the
+# upstream back for its own checks. ntfy.sh is not pointed at 192.0.2.1 in /etc/hosts instead: nft counts ntfy's dropped
+# packets in the same rule as the brokers', which their gates want at 0. The reboot below restarts ntfy with this.
+vmroot <<'EOF'
+d=/etc/systemd/system/ntfy.service.d
+mkdir -p $d && printf '%s\n' '# hack/gate.sh (#865): a test box forwards no alert to ntfy.sh unless its gate does' '[Service]' 'Environment=NTFY_UPSTREAM_BASE_URL=' > $d/50-gate.conf
+systemctl daemon-reload
+EOF
 # #219: a seed with no --ssh-from writes no ssh-from file, and the box takes SSH from the private LAN ranges and
 # link-local only. 100.64.0.0/10 is not among them: ISPs also use it for carrier-grade NAT, and the tailnet's traffic
 # arrives on tailscale0. tr joins the lines that nft may wrap a set's elements onto
