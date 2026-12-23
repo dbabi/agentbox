@@ -409,17 +409,6 @@ func TestOSHealthy(t *testing.T) {
 	healthy := func(uid uint32, gen string) reply {
 		return m.s.admin(request{Op: "os.healthy", Gen: gen}, peer{uid: uid})
 	}
-	idle := func() { // the goroutine of a report has ended
-		t.Helper()
-		for i := 0; i < 500; i++ {
-			if m.s.osUnit.TryLock() {
-				m.s.osUnit.Unlock()
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-		t.Fatal("a unit still runs")
-	}
 	rep := m.plan(0, request{Target: "os.pkg.install", Now: true, NoReboot: true}, "hello")
 	id := str(rep, "op")
 	m.wait()
@@ -444,36 +433,39 @@ func TestOSHealthy(t *testing.T) {
 	}
 	// the commit fails: the row waits, and the next report tries again
 	m.applyErr[gens.ApplyCommit] = errors.New("with its own GRUB settings")
+	m.s.commitOS("gen-4")
+	if st, _ := m.state(id); st != "executing" || !slices.Equal(m.did(), []string{"commit gen-4"}) || m.trial == nil {
+		t.Errorf("after a failed commit: %s", st)
+	}
+	// a later report while the commit of an earlier one runs starts no second unit, the row ends while that commit still
+	// prunes, and what the commit leaves to repair comes after it
+	delete(m.applyErr, gens.ApplyCommit)
+	running, goOn := make(chan struct{}), make(chan struct{})
+	m.during = func(mode string) {
+		if mode == gens.ApplyCommit {
+			close(running)
+			<-goOn
+		}
+	}
 	if rep := healthy(0, "gen-4"); rep["ok"] != true {
 		t.Errorf("os.healthy: %v", rep)
 	}
-	var ran []string
-	for i := 0; i < 5000 && len(ran) == 0; i++ { // the unit starts on its own goroutine
-		time.Sleep(time.Millisecond)
-		ran = m.did()
-	}
-	idle()
-	if st, _ := m.state(id); st != "executing" || !slices.Equal(ran, []string{"commit gen-4"}) || len(m.did()) != 0 || m.trial == nil {
-		t.Errorf("after a failed commit: %s, ran %q", st, ran)
-	}
-	// two reports while one commit runs start one unit, and the row ends while the commit still prunes
-	delete(m.applyErr, gens.ApplyCommit)
-	running, goOn := make(chan struct{}), make(chan struct{})
-	m.during = func(string) { close(running); <-goOn }
-	healthy(0, "gen-4")
 	<-running
-	if rep := healthy(0, "gen-4"); rep["ok"] != true {
-		t.Errorf("a report during the commit: %v", rep)
-	}
-	m.committed, m.trial = gens.Entry("gen-4", genKernel), nil // the unit committed, and tells rootd so before its prune
+	m.s.commitOS("gen-4")
+	m.committed, m.trial, m.stale = gens.Entry("gen-4", genKernel), nil, "x" // the unit committed, and tells rootd so before its prune
 	m.s.settleOS()
 	if st, _ := m.state(id); st != "executed" {
 		t.Errorf("the row while its commit prunes: %s", st)
 	}
 	close(goOn)
-	idle()
-	if got := m.did(); !slices.Equal(got, []string{"commit gen-4"}) {
-		t.Errorf("ran %q, want one commit", got)
+	var ran []string
+	for i := 0; i < 5000 && len(ran) < 2; i++ { // the repair is the last thing the report's goroutine does
+		time.Sleep(time.Millisecond)
+		ran = append(ran, m.did()...)
+	}
+	m.s.osUnit.Lock() // it has ended
+	if !slices.Equal(ran, []string{"commit gen-4", "fixgrub gen-4"}) {
+		t.Errorf("ran %q", ran)
 	}
 }
 

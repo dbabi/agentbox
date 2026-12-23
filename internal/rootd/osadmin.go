@@ -245,8 +245,8 @@ func (s *server) commitOS(gen string) {
 
 // tendOS starts the osbuild-apply@ unit that the state on disk calls for (§3.3 step 8), and waits for it: --settle when
 // the box fell back from a trial, or when grubenv's saved_entry is not the committed entry, and --fixgrub when grub.cfg
-// names a file that is gone. A running trial is its commit's or the boot deadline's, and a boot of neither the trial nor the
-// committed generation is the deadline's: they are left alone. The caller holds osUnits' leave.
+// names a file that is gone. A running trial is left to its commit or the boot deadline. With no trial to end, so is a boot
+// of any generation but the committed one. The caller holds osUnits' leave.
 func (s *server) tendOS() error {
 	b := s.box()
 	t, err := b.pending()
