@@ -296,9 +296,9 @@ func TestBiosGateMatrix(t *testing.T) {
 		}
 	}
 	m := regexp.MustCompile(`(?m)^      matrix: \{mode: \[([^\]]*)\]\}$`).FindSubmatch(job)
-	apt := regexp.MustCompile(`(?m)^      - run: sudo apt-get update && sudo apt-get install -y ([^#\n]*)`).FindSubmatch(job)
+	apt := regexp.MustCompile(`(?m)^      - run: hack/ci-apt\.sh ([^#\n]*)`).FindSubmatch(job)
 	if m == nil || apt == nil {
-		t.Fatal("the bios job has no mode matrix, or no apt-get install step")
+		t.Fatal("the bios job has no mode matrix, or no ci-apt.sh step")
 	}
 	got := strings.Split(string(m[1]), ", ")
 	slices.Sort(got)
