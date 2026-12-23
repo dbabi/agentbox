@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"agentbox/internal/fw"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
 )
@@ -59,17 +60,19 @@ func hookGuard(daemon string) error {
 var statusSections = []string{"release", "os", "kernel", "image", "clis", "model", "decide", "onfailure"}
 
 // cmdStatus is agentbox status (#736): rootd's status reply, a section at a time in statusSections' order, then the
-// test hooks each agentbox unit runs with. --banner, the login banner's, prints only the hooks, and only on a box that
-// has one on or the test-box file; it calls no daemon and never fails, so no login waits on it.
+// test hooks each agentbox unit runs with. --banner, the login banner's, prints the OS lock while an OS change is under
+// way (#29), and the hooks only on a box that has one on or the test-box file; it calls no daemon and never fails, so no
+// login waits on it.
 func cmdStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	banner := fs.Bool("banner", false, "only the test hooks that are on, for the login banner")
+	banner := fs.Bool("banner", false, "only an OS change under way and the test hooks that are on, for the login banner")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	hooks, herr := unitHooks(statusUnits(), systemctlShow)
 	tb := onTestBox()
 	if *banner {
+		fmt.Print(printable(rootd.OSBanner(fw.RootdDB)))
 		if herr == nil && (len(hooks) > 0 || tb) {
 			fmt.Print(hooksSection(hooks, tb))
 		}
@@ -189,8 +192,9 @@ func unitHooks(units []string, show func([]string) ([]byte, error)) (map[string]
 	return hooks, nil
 }
 
-// bannerScript is the login banner (§3.2): pam_motd runs it at each login, and it prints the test hooks that are on.
-const bannerScript = "#!/bin/sh\n# Written by agentbox reconcile (#736): the login banner lists the test hooks agentbox's units run with.\n" +
+// bannerScript is the login banner (§3.2): pam_motd runs it at each login, and it prints the OS lock while an OS change
+// is under way and the test hooks that are on.
+const bannerScript = "#!/bin/sh\n# Written by agentbox reconcile (#736): the login banner shows an OS change under way and the test hooks agentbox's units run with.\n" +
 	"exec /var/lib/agentbox/current/bin/agentbox status --banner\n"
 
 // ensureBanner writes the banner script into dir, the generation's update-motd.d, when it is not there as written;

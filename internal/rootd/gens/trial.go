@@ -1,0 +1,165 @@
+package gens
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// Arm sets generation b, which Build made, up for one trial boot (§3.3 step 5). It is the last step before the reboot: an
+// armed trial boots at the next reboot of any cause, and health then commits it. op is the row that holds rootd's
+// os_lock, "" for root's own apply, and plan names its closure. An error discards gen-M, except a next_entry write that
+// may have landed: then Arm returns the trial, still pending, with the error.
+func Arm(b Built, op, plan, top string) (*Pending, error) {
+	p, err := arm(b, op, plan)
+	if err != nil && p == nil {
+		err = discardBuild(top, b.Gen, err)
+	}
+	return p, err
+}
+
+func arm(b Built, op, plan string) (*Pending, error) {
+	if p, err := Settle(); err != nil {
+		return nil, err
+	} else if p != nil {
+		return nil, fmt.Errorf("%w (%s)", ErrBusy, p.Entry)
+	}
+	cur, c, err := onCommitted()
+	if err != nil {
+		return nil, err
+	}
+	// 09_agentbox's one-shot fallback is the saved_entry; an emptied grubenv booted through the committed file has none
+	if env, err := ReadGrubEnv(); err != nil {
+		return nil, err
+	} else if env["saved_entry"] != c {
+		if err := SetGrubEnv("saved_entry", c); err != nil {
+			return nil, err
+		}
+	}
+	logf("update-grub")
+	if err := UpdateGrub(); err != nil {
+		return nil, err
+	}
+	if err := GrubHasEntry(b.Entry); err != nil {
+		return nil, err
+	}
+	logf("boot once: %s", b.Entry)
+	syscall.Sync()
+	bid, err := BootID()
+	if err != nil {
+		return nil, err
+	}
+	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur}
+	pb, _ := json.Marshal(p)
+	if err := WriteAtomic(filepath.Join(StateDir, "pending.json"), append(pb, '\n'), 0o600); err != nil {
+		return nil, err
+	}
+	if err := SetGrubEnv("next_entry", b.Entry); err != nil {
+		// past the rename GRUB may boot gen-M: keep it pending, the state a power cut here leaves; Settle ends it
+		if env, rerr := ReadGrubEnv(); rerr != nil || env["next_entry"] == b.Entry {
+			return p, fmt.Errorf("%v; %s stays pending: the next boot tries it once or falls back", err, b.Entry)
+		}
+		os.Remove(filepath.Join(StateDir, "pending.json"))
+		return nil, err
+	}
+	return p, nil
+}
+
+// Disarm ends row op's generation gen with no reboot (#29): one its reboot never came for, one that was built and never
+// armed, or one whose trial failed, which leaves its subvolume to it. It takes the one-time boot back before anything
+// else, so a cut in here leaves the trial armed and pending, and a rerun ends it; then gen-M goes. It never touches the
+// booted or the committed generation, or another trial.
+func Disarm(gen, op, top string) error {
+	cur, k, err := Booted()
+	if err != nil {
+		return err
+	}
+	c, err := CommittedEntry()
+	if err != nil {
+		return err
+	}
+	if cg, _, _ := ParseEntry(c); gen == cur || gen == cg {
+		return fmt.Errorf("%s is the booted or the committed generation: nothing disarmed", gen)
+	}
+	p, err := ReadPending()
+	if err != nil {
+		return err
+	}
+	if p != nil {
+		if p.Gen != gen || p.Op != op {
+			return fmt.Errorf("pending.json holds trial %s of %q, not %s of %q: nothing disarmed", p.Entry, p.Op, gen, op)
+		}
+		if err := endTrial(p, Entry(cur, k)); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "agentbox: ALERT: trial %s disarmed: the box never rebooted into it\n", p.Entry)
+		alert("", "agentbox: os apply", "os apply took back a one-time boot that no reboot came for: the box keeps running the committed generation")
+	}
+	logf("discard %s", gen)
+	return drop(top, gen)
+}
+
+// endTrial takes trial p off grubenv, records it in failed/<gen>.json, with what the box booted, and then drops
+// pending.json (§3.3 step 6).
+func endTrial(p *Pending, booted string) error {
+	// GRUB reads /bootpart without replaying its journal: a cut inside SetGrubEnv can boot the old grubenv while the
+	// one Linux reads still arms the trial (next_entry) or makes it the default (saved_entry). This runs before
+	// failed/ and pending.json change, so a cut in here either boots the trial, still pending, or runs this again.
+	env, err := ReadGrubEnv()
+	if err != nil {
+		return err
+	}
+	if env["next_entry"] == p.Entry {
+		if err := SetGrubEnv("next_entry", ""); err != nil {
+			return err
+		}
+	}
+	if env["saved_entry"] == p.Entry {
+		c, err := CommittedEntry()
+		if err != nil {
+			return err
+		}
+		if err := SetGrubEnv("saved_entry", c); err != nil {
+			return err
+		}
+	}
+	rec, _ := json.Marshal(Failed{Entry: p.Entry, Plan: p.Plan, Op: p.Op, Booted: booted, At: time.Now().UTC().Format(time.RFC3339)})
+	if err := os.MkdirAll(filepath.Join(StateDir, "failed"), 0o700); err != nil {
+		return err
+	}
+	if err := WriteAtomic(filepath.Join(StateDir, "failed", p.Gen+".json"), append(rec, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(StateDir, "pending.json"))
+}
+
+// Failed is failed/<gen>.json: a trial that never committed, whose row it was, and the entry the box booted, or ran,
+// instead.
+type Failed struct {
+	At     string `json:"at"`
+	Booted string `json:"booted"`
+	Entry  string `json:"entry"`
+	Op     string `json:"op,omitempty"`
+	Plan   string `json:"plan"`
+}
+
+// ReadFailed reads gen's failed/ record, nil if there is none.
+func ReadFailed(gen string) (*Failed, error) {
+	b, err := os.ReadFile(filepath.Join(StateDir, "failed", gen+".json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var f Failed
+	if err == nil {
+		err = json.Unmarshal(b, &f)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed/%s.json: %v", gen, err)
+	}
+	return &f, nil
+}

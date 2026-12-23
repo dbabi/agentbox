@@ -164,14 +164,14 @@ func EndState(inst map[string]string, acts []Action, native string) ([]string, e
 
 // AptArgs is the exact install list the build runs: pkg=version for every Inst, pkg- for every Remv, and
 // --reinstall when an Inst keeps its version (apt otherwise skips it as already the newest).
-func (p *Plan) AptArgs() []string {
+func AptArgs(acts []Action) []string {
 	var args []string
-	for _, a := range p.Actions {
+	for _, a := range acts {
 		if a.Op == "Inst" && a.Old == a.Version {
 			args = []string{"--reinstall"}
 		}
 	}
-	for _, a := range p.Actions {
+	for _, a := range acts {
 		if a.Op == "Inst" {
 			args = append(args, a.Package+"="+a.Version)
 		} else {

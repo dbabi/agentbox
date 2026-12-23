@@ -17,6 +17,7 @@ On this page:
 - [Where generations live](#where-generations-live)
 - [How GRUB boots a generation](#how-grub-boots-a-generation)
 - [Change packages](#change-packages)
+- [Package changes that an agent asks for](#package-changes-that-an-agent-asks-for)
 - [Unattended fallback](#unattended-fallback)
 - [Retention](#retention)
 - [Check the state](#check-the-state)
@@ -31,6 +32,8 @@ On this page:
 3. `os apply` builds a new generation offline and sets it to boot once. Then it reboots.
 4. On that boot, the health check commits the new generation if the box is healthy. It has 15 minutes.
 5. If the trial fails to boot or stays unhealthy, the box boots the last committed generation again.
+
+An agent can ask for a package change too. You approve it on your laptop, and the box then does steps 3 to 5 by itself ([below](#package-changes-that-an-agent-asks-for)).
 
 A low-risk first test: re-install one package at its current version, or upgrade it if a newer version exists.
 
@@ -250,6 +253,7 @@ sudo /var/lib/agentbox/current/bin/agentbox os apply --approve <plan-sha256>
 
 `os apply` builds the new generation, sets it up for one trial boot, then reboots.
 Add `--no-reboot` to skip the reboot. The trial then waits for the next boot, whatever causes it.
+Until then, every other OS change is refused as busy, and rootd sends an ntfy alert once a day.
 
 Before the clone, `os apply` checks `plan.json` and every `.deb` against their hashes again.
 It prints one progress line per step:
@@ -302,6 +306,7 @@ Errors you may see. Each one starts with `agentbox: `.
 | `os apply: --approve needs the plan's sha256 (64 hex digits)` | Pass the full hash from the `plan sha256:` line. |
 | `no plan <sha256>: ...` | This box has no plan with that hash. Run `os plan`. |
 | `busy: an os.apply trial is pending (<entry>)` | One trial at a time. Reboot into the pending trial. It commits or falls back. |
+| `os apply: busy: <id> holds the OS lock for gen-N (<state>)` | [An agent's package change](#package-changes-that-an-agent-asks-for) is under way. `agentbox status` shows it. Run `os apply` again once it has ended. If it committed, make a new plan first. |
 | `booted <entry> is not the committed generation (...)` | The box is not running its committed entry. Reboot into it first. |
 | `stale_base: the plan is for gen-N with dpkg status ..., the box runs gen-CUR with ...` | Packages or the running generation changed since the plan. Make a new plan. |
 | `ALERT: retention refused: kept gen-K's fstab still binds /bootpart/agentbox/gens/gen-D` | A kept generation's fstab still mounts a boot directory that retention would delete. Nothing was deleted. Remove the extra line that mounts that boot directory. If gen-K is the running generation, its fstab is `/etc/fstab`. For any other generation, its fstab is `etc/fstab` inside the `@gen-K` subvolume, which is not mounted on the box. Do not delete a `/boot` line: it must point at gen-K's own boot directory, `/bootpart/agentbox/gens/gen-K`. Then run `os apply` again. |
@@ -373,9 +378,49 @@ These checks are a first version. Before them, `agentbox-health.service` runs `a
 ### What the new generation carries
 
 - The new generation starts as a snapshot of the running one, taken when `os apply` runs.
-- Edits to `/etc` made after `os apply` stay in the old generation only. The new generation does not have them.
+- Edits to `/etc` made after `os apply` stay in the old generation only. The new generation does not have them. `agentbox status` and the login banner warn you while a change is under way.
 - Running `apt` by hand changes the running generation in place, outside A/B. It also changes the dpkg status, so a plan made before it fails with `stale_base`. Use `os plan` and `os apply` instead.
 - The seed masks apt's daily timers and snapd, because they would change the OS in place.
+
+## Package changes that an agent asks for
+
+A task can ask to install, upgrade or remove packages with `os.pkg.install` and `os.pkg.remove`.
+rootd plans the change as `os plan` does, and refuses one that would change a package the box needs ([`docs/ops.md`](../../docs/ops.md#protected-floor) lists them).
+You approve the rest on your laptop like any other ask ([Approvals](Approvals.md)), and type the first 8 hex digits of the package set's hash.
+**The box reboots as soon as the new generation is built.** That stops every task, session and app until it is back.
+
+Once you have approved it, rootd does the rest:
+
+1. It checks again that no other OS change is under way, that the disk has room, and that the box still runs what the change was planned on. If not, the ask ends `refused` with `BUSY` or `STALE`, and nothing was downloaded.
+2. It takes the OS lock, and keeps it until the ask ends, also across the reboot.
+3. It downloads the `.deb` files, and checks each against the hash you approved.
+4. It builds the new generation with the steps of the `os apply` table above, in a unit named `osbuild-apply@gen-N.service`.
+5. It checks once more that the box didn't change, sets the one-time boot up, and reboots.
+6. [Health](#step-4-health-check-and-commit) commits the trial, or the box falls back.
+
+To follow a build, on the box: `sudo journalctl -f -u 'osbuild-apply@*' -u 'gen-*.scope'`.
+The first unit logs the build's steps. The second is the container, and has what apt and the packages' own scripts print.
+
+| What happens | How the ask ends |
+|---|---|
+| Health commits the trial. | `executed`, with the generation's number |
+| The trial falls back. | `failed` with `EFFECT_FAILED`, once health has recorded the failure. rootd then deletes the generation. |
+| The download or the build fails, rootd stops, or the power is cut before the reboot. | `failed` with `EFFECT_FAILED`. The box keeps its committed generation, with no further reboot. rootd takes back a one-time boot that was set up, and deletes the new generation. |
+
+rootd never runs an ask a second time. To try again, the agent asks again, and you approve the new ask.
+
+**One OS change at a time.** While the lock is held, another agent's ask is refused with `BUSY`, one that you had already approved ends `refused` with `BUSY`, root's `os apply` is busy, and the nightly maintenance run skips its OS step.
+`sudo /var/lib/agentbox/current/bin/agentbox status` shows the lock, and so does the login banner:
+
+```
+os
+  lock: pnd_<id> (os.pkg.install) holds it for gen-7: build, since <time>
+  warning: edits in /etc and manual apt runs made now are lost when gen-7 commits
+```
+
+**Room.** The disk must hold the `.deb` files and what they install, on top of its reserve (`disk.reserve_bytes`, 2 GiB by default), and `/bootpart` two more boot directories.
+The build also stops if the packages' own scripts write so much that free space falls below that reserve.
+Root's own `os apply` has neither check yet.
 
 ## Unattended fallback
 
@@ -426,7 +471,7 @@ About a minute after the box is back on the committed entry, the next health run
 - It writes `/var/lib/agentbox/os/failed/gen-M.json`.
 - It logs `agentbox: ALERT: trial <entry> failed: the box booted <entry> instead; it stays uncommitted`, and sends an ntfy alert.
 
-The failed generation stays on disk until the next `os apply` deletes it.
+The failed generation stays on disk until the next build deletes it. After an agent's change, rootd deletes it at once.
 Nothing needs cleaning up by hand.
 Everything outside `@gen-N`, such as `/home`, `/var/log` and `/var/lib/agentbox`, survives the fallback.
 Anything the trial wrote there stays too. Restoring service state after a fallback is designed, not built.
@@ -434,7 +479,7 @@ The trial's boot logs stay in the journal.
 
 ## Retention
 
-Retention runs after every commit and at the start of every `os apply`. It keeps:
+Retention runs after every commit and at the start of every build. It keeps:
 
 - the three newest generations at or below the committed one: current, previous and one more;
 - any generation that is booted, committed, named by `saved_entry`, or pending.
@@ -452,8 +497,8 @@ Before it deletes anything, retention reads the fstab of every kept generation.
 If one still mounts a boot directory that would be deleted, it deletes nothing, sends an ntfy alert and stops with `ALERT: retention refused: ...`.
 If an error or a power cut leaves `grub.cfg` listing a deleted generation, the next health run on the committed generation regenerates it.
 
-A new generation's number is above every generation on disk and every failed trial on record, so gaps in the numbers are normal.
-One exception: a build that is discarded before its trial leaves no record, so the next build can reuse its number.
+A new generation's number is above every generation on disk and every failed trial on record.
+rootd also keeps the last number that any build took, a discarded one's too. So no number is used twice, and gaps in the numbers are normal.
 
 ## Check the state
 
@@ -487,6 +532,8 @@ A failed trial adds a line like this:
 ```
 failed:      {"at":"<time>","booted":"agentbox-gen-1-<kernel>","entry":"agentbox-gen-6-<kernel>","plan":"<plan-sha256>"}
 ```
+
+For an agent's change, the line also has the ask's id, as `op`, and `plan` is the hash you approved.
 
 `os status` changes nothing. A trial that fell back shows as `pending` until the next health run records it.
 
@@ -537,7 +584,7 @@ The aim: a power cut at any moment leaves a box that boots on its own, into the 
 ### What a cut leaves behind
 
 - The build writes the new subvolume `@gen-M`, its boot directory, `grub.cfg`, `grubenv` and agentbox's state files. It never writes to the running generation's root.
-- A cut before `next_entry` is set boots the committed entry. The next `os apply` deletes the unfinished build. If the pending record was already written, health first marks that trial failed.
+- A cut before `next_entry` is set boots the committed entry. The next `os apply` deletes the unfinished build, and rootd deletes an agent's at its next start. If the pending record was already written, that trial is first marked failed.
 - A cut after `next_entry` is set boots the trial once. `os apply` flushed everything to disk before it recorded the trial, so the trial is complete. Health commits it if it is healthy.
 - A plan's directory appears under its hash only after every file in it is on disk.
 - agentbox writes `committed`, `pending.json`, the failure records and the new fstab with a temp file, fsync, rename, then a directory fsync.
@@ -603,7 +650,8 @@ Control:
 
 - There is no command to boot, pin or roll back to an older generation. Fallback is automatic only.
 - There is no command to cancel a pending trial. It runs at the next boot.
-- Approval is the plan's SHA-256, passed by root to `os apply`. Signed OS changes are designed (milestone 7). Other operations already take signed approvals ([Approvals](Approvals.md)).
+- Root's own `os apply` takes the plan's SHA-256 and no signature. Only an agent's package change needs one.
+- Agents can change packages, but not enable or disable a unit or roll back. Those operations are designed.
 
 Protection:
 
@@ -613,7 +661,7 @@ Protection:
 
 Upkeep:
 
-- There are no automatic updates. The nightly update job is designed. Today, updates happen only when an admin runs `os plan` and `os apply`.
+- There are no automatic updates. The nightly update job is designed. Today, packages change only when an admin runs `os plan` and `os apply`, or approves an agent's ask.
 - `os apply` updates Ubuntu packages, not agentbox itself. A new agentbox release means a reinstall. See [Release Pipeline](Release-Pipeline.md).
 - Nothing deletes old plans or their `.deb` files in `/var/lib/agentbox/os/plans/` yet.
 
