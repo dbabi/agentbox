@@ -50,14 +50,18 @@ A=/var/lib/agentbox/current/bin/agentbox
 booted() { [ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager; }
 # reports WANT: sockets check fails and prints the line WANT
 reports() { ! $A sockets check >/tmp/sc.out 2>&1 && grep -qxF "$1" /tmp/sc.out; r=$?; cat /tmp/sc.out; return $r; }
+LIVE="/run/agentbox-rootd/rootd-admin.sock /run/agentbox-rootd/audit-seal.sock /run/agentbox-rootd/resolve-git.sock /run/agentbox-rootd-approve/approve.sock /run/agentbox-audit/rootd.sock /run/agentbox-audit/git.sock /run/ntfy/ntfy.sock"
+# live: wait up to 60 s for each LIVE socket, and leave in missing those that never came. ntfy makes its own, some time after systemd reports ntfy started and the box running (#802)
+live() { for i in $(seq 300); do missing=; for s in $LIVE; do [ -S $s ] || missing="$missing $s"; done; [ -n "$missing" ] || return 0; sleep 0.2; done; }
 '
 # the checks that hold after install and after every boot
 MATCH='booted
+live
 check "agentbox sockets check: the box matches the inventory" "$A sockets check"
 check "the installed tmpfiles.d is the generated one" "cmp /usr/lib/tmpfiles.d/agentbox.conf /var/lib/agentbox/current/tmpfiles.d/agentbox.conf && grep -qx \"# Generated from internal/sockets: go test ./internal/sockets -update\" /usr/lib/tmpfiles.d/agentbox.conf"
 for d in /run/agentbox /run/agentbox-rootd-approve /run/agentbox-llm /run/agentbox-llm-decide /run/agentbox-apps /run/agentbox-gate/t /run/agentbox-proxy/t /run/agentbox-keys/t /run/agentbox-git/t /run/agentbox-witness/t; do
   check "tmpfiles made $d" "[ -d $d ]"; done
-check "the live sockets are there and were checked: rootd, auditd, ntfy" "for s in /run/agentbox-rootd/rootd-admin.sock /run/agentbox-rootd/audit-seal.sock /run/agentbox-rootd/resolve-git.sock /run/agentbox-rootd-approve/approve.sock /run/agentbox-audit/rootd.sock /run/agentbox-audit/git.sock /run/ntfy/ntfy.sock; do [ -S \$s ] || exit 1; done"
+check "the live sockets are there and were checked: rootd, auditd, ntfy${missing:+, missing$missing}" "[ -z \"\$missing\" ]"
 check "#353 approve.sock: root:agentbox-approve 0660 in a 0750 dir, from agentbox-rootd-approve.socket, and rootd holds its listening socket" "[ \"\$(stat -c %U:%G:%a /run/agentbox-rootd-approve/approve.sock /run/agentbox-rootd-approve)\" = \"root:agentbox-approve:660
 root:agentbox-approve:750\" ] && systemctl is-active -q agentbox-rootd-approve.socket && ss -Hxlp | grep -F \" /run/agentbox-rootd-approve/approve.sock \" | grep -q \"pid=\$(systemctl show -P MainPID agentbox-rootd.service),\""
 check "#344 the ntfy front: PID 1 alone listens on port 43200, on 127.0.0.1, from agentbox-ntfy-front.socket" "ss -Hltnp sport = :43200; [ \"\$(ss -Hltnp sport = :43200 | wc -l)\" = 1 ] && ss -Hltnp sport = :43200 | grep \" 127.0.0.1:43200 \" | grep -q pid=1, && systemctl is-active -q agentbox-ntfy-front.socket"
