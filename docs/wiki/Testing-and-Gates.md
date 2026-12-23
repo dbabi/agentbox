@@ -974,10 +974,10 @@ They write `PASS` and `FAIL` lines to `.vm/app-gate.txt` and command output to `
 - The deploy gate's apps come from a test setting that runs the code a first deploy calls.
 - A deploy refuses any exposure but `none`, and any egress, until those land. So the deploy gate checks those two fields only against an app row it edits.
 - No `os.pkg` ask runs yet: an approved one ends `EFFECT_FAILED` until the OS executor lands (issue #29). So no gate downloads a plan's `.deb` files into the content store; the unit tests do it with stand-in units.
-- `m7-osplan` runs in `none` mode on arm64 UEFI, against the live archive, whose pockets move each day. It passed once on amd64 too, with BIOS, on a GitHub runner. Its fetch units' private-address deny is checked from loopback; no mirror's redirect was staged.
-- `m7-osfloor` ran in `none` mode on arm64 UEFI only. Its faulty install script is a line the gate adds to `man-db`'s own on the running box, which the build copies. No package in the archive does this. Nightly updates don't exist yet, so only unit tests apply the update rules.
+- `m7-osplan` runs in `none` mode on arm64 UEFI, against the live archive, whose pockets move each day. It has passed on amd64 too, with BIOS, on a GitHub runner. Its fetch units' private-address deny is checked from loopback; no mirror's redirect was staged.
 - On a network whose DNS hides `pkgs.tailscale.com`, the gates that run `os plan` find an address of it over DNS over HTTPS and name it in the VM's `/etc/hosts`.
 - `m7-osplan-fill`'s pushes go into the agent's local repository as `agentbox-git`, not through a task, and its `taint.clear` INTENTs are the gate's own records on rootd's audit socket. rootd's `taint.clear` under the same load reruns in milestone 8.
+- `m7-osfloor` ran in `none` mode on arm64 UEFI only. Its faulty install script is a line the gate adds to `man-db`'s own on the running box, which the build copies. No package in the archive does this. Nightly updates don't exist yet, so only unit tests apply the update rules.
 - The gate's triage tasks start with no launch, so no agent CLI reads the prompt. The gate checks the prompt the task would fetch.
 - No taint clear waits for a workspace's lock yet: clears come with milestone 8. A unit test passes a stand-in through the same lock.
 - The workspace gate doesn't end an attach session to retry an approved restore. A task's end does it there, and rootd's sweep retries each minute.
