@@ -83,7 +83,7 @@ const (
 )
 
 // TestInstallErrorApt: the console shows the errors of the last apt run, in apt's own words, and asks for another install
-// only where one of them is a failed download. The lines come from apt 3.2.1, the live installer's, with an archive that
+// only where one of them is a failed download. The lines come from apt 3.2.1 in Ubuntu 26.04, with an archive that
 // was cut off, answered with errors or sent other bytes, and from installs that failed.
 func TestInstallErrorApt(t *testing.T) {
 	show := installErrors(t, validConfig(t, EncNone, "uefi"))
@@ -135,6 +135,7 @@ func TestInstallErrorApt(t *testing.T) {
 		{"a package that an index apt couldn't fetch may name", stale + readsLists + noSuch + "\n",
 			apt("W: Failed to fetch "+inRelease+"  Connection failed", "W: "+someIndex, noSuch) + again},
 		{"a package that no index names", gets + readsLists + noSuch + "\n", apt(noSuch)},
+		{"a package that no index names, after apt fetched the index it couldn't before", stale + gets + readsLists + noSuch + "\n", apt(noSuch)},
 		{"an index apt couldn't fetch, then a good run", stale + readsLists + gets, failedAt + "\n"},
 		{"dpkg", gets + readsLists + dpkg + "\n", apt(dpkg)},
 		{"a download that worked when apt tried again", failed + readsLists + gets, failedAt + "\n"},
@@ -197,11 +198,11 @@ func TestInstallErrorStep(t *testing.T) {
 // has text of its own. Then it logs the whole seed. No piece of them comes out.
 func TestInstallErrorSecrets(t *testing.T) {
 	c := validConfig(t, EncTPM2Tang, "uefi")
-	secrets := []string{"840275193648201957364820193746582019374650192837", "correct horse battery staple", "Correct horse battery staple",
+	secrets := []string{"840275193648201957364820193746582019374650192837", "84027519364820195736", "correct horse battery staple", "Correct horse battery staple",
 		c.AdminPasswordHash, "$6$rounds=100000$gatesalt$" + strings.Repeat("aB3./", 17) + "1", c.SSHKeys[0], strings.Fields(c.SSHKeys[0])[1],
 		c.MinisignPubKey, c.ReleaseSHA256, c.TangThp, strings.Split(string(c.RecoveryPubPEM), "\n")[1]}
 	fetch, unsafe := "E: Failed to fetch "+deb+"  ", "Updates for this repository will not be applied."
-	forms := []string{"%s", "%s\r", "+ printf %%s %s", someFiles + "\x00%s", "E: %s", "E: %s: No such file or directory", "E: Unable to locate package %s",
+	forms := []string{"%s", "%s\r", "+ printf %%s %s", someFiles + "\x00%s", "E: %s", "E: %s " + someFiles, "E: %s: No such file or directory", "E: Unable to locate package %s",
 		"E: Package '%s' has no installation candidate", "E: Sub-process /usr/bin/dpkg returned an error code (%s)", "E: Failed to fetch %s",
 		"E: Failed to fetch http://%s/ubuntu/x.deb  404  Not Found", "E: Failed to fetch http://x:%s@archive.ubuntu.com/x.deb  404  Not Found",
 		"E: Failed to fetch http://archive.ubuntu.com:%s/x.deb  404  Not Found", "E: Failed to fetch http://archive.ubuntu.com/x/%s/x.deb  404  Not Found",
