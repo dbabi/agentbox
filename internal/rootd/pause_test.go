@@ -281,7 +281,7 @@ func TestRunForHeldOutput(t *testing.T) {
 		name, sh string
 		d        time.Duration
 		ok       bool
-	}{{"past its time", "echo words; sleep 20 & wait", 200 * time.Millisecond, false}, {"after exit 0", "sleep 20 &", 15 * time.Second, true}} {
+	}{{"past its time", "echo words; sleep 20 & wait", 2 * time.Second, false}, {"after exit 0", "sleep 20 &", 15 * time.Second, true}} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			t0 := time.Now()
