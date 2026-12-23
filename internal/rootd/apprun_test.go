@@ -611,14 +611,13 @@ func TestAppWatchRemoved(t *testing.T) {
 	f.setLive(a, apprun.AppUnit(a), false)
 	f.setLive(a, apprun.ShimUnit(a), false)
 	waitFor(t, func() bool { _, err := os.Lstat(run); return errors.Is(err, os.ErrNotExist) })
-	b := deployed(t, g, "claude")
-	f.fail[apprun.PodUnit(b)] = 1
-	run = filepath.Join(g.dir, "run", strconv.Itoa(b.M))
-	for _, at := range []string{"the account step", "podman image inspect"} {
-		g.s.db.Exec(`UPDATE apps SET state='stopped' WHERE m=?`, b.M)
+	for name, at := range map[string]string{"b": "the account step", "c": "podman image inspect"} {
+		testApp(t, g.s.db, "claude", name)
+		a := deployed(t, g, name)
+		f.fail[apprun.PodUnit(a)] = 1
 		remove := func(step string) {
 			if step == at {
-				g.s.db.Exec(`UPDATE apps SET state='retired' WHERE m=?`, b.M)
+				g.s.db.Exec(`UPDATE apps SET state='retired' WHERE m=?`, a.M)
 			}
 		}
 		g.s.applyOS = func() error { remove("the account step"); return nil }
@@ -627,9 +626,10 @@ func TestAppWatchRemoved(t *testing.T) {
 			return imagePodman("/app/run")(ctx, a, unit, out, args...)
 		}
 		f.take()
-		d := denialOf(t, "app.start", map[string]any{"app": "claude"}, g.op("app.start", map[string]any{"app": "claude"}))
-		manager := slices.Contains(f.take(), "start user@"+strconv.Itoa(b.UID())+".service")
-		if _, err := os.Lstat(run); d.Code != "EFFECT_FAILED" || manager != (at != "the account step") || !errors.Is(err, os.ErrNotExist) {
+		d := denialOf(t, "app.start", map[string]any{"app": name}, g.op("app.start", map[string]any{"app": name}))
+		manager := slices.Contains(f.take(), "start user@"+strconv.Itoa(a.UID())+".service")
+		_, err := os.Lstat(filepath.Join(g.dir, "run", strconv.Itoa(a.M)))
+		if d.Code != "EFFECT_FAILED" || manager != (at != "the account step") || !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("a start whose app is removed at %s: %s, its user manager started: %v, its run dirs: %v", at, d.JSON(), manager, err)
 		}
 	}
