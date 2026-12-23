@@ -21,6 +21,7 @@ func TestOsbuildApply(t *testing.T) {
 	defer func() { applyBox = saved }()
 	ad, al, st := gens.AfterDelete, gens.Alert, gens.Settled
 	defer func() { gens.AfterDelete, gens.Alert, gens.Settled = ad, al, st }()
+	gens.AfterDelete, gens.Alert, gens.Settled = nil, nil, nil // an earlier test's os command left them set
 	var steps []string
 	step := func(s string) { steps = append(steps, s) }
 	var private, mount, lock, work error
