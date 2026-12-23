@@ -122,11 +122,15 @@ func (m Maker) debs(c *Context, work, base string) error {
 	}
 	// root in a unit writes only uw: the apt config and the checked lists lie outside it (osplan.RootPlan)
 	etc, lists, uw := filepath.Join(work, "etc"), filepath.Join(work, "lists"), filepath.Join(work, "fetch")
-	old := []string{etc, lists, filepath.Join(uw, "state"), filepath.Join(uw, "cache")}
-	if osplan.Dirs(uw, debsDir) == nil { // it keeps the .debs that came, but not what apt leaves of a failed download
-		old = append(old, filepath.Join(uw, debsDir, "partial"))
+	// The .debs that came before a download failed are the next attempt's, but apt names no URI for a .deb it has, so they
+	// wait outside uw while it plans. kept is there from here to the download, so also after an attempt that ended between.
+	got, kept := filepath.Join(uw, debsDir), filepath.Join(work, debsDir)
+	if _, err := os.Lstat(kept); errors.Is(err, fs.ErrNotExist) && osplan.Dirs(uw, debsDir) == nil {
+		if err := os.Rename(got, kept); err != nil {
+			return err
+		}
 	}
-	for _, p := range old {
+	for _, p := range []string{etc, lists, uw, filepath.Join(kept, "partial")} { // not what apt leaves of a failed download
 		if err := os.RemoveAll(p); err != nil {
 			return err
 		}
@@ -159,8 +163,8 @@ func (m Maker) debs(c *Context, work, base string) error {
 	if err := osplan.Dirs(uw, "state/lists"); err != nil {
 		return err
 	}
-	got := filepath.Join(uw, "state", "lists")
-	snap, err := osplan.Verify(got, srcs, m.Arch, nil)
+	fetched := filepath.Join(uw, "state", "lists")
+	snap, err := osplan.Verify(fetched, srcs, m.Arch, nil)
 	if err != nil {
 		return err
 	}
@@ -169,10 +173,10 @@ func (m Maker) debs(c *Context, work, base string) error {
 			return fmt.Errorf("%s: the InRelease has SHA-256 %s, the release pins %s", suite, sum, pins[suite])
 		}
 	}
-	if err := osplan.Keep(got, snap); err != nil {
+	if err := osplan.Keep(fetched, snap); err != nil {
 		return err
 	}
-	if err := os.Rename(got, lists); err != nil {
+	if err := os.Rename(fetched, lists); err != nil {
 		return err
 	}
 	if err := osplan.Mkdirs(uw, "state/lists"); err != nil { // where the next units see the checked lists
@@ -205,17 +209,22 @@ func (m Maker) debs(c *Context, work, base string) error {
 	if err := m.Hold(); err != nil {
 		return err
 	}
+	if _, err := os.Lstat(kept); err == nil {
+		if err := errors.Join(os.RemoveAll(got), os.Rename(kept, got)); err != nil {
+			return err
+		}
+	}
 	if err := m.Fetch(u); err != nil {
 		return err
 	}
-	sums, err := osplan.CheckDebs(filepath.Join(uw, debsDir), debs)
+	sums, err := osplan.CheckDebs(got, debs)
 	if err != nil { // apt takes a .deb of the right size as it is, so the next attempt would end here too
-		return errors.Join(err, os.RemoveAll(filepath.Join(uw, debsDir)))
+		return errors.Join(err, os.RemoveAll(got))
 	}
 	if err := os.RemoveAll(filepath.Join(in, debsDir)); err != nil {
 		return err
 	}
-	if err := os.Rename(filepath.Join(uw, debsDir), filepath.Join(in, debsDir)); err != nil {
+	if err := os.Rename(got, filepath.Join(in, debsDir)); err != nil {
 		return err
 	}
 	b, err := json.Marshal(sums)

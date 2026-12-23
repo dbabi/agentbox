@@ -80,15 +80,23 @@ func newMakeRig(t *testing.T) *makeRig {
 			if u.ID != c.ID {
 				return fmt.Errorf("unit %s", u.ID)
 			}
+			debs, uris := filepath.Join(u.Work, debsDir), r.uris
+			if b, err := os.ReadFile(filepath.Join(debs, "git_1_arm64.deb")); err == nil && len(b) == 3 {
+				r.steps = append(r.steps, "with git")
+				uris = "" // apt names no URI for a .deb it has at its size
+			}
+			if err := os.MkdirAll(filepath.Join(debs, "partial"), 0o755); err != nil { // each mode's unit makes it
+				return err
+			}
 			switch u.Mode {
 			case osplan.ModeLists:
 				lists := filepath.Join(u.Work, "state", "lists")
 				return errors.Join(write(filepath.Join(lists, osplan.ListName(src, "InRelease")), r.inRelease),
 					write(filepath.Join(lists, osplan.ListName(src, "main/binary-arm64/Packages")), packages))
 			case osplan.ModePlan:
-				return errors.Join(write(filepath.Join(u.Work, osplan.SimFile), r.sim), write(filepath.Join(u.Work, osplan.URIsFile), r.uris))
+				return errors.Join(write(filepath.Join(u.Work, osplan.SimFile), r.sim), write(filepath.Join(u.Work, osplan.URIsFile), uris))
 			}
-			return errors.Join(os.MkdirAll(filepath.Join(u.Work, "debs"), 0o755), write(filepath.Join(u.Work, "debs", "git_1_arm64.deb"), r.deb))
+			return write(filepath.Join(debs, "git_1_arm64.deb"), r.deb)
 		},
 		Archives: func(_ context.Context, u ArchivesUnit) error {
 			r.steps = append(r.steps, "archives")
@@ -237,7 +245,7 @@ func TestMakeStartsOver(t *testing.T) {
 		}, 1},
 		{"a symlink for the .debs' dir", osplan.ModeDebs, func(w string) error {
 			return errors.Join(os.RemoveAll(filepath.Join(w, "debs")), os.Symlink(outside, filepath.Join(w, "debs")), errors.New("exit status 100"))
-		}, 2},
+		}, 1},
 	} {
 		r := newMakeRig(t)
 		first := true
@@ -264,6 +272,35 @@ func TestMakeStartsOver(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outside, "partial")); err != nil {
 		t.Errorf("a retry followed the symlink: %v", err)
+	}
+}
+
+// A download that ended early goes on where it stopped, also after an attempt that failed before it: the .debs that came
+// are there again when apt downloads, but not while it plans, as it names no URI for one it has.
+func TestMakeKeepsDebs(t *testing.T) {
+	r := newMakeRig(t)
+	var fail string
+	fetch := r.Fetch
+	r.Fetch = func(u osplan.Unit) error {
+		if err := fetch(u); err != nil || u.Mode != fail {
+			return err
+		}
+		return errors.New("exit status 100")
+	}
+	for _, c := range []struct {
+		fail  string // the unit that fails
+		steps []string
+	}{
+		{osplan.ModeDebs, []string{"base", "lists", "plan", "debs"}},
+		{osplan.ModeLists, []string{"base", "lists"}},
+		{osplan.ModePlan, []string{"base", "lists", "plan"}},
+		{osplan.ModeDebs, []string{"base", "lists", "plan", "debs", "with git"}},
+		{"", []string{"base", "lists", "plan", "debs", "with git", "archives", "build"}},
+	} {
+		r.steps, fail = nil, c.fail
+		if _, err := r.Make(context.Background(), r.c); (err == nil) != (fail == "") || !slices.Equal(r.steps, c.steps) {
+			t.Errorf("an attempt whose unit %q fails: %v, steps %q, want %q", fail, err, r.steps, c.steps)
+		}
 	}
 }
 
