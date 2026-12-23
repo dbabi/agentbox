@@ -2,14 +2,12 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,7 +20,6 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/resolve"
-	"agentbox/internal/task"
 )
 
 // AdminSocket is rootd-admin.sock (§2.1): root and agentbox-admin members. Tests point it at a stand-in.
@@ -69,17 +66,7 @@ func cmdRootd(args []string) error {
 	// hack/taskenv-gate.sh: tasks run a full image (image/task, with the pinned Go) the gate loads into each agent's
 	// podman, instead of the stub skeleton and the host's /usr. Test VMs only.
 	if img := os.Getenv("AGENTBOX_TEST_TASK_IMAGE"); img != "" {
-		cfg.Tasks.Image, cfg.Tasks.HostUsr = img, nil
-		// the gate loads the image; rootd's setup call through the agent's user manager is all that is left
-		cfg.Tasks.EnsureImage = func(a rootd.Account, setup bool) error {
-			if !setup {
-				return nil
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			return exec.CommandContext(ctx, "systemd-run", "--user", "-M", "ag-"+a.Name+"@", "--wait", "--quiet", "--collect",
-				task.Podman, "image", "exists", img).Run()
-		}
+		cfg.Tasks.Image, cfg.Tasks.HostUsr, cfg.Tasks.EnsureImage = img, nil, nil // the gate loads the image
 	}
 	cfg.Tailscale = os.Getenv("AGENTBOX_TEST_TAILSCALE") // hack/phone-gate.sh's stand-in CLI; test VMs only
 	// hack/apply-gate.sh proposed and hack/osplan-gate.sh: test origins the planner adds to the release's (#739); test
