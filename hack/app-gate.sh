@@ -1279,7 +1279,8 @@ EOF
 
   # --- the human's commands ---
   xcheck "lifecycle: agentbox app list shows shop to the human, with its M, both images and its address" <<'EOF'
-$B app list > $G/list && cat $G/list && python3 -c 'import json, sys
+# rootd just started, and an app that runs is failed in the list, as in app.status, until its pod is up again
+answers "$(shopat)/" && $B app list > $G/list && cat $G/list && python3 -c 'import json, sys
 f, m, image, previous, url = sys.argv[1:]
 a = [x for x in json.load(open(f))["apps"] if x["name"] == "shop"]
 sys.exit(a != [{"owner": "ra", "name": "shop", "m": int(m), "state": "running", "image": image, "previous": previous, "exposureURL": url}])' $G/list "$(app ra shop m)" "$(cat $G/v2.img)" "$(cat $G/v3.img)" "$(shopat)"
