@@ -85,6 +85,8 @@ type Server struct {
 
 	created bool     // this process's audit.create succeeded, so seg 1 has its +a even with no record yet
 	alerts  []string // alert reasons raised while the chain could take no record: ready writes them first
+
+	repeats map[sent]*repeats // each TAINT and CONNECT with a record in the last minute or so (#892)
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -150,7 +152,7 @@ func (s *Server) Start() error {
 		db.Close()
 		return err
 	}
-	s.db, s.rdb = db, rdb
+	s.db, s.rdb, s.repeats = db, rdb, map[sent]*repeats{}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.checkSpace()
@@ -559,7 +561,8 @@ func (s *Server) writeAlerts() error {
 }
 
 // Reply is auditd's answer to one request line. An INTENT is ACKed only with OK. An ACK with no Seq wrote no record: the
-// TAINT of a ref that is tainted already (#770), or a READ_INTENT that changes nothing (#843).
+// TAINT of a ref that is tainted already (#770), a READ_INTENT that changes nothing (#843), or a TAINT or CONNECT that
+// repeats one of the last minute (#892).
 type Reply struct {
 	OK      bool             `json:"ok"`
 	Seq     uint64           `json:"seq,omitempty"`
@@ -831,10 +834,22 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		// another would only let a task that lists a repo in a loop grow the log (#843)
 		return Reply{OK: true}
 	}
-	seq, err := s.append(r.Type, p, uid, pid, body)
+	k, count := sent{r.Type, p, uid, pid, string(body)}, int64(1)
+	w := s.repeats[k]
+	if w != nil {
+		if n == before && s.Boot()-w.at < repeatMs {
+			w.n++
+			return Reply{OK: true}
+		}
+		count += w.n
+	}
+	seq, err := s.append(r.Type, p, uid, pid, counted(body, count))
 	if err != nil {
 		s.failed(err)
 		return Reply{Code: CodeUnavailable, Detail: err.Error()}
+	}
+	if (r.Type == "TAINT" || r.Type == "CONNECT") && (w != nil || len(s.repeats) < maxRepeats) {
+		s.repeats[k] = &repeats{at: s.Boot()}
 	}
 	if after != nil {
 		if err := after(int64(seq)); err != nil {
@@ -1221,11 +1236,14 @@ func keySet(ks ...string) map[string]bool {
 }
 
 // checkKeys refuses a key that differs from one auditd reads only by case: Go's struct decoding would act on it while
-// the exact-key checks skip it. INTENT and RESULT take only recordKeys.
+// the exact-key checks skip it. INTENT and RESULT take only recordKeys, and a TAINT's count is auditd's own (#892).
 func checkKeys(typ string, raw map[string]json.RawMessage) error {
 	for k := range raw {
 		if allow := recordKeys[typ]; allow != nil && !allow[k] {
 			return fmt.Errorf("/%s: not an %s field", ops.Escape(k), typ)
+		}
+		if typ == "TAINT" && strings.EqualFold(k, "count") {
+			return fmt.Errorf("/%s: auditd counts a TAINT's repeats", ops.Escape(k))
 		}
 		if !readKeys[k] {
 			for rk := range readKeys {

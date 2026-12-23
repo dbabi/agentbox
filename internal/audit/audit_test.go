@@ -27,6 +27,7 @@ type box struct {
 	wall   int64
 	boot   int64
 	bootID string
+	gap    int64 // time before each request: a minute, so none repeats another (#892), unless a test sets it
 	avail  uint64
 	crash  string              // point at which the next server panics, once
 	sealer func(Sealer) Sealer // if set, wraps rootd's half for the next start
@@ -35,7 +36,7 @@ type box struct {
 type crashed struct{ point string }
 
 func newBox(t testing.TB) *box {
-	b := &box{t: t, dir: tempDir(t), wall: time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC).UnixMilli(), boot: 5000, bootID: "boot-1", avail: 100 << 30}
+	b := &box{t: t, dir: tempDir(t), wall: time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC).UnixMilli(), boot: 5000, bootID: "boot-1", gap: repeatMs, avail: 100 << 30}
 	b.start()
 	return b
 }
@@ -105,6 +106,7 @@ func (b *box) send(p string, rec string) (rep Reply, crash string) {
 	if p == rootdProducer {
 		uid = 0
 	}
+	b.wall, b.boot = b.wall+b.gap, b.boot+b.gap
 	return b.s.Handle(p, uid, 42, []byte(rec)), ""
 }
 
@@ -411,8 +413,8 @@ func TestTaintWriteRules(t *testing.T) {
 
 	// #770: a TAINT of a ref that is tainted already changes nothing, so auditd ACKs it with no seq and no record, from any
 	// producer. A clear whose INTENT came before a repeat applies, as when a repeat had its record: neither moves the epoch.
-	// The first TAINT after the clear taints the ref again, at a new epoch, with its record. A task's repeat keeps its
-	// record: the proxy's say where the task connected
+	// The first TAINT after the clear taints the ref again, at a new epoch, with its record. A task's repeat a minute later
+	// keeps its record (#892): the proxy's say where the task connected
 	const ref = "ref:claude/app:refs/heads/agent/claude/x"
 	for i := int64(0); i < 3; i++ {
 		n0 := len(b.reasons("TAINT"))
@@ -497,6 +499,114 @@ func TestReadIntentRepeats(t *testing.T) {
 		t.Fatal("another task's first read has no record, or left it clean")
 	}
 	b.verify()
+}
+
+// #892: a task or an app has the proxy send the same TAINT or CONNECT each time it connects to one host. auditd writes at
+// most one record a minute for it, whose count is the requests it stands for, and ACKs the rest with no record and no
+// seq. A count that no next request brings gets a record of its own once the minute ends, and waits while the disk is
+// full. A repeat that taints a workspace a human cleared since keeps its record. Past maxRepeats, none is remembered.
+func TestRepeats(t *testing.T) {
+	const ws = "workspace:claude#1"
+	for typ, rec := range map[string]string{
+		"TAINT":   `{"type":"TAINT","subject":"task:T1","source":"proxy:api.example.com:443"}`,
+		"CONNECT": `{"type":"CONNECT","app":7,"owner":"claude#3","host":"api.example.com","port":443,"class":"untrusted"}`,
+	} {
+		t.Run(typ, func(t *testing.T) {
+			b := newBox(t)
+			b.ok(rootdProducer, `{"type":"WRITER_ADD","holder":"task:T1","workspace":"`+ws+`"}`)
+			b.gap = 0 // each look at the box's clock moves it 10 ms, so 1,000 requests take less than a minute
+			minute := func() { b.wall, b.boot = b.wall+repeatMs, b.boot+repeatMs }
+			send := func(n int) (records int) {
+				t.Helper()
+				for range n {
+					if b.ok("proxy", rec).Seq != 0 {
+						records++
+					}
+				}
+				return records
+			}
+			counts := func(when string, want ...int64) {
+				t.Helper()
+				var got []int64
+				if _, err := WalkDir(b.dir, func(_ uint64, r Record, _ string) {
+					var c struct{ Count int64 }
+					if r.Type == typ && json.Unmarshal(r.Body, &c) == nil {
+						got = append(got, max(c.Count, 1))
+					}
+				}); err != nil || !slices.Equal(got, want) {
+					t.Fatalf("%s: records that count %v, want %v (%v)", when, got, want, err)
+				}
+			}
+			if n := send(1000); n != 1 {
+				t.Fatalf("%d of 1,000 requests in a minute got a record, want the first", n)
+			}
+			b.s.EndRepeats()
+			for k := range b.s.repeats { // as if a request had begun a new minute after EndRepeats' look
+				b.s.endRepeat(k)
+			}
+			counts("in the minute", 1)
+			minute()
+			if send(1) != 1 {
+				t.Fatal("the first request after the minute got no record")
+			}
+			counts("the first request after the minute", 1, 1000)
+			send(3)
+			b.avail = 1000
+			minute()
+			b.nack("proxy", rec, CodeDiskFull)
+			b.s.EndRepeats()
+			counts("the disk full", 1, 1000)
+			b.avail = 100 << 30
+			b.s.EndRepeats()
+			b.s.EndRepeats()
+			counts("room again", 1, 1000, 3)
+			send(2)
+			minute()
+			b.s.EndRepeats()
+			counts("two more, and a minute", 1, 1000, 3, 2)
+			minute()
+			b.s.EndRepeats()
+			if counts("a minute with none", 1, 1000, 3, 2); len(b.s.repeats) != 0 {
+				t.Fatalf("auditd still keeps %v", b.s.repeats)
+			}
+			send(5)
+			if rep := b.s.Handle("proxy", 1000, 43, []byte(rec)); rep.Seq == 0 {
+				t.Fatalf("a restarted proxy's first request: %+v, want a record with its pid", rep)
+			}
+			b.start()
+			if send(2) != 1 {
+				t.Fatal("after auditd's restart: want a record for the first request only")
+			}
+			counts("both restarts", 1, 1000, 3, 2, 1, 1, 1)
+			b.clear("op-ws", ws)
+			if n := send(2); typ == "TAINT" {
+				if r := b.taint(ws); n != 1 || !r.Tainted || r.Epoch != 3 {
+					t.Fatalf("a task's repeat after its workspace's clear: %d records and %+v, want one, and it tainted again", n, r)
+				}
+				counts("the workspace cleared since", 1, 1000, 3, 2, 1, 1, 1, 2)
+			}
+			for _, k := range []string{"count", "Count"} {
+				b.nack("proxy", strings.Replace(rec, "{", `{"`+k+`":7,`, 1), CodeBadRecord)
+			}
+
+			// a broker that sends no two alike: auditd remembers maxRepeats of them, and writes a record for each past that
+			for i := range int32(maxRepeats) {
+				b.s.repeats[sent{pid: -i}] = &repeats{at: b.boot}
+			}
+			if n := send(2); n != 0 {
+				t.Fatalf("%d of 2 repeats got a record, want none: auditd remembers theirs", n)
+			}
+			minute()
+			if n := send(2); n != 1 {
+				t.Fatalf("%d of 2 repeats after the minute got a record, want the first", n)
+			}
+			rec = strings.Replace(rec, "api.", "cdn.", 1)
+			if n := send(2); n != 2 {
+				t.Fatalf("%d of 2 requests for a new host got a record, want both", n)
+			}
+			b.verify()
+		})
+	}
 }
 
 func TestWritersAndTaintGet(t *testing.T) {

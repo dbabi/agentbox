@@ -807,6 +807,7 @@ The proxy, the keys broker and the git service use it. For a push, the git servi
 - `agentbox egress remove [--agent <name>] <host>:<port>` takes an entry off at once, with no signature.
 - For each connection, the proxy checks the allowlist, gets addresses from rootd and connects.
   It records the connection with auditd before any byte flows.
+  The log gets at most one record a minute for each host, with the number of connections.
 - It follows no redirects, and it does not intercept TLS.
 - An open connection lasts only while the agent's lists allow its host.
   Every 5 s the proxy reads the lists again.
@@ -1103,6 +1104,9 @@ It decides when a task's actions need a human signature.
   `hash` fields, such as file contents, are logged as a hash and a length.
   `keep` fields are logged as they are.
 - auditd rejects a record that breaks the class rules, and then the effect never runs.
+- auditd acknowledges a repeat that says nothing new, but writes no record for it.
+  A task or an app that connects to one host again and again adds at most one record a minute, with a count.
+  A task that lists a git repo again adds a record only for a tainted branch it had not read yet.
 - rootd creates each segment append-only, and seals it immutable when auditd rotates to the next one.
 - auditd keeps a 512 MiB disk reserve.
   If the disk fills, only admin operations still run.

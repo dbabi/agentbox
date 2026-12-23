@@ -29,7 +29,8 @@
 #          short no reply; with 64 tunnels held a 65th CONNECT gets 429 CAP_REACHED{connections} at once, 200 more get
 #          it or a close, and through the forwarder its tunnel once a held one closes, or the 429 after the
 #          forwarder's 5 s; agentbox-proxy neither restarts nor grows its peak RSS (VmHWM) 64 MiB past its RSS before
-#          those probes. Also: one TAINT per CONNECT, and none for a refused one; each refusal is the proxy's DENY
+#          those probes. Also: every CONNECT in a TAINT's count, with at most one TAINT a minute for a task and a host
+#          (#892), and none for a refused one; each refusal is the proxy's DENY
 #          record under the denial id the task got, as `agentbox audit denial` finds it (#284): the 8 raw-IP CONNECTs
 #          share one, and the task's end sends their count; auditd down gives 503 AUDIT_UNAVAILABLE and the registry
 #          gets no request; the per-agent list; the LLM vendor and deputy hosts; plain HTTP; a proxy restart and a
@@ -166,6 +167,16 @@ for r in sorted(recs):
     print(*r)
 PY
 arec() { python3 $G/arec.py "$@"; }
+# taints.py TASK SOURCE N: the proxy's TAINTs on TASK are all from SOURCE, their counts (none says 1) add up to N, and
+# each came a minute or more after the one before it (#892)
+cat > $G/taints.py <<'PY'
+import glob, json, sys
+task, source, n = sys.argv[1:]
+recs = sorted((r["ts_boot"], r["body"].get("count", 1), r["body"]["source"]) for p in glob.glob("/var/lib/agentbox/audit/seg-*.jsonl")
+              for r in map(json.loads, open(p)) if r["type"] == "TAINT" and r["producer"] == "proxy" and r["body"]["subject"] == "task:" + task)
+print(recs)
+sys.exit({r[2] for r in recs} != {source} or sum(r[1] for r in recs) != int(n) or any(b[0] - a[0] < 60000 for a, b in zip(recs, recs[1:])))
+PY
 # pdrops: packets the ruleset dropped in every drop rule that names agentbox-proxy (nft prints its uid as a number; the
 # shared private-range and local-address rules count the other brokers and ntfy too)
 pdrops() { nft list chain inet agentbox output | grep -E "meta skuid (${PU} |\{[^}]*[{ ]${PU}[ ,}])" |
@@ -287,9 +298,9 @@ check "the proxy dialed only rootd's answer: every tunnel of the task went to $P
   tunnels $TF > $G/tf && [ "$(wc -l < $G/tf)" -gt 8 ] && [ "$(grep -vc " task $TF CONNECT reg.gate.test:443: tunnel to $PUB:443$" $G/tf)" = 0 ]'
 check "rootd added $PUB . 443 to proxy_dst4 (10 min), and no LAN address to any dst set" '
   nft list set inet agentbox proxy_dst4 | grep -q "$PUB . 443 timeout 10m" && ! indst "10\.0\.2\.2"'
-check "one TAINT per CONNECT, from producer proxy, on task:$TF, source proxy:reg.gate.test:443" '
-  [ "$(arec TAINT producer=proxy subject=task:$TF source=proxy:reg.gate.test:443 | wc -l)" = "$(wc -l < $G/tf)" ] &&
-  [ "$(arec TAINT producer=proxy subject=task:$TF | wc -l)" = "$(wc -l < $G/tf)" ]'
+# auditd counts the last repeats in a record of its own, up to 70 s after the record they repeat
+check "#892: the TAINTs from producer proxy on task:$TF, source proxy:reg.gate.test:443, count every CONNECT, and come at most once a minute" '
+  k=0; until python3 $G/taints.py $TF proxy:reg.gate.test:443 "$(wc -l < $G/tf)"; do k=$((k+1)); [ $k -lt 16 ] || exit 1; sleep 5; done'
 
 # --- every attempt that must fail: rebinding targets, raw IPs, IPv6, LAN, metadata, UDP, DNS ---
 cat > $WS/$PA/.pg/pgc.py <<'PY'
