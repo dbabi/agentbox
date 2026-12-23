@@ -26,14 +26,21 @@ func TestPhoneCLI(t *testing.T) {
 	}
 	// #646: a setup that clears an origin taint says to clear the box's website data on the phone first; one that
 	// clears none says nothing of it
-	if out, _ := stdout(t, func() error { return run([]string{"phone", "setup"}) }); strings.Contains(string(out), "website data") {
-		t.Errorf("a setup with no taint: %s", out)
+	if out, _ := stdout(t, func() error { return run([]string{"phone", "setup"}) }); strings.Contains(string(out), "website data") || strings.Contains(string(out), "Not every app") {
+		t.Errorf("a setup with no taint, and each app served: %s", out)
 	}
 	fakeAdmin(t, `{"ok":true,"box":"box.tail1234.ts.net","server":"https://box.tail1234.ts.net:8443","topic":"`+topic+`","token":"`+tok+
 		`","tainted":"mount: Web box.tail1234.ts.net:443 mounts \"/x\""}`)
 	if out, err := stdout(t, func() error { return run([]string{"phone", "setup"}) }); err != nil ||
 		!strings.Contains(string(out), "clear the website data of https://box.tail1234.ts.net in its browser") || !strings.Contains(string(out), `mounts "/x"`) {
 		t.Errorf("a setup that clears a taint: %v %s", err, out)
+	}
+	// #749: a setup that couldn't serve an app succeeds all the same, and says which
+	fakeAdmin(t, `{"ok":true,"box":"box.tail1234.ts.net","server":"https://box.tail1234.ts.net:8443","topic":"`+topic+`","token":"`+tok+
+		`","apps":"claude's app api (app-2) is not served: \u001b[2J"}`)
+	if out, err := stdout(t, func() error { return run([]string{"phone", "setup"}) }); err != nil || !strings.Contains(string(out), "token:  "+tok+"\n") ||
+		!strings.HasSuffix(string(out), "\nNot every app is served as its approval says: claude's app api (app-2) is not served: \\u001b[2J\n") {
+		t.Errorf("a setup that left an app unserved: %v %s", err, out)
 	}
 	fakeAdmin(t, `{"ok":false,"reason":"refused","error":"phone setup: Tailscale SSH is on"}`)
 	if out, err := stdout(t, func() error { return run([]string{"phone", "setup"}) }); err == nil || !strings.Contains(string(out), "Tailscale SSH is on") {

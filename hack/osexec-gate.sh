@@ -26,10 +26,8 @@
 #           and a build whose postinst writes without end stops at disk.reserve_bytes, before auditd's disk-full mode.
 #           The postinst is man-db's in the running generation, which the build clones and each package with a manual
 #           page triggers.
-# Every plan needs the lists of each release origin, Tailscale's too. Where pkgs.tailscale.com doesn't answer this host, the
-# gate stops before the install with an ENV line and exit 3 (hack/preflight.sh), and never looks for another way there: the
-# network may block it on purpose. PREFLIGHT_TS=host:port (test only) points that check elsewhere.
-# PASS/FAIL lines go to .vm/osexec-gate.txt, command output to .vm/osexec-gate.log; exit 1 on any FAIL or ABORT.
+# PASS/FAIL/ENV lines go to .vm/osexec-gate.txt, command output to .vm/osexec-gate.log; exit 1 on any FAIL or ABORT, and
+# 3 before the install where Tailscale's repository, which every plan needs, doesn't answer (hack/preflight.sh).
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. DEADLINE is the boot deadline in seconds
 # (default 180). Test VMs only (password "x").
 set -eu
@@ -57,11 +55,9 @@ wait_boot() {
   while :; do b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && break; [ "$(date +%s)" -lt $end ] || return 1; sleep 5; done
   echo 'timeout 300 systemctl is-system-running --wait' | root >>"$LOG" 2>&1 || :
 }
+# shellcheck source=hack/preflight.sh
 . hack/preflight.sh
-TS=${PREFLIGHT_TS:-pkgs.tailscale.com:443}
-# stop in seconds, not after the install; the install alone plans nothing
-[ "$*" = install ] || e=$(preflight "${TS%:*}" "${TS##*:}" "https://$TS/") ||
-  { log "$e"; echo "osexec gate: ENV (network): run it where ${TS%:*} answers; see $OUT" >&2; exit 3; }
+[ "$*" = install ] || tsrepo # the install alone plans nothing
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
 box() { { echo ". $N/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
