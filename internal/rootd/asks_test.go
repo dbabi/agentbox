@@ -157,7 +157,7 @@ func TestAskCaps(t *testing.T) {
 	batchRow(t, g, c, 2)
 	tx, _ := g.s.db.Begin()
 	o, _ := ops.Lookup("ask.batch")
-	row := taskRow{task: c, agent: "claude", origin: "admin:x"}
+	row := taskRow{task: c, agent: "claude", uid: 70001, origin: "admin:x"}
 	rep := askCaps(tx, o, row, nil, 2, true, time.Now().UnixMilli())
 	single := askCaps(tx, o, row, nil, 1, false, time.Now().UnixMilli())
 	tx.Rollback()

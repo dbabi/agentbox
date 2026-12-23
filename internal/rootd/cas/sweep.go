@@ -62,8 +62,8 @@ func (s *Store) collect(kind Kind, digest string) error {
 // Sweep drops what nothing live accounts for (§5.2 CAS cleanup): rootd runs it before it listens and hourly. It drops
 // the refs and reservations of a pnd_ holder that names no open row (a binding a crash cut, or a row that ended before
 // this release); a row whose object is missing (a Put a crash cut after its row), with its refs; an object on disk
-// that no row names; and each staging leftover. Then it collects. It spares untracked plan dirs in debs/: the root
-// CLI's os plan writes them there until #739 moves them out. A live ticket's holder and staging dir are spared too.
+// that no row names, in every kind's dir: the root CLI keeps its plans in os/plans/, out of CAS (#739); and each
+// staging leftover. Then it collects. A live ticket's holder and staging dir are spared.
 func (s *Store) Sweep() error {
 	errs := []error{s.dropDangling()}
 	for _, k := range []Kind{Ctx, Debs, File} {
@@ -130,8 +130,8 @@ func (s *Store) dropDangling() error {
 	return nil
 }
 
-// sweepKind drops kind's rows whose object is missing, then, outside debs/, each object no row names. Each check and
-// delete holds putMu, so no Put is between its row and its rename.
+// sweepKind drops kind's rows whose object is missing, then each object no row names. Each check and delete holds
+// putMu, so no Put is between its row and its rename.
 func (s *Store) sweepKind(kind Kind) error {
 	rows, err := s.DB.Query(`SELECT digest FROM cas WHERE kind=?`, kind)
 	if err != nil {
@@ -153,9 +153,6 @@ func (s *Store) sweepKind(kind Kind) error {
 	var errs []error
 	for _, d := range digests {
 		errs = append(errs, s.dropMissing(kind, d))
-	}
-	if kind == Debs {
-		return errors.Join(errs...) // untracked plan dirs stay until #739
 	}
 	ents, err := os.ReadDir(filepath.Join(s.dir(), kind.dir()))
 	if err != nil {
