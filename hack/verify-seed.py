@@ -53,6 +53,9 @@ def main(path):
     print(f"ok   yaml: {len(cfg)} storage actions, references resolve")
     for i, c in enumerate(ai.get("early-commands", [])):
         sh_n(f"early-commands[{i}]", c)
+    script = doc["write_files"][0]
+    assert ai["error-commands"] == [f"timeout 120 sh {script['path']} $PPID"], "error-commands must run the script in write_files"
+    sh_n("install-error.sh", script["content"])
     late = ai["late-commands"]
     assert len(late) == 1
     script = late[0]

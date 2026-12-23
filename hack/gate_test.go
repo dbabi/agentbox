@@ -49,6 +49,38 @@ func TestGateBootMode(t *testing.T) {
 	}
 }
 
+// TestGateSecondInstallNote: when vm.sh had to install a second time (#891), gate.sh's results start with a line that says
+// so, and otherwise they start empty, whatever an earlier gate left there.
+func TestGateSecondInstallNote(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	src, err := os.ReadFile("gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)\nhack/vm\.sh install "\$SEED"\n(.*?)hack/vm\.sh boot &\n`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("the lines between the install and the first boot not found in gate.sh")
+	}
+	for _, second := range []bool{false, true} {
+		vm := t.TempDir()
+		out := filepath.Join(vm, "gate-none.txt")
+		os.WriteFile(out, []byte("PASS an earlier gate's\n"), 0o644)
+		if second {
+			os.WriteFile(filepath.Join(vm, "gate-first-install.log"), nil, 0o644)
+		}
+		c := exec.Command(dash, "-euc", string(m[1]))
+		c.Env = append(os.Environ(), "VM="+vm, "OUT="+out)
+		said, err := c.CombinedOutput()
+		b, _ := os.ReadFile(out)
+		if noted := strings.HasPrefix(string(b), "NOTE a package download stopped the first install"); err != nil || noted != second || string(b) != string(said) || !second && len(b) != 0 {
+			t.Errorf("second install %v: %v, prints %q, results %q", second, err, said, b)
+		}
+	}
+}
+
 // TestGateUnwritten runs gate.sh's dup-serial disk check under dash on real qcow2 images: a fresh image passes, and an
 // image the guest wrote fails, a Write Zeroes ("data": false) included, as does one qemu-img can't read.
 func TestGateUnwritten(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -249,10 +250,10 @@ func TestVMFirmwareFallback(t *testing.T) {
 	}
 }
 
-// TestVMInstallSleep runs vm.sh install with a fake clock that jumps 10000 s once, as when the host sleeps: that gap does
-// not count against INSTALL_TIMEOUT=100, so the install still finishes, and an installer error after it names the sleep.
-// QEMU is a fake that ends the install (or errors) once the clock has been read a set number of times.
-func TestVMInstallSleep(t *testing.T) {
+// vmInstall makes a checkout with the real vm.sh, a stock ISO that its hack/SHA256SUMS pins and a BIOS seed. It returns the
+// checkout's .vm, the directory of the fakes that come first in PATH, and a function that runs vm.sh install.
+func vmInstall(t *testing.T) (vm, bin string, run func() (string, error)) {
+	t.Helper()
 	dash, err := exec.LookPath("dash")
 	if err != nil {
 		t.Skip("dash not installed")
@@ -262,24 +263,43 @@ func TestVMInstallSleep(t *testing.T) {
 		t.Fatal(err)
 	}
 	iso := "ubuntu-26.04.1-live-server-amd64.iso"
+	root, bin, seed := t.TempDir(), t.TempDir(), t.TempDir()
+	hack, vm := filepath.Join(root, "hack"), filepath.Join(root, ".vm")
+	os.MkdirAll(hack, 0o755)
+	os.MkdirAll(vm, 0o755)
+	os.WriteFile(filepath.Join(hack, "vm.sh"), src, 0o755)
+	fakeVMNet(root)
+	os.WriteFile(filepath.Join(vm, iso), []byte("iso\n"), 0o644)
+	h := sha256.Sum256([]byte("iso\n"))
+	os.WriteFile(filepath.Join(hack, "SHA256SUMS"), []byte(hex.EncodeToString(h[:])+"  "+iso+"\n"), 0o644)
+	os.WriteFile(filepath.Join(seed, "user-data"), []byte("#cloud-config\n#\n# encryption=none boot=bios\nserial: \"QEMU_HARDDISK_QM00001\"\n"), 0o644)
+	os.WriteFile(filepath.Join(seed, "meta-data"), nil, 0o644)
+	for name, body := range map[string]string{"xorriso": "exit 0", "qemu-img": `for f; do case $f in *.qcow2) : > "$f" ;; esac; done`, "sleep": "exit 0"} {
+		os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
+	}
+	return vm, bin, func() (string, error) {
+		c := exec.Command(dash, filepath.Join(hack, "vm.sh"), "install", seed)
+		c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "AGENTBOX_ISO_DIR="+vm, "DISKBUS=sata",
+			"DIRECT_KERNEL=1", "INSTALL_TIMEOUT=100", "AGENTBOX_VM_ID=0", "LC_ALL=en_US.UTF-8") // a Mac's locale: its tr checks the bytes
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+}
+
+const failedDownload = "agentbox: a package download failed; start the install again\r\n" // install-error.sh's last line, as the serial console shows it
+
+// TestVMInstallSleep runs vm.sh install with a fake clock that jumps 10000 s once, as when the host sleeps: that gap does
+// not count against INSTALL_TIMEOUT=100, so the install still finishes, and an installer error after it names the sleep,
+// with no second install: apt then fails on the guest's stale clock. QEMU is a fake that ends the install (or errors) once
+// the clock has been read a set number of times.
+func TestVMInstallSleep(t *testing.T) {
 	for _, tc := range []struct{ name, line, then, want string }{
 		{"finish", "reboot: Restarting system", "", "install ok"},
-		{"error", "An error occurred", "exec /bin/sleep 30", "the host slept 10005 s mid-install"}, // subiquity waits at its prompt
+		{"error", failedDownload + "An error occurred", "exec /bin/sleep 30", "the host slept 10005 s mid-install"}, // subiquity waits at its prompt
 	} {
-		root, bin, seed := t.TempDir(), t.TempDir(), t.TempDir()
-		hack, vm := filepath.Join(root, "hack"), filepath.Join(root, ".vm")
-		os.MkdirAll(hack, 0o755)
-		os.MkdirAll(vm, 0o755)
-		os.WriteFile(filepath.Join(hack, "vm.sh"), src, 0o755)
-		fakeVMNet(root)
-		os.WriteFile(filepath.Join(vm, iso), []byte("iso\n"), 0o644)
-		h := sha256.Sum256([]byte("iso\n"))
-		os.WriteFile(filepath.Join(hack, "SHA256SUMS"), []byte(hex.EncodeToString(h[:])+"  "+iso+"\n"), 0o644)
-		os.WriteFile(filepath.Join(seed, "user-data"), []byte("#cloud-config\n#\n# encryption=none boot=bios\nserial: \"QEMU_HARDDISK_QM00001\"\n"), 0o644)
-		os.WriteFile(filepath.Join(seed, "meta-data"), nil, 0o644)
+		vm, bin, run := vmInstall(t)
 		n := filepath.Join(bin, "n")
 		fakes := map[string]string{
-			"xorriso": "exit 0", "qemu-img": "exit 0", "sleep": "exit 0",
 			// the 4th read jumps 10000 s; every other read is 5 s after the one before, up to the 15th. After that the clock
 			// stands still, so a fast host that spins through extra reads cannot run the 100 s timeout out.
 			// the count goes in by rename, so the fake QEMU never reads it half-written (#308)
@@ -293,12 +313,69 @@ echo "` + tc.line + `" >> "` + filepath.Join(vm, "install.log") + `"
 		for b, body := range fakes {
 			os.WriteFile(filepath.Join(bin, b), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
 		}
-		c := exec.Command(dash, filepath.Join(hack, "vm.sh"), "install", seed)
-		c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "AGENTBOX_ISO_DIR="+vm, "DISKBUS=sata",
-			"DIRECT_KERNEL=1", "INSTALL_TIMEOUT=100", "AGENTBOX_VM_ID=0")
-		out, err := c.CombinedOutput()
-		if !strings.Contains(string(out), tc.want) || (err == nil) != (tc.name == "finish") {
+		out, err := run()
+		if !strings.Contains(out, tc.want) || (err == nil) != (tc.name == "finish") {
 			t.Errorf("%s: want %q: %v\n%s", tc.name, tc.want, err, out)
+		}
+		if _, err := os.Stat(filepath.Join(vm, "gate-first-install.log")); err == nil {
+			t.Errorf("%s: a second install ran", tc.name)
+		}
+	}
+}
+
+// TestVMSecondInstall: vm.sh install runs once more, on a fresh disk, when the installer's own last line says that a
+// package download failed, and says so. It does that once, and after no other failure.
+func TestVMSecondInstall(t *testing.T) {
+	const (
+		fetch = "agentbox: the install failed at subiquity/Install/install\r\nagentbox: apt: E: Failed to fetch http://ports.ubuntu.com/x.deb  Connection failed\r\n"
+		stop  = "An error occurred. Press enter to start a shell\r\n"
+		done  = "reboot: Restarting system\r\n"
+	)
+	for _, tc := range []struct {
+		name     string
+		consoles []string // one for each install that may run
+		runs     int
+		ok       bool
+		want     []string // what vm.sh prints
+	}{
+		{"no failure", []string{done, done}, 1, true, []string{"install ok"}},
+		{"a failed download", []string{"\xff not UTF-8\r\n" + fetch + failedDownload + stop, done, done}, 2, true,
+			[]string{"agentbox: apt: E: Failed to fetch http://ports.ubuntu.com/x.deb  Connection failed\n", "installing once more", "install ok"}},
+		{"a failed download, twice", []string{fetch + failedDownload + stop, fetch + failedDownload + stop, done}, 2, false,
+			[]string{"installing once more", "install failed or timed out, the second time"}},
+		{"another failure", []string{"agentbox: apt: E: Unable to locate package x\r\n" + stop, done}, 1, false,
+			[]string{"agentbox: apt: E: Unable to locate package x\n", "install failed or timed out; see"}},
+		{"the words inside another line", []string{"finish: agentbox: a package download failed; start the install again\r\n" + stop, done}, 1, false,
+			[]string{"install failed or timed out; see"}},
+	} {
+		vm, bin, run := vmInstall(t)
+		for i, c := range tc.consoles {
+			os.WriteFile(filepath.Join(bin, "console-"+strconv.Itoa(i)), []byte(c), 0o644)
+		}
+		// a new disk each time; subiquity waits at its prompt after an error, and the VM ends on the installer's reboot
+		os.WriteFile(filepath.Join(bin, "qemu-system-x86_64"), []byte(`#!/bin/sh
+cd "`+bin+`" || exit 1
+n=$(ls | grep -c '^ran-'); : > "ran-$n"
+[ -s "`+vm+`/disk.qcow2" ] && echo "the disk of install $n is not new" >&2
+echo used > "`+vm+`/disk.qcow2"
+cat "console-$n" >> "`+vm+`/install.log"
+! grep -q 'An error' "console-$n" || exec /bin/sleep 30
+`), 0o755)
+		first := filepath.Join(vm, "gate-first-install.log")
+		os.WriteFile(first, []byte("an earlier gate's\n"), 0o644)
+		out, err := run()
+		ran, _ := filepath.Glob(filepath.Join(bin, "ran-*"))
+		if len(ran) != tc.runs || (err == nil) != tc.ok || strings.Contains(out, "is not new") {
+			t.Errorf("%s: %d installs, %v; want %d, passed %v\n%s", tc.name, len(ran), err, tc.runs, tc.ok, out)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s: vm.sh does not print %q:\n%s", tc.name, w, out)
+			}
+		}
+		b, _ := os.ReadFile(first)
+		if want := tc.consoles[0]; tc.runs == 2 && string(b) != want || tc.runs == 1 && b != nil {
+			t.Errorf("%s: gate-first-install.log holds %q", tc.name, b)
 		}
 	}
 }
