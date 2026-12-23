@@ -210,10 +210,11 @@ func TestFileWriteRefusals(t *testing.T) {
 	readTarget = func(string, string) ([]byte, error) {
 		return nil, &fs.PathError{Op: "reread", Path: "f", Err: wsfs.ErrChanged}
 	}
+	rows := g.n(t, `SELECT count(*) FROM pending`)
 	d := denialOf(t, "file.write", nil, g.write(g.startTaskID(t), "/srv/web/f", "new"))
 	readTarget = wsfs.ReadTarget
-	if d.Code != "STALE" || d.What != "cas_changed" {
-		t.Errorf("a file changed while the bind reads it: %s", d.JSON())
+	if d.Code != "STALE" || d.What != "cas_changed" || g.n(t, `SELECT count(*) FROM pending`) != rows {
+		t.Errorf("a file changed while the bind reads it: %s, or a row of it", d.JSON())
 	}
 	var miss []string
 	for _, path := range []string{"/srv/theirs/x", "/srv/nope/x"} {
@@ -392,9 +393,9 @@ func TestFileWriteRecheck(t *testing.T) {
 
 // #28 recovery: rootd dies at pending.intent, at file.write.temp with the temp written and at pending.effect; at its
 // restart, before it listens (its first pass alone), each row settles by the file's hash, failed, failed and executed,
-// with no temp left, and the landed write's copy kept. A file planted under a dead write's temp name, of another
-// inode, stays. A link where the target's dir was hides both the temp and the file: the row ends indeterminate, for op
-// resolve, and never stays executing.
+// with no temp left, and the landed write's copy kept, also one that rootd renamed but died before it kept. A file
+// planted under a dead write's temp name, of another inode, stays. A link where the target's dir was hides both the temp
+// and the file: the row ends indeterminate, for op resolve, and never stays executing.
 func TestFileWriteRecovery(t *testing.T) {
 	g := newFileRig(t)
 	for _, c := range []struct{ point, want, file string }{
@@ -422,36 +423,41 @@ func TestFileWriteRecovery(t *testing.T) {
 			t.Errorf("%s: %d kept rows", c.point, kept)
 		}
 	}
+	// dead is an approved write of rel whose rootd died with its temp written
+	dead := func(rel string) string {
+		g.put(t, rel, "old", 0o644)
+		task := g.startTaskID(t)
+		g.taintTask(t, task)
+		d := denialOf(t, "file.write", nil, g.write(task, "/srv/web/"+rel, "new"))
+		g.crashAt("file.write.temp")
+		g.approveOnly(t, g.key, d.ID)
+		g.wait()
+		g.s.cfg.SealCrash = nil
+		return d.ID
+	}
+	// one that died right after its rename: no temp, and its row still has the temp's inode
+	id := dead("renamed")
+	os.Rename(filepath.Join(g.root, wsfs.TempName(id)), filepath.Join(g.root, "renamed"))
+	g.s.reconcileStart()
+	if got := g.state(id); got != "executed" || g.get(t, "renamed") != "new" || g.n(t, `SELECT count(*) FROM file_writes WHERE id=? AND kept=1`, id) != 1 {
+		t.Errorf("a rename with no record: %s, the file %q: %s", got, g.get(t, "renamed"), g.dump(t))
+	}
 	// a temp swapped for another file under its name: recovery leaves it
-	g.put(t, "swapped", "old", 0o644)
-	task := g.startTaskID(t)
-	g.taintTask(t, task)
-	d := denialOf(t, "file.write", nil, g.write(task, "/srv/web/swapped", "new"))
-	g.crashAt("file.write.temp")
-	g.approveOnly(t, g.key, d.ID)
-	g.wait()
-	tmp := filepath.Join(g.root, wsfs.TempName(d.ID))
+	id = dead("swapped")
+	tmp := filepath.Join(g.root, wsfs.TempName(id))
 	// renamed over the temp, made while the temp still holds its inode: a file system that reuses a freed inode
 	// number at once (tmpfs, ext4) would give a file made after a remove the temp's own (#28)
 	os.WriteFile(tmp+".racer", []byte("planted"), 0o600)
 	os.Rename(tmp+".racer", tmp)
-	g.s.cfg.SealCrash = nil
 	g.s.reconcileStart()
-	if got := g.state(d.ID); got != "failed EFFECT_FAILED" || g.get(t, wsfs.TempName(d.ID)) != "planted" {
-		t.Errorf("a swapped temp: %s, %q", got, g.get(t, wsfs.TempName(d.ID)))
+	if got := g.state(id); got != "failed EFFECT_FAILED" || g.get(t, wsfs.TempName(id)) != "planted" {
+		t.Errorf("a swapped temp: %s, %q", got, g.get(t, wsfs.TempName(id)))
 	}
-	g.put(t, "d/f", "old", 0o644)
-	task = g.startTaskID(t)
-	g.taintTask(t, task)
-	d = denialOf(t, "file.write", nil, g.write(task, "/srv/web/d/f", "new"))
-	g.crashAt("file.write.temp")
-	g.approveOnly(t, g.key, d.ID)
-	g.wait()
+	id = dead("d/f")
 	os.Rename(filepath.Join(g.root, "d"), filepath.Join(g.root, "moved"))
 	os.Symlink("moved", filepath.Join(g.root, "d"))
-	g.s.cfg.SealCrash = nil
 	g.s.reconcileStart()
-	if got := g.state(d.ID); got != "indeterminate INDETERMINATE" {
+	if got := g.state(id); got != "indeterminate INDETERMINATE" {
 		t.Errorf("a link where the target's dir was: %s", got)
 	}
 }

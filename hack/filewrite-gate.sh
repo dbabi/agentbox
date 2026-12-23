@@ -240,12 +240,13 @@ EOF
 printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web AGENTBOX_TEST_PAD_LOG=/var/lib/agentbox/.fw-pad.log\n' > $RS/agentbox-rootd.service.d/50-filewrite.conf &&
   systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service
 EOF
-  # the drop-in is in /run, so only this boot's rootd has the hook, and once its marker is made it can't start again
+  # the drop-in is in /run, so only this boot's rootd has the hook, and once its marker is made it can't start again. The
+  # app's file is synced, or the cut would take it too and leave the row indeterminate
   vcheck "recover power cut: rootd will die at file.write.temp and stay down; a tainted task's write asks" <<'EOF'
 printf '[Service]\nExecStartPre=/bin/sh -c "[ ! -e %s ]"\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web AGENTBOX_TEST_CRASH=file.write.temp:%s\n' $CM-cut $CM-cut > $RS/agentbox-rootd.service.d/50-filewrite.conf &&
   rm -f $CM-cut && systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service &&
   denyall ft && put ft web cut 'old
-' && t=$(tnew ft) && taint $t && write ft $t /srv/web/cut 'new\n' >/dev/null && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/cut.id
+' && sync && t=$(tnew ft) && taint $t && write ft $t /srv/web/cut 'new\n' >/dev/null && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/cut.id
 EOF
   id=$(rowid cut)
   approve "  ... a human approves it on the Mac" "$id"
