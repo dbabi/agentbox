@@ -590,8 +590,13 @@ func (s *Server) handler(t *task) http.Handler {
 			return
 		}
 		m := rePath.FindStringSubmatch(r.URL.Path)
+		// one variable for the name Exists checks and every path below is made of, so CodeQL's go/path-injection sees the check
+		var project string
+		if m != nil {
+			project = m[1]
+		}
 		svc := r.URL.Query().Get("service")
-		okReq := m != nil && Exists(s.Root, t.agent, m[1]) && (m[2] == "info/refs" && r.Method == http.MethodGet &&
+		okReq := m != nil && Exists(s.Root, t.agent, project) && (m[2] == "info/refs" && r.Method == http.MethodGet &&
 			(svc == "git-upload-pack" || svc == "git-receive-pack") || m[2] != "info/refs" && r.Method == http.MethodPost)
 		if !okReq {
 			d := s.denyOnce(ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "repo.push", By: "git"}), t, "")
@@ -599,7 +604,6 @@ func (s *Server) handler(t *task) http.Handler {
 			writeDenial(w, d)
 			return
 		}
-		project := m[1]
 		env := Env("GIT_PROJECT_ROOT="+filepath.Join(s.Root, t.agent), "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER="+t.agent)
 		kv := [][2]string{
 			{"core.hooksPath", s.Hooks},
