@@ -2,6 +2,7 @@ package ops
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -373,7 +374,7 @@ func renderMsg(d *Denial, def *CodeDef) string {
 		tm = time.UnixMilli(*d.ExpiresAt).UTC().Format(time.RFC3339)
 	}
 	m := strings.NewReplacer("{op}", op, "{id}", d.ID, "{channel}", d.Channel, "{time}", tm, "{limit}", num(d.Limit),
-		"{afterMs}", num(d.AfterMs)).Replace(def.Msg)
+		"{afterMs}", num(d.AfterMs)).Replace(cmp.Or(def.WhatMsg[d.What], def.Msg))
 	if len(m) > MaxMsg {
 		m = m[:MaxMsg]
 	}

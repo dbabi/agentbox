@@ -325,7 +325,7 @@ func TestRecordLine(t *testing.T) {
 func TestWhy(t *testing.T) {
 	t.Setenv("HOME", shortDir(t))
 	for args, want := range map[string]string{"--errno EOPNOTSUPP": "seccomp profile refuses btrfs ioctls", "": "No denials logged",
-		"EGRESS_NOT_ALLOWLISTED": "what deputy_host: next human", "--errno eai_again": "no DNS"} {
+		"EGRESS_NOT_ALLOWLISTED": "what deputy_host: next human\n  what session: next stop. An interactive session reaches only its model, ", "--errno eai_again": "no DNS"} {
 		var out bytes.Buffer
 		if err := Why(&out, strings.Fields(args)); err != nil || !strings.Contains(out.String(), want) {
 			t.Errorf("why %s: %v %q", args, err, out.String())
@@ -334,6 +334,22 @@ func TestWhy(t *testing.T) {
 	for _, bad := range []string{"NOPE", "--errno EFOO", "a b c"} {
 		if Why(io.Discard, strings.Fields(bad)) == nil {
 			t.Errorf("why %s passes", bad)
+		}
+	}
+	// #808: a session has no egress list, so its denial says what it reaches; a task's says the code's own sentence
+	for what, want := range map[string]string{
+		"session": "{session} next=stop by=proxy id=ID host=example.com:443\n  An interactive session reaches only its model, and no egress list applies to it.\n  remedy: none\n",
+		"": " next=ask by=proxy id=ID host=example.com:443\n  This host:port is not on your egress list.\n" +
+			"  remedy: op net.allow_domain{host: example.com, port: 443} (cli)\n",
+		"deputy_host": "{deputy_host} next=human by=proxy id=ID host=example.com:443\n  This host:port is not on your egress list.\n" +
+			"  remedy: human (a human runs: agentbox egress allow)\n",
+	} {
+		t.Setenv("HOME", shortDir(t))
+		d := ops.Deny(ops.EgressNotAllowlisted, what, ops.Slots{By: "proxy", Subject: ops.Subject{Host: "example.com", Port: 443}})
+		(&Recorder{Log: LogPath()}).Record(d)
+		var out bytes.Buffer
+		if err := Why(&out, nil); err != nil || out.String() != "EGRESS_NOT_ALLOWLISTED"+strings.Replace(want, "ID", d.ID, 1) {
+			t.Errorf("why after a denial with what %q: %v\n%s", what, err, out.String())
 		}
 	}
 }
