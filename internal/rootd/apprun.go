@@ -600,28 +600,21 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 	}
 	cgs := []string{s.unitCgroup(a, apprun.AppUnit(a)), s.unitCgroup(a, apprun.ShimUnit(a))}
 	go func() {
-		// a pod that stops while its user manager stops did not end on its own: a shutdown stops each user@ before rootd,
-		// and rootd's own stop or restart stops the user@ units that Require it, while rootd still watches. A manager that
-		// ends failed was killed, and took the pod with it. It too says deactivating until its last process is gone, so the
-		// watch asks again while a manager stops
-		manager, stopping := "", false
+		var manager onfailure.Unit
 		for ; ; time.Sleep(time.Second) {
 			if s.appGen(a.M, false) != gen {
 				return
 			}
 			p0, _ := populated(cgs[0])
 			p1, _ := populated(cgs[1])
-			if p0 && p1 && !stopping {
+			if p0 && p1 {
 				continue
 			}
-			out, err := s.systemctl("show", "-p", "ActiveState", "--value", "user@"+strconv.Itoa(a.UID())+".service")
-			if err != nil {
-				continue
-			}
-			if manager = strings.TrimSpace(string(out)); manager != "deactivating" {
+			out, err := s.systemctl("show", "-p", "Id,ActiveState,Result", "user@"+strconv.Itoa(a.UID())+".service")
+			if us, perr := onfailure.ParseShow(out); err == nil && perr == nil && len(us) == 1 {
+				manager = us[0]
 				break
 			}
-			stopping = true
 		}
 		defer s.appLocks.lock(appLockKey(a.Owner, a.Name))()
 		cur, err := accounts.LookupApp(s.db, a.OwnerN, a.Name)
@@ -635,11 +628,16 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 		case err != nil || cur.State != "running":
 			return
 		}
+		// A pod whose user manager was told to stop did not end on its own: a shutdown stops each user@ before rootd, and
+		// rootd's own stop or restart stops the user@ units that Require it, while rootd still watches. systemd sets the
+		// manager's state and Result before it ends the pod, so the first look tells: success, or timeout when the stop took
+		// longer than Ubuntu gives a user manager, 5 s, and systemd killed it. Any other Result is a manager that was killed
+		// or crashed, and took the pod with it
 		switch {
-		case manager == "failed":
-			s.appFailure(cur, errors.New("its user manager was killed"), onfailure.Struct{Result: "other"})
-		case manager == "active" && !stopping:
+		case manager.ActiveState == "active" || manager.ActiveState == "reloading":
 			s.appFailure(cur, errors.New("a container of its pod ended"), s.appStruct(cur))
+		case manager.Result != "success" && manager.Result != "timeout":
+			s.appFailure(cur, errors.New("its user manager was killed"), onfailure.Struct{Result: "other"})
 		default:
 			log.Printf("%s's pod stopped with its user manager: its row stays running, and its pod starts with the manager", cur.User())
 		}

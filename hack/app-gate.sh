@@ -56,7 +56,8 @@
 #          watched; a rootd crash during an app.restart leaves the op settled and the app's row, units and run dirs in
 #          agreement; one between an approved app.stop's INTENT and its first step (AGENTBOX_TEST_CRASH) ends it failed,
 #          and web runs on; its user manager killed is one ALERT app_failed, also when the manager takes 3 s to end, and
-#          app.start runs it again.
+#          app.start runs it again; its user manager stopped, and killed by systemd at the stop's timeout, is no failure,
+#          and web runs again after rootd's restart.
 # ingress  rb's first deploy of two reaches its port 127.0.0.1:45000+M with no reboot. Only PID 1 listens on each app's
 #          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; the
 #          port tuples are in nft and fwcheck passes; root and an agentbox-admin member reach the app, nobody and
@@ -654,6 +655,17 @@ rm -r $d && systemctl daemon-reload && [ $i -lt 30 ] || exit 1
 ! pgrep -u $u -f '^/app/probe' && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(units ra web)" = "active active active " ] &&
   get http://127.0.0.1:$(aport ra web)/ | grep -qx 'probe ok' && [ $(( $(alerts app_failed) - a0 )) = 1 ] && [ -z "$(systemctl --failed --no-legend --plain)" ] &&
   journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep "app-$m: .*its podman state goes, as at a reboot" | tail -1 | cut -c1-300 | grep .
+EOF
+  # a shutdown and a restart of rootd stop each user@ first, and Ubuntu gives it 5 s; 50 ms is always too short for the pod
+  vcheck "runtime: the app's user manager stopped, and killed by systemd at the stop's timeout: no ALERT app_failed, and the row stays running; after a restart of rootd web answers again" <<'EOF'
+m=$(app ra web m) u=$(auid ra web) a0=$(alerts app_failed) i0=$(systemctl show -P InvocationID agentbox-rootd.service)
+ok() { echo "row $(app ra web state), $(($(alerts app_failed) - a0)) new alerts"; [ "$(app ra web state)" = running ] && [ "$(alerts app_failed)" = "$a0" ]; }
+d=$RS/user@$u.service.d; mkdir -p $d && printf '[Service]\nTimeoutStopSec=50ms\n' > $d/zz-gate.conf && systemctl daemon-reload && systemctl stop user@$u.service
+r=$(systemctl show -p ActiveState,Result user@$u.service | sort | xargs); echo "$r"; sleep 3; rm -r $d; systemctl daemon-reload
+[ "$r" = "ActiveState=failed Result=timeout" ] && ! pgrep -u $u -f '^/app/probe' && ok &&
+  journalctl _SYSTEMD_INVOCATION_ID="$i0" -o cat --no-pager | grep "app-$m's pod stopped with its user manager" && systemctl restart agentbox-rootd.service agentboxd.service || exit 1
+i=0; until journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -P InvocationID agentbox-rootd.service)" -o cat --no-pager | grep -q "(app-$m) runs image"; do i=$((i+1)); [ $i -lt 60 ] || { ok; exit 1; }; sleep 1; done
+get http://127.0.0.1:$(aport ra web)/ | grep -qx 'probe ok' && ok && [ -z "$(systemctl --failed --no-legend --plain)" ]
 EOF
   failed && exit 1
   log "app gate runtime: all checks passed" ;;
