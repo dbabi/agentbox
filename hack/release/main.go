@@ -272,11 +272,11 @@ type file struct {
 }
 
 // inputs lists the repo files that the release packs as they are: install.sh, the local repos' pre-receive hook
-// (agentbox-git points core.hooksPath at its dir in the release, §6.3), LICENSE, and every file in systemd/,
-// sysusers.d/ and tmpfiles.d/. It takes them from git and refuses anything git status shows there, so a release holds only committed
+// (agentbox-git points core.hooksPath at its dir in the release, §6.3), LICENSE, and every file in apt/ (the OS
+// planner's apt config and keyrings, #739), systemd/, sysusers.d/ and tmpfiles.d/. It takes them from git and refuses anything git status shows there, so a release holds only committed
 // files: no untracked, ignored or changed one. It also refuses a symlink or any other input that is not a regular file.
 func inputs() ([]file, error) {
-	paths := []string{"install/install.sh", "git-hooks/pre-receive", "LICENSE", "systemd", "sysusers.d", "tmpfiles.d"}
+	paths := []string{"install/install.sh", "git-hooks/pre-receive", "LICENSE", "apt", "systemd", "sysusers.d", "tmpfiles.d"}
 	// --error-unmatch: every path must hold a tracked file, so this also fails outside the repo root
 	ls, err := git(append([]string{"ls-files", "-z", "--error-unmatch", "--"}, paths...)...)
 	if err != nil {

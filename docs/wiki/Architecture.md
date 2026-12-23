@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, file writes, workspace snapshots and restores, the local models and decide's risk check; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, file writes, workspace snapshots and restores, OS package plans, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -185,7 +185,7 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
 - The box keeps the three newest generations at or below the committed one, plus any generation that is booted, committed or pending.
 - Only one `os apply` runs at a time.
   Until `rootd.db` exists, the `os` commands keep their lock and trial records in `/var/lib/agentbox/os/`.
-  Plans and their `.deb` files go in `/var/lib/agentbox/cas/debs/`.
+  Plans, with their `.deb` files, lists and apt config, go in `/var/lib/agentbox/os/plans/`, out of the content store.
 
 On the box, as root. The binary is not on PATH:
 
@@ -253,7 +253,7 @@ They are not on the disk, where they would sit outside every quota.
 
 ## The services
 
-**Status:** Mostly built. `agentbox-auditd` and the packaged ntfy are built (milestone 2), `agentbox-proxy`, `agentbox-keys` and `agentbox-git` (milestone 5), and `agentbox-approvald` (milestone 6). So are most of `agentbox-rootd` and `agentboxd` (milestones 2-6). The table says which parts. So are the two local-model instances (milestone 7), though nothing calls the decide instance yet. You install tailscaled yourself. [Units on the box today](#units-on-the-box-today) lists what runs today.
+**Status:** Mostly built. `agentbox-auditd` and the packaged ntfy are built (milestone 2), `agentbox-proxy`, `agentbox-keys` and `agentbox-git` (milestone 5), and `agentbox-approvald` (milestone 6). So are most of `agentbox-rootd` and `agentboxd` (milestones 2-6). The table says which parts. So are the two local-model instances (milestone 7). You install tailscaled yourself. [Units on the box today](#units-on-the-box-today) lists what runs today.
 
 In the design, rootd, agentboxd, auditd, approvald and the three brokers are all subcommands of the one `agentbox` binary.
 The local-model units run llama-server, and ntfy and tailscaled come from their own packages.
@@ -275,7 +275,7 @@ Each service runs as its own Linux user, with only the access it needs.
   For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds the task image.
   For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
 - Today the `agentbox os` commands do rootd's generation work directly, as root.
-  They run apt and `systemd-nspawn` themselves.
+  `os plan` runs apt only in `osbuild-fetch@` units, as rootd's planner does, and `os apply` runs `systemd-nspawn` itself.
   Their code lives in `internal/rootd/gens`.
 - agentboxd parses untrusted input from agents, so it runs unprivileged and with no network.
   An attacker who takes it over can drive tasks that are not tainted.
@@ -316,6 +316,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
   The agent's remotes and open asks go, so a new agent with the same name starts with none of them.
   The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
+  The old agent's asks and quotes of the last 24 hours don't count for it either.
   The old agent's spend still counts toward the box's daily cap.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
   It is refused while the git service can't move a removed agent's repos aside.
@@ -537,6 +538,10 @@ Each service runs as its own Linux user, with only the access it needs.
   rootd re-reads the login files on every change and every 2 seconds, so most token versions the CLI rotates away count too; one it replaces before rootd reads it is missed.
   The scan reads git objects and packfiles.
   Tasks stay blocked until the scan is clean, and a hit sends an alert.
+  A git object built to keep the scan busy is a hit too: the scan stops partway, and a token may follow.
+  `agentbox attach status` lists it as `not read to its end`. Delete the file, then run `agentbox attach rescan`.
+  A scan stops at 100 hits. The next rescan lists the rest.
+  If the workspace's git objects inflate past 256 GiB in all, the scan fails, and tasks stay blocked too.
   A login file the scan can't read, such as a symlink, refuses the attach.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
 - `agentbox attach` ends with one line from rootd that gives the scan's result and the session's exit status.
@@ -578,7 +583,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart and status so far. The rest of milestone 7, such as the OS operations, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart and status so far. An `os.pkg` request gets its plan and waits for a human, but nothing installs it yet. The rest of milestone 7, such as OS changes, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -690,6 +695,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Reviewers see them last, under a heading that marks them as untrusted.
 - For a clean task's side-effect operation other than a batch, `agentboxd` asks decide how risky it looks.
   A high risk turns a run into an ask.
+  No answer in time counts as high risk. So does a request longer than decide takes: 512 bytes, with each free text cut to 256.
   A tainted task's operations never reach decide.
 
 ### Today's stand-in

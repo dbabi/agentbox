@@ -39,6 +39,7 @@ import (
 	"agentbox/internal/rootd/cas"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/nl"
+	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/resolve"
 
@@ -97,6 +98,10 @@ type Config struct {
 
 	ApproverFile string // approver #1's key line, which rootd imports (#24); "" is seed.ApproverPath
 
+	// the OS planner (#739): the release's apt/ ("" is task.Release's), AGENTBOX_TEST_OS_ORIGINS' test origins on a
+	// test box
+	AptDir      string
+	TestOrigins []osplan.TestOrigin
 	// the image bases (bases.go, #173): bases.list, the archives and the pull dirs ("" is BasesList, BasesDir and
 	// PullDir), and AGENTBOX_TEST_REGISTRY's <ip>:<port>, the one private address a pull may reach on a test box
 	BasesList, BasesDir, PullDir string
@@ -429,6 +434,7 @@ func Run(cfg Config) error {
 	s.reconcileApps()      // every live app's units from its row as recovery left it, before any user manager starts
 	s.expirePasskeys(true) // no registration window outlives a rootd (§5.4)
 	s.sweepCAS()           // after recovery's final moves, before any binding: nothing live holds the store yet (#738)
+	s.startPlanner()       // the lists snapshot, before any os.pkg binding (#739)
 	s.ensureBases()        // bases.list before system.info's first read (#173)
 	// approver #1 (§5.4): at first boot auditd starts after rootd, so the import retries after READY=1 until it lands
 	approver, ierr := s.importApprover()
@@ -547,6 +553,9 @@ type server struct {
 	// canaryTainted holds each task whose canary TAINT auditd ACKed (#395). taint.clear refuses task subjects, so the
 	// task stays tainted, and its later canary hits send no TAINT. It only grows by tasks that sent their canary out.
 	canaryTainted sync.Map
+	// refTaints is task -> *atomic.Int64: how many refs its pushes tainted (#770), a few bytes for each tainted task that
+	// pushed, until rootd restarts
+	refTaints sync.Map
 
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
@@ -586,6 +595,8 @@ type server struct {
 	recreateCache func(accounts.Agent) error
 	limitCache    func(path string, max uint64) error
 
+	// the OS planner (osplan.go, #739): nil in tests that plan nothing
+	osp *osPlanner
 	// the image bases (bases.go, #173): baseMu runs one pull or bases.list change at a time; basePull runs a pull unit
 	// and stopPulls stops an earlier rootd's (nil: pull.RunUnit and systemctl, tests replace them); bases is what
 	// apps.base.list shows of the pulls
@@ -1008,6 +1019,8 @@ func (s *server) admin(r request, p peer) reply {
 		return s.policyCheck()
 	case "sets.refill":
 		return s.refill(r)
+	case "maint.run":
+		return s.maintRun(p)
 	case "quota.check":
 		fenced, err := s.checkQuota()
 		if err != nil {

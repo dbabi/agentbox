@@ -42,6 +42,8 @@ const usage = `usage:
   agentbox os plan --install PKG[=VER] [--install ...] [--remove PKG] [--reinstall]   (on the box, as root)
   agentbox os apply --approve SHA256 [--no-reboot]
   agentbox os health | mark-last-good | status
+  agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
+  agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF   (an osbuild-pull@ unit's command; --props: its properties)
   agentbox model fetch|install|ready   (the local LLM's units: the pinned model's fetch, its root step, an instance's readiness wait)
   agentbox version
@@ -202,6 +204,13 @@ func run(args []string) error {
 		return cmdAudit(args[1:])
 	case "rootd":
 		return cmdRootd(args[1:])
+	case "osbuild":
+		if len(args) > 1 && args[1] == "pull" { // an osbuild-pull@ unit's command (#173)
+			return cmdOsbuildPull(args[1:])
+		}
+		return cmdOsbuild(args[1:]) // an osbuild-fetch@ unit's (#739)
+	case "maint":
+		return cmdMaint(args[1:])
 	case "attach":
 		return cmdAttach(args[1:])
 	case "egress":
@@ -249,8 +258,6 @@ func run(args []string) error {
 		return cmdApp(args[1:])
 	case "file":
 		return cmdFile(args[1:])
-	case "osbuild":
-		return cmdOsbuildPull(args[1:])
 	case "model":
 		return cmdModel(args[1:])
 	case "cache":

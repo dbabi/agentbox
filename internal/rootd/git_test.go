@@ -875,7 +875,8 @@ func TestGitFailedResubmission(t *testing.T) {
 }
 
 // push.report (§6.3): a tainted task's push taints the refs it updates before git moves them; a clean one taints
-// nothing; an ended task gets task_ended.
+// nothing; an ended task gets task_ended. #770: a push that would taint more refs than one task may is refused, and
+// taints none past the bound; a ref that is tainted already counts once, whoever tainted it.
 func TestPushReport(t *testing.T) {
 	g := newGitRig(t)
 	r := g.s.pushReport(request{Task: g.task, Repo: "claude/app", Refs: []string{"refs/heads/agent/claude/x"}})
@@ -895,6 +896,34 @@ func TestPushReport(t *testing.T) {
 	}
 	if r := g.s.pushReport(request{Task: g.task, Repo: "claude/app", Refs: []string{"refs/heads/main"}}); r["ok"] != false {
 		t.Fatalf("a ref outside the namespace: %v", r)
+	}
+	n, _ := g.s.refTaints.Load(g.task)
+	if got := n.(*atomic.Int64).Load(); got != 1 {
+		t.Fatalf("one ref tainted, %d counted", got)
+	}
+	n.(*atomic.Int64).Store(git.MaxRefTaints - 2)
+	ref := func(l ...string) []string {
+		for i := range l {
+			l[i] = "refs/heads/agent/claude/" + l[i]
+		}
+		return l
+	}
+	for _, c := range []struct {
+		refs   []string
+		reason any
+	}{{ref("x", "y", "x", "y"), nil}, {ref("z", "past", "more"), "ref_taints"}, {ref("x"), "ref_taints"}} {
+		if r := g.s.pushReport(request{Task: g.task, Repo: "claude/app", Refs: c.refs}); r["reason"] != c.reason || (r["ok"] == true) != (c.reason == nil) {
+			t.Fatalf("a push of %q near the bound: %v, want reason %v", c.refs, r, c.reason)
+		}
+	}
+	var tainted []string
+	for _, r := range g.records("TAINT", 0) {
+		if s, ok := strings.CutPrefix(r["subject"].(string), "ref:claude/app:refs/heads/agent/claude/"); ok {
+			tainted = append(tainted, s)
+		}
+	}
+	if !slices.Equal(tainted, []string{"x", "y", "z"}) {
+		t.Fatalf("TAINT records of refs %q, want one each for x, y and z", tainted)
 	}
 	g.s.db.Exec(`UPDATE task_registry SET ended_at=1, end_reason='failed' WHERE task=?`, g.task)
 	if r := g.s.pushReport(request{Task: g.task, Repo: "claude/app"}); r["reason"] != "task_ended" {
@@ -1628,7 +1657,8 @@ func TestTaskAlertsThrottled(t *testing.T) {
 // #395: a task that repeats a canary hit or a push with credential patterns writes a bounded number of audit records.
 // Its first canary TAINT is the only one: taint.clear refuses task subjects, so a repeat adds nothing. Its ALERTs follow
 // §9's DENY rule: one record per (task, reason, op or rules) a minute, whose repeats only count, and the task's stop
-// sends each window's count. The task is tainted.
+// sends each window's count. The task is tainted. #770: so is the ref it pushed to, by one TAINT record, and another
+// tainted task's push to it adds none; once a taint.clear clears the ref, the next push taints it again, with a record.
 func TestTaskAlertRecordsBounded(t *testing.T) {
 	g := newGitRig(t)
 	push := request{Task: g.task, Repo: "claude/app", Refs: []string{"refs/heads/agent/claude/x"}, Secrets: []string{"aws-access-token"}}
@@ -1647,19 +1677,59 @@ func TestTaskAlertRecordsBounded(t *testing.T) {
 	g.records("ALERT", 4)              // each first record, and each count the stop sends
 	time.Sleep(200 * time.Millisecond) // any record still on its way
 	alerts := g.records("ALERT", 0)
-	var taints int
-	for _, r := range g.records("TAINT", 1) {
-		if r["subject"] == "task:"+g.task {
-			taints++
+	const ref = "ref:claude/app:refs/heads/agent/claude/x"
+	refTaint := func() (row struct {
+		Tainted bool
+		Epoch   int64
+	}) {
+		t.Helper()
+		g.s.audit(map[string]any{"type": "SUBJECT_ADD", "task": "task:reader", "subject": ref}) // so taint.get of it shows the ref
+		rep, err := g.s.tasks.query(map[string]any{"type": "taint.get", "holder": "task:reader"})
+		if err != nil || rep.View == nil {
+			t.Fatalf("taint.get: %+v %v", rep, err)
 		}
+		for _, x := range rep.View.Subjects {
+			if x.Subject == ref {
+				row.Tainted, row.Epoch = x.Tainted, x.Epoch
+			}
+		}
+		return row
+	}
+	taints := func(subject string) (n int) {
+		for _, r := range g.records("TAINT", 1) {
+			if r["subject"] == subject {
+				n++
+			}
+		}
+		return n
+	}
+	if n, r := taints(ref), refTaint(); n != 1 || !r.Tainted || r.Epoch != 1 {
+		t.Fatalf("1,000 pushes to one ref: %d TAINTs of it, and it is %+v", n, r)
+	}
+	other, _ := g.startTask(t)
+	g.s.canaryHit(other, "repo.push")
+	if r := g.s.pushReport(request{Task: other, Repo: "claude/app", Refs: push.Refs}); r["ok"] != true || r["tainted"] != true || taints(ref) != 1 {
+		t.Fatalf("another tainted task's push to it: %v, %d TAINTs of it", r, taints(ref))
+	}
+	for _, r := range []map[string]any{{"type": "INTENT", "opId": "op_clear", "name": "taint.clear", "origin": "admin", "signer": "boxadmin:ssh",
+		"args": map[string]any{"subject": ref, "contentId": oidA}, "taintEpochs": map[string]any{ref: 1}}, {"type": "RESULT", "opId": "op_clear", "status": "executed"}} {
+		if err := g.s.audit(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := refTaint(); r.Tainted {
+		t.Fatalf("the ref after its clear: %+v", r)
+	}
+	if r := g.s.pushReport(push); r["ok"] != true || taints(ref) != 2 || !refTaint().Tainted || refTaint().Epoch != 3 {
+		t.Fatalf("a push after the clear: %v, %d TAINTs of the ref, and it is %+v", r, taints(ref), refTaint())
 	}
 	count := map[string]float64{}
 	for _, r := range alerts {
 		n, _ := r["count"].(float64)
 		count[r["reason"].(string)] = max(count[r["reason"].(string)], n)
 	}
-	if taints != 1 || len(alerts) != 4 || count["exfil_canary"] != 1000 || count["push_secret"] != 1000 {
-		t.Fatalf("1,000 canary hits and 1,000 pushes with credential patterns: %d task TAINTs, %d ALERTs (counts %v)", taints, len(alerts), count)
+	if n := taints("task:" + g.task); n != 1 || len(alerts) != 4 || count["exfil_canary"] != 1000 || count["push_secret"] != 1000 {
+		t.Fatalf("1,000 canary hits and 1,000 pushes with credential patterns: %d task TAINTs, %d ALERTs (counts %v)", n, len(alerts), count)
 	}
 }
 
