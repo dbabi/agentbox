@@ -608,14 +608,15 @@ func TestFileKeptRemove(t *testing.T) {
 // agent's asks in 24 h (askCaps).
 func TestPendingIndexes(t *testing.T) {
 	g := newGitRig(t)
-	for q, index := range map[string]string{
-		`UPDATE pending SET reason=NULL WHERE state='pending' AND expires_at <= 1`:                                                      "pending_state (state=? AND expires_at<?)",
-		`UPDATE pending SET reason=NULL WHERE state='approved' AND approved_at <= 1`:                                                    "pending_state (state=?)",
-		`SELECT op FROM pending WHERE agent='a' AND task != '' AND kind='ask' AND batch IS NULL AND created_at > 1 ORDER BY created_at`: "pending_asks (agent=? AND created_at>?)",
+	for q, search := range map[string]string{
+		`UPDATE pending SET reason=NULL WHERE state='pending' AND expires_at <= 1`:   "pending USING INDEX pending_state (state=? AND expires_at<?)",
+		`UPDATE pending SET reason=NULL WHERE state='approved' AND approved_at <= 1`: "pending USING INDEX pending_state (state=?)",
+		`SELECT p.op FROM pending p JOIN task_registry t ON t.task = p.task WHERE p.agent='a' AND t.uid=1 AND p.kind='ask' AND p.batch IS NULL AND
+			p.created_at > 1 ORDER BY p.created_at`: "p USING INDEX pending_asks (agent=? AND created_at>?)",
 	} {
 		var id, parent, unused int
 		var plan string
-		if err := g.s.db.QueryRow(`EXPLAIN QUERY PLAN `+q).Scan(&id, &parent, &unused, &plan); err != nil || plan != "SEARCH pending USING INDEX "+index {
+		if err := g.s.db.QueryRow(`EXPLAIN QUERY PLAN `+q).Scan(&id, &parent, &unused, &plan); err != nil || plan != "SEARCH "+search {
 			t.Errorf("%s: %q, %v", q, plan, err)
 		}
 	}

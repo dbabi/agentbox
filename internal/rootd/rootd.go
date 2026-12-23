@@ -547,6 +547,9 @@ type server struct {
 	// canaryTainted holds each task whose canary TAINT auditd ACKed (#395). taint.clear refuses task subjects, so the
 	// task stays tainted, and its later canary hits send no TAINT. It only grows by tasks that sent their canary out.
 	canaryTainted sync.Map
+	// refTaints is task -> *atomic.Int64: how many refs its pushes tainted (#770), a few bytes for each tainted task that
+	// pushed, until rootd restarts
+	refTaints sync.Map
 
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
