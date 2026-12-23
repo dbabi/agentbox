@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/ops"
 	"agentbox/internal/recovery"
 	"agentbox/internal/rootd/gens"
 )
@@ -107,6 +108,38 @@ func TestTrustsTang(t *testing.T) {
 	}
 }
 
+// TestMaskedUnits: the units the seed and install.sh mask are the ones the protected floor keeps masked (#126), so a
+// mask added to one is never left out of the other.
+func TestMaskedUnits(t *testing.T) {
+	out, err := Render(validConfig(t, EncNone, "uefi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := os.ReadFile("../../install/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var system, user []string
+	for _, m := range regexp.MustCompile(`(?m)^ *chroot /mnt/new systemctl mask ([^#\n]+)`).FindAllStringSubmatch(strings.ReplaceAll(string(out), "\\\n", " "), -1) {
+		system = append(system, strings.Fields(m[1])...)
+	}
+	for _, m := range regexp.MustCompile(`(?m)^ln -sfn /dev/null "\$ETC/systemd/(system|user)/([^"]+)"$`).FindAllStringSubmatch(string(sh), -1) {
+		if m[1] == "user" {
+			user = append(user, m[2])
+		} else {
+			system = append(system, m[2])
+		}
+	}
+	for _, c := range []struct{ got, want []string }{{system, ops.MaskedUnits}, {user, ops.MaskedUserUnits}} {
+		got, want := slices.Clone(c.got), slices.Clone(c.want)
+		slices.Sort(got)
+		slices.Sort(want)
+		if got = slices.Compact(got); !slices.Equal(got, want) { // both mask debug-shell.service
+			t.Errorf("masked at install: %q\nthe floor's list: %q", got, want)
+		}
+	}
+}
+
 func TestRenderModes(t *testing.T) {
 	encWant := map[string][]string{
 		EncTPM2Tang: {"keyfile: /run/agentbox-luks.key, options: [luks, x-initrd.attach, timeout=300s]}",
@@ -153,6 +186,7 @@ func TestRenderModes(t *testing.T) {
 		// item 5, plus the snapd and dbx policy
 		"systemctl mask nftables.service snapd.socket snapd.service snapd.seeded.service snapd.snap-repair.timer \\\n        lxd-installer.socket secureboot-db.service",
 		"chroot /mnt/new systemctl mask grub2-common.service grub-initrd-fallback.service\n", // no in-place grubenv rewrites at boot
+		"chroot /mnt/new systemctl mask debug-shell.service\n",                               // no root shell without a login (#126)
 		"chroot /mnt/new env DEBIAN_FRONTEND=noninteractive apt-get purge -y kdump-tools", "test ! -e /mnt/new/etc/default/grub.d/kdump-tools.cfg",
 		`[ -z "$U" ] || chroot /mnt/new env DEBIAN_FRONTEND=noninteractive apt-get install -y $U`,
 		// item 6

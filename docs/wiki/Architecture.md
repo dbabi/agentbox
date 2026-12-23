@@ -247,7 +247,7 @@ They are not on the disk, where they would sit outside every quota.
 ### Designed parts of the OS layer
 
 - **OS operations for agents** (milestone 7). Agents may request `os.pkg.install`, `os.pkg.remove` and similar operations. Each one needs a signature on the laptop.
-- **A protected-package floor** (milestone 7). `os.pkg` operations can't touch protected packages, even when signed. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo.
+- **A protected-package floor** (milestone 7). `os.pkg` operations can't touch protected packages, even when signed. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. The floor is built: rootd refuses such a request before a human sees it. No approved package operation runs yet.
 - **Nightly `os.update`** (milestone 7). It runs unsigned only if the whole change stays inside a signed update policy. Today no update runs on its own: the seed masks apt's daily timers.
 - **An `os.rollback` operation** (milestone 7). Today fallback is automatic, but no command boots or pins an older generation.
 

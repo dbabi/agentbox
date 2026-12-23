@@ -376,6 +376,7 @@ os.pkg.install ASK_DENIED floor
 os.pkg.install BUSY floor
 os.pkg.install DENIED_POLICY cedar
 os.pkg.install EFFECT_FAILED floor
+os.pkg.install FLOOR_NEVER{protected_package} floor
 os.pkg.install INDETERMINATE floor
 os.pkg.install INVALID_ARGS floor
 os.pkg.install NEEDS_SIGNATURE floor
@@ -386,6 +387,7 @@ os.pkg.remove ASK_CAP{task_budget} floor
 os.pkg.remove ASK_DENIED floor
 os.pkg.remove DENIED_POLICY cedar
 os.pkg.remove EFFECT_FAILED floor
+os.pkg.remove FLOOR_NEVER{protected_package} floor
 os.pkg.remove INDETERMINATE floor
 os.pkg.remove INVALID_ARGS floor
 os.pkg.remove NEEDS_SIGNATURE floor
