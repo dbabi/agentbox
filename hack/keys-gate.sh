@@ -127,8 +127,9 @@ guest() { # stdin: the check block; args: more NAME=value lines for it
 pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
 # shellcheck source=hack/llm-gate/model.sh
 . hack/llm-gate/model.sh
-# shellcheck source=hack/tshosts.sh
-. hack/tshosts.sh
+# shellcheck source=hack/preflight.sh
+. hack/preflight.sh
+case " $* " in *" apply "*) tsrepo ;; esac
 pkg() { # pkg FILE NPM-SPEC, as hack/cli-gate.sh fetches them
   pinned "$VM/cli/$1" && return 0
   mkdir -p "$VM/cli" && (cd "$VM/cli" && npm pack --silent "$2") >>"$LOG" 2>&1 || die "npm pack $2 failed"
@@ -909,7 +910,6 @@ apply)
   # so the third commit prunes the oldest generation, the one the key was set in on a fresh box
   O=$(echo 'ls /bootpart/agentbox/gens' | root 2>>"$LOG" | sed -n 's/^gen-\([1-9][0-9]*\)$/\1/p' | sort -n | head -1)
   [ -n "$O" ] || die "apply: no generation under /bootpart/agentbox/gens"
-  [ -z "$TSHOSTS" ] || echo "$TSHOSTS" | root # each clone keeps the line
   for n in 1 2 3; do
     guest "CYCLE=$n" <<'EOF'
 fails=0

@@ -138,12 +138,12 @@ EOF
 }
 # stamp: the mtime of the file apt's 15update-stamp hook touches after every successful apt-get update
 stamp() { echo 'stat -c %Y /var/lib/apt/periodic/update-success-stamp 2>/dev/null || :' | root; }
-# shellcheck source=hack/tshosts.sh
-. hack/tshosts.sh
+# shellcheck source=hack/preflight.sh
+. hack/preflight.sh
+tsrepo
 # plan ARGS: plans on the VM, logs the plan and keeps it in plan.out, sets H. Planning runs none of the running
 # generation's apt hooks. PLANENV is the planner's environment: proposed's test origin (#739).
 plan() {
-  [ -z "$TSHOSTS" ] || echo "$TSHOSTS" | root
   s=$(stamp)
   H=$(echo "$PLANENV $A os plan $* 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | tee "$VM/plan.out" | sed -n 's/^plan sha256: //p')
   [ -n "$H" ] || die "os plan $* failed: $(echo 'tail -5 /tmp/gate-plan.err' | root)"
