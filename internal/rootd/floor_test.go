@@ -202,8 +202,6 @@ func TestFloorGolden(t *testing.T) {
 		switch {
 		case !o.Rootd:
 			note = "; agentboxd runs it, not built in this release: UNKNOWN_OP"
-		case o.Name == "file.write":
-			note = "; an executor only on a test box (AGENTBOX_TEST_GATE_EFFECT), else FLOOR_NEVER{never_available}"
 		case executors[o.Name] == nil && !(o.TaintsOutput && strings.HasPrefix(o.Name, "gh.")) && !slices.Contains(ownReads, o.Name):
 			note = "; no executor in this release: FLOOR_NEVER{never_available}"
 		}

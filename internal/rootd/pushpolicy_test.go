@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/render"
+	"agentbox/internal/rootd/accounts"
 )
 
 // policySet is push.policy.set with args from peer p on rootd-admin.sock.
@@ -888,14 +889,21 @@ func TestPushPolicyRender(t *testing.T) {
 }
 
 // #303 (§5.2 Compromise bound): of the ops with an effect an agent may call, a clean task runs unsigned repo.create,
-// workspace.snapshot (#30) and repo.push under a standing policy that covers the remote, and repo.create and
-// workspace.snapshot alone without one.
+// workspace.snapshot (#30), file.write to its own app (#28) and repo.push under a standing policy that covers the
+// remote, and the first three alone without one.
 func TestUnsignedSet(t *testing.T) {
 	g := newGitRig(t)
 	g.roomy(t)
 	ws := g.withSnapshots(t).ws
-	testApp(t, g.s.db, "claude", "other") // a deploy of web is then a new app's, which asks (#747)
+	other := testApp(t, g.s.db, "claude", "other") // a deploy of web is then a new app's, which asks (#747)
 	g.withDeploy(t, ws)
+	g.s.cfg.SrvDir = filepath.Join(g.dir, "srv") // other's store, which file.write writes (#28)
+	os.MkdirAll(filepath.Join(g.s.cfg.SrvDir, other.User()), 0o700)
+	if os.Geteuid() != 0 {
+		old := writeOwner
+		writeOwner = func(accounts.App) (int, int) { return os.Getuid(), os.Getgid() }
+		t.Cleanup(func() { writeOwner = old })
+	}
 	g.repos["app"] = []string{oidA, oidB}
 	g.headOID = oidA
 	maker, _ := g.liveWriter(t)
@@ -913,8 +921,8 @@ func TestUnsignedSet(t *testing.T) {
 		"gh.pr.create":  {"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"},
 		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}, "gh.issue.comment": {"remote": "origin", "number": 7, "body": "b"},
 		"repo.merge": {"p": "app", "srcOid": oidB, "dstOid": oidA}, "net.allow_domain": {"host": "new.example", "port": 443, "reason": "r"},
-		"app.deploy": {"app": "web", "context": "ctx"},
-		"ask.batch":  {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}}}
+		"app.deploy": {"app": "web", "context": "ctx"}, "file.write": {"path": "/srv/other/x", "content": "c"},
+		"ask.batch": {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}}}
 	unsigned := func() string {
 		var ran []string
 		for _, o := range ops.Registry {
@@ -937,11 +945,11 @@ func TestUnsignedSet(t *testing.T) {
 		}
 		return fmt.Sprint(ran)
 	}
-	if got := unsigned(); got != "[app.restart app.start app.stop repo.create workspace.snapshot]" {
+	if got := unsigned(); got != "[app.restart app.start app.stop file.write repo.create workspace.snapshot]" {
 		t.Errorf("no push policy: %s", got)
 	}
 	g.setPolicy(t, "origin")
-	if got := unsigned(); got != "[app.restart app.start app.stop repo.create repo.push workspace.snapshot]" {
+	if got := unsigned(); got != "[app.restart app.start app.stop file.write repo.create repo.push workspace.snapshot]" {
 		t.Errorf("a covering policy: %s", got)
 	}
 }
