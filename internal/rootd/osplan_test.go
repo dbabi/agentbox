@@ -408,7 +408,9 @@ func TestOSPkgFloor(t *testing.T) {
 		n, recs := r.count(osplan.ModePlan), len(r.records("DENY", 0))
 		rep := r.ask(task, "claude", op, pkg)
 		d := denial(rep)
-		if d.Code != code || code == "FLOOR_NEVER" && d.What != "protected_package" || r.count(osplan.ModePlan)-n != units {
+		// its message is about these packages: another removal of the same op asks
+		if d.Code != code || code == "FLOOR_NEVER" && (d.What != "protected_package" || d.Msg != op+" needs a package change that this box never allows.") ||
+			r.count(osplan.ModePlan)-n != units {
 			t.Errorf("%s %s: %+v after %d plan units", op, pkg, d, r.count(osplan.ModePlan)-n)
 		}
 		out, _ := json.Marshal(rep)
