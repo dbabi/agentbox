@@ -72,7 +72,7 @@ func TestAppRefusals(t *testing.T) {
 			t.Errorf("%s: Deny got %+v, want one %+v", c.target, got, want)
 		}
 	}
-	// plain HTTP never leaves the box, an app's either
+	// plain HTTP never leaves the box: an app gets a task's answer
 	resp, _, _ := r.app(t, 7, "GET http://up.example.com/ HTTP/1.1\r\nHost: up.example.com\r\n\r\n")
 	if d := denied(t, resp, 400, "EGRESS_WRONG_ROUTE"); d.What != "plain_http" {
 		t.Errorf("plain HTTP: %+v", d)
