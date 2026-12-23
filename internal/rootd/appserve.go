@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"agentbox/internal/ops"
@@ -287,8 +288,13 @@ func (s *server) serveWrite(a accounts.App, kind string) (err error) {
 // Tailscale comes back over its old state, rootd's next start or phone setup removes it.
 var errNoCLI = errors.New("no tailscale CLI, which would remove it")
 
+// serveSync puts a removal on disk before serveDrop records it. tailscaled syncs its state file, but not the rename that
+// puts it in place, so a power cut soon after could bring back the old file, and with it an entry whose row says removed:
+// foreign to the serve check, and nothing would remove it. A var, for tests.
+var serveSync = func() { syscall.Sync() }
+
 // serveDrop removes app m's stale entries (serveStale) from the serve config. A row gets its removed_at once the config
-// holds nothing of its entry, and stays. The caller holds phone.setup.
+// holds nothing of its entry, on disk too, and stays. The caller holds phone.setup.
 func (s *server) serveDrop(m int) error {
 	stale, err := s.serveStale(m)
 	if err != nil || len(stale) == 0 {
@@ -311,6 +317,7 @@ func (s *server) serveDrop(m int) error {
 		case r.off+r.read != "":
 			err = errors.New(r.off + r.read)
 		default:
+			serveSync()
 			_, err = s.db.Exec(`UPDATE app_serve SET removed_at=? WHERE m=? AND kind=? AND removed_at IS NULL`, s.clock().UnixMilli(), m, e.kind)
 		}
 		if err != nil {

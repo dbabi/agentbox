@@ -856,7 +856,7 @@ func exposed(t *testing.T, s *server, agent, name, exposure string) accounts.App
 // #749: the convergence at rootd's start writes each signed entry that is missing, removes each stale one, and leaves one
 // that is there alone; it waits for a tailscaled that starts after rootd, makes no CLI call when no app is or was exposed,
 // and leaves something else on an app's port for the serve check to call foreign. It drains a Service that tailscale serve
-// reset left advertised, and records no removal that the config read back doesn't show.
+// reset left advertised, and records no removal that the config read back doesn't show, nor one that isn't on disk yet.
 func TestServeConverge(t *testing.T) {
 	saved := serveRetry
 	serveRetry = 10 * time.Millisecond
@@ -896,15 +896,25 @@ func TestServeConverge(t *testing.T) {
 	x.s.db.Exec(`UPDATE apps SET exposure='none' WHERE m=?`, one.M)
 	x.s.db.Exec(`UPDATE apps SET state='retired' WHERE m=?`, two.M)
 	off := []string{"serve --yes --https=10001 off", "serve drain svc:claude-api"}
+	var onDisk []string // what is served, and the rows, at each sync
+	sync := serveSync
+	serveSync = func() { onDisk = append(onDisk, fmt.Sprint(ts.urls(), serveTable(t, x.s))) }
+	t.Cleanup(func() { serveSync = sync })
 	ts.mute = true // each exits 0 and removes nothing: the rows stay live
 	if err := x.s.serveConverge(); err == nil || strings.Count(err.Error(), "still holds the entry") != 2 || !slices.Equal(ts.take(), off) ||
 		!slices.Equal(serveTable(t, x.s), []string{"1 1 tailnet - live", "2 1 service svc:claude-api live"}) {
 		t.Errorf("removals that remove nothing: %v, rows %q", err, serveTable(t, x.s))
 	}
 	ts.mute = false
+	if len(onDisk) != 0 {
+		t.Errorf("synced for no removal: %q", onDisk)
+	}
 	serveNow(t, x.s)
 	if got := ts.take(); !slices.Equal(got, off) || len(ts.urls()) != 0 {
 		t.Errorf("stale entries: %q, serving %q", got, ts.urls())
+	}
+	if want := []string{"[] [1 1 tailnet - live 2 1 service svc:claude-api live]", "[] [1 1 tailnet - removed 2 1 service svc:claude-api live]"}; !slices.Equal(onDisk, want) {
+		t.Errorf("each removal on disk before its row says so:\n got %q\nwant %q", onDisk, want)
 	}
 	if got := serveTable(t, x.s); !slices.Equal(got, []string{"1 1 tailnet - removed", "2 1 service svc:claude-api removed"}) {
 		t.Errorf("rows %q", got)
