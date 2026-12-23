@@ -7,8 +7,8 @@
 // the lines in logs/build.log. As an app's command, probe serve PORT FILE also prints its uid and capability sets, then
 // serves HTTP on 127.0.0.1:PORT: / answers "probe ok", /data the bytes of FILE, its data in /srv. The gate reads its
 // lines in logs/app.log. For the egress stages (#750), the app also goes out when the gate asks it to: /env prints its
-// proxy variables, /fetch?u=URL gets URL through them, and /raw sends the request's body as it is to the pod's egress
-// listener. Test fixture: never shipped.
+// proxy variables, /fetch?p=PATH gets a path of the gate's fake registry through them, and /raw sends the request's
+// body as it is to the pod's egress listener. Test fixture: never shipped.
 package main
 
 import (
@@ -64,13 +64,16 @@ func serve(port, file string) {
 		}
 	})
 	http.HandleFunc("/fetch", func(w http.ResponseWriter, r *http.Request) {
-		fetch(w, r.URL.Query().Get("u"), filepath.Join(filepath.Dir(file), "ca.pem"))
+		fetch(w, fetchURLs[r.URL.Query().Get("p")], filepath.Join(filepath.Dir(file), "ca.pem"))
 	})
 	http.HandleFunc("/raw", func(w http.ResponseWriter, r *http.Request) { raw(w, r.Body) })
 	fmt.Printf("probe serve 127.0.0.1:%s\n", port)
 	fmt.Println(http.ListenAndServe("127.0.0.1:"+port, nil))
 	os.Exit(1)
 }
+
+// fetchURLs are what /fetch gets, by path: the registry is the one host the app's list names.
+var fetchURLs = map[string]string{"/hello": "https://reg.gate.test/hello", "/slow": "https://reg.gate.test/slow"}
 
 // fetch prints what a GET of url through the environment's proxy gives, its server checked against the CA in ca: the
 // status and the body, then the error that ended it, or <nil>.

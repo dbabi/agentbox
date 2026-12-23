@@ -301,7 +301,7 @@ func (s *server) appDirs(a accounts.App) error {
 	}
 	d := filepath.Join(s.appRun(), strconv.Itoa(a.M))
 	in := filepath.Join(d, "in")
-	if dirAs(d, 0, 0o711) && dirAs(in, a.UID(), 0o750|fs.ModeSetgid) {
+	if dirAs(d, 0, 0o711) && dirAs(in, uint32(a.UID()), 0o750|fs.ModeSetgid) {
 		return nil
 	}
 	if err := os.RemoveAll(d); err != nil { // RemoveAll follows no link (openat with O_NOFOLLOW)
@@ -317,13 +317,13 @@ func (s *server) appDirs(a accounts.App) error {
 }
 
 // dirAs reports whether p is a dir, not a link, with mode and, as root, owner uid.
-func dirAs(p string, uid int, mode fs.FileMode) bool {
+func dirAs(p string, uid uint32, mode fs.FileMode) bool {
 	fi, err := os.Lstat(p)
 	if err != nil || !fi.IsDir() || fi.Mode()&(fs.ModePerm|fs.ModeSetgid) != mode&(fs.ModePerm|fs.ModeSetgid) {
 		return false
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && (os.Geteuid() != 0 || int(st.Uid) == uid)
+	return ok && (os.Geteuid() != 0 || st.Uid == uid)
 }
 
 // makeDir is the task config's MakeDir (makeTaskDir on the box).

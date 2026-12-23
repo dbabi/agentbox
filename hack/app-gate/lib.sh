@@ -162,7 +162,7 @@ rlog() { . $W/env; curl -sS --max-time 20 --cacert $W/ca.pem --resolve "ctl.reg.
 rmark() { rlog | wc -l; }
 rsince() { rlog | tail -n +$(($1 + 1)) | grep " $2 " || :; }
 # fetch AGENT NAME PATH: the app's own GET of the registry's PATH through its proxy; hello: it gets /hello
-fetch() { curl -sS --max-time 90 "http://127.0.0.1:$(aport "$1" "$2")/fetch?u=https://reg.gate.test$3"; }
+fetch() { curl -sS --max-time 90 "http://127.0.0.1:$(aport "$1" "$2")/fetch?p=$3"; }
 hello() { fetch "$1" "$2" /hello > $G/hello; cat $G/hello; [ "$(cat $G/hello)" = "$(printf '200 OK\nhello from the fake registry\n<nil>')" ]; }
 # raw AGENT NAME HEAD: the reply to HEAD, a printf format, on the app's egress listener, as it came
 raw() { printf "$3" | curl -sS --max-time 60 --data-binary @- "http://127.0.0.1:$(aport "$1" "$2")/raw"; }

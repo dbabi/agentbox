@@ -38,7 +38,7 @@ func (s *server) egressReady(a accounts.App) error {
 	if !ok {
 		return fmt.Errorf("no user %s", owner)
 	}
-	if d := s.egressDir(a); !dirAs(d, int(uid), 0o750|fs.ModeSetgid) {
+	if d := s.egressDir(a); !dirAs(d, uid, 0o750|fs.ModeSetgid) {
 		if err := os.RemoveAll(d); err != nil {
 			return err
 		}
