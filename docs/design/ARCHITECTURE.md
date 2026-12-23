@@ -174,6 +174,11 @@ taskrun's Go module filter (§6.2) listens on `127.0.0.1:8083` inside the contai
   - So `early-commands[0]` is a disk guard. It logs every disk's `ID_SERIAL` to the journal (`journalctl -b | grep 'agentbox: disk'`). It exits 1 unless exactly one whole disk has that `ID_SERIAL` and no other by-id name contains it.
   - A guard failure, or subiquity's "matched no disk", stops the install before storage runs. Nothing is wiped.
 - **TPM precheck.** In encrypted modes, an early command runs `test -c /dev/tpmrm0`. A box without an enabled TPM2 stops before any disk write, instead of failing at `clevis luks bind` after the disk was LUKS-formatted.
+- **A failed install (#891).** Subiquity runs `error-commands` once after any failure, as root in the live installer ✓: a failed early command, storage step, kernel or package install in the new system, its last `apt-get update`, or late command. Every console prints their output, then the prompt for a shell. The seed's one command runs `internal/seed/install-error.sh`, which cloud-init's `write_files` puts in the live system's `/run`. It prints ten lines at most:
+  - `agentbox: the install failed at <step>`: the step's name, as subiquity and curtin have it.
+  - `agentbox: apt: <error>`: the errors of the last apt run, if it ended with one. Eight lines at most, of 320 bytes at most.
+  - `agentbox: a package download failed; start the install again`: only if one of those errors is a failed download. After this line, and after no other, `hack/vm.sh install` runs the install a second time, once.
+  - **No secrets.** The installer's log can hold the LUKS key and the whole seed. So a line is never shown for what it lacks. It is shown when all of it has a form that apt writes, and no part of it is 16 digits, or 24 letters and digits, in a row, as a key is. Otherwise the console shows `(not shown here: see journalctl -b)` in its place. The forms are printable ASCII, so no control character reaches the console.
 - **LUKS key.** `early-commands` writes 48 random decimal digits (no newline, umask 077) to tmpfs. That is typeable at the unlock prompt, and the same format as subiquity's recovery keys ✓ (B5).
   - curtin uses the file as `keyfile:` with `options: [luks, x-initrd.attach, timeout=300s]`. It writes crypttab `croot UUID=… none luks,x-initrd.attach,timeout=300s` ✓ (B4). Field 3 stays `none` so clevis can answer the prompt; never add `headless`, `keyscript` or `noauto`.
   - `x-initrd.attach` makes dracut's hostonly crypttab filter keep `croot` even when it can't probe the disk (the §3.3 nspawn can't) ✓. `timeout=300s` ends a stuck unlock prompt so `rd.emergency=reboot` can fire (§3.3).
@@ -1390,7 +1395,7 @@ agentbox/ (Apache-2.0, Go 1.26)
   internal/{ops(registry,binders,codegen),gate,policy,bus,memory,decide,dispatch,depcheck,
             rootd/{floor,pending,asks,witness,cas,tasks,gens,osbuild,users,ids,openat,apps,seal},audit,approvald,webauthn,proxy/gocache,keys,gitsvc,taskrun/gomodfilter,reconcile,seed,recovery}/
   gen/  install/  image/  systemd/  nft/  seccomp/  bench/  fuzz/  Makefile  .github/workflows/ci.yml   (the default policies and their goldens: internal/policy)
-  hack/{vm.sh,gate.sh,apply-gate.sh,remaster-iso.sh,powercut.sh,powercut/,release/,release-serve/,verify-seed.py,tang/,SHA256SUMS}
+  hack/{vm.sh,gate.sh,apply-gate.sh,archive-gate.sh,remaster-iso.sh,powercut.sh,powercut/,release/,release-serve/,verify-seed.py,tang/,SHA256SUMS}
 ```
 - **Built in weeks 1–2:** `cmd/agentbox` (`seed`, `recovery`, `os`), `internal/{seed,recovery,rootd/gens}`, `install/install.sh`, `systemd/` (reconcile, plus the health service and timer), `hack/release` (`make release`), `hack/release-serve` and the `hack/` harness. Standard library only.
 - **Go dependencies** (the direct requires, which `TestModules` pins): `github.com/cedar-policy/cedar-go` v1.9.4, `github.com/go-json-experiment/json` v1.27.2 (cedar-go's own, also the RFC 8785 encoder behind H), `github.com/go-webauthn/webauthn` v0.18.2, `golang.org/x/crypto` v0.59.0 or later, `golang.org/x/mod` (module, semver, modfile, zip, sumdb, sumdb/dirhash) for the Go cache and the filter, `golang.org/x/sys` and `modernc.org/sqlite`. There is no MCP SDK: `agentbox mcp` speaks the protocol itself (#101). `hack/testdata/modules.txt` lists every linked module and its license, each Apache-2.0, BSD-3-Clause or MIT, and each release ships their notices in `THIRD-PARTY-NOTICES`. A new module needs an issue first; depcheck's lockfile parser (weeks 13–14) is one. The service seccomp filter uses `x/sys/unix`. Week 1 (seed and recovery) uses only the standard library.
@@ -1578,7 +1583,7 @@ The merge also fixed four cross-design interactions (deputy-host erosion, confli
 
 ---
 ## Appendix A: seed core (`agentbox seed`, `tpm2+tang`, UEFI)
-Rendered on 2026-11-29 from `internal/seed/user-data.tmpl` on `main` (`fb5f5e8`) with placeholder values. The template is the source of truth; it validates against the 26.04.1 `autoinstall-schema.json`, and every script passes `dash -n` (`hack/verify-seed.py`, `TestRenderedSeedsVerify`). Two long values are shown as placeholders, `<DISK_GUARD>` and `<RECOVERY_RSA4096_PEM_LINES>`: run `agentbox seed` for the exact text.
+Rendered on 2026-11-29 from `internal/seed/user-data.tmpl` on `main` (`fb5f5e8`) with placeholder values. The template is the source of truth; it validates against the 26.04.1 `autoinstall-schema.json`, and every script passes `dash -n` (`hack/verify-seed.py`, `TestRenderedSeedsVerify`). `write_files` and `error-commands` came later (#891). Three long values are shown as placeholders, `<INSTALL_ERROR>`, `<DISK_GUARD>` and `<RECOVERY_RSA4096_PEM_LINES>`: run `agentbox seed` for the exact text.
 
 Verified ✓ by the round-5 fact checks: top-level `serial:` matches exact `ID_SERIAL` (B1); `size: -1` on the last partition, which subiquity fills to the disk end minus 1 MiB, GPT-backup safe (B2); `swap: {size: 0}`, load-bearing on btrfs with kernel 7.0 (B3); curtin writes crypttab field 3 `none` from `keyfile:` and never copies the key into the target (B4); the 48-digit key works with `clevis luks bind -k` (B5); the reserved-name list (B6); early-command files in `/run` survive to late-commands, and logs are copied after late-commands (B7); `09_agentbox` paths under the bind-mounted `/boot` (B8); dracut is the generator and clevis-dracut unlocks with field 3 `none` (B9); all seed packages are published for resolute/arm64 (B10); `allow-pw`, `swap`, `grub_device` and `keyfile` placement are schema-valid (B11).
 
@@ -1586,6 +1591,8 @@ Verified ✓ by the round-5 fact checks: top-level `serial:` matches exact `ID_S
 #cloud-config
 # Generated by `agentbox seed` (ARCHITECTURE.md Appendix A). Public keys plus the admin password hash: keep it private.
 # encryption=tpm2+tang boot=uefi
+write_files: # in the live installer only, before subiquity starts: what error-commands runs
+  - {path: /run/agentbox-install-error, content: "<INSTALL_ERROR>"}   # internal/seed/install-error.sh
 autoinstall:
   version: 1
   apt: {fallback: abort}
@@ -1605,6 +1612,9 @@ autoinstall:
     - "test -c /dev/tpmrm0 || { echo \"agentbox: no TPM2 (/dev/tpmrm0): enable it in firmware or use --encryption=none\" >&2; exit 1; }"
     - "umask 077 && tr -dc 0-9 </dev/urandom | head -c 48 > /run/agentbox-luks.key && [ \"$(wc -c < /run/agentbox-luks.key)\" -eq 48 ]"
     - "printf '%s\\n' '-----BEGIN PUBLIC KEY-----' '<RECOVERY_RSA4096_PEM_LINES>' '-----END PUBLIC KEY-----' > /run/agentbox-recovery.pub"
+  # subiquity prints a command with its output, so this one is short. Its shell's parent is subiquity's server
+  error-commands:
+    - timeout 120 sh /run/agentbox-install-error $PPID
   storage:
     swap: {size: 0}
     config:
