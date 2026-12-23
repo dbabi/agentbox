@@ -78,8 +78,12 @@ func TestAppSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	end(cs[1])
+	sock := s.Apps.socks[7]
 	if rep := s.Control([]byte(`{"call":"app.revoke","app":7}`)); rep["ok"] != true {
 		t.Fatal(rep)
+	}
+	if sock.hold(cs[0]) {
+		t.Error("a connection accepted as the revoke ran would be served")
 	}
 	for _, c := range append(cs, busy) {
 		end(c)
