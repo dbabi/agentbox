@@ -93,15 +93,8 @@ func (s *server) osNow(o ops.Op, ex executor, c *bindCtx, b binding, noReboot bo
 	p.noReboot = noReboot
 	go func() {
 		defer end()
-		out := ex.Effect(s, id, p, raw)
-		var rep reply
-		if out.unknown {
-			rep = s.inspect(id, time.Time{})
-		} else {
-			rep = s.ended(id, p, out)
-		}
-		if s.executed != nil {
-			s.executed(id, rep)
+		if out := ex.Effect(s, id, p, raw); !out.unknown { // unknown: rootd stops, or the trial waits for root's reboot
+			s.ended(id, p, out)
 		}
 	}()
 	return reply{"ok": true, "op": id, "gen": int64(gen)}
@@ -130,11 +123,7 @@ func (s *server) osStart(o ops.Op, ex executor, c *bindCtx, b binding) (p pendin
 		err = s.audit(map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "admin", "args": p.P.Args, "h": st.h, "bound": raw,
 			"agent": "", "task": "", "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()})
 	}
-	var nack *auditNACK
-	switch {
-	case errors.As(err, &nack):
-		return p, nil, 0, s.refusal(id, floor(ops.AuditUnavailable, "", o.Name), "INTENT not ACKed: "+err.Error())
-	case err != nil:
+	if err != nil {
 		return p, nil, 0, s.intentLost(id, o.Name, err)
 	}
 	go s.audit(map[string]any{"type": "ALERT", "reason": "os_root_apply", "op": id})

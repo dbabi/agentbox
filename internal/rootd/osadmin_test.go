@@ -194,6 +194,8 @@ func TestOSPlanNow(t *testing.T) {
 		t.Fatalf("root's os.plan: %v", rep)
 	}
 	<-building // the reply came first
+	m.s.sweep()
+	m.s.settleOS() // health asks for it while the build runs: neither ends a row that this rootd runs
 	var task, agent, kind, human, state, h, op, bound, signer string
 	m.s.db.QueryRow(`SELECT task, agent, kind, human, state, h, op, bound, coalesce(signer, '') FROM pending WHERE id=?`, id).
 		Scan(&task, &agent, &kind, &human, &state, &h, &op, &bound, &signer)
