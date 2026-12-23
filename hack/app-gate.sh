@@ -104,17 +104,18 @@
 #          Service gets the reuse line, and the Mac's agentbox approve signs only once the name is typed. After a reboot
 #          both apps answer, with no write. Needs the internet; makes runtime's setup if missing.
 # lifecycle an app's logs, rollback and removal (#752), on the same stand-in for Tailscale, with no browser. ra's shop,
-#          on the tailnet, logs what a visitor's request brings and what the gate plants. Covers: app.logs of a clean task
-#          shows each planted token, email address, name, number of the app's and IP only as its fixed token, also in a
-#          line that conmon split, taints the task, and leaves only its hash in the chain; with the log swapped for a
-#          link it fails and taints the task too. A rollback to a random digest is INVALID_ARGS; one to v1, which the
-#          Mac's agentbox approve signs once 8 hex digits are typed, runs v1's image on the same /srv; then the newer
-#          context's deploy builds again; a deploy that runs between a rollback's approval and its execution
-#          (AGENTBOX_TEST_APP_HOLD) makes it STALE{cas_changed}; rootd dead right after the swap (AGENTBOX_TEST_CRASH)
-#          starts the older image when it is back. agentbox app list, and app stop with auditd stopped. app.remove, signed
-#          once the name is typed, closes the app's ports, takes it off the tailnet, ends its account and archives its
-#          data; a new deploy of the name is app M+1. agentbox app remove, with rootd dead after its first step, and with
-#          a serve write that fails, ends at rootd's next start. Needs the internet; makes runtime's setup if missing.
+#          on the tailnet, logs what a visitor's request brings and what the gate plants. Covers: app.logs of a clean
+#          task shows each planted token, email address, name, number of the app's and IP only as its fixed token, also
+#          in a line that conmon split, taints the task, and leaves only its hash in the chain; with the log of rb's app
+#          swapped for a link it fails and taints that task too. A rollback to a random digest is INVALID_ARGS; one to
+#          v1, which the Mac's agentbox approve signs once 8 hex digits are typed, runs v1's image on the same /srv;
+#          then the newer context's deploy builds again; a deploy that runs between a rollback's approval and its
+#          execution (AGENTBOX_TEST_APP_HOLD) makes it STALE{cas_changed}; rootd dead right after the swap
+#          (AGENTBOX_TEST_CRASH) starts the older image when it is back. agentbox app list, and app stop with auditd
+#          stopped. app.remove, signed once the name is typed, closes the app's ports, takes it off the tailnet, ends
+#          its account and archives its data; a new deploy of the name is app M+1. agentbox app remove, with rootd dead
+#          after its first step, and with a serve write that fails, ends at rootd's next start. Needs the internet;
+#          makes runtime's setup if missing.
 # PASS/FAIL lines go to .vm/app-gate.txt, command output to .vm/app-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -1172,6 +1173,7 @@ EOF
   # ldeploy NAME MARKER WHAT: ra's deploy of shop from context NAME, which prints MARKER: it asks, a human approves it,
   # and it builds once and runs
   ldeploy() {
+    fails=$(grep -c '^[0-9:]* FAIL' "$OUT") || :
     xcheck "lifecycle: $3 asks" <<EOF
 lctx $1 '$2' && deploy ra shop $1 && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/$1.id
 EOF
@@ -1179,7 +1181,7 @@ EOF
     xcheck "  ... it builds once, and shop runs that build and answers on the tailnet" <<EOF
 id=\$(cat \$G/$1.id) && waitst \$id executed 900 && [ "\$(built \$id)" = 1 ] && app ra shop image_digest > \$G/$1.img && runs $1 '$2'
 EOF
-    ! failed || die "shop's deploy failed; see $OUT and $LOG"
+    [ "$(grep -c '^[0-9:]* FAIL' "$OUT")" = "$fails" ] || die "shop's deploy failed; see $OUT and $LOG"
   }
   # rmsign NAME: a human signs the app.remove P whose id is in $G/NAME.id, on the Mac, by typing the app's name
   rmsign() {
@@ -1190,6 +1192,8 @@ EOF
   }
 
   # --- app.logs ---
+  # rb's app, for the log that is a link: a task of ra's is tainted from its start once one of them has read shop's log
+  [ -n "$(box 'app rb two m')" ] || rdeploy rb two
   ldeploy v1 'one built by vera@example.org on 10.9.8.7' "ra's first deploy of shop, on the tailnet,"
   xcheck "lifecycle: shop logs a visitor's request with its Tailscale-User-* headers: a token, an email address, the box's name, Service and tailnet, IP literals, and every number of its own; then a line in which conmon's 8 KiB reads cut a token in two" <<'EOF'
 m=$(app ra shop m) l=$(ad ra shop)/logs/app.log T=ghp_$(head -c 4000 /dev/urandom | LC_ALL=C tr -dc A-Za-z0-9 | cut -c1-36) && [ ${#T} = 40 ] && echo $T > $G/tok &&
@@ -1212,14 +1216,14 @@ EOF
 t=$(cat $G/logs.task) && o=$(cat $AU/seg-*.jsonl | grep '"name":"app.logs"' | grep "$t" | sed -n 's/.*"opId":"\([^"]*\)".*/\1/p') && echo "$o" && [ "$(recs "$o" INTENT) $(recs "$o" RESULT)" = "1 1" ] &&
   cat $AU/seg-*.jsonl | grep "\"opId\":\"$o\"" | grep '"type":"RESULT"' | grep -Eo '"outputs":\{"log":\{"len":[0-9]+,"sha256":"[0-9a-f]{64}"\}\}' && ! cat $AU/seg-*.jsonl | grep -q -e 'marker one' -e "$(cat $G/tok)"
 EOF
-  xcheck "lifecycle: with logs/app.log swapped for a link to a file of root's, app.logs of a clean task is EFFECT_FAILED, gives none of that file, and leaves the task tainted" <<'EOF'
-l=$(ad ra shop)/logs/app.log t=$(tnew ra) && [ "$(taintof $t)" = False ] && (umask 077; echo 'only root reads this' > $G/private) && mv $l $l.keep && ln -s $G/private $l || exit 1
-op ra $t app.logs '{"app":"shop"}'; rm $l && mv $l.keep $l && [ "$(code $G/rep)" = EFFECT_FAILED ] && ! grep -q 'only root' $G/rep && [ "$(taintof $t)" = True ]
-EOF
   xcheck "lifecycle: rb's app.logs, app.rollback and app.remove of shop are NOT_FOUND_OR_NOT_OWNED, as a missing app's are, with no P, and leave its task clean" <<'EOF'
 n=$(rows) t=$(tnew rb) && [ -n "$t" ] || exit 1
 for a in shop nosuch; do for x in "app.logs {\"app\":\"$a\"}" "app.rollback {\"app\":\"$a\",\"imageDigest\":\"$(cat $G/v1.img)\"}" "app.remove {\"app\":\"$a\"}"; do
   op rb $t ${x%% *} "${x#* }"; [ "$(code $G/rep)" = NOT_FOUND_OR_NOT_OWNED ] || exit 1; done; done; [ "$(rows)" = "$n" ] && [ "$(taintof $t)" = False ]
+EOF
+  xcheck "lifecycle: with the log of rb's app two swapped for a link to a file of root's, app.logs of a clean task is EFFECT_FAILED, gives none of that file, and leaves the task tainted" <<'EOF'
+l=$(ad rb two)/logs/app.log t=$(tnew rb) && [ "$(taintof $t)" = False ] && (umask 077; echo 'only root reads this' > $G/private) && mv $l $l.keep && ln -s $G/private $l || exit 1
+op rb $t app.logs '{"app":"two"}'; rm $l && mv $l.keep $l && [ "$(code $G/rep)" = EFFECT_FAILED ] && ! grep -q 'only root' $G/rep && [ "$(taintof $t)" = True ]
 EOF
 
   # --- app.rollback ---
