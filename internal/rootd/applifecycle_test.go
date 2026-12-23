@@ -543,8 +543,8 @@ func TestAppRemove(t *testing.T) {
 	}
 }
 
-// broken is an error a test injects.
-var broken = errors.New("injected")
+// errInjected is an error a test injects.
+var errInjected = errors.New("injected")
 
 // removes is a serve rig whose claude can be removed, with its app web up, on the tailnet and with an egress of its own.
 func removes(t *testing.T) (*serveRig, accounts.App) {
@@ -576,17 +576,17 @@ func TestAppRemoveFails(t *testing.T) {
 	steps := map[string]func(x *serveRig) (mend func()){
 		"serve": func(x *serveRig) func() {
 			before := x.ts.before
-			x.ts.before = func(string) error { return broken }
+			x.ts.before = func(string) error { return errInjected }
 			return func() { x.ts.before = before }
 		},
 		"nft": func(x *serveRig) func() {
 			refill := x.s.refillPorts
-			x.s.refillPorts = func() error { return broken }
+			x.s.refillPorts = func() error { return errInjected }
 			return func() { x.s.refillPorts = refill }
 		},
 		"account": func(x *serveRig) func() {
 			step := x.s.applyOS
-			x.s.applyOS = func() error { return broken }
+			x.s.applyOS = func() error { return errInjected }
 			return func() { x.s.applyOS = step }
 		},
 	}
@@ -599,7 +599,7 @@ func TestAppRemoveFails(t *testing.T) {
 					id := x.asked(t, op, map[string]any{"app": "web"})
 					rep := x.approve(t, id)
 					if why := str(rep, "error"); rep["state"] != "failed" || rep["reason"] != "EFFECT_FAILED" ||
-						!strings.Contains(why, a.User()+" is removed for good") || !strings.Contains(why, broken.Error()) {
+						!strings.Contains(why, a.User()+" is removed for good") || !strings.Contains(why, errInjected.Error()) {
 						t.Errorf("the removal: %v", rep)
 					}
 				} else if rep := agentCall(x.s, op, "claude"); rep["ok"] != (step != "account") {

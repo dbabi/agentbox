@@ -74,12 +74,13 @@ func TestRedact(t *testing.T) {
 
 		{"IPv4", "10.88.0.1:8080 -> 100.64.0.9/32, v1.2.3.4", "[ip]:8080 -> [ip]/32, v[ip]"},
 		{"IPv4 with zeros in front", "192.168.001.002", "[ip]"},
+		{"IPv4 with more numbers before or after it", "1000.10.2.3.4 10.2.3.4.5", "[ip] [ip]"},
 		{"dotted numbers that are no address", "1.2.3 2026.12.23.100 300.1.1.1", "1.2.3 2026.12.23.100 300.1.1.1"},
 		{"IPv6", "fd7a:115c:a1e0::1 ::1 [::]:80 fe80::1%eth0", "[ip] [ip] [[ip]]:80 [ip]%eth0"},
 		{"IPv6 that holds IPv4", "::ffff:10.0.0.1.", "[ip]."},
 		{"IPv6 with a port and no brackets", "at :::8080 fd7a:115c:a1e0:ab12:4843:cd96:6258:b240:443", "at [ip]:8080 [ip]:443"},
 		{"IPv6 after a word and before a colon", "addr:fd7a::1: refused", "addr:[ip]: refused"},
-		{"times and paths that are no address", "12:34:56 std::string a:b foo::bar 10:20", "12:34:56 std::string a:b foo::bar 10:20"},
+		{"times and paths that are no address", "12:34:56 std::string cmd:: a::get a:b foo::bar 10:20", "12:34:56 std::string cmd:: a::get a:b foo::bar 10:20"},
 
 		{"terminal sequences", "\x1b[1;32mok\x1b[0m \x1b]0;title\x07x\x1b(B \x1b[2K1%\r2%\r\nend", "ok x 1%\n2%\nend"},
 		{"control and bidi characters", "a\x00b\x07c\u202ed\u2066e\tf\xff", "abcde\tf"},
