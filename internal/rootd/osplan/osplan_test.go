@@ -302,6 +302,11 @@ func TestVerify(t *testing.T) {
 	}, nil); err != nil {
 		t.Errorf("an InRelease with no Suite, named by its Codename: %v", err)
 	}
+	// with no network apt-get update still ends well: the error says so, not gpgv's of a missing file
+	if err := run(t, "", func(d string, s []Source) { os.Remove(filepath.Join(d, ListName(s[0], "InRelease"))) }, nil); err == nil ||
+		!strings.HasPrefix(err.Error(), "ubuntu/resolute-security: no InRelease fetched: the network or the mirror did not answer") {
+		t.Errorf("a missing InRelease: %v", err)
+	}
 	for name, c := range map[string]struct {
 		signer string
 		edit   func(string, []Source)
@@ -326,7 +331,6 @@ func TestVerify(t *testing.T) {
 		"a missing Packages": {edit: func(d string, s []Source) {
 			os.Remove(filepath.Join(d, ListName(s[1], "universe/binary-arm64/Packages")))
 		}},
-		"a missing InRelease": {edit: func(d string, s []Source) { os.Remove(filepath.Join(d, ListName(s[3], "InRelease"))) }},
 		// a symlink root in the lists unit made, even to the same bytes: it would point anywhere on the host
 		"a symlinked InRelease": {edit: func(d string, s []Source) { symlinkTo(filepath.Join(d, ListName(s[3], "InRelease"))) }},
 		"a symlinked Packages":  {edit: func(d string, s []Source) { symlinkTo(filepath.Join(d, ListName(s[1], "main/binary-arm64/Packages"))) }},

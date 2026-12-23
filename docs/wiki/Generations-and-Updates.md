@@ -234,6 +234,7 @@ Errors you may see. Each one starts with `agentbox: `.
 | `plan: nothing to install or remove` | apt found nothing to change, for example because the package is already at its newest version. Add `--reinstall` to install it again. |
 | `plan: "<arg>" is not a package or version the signed lists hold` | No checked origin lists that package, or that version of it. |
 | `plan: <package> is not installed` | A `--remove` names a package the running generation doesn't have. |
+| `<suite>: no InRelease fetched: ...` | The box has no network, or that repository did not answer. The journal of the `osbuild-fetch@` unit has apt's error. Nothing was planned. |
 | `<suite>: gpgv: no good signature by <key>` | An `InRelease` file is not signed by its origin's key. Nothing was planned. |
 | `<suite>: the InRelease is dated ..., older than the ... the box has already seen` | A mirror served lists older than the ones rootd last checked. Nothing was planned. |
 
