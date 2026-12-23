@@ -46,7 +46,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 		"systemd/agentbox-x.service": "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n",
 		"sysusers.d/agentbox.conf":   "u agentbox-x -\n", "tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n",
 		"gen/cedar.schema": "namespace Agentbox {}\n", "seccomp/seccomp-task.json": "{}\n", "git-hooks/pre-receive": "#!/bin/sh\n",
-		"image/linux-arm64/task.oci.tar": "oci\n", "SHA256SUMS": "x  image/linux-arm64/task.oci.tar\n", "apt/apt.conf": "//\n",
+		"image/linux-arm64/task.oci.tar": "oci\n", "image/task/Containerfile": "FROM x\n", "SHA256SUMS": "x  image/linux-arm64/task.oci.tar\n", "apt/apt.conf": "//\n",
 		"apt/preferences": "#\n", "apt/sources.list.arm64": "#\n", "apt/sources.list.amd64": "#\n", "apt/trusted.gpg.d/a.gpg": "k\n"} {
 		os.MkdirAll(filepath.Dir(filepath.Join(rel, name)), 0o755)
 		os.WriteFile(filepath.Join(rel, name), []byte(body), 0o755)
@@ -106,9 +106,12 @@ func TestSyncBeforeRename(t *testing.T) {
 	if c, err := os.ReadFile(filepath.Join(box, "usr/lib/sysusers.d/agentbox.conf")); err != nil || string(c) != "u agentbox-x -\n" {
 		t.Errorf("sysusers copy: %q %v", c, err)
 	}
-	// the box's task image and the SHA256SUMS rootd checks it against (#102); podman auto-update masked (#109)
-	if c, err := os.ReadFile(r + "1.0.0/image/task.oci.tar"); err != nil || string(c) != "oci\n" {
-		t.Errorf("task image: %q %v", c, err)
+	// the task image's build context, the stub image and the SHA256SUMS rootd checks both against (#102, #757); podman
+	// auto-update masked (#109)
+	for f, want := range map[string]string{"image/task/Containerfile": "FROM x\n", "image/task.oci.tar": "oci\n"} {
+		if c, err := os.ReadFile(r + "1.0.0/" + f); err != nil || string(c) != want {
+			t.Errorf("%s: %q %v", f, c, err)
+		}
 	}
 	if _, err := os.Stat(r + "1.0.0/SHA256SUMS"); err != nil {
 		t.Error(err)

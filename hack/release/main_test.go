@@ -142,8 +142,8 @@ func TestBuild(t *testing.T) {
 	sort.Strings(all) // the tarball's order
 	want = strings.Join(all, " ")
 	if !strings.Contains(want, "systemd/agentbox-reconcile.service") || !strings.Contains(want, "sysusers.d/agentbox.conf") || !strings.Contains(want, "LICENSE ") ||
-		!strings.Contains(want, "tmpfiles.d/agentbox.conf") || !strings.Contains(want, "gen/cedar.schema") {
-		t.Fatal("systemd/agentbox-reconcile.service, sysusers.d/agentbox.conf or tmpfiles.d/agentbox.conf is missing from the repo")
+		!strings.Contains(want, "tmpfiles.d/agentbox.conf") || !strings.Contains(want, "gen/cedar.schema") || !strings.Contains(want, "image/task/Containerfile") {
+		t.Fatal("systemd/agentbox-reconcile.service, sysusers.d/agentbox.conf, tmpfiles.d/agentbox.conf or image/task/Containerfile is missing from the repo")
 	}
 	var names []string
 	content := map[string][]byte{}

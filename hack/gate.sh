@@ -314,6 +314,17 @@ fi
 # The good release, in a real boot: firstboot's nested `systemctl start agentbox-reconcile.service` runs inside the boot
 # transaction, so a reconcile unit ordered after multi-user.target or firstboot would keep the boot from finishing.
 echo 'systemctl stop agentbox-firstboot.service' | vmroot # no retry before the reboot
+# #736: a gate's box is a test box. Only a gate install writes /etc/agentbox/test-box, and rootd, agentboxd, auditd, the
+# proxy and keys refuse to start with a test hook set on a box without it, so a drop-in copied from a gate switches
+# nothing off on a real box
+# #757: a gate's box builds no task image by itself. The build fetches 1 GB and takes minutes of every CPU, which would
+# change every other gate's box; their tasks run the release's stub image on the host's /usr. rootd reads the hook at its
+# first start, so both files are here before the release is. hack/taskimage-gate.sh removes the drop-in.
+vmroot <<'EOF'
+install -m 0644 /dev/null /etc/agentbox/test-box
+d=/etc/systemd/system/agentbox-rootd.service.d
+mkdir -p $d && printf '%s\n' '# hack/gate.sh (#757): a test box builds no task image unless its gate does' '[Service]' 'Environment=AGENTBOX_TEST_NO_IMAGE_BUILD=1' > $d/50-gate.conf
+EOF
 if [ -n "$RTAG" ]; then fbenv "$SHA" "$KEY" | vmroot; else serve "$REL/agentbox-$V.tgz" "$REL/agentbox-$V.tgz.minisig"; fi
 reboot_vm
 { cat <<EOF; } | vmroot | tee -a "$OUT"
@@ -339,10 +350,6 @@ check "no failed units"                  '[ -z "\$(systemctl --failed --no-legen
 check "nothing rewrote grubenv during this boot" '[ "\$(stat -c %Y /boot/grub/grubenv)" -lt "\$(awk "/^btime/{print \\\$2}" /proc/stat)" ]'
 echo "fails=\$fails"
 EOF
-# #736: a gate's box is a test box. Only a gate install writes /etc/agentbox/test-box, and rootd, agentboxd, auditd, the
-# proxy and keys refuse to start with a test hook set on a box without it, so a drop-in copied from a gate switches
-# nothing off on a real box
-echo 'install -m 0644 /dev/null /etc/agentbox/test-box' | vmroot
 # #287: a gate's box fetches no model by itself. The pinned model is 675 MB, and once it is in place decide's instance
 # holds about 0.8 GB from boot, which would change every other gate's box. The fetch's timer first fires 15 min after
 # boot, well after this drop-in; the model gates (hack/llm-gate.sh, hack/keys-gate.sh) remove it, or install the model

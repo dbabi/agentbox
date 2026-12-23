@@ -22,11 +22,13 @@ R=$A/releases
 N=$R/.$VER.new
 mkdir -p "$R"
 rm -rf "$N"
-mkdir -p "$N/bin" "$N/apt/trusted.gpg.d" "$N/systemd" "$N/sysusers.d" "$N/tmpfiles.d" "$N/gen" "$N/seccomp" "$N/image" "$N/git-hooks"
+mkdir -p "$N/bin" "$N/apt/trusted.gpg.d" "$N/systemd" "$N/sysusers.d" "$N/tmpfiles.d" "$N/gen" "$N/seccomp" "$N/image/task" "$N/git-hooks"
 install -m 0755 "$BIN" "$N/bin/agentbox"
 # agentbox-git's core.hooksPath: the only hook a local push runs (§6.3)
 install -m 0755 "$S/git-hooks/pre-receive" "$N/git-hooks/pre-receive"
-# rootd checks the task image against the release's SHA256SUMS before every load (#102)
+# the build context of the task image, which rootd builds on the box (#757), and the stub image of older test suites.
+# rootd checks each of these files against the release's SHA256SUMS before it reads it (#102)
+install -m 0644 "$S"/image/task/* "$N/image/task/"
 install -m 0644 "$S/image/linux-$ARCH/task.oci.tar" "$N/image/task.oci.tar"
 install -m 0644 "$S/SHA256SUMS" "$N/SHA256SUMS"
 # the OS planner's apt config, under SHA256SUMS: osbuild-fetch@ and the build read it as their apt config (#739); the

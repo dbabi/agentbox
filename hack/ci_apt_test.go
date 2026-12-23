@@ -11,9 +11,9 @@ import (
 // TestCIApt (#883): ci-apt.sh gives the first downloads 30 seconds each. When one is cut off or fails, Azure's mirror
 // leaves the runner's list and the downloads start again with no limit; a mirror that keeps up stays. apt-get installs
 // last, outside timeout, and only when every download worked. The stand-in for timeout cuts the SLOW step off as long as
-// the list has Azure's mirror, or, with no list, as long as the step has a limit. ci.yml and release.yml install with
-// this script alone. The weekly workflows call apt-get: nobody waits for them, and release-gate.yml checks out the last
-// release, which may be older than the script.
+// the list has Azure's mirror, or, with no list, as long as the step has a limit. ci.yml, release.yml and task-image.yml
+// install with this script alone. The weekly workflows call apt-get: nobody waits for them, and release-gate.yml checks
+// out the last release, which may be older than the script.
 func TestCIApt(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -62,7 +62,7 @@ if [ -f "$APT_MIRRORS" ]; then ! grep -q azure "$APT_MIRRORS"; else [ "$1" = 0 ]
 		}
 	}
 
-	for _, f := range []string{"ci.yml", "release.yml"} {
+	for _, f := range []string{"ci.yml", "release.yml", "task-image.yml"} {
 		y, err := os.ReadFile("../.github/workflows/" + f)
 		if err != nil {
 			t.Fatal(err)
