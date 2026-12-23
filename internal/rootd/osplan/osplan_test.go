@@ -302,6 +302,14 @@ func TestVerify(t *testing.T) {
 	}, nil); err != nil {
 		t.Errorf("an InRelease with no Suite, named by its Codename: %v", err)
 	}
+	// apt-get update fetches no index its InRelease lists as empty, such as resolute-backports' main (#757)
+	if err := run(t, "", func(d string, s []Source) {
+		if err := os.Remove(filepath.Join(d, ListName(s[1], "universe/binary-arm64/Packages"))); err != nil {
+			t.Fatal(err)
+		}
+	}, nil); err != nil {
+		t.Errorf("an empty Packages apt did not fetch: %v", err)
+	}
 	// with no network apt-get update still ends well: the error says so, not gpgv's of a missing file
 	if err := run(t, "", func(d string, s []Source) { os.Remove(filepath.Join(d, ListName(s[0], "InRelease"))) }, nil); err == nil ||
 		!strings.HasPrefix(err.Error(), "ubuntu/resolute-security: no InRelease fetched: the network or the mirror did not answer") {
@@ -329,7 +337,7 @@ func TestVerify(t *testing.T) {
 			os.WriteFile(filepath.Join(d, ListName(s[1], "main/binary-arm64/Packages")), []byte("Package: evil\n"), 0o644)
 		}},
 		"a missing Packages": {edit: func(d string, s []Source) {
-			os.Remove(filepath.Join(d, ListName(s[1], "universe/binary-arm64/Packages")))
+			os.Remove(filepath.Join(d, ListName(s[1], "main/binary-arm64/Packages")))
 		}},
 		// a symlink root in the lists unit made, even to the same bytes: it would point anywhere on the host
 		"a symlinked InRelease": {edit: func(d string, s []Source) { symlinkTo(filepath.Join(d, ListName(s[3], "InRelease"))) }},
