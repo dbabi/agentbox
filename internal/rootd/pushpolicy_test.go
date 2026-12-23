@@ -912,7 +912,11 @@ func TestUnsignedSet(t *testing.T) {
 	if err := g.s.tasks.snapshot(acct, "task:"+maker, maker, "task-start", snap, time.Minute); err != nil {
 		t.Fatal(err)
 	}
+	withRuntime(t, g.s, g.dir) // the app ops run as on a box, on an app with an image
+	g.s.podman = imagePodman("/app/run")
+	deployed(t, g, "other")
 	args := map[string]map[string]any{"repo.create": {"name": "lib"}, "workspace.snapshot": {}, "workspace.restore": {"id": snap},
+		"app.start": {"app": "other"}, "app.stop": {"app": "other"}, "app.restart": {"app": "other"},
 		"repo.push":     {"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
 		"gh.pr.create":  {"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"},
 		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}, "gh.issue.comment": {"remote": "origin", "number": 7, "body": "b"},
@@ -941,11 +945,11 @@ func TestUnsignedSet(t *testing.T) {
 		}
 		return fmt.Sprint(ran)
 	}
-	if got := unsigned(); got != "[file.write repo.create workspace.snapshot]" {
+	if got := unsigned(); got != "[app.restart app.start app.stop file.write repo.create workspace.snapshot]" {
 		t.Errorf("no push policy: %s", got)
 	}
 	g.setPolicy(t, "origin")
-	if got := unsigned(); got != "[file.write repo.create repo.push workspace.snapshot]" {
+	if got := unsigned(); got != "[app.restart app.start app.stop file.write repo.create repo.push workspace.snapshot]" {
 		t.Errorf("a covering policy: %s", got)
 	}
 }

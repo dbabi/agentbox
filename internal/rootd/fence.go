@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -131,6 +132,50 @@ func (s *server) moveLimit() {
 	}
 	if err := s.qlimit(); err != nil {
 		log.Printf("quota: 2/0 limit: %v", err)
+	}
+	s.storesFull()
+}
+
+// The shared stores' alert levels, in ‰ of 2/0's limit: §11's dispatch pause at 92%, and §3.3's health alert at 85%,
+// below which a new episode may alert again.
+const (
+	fullAlertAt = 920
+	fullClearAt = 850
+)
+
+// storesFull is ALERT shared_stores_full (§11), after each consistent qgroup check has moved 2/0's limit: once its
+// referenced bytes reach 92% of the limit, one ALERT and one ntfy alert, and the next only once usage fell below 85%.
+// Agent and app writes fail at the limit, so the alert comes before they do. fenceMu is held, as for every check.
+func (s *server) storesFull() {
+	if s.qparent == nil {
+		return
+	}
+	rfer, limit, err := s.qparent()
+	switch {
+	case err != nil:
+		log.Printf("quota: 2/0's use: %v", err)
+		return
+	case limit == 0:
+		return
+	case rfer*1000 < limit*fullClearAt:
+		s.fullAlerted = false
+		return
+	case rfer*1000 < limit*fullAlertAt || s.fullAlerted:
+		return
+	}
+	s.fullAlerted = true
+	msg := fmt.Sprintf("The shared stores (qgroup 2/0) hold %d of their %d bytes: agent and app writes fail at the limit. "+
+		"Free space in the agents' workspaces, apps or caches, or remove an agent.", rfer, limit)
+	log.Printf("ALERT shared_stores_full: %s", msg)
+	go func() {
+		if err := s.audit(map[string]any{"type": "ALERT", "reason": "shared_stores_full"}); err != nil {
+			log.Printf("ALERT shared_stores_full not audited: %v", err)
+		}
+	}()
+	if s.cfg.Alert != nil {
+		if err := s.cfg.Alert("agentbox: disk", msg); err != nil {
+			log.Printf("alert not queued: %v", err)
+		}
 	}
 }
 

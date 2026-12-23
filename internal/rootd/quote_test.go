@@ -97,7 +97,7 @@ func TestQuoteItems(t *testing.T) {
 		{"repo.create, Cedar asks", it("repo.create", map[string]any{"name": "lib"}), map[string]any{"outcome": "ask", "cause": "review", "denial": nil}, ops.QuoteItem{Cost: "ask_cli", Reason: "signed", Exact: true}},
 		{"repo.create, Cedar denies", it("repo.create", map[string]any{"name": "lib"}), cedarDeny("repo.create", ops.DeniedPolicy, "cedar.custom"), ops.QuoteItem{Cost: "deny", Reason: "DENIED_POLICY", Exact: true}},
 		{"repo.create, a bad name", it("repo.create", map[string]any{"name": "../x"}), nil, ops.QuoteItem{Cost: "deny", Reason: "INVALID_ARGS", Exact: true}},
-		{"no executor", it("app.start", map[string]any{"app": "a"}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER", Exact: true}},
+		{"no executor", it("app.remove", map[string]any{"app": "a"}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER", Exact: true}},
 		{"a vendor host", it("net.allow_domain", map[string]any{"host": "api.anthropic.com", "port": 443, "reason": "r"}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER", Exact: true}},
 		{"a memory op", it("memory.write", map[string]any{"scope": "agent/claude", "title": "t", "body": "b"}), nil, ops.QuoteItem{Cost: "deny", Reason: "UNKNOWN_OP", Exact: true}},
 		{"a ref outside the namespace", it("repo.push", map[string]any{"remote": "origin", "ref": "refs/heads/main", "oid": oidA}), nil, ops.QuoteItem{Cost: "deny", Reason: "REF_OUTSIDE_NAMESPACE", Exact: true}},
@@ -109,7 +109,7 @@ func TestQuoteItems(t *testing.T) {
 		{"a reply with no number", it("gh.pr.comment", map[string]any{"remote": "origin", "body": "b"}), nil, ops.QuoteItem{Cost: "ask_cli", Reason: "signed", Shape: "push+reply"}},
 		{"a merge with no project", it("repo.merge", map[string]any{"srcOid": oidA, "dstOid": oidB}), nil, ops.QuoteItem{Cost: "ask_cli", Reason: "signed"}},
 		{"repo.create with no name", it("repo.create", map[string]any{}), nil, ops.QuoteItem{Cost: "run"}},
-		{"no executor, partial", it("app.start", map[string]any{}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER"}},
+		{"no executor, partial", it("app.remove", map[string]any{}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER"}},
 		{"a given arg still checked", it("repo.push", map[string]any{"ref": "refs/heads/main"}), nil, ops.QuoteItem{Cost: "deny", Reason: "REF_OUTSIDE_NAMESPACE"}},
 	} {
 		var cs []map[string]any

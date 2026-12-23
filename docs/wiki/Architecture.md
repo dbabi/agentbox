@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app accounts, builds and `app.status`, file writes, workspace snapshots and restores, the local models and decide's risk check; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, file writes, workspace snapshots and restores, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -296,7 +296,7 @@ Each service runs as its own Linux user, with only the access it needs.
 ### Accounts
 
 - `agentbox agent add --name <name>` makes a Linux user `ag-<name>` with uid `70000+N`.
-  Each app gets a Linux user `app-<M>` with uid `71000+M`, named by its number alone, so no app name is in the user list (milestone 7). Nothing makes an app yet but a test hook: deploys come with the rest of the app work.
+  Each app gets a Linux user `app-<M>` with uid `71000+M`, named by its number alone, so no app name is in the user list (milestone 7). An app's first deploy makes it.
 - rootd allocates N from its `ids` table and never reuses it, so a removed agent's uid and sub-id range never come back.
 - Each agent gets its own 65536-wide sub-uid range, its own disk quota (a btrfs qgroup) and its own CPU, memory and IO limits.
 - The agents share 75% of the box's RAM in equal parts, with no swap. With two agents, each can hold 37.5%.
@@ -553,11 +553,13 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### Apps
 
-*Designed (milestone 7). Built so far: each app's account and disk space, under its agent's quota, `app.status`, which shows an agent only its own apps, the image bases a build may start from, a deploy's offline build of an app's image, and an agent's writes to its app's files.*
+*Built in part (milestone 7): deploys, builds and pods, and an agent's writes to its app's files. Still designed: exposure on the tailnet, egress, `app.logs`, `app.rollback` and `app.remove`.*
 
 - Agents can deploy small apps.
-  Each app runs as a rootless pod with no network.
-- Requests reach an app through a socket bridge on loopback.
+  Each app runs as a rootless pod with no network. A check at each start refuses to run the app's code if the pod has a way out.
+- Requests reach an app through a socket bridge on loopback, which only root and the box's admins can open.
+- An agent starts, stops and restarts its own apps without a signature.
+  An app that ends on its own is stopped, and the admin gets an alert.
 - An app can be exposed on the tailnet only.
   Exposure to the LAN is out of scope for v1.
 - App images build offline, from a content-addressed snapshot of the build context.
@@ -575,7 +577,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of them, agents can run `app.status`, `system.info`, `file.write`, `workspace.snapshot`, `workspace.restore` and `app.deploy` so far. A deploy builds the app's image, and nothing runs it yet. The rest of milestone 7, such as the OS operations, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart and status so far. The rest of milestone 7, such as the OS operations, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
