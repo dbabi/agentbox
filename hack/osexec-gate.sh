@@ -9,7 +9,8 @@
 #           that install made.
 # refused   PLAN-7 and ARCH15-7: an approved os.pkg.install held before its claim, then apt-mark hold on the box: it ends
 #           refused STALE:stale_base with no INTENT, no lock, no generation and no .deb. The same change after the
-#           INTENT, held before the download, ends the row failed EFFECT_FAILED with nothing downloaded or installed.
+#           INTENT, held before the download, ends the row failed EFFECT_FAILED with nothing downloaded or installed. So
+#           does a .deb that changes on disk between its download and the build, which checks its hash first.
 # stops     rootd or the box stops a row before its reboot, and rootd's next start settles it: rootd killed at the crash
 #           point os.build, while its unit builds; rootd restarted with the generation built; rootd killed with the trial
 #           armed; and a power cut with the generation built. Each discards the generation, fails the row and frees the
@@ -118,7 +119,7 @@ rlog() { journalctl -b -o cat --no-pager -u agentbox-rootd.service; }
 # sums: the SHA-256 of each file in /bootpart/grub and on the ESP; sums -e leaves out grubenv
 sums() { { find /bootpart/grub -xdev -type f; find /boot/efi -xdev -type f; } | { if [ "${1:-}" = -e ]; then grep -v /grubenv$; else cat; fi; } | sort | xargs -d '\n' sha256sum; }
 envhas() { grub-editenv /bootpart/grub/grubenv list | grep -qx "$1"; }
-unarmed() { ! grub-editenv /bootpart/grub/grubenv list | grep '^next_entry=.' && [ ! -e $M/os/pending.json ]; }
+unarmed() { ge=$(grub-editenv /bootpart/grub/grubenv list) && ! echo "$ge" | grep '^next_entry=.' && [ ! -e $M/os/pending.json ]; }
 # idle: nothing of an OS change is left: the lock is free, and no unit builds or fetches
 idle() { free && [ -z "$(systemctl list-units --no-legend --plain 'osbuild-apply@*' 'osbuild-fetch@*')" ]; }
 # ask AGENT PACKAGE NAME: a new task of AGENT's asks to install PACKAGE; its reply lands in $N/ask.out, and its pending id,
@@ -194,6 +195,16 @@ apt-mark hold $(cat $N/held) && go fetch && ends late 120 "failed EFFECT_FAILED 
 EOF
   vcheck "  ... no trial is armed, and the committed generation runs" <<'EOF'
 apt-mark unhold $(cat $N/held); unarmed && [ "$(booted)" = "$(committed)" ]
+EOF
+  vcheck "a .deb that changes after its download: oa asks, and the build is held" <<'EOF'
+hold build && ask oa hello changed
+EOF
+  approve changed
+  # the file is put back after: the next ask for hello gets the same tree from the store
+  vcheck "  ... the build stops at its hash, and the row ends failed EFFECT_FAILED with no new generation and the lock free" <<'EOF'
+deb() { ls $M/cas/debs/*/hello_*.deb; }
+within 240 deb && d=$(deb) && printf x >> "$d" && go build && ends changed 120 "failed EFFECT_FAILED "; r=$?; truncate -s -1 "$d"; [ $r = 0 ] || exit 1
+rlog | grep "pending $(cat $N/changed): gen-[0-9]*: hello_[^ ]*.deb does not match the approved sha" && within 30 idle && [ "$(gens)" = "$(cat $N/gens)" ] && unarmed
 EOF
   ;;
 stops)
