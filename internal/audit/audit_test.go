@@ -440,6 +440,65 @@ func TestTaintWriteRules(t *testing.T) {
 	b.verify()
 }
 
+// clear is an approver's taint.clear of subject: its INTENT at the subject's epoch, then its RESULT.
+func (b *box) clear(op, subject string) {
+	b.t.Helper()
+	b.ok(rootdProducer, fmt.Sprintf(`{"type":"INTENT","opId":%q,"name":"taint.clear","origin":"admin","signer":"boxadmin:ssh","args":{"subject":%q,"contentId":"c"},"taintEpochs":{%q:%d}}`,
+		op, subject, subject, b.taint(subject).Epoch))
+	if rep := b.ok(rootdProducer, fmt.Sprintf(`{"type":"RESULT","opId":%q,"status":"executed"}`, op)); rep.Applied == nil || !*rep.Applied || b.taint(subject).Tainted {
+		b.t.Fatalf("the clear of %s: %+v", subject, rep)
+	}
+}
+
+// #843: git sends a READ_INTENT for each tainted ref that a listing names, at every listing. auditd writes one record for
+// a reader and a source while the source's taint does not move, and ACKs a repeat with no record and no seq, after its
+// restart too. A repeat that taints a workspace a human cleared since keeps its record.
+func TestReadIntentRepeats(t *testing.T) {
+	b := newBox(t)
+	const ws, ref = "workspace:claude#1", "ref:claude/app:refs/heads/agent/claude/t"
+	read := func(task string) uint64 {
+		return b.ok("git", `{"type":"READ_INTENT","reader":"task:`+task+`","source":"`+ref+`"}`).Seq
+	}
+	recs := 0
+	listings := func(n int, when string) {
+		t.Helper()
+		first := read("T1")
+		for range n - 1 {
+			if seq := read("T1"); seq != 0 {
+				t.Fatalf("%s: a repeat has seq %d, want no record", when, seq)
+			}
+		}
+		recs++
+		if got := len(b.reasons("READ_INTENT")); first == 0 || got != recs {
+			t.Fatalf("%s: seq %d and %d READ_INTENT records after %d listings, want %d", when, first, got, n, recs)
+		}
+	}
+	taint := `{"type":"TAINT","subject":"` + ref + `","source":"push:task:T0"}`
+	b.ok(rootdProducer, `{"type":"WRITER_ADD","holder":"task:T1","workspace":"`+ws+`"}`)
+	b.ok(rootdProducer, taint)
+	listings(1000, "a tainted ref")
+	if !b.taint("task:T1").Tainted || b.taint(ws).Epoch != 1 {
+		t.Fatalf("the reader %+v and its workspace %+v, want both tainted", b.taint("task:T1"), b.taint(ws))
+	}
+	b.clear("op-ws", ws)
+	listings(10, "the workspace cleared since")
+	if r := b.taint(ws); !r.Tainted || r.Epoch != 3 {
+		t.Fatalf("a repeat after the workspace's clear: %+v, want it tainted again", r)
+	}
+	b.clear("op-ref", ref) // git's own list still has the ref, so a listing still sends its READ_INTENT
+	listings(10, "the ref cleared since")
+	b.ok(rootdProducer, taint)
+	listings(10, "the ref tainted again")
+	b.start()
+	if seq := read("T1"); seq != 0 {
+		t.Fatalf("a repeat after auditd's restart has seq %d, want no record", seq)
+	}
+	if read("T2") == 0 || !b.taint("task:T2").Tainted {
+		t.Fatal("another task's first read has no record, or left it clean")
+	}
+	b.verify()
+}
+
 func TestWritersAndTaintGet(t *testing.T) {
 	b := newBox(t)
 	b.ok(rootdProducer, `{"type":"WRITER_ADD","holder":"task:T1","workspace":"workspace:alice#1"}`)

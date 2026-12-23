@@ -559,7 +559,7 @@ func (s *Server) writeAlerts() error {
 }
 
 // Reply is auditd's answer to one request line. An INTENT is ACKed only with OK. An ACK with no Seq wrote no record: the
-// TAINT of a ref that is tainted already (#770).
+// TAINT of a ref that is tainted already (#770), or a READ_INTENT that changes nothing (#843).
 type Reply struct {
 	OK      bool             `json:"ok"`
 	Seq     uint64           `json:"seq,omitempty"`
@@ -811,12 +811,25 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	}
 	defer tx.Rollback()
 	now := s.Wall()
+	before, err := changes(tx)
+	if err != nil {
+		return Reply{Code: CodeUnavailable, Detail: err.Error()}
+	}
 	rep, after, err := s.apply(tx, p, &r, now)
 	if err != nil {
 		return Reply{Code: CodeUnavailable, Detail: err.Error()}
 	}
 	if rep.Code != "" || rep.OK {
 		return rep
+	}
+	n, err := changes(tx)
+	if err != nil {
+		return Reply{Code: CodeUnavailable, Detail: err.Error()}
+	}
+	if n == before && r.Type == "READ_INTENT" {
+		// the chain has this reader's record for this source, whose taint has not moved since, and no taint moves now:
+		// another would only let a task that lists a repo in a loop grow the log (#843)
+		return Reply{OK: true}
 	}
 	seq, err := s.append(r.Type, p, uid, pid, body)
 	if err != nil {
@@ -1031,7 +1044,12 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 			return bad("READ_INTENT needs reader and source subjects")
 		}
 		src, err := get(tx, r.Source)
-		if err != nil || !src.Tainted {
+		if err != nil {
+			return Reply{}, nil, err
+		}
+		// the epoch this read saw: the row stays as it is while the source's taint does not move (#843)
+		if _, err := tx.Exec(`INSERT INTO reads(reader, source, epoch) VALUES(?,?,?) ON CONFLICT(reader, source) DO UPDATE SET
+			epoch=excluded.epoch WHERE epoch<>excluded.epoch`, r.Reader, r.Source, src.Epoch); err != nil || !src.Tainted {
 			return Reply{}, nil, err
 		}
 		if strings.HasPrefix(r.Reader, "task:") && strings.HasPrefix(r.Source, "ref:") {
