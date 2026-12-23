@@ -114,7 +114,8 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false}
-      - run: go mod download && go mod verify && go mod tidy -diff
+      # each module comes from its own repository, whose host may answer with an error once: two more tries (#893)
+      - run: for i in 1 2 3; do go mod download && go mod verify && go mod tidy -diff && exit; sleep 30; done; exit 1
         env: {GOPROXY: direct}
   # the ruleset requires a check named test; this one passes only if every unit leg, the cedar job, the darwin job and
   # the deps job passed

@@ -442,7 +442,8 @@ func needsJob(test []byte, job string) bool {
 
 // TestDepsJob: ci.yml's deps job checks the module set from scratch (#361): setup-go with no cache, so the module
 // cache starts empty; every module fetched from its own repository (GOPROXY=direct); go mod verify; and go mod tidy
-// -diff, which fails on an untidy go.mod or go.sum. test needs the job and checks its result.
+// -diff, which fails on an untidy go.mod or go.sum. test needs the job and checks its result. When a try fails, as when
+// a module's host answers with an error once, the job tries all three again, twice at most (#893).
 func TestDepsJob(t *testing.T) {
 	ci, err := os.ReadFile("../.github/workflows/ci.yml")
 	if err != nil {
@@ -450,14 +451,44 @@ func TestDepsJob(t *testing.T) {
 	}
 	job := regexp.MustCompile(`(?m)^  deps:\n(?:(?:    .*)?\n)*`).Find(ci)
 	test := regexp.MustCompile(`(?m)^  test:\n(?:(?:    .*)?\n)*`).Find(ci)
-	for _, want := range []string{"        with: {go-version-file: go.mod, cache: false}\n",
-		"      - run: go mod download && go mod verify && go mod tidy -diff\n        env: {GOPROXY: direct}\n"} {
-		if !strings.Contains(string(job), want) {
-			t.Errorf("the deps job lacks %q:\n%s", strings.TrimSpace(want), job)
-		}
+	if want := "        with: {go-version-file: go.mod, cache: false}\n"; !strings.Contains(string(job), want) {
+		t.Errorf("the deps job lacks %q:\n%s", strings.TrimSpace(want), job)
 	}
 	if !needsJob(test, "deps") {
 		t.Errorf("the test job does not need the deps job and check its result:\n%s", test)
+	}
+	step := regexp.MustCompile(`(?m)^      - run: (.*go mod .*)\n        env: \{GOPROXY: direct\}\n`).FindSubmatch(job)
+	if step == nil {
+		t.Fatalf("the deps job has no go mod step with GOPROXY=direct:\n%s", job)
+	}
+	bin := t.TempDir()
+	for name, sh := range map[string]string{
+		"go":    `echo "$*" >> "$CALLS"; [ "$(grep -cxF "$*" "$CALLS")" -gt "$FAILS" ] || [ "$2" != "$BAD" ]`,
+		"sleep": `echo "sleep $*" >> "$CALLS"`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+sh+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const whole = "mod download\nmod verify\nmod tidy -diff\n"
+	for _, c := range []struct {
+		bad, fails string // the go mod command that fails, and how many times
+		want       string
+		pass       bool
+	}{
+		{"", "0", whole, true},
+		{"tidy", "1", whole + "sleep 30\n" + whole, true},
+		{"download", "2", "mod download\nsleep 30\nmod download\nsleep 30\n" + whole, true},
+		{"tidy", "9", strings.Repeat(whole+"sleep 30\n", 3), false},
+		{"verify", "9", strings.Repeat("mod download\nmod verify\nsleep 30\n", 3), false},
+	} {
+		calls := filepath.Join(t.TempDir(), "calls")
+		cmd := exec.Command("bash", "-e", "-c", string(step[1])) // as GitHub runs it
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CALLS="+calls, "BAD="+c.bad, "FAILS="+c.fails)
+		out, err := cmd.CombinedOutput()
+		if got, _ := os.ReadFile(calls); (err == nil) != c.pass || string(got) != c.want {
+			t.Errorf("go mod %s fails %s times: %v %s\n%swant pass %v,\n%s", c.bad, c.fails, err, out, got, c.pass, c.want)
+		}
 	}
 }
 
