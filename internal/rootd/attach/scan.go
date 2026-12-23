@@ -3,19 +3,18 @@ package attach
 import (
 	"bufio"
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"math/bits"
 	"path"
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -144,8 +143,8 @@ func (s *Seen) Watch(home string, every time.Duration, stop <-chan struct{}) err
 	}
 }
 
-// Hit is one file that holds a token, or, with Unread, one with a git object that the scan can't read to its end: it may
-// hold a token too (#760). It never carries the token.
+// Hit is one file that holds a token, or, with Unread, one that the scan can't read to its end: it may hold a token too
+// (#760). It never carries the token.
 type Hit struct {
 	Path   string
 	Unread bool `json:",omitempty"`
@@ -165,9 +164,9 @@ func (h Hit) String() string {
 const maxHits = 100
 
 // Scan looks for any of tokens in the workspace entries that changed since start (ctime: a session can't set it back):
-// the first 256 MiB of each file (scanCap, #174), symlink targets, and the name of every entry (changed or not). In a
-// loose git object, which holds a committed file zlib-compressed, and in a git packfile (git gc moves loose objects
-// there), it looks in what those 256 MiB inflate to as well. Symlinks are not followed.
+// the first 256 MiB of each file (scanCap, #174), symlink targets, and the name of every entry (changed or not). Git
+// stores its objects compressed, so in a file that starts as one of git's does (isPack, isLoose), whatever its name
+// (#842), it looks in what they inflate to as well. Symlinks are not followed.
 // The bounds on that inflate work hide no token (#760): a file with an object of more deflate blocks than git writes
 // (broker.ErrInflate), or whose objects inflate past inflateCap, is an Unread hit, and a workspace whose objects take
 // more than inflateMax is an error. Each keeps the agent's tasks blocked.
@@ -185,7 +184,6 @@ func Scan(ws string, start time.Time, tokens []string) ([]Hit, error) {
 			return fs.SkipAll
 		}
 		rel := e.Rel
-		hit := func() error { hits = append(hits, Hit{Path: rel}); return nil }
 		if rel != "." && m.has([]byte(e.Name)) {
 			// the hit names the entry's dir, never the name itself; nothing under a named dir is listed either
 			hits = append(hits, Hit{Path: path.Join(path.Dir(rel), "(an entry named with a token)")})
@@ -198,49 +196,29 @@ func Scan(ws string, start time.Time, tokens []string) ([]Hit, error) {
 		if !t.IsRegular() && t&fs.ModeSymlink == 0 || e.Ctime.Before(since) {
 			return nil
 		}
+		var r result
 		if t&fs.ModeSymlink != 0 {
-			if l, err := e.Readlink(); err != nil {
-				return err
-			} else if m.has([]byte(l)) {
-				return hit()
-			}
-			return nil
-		}
-		f, err := e.Open()
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		// shortcut: each read stops at scanCap bytes of the file, so a sparse one costs at most that; a token past them is
-		// missed
-		if ok, err := m.in(io.LimitReader(f, scanCap)); err != nil || ok {
+			l, err := e.Readlink()
 			if err != nil {
 				return err
 			}
-			return hit()
-		}
-		pack := packRe.FindStringSubmatch(e.Name)
-		if pack == nil && !looseObject(rel) {
-			return nil
-		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return err
-		}
-		var ok bool
-		if pack != nil {
-			ok, err = m.inPack(io.LimitReader(f, scanCap), len(pack[1])/2)
+			r.hit = m.has([]byte(l))
 		} else {
-			ok, err = m.inLoose(io.LimitReader(f, scanCap))
+			f, err := e.Open()
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			if r, err = m.file(f); err == errInflateMax {
+				return &fs.PathError{Op: "scan", Path: rel, Err: err}
+			} else if err != nil {
+				return fmt.Errorf("%s can't be read for the token scan: %w: remove it, or put a copy in its place, then agentbox attach rescan", rel, err)
+			}
 		}
-		switch {
-		case ok:
-			return hit()
-		case errors.Is(err, errInflateMax):
-			return &fs.PathError{Op: "inflate", Path: rel, Err: err}
-		case errors.Is(err, errInflateCap), errors.Is(err, broker.ErrInflate):
-			hits = append(hits, Hit{Path: rel, Unread: true})
+		if r.hit {
+			hits = append(hits, Hit{rel, r.unread})
 		}
-		return nil // any other error is damage in the objects, which are scanned up to it
+		return nil
 	})
 	if err == fs.SkipAll {
 		err = nil
@@ -268,6 +246,8 @@ func Cutoff(start time.Time) time.Time {
 // MiB inflate to a few GiB, a zlib bomb's to 256. inflateMax bounds the inflate work of a whole scan, however many such
 // files a task leaves: what its git objects inflate to, plus broker.InflateBlockBytes for each deflate block, since a
 // block costs its decode work even when it holds nothing (vars: tests lower them).
+// shortcut: each read stops at scanCap bytes of the file, so a sparse one costs at most that; a token past them is
+// missed.
 const scanCap = 256 << 20
 
 var inflateCap, inflateMax int64 = 8 << 30, 256 << 30
@@ -278,28 +258,38 @@ var (
 		"remove the git dirs that hold them, then agentbox attach rescan")
 )
 
+// result is what the scan found in a file: a token, or, if unread, more than it reads.
+type result struct{ hit, unread bool }
+
 // matcher finds any token in a stream of any length: each chunk is searched with the last longest-1 bytes of the
 // one before, so a token split across chunks is still found. Every file and git object of a scan uses its buffers and
 // its decoder in turn, so none allocates its own, however many a task leaves (#760).
 type matcher struct {
 	pats    [][]byte
 	longest int
-	buf     []byte // the chunk searched
 
-	raw   *bufio.Reader    // the file whose git objects are read: an io.ByteReader, so z reads no byte past its stream
-	z     broker.Unzlib    // the object being read, from raw
+	buf, ins []byte // the chunk searched, and what it inserts if it is of a git delta
+	win      []byte // the part of a pack where the starts of its objects are looked for
+
+	src   source           // the file whose git object is read
+	raw   *bufio.Reader    // src: an io.ByteReader, so z reads no byte past its stream
+	z     broker.Unzlib    // the object, from raw
 	lim   io.LimitedReader // z, up to what is left of the bounds
-	delta literals         // lim, if the object is a delta
+	delta delta            // the object, read as a git delta
 	left  int64            // of inflateMax
 }
 
+// chunk is how many bytes of a file or a git object are read and searched at a time.
+const chunk = 256 << 10
+
 func newMatcher(tokens []string) *matcher {
-	m := &matcher{raw: bufio.NewReaderSize(nil, 64<<10), delta: literals{r: bufio.NewReader(nil)}, left: inflateMax}
+	m := &matcher{win: make([]byte, chunk), raw: bufio.NewReaderSize(nil, 4<<10), left: inflateMax}
 	for _, t := range tokens {
 		m.pats = append(m.pats, []byte(t))
 		m.longest = max(m.longest, len(t))
 	}
-	m.buf = make([]byte, 0, m.longest-1+1<<20)
+	m.buf = make([]byte, 0, m.longest-1+chunk)
+	m.ins = make([]byte, 0, cap(m.buf))
 	return m
 }
 
@@ -312,13 +302,22 @@ func (m *matcher) has(b []byte) bool {
 	return false
 }
 
-func (m *matcher) in(r io.Reader) (bool, error) {
-	buf := m.buf[:0]
+// in looks for a token in the bytes of r, which follow the have bytes that m.buf starts with. If r may be a git delta,
+// it looks in the bytes that it inserts as well (#224).
+func (m *matcher) in(r io.Reader, have int, maybeDelta bool) (bool, error) {
+	buf, ins := m.buf[:have], m.ins[:0]
+	m.delta = delta{}
 	for {
 		n, err := io.ReadFull(r, buf[len(buf):cap(buf)])
 		buf = buf[:len(buf)+n]
 		if m.has(buf) {
 			return true, nil
+		}
+		if maybeDelta {
+			ins = m.delta.inserts(ins, buf[len(buf)-n:])
+			if m.has(ins) {
+				return true, nil
+			}
 		}
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
 			return false, nil
@@ -326,135 +325,181 @@ func (m *matcher) in(r io.Reader) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		keep := min(len(buf), m.longest-1)
-		buf = append(buf[:0], buf[len(buf)-keep:]...)
+		buf, ins = m.rest(buf), m.rest(ins)
 	}
 }
 
-// inLoose looks for a token in the loose git object r.
-func (m *matcher) inLoose(r io.Reader) (bool, error) {
-	m.raw.Reset(r)
+// rest moves the last longest-1 bytes of b to its start: a token can start in them and end in the next chunk.
+func (m *matcher) rest(b []byte) []byte {
+	return append(b[:0], b[max(0, len(b)-m.longest+1):]...)
+}
+
+// packHeads are the first bytes of the files that git keeps many zlib streams in: a pack, a bundle (lines of text, then
+// a pack) and a reftable, whose log blocks hold the reflogs.
+var packHeads = [][]byte{[]byte("PACK\x00\x00\x00\x02"), []byte("PACK\x00\x00\x00\x03"), []byte("# v2 git"), []byte("# v3 git"), []byte("REFT")}
+
+func isPack(head []byte) bool {
+	return slices.ContainsFunc(packHeads, func(p []byte) bool { return bytes.HasPrefix(head, p) })
+}
+
+// file looks for a token in f's first scanCap bytes, and in what its git objects there inflate to if it holds any.
+func (m *matcher) file(f *wsfs.File) (result, error) {
+	r := io.NewSectionReader(f, 0, min(f.Size, scanCap))
+	ok, err := m.in(r, 0, false)
+	if !ok && err == nil {
+		var head [8]byte
+		if _, err = r.ReadAt(head[:], 0); err == nil || err == io.EOF {
+			switch err = nil; {
+			case isPack(head[:]):
+				ok, err = m.inPack(r)
+			case zlibHead(head[0], head[1]):
+				ok, err = m.inLoose(r)
+			}
+		}
+	}
+	if err == errInflateCap || err == broker.ErrInflate {
+		return result{true, true}, nil
+	}
+	return result{hit: ok}, err
+}
+
+// source reads a file from off on: first buf, the bytes at off that a window of it already holds, then the file.
+type source struct {
+	f   io.ReaderAt
+	off int64
+	buf []byte
+	err error // the file's own, not the end of it
+}
+
+func (s *source) Read(p []byte) (int, error) {
+	n := copy(p, s.buf)
+	s.buf = s.buf[n:]
+	var err error
+	if n == 0 {
+		if n, err = s.f.ReadAt(p, s.off); err != nil && err != io.EOF {
+			s.err = err
+		} else if n > 0 {
+			err = nil
+		}
+	}
+	s.off += int64(n)
+	return n, err
+}
+
+// zlibHead: a zlib stream that git takes can start with the bytes a and b (RFC 1950), with no preset dictionary.
+func zlibHead(a, b byte) bool {
+	return a&0x8f == 8 && b&0x20 == 0 && (int(a)<<8|int(b))%31 == 0
+}
+
+// inPack looks for a token in every object that git can read in the pack f. git takes an object's offset from an index,
+// the pack's own or a multi-pack-index, and the session writes those. So the scan reads none: it takes each place in the
+// pack where a zlib stream can start for an object's (#842). A damaged object then hides only itself, an object inside
+// another's data is found, and no index can name one that the scan misses, or make it read one twice. An object's type is
+// before its stream, where the scan would have to guess it: it reads each as a delta too.
+func (m *matcher) inPack(f io.ReaderAt) (bool, error) {
+	for start, left := int64(0), inflateCap; ; {
+		n, err := f.ReadAt(m.win, start)
+		if err != nil && err != io.EOF {
+			return false, err
+		}
+		// the last byte read starts no stream here: it is the next window's first, or the file's last
+		for i := 0; i+1 < n; i++ {
+			if !zlibHead(m.win[i], m.win[i+1]) {
+				continue
+			}
+			m.src = source{f: f, off: start + int64(i), buf: m.win[i:n]}
+			if ok, err := m.object(true, &left); ok || err != nil {
+				return ok, err
+			}
+		}
+		if n < len(m.win) {
+			return false, nil
+		}
+		start += int64(n - 1)
+	}
+}
+
+// inLoose looks for a token in f if it is a loose git object.
+func (m *matcher) inLoose(f io.ReaderAt) (bool, error) {
+	m.src = source{f: f}
 	left := inflateCap
 	return m.object(false, &left)
 }
 
-// object looks for a token in the git object whose zlib stream starts at m.raw: in its body, or in the bytes it inserts
-// if it is a delta. It reads the stream to its end. left is what the file's objects may still inflate to.
-func (m *matcher) object(delta bool, left *int64) (bool, error) {
-	if err := m.z.Reset(m.raw); err != nil {
-		return false, err
-	}
+// looseHead is how many bytes of a loose object git reads for its header: a type, a space, a size and a NUL.
+const looseHead = 32
+
+func isLoose(b []byte) bool {
+	h, _, ok := bytes.Cut(b, []byte{0})
+	typ, size, sp := bytes.Cut(h, []byte{' '})
+	return ok && sp && len(typ) > 0 && len(size) > 0 && len(bytes.Trim(size, "0123456789")) == 0
+}
+
+// object looks for a token in the git object whose zlib stream starts at m.src. It reads the stream to its end, or as
+// far as it decodes: git may read that much of a damaged one. left is what the file's objects may still inflate to.
+func (m *matcher) object(packed bool, left *int64) (bool, error) {
+	m.raw.Reset(&m.src)
 	n := min(*left, m.left)
 	m.lim = io.LimitedReader{R: &m.z, N: n}
-	var body io.Reader = &m.lim
-	if delta {
-		m.delta.reset(&m.lim)
-		body = &m.delta // a delta's inserts count too (#224)
+	err := m.z.Reset(m.raw)
+	ok, have := false, 0
+	if err == nil && !packed {
+		have, _ = io.ReadFull(&m.lim, m.buf[:looseHead])
 	}
-	ok, err := m.in(body)
+	if err == nil && (have < looseHead || isLoose(m.buf[:looseHead])) { // any other zlib file is not git's
+		ok, err = m.in(&m.lim, have, packed)
+	}
 	n -= m.lim.N
 	*left -= n
 	m.left -= n + broker.InflateBlockBytes*m.z.Blocks()
 	switch {
 	case ok:
 		return true, nil
+	case m.src.err != nil:
+		return false, m.src.err
 	case m.left <= 0:
 		return false, errInflateMax
 	case *left <= 0:
 		return false, errInflateCap
-	}
-	return false, err
-}
-
-// packRe is a pack's name; its hex is the pack's hash, so its length is the repo's object id length (SHA-1 or SHA-256).
-// shortcut: git also reads a pack of any other name with an index beside it (#842).
-var packRe = regexp.MustCompile(`^pack-([0-9a-f]{40}|[0-9a-f]{64})\.pack$`)
-
-// inPack looks for a token in each object of the git pack r (v2 or v3): a base object's body, or the bytes a delta
-// inserts.
-// shortcut: it reads the pack from its start, and a damaged object ends it. git has each object's offset from the pack's
-// index, so it still reads the ones after that, and one that lies inside another's data (#842).
-func (m *matcher) inPack(r io.Reader, idLen int) (bool, error) {
-	br, left := m.raw, inflateCap
-	br.Reset(r)
-	var h [12]byte
-	if _, err := io.ReadFull(br, h[:]); err != nil || string(h[:4]) != "PACK" {
+	case err == broker.ErrInflate:
 		return false, err
-	}
-	for n := binary.BigEndian.Uint32(h[8:]); n > 0; n-- {
-		c, err := br.ReadByte()
-		typ := c >> 4 & 7
-		for err == nil && c&0x80 != 0 { // the rest of the size
-			c, err = br.ReadByte()
-		}
-		switch {
-		case err != nil:
-			return false, err
-		case typ == 6: // OFS_DELTA: the base's offset, a varint
-			for c = 0x80; err == nil && c&0x80 != 0; {
-				c, err = br.ReadByte()
-			}
-		case typ == 7: // REF_DELTA: the base's object id
-			_, err = br.Discard(idLen)
-		}
-		if err != nil {
-			return false, err
-		}
-		if ok, err := m.object(typ >= 6, &left); ok || err != nil {
-			return ok, err
-		}
 	}
 	return false, nil
 }
 
-// literals reads the bytes a git delta inserts, without its two sizes and its copy instructions: git cuts an insert
-// into chunks of at most 127 bytes, so a token in the raw delta can be split by an instruction byte.
-type literals struct {
-	r    *bufio.Reader
-	left int // of the current insert
-	hdr  bool
+// delta is where a read of a git delta stands: it has the size of its base and of its result, then copies from the base
+// and inserts.
+type delta struct {
+	sizes int // how many of the two sizes are read
+	skip  int // bytes still to come of a copy's offset and size, or of a delta that git doesn't take
+	left  int // of the current insert
 }
 
-func (l *literals) reset(r io.Reader) {
-	l.r.Reset(r)
-	l.left, l.hdr = 0, false
-}
-
-func (l *literals) Read(p []byte) (int, error) {
-	for !l.hdr { // the base's size and the result's, varints
-		for i := 0; i < 2; {
-			c, err := l.r.ReadByte()
-			if err != nil {
-				return 0, err
+// inserts appends to dst what the delta's next bytes b insert. git cuts an insert into chunks of at most 127 bytes, so
+// a token in the raw delta can be split by an instruction byte.
+func (d *delta) inserts(dst, b []byte) []byte {
+	for len(b) > 0 {
+		n := 1
+		switch c := b[0]; {
+		case d.sizes < 2: // a varint
+			if c < 0x80 {
+				d.sizes++
 			}
-			if c&0x80 == 0 {
-				i++
-			}
+		case d.skip > 0:
+			n = min(d.skip, len(b))
+			d.skip -= n
+		case d.left > 0:
+			n = min(d.left, len(b))
+			d.left -= n
+			dst = append(dst, b[:n]...)
+		case c >= 0x80: // a copy
+			d.skip = bits.OnesCount8(c & 0x7f)
+		case c == 0: // git takes no delta with this instruction
+			d.skip = math.MaxInt
+		default:
+			d.left = int(c)
 		}
-		l.hdr = true
+		b = b[n:]
 	}
-	for l.left == 0 {
-		op, err := l.r.ReadByte()
-		if err != nil {
-			return 0, err
-		}
-		if op&0x80 == 0 {
-			l.left = int(op)
-		} else if _, err := l.r.Discard(bits.OnesCount8(op & 0x7f)); err != nil { // a copy: its offset and size bytes
-			return 0, err
-		}
-	}
-	n, err := l.r.Read(p[:min(len(p), l.left)])
-	l.left -= n
-	return n, err
-}
-
-// looseObject: rel is a loose object's path in any git dir: .git, a bare repo, a separate git dir, the workspace itself
-// (#210). A file that only has the name fails zlib at once. No regexp: each match of one takes a 32 KiB buffer from a
-// pool that may be empty (#885).
-func looseObject(rel string) bool {
-	p := strings.Split(rel, "/")
-	n := len(p)
-	return n >= 3 && p[n-3] == "objects" && len(p[n-2]) == 2 && len(p[n-1]) >= 38 && len(p[n-1]) <= 62 &&
-		strings.Trim(p[n-2]+p[n-1], "0123456789abcdef") == ""
+	return dst
 }

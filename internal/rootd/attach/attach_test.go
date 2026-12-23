@@ -240,21 +240,6 @@ func TestScan(t *testing.T) {
 	}
 }
 
-// a loose object's path: "objects", 2 hex digits, and the 38 (SHA-1) to 62 (SHA-256) after them, in any dir
-func TestLooseObject(t *testing.T) {
-	h := strings.Repeat("0f", 31)
-	for rel, want := range map[string]bool{
-		"objects/ab/" + h[:38]: true, ".git/objects/ab/" + h: true, "a/b/objects/00/" + h[:39]: true,
-		"objects/ab/" + h[:37]: false, "objects/ab/" + h + "0": false, "objects/a/" + h[:38]: false, "objects/abc/" + h[:38]: false,
-		"xobjects/ab/" + h[:38]: false, "objects/ab/cd/" + h[:38]: false, "ab/" + h[:38]: false, h[:38]: false, "": false,
-		"objects/AB/" + h[:38]: false, "objects/ab/" + h[:38] + "g": false, "objects/ab/" + h[:38] + "\n": false,
-	} {
-		if got := looseObject(rel); got != want {
-			t.Errorf("%q: %v, want %v", rel, got, want)
-		}
-	}
-}
-
 // #210: ctime comes from the wall clock, so after it went back during a session a file the session changed can be dated
 // before the session's start. The scan then reads the whole workspace; a step forward changes nothing.
 func TestScanClockStep(t *testing.T) {
@@ -274,8 +259,8 @@ func TestScanClockStep(t *testing.T) {
 	}
 }
 
-// A token in a file name, a dir name, a symlink target, past 64 MiB of a file, or split across the 1 MiB read chunks
-// is a hit; no hit path carries the token.
+// A token in a file name, a dir name, a symlink target, past 64 MiB of a file, or split across two read chunks is a hit;
+// no hit path carries the token.
 func TestScanEverywhere(t *testing.T) {
 	ws := t.TempDir()
 	start := time.Now()
@@ -288,7 +273,7 @@ func TestScanEverywhere(t *testing.T) {
 	big.Write(make([]byte, 65<<20))
 	big.WriteString(access)
 	big.Close()
-	split := append(make([]byte, 1<<20-5), access...) // straddles the first chunk boundary
+	split := append(make([]byte, chunk+10), access...) // the first read is a chunk and the longest token, less a byte
 	os.WriteFile(filepath.Join(ws, "split"), split, 0o644)
 	hits, err := Scan(ws, start, []string{access, refresh})
 	if err != nil {
@@ -700,7 +685,7 @@ func TestScanPack(t *testing.T) {
 			t.Fatalf("%s: gc left loose objects %q", tc.name, loose)
 		}
 		got := packs(ws)
-		if len(got) != 1 || !packRe.MatchString(filepath.Base(got[0])) {
+		if len(got) != 1 || !strings.HasSuffix(got[0], ".pack") {
 			t.Fatalf("%s: hits %q, want the pack", tc.name, got)
 		}
 		p := filepath.Join(ws, got[0])
@@ -760,13 +745,14 @@ func TestInPackBudget(t *testing.T) {
 			}{{4, 1 << 19, nil}, {4, 1 << 20, errInflateCap}, {3 << 18, 1 << 19, errInflateCap}} {
 				body := append(bytes.Repeat([]byte("x"), tc.pad), access...)
 				p := packOf(20, packObj{3, bytes.Repeat([]byte("b"), tc.before)}, packObj{typ, body})
-				if got, err := m.inPack(bytes.NewReader(p), 20); got != (tc.err == nil) || err != tc.err {
+				if got, err := m.inPack(bytes.NewReader(p)); got != (tc.err == nil) || err != tc.err {
 					t.Errorf("type %d object after a %d-byte blob, the token at %d: found %v, %v; want %v", typ, tc.before, tc.pad, got, err, tc.err)
 				}
 			}
 		}
 		ws := t.TempDir()
-		want := []Hit{{Path: object(ws, 1, deflated(append(make([]byte, 1<<20), access...))), Unread: true}, {Path: "notes.md"}}
+		blob := slices.Concat([]byte("blob 1048617\x00"), make([]byte, 1<<20), []byte(access))
+		want := []Hit{{Path: object(ws, 1, deflated(blob)), Unread: true}, {Path: "notes.md"}}
 		os.WriteFile(filepath.Join(ws, "notes.md"), []byte(access), 0o644)
 		if hits, err := Scan(ws, time.Time{}, []string{access}); err != nil || !slices.Equal(hits, want) {
 			t.Fatalf("a token behind 1 MiB of zeros, and one in a file: %v %v, want %v", hits, err, want)
@@ -797,10 +783,9 @@ func TestInPackBudget(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			put  func(ws string, b []byte) string
-			in   func(m *matcher, r io.Reader) (bool, error)
+			in   func(m *matcher, f io.ReaderAt) (bool, error)
 			b    []byte
-		}{{"loose", func(ws string, b []byte) string { return object(ws, 1, b) }, (*matcher).inLoose, z},
-			{"in a pack", pack, func(m *matcher, r io.Reader) (bool, error) { return m.inPack(r, 20) }, inPack}} {
+		}{{"loose", func(ws string, b []byte) string { return object(ws, 1, b) }, (*matcher).inLoose, z}, {"in a pack", pack, (*matcher).inPack, inPack}} {
 			ws := t.TempDir()
 			want := []Hit{{Path: tc.put(ws, tc.b), Unread: true}}
 			var hits []Hit
@@ -856,11 +841,12 @@ func TestInPackBudget(t *testing.T) {
 	// the whole scan's bound: objects that are each well inside their own, and there each block counts too
 	t.Run("a workspace's objects", func(t *testing.T) {
 		inflateMax = 64 << 20
+		blob := append([]byte("blob 4194304\x00"), make([]byte, 4<<20)...)
 		for name, tc := range map[string]struct {
 			b  []byte
 			ok int // how many of it a scan reads
 		}{
-			"4 MiB of zeros":          {brokertest.Zlib(brokertest.EmptyBlocksAfter(make([]byte, 4<<20), 0), make([]byte, 4<<20)), 15},
+			"4 MiB of zeros":          {brokertest.Zlib(brokertest.EmptyBlocksAfter(blob, 0), blob), 15},
 			"1,024 blocks of nothing": {brokertest.Zlib(brokertest.EmptyBlocks(1241*1024/8), nil), 15},
 		} {
 			ws := t.TempDir()
@@ -878,7 +864,7 @@ func TestInPackBudget(t *testing.T) {
 	})
 }
 
-// laps hands out b in reads of n bytes, and times how long its reader takes from one read to the next.
+// laps hands out a file in reads of at most n bytes, and times how long its reader takes from one read to the next.
 type laps struct {
 	b       []byte
 	n, read int
@@ -886,16 +872,13 @@ type laps struct {
 	took    []time.Duration
 }
 
-func (l *laps) Read(p []byte) (int, error) {
+func (l *laps) ReadAt(p []byte, off int64) (int, error) {
 	if l.read > 0 {
 		l.took = append(l.took, time.Since(l.end))
 	}
-	n := copy(p, l.b[:min(l.n, len(l.b))])
-	if n == 0 {
-		return 0, io.EOF
-	}
-	l.b, l.read, l.end = l.b[n:], l.read+n, time.Now()
-	return n, nil
+	n, err := bytes.NewReader(l.b).ReadAt(p[:min(l.n, len(p))], off)
+	l.read, l.end = l.read+n, time.Now()
+	return n, err
 }
 
 // #123: an IDE task file, a nested repo, a gitdir file and the git dir it names, and a venv not named .venv each

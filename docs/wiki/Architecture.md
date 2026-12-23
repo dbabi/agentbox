@@ -543,7 +543,7 @@ Each service runs as its own Linux user, with only the access it needs.
   If one is, or rootd can't tell, tasks stay blocked, with an alert, until `agentbox attach rescan` finds none.
 - Then rootd scans the workspace for the login tokens the session held.
   rootd re-reads the login files on every change and every 2 seconds, so most token versions the CLI rotates away count too; one it replaces before rootd reads it is missed.
-  The scan reads git objects and packfiles.
+  The scan reads git objects and packfiles, whatever their names.
   Tasks stay blocked until the scan is clean, and a hit sends an alert.
   A git object built to keep the scan busy is a hit too: the scan stops partway, and a token may follow.
   `agentbox attach status` lists it as `not read to its end`. Delete the file, then run `agentbox attach rescan`.
