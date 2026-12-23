@@ -211,7 +211,9 @@ func TestAppTunnelsEnd(t *testing.T) {
 	if err := os.Remove(filepath.Join(r.s.Egress, "app-7.list")); err != nil {
 		t.Fatal(err)
 	}
-	r.s.Recheck()
+	if l := logged(r.s.Recheck); !strings.Contains(l, " app-7 CONNECT "+e+": app-7's lists no longer allow it: the tunnel closes\n") {
+		t.Errorf("the recheck logs %q", l)
+	}
 	if alive(seven) || !alive(eight) || !alive(task) {
 		t.Fatal("app 7's list went: its tunnel must close, and app 8's and the task's stay")
 	}

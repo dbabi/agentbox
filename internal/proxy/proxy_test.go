@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -619,6 +620,16 @@ func TestHalfClosedTunnelEnds(t *testing.T) {
 	}
 }
 
+// logged is what f logs.
+func logged(f func()) string {
+	var b strings.Builder
+	w := log.Writer()
+	log.SetOutput(&b)
+	f()
+	log.SetOutput(w) // from here on no other goroutine writes to b
+	return b.String()
+}
+
 // A tunnel lasts only while its agent's lists allow its entry (#365). rootd's refill cuts an entry's flows only once no
 // list names it, so Recheck closes the tunnel of an agent whose list dropped an entry that another agent's list still
 // names, and keeps the other agent's; a list that doesn't load allows nothing, as at CONNECT.
@@ -658,7 +669,10 @@ func TestRecheckClosesLostEntries(t *testing.T) {
 		}
 	}
 	write("ga.list", "other.example.com:443\n")
-	r.s.Recheck()
+	// hack/proxy-gate.sh waits for this line in the proxy's journal
+	if l := logged(r.s.Recheck); !strings.Contains(l, " task "+tid+" CONNECT registry.example.com:443: agent ga's lists no longer allow it: the tunnel closes\n") {
+		t.Errorf("the recheck logs %q", l)
+	}
 	if up(a) {
 		t.Error("ga's tunnel outlived the entry ga's list dropped")
 	}

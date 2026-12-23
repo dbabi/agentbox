@@ -231,7 +231,11 @@ func (s *Server) Recheck() {
 	defer s.mu.Unlock()
 	for c, t := range s.tunnels {
 		if !t.allowed(l, t.e) {
-			log.Printf("%s CONNECT %s: its lists no longer allow it: the tunnel closes", t.Holder, t.e)
+			whose := "agent " + t.Agent
+			if t.App != 0 {
+				whose = t.String()
+			}
+			log.Printf("%s CONNECT %s: %s's lists no longer allow it: the tunnel closes", t.Holder, t.e, whose)
 			s.cut(c, t)
 		}
 	}
