@@ -16,7 +16,8 @@
 #          nothing (#736). app.status of gt's own app is rootd's read of its row, with no INTENT; gc's app and a missing
 #          name get the same NOT_FOUND_OR_NOT_OWNED bytes from rootd, 200 ms or more after the request (#746). An op
 #          rootd has no executor for, disk.usage, is FLOOR_NEVER{never_available}. With AGENTBOX_TEST_AUDIT_RAW=1 rootd
-#          sends the body unhashed: auditd NACKs the INTENT and no effect runs. An INTENT carrying a secret (secret.set's
+#          sends the body unhashed: auditd NACKs the INTENT and no effect runs. With no test effect, file.write runs
+#          rootd's own executor: the file lands in gt's app store (#28). An INTENT carrying a secret (secret.set's
 #          drop-class value) or an unhashed gh.* body is NACKed too, and no RESULT can follow it. No refused value is
 #          in the audit dir. A line of 256 MiB gets CAP_REACHED{body_bytes}. A task that holds its gate socket's 8
 #          connections gets CAP_REACHED{connections} at once for a ninth, and 200 more each get it or a close; another
@@ -206,8 +207,11 @@ check "an INTENT with an unhashed gh.pr.comment body is NACKed BAD_RECORD" '
   grep -qF "/args/body: hash-class field not in {sha256, len} form" /tmp/gate-a && ! grep -rqF gate-unhashed-3 $A'
 
 check "rootd back without the test hooks, but for the launch it skips" 'rootd_env'
-check "  ... and without an effect a valid file.write is FLOOR_NEVER (rule floor.not_built), no INTENT" 'denied FLOOR_NEVER "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"file.write\",\"params\":{\"path\":\"/srv/gt/a\",\"content\":\"x\"}}" &&
-  logged floor.not_built'
+check "  ... and without the test effect, a valid file.write runs rootd's own executor (#28): the file lands in gt's app store, the app's, with INTENT then RESULT" 'i=$(intents) e=$(effects)
+  call "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"file.write\",\"params\":{\"path\":\"/srv/gt/a\",\"content\":\"x\"}}" &&
+  id=$(sed -n "s/.*\"opId\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p" /tmp/gate-reply) && [ -n "$id" ] && d=$(dirname /srv/app-*/a) && [ "$(cat $d/a)" = x ] &&
+  [ "$(stat -c %U $d/a)" = "app-${d##*-}" ] && [ "$(effects)" = "$e" ] && [ "$(intents)" = $((i+1)) ] &&
+  cat $A/seg-*.jsonl | grep "\"opId\":\"$id\"" | tail -1 | grep -q "\"type\":\"RESULT\".*\"status\":\"executed\""'
 # --- #115: a task's gate socket at its connection cap ---
 cat > /tmp/gate-conns.py <<'PY'
 # gate-conns.py SOCK OTHER: a memory.write line a byte over its cap on SOCK, then a line of 256 MiB; 8 served connections

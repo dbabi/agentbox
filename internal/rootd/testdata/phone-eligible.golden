@@ -168,6 +168,7 @@ workspace.restore human: get not_found, approve refused
 workspace.snapshot agent: get not_found, approve refused
 workspace.snapshot human: get not_found, approve refused
 workspace.restore agent, a tainted snapshot: get not_found, approve refused
+file.write agent, a creation: get not_found, approve refused
 ask.batch batch: get not_found, approve refused
 repo.push batch member: get not_found, approve refused
 gh.pr.create batch member: get not_found, approve refused

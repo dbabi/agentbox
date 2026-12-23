@@ -130,14 +130,14 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/decide/` | agentboxd's client of decide, the local model that rates how risky an operation looks: the request it sends, its agent turns and the verdict code makes from the model's answer. `decidetest/` stands in for the model in the tests and the decide gate. |
 | `internal/mcp/` | `agentbox mcp`, the MCP server that a task's agent CLI runs. Every gate reply passes a check inside the task before a tool or the model sees it. |
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent and app accounts, the task container and its seccomp profile, and interactive sessions. |
-| `internal/controlpaths/`, `internal/wsfs/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. The workspace credential scan, and the image check before every `podman load`. |
+| `internal/controlpaths/`, `internal/wsfs/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. The workspace credential scan, and the image check before every `podman load`. |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/`, `image/task/` | The task environment, the in-task forwarders and `agentbox why`, the witness pipe, and the test task image. |
 | `internal/proxy/`, `internal/dial/` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share, which asks the root daemon and dials only its addresses. |
 | `internal/keys/`, `internal/broker/`, `internal/budgets/` | The keys broker: request schemas, the key, the reply scan and spend. `broker/` is the per-task socket server that it and the git service run on. `budgets/` reads `budgets.toml`: the box's caps and the agents' daily shares. |
 | `internal/llm/` | The local LLM's pinned model: its fetch in `fetch/`, and the root step that installs it. It also waits until the two instances that load the model are ready. No release ships the model. |
 | `internal/proxy/gocache/`, `internal/taskrun/gomodfilter/` | The Go module cache the proxy keeps for each agent, and its in-task filter. |
 | `internal/git/`, `internal/canary/` | The git service: local repos, the push hook, the remotes, GitHub writes and their reconcile, and taint. Each task's canary and the scan that finds it. |
-| `internal/approval/`, `internal/jcs/`, `internal/render/`, `internal/escape/` | `approval/` is what an approval signs: a pending operation P and its hash H. `jcs/` is the canonical JSON (RFC 8785) that H covers. `render/` makes the text a human reads before signing, and `escape/` escapes the agent's text in it. |
+| `internal/approval/`, `internal/jcs/`, `internal/render/`, `internal/escape/`, `internal/linediff/` | `approval/` is what an approval signs: a pending operation P and its hash H. `jcs/` is the canonical JSON (RFC 8785) that H covers. `render/` makes the text a human reads before signing, and `escape/` escapes the agent's text in it. `linediff/` makes the line diff a file write's approval shows. |
 | `internal/sshsig/`, `internal/webauthn/`, `internal/sshd/` | `sshsig/` checks an approver's SSH signature, and `webauthn/` a phone's passkey. `sshd/` writes the sshd drop-in that keeps SSH agent forwarding to the box off. |
 | `internal/approvald/` | `agentbox-approvald`: the phone's approval page and the relay of its three calls to rootd. `page/` holds the page, and `wire/` the grammar of those calls. |
 | `internal/appspec/`, `internal/image/pull/` | `appspec/` reads an app's manifest, `agentbox-app.json`, and its `Containerfile`. It refuses any key or instruction it does not know. `image/pull/` fetches the base images an app build may start from, each pinned by digest. |
@@ -180,6 +180,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `onfailure.go` | `onfailure` |
 | `pull.go` | `app base` and `osbuild pull` |
 | `apprun.go` | `app-exec` and `app-shim`, the two programs that run in an app's pod |
+| `file.go` | `file revert` |
 | `model.go` | `model` |
 | `proxy.go` | `proxy` |
 | `keys.go` | `keys` and `secret` |
@@ -389,6 +390,7 @@ Then run the gate that covers what you changed:
 | `internal/proxy/gocache/`, `internal/taskrun/gomodfilter/` | `hack/gocache-gate.sh`, then `hack/proxy-gate.sh` |
 | `internal/git/`, `cmd/agentbox/git.go`, the git service's ops in `internal/rootd/` | `hack/git-gate.sh` |
 | `internal/canary/` | `hack/git-gate.sh` and `hack/keys-gate.sh` |
+| `internal/wsfs/write*.go`, `internal/linediff/`, `file.write` in `internal/rootd/`, `cmd/agentbox/file.go` | `hack/filewrite-gate.sh` |
 | `hack/release/`, `install/install.sh` | `hack/gate.sh none`. Every install gate builds test releases, and firstboot installs one. |
 | `systemd/` | `hack/apply-gate.sh tpm2 install setup cycles`. The health timer commits each trial. |
 | `hack/vm.sh`, `hack/remaster-iso.sh`, `hack/SHA256SUMS` | `hack/gate.sh none`. Add `hack/gate.sh none bios` if the change touches the amd64 VM. |

@@ -966,8 +966,11 @@ func TestPhoneIneligible(t *testing.T) {
 		for _, agent := range []bool{true, false} {
 			kind := map[bool]string{true: "agent", false: "human"}[agent]
 			var bound map[string]any
-			if o.Name == "workspace.restore" {
+			switch o.Name {
+			case "workspace.restore":
 				bound = map[string]any{"snapshotTaint": 0}
+			case "file.write":
+				bound = map[string]any{"previousSha256": sha("old")} // it replaces a file, whose copy it keeps (#28)
 			}
 			if id, ok := x.anyRow(t, o, agent, bound, nil); ok {
 				try(o.Name, kind, id)
@@ -979,6 +982,10 @@ func TestPhoneIneligible(t *testing.T) {
 	o, _ := ops.Lookup("workspace.restore")
 	id, _ := x.anyRow(t, o, true, map[string]any{"snapshotTaint": 1}, nil)
 	try(o.Name, "agent, a tainted snapshot", id)
+	// a file.write that creates its file keeps no copy, so another write can't revert it: CLI only (#28)
+	o, _ = ops.Lookup("file.write")
+	id, _ = x.anyRow(t, o, true, map[string]any{"previousSha256": "absent"}, nil)
+	try(o.Name, "agent, a creation", id)
 	// an ask.batch and its two members, each the P whose H the batch lists
 	batch := ids.New(ids.Pending)
 	var members []approval.Member
