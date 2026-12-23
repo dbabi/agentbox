@@ -1,0 +1,11 @@
+# The nightly maintenance run (ARCHITECTURE.md §3.3 Updates, #739): at 03:00, and never later to catch up on one a
+# powered-off box missed.
+[Unit]
+Description=agentbox nightly maintenance at 03:00
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,17 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: test
+Suite: proposed
+Codename: resolute
+Date: Sat, 19 Dec 2026  3:57:29 UTC
+SHA256:
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 0 main/binary-arm64/Packages
+-----BEGIN PGP SIGNATURE-----
+
+iJEEARYIADkWIQT4pIcnE7PdeTepSwrmAMJiB6E4hAUCayYnVhsUgAAAAAAEAA5t
+YW51MiwyLjUrMS4xMiwwLDMACgkQ5gDCYgehOIRxJgEAk4M3iFWHYKpq/2xFx1xX
+VsvdU0YC1crYrVaWtHQAgqIBAKhkG+SChidSvyPSSDHMhwMSF1CWCmbX/kpnDJSp
+Zw8P
+=1cJO
+-----END PGP SIGNATURE-----

@@ -69,20 +69,20 @@ memory.write clean: run; agentboxd runs it, not built in this release: UNKNOWN_O
 memory.write tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}; agentboxd runs it, not built in this release: UNKNOWN_OP
 net.allow_domain clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
 net.allow_domain tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
-os.generations clean: run; no executor in this release: FLOOR_NEVER{never_available}
-os.generations tainted: run; no executor in this release: FLOOR_NEVER{never_available}
-os.pkg.install clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-os.pkg.install tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-os.pkg.remove clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-os.pkg.remove tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.generations clean: run
+os.generations tainted: run
+os.pkg.install clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+os.pkg.install tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
+os.pkg.remove clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+os.pkg.remove tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 os.rollback clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
 os.rollback tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
 os.unit.disable clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
 os.unit.disable tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
 os.unit.enable clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
 os.unit.enable tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-pkg.search clean: run; no executor in this release: FLOOR_NEVER{never_available}
-pkg.search tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+pkg.search clean: run
+pkg.search tainted: run
 repo.create clean: run
 repo.create tainted: run
 repo.merge clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}

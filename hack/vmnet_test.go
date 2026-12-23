@@ -27,21 +27,7 @@ var (
 // must see none of them: libslirp 4.9.1 (Ubuntu 26.04's) connects to each address as given. As a control, the guest
 // then connects to 10.0.2.2:FWD, a forward, which must reach 127.0.0.1:FWD, so libslirp took the guest's frames.
 func TestVMNetLoopback(t *testing.T) {
-	flags, err := exec.Command("pkg-config", "--cflags", "--libs", "slirp").Output()
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatal("CI needs libslirp-dev, libglib2.0-dev and pkgconf")
-		}
-		t.Skip("libslirp not found")
-	}
-	v, _ := exec.Command("pkg-config", "--modversion", "slirp").Output()
-	t.Logf("libslirp %s", bytes.TrimSpace(v))
-	vmnet := filepath.Join(t.TempDir(), "vmnet")
-	cc := append([]string{"-O2", "-Wall", "-o", vmnet, filepath.Join("vmnet", "vmnet.c")}, strings.Fields(string(flags))...)
-	if b, err := exec.Command("cc", cc...).CombinedOutput(); err != nil {
-		t.Fatalf("cc: %v\n%s", err, b)
-	}
-
+	vmnet := buildVMNet(t)
 	hits := make(chan string, 64)
 	tcp := func(l net.Listener) {
 		for {
@@ -118,6 +104,45 @@ func TestVMNetLoopback(t *testing.T) {
 		default:
 			return
 		}
+	}
+}
+
+// buildVMNet builds hack/vmnet against this host's libslirp, as hack/vm.sh does, and returns its path.
+func buildVMNet(t *testing.T) string {
+	t.Helper()
+	flags, err := exec.Command("pkg-config", "--cflags", "--libs", "slirp").Output()
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("CI needs libslirp-dev, libglib2.0-dev and pkgconf")
+		}
+		t.Skip("libslirp not found")
+	}
+	v, _ := exec.Command("pkg-config", "--modversion", "slirp").Output()
+	t.Logf("libslirp %s", bytes.TrimSpace(v))
+	vmnet := filepath.Join(t.TempDir(), "vmnet")
+	cc := append([]string{"-O2", "-Wall", "-o", vmnet, filepath.Join("vmnet", "vmnet.c")}, strings.Fields(string(flags))...)
+	if b, err := exec.Command("cc", cc...).CombinedOutput(); err != nil {
+		t.Fatalf("cc: %v\n%s", err, b)
+	}
+	return vmnet
+}
+
+// TestVMNetPortBusy: the previous boot's network child can hold the SSH port for a moment after its QEMU exits and its
+// pidfile goes, so a gate that boots again at once finds the port busy. vmnet waits for it, here 1 s, and starts.
+func TestVMNetPortBusy(t *testing.T) {
+	vmnet := buildVMNet(t)
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	time.AfterFunc(time.Second, func() { l.Close() })
+	start := time.Now()
+	if b, err := exec.Command(vmnet, port, "--", "true").CombinedOutput(); err != nil {
+		t.Fatalf("vmnet with its SSH port busy for 1 s: %v\n%s", err, b)
+	}
+	if d := time.Since(start); d < time.Second {
+		t.Errorf("vmnet ended %v after its start, before the port was free", d)
 	}
 }
 

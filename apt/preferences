@@ -1,0 +1,9 @@
+# Tailscale's repository gives only tailscale (ARCHITECTURE.md §3.3), under the release's SHA256SUMS: every other
+# package it lists is never a candidate.
+Package: *
+Pin: origin "pkgs.tailscale.com"
+Pin-Priority: -1
+
+Package: tailscale
+Pin: origin "pkgs.tailscale.com"
+Pin-Priority: 500

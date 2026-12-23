@@ -40,7 +40,8 @@
 #          reconcile. A root writer filling cas/.stage gets EDQUOT at that limit while control state outside 2/0 still
 #          writes 100 MiB. Planted orphans (objects no row names in ctx/ and files/, a staging leftover, a pnd_ ref and
 #          reservation with no row, a row with no object) go at rootd's start, and again, planted while rootd runs with
-#          --sweep-interval 5s, at its next sweep tick; an untracked plan dir in debs/ stays both times.
+#          --sweep-interval 5s, at its next sweep tick; so does an untracked plan dir in debs/, since the root CLI
+#          keeps its plans in os/plans/, out of CAS (#739).
 # A run with ntfy first checks that ntfy.sh answers from here, before install, and the ntfy block checks it from the
 # box after the reboot (hack/preflight.sh, #147); there each check that needs ntfy.sh prints ENV, not FAIL, when it
 # doesn't answer. PREFLIGHT_NTFY=host:port (test only) points the first check elsewhere. PASS/FAIL/ENV lines go to
@@ -352,7 +353,7 @@ check "#738 a root writer filling cas/.stage gets EDQUOT at the 1 GiB limit" 'e=
 check "  ... while control state outside 2/0 still writes 100 MiB" 'mkdir -p $M/audit && dd if=/dev/urandom of=$M/audit/gate-cas bs=1M count=100 conv=fsync &&
   [ $(stat -c %s $M/audit/gate-cas) = $((100 << 20)) ]'
 rm -f $M/cas/.stage/gate-fill $M/audit/gate-cas; btrfs filesystem sync $M
-# orphans: each kind the sweep drops, and an untracked plan dir it spares
+# orphans: each kind the sweep drops, an untracked plan dir in debs/ among them (#739)
 D1=$(printf o1 | sha256sum | cut -c1-64) D2=$(printf o2 | sha256sum | cut -c1-64) D3=$(printf o3 | sha256sum | cut -c1-64)
 D4=$(printf o4 | sha256sum | cut -c1-64) DP=$(printf plan | sha256sum | cut -c1-64) H=pnd_0GATE000000000000000000000
 # plant: each orphan is made whole in cas/gate-plant, a name the sweep leaves alone, then renamed into place, so a sweep
@@ -365,16 +366,16 @@ plant() {
   sql "insert or ignore into cas_reservations values(?, ?, ?, 5, 1)" $H debs gate >/dev/null &&
   sql "insert or ignore into cas values(?, ?, 3, 1)" file $D4 >/dev/null
 }
-# gone: no orphan, staging leftover, dangling ref or reservation, or object of either is left; the plan dir stays
+# gone: no orphan, staging leftover, untracked plan dir, dangling ref or reservation, or object of either is left
 gone() { [ ! -e $M/cas/ctx/$D1 ] && [ ! -e $M/cas/files/$D2 ] && [ ! -e $M/cas/.stage/${H}.t ] && [ ! -e $M/cas/ctx/$D3 ] &&
   [ "$(sql "select (select count(*) from cas_refs where holder=?) + (select count(*) from cas_reservations where holder=?) + (select count(*) from cas where digest in (?, ?))" $H $H $D3 $D4)" = 0 ] &&
-  [ -f $M/cas/debs/$DP/plan.json ]; }
-check "#738 planted orphans: an object no row names in ctx/ and files/, a staging leftover, a pnd_ ref and reservation with no row, a row with no object" 'plant'
-check "  ... rootd's start sweeps them, and spares the untracked plan dir in debs/" 'systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd && gone'
+  [ ! -e $M/cas/debs/$DP ]; }
+check "#738 planted orphans: an object no row names in ctx/ and files/, a staging leftover, a pnd_ ref and reservation with no row, a row with no object, and an untracked plan dir in debs/ (#739)" 'plant'
+check "  ... rootd's start sweeps them, the plan dir in debs/ too" 'systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd && gone'
 RS=/run/systemd/system/agentbox-rootd.service.d
 mkdir -p $RS && printf '[Service]\nExecStart=\nExecStart=%s rootd --sweep-interval 5s\n' $A > $RS/50-gate-cas.conf && systemctl daemon-reload
 check "  ... rootd with a 5 s sweep" 'systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd && systemctl show -P ExecStart agentbox-rootd.service | grep -q "sweep-interval 5s"'
-check "  ... orphans planted while it runs go at its next sweep tick, and the plan dir stays" 'plant || exit 1; for i in $(seq 30); do gone && break; sleep 1; done; gone'
+check "  ... orphans planted while it runs go at its next sweep tick, the plan dir too" 'plant || exit 1; for i in $(seq 30); do gone && break; sleep 1; done; gone'
 rm -f $RS/50-gate-cas.conf; systemctl daemon-reload; systemctl restart agentbox-rootd.service ntfy.service
 rm -rf $M/cas/debs/$DP
 printf '' > /tmp/gate-cas.toml

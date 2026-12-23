@@ -380,6 +380,10 @@ func matchKey(o ops.Op, b binding) (string, error) {
 	switch o.Name {
 	case "net.allow_domain":
 		delete(bound, "secrets")
+	case "os.pkg.install", "os.pkg.remove":
+		// the words, not the closure (#739): a quote plans nothing, so only the words give it the submit's key, and a
+		// human's denial of the words holds in the task whatever snapshot a retry would plan against
+		bound = nil
 	case "workspace.restore":
 		delete(bound, "preRestore")
 	}
