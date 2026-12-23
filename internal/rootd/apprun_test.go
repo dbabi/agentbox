@@ -1,7 +1,6 @@
 package rootd
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,8 +23,9 @@ import (
 
 // fakeRuntime is a test server's app runtime: temp dirs for the Quadlet dirs, run dirs and cgroups, and a systemctl
 // that records each call and makes or empties each app unit's cgroup as a start and a stop would. fail names a unit
-// whose start fails, with the ExecMainStatus its show then reports. manager is each user@'s ActiveState, active by
-// default, and onStop runs at each stop of a pod.
+// whose start fails, with the ExecMainStatus its show then reports. manager is each user@'s ActiveState at the watch's
+// first look, its second and so on, the last for good, and looks counts them: active by default. onStop runs at each
+// stop of a pod.
 type fakeRuntime struct {
 	t       *testing.T
 	s       *server
@@ -33,7 +33,8 @@ type fakeRuntime struct {
 	calls   []string
 	fail    map[string]int64
 	dirs    []string // the dirs MakeDir made, with owner and gid
-	manager string
+	manager []string
+	looks   int
 	onStop  func()
 }
 
@@ -91,6 +92,20 @@ func (f *fakeRuntime) call(c string) {
 	f.mu.Unlock()
 }
 
+// setManager sets each user@'s ActiveState, one for each look of the watch's from here on.
+func (f *fakeRuntime) setManager(states ...string) {
+	f.mu.Lock()
+	f.manager, f.looks = states, 0
+	f.mu.Unlock()
+}
+
+// looked: the watch has looked at a user manager n times since setManager.
+func (f *fakeRuntime) looked(n int) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.looks >= n
+}
+
 // callsNow are the calls so far, and none after.
 func (f *fakeRuntime) take() []string {
 	f.mu.Lock()
@@ -111,7 +126,11 @@ func (f *fakeRuntime) systemctl(args ...string) ([]byte, error) {
 	if len(args) == 5 && args[0] == "show" && strings.HasPrefix(args[4], "user@") { // the watch's look at the manager
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return []byte(cmp.Or(f.manager, "active") + "\n"), nil
+		f.looks++
+		if len(f.manager) == 0 {
+			return []byte("active\n"), nil
+		}
+		return []byte(f.manager[min(f.looks, len(f.manager))-1] + "\n"), nil
 	}
 	f.call(strings.Join(args, " "))
 	if len(args) < 4 || args[0] != "--user" {
@@ -578,25 +597,34 @@ func TestAppWatch(t *testing.T) {
 		t.Errorf("a start since: row %s, %d failures in all", cur.State, strings.Count(g.chain(), `"reason":"app_failed"`))
 	}
 	// a pod that stops with its user manager, as at a shutdown or rootd's restart: no failure, and the row stays running
-	f.mu.Lock()
-	f.manager = "deactivating"
-	f.mu.Unlock()
+	f.setManager("deactivating")
 	f.setLive(a, apprun.AppUnit(a), false)
 	time.Sleep(1500 * time.Millisecond)
 	if cur, _ := accounts.LookupApp(g.s.db, 1, "a"); cur.State != "running" || strings.Count(g.chain(), `"reason":"app_failed"`) != 1 {
 		t.Errorf("a pod stopped with its manager: row %s, %d failures in all", cur.State, strings.Count(g.chain(), `"reason":"app_failed"`))
 	}
-	// one whose user manager was killed is the app's failure: nothing starts that manager again but a start
-	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
-		t.Fatal(rep)
-	}
-	f.mu.Lock()
-	f.manager = "failed"
-	f.mu.Unlock()
-	f.setLive(a, apprun.AppUnit(a), false)
-	waitFor(t, func() bool { return strings.Count(g.chain(), `"reason":"app_failed"`) == 2 })
-	if cur, _ := accounts.LookupApp(g.s.db, 1, "a"); cur.State != "failed" {
-		t.Errorf("a killed manager: row %s", cur.State)
+	// one whose user manager was killed is the app's failure: nothing starts that manager again but a start. A killed
+	// manager says deactivating until the pod's last process is gone, and the watch may look before that. One that is up
+	// again after it said so was restarted, and its pod with it
+	for _, c := range []struct {
+		manager []string
+		row     string
+	}{{[]string{"failed"}, "failed"}, {[]string{"deactivating", "failed"}, "failed"}, {[]string{"deactivating", "active"}, "running"}} {
+		n := strings.Count(g.chain(), `"reason":"app_failed"`)
+		if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true {
+			t.Fatal(rep)
+		}
+		f.setManager(c.manager...)
+		f.setLive(a, apprun.AppUnit(a), false)
+		waitFor(t, func() bool { return f.looked(len(c.manager)) })
+		if c.row == "failed" {
+			waitFor(t, func() bool { return strings.Count(g.chain(), `"reason":"app_failed"`) == n+1 })
+		} else {
+			time.Sleep(200 * time.Millisecond)
+		}
+		if cur, _ := accounts.LookupApp(g.s.db, 1, "a"); cur.State != c.row || c.row != "failed" && strings.Count(g.chain(), `"reason":"app_failed"`) != n {
+			t.Errorf("a manager %v: row %s, %d failures in all", c.manager, cur.State, strings.Count(g.chain(), `"reason":"app_failed"`))
+		}
 	}
 }
 

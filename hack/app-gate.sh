@@ -55,7 +55,8 @@
 #          the drop-in it runs again; a restart of rootd or the firewall and a rootd crash leave it running and
 #          watched; a rootd crash during an app.restart leaves the op settled and the app's row, units and run dirs in
 #          agreement; one between an approved app.stop's INTENT and its first step (AGENTBOX_TEST_CRASH) ends it failed,
-#          and web runs on; its user manager killed is one ALERT app_failed, and app.start runs it again.
+#          and web runs on; its user manager killed is one ALERT app_failed, also when the manager takes 3 s to end, and
+#          app.start runs it again.
 # ingress  rb's first deploy of two reaches its port 127.0.0.1:45000+M with no reboot. Only PID 1 listens on each app's
 #          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; the
 #          port tuples are in nft and fwcheck passes; root and an agentbox-admin member reach the app, nobody and
@@ -642,12 +643,14 @@ f=$(final $id 120); echo "$f $(rsn $id), row $(app ra web state), units $(units 
 [ "$f" = failed ] && [ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ]; r=$?
 rm -f $RS/agentbox-rootd.service.d/60-app-cut.conf $CM-intent; systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && exit $r
 EOF
-  # rootd, which the check above restarted, starts web in its turn: a manager killed before that only comes up again
-  vcheck "runtime: the app's user manager killed takes its pod down: one ALERT app_failed, the row failed; then app.start runs the app again, though podman's state held the dead containers" <<'EOF'
+  # rootd, which the check above restarted, starts web in its turn: a manager killed before that only comes up again.
+  # ExecStopPost makes this one take 3 s to end: rootd's watch, which looks each second, finds the pod gone before that
+  vcheck "runtime: the app's user manager killed takes its pod down, though it takes 3 s to end: one ALERT app_failed, the row failed; then app.start runs the app again, though podman's state held the dead containers" <<'EOF'
 m=$(app ra web m) u=$(auid ra web) a0=$(alerts app_failed) t=$(tnew ra) && [ -n "$t" ] || exit 1
 i=0; until journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -P InvocationID agentbox-rootd.service)" -o cat --no-pager | grep -q "(app-$m) runs image"; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done
-systemctl kill -s KILL --kill-whom=main user@$u.service || exit 1
-i=0; until [ "$(app ra web state)" = failed ] && [ "$(alerts app_failed)" -gt "$a0" ]; do i=$((i+1)); [ $i -lt 30 ] || { echo "row $(app ra web state)"; exit 1; }; sleep 1; done
+d=$RS/user@$u.service.d; mkdir -p $d && printf '[Service]\nExecStopPost=/bin/sleep 3\n' > $d/50-gate.conf && systemctl daemon-reload && systemctl kill -s KILL --kill-whom=main user@$u.service || exit 1
+i=0; until [ "$(app ra web state)" = failed ] && [ "$(alerts app_failed)" -gt "$a0" ]; do i=$((i+1)); [ $i -lt 30 ] || { echo "row $(app ra web state)"; break; }; sleep 1; done
+rm -r $d && systemctl daemon-reload && [ $i -lt 30 ] || exit 1
 ! pgrep -u $u -f '^/app/probe' && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(units ra web)" = "active active active " ] &&
   get http://127.0.0.1:$(aport ra web)/ | grep -qx 'probe ok' && [ $(( $(alerts app_failed) - a0 )) = 1 ] && [ -z "$(systemctl --failed --no-legend --plain)" ] &&
   journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep "app-$m: .*its podman state goes, as at a reboot" | tail -1 | cut -c1-300 | grep .
