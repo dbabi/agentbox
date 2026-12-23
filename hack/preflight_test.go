@@ -82,10 +82,12 @@ func TestGatePreflight(t *testing.T) {
 	})
 
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "hack", "llm-gate"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{"llm-gate", "phone-gate"} {
+		if err := os.MkdirAll(filepath.Join(root, "hack", d), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osplan-gate.sh", "osfloor-gate.sh", "apply-gate.sh", "keys-gate.sh", "app-gate.sh", "llm-gate/model.sh", "preflight.sh"} {
+	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osplan-gate.sh", "osfloor-gate.sh", "apply-gate.sh", "keys-gate.sh", "app-gate.sh", "llm-gate/model.sh", "phone-gate/host.sh", "preflight.sh"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

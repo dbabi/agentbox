@@ -287,7 +287,7 @@ func (g *gitRig) taintTask(t *testing.T, task string) {
 
 // #747: each refusal comes before any P and leaves no copy or object in cas/: a second deploy while the first asks
 // (own_cas_pending), each cap (context_too_large), a link, a bad name, a missing file, each manifest and Containerfile
-// refusal, tailnet:443, a vendor or deputy host, and, until #749 and #750, an exposure or egress.
+// refusal, tailnet:443, a vendor or deputy host, and, until #750, egress.
 func TestDeployRefusals(t *testing.T) {
 	g := newDeployRig(t)
 	saved := [2]int{ctxEntries, ctxDepth}
@@ -319,8 +319,6 @@ func TestDeployRefusals(t *testing.T) {
 			code: "FLOOR_NEVER", what: "vendor_host"},
 		{name: "a deputy host", files: map[string]string{appspec.ManifestFile: `{"v":1,"port":8000,"exposure":"none","egress":["proxy.golang.org:443"]}`},
 			code: "HUMAN_ONLY", what: "deputy_host"},
-		{name: "an exposure, until #749", files: map[string]string{appspec.ManifestFile: `{"v":1,"port":8000,"exposure":"tailnet","egress":[]}`},
-			code: "FLOOR_NEVER", what: "never_available"},
 		{name: "egress, until #750", files: map[string]string{appspec.ManifestFile: `{"v":1,"port":8000,"exposure":"none","egress":["api.example.com:443"]}`},
 			code: "FLOOR_NEVER", what: "never_available"},
 		{name: "USER", files: map[string]string{appspec.ContainerfileFile: "FROM " + g.base + "\nUSER app\n"}, code: "INVALID_ARGS", ptr: "/context/USER"},
