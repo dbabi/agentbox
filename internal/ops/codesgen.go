@@ -333,8 +333,11 @@ func validateCodes(t []CodeDef, gen []Code) []error {
 			}
 		}
 		for k, m := range c.WhatMsg {
-			if !slices.ContainsFunc(c.Whats, func(x What) bool { return x.Name == k }) || m == "" || len(m) > MaxMsg || !printable([]byte(m)) {
-				bad("message for unknown what %q, or not printable of 1 to %d bytes", k, MaxMsg)
+			if !slices.ContainsFunc(c.Whats, func(x What) bool { return x.Name == k }) {
+				bad("message for unknown what %q", k)
+			}
+			if m == "" || len(m) > MaxMsg || !printable([]byte(m)) {
+				bad("what %q needs a printable message of 1 to %d bytes", k, MaxMsg)
 			}
 		}
 		if slices.Contains(c.Remedy, RemRetry) && c.AfterMs == 0 {
