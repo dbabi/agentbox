@@ -221,6 +221,8 @@ func (m *taskImages) ensure(ctx context.Context) error {
 			return err
 		}
 		log.Printf("task image: %s built and recorded in %d s: %s", im.ID, int(time.Since(t0).Seconds()), im.Config)
+	} else {
+		m.prune(r.ID + ".tar") // the inputs of a build that a restart or a rollback ended
 	}
 	names, err := m.agents()
 	if err != nil {

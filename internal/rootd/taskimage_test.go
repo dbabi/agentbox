@@ -224,6 +224,7 @@ func TestTaskImagePending(t *testing.T) {
 	if im, err = r.m.recorded(); err != nil || im.Config != cfgOf("one") || im.SHA256 != sumHex("one") || im.Release != "0.7.0" || im.Built == 0 {
 		t.Errorf("recorded %+v, %v", im, err)
 	}
+	must(t, os.MkdirAll(filepath.Join(r.m.dir, im.ID, "debs"), 0o755)) // the inputs of a second build that a restart ended
 	r.ensure(t)
 	if es, _ := os.ReadDir(r.m.dir); r.builds != 1 || len(es) != 1 || es[0].Name() != im.ID+".tar" {
 		t.Errorf("%d builds, the image dir holds %v", r.builds, es)
@@ -471,7 +472,6 @@ func TestTaskImageAlert(t *testing.T) {
 	}
 	// auditd down: the record waits in the outbox
 	r.boot("0.9.0")
-	r.set(func() {})
 	r.rig.mu.Lock()
 	r.auditUp = false
 	r.rig.mu.Unlock()

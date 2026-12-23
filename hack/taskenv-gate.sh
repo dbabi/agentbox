@@ -4,9 +4,9 @@
 #   hack/taskenv-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, the CLI and the units arrive
 #          the real way.
-# checks   builds hack/gate-image on the box and loads it into two agents' podman (`agentbox agent add`, rootd's agent.add);
-#          rootd launches it for them instead of the stub image (AGENTBOX_TEST_TASK_IMAGE). Every task is started with
-#          `agentbox task new`, dispatched by agentboxd, launched by rootd's task.start with the task env, and run as a
+# checks   builds hack/gate-image on the box and loads it into two agents' podman (`agentbox agent add`, rootd's
+#          agent.add); rootd launches it for them, not the stub image (AGENTBOX_TEST_TASK_IMAGE). Every task is started
+#          with `agentbox task new`, dispatched by agentboxd, launched by rootd's task.start with the task env, and run as a
 #          sh script (AGENTBOX_TEST_CLI=sh) by taskrun after it starts the in-task forwarders. No --dns=none: podman
 #          refuses it with --network=none, and leaves the image's resolv.conf as it is (taskenv).
 #          A-G1: the Go, proxy and quiet npm/pip env for an agent with and without proxy.golang.org:443; GOPROXY=off

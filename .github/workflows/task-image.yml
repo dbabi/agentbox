@@ -18,6 +18,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency: # a new push ends the run of the one before it
+  group: task-image-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   amd64:
     runs-on: ubuntu-26.04
@@ -30,13 +33,14 @@ jobs:
       - run: hack/ci-apt.sh podman uidmap gpgv
       # the inputs, podman's stores and the archive take about 15 GB
       - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc && df -h /var/tmp
-      - name: what a build reads of a release, and the user its pulls run as
+      - name: what a build reads of a release, the user its pulls run as, and the dirs of a box that they hide
         run: |
           mkdir -p /var/tmp/ti/release/image
           cp -r apt /var/tmp/ti/release/ && cp -r image/task /var/tmp/ti/release/image/
           (cd /var/tmp/ti/release && sha256sum image/task/* > SHA256SUMS && cat SHA256SUMS)
           CGO_ENABLED=0 go build -o /var/tmp/ti/ ./cmd/agentbox ./hack/taskimage
           sudo systemd-sysusers "$PWD/sysusers.d/agentbox.conf"
+          sudo mkdir -p /var/lib/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve
       - name: build the image
         run: sudo /var/tmp/ti/taskimage -release /var/tmp/ti/release -dir /var/tmp/ti/image -agentbox /var/tmp/ti/agentbox | tee /var/tmp/ti/built
         shell: bash # -o pipefail: a failed build fails the step
