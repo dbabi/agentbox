@@ -323,14 +323,14 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 	if used+size > req.DayCap {
 		return refuse(capDenial(req.DayCap, now), fmt.Sprintf("push of %d bytes, %d used today", size, used))
 	}
-	// the refs go to rootd reportRefs at a time, the first batch with the secrets and shaped matches. A batch rootd
-	// answered clean goes again once a later one answers tainted: the task's taint only rises, so rootd then taints its
-	// refs too
+	// the refs go to rootd reportRefs at a time, the first batch with the secrets, the shaped matches and the number of new
+	// commits. A batch rootd answered clean goes again once a later one answers tainted: the task's taint only rises, so
+	// rootd then taints its refs too
 	var tainted bool
 	var clean [][]string // the batches rootd answered clean
-	report := func(batch, secrets []string, shaped []Shaped) int {
+	report := func(batch, secrets []string, shaped []Shaped, commits int) int {
 		rep, err := rd.Call(map[string]any{"op": "push.report", "task": req.Task, "repo": RepoName(req.Agent, req.Project), "refs": batch,
-			"secrets": secrets, "shaped": shaped}, 30*time.Second)
+			"secrets": secrets, "shaped": shaped, "commits": commits}, 30*time.Second)
 		if err != nil {
 			if rep != nil && rep["reason"] == "task_ended" {
 				return refuse(ops.Deny(ops.TaskEnded, "", ops.Slots{Op: "repo.push", By: "git"}), "")
@@ -346,17 +346,17 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 		return 0
 	}
 	for i := 0; i == 0 || i < len(refs); i += reportRefs {
-		secrets, shaped := scan.Secrets, scan.Shaped
+		secrets, shaped, commits := scan.Secrets, scan.Shaped, len(scan.Commits)
 		if i > 0 {
-			secrets, shaped = nil, nil
+			secrets, shaped, commits = nil, nil, 0
 		}
-		if rc := report(refs[i:min(i+reportRefs, len(refs))], secrets, shaped); rc != 0 {
+		if rc := report(refs[i:min(i+reportRefs, len(refs))], secrets, shaped, commits); rc != 0 {
 			return rc
 		}
 	}
 	if tainted {
 		for _, batch := range clean {
-			if rc := report(batch, nil, nil); rc != 0 {
+			if rc := report(batch, nil, nil, 0); rc != 0 {
 				return rc
 			}
 		}
