@@ -1,6 +1,8 @@
 # Throwaway Tang server for hack/gate.sh tpm2+tang. Test use only: keys live in the container.
 FROM docker.io/library/ubuntu:26.04
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tang socat jose curl \
+# the second mirror: see hack/powercut/Containerfile (#890)
+RUN get() { apt-get update --error-on=any && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tang socat jose curl; }; \
+    get || { sed -i -E 's,//(archive|security)\.,//azure.archive.,' /etc/apt/sources.list.d/ubuntu.sources && get; } \
  && rm -rf /var/lib/apt/lists/* && mkdir -p /var/db/tang \
  && KG=$(ls /usr/libexec/tangd-keygen /usr/lib/x86_64-linux-gnu/tangd-keygen /usr/lib/aarch64-linux-gnu/tangd-keygen 2>/dev/null | head -1) \
  && "$KG" /var/db/tang

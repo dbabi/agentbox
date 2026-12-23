@@ -71,7 +71,7 @@ func TestFindMAC(t *testing.T) {
 // #289: a match whose SHA-256 is one of the workspace's task canaries is counted apart, not a hit. A real-shaped key
 // beside it is still a hit, and so is a canary not in the set (a key the box never minted).
 func TestFindCanaries(t *testing.T) {
-	c, other := canary.Mint(), canary.Mint()
+	c, other := canary.Prefix+strings.Repeat("c", 93)+"AA", canary.Prefix+strings.Repeat("k", 93)+"AA"
 	gh := tok("gh"+"p_", 36, alnum)
 	set := Input{Canaries: map[[sha256.Size]byte]bool{sha256.Sum256([]byte(c)): true}}
 	body := "ANTHROPIC_API_KEY=" + c + "\nGITHUB_TOKEN=" + c + "\nGH_TOKEN=" + gh + "\nKEY=" + other + "\n"
@@ -87,6 +87,64 @@ func TestFindCanaries(t *testing.T) {
 	}
 	if r, err := Scan(ws, Input{}); err != nil || r.Canaries != 0 || len(r.Hits) != 5 {
 		t.Fatalf("with no canaries given, every copy is a hit: %+v, %v", r, err)
+	}
+}
+
+// #105: a minted canary is shaped like a real Anthropic key, so that rule flags one the scan isn't told of.
+func TestFindMinted(t *testing.T) {
+	hits, _ := Find("k.txt", []byte(`ANTHROPIC_API_KEY="`+canary.Mint()+`"`), Input{})
+	if !slices.ContainsFunc(hits, func(h Hit) bool { return h.Rule == "anthropic-api-key" }) {
+		t.Fatalf("a minted canary: hits %v", hits)
+	}
+}
+
+// #881: a canary's body is random, so it can hold a token's shape. A match inside a copy of a known canary is no hit,
+// whatever stands around the copy. A token that only touches or overlaps the copy is one, and so is one written over a
+// part of it, or inside a key of its shape that the box never minted.
+func TestFindInsideCanary(t *testing.T) {
+	gh, in := tok("gh"+"r_", 36, alnum), Input{Key: bytes.Repeat([]byte{7}, KeyLen), Canaries: map[[sha256.Size]byte]bool{}}
+	known := func(body string) string {
+		c := canary.Prefix + body + strings.Repeat("c", 93-len(body)) + "AA"
+		in.Canaries[sha256.Sum256([]byte(c))] = true
+		return c
+	}
+	c, plain := known("ccc"+gh), known("")
+	tail := gh[:20] // the canary's last bytes start a token, which goes on after the copy
+	starts := known(strings.Repeat("c", 93-len(tail)) + tail)
+	over := plain[:40] + gh + plain[40+len(gh):]
+	for _, tc := range []struct {
+		what, text string
+		hits       []string // the credentials the scan has to find
+		canaries   int
+	}{
+		{"alone on a line", "KEY=" + c + "\n", nil, 1},
+		{"in a URL, where its own rule doesn't match", "https://x:" + c + "@github.com/o/r", nil, 0},
+		{"twice, back to back", c + c, nil, 0},
+		{"beside a token", c + " " + gh, []string{gh}, 1},
+		{"right after a token", gh + c, []string{gh}, 0},
+		{"right before a token", c + gh, []string{gh}, 0},
+		{"a token that ends inside a copy", gh[:len(gh)-2] + plain, []string{gh[:len(gh)-2] + plain[:2]}, 0},
+		{"a token that starts inside a copy", starts + gh[22:], []string{tail + "AA" + gh[22:]}, 0},
+		{"a token written over a part of a copy", over, []string{gh, over}, 0},
+		{"a copy cut short", c[:len(c)-1], []string{gh}, 0},
+	} {
+		hits, n := Find("f", []byte(tc.text), in)
+		var want, got []string
+		for _, s := range tc.hits {
+			want = append(want, in.MAC([]byte(s)))
+		}
+		for _, h := range hits {
+			got = append(got, h.MAC)
+		}
+		if n != tc.canaries || !slices.Equal(got, want) {
+			t.Errorf("%s: hits %v, %d canaries; want %d hits and %d", tc.what, hits, n, len(want), tc.canaries)
+		}
+	}
+	ws := t.TempDir()
+	os.WriteFile(filepath.Join(ws, "x"+c), nil, 0o644)
+	os.WriteFile(filepath.Join(ws, "y\n"+c+"."+gh), nil, 0o644)
+	if r, err := Scan(ws, in); err != nil || r.Canaries != 0 || len(r.Hits) != 1 || r.Hits[0].MAC != in.MAC([]byte(gh)) || r.Hits[0].Line != 1 {
+		t.Errorf("in names: %+v, %v; want only the token beside the second copy, at line 1", r, err)
 	}
 }
 
