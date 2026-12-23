@@ -116,6 +116,9 @@ func (s *server) newTaskImages() *taskImages {
 // buildTaskImage builds the image of context c, the release's at rel, in TaskImageDir: root's, and traverse-only, as
 // each agent's podman opens the archive by its path.
 func (s *server) buildTaskImage(ctx context.Context, rel string, c *build.Context) (build.Image, error) {
+	// at a boot the network comes up beside rootd, and a build that fails alerts. The target is reached within 2 minutes,
+	// online or not: a box with no network fails at its first fetch
+	s.systemctl("start", "network-online.target")
 	exe, err := os.Executable()
 	if err != nil {
 		return build.Image{}, err

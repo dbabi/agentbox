@@ -1029,7 +1029,7 @@ It writes `PASS` and `FAIL` lines to `.vm/taskimage-gate.txt` and command output
 - The approval page and the laptop print the model summary in unit tests only. The gate checks `pending get` on the box.
 - The fetch's refusal of a private address and of a redirect to one is covered by unit tests only. On the box, the gate blocks the model's host with a firewall rule.
 - The local model ran on the CPU of an arm64 VM only. No GPU build and no amd64 box ran it.
-- `m7-taskimage` runs in `none` mode on arm64 UEFI only. No amd64 box has built the image: the `task-image` workflow builds it on an amd64 GitHub runner, with the code and units a box uses, but with no rootd and no agent. No model answered an agent CLI in it. An upgrade to a release with another image, and a rollback, are covered by unit tests only.
+- `m7-taskimage` ran in `none` mode only: on arm64 UEFI, and on amd64 with BIOS on a GitHub runner, where a test branch gave the `clis` block the amd64 CLIs. No model answered an agent CLI in the image. An upgrade to a release with another image, a rollback, and the wait for a boot's network are covered by unit tests only.
 
 ## Several VMs at once
 

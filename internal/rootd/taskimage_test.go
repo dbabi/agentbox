@@ -498,6 +498,16 @@ func TestImageBackoff(t *testing.T) {
 	}
 }
 
+// A build waits for a boot's network before its first fetch, and starts none without its room in the shared stores.
+func TestTaskImageRoom(t *testing.T) {
+	var calls []string
+	s := &server{cfg: Config{Systemctl: func(args ...string) ([]byte, error) { calls = append(calls, strings.Join(args, " ")); return nil, nil }},
+		qparent: func() (uint64, uint64, error) { return 9 << 30, 20 << 30, nil }}
+	if _, err := s.buildTaskImage(context.Background(), "", nil); err == nil || !strings.Contains(err.Error(), "a build needs 12884901888") || !slices.Equal(calls, []string{"start network-online.target"}) {
+		t.Errorf("%v, systemctl calls %q", err, calls)
+	}
+}
+
 // The quota fence: a build or a load it stops is no failure, and a start meanwhile is BUSY, as the fence's own refusal.
 func TestTaskImageHeld(t *testing.T) {
 	r := newImageRig(t, "claude")
