@@ -151,7 +151,7 @@ Every milestone 6 gate ran on a fresh arm64 UEFI install with Secure Boot on, in
 | Item | State |
 |---|---|
 | A real tailnet and its policy file, Safari and Chrome on phones, and a hardware security key as the approver key | Not run. They need the owner (issue #661). The gates use a stand-in `tailscale` CLI and HTTPS front, a software passkey in headless Chrome, and software SSH keys. |
-| An operation a phone may approve that a box runs | Built in milestone 7 for an agent's restore of a clean workspace snapshot. `file.write` has an effect only on test boxes, and memory comes in milestone 8. |
+| An operation a phone may approve that a box runs | Built in milestone 7 for an agent's restore of a clean workspace snapshot and an agent's `file.write` that replaces a file. Memory comes in milestone 8. |
 | Signed OS changes, and the binders for build snapshots and `.deb` hashes | Built in milestone 7 for agents' package changes and app deploys. |
 | Delegation between agents, with the part of a task's ask budget it passes on | Moved to milestone 8, with the agent bus. |
 | opencode in the batch gate | Not run while `agentbox task new` refuses opencode (issue #164). |

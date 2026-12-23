@@ -104,10 +104,10 @@ func cmdRootd(args []string) error {
 	return rootd.Run(cfg)
 }
 
-// testEffects is the agentboxd gate's fault injection (hack/agentboxd-gate.sh), unset in production. file.write has no
-// effect in this release, so AGENTBOX_TEST_GATE_EFFECT=<dir> gives it a test executor: it writes the content to
-// <dir>/<op id>, which shows whether an effect ran. AGENTBOX_TEST_AUDIT_RAW=1 sends INTENT args without their audit
-// classes.
+// testEffects is the agentboxd gate's fault injection (hack/agentboxd-gate.sh), unset in production. file.write's own
+// executor writes under an app's store (#28); AGENTBOX_TEST_GATE_EFFECT=<dir> gives it a test executor in its place, for
+// the gates whose agents have no app's file to write: it writes the content to <dir>/<op id>, which shows whether an
+// effect ran. AGENTBOX_TEST_AUDIT_RAW=1 sends INTENT args without their audit classes.
 func testEffects() (rootd.Effect, bool) {
 	dir := os.Getenv("AGENTBOX_TEST_GATE_EFFECT")
 	raw := os.Getenv("AGENTBOX_TEST_AUDIT_RAW") == "1"

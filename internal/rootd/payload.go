@@ -23,6 +23,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/jcs"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/cas"
 )
 
 // submit stores P for an op the floor asks a human about (§5.2), bound as b with the effective taint the floor read,
@@ -128,6 +129,12 @@ func (s *server) humanP(o ops.Op, user, agent string, args, bound map[string]any
 // humanPUntil is humanP with P's expiresAt at until when that comes before its 15 min: passkey.confirm's, which ends
 // with the credential's probation (#353).
 func (s *server) humanPUntil(o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64, until int64) reply {
+	return s.humanPRow(ids.New(ids.Pending), nil, o, user, agent, args, bound, epochs, until)
+}
+
+// humanPRow is humanPUntil as row id, whose insert transaction binds t, the human's CAS admission of the objects its
+// binder stored, as an agent's ask's does (#738): a file revert's replaced copy (#28). t is nil for a P that binds none.
+func (s *server) humanPRow(id string, t *cas.Ticket, o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64, until int64) reply {
 	now := s.clock().UnixMilli()
 	in := pInputs{op: o, args: args, bound: bound, agent: agent, chain: []string{"human:" + user}, epochs: epochs}
 	if err := s.fill(&in, now); err != nil {
@@ -140,9 +147,19 @@ func (s *server) humanPUntil(o ops.Op, user, agent string, args, bound map[strin
 	if err != nil {
 		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
 	}
-	id := ids.New(ids.Pending)
-	if _, err := s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, plaintext, human)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, plaintext, human)
 		VALUES(?,'',?,?,?,?,?,'pending','',?,?,'ask',?,?)`, id, agent, st.op, st.bound, st.h, in.nonce, in.expiresAt, now, st.plaintext, user); err != nil {
+		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+	}
+	if err := t.Bind(tx, id); err != nil {
+		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+	}
+	if err := tx.Commit(); err != nil {
 		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
 	}
 	log.Printf("pending %s: %s by human %s waits for an approver's signature, expires %s", id, o.Name, user,
@@ -627,9 +644,10 @@ func needsSig(op, id string, tainted bool, exp int64, notified bool, left int64,
 }
 
 // askChannel is an ask's channel when it is not its op's own: cli for a restore of a snapshot P binds as other than
-// clean (§5.3 CLI only if the snapshot is tainted, #30), which no phone may approve (phoneEligible). "" is the op's own.
+// clean (§5.3 CLI only if the snapshot is tainted, #30), and for a file.write that creates its file, which keeps no copy
+// to revert to (#28): no phone may approve either (phoneEligible). "" is the op's own.
 func askChannel(op string, bound map[string]any) string {
-	if op == "workspace.restore" && fmt.Sprint(bound["snapshotTaint"]) != "0" {
+	if op == "workspace.restore" && fmt.Sprint(bound["snapshotTaint"]) != "0" || op == "file.write" && bound["previousSha256"] == "absent" {
 		return "cli"
 	}
 	return ""

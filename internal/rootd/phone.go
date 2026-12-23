@@ -22,7 +22,8 @@ import (
 
 // phoneEligible says whether a phone may approve a row (§5.4 Phone: reversible ops only), from rootd's own row alone:
 // its P, task and batch. P's op is reversible in the registry, the row is an agent's ask (a task other than "", P's
-// own) and in no batch, and a workspace.restore binds a clean snapshot (snapshotTaint 0). Nothing approvald sends, and
+// own) and in no batch, a workspace.restore binds a clean snapshot (snapshotTaint 0), and a file.write replaces a file
+// it keeps a copy of: a creation keeps none, so another write can't revert it (§5.4, #28). Nothing approvald sends, and
 // no phone_allowed value, enters it.
 func phoneEligible(op, task string, batch sql.NullString) bool {
 	p, err := approval.ParseP([]byte(op))
@@ -32,9 +33,13 @@ func phoneEligible(op, task string, batch sql.NullString) bool {
 	if o, ok := ops.Lookup(p.Name); !ok || !o.Reversible {
 		return false
 	}
-	if p.Name == "workspace.restore" {
+	switch p.Name {
+	case "workspace.restore":
 		n, ok := p.Bound["snapshotTaint"].(json.Number)
 		return ok && n == "0"
+	case "file.write":
+		prev, ok := p.Bound["previousSha256"].(string)
+		return ok && prev != "absent"
 	}
 	return true
 }

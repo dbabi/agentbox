@@ -1071,3 +1071,27 @@ func TestUndoCLI(t *testing.T) {
 		t.Errorf("a refused undo: %v\n%s", err, out)
 	}
 }
+
+// #28: file revert sends file.revert{id} and prints rootd's reply, then for the file.write P it made the laptop step
+// that signs it; any other argument sends nothing, and a refusal prints the reply alone, and fails.
+func TestFileRevertCLI(t *testing.T) {
+	const id, write = "pnd_01M90Q8680Y1Y2C05BDH67YDBZ", "pnd_01M90Q8680Y1Y2C05BDH67YDC0"
+	got := fakeAdmin(t, `{"h":"`+strings.Repeat("a", 64)+`","ok":true,"pending":"`+id+`"}`)
+	out, err := stdout(t, func() error { return run([]string{"file", "revert", write}) })
+	if err != nil || !strings.HasSuffix(string(out), "\n"+id+" waits for an approver's signature: on the laptop, run agentbox approve "+id+"\n") ||
+		!slices.Equal(got(), []string{`{"id":"` + write + `","op":"file.revert"}`}) {
+		t.Errorf("file revert: %v\n%s\nrootd got %q", err, out, got())
+	}
+	for _, args := range [][]string{{"file"}, {"file", "revert"}, {"file", "undo", write}, {"file", "revert", "task_x"}, {"file", "revert", write, write}} {
+		if err := run(args); err == nil {
+			t.Errorf("%q: no error", args)
+		}
+	}
+	if g := got(); len(g) != 1 {
+		t.Errorf("a refused command reached rootd: %q", g)
+	}
+	fakeAdmin(t, `{"error":"write `+write+` keeps no copy","ok":false}`)
+	if out, err := stdout(t, func() error { return run([]string{"file", "revert", write}) }); err == nil || strings.Contains(string(out), "agentbox approve") {
+		t.Errorf("a refused revert: %v\n%s", err, out)
+	}
+}

@@ -44,10 +44,10 @@ func (s *server) opState(id string) (intent bool, status string, err error) {
 // (upgradeRows), then every pending or approved row past its window expires, every executing row with no INTENT is
 // refused BUSY (nothing ran; a batch member BATCH_ABORTED), and one with a RESULT takes its state, an indeterminate one
 // with its re-offer (toIndeterminate). A row with an INTENT and no RESULT needs agentbox-git, which starts after rootd:
-// the sweep settles it; a workspace.restore's is settled here by the live tree's digest (#360). Then nothing in a batch
-// runs again (§5.2 Batches): each batch row left approved or executing ends with its members (settleBatch), or once the
-// sweep has settled a member still executing. Then each task block an undo held goes, but an executing row's. Each row
-// claimed after it is this process's own execution (#528).
+// the sweep settles it; a workspace.restore's is settled here by the live tree's digest (#360), and a file.write's by
+// its file's hash (#28). Then nothing in a batch runs again (§5.2 Batches): each batch row left approved or executing
+// ends with its members (settleBatch), or once the sweep has settled a member still executing. Then each task block an
+// undo held goes, but an executing row's. Each row claimed after it is this process's own execution (#528).
 func (s *server) reconcileStart() {
 	if err := s.upgradeRows(); err != nil {
 		log.Printf("pending rows of an earlier release: %v; the next start tries again", err)
@@ -66,6 +66,8 @@ func (s *server) reconcileStart() {
 			log.Printf("pending %s: RESULT %s found", id, status)
 		case len(s.pendingIDs(`id=? AND json_extract(op, '$.name')='workspace.restore'`, id)) == 1:
 			log.Printf("pending %s: a restore with an INTENT alone: %v", id, s.reconcileRow(id)) // its task block keeps the tree as it was
+		case len(s.pendingIDs(`id=? AND json_extract(op, '$.name')='file.write'`, id)) == 1:
+			log.Printf("pending %s: a file.write with an INTENT alone: %v", id, s.reconcileRow(id)) // settled by the file's hash, its temp gone (#28)
 		}
 	}
 	for _, id := range s.pendingIDs(`state IN ('approved','executing') AND json_extract(op, '$.name') = 'ask.batch'`) {

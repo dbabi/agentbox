@@ -131,6 +131,7 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox egress allow [--agent A] HOST:PORT` | A host for an agent's allowlist, or for every agent's ([Architecture](Architecture.md#the-proxy)) |
 | `agentbox remote push-policy --id ID --policy allow` | A standing push policy on a private remote ([Git and GitHub](Git-and-GitHub.md#standing-push-policy)) |
 | `agentbox task undo --task T` | A restore of the workspace to that task's start, with the list of what changed since ([Architecture](Architecture.md#undoing-a-task)) |
+| `agentbox file revert ID` | A write that puts back the app file that write `ID` replaced, with the line diff ([Architecture](Architecture.md#apps)) |
 
 A new phone passkey works the same way: `agentbox passkey register` on the box, then `agentbox passkey confirm` on the laptop ([Phone](Phone.md#passkeys)).
 
@@ -138,13 +139,13 @@ Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `
 
 ## Approve on your phone
 
-A phone passkey can approve only an agent's ask for an operation whose data change can be reverted: a write to an app's files, a memory write or forget, and a restore of an untainted workspace snapshot. Everything else needs your laptop.
+A phone passkey can approve only an agent's ask for an operation whose data change can be reverted: a write that replaces one of an app's files, a memory write or forget, and a restore of an untainted workspace snapshot. Everything else needs your laptop.
 
-Of those, a box runs only an agent's restore of a clean snapshot so far ([Architecture](Architecture.md#a-tasks-own-snapshots-and-restores)), so most approvals still come from your laptop. [Phone](Phone.md) covers the setup through Tailscale, passkeys and the approval page.
+Of those, a box runs an agent's restore of a clean snapshot ([Architecture](Architecture.md#a-tasks-own-snapshots-and-restores)) and an agent's write to its app's file ([Architecture](Architecture.md#apps)) so far. Memory comes in milestone 8. [Phone](Phone.md) covers the setup through Tailscale, passkeys and the approval page.
 
 ## Not built yet
 
 - Signatures for root's own OS changes. `agentbox os apply --approve <plan-sha256>` as root is still the approval. An agent's package change needs a signature ([Generations and Updates](Generations-and-Updates.md#package-changes-that-an-agent-asks-for)).
-- An operation a phone may approve that a box runs (milestones 7 and 8).
+- Memory writes and forgets, the last operations a phone may approve (milestone 8).
 - Delegation, where one agent's task hands work to another, with part of its ask budget (milestone 8).
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).
