@@ -85,7 +85,7 @@ These eight rules shape the whole design.
 2. **Agents never change the running OS.**
    OS changes are installed offline into a copy of the OS, called a generation.
    The box boots the new generation once, and keeps it only if a health check passes.
-   *Built for the admin today. The path for agents is designed (milestone 7).*
+   *Built for package changes, by the admin (milestone 1) and by agents (milestone 7). Agents' other OS changes are designed (milestone 7).*
 3. **No network for agents or apps.**
    Task containers have no network at all.
    Traffic leaves only through the task's own Unix sockets, to the brokers.
@@ -95,7 +95,7 @@ These eight rules shape the whole design.
    `agentbox-rootd` stores every pending operation, bound to its exact inputs, such as commit IDs and package hashes.
    When an operation needs approval, rootd runs only the stored copy that a human signed.
    It checks the state again before it runs.
-   *Built (milestone 6) for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores. Package changes are designed (milestone 7).*
+   *Built (milestone 6) for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores, and (milestone 7) for agents' package changes.*
 5. **No credentialed writes outside the registry.**
    Tasks hold no credentials.
    Every write that needs one, such as a git push or a pull request, is a registry operation that a broker carries out.
@@ -122,7 +122,8 @@ At the time of writing, it has run in QEMU VMs on arm64 UEFI with Secure Boot on
 `os apply` has passed its gates on arm64 UEFI.
 On amd64 BIOS it has one passing run so far.
 Power cuts during `os apply` were tested in `tpm2` mode only.
-amd64 UEFI and real hardware have not run yet.
+On amd64 UEFI, with Secure Boot on, only an unencrypted install and agents' package changes have run, on a test branch.
+Real hardware has not run yet.
 
 ### Install
 

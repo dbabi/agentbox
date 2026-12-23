@@ -615,6 +615,17 @@ func TestStreamStop(t *testing.T) {
 	if !errors.Is(err, full) || time.Since(t0) > 30*time.Second {
 		t.Errorf("a stop while it runs: %v after %v", err, time.Since(t0))
 	}
+	// SIGTERM, not SIGKILL: a killed systemd-nspawn can't end its container
+	dir := t.TempDir()
+	err = stream(func() error {
+		if _, err := os.Stat(filepath.Join(dir, "up")); err != nil {
+			return nil
+		}
+		return full
+	}, "sh", "-c", `trap 'kill $!; touch "$1/ended"; exit 1' TERM; sleep 60 & touch "$1/up"; wait`, "sh", dir)
+	if _, serr := os.Stat(filepath.Join(dir, "ended")); !errors.Is(err, full) || serr != nil {
+		t.Errorf("a stopped command could not end its own children: %v, %v", err, serr)
+	}
 	if err := stream(func() error { return full }, "true"); !errors.Is(err, full) {
 		t.Errorf("a stop as it ends: %v", err)
 	}

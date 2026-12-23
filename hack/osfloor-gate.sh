@@ -148,7 +148,7 @@ refused() {
   cat $G/man-db.postinst > $PI
   cat $G/apply.out
   N=$(sed -n 's/^os: clone gen-[0-9]* -> \(gen-[0-9]*\)$/\1/p' $G/apply.out)
-  check "$1: os apply ran the postinst that changes it, and discarded ${N:-the build} for it" '[ '$r' != 0 ] && [ -n "$N" ] && journalctl -b -o cat --no-pager -u "osbuild-apply@$N.service" | grep -q "^Processing triggers for man-db" &&
+  check "$1: os apply ran the postinst that changes it, and discarded ${N:-the build} for it" '[ '$r' != 0 ] && [ -n "$N" ] && journalctl -b -o cat --no-pager -u "$N.scope" | grep -q "^Processing triggers for man-db" &&
     grep -Eqx "agentbox: ALERT: build $N discarded: unit check: '"$1 was [^;]* and is now $3"'" $G/apply.out'
   check "$1: one ALERT, sent to ntfy once" '[ "$(grep -c "^agentbox: ALERT:" $G/apply.out)" = 1 ] && [ "$(grep -cF "agentbox: alert sent: os apply discarded the generation it was building" $G/apply.out)" = 1 ]'
   check "$1: nothing left of $N, and $C still committed" '! btrfs subvolume list / | grep -qw "@$N" && [ ! -e /bootpart/agentbox/gens/$N ] && ! grep -qF "agentbox-$N-" /boot/grub/grub.cfg &&

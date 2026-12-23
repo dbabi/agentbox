@@ -86,7 +86,7 @@ func (u ApplyUnit) Args() ([]string, error) {
 
 // Argv is the unit's systemd-run. PrivateMounts is what Mounts needs: none of its mounts, nor the nspawn's, shows on the
 // host. The network is private: an approved closure is on the box already, and no maintainer script's host helper needs
-// one. There is no --pipe: apt's and dpkg's output goes only to the unit's journal.
+// one. There is no --pipe: apt's and dpkg's output goes only to the journal, under the container's gen-N.scope.
 func (u ApplyUnit) Argv() ([]string, error) {
 	args, err := u.Args()
 	if err != nil {

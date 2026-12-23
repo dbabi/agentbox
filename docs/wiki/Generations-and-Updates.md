@@ -277,13 +277,14 @@ Once a change is signed, or root ran it, rootd does the rest:
 
 rootd's own sandbox can't write to `/bootpart`. It starts such a unit for each step that writes there.
 
-To follow a build, take its generation from `agentbox os status` and read the unit's journal:
+To follow a build, take its generation from `agentbox os status` and read its journal:
 
 ```sh
-sudo journalctl -f -u osbuild-apply@gen-N.service
+sudo journalctl -f -u osbuild-apply@gen-N.service -u gen-N.scope
 ```
 
-The journal has apt's own output too. `os apply` prints only agentbox's lines. Each step has one:
+The first unit logs the build's steps. The second is the container, and has what apt and the packages' own scripts print.
+`os apply` prints only the first unit's lines. Each step has one:
 
 | Progress line | What happens |
 |---|---|
@@ -331,7 +332,7 @@ Errors you may see from `os apply`. Each one starts with `agentbox: os apply: `.
 |---|---|
 | `busy: the closure takes <n> bytes, and the pool has <n> free ...` | The disk has no room for the change on top of its reserve ([below](#room)). Free some space, then run it again. |
 | `booted <entry> is not the committed "<entry>"` | The box is not running its committed entry. Reboot into it first. |
-| `pnd_<id> ended failed EFFECT_FAILED: journalctl ... says why` | The build failed. Run the command it names, or read the unit's journal. |
+| `pnd_<id> ended failed EFFECT_FAILED: journalctl ... says why` | The build failed. Run the command it names. For what apt or a package's script printed, read the build's journal as above. |
 
 Lines you may see in the unit's journal:
 

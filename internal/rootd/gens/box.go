@@ -61,8 +61,9 @@ func run(name string, args ...string) ([]byte, error) {
 // stopEvery is how often stream asks its stop.
 const stopEvery = 100 * time.Millisecond
 
-// stream runs a command with its output on stderr (apt and dpkg progress), and kills it at stop's first error, once
-// more asked when the command ends: a nil stop never ends it. A killed systemd-nspawn takes its container with it.
+// stream runs a command with its output on stderr (apt and dpkg progress), and ends it at stop's first error, once
+// more asked when the command ends: a nil stop never ends it. SIGTERM has systemd-nspawn kill its container and wait for
+// it. A killed nspawn leaves the container running, in a scope of its own that the unit's end does not reach.
 func stream(stop func() error, name string, args ...string) error {
 	c := exec.Command(name, args...)
 	c.Env = append(os.Environ(), "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive", noImageLock)
@@ -89,7 +90,7 @@ func stream(stop func() error, name string, args ...string) error {
 			return nil
 		case <-t.C:
 			if err := stop(); err != nil {
-				c.Process.Kill()
+				c.Process.Signal(syscall.SIGTERM)
 				<-done
 				return err
 			}

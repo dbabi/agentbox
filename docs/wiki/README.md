@@ -77,7 +77,7 @@ Most gates ran on an arm64 UEFI VM with Secure Boot on.
 Some gates also ran on an amd64 legacy BIOS VM.
 The milestone 2 and 3 gates ran in `none` mode only: on arm64 UEFI, and on amd64 BIOS in a weekly CI job.
 The milestone 4, 5 and 6 gates ran in `none` mode on arm64 UEFI. The keys broker's also ran in `tpm2` mode, and the pinned dialing gate also on amd64 BIOS, in CI.
-No amd64 UEFI install has run yet.
+On amd64 UEFI, only an unencrypted install and agents' package changes have run, on a test branch.
 No real machine has run agentbox yet.
 
 ## Pages
