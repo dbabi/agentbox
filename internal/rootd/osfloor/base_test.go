@@ -93,6 +93,7 @@ var statusSeeds = []string{
 	"Package: a\nStatus: install ok unpacked\nVersion: 1\n\n\n\nPackage: b\nStatus: deinstall ok config-files\n",
 	"Package: a\nPackage: b\n", " x", "x", ":", "a:\n b\n\nc:", "Depends: ,,|, (, |<\nStatus: install ok installed\nPackage: p\nVersion: v\nArchitecture: a\n",
 	"Package: a\r\nStatus: install ok installed\r\nVersion: 1\r\nArchitecture: arm64\r\n",
+	"Package: :\nStatus: install ok installed\nArchitecture: a\nVersion: 1\n",
 	"",
 }
 
@@ -128,6 +129,9 @@ func checkParseStatus(t testing.TB, b []byte) {
 	}
 	for k, v := range inst {
 		n, arch, _ := strings.Cut(k, ":")
+		if strings.Contains(arch, ":") {
+			continue // dpkg takes no name or architecture with a colon, and with one this key could be two packages'
+		}
 		if p, ok := base.Instance(strings.TrimSpace(n), strings.TrimSpace(arch)); !ok || p.Version != strings.TrimSpace(v) {
 			t.Fatalf("ParseStatus(%q): %s is %+v, gens.Installed says %q", b, k, p, v)
 		}
