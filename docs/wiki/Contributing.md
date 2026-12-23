@@ -120,6 +120,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/seed/` | The seed generator. `user-data.tmpl` is the autoinstall template. It holds the installer's shell steps and the firstboot script. `reserved.go` lists admin names the seed refuses. |
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
 | `internal/rootd/osplan/` | The OS planner. apt runs only in its `osbuild-fetch@` units. It checks each signed package list against its origin's key. It gives each package its origin, and each `.deb` its hash. rootd plans an agent's `os.pkg` ask with it, and so does `os plan`. |
+| `internal/rootd/osfloor/` | The protected floor of OS changes: which packages and units no change may take from the box, signed or not, and which entries of an update the signed update policy allows. `units/` reads a generation's unit files as systemd does, for the floor and for the build's checks. |
 | `internal/rootd/gens/` | A/B generations: the plan `os plan` prints, the offline build, the fstab rewrite, the initrd gate, commit, failed trials and retention. |
 | `internal/rootd/` | `agentbox-rootd`, the root daemon and the only process that runs operations. It holds `rootd.db`, its sockets, pending operations with their approvals, and the floor, its own fixed rules. It starts tasks and manages agents, apps and workspace snapshots. `resolve/` is its resolver, `quota/` its qgroups and `nl/` its netlink for route lookups and conntrack. `cas/` is its content store. It keeps the exact inputs an operation is bound to, such as an app's build context. |
 | `internal/fw/` | The nftables rulesets (`agentbox-input.nft` and `agentbox.nft`), `fw load` and `fwcheck`. |
@@ -203,7 +204,6 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `vmnet/` | The test VM's network: QEMU's user network with the host's loopback cut off. `vm.sh` builds it. |
 | `gate-dns/` | A test DNS server for the gates' stand-in host names. It runs in the VM. |
 | `preflight.sh` | Checks that a gate's public host answers over HTTP. If it does not, the gate exits 3, not 1: the network failed, not the code. |
-| `tshosts.sh` | Names Tailscale's package repository in a gate VM's `/etc/hosts`, for a network whose DNS hides it: `os plan` fetches that repository's lists too. |
 | `powercut.sh`, `powercut/` | Logs every VM disk write, then replays the disk at any point. |
 | `remaster-iso.sh` | Builds the zero-touch install ISO. |
 | `release/` | The release builder behind `make release`. |
@@ -379,6 +379,7 @@ Then run the gate that covers what you changed:
 | `internal/fw/`, `cmd/agentbox/fw.go` | `hack/fw-gate.sh` |
 | `internal/audit/`, `cmd/agentbox/audit.go` | `hack/audit-gate.sh` |
 | `internal/rootd/osplan/`, `apt/`, the `os.pkg` binders in `internal/rootd/` | `hack/osplan-gate.sh`, then `hack/apply-gate.sh tpm2 install setup cycles` |
+| `internal/rootd/osfloor/`, `internal/ops/protected.go` | `hack/osfloor-gate.sh`. For `osfloor/units/`, also `hack/apply-gate.sh tpm2 install setup cycles`. |
 | `internal/rootd/` (outside `gens/`), `cmd/agentbox/rootd.go` | `hack/rootd-gate.sh`, and `hack/fw-gate.sh` if it touches the firewall sets |
 | `internal/rootd/quota/`, `internal/ntfy/` | `hack/quota-ntfy-gate.sh` |
 | `internal/ops/`, `gen/` | `hack/registry-gate.sh` |

@@ -206,6 +206,7 @@ check "zram swap"                        'swapon --show=NAME --noheadings | grep
 check "apt timers masked"                '[ "\$(systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer | sort -u)" = masked ]'
 check "nftables, snapd, lxd-installer, secureboot-db masked" '[ "\$(systemctl is-enabled nftables.service snapd.socket snapd.service snapd.seeded.service snapd.snap-repair.timer lxd-installer.socket secureboot-db.service | sort -u)" = masked ]'
 # is-enabled says masked for any masked name, unit file or not: the vendor files pin the names, so a rename fails here
+check "debug-shell masked (a root shell on tty9 with no login)" '[ -f /usr/lib/systemd/system/debug-shell.service ] && [ "\$(systemctl is-enabled debug-shell.service)" = masked ]'
 check "grub2-common, grub-initrd-fallback masked (no in-place grubenv rewrites)" '[ -f /usr/lib/systemd/system/grub2-common.service ] && [ -f /usr/lib/systemd/system/grub-initrd-fallback.service ] && [ "\$(systemctl is-enabled grub2-common.service grub-initrd-fallback.service | sort -u)" = masked ]'
 check "fwupd only refreshes metadata"    '[ "\$(systemctl is-enabled fwupd-refresh.timer)" = enabled ] && systemctl cat fwupd-refresh.service | grep -qx "ExecStart=/usr/bin/fwupdmgr refresh"'
 check "kdump-tools purged, no grub.d snippet" '! dpkg -s kdump-tools && [ ! -e /etc/default/grub.d/kdump-tools.cfg ]'

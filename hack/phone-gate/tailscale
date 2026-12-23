@@ -1,30 +1,70 @@
 #!/bin/sh
-# hack/phone-gate.sh's stand-in for the tailscale CLI (#344): no tailnet, no login, no keys. rootd runs it through
-# AGENTBOX_TEST_TAILSCALE. It prints the JSON files in its own dir for rootd's three reads, and applies
-# `serve --bg --yes --https=<port> <target>` and `serve reset` to serve.json as Tailscale does, logging each to calls.
-# A file named down in its dir makes status fail, as with tailscaled stopped.
+# hack/phone-gate.sh's and hack/app-gate.sh's stand-in for the tailscale CLI (#344, #749): no tailnet, no login, no keys.
+# rootd runs it through AGENTBOX_TEST_TAILSCALE. It prints the JSON files in its own dir for rootd's three reads, and
+# applies each `serve` write rootd makes to serve.json as Tailscale's own CLI does (cmd/tailscale/cli/serve_v2.go of
+# 1.106), logging each to calls: `serve --bg --yes [--service=svc:<name>] --https=<port> <target>`,
+# `serve --yes --https=<port> off`, `serve clear|drain svc:<name>` and `serve reset`. A Service needs a tagged box
+# (Self.Tags in status.json) and is advertised in prefs.json; an off with no handler there fails; a clear of a Service with
+# no config does nothing. A file named down in its dir makes every call fail, as with tailscaled stopped.
 set -eu
 D=$(dirname "$0")
+[ ! -e "$D/down" ] || { echo "failed to connect to local tailscaled; it doesn't appear to be running" >&2; exit 1; }
 case "$*" in
-"status --json --peers=false")
-  [ ! -e "$D/down" ] || { echo "failed to connect to local tailscaled; it doesn't appear to be running" >&2; exit 1; }
-  cat "$D/status.json" ;;
+"status --json --peers=false") cat "$D/status.json" ;;
 "serve status --json") cat "$D/serve.json" ;;
 "debug prefs") cat "$D/prefs.json" ;;
-"serve reset") echo "$*" >> "$D/calls"; echo '{}' > "$D/serve.json" ;;
-"serve --bg --yes --https="[0-9]*" http://127.0.0.1:"[0-9]*)
+"serve reset"|"serve --bg --yes --https="[0-9]*" http://127.0.0.1:"[0-9]*|"serve --bg --yes --service=svc:"[a-z]*" --https="[0-9]*" http://127.0.0.1:"[0-9]*|\
+"serve --yes --https="[0-9]*" off"|"serve clear svc:"[a-z]*|"serve drain svc:"[a-z]*)
   echo "$*" >> "$D/calls"
-  python3 - "$D" "${4#--https=}" "$5" <<'PY'
+  exec python3 - "$D" "$@" <<'PY'
 import json, os, sys
-d, port, target = sys.argv[1:]
-box = json.load(open(d + "/status.json"))["Self"]["DNSName"].rstrip(".")
-p = d + "/serve.json"
-sc = json.load(open(p)) or {}
-sc.setdefault("TCP", {})[port] = {"HTTPS": True}
-sc.setdefault("Web", {})[box + ":" + port] = {"Handlers": {"/": {"Proxy": target}}}
-with open(p + ".new", "w") as f:
-    json.dump(sc, f, indent=2)
-os.rename(p + ".new", p)
+d, args = sys.argv[1], sys.argv[2:]
+st = json.load(open(d + "/status.json"))
+prefs = json.load(open(d + "/prefs.json"))
+sc = json.load(open(d + "/serve.json")) or {}
+box = st["Self"]["DNSName"].rstrip(".")
+flag = {a.split("=")[0]: a.split("=", 1)[1] for a in args if a.startswith("--") and "=" in a}
+port, svc = flag.get("--https"), flag.get("--service")
+
+def fail(why):
+    print("error: " + why, file=sys.stderr)
+    sys.exit(1)
+
+def advertise(name, on):
+    l = [s for s in prefs.get("AdvertiseServices") or [] if s != name]
+    prefs["AdvertiseServices"] = l + [name] if on else l
+
+if args == ["serve", "reset"]:
+    sc = {}
+elif args[1] in ("clear", "drain"):
+    if args[1] == "clear" and args[2] not in sc.get("Services", {}):
+        print("service %s not found in serve config, nothing to clear" % args[2], file=sys.stderr)
+        sys.exit(0)
+    if args[1] == "clear":
+        del sc["Services"][args[2]]
+    advertise(args[2], False)
+elif args[-1] == "off":
+    if box + ":" + port not in sc.get("Web", {}):
+        fail("failed to remove web serve: handler does not exist")
+    del sc["Web"][box + ":" + port]
+    del sc["TCP"][port]
+else:
+    to, host = sc, box
+    if svc:
+        if not st["Self"].get("Tags"):
+            print("service hosts must be tagged nodes", file=sys.stderr)
+            sys.exit(1)
+        advertise(svc, True)
+        to, host = sc.setdefault("Services", {}).setdefault(svc, {}), svc[4:] + "." + st["CurrentTailnet"]["MagicDNSSuffix"]
+    to.setdefault("TCP", {})[port] = {"HTTPS": True}
+    to.setdefault("Web", {}).setdefault(host + ":" + port, {}).setdefault("Handlers", {})["/"] = {"Proxy": args[-1]}
+for k in ("TCP", "Web", "Services"): # Tailscale's JSON leaves an empty map out
+    if not sc.get(k, True):
+        del sc[k]
+for f, v in (("prefs", prefs), ("serve", sc)):
+    with open("%s/%s.json.new" % (d, f), "w") as o:
+        json.dump(v, o, indent=2)
+    os.rename("%s/%s.json.new" % (d, f), "%s/%s.json" % (d, f))
 PY
   ;;
 *) echo "tailscale stand-in: unknown command: $*" >&2; exit 2 ;;

@@ -113,8 +113,8 @@ func TestSyncBeforeRename(t *testing.T) {
 	if _, err := os.Stat(r + "1.0.0/SHA256SUMS"); err != nil {
 		t.Error(err)
 	}
-	for _, u := range []string{"podman-auto-update.timer", "podman-auto-update.service"} {
-		if l, err := os.Readlink(filepath.Join(box, "etc/systemd/user", u)); err != nil || l != "/dev/null" {
+	for _, u := range []string{"user/podman-auto-update.timer", "user/podman-auto-update.service", "system/debug-shell.service"} { // and #126
+		if l, err := os.Readlink(filepath.Join(box, "etc/systemd", u)); err != nil || l != "/dev/null" {
 			t.Errorf("%s: %q %v, want masked", u, l, err)
 		}
 	}
