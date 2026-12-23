@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false} # powercut.sh writes builds hack/powercut/grubenv
       # netcat-openbsd: vm.sh cut sends QMP with nc -U; podman: the replays
-      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf netcat-openbsd podman
+      - run: hack/ci-apt.sh qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf netcat-openbsd podman
       - run: sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf
       # vm.sh falls back to TCG with only a warning; without KVM this job must fail, not run for hours under TCG
       - run: sudo chmod 666 /dev/kvm && test -w /dev/kvm
@@ -79,7 +79,7 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false}
-      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf netcat-openbsd podman
+      - run: hack/ci-apt.sh qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf netcat-openbsd podman
       - run: sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf
       - run: sudo chmod 666 /dev/kvm && test -w /dev/kvm
       - run: |
