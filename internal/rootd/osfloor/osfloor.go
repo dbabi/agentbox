@@ -187,10 +187,11 @@ var Actions = []string{"enable", "disable", "mask", "unmask"}
 
 // CheckUnit is the floor on action on the unit name unit (§5.3), in the generation at root: every action on one of
 // ops.ProtectedUnits is refused, and so is an enable or an unmask of one of ops.MaskedUnits. It returns the unit's own
-// name, once root's aliases are followed (sshd.service is ssh.service), and whether the floor refuses the action.
+// name, once root's aliases are followed (sshd.service is ssh.service), and whether the floor refuses the action. It
+// fails for any name but a whole one, since systemctl also takes ssh, or a path to its file, for ssh.service.
 func CheckUnit(action, unit, root string) (name string, refused bool, err error) {
-	if !slices.Contains(Actions, action) {
-		return "", false, fmt.Errorf("osfloor: no unit action %q", action)
+	if !slices.Contains(Actions, action) || !ops.KindUnit.Valid(unit) {
+		return "", false, fmt.Errorf("osfloor: no unit action %q %q", action, unit)
 	}
 	t, err := units.Open(root, units.SystemDirs)
 	if err != nil {

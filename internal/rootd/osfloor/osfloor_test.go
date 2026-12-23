@@ -189,7 +189,7 @@ func TestFloorGolden(t *testing.T) {
 		{"os.pkg.remove of an unprotected package", []osplan.Entry{remv(base, "nano")}, all(""), "-"},
 		{"an openssh upgrade from resolute-security", []osplan.Entry{inst(base, "openssh-server", "1:10.2p1-2ubuntu3.9", security)},
 			map[Kind]string{Pkg: "openssh-server", Workbench: "openssh-server", Update: ""}, "a"},
-		{"Tailscale's own upgrade, which a human signs", []osplan.Entry{inst(base, "tailscale", "1.92.0", tailscale)},
+		{"Tailscale's own upgrade, from its repository", []osplan.Entry{inst(base, "tailscale", "1.92.0", tailscale)},
 			map[Kind]string{Pkg: "tailscale", Workbench: "tailscale", Update: ""}, "-"},
 	} {
 		p := plan(base, c.es...)
@@ -545,6 +545,11 @@ func TestCheckUnit(t *testing.T) {
 	}
 	if _, _, err := CheckUnit("start", "cron.service", root); err == nil {
 		t.Error("an action that is none passed")
+	}
+	for _, u := range []string{"ssh", "/usr/lib/systemd/system/ssh.service", "ssh.service ", "ssh*.service", ""} { // systemctl takes the first two for ssh.service
+		if _, _, err := CheckUnit("disable", u, root); err == nil {
+			t.Errorf("%q, no unit name, passed", u)
+		}
 	}
 	if _, _, err := CheckUnit("enable", "cron.service", filepath.Join(root, "missing")); err == nil {
 		t.Error("a missing base passed")

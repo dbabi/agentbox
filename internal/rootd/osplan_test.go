@@ -276,7 +276,16 @@ func TestOSPkgBind(t *testing.T) {
 		r.n(t, `SELECT count(*) FROM pending`) != 0 || r.n(t, `SELECT count(*) FROM cas_reservations`) != 0 {
 		t.Errorf("a plan past receipt + 50 s: %+v", d)
 	}
-	r.s.now, r.s.osp.run = nil, r.unit
+	// ... and one whose floor check does, which asks dpkg about each upgrade (#126)
+	late.Store(false)
+	r.s.osp.run = r.unit
+	older := osfloor.Older
+	osfloor.Older = func(a, b string) (bool, error) { late.Store(true); return older(a, b) }
+	if d := denial(r.ask(task, "claude", "os.pkg.install", "hello")); d.Code != "BUSY" || r.count(osplan.ModePlan) != 2 ||
+		r.n(t, `SELECT count(*) FROM pending`) != 0 || r.n(t, `SELECT count(*) FROM cas_reservations`) != 0 {
+		t.Errorf("a floor check past receipt + 50 s: %+v", d)
+	}
+	r.s.now, osfloor.Older = nil, older
 	r.mu.Lock()
 	r.runs[osplan.ModePlan] = 0
 	r.mu.Unlock()

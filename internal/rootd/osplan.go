@@ -359,7 +359,7 @@ type osPkg struct{ name string }
 // agent's slot before any unit, a plan unit runs apt-get -s and --print-uris with no network, at most two box-wide, and
 // the closure takes its origins and .deb hashes from rootd's index. Its .debs' size goes to Ticket.Add; over 1024
 // entries is closure_too_large. No snapshot, or one over 7 days old, is BUSY and starts a refresh, at most once in 5
-// min. A plan that ends past receipt + 50 s is BUSY too, as a deploy's bind is (#747): agentboxd stops waiting at 60 s,
+// min. A bind that ends past receipt + 50 s is BUSY too, as a deploy's is (#747): agentboxd stops waiting at 60 s,
 // and no ask may wait for a human that its task never heard of. A quote reads and writes nothing and starts no unit:
 // each check it skips can only refuse. Nothing downloads.
 //
@@ -432,8 +432,6 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 	case err != nil:
 		log.Printf("%s: plan: %v", k.name, err)
 		return b, denyBecause(floor(ops.EffectFailed, "", k.name), "floor.osplan", trunc(err.Error(), 900))
-	case !c.receipt.IsZero() && s.clock().After(c.receipt.Add(bindDeadline)):
-		return b, denyBecause(floor(ops.Busy, "", k.name), "floor.osplan_deadline", errLate.Error())
 	}
 	pl := osplan.Plan{Kind: osplan.KindHost, BaseGen: int64(n), BaseDpkg: gens.Hash(status), Entries: es, Debs: debs, Lists: snap.Lists(), Snapshot: snap.ID}
 	if err := t.Add(pl.Bytes()); err != nil {
@@ -458,6 +456,9 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 	if err != nil {
 		log.Printf("%s: bind: %v", k.name, err)
 		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan")
+	}
+	if !c.receipt.IsZero() && s.clock().After(c.receipt.Add(bindDeadline)) { // last: Check asks dpkg about each upgrade
+		return b, denyBecause(floor(ops.Busy, "", k.name), "floor.osplan_deadline", errLate.Error())
 	}
 	return b, nil
 }
