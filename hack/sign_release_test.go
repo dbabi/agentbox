@@ -351,7 +351,7 @@ func TestReleaseWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apt := regexp.MustCompile(`(?m)^ +- run: sudo apt-get update && sudo apt-get install [^#\n]*[^#\s]`)
+	apt := regexp.MustCompile(`(?m)^ +- run: hack/ci-apt\.sh [^#\n]*[^#\s]`)
 	if unit, rel := apt.FindString(string(ci)), apt.FindString(build); unit == "" || rel != unit {
 		t.Errorf("build installs other packages than ci.yml's unit job:\n%s\n%s", rel, unit)
 	}

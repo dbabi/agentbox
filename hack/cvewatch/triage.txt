@@ -28,7 +28,7 @@ CVE-2026-84042 crun n/a crun built with libkrun, rootful, from 1.29: 26.04's 1.2
 CVE-2026-88264 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
 CVE-2026-88265 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
 CVE-2026-115520 crun n/a checkpoint and restore only: rootless podman has neither, and agentbox runs neither
-CVE-2026-115521 crun n/a a crafted image or mount list leaves only the container's own root writable: an app's is its own layer, in its owner's 1/N, gone at its stop (--rm)
+CVE-2026-115521 crun n/a a crafted image or mount list only makes its container's root writable: an app's is a layer in its owner's 1/N, gone at its stop; a build's RUN writes it anyway
 CVE-2026-133553 crun n/a needs a tmpcopyup tmpfs inside a volume another container shares: a task's /tmp and /home/agent and an app's /tmp are on the container's root
 
 # containers-common
@@ -107,6 +107,7 @@ CVE-2026-137057 llama.cpp gate internal/keys/local_test.go:TestLocal keys drops 
 CVE-2026-137567 llama.cpp n/a the ggml RPC server, from b11450, after 8681: agentbox runs no rpc-server
 CVE-2026-138092 llama.cpp n/a ggml_roll's arguments come from the model's graph: the only model is the pinned one (#287)
 CVE-2026-138094 llama.cpp n/a ggml_acc's arguments come from the model's graph: the only model is the pinned one (#287)
+CVE-2026-155920 llama.cpp n/a the ggml RPC server, from b12658, after 8681: agentbox runs no rpc-server
 
 # ggml
 CVE-2026-132615 ggml n/a the ggml RPC server: agentbox runs no rpc-server
