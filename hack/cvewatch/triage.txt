@@ -28,7 +28,7 @@ CVE-2026-84042 crun n/a crun built with libkrun, rootful, from 1.29: 26.04's 1.2
 CVE-2026-88264 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
 CVE-2026-88265 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
 CVE-2026-115520 crun n/a checkpoint and restore only: rootless podman has neither, and agentbox runs neither
-CVE-2026-115521 crun n/a a crafted image or mount list leaves only the container's own root writable: an app's is its own layer, in its owner's 1/N, gone at its stop (--rm)
+CVE-2026-115521 crun n/a a crafted image or mount list only makes its container's root writable: an app's is a layer in its owner's 1/N, gone at its stop; a build's RUN writes it anyway
 CVE-2026-133553 crun n/a needs a tmpcopyup tmpfs inside a volume another container shares: a task's /tmp and /home/agent and an app's /tmp are on the container's root
 
 # containers-common
