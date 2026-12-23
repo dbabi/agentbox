@@ -40,6 +40,8 @@ import (
 // 24 h for its recon alert (quote_events, #356) and the human requests behind admin-origin tasks. task_requests is not
 // in Appendix E: §4.2 has rootd record each `agentbox task new` request, its human and its agent, and start it once.
 // result_sha256, result_len and reported are the first result agentboxd's task.stop sent, after rootd's check (#355).
+// commits, boot and alerted are the end alert's (#136, endAlert): the new commits in the task's pushes, the boot it
+// started in, and whether its end sent an alert.
 const taskSchema = `
 CREATE TABLE IF NOT EXISTS task_registry(task TEXT PRIMARY KEY, parent TEXT, agent TEXT NOT NULL, uid INTEGER NOT NULL, chain TEXT NOT NULL CHECK(json_valid(chain)),
                            origin TEXT NOT NULL, trace TEXT NOT NULL, deadline INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
@@ -50,6 +52,7 @@ CREATE TABLE IF NOT EXISTS task_registry(task TEXT PRIMARY KEY, parent TEXT, age
                            quote_items INTEGER NOT NULL DEFAULT 0 CHECK(quote_items >= 0), quote_deny INTEGER NOT NULL DEFAULT 0,
                            probed INTEGER NOT NULL DEFAULT 0 CHECK(probed IN (0,1)),
                            result_sha256 TEXT, result_len ` + resultLen + `, reported ` + reportedCol + `,
+                           commits ` + commitsCol + `, boot TEXT, alerted ` + alertedCol + `,
                            CHECK(asks_used + asks_granted <= asks_budget)) STRICT;
 CREATE INDEX IF NOT EXISTS task_registry_parent ON task_registry(parent, ended_at);
 CREATE TABLE IF NOT EXISTS delegations(task TEXT PRIMARY KEY, parent TEXT NOT NULL, executor TEXT NOT NULL, allowed_transitions TEXT NOT NULL CHECK(json_valid(allowed_transitions)),
@@ -130,6 +133,8 @@ type TaskConfig struct {
 	Image      string
 	HostUsr    []string
 	Now        func() time.Time
+	// GoingDown reports whether systemd is shutting the box down: a task that fails then is lost with it (#136); nil: no
+	GoingDown func() bool
 	// NoLaunch is AGENTBOX_TEST_NO_LAUNCH=1, a test box's own: task.start runs every step but the launch and the cgroup
 	// watch, so a gate can drive a task's sockets with no task running behind them. A restart watches no such task.
 	NoLaunch bool
@@ -165,6 +170,7 @@ type tasks struct {
 	// ended runs once a stop ended a task's row: its quote recon alerts (#356) and its agent's waiting restores (#30),
 	// server.taskEnded; nil: none (tests)
 	ended func(task string)
+	boot  string // this boot's id (fw.Clock), which each task's row keeps (#136); "": none (tests)
 }
 
 type auditReply struct {
@@ -191,7 +197,9 @@ var errFenced = errors.New("the task-start snapshot made qgroups inconsistent")
 // ErrNoSvc is a service with no svc-<svc>.sock on this box.
 var ErrNoSvc = errors.New("service not installed")
 
-var endReasons = map[string]bool{"completed": true, "failed": true, "canceled": true, "timeout": true, "deadline": true, "parent_stopped": true}
+// endReasons are task.stop's reasons, each with its words in the end alert (#136).
+var endReasons = map[string]string{"completed": "finished", "failed": "failed", "canceled": "was stopped by a person", "timeout": "reached its deadline",
+	"deadline": "reached its deadline", "parent_stopped": "was stopped with its parent"}
 
 // Defaults (§4.2): a top-level task has 2 h. An admin task's ask budget is ask.per_task (3) and a daemon task's
 // ask.per_daemon_task (1), from budgets.toml (#349).
@@ -367,8 +375,8 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 		}
 	}
 	chain, _ := json.Marshal(si.chain)
-	if _, err := tx.Exec(`INSERT INTO task_registry(task, parent, agent, uid, chain, origin, trace, deadline, started_at, asks_budget)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`, id, si.parent, acct.Name, acct.UID, string(chain), si.origin, si.trace, si.deadline, t.now(), si.asks); err != nil {
+	if _, err := tx.Exec(`INSERT INTO task_registry(task, parent, agent, uid, chain, origin, trace, deadline, started_at, asks_budget, boot)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, si.parent, acct.Name, acct.UID, string(chain), si.origin, si.trace, si.deadline, t.now(), si.asks, t.boot); err != nil {
 		log.Printf("task.start %s: registry: %v", id, err)
 		return "registry"
 	}
@@ -655,7 +663,7 @@ var stopWait = 10 * time.Second
 // stop is task.stop{task, reason} (§4.2), each step idempotent and none waiting for auditd: its records wait in rootd.db's
 // audit_outbox until auditd ACKs them.
 func (t *tasks) stop(id, reason string) reply {
-	if !endReasons[reason] || !ids.Is(ids.Task, id) {
+	if endReasons[reason] == "" || !ids.Is(ids.Task, id) {
 		return fail("bad_request")
 	}
 	var agent string
@@ -740,6 +748,9 @@ func (t *tasks) stop(id, reason string) reply {
 		return reply{"ok": false, "reason": "registry", "task": id, "empty": empty}
 	}
 	go t.drainAudit() // the WRITER_DEL end queued, never waited for (§4.2)
+	if n == 1 && t.wake != nil {
+		t.wake() // the end alert end queued (#136)
+	}
 	if n == 1 && t.flushDeny != nil {
 		t.flushDeny(id) // the task's DENY records end: a DENY_FLOOD per enforcer that passed its 500 (§9)
 	}
@@ -775,9 +786,10 @@ func (t *tasks) stopKids(query string, args ...any) {
 }
 
 // end is stop steps 5 and 6 in one transaction: a leftover task's block, ended_at, the task's delegations expired and,
-// from the call that ends the row, its WRITER_DEL queued in the audit outbox and its asks denied unless it completed. It
-// reports whether this call ended the row.
+// from the call that ends the row, its WRITER_DEL queued in the audit outbox, its asks denied unless it completed, and its
+// end alert queued. It reports whether this call ended the row.
 func (t *tasks) end(id, agent, reason string, leftover bool) (int64, error) {
+	how, limit := t.endHow(id, reason)
 	tx, err := t.db.Begin()
 	if err != nil {
 		return 0, err
@@ -818,6 +830,9 @@ func (t *tasks) end(id, agent, reason string, leftover bool) (int64, error) {
 	}
 	if _, err := tx.Exec(`UPDATE delegations SET expires_at=? WHERE parent=? AND expires_at > ?`, now, id, now); err != nil {
 		return 0, err
+	}
+	if n == 1 && limit > 0 {
+		t.endAlert(tx, id, agent, how, limit, now) // after the asks end: it counts the ones still open
 	}
 	return n, tx.Commit()
 }
@@ -996,6 +1011,10 @@ func DefaultTaskConfig() TaskConfig {
 		Image:       task.Image(),
 		HostUsr:     task.HostUsr(),
 		Now:         time.Now,
+		GoingDown: func() bool { // systemctl fails for every state but running, and runFor's error ends with the state
+			err := runFor(5*time.Second, "systemctl", "is-system-running")
+			return err != nil && strings.HasSuffix(err.Error(), "stopping")
+		},
 	}
 }
 

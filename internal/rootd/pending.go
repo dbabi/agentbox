@@ -59,7 +59,10 @@ func auditCall(sock string, rec map[string]any) (map[string]any, error) {
 // effective taint is set taints every ref it updates, ACKed by auditd before the hook lets git update them. Credential
 // patterns the hook found (gitleaks rules) raise an alert; the push still lands, since the hook refuses only the
 // canary, the one sure sign. A match shaped like a canary whose SHA-256 is one of the canaries the agent's tasks were
-// given is no credential, as for the workspace scan (#289, #420): only the others alert.
+// given is no credential, as for the workspace scan (#289, #420): only the others alert. The push's new commits count
+// for the task's end alert (#136).
+// shortcut: a push that is still refused after this report counts too (a full day cap that another push reached first, a
+// ref that git can't update); count at the end of receive-pack if the number must be exact.
 func (s *server) pushReport(r request) reply {
 	repoAgent, project, _ := strings.Cut(r.Repo, "/")
 	agent, live, _, err := s.taskAgent(r.Task)
@@ -97,6 +100,11 @@ func (s *server) pushReport(r request) reply {
 				"task": r.Task, "rules": rules})
 		}
 		s.taskAlert(r.Task, "push_secret", "agentbox: credential in a push", msg)
+	}
+	if r.Commits > 0 {
+		if _, err := s.db.Exec(`UPDATE task_registry SET commits=commits+? WHERE task=?`, r.Commits, r.Task); err != nil {
+			log.Printf("push.report task %s: its %d commits are not counted: %v", r.Task, r.Commits, err) // the push goes on
+		}
 	}
 	return reply{"ok": true, "tainted": tainted}
 }

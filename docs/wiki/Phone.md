@@ -1,7 +1,7 @@
 # Phone
 
 **Status:** Built (milestone 6). `agentbox phone setup`, `agentbox phone status` and the checks behind them are built.
-So are passkey registration, the laptop's confirmation, passkey revocation, phone approvals and the approval page.
+So are the alert when a task ends, passkey registration, the laptop's confirmation, passkey revocation, phone approvals and the approval page.
 They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI, and the approval page in headless Chrome on a Mac with a software passkey.
 No real tailnet, phone or mobile browser has run them yet (issue #661).
 Of the operations a phone may approve, a box runs only an agent's restore of a clean workspace snapshot so far (milestone 7), so most approvals still come from the laptop ([Approvals](Approvals.md)).
@@ -140,6 +140,62 @@ sudo /var/lib/agentbox/current/bin/agentbox phone setup
 ```
 
 `tailscale serve reset` alone turns the phone path off.
+
+## An alert when a task ends
+
+After `agentbox phone setup`, your phone gets one alert when a task ends. You need no passkey for it. For example:
+
+```
+agentbox: task finished
+task_<26 characters> (agent claude) finished. Commits pushed: 3. Asks open: 1.
+```
+
+- **Commits pushed** counts the new commits in the task's pushes to its git repos on the box.
+- **Asks open** counts the task's requests that are still open, such as one that waits for your approval. Each one also had an alert of its own.
+  Only a task that finished leaves any open: any other end denies them.
+
+| The alert says that the task | What happened | `agentbox task list` shows |
+|---|---|---|
+| finished | The agent CLI reported no error. | `completed` |
+| failed | The agent CLI reported an error, something killed it, such as its memory limit, or the task could not start. | `failed` |
+| was stopped by a person | Someone ran `agentbox task stop`. | `canceled` |
+| reached its deadline | It ran as long as its `--deadline` allows, 2 hours unless you set less. | `timeout` or `deadline` |
+| was lost when the box restarted | The box went down while the task ran. Start the task again. | `failed`, or `timeout` when its deadline passed before the box was back |
+
+Every task you start with `agentbox task new` sends one, and so does a task the box starts for a failed unit.
+Tasks that other tasks start are planned (milestone 8). They will send none, because their results go to the task that started them.
+
+rootd fills in fixed words from its own records.
+Nothing the task printed or named is in the alert, so a task can't put its own message on your phone.
+
+### The limit
+
+At most 6 of these alerts go out in an hour, so a loop of short tasks can't flood your phone.
+The 6th says that there are no more for now.
+The next one says how many tasks ended without an alert, and `agentbox task list` on the box shows every task.
+
+You can set the limit from 0 to 10.
+It keeps your other alerts on time: `ntfy.sh`, which wakes an iPhone for each alert, takes 250 messages a day from one address.
+
+### Change the limit, or turn the alert off
+
+The limit is `alerts.task_ends_hour` in the box's `budgets.toml`, and 0 turns the alert off.
+`agentbox budget set` replaces the whole file, so these commands keep the other limits you set. Run them on the box:
+
+```sh
+F=/var/lib/agentbox/control/budgets.toml
+{ grep -v '^alerts.task_ends_hour' $F; echo 'alerts.task_ends_hour = 0'; } | sudo /var/lib/agentbox/current/bin/agentbox budget set
+```
+
+If you never set a limit on this box, `grep` says that there is no such file, and the command still works.
+
+### What ntfy.sh can see
+
+For each alert, the box's ntfy sends `ntfy.sh` a message ID and a hash that stands for your alert topic, never the text.
+Only someone who knows the topic can work out the hash.
+`ntfy.sh` itself also sees the box's address and the time of each alert.
+Alerts for tasks add the times your tasks end, but nothing it gets says which alerts those are.
+Until you run `agentbox phone setup`, the box sends no alert when a task ends.
 
 ## Passkeys
 

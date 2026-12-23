@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"strings"
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/ntfy"
 	"agentbox/internal/rootd/attach"
 )
 
@@ -193,6 +195,81 @@ func (s *server) taskAlert(task, reason, title, msg string) {
 	if _, err := s.db.Exec(`INSERT INTO task_alerts VALUES(?,?,?,0) ON CONFLICT(task, reason) DO UPDATE SET sent_at=excluded.sent_at, held=0`,
 		task, reason, now); err != nil {
 		log.Printf("task %s: %s alert sent, its time not stored: %v", task, reason, err)
+	}
+}
+
+// commitsCol and alertedCol are task_registry's columns for the end alert, in a new rootd.db and in an earlier release's.
+const (
+	commitsCol = `INTEGER NOT NULL DEFAULT 0 CHECK(commits >= 0)`
+	alertedCol = `INTEGER NOT NULL DEFAULT 0 CHECK(alerted IN (0,1))`
+)
+
+// endHow is how task id ends with reason, in its end alert's words (#136), and how many such alerts may go out in an hour,
+// alerts.task_ends_hour; 0 is no alert. A child's end has none: its parent acts on it, and a tree can hold hundreds of
+// tasks. Nor has any end while no phone is set up: nobody would read it, and ntfy tells ntfy.sh of each alert, which would
+// learn when the box's tasks end. It runs before the transaction that ends the row, which holds rootd.db's one connection.
+func (t *tasks) endHow(id, reason string) (how string, limit int64) {
+	if _, err := ntfy.ReadPhone(ntfy.PhonePath); t.alert == nil || errors.Is(err, fs.ErrNotExist) {
+		return "", 0
+	}
+	b, err := t.readBudgets()
+	if err != nil {
+		b = nil // the default: an alert never waits on the file
+	}
+	if limit = b.Get("alerts.task_ends_hour"); limit == 0 {
+		return "", 0
+	}
+	var lost bool // it started in an earlier boot
+	err = t.db.QueryRow(`SELECT coalesce(boot != ?, 0) FROM task_registry WHERE task=? AND parent IS NULL AND ended_at IS NULL`, t.boot, id).Scan(&lost)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) { // no row: a child, or a task that has ended
+			log.Printf("task %s: no end alert: %v", id, err)
+		}
+		return "", 0
+	}
+	// a shutdown stops the user managers, and the tasks in them, while rootd still runs
+	if lost || reason == "failed" && t.cfg.GoingDown != nil && t.cfg.GoingDown() {
+		return "was lost when the box restarted", limit
+	}
+	return endReasons[reason], limit
+}
+
+// endAlert queues the alert that task id ended (#136), in tx, the transaction that ends its row: one end is one alert,
+// whenever rootd stops. Its words are fixed, and what fills them is rootd's own: the id, the agent's name, how (endHow),
+// the new commits agentbox-git counted in the task's pushes, and its asks still open. The ends of one hour send at most
+// limit, and at most limit wait for ntfy, so none pile up while it is down. The one that reaches limit says so, and the next
+// one after it counts the ends that sent none. A failure is only logged: no alert keeps a task from ending.
+func (t *tasks) endAlert(tx *sql.Tx, id, agent, how string, limit, now int64) {
+	var commits, sent, silent int64
+	a, _, err := asksOf(tx, id, now)
+	if err == nil {
+		err = tx.QueryRow(`SELECT commits,
+			max((SELECT count(*) FROM task_registry WHERE parent IS NULL AND alerted=1 AND ended_at > ? AND ended_at <= ?),
+				(SELECT count(*) FROM alert_outbox WHERE msg LIKE '%. Commits pushed: %')),
+			(SELECT count(*) FROM task_registry WHERE parent IS NULL AND alerted=0 AND task != ? AND ended_at >
+				(SELECT max(ended_at) FROM task_registry WHERE parent IS NULL AND alerted=1))
+			FROM task_registry WHERE task=?`, now-time.Hour.Milliseconds(), now, id, id).Scan(&commits, &sent, &silent)
+	}
+	if err != nil {
+		log.Printf("task %s: no end alert: %v", id, err)
+		return
+	}
+	if sent >= limit {
+		return
+	}
+	msg := fmt.Sprintf("%s (agent %s) %s. Commits pushed: %d. Asks open: %d.", id, agent, how, commits, a.Open)
+	if silent > 0 {
+		msg += fmt.Sprintf(" Other tasks that ended without an alert since the last one: %d.", silent)
+	}
+	if sent+1 == limit {
+		msg += fmt.Sprintf(" No more of these alerts for now: at most %d go out in an hour, and agentbox task list shows every task.", limit)
+	}
+	if err := queueClick(tx, "agentbox: task "+how, msg, ""); err != nil {
+		log.Printf("task %s: end alert not queued: %v", id, err)
+		return
+	}
+	if _, err := tx.Exec(`UPDATE task_registry SET alerted=1 WHERE task=?`, id); err != nil {
+		log.Printf("task %s: end alert queued, but task_registry.alerted says not: %v", id, err)
 	}
 }
 
