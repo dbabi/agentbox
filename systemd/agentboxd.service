@@ -30,6 +30,8 @@ PrivateTmp=disconnected
 NoNewPrivileges=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
+# less @aio: io_uring makes sockets too, and RestrictAddressFamilies= filters socket(2) only (systemd.exec(5))
+SystemCallFilter=~@aio
 # the binary installs its own btrfs ioctl filter at start (seccomp(2), which @system-service leaves out), and exits
 # without it (§2 Common hardening)
 SystemCallFilter=seccomp

@@ -50,7 +50,8 @@ const Timeout = 20 * time.Minute
 
 // Props are the unit's properties (#173): its own user and no capability; agentbox's state, rootd's sockets and
 // systemd's private socket out of view, and no AF_UNIX socket at all; IPv4 and IPv6 only, never to a private range but
-// resolved's stub, or, on a test box, the one gate registry test names (an IP literal and port).
+// resolved's stub, or, on a test box, the one gate registry test names (an IP literal and port). RestrictAddressFamilies=
+// filters socket(2) only (systemd.exec(5)), so io_uring, which makes sockets too (@aio), is refused (#876).
 func Props(test string) []string {
 	allow := "127.0.0.53"
 	if ap, err := netip.ParseAddrPort(test); err == nil {
@@ -60,7 +61,7 @@ func Props(test string) []string {
 		"NoNewPrivileges=yes", "CapabilityBoundingSet=", "AmbientCapabilities=", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
 		"ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes", "ProtectHostname=yes", "ProtectProc=invisible",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes", "MemoryDenyWriteExecute=yes",
-		"SystemCallFilter=@system-service", "SystemCallArchitectures=native", "UMask=0077",
+		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallArchitectures=native", "UMask=0077",
 		"InaccessiblePaths=/var/lib/agentbox -/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve /run/systemd/private -/run/dbus",
 		"RestrictAddressFamilies=AF_INET AF_INET6",
 		"IPAddressDeny=" + strings.Join(append(append([]string{}, fw.Private4...), fw.Private6...), " "), "IPAddressAllow=" + allow,
