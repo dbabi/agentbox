@@ -382,7 +382,7 @@ func TestDrainAnswers(t *testing.T) {
 }
 
 // #273: a box set up wrong is a refusal, which systemd never restarts: rootd.db in another mode than WAL with
-// synchronous=FULL, and no agentbox-audit user or group, or an id of theirs that chown can't take as an int.
+// synchronous=FULL, and no agentbox-audit user or group, or an id of theirs past an int32.
 func TestStartRefusals(t *testing.T) {
 	mem, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -398,7 +398,6 @@ func TestStartRefusals(t *testing.T) {
 	}
 	db.Close()
 	u, g := lookupUID, lookupGID
-	defer func() { lookupUID, lookupGID = u, g }()
 	for _, c := range []struct {
 		uid, gid uint32
 		ok       bool
