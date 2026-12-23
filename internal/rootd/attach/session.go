@@ -346,7 +346,7 @@ func RemoveRun(p Paths) error {
 type Podman struct {
 	Seccomp, Image string
 	HostUsr        []string                 // the host dirs the stub task image mounts read-only (task.HostUsr)
-	Ensure         func(agent string) error // the task image in the agent's podman, before its first session
+	Ensure         func(agent string) error // the agent's podman works and has the task image, before each session
 }
 
 func unit(id string) string { return "agentbox-attach-" + id + ".service" }
@@ -391,7 +391,7 @@ func (p Podman) Argv(s Session) []string {
 func (p Podman) Run(ctx context.Context, s Session) error {
 	if p.Ensure != nil {
 		if err := p.Ensure(s.Agent); err != nil {
-			return fmt.Errorf("task image: %v", err)
+			return err
 		}
 	}
 	return run(ctx, s.Agent, unit(s.ID), p.Argv(s))

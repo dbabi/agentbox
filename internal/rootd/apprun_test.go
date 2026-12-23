@@ -405,6 +405,19 @@ func TestAppStartPause(t *testing.T) {
 		!slices.Equal(steps, []string{"pause " + a.User(), "podman ps", "podman ps", "podman image"}) {
 		t.Errorf("its calls %q, steps %q", got, steps)
 	}
+	// a failure that stays, once: podman's first words come back (#851)
+	mk()
+	f.setLive(a, apprun.AppUnit(a), false)
+	f.setLive(a, apprun.ShimUnit(a), false)
+	f.take()
+	n := 0
+	g.s.podman = func(context.Context, accounts.App, string, io.Writer, ...string) error {
+		n++
+		return fmt.Errorf("failure %d", n)
+	}
+	if err := g.s.appPause(a); err == nil || err.Error() != "failure 1" || n != 2 || left() != "systemd" || !slices.Equal(f.take(), []string{"stop " + u, "start " + u}) {
+		t.Errorf("a podman that fails again: %v after %d calls, left %q", err, n, left())
+	}
 }
 
 // An app with no image can't start: EFFECT_FAILED, with INTENT and RESULT, and no unit starts. Another agent's app is
