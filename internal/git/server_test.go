@@ -1291,6 +1291,89 @@ func TestServeDeltaPush(t *testing.T) {
 	if c := gitIn(t, Repo(b.s.Root, "claude", "app"), "count-objects", "-v"); !strings.Contains(c, "count: 0\n") {
 		t.Errorf("loose objects stored:\n%s", c)
 	}
+
+	// git's maintenance after a push merges the packs, unless a git that was killed left its lock (#829): then each push
+	// adds a pack, and one to a ref with a stale lock fails, as does one that deletes a packed ref while packed-refs.new is
+	// there. The first push or merge after the service's start clears them all
+	t.Run("stale locks", func(t *testing.T) {
+		b := newHTTPBox(t)
+		repo := Repo(b.s.Root, "claude", "app")
+		gitIn(t, repo, "config", "gc.autoPackLimit", "1") // before git 2.54, the maintenance waits for 50 packs
+		w := work(t, "f.txt", "0\n")
+		n := 0
+		send := func(src, ref string) error {
+			out, err := gitTry(w, []string{"GIT_TERMINAL_PROMPT=0"}, "push", b.url+"/app", src+":refs/heads/agent/claude/"+ref)
+			if err != nil {
+				err = fmt.Errorf("push to %s: %w\n%s", ref, err, out)
+			}
+			return err
+		}
+		push := func(ref string) error {
+			n++
+			commit(t, w, "f.txt", fmt.Sprintln(n))
+			return send("HEAD", ref)
+		}
+		packs := func() int {
+			l, _ := filepath.Glob(filepath.Join(repo, "objects", "pack", "*.pack"))
+			return len(l)
+		}
+		var locks []string
+		for _, l := range []string{"objects/maintenance.lock", "refs/heads/agent/claude/held.lock", "refs/heads/main.lock", "packed-refs.new"} {
+			locks = append(locks, filepath.Join(repo, filepath.FromSlash(l)))
+		}
+		plant := func() {
+			for _, l := range locks {
+				if err := os.WriteFile(l, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		gone := func() bool {
+			return !slices.ContainsFunc(locks, func(l string) bool { _, err := os.Lstat(l); return err == nil })
+		}
+		restart := func() {
+			b.s.store.Close()
+			if err := b.s.Open(); err != nil {
+				t.Fatal(err)
+			}
+			b.s.tasks[b.t.id] = b.t
+		}
+		for range 3 { // from git 2.54 on, it waits for two packs of like size: the first push has twice the others' objects
+			if err := push("a"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if packs() != 1 {
+			t.Fatalf("three pushes left %d packs, want 1: git's maintenance did not run", packs())
+		}
+		gitIn(t, repo, "branch", "agent/claude/packed", "agent/claude/a")
+		gitIn(t, repo, "pack-refs", "--all", "--no-prune")
+		plant() // as a git killed now leaves them
+		for range 2 {
+			if err := push("a"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := push("held"); err == nil || packs() < 3 {
+			t.Fatalf("with the stale locks: %d packs after two more pushes, and a push to the locked ref: %v", packs(), err)
+		}
+		if err := send("", "packed"); err == nil {
+			t.Fatal("with a stale packed-refs.new, a push deleted a packed ref")
+		}
+		restart()
+		if err := push("held"); err != nil || packs() != 1 || !gone() {
+			t.Fatalf("the first push after a restart: %v, %d packs, locks gone %v", err, packs(), gone())
+		}
+		if err := send("", "packed"); err != nil {
+			t.Fatalf("after it, a push that deletes a packed ref: %v", err)
+		}
+		plant()
+		restart()
+		src := gitIn(t, w, "rev-parse", "HEAD")
+		if _, _, err := b.s.merge(b.t.id, "claude", Bound{Project: "app", SrcOID: src}, "pnd_x"); err != nil || !gone() {
+			t.Fatalf("the first merge after a restart: %v, locks gone %v", err, gone())
+		}
+	})
 }
 
 // The day cap is budgets.toml's git.push_bytes_day, read at each push: a budget.set applies to the next push, and a

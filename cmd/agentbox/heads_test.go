@@ -133,6 +133,12 @@ func TestLaptopVerifyHeads(t *testing.T) {
 	if out = verify("a head in another segment", exportOf(t, box), "heads: FAILED: 1 of the 2", args...); !strings.Contains(out, "seq 8 in seg-000003.jsonl: the chain holds that seq in seg-000002.jsonl\n") {
 		t.Errorf("a head in another segment:\n%s", out)
 	}
+	// #808: one head is "the 1 head", in the chain or not
+	os.WriteFile(file, []byte(headsLine("box", 3, heads["task:e"])), 0o600)
+	if out = verify("one head", exportOf(t, box), "", args...); !strings.HasSuffix(out, "audit verify: heads: OK: the chain holds the 1 head saved for box, at seq 8 in seg-000002.jsonl\n") {
+		t.Errorf("one head:\n%s", out)
+	}
+	verify("one head, its record dropped", exportOf(t, dropped), "audit verify: heads: FAILED: the 1 head saved for box", args...)
 	os.WriteFile(file, []byte(saved), 0o600)
 	whole := exportOf(t, box)
 	verify("a stream cut short", whole[:len(whole)-1], "the export is cut short", args...)

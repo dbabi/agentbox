@@ -242,10 +242,43 @@ func TestHookShapedMatches(t *testing.T) {
 	}
 }
 
+// #136: push.report carries how many commits the push brings in that no ref had yet, for the task's end alert: its two
+// new ones, none for a second branch at the same commit, and one for a commit on top. A refused push reports nothing.
+func TestHookCommitCount(t *testing.T) {
+	c := canary.Mint()
+	b := newPushBox(t, budgets.Defaults[DayCapKey], c)
+	w := work(t, "a.txt", "a\n")
+	commit(t, w, "b.txt", "b\n")
+	push := func(ref string) {
+		t.Helper()
+		if out, err := b.push(w, ref); err != nil {
+			t.Fatalf("push: %v\n%s", err, out)
+		}
+	}
+	push("refs/heads/agent/claude/x")
+	push("refs/heads/agent/claude/y")
+	commit(t, w, "c.txt", "c\n")
+	push("refs/heads/agent/claude/x")
+	if out, err := b.push(w, "refs/heads/main"); err == nil {
+		t.Fatalf("a push to main: %s", out)
+	}
+	commit(t, w, "d.txt", c)
+	if out, err := b.push(w, "refs/heads/agent/claude/x"); err == nil {
+		t.Fatalf("a push of the canary: %s", out)
+	}
+	var got []any
+	for _, r := range b.rootd.seen("op", "push.report") {
+		got = append(got, r["commits"])
+	}
+	if fmt.Sprint(got) != "[2 0 1]" {
+		t.Fatalf("push.report's commits %v, want [2 0 1]", got)
+	}
+}
+
 // A push of many refs (F3.18): rootd reads a resolve-git.sock line of at most 128 KiB, and 700 branch names of 224
 // bytes take 159 KB. The hook reports them in batches that each fit, so the push lands and rootd hears every ref. A
 // batch rootd answered clean is reported again once a later one answers tainted, so rootd taints every ref the push
-// moves, as one report would.
+// moves, as one report would. The push's one commit is reported once.
 func TestHookManyRefs(t *testing.T) {
 	w := work(t, "a.txt", "a\n")
 	head := gitIn(t, w, "rev-parse", "HEAD")
@@ -275,10 +308,15 @@ func TestHookManyRefs(t *testing.T) {
 			t.Fatalf("tainted after the first batch %v: a push of %d refs: %v\n%s", flip, len(want), err, remoteLines(out))
 		}
 		var got []string
+		var commits float64
 		for _, r := range b.rootd.seen("op", "push.report") {
 			for _, x := range r["refs"].([]any) {
 				got = append(got, x.(string))
 			}
+			commits += r["commits"].(float64)
+		}
+		if commits != 1 {
+			t.Fatalf("tainted after the first batch %v: %v commits reported for a push of 1", flip, commits)
 		}
 		slices.Sort(got)
 		if flip { // the first batch, reported again

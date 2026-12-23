@@ -397,6 +397,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The task's processes are gone within 20 s, and its container and sockets within 5 s.
 - It also stops every child task.
 - It never waits for the audit service, because it only removes capability.
+- However a task ends, your phone can get an alert that says how ([Phone](Phone.md#an-alert-when-a-task-ends)).
 - If processes survive the stop, or rootd can't read whether any did, rootd blocks new tasks for that agent and sends an alert.
   The block survives a rootd restart. `agentbox attach rescan --agent <name>` lifts it once the processes are gone.
 - Every denial a task sees also goes to its witness, a pipe that only rootd reads.
@@ -1096,6 +1097,7 @@ A condition that stands, such as an unhealthy committed generation, sends one nt
 If ntfy can't take an alert, the command prints `agentbox: alert not sent` and puts the alert in rootd's alert queue.
 rootd's own alerts go through that queue too. rootd sends its own alerts at once, and tries every queued alert again every 10 seconds until ntfy takes it.
 The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. It holds at most 256 alerts.
+When a task ends, rootd sends one alert too, at most 6 an hour by default, once you have set up a phone ([Phone](Phone.md#an-alert-when-a-task-ends)).
 
 ## When things fail
 

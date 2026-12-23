@@ -694,6 +694,7 @@ func TestMergeSwapFails(t *testing.T) {
 	next := commit(t, w, "b.txt", "b\n")
 	gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/x")
 	gitIn(t, bare, "update-ref", "refs/heads/main", src)
+	b.s.clearLocks(bare) // as an earlier push did: the first since the service's start clears an older lock (#829)
 	lock := filepath.Join(bare, "refs", "heads", "main.lock")
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)

@@ -587,10 +587,20 @@ script t7 <<'S'
 i=0; while [ ! -e /workspace/go7 ] && [ $i -lt 300 ]; do i=$((i+1)); sleep 0.2; done
 c=$GITHUB_TOKEN; repo; echo "$c" > k.txt && git add k.txt && git commit -qm k && push refs/heads/agent/gt/after after
 S
+# #829: the lock that a git killed in the repo's maintenance leaves. git then says nothing and never repacks the repo. T7's
+# push is the repo's first after the restart. The box's git repacks once a repo has over 50 packs, here once it has 2
+RGT=$GIT/gt/app.git ML=$GIT/gt/app.git/objects/maintenance.lock
+packs() { find $RGT/objects/pack -name '*.pack' | wc -l; }
+runuser -u agentbox-git -- env HOME=/nonexistent git -C $RGT config gc.autoPackLimit 1
+runuser -u agentbox-git -- touch $ML
+n0=$(packs)
 rm -f $WT/go7; T7=$(new gt < $G/t7)
 sleep 3; systemctl restart agentbox-git.service; sleep 2; touch $WT/go7
 check "after a git service restart mid-task, the task's push reaches it on the same socket, and its canary is still refused" 'wait_end $T7 90 &&
   grep -q "^remote: agentbox EXFIL_CANARY: " $WT/after.out'
+check "#829: that push, the first since the restart, removes the maintenance lock a killed git left, and the maintenance after it repacks the repo" '
+  i=0; until [ ! -e $ML ] && [ "$(packs)" -lt "$n0" ]; do i=$((i+1)); [ $i -lt 150 ] || break; sleep 0.2; done; echo "$n0 packs, then $(packs)"
+  [ "$n0" -ge 2 ] && [ ! -e $ML ] && [ "$(packs)" -lt "$n0" ] && journalctl -b -u agentbox-git -o cat | grep -qF "removed $ML: the git that held it was killed"'
 
 # --- §6.3 read taint: a clean task lists the repo whose branch names a tainted task wrote ---
 # every task of an agent mounts the agent's one workspace, which T4 tainted, so gt's next task would start tainted:

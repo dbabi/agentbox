@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"os"
 	"os/signal"
@@ -162,6 +163,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		{"pending", "policy_id", "TEXT"},                                                                                                   // #303
 		{"pending", "label", pendingLabel},                                                                                                 // #31
 		{"task_registry", "result_sha256", "TEXT"}, {"task_registry", "result_len", resultLen}, {"task_registry", "reported", reportedCol}, // #355
+		{"task_registry", "commits", commitsCol}, {"task_registry", "boot", "TEXT"}, {"task_registry", "alerted", alertedCol}, // #136
 		{"task_denials", "n", denialsN}} { // #355
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
@@ -238,6 +240,9 @@ func auditIDs() (uint32, uint32, error) {
 	if !uok || !gok {
 		return 0, 0, fmt.Errorf("no agentbox-audit user or group (sysusers.d/agentbox.conf): %w", ErrRefused)
 	}
+	if uid > math.MaxInt32 || gid > math.MaxInt32 { // chown takes ints; -1 there would mean "unchanged"
+		return 0, 0, fmt.Errorf("agentbox-audit's uid %d or gid %d is out of range: %w", uid, gid, ErrRefused)
+	}
 	return uid, gid, nil
 }
 
@@ -274,7 +279,7 @@ func approveNotAdmin() error {
 	if err != nil {
 		return fmt.Errorf("agentbox-approve's groups: %v", err)
 	}
-	if slices.Contains(ids, strconv.Itoa(int(g))) {
+	if slices.Contains(ids, strconv.FormatUint(uint64(g), 10)) {
 		return fmt.Errorf("agentbox-approve is a member of agentbox-admin: %w (§2.1)", ErrRefused)
 	}
 	return nil
@@ -383,10 +388,11 @@ func Run(cfg Config) error {
 	if cfg.Tasks.Btrfs != nil {
 		cfg.Tasks.Btrfs = checkedBtrfs{cfg.Tasks.Btrfs, s.fenceAfter}
 	}
-	s.tasks = &tasks{cfg: cfg.Tasks, db: db, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
+	boot, _ := fw.Clock()
+	s.tasks = &tasks{cfg: cfg.Tasks, db: db, boot: boot, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
 		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded}
 	if ob != nil {
-		s.tasks.wake = ob.wake // a witness check's alert, queued in its own transaction (#355)
+		s.tasks.wake = ob.wake // a witness check's alert (#355) and a task's end alert (#136), each queued in its own transaction
 	}
 	svc.TaskAgent = s.tasks.agentOf // before the accept loops start, so every resolve request sees it
 	s.tasks.reopenWitnesses()
@@ -801,11 +807,12 @@ type request struct {
 	// policy.set (§5.2): the whole custom.cedar
 	Policy *string `json:"policy,omitempty"`
 	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, the gitleaks rules that
-	// matched its files, and the matches shaped like a canary, by SHA-256 (#420)
+	// matched its files, the matches shaped like a canary, by SHA-256 (#420), and how many new commits it has (#136)
 	Repo    string       `json:"repo,omitempty"`
 	Refs    []string     `json:"refs,omitempty"`
 	Secrets []string     `json:"secrets,omitempty"`
 	Shaped  []git.Shaped `json:"shaped,omitempty"`
+	Commits int64        `json:"commits,omitempty"`
 	// rootd-admin.sock unit.failed (#755): the health check's struct of a unit's failure (onfailure.ParseStruct);
 	// rootd.sock onfailure.wait: how long to wait for a queued failure
 	Struct json.RawMessage `json:"struct,omitempty"`

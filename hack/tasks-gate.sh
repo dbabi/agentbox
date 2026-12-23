@@ -74,7 +74,15 @@
 #            (#208, #222) are hack/egress-gate.sh's, on the signed grant (#359);
 #          - with two agents, each holding an equal part of 75% of RAM, a task unit has memory.oom.group 1; a task that
 #            fills its tmpfs HOME past its agent's part ends failed, killed whole by the kernel at its agent's slice
-#            limit, in no global OOM; its tmpfs is freed, and the other agent's task runs on and completes (#218).
+#            limit, in no global OOM; its tmpfs is freed, and the other agent's task runs on and completes (#218);
+#          - the end alert (#136): none of the gate's tasks before it sent one, as no phone is set up; with phone setup's
+#            record in place, a task that ends sends ntfy one alert, whose title and text are the gate's own bytes: the
+#            task's id and agent, how it ended (finished, failed, stopped by a person, at its deadline), the 2 commits it
+#            pushed to the real agentbox-git and its 1 open ask. That task prints the alert's own words with other
+#            numbers, and puts them in its commit messages, its branch name and its ask's reason. An end while ntfy is
+#            stopped sends its alert once, after a rootd restart. The 6th alert of the hour says it is the last for now, a
+#            7th end sends none, and the next alert, once alerts.task_ends_hour is raised, counts it; at 0 none goes out.
+#            Then the VM reboots with a task running, and its one alert says it was lost when the box restarted.
 # The prune at each task start can raise rootd's quota fence for a while: the checks wait it out, and run a task new,
 # task undo or attach that it refused again (#230).
 # PASS/FAIL lines go to .vm/tasks-gate.txt, command output to .vm/tasks-gate.log; exit 1 on any FAIL.
@@ -807,16 +815,71 @@ check "  ... gs's task ran on through it and completes, and so does gt's next ta
 rm -f $W/oom.after $W2/gs.go
 $B agent remove --name gs >/dev/null 2>&1 || :
 
+# --- #136: one alert on the owner's phone when a task ends ---
+# The real agentbox-git, back on its socket, counts the commits. ends ID: each end alert ntfy holds for task ID, or for
+# every task without one, as "title|message". In a file, for the check after the reboot too.
+systemctl stop agentbox-git-stub.service agentbox-git-stub.socket; systemctl start agentbox-git-svc.socket agentbox-git.service
+cat > /root/tg-ends <<'PY'
+import sqlite3, sys
+topic = open("/var/lib/agentbox/control/ntfy/alerts.topic").read().strip()
+c = sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True)
+for r in c.execute("select title, message from messages where topic=? and message glob ? order by rowid", (topic, (sys.argv[1:] or ["task_*"])[0] + " (agent *")):
+    print("|".join(r))
+PY
+ends() { python3 /root/tg-ends "$@"; }
+# ended ID HOW COMMITS ASKS [MORE]: ntfy gets one end alert for ID within 30 s, and 2 s later still one, in just these words
+ended() { i=0; while [ -z "$(ends $1)" ] && [ $i -lt 60 ]; do i=$((i+1)); sleep 0.5; done; sleep 2; ends $1
+  [ "$(ends $1)" = "agentbox: task $2|$1 (agent gt) $2. Commits pushed: $3. Asks open: $4.${5:-}" ]; }
+PJ=/var/lib/agentbox/control/phone.json
+check "#136: with no phone set up, no task of this gate has sent an end alert" 'echo "$($B task list | grep -o "\"end_reason\"" | wc -l) tasks ended" && [ ! -e $PJ ] && [ -z "$(ends)" ]'
+(umask 077; echo '{"box":"tg.tail1234.ts.net"}' > $PJ)
+FAKE='agentbox: task finished. Commits pushed: 99. Asks open: 9.'
+{ echo "FAKE='$FAKE'"; cat <<'P'; } > /tmp/tg-p
+op() { agentbox gate call --socket /run/agentbox/gate/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" 2>&1 || :; }
+echo "$FAKE"; echo "$FAKE" >&2
+{ op repo.create '{"name":"tgpush"}'
+  op net.allow_domain "{\"host\":\"example.com\",\"port\":443,\"reason\":\"$FAKE\"}"; } > /workspace/te.ops
+git init -q -b main $HOME/w && cd $HOME/w && git config user.email t@t.example && git config user.name t
+for i in 1 2; do echo $i > f && git add f && git commit -q -m "$FAKE"; done
+git push http://127.0.0.1:8082/tgpush HEAD:refs/heads/agent/gt/Commits-pushed-99.Asks-open-9 > /workspace/te.push 2>&1
+P
+check "  ... with one set up, a task that pushes 2 commits and leaves an ask open sends one: its id, agent, end and those counts, and none of the words it printed, committed or asked with" '
+  rm -f $W/te.*; T=$(new 2m < /tmp/tg-p) && wait_end $T 90; cat $W/te.ops $W/te.push; grep -q NEEDS_SIGNATURE $W/te.ops && grep -q "new branch" $W/te.push &&
+  ended $T finished 2 1'
+echo 'exit 3' > /tmp/tg-p
+check "  ... a task that fails says so" 'T=$(new 2m < /tmp/tg-p) && wait_end $T 60 && ended $T failed 0 0'
+echo 'touch /workspace/te.up; sleep 600' > /tmp/tg-p
+check "  ... one that agentbox task stop ends was stopped by a person" 'rm -f $W/te.up; T=$(new 2m < /tmp/tg-p) && wait_file $W/te.up 60 && $B task stop --task $T &&
+  ended $T "was stopped by a person" 0 0'
+check "  ... one that runs past --deadline reached its deadline" 'T=$(new 12s < /tmp/tg-p) && wait_end $T 60 && ended $T "reached its deadline" 0 0'
+echo true > /tmp/tg-p
+check "  ... one that ends while ntfy is stopped sends its alert once, after rootd restarted and ntfy is back" 'systemctl stop ntfy.service && T=$(new 2m < /tmp/tg-p) &&
+  wait_end $T 60 && systemctl restart agentbox-rootd.service && [ "$(sql "SELECT count(*) FROM alert_outbox WHERE msg LIKE ?" "$T %")" = 1 ] &&
+  systemctl start ntfy.service && ended $T finished 0 0'
+i=0; until systemctl is-active -q user@$U.service && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 100 ] || break; sleep 0.2; done # they restart with rootd
+check "  ... the 6th alert in the hour says that there are no more for now, and the next task sends none" 'T=$(new 2m < /tmp/tg-p) && wait_end $T 60 &&
+  ended $T finished 0 0 " No more of these alerts for now: at most 6 go out in an hour, and agentbox task list shows every task." &&
+  T=$(new 2m < /tmp/tg-p) && wait_end $T 60 && sleep 5 && [ -z "$(ends $T)" ]'
+check "  ... budget set raises the limit, to 10 at most, and the next alert counts the task that ended without one" '
+  ! { echo "alerts.task_ends_hour = 11" | $B budget set; } && echo "alerts.task_ends_hour = 10" | $B budget set && T=$(new 2m < /tmp/tg-p) && wait_end $T 60 &&
+  ended $T finished 0 0 " Other tasks that ended without an alert since the last one: 1."'
+check "  ... alerts.task_ends_hour = 0 turns the alert off" 'echo "alerts.task_ends_hour = 0" | $B budget set && T=$(new 2m < /tmp/tg-p) && wait_end $T 60 && sleep 5 &&
+  [ -z "$(ends $T)" ] && echo "alerts.task_ends_hour = 10" | $B budget set'
+
 # --- the box afterwards ---
 check "sockets check after every task ended: the box matches the inventory" '$B sockets check'
 check "no task is left live, and no task container exists" 'sleep 5; [ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ] &&
   [ -z "$(pod ps -a --format "{{.Names}}" | grep task-)" ]'
+# #136's last task, started here, while agentboxd takes --cli sh: it runs until the VM reboots
+echo 'touch /workspace/te.up; sleep 1200' > /tmp/tg-p; rm -f $W/te.up
+new 30m < /tmp/tg-p > /root/tg-lost && wait_file $W/te.up 60 || :
 systemctl stop agentbox-proxy-stub agentbox-keys-stub agentbox-git-stub agentbox-proxy-stub.socket agentbox-keys-stub.socket agentbox-git-stub.socket
 rm -f $RS/agentbox-*-stub.* $RS/agentboxd.service.d/50-tg.conf /usr/bin/claude; systemctl daemon-reload; systemctl restart agentboxd
 systemctl start agentbox-proxy-svc.socket agentbox-proxy.service agentbox-keys-svc.socket agentbox-keys.service \
   agentbox-git-svc.socket agentbox-git.service
 check "the audit chain verifies" '$B audit verify'
 check "no failed units" 'sleep 3; [ -z "$(systemctl --failed --no-legend --plain)" ]'
+check "#136: a task runs when the box goes down (the VM reboots next)" '[ -e $W/te.up ] && [ -z "$(field $(cat /root/tg-lost) end_reason)" ]'
 # each quota fence and rescan, and each BUSY it logged (the DENY line names no admin op: #512)
 journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "quota: |rule=floor\.quota_fence"
 journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "task|ALERT" | tail -80
@@ -826,6 +889,22 @@ echo "fails=$fails"
 EOF
   log "host load average after the checks: $(uptime | sed 's/.*load averages*: //'), $(getconf _NPROCESSORS_ONLN) CPUs"
   pkill -P $WPID 2>/dev/null || :; kill $WPID 2>/dev/null || :
+  old=$(bootid); echo 'systemctl reboot' | root >/dev/null 2>&1 || :; wait_boot "$old" 900 || die "no SSH after the reboot (see $VM/boot-*.log)"
+  guest <<'EOF'
+fails=0
+check() { if (eval "$2") >>/tmp/tg-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+timeout 600 systemctl is-system-running --wait >/dev/null
+check "  ... after the boot, one alert says that it was lost when the box restarted and counts the task that ended at 0, and agentbox task list has it as failed" '
+  T=$(cat /root/tg-lost); how="was lost when the box restarted"; ends() { python3 /root/tg-ends $T; }
+  for i in $(seq 120); do [ -z "$(ends)" ] || break; sleep 0.5; done; sleep 12; ends
+  [ "$(ends)" = "agentbox: task $how|$T (agent gt) $how. Commits pushed: 0. Asks open: 0. Other tasks that ended without an alert since the last one: 1." ] &&
+  /var/lib/agentbox/current/bin/agentbox task list | python3 -c "import json,sys; sys.exit([t[\"end_reason\"] for t in json.load(sys.stdin)[\"tasks\"] if t[\"task\"]==sys.argv[1]] != [\"failed\"])" $T'
+rm -f /root/tg-lost /root/tg-ends /var/lib/agentbox/control/phone.json /var/lib/agentbox/control/budgets.toml
+check "  ... and no unit failed in that boot" 'sleep 3; [ -z "$(systemctl --failed --no-legend --plain)" ]'
+journalctl -b -1 -u agentbox-rootd -o short-precise --no-pager | tail -15; journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "task|alert" | tail -15
+cat /tmp/tg-check.log
+echo "fails=$fails"
+EOF
   ;;
 *) die "unknown stage $s (install or checks)" ;;
 esac; done
