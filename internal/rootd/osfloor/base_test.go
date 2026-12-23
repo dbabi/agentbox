@@ -45,11 +45,12 @@ func TestParseStatus(t *testing.T) {
 	if err != nil || !old.Pkgs["e2fsprogs"][0].Protected {
 		t.Errorf("e2fsprogs, which has only the mark's older name: %+v, %v", old, err)
 	}
+	whole := strings.TrimSuffix(stanza("a", "1"), "\n")
 	for name, s := range map[string]string{
-		"a line that is no field":        stanza("a", "1") + "no field\n",
-		"a field with no name":           ": x\n",
-		"a continuation of nothing":      " x\nPackage: a\n",
-		"a field twice":                  "Package: a\nVersion: 1\nVersion: 2\n",
+		"a line that is no field":        whole + "no field\n",
+		"a field with no name":           whole + ": x\n",
+		"a continuation of nothing":      " x\n" + whole,
+		"a field twice":                  whole + "Version: 2\n",
 		"no status":                      "Package: a\nArchitecture: arm64\nVersion: 1\n",
 		"a status over two lines":        "Package: a\nStatus: install ok installed\n x\nArchitecture: arm64\nVersion: 1\n",
 		"no version":                     "Package: a\nStatus: install ok installed\nArchitecture: arm64\n",

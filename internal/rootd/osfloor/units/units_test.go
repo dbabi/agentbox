@@ -83,6 +83,7 @@ func gen(t testing.TB, es ...string) string {
 func TestState(t *testing.T) {
 	tr, err := Open(gen(t, append(slices.Clone(box),
 		usrSys+"a.service", etcSys+"b.service -> a.service", // an alias in /etc
+		"etc/systemd/system.control/v.service", etcSys+"v.service -> a.service", // one that another dir's unit file hides
 		usrSys+"c.service", usrSys+"d.target.wants/c.service -> ../c.service", etcSys+"d.target.wants/c.service -> /dev/null", // the vendor's link masked
 		usrSys+"e.service", etcSys+"d.target.wants/e.service -> /nowhere/x.service", // a dangling link: PID 1 takes its name
 		usrSys+"f.service", etcSys+"d.target.wants/f.service", // a file, no link
@@ -115,7 +116,7 @@ func TestState(t *testing.T) {
 		"g.service": "disabled", "h.service": "disabled", "i.service": "masked", "j.service": "not there",
 		"m@z.service": "an alias of l@z.service, disabled", "n@x.service": "an alias of l@x.service, enabled by n@x.service",
 		"l@y.service": "disabled", "o.service": "disabled", "q.service": "enabled by its package", "s.service": "disabled",
-		"u.service": "enabled by t.target.wants/u.service", "bad!.service": "not there", "ssh": "not there", "": "not there",
+		"u.service": "enabled by t.target.wants/u.service", "v.service": "disabled", "bad!.service": "not there", "ssh": "not there", "": "not there",
 	} {
 		if got, err := tr.State(n); err != nil || got != want {
 			t.Errorf("State(%q) = %q, %v; want %q", n, got, err, want)

@@ -34,7 +34,7 @@ func ParseStatus(b []byte) (*Base, error) {
 			}
 			k, v, ok := strings.Cut(l, ":")
 			if l[0] == ' ' || l[0] == '\t' {
-				k, v, ok = last, f[last]+"\n"+l, last != ""
+				k, v, ok = last, f[last]+"\n"+l, true
 			} else if _, dup := f[k]; dup {
 				ok = false
 			}

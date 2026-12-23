@@ -223,6 +223,8 @@ func TestCheck(t *testing.T) {
 	}
 	wrongKey := inst(base, "nano", "8.8-1", security)
 	wrongKey.Key = ops.TailscaleKey
+	proposed := inst(base, "nano", "8.8-1", security)
+	proposed.Suite = "ubuntu/resolute-proposed" // the archive signs every pocket with one key
 	for _, c := range []struct {
 		name  string
 		kinds []Kind // nil: every kind
@@ -253,6 +255,7 @@ func TestCheck(t *testing.T) {
 		{"an unprotected package removed", nil, remv(base, "vim"), nil, ""},
 		{"Tailscale's repository giving another package", nil, inst(base, "nano", "9.0-1", tailscale), nil, origin(inst(base, "nano", "9.0-1", tailscale))},
 		{"an Ubuntu suite with another key", nil, wrongKey, nil, origin(wrongKey)},
+		{"an Ubuntu pocket that is no origin", nil, proposed, nil, origin(proposed)},
 		{"a test origin's package on a test box", nil, tested("nano", "8.8-1"), []osplan.Source{test}, ""},
 		{"  ... on any other box", nil, tested("nano", "8.8-1"), nil, origin(tested("nano", "8.8-1"))},
 		{"  ... one the origin may not give", nil, tested("vim", "2:9.2"), []osplan.Source{test}, origin(tested("vim", "2:9.2"))},
@@ -308,6 +311,7 @@ func TestCheckFailsClosed(t *testing.T) {
 		"an Inst over one not there": plan(base, edit(up, func(e *osplan.Entry) { e.Package = "micro" })),
 		"a Remv not there":           plan(base, osplan.Entry{Op: "Remv", Package: "ed", Arch: "arm64", Old: "1.22.5-1"}), // its config files are
 		"a Remv with no version":     plan(base, osplan.Entry{Op: "Remv", Package: "micro", Arch: "arm64"}),
+		"a Remv with no arch either": plan(base, osplan.Entry{Op: "Remv", Package: "micro"}),
 		"a Remv of another version":  plan(base, edit(remv(base, "nano"), func(e *osplan.Entry) { e.Old = "8.6-1" })),
 		"a Remv of another arch":     plan(base, edit(remv(base, "nano"), func(e *osplan.Entry) { e.Arch = "all" })),
 		"another action":             plan(base, edit(up, func(e *osplan.Entry) { e.Op = "Conf" })),
@@ -426,6 +430,7 @@ func TestInDelta(t *testing.T) {
 		{"(b) a kernel build of another flavor", []osplan.Entry{inst(base, "linux-image-7.0.0-1007-aws", "1", updates), inst(base, "linux-aws-headers-7.0.0-1007", "1", updates),
 			inst(base, "linux-image-7.0.0-56-generic-64k", "1", updates)}, "---"},
 		{"(b) the share of a build whose image is not there", []osplan.Entry{inst(base, "linux-headers-7.0.0-57", "1", updates)}, "-"},
+		{"(b)   ... beside another package of that build", []osplan.Entry{inst(base, "linux-tools-7.0.0-57-generic", "1", updates), inst(base, "linux-tools-7.0.0-57", "1", updates)}, "b-"},
 		{"(b) the share of a build the base has", []osplan.Entry{inst(base, "linux-tools-7.0.0-48", "1", updates)}, "b"},
 		{"(b) a package with a kernel's name but no ABI", []osplan.Entry{inst(base, "linux-tools-common", "1", updates)}, "-"},
 		{"(b) a protected package nothing needs", []osplan.Entry{up, inst(base, "systemd-boot", "259", updates)}, "a-"},
@@ -512,6 +517,7 @@ func TestCheckUnit(t *testing.T) {
 	link("usr/lib/systemd/system/autovt@.service", "getty@.service")
 	link("usr/lib/systemd/system/rescue-shell.service", "debug-shell.service")
 	link("etc/systemd/system/debug-shell.service", "/dev/null")
+	link("etc/systemd/system/tailscaled.service", "/usr/lib/systemd/system/cron.service")
 	link("etc/systemd/system/dbus-org.freedesktop.resolve1.service", "/usr/lib/systemd/system/systemd-resolved.service")
 	for _, c := range []struct{ unit, name, refused string }{
 		{"ssh.service", "ssh.service", "enable disable mask unmask"},
@@ -521,7 +527,7 @@ func TestCheckUnit(t *testing.T) {
 		{"nftables.service", "nftables.service", "enable disable mask unmask"},
 		{"agentbox-llm@task.service", "agentbox-llm@task.service", "enable disable mask unmask"},
 		{"agentboxd.service", "agentboxd.service", "enable disable mask unmask"}, // not there, and still agentbox's
-		{"tailscaled.service", "tailscaled.service", "enable disable mask unmask"},
+		{"tailscaled.service", "cron.service", "enable disable mask unmask"},     // an alias of another unit, by the name as sent
 		{"debug-shell.service", "debug-shell.service", "enable unmask"},
 		{"rescue-shell.service", "debug-shell.service", "enable unmask"},
 		{"snapd.socket", "snapd.socket", "enable unmask"},
