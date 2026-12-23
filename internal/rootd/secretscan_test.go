@@ -271,7 +271,7 @@ func TestSecretScanCanaries(t *testing.T) {
 	if rep := start(); rep["ok"] != true || !slices.Equal(given, []string{sha(c)}) {
 		t.Fatalf("the next task, which scans again after the grant: %v, canaries given %v", rep, given)
 	}
-	key := canary.Mint() // a key of the canary's shape that no task of this workspace was given: a real one, to the scan
+	key := canary.Prefix + strings.Repeat("k", 93) + "AA" // a key of the canary's shape that no task of this workspace was given: a real one, to the scan
 	os.WriteFile(filepath.Join(ws, "real.env"), []byte("ANTHROPIC_API_KEY="+key+"\n"), 0o644)
 	if rep := grant(); rep["reason"] != SecretsInWorkspace || !strings.Contains(rep["error"].(string), "a anthropic-api-key in claude's workspace (real.env:1)") ||
 		strings.Contains(rep["error"].(string), "env.txt") || !counted(rep) || len(given) != 2 || given[1] != sha(c) {
@@ -298,7 +298,7 @@ func TestSecretScanLateCanary(t *testing.T) {
 	}
 	acct, _ := r.t.cfg.Accounts.Lookup("claude")
 	ws := t.TempDir()
-	late, key := canary.Mint(), canary.Mint()
+	late, key := canary.Prefix+strings.Repeat("c", 93)+"AA", canary.Prefix+strings.Repeat("k", 93)+"AA"
 	file := "ANTHROPIC_API_KEY=" + late + "\n"
 	scans := 0
 	r.t.cfg.SecretScan = func(_ Account, k []byte, canaries []string) ([]secrets.Hit, int, error) {
