@@ -16,6 +16,12 @@ import (
 // TestCISkipGate: ci.yml's skip gate (hack/ciskips) reads a go test run that ran every test, not one that replays
 // cached results: a cached pass or skip from before a tool left the runner would hide that the tool is gone (#212).
 // The step runs in bash, whose -o pipefail fails it when go test fails.
+//
+// The unit job has two legs on each runner: the plain tests, and every test under the race detector (#852). GitHub skips
+// a step whose leg does not exist, and the job would pass without that step's tests. So each step that runs go test
+// names its leg here. The race step has its own time limit: go test's is 10 minutes a package, and internal/rootd comes
+// near it. Only a new push to the same pull request cancels these jobs: with a group that pushes to main shared, a run
+// would lose them, and its BIOS gates, which wait for them.
 func TestCISkipGate(t *testing.T) {
 	y, err := os.ReadFile("../.github/workflows/ci.yml")
 	if err != nil {
@@ -38,6 +44,31 @@ func TestCISkipGate(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no ci.yml step pipes go test into hack/ciskips")
+	}
+	if !strings.Contains(string(y), "\n    concurrency:\n      group: unit-${{ matrix.os }}-${{ matrix.tests }}-${{ github.event.pull_request.number || github.run_id }}\n      cancel-in-progress: true\n") {
+		t.Error("the unit job's concurrency group is not one for each leg of a pull request and one for each leg of any other run")
+	}
+
+	unit := regexp.MustCompile(`(?m)^  unit:\n(?:(?:    .*)?\n)*`).FindString(string(y))
+	if !strings.Contains(unit, "\n      matrix: {os: [ubuntu-26.04, ubuntu-26.04-arm], tests: [plain, race]}\n") {
+		t.Fatalf("the unit job does not run a plain and a race leg on each runner:\n%s", unit)
+	}
+	legs := map[string]int{}
+	for _, step := range regexp.MustCompile(`(?m)^      - .*\n(?:        .*\n)*`).FindAllString(unit, -1) {
+		if !strings.Contains(step, "go test -") {
+			continue
+		}
+		leg := "plain"
+		if strings.Contains(step, "\n        run: go test -race -count=1 -timeout 20m ./...\n") {
+			leg = "race"
+		}
+		legs[leg]++
+		if !strings.Contains(step, "\n        if: matrix.tests == '"+leg+"'\n") {
+			t.Errorf("the step does not run in the %s leg:\n%s", leg, step)
+		}
+	}
+	if legs["plain"] < 4 || legs["race"] != 1 {
+		t.Errorf("the unit job has %d plain go test steps and %d race steps, want at least 4 and 1", legs["plain"], legs["race"])
 	}
 }
 

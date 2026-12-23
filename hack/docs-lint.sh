@@ -83,18 +83,24 @@ gofuncs() {
 		-exec env LC_ALL=C grep -h -E "^func $1([A-Z0-9_][[:alnum:]_]*)?\(([[:alnum:]_]+ )?\*testing\.$2\)" {} +) | awk 'END { print NR }'
 }
 
-# counts <file>: each "<n> top-level tests and <m> fuzz tests" outside code blocks must be the code's two counts (#214).
+# numbers sets the two counts a page may state. The tests are rounded down to a hundred: with the exact count, every pull
+# request that added a test conflicted on that line with every other one (#880).
+numbers() {
+	[ -n "$tests" ] && return
+	tests=$(gofuncs Test T) fuzz=$(gofuncs Fuzz F)
+	tests=$((tests - tests % 100))
+}
+
+# counts <file>: each "<n> top-level tests and <m> fuzz tests" outside code blocks must be numbers' two (#214).
 # Testing-and-Gates.md gets countline's stricter rule instead.
 counts() {
 	case $1 in Testing-and-Gates.md | */Testing-and-Gates.md) countline "$1"; return ;; esac
 	awk '{ s = $0; while (match(s, /[0-9]+ top-level tests and [0-9]+ fuzz tests/)) {
 		split(substr(s, RSTART, RLENGTH), w, " "); print NR "\t" w[1] "\t" w[5]; s = substr(s, RSTART + RLENGTH) } }' "$tmp" > "$tmp.counts"
-	if [ -s "$tmp.counts" ] && [ -z "$tests" ]; then
-		tests=$(gofuncs Test T) fuzz=$(gofuncs Fuzz F)
-	fi
+	[ ! -s "$tmp.counts" ] || numbers
 	while IFS=$tab read -r n t z; do
 		[ "$t" = "$tests" ] && [ "$z" = "$fuzz" ] && continue
-		echo "$1:$n: test-count (the code has $tests top-level tests and $fuzz fuzz tests)"
+		echo "$1:$n: test-count (the code has at least $tests top-level tests and $fuzz fuzz tests)"
 		bad=1
 	done < "$tmp.counts"
 }
@@ -104,8 +110,8 @@ counts() {
 # start of a word, then level and test, in any case, with no ASCII letter between them. So its count line can't be
 # mangled, dropped or doubled and still pass (#609).
 countline() {
-	[ -n "$tests" ] || tests=$(gofuncs Test T) fuzz=$(gofuncs Fuzz F)
-	want="There are $tests top-level tests and $fuzz fuzz tests."
+	numbers
+	want="There are at least $tests top-level tests and $fuzz fuzz tests."
 	LC_ALL=C awk -v want="$want" '{ sub(/\r$/, ""); s = tolower($0); n = gsub(/(^|[^a-z])top[^a-z]*level[^a-z]*test/, "", s) }
 		n { i = index($0, want); print NR "\t" n "\t" (n == 1 && i == 1 && substr($0, i + length(want)) ~ /^([ \t]|$)/) }' \
 		"$tmp" > "$tmp.counts"
