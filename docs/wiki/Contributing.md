@@ -203,7 +203,6 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `vmnet/` | The test VM's network: QEMU's user network with the host's loopback cut off. `vm.sh` builds it. |
 | `gate-dns/` | A test DNS server for the gates' stand-in host names. It runs in the VM. |
 | `preflight.sh` | Checks that a gate's public host answers over HTTP. If it does not, the gate exits 3, not 1: the network failed, not the code. |
-| `tshosts.sh` | Names Tailscale's package repository in a gate VM's `/etc/hosts`, for a network whose DNS hides it: `os plan` fetches that repository's lists too. |
 | `powercut.sh`, `powercut/` | Logs every VM disk write, then replays the disk at any point. |
 | `remaster-iso.sh` | Builds the zero-touch install ISO. |
 | `release/` | The release builder behind `make release`. |
