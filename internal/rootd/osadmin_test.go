@@ -205,7 +205,7 @@ func TestOSPlanNow(t *testing.T) {
 	if l := m.lock(t); l.op != id || l.gen != 4 || l.state != "build" {
 		t.Errorf("the lock %+v", l)
 	}
-	if in := m.body("INTENT", id); m.intents(id) != 1 || in["origin"] != "admin" || in["signer"] != nil || in["h"] != h || in["bound"] == nil || in["name"] != "os.pkg.install" {
+	if in := m.body("INTENT", id); m.intents(id) != 1 || in["origin"] != "admin" || in["signer"] != nil || fmt.Sprint(in["chain"]) != "[human:root]" || in["h"] != h || in["bound"] == nil || in["name"] != "os.pkg.install" {
 		t.Errorf("INTENT %v", in)
 	}
 	if m.alerted("") != 1 || m.alerted(id) != 1 || m.alerted("hello") != 0 {
