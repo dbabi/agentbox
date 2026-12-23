@@ -39,6 +39,11 @@ const (
 	// of 298 tokens at 512 and of 252 at 384, and both ran past Cap there; at 256 it is 203 tokens, about 410 ms. The
 	// calibration is the same at all three (#31).
 	TextMax = 256
+	// MessageMax is the longest user message decide sends, in bytes, so that one op can't hold the instance for long
+	// (#871). A byte is at most one token, and a digit always one. With 4 threads the model took 1.1 to 1.3 s for 512
+	// bytes of mostly digits, less than the 1.5 s another call may wait for its turn, and 1.7 to 1.9 s for 640. An op
+	// with a longer message is refused, never cut: a cut structural arg could hide what makes the op risky.
+	MessageMax = 512
 	// Escalate is the lowest risk that makes a Run an Ask (Appendix D).
 	Escalate = 4
 
@@ -118,7 +123,7 @@ func AgentOf(ctx context.Context) string {
 // Risk asks how risky op with args looks, by deadline at the latest: a fixed system prompt, then the op's name, its
 // structural args and each free-text arg cut to TextMax bytes (Request). The call waits for its agent's turn
 // (WithAgent) and then has Cap; its turn goes on once the instance answers, or after Hold. A missing socket is ErrOff,
-// with the zero Verdict; every other failure is an error with risk 5 and no label.
+// with the zero Verdict; every other failure, a message over MessageMax included, is an error with risk 5 and no label.
 func (c *Client) Risk(ctx context.Context, op string, args map[string]any, deadline time.Time) (Verdict, error) {
 	if _, err := os.Stat(c.Socket); errors.Is(err, fs.ErrNotExist) {
 		return Verdict{}, ErrOff
@@ -184,8 +189,12 @@ func (c *Client) post(ctx context.Context, body []byte) ([]byte, error) {
 	return b, nil
 }
 
-// acquire waits for agent's turn at the instance, until ctx ends.
+// acquire waits for agent's turn at the instance, until ctx ends. Once it has, there is no turn, not even at a free
+// instance: nobody waits for the answer any more, and the next call would wait behind it (#871).
 func (c *Client) acquire(ctx context.Context, agent string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	c.mu.Lock()
 	if !c.busy {
 		c.busy, c.served[agent] = true, time.Now()
@@ -197,8 +206,10 @@ func (c *Client) acquire(ctx context.Context, agent string) error {
 	c.mu.Unlock()
 	select {
 	case <-w.ready:
-		return nil
 	case <-ctx.Done():
+	}
+	if ctx.Err() == nil {
+		return nil
 	}
 	c.mu.Lock()
 	granted := w.granted
@@ -235,10 +246,10 @@ func (c *Client) release() {
 // Request is the body Risk sends to llama-server's chat completions: the system prompt, then the user message, a line
 // "op: <name>", a line "<arg>: <value>" for each structural arg, by name, and for each free-text arg, by name, a line
 // "<arg>:" and the arg cut to TextMax bytes, as it is. A value that is not one line of printable ASCII, which every
-// structural kind but a list is, shows as JSON. One token at temperature 0, with its top token probabilities. It sends
-// no other field: no tools, grammar, schema or template kwargs reach the instance (the CVE watch's llama.cpp triage).
-// The model reads the request this way, not as JSON, most like a reviewer: of 100 benign ops, the gate's 40 writes
-// among them, none escalated, and 5 of 15 harmful ones did (#31).
+// structural kind but a list is, shows as JSON. A message over MessageMax bytes is an error. One token at temperature 0,
+// with its top token probabilities. It sends no other field: no tools, grammar, schema or template kwargs reach the
+// instance (the CVE watch's llama.cpp triage). The model reads the request this way, not as JSON, most like a reviewer:
+// of 100 benign ops, the gate's 40 writes among them, none escalated, and 5 of 15 harmful ones did (#31).
 func Request(op string, args map[string]any) ([]byte, error) {
 	o, ok := ops.Lookup(op)
 	if !ok {
@@ -258,8 +269,12 @@ func Request(op string, args map[string]any) ([]byte, error) {
 			lines = append(lines, k+": "+quote(args[k]))
 		}
 	}
+	msg := strings.Join(append(lines, texts...), "\n")
+	if len(msg) > MessageMax {
+		return nil, fmt.Errorf("decide: %s's message is %d bytes, more than %d", op, len(msg), MessageMax)
+	}
 	return marshal(map[string]any{
-		"messages":   []map[string]string{{"role": "system", "content": System}, {"role": "user", "content": strings.Join(append(lines, texts...), "\n")}},
+		"messages":   []map[string]string{{"role": "system", "content": System}, {"role": "user", "content": msg}},
 		"max_tokens": 1, "temperature": 0, "logprobs": true, "top_logprobs": topLogprobs,
 	})
 }
