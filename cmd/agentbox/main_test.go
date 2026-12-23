@@ -281,7 +281,8 @@ func TestOSArgs(t *testing.T) {
 // #213: os health skips a run only while another os command holds the lock (gens.ErrLocked). Any other lock error fails
 // agentbox-health.service, so a health check that can never run shows. While a trial waits for its boot (os apply
 // --no-reboot), the committed generation still gets its checks: the ALERT, then the grub.cfg repair. Only the booted
-// trial commits, and only once healthy.
+// trial commits, and only once healthy. AGENTBOX_TEST_OS_HOLD's commit file holds that commit on a test box, and on no
+// other (#29).
 func TestOSHealth(t *testing.T) {
 	saved, marks, sock, tok, db, psi := healthBox, alertDir, alertSock, alertToken, alertDB, memPressure
 	defer func() {
@@ -293,6 +294,11 @@ func TestOSHealth(t *testing.T) {
 	memPressure = filepath.Join(dir, "memory") // none: not the host's
 	const k = "7.0.0-44-generic"
 	trial := &gens.Pending{Gen: "gen-3", Kernel: k, Entry: gens.Entry("gen-3", k)}
+	tb, hold := testBox, filepath.Join(dir, "hold")
+	defer func() { testBox = tb }()
+	testBox = filepath.Join(dir, "test-box")
+	os.MkdirAll(hold, 0o755)
+	os.WriteFile(filepath.Join(hold, "commit"), nil, 0o644)
 	rofs := &fs.PathError{Op: "mkdir", Path: "/var/lib/agentbox/os", Err: syscall.EROFS}
 	for i, tc := range []struct {
 		name    string
@@ -310,7 +316,18 @@ func TestOSHealth(t *testing.T) {
 		{"a trial waits for its boot, the committed generation healthy", nil, trial, "gen-2", nil, nil, "settle fixGrub unlock"},
 		{"the booted trial, unhealthy", nil, trial, "gen-3", []string{"x"}, nil, "settle unlock"},
 		{"the booted trial, healthy", nil, trial, "gen-3", nil, nil, "settle commit gen-3 unlock"},
+		{"held on a box that is no test box", nil, trial, "gen-3", nil, nil, "settle commit gen-3 unlock"},
+		{"held on a test box", nil, trial, "gen-3", nil, nil, "settle unlock"},
+		{"the hold's file is gone", nil, trial, "gen-3", nil, nil, "settle commit gen-3 unlock"},
 	} {
+		switch tc.name {
+		case "held on a box that is no test box":
+			t.Setenv("AGENTBOX_TEST_OS_HOLD", hold)
+		case "held on a test box":
+			os.WriteFile(testBox, nil, 0o644)
+		case "the hold's file is gone":
+			os.Remove(filepath.Join(hold, "commit"))
+		}
 		alertDir = filepath.Join(dir, "alerts"+strconv.Itoa(i))
 		var steps []string
 		step := func(s string) { steps = append(steps, s) }
