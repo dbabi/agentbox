@@ -105,9 +105,11 @@ type TaskConfig struct {
 	Accounts Accounts // nil: rootd's ids table
 	// Pause is checkPause before every launch and attach; nil skips it.
 	Pause func(Account) (string, error)
-	// EnsureImage makes sure the agent's podman has the task image; setup says its pause process is not live in its
-	// user manager, so a podman call must run there first. nil skips it.
-	EnsureImage func(a Account, setup bool) error
+	// Setup is the podman call in the agent's user manager that makes its pause process there, when Pause finds none
+	// live (podmanSetup); nil skips it.
+	Setup func(Account) error
+	// EnsureImage makes sure the agent's podman has the task image; nil skips it.
+	EnsureImage func(Account) error
 	// Launch runs the task's one systemd-run (task.Argv) and returns when the unit has started.
 	Launch func(argv []string) error
 	// RunAs runs a command as uid outside the bridge (the task.stop podman rm backup).
@@ -159,6 +161,11 @@ type tasks struct {
 	scans   sync.Map              // workspace subject -> *sync.Mutex (scanLock): one credential scan or ack drop at a time per workspace
 	undos   sync.Map              // agent -> the hold of an undo's bind or restore of it in this process (attach rescan keeps it)
 	ws      keyLocks              // workspace subject -> its lock: one snapshot, restore or clear at a time (wsLock, #30)
+	// starts is agent -> its lock, which a task's start holds from its pause check until its unit runs, and an attach
+	// through its pause check: ensurePodman may stop the user manager, which must not end what another start began (#851)
+	starts keyLocks
+	// podmanReset clears an agent's podman state as a reboot would (server.agentReset)
+	podmanReset func(Account) error
 	// sessions is ses_<ULID> -> liveRow: the attach sessions whose proxy and keys sockets this process holds (#90)
 	sessions sync.Map
 	// budgets reads budgets.toml: a daemon task's ask budget (§4.2), and a file that doesn't parse refuses task.start
@@ -531,6 +538,7 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 	if err := task.WriteExports(filepath.Join(t.cfg.Exports, acct.Name)); err != nil {
 		return false, fmt.Errorf("exports: %v", err)
 	}
+	defer t.starts.lock(acct.Name)()
 	if err := t.ensurePodman(acct); err != nil {
 		return false, err
 	}
@@ -997,6 +1005,7 @@ var runAsTimeout = 5 * time.Second
 func DefaultTaskConfig() TaskConfig {
 	return TaskConfig{
 		Pause:       func(a Account) (string, error) { return checkPause("/run/user", "/proc", a) },
+		Setup:       func(a Account) error { return userPodman(30*time.Second, a, "ps", "-q") },
 		EnsureImage: ensureImage,
 		Launch:      func(argv []string) error { return runFor(30*time.Second, argv...) },
 		RunAs: func(uid uint32, env []string, argv ...string) error {
@@ -1030,8 +1039,12 @@ func DefaultTaskConfig() TaskConfig {
 func runFor(d time.Duration, argv ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	// past d, a unit that systemd-run --pipe started still holds the output: the wait for that ends too. ErrWaitDelay is
+	// an argv that exited 0 and left a child which holds it.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return fmt.Errorf("%v: %s", err, bytes.TrimSpace(out))
 	}
 	return nil
@@ -1102,10 +1115,10 @@ func svcLineFor(svc string, req map[string]any, timeout time.Duration) ([]byte, 
 	return line, nil
 }
 
-// ensurePodman runs before every launch and attach: a stale pause.pid is removed and audited, and unless the pause
-// process is live in the agent's user manager, a podman call there makes one (§4.2).
+// ensurePodman runs before every launch and attach, under the agent's starts lock: a stale pause.pid is removed and
+// audited, and unless the pause process is live in the agent's user manager, a podman call there makes one (§4.2,
+// podmanSetup). Then its podman gets the task image.
 func (t *tasks) ensurePodman(a Account) error {
-	setup := false
 	if t.cfg.Pause != nil {
 		why, err := t.cfg.Pause(a)
 		if err != nil {
@@ -1117,25 +1130,61 @@ func (t *tasks) ensurePodman(a Account) error {
 				log.Printf("agent %s: PAUSE_PID_STALE not audited: %v", a.Name, err)
 			}
 		}
-		setup = why != ""
+		if why != "" && t.cfg.Setup != nil {
+			if err := podmanSetup("agent "+a.Name, func() error { return t.cfg.Setup(a) },
+				func() bool { return t.agentLive(a.UID) }, func() error { return t.podmanReset(a) }); err != nil {
+				return err
+			}
+		}
 	}
 	if t.cfg.EnsureImage == nil {
 		return nil
 	}
-	if err := t.cfg.EnsureImage(a, setup); err != nil {
+	if err := t.cfg.EnsureImage(a); err != nil {
 		return fmt.Errorf("task image: %w", err)
+	}
+	return nil
+}
+
+// ensureAttach is ensurePodman before an attach session of agent. The starts lock covers the check alone: the attach
+// blocked the agent's tasks before it, until its session ends.
+func (t *tasks) ensureAttach(agent string) error {
+	a, err := t.cfg.Accounts.Lookup(agent)
+	if err != nil {
+		return err
+	}
+	defer t.starts.lock(a.Name)()
+	return t.ensurePodman(a)
+}
+
+// agentLive reports whether a task, an attach session or a podman call of the agent uid runs: rootd starts each as a
+// unit in app.slice of its user manager (task.UnitCgroup), where the manager keeps nothing of its own running. An
+// app.slice that can't be read counts as live (populated). An app has a user manager of its own (appLive).
+func (t *tasks) agentLive(uid uint32) bool {
+	live, err := populated(filepath.Join(t.cfg.Cgroup, task.UnitCgroup(strconv.Itoa(int(uid)), "")))
+	if err != nil {
+		log.Printf("uid %d: %v: its user manager counts as in use", uid, err)
+	}
+	return live
+}
+
+// userPodman is one podman call of agent a in its user manager, so podman's pause process lands there (§4.2), for at
+// most d. --pipe brings podman's own words into the error.
+func userPodman(d time.Duration, a Account, args ...string) error {
+	argv := []string{"systemd-run", "--user", "-M", "ag-" + a.Name + "@", "--pipe", "--wait", "--quiet", "--collect", task.Podman}
+	if err := runFor(d, append(argv, args...)...); err != nil {
+		return fmt.Errorf("podman %s as ag-%s: %w", args[0], a.Name, err)
 	}
 	return nil
 }
 
 var imported sync.Map // uid: the agent's podman has the checked task image, named task.Image()
 
-// ensureImage loads the release's task image into the agent's podman once per uid, through its user manager so
-// podman's pause process lands there (§4.2); with setup, it calls podman there again even if the image is in. The
-// archive must be the bytes the signed release's SHA256SUMS names, and pass image.ArchiveCheck, before podman reads it
-// (#102, #109, #173); then the name points at the checked config digest, so podman runs nothing else under it.
-func ensureImage(a Account, setup bool) error {
-	if _, ok := imported.Load(a.UID); ok && !setup {
+// ensureImage loads the release's task image into the agent's podman once per uid (userPodman). The archive must be
+// the bytes the signed release's SHA256SUMS names, and pass image.ArchiveCheck, before podman reads it (#102, #109,
+// #173); then the name points at the checked config digest, so podman runs nothing else under it.
+func ensureImage(a Account) error {
+	if _, ok := imported.Load(a.UID); ok {
 		return nil
 	}
 	p, sums, err := releaseFiles(task.Release) // check and load the same file, even if current switches between
@@ -1150,14 +1199,13 @@ func ensureImage(a Account, setup bool) error {
 		return err
 	}
 	id := strings.TrimPrefix(cfg, "sha256:")
-	user := []string{"systemd-run", "--user", "-M", "ag-" + a.Name + "@", "--wait", "--quiet", "--collect", task.Podman}
-	if runFor(30*time.Second, append(user, "image", "exists", id)...) != nil {
-		if err := runFor(60*time.Second, append(user, "load", "-q", "-i", p)...); err != nil {
+	if userPodman(30*time.Second, a, "image", "exists", id) != nil {
+		if err := userPodman(60*time.Second, a, "load", "-q", "-i", p); err != nil {
 			return err
 		}
 	}
 	// podman's image ID is the config digest: by ID, not by the name podman load gave it
-	if err := runFor(30*time.Second, append(user, "tag", id, task.Image())...); err != nil {
+	if err := userPodman(30*time.Second, a, "tag", id, task.Image()); err != nil {
 		return fmt.Errorf("podman load gave no image %s: %v", id, err)
 	}
 	imported.Store(a.UID, true)
