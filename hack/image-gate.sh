@@ -31,7 +31,9 @@
 #          asked. None of them leaves an archive, a list line or a pull dir. A rootd restart mid-pull stops the unit and
 #          leaves nothing. From inside a unit with the pull's properties, rootd-admin.sock and /run/systemd/private
 #          refuse it, agentbox's state is out of view, and 127.0.0.2 and approvald's port are unreachable while the gate
-#          registry answers. The release's own base can't be removed; the good one can, and its archive goes.
+#          registry answers; an io_uring_setup call ends with SIGSYS there, as io_uring makes sockets that the unit's
+#          limit on socket() never sees (#876), and returns outside it. The release's own base can't be removed; the
+#          good one can, and its archive goes.
 # hub      within 5 min of the boot after install, the release's own base, pulled from Docker Hub, is ready, its
 #          config the pinned index's linux/arm64 config, and podman loads it; with its archive gone, a rootd restart
 #          pulls it again within 5 min. Needs the internet.
@@ -179,7 +181,7 @@ inpull() { $B osbuild pull --props --test-registry $REG > /tmp/ig-props || retur
   set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < /tmp/ig-props
   systemd-run --wait --pipe --quiet --collect "$@" /usr/bin/python3 -I $P; }
 cat > $P <<'PY'
-import os, pwd, socket
+import ctypes, os, pwd, signal, socket
 print("user", pwd.getpwuid(os.getuid()).pw_name)
 for p in ["/run/agentbox-rootd/rootd-admin.sock", "/run/systemd/private"]:
     try:
@@ -196,6 +198,12 @@ for h, port in [("127.0.0.2", 5443), ("127.0.0.1", 43100), ("127.0.0.1", 5443)]:
         socket.create_connection((h, port), timeout=3).close(); print("connected", h, port)
     except OSError:
         print("refused", h, port)
+pid = os.fork()
+if pid == 0:
+    ctypes.CDLL(None).syscall(425, 1, None)  # io_uring_setup, on arm64 and amd64
+    os._exit(0)
+st = os.waitpid(pid, 0)[1]
+print("io_uring", "SIGSYS" if os.WIFSIGNALED(st) and os.WTERMSIG(st) == signal.SIGSYS else "status %d" % st)
 PY
 chmod 0644 $P
 # the gate registry, its certificate in the VM's roots
@@ -256,6 +264,7 @@ check "from inside a unit with osbuild-pull@'s properties, as agentbox-pull: roo
   grep -q "^refused /run/agentbox-rootd/rootd-admin.sock" /tmp/ig-probe.out && grep -q "^refused /run/systemd/private" /tmp/ig-probe.out &&
   grep -q "^refused /var/lib/agentbox/control" /tmp/ig-probe.out && grep -q "^refused /run/agentbox-rootd " /tmp/ig-probe.out &&
   grep -qx "refused 127.0.0.2 5443" /tmp/ig-probe.out && grep -qx "refused 127.0.0.1 43100" /tmp/ig-probe.out && grep -qx "connected 127.0.0.1 5443" /tmp/ig-probe.out'
+check "  ... an io_uring_setup call ends with SIGSYS there, and returns outside the unit" 'grep -qx "io_uring SIGSYS" /tmp/ig-probe.out && /usr/bin/python3 -I $P | grep -qx "io_uring status 0"'
 check "app base remove keeps the release's own base" '! $B app base remove "$REL" && grep -qxF "$REL" $LIST'
 check "app base remove of the good base unlists it, and its archive goes" '$B app base remove "$(ref good)" && ! grep -qF "gate/good:" $LIST &&
   [ ! -e $IMG/bases/$G.tar ] && [ ! -e $IMG/bases/$G.config ]'
