@@ -280,7 +280,7 @@ func vmInstall(t *testing.T) (vm, bin string, run func() (string, error)) {
 	return vm, bin, func() (string, error) {
 		c := exec.Command(dash, filepath.Join(hack, "vm.sh"), "install", seed)
 		c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "AGENTBOX_ISO_DIR="+vm, "DISKBUS=sata",
-			"DIRECT_KERNEL=1", "INSTALL_TIMEOUT=100", "AGENTBOX_VM_ID=0")
+			"DIRECT_KERNEL=1", "INSTALL_TIMEOUT=100", "AGENTBOX_VM_ID=0", "LC_ALL=en_US.UTF-8") // a Mac's locale: its tr checks the bytes
 		out, err := c.CombinedOutput()
 		return string(out), err
 	}
@@ -339,7 +339,7 @@ func TestVMSecondInstall(t *testing.T) {
 		want     []string // what vm.sh prints
 	}{
 		{"no failure", []string{done, done}, 1, true, []string{"install ok"}},
-		{"a failed download", []string{fetch + failedDownload + stop, done, done}, 2, true,
+		{"a failed download", []string{"\xff not UTF-8\r\n" + fetch + failedDownload + stop, done, done}, 2, true,
 			[]string{"agentbox: apt: E: Failed to fetch http://ports.ubuntu.com/x.deb  Connection failed\n", "installing once more", "install ok"}},
 		{"a failed download, twice", []string{fetch + failedDownload + stop, fetch + failedDownload + stop, done}, 2, false,
 			[]string{"installing once more", "install failed or timed out, the second time"}},

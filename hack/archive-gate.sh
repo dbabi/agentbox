@@ -23,7 +23,8 @@ mkdir -p "$VM"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
 trap '[ -z "$PROXY" ] || kill "$PROXY" 2>/dev/null || :' EXIT
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
-check() { if eval "$2" >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
+# LC_ALL=C: a console can hold bytes that are not UTF-8, and a Mac's tr and grep miss what comes after one
+check() { if (export LC_ALL=C; eval "$2") >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
 said() { grep -aqE "$1" "$VM/gate.out"; }
 # gate MODE SED: hack/gate.sh MODE with the seed edited; its output lands in gate.out, its exit code in R
 # shellcheck disable=SC2034 # the checks read R
@@ -51,7 +52,7 @@ cut)
      grep -aqE "^agentbox: apt: E: Failed to fetch http://ports[.]ubuntu[.]com/ubuntu-ports/pool/[^ ]*[.]deb  (Connection failed|Error reading from server)" "$VM/first.txt" &&
      grep -aqx "agentbox: a package download failed; start the install again" "$VM/first.txt"'
   check "cut: that console has no 48 digits in a row, not even over the ends of lines, and no password hash" \
-    '! tr -d "\r\n" <"$FIRST" | grep -aqE "[0-9]{48}" && ! grep -aqF gatesalt "$FIRST"'
+    '[ -s "$FIRST" ] && ! tr -d "\r\n" <"$FIRST" | grep -aqE "[0-9]{48}" && ! grep -aqF gatesalt "$FIRST"'
   check "cut: the gate says that it installed once more, and passes" \
     '[ $R = 0 ] && said "installing once more" && head -n 1 "$VM/gate-tpm2.txt" | grep -q "^NOTE a package download stopped the first install" && said "^gate tpm2: all checks passed\$"'
   kill "$PROXY"; wait "$PROXY" 2>/dev/null || :; PROXY= ;;

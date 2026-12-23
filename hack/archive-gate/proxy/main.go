@@ -26,8 +26,9 @@ func handler(cut *regexp.Regexp, until string, rt http.RoundTripper) http.Handle
 	var gone atomic.Bool
 	back := func() bool { _, err := os.Stat(until); return err == nil }
 	pass := &httputil.ReverseProxy{
-		Rewrite:   func(*httputil.ProxyRequest) {}, // a request to a proxy holds the archive's whole URL already
-		Transport: rt,
+		Rewrite:       func(*httputil.ProxyRequest) {}, // a request to a proxy holds the archive's whole URL already
+		Transport:     rt,
+		FlushInterval: -1, // send each piece at once: a dropped connection loses what is still in a buffer
 		ModifyResponse: func(r *http.Response) error {
 			if half := r.ContentLength / 2; half > 0 && cut.MatchString(r.Request.URL.Path) && r.Request.Method == http.MethodGet && !back() && gone.CompareAndSwap(false, true) {
 				log.Printf("cut %s after %d of %d bytes", r.Request.URL, half, r.ContentLength)

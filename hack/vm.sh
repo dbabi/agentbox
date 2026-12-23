@@ -187,8 +187,9 @@ install)
     if /usr/bin/grep -aqE 'An error occurred|Continue with autoinstall' "$VM/install.log" || [ "$left" -lt 0 ]; then
       sleep 3 # the installer may still be writing its last lines
       kill "$q" 2>/dev/null || :
-      # what the seed's own commands said, last what failed (internal/seed/install-error.sh)
-      tr -d '\r' < "$VM/install.log" | /usr/bin/grep -a '^agentbox: ' >&2 || :
+      # what the seed's own commands said, last what failed (internal/seed/install-error.sh). LC_ALL=C: else a Mac's tr stops
+      # at the first byte that is not UTF-8
+      LC_ALL=C tr -d '\r' < "$VM/install.log" | /usr/bin/grep -a '^agentbox: ' >&2 || :
       [ "$slept" = 0 ] || die "install failed or timed out, and the host slept ${slept} s mid-install, which leaves the guest" \
         "clock behind: rerun on AC power with the lid open; see $VM/install.log"
       # once, and for no other failure: the second install needs the same seed to work
