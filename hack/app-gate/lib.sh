@@ -140,11 +140,12 @@ rejects() { nft list chain inet agentbox output | grep -F 'ip daddr 127.0.0.1' |
 usage() { btrfs qgroup show --raw -re $M | awk '$1 == "2/0" {print $2, $4}'; }
 
 # --- the egress and boot stages (#750) ---
-# W holds what the gate copies in for them, across a reboot: gate-dns, the fake registry's CA and env (TOKEN, RP). PUB is
-# the public address gate-dns gives reg.gate.test, and the names no app may reach too, so a leak would reach the registry.
+# W holds what the gate copies in for them, across a reboot: gate-dns, the fake registry's CA and env (TOKEN, RP). PUB
+# is the public address gate-dns gives reg.gate.test, and the names no app may reach too, so a leak would reach the
+# registry.
 W=/var/tmp/app-gate PUB=192.88.96.50 E=$M/control/egress
-# enet: for this boot only, resolved asks gate-dns, and a NAT table sends PUB:443 on to the registry at 10.0.2.2:RP, which
-# an approved tuple lets agentbox-proxy reach (nft NAT runs before the agentbox output chain, as in proxy-gate.sh)
+# enet: for this boot only, resolved asks gate-dns, and a NAT table sends PUB:443 on to the registry at 10.0.2.2:RP,
+# which an approved tuple lets agentbox-proxy reach (nft NAT runs before the agentbox output chain, as in proxy-gate.sh)
 enet() { . $W/env; pu=$(id -u agentbox-proxy) && mkdir -p /run/systemd/resolved.conf.d &&
   printf '[Resolve]\nDNS=127.0.0.153\nDomains=~.\n' > /run/systemd/resolved.conf.d/90-app-gate.conf &&
   systemd-run -q --unit=ag-dns $W/gate-dns -listen 127.0.0.153:53 -upstream 10.0.2.3:53 -a reg.gate.test=$PUB -a other.gate.test=$PUB \
@@ -155,8 +156,8 @@ enet() { . $W/env; pu=$(id -u agentbox-proxy) && mkdir -p /run/systemd/resolved.
     printf 'table ip appgate {\n chain out { type nat hook output priority dstnat; policy accept; ip daddr %s tcp dport 443 dnat to 10.0.2.2:%s; }\n}\n' $PUB "$RP" | nft -f -; }
 # listed LIST ENTRY: ENTRY is on control/egress/LIST.list, written as root with a rename
 listed() { grep -qxF "$2" $E/$1.list 2>/dev/null || { install -d -m 0755 $E && { cat $E/$1.list 2>/dev/null; echo "$2"; } > $E/.ag-list && chmod 0644 $E/.ag-list && mv $E/.ag-list $E/$1.list; }; }
-# rlog: the registry's log, read as root straight from 10.0.2.2; rmark: its length; rsince MARK KIND: its lines of KIND
-# past MARK: conn (a TLS hello), req or closed
+# rlog: the registry's log, read as root straight from 10.0.2.2; rmark: its length; rsince MARK KIND: its lines of
+# KIND past MARK: conn (a TLS hello), req or closed
 rlog() { . $W/env; curl -sS --max-time 20 --cacert $W/ca.pem --resolve "ctl.reg.gate.test:$RP:10.0.2.2" "https://ctl.reg.gate.test:$RP/_log/$TOKEN"; }
 rmark() { rlog | wc -l; }
 rsince() { rlog | tail -n +$(($1 + 1)) | grep " $2 " || :; }

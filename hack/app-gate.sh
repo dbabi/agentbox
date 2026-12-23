@@ -1,8 +1,9 @@
 #!/bin/sh
-# App gate (PLAN.md row 11-12; ARCHITECTURE.md §2, §2.1, §4.1, §4.2, §5.2, §5.3, §5.4, §6.1, §6.2, §11; issues #747, #748,
-# #27, #750) on the local arm64 QEMU VM, none mode, through the real rootd, auditd, proxy and podman, with a fake
+# App gate (PLAN.md row 11-12; ARCHITECTURE.md §2, §2.1, §4.1, §4.2, §5.2, §5.3, §5.4, §6.1, §6.2, §11; issues #747,
+# #748, #27, #750) on the local arm64 QEMU VM, none mode, through the real rootd, auditd, proxy and podman, with a fake
 # agentboxd: app.deploy's bind, then its build, then the app's pod, shim, ingress and egress.
-#   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot|egress|boot ...]   default: install deploy
+#   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot|egress|boot ...]
+# With no stage: install deploy.
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #          that install made.
@@ -65,23 +66,23 @@
 # reboot   ra's web runs and serves a file in /srv, rb's two is stopped; then a committed update (os plan --reinstall
 #          --install base-files, os apply, the trial boot health commits) and one more reboot: after each, web runs
 #          again with its file, and two stays stopped. Needs the internet; makes runtime's setup if missing.
-# egress   an app's way out (#750), through the box's own agentbox-proxy. A fake registry on the Mac (hack/proxy-gate/registry:
-#          HTTPS with a throwaway CA) listens on 127.0.0.1:7900+ID, which vm.sh forwards to the guest as 10.0.2.2, so the
-#          VM boots again unless it has that forward; on the box gate-dns answers reg.gate.test, and the names no app may
-#          reach, with a public address that a NAT table sends on to it. ra's app net is first deployed with no egress:
-#          no dir, socket, list or proxy variable. Its redeploy with reg.gate.test:443 asks, its P binding the host; then
-#          the probe in it goes out as the gate asks it to. Covers: the run dir's, the socket's and the list's modes; TLS
-#          end to end to the listed host, with one CONNECT record; 403 EGRESS_NOT_ALLOWLISTED{app} for an off-list host, one
-#          on common.list, one on ra's own list, a vendor and a deputy host, IP literals and another port, with nothing
-#          at the registry and no question to rootd, each refusal one DENY in the app form; plan gate A-G9's app clause:
-#          /_cache/ gets the bare 404, the cache store, taint.db and the chain as they were; with auditd stopped, 503
-#          AUDIT_UNAVAILABLE and nothing at the registry; root, agentbox-proxy and another uid with the app's group get a
-#          close with no reply, and svc-proxy.sock takes only root's calls; a proxy restart, a proxy crash and an
-#          app.restart with the proxy down each end with the app going out again; app.revoke cuts a live tunnel while
-#          the app runs on, and counts its refusals; app.stop revokes before the pod stops, and nothing is left. Needs
-#          the internet; makes runtime's setup if missing.
-# boot     a reboot with net running: it answers and goes out again, its socket bound again from task.list_live before its
-#          pod started. Makes egress's setup and app if missing.
+# egress   an app's way out (#750), through the box's own agentbox-proxy. A fake registry on the Mac
+#          (hack/proxy-gate/registry: HTTPS with a throwaway CA) listens on 127.0.0.1:7900+ID, which vm.sh forwards to
+#          the guest as 10.0.2.2, so the VM boots again unless it has that forward; on the box gate-dns answers
+#          reg.gate.test, and the names no app may reach, with a public address that a NAT table sends on to it. ra's
+#          app net is first deployed with no egress: no dir, socket, list or proxy variable. Its redeploy with
+#          reg.gate.test:443 asks, its P binding the host; then the probe in it goes out as the gate asks it to. Covers:
+#          the run dir's, the socket's and the list's modes; TLS end to end to the listed host, with one CONNECT record;
+#          403 EGRESS_NOT_ALLOWLISTED{app} for an off-list host, one on common.list, one on ra's own list, a vendor and
+#          a deputy host, IP literals and another port, with nothing at the registry and no question to rootd, each
+#          refusal one DENY in the app form; plan gate A-G9's app clause: /_cache/ gets the bare 404, the cache store,
+#          taint.db and the chain as they were; with auditd stopped, 503 AUDIT_UNAVAILABLE and nothing at the registry;
+#          root, agentbox-proxy and another uid with the app's group get a close with no reply, and svc-proxy.sock takes
+#          only root's calls; a proxy restart, a proxy crash and an app.restart with the proxy down each end with the
+#          app going out again; app.revoke cuts a live tunnel while the app runs on, and counts its refusals; app.stop
+#          revokes before the pod stops, and nothing is left. Needs the internet; makes runtime's setup if missing.
+# boot     a reboot with net running: it answers and goes out again, its socket bound again from task.list_live before
+#          its pod started. Makes egress's setup and app if missing.
 # PASS/FAIL lines go to .vm/app-gate.txt, command output to .vm/app-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -154,9 +155,9 @@ EOF
 }
 vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
   while running; do i=$((i+1)); [ $i -lt 60 ] || kill "$(cat "$VM/qemu.pid")"; sleep 2; done; }
-# esetup: the egress stages' box, once a run: the fake registry on the Mac, a VM booted with its port forwarded (a reboot
-# keeps that), and in the guest gate-dns, the registry's CA and env; then runtime's setup, and resolved, the NAT table and
-# the firewall's tuple on this boot (enet)
+# esetup: the egress stages' box, once a run: the fake registry on the Mac, a VM booted with its port forwarded (a
+# reboot keeps that), and in the guest gate-dns, the registry's CA and env; then runtime's setup, and resolved, the NAT
+# table and the firewall's tuple on this boot (enet)
 esetup() {
   if [ -z "${RPID:-}" ]; then
     K="$VM/app-egress" TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
