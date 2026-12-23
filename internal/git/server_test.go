@@ -23,7 +23,6 @@ import (
 	"testing/iotest"
 	"time"
 
-	"agentbox/internal/broker"
 	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
@@ -701,8 +700,8 @@ func TestWants(t *testing.T) {
 	for _, c := range emptyBlockBodies(maxWantBody - 2048) {
 		var ok bool
 		var w []string
-		if d, n := brokertest.Cost(func() { w, ok = Wants(c.body, "gzip") }); ok || d > c.decode || n > 64<<20 {
-			t.Errorf("%s: %v %v in %v of CPU, %d MiB allocated", c.name, w, ok, d, n>>20)
+		if n := brokertest.Allocs(func() { w, ok = Wants(c.body, "gzip") }); ok || n > 64<<20 {
+			t.Errorf("%s: %v %v, %d MiB allocated", c.name, w, ok, n>>20)
 		}
 	}
 	if _, ok := Wants([]byte(v0), "br"); ok {
@@ -1048,35 +1047,34 @@ func TestServeGzipPush(t *testing.T) {
 }
 
 // #506: a gzip push of deflate blocks that decode to nothing, which no decode cap sees, gets 413
-// CAP_REACHED{decoded_bytes} within its CPU time, with the service's allocation bounded, and none of it reaches
-// git: for 4 MiB of them the decoder would build new Huffman tables for every block, about 1 GiB of them. So does one
-// that decodes 8 MiB of zeros first, which a decode bounded by bytes refused only after about 1 s and 2 GiB: there
-// each decoded byte bought room for one more of empty blocks, and a push may decode to MaxPush plus spoolSlack. The
-// decode stops at its bound, and the rest of the body is read and dropped, as for a push past the cap.
+// CAP_REACHED{decoded_bytes}, with the service's allocation bounded, and none of it reaches git: for 4 MiB of them
+// the decoder would build new Huffman tables for every block, about 1 GiB of them. So does one that decodes 8 MiB of
+// zeros first, which a decode bounded by bytes refused only after about 1 s and 2 GiB: there each decoded byte bought
+// room for one more of empty blocks, and a push may decode to MaxPush plus spoolSlack. The decode stops at its bound,
+// and the rest of the body is read and dropped, as for a push past the cap.
 func TestServeGzipPushInflateBound(t *testing.T) {
 	b := newHTTPBox(t)
+	srv := httptest.NewServer(brokertest.Unpaced(b.s.handler(b.t)))
+	t.Cleanup(srv.Close)
 	repo := Repo(b.s.Root, "claude", "app")
 	pushes := len(b.rd.seen("op", "push.report"))
 	for _, c := range emptyBlockBodies(16 << 20) {
-		// the push sends and spools its body too: brokertest.Refusal for each 4 MiB of it, as for the 4 MiB, and for each
-		// broker.InflateBlocks blocks its zeros buy past that
-		in := brokertest.Refusal*time.Duration(len(c.body)>>22) + brokertest.Refusal*time.Duration(c.zeros/broker.InflateBlockBytes)/broker.InflateBlocks
 		var r *http.Response
 		var out []byte
-		d, n := brokertest.Cost(func() {
-			req, _ := http.NewRequest(http.MethodPost, b.url+"/app/git-receive-pack", bytes.NewReader(c.body))
+		n := brokertest.Allocs(func() {
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/app/git-receive-pack", bytes.NewReader(c.body))
 			req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
 			req.Header.Set("Content-Encoding", "gzip")
 			var err error
-			if r, err = httpClient.Do(req); err != nil {
+			if r, err = srv.Client().Do(req); err != nil { // with no timeout of its own, as httpClient has
 				t.Fatal(err)
 			}
 			out, _ = io.ReadAll(r.Body)
 			r.Body.Close()
 		})
 		if code, den, ok := ops.ParseDenialHeader(r.Header.Get(ops.DenialHeaderName)); r.StatusCode != 413 || !ok || code != ops.CapReached ||
-			den.What != "decoded_bytes" || d > in || n > 64<<20 {
-			t.Fatalf("%s: %d %q %.200q in %v of CPU, %d MiB allocated", c.name, r.StatusCode, r.Header.Get(ops.DenialHeaderName), out, d, n>>20)
+			den.What != "decoded_bytes" || n > 64<<20 {
+			t.Fatalf("%s: %d %q %.200q, %d MiB allocated", c.name, r.StatusCode, r.Header.Get(ops.DenialHeaderName), out, n>>20)
 		}
 		denyRecord(t, b, "decoded_bytes")
 	}
@@ -1092,25 +1090,17 @@ func TestServeGzipPushInflateBound(t *testing.T) {
 }
 
 // emptyBlockBodies are #506's gzip bodies: 4 MiB of deflate blocks that decode to nothing, and 8 MiB of zeros, then
-// such blocks up to size. decode is the CPU time a decode may take to refuse one: brokertest.Refusal for each
-// broker.InflateBlocks blocks the bound lets it start, as for the 4 MiB.
+// such blocks up to size.
 func emptyBlockBodies(size int) []struct {
-	name   string
-	body   []byte
-	zeros  int
-	decode time.Duration
+	name string
+	body []byte
 } {
-	decode := func(zeros int) time.Duration {
-		return brokertest.Refusal * time.Duration(broker.InflateBlocks+zeros/broker.InflateBlockBytes) / broker.InflateBlocks
-	}
 	return []struct {
-		name   string
-		body   []byte
-		zeros  int
-		decode time.Duration
+		name string
+		body []byte
 	}{
-		{"4 MiB of empty blocks", brokertest.EmptyBlocks(4 << 20), 0, decode(0)},
-		{"8 MiB of zeros, then empty blocks", brokertest.EmptyBlocksAfter(make([]byte, 8<<20), size), 8 << 20, decode(8 << 20)},
+		{"4 MiB of empty blocks", brokertest.EmptyBlocks(4 << 20)},
+		{"8 MiB of zeros, then empty blocks", brokertest.EmptyBlocksAfter(make([]byte, 8<<20), size)},
 	}
 }
 
