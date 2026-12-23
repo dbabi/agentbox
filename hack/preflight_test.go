@@ -13,12 +13,12 @@ import (
 	"testing"
 )
 
-// TestGatePreflight (#147): the rootd and quota gates need a live public host. preflight.sh's preflight passes for a
-// host that answers, any HTTP status included, and prints one ENV line with what the name resolved to for one that
-// doesn't, under set -e as the gates run it, also for a name that doesn't resolve. With FLOW (rootd gate) or
-// PREFLIGHT_NTFY (quota gate) on a port nothing listens on, or on a name that doesn't resolve, the gate exits 3 before
-// its install, and so does the OS executor's gate for an origin of the release, PREFLIGHT_ORIGIN (#29); a run without the checks that need the host doesn't check it. An ENV line from the box makes the rootd
-// gate's verdict ENV (exit 3), not the FAILs the dead host caused.
+// TestGatePreflight (#147): the rootd, quota and OS executor gates need a live public host. preflight.sh's preflight
+// passes for a host that answers, any HTTP status included, and prints one ENV line with what the name resolved to for
+// one that doesn't, under set -e as the gates run it, also for a name that doesn't resolve. With FLOW (rootd gate),
+// PREFLIGHT_NTFY (quota gate) or PREFLIGHT_ORIGIN (the OS executor's gate, #29) on a port nothing listens on, or on a
+// name that doesn't resolve, the gate exits 3 before its install; a run without the checks that need the host doesn't
+// check it. An ENV line from the box makes the rootd gate's verdict ENV (exit 3), not the FAILs the dead host caused.
 func TestGatePreflight(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
