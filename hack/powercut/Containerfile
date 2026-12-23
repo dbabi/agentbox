@@ -4,8 +4,12 @@ FROM docker.io/library/ubuntu:26.04
 # xfstests-dev tag v2026.11.10. Fetching by commit id pins the source: git checks the object hash. When git.kernel.org
 # does not answer, the same commit comes from kernel.googlesource.com, Google's mirror of it (#706).
 ARG XFSTESTS=71641219a506ac62bfa231592394265ca812670e
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      btrfs-progs e2fsprogs util-linux fdisk qemu-utils ca-certificates git gcc libc6-dev linux-libc-dev \
+# While Ubuntu's archive syncs, its package lists may not match its release file for an hour or more. The same servers
+# answer for archive.ubuntu.com and security.ubuntu.com. So when a list or a package can't come from them, all packages
+# come from azure.archive.ubuntu.com, Azure's mirror of both. apt checks Ubuntu's signature on either (#890).
+RUN get() { apt-get update --error-on=any && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      btrfs-progs e2fsprogs util-linux fdisk qemu-utils ca-certificates git gcc libc6-dev linux-libc-dev; }; \
+    get || { sed -i -E 's,//(archive|security)\.,//azure.archive.,' /etc/apt/sources.list.d/ubuntu.sources && get; } \
  && git init -q /src && for h in git.kernel.org kernel.googlesource.com; do \
       git -C /src fetch -q --depth 1 "https://$h/pub/scm/fs/xfs/xfstests-dev.git" "$XFSTESTS" && break; done \
  && git -C /src checkout -q FETCH_HEAD && cd /src/src/log-writes \

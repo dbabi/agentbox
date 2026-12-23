@@ -308,6 +308,7 @@ func (t *tasks) scanLock(ws string) *sync.Mutex {
 
 // canaryMACs is, under the scan key, the MAC a hit of each canary that a live task of acct's workspace holds would
 // have (#421). A hit with one of them is the canary itself: an HMAC of anything else matches none.
+// shortcut: a token's shape inside such a canary (#881) stays a hit until the next scan, which is given that canary.
 func (t *tasks) canaryMACs(acct Account, key []byte) (map[string]bool, error) {
 	rows, err := t.db.Query(`SELECT c.canary FROM task_canaries c JOIN task_registry r ON r.task = c.task WHERE r.agent=? AND r.uid=?`,
 		acct.Name, acct.UID)

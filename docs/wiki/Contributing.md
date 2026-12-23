@@ -210,13 +210,14 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `release-serve/` | Serves test releases to the VM during a gate. |
 | `sign-release.sh` | Signs and publishes a release that CI drafted. [Release Pipeline](Release-Pipeline.md) says how. |
 | `tang/` | A throwaway Tang server container for the `tpm2+tang` gates. |
+| `docker-mirror.conf` | Makes podman in CI pull from a mirror of Docker Hub first. |
 | `image-fixtures/` | Writes the task image archives that `image-gate.sh` swaps in for the release's. |
 | `task-secret-scan.sh` | Checks from inside a task that the task can read no credential and has only its expected mounts. |
 | `verify-seed.py` | Checks a rendered seed. |
 | `docs-lint.sh` | Checks the reader-facing docs against `docs/STYLE.md`. CI runs it. |
 | `wiki-sync.py` | Copies `docs/wiki/` into the GitHub wiki, for the `wiki` workflow. |
 | `fuzz-all.sh`, `fuzz-job.sh` | Run the Go fuzz targets. `fuzz-all.sh` runs every target, and lists them for the nightly `fuzz` workflow. `fuzz-job.sh` fuzzes one target in a job of that workflow. |
-| `ci-apt.sh` | Installs a CI job's Ubuntu packages. It leaves Azure's package mirror when that is slow. |
+| `ci-apt.sh` | Installs a CI job's Ubuntu packages. It leaves the runner's first package mirror when that is slow. |
 | `ciskips/` | Fails CI if a test skips that `testdata/ci-skips.txt` does not list. |
 | `cvewatch/` | The weekly CVE watch for the packages the box runs. `triage.txt` holds the decision on each open advisory. |
 | `SHA256SUMS` | Pins the Ubuntu ISOs, the UEFI firmware, and the Claude Code and Codex packages that some gates install. |
