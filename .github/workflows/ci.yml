@@ -12,11 +12,19 @@ permissions:
   contents: read
 jobs:
   unit:
-    # the release ships linux/arm64 and linux/amd64 binaries, so the unit tests run on both
+    name: unit (${{ matrix.os }}${{ matrix.tests == 'race' && ', race' || '' }})
+    # the release ships linux/arm64 and linux/amd64 binaries, so the unit tests run on both. On each, the race detector's
+    # run of every test takes longer than all the rest, so it has a runner of its own beside it (#852).
     strategy:
       fail-fast: false
-      matrix: {os: [ubuntu-26.04, ubuntu-26.04-arm]}
+      matrix: {os: [ubuntu-26.04, ubuntu-26.04-arm], tests: [plain, race]}
     runs-on: ${{ matrix.os }}
+    # a new push to a pull request cancels these four jobs of the push before it, whose result nothing waits for (#852).
+    # Every other run has groups of its own, so nothing cancels it: a release is signed only on a finished push run. One
+    # group for the whole run would make the new run wait for the old one's test job, which runs even then
+    concurrency:
+      group: unit-${{ matrix.os }}-${{ matrix.tests }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -27,15 +35,18 @@ jobs:
       # a skip fails the step unless hack/testdata/ci-skips.txt lists it, so a tool missing from the runner shows up;
       # -count=1, so no result replays from the test cache, which setup-go restores
       - run: go vet ./... && go test -count=1 -json ./... | go run ./hack/ciskips hack/testdata/ci-skips.txt
+        if: matrix.tests == 'plain'
         shell: bash # bash, not the default bash -e: -o pipefail, so a failing go test fails the step
       # the unprivileged run skips the chattr tests; root has CAP_LINUX_IMMUTABLE, so here a skip is a failure
       - name: go test internal/audit as root
+        if: matrix.tests == 'plain'
         run: |
           sudo env "PATH=$PATH" "GOTOOLCHAIN=$GOTOOLCHAIN" go test -count=1 -v ./internal/audit/... > audit-root.log 2>&1 || { cat audit-root.log; exit 1; }
           cat audit-root.log
           if grep -- '--- SKIP' audit-root.log; then echo 'privileged audit run skipped tests' >&2; exit 1; fi
       # tasks-gate.sh's PID takeover check (#169) under a slow setpriv; the grep fails the step if the test skipped or is gone
       - name: go test the tasks gate's PID takeover as root
+        if: matrix.tests == 'plain'
         run: |
           sudo env "PATH=$PATH" "GOTOOLCHAIN=$GOTOOLCHAIN" go test -count=1 -v -run '^TestTasksGatePIDTakeover$' ./hack/ > takeover-root.log 2>&1 || { cat takeover-root.log; exit 1; }
           cat takeover-root.log
@@ -43,6 +54,7 @@ jobs:
       # TestPowercutCheck replays a write log in the agentbox-powercut container, whose loop devices need root (#127):
       # the unprivileged run skips it; here it builds the image, and a skip, or no test of that name, fails the step
       - name: go test the power-cut replay as root
+        if: matrix.tests == 'plain'
         run: |
           sudo podman build -q -t agentbox-powercut hack/powercut
           sudo env "PATH=$PATH" "GOTOOLCHAIN=$GOTOOLCHAIN" go test -count=1 -v -run '^TestPowercutCheck$' ./hack/ > powercut-root.log 2>&1 || { cat powercut-root.log; exit 1; }
@@ -50,12 +62,14 @@ jobs:
           grep -q -- '--- PASS: TestPowercutCheck' powercut-root.log
       # rootd and agentboxd serve each connection on its own goroutine; -count=1, so a cached pass is not a run.
       # hack/release's TestBuild (race_test.go) and internal/seccomp's TestInstallServiceBusy (race_linux_test.go) skip
-      # here: their work is in child processes, which -race doesn't see.
+      # here: their work is in child processes, which -race doesn't see. -timeout only ends a hang: internal/rootd has
+      # taken 445 s of the 600 s that go test gives a package by default (#852).
       - name: go test -race
-        run: go test -race -count=1 ./...
+        if: matrix.tests == 'race'
+        run: go test -race -count=1 -timeout 20m ./...
       # a later change can run arm64 VM gates here if the arm runner has KVM
       - name: probe /dev/kvm
-        if: matrix.os == 'ubuntu-26.04-arm'
+        if: matrix.os == 'ubuntu-26.04-arm' && matrix.tests == 'plain'
         run: ls -l /dev/kvm || echo 'no /dev/kvm on this runner'
   # §15 row 9-10: the reference validator, cedar-policy-cli, strict with --deny-warnings, passes Appendix D against the
   # generated schema and agrees with internal/policy's Load (TestRustValidator, which the unit legs skip). The grep

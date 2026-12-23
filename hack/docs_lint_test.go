@@ -141,13 +141,13 @@ func TestDocsLintUnreadable(t *testing.T) {
 	}
 }
 
-// TestDocsLintTestCount: a page's "<n> top-level tests and <m> fuzz tests" must be what go test finds in the code, so
-// the count in Testing and Gates can't go stale (#214). Functions in files that aren't _test.go, in testdata, vendor,
-// dot and underscore dirs, TestMain, a lowercase letter after Test and methods don't count; an unnamed parameter and
-// a bare Test do. A count in a code block is not a claim. Testing-and-Gates.md states the counts once, in a line that
-// starts "There are <n> top-level tests and <m> fuzz tests.", and mentions top-level tests nowhere else, so a count
-// line mangled out of that form, a page with none and a page with two each fail (#609). Other pages need none, even
-// one whose name only ends in Testing-and-Gates.md.
+// TestDocsLintTestCount: a page's "<n> top-level tests and <m> fuzz tests" must be what go test finds in the code, the
+// tests rounded down to a hundred (#880), so the count in Testing and Gates can't go stale (#214). Functions in files
+// that aren't _test.go, in testdata, vendor, dot and underscore dirs, TestMain, a lowercase letter after Test and
+// methods don't count; an unnamed parameter and a bare Test do. A count in a code block is not a claim.
+// Testing-and-Gates.md states the counts once, in a line that starts "There are at least <n> top-level tests and <m>
+// fuzz tests.", and mentions top-level tests nowhere else, so a count line mangled out of that form, a page with none
+// and a page with two each fail (#609). Other pages need none, even one whose name only ends in Testing-and-Gates.md.
 func TestDocsLintTestCount(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -164,6 +164,7 @@ func TestDocsLintTestCount(t *testing.T) {
 			"func TestUnnamed(*testing.T) {}\nfunc TestMain(m *testing.M) {}\nfunc Testlower(t *testing.T) {}\n" +
 			"func (s *suite) TestMethod(t *testing.T) {}\nfunc FuzzOne(f *testing.F) {}\n",
 		"a/b/b_test.go":        "package b\n\nfunc TestThree(tt *testing.T) {}\nfunc FuzzTwo(f *testing.F) {}\n",
+		"a/many_test.go":       strings.Repeat("func TestMany(t *testing.T) {}\n", 200), // with the 5 above: at least 200
 		"a/c.go":               "package a\n\nfunc TestNotInATestFile(t *testing.T) {}\n",
 		"a/testdata/x_test.go": "func TestInTestdata(t *testing.T) {}\n",
 		"a/.hidden/x_test.go":  "func TestInDotDir(t *testing.T) {}\n",
@@ -185,25 +186,27 @@ func TestDocsLintTestCount(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(root, "docs/wiki/Old-Testing-and-Gates.md"), []byte("Run 5 top-level tests at a time.\n"), 0o644) // no count
 	page := "docs/wiki/Testing-and-Gates.md"
-	sentence := "There are 5 top-level tests and 2 fuzz tests."
+	sentence := "There are at least 200 top-level tests and 2 fuzz tests."
 	stale := page + ":3: test-count (start the line with: " + sentence + ")"
 	none := page + ": test-count (the page holds 0 counts, not 1: " + sentence + ")"
 	two := page + ": test-count (the page holds 2 counts, not 1: " + sentence + ")"
 	for _, c := range []struct{ line, want string }{
-		{"There are 5 top-level tests and 2 fuzz tests.\tDesktop-level tests are another thing.", ""},
-		{"There are 5 top-level tests and 2 fuzz tests.\r", ""}, // a CRLF line end
-		{"There are 435 top-level tests and 2 fuzz tests.", stale},
-		{"There are 5 top-level tests and 63 fuzz tests.", stale},
-		{"There are 5 top-level tests and 2 fuzz tests.\n```\nThere are 9 top-level tests and 9 fuzz tests.\n```", ""},
-		{"There are 1002 77 top-level tests and  fuzz tests.", stale},
-		{"There are 1002 5 top-level tests and 2 fuzz tests.", stale},
-		{"77 There are 5 top-level tests and 2 fuzz tests.", stale},
-		{"There are 5 top-level tests and 2 fuzz tests 77.", stale},
-		{"There are 5 top-level tests and 2 fuzz tests.77", stale},
+		{"There are at least 200 top-level tests and 2 fuzz tests.\tDesktop-level tests are another thing.", ""},
+		{"There are at least 200 top-level tests and 2 fuzz tests.\r", ""}, // a CRLF line end
+		{"There are at least 435 top-level tests and 2 fuzz tests.", stale},
+		{"There are at least 205 top-level tests and 2 fuzz tests.", stale}, // the exact count: each new test would change it (#880)
+		{"There are at least 100 top-level tests and 2 fuzz tests.", stale},
+		{"There are at least 200 top-level tests and 63 fuzz tests.", stale},
+		{"There are at least 200 top-level tests and 2 fuzz tests.\n```\nThere are 9 top-level tests and 9 fuzz tests.\n```", ""},
+		{"There are at least 1002 77 top-level tests and  fuzz tests.", stale},
+		{"There are at least 1002 200 top-level tests and 2 fuzz tests.", stale},
+		{"77 There are at least 200 top-level tests and 2 fuzz tests.", stale},
+		{"There are at least 200 top-level tests and 2 fuzz tests 77.", stale},
+		{"There are at least 200 top-level tests and 2 fuzz tests.77", stale},
 		{"Every package has tests.", none},
-		{"There are 5 top-level tests and 2 fuzz tests.\n\nThere are 5 top-level tests and 2 fuzz tests.", two},
-		{"There are 5 top-level tests and 2 fuzz tests. Each top-level test runs alone.", stale + "\n" + two},
-		{"There are 5 top-level tests and 2 fuzz tests.\n\nTop‑Level 77 tests and 85 fuzz tests.", // a non-breaking hyphen
+		{"There are at least 200 top-level tests and 2 fuzz tests.\n\nThere are at least 200 top-level tests and 2 fuzz tests.", two},
+		{"There are at least 200 top-level tests and 2 fuzz tests. Each top-level test runs alone.", stale + "\n" + two},
+		{"There are at least 200 top-level tests and 2 fuzz tests.\n\nTop‑Level 77 tests and 85 fuzz tests.", // a non-breaking hyphen
 			page + ":5: test-count (start the line with: " + sentence + ")\n" + two},
 	} {
 		os.WriteFile(filepath.Join(root, page), []byte("# Testing\n\n"+c.line+"\n"), 0o644)
@@ -214,15 +217,15 @@ func TestDocsLintTestCount(t *testing.T) {
 	}
 
 	// on another page every count on a line is checked
-	os.WriteFile(filepath.Join(root, page), []byte("There are 5 top-level tests and 2 fuzz tests.\n"), 0o644)
-	os.WriteFile(filepath.Join(root, "docs/wiki/Home.md"), []byte("There are 5 top-level tests and 2 fuzz tests, not 4 top-level tests and 2 fuzz tests.\n"), 0o644)
+	os.WriteFile(filepath.Join(root, page), []byte("There are at least 200 top-level tests and 2 fuzz tests.\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "docs/wiki/Home.md"), []byte("There are at least 200 top-level tests and 2 fuzz tests, not 100 top-level tests and 2 fuzz tests.\n"), 0o644)
 	out, err := exec.Command(dash, filepath.Join(root, "hack/docs-lint.sh")).Output()
-	if want := "docs/wiki/Home.md:1: test-count (the code has 5 top-level tests and 2 fuzz tests)"; err == nil || strings.TrimSpace(string(out)) != want {
+	if want := "docs/wiki/Home.md:1: test-count (the code has at least 200 top-level tests and 2 fuzz tests)"; err == nil || strings.TrimSpace(string(out)) != want {
 		t.Errorf("a second count on a line of another page: %v, findings %q; want %q", err, out, want)
 	}
 
 	// named as an argument and run from elsewhere, the page is still checked against the script's own tree
-	os.WriteFile(filepath.Join(root, page), []byte("# Testing\n\nThere are 4 top-level tests and 2 fuzz tests.\n"), 0o644)
+	os.WriteFile(filepath.Join(root, page), []byte("# Testing\n\nThere are at least 100 top-level tests and 2 fuzz tests.\n"), 0o644)
 	cmd := exec.Command(dash, filepath.Join(root, "hack/docs-lint.sh"), filepath.Join(root, page))
 	cmd.Dir = t.TempDir()
 	out, err = cmd.Output()
@@ -272,7 +275,7 @@ func TestDocsLintUnitRows(t *testing.T) {
 		{"# Testing\n\n| `a`, `a/b` | before the section |\n\n## Unit tests\n", page + ": unit-row a\n" + page + ": unit-row a/b"},
 		{"# Testing\n\nNo unit test section.\n", ""},
 	} {
-		os.WriteFile(page, []byte("There are 0 top-level tests and 0 fuzz tests.\n\n"+c.text), 0o644) // its one count (#609)
+		os.WriteFile(page, []byte("There are at least 0 top-level tests and 0 fuzz tests.\n\n"+c.text), 0o644) // its one count (#609)
 		out, err := exec.Command(dash, filepath.Join(root, "hack/docs-lint.sh"), page).Output()
 		if got := strings.TrimSpace(string(out)); got != c.want || (err == nil) != (c.want == "") {
 			t.Errorf("%q: %v, findings %q; want %q", c.text, err, got, c.want)
