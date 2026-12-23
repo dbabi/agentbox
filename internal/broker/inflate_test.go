@@ -10,8 +10,10 @@ import (
 	"hash/crc32"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"agentbox/internal/broker/brokertest"
 )
@@ -286,6 +288,8 @@ func matchGzip(t *testing.T, b []byte) {
 
 // Past InflateBlocks blocks, each further block needs InflateBlockBytes decoded before it, exactly; and blocks of
 // nothing cost the decode no allocation, also after 31 MiB of zeros, which would give a bound on bytes 31 MiB of room.
+// 4 MiB of them cost it at most brokertest.Refusal of CPU time: it reads none past the bound, and InflateBlocks of them
+// at what one costs.
 func TestGunzipBlockBound(t *testing.T) {
 	read := func(b []byte) (int64, error) {
 		zr, err := Gunzip(bytes.NewReader(b))
@@ -341,6 +345,42 @@ func TestGunzipBlockBound(t *testing.T) {
 			t.Errorf("%d MiB of zeros, then blocks of nothing: %d decoded, %v, %d KiB allocated", z>>20, n, err, a>>10)
 		}
 	}
+	// what a block costs is the time between two reads of the body, 8 blocks each, at the median. A host that takes the CPU
+	// away lengthens the few reads it falls in. A clock over the whole decode counts it all, and so does the process's
+	// CPU time in a VM, whose kernel can't see it (#845)
+	const blocks, size = 8, 1241 // the blocks' 9,928 bits end on a byte
+	r := &laps{b: brokertest.EmptyBlocks(4 << 20), n: size}
+	zr, err := Gunzip(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := io.Copy(io.Discard, zr)
+	slices.Sort(r.took)
+	block := r.took[len(r.took)/2] / blocks
+	if n != 0 || err != ErrInflate || r.read > (InflateBlocks/blocks+1)*size || block*InflateBlocks > brokertest.Refusal {
+		t.Errorf("4 MiB of blocks of nothing: %d decoded, %v, after %d bytes read, %v a block; %d blocks cost %v, want %v at most",
+			n, err, r.read, block, InflateBlocks, block*InflateBlocks, brokertest.Refusal)
+	}
+}
+
+// laps hands out b in reads of n bytes, and times how long its reader takes from one read to the next.
+type laps struct {
+	b       []byte
+	n, read int
+	end     time.Time
+	took    []time.Duration
+}
+
+func (l *laps) Read(p []byte) (int, error) {
+	if l.read > 0 {
+		l.took = append(l.took, time.Since(l.end))
+	}
+	n := copy(p, l.b[:min(l.n, len(l.b))])
+	if n == 0 {
+		return 0, io.EOF
+	}
+	l.b, l.read, l.end = l.b[n:], l.read+n, time.Now()
+	return n, nil
 }
 
 // gz is data gzipped at level, with a sync flush every flush bytes when flush > 0.
