@@ -201,5 +201,10 @@ state0() { find $M/data/cache -printf '%p %s %T@ %C@\n' | LC_ALL=C sort; python3
 c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
 for t in ("taint", "writers", "task_subjects"):
     for r in sorted(map(str, c.execute("select * from " + t))): print(t, r)' $AU/taint.db; cat $AU/seg-*.jsonl | grep -c '"producer":"proxy"' || :; }
-# sock AGENT NAME: the app's egress.sock on the host
+# sock AGENT NAME: the app's egress.sock on the host; elist: the entries of its list
 sock() { echo "/run/agentbox-apps/$(app "$1" "$2" m)/egress/egress.sock"; }
+elist() { grep -v '^#' "$E/app-$(app "$1" "$2" m).list"; }
+# pdown: agentbox-proxy is down and can't start, though user@ wants it; pup: it may start again, and does
+pdown() { for x in agentbox-proxy.service agentbox-proxy-svc.socket; do mkdir -p $RS/$x.d && printf '[Unit]\nConditionPathExists=/nonexistent\n' > $RS/$x.d/60-app-gate.conf || return 1; done
+  systemctl daemon-reload && systemctl stop agentbox-proxy.service agentbox-proxy-svc.socket; }
+pup() { rm -f $RS/agentbox-proxy.service.d/60-app-gate.conf $RS/agentbox-proxy-svc.socket.d/60-app-gate.conf && systemctl daemon-reload && systemctl start agentbox-proxy-svc.socket agentbox-proxy.service; }

@@ -79,8 +79,9 @@
 #          taint.db and the chain as they were; with auditd stopped, 503 AUDIT_UNAVAILABLE and nothing at the registry;
 #          root, agentbox-proxy and another uid with the app's group get a close with no reply, and svc-proxy.sock takes
 #          only root's calls; a proxy restart, a proxy crash and an app.restart with the proxy down each end with the
-#          app going out again; app.revoke cuts a live tunnel while the app runs on, and counts its refusals; app.stop
-#          revokes before the pod stops, and nothing is left. Needs the internet; makes runtime's setup if missing.
+#          app going out again; app.revoke cuts a live tunnel while the app runs on, and counts its refusals; agent
+#          remove of a third agent, whose task restarts its app again and again, and app.stop, which revokes before the
+#          pod stops, leave nothing. Needs the internet; makes runtime's setup if missing.
 # boot     a reboot with net running: it answers and goes out again, its socket bound again from task.list_live before
 #          its pod started. Makes egress's setup and app if missing.
 # PASS/FAIL lines go to .vm/app-gate.txt, command output to .vm/app-gate.log; exit 1 on any FAIL.
@@ -750,7 +751,7 @@ EOF
 id=$(cat $G/net.id) && bnd $id egressAdded && [ "$(bnd $id egressAdded) $(bnd $id egressRemoved) $(bnd $id new)" = '["reg.gate.test:443"] [] 0' ]
 EOF
   vcheck "egress: its list is its manifest's hosts, root's 0644; egress/ is agentbox-proxy:app-<M> 2750 and egress.sock agentbox-proxy:app-<M> 0660; and agentbox sockets check passes" <<'EOF'
-m=$(app ra net m) && s=$(sock ra net) && stat -c '%U %G %a %F %n' $E/app-$m.list ${s%/*} $s && cat $E/app-$m.list && [ "$(cat $E/app-$m.list)" = reg.gate.test:443 ] &&
+m=$(app ra net m) && s=$(sock ra net) && stat -c '%U %G %a %F %n' $E/app-$m.list ${s%/*} $s && cat $E/app-$m.list && [ "$(elist ra net)" = reg.gate.test:443 ] &&
   [ "$(stat -c '%U %G %a' $E/app-$m.list ${s%/*} $s | tr '\n' ' ')" = "root root 644 agentbox-proxy app-$m 2750 agentbox-proxy app-$m 660 " ] && [ -S $s ] && $B sockets check
 EOF
   vcheck "egress: the app has its proxy variables, and only its shim sees egress/, read-only" <<'EOF'
@@ -763,11 +764,11 @@ m=$(app ra net m) && install -o app-$m -g app-$m -m 0600 $W/ca.pem /srv/app-$m/c
   grep -q common.gate.test $G/el && grep -q owner.gate.test $G/el
 EOF
   vcheck "egress: the app gets https://reg.gate.test/hello through its HTTPS_PROXY, TLS end to end: it checked the registry's own certificate, and the registry saw its server name and its request; the proxy dialed rootd's answer" <<'EOF'
-m=$(app ra net m) && m0=$(rmark) && hello ra net && rsince $m0 conn && rsince $m0 req && [ "$(rsince $m0 conn | wc -l)" = 1 ] && rsince $m0 conn | grep -q ' sni=reg.gate.test$' &&
-  rsince $m0 req | grep -q ' host=reg.gate.test GET /hello' && journalctl -b -u agentbox-proxy.service -o cat --no-pager | grep -x "app-$m CONNECT reg.gate.test:443: tunnel to $PUB:443"
+m=$(app ra net m) && m0=$(rmark) && arec CONNECT $m > $G/con0 && hello ra net && rsince $m0 conn && rsince $m0 req && [ "$(rsince $m0 conn | wc -l)" = 1 ] && rsince $m0 conn | grep -q ' sni=reg.gate.test$' &&
+  rsince $m0 req | grep -q ' host=reg.gate.test GET /hello' && journalctl -b -u agentbox-proxy.service -o cat --no-pager | grep " app-$m CONNECT reg.gate.test:443: tunnel to $PUB:443\$"
 EOF
   vcheck "  ... with one CONNECT record, {app, owner, host, port, class: untrusted}, and no taint row for the app" <<'EOF'
-m=$(app ra net m) && n=$(($(id -u ag-ra) - 70000)) && arec CONNECT $m && [ "$(arec CONNECT $m)" = "{\"app\": $m, \"class\": \"untrusted\", \"host\": \"reg.gate.test\", \"owner\": \"ra#$n\", \"port\": 443}" ] &&
+m=$(app ra net m) && n=$(($(id -u ag-ra) - 70000)) && c=$(arec CONNECT $m | tail -n +$(($(wc -l < $G/con0) + 1))) && echo "$c" && [ "$c" = "{\"app\": $m, \"class\": \"untrusted\", \"host\": \"reg.gate.test\", \"owner\": \"ra#$n\", \"port\": 443}" ] &&
   ! state0 | grep -E '^(taint|writers|task_subjects) ' | grep "app[-:]"
 EOF
   vcheck "egress: an off-list host, one on common.list, one on ra's own list, a vendor and a deputy host, IP literals and another port each get 403 EGRESS_NOT_ALLOWLISTED{app}, next fix: nothing reaches the registry, though every name leads there, no question reaches rootd, and no dst set changes" <<'EOF'
@@ -789,7 +790,7 @@ EOF
   vcheck "A-G9, app clause: a /_cache/ request on the app's egress socket gets the bare 404, 405 for another method, with no taint: the module cache's store, taint.db's rows and the proxy's records are as they were" <<'EOF'
 m=$(app ra net m) && state0 > $G/st0 && tail -4 $G/st0 && g='/_cache/go/golang.org/x/mod/@v/v0.20.0.mod HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n' && raw ra net "GET $g" > $G/c1 && raw ra net "POST $g" > $G/c2 && cat $G/c1 $G/c2 &&
   printf 'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' | cmp - $G/c1 && printf 'HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' | cmp - $G/c2 &&
-  journalctl -b -u agentbox-proxy.service -o cat --no-pager | grep "^app-$m GET " && sleep 1 && state0 | diff $G/st0 -
+  journalctl -b -u agentbox-proxy.service -o cat --no-pager | grep " app-$m GET " && sleep 1 && state0 | diff $G/st0 -
 EOF
   vcheck "egress: with auditd stopped, a CONNECT to the listed host gets 503 AUDIT_UNAVAILABLE, and the registry gets no TLS hello and no request; with auditd back, the app gets out again" <<'EOF'
 AS="agentbox-auditd-rootd.socket agentbox-auditd-agentboxd.socket agentbox-auditd-proxy.socket agentbox-auditd-keys.socket agentbox-auditd-git.socket"
@@ -800,10 +801,10 @@ systemctl start $AS agentbox-auditd.service; echo "$c"; cat $G/noaudit $G/r
 i=0; until hello ra net; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done
 EOF
   vcheck "egress: root, agentbox-proxy and another uid with the app's group reach egress.sock and get a close with no reply; nobody can't open it; the app's own uid, from the host, gets the tunnel" <<'EOF'
-s=$(sock ra net) u=$(auid ra net) pu=$(id -u agentbox-proxy) m=$(app ra net m) || exit 1
+s=$(sock ra net) u=$(auid ra net) pu=$(id -u agentbox-proxy) m=$(app ra net m) s0=$(date +%s) || exit 1
 for x in "0 0 closed" "$pu $pu closed" "65534 $u closed" "65534 65534 EACCES" "$u $u HTTP/1.1 200 Connection established"; do
   set -- $x; g=$(knock $1 $2 $s); shift 2; echo "$x: $g"; [ "$g" = "$*" ] || exit 1; done
-journalctl -b -u agentbox-proxy.service -o cat --no-pager | grep "^app-$m: refused peer uid" | tee /dev/stderr | grep -c "uid \(0\|$pu\|65534\) (want $u)" | grep -qx 3
+journalctl --since @$s0 -u agentbox-proxy.service -o cat --no-pager | grep " app-$m: refused peer uid" | tee /dev/stderr | grep -c "uid \(0\|$pu\|65534\) (want $u)" | grep -qx 3
 EOF
   vcheck "egress: svc-proxy.sock takes app.register and app.revoke from root alone, and registers no app under another uid, or for an owner that is no <agent>#<N>; and no agentbox egress allow reaches an app's list" <<'EOF'
 m=$(app ra net m) u=$(auid ra net) && l="\"call\":\"app.register\",\"app\":$m" && for x in "{$l,\"uid\":$u,\"owner\":\"ra#1\"}" "{\"call\":\"app.revoke\",\"app\":$m}"; do r=$(svcp "$x" agentbox-proxy); echo "agentbox-proxy: $r"; [ -z "$r" ] || exit 1; done
@@ -816,11 +817,14 @@ for x in restart "kill -s KILL"; do i0=$(stat -c %i:%W $(sock ra net)) && system
   until [ "$(stat -c %i:%W $(sock ra net) 2>/dev/null)" != "$i0" ] && hello ra net; do i=$((i+1)); [ $i -lt 30 ] || { systemctl status agentbox-proxy.service --no-pager | head -20; exit 1; }; sleep 1; done; echo "$x: out again after $i tries"; done
 [ "$(inv)" = "$v0" ]
 EOF
-  vcheck "egress: an app.restart with the proxy down runs the app, which keeps its ingress but reaches nothing; once the proxy starts, the app goes out with no other start" <<'EOF'
-m=$(app ra net m) t=$(tnew ra) && [ -n "$t" ] && systemctl stop agentbox-proxy.service agentbox-proxy-svc.socket && op ra $t app.restart '{"app":"net"}' && grep -q '"ok":true' $G/rep; r=$?
+  vcheck "egress: an app.restart with the proxy stopped starts the proxy again, since the app's user manager wants it, and the app goes out" <<'EOF'
+t=$(tnew ra) && [ -n "$t" ] && systemctl stop agentbox-proxy.service agentbox-proxy-svc.socket && op ra $t app.restart '{"app":"net"}' && grep -q '"ok":true' $G/rep && hello ra net
+EOF
+  vcheck "egress: an app.restart while the proxy can't start runs the app, which keeps its ingress but reaches nothing; once the proxy starts, the app goes out with no other start" <<'EOF'
+m=$(app ra net m) t=$(tnew ra) && [ -n "$t" ] && pdown && op ra $t app.restart '{"app":"net"}' && grep -q '"ok":true' $G/rep; r=$?
 [ "$(app ra net state) $(units ra net)" = "running active active active " ] || r=1; i=0; until get http://127.0.0.1:$(aport ra net)/ | grep -qx 'probe ok'; do i=$((i+1)); [ $i -lt 30 ] || { r=1; break; }; sleep 1; done
-[ ! -e $(sock ra net) ] || r=1; hello ra net && r=1; journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep "app-$m: app.register" | tail -1
-systemctl start agentbox-proxy-svc.socket agentbox-proxy.service || r=1; i=0; until hello ra net; do i=$((i+1)); [ $i -lt 30 ] || { r=1; break; }; sleep 1; done; exit $r
+[ ! -e $(sock ra net) ] || r=1; hello ra net && r=1; journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep "app-$m: app.register: " | tail -1 | grep 'runs with no egress' || r=1
+pup || r=1; i=0; until hello ra net; do i=$((i+1)); [ $i -lt 30 ] || { r=1; break; }; sleep 1; done; exit $r
 EOF
   vcheck "egress: app.revoke, as rootd sends it, unlinks the socket and cuts a live tunnel at both ends within 5 s, while the app runs on, and sends the count of the refusals before it; the app then reaches nothing until its next start" <<'EOF'
 m=$(app ra net m) && t0=$(date +%s) && for i in 1 2 3; do con ra net counted.gate.test:443; done && id=$(cat $G/con.id) && m0=$(rmark) || exit 1
@@ -831,12 +835,23 @@ i=0; until rsince $m0 closed | grep -q .; do i=$((i+1)); [ $i -lt 10 ] || exit 1
 i=0; until [ "$(arec DENY $m | grep -c $id)" = 2 ]; do i=$((i+1)); [ $i -lt 20 ] || exit 1; sleep 1; done; arec DENY $m | grep $id; e=$(( $(date +%s) - t0 )); echo "$e s after the first refusal"
 [ $e -lt 60 ] && arec DENY $m | grep $id | tail -1 | grep -q '"count": 3' && ! hello ra net && t=$(tnew ra) && op ra $t app.start '{"app":"net"}' && grep -q '"ok":true' $G/rep && hello ra net
 EOF
+  vcheck "egress: a third agent, re, for an app that its removal takes down" <<'EOF'
+[ "$(sq "select count(*) from ids where kind='agent' and name='re' and state='active'")" = 1 ] || $B agent add --name re > /dev/null
+EOF
+  rdeploy re out '"reg.gate.test:443"'
+  vcheck "egress: agent remove re, while its task restarts its app again and again, ends the app's egress too: no socket, run dir or list is left, its last line in the proxy's journal is its revoke, and no unit failed" <<'EOF'
+m=$(app re out m) t=$(tnew re) && [ -n "$t" ] && [ -S $(sock re out) ] && [ "$(elist re out)" = reg.gate.test:443 ] && touch $G/spin || exit 1
+{ while [ -e $G/spin ]; do op re $t app.restart '{"app":"out"}' $G/spin.rep; done & }
+sleep 5; $B agent remove --name re > /dev/null; r=$?; rm -f $G/spin; wait; [ $r = 0 ] && ! getent passwd app-$m || exit 1
+i=0; while [ -e /run/agentbox-apps/$m ] || [ -e $E/app-$m.list ]; do i=$((i+1)); [ $i -lt 15 ] || { ls -laR /run/agentbox-apps/$m $E; exit 1; }; sleep 1; done
+l=$(journalctl -b -u agentbox-proxy.service -o cat --no-pager | grep " app-$m \(of .* registered: \|revoked\$\)" | tail -4); echo "$l"; case $l in *" app-$m revoked") ;; *) false ;; esac && [ -z "$(systemctl --failed --no-legend --plain)" ]
+EOF
   vcheck "egress: ra's app.stop with a tunnel open revokes the app's egress before its pod stops, and leaves no socket, run dir, list or connection at the registry" <<'EOF'
-m=$(app ra net m) u=$(auid ra net) t=$(tnew ra) && m0=$(rmark) || exit 1
+m=$(app ra net m) u=$(auid ra net) t=$(tnew ra) && m0=$(rmark) && s0=$(date +%s) || exit 1
 fetch ra net /slow > $G/slow 2>&1 & i=0; until rsince $m0 req | grep -q /slow; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 0.5; done
 op ra $t app.stop '{"app":"net"}' && grep -q '"ok":true' $G/rep; r=$?; wait; i=0; until rsince $m0 closed | grep -q .; do i=$((i+1)); [ $i -lt 20 ] || exit 1; sleep 0.5; done; rsince $m0 closed
 [ $r = 0 ] && [ "$(app ra net state)" = stopped ] && down ra net && [ ! -e /run/agentbox-apps/$m ] && [ ! -e $E/app-$m.list ] || exit 1
-a=$(journalctl -b -u agentbox-proxy.service -o short-unix --no-pager | grep "app-$m revoked\$" | tail -1) b=$(journalctl -b _UID=$u -o short-unix --no-pager | grep "Stopping app-$m-" | tail -3 | head -1); echo "$a"; echo "$b"
+a=$(journalctl --since @$s0 -u agentbox-proxy.service -o short-unix --no-pager | grep " app-$m revoked\$" | head -1) b=$(journalctl --since @$s0 _UID=$u -o short-unix --no-pager | grep "Stopping app-$m-" | head -1); echo "$a"; echo "$b"
 [ -n "$a" ] && [ -n "$b" ] && awk "BEGIN {exit !(${a%% *} < ${b%% *})}"
 EOF
   vcheck "  ... and app.start brings its egress back; no unit failed, and the chain verifies" <<'EOF'
@@ -857,10 +872,10 @@ EOF
   copylib
   vcheck "boot: after a reboot ra's net runs, with its dir, socket and list as before; the proxy bound the socket, from task.list_live, before its pod started, with no task on the box" <<'EOF'
 m=$(app ra net m) u=$(auid ra net) i=0; until get http://127.0.0.1:$(aport ra net)/ 2>/dev/null | grep -qx 'probe ok'; do i=$((i+1)); [ $i -lt 180 ] || { echo "row $(app ra net state), units $(units ra net)"; exit 1; }; sleep 1; done
-s=$(sock ra net) && stat -c '%U %G %a %n' ${s%/*} $s && [ "$(stat -c '%U %G %a' ${s%/*} $s | tr '\n' ' ')" = "agentbox-proxy app-$m 2750 agentbox-proxy app-$m 660 " ] && [ "$(cat $E/app-$m.list)" = reg.gate.test:443 ] &&
+s=$(sock ra net) && stat -c '%U %G %a %n' ${s%/*} $s && [ "$(stat -c '%U %G %a' ${s%/*} $s | tr '\n' ' ')" = "agentbox-proxy app-$m 2750 agentbox-proxy app-$m 660 " ] && [ "$(elist ra net)" = reg.gate.test:443 ] &&
   [ "$(app ra net state) $(units ra net)" = "running active active active " ] && $B sockets check || exit 1
 a=$(journalctl -b -u agentbox-proxy.service -o short-unix --no-pager | grep "app-$m of ra#[0-9]* registered: $s\$" | head -1) b=$(journalctl -b _UID=$u -o short-unix --no-pager | grep "Starting app-$m-pod" | head -1); echo "$a"; echo "$b"
-[ -n "$a" ] && [ -n "$b" ] && awk "BEGIN {exit !(${a%% *} < ${b%% *})}" && [ "$(journalctl -b -u agentbox-proxy.service -o cat --no-pager | grep -c '^task .* registered')" = 0 ]
+[ -n "$a" ] && [ -n "$b" ] && awk "BEGIN {exit !(${a%% *} < ${b%% *})}" && [ "$(journalctl -b -u agentbox-proxy.service -o cat --no-pager | grep -c ' task task_.* registered: ')" = 0 ]
 EOF
   vcheck "  ... and it goes out again, TLS end to end, with its CONNECT record, once this boot's resolver and route to the registry are back" <<'EOF'
 m=$(app ra net m) && c0=$(arec CONNECT $m | wc -l) && enet && touch $G/enet && m0=$(rmark) && i=0 || exit 1; until hello ra net; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done
