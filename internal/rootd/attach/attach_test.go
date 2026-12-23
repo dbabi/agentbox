@@ -381,6 +381,9 @@ func TestBlock(t *testing.T) {
 	if b, ok, _ := Blocked(db, "a"); !ok || b.Reason != Token || b.Detail != `"x" "y\x1b[2K z"` {
 		t.Fatalf("a hit must keep tasks blocked: %+v", b)
 	}
+	if s := fmt.Sprintf("%v", []Hit{{Path: "x\n2026/01/01 clean", Unread: true}}); s != `["x\n2026/01/01 clean" (not read to its end)]` { // rootd's journal line
+		t.Fatalf("a hit in the journal: %s", s)
+	}
 	End(db, "a", "ses_1", nil)
 	if _, ok, _ := Blocked(db, "a"); ok {
 		t.Fatal("a clean scan lifts the block")
@@ -818,6 +821,19 @@ func TestInPackBudget(t *testing.T) {
 		var err error
 		if n := allocated(func() { hits, err = Scan(ws, time.Time{}, []string{access}) }); err != nil || len(hits) != 1 || n > 4<<20 {
 			t.Fatalf("2,000 objects in a pack, 200 loose ones and 200 files: %v %v, %d KiB allocated, want the pack within 4 MiB", hits, err, n>>10)
+		}
+	})
+
+	// one hit keeps tasks blocked, and a task can leave thousands of names of one such object: the scan ends at maxHits
+	t.Run("more hits than a scan lists", func(t *testing.T) {
+		ws := t.TempDir()
+		b := append([]byte{0x78, 0x9c}, bytes.Repeat([]byte("\x02\x08\x20\x80\x00"), broker.InflateBlocks/4+1)...) // 4 blocks take 5 bytes
+		var want []Hit
+		for i := range maxHits + 1 {
+			want = append(want, Hit{Path: object(ws, i, b), Unread: true})
+		}
+		if hits, err := Scan(ws, time.Time{}, []string{access}); err != nil || !slices.Equal(hits, want[:maxHits]) {
+			t.Fatalf("%d objects of empty blocks: %d hits, %v, want the first %d", len(want), len(hits), err, maxHits)
 		}
 	})
 

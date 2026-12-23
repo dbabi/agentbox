@@ -3,7 +3,6 @@ package attach
 import (
 	"database/sql"
 	"errors"
-	"strconv"
 	"time"
 )
 
@@ -115,10 +114,7 @@ func End(db *sql.DB, agent, id string, hits []Hit) error {
 		if i > 0 {
 			detail += " "
 		}
-		detail += strconv.QuoteToASCII(h.Path) // the agent named it; attach status shows it
-		if h.Unread {
-			detail += " (not read to its end)"
-		}
+		detail += h.String()
 	}
 	_, err := db.Exec(`UPDATE task_block SET reason=?, detail=? WHERE agent=? AND session=?`, Token, detail, agent, id)
 	return err

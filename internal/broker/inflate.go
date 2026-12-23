@@ -53,7 +53,8 @@ func Gunzip(r io.Reader) (io.Reader, error) {
 // Unzlib decodes zlib streams (RFC 1950), one after another, with Gunzip's decoder and its bound on deflate blocks. The
 // attach token scan reads a workspace's git objects with it (#760): every stream decodes in the same tables, so an
 // object allocates nothing, however many a pack holds. It accepts, decodes and fails as compress/zlib does, except that
-// it takes any checksum: the scan looks for a token in a damaged object too, and goes on to the ones after it.
+// it takes any checksum, since the scan looks for a token in a damaged object too and goes on to the ones after it, and
+// no preset dictionary, not even an empty one, since git takes none.
 type Unzlib struct {
 	z   inflater
 	r   *bufio.Reader

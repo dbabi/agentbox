@@ -539,6 +539,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Tasks stay blocked until the scan is clean, and a hit sends an alert.
   A git object built to keep the scan busy is a hit too: the scan stops partway, and a token may follow.
   `agentbox attach status` lists it as `not read to its end`. Delete the file, then run `agentbox attach rescan`.
+  A scan stops at 100 hits. The next rescan lists the rest.
   If the workspace's git objects inflate past 256 GiB in all, the scan fails, and tasks stay blocked too.
   A login file the scan can't read, such as a symlink, refuses the attach.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.

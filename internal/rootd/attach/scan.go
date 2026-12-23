@@ -14,6 +14,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -149,6 +150,19 @@ type Hit struct {
 	Unread bool `json:",omitempty"`
 }
 
+// String is the hit as attach status and rootd's journal show it: quoted, since the agent named the file.
+func (h Hit) String() string {
+	s := strconv.QuoteToASCII(h.Path)
+	if h.Unread {
+		s += " (not read to its end)"
+	}
+	return s
+}
+
+// maxHits ends a scan: one hit keeps the agent's tasks blocked, and the next rescan lists the rest. A task can leave
+// thousands of names of one small Unread object, each with a path of up to 64 KiB that rootd keeps, logs and sends (#760).
+const maxHits = 100
+
 // Scan looks for any of tokens in the workspace entries that changed since start (ctime: a session can't set it back):
 // the first 256 MiB of each file (scanCap, #174), symlink targets, and the name of every entry (changed or not). In a
 // loose git object, which holds a committed file zlib-compressed, and in a git packfile (git gc moves loose objects
@@ -166,6 +180,9 @@ func Scan(ws string, start time.Time, tokens []string) ([]Hit, error) {
 	m := newMatcher(tokens)
 	var hits []Hit
 	err := wsfs.Walk(ws, func(e wsfs.Entry) error {
+		if len(hits) == maxHits {
+			return fs.SkipAll
+		}
 		rel := e.Rel
 		hit := func() error { hits = append(hits, Hit{Path: rel}); return nil }
 		if rel != "." && m.has([]byte(e.Name)) {
@@ -224,6 +241,9 @@ func Scan(ws string, start time.Time, tokens []string) ([]Hit, error) {
 		}
 		return nil // any other error is damage in the objects, which are scanned up to it
 	})
+	if err == fs.SkipAll {
+		err = nil
+	}
 	return hits, err
 }
 
