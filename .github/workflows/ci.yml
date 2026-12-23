@@ -76,7 +76,7 @@ jobs:
   # #352: the laptop CLI on macOS, with macOS's own ssh-keygen: go vet and a build of the module, then the laptop
   # tests. The loop fails the step unless each one passed, so a skip, or a test renamed or gone, fails it too.
   darwin:
-    runs-on: macos-latest
+    runs-on: macos-26-intel # not macos-latest: GitHub was short of Apple silicon runners, and half the jobs got none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
