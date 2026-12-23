@@ -334,21 +334,11 @@ func teardownUser(name string, id int, live, linger bool, dropIns ...string) (ch
 	}
 	if lerr == nil {
 		if live {
-			for _, c := range stopCmds(name, id) {
-				exec.Command(c[0], c[1:]...).Run()
-			}
-			for i := 0; ; i++ {
-				exec.Command("pkill", "-KILL", "-U", uid).Run()
-				if exec.Command("pgrep", "-U", uid).Run() != nil {
-					break
-				}
-				if i == 100 {
-					return false, fmt.Errorf("accounts: processes of uid %s survive SIGKILL", uid)
-				}
-				time.Sleep(100 * time.Millisecond)
-			}
+			err = endUser(name, id)
+		} else {
+			err = run("userdel", name)
 		}
-		if err := run("userdel", name); err != nil {
+		if err != nil {
 			return false, err
 		}
 	}
@@ -371,6 +361,43 @@ func teardownUser(name string, id int, live, linger bool, dropIns ...string) (ch
 		}
 	}
 	return changed, nil
+}
+
+// endTries is how often endUser starts over before it gives up.
+const endTries = 10
+
+// endUser ends user name's sessions, user@ and processes, then deletes the user. An app's start or build still under way
+// when its agent is removed opens a session of the user at each step, until one fails: that starts user@ again, and userdel
+// refuses a user with a process, so the stop then starts over. One more stop follows the delete, for a user@ such a
+// session left on its way up or killed: it would stay failed, and the box degraded.
+func endUser(name string, id int) error {
+	uid := strconv.Itoa(id)
+	stop := func() {
+		for _, c := range stopCmds(name, id) {
+			exec.Command(c[0], c[1:]...).Run()
+		}
+	}
+	for try := 1; ; try++ {
+		stop()
+		for i := 0; ; i++ {
+			exec.Command("pkill", "-KILL", "-U", uid).Run()
+			if exec.Command("pgrep", "-U", uid).Run() != nil {
+				break
+			}
+			if i == 100 {
+				return fmt.Errorf("accounts: processes of uid %s survive SIGKILL", uid)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		err := run("userdel", name)
+		if err == nil {
+			stop()
+			return nil
+		}
+		if try == endTries {
+			return err
+		}
+	}
 }
 
 // Reconcile applies the ids and apps tables to the box, idempotently (§3.2, §4.1). Retired agents and apps lose their
