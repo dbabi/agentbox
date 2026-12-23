@@ -44,9 +44,9 @@ epochs() { runuser -u agentbox -- python3 $G/line.py /run/agentbox-audit/agentbo
 pd() { $B policy check | sed -n 's/.*"policyDigest":"\([0-9a-f]\{64\}\)".*/\1/p'; }
 # tnew AGENT: a new task of AGENT's, which rootd starts with no launch: its id
 tnew() { echo "an app gate task" | $B task new --agent "$1" --cli sh --asks 10 | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
-# op AGENT TASK NAME ARGS [OUT]: a fake agentboxd's task.op, with Cedar's Run under rootd's own set (a claim of Run), on
-# the task's epochs; the reply line in OUT (default $G/rep)
-op() { o=${5:-$G/rep}; fake "{\"op\":\"task.op\",\"name\":\"$3\",\"task\":\"$2\",\"agent\":\"$1\",\"args\":$4,\"cedar\":{\"outcome\":\"run\",\"cause\":\"\",\"denial\":null,\"policyDigest\":\"$(pd)\",\"taintEpochs\":$(epochs "$2")}}" > "$o"; cat "$o"; }
+# op AGENT TASK NAME ARGS [OUT] [ask]: a fake agentboxd's task.op, with Cedar's Run under rootd's own set (a claim of Run),
+# or with ask its ask for review, on the task's epochs; the reply line in OUT (default $G/rep)
+op() { o=${5:-$G/rep}; fake "{\"op\":\"task.op\",\"name\":\"$3\",\"task\":\"$2\",\"agent\":\"$1\",\"args\":$4,\"cedar\":{\"outcome\":\"${6:-run}\",\"cause\":\"${6:+review}\",\"denial\":null,\"policyDigest\":\"$(pd)\",\"taintEpochs\":$(epochs "$2")}}" > "$o"; cat "$o"; }
 # deploy AGENT APP CTX [OUT]: a fresh task of AGENT's deploys APP from CTX, claimed Run
 deploy() { t=$(tnew "$1") && op "$1" "$t" app.deploy "{\"app\":\"$2\",\"context\":\"$3\"}" "${4:-$G/rep}"; }
 # den FILE KEY: the denial's KEY in a reply; code, what, ptr and pnd the parts the checks read

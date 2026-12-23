@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, workspace snapshots, OS package plans and decide's risk check; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, file writes, workspace snapshots and restores, OS package plans, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -316,6 +316,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
   The agent's remotes and open asks go, so a new agent with the same name starts with none of them.
   The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
+  The old agent's asks and quotes of the last 24 hours don't count for it either.
   The old agent's spend still counts toward the box's daily cap.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
   It is refused while the git service can't move a removed agent's repos aside.
@@ -396,6 +397,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The task's processes are gone within 20 s, and its container and sockets within 5 s.
 - It also stops every child task.
 - It never waits for the audit service, because it only removes capability.
+- However a task ends, your phone can get an alert that says how ([Phone](Phone.md#an-alert-when-a-task-ends)).
 - If processes survive the stop, or rootd can't read whether any did, rootd blocks new tasks for that agent and sends an alert.
   The block survives a rootd restart. `agentbox attach rescan --agent <name>` lifts it once the processes are gone.
 - Every denial a task sees also goes to its witness, a pipe that only rootd reads.
@@ -536,6 +538,10 @@ Each service runs as its own Linux user, with only the access it needs.
   rootd re-reads the login files on every change and every 2 seconds, so most token versions the CLI rotates away count too; one it replaces before rootd reads it is missed.
   The scan reads git objects and packfiles.
   Tasks stay blocked until the scan is clean, and a hit sends an alert.
+  A git object built to keep the scan busy is a hit too: the scan stops partway, and a token may follow.
+  `agentbox attach status` lists it as `not read to its end`. Delete the file, then run `agentbox attach rescan`.
+  A scan stops at 100 hits. The next rescan lists the rest.
+  If the workspace's git objects inflate past 256 GiB in all, the scan fails, and tasks stay blocked too.
   A login file the scan can't read, such as a symlink, refuses the attach.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
 - `agentbox attach` ends with one line from rootd that gives the scan's result and the session's exit status.
@@ -553,7 +559,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### Apps
 
-*Built in part (milestone 7): deploys, builds and pods. Still designed: exposure on the tailnet, egress, `app.logs`, `app.rollback` and `app.remove`.*
+*Built in part (milestone 7): deploys, builds and pods, and an agent's writes to its app's files. Still designed: exposure on the tailnet, egress, `app.logs`, `app.rollback` and `app.remove`.*
 
 - Agents can deploy small apps.
   Each app runs as a rootless pod with no network. A check at each start refuses to run the app's code if the pod has a way out.
@@ -566,10 +572,18 @@ Each service runs as its own Linux user, with only the access it needs.
 - A build starts from a base on an allowlist that only a human edits, `agentbox app base add|remove|list`.
   Each base is pinned by digest. rootd fetches it, checks every blob, the manifest, the config and its labels, and only then keeps it.
   The box starts with one base, the task image's `ubuntu:26.04`, and `system.info` tells an agent which bases are ready.
+- An agent writes a text file of up to 64 KiB in its own app's data with `file.write`, at `/srv/<app>/<path>`.
+  A clean task's write runs at once. A tainted task's write asks, and the approval shows a line diff from the file it replaces.
+- rootd opens the path from the app's own directory, never through a link, and refuses a FIFO, a directory or a file with a second name.
+  It writes a temp file beside the target and renames it over, so the file changes whole or not at all.
+- rootd turns file leases off for the whole box (`fs.leases-enable = 0`). With a lease on its own files, an app could hold up a write for as long as it likes.
+- A write that replaces a file keeps the old bytes, up to 1,024 copies per app, oldest first out.
+  On the box, `agentbox file revert pnd_<id>`, with the id in the write's audit records, makes a write that puts the old bytes back. An approver signs it on the laptop.
+- A write that makes a new file keeps nothing to revert to, so only the laptop can approve it.
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, the workspace snapshot and restore, and an app's deploy, start, stop, restart and status so far. An `os.pkg` request gets its plan and waits for a human, but nothing installs it yet. The rest of milestone 7, such as OS changes and file writes, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart and status so far. An `os.pkg` request gets its plan and waits for a human, but nothing installs it yet. The rest of milestone 7, such as OS changes, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -646,11 +660,11 @@ Each service runs as its own Linux user, with only the access it needs.
 - The first approver is the admin SSH key from the seed.
   You can add a hardware key, then remove the first one.
 
-**On your phone (four reversible operations only).** None of the four runs on a box yet, so today every approval comes from the laptop.
+**On your phone (four reversible operations only).** Of the four, a box runs `workspace.restore` and `file.write` so far. Memory comes in milestone 8.
 
 - Phone approvals cover only four operations whose data changes can be reverted.
   A revert does not undo what happened before it, such as an app serving a file that a phone approval wrote.
-  They are `memory.write`, `memory.forget`, `file.write`, and `workspace.restore` of an untainted snapshot.
+  They are `memory.write`, `memory.forget`, `file.write` of a file it replaces, and `workspace.restore` of an untainted snapshot.
 - ntfy sends a link with fixed text: the operation name, the agent and the op ID.
 - The link opens approvald's page on your tailnet, through `tailscale serve`.
   It is never exposed with `tailscale funnel`.
@@ -1091,6 +1105,7 @@ A condition that stands, such as an unhealthy committed generation, sends one nt
 If ntfy can't take an alert, the command prints `agentbox: alert not sent` and puts the alert in rootd's alert queue.
 rootd's own alerts go through that queue too. rootd sends its own alerts at once, and tries every queued alert again every 10 seconds until ntfy takes it.
 The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. It holds at most 256 alerts.
+When a task ends, rootd sends one alert too, at most 6 an hour by default, once you have set up a phone ([Phone](Phone.md#an-alert-when-a-task-ends)).
 
 ## When things fail
 
@@ -1137,7 +1152,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/seed` | Seed validation and the autoinstall template | Built |
 | `internal/recovery` | Recovery key generation and decryption | Built |
 | `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention | Built |
-| `internal/rootd/cas` | The content store: objects keyed by kind and digest, the holders that keep them, the admission of bindings that store in it, and its cleanup | Built (milestone 7); no operation stores in it yet |
+| `internal/rootd/cas` | The content store: objects keyed by kind and digest, the holders that keep them, the admission of bindings that store in it, and its cleanup | Built (milestone 7) |
 | `internal/rootd`, `internal/rootd/{resolve,quota,nl}` | The rootd skeleton: sockets, the resolver, quota groups, netlink (nftables sets and conntrack) | Built (milestone 2) |
 | `internal/fw` | The nftables ruleset, `fw load` and `fwcheck` | Built (milestone 2) |
 | `internal/audit` | auditd: segments, the hash chain, the taint database, sealing, `audit verify` | Built (milestone 2) |
@@ -1148,6 +1163,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
 | `internal/image`, `internal/image/pull`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
+| `internal/linediff` | The line diff a file write's approval shows | Built (milestone 7) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share | Built (milestone 5) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |
 | `internal/git`, `internal/canary` | The git service (local repos, the push hook, remotes, GitHub writes and their reconcile, taint), and each task's canary and the scan that finds it | Built (milestone 5) |

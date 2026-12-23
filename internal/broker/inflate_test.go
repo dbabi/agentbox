@@ -1,8 +1,10 @@
 package broker
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -19,7 +21,8 @@ import (
 // Gunzip accepts, decodes and fails as compress/gzip does with Multistream(false) (#506): on what encoders write, on
 // streams made to break each rule of RFC 1951 and 1952, and on thousands of random corruptions of them. The bytes
 // before an error match too, and so does what a read capped at about the decoded size gets, as ReadBody reads: the
-// cap, or the error that the last byte brings.
+// cap, or the error that the last byte brings. Unzlib does the same against compress/zlib on the deflate data of each
+// (#760), one stream after another in one decoder.
 func TestGunzipMatchesGzip(t *testing.T) {
 	text := bytes.Repeat([]byte("want 0123456789abcdef0123456789abcdef01234567 multi_ack side-band-64k ofs-delta\n"), 2000)
 	rnd := rand.New(rand.NewPCG(1, 2))
@@ -42,6 +45,11 @@ func TestGunzipMatchesGzip(t *testing.T) {
 	valid = append(valid, two, append(slicesClone(plain), "trailing bytes"...))
 	for _, b := range valid {
 		matchGzip(t, b)
+	}
+	// zlib headers cut short, with a wrong check, method or window size, and one that names a dictionary
+	for _, h := range [][]byte{nil, {0x78}, {0x78, 0x9d}, {0x79, 0x18}, {0x88, 0x1c}, {0x78, 0xbb}} {
+		matchZlib(t, append(slicesClone(h), plain[10:]...))
+		matchZlib(t, h)
 	}
 
 	// the gzip header and trailer
@@ -214,10 +222,40 @@ func TestGunzipMatchesGzip(t *testing.T) {
 	}
 }
 
+// matchZlib fails t unless Unzlib, which has read other streams before, and compress/zlib read z alike and leave the same
+// bytes after its stream unread. A checksum alone may differ: Unzlib checks none.
+func matchZlib(t *testing.T, z []byte) {
+	t.Helper()
+	obr, tbr := bufio.NewReader(bytes.NewReader(z)), bufio.NewReader(bytes.NewReader(z))
+	oerr := unzlib.Reset(obr)
+	zr, terr := zlib.NewReader(tbr)
+	if (oerr == nil) != (terr == nil) {
+		t.Fatalf("% x: zlib header %v; compress/zlib %v", z[:min(len(z), 8)], oerr, terr)
+	}
+	if oerr != nil {
+		return
+	}
+	ours, oerr := io.ReadAll(&unzlib)
+	theirs, terr := io.ReadAll(zr)
+	if terr == zlib.ErrChecksum {
+		terr = nil
+	}
+	orest, _ := io.ReadAll(obr)
+	trest, _ := io.ReadAll(tbr)
+	if !bytes.Equal(ours, theirs) || (oerr == nil) != (terr == nil) || oerr == nil && len(orest) != len(trest) {
+		t.Fatalf("%d bytes of zlib: %d decoded, %v, %d left; compress/zlib %d, %v, %d", len(z), len(ours), oerr, len(orest), len(theirs), terr, len(trest))
+	}
+}
+
+var unzlib Unzlib // matchZlib's
+
 // matchGzip fails t unless Gunzip and compress/gzip read b alike, also when b comes through a reader without
-// ReadByte, and under a cap near the decoded size.
+// ReadByte, and under a cap near the decoded size; and unless Unzlib and compress/zlib do on its deflate data.
 func matchGzip(t *testing.T, b []byte) {
 	t.Helper()
+	if len(b) >= 10 && b[3] == 0 {
+		matchZlib(t, append([]byte{0x78, 0x9c}, b[10:]...)) // gzip's trailer in place of the checksum
+	}
 	zr, oerr := Gunzip(bytes.NewReader(b))
 	_, terr := gzip.NewReader(bytes.NewReader(b))
 	if (oerr == nil) != (terr == nil) {
@@ -287,8 +325,16 @@ func TestGunzipBlockBound(t *testing.T) {
 		{data, InflateBlocks + 4, ErrInflate},
 		{data[:len(data)-1], InflateBlocks + 3, ErrInflate},
 	} {
-		if n, err := read(flushes(c.data, c.blocks)); err != c.err || err == nil && n != int64(len(c.data)) {
+		b := flushes(c.data, c.blocks)
+		if n, err := read(b); err != c.err || err == nil && n != int64(len(c.data)) {
 			t.Errorf("%d bytes in %d blocks: %d decoded, %v; want %v", len(c.data), c.blocks, n, err, c.err)
+		}
+		// Unzlib ends at the same block, and counts them (#760)
+		if err := unzlib.Reset(bufio.NewReader(bytes.NewReader(brokertest.Zlib(b, c.data)))); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := io.Copy(io.Discard, &unzlib); err != c.err || err == nil && n != int64(len(c.data)) || unzlib.Blocks() != int64(c.blocks) {
+			t.Errorf("%d bytes in %d blocks of zlib: %d decoded, %v, after %d blocks; want %v", len(c.data), c.blocks, n, err, unzlib.Blocks(), c.err)
 		}
 	}
 	for _, z := range []int{0, 1 << 20, 31 << 20} {

@@ -3,6 +3,7 @@ package broker
 import (
 	"bufio"
 	"compress/gzip"
+	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -37,17 +38,68 @@ var errCorrupt = errors.New("gzip body: corrupt deflate data")
 // block allocates nothing. compress/flate allocates new link tables for each dynamic block whose codes pass 9 bits,
 // up to about 36 KiB. Gunzip reads the gzip header before it returns, and a header that doesn't parse is its error.
 func Gunzip(r io.Reader) (io.Reader, error) {
-	z := &inflater{step: (*inflater).nextBlock}
+	z := &inflater{}
 	if br, ok := r.(byteReader); ok {
-		z.r = br
+		z.reset(br)
 	} else {
-		z.r = bufio.NewReader(r)
+		z.reset(bufio.NewReader(r))
 	}
 	if err := z.header(); err != nil {
 		return nil, err
 	}
 	return z, nil
 }
+
+// Unzlib decodes zlib streams (RFC 1950), one after another, with Gunzip's decoder and its bound on deflate blocks. The
+// attach token scan reads a workspace's git objects with it (#760): every stream decodes in the same tables, so an
+// object allocates nothing, however many a pack holds. It accepts, decodes and fails as compress/zlib does, except that
+// it takes any checksum, since the scan looks for a token in a damaged object too and goes on to the ones after it, and
+// no preset dictionary, not even an empty one, since git takes none.
+type Unzlib struct {
+	z   inflater
+	r   *bufio.Reader
+	err error // Read's error, which sticks
+}
+
+// Reset starts the stream at r and reads its header. No Read takes a byte of r past the stream's end.
+func (u *Unzlib) Reset(r *bufio.Reader) error {
+	u.z.reset(r)
+	u.r, u.err = r, nil
+	cmf, err := r.ReadByte()
+	if err != nil {
+		return noEOF(err)
+	}
+	flg, err := r.ReadByte()
+	if err != nil {
+		return noEOF(err)
+	}
+	if cmf&0x0f != 8 || cmf>>4 > 7 || (uint(cmf)<<8|uint(flg))%31 != 0 {
+		return zlib.ErrHeader
+	}
+	if flg&0x20 != 0 {
+		return zlib.ErrDictionary
+	}
+	return nil
+}
+
+// Read hands out decoded bytes. Past the last block it reads the checksum: then io.EOF.
+func (u *Unzlib) Read(p []byte) (int, error) {
+	if u.err != nil {
+		return 0, u.err
+	}
+	n, err := u.z.inflate(p)
+	if err == io.EOF {
+		if _, serr := u.r.Discard(4); serr != nil {
+			err = noEOF(serr)
+		}
+	}
+	u.err = err
+	return n, err
+}
+
+// Blocks is how many deflate blocks of the stream Read has started. A block costs its decode work even when it holds
+// nothing.
+func (u *Unzlib) Blocks() int64 { return u.z.blocks }
 
 type byteReader interface {
 	io.Reader
@@ -89,6 +141,15 @@ type inflater struct {
 
 	crc, size uint32 // of the decoded bytes, for the gzip trailer
 	gzErr     error  // Read's error, which sticks
+}
+
+// reset starts the deflate stream at r. hist and the tables keep what the last stream left: a match can't reach past
+// this stream's first byte, and a dynamic block writes its tables before it reads them.
+func (z *inflater) reset(r byteReader) {
+	z.r, z.b, z.nb = r, 0, 0
+	z.wr, z.rd, z.full, z.flushed = 0, 0, false, 0
+	z.step, z.final, z.copyLen, z.stored, z.blocks = (*inflater).nextBlock, false, 0, 0, 0
+	z.toRead, z.err = nil, nil
 }
 
 // Read hands out decoded bytes. Past the last block it checks the gzip trailer: then io.EOF, or gzip.ErrChecksum.

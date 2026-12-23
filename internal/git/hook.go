@@ -43,8 +43,12 @@ type HookRequest struct {
 // RefUpdate is one line of pre-receive's stdin: a ref's old and new OIDs.
 type RefUpdate struct{ Old, New, Ref string }
 
-// maxRefUpdates bounds one push: a push of more refs than this is refused, not read without end.
-const maxRefUpdates = 4096
+// maxRefUpdates bounds one push: a push of more refs than this is refused, not read without end. MaxRefTaints bounds the
+// refs that all of one task's tainted pushes taint, each a record in the audit log (#770): as many as one push may update.
+const (
+	maxRefUpdates = 4096
+	MaxRefTaints  = maxRefUpdates
+)
 
 // reportRefs is how many refs one push.report names (F3.18). rootd reads a resolve-git.sock line of at most 128 KiB
 // (internal/rootd maxLine), and a ref that InNamespace passed is at most 250 bytes with nothing for JSON to escape, so
@@ -323,17 +327,22 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 	if used+size > req.DayCap {
 		return refuse(capDenial(req.DayCap, now), fmt.Sprintf("push of %d bytes, %d used today", size, used))
 	}
-	// the refs go to rootd reportRefs at a time, the first batch with the secrets and shaped matches. A batch rootd
-	// answered clean goes again once a later one answers tainted: the task's taint only rises, so rootd then taints its
-	// refs too
+	// the refs go to rootd reportRefs at a time, the first batch with the secrets, the shaped matches and the number of new
+	// commits. A batch rootd answered clean goes again once a later one answers tainted: the task's taint only rises, so
+	// rootd then taints its refs too
 	var tainted bool
 	var clean [][]string // the batches rootd answered clean
-	report := func(batch, secrets []string, shaped []Shaped) int {
+	report := func(batch, secrets []string, shaped []Shaped, commits int) int {
 		rep, err := rd.Call(map[string]any{"op": "push.report", "task": req.Task, "repo": RepoName(req.Agent, req.Project), "refs": batch,
-			"secrets": secrets, "shaped": shaped}, 30*time.Second)
+			"secrets": secrets, "shaped": shaped, "commits": commits}, 30*time.Second)
 		if err != nil {
-			if rep != nil && rep["reason"] == "task_ended" {
+			switch {
+			case rep != nil && rep["reason"] == "task_ended":
 				return refuse(ops.Deny(ops.TaskEnded, "", ops.Slots{Op: "repo.push", By: "git"}), "")
+			case rep != nil && rep["reason"] == "ref_taints":
+				limit := int64(MaxRefTaints)
+				return refuse(ops.Deny(ops.CapReached, "ref_updates", ops.Slots{Op: "repo.push", By: "git", Limit: &limit}),
+					fmt.Sprintf("the task's pushes tainted %d refs", limit))
 			}
 			// without rootd's answer the push's taint is unknown: fail closed
 			return refuse(ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "repo.push", By: "git"}), "push.report: "+err.Error())
@@ -346,17 +355,17 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 		return 0
 	}
 	for i := 0; i == 0 || i < len(refs); i += reportRefs {
-		secrets, shaped := scan.Secrets, scan.Shaped
+		secrets, shaped, commits := scan.Secrets, scan.Shaped, len(scan.Commits)
 		if i > 0 {
-			secrets, shaped = nil, nil
+			secrets, shaped, commits = nil, nil, 0
 		}
-		if rc := report(refs[i:min(i+reportRefs, len(refs))], secrets, shaped); rc != 0 {
+		if rc := report(refs[i:min(i+reportRefs, len(refs))], secrets, shaped, commits); rc != 0 {
 			return rc
 		}
 	}
 	if tainted {
 		for _, batch := range clean {
-			if rc := report(batch, nil, nil); rc != 0 {
+			if rc := report(batch, nil, nil, 0); rc != 0 {
 				return rc
 			}
 		}

@@ -314,6 +314,7 @@ Root may do this because root can change the box anyway.
 ## Taint and git
 
 - A push from a tainted task taints every branch it updates, and the hook records the commits it brings in as tainted.
+  The pushes of one task can taint 4096 branches. After that, the box refuses its tainted pushes with `CAP_REACHED`.
 - A fetch, a clone or `git ls-remote` that names a tainted branch, or may deliver its commits, taints the task first.
   A tainted task chose that branch's name. Fetching only clean branches, by name, doesn't taint.
   A clean task can point a branch at a commit a tainted task pushed, if it knows the commit's id. A fetch of that branch taints the task too.

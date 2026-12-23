@@ -203,8 +203,6 @@ func TestFloorGolden(t *testing.T) {
 		switch {
 		case !o.Rootd:
 			note = "; agentboxd runs it, not built in this release: UNKNOWN_OP"
-		case o.Name == "file.write":
-			note = "; an executor only on a test box (AGENTBOX_TEST_GATE_EFFECT), else FLOOR_NEVER{never_available}"
 		case executors[o.Name] == nil && !(o.TaintsOutput && strings.HasPrefix(o.Name, "gh.")) && !slices.Contains(ownReads, o.Name):
 			note = "; no executor in this release: FLOOR_NEVER{never_available}"
 		}
@@ -685,6 +683,11 @@ func TestPendingMigration(t *testing.T) {
 	if err := db.QueryRow(`SELECT result_sha256, result_len, reported FROM task_registry WHERE task='task_T'`).Scan(&sha, &rlen, &rep); err != nil ||
 		sha.Valid || rlen.Valid || rep.Valid {
 		t.Fatalf("the old task's result columns: %v %v %v %v", err, sha, rlen, rep)
+	}
+	var commits, alerted int
+	var boot sql.NullString
+	if err := db.QueryRow(`SELECT commits, boot, alerted FROM task_registry WHERE task='task_T'`).Scan(&commits, &boot, &alerted); err != nil || commits != 0 || boot.Valid || alerted != 0 {
+		t.Fatalf("the old task's end alert columns (#136): %v %d %v %d", err, commits, boot, alerted)
 	}
 	if _, err := db.Exec(`INSERT INTO task_witness(task, lines, kinds, mismatches, bad, dropped, end_sha256, incomplete, alerted, denials, checked_at)
 		VALUES('task_T', '[]', '[]', 0, 0, 0, '', 0, 0, '[]', 'late')`); err == nil {

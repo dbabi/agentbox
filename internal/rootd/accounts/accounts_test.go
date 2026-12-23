@@ -3,6 +3,7 @@ package accounts
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -209,6 +210,38 @@ func TestDiskBytes(t *testing.T) {
 	}
 	if _, err := db.Exec(`INSERT INTO agent_disk(n, bytes) VALUES(2, 0)`); err == nil {
 		t.Error("a 0-byte limit was stored")
+	}
+}
+
+// #861: an app's restart under way opens sessions of the user while the live teardown runs, so userdel refuses it as busy.
+// The teardown starts over from the stop, and stops user@ once more after the delete; a user that stays busy ends it.
+func TestEndUser(t *testing.T) {
+	bin, left := t.TempDir(), filepath.Join(t.TempDir(), "left")
+	calls := filepath.Join(filepath.Dir(left), "calls")
+	for name, body := range map[string]string{"loginctl": "", "systemctl": "", "pkill": "", "pgrep": "exit 1",
+		"userdel": `n=$(/bin/cat "$LEFT"); [ "$n" = 0 ] || { echo $((n - 1)) > "$LEFT"; echo "userdel: user $1 is currently used by process 7" >&2; exit 8; }`} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\necho \""+name+" $*\" >> \"$CALLS\"\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("LEFT", left)
+	t.Setenv("CALLS", calls)
+	stop := "loginctl disable-linger app-6\nloginctl terminate-user app-6\nsystemctl stop user@71006.service\nsystemctl reset-failed user@71006.service\n"
+	try := stop + "pkill -KILL -U 71006\npgrep -U 71006\nuserdel app-6\n"
+	for _, c := range []struct {
+		busy int
+		want string
+	}{{0, try + stop}, {2, try + try + try + stop}, {endTries, strings.Repeat(try, endTries)}} {
+		os.Remove(calls)
+		if err := os.WriteFile(left, []byte(strconv.Itoa(c.busy)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := endUser("app-6", 71006)
+		got, _ := os.ReadFile(calls)
+		if (err != nil) != (c.busy == endTries) || string(got) != c.want {
+			t.Errorf("busy %d times: %v, calls\n%swant\n%s", c.busy, err, got, c.want)
+		}
 	}
 }
 

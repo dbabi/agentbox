@@ -40,7 +40,8 @@
 #          message, a tree entry's name, an annotated tag or the pushed ref's name is refused with EXFIL_CANARY and
 #          stores nothing, taints the task,
 #          writes audit and alerts; a gh.pr.create body with it is refused; a clean push still succeeds; a gitleaks
-#          credential pattern in a push alerts; a git service restart mid-task keeps the task's socket and canary.
+#          credential pattern in a push alerts; a git service restart mid-task keeps the task's socket and canary, and the
+#          repo's first push after it removes a maintenance lock that a killed git left, so git repacks the repo (#829).
 #          #289: a task's env, its canary twice in it, stays in the workspace: the next egress grant's credential scan
 #          names no credential and counts the canary apart, a real-shaped key beside it still refuses the grant, and
 #          with that key gone the agent's next task starts.

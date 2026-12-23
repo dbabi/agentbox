@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -381,7 +382,7 @@ func TestDrainAnswers(t *testing.T) {
 }
 
 // #273: a box set up wrong is a refusal, which systemd never restarts: rootd.db in another mode than WAL with
-// synchronous=FULL, and no agentbox-audit user or group.
+// synchronous=FULL, and no agentbox-audit user or group, or an id of theirs past an int32.
 func TestStartRefusals(t *testing.T) {
 	mem, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -396,6 +397,18 @@ func TestStartRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
+	u, g := lookupUID, lookupGID
+	for _, c := range []struct {
+		uid, gid uint32
+		ok       bool
+	}{{990, 990, true}, {math.MaxInt32, math.MaxInt32, true}, {math.MaxInt32 + 1, 990, false}, {990, math.MaxInt32 + 1, false}, {math.MaxUint32, 990, false}} {
+		lookupUID = func(string) (uint32, bool) { return c.uid, true }
+		lookupGID = func(string) (uint32, bool) { return c.gid, true }
+		if uid, gid, err := auditIDs(); c.ok && (err != nil || uid != c.uid || gid != c.gid) || !c.ok && !errors.Is(err, ErrRefused) {
+			t.Errorf("agentbox-audit's uid %d and gid %d: %d, %d, %v", c.uid, c.gid, uid, gid, err)
+		}
+	}
+	lookupUID, lookupGID = u, g
 	if _, ok := lookupUID("agentbox-audit"); ok {
 		t.Skip("skipped: this host has an agentbox-audit user")
 	}
