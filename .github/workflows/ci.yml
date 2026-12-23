@@ -8,6 +8,11 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '17 6 * * 1' # weekly, so the gates also catch drift in the Ubuntu archive
+# a new push to a pull request cancels the run of the push before it, whose result nothing waits for (#852). Every other
+# run has a group of its own, so nothing cancels it: a release is signed only on a finished push run
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
