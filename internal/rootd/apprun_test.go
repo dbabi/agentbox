@@ -365,10 +365,17 @@ func TestAppStartPause(t *testing.T) {
 	f.setLive(a, apprun.ShimUnit(a), false)
 	steps = nil
 	f.take()
+	u := "user@" + strconv.Itoa(a.UID()) + ".service"
+	g.s.cfg.Systemctl = func(args ...string) ([]byte, error) {
+		if slices.Equal(args, []string{"stop", u}) && g.s.agentMu.TryLock() { // an account step's enable-linger would start it again
+			g.s.agentMu.Unlock()
+			t.Error("the user manager stops without agentMu held")
+		}
+		return f.systemctl(args...)
+	}
 	if rep := g.op("app.start", map[string]any{"app": "a"}); rep["ok"] != true || left() != "systemd" {
 		t.Errorf("a stuck podman: %v, left %q", rep, left())
 	}
-	u := "user@" + strconv.Itoa(a.UID()) + ".service"
 	if got, want := f.take()[:5], []string{"refill", "start " + u, "stop " + u, "start " + u, "stop agentbox-ingress@1.service"}; !slices.Equal(got, want) ||
 		!slices.Equal(steps, []string{"pause " + a.User(), "podman ps", "podman ps", "podman image"}) {
 		t.Errorf("its calls %q, steps %q", got, steps)
@@ -583,7 +590,9 @@ func TestAppWatch(t *testing.T) {
 	}
 }
 
-// A running app whose agent is removed ends with its account: no failure of the app's, and its run dirs go.
+// A running app whose agent is removed ends with its account: no failure of the app's, and its run dirs go. Nor is a start
+// under way meanwhile one: it fails, for the app's user is gone, and leaves no run dir. One that waited for agent.remove's
+// agentMu starts no user manager, which would leave user@ failed.
 func TestAppWatchRemoved(t *testing.T) {
 	g := newGitRig(t)
 	f := withRuntime(t, g.s, g.dir)
@@ -602,6 +611,28 @@ func TestAppWatchRemoved(t *testing.T) {
 	f.setLive(a, apprun.AppUnit(a), false)
 	f.setLive(a, apprun.ShimUnit(a), false)
 	waitFor(t, func() bool { _, err := os.Lstat(run); return errors.Is(err, os.ErrNotExist) })
+	b := deployed(t, g, "claude")
+	f.fail[apprun.PodUnit(b)] = 1
+	run = filepath.Join(g.dir, "run", strconv.Itoa(b.M))
+	for _, at := range []string{"the account step", "podman image inspect"} {
+		g.s.db.Exec(`UPDATE apps SET state='stopped' WHERE m=?`, b.M)
+		remove := func(step string) {
+			if step == at {
+				g.s.db.Exec(`UPDATE apps SET state='retired' WHERE m=?`, b.M)
+			}
+		}
+		g.s.applyOS = func() error { remove("the account step"); return nil }
+		g.s.podman = func(ctx context.Context, a accounts.App, unit string, out io.Writer, args ...string) error {
+			remove("podman image inspect")
+			return imagePodman("/app/run")(ctx, a, unit, out, args...)
+		}
+		f.take()
+		d := denialOf(t, "app.start", map[string]any{"app": "claude"}, g.op("app.start", map[string]any{"app": "claude"}))
+		manager := slices.Contains(f.take(), "start user@"+strconv.Itoa(b.UID())+".service")
+		if _, err := os.Lstat(run); d.Code != "EFFECT_FAILED" || manager != (at != "the account step") || !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a start whose app is removed at %s: %s, its user manager started: %v, its run dirs: %v", at, d.JSON(), manager, err)
+		}
+	}
 	if n := strings.Count(g.chain(), `"reason":"app_failed"`); n != 0 || len(g.alerts) != 0 {
 		t.Errorf("%d failures, alerts %q", n, g.alerts)
 	}
@@ -626,7 +657,9 @@ func waitFor(t *testing.T, ok func() bool) {
 
 // An app op whose INTENT has no RESULT settles at rootd's next start, and never runs again: a start that ran before the
 // crash is executed, with the row running; one that never ran its effect is failed, and no unit started. A stop or a
-// restart that never began is failed too, though its app runs: nobody stopped it. One that ran is executed.
+// restart that never began is failed too, though its app runs: nobody stopped it. One that ran is executed. So it is
+// whether the sweep settles it before rootd starts the running apps again, or after, which is usual: the sweep waits for
+// agentbox-git. A reconcile waits for the app's lock.
 func TestAppRunReconcile(t *testing.T) {
 	g := newGitRig(t)
 	f := withRuntime(t, g.s, g.dir)
@@ -634,7 +667,15 @@ func TestAppRunReconcile(t *testing.T) {
 	g.s.applyOS = func() error { return nil }
 	a := deployed(t, g, "a")
 	digest := g.s.policy.Load().Digest()
-	for _, c := range []struct {
+	starts := func() (n int) {
+		for _, call := range f.take() {
+			if strings.Contains(call, " start "+a.User()+"-pod.service") {
+				n++
+			}
+		}
+		return n
+	}
+	cases := []struct {
 		op, before, point, want, row string
 		starts                       int
 	}{
@@ -642,7 +683,9 @@ func TestAppRunReconcile(t *testing.T) {
 		{"app.stop", "running", "pending.effect", "executed", "stopped", 0}, {"app.stop", "running", "pending.intent", "failed", "running", 0},
 		{"app.stop", "stopped", "pending.intent", "executed", "stopped", 0},
 		{"app.restart", "running", "pending.effect", "executed", "running", 1}, {"app.restart", "running", "pending.intent", "failed", "running", 0},
-	} {
+	}
+	for i := range 2 * len(cases) {
+		c, appsFirst := cases[i/2], i%2 == 1
 		g.s.db.Exec(`UPDATE apps SET state=?, updated_at=1 WHERE m=?`, c.before, a.M)
 		f.setLive(a, apprun.AppUnit(a), c.before == "running")
 		g.task, g.c = g.startTask(t)
@@ -660,23 +703,49 @@ func TestAppRunReconcile(t *testing.T) {
 		if !fired() {
 			t.Fatalf("%s %s never fired", c.op, c.point)
 		}
+		own := starts()
+		time.Sleep(2 * time.Millisecond)
+		g.s.reconcileApps()
+		if appsFirst {
+			g.s.appsUp()
+		}
 		g.restart()
+		if !appsFirst {
+			g.s.appsUp()
+		}
 		var state string
 		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, d.ID).Scan(&state)
 		cur, _ := accounts.LookupApp(g.s.db, 1, "a")
-		starts := 0
-		for _, call := range f.take() {
-			if strings.Contains(call, " start "+a.User()+"-pod.service") {
-				starts++
-			}
+		// appsUp starts a running app once, and the reconcile starts nothing
+		if again := starts(); state != c.want || cur.State != c.row || own != c.starts || again != map[string]int{"running": 1}[c.row] {
+			t.Errorf("%s of a %s app at %s, appsUp first %v: row %s, app %s, %d starts, then %d", c.op, c.before, c.point, appsFirst, state, cur.State, own, again)
 		}
-		if state != c.want || cur.State != c.row || starts != c.starts {
-			t.Errorf("%s of a %s app at %s: row %s, app %s, %d starts", c.op, c.before, c.point, state, cur.State, starts)
-		}
+	}
+	// a reconcile waits for the app's lock, which an op or appsUp holds while it moves the pod
+	g.task, g.c = g.startTask(t)
+	d := denialOf(t, "app.stop", map[string]any{"app": "a"}, g.cedarOp("app.stop", map[string]any{"app": "a"}, "ask", "review", nil, digest))
+	fired := g.crashAt("pending.effect")
+	g.approveOnly(t, g.key, d.ID)
+	g.wait()
+	unlock := g.s.appLocks.lock(appLockKey("claude", "a"))
+	done := make(chan struct{})
+	go func() { g.restart(); close(done) }()
+	state := func() (st string) {
+		g.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, d.ID).Scan(&st)
+		return st
+	}
+	time.Sleep(200 * time.Millisecond)
+	if st := state(); !fired() || st != "executing" {
+		t.Errorf("under the app's lock: row %s", st)
+	}
+	unlock()
+	<-done
+	if st := state(); st != "executed" {
+		t.Errorf("then: row %s", st)
 	}
 	// while the quota fence is up, which froze the app's user manager, an approved one is refused BUSY, and nothing runs
 	g.task, g.c = g.startTask(t)
-	d := denialOf(t, "app.stop", map[string]any{"app": "a"}, g.cedarOp("app.stop", map[string]any{"app": "a"}, "ask", "review", nil, digest))
+	d = denialOf(t, "app.stop", map[string]any{"app": "a"}, g.cedarOp("app.stop", map[string]any{"app": "a"}, "ask", "review", nil, digest))
 	f.take()
 	g.s.fenced.Store(true)
 	rep := g.approve(t, d.ID)

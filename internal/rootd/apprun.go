@@ -106,7 +106,7 @@ func (appRunExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, err.Error())
 	}
 	if p.Name != "app.stop" {
-		if _, err := s.db.Exec(`UPDATE apps SET state='running', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M); err != nil {
+		if err := s.setRunning(a); err != nil {
 			return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": err.Error()}
 		}
 		s.watchApp(a, s.appGen(a.M, true))
@@ -414,6 +414,11 @@ func (s *server) appNotUp(a accounts.App, cause error) error {
 // the stop the next connection starts one that binds this start's dir. A start of a running app drops its open
 // connections.
 func (s *server) appUp(a accounts.App) error {
+	// agent.remove may have held agentMu while this start waited for it: the app's user is gone, and a start of its user@
+	// would leave that unit failed
+	if _, err := accounts.LookupApp(s.db, a.OwnerN, a.Name); err != nil {
+		return err
+	}
 	gen := s.appGen(a.M, true)
 	err := s.appUserStart(a)
 	if err == nil {
@@ -448,13 +453,20 @@ func (s *server) appUp(a accounts.App) error {
 	if _, err := s.appCtl(a, append([]string{"start"}, units...)...); err != nil {
 		return s.appFailure(a, err, s.appStruct(a))
 	}
-	if _, err := s.db.Exec(`UPDATE apps SET state='running', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M); err != nil {
+	if err := s.setRunning(a); err != nil {
 		return err
 	}
 	a.State = "running"
 	log.Printf("%s's app %s (%s) runs image %s", a.Owner, a.Name, a.User(), a.Image)
 	s.watchApp(a, gen)
 	return nil
+}
+
+// setRunning moves app a's row to running. A row that says so already keeps its updated_at, when the app last moved:
+// Reconcile tells by it whether a stop or restart began, and appsUp starts each running app before the sweep asks.
+func (s *server) setRunning(a accounts.App) error {
+	_, err := s.db.Exec(`UPDATE apps SET state='running', updated_at=? WHERE m=? AND state NOT IN ('running','retired')`, s.clock().UnixMilli(), a.M)
+	return err
 }
 
 // appUserStart starts app a's user manager, which its linger starts at its own pace (stopBuildUnits').
@@ -497,12 +509,17 @@ func (s *server) appDown(a accounts.App) error {
 // appFailure is app a's pod going down when no stop of rootd's made it: its start failed (cause), or its watch saw a
 // unit end; st is the struct of the unit that ended (appStruct). The row moves to failed and the pod stops (appDown);
 // then ALERT app_failed{app}, the owner's triage row with st (queueApp, #755), and an ntfy alert, at most one an hour for
-// each app (taskAlert). It returns the start's error.
+// each app (taskAlert). It returns the start's error. An app that agent.remove retired while it started is no failure:
+// its account step ends the pod, and only its run dirs are left to go.
 func (s *server) appFailure(a accounts.App, cause error, st onfailure.Struct) error {
-	log.Printf("ALERT app_failed: %s's app %s (%s): %v (%s, exit %d, signal %d)", a.Owner, a.Name, a.User(), cause, st.Result, st.ExitCode, st.Signal)
-	if _, err := s.db.Exec(`UPDATE apps SET state='failed', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M); err != nil {
+	res, err := s.db.Exec(`UPDATE apps SET state='failed', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M)
+	if err != nil {
 		log.Printf("%s's row: %v", a.User(), err)
+	} else if n, err := res.RowsAffected(); err == nil && n == 0 {
+		s.dropRunDirs(a)
+		return fmt.Errorf("%s did not start: agent.remove retired it: %v", a.User(), cause)
 	}
+	log.Printf("ALERT app_failed: %s's app %s (%s): %v (%s, exit %d, signal %d)", a.Owner, a.Name, a.User(), cause, st.Result, st.ExitCode, st.Signal)
 	if err := s.appDown(a); err != nil {
 		log.Printf("%s: its stop after the failure: %v", a.User(), err)
 	}
@@ -525,6 +542,13 @@ func (s *server) appFailure(a accounts.App, cause error, st onfailure.Struct) er
 	// its agent can start it again and again, unsigned and tainted, so its failures can't fill the outbox or the phone
 	s.taskAlert(a.User(), "app_failed", "agentbox: app", msg+" More of this app's failures in the next hour send no alert.")
 	return fmt.Errorf("%s did not start: %v", a.User(), cause)
+}
+
+// dropRunDirs removes app a's run dirs: the app is down, or agent.remove retired it.
+func (s *server) dropRunDirs(a accounts.App) {
+	if err := os.RemoveAll(filepath.Join(s.appRun(), strconv.Itoa(a.M))); err != nil {
+		log.Printf("%s: its run dirs: %v", a.User(), err)
+	}
 }
 
 // appStruct is the onfailure struct of the app's unit that ended (#755): its app container's, or its shim's when
@@ -577,9 +601,7 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 		case s.appGen(a.M, false) != gen:
 			return
 		case errors.Is(err, accounts.ErrNoApp), err == nil && cur.M != a.M: // retired: its agent's removal ended its pod
-			if err := os.RemoveAll(filepath.Join(s.appRun(), strconv.Itoa(a.M))); err != nil {
-				log.Printf("%s: its run dirs: %v", a.User(), err)
-			}
+			s.dropRunDirs(a)
 			return
 		case err != nil || cur.State != "running":
 			return
@@ -658,9 +680,7 @@ func (s *server) reconcileApps() {
 	}
 	for _, a := range apps {
 		if a.State != "running" && !s.appLive(a) {
-			if err := os.RemoveAll(filepath.Join(s.appRun(), strconv.Itoa(a.M))); err != nil {
-				log.Printf("apps at start: %s: its run dirs: %v", a.User(), err)
-			}
+			s.dropRunDirs(a)
 		}
 		if !a.Live() || a.Image == "" {
 			continue
