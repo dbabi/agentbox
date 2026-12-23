@@ -13,12 +13,12 @@ import (
 	"testing"
 )
 
-// TestGatePreflight (#147): the rootd and quota gates need a live public host. preflight.sh's preflight passes for a
-// host that answers, any HTTP status included, and prints one ENV line with what the name resolved to for one that
-// doesn't, under set -e as the gates run it, also for a name that doesn't resolve. With FLOW (rootd gate) or
-// PREFLIGHT_NTFY (quota gate) on a port nothing listens on, or on a name that doesn't resolve, the gate exits 3 before
-// its install; a run without the checks that need the host doesn't check it. An ENV line from the box makes the rootd
-// gate's verdict ENV (exit 3), not the FAILs the dead host caused.
+// TestGatePreflight (#147): the rootd, quota and protected floor gates need a live public host. preflight.sh's preflight
+// passes for a host that answers, any HTTP status included, and prints one ENV line with what the name resolved to for
+// one that doesn't, under set -e as the gates run it, also for a name that doesn't resolve. With FLOW (rootd gate),
+// PREFLIGHT_NTFY (quota gate) or PREFLIGHT_TS (floor gate) on a port nothing listens on, or on a name that doesn't
+// resolve, the gate exits 3 before its install; a run without the checks that need the host doesn't check it. An ENV
+// line from the box makes the rootd gate's verdict ENV (exit 3), not the FAILs the dead host caused.
 func TestGatePreflight(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -83,7 +83,7 @@ func TestGatePreflight(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "hack"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "preflight.sh"} {
+	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osfloor-gate.sh", "preflight.sh"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -113,6 +113,9 @@ func TestGatePreflight(t *testing.T) {
 		{"quota gate, ntfy down", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=" + down, nil, 3, false, "quota-ntfy-gate.txt", `^[0-9:]+ ENV ` + refused, "quota-ntfy gate: ENV (network): rerun when 127.0.0.1 answers"},
 		{"quota gate, ntfy's name doesn't resolve", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=ntfy.invalid:443", nil, 3, false, "quota-ntfy-gate.txt", `^[0-9:]+ ENV ` + unknown("ntfy.invalid:443"), "quota-ntfy gate: ENV (network): rerun when ntfy.invalid answers"},
 		{"quota gate without ntfy: no preflight", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=" + down, []string{"install", "quota"}, 1, true, "", "", ""},
+		{"floor gate, Tailscale's repository down", "osfloor-gate.sh", "PREFLIGHT_TS=" + down, nil, 3, false, "osfloor-gate.txt", `^[0-9:]+ ENV ` + refused, "osfloor gate: ENV (network): run it where 127.0.0.1 answers"},
+		{"floor gate, the repository's name doesn't resolve", "osfloor-gate.sh", "PREFLIGHT_TS=repo.invalid:443", nil, 3, false, "osfloor-gate.txt", `^[0-9:]+ ENV ` + unknown("repo.invalid:443"), "osfloor gate: ENV (network): run it where repo.invalid answers"},
+		{"floor gate without floor: no preflight", "osfloor-gate.sh", "PREFLIGHT_TS=" + down, []string{"install"}, 1, true, "", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			os.Remove(called)
