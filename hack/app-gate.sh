@@ -1,9 +1,9 @@
 #!/bin/sh
 # App gate (PLAN.md row 11-12; ARCHITECTURE.md §2, §2.1, §4.1, §4.2, §5.2, §5.3, §5.4, §6.1, §6.2, §11; issues #747,
-# #748, #27, #750, #749) on the local arm64 QEMU VM, none mode, through the real rootd, auditd, proxy and podman, with a
-# fake agentboxd: app.deploy's bind, then its build, then the app's pod, shim, ingress and egress, then its exposure on
-# the tailnet.
-#   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot|egress|boot|exposure ...]
+# #748, #27, #750, #749, #752) on the local arm64 QEMU VM, none mode, through the real rootd, auditd, proxy and podman,
+# with a fake agentboxd: app.deploy's bind, then its build, then the app's pod, shim, ingress and egress, then its
+# exposure on the tailnet, then its logs, rollback and removal.
+#   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot|egress|boot|exposure|lifecycle ...]
 # With no stage: install deploy.
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
@@ -103,6 +103,18 @@
 #          removes the entry. agent remove takes its app's Service away; a new agent of the name that deploys the same
 #          Service gets the reuse line, and the Mac's agentbox approve signs only once the name is typed. After a reboot
 #          both apps answer, with no write. Needs the internet; makes runtime's setup if missing.
+# lifecycle an app's logs, rollback and removal (#752), on the same stand-in for Tailscale, with no browser. ra's shop,
+#          on the tailnet, logs what a visitor's request brings and what the gate plants. Covers: app.logs of a clean task
+#          shows each planted token, email address, name, number of the app's and IP only as its fixed token, also in a
+#          line that conmon split, taints the task, and leaves only its hash in the chain; with the log swapped for a
+#          link it fails and taints the task too. A rollback to a random digest is INVALID_ARGS; one to v1, which the
+#          Mac's agentbox approve signs once 8 hex digits are typed, runs v1's image on the same /srv; then the newer
+#          context's deploy builds again; a deploy that runs between a rollback's approval and its execution
+#          (AGENTBOX_TEST_APP_HOLD) makes it STALE{cas_changed}; rootd dead right after the swap (AGENTBOX_TEST_CRASH)
+#          starts the older image when it is back. agentbox app list, and app stop with auditd stopped. app.remove, signed
+#          once the name is typed, closes the app's ports, takes it off the tailnet, ends its account and archives its
+#          data; a new deploy of the name is app M+1. agentbox app remove, with rootd dead after its first step, and with
+#          a serve write that fails, ends at rootd's next start. Needs the internet; makes runtime's setup if missing.
 # PASS/FAIL lines go to .vm/app-gate.txt, command output to .vm/app-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -1145,5 +1157,184 @@ EOF
   rm -rf "${L:?}"
   failed && exit 1
   log "app gate exposure: all checks passed" ;;
+lifecycle)
+  up
+  copylib
+  rsetup
+  laptop
+  standin
+  guestbin front
+  xcheck "setup: the stand-in tailscale, with no tag, and the stand-in front serves what it reports; an app op waits with its app's lock while \$G/apphold exists" <<'EOF'
+printf '[Service]\nEnvironment=AGENTBOX_TEST_APP_HOLD=%s\n' $G/apphold > $RS/agentbox-rootd.service.d/60-app-lifecycle.conf && rm -f $G/apphold && systemctl daemon-reload &&
+  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service && alerts app_failed > $G/af && front_up
+EOF
+  failed && die "the box setup failed; see $OUT and $LOG"
+  # ldeploy NAME MARKER WHAT: ra's deploy of shop from context NAME, which prints MARKER: it asks, a human approves it,
+  # and it builds once and runs
+  ldeploy() {
+    xcheck "lifecycle: $3 asks" <<EOF
+lctx $1 '$2' && deploy ra shop $1 && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/$1.id
+EOF
+    approve "  ... a human approves it" "$(rowid "$1")"
+    xcheck "  ... it builds once, and shop runs that build and answers on the tailnet" <<EOF
+id=\$(cat \$G/$1.id) && waitst \$id executed 900 && [ "\$(built \$id)" = 1 ] && app ra shop image_digest > \$G/$1.img && runs $1 '$2'
+EOF
+    ! failed || die "shop's deploy failed; see $OUT and $LOG"
+  }
+  # rmsign NAME: a human signs the app.remove P whose id is in $G/NAME.id, on the Mac, by typing the app's name
+  rmsign() {
+    TYPED='shop\n'
+    lapprove "$1" "$VM/id_vm" "$(rowid "$1")" || :
+    TYPED='yes\n'
+    hcheck "  ... with shop typed, the Mac's agentbox approve signs it once, and the box takes it" sh -c "[ \"\$(cat '$L/$1.rc')\" = 0 ] && grep -q ': approved; ' '$L/$1.out' && [ \"\$(wc -l < '$L/keygen')\" -eq 1 ]"
+  }
+
+  # --- app.logs ---
+  ldeploy v1 'one built by vera@example.org on 10.9.8.7' "ra's first deploy of shop, on the tailnet,"
+  xcheck "lifecycle: shop logs a visitor's request with its Tailscale-User-* headers: a token, an email address, the box's name, Service and tailnet, IP literals, and every number of its own; then a line in which conmon's 8 KiB reads cut a token in two" <<'EOF'
+m=$(app ra shop m) l=$(ad ra shop)/logs/app.log T=ghp_$(head -c 4000 /dev/urandom | LC_ALL=C tr -dc A-Za-z0-9 | cut -c1-36) && [ ${#T} = 40 ] && echo $T > $G/tok &&
+  printf '%s\n' "a token $T end" 'mail vera@example.org end' "names $BOX svc:ra-shop tail1234 end" 'addresses 10.1.2.3 100.101.102.103:41641 fd7a:115c:a1e0::53 [2001:db8::7]:443 end' \
+    "ids app-$m $((71000 + m)) $((45000 + m)) $((10000 + m)) $((0x74000000 + m * 65536 + 5)) end" > $G/plant && { printf 'x%.0s' $(seq 8171); echo " $T long"; } > $G/long &&
+  front -H 'Tailscale-User-Login: vera@example.org' -H 'Tailscale-User-Name: Vera Visitor' --data-binary @$G/plant "$(shopat)/log" && sleep 1 && front --data-binary @$G/long "$(shopat)/log" || exit 1
+i=0; until grep -q ' long$' $l; do i=$((i+1)); [ $i -lt 20 ] || exit 1; sleep 0.5; done; tail -9 $l | cut -c1-200
+grep -q "^[^ ]* stdout P x* $(cut -c1-20 $G/tok)\$" $l && grep -q "^[^ ]* stdout F $(cut -c21- $G/tok) long\$" $l && grep -q ' Tailscale-User-Login: vera@example.org$' $l
+EOF
+  xcheck "lifecycle: app.logs of a clean task gives the build's lines, then the app's, each planted value only as its fixed token, and leaves the task tainted" <<'EOF'
+m=$(app ra shop m) t=$(tnew ra) && [ -n "$t" ] && echo $t > $G/logs.task && [ "$(taintof $t)" = False ] && op ra $t app.logs '{"app":"shop"}' $G/logs > /dev/null || exit 1
+loglines $G/logs > $G/lines; cut -c1-200 $G/lines; [ "$(taintof $t)" = True ] && [ "$(head -1 $G/lines)" = "build log:" ] && [ "$(grep -cx 'app log:' $G/lines)" = 1 ] || exit 1
+for x in 'one built by [email] on [ip]' 'marker one built by [email] on [ip]' 'Tailscale-User-Login [visitor]' 'Tailscale-User-Name [visitor]' 'a token [credential] end' 'mail [email] end' 'names [host] [service] [tailnet] end' \
+  'addresses [ip] [ip]:41641 [ip] [[ip]]:443 end' 'ids [app-id] [app-id] [app-id] [app-id] [app-id] end' "$(printf 'x%.0s' $(seq 8171)) [credential] long" 'probe connect udp [ip]:53 errno 101'; do
+  grep -qxF -e "$x" $G/lines || { echo "no line: $x" | cut -c1-200; exit 1; }; done
+nameless $G/logs $m && ! grep -E "(^|[^0-9])($((71000 + m))|$((0x74000000 + m * 65536 + 5)))([^0-9]|\$)" $G/logs &&
+  ! grep -F -e "$(cut -c1-20 $G/tok)" -e "$(cut -c21- $G/tok)" -e vera -e Vera -e tail1234 -e 10.9.8.7 -e 10.1.2.3 -e 100.101. -e fd7a: -e 2001:db8 $G/logs
+EOF
+  xcheck "  ... its RESULT in the chain is the log's length and hash, and the chain holds nothing of its text" <<'EOF'
+t=$(cat $G/logs.task) && o=$(cat $AU/seg-*.jsonl | grep '"name":"app.logs"' | grep "$t" | sed -n 's/.*"opId":"\([^"]*\)".*/\1/p') && echo "$o" && [ "$(recs "$o" INTENT) $(recs "$o" RESULT)" = "1 1" ] &&
+  cat $AU/seg-*.jsonl | grep "\"opId\":\"$o\"" | grep '"type":"RESULT"' | grep -Eo '"outputs":\{"log":\{"len":[0-9]+,"sha256":"[0-9a-f]{64}"\}\}' && ! cat $AU/seg-*.jsonl | grep -q -e 'marker one' -e "$(cat $G/tok)"
+EOF
+  xcheck "lifecycle: with logs/app.log swapped for a link to a file of root's, app.logs of a clean task is EFFECT_FAILED, gives none of that file, and leaves the task tainted" <<'EOF'
+l=$(ad ra shop)/logs/app.log t=$(tnew ra) && [ "$(taintof $t)" = False ] && (umask 077; echo 'only root reads this' > $G/private) && mv $l $l.keep && ln -s $G/private $l || exit 1
+op ra $t app.logs '{"app":"shop"}'; rm $l && mv $l.keep $l && [ "$(code $G/rep)" = EFFECT_FAILED ] && ! grep -q 'only root' $G/rep && [ "$(taintof $t)" = True ]
+EOF
+  xcheck "lifecycle: rb's app.logs, app.rollback and app.remove of shop are NOT_FOUND_OR_NOT_OWNED, as a missing app's are, with no P, and leave its task clean" <<'EOF'
+n=$(rows) t=$(tnew rb) && [ -n "$t" ] || exit 1
+for a in shop nosuch; do for x in "app.logs {\"app\":\"$a\"}" "app.rollback {\"app\":\"$a\",\"imageDigest\":\"$(cat $G/v1.img)\"}" "app.remove {\"app\":\"$a\"}"; do
+  op rb $t ${x%% *} "${x#* }"; [ "$(code $G/rep)" = NOT_FOUND_OR_NOT_OWNED ] || exit 1; done; done; [ "$(rows)" = "$n" ] && [ "$(taintof $t)" = False ]
+EOF
+
+  # --- app.rollback ---
+  xcheck "setup: a file in shop's /srv" <<'EOF'
+m=$(app ra shop m) && echo "kept $(cat /proc/sys/kernel/random/uuid)" > $G/data && install -o app-$m -g app-$m -m 0600 $G/data /srv/app-$m/data && front "$(shopat)/data" | cmp - $G/data
+EOF
+  ldeploy v2 two "ra's deploy of a newer context"
+  xcheck "lifecycle: a rollback to a random digest, and one to the image that shop runs, are INVALID_ARGS at /imageDigest, with no P" <<'EOF'
+n=$(rows) t=$(tnew ra) && [ -n "$t" ] || exit 1
+for d in "$(head -c 32 /dev/urandom | sha256sum | cut -c1-64)" "$(cat $G/v2.img)"; do op ra $t app.rollback "{\"app\":\"shop\",\"imageDigest\":\"$d\"}"
+  [ "$(code $G/rep) $(ptr $G/rep)" = "INVALID_ARGS /imageDigest" ] || exit 1; done; [ "$(rows)" = "$n" ]
+EOF
+  # rback NAME TO WHAT: ra's rollback of shop to the image of $G/TO.img asks; its id is in $G/NAME.id
+  rback() {
+    xcheck "$3" <<EOF
+t=\$(tnew ra) && op ra \$t app.rollback "{\"app\":\"shop\",\"imageDigest\":\"\$(cat \$G/$2.img)\"}" && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/$1.id && echo \$t > \$G/$1.task &&
+  [ "\$(bnd \$id appId) \$(bnd \$id fromDigest) \$(bnd \$id imageDigest)" = "\$(app ra shop m) \$(app ra shop image_digest) \$(cat \$G/$2.img)" ] && [ "\$(den \$G/rep channel)" = cli ]
+EOF
+  }
+  rback rb1 v1 "lifecycle: ra's rollback of shop to its previous image, v1's, asks: P binds the image it goes from and the one it goes to, and only the laptop approves it"
+  TYPED="$(box 'cut -c1-8 $G/v1.img')\n"
+  lapprove rb1 "$VM/id_vm" "$(rowid rb1)" || :
+  TYPED='yes\n'
+  hcheck "  ... with the first 8 hex digits of v1's digest typed, the Mac's agentbox approve signs it once, and the box takes it" sh -c "
+    [ \"\$(cat '$L/rb1.rc')\" = 0 ] && grep -q '^Type the first 8 hex digits of the image digest: ' '$L/rb1.out' && grep -q ': approved; ' '$L/rb1.out' && [ \"\$(wc -l < '$L/keygen')\" -eq 1 ]"
+  xcheck "  ... shop runs v1's image again on the same /srv, with v2's as its previous one, and nothing is built" <<'EOF'
+id=$(cat $G/rb1.id) && waitst $id executed 300 && runs v1 'one built by vera@example.org on 10.9.8.7' && [ "$(app ra shop prev_image_digest)" = "$(cat $G/v2.img)" ] && front "$(shopat)/data" | cmp - $G/data && [ "$(built $id)" = 0 ]
+EOF
+  ldeploy v2 two "after the rollback, ra's deploy of the newer context"
+  rback rb2 v1 "lifecycle: ra asks for a rollback to v1's image again"
+  xcheck "  ... and for a deploy of v3" <<'EOF'
+lctx v3 three && deploy ra shop v3 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/v3.id && touch $G/apphold
+EOF
+  approve "  ... a human approves the rollback's rival, the deploy, first" "$(rowid v3)"
+  xcheck "  ... which takes shop's lock, and is held there" <<'EOF'
+logged "app.deploy holds its app's lock (AGENTBOX_TEST_APP_HOLD)"
+EOF
+  approve "  ... then the rollback" "$(rowid rb2)"
+  xcheck "  ... the rollback waits for the lock; when it has it, the deploy has changed shop's image, so it ends refused, STALE{cas_changed}, with no INTENT, as ra's ask.status says too, and shop runs v3 on the same /srv" <<'EOF'
+id=$(cat $G/rb2.id) d=$(cat $G/v3.id) && sleep 5; s="$(st $id) $(recs $id INTENT) $(st $d) $(recs $d INTENT)"; rm -f $G/apphold; echo "held: $s"; [ "$s" = "executing 0 executing 0" ] || exit 1
+waitst $d executed 900 && f=$(final $id 120) && echo "$f $(rsn $id)" && [ "$f $(rsn $id) $(recs $id INTENT)" = "refused STALE:cas_changed 0" ] && app ra shop image_digest > $G/v3.img && runs v3 three && front "$(shopat)/data" | cmp - $G/data &&
+  op ra "$(cat $G/rb2.task)" ask.status "{\"id\":\"$id\"}" $G/st && grep -q STALE $G/st && grep -q cas_changed $G/st && nameless $G/st "$(app ra shop m)"
+EOF
+  xcheck "setup: rootd will die right after a rollback swaps the images" <<'EOF'
+crashat app.rollback.swapped swapped
+EOF
+  rback rb3 v2 "lifecycle: ra's rollback of shop to its previous image, v2's, asks"
+  approve "  ... a human approves it" "$(rowid rb3)"
+  xcheck "  ... rootd dies there; back, it ends the rollback executed and starts shop, which runs v2's image, with v3's as its previous one" <<'EOF'
+id=$(cat $G/rb3.id) && crashed swapped && f=$(final $id 300); echo "$f $(rsn $id)"; [ "$f" = executed ] && runs v2 two && [ "$(app ra shop prev_image_digest)" = "$(cat $G/v3.img)" ] && front "$(shopat)/data" | cmp - $G/data &&
+  journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep 'AGENTBOX_TEST_CRASH: SIGKILL at app.rollback.swapped'; r=$?; nocut swapped && exit $r
+EOF
+
+  # --- the human's commands ---
+  xcheck "lifecycle: agentbox app list shows shop to the human, with its M, both images and its address" <<'EOF'
+$B app list > $G/list && cat $G/list && python3 -c 'import json, sys
+f, m, image, previous, url = sys.argv[1:]
+a = [x for x in json.load(open(f))["apps"] if x["name"] == "shop"]
+sys.exit(a != [{"owner": "ra", "name": "shop", "m": int(m), "state": "running", "image": image, "previous": previous, "exposureURL": url}])' $G/list "$(app ra shop m)" "$(cat $G/v2.img)" "$(cat $G/v3.img)" "$(shopat)"
+EOF
+  xcheck "lifecycle: agentbox app stop, with auditd stopped, stops shop; its INTENT, the admin's, then its RESULT reach the chain once auditd is back, and ra's app.start runs shop again" <<'EOF'
+AS="agentbox-auditd-rootd.socket agentbox-auditd-agentboxd.socket agentbox-auditd-proxy.socket agentbox-auditd-keys.socket agentbox-auditd-git.socket"
+systemctl stop agentbox-auditd.service $AS || exit 1; $B app stop --agent ra --app shop > $G/stop; r=$?; cat $G/stop; down ra shop || r=1; [ "$(app ra shop state)" = stopped ] || r=1
+systemctl start $AS agentbox-auditd.service; id=$(sed -n 's/.*"opId":"\([^"]*\)".*/\1/p' $G/stop); [ $r = 0 ] && [ -n "$id" ] || exit 1
+i=0; until [ "$(recs $id RESULT)" = 1 ]; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done; cat $AU/seg-*.jsonl | grep "\"opId\":\"$id\"" > $G/r; cat $G/r
+[ "$(grep -o '"type":"[A-Z]*"' $G/r | xargs)" = "type:INTENT type:RESULT" ] && head -1 $G/r | grep '"name":"apps.stop"' | grep -q '"origin":"admin"' && tail -1 $G/r | grep -q '"status":"executed"' &&
+  t=$(tnew ra) && op ra $t app.start '{"app":"shop"}' && grep -q '"ok":true' $G/rep && runs v2 two
+EOF
+
+  # --- app.remove ---
+  xcheck "lifecycle: ra's app.remove of shop asks, and only the laptop approves it" <<'EOF'
+: > $TS/calls; app ra shop m > $G/m1 && t=$(tnew ra) && op ra $t app.remove '{"app":"shop"}' && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/rm1.id && echo $t > $G/rm1.task && [ "$(den $G/rep channel)" = cli ]
+EOF
+  TYPED='shoe\n'
+  lapprove rm0 "$VM/id_vm" "$(rowid rm1)" || :
+  hcheck "  ... the Mac's agentbox approve asks for the app's name, and with another one typed it signs nothing" sh -c "[ \"\$(cat '$L/rm0.rc')\" != 0 ] && grep -q \"^Type the app's name: \" '$L/rm0.out' && [ ! -e '$L/keygen' ]"
+  rmsign rm1
+  xcheck "  ... shop is gone: one serve write takes its port off the tailnet, its loopback port is closed, with no tuple, socket, account, process or run dir left, and its data and images are archived; ra finds no such app" <<'EOF'
+id=$(cat $G/rm1.id) m=$(cat $G/m1) && waitst $id executed 300 && cat $TS/calls && [ "$(cat $TS/calls)" = "serve --yes --https=$((10000 + m)) off" ] && gone $m && cmp $G/data /srv/.archive/app-$m/data &&
+  [ "$(front -o /dev/null -w '%{http_code}' https://$BOX:$((10000 + m))/)" = 404 ] && op ra "$(cat $G/rm1.task)" app.status '{"app":"shop"}' && [ "$(code $G/rep)" = NOT_FOUND_OR_NOT_OWNED ]
+EOF
+  ldeploy n1 four "ra's new deploy of the name"
+  xcheck "  ... the new shop is app M+1, with an empty /srv" <<'EOF'
+m=$(app ra shop m) && echo "$(cat $G/m1), then $m" && [ "$m" = $(($(cat $G/m1) + 1)) ] && [ -z "$(ls -A /srv/app-$m)" ] && [ "$(front -o /dev/null -w '%{http_code}' "$(shopat)/data")" = 404 ]
+EOF
+  # hremove NAME WHAT: the admin's agentbox app remove of shop makes the P whose id is in $G/NAME.id; its M is in $G/NAME.m
+  hremove() {
+    xcheck "$2" <<EOF
+: > \$TS/calls; app ra shop m > \$G/$1.m && runuser -u boxadmin -- \$B app remove --agent ra --app shop > \$G/$1.out; cat \$G/$1.out; id=\$(sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p' \$G/$1.out) && [ -n "\$id" ] &&
+  echo \$id > \$G/$1.id && [ "\$(bnd \$id appId)" = "\$(cat \$G/$1.m)" ] && tail -1 \$G/$1.out | grep -qF "agentbox approve \$id"
+EOF
+  }
+  xcheck "setup: rootd will die right after a removal's first step, which retires the app and queues its teardown" <<'EOF'
+crashat app.remove.retired retired
+EOF
+  hremove rm2 "lifecycle: the admin's agentbox app remove of shop makes a P for the laptop"
+  rmsign rm2
+  xcheck "  ... rootd dies there; back, it takes shop down and ends the removal executed, its INTENT the admin's" <<'EOF'
+id=$(cat $G/rm2.id) m=$(cat $G/rm2.m) && crashed retired && f=$(final $id 300); echo "$f $(rsn $id)"; cat $TS/calls; [ "$f" = executed ] && gone $m && [ "$(cat $TS/calls)" = "serve --yes --https=$((10000 + m)) off" ] &&
+  cat $AU/seg-*.jsonl | grep "\"opId\":\"$id\"" | grep '"type":"INTENT"' | grep -q '"origin":"admin"' && journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep 'AGENTBOX_TEST_CRASH: SIGKILL at app.remove.retired'; r=$?; nocut retired && exit $r
+EOF
+  ldeploy n2 five "one more deploy of the name"
+  hremove rm3 "lifecycle: agentbox app remove of it makes a P, and then tailscaled stops"
+  xbox 'touch $TS/down' || :
+  rmsign rm3
+  xcheck "  ... the serve write fails, so the removal is EFFECT_FAILED: the app is retired for good, its port closed and its account gone, with its teardown queued; rootd's next start, with tailscaled back, takes it off the tailnet" <<'EOF'
+id=$(cat $G/rm3.id) m=$(cat $G/rm3.m) && f=$(final $id 300); echo "$f $(rsn $id), $(sq 'select count(*) from app_teardown') queued"; [ "$f $(rsn $id)" = "failed EFFECT_FAILED" ] && [ "$(sq 'select state from apps where m=?' $m)" = retired ] &&
+  [ "$(sq 'select m from app_teardown')" = $m ] && [ ! -s $TS/calls ] && ! getent passwd app-$m && [ -z "$(ss -Hltn "sport = :$((45000 + m))")" ]; r=$?
+rm -f $TS/down; systemctl restart agentbox-rootd.service agentboxd.service && i=0; until gone $m > $G/gone; do i=$((i+1)); [ $i -lt 60 ] || { cat $G/gone; exit 1; }; sleep 1; done; cat $TS/calls; [ $r = 0 ] && [ "$(cat $TS/calls)" = "serve --yes --https=$((10000 + m)) off" ]
+EOF
+  xcheck "lifecycle: no ALERT app_failed, no failed unit, and the audit chain verifies" <<'EOF'
+rm -f $RS/agentbox-rootd.service.d/60-app-lifecycle.conf; [ "$(alerts app_failed)" = "$(cat $G/af)" ] && [ -z "$(systemctl --failed --no-legend --plain)" ] && $B audit verify
+EOF
+  rm -rf "${L:?}"
+  failed && exit 1
+  log "app gate lifecycle: all checks passed" ;;
 *) die "unknown stage $s" ;;
 esac; done
