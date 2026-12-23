@@ -24,7 +24,8 @@
 #           INTENT, its next ask is BUSY with no pending row, maint logs busy and no further generation appears. Released,
 #           health commits the trial, the row ends executed {gen: M}, and the package is there.
 # room      with 2/0 full but for the next .debs, a plan larger than the room is refused BUSY with nothing downloaded,
-#           and a build whose postinst writes without end stops at disk.reserve_bytes, before auditd's disk-full mode.
+#           and a build whose postinst writes without end stops at disk.reserve_bytes, before auditd's disk-full mode,
+#           and its container with it.
 #           The postinst is man-db's in the running generation, which the build clones and each package with a manual
 #           page triggers.
 # PASS/FAIL/ENV lines go to .vm/osexec-gate.txt, command output to .vm/osexec-gate.log; exit 1 on any FAIL or ABORT, and
@@ -120,8 +121,8 @@ rlog() { journalctl -b -o cat --no-pager -u agentbox-rootd.service; }
 sums() { { find /bootpart/grub -xdev -type f; find /boot/efi -xdev -type f; } | { if [ "${1:-}" = -e ]; then grep -v /grubenv$; else cat; fi; } | sort | xargs -d '\n' sha256sum; }
 envhas() { grub-editenv /bootpart/grub/grubenv list | grep -qx "$1"; }
 unarmed() { ge=$(grub-editenv /bootpart/grub/grubenv list) && ! echo "$ge" | grep '^next_entry=.' && [ ! -e $M/os/pending.json ]; }
-# idle: nothing of an OS change is left: the lock is free, and no unit builds or fetches
-idle() { free && [ -z "$(systemctl list-units --no-legend --plain 'osbuild-apply@*' 'osbuild-fetch@*')" ]; }
+# idle: nothing of an OS change is left: the lock is free, no unit builds or fetches, and no container of a build runs
+idle() { free && [ -z "$(systemctl list-units --no-legend --plain 'osbuild-apply@*' 'osbuild-fetch@*' 'gen-*.scope')" ]; }
 # ask AGENT PACKAGE NAME: a new task of AGENT's asks to install PACKAGE; its reply lands in $N/ask.out, and its pending id,
 # if it has one, in $N/NAME
 ask() {
@@ -364,11 +365,11 @@ ends big 120 "refused BUSY " && [ "$(intents big)" = 0 ] && idle && nodeb && ! r
 EOF
   # an endless writer in man-db's postinst: random bytes, as the pool compresses
   vcheck "a postinst that writes without end: ob asks for a package with a manual page" <<'EOF'
-cp -p /var/lib/dpkg/info/man-db.postinst $N/man-db.postinst && sed 's|^set -e$|set -e; dd if=/dev/urandom of=/var/lib/osexec-fill bs=1M \|\| :|' $N/man-db.postinst > /var/lib/dpkg/info/man-db.postinst &&
+cp -p /var/lib/dpkg/info/man-db.postinst $N/man-db.postinst && sed 's|^set -e$|set -e; while :; do dd if=/dev/urandom of=/var/lib/osexec-fill bs=1M \|\| :; done|' $N/man-db.postinst > /var/lib/dpkg/info/man-db.postinst &&
   grep -c osexec-fill /var/lib/dpkg/info/man-db.postinst && ask ob sl endless
 EOF
   approve endless
-  vcheck "  ... the build stops at disk.reserve_bytes, and the row ends failed EFFECT_FAILED with the lock free" <<'EOF'
+  vcheck "  ... the build stops at disk.reserve_bytes, and the row ends failed EFFECT_FAILED with the lock free and its container gone" <<'EOF'
 ends endless 600 "failed EFFECT_FAILED "; r=$?; cat $N/man-db.postinst > /var/lib/dpkg/info/man-db.postinst; within 300 idle || r=1
 journalctl -b -o cat --no-pager -u "osbuild-apply@*" | tail -n 20
 journalctl -b -o cat --no-pager -u "osbuild-apply@*" | grep "discarded: the pool has [0-9]* bytes free, below disk.reserve_bytes (2147483648): the build stops" && exit $r
