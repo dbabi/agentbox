@@ -239,6 +239,30 @@ func TestWikiSyncMain(t *testing.T) {
 	}
 }
 
+// TestDockerMirror (#886): Docker Hub limits the pulls of an address without a login, and the runners share theirs. So
+// each job of ci.yml and powercut.yml that installs podman has it ask a mirror first.
+func TestDockerMirror(t *testing.T) {
+	const mirror = " sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf\n"
+	for _, f := range []string{"ci.yml", "powercut.yml"} {
+		y, err := os.ReadFile("../.github/workflows/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, job := range regexp.MustCompile(`(?m)^  [\w-]+:$`).Split(string(y), -1) {
+			if !regexp.MustCompile(`(?m)^      - run: .* podman\b`).MatchString(job) {
+				continue
+			}
+			if n++; !strings.Contains(job, mirror) {
+				t.Errorf("%s: a job installs podman and lacks%s", f, mirror)
+			}
+		}
+		if n < 2 {
+			t.Errorf("%s: %d jobs install podman, want 2 or more", f, n)
+		}
+	}
+}
+
 // TestPowercutWorkflow: TestPowercutCheck needs root, so the unprivileged run skips it and ci-skips.txt allows that.
 // ci.yml's root step then builds the image and fails unless the test passed, so the skip never hides it (#127).
 // powercut.yml runs both power-cut suites under KVM: vm.sh cut needs nc, and powercut.sh writes needs Go.

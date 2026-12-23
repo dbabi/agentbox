@@ -56,6 +56,7 @@ jobs:
       - name: go test the power-cut replay as root
         if: matrix.tests == 'plain'
         run: |
+          sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf
           sudo podman build -q -t agentbox-powercut hack/powercut
           sudo env "PATH=$PATH" "GOTOOLCHAIN=$GOTOOLCHAIN" go test -count=1 -v -run '^TestPowercutCheck$' ./hack/ > powercut-root.log 2>&1 || { cat powercut-root.log; exit 1; }
           cat powercut-root.log
@@ -187,6 +188,7 @@ jobs:
           mkdir -p .vm
           curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
             curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
+      - run: sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf
       - run: hack/gate.sh ${{ matrix.mode }} bios
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

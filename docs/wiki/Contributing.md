@@ -210,6 +210,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `release-serve/` | Serves test releases to the VM during a gate. |
 | `sign-release.sh` | Signs and publishes a release that CI drafted. [Release Pipeline](Release-Pipeline.md) says how. |
 | `tang/` | A throwaway Tang server container for the `tpm2+tang` gates. |
+| `docker-mirror.conf` | Makes podman in CI pull from a mirror of Docker Hub first. |
 | `image-fixtures/` | Writes the task image archives that `image-gate.sh` swaps in for the release's. |
 | `task-secret-scan.sh` | Checks from inside a task that the task can read no credential and has only its expected mounts. |
 | `verify-seed.py` | Checks a rendered seed. |
