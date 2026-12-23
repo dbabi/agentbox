@@ -221,7 +221,7 @@ func rootdSandbox(unit string) error {
 		"/srv"}
 	pinned := []string{"UMask=0077", "CoredumpFilter=elf-headers", "RestrictAddressFamilies=AF_UNIX AF_NETLINK", "InaccessiblePaths=/home /root",
 		"ProtectKernelModules=yes", "ProtectSystem=strict", "PrivateTmp=yes", "NoNewPrivileges=yes", "MemoryDenyWriteExecute=yes",
-		"SystemCallFilter=@system-service", "SystemCallFilter=mknodat", "SystemCallArchitectures=native"}
+		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallFilter=mknodat", "SystemCallArchitectures=native"}
 	var rw [][]string
 	lines := strings.Split(unit, "\n")
 	for _, l := range lines {

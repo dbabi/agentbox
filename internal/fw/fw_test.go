@@ -626,14 +626,57 @@ func TestBrokerUnitsHideResolved(t *testing.T) {
 // its own for both instead, charged to its memory. With DefaultDependencies=no that tmpfs covers /tmp alone, and
 // /var/tmp stays the host's (systemd.exec(5)). A DynamicUser= unit (the ntfy front, #344) runs as a user too.
 func TestUnitsPrivateTmp(t *testing.T) {
-	units, _ := filepath.Glob(filepath.Join("..", "..", "systemd", "*.service"))
 	users := 0
-	for _, u := range units {
-		b, err := os.ReadFile(u)
+	for u, keys := range unitKeys(t) {
+		if keys["[Service]User"] == nil && !slices.Equal(keys["[Service]DynamicUser"], []string{"yes"}) {
+			continue
+		}
+		users++
+		if tmp := keys["[Service]PrivateTmp"]; !slices.Equal(tmp, []string{"disconnected"}) || slices.Contains(keys["[Unit]DefaultDependencies"], "no") {
+			t.Errorf("%s runs as a user: PrivateTmp=%q, DefaultDependencies=%q; want PrivateTmp=disconnected alone, in [Service], and the default dependencies",
+				u, tmp, keys["[Unit]DefaultDependencies"])
+		}
+	}
+	if users < 5 { // agentboxd, auditd, proxy, keys and git
+		t.Fatalf("only %d units run as a user", users)
+	}
+}
+
+// #876: RestrictAddressFamilies= filters socket(2) only, and not on 32-bit x86 (systemd.exec(5)). io_uring (@aio) makes
+// sockets without that call, so each unit that limits its families takes @system-service less @aio, adds none of @aio's
+// calls back, and runs native calls only. osbuild-pull@'s and osbuild-fetch@'s own tests hold them to the same.
+func TestUnitsSocketCalls(t *testing.T) {
+	n := 0
+	for u, keys := range unitKeys(t) {
+		if keys["[Service]RestrictAddressFamilies"] == nil {
+			continue
+		}
+		n++
+		f := keys["[Service]SystemCallFilter"]
+		if len(f) < 2 || f[0] != "@system-service" || f[1] != "~@aio" ||
+			slices.ContainsFunc(f[2:], func(v string) bool { return v == "" || strings.Contains(v, "@") || strings.Contains(v, "io_") }) {
+			t.Errorf("%s limits its address families: SystemCallFilter=%q; want @system-service, ~@aio, then no group and no io_ call", u, f)
+		}
+		if a := keys["[Service]SystemCallArchitectures"]; !slices.Equal(a, []string{"native"}) {
+			t.Errorf("%s limits its address families: SystemCallArchitectures=%q; want native", u, a)
+		}
+	}
+	if n < 5 { // agentboxd, auditd, proxy, keys and git
+		t.Fatalf("only %d units limit their address families", n)
+	}
+}
+
+// unitKeys is each service file in systemd/ by its name: "[Section]Key" -> its values, in order.
+func unitKeys(t *testing.T) map[string]map[string][]string {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join("..", "..", "systemd", "*.service"))
+	units := map[string]map[string][]string{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		keys, sec := map[string][]string{}, "" // "[Section]Key" -> its values, in order
+		keys, sec := map[string][]string{}, ""
 		for _, l := range strings.Split(string(b), "\n") {
 			if strings.HasPrefix(l, "[") {
 				sec = l
@@ -641,16 +684,7 @@ func TestUnitsPrivateTmp(t *testing.T) {
 				keys[sec+k] = append(keys[sec+k], v)
 			}
 		}
-		if keys["[Service]User"] == nil && !slices.Equal(keys["[Service]DynamicUser"], []string{"yes"}) {
-			continue
-		}
-		users++
-		if tmp := keys["[Service]PrivateTmp"]; !slices.Equal(tmp, []string{"disconnected"}) || slices.Contains(keys["[Unit]DefaultDependencies"], "no") {
-			t.Errorf("%s runs as a user: PrivateTmp=%q, DefaultDependencies=%q; want PrivateTmp=disconnected alone, in [Service], and the default dependencies",
-				filepath.Base(u), tmp, keys["[Unit]DefaultDependencies"])
-		}
+		units[filepath.Base(f)] = keys
 	}
-	if users < 5 { // agentboxd, auditd, proxy, keys and git
-		t.Fatalf("only %d units run as a user", users)
-	}
+	return units
 }

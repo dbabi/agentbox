@@ -404,6 +404,7 @@ func TestRunRefusal(t *testing.T) {
 func TestProps(t *testing.T) {
 	p := strings.Join(Props(""), "\n")
 	for _, want := range []string{"User=agentbox-pull", "RestrictAddressFamilies=AF_INET AF_INET6", "IPAddressAllow=127.0.0.53",
+		"SystemCallFilter=@system-service\nSystemCallFilter=~@aio\nSystemCallArchitectures=native",
 		"InaccessiblePaths=/var/lib/agentbox -/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve /run/systemd/private -/run/dbus",
 		"CapabilityBoundingSet=", "NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=strict", "RuntimeMaxSec=1200",
 		"IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12"} {
