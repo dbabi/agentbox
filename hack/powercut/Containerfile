@@ -4,7 +4,10 @@ FROM docker.io/library/ubuntu:26.04
 # xfstests-dev tag v2026.11.10. Fetching by commit id pins the source: git checks the object hash. When git.kernel.org
 # does not answer, the same commit comes from kernel.googlesource.com, Google's mirror of it (#706).
 ARG XFSTESTS=71641219a506ac62bfa231592394265ca812670e
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+# While archive.ubuntu.com syncs, its package lists may not match its release file for an hour or more. The packages then
+# come from azure.archive.ubuntu.com, the mirror of GitHub's runners. apt checks Ubuntu's signature on either (#890).
+RUN { apt-get update --error-on=any || { sed -i 's|//archive\.|//azure.archive.|' /etc/apt/sources.list.d/ubuntu.sources && apt-get update; }; } \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       btrfs-progs e2fsprogs util-linux fdisk qemu-utils ca-certificates git gcc libc6-dev linux-libc-dev \
  && git init -q /src && for h in git.kernel.org kernel.googlesource.com; do \
       git -C /src fetch -q --depth 1 "https://$h/pub/scm/fs/xfs/xfstests-dev.git" "$XFSTESTS" && break; done \

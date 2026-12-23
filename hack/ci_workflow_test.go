@@ -263,6 +263,53 @@ func TestDockerMirror(t *testing.T) {
 	}
 }
 
+// TestImagePackages (#890): while archive.ubuntu.com syncs, its package lists don't match its release file, and apt-get
+// update fails. The images that CI's jobs build then take their packages from a second mirror.
+func TestImagePackages(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir() // an apt-get that prints its arguments and its first mirror, and fails while $BAD is a mirror
+	apt := `#!/bin/sh
+echo "$* from $(grep -o '//[a-z.]*archive' "$SRC")"
+! grep -q "//$BAD" "$SRC"
+`
+	if err := os.WriteFile(filepath.Join(bin, "apt-get"), []byte(apt), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := filepath.Glob("*/Containerfile")
+	if err != nil || len(fs) < 2 {
+		t.Fatal(fs, err)
+	}
+	for _, f := range fs {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(`(?m)^RUN (\{ apt-get update .*; \}) \\$`).FindSubmatch(b)
+		if m == nil {
+			t.Errorf("%s: no apt-get update with a second mirror", f)
+			continue
+		}
+		for bad, want := range map[string]string{
+			"none":    "update --error-on=any from //archive\n",
+			"archive": "update --error-on=any from //archive\nupdate from //azure.archive\n",
+		} {
+			src := filepath.Join(t.TempDir(), "ubuntu.sources")
+			if err := os.WriteFile(src, []byte("URIs: http://archive.ubuntu.com/ubuntu/\nURIs: http://security.ubuntu.com/ubuntu/\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// macOS's sed wants a suffix after -i
+			cmd := exec.Command(dash, "-c", strings.NewReplacer("/etc/apt/sources.list.d/ubuntu.sources", src, "sed -i ", "sed -i.bak ").Replace(string(m[1])))
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "SRC="+src, "BAD="+bad)
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+				t.Errorf("%s, mirror in a sync: %s: %v\n%swant\n%s", f, bad, err, out, want)
+			}
+		}
+	}
+}
+
 // TestPowercutWorkflow: TestPowercutCheck needs root, so the unprivileged run skips it and ci-skips.txt allows that.
 // ci.yml's root step then builds the image and fails unless the test passed, so the skip never hides it (#127).
 // powercut.yml runs both power-cut suites under KVM: vm.sh cut needs nc, and powercut.sh writes needs Go.
