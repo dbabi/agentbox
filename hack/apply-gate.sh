@@ -8,9 +8,10 @@
 #          `os mark-last-good` run) and sets a boot deadline of DEADLINE s (default 300).
 # cycles   holds systemd one archive version back (in place, a test fixture: the install took the newest), then gen-2
 #          removes the newest kernel and gen-3 brings it back with every systemd binary upgraded (a kernel and systemd
-#          change whose initrd dracut builds inside the nspawn), gen-4 prunes gen-1; then current cold-boots and previous
-#          boots once, where health alerts ntfy once though it runs more than once (#213). (Run again on a used box, the
-#          generation numbers are higher and the oldest one is pruned.)
+#          change whose initrd dracut builds inside the nspawn), gen-4 reinstalls apt itself, over the lists and .debs its
+#          build binds read-only (#739), and prunes gen-1; then current cold-boots and previous boots once, where health
+#          alerts ntfy once though it runs more than once (#213). (Run again on a used box, the generation numbers are
+#          higher and the oldest one is pruned.)
 # breaks   first a build whose own initrd lacks clevis (btrfs in none mode): the initrd gate refuses it before any
 #          reboot, with one alert and nothing of the new generation left. Then GRUB writers under names gen-1 doesn't
 #          mask: a unit that runs grub-editenv, then a drop-in that gives another unit one, each fail the build the same
@@ -346,7 +347,7 @@ EOF
   check "cycle 2: every systemd binary upgraded to $SN" '[ "$(sysd)" = "$SN" ]'
   check "cycle 2: the nspawn-built initrd loads the watchdog driver (force_drivers), PID 1 arms it" "echo 'grep -qx active /sys/class/watchdog/watchdog0/state' | root"
   [ "$ENC" = none ] || check "cycle 2: LUKS unlocked by clevis from the nspawn-built initrd" "vssh 'journalctl -b -o cat' | grep -q 'Finished systemd-cryptsetup@croot.service' && echo 'journalctl -b -t clevis-luks-askpass -o cat' | root | grep -q '^Unlocked '"
-  plan --reinstall --install base-files
+  plan --reinstall --install base-files --install apt
   qstore || die "cycles: could not make the 1/999 test store" # before the prune: no assign or rescan after it
   build; trial "cycle 3"
   # the health run that commits the trial prunes after it: wait for its end
