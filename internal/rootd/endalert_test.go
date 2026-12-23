@@ -106,7 +106,8 @@ func TestEndAlertOff(t *testing.T) {
 	r := newEndRig(t)
 	check := func(name string, want int) {
 		t.Helper()
-		r.advance(2 * time.Hour) // past the limit's hour, so only the case itself can keep an alert back
+		r.advance(2 * time.Hour) // no alert in the last hour and none waiting, so only the case itself can keep one back
+		r.s.db.Exec(`DELETE FROM alert_outbox`)
 		if a := r.ends(t, r.live(t, nil, nil), "completed"); len(a) != want {
 			t.Errorf("%s: %q, want %d", name, a, want)
 		}
