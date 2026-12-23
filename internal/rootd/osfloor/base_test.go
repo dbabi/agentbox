@@ -50,6 +50,8 @@ func TestParseStatus(t *testing.T) {
 		"a field with no name":           ": x\n",
 		"a continuation of nothing":      " x\nPackage: a\n",
 		"a field twice":                  "Package: a\nVersion: 1\nVersion: 2\n",
+		"no status":                      "Package: a\nArchitecture: arm64\nVersion: 1\n",
+		"a status over two lines":        "Package: a\nStatus: install ok installed\n x\nArchitecture: arm64\nVersion: 1\n",
 		"no version":                     "Package: a\nStatus: install ok installed\nArchitecture: arm64\n",
 		"no architecture":                "Package: a\nStatus: install ok installed\nVersion: 1\n",
 		"no name":                        "Status: install ok installed\nVersion: 1\nArchitecture: arm64\n",

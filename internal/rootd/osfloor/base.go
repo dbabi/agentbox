@@ -22,8 +22,8 @@ type Base struct {
 }
 
 // ParseStatus reads a dpkg status file. It takes only the packages dpkg lists as installed, and refuses a file it can't
-// read whole: a line that is no field, a field twice, an installed package without a name, an architecture and a
-// version, each one word, or one listed twice.
+// read whole: a line that is no field, a field twice, a Status that is not dpkg's three words, an installed package
+// without a name, an architecture and a version, each one word, or one listed twice.
 func ParseStatus(b []byte) (*Base, error) {
 	base := &Base{Dpkg: gens.Hash(b), Pkgs: map[string][]Package{}}
 	for _, st := range strings.Split(string(b), "\n\n") {
@@ -43,10 +43,16 @@ func ParseStatus(b []byte) (*Base, error) {
 			}
 			last, f[k] = k, strings.TrimSpace(v)
 		}
-		if s := strings.Fields(f["Status"]); len(s) != 3 || s[2] != "installed" {
+		if len(f) == 0 {
+			continue // blank lines
+		}
+		n, s := f["Package"], strings.Fields(f["Status"])
+		if len(s) != 3 {
+			return nil, fmt.Errorf("dpkg status: package %q: the status %q", n, f["Status"])
+		}
+		if s[2] != "installed" {
 			continue
 		}
-		n := f["Package"]
 		p := Package{Arch: f["Architecture"], Version: f["Version"], Essential: f["Essential"] == "yes",
 			Protected: f["Protected"] == "yes" || f["Important"] == "yes", // apt's older name for it, the only one e2fsprogs has
 			Depends:   append(groups(f["Pre-Depends"]), groups(f["Depends"])...)}
