@@ -17,6 +17,7 @@ permissions:
   contents: read
 jobs:
   unit:
+    name: unit (${{ matrix.os }}${{ matrix.tests == 'race' && ', race' || '' }})
     # the release ships linux/arm64 and linux/amd64 binaries, so the unit tests run on both. On each, the race detector's
     # run of every test takes longer than all the rest, so it has a runner of its own beside it (#852).
     strategy:
