@@ -133,7 +133,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/mcp/` | `agentbox mcp`, the MCP server that a task's agent CLI runs. Every gate reply passes a check inside the task before a tool or the model sees it. |
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent and app accounts, the task container and its seccomp profile, and interactive sessions. |
 | `internal/controlpaths/`, `internal/wsfs/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. The workspace credential scan, and the image check before every `podman load`. |
-| `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/`, `image/task/` | The task environment, the in-task forwarders and `agentbox why`, the witness pipe, and the test task image. |
+| `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe. |
+| `image/task/`, `internal/image/build/` | [The task image](Architecture.md#the-task-image) that each box builds. `image/task/` is the build context: the `Containerfile`, the pins of every input and the policy files. `build/` fetches and checks the inputs, and builds the image offline in the `osbuild-image@` unit. |
 | `internal/proxy/`, `internal/dial/` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share, which asks the root daemon and dials only its addresses. |
 | `internal/keys/`, `internal/broker/`, `internal/budgets/` | The keys broker: request schemas, the key, the reply scan and spend. `broker/` is the per-task socket server that it and the git service run on. `budgets/` reads `budgets.toml`: the box's caps and the agents' daily shares. |
 | `internal/llm/` | The local LLM's pinned model: its fetch in `fetch/`, and the root step that installs it. It also waits until the two instances that load the model are ready. No release ships the model. |
@@ -160,7 +161,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `docs/STYLE.md`, `AGENTS.md`, `.claude/skills/docs-review/` | The docs standard, the rules for AI agents in this repo, and the skill an agent follows to review a docs change. |
 | `docs/demo/` | The README's terminal recordings, and `record.py`, which makes them. |
 | `mascot/` | Snib, the mascot: its art, the scripts that draw it and its style guide. |
-| `.github/` | The workflows: `ci.yml` is CI. The others run the amd64 host gates, the power-cut tests, the nightly fuzzing and the live Go module checks. They also run the CVE watch, the release build, the install check of the latest release and the wiki copy. [CI](Testing-and-Gates.md#ci) describes the test workflows. `.github/` also holds the issue and pull request templates and Dependabot's settings. |
+| `.github/` | The workflows: `ci.yml` is CI. The others run the amd64 host gates, the amd64 build of the task image, the power-cut tests, the nightly fuzzing and the live Go module checks. They also run the CVE watch, the release build, the install check of the latest release and the wiki copy. [CI](Testing-and-Gates.md#ci) describes the test workflows. `.github/` also holds the issue and pull request templates and Dependabot's settings. |
 | `Makefile` | `make release`. |
 | `README.md`, `LICENSE`, `go.mod`, `go.sum`, `.gitignore` | The README, the license, the Go module with its checksums, and the files git ignores. |
 | `bin/`, `dist/`, `.vm/`, `.fuzz/` | Build output, release output, the test VM, and the output of `hack/fuzz-all.sh`. Git ignores them. |
@@ -181,7 +182,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `task.go` | `task`, `taskrun` (a task container's PID 1), `secretscan` and `broker-stub` |
 | `tasks.go` | `goprivate`, `cache`, `budget` and `why` |
 | `onfailure.go` | `onfailure` |
-| `pull.go` | `app base` and `osbuild pull` |
+| `pull.go` | `app base`, `osbuild pull` and `osbuild image`, the command of the `osbuild-image@` unit |
 | `osbuild.go` | `osbuild fetch` and `osbuild apply`, the commands of the `osbuild-fetch@` and `osbuild-apply@` units, and `maint` |
 | `apprun.go` | `app-exec` and `app-shim`, the two programs that run in an app's pod |
 | `file.go` | `file revert` |
@@ -211,6 +212,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `sign-release.sh` | Signs and publishes a release that CI drafted. [Release Pipeline](Release-Pipeline.md) says how. |
 | `tang/` | A throwaway Tang server container for the `tpm2+tang` gates. |
 | `image-fixtures/` | Writes the task image archives that `image-gate.sh` swaps in for the release's. |
+| `taskimage/`, `taskimage-tools.sh` | `taskimage/` builds the task image as a box does, for the `task-image` workflow. `taskimage-tools.sh` runs in the image and tries each tool. |
+| `gate-image/` | A small task image with Go, npm and pip, for the gates that need those tools but not the whole task image. |
 | `task-secret-scan.sh` | Checks from inside a task that the task can read no credential and has only its expected mounts. |
 | `verify-seed.py` | Checks a rendered seed. |
 | `docs-lint.sh` | Checks the reader-facing docs against `docs/STYLE.md`. CI runs it. |
@@ -390,7 +393,8 @@ Then run the gate that covers what you changed:
 | `internal/task/`, `internal/seccomp/`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh` |
 | `internal/apprun/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
-| `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/`, `image/task/` | `hack/taskenv-gate.sh` |
+| `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |
+| `image/task/`, `internal/image/`, `cmd/agentbox/pull.go`, the task image in `internal/rootd/` | `hack/taskimage-gate.sh`, then `hack/image-gate.sh`. A pull request that changes the first two also runs the `task-image` workflow, on amd64. |
 | The in-task check in `internal/mcp/` and `internal/ops/`, the witness check and `task.show` in `internal/rootd/` | `hack/denials-gate.sh`, then `hack/taskenv-gate.sh` |
 | `internal/proxy/`, `cmd/agentbox/proxy.go` | `hack/proxy-gate.sh` |
 | `internal/dial/` | `hack/dial-gate.sh`, then `hack/proxy-gate.sh` and `hack/keys-gate.sh` |
