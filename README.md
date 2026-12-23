@@ -36,7 +36,7 @@ Where it has run, all in QEMU:
 - arm64 UEFI with Secure Boot on: every part.
 - amd64 legacy BIOS: the install, OS changes, the host services, the request checks and the brokers' connection code.
 - Encrypted installs: the install and OS changes in `tpm2` and `tpm2+tang` modes, and the keys broker in `tpm2` mode.
-- amd64 UEFI with Secure Boot on: only an unencrypted install and agents' package changes, on a test branch.
+- amd64 UEFI with Secure Boot on: the install and OS changes in every disk mode, the keys broker and apps across a reboot, on a test branch only.
 - Real hardware: not run.
 
 [Testing and gates](docs/wiki/Testing-and-Gates.md#where-each-part-has-run) says what ran where, at which commit.

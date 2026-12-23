@@ -6,7 +6,9 @@ It is built offline into a new generation, booted once as a trial, and kept only
 If the trial does not boot, or does not pass the health check within 15 minutes, the box goes back to the committed generation on its own.
 Nobody has to type anything at the console.
 
-> **Status:** built, and tested in QEMU virtual machines only: arm64 UEFI with Secure Boot on, plus one passing amd64 BIOS run (cycles and breaks, no power cuts) on a development branch before it merged, at the time of writing.
+> **Status:** built, and tested in QEMU virtual machines only.
+> OS changes through rootd passed their gates on amd64 UEFI with Secure Boot on, on a test branch. Their power cuts also pass in CI on amd64 legacy BIOS.
+> On arm64 UEFI, the gates passed with milestone 1's `os apply`, which built the generation itself.
 > No real hardware has run it yet.
 > agentbox is early alpha. Do not use it in production.
 
@@ -645,13 +647,13 @@ At the time of writing, in QEMU VMs:
 - One `os apply`, trial and commit was logged and replayed one write at a time. After each of more than 1,000 writes to `/bootpart`, a reader that skips the journal, as GRUB does, found a bootable entry with its kernel and initrd.
 - The newest harness also boots the disk at each point where GRUB and Linux read different `grubenv` values. Each one settled on the committed entry. Those runs passed on development branches before they merged.
 - The `breaks` scenario breaks trials on purpose: in GRUB, in the initrd, in fstab, and with a unit that blocks boot forever. Each one fell back with no console input.
-- In `tpm2` and `tpm2+tang` modes, the initrd gate refused a build that made its own initrd without clevis. It sent one alert and left nothing of the new generation.
+- The initrd gate refused a build that made its own initrd without clevis, or without btrfs in `none` mode. It sent one alert and left nothing of the new generation.
 - The `cycles` scenario removes a kernel, then upgrades it back together with systemd, and a third cycle prunes the oldest generation. The initrd built inside the container unlocked LUKS.
 - A separate suite logs a VM's disk writes and runs `btrfs check --readonly` on the disk as it was at each flush (`none` mode only). None failed.
 
 Limits:
 
-- QMP power cuts ran in `tpm2` mode on the arm64 UEFI VM only.
+- QMP power cuts ran in `tpm2` mode only.
 - A replay keeps every write up to the cut, in order. A real disk can also lose or reorder writes made since its last flush. That is not tested.
 - Torn sectors, disks that ignore flushes, discards, and firmware or TPM state are not modeled.
 - No power cut has been tested on real hardware.

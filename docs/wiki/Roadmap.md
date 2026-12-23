@@ -42,8 +42,8 @@ All gates ran in QEMU VMs on an Apple Silicon Mac. Most ran on arm64 UEFI with S
 | Item | State |
 |---|---|
 | The install and `os apply` checks on a real x86 PC, the last step of the milestone 1 gate | Not run. No real hardware has run agentbox. |
-| amd64 UEFI install in the encrypted modes | Not run. An unencrypted one ran in a VM on a test branch. |
-| `os apply` on amd64 | One passing run on the amd64 BIOS VM. It ran on a fix branch before the branch merged. |
+| amd64 UEFI install | Not run on `main`. It ran in VMs on a test branch, in all three modes. |
+| `os apply` on amd64 | Its power cuts run in CI on the amd64 BIOS VM. Its other gates ran there and on amd64 UEFI on branches only. |
 | Power cuts during `os apply` in `none` and `tpm2+tang` modes | Not run. QMP power cuts ran in `tpm2` mode only. |
 
 ## Milestone 2: what passed

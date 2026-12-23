@@ -300,7 +300,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Test coverage**
 
 - agentbox has run only in QEMU VMs. The encrypted modes used a software TPM (swtpm). No real hardware has run agentbox.
-- Secure Boot has run only in VMs. On amd64 it ran only on a test branch, with an unencrypted install.
+- Secure Boot has run only in VMs. On amd64 it ran only on a test branch.
 - No external review has happened. An external review of the threat model is planned for milestone 9.
 - The QEMU test VM reaches the host's `127.0.0.1` only on the Tang and release-serve ports. It can still reach the host's LAN.
 - `--dev` seeds are for the QEMU VM only. They also accept a plain `http://10.0.2.2:PORT` release URL. Firstboot still checks the pin and the signature.

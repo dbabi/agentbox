@@ -538,7 +538,7 @@ Do not post your seed, your keys or `recovery.bin`. Remove anything else you con
 - Many boot menus list a USB stick twice, once with a `UEFI:` prefix. Pick the same kind of entry in step 5 and in step 10.
 - arm64 machines use UEFI only.
 - What has run: UEFI on arm64 (VM, NVMe disk) and legacy BIOS on amd64 (VM, SATA disk, all three modes). In two one-off VM probes, the amd64 zero-touch image also booted as an emulated USB stick: under legacy BIOS, and under UEFI with Secure Boot off. Neither probe ran an install.
-- An amd64 UEFI install has run only in a VM on a test branch, unencrypted and with Secure Boot on. On a UEFI PC, your install would be the first.
+- An amd64 UEFI install has run only in a VM on a test branch, in all three modes, with Secure Boot on. On a UEFI PC, your install would be the first.
 
 The disk layout (GPT):
 
@@ -553,7 +553,7 @@ Each OS generation is a btrfs subvolume (`@gen-1`, `@gen-2`, ...). `/home`, `/va
 ## Secure Boot
 
 - Secure Boot can be on or off. In the arm64 VM, Secure Boot on passed in all three modes, with Microsoft's keys enrolled. Secure Boot off passed in `none` mode, with no keys enrolled. In that run, QEMU loaded the installer kernel directly, not from the zero-touch image.
-- On amd64, one unencrypted VM install has run with Secure Boot on, on a test branch. No amd64 UEFI install has run with it off.
+- On amd64, Secure Boot on has run in all three modes, in VMs on a test branch. No amd64 UEFI install has run with it off.
 - The zero-touch image keeps Ubuntu's signed shim and GRUB. It changes only `grub.cfg`, which GRUB does not verify. So the stick boots with Secure Boot on.
 - In the VM test with Secure Boot on, the installed box boots through shim, and `mokutil --sb-state` prints `SecureBoot enabled`.
 - Ubuntu's shim is signed with Microsoft's third-party UEFI CA. Some PCs ship with that CA turned off. Then the stick does not boot while Secure Boot is on. Turn the CA on in the firmware settings, or turn Secure Boot off.
