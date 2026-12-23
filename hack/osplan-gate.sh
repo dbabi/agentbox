@@ -55,8 +55,9 @@ wait_boot() {
   while :; do b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && return 0; [ "$(date +%s)" -lt $end ] || return 1; sleep 5; done
 }
 up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; }
-# shellcheck source=hack/tshosts.sh
-. hack/tshosts.sh
+# shellcheck source=hack/preflight.sh
+. hack/preflight.sh
+tsrepo
 # guest: run the check script on stdin as root; its PASS/FAIL lines land in OUT, a missing "fails=" counts as a FAIL
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
@@ -65,7 +66,6 @@ guest() {
 }
 # The guest-side helpers every check block starts with: printf sends them, as dash's echo would read their \1 as a byte.
 PRELUDE='fails=0
-'"$TSHOSTS"'
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 M=/var/lib/agentbox A=$M/current/bin/agentbox G=/run/og
 mkdir -p $G
