@@ -126,8 +126,10 @@ units() { _m=$(app "$1" "$2" m); actl "$1" "$2" show -p ActiveState --value "app
 down() { _u=$(units "$1" "$2") && echo "units: $_u" && ! echo "$_u" | grep -Eqw 'active|activating|deactivating|reloading|refreshing'; }
 # alog AGENT NAME: the text of the app's log, logs/app.log, each k8s-file record's time, stream and tag cut
 alog() { sed 's/^[^ ]* [^ ]* [^ ]* //' "$(ad "$1" "$2")/logs/app.log"; }
-# pctx AGENT APP: a context for app APP whose command is the probe's serve on port 8000, its data /srv/APP/data
-pctx() { bctx "$1" "$2" "Containerfile=$(cf 'COPY . /app' "CMD [\"/app/probe\",\"serve\",\"8000\",\"/srv/$2/data\"]")"; }
+# pctx AGENT APP [EGRESS]: a context for app APP whose command is the probe's serve on port 8000, its data /srv/APP/data,
+# and whose manifest's egress list is [EGRESS], empty by default
+pctx() { bctx "$1" "$2" "Containerfile=$(cf 'COPY . /app' "CMD [\"/app/probe\",\"serve\",\"8000\",\"/srv/$2/data\"]")" \
+  "agentbox-app.json={\"v\":1,\"port\":8000,\"exposure\":\"none\",\"egress\":[${3:-}]}"; }
 # get URL [USER]: curl's body of URL within 10 s, as USER if given; curl's exit status on a failure
 get() { if [ -n "${2:-}" ]; then runuser -u "$2" -- curl -sS --max-time 10 "$1"; else curl -sS --max-time 10 "$1"; fi; }
 # taint TASK: the task tainted, as agentboxd's taint_self records it
@@ -136,3 +138,67 @@ taint() { runuser -u agentbox -- $B audit send --timeout 20s --socket /run/agent
 rejects() { nft list chain inet agentbox output | grep -F 'ip daddr 127.0.0.1' | grep -F 'reject with tcp reset' | grep -o 'packets [0-9]*' | awk '{print $2}'; }
 # usage: 2/0's referenced bytes and its limit, raw
 usage() { btrfs qgroup show --raw -re $M | awk '$1 == "2/0" {print $2, $4}'; }
+
+# --- the egress and boot stages (#750) ---
+# W holds what the gate copies in for them, across a reboot: gate-dns, the fake registry's CA and env (TOKEN, RP). PUB is
+# the public address gate-dns gives reg.gate.test, and the names no app may reach too, so a leak would reach the registry.
+W=/var/tmp/app-gate PUB=192.88.96.50 E=$M/control/egress
+# enet: for this boot only, resolved asks gate-dns, and a NAT table sends PUB:443 on to the registry at 10.0.2.2:RP, which
+# an approved tuple lets agentbox-proxy reach (nft NAT runs before the agentbox output chain, as in proxy-gate.sh)
+enet() { . $W/env; pu=$(id -u agentbox-proxy) && mkdir -p /run/systemd/resolved.conf.d &&
+  printf '[Resolve]\nDNS=127.0.0.153\nDomains=~.\n' > /run/systemd/resolved.conf.d/90-app-gate.conf &&
+  systemd-run -q --unit=ag-dns $W/gate-dns -listen 127.0.0.153:53 -upstream 10.0.2.3:53 -a reg.gate.test=$PUB -a other.gate.test=$PUB \
+    -a common.gate.test=$PUB -a owner.gate.test=$PUB && systemctl restart systemd-resolved.service || return 1
+  i=0; until resolvectl query -4 reg.gate.test 2>/dev/null | grep -qF $PUB; do i=$((i+1)); [ $i -lt 50 ] || return 1; sleep 0.2; done
+  python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("insert or ignore into set_elements values (\"allow_private4\", ?, NULL)", (sys.argv[2],)); c.commit()' \
+    $DB "$pu . 10.0.2.2 . $RP" && $B egress refill >/dev/null && nft list set inet agentbox allow_private4 | grep -qF "10.0.2.2 . $RP" &&
+    printf 'table ip appgate {\n chain out { type nat hook output priority dstnat; policy accept; ip daddr %s tcp dport 443 dnat to 10.0.2.2:%s; }\n}\n' $PUB "$RP" | nft -f -; }
+# listed LIST ENTRY: ENTRY is on control/egress/LIST.list, written as root with a rename
+listed() { grep -qxF "$2" $E/$1.list 2>/dev/null || { install -d -m 0755 $E && { cat $E/$1.list 2>/dev/null; echo "$2"; } > $E/.ag-list && chmod 0644 $E/.ag-list && mv $E/.ag-list $E/$1.list; }; }
+# rlog: the registry's log, read as root straight from 10.0.2.2; rmark: its length; rsince MARK KIND: its lines of KIND
+# past MARK: conn (a TLS hello), req or closed
+rlog() { . $W/env; curl -sS --max-time 20 --cacert $W/ca.pem --resolve "ctl.reg.gate.test:$RP:10.0.2.2" "https://ctl.reg.gate.test:$RP/_log/$TOKEN"; }
+rmark() { rlog | wc -l; }
+rsince() { rlog | tail -n +$(($1 + 1)) | grep " $2 " || :; }
+# fetch AGENT NAME PATH: the app's own GET of the registry's PATH through its proxy; hello: it gets /hello
+fetch() { curl -sS --max-time 90 "http://127.0.0.1:$(aport "$1" "$2")/fetch?u=https://reg.gate.test$3"; }
+hello() { fetch "$1" "$2" /hello > $G/hello; cat $G/hello; [ "$(cat $G/hello)" = "$(printf '200 OK\nhello from the fake registry\n<nil>')" ]; }
+# raw AGENT NAME HEAD: the reply to HEAD, a printf format, on the app's egress listener, as it came
+raw() { printf "$3" | curl -sS --max-time 60 --data-binary @- "http://127.0.0.1:$(aport "$1" "$2")/raw"; }
+# con AGENT NAME TARGET: the app's CONNECT to TARGET: the reply's status, and a refusal's code, what and next, its id in
+# $G/con.id; what is no HTTP reply as it is
+con() { raw "$1" "$2" "CONNECT $3 HTTP/1.1\r\nHost: $3\r\n\r\n" > $G/con && python3 - $G/con $G/con.id <<'PY'
+import json, sys
+b = open(sys.argv[1], "rb").read()
+head, _, body = b.partition(b"\r\n\r\n")
+d = json.loads(body)["agentbox"] if body else {}
+open(sys.argv[2], "w").write(d.get("id", ""))
+print(head.split(b" ")[1].decode(), d.get("code", "-"), d.get("what", "-"), d.get("next", "-")) if head.startswith(b"HTTP/1.1 ") else print(b.decode().strip())
+PY
+}
+# arec TYPE M: the bodies of agentbox-proxy's TYPE records for app M in the chain, one a line, keys sorted
+arec() { cat $AU/seg-*.jsonl | python3 -c 'import json, sys
+for l in sys.stdin:
+    r = json.loads(l); b = r.get("body") or {}
+    if r.get("type") == sys.argv[1] and r.get("producer") == "proxy" and b.get("app") == int(sys.argv[2]):
+        print(json.dumps(b, sort_keys=True))' "$1" "$2"; }
+# knock UID GID SOCK: what a process of UID and GID gets from SOCK for a CONNECT the app itself may make: the reply's
+# first line, closed for an end with no reply, or the errno of its connect
+knock() { setpriv --reuid="$1" --regid="$2" --clear-groups python3 -c 'import errno, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(20)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b"CONNECT reg.gate.test:443 HTTP/1.1\r\nHost: reg.gate.test:443\r\n\r\n")
+    print(s.recv(4096).split(b"\r\n")[0].decode() or "closed")
+except ConnectionError: print("closed")
+except OSError as e: print(errno.errorcode.get(e.errno, e))' "$3"; }
+# svcp LINE [USER]: LINE on svc-proxy.sock as USER, root by default; the reply, or nothing for a close
+svcp() { runuser -u "${2:-root}" -- python3 $G/line.py /run/agentbox-rootd/svc-proxy.sock "$1" | cut -d' ' -f2-; }
+# state0: what an app's /_cache/ request must leave as it was: the module cache's store, taint.db's rows and the number of
+# records agentbox-proxy has in the chain
+state0() { find $M/data/cache -printf '%p %s %T@ %C@\n' | LC_ALL=C sort; python3 -c 'import sqlite3, sys
+c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+for t in ("taint", "writers", "task_subjects"):
+    for r in sorted(map(str, c.execute("select * from " + t))): print(t, r)' $AU/taint.db; cat $AU/seg-*.jsonl | grep -c '"producer":"proxy"' || :; }
+# sock AGENT NAME: the app's egress.sock on the host
+sock() { echo "/run/agentbox-apps/$(app "$1" "$2" m)/egress/egress.sock"; }
