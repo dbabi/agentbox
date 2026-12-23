@@ -24,6 +24,7 @@ import (
 	"agentbox/internal/onfailure"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/resolve"
 	"agentbox/internal/task"
 )
 
@@ -405,14 +406,14 @@ func (s *server) appNotUp(a accounts.App, cause error) error {
 	return s.appFailure(a, cause, onfailure.Struct{Result: "other"})
 }
 
-// appUp starts app a's pod: its user manager, the pause check (appPause, as before a build's podman calls), its
-// image's command (podman image inspect, as the app), its three Quadlet files with [Install], its run dirs and its log,
-// a stop of agentbox-ingress@M, then a reload and its three units, whose start ends only once app-exec and app-shim
-// both passed the boundary check. Only then does the row say running, and the watch begins. A start that fails is the
-// app's failure (appFailure, appNotUp): failed, stopped, alerted on and queued for triage. The ingress instance binds
-// in/ when a connection starts it, and one started while the app was down (at boot before rootd, say) has none: after
-// the stop the next connection starts one that binds this start's dir. A start of a running app drops its open
-// connections.
+// appUp starts app a's pod: its user manager, the pause check (appPause, as before a build's podman calls), its image's
+// command (podman image inspect, as the app), its three Quadlet files with [Install], its run dirs, its egress
+// (egressOn) and its log, a stop of agentbox-ingress@M, then a reload and its three units, whose start ends only once
+// app-exec and app-shim both passed the boundary check. Only then does the row say running, and the watch begins. A
+// start that fails is the app's failure (appFailure, appNotUp): failed, stopped, alerted on and queued for triage. The
+// ingress instance binds in/ when a connection starts it, and one started while the app was down (at boot before rootd,
+// say) has none: after the stop the next connection starts one that binds this start's dir. A start of a running app
+// drops its open connections.
 func (s *server) appUp(a accounts.App) error {
 	gen := s.appGen(a.M, true)
 	err := s.appUserStart(a)
@@ -428,6 +429,9 @@ func (s *server) appUp(a accounts.App) error {
 	}
 	if err == nil {
 		err = s.appDirs(a)
+	}
+	if err == nil {
+		err = s.egressOn(a)
 	}
 	if err == nil {
 		err = s.appLog(a)
@@ -474,8 +478,10 @@ func (s *server) appUserStart(a accounts.App) error {
 	return err
 }
 
-// appStop is app.stop's effect: the row out of running first, so no watch takes the stop for a failure, then appDown.
+// appStop is app.stop's effect: its egress off (egressOff), then the row out of running, so no watch takes the stop for
+// a failure, then appDown.
 func (s *server) appStop(a accounts.App) error {
+	s.egressOff(a)
 	if _, err := s.db.Exec(`UPDATE apps SET state='stopped', updated_at=? WHERE m=? AND state IN ('running','failed')`, s.clock().UnixMilli(), a.M); err != nil {
 		return err
 	}
@@ -484,7 +490,7 @@ func (s *server) appStop(a accounts.App) error {
 
 // appDown stops app a's pod: its pod file without [Install], a reload, its three units and its ingress service, then,
 // once the units' cgroups are empty, its run dirs (§2.1). A pod that isn't there stops as one that is: systemctl's
-// refusal counts only while a unit still has a process.
+// refusal counts only while a unit still has a process. Its caller has had the app's egress off first (egressOff).
 func (s *server) appDown(a accounts.App) error {
 	s.appGen(a.M, true)
 	if err := s.writeUnits(a, "", false); err != nil {
@@ -506,11 +512,12 @@ func (s *server) appDown(a accounts.App) error {
 }
 
 // appFailure is app a's pod going down when no stop of rootd's made it: its start failed (cause), or its watch saw a
-// unit end; st is the struct of the unit that ended (appStruct). The row moves to failed and the pod stops (appDown);
-// then ALERT app_failed{app}, the owner's triage row with st (queueApp, #755), and an ntfy alert, at most one an hour for
-// each app (taskAlert). It returns the start's error. An app that agent.remove retired while it started is no failure:
-// its account step ends the pod, and only its run dirs are left to go.
+// unit end; st is the struct of the unit that ended (appStruct). Its egress goes off, the row moves to failed and the
+// pod stops (appDown); then ALERT app_failed{app}, the owner's triage row with st (queueApp, #755), and an ntfy alert,
+// at most one an hour for each app (taskAlert). It returns the start's error. An app that agent.remove retired while it
+// started is no failure: its account step ends the pod, and only its run dirs are left to go.
 func (s *server) appFailure(a accounts.App, cause error, st onfailure.Struct) error {
+	s.egressOff(a)
 	res, err := s.db.Exec(`UPDATE apps SET state='failed', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M)
 	if err != nil {
 		log.Printf("%s's row: %v", a.User(), err)
@@ -600,6 +607,7 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 		case s.appGen(a.M, false) != gen:
 			return
 		case errors.Is(err, accounts.ErrNoApp), err == nil && cur.M != a.M: // retired: its agent's removal ended its pod
+			s.egressOff(a) // a start under way at the removal turned it on again
 			s.dropRunDirs(a)
 			return
 		case err != nil || cur.State != "running":
@@ -652,6 +660,7 @@ func (s *server) appsUp() {
 			}
 			err = s.appUp(cur)
 		default:
+			s.egressOff(cur)
 			err = s.appDown(cur)
 		}
 		unlock()
@@ -663,11 +672,11 @@ func (s *server) appsUp() {
 
 // reconcileApps is rootd's app step before READY=1 (§4.2): every live app's Quadlet files rewritten from its row, with
 // the command its last start kept, and the shim root. No user manager runs yet at boot, so nothing here calls
-// systemctl; appsUp does, after READY=1. A running app's run dirs and log are made here, for its [Install] start, and
-// any other app's run dirs go: an op, or an agent.remove, that rootd's stop cut off can leave them. A running app with
-// no command kept for the row's image (a deploy recorded it, and rootd stopped before its start) gets no [Install]: the
-// boot would start the container files of the image before, and appsUp's start would find them running. appsUp writes
-// all three and starts it.
+// systemctl; appsUp does, after READY=1. A running app's run dirs, egress list and log are made here, for its [Install]
+// start and the proxy's, and any other app's go: an op, or an agent.remove, that rootd's stop cut off can leave them. A
+// running app with no command kept for the row's image (a deploy recorded it, and rootd stopped before its start) gets
+// no [Install]: the boot would start the container files of the image before, and appsUp's start would find them
+// running. appsUp writes all three and starts it.
 func (s *server) reconcileApps() {
 	if err := apprun.EnsureShimRoot(s.shimRoot()); err != nil {
 		log.Printf("apps at start: %s: %v", s.shimRoot(), err)
@@ -678,8 +687,13 @@ func (s *server) reconcileApps() {
 		return
 	}
 	for _, a := range apps {
-		if a.State != "running" && !s.appLive(a) {
-			s.dropRunDirs(a)
+		if a.State != "running" {
+			if err := resolve.RemoveAppList(s.cfg.EgressDir, a.M); err != nil {
+				log.Printf("apps at start: %s: its egress list: %v", a.User(), err)
+			}
+			if !s.appLive(a) {
+				s.dropRunDirs(a)
+			}
 		}
 		if !a.Live() || a.Image == "" {
 			continue
@@ -689,6 +703,9 @@ func (s *server) reconcileApps() {
 		err := s.writeUnits(a, argv, running)
 		if err == nil && running {
 			if err = s.appDirs(a); err == nil {
+				err = s.egressReady(a)
+			}
+			if err == nil {
 				err = s.appLog(a)
 			}
 		}

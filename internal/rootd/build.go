@@ -240,7 +240,8 @@ func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		img, err = s.buildApp(id, a, p)
 	}
 	if err == nil {
-		// the old pod stops before the record (§5.3), and #749 writes the serve entry here
+		// the old pod stops before the record (§5.3), its egress first, and #749 writes the serve entry here
+		s.egressOff(a)
 		if err = s.appDown(a); err == nil {
 			dropped, err = s.recordDeploy(a, p, img)
 		}

@@ -52,7 +52,7 @@ type deployedRow struct {
 // binding admission before any read (own_cas_pending, BUSY); the walk from the workspace's dirfd into the ticket's
 // staging dir (wsfs.WalkAt), its files' bytes charged to the ticket, a link, FIFO, socket, device or bad name
 // INVALID_ARGS at /context, a cap ADMISSION_REJECTED{context_too_large}; the manifest and the Containerfile parsed from
-// the copy, each refusal before any P; until #749 and #750, an exposure or an egress list FLOOR_NEVER{never_available};
+// the copy, each refusal before any P; until #749, an exposure FLOOR_NEVER{never_available};
 // the diff against the app's deployed context; the copy Put as cas/ctx/<casDigest>; all of it by receipt + 50 s, else
 // BUSY. A refusal leaves no copy and no object. The binding is unchanged when the app exists and its row records the
 // same CAS, Containerfile and base digests, port, exposure and egress, so the floor runs it unsigned for a clean task.
@@ -177,9 +177,10 @@ func (s *server) deployedRow(m int) (deployedRow, error) {
 
 // bindSpec reads the manifest and the Containerfile from the copy at dst and binds what they say, against the app's
 // row: the manifest's refusals (INVALID_ARGS at /context or /context/<key>, FLOOR_NEVER{exposure_443} and
-// {vendor_host}, HUMAN_ONLY{deputy_host}), then FLOOR_NEVER{never_available} for an exposure or egress until #749 and
-// #750 land, then the Containerfile's (INVALID_ARGS at /context/<instruction>), rendered with each base system.info
-// lists by its config digest. Every bound key but casDigest and diff.
+// {vendor_host}, HUMAN_ONLY{deputy_host}), then FLOOR_NEVER{never_available} for an exposure until #749 lands, then the
+// Containerfile's (INVALID_ARGS at /context/<instruction>), rendered with each base system.info lists by its config
+// digest. An egress entry must also be one a list can hold (resolve.ParseEntry, which wants a host of two labels or
+// more), or the signed app could never start. Every bound key but casDigest and diff.
 func (s *server) bindSpec(c *bindCtx, app, dst string, row deployedRow) (map[string]any, reply) {
 	const op = "app.deploy"
 	invalid := func(err error) reply {
@@ -207,6 +208,11 @@ func (s *server) bindSpec(c *bindCtx, app, dst string, row deployedRow) (map[str
 		return nil, invalid(err)
 	}
 	for _, e := range m.Egress {
+		if _, err := resolve.ParseEntry(e); err != nil {
+			return nil, invalid(&appspec.Error{File: appspec.ManifestFile, Field: "egress", Expect: "valid", Why: err.Error()})
+		}
+	}
+	for _, e := range m.Egress {
 		if h := e[:strings.LastIndexByte(e, ':')]; slices.Contains(resolve.VendorHosts, h) {
 			return nil, deny(floor(ops.FloorNever, "vendor_host", op), "floor.vendor_host")
 		}
@@ -216,9 +222,9 @@ func (s *server) bindSpec(c *bindCtx, app, dst string, row deployedRow) (map[str
 			return nil, deny(floor(ops.HumanOnly, "deputy_host", op), "floor.deputy_host")
 		}
 	}
-	// #749 builds the serve write and #750 the app's egress socket: until both, no deploy may sign for either
-	if m.Exposure != "none" || len(m.Egress) > 0 {
-		return nil, denyBecause(floor(ops.FloorNever, "never_available", op), "floor.not_built", "exposure and egress wait for #749 and #750")
+	// #749 builds the serve write: until then, no deploy may sign for an exposure
+	if m.Exposure != "none" {
+		return nil, denyBecause(floor(ops.FloorNever, "never_available", op), "floor.not_built", "exposure waits for #749")
 	}
 	cf, err := readCopy(dst, appspec.ContainerfileFile, appspec.MaxContainerfile)
 	if err != nil {

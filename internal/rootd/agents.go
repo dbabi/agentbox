@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -86,7 +87,7 @@ func (s *server) agentOp(r request) reply {
 				}
 			}
 		}
-	} else if a, err = accounts.Retire(s.db, name, time.Now(), retireRows(name)); err == nil { // its apps retire with it (#746)
+	} else if a, err = s.retire(name); err == nil {
 		s.forget(name)
 		// §4.1 Removal: the proxy purges the cache (cancelling its fills) before the OS half deletes data/cache/<name>
 		if _, perr := s.proxyPurge(name); perr != nil {
@@ -124,6 +125,32 @@ func (s *server) agentOp(r request) reply {
 		rep["ok"], rep["error"] = false, "the op ran, but its audit RESULT was not ACKed: "+aerr2.Error()
 	}
 	return rep
+}
+
+// retire is agent.remove's transaction, which retires the agent's apps with it (#746), once each one's egress is off
+// (§2.1 Revocation, #750). A retire that fails puts the egress of those that run back.
+func (s *server) retire(name string) (accounts.Agent, error) {
+	apps, err := accounts.ListApps(s.db)
+	if err != nil {
+		return accounts.Agent{}, err
+	}
+	apps = slices.DeleteFunc(apps, func(a accounts.App) bool { return a.Owner != name || !a.Live() })
+	for _, a := range apps {
+		s.egressOff(a)
+	}
+	ag, err := accounts.Retire(s.db, name, time.Now(), retireRows(name))
+	if err == nil {
+		return ag, nil
+	}
+	for _, a := range apps {
+		if a.State != "running" {
+			continue
+		}
+		if oerr := s.egressOn(a); oerr != nil {
+			log.Printf("agent.remove %s: %s's egress: %v", name, a.User(), oerr)
+		}
+	}
+	return ag, err
 }
 
 // retireRows is the part of agent.remove in the retire's transaction: the agent's remotes rows and their standing push
