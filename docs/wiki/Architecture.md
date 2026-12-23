@@ -587,6 +587,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 - The entry follows the exposure you signed, not the app: it stays while the app is stopped, and leads nowhere then.
 - A redeploy that drops an address removes it before the new version starts. If it can't, because `tailscaled` is stopped, say, the app stays down and you get an alert. Start Tailscale, then have the agent start the app.
 - Tailnet grants follow a Service's name. When another agent of the same name had it before, the approval says SERVICE REUSED, and you type the name too.
+- Two boxes on one tailnet whose agents and apps have the same names would host the same Service. Approve only one of them in the admin console.
 - No app is ever served on port 443 of the box's name. That is the approval page's, and a passkey's answer from any other address approves nothing.
 
 ## Control plane and approvals
