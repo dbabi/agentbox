@@ -715,6 +715,25 @@ func TestDeployServeFails(t *testing.T) {
 			}
 		})
 	}
+	// a deploy that changes only the exposure can build an image the app has already: one that fails removes neither the
+	// image the app runs nor the one before
+	x := newServeRig(t) // with no tag, each Service's write fails
+	deploy := func(exposure, body string) reply {
+		x.context(t, "x", map[string]string{appspec.ManifestFile: manifest(exposure), "run": "#!/bin/sh\necho " + body + "\n",
+			appspec.ContainerfileFile: "FROM " + x.base + "\nCOPY run /app/run\nCMD [\"/app/run\"]\n"})
+		_, _, rep := x.approved(t, "web", "x")
+		return rep
+	}
+	deploy("tailnet", "one")
+	one := x.appRow(t, "web")["image"]
+	for _, has := range []string{"image", "prevImage"} {
+		if rep := deploy("service", "one"); rep["ok"] != false || x.appRow(t, "web")[has] != one || x.pod.images[one] == nil {
+			t.Errorf("a failed deploy that built the app's %s: %v, row %v, the image kept %v", has, rep, x.appRow(t, "web"), x.pod.images[one] != nil)
+		}
+		if has == "image" {
+			deploy("tailnet", "two")
+		}
+	}
 }
 
 // #749: an entry a deploy dropped that can't be removed keeps the new image from starting, since a human signed for the app
