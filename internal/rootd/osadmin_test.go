@@ -415,8 +415,11 @@ func TestOSHealthy(t *testing.T) {
 	id := str(rep, "op")
 	m.wait()
 	m.did()
-	if rep := healthy(0, "gen-4"); rep["ok"] != false || !strings.Contains(str(rep, "error"), "gen-4 is not the trial that this boot runs") {
-		t.Errorf("before the reboot: %v", rep)
+	for _, b := range [][2]string{{"gen-3", "boot-1"}, {"gen-4", "boot-1"}, {"gen-3", "boot-2"}} { // no reboot yet, the boot that armed it, a fallback
+		m.reboot(b[0], b[1])
+		if rep := healthy(0, "gen-4"); rep["ok"] != false || !strings.Contains(str(rep, "error"), "gen-4 is not the trial that this boot runs") {
+			t.Errorf("%v: %v", b, rep)
+		}
 	}
 	m.reboot("gen-4", "boot-2")
 	for _, tc := range []struct {
