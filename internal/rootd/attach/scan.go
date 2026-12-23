@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -448,8 +449,12 @@ func (l *literals) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// objRe is a loose object's path in any git dir: .git, a bare repo, a separate git dir, the workspace itself (#210). A
-// file that only has the name fails zlib at once.
-var objRe = regexp.MustCompile(`(^|/)objects/[0-9a-f]{2}/[0-9a-f]{38,62}$`)
-
-func looseObject(rel string) bool { return objRe.MatchString(rel) }
+// looseObject: rel is a loose object's path in any git dir: .git, a bare repo, a separate git dir, the workspace itself
+// (#210). A file that only has the name fails zlib at once. No regexp: each match of one takes a 32 KiB buffer from a
+// pool that may be empty (#885).
+func looseObject(rel string) bool {
+	p := strings.Split(rel, "/")
+	n := len(p)
+	return n >= 3 && p[n-3] == "objects" && len(p[n-2]) == 2 && len(p[n-1]) >= 38 && len(p[n-1]) <= 62 &&
+		strings.Trim(p[n-2]+p[n-1], "0123456789abcdef") == ""
+}

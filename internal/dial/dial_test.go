@@ -229,13 +229,8 @@ func TestWhat(t *testing.T) {
 	if w := what(err); w != Timeout {
 		t.Errorf("%v: %s, want timeout", err, w)
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	l.Close()
-	if _, err := net.Dial("tcp", addr); what(err) != Refused { // nothing listens: the kernel resets
+	// nothing listens on port 1: the kernel resets. A closed listener's port can be another program's by now (#896).
+	if _, err := net.Dial("tcp", "127.0.0.1:1"); what(err) != Refused {
 		t.Errorf("%v: %s, want refused", err, what(err))
 	}
 	if w := what(&net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ENETUNREACH)}); w != Blocked {

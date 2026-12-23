@@ -56,6 +56,7 @@ jobs:
       - name: go test the power-cut replay as root
         if: matrix.tests == 'plain'
         run: |
+          sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf
           sudo podman build -q -t agentbox-powercut hack/powercut
           sudo env "PATH=$PATH" "GOTOOLCHAIN=$GOTOOLCHAIN" go test -count=1 -v -run '^TestPowercutCheck$' ./hack/ > powercut-root.log 2>&1 || { cat powercut-root.log; exit 1; }
           cat powercut-root.log
@@ -113,7 +114,8 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false}
-      - run: go mod download && go mod verify && go mod tidy -diff
+      # each module comes from its own repository, whose host may answer with an error once: two more tries (#893)
+      - run: for i in 1 2 3; do go mod download && go mod verify && go mod tidy -diff && exit; sleep 30; done; exit 1
         env: {GOPROXY: direct}
   # the ruleset requires a check named test; this one passes only if every unit leg, the cedar job, the darwin job and
   # the deps job passed
@@ -187,6 +189,7 @@ jobs:
           mkdir -p .vm
           curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
             curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
+      - run: sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf
       - run: hack/gate.sh ${{ matrix.mode }} bios
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -28,6 +28,8 @@
 #          namespace _ntfy can't write the pool outside its own dirs, /tmp and /var/tmp are a private tmpfs, and with
 #          PrivateTmp=yes fwcheck fails. A publish reaches ntfy.sh as ntfy's own poll request, with the message id and
 #          not the text, which a stream on ntfy.sh watches for; a box that can't open that stream logs ENV for it.
+#          #865: until then, as on every gate's box, ntfy forwards nothing (hack/gate.sh): ntfy.sh takes 250 messages a
+#          day from one address. With none left, the check logs ENV with the time ntfy.sh takes messages again.
 #          #344: server.yml turns the web app off, and with no phone record its base URL names the hostname and ntfy
 #          has no phone user. The ntfy front on 127.0.0.1:43200 relays to ntfy for root, whose /v1/health answers
 #          through it while / is 404, and ntfy's ACLs hold through it; nobody can't connect; the front runs as a dynamic
@@ -46,7 +48,7 @@
 # box after the reboot (hack/preflight.sh, #147); there each check that needs ntfy.sh prints ENV, not FAIL, when it
 # doesn't answer. PREFLIGHT_NTFY=host:port (test only) points the first check elsewhere. PASS/FAIL/ENV lines go to
 # .vm/quota-ntfy-gate.txt, command output to .vm/quota-ntfy-gate.log; exit 1 on any FAIL or ABORT, else 3 on an ENV
-# line (ntfy.sh unreachable: rerun when it answers, #529).
+# line (ntfy.sh unreachable, or out of messages for this address: rerun when it answers or takes them again, #529, #865).
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -62,8 +64,9 @@ mkdir -p "$VM"
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
 die() { log "ABORT $*"; exit 1; }
 NTFY=${PREFLIGHT_NTFY:-ntfy.sh:443}
-# env3: an ENV line (ntfy.sh didn't answer) and no FAIL: the checks that needed it printed ENV, so exit 3, rerun
-env3() { if grep -q '^[0-9:]* ENV' "$OUT"; then echo "quota-ntfy gate: ENV (network): rerun when ${NTFY%:*} answers; see $OUT"; exit 3; fi; }
+# env3: an ENV line (ntfy.sh didn't answer, or took no message) and no FAIL: the checks that needed it printed ENV, so
+# exit 3, rerun
+env3() { if grep -q '^[0-9:]* ENV' "$OUT"; then echo "quota-ntfy gate: ENV (network): rerun when ${NTFY%:*} answers, or at the time an ENV line gives; see $OUT"; exit 3; fi; }
 . hack/preflight.sh
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
 bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
@@ -226,6 +229,24 @@ check "#644   ... 61 anonymous and 31 bad-token reads through the front, as one 
   [ "$(f -H "X-Forwarded-For: 100.64.0.7" "http://127.0.0.1:43200/agentbox-gate/json?poll=1")" = 429 ] &&
   for i in $(seq 31); do f -H "X-Forwarded-For: 100.64.0.7" "http://127.0.0.1:43200/agentbox-gate/json?poll=1&auth=$bad" >/dev/null; done &&
   [ "$(c -H "Authorization: Bearer $T" -d gate-after-a-peer http://localhost/agentbox-gate)" = 200 ]'
+# ntfyup: wait until the restarted ntfy answers on its socket
+ntfyup() { for i in $(seq 50); do curl -s -m 2 --unix-socket /run/ntfy/ntfy.sock http://localhost/v1/health | grep -q '"healthy":true' && return 0; sleep 0.2; done; return 1; }
+# #865: a drop-in of hack/gate.sh keeps ntfy on a gate's box from forwarding to ntfy.sh, which takes 250 messages a day
+# from one address. The checks from here on need the shipped ntfy, so this runtime drop-in undoes it until the power-off.
+check "#865 a gate's box forwards nothing to ntfy.sh: ntfy has no TCP connection after the publishes above" '! ss -Htnp | grep "\"ntfy\""'
+mkdir -p /run/systemd/system/ntfy.service.d && printf "[Service]\nUnsetEnvironment=NTFY_UPSTREAM_BASE_URL\n" > /run/systemd/system/ntfy.service.d/60-gate-upstream.conf
+systemctl daemon-reload; systemctl restart ntfy; ntfyup
+# qcheck: a check that needs ntfy.sh to take a message. When it fails and ntfy_spent finds the day's 250 used up, it is
+# ENV, with the time ntfy.sh takes messages again; else it is a FAIL. Used up means that ntfy logged ntfy.sh's 429 and
+# that ntfy.sh's count has none left for this address. It counts IPv4 and IPv6 apart, and curl may pick the one ntfy
+# didn't, so ntfy_spent asks for both.
+ntfy_spent() {
+  journalctl -u ntfy --since @$tu -o cat | grep -q "responded with HTTP 429" || return 1
+  for v in -4 -6; do curl $v -sS -m 10 https://ntfy.sh/v1/account; done | python3 -c 'import json, sys, time
+s = [json.loads(l)["stats"] for l in sys.stdin]
+print(time.strftime("%F %T UTC", time.gmtime(max(c["reset_at"] for c in s if c["messages_remaining"] <= 0))))' 2>/dev/null
+}
+qcheck() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; elif q=$(ntfy_spent); then echo "ENV $1 (ntfy.sh takes no more messages from this address until $q)"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 # #220: ntfy forwards each publish to ntfy.sh as a poll request (the iOS push relay), on the topic SHA-256(base-url/
 # topic), with the message id and not the text. ntfy.sh keeps no copy, so a stream that opened first watches for it.
 U=/tmp/gate-upstream; : > $U.json; tu=$(date +%s)
@@ -236,9 +257,9 @@ if grep -q '"event":"open"' $U.json; then
   id=$(curl -s -m 10 --unix-socket /run/ntfy/ntfy.sock -H "Authorization: Bearer $T" -d gate-upstream http://localhost/agentbox-gate |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
   for i in $(seq 100); do grep -qF "\"poll_id\":\"$id\"" $U.json && break; sleep 0.2; done
-  check "#220 a publish reaches ntfy.sh as ntfy's own poll request on SHA-256(base-url/topic), with the message id and not the text" '[ -n "$id" ] &&
+  qcheck "#220 a publish reaches ntfy.sh as ntfy's own poll request on SHA-256(base-url/topic), with the message id and not the text" '[ -n "$id" ] &&
     grep -F "\"poll_id\":\"$id\"" $U.json | grep -qF "\"event\":\"poll_request\"" && ! grep -q gate-upstream $U.json'
-  check "  ... and ntfy logged no failed poll request" '! journalctl -u ntfy --since @$tu -o cat | grep -q "Unable to publish poll request"'
+  qcheck "  ... and ntfy logged no failed poll request" '! journalctl -u ntfy --since @$tu -o cat | grep -q "Unable to publish poll request"'
 else
   echo "ENV ntfy.sh:443 unreachable from the box: no stream opened in 15 s: $(head -c 300 $U.err | tr '\n' ' ')"
 fi
@@ -305,8 +326,6 @@ check "  ... and rootd sends an alert queued in rootd.db after them: once in ntf
 # connection to ntfy.sh, which a poll request would reuse.
 tp=$(cat $M/control/ntfy/alerts.topic)
 pollwarn() { journalctl -u ntfy --since "@$1" -o cat | grep -F "Unable to publish poll request"; }
-# ntfyup: wait until the restarted ntfy answers on its socket
-ntfyup() { for i in $(seq 50); do curl -s -m 2 --unix-socket /run/ntfy/ntfy.sock http://localhost/v1/health | grep -q '"healthy":true' && return 0; sleep 0.2; done; return 1; }
 check "#473 the drop-in has journald discard ntfy's lines that name an alert topic" 'systemctl show -P LogFilterPatterns ntfy | grep -qF "agentbox-alerts-[A-Z2-7]{26}"'
 echo "192.0.2.1 ntfy.sh # gate-473" >> /etc/hosts; systemctl restart ntfy; ntfyup; t4=$(date +%s); sleep 1
 check "  ... with ntfy.sh dropped, publishes on the alert topic and on agentbox-gate both fail their poll request: ntfy logs the warning for agentbox-gate, and no line with the alert topic" '

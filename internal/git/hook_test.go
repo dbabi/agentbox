@@ -220,12 +220,13 @@ func TestHookTaintAndSecrets(t *testing.T) {
 
 // #420: each task's canary has an Anthropic key's shape, so a pushed copy of an earlier task's canary, as in a saved
 // environment, matched anthropic-api-key and alerted as a credential pattern. The hook now reports each match shaped
-// like a canary by its SHA-256, with its rule, once each, for rootd to count the agent's own canaries apart. Any other
-// match goes as its rule alone, and the push lands.
+// like a canary by its SHA-256, with its rule, once each, for rootd to count the agent's own canaries apart. #881: so it
+// does a match inside such text, by the text's SHA-256. Any other match goes as its rule alone, and the push lands.
 func TestHookShapedMatches(t *testing.T) {
 	b := newPushBox(t, budgets.Defaults[DayCapKey], canary.Mint())
-	earlier, key := canary.Mint(), canary.Mint() // an earlier task's canary, and a key rootd never minted, of the same shape
 	pat := "ghp_" + strings.Repeat("aB3dE6gH9k", 3) + "mN0pQr"
+	earlier := canary.Prefix + "ghr_" + pat[4:] + strings.Repeat("c", 53) + "AA" // an earlier task's canary: by chance it holds a token's shape
+	key := canary.Prefix + strings.Repeat("k", 93) + "AA"                        // a key rootd never minted, of the same shape
 	w := work(t, "env.txt", "ANTHROPIC_API_KEY="+earlier+"\nANTHROPIC_API_KEY="+earlier+"\n")
 	commit(t, w, "keys.txt", "ANTHROPIC_API_KEY="+key+"\ntoken: "+pat+"\n")
 	if out, err := b.push(w, "refs/heads/agent/claude/e"); err != nil {
@@ -233,8 +234,9 @@ func TestHookShapedMatches(t *testing.T) {
 	}
 	rep := b.rootd.seen("op", "push.report")
 	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
-	want := []any{map[string]any{"rule": "anthropic-api-key", "sha256": sum(earlier)}, map[string]any{"rule": "anthropic-api-key", "sha256": sum(key)}}
-	slices.SortFunc(want, func(a, b any) int {
+	want := []any{map[string]any{"rule": "anthropic-api-key", "sha256": sum(earlier)}, map[string]any{"rule": "github-refresh-token", "sha256": sum(earlier)},
+		map[string]any{"rule": "anthropic-api-key", "sha256": sum(key)}}
+	slices.SortStableFunc(want, func(a, b any) int {
 		return strings.Compare(a.(map[string]any)["sha256"].(string), b.(map[string]any)["sha256"].(string))
 	})
 	if len(rep) != 1 || fmt.Sprint(rep[0]["secrets"]) != "[github-pat]" || fmt.Sprint(rep[0]["shaped"]) != fmt.Sprint(want) {
