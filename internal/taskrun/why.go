@@ -50,7 +50,11 @@ func Why(out io.Writer, args []string) error {
 			if c.Name == args[0] {
 				fmt.Fprintf(out, "%s: next %s. %s\n", c.Name, c.Next, c.Msg)
 				for _, w := range c.Whats {
-					fmt.Fprintf(out, "  what %s: next %s\n", w.Name, w.Next)
+					line := fmt.Sprintf("  what %s: next %s", w.Name, w.Next)
+					if m := c.WhatMsg[w.Name]; m != "" {
+						line += ". " + m
+					}
+					fmt.Fprintln(out, line)
 				}
 				fmt.Fprintf(out, "  %s\n", nextHelp[c.Next])
 				return nil

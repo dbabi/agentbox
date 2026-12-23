@@ -47,7 +47,7 @@ const (
 // CodeDef is one row of the table. Msg is one fixed sentence; its only placeholders are {op}, {id}, {channel},
 // {time}, {limit} and {afterMs}, filled from grammar-checked slots. Slots lists the slots beyond the common ones (op,
 // subject, rule) that a denial of this code may carry. Remedy and Admin are static per code; Whats may override the
-// remedy kind per what through WhatRemedy.
+// remedy kind per what through WhatRemedy, and Msg, where it names another cause, through WhatMsg.
 type CodeDef struct {
 	Name       string
 	Next       Next // when the denial carries no what (or one not in Whats)
@@ -58,6 +58,7 @@ type CodeDef struct {
 	Slots      []string
 	Remedy     []RemedyKind
 	WhatRemedy map[string][]RemedyKind
+	WhatMsg    map[string]string
 	Admin      string // the human command of a human remedy
 	AfterMs    int    // the fixed retry or poll delay, when the code has one
 	Note       string // the docs column
@@ -207,6 +208,7 @@ var CodeTable = []CodeDef{
 	{Name: "EGRESS_NOT_ALLOWLISTED", Next: Ask, By: resolveBy, HTTP: 403, Msg: "This host:port is not on your egress list.",
 		Whats: []What{w("deputy_host", Human), w("session", Stop), w("app", Fix)}, Slots: []string{slotWhat}, Remedy: rop,
 		WhatRemedy: map[string][]RemedyKind{"deputy_host": rhuman, "session": rnone, "app": rfix}, Admin: "agentbox egress allow",
+		WhatMsg: map[string]string{"session": "An interactive session reaches only its model, and no egress list applies to it."},
 		Note: "remedy `net.allow_domain{host, port}`, CLI; for a deputy host, `human{agentbox egress allow}`; `session`: a CONNECT on an attach session's socket to any host but an LLM vendor's, with no remedy (#90); " +
 			"`app`: an app's CONNECT to a host its manifest's egress list doesn't hold, fixed by a deploy that lists it (#750)"},
 	{Name: "EGRESS_WRONG_ROUTE", Next: Fix, By: []string{"proxy"}, HTTP: 400, Msg: "Wrong route for this request.",

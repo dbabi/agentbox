@@ -408,7 +408,7 @@ A release is made in two halves. CI builds it, and the owner signs it. The minis
 
 The owner first makes the build user, once on the machine that signs ([The build user](#the-build-user)). Then:
 
-1. Push a tag: `git tag v<ver> && git push origin v<ver>`.
+1. Push a tag: `git tag v<ver> && git push origin v<ver>`. Tag a commit that was pushed to `main` or to a `release/` branch: `ci` runs on those pushes, and step 3 needs its run.
 2. `.github/workflows/release.yml` runs two jobs.
    - `build` runs the tests and builds `agentbox-<ver>.tgz` and the four CLI archives with `go run ./hack/release -unsigned`. It records the commit and the Go version in `BUILDINFO` and writes `SHA256SUMS` of the five archives. Its token can only read the repository.
    - `publish` runs none of the repository's code. It takes only those seven files, checks them against the tag and its commit, adds a GitHub build-provenance attestation for each archive, and drafts the release.
