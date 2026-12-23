@@ -49,9 +49,9 @@ const (
 )
 
 // Milestone 7's refusal codes (#736), each checked by its issue: a layer entry name over 4096 bytes or 64 components
-// (#173) or a whiteout that names no entry (#816), a box-built image whose archive is not the bytes its rootd.db record
-// names (#757), an OnBuild, Volumes or Healthcheck in any key case (#173), and a label or annotation outside
-// org.opencontainers.image.* and io.buildah.version (#173).
+// (#173), a whiteout that names no entry (#816) or an entry at the root that is no directory (#873), a box-built image
+// whose archive is not the bytes its rootd.db record names (#757), an OnBuild, Volumes or Healthcheck in any key case
+// (#173), and a label or annotation outside org.opencontainers.image.* and io.buildah.version (#173).
 const (
 	LayerName    = "IMAGE_LAYER_NAME"
 	RecordSha256 = "IMAGE_RECORD_SHA256"
@@ -630,6 +630,11 @@ func scanLayer(r io.Reader, gz bool, wd string, left *int64) (*layerFacts, error
 		// the walk below costs a name's length times its depth, and the kernel takes no path over PATH_MAX (#173)
 		if len(hd.Name) > maxName || strings.Count(p, "/") > maxDepth {
 			return nil, refuse(LayerName, "an entry name of %d bytes and %d components: at most %d and %d", len(hd.Name), strings.Count(p, "/"), maxName, maxDepth)
+		}
+		// An entry at the root that is no dir: containers/storage 1.61.0 skips it, and then can't save the image again if it
+		// holds bytes, or empties the layer's dir and fails, by how the name spells the root. Upstream refuses it now (#873).
+		if p == "/" && hd.Typeflag != tar.TypeDir {
+			return nil, refuse(LayerName, "%.80q is the layer's root, of type %q: want a dir", hd.Name, hd.Typeflag)
 		}
 		// The overlay driver (accounts.StorageConf) unpacks each layer into a dir of its own and follows that layer's
 		// links on the way, so an entry below one lands where its name does not say. A build writes none there.
