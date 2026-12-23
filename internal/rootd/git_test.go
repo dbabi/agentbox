@@ -108,7 +108,7 @@ func newGitRig(t *testing.T) *gitRig {
 		g.alerts = append(g.alerts, title+": "+msg)
 		g.mu.Unlock()
 		return nil
-	}}, auditQ: handle}
+	}}, auditQ: handle, refillPorts: func() error { return nil }}
 	g.s.policy.Store(mustLoad(t, "")) // P binds its digest (#347)
 	g.s.audit = func(r map[string]any) error {
 		b, _ := json.Marshal(r)

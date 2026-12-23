@@ -563,8 +563,8 @@ func (s *server) appDown(a accounts.App) error {
 // appFailure is app a's pod going down when no stop of rootd's made it: its start failed (cause), or its watch saw a
 // unit end; st is the struct of the unit that ended (appStruct). Its egress goes off, the row moves to failed and the
 // pod stops (appDown); then ALERT app_failed{app}, the owner's triage row with st (queueApp, #755), and an ntfy alert,
-// at most one an hour for each app (taskAlert). It returns the start's error. An app that agent.remove retired while it
-// started is no failure: its account step ends the pod, and only its run dirs are left to go.
+// at most one an hour for each app (taskAlert). It returns the start's error. An app that a removal retired meanwhile is
+// no failure: its account step ends the pod, and only its run dirs are left to go.
 func (s *server) appFailure(a accounts.App, cause error, st onfailure.Struct) error {
 	s.egressOff(a)
 	res, err := s.db.Exec(`UPDATE apps SET state='failed', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M)
@@ -572,7 +572,7 @@ func (s *server) appFailure(a accounts.App, cause error, st onfailure.Struct) er
 		log.Printf("%s's row: %v", a.User(), err)
 	} else if n, err := res.RowsAffected(); err == nil && n == 0 {
 		s.dropRunDirs(a)
-		return fmt.Errorf("%s did not start: agent.remove retired it: %v", a.User(), cause)
+		return fmt.Errorf("%s did not start: a removal retired it: %v", a.User(), cause)
 	}
 	log.Printf("ALERT app_failed: %s's app %s (%s): %v (%s, exit %d, signal %d)", a.Owner, a.Name, a.User(), cause, st.Result, st.ExitCode, st.Signal)
 	if err := s.appDown(a); err != nil {
@@ -599,7 +599,7 @@ func (s *server) appFailure(a accounts.App, cause error, st onfailure.Struct) er
 	return fmt.Errorf("%s did not start: %v", a.User(), cause)
 }
 
-// dropRunDirs removes app a's run dirs: the app is down, or agent.remove retired it.
+// dropRunDirs removes app a's run dirs: the app is down, or a removal retired it.
 func (s *server) dropRunDirs(a accounts.App) {
 	if err := os.RemoveAll(filepath.Join(s.appRun(), strconv.Itoa(a.M))); err != nil {
 		log.Printf("%s: its run dirs: %v", a.User(), err)
@@ -630,8 +630,8 @@ func (s *server) appStruct(a accounts.App) onfailure.Struct {
 }
 
 // watchApp watches running app a's two containers from its start gen: once either one's cgroup is empty, and no start
-// or stop came since, under the app's lock, a row that still says running is the app's failure, and an app that
-// agent.remove retired loses its run dirs. It reads the cgroups each second: an inotify watch would hold its fd until the
+// or stop came since, under the app's lock, a row that still says running is the app's failure, and an app that a
+// removal retired loses its run dirs. It reads the cgroups each second: an inotify watch would hold its fd until the
 // cgroup goes, so each start that found the pod running would leave two behind.
 func (s *server) watchApp(a accounts.App, gen int64) {
 	if s.noAppWatch {
@@ -660,7 +660,7 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 		switch {
 		case s.appGen(a.M, false) != gen:
 			return
-		case errors.Is(err, accounts.ErrNoApp), err == nil && cur.M != a.M: // retired: its agent's removal ended its pod
+		case errors.Is(err, accounts.ErrNoApp), err == nil && cur.M != a.M: // retired: the removal ended its pod
 			s.egressOff(a) // a start under way at the removal turned it on again
 			s.dropRunDirs(a)
 			return
@@ -739,7 +739,7 @@ func (s *server) appsUp() {
 // reconcileApps is rootd's app step before READY=1 (§4.2): every live app's Quadlet files rewritten from its row, with
 // the command its last start kept, and the shim root. No user manager runs yet at boot, so nothing here calls
 // systemctl; appsUp does, after READY=1. A running app's run dirs, egress list and log are made here, for its [Install]
-// start and the proxy's, and any other app's go: an op, or an agent.remove, that rootd's stop cut off can leave them. A
+// start and the proxy's, and any other app's go: an op, or a removal, that rootd's stop cut off can leave them. A
 // running app with no command kept for the row's image (a deploy recorded it, and rootd stopped before its start) gets
 // no [Install]: the boot would start the container files of the image before, and appsUp's start would find them
 // running. appsUp writes all three and starts it.
