@@ -30,12 +30,13 @@ import (
 // fakeTS is the tailscale CLI over a tailscaled's state: it applies the writes rootd runs as Tailscale 1.106's CLI does
 // (cmd/tailscale/cli/serve_v2.go), and refuses what it refuses: a Service on a box with no tag, an off with no handler.
 // calls are the writes in order. before runs ahead of each write, and its error is the CLI's; after runs once the write
-// is applied, and so does its error. mute is a tailnet with HTTPS off: a write exits 0 and does nothing.
+// is applied, and so does its error. mute is a tailnet with HTTPS off: a write exits 0 and does nothing. quiet is a box
+// whose prefs take no edit: the CLI drops that error too, so a Service is in the config and not advertised.
 type fakeTS struct {
 	mu                   sync.Mutex
 	status, serve, prefs map[string]any
 	calls                []string
-	down, mute           bool
+	down, mute, quiet    bool
 	before, after        func(cmd string) error
 }
 
@@ -102,6 +103,9 @@ func (f *fakeTS) apply(args []string) error {
 		return nil
 	}
 	adv := func(service string, on bool) {
+		if f.quiet {
+			return
+		}
 		l, _ := f.prefs["AdvertiseServices"].([]any)
 		l = slices.DeleteFunc(slices.Clone(l), func(v any) bool { return v == service })
 		if on {
@@ -633,6 +637,8 @@ func TestDeployServeFails(t *testing.T) {
 	}{
 		{"an untagged box", nil, func(*serveRig) {}, "service hosts must be tagged nodes", []string{write}, 2, false},
 		{"a write that exits 0 and writes nothing", []any{"tag:a"}, func(x *serveRig) { x.ts.mute = true }, "exited 0, but the serve config read back doesn't hold the entry", []string{write}, 2, false},
+		{"a Service that the box doesn't advertise", []any{"tag:a"}, func(x *serveRig) { x.ts.quiet = true }, "exited 0, but the box doesn't advertise the Service",
+			[]string{write, "serve clear svc:claude-web"}, 2, false},
 		{"a write that lands and then fails", []any{"tag:a"}, func(x *serveRig) {
 			x.ts.after = func(cmd string) error {
 				if cmd == write {

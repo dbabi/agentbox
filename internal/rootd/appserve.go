@@ -217,7 +217,7 @@ func (s *server) serviceReused(service string, n int) (reused bool, err error) {
 }
 
 // tsServe runs one of the argv of an app's entry, then reads the config back: an exit status of 0 alone proves nothing,
-// since the CLI also gives it when the tailnet has HTTPS off and it wrote nothing.
+// since the CLI also gives it when the tailnet has HTTPS off and it wrote nothing, or when it couldn't advertise a Service.
 func (s *server) tsServe(argv []string) (tsRead, error) {
 	_, err := s.tsRun(tsWrite, argv...)
 	if err != nil {
@@ -278,6 +278,9 @@ func (s *server) serveWrite(a accounts.App, kind string) (err error) {
 	}
 	if _, exact = e.in(r.serve, box); !exact {
 		return fmt.Errorf("tailscale %s exited 0, but the serve config read back doesn't hold the entry %s%s", strings.Join(e.on(), " "), r.off, r.read)
+	}
+	if e.kind == "service" && !slices.Contains(r.prefs.AdvertiseServices, e.service) {
+		return fmt.Errorf("tailscale %s exited 0, but the box doesn't advertise the Service, so nothing reaches it", strings.Join(e.on(), " "))
 	}
 	a.Exposure = kind
 	log.Printf("%s is served at %s", name, serveURL(a, box))
