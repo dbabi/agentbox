@@ -70,7 +70,7 @@ func TestOsbuildApply(t *testing.T) {
 		{"no mounts", build, func() { mount = errors.New("x") }, "private, mount"},
 		{"no lock", build, func() { lock = errors.New("x") }, "private, mount, lock"},
 		{"the work fails", disarm, func() { work = errors.New("x") }, "private, mount, lock, disarm gen-4 pnd_1 /top, unlock"},
-		{"both modes", append(arm[:len(arm):len(arm)], "--disarm"), nil, ""},
+		{"two modes and a build's words", append(build[:len(build):len(build)], "--arm", "--disarm"), nil, ""},
 		{"a commit that names a row", append(id[:6:6], "--commit"), nil, ""},
 		{"a commit that is off", append(id[:4:4], "--commit=false"), nil, ""},
 		{"no reboot without an arm", append(disarm[:len(disarm):len(disarm)], "--no-reboot"), nil, ""},

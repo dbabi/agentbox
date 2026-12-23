@@ -354,6 +354,11 @@ func TestSettled(t *testing.T) {
 	if err := Commit("gen-3", b.top); err == nil || !strings.Contains(err.Error(), "no trial of gen-3 is pending") {
 		t.Errorf("a commit of another generation: %v", err)
 	}
+	b.write(filepath.Join(procDir, "sys/kernel/osrelease"), "7.0-2\n")
+	if err := Commit("gen-4", b.top); err == nil || !strings.Contains(err.Error(), "booted agentbox-gen-4-7.0-2, not the trial "+built.Entry) {
+		t.Errorf("a commit of a boot with another kernel: %v", err)
+	}
+	b.boot("gen-4", "boot-3")
 	if p, _ := ReadPending(); p == nil || !maps.Equal(b.grub(), env) || len(told) != 1 {
 		t.Errorf("a refused commit left %+v, grubenv %v, told %q", p, b.grub(), told)
 	}
@@ -546,6 +551,7 @@ func TestApplyUnit(t *testing.T) {
 		"no op":                    func(u *ApplyUnit) { u.Op = "" },
 		"mode":                     func(u *ApplyUnit) { u.Mode = "rollback" },
 		"a row's commit":           func(u *ApplyUnit) { u.Mode = ApplyCommit },
+		"a commit with a bad op":   func(u *ApplyUnit) { u.Mode, u.Op = ApplyCommit, "a/b" },
 		"a build with --no-reboot": func(u *ApplyUnit) { u.NoReboot = true },
 		"closure":                  func(u *ApplyUnit) { u.Closure = "x" },
 		"debs":                     func(u *ApplyUnit) { u.Debs = "/a b" },

@@ -92,7 +92,7 @@ func TestOSPlanLines(t *testing.T) {
 type osRootd struct {
 	op      string
 	first   string   // os.plan's answer
-	locks   []string // the lock's state at each look; "down" for a rootd that doesn't answer
+	locks   []string // the lock's state at each look, and none after them; "down" is a rootd that doesn't answer, and stays so as the last
 	journal []string // what the unit wrote by each look; the end has all that is left
 	row     string   // pending.get's answer
 	looks   int
@@ -108,15 +108,21 @@ func (r *osRootd) answer(line string) string {
 	case strings.Contains(line, `"pending.get"`):
 		return r.row
 	}
-	st := r.locks[min(r.looks, len(r.locks)-1)]
+	st := ""
+	if last := len(r.locks) - 1; r.looks <= last || r.locks[last] == "down" {
+		st = r.locks[min(r.looks, last)]
+	}
 	r.looks++
 	switch st {
 	case "down":
 		return ""
+	case "slow": // it answers, but only once osPatience has passed
+		time.Sleep(osPatience + 10*time.Millisecond)
+		st = "build"
 	case "":
 		return `{"generations":[],"ok":true,"osLock":null}`
 	case "other":
-		return `{"generations":[],"ok":true,"osLock":{"gen":5,"name":"os.pkg.install","op":"pnd_other","state":"armed","time":0}}`
+		return `{"generations":[],"ok":true,"osLock":{"gen":5,"name":"os.pkg.install","op":"pnd_other","state":"build","time":0}}`
 	}
 	return `{"generations":[],"ok":true,"osLock":{"gen":4,"name":"os.pkg.install","op":"` + r.op + `","state":"` + st + `","time":0}}`
 }
@@ -149,6 +155,11 @@ func TestOSApply(t *testing.T) {
 			started, []string{"build", "down", "down", "armed"}, built, pnd, "",
 			pnd + " builds gen-4\nbuilt gen-4: the next boot tries agentbox-gen-4-7.0.0-43-generic once; it commits once healthy, anything else falls back\n",
 			"os: clone gen-3 -> gen-4\nos: dracut 7.0.0-43-generic\nos: boot once: agentbox-gen-4-7.0.0-43-generic\nagentbox: \\u001b[2Jx\n", ""},
+		{"rootd restarts twice, longer apart than the wait for one", "update", `{"args":{},"now":true,"op":"os.plan","target":"os.update"}`,
+			started, []string{"down", "slow", "down", "armed"}, []string{""}, pnd, "",
+			pnd + " builds gen-4\nbuilt gen-4: the next boot tries agentbox-gen-4-7.0.0-43-generic once; it commits once healthy, anything else falls back\n", "", ""},
+		{"another row's trial is pending", "update", `{"args":{},"now":true,"op":"os.plan","target":"os.update"}`,
+			started, []string{"armed"}, []string{""}, "pnd_other", "", pnd + " builds gen-4\n", "", "os apply: " + pnd + " has no trial of gen-4 pending"},
 		{"the build fails", "unit enable fstrim.timer --no-reboot", `{"args":{"unit":"fstrim.timer"},"noReboot":true,"now":true,"op":"os.plan","target":"os.unit.enable"}`,
 			started, []string{"build", ""}, []string{"os: clone gen-3 -> gen-4\n", "agentbox: ALERT: build gen-4 discarded: no btrfs.ko\n"}, "",
 			`{"ok":true,"state":"failed","reason":"EFFECT_FAILED"}`, pnd + " builds gen-4\n",
@@ -200,8 +211,8 @@ func TestOSApply(t *testing.T) {
 			if r.got[0] != tc.sent {
 				t.Errorf("sent %s, want %s", r.got[0], tc.sent)
 			}
-			if len(r.locks) > 0 && r.locks[len(r.locks)-1] != "down" && !r.synced {
-				t.Error("the journal's end was not waited for")
+			if n := len(r.locks); n > 0 && r.locks[n-1] != "down" && (!r.synced || r.looks != n) {
+				t.Errorf("the journal's end waited for: %v; looked %d times, want %d", r.synced, r.looks, n)
 			}
 		})
 	}
