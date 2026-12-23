@@ -366,12 +366,13 @@ func (m *matcher) object(delta bool, left *int64) (bool, error) {
 }
 
 // packRe is a pack's name; its hex is the pack's hash, so its length is the repo's object id length (SHA-1 or SHA-256).
+// shortcut: git also reads a pack of any other name with an index beside it (#842).
 var packRe = regexp.MustCompile(`^pack-([0-9a-f]{40}|[0-9a-f]{64})\.pack$`)
 
 // inPack looks for a token in each object of the git pack r (v2 or v3): a base object's body, or the bytes a delta
 // inserts.
-// shortcut: a damaged object ends the scan of its pack, though git, which has each object's offset from the pack's
-// index, still reads the ones after it (#842).
+// shortcut: it reads the pack from its start, and a damaged object ends it. git has each object's offset from the pack's
+// index, so it still reads the ones after that, and one that lies inside another's data (#842).
 func (m *matcher) inPack(r io.Reader, idLen int) (bool, error) {
 	br, left := m.raw, inflateCap
 	br.Reset(r)
