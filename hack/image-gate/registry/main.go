@@ -122,6 +122,8 @@ func repos(arch, addr string) map[string]*repo {
 	add("label", base(arch, `{"Labels":{"io.containers.seccomp.profile":"/tmp/p.json"}}`, layerGzip, layer("label", 1024), ""))
 	// a whiteout that names no entry, which containers/storage 1.61.0 takes as etc itself (CVE-2026-79699, #816)
 	add("whiteout", base(arch, `{}`, layerGzip, layer("whiteout", 1024, "etc/.wh."), ""))
+	// a file at the layer's root, on which podman 5.7's load fails (#873)
+	add("rootfile", base(arch, `{}`, layerGzip, layer("rootfile", 1024, "/."), ""))
 	add("zstd", base(arch, `{}`, "application/vnd.oci.image.layer.v1.tar+zstd", layer("zstd", 1024), ""))
 	// a Docker v2 manifest, pinned itself
 	dv := base(arch, `{}`, "application/vnd.docker.image.rootfs.diff.tar.gzip", layer("dockerv2", 1024), "")
