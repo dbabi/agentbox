@@ -82,8 +82,12 @@ func newOSSim(t *testing.T) *osSim {
 			}
 			return func() {}, nil
 		},
-		free:      func() (uint64, error) { return m.free, nil },
-		boot:      func(string) (uint64, uint64, error) { return m.bootDir, m.bootFree, nil },
+		free: func() (uint64, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.free, nil },
+		boot: func(string) (uint64, uint64, error) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m.bootDir, m.bootFree, nil
+		},
 		apply:     m.apply,
 		flockWait: 10 * time.Millisecond, rebootWait: time.Minute}
 	m.s.cfg.Systemctl = func(args ...string) ([]byte, error) {
@@ -407,7 +411,11 @@ func TestOSRecheck(t *testing.T) {
 			if rep := m.approveOnly(t, m.key, id); rep["state"] != "approved" {
 				t.Fatal(rep)
 			}
+			m.mu.Lock() // the runner is held already, and only a file lets it go on
+			m.s.osp.mu.Lock()
 			tc.set(m)
+			m.s.osp.mu.Unlock()
+			m.mu.Unlock()
 			release()
 			m.wait()
 			st, reason := m.state(id)

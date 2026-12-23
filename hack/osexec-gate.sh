@@ -291,8 +291,8 @@ EOF
 trial)
   up
   # ob's ask must live past the reboot, which ends its task: a task that ended completed keeps its asks
-  vcheck "trial: health's commit is held; oa asks for hello, and ob, whose task then ends completed, for jq" <<'EOF'
-nohold; hold commit && committed > $N/committed && ask oa hello first && ask ob jq second &&
+  vcheck "trial: health's commit is held; oa asks for hello, and ob, whose task then ends completed, for sl" <<'EOF'
+nohold; hold commit && committed > $N/committed && ask oa hello first && ask ob sl second &&
   t=$(sq "select task from pending where id=?" "$(cat $N/second)") &&
   runuser -u agentbox -- python3 /run/osexec-line.py /run/agentbox-rootd/rootd.sock "{\"op\":\"task.stop\",\"task\":\"$t\",\"reason\":\"completed\"}" && is second "pending  "
 EOF
@@ -307,7 +307,7 @@ EOF
 ends second 60 "refused BUSY " && [ "$(intents second)" = 0 ] && holds first armed $(cat $N/m)
 EOF
   vcheck "PLAN-8: ob's next ask is BUSY, with no pending row" <<'EOF'
-n=$(sq "select count(*) from pending"); ask ob jq third && exit 1; grep -q '"code":"BUSY"' $N/ask.out && [ "$(sq "select count(*) from pending")" = "$n" ]
+n=$(sq "select count(*) from pending"); ask ob sl third && exit 1; grep -q '"code":"BUSY"' $N/ask.out && [ "$(sq "select count(*) from pending")" = "$n" ]
 EOF
   vcheck "PLAN-8: maint logs busy, and no further generation appears" <<'EOF'
 $B maint | tee /dev/stderr | grep -q '"os":"busy"' && rlog | grep "maint.run: busy: $(cat $N/first) holds the OS lock for $(cat $N/m)" && [ "$(gens)" = "$(cat $N/gens)" ]
