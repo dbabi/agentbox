@@ -32,6 +32,15 @@ func TestCodesTable(t *testing.T) {
 	if errs := validateCodes(CodeTable[1:], genCodes); len(errs) == 0 {
 		t.Error("a code missing from the table passes")
 	}
+	// #808: a what's own message is printable, not empty, at most MaxMsg bytes, and for a what of the code
+	e := slices.IndexFunc(CodeTable, func(d CodeDef) bool { return d.Name == "EGRESS_NOT_ALLOWLISTED" })
+	for what, msg := range map[string]string{"sesion": "x.", "session": "", "app": "\u00e9", "deputy_host": strings.Repeat("x", MaxMsg+1)} {
+		c := slices.Clone(CodeTable)
+		c[e].WhatMsg = map[string]string{what: msg}
+		if errs := validateCodes(c, genCodes); len(errs) != 1 {
+			t.Errorf("the message %.20q for what %q: %v", msg, what, errs)
+		}
+	}
 }
 
 // #221 R167: the golden list pins each code's next and each of its whats with its next, so opsgen and CI refuse a

@@ -193,6 +193,7 @@ func (s *Server) merge(task, agent string, b Bound, id string) (string, bool, er
 	s.opMu.Unlock()
 	l.Lock()
 	defer l.Unlock()
+	s.clearLocks(repo)
 	main, err := Tip(repo, "refs/heads/main")
 	if err != nil {
 		return "", false, err
