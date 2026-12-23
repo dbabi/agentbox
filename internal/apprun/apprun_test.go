@@ -449,6 +449,7 @@ ProtectClock=yes
 ProtectHostname=yes
 ProtectProc=invisible
 SystemCallFilter=@system-service
+SystemCallFilter=~@aio
 SystemCallArchitectures=native
 UMask=0077
 MemoryMax=64M

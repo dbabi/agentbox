@@ -498,7 +498,7 @@ func TestUnit(t *testing.T) {
 		"[Service]PrivateDevices": {"yes"}, "[Service]NoNewPrivileges": {"yes"}, "[Service]CapabilityBoundingSet": {""},
 		"[Service]MemoryDenyWriteExecute": {"yes"}, "[Service]LockPersonality": {"yes"}, "[Service]RestrictNamespaces": {"yes"},
 		"[Service]RestrictRealtime": {"yes"}, "[Service]ProtectKernelTunables": {"yes"}, "[Service]ProtectKernelModules": {"yes"},
-		"[Service]ProtectControlGroups": {"yes"}, "[Service]SystemCallFilter": {"@system-service", "seccomp"},
+		"[Service]ProtectControlGroups": {"yes"}, "[Service]SystemCallFilter": {"@system-service", "~@aio", "seccomp"},
 		"[Service]SystemCallArchitectures": {"native"}, "[Service]MemoryMax": {"256M"}, "[Service]TasksMax": {"64"},
 	}
 	got, sec := map[string][]string{}, ""
