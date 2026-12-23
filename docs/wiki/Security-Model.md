@@ -258,7 +258,8 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Packages and approvals**
 
 - A signed but malicious package in an approved plan runs as root at the trial boot. It can read the LUKS key and rewrite `/bootpart` and the EFI system partition. A/B fallback covers crashes, not hostile code. The v2 plan is a measured trial boot.
-- There is no protected-package floor yet. agentbox does not stop a plan from removing a package the box needs, such as `openssh-server`. Read every line of a plan before you approve it. The floor is planned for milestone 7.
+- The protected-package floor holds for agents' requests, not yet for root's own `os plan`. rootd refuses an agent's request that would change a package the box needs, such as `nftables` or `openssh-server`, that would downgrade any package, or that would remove one Ubuntu marks as essential. Nothing stops root's plan from removing one, so read every line of a plan before you approve it. Root's plans move to the same floor later in milestone 7.
+- Every build of a generation, root's too, is discarded if a package's install script changes what enables, disables or masks a unit that guards the box. The check doesn't read a unit file or a drop-in, so a script that edits one passes.
 - An OS change is still approved in one step by root: pass the plan's SHA-256 to `os apply`. Signed OS changes are planned for milestone 7.
 - A write to GitHub, and a merge into a local repo's `main`, is approved by an approver key's SSH signature over the operation's hash, made off the box. Being logged in as the admin is not enough. Root on the box can still add an approver key without a signature, and rootd alerts when it does.
 

@@ -87,7 +87,7 @@ func TestGatePreflight(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osplan-gate.sh", "apply-gate.sh", "keys-gate.sh", "app-gate.sh", "llm-gate/model.sh", "phone-gate/host.sh", "preflight.sh"} {
+	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osplan-gate.sh", "osfloor-gate.sh", "apply-gate.sh", "keys-gate.sh", "app-gate.sh", "llm-gate/model.sh", "phone-gate/host.sh", "preflight.sh"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -119,6 +119,8 @@ func TestGatePreflight(t *testing.T) {
 		{"quota gate without ntfy: no preflight", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=" + down, []string{"install", "quota"}, 1, true, "", "", ""},
 		{"osplan gate, repository down", "osplan-gate.sh", "TSREPO=" + down, nil, 3, false, "osplan-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
 		{"osplan gate, the repository's name doesn't resolve", "osplan-gate.sh", "TSREPO=ts.invalid:443", nil, 3, false, "osplan-gate.txt", `^[0-9:]+ ENV ` + unknown("ts.invalid:443"), "ENV"},
+		{"osfloor gate, repository down", "osfloor-gate.sh", "TSREPO=" + down, nil, 3, false, "osfloor-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
+		{"osfloor gate without floor: no preflight", "osfloor-gate.sh", "TSREPO=" + down, []string{"install"}, 1, true, "", "", ""},
 		{"apply gate, repository down", "apply-gate.sh", "TSREPO=" + down, []string{"none"}, 3, false, "apply-gate-none.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
 		{"keys gate, repository down", "keys-gate.sh", "TSREPO=" + down, []string{"install", "checks", "apply"}, 3, false, "keys-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
 		{"keys gate without apply: no preflight", "keys-gate.sh", "TSREPO=" + down, []string{"install", "checks"}, 1, true, "", "", ""},
