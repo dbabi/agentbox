@@ -241,6 +241,47 @@ func TestAppEgressDeploy(t *testing.T) {
 	}
 }
 
+// A deploy can change an app's list and its exposure (#749) at once: the revoke comes before the old pod's stop, the serve
+// write after it, and the register with the new list before the new pod's start. A serve write that fails puts the old
+// list and its socket back before the old image runs again.
+func TestAppEgressExposed(t *testing.T) {
+	x := newServeRig(t) // a box with no tag: the write of a Service fails
+	egressProxy(t, x.gitRig, x.rt)
+	deploy := func(exposure, host string) (rep reply, order []string) {
+		t.Helper()
+		x.context(t, "x", map[string]string{appspec.ManifestFile: `{"v":1,"port":8000,"exposure":"` + exposure + `","egress":["` + host + `:443"]}`})
+		x.rt.take()
+		_, _, rep = x.approved(t, "web", "x")
+		for _, c := range x.rt.take() {
+			switch {
+			case strings.HasPrefix(c, "proxy "):
+				order = append(order, c)
+			case strings.HasPrefix(c, "tailscale "):
+				order = append(order, "serve")
+			case strings.Contains(c, " stop app-"):
+				order = append(order, "stop")
+			case strings.Contains(c, " start app-"):
+				order = append(order, "start")
+			}
+		}
+		return rep, order
+	}
+	if rep, _ := deploy("none", "one.example.com"); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	a, err := accounts.LookupApp(x.s.db, 1, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{revokes(a, "running", true), "stop", "serve", registers(a, "running", "[two.example.com:443]"), "start"}
+	if rep, got := deploy("tailnet", "two.example.com"); rep["ok"] != true || !slices.Equal(got, want) {
+		t.Errorf("a deploy that changes both: %v, calls\n got %q\nwant %q", rep, got, want)
+	}
+	if rep, got := deploy("service", "three.example.com"); rep["reason"] != "EFFECT_FAILED" || !slices.Equal(got, want) {
+		t.Errorf("a deploy whose serve write fails: %v, calls\n got %q\nwant %q", rep, got, want)
+	}
+}
+
 // A register that fails, for a proxy that refuses it, is not installed or gives no answer, doesn't fail the app: it runs
 // and keeps its list, so the proxy's next start binds its socket. A list or a dir rootd can't make does fail the start.
 func TestAppEgressRegisterFails(t *testing.T) {
