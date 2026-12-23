@@ -750,9 +750,11 @@ func (s *Server) handler(t *task) http.Handler {
 // clearLocks removes the lock files that a git left in repo when a SIGKILL or a power cut ended it, once, before the
 // first push or merge into repo since the service started (#829). To git a lock is held as long as its file is there:
 // with a stale objects/maintenance.lock every later maintenance of the repo skips, and says nothing, so each push adds a
-// pack that none removes; with a stale lock of a ref, every push to it fails. Each lock file here is stale: only this
-// service's pushes and merges write in a repo, systemd ends every process of the service's last run, a detached
-// maintenance too, before it starts this one, and no push or merge of this run goes on before this has.
+// pack that none removes; with a stale lock of a ref, every push to it fails. packed-refs.new counts as one: git writes the
+// next packed-refs there, never over a file that is there, so with a stale one every push that deletes a packed ref fails.
+// Each such file here is stale: only this service's pushes and merges write in a repo, systemd ends every process of the
+// service's last run, a detached maintenance too, before it starts this one, and no push or merge of this run goes on
+// before this has.
 // shortcut: a git that is killed alone, while the service runs on, leaves its lock until the next start. The OOM killer
 // leaves none: systemd stops the service whose process it took, and starts it again.
 func (s *Server) clearLocks(repo string) {
@@ -765,8 +767,8 @@ func (s *Server) clearLocks(repo string) {
 	s.opMu.Unlock()
 	o.Do(func() {
 		filepath.WalkDir(repo, func(p string, e fs.DirEntry, err error) error {
-			// git gives no other file this suffix, and takes no ref with it in its name
-			if err == nil && e.Type().IsRegular() && strings.HasSuffix(p, ".lock") {
+			// git gives no other file the suffix .lock, and takes no ref with it in its name
+			if err == nil && e.Type().IsRegular() && (strings.HasSuffix(p, ".lock") || p == filepath.Join(repo, "packed-refs.new")) {
 				if err = os.Remove(p); err == nil {
 					log.Printf("removed %s: the git that held it was killed", p)
 				}
