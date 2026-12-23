@@ -615,8 +615,11 @@ f=$(final $id 120); echo "$f $(rsn $id), row $(app ra web state), units $(units 
 [ "$f" = failed ] && [ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ]; r=$?
 rm -f $RS/agentbox-rootd.service.d/60-app-cut.conf $CM-intent; systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && exit $r
 EOF
+  # rootd, which the check above restarted, starts web in its turn: a manager killed before that only comes up again
   vcheck "runtime: the app's user manager killed takes its pod down: one ALERT app_failed, the row failed; then app.start runs the app again, though podman's state held the dead containers" <<'EOF'
-m=$(app ra web m) u=$(auid ra web) a0=$(alerts app_failed) t=$(tnew ra) && systemctl kill -s KILL --kill-whom=main user@$u.service || exit 1
+m=$(app ra web m) u=$(auid ra web) a0=$(alerts app_failed) t=$(tnew ra) && [ -n "$t" ] || exit 1
+i=0; until journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -P InvocationID agentbox-rootd.service)" -o cat --no-pager | grep -q "(app-$m) runs image"; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done
+systemctl kill -s KILL --kill-whom=main user@$u.service || exit 1
 i=0; until [ "$(app ra web state)" = failed ] && [ "$(alerts app_failed)" -gt "$a0" ]; do i=$((i+1)); [ $i -lt 30 ] || { echo "row $(app ra web state)"; exit 1; }; sleep 1; done
 ! pgrep -u $u -f '^/app/probe' && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(units ra web)" = "active active active " ] &&
   get http://127.0.0.1:$(aport ra web)/ | grep -qx 'probe ok' && [ $(( $(alerts app_failed) - a0 )) = 1 ] && [ -z "$(systemctl --failed --no-legend --plain)" ] &&
