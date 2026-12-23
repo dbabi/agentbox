@@ -149,8 +149,8 @@ type tasks struct {
 	wake    func()                        // has the alert outbox send what a transaction queued (outbox.wake); nil: none (tests)
 	mu      sync.Mutex
 	stops   map[string]*sync.Mutex // one task.stop at a time per task
-	watch   map[string]bool
-	noWatch bool // tests: no cgroup to watch
+	watch   map[string]time.Time   // each watched task's deadline, on the monotonic clock (watchTask, due)
+	noWatch bool                   // tests: no cgroup to watch
 	nested  func(string) ([]string, error)
 	fenced  func() bool // the qgroup fence (fence.go); nil: none
 	witMu   sync.Mutex
@@ -657,6 +657,15 @@ func (t *tasks) stopLock(id string) *sync.Mutex {
 	return m
 }
 
+// due reports whether task id is at its deadline: RuntimeMaxSec is whole seconds, so it fires up to 1 s before that. The
+// CLI exits on the SIGTERM systemd sends then, so its own failed result can reach rootd before its cgroup is empty (#136).
+func (t *tasks) due(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	dl, ok := t.watch[id]
+	return ok && time.Until(dl) <= time.Second
+}
+
 // stopWait bounds task.stop's wait for the task's cgroup to empty after cgroup.kill (§4.2 Stop step 2); tests shorten it.
 var stopWait = 10 * time.Second
 
@@ -665,6 +674,9 @@ var stopWait = 10 * time.Second
 func (t *tasks) stop(id, reason string) reply {
 	if endReasons[reason] == "" || !ids.Is(ids.Task, id) {
 		return fail("bad_request")
+	}
+	if reason == "failed" && t.due(id) {
+		reason = "timeout"
 	}
 	var agent string
 	var uid uint32
@@ -947,34 +959,31 @@ func (t *tasks) resume() {
 		WHERE c.ended_at IS NULL AND p.ended_at IS NOT NULL`)
 }
 
-// watchTask stops the task when its unit's cgroup empties (the task exited, or RuntimeMaxSec stopped it) and, as a
-// backstop, at the deadline plus TimeoutStopSec.
+// watchTask stops the task when its unit's cgroup empties (the task exited, or RuntimeMaxSec stopped it: stop tells the
+// two apart) and, as a backstop, at the deadline plus TimeoutStopSec.
 func (t *tasks) watchTask(id string, uid uint32, deadline int64) {
 	if t.noWatch || t.cfg.NoLaunch {
 		return
 	}
-	t.mu.Lock()
-	if t.watch == nil {
-		t.watch = map[string]bool{}
-	}
-	if t.watch[id] {
-		t.mu.Unlock()
-		return
-	}
-	t.watch[id] = true
-	t.mu.Unlock()
 	// on the monotonic clock, as the unit's RuntimeMaxSec is: a wall-clock step neither ends the task early nor moves
 	// the backstop (#222)
 	dl := time.Now().Add(time.UnixMilli(deadline).Sub(t.cfg.Now()))
+	t.mu.Lock()
+	if t.watch == nil {
+		t.watch = map[string]time.Time{}
+	}
+	if _, ok := t.watch[id]; ok {
+		t.mu.Unlock()
+		return
+	}
+	t.watch[id] = dl
+	t.mu.Unlock()
 	go func() {
 		defer func() { t.mu.Lock(); delete(t.watch, id); t.mu.Unlock() }()
 		cg := filepath.Join(t.cfg.Cgroup, task.CgroupDir(uid, id))
 		reason := waitEmpty(cg, dl.Add(task.StopTimeout+5*time.Second))
 		if reason == "" {
 			reason = "failed"
-			if time.Until(dl) <= time.Second {
-				reason = "timeout"
-			}
 		}
 		t.stop(id, reason)
 	}()

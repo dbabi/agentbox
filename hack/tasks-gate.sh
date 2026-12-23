@@ -823,7 +823,7 @@ cat > /root/tg-ends <<'PY'
 import sqlite3, sys
 topic = open("/var/lib/agentbox/control/ntfy/alerts.topic").read().strip()
 c = sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True)
-for r in c.execute("select title, message from messages where topic=? and message like ? order by rowid", (topic, (sys.argv[1:] or ["task_%"])[0] + " (agent %")):
+for r in c.execute("select title, message from messages where topic=? and message glob ? order by rowid", (topic, (sys.argv[1:] or ["task_*"])[0] + " (agent *")):
     print("|".join(r))
 PY
 ends() { python3 /root/tg-ends "$@"; }
